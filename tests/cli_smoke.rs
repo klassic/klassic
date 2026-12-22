@@ -5085,6 +5085,7 @@ fn native_programs_give_the_expected_output() {
         "tables",
         "recover",
         "exits",
+        "tuples",
         "recover_threads",
         "json",
     ] {
@@ -23618,8 +23619,8 @@ fn native_recursive_functions_take_functions() {
             "println(sortBy(ys, (y) => 0 - y))\n",
             "println(any(ys, (y) => y == n))\n",
         ),
-        "[k1/4, k2/4, k3/4]\n[1, 2, 3]\n[[3, 4], [1, 2]]\n\
-         [[1, 4], [2, 3], [3, 2], [4, 1]]\n[4, 3, 2, 1]\ntrue\n",
+        "[k1/4, k2/4, k3/4]\n[1, 2, 3]\n([3, 4], [1, 2])\n\
+         [(1, 4), (2, 3), (3, 2), (4, 1)]\n[4, 3, 2, 1]\ntrue\n",
     );
 }
 
@@ -26542,9 +26543,9 @@ fn std_list_sort_zip_partition_group_mkstring() {
          [1, 3, 4, 5, 8]\n\
          [1, 2, 3]\n\
          [3, 2, 1]\n\
-         [[1, 4], [2, 5], [3, 6]]\n\
-         [[1, 10], [2, 20]]\n\
-         [[4, 5], [1, 2, 3]]\n\
+         [(1, 4), (2, 5), (3, 6)]\n\
+         [(1, 10), (2, 20)]\n\
+         ([4, 5], [1, 2, 3])\n\
          1-2-3\n\
          \n\
          a, b, c\n\
@@ -26553,8 +26554,8 @@ fn std_list_sort_zip_partition_group_mkstring() {
          [1, 2, 3]\n\
          [1.2, 2.7, 3.5]\n\
          [1, 2, 3]\n\
-         [[1, 10], [2, 20]]\n\
-         [[3, 4], [1, 2]]\n\
+         [(1, 10), (2, 20)]\n\
+         ([3, 4], [1, 2])\n\
          1-2-3\n\
          ()\n"
     );
@@ -29242,7 +29243,7 @@ fn native_list_methods_take_run_time_lists() {
             "println(xs.sum() + xs.max())\n",
             "println([1.5, 0.5].sorted())\n",
         ),
-        "[2]\n[[3, 2], [1, 1]]\n[1, 2, 3]\n[#(true, [3, 2]), #(false, [1, 1])]\n3-2-1-1\n6\n\
+        "[2]\n([3, 2], [1, 1])\n[1, 2, 3]\n[#(true, [3, 2]), #(false, [1, 1])]\n3-2-1-1\n6\n\
          [#(3, 0), #(1, 1), #(2, 2), #(1, 3)]\n10\n[0.5, 1.5]\n",
     );
 }

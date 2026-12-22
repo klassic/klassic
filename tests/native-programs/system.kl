@@ -33,7 +33,9 @@ thread(() => {
     i += 1
   }
   FileOutput#write("thread.txt", "#{names} #{last}")
-  FileOutput#write("ready.txt", "")
+  // Closed before it is there: Windows does not delete an open file.
+  FileOutput#write("written.txt", "")
+  Dir#move("written.txt", "ready.txt")
 })
 while (!FileOutput#exists("ready.txt")) {
   sleep(1)

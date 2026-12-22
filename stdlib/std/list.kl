@@ -194,19 +194,23 @@ def sortBy(xs, key) = sortFirstBy(xs, size(xs), key)
 
 // ---------- zip -------------------------------------------------------------
 
-def zipOnto(xs: List<'a>, ys: List<'a>, acc: List<List<'a>>): List<List<'a>> =
+def zipOnto(xs: List<'a>, ys: List<'b>, acc: List<('a, 'b)>): List<('a, 'b)> =
   if(isEmpty(xs)) acc
   else if(isEmpty(ys)) acc
-  else zipOnto(tail(xs), tail(ys), cons([head(xs), head(ys)])(acc))
+  else zipOnto(tail(xs), tail(ys), cons((head(xs), head(ys)))(acc))
 
-// Zip two lists into a list of 2-element lists, stopping at the shorter one.
-def zip(xs: List<'a>, ys: List<'a>): List<List<'a>> = reverse(zipOnto(xs, ys, []))
+// Pair the elements of two lists, stopping at the shorter one.
+def zip(xs: List<'a>, ys: List<'b>): List<('a, 'b)> = reverse(zipOnto(xs, ys, []))
+
+// The reverse of `zip`: a list of pairs as a pair of lists.
+def unzip(pairs: List<('a, 'b)>): (List<'a>, List<'b>) =
+  (map(pairs, ((x, _)) => x), map(pairs, ((_, y)) => y))
 
 // ---------- partition -------------------------------------------------------
 
-// Split `xs` into [[trueList], [falseList]] according to predicate `p`.
-def partition(xs: List<'a>, p: ('a) => Boolean): List<List<'a>> =
-  [filter(xs, p), filter(xs, (x) => if(p(x)) false else true)]
+// The elements of `xs` that satisfy `p`, and the others.
+def partition(xs: List<'a>, p: ('a) => Boolean): (List<'a>, List<'a>) =
+  (filter(xs, p), filter(xs, (x) => if(p(x)) false else true))
 
 // ---------- groupBy ---------------------------------------------------------
 
@@ -263,7 +267,8 @@ extension <a>(this: List<a>) {
   // Sort by a key function: `xs.sortBy((x) => x.field)`.
   def sortBy(key) = sortBy(this, key)
   def zip(ys) = zip(this, ys)
-  // Split into [trueList, falseList].
+  def unzip() = unzip(this)
+  // Split into (those that satisfy p, the others).
   def partition(p) = partition(this, p)
   // Group by a key function, returning records {key, items}.
   def groupBy(key) = groupBy(this, key)

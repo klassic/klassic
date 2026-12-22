@@ -1871,3 +1871,65 @@ fn exits_are_checked() {
         );
     }
 }
+
+#[test]
+fn tuples_are_checked() {
+    for (source, expected) in [
+        ("val (a, b) = (1, \"x\"); b + a", "x1"),
+        ("(2.5, (true, null))", "(2.5, (true, null))"),
+        (
+            "val f: ((Int, Int)) => Int = ((x, y)) => x * y; f((2, 3))",
+            "6",
+        ),
+        ("val f: (Int, Int) => Int = (x, y) => x + y; f(2, 3)", "5"),
+        ("[(1, 2) (3, 4)]", "[(1, 2), (3, 4)]"),
+        ("map([1 2])((_, 0))", "[(1, 0), (2, 0)]"),
+        (
+            "extension (this: (Int, Int)) { def total() = { val (a, b) = this; a + b } }; (1, 2).total()",
+            "3",
+        ),
+        (
+            "record P { f: (Int) => Int }; val p = #P((a) => a - 1); p.f(3)",
+            "2",
+        ),
+        (
+            "record P { x: Int; f: (#P, Int) => Int }; val p = #P(1, (this, n) => this.x + n); p.f(3)",
+            "4",
+        ),
+    ] {
+        assert_eq!(value_of(source), expected, "{source}");
+    }
+    for (source, message) in [
+        ("val x: (Int, String) = (1, 2)", "type mismatch"),
+        ("val (a, b) = 3", "Int is not compatible with ('a, 'b)"),
+        ("val (a, a) = (1, 2)", "`a` is bound twice"),
+        (
+            "val (a, Some(b)) = (1, Some(2))",
+            "only names and tuples of names can stand here",
+        ),
+        ("(1, 2, 3, 4, 5, 6, 7)", "a tuple has 2 to 6 parts"),
+        (
+            "(1, true) match { case (0, _) => 1; case (_, true) => 2 }",
+            "missing (_, false)",
+        ),
+        (
+            "(1, 2) match { case (a, b) => a; case _ => 3 }",
+            "unreachable match arm",
+        ),
+        (
+            "def f(o: Option<Int>, b: Boolean) = (o, b) match { case (Some(_), true) => 1; case (None, _) => 2 }",
+            "match on a tuple is not exhaustive: missing (Some(_), false)",
+        ),
+        (
+            "enum S { case C; case R(w: Int, h: Int) }; def f(s: S) = s match { case C => 1; case R(0, _) => 2 }",
+            "match on `S` is not exhaustive: missing R",
+        ),
+    ] {
+        let output = run_expression(source, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(message),
+            "{source}: {stderr}"
+        );
+    }
+}

@@ -1475,6 +1475,114 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// A tuple `(a, b)` is a value of an enum the prelude declares for its size,
+/// whose one variant has the enum's name: this and the number of parts.
+const TUPLE_PREFIX: &str = "__Tuple";
+const LARGEST_TUPLE: usize = 6;
+
+/// Whether an enum or a variant stands for tuples.
+pub fn is_tuple_name(name: &str) -> bool {
+    name.starts_with(TUPLE_PREFIX)
+}
+
+fn tuple_name(parts: usize, span: Span) -> Result<String, Diagnostic> {
+    if (2..=LARGEST_TUPLE).contains(&parts) {
+        Ok(format!("{TUPLE_PREFIX}{parts}"))
+    } else {
+        Err(Diagnostic::parse(
+            span,
+            format!("a tuple has 2 to {LARGEST_TUPLE} parts"),
+        ))
+    }
+}
+
+fn is_tuple_literal(expr: &Expr) -> bool {
+    matches!(expr, Expr::Call { callee, .. }
+        if matches!(callee.as_ref(), Expr::Identifier { name, .. } if is_tuple_name(name)))
+}
+
+/// What a parameter or a declared variable is called, or how it is taken
+/// apart.
+enum Binding {
+    Name(String, Span),
+    Tuple(Pattern),
+}
+
+/// Declarations of the names in `pattern`, for a value kept in the variable
+/// `whole`.
+fn declare_parts(whole: &str, pattern: &Pattern, mutable: bool) -> Vec<Expr> {
+    fn only(pattern: &Pattern, wanted: &str) -> Pattern {
+        match pattern {
+            Pattern::Constructor { name, args, span } => Pattern::Constructor {
+                name: name.clone(),
+                args: args.iter().map(|arg| only(arg, wanted)).collect(),
+                span: *span,
+            },
+            Pattern::Variable { name, .. } if name == wanted => pattern.clone(),
+            other => Pattern::Wildcard { span: other.span() },
+        }
+    }
+    let mut names = Vec::new();
+    pattern_variables(pattern, &mut names);
+    names
+        .into_iter()
+        .map(|(name, span)| Expr::VarDecl {
+            mutable,
+            annotation: None,
+            value: Box::new(Expr::Match {
+                scrutinee: Box::new(Expr::Identifier {
+                    name: whole.to_string(),
+                    span,
+                }),
+                arms: vec![MatchArm {
+                    pattern: only(pattern, &name),
+                    guard: None,
+                    body: Expr::Identifier {
+                        name: name.clone(),
+                        span,
+                    },
+                    span,
+                }],
+                span,
+            }),
+            name,
+            span,
+        })
+        .collect()
+}
+
+fn pattern_variables(pattern: &Pattern, names: &mut Vec<(String, Span)>) {
+    match pattern {
+        Pattern::Constructor { args, .. } => {
+            args.iter().for_each(|arg| pattern_variables(arg, names));
+        }
+        Pattern::Variable { name, span } => names.push((name.clone(), *span)),
+        _ => {}
+    }
+}
+
+/// `body` with the names of the taken apart parameters declared before it.
+fn with_parts(parts: Vec<(String, Pattern)>, body: Expr) -> Expr {
+    if parts.is_empty() {
+        return body;
+    }
+    let span = body.span();
+    let mut expressions: Vec<Expr> = parts
+        .iter()
+        .flat_map(|(whole, pattern)| declare_parts(whole, pattern, false))
+        .collect();
+    expressions.push(body);
+    Expr::Block { expressions, span }
+}
+
+/// The parameters of a function: their names, their annotations, and those
+/// that are taken apart under the name they are passed as.
+type Parameters = (
+    Vec<String>,
+    Vec<Option<TypeAnnotation>>,
+    Vec<(String, Pattern)>,
+);
+
 struct Parser {
     tokens: Vec<Token>,
     index: usize,
@@ -1554,7 +1662,16 @@ impl Parser {
         self.consume_separators();
 
         while !is_end(&self.peek().kind) {
-            expressions.push(self.parse_expression()?);
+            if matches!(self.peek().kind, TokenKind::Val | TokenKind::Mutable)
+                && matches!(
+                    self.tokens.get(self.index + 1).map(|token| &token.kind),
+                    Some(TokenKind::LParen)
+                )
+            {
+                self.parse_tuple_declaration(&mut expressions)?;
+            } else {
+                expressions.push(self.parse_expression()?);
+            }
             if is_end(&self.peek().kind) {
                 break;
             }
@@ -2334,6 +2451,32 @@ impl Parser {
                     })
                 }
             }
+            TokenKind::LParen => {
+                let start = self.bump().span;
+                let mut parts = Vec::new();
+                loop {
+                    self.consume_separators();
+                    if !parts.is_empty() && matches!(self.peek().kind, TokenKind::RParen) {
+                        break;
+                    }
+                    parts.push(self.parse_pattern()?);
+                    self.consume_separators();
+                    if !matches!(self.peek().kind, TokenKind::Comma) {
+                        break;
+                    }
+                    self.bump();
+                }
+                let span = start.merge(self.peek().span);
+                self.expect_rparen()?;
+                if parts.len() == 1 {
+                    return Ok(parts.remove(0));
+                }
+                Ok(Pattern::Constructor {
+                    name: tuple_name(parts.len(), span)?,
+                    args: parts,
+                    span,
+                })
+            }
             _ => Err(Diagnostic::parse(token.span, "expected a pattern")),
         }
     }
@@ -2613,11 +2756,79 @@ impl Parser {
         })
     }
 
+    /// `val (a, b) = value`: the value under a name nobody can write, and
+    /// each part.
+    fn parse_tuple_declaration(&mut self, into: &mut Vec<Expr>) -> Result<(), Diagnostic> {
+        let mutable = matches!(self.peek().kind, TokenKind::Mutable);
+        let start = self.bump().span;
+        let binding = self.parse_binding()?;
+        let annotation = self.parse_optional_type_annotation(&[TokenMarker::Assign])?;
+        self.expect_assign()?;
+        let value = self.parse_expression()?;
+        let mut parts = Vec::new();
+        let name = Self::bound_name(binding, &mut parts);
+        into.push(Expr::VarDecl {
+            mutable: false,
+            name,
+            annotation,
+            span: start.merge(value.span()),
+            value: Box::new(value),
+        });
+        for (whole, pattern) in &parts {
+            into.extend(declare_parts(whole, pattern, mutable));
+        }
+        Ok(())
+    }
+
+    /// A name, or a tuple of names to take a value apart with.
+    fn parse_binding(&mut self) -> Result<Binding, Diagnostic> {
+        if !matches!(self.peek().kind, TokenKind::LParen) {
+            let (name, span) = self.expect_identifier()?;
+            return Ok(Binding::Name(name, span));
+        }
+        fn check(pattern: &Pattern) -> Result<(), Diagnostic> {
+            match pattern {
+                Pattern::Constructor { name, args, .. } if is_tuple_name(name) => {
+                    args.iter().try_for_each(check)
+                }
+                Pattern::Variable { .. } | Pattern::Wildcard { .. } => Ok(()),
+                other => Err(Diagnostic::parse(
+                    other.span(),
+                    "only names and tuples of names can stand here; use `match`",
+                )),
+            }
+        }
+        let pattern = self.parse_pattern()?;
+        check(&pattern)?;
+        let mut names = Vec::new();
+        pattern_variables(&pattern, &mut names);
+        for (position, (name, span)) in names.iter().enumerate() {
+            if names[..position].iter().any(|(earlier, _)| earlier == name) {
+                return Err(Diagnostic::parse(*span, format!("`{name}` is bound twice")));
+            }
+        }
+        Ok(Binding::Tuple(pattern))
+    }
+
+    /// The name of the variable that holds what `binding` stands for. One to
+    /// take apart is added to `parts`.
+    fn bound_name(binding: Binding, parts: &mut Vec<(String, Pattern)>) -> String {
+        match binding {
+            Binding::Name(name, _) => name,
+            Binding::Tuple(pattern) => {
+                let name = format!("__whole_{}", pattern.span().start);
+                parts.push((name.clone(), pattern));
+                name
+            }
+        }
+    }
+
     fn parse_function_declaration(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span;
         let (name, name_span) = self.expect_identifier()?;
         let (type_params, inline_constraints) = self.parse_optional_generic_param_names()?;
-        let (params, param_annotations) = self.parse_parameter_list()?;
+        self.expect_lparen()?;
+        let (params, param_annotations, parts) = self.parse_parameters()?;
         let return_annotation =
             self.parse_optional_type_annotation(&[TokenMarker::Assign, TokenMarker::Where])?;
         let mut constraints = self.parse_optional_constraints()?;
@@ -2628,7 +2839,7 @@ impl Parser {
         }
         self.expect_assign()?;
         let (body, used) = self.parse_body(ExitScopeKind::Function, Self::parse_expression)?;
-        let body = exit_target(ExitKind::Return, &used, body);
+        let body = with_parts(parts, exit_target(ExitKind::Return, &used, body));
         Ok(Expr::DefDecl {
             name,
             type_params,
@@ -2785,7 +2996,13 @@ impl Parser {
         self.expect_lparen_hinted(
             "expected `(`: Klassic wraps a `foreach` binding in parentheses — `foreach(x in xs) { ... }`",
         )?;
-        let (binding, binding_span) = self.expect_identifier()?;
+        let mut parts = Vec::new();
+        let binding = self.parse_binding()?;
+        let binding_span = match &binding {
+            Binding::Name(_, span) => *span,
+            Binding::Tuple(pattern) => pattern.span(),
+        };
+        let binding = Self::bound_name(binding, &mut parts);
         match self.peek().kind {
             TokenKind::In => {
                 self.bump();
@@ -2802,7 +3019,10 @@ impl Parser {
                 .merge(iterable.span())
                 .merge(body.span()),
             iterable: Box::new(iterable),
-            body: Box::new(exit_target(ExitKind::Continue, &used, body)),
+            body: Box::new(with_parts(
+                parts,
+                exit_target(ExitKind::Continue, &used, body),
+            )),
         };
         Ok(exit_target(ExitKind::Break, &used, whole))
     }
@@ -3179,7 +3399,8 @@ impl Parser {
     fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_primary()?;
         loop {
-            if matches!(self.peek().kind, TokenKind::LParen) {
+            // Nobody calls a tuple: `[(1, 2) (3, 4)]` has two elements.
+            if matches!(self.peek().kind, TokenKind::LParen) && !is_tuple_literal(&expr) {
                 let start = self.bump().span;
                 let mut arguments = Vec::new();
                 self.consume_separators();
@@ -3558,6 +3779,9 @@ impl Parser {
                 }
                 let expr = self.parse_expression()?;
                 self.consume_separators();
+                if matches!(self.peek().kind, TokenKind::Comma) {
+                    return self.parse_tuple_literal(start, expr);
+                }
                 let end = match self.peek().kind {
                     TokenKind::RParen => self.bump().span,
                     TokenKind::Eof => {
@@ -3596,6 +3820,38 @@ impl Parser {
                 "expected an expression",
             )),
         }
+    }
+
+    /// The rest of a tuple after its first part.
+    fn parse_tuple_literal(&mut self, start: Span, first: Expr) -> Result<Expr, Diagnostic> {
+        let mut parts = vec![first];
+        while matches!(self.peek().kind, TokenKind::Comma) {
+            self.bump();
+            self.consume_separators();
+            if matches!(self.peek().kind, TokenKind::RParen) {
+                break;
+            }
+            parts.push(self.parse_expression()?);
+            self.consume_separators();
+        }
+        let end = match self.peek().kind {
+            TokenKind::RParen => self.bump().span,
+            TokenKind::Eof => {
+                return Err(
+                    Diagnostic::parse(self.peek().span, "expected `)`").with_incomplete_input()
+                );
+            }
+            _ => return Err(Diagnostic::parse(self.peek().span, "expected `)`")),
+        };
+        let span = start.merge(end);
+        Ok(Expr::Call {
+            callee: Box::new(Expr::Identifier {
+                name: tuple_name(parts.len(), span)?,
+                span,
+            }),
+            arguments: parts,
+            span,
+        })
     }
 
     fn parse_zero_arg_lambda(&mut self) -> Result<Expr, Diagnostic> {
@@ -3770,32 +4026,9 @@ impl Parser {
 
     fn parse_lambda(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span;
-        let mut params = Vec::new();
-        let mut param_annotations = Vec::new();
-        self.consume_separators();
-        if !matches!(self.peek().kind, TokenKind::RParen) {
-            loop {
-                let (name, _) = self.expect_identifier()?;
-                let annotation = self
-                    .parse_optional_type_annotation(&[TokenMarker::Comma, TokenMarker::RParen])?;
-                params.push(name);
-                param_annotations.push(annotation);
-                self.consume_separators();
-                if matches!(self.peek().kind, TokenKind::Comma) {
-                    self.bump();
-                    self.consume_separators();
-                    // Allow a trailing comma in the parameter list.
-                    if matches!(self.peek().kind, TokenKind::RParen) {
-                        break;
-                    }
-                    continue;
-                }
-                break;
-            }
-        }
-        self.expect_rparen()?;
+        let (params, param_annotations, parts) = self.parse_parameters()?;
         self.expect_fat_arrow()?;
-        let body = self.parse_lambda_body()?;
+        let body = with_parts(parts, self.parse_lambda_body()?);
         Ok(Expr::Lambda {
             params,
             param_annotations,
@@ -3807,16 +4040,30 @@ impl Parser {
     fn parse_parameter_list(
         &mut self,
     ) -> Result<(Vec<String>, Vec<Option<TypeAnnotation>>), Diagnostic> {
+        let start = self.peek().span;
         self.expect_lparen()?;
+        let (params, annotations, parts) = self.parse_parameters()?;
+        match parts.first() {
+            Some((_, pattern)) => Err(Diagnostic::parse(
+                start.merge(pattern.span()),
+                "a proof cannot take its parameters apart",
+            )),
+            None => Ok((params, annotations)),
+        }
+    }
+
+    /// The parameters after the `(`, with the `)`.
+    fn parse_parameters(&mut self) -> Result<Parameters, Diagnostic> {
         let mut params = Vec::new();
         let mut annotations = Vec::new();
+        let mut parts = Vec::new();
         self.consume_separators();
         if !matches!(self.peek().kind, TokenKind::RParen) {
             loop {
-                let (name, _) = self.expect_identifier()?;
+                let binding = self.parse_binding()?;
                 let annotation = self
                     .parse_optional_type_annotation(&[TokenMarker::Comma, TokenMarker::RParen])?;
-                params.push(name);
+                params.push(Self::bound_name(binding, &mut parts));
                 annotations.push(annotation);
                 self.consume_separators();
                 if matches!(self.peek().kind, TokenKind::Comma) {
@@ -3832,7 +4079,7 @@ impl Parser {
             }
         }
         self.expect_rparen()?;
-        Ok((params, annotations))
+        Ok((params, annotations, parts))
     }
 
     fn looks_like_lambda(&self) -> bool {
@@ -3856,13 +4103,15 @@ impl Parser {
         }
 
         loop {
-            if !matches!(
-                self.tokens.get(index).map(|token| &token.kind),
-                Some(TokenKind::Identifier(_))
-            ) {
-                return false;
+            match self.tokens.get(index).map(|token| &token.kind) {
+                Some(TokenKind::Identifier(_)) => index += 1,
+                // A parameter that is taken apart.
+                Some(TokenKind::LParen) => match self.closing_paren(index) {
+                    Some(end) => index = end + 1,
+                    None => return false,
+                },
+                _ => return false,
             }
-            index += 1;
 
             if matches!(
                 self.tokens.get(index).map(|token| &token.kind),
@@ -4038,10 +4287,73 @@ impl Parser {
         }
     }
 
+    /// The `)` that belongs to the `(` at `open`.
+    fn closing_paren(&self, open: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        for (index, token) in self.tokens.iter().enumerate().skip(open) {
+            match token.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The tuple type `(A, B)` that starts at `open`, if it is one and not the
+    /// parameters of a function type or a type in parentheses: where it ends,
+    /// and its number of parts.
+    fn tuple_type(&self, open: usize, end: usize) -> Option<(usize, usize)> {
+        let close = self.closing_paren(open).filter(|close| *close < end)?;
+        if matches!(self.tokens[close + 1].kind, TokenKind::FatArrow) {
+            return None;
+        }
+        let mut depth = 0usize;
+        let mut parts = 1;
+        for token in &self.tokens[open + 1..close] {
+            match token.kind {
+                TokenKind::LParen | TokenKind::Less | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::Greater | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                TokenKind::Comma if depth == 0 => parts += 1,
+                _ => {}
+            }
+        }
+        (parts > 1).then_some((close, parts))
+    }
+
+    /// The text of an annotation, in which tuple types go by the name of
+    /// their enum.
     fn render_tokens(&self, start: usize, end: usize) -> String {
         let mut rendered = String::new();
         let mut previous = None;
-        for token in &self.tokens[start..end] {
+        let mut tuple_ends = Vec::new();
+        for (index, token) in self.tokens[..end].iter().enumerate().skip(start) {
+            if matches!(token.kind, TokenKind::LParen)
+                && let Some((close, parts)) = self.tuple_type(index, end)
+            {
+                if !rendered.is_empty()
+                    && needs_spacing_between(previous, Some(&TokenKind::Identifier(String::new())))
+                {
+                    rendered.push(' ');
+                }
+                rendered.push_str(&format!("{TUPLE_PREFIX}{parts}<"));
+                previous = Some(&TokenKind::Less);
+                tuple_ends.push(close);
+                continue;
+            }
+            if tuple_ends.last() == Some(&index) {
+                tuple_ends.pop();
+                rendered.push('>');
+                previous = Some(&TokenKind::Greater);
+                continue;
+            }
             if !rendered.is_empty() && needs_spacing_between(previous, Some(&token.kind)) {
                 rendered.push(' ');
             }

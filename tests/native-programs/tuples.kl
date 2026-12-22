@@ -1,0 +1,81 @@
+// Tuples, and taking them apart.
+import std.list
+
+val point = (3, "three")
+println(point)
+val (number, name) = point
+println(name + number)
+
+val ((a, _), (b, c)) = ((1, 2), (true, [4 5]))
+println([a size(c)])
+println(b)
+mutable (low, high) = (0, 10)
+while(low < high) { low += 3; high -= 2 }
+println((low, high))
+
+// Functions take and return them, at any type.
+def swap(p) = p match { case (x, y) => (y, x) }
+println(swap((1, "a")))
+println(swap((2.5, 7L)))
+def divide(n: Int, d: Int): (Int, Int) = (n / d, n % d)
+val (quotient, rest) = divide(17, 5)
+println("" + quotient + " rest " + rest)
+def first<x, y>((one, _): (x, y)): x = one
+println(first(("f", 1)))
+def widest(xs: List<(String, Long)>): (String, Long) = {
+  mutable best = ("", 0L)
+  foreach((label, width) in xs) {
+    val (_, known) = best
+    if(width > known) best = (label, width)
+  }
+  best
+}
+println(widest([("a", 3), ("b", 5000000000), ("c", 4)]))
+
+// Elements need no comma between them.
+val pairs = [(1, "one") (2, "two") (3, "three")]
+println(pairs.map(((n, word)) => word + n))
+println(foldLeft(pairs)((0, ""))(((sum, text), (n, word)) => (sum + n, text + head(split(word, "")))))
+foreach((n, word) in pairs) {
+  if(n == 2) continue
+  println(word)
+}
+
+// Equal by contents, so they are keys and set members too.
+println((1, "a") == (1, "a"))
+println((1, "a") == (1, "b"))
+val grid = %[(0, 0): "origin", (1, 0): "right"]
+println(grid.get((1, 0)))
+println(%((1, 2) (1, 2) (2, 1)).size())
+
+// In `match`, with other patterns inside.
+def describe(p: (Int, Option<String>)): String = p match {
+  case (0, _) => "zero"
+  case (n, Some(s)) if n > 5 => s + "!"
+  case (_, Some(s)) => s
+  case (n, None) => "nothing for " + n
+}
+println([describe((0, None)) describe((9, Some("x"))) describe((1, Some("y"))) describe((2, None))])
+def both(p) = p match {
+  case (true, true) => "both"
+  case (true, false) => "first"
+  case (false, _) => "not first"
+}
+println([both((true, true)) both((true, false)) both((false, true))])
+
+// Up to six parts; functions and other tuples among them.
+val (inc, (x, y), z) = ((n: Int) => n + 1, (1BY, 2.5), None)
+println(inc(4))
+println((x, y, z, "text", [(1, 2)]))
+def unzipAll(xs) = foldLeft(reverse(xs))(([], []))(((ls, rs), (l, r)) => (cons(l)(ls), cons(r)(rs)))
+println(unzipAll(pairs))
+def fib(n: Int, state: (Long, Long)): Long = {
+  val (now, next) = state
+  if(n == 0) return now
+  fib(n - 1, (next, now + next))
+}
+println(fib(80, (0, 1)))
+def make(n: Int): List<(Int, String)> = if(n == 0) [] else cons((n, "s" + n))(make(n - 1))
+mutable total = 0
+foreach((n, s) in make(3000)) { val (k, t) = (n, s + "x"); if(length(t) > 4) total += k }
+println(total)

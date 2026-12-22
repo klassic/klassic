@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{
     ArithOp, BinaryOp, ExitKind, Expr, MatchArm, NarrowKind, Pattern, ShiftKind, StringPart,
-    UnaryOp,
+    UnaryOp, is_tuple_name,
 };
 use klassic_types::numeric::UNSUPPORTED_PREFIX;
 
@@ -445,11 +445,6 @@ const INSTANCE_METHOD_SUFFIX: &str = "$own";
 struct RecordInfo {
     name: String,
     fields: Vec<(String, ValueType)>,
-    /// Fields whose type is a function, as (name, position among *all* the
-    /// declared fields). A function has no runtime representation here, so such
-    /// a field is not part of the object -- it is resolved at compile time from
-    /// the binding that constructed it, exactly like a dictionary's.
-    lambda_fields: Vec<(String, usize)>,
     /// False when the declaration could not be typed (generics,
     /// function-typed fields): the entry stays so `Record` indices
     /// remain stable, but every lookup skips it.
@@ -514,6 +509,11 @@ fn is_heap_pointer(ty: ValueType) -> bool {
 /// spelling of these is an emitter table index and a nesting depth --
 /// `Record(0)`, `Nested { depth: 1, base: Int }` -- which says nothing to
 /// someone reading their own program.
+/// How values of a variant begin when they are printed.
+fn shown_variant(name: &str) -> &str {
+    if is_tuple_name(name) { "" } else { name }
+}
+
 fn type_display_name(ty: ValueType) -> String {
     match ty {
         ValueType::Int => "Int".to_string(),
@@ -1415,7 +1415,6 @@ impl<M: Machine> Emitter<M> {
             self.records.push(RecordInfo {
                 name: String::new(),
                 fields: typed,
-                lambda_fields: Vec::new(),
                 usable: true,
             });
             return Ok(ValueType::Record((self.records.len() - 1) as u32));
@@ -1483,7 +1482,6 @@ impl<M: Machine> Emitter<M> {
         self.records.push(RecordInfo {
             name: name.to_string(),
             fields: typed,
-            lambda_fields: Vec::new(),
             usable: true,
         });
         Ok(ValueType::Record((self.records.len() - 1) as u32))
@@ -2455,7 +2453,6 @@ impl<M: Machine> Emitter<M> {
         self.records.push(RecordInfo {
             name: "Point".to_string(),
             fields,
-            lambda_fields: Vec::new(),
             usable: true,
         });
         (self.records.len() - 1) as u32
@@ -2472,7 +2469,6 @@ impl<M: Machine> Emitter<M> {
         self.records.push(RecordInfo {
             name: String::new(),
             fields,
-            lambda_fields: Vec::new(),
             usable: true,
         });
         (self.records.len() - 1) as u32
@@ -2895,7 +2891,6 @@ impl<M: Machine> Emitter<M> {
                                 self.records.push(RecordInfo {
                                     name: name.clone(),
                                     fields: typed,
-                                    lambda_fields: Vec::new(),
                                     usable: true,
                                 });
                                 self.records.len() - 1
@@ -2925,27 +2920,17 @@ impl<M: Machine> Emitter<M> {
                     return Err(unsupported(*span, &format!("record `{name}`")));
                 };
                 let fields = self.records[index].fields.clone();
-                let lambda_fields = self.records[index].lambda_fields.clone();
-                let declared = fields.len() + lambda_fields.len();
-                if declared != arguments.len() {
+                if fields.len() != arguments.len() {
                     return Err(Diagnostic::compile(
                         *span,
                         format!(
-                            "{name} expects {declared} fields but got {}",
+                            "{name} expects {} fields but got {}",
+                            fields.len(),
                             arguments.len()
                         ),
                     ));
                 }
-                // The function-typed fields are not part of the object; they
-                // are resolved from the binding that constructed it, so only
-                // the stored fields are evaluated here -- in declaration order,
-                // with the compile-time ones skipped.
-                let stored = arguments
-                    .iter()
-                    .enumerate()
-                    .filter(|(position, _)| !lambda_fields.iter().any(|(_, at)| at == position))
-                    .map(|(_, argument)| argument);
-                for (argument, (_, expected)) in stored.zip(fields.iter()) {
+                for (argument, (_, expected)) in arguments.iter().zip(fields.iter()) {
                     let ty = self.expression(argument)?;
                     let ty = self.unbox_nullable_for(ty, *expected);
                     if !assignable(ty, *expected) {
@@ -7322,7 +7307,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.ldr_imm(Reg::X0, Reg::X0, 0); // the tag
             self.asm.cmp_imm(Reg::X0, tag as u32);
             self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
-            self.emit_native_output(STDOUT_FD, variant.as_bytes());
+            self.emit_native_output(STDOUT_FD, shown_variant(variant).as_bytes());
             if *arity > 0 {
                 self.emit_native_output(STDOUT_FD, b"(");
                 let fields = payloads[tag].clone();
@@ -9563,7 +9548,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.ldr_imm(Reg::X0, Reg::X0, 0); // the tag
             self.asm.cmp_imm(Reg::X0, tag as u32);
             self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
-            self.emit_append_literal(acc, variant);
+            self.emit_append_literal(acc, shown_variant(variant));
             if *arity > 0 {
                 self.emit_append_literal(acc, "(");
                 let fields = payloads[tag].clone();
@@ -10159,7 +10144,6 @@ impl<M: Machine> Emitter<M> {
                         self.records.push(RecordInfo {
                             name: name.clone(),
                             fields: typed,
-                            lambda_fields: Vec::new(),
                             usable: true,
                         });
                         self.records.len() - 1
@@ -12986,40 +12970,6 @@ impl<M: Machine> Emitter<M> {
                         .insert(name.clone(), mapping);
                     return Ok(());
                 }
-                // A nominal record with function-typed fields: the stored
-                // fields become the object, and the functions are remembered
-                // against this name so `s.to_string()` can find one.
-                if let Expr::RecordConstructor {
-                    name: record,
-                    arguments,
-                    ..
-                } = value.as_ref()
-                    && let Some(index) = self
-                        .records
-                        .iter()
-                        .position(|info| info.usable && info.name == *record)
-                    && !self.records[index].lambda_fields.is_empty()
-                {
-                    let lambda_fields = self.records[index].lambda_fields.clone();
-                    let mut mapping = Vec::with_capacity(lambda_fields.len());
-                    for (field, position) in lambda_fields {
-                        let Some((params, body)) = arguments
-                            .get(position)
-                            .and_then(|argument| self.lambda_argument(argument))
-                        else {
-                            return Err(unsupported(
-                                value.span(),
-                                "a function-typed field that is not a function",
-                            ));
-                        };
-                        mapping.push((field, self.intern_lambda(params, body)));
-                    }
-                    self.dict_bindings
-                        .last_mut()
-                        .expect("emitter dict scope")
-                        .insert(name.clone(), mapping);
-                    // The object itself is still a value binding.
-                }
                 // ...and so is a call that answers with one, which is how a
                 // dictionary parameterised by another is bound to a name.
                 if matches!(value.as_ref(), Expr::Call { .. })
@@ -13242,7 +13192,6 @@ fn collect_records<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
             emitter.records.push(RecordInfo {
                 name: name.clone(),
                 fields: Vec::new(),
-                lambda_fields: Vec::new(),
                 usable: true,
             });
         }
@@ -13302,18 +13251,16 @@ fn collect_records<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
             continue;
         }
         let mut typed = Vec::with_capacity(fields.len());
-        let mut lambda_fields = Vec::new();
         let mut usable = true;
-        for (position, field) in fields.iter().enumerate() {
+        for field in fields {
             let Some(annotation) = &field.annotation else {
                 usable = false;
                 break;
             };
-            // A function-typed field is compile-time only, so the record is
-            // still perfectly usable -- that field simply is not stored.
+            // Which functions a field can hold is up to the constructors.
             if annotation.text.contains("=>") {
-                lambda_fields.push((field.name.clone(), position));
-                continue;
+                usable = false;
+                break;
             }
             let Ok(ty) = emitter.annotation_type(&annotation.text, *span) else {
                 usable = false;
@@ -13327,7 +13274,6 @@ fn collect_records<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
             .position(|record| record.name == *name)
             .expect("registered in pass 1");
         emitter.records[index].fields = typed;
-        emitter.records[index].lambda_fields = lambda_fields;
         emitter.records[index].usable = usable;
         // A declaration whose field types cannot be written down -- `name: *`,
         // say -- has no layout of its own, but its *constructor* pins every

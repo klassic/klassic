@@ -9,6 +9,8 @@ documents, starting at [gc/README.md](gc/README.md).
 
 1. `klassic-span`: source files, spans, diagnostics.
 2. `klassic-syntax`: lexer, recursive-descent parser, untyped syntax tree.
+   Tuples are gone after it: values, types and patterns name the `__TupleN`
+   enums of the prelude.
 3. `klassic-rewrite`: placeholder desugaring and normalization.
 4. `klassic-types`: Hindley-Milner inference, records, type classes, proof
    and trust checks, sized numeric types.

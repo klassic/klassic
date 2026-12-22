@@ -45,3 +45,15 @@ println(table.get("up")("aB") + table.get("up"))
 // A function whose every branch is `()`.
 def each(o: List<Int>, f) = if (o == []) () else { f(head(o)); () }
 each([7], (x) => println("got " + x))
+
+// In the fields of a declared record, with or without the record as `this`.
+record Button { label: String; press: (Int) => String; width: (#Button) => Int }
+def pressTwice(b: #Button): String = b.press(1) + b.press(2)
+val suffix = "!"
+val buttons = [
+  #Button("ok", (n) => "ok" + n + suffix, (this) => length(this.label))
+  #Button("cancel", (n) => "no" + n, (this) => 2 * length(this.label))
+]
+foreach(b in buttons) println(pressTwice(b) + " " + b.width())
+val press = head(buttons).press
+println(press(7))

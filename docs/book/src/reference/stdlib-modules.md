@@ -32,8 +32,8 @@ Plain-Klassic list helpers.
 | `at(xs, i)` | `at([10, 20, 30], 1)` → `20` (out-of-range raises the head-on-empty error) |
 | `foldRight(xs, init, f)` | `foldRight([1, 2, 3], 0, (x, acc) => x + acc)` → `6` |
 | `sort(xs)` / `sortBy(xs, key)` | `sort([3, 1, 2])` → `[1, 2, 3]` |
-| `zip(xs, ys)` | `zip([1, 2], [3, 4])` → `[[1, 3], [2, 4]]` |
-| `partition(xs, p)` | `partition([1, 2, 3, 4], (x) => x > 2)` → `[[3, 4], [1, 2]]` (not yet in native builds) |
+| `zip(xs, ys)` | `zip([1, 2], [3, 4])` → `[(1, 3), (2, 4)]`; `unzip` is the reverse |
+| `partition(xs, p)` | `partition([1, 2, 3, 4], (x) => x > 2)` → `([3, 4], [1, 2])` |
 | `groupBy(xs, key)` | groups into `{key, items}` records |
 | `mkString(xs, sep)` | `mkString([1, 2, 3], "-")` → `1-2-3` |
 
@@ -60,7 +60,7 @@ The higher-order helpers have matching method twins:
 import std.list
 
 println([5, 3, 8, 1].sorted())            // [1, 3, 5, 8] (List<Int>/<Double>)
-println([1, 2, 3].zip([10, 20, 30]))  // [[1, 10], [2, 20], [3, 30]]
+println([1, 2, 3].zip([10, 20, 30]))  // [(1, 10), (2, 20), (3, 30)]
 println([1, 2, 3].mkString(" - "))    // 1 - 2 - 3
 ```
 

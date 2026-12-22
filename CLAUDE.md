@@ -224,6 +224,9 @@ When adding syntax or semantics:
 - `cleanup { ... }` clauses run after the associated expression.
 - A module is a whole file, declared by `module foo.bar` on its first line
   (there is no block form); imports may be selective or aliased.
+- Tuples `(1, "a")` of two to six parts, typed `(Int, String)`. The parser turns
+  them into the prelude's `__TupleN` enums. `val (a, b) = t`,
+  `foreach((k, v) in xs)` and `((a, b)) => ...` take them apart.
 - Structural records (`record { x: 1; y: 2 }`) and nominal record declarations
   (`record Point { x: Int; y: Int }`), constructed positionally as `#Point(1, 2)`.
 - Algebraic data types: `enum Option<a> { case Some(value: a); case None }` and

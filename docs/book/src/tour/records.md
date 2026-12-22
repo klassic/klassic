@@ -47,6 +47,20 @@ println(name_of(record { name: "Klassic" }))
 The expected-type-driven check looks for the fields the function
 mentions and ignores the rest, so you can pass richer records freely.
 
+## Functions in fields
+
+A field can hold a function, which is called like a method:
+
+```klassic
+record Button { label: String; press: (Int) => String }
+
+val ok = #Button("ok", (times) => "pressed " + times)
+println(ok.press(2))   // pressed 2
+```
+
+When the function's first parameter is declared to be the record itself, as in
+`width: (#Button) => Int`, the call passes the record: `ok.width()`.
+
 ## Method-style record fields
 
 Records can carry lambda values that are called with the receiver:

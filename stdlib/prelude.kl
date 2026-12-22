@@ -11,3 +11,10 @@ enum Option<a> {
   case Some(value: a)
   case None
 }
+
+// Tuples: `(a, b)` is `__Tuple2(a, b)`, in types and patterns too.
+enum __Tuple2<a, b> { case __Tuple2(_1: a, _2: b) }
+enum __Tuple3<a, b, c> { case __Tuple3(_1: a, _2: b, _3: c) }
+enum __Tuple4<a, b, c, d> { case __Tuple4(_1: a, _2: b, _3: c, _4: d) }
+enum __Tuple5<a, b, c, d, e> { case __Tuple5(_1: a, _2: b, _3: c, _4: d, _5: e) }
+enum __Tuple6<a, b, c, d, e, f> { case __Tuple6(_1: a, _2: b, _3: c, _4: d, _5: e, _6: f) }

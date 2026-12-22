@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use klassic_span::{Diagnostic, DiagnosticKind, Severity, Span};
 use klassic_syntax::{
     ExitKind, Expr, FloatLiteralKind, IntLiteralKind, RecordField, StringPart, TypeAnnotation,
-    TypeClassConstraint, TypeClassMethod,
+    TypeClassConstraint, TypeClassMethod, is_tuple_name,
 };
 
 /// Pattern for every numeric `Type`, for matches that must stay exhaustive.
@@ -1768,7 +1768,10 @@ impl TypeChecker {
                     match self.infer_expr(expression) {
                         Ok(ty) => last = ty,
                         Err(error) => {
-                            errors.push(error);
+                            // Each part of a tuple reports the same mistake.
+                            if errors.last() != Some(&error) {
+                                errors.push(error);
+                            }
                             if errors.len() == MAX_REPORTED_ERRORS
                                 || !self.forget_failed(expression, scopes, constraints)
                             {
@@ -4755,7 +4758,16 @@ impl TypeChecker {
             (name == field_name).then(|| {
                 let ty = substitute_generics(ty, &substitutions);
                 match ty {
-                    Type::Function(params, result) if !params.is_empty() => {
+                    // A method: the call passes the record as `this`.
+                    Type::Function(params, result)
+                        if match params.first() {
+                            Some(Type::Dynamic) => true,
+                            Some(Type::Record(name, _) | Type::Named(name)) => {
+                                name.trim_start_matches('#') == record_name
+                            }
+                            _ => false,
+                        } =>
+                    {
                         Type::Function(params[1..].to_vec(), result)
                     }
                     other => other,
@@ -4956,135 +4968,152 @@ impl TypeChecker {
             .filter(|arm| arm.guard.is_none())
             .map(|arm| &arm.pattern)
             .collect();
-        let substitutions: HashMap<String, Type> = schema
-            .type_params
-            .iter()
-            .cloned()
-            .zip(enum_args.iter().cloned())
-            .collect();
-        // A variant is covered when it is matched and — for a single-field
-        // variant — its payload sub-patterns are themselves exhaustive, so a
-        // refutable payload (`case Wrap(1)`) or a nested constructor
-        // (`case Full(Full(x))`) that leaves part of the variant unhandled is
-        // reported as missing. Multi-field variants keep the lenient
-        // presence-covers behavior (full matrix coverage is future work).
-        let missing: Vec<&str> = schema
+        let rows: Vec<Vec<&klassic_syntax::Pattern>> =
+            patterns.iter().map(|pattern| vec![*pattern]).collect();
+        let missing: Vec<String> = schema
             .variants
             .iter()
-            .filter(|(variant, field_types)| {
-                let variant_args: Vec<&[klassic_syntax::Pattern]> = patterns
-                    .iter()
-                    .filter_map(|pattern| match pattern {
-                        klassic_syntax::Pattern::Constructor { name, args, .. }
-                            if name == variant =>
-                        {
-                            Some(args.as_slice())
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                if variant_args.is_empty() {
-                    return true; // variant never matched
-                }
-                if field_types.is_empty() {
-                    return false; // nullary variant: presence covers it
-                }
-                if variant_args
-                    .iter()
-                    .any(|args| args.iter().all(pattern_is_irrefutable))
-                {
-                    return false; // an irrefutable-payload arm fully covers it
-                }
-                if field_types.len() == 1 {
-                    let field_type = substitute_generics(&field_types[0], &substitutions);
-                    let field_patterns: Vec<&klassic_syntax::Pattern> =
-                        variant_args.iter().map(|args| &args[0]).collect();
-                    return !self.patterns_cover(&field_patterns, &field_type);
-                }
-                false // multi-field: leniently considered covered
+            .filter_map(|(variant, fields)| {
+                let example =
+                    self.uncovered_variant(&rows, variant, &schema, fields, &enum_args, &[])?;
+                // Tuples have one variant, so naming it would say nothing.
+                Some(if is_tuple_name(variant) {
+                    example.join("")
+                } else {
+                    variant.clone()
+                })
             })
-            .map(|(variant, _)| variant.as_str())
             .collect();
         if missing.is_empty() {
             Ok(())
         } else {
+            let shown = if is_tuple_name(&enum_name) {
+                "a tuple".to_string()
+            } else {
+                format!("`{enum_name}`")
+            };
             Err(type_error(
                 span,
                 format!(
-                    "match on `{enum_name}` is not exhaustive: missing {}",
+                    "match on {shown} is not exhaustive: missing {}",
                     missing.join(", ")
                 ),
             ))
         }
     }
 
-    /// Whether `patterns` exhaustively cover every value of `ty`, used to
-    /// check a constructor variant's payload sub-patterns recursively. A
-    /// wildcard or variable covers everything; a `Bool` needs both `true` and
-    /// `false`; an enum needs every variant covered (recursing into
-    /// single-field payloads); any other type (`Int`, `String`, ...) is only
-    /// covered by a wildcard/variable.
+    /// Whether `patterns` cover every value of `ty`.
     fn patterns_cover(&self, patterns: &[&klassic_syntax::Pattern], ty: &Type) -> bool {
+        let rows: Vec<Vec<&klassic_syntax::Pattern>> =
+            patterns.iter().map(|pattern| vec![*pattern]).collect();
+        self.uncovered(&rows, std::slice::from_ref(ty)).is_none()
+    }
+
+    /// Values of `types`, as patterns, that none of `rows` matches, each row
+    /// having one pattern for each type. `None` when every value is matched.
+    fn uncovered(
+        &self,
+        rows: &[Vec<&klassic_syntax::Pattern>],
+        types: &[Type],
+    ) -> Option<Vec<String>> {
         use klassic_syntax::Pattern;
-        if patterns
-            .iter()
-            .any(|p| matches!(p, Pattern::Wildcard { .. } | Pattern::Variable { .. }))
-        {
-            return true;
+        let Some((first, rest)) = types.split_first() else {
+            return rows.is_empty().then(Vec::new);
+        };
+        // The rows left for a first value that no pattern but a name matches.
+        let open_rows = || -> Vec<Vec<&Pattern>> {
+            rows.iter()
+                .filter(|row| pattern_is_irrefutable(row[0]))
+                .map(|row| row[1..].to_vec())
+                .collect()
+        };
+        let starting_with = |value: &str, others: Vec<String>| {
+            let mut example = vec![value.to_string()];
+            example.extend(others);
+            example
+        };
+        if rows.iter().all(|row| pattern_is_irrefutable(row[0])) {
+            let others = self.uncovered(&open_rows(), rest)?;
+            return Some(starting_with("_", others));
         }
-        match self.resolve(ty) {
-            Type::Bool => {
-                let has_true = patterns
+        match self.resolve(first) {
+            Type::Bool => [true, false].into_iter().find_map(|wanted| {
+                let left: Vec<Vec<&Pattern>> = rows
                     .iter()
-                    .any(|p| matches!(p, Pattern::LiteralBool { value: true, .. }));
-                let has_false = patterns
-                    .iter()
-                    .any(|p| matches!(p, Pattern::LiteralBool { value: false, .. }));
-                has_true && has_false
-            }
-            Type::Enum(enum_name, enum_args) => {
-                let Some(schema) = self.enum_schemas.get(&enum_name).cloned() else {
-                    return false;
-                };
-                let substitutions: HashMap<String, Type> = schema
-                    .type_params
-                    .iter()
-                    .cloned()
-                    .zip(enum_args.iter().cloned())
+                    .filter(|row| match row[0] {
+                        Pattern::LiteralBool { value, .. } => *value == wanted,
+                        other => pattern_is_irrefutable(other),
+                    })
+                    .map(|row| row[1..].to_vec())
                     .collect();
-                schema.variants.iter().all(|(variant, field_types)| {
-                    let variant_args: Vec<&[Pattern]> = patterns
-                        .iter()
-                        .filter_map(|pattern| match pattern {
-                            Pattern::Constructor { name, args, .. } if name == variant => {
-                                Some(args.as_slice())
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    if variant_args.is_empty() {
-                        return false;
-                    }
-                    if field_types.is_empty() {
-                        return true;
-                    }
-                    if variant_args
-                        .iter()
-                        .any(|args| args.iter().all(pattern_is_irrefutable))
-                    {
-                        return true;
-                    }
-                    if field_types.len() == 1 {
-                        let field_type = substitute_generics(&field_types[0], &substitutions);
-                        let field_patterns: Vec<&Pattern> =
-                            variant_args.iter().map(|args| &args[0]).collect();
-                        return self.patterns_cover(&field_patterns, &field_type);
-                    }
-                    true
+                let others = self.uncovered(&left, rest)?;
+                Some(starting_with(&wanted.to_string(), others))
+            }),
+            Type::Enum(enum_name, enum_args) if self.enum_schemas.contains_key(&enum_name) => {
+                let schema = &self.enum_schemas[&enum_name];
+                schema.variants.iter().find_map(|(variant, fields)| {
+                    self.uncovered_variant(rows, variant, schema, fields, &enum_args, rest)
                 })
             }
-            _ => false,
+            _ => {
+                let others = self.uncovered(&open_rows(), rest)?;
+                Some(starting_with("_", others))
+            }
         }
+    }
+
+    /// `uncovered` for first values that are of one variant.
+    fn uncovered_variant(
+        &self,
+        rows: &[Vec<&klassic_syntax::Pattern>],
+        variant: &str,
+        schema: &EnumSchema,
+        fields: &[Type],
+        enum_args: &[Type],
+        rest: &[Type],
+    ) -> Option<Vec<String>> {
+        use klassic_syntax::Pattern;
+        let anything = Pattern::Wildcard {
+            span: Span::new(0, 0),
+        };
+        let left: Vec<Vec<&Pattern>> = rows
+            .iter()
+            .filter_map(|row| {
+                let mut patterns: Vec<&Pattern> = match row[0] {
+                    Pattern::Constructor { name, args, .. } if name == variant => {
+                        args.iter().collect()
+                    }
+                    Pattern::Variable { .. } | Pattern::Wildcard { .. } => {
+                        vec![&anything; fields.len()]
+                    }
+                    _ => return None,
+                };
+                patterns.extend(&row[1..]);
+                Some(patterns)
+            })
+            .collect();
+        let substitutions: HashMap<String, Type> = schema
+            .type_params
+            .iter()
+            .cloned()
+            .zip(enum_args.iter().cloned())
+            .collect();
+        let mut types: Vec<Type> = fields
+            .iter()
+            .map(|field| substitute_generics(field, &substitutions))
+            .collect();
+        types.extend_from_slice(rest);
+        let mut example = self.uncovered(&left, &types)?;
+        let others = example.split_off(fields.len());
+        let shown = if is_tuple_name(variant) { "" } else { variant };
+        let whole = if fields.is_empty() {
+            shown.to_string()
+        } else {
+            format!("{shown}({})", example.join(", "))
+        };
+        let mut result = vec![whole];
+        result.extend(others);
+        Some(result)
     }
 
     /// Look up the enum owning `variant`, returning the enum name, its
@@ -6702,10 +6731,13 @@ fn collect_free_vars(ty: &Type, vars: &mut Vec<GenericVar>) {
 
 /// Whether a pattern matches every value of its scrutinee type.
 fn pattern_is_irrefutable(pattern: &klassic_syntax::Pattern) -> bool {
-    matches!(
-        pattern,
-        klassic_syntax::Pattern::Wildcard { .. } | klassic_syntax::Pattern::Variable { .. }
-    )
+    match pattern {
+        klassic_syntax::Pattern::Wildcard { .. } | klassic_syntax::Pattern::Variable { .. } => true,
+        klassic_syntax::Pattern::Constructor { name, args, .. } => {
+            is_tuple_name(name) && args.iter().all(pattern_is_irrefutable)
+        }
+        _ => false,
+    }
 }
 
 /// A user-facing, type-distinct key for a literal pattern, used to detect a
@@ -6861,6 +6893,13 @@ fn display_type_named(ty: &Type, namer: &mut TypeVarNamer) -> String {
                 .join(", ")
         ),
         Type::Enum(name, args) if args.is_empty() => name.clone(),
+        Type::Enum(name, args) if is_tuple_name(name) => format!(
+            "({})",
+            args.iter()
+                .map(|t| display_type_named(t, namer))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         Type::Enum(name, args) => format!(
             "{}<{}>",
             name,
