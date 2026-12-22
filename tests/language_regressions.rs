@@ -513,7 +513,6 @@ fn closures_keep_the_innermost_binding_of_a_captured_name() {
     check(&[Case {
         source: "val n = 3\nval captures = { val n = 100\n  (x) => x + n }\ncaptures(n)",
         expect: Expect::Value("103"),
-        aarch64_gap: true,
         ..Case::DEFAULT
     }]);
 }
@@ -776,7 +775,6 @@ fn instance_method_signature_is_checked_against_the_class() {
         },
         Case {
             source: "typeclass Show<'a> where { show: ('a) => String }\ninstance Show<Int> where { def show(x: Int): String = \"i\" }\ninstance Show<List<'a>> where Show<'a> { def show(xs: List<'a>): String = \"L\" }\nshow([1 2 3])",
-            aarch64_gap: true,
             expect: Expect::Value("L"),
             ..Case::DEFAULT
         },
@@ -1237,7 +1235,6 @@ fn placeholder_specs_are_covered_more_directly() {
         },
         Case {
             source: "def f(x) = _\nmap([1])(f(1))",
-            aarch64_gap: true,
             expect: Expect::Value("[1]"),
             ..Case::DEFAULT
         },
