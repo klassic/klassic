@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Klassic is a statically typed object-functional programming language implemented
 as a Rust 2024 Cargo workspace (crate version 0.10.0). The `klassic` executable is
 a native compiler that writes executables **byte by
-byte** — ELF64 on Linux x86_64, ad-hoc-signed Mach-O on Apple Silicon, PE64 on
+byte** — ELF64 on Linux x86_64 and arm64, ad-hoc-signed Mach-O on Apple Silicon, PE64 on
 Windows x86_64 — with no `cc`/`as`/`ld`/`codesign`/`link.exe` in the loop. The
 language has Hindley-Milner inference, algebraic data types with exhaustive
 `match`, row-polymorphic records, type classes (incl. higher-kinded), a standard
@@ -63,7 +63,7 @@ compiler: the C code is test-only.
 3. `klassic-syntax`: lexer, parser, untyped AST
 4. `klassic-rewrite`: placeholder desugaring and syntax normalization
 5. `klassic-types`: HM inference, record typing, typeclass constraints, proof checks
-6. `klassic-native`: native code generation (one generator, three targets — see
+6. `klassic-native`: native code generation (one generator, four targets — see
    below)
 7. Root `src/`: CLI argument handling (`src/cli.rs`), running a freshly built
    executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`),
@@ -103,7 +103,8 @@ external toolchain. One generator serves all targets
   `generator_gc.rs` (its side of the generational collector).
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.
-- `arm64_asm.rs` + `os_darwin.rs` — `Machine` for Apple Silicon.
+- `arm64_asm.rs` + `os_darwin.rs` — `Machine` for arm64. For Linux on arm64,
+  `os_linux.rs` translates system calls and stands in for the C library.
 - `x64_machine.rs` — `Machine` for x86-64, `X64<WINDOWS>`.
 - `windows_system.rs` — Windows versions of the directory and process
   primitives.

@@ -11,7 +11,7 @@
 //! to one CPU); consuming the previous remembered set concurrently added
 //! the same race there (`leftist_heap`). Both paths now decide again from
 //! the field's current value. These need a second CPU to fail.
-use super::linux_x86_64::build_and_run;
+use super::linux::build_and_run;
 use super::*;
 
 const CTOR_ARG: &str = "enum L { case N; case C(t: L, n: Int) }\n\

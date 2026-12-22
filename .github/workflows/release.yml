@@ -1,6 +1,6 @@
-# Tagging vX.Y.Z builds release binaries — a statically-linked Linux
-# binary (musl, so it runs on any x86_64 Linux without a Rust
-# toolchain), macOS binaries for Apple Silicon and Intel, and a
+# Tagging vX.Y.Z builds release binaries — statically-linked Linux
+# binaries for x86_64 and arm64 (musl, so they run on any Linux without a
+# Rust toolchain), macOS binaries for Apple Silicon and Intel, and a
 # Windows x86_64 klassic.exe — and attaches them to a GitHub Release.
 # Keep Cargo.toml's `version` in sync with the tag so
 # `klassic --version` matches the release. The release body comes from
@@ -26,7 +26,14 @@ env:
 
 jobs:
   release-linux:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -34,7 +41,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl
+          targets: ${{ matrix.target }}
 
       - name: Install musl tools
         run: sudo apt-get update && sudo apt-get install -y musl-tools clang
@@ -43,18 +50,18 @@ jobs:
         run: cargo test
 
       - name: Build static binary
-        run: cargo build --release --target x86_64-unknown-linux-musl
+        run: cargo build --release --target ${{ matrix.target }}
 
       - name: Package
         run: |
-          cp target/x86_64-unknown-linux-musl/release/klassic klassic
-          tar czf "klassic-${PACKAGE_VERSION}-x86_64-unknown-linux-musl.tar.gz" klassic
+          cp target/${{ matrix.target }}/release/klassic klassic
+          tar czf "klassic-${PACKAGE_VERSION}-${{ matrix.target }}.tar.gz" klassic
 
       - name: Smoke-test extracted Linux bundle
         run: |
           bundle_dir="${RUNNER_TEMP}/klassic-bundle"
           mkdir -p "$bundle_dir"
-          tar xzf "klassic-${PACKAGE_VERSION}-x86_64-unknown-linux-musl.tar.gz" -C "$bundle_dir"
+          tar xzf "klassic-${PACKAGE_VERSION}-${{ matrix.target }}.tar.gz" -C "$bundle_dir"
           printf 'println(42)\n' > "$bundle_dir/program.kl"
           "$bundle_dir/klassic" --gc-stress build "$bundle_dir/program.kl" -o "$bundle_dir/program"
           test "$("$bundle_dir/program")" = "42"

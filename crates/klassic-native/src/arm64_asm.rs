@@ -2,7 +2,9 @@
 //! encoder the Apple Silicon code generator writes through, together with the
 //! `PortableAsm` implementation the shared collector routines use.
 
-use super::{gc_generational, os};
+use super::{gc_generational, os, os_linux};
+use crate::NativeTarget;
+use crate::elf;
 use crate::gc_codegen::production::thread_offsets;
 use crate::gc_options::GcOptions;
 use crate::machine::*;
@@ -44,6 +46,15 @@ pub(crate) struct Assembler {
     /// The labels behind the thread routines of a program that can start
     /// threads.
     pub(super) mutators: Option<gc_generational::Mutators>,
+    /// Where `check_stack` goes when the stack is nearly used up.
+    pub(super) stack_overflow: Option<Label>,
+    /// The lowest address the stack may reach. With the generational collector
+    /// each thread's record has its own.
+    pub(super) stack_floor: Option<DataLabel>,
+    /// Whether the program is for Linux rather than macOS.
+    pub(super) linux: bool,
+    /// What a Linux program has instead of `imports`.
+    pub(super) linux_library: os_linux::Library,
 }
 
 /// The registers a barrier's slow path has to leave as it found them here.
@@ -85,7 +96,50 @@ pub(super) const BARRIER_SAVED: [Reg; 11] = [
     Reg::X12,
 ];
 
+/// What a function may use below the stack's lowest allowed address: room for
+/// the message, the collector and a routine's frame.
+pub(super) const STACK_MARGIN: u64 = 256 << 10;
+
+/// The stack of a thread the program starts.
+pub(super) const THREAD_STACK_BYTES: u64 = 8 << 20;
+
 impl Assembler {
+    /// Work out how far the main thread's stack may grow. Without a limit the
+    /// lowest address stays 0, which no check finds passed.
+    fn emit_initialize_stack_floor(&mut self) {
+        let done = self.new_label();
+        self.sub_sp_imm(16);
+        self.os_stack_limit();
+        self.branch(done, BranchKind::Conditional(Cond::Hs));
+        self.add_reg_sp_imm(Reg::X1, 0);
+        self.ldr_imm(Reg::X0, Reg::X1, 0);
+        // Linux says "no limit" with -1 and Darwin with the largest positive
+        // number, which leaves a negative address.
+        self.tst_reg(Reg::X0, Reg::X0);
+        self.branch(done, BranchKind::Conditional(Cond::Mi));
+        self.sub_reg(Reg::X0, Reg::X1, Reg::X0);
+        self.mov_imm64(Reg::X1, STACK_MARGIN);
+        self.add_reg(Reg::X0, Reg::X0, Reg::X1);
+        self.tst_reg(Reg::X0, Reg::X0);
+        self.branch(done, BranchKind::Conditional(Cond::Mi));
+        if let Some(floor) = self.stack_floor {
+            self.load_data_address(Reg::X1, floor);
+            self.str_imm(Reg::X0, Reg::X1, 0);
+        } else {
+            self.str_imm(Reg::X0, Reg::X28, thread_offsets().floor as u32);
+        }
+        self.bind(done);
+        self.add_sp_imm(16);
+    }
+
+    fn emit_stack_overflow_abort(&mut self) {
+        if let Some(entry) = self.stack_overflow {
+            self.bind(entry);
+            self.emit_write_rodata(STDERR_FD, b"klassic: stack overflow\n");
+            self.emit_exit(1);
+        }
+    }
+
     /// Preserve every live volatile register around a foreign clock call.
     /// Stack layout: 9 GPR pairs (144), all 32 Q registers (512), timespec (16).
     /// FP/LR have a separate frame record. Only x0 and flags change on return.
@@ -159,6 +213,9 @@ impl Assembler {
     /// Eager libSystem import through a GOT slot. IP0/x16 is caller-saved;
     /// callers preserve LR and any live volatile registers before this call.
     pub(super) fn call_import(&mut self, symbol: macho::ImportSymbol) {
+        if self.linux {
+            return self.linux_call_library(symbol);
+        }
         let slot = self
             .imports
             .iter()
@@ -1664,7 +1721,12 @@ impl Machine for Assembler {
     const ATOMIC_TEMPORARIES: &'static [Reg] = &[Reg::X10, Reg::X11, Reg::X12];
     const STAT_BUFFER_BYTES: u32 = os::STAT_BUFFER_BYTES;
     const PATH_BYTES: u32 = os::PATH_BYTES;
-    const DIRECTORY_NAME_OFFSET: u32 = os::DIRECTORY_NAME_OFFSET;
+    fn prepare_for(&mut self, target: NativeTarget) {
+        self.linux = target == NativeTarget::LinuxAarch64;
+    }
+    fn directory_name_offset(&self) -> u32 {
+        os::directory_name_offset(self.linux)
+    }
     fn shared(&mut self) -> &mut Self {
         self
     }
@@ -1743,6 +1805,9 @@ impl Machine for Assembler {
     /// dyld calls the `LC_MAIN` entry as a plain AAPCS64 call: x0 = argc,
     /// x1 = argv, x2 = envp, x3 = apple. They stay in callee-saved registers.
     fn capture_entry_arguments(&mut self) {
+        if self.linux {
+            return self.linux_capture_entry_arguments();
+        }
         self.mov_reg(Reg::X21, Reg::X0);
         self.mov_reg(Reg::X22, Reg::X1);
         self.mov_reg(Reg::X23, Reg::X2);
@@ -1772,6 +1837,17 @@ impl Machine for Assembler {
     /// `__DATA` mapping, with BSS kept separate from file-backed binding
     /// slots.
     fn into_executable(mut self) -> Vec<u8> {
+        self.emit_stack_overflow_abort();
+        if self.linux {
+            self.linux_emit_library();
+            self.finish();
+            return elf::write_arm64_executable(
+                self.code,
+                self.rodata,
+                &self.fixups,
+                self.bss_len as u64,
+            );
+        }
         self.finish();
         macho::write_executable(
             self.code,
@@ -1791,8 +1867,34 @@ impl Machine for Assembler {
     ) -> Collector<Self> {
         gc_generational::prepare(self, host, can_spawn, options)
     }
+    fn start_legacy(&mut self) {
+        self.stack_floor = Some(self.reserve_data_cells(1));
+        self.emit_initialize_stack_floor();
+    }
     fn start_collector(&mut self, collector: &Collector<Self>) {
         gc_generational::start(self, collector);
+        self.emit_initialize_stack_floor();
+    }
+    fn check_stack(&mut self) {
+        let overflow = match self.stack_overflow {
+            Some(label) => label,
+            None => {
+                let label = self.new_label();
+                self.stack_overflow = Some(label);
+                label
+            }
+        };
+        if let Some(floor) = self.stack_floor {
+            self.load_data_address(Reg::X16, floor);
+            self.ldr_imm(Reg::X16, Reg::X16, 0);
+        } else {
+            self.ldr_imm(Reg::X16, Reg::X28, thread_offsets().floor as u32);
+        }
+        self.word(0xeb30_63ff); // cmp sp, x16
+        let room = self.new_label();
+        self.branch(room, BranchKind::Conditional(Cond::Hs));
+        self.branch(overflow, BranchKind::Unconditional);
+        self.bind(room);
     }
     fn spawn_thread(&mut self, spawn: Label, entry: Label, frame_bytes: u32, cells: &[u32]) {
         self.mov_reg(Reg::X0, Reg::X29);

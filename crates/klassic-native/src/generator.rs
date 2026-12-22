@@ -54,8 +54,10 @@ mod generator_tables;
 mod generator_tail;
 #[path = "os_darwin.rs"]
 mod os;
+#[path = "os_linux.rs"]
+mod os_linux;
 
-pub(crate) use asm::Assembler as Darwin;
+pub(crate) use asm::Assembler as Arm64;
 use asm::*;
 use generator_calls::{GlobalUses, Hidden};
 use generator_closures::{ClosureDef, ClosureSet, is_closure_function, merge_closure_sets};
@@ -13483,6 +13485,7 @@ fn emit_program_boxing<M: Machine + Default>(
         statement_calls: statement_calls(expr),
         ..Emitter::default()
     };
+    emitter.asm.prepare_for(config.target);
     emitter.scopes.push(HashMap::new());
     emitter.lambda_bindings.push(HashMap::new());
     emitter.dict_bindings.push(HashMap::new());

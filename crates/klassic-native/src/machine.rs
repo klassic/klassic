@@ -14,6 +14,7 @@
 //!   `push_frame_record`, so the generator can count slots.
 //! - No operation changes a register it was not given, except as documented.
 
+use crate::NativeTarget;
 use crate::gc_codegen::production::{Data, Labels, MutatorHooks};
 use crate::gc_options::GcOptions;
 use crate::portable_asm::PortableAsm;
@@ -291,8 +292,6 @@ pub(crate) trait Machine: Sized {
     const STAT_BUFFER_BYTES: u32;
     /// Longest path the operating system accepts, final NUL included.
     const PATH_BYTES: u32;
-    /// Where a record of `OsCall::DirectoryEntries` keeps the name.
-    const DIRECTORY_NAME_OFFSET: u32;
     /// Whether `os_fork` starts processes. Otherwise `os_start_program` does.
     const COPIES_PROCESSES: bool = true;
     /// Whether `\` separates the parts of a path, as `/` does.
@@ -304,6 +303,12 @@ pub(crate) trait Machine: Sized {
     /// The one that names the directory for temporary files, `/tmp` if unset.
     /// `None` when the system has a call for it.
     const TEMPORARY_VARIABLE: Option<&'static str> = Some("TMPDIR");
+    /// Where a record of `OsCall::DirectoryEntries` keeps the name.
+    fn directory_name_offset(&self) -> u32;
+
+    /// The target the program is for, before anything is emitted. Matters to
+    /// a machine that serves more than one.
+    fn prepare_for(&mut self, _target: NativeTarget) {}
     fn shared(&mut self) -> &mut Self::Shared;
 
     // ---- labels and control flow

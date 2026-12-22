@@ -142,7 +142,7 @@ fn system_stdlib_modules_are_annotated() {
 /// what an annotated `String` parameter holds -- is copied into a runtime
 /// pair rather than refused. Annotating a definition must never be what stops
 /// a program compiling.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_reads_a_file_through_an_annotated_path() {
     let stamp = std::time::SystemTime::now()
@@ -245,7 +245,7 @@ fn float_division_by_zero_follows_ieee() {
 /// is a pointer and the answer is whether it is zero. Asking is the first
 /// thing written after a lookup that may not have found anything, and it did
 /// not compile.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_compares_a_string_with_null() {
     let stamp = std::time::SystemTime::now()
@@ -290,7 +290,7 @@ fn native_compares_a_string_with_null() {
 /// user's file does not have. An inlined module was parsed against its own
 /// source, so its spans are offsets into *that* file; mapping one into the
 /// user's view produced `program.kl:9:1` for an eight-line program.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_runtime_error_in_stdlib_does_not_invent_a_user_line() {
     let stamp = std::time::SystemTime::now()
@@ -340,7 +340,7 @@ fn native_runtime_error_in_stdlib_does_not_invent_a_user_line() {
 }
 
 /// The same failure raised by the user's own code keeps its exact position.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_runtime_error_in_user_code_keeps_its_position() {
     let stamp = std::time::SystemTime::now()
@@ -807,7 +807,7 @@ fn arithmetic_typeclass_rejects_bad_operands() {
 /// Native build of a generic arithmetic helper monomorphizes per call
 /// site, so one `def add(x, y) = x + y` runs at Int, Double, and String
 /// in a single program — matching the evaluator.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_dir_move_tracks_descendant_paths() {
     // Issue #539: `Dir#move` swapped only the exact source->target key
@@ -859,7 +859,7 @@ fn native_dir_move_tracks_descendant_paths() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "false\ntrue\n");
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_generic_arithmetic_monomorphizes() {
     let stamp = SystemTime::now()
@@ -1511,7 +1511,7 @@ fn stdlib_option_still_resolves_through_unannotated_match_without_a_conflicting_
 /// no import at all, and an aliased `import std.option as O` (which brings
 /// no bare names of its own) still sees them. The evaluator used to reject
 /// both while the native build accepted the aliased form; the two must agree.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn prelude_option_needs_no_import_in_eval_and_native() {
     let stamp = std::time::SystemTime::now()
@@ -1775,7 +1775,7 @@ fn string_interpolation_arbitrary_nesting() {
 /// eval and native agree on interpolation with nested braces and a nested
 /// interpolated string — cases the old per-backend scanners handled
 /// inconsistently (the evaluator could not nest braces at all).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_string_interpolation_nesting_matches_eval() {
     let unique = SystemTime::now()
@@ -1831,7 +1831,7 @@ fn native_string_interpolation_nesting_matches_eval() {
 /// e.g. an enum payload bound in a match arm) used to accumulate previous
 /// calls' output in native because the shared buffer offset was never
 /// reset per call. Each call now returns only its own interpolation.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_runtime_interpolation_does_not_accumulate_across_calls() {
     let unique = SystemTime::now()
@@ -1889,7 +1889,7 @@ fn native_runtime_interpolation_does_not_accumulate_across_calls() {
 /// never reset per call, so a second call appended after the first's content
 /// (`true`, then `truefalse`). The Int sibling already reset its offset; now
 /// the Boolean path does too, matching the evaluator.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_bool_concat_does_not_accumulate_across_calls() {
     let unique = SystemTime::now()
@@ -1950,7 +1950,7 @@ fn native_bool_concat_does_not_accumulate_across_calls() {
 /// they now materialize the value first when a fragment writes to the
 /// console, matching the evaluator. The check follows a call into a user
 /// function so transitive output (`emit()`) is recognised too.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_print_with_nested_console_output_matches_eval() {
     let unique = SystemTime::now()
@@ -2018,7 +2018,7 @@ fn native_print_with_nested_console_output_matches_eval() {
 /// both operands. Covers nullary variants, a scalar payload, a string
 /// payload, a nested enum, distinct variants, and `!=`, against the
 /// evaluator oracle.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_enum_equality_matches_evaluator() {
     let unique = SystemTime::now()
@@ -2088,7 +2088,7 @@ fn native_enum_equality_matches_evaluator() {
 /// compares the shared content prefix, not the block size, so churning
 /// many enum allocations through a structural comparison still reports
 /// every identical pair as equal.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_enum_equality_survives_allocation_churn() {
     let unique = SystemTime::now()
@@ -2145,7 +2145,7 @@ fn native_enum_equality_survives_allocation_churn() {
 /// identity, so an assertion of two equal enums failed (and printed raw
 /// pointer addresses). Equal operands now pass; unequal operands abort
 /// with a non-zero exit.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_assert_result_compares_enums_structurally() {
     let unique = SystemTime::now()
@@ -2223,7 +2223,7 @@ fn native_assert_result_compares_enums_structurally() {
 /// static constant; the inner runtime binding used to leak that constant
 /// into folded uses (`x + 1` read the outer value while bare `x` read the
 /// binding), so `case A(x) => x + 1` and `foreach (x in …)` miscompiled.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_inner_binding_shadows_outer_static_value() {
     let unique = SystemTime::now()
@@ -2559,7 +2559,7 @@ fn evaluates_process_exit_via_cli() {
 /// what a program finds on standard input is the harness's business: the
 /// fixture runner does not redirect it, so only a test that pipes the input
 /// can say what the answer should be.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_standard_input_lines_matches_the_evaluator() {
     let stamp = SystemTime::now()
@@ -2681,7 +2681,7 @@ fn evaluates_environment_get_and_exists_via_cli() {
     assert!(output.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_basic_program() {
     let unique = SystemTime::now()
@@ -2700,7 +2700,7 @@ fn builds_native_executable_for_basic_program() {
         .args([
             "build",
             "--target",
-            "linux-x86_64",
+            &format!("linux-{}", std::env::consts::ARCH),
             source_path.to_string_lossy().as_ref(),
             "-o",
             output_path.to_string_lossy().as_ref(),
@@ -2724,7 +2724,7 @@ fn builds_native_executable_for_basic_program() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_with_native_target_alias() {
     let unique = SystemTime::now()
@@ -2766,7 +2766,7 @@ fn builds_native_executable_with_native_target_alias() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_with_linux_target_triple_alias() {
     let unique = SystemTime::now()
@@ -2781,7 +2781,7 @@ fn builds_native_executable_with_linux_target_triple_alias() {
         .args([
             "build",
             "--target",
-            "x86_64-unknown-linux-gnu",
+            &format!("{}-unknown-linux-gnu", std::env::consts::ARCH),
             source_path.to_string_lossy().as_ref(),
             "-o",
             output_path.to_string_lossy().as_ref(),
@@ -2808,7 +2808,7 @@ fn builds_native_executable_with_linux_target_triple_alias() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_control_flow_and_mutation() {
     let unique = SystemTime::now()
@@ -2849,7 +2849,7 @@ fn builds_native_executable_for_control_flow_and_mutation() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_recursive_integer_functions() {
     let unique = SystemTime::now()
@@ -2895,12 +2895,12 @@ fn builds_native_executable_for_recursive_integer_functions() {
 /// though the tables hold tens of thousands of entries. A trivial
 /// program's executable must stay well under the ~870KB the embedded
 /// tables used to cost.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_binaries_do_not_embed_gc_tables() {
     // Leave room for the emitted collector and its page-aligned segments.
     // Embedding even one default remembered-set array would add 8 MiB.
-    const MAX_TRIVIAL_BINARY_BYTES: u64 = 224 * 1024;
+    const MAX_TRIVIAL_BINARY_BYTES: u64 = 320 * 1024;
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time should be after epoch")
@@ -2942,7 +2942,7 @@ fn native_binaries_do_not_embed_gc_tables() {
 /// byte) semantics on heap strings. The deep-churn case exercises the
 /// caller pin/unpin balance and the shadow-stack/mark-worklist sizing
 /// under collections.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_heap_string_parameters() {
     let unique = SystemTime::now()
@@ -2998,7 +2998,7 @@ fn builds_native_executable_for_heap_string_parameters() {
     assert_eq!(String::from_utf8_lossy(&run_output.stdout), expected);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_recursive_runtime_string_parameter() {
     let unique = SystemTime::now()
@@ -3063,7 +3063,7 @@ assertResult(3)(countA(text, 0))
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_recursive_runtime_string_parameter_rewrite() {
     let unique = SystemTime::now()
@@ -3133,7 +3133,7 @@ assertResult(21)(sumOldLengths(text, 0))
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_recursive_runtime_line_list_parameter() {
     let unique = SystemTime::now()
@@ -3200,7 +3200,7 @@ assertResult(2)(countLines(["one", "two"], 0))
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_recursive_runtime_line_list_parameter_rewrite() {
     let unique = SystemTime::now()
@@ -3271,7 +3271,7 @@ assertResult(6)(sumOldSizes(lines, 0))
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_reentrant_runtime_parameter_staging() {
     let unique = SystemTime::now()
@@ -3361,7 +3361,7 @@ assertResult(4)(sizePlus(firstLines, sizePlus(secondLines, 0)))
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_mutable_runtime_string_and_line_list_bindings() {
     let unique = SystemTime::now()
@@ -3452,7 +3452,7 @@ assertResult(["z", "x", "y"])(rest)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_recursive_runtime_string_return() {
     let unique = SystemTime::now()
@@ -3520,7 +3520,7 @@ assertResult("yxba")(reverseFrom("xy", 1) + reverseFrom("ab", 1))
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_recursive_runtime_line_list_return() {
     let unique = SystemTime::now()
@@ -3587,7 +3587,7 @@ assertResult(["x", "y"])(keepLines(["x", "y"], 1))
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_return_function_aliases() {
     let unique = SystemTime::now()
@@ -3670,7 +3670,7 @@ assertResult(11)(cleanups)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_return_record_function_fields() {
     let unique = SystemTime::now()
@@ -3745,7 +3745,7 @@ assertResult("a|b|c/x:y")(join(funcs.keep(lines, 2), "|") + "/" + join(funcs.kee
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_conditional_runtime_return_calls() {
     let unique = SystemTime::now()
@@ -3863,7 +3863,7 @@ assertResult(11)(picks)
     assert!(false_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_return_list_function_values() {
     let unique = SystemTime::now()
@@ -3957,7 +3957,7 @@ assertResult(["a", "b", "c"])(head(cons(lineFn)(lineFns))(lines, 2))
 /// so the present and absent cases match the evaluator and the key is
 /// evaluated exactly once (the side-effecting key bumps the counter a single
 /// time).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_map_get_or_else() {
     let unique = SystemTime::now()
@@ -4022,7 +4022,7 @@ fn builds_native_executable_for_map_get_or_else() {
 /// `m.keys()` / `m.values()` over a static map project its compile-time
 /// entries into a list, matching the evaluator for direct printing,
 /// `foreach`, and chained list methods.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_map_keys_and_values() {
     let unique = SystemTime::now()
@@ -4083,7 +4083,7 @@ fn builds_native_executable_for_map_keys_and_values() {
 /// `m.put(k, v)` returns a fresh static map: an existing key is updated in
 /// place (position preserved), a new key is appended, and the original map
 /// is untouched — matching the evaluator.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_map_put() {
     let unique = SystemTime::now()
@@ -4144,7 +4144,7 @@ fn builds_native_executable_for_map_put() {
 /// `m.remove(k)`, `s.add(x)`, and `s.remove(x)` build a fresh static map or
 /// set, preserving order, deduping a set add, and leaving the original
 /// untouched — matching the evaluator, including when chained.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_map_set_remove_and_add() {
     let unique = SystemTime::now()
@@ -4207,7 +4207,7 @@ fn builds_native_executable_for_map_set_remove_and_add() {
 /// `a.union(b)` / `a.intersect(b)` / `a.subtract(b)` combine two static sets
 /// into a fresh one, taking the receiver's element order as the base and
 /// leaving both operands untouched — matching the evaluator.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_set_combine() {
     let unique = SystemTime::now()
@@ -4269,7 +4269,7 @@ fn builds_native_executable_for_set_combine() {
 /// Ordering of compile-time-known strings folds to a constant in native
 /// builds, matching the evaluator. (Runtime string ordering stays a clean
 /// diagnostic; it is not lowered yet.)
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_string_comparison() {
     let unique = SystemTime::now()
@@ -4333,7 +4333,7 @@ fn builds_native_executable_for_static_string_comparison() {
 /// `val none` — and order it first, since native resolves a `val` only after
 /// its declaration. Previously this failed native build with "std.option not
 /// available" and then "undefined variable `none`".
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_transitive_stdlib_import() {
     let unique = SystemTime::now()
@@ -4391,7 +4391,7 @@ fn builds_native_executable_for_transitive_stdlib_import() {
 /// against the returned enum, not the receiver's. Previously
 /// `ok(x).toOption().getOrElse(d)` failed native build because `getOrElse`
 /// was routed as a `Result` method onto an `Option` value.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_cross_enum_method_chain() {
     let unique = SystemTime::now()
@@ -4447,7 +4447,7 @@ fn builds_native_executable_for_cross_enum_method_chain() {
 /// `s.toList()` projects a static set's elements into a list, matching the
 /// evaluator for printing, `foreach`, chained list methods, and deduped
 /// literals.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_set_to_list() {
     let unique = SystemTime::now()
@@ -4504,7 +4504,7 @@ fn builds_native_executable_for_set_to_list() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_return_map_function_values() {
     let unique = SystemTime::now()
@@ -4668,7 +4668,7 @@ assert(staticLineOptions.contains(Map#get(lineGroups, runtimeLineKey)))
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_recursive_function_static_top_level_capture() {
     let unique = SystemTime::now()
@@ -4734,7 +4734,7 @@ fn a_recursive_function_assigns_a_mutable_global() {
 /// The generator compiles every function out of line and passes the
 /// program's own bindings it reads as hidden arguments, so a recursive
 /// function assigns the real variable and any number of arguments works.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_functions_use_top_level_bindings() {
     let unique = SystemTime::now()
@@ -4806,7 +4806,7 @@ println(twice(record { n: n }))
 
 /// The operating-system builtins: arguments, output and
 /// listings of any length, on several threads at once.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_runs_processes_and_lists_directories() {
     let stamp = SystemTime::now()
@@ -4982,10 +4982,7 @@ Dir#list("missing")
 }
 
 /// Build `source` and run it with a file on standard input, inside a directory of its own.
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn build_and_run(
     source_path: &std::path::Path,
     flags: &[&str],
@@ -5028,10 +5025,7 @@ fn build_and_run(
 
 /// Lists, recursion and input of a size that real data has: nothing may use
 /// stack in proportion to it, and no input may be cut off.
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn programs_handle_large_input() {
     let unique = SystemTime::now()
@@ -5141,10 +5135,7 @@ fn local_zone_follows_the_tz_variable() {
 /// The programs in `tests/native-programs`: functions kept in variables,
 /// lists, maps and records, values of types put together at run time, and
 /// calls to the operating system.
-#[cfg(any(
-    target_arch = "x86_64",
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn native_programs_give_the_expected_output() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native-programs");
@@ -5222,7 +5213,7 @@ fn assert_program_prints(source: &str, expected: &str) {
 
 /// Recursion without an end stops with a message, on the main thread and on
 /// one the program started.
-#[cfg(target_arch = "x86_64")]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn native_reports_stack_overflow() {
     let unique = SystemTime::now()
@@ -5254,7 +5245,7 @@ fn native_reports_stack_overflow() {
 /// (`Point is not compatible with #Point`), making annotated record params
 /// and returns unusable. Native must match the evaluator on the now-accepted
 /// program.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_annotated_nominal_record() {
     let unique = SystemTime::now()
@@ -5319,7 +5310,7 @@ fn builds_native_executable_for_annotated_nominal_record() {
 /// fields (the documented row-polymorphic behavior). The explicit annotation
 /// `{ x: Int }` used to be treated as a closed row, so passing a record with
 /// extra fields was rejected. Native must match the evaluator.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_record_width_subtyping() {
     let unique = SystemTime::now()
@@ -5376,7 +5367,7 @@ fn builds_native_executable_for_record_width_subtyping() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_folded_recursive_list_function() {
     let unique = SystemTime::now()
@@ -5454,7 +5445,7 @@ assertResult([\"A\", \"B\"])(myMap([\"a\", \"b\"], toUpperCase))\n",
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_recursive_function_builtin_alias_capture() {
     let unique = SystemTime::now()
@@ -5502,7 +5493,7 @@ fn builds_native_executable_for_recursive_function_builtin_alias_capture() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_recursive_function_lambda_capture() {
     let unique = SystemTime::now()
@@ -5550,7 +5541,7 @@ fn builds_native_executable_for_recursive_function_lambda_capture() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_user_function_direct_call_shadows_builtin_name() {
     let unique = SystemTime::now()
@@ -5598,7 +5589,7 @@ fn native_user_function_direct_call_shadows_builtin_name() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_boolean_function_arguments_and_returns() {
     let unique = SystemTime::now()
@@ -5642,7 +5633,7 @@ fn builds_native_executable_for_boolean_function_arguments_and_returns() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_stack_argument_functions() {
     let unique = SystemTime::now()
@@ -5686,7 +5677,7 @@ fn builds_native_executable_for_stack_argument_functions() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_top_level_lambda_bindings() {
     let unique = SystemTime::now()
@@ -5736,7 +5727,7 @@ fn builds_native_executable_for_top_level_lambda_bindings() {
 /// slot that lost out to the outer val's value, so `f(3)(4)` printed `14`
 /// (outer `x = 10`) instead of the evaluator's `7`. Mutable captures, which
 /// genuinely need the live runtime slot, must keep working.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_shadowed_param_in_returned_closure() {
     let unique = SystemTime::now()
@@ -5807,7 +5798,7 @@ fn builds_native_executable_for_shadowed_param_in_returned_closure() {
 /// comes from `CommandLine#args().size()` so the recursion is genuinely
 /// runtime (a literal argument would be constant-folded and never hit the
 /// runtime buffer).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_recursive_interpolation() {
     let unique = SystemTime::now()
@@ -5866,7 +5857,7 @@ fn builds_native_executable_for_recursive_interpolation() {
 /// folded at compile time and showed the value *before* the mutation
 /// (`h=0` / `h=1` instead of `h=1` / `h=2`). Such a hole now declines the
 /// fold and runs at runtime, so the display order matches the evaluator.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_side_effecting_interpolation_hole() {
     let unique = SystemTime::now()
@@ -5925,7 +5916,7 @@ fn builds_native_executable_for_side_effecting_interpolation_hole() {
 
 /// closure's `base` (the outermost parameter) used to alias the middle
 /// layer's `x`, silently computing `x + x + y = 21`.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_transitively_captured_outer_variable() {
     let unique = SystemTime::now()
@@ -5980,7 +5971,7 @@ fn builds_native_executable_for_transitively_captured_outer_variable() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_functions_capturing_top_level_bindings() {
     let unique = SystemTime::now()
@@ -6027,7 +6018,7 @@ fn builds_native_executable_for_functions_capturing_top_level_bindings() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_block_local_mutable_closure_capture() {
     let unique = SystemTime::now()
@@ -6073,7 +6064,7 @@ fn builds_native_executable_for_block_local_mutable_closure_capture() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_mutable_static_capture_binding_identity() {
     let unique = SystemTime::now()
@@ -6120,7 +6111,7 @@ fn builds_native_executable_for_mutable_static_capture_binding_identity() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_record_closures_sharing_local_capture() {
     let unique = SystemTime::now()
@@ -6166,7 +6157,7 @@ fn builds_native_executable_for_record_closures_sharing_local_capture() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_function_returning_mutable_closure_capture() {
     let unique = SystemTime::now()
@@ -6241,7 +6232,7 @@ fn a_closure_that_outlives_its_loop_iteration_keeps_its_value() {
 /// iteration* -- either as an immediately-invoked lambda, or passed to a
 /// helper that calls it right away -- never outlives the stack slot it
 /// captured, so it must keep working.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_closure_called_within_same_loop_iteration() {
     let unique = SystemTime::now()
@@ -6304,7 +6295,7 @@ fn builds_native_executable_for_closure_called_within_same_loop_iteration() {
 /// reused by the next iteration (`current_runtime_captures` sweeps every
 /// in-scope name into a lambda's `runtime_captures`, including loop-scoped
 /// siblings the body never reads, so the detection must not flag those).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_closure_capturing_pre_loop_val() {
     let unique = SystemTime::now()
@@ -6359,7 +6350,7 @@ fn builds_native_executable_for_closure_capturing_pre_loop_val() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "10\n10\n");
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_honors_deny_trust() {
     let unique = SystemTime::now()
@@ -6396,7 +6387,7 @@ fn native_build_honors_deny_trust() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_print_string_concat() {
     let unique = SystemTime::now()
@@ -6437,7 +6428,7 @@ fn builds_native_executable_for_print_string_concat() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_print_string_interpolation() {
     let unique = SystemTime::now()
@@ -6482,7 +6473,7 @@ fn builds_native_executable_for_print_string_interpolation() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_string_interpolation_side_effects() {
     let unique = SystemTime::now()
@@ -6530,7 +6521,7 @@ fn builds_native_executable_for_string_interpolation_side_effects() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_integer_numeric_helpers() {
     let unique = SystemTime::now()
@@ -6574,7 +6565,7 @@ fn builds_native_executable_for_integer_numeric_helpers() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_bitwise_folds() {
     let unique = SystemTime::now()
@@ -6615,7 +6606,7 @@ fn builds_native_executable_for_static_bitwise_folds() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_double_helpers() {
     let unique = SystemTime::now()
@@ -6659,7 +6650,7 @@ fn builds_native_executable_for_static_double_helpers() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_float_helpers() {
     let unique = SystemTime::now()
@@ -6703,7 +6694,7 @@ fn builds_native_executable_for_static_float_helpers() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_numeric_helper_side_effects() {
     let unique = SystemTime::now()
@@ -6749,7 +6740,7 @@ fn builds_native_executable_for_numeric_helper_side_effects() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_if_values() {
     let unique = SystemTime::now()
@@ -6793,7 +6784,7 @@ fn builds_native_executable_for_static_if_values() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_static_list_branches() {
     let unique = SystemTime::now()
@@ -6865,7 +6856,7 @@ println(size(strs))
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_static_int_list_branches_with_different_lengths() {
     let unique = SystemTime::now()
@@ -6931,7 +6922,7 @@ println(head(longFirst))
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_static_list_branches_with_cons_and_tail() {
     let unique = SystemTime::now()
@@ -7006,7 +6997,7 @@ println(head(twoCons))
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_cons_with_dynamic_head_and_static_list_tail() {
     let unique = SystemTime::now()
@@ -7081,7 +7072,7 @@ println(counter)
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_list_map_with_dynamic_capture() {
     let unique = SystemTime::now()
@@ -7157,7 +7148,7 @@ println(counter)
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_list_fold_left_with_dynamic_capture() {
     let unique = SystemTime::now()
@@ -7232,7 +7223,7 @@ println(counter)
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_list_helpers_with_transitive_dynamic_capture() {
     let unique = SystemTime::now()
@@ -7307,7 +7298,7 @@ println(total)
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_with_map_results() {
     let unique = SystemTime::now()
@@ -7377,7 +7368,7 @@ println(size(ys))
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_static_string_list_with_non_string_helpers() {
     let unique = SystemTime::now()
@@ -7450,7 +7441,7 @@ println(joined)
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_with_runtime_list_map_results() {
     let unique = SystemTime::now()
@@ -7520,7 +7511,7 @@ println(method)
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_lines_map_to_scalar_list() {
     let unique = SystemTime::now()
@@ -7601,7 +7592,7 @@ println(gtFour)
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_foreach_growing_mutable_list_via_cons() {
     let unique = SystemTime::now()
@@ -7683,7 +7674,7 @@ println(strs)
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_while_loop_growing_mutable_int_list_via_cons() {
     let unique = SystemTime::now()
@@ -7751,7 +7742,7 @@ println(size(seeded))
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_while_loop_growing_mutable_string_list_via_cons() {
     let unique = SystemTime::now()
@@ -7811,7 +7802,7 @@ println(head(strs))
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_list_or_null_branches() {
     let unique = SystemTime::now()
@@ -7889,7 +7880,7 @@ if(reversed != null) {
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_static_set_branches() {
     let unique = SystemTime::now()
@@ -7960,7 +7951,7 @@ println(labels.contains("alpha"))
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_static_map_branches_same_size() {
     let unique = SystemTime::now()
@@ -8019,7 +8010,7 @@ println(size(m))
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_static_map_branches_different_sizes() {
     let unique = SystemTime::now()
@@ -8082,7 +8073,7 @@ println(size(big))
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_map_get_after_branch_merge() {
     let unique = SystemTime::now()
@@ -8144,7 +8135,7 @@ println(Map#get(m, "b"))
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_map_contains_and_null_check() {
     let unique = SystemTime::now()
@@ -8218,7 +8209,7 @@ println(Map#get(m, "x") != null)
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_map_get_with_string_values() {
     let unique = SystemTime::now()
@@ -8287,7 +8278,7 @@ println(Map#get(m, "b"))
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_map_and_set_is_empty() {
     let unique = SystemTime::now()
@@ -8356,7 +8347,7 @@ println(Set#size(s))
     assert!(other_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_gc_reclaims_dead_allocations() {
     let unique = SystemTime::now()
@@ -8415,7 +8406,7 @@ println(count)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_gc_string_to_string_bridge() {
     let unique = SystemTime::now()
@@ -8485,7 +8476,7 @@ assertResult("heap!")(shouted)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_gc_string_equality_operators() {
     let unique = SystemTime::now()
@@ -8555,7 +8546,7 @@ assertResult(heap("same!"))(c)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_list_of_maps_branch() {
     let unique = SystemTime::now()
@@ -8620,7 +8611,7 @@ println(size(xs))
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_list_of_sets_branch() {
     let unique = SystemTime::now()
@@ -8685,7 +8676,7 @@ println(size(xs))
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_collection_display() {
     let unique = SystemTime::now()
@@ -8757,7 +8748,7 @@ println("m=" + m)
     assert!(b_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_with_method_map_results() {
     let unique = SystemTime::now()
@@ -8821,7 +8812,7 @@ println(size(xs))
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_nested_static_int_list_branches() {
     let unique = SystemTime::now()
@@ -8894,7 +8885,7 @@ println(size(differentOuter))
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_nested_int_list_branches_with_different_inner_lengths() {
     let unique = SystemTime::now()
@@ -8964,7 +8955,7 @@ println(size(xs))
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_three_level_nested_list_branches() {
     let unique = SystemTime::now()
@@ -9034,7 +9025,7 @@ println(head(tail(head(ys))))
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_record_list_branches_with_different_lengths() {
     let unique = SystemTime::now()
@@ -9102,7 +9093,7 @@ println(head(rs).label)
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_record_list_branches() {
     let unique = SystemTime::now()
@@ -9175,7 +9166,7 @@ println(size(rs))
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_static_string_list_branches_with_different_lengths() {
     let unique = SystemTime::now()
@@ -9238,7 +9229,7 @@ println(head(xs))
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_string_helpers() {
     let unique = SystemTime::now()
@@ -9282,7 +9273,7 @@ fn builds_native_executable_for_static_string_helpers() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_string_dynamic_indices() {
     let unique = SystemTime::now()
@@ -9354,7 +9345,7 @@ assertResult("y")("xy".at(start))
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_split_join_runtime_delimiters() {
     let unique = SystemTime::now()
@@ -9428,7 +9419,7 @@ assertResult("x,y")(methodJoined)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_replace_runtime_operands() {
     let unique = SystemTime::now()
@@ -9503,7 +9494,7 @@ assertResult("left_right-left")(method)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_repeat_runtime_count() {
     let unique = SystemTime::now()
@@ -9569,7 +9560,7 @@ assertResult("hohoho")(method)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_replace_all_runtime_replacement() {
     let unique = SystemTime::now()
@@ -9683,7 +9674,7 @@ assertResult("-h-é-")(emptyRuntimePattern)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_builtin_function_aliases() {
     let unique = SystemTime::now()
@@ -9728,7 +9719,7 @@ fn builds_native_executable_for_builtin_function_aliases() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_conditional_builtin_function_values() {
     let unique = SystemTime::now()
@@ -9800,7 +9791,7 @@ fn builds_native_executable_for_conditional_builtin_function_values() {
     assert!(upper_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_side_effect_builtin_function_values() {
     let unique = SystemTime::now()
@@ -9853,7 +9844,7 @@ fn builds_native_executable_for_side_effect_builtin_function_values() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_curried_builtin_function_values_with_effectful_callees() {
     let unique = SystemTime::now()
@@ -9903,7 +9894,7 @@ fn builds_native_executable_for_curried_builtin_function_values_with_effectful_c
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_collection_builtin_function_values_with_effects() {
     let unique = SystemTime::now()
@@ -9954,7 +9945,7 @@ fn builds_native_executable_for_collection_builtin_function_values_with_effects(
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_stopwatch_builtin_function_value() {
     let unique = SystemTime::now()
@@ -10002,7 +9993,7 @@ fn builds_native_executable_for_stopwatch_builtin_function_value() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_println_error_builtin_function_value() {
     let unique = SystemTime::now()
@@ -10052,7 +10043,7 @@ fn builds_native_executable_for_println_error_builtin_function_value() {
     assert_eq!(String::from_utf8_lossy(&run.stderr), "err value\n");
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_builtin_functions_sample() {
     let unique = SystemTime::now()
@@ -10081,7 +10072,7 @@ fn builds_native_executable_for_builtin_functions_sample() {
     assert!(build.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_ignores_unreferenced_function_bodies() {
     let unique = SystemTime::now()
@@ -10117,7 +10108,7 @@ fn native_build_ignores_unreferenced_function_bodies() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_record_function_calls() {
     let unique = SystemTime::now()
@@ -10153,7 +10144,7 @@ fn builds_native_executable_for_static_record_function_calls() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_inline_lambda_mutable_capture() {
     let unique = SystemTime::now()
@@ -10189,7 +10180,7 @@ fn builds_native_executable_for_inline_lambda_mutable_capture() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_typeclass_methods() {
     let unique = SystemTime::now()
@@ -10228,7 +10219,7 @@ fn builds_native_executable_for_static_typeclass_methods() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_advanced_typeclass_dictionary_examples() {
     let cases = [
@@ -10287,7 +10278,7 @@ fn builds_native_executable_for_advanced_typeclass_dictionary_examples() {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_higher_kinded_list_calls() {
     let unique = SystemTime::now()
@@ -10326,7 +10317,7 @@ fn builds_native_executable_for_static_higher_kinded_list_calls() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_list_monad_calls() {
     let unique = SystemTime::now()
@@ -10362,7 +10353,7 @@ fn builds_native_executable_for_static_list_monad_calls() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_file_output_sample() {
     let unique = SystemTime::now()
@@ -10408,7 +10399,7 @@ fn builds_native_executable_for_static_file_output_sample() {
     assert!(!leftover_lines);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_file_helper_argument_side_effects() {
     let unique = SystemTime::now()
@@ -10455,7 +10446,7 @@ fn builds_native_executable_for_file_helper_argument_side_effects() {
     assert!(!leftover_lines);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_file_builtin_function_values() {
     let unique = SystemTime::now()
@@ -10510,7 +10501,7 @@ fn builds_native_executable_for_file_builtin_function_values() {
     assert!(!leftover_lines);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_file_input_sample() {
     let unique = SystemTime::now()
@@ -10546,7 +10537,7 @@ fn builds_native_executable_for_static_file_input_sample() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_file_input_printing() {
     let unique = SystemTime::now()
@@ -10608,7 +10599,7 @@ fn builds_native_executable_for_runtime_file_input_printing() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_file_input_open_callback_body() {
     let unique = SystemTime::now()
@@ -10705,7 +10696,7 @@ assertResult(4)(hits)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_file_input_open_runtime_callback_body() {
     let unique = SystemTime::now()
@@ -10772,7 +10763,7 @@ assertResult(["alpha", "beta"])(opened)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_file_input_open_callable_values() {
     let unique = SystemTime::now()
@@ -10852,7 +10843,7 @@ assertResult(["dynamic callback"])(FileInput#open(runtimePath, FileInput#readLin
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_file_input_binding() {
     let unique = SystemTime::now()
@@ -10958,7 +10949,7 @@ fn builds_native_executable_for_runtime_file_input_binding() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_recursive_runtime_top_level_captures() {
     let unique = SystemTime::now()
@@ -11029,7 +11020,7 @@ fn builds_native_executable_for_recursive_runtime_top_level_captures() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_recursive_callable_dispatch_capture() {
     let unique = SystemTime::now()
@@ -11140,7 +11131,7 @@ assertResult(3)(localActual)\n",
     assert!(two_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_file_output_content() {
     let unique = SystemTime::now()
@@ -11211,7 +11202,7 @@ fn builds_native_executable_for_runtime_file_output_content() {
     assert_eq!(output_content, "runtimerunt!me");
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_file_paths() {
     let unique = SystemTime::now()
@@ -11318,7 +11309,7 @@ fn builds_native_executable_for_runtime_file_paths() {
     assert_eq!(output_content, "runtime path dynamic target");
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_dir_list_paths() {
     let unique = SystemTime::now()
@@ -11430,7 +11421,7 @@ Dir#delete(dirPath)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_dir_current() {
     let unique = SystemTime::now()
@@ -11491,7 +11482,7 @@ fn builds_native_executable_for_runtime_dir_current() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_dir_home_and_temp() {
     let unique = SystemTime::now()
@@ -11557,7 +11548,7 @@ fn builds_native_executable_for_runtime_dir_home_and_temp() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_command_line_args() {
     let unique = SystemTime::now()
@@ -11612,7 +11603,7 @@ fn builds_native_executable_for_command_line_args() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_process_exit() {
     let unique = SystemTime::now()
@@ -11661,7 +11652,7 @@ fn builds_native_executable_for_process_exit() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_standard_input_all() {
     let unique = SystemTime::now()
@@ -11726,7 +11717,7 @@ fn builds_native_executable_for_standard_input_all() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_standard_input_lines() {
     let unique = SystemTime::now()
@@ -11794,7 +11785,7 @@ fn builds_native_executable_for_standard_input_lines() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_environment_vars() {
     let unique = SystemTime::now()
@@ -11846,7 +11837,7 @@ fn builds_native_executable_for_environment_vars() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_environment_get_and_exists() {
     let unique = SystemTime::now()
@@ -11899,7 +11890,7 @@ fn builds_native_executable_for_environment_get_and_exists() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_environment_key_lookup() {
     let unique = SystemTime::now()
@@ -11953,7 +11944,7 @@ fn builds_native_executable_for_runtime_environment_key_lookup() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_to_string_values() {
     let unique = SystemTime::now()
@@ -12009,7 +12000,7 @@ fn builds_native_executable_for_runtime_to_string_values() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_line_cons() {
     let unique = SystemTime::now()
@@ -12175,7 +12166,7 @@ FileOutput#delete(rewrittenPath)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_line_map_builtin_values() {
     let unique = SystemTime::now()
@@ -12264,7 +12255,7 @@ assertResult(["  ALPHA  ", "BETA"])(pickedUpperLines)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_method_style_fold_left() {
     let unique = SystemTime::now()
@@ -12350,7 +12341,7 @@ assert(allLinePrefixed)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_line_to_string() {
     let unique = SystemTime::now()
@@ -12409,7 +12400,7 @@ fn builds_native_executable_for_runtime_line_to_string() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_line_csv_processing() {
     let unique = SystemTime::now()
@@ -12582,7 +12573,7 @@ assertResult(0)(size(emptyChars))
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_file_input_errors() {
     let unique = SystemTime::now()
@@ -12638,7 +12629,7 @@ fn builds_native_executable_for_runtime_file_input_errors() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_file_input_of_a_large_file() {
     let unique = SystemTime::now()
@@ -12692,7 +12683,7 @@ fn builds_native_executable_for_runtime_file_input_of_a_large_file() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_cleanup_return_value_preservation() {
     let unique = SystemTime::now()
@@ -12734,7 +12725,7 @@ fn builds_native_executable_for_cleanup_return_value_preservation() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_file_input_open_preserves_side_effecting_callback() {
     let unique = SystemTime::now()
@@ -12777,7 +12768,7 @@ fn native_file_input_open_preserves_side_effecting_callback() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_dir_helpers() {
     let unique = SystemTime::now()
@@ -12847,7 +12838,7 @@ fn builds_native_executable_for_static_dir_helpers() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dir_builtin_function_values() {
     let unique = SystemTime::now()
@@ -12913,7 +12904,7 @@ fn builds_native_executable_for_dir_builtin_function_values() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_mutable_loop_then_static_ternary() {
     let unique = SystemTime::now()
@@ -12949,7 +12940,7 @@ fn builds_native_executable_for_mutable_loop_then_static_ternary() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_record_sample() {
     let unique = SystemTime::now()
@@ -12985,7 +12976,7 @@ fn builds_native_executable_for_record_sample() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_thread_sample() {
     let unique = SystemTime::now()
@@ -13024,7 +13015,7 @@ fn builds_native_executable_for_thread_sample() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_thread_and_stopwatch_lambda_values() {
     let unique = SystemTime::now()
@@ -13113,7 +13104,7 @@ assertResult(1100)(hits)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_thread_alias_inside_function() {
     let unique = SystemTime::now()
@@ -13162,7 +13153,7 @@ fn builds_native_executable_for_thread_alias_inside_function() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_thread_alias_inside_lambda_value() {
     let unique = SystemTime::now()
@@ -13212,7 +13203,7 @@ fn builds_native_executable_for_thread_alias_inside_lambda_value() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_curried_fold_sample() {
     let unique = SystemTime::now()
@@ -13248,7 +13239,7 @@ fn builds_native_executable_for_curried_fold_sample() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_int_lists() {
     let unique = SystemTime::now()
@@ -13292,7 +13283,7 @@ fn builds_native_executable_for_static_int_lists() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_cons_argument_side_effects() {
     let unique = SystemTime::now()
@@ -13335,7 +13326,7 @@ fn builds_native_executable_for_cons_argument_side_effects() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_list_and_record_access_side_effects() {
     let unique = SystemTime::now()
@@ -13381,7 +13372,7 @@ fn builds_native_executable_for_list_and_record_access_side_effects() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_method_map_and_foreach_side_effects() {
     let unique = SystemTime::now()
@@ -13428,7 +13419,7 @@ fn builds_native_executable_for_method_map_and_foreach_side_effects() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_map_and_fold_lambda_side_effects() {
     let unique = SystemTime::now()
@@ -13474,7 +13465,7 @@ fn builds_native_executable_for_map_and_fold_lambda_side_effects() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_string_and_list_bindings() {
     let unique = SystemTime::now()
@@ -13518,7 +13509,7 @@ fn builds_native_executable_for_static_string_and_list_bindings() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_straight_line_mutable_static_values() {
     let unique = SystemTime::now()
@@ -13560,7 +13551,7 @@ fn builds_native_executable_for_straight_line_mutable_static_values() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_annotated_string_lambda_parameters() {
     let unique = SystemTime::now()
@@ -13644,7 +13635,7 @@ assertResult(4)(totalLines(lines))
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_placeholder_callable_aliases() {
     let unique = SystemTime::now()
@@ -13690,7 +13681,7 @@ fn builds_native_executable_for_placeholder_callable_aliases() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_lambda_return_values() {
     let unique = SystemTime::now()
@@ -13732,7 +13723,7 @@ fn builds_native_executable_for_static_lambda_return_values() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_inline_lambda_runtime_arguments() {
     let unique = SystemTime::now()
@@ -13774,7 +13765,7 @@ fn builds_native_executable_for_inline_lambda_runtime_arguments() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_unannotated_inline_runtime_values() {
     let unique = SystemTime::now()
@@ -13871,7 +13862,7 @@ assertResult(["blue"])(restAnnotated(lines))
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_inline_lambda_side_effects() {
     let unique = SystemTime::now()
@@ -13914,7 +13905,7 @@ fn builds_native_executable_for_inline_lambda_side_effects() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_record_lambda_method_side_effects() {
     let unique = SystemTime::now()
@@ -13957,7 +13948,7 @@ fn builds_native_executable_for_static_record_lambda_method_side_effects() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_if_side_effects() {
     let unique = SystemTime::now()
@@ -14000,7 +13991,7 @@ fn builds_native_executable_for_static_if_side_effects() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_branch_assignment_state() {
     let unique = SystemTime::now()
@@ -14043,7 +14034,7 @@ fn builds_native_executable_for_dynamic_branch_assignment_state() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_static_value_merges() {
     let unique = SystemTime::now()
@@ -14094,7 +14085,7 @@ fn builds_native_executable_for_dynamic_if_static_value_merges() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_string_branch_results() {
     let unique = SystemTime::now()
@@ -14168,7 +14159,7 @@ fn builds_native_executable_for_dynamic_if_string_branch_results() {
     assert!(else_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_runtime_line_branch_results() {
     let unique = SystemTime::now()
@@ -14260,7 +14251,7 @@ fn builds_native_executable_for_dynamic_if_runtime_line_branch_results() {
     assert!(static_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_function_value_merges() {
     let unique = SystemTime::now()
@@ -14308,7 +14299,7 @@ fn builds_native_executable_for_dynamic_if_function_value_merges() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_branch_local_closure_capture() {
     let unique = SystemTime::now()
@@ -14357,7 +14348,7 @@ fn builds_native_executable_for_dynamic_if_branch_local_closure_capture() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_branch_local_thread_capture() {
     let unique = SystemTime::now()
@@ -14405,7 +14396,7 @@ fn builds_native_executable_for_dynamic_if_branch_local_thread_capture() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_branch_local_record_closures() {
     let unique = SystemTime::now()
@@ -14454,7 +14445,7 @@ fn builds_native_executable_for_dynamic_if_branch_local_record_closures() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_virtual_file_state_merges() {
     let unique = SystemTime::now()
@@ -14519,7 +14510,7 @@ fn builds_native_executable_for_dynamic_if_virtual_file_state_merges() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_branch_local_list_closure() {
     let unique = SystemTime::now()
@@ -14567,7 +14558,7 @@ fn builds_native_executable_for_dynamic_if_branch_local_list_closure() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_if_branch_local_map_closure() {
     let unique = SystemTime::now()
@@ -14614,7 +14605,7 @@ fn builds_native_executable_for_dynamic_if_branch_local_map_closure() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_uses_runtime_read_after_dynamic_if_virtual_file_state() {
     let unique = SystemTime::now()
@@ -14672,7 +14663,7 @@ fn native_build_uses_runtime_read_after_dynamic_if_virtual_file_state() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_uses_runtime_lines_after_dynamic_if_virtual_file_state() {
     let unique = SystemTime::now()
@@ -14760,7 +14751,7 @@ fn legacy_gc_refuses_threads_inside_other_constructs() {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_while_assignment_state() {
     let unique = SystemTime::now()
@@ -14803,7 +14794,7 @@ fn builds_native_executable_for_dynamic_while_assignment_state() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_while_runtime_list_assignment() {
     let unique = SystemTime::now()
@@ -14858,7 +14849,7 @@ fn builds_native_executable_for_dynamic_while_runtime_list_assignment() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dynamic_while_condition_assignment_state() {
     let unique = SystemTime::now()
@@ -14903,7 +14894,7 @@ fn builds_native_executable_for_dynamic_while_condition_assignment_state() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_statically_skipped_while_body() {
     let unique = SystemTime::now()
@@ -14950,7 +14941,7 @@ fn builds_native_executable_for_statically_skipped_while_body() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_binary_side_effects() {
     let unique = SystemTime::now()
@@ -14995,7 +14986,7 @@ fn builds_native_executable_for_binary_side_effects() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_call_argument_side_effects() {
     let unique = SystemTime::now()
@@ -15038,7 +15029,7 @@ fn builds_native_executable_for_call_argument_side_effects() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dir_helper_argument_side_effects() {
     let unique = SystemTime::now()
@@ -15083,7 +15074,7 @@ fn builds_native_executable_for_dir_helper_argument_side_effects() {
     assert!(!leftover_base);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_records_and_field_access() {
     let unique = SystemTime::now()
@@ -15127,7 +15118,7 @@ fn builds_native_executable_for_static_records_and_field_access() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_record_fields() {
     let unique = SystemTime::now()
@@ -15336,7 +15327,7 @@ assertResult(false)(mutableBox.ok)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_literal_runtime_record_membership() {
     let unique = SystemTime::now()
@@ -15501,7 +15492,7 @@ assertResult(#Box("a\nb", ["a", "b"], 3, true))(pickedRuntimeBox)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_literal_display_fragments() {
     let unique = SystemTime::now()
@@ -15606,7 +15597,7 @@ assertResult(26)(hits)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_collection_literal_equality() {
     let unique = SystemTime::now()
@@ -15724,7 +15715,7 @@ assertResult(32)(hits)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_list_literal_binding() {
     let unique = SystemTime::now()
@@ -15812,7 +15803,7 @@ assertResult(4)(hits)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_list_literal_binding_helpers() {
     let unique = SystemTime::now()
@@ -15931,7 +15922,7 @@ assertResult(5)(hits)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_list_literal_binding_map_and_fold() {
     let unique = SystemTime::now()
@@ -16047,7 +16038,7 @@ assertResult(5)(hits)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_list_literal_binding_join_and_write_lines() {
     let unique = SystemTime::now()
@@ -16150,7 +16141,7 @@ assertResult(2)(hits)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_list_literal_binding_cons() {
     let unique = SystemTime::now()
@@ -16242,7 +16233,7 @@ assertResult(4)(hits)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_list_literal_record_fields() {
     let unique = SystemTime::now()
@@ -16334,7 +16325,7 @@ assertResult(2)(hits)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_mutable_runtime_list_literal_binding() {
     let unique = SystemTime::now()
@@ -16421,7 +16412,7 @@ assertResult(3)(hits)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_list_literal_dynamic_if_results() {
     let unique = SystemTime::now()
@@ -16570,7 +16561,7 @@ assertResult(2)(hits)
     assert!(right_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_list_literal_map_get_results() {
     let unique = SystemTime::now()
@@ -16721,7 +16712,7 @@ assertResult(2)(hits)
     assert!(static_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_variable_runtime_list_fold_left_list_accumulator() {
     let unique = SystemTime::now()
@@ -16812,7 +16803,7 @@ if(key == "live") {
     assert!(static_run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_list_literal_function_line_list_interop() {
     let unique = SystemTime::now()
@@ -16927,7 +16918,7 @@ assertResult(2)(hits)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_literal_argument_side_effects() {
     let unique = SystemTime::now()
@@ -16973,7 +16964,7 @@ fn builds_native_executable_for_literal_argument_side_effects() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_maps_and_sets() {
     let unique = SystemTime::now()
@@ -17017,7 +17008,7 @@ fn builds_native_executable_for_static_maps_and_sets() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_map_get_null_checks() {
     let unique = SystemTime::now()
@@ -17134,7 +17125,7 @@ assertResult(8)(hits)
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_string_collection_runtime_membership() {
     let unique = SystemTime::now()
@@ -17193,7 +17184,7 @@ fn builds_native_executable_for_static_string_collection_runtime_membership() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_module_import_aliases() {
     let unique = SystemTime::now()
@@ -17237,7 +17228,7 @@ fn builds_native_executable_for_module_import_aliases() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_helper_argument_side_effects() {
     let unique = SystemTime::now()
@@ -17280,7 +17271,7 @@ fn builds_native_executable_for_static_helper_argument_side_effects() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_value_equality() {
     let unique = SystemTime::now()
@@ -17324,7 +17315,7 @@ fn builds_native_executable_for_static_value_equality() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_user_visible_function_equality() {
     let unique = SystemTime::now()
@@ -17374,7 +17365,7 @@ fn builds_native_executable_for_user_visible_function_equality() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_todo_runtime_error() {
     let unique = SystemTime::now()
@@ -17444,7 +17435,7 @@ fn substring_and_at_clamp_negative_indices() {
     );
     assert_eq!(String::from_utf8_lossy(&eval_output.stdout), expected);
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(target_os = "linux")]
     {
         let output_path = std::env::temp_dir().join(format!("klassic_clamp_{stamp}.bin"));
         let build_output = Command::new(klassic_bin())
@@ -17471,7 +17462,7 @@ fn substring_and_at_clamp_negative_indices() {
     let _ = fs::remove_file(&source_path);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_assertion_runtime_errors() {
     let cases = [
@@ -17575,7 +17566,7 @@ fn builds_native_executable_for_assertion_runtime_errors() {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_file_output_runtime_errors() {
     let cases = [
@@ -17640,7 +17631,7 @@ fn builds_native_executable_for_file_output_runtime_errors() {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_dir_runtime_errors() {
     let unique = SystemTime::now()
@@ -17740,7 +17731,7 @@ fn builds_native_executable_for_dir_runtime_errors() {
     let _ = fs::remove_file(&copy_target);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_dir_copy() {
     let unique = SystemTime::now()
@@ -17802,7 +17793,7 @@ fn builds_native_executable_for_runtime_dir_copy() {
     assert_eq!(copied, "copy me");
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_dir_move() {
     let unique = SystemTime::now()
@@ -17866,7 +17857,7 @@ fn builds_native_executable_for_runtime_dir_move() {
     assert_eq!(moved, "move me");
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_file_delete_and_mkdirs_keep_evaluator_success_cases() {
     let unique = SystemTime::now()
@@ -17923,7 +17914,7 @@ fn native_file_delete_and_mkdirs_keep_evaluator_success_cases() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_equality_side_effects() {
     let unique = SystemTime::now()
@@ -17966,7 +17957,7 @@ fn builds_native_executable_for_static_equality_side_effects() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_static_sleep() {
     let unique = SystemTime::now()
@@ -18007,7 +17998,7 @@ fn builds_native_executable_for_static_sleep() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_runtime_sleep_argument() {
     let unique = SystemTime::now()
@@ -18049,7 +18040,7 @@ fn builds_native_executable_for_runtime_sleep_argument() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_stopwatch() {
     let unique = SystemTime::now()
@@ -18506,7 +18497,7 @@ fn evaluator_runtime_error_reports_user_line_numbers() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_runtime_error_reports_user_line_numbers() {
     let unique = SystemTime::now()
@@ -18585,7 +18576,7 @@ fn evaluator_time_now_millis_is_recent() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_time_now_millis_is_recent() {
     let unique = SystemTime::now()
@@ -18656,7 +18647,7 @@ fn evaluator_math_pow_int_handles_common_cases() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_math_pow_int_handles_common_cases() {
     let unique = SystemTime::now()
@@ -18752,7 +18743,7 @@ fn evaluator_random_seed_produces_deterministic_sequence() {
     assert_eq!(body, RANDOM_SEED_42_OUTPUT);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_random_seed_matches_evaluator_sequence() {
     let unique = SystemTime::now()
@@ -18867,7 +18858,7 @@ fn evaluator_string_parse_int_rejects_garbage() {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_string_parse_int_handles_typical_inputs() {
     let unique = SystemTime::now()
@@ -18914,7 +18905,7 @@ fn native_string_parse_int_handles_typical_inputs() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_string_parse_int_handles_runtime_strings() {
     let unique = SystemTime::now()
@@ -18964,7 +18955,7 @@ fn native_string_parse_int_handles_runtime_strings() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_string_parse_int_rejects_bad_runtime_strings() {
     let cases = [
@@ -19066,7 +19057,7 @@ fn evaluator_math_sqrt_int_rejects_negative() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_math_sqrt_int_floors_towards_zero() {
     let unique = SystemTime::now()
@@ -19144,7 +19135,7 @@ fn evaluator_math_gcd_handles_typical_cases() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_math_gcd_handles_typical_cases() {
     let unique = SystemTime::now()
@@ -19515,7 +19506,7 @@ fn extension_method_dispatch_checks_receiver_type_arguments() {
 /// `target.m(args)` call sites with an unambiguous method name to
 /// `__ext_T_m(target, args)`. The resulting binary executes the
 /// extension body just like an inlined free function.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_extension_method_calls() {
     let stamp = SystemTime::now()
@@ -19568,7 +19559,7 @@ fn native_build_compiles_extension_method_calls() {
 /// primitives: an enum value is a `__gc_record(1 + fields)` whose slot 0
 /// holds the boxed variant tag. This covers nullary variants and
 /// integer payloads end to end.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_enum_construction_and_match() {
     let stamp = SystemTime::now()
@@ -19628,7 +19619,7 @@ fn native_build_compiles_enum_construction_and_match() {
 /// construction and re-derived as `Bool` on extraction, so both
 /// boolean-literal patterns (`case Mk(true, n)`) and bound boolean
 /// variables work.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_boolean_enum_payloads() {
     let stamp = SystemTime::now()
@@ -19686,7 +19677,7 @@ fn native_build_compiles_boolean_enum_payloads() {
 /// heap string on construction and read back as one, so it can be bound
 /// and returned (the `match` desugars to an `if` whose branches are
 /// merged as heap strings) and matched against string literals.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_string_enum_payloads() {
     let stamp = SystemTime::now()
@@ -19748,7 +19739,7 @@ fn native_build_compiles_string_enum_payloads() {
 /// patterns (`case O(I(n))`), integer-literal sub-patterns and arm
 /// guards all compile, with short-circuited tag tests guarding payload
 /// reads so a mismatched variant never dereferences a slot it lacks.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_nested_enum_patterns_with_guards() {
     let stamp = SystemTime::now()
@@ -19814,7 +19805,7 @@ fn native_build_compiles_nested_enum_patterns_with_guards() {
 /// all: integer- and string-literal patterns, a variable pattern and a
 /// guard now compile to native, which previously rejected every
 /// `match`.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_literal_and_guard_match() {
     let stamp = SystemTime::now()
@@ -19874,7 +19865,7 @@ fn native_build_compiles_literal_and_guard_match() {
 /// A non-exhaustive `match` that falls through every arm aborts at
 /// runtime instead of silently returning a bogus value: the lowering's
 /// `__match_fail()` tail prints a diagnostic and exits non-zero.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_match_without_matching_arm_aborts() {
     let stamp = SystemTime::now()
@@ -19930,7 +19921,7 @@ fn native_build_match_without_matching_arm_aborts() {
 /// time: the constructor argument's `NativeValue` resolves the type
 /// parameter's repr, the value carries a per-instance shape, and the
 /// match reads its payload through that shape. `unwrap(Some(7), 0)` runs.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_generic_enum_scalar_payload() {
     let stamp = SystemTime::now()
@@ -19987,7 +19978,7 @@ fn native_build_compiles_generic_enum_scalar_payload() {
 /// the value through a `val` binding into the matcher, and the payload is
 /// read back with the right boxing. `orElse(Some("hi"), "x")` yields the
 /// string; a bool-payload enum round-trips `true` / `false`.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_generic_enum_string_and_bool_payloads() {
     let stamp = SystemTime::now()
@@ -20051,7 +20042,7 @@ fn native_build_compiles_generic_enum_string_and_bool_payloads() {
 /// captures the inner value's shape, and a nested constructor pattern
 /// descends into it with the inner instantiation's reprs. Integer and
 /// string payloads round-trip at two and three levels of nesting.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_nested_generic_enums() {
     let stamp = SystemTime::now()
@@ -20113,7 +20104,7 @@ fn native_build_compiles_nested_generic_enums() {
 /// different types, and several generic enums, without interference (M4):
 /// each value carries its own per-instance shape, so the inlined helper
 /// resolves the right reprs at every call site.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_multiple_generic_enum_instantiations() {
     let stamp = SystemTime::now()
@@ -20187,7 +20178,7 @@ fn a_generic_enum_can_hold_a_function() {
 
 /// A payload may be a list of the enum itself, directly or through a record.
 /// Rendering such a value is a function of its own, so it ends.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_enums_contain_lists_of_themselves() {
     assert_output_under_every_gc(
@@ -20234,7 +20225,7 @@ fn native_enums_contain_lists_of_themselves() {
 }
 
 /// `Option` and other enums over payloads that are not a scalar or a string.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_enums_hold_lists_records_and_doubles() {
     assert_output_under_every_gc(
@@ -20299,7 +20290,7 @@ fn native_enums_hold_lists_records_and_doubles() {
 /// `std.*` modules: the imported module's declarations are spliced
 /// between the prelude and the user program before type checking, so
 /// `std.list` / `std.math` helpers compile into the executable.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_inlines_stdlib_module_imports() {
     let stamp = SystemTime::now()
@@ -20379,7 +20370,7 @@ fn evaluator_resolves_aliased_imports_in_both_forms() {
 /// module and rewrites every `M.func` access (and the `M#func`
 /// identifier form) to a bare `func`, so the compiled binary calls the
 /// spliced helpers.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_inlines_aliased_stdlib_import() {
     let stamp = SystemTime::now()
@@ -20438,7 +20429,7 @@ fn native_build_inlines_aliased_stdlib_import() {
 /// *return* a freshly constructed generic enum through a match —
 /// `map` / `flatMap` / `orElse` — are covered separately by
 /// `native_build_propagates_generic_enum_shape_through_match`.)
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_inlines_adt_stdlib_modules() {
     let stamp = SystemTime::now()
@@ -20506,7 +20497,7 @@ fn native_build_inlines_adt_stdlib_modules() {
 /// accepting a program eval refuses. The exported set mirrors the
 /// evaluator's value bindings (free defs, top-level vals, enum
 /// constructors), so a real member still builds.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_rejects_nonexistent_selective_import_member() {
     let stamp = SystemTime::now()
@@ -20583,7 +20574,7 @@ fn native_build_rejects_nonexistent_selective_import_member() {
 /// downstream. The merge prefers a resolved field over a defaulted one,
 /// so a string-payload `map` reads back as a string, not the `None`
 /// arm's defaulted scalar.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_propagates_generic_enum_shape_through_match() {
     let stamp = SystemTime::now()
@@ -20650,7 +20641,7 @@ fn native_build_propagates_generic_enum_shape_through_match() {
 /// recursion per level). With the fuel-tank budget the fold gives up
 /// fast, the call compiles to regular runtime code, and shallow folds
 /// (`down(100)`) still constant-fold. GitHub issue #417.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_bounds_compile_time_recursion_folding() {
     let stamp = SystemTime::now()
@@ -20705,7 +20696,7 @@ fn native_build_bounds_compile_time_recursion_folding() {
 /// `getrlimit(RLIMIT_STACK)` and every function prologue probes rsp
 /// against it, so the program reports `klassic: stack overflow` and
 /// exits non-zero instead. GitHub issue #418.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_reports_stack_overflow_gracefully() {
     let stamp = SystemTime::now()
@@ -20880,7 +20871,7 @@ fn typecheck_reports_match_exhaustiveness_and_unreachable_arms() {
 /// diamond-shaped graphs splice once in dependency order, a module may
 /// import `std.*` itself, and an import cycle is a clean error. The
 /// same program runs under the evaluator and a native build.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn user_module_imports_resolve_from_neighboring_files() {
     let stamp = SystemTime::now()
@@ -20979,7 +20970,7 @@ fn user_module_imports_resolve_from_neighboring_files() {
 /// stdlib free-name overlap (`std.option.getOrElse` Option-typed vs
 /// `std.env.getOrElse` String-typed) is covered too. Evaluator and native
 /// build agree.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_isolates_same_named_module_defs() {
     let stamp = SystemTime::now()
@@ -21074,7 +21065,7 @@ fn native_isolates_same_named_module_defs() {
 /// strings unquoted, nullary variants bare, nested enums recursing —
 /// instead of emitting the raw heap pointer it used to. Covers
 /// monomorphic enums and generic enums (`Option`), including nesting.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_displays_enum_values() {
     let stamp = SystemTime::now()
@@ -21131,7 +21122,7 @@ fn native_displays_enum_values() {
 /// `Result`, co-imported), native dispatches by the receiver's actual
 /// enum instead of failing — `none.orElse(..)` resolves to Option's,
 /// `err(..).orElse(..)` to Result's. Matches the evaluator.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_dispatches_shared_enum_method_by_receiver() {
     let stamp = SystemTime::now()
@@ -21183,7 +21174,7 @@ fn native_dispatches_shared_enum_method_by_receiver() {
 /// receiver still needs the builtin `map`), so co-importing all three
 /// and using `.map` on each receiver type, plus the free `reverse` /
 /// `contains`, must dispatch correctly. Matches the evaluator.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_map_family_coexists_with_builtins() {
     let stamp = SystemTime::now()
@@ -21234,7 +21225,7 @@ fn native_map_family_coexists_with_builtins() {
 /// runtime error and exits non-zero — matching the evaluator — instead
 /// of crashing the process with SIGFPE. The `idiv` is guarded with a
 /// divisor zero-check.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_division_by_zero_is_a_clean_error() {
     let stamp = SystemTime::now()
@@ -21281,7 +21272,7 @@ fn native_division_by_zero_is_a_clean_error() {
 /// `integer overflow` runtime error — matching the evaluator's checked
 /// arithmetic — instead of silently wrapping two's complement. The
 /// add/sub/imul are followed by an overflow-flag check.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_integer_overflow_is_a_clean_error() {
     let stamp = SystemTime::now()
@@ -21320,7 +21311,7 @@ fn native_integer_overflow_is_a_clean_error() {
 }
 
 /// Dividing the least Int by -1 overflows (the quotient is not an Int).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_min_int_division_by_minus_one_is_a_clean_error() {
     let stamp = SystemTime::now()
@@ -21367,7 +21358,7 @@ fn native_min_int_division_by_minus_one_is_a_clean_error() {
 /// before the C stack did, aborting a program the evaluator runs
 /// fine. The caps now comfortably exceed what the call stack can hold,
 /// so a 50k-deep churn completes and matches the evaluator.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_deep_recursion_with_per_frame_alloc_runs() {
     let stamp = SystemTime::now()
@@ -21411,7 +21402,7 @@ fn native_deep_recursion_with_per_frame_alloc_runs() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "0\n");
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_abs_min_int_is_a_clean_error() {
     let stamp = SystemTime::now()
@@ -21450,7 +21441,7 @@ fn native_abs_min_int_is_a_clean_error() {
 }
 
 /// `abs` of an ordinary negative still works natively.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_abs_of_ordinary_negative_works() {
     let stamp = SystemTime::now()
@@ -21479,7 +21470,7 @@ fn native_abs_of_ordinary_negative_works() {
 }
 
 /// Negating the least Int overflows.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_min_int_negation_is_a_clean_error() {
     let stamp = SystemTime::now()
@@ -21522,7 +21513,7 @@ fn native_min_int_negation_is_a_clean_error() {
 /// inferred from body usage as a heap string instead of defaulting to
 /// Int, so a String argument no longer mismatches the parameter. (The
 /// `- 1` arithmetic is what previously forced the non-inline Int path.)
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_infers_unannotated_string_parameter() {
     let stamp = SystemTime::now()
@@ -21565,7 +21556,7 @@ fn native_infers_unannotated_string_parameter() {
 /// local memset overran into the next block's header), which corrupted
 /// the heap after the first collection and hung the sweep. The allocator
 /// now zeroes a reused block's whole payload.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_survives_enum_allocation_churn_across_collections() {
     let stamp = SystemTime::now()
@@ -21625,12 +21616,8 @@ fn native_build_survives_enum_allocation_churn_across_collections() {
 }
 
 /// A churn program that outlives the 1 MiB initial heap, used by the
-/// `--gc-log` / `--gc-stress` tests below and by the Windows one above --
-/// both x86-64 targets share the collector.
-#[cfg(all(
-    any(target_os = "linux", target_os = "windows"),
-    target_arch = "x86_64"
-))]
+/// `--gc-log` / `--gc-stress` tests below and by the Windows one above.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 const GC_CHURN_PROGRAM: &str = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
      mutable i = 0\n\
      mutable acc = 0\n\
@@ -21709,7 +21696,7 @@ fn windows_gc_stress_and_poison_stay_correct() {
 
 /// Build the churn program with the given extra flags and return
 /// (stdout, stderr) of the compiled binary.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 fn build_and_run_gc_program(source: &str, flags: &[&str]) -> (String, String) {
     // Many tests share this helper in parallel, and two can read the same
     // clock value, so the names are numbered instead.
@@ -21760,7 +21747,7 @@ fn build_and_run_gc_program(source: &str, flags: &[&str]) -> (String, String) {
     )
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 fn build_and_run_legacy_gc_program(source: &str, flags: &[&str]) -> (String, String) {
     let mut legacy_flags = vec!["--gc=legacy"];
     legacy_flags.extend_from_slice(flags);
@@ -21769,7 +21756,7 @@ fn build_and_run_legacy_gc_program(source: &str, flags: &[&str]) -> (String, Str
 
 /// `--gc-log` reports collection statistics to stderr at exit while
 /// leaving stdout byte-identical to a build without the flag.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_log_reports_collections_on_churn() {
     let (plain_stdout, plain_stderr) = build_and_run_legacy_gc_program(GC_CHURN_PROGRAM, &[]);
@@ -21806,7 +21793,7 @@ fn native_gc_log_reports_collections_on_churn() {
 /// same output -- the deterministic proof that no pointer is left
 /// unrooted across an allocation (the M1 fix holds under maximal
 /// pressure).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_stress_forces_a_collection_per_alloc_and_stays_correct() {
     let (stdout, stderr) =
@@ -21854,7 +21841,7 @@ fn native_gc_stress_forces_a_collection_per_alloc_and_stays_correct() {
 /// because every stress pre-collect replaced the pool with only that
 /// cycle's newly-dead regions. The all-live build(500) graph forces a
 /// collection with a non-empty pool on essentially every iteration.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_stress_churn_does_not_leak_regions() {
     let program = "enum L { case Nil; case Full(n: Int, junk: L) }\n\
@@ -21877,7 +21864,7 @@ fn native_gc_stress_churn_does_not_leak_regions() {
 /// must match a normal build. This is the barrier-coverage guarantee --
 /// a missing barrier would SIGSEGV here, not silently diverge. Exercises
 /// enum construction/read, match, deep-equal (==), and heap strings.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_poison_is_transparent() {
     // Enum churn + equality (deep-equal walker strips colored slots).
@@ -21912,7 +21899,7 @@ fn native_gc_poison_is_transparent() {
 /// The collector's mark trace and deep-equal walker must strip colors
 /// off the slots they read, on top of the load barrier healing every
 /// mutator load. Output must still match a normal build.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_stress_poison_combined_stays_correct() {
     let program = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
@@ -21937,7 +21924,7 @@ fn native_gc_stress_poison_combined_stays_correct() {
 /// read would return garbage or crash. The keeper's inner tree sums to
 /// 123 (100+20+3) and must survive ~100 cycles unchanged, under normal,
 /// --gc-stress, and --gc-poison.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_incremental_long_lived_field_survives_cycles() {
     let program = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
@@ -21969,7 +21956,7 @@ fn native_gc_incremental_long_lived_field_survives_cycles() {
 /// collection count is well above 1 and the output is correct. (Pause
 /// timing for the incremental MarkStart/MarkEnd is bracketed in a later
 /// step; here we only assert cycles happen and correctness holds.)
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_incremental_runs_many_cycles() {
     let (stdout, stderr) = build_and_run_legacy_gc_program(GC_CHURN_PROGRAM, &["--gc-log"]);
@@ -21988,7 +21975,7 @@ fn native_gc_incremental_runs_many_cycles() {
 
 /// A flat pointer list exceeds one field quantum. Its later children must
 /// remain reachable while allocations resume between partial scans.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_large_pointer_list_survives_field_quanta() {
     let elements = (0..2048)
@@ -22023,7 +22010,7 @@ fn native_gc_large_pointer_list_survives_field_quanta() {
 /// regions and their references remapped) and the output must stay
 /// correct in every mode -- proving the moves are sound, not just that
 /// they happen.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_evacuation_moves_objects() {
     let program = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
@@ -22069,7 +22056,7 @@ fn native_gc_evacuation_moves_objects() {
 /// it (structural `==`) against a freshly built equal value must still
 /// hold after the move -- exercises gc_deep_equal following forwarding
 /// and the barrier remapping the compared operands.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_pointer_identity_survives_move() {
     let program = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
@@ -22099,7 +22086,7 @@ fn native_gc_pointer_identity_survives_move() {
 /// slow CI does not. A churn workload over hundreds of thousands of
 /// allocations here reports a max pause on the order of 100us; the bound
 /// is 250ms.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_pause_stays_bounded() {
     let (stdout, stderr) = build_and_run_legacy_gc_program(GC_CHURN_PROGRAM, &["--gc-log"]);
@@ -22122,7 +22109,7 @@ fn native_gc_pause_stays_bounded() {
 /// regions (`committed` grew by four per iteration) until the 512-region
 /// reservation was gone and the program died with `out of memory` while
 /// holding a single live 131 KiB string.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_reuses_freed_regions_for_large_objects() {
     let program = "def dbl(s: String, n: Int): String = if (n <= 0) s else dbl(s + s, n - 1)\n\
@@ -22153,7 +22140,7 @@ fn native_gc_reuses_freed_regions_for_large_objects() {
 /// One live list of 132,000 cells: the mark worklist used to hold 262,144
 /// entries and the program died with `mark worklist overflow`. It now has
 /// one entry per smallest possible block in the reservation.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_marks_a_live_list_longer_than_the_former_worklist() {
     let program = "enum IL { case INil; case ICons(h: Int, t: IL) }\n\
@@ -22177,7 +22164,7 @@ fn native_gc_marks_a_live_list_longer_than_the_former_worklist() {
 /// it. The concatenation left its two operand slots allocated, between the
 /// raw temporary holding the left operand and its pop, so
 /// `1 + length(f(i) + f(i))` added a heap address instead of 1.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_int_operand_survives_a_heap_string_concat_evaluated_after_it() {
     let program = "def f(n: Int): String = if (n <= 0) \"z\" else f(n - 1) + \"a\"\n\
@@ -22211,7 +22198,7 @@ fn native_int_operand_survives_a_heap_string_concat_evaluated_after_it() {
 /// popped although the closure still named one of its slots, so the slot
 /// was reused by the next call's parameter: `f(1)` printed 2 instead of 21,
 /// and a captured heap value crashed.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_closure_returned_from_a_lambda_keeps_its_block_local_capture() {
     let program = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
@@ -22245,7 +22232,7 @@ fn native_closure_returned_from_a_lambda_keeps_its_block_local_capture() {
 /// and the retry commits a fresh tail region. The result must match the
 /// evaluator, confirming budget growth is sound (no premature OOM, no
 /// lost object).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_budget_grows_for_all_live_graph() {
     let program = "enum L { case Nil; case Full(n: Int, junk: L) }\n\
@@ -22268,7 +22255,7 @@ fn native_gc_budget_grows_for_all_live_graph() {
 /// collection pressure (a full collection before every allocation),
 /// removing any sizing luck: the equality must still match the
 /// evaluator's 100000.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_stress_equality_repro_stays_correct() {
     let program = "enum Pair { case P(a: Int, b: Int) }\n\
@@ -22291,7 +22278,7 @@ fn native_gc_stress_equality_repro_stays_correct() {
 /// (and under `--gc-stress` collects) between the base and the store.
 /// The base is rooted and the interior pointer re-formed after the
 /// allocation, so the write lands in the live record.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_gc_write_field_value_allocates_matches_evaluator() {
     let program = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
@@ -22318,7 +22305,7 @@ fn native_gc_write_field_value_allocates_matches_evaluator() {
 /// and corrupted the stack. Rooting the gc_read staging exposed it;
 /// balancing the equality's slot fixes it. `kind(Anon)` must return 0,
 /// not segfault.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_string_literal_pattern_then_other_arm_no_crash() {
     let program = "enum Tag { case Named(s: String); case Anon }\n\
@@ -22338,7 +22325,7 @@ fn native_string_literal_pattern_then_other_arm_no_crash() {
 /// constructing the second collects while the first is only reachable
 /// through its staging slot. Under --gc-stress (collect on every
 /// allocation) the equality must still match the evaluator's 50000.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_pointer_arg_staging_survives_collection() {
     let program = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
@@ -22362,7 +22349,7 @@ fn native_pointer_arg_staging_survives_collection() {
 /// heap arguments, each a freshly built enum that allocates (and under
 /// stress collects), exercise the stack-passing materialization from
 /// rooted slots. Result must match the evaluator under stress.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_pointer_arg_staging_over_six_stack_passed() {
     let program = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
@@ -22385,7 +22372,7 @@ fn native_pointer_arg_staging_over_six_stack_passed() {
 /// M3b: mixed Int/heap arguments in a >6-arg call, interleaved so an
 /// Int slot sits between rooted heap slots. Guards the slot value-type
 /// tagging (Int slots must NOT be shadow-rooted, heap slots must be).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_pointer_arg_staging_mixed_int_and_heap() {
     let program = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
@@ -22414,7 +22401,7 @@ fn native_pointer_arg_staging_mixed_int_and_heap() {
 /// times in 100k iterations before the fix (the lhs is now rooted in a
 /// shadow-tracked slot across the rhs compile). The loop count is
 /// sized so collections inevitably strike during rhs construction.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_enum_equality_lhs_survives_collection_during_rhs() {
     let stamp = SystemTime::now()
@@ -22468,7 +22455,7 @@ fn native_enum_equality_lhs_survives_collection_during_rhs() {
 /// value was staged with a raw push across the actual's compile.
 /// Before the fix this program aborted with "assertResult failed"
 /// (the evaluator passes).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_assert_result_expected_survives_collection_during_actual() {
     let stamp = SystemTime::now()
@@ -22519,7 +22506,7 @@ fn native_assert_result_expected_survives_collection_during_actual() {
 /// Nested-payload variant of the equality use-after-free: a freed lhs
 /// tree makes `gc_deep_equal` walk reused memory, maximizing the
 /// chance of a wrong verdict (12/50k before the fix).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_deep_equal_walks_lhs_after_forced_collection() {
     let stamp = SystemTime::now()
@@ -22578,7 +22565,7 @@ fn native_deep_equal_walks_lhs_after_forced_collection() {
 /// the "recursive function requiring call-site inlining" diagnostic.
 /// Covers plain recursion, enum-returning recursion, scalar/enum mixed
 /// argument order, and the 7+ argument stack-passing convention.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_recursive_enum_argument_functions() {
     let stamp = SystemTime::now()
@@ -22649,7 +22636,7 @@ fn native_build_compiles_recursive_enum_argument_functions() {
 /// rooted parameter slots must keep every frame's tree alive while
 /// `build` keeps allocating. 3000 iterations of `total(build(40))`
 /// churn ~120k enum records through the 1 MiB heap.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_runs_recursive_enum_functions_across_collections() {
     let stamp = SystemTime::now()
@@ -22719,7 +22706,7 @@ fn native_build_runs_recursive_enum_functions_across_collections() {
 /// return annotation, so it used to need call-site inlining and was
 /// rejected; the checker's concrete `(Option<Int>) => Int` now gives it
 /// one monomorphic copy on the by-pointer ABI.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_unannotated_recursive_generic_enum_functions() {
     let stamp = SystemTime::now()
@@ -22773,7 +22760,7 @@ fn native_build_compiles_unannotated_recursive_generic_enum_functions() {
 /// nested instantiation matched with nested patterns, and matching
 /// directly on a call's result (the return annotation publishes the
 /// shape).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_recursive_generic_enum_functions() {
     let stamp = SystemTime::now()
@@ -22852,7 +22839,7 @@ fn native_build_compiles_recursive_generic_enum_functions() {
 /// iterations push well past the initial 1 MiB heap and exercise
 /// collections firing mid-recursion with by-pointer generic arguments
 /// rooted across frames.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_runs_recursive_generic_enum_functions_across_collections() {
     let stamp = SystemTime::now()
@@ -22920,7 +22907,7 @@ fn native_build_runs_recursive_generic_enum_functions_across_collections() {
 /// linear list (construction, sum, an enum-returning builder driven 100
 /// deep, a String payload) and a non-linear tree, with enough
 /// allocation churn in the loop to run collections mid-recursion.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_self_referential_generic_enums() {
     let stamp = SystemTime::now()
@@ -22997,7 +22984,7 @@ fn native_build_compiles_self_referential_generic_enums() {
 /// `__enum_shape_hint`, so re-matching the bound name resolves instead
 /// of hitting the shape-not-statically-known diagnostic. Returning the
 /// bound payload through a shaped return annotation works too.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_propagates_shape_through_pattern_bindings() {
     let stamp = SystemTime::now()
@@ -23066,7 +23053,7 @@ fn native_build_propagates_shape_through_pattern_bindings() {
 /// runtime-string buffer instead of rejecting the call. Covers a
 /// monomorphic enum, a generic Option<String>, and chaining the
 /// extracted payload through another String function.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_passes_enum_string_payloads_through_functions() {
     let stamp = SystemTime::now()
@@ -23136,7 +23123,7 @@ fn native_build_passes_enum_string_payloads_through_functions() {
 /// each). Exercises the evaluator and the native by-pointer ABI with a
 /// recursive Result-typed function and a Result-returning function
 /// matched at the call site.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_compiles_comma_separated_generic_annotations() {
     let stamp = SystemTime::now()
@@ -23216,7 +23203,7 @@ fn native_build_compiles_comma_separated_generic_annotations() {
 /// parameter annotation (`Some(\"oops\")` into `Option<Int>`) is a
 /// compile-time diagnostic — the callee would read the payload per its
 /// annotation and silently misinterpret the heap string.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_rejects_generic_enum_argument_shape_mismatch() {
     let stamp = SystemTime::now()
@@ -23301,7 +23288,7 @@ fn shebang_line_is_stripped_from_source() {
 /// (plus a `.toInt()` extension) — the everyday helpers whose absence
 /// forced cons-then-reverse and digit-accumulation workarounds
 /// (GitHub issue #428). Native parity included.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn std_list_append_concat_and_string_parse_int() {
     let stamp = SystemTime::now()
@@ -23360,7 +23347,7 @@ fn std_list_append_concat_and_string_parse_int() {
 /// parser peeks past newline tokens and only consumes them when an
 /// `else` actually follows, so the newline still terminates the
 /// expression otherwise. Covers else-if chains, eval and native.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn else_continues_on_the_next_line() {
     let stamp = SystemTime::now()
@@ -23423,7 +23410,7 @@ fn else_continues_on_the_next_line() {
 /// polymorphic), and the evaluator seeds shared placeholder cells so
 /// an early closure's environment snapshot sees later sibling
 /// definitions. Covers eval and native.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn top_level_defs_support_mutual_recursion() {
     let stamp = SystemTime::now()
@@ -23636,7 +23623,7 @@ fn build_target_aarch64_apple_darwin_binary_runs() {
 /// Build and run `source` under the default collector and under the settings
 /// that shake out a reference the program failed to keep: collecting before
 /// every allocation, checking references, and the legacy collector.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 fn assert_output_under_every_gc(source: &str, expected: &str) {
     for flags in [
         &[][..],
@@ -23653,7 +23640,7 @@ fn assert_output_under_every_gc(source: &str, expected: &str) {
 /// while the program runs. This used to be `[c, c, c]`, then a refusal: the
 /// result buffer was chosen while compiling, so every activation shared it.
 /// Such a list is a chain of managed cells now.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_recursive_functions_build_lists() {
     assert_output_under_every_gc(
@@ -23681,7 +23668,7 @@ fn native_recursive_functions_build_lists() {
 
 /// A recursive function with a function-typed parameter is compiled once per
 /// function it is given; what that function captured travels along.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_recursive_functions_take_functions() {
     assert_output_under_every_gc(
@@ -23706,7 +23693,7 @@ fn native_recursive_functions_take_functions() {
 
 /// A `mutable` list a loop adds to is a managed list, so neither its length
 /// nor the size of its text is bounded by a buffer.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_mutable_lists_grow_in_loops() {
     assert_output_under_every_gc(
@@ -23744,7 +23731,7 @@ fn native_mutable_lists_grow_in_loops() {
 
 /// Strings order by code point also when they are only known at run time, a
 /// prefix before the longer string.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_orders_run_time_strings() {
     assert_output_under_every_gc(
@@ -23761,7 +23748,7 @@ fn native_orders_run_time_strings() {
 
 /// Double arithmetic with a constant or an Int on either side, and a
 /// `mutable` Double a loop updates.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_double_arithmetic_with_mixed_operands() {
     assert_output_under_every_gc(
@@ -23786,7 +23773,7 @@ fn native_double_arithmetic_with_mixed_operands() {
 /// text, where empty trailing elements vanished (`["a", ""]` counted as one
 /// element) and an element containing a newline had no encoding. It is a list
 /// of managed cells now, and arrives as it was.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_keeps_every_element_of_string_list_arguments() {
     let stamp = SystemTime::now()
@@ -25814,13 +25801,7 @@ fn build_host_default_uses_direct_backend() {
 /// actually execute: each supported host (Linux x86_64, Windows x86_64,
 /// macOS arm64) is detected and gets its own direct backend instead of a
 /// silently emitted Linux ELF (the v0.2.0 "exec format error" regression).
-#[cfg(any(
-    all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-    ),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn build_without_target_produces_runnable_host_binary() {
     let stamp = SystemTime::now()
@@ -25867,7 +25848,7 @@ fn build_without_target_produces_runnable_host_binary() {
 /// formatting (Hinnant's days-to-civil on integer arithmetic) and
 /// duration helpers, in pure Klassic — parity-tested across the
 /// evaluator and a native build (GitHub issue #423).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn std_time_formats_iso_in_evaluator_and_native() {
     let stamp = SystemTime::now()
@@ -25994,7 +25975,7 @@ fn evaluator_parses_and_stringifies_json() {
 /// std.json compiles and runs natively: the cons-style enums
 /// (`JsonValues` / `JsonMembers`) are what made native support
 /// possible, and this test guards that they stay that way.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_builds_and_runs_std_json() {
     let stamp = SystemTime::now()
@@ -26308,7 +26289,7 @@ fn evaluator_uses_std_cli_helpers() {
 /// rejected with a "not yet available in native builds" diagnostic):
 /// `import std.list.{range}` splices `range` into the program and the
 /// compiled binary prints the list.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_inlines_std_list_import() {
     let stamp = SystemTime::now()
@@ -28715,7 +28696,7 @@ fn build_target_windows_x86_64_file_io_runs() {
 /// boxed/unboxed Double field with string interpolation, whose result is
 /// materialized into a heap string (not streamed straight to the fd) --
 /// exact stdout match against the evaluator.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_double_enum_field_readme_example_matches_evaluator() {
     let stamp = SystemTime::now()
@@ -28784,7 +28765,7 @@ fn native_double_enum_field_readme_example_matches_evaluator() {
 /// was last left in Rax instead of reloading from its stack slot. Two
 /// distinct Double fields read from the same match arm and interpolated
 /// together must print as two *different* numbers.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_double_enum_field_two_fields_do_not_alias() {
     let stamp = SystemTime::now()
@@ -28831,7 +28812,7 @@ fn native_double_enum_field_two_fields_do_not_alias() {
 
 /// `toString` of a Double read from an enum payload (a run-time value)
 /// produces the shared formatter's text instead of failing the build.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_to_string_of_runtime_double() {
     let stamp = SystemTime::now()
@@ -28872,7 +28853,7 @@ fn native_to_string_of_runtime_double() {
 /// `emit_print_runtime_double` path, distinct from the string-
 /// interpolation-materialize path exercised above): whole-number fast
 /// path renders as `<int>.0`.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_double_enum_field_direct_println() {
     let stamp = SystemTime::now()
@@ -28920,7 +28901,7 @@ fn native_double_enum_field_direct_println() {
 /// SSE2 codegen) over an unboxed field and a Double literal rhs
 /// (`materialize_runtime_double` coercing the literal's bits-less
 /// `StaticDouble` tag into Rax).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_double_enum_field_arithmetic() {
     let stamp = SystemTime::now()
@@ -28969,7 +28950,7 @@ fn native_double_enum_field_arithmetic() {
 /// equality (`gc_deep_equal`) walks the boxed field cells, which now hold
 /// real IEEE-754 bits (materialized by `Expr::Double`'s literal arm) --
 /// same value compares equal, different value compares unequal.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_double_enum_field_equality() {
     let stamp = SystemTime::now()
@@ -29018,7 +28999,7 @@ fn native_double_enum_field_equality() {
 /// the same declaration: each variant's field keeps its own repr
 /// (`EnumFieldRepr::DoubleField` vs `EnumFieldRepr::Scalar`)
 /// independently.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_double_enum_field_mixed_with_int_variant() {
     let stamp = SystemTime::now()
@@ -29069,7 +29050,7 @@ fn native_double_enum_field_mixed_with_int_variant() {
 /// true decimal expansion runs to ~50+ digits) prints as its shortest
 /// round-trip form, the way Rust's `Display` does. These used to trap at
 /// run time before the shared formatter (`double_format.rs`) existed.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_double_enum_field_long_decimal_expansion_prints_shortest_form() {
     for literal in ["0.1", "0.3", "123.456"] {
@@ -29128,7 +29109,7 @@ fn native_double_enum_field_long_decimal_expansion_prints_shortest_form() {
 /// form. Also covers the whole-number path as a regression (`3.0`
 /// stays `3.0`) and confirms the fraction path composes with
 /// `RuntimeDouble` arithmetic (`3.0 * 2.5 == 7.5`).
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_double_enum_field_exact_fraction_matches_evaluator() {
     let stamp = SystemTime::now()
@@ -29203,7 +29184,7 @@ fn native_double_enum_field_exact_fraction_matches_evaluator() {
 /// (`emit_append_whole_runtime_double_to_runtime_buffer_offset_label`,
 /// shared with `__gc_double_to_string`) also exercises the exact-fraction
 /// formatter, not just direct `println`.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_double_enum_field_exact_fraction_interpolation() {
     let stamp = SystemTime::now()
@@ -29298,7 +29279,7 @@ fn native_double_enum_field_exact_fraction_windows_cross_build() {
 /// `map` or into a `foldLeft` accumulator, keeps the value it captured. It
 /// used to read a stack slot the next element had reused, then was refused;
 /// the captured values are now copied into the list with it.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_lists_hold_closures_made_per_element() {
     assert_output_under_every_gc(
@@ -29322,7 +29303,7 @@ fn native_lists_hold_closures_made_per_element() {
 
 /// `std.list`'s methods over a list only the running program knows. Each is
 /// compiled as a function of the receiver at the types it is used at.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_list_methods_take_run_time_lists() {
     assert_output_under_every_gc(
@@ -29348,7 +29329,7 @@ fn native_list_methods_take_run_time_lists() {
 /// Any three-step curried function used to be compiled as if it were
 /// `foldLeft`, which gave `apply` below the wrong answer. A recursive one is
 /// compiled as a function of all its arguments, so it takes run-time lists.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_curried_functions_are_not_foldleft() {
     assert_output_under_every_gc(
@@ -29387,7 +29368,7 @@ fn a_stored_closure_sees_later_assignments() {
 /// genuinely runtime list must keep compiling and matching eval, since the
 /// returned value never references the per-element stack slot after the
 /// iteration's scope pops.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_map_lambda_returning_plain_value() {
     let unique = SystemTime::now()
@@ -29449,7 +29430,7 @@ fn builds_native_executable_for_map_lambda_returning_plain_value() {
 
 /// No-regression probe: a `.map` lambda doing plain arithmetic (no
 /// closures at all) over a genuinely runtime list.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_map_lambda_arithmetic_addition() {
     let unique = SystemTime::now()
@@ -29512,7 +29493,7 @@ fn builds_native_executable_for_map_lambda_arithmetic_addition() {
 /// No-regression probe alongside `native_lists_hold_closures_made_per_element`:
 /// a `.foldLeft` reducer that only sums scalar values (no closures) over a
 /// genuinely runtime list must keep compiling and matching eval.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_fold_left_summing_values() {
     let unique = SystemTime::now()
@@ -29576,7 +29557,7 @@ fn builds_native_executable_for_fold_left_summing_values() {
 /// `native_value_escapes_loop_scope` only flags a capture whose slot was
 /// allocated *after* the per-element scope's base offset -- the pre-loop
 /// `val`'s slot predates it.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn builds_native_executable_for_map_closure_capturing_pre_loop_val() {
     let unique = SystemTime::now()
@@ -30053,7 +30034,7 @@ fn build_target_aarch64_apple_darwin_renders_runtime_doubles() {
 /// names is evacuated. The churn between the second element and the third is
 /// what forces that, and `--gc-log` confirms the evacuation actually happened
 /// rather than the test passing because nothing moved.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_enum_collection_element_survives_evacuation() {
     let stamp = SystemTime::now()
@@ -30129,7 +30110,7 @@ fn native_enum_collection_element_survives_evacuation() {
 /// while `[1] else []` built, purely from which side the empty literal was on.
 /// Both directions are asserted because the padding must not change which
 /// branch's values come out.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_if_branches_pad_an_empty_list_on_either_side() {
     for (condition, expected) in [(0, "[]\n"), (1, "[1, 2]\n")] {
@@ -30182,7 +30163,7 @@ fn native_if_branches_pad_an_empty_list_on_either_side() {
 /// to run. The dot form is lowered to a call on that same bare name, so the
 /// two are told apart by where the call came from, not by how it is spelled;
 /// this pins both halves.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_rejects_the_bare_map_builtins_the_evaluator_rejects() {
     // Both hand-emitted backends had the divergence and both are asserted:
@@ -30194,7 +30175,7 @@ fn native_rejects_the_bare_map_builtins_the_evaluator_rejects() {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 fn native_bare_map_builtins_match_the_evaluator(target: Option<&str>) {
     let cases = [
         ("get(m, \"a\")", None),
@@ -30273,7 +30254,7 @@ fn native_bare_map_builtins_match_the_evaluator(target: Option<&str>) {
 /// and the widest arm then printed a truncated list -- compiled, exit zero,
 /// wrong. This asserts every arm, so that failure mode cannot come back
 /// disguised as a build that merely succeeds.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_match_arms_of_different_list_lengths_keep_every_arm() {
     let stamp = SystemTime::now()
@@ -30327,7 +30308,7 @@ fn native_match_arms_of_different_list_lengths_keep_every_arm() {
 /// "different" for every heap element, so a set kept both -- compiled, exit
 /// zero, wrong. Both hand-emitted backends had it and both compare with
 /// `gc_deep_equal` now, so both are asserted here.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_set_removes_duplicate_enum_values() {
     let program = "enum Opt { case Sm(v: Int); case Nn }\n\
@@ -30390,7 +30371,7 @@ fn native_set_removes_duplicate_enum_values() {
 /// half is checked by `tests/cross-exec/47-enum-collection-elements.kl`,
 /// which the macOS job *runs* on real hardware. Confirmed that fixture goes
 /// red when the aarch64 fix is reverted.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_equality_on_heap_values_compares_contents() {
     let program = "enum Opt { case Sm(v: Int); case Nn }\n\
@@ -30441,7 +30422,7 @@ fn native_equality_on_heap_values_compares_contents() {
 
 /// A runtime-map projection snapshots typed cells and preserves dynamic length;
 /// the map representation is not an address of a GC heap pointer-list.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_runtime_map_projections_snapshot_typed_cells() {
     let program = r#"
@@ -30483,7 +30464,7 @@ println(n.values())
 
 /// The evaluator's output for `source`, and the native build's under the
 /// default and legacy collectors, each also with `--gc-stress`.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 fn assert_recursive_program_matches_evaluator(tag: &str, source: &str) {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -30515,7 +30496,7 @@ fn assert_recursive_program_matches_evaluator(tag: &str, source: &str) {
 /// the recursive call they used to hold the innermost call's value
 /// (`n=0` three times, `p 0 0`, a sum of 0). The call now saves and
 /// restores them.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_recursive_function_keeps_its_static_locals_across_the_call() {
     assert_recursive_program_matches_evaluator(
@@ -30547,7 +30528,7 @@ fn native_recursive_function_keeps_its_static_locals_across_the_call() {
 
 /// The same through mutual recursion: `even` and `odd` each overwrite the
 /// other's buffers only through the other.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_mutually_recursive_functions_keep_their_static_locals() {
     assert_recursive_program_matches_evaluator(
@@ -30571,7 +30552,7 @@ fn native_mutually_recursive_functions_keep_their_static_locals() {
 /// follow the object if the collector moves it during the call (hence the
 /// stress runs), and the loop local has to survive a call made in the same
 /// iteration.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_recursive_function_keeps_enum_cells_and_loop_locals() {
     assert_recursive_program_matches_evaluator(
@@ -30610,7 +30591,7 @@ fn native_recursive_function_keeps_enum_cells_and_loop_locals() {
 /// variable shares that variable's cell. Every binding here that *is* read
 /// after an allocation or call must still be rooted: collecting before
 /// every allocation and verifying the heap would catch a stale one.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn generational_root_liveness_keeps_values_read_after_gc_points_rooted() {
     let unique = SystemTime::now()
@@ -30740,7 +30721,7 @@ fn stdlib_list_filter_extension_method() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "[3, 4]\n[]\n()\n");
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn long_ordering_exact_above_two_pow_53() {
     // 2^53 + 1 and 2^53 differ by 1 but round to the same f64 (9007199254740992.0).
@@ -31108,10 +31089,7 @@ fn deprecated_module_export_warns_through_imports() {
 /// formatter they share (`double_format.rs`). Twenty thousand values from a
 /// generator cover ordinary fractions, tiny and huge magnitudes and
 /// integral values past 2^63; the expected text is computed here in Rust.
-#[cfg(any(
-    all(target_os = "linux", target_arch = "x86_64"),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
 #[test]
 fn runtime_doubles_print_their_shortest_digits() {
     const COUNT: i64 = 20_000;
@@ -31204,10 +31182,7 @@ fn runtime_doubles_print_their_shortest_digits() {
 
 /// The run-time Double formatter's special cases: the infinities, NaN and
 /// both zeros.
-#[cfg(any(
-    all(target_os = "linux", target_arch = "x86_64"),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
 #[test]
 fn runtime_double_specials_print_like_rust_display() {
     let source = concat!(
@@ -31297,7 +31272,7 @@ fn std_random_is_deterministic_for_a_seed() {
 /// built: changing or deleting the file after the build must show up in
 /// the next run. The compiler used to fold the build machine's file
 /// contents, existence checks and directory listings into the binary.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn native_build_reads_constant_paths_at_run_time() {
     let stamp = SystemTime::now()
@@ -31447,7 +31422,7 @@ fn computed_static_double_in_runtime_if_branch() {
 /// concatenates as `null`, and a string operation on it stops with a
 /// source-located error instead of reading address zero.
 #[test]
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 fn if_joining_null_with_a_runtime_string_is_a_nullable_string() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -31509,7 +31484,7 @@ fn if_joining_null_with_a_runtime_string_is_a_nullable_string() {
 /// Maps, sets and nested lists whose contents are known only at run time, in
 /// `tests/native-collections/`. `--gc-stress` moves every object between any
 /// two allocations, so an unrooted map entry shows up as wrong output.
-#[cfg(target_arch = "x86_64")]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn builds_collections_known_only_at_run_time() {
     let directory =

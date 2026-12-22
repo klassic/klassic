@@ -9,7 +9,7 @@
 //! few microseconds; see `docs/gc/benchmarks.md`) so a loaded CI machine
 //! does not trip them; before this work the same programs paused for 70 to
 //! 160 ms at every phase finish.
-use super::linux_x86_64::build_and_run;
+use super::linux::build_and_run;
 use super::*;
 
 /// No single pause may reach this (50 ms).

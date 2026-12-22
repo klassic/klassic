@@ -448,14 +448,16 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     /// `struct stat` is 144 bytes.
     const STAT_BUFFER_BYTES: u32 = 144;
     const PATH_BYTES: u32 = 4096;
-    /// `struct linux_dirent64`'s `d_name`.
-    const DIRECTORY_NAME_OFFSET: u32 = 19;
     const COPIES_PROCESSES: bool = !WINDOWS;
     const BACKSLASH_SEPARATES: bool = WINDOWS;
     const ENVIRONMENT_IGNORES_CASE: bool = WINDOWS;
     const HOME_VARIABLE: &'static str = if WINDOWS { "USERPROFILE" } else { "HOME" };
     const TEMPORARY_VARIABLE: Option<&'static str> = if WINDOWS { None } else { Some("TMPDIR") };
 
+    /// `struct linux_dirent64`'s `d_name`.
+    fn directory_name_offset(&self) -> u32 {
+        19
+    }
     fn shared(&mut self) -> &mut X64Runtime {
         &mut self.generator
     }

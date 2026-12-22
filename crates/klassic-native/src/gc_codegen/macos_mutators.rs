@@ -1,4 +1,5 @@
 //! Pthread mutator entry points for the direct generational collector.
+use super::super::asm::{STACK_MARGIN, THREAD_STACK_BYTES};
 use super::super::{Assembler, DataLabel, PortDataAddr, gc_macos};
 use crate::gc_codegen::production::{Labels, MAX_THREADS, MutatorHooks, thread_offsets};
 use crate::machine::*;
@@ -599,14 +600,22 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
         a.str_imm(reg, Reg::X20, field as u32);
     }
     call(a, publish_record);
-    a.sub_sp_imm(16);
+    // A pthread_attr_t of 64 bytes, then the pthread_t.
+    a.sub_sp_imm(80);
     a.add_reg_sp_imm(Reg::X0, 0);
-    a.mov_imm64(Reg::X1, 0);
+    gc_macos::call_int(a, ImportSymbol::PthreadAttrInit);
+    a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.mov_imm64(Reg::X1, THREAD_STACK_BYTES);
+    gc_macos::call_int(a, ImportSymbol::PthreadAttrSetStackSize);
+    a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    a.add_reg_sp_imm(Reg::X0, 64);
+    a.add_reg_sp_imm(Reg::X1, 0);
     a.branch(t.child, BranchKind::Address(Reg::X2));
     a.mov_reg(Reg::X3, Reg::X20);
-    a.call_import(ImportSymbol::PthreadCreate);
-    a.word(0x2a00_03e0); // mov w0, w0
+    gc_macos::call_int(a, ImportSymbol::PthreadCreate);
     a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+    a.add_sp_imm(64);
     a.pop(Reg::X0);
     a.call_import(ImportSymbol::PthreadDetach);
     call(a, t.hooks.leave_gate);
@@ -714,6 +723,10 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.bind(t.child);
     push(a, &SAVED);
     a.mov_reg(Reg::X28, Reg::X0);
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.mov_imm64(Reg::X1, THREAD_STACK_BYTES - STACK_MARGIN);
+    a.sub_reg(Reg::X0, Reg::X0, Reg::X1);
+    a.str_imm(Reg::X0, Reg::X28, o.floor as u32);
     a.ldr_imm(Reg::X29, Reg::X28, o.stack as u32);
     a.ldr_imm(Reg::X21, Reg::X28, o.arm_argc as u32);
     a.ldr_imm(Reg::X22, Reg::X28, o.arm_argv as u32);

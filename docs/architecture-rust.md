@@ -47,7 +47,7 @@ takes the same path:
 7. The generator writes machine code, and `elf.rs` (ELF64), `pe.rs` (PE64) or
    `macho.rs` (ad-hoc-signed Mach-O) the file around it.
 
-## One generator, three targets
+## One generator, four targets
 
 `generator.rs` holds the only code generator, `Emitter<M: Machine>`. It gives
 every expression a `ValueType` and writes code through the `Machine` trait
@@ -58,6 +58,7 @@ trait have AArch64 names, which is where the generator started.
 | Target | `Machine` | Operating system |
 | --- | --- | --- |
 | Apple Silicon macOS | `arm64_asm.rs` | `os_darwin.rs` |
+| Linux arm64 | `arm64_asm.rs` | `os_darwin.rs` and `os_linux.rs`: system calls |
 | Linux x86-64 | `x64_machine.rs`, `X64<false>` | system calls |
 | Windows x86-64 | `x64_machine.rs`, `X64<true>` | `win_*` routines over `kernel32.dll` |
 
@@ -65,6 +66,11 @@ A new language feature goes into the generator, or into a rewrite before it,
 and then exists on every target. A machine file changes only for a new
 instruction or operating-system call. A program one target builds, every target
 builds.
+
+The two arm64 targets are one `Machine`, told by `prepare_for` which system it
+writes for. The collector there calls Darwin's library for threads and waiting;
+`os_linux.rs` has a routine of its own for each of those functions, so a Linux
+executable depends on nothing but the kernel.
 
 What differs between machines is stated in the trait: `push_group` lays saved
 registers out as the machine likes, `ATOMIC_TEMPORARIES` names registers only

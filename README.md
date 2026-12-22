@@ -31,7 +31,7 @@ documentation: installation, a full language tour, and native compilation.
 
 ## Install
 
-Linux (x86_64) or macOS:
+Linux (x86_64 or arm64) or macOS:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/klassic/klassic/main/install.sh | sh
@@ -50,9 +50,9 @@ From source: `cargo install --git https://github.com/klassic/klassic`
 
 | Host | `klassic build` | Cross-builds |
 | --- | --- | --- |
-| Linux x86_64 | direct ELF64 | any of the three targets |
-| macOS arm64 | direct Mach-O | any of the three targets |
-| Windows x86_64 | direct PE64 | any of the three targets |
+| Linux x86_64, arm64 | direct ELF64 | any of the targets |
+| macOS arm64 | direct Mach-O | any of the targets |
+| Windows x86_64 | direct PE64 | any of the targets |
 
 `klassic targets` prints the live matrix.
 

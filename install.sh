@@ -16,6 +16,7 @@ case "$OS" in
     Linux)
         case "$ARCH" in
             x86_64) TARGET="x86_64-unknown-linux-musl" ;;
+            aarch64 | arm64) TARGET="aarch64-unknown-linux-musl" ;;
             *)
                 echo "error: no prebuilt binary for Linux/$ARCH yet (try: cargo install --git https://github.com/$REPO)" >&2
                 exit 1

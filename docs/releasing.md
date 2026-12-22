@@ -21,8 +21,9 @@ Releases are fully automated by `.github/workflows/release.yml`.
    ```
 
 The workflow runs the full test suite on Linux, macOS, and Windows,
-builds a statically-linked `x86_64-unknown-linux-musl` binary (runs on
-any x86_64 Linux with no shared-library dependencies), macOS binaries
+builds statically-linked `x86_64-unknown-linux-musl` and
+`aarch64-unknown-linux-musl` binaries (they run on any Linux of that
+architecture with no shared-library dependencies), macOS binaries
 for `aarch64-apple-darwin` and `x86_64-apple-darwin`, and a Windows
 `x86_64-pc-windows-msvc` executable, then attaches
 `klassic-<tag>-<target>.tar.gz` (`.zip` on Windows) for each to a

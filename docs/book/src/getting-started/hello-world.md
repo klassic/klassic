@@ -40,7 +40,7 @@ klassic build hello.kl -o hello
 
 A target-less `build` compiles for the detected host, writing the
 executable container itself with no external toolchain: a direct ELF64
-on Linux x86_64, an ad-hoc-signed Mach-O arm64 on Apple Silicon macOS,
+on Linux, an ad-hoc-signed Mach-O arm64 on Apple Silicon macOS,
 or a PE64 on Windows x86_64 (`klassic build hello.kl -o hello.exe`).
 None of them depend on `libc`, so the resulting binary is a few KiB
 and starts essentially instantly. See

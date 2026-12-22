@@ -50,7 +50,7 @@ machine and operating-system files, never in a second lowering of the language.
 
 ## Next Backend Steps
 
-1. Add new targets (Linux AArch64, Intel macOS) by extending the target
+1. Add new targets (Intel macOS, WebAssembly) by extending the target
    registry and combining an existing machine with another operating system.
 2. An in-house linker (reading relocatable objects) is the path to separate
    compilation, a precompiled stdlib, and FFI.
