@@ -1,7 +1,7 @@
 //! Completion-plan step 2.2: every thread carries load and store bad masks
 //! that follow each color change.
 use super::{H, Observed, Src};
-use crate::NativeCodeGenerator;
+use crate::X64Runtime;
 use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::gc_codegen::production::test_support::{
     BadMask, Counter, emit_collection, expected_masks, load_bad_mask,
@@ -13,7 +13,7 @@ const Y: u32 = 1;
 
 #[test]
 fn poison_marks_every_remap_color_bad_after_a_flip() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         g.gc_gen.as_mut().unwrap().labels.poison = true;
         let mut h = H::begin(g);
         report_masks(&mut h, "startup");
@@ -87,7 +87,7 @@ fn bad_masks_follow_each_color_change() {
         "initial", "young", "both", "finished", "flip", "closed", "young2",
     ];
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, HEAP_PAGE_BYTES, A);
         h.alloc(2, 16, Y);
@@ -184,7 +184,7 @@ fn bad_masks_follow_each_color_change() {
 fn settled_slow_load_recolors_a_stale_remap_word() {
     const B: u32 = 2;
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, HEAP_PAGE_BYTES, A);
         h.alloc(2, HEAP_PAGE_BYTES, B);

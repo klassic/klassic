@@ -379,7 +379,8 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
     // candidate's own body is its recursion and follows the copy instead.
     let mut renames: HashMap<(Option<String>, (usize, usize)), String> = HashMap::new();
     let mut conflicting: HashSet<(Option<String>, (usize, usize))> = HashSet::new();
-    let mut specializations: HashMap<(String, Vec<String>, String), String> = HashMap::new();
+    let mut specializations: HashMap<(String, Vec<String>, Option<String>), String> =
+        HashMap::new();
     let mut new_defs: HashMap<String, Vec<Expr>> = HashMap::new();
     for usage in &uses.functions {
         let candidate = candidates.get(usage.name.as_str()).or_else(|| {
@@ -407,14 +408,15 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
         let key = (
             usage.name.clone(),
             usage.params.clone(),
-            usage.result.clone(),
+            decided_result(usage).map(str::to_string),
         );
         let specialized_name = match specializations.get(&key) {
             Some(existing) => existing.clone(),
             None => {
                 let fresh = format!("{}__at_{}", usage.name, *next_id);
                 *next_id += 1;
-                let Some(copy) = specialize_def(original, &fresh, &usage.params, &usage.result)
+                let Some(copy) =
+                    specialize_def(original, &fresh, &usage.params, decided_result(usage))
                 else {
                     continue;
                 };
@@ -450,7 +452,7 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
         let key = (
             format!(".{}", usage.name),
             usage.params.clone(),
-            usage.result.clone(),
+            decided_result(usage).map(str::to_string),
         );
         let copy_name = match specializations.get(&key) {
             Some(existing) => existing.clone(),
@@ -458,7 +460,8 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
                 let fresh = format!("__method_{}__at_{}", usage.name, *next_id);
                 *next_id += 1;
                 let def = method.as_function();
-                let Some(copy) = specialize_def(&def, &fresh, &usage.params, &usage.result) else {
+                let Some(copy) = specialize_def(&def, &fresh, &usage.params, decided_result(usage))
+                else {
                     continue;
                 };
                 method_copies.push(copy);
@@ -778,9 +781,16 @@ fn has_type_variable(text: &str, type_params: &[String]) -> bool {
             .any(|word| type_params.iter().any(|param| param == word))
 }
 
-/// `def` copied under `name`, with every parameter and the result annotated
-/// at the concrete types, and its recursive calls renamed to the copy.
-fn specialize_def(def: &Expr, name: &str, params: &[String], result: &str) -> Option<Expr> {
+/// The result type of a use, unless the checker had to make one up. The
+/// backends infer that one from the body.
+fn decided_result(usage: &FunctionUse) -> Option<&str> {
+    (!usage.result_unknown).then_some(usage.result.as_str())
+}
+
+/// `def` copied under `name`, with every parameter and the result, when it is
+/// known, annotated at the concrete types, and its recursive calls renamed to
+/// the copy.
+fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str>) -> Option<Expr> {
     let Expr::DefDecl {
         name: original,
         params: param_names,
@@ -811,7 +821,7 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: &str) -> Op
             .zip(param_annotations)
             .map(|(text, at)| Some(annotation(text, at.as_ref())))
             .collect(),
-        return_annotation: Some(annotation(result, return_annotation.as_ref())),
+        return_annotation: result.map(|text| annotation(text, return_annotation.as_ref())),
         body: Box::new(body),
         span: *span,
     })

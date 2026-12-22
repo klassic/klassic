@@ -4,7 +4,7 @@
 //! from the flushes a collection runs, which production code never does,
 //! so the flush after the collection finds a stale batch.
 use super::{H, Src, observe, run, run_output};
-use crate::NativeCodeGenerator;
+use crate::X64Runtime;
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_full_collection, emit_hold_remembered_batch,
     emit_resume_remembered_batch,
@@ -65,7 +65,7 @@ fn only_the_slot_keeps(h: &mut H, field: u32, name: &str) {
 
 #[test]
 fn a_stale_batch_is_rerecorded_at_the_current_epoch() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         old_holder_and_rooted_young(&mut h, 2);
         h.store(Src::Root(X), 0, Src::Root(Y), true);
@@ -104,7 +104,7 @@ fn a_stale_batch_is_rerecorded_at_the_current_epoch() {
 
 #[test]
 fn a_stale_batch_drops_slots_overwritten_with_old_or_null() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 16, W);
         h.root(W);
@@ -141,7 +141,7 @@ fn a_stale_batch_drops_slots_overwritten_with_old_or_null() {
 /// slot, which keeps Y alive.
 #[test]
 fn a_stale_batch_from_before_an_old_move_is_dropped_unread() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         old_holder_and_rooted_young(&mut h, 2);
         h.store(Src::Root(X), 0, Src::Root(Y), true);
@@ -165,7 +165,7 @@ fn a_stale_batch_from_before_an_old_move_is_dropped_unread() {
 /// entries. Each slot is published before the batch is held, so the flip
 /// sees it; the race is between the re-record and the scan's
 /// forget/re-register of the same slot.
-fn racing_rerecord(g: &mut NativeCodeGenerator, _: u64) {
+fn racing_rerecord(g: &mut X64Runtime, _: u64) {
     let mut h = H::begin(g);
     h.alloc(2, 64, X);
     h.root(X);

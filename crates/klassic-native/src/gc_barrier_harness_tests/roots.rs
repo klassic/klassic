@@ -10,7 +10,7 @@ use crate::gc_codegen::production::test_support::{
     emit_unpublished_promotion_probe,
 };
 use crate::portable_asm::PortableAsm;
-use crate::{NativeCodeGenerator, Reg};
+use crate::{Reg, X64Runtime};
 
 const A: u32 = 0;
 const B: u32 = 1;
@@ -27,7 +27,7 @@ fn full_assumption_counts_young_and_old_survivors_once() {
     const OLD: u64 = 2 * HEAP_PAGE_BYTES;
     const YOUNG: u64 = 4096;
     const HEADER: u64 = size_of::<ObjectHeader>() as u64;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         g.gc_gen.as_mut().unwrap().labels.geo =
             crate::gc_codegen::production::HeapGeometry::for_config(&crate::NativeCompilerConfig {
                 gc_live_limit: OLD + HEADER + YOUNG / 2,
@@ -78,7 +78,7 @@ fn a_strong_handle_keeps_its_referent_across_relocation() {
         h.g.call_label(h.g.gc_gen.as_ref().unwrap().labels.strong_load_into);
     }
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let labels = &g.gc_gen.as_ref().unwrap().labels;
         let (new, release) = (labels.strong_new, labels.strong_release);
         let mut h = H::begin(g);
@@ -141,7 +141,7 @@ fn another_mutator_can_load_and_release_a_relocated_strong_handle() {
     use crate::portable_asm::{Condition as Cc, Reg as R};
 
     const HANDLE: u32 = 5;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let runtime = g.gc_gen.as_ref().unwrap();
         let threads = runtime.threads.unwrap();
         let (new, load, release) = (
@@ -158,7 +158,6 @@ fn another_mutator_can_load_and_release_a_relocated_strong_handle() {
 
         let stage = h.g.asm.data_label_with_i64s(&[0]);
         let captures = h.g.asm.data_label_with_i64s(&[0]);
-        h.g.thread_shared_data.extend([stage.0, captures.0]);
         let child = h.g.create_text_label();
         let parent_wait = h.g.create_text_label();
         let child_wait = h.g.create_text_label();
@@ -242,14 +241,13 @@ fn another_mutator_can_load_and_release_a_relocated_strong_handle() {
 fn a_foreign_linux_thread_attaches_allocates_and_restores_native_tls() {
     use crate::portable_asm::{Condition as Cc, Reg as R};
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         const STACK_BYTES: i32 = 1 << 20;
         let runtime = g.gc_gen.as_ref().unwrap();
         let (attach, detach) = runtime.threads.unwrap().foreign.unwrap();
         let hooks = runtime.labels.mutators.unwrap();
         let mut h = H::begin(g);
         let stage = h.g.asm.data_label_with_i64s(&[0]);
-        h.g.thread_shared_data.insert(stage.0);
         let child = h.g.create_text_label();
         let wait_ready = h.g.create_text_label();
         let wait_exit = h.g.create_text_label();
@@ -360,7 +358,7 @@ fn a_foreign_linux_thread_attaches_allocates_and_restores_native_tls() {
 fn a_pinned_semispace_waits_before_stopping_mutators() {
     use crate::portable_asm::{Condition as Cc, Reg as R};
 
-    fn probe(g: &mut NativeCodeGenerator, old: u64) {
+    fn probe(g: &mut X64Runtime, old: u64) {
         let runtime = g.gc_gen.as_ref().unwrap();
         let threads = runtime.threads.unwrap();
         let hooks = runtime.labels.mutators.unwrap();
@@ -377,7 +375,6 @@ fn a_pinned_semispace_waits_before_stopping_mutators() {
 
         let ready = h.g.asm.data_label_with_i64s(&[0]);
         let captures = h.g.asm.data_label_with_i64s(&[0]);
-        h.g.thread_shared_data.extend([ready.0, captures.0]);
         let child = h.g.create_text_label();
         let parent_wait = h.g.create_text_label();
         let child_wait = h.g.create_text_label();
@@ -454,7 +451,7 @@ fn a_pinned_semispace_waits_before_stopping_mutators() {
 fn native_wait_completion_can_close_relocation_without_allocating() {
     use crate::portable_asm::{Condition as Cc, Reg as R};
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let finish = g.gc_gen.as_ref().unwrap().labels.finish_ready;
         let mut h = H::begin(g);
         h.alloc(1, 16, A);
@@ -483,7 +480,7 @@ fn native_wait_completion_can_close_relocation_without_allocating() {
 fn worker_finishes_relocation_while_the_mutator_is_blocked() {
     use crate::portable_asm::{Condition as Cc, Reg as R};
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let threads = g.gc_gen.as_ref().unwrap().threads.unwrap();
         let mut h = H::begin(g);
         h.alloc(1, 16, A);
@@ -513,7 +510,7 @@ fn worker_finishes_relocation_while_the_mutator_is_blocked() {
 
 #[test]
 fn promotion_headroom_excludes_retired_mutators() {
-    fn probe(g: &mut NativeCodeGenerator, live_children: u64) {
+    fn probe(g: &mut X64Runtime, live_children: u64) {
         let mut h = H::begin(g);
         h.report("fits", |h| emit_promotion_headroom(h.g, live_children));
     }
@@ -523,7 +520,7 @@ fn promotion_headroom_excludes_retired_mutators() {
 
 #[test]
 fn relocation_resumes_inside_a_large_object() {
-    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+    fn probe(g: &mut X64Runtime, mode: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 8192, A);
         h.alloc(2, 16, B);
@@ -565,7 +562,7 @@ fn relocation_resumes_inside_a_large_object() {
 
 #[test]
 fn old_pressure_delays_promotion_across_young_cycles() {
-    fn probe(g: &mut NativeCodeGenerator, pressure: u64) {
+    fn probe(g: &mut X64Runtime, pressure: u64) {
         let mut h = H::begin(g);
         rooted_record(&mut h, A, A_RAW, MAGIC_A);
         emit_old_pressure(h.g, pressure);
@@ -605,7 +602,7 @@ fn object_identity_survives_young_relocation_promotion_and_full_collection() {
         });
     }
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         rooted_record(&mut h, A, A_RAW, MAGIC_A);
         rooted_record(&mut h, B, B_RAW, MAGIC_A);
@@ -642,7 +639,7 @@ fn object_identity_survives_young_relocation_promotion_and_full_collection() {
 
 #[test]
 fn mutator_scan_waits_for_a_resolved_promotion() {
-    fn probe(g: &mut NativeCodeGenerator, descriptor_written: u64) {
+    fn probe(g: &mut X64Runtime, descriptor_written: u64) {
         let mut h = H::begin(g);
         h.gc_until(1);
         h.report("scan_done", |h| {
@@ -655,7 +652,7 @@ fn mutator_scan_waits_for_a_resolved_promotion() {
 
 #[test]
 fn frame_roots_use_the_main_mutators_tls_record() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         rooted_record(&mut h, A, A_RAW, MAGIC_A);
         h.report("tls_owns_root", |h| {
@@ -697,7 +694,7 @@ fn rooted_record_of(h: &mut H<'_>, bytes: u64, slot: u32, raw: u32, magic: u64) 
 
 /// One collection with a single rooted object; `arg` 0 reads the root right
 /// after the pause, 1 lets the relocation scan finish first.
-fn relocate_a_root(g: &mut NativeCodeGenerator, arg: u64) {
+fn relocate_a_root(g: &mut X64Runtime, arg: u64) {
     let mut h = H::begin(g);
     rooted_record(&mut h, A, A_RAW, MAGIC_A);
     h.gc_until(1);
@@ -755,7 +752,7 @@ fn the_relocation_scan_moves_a_root_the_mutator_never_reads() {
 /// A mark cycle starts with A and B rooted. Before the marker has visited
 /// the cells, B's cell is popped and A's cell is overwritten with C. The
 /// three records are Old, which is what the Old lane marks.
-fn lose_roots_while_marking(g: &mut NativeCodeGenerator, _arg: u64) {
+fn lose_roots_while_marking(g: &mut X64Runtime, _arg: u64) {
     use crate::gc_abi::HEAP_PAGE_BYTES;
     let mut h = H::begin(g);
     rooted_record_of(&mut h, HEAP_PAGE_BYTES, A, A_RAW, 1);
@@ -808,7 +805,7 @@ fn barriers_reject_interiors_and_retired_payloads() {
     use crate::gc_codegen::production::test_support::emit_collection;
     use crate::portable_asm::{PortableAsm, Reg as R};
 
-    fn invalid(g: &mut NativeCodeGenerator, scenario: u64) {
+    fn invalid(g: &mut X64Runtime, scenario: u64) {
         let mut h = H::begin(g);
         h.alloc(1, 32, 0);
         if scenario == 0 {
@@ -855,7 +852,7 @@ fn barriers_reject_interiors_and_retired_payloads() {
 
 #[test]
 fn a_large_allocation_traces_old_before_falling_back_to_full_relocation() {
-    fn probe(g: &mut NativeCodeGenerator, fragmented: u64) {
+    fn probe(g: &mut X64Runtime, fragmented: u64) {
         let mut h = H::begin(g);
         let live = if fragmented != 0 { 12 } else { 24 };
         h.alloc(1, live << 20, 0);
@@ -893,7 +890,7 @@ fn young_promotion_reserve_excludes_unused_page_tails() {
     use crate::gc_abi::ObjectHeader;
     use crate::gc_codegen::production::test_support::emit_collection;
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, 40 * 1024 * 1024, 0);
         h.root(0);
@@ -931,7 +928,7 @@ fn canceled_old_copy_protects_both_pages_of_a_split_header() {
         emit_canceled_old_header, emit_old_header_tag,
     };
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         emit_canceled_old_header(h.g);
         for (page, label) in ["first", "second", "third"].into_iter().enumerate() {
@@ -950,7 +947,7 @@ fn remembered_field_colors_follow_the_young_epoch() {
     use crate::gc_abi::REMEMBERED_MASK;
     use crate::gc_codegen::production::test_support::emit_collection;
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 16, 0);
         h.root(0);
@@ -984,7 +981,7 @@ fn pointer_fields_store_encoded_offsets_and_heal_them_during_relocation() {
     use crate::gc_abi::{HEAP_PAGE_BYTES, Phase, PhaseSnapshot};
     use crate::gc_codegen::production::test_support::{emit_collection, emit_full_collection};
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         const ODD: u64 = 0x1235;
         let mut h = H::begin(g);
         h.alloc(2, 32, 0);
@@ -1046,50 +1043,11 @@ fn pointer_fields_store_encoded_offsets_and_heal_them_during_relocation() {
 }
 
 #[test]
-fn boxed_scalar_reads_preserve_bits_that_match_a_moving_address() {
-    use crate::gc_codegen::production::test_support::emit_collection;
-    use crate::portable_asm::{PortableAsm, Reg as R};
-    use crate::{NativeValue, Reg, Span, en_ident, en_int};
-
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
-        const REFERENT: u32 = 20;
-        const BOX: u32 = 21;
-        let mut h = H::begin(g);
-        h.alloc(1, 16, REFERENT);
-        h.alloc(1, 16, BOX);
-        h.value(Src::Raw(REFERENT));
-        h.g.mov_reg_reg(R::V1, R::V0);
-        h.value(Src::Raw(BOX));
-        h.g.store_ptr_disp32(R::V0, 0, R::V1);
-        h.g.push_scope();
-        let slot = h.g.allocate_slot("boxed".into(), NativeValue::HeapPointer);
-        h.value(Src::Raw(BOX));
-        h.g.store_var_slot(slot, Reg::Rax);
-        emit_collection(h.g, &h.l);
-        h.report("bits", |h| h.value(Src::Raw(REFERENT)));
-        let span = Span::new(0, 0);
-        let arguments = [en_ident("boxed", span), en_int(0, span)];
-        h.report("integer", |h| {
-            h.g.compile_gc_read(&arguments, span).expect("read Int");
-        });
-        h.report("double", |h| {
-            h.g.compile_gc_read_double(&arguments, span)
-                .expect("read Double");
-        });
-        h.g.pop_scope();
-    }
-
-    let output = run(probe, 0, false);
-    assert_eq!(output.get("integer"), output.get("bits"));
-    assert_eq!(output.get("double"), output.get("bits"));
-}
-
-#[test]
 fn heap_verification_rejects_a_reference_to_an_aligned_object_interior() {
     use crate::gc_abi::HEAP_PAGE_BYTES;
     use crate::portable_asm::{PortableAsm, Reg as R};
 
-    fn corrupt(g: &mut NativeCodeGenerator, ptr_bytes: u64) {
+    fn corrupt(g: &mut X64Runtime, ptr_bytes: u64) {
         let mut h = H::begin(g);
         h.alloc(1, ptr_bytes, 0);
         h.alloc(2, ptr_bytes, 1);
@@ -1113,7 +1071,7 @@ fn heap_verification_rejects_corrupt_young_and_old_headers() {
     use crate::portable_asm::{PortableAsm, Reg as R};
     use std::mem::{offset_of, size_of};
 
-    fn corrupt(g: &mut NativeCodeGenerator, scenario: u64) {
+    fn corrupt(g: &mut X64Runtime, scenario: u64) {
         let mut h = H::begin(g);
         let size = if scenario == 0 { 16 } else { HEAP_PAGE_BYTES };
         h.alloc(1, size, 0);

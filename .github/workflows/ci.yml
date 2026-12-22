@@ -187,7 +187,7 @@ jobs:
           KLASSIC_REQUIRE_PARALLEL: '1'
         run: bash docs/gc/repro/mutator-scaling.sh
 
-  # Apple Silicon job. Beyond keeping the evaluator / REPL honest on
+  # Apple Silicon job. Beyond keeping the REPL honest on
   # macOS, this runner is where the direct aarch64 Mach-O
   # backend's output is actually *executed*: the build-and-run tests
   # are cfg-gated to macOS + aarch64, so the generated machine code is
@@ -278,26 +278,14 @@ jobs:
   # `aarch64-apple-darwin` -- which is the normal way klassic-native
   # produces those binaries in practice, since the direct backends need
   # no host `cc`/`as`/`ld`. These three jobs close that gap: `cross-build`
-  # (ubuntu-latest) evaluates each program in tests/cross-exec/*.kl to
+  # (ubuntu-latest) runs each program in tests/cross-exec/*.kl to
   # pin down its expected stdout, builds+runs the Linux-native binary
   # immediately as the Linux leg of the guarantee, then cross-builds the
   # Windows and macOS binaries and uploads them as artifacts;
   # `cross-exec-windows` / `cross-exec-macos` download those binaries and
   # actually execute them on the target OS, diffing stdout against the
-  # evaluator's output.
-  #
-  # aarch64-apple-darwin note: the direct Mach-O backend is younger than
-  # the shared x86_64 backend and does not implement every construct yet
-  # -- notably the OS-builtin modules (File/Dir/Environment/Time) and
-  # string interpolation. Cross-building for macOS is therefore
-  # best-effort per program: one that the backend can't build yet is
-  # logged and left out of the macOS bundle rather than failing the job,
-  # so this stays a real regression guard for whatever the backend
-  # *does* support today without blocking on a known, pre-existing
-  # coverage gap. Windows (which recently gained full OS-builtin
-  # coverage) and Linux have no such carve-out: every program in
-  # tests/cross-exec/ is required to build there, and to execute
-  # correctly on Linux.
+  # Linux output.
+  # Every program there is required to build for all three targets.
   cross-build:
     if: ${{ !inputs.gc_performance }}
     runs-on: ubuntu-latest
@@ -322,9 +310,9 @@ jobs:
             name=$(basename "$src" .kl)
             echo "=== $name ==="
 
-            # The evaluator is the oracle every backend must match.
+            # The output of an ordinary run is what every target must match.
             if ! "$bin" "$src" > "cross-exec-out/windows/$name.expected"; then
-              echo "FAIL: evaluator failed for $name"
+              echo "FAIL: run failed for $name"
               status=1
               continue
             fi
@@ -348,7 +336,7 @@ jobs:
               status=1
               continue
             fi
-            echo "  linux: build + run matches the evaluator"
+            echo "  linux: build + run matches"
 
             # The same program again with a collection forced before every
             # allocation, and with heap pointers poisoned so an unbarriered
@@ -356,7 +344,7 @@ jobs:
             # collection fires at the wrong moment, which is exactly what
             # this manufactures -- and these fixtures are where the newest
             # work lands, so they are the most likely to have a fresh
-            # rooting mistake. The evaluator's output is the oracle here,
+            # rooting mistake. The ordinary output is the oracle here,
             # the same as above.
             if ! "$bin" --gc-stress --gc-poison --target x86_64-unknown-linux-gnu \
                  build "$src" -o "/tmp/$name.stress"; then
@@ -377,8 +365,6 @@ jobs:
             fi
             echo "  linux: --gc-stress --gc-poison matches too"
 
-            # Windows: full OS-builtin coverage, so every program here
-            # is required to cross-build.
             if ! "$bin" --target x86_64-pc-windows-msvc build "$src" -o "cross-exec-out/windows/$name.exe"; then
               echo "FAIL: Windows cross-build failed for $name"
               status=1
@@ -386,14 +372,12 @@ jobs:
             fi
             echo "  windows: cross-built"
 
-            # macOS: best-effort (see job comment above).
-            if "$bin" --target aarch64-apple-darwin build "$src" -o "cross-exec-out/macos/$name.macho" 2>"/tmp/$name.macos.err"; then
-              echo "  macos: cross-built"
-            else
-              echo "  macos: skipped (not supported yet by the aarch64-apple-darwin backend)"
-              sed 's/^/    /' "/tmp/$name.macos.err"
-              rm -f "cross-exec-out/macos/$name.expected" "cross-exec-out/macos/$name.macho"
+            if ! "$bin" --target aarch64-apple-darwin build "$src" -o "cross-exec-out/macos/$name.macho"; then
+              echo "FAIL: macOS cross-build failed for $name"
+              status=1
+              continue
             fi
+            echo "  macos: cross-built"
           done
 
           exit "$status"
@@ -456,7 +440,7 @@ jobs:
           name: cross-exec-windows
           path: cross-exec-out
 
-      - name: Run each cross-built program and diff against the evaluator
+      - name: Run each cross-built program and diff against the Linux output
         shell: pwsh
         run: |
           $failed = $false
@@ -576,7 +560,7 @@ jobs:
               raise AssertionError("no Apple Silicon fixture completed Old-only relocation")
           PY
 
-      - name: Run each cross-built program and diff against the evaluator
+      - name: Run each cross-built program and diff against the Linux output
         run: |
           set -uo pipefail
           shopt -s nullglob

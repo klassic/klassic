@@ -1,4 +1,4 @@
-//! Functions as run-time values in the shared generator.
+//! Functions as run-time values.
 //!
 //! A lambda bound to a name or handed to a function is compiled where it is
 //! called and never exists at run time. One that ends up in a list, a record,

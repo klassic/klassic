@@ -1,8 +1,8 @@
 //! The collector's compile-time flags, resolved once from the compiler
 //! configuration and read the same way by every backend and both collectors.
 
-use crate::NativeCompilerConfig;
 use crate::gc_codegen::production::HeapGeometry;
+use crate::{GcLargePages, NativeCompilerConfig};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct GcOptions {
@@ -24,6 +24,10 @@ pub(crate) struct GcOptions {
     /// `--gc-poison`: treat every reference as bad, so each load takes the
     /// slow path and an unbarriered one faults.
     pub poison: bool,
+    /// `--gc-uncommit-delay-ms=0`: give retired pages back at once (Linux).
+    pub discard_retired: bool,
+    /// `--gc-large-pages` (Linux).
+    pub large_pages: GcLargePages,
     /// The generational heap's layout (`--gc-hard-max`, `--gc-soft-max`).
     pub geometry: HeapGeometry,
 }
@@ -39,6 +43,8 @@ impl GcOptions {
             pre_touch: config.gc_pre_touch,
             epoch_stress: config.gc_epoch_stress,
             poison: config.gc_poison,
+            discard_retired: config.gc_discard_retired,
+            large_pages: config.gc_large_pages,
             geometry: HeapGeometry::for_config(config)?,
         })
     }

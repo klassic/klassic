@@ -28,10 +28,6 @@ struct Case {
     source: &'static str,
     expect: Expect,
     deny_trust: bool,
-    /// The AArch64 (Mach-O) backend cannot run this case yet although the
-    /// x86_64 one can. On an AArch64 host the case must still fail, so the
-    /// mark is dropped as soon as it starts working.
-    aarch64_gap: bool,
 }
 
 impl Case {
@@ -39,7 +35,6 @@ impl Case {
         source: "",
         expect: Expect::Value(""),
         deny_trust: false,
-        aarch64_gap: false,
     };
 }
 
@@ -85,18 +80,7 @@ fn mismatch(case: &Case, output: &Output) -> Option<String> {
 fn check(cases: &[Case]) {
     let failures = cases
         .iter()
-        .filter_map(|case| {
-            let differs = mismatch(case, &run_expression(case.source, case.deny_trust));
-            if cfg!(target_arch = "aarch64") && case.aarch64_gap {
-                return differs.is_none().then(|| {
-                    format!(
-                        "source:\n{}\nruns on AArch64 now; drop its `aarch64_gap` mark\n",
-                        case.source
-                    )
-                });
-            }
-            differs
-        })
+        .filter_map(|case| mismatch(case, &run_expression(case.source, case.deny_trust)))
         .collect::<Vec<_>>();
     assert!(
         failures.is_empty(),
@@ -276,23 +260,20 @@ fn dir_specs_are_covered_more_directly() {
     std::fs::write(list_dir.join("file1.txt"), "content1").unwrap();
     std::fs::write(list_dir.join("file2.txt"), "content2").unwrap();
     std::fs::create_dir_all(list_dir.join("subdir")).unwrap();
-    // The AArch64 backend does not build `Dir#list` or `Dir#copy` yet.
-    if !cfg!(target_arch = "aarch64") {
-        let listed = value_of(&format!(r#"Dir#list("{}")"#, path_string(&list_dir)));
-        for name in ["file1.txt", "file2.txt", "subdir"] {
-            assert!(listed.contains(name), "{listed}");
-        }
-
-        let source = unique_temp_path("copy-source.txt");
-        let target = unique_temp_path("copy-target.txt");
-        std::fs::write(&source, "test content").unwrap();
-        value_of(&format!(
-            r#"Dir#copy("{}", "{}")"#,
-            path_string(&source),
-            path_string(&target)
-        ));
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "test content");
+    let listed = value_of(&format!(r#"Dir#list("{}")"#, path_string(&list_dir)));
+    for name in ["file1.txt", "file2.txt", "subdir"] {
+        assert!(listed.contains(name), "{listed}");
     }
+
+    let source = unique_temp_path("copy-source.txt");
+    let target = unique_temp_path("copy-target.txt");
+    std::fs::write(&source, "test content").unwrap();
+    value_of(&format!(
+        r#"Dir#copy("{}", "{}")"#,
+        path_string(&source),
+        path_string(&target)
+    ));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "test content");
 
     let move_source = unique_temp_path("move-source.txt");
     let move_target = unique_temp_path("move-target.txt");

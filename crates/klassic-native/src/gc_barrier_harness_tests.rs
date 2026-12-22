@@ -17,8 +17,8 @@ use crate::gc_codegen::production::test_support::{
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use crate::{
-    DataLabel, GcTestProgram, NativeCodeGenerator, NativeTarget, NativeTargetContext, SourceFile,
-    TextLabel, write_executable_for_target,
+    DataLabel, GcTestProgram, NativeTarget, NativeTargetContext, TextLabel, X64Runtime,
+    write_executable_for_target,
 };
 use std::collections::HashMap;
 use std::io::{ErrorKind, Write};
@@ -38,7 +38,7 @@ pub(super) enum Src {
 }
 
 pub(super) struct H<'a> {
-    pub g: &'a mut NativeCodeGenerator,
+    pub g: &'a mut X64Runtime,
     l: HarnessLabels<TextLabel>,
     runtime: DataLabel,
     print_i64: TextLabel,
@@ -53,7 +53,7 @@ fn slot_offset(slot: u32) -> i32 {
 }
 
 impl<'a> H<'a> {
-    pub(super) fn begin(g: &'a mut NativeCodeGenerator) -> Self {
+    pub(super) fn begin(g: &'a mut X64Runtime) -> Self {
         let gen_runtime = g.gc_gen.as_ref().expect("generational runtime");
         let l = harness_labels(&gen_runtime.labels);
         let runtime = gen_runtime.data.runtime;
@@ -420,7 +420,7 @@ impl<'a> H<'a> {
         self.g.mov_imm64(R::V6, 1);
         self.g.mov_imm64(R::V2, 0);
         self.g.call_label(self.print_i64);
-        let newline = self.g.newline;
+        let newline = self.g.asm.data_label_with_bytes(b"\n");
         self.g.emit_write_data(1, newline, 1);
         self.reload();
     }
@@ -452,15 +452,11 @@ impl Observed {
 
 /// Compile the production runtime around `body`, run it, and parse its
 /// `name=value` lines. `worker_thread` starts the real GC worker.
-pub(super) fn run(
-    body: fn(&mut NativeCodeGenerator, u64),
-    arg: u64,
-    worker_thread: bool,
-) -> Observed {
+pub(super) fn run(body: fn(&mut X64Runtime, u64), arg: u64, worker_thread: bool) -> Observed {
     observe(run_output(body, arg, worker_thread, false))
 }
 
-fn run_with_discard(body: fn(&mut NativeCodeGenerator, u64)) -> Observed {
+fn run_with_discard(body: fn(&mut X64Runtime, u64)) -> Observed {
     observe(run_configured(body, 0, false, false, true))
 }
 
@@ -484,7 +480,7 @@ fn observe(output: std::process::Output) -> Observed {
 }
 
 fn run_output(
-    body: fn(&mut NativeCodeGenerator, u64),
+    body: fn(&mut X64Runtime, u64),
     arg: u64,
     worker_thread: bool,
     verify: bool,
@@ -493,67 +489,53 @@ fn run_output(
 }
 
 fn run_configured(
-    body: fn(&mut NativeCodeGenerator, u64),
+    body: fn(&mut X64Runtime, u64),
     arg: u64,
     worker_thread: bool,
     verify: bool,
     discard: bool,
 ) -> std::process::Output {
-    run_built(body, arg, worker_thread, verify, discard, false, "1")
+    run_built(body, arg, worker_thread, verify, discard, false, false)
 }
 
 /// `run_configured` with `--gc-epoch-stress` (`epoch_wrap.rs`) as well.
 fn run_epoch_stressed(
-    body: fn(&mut NativeCodeGenerator, u64),
+    body: fn(&mut X64Runtime, u64),
     arg: u64,
     worker_thread: bool,
     verify: bool,
 ) -> std::process::Output {
-    run_built(body, arg, worker_thread, verify, false, true, "1")
+    run_built(body, arg, worker_thread, verify, false, true, false)
 }
 
-fn run_with_mutators(body: fn(&mut NativeCodeGenerator, u64)) -> Observed {
+fn run_with_mutators(body: fn(&mut X64Runtime, u64)) -> Observed {
     run_with_mutators_arg(body, 0)
 }
 
-fn run_with_mutators_arg(body: fn(&mut NativeCodeGenerator, u64), arg: u64) -> Observed {
-    // This expression selects managed thread hooks. The probe supplies the
-    // executable body, including the actual spawn.
-    observe(run_built(
-        body,
-        arg,
-        true,
-        false,
-        false,
-        false,
-        "thread(() => ())",
-    ))
+fn run_with_mutators_arg(body: fn(&mut X64Runtime, u64), arg: u64) -> Observed {
+    observe(run_built(body, arg, true, false, false, false, true))
 }
 
 fn run_built(
-    body: fn(&mut NativeCodeGenerator, u64),
+    body: fn(&mut X64Runtime, u64),
     arg: u64,
     worker_thread: bool,
     verify: bool,
     discard: bool,
     epoch_stress: bool,
-    source_text: &str,
+    threads: bool,
 ) -> std::process::Output {
     let target = NativeTargetContext::for_target(NativeTarget::LinuxX86_64);
-    let source = SourceFile::new("<gc-harness>", source_text);
-    let expr = klassic_syntax::parse_inline_expression("<gc-harness>", source_text)
-        .expect("harness source");
-    let mut generator = NativeCodeGenerator::new(source.into(), target.platform);
-    generator.gc_generational = true;
+    let mut generator = X64Runtime::new(target.platform);
     generator.gc_options.verify = verify;
-    generator.gc_discard_retired = discard;
+    generator.gc_options.discard_retired = discard;
     generator.gc_options.epoch_stress = epoch_stress;
-    generator.gc_test = Some(GcTestProgram {
+    let program = GcTestProgram {
         body,
         arg,
         no_worker_thread: !worker_thread,
-    });
-    let object = generator.compile(&expr).expect("harness program compiles");
+    };
+    let object = generator.assemble_test_program(program, threads);
     let bytes = write_executable_for_target(target, object);
     static NEXT_EXECUTABLE: AtomicU64 = AtomicU64::new(0);
     let path = loop {
@@ -602,7 +584,7 @@ fn leased_young_payload_delays_page_retirement() {
         h.g.gc_gen = Some(runtime);
     }
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         let bytes = HEAP_PAGE_BYTES * 3 / 4;
         h.alloc(1, bytes, 0);
@@ -635,7 +617,7 @@ fn a_reclaimed_young_page_is_zeroed_when_it_is_bound_again() {
     use crate::gc_abi::HEAP_PAGE_BYTES;
     use crate::gc_codegen::production::test_support::emit_collection;
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         let bytes = HEAP_PAGE_BYTES * 3 / 4;
         let last = (bytes / 8 - 1) as u32;

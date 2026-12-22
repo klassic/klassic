@@ -12,10 +12,7 @@
 //! The raw GC-heap debug builtins (`__gc_*`) that used to live outside
 //! this manifest have been removed from the user-facing language
 //! entirely — the typechecker no longer declares them, so a Klassic
-//! program cannot reference them. A handful of `__gc_*` names remain
-//! as compiler-internal dispatch tags inside `klassic-native`'s
-//! enum-lowering desugar pass (never reachable from parsed source);
-//! see `docs/architecture-rust.md` for the current list.
+//! program cannot reference them.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;

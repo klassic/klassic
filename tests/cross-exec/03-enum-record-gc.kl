@@ -18,13 +18,7 @@ def area(s: Shape): Int = s match {
   case Rectangle(w, h) => w * h
 }
 
-// List-of-enum literals are a known native-codegen gap (see
-// docs/architecture-rust.md), so the enum values themselves stay in
-// plain `val`s and only their derived `Int` areas go into a list.
-// `map`/`foldLeft` (higher-order builtin calls) are avoided too: the
-// aarch64-apple-darwin backend does not implement them yet, so the
-// same reduction is spelled out by hand to keep this program buildable
-// on every cross-exec target.
+// The reduction is spelled out by hand to exercise plain calls.
 val c1 = Circle(2)
 val r1 = Rectangle(3, 4)
 val c2 = Circle(5)

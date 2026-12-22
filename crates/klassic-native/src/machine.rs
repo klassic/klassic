@@ -1,7 +1,7 @@
 //! The machine a code generator writes for: a register file, an instruction
 //! set and an operating system, without saying which.
 //!
-//! The generator in `aarch64.rs` is generic over `Machine`. Registers,
+//! The generator in `generator.rs` is generic over `Machine`. Registers,
 //! conditions and branches have AArch64 names and AArch64 semantics, because
 //! that is the machine they were first written for; an implementation maps
 //! them onto its own. What an implementation has to keep:
@@ -390,8 +390,6 @@ pub(crate) trait Machine: Sized {
 
     fn ldr_imm(&mut self, dst: Reg, base: Reg, imm: u32);
     fn str_imm(&mut self, src: Reg, base: Reg, imm: u32);
-    fn ldr_reg_offset(&mut self, dst: Reg, base: Reg, offset: Reg);
-    fn str_reg_offset(&mut self, src: Reg, base: Reg, offset: Reg);
     fn ldr_post_increment(&mut self, dst: Reg, base: Reg);
     fn str_post_increment(&mut self, src: Reg, base: Reg);
     /// Byte loads zero-extend.

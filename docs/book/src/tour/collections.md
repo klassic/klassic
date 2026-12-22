@@ -211,10 +211,7 @@ println(a.subtract(b).toList())    // [1, 2]
 `Set#fromList(xs)` collapses duplicates into a set, and `Set#empty()`
 seeds an empty one.
 
-## Static vs runtime
+## Storage
 
-Most collection literals fold to compile-time constants if all their
-elements are also static. The native compiler handles dynamic
-collections through fixed-buffer runtime representations, growing
-them automatically as elements are added — you never manage that
-storage directly.
+Collections live on the managed heap and are as large as the program makes
+them; the garbage collector frees them.

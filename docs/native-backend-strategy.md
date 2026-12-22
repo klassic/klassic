@@ -19,7 +19,7 @@ point.
 
 ## Why
 
-The direct backend gives Klassic a small trusted path: parse, rewrite,
+A direct backend gives Klassic a small trusted path: parse, rewrite,
 typecheck, lower, emit machine code, and write the executable without invoking
 external tools. Builds are fast and reproducible, cross-building works from any
 host, and the compiler keeps running in constrained environments. Keeping a
@@ -41,13 +41,16 @@ The compiler resolves a per-compile target context before code generation. That
 context pairs the target spec with platform constants, so backend selection and
 syscall/ABI constants come from the same target metadata.
 
+## One Generator
+
+One code generator serves every target through the `Machine` trait; see
+[architecture-rust.md](architecture-rust.md). Two generators meant two sets of
+gaps and two places to fix every bug. Differences between targets belong in the
+machine and operating-system files, never in a second lowering of the language.
+
 ## Next Backend Steps
 
-1. Close the coverage gap between the AArch64 Mach-O backend and the x86_64
-   backend.
-2. Add new targets (Linux AArch64, Intel macOS) by extending the target
-   registry first, then a direct backend.
-3. Extract a stable low-level native IR only when repeated emitter logic makes
-   the split pay for itself.
-4. An in-house linker (reading relocatable objects) is the path to separate
+1. Add new targets (Linux AArch64, Intel macOS) by extending the target
+   registry and combining an existing machine with another operating system.
+2. An in-house linker (reading relocatable objects) is the path to separate
    compilation, a precompiled stdlib, and FFI.

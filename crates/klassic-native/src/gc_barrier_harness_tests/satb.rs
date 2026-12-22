@@ -1,7 +1,7 @@
 //! G06/G03: the SATB pre-barrier in `field_store`, observed on the real
 //! emitted runtime.
 use super::{H, Src, run};
-use crate::NativeCodeGenerator;
+use crate::X64Runtime;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_corrupt_old_candidate_start, emit_finish_with_mark_lease,
@@ -20,7 +20,7 @@ const MAGIC_B: u64 = 0x1b1b;
 #[test]
 fn old_reclamation_does_not_reuse_an_extent_with_a_pinned_header_page() {
     const BYTES: u64 = HEAP_PAGE_BYTES * 2 + 64;
-    fn probe(g: &mut NativeCodeGenerator, pins: u64) {
+    fn probe(g: &mut X64Runtime, pins: u64) {
         let mut h = H::begin(g);
         h.alloc(1, BYTES, A);
         h.set_scalar(Src::Raw(A), 0, MAGIC_B);
@@ -52,7 +52,7 @@ fn old_reclamation_does_not_reuse_an_extent_with_a_pinned_header_page() {
 #[test]
 fn independent_old_mark_prepares_reusable_extents_with_physical_discard() {
     const BYTES: u64 = HEAP_PAGE_BYTES * 2 + 64;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, BYTES, A);
         h.alloc(1, BYTES, B);
@@ -78,7 +78,7 @@ fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_
 
     const BYTES: u64 = HEAP_PAGE_BYTES * 2 + 64;
     const HANDLE: u32 = 4;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, BYTES, A);
         h.set_scalar(Src::Raw(A), 0, 99);
@@ -152,7 +152,7 @@ fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_
 fn low_promotion_headroom_starts_at_most_one_extra_old_mark_per_interval() {
     use crate::gc_codegen::production::test_support::emit_low_headroom_pressure_probe;
 
-    fn probe(g: &mut NativeCodeGenerator, started: u64) {
+    fn probe(g: &mut X64Runtime, started: u64) {
         let mut h = H::begin(g);
         emit_low_headroom_pressure_probe(h.g, started);
         // The Old allocation latches pressure; the next Young allocation
@@ -178,7 +178,7 @@ fn promotion_capacity_uses_the_largest_prepared_run() {
     };
 
     const HEADER: u64 = size_of::<ObjectHeader>() as u64;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, 4 * HEAP_PAGE_BYTES - HEADER, A);
         h.alloc(1, 2 * HEAP_PAGE_BYTES - HEADER, B);
@@ -197,7 +197,7 @@ fn reusing_an_old_extent_triggers_an_old_mark_without_moving_the_frontier() {
     use crate::gc_codegen::production::test_support::emit_arm_old_pressure_probe;
 
     const BYTES: u64 = HEAP_PAGE_BYTES * 2 + 64;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, BYTES, A);
         h.alloc(1, BYTES, B);
@@ -240,7 +240,7 @@ fn a_dead_old_extent_can_supply_three_smaller_allocations() {
         (C, "head", "head_zero", "head_value"),
     ];
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         fn mark_and_reclaim(h: &mut H) {
             h.mark_start();
             h.drain_marks();
@@ -312,7 +312,7 @@ fn adjacent_dead_old_extents_can_supply_one_larger_allocation() {
     const LEFT_WEAK: u32 = 4;
     const RIGHT_WEAK: u32 = 5;
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         for (object, weak, address) in [
             (A, LEFT_WEAK, "left_address"),
@@ -396,7 +396,7 @@ fn worker_promotes_a_survivor_into_a_cleared_old_extent() {
     const LARGE: u64 = HEAP_PAGE_BYTES * 2;
     const SMALL: u64 = 64;
     const HOLDER: u32 = 5;
-    fn probe(g: &mut NativeCodeGenerator, validated: u64) {
+    fn probe(g: &mut X64Runtime, validated: u64) {
         let mut h = H::begin(g);
         h.alloc(1, LARGE, A);
         h.report("hole", |h| h.value(Src::Raw(A)));
@@ -497,7 +497,7 @@ fn worker_promotes_a_survivor_into_a_cleared_old_extent() {
 fn full_worker_relocation_ignores_holes_in_the_source_old_half() {
     const DEAD: u64 = HEAP_PAGE_BYTES * 4;
     const LIVE: u64 = HEAP_PAGE_BYTES * 2;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, DEAD, A);
         h.report("dead", |h| h.value(Src::Raw(A)));
@@ -538,7 +538,7 @@ fn a_cleared_old_tail_restores_bump_capacity_without_a_full_flip() {
     const MIB: u64 = 1024 * 1024;
     const LATE_HOLDER: u32 = 4;
 
-    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+    fn probe(g: &mut X64Runtime, mode: u64) {
         let mut h = H::begin(g);
         h.alloc(1, 31 * MIB, A);
         h.set_scalar(Src::Raw(A), 0, 149);
@@ -615,7 +615,7 @@ fn a_cleared_old_tail_restores_bump_capacity_without_a_full_flip() {
 
 #[test]
 fn old_reuse_discards_a_newly_prepared_extent_again() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         const BYTES: u64 = HEAP_PAGE_BYTES * 2;
         const POOL_SIZE: u32 = 16;
         fn mark_and_reclaim(h: &mut H) {
@@ -658,7 +658,7 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
 
     const REPLACEMENT: u32 = 4;
     const SOURCE: u32 = 5;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let threads = g.gc_gen.as_ref().unwrap().threads.unwrap();
         let mut h = H::begin(g);
         h.alloc(1, 16, REPLACEMENT);
@@ -673,8 +673,6 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
         let ready = h.g.asm.data_label_with_i64s(&[0]);
         let reused = h.g.asm.data_label_with_i64s(&[0]);
         let captures = h.g.asm.data_label_with_i64s(&[0]);
-        h.g.thread_shared_data
-            .extend([ready.0, reused.0, captures.0]);
         let reader = h.g.create_text_label();
         let wait = h.g.create_text_label();
         let retry = h.g.create_text_label();
@@ -774,7 +772,7 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
 
 #[test]
 fn single_mutator_finishes_weak_relocation_in_bounded_slices() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, 16, A);
         h.set_scalar(Src::Raw(A), 0, MAGIC_B);
@@ -802,7 +800,7 @@ fn single_mutator_finishes_weak_relocation_in_bounded_slices() {
 #[test]
 fn weak_creation_heals_a_registered_source_during_relocation() {
     const SOURCE: u32 = 4;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.report("empty_handle", |h| h.weak_new(Src::Null));
         h.alloc(1, 16, A);
@@ -836,7 +834,7 @@ fn weak_creation_heals_a_registered_source_during_relocation() {
 fn weak_table_grows_across_chunks_and_reuses_a_retired_slot() {
     const FIRST: u32 = 3;
     const LAST: u32 = 4;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, 16, A);
         h.set_scalar(Src::Raw(A), 0, MAGIC_B);
@@ -870,7 +868,7 @@ fn weak_table_grows_across_chunks_and_reuses_a_retired_slot() {
 #[test]
 fn weak_release_recycles_the_entry_and_preserves_a_loaded_root() {
     const NEW_HANDLE: u32 = 4;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, 16, A);
         h.set_scalar(Src::Raw(A), 0, MAGIC_B);
@@ -911,7 +909,7 @@ fn weak_release_recycles_the_entry_and_preserves_a_loaded_root() {
 
 #[test]
 fn weak_load_publishes_a_root_before_young_relocation_during_old_mark() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, 16, A);
         h.set_scalar(Src::Raw(A), 0, MAGIC_B);
@@ -943,7 +941,7 @@ fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {
     const DEAD_HANDLE: u32 = 4;
     const LIVE_HANDLE: u32 = 5;
     const NEW_HANDLE: u32 = 6;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         // The Old mark judges only Old referents.
         h.alloc(2, HEAP_PAGE_BYTES, A);
@@ -1005,7 +1003,7 @@ fn weak_lookup_honors_the_completed_mark_before_the_table_is_swept() {
 
 #[test]
 fn a_swept_mark_can_restart_without_clearing_the_heap_bitmap() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, HEAP_PAGE_BYTES + 64, A);
         h.alloc(1, 16, B);
@@ -1045,7 +1043,7 @@ fn a_swept_mark_can_restart_without_clearing_the_heap_bitmap() {
 /// disturb its Old marks. A survivor promoted while it traces is black.
 #[test]
 fn an_old_trace_keeps_its_marks_across_young_half_reuse() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, HEAP_PAGE_BYTES, A);
         h.alloc(2, 8192, B);
@@ -1082,7 +1080,7 @@ fn an_old_trace_keeps_its_marks_across_young_half_reuse() {
 #[test]
 fn old_mark_charges_each_object_once_and_reuses_page_entries_by_epoch() {
     const PAYLOAD: u64 = HEAP_PAGE_BYTES + 64;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, PAYLOAD, A);
         h.value(Src::Raw(A));
@@ -1158,7 +1156,7 @@ fn selects_the_sparsest_old_page_without_moving_a_spanning_object() {
         h.alloc(1, footprint - HEADER, C);
     }
 
-    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+    fn probe(g: &mut X64Runtime, mode: u64) {
         let mut h = H::begin(g);
         h.alloc(1, PAGE + 16, A);
         h.root(A);
@@ -1294,7 +1292,7 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         h.g.call_label(h.l.reclaim_all);
     }
 
-    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+    fn probe(g: &mut X64Runtime, mode: u64) {
         let mut h = H::begin(g);
         if mode == 1 {
             // This equally sparse page has an earlier address, but both
@@ -1617,7 +1615,7 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
 fn a_full_satb_buffer_publishes_without_losing_referents() {
     use crate::gc_codegen::production::test_support::SATB_CAPACITY;
     const FIELDS: u32 = SATB_CAPACITY + 4;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, u64::from(FIELDS) * 8, A);
         h.root(A);
@@ -1644,7 +1642,7 @@ fn a_full_satb_buffer_publishes_without_losing_referents() {
 
 #[test]
 fn collection_publishes_satb_without_a_parallel_mutator_rendezvous() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 16, A);
         h.alloc(1, HEAP_PAGE_BYTES, B); // an Old referent
@@ -1663,7 +1661,7 @@ fn collection_publishes_satb_without_a_parallel_mutator_rendezvous() {
 
 #[test]
 fn an_unfinished_old_mark_survives_a_young_collection() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 8192, A);
         h.alloc(2, 16, C);
@@ -1698,7 +1696,7 @@ fn an_unfinished_old_mark_survives_a_young_collection() {
 
 #[test]
 fn a_third_young_flip_makes_progress_on_the_existing_old_mark() {
-    fn probe(g: &mut NativeCodeGenerator, field: u64) {
+    fn probe(g: &mut X64Runtime, field: u64) {
         let mut h = H::begin(g);
         h.alloc(2, (field + 1) * 8, A);
         h.alloc(1, 16, B);
@@ -1762,7 +1760,7 @@ fn a_third_young_flip_makes_progress_on_the_existing_old_mark() {
 #[test]
 fn the_old_lane_queues_no_young_holder_in_either_slice_order() {
     const YOUNG_HOLDER: u32 = 4;
-    fn probe(g: &mut NativeCodeGenerator, assist: u64) {
+    fn probe(g: &mut X64Runtime, assist: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 16, A);
         h.alloc(1, 16, B);
@@ -1811,7 +1809,7 @@ fn the_old_lane_queues_no_young_holder_in_either_slice_order() {
 #[test]
 fn a_promotion_during_an_old_trace_is_born_black() {
     const Y: u32 = 4;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, HEAP_PAGE_BYTES, A);
         h.alloc(2, 16, Y);
@@ -1853,7 +1851,7 @@ fn a_promotion_during_an_old_trace_is_born_black() {
 
 #[test]
 fn an_overwritten_young_referent_is_not_kept_by_the_old_lane_during_remap() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 8192, A);
         h.root(A);
@@ -1894,7 +1892,7 @@ fn an_overwritten_young_referent_is_not_kept_by_the_old_lane_during_remap() {
 #[test]
 fn the_old_marker_publishes_cross_generation_edges_during_young_relocation() {
     const OTHER_YOUNG: u32 = 4;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 16, A);
         h.alloc(2, 16, C);
@@ -1966,7 +1964,7 @@ fn the_old_marker_publishes_cross_generation_edges_during_young_relocation() {
 
 #[test]
 fn mark_trigger_adjusts_with_headroom_and_has_bounds() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.report_counter("initial", Counter::MarkTriggerPages);
         for (name, pages, steps) in [
@@ -1998,7 +1996,7 @@ fn mark_trigger_adjusts_with_headroom_and_has_bounds() {
 
 #[test]
 fn a_mark_quantum_can_resume_inside_a_large_object() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, HEAP_PAGE_BYTES, A); // Old records and referents
         h.alloc(1, HEAP_PAGE_BYTES, B);
@@ -2021,7 +2019,7 @@ fn a_mark_quantum_can_resume_inside_a_large_object() {
 
 #[test]
 fn the_second_mark_worker_resumes_its_cursor_across_young_flips() {
-    fn probe(g: &mut NativeCodeGenerator, primary_takes_over: u64) {
+    fn probe(g: &mut X64Runtime, primary_takes_over: u64) {
         let mut h = H::begin(g);
         h.alloc(2, HEAP_PAGE_BYTES, A); // Old records and referents
         h.alloc(1, HEAP_PAGE_BYTES, B);
@@ -2067,7 +2065,7 @@ fn the_second_mark_worker_resumes_its_cursor_across_young_flips() {
 
 #[test]
 fn an_empty_mark_stack_cannot_hide_a_partially_scanned_object() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 8192, A);
         h.alloc(2, 16, C);
@@ -2095,7 +2093,7 @@ fn an_empty_mark_stack_cannot_hide_a_partially_scanned_object() {
 /// the real `field_store`; 1 is the negative control, a plain store that
 /// skips the SATB pre-barrier. The marker is then drained and a real full
 /// collection follows, which counts any live object the mark missed.
-fn overwrite_while_marking(g: &mut NativeCodeGenerator, arg: u64) {
+fn overwrite_while_marking(g: &mut X64Runtime, arg: u64) {
     let barrier = arg == 0;
     let mut h = H::begin(g);
     h.alloc(2, HEAP_PAGE_BYTES, A); // Old: the Old lane marks these
@@ -2186,7 +2184,7 @@ fn without_the_prebarrier_the_same_overwrite_loses_the_object() {
 
 /// Overwrites that must not mark: null, an external/scalar word, and any
 /// overwrite while no mark cycle is active.
-fn overwrites_that_do_not_mark(g: &mut NativeCodeGenerator, _arg: u64) {
+fn overwrites_that_do_not_mark(g: &mut X64Runtime, _arg: u64) {
     let mut h = H::begin(g);
     h.alloc(2, 16, A);
     h.alloc(2, 16, B);
@@ -2262,7 +2260,7 @@ fn an_old_object_reachable_only_from_young_survives_the_old_mark() {
     const Y: u32 = 6;
     const R2: u32 = 7;
     const FILLER: u32 = 8;
-    fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+    fn probe(g: &mut X64Runtime, mode: u64) {
         let mut h = H::begin(g);
         h.alloc(2, HEAP_PAGE_BYTES, O);
         h.set_scalar(Src::Raw(O), 1, MAGIC_B);

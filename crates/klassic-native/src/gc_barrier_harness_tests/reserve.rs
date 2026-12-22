@@ -1,7 +1,7 @@
 //! G11 / completion plan step 3.5: the relocation reserve, observed on the
 //! real emitted runtime.
 use super::{H, Src};
-use crate::NativeCodeGenerator;
+use crate::X64Runtime;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::HeapGeometry;
 use crate::gc_codegen::production::test_support::{Counter, emit_collection};
@@ -36,7 +36,7 @@ fn collect(h: &mut H) {
 /// still fits its promotion reservation, and the three copies end past the
 /// capacity, inside the reserve. A later large allocation needs to trace
 /// and reclaim the dropped ballast before it can fit.
-fn probe(g: &mut NativeCodeGenerator, mode: u64) {
+fn probe(g: &mut X64Runtime, mode: u64) {
     let geometry = HeapGeometry::default();
     let separated = matches!(mode, 2 | 3);
     let mut h = H::begin(g);
@@ -200,7 +200,7 @@ fn young_promotion_exhaustion_can_evacuate_old_first() {
 
 #[test]
 fn young_promotion_exhaustion_can_trace_and_reclaim_old_first() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         let geometry = HeapGeometry::default();
         h.alloc(1, geometry.old_capacity() - HEADER - SLACK, BALLAST);
@@ -262,7 +262,7 @@ const YOUNG: u32 = 5;
 /// An Old pointer record wider than the remembered set receives the same
 /// Young record in every field through the real store barrier. No
 /// allocation intervenes, so no flip can retire an entry.
-fn remembered_overflow(g: &mut NativeCodeGenerator, _: u64) {
+fn remembered_overflow(g: &mut X64Runtime, _: u64) {
     let mut h = H::begin(g);
     h.alloc(2, REMEMBERED_SLOTS * 8, WIDE);
     h.root(WIDE);

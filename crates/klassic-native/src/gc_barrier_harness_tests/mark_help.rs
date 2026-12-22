@@ -1,7 +1,7 @@
 //! G03: mark termination must not complete while the second GC worker
 //! still holds a batch of fields outside the collector lock.
 use super::{H, Src, run};
-use crate::NativeCodeGenerator;
+use crate::X64Runtime;
 use crate::gc_codegen::production::test_support::{
     Counter, emit_mark_slot, emit_mark_validation, emit_scan_budget, emit_scanner_backlog,
     emit_scanner_batch,
@@ -25,7 +25,7 @@ fn finished(h: &mut H<'_>, name: &str) {
 
 #[test]
 fn termination_waits_for_the_helpers_inflight_batch() {
-    fn probe(g: &mut NativeCodeGenerator, slot: u64) {
+    fn probe(g: &mut X64Runtime, slot: u64) {
         let mut h = H::begin(g);
         h.mark_start();
         h.g.call_label(h.l.lock);
@@ -54,7 +54,7 @@ fn termination_waits_for_the_helpers_inflight_batch() {
 
 #[test]
 fn scanner_joins_a_sustained_mark_backlog_and_parks_when_idle() {
-    fn probe(g: &mut NativeCodeGenerator, depth: u64) {
+    fn probe(g: &mut X64Runtime, depth: u64) {
         let mut h = H::begin(g);
         let extra = depth > 128;
         let runtime = h.g.gc_gen.take().unwrap();

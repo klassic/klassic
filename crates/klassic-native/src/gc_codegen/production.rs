@@ -188,19 +188,6 @@ const REQUEST_VALUE: usize = offset_of!(RootRequest, value);
 /// Every M-G1 segment uses scope 1; it is never retired.
 const SEGMENT_SCOPE: u64 = 1;
 
-/// Offsets (in the runtime block) of the two flags the backend's inline
-/// frame-root fast paths test: a relocation phase is open (a root load
-/// must take the barrier), and a mark cycle is still taking its root
-/// snapshot (a root store must take the SATB barrier): either lane.
-pub(crate) fn root_flag_offsets() -> (i32, i32) {
-    (d(RT_PHASE_OPEN), d(lane::ROOTS_ANY_PENDING))
-}
-
-/// Runtime offset of the active root load barrier map pointer.
-pub(crate) fn root_bad_map_offset() -> i32 {
-    root_window::active_offset()
-}
-
 /// Offset of the copy-out buffer inside the runtime block.
 pub(crate) fn copy_out_offset() -> i32 {
     d(offset_of!(Runtime, copy_out))
@@ -300,12 +287,6 @@ pub(crate) struct Labels<T> {
     pub weak_load_into: T,
     pub weak_alive: T,
     pub weak_release: T,
-    /// V0 = address of a native cell holding a payload address (or null):
-    /// evacuate its referent and rewrite the cell. Called from `literals`.
-    pub forward_cell_entry: T,
-    /// Backend routine visiting every collection-literal cell through
-    /// `forward_cell_entry` (just `ret` when there are none).
-    pub literals: T,
     zero: T,
     drain: T,
     fail: T,
@@ -406,7 +387,6 @@ impl<T> MutatorHooks<T> {
 pub(crate) struct Backend<T> {
     pub field_store: T,
     pub deep_equal: T,
-    pub literals: T,
 }
 
 impl<T: Copy> Labels<T> {
@@ -470,8 +450,6 @@ impl<T: Copy> Labels<T> {
             weak_load_into: create(),
             weak_alive: create(),
             weak_release: create(),
-            forward_cell_entry: create(),
-            literals: backend.literals,
             zero: create(),
             drain: create(),
             fail: create(),
@@ -514,11 +492,6 @@ impl<T: Copy> Labels<T> {
     pub(crate) fn with_worker(mut self, hooks: WorkerHooks<T>, create: impl FnMut() -> T) -> Self {
         self.worker = Some(worker::WorkerLabels::new(hooks, create));
         self
-    }
-
-    /// Whether a GC worker (and with it concurrent marking) is configured.
-    pub(crate) fn has_worker(&self) -> bool {
-        self.worker.is_some()
     }
 
     /// Entry of the worker thread (the backend's `spawn` jumps here).
@@ -604,36 +577,6 @@ fn root_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, request: usize
     a.call_label(l.drain);
     a.jmp_label(retry);
     a.bind_text_label(done);
-}
-
-/// Tag bit marking an immortal pointer outside the managed heap (static
-/// enum constants in native data). Heap references always have bit 0
-/// clear (their metadata is a phase color), so the tag is unambiguous; such
-/// values are carried verbatim and never traced or moved.
-pub(super) const EXTERNAL: i32 = 1;
-
-/// `value` (a payload address or null) -> reference bits, in place.
-fn encode<E: PortableAsm>(a: &mut E, g: &HeapGeometry, value: R, scratch: R) {
-    let null = a.create_text_label();
-    let external = a.create_text_label();
-    a.test_reg_reg(value, value);
-    a.jcc_label(C::Equal, null);
-    a.load_ptr_disp32(scratch, R::V3, d(RT_HEAP_BASE));
-    a.sub_reg_reg(value, scratch);
-    a.jcc_label(C::Below, external);
-    a.mov_imm64(scratch, g.heap_bytes);
-    a.cmp_reg_reg(value, scratch);
-    a.jcc_label(C::AboveOrEqual, external);
-    a.shl_reg_imm8(value, 16);
-    a.mov_imm64(scratch, ref_tag());
-    a.or_reg_reg(value, scratch);
-    a.jmp_label(null);
-    a.bind_text_label(external);
-    a.load_ptr_disp32(scratch, R::V3, d(RT_HEAP_BASE));
-    a.add_reg_reg(value, scratch);
-    a.mov_imm64(scratch, EXTERNAL as u64);
-    a.or_reg_reg(value, scratch);
-    a.bind_text_label(null);
 }
 
 /// Reference bits (or null, or an external tagged pointer) -> address.

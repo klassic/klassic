@@ -4704,74 +4704,33 @@ fn builds_native_executable_for_recursive_function_static_top_level_capture() {
     assert!(run.stderr.is_empty());
 }
 
-/// A self-recursive function is compiled out of line, so it cannot address
-/// the top-level frame's slot for a `mutable` global it captures. Native used
-/// to snapshot the global's value into a callee-frame local, reading a stale
-/// value and discarding writes when the frame dies — a silent miscompile
-/// (`mutable c = 0; def f(n){ c = 1; ... }; f(0); println(c)` printed `0`
-/// instead of the evaluator's `1`). It is now refused with a clean diagnostic
-/// rather than miscompiled. A self-recursive capture of an *immutable* val is
-/// still snapshotted correctly (see the test above), and a non-recursive
-/// function mutating a global is inlined and reaches the real slot.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+/// A recursive function assigns the program's own variable, not a copy.
 #[test]
-fn native_refuses_recursive_capture_of_mutable_global() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time should be monotonic")
-        .as_nanos();
-    let source_path = std::env::temp_dir().join(format!("klassic-native-recmut-{unique}.kl"));
-    let output_path = std::env::temp_dir().join(format!("klassic-native-recmut-{unique}"));
-    fs::write(
-        &source_path,
+fn a_recursive_function_assigns_a_mutable_global() {
+    assert_program_prints(
         "mutable c = 0\n\
          def f(n: Int): Int = {\n\
-         \x20 c = 1\n\
+         \x20 c = c + 1\n\
          \x20 if(n <= 0) 0 else f(n - 1)\n\
          }\n\
-         val r = f(0)\n\
+         val r = f(2)\n\
          println(c)\n",
-    )
-    .expect("source should write");
-
-    // Native refuses rather than silently printing 0.
-    let build = Command::new(klassic_bin())
-        .args([
-            "build",
-            source_path.to_string_lossy().as_ref(),
-            "-o",
-            output_path.to_string_lossy().as_ref(),
-        ])
-        .output()
-        .expect("klassic build should run");
-
-    let _ = fs::remove_file(&source_path);
-    let _ = fs::remove_file(&output_path);
-
-    assert!(
-        !build.status.success(),
-        "native must refuse a recursive capture of a mutable global, not miscompile it"
-    );
-    assert!(
-        String::from_utf8_lossy(&build.stderr)
-            .contains("recursive function capturing a mutable top-level binding"),
-        "expected a clean unsupported diagnostic, got:\n{}",
-        String::from_utf8_lossy(&build.stderr)
+        "3\n",
     );
 }
 
-/// The shared generator compiles every function out of line and passes the
+/// The generator compiles every function out of line and passes the
 /// program's own bindings it reads as hidden arguments, so a recursive
 /// function assigns the real variable and any number of arguments works.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn shared_generator_functions_use_top_level_bindings() {
+fn native_functions_use_top_level_bindings() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time should be monotonic")
         .as_nanos();
-    let source_path = std::env::temp_dir().join(format!("klassic-shared-globals-{unique}.kl"));
-    let output_path = std::env::temp_dir().join(format!("klassic-shared-globals-{unique}"));
+    let source_path = std::env::temp_dir().join(format!("klassic-native-globals-{unique}.kl"));
+    let output_path = std::env::temp_dir().join(format!("klassic-native-globals-{unique}"));
     fs::write(
         &source_path,
         r#"mutable counter = 0
@@ -4806,10 +4765,7 @@ println(twice(record { n: n }))
 "#,
     )
     .expect("source should write");
-    for flags in [
-        &["--shared-generator"][..],
-        &["--shared-generator", "--gc-stress"],
-    ] {
+    for flags in [&[][..], &["--gc-stress"]] {
         let build = Command::new(klassic_bin())
             .args(flags)
             .arg("build")
@@ -4836,16 +4792,16 @@ println(twice(record { n: n }))
     let _ = fs::remove_file(&output_path);
 }
 
-/// The shared generator's operating-system builtins: arguments, output and
+/// The operating-system builtins: arguments, output and
 /// listings of any length, on several threads at once.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn shared_generator_runs_processes_and_lists_directories() {
+fn native_runs_processes_and_lists_directories() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time should be monotonic")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("klassic-shared-system-{stamp}"));
+    let dir = std::env::temp_dir().join(format!("klassic-native-system-{stamp}"));
     let listed = dir.join("listed");
     fs::create_dir_all(&listed).expect("temp dir should be created");
     for index in 0..900 {
@@ -4896,10 +4852,7 @@ later(1)
 "#,
     )
     .expect("source should write");
-    for flags in [
-        &["--shared-generator"][..],
-        &["--shared-generator", "--gc-stress", "--gc-verify"],
-    ] {
+    for flags in [&[][..], &["--gc-stress", "--gc-verify"]] {
         let build = Command::new(klassic_bin())
             .args(flags)
             .arg("build")
@@ -4935,12 +4888,12 @@ later(1)
 /// is its own child, so that it sees what another program is handed.
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[test]
-fn shared_generator_runs_processes_and_lists_directories_on_windows() {
+fn native_runs_processes_and_lists_directories_on_windows() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time should be monotonic")
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("klassic-shared-system-{stamp}"));
+    let dir = std::env::temp_dir().join(format!("klassic-native-system-{stamp}"));
     fs::create_dir_all(&dir).expect("temp dir should be created");
     let source_path = dir.join("system.kl");
     fs::write(
@@ -4997,7 +4950,7 @@ Dir#list("missing")
     )
     .expect("source should write");
     for flags in [&[][..], &["--gc-stress", "--gc-verify"]] {
-        let run = run_through_shared_generator(&source_path, flags, &[], "");
+        let run = build_and_run(&source_path, flags, &[], "");
         assert_eq!(
             String::from_utf8_lossy(&run.stdout),
             "[true, true]\n300\n131073\n[out, err, -5]\n\
@@ -5016,13 +4969,12 @@ Dir#list("missing")
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Build `source` with the shared generator, which AArch64 always uses, and
-/// run it with a file on standard input, inside a directory of its own.
+/// Build `source` and run it with a file on standard input, inside a directory of its own.
 #[cfg(any(
     target_arch = "x86_64",
     all(target_os = "macos", target_arch = "aarch64")
 ))]
-fn run_through_shared_generator(
+fn build_and_run(
     source_path: &std::path::Path,
     flags: &[&str],
     arguments: &[&str],
@@ -5032,13 +4984,10 @@ fn run_through_shared_generator(
         .duration_since(UNIX_EPOCH)
         .expect("time should be monotonic")
         .as_nanos();
-    let directory = std::env::temp_dir().join(format!("klassic-shared-{unique}"));
+    let directory = std::env::temp_dir().join(format!("klassic-native-{unique}"));
     fs::create_dir(&directory).expect("directory should be new");
     let output_path = directory.join("program.exe");
     let mut build = Command::new(klassic_bin());
-    if cfg!(target_arch = "x86_64") {
-        build.arg("--shared-generator");
-    }
     let build = build
         .args(flags)
         .arg("build")
@@ -5065,7 +5014,7 @@ fn run_through_shared_generator(
     run
 }
 
-/// The programs in `tests/shared-generator`: functions kept in variables,
+/// The programs in `tests/native-programs`: functions kept in variables,
 /// lists, maps and records, values of types put together at run time, and
 /// calls to the operating system.
 #[cfg(any(
@@ -5073,8 +5022,8 @@ fn run_through_shared_generator(
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 #[test]
-fn shared_generator_programs_give_the_expected_output() {
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shared-generator");
+fn native_programs_give_the_expected_output() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native-programs");
     for name in ["function_values", "types", "system", "redefined_names"] {
         let source_path = directory.join(format!("{name}.kl"));
         let expected = fs::read_to_string(directory.join(format!("{name}.out")))
@@ -5091,12 +5040,7 @@ fn shared_generator_programs_give_the_expected_output() {
             if matches!(name, "system" | "redefined_names") && flags.contains(&"--gc=legacy") {
                 continue;
             }
-            let run = run_through_shared_generator(
-                &source_path,
-                flags,
-                &["first", "second one"],
-                "typed",
-            );
+            let run = build_and_run(&source_path, flags, &["first", "second one"], "typed");
             assert_eq!(
                 String::from_utf8_lossy(&run.stdout),
                 expected,
@@ -5108,23 +5052,45 @@ fn shared_generator_programs_give_the_expected_output() {
     }
 }
 
-/// Recursion without an end stops with a message, on the main thread and on
-/// one the program started.
-#[cfg(target_arch = "x86_64")]
-#[test]
-fn shared_generator_reports_stack_overflow() {
+/// Run `source` as a program file and compare what it prints.
+fn assert_program_prints(source: &str, expected: &str) {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time should be monotonic")
         .as_nanos();
-    let source_path = std::env::temp_dir().join(format!("klassic-shared-overflow-{unique}.kl"));
+    let path = std::env::temp_dir().join(format!("klassic-prints-{unique}.kl"));
+    fs::write(&path, source).expect("source should write");
+    let output = Command::new(klassic_bin())
+        .arg(&path)
+        .output()
+        .expect("klassic should run");
+    let _ = fs::remove_file(&path);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        expected,
+        "{source}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{source}");
+}
+
+/// Recursion without an end stops with a message, on the main thread and on
+/// one the program started.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn native_reports_stack_overflow() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time should be monotonic")
+        .as_nanos();
+    let source_path = std::env::temp_dir().join(format!("klassic-native-overflow-{unique}.kl"));
     let down = "def down(n: Int): Int = if (n == 0) 0 else 1 + down(n - 1)\n";
     for call in [
         "println(down(100000000))",
         "thread(() => println(down(100000000)))",
     ] {
         fs::write(&source_path, format!("{down}{call}\n")).expect("source should be writable");
-        let run = run_through_shared_generator(&source_path, &[], &[], "");
+        let run = build_and_run(&source_path, &[], &[], "");
         assert_eq!(run.status.code(), Some(1), "{call}");
         assert_eq!(
             String::from_utf8_lossy(&run.stderr),
@@ -6101,82 +6067,17 @@ fn builds_native_executable_for_function_returning_mutable_closure_capture() {
     assert!(run.stderr.is_empty());
 }
 
-/// klassic issue #543: a closure created inside a `foreach` body captures
-/// the loop-controlled binding by frame-relative stack slot, not by value.
-/// A compile-time-unrolled literal-list foreach reuses that exact slot on
-/// every iteration, so once a closure escapes its iteration (here, by being
-/// consed onto a `mutable` declared before the loop) and is called after the
-/// loop, it silently reads whatever the slot holds by then rather than the
-/// value it captured -- the evaluator (oracle) prints "2\n1\n", the old
-/// native backend printed "2\n<garbage>\n". Native must refuse this shape
-/// with a clean diagnostic instead of miscompiling it.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+/// Every iteration has its own binding, so a closure kept beyond its iteration
+/// still sees the value it captured.
 #[test]
-fn native_refuses_closure_escaping_foreach_loop_scope() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time should be monotonic")
-        .as_nanos();
-    let source_path = std::env::temp_dir().join(format!("klassic-native-loopesc-{unique}.kl"));
-    let output_path = std::env::temp_dir().join(format!("klassic-native-loopesc-{unique}"));
-    fs::write(
-        &source_path,
+fn a_closure_that_outlives_its_loop_iteration_keeps_its_value() {
+    assert_program_prints(
         "mutable fns = []\n\
-         foreach (x in [1, 2]) {\n\
-         \x20 fns = cons(() => x, fns)\n\
-         }\n\
-         foreach (f in fns) {\n\
-         \x20 println(f())\n\
-         }\n",
-    )
-    .expect("source should write");
-
-    // Native refuses rather than silently reading a stale/reused stack slot.
-    let build = Command::new(klassic_bin())
-        .args([
-            "build",
-            source_path.to_string_lossy().as_ref(),
-            "-o",
-            output_path.to_string_lossy().as_ref(),
-        ])
-        .output()
-        .expect("klassic build should run");
-
-    let _ = fs::remove_file(&source_path);
-    let binary_created = output_path.exists();
-    let _ = fs::remove_file(&output_path);
-
-    assert!(
-        !build.status.success(),
-        "native must refuse a closure escaping a foreach loop scope, not miscompile it"
+         foreach (x in [1, 2]) { fns = cons(() => x, fns) }\n\
+         foreach (f in fns) { println(f()) }\n",
+        "2\n1\n",
     );
-    assert!(
-        !binary_created,
-        "native must not emit a binary for a refused build"
-    );
-    assert!(
-        String::from_utf8_lossy(&build.stderr)
-            .contains("closure capturing a loop-scoped binding escaping the loop"),
-        "expected a clean unsupported diagnostic, got:\n{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-}
-
-/// `while`-loop counterpart of `native_refuses_closure_escaping_foreach_loop_scope`.
-/// A `while` body is compiled once and shares its single stack slot across
-/// every runtime iteration, so a closure over a `val` declared in the body
-/// that escapes into a pre-loop `mutable` has the same failure mode.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[test]
-fn native_refuses_closure_escaping_while_loop_scope() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time should be monotonic")
-        .as_nanos();
-    let source_path = std::env::temp_dir().join(format!("klassic-native-whileesc-{unique}.kl"));
-    let output_path = std::env::temp_dir().join(format!("klassic-native-whileesc-{unique}"));
-    fs::write(
-        &source_path,
+    assert_program_prints(
         "mutable fns = []\n\
          mutable i = 0\n\
          while (i < 2) {\n\
@@ -6184,39 +6085,8 @@ fn native_refuses_closure_escaping_while_loop_scope() {
          \x20 fns = cons(() => x, fns)\n\
          \x20 i = i + 1\n\
          }\n\
-         foreach (f in fns) {\n\
-         \x20 println(f())\n\
-         }\n",
-    )
-    .expect("source should write");
-
-    let build = Command::new(klassic_bin())
-        .args([
-            "build",
-            source_path.to_string_lossy().as_ref(),
-            "-o",
-            output_path.to_string_lossy().as_ref(),
-        ])
-        .output()
-        .expect("klassic build should run");
-
-    let _ = fs::remove_file(&source_path);
-    let binary_created = output_path.exists();
-    let _ = fs::remove_file(&output_path);
-
-    assert!(
-        !build.status.success(),
-        "native must refuse a closure escaping a while loop scope, not miscompile it"
-    );
-    assert!(
-        !binary_created,
-        "native must not emit a binary for a refused build"
-    );
-    assert!(
-        String::from_utf8_lossy(&build.stderr)
-            .contains("closure capturing a loop-scoped binding escaping the loop"),
-        "expected a clean unsupported diagnostic, got:\n{}",
-        String::from_utf8_lossy(&build.stderr)
+         foreach (f in fns) { println(f()) }\n",
+        "1\n0\n",
     );
 }
 
@@ -8120,11 +7990,11 @@ println(Map#get(m, "b"))
     let _ = fs::remove_file(&output_path);
 
     assert!(a_run.status.success());
-    assert_eq!(String::from_utf8_lossy(&a_run.stdout), "1\n2\n0\n0\n");
+    assert_eq!(String::from_utf8_lossy(&a_run.stdout), "1\n2\nnull\nnull\n");
     assert!(a_run.stderr.is_empty());
 
     assert!(b_run.status.success());
-    assert_eq!(String::from_utf8_lossy(&b_run.stdout), "0\n0\n3\n4\n");
+    assert_eq!(String::from_utf8_lossy(&b_run.stdout), "null\nnull\n3\n4\n");
     assert!(b_run.stderr.is_empty());
 }
 
@@ -8257,11 +8127,17 @@ println(Map#get(m, "b"))
     let _ = fs::remove_file(&output_path);
 
     assert!(a_run.status.success());
-    assert_eq!(String::from_utf8_lossy(&a_run.stdout), "alpha\nbeta\n\n\n");
+    assert_eq!(
+        String::from_utf8_lossy(&a_run.stdout),
+        "alpha\nbeta\nnull\nnull\n"
+    );
     assert!(a_run.stderr.is_empty());
 
     assert!(b_run.status.success());
-    assert_eq!(String::from_utf8_lossy(&b_run.stdout), "\n\ngamma\ndelta\n");
+    assert_eq!(
+        String::from_utf8_lossy(&b_run.stdout),
+        "null\nnull\ngamma\ndelta\n"
+    );
     assert!(b_run.stderr.is_empty());
 }
 
@@ -9776,57 +9652,6 @@ fn builds_native_executable_for_conditional_builtin_function_values() {
         "<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n[<builtin:toUpperCase>]\n#(<builtin:toUpperCase>)\n%[case: <builtin:toUpperCase>]\n%[<builtin:toUpperCase>: case]\n%(<builtin:toUpperCase>)\nfns=[<builtin:toUpperCase>]; rec=#(<builtin:toUpperCase>); map=%[case: <builtin:toUpperCase>]; mapKey=%[<builtin:toUpperCase>: case]; set=%(<builtin:toUpperCase>)\nconcat=[<builtin:toUpperCase>]; rec=#(<builtin:toUpperCase>); map=%[case: <builtin:toUpperCase>]; mapKey=%[<builtin:toUpperCase>: case]; set=%(<builtin:toUpperCase>)\npicked+<builtin:toUpperCase>\npicked=<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\nABC\nABC\nABC\nABC\nABC\nABC\nABC\n"
     );
     assert!(upper_run.stderr.is_empty());
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[test]
-fn builds_native_executable_for_thread_builtin_function_values() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time should be monotonic")
-        .as_nanos();
-    let source_path =
-        std::env::temp_dir().join(format!("klassic-native-thread-function-value-{unique}.kl"));
-    let output_path =
-        std::env::temp_dir().join(format!("klassic-native-thread-function-value-{unique}"));
-    fs::write(
-        &source_path,
-        "val fs = [thread]\n({ println(\"pick thread\"); thread })(() => println(\"inline value\"))\nhead(fs)(() => println(\"list value\"))\nprintln(\"main\")\n",
-    )
-    .expect("source should write");
-
-    let build = Command::new(klassic_bin())
-        .args([
-            "--gc=legacy",
-            "build",
-            source_path.to_string_lossy().as_ref(),
-            "-o",
-            output_path.to_string_lossy().as_ref(),
-        ])
-        .output()
-        .expect("klassic build should run");
-
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    assert!(build.stdout.is_empty());
-    assert!(build.stderr.is_empty());
-
-    let run = Command::new(&output_path)
-        .output()
-        .expect("generated executable should run");
-
-    let _ = fs::remove_file(&source_path);
-    let _ = fs::remove_file(&output_path);
-
-    assert!(run.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&run.stdout),
-        "pick thread\nmain\ninline value\nlist value\n"
-    );
-    assert!(run.stderr.is_empty());
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -12661,7 +12486,7 @@ fn builds_native_executable_for_runtime_file_input_errors() {
     assert_eq!(
         String::from_utf8_lossy(&run.stderr),
         format!(
-            "{}:1:1: FileInput#all failed to open file\n",
+            "{}:1:9: FileInput#all failed to open file\n",
             source_path.display()
         )
     );
@@ -12669,7 +12494,7 @@ fn builds_native_executable_for_runtime_file_input_errors() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn builds_native_executable_for_runtime_file_input_binding_overflow_error() {
+fn builds_native_executable_for_runtime_file_input_of_a_large_file() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time should be monotonic")
@@ -12702,7 +12527,7 @@ fn builds_native_executable_for_runtime_file_input_binding_overflow_error() {
 
     assert!(
         build.status.success(),
-        "runtime file input overflow build failed\nstdout:\n{}\nstderr:\n{}",
+        "large file input build failed\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
     );
@@ -12716,12 +12541,9 @@ fn builds_native_executable_for_runtime_file_input_binding_overflow_error() {
     let _ = fs::remove_file(&source_path);
     let _ = fs::remove_file(&output_path);
 
-    assert!(!run.status.success());
-    assert!(run.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&run.stderr)
-            .contains("FileInput#all runtime string exceeds 65536 bytes")
-    );
+    assert!(run.status.success());
+    assert_eq!(run.stdout.len(), 65_538);
+    assert!(run.stderr.is_empty());
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -13147,101 +12969,6 @@ assertResult(1100)(hits)
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn builds_native_executable_for_thread_block_local_mutable_capture() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time should be monotonic")
-        .as_nanos();
-    let source_path =
-        std::env::temp_dir().join(format!("klassic-native-thread-capture-{unique}.kl"));
-    let output_path = std::env::temp_dir().join(format!("klassic-native-thread-capture-{unique}"));
-    fs::write(
-        &source_path,
-        "println({\n  mutable x = 0\n  thread(() => {\n    x = x + 2\n    println(x)\n  })\n  thread(() => {\n    x = x + 3\n    println(x)\n  })\n  0\n})\n",
-    )
-    .expect("source should write");
-
-    let build = Command::new(klassic_bin())
-        .args([
-            "--gc=legacy",
-            "build",
-            source_path.to_string_lossy().as_ref(),
-            "-o",
-            output_path.to_string_lossy().as_ref(),
-        ])
-        .output()
-        .expect("klassic build should run");
-
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    assert!(build.stdout.is_empty());
-    assert!(build.stderr.is_empty());
-
-    let run = Command::new(&output_path)
-        .output()
-        .expect("generated executable should run");
-
-    let _ = fs::remove_file(&source_path);
-    let _ = fs::remove_file(&output_path);
-
-    assert!(run.status.success());
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "0\n2\n5\n");
-    assert!(run.stderr.is_empty());
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[test]
-fn builds_native_executable_for_thread_function_local_mutable_capture() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time should be monotonic")
-        .as_nanos();
-    let source_path =
-        std::env::temp_dir().join(format!("klassic-native-thread-fn-capture-{unique}.kl"));
-    let output_path =
-        std::env::temp_dir().join(format!("klassic-native-thread-fn-capture-{unique}"));
-    fs::write(
-        &source_path,
-        "def enqueue() = {\n  mutable x = 10\n  thread(() => {\n    x = x + 1\n    println(x)\n  })\n  thread(() => {\n    x = x + 2\n    println(x)\n  })\n  0\n}\nprintln(enqueue())\n",
-    )
-    .expect("source should write");
-
-    let build = Command::new(klassic_bin())
-        .args([
-            "--gc=legacy",
-            "build",
-            source_path.to_string_lossy().as_ref(),
-            "-o",
-            output_path.to_string_lossy().as_ref(),
-        ])
-        .output()
-        .expect("klassic build should run");
-
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    assert!(build.stdout.is_empty());
-    assert!(build.stderr.is_empty());
-
-    let run = Command::new(&output_path)
-        .output()
-        .expect("generated executable should run");
-
-    let _ = fs::remove_file(&source_path);
-    let _ = fs::remove_file(&output_path);
-
-    assert!(run.status.success());
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "0\n11\n13\n");
-    assert!(run.stderr.is_empty());
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[test]
 fn builds_native_executable_for_thread_alias_inside_function() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -13336,54 +13063,6 @@ fn builds_native_executable_for_thread_alias_inside_lambda_value() {
     let mut lines: Vec<_> = stdout.lines().collect();
     lines.sort_unstable();
     assert_eq!(lines, ["0", "15"]);
-    assert!(run.stderr.is_empty());
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[test]
-fn builds_native_executable_for_thread_foreach_iteration_capture() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time should be monotonic")
-        .as_nanos();
-    let source_path =
-        std::env::temp_dir().join(format!("klassic-native-thread-foreach-capture-{unique}.kl"));
-    let output_path =
-        std::env::temp_dir().join(format!("klassic-native-thread-foreach-capture-{unique}"));
-    fs::write(
-        &source_path,
-        "foreach(i in [1, 2, 3]) {\n  thread(() => println(i))\n}\n",
-    )
-    .expect("source should write");
-
-    let build = Command::new(klassic_bin())
-        .args([
-            "--gc=legacy",
-            "build",
-            source_path.to_string_lossy().as_ref(),
-            "-o",
-            output_path.to_string_lossy().as_ref(),
-        ])
-        .output()
-        .expect("klassic build should run");
-
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    assert!(build.stdout.is_empty());
-    assert!(build.stderr.is_empty());
-
-    let run = Command::new(&output_path)
-        .output()
-        .expect("generated executable should run");
-
-    let _ = fs::remove_file(&source_path);
-    let _ = fs::remove_file(&output_path);
-
-    assert!(run.status.success());
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n2\n3\n");
     assert!(run.stderr.is_empty());
 }
 
@@ -14911,44 +14590,28 @@ fn native_build_uses_runtime_lines_after_dynamic_if_virtual_file_state() {
     assert!(run.stderr.is_empty());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+/// Without the generational collector a thread's body runs after the main
+/// program, once per `thread` call in the source. Inside another construct
+/// that count would be wrong, so such a program is refused.
 #[test]
-fn native_build_rejects_dynamic_if_divergent_thread_queues() {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time should be monotonic")
-        .as_nanos();
-    let source_path =
-        std::env::temp_dir().join(format!("klassic-native-dynamic-thread-leak-{unique}.kl"));
-    let output_path =
-        std::env::temp_dir().join(format!("klassic-native-dynamic-thread-leak-{unique}"));
-    fs::write(
-        &source_path,
-        "val flag = stopwatch(() => 1) < 0\nif(flag) {\n  thread(() => println(\"then\"))\n} else {\n  ()\n}\n",
-    )
-    .expect("source should write");
-
-    let build = Command::new(klassic_bin())
-        .args([
-            "--gc=legacy",
-            "build",
-            source_path.to_string_lossy().as_ref(),
-            "-o",
-            output_path.to_string_lossy().as_ref(),
-        ])
-        .output()
-        .expect("klassic build should run");
-
-    let _ = fs::remove_file(&source_path);
-    let _ = fs::remove_file(&output_path);
-
-    assert!(!build.status.success());
-    assert!(build.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&build.stderr).contains("divergent dynamic branches"),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+fn legacy_gc_refuses_threads_inside_other_constructs() {
+    for source in [
+        "if (stopwatch(() => 1) < 0) { thread(() => println(1)) } else { () }",
+        "foreach (i in [1, 2]) { thread(() => println(i)) }",
+        "def start(): Unit = { thread(() => println(1)); () }\nstart()",
+    ] {
+        let output = Command::new(klassic_bin())
+            .args(["--gc=legacy", "-e", source])
+            .output()
+            .expect("binary should run");
+        assert!(!output.status.success(), "{source}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("a thread started inside another construct under --gc=legacy"),
+            "{source}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -20365,44 +20028,14 @@ fn native_build_compiles_multiple_generic_enum_instantiations() {
     );
 }
 
-/// A generic enum with a payload type that has no lowering (a function here)
-/// keeps the precise generic-enum diagnostic naming the enum.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn native_build_rejects_unsupported_generic_enum_with_precise_message() {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time should be after epoch")
-        .as_nanos();
-    let source_path = std::env::temp_dir().join(format!("klassic_native_generic2_{stamp}.kl"));
-    let output_path = std::env::temp_dir().join(format!("klassic_native_generic2_{stamp}.bin"));
-    fs::write(
-        &source_path,
-        "enum Box<a> { case Wrap(value: (Int) => a); case Empty }\nprintln(\"x\")\n",
-    )
-    .expect("temp source file should write");
-
-    let build_output = Command::new(klassic_bin())
-        .args([
-            "build",
-            source_path.to_str().expect("source path should be utf-8"),
-            "-o",
-            output_path.to_str().expect("output path should be utf-8"),
-        ])
-        .output()
-        .expect("binary should run");
-
-    let _ = fs::remove_file(&source_path);
-    let _ = fs::remove_file(&output_path);
-
-    assert!(
-        !build_output.status.success(),
-        "unsupported generic enum should be rejected by native build"
-    );
-    let stderr = String::from_utf8_lossy(&build_output.stderr);
-    assert!(
-        stderr.contains("generic enum `Box`"),
-        "stderr should precisely name the generic enum\nstderr:\n{stderr}"
+fn a_generic_enum_can_hold_a_function() {
+    assert_program_prints(
+        "enum Box<a> { case Wrap(value: (Int) => a); case Empty }\n\
+         def use(b: Box<String>): String = b match { case Wrap(f) => f(3); case Empty => \"none\" }\n\
+         println(use(Wrap((n) => \"n=\" + n)))\n\
+         println(use(Empty))\n",
+        "n=3\nnone\n",
     );
 }
 
@@ -24686,10 +24319,8 @@ fn build_target_aarch64_apple_darwin_lists_run() {
     );
 }
 
-/// Monomorphic enums and match on the direct aarch64 backend, riding
-/// the shared `desugar_enums` lowering: construction, recursive enum
-/// functions (per-frame by design), nested patterns, guards, String
-/// payloads — asserted against the evaluator's output.
+/// Monomorphic enums and match on macOS: construction, recursive enum
+/// functions, nested patterns, guards, String payloads.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn build_target_aarch64_apple_darwin_enums_run() {
@@ -27364,7 +26995,7 @@ fn an_if_joins_a_constant_double_with_another() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "native gap: Process#run on Windows")]
+#[cfg_attr(windows, ignore = "needs the Unix program echo")]
 fn process_run_captures_stdout_and_exit_codes() {
     // `echo` exists on every CI environment; this stays hermetic by only
     // invoking it and the builtin `no_such_cmd_xyz` failure path.
@@ -29574,27 +29205,17 @@ fn native_curried_functions_are_not_foldleft() {
     );
 }
 
-/// Copying a captured value would lose later assignments to it, so a
-/// `mutable` variable captured by a stored closure is refused.
-#[cfg(target_arch = "x86_64")]
+/// A stored closure shares the `mutable` variable it captured, so it sees
+/// later assignments.
 #[test]
-fn native_refuses_stored_closures_over_mutable_variables() {
-    let output = Command::new(klassic_bin())
-        .args([
-            "-e",
-            "mutable xs = []\nmutable i = 0\n\
-             while (i < 2) { xs = cons(i, xs); i = i + 1 }\n\
-             val fns = xs.map((x) => (() => i + x))\n\
-             i = 9\n\
-             foreach (f in fns) { println(f()) }",
-        ])
-        .output()
-        .expect("binary should run");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "the program should be refused");
-    assert!(
-        stderr.contains("captures a `mutable` variable"),
-        "expected a clean diagnostic, got:\n{stderr}"
+fn a_stored_closure_sees_later_assignments() {
+    assert_program_prints(
+        "mutable xs = []\nmutable i = 0\n\
+         while (i < 2) { xs = cons(i, xs); i = i + 1 }\n\
+         val fns = xs.map((x) => (() => i + x))\n\
+         i = 9\n\
+         foreach (f in fns) { println(f()) }\n",
+        "10\n9\n",
     );
 }
 
@@ -31612,7 +31233,7 @@ fn std_list_methods_use_free_function_names() {
 /// one pipe while the parent would be blocked reading the other finishes;
 /// it reports the exit code, `-1` for a signal, and finds programs on PATH
 /// as well as by path.
-#[cfg_attr(windows, ignore = "native gap: Process#run on Windows")]
+#[cfg_attr(windows, ignore = "needs /bin/sh")]
 #[test]
 fn process_run_drains_both_pipes_and_reports_exit_status() {
     let snippet = concat!(
@@ -31777,6 +31398,10 @@ fn cross_exec_programs_print_what_they_say() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cross-exec");
     for (name, expected) in [
         (
+            "11-higher-order-instances.kl",
+            "[2, 4, 6, 8, 10]\n[20]\n[2, 3, 4]\n[2, 3, 4]\n[2, 3, 4]\n[a!, b!]\n[9, 18]\n[2]\ndone\n",
+        ),
+        (
             "50-local-functions.kl",
             "8\ntrue\n108\n[2, 4, 6]\n7\n[4, 2, 1]\n[b, a]\n17\n16\n",
         ),
@@ -31803,5 +31428,71 @@ fn cross_exec_programs_print_what_they_say() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{name}");
+    }
+}
+
+/// An instance method named like a builtin takes over only the calls that an
+/// instance fits.
+#[test]
+fn an_instance_method_leaves_the_builtin_of_its_name_reachable() {
+    let output = Command::new(klassic_bin())
+        .arg("-e")
+        .arg(
+            r#"typeclass Sized<'a> where {
+  size: ('a) => Int
+}
+record P { x: Int }
+instance Sized<P> where {
+  def size(p: P): Int = p.x
+}
+println(size([1, 2, 3]))
+println(size(#P(9)))"#,
+        )
+        .output()
+        .expect("binary should run");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3\n9\n()\n");
+}
+
+/// `Dir#move` keeps its source path across the allocation of its target.
+#[test]
+fn dir_move_survives_a_collection_between_its_paths() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after the epoch")
+        .as_nanos();
+    let base = std::env::temp_dir()
+        .join(format!("klassic-dir-move-{stamp}"))
+        .to_string_lossy()
+        .replace('\\', "/");
+    let source = format!(
+        r#"val from = "{base}-from"
+val to = "{base}-to"
+Dir#mkdir(from)
+Dir#move(from, to)
+println(Dir#exists(from))
+println(Dir#isDirectory(to))
+Dir#delete(to)
+println("done")"#
+    );
+    for gc in ["--gc=legacy", "--gc=generational"] {
+        let output = Command::new(klassic_bin())
+            .args([gc, "--gc-stress", "-e", &source])
+            .output()
+            .expect("binary should run");
+        assert!(
+            output.status.success(),
+            "{gc}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "false\ntrue\ndone\n()\n",
+            "{gc}"
+        );
     }
 }

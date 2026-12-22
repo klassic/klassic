@@ -197,6 +197,7 @@ fn edit_range<E: PortableAsm>(a: &mut E, edit: Edit) {
     a.jcc_label(C::AboveOrEqual, each);
 }
 
+#[cfg(test)]
 pub(crate) fn active_offset() -> i32 {
     d(ACTIVE)
 }

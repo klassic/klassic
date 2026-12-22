@@ -1,11 +1,9 @@
 //! The Windows shims behind directory listings and child processes, for the
-//! shared generator. They answer like the Linux system calls their callers
+//! generator. They answer like the Linux system calls their callers
 //! are written for: arguments in rdi, rsi and rdx, a negative number in rax
 //! on failure, every other register kept.
 
-use super::{
-    Assembler, Condition, DataLabel, ImportSymbol, NativeCodeGenerator, Reg, Reg8, TextLabel,
-};
+use super::{Assembler, Condition, DataLabel, ImportSymbol, Reg, Reg8, TextLabel, X64Runtime};
 
 /// Labels of the shims in this file.
 #[derive(Clone, Copy, Debug)]
@@ -61,7 +59,7 @@ const RECORD_NAME: i32 = 19;
 /// More than any record takes: a name has at most 259 bytes.
 const RECORD_BYTES: i32 = 288;
 
-impl NativeCodeGenerator {
+impl X64Runtime {
     pub(super) fn emit_windows_system_runtime(&mut self) {
         self.emit_win_open_directory();
         self.emit_win_directory_entries();

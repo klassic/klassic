@@ -1,12 +1,12 @@
 //! Completion plan step 3.6: a quantum's time budget (`production/pace.rs`),
 //! observed on the real emitted runtime.
 use super::H;
-use crate::NativeCodeGenerator;
+use crate::X64Runtime;
 use crate::gc_codegen::production::test_support::{PaceProbe, emit_pace_probe};
 
 const BUDGET_NS: i64 = 50_000;
 
-fn probe(g: &mut NativeCodeGenerator, _: u64) {
+fn probe(g: &mut X64Runtime, _: u64) {
     let mut h = H::begin(g);
     for (name, what) in [
         ("counter", PaceProbe::Counter),

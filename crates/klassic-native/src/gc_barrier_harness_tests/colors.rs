@@ -1,7 +1,7 @@
 //! Completion-plan step 2.1: the published field color carries one mark
 //! parity per generation, and each lane's start flips its own parity.
 use super::{H, Src, run};
-use crate::NativeCodeGenerator;
+use crate::X64Runtime;
 use crate::gc_abi::{HEAP_PAGE_BYTES, OLD_MARK_MASK, REMAP_MASK, REMEMBERED_MASK, YOUNG_MARK_MASK};
 use crate::gc_codegen::production::test_support::{Counter, emit_collection};
 
@@ -18,7 +18,7 @@ const FIELDS: [&str; 3] = ["initial", "young_started", "old_started"];
 /// Young start flips only the Young parity back.
 #[test]
 fn mark_colors_alternate_per_lane_cycle() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, HEAP_PAGE_BYTES, A);
         h.alloc(2, 16, Y);

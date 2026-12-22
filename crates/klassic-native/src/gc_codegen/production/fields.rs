@@ -231,7 +231,7 @@ pub(super) const SLOW_LOADS: usize = std::mem::offset_of!(super::Runtime, slow_l
 ///   otherwise                -> word >> 16 == 0 ? null : (word >> 16) + TH_HEAP_BASE
 /// ```
 ///
-/// (`lib.rs` `Assembler::emit_field_load_fast`, `aarch64.rs`
+/// (`lib.rs` `Assembler::emit_field_load_fast`, `generator.rs`
 /// `emit_generational_field_load`.) A zero test means: the word is null
 /// (zero, decoded to null by the zero shift), or a managed word with the
 /// current remap color. External tagged words (bit 0) always miss.

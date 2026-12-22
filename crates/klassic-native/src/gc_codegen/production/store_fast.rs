@@ -2,7 +2,7 @@
 //! `--gc-verify` check.
 //!
 //! Every backend store site (`lib.rs` `Assembler::emit_field_store_fast`,
-//! `aarch64.rs` `Assembler::emit_field_store_fast`) reads the slot's old
+//! `generator.rs` `Assembler::emit_field_store_fast`) reads the slot's old
 //! word and tests it against its own thread's `TH_STORE_BAD` (`masks.rs`)
 //! before calling `field_store`, the slow path:
 //!

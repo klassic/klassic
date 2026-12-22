@@ -29,7 +29,3 @@ val content = {
 }
 println(content)
 ```
-
-The native compiler tracks `cleanup` blocks across both pure and
-effectful evaluation. Their effects are preserved even when the
-surrounding expression is otherwise statically folded.

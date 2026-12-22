@@ -92,7 +92,7 @@ fn store_fast_path_has_no_call_or_lock_on_hit() {
     let geometry = HeapGeometry::default();
     let pages = (geometry.heap_bytes / crate::gc_abi::HEAP_PAGE_BYTES - 1) as u32;
     for verify in [false, true] {
-        let (code, hit, slow_at, check_at) = crate::aarch64::gc_store_fast_test_code(
+        let (code, hit, slow_at, check_at) = crate::generator::gc_store_fast_test_code(
             o.store_bad as u32,
             o.heap_base as u32,
             o.field_color as u32,

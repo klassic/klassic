@@ -2034,31 +2034,38 @@ mod linux_x86_64 {
         // Young churns through at least three collections, allowing for
         // an extra Young survival when the age cohorts fit. The large
         // string churn test exercises Full Old relocation separately.
-        let source = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
+        let source = |iterations: u32| {
+            "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
                       def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }\n\
                       def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), Leaf(n))\n\
                       def describe(s: String, n: Int): String = if (n <= 0) s else describe(s + \"x\", n - 1)\n\
                       val keep = build(200)\n\
                       mutable i = 0\n\
                       mutable acc = 0\n\
-                      while(i < 60000) {\n\
-                        acc += length(describe(\"abcdefghij\", i / 60000 + 20))\n\
+                      while(i < ITERATIONS) {\n\
+                        acc += length(describe(\"abcdefghij\", 20))\n\
                         i += 1\n\
                       }\n\
                       println(acc)\n\
-                      println(total(keep))\n";
-        let expected = evaluate("old_eval", source);
-        let run = build_and_run("old", &["--gc=generational", "--gc-log"], source);
+                      println(total(keep))\n"
+                .replace("ITERATIONS", &iterations.to_string())
+        };
+        let long = source(400_000);
+        let expected = evaluate("old_eval", &long);
+        let run = build_and_run("old", &["--gc=generational", "--gc-log"], &long);
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "stderr:\n{stderr}");
         assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
         let stats = gc_stats(&stderr);
         assert!(stats["collections"] >= 3, "stats: {stats:?}");
         assert!(stats["promoted_bytes"] > 0, "stats: {stats:?}");
+        // Here every allocation collects.
+        let short = source(20_000);
+        let expected = evaluate("old_stress_eval", &short);
         let run = build_and_run(
             "old_stress",
             &["--gc=generational", "--gc-log", "--gc-stress"],
-            source,
+            &short,
         );
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "stderr:\n{stderr}");

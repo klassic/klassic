@@ -1,7 +1,7 @@
 //! Completion-plan steps 1.4 and 1.5: the Young mark lane and the SATB
 //! routing by generation, observed on the real emitted runtime.
 use super::{H, Src, run};
-use crate::NativeCodeGenerator;
+use crate::X64Runtime;
 use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_full_collection, emit_is_old, emit_marked,
@@ -20,7 +20,7 @@ const MAGIC: u64 = 0x5eed;
 
 #[test]
 fn retry_can_tenure_fresh_young_objects_without_moving_old() {
-    fn probe(g: &mut NativeCodeGenerator, pressure: u64) {
+    fn probe(g: &mut X64Runtime, pressure: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 2 * HEAP_PAGE_BYTES, A);
         h.root(A);
@@ -65,7 +65,7 @@ fn retry_can_tenure_fresh_young_objects_without_moving_old() {
 
 #[test]
 fn young_flip_starts_before_exhaustion_when_prediction_is_due() {
-    fn probe(g: &mut NativeCodeGenerator, cycle_ns: u64) {
+    fn probe(g: &mut X64Runtime, cycle_ns: u64) {
         let mut h = H::begin(g);
         h.alloc(1, 16, A);
         h.set_scalar(Src::Raw(A), 0, MAGIC);
@@ -98,7 +98,7 @@ fn young_flip_starts_before_exhaustion_when_prediction_is_due() {
 #[test]
 fn occupied_old_space_reduces_the_young_soft_target() {
     const MIB: u64 = 1 << 20;
-    fn probe(g: &mut NativeCodeGenerator, old_bytes: u64) {
+    fn probe(g: &mut X64Runtime, old_bytes: u64) {
         g.gc_gen.as_mut().unwrap().labels.geo =
             crate::gc_codegen::production::HeapGeometry::for_config(&crate::NativeCompilerConfig {
                 gc_soft_max: 24 * MIB,
@@ -126,7 +126,7 @@ fn occupied_old_space_reduces_the_young_soft_target() {
 
 #[test]
 fn occupied_young_space_advances_the_old_soft_mark() {
-    fn probe(g: &mut NativeCodeGenerator, young_pages: u64) {
+    fn probe(g: &mut X64Runtime, young_pages: u64) {
         g.gc_gen.as_mut().unwrap().labels.geo =
             crate::gc_codegen::production::HeapGeometry::for_config(&crate::NativeCompilerConfig {
                 gc_soft_max: 24 << 20,
@@ -147,7 +147,7 @@ fn occupied_young_space_advances_the_old_soft_mark() {
 
 #[test]
 fn tenuring_age_follows_the_young_copy_budget() {
-    fn probe(g: &mut NativeCodeGenerator, post_snapshot_objects: u64) {
+    fn probe(g: &mut X64Runtime, post_snapshot_objects: u64) {
         let mut h = H::begin(g);
         h.alloc(1, 16, A);
         h.set_scalar(Src::Raw(A), 0, MAGIC);
@@ -185,7 +185,7 @@ fn tenuring_age_follows_the_young_copy_budget() {
 
 #[test]
 fn copy_budget_promotes_the_first_cohort_that_does_not_fit() {
-    fn probe(g: &mut NativeCodeGenerator, source_age: u64) {
+    fn probe(g: &mut X64Runtime, source_age: u64) {
         let mut h = H::begin(g);
         h.alloc(1, 60_000, A);
         h.root(A);
@@ -215,7 +215,7 @@ fn copy_budget_promotes_the_first_cohort_that_does_not_fit() {
 
 #[test]
 fn a_small_survivor_cohort_can_stay_young_for_four_flips() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(1, 16, A);
         h.set_scalar(Src::Raw(A), 0, MAGIC);
@@ -250,7 +250,7 @@ fn a_small_survivor_cohort_can_stay_young_for_four_flips() {
 /// relocation: no copied Young object is unmarked and no entry is dropped.
 #[test]
 fn young_lane_marks_through_remembered_slots() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, HEAP_PAGE_BYTES, A);
         h.alloc(2, 16, Y);
@@ -369,7 +369,7 @@ fn young_lane_marks_through_remembered_slots() {
 #[test]
 fn young_lane_runs_while_an_old_mark_is_active() {
     const P: u32 = 7;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, HEAP_PAGE_BYTES, A);
         h.alloc(2, HEAP_PAGE_BYTES, P);
@@ -432,7 +432,7 @@ fn young_lane_runs_while_an_old_mark_is_active() {
 /// SATB record of B reaches the Young lane only: the Old lane's mark count
 /// and stacks do not change. `barrier` 0 is the negative control, a plain
 /// store: B stays unmarked and the relocation reports it.
-fn overwrite_young_while_both_lanes_trace(g: &mut NativeCodeGenerator, arg: u64) {
+fn overwrite_young_while_both_lanes_trace(g: &mut X64Runtime, arg: u64) {
     let barrier = arg == 0;
     let mut h = H::begin(g);
     h.alloc(2, 16, A);
@@ -502,7 +502,7 @@ fn without_the_prebarrier_the_young_lane_loses_an_overwritten_referent() {
 /// flush routes it to the Old lane, which marks B once drained.
 #[test]
 fn an_overwritten_old_reference_survives_a_young_lane_finish() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, HEAP_PAGE_BYTES, A);
         h.alloc(2, HEAP_PAGE_BYTES, B);

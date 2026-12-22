@@ -57,7 +57,6 @@ pub(super) struct Runtime {
     pub(super) cs_field: u64,
     pub(super) cs_count: u64,
     pub(super) cs_resume: u64,
-    pub(super) forward_cell: u64,
     pub(super) scan_new: u64,
     /// Keeps the words around it off this cache line (`isolate`).
     pub(super) pad_after_cheney_cursor: [u64; 8],
@@ -527,7 +526,6 @@ pub(super) struct Runtime {
     pub(super) mark_drains: u64,
     pub(super) unmarked: u64,
     pub(super) remset_dropped: u64,
-    pub(super) lit_mark: u64,
     /// `--gc-log` pause accounting (`pause.rs`): the open pause's start,
     /// totals, a decade histogram and the longest pause of each kind.
     pub(super) pause_start: u64,

@@ -35,7 +35,6 @@ pub(crate) fn prepare<E: PortableAsm>(
     let backend = Backend {
         field_store: host.field_store,
         deep_equal: host.deep_equal,
-        literals: a.create_text_label(),
     };
     let park = a.create_text_label();
     let mut park_for = || {

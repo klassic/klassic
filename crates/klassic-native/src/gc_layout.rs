@@ -74,10 +74,6 @@ pub const GC_SHADOW_STACK_LEN: usize = 262144;
 /// shadow stack (the sole root source) and the mark worklist.
 pub const GC_TABLES_BYTES: u64 = ((GC_SHADOW_STACK_LEN + GC_MARK_WORKLIST_LEN) * 8) as u64;
 
-pub const GC_MAX_PAYLOAD_SIZE: u64 = i64::MAX as u64 - 31 - 4095;
-pub const GC_MAX_STRING_ALLOC_SIZE: u64 = GC_MAX_PAYLOAD_SIZE - 15;
-pub const GC_MAX_POINTER_SLOT_COUNT: u64 = GC_MAX_PAYLOAD_SIZE / 8;
-
 /// Type tag stored in the second header word. 0 marks a free block, 1
 /// marks a raw-bytes payload (no pointer fields), 2 marks a "pointer
 /// record" whose payload is a packed array of heap pointers the mark

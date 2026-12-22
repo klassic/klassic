@@ -2,7 +2,7 @@
 //! runtime. Old objects are made the honest way (two collections), then
 //! `field_store` writes into them.
 use super::{H, Src, run};
-use crate::NativeCodeGenerator;
+use crate::X64Runtime;
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_delayed_young_claim, emit_full_collection,
 };
@@ -27,7 +27,7 @@ fn young(h: &mut H, slot: u32, magic: u64) {
 fn a_large_record_in_old_keeps_its_young_referent_and_rebuilds_its_remembered_slot() {
     use crate::gc_abi::HEAP_PAGE_BYTES;
     const FIELD: u32 = (HEAP_PAGE_BYTES / 8) as u32;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, HEAP_PAGE_BYTES + 16, X);
         h.root(X);
@@ -67,7 +67,7 @@ fn a_large_record_in_old_keeps_its_young_referent_and_rebuilds_its_remembered_sl
 #[test]
 fn the_second_worker_evacuates_a_young_referent_from_an_old_slot() {
     const DELAYED: u32 = 6;
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, crate::gc_abi::HEAP_PAGE_BYTES + 16, X);
         h.root(X);
@@ -118,7 +118,7 @@ fn the_second_worker_evacuates_a_young_referent_from_an_old_slot() {
 
 #[test]
 fn a_mutator_buffer_is_published_before_the_remembered_set_flip() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 16, X);
         h.root(X);
@@ -140,7 +140,7 @@ fn a_mutator_buffer_is_published_before_the_remembered_set_flip() {
 
 #[test]
 fn young_flip_keeps_a_post_cut_referent_when_it_interrupts_weak_sweeping() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 16, X);
         h.root(X);
@@ -182,7 +182,7 @@ fn young_flip_keeps_a_post_cut_referent_when_it_interrupts_weak_sweeping() {
 fn a_corrupted_published_entry_fails_before_use() {
     use crate::gc_codegen::production::test_support::emit_corrupt_current_entry_epoch;
 
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 16, X);
         h.root(X);
@@ -203,7 +203,7 @@ fn a_corrupted_published_entry_fails_before_use() {
 
 #[test]
 fn a_full_mutator_buffer_publishes_without_losing_slots() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 256, X);
         h.root(X);
@@ -226,7 +226,7 @@ fn a_full_mutator_buffer_publishes_without_losing_slots() {
 }
 
 /// Two Old objects X and W; stores into X.
-fn registration(g: &mut NativeCodeGenerator, _arg: u64) {
+fn registration(g: &mut X64Runtime, _arg: u64) {
     let mut h = H::begin(g);
     h.alloc(2, 16, X);
     h.alloc(2, 16, W);
@@ -288,7 +288,7 @@ fn only_old_to_young_stores_register_and_a_slot_registers_once() {
 /// referent is Old or the slot no longer holds a Young address, and a slot
 /// re-stored after being nulled registers again (Old.slot = null -> Young A
 /// -> null -> flip -> Young B keeps B alive through that slot only).
-fn lifecycle(g: &mut NativeCodeGenerator, _arg: u64) {
+fn lifecycle(g: &mut X64Runtime, _arg: u64) {
     let mut h = H::begin(g);
     h.alloc(2, 16, X);
     h.root(X);
@@ -383,7 +383,7 @@ fn entries_flip_survive_while_young_and_are_dropped_when_old_or_dead() {
 /// a complete Old mark says so. The Old lane leaves Young unmarked, so its
 /// cut cannot prove Y dead: the entry is kept and Y is copied as floating
 /// garbage. Completion-plan step 1.4 (the Young lane) restores the drop.
-fn dead_holder(g: &mut NativeCodeGenerator, _arg: u64) {
+fn dead_holder(g: &mut X64Runtime, _arg: u64) {
     let mut h = H::begin(g);
     h.alloc(2, 16, X);
     h.root(X);
@@ -421,7 +421,7 @@ fn an_old_mark_does_not_drop_the_entry_of_a_dead_holder() {
 /// live whenever a collection starts. The full collection moves X; both sets
 /// are discarded rather than left pointing into the evacuated half, and
 /// stores afterwards register X's slot at its *new* address.
-fn full_collection(g: &mut NativeCodeGenerator, _arg: u64) {
+fn full_collection(g: &mut X64Runtime, _arg: u64) {
     let mut h = H::begin(g);
     h.alloc(2, 16, X);
     h.root(X);
@@ -483,7 +483,7 @@ fn a_full_collection_discards_both_sets_and_new_stores_use_the_moved_slot() {
 
 #[test]
 fn a_full_collection_heals_edges_in_both_directions() {
-    fn probe(g: &mut NativeCodeGenerator, _: u64) {
+    fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         h.alloc(2, 16, X);
         h.root(X);
@@ -524,7 +524,7 @@ fn a_full_collection_heals_edges_in_both_directions() {
 /// with the mutator), two Old slots are overwritten with fresh Young
 /// objects thousands of times while collections come and go. The sets stay
 /// bounded by the two distinct slots and the last values survive.
-fn racing_stores(g: &mut NativeCodeGenerator, _arg: u64) {
+fn racing_stores(g: &mut X64Runtime, _arg: u64) {
     let mut h = H::begin(g);
     h.alloc(2, 16, X);
     h.root(X);

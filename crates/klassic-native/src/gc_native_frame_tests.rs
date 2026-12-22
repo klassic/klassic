@@ -1,13 +1,13 @@
 use super::{finish_code, generator, run_c_driver};
 use crate::portable_asm::{PortableAsm, Reg as P};
-use crate::{NativeCodeGenerator, Reg as R};
+use crate::{Reg as R, X64Runtime};
 
 fn x86_code(windows: bool, locals: u32, backward: bool) -> (Vec<u8>, usize, usize) {
     let mut g = generator();
     g.is_windows = windows;
     let entry = g.create_text_label();
     let leaf = g.create_text_label();
-    let emit_leaf = |g: &mut NativeCodeGenerator| {
+    let emit_leaf = |g: &mut X64Runtime| {
         g.bind_text_label(leaf);
         let at = g.asm.text.len();
         g.native_entry_begin(0);
@@ -98,7 +98,7 @@ fn native_frames_execute_from_c_and_export_cross_architecture_fixtures() {
         for locals in [0, 16, 256, 4080] {
             for backward in [false, true] {
                 let (code, entry, leaf) = if arch == "arm64" {
-                    crate::aarch64::native_frame_fixture::code(locals, backward)
+                    crate::generator::native_frame_fixture::code(locals, backward)
                 } else {
                     x86_code(arch == "win64", locals, backward)
                 };

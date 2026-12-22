@@ -8,8 +8,7 @@
 //! slots of match, foreach, fold and inline-call helpers, machine-stack
 //! operands, string-routine scratch slots, a blocked write's buffer) use the
 //! shared RootCell barriers and each mutator's concurrent root scan. Spawned
-//! mutators copy the frame's cells into private cells. No raw shadow slot is
-//! left, so the `literals` hook has nothing to visit and no pause does work
+//! mutators copy the frame's cells into private cells. No pause does work
 //! proportional to stack depth.
 //! Heap fields use the shared load and store barriers.
 use super::Emitter;
@@ -295,10 +294,6 @@ impl<M: Machine> Emitter<M> {
             }
             emit_keep_registers(&mut self.asm, legacy, inner);
         }
-        // Every root is a RootCell, so the hook for raw slots visits nothing.
-        let shared = self.asm.shared();
-        shared.bind_text_label(runtime.collector.labels.literals);
-        shared.ret();
         self.asm
             .emit_collector(&runtime.collector, &self.gc_options);
         self.gc_gen = Some(runtime);

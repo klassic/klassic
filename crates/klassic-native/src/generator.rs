@@ -355,7 +355,7 @@ enum ValueType {
     Nullable(ListElem),
     /// A function kept in a run-time value: one of these lambdas.
     Closure(ClosureSet),
-    /// The "type" of diverging expressions (`__match_fail()`): merges
+    /// The "type" of diverging expressions (`Process#exit(1)`): merges
     /// with anything in an if join.
     Never,
 }
@@ -414,6 +414,20 @@ fn assignable(actual: ValueType, expected: ValueType) -> bool {
             && matches!(expected, ValueType::Map(..) | ValueType::EmptyMap))
 }
 
+/// Whether a parameter of type `expected` may take an argument predicted to
+/// be `actual`. Only two different kinds of type rule each other out.
+fn may_take(expected: ValueType, actual: Option<ValueType>) -> bool {
+    actual.is_none_or(|actual| {
+        assignable(actual, expected)
+            || std::mem::discriminant(&actual) == std::mem::discriminant(&expected)
+            || matches!(actual, ValueType::Nullable(_) | ValueType::Never)
+            || matches!(expected, ValueType::Nullable(_))
+    })
+}
+
+/// What the name of an instance method gets when a builtin has it too.
+const INSTANCE_METHOD_SUFFIX: &str = "$own";
+
 /// One nominal record declaration or interned structural shape:
 /// values are heap objects with one qword per field in declaration
 /// order. A structural shape has an empty name.
@@ -465,10 +479,6 @@ fn map_value_elem(ty: ValueType) -> Option<ListElem> {
         ValueType::Nullable(elem) => Some(elem),
         other => list_elem_of(other),
     }
-}
-
-fn is_lowering_pointer(ty: ValueType) -> bool {
-    ty == ValueType::Ptr
 }
 
 fn is_heap_pointer(ty: ValueType) -> bool {
@@ -1063,7 +1073,7 @@ struct Emitter<M: Machine> {
     expansion: Option<ErrorSite>,
     source: crate::ProgramSource,
     member_string_label: Option<Label>,
-    /// Membership for elements that are heap values (a lowered enum, a
+    /// Membership for elements that are heap values (an enum, a
     /// record). Those compare by *contents*: two separately built `Sm(1)`s
     /// are one value, so the scalar scan -- which compares the boxed word,
     /// i.e. the address -- let a set keep both.
@@ -2904,6 +2914,9 @@ impl<M: Machine> Emitter<M> {
                 {
                     return Err(unsupported(*span, what));
                 }
+                if let Some(builtin) = self.builtin_behind_instance(expr, &mut Vec::new(), 0) {
+                    return self.expression(&builtin);
+                }
                 if let Some(resolved) = self.resolve_curried_builtin(expr) {
                     return self.expression(&resolved);
                 }
@@ -4412,23 +4425,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.restore_link();
     }
 
-    /// Validate the source count before scaling/alignment can wrap it.
-    /// The accepted x0 is preserved for the allocation argument conversion.
-    fn emit_gc_allocation_size_check(&mut self, name: &str, maximum: u64) {
-        let non_negative = self.asm.new_label();
-        self.asm.cmp_x0_zero();
-        self.asm
-            .branch(non_negative, BranchKind::Conditional(Cond::Ge));
-        self.emit_runtime_error(&format!("{name} expects a non-negative integer index"));
-        self.asm.bind(non_negative);
-        let valid = self.asm.new_label();
-        self.asm.mov_imm64(Reg::X4, maximum);
-        self.asm.cmp_reg(Reg::X0, Reg::X4);
-        self.asm.branch(valid, BranchKind::Conditional(Cond::Ls));
-        self.emit_runtime_error(&format!("{name} allocation size overflow"));
-        self.asm.bind(valid);
-    }
-
     /// Allocate a GC-shaped heap object: a 16-byte header
     /// `[size|mark][type_tag]` followed by `words` 8-byte payload slots.
     /// `gc_alloc` writes the header and hands back the *user* pointer
@@ -5154,13 +5150,6 @@ impl<M: Machine> Emitter<M> {
     /// building a frame.
     fn emit_gc_load_ptr(&mut self, base: Reg, offset: u32) {
         self.asm.add_reg_imm(Reg::X8, base, offset);
-        self.emit_gc_load_barriered();
-    }
-
-    /// `emit_gc_load_ptr` for a *dynamic* offset: the field address is
-    /// `base + offset` with both in registers.
-    fn emit_gc_load_ptr_reg_offset(&mut self, base: Reg, offset: Reg) {
-        self.asm.add_reg(Reg::X8, base, offset);
         self.emit_gc_load_barriered();
     }
 
@@ -9187,120 +9176,6 @@ impl<M: Machine> Emitter<M> {
                 self.close_temp_roots(mark);
                 Ok(Some(ValueType::Set(elem)))
             }
-            // ---- enum-lowering primitives (`desugar_enums`) ----
-            // `__gc_record(n)` / `__gc_alloc(bytes)`: zeroed heap
-            // memory from the bump allocator (segments are fresh mmap
-            // pages, so zeroing is free by construction).
-            ("__gc_record", 1) | ("__gc_alloc", 1) => {
-                if self.expression(&arguments[0])? != ValueType::Int {
-                    return Err(unsupported(span, &format!("{name} with a non-Int size")));
-                }
-                self.emit_gc_allocation_size_check(
-                    name,
-                    if name == "__gc_record" {
-                        crate::gc_layout::GC_MAX_POINTER_SLOT_COUNT
-                    } else {
-                        crate::gc_layout::GC_MAX_PAYLOAD_SIZE
-                    },
-                );
-                // M6: a GC-shaped object with a 16-byte header. The enum
-                // lowering boxes every scalar/bool/double field and the
-                // discriminant, so a `__gc_record`'s n slots are all heap
-                // pointers (POINTER_RECORD, size = 1 + field_count >= 1); a
-                // `__gc_alloc` cell is raw bytes (RAW_BYTES). Both return the
-                // user pointer (block + 16), so the `__gc_write`/`__gc_read`
-                // payload offsets are unchanged.
-                let shape = if name == "__gc_record" {
-                    // n pointer slots -> n * 8 bytes of payload.
-                    self.asm.lsl_imm(Reg::X5, Reg::X0, 3);
-                    crate::gc_shape::BuiltinShape::PointerRecord
-                } else {
-                    // Preserve the logical byte count. The allocator owns
-                    // block alignment; descriptor sizing must not see padding.
-                    self.asm.mov_reg(Reg::X5, Reg::X0);
-                    crate::gc_shape::BuiltinShape::RawBytes
-                };
-                self.emit_gc_alloc_call(shape); // x0 = user pointer
-                Ok(Some(ValueType::Ptr))
-            }
-            ("__gc_write", 3) => {
-                // A lowered enum value is one of these pointers wearing the
-                // name of its enum, so the lowering's own reads and writes
-                // take it exactly as they take a bare pointer.
-                if !is_lowering_pointer(self.expression(&arguments[0])?) {
-                    return Err(unsupported(span, "__gc_write to a non-pointer"));
-                }
-                self.push_rooted(Reg::X0);
-                if self.expression(&arguments[1])? != ValueType::Int {
-                    return Err(unsupported(span, "__gc_write with a non-Int offset"));
-                }
-                self.asm.push(Reg::X0);
-                let value_ty = self.expression(&arguments[2])?;
-                if value_ty == ValueType::Unit {
-                    return Err(unsupported(span, "__gc_write of unit"));
-                }
-                self.asm.mov_reg(Reg::X2, Reg::X0);
-                self.asm.pop(Reg::X1);
-                self.pop_rooted(Reg::X0);
-                if is_heap_pointer(value_ty) {
-                    self.asm.add_reg(Reg::X5, Reg::X0, Reg::X1);
-                    self.asm.mov_reg(Reg::X4, Reg::X2);
-                    let store = self.gc_store_pointer_entry();
-                    self.emit_gc_store_call(store);
-                } else {
-                    self.asm.str_reg_offset(Reg::X2, Reg::X0, Reg::X1);
-                }
-                Ok(Some(ValueType::Unit))
-            }
-            ("__gc_read", 2)
-            | ("__gc_read_double", 2)
-            | ("__gc_read_ptr", 2)
-            | ("__gc_read_string", 2) => {
-                if !is_lowering_pointer(self.expression(&arguments[0])?) {
-                    return Err(unsupported(span, &format!("{name} of a non-pointer")));
-                }
-                self.push_rooted(Reg::X0);
-                if self.expression(&arguments[1])? != ValueType::Int {
-                    return Err(unsupported(span, &format!("{name} with a non-Int offset")));
-                }
-                self.asm.mov_reg(Reg::X1, Reg::X0);
-                self.pop_rooted(Reg::X0);
-                if matches!(name, "__gc_read" | "__gc_read_double") {
-                    // A scalar out of a RAW_BYTES box: no barrier (the box
-                    // pointer itself was read through one). A Double's
-                    // cell holds its raw bits, which is how Doubles travel.
-                    self.asm.ldr_reg_offset(Reg::X0, Reg::X0, Reg::X1);
-                } else {
-                    self.emit_gc_load_ptr_reg_offset(Reg::X0, Reg::X1);
-                }
-                Ok(Some(match name {
-                    "__gc_read" => ValueType::Int,
-                    "__gc_read_double" => ValueType::Double,
-                    "__gc_read_string" => ValueType::Str,
-                    _ => ValueType::Ptr,
-                }))
-            }
-            // On this backend rodata literals and heap strings are
-            // already the same one-pointer layout; normalization is
-            // the identity until a tracing collector exists.
-            ("__gc_string", 1) => {
-                if self.present_expression(&arguments[0])? != ValueType::Str {
-                    return Err(unsupported(span, "__gc_string of a non-string"));
-                }
-                Ok(Some(ValueType::Str))
-            }
-            // The lowering wraps a Double enum payload in this so the x86-64
-            // partial evaluator turns a *literal* argument into real bits
-            // before storing it. Nothing here is folded -- a Double is always
-            // already bits in a register -- so the coercion is the identity,
-            // and only the type is worth checking.
-            ("__runtime_double", 1) => {
-                let ty = self.present_expression(&arguments[0])?;
-                if ty != ValueType::Double {
-                    return Err(unsupported(span, "__runtime_double of a non-Double"));
-                }
-                Ok(Some(ValueType::Double))
-            }
             // ---- numeric builtins ----
             // Doubles travel as their raw bits in a general register, so each
             // of these moves through d0 and back. `abs` is the only one that
@@ -9439,10 +9314,6 @@ impl<M: Machine> Emitter<M> {
             }
             ("ToDo", 0) => {
                 self.emit_runtime_error("not implemented yet");
-                Ok(Some(ValueType::Never))
-            }
-            ("__match_fail", 0) => {
-                self.emit_runtime_error("match: no pattern matched");
                 Ok(Some(ValueType::Never))
             }
             // `access(path, F_OK)`: the carry flag (Cond::Cc = success)
@@ -9617,20 +9488,15 @@ impl<M: Machine> Emitter<M> {
                 self.emit_path_cstring(&arguments[0])?;
                 // The source waits as a root: a run-time target path allocates,
                 // and a collection would move the buffer it is parked in.
-                // Under --gc=generational a root must address an object's
-                // payload, not an interior byte, so the buffer's own address
-                // (payload - 8) is what waits; a rodata path stays external.
-                let generational = self.gc_gen.is_some();
-                if generational {
-                    self.asm.sub_reg_imm(Reg::X0, Reg::X0, 8);
-                }
+                // A root must address an object's payload, not an interior
+                // byte, so the buffer's own address (payload - 8) is what
+                // waits; a rodata path stays external.
+                self.asm.sub_reg_imm(Reg::X0, Reg::X0, 8);
                 self.push_rooted(Reg::X0);
                 self.emit_path_cstring(&arguments[1])?;
                 self.asm.mov_reg(Reg::X1, Reg::X0);
                 self.pop_rooted(Reg::X0);
-                if generational {
-                    self.asm.add_reg_imm(Reg::X0, Reg::X0, 8);
-                }
+                self.asm.add_reg_imm(Reg::X0, Reg::X0, 8);
                 self.emit_dir_move();
                 Ok(Some(ValueType::Unit))
             }
@@ -10699,6 +10565,9 @@ impl<M: Machine> Emitter<M> {
             Expr::Call {
                 callee, arguments, ..
             } => {
+                if let Some(builtin) = self.builtin_behind_instance(expr, locals, depth) {
+                    return self.static_type_under(&builtin, locals, depth + 1);
+                }
                 if let Some(resolved) = self.resolve_curried_builtin(expr) {
                     return self.static_type_under(&resolved, locals, depth + 1);
                 }
@@ -10942,7 +10811,6 @@ impl<M: Machine> Emitter<M> {
                     | "sleep"
                     | "thread"
                     | "Random#seed"
-                    | "__gc_write"
                     | "FileOutput#write"
                     | "FileOutput#append"
                     | "FileOutput#writeLines"
@@ -11137,20 +11005,6 @@ impl<M: Machine> Emitter<M> {
                     // The enum lowering's allocators. A constructor call like
                     // `Some(x)` becomes one of these, so without them a
                     // function that just wraps a constructor cannot be typed.
-                    // The enum lowering's payload reads, typed the way
-                    // `builtin_call` types them, so a def whose result is a
-                    // payload field (`case P(0, y) => y`) has a result type.
-                    "__gc_read" if arguments.len() == 2 => return Some(ValueType::Int),
-                    "__gc_read_double" if arguments.len() == 2 => {
-                        return Some(ValueType::Double);
-                    }
-                    "__gc_read_string" if arguments.len() == 2 => return Some(ValueType::Str),
-                    "__gc_read_ptr" if arguments.len() == 2 => return Some(ValueType::Ptr),
-                    "__gc_record" | "__gc_alloc" | "__gc_string" => {
-                        return Some(ValueType::Ptr);
-                    }
-                    "__runtime_double" => return Some(ValueType::Double),
-                    "__match_fail" => return Some(ValueType::Never),
                     "toString" | "substring" | "trim" | "toUpperCase" | "toLowerCase"
                     | "reverse" | "join" | "replaceAll" | "__replaceLiteral" | "replace"
                     | "repeat" | "at" | "capitalize" | "stripPrefix" | "stripSuffix"
@@ -12277,6 +12131,104 @@ impl<M: Machine> Emitter<M> {
             return None;
         }
         self.lambda_bindings[depth].get(name).copied()
+    }
+
+    /// `call` as a call of the builtin, when it is spelled like an instance
+    /// method that shares the builtin's name and no instance takes its
+    /// arguments: with a `Functor` instance's `map(f, xs)` in the program,
+    /// `map(xs, f)` and `map(xs)(f)` still mean the list builtin.
+    fn builtin_behind_instance(
+        &mut self,
+        call: &Expr,
+        locals: &mut Vec<(String, ValueType)>,
+        depth: u32,
+    ) -> Option<Expr> {
+        let (mut head, mut arguments) = (call, None);
+        while let Expr::Call {
+            callee,
+            arguments: applied,
+            ..
+        } = head
+        {
+            head = callee;
+            arguments = Some(applied);
+        }
+        let Expr::Identifier { name, .. } = head else {
+            return None;
+        };
+        let builtin = name.strip_suffix(INSTANCE_METHOD_SUFFIX)?;
+        let arguments = arguments?;
+        let types: Vec<(bool, Option<ValueType>)> = arguments
+            .iter()
+            .map(|argument| {
+                let function = self.lambda_argument(argument).is_some();
+                let ty = if function {
+                    None
+                } else {
+                    self.static_type_under(argument, locals, depth + 1)
+                };
+                (function || matches!(ty, Some(ValueType::Closure(_))), ty)
+            })
+            .collect();
+        let concrete = self.functions.iter().any(|(own, info)| {
+            own == name
+                && info.params.len() == types.len()
+                && info
+                    .params
+                    .iter()
+                    .zip(&types)
+                    .all(|((_, expected), (_, actual))| may_take(*expected, *actual))
+        });
+        if concrete {
+            return None;
+        }
+        let generic: Vec<Vec<Option<String>>> = self
+            .generic_functions
+            .iter()
+            .filter(|generic| generic.name == *name && generic.params.len() == types.len())
+            .map(|generic| generic.param_annotations.clone())
+            .collect();
+        for annotations in generic {
+            let accepts = annotations.iter().zip(&types).all(|(annotation, actual)| {
+                let Some(text) = annotation else {
+                    return true;
+                };
+                let (is_function, actual) = *actual;
+                if text.trim_start().starts_with('(') && text.contains("=>") {
+                    return is_function || actual.is_none();
+                }
+                match self.annotation_type(text, call.span()) {
+                    Ok(expected) => !is_function && may_take(expected, actual),
+                    // Written over a type variable: only its outermost
+                    // constructor can rule an argument out.
+                    Err(_) => {
+                        let wants_list = text.trim_start().starts_with("List<");
+                        !(wants_list
+                            && (is_function
+                                || actual.is_some_and(|actual| {
+                                    !matches!(
+                                        actual,
+                                        ValueType::List(_)
+                                            | ValueType::EmptyList
+                                            | ValueType::Nullable(_)
+                                    )
+                                })))
+                    }
+                }
+            });
+            if accepts {
+                return None;
+            }
+        }
+        let mut resolved = call.clone();
+        let mut head = &mut resolved;
+        while let Expr::Call { callee, .. } = head {
+            head = callee;
+        }
+        if let Expr::Identifier { name, .. } = head {
+            *name = builtin.to_string();
+        }
+        Some(resolved)
     }
 
     /// The parameters and body of a lambda argument, whether it was written
@@ -13768,14 +13720,14 @@ fn rename_redefined_builtins(mut program: Expr) -> Expr {
                     && builtins.contains(name)
                 {
                     methods.insert(name.clone());
-                    *name = format!("{name}$own");
+                    name.push_str(INSTANCE_METHOD_SUFFIX);
                 }
             }
         }
     }
     for from in methods {
         for expression in expressions.iter_mut() {
-            let to = format!("{from}$own");
+            let to = format!("{from}{INSTANCE_METHOD_SUFFIX}");
             crate::monomorphize::rename_free(expression, &from, &to, &HashSet::new());
         }
     }
@@ -14167,79 +14119,6 @@ mod tests {
             .iter()
             .map(|chunk| u32::from_le_bytes(*chunk))
             .collect()
-    }
-
-    #[test]
-    fn gc_allocation_size_lowering_fixtures() {
-        // These are compiler-internal intrinsics, introduced after typecheck.
-        // Exercise the actual lowering with ASTs, not user-visible builtins.
-        let export =
-            std::env::var_os("KLASSIC_ARM_ALLOCATION_FIXTURES").map(std::path::PathBuf::from);
-        let directory = export.clone().unwrap_or_else(|| {
-            std::env::temp_dir().join(format!(
-                "klassic-arm-allocation-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ))
-        });
-        std::fs::create_dir_all(&directory).unwrap();
-        let mut manifest = String::new();
-        for (name, maximum) in [
-            ("__gc_alloc", crate::gc_layout::GC_MAX_PAYLOAD_SIZE),
-            ("__gc_record", crate::gc_layout::GC_MAX_POINTER_SLOT_COUNT),
-        ] {
-            for count in [
-                -1,
-                i64::MIN,
-                0,
-                1,
-                7,
-                8,
-                9,
-                17,
-                maximum as i64 + 1,
-                i64::MAX,
-            ] {
-                let span = Span::new(0, 0);
-                let expr = crate::en_call(name, vec![crate::en_int(count, span)], span);
-                let image = emit_program::<Assembler>(
-                    &expr,
-                    crate::NativeCompilerConfig::default(),
-                    Default::default(),
-                )
-                .unwrap();
-                let filename = format!("{name}_{count}.macho");
-                let path = directory.join(&filename);
-                std::fs::write(&path, image).unwrap();
-                let (status, message) = if count < 0 {
-                    (1, "expects a non-negative integer index")
-                } else if count as u64 > maximum {
-                    (1, "allocation size overflow")
-                } else {
-                    (0, "")
-                };
-                manifest.push_str(&format!("{filename}\t{status}\t{message}\n"));
-                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
-                        .unwrap();
-                    let output = std::process::Command::new(&path).output().unwrap();
-                    assert_eq!(output.status.code(), Some(status), "{filename}");
-                    assert!(
-                        String::from_utf8_lossy(&output.stderr).contains(message),
-                        "{filename}"
-                    );
-                }
-            }
-        }
-        std::fs::write(directory.join("cases.tsv"), manifest).unwrap();
-        if export.is_none() {
-            std::fs::remove_dir_all(directory).unwrap();
-        }
     }
 
     #[test]

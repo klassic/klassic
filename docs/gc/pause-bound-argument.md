@@ -51,12 +51,8 @@ pages.
 
 The root load barrier selects a map built at startup for the active
 Young and Old from-spaces. Opening and closing only edit the granules of
-the sparse set, at most three per selected page. Both direct root hooks
-return immediately because their literal cells are already on the root
-list.
-[root_window.rs](../../crates/klassic-native/src/gc_codegen/production/root_window.rs),
-[Mach-O root hook](../../crates/klassic-native/src/gc_codegen/macos_generational.rs#L740),
-[x86-64 root hook](../../crates/klassic-native/src/lib.rs#L43107).
+the sparse set, at most three per selected page.
+[root_window.rs](../../crates/klassic-native/src/gc_codegen/production/root_window.rs).
 
 ## Bounds still to establish
 

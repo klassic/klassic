@@ -24,8 +24,8 @@ use crate::machine::{
     OsCall, OsError, Reg, ThreadRoutines,
 };
 use crate::{
-    Condition, DataLabel, GenerationalRuntime, NativeCodeGenerator, NativeTarget,
-    NativeTargetContext, ProgramSource, Reg as R, Reloc, RelocKind, RelocTarget,
+    Condition, DataLabel, GenerationalRuntime, NativeTarget, NativeTargetContext, Reg as R, Reloc,
+    RelocKind, RelocTarget, X64Runtime,
 };
 
 const SCRATCH: R = R::R12;
@@ -67,7 +67,7 @@ pub(crate) type X64Linux = X64<false>;
 pub(crate) type X64Windows = X64<true>;
 
 pub(crate) struct X64<const WINDOWS: bool> {
-    generator: NativeCodeGenerator,
+    generator: X64Runtime,
     flags: Flags,
     call: Option<OsCall>,
     /// Constant data, laid out by `into_executable`, and the labels into it.
@@ -90,7 +90,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
 impl<const WINDOWS: bool> Default for X64<WINDOWS> {
     fn default() -> Self {
         let platform = Self::target().platform;
-        let mut generator = NativeCodeGenerator::new(ProgramSource::default(), platform);
+        let mut generator = X64Runtime::new(platform);
         generator.gc_generational = false;
         Self {
             generator,
@@ -441,7 +441,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
 }
 
 impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
-    type Shared = NativeCodeGenerator;
+    type Shared = X64Runtime;
 
     const HAS_COLOR_REGISTERS: bool = false;
     const ATOMIC_TEMPORARIES: &'static [Reg] = &[];
@@ -456,7 +456,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     const HOME_VARIABLE: &'static str = if WINDOWS { "USERPROFILE" } else { "HOME" };
     const TEMPORARY_VARIABLE: Option<&'static str> = if WINDOWS { None } else { Some("TMPDIR") };
 
-    fn shared(&mut self) -> &mut NativeCodeGenerator {
+    fn shared(&mut self) -> &mut X64Runtime {
         &mut self.generator
     }
 
@@ -732,12 +732,6 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     }
     fn str_imm(&mut self, src: Reg, base: Reg, imm: u32) {
         self.asm().store_ptr_disp32(r(base), imm as i32, r(src));
-    }
-    fn ldr_reg_offset(&mut self, dst: Reg, base: Reg, offset: Reg) {
-        self.indexed(0x48, &[0x8b], r(dst) as u8, r(base), r(offset));
-    }
-    fn str_reg_offset(&mut self, src: Reg, base: Reg, offset: Reg) {
-        self.indexed(0x48, &[0x89], r(src) as u8, r(base), r(offset));
     }
     fn ldr_post_increment(&mut self, dst: Reg, base: Reg) {
         self.ldr_imm(dst, base, 0);
@@ -1131,7 +1125,6 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         for (label, offset) in self.rodata_labels {
             asm.data_labels[label.0] = base + offset;
         }
-        asm.resolve_thread_data(&self.generator.thread_shared_data);
         crate::write_executable_for_target(Self::target(), self.generator.asm.finish())
     }
 
@@ -1173,9 +1166,6 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     }
     fn start_collector(&mut self, _collector: &Collector<Self>) {
         self.generator.emit_start_generational_runtime();
-        // This generator's cells are shared between threads, so the region
-        // of thread-private data stays empty.
-        self.asm().end_thread_data();
         self.generator.emit_initialize_stack_floor();
     }
     /// The thread leaves take a frame that lies *below* rbp and slot offsets
