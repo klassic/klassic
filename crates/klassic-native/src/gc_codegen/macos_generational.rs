@@ -452,20 +452,9 @@ impl Emitter {
                 self.asm.eor_reg(Reg::X0, Reg::X0, Reg::X1);
                 self.asm.bind(none);
             }
-            self.emit_gc_stat_digits();
+            self.asm.plat_report_number();
         }
         self.asm.emit_write_rodata(super::STDERR_FD, end);
-    }
-
-    fn emit_gc_stat_digits(&mut self) {
-        self.asm.sub_sp_imm(32);
-        self.asm.emit_int_digits(false);
-        self.asm.add_reg_sp_imm(Reg::X2, 32);
-        self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
-        self.asm.mov_imm64(Reg::X0, super::STDERR_FD);
-        self.asm.mov_imm64(Reg::X16, u64::from(super::SYS_WRITE));
-        self.asm.svc_0x80();
-        self.asm.add_sp_imm(32);
     }
 
     fn emit_generational_timing_samples<const N: usize>(
@@ -492,7 +481,7 @@ impl Emitter {
         for (index, prefix) in fields.into_iter().enumerate() {
             self.asm.emit_write_rodata(fd, prefix);
             self.asm.ldr_imm(Reg::X0, Reg::X19, (index * 8) as u32);
-            self.emit_gc_stat_digits();
+            self.asm.plat_report_number();
         }
         self.asm.emit_write_rodata(fd, PAUSE_SAMPLE_END);
         self.asm.add_reg_imm(Reg::X19, Reg::X19, (N * 8) as u32);
@@ -981,6 +970,18 @@ impl PortableAsm for FlagAsm<'_> {
     }
     fn plat_exit(&mut self, code: u64) {
         self.0.plat_exit(code);
+    }
+    fn const_bytes(&mut self, bytes: &[u8]) -> PortDataAddr {
+        self.0.const_bytes(bytes)
+    }
+    fn plat_map_zeroed(&mut self, bytes: u64) {
+        self.0.plat_map_zeroed(bytes);
+    }
+    fn plat_report_text(&mut self, text: &[u8]) {
+        self.0.plat_report_text(text);
+    }
+    fn plat_report_number(&mut self) {
+        self.0.plat_report_number();
     }
     fn plat_read_monotonic_ns(&mut self) {
         self.0.plat_read_monotonic_ns();

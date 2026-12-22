@@ -271,6 +271,18 @@ pub trait PortableAsm {
     fn plat_write_data(&mut self, fd: u64, data: Self::DataLabel, len: usize);
     /// Terminate the process with status `code` (does not return).
     fn plat_exit(&mut self, code: u64);
+    /// Put `bytes` in the image's constant data.
+    fn const_bytes(&mut self, bytes: &[u8]) -> Self::DataLabel;
+    /// `V0` = a new zero-filled read/write mapping of `bytes` bytes. Prints a
+    /// diagnostic and exits when the system refuses. Startup only: clobbers
+    /// every scratch register.
+    fn plat_map_zeroed(&mut self, bytes: u64);
+    /// Write constant text to stderr as part of a collector report. Never
+    /// publishes a blocked mutator state, unlike `plat_write_data`. Clobbers
+    /// the scratch registers.
+    fn plat_report_text(&mut self, text: &[u8]);
+    /// Write `V0` to stderr in decimal, under the same rules.
+    fn plat_report_number(&mut self);
     /// Read the monotonic clock in nanoseconds into `V0`. The clock
     /// source and its timespec ABI are platform-specific (a Linux/macOS
     /// `clock_gettime` syscall here), so the whole read is one primitive
@@ -652,6 +664,23 @@ impl PortableAsm for crate::NativeCodeGenerator {
     }
     fn plat_exit(&mut self, code: u64) {
         self.emit_exit_code(code);
+    }
+    fn const_bytes(&mut self, bytes: &[u8]) -> Self::DataLabel {
+        self.asm.data_label_with_bytes(bytes)
+    }
+    fn plat_map_zeroed(&mut self, bytes: u64) {
+        self.emit_map_zeroed(bytes);
+    }
+    fn plat_report_text(&mut self, text: &[u8]) {
+        let label = self.asm.data_label_with_bytes(text);
+        self.emit_write_data_raw(self.platform.stderr_fd(), label, text.len());
+    }
+    fn plat_report_number(&mut self) {
+        self.asm.mov_reg_reg(crate::Reg::Rdi, crate::Reg::Rax);
+        self.asm
+            .mov_imm64(crate::Reg::Rsi, self.platform.stderr_fd());
+        self.asm.mov_imm64(crate::Reg::Rdx, 0); // no leading newline
+        self.asm.call_label(self.print_i64);
     }
     fn plat_read_monotonic_ns(&mut self) {
         self.emit_read_monotonic_ns_to_rax();
@@ -1044,17 +1073,6 @@ pub fn emit_gc_shadow_pop_runtime<E: PortableAsm>(
     out.pop_reg(Reg::V1);
     out.pop_reg(Reg::V0);
     out.ret();
-}
-
-pub fn emit_gc_bounds_error<E: PortableAsm>(
-    out: &mut E,
-    entry: E::TextLabel,
-    text: E::DataLabel,
-    text_len: usize,
-) {
-    out.bind_text_label(entry);
-    out.plat_write_data(2, text, text_len);
-    out.plat_exit(1);
 }
 
 /// Legacy single-owner scan state. A partial payload is live work even when
