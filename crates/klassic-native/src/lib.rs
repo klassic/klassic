@@ -571,6 +571,7 @@ pub fn compile_source_to_elf(
 }
 
 mod builtin_helpers;
+mod default_arguments;
 mod deprecation;
 mod double_format;
 mod double_parse;
@@ -872,6 +873,7 @@ fn compile_internal(
     let expr = inlined.map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
+    let expr = default_arguments::fill_in_default_arguments(expr);
     let mut final_type = None;
     let expr = if config.print_final_value {
         final_type = Some(

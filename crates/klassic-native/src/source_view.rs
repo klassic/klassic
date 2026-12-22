@@ -5,7 +5,7 @@
 //! spans moved past the end of that text, so every span names one place.
 
 use klassic_span::{SourceFile, Span};
-use klassic_syntax::Expr;
+use klassic_syntax::{Expr, is_default_name};
 
 #[derive(Clone, Debug)]
 pub(crate) struct UserSourceView {
@@ -60,6 +60,7 @@ impl UserSourceView {
         fn visit(expr: &mut Expr, first: usize, out: &mut Vec<(Span, String)>) {
             if let Expr::DefDecl { name, span, .. } = &*expr
                 && span.start >= first
+                && !is_default_name(name)
             {
                 out.push((*span, name.clone()));
             }

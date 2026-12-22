@@ -9,7 +9,7 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 
 ## 1. Writing programs
 
-- Default arguments.
+- Default arguments for the methods of extensions; named arguments.
 - A growable array with constant-time access, and a string builder.
 - Bytes: reading and writing files that are not text.
 - A generic function used before its definition with two different types is

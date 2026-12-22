@@ -1575,13 +1575,29 @@ fn with_parts(parts: Vec<(String, Pattern)>, body: Expr) -> Expr {
     Expr::Block { expressions, span }
 }
 
-/// The parameters of a function: their names, their annotations, and those
-/// that are taken apart under the name they are passed as.
-type Parameters = (
-    Vec<String>,
-    Vec<Option<TypeAnnotation>>,
-    Vec<(String, Pattern)>,
-);
+/// The parameters of a function.
+#[derive(Default)]
+struct Parameters {
+    names: Vec<String>,
+    annotations: Vec<Option<TypeAnnotation>>,
+    /// Those that are taken apart, by the name they are passed under.
+    parts: Vec<(String, Pattern)>,
+    /// The positions that have a default value.
+    defaults: Vec<(usize, Expr)>,
+}
+
+/// The name of the function that answers with the default value of a
+/// parameter of the function `name`.
+pub fn default_name(name: &str, position: usize) -> String {
+    format!("{name}{DEFAULT_MARK}{position}")
+}
+
+const DEFAULT_MARK: &str = "__default_";
+
+/// Whether a function answers with a default value.
+pub fn is_default_name(name: &str) -> bool {
+    name.contains(DEFAULT_MARK)
+}
 
 struct Parser {
     tokens: Vec<Token>,
@@ -1596,6 +1612,9 @@ struct Parser {
     enum_variant_names: std::collections::HashSet<String>,
     /// The loops, functions and lambdas around the current place.
     exits: Vec<ExitScope>,
+    /// The functions for the default values of the `def` just parsed, which
+    /// the block around it has to declare.
+    default_values: Vec<Expr>,
 }
 
 /// Something `break`, `continue` or `return` can leave, or in the case of a
@@ -1631,6 +1650,7 @@ impl Parser {
             record_names: std::collections::HashSet::new(),
             enum_variant_names: std::collections::HashSet::new(),
             exits: Vec::new(),
+            default_values: Vec::new(),
         }
     }
 
@@ -1670,7 +1690,9 @@ impl Parser {
             {
                 self.parse_tuple_declaration(&mut expressions)?;
             } else {
-                expressions.push(self.parse_expression()?);
+                let expression = self.parse_expression()?;
+                expressions.append(&mut self.default_values);
+                expressions.push(expression);
             }
             if is_end(&self.peek().kind) {
                 break;
@@ -1962,7 +1984,7 @@ impl Parser {
                     "expected `def` inside instance declaration",
                 ));
             }
-            methods.push(self.parse_function_declaration()?);
+            methods.push(self.parse_method_declaration()?);
             self.consume_separators();
         }
 
@@ -2106,7 +2128,7 @@ impl Parser {
                     "expected `def` inside extension declaration",
                 ));
             }
-            methods.push(self.parse_function_declaration()?);
+            methods.push(self.parse_method_declaration()?);
             self.consume_separators();
         }
 
@@ -2823,12 +2845,29 @@ impl Parser {
         }
     }
 
+    /// A `def` of an instance or an extension.
+    fn parse_method_declaration(&mut self) -> Result<Expr, Diagnostic> {
+        let method = self.parse_function_declaration()?;
+        match self.default_values.first() {
+            Some(value) => Err(Diagnostic::parse(
+                value.span(),
+                "a method cannot have default arguments",
+            )),
+            None => Ok(method),
+        }
+    }
+
     fn parse_function_declaration(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span;
         let (name, name_span) = self.expect_identifier()?;
         let (type_params, inline_constraints) = self.parse_optional_generic_param_names()?;
         self.expect_lparen()?;
-        let (params, param_annotations, parts) = self.parse_parameters()?;
+        let Parameters {
+            names: params,
+            annotations: param_annotations,
+            parts,
+            defaults,
+        } = self.parse_parameters()?;
         let return_annotation =
             self.parse_optional_type_annotation(&[TokenMarker::Assign, TokenMarker::Where])?;
         let mut constraints = self.parse_optional_constraints()?;
@@ -2840,6 +2879,21 @@ impl Parser {
         self.expect_assign()?;
         let (body, used) = self.parse_body(ExitScopeKind::Function, Self::parse_expression)?;
         let body = with_parts(parts, exit_target(ExitKind::Return, &used, body));
+        self.default_values = defaults
+            .into_iter()
+            .map(|(position, value)| Expr::DefDecl {
+                name: default_name(&name, position),
+                type_params: type_params.clone(),
+                constraints: Vec::new(),
+                params: Vec::new(),
+                param_annotations: Vec::new(),
+                return_annotation: param_annotations[position].clone(),
+                span: value.span(),
+                body: Box::new(value),
+                deprecated: None,
+                test: false,
+            })
+            .collect();
         Ok(Expr::DefDecl {
             name,
             type_params,
@@ -4026,7 +4080,12 @@ impl Parser {
 
     fn parse_lambda(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span;
-        let (params, param_annotations, parts) = self.parse_parameters()?;
+        let Parameters {
+            names: params,
+            annotations: param_annotations,
+            parts,
+            ..
+        } = self.parse_parameters()?;
         self.expect_fat_arrow()?;
         let body = with_parts(parts, self.parse_lambda_body()?);
         Ok(Expr::Lambda {
@@ -4042,29 +4101,52 @@ impl Parser {
     ) -> Result<(Vec<String>, Vec<Option<TypeAnnotation>>), Diagnostic> {
         let start = self.peek().span;
         self.expect_lparen()?;
-        let (params, annotations, parts) = self.parse_parameters()?;
-        match parts.first() {
-            Some((_, pattern)) => Err(Diagnostic::parse(
+        let parameters = self.parse_parameters()?;
+        if let Some((_, pattern)) = parameters.parts.first() {
+            return Err(Diagnostic::parse(
                 start.merge(pattern.span()),
                 "a proof cannot take its parameters apart",
-            )),
-            None => Ok((params, annotations)),
+            ));
         }
+        if let Some((_, value)) = parameters.defaults.first() {
+            return Err(Diagnostic::parse(
+                value.span(),
+                "a proof cannot have default arguments",
+            ));
+        }
+        Ok((parameters.names, parameters.annotations))
     }
 
     /// The parameters after the `(`, with the `)`.
     fn parse_parameters(&mut self) -> Result<Parameters, Diagnostic> {
-        let mut params = Vec::new();
-        let mut annotations = Vec::new();
-        let mut parts = Vec::new();
+        let mut parameters = Parameters::default();
         self.consume_separators();
         if !matches!(self.peek().kind, TokenKind::RParen) {
             loop {
                 let binding = self.parse_binding()?;
-                let annotation = self
-                    .parse_optional_type_annotation(&[TokenMarker::Comma, TokenMarker::RParen])?;
-                params.push(Self::bound_name(binding, &mut parts));
-                annotations.push(annotation);
+                let annotation = self.parse_optional_type_annotation(&[
+                    TokenMarker::Comma,
+                    TokenMarker::RParen,
+                    TokenMarker::Assign,
+                ])?;
+                let position = parameters.names.len();
+                let name = Self::bound_name(binding, &mut parameters.parts);
+                parameters.names.push(name);
+                parameters.annotations.push(annotation);
+                if matches!(self.peek().kind, TokenKind::Assign) {
+                    self.bump();
+                    // It is evaluated outside of the function and what is
+                    // around it, so nothing there can be left from it.
+                    let exits = std::mem::take(&mut self.exits);
+                    let value = self.parse_expression();
+                    self.exits = exits;
+                    parameters.defaults.push((position, value?));
+                } else if !parameters.defaults.is_empty() {
+                    return Err(Diagnostic::parse(
+                        self.peek().span,
+                        "a parameter after one with a default value needs one too",
+                    ));
+                }
                 self.consume_separators();
                 if matches!(self.peek().kind, TokenKind::Comma) {
                     self.bump();
@@ -4079,7 +4161,7 @@ impl Parser {
             }
         }
         self.expect_rparen()?;
-        Ok((params, annotations, parts))
+        Ok(parameters)
     }
 
     fn looks_like_lambda(&self) -> bool {

@@ -1,0 +1,44 @@
+// Default arguments.
+import std.list
+
+def pad(text: String, width: Int = 6, fill: String = "."): String =
+  if(length(text) >= width) text else pad(fill + text, width, fill)
+println(pad("ab"))
+println(pad("ab", 4))
+println(pad("ab", 4, "-"))
+
+// Without annotations, and above the declaration.
+def early(n: Int): Int = later(n)
+def later(n, step = 10) = n + step
+println(early(1))
+println(later(1, 2))
+
+// The value is made for each call, where the function is declared.
+mutable calls = 0
+def next(): Int = { calls += 1; calls }
+def tagged(name: String, id: Int = next()): String = name + id
+println([tagged("a"), tagged("b", 0), tagged("c")])
+
+// Of any type.
+def total(xs: List<Int> = [1 2 3], from: Int = 0): Int = foldLeft(xs)(from)((a, b) => a + b)
+println([total() total([4]) total([4], 10)])
+def show<a>(x: a, before: List<a> = [], f: (a) => String = (v) => "<" + v + ">"): String =
+  mkString(map(concat(before, [x]), f), "")
+println(show(1))
+println(show("b", ["a"]))
+println(show(2, [1], (n) => "" + (n * 2)))
+def wide(n: Long = 5000000000, pair: (Int, Option<Int>) = (1, None)): String = "#{n} #{pair}"
+println(wide())
+println(wide(1, (2, Some(3))))
+
+// A local function has them too; another thing of the same name does not.
+def outer(k: Int): List<Int> = {
+  def add(n: Int, more: Int = k): Int = n + more
+  val direct = [add(1) add(1, 1)]
+  val later = () => 7
+  cons(later())(direct)
+}
+println(outer(5))
+println([1 2].map((n) => later(n)))
+def loop(n: Int, acc: Int = 0): Int = if(n == 0) acc else loop(n - 1, acc + 1)
+println(loop(1000000))
