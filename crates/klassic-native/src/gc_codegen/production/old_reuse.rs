@@ -126,23 +126,22 @@ pub(super) fn stop_preparing<E: PortableAsm>(a: &mut E) {
     store_rt_imm(a, END, 0);
 }
 
-/// Give a direct large allocation first use of extents the current
-/// relocation job is preparing. The caller drives the job outside a pause
-/// and retries the pool before reserving more Old bump space.
+/// Give a direct large allocation first use of the pool. `take_extent`
+/// refuses while a reclamation job is open, so wait for a job that is
+/// preparing extents, and also for one that leaves a filled pool alone:
+/// this allocation may have closed the relocation, and thereby opened the
+/// job, itself. The caller drives the job outside a pause and retries the
+/// pool before reserving more Old bump space.
 pub(super) fn wait_if_preparing<E: PortableAsm>(a: &mut E, wait: E::TextLabel) {
     let done = a.create_text_label();
     a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V0, R::V3, d(END));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V1, R::V3, d(LEN));
-    a.test_reg_reg(R::V1, R::V1);
-    a.jcc_label(C::NotEqual, wait);
-    a.load_ptr_disp32(R::V1, R::V3, d(CURSOR));
-    a.cmp_reg_reg(R::V1, R::V0);
-    a.jcc_label(C::Below, wait);
+    for field in [END, LEN] {
+        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, wait);
+    }
     a.bind_text_label(done);
 }
 
