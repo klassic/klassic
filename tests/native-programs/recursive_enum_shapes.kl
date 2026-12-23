@@ -1,0 +1,12 @@
+// Values of an enum that contains itself, holding different parts of what
+// its type parameter can be.
+enum Tree<a> { case Leaf(v: a); case Fork(l: Tree<a>, r: Tree<a>) }
+record Box<a> { v: a; tag: String }
+record P { n: Int }
+println([Leaf(#Box(Leaf(3L), "t")), Leaf(#Box(Fork(Leaf(1L), Leaf(2L)), "t"))])
+println([Leaf(#Box(Leaf(3L), "t")), Fork(Leaf(#Box(Fork(Leaf(1L), Leaf(2L)), "t")), Leaf(#Box(Leaf(3L), "t")))])
+def same(xs: List<Tree<#P>>): List<Tree<#P>> = xs
+println(same([Leaf(#P(1)), Fork(Leaf(#P(2)), Leaf(#P(3)))]) + [Leaf(#P(4))])
+mutable t = Leaf(Some(1))
+foreach(i in [1, 2, 3]) { t = if(i == 2) Fork(t, Leaf(None)) else Fork(Leaf(Some(i)), t) }
+println(t)

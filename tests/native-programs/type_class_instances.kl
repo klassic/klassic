@@ -1,0 +1,72 @@
+// Instances for generic types, which use those of what is inside.
+import std.list
+import std.map
+record P { n: Int; s: String }
+enum E { case Dot; case Ring(r: Long) }
+enum Box<a> { case Full(v: a); case Hollow }
+typeclass Show<a> where { show: (a) => String; zero: () => a }
+instance Show<E> where {
+  def zero(): E = Dot
+  def show(x: E): String = x match { case Dot => "e6:dot"; case Ring(r) => "e6:" + show(r) }
+}
+instance Show<Map<String, 'v>> where Show<'v> {
+  def show(x: Map<String, 'v>): String = "m12:" + x.pairs().map((p) => p._1 + "=" + show(p._2)).join("|")
+  def zero(): Map<String, 'v> = %["k": zero()]
+}
+instance Show<Byte> where {
+  def zero(): Byte = 6BY
+  def show(x: Byte): String = "b7:" + x
+}
+instance Show<Double> where {
+  def zero(): Double = 9.5
+  def show(x: Double): String = "d4:" + x
+}
+instance Show<String> where {
+  def show(x: String): String = "s2:" + x
+  def zero(): String = "z"
+}
+instance Show<#P> where {
+  def show(x: #P): String = "p5:" + show(x.n) + x.s
+  def zero(): #P = #P(zero(), "z")
+}
+instance Show<Long> where {
+  def show(x: Long): String = "l1:" + x
+  def zero(): Long = 8L
+}
+instance Show<Box<'a>> where Show<'a> {
+  def show(x: Box<'a>): String = x match { case Full(v) => "b10:" + show(v); case Hollow => "hollow" }
+  def zero(): Box<'a> = Full(zero())
+}
+instance Show<('a, 'b)> where Show<'a>, Show<'b> {
+  def zero(): ('a, 'b) = (zero(), zero())
+  def show(x: ('a, 'b)): String = "p11:" + show(x._1) + "&" + show(x._2)
+}
+instance Show<Int> where {
+  def zero(): Int = 7
+  def show(x: Int): String = "i0:" + x
+}
+instance Show<Option<'a>> where Show<'a> {
+  def show(x: Option<'a>): String = x match { case Some(v) => "o9:" + show(v); case None => "none" }
+  def zero(): Option<'a> = Some(zero())
+}
+instance Show<List<'a>> where Show<'a> {
+  def show(x: List<'a>): String = "l8:[" + join(x.map(show), "|") + "]"
+  def zero(): List<'a> = [zero()]
+}
+instance Show<Boolean> where {
+  def zero(): Boolean = true
+  def show(x: Boolean): String = "b3:" + x
+}
+def wrap(x: 'a): String where Show<'a> = "<" + show(x) + ">"
+def both(x: 'a, y: 'b): String where Show<'a>, Show<'b> = wrap(x) + show([y])
+def many(xs: List<'a>): String where Show<'a> = xs.foldLeft("", (acc, x) => acc + show(x))
+def rec(x: 'a, n: Int): String where Show<'a> = if(n <= 0) show(x) else rec(x, n - 1) + "'"
+println(many([Dot, Ring(20L)]))
+println(wrap([#P(2, "0")]))
+println(many([%["k": ("b", (79BY, 13BY))], %["k": ("a", (7BY, 56BY))]]))
+println(rec(Some(Some([83, 89])), 2))
+
+// Two functions with a `where` clause that call each other.
+def even(x: 'a, n: Int): String where Show<'a> = if(n == 0) show(x) else odd(x, n - 1)
+def odd(x: 'a, n: Int): String where Show<'a> = if(n == 0) "odd" else even(x, n - 1)
+println(even("a", 4) + even(1, 2) + odd(1, 2))

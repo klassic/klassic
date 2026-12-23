@@ -1,0 +1,3 @@
+[#P(0, x), #P(0, y), #P(1, y)]
+[[Leaf(#P(0, y)), Fork(Leaf(#P(0, y)), Leaf(#P(2, x))), Leaf(#P(0, y))], [Leaf(#P(2, x)), Fork(Leaf(#P(0, x)), Leaf(#P(2, x))), Leaf(#P(0, y))], [Fork(Leaf(#P(0, x)), Leaf(#P(1, y)))], [Fork(Leaf(#P(1, y)), Leaf(#P(1, y))), Leaf(#P(2, x)), Fork(Leaf(#P(1, x)), Leaf(#P(1, y)))]]
+Fork(Leaf(Some((1.5, 0))), Leaf(Some((3.5, 0))))

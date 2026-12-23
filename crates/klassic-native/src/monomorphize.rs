@@ -201,7 +201,8 @@ fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
 /// Turn a checked program into the one the backends compile: generic
 /// functions copied where they have to be, and every numeric type expressed
 /// through `Int` and `Double` (see `klassic_types::numeric`).
-pub(crate) fn specialize_and_lower_numerics(expr: Expr) -> Result<Expr, Diagnostic> {
+pub(crate) fn specialize_and_lower_numerics(mut expr: Expr) -> Result<Expr, Diagnostic> {
+    numeric::quote_variables(&mut expr);
     let expr = annotate_variables(expr, Annotate::AroundLocalFunctions);
     let expr = crate::local_functions::lift_local_functions(expr);
     let expr = crate::function_values::expand_function_makers(expr);
@@ -372,11 +373,12 @@ fn specialize_with(
 ) -> Expr {
     let mut current = expr.clone();
     let mut changed = false;
+    let mut copies = Copies::new();
     for _ in 0..MAX_ROUNDS {
         let Ok(uses) = uses_of(&current) else {
             break;
         };
-        let specialized = specialize_round(&current, &uses, next_id);
+        let specialized = specialize_round(&current, &uses, &mut copies, next_id);
         let copied = specialized.is_some();
         if let Some(specialized) = specialized {
             current = specialized;
@@ -497,7 +499,17 @@ fn annotate_variables(mut expr: Expr, which: Annotate) -> Expr {
 
 /// One round: find the candidates, specialize their concrete uses, and
 /// return the rewritten program, or `None` when no use changed.
-fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Option<Expr> {
+/// The copies made so far: which function, at which parameter types and, if
+/// known, result type. A copy that comes to use its original at its own types,
+/// as a class method that calls itself does, has to find itself here.
+type Copies = HashMap<(String, Vec<String>, Option<String>), String>;
+
+fn specialize_round(
+    expr: &Expr,
+    uses: &ProgramUses,
+    specializations: &mut Copies,
+    next_id: &mut usize,
+) -> Option<Expr> {
     let Expr::Block { expressions, span } = expr else {
         return None;
     };
@@ -519,28 +531,30 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
     let sized_candidates: HashMap<&str, &Expr> = definitions()
         .filter(|(name, _)| used_at_sized_type.contains(name))
         .collect();
-    let class_methods: Vec<&str> = expressions
+    let mut makers_and_class_methods = ARRAY_MAKERS.to_vec();
+    let class_methods = expressions
         .iter()
         .filter_map(|expression| match expression {
             Expr::TypeClassDeclaration { methods, .. } => Some(methods),
             _ => None,
         })
         .flatten()
-        .map(|method| method.name.as_str())
-        .collect();
+        .map(|method| method.name.as_str());
+    makers_and_class_methods.extend(class_methods);
     // Worth a copy at any concrete type: the type picks the instance whose
-    // methods a function calls, or says how an array is stored.
+    // methods a function calls, itself or through others, or says how an array
+    // is stored.
     let extensions: Vec<ExtensionMethod> = extension_methods(expressions);
     // Or which of several methods is meant: `sum` of a `List<Int>` is not
     // that of a `List<Double>`.
-    let mut array_users: HashMap<&str, &Expr> = HashMap::new();
-    let mut array_methods: HashSet<&str> = overloaded_methods(&extensions);
+    let mut type_users: HashMap<&str, &Expr> = HashMap::new();
+    let mut type_methods: HashSet<&str> = overloaded_methods(&extensions);
     add_generic_callers(
         expressions,
         &extensions,
-        &ARRAY_MAKERS,
-        &mut array_users,
-        &mut array_methods,
+        &makers_and_class_methods,
+        &mut type_users,
+        &mut type_methods,
     );
     // Worth a copy when it answers with a function: a fold has to know the
     // type of the function it builds up.
@@ -563,13 +577,11 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
         .collect();
     let mut candidates: HashMap<&str, &Expr> = definitions()
         .filter(|(name, definition)| {
-            is_candidate(definition)
-                || calls_class_method(definition, &class_methods)
-                || (open.contains(name) && is_specializable(definition))
+            is_candidate(definition) || (open.contains(name) && is_specializable(definition))
         })
         .collect();
-    let mut methods = array_methods.clone();
-    candidates.extend(array_users.iter().map(|(name, def)| (*name, *def)));
+    let mut methods = type_methods.clone();
+    candidates.extend(type_users.iter().map(|(name, def)| (*name, *def)));
     if candidates.is_empty()
         && sized_candidates.is_empty()
         && methods.is_empty()
@@ -587,8 +599,6 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
     // candidate's own body is its recursion and follows the copy instead.
     let mut renames: HashMap<(Option<String>, (usize, usize)), String> = HashMap::new();
     let mut conflicting: HashSet<(Option<String>, (usize, usize))> = HashSet::new();
-    let mut specializations: HashMap<(String, Vec<String>, Option<String>), String> =
-        HashMap::new();
     let mut new_defs: HashMap<String, Vec<Expr>> = HashMap::new();
     for usage in uses.functions.iter().filter(|usage| !usage.local) {
         let candidate = candidates.get(usage.name.as_str()).or_else(|| {
@@ -609,8 +619,7 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
         if usage.constrained
             && !usage.generic_at_sized_type
             && !usage.open_methods
-            && !calls_class_method(original, &class_methods)
-            && !array_users.contains_key(usage.name.as_str())
+            && !type_users.contains_key(usage.name.as_str())
         {
             continue;
         }
@@ -660,7 +669,7 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
         if (!methods.contains(usage.name.as_str()) && !folds)
             || (usage.constrained
                 && !usage.generic_at_sized_type
-                && !array_methods.contains(usage.name.as_str()))
+                && !type_methods.contains(usage.name.as_str()))
         {
             continue;
         }
@@ -893,9 +902,9 @@ fn add_generic_callers<'a>(
             &locals,
             &mut |site, locals| match site {
                 Site::Reference { name, .. } => {
-                    found |= (candidates.contains_key(name.as_str())
-                        && !locals.contains(name.as_str()))
-                        || roots.contains(&name.as_str());
+                    found |= !locals.contains(name.as_str())
+                        && (candidates.contains_key(name.as_str())
+                            || roots.contains(&name.as_str()));
                 }
                 Site::MethodCall { call } => {
                     if let Expr::Call { callee, .. } = call
@@ -953,17 +962,6 @@ fn is_candidate(def: &Expr) -> bool {
     is_specializable(def)
         && (refers_to(body, name, &params.iter().cloned().collect())
             || !assigned_by_functions(body).is_empty())
-}
-
-fn calls_class_method(def: &Expr, class_methods: &[&str]) -> bool {
-    let Expr::DefDecl { params, body, .. } = def else {
-        return false;
-    };
-    let locals: HashSet<String> = params.iter().cloned().collect();
-    is_specializable(def)
-        && class_methods
-            .iter()
-            .any(|method| refers_to(body, method, &locals))
 }
 
 /// A `def` a copy with concrete annotations can be made of.

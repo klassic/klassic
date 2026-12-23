@@ -49,6 +49,10 @@ otherwise.
   are errors.
 - A type has one instance of a class, and an instance has exactly the methods of
   its class. `println(zero())` needs a type.
+- `def f<a>(x: a): a = 1` is an error: a declared type parameter stands for any
+  type. So does a type variable of an instance in its methods.
+- Of two instances for a type, `Show<List<Int>>` goes before `Show<List<'a>>`
+  whatever their order. *Changes results* where the general one came last.
 - `match` has to cover every combination of the fields of a variant.
 - `Array` is the name of mutable arrays, not one for an enum of a program.
 - `foreach` over something that cannot be walked is an error.
@@ -95,5 +99,12 @@ otherwise.
   begin with an empty list, writes to a `mutable` from a function passed on,
   variables, types and extension methods of one name in two modules, and a
   function inside another one with the name of an imported one.
+- Many programs with type classes did not build: those with instances for generic
+  enums, records and tuples, such as `instance Show<Option<'a>> where Show<'a>`,
+  with instances that call themselves, and with functions that reach a class
+  through others. Functions with a `where` clause or type parameters may call
+  each other.
+- Records and enums can be used above their declaration.
+- The compiler crashed on some values of enums that contain themselves.
 - Files and standard input above 1 MiB were cut off. Maps and sets are hash
   tables, and loops written as tail calls do not run out of stack.

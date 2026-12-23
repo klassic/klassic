@@ -495,6 +495,107 @@ fn constrained_binding_indirect_reference_carries_constraint() {
 }
 
 #[test]
+fn the_most_specific_instance_is_meant() {
+    let general = "instance S<List<'a>> where { def show(x: List<'a>): String = \"list\" }\n";
+    let special = "instance S<List<Int>> where { def show(x: List<Int>): String = \"ints\" }\n";
+    let class = "typeclass S<a> where { show: (a) => String }\n";
+    let uses = "def f(x: 'a): String where S<List<'a>> = show([x])\n\
+                show([1]) + show([\"a\"]) + f(1) + f(\"a\")";
+    for (first, second) in [(general, special), (special, general)] {
+        let source = format!("{class}{first}{second}{uses}");
+        assert_eq!(value_of(&source), "intslistintslist");
+    }
+    check(&[
+        // Neither of the two goes before the other.
+        Case {
+            source: "typeclass S<a> where { show: (a) => String }\n\
+                     instance S<(Int, 'a)> where { def show(x: (Int, 'a)): String = \"l\" }\n\
+                     instance S<('a, Int)> where { def show(x: ('a, Int)): String = \"r\" }\n\
+                     show((1, 2))",
+            expect: Expect::Error(":4:1: missing instance for S<(Int, Int)>"),
+            ..Case::DEFAULT
+        },
+        // The method is called for lists of anything.
+        Case {
+            source: "typeclass S<a> where { twice: (a) => a }\n\
+                     instance S<List<'a>> where { def twice(x: List<'a>): List<'a> = [1] }\n\
+                     twice([\"a\"])",
+            expect: Expect::Error(
+                ":2:30: the body of `twice` needs `'a` to be `Int`, \
+                 which its signature does not say",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f<a>(x: a): a = 1\nf(2)",
+            expect: Expect::Error(
+                ":1:1: the body of `f` needs `a` to be `Int`, which its signature does not say",
+            ),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn types_can_be_used_above_their_declaration() {
+    check(&[
+        Case {
+            source: "def f(p: #P): Int = p.x + 1\n\
+                     def g(e: E): Int = e match { case A(n) => n; case B => 0 }\n\
+                     val sum = f(#P(1)) + g(A(3))\n\
+                     record P { x: Int }\n\
+                     enum E { case A(n: Int); case B }\n\
+                     sum",
+            expect: Expect::Value("5"),
+            ..Case::DEFAULT
+        },
+        // `b` is a type parameter in `f` only.
+        Case {
+            source: "def f<b>(x: b): b = x\nrecord R { x: b }\nf(1)",
+            expect: Expect::Error(
+                ":2:15: unknown type `b`; a type parameter is declared behind the name, `<b>`",
+            ),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+/// Functions that call each other are used by their signature before their
+/// body has been checked, so it has to say all the body needs.
+#[test]
+fn functions_that_call_each_other_keep_to_their_signatures() {
+    check(&[
+        Case {
+            source: "def f<a>(x: a, n: Int): a = if(n == 0) x else g(x, n)\n\
+                     def g<a>(x: a, n: Int): a = f(x, n - 1)\n\
+                     f(\"a\", 3) + f(1, 2)",
+            expect: Expect::Value("a1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f<a, b>(x: a, y: b, n: Int): a = if(n == 0) g(x, y, 1) else x\n\
+                     def g<a, b>(x: a, y: b, n: Int): a = if(n == 5) y else f(x, y, n - 1)\n\
+                     f(\"a\", 1, 0)",
+            expect: Expect::Error(
+                ":2:1: the body of `g` needs `a` and `b` to be the same type, \
+                 which its signature does not say",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "typeclass Show<a> where { show: (a) => String }\n\
+                     def f<a>(x: a, n: Int): String = if(n == 0) show(x) else g(x, n)\n\
+                     def g<a>(x: a, n: Int): String = f(x, n - 1)\n\
+                     f(1, 2)",
+            expect: Expect::Error(
+                ":2:1: the body of `f` needs `Show<a>`, which its `where` clause does not say",
+            ),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
 fn closures_keep_the_innermost_binding_of_a_captured_name() {
     check(&[Case {
         source: "val n = 3\nval captures = { val n = 100\n  (x) => x + n }\ncaptures(n)",

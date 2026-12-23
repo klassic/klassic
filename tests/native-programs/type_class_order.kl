@@ -1,0 +1,29 @@
+// A class whose instances call themselves, functions that reach it through
+// others, and types declared below their uses.
+import std.list
+def least(xs: List<'a>): 'a where Cmp<'a> = { val s = isort(xs); head(s) }
+enum Tree<a> { case Leaf(v: a); case Fork(l: Tree<a>, r: Tree<a>) }
+def odd(xs: List<'a>, n: Int): Boolean where Cmp<'a> = if(n == 0) false else even(isort(xs), n - 1)
+def insert(x: 'a, xs: List<'a>): List<'a> where Cmp<'a> = xs match { case [] => [x]; case [h,...t] => if(cmp(x, h) < 0) x #cons xs else h #cons insert(x, t) }
+def even(xs: List<'a>, n: Int): Boolean where Cmp<'a> = if(n == 0) true else odd(isort(xs), n - 1)
+instance Cmp<#Box<'a>> where Cmp<'a> { def cmp(x: #Box<'a>, y: #Box<'a>): Int = cmp(x.v, y.v) }
+instance Cmp<List<'a>> where Cmp<'a> { def cmp(x: List<'a>, y: List<'a>): Int = { def go(a: List<'a>, b: List<'a>): Int = if(isEmpty(a) && isEmpty(b)) 0 else if(isEmpty(a)) -1 else if(isEmpty(b)) 1 else { val c = cmp(head(a), head(b)); if(c != 0) c else go(tail(a), tail(b)) }; go(x, y) } }
+instance Cmp<String> where { def cmp(x: String, y: String): Int = if(x < y) -1 else if(x > y) 1 else 0 }
+extension <a>(this: List<a>) { def sortedBy2(f) = isort(this.map(f)) }
+instance Cmp<Double> where { def cmp(x: Double, y: Double): Int = if(x < y) -1 else if(x > y) 1 else 0 }
+instance Cmp<('a, 'b)> where Cmp<'a>, Cmp<'b> { def cmp(x: ('a, 'b), y: ('a, 'b)): Int = { val c = cmp(x._1, y._1); if(c != 0) c else cmp(x._2, y._2) } }
+instance Cmp<Tree<'a>> where Cmp<'a> { def cmp(x: Tree<'a>, y: Tree<'a>): Int = (x, y) match { case (Leaf(a), Leaf(b)) => cmp(a, b); case (Fork(a, b), Fork(c, d)) => { val e = cmp(a, c); if(e != 0) e else cmp(b, d) }; case (Leaf(_), _) => -1; case _ => 1 } }
+record P { n: Int; s: String }
+record Box<a> { v: a; tag: String }
+instance Cmp<Int> where { def cmp(x: Int, y: Int): Int = if(x < y) -1 else if(x > y) 1 else 0 }
+def isort(xs: List<'a>): List<'a> where Cmp<'a> = xs.foldLeft([], (acc, x) => insert(x, acc))
+instance Cmp<#P> where { def cmp(x: #P, y: #P): Int = { val c = cmp(x.n, y.n); if(c != 0) c else cmp(x.s, y.s) } }
+instance Cmp<Long> where { def cmp(x: Long, y: Long): Int = if(x < y) -1 else if(x > y) 1 else 0 }
+def most<a>(x: a, y: a): a where Cmp<a> = if(cmp(x, y) >= 0) x else y
+typeclass Cmp<a> where { cmp: (a, a) => Int }
+instance Cmp<Option<'a>> where Cmp<'a> { def cmp(x: Option<'a>, y: Option<'a>): Int = (x, y) match { case (Some(a), Some(b)) => cmp(a, b); case (None, None) => 0; case (None, _) => -1; case _ => 1 } }
+def w0(xs: List<#P>): List<#P> = isort(xs)
+println(w0([#P(1, "y"), #P(0, "x"), #P(0, "y")]))
+def w1(xs: List<List<Tree<#P>>>): List<List<Tree<#P>>> = isort(xs)
+println(w1([[Fork(Leaf(#P(1, "y")), Leaf(#P(1, "y"))), Leaf(#P(2, "x")), Fork(Leaf(#P(1, "x")), Leaf(#P(1, "y")))], [Leaf(#P(2, "x")), Fork(Leaf(#P(0, "x")), Leaf(#P(2, "x"))), Leaf(#P(0, "y"))], [Leaf(#P(0, "y")), Fork(Leaf(#P(0, "y")), Leaf(#P(2, "x"))), Leaf(#P(0, "y"))], [Fork(Leaf(#P(0, "x")), Leaf(#P(1, "y")))]]))
+println(most(Fork(Leaf(Some((1.5, 0))), Leaf(Some((3.5, 0)))), Fork(Leaf(Some((1.5, 0))), Leaf(Some((3.5, 0))))))
