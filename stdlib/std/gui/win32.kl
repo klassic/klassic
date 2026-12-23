@@ -8,6 +8,7 @@ extern "kernel32.dll" def heapAlloc(heap: Long, flags: Int, bytes: Long): Long =
 extern "kernel32.dll" def heapFree(heap: Long, flags: Int, block: Long): Int = "HeapFree"
 extern "kernel32.dll" def multiByteToWideChar(codePage: Int, flags: Int, text: String, length: Int, wide: Long, space: Int): Int = "MultiByteToWideChar"
 extern "kernel32.dll" def wideCharToMultiByte(codePage: Int, flags: Int, wide: Long, length: Int, text: Long, space: Int, fallback: Long, used: Long): Int = "WideCharToMultiByte"
+extern "ntdll.dll" def rtlGetVersion(info: Long): Int = "RtlGetVersion"
 extern "gdi32.dll" def createFont(height: Int, width: Int, escapement: Int, orientation: Int, weight: Int, italic: Int, underline: Int, strikeOut: Int, charSet: Int, output: Int, clip: Int, quality: Int, pitch: Int, face: Long): Long = "CreateFontW"
 extern "comctl32.dll" def initCommonControls(settings: Long): Int = "InitCommonControlsEx"
 extern "user32.dll" def registerClass(description: Long): Int = "RegisterClassExW"
@@ -177,7 +178,18 @@ def guiRoom(id: Int): Unit = while(Array#size(guiRecords) <= id) {
   guiFonts.push(0L)
 }
 
-// Whether `id` is on a page of tabs, which is white.
+// The color of a page of tabs in the theme: white, and a shade off white
+// since Windows 11 (build 22000).
+def guiPageColor(): Int = {
+  val info = guiAllocate(276L)
+  __pokeWord(info, 276L)
+  rtlGetVersion(info)
+  val build = guiRead32(info + 12L)
+  guiFree(info)
+  if(build >= 22000) 16382457 else 16777215
+}
+
+// Whether `id` is on a page of tabs.
 def guiOnPage(id: Int): Boolean = {
   val parent = guiParents[id]
   if(parent < 0) false else if(guiKinds[parent] == guiPageKind) true else guiOnPage(parent)
@@ -186,7 +198,7 @@ def guiOnPage(id: Int): Boolean = {
 // What shows around widget `id`.
 def guiAround(id: Int): Int = {
   val owner = guiOwners[id]
-  if(guiOnPage(id)) 16777215 else if(guiFills[owner] >= 0) guiFills[owner] else guiPaper
+  if(guiOnPage(id)) guiPageColor() else if(guiFills[owner] >= 0) guiFills[owner] else guiPaper
 }
 
 // The color behind widget `id`.
