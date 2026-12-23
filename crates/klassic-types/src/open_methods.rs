@@ -11,7 +11,7 @@
 use klassic_span::{Diagnostic, Span};
 
 use super::{
-    Constraint, Origin, StoredType, Type, TypeChecker, USER_EXTENSION_METHODS, free_vars,
+    Constraint, INDEX, Origin, StoredType, Type, TypeChecker, USER_EXTENSION_METHODS, free_vars,
     type_error,
 };
 
@@ -94,15 +94,21 @@ impl TypeChecker {
             .collect();
         let result = result.unwrap_or_else(|| self.fresh_var());
         let method = Type::Function(params, Box::new(result));
+        self.require_member(resolved, name, method.clone(), span);
+        Ok(Some(method))
+    }
+
+    /// Require a type that is open to have the member `name` of the type
+    /// `used`, used at `span`.
+    pub(super) fn require_member(&mut self, receiver: Type, name: &str, used: Type, span: Span) {
         self.inferred_constraints.push(Constraint {
             class_name: format!(".{name}"),
-            arguments: vec![resolved, method.clone()],
+            arguments: vec![receiver, used],
             origin: Some(Origin {
                 span,
                 instantiated: false,
             }),
         });
-        Ok(Some(method))
     }
 
     /// Whether the type of a receiver does not say yet which method `name`
@@ -226,7 +232,11 @@ impl TypeChecker {
             return Ok(());
         };
         let span = origin.span;
-        let method = self.member_type(receiver, name, span, !origin.instantiated)?;
+        let method = if name == INDEX {
+            self.index_type(receiver, span)?
+        } else {
+            self.member_type(receiver, name, span, !origin.instantiated)?
+        };
         self.select_method(None);
         let method = self.resolve(&method);
         let (Type::Function(params, result), Type::Function(given, expected)) =

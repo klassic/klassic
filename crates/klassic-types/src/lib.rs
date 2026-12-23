@@ -369,6 +369,9 @@ fn dispatch_key_for_type(ty: &Type) -> Option<String> {
 /// The type of mutable arrays, which the prelude declares.
 const ARRAY: &str = "Array";
 
+/// The name under which reading `x[i]` is required of a type that is open.
+const INDEX: &str = "[]";
+
 /// (receiver type constructor, method name) -> the method per receiver
 /// annotation it was declared for, in declaration order.
 type ExtensionMethods = HashMap<(String, String), Vec<(String, StoredType)>>;
@@ -2984,6 +2987,12 @@ impl TypeChecker {
                     self.called_with = Some(arguments.len());
                 }
                 let callee_type = self.infer_expr(callee)?;
+                if let (Expr::Identifier { name, .. }, [indexed, at]) =
+                    (callee.as_ref(), arguments.as_slice())
+                    && name == "Array#get"
+                {
+                    return self.infer_index(callee_type, indexed, at, *span);
+                }
                 if let Some(result) =
                     self.infer_arranged_call(expr, callee, &callee_type, arguments)?
                 {
@@ -3017,6 +3026,13 @@ impl TypeChecker {
                 {
                     self.select_method(None);
                     return Ok(method_type);
+                }
+                if tuple_position(field).is_some()
+                    && matches!(self.resolve(&target_type), Type::Var(_))
+                {
+                    let part = self.fresh_var();
+                    self.require_member(target_type, field, part.clone(), *span);
+                    return Ok(part);
                 }
                 self.member_type(&target_type, field, *span, true)
             }
@@ -3139,6 +3155,21 @@ impl TypeChecker {
                 let element_type = match self.resolve(&iterable_type) {
                     Type::List(inner) | Type::Set(inner) => *inner,
                     Type::Enum(name, args) if name == ARRAY && args.len() == 1 => args[0].clone(),
+                    Type::Map(key, value) => Type::Enum("__Tuple2".to_string(), vec![*key, *value]),
+                    Type::String => Type::String,
+                    other
+                        if other.is_numeric()
+                            || matches!(other, Type::Bool | Type::Unit | Type::Function(..)) =>
+                    {
+                        return Err(type_error(
+                            iterable.span(),
+                            format!(
+                                "`foreach` walks a list, an array, a set, a map or a string, \
+                                 but this is {}",
+                                display_type(&other)
+                            ),
+                        ));
+                    }
                     _ => Type::Dynamic,
                 };
                 self.push_scope();
@@ -3176,6 +3207,63 @@ impl TypeChecker {
         } else {
             "function"
         }
+    }
+
+    /// `x[i]`, which reads from an array unless `x` is known to be a list, a
+    /// map or a string.
+    fn infer_index(
+        &mut self,
+        of_array: Type,
+        indexed: &Expr,
+        at: &Expr,
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        let indexed_type = self.infer_expr(indexed)?;
+        self.solve_open_methods()?;
+        let read = if matches!(self.resolve(&indexed_type), Type::Var(_)) {
+            let read = Type::Function(vec![self.fresh_var()], Box::new(self.fresh_var()));
+            self.require_member(indexed_type, INDEX, read.clone(), span);
+            read
+        } else {
+            // What `Array#get` is here is recorded with the rest.
+            if let (Type::Function(params, result), Type::Enum(..)) =
+                (self.resolve(&of_array), self.resolve(&indexed_type))
+                && let [array, position] = params.as_slice()
+            {
+                self.enforce_assignable(array.clone(), indexed_type, span)?;
+                Type::Function(vec![position.clone()], result)
+            } else {
+                self.index_type(&indexed_type, span)?
+            }
+        };
+        if let Type::Function(params, answer) = read {
+            self.check_call_argument(params[0].clone(), at)?;
+            return Ok(self.resolve(&answer));
+        }
+        Ok(Type::Dynamic)
+    }
+
+    /// From what to what `x[i]` goes, for an `x` of the type `indexed`.
+    fn index_type(&mut self, indexed: &Type, span: Span) -> Result<Type, Diagnostic> {
+        let (position, answer) = match self.resolve(indexed) {
+            Type::List(element) => (Type::Int, *element),
+            Type::Enum(name, args) if name == ARRAY && args.len() == 1 => {
+                (Type::Int, args[0].clone())
+            }
+            Type::String => (Type::Int, Type::String),
+            Type::Map(key, value) => (*key, *value),
+            Type::Dynamic | Type::Null => (Type::Dynamic, Type::Dynamic),
+            other => {
+                return Err(type_error(
+                    span,
+                    format!(
+                        "`x[i]` reads from an array, a list, a map or a string, but this is {}",
+                        display_type(&other)
+                    ),
+                ));
+            }
+        };
+        Ok(Type::Function(vec![position], Box::new(answer)))
     }
 
     fn infer_call(
@@ -5484,6 +5572,9 @@ impl TypeChecker {
             return Ok(method_type);
         }
         match self.resolve(target_type) {
+            Type::Enum(name, args) if tuple_part(&name, field).is_some() => {
+                Ok(args[tuple_part(&name, field).unwrap_or(0)].clone())
+            }
             Type::Record(name, args) => self
                 .lookup_record_field_type(&name, &args, field)
                 .ok_or_else(|| {
@@ -7064,6 +7155,18 @@ fn free_vars(ty: &Type) -> Vec<GenericVar> {
     let mut vars = Vec::new();
     collect_free_vars(ty, &mut vars);
     vars
+}
+
+/// Which part of a tuple the field `_1`, `_2`, ... names, from 0.
+fn tuple_position(field: &str) -> Option<usize> {
+    let position: usize = field.strip_prefix('_')?.parse().ok()?;
+    (1..=6).contains(&position).then(|| position - 1)
+}
+
+/// The same, when the enum `name` is a tuple type that has such a part.
+fn tuple_part(name: &str, field: &str) -> Option<usize> {
+    let parts: usize = name.strip_prefix("__Tuple")?.parse().ok()?;
+    tuple_position(field).filter(|position| *position < parts)
 }
 
 /// Whether two types that are alike otherwise hold different types of number.

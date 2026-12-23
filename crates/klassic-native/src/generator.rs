@@ -2450,6 +2450,23 @@ impl<M: Machine> Emitter<M> {
         body: &Expr,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        let walked = match self
+            .static_type_under(iterable, &mut Vec::new(), 0)
+            .map(without_null)
+        {
+            Some(ValueType::Map(..)) => Some(crate::en_call(
+                "klassicBuiltinPairs",
+                vec![iterable.clone()],
+                iterable.span(),
+            )),
+            Some(ValueType::Str) => Some(crate::en_call(
+                "klassicBuiltinCharacters",
+                vec![iterable.clone()],
+                iterable.span(),
+            )),
+            _ => None,
+        };
+        let iterable = walked.as_ref().unwrap_or(iterable);
         let mark = self.open_temp_roots();
         let mut iterated = self.present_expression(iterable)?;
         if let Some(element) = self.array_element(iterated) {
@@ -2462,7 +2479,7 @@ impl<M: Machine> Emitter<M> {
                 elem
             }
             // Nothing to walk, but the iterable still had to be evaluated.
-            ValueType::EmptyList | ValueType::EmptySet => {
+            ValueType::EmptyList | ValueType::EmptySet | ValueType::EmptyMap => {
                 self.close_temp_roots(mark);
                 return Ok(());
             }

@@ -276,6 +276,9 @@ impl<M: Machine> Emitter<M> {
                 self.asm.ldr_imm(Reg::X0, Reg::X0, SIZE);
                 ValueType::Int
             }
+            ("Array#get", [indexed, at]) if self.is_indexed_otherwise(indexed) => {
+                return self.indexed(indexed, at, span).map(Some);
+            }
             ("Array#get", [array, at]) => {
                 let quiet = self.is_quiet(at);
                 let (_, element) = self.push_array(array, quiet)?;
@@ -536,6 +539,50 @@ impl<M: Machine> Emitter<M> {
         Ok(())
     }
 
+    /// Whether `x[i]` reads from something other than an array.
+    fn is_indexed_otherwise(&mut self, indexed: &Expr) -> bool {
+        self.static_type_under(indexed, &mut Vec::new(), 0)
+            .map(super::without_null)
+            .is_some_and(|ty| {
+                matches!(
+                    ty,
+                    ValueType::List(_)
+                        | ValueType::EmptyList
+                        | ValueType::Map(..)
+                        | ValueType::EmptyMap
+                        | ValueType::Str
+                )
+            })
+    }
+
+    /// `x[i]` of a list, a map or a string.
+    fn indexed(&mut self, indexed: &Expr, at: &Expr, span: Span) -> Result<ValueType, Diagnostic> {
+        let ty = self
+            .static_type_under(indexed, &mut Vec::new(), 0)
+            .map(super::without_null);
+        let read = |name| crate::en_call(name, vec![indexed.clone(), at.clone()], span);
+        match ty {
+            Some(ValueType::Str) => self.expression(&read("at")),
+            Some(ValueType::Map(..) | ValueType::EmptyMap) => self.expression(&read("Map#get")),
+            _ => {
+                let rest = self.expression(&read("klassicBuiltinFrom"))?;
+                let found = self.asm.new_label();
+                self.asm.branch(found, BranchKind::CompareNonZero(Reg::X0));
+                self.emit_runtime_error("index out of range for the list");
+                self.asm.bind(found);
+                let ValueType::List(elem) = rest else {
+                    return Ok(ValueType::Never);
+                };
+                self.emit_gc_load_ptr(Reg::X0, 0);
+                let element = elem_value_type(elem);
+                if super::is_boxed_scalar(element) {
+                    self.emit_unbox_scalar();
+                }
+                Ok(element)
+            }
+        }
+    }
+
     /// The type of an `Array#` builtin's result.
     pub(super) fn array_builtin_type(
         &mut self,
@@ -549,6 +596,18 @@ impl<M: Machine> Emitter<M> {
             .first()
             .and_then(|argument| self.static_type_under(argument, locals, depth + 1));
         let element = first.and_then(|ty| self.array_element(ty));
+        if name == "Array#get" {
+            match first.map(super::without_null) {
+                Some(ValueType::List(elem)) => return Some(elem_value_type(elem)),
+                Some(ValueType::EmptyList) => return Some(ValueType::Never),
+                Some(ValueType::Str) => return Some(ValueType::Str),
+                Some(ValueType::Map(..) | ValueType::EmptyMap) => {
+                    let found = crate::en_call("Map#get", arguments.to_vec(), span);
+                    return self.static_type_under(&found, locals, depth + 1);
+                }
+                _ => {}
+            }
+        }
         match name {
             "Array#size" => Some(ValueType::Int),
             "Array#set" | "Array#push" => Some(ValueType::Unit),
