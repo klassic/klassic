@@ -16,9 +16,9 @@ module std.string
 // and the filter this replaced dropped it.
 // Both branches split, so the two answers have the same shape wherever a
 // backend cares: splitting nothing on nothing is the empty list.
-def splitWords(s: String): List<String> = if(isEmptyString(s)) split(s, "") else split(s, " ")
+private def splitWords(s: String): List<String> = if(isEmptyString(s)) split(s, "") else split(s, " ")
 
-def collapseSpaceRuns(s: String): String = {
+private def collapseSpaceRuns(s: String): String = {
   mutable t = s
   mutable prev = ""
   mutable go = true
@@ -29,11 +29,11 @@ def collapseSpaceRuns(s: String): String = {
 }
 
 // Local list helpers for `lines()`, so this module needs no other import.
-def stringTakeOnto(xs, n, acc) = if((n <= 0)) acc else if(isEmpty(xs)) acc else stringTakeOnto(tail(xs), n - 1, cons(head(xs))(acc))
+private def stringTakeOnto(xs, n, acc) = if((n <= 0)) acc else if(isEmpty(xs)) acc else stringTakeOnto(tail(xs), n - 1, cons(head(xs))(acc))
 
-def stringTakePieces(xs, n) = foldLeft(stringTakeOnto(xs, n, []))([])((acc, x) => cons(x)(acc))
+private def stringTakePieces(xs, n) = foldLeft(stringTakeOnto(xs, n, []))([])((acc, x) => cons(x)(acc))
 
-def stringLastPiece(xs) = if(isEmpty(tail(xs))) head(xs) else stringLastPiece(tail(xs))
+private def stringLastPiece(xs) = if(isEmpty(tail(xs))) head(xs) else stringLastPiece(tail(xs))
 
 extension (this: String) {
   def isEmpty() = isEmptyString(this)
@@ -160,11 +160,11 @@ def unlines(xs: List<String>): String =
 // ---------- indent ----------------------------------------------------------
 
 // Build a string of `n` space characters.
-def stringSpaces(n: Int): String = "".padStart(n, " ")
+private def stringSpaces(n: Int): String = "".padStart(n, " ")
 
 // Join a non-empty list of lines with newline separators, prefixing
 // each line with `prefix`.
-def indentJoinLines(ls: List<String>, prefix: String): String =
+private def indentJoinLines(ls: List<String>, prefix: String): String =
   foldLeft(tail(ls))(prefix + toString(head(ls)))((acc, x) => acc + "\n" + prefix + toString(x))
 
 // Indent every line of `s` by `n` spaces.

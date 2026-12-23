@@ -14,7 +14,7 @@ def tabulate(n: Int, f: (Int) => 'a): Array<'a> = {
   made
 }
 
-def copyArray(a: Array<'a>): Array<'a> = tabulate(Array#size(a), (i) => a[i])
+private def copyArray(a: Array<'a>): Array<'a> = tabulate(Array#size(a), (i) => a[i])
 
 // Exchange two elements.
 def swap(a: Array<'a>, i: Int, j: Int): Unit = {
@@ -32,7 +32,7 @@ def fill(a: Array<'a>, value: 'a): Unit = {
   }
 }
 
-def reverseArray(a: Array<'a>): Unit = {
+private def reverseArray(a: Array<'a>): Unit = {
   mutable i = 0
   mutable j = Array#size(a) - 1
   while(i < j) {
@@ -42,12 +42,12 @@ def reverseArray(a: Array<'a>): Unit = {
   }
 }
 
-def foldArray(a: Array<'a>, init: 'b, f: ('b, 'a) => 'b): 'b = foldLeft(Array#toList(a))(init)(f)
+private def foldArray(a: Array<'a>, init: 'b, f: ('b, 'a) => 'b): 'b = foldLeft(Array#toList(a))(init)(f)
 
-def joinArray(a: Array<String>, separator: String): String = join(Array#toList(a), separator)
+private def joinArray(a: Array<String>, separator: String): String = join(Array#toList(a), separator)
 
 // Merge the sorted runs [low, middle) and [middle, high) of `from` into `to`.
-def mergeRuns(from: Array<'a>, to: Array<'a>, low: Int, middle: Int, high: Int, before: ('a, 'a) => Boolean): Unit = {
+private def mergeRuns(from: Array<'a>, to: Array<'a>, low: Int, middle: Int, high: Int, before: ('a, 'a) => Boolean): Unit = {
   mutable i = low
   mutable j = middle
   mutable k = low
@@ -65,7 +65,7 @@ def mergeRuns(from: Array<'a>, to: Array<'a>, low: Int, middle: Int, high: Int, 
 
 // Sort in place. `before(x, y)` says whether x must come before y; elements
 // neither of which must keep their order.
-def sortArrayWith(a: Array<'a>, before: ('a, 'a) => Boolean): Unit = {
+private def sortArrayWith(a: Array<'a>, before: ('a, 'a) => Boolean): Unit = {
   val n = Array#size(a)
   val other = copyArray(a)
   mutable width = 1

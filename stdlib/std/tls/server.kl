@@ -29,7 +29,7 @@ def identity(certificates: String, key: String): #TlsIdentity = {
 }
 
 // PKCS #8, which says what kind of key it holds.
-def tlsPlainKey(chain: Array<Array<Byte>>, der: Array<Byte>): #TlsIdentity = {
+private def tlsPlainKey(chain: Array<Array<Byte>>, der: Array<Byte>): #TlsIdentity = {
   val parts = derInside(der, derExpect(der, 0, der.size(), 48))
   val kind = derHex(der, derInside(der, parts[1])[0])
   val inner = cryptoSlice(der, parts[2].from, parts[2].to)
@@ -39,7 +39,7 @@ def tlsPlainKey(chain: Array<Array<Byte>>, der: Array<Byte>): #TlsIdentity = {
 }
 
 // PKCS #1
-def tlsRsaKey(chain: Array<Array<Byte>>, der: Array<Byte>): #TlsIdentity = {
+private def tlsRsaKey(chain: Array<Array<Byte>>, der: Array<Byte>): #TlsIdentity = {
   val parts = derInside(der, derExpect(der, 0, der.size(), 48))
   def number(i: Int): Array<Byte> = cryptoStrip(cryptoSlice(der, parts[i].from, parts[i].to))
   val key = Array#fromList([number(1), number(2), number(4), number(5), number(6), number(7), number(8)])
@@ -48,7 +48,7 @@ def tlsRsaKey(chain: Array<Array<Byte>>, der: Array<Byte>): #TlsIdentity = {
 }
 
 // RFC 5915
-def tlsEllipticKey(chain: Array<Array<Byte>>, der: Array<Byte>): #TlsIdentity = {
+private def tlsEllipticKey(chain: Array<Array<Byte>>, der: Array<Byte>): #TlsIdentity = {
   val parts = derInside(der, derExpect(der, 0, der.size(), 48))
   val secret = cryptoSlice(der, parts[1].from, parts[1].to)
   if(!ecIsScalar(curveP256(), secret)) __fail("another curve")
@@ -59,14 +59,14 @@ def tlsEllipticKey(chain: Array<Array<Byte>>, der: Array<Byte>): #TlsIdentity = 
 record TlsOffer { session: Array<Byte>; ciphers: List<Int>; versions: List<Int>; groups: List<Int>; schemes: List<Int>; shares: Array<Byte> }
 
 // The numbers of two bytes that `bytes` consists of.
-def tlsListed(bytes: Array<Byte>): List<Int> = {
+private def tlsListed(bytes: Array<Byte>): List<Int> = {
   val r = tlsReader(bytes)
   val numbers: Array<Int> = Array#empty()
   while(tlsLeft(r) > 0) { numbers.push(tlsGet(r, 2)) }
   numbers.toList()
 }
 
-def tlsReadOffer(r: #TlsReader): #TlsOffer = {
+private def tlsReadOffer(r: #TlsReader): #TlsOffer = {
   tlsTake(r, 34)
   val session = tlsTake(r, tlsGet(r, 1))
   if(session.size() > 32) tlsFail("the other side sent a damaged message")
@@ -91,7 +91,7 @@ def tlsReadOffer(r: #TlsReader): #TlsOffer = {
 }
 
 // The share for `group` among those of a client, or nothing.
-def tlsShareFor(offer: #TlsOffer, group: Int): Array<Byte> = {
+private def tlsShareFor(offer: #TlsOffer, group: Int): Array<Byte> = {
   val r = tlsReader(offer.shares)
   while(tlsLeft(r) > 0) {
     val kind = tlsGet(r, 2)
@@ -102,12 +102,12 @@ def tlsShareFor(offer: #TlsOffer, group: Int): Array<Byte> = {
 }
 
 // Tell the client why it gets no connection.
-def tlsRefuse(t: #TlsState, code: Int, message: String): 'a = {
+private def tlsRefuse(t: #TlsState, code: Int, message: String): 'a = {
   t.inner.writeBytes(tlsRecord(21, Array#fromList([2BY, uint8(code)])))
   tlsFail(message)
 }
 
-def tlsAnswerHello(offer: #TlsOffer, random: Array<Byte>, cipher: Int, share: Array<Byte>): Array<Byte> = {
+private def tlsAnswerHello(offer: #TlsOffer, random: Array<Byte>, cipher: Int, share: Array<Byte>): Array<Byte> = {
   val body: Array<Byte> = Array#empty()
   tlsPut(body, 771, 2)
   cryptoAppend(body, random)
@@ -124,7 +124,7 @@ def tlsAnswerHello(offer: #TlsOffer, random: Array<Byte>, cipher: Int, share: Ar
 }
 
 // The handshake with a client. Returns the state with the cipher it chose.
-def tlsAccept(t: #TlsState, who: #TlsIdentity): #TlsState = {
+private def tlsAccept(t: #TlsState, who: #TlsIdentity): #TlsState = {
   val c = t.inner
   t.state[6] = 1L
   mutable messages: Array<Byte> = Array#empty()
@@ -198,7 +198,7 @@ def tlsAccept(t: #TlsState, who: #TlsIdentity): #TlsState = {
   state
 }
 
-def tlsSign(who: #TlsIdentity, message: Array<Byte>): Array<Byte> = {
+private def tlsSign(who: #TlsIdentity, message: Array<Byte>): Array<Byte> = {
   val k = who.rsa
   if(k.size() > 0) return rsaPssSign(#RsaKey(k[0], k[1], k[2], k[3], k[4], k[5], k[6]), message)
   val numbers = ecdsaSign(who.elliptic, message)

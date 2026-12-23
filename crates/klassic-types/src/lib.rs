@@ -459,6 +459,28 @@ fn resolve_user_extension_method_type(receiver: &Type, method: &str) -> Option<S
     })
 }
 
+/// The name of the type that an extension is about: `List` for `List<Int>`.
+pub fn receiver_type_name(receiver: &TypeAnnotation) -> String {
+    normalise_receiver_annotation(receiver)
+}
+
+/// Whether values of the type named `receiver` have a method `method` without
+/// any extension.
+pub fn has_builtin_method(receiver: &str, method: &str) -> bool {
+    let mut checker = TypeChecker::default();
+    let mut part = || Box::new(checker.fresh_var());
+    let ty = match receiver {
+        "String" => Type::String,
+        "List" => Type::List(part()),
+        "Set" => Type::Set(part()),
+        "Map" => Type::Map(part(), part()),
+        "Boolean" => Type::Bool,
+        "Unit" => Type::Unit,
+        name => numeric::type_named(name).unwrap_or(Type::Enum(name.to_owned(), Vec::new())),
+    };
+    checker.builtin_value_method_type(&ty, method).is_some()
+}
+
 /// The names of the extension methods declared for the kind of `receiver`.
 fn extension_methods_of(receiver: &Type) -> Vec<String> {
     let Some(key) = dispatch_key_for_type(receiver) else {
@@ -3515,34 +3537,41 @@ impl TypeChecker {
                 Ok(Type::Unit)
             }
             Expr::Block { expressions, .. } => {
-                let around = self.enter_block(expressions);
-                let entry = self.flow.clone();
-                self.push_scope();
-                self.predeclare_proofs(expressions);
-                let order =
-                    check_order::check_order(expressions, |name| self.lookup(name).is_some());
-                self.predeclare_defs(expressions);
-                let mut last = Type::Unit;
-                for position in order {
-                    let expression = &expressions[position];
-                    let ty = if matches!(expression, Expr::DefDecl { .. }) {
-                        // It can be called from anywhere in the block.
-                        let here = std::mem::replace(&mut self.flow, entry.clone());
-                        let ty = self.infer_expr(expression);
-                        self.flow = here;
-                        ty?
-                    } else {
-                        self.infer_expr(expression)?
-                    };
-                    if position + 1 == expressions.len() {
-                        last = ty;
-                    }
-                }
-                self.pop_scope();
-                self.assigned_by_functions = around;
-                Ok(last)
+                // A function in here can have the name of one further out.
+                let around = std::mem::take(&mut self.predeclared_defs);
+                let result = self.infer_block(expressions);
+                self.predeclared_defs = around;
+                result
             }
         }
+    }
+
+    fn infer_block(&mut self, expressions: &[Expr]) -> Result<Type, Diagnostic> {
+        let around = self.enter_block(expressions);
+        let entry = self.flow.clone();
+        self.push_scope();
+        self.predeclare_proofs(expressions);
+        let order = check_order::check_order(expressions, |name| self.lookup(name).is_some());
+        self.predeclare_defs(expressions);
+        let mut last = Type::Unit;
+        for position in order {
+            let expression = &expressions[position];
+            let ty = if matches!(expression, Expr::DefDecl { .. }) {
+                // It can be called from anywhere in the block.
+                let here = std::mem::replace(&mut self.flow, entry.clone());
+                let ty = self.infer_expr(expression);
+                self.flow = here;
+                ty?
+            } else {
+                self.infer_expr(expression)?
+            };
+            if position + 1 == expressions.len() {
+                last = ty;
+            }
+        }
+        self.pop_scope();
+        self.assigned_by_functions = around;
+        Ok(last)
     }
 
     /// Whether a call target is an enum constructor, so arity diagnostics
@@ -5983,13 +6012,6 @@ impl TypeChecker {
             register_user_extension_method(receiver_type, name.clone(), preliminary_stored);
 
             self.push_scope();
-            self.declare(
-                name.clone(),
-                false,
-                function_type.clone(),
-                Vec::new(),
-                resolved_constraints.clone(),
-            );
             self.declare(
                 this_name.to_string(),
                 false,

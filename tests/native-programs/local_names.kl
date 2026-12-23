@@ -1,0 +1,47 @@
+import std.list
+import std.option.{some}
+
+// A function in a block is another one than a function of the same name further
+// out, wherever that is declared.
+if(true) {
+  def f(n: Int): String = "local" + n
+  val v = f(3)
+  println(v)
+}
+def f(n: String): Int = 1
+println(f("a"))
+def g(): String = {
+  def h(n: Int): String = if(n == 0) "h" else h(n - 1)
+  h(2)
+}
+def h(n: Int): String = "top"
+println(g())
+println(h(1))
+{
+  def h(n: Int): String = "block"
+  println(h(1))
+}
+
+// The same with names of an import, and of what is built in.
+def count(): Int = {
+  def filter(n: Int): Int = if(n == 0) 5 else filter(n - 1)
+  def take(n: Int): Int = filter(n) + 1
+  take(3)
+}
+println(count())
+println(filter([1 2 3], (n) => n > 1))
+val told = {
+  def size(n: Int): String = "size" + n
+  size(4)
+}
+println(told + size([1 2]))
+
+// Constructors of the prelude, and the library that uses them.
+enum Maybe<a> { case None; case Some(value: a, times: Int) }
+def total(m: Maybe<Int>): Int = m match {
+  case Some(n, times) => n * times
+  case None => 0
+}
+println(total(Some(4, 3)) + total(None))
+println(some(7).getOrElse(0))
+println(some(2).map((n) => n * 10))

@@ -21342,7 +21342,7 @@ fn native_map_family_coexists_with_builtins() {
         &source_path,
         "import std.option\n\
          import std.result\n\
-         import std.list\n\
+         import std.list.{reverse, contains}\n\
          println(some(5).map((x) => x * 2))\n\
          println(ok(3).map((x) => x + 1))\n\
          println([1, 2, 3].map((x) => x * 10))\n\

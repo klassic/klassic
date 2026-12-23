@@ -40,10 +40,10 @@ record Certificate {
 // The value of tag `tag` in the bytes from `from` to `to`.
 record DerItem { tag: Int; start: Int; from: Int; to: Int }
 
-def derFail(): 'a = __fail("the certificate is damaged")
+private def derFail(): 'a = __fail("the certificate is damaged")
 
 // The item at `at`, which must end by `end`.
-def derItem(bytes: Array<Byte>, at: Int, end: Int): #DerItem = {
+private def derItem(bytes: Array<Byte>, at: Int, end: Int): #DerItem = {
   if(at < 0 || end > bytes.size() || at + 2 > end) derFail()
   val tag = int(bytes[at])
   if((tag & 31) == 31) derFail()
@@ -86,7 +86,7 @@ def derInside(bytes: Array<Byte>, outer: #DerItem): Array<#DerItem> = {
 
 def derHex(bytes: Array<Byte>, item: #DerItem): String = toHex(cryptoSlice(bytes, item.from, item.to))
 
-def derText(bytes: Array<Byte>, item: #DerItem): String = {
+private def derText(bytes: Array<Byte>, item: #DerItem): String = {
   val parts: Array<String> = Array#empty()
   mutable i = item.from
   while(i < item.to) {
@@ -100,12 +100,12 @@ def derText(bytes: Array<Byte>, item: #DerItem): String = {
 }
 
 // The whole bytes of a BIT STRING.
-def derBits(bytes: Array<Byte>, item: #DerItem): Array<Byte> = {
+private def derBits(bytes: Array<Byte>, item: #DerItem): Array<Byte> = {
   if(item.tag != 3 || item.to == item.from || bytes[item.from] != 0BY) derFail()
   cryptoSlice(bytes, item.from + 1, item.to)
 }
 
-def derTime(bytes: Array<Byte>, item: #DerItem): Long = {
+private def derTime(bytes: Array<Byte>, item: #DerItem): Long = {
   val digits: Array<Int> = Array#empty()
   mutable i = item.from
   while(i < item.to - 1) {
@@ -125,7 +125,7 @@ def derTime(bytes: Array<Byte>, item: #DerItem): Long = {
 
 // ---------- certificates -------------------------------------------------------------
 
-def certificateSignatureKind(oid: String): String =
+private def certificateSignatureKind(oid: String): String =
   if(oid == "2a864886f70d01010b") "rsa256"
   else if(oid == "2a864886f70d01010c") "rsa384"
   else if(oid == "2a864886f70d01010d") "rsa512"
@@ -278,7 +278,7 @@ def ecdsaCheck(keyKind: Int, key: Array<Byte>, bits: Int, message: Array<Byte>, 
 }
 
 // Whether the key of `issuer` signed `c`.
-def certificateSignedBy(c: #Certificate, issuer: #Certificate): Boolean = {
+private def certificateSignedBy(c: #Certificate, issuer: #Certificate): Boolean = {
   val message = cryptoSlice(c.der, c.tbsFrom, c.tbsTo)
   if(c.signatureKind == "") return false
   val isRsa = startsWith(c.signatureKind, "rsa")
@@ -289,7 +289,7 @@ def certificateSignedBy(c: #Certificate, issuer: #Certificate): Boolean = {
 
 // Whether a certificate for `pattern` is one for `host`, both in lower case. A
 // `*` stands for the whole first part of a name.
-def certificateNameFits(pattern: String, host: String): Boolean = {
+private def certificateNameFits(pattern: String, host: String): Boolean = {
   if(!startsWith(pattern, "*.")) return pattern == host && pattern != ""
   val rest = String#byteSlice(pattern, 1, String#byteLength(pattern))
   val dot = String#byteIndexOf(host, ".")
@@ -306,13 +306,13 @@ def certificateIsFor(c: #Certificate, host: String, address: String): Boolean =
     false
   }
 
-def certificateIsUnder(name: String, tree: String): Boolean = {
+private def certificateIsUnder(name: String, tree: String): Boolean = {
   val bare = if(startsWith(tree, ".")) String#byteSlice(tree, 1, String#byteLength(tree)) else tree
   bare == "" || name == bare || endsWith(name, "." + bare)
 }
 
 // Whether the authority `issuer` may vouch for the names in `leaf`.
-def certificateAllows(issuer: #Certificate, leaf: #Certificate): Boolean = {
+private def certificateAllows(issuer: #Certificate, leaf: #Certificate): Boolean = {
   val permitted = issuer.permitted.toList()
   val excluded = issuer.excluded.toList()
   if(isEmpty(permitted) && isEmpty(excluded)) return true
@@ -341,11 +341,11 @@ def certificateAllows(issuer: #Certificate, leaf: #Certificate): Boolean = {
 
 // ---------- trust ----------------------------------------------------------------------
 
-def certificateIsCurrent(c: #Certificate, now: Long): Boolean = c.notBefore <= now && now <= c.notAfter
+private def certificateIsCurrent(c: #Certificate, now: Long): Boolean = c.notBefore <= now && now <= c.notAfter
 
 // Whether `issuer`, with `below` authorities between it and the server, may
 // have signed `c` and has.
-def certificateVouches(issuer: #Certificate, c: #Certificate, leaf: #Certificate, below: Int, now: Long): Boolean =
+private def certificateVouches(issuer: #Certificate, c: #Certificate, leaf: #Certificate, below: Int, now: Long): Boolean =
   cryptoEqual(issuer.subject, c.issuer) && issuer.isAuthority && certificateIsCurrent(issuer, now) && issuer.understood &&
   (issuer.usage < 0 || (issuer.usage & 32) != 0) && (issuer.pathLength < 0 || issuer.pathLength >= below) &&
   issuer.forServers && certificateAllows(issuer, leaf) && attempt(() => certificateSignedBy(c, issuer)) match {
@@ -355,7 +355,7 @@ def certificateVouches(issuer: #Certificate, c: #Certificate, leaf: #Certificate
 
 // Whether signatures lead from `c` over `others` to one of `roots`. `budget`
 // holds how many steps may still be tried.
-def certificateIsTrusted(c: #Certificate, leaf: #Certificate, below: Int, others: Array<#Certificate>, roots: Array<#Certificate>, now: Long, budget: Array<Int>): Boolean = {
+private def certificateIsTrusted(c: #Certificate, leaf: #Certificate, below: Int, others: Array<#Certificate>, roots: Array<#Certificate>, now: Long, budget: Array<Int>): Boolean = {
   mutable i = 0
   while(i < roots.size()) {
     if(certificateVouches(roots[i], c, leaf, below, now)) return true

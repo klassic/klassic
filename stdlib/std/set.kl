@@ -5,7 +5,7 @@ module std.set
 
 // Reverse a list with only the global `cons` / `foldLeft` builtins,
 // so the fold-builder below keeps insertion order.
-def setReverse(xs: List<'a>): List<'a> = foldLeft(xs)([])((acc, x) => cons(x)(acc))
+private def setReverse(xs: List<'a>): List<'a> = foldLeft(xs)([])((acc, x) => cons(x)(acc))
 
 // setMap — apply f to every element and collect results into a new Set.
 def setMap(s: Set<'a>, f: ('a) => 'b): Set<'b> =

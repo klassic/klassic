@@ -1,6 +1,6 @@
 // ---------- names, by the system's own resolver --------------------------------
 
-def netSystemLookup(host: String): List<#NetAddress> = {
+private def netSystemLookup(host: String): List<#NetAddress> = {
   val bytes = String#byteLength(host)
   if(bytes > 1000) return []
   // The hints, whose third number asks for streams only; the place for the

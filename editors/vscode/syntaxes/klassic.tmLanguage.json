@@ -118,6 +118,10 @@
           "match": "(?<![\\w'.])(?:if|else|then|while|foreach|in|match|case|break|continue|return|cleanup)(?![\\w'])"
         },
         {
+          "name": "storage.modifier.klassic",
+          "match": "(?<![\\w'.])private(?=\\s+(?:def|val|mutable)(?![\\w']))"
+        },
+        {
           "name": "storage.type.klassic",
           "match": "(?<![\\w'.])(?:def|val|mutable|record|enum|typeclass|instance|extension|theorem|axiom|rule)(?![\\w'])"
         },

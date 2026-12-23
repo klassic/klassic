@@ -12,16 +12,16 @@ import std.result.{attempt}
 // ordinary arrays that are only touched under the guard. So sharing a place
 // costs a thread at most a look at its own array.
 
-val concurrentMemory: Long = concurrentStart()
+private val concurrentMemory: Long = concurrentStart()
 
-def concurrentStart(): Long = {
+private def concurrentStart(): Long = {
   val memory = __net("allocate", 4096L)
   if(memory < 0L) __fail("cannot get memory for threads to wait at")
   memory
 }
 
 // The next place in turn. Two threads may get the same one, which is no harm.
-def concurrentPlace(): Long = {
+private def concurrentPlace(): Long = {
   val turn = __peekWord(concurrentMemory + 32L) + 1L
   __pokeWord(concurrentMemory + 32L, turn)
   concurrentMemory + (turn & 63L) * 64L
@@ -29,12 +29,12 @@ def concurrentPlace(): Long = {
 
 // The guard is 0 when free, 1 when held, and 2 when held and somebody may
 // wait for it.
-def concurrentEnter(place: Long): Unit =
+private def concurrentEnter(place: Long): Unit =
   if(__net("swap", place, 1L) != 0L) {
     while(__net("swap", place, 2L) != 0L) { __net("park", place, 2L, -1L, 0L, -1L, 0L) }
   }
 
-def concurrentLeave(place: Long): Unit =
+private def concurrentLeave(place: Long): Unit =
   if(__net("swap", place, 0L) == 2L) {
     __net("wake", place, 1L)
     ()
@@ -42,7 +42,7 @@ def concurrentLeave(place: Long): Unit =
 
 // Leave, wait until something happens at `place`, for at most `millis` unless
 // that is negative, and enter again. May return early.
-def concurrentWait(place: Long, millis: Long): Unit = {
+private def concurrentWait(place: Long, millis: Long): Unit = {
   val seen = __peekWord(place + 8L)
   __pokeWord(place + 16L, __peekWord(place + 16L) + 1L)
   concurrentLeave(place)
@@ -60,7 +60,7 @@ def concurrentWait(place: Long, millis: Long): Unit = {
 }
 
 // Something has happened: whoever waits looks again.
-def concurrentTell(place: Long): Unit =
+private def concurrentTell(place: Long): Unit =
   if(__peekWord(place + 16L) > 0L) {
     __pokeWord(place + 8L, (__peekWord(place + 8L) + 1L) & 1073741823L)
     __net("wake", place + 8L, 1000000L)
@@ -109,7 +109,7 @@ def channel(capacity: Int = 0): Channel<'a> = {
 }
 
 // The next value, or `None` at the time `end`, unless that is negative.
-def concurrentReceive(c: Channel<'a>, end: Long): Option<'a> = {
+private def concurrentReceive(c: Channel<'a>, end: Long): Option<'a> = {
   concurrentEnter(c.place)
   mutable left = if(end < 0L) -1L else end - Time#nowMillis()
   while(c.items.size() == c.state[0] && c.state[1] == 0 && (end < 0L || left > 0L)) {
@@ -129,7 +129,7 @@ def concurrentReceive(c: Channel<'a>, end: Long): Option<'a> = {
 }
 
 // Move what is left to the front once that is no more than what is gone.
-def concurrentTidy(c: Channel<'a>): Unit = {
+private def concurrentTidy(c: Channel<'a>): Unit = {
   val gone = c.state[0]
   val left = c.items.size() - gone
   if(gone >= left) {

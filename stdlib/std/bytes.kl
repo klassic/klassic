@@ -54,7 +54,7 @@ def rawText(bytes: Array<Byte>): String = {
 }
 
 // How many bytes the character at `i` takes, or 0 if there is none.
-def characterSize(bytes: Array<Byte>, i: Int): Int = {
+private def characterSize(bytes: Array<Byte>, i: Int): Int = {
   val n = Array#size(bytes)
   val first = int(bytes[i])
   val second = if(i + 1 < n) int(bytes[i + 1]) else 0
@@ -73,7 +73,7 @@ def characterSize(bytes: Array<Byte>, i: Int): Int = {
 }
 
 // The position of the first byte that is not part of UTF-8 text, or -1.
-def firstInvalid(bytes: Array<Byte>): Int = {
+private def firstInvalid(bytes: Array<Byte>): Int = {
   val n = Array#size(bytes)
   mutable i = 0
   while(i < n) {

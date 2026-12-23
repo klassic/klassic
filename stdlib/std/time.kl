@@ -24,7 +24,7 @@ def timePad2(n: Int): String = if(n < 10) "0#{n}" else "#{n}"
 
 def timePad3(n: Int): String = if(n < 10) "00#{n}" else if(n < 100) "0#{n}" else "#{n}"
 
-def timeRenderCivil(z0: Int, hour: Int, minute: Int, second: Int, ms: Int): String = {
+private def timeRenderCivil(z0: Int, hour: Int, minute: Int, second: Int, ms: Int): String = {
   val z = z0 + 719468
   val era = z / 146097
   val doe = z - era * 146097
@@ -56,7 +56,7 @@ def nowIso(): String = formatIso(nowMillis())
 
 // Decompose epoch-days `z0` to a structural civil record {year, month, day}.
 // This is the core of Howard Hinnant's days_to_civil algorithm.
-def timeDaysToCivil(z0: Int): { year: Int; month: Int; day: Int } = {
+private def timeDaysToCivil(z0: Int): { year: Int; month: Int; day: Int } = {
   val z = z0 + 719468
   val era = z / 146097
   val doe = z - era * 146097
@@ -70,7 +70,7 @@ def timeDaysToCivil(z0: Int): { year: Int; month: Int; day: Int } = {
 }
 
 // Hinnant's days_from_civil: convert (year, month, day) to epoch-days.
-def timeDaysFromCivil(year0: Int, month0: Int, day0: Int): Int = {
+private def timeDaysFromCivil(year0: Int, month0: Int, day0: Int): Int = {
   val yr = if(month0 <= 2) year0 - 1 else year0
   val mo = if(month0 <= 2) month0 + 9 else month0 - 3
   val era = if(yr >= 0) yr / 400 else (yr - 399) / 400
@@ -82,7 +82,7 @@ def timeDaysFromCivil(year0: Int, month0: Int, day0: Int): Int = {
 
 // Decompose epoch milliseconds to a full date-time record
 // { year, month, day, hour, minute, second } (all UTC).
-def timeDecompose(millis: Long): { year: Int; month: Int; day: Int; hour: Int; minute: Int; second: Int } = {
+private def timeDecompose(millis: Long): { year: Int; month: Int; day: Int; hour: Int; minute: Int; second: Int } = {
   val totalSeconds = timeFloorDiv(millis, 1000)
   val days = timeFloorDiv(totalSeconds, 86400)
   val secondOfDay = int(totalSeconds - days * 86400)
@@ -140,7 +140,7 @@ def weekday(millis: Long): Int = {
 }
 
 // Seconds of a UTC offset written as `+09:00`, `+0900` or `+09`.
-def timeParseOffset(s: String): Int = {
+private def timeParseOffset(s: String): Int = {
   val digits = replaceAll(substring(s, 1, length(s)), ":", "")
   val hours = String#parseInt(substring(digits, 0, 2))
   val minutes = if(length(digits) > 2) String#parseInt(substring(digits, 2, 4)) else 0

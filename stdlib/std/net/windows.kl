@@ -1,40 +1,40 @@
 // ---------- Windows ------------------------------------------------------------
 
-val netFamily4: Int = 2
-val netFamily6: Int = 23
-val netStream: Int = 1
-val netSendFlags: Int = 0
+private val netFamily4: Int = 2
+private val netFamily6: Int = 23
+private val netStream: Int = 1
+private val netSendFlags: Int = 0
 // WSAECONNABORTED
-val netAborted: Int = 10053
+private val netAborted: Int = 10053
 
 // The system counts how often this is called; more than once does no harm.
-def netSystemStart(): Unit = {
+private def netSystemStart(): Unit = {
   val memory = netAllocate(512)
   val error = __net("start", 514L, memory)
   netRelease(memory, 512)
   if(error != 0L) netFail("cannot use the network", 0L - error)
 }
 
-def netSystemPrepare(handle: Long): Unit = ()
-def netSystemFamily(memory: Long, family: Int, length: Int): Unit = __pokeByte(memory, family)
+private def netSystemPrepare(handle: Long): Unit = ()
+private def netSystemFamily(memory: Long, family: Int, length: Int): Unit = __pokeByte(memory, family)
 
 // Here the option would let two programs listen at one port; without it a
 // port is free again at once.
-def netSystemReuse(handle: Long): Unit = ()
+private def netSystemReuse(handle: Long): Unit = ()
 
-def netSystemTimeout(handle: Long, millis: Int): Unit = {
+private def netSystemTimeout(handle: Long, millis: Int): Unit = {
   netOption(handle, 65535, 4102, long(millis), 4)
   netOption(handle, 65535, 4101, long(millis), 4)
   ()
 }
 
 // A `WSAPOLLFD` for something to read (POLLRDNORM).
-def netSystemWaitFor(memory: Long, handle: Long): Unit = {
+private def netSystemWaitFor(memory: Long, handle: Long): Unit = {
   __pokeWord(memory, handle)
   __pokeWord(memory + 8L, 256L)
 }
 
-def netSystemReason(error: Int): String =
+private def netSystemReason(error: Int): String =
   if(error == 10013) "permission denied"
   else if(error == 10024) "too many open sockets"
   else if(error == 10047) "this kind of address is not supported"
@@ -48,4 +48,4 @@ def netSystemReason(error: Int): String =
   else if(error == 10065) "the host is unreachable"
   else "error #{error}"
 
-def netPeekFamily(address: Long): Int = netByte(address)
+private def netPeekFamily(address: Long): Int = netByte(address)

@@ -268,6 +268,10 @@ pub enum Expr {
     },
     ModuleHeader {
         name: String,
+        /// The definitions written with `private`, which only the module sees.
+        /// The name is empty if a file has such definitions and no header; the
+        /// span is then that of the first `private`.
+        private: Vec<String>,
         span: Span,
     },
     Import {
@@ -655,6 +659,85 @@ impl Expr {
                 param_annotations, ..
             } => param_annotations.iter_mut().flatten().for_each(f),
             _ => {}
+        }
+    }
+}
+
+/// Stands between a name and the module it is from, in a program where several
+/// modules declare that name.
+const MODULE_ENDING: &str = "__in_";
+
+/// The name of what the module `path` declares as `name`, apart from what other
+/// modules declare by that name.
+pub fn separate_name(path: &str, name: &str) -> String {
+    format!("{name}{MODULE_ENDING}{}", module_ending(path))
+}
+
+/// The path of a module as a part of names: another one for each path, and
+/// never with `__` in front of a letter.
+pub fn module_ending(path: &str) -> String {
+    path.replace('_', "_1").replace('.', "_")
+}
+
+/// A name as the program writes it.
+pub fn written_name(name: &str) -> &str {
+    name.split_once(MODULE_ENDING)
+        .map_or(name, |(written, _)| written)
+}
+
+/// A text with each name in it as the program writes it.
+pub fn with_written_names(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(MODULE_ENDING) {
+        result.push_str(&rest[..at]);
+        let ending = &rest[at..];
+        let end = ending
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(ending.len());
+        rest = &ending[end..];
+    }
+    result.push_str(rest);
+    without_module_prefixes(&result)
+}
+
+/// What stands in front of the functions and variables of modules, before the
+/// path of the module, `__` and the name.
+pub const MODULE_PREFIX: &str = "__mod_";
+
+fn without_module_prefixes(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(MODULE_PREFIX) {
+        result.push_str(&rest[..at]);
+        let path = &rest[at + MODULE_PREFIX.len()..];
+        // In a path, a digit follows (`module_ending`).
+        let name = path.match_indices("__").map(|(at, _)| &path[at + 2..]);
+        rest = name
+            .into_iter()
+            .find(|name| !name.starts_with(|c: char| c.is_ascii_digit()))
+            .unwrap_or(path);
+    }
+    result.push_str(rest);
+    result
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::{MODULE_PREFIX, module_ending, separate_name, with_written_names, written_name};
+
+    #[test]
+    fn names_are_shown_as_written() {
+        for path in ["a", "a.b", "a_b", "a._b", "a_.b"] {
+            for name in ["f", "_f", "f_g"] {
+                let function = format!("{MODULE_PREFIX}{}__{name}", module_ending(path));
+                let separate = separate_name(path, name);
+                assert_eq!(written_name(&separate), name);
+                assert_eq!(
+                    with_written_names(&format!("`{function}`, {separate}<Int> and x")),
+                    format!("`{name}`, {name}<Int> and x")
+                );
+            }
         }
     }
 }
@@ -1885,6 +1968,12 @@ struct Parser {
     default_values: Vec<Expr>,
     /// How many expressions, patterns or types are around the current place.
     depth: usize,
+    /// How many sequences of statements are around the current place, itself
+    /// included: 1 outside of blocks.
+    blocks: usize,
+    /// The names defined with `private` and where the first of them is.
+    private: Vec<String>,
+    private_at: Option<Span>,
 }
 
 /// How deep a program may nest, and how many operators, calls or fields may
@@ -1941,6 +2030,9 @@ impl Parser {
             exits: Vec::new(),
             default_values: Vec::new(),
             depth: 0,
+            blocks: 0,
+            private: Vec::new(),
+            private_at: None,
         }
     }
 
@@ -1962,8 +2054,28 @@ impl Parser {
     }
 
     fn parse_program(mut self) -> Result<Expr, Diagnostic> {
-        let expressions = self.parse_sequence_until(|kind| matches!(kind, TokenKind::Eof))?;
+        let mut expressions = self.parse_sequence_until(|kind| matches!(kind, TokenKind::Eof))?;
         let eof_span = self.peek().span;
+        if let Some(at) = self.private_at {
+            // The text of the prelude may come first.
+            let header = expressions.iter_mut().find_map(|item| match item {
+                Expr::ModuleHeader { private, .. } => Some(private),
+                _ => None,
+            });
+            let names = std::mem::take(&mut self.private);
+            match header {
+                Some(private) => *private = names,
+                // A part of a module can be laid out, but not compiled.
+                None => expressions.insert(
+                    0,
+                    Expr::ModuleHeader {
+                        name: String::new(),
+                        private: names,
+                        span: at,
+                    },
+                ),
+            }
+        }
         Ok(match expressions.len() {
             0 => Expr::Unit { span: eof_span },
             1 => expressions
@@ -1985,10 +2097,22 @@ impl Parser {
     where
         F: Fn(&TokenKind) -> bool,
     {
+        self.blocks += 1;
+        let expressions = self.parse_statements_until(is_end);
+        self.blocks -= 1;
+        expressions
+    }
+
+    fn parse_statements_until<F>(&mut self, is_end: F) -> Result<Vec<Expr>, Diagnostic>
+    where
+        F: Fn(&TokenKind) -> bool,
+    {
         let mut expressions = Vec::new();
         self.consume_separators();
 
         while !is_end(&self.peek().kind) {
+            let private = self.parse_private()?;
+            let from = expressions.len();
             if matches!(self.peek().kind, TokenKind::Val | TokenKind::Mutable)
                 && matches!(
                     self.tokens.get(self.index + 1).map(|token| &token.kind),
@@ -2000,6 +2124,13 @@ impl Parser {
                 let expression = self.parse_expression()?;
                 expressions.append(&mut self.default_values);
                 expressions.push(expression);
+            }
+            if private {
+                let names = expressions[from..].iter().filter_map(|item| match item {
+                    Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } => Some(name.clone()),
+                    _ => None,
+                });
+                self.private.extend(names);
             }
             if is_end(&self.peek().kind) {
                 break;
@@ -3088,11 +3219,48 @@ impl Parser {
         })
     }
 
+    /// Take the word `private` in front of a definition. Everywhere else it is
+    /// a name like any other.
+    fn parse_private(&mut self) -> Result<bool, Diagnostic> {
+        if !matches!(&self.peek().kind, TokenKind::Identifier(name) if name == "private") {
+            return Ok(false);
+        }
+        let next = self.tokens.get(self.index + 1).map(|token| &token.kind);
+        match next {
+            Some(TokenKind::Def | TokenKind::Val | TokenKind::Mutable) => {}
+            Some(
+                TokenKind::Record
+                | TokenKind::Enum
+                | TokenKind::TypeClass
+                | TokenKind::Instance
+                | TokenKind::Extension
+                | TokenKind::At,
+            ) => {
+                return Err(Diagnostic::parse(
+                    self.peek().span,
+                    "`private` goes right before `def`, `val` or `mutable`",
+                ));
+            }
+            _ => return Ok(false),
+        }
+        let at = self.bump().span;
+        if self.blocks != 1 {
+            return Err(Diagnostic::parse(
+                at,
+                "a definition inside a block is not seen outside of it; `private` is for \
+                 those of the module",
+            ));
+        }
+        self.private_at.get_or_insert(at);
+        Ok(true)
+    }
+
     fn parse_module_header(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span;
         let (name, name_span) = self.parse_identifier_path()?;
         Ok(Expr::ModuleHeader {
             name,
+            private: Vec::new(),
             span: start.merge(name_span),
         })
     }
@@ -5872,7 +6040,11 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
         Expr::Null { .. } => Expr::Null { span },
         Expr::Unit { .. } => Expr::Unit { span },
         Expr::Identifier { name, .. } => Expr::Identifier { name, span },
-        Expr::ModuleHeader { name, .. } => Expr::ModuleHeader { name, span },
+        Expr::ModuleHeader { name, private, .. } => Expr::ModuleHeader {
+            name,
+            private,
+            span,
+        },
         Expr::Import {
             path,
             alias,

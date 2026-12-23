@@ -534,3 +534,269 @@ program.kl:21:1: warning: nothing uses `top`; name it `_top` if that is meant
          a new value\n"
     );
 }
+
+/// A module means its own variables, types and classes, whatever the program
+/// and other modules call theirs.
+#[test]
+fn modules_keep_their_names_apart() {
+    let project = Project::new(
+        "names",
+        &[
+            (
+                "area/one.kl",
+                "module area.one\n\
+                 val scale = 10\nmutable calls = 0\n\
+                 record Spot { x: Int; y: Int }\n\
+                 enum Shape { case Round(r: Int); case Flat }\n\
+                 typeclass Show<a> where { show: (a) => String }\n\
+                 instance Show<Shape> where {\n\
+                 def show(s: Shape): String = s match { case Round(r) => \"one \" + r; case Flat => \"one flat\" }\n}\n\
+                 def size(n: Int): Int = {\n  calls += 1\n  n * scale\n}\n\
+                 def used(): Int = calls\n\
+                 def first(): Int = {\n  val spot = #Spot(1, 2)\n  spot.x\n}\n\
+                 def texts(): String = show(Round(3)) + \", \" + show(Flat)\n\
+                 def round(): Shape = Round(4)\n",
+            ),
+            (
+                "area/two.kl",
+                "module area.two\n\
+                 val scale = 100\n\
+                 record Spot { y: Int; x: Int }\n\
+                 enum Shape { case Flat(name: String); case Round(name: String); case Thin }\n\
+                 typeclass Show<a> where { show: (a) => String }\n\
+                 instance Show<Shape> where {\n\
+                 def show(s: Shape): String = s match { case Round(r) => \"two \" + r; case _ => \"two flat\" }\n}\n\
+                 def second(): Int = {\n  val spot = #Spot(1, 2)\n  spot.x * scale\n}\n\
+                 def words(): String = show(Round(\"x\")) + \", \" + show(Thin)\n",
+            ),
+            // Joined with `_`, the paths and names of these would be the same.
+            ("a.kl", "module a\ndef b_c(): Int = 1\n"),
+            ("a/b.kl", "module a.b\ndef c(): Int = 2\n"),
+            (
+                "main.kl",
+                "import area.one\nimport area.two as T\nimport a\nimport a.b\n\
+                 val scale = 3\nmutable calls = 100\n\
+                 record Spot { z: Int }\n\
+                 enum Shape { case Thick; case Round }\n\
+                 println(size(5) + scale)\nprintln(used() + calls)\n\
+                 println(first())\nprintln(T.second())\n\
+                 println(texts())\nprintln(T.words())\n\
+                 println(#Spot(7))\nprintln([Round, Thick])\n\
+                 println(T.Flat(\"name\"))\nprintln(\"#{round()}\")\n\
+                 println(T.scale)\nprintln(b_c() + c())\n",
+            ),
+            // The library means the `Some` of the prelude.
+            (
+                "option.kl",
+                "import std.option as O\n\
+                 enum Option<a> { case None; case Some(value: a, count: Int) }\n\
+                 def seen(o: Option<String>): Int = o match { case None => 0; case Some(_, n) => n }\n\
+                 println(O.getOrElse(O.none, 9))\nprintln(O.map(O.some(4), (x) => x * 2))\n\
+                 println(seen(Some(\"a\", 1)))\nprintln(None)\n\
+                 println(O.some(7).getOrElse(0))\n",
+            ),
+            (
+                "said.kl",
+                "import area.one\nimport area.two.{Shape, Flat}\n\
+                 def flat(s: Shape): Boolean = s match { case Flat(_) => true; case _ => false }\n\
+                 println(flat(Flat(\"x\")))\nprintln(size(1))\n",
+            ),
+        ],
+    );
+    let (_, output, errors) = project.run(&["option.kl"]);
+    assert_eq!(errors, "");
+    assert_eq!(output, "9\nSome(8)\n1\nNone\n7\n");
+    let (code, output, errors) = project.run(&["main.kl"]);
+    assert_eq!(errors, "");
+    assert_eq!(
+        output,
+        "53\n101\n1\n200\none 3, one flat\ntwo x, two flat\n#Spot(7)\n[Round, Thick]\n\
+         Flat(name)\nRound(4)\n100\n3\n"
+    );
+    assert_eq!(code, Some(0));
+    let (_, output, errors) = project.run(&["said.kl"]);
+    assert_eq!(errors, "");
+    assert_eq!(output, "true\n10\n");
+}
+
+/// Above a variable of a module, its name still means what it did there.
+#[test]
+fn a_variable_of_a_module_begins_at_its_declaration() {
+    let project = Project::new(
+        "declared",
+        &[
+            ("w.kl", "module w\nval base = 10\n"),
+            (
+                "v.kl",
+                "module v\nimport w\nval parts = map([1 2])((x) => x + 1)\n\
+                 val base = base + 1\nval map = %[\"a\": 1]\n\
+                 def table(): Int = map.size() + base\n\
+                 def twice(n: Int): Int = n * 2\n\
+                 extension (this: Int) {\n  def twice(): Int = twice(this)\n}\n",
+            ),
+            (
+                "main.kl",
+                "import v\nval base = 1\nprintln(parts)\nprintln(table() + base)\nprintln(4.twice())\n",
+            ),
+            (
+                "late.kl",
+                "module late\ndef f(): Int = later\nval later = 1\n",
+            ),
+            ("early.kl", "import late\nprintln(f())\n"),
+        ],
+    );
+    let (_, output, errors) = project.run(&["main.kl"]);
+    assert_eq!(errors, "");
+    assert_eq!(output, "[2, 3]\n13\n8\n");
+    assert_eq!(project.run(&["check", "v.kl"]).0, Some(0));
+    assert_eq!(
+        messages(&project.run(&["early.kl"]).2),
+        "late:2:16: undefined variable `later`\n"
+    );
+}
+
+/// Where two modules could be meant, nothing is chosen silently.
+#[test]
+fn a_name_of_two_modules_must_be_said() {
+    let project = Project::new(
+        "unclear",
+        &[
+            (
+                "one.kl",
+                "module one\nrecord Spot { x: Int }\nenum E { case Same }\ndef same(): Int = 1\n",
+            ),
+            (
+                "two.kl",
+                "module two\nrecord Spot { y: Int }\nenum F { case Same }\ndef same(): Int = 2\n",
+            ),
+            (
+                "loud.kl",
+                "module loud\nextension (this: String) {\n  def shout(): String = this + \"!\"\n}\n\
+                 extension (this: List<Int>) {\n  def total(): Int = 1\n}\n",
+            ),
+            ("function.kl", "import one\nimport two\nprintln(same())\n"),
+            ("constructor.kl", "import one\nimport two\nprintln(Same)\n"),
+            (
+                "type.kl",
+                "import one\nimport two\ndef f(s: Spot): Int = 1\nprintln(f(null))\n",
+            ),
+            (
+                "one_said.kl",
+                "import one\nimport two.{same}\nprintln(same())\n",
+            ),
+            (
+                "methods.kl",
+                "import loud\nextension (this: String) {\n  def shout(): String = this\n  \
+                 def length(): Int = 1\n}\n\
+                 extension <a>(this: List<a>) {\n  def total(): Int = 2\n  def map(): Int = 2\n}\n\
+                 extension (this: List<String>) {\n  def other(): Int = 3\n}\n\
+                 extension (this: List<Int>) {\n  def other(): Int = 4\n}\n\
+                 println(\"a\".shout())\n",
+            ),
+        ],
+    );
+    let unclear = |file: &str| messages(&project.run(&[file]).2);
+    assert_eq!(
+        unclear("function.kl"),
+        "function.kl:3:9: both `one` and `two` declare `same`; say which one is meant with \
+         `import one.{same}`\n"
+    );
+    assert_eq!(
+        unclear("constructor.kl"),
+        "constructor.kl:3:9: both `one` and `two` declare `Same`; say which one is meant with \
+         `import one.{Same}`\n"
+    );
+    assert_eq!(
+        unclear("type.kl"),
+        "type.kl:3:10: both `one` and `two` declare `Spot`; say which one is meant with \
+         `import one.{Spot}`\n"
+    );
+    assert_eq!(project.run(&["one_said.kl"]).1, "2\n");
+    assert_eq!(
+        unclear("methods.kl"),
+        "methods.kl:3:3: `String` has a method `shout` already, from the module `loud`\n\
+         methods.kl:4:3: `String` has a method `length` already\n\
+         methods.kl:7:3: `List` has a method `total` already, from the module `loud`\n\
+         methods.kl:8:3: `List` has a method `map` already\n"
+    );
+}
+
+#[test]
+fn private_definitions_stay_in_their_module() {
+    let project = Project::new(
+        "private",
+        &[
+            (
+                "box.kl",
+                "module box\nprivate val limit = 10\nprivate mutable calls = 0\n\
+                 private val (low, high) = (1, 9)\n\
+                 private def clamp(n: Int, extra: Int = 1): Int = {\n  calls += 1\n  \
+                 if(n < low) low else if(n > high) high else n + extra\n}\n\
+                 private def forgotten(): Int = 3\n\
+                 def size(n: Int): Int = clamp(n) * limit\ndef used(): Int = calls\n",
+            ),
+            (
+                "main.kl",
+                "import box\nval limit = \"mine\"\ndef clamp(): String = \"own\"\n\
+                 println(size(5))\nprintln(used())\nprintln(limit + clamp())\n",
+            ),
+            (
+                "said.kl",
+                "import box.{size, clamp}\nprintln(size(clamp(1)))\n",
+            ),
+            (
+                "alias.kl",
+                "import box as B\nprintln(B.size(1))\nprintln(B.limit)\nprintln(B#calls)\n",
+            ),
+            ("bare.kl", "import box\nprintln(clamp(1))\n"),
+            ("path.kl", "import box\nprintln(box#clamp(1))\n"),
+            ("program.kl", "private def f(): Int = 1\nprintln(f())\n"),
+            (
+                "inner.kl",
+                "module inner\ndef f(): Int = {\n  private val x = 1\n  x\n}\n",
+            ),
+            // Elsewhere it is a name like any other.
+            ("name.kl", "val private = 2\nprintln(private + 1)\n"),
+        ],
+    );
+    let (_, output, errors) = project.run(&["main.kl"]);
+    assert_eq!(errors, "");
+    assert_eq!(output, "60\n1\nmineown\n");
+    assert_eq!(project.run(&["name.kl"]).1, "3\n");
+    for (file, expected) in [
+        (
+            "said.kl",
+            "said.kl:1:1: `clamp` is private to the module `box`\n",
+        ),
+        (
+            "alias.kl",
+            "alias.kl:3:9: `limit` is private to the module `box`\n\
+             alias.kl:4:9: `calls` is private to the module `box`\n",
+        ),
+        ("bare.kl", "bare.kl:2:9: undefined variable `clamp`\n"),
+        (
+            "path.kl",
+            "path.kl:2:9: `clamp` is private to the module `box`\n",
+        ),
+        (
+            "program.kl",
+            "program.kl:1:1: `private` hides a definition of a module, and this file has no \
+             `module name` on its first line\n",
+        ),
+        (
+            "inner.kl",
+            "inner.kl:3:3: a definition inside a block is not seen outside of it; `private` is \
+             for those of the module\n",
+        ),
+        (
+            "box.kl",
+            "box.kl:9:9: warning: nothing uses the private function `forgotten`\n",
+        ),
+    ] {
+        let (_, _, errors) = project.run(&["check", file]);
+        assert!(
+            messages(&errors).starts_with(expected),
+            "{file}: {errors}\nexpected {expected}"
+        );
+    }
+}

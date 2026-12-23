@@ -4,14 +4,14 @@ import std.net.{netAllocate, netPokeBytes, netRelease}
 import std.x509.{certificateIsFor}
 
 // The PEM file that SSL_CERT_FILE names, or "" to have Windows judge.
-def tlsSystemRoots(): String = {
+private def tlsSystemRoots(): String = {
   val given = if(Environment#exists("SSL_CERT_FILE")) Environment#get("SSL_CERT_FILE") else ""
   if(given == "") "" else FileInput#all(given) + "\n"
 }
 
 // Windows knows more authorities than its list says and fetches them when a
 // chain leads there, so that it has to look at the chain itself.
-def tlsSystemTrust(chain: Array<Array<Byte>>, name: String, address: String): Unit = {
+private def tlsSystemTrust(chain: Array<Array<Byte>>, name: String, address: String): Unit = {
   // Windows would settle for the common name, which this library does not.
   if(!certificateIsFor(parseCertificate(chain[0]), name, address)) {
     __fail("the certificate of the server is not for `#{name}`")

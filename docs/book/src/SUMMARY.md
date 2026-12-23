@@ -51,6 +51,7 @@
 - [Windows and Widgets](./reference/gui.md)
 - [Extension Methods](./reference/extension-methods.md)
 - [Deprecation](./reference/deprecation.md)
+- [Compatibility](./reference/compatibility.md)
 - [Math and Processes](./reference/math-and-processes.md)
 - [Enums (Algebraic Data Types)](./reference/enums.md)
 - [Native Compiler Coverage](./reference/native-coverage.md)

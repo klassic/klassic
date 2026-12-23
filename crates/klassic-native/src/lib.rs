@@ -14,8 +14,11 @@ mod gc_test_program;
 #[cfg(test)]
 mod gc_windows_tests;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+
+use type_names::{TypeNames, Unit, unclear_message};
 
 use klassic_rewrite::rewrite_expression;
 use klassic_runtime::{
@@ -25,7 +28,8 @@ use klassic_runtime::{
 };
 use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{
-    Expr, MatchArm, Pattern, StringPart, TypeAnnotation, parse_source, parse_source_at,
+    Expr, MODULE_PREFIX, MatchArm, Pattern, StringPart, TypeAnnotation, module_ending,
+    parse_source, parse_source_at, with_written_names,
 };
 use klassic_types::proof::{ProofConfig, analyze_proofs};
 use klassic_types::{arrange_method_calls, typecheck_program, typecheck_program_isolated_typed};
@@ -537,7 +541,15 @@ pub struct NativeCompileError {
 }
 
 impl NativeCompileError {
-    fn with_view(source: SourceFile, user_view: UserSourceView, diagnostic: Diagnostic) -> Self {
+    fn with_view(
+        source: SourceFile,
+        user_view: UserSourceView,
+        mut diagnostic: Diagnostic,
+    ) -> Self {
+        diagnostic.message = with_written_names(&diagnostic.message);
+        for further in &mut diagnostic.further {
+            further.message = with_written_names(&further.message);
+        }
         Self {
             source,
             user_view,
@@ -603,6 +615,7 @@ mod double_format;
 mod double_parse;
 mod duplicates;
 mod expr_walk;
+mod extension_clashes;
 mod foreign_abi;
 mod function_values;
 mod gc_layout;
@@ -625,6 +638,7 @@ mod pe;
 mod portable_asm;
 mod record_copies;
 mod source_view;
+mod type_names;
 mod windows_system;
 pub use inspect::{Problem, find_problems, notes_for};
 use source_view::UserSourceView;
@@ -875,6 +889,7 @@ fn resolve_program(
 ) -> Result<Expr, Diagnostic> {
     let prelude_offset = view.prelude_byte_offset;
     let expr = parse_source(source)?;
+    require_module_header(&expr)?;
     // An entry of the REPL may declare a name again.
     if view.source.name() != REPL_SOURCE {
         duplicates::reject_duplicates(&expr, prelude_offset)?;
@@ -888,6 +903,9 @@ fn resolve_program(
     let expr = rewrite_expression(expr);
     view.note_functions(&expr);
     let expr = inline_module_imports(expr, prelude_offset, user_modules, view, target)?;
+    if view.source.name() != REPL_SOURCE {
+        extension_clashes::reject_clashes(&expr, view)?;
+    }
     let expr = own_names::rename_own_builtins(expr, prelude_offset..source.text().len());
     let expr = record_copies::declare_copies(expr, source.text().len());
     arguments::arrange_arguments(expr).and_then(arrange_method_calls)
@@ -1118,53 +1136,89 @@ fn stdlib_module_decls(parsed: Expr) -> Vec<Expr> {
         other => vec![other],
     }
 }
-/// Sanitize a dotted module path for use in a mangled identifier:
-/// `util.base` -> `util_base`.
-fn sanitize_module_path(path: &str) -> String {
-    path.replace('.', "_")
-}
 
-/// The mangled name a module's free top-level `def` `name` takes once it
-/// is spliced into the single native translation unit.
+/// The mangled name a module's free top-level `def`, `val` or `mutable`
+/// `name` takes once it is spliced into the single native translation unit.
 fn mangled_def_name(path: &str, name: &str) -> String {
-    format!("__mod_{}_{}", sanitize_module_path(path), name)
+    format!("{MODULE_PREFIX}{}__{name}", module_ending(path))
 }
 
-/// The free top-level `def` names a parsed module declares. Used both to
-/// build the self-mangle map for the module and to resolve what an
-/// importer of that module sees. Only bare `def`s count — extension
-/// methods desugar to `__ext_*` separately, and enum / record
-/// declarations introduce constructors rather than free defs.
-fn module_free_def_names(parsed: &Expr) -> Vec<String> {
-    fn collect(expr: &Expr, out: &mut Vec<String>) {
-        match expr {
-            Expr::DefDecl { name, .. } => out.push(name.clone()),
-            Expr::Block { expressions, .. } => {
-                for sub in expressions {
-                    collect(sub, out);
-                }
-            }
-            _ => {}
-        }
+/// What gets a mangled name in a parsed module: its free `def`s and the
+/// variables outside of functions. Used both to build the self-mangle map for
+/// the module and to resolve what an importer of that module sees.
+fn module_own_names(parsed: &Expr) -> Vec<String> {
+    let mut names = module_free_def_names(parsed);
+    let items = match parsed {
+        Expr::Block { expressions, .. } => expressions.as_slice(),
+        single => std::slice::from_ref(single),
+    };
+    names.extend(items.iter().filter_map(|item| match item {
+        Expr::VarDecl { name, .. } => Some(name.clone()),
+        _ => None,
+    }));
+    names
+}
+
+/// Reject `private` in a file that is no module.
+fn require_module_header(parsed: &Expr) -> Result<(), Diagnostic> {
+    let items = match parsed {
+        Expr::Block { expressions, .. } => expressions.as_slice(),
+        single => std::slice::from_ref(single),
+    };
+    match items.first() {
+        Some(Expr::ModuleHeader { name, span, .. }) if name.is_empty() => Err(Diagnostic::parse(
+            *span,
+            "`private` hides a definition of a module, and this file has no `module name` on \
+             its first line",
+        )),
+        _ => Ok(()),
     }
-    let mut out = Vec::new();
-    collect(parsed, &mut out);
-    out
 }
 
-/// Every bare name a module exports for a selective `import`, matching the
-/// evaluator's root value bindings: free `def`s, top-level `val` / `mutable`
-/// bindings, and enum constructors. Type names and extension methods are not
-/// value bindings, so they are not importable. Used only to validate
-/// `import a.{x}` members — mangling still keys off free defs alone.
+/// What a module defines with `private`.
+fn private_names(parsed: &Expr) -> Vec<String> {
+    let header = match parsed {
+        Expr::Block { expressions, .. } => expressions.first(),
+        single => Some(single),
+    };
+    match header {
+        Some(Expr::ModuleHeader { private, .. }) => private.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The free top-level `def` names a parsed module declares. Extension
+/// methods desugar to `__ext_*` separately, and enum / record declarations
+/// introduce constructors rather than free defs.
+fn module_free_def_names(parsed: &Expr) -> Vec<String> {
+    let items = match parsed {
+        Expr::Block { expressions, .. } => expressions.as_slice(),
+        single => std::slice::from_ref(single),
+    };
+    let names = items.iter().filter_map(|item| match item {
+        Expr::DefDecl { name, .. } => Some(name.clone()),
+        _ => None,
+    });
+    names.collect()
+}
+
+/// Every name that a selective `import` may say: functions, variables, types
+/// and their constructors, type classes and their methods. Extension methods
+/// have none. Used only to validate the members of `import a.{x}`.
 fn module_member_names(parsed: &Expr) -> Vec<String> {
     fn collect(expr: &Expr, out: &mut Vec<String>) {
         match expr {
             Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } => out.push(name.clone()),
-            Expr::EnumDeclaration { variants, .. } => {
+            Expr::EnumDeclaration { name, variants, .. } => {
                 for variant in variants {
                     out.push(variant.name.clone());
                 }
+                out.push(name.clone());
+            }
+            Expr::RecordDeclaration { name, .. } => out.push(name.clone()),
+            Expr::TypeClassDeclaration { name, methods, .. } => {
+                out.push(name.clone());
+                out.extend(methods.iter().map(|method| method.name.clone()));
             }
             Expr::Block { expressions, .. } => {
                 for sub in expressions {
@@ -1183,7 +1237,7 @@ fn module_member_names(parsed: &Expr) -> Vec<String> {
 /// the main program). Built once per scope and consulted as the
 /// scope-aware walker descends.
 struct RenameScope {
-    /// The module's own free `def` names -> their mangled form. Empty for
+    /// The module's own functions and variables -> their mangled form. Empty for
     /// the main program. Takes priority over `imported` (own defs shadow
     /// imports of the same name).
     own: HashMap<String, String>,
@@ -1192,11 +1246,20 @@ struct RenameScope {
     /// import. Every inlined module (stdlib and user) is mangled.
     imported: HashMap<String, String>,
     /// Alias -> mangled module path prefix, for aliases that name a
-    /// mangled module: `M.func` / `M#func` collapse to `__mod_<path>_func`.
+    /// mangled module: `M.func` / `M#func` collapse to `__mod_<path>__func`.
     user_aliases: HashMap<String, String>,
     /// `module.path#name` for each free def of an imported module -> its
     /// mangled form.
     qualified: HashMap<String, String>,
+    /// `module.path#name` for each constructor and method of a type class in
+    /// an imported module -> its name in the whole program.
+    members: HashMap<String, String>,
+    /// Constructors and methods that several units declare -> why this scope
+    /// cannot tell which one is meant.
+    unclear: HashMap<String, String>,
+    errors: RefCell<Vec<Diagnostic>>,
+    /// What the imported modules keep to themselves, as `module.path#name`.
+    private: HashSet<String>,
     /// Aliases that name a module which is *not* mangled (none today; kept
     /// as a defensive path so an aliased import of a future non-mangled
     /// inlinable module still collapses `M.func` to a bare `func`).
@@ -1207,32 +1270,39 @@ struct RenameScope {
 
 /// Build the per-scope rename map from the importing scope's own imports.
 ///
-/// `own_path` is the importing module's path (`None` for the main
-/// program). `imports` are the inlinable imports made by this scope.
+/// `unit` is what the scope belongs to, and `imports` are the inlinable
+/// imports it makes.
 /// `mangled_modules` maps each mangled module path to its set of free def
 /// names so an importer can expand a bulk import and resolve a selective
 /// one. `inlined` is every spliced module path, used to drop import nodes.
 fn build_rename_scope(
-    own_path: Option<&str>,
-    own_defs: &[String],
     imports: &[InlineImport],
     mangled_modules: &HashMap<String, Vec<String>>,
+    private: &HashMap<String, Vec<String>>,
+    type_names: &TypeNames,
+    unit: Unit,
     inlined: &[String],
 ) -> RenameScope {
-    let own = own_path
-        .map(|path| {
-            own_defs
-                .iter()
-                .map(|name| (name.clone(), mangled_def_name(path, name)))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut own = HashMap::new();
+    if let Unit::Module(path) = unit
+        && let Some(names) = mangled_modules.get(path)
+    {
+        let names = names.iter();
+        own.extend(names.map(|name| (name.clone(), mangled_def_name(path, name))));
+    }
 
     let mut imported: HashMap<String, String> = HashMap::new();
     let mut user_aliases: HashMap<String, String> = HashMap::new();
     let mut stdlib_aliases: HashSet<String> = HashSet::new();
     let mut qualified: HashMap<String, String> = HashMap::new();
+    let mut sources: HashMap<&str, (&str, bool)> = HashMap::new();
+    let mut twice = HashMap::new();
+    let mut hidden = HashSet::new();
+    let mut members = HashMap::new();
     for import in imports {
+        if let Some(names) = private.get(&import.path) {
+            hidden.extend(names.iter().map(|name| format!("{}#{name}", import.path)));
+        }
         let Some(defs) = mangled_modules.get(&import.path) else {
             // Importing an unmangled (stdlib) module: an alias collapses
             // to bare names, selective/bulk forms already resolve bare.
@@ -1244,7 +1314,9 @@ fn build_rename_scope(
         if let Some(alias) = &import.alias {
             user_aliases.insert(alias.clone(), import.path.clone());
         }
-        qualified.extend(defs.iter().map(|name| {
+        let is_public = |name: &&String| !hidden.contains(&format!("{}#{name}", import.path));
+        members.extend(type_names.values_of(&import.path));
+        qualified.extend(defs.iter().filter(is_public).map(|name| {
             (
                 format!("{}#{name}", import.path),
                 mangled_def_name(&import.path, name),
@@ -1260,11 +1332,40 @@ fn build_rename_scope(
             Some(members) => defs.iter().filter(|name| members.contains(name)).collect(),
             None => defs
                 .iter()
+                .filter(is_public)
                 .filter(|name| !import.excludes.contains(name))
                 .collect(),
         };
         for name in selected {
+            // An import that says the name counts more than one that brings in
+            // everything.
+            let said = import.members.is_some();
+            match sources.get(name.as_str()) {
+                Some((path, known)) if *known == said && *path != import.path => {
+                    let message = unclear_message(name, path, &import.path);
+                    twice.insert(name.clone(), message);
+                    continue;
+                }
+                Some((_, true)) if !said => continue,
+                _ => {}
+            }
+            twice.remove(name);
+            sources.insert(name, (import.path.as_str(), said));
             imported.insert(name.clone(), mangled_def_name(&import.path, name));
+        }
+    }
+
+    // What the unit declares itself comes before what it imports.
+    imported.retain(|name, _| !type_names.declares_value(unit, name));
+    imported.retain(|name, _| !twice.contains_key(name));
+    let (values, mut unclear) = type_names.values(unit);
+    unclear.extend(twice);
+    unclear.retain(|name, _| !type_names.declares_value(unit, name));
+    for (name, renamed) in values {
+        if type_names.declares_value(unit, &name) {
+            own.entry(name).or_insert(renamed);
+        } else {
+            imported.entry(name).or_insert(renamed);
         }
     }
 
@@ -1273,6 +1374,10 @@ fn build_rename_scope(
         imported,
         user_aliases,
         qualified,
+        members,
+        unclear,
+        errors: RefCell::default(),
+        private: hidden,
         stdlib_aliases,
         inlined: inlined.to_vec(),
     }
@@ -1296,6 +1401,39 @@ fn resolve_bare_name(scope: &RenameScope, locals: &HashSet<String>, name: &str) 
     None
 }
 
+impl RenameScope {
+    /// The name in the whole program of `member` in the module `path`, which an
+    /// alias stands for.
+    fn member(&self, path: &str, member: &str, span: Span) -> String {
+        let qualified = format!("{path}#{member}");
+        if self.private.contains(&qualified) {
+            self.errors
+                .borrow_mut()
+                .push(Diagnostic::compile(span, private_message(path, member)));
+        }
+        match self.members.get(&qualified) {
+            Some(name) => name.clone(),
+            None => mangled_def_name(path, member),
+        }
+    }
+
+    /// Note an error if a bare name may be that of several modules.
+    fn require_clear(&self, name: &str, span: Span) {
+        if let Some(message) = self.unclear.get(name)
+            && !self.own.contains_key(name)
+            && !self.imported.contains_key(name)
+        {
+            self.errors
+                .borrow_mut()
+                .push(Diagnostic::compile(span, message.clone()));
+        }
+    }
+}
+
+fn private_message(path: &str, name: &str) -> String {
+    format!("`{name}` is private to the module `{path}`")
+}
+
 /// Scope-aware rename pass. Mangles the scope's own free top-level `def`
 /// declarations, rewrites identifier references to mangled module names,
 /// collapses aliased module access to the right (mangled or bare) target,
@@ -1311,7 +1449,8 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
         // A bare identifier. The `#` form (`M#func`) is one identifier;
         // resolve it against the scope's aliases first.
         Expr::Identifier { name, span } => {
-            if let Some(mangled) = scope.qualified.get(&name) {
+            let known = scope.qualified.get(&name);
+            if let Some(mangled) = known.or_else(|| scope.members.get(&name)) {
                 return Expr::Identifier {
                     name: mangled.clone(),
                     span,
@@ -1320,9 +1459,12 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             if let Some((prefix, member)) = name.split_once('#') {
                 if let Some(target) = scope.user_aliases.get(prefix) {
                     return Expr::Identifier {
-                        name: mangled_def_name(target, member),
+                        name: scope.member(target, member, span),
                         span,
                     };
+                }
+                if scope.private.contains(&name) {
+                    scope.member(prefix, member, span);
                 }
                 if scope.stdlib_aliases.contains(prefix) {
                     return Expr::Identifier {
@@ -1331,6 +1473,9 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
                     };
                 }
                 return Expr::Identifier { name, span };
+            }
+            if !locals.contains(&name) {
+                scope.require_clear(&name, span);
             }
             match resolve_bare_name(scope, locals, &name) {
                 Some(mangled) => Expr::Identifier {
@@ -1351,7 +1496,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             {
                 if let Some(path) = scope.user_aliases.get(name) {
                     return Expr::Identifier {
-                        name: mangled_def_name(path, &field),
+                        name: scope.member(path, &field, span),
                         span,
                     };
                 }
@@ -1366,9 +1511,13 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             }
         }
         Expr::Block { expressions, span } => {
-            // A `val`/`mutable`/`def` binds its name for the expressions
-            // that follow it in the block.
+            // A `def` binds its name in the whole block, a `val` or `mutable`
+            // for the expressions that follow it.
             let mut locals = locals.clone();
+            locals.extend(expressions.iter().filter_map(|item| match item {
+                Expr::DefDecl { name, .. } => Some(name.clone()),
+                _ => None,
+            }));
             let mut out = Vec::with_capacity(expressions.len());
             for sub in expressions {
                 let binds = block_binding_name(&sub);
@@ -1395,11 +1544,12 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             body,
             span,
         } => {
-            // The def's own name is mangled (it is a free module def);
-            // its params are local to the body. The body still sees the
-            // def's own name unmangled-as-recursion via `scope.own`, so we
-            // must NOT add `name` to locals (recursion must mangle).
-            let mangled = scope.own.get(&name).cloned().unwrap_or(name);
+            // A function of the module gets its new name, and its body goes on
+            // finding it there; one of a block is among the locals.
+            let mangled = match scope.own.get(&name) {
+                Some(mangled) if !locals.contains(&name) => mangled.clone(),
+                _ => name,
+            };
             let mut body_locals = locals.clone();
             for param in &params {
                 body_locals.insert(param.clone());
@@ -1517,7 +1667,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             span,
         },
         Expr::Assign { name, value, span } => Expr::Assign {
-            name,
+            name: resolve_bare_name(scope, locals, &name).unwrap_or(name),
             value: Box::new(rename_scope_expr(*value, scope, locals)),
             span,
         },
@@ -1705,12 +1855,7 @@ fn rename_method(
     }
 }
 
-/// The name a top-level block element binds for the elements that follow
-/// it (a `val`/`mutable` or a non-mangled local `def`). `def`s whose name
-/// is in `scope.own` are handled by the mangle path, not as locals, so
-/// this returns the binding name unconditionally; the caller only adds it
-/// to the local set after rewriting the binder, which keeps recursion and
-/// own-def references resolving through `scope.own`.
+/// The name that an element of a block binds for those that follow it.
 fn block_binding_name(expr: &Expr) -> Option<String> {
     match expr {
         Expr::VarDecl { name, .. } => Some(name.clone()),
@@ -1811,6 +1956,7 @@ fn inline_module_imports(
         let file = SourceFile::new(name, text);
         let base = view.add_module(file.clone());
         let parsed = parse_source_at(&file, base)?;
+        require_module_header(&parsed)?;
         duplicates::reject_duplicates(&parsed, base)?;
         let parsed = rewrite_expression(parsed);
         view.note_functions(&parsed);
@@ -1919,8 +2065,10 @@ fn inline_module_imports(
     // `mangled_modules` records each module's free def names so an importer
     // can expand a bulk import and resolve a selective one.
     let mut mangled_modules: HashMap<String, Vec<String>> = HashMap::new();
+    let mut private: HashMap<String, Vec<String>> = HashMap::new();
     for (path, parsed) in &parsed_by_path {
-        mangled_modules.insert(path.clone(), module_free_def_names(parsed));
+        mangled_modules.insert(path.clone(), module_own_names(parsed));
+        private.insert(path.clone(), private_names(parsed));
     }
 
     // Reject a selective import of a name the target module does not export.
@@ -1943,6 +2091,12 @@ fn inline_module_imports(
             if import.excludes.contains(member) {
                 continue;
             }
+            if private[&import.path].contains(member) {
+                return Err(Diagnostic::compile(
+                    import.span,
+                    private_message(&import.path, member),
+                ));
+            }
             if !exports.contains(member) {
                 return Err(Diagnostic::compile(
                     import.span,
@@ -1952,23 +2106,68 @@ fn inline_module_imports(
         }
     }
 
+    // The prelude and the helpers of builtins come first in the same text. An
+    // import of the program must not change what their names mean.
+    let (own_imports, user_imports): (Vec<_>, Vec<_>) = main_imports
+        .into_iter()
+        .partition(|import| import.span.start < prelude_offset);
+    let type_names = TypeNames::new(
+        &expr,
+        prelude_offset,
+        &parsed_by_path,
+        &module_imports,
+        &user_imports,
+    );
+
+    let builtins = klassic_types::builtin_names();
+    let mut errors = Vec::new();
     let mut module_decls = Vec::new();
     for path in &paths {
-        let parsed = parsed_by_path
+        let mut parsed = parsed_by_path
             .get(path)
             .cloned()
             .expect("every spliced path is parsed");
+        let unit = Unit::Module(path);
+        type_names.rename(unit, &mut parsed)?;
         // Mangle this module's free defs and rewrite its internal
         // references through its own selectors. `stdlib_module_decls`
         // only strips the `module` header here; `rename_scope_expr`
         // deletes the module's own inlined `import` nodes.
-        let own_defs = mangled_modules.get(path).cloned().unwrap_or_default();
         let imports = module_imports.get(path).cloned().unwrap_or_default();
-        let scope = build_rename_scope(Some(path), &own_defs, &imports, &mangled_modules, &paths);
+        let mut scope = build_rename_scope(
+            &imports,
+            &mangled_modules,
+            &private,
+            &type_names,
+            unit,
+            &paths,
+        );
         let locals = HashSet::new();
-        for decl in stdlib_module_decls(parsed) {
-            module_decls.push(rename_scope_expr(decl, &scope, &locals));
+        let declarations = stdlib_module_decls(parsed);
+        // Above a variable, and in its own value, its name still means what is
+        // imported or built in.
+        let mut variables = HashMap::new();
+        for decl in &declarations {
+            if let Expr::VarDecl { name, .. } = decl
+                && (scope.imported.contains_key(name) || builtins.contains(name))
+                && let Some(mangled) = scope.own.remove(name)
+            {
+                variables.insert(name.clone(), mangled);
+            }
         }
+        for decl in declarations {
+            let mut decl = rename_scope_expr(decl, &scope, &locals);
+            if let Expr::VarDecl { name, .. } = &mut decl {
+                if let Some(mangled) = variables.remove(name) {
+                    scope.own.insert(name.clone(), mangled);
+                }
+                if let Some(mangled) = scope.own.get(name) {
+                    name.clone_from(mangled);
+                }
+            }
+            module_decls.push(decl);
+        }
+        errors.append(&mut scope.errors.borrow_mut());
     }
 
     let span = expr.span();
@@ -1977,11 +2176,6 @@ fn inline_module_imports(
     // defs are locals so they never get mangled.
     let main_defs = module_free_def_names(&expr);
     let main_locals: HashSet<String> = main_defs.into_iter().collect();
-    // The prelude and the helpers of builtins come first in the same text. An
-    // import of the program must not change what their names mean.
-    let (own_imports, user_imports): (Vec<_>, Vec<_>) = main_imports
-        .into_iter()
-        .partition(|import| import.span.start < prelude_offset);
     let expressions = match expr {
         Expr::Block { expressions, .. } => expressions,
         single => vec![single],
@@ -1989,16 +2183,32 @@ fn inline_module_imports(
     let (own, user): (Vec<_>, Vec<_>) = expressions
         .into_iter()
         .partition(|expression| expression.span().start < prelude_offset);
-    let rename = |expressions: Vec<Expr>, imports: &[InlineImport]| {
-        let scope = build_rename_scope(None, &[], imports, &mangled_modules, &paths);
-        match rename_scope_expr(Expr::Block { expressions, span }, &scope, &main_locals) {
+    let mut rename = |expressions: Vec<Expr>, unit: Unit, imports: &[InlineImport]| {
+        let mut block = Expr::Block { expressions, span };
+        type_names.rename(unit, &mut block)?;
+        let scope = build_rename_scope(
+            imports,
+            &mangled_modules,
+            &private,
+            &type_names,
+            unit,
+            &paths,
+        );
+        let renamed = rename_scope_expr(block, &scope, &main_locals);
+        errors.append(&mut scope.errors.borrow_mut());
+        Ok::<_, Diagnostic>(match renamed {
             Expr::Block { expressions, .. } => expressions,
             other => vec![other],
-        }
+        })
     };
-    let mut combined = rename(own, &own_imports);
+    let mut combined = rename(own, Unit::Prelude, &own_imports)?;
     combined.append(&mut module_decls);
-    combined.append(&mut rename(user, &user_imports));
+    combined.append(&mut rename(user, Unit::Program, &user_imports)?);
+    let mut errors = errors.into_iter();
+    if let Some(mut error) = errors.next() {
+        error.further = errors.collect();
+        return Err(error);
+    }
     Ok(Expr::Block {
         expressions: combined,
         span,

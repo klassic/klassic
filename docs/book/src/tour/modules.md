@@ -45,6 +45,44 @@ println(M.double(10))   // 20
 println(M#triple(10))   // 30
 ```
 
+## Private definitions
+
+`private` in front of a `def`, `val` or `mutable` keeps it inside the module:
+
+```kl
+module shop.price
+
+private val rate = 8
+
+private def tax(amount: Int): Int = amount * rate / 100
+
+def total(amount: Int): Int = amount + tax(amount)
+```
+
+A program that imports `shop.price` can call `total`, but neither `tax` nor
+`rate`. Within the module nothing changes, except that the compiler warns of
+private functions and variables that nothing uses. Types take no `private`.
+
+## The same name twice
+
+Each module has names of its own. A program and the modules it imports can all
+have a variable `count`, a record `Point` or an enum `Shape`, and each of them
+means its own. What a file declares itself goes before what it imports.
+
+If two imported modules declare the same name, using it is an error until the
+program says which one it means, with a selective import or, for values, an
+alias:
+
+```kl,norun
+import shapes.flat
+import shapes.solid
+import shapes.flat.{Shape}
+```
+
+Extension methods are the exception: a method belongs to its type in the whole
+program. Two methods of one name for the same type are an error, and so is one
+with the name of a method that the type has anyway, like `map` of a list.
+
 ## Deeper names
 
 Dotted names nest as deep as your directory tree:

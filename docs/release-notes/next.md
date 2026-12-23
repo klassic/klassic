@@ -1,0 +1,99 @@
+## Incompatible changes
+
+Each of these is a compile error where the old meaning is gone, unless it says
+otherwise.
+
+### Numbers
+
+- `Int` has 32 bits. Larger literals need `L`, or a type that says `Long`.
+  Arithmetic that does not fit its type stops the program, in every width.
+- `Byte` is unsigned (0 to 255). `Short` and the suffix `S` are gone; there is
+  `Int16`. `Time#nowMillis()` and `factorial` answer a `Long`.
+- `int("12")` and `double("1.5")` are refused: use `String#parseInt` and
+  `String#parseDouble`.
+- Very large and very small `Double`s print with an exponent, `1.0e300`.
+  *Changes output.*
+
+### Null
+
+- Only a type with a `?` holds `null`. `m.get(k)`, `find` and `option` answer
+  a `T?`, which has to be tested before it is used.
+- `m[k]` is a run-time error for a missing key.
+- Comparing a value that is never null with `null` is an error.
+
+### Syntax
+
+- `f(x = 1)` names a parameter. An assignment as an argument needs braces.
+- `x[...]` without a space in front of the `[` reads an element. In a collection
+  without commas `[x [1]]` still has two elements.
+- `[1 -1]` and `[f (x)]` have two elements. `[1 - 1]` and `[f(x)]` have one.
+  *Changes results where both readings fit the types.*
+
+### Modules
+
+- Using a name that two imported modules declare is an error. The later import
+  used to win; say which one is meant with `import module.{name}`.
+- Two extension methods of one name for the same type are an error, and so is one
+  with the name of a method the type has anyway.
+- The helpers inside the modules of the standard library, those the Book does
+  not mention, are private.
+- The `stdlib...` functions of the prelude are gone. `std.list` and `std.math`
+  have them without the prefix.
+
+- In the body of an extension method, its bare name is the function of that name,
+  not the method. The method is `this.name(...)`.
+
+### Types and classes
+
+- Names of types and classes that do not exist, and two definitions of one name,
+  are errors.
+- A type has one instance of a class, and an instance has exactly the methods of
+  its class. `println(zero())` needs a type.
+- `match` has to cover every combination of the fields of a variant.
+- `Array` is the name of mutable arrays, not one for an enum of a program.
+- `foreach` over something that cannot be walked is an error.
+
+### Library
+
+- `zip` and `partition` answer tuples instead of nested lists.
+- In `std.json`, `JArr` holds a `List<Json>` and `JObj` a `Map<String, Json>`.
+  `JReal` is new, and `JNum` holds a `Long`.
+- The pattern of `matches` is a regular expression. *Changes results.*
+- `indexOf` and `lastIndexOf` count characters. *Changes results for text that is
+  not ASCII;* `byteIndexOf` counts bytes.
+- Constant paths are read when the program runs, not when it is built.
+  *Changes results.*
+
+### Command line
+
+- What follows the file in `klassic program.kl ...` goes to the program. Options
+  of `klassic` go in front of it.
+
+## New
+
+- **Language:** `break`, `continue` and `return`; tuples; mutable arrays; default
+  and named arguments; list patterns and `case 1 | 2`; `p.copy(y = 3)`; `"""`
+  texts; `private` definitions; methods on parameters without a type; run-time
+  errors as values with `attempt`.
+- **Library:** `std.array`, `std.bytes`, `std.encoding`, `std.hash`, `std.regex`,
+  `std.format`, `std.zone`, `std.random`, `std.csv`, `std.net`, `std.http`,
+  `std.tls`, `std.concurrent`, `std.gui`, and `extern` for shared libraries of
+  the system. The cryptography under `https` is written in Klassic and has not
+  been audited.
+- **Tools:** `klassic check`, `klassic test`, `klassic fmt`, `klassic lsp` with
+  an extension for Visual Studio Code, and packages with `klassic.toml` and
+  `klassic fetch`.
+- **Messages:** compile errors show the line, name both types and suggest names;
+  all errors of a file come at once. Run-time errors list the calls that led to
+  them. Unused variables and imports and code that is never reached are warnings.
+- **Targets:** Linux on arm64. Programs for Linux carry the names and lines that
+  `gdb` needs.
+
+## Fixed
+
+- Results that were silently wrong: functions piled up in a loop, folds that
+  begin with an empty list, writes to a `mutable` from a function passed on,
+  variables, types and extension methods of one name in two modules, and a
+  function inside another one with the name of an imported one.
+- Files and standard input above 1 MiB were cut off. Maps and sets are hash
+  tables, and loops written as tail calls do not run out of stack.
