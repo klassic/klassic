@@ -19,4 +19,4 @@ a.sortBy((p) => (p._2, p._1))
 println(a)
 def smaller(x, y) = if(x < y) x else y
 println(smaller((3, 1), (2, 9)))
-println(range(0, 100000).sortBy((i) => (i % 7, 0 - i)).take(3))
+println(range(0, 2000).sortBy((i) => (i % 7, 0 - i)).take(3))
