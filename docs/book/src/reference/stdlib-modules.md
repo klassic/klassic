@@ -775,8 +775,9 @@ The same civil-date conversion powers the component accessors
 `minute`, `second` fields), the `formatHuman(millis)` renderer
 (`YYYY-MM-DD HH:MM:SS`), and `parseIso(s)` which turns an ISO-8601
 string back into epoch milliseconds. An offset (`+09:00`) may stand for
-the `Z`, and the time may be left out. `millisOf(2026, 7, 1, 9, 30)` gives the
-milliseconds of a date in UTC and `weekday(millis)` its day of the week, from 0
+the `Z`, and the time may be left out; text that is no date, `2026-02-30`
+included, is a run-time error. `millisOf(2026, 7, 1, 9, 30)` gives the
+milliseconds of a date in UTC, where month 13 is the January after it, and `weekday(millis)` its day of the week, from 0
 for Sunday. For local time see [std.zone](#stdzone).
 
 ```klassic
