@@ -49,6 +49,7 @@ impl OsCall {
             OsCall::Listen => 106,
             OsCall::SendTo => 133,
             OsCall::Shutdown => 134,
+            OsCall::Random => 500, // `getentropy`
         }
     }
 }

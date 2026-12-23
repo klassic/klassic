@@ -208,7 +208,7 @@ def netConnection(handle: Long): #Connection = {
   netSystemPrepare(handle)
   // Send at once: what is written here is whole, not single characters.
   netOption(handle, 6, 1, 1L, 4)
-  #Connection(handle, netAllocate(netBufferBytes), Array#fromList([0, 0, 0]))
+  #Connection(handle, netAllocate(netBufferBytes), Array#fromList([0, 0, 0]), Array#new(0, ""), Array#new(0, __handler(() => ())))
 }
 
 def netCheckPort(port: Int, least: Int): Unit =
@@ -269,10 +269,22 @@ def netAccept(listener: #Listener): #Connection = {
 
 def netCheckOpen(c: #Connection): Unit = if(c.state[2] == 1) __fail("the connection is closed")
 
+def netFillByLayer(c: #Connection): Boolean = {
+  c.layer[0]()
+  val text = c.passed[0]
+  val size = String#byteLength(text)
+  if(size > netBufferBytes) __fail("a layer returned too much at once")
+  __pokeText(c.buffer, text, 0, size)
+  c.state[0] = 0
+  c.state[1] = size
+  size > 0
+}
+
 // Have something to read in the buffer; false at the end.
 def netFill(c: #Connection): Boolean = {
   netCheckOpen(c)
   if(c.state[0] < c.state[1]) return true
+  if(c.layer.size() > 0) return netFillByLayer(c)
   mutable n = -4L
   while(n == -4L) { n = __net("receive", c.handle, c.buffer, long(netBufferBytes), 0L) }
   if(n < 0L) netFail("cannot read from the connection", n)
@@ -326,8 +338,25 @@ def netWithoutReturn(line: String): String = {
   if(n > 0 && String#byteAt(line, n - 1) == 13) String#byteSlice(line, 0, n - 1) else line
 }
 
+// The bytes of `text` in `from` up to `to`, which may cut a character.
+def netTextOf(text: String, from: Int, to: Int): String = {
+  if(from == 0 && to == String#byteLength(text)) return text
+  val memory = netAllocate(to - from + 1)
+  __pokeText(memory, text, from, to)
+  val part = __bytesAt(memory, to - from)
+  netRelease(memory, to - from + 1)
+  part
+}
+
 def netWrite(c: #Connection, text: String): Unit = {
   netCheckOpen(c)
+  if(c.layer.size() > 0) {
+    c.passed[1] = text
+    c.layer[1]()
+  } else netSend(c, text)
+}
+
+def netSend(c: #Connection, text: String): Unit = {
   val total = String#byteLength(text)
   val room = if(total < netBufferBytes) total else netBufferBytes
   if(total > 0) {
@@ -391,8 +420,11 @@ extension (this: Connection) {
   // Tell the other side that nothing more follows. Reading goes on.
   def finish(): Unit = {
     netCheckOpen(this)
-    __net("shutdown", this.handle, 1L)
-    ()
+    if(this.layer.size() > 0) this.layer[2]()
+    else {
+      __net("shutdown", this.handle, 1L)
+      ()
+    }
   }
 
   // Give up reading and writing after `millis` without progress; 0 is never.
@@ -401,11 +433,20 @@ extension (this: Connection) {
     netSystemTimeout(this.handle, millis)
   }
 
+  // The same connection, read and written by `layer`, whose functions do so
+  // by this one. Closing the new one closes both.
+  def withLayer(passed: Array<String>, layer: Array<() => Unit>): #Connection =
+    #Connection(this.handle, netAllocate(netBufferBytes), Array#fromList([0, 0, 0]), passed, layer)
+
   def close(): Unit =
     if(this.state[2] == 0) {
+      if(this.layer.size() > 0) this.layer[2]()
       this.state[2] = 1
       netRelease(this.buffer, netBufferBytes)
-      __net("close", this.handle)
-      ()
+      if(this.layer.size() > 0) this.layer[3]()
+      else {
+        __net("close", this.handle)
+        ()
+      }
     }
 }

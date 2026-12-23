@@ -14,7 +14,8 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
   program without a console window; a macOS application bundle.
 - Foreign functions: Linux on arm64; callbacks from C, variadic functions,
   structures by value.
-- TLS, for `https`. More than one request to a connection.
+- More than one request to an HTTP connection. TLS for servers, and TLS 1.2
+  for the servers that know nothing newer.
 - The planned targets in
   [native-coverage.md](native-coverage.md#target-matrix).
 

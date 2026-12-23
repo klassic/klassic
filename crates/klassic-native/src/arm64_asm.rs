@@ -2,6 +2,8 @@
 //! encoder the Apple Silicon code generator writes through, together with the
 //! `PortableAsm` implementation the shared collector routines use.
 
+use std::collections::HashMap;
+
 use super::{gc_generational, os, os_linux};
 use crate::NativeTarget;
 use crate::elf;
@@ -24,6 +26,17 @@ pub(super) struct BranchFixup {
     pub(super) kind: BranchKind,
 }
 
+/// How far a conditional branch reaches, in bytes, in either direction.
+const SHORT_REACH: usize = 1 << 20;
+
+fn in_short_reach(from: usize, to: usize) -> bool {
+    if to >= from {
+        to - from < SHORT_REACH
+    } else {
+        from - to <= SHORT_REACH
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Assembler {
     pub(super) code: Vec<u8>,
@@ -34,6 +47,9 @@ pub(crate) struct Assembler {
     /// Where the label bound last points.
     pub(super) last_bound: usize,
     pub(super) branches: Vec<BranchFixup>,
+    /// How many of `branches` reach their target for certain; see
+    /// `bridge_far_branches`.
+    bridged: usize,
     /// Total bytes reserved in `__DATA,__bss` (the GC's zero-init cells).
     /// Zero for pre-GC programs, so no writable segment is emitted.
     pub(super) bss_len: usize,
@@ -308,8 +324,54 @@ impl Assembler {
         });
     }
 
+    /// Conditional branches reach 1 MiB, others 128 MiB. So give those whose
+    /// target is far away, or not known yet, an unconditional branch to go by.
+    /// Those are put here, where execution must not arrive by itself.
+    fn bridge_far_branches(&mut self) {
+        let mut bridges: HashMap<usize, Label> = HashMap::new();
+        for index in self.bridged..self.branches.len() {
+            let BranchFixup {
+                code_offset, label, ..
+            } = self.branches[index];
+            if !self.branches[index].kind.is_short() {
+                continue;
+            }
+            if self.labels[label.0].is_some_and(|target| in_short_reach(code_offset, target)) {
+                continue;
+            }
+            let bridge = match bridges.get(&label.0) {
+                Some(&bridge) => bridge,
+                None => {
+                    let bridge = self.new_label();
+                    self.bind(bridge);
+                    self.branch(label, BranchKind::Unconditional);
+                    bridges.insert(label.0, bridge);
+                    bridge
+                }
+            };
+            self.branches[index].label = bridge;
+        }
+        self.bridged = self.branches.len();
+    }
+
+    /// The same inside of a function that is large itself.
+    pub(super) fn extend_branches(&mut self) {
+        let Some(oldest) = self.branches.get(self.bridged) else {
+            return;
+        };
+        if self.code.len().saturating_sub(oldest.code_offset) < SHORT_REACH / 4 * 3 {
+            return;
+        }
+        let over = self.new_label();
+        self.branch(over, BranchKind::Unconditional);
+        self.bridge_far_branches();
+        self.bind(over);
+    }
+
     /// Resolve every recorded branch against its bound label.
     pub(super) fn finish(&mut self) {
+        // Everything is bound now, so this only adds what is too far.
+        self.bridge_far_branches();
         for fixup in &self.branches {
             let target = self.labels[fixup.label.0].expect("branch target label never bound");
             let delta_words = (target as i64 - fixup.code_offset as i64) / 4;
@@ -342,12 +404,19 @@ impl Assembler {
                 }
                 BranchKind::Conditional(_)
                 | BranchKind::CompareZero(_)
-                | BranchKind::CompareNonZero(_) => word | (((delta_words as u32) & 0x7_ffff) << 5),
+                | BranchKind::CompareNonZero(_) => {
+                    assert!(
+                        in_short_reach(fixup.code_offset, target),
+                        "a function is too large for its conditional branches"
+                    );
+                    word | (((delta_words as u32) & 0x7_ffff) << 5)
+                }
             };
             self.code[fixup.code_offset..fixup.code_offset + 4]
                 .copy_from_slice(&patched.to_le_bytes());
         }
         self.branches.clear();
+        self.bridged = 0;
     }
 
     /// `movz xd, #imm16, lsl #(16 * shift)`
@@ -880,6 +949,12 @@ impl Assembler {
     /// `ret`
     pub(super) fn ret(&mut self) {
         self.word(0xd65f_03c0);
+        // Early enough that the function after this one can be large too.
+        if let Some(oldest) = self.branches.get(self.bridged)
+            && self.code.len() - oldest.code_offset > SHORT_REACH / 2
+        {
+            self.bridge_far_branches();
+        }
     }
 
     /// The generational heap-field load (completion plan step 2.3): x8 =
@@ -1654,6 +1729,7 @@ impl Machine for Assembler {
         fn bind(label: Label);
         fn branch(label: Label, kind: BranchKind);
         fn patch_jump(at: usize, label: Label);
+        fn extend_branches();
         fn ret();
         fn mov_imm64(reg: Reg, value: u64);
         fn mov_reg(dst: Reg, src: Reg);
@@ -2067,5 +2143,52 @@ impl Machine for Assembler {
     }
     fn emit_collector(&mut self, collector: &Collector<Self>, options: &GcOptions) {
         gc_generational::emit(self, collector, options);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conditional_branches_reach_targets_that_are_far_away() {
+        let mut asm = Assembler::default();
+        let (before, behind) = (asm.new_label(), asm.new_label());
+        asm.bind(before);
+        let mut branches = Vec::new();
+        for _ in 0..5 {
+            for label in [before, behind] {
+                branches.push((asm.code.len(), label));
+                asm.branch(label, BranchKind::Conditional(Cond::Eq));
+                branches.push((asm.code.len(), label));
+                asm.branch(label, BranchKind::CompareZero(Reg::X3));
+            }
+            for _ in 0..100_000 {
+                asm.mov_reg(Reg::X0, Reg::X1);
+            }
+            asm.ret();
+        }
+        asm.bind(behind);
+        let end = asm.code.len();
+        asm.ret();
+        asm.finish();
+        for (at, label) in branches {
+            let expected = if label == before { 0 } else { end };
+            // The first instruction is a branch to itself.
+            if at != expected {
+                let word = u32::from_le_bytes(asm.code[at..at + 4].try_into().unwrap());
+                let step = ((word << 8) as i32) >> 13;
+                let next = at.checked_add_signed(step as isize * 4).unwrap();
+                let reached = if next == expected {
+                    next
+                } else {
+                    let bridge = u32::from_le_bytes(asm.code[next..next + 4].try_into().unwrap());
+                    assert_eq!(bridge >> 26, 0b000101, "a bridge at {next}");
+                    next.checked_add_signed((((bridge << 6) as i32) >> 6) as isize * 4)
+                        .unwrap()
+                };
+                assert_eq!(reached, expected, "the branch at {at}");
+            }
+        }
     }
 }

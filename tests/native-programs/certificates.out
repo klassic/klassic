@@ -1,0 +1,53 @@
+good: trusted
+direct: trusted
+missing intermediate: nobody this system trusts vouches for the certificate of the server
+extra ones: trusted
+wrong host: the certificate of the server is not for `example.com`
+wildcard: trusted
+wildcard deeper: the certificate of the server is not for `a.b.example.com`
+wildcard bare: the certificate of the server is not for `example.com`
+wildcard empty: the certificate of the server is not for `.example.com`
+wildcard tld: the certificate of the server is not for `example.com`
+wildcard inside: the certificate of the server is not for `www.example.com`
+upper case: trusted
+no names: the certificate of the server is not for `leaf`
+nul in name: the certificate of the server is not for `www.example.com`
+expired: the certificate of the server has expired
+early: the certificate of the server is not valid yet
+intermediate expired: nobody this system trusts vouches for the certificate of the server
+root expired: nobody this system trusts vouches for the certificate of the server
+other root, same name: nobody this system trusts vouches for the certificate of the server
+not an authority: nobody this system trusts vouches for the certificate of the server
+no constraints: nobody this system trusts vouches for the certificate of the server
+may not sign: nobody this system trusts vouches for the certificate of the server
+two intermediates: trusted
+two, any order: trusted
+path too long: nobody this system trusts vouches for the certificate of the server
+path just right: trusted
+path length of root: nobody this system trusts vouches for the certificate of the server
+unknown critical: the certificate of the server is for something else
+unknown critical above: nobody this system trusts vouches for the certificate of the server
+for clients: the certificate of the server is for something else
+authority for clients: nobody this system trusts vouches for the certificate of the server
+may not prove: the certificate of the server is for something else
+constraint met: trusted
+constraint broken: nobody this system trusts vouches for the certificate of the server
+constraint is no suffix: nobody this system trusts vouches for the certificate of the server
+excluded: nobody this system trusts vouches for the certificate of the server
+not excluded: trusted
+one of two names: nobody this system trusts vouches for the certificate of the server
+wildcard over excluded: nobody this system trusts vouches for the certificate of the server
+changed signature: nobody this system trusts vouches for the certificate of the server
+changed name: nobody this system trusts vouches for the certificate of the server
+signed by the leaf: nobody this system trusts vouches for the certificate of the server
+address: trusted
+address 6: trusted
+other address: the certificate of the server is not for `127.0.0.2`
+address as name: the certificate of the server is not for `127.0.0.1`
+leaf is a root: trusted
+circles: nobody this system trusts vouches for the certificate of the server
+small RSA: nobody this system trusts vouches for the certificate of the server
+RSA: trusted
+RSA 384: trusted
+RSA 512: trusted
+P-384: trusted

@@ -1,0 +1,51 @@
+import std.bytes
+import std.crypto
+import std.encoding.{fromHex, toHex}
+import std.hash
+import std.option
+
+// Published test vectors.
+
+def check(what: String, actual: Array<Byte>, expected: String): Unit = {
+  val hex = toHex(actual)
+  println(what + ": " + (if(hex == expected) "ok" else hex))
+}
+
+// FIPS 180-4
+check("SHA-384", sha384("abc".toBytes()), "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7")
+check("SHA-512", sha512("abc".toBytes()), "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f")
+// RFC 4231, case 2
+check("HMAC", hmacSha256("Jefe".toBytes(), "what do ya want for nothing?".toBytes()), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+// RFC 5869, case 1
+val secret = hkdfExtract(fromHex("000102030405060708090a0b0c"), Array#new(22, 11BY))
+check("HKDF extract", secret, "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5")
+check("HKDF expand", hkdfExpand(secret, fromHex("f0f1f2f3f4f5f6f7f8f9"), 42), "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
+// RFC 7748, section 5.2; the second result comes from OpenSSL
+check("X25519", x25519(fromHex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"), fromHex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")), "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")
+check("X25519 key", x25519Public(fromHex("77076d0a7318a57d3c16c17251b26645df4c2f92ebc0992ac177fba51db92c2a")), "f8a9535a2d2ff605e8e144d54f4ef5c62313a2055dbb21fddd3fd9c299eb015d")
+
+// RFC 8439, section 2.8.2
+val key = fromHex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+val nonce = fromHex("070000004041424344454647")
+val extra = fromHex("50515253c0c1c2c3c4c5c6c7")
+val text = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+val sealed = chachaSeal(key, nonce, extra, text.toBytes())
+check("ChaCha20-Poly1305", sealed, "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691")
+println(chachaOpen(key, nonce, extra, sealed).map((bytes) => bytes.toText() == text))
+sealed[5] = 0BY
+println(chachaOpen(key, nonce, extra, sealed).isNone())
+
+// The test cases 2 and 4 of the paper on GCM
+check("AES-128-GCM", aesSeal(Array#new(16, 0BY), Array#new(12, 0BY), Array#new(0, 0BY), Array#new(16, 0BY)), "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf")
+val aesKey = fromHex("feffe9928665731c6d6a8f9467308308")
+val aesNonce = fromHex("cafebabefacedbaddecaf888")
+val aesExtra = fromHex("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+val plain = "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"
+val aes = aesSeal(aesKey, aesNonce, aesExtra, fromHex(plain))
+check("AES-128-GCM, more", aes, "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47")
+println(aesOpen(aesKey, aesNonce, aesExtra, aes).map((bytes) => toHex(bytes) == plain))
+aesExtra[0] = 0BY
+println(aesOpen(aesKey, aesNonce, aesExtra, aes).isNone())
+
+println(randomBytes(300).size())
+println(toHex(randomBytes(16)) == toHex(randomBytes(16)))

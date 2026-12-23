@@ -2631,6 +2631,7 @@ impl<M: Machine> Emitter<M> {
     /// Compile `expr`, leaving its value in x0. Binary operands use
     /// the machine stack (16-byte strides keep sp aligned).
     fn expression(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
+        self.asm.extend_branches();
         let site = self.error_site_at(expr.span());
         let outer = std::mem::replace(&mut self.error_site, site);
         let value = self.expression_with_cells(expr);
@@ -3006,6 +3007,9 @@ impl<M: Machine> Emitter<M> {
                 span,
             } => {
                 let target_ty = self.present_expression(target)?;
+                if target_ty == ValueType::Never {
+                    return Ok(target_ty);
+                }
                 let ValueType::Record(index) = target_ty else {
                     return Err(Diagnostic::compile(
                         *span,
@@ -3280,6 +3284,12 @@ impl<M: Machine> Emitter<M> {
                         if self.function_exists(&mangled, all.len()) {
                             return self.function_call(&mangled, &all, *span);
                         }
+                    }
+                    // An element of an array that nothing is ever put into:
+                    // getting it fails, and nothing is known of its functions.
+                    if self.static_type_under(target, &mut Vec::new(), 0) == Some(ValueType::Never)
+                    {
+                        return self.expression(target);
                     }
                     return Err(unsupported(*span, &format!("method `{field}`")));
                 }
@@ -10279,9 +10289,10 @@ impl<M: Machine> Emitter<M> {
                 Some(ValueType::Record(self.intern_structural_record(typed)))
             }
             Expr::FieldAccess { target, field, .. } => {
-                let ValueType::Record(index) = self.static_type_under(target, locals, depth + 1)?
-                else {
-                    return None;
+                let index = match self.static_type_under(target, locals, depth + 1)? {
+                    ValueType::Record(index) => index,
+                    ValueType::Never => return Some(ValueType::Never),
+                    _ => return None,
                 };
                 let info = self.records.get(index as usize)?;
                 info.fields
@@ -10464,9 +10475,12 @@ impl<M: Machine> Emitter<M> {
                     let mut all = Vec::with_capacity(arguments.len() + 1);
                     all.push((**target).clone());
                     all.extend(arguments.iter().cloned());
-                    let method = self
-                        .static_type_under(target, locals, depth + 1)
-                        .and_then(|ty| self.extension_method_for(ty, field, all.len()));
+                    let receiver = self.static_type_under(target, locals, depth + 1);
+                    if receiver == Some(ValueType::Never) {
+                        return receiver;
+                    }
+                    let method =
+                        receiver.and_then(|ty| self.extension_method_for(ty, field, all.len()));
                     let dispatched = Expr::Call {
                         callee: Box::new(Expr::Identifier {
                             name: method.unwrap_or_else(|| field.clone()),
@@ -10970,9 +10984,17 @@ impl<M: Machine> Emitter<M> {
                 dict_params.push((param.clone(), dict));
                 continue;
             }
-            let ty = self.expression(argument)?;
+            let mut ty = self.expression(argument)?;
             if ty == ValueType::Unit {
                 return Err(unsupported(argument.span(), "a unit-typed argument"));
+            }
+            // The program does not get here, but the function is compiled all
+            // the same: for what it says it takes.
+            if ty == ValueType::Never
+                && let Some(Some(annotation)) = param_annotations.get(position)
+                && let Ok(declared) = self.annotation_type(annotation, span)
+            {
+                ty = declared;
             }
             self.push_argument(is_heap_pointer(ty), &mut rooted);
             argument_types.push(ty);

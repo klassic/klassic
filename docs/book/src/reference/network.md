@@ -1,7 +1,7 @@
 # Networking
 
-`std.net` has connections over TCP, `std.http` a client and a server for HTTP.
-Both are written in Klassic over the system calls, on every target, and a Linux
+`std.net` has connections over TCP, `std.tls` encrypts them, and `std.http` has
+a client and a server for HTTP. All are written in Klassic over the system calls, on every target, and a Linux
 program that uses them stays one static executable.
 
 An operation that fails is a run-time error. Wrap it in
@@ -12,7 +12,7 @@ An operation that fails is a run-time error. Wrap it in
 ```klassic,norun
 import std.http
 
-val r = get("http://example.com/")
+val r = get("https://example.com/")
 println(r.status)                        // 200
 println(r.header("Content-Type"))        // Some(text/html)
 println(r.body)
@@ -21,7 +21,8 @@ post("http://localhost:8080/items", "{\"name\": \"pen\"}")
 request("DELETE", "http://localhost:8080/items/1", %["X-Token": "abc"])
 ```
 
-- `get(url, headers)` follows up to ten redirections.
+- `get(url, headers)` follows up to ten redirections. To another server it
+  does not take the headers `Authorization` and `Cookie` along.
 - `post(url, body, contentType)` sends JSON unless told otherwise.
 - `request(method, url, headers, body, timeout)` sends anything, and follows
   nothing. `timeout` is how many milliseconds may pass without progress, 30000
@@ -32,7 +33,7 @@ status like 404 is an answer, not an error; `isOk()` tells whether it is 200 to
 299. `bytes()` returns a body that is not text. `encodeUrl(text)` and
 `decodeUrl(text)` write and read text as part of an address.
 
-**There is no encryption:** an address with `https` is refused.
+An address with `https` is encrypted, as the next but one section describes.
 
 ## An HTTP server
 
@@ -58,6 +59,43 @@ header.
   number, and the longest body in bytes.
 - An error in the function is reported on standard error and answered with 500.
 - Each connection serves one request.
+- The server has no encryption. Put it behind one that has, such as nginx or
+  Caddy, before others reach it over the internet.
+
+## Encryption
+
+`https` requests and `std.tls` use TLS 1.3, written in Klassic like the rest.
+
+> **Nobody but its author has reviewed this code.** It is tested against OpenSSL,
+> published test vectors, and servers and certificates that break the rules.
+> That finds mistakes, but it is no audit. Where much depends on secrecy, use a
+> library that has had one.
+
+```klassic,norun
+import std.tls
+
+val c = connectTls("example.com", 443)
+c.write("GET / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+println(c.readLine())          // Some(HTTP/1.0 200 OK)
+c.close()
+```
+
+- `connectTls(host, port, roots, timeout)` returns a connection like those of
+  `std.net`. `secure(connection, host, roots)` encrypts one that is open
+  already, for example through a proxy; if it fails, the connection is closed.
+- The server must have a certificate for `host` that leads to an authority the
+  system trusts. There is no way to turn that off.
+- Linux programs read the list of authorities from
+  `/etc/ssl/certs/ca-certificates.crt` or where other distributions keep it,
+  macOS programs from `/etc/ssl/cert.pem`. On Windows the system itself judges the
+  certificates.
+- To trust an authority of your own, pass the text of a PEM file as `roots`, or
+  name the file in the environment variable `SSL_CERT_FILE`. Either replaces the
+  list of the system.
+- Only TLS 1.3 is spoken, with X25519 and ChaCha20-Poly1305 or AES-128-GCM. A
+  server that only knows TLS 1.2 is refused. So are certificates signed with
+  SHA-1, and RSA keys below 2048 bits.
+- Whether a certificate has been revoked is not checked.
 
 ## Connections
 

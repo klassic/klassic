@@ -1,0 +1,1304 @@
+module std.crypto
+
+import std.hash.{hmacSha256, sha256, sha384, sha512}
+
+// What std.tls is made of. Secrets decide neither which way a computation
+// takes nor which place in memory it reads.
+//
+// Nobody has reviewed this code. It gives the results of the published test
+// vectors.
+
+// ---------- bytes ---------------------------------------------------------------
+
+def cryptoAppend(to: Array<Byte>, bytes: Array<Byte>): Unit = {
+  mutable i = 0
+  val n = bytes.size()
+  while(i < n) {
+    to.push(bytes[i])
+    i += 1
+  }
+}
+
+def cryptoSlice(bytes: Array<Byte>, from: Int, to: Int): Array<Byte> = {
+  val n = to - from
+  if(n <= 0) return Array#empty()
+  val part: Array<Byte> = Array#new(n, 0BY)
+  mutable i = 0
+  while(i < n) {
+    part[i] = bytes[from + i]
+    i += 1
+  }
+  part
+}
+
+// Whether two secrets of the same length are the same.
+def cryptoEqual(a: Array<Byte>, b: Array<Byte>): Boolean = {
+  if(a.size() != b.size()) return false
+  mutable difference = 0
+  mutable i = 0
+  while(i < a.size()) {
+    difference = difference | (int(a[i]) ^ int(b[i]))
+    i += 1
+  }
+  difference == 0
+}
+
+// `count` bytes from the system that nobody can guess.
+def randomBytes(count: Int): Array<Byte> = {
+  val bytes: Array<Byte> = Array#empty()
+  if(count <= 0) return bytes
+  val memory = __net("allocate", 256L)
+  if(memory < 0L) __fail("cannot get memory for random bytes")
+  mutable error = 0L
+  while(bytes.size() < count && error >= 0L) {
+    val left = count - bytes.size()
+    val part = if(left < 256) left else 256
+    error = __net("random", memory, long(part))
+    mutable i = 0
+    // Linux says how many there are, and always has this many.
+    while(error >= 0L && i < part) {
+      bytes.push(uint8(__peekByte(memory + long(i)) & 255))
+      __pokeByte(memory + long(i), 0)
+      i += 1
+    }
+  }
+  __net("release", memory, 256L)
+  if(error < 0L) __fail("the system has no random bytes")
+  bytes
+}
+
+// ---------- HKDF with SHA-256 -----------------------------------------------------
+
+def hkdfExtract(salt: Array<Byte>, secret: Array<Byte>): Array<Byte> = hmacSha256(salt, secret)
+
+def hkdfExpand(key: Array<Byte>, info: Array<Byte>, count: Int): Array<Byte> = {
+  val all: Array<Byte> = Array#empty()
+  mutable last: Array<Byte> = Array#empty()
+  mutable round = 1
+  while(all.size() < count) {
+    val message: Array<Byte> = Array#empty()
+    cryptoAppend(message, last)
+    cryptoAppend(message, info)
+    message.push(uint8(round))
+    last = hmacSha256(key, message)
+    cryptoAppend(all, last)
+    round += 1
+  }
+  cryptoSlice(all, 0, count)
+}
+
+// ---------- ChaCha20-Poly1305 (RFC 8439) --------------------------------------------
+
+// The four bytes at `i`, lowest first.
+def crypto32(bytes: Array<Byte>, i: Int): Long =
+  long(bytes[i]) | (long(bytes[i + 1]) << 8) | (long(bytes[i + 2]) << 16) | (long(bytes[i + 3]) << 24)
+
+// The 16 words of block `counter` into `out`.
+def chachaBlock(key: Array<Long>, counter: Long, nonce: Array<Long>, out: Array<Long>): Unit = {
+  val mask = 4294967295L
+  mutable a0 = 1634760805L
+  mutable a1 = 857760878L
+  mutable a2 = 2036477234L
+  mutable a3 = 1797285236L
+  mutable b0 = key[0]
+  mutable b1 = key[1]
+  mutable b2 = key[2]
+  mutable b3 = key[3]
+  mutable c0 = key[4]
+  mutable c1 = key[5]
+  mutable c2 = key[6]
+  mutable c3 = key[7]
+  mutable d0 = counter
+  mutable d1 = nonce[0]
+  mutable d2 = nonce[1]
+  mutable d3 = nonce[2]
+  mutable round = 0
+  while(round < 10) {
+    a0 = (a0 + b0) & mask
+    d0 = d0 ^ a0
+    d0 = ((d0 << 16) & mask) | (d0 >> 16)
+    c0 = (c0 + d0) & mask
+    b0 = b0 ^ c0
+    b0 = ((b0 << 12) & mask) | (b0 >> 20)
+    a0 = (a0 + b0) & mask
+    d0 = d0 ^ a0
+    d0 = ((d0 << 8) & mask) | (d0 >> 24)
+    c0 = (c0 + d0) & mask
+    b0 = b0 ^ c0
+    b0 = ((b0 << 7) & mask) | (b0 >> 25)
+    a1 = (a1 + b1) & mask
+    d1 = d1 ^ a1
+    d1 = ((d1 << 16) & mask) | (d1 >> 16)
+    c1 = (c1 + d1) & mask
+    b1 = b1 ^ c1
+    b1 = ((b1 << 12) & mask) | (b1 >> 20)
+    a1 = (a1 + b1) & mask
+    d1 = d1 ^ a1
+    d1 = ((d1 << 8) & mask) | (d1 >> 24)
+    c1 = (c1 + d1) & mask
+    b1 = b1 ^ c1
+    b1 = ((b1 << 7) & mask) | (b1 >> 25)
+    a2 = (a2 + b2) & mask
+    d2 = d2 ^ a2
+    d2 = ((d2 << 16) & mask) | (d2 >> 16)
+    c2 = (c2 + d2) & mask
+    b2 = b2 ^ c2
+    b2 = ((b2 << 12) & mask) | (b2 >> 20)
+    a2 = (a2 + b2) & mask
+    d2 = d2 ^ a2
+    d2 = ((d2 << 8) & mask) | (d2 >> 24)
+    c2 = (c2 + d2) & mask
+    b2 = b2 ^ c2
+    b2 = ((b2 << 7) & mask) | (b2 >> 25)
+    a3 = (a3 + b3) & mask
+    d3 = d3 ^ a3
+    d3 = ((d3 << 16) & mask) | (d3 >> 16)
+    c3 = (c3 + d3) & mask
+    b3 = b3 ^ c3
+    b3 = ((b3 << 12) & mask) | (b3 >> 20)
+    a3 = (a3 + b3) & mask
+    d3 = d3 ^ a3
+    d3 = ((d3 << 8) & mask) | (d3 >> 24)
+    c3 = (c3 + d3) & mask
+    b3 = b3 ^ c3
+    b3 = ((b3 << 7) & mask) | (b3 >> 25)
+    a0 = (a0 + b1) & mask
+    d3 = d3 ^ a0
+    d3 = ((d3 << 16) & mask) | (d3 >> 16)
+    c2 = (c2 + d3) & mask
+    b1 = b1 ^ c2
+    b1 = ((b1 << 12) & mask) | (b1 >> 20)
+    a0 = (a0 + b1) & mask
+    d3 = d3 ^ a0
+    d3 = ((d3 << 8) & mask) | (d3 >> 24)
+    c2 = (c2 + d3) & mask
+    b1 = b1 ^ c2
+    b1 = ((b1 << 7) & mask) | (b1 >> 25)
+    a1 = (a1 + b2) & mask
+    d0 = d0 ^ a1
+    d0 = ((d0 << 16) & mask) | (d0 >> 16)
+    c3 = (c3 + d0) & mask
+    b2 = b2 ^ c3
+    b2 = ((b2 << 12) & mask) | (b2 >> 20)
+    a1 = (a1 + b2) & mask
+    d0 = d0 ^ a1
+    d0 = ((d0 << 8) & mask) | (d0 >> 24)
+    c3 = (c3 + d0) & mask
+    b2 = b2 ^ c3
+    b2 = ((b2 << 7) & mask) | (b2 >> 25)
+    a2 = (a2 + b3) & mask
+    d1 = d1 ^ a2
+    d1 = ((d1 << 16) & mask) | (d1 >> 16)
+    c0 = (c0 + d1) & mask
+    b3 = b3 ^ c0
+    b3 = ((b3 << 12) & mask) | (b3 >> 20)
+    a2 = (a2 + b3) & mask
+    d1 = d1 ^ a2
+    d1 = ((d1 << 8) & mask) | (d1 >> 24)
+    c0 = (c0 + d1) & mask
+    b3 = b3 ^ c0
+    b3 = ((b3 << 7) & mask) | (b3 >> 25)
+    a3 = (a3 + b0) & mask
+    d2 = d2 ^ a3
+    d2 = ((d2 << 16) & mask) | (d2 >> 16)
+    c1 = (c1 + d2) & mask
+    b0 = b0 ^ c1
+    b0 = ((b0 << 12) & mask) | (b0 >> 20)
+    a3 = (a3 + b0) & mask
+    d2 = d2 ^ a3
+    d2 = ((d2 << 8) & mask) | (d2 >> 24)
+    c1 = (c1 + d2) & mask
+    b0 = b0 ^ c1
+    b0 = ((b0 << 7) & mask) | (b0 >> 25)
+    round += 1
+  }
+  out[0] = (a0 + 1634760805L) & mask
+  out[1] = (a1 + 857760878L) & mask
+  out[2] = (a2 + 2036477234L) & mask
+  out[3] = (a3 + 1797285236L) & mask
+  out[4] = (b0 + key[0]) & mask
+  out[5] = (b1 + key[1]) & mask
+  out[6] = (b2 + key[2]) & mask
+  out[7] = (b3 + key[3]) & mask
+  out[8] = (c0 + key[4]) & mask
+  out[9] = (c1 + key[5]) & mask
+  out[10] = (c2 + key[6]) & mask
+  out[11] = (c3 + key[7]) & mask
+  out[12] = (d0 + counter) & mask
+  out[13] = (d1 + nonce[0]) & mask
+  out[14] = (d2 + nonce[1]) & mask
+  out[15] = (d3 + nonce[2]) & mask
+}
+
+// `count` bytes of `text` from `from` on, encrypted or decrypted, with blocks from 1 on.
+def chachaApply(key: Array<Long>, nonce: Array<Long>, text: Array<Byte>, from: Int, count: Int): Array<Byte> = {
+  if(count == 0) return Array#empty()
+  val result: Array<Byte> = Array#new(count, 0BY)
+  val block: Array<Long> = Array#new(16, 0L)
+  mutable counter = 1L
+  mutable i = 0
+  while(i < count) {
+    chachaBlock(key, counter, nonce, block)
+    counter += 1L
+    mutable at = 0
+    while(at < 16 && i < count) {
+      mutable word = block[at]
+      mutable j = 0
+      while(j < 4 && i < count) {
+        result[i] = uint8((word ^ long(text[from + i])) & 255L)
+        word = word >> 8
+        i += 1
+        j += 1
+      }
+      at += 1
+    }
+  }
+  result
+}
+
+// Poly1305 of `extra` and of `count` bytes of `text` from `from` on, each
+// filled up to 16 bytes, and of their lengths. The numbers have five parts of
+// 26 bits.
+def polyTag(key: Array<Long>, nonce: Array<Long>, extra: Array<Byte>, text: Array<Byte>, from: Int, count: Int): Array<Byte> = {
+  val mask = 67108863L
+  val block: Array<Long> = Array#new(16, 0L)
+  chachaBlock(key, 0L, nonce, block)
+  val low = block[0] & 268435455L
+  val second = block[1] & 268435452L
+  val third = block[2] & 268435452L
+  val fourth = block[3] & 268435452L
+  val r0 = low & mask
+  val r1 = ((low >> 26) | (second << 6)) & mask
+  val r2 = ((second >> 20) | (third << 12)) & mask
+  val r3 = ((third >> 14) | (fourth << 18)) & mask
+  val r4 = fourth >> 8
+  mutable h0 = 0L
+  mutable h1 = 0L
+  mutable h2 = 0L
+  mutable h3 = 0L
+  mutable h4 = 0L
+  val extraBytes = (extra.size() + 15) / 16 * 16
+  val textBytes = (count + 15) / 16 * 16
+  val part: Array<Byte> = Array#new(16, 0BY)
+  mutable at = 0
+  while(at < extraBytes + textBytes + 16) {
+    mutable t0 = 0L
+    mutable t1 = 0L
+    mutable t2 = 0L
+    mutable t3 = 0L
+    if(at >= extraBytes && at + 16 <= extraBytes + count) {
+      val i = from + at - extraBytes
+      t0 = crypto32(text, i)
+      t1 = crypto32(text, i + 4)
+      t2 = crypto32(text, i + 8)
+      t3 = crypto32(text, i + 12)
+    } else if(at < extraBytes + textBytes) {
+      mutable j = 0
+      while(j < 16) {
+        part[j] = if(at < extraBytes) { if(at + j < extra.size()) extra[at + j] else 0BY }
+          else if(at - extraBytes + j < count) text[from + at - extraBytes + j] else 0BY
+        j += 1
+      }
+      t0 = crypto32(part, 0)
+      t1 = crypto32(part, 4)
+      t2 = crypto32(part, 8)
+      t3 = crypto32(part, 12)
+    } else {
+      t0 = long(extra.size())
+      t2 = long(count)
+    }
+    h0 += t0 & mask
+    h1 += ((t0 >> 26) | (t1 << 6)) & mask
+    h2 += ((t1 >> 20) | (t2 << 12)) & mask
+    h3 += ((t2 >> 14) | (t3 << 18)) & mask
+    h4 += (t3 >> 8) | 16777216L
+    val d0 = h0 * r0 + 5L * (h1 * r4 + h2 * r3 + h3 * r2 + h4 * r1)
+    val d1 = h0 * r1 + h1 * r0 + 5L * (h2 * r4 + h3 * r3 + h4 * r2) + (d0 >> 26)
+    val d2 = h0 * r2 + h1 * r1 + h2 * r0 + 5L * (h3 * r4 + h4 * r3) + (d1 >> 26)
+    val d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + 5L * h4 * r4 + (d2 >> 26)
+    val d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0 + (d3 >> 26)
+    h0 = (d0 & mask) + 5L * (d4 >> 26)
+    h1 = (d1 & mask) + (h0 >> 26)
+    h0 = h0 & mask
+    h2 = d2 & mask
+    h3 = d3 & mask
+    h4 = d4 & mask
+    at += 16
+  }
+  // Carry everything, twice around.
+  mutable round = 0
+  while(round < 2) {
+    h1 += h0 >> 26
+    h0 = h0 & mask
+    h2 += h1 >> 26
+    h1 = h1 & mask
+    h3 += h2 >> 26
+    h2 = h2 & mask
+    h4 += h3 >> 26
+    h3 = h3 & mask
+    h0 += 5L * (h4 >> 26)
+    h4 = h4 & mask
+    round += 1
+  }
+  h1 += h0 >> 26
+  h0 = h0 & mask
+  // Less 2^130 - 5 if it is at least that.
+  mutable g0 = h0 + 5L
+  mutable g1 = h1 + (g0 >> 26)
+  mutable g2 = h2 + (g1 >> 26)
+  mutable g3 = h3 + (g2 >> 26)
+  val g4 = h4 + (g3 >> 26) - 67108864L
+  val keep = g4 >> 63
+  val take = keep ^ -1L
+  h0 = (h0 & keep) | (g0 & mask & take)
+  h1 = (h1 & keep) | (g1 & mask & take)
+  h2 = (h2 & keep) | (g2 & mask & take)
+  h3 = (h3 & keep) | (g3 & mask & take)
+  h4 = (h4 & keep) | (g4 & mask & take)
+  val word = 4294967295L
+  val s0 = ((h0 | (h1 << 26)) & word) + block[4]
+  val s1 = (((h1 >> 6) | (h2 << 20)) & word) + block[5] + (s0 >> 32)
+  val s2 = (((h2 >> 12) | (h3 << 14)) & word) + block[6] + (s1 >> 32)
+  val s3 = (((h3 >> 18) | (h4 << 8)) & word) + block[7] + (s2 >> 32)
+  val tag: Array<Byte> = Array#empty()
+  foreach(sum in [s0, s1, s2, s3]) {
+    tag.push(uint8(sum & 255L))
+    tag.push(uint8((sum >> 8) & 255L))
+    tag.push(uint8((sum >> 16) & 255L))
+    tag.push(uint8((sum >> 24) & 255L))
+  }
+  tag
+}
+
+def chachaWords(bytes: Array<Byte>): Array<Long> = {
+  val words: Array<Long> = Array#empty()
+  mutable i = 0
+  while(i < bytes.size()) {
+    words.push(crypto32(bytes, i))
+    i += 4
+  }
+  words
+}
+
+// `text` encrypted, and the 16 bytes that prove it and `extra` genuine. A pair
+// of `key`, 32 bytes, and `nonce`, 12 bytes, must never be used twice.
+def chachaSeal(key: Array<Byte>, nonce: Array<Byte>, extra: Array<Byte>, text: Array<Byte>): Array<Byte> = {
+  val k = chachaWords(key)
+  val n = chachaWords(nonce)
+  val sealed = chachaApply(k, n, text, 0, text.size())
+  cryptoAppend(sealed, polyTag(k, n, extra, sealed, 0, sealed.size()))
+  sealed
+}
+
+// The text `chachaSeal` was given, or `None` if anything was changed.
+def chachaOpen(key: Array<Byte>, nonce: Array<Byte>, extra: Array<Byte>, sealed: Array<Byte>): Option<Array<Byte>> = {
+  val count = sealed.size() - 16
+  if(count < 0) return None
+  val k = chachaWords(key)
+  val n = chachaWords(nonce)
+  val tag = polyTag(k, n, extra, sealed, 0, count)
+  if(!cryptoEqual(tag, cryptoSlice(sealed, count, count + 16))) return None
+  Some(chachaApply(k, n, sealed, 0, count))
+}
+
+// ---------- AES-128-GCM --------------------------------------------------------------
+
+// The cipher works on four blocks at once, as eight words: word `b` holds bit
+// `b` of every byte, byte `i` of block `j` at position `16 * j + i`. There are
+// no tables, which would tell the key to whoever can watch the cache.
+
+// The products of 64 pairs of elements of the field with 256 elements.
+def aesMultiply(a: Array<Long>, b: Array<Long>, out: Array<Long>): Unit = {
+  val a0 = a[0]
+  val a1 = a[1]
+  val a2 = a[2]
+  val a3 = a[3]
+  val a4 = a[4]
+  val a5 = a[5]
+  val a6 = a[6]
+  val a7 = a[7]
+  val b0 = b[0]
+  val b1 = b[1]
+  val b2 = b[2]
+  val b3 = b[3]
+  val b4 = b[4]
+  val b5 = b[5]
+  val b6 = b[6]
+  val b7 = b[7]
+  val c0 = (a0 & b0)
+  val c1 = (a0 & b1) ^ (a1 & b0)
+  val c2 = (a0 & b2) ^ (a1 & b1) ^ (a2 & b0)
+  val c3 = (a0 & b3) ^ (a1 & b2) ^ (a2 & b1) ^ (a3 & b0)
+  val c4 = (a0 & b4) ^ (a1 & b3) ^ (a2 & b2) ^ (a3 & b1) ^ (a4 & b0)
+  val c5 = (a0 & b5) ^ (a1 & b4) ^ (a2 & b3) ^ (a3 & b2) ^ (a4 & b1) ^ (a5 & b0)
+  val c6 = (a0 & b6) ^ (a1 & b5) ^ (a2 & b4) ^ (a3 & b3) ^ (a4 & b2) ^ (a5 & b1) ^ (a6 & b0)
+  val c7 = (a0 & b7) ^ (a1 & b6) ^ (a2 & b5) ^ (a3 & b4) ^ (a4 & b3) ^ (a5 & b2) ^ (a6 & b1) ^ (a7 & b0)
+  val c8 = (a1 & b7) ^ (a2 & b6) ^ (a3 & b5) ^ (a4 & b4) ^ (a5 & b3) ^ (a6 & b2) ^ (a7 & b1)
+  val c9 = (a2 & b7) ^ (a3 & b6) ^ (a4 & b5) ^ (a5 & b4) ^ (a6 & b3) ^ (a7 & b2)
+  val c10 = (a3 & b7) ^ (a4 & b6) ^ (a5 & b5) ^ (a6 & b4) ^ (a7 & b3)
+  val c11 = (a4 & b7) ^ (a5 & b6) ^ (a6 & b5) ^ (a7 & b4)
+  val c12 = (a5 & b7) ^ (a6 & b6) ^ (a7 & b5)
+  val c13 = (a6 & b7) ^ (a7 & b6)
+  val c14 = (a7 & b7)
+  out[0] = c0 ^ c8 ^ c12 ^ c13
+  out[1] = c1 ^ c8 ^ c9 ^ c12 ^ c14
+  out[2] = c2 ^ c9 ^ c10 ^ c13
+  out[3] = c3 ^ c8 ^ c10 ^ c11 ^ c12 ^ c13 ^ c14
+  out[4] = c4 ^ c8 ^ c9 ^ c11 ^ c14
+  out[5] = c5 ^ c9 ^ c10 ^ c12
+  out[6] = c6 ^ c10 ^ c11 ^ c13
+  out[7] = c7 ^ c11 ^ c12 ^ c14
+}
+
+// The squares, `times` times over.
+def aesSquare(a: Array<Long>, times: Int, out: Array<Long>): Unit = {
+  mutable i = 0
+  while(i < 8) {
+    out[i] = a[i]
+    i += 1
+  }
+  mutable round = 0
+  while(round < times) {
+    val x0 = out[0]
+    val x1 = out[1]
+    val x2 = out[2]
+    val x3 = out[3]
+    val x4 = out[4]
+    val x5 = out[5]
+    val x6 = out[6]
+    val x7 = out[7]
+    out[0] = x0 ^ x4 ^ x6
+    out[1] = x4 ^ x6 ^ x7
+    out[2] = x1 ^ x5
+    out[3] = x4 ^ x5 ^ x6 ^ x7
+    out[4] = x2 ^ x4 ^ x7
+    out[5] = x5 ^ x6
+    out[6] = x3 ^ x5
+    out[7] = x6 ^ x7
+    round += 1
+  }
+}
+
+// Replace every byte by its value in the S-box: its inverse, which is its
+// 254th power, and then a fixed mixture of the bits.
+def aesSubstitute(s: Array<Long>): Unit = {
+  val x2: Array<Long> = Array#new(8, 0L)
+  val x3: Array<Long> = Array#new(8, 0L)
+  val x12: Array<Long> = Array#new(8, 0L)
+  val x15: Array<Long> = Array#new(8, 0L)
+  val x240: Array<Long> = Array#new(8, 0L)
+  val x252: Array<Long> = Array#new(8, 0L)
+  val x: Array<Long> = Array#new(8, 0L)
+  aesSquare(s, 1, x2)
+  aesMultiply(x2, s, x3)
+  aesSquare(x3, 2, x12)
+  aesMultiply(x12, x3, x15)
+  aesSquare(x15, 4, x240)
+  aesMultiply(x240, x12, x252)
+  aesMultiply(x252, x2, x)
+  mutable i = 0
+  while(i < 8) {
+    val mixed = x[i] ^ x[(i + 4) & 7] ^ x[(i + 5) & 7] ^ x[(i + 6) & 7] ^ x[(i + 7) & 7]
+    s[i] = if(((99 >> i) & 1) == 1) mixed ^ -1L else mixed
+    i += 1
+  }
+}
+
+def aesShiftRows(s: Array<Long>): Unit = {
+  mutable i = 0
+  while(i < 8) {
+    val x = s[i]
+    s[i] = (x & 1229782938247303441L) | ((x >> 4) & 153687682371944994L) | ((x << 12) & 2305878194122661888L) |
+      ((x >> 8) & 19140590478557252L) | ((x << 8) & 4899991162510656512L) | ((x >> 12) & 2251834173947912L) | ((x << 4) & -8610732401905072000L)
+    i += 1
+  }
+}
+
+def aesMixColumns(s: Array<Long>): Unit = {
+  val once: Array<Long> = Array#new(8, 0L)
+  val sum: Array<Long> = Array#new(8, 0L)
+  mutable i = 0
+  while(i < 8) {
+    val x = s[i]
+    // The next byte of the column, and the sum of the three others.
+    val next = ((x >> 1) & 8608480567731124087L) | ((x << 3) & -8608480567731124088L)
+    val pair = x ^ next
+    once[i] = pair
+    sum[i] = next ^ (((pair >> 2) & 3689348814741910323L) | ((pair << 2) & -3689348814741910324L))
+    i += 1
+  }
+  val top = once[7]
+  s[0] = sum[0] ^ top
+  s[1] = sum[1] ^ once[0] ^ top
+  s[2] = sum[2] ^ once[1]
+  s[3] = sum[3] ^ once[2] ^ top
+  s[4] = sum[4] ^ once[3] ^ top
+  s[5] = sum[5] ^ once[4]
+  s[6] = sum[6] ^ once[5]
+  s[7] = sum[7] ^ once[6]
+}
+
+// The 64 bytes at `from` as eight words, and back.
+def aesPack(bytes: Array<Byte>, from: Int, s: Array<Long>): Unit = {
+  mutable bit = 0
+  while(bit < 8) {
+    mutable word = 0L
+    mutable i = 63
+    while(i >= 0) {
+      word = (word << 1) | long((int(bytes[from + i]) >> bit) & 1)
+      i -= 1
+    }
+    s[bit] = word
+    bit += 1
+  }
+}
+
+def aesUnpack(s: Array<Long>, bytes: Array<Byte>): Unit = {
+  val s0 = s[0]
+  val s1 = s[1]
+  val s2 = s[2]
+  val s3 = s[3]
+  val s4 = s[4]
+  val s5 = s[5]
+  val s6 = s[6]
+  val s7 = s[7]
+  mutable i = 0
+  while(i < 64) {
+    bytes[i] = uint8(((s0 >> i) & 1L) | (((s1 >> i) & 1L) << 1) | (((s2 >> i) & 1L) << 2) | (((s3 >> i) & 1L) << 3) |
+      (((s4 >> i) & 1L) << 4) | (((s5 >> i) & 1L) << 5) | (((s6 >> i) & 1L) << 6) | (((s7 >> i) & 1L) << 7))
+    i += 1
+  }
+}
+
+// The eleven round keys, eight words each.
+def aesKeys(key: Array<Byte>): Array<Long> = {
+  val bytes: Array<Byte> = Array#empty()
+  cryptoAppend(bytes, key)
+  val s: Array<Long> = Array#new(8, 0L)
+  val part: Array<Byte> = Array#new(64, 0BY)
+  mutable constant = 1
+  while(bytes.size() < 176) {
+    val n = bytes.size()
+    mutable i = 0
+    while(i < 4) {
+      part[i] = bytes[n - 4 + (i + 1) % 4]
+      i += 1
+    }
+    aesPack(part, 0, s)
+    aesSubstitute(s)
+    aesUnpack(s, part)
+    i = 0
+    while(i < 16) {
+      val before = if(i < 4) int(part[i]) ^ (if(i == 0) constant else 0) else int(bytes[n + i - 4])
+      bytes.push(uint8(int(bytes[n - 16 + i]) ^ before))
+      i += 1
+    }
+    constant = if(constant == 128) 27 else constant * 2
+  }
+  val keys: Array<Long> = Array#empty()
+  mutable round = 0
+  while(round < 11) {
+    mutable i = 0
+    while(i < 64) {
+      part[i] = bytes[16 * round + i % 16]
+      i += 1
+    }
+    aesPack(part, 0, s)
+    i = 0
+    while(i < 8) {
+      keys.push(s[i])
+      i += 1
+    }
+    round += 1
+  }
+  keys
+}
+
+def aesAddKey(s: Array<Long>, keys: Array<Long>, round: Int): Unit = {
+  mutable i = 0
+  while(i < 8) {
+    s[i] = s[i] ^ keys[8 * round + i]
+    i += 1
+  }
+}
+
+// Encrypt the four blocks in `blocks`.
+def aesBlocks(keys: Array<Long>, blocks: Array<Byte>): Unit = {
+  val s: Array<Long> = Array#new(8, 0L)
+  aesPack(blocks, 0, s)
+  aesAddKey(s, keys, 0)
+  mutable round = 1
+  while(round < 11) {
+    aesSubstitute(s)
+    aesShiftRows(s)
+    if(round < 10) aesMixColumns(s)
+    aesAddKey(s, keys, round)
+    round += 1
+  }
+  aesUnpack(s, blocks)
+}
+
+// `count` bytes of `text` from `from` on, with the blocks from `counter` on.
+def aesApply(keys: Array<Long>, nonce: Array<Byte>, counter: Int, text: Array<Byte>, from: Int, count: Int): Array<Byte> = {
+  if(count == 0) return Array#empty()
+  val result: Array<Byte> = Array#new(count, 0BY)
+  val blocks: Array<Byte> = Array#new(64, 0BY)
+  mutable next = counter
+  mutable i = 0
+  while(i < count) {
+    mutable j = 0
+    while(j < 64) {
+      mutable k = 0
+      while(k < 12) {
+        blocks[j + k] = nonce[k]
+        k += 1
+      }
+      blocks[j + 12] = uint8((next >> 24) & 255)
+      blocks[j + 13] = uint8((next >> 16) & 255)
+      blocks[j + 14] = uint8((next >> 8) & 255)
+      blocks[j + 15] = uint8(next & 255)
+      next += 1
+      j += 16
+    }
+    aesBlocks(keys, blocks)
+    j = 0
+    while(j < 64 && i < count) {
+      result[i] = uint8(int(blocks[j]) ^ int(text[from + i]))
+      i += 1
+      j += 1
+    }
+  }
+  result
+}
+
+// The eight bytes at `i` of `bytes`, highest first, with zeros from `end` on.
+def ghashWord(bytes: Array<Byte>, i: Int, end: Int): Long = {
+  mutable word = 0L
+  mutable j = i
+  while(j < i + 8) {
+    word = (word << 8) | (if(j < end) long(bytes[j]) else 0L)
+    j += 1
+  }
+  word
+}
+
+def gcmTag(keys: Array<Long>, nonce: Array<Byte>, extra: Array<Byte>, text: Array<Byte>, from: Int, count: Int): Array<Byte> = {
+  val zeros: Array<Byte> = Array#new(64, 0BY)
+  aesBlocks(keys, zeros)
+  // The hash key times every power of x.
+  val powers: Array<Long> = Array#new(256, 0L)
+  mutable high = ghashWord(zeros, 0, 8)
+  mutable low = ghashWord(zeros, 8, 16)
+  mutable i = 0
+  while(i < 256) {
+    powers[i] = high
+    powers[i + 1] = low
+    val out = 0L - (low & 1L)
+    low = ((low >> 1) & 9223372036854775807L) | (high << 63)
+    high = ((high >> 1) & 9223372036854775807L) ^ (out & -2233785415175766016L)
+    i += 2
+  }
+  mutable y0 = 0L
+  mutable y1 = 0L
+  val extraBytes = (extra.size() + 15) / 16 * 16
+  val textBytes = (count + 15) / 16 * 16
+  mutable at = 0
+  while(at < extraBytes + textBytes + 16) {
+    if(at < extraBytes) {
+      y0 = y0 ^ ghashWord(extra, at, extra.size())
+      y1 = y1 ^ ghashWord(extra, at + 8, extra.size())
+    } else if(at < extraBytes + textBytes) {
+      y0 = y0 ^ ghashWord(text, from + at - extraBytes, from + count)
+      y1 = y1 ^ ghashWord(text, from + at - extraBytes + 8, from + count)
+    } else {
+      y0 = y0 ^ long(extra.size()) * 8L
+      y1 = y1 ^ long(count) * 8L
+    }
+    mutable z0 = 0L
+    mutable z1 = 0L
+    i = 0
+    while(i < 128) {
+      val take = y0 >> 63
+      y0 = y0 << 1
+      z0 = z0 ^ (powers[i] & take)
+      z1 = z1 ^ (powers[i + 1] & take)
+      i += 2
+    }
+    while(i < 256) {
+      val take = y1 >> 63
+      y1 = y1 << 1
+      z0 = z0 ^ (powers[i] & take)
+      z1 = z1 ^ (powers[i + 1] & take)
+      i += 2
+    }
+    y0 = z0
+    y1 = z1
+    at += 16
+  }
+  val hash: Array<Byte> = Array#empty()
+  i = 0
+  while(i < 16) {
+    hash.push(uint8(((if(i < 8) y0 else y1) >> (56 - i % 8 * 8)) & 255L))
+    i += 1
+  }
+  aesApply(keys, nonce, 1, hash, 0, 16)
+}
+
+// Like `chachaSeal`, with a key of 16 bytes.
+def aesSeal(key: Array<Byte>, nonce: Array<Byte>, extra: Array<Byte>, text: Array<Byte>): Array<Byte> = {
+  val keys = aesKeys(key)
+  val sealed = aesApply(keys, nonce, 2, text, 0, text.size())
+  cryptoAppend(sealed, gcmTag(keys, nonce, extra, sealed, 0, sealed.size()))
+  sealed
+}
+
+def aesOpen(key: Array<Byte>, nonce: Array<Byte>, extra: Array<Byte>, sealed: Array<Byte>): Option<Array<Byte>> = {
+  val count = sealed.size() - 16
+  if(count < 0) return None
+  val keys = aesKeys(key)
+  val tag = gcmTag(keys, nonce, extra, sealed, 0, count)
+  if(!cryptoEqual(tag, cryptoSlice(sealed, count, count + 16))) return None
+  Some(aesApply(keys, nonce, 2, sealed, 0, count))
+}
+
+// ---------- large numbers --------------------------------------------------------------
+
+// Numbers are arrays of 30-bit parts, lowest first, as many as the modulus has.
+// `one` and `square` are R and R * R for the R of Montgomery's multiplication,
+// 2 to the power of 30 times the number of parts.
+record CryptoModulus { n: Array<Long>; inverse: Long; one: Array<Long>; square: Array<Long> }
+
+// The number that `bytes` writes with the highest first, in `parts` parts.
+def bigOf(bytes: Array<Byte>, parts: Int): Array<Long> = {
+  val number: Array<Long> = Array#new(parts, 0L)
+  mutable bit = 0
+  mutable i = bytes.size() - 1
+  while(i >= 0) {
+    val at = bit / 30
+    val shifted = long(bytes[i]) << (bit % 30)
+    if(at < parts) {
+      number[at] = number[at] | (shifted & 1073741823L)
+      if(at + 1 < parts) { number[at + 1] = number[at + 1] | (shifted >> 30) }
+    }
+    bit += 8
+    i -= 1
+  }
+  number
+}
+
+def bigBytes(number: Array<Long>, count: Int): Array<Byte> = {
+  val bytes: Array<Byte> = Array#new(count, 0BY)
+  mutable i = 0
+  while(i < count) {
+    val at = i * 8 / 30
+    val shift = i * 8 % 30
+    val low = if(at < number.size()) number[at] >> shift else 0L
+    val high = if(shift > 22 && at + 1 < number.size()) number[at + 1] << (30 - shift) else 0L
+    bytes[count - 1 - i] = uint8((low | high) & 255L)
+    i += 1
+  }
+  bytes
+}
+
+def bigCopy(a: Array<Long>): Array<Long> = {
+  val copy: Array<Long> = Array#empty()
+  mutable i = 0
+  while(i < a.size()) {
+    copy.push(a[i])
+    i += 1
+  }
+  copy
+}
+
+// Whether a < b. For numbers that are no secret.
+def bigLess(a: Array<Long>, b: Array<Long>): Boolean = {
+  mutable i = a.size() - 1
+  while(i >= 0) {
+    if(a[i] != b[i]) return a[i] < b[i]
+    i -= 1
+  }
+  false
+}
+
+def bigIsZero(a: Array<Long>): Boolean = {
+  mutable all = 0L
+  mutable i = 0
+  while(i < a.size()) {
+    all = all | a[i]
+    i += 1
+  }
+  all == 0L
+}
+
+// `a` with `top` above it, less `n` if it is not smaller, into `a`.
+def bigReduce(a: Array<Long>, top: Long, n: Array<Long>): Unit = {
+  val size = n.size()
+  mutable borrow = 0L
+  mutable i = 0
+  while(i < size) {
+    borrow = (a[i] - n[i] + borrow) >> 30
+    i += 1
+  }
+  // All ones if `a` is at least `n`.
+  val take = ((top + borrow) >> 63) ^ -1L
+  borrow = 0L
+  i = 0
+  while(i < size) {
+    val d = a[i] - (n[i] & take) + borrow
+    a[i] = d & 1073741823L
+    borrow = d >> 30
+    i += 1
+  }
+}
+
+def modAdd(m: #CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> = {
+  val size = m.n.size()
+  val sum: Array<Long> = Array#new(size, 0L)
+  mutable carry = 0L
+  mutable i = 0
+  while(i < size) {
+    val d = a[i] + b[i] + carry
+    sum[i] = d & 1073741823L
+    carry = d >> 30
+    i += 1
+  }
+  bigReduce(sum, carry, m.n)
+  sum
+}
+
+def modSubtract(m: #CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> = {
+  val n = m.n
+  val size = n.size()
+  val result: Array<Long> = Array#new(size, 0L)
+  mutable borrow = 0L
+  mutable i = 0
+  while(i < size) {
+    val d = a[i] - b[i] + borrow
+    result[i] = d & 1073741823L
+    borrow = d >> 30
+    i += 1
+  }
+  val add = borrow
+  mutable carry = 0L
+  i = 0
+  while(i < size) {
+    val d = result[i] + (n[i] & add) + carry
+    result[i] = d & 1073741823L
+    carry = d >> 30
+    i += 1
+  }
+  result
+}
+
+// a * b / R.
+def modMultiply(m: #CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> = {
+  val mask = 1073741823L
+  val n = m.n
+  val inverse = m.inverse
+  val size = n.size()
+  val t: Array<Long> = Array#new(size, 0L)
+  mutable top = 0L
+  val b0 = b[0]
+  val n0 = n[0]
+  mutable i = 0
+  while(i < size) {
+    val u = a[i]
+    val first = t[0] + u * b0
+    val q = ((first & mask) * inverse) & mask
+    mutable carry = (first + q * n0) >> 30
+    mutable j = 1
+    while(j < size) {
+      val x = t[j] + u * b[j] + q * n[j] + carry
+      t[j - 1] = x & mask
+      carry = x >> 30
+      j += 1
+    }
+    val x = top + carry
+    t[size - 1] = x & mask
+    top = x >> 30
+    i += 1
+  }
+  bigReduce(t, top, n)
+  t
+}
+
+// For an odd modulus that uses its highest part.
+def cryptoModulus(n: Array<Long>): #CryptoModulus = {
+  // Each step doubles the number of correct bits.
+  mutable x = 1L
+  mutable i = 0
+  while(i < 5) {
+    x = (x * ((2L - ((n[0] * x) & 1073741823L)) & 1073741823L)) & 1073741823L
+    i += 1
+  }
+  val size = n.size()
+  val start: Array<Long> = Array#new(size, 0L)
+  start[0] = 1L
+  val half = #CryptoModulus(n, (0L - x) & 1073741823L, start, start)
+  mutable power = start
+  mutable one = start
+  i = 0
+  while(i < 60 * size) {
+    if(i == 30 * size) { one = power }
+    power = modAdd(half, power, power)
+    i += 1
+  }
+  #CryptoModulus(n, half.inverse, one, power)
+}
+
+def modEnter(m: #CryptoModulus, a: Array<Long>): Array<Long> = modMultiply(m, a, m.square)
+
+def modLeave(m: #CryptoModulus, a: Array<Long>): Array<Long> = {
+  val one: Array<Long> = Array#new(a.size(), 0L)
+  one[0] = 1L
+  modMultiply(m, a, one)
+}
+
+// `base` to the power of `exponent`, highest byte first and no secret.
+def modPower(m: #CryptoModulus, base: Array<Long>, exponent: Array<Byte>): Array<Long> = {
+  mutable result = m.one
+  foreach(byte in exponent) {
+    mutable bit = 7
+    while(bit >= 0) {
+      result = modMultiply(m, result, result)
+      if(((int(byte) >> bit) & 1) == 1) { result = modMultiply(m, result, base) }
+      bit -= 1
+    }
+  }
+  result
+}
+
+// 1 / a for a prime modulus: a to the power of the modulus less 2.
+def modInvert(m: #CryptoModulus, a: Array<Long>): Array<Long> = {
+  val size = m.n.size()
+  val less: Array<Long> = Array#new(size, 0L)
+  mutable borrow = -2L
+  mutable i = 0
+  while(i < size) {
+    val d = m.n[i] + borrow
+    less[i] = d & 1073741823L
+    borrow = d >> 30
+    i += 1
+  }
+  modPower(m, a, bigBytes(less, (30 * size + 7) / 8))
+}
+
+// ---------- X25519 (RFC 7748) --------------------------------------------------------
+
+def cryptoReversed(bytes: Array<Byte>): Array<Byte> = {
+  val result: Array<Byte> = Array#empty()
+  mutable i = bytes.size() - 1
+  while(i >= 0) {
+    result.push(bytes[i])
+    i -= 1
+  }
+  result
+}
+
+// The product of the secret number `scalar` and the point `u`, 32 bytes each.
+def x25519(scalar: Array<Byte>, u: Array<Byte>): Array<Byte> = {
+  val prime: Array<Byte> = Array#new(32, 255BY)
+  prime[0] = 127BY
+  prime[31] = 237BY
+  val p = bigOf(prime, 9)
+  val m = cryptoModulus(p)
+  val point = cryptoReversed(u)
+  point[0] = uint8(int(point[0]) & 127)
+  val start = bigOf(point, 9)
+  bigReduce(start, 0L, p)
+  val factor: Array<Long> = Array#new(9, 0L)
+  factor[0] = 121665L
+  val a24 = modEnter(m, factor)
+  val x1 = modEnter(m, start)
+  // Copies: the exchanges below write into them.
+  mutable x2 = bigCopy(m.one)
+  mutable z2: Array<Long> = Array#new(9, 0L)
+  mutable x3 = bigCopy(x1)
+  mutable z3 = bigCopy(m.one)
+  mutable swapped = 0L
+  mutable t = 254
+  while(t >= 0) {
+    val byte = int(scalar[t / 8])
+    val clamped = if(t < 8) byte & 248 else if(t >= 248) (byte & 127) | 64 else byte
+    val bit = long((clamped >> (t % 8)) & 1)
+    swapped = swapped ^ bit
+    modExchange(x2, x3, 0L - swapped)
+    modExchange(z2, z3, 0L - swapped)
+    swapped = bit
+    val a = modAdd(m, x2, z2)
+    val b = modSubtract(m, x2, z2)
+    val aa = modMultiply(m, a, a)
+    val bb = modMultiply(m, b, b)
+    val e = modSubtract(m, aa, bb)
+    val da = modMultiply(m, modSubtract(m, x3, z3), a)
+    val cb = modMultiply(m, modAdd(m, x3, z3), b)
+    val sum = modAdd(m, da, cb)
+    val difference = modSubtract(m, da, cb)
+    x3 = modMultiply(m, sum, sum)
+    z3 = modMultiply(m, x1, modMultiply(m, difference, difference))
+    x2 = modMultiply(m, aa, bb)
+    z2 = modMultiply(m, e, modAdd(m, aa, modMultiply(m, a24, e)))
+    t -= 1
+  }
+  modExchange(x2, x3, 0L - swapped)
+  modExchange(z2, z3, 0L - swapped)
+  cryptoReversed(bigBytes(modLeave(m, modMultiply(m, x2, modInvert(m, z2))), 32))
+}
+
+// Exchange `a` and `b` where `mask` is all ones, not where it is zero.
+def modExchange(a: Array<Long>, b: Array<Long>, mask: Long): Unit = {
+  mutable i = 0
+  while(i < a.size()) {
+    val difference = (a[i] ^ b[i]) & mask
+    a[i] = a[i] ^ difference
+    b[i] = b[i] ^ difference
+    i += 1
+  }
+}
+
+// The point that belongs to the secret `scalar`, for the other side.
+def x25519Public(scalar: Array<Byte>): Array<Byte> = {
+  val base: Array<Byte> = Array#new(32, 0BY)
+  base[0] = 9BY
+  x25519(scalar, base)
+}
+
+// ---------- signatures -------------------------------------------------------------------
+
+// Checking a signature handles nothing secret.
+
+def cryptoHash(bits: Int, bytes: Array<Byte>): Array<Byte> =
+  if(bits == 256) sha256(bytes) else if(bits == 384) sha384(bytes) else if(bits == 512) sha512(bytes)
+  else __fail("there is no SHA-#{bits}")
+
+def cryptoStrip(bytes: Array<Byte>): Array<Byte> = {
+  mutable i = 0
+  while(i < bytes.size() && bytes[i] == 0BY) { i += 1 }
+  cryptoSlice(bytes, i, bytes.size())
+}
+
+// The number of bits of the number in `bytes`, whose first byte is not 0.
+def cryptoBits(bytes: Array<Byte>): Int = {
+  if(bytes.size() == 0) return 0
+  mutable bits = 8 * bytes.size() - 8
+  mutable first = int(bytes[0])
+  while(first > 0) {
+    bits += 1
+    first = first >> 1
+  }
+  bits
+}
+
+// `signature` to the power of the public `exponent`, as many bytes as the
+// modulus has, or none for a key or a signature that cannot be right.
+def rsaPublic(modulus: Array<Byte>, exponent: Array<Byte>, signature: Array<Byte>): Array<Byte> = {
+  val n = cryptoStrip(modulus)
+  val e = cryptoStrip(exponent)
+  val bits = cryptoBits(n)
+  if(bits < 2048 || bits > 8192 || signature.size() != n.size() || (int(n[n.size() - 1]) & 1) == 0) return Array#empty()
+  if(e.size() == 0 || e.size() > 4 || (int(e[e.size() - 1]) & 1) == 0 || e.size() == 1 && e[0] == 1BY) return Array#empty()
+  val parts = (bits + 29) / 30
+  val number = bigOf(n, parts)
+  val s = bigOf(signature, parts)
+  if(!bigLess(s, number)) return Array#empty()
+  val m = cryptoModulus(number)
+  bigBytes(modLeave(m, modPower(m, modEnter(m, s), e)), n.size())
+}
+
+// RSASSA-PKCS1-v1_5 with SHA-`bits`.
+def rsaVerify(modulus: Array<Byte>, exponent: Array<Byte>, bits: Int, message: Array<Byte>, signature: Array<Byte>): Boolean = {
+  val found = rsaPublic(modulus, exponent, signature)
+  if(found.size() == 0) return false
+  val hash = cryptoHash(bits, message)
+  // The one encoding there is, put together and compared.
+  val kind = if(bits == 256) 1 else if(bits == 384) 2 else 3
+  val expected: Array<Byte> = Array#fromList([0BY, 1BY])
+  mutable i = found.size() - 22 - hash.size()
+  while(i > 0) {
+    expected.push(255BY)
+    i -= 1
+  }
+  expected.push(0BY)
+  foreach(byte in [48, 17 + hash.size(), 48, 13, 6, 9, 96, 134, 72, 1, 101, 3, 4, 2, kind, 5, 0, 4, hash.size()]) {
+    expected.push(uint8(byte))
+  }
+  cryptoAppend(expected, hash)
+  cryptoEqual(found, expected)
+}
+
+// RSASSA-PSS with SHA-`bits`, also for its mask, and a salt as long as the hash.
+def rsaPssVerify(modulus: Array<Byte>, exponent: Array<Byte>, bits: Int, message: Array<Byte>, signature: Array<Byte>): Boolean = {
+  val whole = rsaPublic(modulus, exponent, signature)
+  if(whole.size() == 0) return false
+  // The encoding has one bit less than the modulus.
+  val emBits = cryptoBits(cryptoStrip(modulus)) - 1
+  val size = (emBits + 7) / 8
+  if(whole.size() > size && whole[0] != 0BY) return false
+  val em = cryptoSlice(whole, whole.size() - size, whole.size())
+  val hash = cryptoHash(bits, message)
+  val hashBytes = hash.size()
+  val dbBytes = size - hashBytes - 1
+  if(dbBytes < hashBytes + 1 || em[size - 1] != 188BY) return false
+  val h = cryptoSlice(em, dbBytes, dbBytes + hashBytes)
+  val unused = 8 * size - emBits
+  if((int(em[0]) >> (8 - unused)) != 0) return false
+  // MGF1
+  val mask: Array<Byte> = Array#empty()
+  mutable counter = 0
+  while(mask.size() < dbBytes) {
+    val seed: Array<Byte> = Array#empty()
+    cryptoAppend(seed, h)
+    seed.push(0BY)
+    seed.push(0BY)
+    seed.push(uint8(counter >> 8))
+    seed.push(uint8(counter & 255))
+    cryptoAppend(mask, cryptoHash(bits, seed))
+    counter += 1
+  }
+  mutable i = 0
+  while(i < dbBytes) {
+    val byte = int(em[i]) ^ int(mask[i])
+    em[i] = uint8(if(i == 0) byte & (255 >> unused) else byte)
+    i += 1
+  }
+  i = 0
+  val saltAt = dbBytes - hashBytes
+  while(i < saltAt) {
+    if(int(em[i]) != (if(i == saltAt - 1) 1 else 0)) return false
+    i += 1
+  }
+  val last: Array<Byte> = Array#new(8, 0BY)
+  cryptoAppend(last, hash)
+  cryptoAppend(last, cryptoSlice(em, saltAt, dbBytes))
+  cryptoEqual(cryptoHash(bits, last), h)
+}
+
+// An elliptic curve y^2 = x^3 - 3x + b with a prime number of points.
+record EcCurve { bytes: Int; p: #CryptoModulus; n: #CryptoModulus; b: Array<Long>; x: Array<Long>; y: Array<Long> }
+
+// A point as (X / Z^2, Y / Z^3); Z is 0 for the one at infinity.
+record EcPoint { x: Array<Long>; y: Array<Long>; z: Array<Long> }
+
+def ecHex(text: String, parts: Int): Array<Long> = {
+  val bytes: Array<Byte> = Array#empty()
+  mutable i = 0
+  while(i < String#byteLength(text)) {
+    val high = String#byteAt(text, i)
+    val low = String#byteAt(text, i + 1)
+    bytes.push(uint8((if(high < 58) high - 48 else high - 87) * 16 + (if(low < 58) low - 48 else low - 87)))
+    i += 2
+  }
+  bigOf(bytes, parts)
+}
+
+def ecCurve(bytes: Int, p: String, n: String, b: String, x: String, y: String): #EcCurve = {
+  val parts = (8 * bytes + 29) / 30
+  val field = cryptoModulus(ecHex(p, parts))
+  val order = cryptoModulus(ecHex(n, parts))
+  #EcCurve(bytes, field, order, modEnter(field, ecHex(b, parts)), modEnter(field, ecHex(x, parts)), modEnter(field, ecHex(y, parts)))
+}
+
+def curveP256(): #EcCurve = ecCurve(32,
+  "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+  "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+  "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
+  "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+  "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+
+def curveP384(): #EcCurve = ecCurve(48,
+  "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
+  "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
+  "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
+  "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+  "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")
+
+def ecDouble(p: #CryptoModulus, a: #EcPoint): #EcPoint = {
+  if(bigIsZero(a.z)) return a
+  val zz = modMultiply(p, a.z, a.z)
+  val yy = modMultiply(p, a.y, a.y)
+  val s = modMultiply(p, a.x, yy)
+  val part = modMultiply(p, modSubtract(p, a.x, zz), modAdd(p, a.x, zz))
+  val slope = modAdd(p, part, modAdd(p, part, part))
+  val s2 = modAdd(p, s, s)
+  val s4 = modAdd(p, s2, s2)
+  val x = modSubtract(p, modMultiply(p, slope, slope), modAdd(p, s4, s4))
+  val y4 = modMultiply(p, yy, yy)
+  val y8 = modAdd(p, y4, y4)
+  val y16 = modAdd(p, y8, y8)
+  val y = modSubtract(p, modMultiply(p, slope, modSubtract(p, s4, x)), modAdd(p, y16, y16))
+  val yz = modMultiply(p, a.y, a.z)
+  #EcPoint(x, y, modAdd(p, yz, yz))
+}
+
+def ecAdd(p: #CryptoModulus, a: #EcPoint, b: #EcPoint): #EcPoint = {
+  if(bigIsZero(a.z)) return b
+  if(bigIsZero(b.z)) return a
+  val za = modMultiply(p, a.z, a.z)
+  val zb = modMultiply(p, b.z, b.z)
+  val ua = modMultiply(p, a.x, zb)
+  val sa = modMultiply(p, a.y, modMultiply(p, zb, b.z))
+  val h = modSubtract(p, modMultiply(p, b.x, za), ua)
+  val r = modSubtract(p, modMultiply(p, b.y, modMultiply(p, za, a.z)), sa)
+  if(bigIsZero(h)) return if(bigIsZero(r)) ecDouble(p, a) else #EcPoint(p.one, p.one, h)
+  val hh = modMultiply(p, h, h)
+  val hhh = modMultiply(p, hh, h)
+  val v = modMultiply(p, ua, hh)
+  val x = modSubtract(p, modSubtract(p, modMultiply(p, r, r), hhh), modAdd(p, v, v))
+  val y = modSubtract(p, modMultiply(p, r, modSubtract(p, v, x)), modMultiply(p, sa, hhh))
+  #EcPoint(x, y, modMultiply(p, h, modMultiply(p, a.z, b.z)))
+}
+
+// ECDSA. `key` is a point as its two coordinates behind a 4, `r` and `s` are
+// the two numbers of the signature.
+def ecdsaVerify(c: #EcCurve, key: Array<Byte>, hash: Array<Byte>, r: Array<Byte>, s: Array<Byte>): Boolean = {
+  val p = c.p
+  val n = c.n
+  val parts = p.n.size()
+  if(key.size() != 2 * c.bytes + 1 || key[0] != 4BY) return false
+  val shortR = cryptoStrip(r)
+  val shortS = cryptoStrip(s)
+  if(shortR.size() > c.bytes || shortS.size() > c.bytes) return false
+  val rNumber = bigOf(shortR, parts)
+  val sNumber = bigOf(shortS, parts)
+  if(bigIsZero(rNumber) || bigIsZero(sNumber) || !bigLess(rNumber, n.n) || !bigLess(sNumber, n.n)) return false
+  val keyX = bigOf(cryptoSlice(key, 1, c.bytes + 1), parts)
+  val keyY = bigOf(cryptoSlice(key, c.bytes + 1, 2 * c.bytes + 1), parts)
+  if(!bigLess(keyX, p.n) || !bigLess(keyY, p.n)) return false
+  val x = modEnter(p, keyX)
+  val y = modEnter(p, keyY)
+  // On the curve?
+  val cube = modMultiply(p, modMultiply(p, x, x), x)
+  val right = modAdd(p, modSubtract(p, cube, modAdd(p, x, modAdd(p, x, x))), c.b)
+  if(!bigIsZero(modSubtract(p, modMultiply(p, y, y), right))) return false
+  // The leftmost bits of the hash, as many as the order has.
+  val h = bigOf(if(hash.size() > c.bytes) cryptoSlice(hash, 0, c.bytes) else hash, parts)
+  bigReduce(h, 0L, n.n)
+  val w = modInvert(n, modEnter(n, sNumber))
+  val u1 = bigBytes(modMultiply(n, h, w), c.bytes)
+  val u2 = bigBytes(modMultiply(n, rNumber, w), c.bytes)
+  val base = #EcPoint(c.x, c.y, p.one)
+  val point = #EcPoint(x, y, p.one)
+  val both = ecAdd(p, base, point)
+  mutable sum = #EcPoint(p.one, p.one, Array#new(parts, 0L))
+  mutable i = 0
+  while(i < 8 * c.bytes) {
+    sum = ecDouble(p, sum)
+    val one = (int(u1[i / 8]) >> (7 - i % 8)) & 1
+    val two = (int(u2[i / 8]) >> (7 - i % 8)) & 1
+    if(one + two == 2) { sum = ecAdd(p, sum, both) }
+    else if(one == 1) { sum = ecAdd(p, sum, base) }
+    else if(two == 1) { sum = ecAdd(p, sum, point) }
+    i += 1
+  }
+  if(bigIsZero(sum.z)) return false
+  val inverse = modInvert(p, sum.z)
+  val found = modLeave(p, modMultiply(p, sum.x, modMultiply(p, inverse, inverse)))
+  bigReduce(found, 0L, n.n)
+  mutable different = 0L
+  i = 0
+  while(i < parts) {
+    different = different | (found[i] ^ rNumber[i])
+    i += 1
+  }
+  different == 0L
+}

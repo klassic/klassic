@@ -1,0 +1,15 @@
+// ---------- Linux and macOS ------------------------------------------------------------------
+
+// The PEM file with the authorities this system trusts, or the one that
+// SSL_CERT_FILE names.
+def tlsSystemRoots(): String = {
+  val given = if(Environment#exists("SSL_CERT_FILE")) Environment#get("SSL_CERT_FILE") else ""
+  if(given != "") return FileInput#all(given)
+  foreach(path in ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"]) {
+    if(FileOutput#exists(path)) return FileInput#all(path)
+  }
+  __fail("TLS: this system has no list of trusted authorities; SSL_CERT_FILE can name one")
+}
+
+def tlsSystemTrust(chain: Array<Array<Byte>>, name: String, address: String): Unit =
+  __fail("TLS: the list of trusted authorities is empty")

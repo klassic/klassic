@@ -33,6 +33,14 @@ impl NetCall {
             "close" => (NetCall::Close, 1),
             "lookup" => (NetCall::Lookup, 4),
             "forget" => (NetCall::Forget, 1),
+            "random" => (NetCall::Random, 2),
+            "openStore" => (NetCall::OpenStore, 5),
+            "addCertificate" => (NetCall::AddCertificate, 6),
+            "buildChain" => (NetCall::BuildChain, 8),
+            "checkChain" => (NetCall::CheckChain, 4),
+            "freeChain" => (NetCall::FreeChain, 1),
+            "freeCertificate" => (NetCall::FreeCertificate, 1),
+            "closeStore" => (NetCall::CloseStore, 2),
             _ => return None,
         })
     }

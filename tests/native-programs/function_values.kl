@@ -57,3 +57,15 @@ val buttons = [
 foreach(b in buttons) println(pressTwice(b) + " " + b.width())
 val press = head(buttons).press
 println(press(7))
+
+// A function in a field that is called like a method of another type.
+record Brake { halt: () => Int }
+record Train { brakes: Array<#Brake>; length: Int }
+extension(this: #Train) {
+  def halt(): Int = if(this.brakes.size() > 0) this.brakes[0].halt() else this.length
+}
+println(#Train(Array#fromList([#Brake(() => 7)]), 3).halt())
+
+// The elements of an array that no program part ever fills.
+val noBrakes = #Train(Array#empty(), 3)
+println(if(noBrakes.brakes.size() > 0) noBrakes.brakes[0].halt() else noBrakes.length)

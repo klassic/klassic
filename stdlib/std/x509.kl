@@ -1,0 +1,416 @@
+module std.x509
+
+import std.crypto.{cryptoAppend, cryptoEqual, cryptoHash, cryptoSlice, curveP256, curveP384, ecdsaVerify, rsaVerify}
+import std.encoding.{fromBase64, toHex}
+import std.result.{attempt}
+import std.time.{millisOf}
+
+// Certificates (RFC 5280), as far as a client needs them to know who answers.
+
+// `usage` has bit `i` for use `i` of the key, and is -1 without a word on it.
+// `pathLength` is how many certificates of authorities may follow, or -1.
+// `names` are in lower case, `addresses` in hexadecimal. A key of kind 1 is an
+// RSA modulus and exponent, one of kind 256 or 384 a point of that curve.
+record Certificate {
+  der: Array<Byte>
+  tbsFrom: Int
+  tbsTo: Int
+  signatureKind: String
+  signature: Array<Byte>
+  issuer: Array<Byte>
+  subject: Array<Byte>
+  notBefore: Long
+  notAfter: Long
+  keyKind: Int
+  key: Array<Byte>
+  exponent: Array<Byte>
+  isAuthority: Boolean
+  pathLength: Int
+  usage: Int
+  forServers: Boolean
+  names: Array<String>
+  addresses: Array<String>
+  permitted: Array<String>
+  excluded: Array<String>
+  understood: Boolean
+}
+
+// ---------- DER -------------------------------------------------------------------
+
+// The value of tag `tag` in the bytes from `from` to `to`.
+record DerItem { tag: Int; start: Int; from: Int; to: Int }
+
+def derFail(): 'a = __fail("the certificate is damaged")
+
+// The item at `at`, which must end by `end`.
+def derItem(bytes: Array<Byte>, at: Int, end: Int): #DerItem = {
+  if(at < 0 || end > bytes.size() || at + 2 > end) derFail()
+  val tag = int(bytes[at])
+  if((tag & 31) == 31) derFail()
+  val first = int(bytes[at + 1])
+  mutable from = at + 2
+  mutable length = first
+  if(first >= 128) {
+    val count = first - 128
+    if(count == 0 || count > 3 || from + count > end) derFail()
+    length = 0
+    mutable i = 0
+    while(i < count) {
+      length = length * 256 + int(bytes[from + i])
+      i += 1
+    }
+    from += count
+    if(length < 128) derFail()
+  }
+  if(length > end - from) derFail()
+  #DerItem(tag, at, from, from + length)
+}
+
+def derExpect(bytes: Array<Byte>, at: Int, end: Int, tag: Int): #DerItem = {
+  val item = derItem(bytes, at, end)
+  if(item.tag != tag) derFail()
+  item
+}
+
+// The items inside of `outer`.
+def derInside(bytes: Array<Byte>, outer: #DerItem): Array<#DerItem> = {
+  val items: Array<#DerItem> = Array#empty()
+  mutable at = outer.from
+  while(at < outer.to) {
+    val item = derItem(bytes, at, outer.to)
+    items.push(item)
+    at = item.to
+  }
+  items
+}
+
+def derHex(bytes: Array<Byte>, item: #DerItem): String = toHex(cryptoSlice(bytes, item.from, item.to))
+
+def derText(bytes: Array<Byte>, item: #DerItem): String = {
+  val parts: Array<String> = Array#empty()
+  mutable i = item.from
+  while(i < item.to) {
+    val c = int(bytes[i])
+    // A name with anything else in it matches nothing.
+    if(c <= 32 || c >= 127) return "?"
+    parts.push(__stringOfBytes(long(c), 1))
+    i += 1
+  }
+  toLowerCase(join(parts.toList(), ""))
+}
+
+// The whole bytes of a BIT STRING.
+def derBits(bytes: Array<Byte>, item: #DerItem): Array<Byte> = {
+  if(item.tag != 3 || item.to == item.from || bytes[item.from] != 0BY) derFail()
+  cryptoSlice(bytes, item.from + 1, item.to)
+}
+
+def derTime(bytes: Array<Byte>, item: #DerItem): Long = {
+  val digits: Array<Int> = Array#empty()
+  mutable i = item.from
+  while(i < item.to - 1) {
+    val digit = int(bytes[i]) - 48
+    if(digit < 0 || digit > 9) derFail()
+    digits.push(digit)
+    i += 1
+  }
+  val short = item.tag == 23
+  if(!short && item.tag != 24 || digits.size() != (if(short) 12 else 14) || bytes[item.to - 1] != 90BY) derFail()
+  def pair(at: Int): Int = digits[at] * 10 + digits[at + 1]
+  val at = if(short) 2 else 4
+  val year = if(!short) pair(0) * 100 + pair(2) else if(pair(0) < 50) 2000 + pair(0) else 1900 + pair(0)
+  if(pair(at) < 1 || pair(at) > 12 || pair(at + 2) < 1 || pair(at + 2) > 31 || pair(at + 4) > 23 || pair(at + 6) > 59) derFail()
+  millisOf(year, pair(at), pair(at + 2), pair(at + 4), pair(at + 6)) + long(pair(at + 8)) * 1000L
+}
+
+// ---------- certificates -------------------------------------------------------------
+
+def certificateSignatureKind(oid: String): String =
+  if(oid == "2a864886f70d01010b") "rsa256"
+  else if(oid == "2a864886f70d01010c") "rsa384"
+  else if(oid == "2a864886f70d01010d") "rsa512"
+  else if(oid == "2a8648ce3d040302") "ecdsa256"
+  else if(oid == "2a8648ce3d040303") "ecdsa384"
+  else if(oid == "2a8648ce3d040304") "ecdsa512"
+  else ""
+
+// Read a certificate. Fails if `der` is not one.
+def parseCertificate(der: Array<Byte>): #Certificate = {
+  val whole = derExpect(der, 0, der.size(), 48)
+  if(whole.to != der.size()) derFail()
+  val outer = derInside(der, whole)
+  if(outer.size() != 3 || outer[0].tag != 48 || outer[1].tag != 48) derFail()
+  val tbs = outer[0]
+  val parts = derInside(der, tbs)
+  // The version is missing in version 1.
+  val base = if(parts.size() > 0 && parts[0].tag == 160) 1 else 0
+  if(parts.size() < base + 6) derFail()
+  mutable i = base
+  while(i < base + 6) {
+    if(parts[i].tag != (if(i == base) 2 else 48)) derFail()
+    i += 1
+  }
+  // The algorithm stands in two places, of which only one is signed.
+  val inner = parts[base + 1]
+  if(!cryptoEqual(cryptoSlice(der, inner.start, inner.to), cryptoSlice(der, outer[1].start, outer[1].to))) derFail()
+  val algorithm = derExpect(der, inner.from, inner.to, 6)
+  val issuer = parts[base + 2]
+  val dates = derInside(der, parts[base + 3])
+  if(dates.size() != 2) derFail()
+  val subject = parts[base + 4]
+
+  val spki = derInside(der, parts[base + 5])
+  if(spki.size() != 2 || spki[0].tag != 48) derFail()
+  val keyAlgorithm = derInside(der, spki[0])
+  if(keyAlgorithm.size() == 0) derFail()
+  mutable keyKind = 0
+  mutable key: Array<Byte> = derBits(der, spki[1])
+  mutable exponent: Array<Byte> = Array#empty()
+  val keyOid = derHex(der, keyAlgorithm[0])
+  if(keyOid == "2a864886f70d010101") {
+    val numbers = derInside(key, derExpect(key, 0, key.size(), 48))
+    if(numbers.size() != 2 || numbers[0].tag != 2 || numbers[1].tag != 2) derFail()
+    keyKind = 1
+    exponent = cryptoSlice(key, numbers[1].from, numbers[1].to)
+    key = cryptoSlice(key, numbers[0].from, numbers[0].to)
+  } else if(keyOid == "2a8648ce3d0201" && keyAlgorithm.size() == 2) {
+    val curve = derHex(der, keyAlgorithm[1])
+    if(curve == "2a8648ce3d030107") { keyKind = 256 }
+    else if(curve == "2b81040022") { keyKind = 384 }
+  }
+
+  mutable isAuthority = false
+  mutable pathLength = -1
+  mutable usage = -1
+  mutable forServers = true
+  mutable understood = true
+  val names: Array<String> = Array#empty()
+  val addresses: Array<String> = Array#empty()
+  val permitted: Array<String> = Array#empty()
+  val excluded: Array<String> = Array#empty()
+  i = base + 6
+  while(i < parts.size()) {
+    if(parts[i].tag == 163) {
+      val list = derExpect(der, parts[i].from, parts[i].to, 48)
+      val seen: Array<String> = Array#empty()
+      mutable e = 0
+      val extensions = derInside(der, list)
+      while(e < extensions.size()) {
+        val fields = derInside(der, extensions[e])
+        if(fields.size() < 2 || fields[0].tag != 6) derFail()
+        val oid = derHex(der, fields[0])
+        if(contains(seen.toList(), oid)) derFail()
+        seen.push(oid)
+        val critical = fields.size() == 3 && fields[1].tag == 1 && der[fields[1].from] != 0BY
+        val last = fields[fields.size() - 1]
+        if(last.tag != 4) derFail()
+        if(oid == "551d13") {
+          val constraints = derInside(der, derExpect(der, last.from, last.to, 48))
+          mutable c = 0
+          while(c < constraints.size()) {
+            val item = constraints[c]
+            if(item.tag == 1) { isAuthority = der[item.from] != 0BY }
+            else if(item.tag == 2 && item.to == item.from + 1 && int(der[item.from]) < 128) { pathLength = int(der[item.from]) }
+            else derFail()
+            c += 1
+          }
+        } else if(oid == "551d0f") {
+          val bits = derExpect(der, last.from, last.to, 3)
+          usage = 0
+          mutable bit = 0
+          while(bit < 8 && bits.to > bits.from + 1) {
+            if(((int(der[bits.from + 1]) >> (7 - bit)) & 1) == 1) { usage = usage | (1 << bit) }
+            bit += 1
+          }
+        } else if(oid == "551d25") {
+          forServers = false
+          val uses = derInside(der, derExpect(der, last.from, last.to, 48))
+          mutable u = 0
+          while(u < uses.size()) {
+            val use = derHex(der, uses[u])
+            if(use == "2b06010505070301" || use == "551d2500") { forServers = true }
+            u += 1
+          }
+        } else if(oid == "551d11") {
+          val all = derInside(der, derExpect(der, last.from, last.to, 48))
+          mutable n = 0
+          while(n < all.size()) {
+            if(all[n].tag == 130) { names.push(derText(der, all[n])) }
+            else if(all[n].tag == 135) { addresses.push(derHex(der, all[n])) }
+            n += 1
+          }
+        } else if(oid == "551d1e") {
+          val groups = derInside(der, derExpect(der, last.from, last.to, 48))
+          mutable g = 0
+          while(g < groups.size()) {
+            val trees = derInside(der, groups[g])
+            mutable t = 0
+            while(t < trees.size()) {
+              val name = derItem(der, trees[t].from, trees[t].to)
+              // Kinds of names other than DNS and directory names: see `certificateAllows`.
+              val text = if(name.tag == 130) derText(der, name) else if(name.tag == 135) "address" else "other"
+              if(groups[g].tag == 160) { permitted.push(text) } else { excluded.push(text) }
+              t += 1
+            }
+            g += 1
+          }
+        } else if(critical) { understood = false }
+        e += 1
+      }
+    }
+    i += 1
+  }
+  #Certificate(der, tbs.start, tbs.to, certificateSignatureKind(derHex(der, algorithm)), derBits(der, outer[2]),
+    cryptoSlice(der, issuer.start, issuer.to), cryptoSlice(der, subject.start, subject.to),
+    derTime(der, dates[0]), derTime(der, dates[1]), keyKind, key, exponent, isAuthority, pathLength, usage, forServers,
+    names, addresses, permitted, excluded, understood)
+}
+
+// The two numbers of an ECDSA signature.
+def ecdsaCheck(keyKind: Int, key: Array<Byte>, bits: Int, message: Array<Byte>, signature: Array<Byte>): Boolean = {
+  val whole = derExpect(signature, 0, signature.size(), 48)
+  val numbers = derInside(signature, whole)
+  if(whole.to != signature.size() || numbers.size() != 2 || numbers[0].tag != 2 || numbers[1].tag != 2) return false
+  val r = cryptoSlice(signature, numbers[0].from, numbers[0].to)
+  val s = cryptoSlice(signature, numbers[1].from, numbers[1].to)
+  if(r.size() == 0 || s.size() == 0 || int(r[0]) >= 128 || int(s[0]) >= 128) return false
+  ecdsaVerify(if(keyKind == 256) curveP256() else curveP384(), key, cryptoHash(bits, message), r, s)
+}
+
+// Whether the key of `issuer` signed `c`.
+def certificateSignedBy(c: #Certificate, issuer: #Certificate): Boolean = {
+  val message = cryptoSlice(c.der, c.tbsFrom, c.tbsTo)
+  if(c.signatureKind == "") return false
+  val isRsa = startsWith(c.signatureKind, "rsa")
+  val bits = if(endsWith(c.signatureKind, "256")) 256 else if(endsWith(c.signatureKind, "384")) 384 else 512
+  if(isRsa) issuer.keyKind == 1 && rsaVerify(issuer.key, issuer.exponent, bits, message, c.signature)
+  else issuer.keyKind > 1 && ecdsaCheck(issuer.keyKind, issuer.key, bits, message, c.signature)
+}
+
+// Whether a certificate for `pattern` is one for `host`, both in lower case. A
+// `*` stands for the whole first part of a name.
+def certificateNameFits(pattern: String, host: String): Boolean = {
+  if(!startsWith(pattern, "*.")) return pattern == host && pattern != ""
+  val rest = String#byteSlice(pattern, 1, String#byteLength(pattern))
+  val dot = String#byteIndexOf(host, ".")
+  dot > 0 && String#byteIndexOf(String#byteSlice(rest, 1, String#byteLength(rest)), ".") > 0 &&
+    String#byteSlice(host, dot, String#byteLength(host)) == rest
+}
+
+// Whether `c` is for `host`. `address` is not empty when the host is an IP
+// address: its bytes in hexadecimal.
+def certificateIsFor(c: #Certificate, host: String, address: String): Boolean =
+  if(address != "") contains(c.addresses.toList(), address)
+  else {
+    foreach(name in c.names.toList()) { if(certificateNameFits(name, host)) return true }
+    false
+  }
+
+def certificateIsUnder(name: String, tree: String): Boolean = {
+  val bare = if(startsWith(tree, ".")) String#byteSlice(tree, 1, String#byteLength(tree)) else tree
+  bare == "" || name == bare || endsWith(name, "." + bare)
+}
+
+// Whether the authority `issuer` may vouch for the names in `leaf`.
+def certificateAllows(issuer: #Certificate, leaf: #Certificate): Boolean = {
+  val permitted = issuer.permitted.toList()
+  val excluded = issuer.excluded.toList()
+  if(isEmpty(permitted) && isEmpty(excluded)) return true
+  // Ranges of addresses are not looked at, so nothing is allowed where some are.
+  if(leaf.addresses.size() > 0 && (contains(permitted, "address") || contains(excluded, "address"))) return false
+  foreach(name in leaf.names.toList()) {
+    mutable limited = false
+    mutable inside = false
+    foreach(tree in permitted) {
+      if(tree != "address" && tree != "other") {
+        limited = true
+        if(certificateIsUnder(name, tree)) { inside = true }
+      }
+    }
+    if(limited && !inside) return false
+    // A name with `*` covers what it may not if the tree starts below it.
+    val wide = if(startsWith(name, "*.")) String#byteSlice(name, 2, String#byteLength(name)) else ""
+    foreach(tree in excluded) {
+      if(tree != "address" && tree != "other") {
+        if(certificateIsUnder(name, tree) || wide != "" && certificateIsUnder(tree, wide)) return false
+      }
+    }
+  }
+  true
+}
+
+// ---------- trust ----------------------------------------------------------------------
+
+def certificateIsCurrent(c: #Certificate, now: Long): Boolean = c.notBefore <= now && now <= c.notAfter
+
+// Whether `issuer`, with `below` authorities between it and the server, may
+// have signed `c` and has.
+def certificateVouches(issuer: #Certificate, c: #Certificate, leaf: #Certificate, below: Int, now: Long): Boolean =
+  cryptoEqual(issuer.subject, c.issuer) && issuer.isAuthority && certificateIsCurrent(issuer, now) && issuer.understood &&
+  (issuer.usage < 0 || (issuer.usage & 32) != 0) && (issuer.pathLength < 0 || issuer.pathLength >= below) &&
+  issuer.forServers && certificateAllows(issuer, leaf) && attempt(() => certificateSignedBy(c, issuer)) match {
+    case Ok(signed) => signed
+    case Err(_) => false
+  }
+
+// Whether signatures lead from `c` over `others` to one of `roots`. `budget`
+// holds how many steps may still be tried.
+def certificateIsTrusted(c: #Certificate, leaf: #Certificate, below: Int, others: Array<#Certificate>, roots: Array<#Certificate>, now: Long, budget: Array<Int>): Boolean = {
+  mutable i = 0
+  while(i < roots.size()) {
+    if(certificateVouches(roots[i], c, leaf, below, now)) return true
+    i += 1
+  }
+  if(below >= 6) return false
+  i = 0
+  while(i < others.size()) {
+    val next = others[i]
+    i += 1
+    if(!cryptoEqual(next.der, c.der) && cryptoEqual(next.subject, c.issuer)) {
+      budget[0] = budget[0] - 1
+      if(budget[0] < 0) return false
+      if(certificateVouches(next, c, leaf, below, now) && certificateIsTrusted(next, leaf, below + 1, others, roots, now, budget)) return true
+    }
+  }
+  false
+}
+
+// The certificates in the text of a PEM file. One that cannot be read is left out.
+def pemCertificates(text: String): Array<#Certificate> = {
+  val found: Array<#Certificate> = Array#empty()
+  mutable lines: Array<String> = Array#empty()
+  mutable inside = false
+  foreach(line in split(text, "\n")) {
+    if(startsWith(line, "-----BEGIN CERTIFICATE-----")) {
+      inside = true
+      lines = Array#empty()
+    } else if(startsWith(line, "-----END CERTIFICATE-----") && inside) {
+      inside = false
+      val body = join(lines.toList(), "")
+      attempt(() => parseCertificate(fromBase64(body))) match {
+        case Ok(c) => found.push(c)
+        case Err(_) => ()
+      }
+    } else if(inside) { lines.push(trim(line)) }
+  }
+  found
+}
+
+// Fail unless the server certificate, the first in `chain`, is one for `host`
+// (or for `address`, see `certificateIsFor`) that `roots` vouch for at the
+// time `now`.
+def checkCertificates(chain: Array<#Certificate>, roots: Array<#Certificate>, host: String, address: String, now: Long): Unit = {
+  val leaf = chain[0]
+  if(!certificateIsFor(leaf, host, address)) __fail("the certificate of the server is not for `#{host}`")
+  if(now > leaf.notAfter) __fail("the certificate of the server has expired")
+  if(now < leaf.notBefore) __fail("the certificate of the server is not valid yet")
+  if(!leaf.forServers || !leaf.understood || leaf.usage >= 0 && (leaf.usage & 1) == 0) __fail("the certificate of the server is for something else")
+  mutable i = 0
+  while(i < roots.size()) {
+    if(cryptoEqual(roots[i].der, leaf.der)) return ()
+    i += 1
+  }
+  if(!certificateIsTrusted(leaf, leaf, 0, chain, roots, now, Array#fromList([32]))) {
+    __fail("nobody this system trusts vouches for the certificate of the server")
+  }
+}

@@ -151,6 +151,16 @@ pub(crate) enum BranchKind {
     CompareNonZero(Reg),
 }
 
+impl BranchKind {
+    /// Whether arm64 has only 19 bits for how far it goes.
+    pub(crate) fn is_short(&self) -> bool {
+        matches!(
+            self,
+            Self::Conditional(_) | Self::CompareZero(_) | Self::CompareNonZero(_)
+        )
+    }
+}
+
 /// An operating-system call. Arguments go in `x0..` in the order given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OsCall {
@@ -221,6 +231,8 @@ pub(crate) enum OsCall {
     SocketOption,
     /// (socket, direction)
     Shutdown,
+    /// (buffer, bytes, flags)
+    Random,
 }
 
 /// What `std.net` asks of the system. The arguments are the C functions'.
@@ -248,6 +260,17 @@ pub(crate) enum NetCall {
     Lookup,
     /// `freeaddrinfo`
     Forget,
+    /// (buffer, bytes): fill it with numbers nobody can guess, 256 at most
+    Random,
+    // How `std.tls` has Windows judge a server's certificate: functions of
+    // `crypt32.dll`, whose answers are as they are.
+    OpenStore,
+    AddCertificate,
+    BuildChain,
+    CheckChain,
+    FreeChain,
+    FreeCertificate,
+    CloseStore,
 }
 
 /// `PROT_READ | PROT_WRITE`.
@@ -392,6 +415,9 @@ pub(crate) trait Machine: Sized {
     fn jump_placeholder(&mut self) -> usize;
     fn patch_jump(&mut self, at: usize, label: Label);
     fn ret(&mut self);
+    /// Called between instructions that do not depend on their distance, often
+    /// enough for a machine whose branches have a short reach to extend them.
+    fn extend_branches(&mut self) {}
 
     // ---- integers
 
@@ -584,7 +610,16 @@ pub(crate) trait Machine: Sized {
         const ARGUMENTS: [Reg; 6] = [Reg::X0, Reg::X1, Reg::X2, Reg::X3, Reg::X4, Reg::X5];
         let system = match call {
             NetCall::Start => return self.mov_imm64(Reg::X0, 0),
-            NetCall::Lookup | NetCall::Forget => return self.library_net_call(call),
+            NetCall::Lookup
+            | NetCall::Forget
+            | NetCall::OpenStore
+            | NetCall::AddCertificate
+            | NetCall::BuildChain
+            | NetCall::CheckChain
+            | NetCall::FreeChain
+            | NetCall::FreeCertificate
+            | NetCall::CloseStore => return self.library_net_call(call),
+            NetCall::Random => OsCall::Random,
             NetCall::Allocate => OsCall::Map,
             NetCall::Release => OsCall::Unmap,
             NetCall::Socket => OsCall::Socket,
@@ -613,6 +648,7 @@ pub(crate) trait Machine: Sized {
                 self.mov_imm64(Reg::X5, 0);
             }
             NetCall::Accept => self.mov_imm64(Reg::X3, Self::ACCEPT_FLAGS),
+            NetCall::Random => self.mov_imm64(Reg::X2, 0),
             NetCall::Send | NetCall::Receive => {
                 self.mov_imm64(Reg::X4, 0);
                 self.mov_imm64(Reg::X5, 0);

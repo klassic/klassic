@@ -1,0 +1,16 @@
+SHA-384: ok
+SHA-512: ok
+HMAC: ok
+HKDF extract: ok
+HKDF expand: ok
+X25519: ok
+X25519 key: ok
+ChaCha20-Poly1305: ok
+Some(true)
+true
+AES-128-GCM: ok
+AES-128-GCM, more: ok
+Some(true)
+true
+300
+false
