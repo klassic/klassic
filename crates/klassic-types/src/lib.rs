@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, DiagnosticKind, Severity, Span};
 use klassic_syntax::{
-    ExitKind, Expr, FloatLiteralKind, IntLiteralKind, RecordField, StringPart, TypeAnnotation,
-    TypeClassConstraint, TypeClassMethod, is_tuple_name,
+    EMPTY_LIST_PATTERN, ExitKind, Expr, FloatLiteralKind, IntLiteralKind, LIST_PATTERN,
+    RecordField, StringPart, TypeAnnotation, TypeClassConstraint, TypeClassMethod, is_tuple_name,
 };
 
 /// Pattern for every numeric `Type`, for matches that must stay exhaustive.
@@ -938,6 +938,18 @@ impl TypeChecker {
                     Vec::new(),
                     Vec::new(),
                 );
+                Ok(())
+            }
+            klassic_syntax::Pattern::Constructor { name, args, span }
+                if name == EMPTY_LIST_PATTERN || name == LIST_PATTERN =>
+            {
+                let element = self.fresh_var();
+                let list = Type::List(Box::new(element.clone()));
+                let _ = self.unify(scrutinee_type.clone(), list.clone(), *span)?;
+                for (arg, ty) in args.iter().zip([element, list]) {
+                    let ty = self.resolve(&ty);
+                    self.declare_pattern_bindings(arg, &ty)?;
+                }
                 Ok(())
             }
             klassic_syntax::Pattern::Constructor { name, args, span } => {
@@ -4921,7 +4933,14 @@ impl TypeChecker {
                     return Err(type_error(
                         arm.span,
                         format!(
-                            "unreachable match arm: `{name}` is already matched by a preceding arm"
+                            "unreachable match arm: {} is already matched by a preceding arm",
+                            if name == EMPTY_LIST_PATTERN {
+                                "`[]`".to_string()
+                            } else if name == LIST_PATTERN {
+                                "a list with elements".to_string()
+                            } else {
+                                format!("`{name}`")
+                            }
                         ),
                     ));
                 }
@@ -4978,11 +4997,13 @@ impl TypeChecker {
                 format!("match on `Boolean` is not exhaustive: missing {missing}"),
             ));
         }
-        let Type::Enum(enum_name, enum_args) = self.resolve(scrutinee_type) else {
-            return Ok(());
-        };
-        let Some(schema) = self.enum_schemas.get(&enum_name).cloned() else {
-            return Ok(());
+        let (enum_name, schema, enum_args) = match self.resolve(scrutinee_type) {
+            Type::Enum(name, args) => match self.enum_schemas.get(&name) {
+                Some(schema) => (name, schema.clone(), args),
+                None => return Ok(()),
+            },
+            Type::List(element) => ("List".to_string(), list_schema(), vec![*element]),
+            _ => return Ok(()),
         };
         let patterns: Vec<&klassic_syntax::Pattern> = arms
             .iter()
@@ -5001,11 +5022,13 @@ impl TypeChecker {
                     matches!(pattern, klassic_syntax::Pattern::Constructor { name, .. }
                         if name == variant)
                 });
-                Some(if mentioned {
-                    example.join("")
-                } else {
-                    variant.clone()
-                })
+                Some(
+                    if mentioned || variant == EMPTY_LIST_PATTERN || variant == LIST_PATTERN {
+                        example.join("")
+                    } else {
+                        variant.clone()
+                    },
+                )
             })
             .collect();
         if missing.is_empty() {
@@ -5079,6 +5102,13 @@ impl TypeChecker {
                     self.uncovered_variant(rows, variant, schema, fields, &enum_args, rest)
                 })
             }
+            Type::List(element) => {
+                let schema = list_schema();
+                let element = [*element];
+                schema.variants.iter().find_map(|(variant, fields)| {
+                    self.uncovered_variant(rows, variant, &schema, fields, &element, rest)
+                })
+            }
             _ => {
                 let others = self.uncovered(&open_rows(), rest)?;
                 Some(starting_with("_", others))
@@ -5130,7 +5160,15 @@ impl TypeChecker {
         let mut example = self.uncovered(&left, &types)?;
         let others = example.split_off(fields.len());
         let shown = if is_tuple_name(variant) { "" } else { variant };
-        let whole = if fields.is_empty() {
+        let whole = if variant == EMPTY_LIST_PATTERN {
+            "[]".to_string()
+        } else if variant == LIST_PATTERN {
+            match example[1].as_str() {
+                "[]" => format!("[{}]", example[0]),
+                "_" => format!("[{}, ..._]", example[0]),
+                others => format!("[{}, {}", example[0], &others[1..]),
+            }
+        } else if fields.is_empty() {
             shown.to_string()
         } else {
             format!("{shown}({})", example.join(", "))
@@ -5425,15 +5463,15 @@ impl TypeChecker {
                 // map's declared key/value type rather than `Dynamic`, matching
                 // `getOrElse`/`put`/`remove` below: a wrong-typed lookup such as
                 // `%["a": 1].get(99)` is a type error instead of being silently
-                // accepted. `get` keeps a `Dynamic` result because it returns
-                // null for an absent key.
+                // accepted. What `get` answers for an absent key is null, which
+                // any type has.
                 "containsKey" => Some(Type::Function(vec![(*key).clone()], Box::new(Type::Bool))),
                 "containsValue" => {
                     Some(Type::Function(vec![(*value).clone()], Box::new(Type::Bool)))
                 }
                 "get" => Some(Type::Function(
                     vec![(*key).clone()],
-                    Box::new(Type::Dynamic),
+                    Box::new((*value).clone()),
                 )),
                 "getOrElse" => Some(Type::Function(
                     vec![(*key).clone(), (*value).clone()],
@@ -5601,7 +5639,7 @@ fn map_module_types() -> Vec<(&'static str, Type)> {
     [
         ("containsKey", vec![map(), key()], Type::Bool),
         ("containsValue", vec![map(), value()], Type::Bool),
-        ("get", vec![map(), key()], Type::Dynamic),
+        ("get", vec![map(), key()], value()),
         ("getOrElse", vec![map(), key(), value()], value()),
         ("keys", vec![map()], list(key())),
         ("values", vec![map()], list(value())),
@@ -6836,6 +6874,20 @@ fn collect_free_vars(ty: &Type, vars: &mut Vec<GenericVar>) {
             collect_free_vars(rest, vars);
         }
         _ => {}
+    }
+}
+
+/// Lists as the enum their patterns take them for.
+fn list_schema() -> EnumSchema {
+    let element = Type::Generic("a".to_string());
+    let list = Type::List(Box::new(element.clone()));
+    EnumSchema {
+        type_params: vec!["a".to_string()],
+        variants: vec![
+            (EMPTY_LIST_PATTERN.to_string(), Vec::new()),
+            (LIST_PATTERN.to_string(), vec![element, list]),
+        ],
+        declared_at: 0,
     }
 }
 

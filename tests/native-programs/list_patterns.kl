@@ -1,0 +1,63 @@
+// Patterns of lists, and several patterns for one arm.
+def sum(xs: List<Int>): Int = xs match {
+  case [] => 0
+  case [h,...t] => h + sum(t)
+}
+println(sum([1 2 3]))
+def shape(xs) = xs match {
+  case [] => "none"
+  case [_] => "one"
+  case [a b] => "two #{a} #{b}"
+  case [a, _,...rest] => "many #{a} #{rest}"
+}
+println(shape([]))
+println(shape(["x"]))
+println(shape(["x" "y"]))
+println(shape(["x" "y" "z" "w"]))
+println(shape([1 2]))
+def cmd(line: String): String = line.split(" ") match {
+  case ["add", a, b] => "#{String#parseInt(a) + String#parseInt(b)}"
+  case ["quit"] | ["exit"] => "bye"
+  case [other,..._] => "unknown #{other}"
+  case [] => "empty"
+}
+println(cmd("add 1 2"))
+println(cmd("quit"))
+println(cmd("exit"))
+println(cmd("go"))
+def days(m: Int, leap: Boolean): Int = m match {
+  case 2 => if(leap) 29 else 28
+  case 4 | 6 | 9 | 11 => 30
+  case _ => 31
+}
+println([1 2 4 11].map((m) => days(m, true)))
+def nest(o: Option<List<(Int, String)>>): String = o match {
+  case Some([(1, s),..._]) => s
+  case Some([]) | None => "-"
+  case Some([(_, s),...r]) => s + r.size().toString()
+}
+println(nest(Some([(1, "a")])))
+println(nest(Some([(2, "a") (3, "b")])))
+println(nest(None))
+println([[1 2] [3]] match { case [[a,..._], [b]] => a + b
+  case _ => 0 })
+def countUp(xs: List<Int>, acc: Int): Int = xs match { case [] => acc; case [_,...t] => countUp(t, acc + 1) }
+mutable big: List<Int> = []
+mutable i = 0
+while(i < 2000) { big = cons(i)(big); i += 1 }
+println(countUp(big, 0))
+val nothing: List<Int> = null
+println(nothing match { case [] => "empty"; case _ => "not empty" })
+// The rest of a list outlives the collections its arm causes.
+def pairs(xs: List<String>): List<(String, String)> = xs match {
+  case [a, b,...rest] => cons((a + "!", b + "?"))(pairs(rest))
+  case [last] => [(last, "")]
+  case [] => []
+}
+println(pairs(["a" "b" "c" "d" "e"]))
+def kind(b: Boolean, xs: List<Boolean>): String = (b, xs) match {
+  case (true, [true,..._]) | (false, []) => "same"
+  case (_, [_]) if b => "guarded"
+  case _ => "other"
+}
+println([kind(true, [true]) kind(false, []) kind(true, [false]) kind(false, [true false])])

@@ -39,6 +39,7 @@ Plain-Klassic list helpers.
 | `zip(xs, ys)` | `zip([1, 2], [3, 4])` → `[(1, 3), (2, 4)]`; `unzip` is the reverse |
 | `partition(xs, p)` | `partition([1, 2, 3, 4], (x) => x > 2)` → `([3, 4], [1, 2])` |
 | `groupBy(xs, key)` | groups into `{key, items}` records |
+| `groupToMap(xs, key)` | `groupToMap([1, 2, 3], (x) => x % 2)` → `%[1: [1, 3], 0: [2]]` |
 | `mkString(xs, sep)` | `mkString([1, 2, 3], "-")` → `1-2-3` |
 
 The module also installs extension methods on `List<a>` and
@@ -878,6 +879,29 @@ Patterns know:
 In a string literal of Klassic, `\` has to be written twice. A pattern never
 takes more time than the length of the text times its own; the price is that it
 cannot refer back to a group (`\1`) or look ahead (`(?=...)`).
+
+## std.format
+
+Numbers as text.
+
+```klassic
+import std.format
+
+println(3.14159.toFixed(2))                  // 3.14
+println(1234567.grouped())                   // 1,234,567
+println(groupDigits(1234567.891.toFixed(2))) // 1,234,567.89
+println(255.toRadix(16))                     // ff
+println(fromRadix("ff", 16))                 // 255
+println(7.toString().padStart(3, "0"))       // 007
+```
+
+| Function | Result |
+|--------|--------|
+| `toFixed(x, digits)`, `x.toFixed(digits)` | a `Double` with exactly that many decimals. The value the `Double` really has is rounded, a half away from zero, so `1.005.toFixed(2)` is `1.00` |
+| `groupDigits(text, separator = ",")` | the digits before the point in groups of three |
+| `n.grouped()` | the same for an `Int` or a `Long` |
+| `toRadix(n, base)`, `n.toRadix(base)` | an `Int` or a `Long` to the base 2 to 36, in lower case |
+| `fromRadix(text, base)` | the `Long` that such text stands for |
 
 ## std.zone
 

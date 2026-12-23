@@ -214,27 +214,26 @@ def partition(xs: List<'a>, p: ('a) => Boolean): (List<'a>, List<'a>) =
 
 // ---------- groupBy ---------------------------------------------------------
 
-// Append `x` into the group keyed by `k`, or create a new group.
-// Each group is a record { key: K; items: List<V> }.
-def addToGroup(groups, k, x) =
-  if(isEmpty(groups))
-    [record { key: k; items: [x] }]
-  else if(head(groups).key == k)
-    cons(record { key: k; items: concat(head(groups).items, [x]) })(tail(groups))
-  else
-    cons(head(groups))(addToGroup(tail(groups), k, x))
+def addToGroup(groups: Map<'k, List<'a>>, k: 'k, x: 'a): Map<'k, List<'a>> =
+  if(Map#containsKey(groups, k)) Map#put(groups, k, cons(x)(Map#get(groups, k)))
+  else Map#put(groups, k, [x])
+
+// The elements of `xs` for each value of `key(x)`, in their order.
+def groupToMap(xs: List<'a>, key: ('a) => 'k): Map<'k, List<'a>> =
+  foldLeft(reverse(xs))(foldLeft(xs)(%[])((acc, x) => Map#put(acc, key(x), [])))((acc, x) => addToGroup(acc, key(x), x))
 
 // Group elements of `xs` by the value returned by `key(x)`.
 // Returns a list of records { key: K; items: List<V> } in insertion order.
-def groupBy(xs, key) = foldLeft(xs)([])((acc, x) => addToGroup(acc, key(x), x))
+def groupBy(xs, key) = {
+  val groups = groupToMap(xs, key)
+  map(Map#keys(groups), (k) => record { key: k; items: Map#get(groups, k) })
+}
 
 // ---------- mkString --------------------------------------------------------
 
 // Render each element with `toString` and join with `sep`.  Returns "" for
 // an empty list.
-def mkString(xs, sep) =
-  if(isEmpty(xs)) ""
-  else foldLeft(tail(xs))(toString(head(xs)))((acc, x) => acc + sep + toString(x))
+def mkString(xs, sep) = join(map(xs, (x) => toString(x)), sep)
 
 // ---------- method-style helpers (generic) ----------------------------------
 
@@ -265,6 +264,7 @@ extension <a>(this: List<a>) {
   // `reduce` over a non-empty list: fold from the head with no seed.
   def reduce(f) = foldLeft(tail(this))(head(this))(f)
   // Sort by a key function: `xs.sortBy((x) => x.field)`.
+  def sort() = sort(this)
   def sortBy(key) = sortBy(this, key)
   def zip(ys) = zip(this, ys)
   def unzip() = unzip(this)
@@ -272,6 +272,7 @@ extension <a>(this: List<a>) {
   def partition(p) = partition(this, p)
   // Group by a key function, returning records {key, items}.
   def groupBy(key) = groupBy(this, key)
+  def groupToMap(key) = groupToMap(this, key)
   // Join with toString and separator: `xs.mkString("-")`.
   def mkString(sep) = mkString(this, sep)
   def takeWhile(p) = takeWhile(this, p)

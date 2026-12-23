@@ -1,0 +1,100 @@
+// Values that may be null, where a branch, a collection or a function has them
+// next to ones that cannot.
+import std.list
+
+val numbers = %["a": 1.5]
+def choose(n: Int) = n match {
+  case 0 => 2.0
+  case 1 => numbers.get("a")
+  case 2 => null
+  case _ => -1.0
+}
+println([choose(0) choose(1) choose(2) choose(3)])
+def branch(b: Boolean) = if(b) numbers.get("a") else 2.5
+println(branch(true) + branch(false))
+println((if(numbers.size() == 1) 3.0 else numbers.get("b")) * 2.0)
+
+val next = %["a": "b" "b": "c"]
+// As a key or an element it has to be there.
+println(next.get(next.get("a")))
+println(next.put(next.get("a"), next.get("b")).containsKey(next.get("a")))
+println(%("z").add(next.get("a")))
+println(%[next.get("a"): 1].remove(next.get("a")))
+def path(to: String): List<String> = {
+  mutable found = [to]
+  while(next.containsKey(head(found))) { found = cons(next.get(head(found)))(found) }
+  found
+}
+println(path("a"))
+def distance(to: String): Option<(Double, List<String>)> = {
+  if(!numbers.containsKey(to)) return None
+  Some((numbers.get(to), path(to)))
+}
+println([distance("a") distance("b")])
+
+// An absent collection is empty.
+val lists = %["a": [1 2] "none": []]
+println(cons(0)(lists.get("none")))
+println(lists.get("a").mkString("+"))
+println(lists.get("z") == null)
+println(if(lists.containsKey("a")) lists.get("a") else [])
+println(%["a": %["k": 1]].get("z").put("q", 3))
+
+// A function passed on, that reads a variable of the function that passes it.
+def grouped(xs, key) = {
+  val groups = groupToMap(xs, key)
+  map(xs, (x) => record { it: x; group: groups.get(key(x)) })
+}
+println(grouped([1 2 3], (x) => x % 2))
+foreach(g in ["a" "bb" "c"].groupBy((x) => x.length())) { println("#{g.key}: #{g.items.mkString("+")}") }
+val none: List<Int> = []
+println(none.groupBy((x) => x))
+println(range(0, 500).groupBy((x) => x).size())
+println(["pear" "apple" "fig"].sort())
+
+// Null used as text or as a record is an error, not a crash.
+record P { x: Int }
+def noText(): String = null
+def noRecord(): #P = null
+def lengthOf(s: String): Int = s.length()
+import std.result.{attempt}
+println(attempt(() => noText().length()))
+println(attempt(() => lengthOf(next.get("q"))))
+println(attempt(() => noRecord().x))
+println(attempt(() => next.get(next.get("q"))))
+println(noText() == "a")
+
+// Two such values as operands.
+val m = %["a": 1 "b": 5]
+val d = %["a": 1.5 "b": 2.5]
+val s = %["a": "x" "b": "y"]
+val b = %["t": true]
+println(m.get("a") + m.get("b"))
+println(m.get("a") < m.get("b"))
+println(m.get("a") + d.get("b"))
+println(d.get("a") * d.get("b"))
+println(m.get("a") + 2.5)
+println(s.get("a") + s.get("b"))
+println(s.get("a") < s.get("b"))
+println(s.get("a") < "b")
+println(s.get("a") + 1)
+println(b.get("t") && b.get("t"))
+println(!b.get("t"))
+println(-m.get("b"))
+println(if(b.get("t")) 1 else 2)
+def add(k: String, l: String) = { val t = m.get(k) + m.get(l)
+  t * 2 }
+println(add("a", "b"))
+def best(ks: List<String>): String = { mutable r = head(ks)
+  foreach(k in ks) { if(m.get(k) > m.get(r)) r = k }
+  r }
+println(best(["a" "b"]))
+println(m.get("a") & m.get("b"))
+println(noText() + "a" + noText())
+println(Some(noRecord()))
+println(noRecord())
+println([noRecord()])
+println("#{noRecord()} #{[noRecord()]}")
+enum E { case A(x: Int); case B }
+def noEnum(): E = null
+println(noEnum())

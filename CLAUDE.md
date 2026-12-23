@@ -263,7 +263,8 @@ When adding syntax or semantics:
   (`record Point { x: Int; y: Int }`), constructed positionally as `#Point(1, 2)`.
 - Algebraic data types: `enum Option<a> { case Some(value: a); case None }` and
   Scala-style postfix pattern matching (`o match { case Some(v) => v; case None
-  => 0 }`). Enums are real nominal types in the checker (match exhaustiveness and
+  => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`; `case 1 | 2` has
+  several patterns. Enums are real nominal types in the checker (match exhaustiveness and
   unreachable arms are diagnosed); native builds compile
   monomorphic and generic enums, recursive ones included.
 - Extension methods: `extension <a>(this: List<a>) { def headOr(d) = ... }` adds
@@ -271,7 +272,7 @@ When adding syntax or semantics:
   `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
   `std.set`, `std.time`, `std.json`, `std.path`, `std.cli`, `std.dir`, `std.env`,
   `std.file`, `std.process`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`,
-  `std.zone`, `std.concurrent` (tasks, locks, channels), `std.regex` (the builtin
+  `std.zone`, `std.format`, `std.concurrent` (tasks, locks, channels), `std.regex` (the builtin
   `matches` uses it as well), `std.gui`
   (one source per operating system under `stdlib/std/gui/`), `std.net` (likewise,
   under `stdlib/std/net/`), `std.http`, `std.tls` (likewise, under
