@@ -3608,7 +3608,14 @@ impl TypeChecker {
             ("__eventCallback", vec![Type::Int], Type::Int64),
             (
                 "__messageCallback",
-                vec![Type::Int64, Type::Int, Type::Int, Type::Int, Type::Int],
+                vec![
+                    Type::Int64,
+                    Type::Int,
+                    Type::Int,
+                    Type::Int,
+                    Type::Int,
+                    Type::Int,
+                ],
                 Type::Int64,
             ),
         ] {

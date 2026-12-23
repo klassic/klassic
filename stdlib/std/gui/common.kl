@@ -26,7 +26,13 @@ val guiProgressKind = 10
 val guiSeparatorKind = 11
 val guiGroupKind = 12
 val guiDropKind = 13
-// Those from here on take no room in a window.
+val guiRadioGroupKind = 14
+val guiRadioKind = 15
+val guiTabsKind = 16
+val guiPageKind = 17
+val guiTableKind = 18
+// Those from here on are not stacked with the others.
+val guiStatusKind = 19
 val guiMenuKind = 20
 val guiMenuItemKind = 21
 val guiTimerKind = 22
@@ -48,7 +54,8 @@ val guiColors: Array<Int> = Array#empty()
 val guiFills: Array<Int> = Array#empty()
 val guiSizes: Array<Int> = Array#empty()
 val guiBolds: Array<Boolean> = Array#empty()
-// What a progress bar shows.
+// What a progress bar shows, and the place chosen in a group of radio
+// buttons, in tabs or in a table.
 val guiAmounts: Array<Int> = Array#empty()
 // Empty, or the one answer every dialog gives without being shown.
 val guiScript: Array<Option<String>> = Array#empty()
@@ -91,7 +98,8 @@ def guiCheck(widget: Widget): Int = {
 // A new widget inside `parent`, which must be able to hold one.
 def guiChild(kind: Int, parent: Widget): Int = {
   val into = guiCheck(parent)
-  if(guiKinds[into] > guiRowKind && guiKinds[into] != guiGroupKind) {
+  val holds = guiKinds[into] <= guiRowKind || guiKinds[into] == guiGroupKind || guiKinds[into] == guiPageKind
+  if(!holds && kind != guiRadioKind) {
     __fail("gui: only a window, a column or a row can hold widgets")
   }
   guiAdd(kind, guiOwners[into], into)
@@ -192,9 +200,189 @@ def row(parent: Widget): Widget = {
 
 // ---- controls
 
+// A text field that shows dots in place of what is typed.
+def passwordField(parent: Widget, text: String, onChange: (String) => Unit): Widget = {
+  val id = guiChild(guiTextFieldKind, parent)
+  guiHandles[id] = backendPasswordField(id, text)
+  guiHandle(id, () => onChange(backendText(id)))
+  backendWatch(id)
+  guiRefresh(id)
+  #Widget(id)
+}
+
+// Choices of which one is taken, shown one under another. `chosen` is the
+// place of the one taken at first, counted from 0. `selected`, `select`,
+// `choose` and `onSelect` work as on a list box.
+def radioGroup(parent: Widget, items: List<String>, chosen: Int, onSelect: (Int) => Unit): Widget = {
+  if(chosen < 0 || chosen >= size(items)) {
+    __fail("gui: a group of radio buttons has one of its choices taken")
+  }
+  val id = guiChild(guiRadioGroupKind, parent)
+  guiHandles[id] = backendContainer(id, true)
+  guiAmounts[id] = chosen
+  guiHandle(id, () => onSelect(guiAmounts[id]))
+  mutable place = 0
+  foreach(item in items) {
+    guiRadio(id, place, item)
+    place += 1
+  }
+  guiCheckRadios(guiOwners[id])
+  #Widget(id)
+}
+
+def guiRadio(group: Int, place: Int, text: String): Unit = {
+  val id = guiChild(guiRadioKind, #Widget(group))
+  val first = if(place == 0) 0L else guiHandles[guiRadios(group)[0]]
+  guiHandles[id] = backendRadio(id, text, first)
+  guiHandle(id, () => guiPicked(id, group, place))
+  backendWatch(id)
+  guiRefresh(id)
+}
+
+def guiRadios(group: Int): Array<Int> = Array#fromList(guiChildren(group))
+
+// Some systems tell of the button that lost its mark too.
+def guiPicked(id: Int, group: Int, place: Int): Unit = if(backendChecked(id)) {
+  val changed = guiAmounts[group] != place
+  guiAmounts[group] = place
+  guiCheckRadios(guiOwners[group])
+  if(changed) {
+    val handler = guiHandlers[group]
+    handler()
+  }
+}
+
+// Mark the chosen button of every group in window `owner`; a system may have
+// taken a mark away for a button pressed in another group.
+def guiCheckRadios(owner: Int): Unit = {
+  val mark = guiMark()
+  mutable group = 0
+  while(group < Array#size(guiKinds)) {
+    if(guiKinds[group] == guiRadioGroupKind && guiOwners[group] == owner && guiAlive[group]) {
+      val buttons = guiRadios(group)
+      val chosen = guiAmounts[group]
+      if(chosen < Array#size(buttons)) {
+        backendSetChecked(buttons[chosen], true)
+        mutable i = 0
+        while(i < Array#size(buttons)) {
+          if(i != chosen) {
+            backendSetChecked(buttons[i], false)
+          }
+          i += 1
+        }
+      }
+    }
+    group += 1
+  }
+  guiDropSince(mark)
+}
+
+// Pages of which one is seen at a time, chosen by their titles. Make the
+// pages with `page`. `onSelect` gets the place of the page the user turns to.
+def tabs(parent: Widget, onSelect: (Int) => Unit): Widget = {
+  val id = guiChild(guiTabsKind, parent)
+  guiHandles[id] = backendTabs(id)
+  guiAmounts[id] = 0
+  guiHandle(id, () => {
+    guiAmounts[id] = backendSelected(id)
+    guiRefreshAll(guiOwners[id])
+    onSelect(guiAmounts[id])
+  })
+  backendWatch(id)
+  guiRefresh(id)
+  #Widget(id)
+}
+
+// A column that is one page of `tabs`.
+def page(tabs: Widget, title: String): Widget = {
+  val into = guiCheck(tabs)
+  if(guiKinds[into] != guiTabsKind) {
+    __fail("gui: only tabs have pages")
+  }
+  val id = guiAdd(guiPageKind, guiOwners[into], into)
+  val mark = guiMark()
+  guiHandles[id] = backendPage(id, title)
+  guiDropSince(mark)
+  #Widget(id)
+}
+
+// Whether no page that holds widget `id` is turned away.
+def guiInView(id: Int): Boolean = {
+  val parent = guiParents[id]
+  if(parent < 0) {
+    true
+  } else if(guiKinds[id] == guiPageKind) {
+    val pages = Array#fromList(guiChildren(parent))
+    val chosen = guiAmounts[parent]
+    val seen = chosen >= 0 && chosen < Array#size(pages) && pages[chosen] == id
+    seen && guiInView(parent)
+  } else {
+    guiInView(parent)
+  }
+}
+
+// Hide or show a new control according to the page it is on.
+def guiRefresh(id: Int): Unit = backendVisible(id, guiInView(id))
+
+def guiRefreshAll(owner: Int): Unit = {
+  mutable i = owner + 1
+  while(i < Array#size(guiKinds)) {
+    if(guiOwners[i] == owner && guiAlive[i] && guiKinds[i] < guiMenuKind) {
+      guiRefresh(i)
+    }
+    i += 1
+  }
+}
+
+// Rows of text under column titles. `setRows` fills it; `selected`, `select`,
+// `choose` and `onSelect` work on its rows as on the lines of a list box.
+def table(parent: Widget, columns: List<String>, onSelect: (Int) => Unit): Widget = {
+  if(size(columns) == 0) {
+    __fail("gui: a table has at least one column")
+  }
+  val id = guiChild(guiTableKind, parent)
+  guiHandles[id] = backendTable(id, columns)
+  guiAmounts[id] = -1
+  guiHandle(id, () => onSelect(guiAmounts[id]))
+  backendWatch(id)
+  guiRefresh(id)
+  #Widget(id)
+}
+
+// Replace the rows of a table. A row with fewer cells than there are columns
+// ends in empty ones. No row is chosen afterwards.
+def setRows(table: Widget, rows: List<List<String>>): Unit = {
+  val id = guiCheck(table)
+  if(guiKinds[id] != guiTableKind) {
+    __fail("gui: this widget is not a table")
+  }
+  val mark = guiMark()
+  backendSetRows(id, rows)
+  guiAmounts[id] = -1
+  guiDropSince(mark)
+}
+
+// A line of text along the bottom of a window. `setText` changes it.
+def statusBar(window: Widget, text: String): Widget = {
+  val owner = guiCheck(window)
+  if(guiKinds[owner] != guiWindowKind) {
+    __fail("gui: only a window has a status bar")
+  }
+  val id = guiAdd(guiStatusKind, owner, owner)
+  guiHandles[id] = backendStatus(id, text)
+  #Widget(id)
+}
+
+// A few words shown while the pointer rests on a widget.
+def setTooltip(widget: Widget, text: String): Unit = {
+  val id = guiStyled(widget)
+  backendTooltip(id, text)
+}
+
 def label(parent: Widget, text: String): Widget = {
   val id = guiChild(guiLabelKind, parent)
   guiHandles[id] = backendLabel(id, text)
+  guiRefresh(id)
   #Widget(id)
 }
 
@@ -203,6 +391,7 @@ def button(parent: Widget, text: String, onClick: () => Unit): Widget = {
   guiHandles[id] = backendButton(id, text)
   guiHandle(id, onClick)
   backendWatch(id)
+  guiRefresh(id)
   #Widget(id)
 }
 
@@ -212,6 +401,7 @@ def textField(parent: Widget, text: String, onChange: (String) => Unit): Widget 
   guiHandles[id] = backendTextField(id, text)
   guiHandle(id, () => onChange(backendText(id)))
   backendWatch(id)
+  guiRefresh(id)
   #Widget(id)
 }
 
@@ -220,6 +410,7 @@ def checkbox(parent: Widget, text: String, checked: Boolean, onToggle: (Boolean)
   guiHandles[id] = backendCheckbox(id, text, checked)
   guiHandle(id, () => onToggle(backendChecked(id)))
   backendWatch(id)
+  guiRefresh(id)
   #Widget(id)
 }
 
@@ -229,6 +420,7 @@ def slider(parent: Widget, low: Int, high: Int, value: Int, onChange: (Int) => U
   guiHandles[id] = backendSlider(id, low, high, value)
   guiHandle(id, () => onChange(backendValue(id)))
   backendWatch(id)
+  guiRefresh(id)
   #Widget(id)
 }
 
@@ -239,6 +431,7 @@ def textArea(parent: Widget, text: String, onChange: (String) => Unit): Widget =
   guiHandles[id] = backendTextArea(id, text)
   guiHandle(id, () => onChange(backendText(id)))
   backendWatch(id)
+  guiRefresh(id)
   #Widget(id)
 }
 
@@ -253,6 +446,7 @@ def heading(parent: Widget, text: String): Widget = {
 def progressBar(parent: Widget, value: Int): Widget = {
   val id = guiChild(guiProgressKind, parent)
   guiHandles[id] = backendProgress(id)
+  guiRefresh(id)
   setValue(#Widget(id), value)
   #Widget(id)
 }
@@ -261,6 +455,7 @@ def progressBar(parent: Widget, value: Int): Widget = {
 def separator(parent: Widget): Widget = {
   val id = guiChild(guiSeparatorKind, parent)
   guiHandles[id] = backendSeparator(id)
+  guiRefresh(id)
   #Widget(id)
 }
 
@@ -268,6 +463,7 @@ def separator(parent: Widget): Widget = {
 def group(parent: Widget, title: String): Widget = {
   val id = guiChild(guiGroupKind, parent)
   guiHandles[id] = backendGroup(id, title)
+  guiRefresh(id)
   #Widget(id)
 }
 
@@ -298,7 +494,7 @@ def guiRgb(color: String): Int = {
 def guiStyled(widget: Widget): Int = {
   val id = guiCheck(widget)
   val kind = guiKinds[id]
-  if(kind == guiColumnKind || kind == guiRowKind || kind == guiSeparatorKind || kind == guiProgressKind || kind == guiGroupKind || kind >= guiMenuKind) {
+  if(kind == guiColumnKind || kind == guiRowKind || kind == guiSeparatorKind || kind == guiProgressKind || kind == guiGroupKind || kind == guiRadioGroupKind || kind == guiPageKind || kind == guiTabsKind || kind >= guiStatusKind) {
     __fail("gui: this widget has no looks to set")
   }
   id
@@ -353,6 +549,7 @@ def listBox(parent: Widget, items: List<String>, onSelect: (Int) => Unit): Widge
   guiDropSince(mark)
   guiHandle(id, () => onSelect(backendSelected(id)))
   backendWatch(id)
+  guiRefresh(id)
   #Widget(id)
 }
 
@@ -367,13 +564,16 @@ def dropDown(parent: Widget, items: List<String>, onSelect: (Int) => Unit): Widg
   guiDropSince(mark)
   guiHandle(id, () => onSelect(backendSelected(id)))
   backendWatch(id)
+  guiRefresh(id)
   #Widget(id)
 }
 
+// A widget in which a place can be chosen.
 def guiList(widget: Widget): Int = {
   val id = guiCheck(widget)
-  if(guiKinds[id] != guiListKind && guiKinds[id] != guiDropKind) {
-    __fail("gui: this widget is not a list box or a drop-down")
+  val kind = guiKinds[id]
+  if(kind != guiListKind && kind != guiDropKind && kind != guiTableKind && kind != guiTabsKind && kind != guiRadioGroupKind) {
+    __fail("gui: nothing can be chosen in this widget")
   }
   id
 }
@@ -381,25 +581,51 @@ def guiList(widget: Widget): Int = {
 // Replace the lines of a list box. None of them is chosen afterwards.
 def setItems(list: Widget, items: List<String>): Unit = {
   val id = guiList(list)
+  if(guiKinds[id] != guiListKind && guiKinds[id] != guiDropKind) {
+    __fail("gui: this widget is not a list box or a drop-down")
+  }
   val mark = guiMark()
   backendSetItems(id, items)
   guiDropSince(mark)
 }
 
 // The place of the chosen line, or -1.
-def selected(list: Widget): Int = backendSelected(guiList(list))
+def selected(list: Widget): Int = {
+  val id = guiList(list)
+  if(guiKinds[id] == guiRadioGroupKind) guiAmounts[id] else backendSelected(id)
+}
 
 // Choose a line; -1 chooses none.
 def select(list: Widget, place: Int): Unit = {
   val id = guiList(list)
+  val kind = guiKinds[id]
   val mark = guiMark()
-  backendSelect(id, place)
+  if(kind == guiRadioGroupKind) {
+    if(place < 0 || place >= Array#size(guiRadios(id))) {
+      __fail("gui: a group of radio buttons has one of its choices taken")
+    }
+    guiAmounts[id] = place
+    guiCheckRadios(guiOwners[id])
+  } else {
+    guiAmounts[id] = place
+    backendSelect(id, place)
+    if(kind == guiTabsKind) {
+      guiRefreshAll(guiOwners[id])
+    }
+  }
   guiDropSince(mark)
 }
 
 // What the user would do: choose a line. The handler runs at the next `step`
 // or in `run`.
-def choose(list: Widget, place: Int): Unit = backendChoose(guiList(list), place)
+def choose(list: Widget, place: Int): Unit = {
+  val id = guiList(list)
+  if(guiKinds[id] == guiRadioGroupKind) {
+    backendClick(guiRadios(id)[place])
+  } else {
+    backendChoose(id, place)
+  }
+}
 
 // ---- menus
 
@@ -507,7 +733,27 @@ def scriptDialogs(answer: Option<String>): Unit = {
 // here.
 def onSelect(list: Widget, handler: (Int) => Unit): Unit = {
   val id = guiList(list)
-  guiHandle(id, () => handler(backendSelected(id)))
+  val kind = guiKinds[id]
+  if(kind == guiRadioGroupKind || kind == guiTableKind) {
+    guiHandle(id, () => handler(guiAmounts[id]))
+  } else if(kind == guiTabsKind) {
+    guiHandle(id, () => {
+      guiAmounts[id] = backendSelected(id)
+      guiRefreshAll(guiOwners[id])
+      handler(guiAmounts[id])
+    })
+  } else {
+    guiHandle(id, () => handler(backendSelected(id)))
+  }
+}
+
+// Replace the handler of a button or a menu item.
+def onClick(widget: Widget, handler: () => Unit): Unit = {
+  val id = guiCheck(widget)
+  if(guiKinds[id] != guiButtonKind && guiKinds[id] != guiMenuItemKind) {
+    __fail("gui: this widget is not a button or a menu item")
+  }
+  guiHandle(id, handler)
 }
 
 // Replace the `onChange` of a text field or a text area.
@@ -649,11 +895,19 @@ val guiMargin = 10
 val guiGroupTop = 24
 val guiGroupSide = 10
 
+// Around the pages of tabs: the titles above, and the border.
+val guiTabsTop = 36
+val guiTabsSide = 10
+// Between radio buttons.
+val guiRadioSpacing = 2
+
+def guiGap(id: Int): Int = if(guiKinds[id] == guiRadioGroupKind) guiRadioSpacing else guiSpacing
+
 def guiPlaced(id: Int): List<Int> = {
   mutable found: List<Int> = []
   mutable i = Array#size(guiKinds) - 1
   while(i > id) {
-    if(guiParents[i] == id && guiAlive[i] && guiKinds[i] < guiMenuKind) {
+    if(guiParents[i] == id && guiAlive[i] && guiKinds[i] < guiStatusKind) {
       found = cons(i)(found)
     }
     i -= 1
@@ -663,13 +917,22 @@ def guiPlaced(id: Int): List<Int> = {
 
 def guiHeight(id: Int): Int = {
   val kind = guiKinds[id]
-  if(kind == guiColumnKind || kind == guiGroupKind) {
+  if(kind == guiTabsKind) {
+    mutable tallest = 0
+    foreach(child in guiPlaced(id)) {
+      val height = guiHeight(child)
+      if(height > tallest) {
+        tallest = height
+      }
+    }
+    tallest + guiTabsTop + guiTabsSide
+  } else if(kind == guiColumnKind || kind == guiGroupKind || kind == guiPageKind || kind == guiRadioGroupKind) {
     val children = guiPlaced(id)
     mutable total = 0
     foreach(child in children) {
-      total += guiHeight(child) + guiSpacing
+      total += guiHeight(child) + guiGap(id)
     }
-    val inside = if(total > 0) total - guiSpacing else 0
+    val inside = if(total > 0) total - guiGap(id) else 0
     if(kind == guiGroupKind) inside + guiGroupTop + guiGroupSide else inside
   } else if(kind == guiSeparatorKind) {
     2
@@ -694,7 +957,7 @@ def guiHeight(id: Int): Int = {
     if(size > 11) size * 2 + 10 else 32
   } else if(kind == guiSliderKind) {
     30
-  } else if(kind == guiTextAreaKind || kind == guiListKind) {
+  } else if(kind == guiTextAreaKind || kind == guiListKind || kind == guiTableKind) {
     120
   } else {
     24
@@ -705,7 +968,7 @@ def guiHeight(id: Int): Int = {
 // holds one.
 def guiGrows(id: Int): Boolean = {
   val kind = guiKinds[id]
-  if(kind == guiTextAreaKind || kind == guiListKind) {
+  if(kind == guiTextAreaKind || kind == guiListKind || kind == guiTableKind) {
     true
   } else {
     mutable grows = false
@@ -722,7 +985,7 @@ def guiGrows(id: Int): Boolean = {
 def guiStack(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
   val children = guiPlaced(id)
   // The height the others take, and how many share the rest.
-  mutable fixed = guiSpacing * (size(children) - 1)
+  mutable fixed = guiGap(id) * (size(children) - 1)
   mutable growing = 0
   foreach(child in children) {
     if(guiGrows(child)) {
@@ -737,7 +1000,7 @@ def guiStack(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
     val share = if(guiGrows(child)) (height - fixed) / growing else least
     val tall = if(share > least) share else least
     guiPlace(child, x, top, width, tall)
-    top += tall + guiSpacing
+    top += tall + guiGap(id)
   }
 }
 
@@ -745,10 +1008,16 @@ def guiStack(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
 // `height` high.
 def guiPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
   val kind = guiKinds[id]
-  if(kind == guiGroupKind) {
+  if(kind == guiTabsKind) {
+    val tall = if(guiGrows(id)) height else guiHeight(id)
+    backendPlace(id, x, y, width, tall)
+    foreach(child in guiPlaced(id)) {
+      guiStack(child, x + guiTabsSide, y + guiTabsTop, width - 2 * guiTabsSide, tall - guiTabsTop - guiTabsSide)
+    }
+  } else if(kind == guiGroupKind) {
     backendPlace(id, x, y, width, if(guiGrows(id)) height else guiHeight(id))
     guiStack(id, x + guiGroupSide, y + guiGroupTop, width - 2 * guiGroupSide, height - guiGroupTop - guiGroupSide)
-  } else if(kind == guiColumnKind || kind == guiWindowKind) {
+  } else if(kind == guiColumnKind || kind == guiWindowKind || kind == guiRadioGroupKind) {
     guiStack(id, x, y, width, height)
   } else if(kind == guiRowKind) {
     val children = guiPlaced(id)

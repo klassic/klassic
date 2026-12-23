@@ -43,6 +43,11 @@ macOS need nothing installed.
 | `progressBar(parent, value)` | how far something is, 0 to 100 |
 | `separator(parent)` | a line across |
 | `group(parent, title)` | a column in a frame with a title |
+| `passwordField(parent, text, onChange)` | a text field that shows dots |
+| `radioGroup(parent, items, chosen, onSelect)` | choices of which one is taken |
+| `tabs(parent, onSelect)`, `page(tabs, title)` | pages, one seen at a time |
+| `table(parent, columns, onSelect)` | rows of text under column titles |
+| `statusBar(window, text)` | a line along the bottom of a window |
 
 A window stacks what is put directly in it, like a column. Text areas and list
 boxes take the height the other widgets leave, so they grow with the window.
@@ -65,6 +70,27 @@ need each other, set the handler after both are made, with
 
 `choose(list, place)` chooses a line as the user would, and `click` also works
 on a menu item.
+
+## Forms
+
+```klassic,norun
+val book = tabs(win, (place) => ())
+val entry = page(book, "New")
+val plan = radioGroup(entry, ["Free", "Team"], 0, (place) => ())
+val members = table(page(book, "Members"), ["Name", "Plan"], (row) => ())
+setRows(members, [["Ada", "Team"], ["Alan", "Free"]])
+val status = statusBar(win, "2 members")
+```
+
+A page is a column. A radio group, tabs and a table answer `selected`,
+`select`, `choose` and `onSelect` as a list box does. A radio group always has
+one choice taken. `setRows` replaces the rows of a table.
+
+`setTooltip(widget, text)` shows a few words while the pointer rests on a
+widget. `onClick(button, handler)` replaces the handler of a button or menu
+item.
+
+`examples/gui_forms.kl` shows these together.
 
 ## Looks
 

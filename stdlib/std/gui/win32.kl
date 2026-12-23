@@ -121,9 +121,9 @@ def backendStart(): Unit = {
   guiHeap = getProcessHeap()
   guiInstance = getModuleHandle(0L)
   guiScratch = guiAllocate(80L)
-  // INITCOMMONCONTROLSEX: its size, then ICC_BAR_CLASSES and
-  // ICC_PROGRESS_CLASS.
-  __pokeWord(guiScratch, 8L + 36L * 4294967296L)
+  // INITCOMMONCONTROLSEX: its size, then the classes of list views,
+  // trackbars, tabs and progress bars.
+  __pokeWord(guiScratch, 8L + 45L * 4294967296L)
   initCommonControls(guiScratch)
   guiClassName = guiWide("KlassicWindow")
   val screen = getDC(0L)
@@ -134,7 +134,7 @@ def backendStart(): Unit = {
   val fallback = getProcAddress(getModuleHandleByName("user32.dll"), "DefWindowProcW")
   // WM_SIZE, WM_CLOSE, WM_COMMAND and WM_HSCROLL become events. It also
   // colors what has a record (see `guiRecords`).
-  val procedure = __messageCallback(fallback, 5, 16, 273, 276)
+  val procedure = __messageCallback(fallback, 5, 16, 78, 273, 276)
   // WNDCLASSEXW
   __pokeWord(guiScratch, 80L)
   __pokeWord(guiScratch + 8L, procedure)
@@ -177,11 +177,20 @@ def guiRoom(id: Int): Unit = while(Array#size(guiRecords) <= id) {
   guiFonts.push(0L)
 }
 
-// The color behind widget `id`.
-def guiBehind(id: Int): Int = {
-  val owner = guiOwners[id]
-  if(guiFills[id] >= 0) guiFills[id] else if(guiFills[owner] >= 0) guiFills[owner] else guiPaper
+// Whether `id` is on a page of tabs, which is white.
+def guiOnPage(id: Int): Boolean = {
+  val parent = guiParents[id]
+  if(parent < 0) false else if(guiKinds[parent] == guiPageKind) true else guiOnPage(parent)
 }
+
+// What shows around widget `id`.
+def guiAround(id: Int): Int = {
+  val owner = guiOwners[id]
+  if(guiOnPage(id)) 16777215 else if(guiFills[owner] >= 0) guiFills[owner] else guiPaper
+}
+
+// The color behind widget `id`.
+def guiBehind(id: Int): Int = if(guiFills[id] >= 0) guiFills[id] else guiAround(id)
 
 // Give widget `id` a record and fill in its colors.
 def guiColorRecord(id: Int): Long = {
@@ -224,8 +233,7 @@ def guiPicture(id: Int, screen: Long, slot: Long, width: Int, height: Int, fill:
   selectObject(dc, bitmap)
   val rectangle = guiAllocate(16L)
   __pokeWord(rectangle + 8L, long(width) + long(height) * 4294967296L)
-  val owner = guiOwners[id]
-  val paper = createSolidBrush(guiColorRef(if(guiFills[owner] >= 0) guiFills[owner] else guiPaper))
+  val paper = createSolidBrush(guiColorRef(guiAround(id)))
   fillRect(dc, rectangle, paper)
   deleteObject(paper)
   val brush = createSolidBrush(guiColorRef(fill))
@@ -349,8 +357,9 @@ def backendWatchWindow(id: Int): Unit = {
 def guiControl(id: Int, className: String, text: String, style: Int): Long = {
   val name = guiWide(className)
   val caption = guiWide(text)
-  // WS_CHILD | WS_VISIBLE
-  val control = createWindow(0, name, caption, 1342177280 + style, 0, 0, 0, 0, guiHandles[guiOwners[id]], 0L, guiInstance, 0L)
+  // WS_CHILD | WS_VISIBLE. The number of a control is its id and 1000, which
+  // keeps it apart from those of menu items and dialog buttons.
+  val control = createWindow(0, name, caption, 1342177280 + style, 0, 0, 0, 0, guiHandles[guiOwners[id]], long(id + 1000), guiInstance, 0L)
   guiFree(name)
   guiFree(caption)
   if(control == 0L) {
@@ -362,14 +371,16 @@ def guiControl(id: Int, className: String, text: String, style: Int): Long = {
   guiHandles[id] = control
   // These ask for their background; fields and lists keep their own.
   val kind = guiKinds[id]
-  if(kind == guiLabelKind || kind == guiCheckboxKind || kind == guiSliderKind) {
+  val paged = guiOnPage(id)
+  if(kind == guiLabelKind || kind == guiCheckboxKind || kind == guiSliderKind || kind == guiRadioKind || (paged && kind == guiButtonKind)) {
     guiColorRecord(id)
   }
   control
 }
 
 def backendContainer(id: Int, vertical: Boolean): Long = 0L
-def backendLabel(id: Int, text: String): Long = guiControl(id, "STATIC", text, 0)
+// SS_NOTIFY, without which the pointer passes through and no tooltip shows.
+def backendLabel(id: Int, text: String): Long = guiControl(id, "STATIC", text, 256)
 // WS_TABSTOP
 def backendButton(id: Int, text: String): Long = guiControl(id, "BUTTON", text, 65536)
 // WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL
@@ -412,10 +423,31 @@ def backendDropDown(id: Int): Long = guiControl(id, "COMBOBOX", "", 65536 + 2097
 
 def backendWatch(id: Int): Unit = ()
 
+// The status bar of window `id`, or -1.
+def guiStatusOf(id: Int): Int = {
+  mutable found = -1
+  mutable i = id
+  while(i < Array#size(guiKinds)) {
+    if(guiKinds[i] == guiStatusKind && guiOwners[i] == id && guiAlive[i]) {
+      found = i
+    }
+    i += 1
+  }
+  found
+}
+
 def guiLayout(id: Int): Unit = {
+  val status = guiStatusOf(id)
+  mutable below = 0
+  if(status >= 0) {
+    // A status bar puts itself along the bottom when told of a size.
+    sendMessage(guiHandles[status], 5, 0L, 0L)
+    getWindowRect(guiHandles[status], guiScratch)
+    below = (guiRead32(guiScratch + 12L) - guiRead32(guiScratch + 4L)) * 96 / guiDpi
+  }
   getClientRect(guiHandles[id], guiScratch)
   val width = guiRead32(guiScratch + 8L) * 96 / guiDpi
-  val height = guiRead32(guiScratch + 12L) * 96 / guiDpi
+  val height = guiRead32(guiScratch + 12L) * 96 / guiDpi - below
   guiPlace(id, guiMargin, guiMargin, width - 2 * guiMargin, height - 2 * guiMargin)
 }
 
@@ -449,20 +481,42 @@ def backendSetItems(id: Int, items: List<String>): Unit = {
 }
 
 // LB_GETCURSEL or CB_GETCURSEL, which say -1 when no line is chosen.
-def backendSelected(id: Int): Int = int(sendMessage(guiHandles[id], if(guiKinds[id] == guiDropKind) 327 else 392, 0L, 0L))
+def backendSelected(id: Int): Int = if(guiKinds[id] == guiTabsKind) {
+  // TCM_GETCURSEL
+  int(sendMessage(guiHandles[id], 4875, 0L, 0L))
+} else if(guiKinds[id] == guiTableKind) {
+  // LVM_GETNEXTITEM with LVNI_SELECTED
+  int(sendMessage(guiHandles[id], 4108, -1L, 2L))
+} else {
+  int(sendMessage(guiHandles[id], if(guiKinds[id] == guiDropKind) 327 else 392, 0L, 0L))
+}
 
 // LB_SETCURSEL or CB_SETCURSEL
 def backendSelect(id: Int, place: Int): Unit = {
-  sendMessage(guiHandles[id], if(guiKinds[id] == guiDropKind) 334 else 390, long(place), 0L)
-  ()
+  if(guiKinds[id] == guiTabsKind) {
+    // TCM_SETCURSEL
+    sendMessage(guiHandles[id], 4876, long(place), 0L)
+    ()
+  } else if(guiKinds[id] == guiTableKind) {
+    guiTableSelect(id, place)
+  } else {
+    sendMessage(guiHandles[id], if(guiKinds[id] == guiDropKind) 334 else 390, long(place), 0L)
+    ()
+  }
 }
 
 // Choosing by message tells the window nothing, so the event is made here.
 def backendChoose(id: Int, place: Int): Unit = {
   backendSelect(id, place)
-  // WM_COMMAND with LBN_SELCHANGE
-  sendMessage(guiHandles[guiOwners[id]], 273, 65536L, guiHandles[id])
-  ()
+  if(guiKinds[id] == guiTabsKind) {
+    // WM_NOTIFY
+    sendMessage(guiHandles[guiOwners[id]], 78, long(id + 1000), 0L)
+    ()
+  } else if(guiKinds[id] != guiTableKind) {
+    // WM_COMMAND with LBN_SELCHANGE
+    sendMessage(guiHandles[guiOwners[id]], 273, 65536L, guiHandles[id])
+    ()
+  }
 }
 
 // ---- menus. An item's command number is its id and one.
@@ -595,6 +649,9 @@ def backendEvent(window: Long, message: Long, first: Long, second: Long): Int = 
   } else if(number == 275L) {
     // WM_TIMER, posted by `guiDispatch`
     guiTimerOf(first)
+  } else if(number == 78L) {
+    // WM_NOTIFY, from the control whose number is `first`.
+    guiNotified(int(first) - 1000)
   } else if(number == 273L && second == 0L) {
     // A menu item's command.
     val id = int(first % 65536L) - 1
@@ -662,6 +719,8 @@ def backendSetValue(id: Int, value: Int): Unit = {
   else sendMessage(guiHandles[id], 1029, 1L, long(value))
   ()
 }
+def guiIsChooser(id: Int): Boolean = guiKinds[id] == guiTabsKind || guiKinds[id] == guiTableKind
+
 def backendSetEnabled(id: Int, enabled: Boolean): Unit = {
   if(guiKinds[id] == guiMenuItemKind) {
     // MF_GRAYED
@@ -677,12 +736,17 @@ def backendClick(id: Int): Unit = {
   if(guiKinds[id] == guiMenuItemKind) {
     sendMessage(guiHandles[guiOwners[id]], 273, long(id + 1), 0L)
   } else {
+    // A click lands nowhere on a control that has no size yet.
+    guiSettle()
     sendMessage(guiHandles[id], 245, 0L, 0L)
   }
   ()
 }
 
-def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
+def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = if(guiKinds[id] != guiRadioGroupKind) {
+  if(guiKinds[id] == guiTableKind) {
+    guiColumnWidths(id, width)
+  }
   // The height of a drop-down is that of its open list.
   val tall = if(guiKinds[id] == guiDropKind) 240 else height
   moveWindow(guiHandles[id], guiPixels(x), guiPixels(y), guiPixels(width), guiPixels(tall), 1)
@@ -730,13 +794,16 @@ def guiDispatch(message: Long): Unit = if(guiIsTimer(message)) {
   }
 }
 
-def backendStep(wait: Boolean): Unit = {
-  while(Array#size(guiStale) > 0) {
-    val id = Array#pop(guiStale)
-    if(guiAlive[id]) {
-      guiLayout(id)
-    }
+// Lay out the windows that have changed.
+def guiSettle(): Unit = while(Array#size(guiStale) > 0) {
+  val id = Array#pop(guiStale)
+  if(guiAlive[id]) {
+    guiLayout(id)
   }
+}
+
+def backendStep(wait: Boolean): Unit = {
+  guiSettle()
   if(wait) {
     getMessage(guiScratch, 0L, 0, 0)
     guiDispatch(guiScratch)
@@ -745,4 +812,201 @@ def backendStep(wait: Boolean): Unit = {
   while(peekMessage(guiScratch, 0L, 0, 0, 1) != 0) {
     guiDispatch(guiScratch)
   }
+}
+
+// ---- fields for secrets, radio buttons, tabs, tables, status bars, tooltips
+
+extern "user32.dll" def setWindowPos(window: Long, after_: Long, x: Int, y: Int, width: Int, height: Int, flags: Int): Int = "SetWindowPos"
+
+// ES_PASSWORD
+def backendPasswordField(id: Int, text: String): Long = {
+  val mark = guiMark()
+  val field = guiControl(id, "EDIT", text, 65536 + 8388608 + 128 + 32)
+  guiDropSince(mark)
+  field
+}
+
+// BS_AUTORADIOBUTTON, and WS_GROUP on the first of a group.
+def backendRadio(id: Int, text: String, first: Long): Long = guiControl(id, "BUTTON", text, 65536 + 9 + (if(first == 0L) 131072 else 0))
+
+// WS_TABSTOP | WS_CLIPSIBLINGS. The widgets of the pages lie over it.
+def backendTabs(id: Int): Long = {
+  val book = guiControl(id, "SysTabControl32", "", 65536 + 67108864)
+  // HWND_BOTTOM, with SWP_NOSIZE and SWP_NOMOVE
+  setWindowPos(book, 1L, 0, 0, 0, 0, 3)
+  book
+}
+
+// TCM_INSERTITEMW with a TCITEMW that has a text.
+def backendPage(id: Int, title: String): Long = {
+  val tabsId = guiParents[id]
+  val entry = guiAllocate(64L)
+  val words = guiWide(title)
+  __pokeWord(entry, 1L)
+  __pokeWord(entry + 16L, words)
+  // TCM_GETITEMCOUNT
+  val count = sendMessage(guiHandles[tabsId], 4868, 0L, 0L)
+  sendMessage(guiHandles[tabsId], 4926, count, entry)
+  guiFree(words)
+  guiFree(entry)
+  0L
+}
+
+// SW_HIDE and SW_SHOWNA
+def backendVisible(id: Int, seen: Boolean): Unit = {
+  if(guiHandles[id] != 0L) {
+    showWindow(guiHandles[id], if(seen) 8 else 0)
+  }
+  ()
+}
+
+// A list view in the report style: LVS_REPORT | LVS_SINGLESEL |
+// LVS_SHOWSELALWAYS with a border.
+def backendTable(id: Int, columns: List<String>): Long = {
+  val view = guiControl(id, "SysListView32", "", 65536 + 8388608 + 1 + 4 + 8)
+  // LVM_SETEXTENDEDLISTVIEWSTYLE: LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER
+  sendMessage(view, 4150, 0L, 65568L)
+  mutable place = 0
+  foreach(title in columns) {
+    // LVCOLUMNW with a width and a text, for LVM_INSERTCOLUMNW
+    val column = guiAllocate(64L)
+    val words = guiWide(title)
+    __pokeWord(column, 6L)
+    __pokeWord(column + 8L, long(guiPixels(100)))
+    __pokeWord(column + 16L, words)
+    sendMessage(view, 4193, long(place), column)
+    guiFree(words)
+    guiFree(column)
+    place += 1
+  }
+  guiTableColumns(id, place)
+  view
+}
+
+// How many columns the table with each id has.
+val guiCounts: Array<Int> = Array#empty()
+
+def guiTableColumns(id: Int, count: Int): Unit = {
+  while(Array#size(guiCounts) <= id) {
+    guiCounts.push(0)
+  }
+  guiCounts[id] = count
+}
+
+// The columns share the width, less that of a scroll bar (SM_CXVSCROLL).
+def guiColumnWidths(id: Int, width: Int): Unit = {
+  val each = (guiPixels(width) - getSystemMetrics(2) - 4) / guiCounts[id]
+  mutable column = 0
+  while(column < guiCounts[id]) {
+    // LVM_SETCOLUMNWIDTH
+    sendMessage(guiHandles[id], 4126, long(column), long(each))
+    column += 1
+  }
+}
+
+def backendSetRows(id: Int, rows: List<List<String>>): Unit = {
+  // LVM_DELETEALLITEMS
+  sendMessage(guiHandles[id], 4105, 0L, 0L)
+  // LVITEMW
+  val entry = guiAllocate(96L)
+  mutable row = 0
+  foreach(cells in rows) {
+    val line = Array#fromList(cells)
+    mutable column = 0
+    while(column < guiCounts[id]) {
+      val words = guiWide(if(column < Array#size(line)) line[column] else "")
+      // LVIF_TEXT, the row and the column
+      __pokeWord(entry, 1L + long(row) * 4294967296L)
+      __pokeWord(entry + 8L, long(column))
+      __pokeWord(entry + 24L, words)
+      // LVM_INSERTITEMW for a row, then LVM_SETITEMTEXTW for its cells
+      if(column == 0) sendMessage(guiHandles[id], 4173, 0L, entry)
+      else sendMessage(guiHandles[id], 4212, long(row), entry)
+      guiFree(words)
+      column += 1
+    }
+    row += 1
+  }
+  guiFree(entry)
+}
+
+// LVM_SETITEMSTATE: LVIS_FOCUSED | LVIS_SELECTED, or neither on every row.
+def guiTableSelect(id: Int, place: Int): Unit = {
+  val entry = guiAllocate(96L)
+  // state at 12, stateMask at 16
+  __pokeWord(entry + 16L, 3L)
+  sendMessage(guiHandles[id], 4139, -1L, entry)
+  if(place >= 0) {
+    __pokeWord(entry + 8L, 3L * 4294967296L)
+    sendMessage(guiHandles[id], 4139, long(place), entry)
+  }
+  guiFree(entry)
+}
+
+// The widget to run the handler of, when control `id` says something has
+// happened to it: only a change of the chosen tab or row counts.
+def guiNotified(id: Int): Int = {
+  mutable found = -1
+  if(id >= 0 && id < Array#size(guiKinds)) {
+    if(guiAlive[id] && guiIsChooser(id)) {
+      val place = backendSelected(id)
+      if(place != guiAmounts[id]) {
+        // The handler of tabs takes the new place itself.
+        if(guiKinds[id] == guiTableKind) {
+          guiAmounts[id] = place
+        }
+        found = id
+      }
+    }
+  }
+  found
+}
+
+// msctls_statusbar32 with SBARS_SIZEGRIP
+def backendStatus(id: Int, text: String): Long = guiControl(id, "msctls_statusbar32", text, 256)
+
+// The tooltips window of each window that has one.
+val guiTips: Array<Long> = Array#empty()
+// The widgets that have been given a tooltip already.
+val guiTipped: Array<Int> = Array#empty()
+
+// A TOOLINFOW naming the control itself, 72 bytes.
+def guiTipInfo(id: Int, words: Long): Long = {
+  val info = guiAllocate(72L)
+  // cbSize, and TTF_IDISHWND | TTF_SUBCLASS
+  __pokeWord(info, 72L + 17L * 4294967296L)
+  __pokeWord(info + 8L, guiHandles[guiOwners[id]])
+  __pokeWord(info + 16L, guiHandles[id])
+  __pokeWord(info + 48L, words)
+  info
+}
+
+def backendTooltip(id: Int, text: String): Unit = {
+  val owner = guiOwners[id]
+  while(Array#size(guiTips) <= owner) {
+    guiTips.push(0L)
+  }
+  if(guiTips[owner] == 0L) {
+    val name = guiWide("tooltips_class32")
+    // WS_POPUP | TTS_ALWAYSTIP, owned by the window
+    guiTips[owner] = createWindow(0, name, 0L, -2147483647, 0, 0, 0, 0, guiHandles[owner], 0L, guiInstance, 0L)
+    guiFree(name)
+  }
+  mutable known = false
+  mutable i = 0
+  while(i < Array#size(guiTipped)) {
+    if(guiTipped[i] == id) {
+      known = true
+    }
+    i += 1
+  }
+  val words = guiWide(text)
+  val info = guiTipInfo(id, words)
+  // TTM_UPDATETIPTEXTW or TTM_ADDTOOLW
+  sendMessage(guiTips[owner], if(known) 1081 else 1074, 0L, info)
+  if(!known) {
+    guiTipped.push(id)
+  }
+  guiFree(info)
+  guiFree(words)
 }
