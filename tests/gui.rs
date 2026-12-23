@@ -16,6 +16,7 @@ fn repository(path: &str) -> PathBuf {
 fn gui_programs_build_for_every_target() {
     for target in [
         "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
         "x86_64-pc-windows-msvc",
         "aarch64-apple-darwin",
     ] {
@@ -23,6 +24,7 @@ fn gui_programs_build_for_every_target() {
             "tests/gui/widgets.kl",
             "examples/gui_counter.kl",
             "examples/gui_notes.kl",
+            "examples/gui_gallery.kl",
         ] {
             let executable = std::env::temp_dir().join(format!(
                 "klassic-gui-{}-{target}-{}",
@@ -47,7 +49,7 @@ fn gui_programs_build_for_every_target() {
 }
 
 #[cfg(any(
-    all(target_os = "linux", target_arch = "x86_64"),
+    target_os = "linux",
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
 ))]

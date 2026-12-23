@@ -27,6 +27,16 @@ Some(/tmp/chosen.txt)
 Some(/tmp/chosen.txt)
 false
 None
+30
+100
+-1
+picked 2
+2
+1
+-1
+Add more
+3
+Err(gui: a color is written "#RRGGBB", not "blue")
 false
 1
 Err(gui: the widget's window has been closed)

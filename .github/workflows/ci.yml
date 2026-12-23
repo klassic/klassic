@@ -269,6 +269,14 @@ jobs:
       - name: Test
         run: cargo test --no-fail-fast
 
+      - name: Run std.gui on a virtual display
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-0t64 xvfb
+          xvfb-run -a cargo test --test gui -- --include-ignored
+
       - name: Verify native mutators execute in parallel
         if: ${{ !cancelled() }}
         timeout-minutes: 2

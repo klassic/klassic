@@ -23,6 +23,7 @@ extern "/usr/lib/libobjc.A.dylib" def sendSliderInit(object: Long, name: Long, v
 
 extern "/usr/lib/libobjc.A.dylib" def sendDouble(object: Long, name: Long, value: Double): Long = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendFrame(object: Long, name: Long, x: Double, y: Double, width: Double, height: Double): Long = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendColor(object: Long, name: Long, red: Double, green: Double, blue: Double, alpha: Double): Long = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendTimer(object: Long, name: Long, seconds: Double, target: Long, action: Long, info: Long, repeats: Long): Long = "objc_msgSend"
 
 mutable guiApplication = 0L
@@ -155,6 +156,59 @@ def guiInsert(id: Int, view: Long): Long = {
   view
 }
 
+def guiColorOf(rgb: Int): Long = sendColor(objcClass("NSColor"), selector("colorWithSRGBRed:green:blue:alpha:"),
+  double(rgb / 65536) / 255.0, double(rgb / 256 % 256) / 255.0, double(rgb % 256) / 255.0, 1.0)
+
+def guiFontOf(points: Int, bold: Boolean): Long = sendDouble(objcClass("NSFont"),
+  selector(if(bold) "boldSystemFontOfSize:" else "systemFontOfSize:"), double(points))
+
+def backendStyle(id: Int): Unit = {
+  val kind = guiKinds[id]
+  val handle = guiHandles[id]
+  if(kind == guiWindowKind) {
+    sendOne(handle, selector("setBackgroundColor:"), guiColorOf(guiFills[id]))
+    ()
+  } else {
+    // A list draws its lines with the cell of its column.
+    val drawn = if(kind == guiListKind) send(sendOne(send(handle, selector("tableColumns")), selector("objectAtIndex:"), 0L), selector("dataCell")) else handle
+    if(guiSizes[id] > 0 || guiBolds[id]) {
+      // 13 points is the size of the system's text.
+      sendOne(drawn, selector("setFont:"), guiFontOf(if(guiSizes[id] > 0) guiSizes[id] else 13, guiBolds[id]))
+      ()
+    }
+    if(kind == guiButtonKind) {
+      if(guiFills[id] >= 0) {
+        // A button draws its bezel itself; a colored one is its layer.
+        sendOne(handle, selector("setBordered:"), 0L)
+        sendOne(handle, selector("setWantsLayer:"), 1L)
+        val layer = send(handle, selector("layer"))
+        sendOne(layer, selector("setBackgroundColor:"), send(guiColorOf(guiFills[id]), selector("CGColor")))
+        sendDouble(layer, selector("setCornerRadius:"), 6.0)
+        ()
+      }
+      if(guiColors[id] >= 0) {
+        sendOne(handle, selector("setContentTintColor:"), guiColorOf(guiColors[id]))
+        ()
+      }
+    } else if(kind != guiCheckboxKind && kind != guiSliderKind) {
+      if(guiColors[id] >= 0) {
+        sendOne(drawn, selector("setTextColor:"), guiColorOf(guiColors[id]))
+        ()
+      }
+      if(guiFills[id] >= 0) {
+        if(kind == guiLabelKind || kind == guiTextFieldKind) {
+          sendOne(handle, selector("setDrawsBackground:"), 1L)
+          ()
+        }
+        sendOne(handle, selector("setBackgroundColor:"), guiColorOf(guiFills[id]))
+        ()
+      }
+    }
+    // A taller font takes more room.
+    guiStale.push(guiOwners[id])
+  }
+}
+
 def backendContainer(id: Int, vertical: Boolean): Long = 0L
 
 def backendLabel(id: Int, text: String): Long =
@@ -175,6 +229,29 @@ def backendCheckbox(id: Int, text: String, checked: Boolean): Long = {
 def backendSlider(id: Int, low: Int, high: Int, value: Int): Long =
   guiInsert(id, sendSliderInit(objcClass("NSSlider"), selector("sliderWithValue:minValue:maxValue:target:action:"),
     double(value), double(low), double(high), 0L, 0L))
+
+def backendProgress(id: Int): Long = {
+  val bar = sendFrame(send(objcClass("NSProgressIndicator"), selector("alloc")), selector("initWithFrame:"), 0.0, 0.0, 100.0, 16.0)
+  sendOne(bar, selector("setIndeterminate:"), 0L)
+  guiInsert(id, bar)
+}
+
+def backendSeparator(id: Int): Long = {
+  val line = sendFrame(send(objcClass("NSBox"), selector("alloc")), selector("initWithFrame:"), 0.0, 0.0, 100.0, 1.0)
+  // NSBoxSeparator
+  sendOne(line, selector("setBoxType:"), 2L)
+  guiInsert(id, line)
+}
+
+// The widgets of a group are placed over its box.
+def backendGroup(id: Int, title: String): Long = {
+  val frame = sendFrame(send(objcClass("NSBox"), selector("alloc")), selector("initWithFrame:"), 0.0, 0.0, 100.0, 100.0)
+  sendOne(frame, selector("setTitle:"), guiString(title))
+  guiInsert(id, frame)
+}
+
+def backendDropDown(id: Int): Long = guiInsert(id,
+  sendFrame(send(objcClass("NSPopUpButton"), selector("alloc")), selector("initWithFrame:"), 0.0, 0.0, 100.0, 28.0))
 
 def backendTextArea(id: Int, text: String): Long = {
   val frame = send(objcClass("NSTextView"), selector("scrollableTextView"))
@@ -213,7 +290,16 @@ def backendListBox(id: Int): Long = {
   table
 }
 
-def backendSetItems(id: Int, items: List<String>): Unit = {
+def backendSetItems(id: Int, items: List<String>): Unit = if(guiKinds[id] == guiDropKind) {
+  send(guiHandles[id], selector("removeAllItems"))
+  // Added to the menu itself, where two lines may read the same.
+  val menu = send(guiHandles[id], selector("menu"))
+  foreach(item in items) {
+    sendThree(menu, selector("addItemWithTitle:action:keyEquivalent:"), guiString(item), 0L, guiString(""))
+  }
+  sendOne(guiHandles[id], selector("selectItemAtIndex:"), -1L)
+  ()
+} else {
   val lines = guiItems[id]
   sendOne(lines, selector("setContent:"), send(objcClass("NSMutableArray"), selector("array")))
   foreach(item in items) {
@@ -223,10 +309,13 @@ def backendSetItems(id: Int, items: List<String>): Unit = {
   ()
 }
 
-def backendSelected(id: Int): Int = sendInt(guiHandles[id], selector("selectedRow"))
+def backendSelected(id: Int): Int = sendInt(guiHandles[id],
+  selector(if(guiKinds[id] == guiDropKind) "indexOfSelectedItem" else "selectedRow"))
 
 def backendSelect(id: Int, place: Int): Unit = {
-  if(place < 0) {
+  if(guiKinds[id] == guiDropKind) {
+    sendOne(guiHandles[id], selector("selectItemAtIndex:"), long(place))
+  } else if(place < 0) {
     sendOne(guiHandles[id], selector("deselectAll:"), 0L)
   } else {
     val places = sendOne(objcClass("NSIndexSet"), selector("indexSetWithIndex:"), long(place))
@@ -235,8 +324,15 @@ def backendSelect(id: Int, place: Int): Unit = {
   ()
 }
 
-// The table tells its delegate of a change made this way, too.
-def backendChoose(id: Int, place: Int): Unit = backendSelect(id, place)
+// The table tells its delegate of a change made this way, too; a drop-down
+// tells nobody, so its action is sent.
+def backendChoose(id: Int, place: Int): Unit = {
+  backendSelect(id, place)
+  if(guiKinds[id] == guiDropKind) {
+    sendThree(guiApplication, selector("sendAction:to:from:"), selector("act:"), guiTargets[id], guiHandles[id])
+    ()
+  }
+}
 
 def backendMenu(id: Int, title: String): Long = {
   guiRoom(id)
@@ -368,7 +464,8 @@ def backendSetChecked(id: Int, checked: Boolean): Unit = {
 }
 def backendValue(id: Int): Int = sendInt(guiHandles[id], selector("intValue"))
 def backendSetValue(id: Int, value: Int): Unit = {
-  sendOne(guiHandles[id], selector("setIntValue:"), long(value))
+  if(guiKinds[id] == guiProgressKind) sendDouble(guiHandles[id], selector("setDoubleValue:"), double(value))
+  else sendOne(guiHandles[id], selector("setIntValue:"), long(value))
   ()
 }
 def backendSetEnabled(id: Int, enabled: Boolean): Unit = {

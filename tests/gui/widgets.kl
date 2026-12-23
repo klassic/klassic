@@ -1,5 +1,5 @@
 // Every widget, driven by the program in place of the user.
-import std.gui.{window, column, row, label, button, textField, textArea, checkbox, slider, listBox, setItems, selected, select, choose, menu, menuItem, after, every, stop, alert, confirm, openFile, saveFile, scriptDialogs, setText, text, click, step, value, setValue, isChecked, setEnabled, show, close, isOpen, openWindows}
+import std.gui.{window, column, row, label, button, textField, textArea, checkbox, slider, listBox, setItems, selected, select, choose, menu, menuItem, after, every, stop, alert, confirm, openFile, saveFile, scriptDialogs, setText, text, click, step, value, setValue, isChecked, setEnabled, show, close, isOpen, openWindows, heading, progressBar, separator, group, dropDown, primary, setColor, setBackground, setFont}
 import std.result.{attempt}
 
 val win = window("Klassic", 360, 260)
@@ -98,6 +98,40 @@ println(saveFile(win))
 scriptDialogs(None)
 println(confirm(win, "Sure?"))
 println(openFile(win))
+
+// Looks, and the widgets that came with them.
+val title = heading(col, "Looks")
+separator(col)
+val more_ = group(col, "Group")
+val inside = label(more_, "inside")
+val progress = progressBar(more_, 30)
+println(value(progress))
+setValue(progress, 250)
+println(value(progress))
+val kinds = dropDown(more_, ["circle", "square", "circle"], (place) => println("picked #{place}"))
+println(selected(kinds))
+choose(kinds, 2)
+step(false)
+println(selected(kinds))
+select(kinds, 1)
+step(false)
+println(selected(kinds))
+setItems(kinds, ["line"])
+step(false)
+println(selected(kinds))
+setColor(title, "#2563EB")
+setBackground(inside, "#FEF3C7")
+setBackground(win, "#111827")
+setFont(name, 14, false)
+primary(more)
+setText(more, "Add more")
+setEnabled(more, true)
+step(false)
+println(text(more))
+click(more)
+step(false)
+println(text(counter))
+println(attempt(() => setColor(title, "blue")))
 
 click(done)
 step(false)

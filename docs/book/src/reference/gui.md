@@ -38,13 +38,18 @@ macOS need nothing installed.
 | `slider(parent, low, high, value, onChange)` | a slider over whole numbers |
 | `textArea(parent, text, onChange)` | editable lines, separated by `\n` |
 | `listBox(parent, items, onSelect)` | lines to choose one from |
+| `dropDown(parent, items, onSelect)` | one line to choose, shown closed |
+| `heading(parent, text)` | a title in large bold type |
+| `progressBar(parent, value)` | how far something is, 0 to 100 |
+| `separator(parent)` | a line across |
+| `group(parent, title)` | a column in a frame with a title |
 
 A window stacks what is put directly in it, like a column. Text areas and list
 boxes take the height the other widgets leave, so they grow with the window.
 
 ## Reading and changing
 
-A list box has `selected(list)` (a place counted from 0, or -1),
+A list box or a drop-down has `selected(list)` (a place counted from 0, or -1),
 `select(list, place)` and `setItems(list, items)`.
 
 `setText`, `text`, `setChecked`, `isChecked`, `setValue`, `value` and
@@ -60,6 +65,31 @@ need each other, set the handler after both are made, with
 
 `choose(list, place)` chooses a line as the user would, and `click` also works
 on a menu item.
+
+## Looks
+
+```klassic,norun
+val title = heading(win, "Settings")
+setColor(title, "#2563EB")
+setBackground(win, "#F3F4F6")
+setFont(note, 12, true)     // size in points, bold
+primary(saveButton)         // the button to press
+setBackground(deleteButton, "#DC2626")
+setColor(deleteButton, "#FFFFFF")
+```
+
+`setColor` is the color of the text of a label, button, field, text area or
+list; `setBackground` the color behind a window or one of those. Colors are
+written `"#RRGGBB"`. Where nothing is set, the system's looks stay. Some
+systems keep their own colors for a part of a widget: check boxes and sliders
+follow the window, and on macOS a button that is not colored keeps the color of
+its title.
+
+On Windows the program scales itself to the screen, so it stays sharp on a
+high-density display. Sizes given to the library are in the same units on
+every screen.
+
+`examples/gui_gallery.kl` shows these together.
 
 ## Menus
 

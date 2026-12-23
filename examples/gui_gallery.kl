@@ -1,0 +1,42 @@
+// The looks `std.gui` can give a window.
+import std.gui.{window, row, column, group, label, heading, button, textField, checkbox, slider, progressBar, separator, dropDown, onSelect, primary, setText, setValue, setColor, setBackground, setFont, every, alert, close, run}
+
+val win = window("Gallery", 420, 500)
+val content = column(win)
+
+heading(content, "Klassic GUI")
+val subtitle = label(content, "Widgets of the system, dressed up")
+setColor(subtitle, "#6B7280")
+separator(content)
+
+val account = group(content, "Profile")
+textField(account, "Ada Lovelace", (name) => ())
+val roles = dropDown(account, ["Developer", "Designer", "Writer"], (place) => ())
+checkbox(account, "Send me news", true, (on) => ())
+
+val sound = group(content, "Volume")
+val level = label(sound, "40")
+slider(sound, 0, 100, 40, (value) => setText(level, "#{value}"))
+
+val progress = progressBar(content, 30)
+mutable done = 30
+every(win, 500, () => {
+  done = if(done >= 100) 0 else done + 5
+  setValue(progress, done)
+})
+
+val notice = label(content, "Changes are not saved yet")
+setBackground(notice, "#FEF3C7")
+setFont(notice, 11, true)
+
+val buttons = row(content)
+val save = button(buttons, "Save", () => alert(win, "Saved"))
+primary(save)
+val discard = button(buttons, "Discard", () => close(win))
+setBackground(discard, "#DC2626")
+setColor(discard, "#FFFFFF")
+button(buttons, "Cancel", () => close(win))
+
+onSelect(roles, (place) => setText(subtitle, "Role #{place + 1} chosen"))
+
+run()
