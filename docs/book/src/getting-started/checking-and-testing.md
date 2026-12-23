@@ -8,12 +8,16 @@ klassic check src examples/demo.kl
 ```
 
 `check` compiles the files, and every `.kl` file in the directories,
-without running or writing anything. It prints one line for each
-mistake, with its place, and exits with status 1 if there was one:
+without running or writing anything. It prints the place of each mistake with
+the line it is in, and exits with status 1 if there was one:
 
 ```text
-program.kl:1:14: type mismatch: Int is not compatible with String
-program.kl:5:9: undefined variable `nope`
+program.kl:1:14: type mismatch: expected Int, found String
+  1 | val x: Int = "one"
+    |              ^^^^^
+program.kl:5:9: undefined variable `totla`; did you mean `total`?
+  5 | println(totla)
+    |         ^^^^^
 ```
 
 Type errors are reported for the whole file at once, also by

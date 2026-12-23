@@ -929,7 +929,7 @@ fn higher_order_param_application_is_typed() {
         "apply(g, true) should be a type error"
     );
     assert!(
-        String::from_utf8_lossy(&bad.stderr).contains("Int is not compatible with Boolean"),
+        String::from_utf8_lossy(&bad.stderr).contains("expected Int, found Boolean"),
         "expected an argument type error, got:\n{}",
         String::from_utf8_lossy(&bad.stderr)
     );
@@ -967,7 +967,7 @@ fn list_map_is_element_typed() {
         "a Bool mapper over a List<Int> should be a type error"
     );
     assert!(
-        String::from_utf8_lossy(&bad.stderr).contains("Int is not compatible with Boolean"),
+        String::from_utf8_lossy(&bad.stderr).contains("expected Int, found Boolean"),
         "expected an element type error, got:\n{}",
         String::from_utf8_lossy(&bad.stderr)
     );
@@ -1005,7 +1005,7 @@ fn collection_contains_is_element_typed() {
         "a String argument to List<Int>.contains should be a type error"
     );
     assert!(
-        String::from_utf8_lossy(&bad_list.stderr).contains("Int is not compatible with String"),
+        String::from_utf8_lossy(&bad_list.stderr).contains("expected Int, found String"),
         "expected an element type error, got:\n{}",
         String::from_utf8_lossy(&bad_list.stderr)
     );
@@ -1019,7 +1019,7 @@ fn collection_contains_is_element_typed() {
         "a String argument to Set<Int>.contains should be a type error"
     );
     assert!(
-        String::from_utf8_lossy(&bad_set.stderr).contains("Int is not compatible with String"),
+        String::from_utf8_lossy(&bad_set.stderr).contains("expected Int, found String"),
         "expected an element type error, got:\n{}",
         String::from_utf8_lossy(&bad_set.stderr)
     );
@@ -1053,16 +1053,13 @@ fn map_key_value_methods_are_typed() {
     let cases = [
         (
             "println(%[\"a\": 1].containsKey(42))",
-            "String is not compatible with Int",
+            "expected String, found Int",
         ),
         (
             "println(%[\"a\": 1].containsValue(true))",
-            "Int is not compatible with Boolean",
+            "expected Int, found Boolean",
         ),
-        (
-            "println(%[\"a\": 1].get(99))",
-            "String is not compatible with Int",
-        ),
+        ("println(%[\"a\": 1].get(99))", "expected String, found Int"),
     ];
     for (src, expected) in cases {
         let bad = Command::new(klassic_bin())
@@ -1134,7 +1131,7 @@ fn list_foldleft_is_element_typed() {
         "treating an Int element as a String should be a type error"
     );
     assert!(
-        String::from_utf8_lossy(&bad.stderr).contains("String is not compatible with Int"),
+        String::from_utf8_lossy(&bad.stderr).contains("expected String, found Int"),
         "expected an element type error, got:\n{}",
         String::from_utf8_lossy(&bad.stderr)
     );
@@ -1295,7 +1292,7 @@ fn match_arm_mismatch_points_at_body() {
     // The body `"s"` is at line 2, column 34; the arm's pattern is earlier,
     // so a `2:34` span proves the caret moved onto the body expression.
     assert!(
-        stderr.contains("2:34") && stderr.contains("Int is not compatible with String"),
+        stderr.contains("2:34") && stderr.contains("expected Int, found String"),
         "expected the error to point at the body `\"s\"` (2:34), got:\n{stderr}"
     );
 }
@@ -1443,7 +1440,7 @@ fn stdlib_enum_type_annotations_resolve() {
         .expect("binary should run");
     assert!(!bad.status.success(), "an element mismatch should fail");
     assert!(
-        String::from_utf8_lossy(&bad.stderr).contains("Int is not compatible with String"),
+        String::from_utf8_lossy(&bad.stderr).contains("expected Int, found String"),
         "expected an element type error, got:\n{}",
         String::from_utf8_lossy(&bad.stderr)
     );
@@ -19516,7 +19513,8 @@ fn extension_method_dispatch_checks_receiver_type_arguments() {
         "Box<Int>.getOr must reject a String argument"
     );
     assert!(
-        String::from_utf8_lossy(&wrong_arg.stderr).contains("not compatible"),
+        String::from_utf8_lossy(&wrong_arg.stderr)
+            .contains("type mismatch: expected Int, found String"),
         "expected a type-mismatch diagnostic, got:\n{}",
         String::from_utf8_lossy(&wrong_arg.stderr)
     );
@@ -23285,7 +23283,7 @@ fn native_build_rejects_generic_enum_argument_shape_mismatch() {
     // remains as a backstop for shapes the checker cannot see.
     let stderr = String::from_utf8_lossy(&build.stderr);
     assert!(
-        stderr.contains("is not compatible with")
+        stderr.contains(", found ")
             || stderr.contains("payload shape does not match the parameter annotation"),
         "{stderr}"
     );

@@ -91,7 +91,7 @@ pub fn format(paths: &[PathBuf], only_check: bool) -> Result<(), u8> {
         let mut text = match format_source(&source) {
             Ok(text) => text,
             Err(error) => {
-                eprintln!("{}", error.render(&source));
+                eprintln!("{}", error.render_with_excerpt(&source));
                 failed = true;
                 continue;
             }

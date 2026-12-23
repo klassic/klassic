@@ -459,17 +459,14 @@ fn text_parses_in_the_range_of_its_type() {
 #[test]
 fn types_do_not_mix_silently() {
     for (source, message) in [
-        (
-            "val a = 5\nval b: Byte = a",
-            "Byte is not compatible with Int",
-        ),
+        ("val a = 5\nval b: Byte = a", "expected Byte, found Int"),
         (
             "val a = 5\nval b = 6L\nprintln(a + b)",
-            "Int is not compatible with Long",
+            "expected Int, found Long",
         ),
         (
             "val a = 1.5F\nval b = 2.5\nprintln(a + b)",
-            "Float is not compatible with Double",
+            "expected Float, found Double",
         ),
         (
             "val a: UInt32 = 5\nprintln(-a)",

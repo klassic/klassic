@@ -15,8 +15,8 @@ use cli::{
     ExecutionConfig, ParsedCommand, RunAction, parse_command_line, render_command_line_error,
 };
 use klassic_native::{
-    GcLargePages, GenerationalBackendConfig, NativeCompilerConfig, NativeTarget, UserModuleSource,
-    compile_source_with_prelude_and_modules_for_target,
+    GcLargePages, GenerationalBackendConfig, NativeCompilerConfig, NativeTarget, REPL_SOURCE,
+    UserModuleSource, compile_source_with_prelude_and_modules_for_target,
     compile_source_with_prelude_and_modules_typed,
 };
 use std::path::Path;
@@ -432,7 +432,7 @@ impl ReplSession {
             ..self.config
         };
         let (bytes, ty) = compile_source_with_prelude_and_modules_typed(
-            "<repl>",
+            REPL_SOURCE,
             STDLIB_PRELUDE,
             &program,
             &[],
@@ -464,7 +464,7 @@ impl ReplSession {
     fn load(&mut self, text: &str) -> Result<(), String> {
         let program = self.program_with(text);
         compile_source_with_prelude_and_modules_for_target(
-            "<repl>",
+            REPL_SOURCE,
             STDLIB_PRELUDE,
             &program,
             &[],

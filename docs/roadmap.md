@@ -7,6 +7,26 @@ failed, crawled or could not be written. An item leaves this file when it is
 done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 [native-coverage.md](native-coverage.md).
 
+## For professional work
+
+What someone who has to answer for a program needs from its language, most
+useful first.
+
+1. **Failures that can be traced.** A run-time error lists the calls that led to
+   it. Executables carry function names and line numbers, so that `gdb`,
+   `perf` and their like on macOS work on them.
+2. **Warnings.** Unused bindings and imports, code that cannot be reached; a flag
+   that turns warnings into errors, for CI.
+3. **`null` in the types.** `m[key]` and `m.get(key)` can give `null`, and the
+   checker does not say so; a declared `String` can hold `null`.
+4. **Speed of plain loops.** Integer loops take about 5 times, loops over arrays
+   of `Double` about 15 times as long as C compiled with `-O1`: every variable
+   lives in memory.
+5. **Private definitions** in modules.
+6. **Tools**: documentation from comments, choosing tests by name, coverage.
+7. **A compatibility policy**: what may change in which release, and a changelog
+   that names each incompatible change.
+
 ## Language and library
 
 - A function in a field of a record without a declared type, `record { act: (n)

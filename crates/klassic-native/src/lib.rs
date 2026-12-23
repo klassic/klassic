@@ -546,13 +546,17 @@ impl NativeCompileError {
                 klassic_span::Severity::Error => "",
                 klassic_span::Severity::Warning => "warning: ",
             };
-            return write!(f, "{place}: {severity}{}", diagnostic.message);
+            write!(f, "{place}: {severity}{}", diagnostic.message)?;
+            return match self.user_view.excerpt(span) {
+                Some(excerpt) => write!(f, "\n{excerpt}"),
+                None => Ok(()),
+            };
         }
         write!(f, "{}", diagnostic.render(&self.source))
     }
 }
 
-/// One line for each error.
+/// For each error a line that says where and what, and the source below it.
 impl fmt::Display for NativeCompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.write_one(f, &self.diagnostic)?;
@@ -582,6 +586,7 @@ mod builtin_helpers;
 mod deprecation;
 mod double_format;
 mod double_parse;
+mod duplicates;
 mod expr_walk;
 mod foreign_abi;
 mod function_values;
@@ -828,6 +833,9 @@ fn compile_and_warn(
     result
 }
 
+/// The name the REPL gives its program, made of everything entered so far.
+pub const REPL_SOURCE: &str = "<repl>";
+
 /// Parse the program with everything it imports, and give names and
 /// arguments the form the type checker expects.
 fn resolve_program(
@@ -839,6 +847,10 @@ fn resolve_program(
 ) -> Result<Expr, Diagnostic> {
     let prelude_offset = view.prelude_byte_offset;
     let expr = parse_source(source)?;
+    // An entry of the REPL may declare a name again.
+    if view.source.name() != REPL_SOURCE {
+        duplicates::reject_duplicates(&expr, prelude_offset)?;
+    }
     warnings.extend(deprecation::deprecation_warnings(
         &expr,
         prelude_offset,
@@ -1769,7 +1781,9 @@ fn inline_module_imports(
     let mut parse_module = |name: String, text: String| {
         let file = SourceFile::new(name, text);
         let base = view.add_module(file.clone());
-        let parsed = rewrite_expression(parse_source_at(&file, base)?);
+        let parsed = parse_source_at(&file, base)?;
+        duplicates::reject_duplicates(&parsed, base)?;
+        let parsed = rewrite_expression(parsed);
         view.note_functions(&parsed);
         Ok::<_, Diagnostic>(parsed)
     };

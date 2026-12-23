@@ -61,6 +61,18 @@ const MARK_MODULE: &str = "module util.mark\ndef marked(s: String): String = s +
 
 /// What one file defines is unknown in the next, before its own definition
 /// of the name as well.
+/// `errors` without the lines of the source shown below each of them.
+fn messages(errors: &str) -> String {
+    errors
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start().trim_start_matches(char::is_numeric);
+            !line.trim_start().starts_with("| ")
+        })
+        .flat_map(|line| [line, "\n"])
+        .collect()
+}
+
 #[test]
 fn check_looks_at_each_file_on_its_own() {
     let project = Project::new(
@@ -154,10 +166,16 @@ fn check_reports_every_mistake_at_once() {
     let (code, out, errors) = project.run(&["check", "."]);
     assert_eq!(code, Some(1));
     assert_eq!(out, "");
+    assert!(
+        errors.contains(
+            "\n  2 | def f(n: Int): Int = n + true\n    |                      ^^^^^^^^\n"
+        ),
+        "{errors}"
+    );
     assert_eq!(
-        errors,
-        "bad.kl:1:14: type mismatch: Int is not compatible with String\n\
-         bad.kl:2:22: type mismatch: Int is not compatible with Boolean\n\
+        messages(&errors),
+        "bad.kl:1:14: type mismatch: expected Int, found String\n\
+         bad.kl:2:22: type mismatch: expected Int, found Boolean\n\
          bad.kl:3:19: undefined variable `undefined`\n\
          bad.kl:5:9: undefined variable `nope`\n\
          syntax.kl:1:8: expected an identifier\n"
@@ -192,9 +210,9 @@ fn one_mistake_is_reported_once() {
         ],
     );
     let (_, _, errors) = project.run(&["check", "uses.kl"]);
-    assert_eq!(errors.lines().count(), 2, "{errors}");
+    assert_eq!(messages(&errors).lines().count(), 2, "{errors}");
     let (_, _, errors) = project.run(&["check", "module.kl"]);
-    assert_eq!(errors.lines().count(), 1, "{errors}");
+    assert_eq!(messages(&errors).lines().count(), 1, "{errors}");
 }
 
 #[test]
@@ -274,7 +292,7 @@ fn a_test_is_a_function_without_parameters() {
     );
     let (_, _, errors) = project.run(&["check", "parameter.kl", "method.kl"]);
     assert_eq!(
-        errors,
+        messages(&errors),
         "parameter.kl:1:1: a `@test` takes no parameters\n\
          method.kl:2:3: a method cannot be a `@test`\n"
     );

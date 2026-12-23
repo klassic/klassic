@@ -737,28 +737,94 @@ fn check_literal_range(value: i128, ty: &Type, span: Span) -> Result<(), Diagnos
     }
 }
 
-/// Reject a use of the removed `Short` type, unless the program declares one.
-pub(super) fn reject_removed_types(expr: &Expr) -> Result<(), Diagnostic> {
-    fn visit(expr: &mut Expr, declared: &mut bool, found: &mut Option<Span>) {
-        if let Expr::EnumDeclaration { name, .. } | Expr::RecordDeclaration { name, .. } = expr {
-            *declared |= name == "Short";
+/// The type names an annotation can use besides the numeric ones and what the
+/// program declares.
+const BUILTIN_TYPES: &[&str] = &[
+    "Array", "Bool", "Boolean", "List", "Map", "Prop", "Set", "String", "Unit",
+];
+
+/// Report the annotations that name a type which does not exist. Declarations
+/// of other programs are in `declared`.
+pub(super) fn reject_unknown_types<'a>(
+    expr: &Expr,
+    declared: impl Iterator<Item = &'a String>,
+) -> Result<(), Diagnostic> {
+    #[derive(Default)]
+    struct Found {
+        declared: HashSet<String>,
+        used: Vec<(String, Span)>,
+    }
+    fn visit(expr: &mut Expr, found: &mut Found) {
+        match &*expr {
+            Expr::EnumDeclaration {
+                name, type_params, ..
+            }
+            | Expr::RecordDeclaration {
+                name, type_params, ..
+            } => {
+                found.declared.insert(name.clone());
+                found.declared.extend(type_params.iter().cloned());
+            }
+            Expr::DefDecl { type_params, .. }
+            | Expr::ExtensionDeclaration { type_params, .. }
+            | Expr::TypeClassDeclaration { type_params, .. } => {
+                found.declared.extend(type_params.iter().cloned());
+            }
+            _ => {}
         }
         expr.for_each_annotation_mut(&mut |annotation| {
-            if found.is_none() && type_words(&annotation.text).any(|word| word == "Short") {
-                *found = Some(annotation.span);
+            for name in type_names(&annotation.text) {
+                found.used.push((name.to_owned(), annotation.span));
             }
         });
-        expr.for_each_child_mut(&mut |child| visit(child, declared, found));
+        expr.for_each_child_mut(&mut |child| visit(child, found));
     }
-    let (mut declared, mut found) = (false, None);
-    visit(&mut expr.clone(), &mut declared, &mut found);
-    match found {
-        Some(span) if !declared => Err(type_error(
-            span,
-            "the `Short` type was removed; use `Int16`",
-        )),
-        _ => Ok(()),
+    let mut found = Found::default();
+    found.declared.extend(declared.cloned());
+    visit(&mut expr.clone(), &mut found);
+    let known = |name: &str| {
+        found.declared.contains(name) || BUILTIN_TYPES.contains(&name) || type_named(name).is_some()
+    };
+    let mut errors: Vec<Diagnostic> = Vec::new();
+    for (name, span) in &found.used {
+        if known(name) || errors.iter().any(|error| error.span == Some(*span)) {
+            continue;
+        }
+        let message = if name == "Short" {
+            "the `Short` type was removed; use `Int16`".to_owned()
+        } else {
+            let names = found.declared.iter().map(String::as_str);
+            let names = names.chain(BUILTIN_TYPES.iter().copied());
+            let hint = crate::similar::hint(
+                name,
+                names.chain(["Int", "Long", "Byte", "Float", "Double"]),
+            );
+            format!("unknown type `{name}`{hint}")
+        };
+        errors.push(type_error(*span, message));
     }
+    errors.sort_by_key(|error| error.span.map(|span| span.start));
+    errors.truncate(crate::MAX_REPORTED_ERRORS);
+    let mut errors = errors.into_iter();
+    match errors.next() {
+        Some(mut first) => {
+            first.further = errors.collect();
+            Err(first)
+        }
+        None => Ok(()),
+    }
+}
+
+/// The names of types in an annotation: words with a capital letter that are
+/// neither type variables (`'A`) nor fields (`{ X: Int }`).
+fn type_names(text: &str) -> impl Iterator<Item = &str> {
+    type_words(text).filter(move |word| {
+        let start = word.as_ptr() as usize - text.as_ptr() as usize;
+        let after = text[start + word.len()..].trim_start();
+        word.starts_with(char::is_uppercase)
+            && !text[..start].ends_with('\'')
+            && !after.starts_with(':')
+    })
 }
 
 fn type_words(text: &str) -> impl Iterator<Item = &str> {

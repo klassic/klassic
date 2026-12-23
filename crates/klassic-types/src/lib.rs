@@ -23,6 +23,8 @@ macro_rules! numeric_type {
     };
 }
 
+mod similar;
+
 pub mod numeric;
 pub mod proof;
 
@@ -409,6 +411,18 @@ fn resolve_user_extension_method_type(receiver: &Type, method: &str) -> Option<S
     })
 }
 
+/// The names of the extension methods declared for the kind of `receiver`.
+fn extension_methods_of(receiver: &Type) -> Vec<String> {
+    let Some(key) = dispatch_key_for_type(receiver) else {
+        return Vec::new();
+    };
+    USER_EXTENSION_METHODS.with(|registry| {
+        let registry = registry.borrow();
+        let own = registry.keys().filter(|(owner, _)| *owner == key);
+        own.map(|(_, method)| method.clone()).collect()
+    })
+}
+
 pub fn clear_user_extension_methods() {
     USER_EXTENSION_METHODS.with(|registry| registry.borrow_mut().clear());
 }
@@ -679,7 +693,6 @@ where
     I: IntoIterator<Item = (S, KnownType)>,
     S: Into<String>,
 {
-    numeric::reject_removed_types(expr)?;
     let mut checker = TypeChecker {
         inferred_locals: inferred.as_ref().map(|_| Vec::new()),
         ..TypeChecker::default()
@@ -690,6 +703,8 @@ where
     checker.enum_schemas.extend(resolve_user_enum_schemas());
     checker.typeclasses.extend(resolve_user_typeclass_infos());
     checker.instances.extend(resolve_user_instance_types());
+    let declared = checker.record_schemas.keys();
+    numeric::reject_unknown_types(expr, declared.chain(checker.enum_schemas.keys()))?;
     for (name, stored) in resolve_user_binding_types() {
         let adopted = checker.adopt_stored_type(&stored);
         checker.declare(
@@ -1509,7 +1524,7 @@ impl TypeChecker {
             (left, right) => Err(type_error(
                 span,
                 format!(
-                    "type mismatch: {} is not compatible with {}",
+                    "type mismatch: expected {}, found {}",
                     display_type(&left),
                     display_type(&right)
                 ),
@@ -1737,7 +1752,7 @@ impl TypeChecker {
             (left, right) => Err(type_error(
                 span,
                 format!(
-                    "type mismatch: {} is not compatible with {}",
+                    "type mismatch: expected {}, found {}",
                     display_type(&left),
                     display_type(&right)
                 ),
@@ -1778,7 +1793,7 @@ impl TypeChecker {
             if mixed {
                 return Err(type_error(
                     span,
-                    "type mismatch: Array<Int> is not compatible with Array<Double>",
+                    "type mismatch: expected Array<Int>, found Array<Double>",
                 ));
             }
             args.push(self.unify(left, right, span)?);
@@ -2179,7 +2194,7 @@ impl TypeChecker {
         } else {
             Err(type_error(
                 span,
-                format!("undefined variable `{name}`{}", import_hint(name)),
+                format!("undefined variable `{name}`{}", self.name_hint(name)),
             ))
         }
     }
@@ -2779,7 +2794,10 @@ impl TypeChecker {
                 name, value, span, ..
             } => {
                 let Some(binding) = self.lookup(name).cloned() else {
-                    return Err(type_error(*span, format!("undefined variable `{name}`")));
+                    return Err(type_error(
+                        *span,
+                        format!("undefined variable `{name}`{}", self.name_hint(name)),
+                    ));
                 };
                 if !binding.mutable {
                     return Err(type_error(
@@ -4399,7 +4417,9 @@ impl TypeChecker {
                      available in native builds (see docs/roadmap.md)."
                 )
             } else {
-                format!("unknown module `{path}`")
+                let modules = klassic_runtime::STDLIB_MODULES.iter();
+                let hint = similar::hint(path, modules.map(|module| module.path));
+                format!("unknown module `{path}`{hint}")
             };
             type_error(span, message)
         })?;
@@ -4493,7 +4513,7 @@ impl TypeChecker {
             return Err(type_error(
                 span,
                 format!(
-                    "type mismatch: {} is not compatible with {}",
+                    "type mismatch: expected {}, found {}",
                     display_type(&left),
                     display_type(&right)
                 ),
@@ -5597,6 +5617,38 @@ impl TypeChecker {
         });
     }
 
+    /// What to say about a name that does not exist: a module that has it, or
+    /// a name in scope that is almost the same.
+    fn name_hint(&self, name: &str) -> String {
+        let import = import_hint(name);
+        if !import.is_empty() {
+            return import;
+        }
+        let known = self
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.keys())
+            .filter(|known| !known.starts_with(['_', '$']) && !known.contains('#'));
+        similar::hint(name, known.map(String::as_str))
+    }
+
+    /// The same for a method or a field of a `target`.
+    fn member_hint(&mut self, target: &Type, field: &str) -> String {
+        let mut known: Vec<String> = BUILTIN_METHODS
+            .iter()
+            .filter(|method| self.builtin_value_method_type(target, method).is_some())
+            .map(|method| method.to_string())
+            .collect();
+        let resolved = self.resolve(target);
+        known.extend(extension_methods_of(&resolved));
+        if let Type::Record(name, _) | Type::Named(name) = &resolved
+            && let Some(schema) = self.record_schemas.get(name)
+        {
+            known.extend(schema.fields.iter().map(|(name, _)| name.clone()));
+        }
+        similar::hint(field, known.iter().map(String::as_str))
+    }
+
     /// The type of `target.field`, a method or a field. `written_here` says
     /// whether that stands at `span`, not in a function used there.
     fn member_type(
@@ -5626,14 +5678,16 @@ impl TypeChecker {
             Type::Enum(name, args) if tuple_part(&name, field).is_some() => {
                 Ok(args[tuple_part(&name, field).unwrap_or(0)].clone())
             }
-            Type::Record(name, args) => self
-                .lookup_record_field_type(&name, &args, field)
-                .ok_or_else(|| {
-                    type_error(
+            Type::Record(name, args) => match self.lookup_record_field_type(&name, &args, field) {
+                Some(ty) => Ok(ty),
+                None => {
+                    let hint = self.member_hint(target_type, field);
+                    Err(type_error(
                         span,
-                        format!("record `{name}` does not have a `{field}` field"),
-                    )
-                }),
+                        format!("record `{name}` does not have a `{field}` field{hint}"),
+                    ))
+                }
+            },
             Type::StructuralRecord(row) => {
                 let field_type = self.fresh_var();
                 let row_tail = self.fresh_row_var();
@@ -5664,6 +5718,18 @@ impl TypeChecker {
                 )));
                 let _ = self.unify(target_type.clone(), expected, span)?;
                 Ok(self.resolve(&field_type))
+            }
+            other
+                if let hint = self.member_hint(&other, field)
+                    && !hint.is_empty() =>
+            {
+                Err(type_error(
+                    span,
+                    format!(
+                        "no method or field `{field}` on {}{hint}",
+                        display_type(&other)
+                    ),
+                ))
             }
             other => Err(type_error(
                 span,
@@ -7358,6 +7424,57 @@ impl TypeVarNamer {
         name
     }
 }
+
+/// The methods `builtin_value_method_type` knows, for hints.
+const BUILTIN_METHODS: &[&str] = &[
+    "add",
+    "at",
+    "contains",
+    "containsKey",
+    "containsValue",
+    "endsWith",
+    "foldLeft",
+    "get",
+    "getOrElse",
+    "head",
+    "indexOf",
+    "intersect",
+    "isDouble",
+    "isEmpty",
+    "isEmptyString",
+    "isInteger",
+    "join",
+    "keys",
+    "lastIndexOf",
+    "length",
+    "map",
+    "matches",
+    "padEnd",
+    "padStart",
+    "parseDoubleOr",
+    "parseIntOr",
+    "put",
+    "remove",
+    "repeat",
+    "replace",
+    "replaceAll",
+    "reverse",
+    "size",
+    "split",
+    "startsWith",
+    "substring",
+    "subtract",
+    "tail",
+    "toList",
+    "toLowerCase",
+    "toString",
+    "toUpperCase",
+    "trim",
+    "trimLeft",
+    "trimRight",
+    "union",
+    "values",
+];
 
 /// Which modules of the standard library an undefined name may be missing from.
 fn import_hint(name: &str) -> String {

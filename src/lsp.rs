@@ -175,8 +175,9 @@ fn position(source: &SourceFile, offset: usize) -> Json {
         .rev()
         .find(|&offset| source.text().is_char_boundary(offset))
         .unwrap_or(0);
-    let (line, column) = source.line_col(offset);
-    let before = &source.text()[offset + 1 - column..offset];
+    let (line, _) = source.line_col(offset);
+    let line_start = source.text()[..offset].rfind('\n').map_or(0, |end| end + 1);
+    let before = &source.text()[line_start..offset];
     Json::object([
         ("line", (line - 1).into()),
         ("character", before.encode_utf16().count().into()),

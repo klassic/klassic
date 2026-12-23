@@ -45,6 +45,15 @@ impl UserSourceView {
         Some(format!("{}:{line}:{column}", source.name()))
     }
 
+    /// The line `span` is in, marked; `None` for one in the prelude.
+    pub(crate) fn excerpt(&self, span: Span) -> Option<String> {
+        let (source, start) = self.origin(span.start)?;
+        source.excerpt(Span::new(
+            start,
+            start + (span.end.saturating_sub(span.start)),
+        ))
+    }
+
     /// The file a position is in and the offset there; `None` for one in the
     /// prelude.
     pub(crate) fn origin(&self, position: usize) -> Option<(&SourceFile, usize)> {
