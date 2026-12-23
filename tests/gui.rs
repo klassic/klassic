@@ -26,6 +26,7 @@ fn gui_programs_build_for_every_target() {
             "examples/gui_notes.kl",
             "examples/gui_gallery.kl",
             "examples/gui_forms.kl",
+            "examples/gui_canvas.kl",
         ] {
             let executable = std::env::temp_dir().join(format!(
                 "klassic-gui-{}-{target}-{}",

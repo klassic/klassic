@@ -48,6 +48,9 @@ macOS need nothing installed.
 | `tabs(parent, onSelect)`, `page(tabs, title)` | pages, one seen at a time |
 | `table(parent, columns, onSelect)` | rows of text under column titles |
 | `statusBar(window, text)` | a line along the bottom of a window |
+| `numberBox(parent, low, high, value, onChange)` | a whole number with arrows |
+| `panel(parent, height)` | a part whose widgets lie where `place` puts them |
+| `canvas(parent, width, height)` | a surface to draw on |
 
 A window stacks what is put directly in it, like a column. Text areas and list
 boxes take the height the other widgets leave, so they grow with the window.
@@ -91,6 +94,28 @@ widget. `onClick(button, handler)` replaces the handler of a button or menu
 item.
 
 `examples/gui_forms.kl` shows these together.
+
+## Places and drawing
+
+```klassic,norun
+val tools = panel(win, 36)
+val size = numberBox(tools, 4, 60, 16, (n) => ())
+place(size, 48, 4, 110, 28)
+
+val paper = canvas(win, 416, 300)
+fillOval(paper, 320, 30, 60, 60, "#f59e0b")
+onPress(paper, (x, y) => fillOval(paper, x - 8, y - 8, 16, 16, "#dc2626"))
+```
+
+`place(widget, x, y, width, height)` puts a widget of a panel at `x`, `y` from
+its upper left corner.
+
+A canvas keeps what is drawn on it: `fillRect`, `fillOval`, `drawLine` and
+`drawText` add to it, and `clear(canvas, color)` takes everything off. Colors
+are written `"#RRGGBB"`. It is painted at the next `step`. `onPress` hears of
+presses of the mouse, and `pressAt` does what a user's press would.
+
+`examples/gui_canvas.kl` shows these together.
 
 ## Looks
 

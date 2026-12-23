@@ -179,10 +179,17 @@ val guiBoxes: Array<Long> = Array#empty()
 val guiColumns: Array<Long> = Array#empty()
 val guiBars: Array<Long> = Array#empty()
 
+// What a widget put into its parent, which a scrolled one is not; and the
+// picture of a canvas.
+val guiFrames: Array<Long> = Array#empty()
+val guiImages: Array<Long> = Array#empty()
+
 def guiRoom(id: Int): Unit = while(Array#size(guiBoxes) <= id) {
   guiBoxes.push(0L)
   guiColumns.push(0L)
   guiBars.push(0L)
+  guiFrames.push(0L)
+  guiImages.push(0L)
 }
 
 // `true` from `delete-event` keeps GTK from destroying the window.
@@ -201,7 +208,13 @@ def backendWatchWindow(id: Int): Unit = {
 def guiInsert(id: Int, widget: Long): Long = {
   val parent = guiParents[id]
   val into = if(guiKinds[parent] == guiWindowKind) guiBoxes[parent] else guiHandles[parent]
-  gtkBoxPackStart(into, widget, 0, 1, 0)
+  if(guiKinds[parent] == guiPanelKind) {
+    gtkFixedPut(into, widget, 0, 0)
+  } else {
+    gtkBoxPackStart(into, widget, 0, 1, 0)
+  }
+  guiRoom(id)
+  guiFrames[id] = widget
   if(guiShown(guiOwners[id])) {
     gtkWidgetShowAll(widget)
   }
@@ -398,6 +411,7 @@ def backendWatch(id: Int): Unit = {
       else if(kind == guiListKind) "row-selected"
       else if(kind == guiDropKind) "changed"
       else if(kind == guiMenuItemKind) "activate"
+      else if(kind == guiCanvasKind) "button-press-event"
       else "value-changed"
     // `row-selected` passes the row between the list and the data, which
     // "swapped" puts first.
@@ -417,6 +431,9 @@ def backendEvent(data: Long, b: Long, c: Long, d: Long): Int = {
       id
     }
   } else {
+    if(guiKinds[id] == guiCanvasKind && guiAlive[id]) {
+      guiPointer(id)
+    }
     id
   }
 }
@@ -458,8 +475,10 @@ def backendChecked(id: Int): Boolean = gtkToggleButtonGetActive(guiHandles[id]) 
 def backendSetChecked(id: Int, checked: Boolean): Unit = gtkToggleButtonSetActive(guiHandles[id], guiBool(checked))
 
 // The slider moves in fractions; the value is the nearest whole number.
-def backendValue(id: Int): Int = int(floor(gtkRangeGetValue(guiHandles[id]) + 0.5))
+def backendValue(id: Int): Int = if(guiKinds[id] == guiNumberKind) gtkSpinButtonGetValueAsInt(guiHandles[id])
+  else int(floor(gtkRangeGetValue(guiHandles[id]) + 0.5))
 def backendSetValue(id: Int, value: Int): Unit = if(guiKinds[id] == guiProgressKind) gtkProgressBarSetFraction(guiHandles[id], double(value) / 100.0)
+  else if(guiKinds[id] == guiNumberKind) gtkSpinButtonSetValue(guiHandles[id], double(value))
   else gtkRangeSetValue(guiHandles[id], double(value))
 
 def backendSetEnabled(id: Int, enabled: Boolean): Unit = gtkWidgetSetSensitive(guiHandles[id], guiBool(enabled))
@@ -637,3 +656,130 @@ def backendStatus(id: Int, text: String): Long = {
 }
 
 def backendTooltip(id: Int, text: String): Unit = gtkWidgetSetTooltipText(guiHandles[id], text)
+
+// ---- numbers, placed widgets and canvases
+
+extern "libgtk-3.so.0" def gtkSpinButtonNewWithRange(low: Double, high: Double, step: Double): Long = "gtk_spin_button_new_with_range"
+extern "libgtk-3.so.0" def gtkSpinButtonSetValue(spin: Long, value: Double): Unit = "gtk_spin_button_set_value"
+extern "libgtk-3.so.0" def gtkSpinButtonGetValueAsInt(spin: Long): Int = "gtk_spin_button_get_value_as_int"
+extern "libgtk-3.so.0" def gtkFixedNew(): Long = "gtk_fixed_new"
+extern "libgtk-3.so.0" def gtkFixedPut(fixed: Long, widget: Long, x: Int, y: Int): Unit = "gtk_fixed_put"
+extern "libgtk-3.so.0" def gtkFixedMove(fixed: Long, widget: Long, x: Int, y: Int): Unit = "gtk_fixed_move"
+extern "libgtk-3.so.0" def gtkEventBoxNew(): Long = "gtk_event_box_new"
+extern "libgtk-3.so.0" def gtkImageNew(): Long = "gtk_image_new"
+extern "libgtk-3.so.0" def gtkImageSetFromSurface(image: Long, surface: Long): Unit = "gtk_image_set_from_surface"
+extern "libgtk-3.so.0" def gtkWidgetSetHalign(widget: Long, align: Int): Unit = "gtk_widget_set_halign"
+extern "libgtk-3.so.0" def gtkWidgetGetPointer(widget: Long, x: Long, y: Long): Unit = "gtk_widget_get_pointer"
+extern "libcairo.so.2" def cairoSurface(format: Int, width: Int, height: Int): Long = "cairo_image_surface_create"
+extern "libcairo.so.2" def cairoCreate(surface: Long): Long = "cairo_create"
+extern "libcairo.so.2" def cairoDestroy(context: Long): Unit = "cairo_destroy"
+extern "libcairo.so.2" def cairoSurfaceDestroy(surface: Long): Unit = "cairo_surface_destroy"
+extern "libcairo.so.2" def cairoColor(context: Long, red: Double, green: Double, blue: Double): Unit = "cairo_set_source_rgb"
+extern "libcairo.so.2" def cairoRectangle(context: Long, x: Double, y: Double, width: Double, height: Double): Unit = "cairo_rectangle"
+extern "libcairo.so.2" def cairoArc(context: Long, x: Double, y: Double, radius: Double, from: Double, to: Double): Unit = "cairo_arc"
+extern "libcairo.so.2" def cairoSave(context: Long): Unit = "cairo_save"
+extern "libcairo.so.2" def cairoRestore(context: Long): Unit = "cairo_restore"
+extern "libcairo.so.2" def cairoTranslate(context: Long, x: Double, y: Double): Unit = "cairo_translate"
+extern "libcairo.so.2" def cairoScale(context: Long, x: Double, y: Double): Unit = "cairo_scale"
+extern "libcairo.so.2" def cairoMoveTo(context: Long, x: Double, y: Double): Unit = "cairo_move_to"
+extern "libcairo.so.2" def cairoLineTo(context: Long, x: Double, y: Double): Unit = "cairo_line_to"
+extern "libcairo.so.2" def cairoLineWidth(context: Long, width: Double): Unit = "cairo_set_line_width"
+extern "libcairo.so.2" def cairoStroke(context: Long): Unit = "cairo_stroke"
+extern "libcairo.so.2" def cairoFill(context: Long): Unit = "cairo_fill"
+extern "libcairo.so.2" def cairoFont(context: Long, family: String, slant: Int, weight: Int): Unit = "cairo_select_font_face"
+extern "libcairo.so.2" def cairoFontSize(context: Long, size: Double): Unit = "cairo_set_font_size"
+extern "libcairo.so.2" def cairoShowText(context: Long, words: String): Unit = "cairo_show_text"
+
+def backendNumberBox(id: Int, low: Int, high: Int, value: Int): Long = {
+  val spin = gtkSpinButtonNewWithRange(double(low), double(high), 1.0)
+  gtkSpinButtonSetValue(spin, double(value))
+  guiInsert(id, spin)
+}
+
+def backendPanel(id: Int, height: Int): Long = {
+  val fixed = gtkFixedNew()
+  gtkWidgetSetSizeRequest(fixed, -1, height)
+  guiInsert(id, fixed)
+}
+
+def backendSpot(id: Int): Unit = {
+  gtkFixedMove(guiHandles[guiParents[id]], guiFrames[id], guiLefts[id], guiTops[id])
+  gtkWidgetSetSizeRequest(guiFrames[id], guiWides[id], guiTalls[id])
+}
+
+// A picture in a box of its own, which hears of presses.
+def backendCanvas(id: Int, width: Int, height: Int): Long = {
+  val box = gtkEventBoxNew()
+  val image = gtkImageNew()
+  gtkWidgetSetSizeRequest(image, width, height)
+  gtkContainerAdd(box, image)
+  // GTK_ALIGN_START, so that the box is where the picture is.
+  gtkWidgetSetHalign(box, 1)
+  guiRoom(id)
+  guiImages[id] = image
+  guiInsert(id, box)
+}
+
+def guiInk(context: Long, rgb: Int): Unit =
+  cairoColor(context, double(rgb / 65536) / 255.0, double(rgb / 256 % 256) / 255.0, double(rgb % 256) / 255.0)
+
+def guiStroke(context: Long, shape: guiShape): Unit = shape match {
+  case GuiRect(x, y, width, height, color) => {
+    guiInk(context, color)
+    cairoRectangle(context, double(x), double(y), double(width), double(height))
+    cairoFill(context)
+  }
+  case GuiOval(x, y, width, height, color) => if(width > 0 && height > 0) {
+    guiInk(context, color)
+    cairoSave(context)
+    cairoTranslate(context, double(x) + double(width) / 2.0, double(y) + double(height) / 2.0)
+    cairoScale(context, double(width) / 2.0, double(height) / 2.0)
+    cairoArc(context, 0.0, 0.0, 1.0, 0.0, 6.283185307179586)
+    cairoRestore(context)
+    cairoFill(context)
+  }
+  case GuiLine(x, y, toX, toY, thickness, color) => {
+    guiInk(context, color)
+    cairoLineWidth(context, double(thickness))
+    cairoMoveTo(context, double(x), double(y))
+    cairoLineTo(context, double(toX), double(toY))
+    cairoStroke(context)
+  }
+  case GuiWords(x, y, words, size, color) => {
+    guiInk(context, color)
+    // 96 dots and 72 points to the inch.
+    val pixels = double(size) * 4.0 / 3.0
+    cairoFont(context, "sans-serif", 0, 0)
+    cairoFontSize(context, pixels)
+    cairoMoveTo(context, double(x), double(y) + pixels)
+    cairoShowText(context, words)
+  }
+}
+
+def backendPaint(id: Int, shapes: Array<guiShape>): Unit = {
+  // CAIRO_FORMAT_ARGB32
+  val surface = cairoSurface(0, guiLows[id], guiHighs[id])
+  val context = cairoCreate(surface)
+  guiStroke(context, GuiRect(0, 0, guiLows[id], guiHighs[id], guiFills[id]))
+  foreach(shape in Array#toList(shapes)) {
+    guiStroke(context, shape)
+  }
+  gtkImageSetFromSurface(guiImages[id], surface)
+  cairoDestroy(context)
+  cairoSurfaceDestroy(surface)
+}
+
+// Where the pointer is over canvas `id`.
+def guiPointer(id: Int): Unit = {
+  val at = gMalloc(8L)
+  __pokeWord(at, 0L)
+  gtkWidgetGetPointer(guiHandles[id], at, at + 4L)
+  val both = __peekWord(at)
+  gFree(at)
+  guiPressed(id, guiSigned(both % 4294967296L), guiSigned(both >> 32))
+}
+
+def guiSigned(half: Long): Int = {
+  val low = (half + 4294967296L) % 4294967296L
+  int(if(low >= 2147483648L) low - 4294967296L else low)
+}

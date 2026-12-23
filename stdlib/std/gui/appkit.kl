@@ -42,7 +42,15 @@ val guiFrames: Array<Long> = Array#empty()
 val guiItems: Array<Long> = Array#empty()
 // The entry of the menu bar that holds each menu.
 val guiEntries: Array<Long> = Array#empty()
+// The arrows of each number box.
+val guiSteppers: Array<Long> = Array#empty()
 mutable guiBar = 0L
+
+// A place in a view, as AppKit counts: from the lower left corner.
+record GuiSpot { x: Double; y: Double }
+extern "/usr/lib/libobjc.A.dylib" def sendLocation(object: Long, name: Long, view: Long): GuiSpot = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendTwo(object: Long, name: Long, first: Double, second: Double): Long = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendAt(object: Long, name: Long, x: Double, y: Double, attributes: Long): Long = "objc_msgSend"
 
 extern "/usr/lib/libSystem.B.dylib" def guiAllocate(bytes: Long): Long = "malloc"
 extern "/usr/lib/libSystem.B.dylib" def guiRelease(block: Long): Unit = "free"
@@ -118,6 +126,7 @@ def guiRoom(id: Int): Unit = {
     guiFrames.push(0L)
     guiItems.push(0L)
     guiEntries.push(0L)
+    guiSteppers.push(0L)
   }
 }
 
@@ -358,6 +367,9 @@ def backendVisible(id: Int, seen: Boolean): Unit = {
   if(id < Array#size(guiFrames)) {
     if(guiFrames[id] != 0L) {
       sendOne(guiFrames[id], selector("setHidden:"), if(seen) 0L else 1L)
+      if(guiKinds[id] == guiNumberKind) {
+        sendOne(guiSteppers[id], selector("setHidden:"), if(seen) 0L else 1L)
+      }
       ()
     }
   }
@@ -508,6 +520,15 @@ def backendWatch(id: Int): Unit = {
   val target = guiTarget(id)
   if(guiKinds[id] == guiTextFieldKind || guiKinds[id] == guiTextAreaKind || guiKinds[id] == guiListKind || guiKinds[id] == guiTableKind) {
     sendOne(control, selector("setDelegate:"), target)
+  } else if(guiKinds[id] == guiNumberKind) {
+    // The field tells of typing and the arrows of steps, both to one object.
+    sendOne(control, selector("setDelegate:"), target)
+    sendOne(guiSteppers[id], selector("setTarget:"), target)
+    sendOne(guiSteppers[id], selector("setAction:"), selector("act:"))
+  } else if(guiKinds[id] == guiCanvasKind) {
+    val recognizer = sendThree(send(objcClass("NSClickGestureRecognizer"), selector("alloc")), selector("initWithTarget:action:"), target, selector("act:"), 0L)
+    sendOne(control, selector("addGestureRecognizer:"), recognizer)
+    send(recognizer, selector("release"))
   } else {
     sendOne(control, selector("setTarget:"), target)
     sendOne(control, selector("setAction:"), selector("act:"))
@@ -529,6 +550,18 @@ def backendEvent(target: Long, name: Long, sender: Long, unused: Long): Int = {
     guiMeasure(found)
     guiLayout(found)
     -1
+  } else if(found >= 0 && guiKinds[found] == guiNumberKind) {
+    // Keep the field and the arrows together.
+    if(sender == guiSteppers[found]) {
+      sendOne(guiHandles[found], selector("setIntValue:"), long(sendInt(sender, selector("intValue"))))
+    } else {
+      sendOne(guiSteppers[found], selector("setIntValue:"), long(sendInt(guiHandles[found], selector("intValue"))))
+    }
+    found
+  } else if(found >= 0 && guiKinds[found] == guiCanvasKind) {
+    val spot = sendLocation(sender, selector("locationInView:"), guiHandles[found])
+    guiPressed(found, int(floor(spot.x)), guiHighs[found] - int(floor(spot.y)))
+    found
   } else if(found >= 0 && guiKinds[found] == guiTableKind) {
     // Only a change of the chosen row counts.
     val place = backendSelected(found)
@@ -570,12 +603,22 @@ def backendSetChecked(id: Int, checked: Boolean): Unit = {
 }
 def backendValue(id: Int): Int = sendInt(guiHandles[id], selector("intValue"))
 def backendSetValue(id: Int, value: Int): Unit = {
-  if(guiKinds[id] == guiProgressKind) sendDouble(guiHandles[id], selector("setDoubleValue:"), double(value))
-  else sendOne(guiHandles[id], selector("setIntValue:"), long(value))
-  ()
+  if(guiKinds[id] == guiProgressKind) {
+    sendDouble(guiHandles[id], selector("setDoubleValue:"), double(value))
+    ()
+  } else {
+    sendOne(guiHandles[id], selector("setIntValue:"), long(value))
+    if(guiKinds[id] == guiNumberKind) {
+      sendOne(guiSteppers[id], selector("setIntValue:"), long(value))
+      ()
+    }
+  }
 }
 def backendSetEnabled(id: Int, enabled: Boolean): Unit = {
   sendOne(guiHandles[id], selector("setEnabled:"), if(enabled) 1L else 0L)
+  if(guiKinds[id] == guiNumberKind) {
+    sendOne(guiSteppers[id], selector("setEnabled:"), if(enabled) 1L else 0L)
+  }
   ()
 }
 def backendClick(id: Int): Unit = {
@@ -589,11 +632,16 @@ def backendClick(id: Int): Unit = {
   ()
 }
 
-def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = if(guiKinds[id] != guiRadioGroupKind) {
+def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = if(guiKinds[id] != guiRadioGroupKind && guiKinds[id] != guiPanelKind) {
   // Of tabs only the segments are a view.
   val tall = if(guiKinds[id] == guiTabsKind) 28 else height
   val bottom = guiHeights[guiOwners[id]] - y - tall
-  sendRectangle(guiFrames[id], selector("setFrame:"), double(x), double(bottom), double(width), double(tall))
+  // The arrows of a number box stand to the right of its field.
+  val wide = if(guiKinds[id] == guiNumberKind) width - 20 else width
+  sendRectangle(guiFrames[id], selector("setFrame:"), double(x), double(bottom), double(wide), double(tall))
+  if(guiKinds[id] == guiNumberKind) {
+    sendRectangle(guiSteppers[id], selector("setFrame:"), double(x + wide), double(bottom), 20.0, double(tall))
+  }
   if(guiKinds[id] == guiTableKind) {
     send(guiHandles[id], selector("sizeToFit"))
     ()
@@ -693,4 +741,83 @@ def backendStep(wait: Boolean): Unit = {
   while(guiNextEvent("distantPast")) {
   }
   poolPop(pool)
+}
+
+// ---- numbers, placed widgets and canvases
+
+def backendNumberBox(id: Int, low: Int, high: Int, value: Int): Long = {
+  val field = sendOne(objcClass("NSTextField"), selector("textFieldWithString:"), guiString("#{value}"))
+  val arrows = sendFrame(send(objcClass("NSStepper"), selector("alloc")), selector("initWithFrame:"), 0.0, 0.0, 20.0, 28.0)
+  sendDouble(arrows, selector("setMinValue:"), double(low))
+  sendDouble(arrows, selector("setMaxValue:"), double(high))
+  sendOne(arrows, selector("setValueWraps:"), 0L)
+  sendOne(arrows, selector("setIntValue:"), long(value))
+  guiInsert(id, field)
+  guiSteppers[id] = arrows
+  val content = send(guiHandles[guiOwners[id]], selector("contentView"))
+  sendOne(content, selector("addSubview:"), arrows)
+  field
+}
+
+def backendPanel(id: Int, height: Int): Long = {
+  guiRoom(id)
+  guiStale.push(guiOwners[id])
+  0L
+}
+
+def backendSpot(id: Int): Unit = guiStale.push(guiOwners[id])
+
+def backendCanvas(id: Int, width: Int, height: Int): Long = {
+  val view = sendFrame(send(objcClass("NSImageView"), selector("alloc")), selector("initWithFrame:"), 0.0, 0.0, double(width), double(height))
+  guiInsert(id, view)
+}
+
+// The rectangle of a shape, which AppKit counts from the bottom.
+def guiPath(maker: String, x: Int, y: Int, width: Int, height: Int, high: Int): Long =
+  sendFrame(objcClass("NSBezierPath"), selector(maker), double(x), double(high - y - height), double(width), double(height))
+
+def guiFill(path: Long, color: Int): Unit = {
+  send(guiColorOf(color), selector("set"))
+  send(path, selector("fill"))
+  ()
+}
+
+def guiStroke(high: Int, shape: guiShape): Unit = shape match {
+  case GuiRect(x, y, width, height, color) => guiFill(guiPath("bezierPathWithRect:", x, y, width, height, high), color)
+  case GuiOval(x, y, width, height, color) => guiFill(guiPath("bezierPathWithOvalInRect:", x, y, width, height, high), color)
+  case GuiLine(x, y, toX, toY, thickness, color) => {
+    val path = send(objcClass("NSBezierPath"), selector("bezierPath"))
+    sendDouble(path, selector("setLineWidth:"), double(thickness))
+    sendTwo(path, selector("moveToPoint:"), double(x), double(high - y))
+    sendTwo(path, selector("lineToPoint:"), double(toX), double(high - toY))
+    send(guiColorOf(color), selector("set"))
+    send(path, selector("stroke"))
+    ()
+  }
+  case GuiWords(x, y, words, size, color) => {
+    val attributes = send(objcClass("NSMutableDictionary"), selector("dictionary"))
+    val font = guiFontOf(size, false)
+    // The names of the attributes for the font and the color of text.
+    sendThree(attributes, selector("setObject:forKey:"), font, guiString("NSFont"), 0L)
+    sendThree(attributes, selector("setObject:forKey:"), guiColorOf(color), guiString("NSColor"), 0L)
+    val string = guiString(words)
+    // A line is about 1.2 times as high as its font.
+    sendAt(string, selector("drawAtPoint:withAttributes:"), double(x), double(high - y - size * 6 / 5), attributes)
+    ()
+  }
+}
+
+def backendPaint(id: Int, shapes: Array<guiShape>): Unit = {
+  val width = guiLows[id]
+  val height = guiHighs[id]
+  val image = sendTwo(send(objcClass("NSImage"), selector("alloc")), selector("initWithSize:"), double(width), double(height))
+  send(image, selector("lockFocus"))
+  guiStroke(height, GuiRect(0, 0, width, height, guiFills[id]))
+  foreach(shape in Array#toList(shapes)) {
+    guiStroke(height, shape)
+  }
+  send(image, selector("unlockFocus"))
+  sendOne(guiHandles[id], selector("setImage:"), image)
+  send(image, selector("release"))
+  ()
 }
