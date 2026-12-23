@@ -71,6 +71,89 @@ extern "libglib-2.0.so.0" def gTimeoutAdd(millis: Int, call: Long, data: Long): 
 extern "libglib-2.0.so.0" def gSourceRemove(source: Int): Int = "g_source_remove"
 extern "libgobject-2.0.so.0" def gObjectUnref(object: Long): Unit = "g_object_unref"
 
+extern "libgtk-3.so.0" def gtkCssProviderNew(): Long = "gtk_css_provider_new"
+extern "libgtk-3.so.0" def gtkCssProviderLoadFromData(provider: Long, css: String, length: Long, error: Long): Int = "gtk_css_provider_load_from_data"
+extern "libgtk-3.so.0" def gtkWidgetGetStyleContext(widget: Long): Long = "gtk_widget_get_style_context"
+extern "libgtk-3.so.0" def gtkStyleContextAddProvider(context: Long, provider: Long, priority: Int): Unit = "gtk_style_context_add_provider"
+
+// Each styled widget has a style sheet of its own.
+val guiSheets: Array<Long> = Array#empty()
+
+def guiCssColor(color: Int): String = {
+  val digits = "0123456789abcdef"
+  mutable written = ""
+  mutable rest = color
+  mutable i = 0
+  while(i < 6) {
+    written = substring(digits, rest % 16, rest % 16 + 1) + written
+    rest = rest / 16
+    i += 1
+  }
+  "#" + written
+}
+
+extern "libgtk-3.so.0" def gtkProgressBarNew(): Long = "gtk_progress_bar_new"
+extern "libgtk-3.so.0" def gtkProgressBarSetFraction(bar: Long, part: Double): Unit = "gtk_progress_bar_set_fraction"
+extern "libgtk-3.so.0" def gtkSeparatorNew(orientation: Int): Long = "gtk_separator_new"
+extern "libgtk-3.so.0" def gtkFrameNew(title: String): Long = "gtk_frame_new"
+extern "libgtk-3.so.0" def gtkComboBoxTextNew(): Long = "gtk_combo_box_text_new"
+extern "libgtk-3.so.0" def gtkComboBoxTextAppendText(box: Long, text: String): Unit = "gtk_combo_box_text_append_text"
+extern "libgtk-3.so.0" def gtkComboBoxTextRemoveAll(box: Long): Unit = "gtk_combo_box_text_remove_all"
+extern "libgtk-3.so.0" def gtkComboBoxGetActive(box: Long): Int = "gtk_combo_box_get_active"
+extern "libgtk-3.so.0" def gtkComboBoxSetActive(box: Long, place: Int): Unit = "gtk_combo_box_set_active"
+
+def backendProgress(id: Int): Long = guiInsert(id, gtkProgressBarNew())
+def backendSeparator(id: Int): Long = guiInsert(id, gtkSeparatorNew(0))
+def backendDropDown(id: Int): Long = guiInsert(id, gtkComboBoxTextNew())
+
+// The handle of a group is the box its widgets go into.
+def backendGroup(id: Int, title: String): Long = {
+  val frame = gtkFrameNew(title)
+  val box = gtkBoxNew(1, guiSpacing)
+  gtkContainerSetBorderWidth(box, guiGroupSide)
+  gtkContainerAdd(frame, box)
+  guiInsert(id, frame)
+  gtkWidgetShow(box)
+  box
+}
+
+def backendStyle(id: Int): Unit = {
+  while(Array#size(guiSheets) <= id) {
+    guiSheets.push(0L)
+  }
+  val kind = guiKinds[id]
+  if(guiSheets[id] == 0L) {
+    val sheet = gtkCssProviderNew()
+    // A text area is drawn by the view inside its scrolled frame.
+    gtkStyleContextAddProvider(gtkWidgetGetStyleContext(guiHandles[id]), sheet, 800)
+    guiSheets[id] = sheet
+  }
+  mutable rules = ""
+  if(guiColors[id] >= 0) {
+    rules = rules + "color: " + guiCssColor(guiColors[id]) + ";"
+  }
+  if(guiFills[id] >= 0) {
+    rules = rules + "background-image: none; background-color: " + guiCssColor(guiFills[id]) + ";"
+    if(kind == guiButtonKind) {
+      rules = rules + "border: none; border-radius: 6px; text-shadow: none; box-shadow: none;"
+    }
+  }
+  if(guiSizes[id] > 0) {
+    rules = rules + "font-size: #{guiSizes[id]}pt;"
+  }
+  if(guiBolds[id]) {
+    rules = rules + "font-weight: bold;"
+  }
+  guiApplyCss(id, kind, rules)
+}
+
+def guiApplyCss(id: Int, kind: Int, rules: String): Unit = {
+  val selector = if(kind == guiTextAreaKind) "textview, textview text" else if(kind == guiListKind) "list, list row" else "*"
+  val hover = if(kind == guiButtonKind && guiFills[id] >= 0) " *:hover { background-color: shade(" + guiCssColor(guiFills[id]) + ", 1.12); } *:active { background-color: shade(" + guiCssColor(guiFills[id]) + ", 0.88); }" else ""
+  gtkCssProviderLoadFromData(guiSheets[id], selector + " { " + rules + " }" + hover, -1L, 0L)
+  ()
+}
+
 def backendStart(): Unit = if(gtkInitCheck(0L, 0L) == 0) {
   __fail("gui: cannot open a display")
 }
@@ -190,7 +273,12 @@ def backendTextArea(id: Int, text: String): Long = {
 
 def backendListBox(id: Int): Long = guiScrolled(id, gtkListBoxNew())
 
-def backendSetItems(id: Int, items: List<String>): Unit = {
+def backendSetItems(id: Int, items: List<String>): Unit = if(guiKinds[id] == guiDropKind) {
+  gtkComboBoxTextRemoveAll(guiHandles[id])
+  foreach(item in items) {
+    gtkComboBoxTextAppendText(guiHandles[id], item)
+  }
+} else {
   val list = guiHandles[id]
   while(gtkListBoxGetRowAtIndex(list, 0) != 0L) {
     gtkWidgetDestroy(gtkListBoxGetRowAtIndex(list, 0))
@@ -203,12 +291,12 @@ def backendSetItems(id: Int, items: List<String>): Unit = {
   gtkWidgetShowAll(list)
 }
 
-def backendSelected(id: Int): Int = {
+def backendSelected(id: Int): Int = if(guiKinds[id] == guiDropKind) gtkComboBoxGetActive(guiHandles[id]) else {
   val row = gtkListBoxGetSelectedRow(guiHandles[id])
   if(row == 0L) -1 else gtkListBoxRowGetIndex(row)
 }
 
-def backendSelect(id: Int, place: Int): Unit = {
+def backendSelect(id: Int, place: Int): Unit = if(guiKinds[id] == guiDropKind) gtkComboBoxSetActive(guiHandles[id], place) else {
   val list = guiHandles[id]
   // No row is the choice of none.
   val row = if(place < 0) 0L else gtkListBoxGetRowAtIndex(list, place)
@@ -298,6 +386,7 @@ def backendWatch(id: Int): Unit = {
       else if(kind == guiTextFieldKind) "changed"
       else if(kind == guiCheckboxKind) "toggled"
       else if(kind == guiListKind) "row-selected"
+      else if(kind == guiDropKind) "changed"
       else if(kind == guiMenuItemKind) "activate"
       else "value-changed"
     // `row-selected` passes the row between the list and the data, which
@@ -346,7 +435,8 @@ def backendSetChecked(id: Int, checked: Boolean): Unit = gtkToggleButtonSetActiv
 
 // The slider moves in fractions; the value is the nearest whole number.
 def backendValue(id: Int): Int = int(floor(gtkRangeGetValue(guiHandles[id]) + 0.5))
-def backendSetValue(id: Int, value: Int): Unit = gtkRangeSetValue(guiHandles[id], double(value))
+def backendSetValue(id: Int, value: Int): Unit = if(guiKinds[id] == guiProgressKind) gtkProgressBarSetFraction(guiHandles[id], double(value) / 100.0)
+  else gtkRangeSetValue(guiHandles[id], double(value))
 
 def backendSetEnabled(id: Int, enabled: Boolean): Unit = gtkWidgetSetSensitive(guiHandles[id], guiBool(enabled))
 

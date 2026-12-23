@@ -46,6 +46,37 @@ extern "user32.dll" def messageBox(window: Long, text: Long, caption: Long, kind
 extern "comdlg32.dll" def getOpenFileName(description: Long): Int = "GetOpenFileNameW"
 extern "comdlg32.dll" def getSaveFileName(description: Long): Int = "GetSaveFileNameW"
 
+extern "user32.dll" def setWindowLong(window: Long, index: Int, value: Long): Long = "SetWindowLongPtrW"
+extern "user32.dll" def redrawWindow(window: Long, rectangle: Long, region: Long, flags: Int): Int = "RedrawWindow"
+extern "user32.dll" def getDC(window: Long): Long = "GetDC"
+extern "user32.dll" def releaseDC(window: Long, dc: Long): Int = "ReleaseDC"
+extern "user32.dll" def fillRect(dc: Long, rectangle: Long, brush: Long): Int = "FillRect"
+extern "user32.dll" def drawText(dc: Long, text: Long, length: Int, rectangle: Long, format: Int): Int = "DrawTextW"
+extern "gdi32.dll" def getDeviceCaps(dc: Long, which: Int): Int = "GetDeviceCaps"
+extern "gdi32.dll" def createCompatibleDC(dc: Long): Long = "CreateCompatibleDC"
+extern "gdi32.dll" def createCompatibleBitmap(dc: Long, width: Int, height: Int): Long = "CreateCompatibleBitmap"
+extern "gdi32.dll" def selectObject(dc: Long, object: Long): Long = "SelectObject"
+extern "gdi32.dll" def deleteDC(dc: Long): Int = "DeleteDC"
+extern "gdi32.dll" def deleteObject(object: Long): Int = "DeleteObject"
+extern "gdi32.dll" def createSolidBrush(color: Int): Long = "CreateSolidBrush"
+extern "gdi32.dll" def createPen(style: Int, width: Int, color: Int): Long = "CreatePen"
+extern "gdi32.dll" def getStockObject(which: Int): Long = "GetStockObject"
+extern "gdi32.dll" def roundRect(dc: Long, left: Int, top: Int, right: Int, bottom: Int, across: Int, down: Int): Int = "RoundRect"
+extern "gdi32.dll" def setTextColor(dc: Long, color: Int): Int = "SetTextColor"
+extern "gdi32.dll" def setBkMode(dc: Long, mode: Int): Int = "SetBkMode"
+
+// The background of a window that has been given none.
+val guiPaper = 16448250
+// Dots per inch of the screen; sizes in this library are for 96.
+mutable guiDpi = 96
+// What the window procedure reads to color a window or a control, or 0: the
+// text and background colors, the brush for the background, and the pictures
+// of a colored button as it is, pressed, disabled and with the keyboard on it.
+// The bitmaps of those pictures follow. 88 bytes.
+val guiRecords: Array<Long> = Array#empty()
+// The font a control has been given, or 0.
+val guiFonts: Array<Long> = Array#empty()
+
 val guiCodePage = 65001
 mutable guiHeap = 0L
 mutable guiInstance = 0L
@@ -90,15 +121,19 @@ def backendStart(): Unit = {
   guiHeap = getProcessHeap()
   guiInstance = getModuleHandle(0L)
   guiScratch = guiAllocate(80L)
-  // INITCOMMONCONTROLSEX: its size, then ICC_BAR_CLASSES.
-  __pokeWord(guiScratch, 8L + 4L * 4294967296L)
+  // INITCOMMONCONTROLSEX: its size, then ICC_BAR_CLASSES and
+  // ICC_PROGRESS_CLASS.
+  __pokeWord(guiScratch, 8L + 36L * 4294967296L)
   initCommonControls(guiScratch)
   guiClassName = guiWide("KlassicWindow")
-  val name = guiWide("Segoe UI")
-  guiFont = createFont(-12, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, name)
-  guiFree(name)
+  val screen = getDC(0L)
+  // LOGPIXELSY
+  guiDpi = getDeviceCaps(screen, 90)
+  releaseDC(0L, screen)
+  guiFont = guiMakeFont(guiPixels(13), false)
   val fallback = getProcAddress(getModuleHandleByName("user32.dll"), "DefWindowProcW")
-  // WM_SIZE, WM_CLOSE, WM_COMMAND and WM_HSCROLL become events.
+  // WM_SIZE, WM_CLOSE, WM_COMMAND and WM_HSCROLL become events. It also
+  // colors what has a record (see `guiRecords`).
   val procedure = __messageCallback(fallback, 5, 16, 273, 276)
   // WNDCLASSEXW
   __pokeWord(guiScratch, 80L)
@@ -117,11 +152,182 @@ def backendStart(): Unit = {
   }
 }
 
+def guiPixels(length: Int): Int = length * guiDpi / 96
+
+def guiMakeFont(height: Int, bold: Boolean): Long = {
+  val name = guiWide("Segoe UI")
+  val font = createFont(0 - height, 0, 0, 0, if(bold) 600 else 400, 0, 0, 0, 1, 0, 0, 5, 0, name)
+  guiFree(name)
+  font
+}
+
+// A COLORREF holds red in its lowest byte.
+def guiColorRef(rgb: Int): Int = rgb % 256 * 65536 + rgb / 256 % 256 * 256 + rgb / 65536
+
+// `rgb` with `part` percent of it, and the rest of `other`.
+def guiMix(rgb: Int, other: Int, part: Int): Int = {
+  val red = (rgb / 65536 * part + other / 65536 * (100 - part)) / 100
+  val green = (rgb / 256 % 256 * part + other / 256 % 256 * (100 - part)) / 100
+  val blue = (rgb % 256 * part + other % 256 * (100 - part)) / 100
+  red * 65536 + green * 256 + blue
+}
+
+def guiRoom(id: Int): Unit = while(Array#size(guiRecords) <= id) {
+  guiRecords.push(0L)
+  guiFonts.push(0L)
+}
+
+// The color behind widget `id`.
+def guiBehind(id: Int): Int = {
+  val owner = guiOwners[id]
+  if(guiFills[id] >= 0) guiFills[id] else if(guiFills[owner] >= 0) guiFills[owner] else guiPaper
+}
+
+// Give widget `id` a record and fill in its colors.
+def guiColorRecord(id: Int): Long = {
+  guiRoom(id)
+  if(guiRecords[id] == 0L) {
+    guiRecords[id] = guiAllocate(88L)
+  }
+  val block = guiRecords[id]
+  val old = __peekWord(block + 16L)
+  if(old != 0L) {
+    deleteObject(old)
+  }
+  val behind = guiColorRef(guiBehind(id))
+  __pokeWord(block, long(if(guiColors[id] >= 0) guiColorRef(guiColors[id]) else 0))
+  __pokeWord(block + 8L, long(behind))
+  __pokeWord(block + 16L, createSolidBrush(behind))
+  // GWLP_USERDATA
+  setWindowLong(guiHandles[id], -21, block)
+  block
+}
+
+def guiDropPictures(block: Long): Unit = {
+  mutable i = 0L
+  while(i < 4L) {
+    val dc = __peekWord(block + 24L + i * 8L)
+    if(dc != 0L) {
+      deleteDC(dc)
+      deleteObject(__peekWord(block + 56L + i * 8L))
+      __pokeWord(block + 24L + i * 8L, 0L)
+    }
+    i += 1L
+  }
+}
+
+// One picture of a colored button, kept in slot `slot` of its record.
+def guiPicture(id: Int, screen: Long, slot: Long, width: Int, height: Int, fill: Int, ink: Int, ring: Boolean): Unit = {
+  val block = guiRecords[id]
+  val dc = createCompatibleDC(screen)
+  val bitmap = createCompatibleBitmap(screen, width, height)
+  selectObject(dc, bitmap)
+  val rectangle = guiAllocate(16L)
+  __pokeWord(rectangle + 8L, long(width) + long(height) * 4294967296L)
+  val owner = guiOwners[id]
+  val paper = createSolidBrush(guiColorRef(if(guiFills[owner] >= 0) guiFills[owner] else guiPaper))
+  fillRect(dc, rectangle, paper)
+  deleteObject(paper)
+  val brush = createSolidBrush(guiColorRef(fill))
+  selectObject(dc, brush)
+  // NULL_PEN
+  selectObject(dc, getStockObject(8))
+  val corner = guiPixels(8)
+  roundRect(dc, 0, 0, width + 1, height + 1, corner, corner)
+  if(ring) {
+    val pen = createPen(0, 1, guiColorRef(ink))
+    // NULL_BRUSH
+    selectObject(dc, getStockObject(5))
+    selectObject(dc, pen)
+    roundRect(dc, 3, 3, width - 3, height - 3, corner, corner)
+    selectObject(dc, getStockObject(8))
+    deleteObject(pen)
+  }
+  selectObject(dc, if(guiFonts[id] != 0L) guiFonts[id] else guiFont)
+  setTextColor(dc, guiColorRef(ink))
+  // TRANSPARENT
+  setBkMode(dc, 1)
+  val words = guiWide(backendText(id))
+  // DT_CENTER | DT_VCENTER | DT_SINGLELINE
+  drawText(dc, words, -1, rectangle, 37)
+  guiFree(words)
+  deleteObject(brush)
+  guiFree(rectangle)
+  __pokeWord(block + 24L + slot * 8L, dc)
+  __pokeWord(block + 56L + slot * 8L, bitmap)
+}
+
+// Draw a colored button again, after its size, text or colors have changed.
+def guiPaintButton(id: Int): Unit = if(id < Array#size(guiRecords) && guiColored(id)) {
+  val block = guiRecords[id]
+  guiDropPictures(block)
+  getClientRect(guiHandles[id], guiScratch)
+  val width = guiRead32(guiScratch + 8L)
+  val height = guiRead32(guiScratch + 12L)
+  if(width > 0 && height > 0) {
+    val fill = guiFills[id]
+    val ink = if(guiColors[id] >= 0) guiColors[id] else 0
+    val screen = getDC(0L)
+    guiPicture(id, screen, 0L, width, height, fill, ink, false)
+    guiPicture(id, screen, 1L, width, height, guiMix(fill, 0, 82), ink, false)
+    guiPicture(id, screen, 2L, width, height, guiMix(fill, guiPaper, 40), guiMix(ink, guiPaper, 70), false)
+    guiPicture(id, screen, 3L, width, height, fill, ink, true)
+    releaseDC(0L, screen)
+  }
+  // InvalidateRect by another name: RDW_INVALIDATE
+  redrawWindow(guiHandles[id], 0L, 0L, 1)
+  ()
+}
+
+def guiColored(id: Int): Boolean = guiKinds[id] == guiButtonKind && guiFills[id] >= 0
+
+def guiRestyle(id: Int): Unit = {
+  guiRoom(id)
+  if(guiSizes[id] > 0 || guiBolds[id]) {
+    val points = if(guiSizes[id] > 0) guiSizes[id] else 10
+    val old = guiFonts[id]
+    guiFonts[id] = guiMakeFont(points * guiDpi / 72, guiBolds[id])
+    // WM_SETFONT
+    sendMessage(guiHandles[id], 48, guiFonts[id], 1L)
+    if(old != 0L) {
+      deleteObject(old)
+    }
+  }
+  guiColorRecord(id)
+  if(guiColored(id)) {
+    // BM_SETSTYLE with BS_OWNERDRAW
+    sendMessage(guiHandles[id], 244, 11L, 1L)
+    guiPaintButton(id)
+  }
+}
+
+def backendStyle(id: Int): Unit = {
+  if(guiKinds[id] == guiWindowKind) {
+    mutable i = id
+    while(i < Array#size(guiKinds)) {
+      if(guiOwners[i] == id && guiAlive[i] && i < Array#size(guiRecords)) {
+        if(guiRecords[i] != 0L) {
+          guiColorRecord(i)
+          guiPaintButton(i)
+        }
+      }
+      i += 1
+    }
+  } else {
+    guiRestyle(id)
+    // A taller font takes more room.
+    guiStale.push(guiOwners[id])
+  }
+  // RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN
+  redrawWindow(guiHandles[guiOwners[id]], 0L, 0L, 133)
+  ()
+}
+
 def backendWindow(title: String, width: Int, height: Int): Long = {
   // WS_OVERLAPPEDWINDOW; the size asked for is that of the inside.
   val style = 13565952
   __pokeWord(guiScratch, 0L)
-  __pokeWord(guiScratch + 8L, long(width) + long(height) * 4294967296L)
+  __pokeWord(guiScratch + 8L, long(guiPixels(width)) + long(guiPixels(height)) * 4294967296L)
   adjustWindowRect(guiScratch, style, 0, 0)
   val outerWidth = guiRead32(guiScratch + 8L) - guiRead32(guiScratch)
   val outerHeight = guiRead32(guiScratch + 12L) - guiRead32(guiScratch + 4L)
@@ -135,7 +341,10 @@ def backendWindow(title: String, width: Int, height: Int): Long = {
   window
 }
 
-def backendWatchWindow(id: Int): Unit = ()
+def backendWatchWindow(id: Int): Unit = {
+  guiColorRecord(id)
+  ()
+}
 
 def guiControl(id: Int, className: String, text: String, style: Int): Long = {
   val name = guiWide(className)
@@ -150,6 +359,12 @@ def guiControl(id: Int, className: String, text: String, style: Int): Long = {
   // WM_SETFONT
   sendMessage(control, 48, guiFont, 1L)
   guiStale.push(guiOwners[id])
+  guiHandles[id] = control
+  // These ask for their background; fields and lists keep their own.
+  val kind = guiKinds[id]
+  if(kind == guiLabelKind || kind == guiCheckboxKind || kind == guiSliderKind) {
+    guiColorRecord(id)
+  }
   control
 }
 
@@ -182,12 +397,25 @@ def backendSlider(id: Int, low: Int, high: Int, value: Int): Long = {
   bar
 }
 
+// PBM_SETRANGE32 is 1030: the bar is made with 0 to 100 already.
+def backendProgress(id: Int): Long = guiControl(id, "msctls_progress32", "", 0)
+// SS_ETCHEDHORZ
+def backendSeparator(id: Int): Long = guiControl(id, "STATIC", "", 16)
+// BS_GROUPBOX: a frame only, which the widgets of the group lie over.
+def backendGroup(id: Int, title: String): Long = {
+  val frame = guiControl(id, "BUTTON", title, 7)
+  guiColorRecord(id)
+  frame
+}
+// WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST
+def backendDropDown(id: Int): Long = guiControl(id, "COMBOBOX", "", 65536 + 2097152 + 3)
+
 def backendWatch(id: Int): Unit = ()
 
 def guiLayout(id: Int): Unit = {
   getClientRect(guiHandles[id], guiScratch)
-  val width = guiRead32(guiScratch + 8L)
-  val height = guiRead32(guiScratch + 12L)
+  val width = guiRead32(guiScratch + 8L) * 96 / guiDpi
+  val height = guiRead32(guiScratch + 12L) * 96 / guiDpi
   guiPlace(id, guiMargin, guiMargin, width - 2 * guiMargin, height - 2 * guiMargin)
 }
 
@@ -209,22 +437,23 @@ def backendTextArea(id: Int, text: String): Long = {
 
 def backendListBox(id: Int): Long = guiControl(id, "LISTBOX", "", 65536 + 8388608 + 2097152 + 1 + 256)
 
-// LB_RESETCONTENT, LB_ADDSTRING
+// LB_RESETCONTENT and LB_ADDSTRING, or CB_ of the same
 def backendSetItems(id: Int, items: List<String>): Unit = {
-  sendMessage(guiHandles[id], 388, 0L, 0L)
+  val drop = guiKinds[id] == guiDropKind
+  sendMessage(guiHandles[id], if(drop) 331 else 388, 0L, 0L)
   foreach(item in items) {
     val wide = guiWide(item)
-    sendMessage(guiHandles[id], 384, 0L, wide)
+    sendMessage(guiHandles[id], if(drop) 323 else 384, 0L, wide)
     guiFree(wide)
   }
 }
 
-// LB_GETCURSEL, which says -1 when no line is chosen.
-def backendSelected(id: Int): Int = int(sendMessage(guiHandles[id], 392, 0L, 0L))
+// LB_GETCURSEL or CB_GETCURSEL, which say -1 when no line is chosen.
+def backendSelected(id: Int): Int = int(sendMessage(guiHandles[id], if(guiKinds[id] == guiDropKind) 327 else 392, 0L, 0L))
 
-// LB_SETCURSEL
+// LB_SETCURSEL or CB_SETCURSEL
 def backendSelect(id: Int, place: Int): Unit = {
-  sendMessage(guiHandles[id], 390, long(place), 0L)
+  sendMessage(guiHandles[id], if(guiKinds[id] == guiDropKind) 334 else 390, long(place), 0L)
   ()
 }
 
@@ -381,8 +610,8 @@ def backendEvent(window: Long, message: Long, first: Long, second: Long): Int = 
     } else if(guiKinds[id] == guiTextFieldKind || guiKinds[id] == guiTextAreaKind) {
       // EN_CHANGE
       if(notification == 768L) id else -1
-    } else if(guiKinds[id] == guiListKind) {
-      // LBN_SELCHANGE
+    } else if(guiKinds[id] == guiListKind || guiKinds[id] == guiDropKind) {
+      // LBN_SELCHANGE, or CBN_SELCHANGE which is the same
       if(notification == 1L) id else -1
     } else if(notification == 0L && guiKinds[id] != guiLabelKind) {
       id
@@ -397,8 +626,10 @@ def backendSetText(id: Int, text: String): Unit = {
   if(guiKinds[id] == guiMenuItemKind) {
     // MF_BYCOMMAND | MF_STRING
     modifyMenu(guiHandles[id], id + 1, 0, long(id + 1), wide)
+    ()
   } else {
     setWindowText(guiHandles[id], wide)
+    guiPaintButton(id)
   }
   guiFree(wide)
 }
@@ -426,7 +657,9 @@ def backendSetChecked(id: Int, checked: Boolean): Unit = {
 }
 def backendValue(id: Int): Int = int(sendMessage(guiHandles[id], 1024, 0L, 0L))
 def backendSetValue(id: Int, value: Int): Unit = {
-  sendMessage(guiHandles[id], 1029, 1L, long(value))
+  // PBM_SETPOS or TBM_SETPOS
+  if(guiKinds[id] == guiProgressKind) sendMessage(guiHandles[id], 1026, long(value), 0L)
+  else sendMessage(guiHandles[id], 1029, 1L, long(value))
   ()
 }
 def backendSetEnabled(id: Int, enabled: Boolean): Unit = {
@@ -450,8 +683,10 @@ def backendClick(id: Int): Unit = {
 }
 
 def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
-  moveWindow(guiHandles[id], x, y, width, height, 1)
-  ()
+  // The height of a drop-down is that of its open list.
+  val tall = if(guiKinds[id] == guiDropKind) 240 else height
+  moveWindow(guiHandles[id], guiPixels(x), guiPixels(y), guiPixels(width), guiPixels(tall), 1)
+  guiPaintButton(id)
 }
 
 def backendShow(id: Int): Unit = {
@@ -465,6 +700,20 @@ def backendClose(id: Int, handle: Long): Unit = {
   val mark = guiMark()
   destroyWindow(handle)
   guiDropSince(mark)
+  mutable i = id
+  while(i < Array#size(guiRecords)) {
+    if(guiOwners[i] == id && guiRecords[i] != 0L) {
+      guiDropPictures(guiRecords[i])
+      deleteObject(__peekWord(guiRecords[i] + 16L))
+      guiFree(guiRecords[i])
+      guiRecords[i] = 0L
+    }
+    if(guiOwners[i] == id && guiFonts[i] != 0L) {
+      deleteObject(guiFonts[i])
+      guiFonts[i] = 0L
+    }
+    i += 1
+  }
 }
 
 // Whether `message` is WM_TIMER for the thread rather than for a window.

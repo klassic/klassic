@@ -22,10 +22,14 @@ val guiCheckboxKind = 6
 val guiSliderKind = 7
 val guiTextAreaKind = 8
 val guiListKind = 9
+val guiProgressKind = 10
+val guiSeparatorKind = 11
+val guiGroupKind = 12
+val guiDropKind = 13
 // Those from here on take no room in a window.
-val guiMenuKind = 10
-val guiMenuItemKind = 11
-val guiTimerKind = 12
+val guiMenuKind = 20
+val guiMenuItemKind = 21
+val guiTimerKind = 22
 
 def guiNothing(): Unit = ()
 
@@ -38,6 +42,14 @@ val guiAlive: Array<Boolean> = Array#empty()
 val guiHandlers = Array#new(0, __handler(guiNothing))
 // Whether a timer goes on after it has fired.
 val guiRepeats: Array<Boolean> = Array#empty()
+// How a widget looks where the program has said so: colors as 0xRRGGBB or -1,
+// and a font size in points or 0 for the system's.
+val guiColors: Array<Int> = Array#empty()
+val guiFills: Array<Int> = Array#empty()
+val guiSizes: Array<Int> = Array#empty()
+val guiBolds: Array<Boolean> = Array#empty()
+// What a progress bar shows.
+val guiAmounts: Array<Int> = Array#empty()
 // Empty, or the one answer every dialog gives without being shown.
 val guiScript: Array<Option<String>> = Array#empty()
 
@@ -60,6 +72,11 @@ def guiAdd(kind: Int, owner: Int, parent: Int): Int = {
   guiAlive.push(true)
   guiHandlers.push(__handler(guiNothing))
   guiRepeats.push(false)
+  guiColors.push(-1)
+  guiFills.push(-1)
+  guiSizes.push(0)
+  guiBolds.push(false)
+  guiAmounts.push(0)
   id
 }
 
@@ -74,7 +91,7 @@ def guiCheck(widget: Widget): Int = {
 // A new widget inside `parent`, which must be able to hold one.
 def guiChild(kind: Int, parent: Widget): Int = {
   val into = guiCheck(parent)
-  if(guiKinds[into] > guiRowKind) {
+  if(guiKinds[into] > guiRowKind && guiKinds[into] != guiGroupKind) {
     __fail("gui: only a window, a column or a row can hold widgets")
   }
   guiAdd(kind, guiOwners[into], into)
@@ -225,6 +242,105 @@ def textArea(parent: Widget, text: String, onChange: (String) => Unit): Widget =
   #Widget(id)
 }
 
+// A label in large bold type, for the title of a window or of a part of it.
+def heading(parent: Widget, text: String): Widget = {
+  val title = label(parent, text)
+  setFont(title, 18, true)
+  title
+}
+
+// How far something has come, from 0 to 100. `setValue` moves it.
+def progressBar(parent: Widget, value: Int): Widget = {
+  val id = guiChild(guiProgressKind, parent)
+  guiHandles[id] = backendProgress(id)
+  setValue(#Widget(id), value)
+  #Widget(id)
+}
+
+// A line between what is above and what is below.
+def separator(parent: Widget): Widget = {
+  val id = guiChild(guiSeparatorKind, parent)
+  guiHandles[id] = backendSeparator(id)
+  #Widget(id)
+}
+
+// A column in a frame with a title.
+def group(parent: Widget, title: String): Widget = {
+  val id = guiChild(guiGroupKind, parent)
+  guiHandles[id] = backendGroup(id, title)
+  #Widget(id)
+}
+
+// ---- looks
+
+// "#RRGGBB" as 0xRRGGBB.
+def guiRgb(color: String): Int = {
+  val digits = "0123456789abcdef"
+  val lower = toLowerCase(color)
+  mutable good = length(lower) == 7 && startsWith(lower, "#")
+  mutable value = 0
+  mutable i = 1
+  while(good && i < 7) {
+    val digit = indexOf(digits, substring(lower, i, i + 1))
+    if(digit < 0) {
+      good = false
+    } else {
+      value = value * 16 + digit
+    }
+    i += 1
+  }
+  if(!good) {
+    __fail("gui: a color is written \"#RRGGBB\", not \"" + color + "\"")
+  }
+  value
+}
+
+def guiStyled(widget: Widget): Int = {
+  val id = guiCheck(widget)
+  val kind = guiKinds[id]
+  if(kind == guiColumnKind || kind == guiRowKind || kind == guiSeparatorKind || kind == guiProgressKind || kind == guiGroupKind || kind >= guiMenuKind) {
+    __fail("gui: this widget has no looks to set")
+  }
+  id
+}
+
+// The color of the text of a label, button, field, text area or list.
+def setColor(widget: Widget, color: String): Unit = {
+  val id = guiStyled(widget)
+  guiColors[id] = guiRgb(color)
+  backendStyle(id)
+}
+
+// The color behind a window, label, button, field, text area or list.
+def setBackground(widget: Widget, color: String): Unit = {
+  val id = guiStyled(widget)
+  guiFills[id] = guiRgb(color)
+  backendStyle(id)
+}
+
+// The size of the text in points, and whether it is bold.
+def setFont(widget: Widget, size: Int, bold: Boolean): Unit = {
+  val id = guiStyled(widget)
+  if(size < 1) {
+    __fail("gui: a font size is at least 1")
+  }
+  guiSizes[id] = size
+  guiBolds[id] = bold
+  backendStyle(id)
+}
+
+// Make a button stand out as the one to press.
+def primary(button: Widget): Unit = {
+  val id = guiCheck(button)
+  if(guiKinds[id] != guiButtonKind) {
+    __fail("gui: only a button can be the primary one")
+  }
+  guiColors[id] = 16777215
+  guiFills[id] = 2450411
+  guiBolds[id] = true
+  backendStyle(id)
+}
+
 // ---- lists
 
 // Lines to choose one from. `onSelect` gets the place of the chosen one,
@@ -240,10 +356,24 @@ def listBox(parent: Widget, items: List<String>, onSelect: (Int) => Unit): Widge
   #Widget(id)
 }
 
+// One line to choose from several, shown closed until the user opens it.
+// Nothing is chosen at first. `selected`, `select`, `setItems`, `choose` and
+// `onSelect` work as on a list box.
+def dropDown(parent: Widget, items: List<String>, onSelect: (Int) => Unit): Widget = {
+  val id = guiChild(guiDropKind, parent)
+  guiHandles[id] = backendDropDown(id)
+  val mark = guiMark()
+  backendSetItems(id, items)
+  guiDropSince(mark)
+  guiHandle(id, () => onSelect(backendSelected(id)))
+  backendWatch(id)
+  #Widget(id)
+}
+
 def guiList(widget: Widget): Int = {
   val id = guiCheck(widget)
-  if(guiKinds[id] != guiListKind) {
-    __fail("gui: this widget is not a list box")
+  if(guiKinds[id] != guiListKind && guiKinds[id] != guiDropKind) {
+    __fail("gui: this widget is not a list box or a drop-down")
   }
   id
 }
@@ -413,12 +543,20 @@ def isChecked(widget: Widget): Boolean = backendChecked(guiCheck(widget))
 
 def setValue(widget: Widget, value: Int): Unit = {
   val id = guiCheck(widget)
+  val shown = if(guiKinds[id] != guiProgressKind) value
+    else if(value < 0) 0
+    else if(value > 100) 100
+    else value
+  guiAmounts[id] = shown
   val mark = guiMark()
-  backendSetValue(id, value)
+  backendSetValue(id, shown)
   guiDropSince(mark)
 }
 
-def value(widget: Widget): Int = backendValue(guiCheck(widget))
+def value(widget: Widget): Int = {
+  val id = guiCheck(widget)
+  if(guiKinds[id] == guiProgressKind) guiAmounts[id] else backendValue(id)
+}
 
 def setEnabled(widget: Widget, enabled: Boolean): Unit = backendSetEnabled(guiCheck(widget), enabled)
 
@@ -507,6 +645,10 @@ val guiSpacing = 8
 val guiMargin = 10
 
 // The children of `id` that take room.
+// Where the column inside a group's frame is.
+val guiGroupTop = 24
+val guiGroupSide = 10
+
 def guiPlaced(id: Int): List<Int> = {
   mutable found: List<Int> = []
   mutable i = Array#size(guiKinds) - 1
@@ -521,13 +663,20 @@ def guiPlaced(id: Int): List<Int> = {
 
 def guiHeight(id: Int): Int = {
   val kind = guiKinds[id]
-  if(kind == guiColumnKind) {
+  if(kind == guiColumnKind || kind == guiGroupKind) {
     val children = guiPlaced(id)
     mutable total = 0
     foreach(child in children) {
       total += guiHeight(child) + guiSpacing
     }
-    if(total > 0) total - guiSpacing else 0
+    val inside = if(total > 0) total - guiSpacing else 0
+    if(kind == guiGroupKind) inside + guiGroupTop + guiGroupSide else inside
+  } else if(kind == guiSeparatorKind) {
+    2
+  } else if(kind == guiProgressKind) {
+    16
+  } else if(kind == guiDropKind) {
+    28
   } else if(kind == guiRowKind) {
     mutable tallest = 0
     foreach(child in guiPlaced(id)) {
@@ -538,9 +687,11 @@ def guiHeight(id: Int): Int = {
     }
     tallest
   } else if(kind == guiLabelKind) {
-    20
+    val size = guiSizes[id]
+    if(size > 9) size * 2 + 4 else 20
   } else if(kind == guiButtonKind) {
-    30
+    val size = guiSizes[id]
+    if(size > 11) size * 2 + 10 else 32
   } else if(kind == guiSliderKind) {
     30
   } else if(kind == guiTextAreaKind || kind == guiListKind) {
@@ -567,30 +718,38 @@ def guiGrows(id: Int): Boolean = {
   }
 }
 
+// Stack what `id` holds from (x, y) down.
+def guiStack(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
+  val children = guiPlaced(id)
+  // The height the others take, and how many share the rest.
+  mutable fixed = guiSpacing * (size(children) - 1)
+  mutable growing = 0
+  foreach(child in children) {
+    if(guiGrows(child)) {
+      growing += 1
+    } else {
+      fixed += guiHeight(child)
+    }
+  }
+  mutable top = y
+  foreach(child in children) {
+    val least = guiHeight(child)
+    val share = if(guiGrows(child)) (height - fixed) / growing else least
+    val tall = if(share > least) share else least
+    guiPlace(child, x, top, width, tall)
+    top += tall + guiSpacing
+  }
+}
+
 // Put widget `id` and what it holds at (x, y), `width` wide and, if it grows,
 // `height` high.
 def guiPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
   val kind = guiKinds[id]
-  if(kind == guiColumnKind || kind == guiWindowKind) {
-    val children = guiPlaced(id)
-    // The height the others take, and how many share the rest.
-    mutable fixed = guiSpacing * (size(children) - 1)
-    mutable growing = 0
-    foreach(child in children) {
-      if(guiGrows(child)) {
-        growing += 1
-      } else {
-        fixed += guiHeight(child)
-      }
-    }
-    mutable top = y
-    foreach(child in children) {
-      val least = guiHeight(child)
-      val share = if(guiGrows(child)) (height - fixed) / growing else least
-      val tall = if(share > least) share else least
-      guiPlace(child, x, top, width, tall)
-      top += tall + guiSpacing
-    }
+  if(kind == guiGroupKind) {
+    backendPlace(id, x, y, width, if(guiGrows(id)) height else guiHeight(id))
+    guiStack(id, x + guiGroupSide, y + guiGroupTop, width - 2 * guiGroupSide, height - guiGroupTop - guiGroupSide)
+  } else if(kind == guiColumnKind || kind == guiWindowKind) {
+    guiStack(id, x, y, width, height)
   } else if(kind == guiRowKind) {
     val children = guiPlaced(id)
     val count = size(children)

@@ -77,7 +77,11 @@ const COMMON_CONTROLS_MANIFEST: &str = concat!(
     r#"<dependency><dependentAssembly><assemblyIdentity type="win32" "#,
     r#"name="Microsoft.Windows.Common-Controls" version="6.0.0.0" "#,
     r#"processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>"#,
-    r#"</dependentAssembly></dependency></assembly>"#,
+    r#"</dependentAssembly></dependency>"#,
+    // The program scales to the screen itself; Windows would blur it.
+    r#"<application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings>"#,
+    r#"<dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>"#,
+    r#"</windowsSettings></application></assembly>"#,
 );
 
 /// A `.rsrc` section whose only resource is `manifest`, loaded at `rva`: the
