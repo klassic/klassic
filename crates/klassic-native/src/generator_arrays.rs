@@ -24,10 +24,10 @@ use crate::gc_shape::BuiltinShape;
 use crate::machine::{BranchKind, Cond, Machine, Reg};
 
 const ARRAY: &str = "Array";
-const SIZE: u32 = 0;
-const STORAGE: u32 = 8;
+pub(super) const SIZE: u32 = 0;
+pub(super) const STORAGE: u32 = 8;
 /// Where the elements begin in the storage, behind the capacity.
-const ELEMENTS: u32 = 8;
+pub(super) const ELEMENTS: u32 = 8;
 
 /// The object that holds elements of this type.
 fn storage_shape(element: ValueType) -> BuiltinShape {
@@ -104,7 +104,7 @@ impl<M: Machine> Emitter<M> {
 
     /// Whether computing `expr` leaves the collector alone, so that a
     /// reference can wait for it without being a root.
-    fn is_quiet(&mut self, expr: &Expr) -> bool {
+    pub(super) fn is_quiet(&mut self, expr: &Expr) -> bool {
         let quiet = match expr {
             Expr::Int { .. } | Expr::Double { .. } | Expr::Bool { .. } => return true,
             Expr::Identifier { .. } => true,
@@ -136,7 +136,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Evaluate an array into x0. Answers its type and its elements'.
-    fn array(&mut self, array: &Expr) -> Result<(ValueType, ValueType), Diagnostic> {
+    pub(super) fn array(&mut self, array: &Expr) -> Result<(ValueType, ValueType), Diagnostic> {
         let ty = self.present_expression(array)?;
         let Some(element) = self.array_element(ty) else {
             return Err(unsupported(
@@ -147,7 +147,7 @@ impl<M: Machine> Emitter<M> {
         Ok((ty, element))
     }
 
-    fn array_index(&mut self, at: &Expr) -> Result<(), Diagnostic> {
+    pub(super) fn array_index(&mut self, at: &Expr) -> Result<(), Diagnostic> {
         if self.present_expression(at)? != ValueType::Int {
             return Err(unsupported(at.span(), "an array index of this type"));
         }
@@ -155,7 +155,11 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Evaluate `value` into x0, represented as an element of type `element`.
-    fn array_value(&mut self, value: &Expr, element: ValueType) -> Result<(), Diagnostic> {
+    pub(super) fn array_value(
+        &mut self,
+        value: &Expr,
+        element: ValueType,
+    ) -> Result<(), Diagnostic> {
         let ty = self.expression(value)?;
         let ty = self.unbox_nullable_for(ty, element);
         let ty = self.narrow_record(ty, element);
@@ -189,7 +193,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Fail because index x4 is not below x1.
-    fn emit_array_range_error(&mut self, span: Span) -> Result<(), Diagnostic> {
+    pub(super) fn emit_array_range_error(&mut self, span: Span) -> Result<(), Diagnostic> {
         let slots = self.reserve_locals(16);
         self.store_slot(Reg::X4, slots);
         self.store_slot(Reg::X1, slots + 8);
@@ -269,6 +273,10 @@ impl<M: Machine> Emitter<M> {
                 self.emit_array_list(element, ty, span)?
             }
             ("Array#size", [array]) => {
+                if let Some(known) = self.loop_array(array) {
+                    self.load_slot(Reg::X0, known.length);
+                    return Ok(Some(ValueType::Int));
+                }
                 let ty = self.present_expression(array)?;
                 if self.array_element(ty).is_none() {
                     return Err(unsupported(array.span(), "the array size of this value"));
@@ -280,6 +288,9 @@ impl<M: Machine> Emitter<M> {
                 return self.indexed(indexed, at, span).map(Some);
             }
             ("Array#get", [array, at]) => {
+                if let Some(element) = self.loop_array_get(array, at, span)? {
+                    return Ok(Some(element));
+                }
                 let element = if self.plain_operand(at) == Some(ValueType::Int) {
                     let (_, element) = self.array(array)?;
                     self.asm.mov_reg(Reg::X3, Reg::X0);
@@ -298,6 +309,9 @@ impl<M: Machine> Emitter<M> {
                 element
             }
             ("Array#set", [array, at, value]) => {
+                if self.loop_array_set(array, at, value, span)? {
+                    return Ok(Some(ValueType::Unit));
+                }
                 let quiet_value = self.is_quiet(value);
                 let quiet = quiet_value && self.is_quiet(at);
                 let (_, element) = self.push_array(array, quiet)?;

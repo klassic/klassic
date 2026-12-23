@@ -711,9 +711,6 @@ impl TypeChecker {
             }
             return Ok(result);
         }
-        if name == "abs" && types.first().is_some_and(is_sized) {
-            return Ok(types[0].clone());
-        }
         let Some(container) = types
             .first()
             .filter(|ty| self.mentions_sized_type(ty))

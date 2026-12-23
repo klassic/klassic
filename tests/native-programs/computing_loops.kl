@@ -1,0 +1,95 @@
+import std.list
+import std.result
+
+// Loops that call nothing keep their variables in registers.
+
+def collatz(start: Long): Int = {
+  mutable n = start
+  mutable steps = 0
+  while(n != 1L) {
+    if(n % 2L == 0L) n = n / 2L else n = n * 3L + 1L
+    steps += 1
+  }
+  steps
+}
+println([collatz(27L) collatz(97L)])
+
+def multiply(a: Array<Double>, b: Array<Double>, n: Int): Array<Double> = {
+  val c = Array#new(n * n, 0.0)
+  foreach(i in range(0, n)) foreach(j in range(0, n)) {
+    mutable s = 0.0
+    foreach(k in range(0, n)) s += a[i * n + k] * b[k * n + j]
+    c[i * n + j] = s
+  }
+  c
+}
+println(multiply(Array#fromList([1.0 2.0 3.0 4.0]), Array#fromList([0.5 0.0 -1.0 2.0]), 2).toList())
+
+// More variables than registers, all changing.
+def many(turns: Int): String = {
+  mutable a = 1; mutable b = 2; mutable c = 3; mutable d = 4; mutable e = 5
+  mutable f = 6; mutable g = 7; mutable h = 8; mutable i = 9
+  mutable p = 0.5; mutable q = 1.5; mutable r = 2.5; mutable s = 3.5; mutable t = 4.5
+  mutable u = 5.5; mutable v = 6.5; mutable w = 7.5; mutable x = 8.5
+  foreach(turn in range(0, turns)) {
+    a = b + turn; b = c; c = d; d = e; e = f; f = g; g = h; h = i; i = a % 100
+    p = q; q = r; r = s; s = t; t = u; u = v; v = w; w = x; x = p + double(turn)
+  }
+  "#{[a b c d e f g h i]} #{[p q r s t u v w x]}"
+}
+println(many(0))
+println(many(25))
+
+def firstAbove(grid: Array<Array<Int>>, limit: Int): Int = {
+  mutable seen = 0
+  foreach(i in range(0, grid.size())) {
+    mutable j = 0
+    while(j < grid[i].size()) {
+      val value = grid[i][j]
+      j += 1
+      if(value < 0) continue
+      if(value > limit) return seen * 100 + value
+      if(value == limit) break
+      seen += 1
+    }
+  }
+  -seen
+}
+val grid = Array#fromList([Array#fromList([1 -2 3]) Array#fromList([5 5 40]) Array#fromList([2 41])])
+println([firstAbove(grid, 5) firstAbove(grid, 50) firstAbove(grid, 1)])
+
+// What an index out of range leaves behind.
+def fill(a: Array<Int>, turns: Int): Int = {
+  mutable i = 0
+  {
+    while(i < turns) { a[i] = i * i; i += 1 }
+  } cleanup {
+    println("stopped at #{i}")
+  }
+  i
+}
+val squares = Array#new(4, -1)
+println(attempt(() => fill(squares, 3)))
+println(attempt(() => fill(squares, 9)))
+println(squares.toList())
+val none: Array<Int> = Array#empty()
+println(attempt(() => { mutable sum = 0; foreach(i in range(0, 2)) sum += none[i]; sum }))
+
+def grow(start: Int): Int = { mutable n = start; while(true) n = n * 3; n }
+println(attempt(() => grow(7)))
+
+def total(xs: Array<Double>): Double = { mutable sum = 0.0; foreach(x in xs) sum += x; sum }
+def negate(xs: Array<Int>): Unit = foreach(x in xs) xs[0] = xs[0] - x
+println(total(Array#fromList([0.1 0.2 0.3])))
+val numbers = Array#fromList([1 2 3])
+negate(numbers)
+println(numbers.toList())
+
+// An operand that waits while the next one changes the variable.
+def order(): List<Int> = {
+  mutable x = 5
+  mutable last = 0
+  foreach(i in range(0, 3)) last = x + { x = x * 2; x } - x
+  [x last]
+}
+println(order())

@@ -786,6 +786,13 @@ impl Assembler {
         self.word(0x9e67_0000 | ((x as u32) << 5) | d);
     }
 
+    /// `fmov dd, dn`
+    pub(super) fn fmov_d(&mut self, dd: u32, dn: u32) {
+        if dd != dn {
+            self.word(0x1e60_4000 | (dn << 5) | dd);
+        }
+    }
+
     /// `fmov xd, dn` — reinterpret the double bits back into a GP reg.
     pub(super) fn fmov_x_from_d(&mut self, x: Reg, d: u32) {
         self.word(0x9e66_0000 | (d << 5) | x as u32);
@@ -925,6 +932,23 @@ impl Assembler {
     pub(super) fn str_imm(&mut self, src: Reg, base: Reg, imm: u32) {
         debug_assert!(imm.is_multiple_of(8) && imm / 8 < 4096);
         self.word(0xf900_0000 | ((imm / 8) << 10) | ((base as u32) << 5) | src as u32);
+    }
+
+    /// `x16 = base + 8 * index`, which nothing else uses between two system
+    /// calls.
+    fn add_index(&mut self, base: Reg, index: Reg) {
+        let (n, m) = (base as u32, index as u32);
+        self.word(0x8b00_0000 | (m << 16) | (3 << 10) | (n << 5) | Reg::X16 as u32);
+    }
+
+    pub(super) fn ldr_index(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32) {
+        self.add_index(base, index);
+        self.ldr_imm(dst, Reg::X16, offset);
+    }
+
+    pub(super) fn str_index(&mut self, src: Reg, base: Reg, index: Reg, offset: u32) {
+        self.add_index(base, index);
+        self.str_imm(src, Reg::X16, offset);
     }
 
     /// `ldrb wt, [xn]` — peek without advancing.
@@ -1801,6 +1825,7 @@ impl Machine for Assembler {
         fn cset(dst: Reg, cond: Cond);
         fn fmov_d_from_x(d: u32, x: Reg);
         fn fmov_x_from_d(x: Reg, d: u32);
+        fn fmov_d(dd: u32, dn: u32);
         fn fadd_d(dd: u32, dn: u32, dm: u32);
         fn fsub_d(dd: u32, dn: u32, dm: u32);
         fn fmul_d(dd: u32, dn: u32, dm: u32);
@@ -1818,6 +1843,8 @@ impl Machine for Assembler {
         fn fcmp_d(dn: u32, dm: u32);
         fn ldr_imm(dst: Reg, base: Reg, imm: u32);
         fn str_imm(src: Reg, base: Reg, imm: u32);
+        fn ldr_index(dst: Reg, base: Reg, index: Reg, offset: u32);
+        fn str_index(src: Reg, base: Reg, index: Reg, offset: u32);
         fn ldr_post_increment(dst: Reg, base: Reg);
         fn str_post_increment(src: Reg, base: Reg);
         fn ldrb(dst: Reg, base: Reg);

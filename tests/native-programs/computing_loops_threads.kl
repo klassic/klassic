@@ -1,0 +1,43 @@
+import std.concurrent
+def compute(seed: Long): Long = {
+  val a = Array#new(1000, 1L)
+  mutable i = 0
+  mutable x = seed
+  mutable y = 7L
+  mutable z = 11L
+  mutable w = 13L
+  mutable d = 0.5
+  mutable round = 0
+  while(round < 300) {
+    i = 0
+    while(i < 1000) {
+      x = (x * 31L + y) % 1000003L
+      y = (y + z * 17L + x) % 999983L
+      z = (z + w * 3L) % 99991L
+      w = (w * 5L + 1L) % 65537L
+      a[i] = (a[i] + x) % 10007L
+      d = d * 0.5 + 0.25
+      i += 1
+    }
+    round += 1
+  }
+  mutable s = 0L
+  foreach(v in a) { s = (s * 7L + v) % 1000000007L }
+  s + x + y + z + w + (if(d == 0.5) 0L else 1000000L)
+}
+def churn(n: Int): Int = {
+  mutable t = 0
+  mutable k = 0
+  while(k < n) {
+    val s = ["a#{k}" "b#{k + 1}" "c"]
+    t = (t + s.size()) % 1000
+    k += 1
+  }
+  t
+}
+val once = compute(5L)
+val workers = [1 2 3].map((i) => task(() => compute(5L)))
+val churners = [1 2].map((i) => task(() => churn(200000)))
+println(workers.map((t) => t.await() == once))
+println(churners.map((t) => t.await()))
+println(once)

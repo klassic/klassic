@@ -101,6 +101,7 @@ external toolchain. One generator serves all targets
   `generator_arrays.rs` + `arrays.kl` (mutable arrays),
   `generator_recover.rs` (`attempt`: receiving run-time errors),
   `generator_exits.rs` (`break`, `continue`, `return`),
+  `generator_loops.rs` (loops that only compute, with variables in registers),
   `generator_net.rs` (the socket calls under `std.net`),
   `generator_ffi.rs` + `foreign_abi.rs` (`extern`, and where C expects
   arguments),

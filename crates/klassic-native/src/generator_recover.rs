@@ -167,8 +167,11 @@ impl<M: Machine> Emitter<M> {
         let done = self.asm.new_label();
         let record = self.reserve_locals(RECORD_BYTES);
         self.emit_open_record(record, true, failed);
+        self.guards += 1;
         let index = self.intern_lambda(params, body);
-        self.emit_inline_lambda_call(index, &[], span)?;
+        let value = self.emit_inline_lambda_call(index, &[], span);
+        self.guards -= 1;
+        value?;
         self.emit_close_record(record);
         self.emit_interned_string("");
         self.asm.branch(done, BranchKind::Unconditional);
@@ -189,7 +192,10 @@ impl<M: Machine> Emitter<M> {
         let end = self.asm.new_label();
         let record = self.reserve_locals(RECORD_BYTES);
         self.emit_open_record(record, false, failed);
-        let value = body(self)?;
+        self.guards += 1;
+        let value = body(self);
+        self.guards -= 1;
+        let value = value?;
         self.emit_close_record(record);
         self.asm.branch(end, BranchKind::Unconditional);
         self.asm.bind(failed);

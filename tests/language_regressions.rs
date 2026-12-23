@@ -2429,6 +2429,26 @@ fn what_foreach_and_indexes_take() {
             ..Case::DEFAULT
         },
         Case {
+            source: "val s: String = abs(3)",
+            expect: Expect::Error(":1:17: type mismatch: expected String, found Int"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val s: List<String> = [1 2].map(abs)",
+            expect: Expect::Error(":1:23: type mismatch: expected String, found Int"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "abs(\"x\")",
+            expect: Expect::Error(":1:1: missing instance for Num<String>"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val s: String = FileInput#open(\"a.txt\", (stream) => 3)",
+            expect: Expect::Error(":1:17: type mismatch: expected String, found Int"),
+            ..Case::DEFAULT
+        },
+        Case {
             source: "val m = %[\"a\": 1]\nm[1]",
             expect: Expect::Error(":2:3: type mismatch: expected String, found Int"),
             ..Case::DEFAULT

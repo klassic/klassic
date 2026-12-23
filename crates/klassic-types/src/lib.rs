@@ -4474,10 +4474,15 @@ impl TypeChecker {
                 Type::Function(vec![Type::Dynamic, Type::Dynamic], Box::new(Type::Double)),
             );
         }
-        self.declare_poly(
+        let number = self.fresh_var();
+        let absolute = Type::Function(vec![number.clone()], Box::new(number.clone()));
+        let generalized_vars = free_vars(&absolute);
+        self.declare(
             "abs".to_string(),
             false,
-            Type::Function(vec![Type::Dynamic], Box::new(Type::Dynamic)),
+            absolute,
+            generalized_vars,
+            vec![Constraint::of_class("Num", vec![number])],
         );
         self.declare_poly(
             "toString".to_string(),
@@ -4746,9 +4751,9 @@ impl TypeChecker {
                     Type::Function(
                         vec![
                             Type::String,
-                            Type::Function(vec![Type::Dynamic], Box::new(Type::Dynamic)),
+                            Type::Function(vec![Type::Dynamic], Box::new(Type::Var(0))),
                         ],
-                        Box::new(Type::Dynamic),
+                        Box::new(Type::Var(0)),
                     ),
                 ),
                 (
@@ -6931,9 +6936,9 @@ fn builtin_module_type_exports(path: &str) -> Option<ModuleTypeExports> {
                 Type::Function(
                     vec![
                         Type::String,
-                        Type::Function(vec![Type::Dynamic], Box::new(Type::Dynamic)),
+                        Type::Function(vec![Type::Dynamic], Box::new(Type::Var(0))),
                     ],
-                    Box::new(Type::Dynamic),
+                    Box::new(Type::Var(0)),
                 ),
             ),
             (

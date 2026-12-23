@@ -5190,6 +5190,7 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
                 | "recover_threads"
                 | "thread_captures"
                 | "concurrent"
+                | "computing_loops_threads"
                 | "net"
                 | "http"
                 | "tls"

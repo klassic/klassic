@@ -544,6 +544,7 @@ pub(crate) trait Machine: Sized {
 
     fn fmov_d_from_x(&mut self, d: u32, x: Reg);
     fn fmov_x_from_d(&mut self, x: Reg, d: u32);
+    fn fmov_d(&mut self, dd: u32, dn: u32);
     fn fadd_d(&mut self, dd: u32, dn: u32, dm: u32);
     fn fsub_d(&mut self, dd: u32, dn: u32, dm: u32);
     fn fmul_d(&mut self, dd: u32, dn: u32, dm: u32);
@@ -570,6 +571,11 @@ pub(crate) trait Machine: Sized {
 
     fn ldr_imm(&mut self, dst: Reg, base: Reg, imm: u32);
     fn str_imm(&mut self, src: Reg, base: Reg, imm: u32);
+    /// The word at `base + 8 * index + offset`, where the offset is below 128
+    /// and `dst` may be the index. May change no other register.
+    fn ldr_index(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32);
+    /// The same place, which is written.
+    fn str_index(&mut self, src: Reg, base: Reg, index: Reg, offset: u32);
     fn ldr_post_increment(&mut self, dst: Reg, base: Reg);
     fn str_post_increment(&mut self, src: Reg, base: Reg);
     /// Byte loads zero-extend.

@@ -22,7 +22,8 @@ const ROOTS: u32 = 8;
 const NOTE_BYTES: u32 = 16;
 
 pub(super) struct ExitFrame {
-    note: u32,
+    /// None if an exit only has to jump.
+    note: Option<u32>,
     to: Destination,
 }
 
@@ -102,7 +103,13 @@ impl<M: Machine> Emitter<M> {
             ExitKind::Break | ExitKind::Continue => ValueType::Unit,
         };
         let end = self.asm.new_label();
-        let note = self.emit_note();
+        // The exits from a loop that only computes are statements, so there is
+        // nothing on the stack to give up.
+        let note = if self.computing.is_some() {
+            None
+        } else {
+            Some(self.emit_note())
+        };
         self.exits.push(ExitFrame {
             note,
             to: Destination::Target(kind, ty, end),
@@ -157,6 +164,7 @@ impl<M: Machine> Emitter<M> {
         if kind == ExitKind::Return {
             let actual = self.expression(value)?;
             self.emit_as_returned(actual, ty, value.span())?;
+            self.emit_leave_homes();
         }
         self.emit_leave(kind);
         Ok(ValueType::Never)
@@ -191,6 +199,10 @@ impl<M: Machine> Emitter<M> {
                 }
             })
             .expect("a target that `exit_type` found");
+        let Some(note) = note else {
+            self.asm.branch(label, BranchKind::Unconditional);
+            return;
+        };
         // The roots are cells in what the stack pointer gives up.
         self.emit_drop_roots_until(|emitter| emitter.load_slot(Reg::X2, note + ROOTS));
         self.load_slot(Reg::X2, note + SP);
@@ -212,7 +224,7 @@ impl<M: Machine> Emitter<M> {
         }
         let note = self.emit_note();
         self.exits.push(ExitFrame {
-            note,
+            note: Some(note),
             to: Destination::Cleanup(Vec::new()),
         });
         let depth = self.exits.len();

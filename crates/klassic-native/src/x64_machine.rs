@@ -378,6 +378,19 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         asm.byte(0);
     }
 
+    /// The same for the word at `[base + 8 * index + offset]`.
+    fn indexed_word(&mut self, opcode: u8, reg: u8, base: R, index: R, offset: u32) {
+        let (b, x) = (base as u8, index as u8);
+        assert!(index != R::Rsp && offset < 128);
+        self.asm().bytes(&[
+            0x48 | ((reg >> 3) << 2) | ((x >> 3) << 1) | (b >> 3),
+            opcode,
+            0x44 | ((reg & 7) << 3),
+            0xc0 | ((x & 7) << 3) | (b & 7),
+            offset as u8,
+        ]);
+    }
+
     fn lea(&mut self, dst: R, base: R, disp: i32) {
         if disp == 0 {
             if dst != base {
@@ -466,7 +479,13 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
 
     fn move_double(&mut self, dst: u32, src: u32) {
         if dst != src {
-            self.sse(0xf2, false, 0x10, dst, src); // movsd
+            // movaps, which does not wait for what `dst` held
+            let rex = (((dst >> 3) << 2) | (src >> 3)) as u8;
+            if rex != 0 {
+                self.asm().byte(0x40 | rex);
+            }
+            self.asm().bytes(&[0x0f, 0x28]);
+            self.asm().modrm((dst & 7) as u8, (src & 7) as u8);
         }
     }
 
@@ -1104,6 +1123,9 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn fmov_x_from_d(&mut self, x: Reg, d: u32) {
         self.sse(0x66, true, 0x7e, d, r(x) as u32);
     }
+    fn fmov_d(&mut self, dd: u32, dn: u32) {
+        self.move_double(dd, dn);
+    }
     fn fadd_d(&mut self, dd: u32, dn: u32, dm: u32) {
         self.double_op(0x58, dd, dn, dm);
     }
@@ -1189,6 +1211,12 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     }
     fn str_imm(&mut self, src: Reg, base: Reg, imm: u32) {
         self.asm().store_ptr(r(base), imm as i32, r(src));
+    }
+    fn ldr_index(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32) {
+        self.indexed_word(0x8b, r(dst) as u8, r(base), r(index), offset);
+    }
+    fn str_index(&mut self, src: Reg, base: Reg, index: Reg, offset: u32) {
+        self.indexed_word(0x89, r(src) as u8, r(base), r(index), offset);
     }
     fn ldr_post_increment(&mut self, dst: Reg, base: Reg) {
         self.ldr_imm(dst, base, 0);
