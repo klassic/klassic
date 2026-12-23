@@ -6006,13 +6006,6 @@ impl TypeChecker {
 
             self.push_scope();
             self.declare(
-                name.clone(),
-                false,
-                function_type.clone(),
-                Vec::new(),
-                resolved_constraints.clone(),
-            );
-            self.declare(
                 this_name.to_string(),
                 false,
                 receiver_ty.clone(),

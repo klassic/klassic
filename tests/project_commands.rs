@@ -585,6 +585,16 @@ fn modules_keep_their_names_apart() {
                  println(T.Flat(\"name\"))\nprintln(\"#{round()}\")\n\
                  println(T.scale)\nprintln(b_c() + c())\n",
             ),
+            // The library means the `Some` of the prelude.
+            (
+                "option.kl",
+                "import std.option as O\n\
+                 enum Option<a> { case None; case Some(value: a, count: Int) }\n\
+                 def seen(o: Option<String>): Int = o match { case None => 0; case Some(_, n) => n }\n\
+                 println(O.getOrElse(O.none, 9))\nprintln(O.map(O.some(4), (x) => x * 2))\n\
+                 println(seen(Some(\"a\", 1)))\nprintln(None)\n\
+                 println(O.some(7).getOrElse(0))\n",
+            ),
             (
                 "said.kl",
                 "import area.one\nimport area.two.{Shape, Flat}\n\
@@ -593,6 +603,9 @@ fn modules_keep_their_names_apart() {
             ),
         ],
     );
+    let (_, output, errors) = project.run(&["option.kl"]);
+    assert_eq!(errors, "");
+    assert_eq!(output, "9\nSome(8)\n1\nNone\n7\n");
     let (code, output, errors) = project.run(&["main.kl"]);
     assert_eq!(errors, "");
     assert_eq!(
@@ -604,6 +617,42 @@ fn modules_keep_their_names_apart() {
     let (_, output, errors) = project.run(&["said.kl"]);
     assert_eq!(errors, "");
     assert_eq!(output, "true\n10\n");
+}
+
+/// Above a variable of a module, its name still means what it did there.
+#[test]
+fn a_variable_of_a_module_begins_at_its_declaration() {
+    let project = Project::new(
+        "declared",
+        &[
+            ("w.kl", "module w\nval base = 10\n"),
+            (
+                "v.kl",
+                "module v\nimport w\nval parts = map([1 2])((x) => x + 1)\n\
+                 val base = base + 1\nval map = %[\"a\": 1]\n\
+                 def table(): Int = map.size() + base\n\
+                 def twice(n: Int): Int = n * 2\n\
+                 extension (this: Int) {\n  def twice(): Int = twice(this)\n}\n",
+            ),
+            (
+                "main.kl",
+                "import v\nval base = 1\nprintln(parts)\nprintln(table() + base)\nprintln(4.twice())\n",
+            ),
+            (
+                "late.kl",
+                "module late\ndef f(): Int = later\nval later = 1\n",
+            ),
+            ("early.kl", "import late\nprintln(f())\n"),
+        ],
+    );
+    let (_, output, errors) = project.run(&["main.kl"]);
+    assert_eq!(errors, "");
+    assert_eq!(output, "[2, 3]\n13\n8\n");
+    assert_eq!(project.run(&["check", "v.kl"]).0, Some(0));
+    assert_eq!(
+        messages(&project.run(&["early.kl"]).2),
+        "late:2:16: undefined variable `later`\n"
+    );
 }
 
 /// Where two modules could be meant, nothing is chosen silently.

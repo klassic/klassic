@@ -40,6 +40,9 @@ otherwise.
 - The `stdlib...` functions of the prelude are gone. `std.list` and `std.math`
   have them without the prefix.
 
+- In the body of an extension method, its bare name is the function of that name,
+  not the method. The method is `this.name(...)`.
+
 ### Types and classes
 
 - Names of types and classes that do not exist, and two definitions of one name,

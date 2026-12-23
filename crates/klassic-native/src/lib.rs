@@ -28,8 +28,8 @@ use klassic_runtime::{
 };
 use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{
-    Expr, MatchArm, Pattern, StringPart, TypeAnnotation, module_ending, parse_source,
-    parse_source_at, with_written_names,
+    Expr, MODULE_PREFIX, MatchArm, Pattern, StringPart, TypeAnnotation, module_ending,
+    parse_source, parse_source_at, with_written_names,
 };
 use klassic_types::proof::{ProofConfig, analyze_proofs};
 use klassic_types::{arrange_method_calls, typecheck_program, typecheck_program_isolated_typed};
@@ -1140,7 +1140,7 @@ fn stdlib_module_decls(parsed: Expr) -> Vec<Expr> {
 /// The mangled name a module's free top-level `def`, `val` or `mutable`
 /// `name` takes once it is spliced into the single native translation unit.
 fn mangled_def_name(path: &str, name: &str) -> String {
-    format!("__mod_{}__{name}", module_ending(path))
+    format!("{MODULE_PREFIX}{}__{name}", module_ending(path))
 }
 
 /// What gets a mangled name in a parsed module: its free `def`s and the
@@ -2124,6 +2124,7 @@ fn inline_module_imports(
         &user_imports,
     );
 
+    let builtins = klassic_types::builtin_names();
     let mut errors = Vec::new();
     let mut module_decls = Vec::new();
     for path in &paths {
@@ -2138,7 +2139,7 @@ fn inline_module_imports(
         // only strips the `module` header here; `rename_scope_expr`
         // deletes the module's own inlined `import` nodes.
         let imports = module_imports.get(path).cloned().unwrap_or_default();
-        let scope = build_rename_scope(
+        let mut scope = build_rename_scope(
             &imports,
             &mangled_modules,
             &private,
@@ -2147,12 +2148,27 @@ fn inline_module_imports(
             &paths,
         );
         let locals = HashSet::new();
-        for decl in stdlib_module_decls(parsed) {
-            let mut decl = rename_scope_expr(decl, &scope, &locals);
-            if let Expr::VarDecl { name, .. } = &mut decl
-                && let Some(mangled) = scope.own.get(name)
+        let declarations = stdlib_module_decls(parsed);
+        // Above a variable, and in its own value, its name still means what is
+        // imported or built in.
+        let mut variables = HashMap::new();
+        for decl in &declarations {
+            if let Expr::VarDecl { name, .. } = decl
+                && (scope.imported.contains_key(name) || builtins.contains(name))
+                && let Some(mangled) = scope.own.remove(name)
             {
-                name.clone_from(mangled);
+                variables.insert(name.clone(), mangled);
+            }
+        }
+        for decl in declarations {
+            let mut decl = rename_scope_expr(decl, &scope, &locals);
+            if let Expr::VarDecl { name, .. } = &mut decl {
+                if let Some(mangled) = variables.remove(name) {
+                    scope.own.insert(name.clone(), mangled);
+                }
+                if let Some(mangled) = scope.own.get(name) {
+                    name.clone_from(mangled);
+                }
             }
             module_decls.push(decl);
         }

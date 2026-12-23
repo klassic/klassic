@@ -698,7 +698,48 @@ pub fn with_written_names(text: &str) -> String {
         rest = &ending[end..];
     }
     result.push_str(rest);
+    without_module_prefixes(&result)
+}
+
+/// What stands in front of the functions and variables of modules, before the
+/// path of the module, `__` and the name.
+pub const MODULE_PREFIX: &str = "__mod_";
+
+fn without_module_prefixes(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(MODULE_PREFIX) {
+        result.push_str(&rest[..at]);
+        let path = &rest[at + MODULE_PREFIX.len()..];
+        // In a path, a digit follows (`module_ending`).
+        let name = path.match_indices("__").map(|(at, _)| &path[at + 2..]);
+        rest = name
+            .into_iter()
+            .find(|name| !name.starts_with(|c: char| c.is_ascii_digit()))
+            .unwrap_or(path);
+    }
+    result.push_str(rest);
     result
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::{MODULE_PREFIX, module_ending, separate_name, with_written_names, written_name};
+
+    #[test]
+    fn names_are_shown_as_written() {
+        for path in ["a", "a.b", "a_b", "a._b", "a_.b"] {
+            for name in ["f", "_f", "f_g"] {
+                let function = format!("{MODULE_PREFIX}{}__{name}", module_ending(path));
+                let separate = separate_name(path, name);
+                assert_eq!(written_name(&separate), name);
+                assert_eq!(
+                    with_written_names(&format!("`{function}`, {separate}<Int> and x")),
+                    format!("`{name}`, {name}<Int> and x")
+                );
+            }
+        }
+    }
 }
 
 /// One piece of an interpolated string: either literal text or an

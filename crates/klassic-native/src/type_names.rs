@@ -69,6 +69,9 @@ enum Kind {
     Value,
 }
 
+/// Stands for the path of the program. No module has it.
+const PROGRAM: &str = "0";
+
 /// The unit whose names are being resolved.
 #[derive(Clone, Copy)]
 pub(crate) enum Unit<'a> {
@@ -167,6 +170,10 @@ impl<'a> TypeNames<'a> {
         }
         match unit {
             Unit::Prelude => return Meaning::Plain,
+            // The library goes on using what the prelude declares.
+            Unit::Program if self.program.has(kind, name) && self.prelude.has(kind, name) => {
+                return Meaning::Module(PROGRAM.to_owned());
+            }
             Unit::Program
                 if self.program.has(kind, name)
                     || kind == Kind::Value && self.program.plain.contains(name) =>
