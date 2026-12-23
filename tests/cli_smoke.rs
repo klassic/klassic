@@ -19057,10 +19057,9 @@ fn evaluator_string_parse_int_handles_typical_inputs() {
 
 #[test]
 fn evaluator_string_parse_int_rejects_garbage() {
-    // We mirror Rust's `i64::parse` semantics on the eval side, so
-    // leading "+" is accepted (e.g. `"+5" → 5`). Surrounding spaces
-    // and any non-digit body are rejected.
-    for bad in ["", "abc", "12abc", " 5", "5 "] {
+    // A leading "+" and space around the number are accepted, as they are by
+    // `String#isInt` and `String#parseDouble`.
+    for bad in ["", " ", "abc", "12abc", "1 2", "- 5"] {
         let output = Command::new(klassic_bin())
             .args(["-e", &format!("String#parseInt({bad:?})")])
             .output()
