@@ -927,6 +927,15 @@ fn never_equal(left: ValueType, right: ValueType) -> bool {
     matches!((kind(left), kind(right)), (Some(left), Some(right)) if left != right)
 }
 
+/// The type a field with this annotation has for a value of type `ty`: one that
+/// may be null by its declaration is kept like that, whatever is in it.
+fn kept_in_field(ty: ValueType, annotation: &str) -> ValueType {
+    match klassic_types::nullable_annotation(annotation.trim()) {
+        Some(_) => nullable_elem(ty).map_or(ty, nullable),
+        None => ty,
+    }
+}
+
 /// The type a parameter has for an argument of type `ty`: one whose annotation
 /// is a type without `?` is there, whatever could have been null on the way.
 fn parameter_type(ty: ValueType, annotation: Option<&Option<String>>) -> ValueType {
@@ -1417,6 +1426,9 @@ struct Emitter<M: Machine> {
     /// Interned shapes for applied generic enums, keyed by the enum and its
     /// type arguments, so `Chain<Int>` is one shape however often it is named.
     applied_enum_shapes: HashMap<(usize, bool, Vec<String>), u32>,
+    /// The same for generic records that lead back to themselves.
+    applied_records: HashMap<(String, bool, Vec<String>), u32>,
+    merging_records: Vec<(u32, u32)>,
     /// Frame slots that a `match` has already been compiled against. Widening
     /// one of those in place would be wrong -- the match decided which arms
     /// were reachable from the shape it saw -- so those assignments are still
@@ -1774,10 +1786,45 @@ impl<M: Machine> Emitter<M> {
         else {
             return Err(unsupported(span, &format!("record `{name}`")));
         };
+        // One that leads back to itself, as a node with a next one does, is
+        // recorded before its fields are: they find it there.
+        let written = arguments
+            .iter()
+            .map(|text| text.replace(['#', ' '], ""))
+            .collect();
+        let open = self.open_annotations && arguments.iter().any(|text| text.contains("=>"));
+        let key = (name.to_string(), open, written);
+        let reserved = if self.is_recursive_record(name) {
+            if let Some(index) = self.applied_records.get(&key) {
+                return Ok(ValueType::Record(*index));
+            }
+            self.records.push(RecordInfo {
+                declared: Vec::new(),
+                name: name.to_string(),
+                fields: Vec::new(),
+                usable: false,
+            });
+            let index = self.records.len() - 1;
+            self.applied_records.insert(key.clone(), index as u32);
+            Some(index)
+        } else {
+            None
+        };
         let mut typed = Vec::with_capacity(fields.len());
         for (field, annotation) in &fields {
             let text = substitute_type_params(annotation.trim(), &params, arguments);
-            typed.push((field.clone(), self.annotation_type(&text, span)?));
+            match self.annotation_type(&text, span) {
+                Ok(ty) => typed.push((field.clone(), ty)),
+                Err(error) => {
+                    self.applied_records.remove(&key);
+                    return Err(error);
+                }
+            }
+        }
+        if let Some(index) = reserved {
+            self.records[index].fields = typed;
+            self.records[index].usable = true;
+            return Ok(ValueType::Record(index as u32));
         }
         if let Some(index) = self
             .records
@@ -1793,6 +1840,34 @@ impl<M: Machine> Emitter<M> {
             usable: true,
         });
         Ok(ValueType::Record((self.records.len() - 1) as u32))
+    }
+
+    /// Whether a value of the generic record `name` can have another one inside.
+    fn is_recursive_record(&self, name: &str) -> bool {
+        let mut reached = HashSet::new();
+        let mut open = vec![name.to_string()];
+        while let Some(next) = open.pop() {
+            let records = self.generic_records.iter();
+            let of_record = records
+                .filter(|record| record.name == next)
+                .flat_map(|record| record.fields.iter().map(|(_, annotation)| annotation));
+            let enums = self.generic_enums.iter().zip(&self.enum_annotations);
+            let of_enum = enums
+                .filter(|((declared, _), _)| *declared == next)
+                .flat_map(|(_, annotations)| annotations.iter().flatten());
+            for annotation in of_record.chain(of_enum) {
+                let words = annotation.split(|c: char| !c.is_alphanumeric() && c != '_');
+                for word in words.filter(|word| word.starts_with(char::is_uppercase)) {
+                    if word == name {
+                        return true;
+                    }
+                    if reached.insert(word.to_string()) {
+                        open.push(word.to_string());
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// The canonical shape of an enum with no type parameters, whose payloads
@@ -2015,8 +2090,15 @@ impl<M: Machine> Emitter<M> {
                 usable: true,
             });
             self.records.len() - 1
-        });
-        index as u32
+        }) as u32;
+        // A chain would have a type of its own for each length.
+        if self.is_recursive_record(name)
+            && let Some(text) = self.applied_record_name(index, span)
+            && let Ok(ValueType::Record(named)) = self.annotation_type(&text, span)
+        {
+            return named;
+        }
+        index
     }
 
     /// A generic record named with its arguments, if its fields say them and
@@ -2030,11 +2112,22 @@ impl<M: Machine> Emitter<M> {
             .clone();
         let mut arguments = Vec::with_capacity(declaration.params.len());
         for param in &declaration.params {
-            let at = declaration
-                .fields
-                .iter()
-                .position(|(_, annotation)| annotation.trim() == param)?;
-            arguments.push(self.annotation_of(fields.get(at)?.1, span)?);
+            let given = declaration.fields.iter().zip(&fields);
+            let argument = given
+                .filter_map(|((_, annotation), (_, ty))| {
+                    let annotation = annotation.trim();
+                    if annotation == param {
+                        return Some(*ty);
+                    }
+                    match (klassic_types::nullable_annotation(annotation), ty) {
+                        (Some(inner), ValueType::Nullable(elem)) if inner.trim() == param => {
+                            Some(elem_value_type(*elem))
+                        }
+                        _ => None,
+                    }
+                })
+                .next()?;
+            arguments.push(self.annotation_of(argument, span)?);
         }
         let text = format!("{name}<{}>", arguments.join(", "));
         let actual = ValueType::Record(index);
@@ -2606,11 +2699,26 @@ impl<M: Machine> Emitter<M> {
         let (ValueType::Record(left), ValueType::Record(right)) = (left, right) else {
             return None;
         };
+        let pair = (left.min(right), left.max(right));
+        let same = (ValueType::Record(left), ValueType::Record(right));
+        if self.says_the_same(same.0, same.1, &mut Vec::new()) {
+            return Some(ValueType::Record(pair.0));
+        }
         let left = self.records[left as usize].clone();
         let right = self.records[right as usize].clone();
-        if left.name != right.name || left.fields.len() != right.fields.len() {
+        if left.name != right.name
+            || left.fields.len() != right.fields.len()
+            || self.merging_records.contains(&pair)
+        {
             return None;
         }
+        self.merging_records.push(pair);
+        let merged = self.merge_fields(left, right);
+        self.merging_records.pop();
+        merged
+    }
+
+    fn merge_fields(&mut self, left: RecordInfo, right: RecordInfo) -> Option<ValueType> {
         let mut fields = Vec::with_capacity(left.fields.len());
         for ((name, left), (other, right)) in left.fields.iter().zip(&right.fields) {
             let merged = self.merge_types(*left, *right)?;
@@ -3582,6 +3690,7 @@ impl<M: Machine> Emitter<M> {
                         self.asm.cset(Reg::X0, Cond::Eq);
                         Ok(ValueType::Bool)
                     }
+                    (_, ValueType::Never) => Ok(ValueType::Never),
                     _ => Err(unsupported(*span, "this unary operator")),
                 }
             }
@@ -3680,8 +3789,12 @@ impl<M: Machine> Emitter<M> {
                         .cloned()
                     {
                         let mut typed = Vec::with_capacity(arguments.len());
-                        for (argument, (field, _)) in arguments.iter().zip(declared.iter()) {
-                            let ty = self.expression(argument)?;
+                        for (argument, (field, annotation)) in arguments.iter().zip(&declared) {
+                            let given = self.expression(argument)?;
+                            let ty = kept_in_field(given, annotation);
+                            if ty != given {
+                                self.emit_box_nullable(given);
+                            }
                             if ty == ValueType::Unit || ty == ValueType::Never {
                                 return Err(unsupported(
                                     argument.span(),
@@ -4781,7 +4894,10 @@ impl<M: Machine> Emitter<M> {
             }
             let rhs_ty = self.present_expression(rhs)?;
             self.asm.bind(end_label);
-            if lhs_ty != ValueType::Bool || rhs_ty != ValueType::Bool {
+            if lhs_ty == ValueType::Never {
+                return Ok(lhs_ty);
+            }
+            if lhs_ty != ValueType::Bool || !matches!(rhs_ty, ValueType::Bool | ValueType::Never) {
                 return Err(unsupported(span, "logical operator on non-Bool operands"));
             }
             return Ok(ValueType::Bool);
@@ -5109,8 +5225,11 @@ impl<M: Machine> Emitter<M> {
             }
             return self.emit_branch_unless(rhs, label);
         }
-        if self.present_expression(condition)? != ValueType::Bool {
-            return Err(unsupported(condition.span(), "a non-Bool condition"));
+        match self.present_expression(condition)? {
+            ValueType::Bool => {}
+            // The program does not get past it.
+            ValueType::Never => return Ok(()),
+            _ => return Err(unsupported(condition.span(), "a non-Bool condition")),
         }
         self.branch_if_false(label);
         Ok(())
@@ -11293,8 +11412,9 @@ impl<M: Machine> Emitter<M> {
                     .find(|record| record.name == *name && record.fields.len() == arguments.len())
                     .cloned()?;
                 let mut typed = Vec::with_capacity(arguments.len());
-                for (argument, (field, _)) in arguments.iter().zip(declared.fields.iter()) {
+                for (argument, (field, annotation)) in arguments.iter().zip(&declared.fields) {
                     let ty = self.static_type_under(argument, locals, depth + 1)?;
+                    let ty = kept_in_field(ty, annotation);
                     if ty == ValueType::Unit || ty == ValueType::Never {
                         return None;
                     }

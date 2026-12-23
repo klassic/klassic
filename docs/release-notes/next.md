@@ -116,6 +116,8 @@ otherwise.
   `m[[]]`, `%[Some(1): "a", None: "b"]`.
 - Code for a value that is never there no longer keeps a program from building,
   such as `z.length()` after `if(z == null) return 0` when the map was empty.
+- The compiler crashed on `#Node<Int>` with `record Node<a> { value: a; next:
+  #Node<a>? }`, and refused some records with a field of type `a?`.
 - Some programs with recursive functions, or with `unzip`, kept the compiler busy
   for ever or did not build.
 - `_ + 1` works inside `match`.

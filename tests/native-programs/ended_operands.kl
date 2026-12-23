@@ -1,0 +1,8 @@
+def f(x: Int): Int = { if(!{ return 1 }) return 2; 3 }
+println(f(1))
+def g(x: Int): Int = { if(x > 0 && { return 7 }) return 2; 3 }
+println([g(1), g(0)])
+def h(x: Int): Int = { val b = -{ return 5 }; 3 }
+println(h(1))
+def w(x: Int): Int = { while({ return 6 }) { println("no") }; 3 }
+println(w(1))

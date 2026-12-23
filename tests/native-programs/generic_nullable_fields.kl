@@ -1,0 +1,50 @@
+import std.list
+enum Opt2<a> { case Has(v: a?); case Not }
+record R<a> { v: a? }
+val a = Has(3)
+val b: Opt2<Int> = Has(null)
+println([a, b, Not])
+println([Has("a"), Has(null)])
+def g(o: Opt2<Int>): Int = o match { case Has(null) => -1; case Has(n) => 5; case Not => 0 }
+println([g(a), g(b), g(Not)])
+println([#R([1]), #R(null), #R([])])
+println(#R([1]).v == null)
+record Node<a> { value: a; note: a?; next: #Node<a>? }
+val last: #Node<Int> = #Node(1, null, null)
+val first = #Node(2, 7, last)
+println(first)
+println(first.copy(note = null) == first)
+println((%[#R([1]): 1, #R(null): 2])[#R(null)])
+println(%(#R(2.5), #R(null), #R(2.5)))
+val held: #R<Boolean>? = #R(null)
+println(held match { case null => #R(true); case r => r })
+def total(n: #Node<Int>?): Int = n match { case null => 0; case x => x.value + total(x.next) }
+println(total(first))
+record Cell<a> { value: a; next: #Cell<a>? }
+record Tree<a> { v: a; kids: List<#Tree<a>> }
+record Left<a> { r: #Right<a>?; x: a }
+record Right<a> { l: #Left<a>?; y: a }
+mutable chain: #Cell<Int>? = null
+foreach(i in range(0, 5)) { chain = #Cell(i, chain) }
+println(chain)
+def build(n: Int): #Cell<String>? = if(n == 0) null else #Cell("n#{n}", build(n - 1))
+println(build(3))
+def length(n: #Cell<a>?): Int = n match { case null => 0; case x => 1 + length(x.next) }
+println([length(chain), length(build(2))])
+def revOnto(n: #Cell<Int>?, acc: #Cell<Int>?): #Cell<Int>? = n match { case null => acc; case x => revOnto(x.next, #Cell(x.value, acc)) }
+println(revOnto(chain, null))
+val t = #Tree(1, [#Tree(2, []), #Tree(3, [#Tree(4, [])])])
+println(t)
+def sumTree(t: #Tree<Int>): Int = t.v + foldLeft(t.kids)(0)((a, k) => a + sumTree(k))
+println(sumTree(t))
+def mapTree(t: #Tree<'a>, f: ('a) => 'b): #Tree<'b> = #Tree(f(t.v), t.kids.map((k) => mapTree(k, f)))
+println(mapTree(t, (x) => "<#{x}>"))
+val ab = #Left(#Right(#Left(null, 1), 2), 3)
+println(ab)
+println(ab == #Left(#Right(#Left(null, 1), 2), 3))
+def depth(l: #Left<Int>?): Int = if(l == null) 0 else { val r = l.r; if(r == null) 1 else 2 + depth(r.l) }
+println(depth(ab))
+mutable c2 = #Cell(0, null)
+foreach(i in [1, 2, 3]) { c2 = #Cell(i, c2) }
+println(c2)
+println(%[#Cell(1, null): "one", #Cell(1, #Cell(2, null)): "two"].size())

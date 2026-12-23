@@ -1,0 +1,23 @@
+[Has(3), Has(null), Not]
+[Has(a), Has(null)]
+[5, -1, 0]
+[#R([1]), #R(null), #R([])]
+false
+#Node(2, 7, #Node(1, null, null))
+false
+2
+%(#R(2.5), #R(null))
+#R(null)
+3
+#Cell(4, #Cell(3, #Cell(2, #Cell(1, #Cell(0, null)))))
+#Cell(n3, #Cell(n2, #Cell(n1, null)))
+[5, 2]
+#Cell(0, #Cell(1, #Cell(2, #Cell(3, #Cell(4, null)))))
+#Tree(1, [#Tree(2, []), #Tree(3, [#Tree(4, [])])])
+10
+#Tree(<1>, [#Tree(<2>, []), #Tree(<3>, [#Tree(<4>, [])])])
+#Left(#Right(#Left(null, 1), 2), 3)
+true
+3
+#Cell(3, #Cell(2, #Cell(1, #Cell(0, null))))
+2
