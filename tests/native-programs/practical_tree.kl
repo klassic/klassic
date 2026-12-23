@@ -1,0 +1,20 @@
+// A binary search tree and a trie, generic.
+import std.list
+import std.option
+enum Tree<a> { case Leaf; case Node(l: Tree<a>, v: a, r: Tree<a>) }
+extension <a>(this: Tree<a>) {
+  def insert(x) = this match {
+    case Leaf => Node(Leaf, x, Leaf)
+    case Node(l, v, r) => if(x < v) Node(l.insert(x), v, r) else if(x > v) Node(l, v, r.insert(x)) else this
+  }
+  def toSorted() = this match {
+    case Leaf => []
+    case Node(l, v, r) => l.toSorted() + [v] + r.toSorted()
+  }
+  def depth() = this match { case Leaf => 0; case Node(l, _, r) => 1 + [l.depth(), r.depth()].max() }
+}
+def fromList(xs) = xs.foldLeft(Leaf, (t, x) => t.insert(x))
+val t = fromList([5 2 8 1 9 3])
+println(t.toSorted())
+println(t.depth())
+println(fromList(["pear" "apple" "fig"]).toSorted())

@@ -52,12 +52,15 @@ println([1, 2, 3].size())          // 3
 println([1, 2, 3].isEmpty())       // false
 println([1, 2, 3].headOr(0))           // 1
 println([1, 2, 3].filter((x) => x > 1))
-println([1, 2, 3, 4].sum())          // 10  (List<Int>)
-println([1, 2, 3, 4].product())      // 24  (List<Int>)
-println([3, 1, 4, 1, 5, 9].min())  // 1   (List<Int>)
-println([3, 1, 4, 1, 5, 9].max())  // 9   (List<Int>)
-println([1.5, 2.5, 3.5].totalDouble()) // 7.5 (List<Double>)
+println([1, 2, 3, 4].sum())          // 10
+println([1.5, 2.5, 3.5].sum())       // 7.5
+println([1, 2, 3, 4].product())      // 24
+println([3, 1, 4, 1, 5, 9].min())    // 1
+println(["b", "c", "a"].max())       // c
 ```
+
+`sum`, `product` and `sumBy` are there for lists of `Int`, `Long` and
+`Double`; `min` and `max` for everything `<=` compares.
 
 The higher-order helpers have matching method twins:
 

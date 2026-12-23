@@ -14,6 +14,9 @@ println((rest, "left over"))   // (2, left over)
 `_` skips a part, and tuples nest: `val ((x, _), name) = ((1, 2), "a")`. With
 `mutable` instead of `val`, the names can be assigned to.
 
+A single part is also at hand by its position, from `_1`: `(1, "a")._2` is
+`"a"`.
+
 ## In parameters and `foreach`
 
 A parameter or a `foreach` variable can be taken apart where it is declared. A

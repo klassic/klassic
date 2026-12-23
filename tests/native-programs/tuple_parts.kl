@@ -1,0 +1,13 @@
+// The parts of a tuple by position.
+val t = (1, "a", 2.5)
+println(t._1 + 1)
+println(t._2 + t._3)
+def fst(p) = p._1
+println(fst((true, 1)))
+println(fst(("x", 1, 2)))
+println([(1, "one"), (2, "two")].map((p) => p._2))
+val nested = ((1, 2), [3])
+println(nested._1._2)
+println(nested._2[0])
+val g = ((x) => x * 2, 3)
+println(g._1(g._2))

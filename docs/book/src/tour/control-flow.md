@@ -65,6 +65,15 @@ foreach(name in ["alice", "bob"]) {
 }
 ```
 
+It walks lists, arrays and sets, the characters of a string, and maps, which
+give each key with its value:
+
+```klassic
+foreach((name, age) in %["ann": 31 "bob": 28]) {
+  println("#{name} is #{age}")
+}
+```
+
 The native compiler unrolls `foreach` over static integer lists, so
 small loops have zero per-iteration overhead.
 

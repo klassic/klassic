@@ -1969,7 +1969,7 @@ fn arrays_are_checked() {
             "val a = Array#new(1, 1); val b: Array<Double> = a",
             "Array<Int> is not compatible with Array<Double>",
         ),
-        ("val xs = [1 2]; xs[0]", "is not compatible with List<Int>"),
+        ("val xs = [1 2]; xs[0] = 3", "is not compatible with List"),
         ("enum Array<a> { case X }; 1", "conflicts with the built-in"),
         ("1 + 1 = 2", "must be an identifier or an array element"),
     ] {
@@ -2302,6 +2302,50 @@ fn num_can_be_required_of_a_type() {
         Case {
             source: "def big<a>(x: a, y: a): a where Num<a> = if(x > y) x else y\ndef of(x, y) = big(x, y)\nof(true, false)",
             expect: Expect::Error(":3:1: missing instance for Num<Boolean>"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn what_foreach_and_indexes_take() {
+    check(&[
+        Case {
+            source: "foreach(x in 3) println(x)",
+            expect: Expect::Error(
+                ":1:14: `foreach` walks a list, an array, a set, a map or a string, but this is Int",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val m = %[\"a\": 1]\nm[1]",
+            expect: Expect::Error(":2:3: type mismatch: String is not compatible with Int"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val n = 1\nn[0]",
+            expect: Expect::Error(
+                ":2:1: `x[i]` reads from an array, a list, a map or a string, but this is Int",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "[1] + [2.5]",
+            expect: Expect::Error(
+                ":1:1: type mismatch: List<Int> is not compatible with List<Double>",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "int(\"12\")",
+            expect: Expect::Error(
+                ":1:1: `int` expects a number, but got String; read it with `String#parseInt`",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "(1, 2)._3",
+            expect: Expect::Error(":1:1: no method or field `_3` on (Int, Int)"),
             ..Case::DEFAULT
         },
     ]);

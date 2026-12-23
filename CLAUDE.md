@@ -244,7 +244,12 @@ When adding syntax or semantics:
   continuation line.
 - Space- / comma- / newline-separated collection literals: `[1 2 3]`,
   `%["a":1 "b":2]`, `%(1 2 3)`.
-- String interpolation: `"Hello #{name}"`.
+- String interpolation: `"Hello #{name}"`; `"""` holds text without escapes.
+- `foreach` walks lists, arrays, sets, maps (as tuples) and strings. `x[i]` reads
+  from lists, maps and strings too; `xs + ys` joins lists; `t._1` is a part of a
+  tuple.
+- A method called on a parameter without a type is a requirement of the function
+  (`open_methods.rs` in `klassic-types`), checked at each use.
 - `@test def name() = ...` is run by `klassic test`; `@deprecated("...")` warns
   at each use. `attempt(() => ...)` in `std.result` turns a run-time error into
   an `Err(message)`.

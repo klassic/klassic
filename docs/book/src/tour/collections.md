@@ -41,15 +41,31 @@ println(sum)                 // 15
 
 ### Concatenating lists
 
-`concat(xs, ys)` (from `std.list`) joins two lists into one — the
-equivalent of `+` for strings:
+`+` makes one list of two that hold the same type:
 
-```kl
-import std.list.{concat}
+```klassic
+println([1, 2, 3] + [4, 5, 6])  // [1, 2, 3, 4, 5, 6]
 
-println(concat([1, 2, 3], [4, 5, 6]))  // [1, 2, 3, 4, 5, 6]
-println(concat(["a", "b"], ["c"]))     // [a, b, c]
+mutable names = ["a", "b"]
+names += ["c"]
+println(names)                  // [a, b, c]
 ```
+
+Both lists are walked, so do not build a long one an element at a time this
+way: push to an array, or put new elements in front with `#cons`.
+`concat(xs, ys)` from `std.list` is the same as a function.
+
+### Reading by position
+
+```klassic
+val xs = [10, 20, 30]
+println(xs[1])                  // 20
+```
+
+`xs[i]` stops the program when there is no such element. It walks the list up
+to there; an [array](#arrays) answers at once. Maps are read by key,
+`ages["ann"]`, with `null` for a key that is not there, and `text[i]` is a
+character of a string.
 
 ### Sorting, zipping, grouping
 

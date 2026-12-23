@@ -652,7 +652,7 @@ impl TypeChecker {
                 let hint = match (actual, name.as_str()) {
                     (Type::String, "int" | "long" | "double") => format!(
                         "; read it with `String#parse{}{}`",
-                        &name[..1].to_uppercase(),
+                        name[..1].to_uppercase(),
                         &name[1..]
                     ),
                     _ => String::new(),

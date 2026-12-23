@@ -1,0 +1,23 @@
+import std.list
+import std.regex
+import std.map
+import std.string
+val text = """
+2026-01-02 ERROR db: timeout after 30s
+2026-01-02 INFO web: started
+2026-01-03 ERROR web: bad request
+2026-01-03 WARN db: slow query
+"""
+record Line { date: String; level: String; source: String; message: String }
+def parse(l) = {
+  val parts = l.split(" ")
+  #Line(parts[0], parts[1], parts[2].replace(":", ""), parts.drop(3).join(" "))
+}
+val lines = text.trim().lines().map(parse)
+def countBy(xs, key) = xs.foldLeft(%[], (m, x) => m.put(key(x), m.getOrElse(key(x), 0) + 1))
+println(countBy(lines, (l) => l.level))
+println(countBy(lines, (l) => l.source))
+println(lines.filter((l) => l.level == "ERROR").map((l) => l.message))
+val (errors, rest) = lines.partition((l) => l.level == "ERROR")
+println("#{errors.size()} / #{rest.size()}")
+println(lines.sortBy((l) => l.source + l.date).map((l) => l.source))

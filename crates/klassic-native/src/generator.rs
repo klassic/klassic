@@ -10521,7 +10521,7 @@ impl<M: Machine> Emitter<M> {
                 Some(ValueType::Record(self.intern_structural_record(typed)))
             }
             Expr::FieldAccess { target, field, .. } => {
-                let index = match self.static_type_under(target, locals, depth + 1)? {
+                let index = match without_null(self.static_type_under(target, locals, depth + 1)?) {
                     ValueType::Record(index) => index,
                     ValueType::Never => return Some(ValueType::Never),
                     _ => return None,

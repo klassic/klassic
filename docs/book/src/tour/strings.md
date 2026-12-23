@@ -34,6 +34,18 @@ hexadecimal digits or `\u{X}` with up to six. The other escapes are
 println("\u3042 \u{1F600}")   // あ 😀
 ```
 
+Three quotes hold text as it stands, over several lines if need be. Quotes
+and backslashes mean themselves there; `#{...}` still works. A line break
+right behind the opening quotes is not part of the text:
+
+```klassic
+val name = "ann"
+println("""{"name": "#{name}", "path": "C:\new"}""")
+println("""
+first line
+second line""")
+```
+
 ## Concatenation
 
 ```klassic

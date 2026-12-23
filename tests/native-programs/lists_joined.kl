@@ -1,0 +1,36 @@
+// Lists put together with `+`, and what `sum` and its like answer.
+import std.list
+import std.format
+record Item { name: String; price: Double; qty: Int }
+val items = [#Item("bolt", 0.25, 100) #Item("panel", 45.5, 2)]
+def total(xs) = xs.map((i) => i.price).sum()
+def add(x, y) = x + y
+def grow(xs, n) = if(n == 0) xs else grow(xs + [n], n - 1)
+println([1, 2] + [3])
+println(["a"] + [])
+println([] + ["a"])
+println([1L] + [2])
+println(add([1], [2]))
+println(add(1, 2))
+println(grow([], 5))
+println(grow([9], 2))
+mutable ys: List<Long> = []
+ys += [4]
+ys = ys + [5, 6]
+println(ys)
+println("list: " + [1] + [2])
+println(([[1]] + [[2, 3]]).map((l) => l.sum()))
+println([1.5, 2.5].sum())
+println([1.5, 2.5].product())
+println([1.5, 2.5, 0.5].min())
+println(["b", "a", "c"].max())
+println([3000000000L, 1L].sum())
+println([3, 1, 2].min())
+println(total(items))
+println(items.sumBy((i) => i.price))
+println(items.sumBy((i) => i.qty))
+println(items.sumBy((i) => i.price * double(i.qty)).toFixed(1))
+val none: List<Int> = []
+println(none.sum())
+println(items.map((i) => i.name).foldLeft([], (acc, n) => acc + [n.length()]))
+println([1, 2] + [3] == [1, 2, 3])
