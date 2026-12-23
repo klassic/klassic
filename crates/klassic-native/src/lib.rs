@@ -1191,20 +1191,15 @@ fn private_names(parsed: &Expr) -> Vec<String> {
 /// methods desugar to `__ext_*` separately, and enum / record declarations
 /// introduce constructors rather than free defs.
 fn module_free_def_names(parsed: &Expr) -> Vec<String> {
-    fn collect(expr: &Expr, out: &mut Vec<String>) {
-        match expr {
-            Expr::DefDecl { name, .. } => out.push(name.clone()),
-            Expr::Block { expressions, .. } => {
-                for sub in expressions {
-                    collect(sub, out);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut out = Vec::new();
-    collect(parsed, &mut out);
-    out
+    let items = match parsed {
+        Expr::Block { expressions, .. } => expressions.as_slice(),
+        single => std::slice::from_ref(single),
+    };
+    let names = items.iter().filter_map(|item| match item {
+        Expr::DefDecl { name, .. } => Some(name.clone()),
+        _ => None,
+    });
+    names.collect()
 }
 
 /// Every name that a selective `import` may say: functions, variables, types
@@ -1516,9 +1511,13 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             }
         }
         Expr::Block { expressions, span } => {
-            // A `val`/`mutable`/`def` binds its name for the expressions
-            // that follow it in the block.
+            // A `def` binds its name in the whole block, a `val` or `mutable`
+            // for the expressions that follow it.
             let mut locals = locals.clone();
+            locals.extend(expressions.iter().filter_map(|item| match item {
+                Expr::DefDecl { name, .. } => Some(name.clone()),
+                _ => None,
+            }));
             let mut out = Vec::with_capacity(expressions.len());
             for sub in expressions {
                 let binds = block_binding_name(&sub);
@@ -1545,11 +1544,12 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             body,
             span,
         } => {
-            // The def's own name is mangled (it is a free module def);
-            // its params are local to the body. The body still sees the
-            // def's own name unmangled-as-recursion via `scope.own`, so we
-            // must NOT add `name` to locals (recursion must mangle).
-            let mangled = scope.own.get(&name).cloned().unwrap_or(name);
+            // A function of the module gets its new name, and its body goes on
+            // finding it there; one of a block is among the locals.
+            let mangled = match scope.own.get(&name) {
+                Some(mangled) if !locals.contains(&name) => mangled.clone(),
+                _ => name,
+            };
             let mut body_locals = locals.clone();
             for param in &params {
                 body_locals.insert(param.clone());
@@ -1855,12 +1855,7 @@ fn rename_method(
     }
 }
 
-/// The name a top-level block element binds for the elements that follow
-/// it (a `val`/`mutable` or a non-mangled local `def`). `def`s whose name
-/// is in `scope.own` are handled by the mangle path, not as locals, so
-/// this returns the binding name unconditionally; the caller only adds it
-/// to the local set after rewriting the binder, which keeps recursion and
-/// own-def references resolving through `scope.own`.
+/// The name that an element of a block binds for those that follow it.
 fn block_binding_name(expr: &Expr) -> Option<String> {
     match expr {
         Expr::VarDecl { name, .. } => Some(name.clone()),

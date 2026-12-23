@@ -92,7 +92,8 @@ otherwise.
 ## Fixed
 
 - Results that were silently wrong: functions piled up in a loop, folds that
-  begin with an empty list, writes to a `mutable` from a function passed on, and
-  variables, types and extension methods of one name in two modules.
+  begin with an empty list, writes to a `mutable` from a function passed on,
+  variables, types and extension methods of one name in two modules, and a
+  function inside another one with the name of an imported one.
 - Files and standard input above 1 MiB were cut off. Maps and sets are hash
   tables, and loops written as tail calls do not run out of stack.

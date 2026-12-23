@@ -3537,34 +3537,41 @@ impl TypeChecker {
                 Ok(Type::Unit)
             }
             Expr::Block { expressions, .. } => {
-                let around = self.enter_block(expressions);
-                let entry = self.flow.clone();
-                self.push_scope();
-                self.predeclare_proofs(expressions);
-                let order =
-                    check_order::check_order(expressions, |name| self.lookup(name).is_some());
-                self.predeclare_defs(expressions);
-                let mut last = Type::Unit;
-                for position in order {
-                    let expression = &expressions[position];
-                    let ty = if matches!(expression, Expr::DefDecl { .. }) {
-                        // It can be called from anywhere in the block.
-                        let here = std::mem::replace(&mut self.flow, entry.clone());
-                        let ty = self.infer_expr(expression);
-                        self.flow = here;
-                        ty?
-                    } else {
-                        self.infer_expr(expression)?
-                    };
-                    if position + 1 == expressions.len() {
-                        last = ty;
-                    }
-                }
-                self.pop_scope();
-                self.assigned_by_functions = around;
-                Ok(last)
+                // A function in here can have the name of one further out.
+                let around = std::mem::take(&mut self.predeclared_defs);
+                let result = self.infer_block(expressions);
+                self.predeclared_defs = around;
+                result
             }
         }
+    }
+
+    fn infer_block(&mut self, expressions: &[Expr]) -> Result<Type, Diagnostic> {
+        let around = self.enter_block(expressions);
+        let entry = self.flow.clone();
+        self.push_scope();
+        self.predeclare_proofs(expressions);
+        let order = check_order::check_order(expressions, |name| self.lookup(name).is_some());
+        self.predeclare_defs(expressions);
+        let mut last = Type::Unit;
+        for position in order {
+            let expression = &expressions[position];
+            let ty = if matches!(expression, Expr::DefDecl { .. }) {
+                // It can be called from anywhere in the block.
+                let here = std::mem::replace(&mut self.flow, entry.clone());
+                let ty = self.infer_expr(expression);
+                self.flow = here;
+                ty?
+            } else {
+                self.infer_expr(expression)?
+            };
+            if position + 1 == expressions.len() {
+                last = ty;
+            }
+        }
+        self.pop_scope();
+        self.assigned_by_functions = around;
+        Ok(last)
     }
 
     /// Whether a call target is an enum constructor, so arity diagnostics
