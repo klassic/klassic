@@ -1,0 +1,15 @@
+// Type variables without a quote, in signatures, instances and classes.
+import std.list
+typeclass Functor<f> where { fmap: (f<a>, (a) => b) => f<b> }
+instance Functor<List> where { def fmap(x: List<a>, g: (a) => b): List<b> = x.map(g) }
+instance Functor<Option> where { def fmap(x: Option<a>, g: (a) => b): Option<b> = x match { case Some(v) => Some(g(v)); case None => None } }
+typeclass Show<a> where { show: (a) => String }
+instance Show<Int> where { def show(x: Int): String = "i" + x }
+instance Show<Byte> where { def show(x: Byte): String = "b" + x }
+instance Show<List<a>> where Show<a> { def show(x: List<a>): String = "l" + x.map((e) => show(e)) }
+def wrap(x: a): String where Show<a> = "<" + show(x) + ">"
+def wrap2(x: a, y: b): String where Show<a>, Show<b> = wrap(x) + wrap([y])
+def rev(xs: List<a>, acc: List<a>): List<a> = if(isEmpty(xs)) acc else rev(tail(xs), head(xs) #cons acc)
+println(fmap([1, 2], (e) => "x" + e))
+println(fmap(Some(1L), (e) => e + 1L))
+println(wrap2(1, [2BY]) + rev([1L, 2L], []) + rev(["a"], []))

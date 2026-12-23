@@ -797,8 +797,11 @@ pub(super) fn reject_unknown_types<'a>(
     struct Found {
         declared: HashSet<String>,
         used: Vec<(String, Span)>,
+        /// The type parameters of the declarations around.
+        parameters: Vec<String>,
     }
     fn visit(expr: &mut Expr, found: &mut Found) {
+        let around = found.parameters.len();
         match &*expr {
             Expr::EnumDeclaration {
                 name, type_params, ..
@@ -807,21 +810,30 @@ pub(super) fn reject_unknown_types<'a>(
                 name, type_params, ..
             } => {
                 found.declared.insert(name.clone());
-                found.declared.extend(type_params.iter().cloned());
+                found.parameters.extend(type_params.iter().cloned());
             }
             Expr::DefDecl { type_params, .. }
             | Expr::ExtensionDeclaration { type_params, .. }
             | Expr::TypeClassDeclaration { type_params, .. } => {
-                found.declared.extend(type_params.iter().cloned());
+                found.parameters.extend(type_params.iter().cloned());
             }
             _ => {}
         }
+        // A function may use `a` without `<a>`; what a type is made of may not.
+        let declares_type = matches!(
+            expr,
+            Expr::EnumDeclaration { .. } | Expr::RecordDeclaration { .. }
+        );
         expr.for_each_annotation_mut(&mut |annotation| {
             for name in type_names(&annotation.text) {
-                found.used.push((name.to_owned(), annotation.span));
+                let may_be_open = name.starts_with(char::is_lowercase) && !declares_type;
+                if !may_be_open && !found.parameters.iter().any(|parameter| parameter == name) {
+                    found.used.push((name.to_owned(), annotation.span));
+                }
             }
         });
         expr.for_each_child_mut(&mut |child| visit(child, found));
+        found.parameters.truncate(around);
     }
     let mut found = Found::default();
     found.declared.extend(declared.cloned());
@@ -836,6 +848,10 @@ pub(super) fn reject_unknown_types<'a>(
         }
         let message = if name == "Short" {
             "the `Short` type was removed; use `Int16`".to_owned()
+        } else if name.len() == 1 && name.starts_with(|first: char| first.is_ascii_lowercase()) {
+            format!(
+                "unknown type `{name}`; a type parameter is declared behind the name, `<{name}>`"
+            )
         } else {
             let names = found.declared.iter().map(String::as_str);
             let names = names.chain(BUILTIN_TYPES.iter().copied());
@@ -859,16 +875,59 @@ pub(super) fn reject_unknown_types<'a>(
     }
 }
 
-/// The names of types in an annotation: words with a capital letter that are
-/// neither type variables (`'A`) nor fields (`{ X: Int }`).
+/// The names of types in an annotation: words with a capital letter, or of one
+/// letter as type parameters are, that are neither type variables (`'A`) nor
+/// fields (`{ X: Int }`).
 fn type_names(text: &str) -> impl Iterator<Item = &str> {
     type_words(text).filter(move |word| {
         let start = word.as_ptr() as usize - text.as_ptr() as usize;
         let after = text[start + word.len()..].trim_start();
-        word.starts_with(char::is_uppercase)
+        let is_letter = word.len() == 1 && word.starts_with(|ch: char| ch.is_ascii_lowercase());
+        (word.starts_with(char::is_uppercase) || is_letter)
             && !text[..start].ends_with('\'')
             && !after.starts_with(':')
     })
+}
+
+/// The type variables an annotation names without a quote: words that begin
+/// with a small letter and are no fields.
+pub(super) fn bare_variables(text: &str) -> impl Iterator<Item = &str> {
+    type_words(text).filter(move |word| {
+        let start = word.as_ptr() as usize - text.as_ptr() as usize;
+        let after = text[start + word.len()..].trim_start();
+        word.starts_with(char::is_lowercase)
+            && *word != "record"
+            && !text[..start].ends_with(['\'', '#'])
+            && !after.starts_with(':')
+    })
+}
+
+/// Write the type variables that a signature uses without declaring them, as
+/// in `def id(x: a): a`, the way that says what they are: `'a`.
+pub fn quote_variables(expr: &mut Expr) {
+    fn visit(expr: &mut Expr, declared: &mut Vec<String>) {
+        let around = declared.len();
+        if let Expr::DefDecl { type_params, .. }
+        | Expr::ExtensionDeclaration { type_params, .. }
+        | Expr::TypeClassDeclaration { type_params, .. }
+        | Expr::RecordDeclaration { type_params, .. }
+        | Expr::EnumDeclaration { type_params, .. } = &*expr
+        {
+            declared.extend(type_params.iter().cloned());
+        }
+        expr.for_each_annotation_mut(&mut |annotation| {
+            let places: Vec<usize> = bare_variables(&annotation.text)
+                .filter(|name| !declared.iter().any(|known| known == name))
+                .map(|name| name.as_ptr() as usize - annotation.text.as_ptr() as usize)
+                .collect();
+            for place in places.into_iter().rev() {
+                annotation.text.insert(place, '\'');
+            }
+        });
+        expr.for_each_child_mut(&mut |child| visit(child, declared));
+        declared.truncate(around);
+    }
+    visit(expr, &mut Vec::new());
 }
 
 fn type_words(text: &str) -> impl Iterator<Item = &str> {

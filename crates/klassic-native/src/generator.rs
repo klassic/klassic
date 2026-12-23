@@ -1385,6 +1385,9 @@ struct Emitter<M: Machine> {
     /// variant carries here. `Never` means "not known from this value", which
     /// is what a nullary constructor says about the other variants' payloads.
     enum_shapes: Vec<(usize, Vec<Vec<ValueType>>)>,
+    /// The pairs of enum shapes that `merge_types` is at work on, with the
+    /// shape the result will be if one leads back to itself.
+    merging: Vec<(u32, u32, Option<u32>)>,
     /// Deferred thread bodies on the legacy backend.
     queued_threads: Vec<(usize, Span)>,
     /// The calls that are statements of the program itself, which run exactly
@@ -1714,12 +1717,17 @@ impl<M: Machine> Emitter<M> {
         // not be told to be the same.
         let open = self.is_array_enum(enum_index)
             || (self.open_annotations && arguments.iter().any(|text| text.contains("=>")));
-        let key = (enum_index, open, arguments.to_vec());
+        // `#P` and `P` are one type.
+        let written = arguments
+            .iter()
+            .map(|text| text.replace(['#', ' '], ""))
+            .collect();
+        let key = (enum_index, open, written);
         if let Some(shape) = self.applied_enum_shapes.get(&key) {
             return Some(*shape);
         }
         let outer = std::mem::replace(&mut self.open_annotations, open);
-        let shape = self.new_enum_instance(key, &params, span);
+        let shape = self.new_enum_instance(key, &params, arguments, span);
         self.open_annotations = outer;
         shape
     }
@@ -1728,9 +1736,10 @@ impl<M: Machine> Emitter<M> {
         &mut self,
         key: (usize, bool, Vec<String>),
         params: &[String],
+        arguments: &[String],
         span: Span,
     ) -> Option<u32> {
-        let (enum_index, _, arguments) = key.clone();
+        let enum_index = key.0;
         // Allocated empty and recorded first, so a payload that names this
         // very instantiation -- `Cons(head: 'a, tail: Chain<'a>)` -- finds it
         // instead of recursing forever.
@@ -1747,7 +1756,7 @@ impl<M: Machine> Emitter<M> {
                 // Substitute the arguments into the annotation, so both `a`
                 // and `Chain<a>` resolve. Whole identifiers only: a plain
                 // `replace` would rewrite the `a` inside `Char`.
-                let text = substitute_type_params(annotation.trim(), params, &arguments);
+                let text = substitute_type_params(annotation.trim(), params, arguments);
                 match self.annotation_type(&text, span) {
                     // A payload that is a lowered enum is stored as the bare
                     // pointer it is. Which enum it is only matters where the
@@ -1886,7 +1895,9 @@ impl<M: Machine> Emitter<M> {
         let text = format!("{name}<{}>", arguments.join(", "));
         let actual = ValueType::Record(index);
         let named = self.annotation_type(&text, span).ok()?;
-        (named == actual || self.merge_types(actual, named) == Some(named)).then_some(text)
+        self.merge_types(actual, named)
+            .is_some_and(|merged| self.says_the_same(merged, named, &mut Vec::new()))
+            .then_some(text)
     }
 
     /// The canonical shape for a *generic* enum whose type arguments this
@@ -1940,6 +1951,10 @@ impl<M: Machine> Emitter<M> {
             })
             .collect();
         shape.shrink_to_fit();
+        self.intern_shape(enum_index, shape)
+    }
+
+    fn intern_shape(&mut self, enum_index: usize, shape: Vec<Vec<ValueType>>) -> u32 {
         if let Some(index) = self
             .enum_shapes
             .iter()
@@ -2281,14 +2296,71 @@ impl<M: Machine> Emitter<M> {
 
     fn same_shape(&self, left: ValueType, right: ValueType) -> bool {
         match (left, right) {
-            (ValueType::Enum(left), ValueType::Enum(right)) => {
-                left == right || self.enum_shapes[left as usize] == self.enum_shapes[right as usize]
+            (ValueType::Enum(_), ValueType::Enum(_)) => {
+                self.says_the_same(left, right, &mut Vec::new())
             }
-            (ValueType::Record(left), ValueType::Record(right)) => {
-                left == right
-                    || self.records[left as usize].fields == self.records[right as usize].fields
+            (ValueType::Record(left_index), ValueType::Record(right_index)) => {
+                self.says_the_same(left, right, &mut Vec::new())
+                    || self.records[left_index as usize].fields
+                        == self.records[right_index as usize].fields
             }
             (left, right) => left == right,
+        }
+    }
+
+    /// Whether two types say the same about every value inside. The shape of an
+    /// enum like `Tree<a>` leads back to itself, so two of them are the same
+    /// unless a difference turns up: `known` has the pairs being compared.
+    fn says_the_same(
+        &self,
+        left: ValueType,
+        right: ValueType,
+        known: &mut Vec<(ValueType, ValueType)>,
+    ) -> bool {
+        if left == right || known.contains(&(left, right)) {
+            return true;
+        }
+        match (left, right) {
+            (ValueType::Enum(left_shape), ValueType::Enum(right_shape)) => {
+                let (left_enum, left_payloads) = &self.enum_shapes[left_shape as usize];
+                let (right_enum, right_payloads) = &self.enum_shapes[right_shape as usize];
+                known.push((left, right));
+                left_enum == right_enum
+                    && left_payloads.len() == right_payloads.len()
+                    && left_payloads
+                        .iter()
+                        .zip(right_payloads)
+                        .all(|(left, right)| {
+                            left.len() == right.len()
+                                && left
+                                    .iter()
+                                    .zip(right)
+                                    .all(|(left, right)| self.says_the_same(*left, *right, known))
+                        })
+            }
+            (ValueType::Record(left_index), ValueType::Record(right_index)) => {
+                let left_record = &self.records[left_index as usize];
+                let right_record = &self.records[right_index as usize];
+                known.push((left, right));
+                left_record.name == right_record.name
+                    && left_record.usable == right_record.usable
+                    && left_record.fields.len() == right_record.fields.len()
+                    && left_record.fields.iter().zip(&right_record.fields).all(
+                        |((left_name, left), (right_name, right))| {
+                            left_name == right_name && self.says_the_same(*left, *right, known)
+                        },
+                    )
+            }
+            (ValueType::List(left), ValueType::List(right))
+            | (ValueType::Set(left), ValueType::Set(right))
+            | (ValueType::Nullable(left), ValueType::Nullable(right)) => {
+                self.says_the_same(elem_value_type(left), elem_value_type(right), known)
+            }
+            (ValueType::Map(left_key, left), ValueType::Map(right_key, right)) => {
+                self.says_the_same(elem_value_type(left_key), elem_value_type(right_key), known)
+                    && self.says_the_same(elem_value_type(left), elem_value_type(right), known)
+            }
+            _ => false,
         }
     }
 
@@ -2301,44 +2373,41 @@ impl<M: Machine> Emitter<M> {
         if let (ValueType::Closure(left), ValueType::Closure(right)) = (left, right) {
             self.open_to(left, right);
         }
-        if let (ValueType::Enum(left), ValueType::Enum(right)) = (left, right)
+        if let (ValueType::Enum(left_shape), ValueType::Enum(right_shape)) = (left, right)
             && left != right
         {
-            let (left_enum, left_shape) = self.enum_shapes[left as usize].clone();
-            let (right_enum, right_shape) = self.enum_shapes[right as usize].clone();
-            if left_enum != right_enum {
-                return None;
+            // The older one, whatever the order, so that merging settles.
+            if self.says_the_same(left, right, &mut Vec::new()) {
+                return Some(ValueType::Enum(left_shape.min(right_shape)));
             }
-            let mut merged = Vec::with_capacity(left_shape.len());
-            for (left_payload, right_payload) in left_shape.iter().zip(right_shape.iter()) {
-                let mut fields = Vec::with_capacity(left_payload.len());
-                for (left_field, right_field) in left_payload.iter().zip(right_payload.iter()) {
-                    // Payloads can be enums themselves -- `Ok(Step(...))` --
-                    // so this recurses. It terminates because a payload's
-                    // shape is always interned before the shape holding it.
-                    let field = self.merge_types(*left_field, *right_field)?;
-                    if !is_kept_alike(*left_field, field) || !is_kept_alike(*right_field, field) {
-                        return None;
-                    }
-                    if self.is_array_enum(left_enum)
-                        && !(Self::same_storage(*left_field, field)
-                            && Self::same_storage(*right_field, field))
-                    {
-                        return None;
-                    }
-                    fields.push(field);
+            // Two shapes that lead back to themselves: so does the result.
+            if let Some(at) = self.merging.iter().position(|(left, right, _)| {
+                (*left, *right) == (left_shape, right_shape)
+                    || (*right, *left) == (left_shape, right_shape)
+            }) {
+                if self.merging[at].2.is_none() {
+                    let enum_index = self.enum_shapes[left_shape as usize].0;
+                    self.enum_shapes.push((enum_index, Vec::new()));
+                    self.merging[at].2 = Some((self.enum_shapes.len() - 1) as u32);
                 }
-                merged.push(fields);
+                return self.merging[at].2.map(ValueType::Enum);
             }
-            if let Some(index) = self
-                .enum_shapes
-                .iter()
-                .position(|(which, known)| *which == left_enum && *known == merged)
-            {
-                return Some(ValueType::Enum(index as u32));
-            }
-            self.enum_shapes.push((left_enum, merged));
-            return Some(ValueType::Enum((self.enum_shapes.len() - 1) as u32));
+            self.merging.push((left_shape, right_shape, None));
+            let merged = self.merge_enum_shapes(left_shape, right_shape);
+            let (_, _, result) = self.merging.pop().expect("pushed above");
+            let (enum_index, payloads) = merged?;
+            let Some(result) = result else {
+                return Some(ValueType::Enum(self.intern_shape(enum_index, payloads)));
+            };
+            self.enum_shapes[result as usize].1 = payloads;
+            let known = (0..result).find(|known| {
+                self.says_the_same(
+                    ValueType::Enum(*known),
+                    ValueType::Enum(result),
+                    &mut Vec::new(),
+                )
+            });
+            return Some(ValueType::Enum(known.unwrap_or(result)));
         }
         // Two that may be null, or one: what they are otherwise decides.
         if left != right
@@ -2356,6 +2425,35 @@ impl<M: Machine> Emitter<M> {
         merge_branch_types(left, right)
             .or_else(|| self.merge_element_types(left, right))
             .or_else(|| self.merge_record_types(left, right))
+    }
+
+    fn merge_enum_shapes(&mut self, left: u32, right: u32) -> Option<(usize, Vec<Vec<ValueType>>)> {
+        let (left_enum, left_shape) = self.enum_shapes[left as usize].clone();
+        let (right_enum, right_shape) = self.enum_shapes[right as usize].clone();
+        if left_enum != right_enum {
+            return None;
+        }
+        let mut merged = Vec::with_capacity(left_shape.len());
+        for (left_payload, right_payload) in left_shape.iter().zip(right_shape.iter()) {
+            let mut fields = Vec::with_capacity(left_payload.len());
+            for (left_field, right_field) in left_payload.iter().zip(right_payload.iter()) {
+                // Payloads can be enums themselves -- `Ok(Step(...))` --
+                // so this recurses.
+                let field = self.merge_types(*left_field, *right_field)?;
+                if !is_kept_alike(*left_field, field) || !is_kept_alike(*right_field, field) {
+                    return None;
+                }
+                if self.is_array_enum(left_enum)
+                    && !(Self::same_storage(*left_field, field)
+                        && Self::same_storage(*right_field, field))
+                {
+                    return None;
+                }
+                fields.push(field);
+            }
+            merged.push(fields);
+        }
+        Some((left_enum, merged))
     }
 
     /// Two records of the same fields whose references differ in what they are

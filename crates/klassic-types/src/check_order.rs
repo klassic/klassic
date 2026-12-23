@@ -18,8 +18,9 @@ pub(super) struct CheckOrder {
     pub(super) used_early: HashSet<String>,
 }
 
-/// The order to check `expressions` in. Everything that is not a function
-/// keeps its place. `is_bound` says whether a name means something before any
+/// The order to check `expressions` in. Types come first, so that they can be
+/// used above their declaration. Everything else that is not a function keeps
+/// its place. `is_bound` says whether a name means something before any
 /// of them is declared.
 pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool) -> CheckOrder {
     let mut declared: HashMap<&str, usize> = HashMap::new();
@@ -42,7 +43,19 @@ pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool)
         waiting: HashMap::new(),
         positions: Vec::with_capacity(expressions.len()),
     };
+    let declares_type = |expression: &Expr| {
+        matches!(
+            expression,
+            Expr::RecordDeclaration { .. } | Expr::EnumDeclaration { .. }
+        )
+    };
+    order
+        .positions
+        .extend((0..expressions.len()).filter(|position| declares_type(&expressions[*position])));
     for (position, expression) in expressions.iter().enumerate() {
+        if declares_type(expression) {
+            continue;
+        }
         match expression {
             // One of several things of a name is what the name means until
             // the next one.
@@ -56,8 +69,6 @@ pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool)
             }
             Expr::Import { .. }
             | Expr::ModuleHeader { .. }
-            | Expr::RecordDeclaration { .. }
-            | Expr::EnumDeclaration { .. }
             | Expr::TypeClassDeclaration { .. }
             | Expr::InstanceDeclaration { .. } => order.check_waiting(|_| true),
             _ => {}

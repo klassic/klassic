@@ -1,0 +1,4 @@
+[Leaf(#Box(Leaf(3), t)), Leaf(#Box(Fork(Leaf(1), Leaf(2)), t))]
+[Leaf(#Box(Leaf(3), t)), Fork(Leaf(#Box(Fork(Leaf(1), Leaf(2)), t)), Leaf(#Box(Leaf(3), t)))]
+[Leaf(#P(1)), Fork(Leaf(#P(2)), Leaf(#P(3))), Leaf(#P(4))]
+Fork(Leaf(Some(3)), Fork(Fork(Leaf(Some(1)), Leaf(Some(1))), Leaf(None)))

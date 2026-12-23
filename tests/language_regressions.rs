@@ -494,6 +494,30 @@ fn constrained_binding_indirect_reference_carries_constraint() {
     ]);
 }
 
+#[test]
+fn types_can_be_used_above_their_declaration() {
+    check(&[
+        Case {
+            source: "def f(p: #P): Int = p.x + 1\n\
+                     def g(e: E): Int = e match { case A(n) => n; case B => 0 }\n\
+                     val sum = f(#P(1)) + g(A(3))\n\
+                     record P { x: Int }\n\
+                     enum E { case A(n: Int); case B }\n\
+                     sum",
+            expect: Expect::Value("5"),
+            ..Case::DEFAULT
+        },
+        // `b` is a type parameter in `f` only.
+        Case {
+            source: "def f<b>(x: b): b = x\nrecord R { x: b }\nf(1)",
+            expect: Expect::Error(
+                ":2:15: unknown type `b`; a type parameter is declared behind the name, `<b>`",
+            ),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
 /// Functions that call each other are used by their signature before their
 /// body has been checked, so it has to say all the body needs.
 #[test]
