@@ -18351,7 +18351,7 @@ fn shares_mutable_thread_captures_via_cli() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "mutable counter = 0\nthread(() => {\n  sleep(1)\n  counter = counter + 1\n})\nsleep(300)\ncounter",
+            "mutable counter = 0\nthread(() => {\n  sleep(1)\n  counter = counter + 1\n})\nmutable waited = 0\nwhile(counter == 0 && waited < 10000) {\n  sleep(10)\n  waited += 10\n}\ncounter",
         ])
         .output()
         .expect("binary should run");
@@ -19235,6 +19235,8 @@ fn native_math_gcd_handles_typical_cases() {
 ///   defs because each def's env was re-walked once per env slot.
 ///   The Arc-based cache plus restore-side dedup brings it back to
 ///   O(N), but only if the recursive cycle break stays correct.
+///
+/// How soon a busy machine runs the thread is not what this is about.
 #[test]
 fn recursive_user_def_coexists_with_thread_spawn() {
     let output = Command::new(klassic_bin())
@@ -19243,7 +19245,8 @@ fn recursive_user_def_coexists_with_thread_spawn() {
             "def loop(n) = if(n <= 0) 0 else loop(n - 1)\n\
              mutable counter = 0\n\
              thread(() => {\n  sleep(1)\n  counter = counter + 1\n})\n\
-             sleep(200)\n\
+             mutable waited = 0\n\
+             while(counter == 0 && waited < 10000) {\n  sleep(10)\n  waited += 10\n}\n\
              counter",
         ])
         .output()

@@ -1435,6 +1435,10 @@ impl<'a> Lexer<'a> {
                     self.bump_char();
                     value.push(escaped);
                 }
+                // How the file ends its lines is not part of the text.
+                Some('\r') if self.starts_with("\r\n") => {
+                    self.bump_char();
+                }
                 Some(ch) => {
                     self.bump_char();
                     value.push(ch);
@@ -6209,6 +6213,29 @@ mod tests {
             } => {}
             other => panic!("unexpected expression: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_text_has_the_same_line_ends_in_every_file() {
+        use crate::{Lexer, TokenKind};
+        let texts = |source: &str| {
+            Lexer::new(&SourceFile::new("test.kl", source))
+                .lex()
+                .expect("source should lex")
+                .into_iter()
+                .filter_map(|token| match token.kind {
+                    TokenKind::String(text)
+                    | TokenKind::StringStart(text)
+                    | TokenKind::StringEnd(text) => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let source = "val a = \"\"\"\n  x\n\n#{1}\ny\"\"\"\nval b = \"p\nq\\r\"";
+        let expected = ["  x\n\n", "\ny", "p\nq\r"];
+        assert_eq!(texts(source), expected);
+        assert_eq!(texts(&source.replace('\n', "\r\n")), expected);
+        assert_eq!(texts("\"a\rb\""), ["a\rb"]);
     }
 
     #[test]

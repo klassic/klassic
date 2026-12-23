@@ -46,6 +46,9 @@ first line
 second line""")
 ```
 
+A line of such a text ends in `\n`, also when the source file itself ends its
+lines the Windows way, in `\r\n`.
+
 ## Concatenation
 
 ```klassic
