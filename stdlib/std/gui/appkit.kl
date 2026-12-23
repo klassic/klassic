@@ -48,6 +48,8 @@ mutable guiBar = 0L
 
 // A place in a view, as AppKit counts: from the lower left corner.
 record GuiSpot { x: Double; y: Double }
+record GuiExtent { width: Double; height: Double }
+extern "/usr/lib/libobjc.A.dylib" def sendExtent(object: Long, name: Long): GuiExtent = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendLocation(object: Long, name: Long, view: Long): GuiSpot = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendTwo(object: Long, name: Long, first: Double, second: Double): Long = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendAt(object: Long, name: Long, x: Double, y: Double, attributes: Long): Long = "objc_msgSend"
@@ -71,6 +73,7 @@ def backendStart(): Unit = {
   addMethod(guiTargetClass, selector("controlTextDidChange:"), note, "v@:@")
   addMethod(guiTargetClass, selector("textDidChange:"), note, "v@:@")
   addMethod(guiTargetClass, selector("tableViewSelectionDidChange:"), note, "v@:@")
+  addMethod(guiTargetClass, selector("outlineViewSelectionDidChange:"), note, "v@:@")
   addMethod(guiTargetClass, selector("tick:"), note, "v@:@")
   addMethod(guiTargetClass, selector("windowDidResize:"), note, "v@:@")
   // Answering NO keeps the window; the handler closes it.
@@ -313,13 +316,17 @@ def backendSetItems(id: Int, items: List<String>): Unit = if(guiKinds[id] == gui
   ()
 }
 
-def backendSelected(id: Int): Int = sendInt(guiHandles[id],
-  selector(if(guiKinds[id] == guiDropKind) "indexOfSelectedItem"
-    else if(guiKinds[id] == guiTabsKind) "selectedSegment"
-    else "selectedRow"))
+def backendSelected(id: Int): Int = if(guiKinds[id] == guiTreeKind) guiTreeSelected(id)
+  else sendInt(guiHandles[id],
+    selector(if(guiKinds[id] == guiDropKind) "indexOfSelectedItem"
+      else if(guiKinds[id] == guiTabsKind) "selectedSegment"
+      else "selectedRow"))
 
 def backendSelect(id: Int, place: Int): Unit = {
-  if(guiKinds[id] == guiTabsKind) {
+  if(guiKinds[id] == guiTreeKind) {
+    guiTreeSelect(id, place)
+    0L
+  } else if(guiKinds[id] == guiTabsKind) {
     sendOne(guiHandles[id], selector("setSelectedSegment:"), long(place))
   } else if(guiKinds[id] == guiDropKind) {
     sendOne(guiHandles[id], selector("selectItemAtIndex:"), long(place))
@@ -518,7 +525,7 @@ def backendChooseFile(owner: Int, save: Boolean, show: Boolean): Option<String> 
 def backendWatch(id: Int): Unit = {
   val control = guiHandles[id]
   val target = guiTarget(id)
-  if(guiKinds[id] == guiTextFieldKind || guiKinds[id] == guiTextAreaKind || guiKinds[id] == guiListKind || guiKinds[id] == guiTableKind) {
+  if(guiKinds[id] == guiTextFieldKind || guiKinds[id] == guiTextAreaKind || guiKinds[id] == guiListKind || guiKinds[id] == guiTableKind || guiKinds[id] == guiTreeKind) {
     sendOne(control, selector("setDelegate:"), target)
   } else if(guiKinds[id] == guiNumberKind) {
     // The field tells of typing and the arrows of steps, both to one object.
@@ -562,7 +569,7 @@ def backendEvent(target: Long, name: Long, sender: Long, unused: Long): Int = {
     val spot = sendLocation(sender, selector("locationInView:"), guiHandles[found])
     guiPressed(found, int(floor(spot.x)), guiHighs[found] - int(floor(spot.y)))
     found
-  } else if(found >= 0 && guiKinds[found] == guiTableKind) {
+  } else if(found >= 0 && (guiKinds[found] == guiTableKind || guiKinds[found] == guiTreeKind)) {
     // Only a change of the chosen row counts.
     val place = backendSelected(found)
     if(place == guiAmounts[found]) {
@@ -805,6 +812,15 @@ def guiStroke(high: Int, shape: guiShape): Unit = shape match {
     sendAt(string, selector("drawAtPoint:withAttributes:"), double(x), double(high - y - size * 6 / 5), attributes)
     ()
   }
+  case GuiPicture(x, y, path) => {
+    val picture = guiLoadImage(path)
+    if(picture != 0L) {
+      val extent = sendExtent(picture, selector("size"))
+      sendRectangle(picture, selector("drawInRect:"), double(x), double(high - y) - extent.height, extent.width, extent.height)
+      send(picture, selector("release"))
+      ()
+    }
+  }
 }
 
 def backendPaint(id: Int, shapes: Array<guiShape>): Unit = {
@@ -820,4 +836,113 @@ def backendPaint(id: Int, shapes: Array<guiShape>): Unit = {
   sendOne(guiHandles[id], selector("setImage:"), image)
   send(image, selector("release"))
   ()
+}
+
+// ---- pictures
+
+// The picture in `path`, or 0. The caller releases it.
+def guiLoadImage(path: String): Long = sendOne(send(objcClass("NSImage"), selector("alloc")), selector("initWithContentsOfFile:"), guiString(path))
+
+def backendHasImage(path: String): Boolean = {
+  guiStart()
+  val picture = guiLoadImage(path)
+  if(picture != 0L) {
+    send(picture, selector("release"))
+    ()
+  }
+  picture != 0L
+}
+
+// ---- trees, whose outline reads the nodes through an NSTreeController. A node
+// is a dictionary of its name, its number and the nodes under it.
+
+// The top nodes and all the nodes of each tree.
+val guiRoots: Array<Long> = Array#empty()
+val guiDictionaries: Array<Array<Long>> = Array#empty()
+
+def backendTree(id: Int): Long = {
+  guiRoom(id)
+  while(Array#size(guiDictionaries) <= id) {
+    guiRoots.push(0L)
+    guiDictionaries.push(Array#empty())
+  }
+  val nodes = guiNew("NSTreeController")
+  sendOne(nodes, selector("setChildrenKeyPath:"), guiString("kids"))
+  sendOne(nodes, selector("setSelectsInsertedObjects:"), 0L)
+  sendOne(nodes, selector("setAvoidsEmptySelection:"), 0L)
+  val outline = sendFrame(send(objcClass("NSOutlineView"), selector("alloc")), selector("initWithFrame:"), 0.0, 0.0, 100.0, 100.0)
+  val column = sendOne(send(objcClass("NSTableColumn"), selector("alloc")), selector("initWithIdentifier:"), guiString("name"))
+  sendOne(column, selector("setEditable:"), 0L)
+  sendOne(outline, selector("addTableColumn:"), column)
+  sendOne(outline, selector("setOutlineTableColumn:"), column)
+  sendOne(outline, selector("setHeaderView:"), 0L)
+  sendFour(column, selector("bind:toObject:withKeyPath:options:"), guiString("value"), nodes, guiString("arrangedObjects.name"), 0L)
+  // NSTableViewUniformColumnAutoresizingStyle
+  sendOne(outline, selector("setColumnAutoresizingStyle:"), 1L)
+  guiRoots[id] = send(send(objcClass("NSMutableArray"), selector("alloc")), selector("init"))
+  guiInsert(id, guiFramed(outline))
+  guiItems[id] = nodes
+  outline
+}
+
+// Show the nodes as they are now, all of them opened.
+def guiTreeShow(id: Int): Unit = {
+  sendOne(guiItems[id], selector("setContent:"), 0L)
+  sendOne(guiItems[id], selector("setContent:"), guiRoots[id])
+  sendThree(guiHandles[id], selector("expandItem:expandChildren:"), 0L, 1L, 0L)
+  ()
+}
+
+def backendAddNode(id: Int, node: Int, under: Int, title: String): Unit = {
+  val entry = send(objcClass("NSMutableDictionary"), selector("dictionary"))
+  val number = sendOne(objcClass("NSNumber"), selector("numberWithInt:"), long(node))
+  sendThree(entry, selector("setObject:forKey:"), guiString(title), guiString("name"), 0L)
+  sendThree(entry, selector("setObject:forKey:"), number, guiString("node"), 0L)
+  sendThree(entry, selector("setObject:forKey:"), send(objcClass("NSMutableArray"), selector("array")), guiString("kids"), 0L)
+  val into = if(under < 0) guiRoots[id]
+    else sendOne(guiDictionaries[id][under], selector("objectForKey:"), guiString("kids"))
+  sendOne(into, selector("addObject:"), entry)
+  guiDictionaries[id].push(entry)
+  guiTreeShow(id)
+  guiTreeSelect(id, guiAmounts[id])
+}
+
+def backendClearNodes(id: Int): Unit = {
+  send(guiRoots[id], selector("removeAllObjects"))
+  while(Array#size(guiDictionaries[id]) > 0) {
+    Array#pop(guiDictionaries[id])
+  }
+  guiTreeShow(id)
+}
+
+// The number of the node in row `row` of tree `id`.
+def guiNodeAt(id: Int, row: Int): Int = {
+  val item = sendOne(guiHandles[id], selector("itemAtRow:"), long(row))
+  val entry = send(item, selector("representedObject"))
+  sendInt(sendOne(entry, selector("objectForKey:"), guiString("node")), selector("intValue"))
+}
+
+def guiTreeSelected(id: Int): Int = {
+  val row = sendInt(guiHandles[id], selector("selectedRow"))
+  if(row < 0) -1 else guiNodeAt(id, row)
+}
+
+def guiTreeSelect(id: Int, node: Int): Unit = {
+  mutable found = -1
+  mutable row = 0
+  val rows = sendInt(guiHandles[id], selector("numberOfRows"))
+  while(row < rows) {
+    if(guiNodeAt(id, row) == node) {
+      found = row
+    }
+    row += 1
+  }
+  if(found < 0) {
+    sendOne(guiHandles[id], selector("deselectAll:"), 0L)
+    ()
+  } else {
+    val places = sendOne(objcClass("NSIndexSet"), selector("indexSetWithIndex:"), long(found))
+    sendThree(guiHandles[id], selector("selectRowIndexes:byExtendingSelection:"), places, 0L, 0L)
+    ()
+  }
 }

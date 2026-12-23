@@ -16,8 +16,8 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 
 ## Reach
 
-- `std.gui`: images; trees, date pickers, toolbars; dragging and keys on a
-  canvas; editing and sorting in tables;
+- `std.gui`: date pickers, toolbars; dragging and keys on a canvas; editing
+  and sorting in tables; removing single nodes of a tree;
   menus within menus and keys for menu items; dark themes; moving a window to a screen of another density on
   Windows; a Windows program without a console window; a macOS application
   bundle.

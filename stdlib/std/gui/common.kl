@@ -35,11 +35,12 @@ val guiTableKind = 18
 val guiNumberKind = 19
 val guiPanelKind = 20
 val guiCanvasKind = 21
+val guiTreeKind = 22
 // From here on, kinds that the layout passes over.
-val guiStatusKind = 22
-val guiMenuKind = 23
-val guiMenuItemKind = 24
-val guiTimerKind = 25
+val guiStatusKind = 23
+val guiMenuKind = 24
+val guiMenuItemKind = 25
+val guiTimerKind = 26
 
 def guiNothing(): Unit = ()
 
@@ -79,6 +80,7 @@ enum guiShape {
   case GuiOval(x: Int, y: Int, width: Int, height: Int, color: Int)
   case GuiLine(x: Int, y: Int, toX: Int, toY: Int, thickness: Int, color: Int)
   case GuiWords(x: Int, y: Int, words: String, size: Int, color: Int)
+  case GuiPicture(x: Int, y: Int, path: String)
 }
 
 // The shapes of each canvas, the canvases to paint again, and where the last
@@ -87,6 +89,8 @@ val guiShapes: Array<Array<guiShape>> = Array#empty()
 val guiUnpainted: Array<Int> = Array#empty()
 val guiPointsX: Array<Int> = Array#empty()
 val guiPointsY: Array<Int> = Array#empty()
+// How many nodes each tree has.
+val guiNodeCounts: Array<Int> = Array#empty()
 // Presses made by `pressAt`, not yet delivered: the canvas, x and y.
 val guiPresses: Array<(Int, Int, Int)> = Array#empty()
 
@@ -240,6 +244,56 @@ def numberBox(parent: Widget, low: Int, high: Int, value: Int, onChange: (Int) =
   #Widget(id)
 }
 
+// ---- trees
+
+// Nodes with nodes under them, one of which the user can choose. `onSelect`
+// gets the number of the chosen node, as `addNode` answered it.
+def tree(parent: Widget, onSelect: (Int) => Unit): Widget = {
+  val id = guiChild(guiTreeKind, parent)
+  while(Array#size(guiNodeCounts) <= id) {
+    guiNodeCounts.push(0)
+  }
+  guiHandles[id] = backendTree(id)
+  guiAmounts[id] = -1
+  guiHandle(id, () => onSelect(guiAmounts[id]))
+  backendWatch(id)
+  guiRefresh(id)
+  #Widget(id)
+}
+
+def guiTreeOf(widget: Widget): Int = {
+  val id = guiCheck(widget)
+  if(guiKinds[id] != guiTreeKind) {
+    __fail("gui: this widget is not a tree")
+  }
+  id
+}
+
+// Add a node under node `under`, or at the top with -1, and answer its number:
+// 0 for the first, 1 for the next.
+def addNode(tree: Widget, under: Int, title: String): Int = {
+  val id = guiTreeOf(tree)
+  val node = guiNodeCounts[id]
+  if(under < -1 || under >= node) {
+    __fail("gui: there is no node #{under}")
+  }
+  val mark = guiMark()
+  backendAddNode(id, node, under, title)
+  guiDropSince(mark)
+  guiNodeCounts[id] = node + 1
+  node
+}
+
+// Take every node out of a tree. The next one is node 0 again.
+def clearNodes(tree: Widget): Unit = {
+  val id = guiTreeOf(tree)
+  val mark = guiMark()
+  backendClearNodes(id)
+  guiDropSince(mark)
+  guiNodeCounts[id] = 0
+  guiAmounts[id] = -1
+}
+
 // ---- places of one's own
 
 // A part of a window, `height` high, whose widgets lie where `place` puts them.
@@ -339,6 +393,16 @@ def drawLine(canvas: Widget, x: Int, y: Int, toX: Int, toY: Int, thickness: Int,
 // A line of text whose upper left corner is at `x`, `y`; `size` is in points.
 def drawText(canvas: Widget, x: Int, y: Int, words: String, size: Int, color: String): Unit =
   guiDraw(canvas, GuiWords(x, y, words, size, guiRgb(color)))
+
+// The picture in a file, such as a PNG or a JPEG, with its upper left corner at
+// `x`, `y`.
+def drawImage(canvas: Widget, path: String, x: Int, y: Int): Unit = {
+  val id = guiCanvasOf(canvas)
+  if(!backendHasImage(path)) {
+    __fail("gui: cannot read a picture from #{path}")
+  }
+  guiDraw(canvas, GuiPicture(x, y, path))
+}
 
 // Call `handler` with the place of each press of the mouse on a canvas.
 def onPress(canvas: Widget, handler: (Int, Int) => Unit): Unit = {
@@ -760,7 +824,7 @@ def dropDown(parent: Widget, items: List<String>, onSelect: (Int) => Unit): Widg
 def guiList(widget: Widget): Int = {
   val id = guiCheck(widget)
   val kind = guiKinds[id]
-  if(kind != guiListKind && kind != guiDropKind && kind != guiTableKind && kind != guiTabsKind && kind != guiRadioGroupKind) {
+  if(kind != guiListKind && kind != guiDropKind && kind != guiTableKind && kind != guiTabsKind && kind != guiRadioGroupKind && kind != guiTreeKind) {
     __fail("gui: nothing can be chosen in this widget")
   }
   id
@@ -795,6 +859,9 @@ def select(list: Widget, place: Int): Unit = {
     guiAmounts[id] = place
     guiCheckRadios(guiOwners[id])
   } else {
+    if(kind == guiTreeKind && (place < -1 || place >= guiNodeCounts[id])) {
+      __fail("gui: there is no node #{place}")
+    }
     guiAmounts[id] = place
     backendSelect(id, place)
     if(kind == guiTabsKind) {
@@ -811,6 +878,9 @@ def choose(list: Widget, place: Int): Unit = {
   if(guiKinds[id] == guiRadioGroupKind) {
     backendClick(guiRadios(id)[place])
   } else {
+    if(guiKinds[id] == guiTreeKind && (place < 0 || place >= guiNodeCounts[id])) {
+      __fail("gui: there is no node #{place}")
+    }
     backendChoose(id, place)
   }
 }
@@ -922,7 +992,7 @@ def scriptDialogs(answer: Option<String>): Unit = {
 def onSelect(list: Widget, handler: (Int) => Unit): Unit = {
   val id = guiList(list)
   val kind = guiKinds[id]
-  if(kind == guiRadioGroupKind || kind == guiTableKind) {
+  if(kind == guiRadioGroupKind || kind == guiTableKind || kind == guiTreeKind) {
     guiHandle(id, () => handler(guiAmounts[id]))
   } else if(kind == guiTabsKind) {
     guiHandle(id, () => {
@@ -1164,7 +1234,7 @@ def guiHeight(id: Int): Int = {
 // holds one.
 def guiGrows(id: Int): Boolean = {
   val kind = guiKinds[id]
-  if(kind == guiTextAreaKind || kind == guiListKind || kind == guiTableKind) {
+  if(kind == guiTextAreaKind || kind == guiListKind || kind == guiTableKind || kind == guiTreeKind) {
     true
   } else {
     mutable grows = false

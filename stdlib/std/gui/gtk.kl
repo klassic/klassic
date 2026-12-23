@@ -307,6 +307,7 @@ def backendSetItems(id: Int, items: List<String>): Unit = if(guiKinds[id] == gui
 def backendSelected(id: Int): Int = if(guiKinds[id] == guiDropKind) gtkComboBoxGetActive(guiHandles[id])
   else if(guiKinds[id] == guiTabsKind) gtkNotebookGetCurrentPage(guiHandles[id])
   else if(guiKinds[id] == guiTableKind) guiTableSelected(id)
+  else if(guiKinds[id] == guiTreeKind) guiTreeSelected(id)
   else {
     val row = gtkListBoxGetSelectedRow(guiHandles[id])
     if(row == 0L) -1 else gtkListBoxRowGetIndex(row)
@@ -315,6 +316,7 @@ def backendSelected(id: Int): Int = if(guiKinds[id] == guiDropKind) gtkComboBoxG
 def backendSelect(id: Int, place: Int): Unit = if(guiKinds[id] == guiDropKind) gtkComboBoxSetActive(guiHandles[id], place)
   else if(guiKinds[id] == guiTabsKind) gtkNotebookSetCurrentPage(guiHandles[id], place)
   else if(guiKinds[id] == guiTableKind) guiTableSelect(id, place)
+  else if(guiKinds[id] == guiTreeKind) guiTreeSelect(id, place)
   else {
     val list = guiHandles[id]
     // No row is the choice of none.
@@ -396,7 +398,7 @@ def backendChooseFile(owner: Int, save: Boolean, show: Boolean): Option<String> 
 
 def backendWatch(id: Int): Unit = {
   val kind = guiKinds[id]
-  if(kind == guiTableKind) {
+  if(kind == guiTableKind || kind == guiTreeKind) {
     gSignalConnect(gtkTreeViewGetSelection(guiHandles[id]), "changed", __eventCallback(0), long(id), 0L, 2)
     ()
   } else if(kind == guiTextAreaKind) {
@@ -422,8 +424,8 @@ def backendWatch(id: Int): Unit = {
 // A table's chosen row is noted here, and only a change of it is an event.
 def backendEvent(data: Long, b: Long, c: Long, d: Long): Int = {
   val id = int(data)
-  if(guiKinds[id] == guiTableKind && guiAlive[id]) {
-    val place = guiTableSelected(id)
+  if((guiKinds[id] == guiTableKind || guiKinds[id] == guiTreeKind) && guiAlive[id]) {
+    val place = backendSelected(id)
     if(place == guiAmounts[id]) {
       -1
     } else {
@@ -754,6 +756,14 @@ def guiStroke(context: Long, shape: guiShape): Unit = shape match {
     cairoMoveTo(context, double(x), double(y) + pixels)
     cairoShowText(context, words)
   }
+  case GuiPicture(x, y, path) => {
+    val picture = gdkPixbufNewFromFile(path, 0L)
+    if(picture != 0L) {
+      gdkCairoSetSourcePixbuf(context, picture, double(x), double(y))
+      cairoPaint(context)
+      gObjectUnref(picture)
+    }
+  }
 }
 
 def backendPaint(id: Int, shapes: Array<guiShape>): Unit = {
@@ -782,4 +792,87 @@ def guiPointer(id: Int): Unit = {
 def guiSigned(half: Long): Int = {
   val low = (half + 4294967296L) % 4294967296L
   int(if(low >= 2147483648L) low - 4294967296L else low)
+}
+
+// ---- trees
+
+extern "libgtk-3.so.0" def gtkTreeStoreNew(columns: Int, types: Long): Long = "gtk_tree_store_newv"
+extern "libgtk-3.so.0" def gtkTreeStoreAppend(store: Long, row: Long, under: Long): Unit = "gtk_tree_store_append"
+extern "libgtk-3.so.0" def gtkTreeStoreSetNode(store: Long, row: Long,..., first: Int, title: String, second: Int, node: Int, end: Int): Unit = "gtk_tree_store_set"
+extern "libgtk-3.so.0" def gtkTreeStoreClear(store: Long): Unit = "gtk_tree_store_clear"
+extern "libgtk-3.so.0" def gtkTreeViewExpandAll(view: Long): Unit = "gtk_tree_view_expand_all"
+extern "libgtk-3.so.0" def gtkTreeViewSetHeaders(view: Long, shown: Int): Unit = "gtk_tree_view_set_headers_visible"
+extern "libgtk-3.so.0" def gtkTreeSelectionSelectIter(selection: Long, row: Long): Unit = "gtk_tree_selection_select_iter"
+extern "libgtk-3.so.0" def gtkTreeModelGetNode(model: Long, row: Long,..., column: Int, node: Long, end: Int): Unit = "gtk_tree_model_get"
+
+// Where each node of each tree is in its store: a GtkTreeIter.
+val guiIters: Array<Array<Long>> = Array#empty()
+
+def backendTree(id: Int): Long = {
+  val types = gMalloc(16L)
+  // G_TYPE_STRING and G_TYPE_INT
+  __pokeWord(types, 64L)
+  __pokeWord(types + 8L, 24L)
+  val view = gtkTreeViewNew(gtkTreeStoreNew(2, types))
+  gFree(types)
+  gtkTreeViewSetHeaders(view, 0)
+  gtkTreeViewAddColumn(view, -1, "", gtkCellRendererTextNew(), "text", 0, 0L)
+  while(Array#size(guiIters) <= id) {
+    guiIters.push(Array#empty())
+  }
+  guiScrolled(id, view)
+}
+
+def backendAddNode(id: Int, node: Int, under: Int, title: String): Unit = {
+  val store = gtkTreeViewGetModel(guiHandles[id])
+  val row = gMalloc(32L)
+  gtkTreeStoreAppend(store, row, if(under < 0) 0L else guiIters[id][under])
+  gtkTreeStoreSetNode(store, row, 0, title, 1, node, -1)
+  guiIters[id].push(row)
+  gtkTreeViewExpandAll(guiHandles[id])
+}
+
+def backendClearNodes(id: Int): Unit = {
+  gtkTreeStoreClear(gtkTreeViewGetModel(guiHandles[id]))
+  while(Array#size(guiIters[id]) > 0) {
+    gFree(Array#pop(guiIters[id]))
+  }
+}
+
+def guiTreeSelected(id: Int): Int = {
+  val selection = gtkTreeViewGetSelection(guiHandles[id])
+  val row = gMalloc(40L)
+  mutable node = -1
+  if(gtkTreeSelectionGetSelected(selection, 0L, row) != 0) {
+    __pokeWord(row + 32L, 0L)
+    gtkTreeModelGetNode(gtkTreeViewGetModel(guiHandles[id]), row, 1, row + 32L, -1)
+    node = int(__peekWord(row + 32L))
+  }
+  gFree(row)
+  node
+}
+
+def guiTreeSelect(id: Int, node: Int): Unit = {
+  val selection = gtkTreeViewGetSelection(guiHandles[id])
+  if(node < 0) {
+    gtkTreeSelectionUnselectAll(selection)
+  } else {
+    gtkTreeSelectionSelectIter(selection, guiIters[id][node])
+  }
+}
+
+// ---- pictures
+
+extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufNewFromFile(path: String, error: Long): Long = "gdk_pixbuf_new_from_file"
+extern "libgdk-3.so.0" def gdkCairoSetSourcePixbuf(context: Long, picture: Long, x: Double, y: Double): Unit = "gdk_cairo_set_source_pixbuf"
+extern "libcairo.so.2" def cairoPaint(context: Long): Unit = "cairo_paint"
+extern "libgobject-2.0.so.0" def gObjectUnref(object: Long): Unit = "g_object_unref"
+
+def backendHasImage(path: String): Boolean = {
+  guiStart()
+  val picture = gdkPixbufNewFromFile(path, 0L)
+  if(picture != 0L) {
+    gObjectUnref(picture)
+  }
+  picture != 0L
 }
