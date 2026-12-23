@@ -37,6 +37,26 @@ picked 2
 Add more
 3
 Err(gui: a color is written "#RRGGBB", not "blue")
+secret
+1
+size 2
+2
+0
+answer 1
+0 1
+0
+page 1
+1
+pressed on the second page
+0
+-1
+row 1
+1
+2
+-1
+Ready
+Done ✓
+pressed, a new handler
 false
 1
 Err(gui: the widget's window has been closed)

@@ -16,8 +16,9 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 
 ## Reach
 
-- `std.gui`: images, tables and tabs; menus within menus and keys for menu
-  items; dark themes; moving a window to a screen of another density on
+- `std.gui`: images and drawing; trees, number and date pickers, toolbars;
+  placing widgets at positions of one's own; editing and sorting in tables;
+  menus within menus and keys for menu items; dark themes; moving a window to a screen of another density on
   Windows; a Windows program without a console window; a macOS application
   bundle.
 - The planned targets in

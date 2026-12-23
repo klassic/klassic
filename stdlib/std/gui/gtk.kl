@@ -291,17 +291,23 @@ def backendSetItems(id: Int, items: List<String>): Unit = if(guiKinds[id] == gui
   gtkWidgetShowAll(list)
 }
 
-def backendSelected(id: Int): Int = if(guiKinds[id] == guiDropKind) gtkComboBoxGetActive(guiHandles[id]) else {
-  val row = gtkListBoxGetSelectedRow(guiHandles[id])
-  if(row == 0L) -1 else gtkListBoxRowGetIndex(row)
-}
+def backendSelected(id: Int): Int = if(guiKinds[id] == guiDropKind) gtkComboBoxGetActive(guiHandles[id])
+  else if(guiKinds[id] == guiTabsKind) gtkNotebookGetCurrentPage(guiHandles[id])
+  else if(guiKinds[id] == guiTableKind) guiTableSelected(id)
+  else {
+    val row = gtkListBoxGetSelectedRow(guiHandles[id])
+    if(row == 0L) -1 else gtkListBoxRowGetIndex(row)
+  }
 
-def backendSelect(id: Int, place: Int): Unit = if(guiKinds[id] == guiDropKind) gtkComboBoxSetActive(guiHandles[id], place) else {
-  val list = guiHandles[id]
-  // No row is the choice of none.
-  val row = if(place < 0) 0L else gtkListBoxGetRowAtIndex(list, place)
-  gtkListBoxSelectRow(list, row)
-}
+def backendSelect(id: Int, place: Int): Unit = if(guiKinds[id] == guiDropKind) gtkComboBoxSetActive(guiHandles[id], place)
+  else if(guiKinds[id] == guiTabsKind) gtkNotebookSetCurrentPage(guiHandles[id], place)
+  else if(guiKinds[id] == guiTableKind) guiTableSelect(id, place)
+  else {
+    val list = guiHandles[id]
+    // No row is the choice of none.
+    val row = if(place < 0) 0L else gtkListBoxGetRowAtIndex(list, place)
+    gtkListBoxSelectRow(list, row)
+  }
 
 def backendChoose(id: Int, place: Int): Unit = backendSelect(id, place)
 
@@ -377,14 +383,18 @@ def backendChooseFile(owner: Int, save: Boolean, show: Boolean): Option<String> 
 
 def backendWatch(id: Int): Unit = {
   val kind = guiKinds[id]
-  if(kind == guiTextAreaKind) {
+  if(kind == guiTableKind) {
+    gSignalConnect(gtkTreeViewGetSelection(guiHandles[id]), "changed", __eventCallback(0), long(id), 0L, 2)
+    ()
+  } else if(kind == guiTextAreaKind) {
     // The text lives in the view's buffer, which tells of changes.
     gSignalConnect(gtkTextViewGetBuffer(guiHandles[id]), "changed", __eventCallback(0), long(id), 0L, 2)
     ()
   } else {
     val signal = if(kind == guiButtonKind) "clicked"
       else if(kind == guiTextFieldKind) "changed"
-      else if(kind == guiCheckboxKind) "toggled"
+      else if(kind == guiCheckboxKind || kind == guiRadioKind) "toggled"
+      else if(kind == guiTabsKind) "switch-page"
       else if(kind == guiListKind) "row-selected"
       else if(kind == guiDropKind) "changed"
       else if(kind == guiMenuItemKind) "activate"
@@ -395,13 +405,27 @@ def backendWatch(id: Int): Unit = {
   }
 }
 
-def backendEvent(data: Long, b: Long, c: Long, d: Long): Int = int(data)
+// A table's chosen row is noted here, and only a change of it is an event.
+def backendEvent(data: Long, b: Long, c: Long, d: Long): Int = {
+  val id = int(data)
+  if(guiKinds[id] == guiTableKind && guiAlive[id]) {
+    val place = guiTableSelected(id)
+    if(place == guiAmounts[id]) {
+      -1
+    } else {
+      guiAmounts[id] = place
+      id
+    }
+  } else {
+    id
+  }
+}
 
 def backendSetText(id: Int, text: String): Unit = {
   val kind = guiKinds[id]
   val handle = guiHandles[id]
   if(kind == guiWindowKind) gtkWindowSetTitle(handle, text)
-  else if(kind == guiLabelKind) gtkLabelSetText(handle, text)
+  else if(kind == guiLabelKind || kind == guiStatusKind) gtkLabelSetText(handle, text)
   else if(kind == guiTextFieldKind) gtkEntrySetText(handle, text)
   else if(kind == guiTextAreaKind) gtkTextBufferSetText(gtkTextViewGetBuffer(handle), text, -1)
   else if(kind == guiMenuItemKind) gtkMenuItemSetLabel(handle, text)
@@ -412,7 +436,7 @@ def backendText(id: Int): String = {
   val kind = guiKinds[id]
   val handle = guiHandles[id]
   if(kind == guiWindowKind) gtkWindowGetTitle(handle)
-  else if(kind == guiLabelKind) gtkLabelGetText(handle)
+  else if(kind == guiLabelKind || kind == guiStatusKind) gtkLabelGetText(handle)
   else if(kind == guiTextFieldKind) gtkEntryGetText(handle)
   else if(kind == guiTextAreaKind) guiBufferText(gtkTextViewGetBuffer(handle))
   else if(kind == guiMenuItemKind) gtkMenuItemGetLabel(handle)
@@ -465,3 +489,151 @@ def backendStep(wait: Boolean): Unit = {
     gtkMainIterationDo(0)
   }
 }
+
+// ---- fields for secrets, radio buttons, tabs, tables, status bars
+
+extern "libgtk-3.so.0" def gtkEntrySetVisibility(entry: Long, seen: Int): Unit = "gtk_entry_set_visibility"
+extern "libgtk-3.so.0" def gtkRadioButtonNew(member: Long, text: String): Long = "gtk_radio_button_new_with_label_from_widget"
+extern "libgtk-3.so.0" def gtkNotebookNew(): Long = "gtk_notebook_new"
+extern "libgtk-3.so.0" def gtkNotebookAppendPage(book: Long, child: Long, label: Long): Int = "gtk_notebook_append_page"
+extern "libgtk-3.so.0" def gtkNotebookGetCurrentPage(book: Long): Int = "gtk_notebook_get_current_page"
+extern "libgtk-3.so.0" def gtkNotebookSetCurrentPage(book: Long, place: Int): Unit = "gtk_notebook_set_current_page"
+extern "libgtk-3.so.0" def gtkListStoreNew(columns: Int, types: Long): Long = "gtk_list_store_newv"
+extern "libgtk-3.so.0" def gtkListStoreClear(store: Long): Unit = "gtk_list_store_clear"
+extern "libgtk-3.so.0" def gtkListStoreAppend(store: Long, row: Long): Unit = "gtk_list_store_append"
+extern "libgtk-3.so.0" def gtkListStoreSetText(store: Long, row: Long,..., column: Int, text: String, end: Int): Unit = "gtk_list_store_set"
+extern "libgtk-3.so.0" def gtkTreeViewNew(model: Long): Long = "gtk_tree_view_new_with_model"
+extern "libgtk-3.so.0" def gtkTreeViewGetModel(view: Long): Long = "gtk_tree_view_get_model"
+extern "libgtk-3.so.0" def gtkCellRendererTextNew(): Long = "gtk_cell_renderer_text_new"
+extern "libgtk-3.so.0" def gtkTreeViewAddColumn(view: Long, place: Int, title: String, cell: Long,..., attribute: String, column: Int, end: Long): Int = "gtk_tree_view_insert_column_with_attributes"
+extern "libgtk-3.so.0" def gtkTreeViewGetColumn(view: Long, place: Int): Long = "gtk_tree_view_get_column"
+extern "libgtk-3.so.0" def gtkTreeViewColumnSetExpand(column: Long, expand: Int): Unit = "gtk_tree_view_column_set_expand"
+extern "libgtk-3.so.0" def gtkTreeViewColumnSetResizable(column: Long, resizable: Int): Unit = "gtk_tree_view_column_set_resizable"
+extern "libgtk-3.so.0" def gtkTreeViewGetSelection(view: Long): Long = "gtk_tree_view_get_selection"
+extern "libgtk-3.so.0" def gtkTreeSelectionGetSelected(selection: Long, model: Long, row: Long): Int = "gtk_tree_selection_get_selected"
+extern "libgtk-3.so.0" def gtkTreeSelectionSelectPath(selection: Long, path: Long): Unit = "gtk_tree_selection_select_path"
+extern "libgtk-3.so.0" def gtkTreeSelectionUnselectAll(selection: Long): Unit = "gtk_tree_selection_unselect_all"
+extern "libgtk-3.so.0" def gtkTreeModelGetPath(model: Long, row: Long): Long = "gtk_tree_model_get_path"
+extern "libgtk-3.so.0" def gtkTreePathGetIndices(path: Long): Long = "gtk_tree_path_get_indices"
+extern "libgtk-3.so.0" def gtkTreePathNew(text: String): Long = "gtk_tree_path_new_from_string"
+extern "libgtk-3.so.0" def gtkTreePathFree(path: Long): Unit = "gtk_tree_path_free"
+extern "libgtk-3.so.0" def gtkWidgetSetTooltipText(widget: Long, text: String): Unit = "gtk_widget_set_tooltip_text"
+extern "libgtk-3.so.0" def gtkWidgetSetMarginStart(widget: Long, margin: Int): Unit = "gtk_widget_set_margin_start"
+extern "libgtk-3.so.0" def gtkWidgetSetMarginBottom(widget: Long, margin: Int): Unit = "gtk_widget_set_margin_bottom"
+
+def backendPasswordField(id: Int, text: String): Long = {
+  val entry = gtkEntryNew()
+  gtkEntrySetVisibility(entry, 0)
+  gtkEntrySetText(entry, text)
+  guiInsert(id, entry)
+}
+
+def backendRadio(id: Int, text: String, first: Long): Long = guiInsert(id, gtkRadioButtonNew(first, text))
+
+def backendTabs(id: Int): Long = {
+  val book = gtkNotebookNew()
+  gtkWidgetSetVexpand(book, 0)
+  guiInsert(id, book)
+}
+
+// The handle of a page is the box its widgets go into.
+def backendPage(id: Int, title: String): Long = {
+  val box = gtkBoxNew(1, guiSpacing)
+  gtkContainerSetBorderWidth(box, guiTabsSide)
+  gtkNotebookAppendPage(guiHandles[guiParents[id]], box, gtkLabelNew(title))
+  gtkWidgetShow(box)
+  box
+}
+
+// GTK shows the page that is turned to by itself.
+def backendVisible(id: Int, seen: Boolean): Unit = ()
+
+def backendTable(id: Int, columns: List<String>): Long = {
+  val count = size(columns)
+  val types = gMalloc(long(count) * 8L)
+  mutable i = 0
+  while(i < count) {
+    // G_TYPE_STRING
+    __pokeWord(types + long(i) * 8L, 64L)
+    i += 1
+  }
+  val view = gtkTreeViewNew(gtkListStoreNew(count, types))
+  gFree(types)
+  mutable place = 0
+  foreach(title in columns) {
+    gtkTreeViewAddColumn(view, -1, title, gtkCellRendererTextNew(), "text", place, 0L)
+    val column = gtkTreeViewGetColumn(view, place)
+    gtkTreeViewColumnSetExpand(column, 1)
+    gtkTreeViewColumnSetResizable(column, 1)
+    place += 1
+  }
+  guiTableColumns(id, count)
+  guiScrolled(id, view)
+}
+
+// How many columns the table with each id has.
+val guiCounts: Array<Int> = Array#empty()
+
+def guiTableColumns(id: Int, count: Int): Unit = {
+  while(Array#size(guiCounts) <= id) {
+    guiCounts.push(0)
+  }
+  guiCounts[id] = count
+}
+
+def backendSetRows(id: Int, rows: List<List<String>>): Unit = {
+  val store = gtkTreeViewGetModel(guiHandles[id])
+  gtkListStoreClear(store)
+  // A GtkTreeIter, which the program only hands back.
+  val at = gMalloc(128L)
+  foreach(cells in rows) {
+    gtkListStoreAppend(store, at)
+    val line = Array#fromList(cells)
+    mutable column = 0
+    while(column < guiCounts[id]) {
+      gtkListStoreSetText(store, at, column, if(column < Array#size(line)) line[column] else "", -1)
+      column += 1
+    }
+  }
+  gFree(at)
+  gtkTreeSelectionUnselectAll(gtkTreeViewGetSelection(guiHandles[id]))
+}
+
+def guiTableSelected(id: Int): Int = {
+  val selection = gtkTreeViewGetSelection(guiHandles[id])
+  val at = gMalloc(128L)
+  mutable place = -1
+  if(gtkTreeSelectionGetSelected(selection, 0L, at) != 0) {
+    val path = gtkTreeModelGetPath(gtkTreeViewGetModel(guiHandles[id]), at)
+    val indices = gtkTreePathGetIndices(path)
+    place = __peekByte(indices) + __peekByte(indices + 1L) * 256 + __peekByte(indices + 2L) * 65536
+    gtkTreePathFree(path)
+  }
+  gFree(at)
+  place
+}
+
+def guiTableSelect(id: Int, place: Int): Unit = {
+  val selection = gtkTreeViewGetSelection(guiHandles[id])
+  if(place < 0) {
+    gtkTreeSelectionUnselectAll(selection)
+  } else {
+    val path = gtkTreePathNew("#{place}")
+    gtkTreeSelectionSelectPath(selection, path)
+    gtkTreePathFree(path)
+  }
+}
+
+def backendStatus(id: Int, text: String): Long = {
+  val line = gtkLabelNew(text)
+  gtkLabelSetXalign(line, 0.0)
+  gtkWidgetSetMarginStart(line, 8)
+  gtkWidgetSetMarginBottom(line, 4)
+  gtkBoxPackStart(guiColumns[guiOwners[id]], line, 0, 1, 0)
+  if(guiShown(guiOwners[id])) {
+    gtkWidgetShow(line)
+  }
+  line
+}
+
+def backendTooltip(id: Int, text: String): Unit = gtkWidgetSetTooltipText(guiHandles[id], text)
