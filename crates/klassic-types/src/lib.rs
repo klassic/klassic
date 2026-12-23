@@ -6222,6 +6222,7 @@ impl TypeChecker {
                     resolved_constraints,
                     *span,
                 )?;
+            self.note_method(*span, &final_type, type_params, &named);
             let stored = StoredType {
                 ty: final_type,
                 generalized_vars,

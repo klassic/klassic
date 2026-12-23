@@ -26,8 +26,14 @@ pub fn check(paths: &[PathBuf], config: NativeCompilerConfig) -> Result<(), u8> 
     if failed { Err(1) } else { Ok(()) }
 }
 
-/// Run the `@test` functions of `paths`, each in a process of its own.
-pub fn test(paths: &[PathBuf], config: NativeCompilerConfig, args: &[String]) -> Result<(), u8> {
+/// Run the `@test` functions of `paths`, each in a process of its own: all, or
+/// those with `wanted` in their name.
+pub fn test(
+    paths: &[PathBuf],
+    wanted: Option<&str>,
+    config: NativeCompilerConfig,
+    args: &[String],
+) -> Result<(), u8> {
     let mut passed = 0usize;
     let mut failed = 0usize;
     let mut broken = 0usize;
@@ -36,8 +42,9 @@ pub fn test(paths: &[PathBuf], config: NativeCompilerConfig, args: &[String]) ->
         if !text.contains("@test") {
             continue;
         }
+        let is_wanted = |name: &String| wanted.is_none_or(|wanted| name.contains(wanted));
         let tests = match test_names(&path, &text) {
-            Some(tests) if tests.is_empty() => continue,
+            Some(tests) if !tests.iter().any(is_wanted) => continue,
             Some(tests) => tests,
             None => Vec::new(), // Building it reports the syntax error.
         };
@@ -56,6 +63,9 @@ pub fn test(paths: &[PathBuf], config: NativeCompilerConfig, args: &[String]) ->
                 .is_some_and(|line| line > last_line)
         };
         for (index, name) in tests.iter().enumerate() {
+            if !is_wanted(name) {
+                continue;
+            }
             match run_test(&executable, index, args)? {
                 None => {
                     passed += 1;
@@ -72,7 +82,10 @@ pub fn test(paths: &[PathBuf], config: NativeCompilerConfig, args: &[String]) ->
         }
     }
     if passed + failed + broken == 0 {
-        eprintln!("error: no `@test` functions found");
+        match wanted {
+            Some(wanted) => eprintln!("error: no `@test` function has `{wanted}` in its name"),
+            None => eprintln!("error: no `@test` functions found"),
+        }
         return Err(1);
     }
     let mut summary = format!("{passed} passed, {failed} failed");
@@ -186,7 +199,7 @@ fn run_test(
 
 /// The files among `paths` and every `.kl` file in the directories among
 /// them, without hidden directories.
-fn source_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, u8> {
+pub fn source_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, u8> {
     let mut files = Vec::new();
     for path in paths {
         if path.is_dir() {

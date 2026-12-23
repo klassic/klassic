@@ -32,8 +32,9 @@ cargo run                                            # REPL (`:history`, `:exit`
 cargo run -- build path/to/program.kl -o program     # native build (host-detected target)
 cargo run -- check path/to/dir                       # report the errors and warnings of files / directories
 cargo run -- --deny-warnings check path/to/dir       # the same, warnings count as errors (`lints.rs`)
-cargo run -- test path/to/dir                        # run their `@test` functions
+cargo run -- test path/to/dir                        # run their `@test` functions (`--name text` picks some)
 cargo run -- fmt stdlib examples                     # lay out Klassic sources (`--check` only names them)
+cargo run -- doc -o out path/to/dir                  # describe the modules there in Markdown (`src/doc.rs`)
 cargo run -- fetch                                    # bring the packages of klassic.toml here (runs git)
 cargo run -- targets                                  # print the live target matrix
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
@@ -69,6 +70,7 @@ compiler: the C code is test-only.
 7. Root `src/`: CLI argument handling (`src/cli.rs`), running a freshly built
    executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`),
    `klassic check` / `klassic test` / `klassic fmt` (`src/project.rs`),
+   `klassic doc` (`src/doc.rs`),
    the language server `klassic lsp` (`src/lsp.rs`), the search for imported
    modules (`src/modules.rs`), and packages, `klassic.toml` and `klassic fetch`
    (`src/packages.rs`)

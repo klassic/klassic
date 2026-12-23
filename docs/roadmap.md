@@ -17,7 +17,7 @@ useful first.
    about 3 times as long as C compiled with `-O1`. A loop that calls a function
    of the program, or stands inside `attempt` or `cleanup`, still has every
    variable in memory.
-2. **Tools**: documentation from comments, choosing tests by name, coverage.
+2. **Tools**: coverage of tests.
 3. **Debuggers and profilers** on macOS and Windows, and the values of
    variables in them: programs for Linux carry the names of functions and the
    lines of the source.

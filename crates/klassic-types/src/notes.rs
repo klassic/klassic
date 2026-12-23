@@ -145,6 +145,35 @@ impl TypeChecker {
         }
     }
 
+    /// Note the declaration of an extension method: its type without the
+    /// receiver, in which the type parameters of the extension keep their names.
+    pub(super) fn note_method(
+        &mut self,
+        declaration: Span,
+        ty: &Type,
+        type_params: &[String],
+        named: &HashMap<String, Type>,
+    ) {
+        let Type::Function(params, result) = ty else {
+            return;
+        };
+        if self.notes.is_none() {
+            return;
+        }
+        let names: HashMap<GenericVar, Type> = type_params
+            .iter()
+            .filter_map(|name| match self.resolve(named.get(name)?) {
+                Type::Var(id) => Some((GenericVar::Type(id), Type::Named(name.clone()))),
+                _ => None,
+            })
+            .collect();
+        let shown = Type::Function(params[1..].to_vec(), result.clone());
+        let shown = replace_generic_vars(&shown, &names);
+        if let Some(notes) = &mut self.notes {
+            notes.types.push((declaration, shown));
+        }
+    }
+
     /// Collect the members of `target` if they are asked for at `field`.
     pub(super) fn note_members(&mut self, field: Span, target: &Type) {
         if self

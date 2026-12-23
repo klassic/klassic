@@ -92,7 +92,7 @@ otherwise.
   `std.tls`, `std.concurrent`, `std.gui`, and `extern` for shared libraries of
   the system. The cryptography under `https` is written in Klassic and has not
   been audited.
-- **Tools:** `klassic check`, `klassic test`, `klassic fmt`, `klassic lsp` with
+- **Tools:** `klassic check`, `klassic test` (`--name` picks tests), `klassic fmt`, `klassic doc`, `klassic lsp` with
   an extension for Visual Studio Code, and packages with `klassic.toml` and
   `klassic fetch`.
 - **Messages:** compile errors show the line, name both types and suggest names;

@@ -81,7 +81,11 @@ pub enum RunAction {
     /// `check`: report the errors of these files and directories.
     CheckFiles(Vec<PathBuf>),
     /// `test`: run the `@test` functions of these files and directories.
-    TestFiles(Vec<PathBuf>),
+    TestFiles {
+        paths: Vec<PathBuf>,
+        /// Only the tests with this text in their name.
+        name: Option<String>,
+    },
     /// `fmt`: lay out these files and directories, or with `--check` only
     /// name the files whose layout would change.
     FormatFiles {
@@ -93,6 +97,11 @@ pub enum RunAction {
     FetchPackages {
         update: bool,
     },
+    /// Describe the modules in Markdown.
+    DescribeModules {
+        paths: Vec<PathBuf>,
+        directory: Option<PathBuf>,
+    },
     /// `lsp`: answer an editor over standard input and output.
     ServeEditor,
     StartRepl,
@@ -101,13 +110,14 @@ pub enum RunAction {
 }
 
 impl RunAction {
-    /// Every action except `fmt` / `fetch` / `targets` / `--version` compiles programs
+    /// Every action except `fmt` / `doc` / `fetch` / `targets` / `--version` compiles programs
     /// natively: `build` writes the executable, `check` drops it, the others
     /// run it from a temporary file.
     pub fn compiles_natively(&self) -> bool {
         !matches!(
             self,
             RunAction::FormatFiles { .. }
+                | RunAction::DescribeModules { .. }
                 | RunAction::FetchPackages { .. }
                 | RunAction::ListTargets
                 | RunAction::ShowVersion
@@ -370,11 +380,23 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         [command, paths @ ..] if command == "check" && !paths.is_empty() => {
             RunAction::CheckFiles(paths.iter().map(PathBuf::from).collect())
         }
-        [command, paths @ ..] if command == "test" => RunAction::TestFiles(if paths.is_empty() {
-            vec![PathBuf::from(".")]
-        } else {
-            paths.iter().map(PathBuf::from).collect()
-        }),
+        [command, rest @ ..] if command == "test" => {
+            let (name, paths) = match rest {
+                [flag, name, paths @ ..] if flag == "--name" => (Some(name.clone()), paths),
+                paths => (None, paths),
+            };
+            if paths.iter().any(|path| path.starts_with("--")) {
+                return Err(CommandLineError::Usage);
+            }
+            RunAction::TestFiles {
+                paths: if paths.is_empty() {
+                    vec![PathBuf::from(".")]
+                } else {
+                    paths.iter().map(PathBuf::from).collect()
+                },
+                name,
+            }
+        }
         [command, flag, paths @ ..]
             if command == "fmt" && flag == "--check" && !paths.is_empty() =>
         {
@@ -391,6 +413,19 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             RunAction::FormatFiles {
                 paths: paths.iter().map(PathBuf::from).collect(),
                 check: false,
+            }
+        }
+        [command, rest @ ..] if command == "doc" => {
+            let (directory, paths) = match rest {
+                [flag, directory, paths @ ..] if flag == "-o" => (Some(directory.into()), paths),
+                paths => (None, paths),
+            };
+            if paths.is_empty() || paths.iter().any(|path| path.starts_with('-')) {
+                return Err(CommandLineError::Usage);
+            }
+            RunAction::DescribeModules {
+                paths: paths.iter().map(PathBuf::from).collect(),
+                directory,
             }
         }
         [command, file_name] if command == "run" => {
@@ -423,8 +458,8 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-warnings] [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> [<args>...] | -e <expression> [-- <args>...] | \
          run <fileName> [<args>...] | <fileName> [<args>...] | \
-         build <fileName> -o <output> | check <path>... | test [<path>...] | \
-         fmt [--check] <path>... | fetch [--update] | lsp | targets)\n\
+         build <fileName> -o <output> | check <path>... | test [--name <text>] [<path>...] | \
+         fmt [--check] <path>... | doc [-o <directory>] <path>... | fetch [--update] | lsp | targets)\n\
      Options:\n\
        --deny-warnings    : reject programs that have warnings\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
@@ -456,9 +491,11 @@ klassic with no external compiler, assembler, or linker\n\
        check <path>...    : report the errors of these files, and of every .kl file \
 in these directories, without running anything\n\
        test [<path>...]   : run the @test functions of these files and directories \
-(default: the current directory)\n\
+(default: the current directory); with --name only those with <text> in their name\n\
        fmt <path>...      : lay out these files, and every .kl file in these \
 directories, in the standard way; with --check only name the files that would change\n\
+       doc <path>...      : describe the modules among these files and directories in \
+Markdown, from their declarations and comments; with -o write a file for each\n\
        fetch              : bring the packages here that klassic.toml names, as \
 klassic.lock has them; with --update look for newer commits\n\
        lsp                : serve an editor through the Language Server Protocol\n\
@@ -545,10 +582,32 @@ mod tests {
             Ok(RunAction::CheckFiles(vec!["a.kl".into(), "lib".into()]))
         );
         assert_eq!(parse(&["check"]), Err(CommandLineError::Usage));
-        assert_eq!(parse(&["test"]), Ok(RunAction::TestFiles(vec![".".into()])));
+        let tests = |path: &str, name: Option<&str>| {
+            Ok(RunAction::TestFiles {
+                paths: vec![path.into()],
+                name: name.map(str::to_owned),
+            })
+        };
+        assert_eq!(parse(&["test"]), tests(".", None));
+        assert_eq!(parse(&["test", "a.kl"]), tests("a.kl", None));
+        assert_eq!(parse(&["test", "--name", "add"]), tests(".", Some("add")));
         assert_eq!(
-            parse(&["test", "a.kl"]),
-            Ok(RunAction::TestFiles(vec!["a.kl".into()]))
+            parse(&["test", "--name", "add", "a.kl"]),
+            tests("a.kl", Some("add"))
+        );
+        assert_eq!(parse(&["test", "--name"]), Err(CommandLineError::Usage));
+        assert_eq!(
+            parse(&["doc", "-o", "out", "a.kl"]),
+            Ok(RunAction::DescribeModules {
+                paths: vec!["a.kl".into()],
+                directory: Some("out".into()),
+            })
+        );
+        assert_eq!(parse(&["doc"]), Err(CommandLineError::Usage));
+        assert_eq!(parse(&["doc", "-o", "out"]), Err(CommandLineError::Usage));
+        assert_eq!(
+            parse(&["test", "a.kl", "--name", "add"]),
+            Err(CommandLineError::Usage)
         );
     }
 
