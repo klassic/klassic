@@ -157,14 +157,23 @@ pub struct NativeTargetSpec {
     pub tier: &'static str,
 }
 
-const LINUX_X86_64_ALIASES: &[&str] = &["linux-x86_64", "x86_64-unknown-linux-gnu"];
+// Linux executables need no C library, so there is one kind for all of them.
+const LINUX_X86_64_ALIASES: &[&str] = &[
+    "linux-x86_64",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+];
 const X86_64_DATA_LAYOUT: NativeDataLayout = NativeDataLayout {
     pointer_width_bits: 64,
     endianness: NativeEndianness::Little,
 };
 const AARCH64_DATA_LAYOUT: NativeDataLayout = X86_64_DATA_LAYOUT;
 
-const LINUX_AARCH64_ALIASES: &[&str] = &["linux-aarch64", "aarch64-unknown-linux-gnu"];
+const LINUX_AARCH64_ALIASES: &[&str] = &[
+    "linux-aarch64",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+];
 const MACOS_AARCH64_ALIASES: &[&str] = &["macos-aarch64", "aarch64-apple-darwin"];
 const WINDOWS_X86_64_ALIASES: &[&str] = &["windows-x86_64", "x86_64-pc-windows-msvc"];
 
@@ -245,13 +254,6 @@ pub struct PlannedTarget {
 
 const PLANNED_TARGETS: &[PlannedTarget] = &[
     PlannedTarget {
-        triple: "x86_64-unknown-linux-musl",
-        aliases: &["linux-x86_64-musl"],
-        backend: "direct-elf",
-        artifact: "executable",
-        tier: 1,
-    },
-    PlannedTarget {
         triple: "wasm32-wasi",
         aliases: &["wasm-wasi"],
         backend: "wasm",
@@ -281,8 +283,10 @@ impl NativeTarget {
     pub const SUPPORTED_NAMES: &'static [&'static str] = &[
         "linux-x86_64",
         "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
         "linux-aarch64",
         "aarch64-unknown-linux-gnu",
+        "aarch64-unknown-linux-musl",
         "macos-aarch64",
         "aarch64-apple-darwin",
         "windows-x86_64",
@@ -2883,8 +2887,10 @@ mod tests {
             &[
                 "linux-x86_64",
                 "x86_64-unknown-linux-gnu",
+                "x86_64-unknown-linux-musl",
                 "linux-aarch64",
                 "aarch64-unknown-linux-gnu",
+                "aarch64-unknown-linux-musl",
                 "macos-aarch64",
                 "aarch64-apple-darwin",
                 "windows-x86_64",
@@ -2903,7 +2909,7 @@ mod tests {
         assert_eq!(spec.target, linux);
         assert_eq!(spec.canonical_name, "linux-x86_64");
         assert_eq!(spec.standard_triple, "x86_64-unknown-linux-gnu");
-        assert_eq!(spec.aliases, &["linux-x86_64", "x86_64-unknown-linux-gnu"]);
+        assert_eq!(spec.aliases, crate::LINUX_X86_64_ALIASES);
         assert_eq!(spec.backend, NativeBackend::DirectX86_64);
         assert_eq!(spec.data_layout.pointer_width_bits, 64);
         assert_eq!(spec.data_layout.endianness, NativeEndianness::Little);

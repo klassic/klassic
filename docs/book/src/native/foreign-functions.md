@@ -100,4 +100,6 @@ Foreign functions can be called from the main thread only. A call from another
 thread is a run-time error.
 
 On Linux, a program with an `extern` is dynamically linked and needs glibc's
-loader; a program without one stays a static executable.
+loader, or musl's when it names musl's C library, `"libc.musl-x86_64.so.1"` or
+`"libc.musl-aarch64.so.1"`. A program without one stays a static executable that
+runs with either.

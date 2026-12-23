@@ -72,10 +72,20 @@ impl DynamicTables {
         foreign: &[(String, String)],
         architecture: NativeArchitecture,
     ) -> Self {
-        // The number of the relocation GLOB_DAT, and glibc's loader.
-        let (glob_dat, loader): (u64, &[u8]) = match architecture {
-            NativeArchitecture::X86_64 => (6, b"/lib64/ld-linux-x86-64.so.2\0"),
-            NativeArchitecture::Aarch64 => (1025, b"/lib/ld-linux-aarch64.so.1\0"),
+        // A program for musl says so by the name of its C library, such as
+        // `libc.musl-x86_64.so.1`.
+        let musl = foreign
+            .iter()
+            .any(|(library, _)| library.starts_with("libc.musl-"));
+        let loader: &[u8] = match (architecture, musl) {
+            (NativeArchitecture::X86_64, false) => b"/lib64/ld-linux-x86-64.so.2\0",
+            (NativeArchitecture::X86_64, true) => b"/lib/ld-musl-x86_64.so.1\0",
+            (NativeArchitecture::Aarch64, false) => b"/lib/ld-linux-aarch64.so.1\0",
+            (NativeArchitecture::Aarch64, true) => b"/lib/ld-musl-aarch64.so.1\0",
+        };
+        let glob_dat = match architecture {
+            NativeArchitecture::X86_64 => 6,
+            NativeArchitecture::Aarch64 => 1025,
         };
         let align = |data: &mut Vec<u8>| data.resize(data.len().next_multiple_of(8), 0);
 
