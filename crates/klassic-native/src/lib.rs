@@ -252,22 +252,13 @@ pub struct PlannedTarget {
     pub tier: u8,
 }
 
-const PLANNED_TARGETS: &[PlannedTarget] = &[
-    PlannedTarget {
-        triple: "wasm32-wasi",
-        aliases: &["wasm-wasi"],
-        backend: "wasm",
-        artifact: "wasm-module",
-        tier: 2,
-    },
-    PlannedTarget {
-        triple: "x86_64-apple-darwin",
-        aliases: &["macos-x86_64"],
-        backend: "direct-macho",
-        artifact: "executable",
-        tier: 2,
-    },
-];
+const PLANNED_TARGETS: &[PlannedTarget] = &[PlannedTarget {
+    triple: "wasm32-wasi",
+    aliases: &["wasm-wasi"],
+    backend: "wasm",
+    artifact: "wasm-module",
+    tier: 2,
+}];
 
 /// Result of recognising a `--target` argument. Distinguishing
 /// `Supported`, `Planned`, and `Unknown` lets the CLI emit the right

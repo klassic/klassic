@@ -1,0 +1,15 @@
+import std.list
+import std.map
+
+val stock = %["pen": 3, "book": 7, "cup": 3]
+println(stock.pairs())
+foreach((name, n) in stock.pairs().sortBy(((name, n)) => (-n, name))) {
+  println("#{name}: #{n}")
+}
+println(stock.pairs().map(((k, v)) => (v, k)).toMap())
+println(["x" "y"].zip([1 2]).toMap().get("y"))
+println(toMap(pairs(stock)) == stock)
+
+mutable big = %[]
+foreach(i in range(0, 5000)) { big = big.put(i, i * 2) }
+println(big.pairs().toMap().get(4999))

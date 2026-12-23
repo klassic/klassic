@@ -70,7 +70,7 @@ run the result, so they work wherever a host backend exists.
 | Linux x86_64 | ✅ | ✅ direct ELF64 |
 | Linux arm64 | ✅ | ✅ direct ELF64 |
 | macOS arm64 (Apple Silicon) | ✅ | ✅ direct signed Mach-O |
-| macOS x86_64 | — | cross-build only (`--target`; no Intel Mach-O backend yet) |
+| macOS x86_64 | — | cross-build only (`--target`; no Intel Mach-O backend) |
 | Windows x86_64 | ✅ | ✅ direct PE64 (core language plus full OS-builtin coverage; ANSI-only paths/env) |
 
 ## Build from source

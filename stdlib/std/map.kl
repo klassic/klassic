@@ -48,6 +48,15 @@ def toPairs(m) =
 
 def entries(m) = toPairs(m)
 
+// pairs -- the entries as tuples, which patterns take apart:
+// `m.pairs().map(((k, v)) => ...)`. In insertion order.
+def pairs(m: Map<'k, 'v>): List<('k, 'v)> =
+  mapReverse(foldLeft(Map#keys(m))([])((acc, k) => cons((k, Map#get(m, k)))(acc)))
+
+// toMap -- a map of the pairs; of two with the same key the later one counts.
+def toMap(xs: List<('k, 'v)>): Map<'k, 'v> =
+  foldLeft(xs)(Map#empty())((acc, p) => Map#put(acc, p._1, p._2))
+
 // foldMap — fold over all entries of a map.
 // f takes (acc, key, value) as three separate arguments.
 // Also exported as `fold` for ergonomics.
@@ -78,6 +87,11 @@ extension <k, v>(this: Map<k, v>) {
   def merge(other) = merge(this, other)
   def toPairs() = toPairs(this)
   def entries() = toPairs(this)
+  def pairs() = pairs(this)
   def foldMap(init) = (f) => foldLeft(Map#keys(this))(init)((acc, k) => f(acc, k, Map#get(this, k)))
   def mapKeys(g) = mapKeys(this, g)
+}
+
+extension <k, v>(this: List<(k, v)>) {
+  def toMap() = toMap(this)
 }

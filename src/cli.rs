@@ -118,9 +118,8 @@ pub struct ParsedCommand {
     pub action: RunAction,
     pub config: ExecutionConfig,
     /// Arguments that should be visible to the user's program via
-    /// `CommandLine#args()`. Populated from anything after the `--`
-    /// separator on the command line (and intentionally empty for any
-    /// invocation that lacks one).
+    /// `CommandLine#args()`: anything after the file to run, or after the
+    /// `--` separator elsewhere.
     pub script_args: Vec<String>,
 }
 
@@ -307,6 +306,19 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             other => {
                 others.push(other.to_owned());
                 index += 1;
+                // What follows the program to run is for the program, options
+                // too. A `--` in between is allowed and dropped.
+                let runs_program = match others.as_slice() {
+                    [file_name] => file_name.ends_with(".kl"),
+                    [command, _] => command == "run" || command == "-f",
+                    _ => false,
+                };
+                if runs_program {
+                    seen_separator = true;
+                    if args.get(index).is_some_and(|next| next == "--") {
+                        index += 1;
+                    }
+                }
             }
         }
     }
@@ -401,9 +413,10 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
 pub fn usage() -> String {
     format!(
         "Usage: klassic [--deny-trust] [--warn-trust] [--target <target>] \
-         (-f <fileName> | -e <expression> | run <fileName> | <fileName> | \
+         (-f <fileName> [<args>...] | -e <expression> [-- <args>...] | \
+         run <fileName> [<args>...] | <fileName> [<args>...] | \
          build <fileName> -o <output> | check <path>... | test [<path>...] | \
-         fmt [--check] <path>... | fetch [--update] | lsp | targets) [-- <script args>...]\n\
+         fmt [--check] <path>... | fetch [--update] | lsp | targets)\n\
      Options:\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
        --warn-trust       : warn when trusted proofs are used\n\
@@ -425,8 +438,8 @@ pub fn usage() -> String {
        --gc-assume-live-bytes=<bytes> : report when a GC trace exceeds this live footprint\n\
        --gc-assume-young-bytes-per-ms=<rate> : report when the Young refill rate exceeds this bound\n\
        --gc-assume-allocation-bytes-per-ms=<rate> : report when total heap allocation exceeds this rate\n\
-       <fileName>         : compile <fileName> natively for this host and run it\n\
-       run <fileName>     : same as <fileName>; pairs naturally with `-- <args>`\n\
+       <fileName>         : compile <fileName> natively for this host and run it with <args>\n\
+       run <fileName>     : same as <fileName>\n\
        -e <expression>    : compile and run <expression>, printing its value\n\
        build <fileName> -o <output>: compile <fileName> to a native executable \
 for the detected host (or for an explicit --target), written directly by \
@@ -441,8 +454,8 @@ directories, in the standard way; with --check only name the files that would ch
 klassic.lock has them; with --update look for newer commits\n\
        lsp                : serve an editor through the Language Server Protocol\n\
        targets            : list known native targets and their support status\n\
-       --                 : separates klassic flags from arguments visible to \
-the user script via CommandLine#args()\n",
+       --                 : after -e <expression>, separates klassic flags from the arguments \
+of the program (CommandLine#args())\n",
         NativeTarget::supported_names_csv()
     )
 }
@@ -484,6 +497,8 @@ pub fn render_command_line_error(error: &CommandLineError) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use klassic_native::NativeTarget;
 
     use super::{
@@ -805,6 +820,29 @@ mod tests {
             parsed.script_args,
             vec!["alpha".to_string(), "beta".to_string()]
         );
+    }
+
+    #[test]
+    fn arguments_behind_the_file_belong_to_the_program() {
+        for before in [
+            &["sample.kl"][..],
+            &["run", "sample.kl"],
+            &["-f", "sample.kl"],
+        ] {
+            let args: Vec<String> = ["--gc-log"]
+                .iter()
+                .chain(before)
+                .chain(&["alpha", "--gc-stress", "--", "x.kl"])
+                .map(|arg| arg.to_string())
+                .collect();
+            let parsed = parse_command_line(&args).expect("invocation should parse");
+            assert_eq!(
+                parsed.action,
+                RunAction::EvaluateFile(PathBuf::from("sample.kl"))
+            );
+            assert!(parsed.config.gc_log && !parsed.config.gc_stress);
+            assert_eq!(parsed.script_args, ["alpha", "--gc-stress", "--", "x.kl"]);
+        }
     }
 
     #[test]

@@ -1,0 +1,8 @@
+[(pen, 3), (book, 7), (cup, 3)]
+book: 7
+cup: 3
+pen: 3
+%[3: cup, 7: book]
+2
+true
+9998
