@@ -1,0 +1,19 @@
+// Enum-heavy: bank account events, exhaustive match, option methods
+import std.option
+import std.list
+import std.result
+enum Event { case Opened(name: String); case Deposited(n: Long); case Withdrawn(n: Long); case Closed }
+record Account { name: String; balance: Long; open: Boolean }
+def apply1(a: Option<Account>, e: Event): Result<Option<Account>, String> = (a, e) match {
+  case (None, Opened(n)) => Ok(Some(#Account(n, 0L, true)))
+  case (None, _) => Err("no account")
+  case (Some(x), Deposited(n)) => Ok(Some(x.copy(balance = x.balance + n)))
+  case (Some(x), Withdrawn(n)) if x.balance >= n => Ok(Some(x.copy(balance = x.balance - n)))
+  case (Some(_), Withdrawn(_)) => Err("insufficient")
+  case (Some(x), Closed) => Ok(Some(x.copy(open = false)))
+  case (Some(_), Opened(_)) => Err("already open")
+}
+def run(es) = es.foldLeft(Ok(None), (r, e) => r match { case Ok(a) => apply1(a, e); case Err(m) => Err(m) })
+println(run([Opened("ann"), Deposited(50L), Withdrawn(20L), Closed]))
+println(run([Opened("ann"), Withdrawn(20L)]))
+println(run([Deposited(1L)]))

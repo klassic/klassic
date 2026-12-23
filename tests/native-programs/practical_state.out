@@ -1,0 +1,3 @@
+Ok(Some(#Account(ann, 30, false)))
+Err(insufficient)
+Err(no account)

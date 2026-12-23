@@ -22,8 +22,10 @@ Fields do not change. `copy` gives another record in which the named fields
 have new values:
 
 ```klassic
-val corner = origin.copy(x = 640)
-println(corner)      // #Point(640, 0)
+record Size { width: Int; height: Int; unit: String }
+
+val small = #Size(320, 200, "px")
+println(small.copy(width = 640))   // #Size(640, 200, px)
 ```
 
 A function parameter that is copied this way needs its type written when

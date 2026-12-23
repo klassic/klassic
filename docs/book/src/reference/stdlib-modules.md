@@ -154,7 +154,7 @@ println("hello".sliceFromTo(1, 4))        // ell
 their cost grows with the position. Code that scans a long text should go
 by its UTF-8 bytes, which cost the same anywhere: `byteLength()`,
 `byteAt(i)`, `byteSlice(start, end)`, `byteIndexOf(needle)` and
-`byteLastIndexOf(needle)`. `byteSlice` refuses to cut a character in two. `fromCodePoint(n)` is the character with a Unicode
+`byteLastIndexOf(needle)`. `byteSlice` refuses to cut a character in two. `codePoint()` is the Unicode code point of the first character, `chars()` a list of all, and `fromCodePoint(n)` the character with a Unicode
 number.
 
 ```klassic

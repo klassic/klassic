@@ -1,0 +1,19 @@
+// Topological sort, sets, option chaining
+import std.list
+import std.option
+import std.set
+val deps = %["app": ["lib" "log"] "lib": ["core"] "log": ["core"] "core": []]
+def order(deps) = {
+  mutable done = []
+  mutable seen = %()
+  def visit(n: String): Unit = {
+    if(!seen.contains(n)) {
+      seen = seen.add(n)
+      foreach(d in deps[n]) visit(d)
+      done = done + [n]
+    }
+  }
+  foreach(n in deps.keys()) visit(n)
+  done
+}
+println(order(deps))

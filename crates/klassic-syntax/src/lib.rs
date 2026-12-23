@@ -3891,15 +3891,19 @@ impl Parser {
     /// Whether the `[` ahead indexes `expr`: `xs[0]`. After a space it opens
     /// a list instead, as in `[xs [0]]`.
     fn at_index(&self, expr: &Expr) -> bool {
+        let Some(before) = self.index.checked_sub(1).map(|before| &self.tokens[before]) else {
+            return false;
+        };
         matches!(self.peek().kind, TokenKind::LBracket)
-            && matches!(
+            && before.span.end == self.peek().span.start
+            && (matches!(
                 expr,
-                Expr::Identifier { .. } | Expr::Call { .. } | Expr::FieldAccess { .. }
-            )
-            && self
-                .index
-                .checked_sub(1)
-                .is_some_and(|before| self.tokens[before].span.end == self.peek().span.start)
+                Expr::Identifier { .. }
+                    | Expr::Call { .. }
+                    | Expr::FieldAccess { .. }
+                    | Expr::String { .. }
+                    | Expr::StringInterpolation { .. }
+            ) || matches!(before.kind, TokenKind::RParen))
     }
 
     /// A value, or `name = value`.

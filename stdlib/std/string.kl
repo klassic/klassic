@@ -47,6 +47,10 @@ extension (this: String) {
   // "fox\nthe" as a single word. Written as one expression rather than with an
   // intermediate binding, which is what keeps it foldable in a native build.
   def words() = splitWords(collapseSpaceRuns(trim(replaceAll(replaceAll(replaceAll(this, "\n", " "), "\t", " "), "\r", " "))))
+  // The characters, each a string.
+  def chars() = if(isEmptyString(this)) [] else split(this, "")
+  // The Unicode code point of the first one.
+  def codePoint() = codePoint(this)
   def lengthChars() = length(this)
   def reverseChars() = reverse(this)
   def upper() = toUpperCase(this)
@@ -107,6 +111,19 @@ extension (this: String) {
 }
 
 // ---------- characters by number --------------------------------------------
+
+// The Unicode code point of the first character of `s`; -1 if there is none.
+def codePoint(s: String): Int = {
+  def more(at: Int): Int = String#byteAt(s, at) & 63
+  if(isEmptyString(s)) -1
+  else {
+    val first = String#byteAt(s, 0)
+    if(first < 128) first
+    else if(first < 224) ((first & 31) << 6) | more(1)
+    else if(first < 240) ((first & 15) << 12) | (more(1) << 6) | more(2)
+    else ((first & 7) << 18) | (more(1) << 12) | (more(2) << 6) | more(3)
+  }
+}
 
 // The character with this Unicode code point; U+FFFD if there is none.
 def fromCodePoint(code: Int): String = {
