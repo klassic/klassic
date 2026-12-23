@@ -104,7 +104,10 @@ external toolchain. One generator serves all targets
   `generator_net.rs` (the socket calls under `std.net`),
   `generator_ffi.rs` + `foreign_abi.rs` (`extern`, and where C expects
   arguments),
-  `generator_gc.rs` (its side of the generational collector).
+  `generator_gc.rs` (its side of the generational collector),
+  `generator_trace.rs` (the calls listed after a run-time error),
+  `generator_debug.rs` + `debug_info.rs` (names and lines for `gdb` and `perf`,
+  ELF only).
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.
 - `arm64_asm.rs` + `os_darwin.rs` — `Machine` for arm64. For Linux on arm64,

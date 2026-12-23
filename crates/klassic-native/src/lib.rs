@@ -596,6 +596,7 @@ pub fn compile_source_to_elf(
 
 mod arguments;
 mod builtin_helpers;
+mod debug_info;
 mod deprecation;
 mod double_format;
 mod double_parse;

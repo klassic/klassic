@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use super::{gc_generational, os, os_linux};
-use crate::NativeTarget;
+use crate::debug_info::DebugInfo;
 use crate::elf;
 use crate::foreign_abi::{Convention, ForeignArg, Move, Place, StructResult};
 use crate::gc_codegen::production::thread_offsets;
@@ -13,6 +13,7 @@ use crate::gc_options::GcOptions;
 use crate::machine::*;
 use crate::macho::{self, DataFixup, FixupSection};
 use crate::portable_asm;
+use crate::{NativeArchitecture, NativeTarget};
 
 /// One bump-allocator segment. Exhaustion mmaps a fresh segment (the
 /// old one leaks until the backend grows a collector — same place the
@@ -2160,7 +2161,7 @@ impl Machine for Assembler {
     /// Writable cells and any libSystem imports share the signed image's
     /// `__DATA` mapping, with BSS kept separate from file-backed binding
     /// slots.
-    fn into_executable(mut self) -> Vec<u8> {
+    fn into_executable(mut self, debug: DebugInfo) -> Vec<u8> {
         self.emit_stack_overflow_abort();
         if self.linux {
             self.linux_emit_library();
@@ -2170,13 +2171,16 @@ impl Machine for Assembler {
                 .into_iter()
                 .map(|import| (import.library, import.symbol))
                 .collect();
-            return elf::write_arm64_executable(
+            let code_len = self.code.len();
+            let mut image = elf::write_arm64_executable(
                 self.code,
                 self.rodata,
                 &self.fixups,
                 self.bss_len as u64,
                 &foreign,
             );
+            elf::add_debug_info(&mut image, debug, NativeArchitecture::Aarch64, code_len);
+            return image;
         }
         self.finish();
         macho::write_executable(

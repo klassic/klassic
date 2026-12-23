@@ -46,6 +46,10 @@ takes the same path:
 6. Extension methods become plain functions.
 7. The generator writes machine code, and `elf.rs` (ELF64), `pe.rs` (PE64) or
    `macho.rs` (ad-hoc-signed Mach-O) the file around it.
+   `generator_debug.rs` notes which function and expression each piece of code
+   belongs to, and `debug_info.rs` writes that behind an ELF file as a symbol
+   table and DWARF 4, with a section for each loaded part so that `strip`
+   works.
 
 ## One generator, four targets
 

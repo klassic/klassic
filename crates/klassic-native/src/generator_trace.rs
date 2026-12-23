@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use klassic_span::Span;
 
 use super::{Emitter, STDERR_FD};
+use crate::debug_info::Frame;
 use crate::machine::{BranchKind, Cond, Label, Machine, OsCall, Reg};
 
 /// One call: its return address, the function it is in and its place.
@@ -27,6 +28,8 @@ struct CallSite {
 pub(super) struct Trace {
     /// The bytes of the slots of each function, `None` while it is emitted.
     frames: Vec<Option<u32>>,
+    /// The name of each and its definition.
+    names: Vec<(String, Option<Span>)>,
     /// The function being emitted, counted from 1. 0 is code that nothing in
     /// the program called, where the list ends.
     function: usize,
@@ -54,7 +57,8 @@ const SLOT_BYTES: u32 = 48;
 
 impl<M: Machine> Emitter<M> {
     /// Begin a function, and answer what `end_traced_function` needs.
-    pub(super) fn begin_traced_function(&mut self) -> usize {
+    pub(super) fn begin_traced_function(&mut self, name: (String, Option<Span>)) -> usize {
+        self.trace.names.push(name);
         self.trace.frames.push(None);
         let index = self.trace.frames.len();
         std::mem::replace(&mut self.trace.function, index)
@@ -74,6 +78,23 @@ impl<M: Machine> Emitter<M> {
 
     pub(super) fn set_traced_function(&mut self, function: usize) -> usize {
         std::mem::replace(&mut self.trace.function, function)
+    }
+
+    /// The code from here on belongs to `span` in a function whose other code
+    /// ended before.
+    pub(super) fn debug_apart(&mut self, function: usize, span: Span) {
+        let ((name, _), frame) = match function.checked_sub(1) {
+            Some(index) => {
+                let slots = self.trace.frames[index].expect("the function is complete");
+                (self.trace.names[index].clone(), Frame::Inside { slots })
+            }
+            None => {
+                let ready = self.asm.code_end();
+                let frame = Frame::Outermost { ready, slots: 0 };
+                (("main".to_owned(), None), frame)
+            }
+        };
+        self.debug_function(format!("{name}.overflow"), Some(span), frame);
     }
 
     /// Right behind a call: remember where it was written.
@@ -121,12 +142,23 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(overflow);
         self.asm.mov_imm64(Reg::X0, 1);
         self.asm.branch(start, BranchKind::Unconditional);
+        // A breakpoint here stops at every run-time error.
+        self.debug_routine("error");
         self.asm.bind(entry);
         self.asm.push_frame_record();
+        let pushed = self.asm.code_end();
         self.asm.mov_imm64(Reg::X0, 0);
         self.asm.bind(start);
         self.asm.sub_sp_imm(SLOT_BYTES);
+        let reserved = self.asm.code_end();
         self.asm.mov_fp_sp();
+        let ready = self.asm.code_end();
+        self.debug_frame(Frame::Called {
+            pushed,
+            reserved,
+            ready,
+            slots: SLOT_BYTES,
+        });
         self.asm.store_local(Reg::X0, COUNT);
         self.asm.mov_imm64(Reg::X0, 0);
         self.asm.store_local(Reg::X0, LAST);

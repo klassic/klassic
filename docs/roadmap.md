@@ -12,15 +12,16 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 What someone who has to answer for a program needs from its language, most
 useful first.
 
-1. **Debuggers and profilers.** Executables carry function names and line
-   numbers, so that `gdb`, `perf` and their like on macOS work on them.
-2. **Speed of plain loops.** Integer loops take about 5 times, loops over arrays
+1. **Speed of plain loops.** Integer loops take about 5 times, loops over arrays
    of `Double` about 15 times as long as C compiled with `-O1`: every variable
    lives in memory.
-3. **Private definitions** in modules.
-4. **Tools**: documentation from comments, choosing tests by name, coverage.
-5. **A compatibility policy**: what may change in which release, and a changelog
+2. **Private definitions** in modules.
+3. **Tools**: documentation from comments, choosing tests by name, coverage.
+4. **A compatibility policy**: what may change in which release, and a changelog
    that names each incompatible change.
+5. **Debuggers and profilers** on macOS and Windows, and the values of
+   variables in them: programs for Linux carry the names of functions and the
+   lines of the source.
 
 ## Language and library
 

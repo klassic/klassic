@@ -5250,6 +5250,68 @@ fn assert_program_prints(source: &str, expected: &str) {
     assert!(output.status.success(), "{source}");
 }
 
+/// Debuggers and profilers find functions and lines in a program, and `strip`
+/// can take that away again.
+#[cfg(target_os = "linux")]
+#[test]
+fn executables_name_their_functions_and_lines() {
+    let tool = |name: &str, arguments: &[&str]| {
+        let run = Command::new(name).args(arguments).output();
+        let run = run.unwrap_or_else(|error| panic!("{name} of binutils should run: {error}"));
+        assert!(run.status.success(), "{name}: {run:?}");
+        assert!(run.stderr.is_empty(), "{name}: {run:?}");
+        String::from_utf8(run.stdout).expect("the output is text")
+    };
+    let directory = std::env::temp_dir().join(format!("klassic-debug-{}", std::process::id()));
+    fs::create_dir_all(&directory).expect("a directory");
+    let file = |name: &str| directory.join(name).display().to_string();
+    let library = "extern \"libc.so.6\" def getpid(): Int = \"getpid\"\nprintln(getpid() > 0)\n";
+    for (extra, expected) in [("", "6\n"), (library, "6\ntrue\n")] {
+        let source = format!(
+            "def area(w: Int, h: Int): Int = {{\n  val a = w * h\n  a / (w - 1)\n}}\n\nprintln(area(2, 3))\n{extra}"
+        );
+        let (path, program, stripped) = (file("area.kl"), file("area"), file("stripped"));
+        fs::write(&path, source).expect("source should write");
+        let build = Command::new(env!("CARGO_BIN_EXE_klassic"))
+            .args(["build", &path, "-o", &program])
+            .output()
+            .expect("klassic should run");
+        assert!(build.status.success(), "{build:?}");
+
+        let symbols = tool("nm", &[&program]);
+        let address = |name: &str| {
+            let mut words = symbols.lines().map(|line| line.split(' '));
+            let mut line = words.find(|line| line.clone().next_back() == Some(name));
+            let line = line
+                .as_mut()
+                .unwrap_or_else(|| panic!("{name} in {symbols}"));
+            line.next().expect("an address").to_owned()
+        };
+        for name in ["main", "klassic.error", "klassic.gc"] {
+            address(name);
+        }
+        assert_eq!(
+            tool("addr2line", &["-f", "-e", &program, &address("area")]),
+            format!("area\n{path}:1\n")
+        );
+        let lines = tool("readelf", &["--debug-dump=decodedline", &program]);
+        for line in ["2", "3", "6"] {
+            let found = |text: &str| text.split_whitespace().nth(1) == Some(line);
+            assert!(lines.lines().any(found), "line {line} in {lines}");
+        }
+        let frames = tool("readelf", &["--debug-dump=frames", &program]);
+        assert!(frames.contains("FDE"), "{frames}");
+        tool("readelf", &["-aW", &program]);
+
+        tool("strip", &[&program, "-o", &stripped]);
+        assert_eq!(tool("readelf", &["--debug-dump=info", &stripped]), "");
+        for program in [&program, &stripped] {
+            assert_eq!(tool(program, &[]), expected);
+        }
+    }
+    let _ = fs::remove_dir_all(&directory);
+}
+
 /// A run-time error is followed by the calls that led to it: through functions
 /// with many arguments, lambdas in a list, the standard library and a thread.
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]

@@ -40,6 +40,8 @@ mod generator_arrays;
 mod generator_calls;
 #[path = "generator_closures.rs"]
 mod generator_closures;
+#[path = "generator_debug.rs"]
+mod generator_debug;
 #[path = "generator_exits.rs"]
 mod generator_exits;
 #[path = "generator_ffi.rs"]
@@ -63,6 +65,7 @@ mod os;
 #[path = "os_linux.rs"]
 mod os_linux;
 
+use crate::debug_info::Frame;
 pub(crate) use asm::Assembler as Arm64;
 use asm::*;
 use generator_calls::{GlobalUses, Hidden, global_name};
@@ -1221,6 +1224,7 @@ struct Emitter<M: Machine> {
     trace: generator_trace::Trace,
     /// What a run-time error raised by the code being emitted names.
     error_site: ErrorSite,
+    debug: generator_debug::DebugNotes,
     /// Functions whose body can only stop the program, such as `head([])`.
     diverging_functions: HashSet<usize>,
     /// The call of the builtin whose own program is being emitted.
@@ -3102,8 +3106,10 @@ impl<M: Machine> Emitter<M> {
         self.asm.extend_branches();
         let site = self.error_site_at(expr.span());
         let outer = std::mem::replace(&mut self.error_site, site);
+        self.debug_line(Some(self.error_site.span));
         let value = self.expression_with_cells(expr);
         self.error_site = outer;
+        self.debug_line(Some(self.error_site.span));
         value
     }
 
@@ -13460,14 +13466,19 @@ impl<M: Machine> Emitter<M> {
         };
         self.next_frame_id += 1;
         let saved_frame = std::mem::replace(&mut self.frame_id, self.next_frame_id);
-        let outer_function = self.begin_traced_function();
+        let name = self.debug_name(body.span(), &self.functions[index].0);
+        self.debug_function(name.0.clone(), name.1, Frame::Unknown);
+        let outer_function = self.begin_traced_function(name);
         let saved_captures = std::mem::take(&mut self.capture_slots);
         let saved_exits = std::mem::take(&mut self.exits);
         self.asm.bind(label);
         self.asm.push_frame_record();
+        let pushed = self.asm.code_end();
         self.asm.check_stack();
         let frame_patch = self.asm.sub_sp_placeholder();
+        let reserved = self.asm.code_end();
         self.asm.mov_fp_sp();
+        let ready = self.asm.code_end();
 
         let saved_cells = std::mem::take(&mut self.cell_slots);
         let saved_temps = std::mem::take(&mut self.temp_cells);
@@ -13518,6 +13529,12 @@ impl<M: Machine> Emitter<M> {
         }
         self.asm.patch_sub_sp(frame_patch, frame_size);
         self.end_traced_function(outer_function, frame_size);
+        self.debug_frame(Frame::Called {
+            pushed,
+            reserved,
+            ready,
+            slots: frame_size,
+        });
         self.next_local_offset = saved_offset;
         self.max_local_offset = saved_max;
         self.matched_enum_slots = saved_matched;
@@ -13715,6 +13732,7 @@ impl<M: Machine> Emitter<M> {
     fn statement(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         let site = self.error_site_at(expr.span());
         let outer = std::mem::replace(&mut self.error_site, site);
+        self.debug_line(Some(self.error_site.span));
         let result = if matches!(
             expr,
             Expr::If { .. } | Expr::While { .. } | Expr::ExitTarget { .. }
@@ -13724,6 +13742,7 @@ impl<M: Machine> Emitter<M> {
             self.statement_inner(expr)
         };
         self.error_site = outer;
+        self.debug_line(Some(self.error_site.span));
         result
     }
 
@@ -14565,6 +14584,7 @@ fn emit_program_boxing<M: Machine + Default>(
     if uses_foreign {
         emitter.asm.use_foreign_libraries();
     }
+    emitter.debug_function("main".to_owned(), None, Frame::Unknown);
     emitter.asm.capture_entry_arguments();
 
     // Bring the collector online before the program's own frame exists.
@@ -14585,6 +14605,7 @@ fn emit_program_boxing<M: Machine + Default>(
     // `sub_sp_placeholder`.
     let frame_patch = emitter.asm.sub_sp_placeholder();
     emitter.asm.mov_fp_sp();
+    let ready = emitter.asm.code_end();
 
     emitter.statement(expr)?;
     // The queued `thread` bodies, in the order they were handed over. They run
@@ -14608,6 +14629,11 @@ fn emit_program_boxing<M: Machine + Default>(
         ));
     }
     emitter.asm.patch_sub_sp(frame_patch, frame_size);
+    emitter.debug_frame(Frame::Outermost {
+        ready,
+        slots: frame_size,
+    });
+    emitter.debug_line(None);
     if let Some(gc) = &legacy_gc {
         gc.emit_exit_report(emitter.asm.shared());
     } else {
@@ -14630,9 +14656,15 @@ fn emit_program_boxing<M: Machine + Default>(
                 std::mem::replace(&mut emitter.capture_slots, thread.capture_slots);
             emitter.next_local_offset = thread.frame_bytes;
             emitter.max_local_offset = thread.frame_bytes;
+            emitter.debug_function("thread".to_owned(), Some(thread.span), Frame::Unknown);
             emitter.asm.bind(thread.entry);
             emitter.asm.begin_thread(thread.frame_bytes);
             emitter.asm.push_frame_record();
+            let ready = emitter.asm.code_end();
+            emitter.debug_frame(Frame::Outermost {
+                ready,
+                slots: thread.frame_bytes,
+            });
             emitter.emit_reset_recovery();
             // A thread frame mirrors the frame its lambda was written in.
             let saved_frame = std::mem::replace(
@@ -14677,6 +14709,7 @@ fn emit_program_boxing<M: Machine + Default>(
             emitter.emit_function(index)?;
         }
     }
+    emitter.debug_routine("library");
     if let Some(label) = emitter.member_scalar_label {
         emitter.emit_member_scalar_routine(label);
     }
@@ -14691,11 +14724,13 @@ fn emit_program_boxing<M: Machine + Default>(
     }
     for (function, span, label) in std::mem::take(&mut emitter.overflow_sites) {
         emitter.set_traced_function(function);
+        emitter.debug_apart(function, span);
         emitter.asm.bind(label);
         emitter.error_site.span = span;
         emitter.emit_runtime_error("integer overflow");
     }
     emitter.set_traced_function(0);
+    emitter.debug_routine("library");
     if let Some(label) = emitter.member_string_label {
         emitter.emit_member_string_routine(label);
     }
@@ -14704,6 +14739,7 @@ fn emit_program_boxing<M: Machine + Default>(
     emitter.emit_foreign_callbacks();
     emitter.emit_recover_routines();
     emitter.emit_trace_routine();
+    emitter.debug_routine("library");
     if let Some(label) = emitter.string_hash_label {
         emitter.emit_string_hash_routine(label);
     }
@@ -14723,6 +14759,7 @@ fn emit_program_boxing<M: Machine + Default>(
     }
 
     // Emit the shared runtime and this backend's allocation/barrier wrappers.
+    emitter.debug_routine("gc");
     if let Some(gc) = &legacy_gc {
         gc.emit_routines(emitter.asm.shared());
         for (entry, routine) in std::mem::take(&mut emitter.legacy_color_entries) {
@@ -14736,7 +14773,8 @@ fn emit_program_boxing<M: Machine + Default>(
     emitter.emit_gc_call_trampolines();
 
     *wants_box = std::mem::take(&mut emitter.wants_box);
-    Ok(emitter.asm.into_executable())
+    let debug = emitter.take_debug_info();
+    Ok(emitter.asm.into_executable(debug))
 }
 
 #[cfg(test)]

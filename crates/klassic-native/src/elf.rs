@@ -1,5 +1,6 @@
 //! The ELF64 files around x86-64 and arm64 programs.
 
+use super::debug_info::{DebugInfo, append_to_elf};
 use super::macho::{DataFixup, FixupSection, patch_data_fixup};
 use super::{NativeArchitecture, NativeTargetSpec, ObjectFile, RelocKind, RelocTarget};
 
@@ -39,6 +40,26 @@ pub(super) fn write_executable(mut object: ObjectFile, spec: &NativeTargetSpec) 
     bytes.resize(data_offset as usize, 0);
     bytes.extend_from_slice(&object.data);
     bytes
+}
+
+/// Add what debuggers and profilers read to a finished executable, whose code
+/// starts at its entry point.
+pub(super) fn add_debug_info(
+    image: &mut Vec<u8>,
+    mut debug: DebugInfo,
+    architecture: NativeArchitecture,
+    code_len: usize,
+) {
+    let entry = image[0x18..0x20].try_into().expect("an address");
+    let address = u64::from_le_bytes(entry);
+    let offset = match architecture {
+        NativeArchitecture::X86_64 => TEXT_OFFSET,
+        NativeArchitecture::Aarch64 => address - ARM64_BASE,
+    };
+    if let Some(last) = debug.functions.last_mut() {
+        last.end = code_len;
+    }
+    append_to_elf(image, &debug, architecture, (offset, address, code_len));
 }
 
 fn align_to(value: u64, align: u64) -> u64 {

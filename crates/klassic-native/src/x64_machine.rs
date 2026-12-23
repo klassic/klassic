@@ -17,6 +17,7 @@
 //! The legacy collector wants r13-r15 for its colours. Here they are ordinary
 //! registers, loaded with the colours around each of its routines.
 
+use crate::debug_info::DebugInfo;
 use crate::foreign_abi::{Convention, ForeignArg, Move, Place, StructResult};
 use crate::gc_codegen::production::thread_offsets;
 use crate::gc_options::GcOptions;
@@ -26,8 +27,8 @@ use crate::machine::{
     ThreadRoutines,
 };
 use crate::{
-    Condition, DataLabel, GenerationalRuntime, NativeTarget, NativeTargetContext, Reg as R, Reloc,
-    RelocKind, RelocTarget, X64Runtime,
+    Condition, DataLabel, GenerationalRuntime, NativeArchitecture, NativeTarget,
+    NativeTargetContext, Reg as R, Reloc, RelocKind, RelocTarget, X64Runtime,
 };
 
 const SCRATCH: R = R::R12;
@@ -1707,7 +1708,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn rodata(&mut self) -> &mut Vec<u8> {
         &mut self.rodata
     }
-    fn into_executable(mut self) -> Vec<u8> {
+    fn into_executable(mut self, debug: DebugInfo) -> Vec<u8> {
         self.generator.emit_stack_overflow_abort_runtime();
         self.generator.emit_print_i64_runtime();
         self.generator.emit_windows_runtime();
@@ -1718,7 +1719,13 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         for (label, offset) in self.rodata_labels {
             asm.data_labels[label.0] = base + offset;
         }
-        crate::write_executable_for_target(Self::target(), self.generator.asm.finish())
+        let object = self.generator.asm.finish();
+        let code_len = object.text.len();
+        let mut image = crate::write_executable_for_target(Self::target(), object);
+        if !WINDOWS {
+            crate::elf::add_debug_info(&mut image, debug, NativeArchitecture::X86_64, code_len);
+        }
+        image
     }
 
     fn prepare_collector(

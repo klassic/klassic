@@ -15,6 +15,7 @@
 //! - No operation changes a register it was not given, except as documented.
 
 use crate::NativeTarget;
+use crate::debug_info::DebugInfo;
 use crate::foreign_abi::{Convention, ForeignArg, StructResult};
 use crate::gc_codegen::production::{Data, Labels, MutatorHooks};
 use crate::gc_options::GcOptions;
@@ -806,8 +807,9 @@ pub(crate) trait Machine: Sized {
 
     /// Constant data emitted so far.
     fn rodata(&mut self) -> &mut Vec<u8>;
-    /// Resolve every branch and wrap the program in an executable file.
-    fn into_executable(self) -> Vec<u8>;
+    /// Resolve every branch and wrap the program in an executable file, with
+    /// `debug` where the format has a place for it.
+    fn into_executable(self, debug: DebugInfo) -> Vec<u8>;
 
     // ---- the collectors
 
