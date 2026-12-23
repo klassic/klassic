@@ -889,6 +889,7 @@ fn resolve_program(
 ) -> Result<Expr, Diagnostic> {
     let prelude_offset = view.prelude_byte_offset;
     let expr = parse_source(source)?;
+    require_module_header(&expr)?;
     // An entry of the REPL may declare a name again.
     if view.source.name() != REPL_SOURCE {
         duplicates::reject_duplicates(&expr, prelude_offset)?;
@@ -1156,6 +1157,22 @@ fn module_own_names(parsed: &Expr) -> Vec<String> {
         _ => None,
     }));
     names
+}
+
+/// Reject `private` in a file that is no module.
+fn require_module_header(parsed: &Expr) -> Result<(), Diagnostic> {
+    let items = match parsed {
+        Expr::Block { expressions, .. } => expressions.as_slice(),
+        single => std::slice::from_ref(single),
+    };
+    match items.first() {
+        Some(Expr::ModuleHeader { name, span, .. }) if name.is_empty() => Err(Diagnostic::parse(
+            *span,
+            "`private` hides a definition of a module, and this file has no `module name` on \
+             its first line",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// What a module defines with `private`.
@@ -1944,6 +1961,7 @@ fn inline_module_imports(
         let file = SourceFile::new(name, text);
         let base = view.add_module(file.clone());
         let parsed = parse_source_at(&file, base)?;
+        require_module_header(&parsed)?;
         duplicates::reject_duplicates(&parsed, base)?;
         let parsed = rewrite_expression(parsed);
         view.note_functions(&parsed);

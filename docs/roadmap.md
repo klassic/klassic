@@ -16,9 +16,7 @@ useful first.
    of `Double` about 9 times as long as C compiled with `-O1`: every variable
    lives in memory, and each access to an array looks its storage up again.
 2. **Tools**: documentation from comments, choosing tests by name, coverage.
-3. **A compatibility policy**: what may change in which release, and a changelog
-   that names each incompatible change.
-4. **Debuggers and profilers** on macOS and Windows, and the values of
+3. **Debuggers and profilers** on macOS and Windows, and the values of
    variables in them: programs for Linux carry the names of functions and the
    lines of the source.
 

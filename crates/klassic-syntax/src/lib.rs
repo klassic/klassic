@@ -269,6 +269,8 @@ pub enum Expr {
     ModuleHeader {
         name: String,
         /// The definitions written with `private`, which only the module sees.
+        /// The name is empty if a file has such definitions and no header; the
+        /// span is then that of the first `private`.
         private: Vec<String>,
         span: Span,
     },
@@ -2019,14 +2021,19 @@ impl Parser {
                 Expr::ModuleHeader { private, .. } => Some(private),
                 _ => None,
             });
-            let Some(private) = header else {
-                return Err(Diagnostic::parse(
-                    at,
-                    "`private` hides a definition of a module, and this file has no \
-                     `module name` on its first line",
-                ));
-            };
-            *private = std::mem::take(&mut self.private);
+            let names = std::mem::take(&mut self.private);
+            match header {
+                Some(private) => *private = names,
+                // A part of a module can be laid out, but not compiled.
+                None => expressions.insert(
+                    0,
+                    Expr::ModuleHeader {
+                        name: String::new(),
+                        private: names,
+                        span: at,
+                    },
+                ),
+            }
         }
         Ok(match expressions.len() {
             0 => Expr::Unit { span: eof_span },

@@ -10,7 +10,10 @@ Releases are fully automated by `.github/workflows/release.yml`.
    `README.md`, `docs/book/src/getting-started/install.md`, and
    `docs/book/src/introduction.md` (the 0.3.0 bump missed the book
    files because nothing syncs them automatically).
-2. Write the release body at `docs/release-notes/<tag>.md` — the
+2. Rename `docs/release-notes/next.md`, which collects the changes since the
+   last release, to `docs/release-notes/<tag>.md`, and read it through. Its
+   incompatible changes decide which number goes up
+   ([Compatibility](book/src/reference/compatibility.md)). The
    `release-notes` workflow job sets it on the GitHub Release and
    fails if the file is missing.
 3. Tag and push:

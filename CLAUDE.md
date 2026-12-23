@@ -222,6 +222,9 @@ When adding syntax or semantics:
 - Default to ASCII in source and docs unless the file already justifies Unicode.
 - Prefer `rg` for source search.
 - The default build and runtime path is native Rust — keep it that way.
+- A change that can break a program or is worth knowing for its author goes into
+  `docs/release-notes/next.md` in the same pull request; the rules are in
+  `docs/book/src/reference/compatibility.md`.
 - Commit subjects: imperative mood, under ~72 characters. CI must be green on the
   Rust-native path.
 
