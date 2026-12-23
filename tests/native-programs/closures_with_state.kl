@@ -1,0 +1,46 @@
+import std.map
+import std.list
+
+def memo(f: ('a) => 'b): ('a) => 'b = {
+  mutable cache = %[]
+  (x) => {
+    if(!cache.containsKey(x)) cache = cache.put(x, f(x))
+    cache.get(x)
+  }
+}
+mutable calls = 0
+val square = memo((n: Int) => { calls += 1; n * n })
+println([square(3), square(3), square(4)])
+println(calls)
+val shout = memo((s: String) => s.toUpperCase() + "!")
+println(shout("a") + shout("b") + shout("a"))
+
+def collector() = {
+  mutable xs = []
+  (x: Int) => { xs = [x] + xs; xs }
+}
+val collect = collector()
+collect(1)
+println(collect(3))
+
+def memoNamed(f: (Int) => Int): (Int) => Int = {
+  mutable cache: Map<Int, Int> = %[]
+  def g(x: Int): Int = {
+    if(!cache.containsKey(x)) cache = cache.put(x, f(x))
+    cache.get(x)
+  }
+  g
+}
+val twice = memoNamed((n) => n * 2)
+println(twice(4) + twice(4))
+
+def seen(): (String) => Boolean = {
+  mutable names = %()
+  (name) => {
+    val known = names.contains(name)
+    names = names.add(name)
+    known
+  }
+}
+val again = seen()
+println([again("x"), again("y"), again("x")])

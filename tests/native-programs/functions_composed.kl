@@ -1,0 +1,52 @@
+import std.list
+import std.array
+
+val steps: List<(Int) => Int> = [(x) => x + 1, (x) => x * 10, (x) => x + 100, (x) => x - 7, (x) => x * 7 - 1]
+
+// A variable that holds the functions put together so far.
+def looped(fs: List<(Int) => Int>): (Int) => Int = {
+  mutable all: (Int) => Int = (x) => x
+  foreach(f in fs) { val before = all; all = (x) => f(before(x)) }
+  all
+}
+println(looped(steps)(4))
+
+def unannotated(fs: List<(Int) => Int>) = {
+  mutable all = (x: Int) => x
+  foreach(f in fs) { val before = all; all = (x) => f(before(x)) }
+  all
+}
+println(unannotated(steps)(4))
+
+// Folds, as a function and as a method.
+def folded(fs: List<('a) => 'a>): ('a) => 'a = fs.foldLeft((x) => x, (done, f) => (x) => f(done(x)))
+println(folded(steps)(4))
+println(folded([(s: String) => s + "!", (s: String) => "<" + s + ">"])("hi"))
+println(foldLeft(steps)((x) => x)((done, f) => (x) => f(done(x)))(4))
+println(Array#fromList(steps).foldLeft((x) => x, (done, f) => (x) => f(done(x)))(4))
+
+// Recursion.
+def composed(fs: List<(Int) => Int>): (Int) => Int = fs match {
+  case [] => (x) => x
+  case [f,...rest] => { val after = composed(rest); (x) => after(f(x)) }
+}
+println(composed(steps)(4))
+def times(n: Int, f: (Int) => Int): (Int) => Int = if(n == 0) (x) => x else { val rest = times(n - 1, f); (x) => rest(f(x)) }
+println(times(10, (x) => x * 2)(1))
+
+// Middleware around a handler that takes and gives strings.
+val around: List<((String) => String) => (String) => String> = [
+  (next) => (request) => "[" + next(request) + "]",
+  (next) => (request) => next(request + "?"),
+]
+val handler = around.foldLeft((request: String) => "got " + request, (next, wrap) => wrap(next))
+println(handler("x"))
+
+// Listeners put in from a function.
+mutable listeners = []
+def listen(f: (Int) => Unit) = { listeners = [f] + listeners }
+mutable heard = 0
+listen((n) => { heard += n })
+listen((n) => println("heard #{n}"))
+foreach(l in listeners) l(5)
+println(heard)

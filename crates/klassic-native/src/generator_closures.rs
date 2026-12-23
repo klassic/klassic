@@ -26,6 +26,8 @@ use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
 const FUNCTION_PREFIX: &str = "$closure";
 const OPEN_PREFIX: &str = "$open";
 const SELF: &str = "$self";
+/// How a function without a name of its own prints.
+const FUNCTION_TEXT: &str = "<function>";
 const IS: &str = "__closure_is";
 const CLOSURE_ID: &str = "__closure_id";
 const CAPTURE: &str = "__closure_capture";
@@ -58,7 +60,7 @@ fn open_index(id: u32) -> usize {
 }
 
 /// The parameter types and the result type that `(A, B) => C` names.
-fn function_type_parts(text: &str) -> Option<(Vec<&str>, &str)> {
+pub(crate) fn function_type_parts(text: &str) -> Option<(Vec<&str>, &str)> {
     let inner = text.trim().strip_prefix('(')?;
     let mut depth = 0usize;
     let mut start = 0;
@@ -304,7 +306,7 @@ impl<M: Machine> Emitter<M> {
         {
             format!("<builtin:{target}>")
         } else {
-            "<function>".to_owned()
+            FUNCTION_TEXT.to_owned()
         }
     }
 
@@ -318,13 +320,13 @@ impl<M: Machine> Emitter<M> {
     ) -> Option<ValueType> {
         match expr {
             Expr::Lambda { params, body, .. } => {
-                self.closure_type(params, body, "<function>", locals, depth)
+                self.closure_type(params, body, FUNCTION_TEXT, locals, depth)
             }
             Expr::Identifier { name, .. } => {
                 if let Some(index) = self.lookup_lambda(name) {
                     let (params, body) = self.lambdas[index].clone();
                     return self.in_lambda_scope(index, |emitter| {
-                        emitter.closure_type(&params, &body, "<function>", &[], depth)
+                        emitter.closure_type(&params, &body, FUNCTION_TEXT, &[], depth)
                     })?;
                 }
                 let (params, body) = self.lambda_argument(expr)?;
@@ -340,14 +342,14 @@ impl<M: Machine> Emitter<M> {
         let span = expr.span();
         match expr {
             Expr::Lambda { params, body, .. } => {
-                self.emit_closure(params, body, "<function>", span)
+                self.emit_closure(params, body, FUNCTION_TEXT, span)
             }
             Expr::Identifier { name, .. } => {
                 if let Some(index) = self.lookup_lambda(name) {
                     let (params, body) = self.lambdas[index].clone();
                     return self
                         .in_lambda_scope(index, |emitter| {
-                            emitter.emit_closure(&params, &body, "<function>", span)
+                            emitter.emit_closure(&params, &body, FUNCTION_TEXT, span)
                         })
                         .unwrap_or_else(|| {
                             Err(unsupported(span, "this function outside where it was made"))
@@ -566,15 +568,43 @@ impl<M: Machine> Emitter<M> {
     /// The dispatchers, once every member is known: x0 = the function value,
     /// x1 = its lambda's number, then the arguments.
     pub(super) fn emit_open_dispatchers(&mut self) {
-        for open in &self.open_functions {
+        let open_functions = std::mem::take(&mut self.open_functions);
+        for open in &open_functions {
             self.asm.bind(open.dispatcher);
             for &(id, label) in &open.members {
                 self.asm.mov_imm64(Reg::X12, u64::from(id));
                 self.asm.cmp_reg(Reg::X1, Reg::X12);
                 self.asm.branch(label, BranchKind::Conditional(Cond::Eq));
             }
-            self.asm.ret();
+            // Every function that gets here has been made a member.
+            self.emit_runtime_error("internal error: a function the compiler lost track of");
         }
+        self.open_functions = open_functions;
+    }
+
+    /// The text of the lambda whose number is in x0, in the image: any of
+    /// them can be the one an open function is.
+    pub(super) fn emit_function_text_routine(&mut self) {
+        let Some(entry) = self.function_text_label else {
+            return;
+        };
+        self.asm.bind(entry);
+        for (id, closure) in self.closures.iter().enumerate() {
+            if closure.text == FUNCTION_TEXT {
+                continue;
+            }
+            let next = self.asm.new_label();
+            self.asm.mov_imm64(Reg::X1, id as u64);
+            self.asm.cmp_reg(Reg::X0, Reg::X1);
+            self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
+            let text = self.asm.intern_string_object(&closure.text);
+            self.asm.load_rodata_address(Reg::X0, text);
+            self.asm.ret();
+            self.asm.bind(next);
+        }
+        let text = self.asm.intern_string_object(FUNCTION_TEXT);
+        self.asm.load_rodata_address(Reg::X0, text);
+        self.asm.ret();
     }
 
     /// The type of a call to one of this module's primitives.
@@ -821,15 +851,20 @@ impl<M: Machine> Emitter<M> {
 
     /// The text of the function value in x0, as a string.
     pub(super) fn emit_closure_to_str(&mut self, set: ClosureSet) {
+        if set.iter().any(|id| is_open(*id)) {
+            let entry = match self.function_text_label {
+                Some(entry) => entry,
+                None => *self.function_text_label.insert(self.asm.new_label()),
+            };
+            self.emit_gc_load_ptr(Reg::X0, 0);
+            self.emit_unbox_scalar();
+            self.asm.branch(entry, BranchKind::Link);
+            self.emit_heap_string_copy();
+            return;
+        }
         let texts: Vec<(u32, String)> = set
             .iter()
-            .map(|id| {
-                let text = match self.closures.get(*id as usize) {
-                    Some(closure) => closure.text.clone(),
-                    None => "<function>".to_owned(),
-                };
-                (*id, text)
-            })
+            .map(|id| (*id, self.closures[*id as usize].text.clone()))
             .collect();
         let first = texts[0].1.clone();
         if texts.iter().all(|(_, text)| *text == first) {

@@ -5553,6 +5553,26 @@ impl TypeChecker {
         Ok(Type::Unit)
     }
 
+    fn record_method_use(&mut self, receiver: &Type, name: &str, span: Span, ty: &Type) {
+        if self.function_uses.is_none() {
+            return;
+        }
+        let Type::Function(params, result) = ty else {
+            return;
+        };
+        let params = std::iter::once(receiver.clone()).chain(params.iter().cloned());
+        self.method_uses.push(RecordedUse {
+            enclosing_def: self.current_top_level_def.clone(),
+            name: name.to_string(),
+            span,
+            ty: Type::Function(params.collect(), result.clone()),
+            generic: true,
+            constrained: false,
+            open_methods: false,
+            local: false,
+        });
+    }
+
     /// The type of `target.field`, a method or a field. `written_here` says
     /// whether that stands at `span`, not in a function used there.
     fn member_type(
@@ -5564,26 +5584,17 @@ impl TypeChecker {
     ) -> Result<Type, Diagnostic> {
         self.select_method(None);
         if let Some(method_type) = self.builtin_value_method_type(target_type, field) {
+            // What a fold builds up can be a function, whose type the native
+            // compiler needs.
+            if written_here && field == "foldLeft" {
+                self.record_method_use(target_type, field, span, &method_type);
+            }
             return Ok(method_type);
         }
         if let Some(method_type) = self.user_extension_method_type(target_type, field, span) {
             self.select_method(Some((target_type, field)));
-            if written_here
-                && self.function_uses.is_some()
-                && !self.in_extension
-                && let Type::Function(params, result) = &method_type
-            {
-                let params = std::iter::once(target_type.clone()).chain(params.iter().cloned());
-                self.method_uses.push(RecordedUse {
-                    enclosing_def: self.current_top_level_def.clone(),
-                    name: field.to_string(),
-                    span,
-                    ty: Type::Function(params.collect(), result.clone()),
-                    generic: true,
-                    constrained: false,
-                    open_methods: false,
-                    local: false,
-                });
+            if written_here && !self.in_extension {
+                self.record_method_use(target_type, field, span, &method_type);
             }
             return Ok(method_type);
         }
@@ -6669,61 +6680,41 @@ fn parse_type_annotation_with_named_vars(
     }
 }
 
-fn split_function_type(text: &str) -> Option<(String, String)> {
-    let mut paren = 0usize;
-    let mut angle = 0usize;
-    let chars = text.char_indices().collect::<Vec<_>>();
-    let mut index = 0usize;
-    while index + 1 < chars.len() {
-        let (_, ch) = chars[index];
+/// The characters of a type annotation that stand outside every bracket.
+/// The `>` of an arrow closes nothing.
+fn outside_brackets(text: &str) -> Vec<(usize, char)> {
+    let mut depth = 0usize;
+    let mut before = ' ';
+    let mut outside = Vec::new();
+    for (index, ch) in text.char_indices() {
+        let arrow = ch == '>' && matches!(before, '=' | '-');
         match ch {
-            '(' => paren += 1,
-            ')' => paren = paren.saturating_sub(1),
-            '<' => angle += 1,
-            '>' => angle = angle.saturating_sub(1),
-            '=' if paren == 0 && angle == 0 && chars[index + 1].1 == '>' => {
-                let left = text[..chars[index].0].trim().to_string();
-                let right = text[chars[index + 1].0 + 1..].trim().to_string();
-                return Some((left, right));
-            }
-            // Accept the thin arrow `->` as an alias for `=>` in type
-            // annotations, so `(Int) -> Int` parses as a function type
-            // instead of an opaque Named type (`-` never appears in an
-            // annotation except as part of `->`).
-            '-' if paren == 0 && angle == 0 && chars[index + 1].1 == '>' => {
-                let left = text[..chars[index].0].trim().to_string();
-                let right = text[chars[index + 1].0 + 1..].trim().to_string();
-                return Some((left, right));
-            }
+            '(' | '<' | '{' => depth += 1,
+            ')' | '>' | '}' if !arrow => depth = depth.saturating_sub(1),
+            _ if depth == 0 => outside.push((index, ch)),
             _ => {}
         }
-        index += 1;
+        before = ch;
     }
-    None
+    outside
+}
+
+/// The two sides of the first `=>`, or of its alias `->`.
+fn split_function_type(text: &str) -> Option<(String, String)> {
+    let (arrow, _) = outside_brackets(text)
+        .into_iter()
+        .find(|(index, ch)| *ch == '>' && text[..*index].ends_with(['=', '-']))?;
+    Some((
+        text[..arrow - 1].trim().to_string(),
+        text[arrow + 1..].trim().to_string(),
+    ))
 }
 
 fn split_top_level(text: &str, separator: char) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut start = 0usize;
-    let mut paren = 0usize;
-    let mut angle = 0usize;
-    for (index, ch) in text.char_indices() {
-        match ch {
-            '(' => paren += 1,
-            ')' => paren = paren.saturating_sub(1),
-            '<' => angle += 1,
-            '>' => angle = angle.saturating_sub(1),
-            _ if ch == separator && paren == 0 && angle == 0 => {
-                parts.push(text[start..index].trim().to_string());
-                start = index + ch.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    if start < text.len() {
-        parts.push(text[start..].trim().to_string());
-    }
-    parts.into_iter().filter(|part| !part.is_empty()).collect()
+    split_top_level_multi(text, &[separator])
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect()
 }
 
 fn parse_named_generic_args(
@@ -6794,22 +6785,10 @@ fn parse_structural_row(text: &str, named: &mut HashMap<String, Type>, next_var:
 fn split_top_level_multi(text: &str, separators: &[char]) -> Vec<String> {
     let mut parts = Vec::new();
     let mut start = 0usize;
-    let mut paren = 0usize;
-    let mut angle = 0usize;
-    let mut brace = 0usize;
-    for (index, ch) in text.char_indices() {
-        match ch {
-            '(' => paren += 1,
-            ')' => paren = paren.saturating_sub(1),
-            '<' => angle += 1,
-            '>' => angle = angle.saturating_sub(1),
-            '{' => brace += 1,
-            '}' => brace = brace.saturating_sub(1),
-            _ if separators.contains(&ch) && paren == 0 && angle == 0 && brace == 0 => {
-                parts.push(text[start..index].trim().to_string());
-                start = index + ch.len_utf8();
-            }
-            _ => {}
+    for (index, ch) in outside_brackets(text) {
+        if separators.contains(&ch) {
+            parts.push(text[start..index].trim().to_string());
+            start = index + ch.len_utf8();
         }
     }
     if start < text.len() {
@@ -6819,27 +6798,13 @@ fn split_top_level_multi(text: &str, separators: &[char]) -> Vec<String> {
 }
 
 fn split_label_annotation(text: &str) -> Option<(String, String)> {
-    let mut paren = 0usize;
-    let mut angle = 0usize;
-    let mut brace = 0usize;
-    for (index, ch) in text.char_indices() {
-        match ch {
-            '(' => paren += 1,
-            ')' => paren = paren.saturating_sub(1),
-            '<' => angle += 1,
-            '>' => angle = angle.saturating_sub(1),
-            '{' => brace += 1,
-            '}' => brace = brace.saturating_sub(1),
-            ':' if paren == 0 && angle == 0 && brace == 0 => {
-                return Some((
-                    text[..index].trim().to_string(),
-                    text[index + 1..].trim().to_string(),
-                ));
-            }
-            _ => {}
-        }
-    }
-    None
+    let (colon, _) = outside_brackets(text)
+        .into_iter()
+        .find(|(_, ch)| *ch == ':')?;
+    Some((
+        text[..colon].trim().to_string(),
+        text[colon + 1..].trim().to_string(),
+    ))
 }
 
 fn substitute_generics(ty: &Type, substitutions: &HashMap<String, Type>) -> Type {

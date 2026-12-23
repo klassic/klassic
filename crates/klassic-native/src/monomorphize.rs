@@ -22,6 +22,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::expr_walk::assigned_by_functions;
+use crate::generator::function_type_parts;
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, MatchArm, Pattern, StringPart, TypeAnnotation};
 use klassic_types::{
@@ -211,7 +212,7 @@ pub(crate) fn specialize_and_lower_numerics(expr: Expr) -> Result<Expr, Diagnost
     let mut declared = HashSet::new();
     collect_declared(&mut expr, &mut declared);
     numeric::mark_unsupported_uses(&mut expr, &uses.functions, &declared);
-    annotate_new_arrays(&mut expr, &uses.functions);
+    annotate_start_values(&mut expr, &uses);
     let resolved = match &expr {
         Expr::Block { expressions, .. } => resolved_methods(&extension_methods(expressions)),
         _ => HashSet::new(),
@@ -224,10 +225,13 @@ pub(crate) fn specialize_and_lower_numerics(expr: Expr) -> Result<Expr, Diagnost
 /// The builtins that make an array.
 const ARRAY_MAKERS: [&str; 3] = ["Array#new", "Array#empty", "Array#fromList"];
 
+const FOLD: &str = "foldLeft";
+
 /// Turn `Array#empty()` into `{ val $new: Array<Int> = Array#empty(); $new }`,
 /// and likewise the other ways to make an array: what is put into it later
-/// can say more about the element type than what it starts with.
-fn annotate_new_arrays(expr: &mut Expr, uses: &[FunctionUse]) {
+/// can say more about the element type than what it starts with. The same goes
+/// for the start value of a `foldLeft` that builds up a function.
+fn annotate_start_values(expr: &mut Expr, uses: &ProgramUses) {
     fn visit(
         expr: &mut Expr,
         enclosing: Option<&str>,
@@ -239,12 +243,33 @@ fn annotate_new_arrays(expr: &mut Expr, uses: &[FunctionUse]) {
         };
         let enclosing = own.as_deref().or(enclosing);
         expr.for_each_child_mut(&mut |child| visit(child, enclosing, types));
-        let Expr::Call { callee, span, .. } = &*expr else {
+        let Expr::Call {
+            callee,
+            arguments,
+            span,
+        } = &mut *expr
+        else {
             return;
         };
-        let Expr::Identifier { name, span: at } = callee.as_ref() else {
+        let (callee, start) = match callee.as_ref() {
+            Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Identifier { .. }) => {
+                (callee, arguments.first_mut())
+            }
+            Expr::FieldAccess { .. } => (&*callee, arguments.first_mut()),
+            _ => (&*callee, None),
+        };
+        let (Expr::Identifier { name, span: at }
+        | Expr::FieldAccess {
+            field: name,
+            span: at,
+            ..
+        }) = callee.as_ref()
+        else {
             return;
         };
+        if (name == FOLD) != start.is_some() {
+            return;
+        }
         let span = *span;
         let site = (
             enclosing.map(str::to_owned),
@@ -255,11 +280,16 @@ fn annotate_new_arrays(expr: &mut Expr, uses: &[FunctionUse]) {
             return;
         };
         const NEW: &str = "$new";
+        let mutable = start.is_some();
+        let expr = match start {
+            Some(start) => start,
+            None => expr,
+        };
         let made = std::mem::replace(expr, crate::en_ident(NEW, span));
         *expr = crate::en_block(
             vec![
                 Expr::VarDecl {
-                    mutable: false,
+                    mutable,
                     name: NEW.to_owned(),
                     annotation: Some(TypeAnnotation {
                         text: text.clone(),
@@ -274,10 +304,23 @@ fn annotate_new_arrays(expr: &mut Expr, uses: &[FunctionUse]) {
         );
     }
     let mut types: HashMap<DeclarationSite, Option<String>> = HashMap::new();
-    for usage in uses {
-        if !ARRAY_MAKERS.contains(&usage.name.as_str()) {
+    for usage in uses.functions.iter().chain(&uses.methods) {
+        let made = if ARRAY_MAKERS.contains(&usage.name.as_str()) {
+            usage.result.clone()
+        } else if usage.name == FOLD
+            && let Some(start) = match usage.params.as_slice() {
+                // `foldLeft(xs)` takes the start value next, the method has
+                // it behind the receiver.
+                [_] => function_type_parts(&usage.result).map(|(start, _)| start.concat()),
+                [_, start, _] => Some(start.clone()),
+                _ => None,
+            }
+            && start.contains("=>")
+        {
+            start
+        } else {
             continue;
-        }
+        };
         let site = (
             usage.enclosing_def.clone(),
             usage.name.clone(),
@@ -286,11 +329,11 @@ fn annotate_new_arrays(expr: &mut Expr, uses: &[FunctionUse]) {
         types
             .entry(site)
             .and_modify(|known| {
-                if known.as_ref() != Some(&usage.result) {
+                if known.as_ref() != Some(&made) {
                     *known = None;
                 }
             })
-            .or_insert(Some(usage.result.clone()));
+            .or_insert(Some(made.clone()));
     }
     if !types.is_empty() {
         visit(expr, None, &types);
@@ -355,9 +398,9 @@ fn specialize_with(
 /// Which variables get their type written into the declaration.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Annotate {
-    /// Each `mutable` collection or generic enum. `mutable xs = []` does not
-    /// say what the list holds, and a loop can read it above the assignment
-    /// that does.
+    /// Each `mutable` collection, generic enum or function. `mutable xs = []`
+    /// does not say what the list holds, and a loop can read it above the
+    /// assignment that does.
     MutableCollections,
     /// All in a declaration with local functions, which are passed what they
     /// read. Without a type for the parameter, `x >> 1` would take an `Int`.
@@ -366,11 +409,12 @@ enum Annotate {
 
 impl Annotate {
     fn wants(self, mutable: bool, annotation: &str) -> bool {
-        !annotation.contains("=>")
-            && match self {
-                Self::MutableCollections => mutable && annotation.contains('<'),
-                Self::AroundLocalFunctions => true,
+        match self {
+            Self::MutableCollections => {
+                mutable && (annotation.contains('<') || annotation.contains("=>"))
             }
+            Self::AroundLocalFunctions => !annotation.contains("=>"),
+        }
     }
 
     fn is_for(self, declaration: &mut Expr) -> bool {
@@ -498,6 +542,18 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
         &mut array_users,
         &mut array_methods,
     );
+    // Worth a copy when it answers with a function: a fold has to know the
+    // type of the function it builds up.
+    let mut folders: HashMap<&str, &Expr> = HashMap::new();
+    let mut folding_methods: HashSet<&str> = HashSet::from([FOLD]);
+    add_generic_callers(
+        expressions,
+        &extensions,
+        &[FOLD],
+        &mut folders,
+        &mut folding_methods,
+    );
+    let builds_function = |usage: &FunctionUse| usage.result.contains("=>");
     // What a method call means, and answers, depends on the receiver.
     let open: HashSet<&str> = uses
         .functions
@@ -514,7 +570,15 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
         .collect();
     let mut methods = array_methods.clone();
     candidates.extend(array_users.iter().map(|(name, def)| (*name, *def)));
-    if candidates.is_empty() && sized_candidates.is_empty() && methods.is_empty() {
+    if candidates.is_empty()
+        && sized_candidates.is_empty()
+        && methods.is_empty()
+        && !uses
+            .functions
+            .iter()
+            .chain(&uses.methods)
+            .any(builds_function)
+    {
         return None;
     }
     add_generic_callers(expressions, &extensions, &[], &mut candidates, &mut methods);
@@ -531,6 +595,11 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
             sized_candidates
                 .get(usage.name.as_str())
                 .filter(|_| usage.generic_at_sized_type)
+                .or_else(|| {
+                    folders
+                        .get(usage.name.as_str())
+                        .filter(|_| builds_function(usage))
+                })
         });
         let Some(original) = candidate else {
             continue;
@@ -587,7 +656,8 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
     }
     let mut method_copies = Vec::new();
     for usage in &uses.methods {
-        if !methods.contains(usage.name.as_str())
+        let folds = builds_function(usage) && folding_methods.contains(usage.name.as_str());
+        if (!methods.contains(usage.name.as_str()) && !folds)
             || (usage.constrained
                 && !usage.generic_at_sized_type
                 && !array_methods.contains(usage.name.as_str()))

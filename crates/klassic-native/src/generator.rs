@@ -64,6 +64,7 @@ mod os_linux;
 pub(crate) use asm::Assembler as Arm64;
 use asm::*;
 use generator_calls::{GlobalUses, Hidden, global_name};
+pub(crate) use generator_closures::function_type_parts;
 use generator_closures::{
     ClosureDef, ClosureSet, OpenFunctions, is_closure_function, merge_closure_sets,
 };
@@ -668,6 +669,7 @@ fn split_structural_record_fields(text: &str) -> Option<Vec<(String, String)>> {
                 depth += 1;
                 current.push(ch);
             }
+            '>' if current.ends_with('=') => current.push(ch),
             '}' | '>' | ')' | ']' => {
                 depth = depth.saturating_sub(1);
                 current.push(ch);
@@ -1209,6 +1211,10 @@ struct Emitter<M: Machine> {
     uses_attempt: bool,
     foreign: generator_ffi::ForeignState<M>,
     open_functions: Vec<OpenFunctions>,
+    /// Whether an annotation being read is that of a `held_type`.
+    open_annotations: bool,
+    /// Where `emit_function_text_routine` goes, once something calls it.
+    function_text_label: Option<Label>,
     recover: Option<RecoverRoutines>,
     /// `--gc=legacy`: the pointer to the innermost record to come back to.
     recover_cell: Option<Address<M>>,
@@ -1328,7 +1334,7 @@ struct Emitter<M: Machine> {
     enum_type_params: Vec<Vec<String>>,
     /// Interned shapes for applied generic enums, keyed by the enum and its
     /// type arguments, so `Chain<Int>` is one shape however often it is named.
-    applied_enum_shapes: HashMap<(usize, Vec<String>), u32>,
+    applied_enum_shapes: HashMap<(usize, bool, Vec<String>), u32>,
     /// Frame slots that a `match` has already been compiled against. Widening
     /// one of those in place would be wrong -- the match decided which arms
     /// were reachable from the shape it saw -- so those assignments are still
@@ -1537,8 +1543,22 @@ impl<M: Machine> Emitter<M> {
             "Set<Bool>" => Ok(ValueType::Set(ListElem::Bool)),
             "Set<String>" => Ok(ValueType::Set(ListElem::Str)),
             "Unit" => Ok(ValueType::Unit),
-            other => Err(unsupported(span, &format!("type annotation `{other}`"))),
+            other => match self.open_annotations {
+                true => self.open_functions_type(other, span),
+                false => None,
+            }
+            .ok_or_else(|| unsupported(span, &format!("type annotation `{other}`"))),
         }
+    }
+
+    /// The type `text` names for what changes while the program runs. A
+    /// function in it can be any function of its type: which lambdas end up
+    /// there is not known where the first one is put in or called.
+    fn held_type(&mut self, text: &str, span: Span) -> Option<ValueType> {
+        let outer = std::mem::replace(&mut self.open_annotations, true);
+        let ty = self.annotation_type(text, span);
+        self.open_annotations = outer;
+        ty.ok()
     }
 
     /// Intern a structural record shape, reusing an existing entry so
@@ -1610,9 +1630,9 @@ impl<M: Machine> Emitter<M> {
         for fields in &annotations {
             let mut typed = Vec::with_capacity(fields.len());
             for annotation in fields {
-                match self.annotation_type(annotation, span) {
-                    Ok(ty) => typed.push(ty),
-                    Err(_) => {
+                match self.held_type(annotation, span) {
+                    Some(ty) => typed.push(ty),
+                    None => {
                         // A payload this backend cannot name: leave the shape
                         // unfilled and let the constructor report it.
                         self.canonical_enum_shapes[enum_index] = None;
@@ -1648,10 +1668,28 @@ impl<M: Machine> Emitter<M> {
         if params.len() != arguments.len() {
             return None;
         }
-        let key = (enum_index, arguments.to_vec());
+        // An array changes in place, whoever asks for it. Without a function
+        // in it there is one instantiation: two that name themselves could
+        // not be told to be the same.
+        let open = self.is_array_enum(enum_index)
+            || (self.open_annotations && arguments.iter().any(|text| text.contains("=>")));
+        let key = (enum_index, open, arguments.to_vec());
         if let Some(shape) = self.applied_enum_shapes.get(&key) {
             return Some(*shape);
         }
+        let outer = std::mem::replace(&mut self.open_annotations, open);
+        let shape = self.new_enum_instance(key, &params, span);
+        self.open_annotations = outer;
+        shape
+    }
+
+    fn new_enum_instance(
+        &mut self,
+        key: (usize, bool, Vec<String>),
+        params: &[String],
+        span: Span,
+    ) -> Option<u32> {
+        let (enum_index, _, arguments) = key.clone();
         // Allocated empty and recorded first, so a payload that names this
         // very instantiation -- `Cons(head: 'a, tail: Chain<'a>)` -- finds it
         // instead of recursing forever.
@@ -1659,7 +1697,7 @@ impl<M: Machine> Emitter<M> {
         self.enum_shapes
             .push((enum_index, vec![Vec::new(); variants]));
         let shape = (self.enum_shapes.len() - 1) as u32;
-        self.applied_enum_shapes.insert(key, shape);
+        self.applied_enum_shapes.insert(key.clone(), shape);
         let annotations = self.enum_annotations[enum_index].clone();
         let mut payloads = Vec::with_capacity(annotations.len());
         for fields in &annotations {
@@ -1668,13 +1706,8 @@ impl<M: Machine> Emitter<M> {
                 // Substitute the arguments into the annotation, so both `a`
                 // and `Chain<a>` resolve. Whole identifiers only: a plain
                 // `replace` would rewrite the `a` inside `Char`.
-                let text = substitute_type_params(annotation.trim(), &params, arguments);
-                let function = if name == "Array" {
-                    self.open_functions_type(&text, span)
-                } else {
-                    None
-                };
-                match function.map_or_else(|| self.annotation_type(&text, span), Ok) {
+                let text = substitute_type_params(annotation.trim(), params, &arguments);
+                match self.annotation_type(&text, span) {
                     // A payload that is a lowered enum is stored as the bare
                     // pointer it is. Which enum it is only matters where the
                     // value is printed, and letting the distinction into a
@@ -1683,8 +1716,7 @@ impl<M: Machine> Emitter<M> {
                     // shapes of the same instantiation.
                     Ok(ty) => typed.push(ty),
                     Err(_) => {
-                        self.applied_enum_shapes
-                            .remove(&(enum_index, arguments.to_vec()));
+                        self.applied_enum_shapes.remove(&key);
                         return None;
                     }
                 }
@@ -1839,6 +1871,12 @@ impl<M: Machine> Emitter<M> {
         if !self.enum_is_generic[enum_index]
             && let Some(shape) = self.canonical_enum_shape(enum_index, span)
         {
+            // A function that goes into a payload becomes one of those a call
+            // of the payload can reach.
+            let declared = self.enum_shapes[shape as usize].1[tag].clone();
+            for (given, declared) in payload.into_iter().zip(declared) {
+                self.merge_types(given, declared);
+            }
             return Ok(ValueType::Enum(shape));
         }
         // A generic enum whose arguments this constructor pins down has a
@@ -1978,8 +2016,7 @@ impl<M: Machine> Emitter<M> {
         annotation: &klassic_syntax::TypeAnnotation,
         initial: ValueType,
     ) -> ValueType {
-        self.annotation_type(&annotation.text, annotation.span)
-            .ok()
+        self.held_type(&annotation.text, annotation.span)
             .and_then(|declared| self.merge_types(initial, declared))
             .unwrap_or(initial)
     }
@@ -2534,8 +2571,7 @@ impl<M: Machine> Emitter<M> {
         // The body's reads have to see what the body's writes will make of a
         // binding, because every turn after the first reads what the previous
         // one wrote.
-        self.widen_loop_mutables(body);
-        self.statement(body)?;
+        self.loop_body(body)?;
         self.pop_binding_scopes();
         let roots = self.scope_root_counts.pop().expect("emitter root scope");
         self.drop_frame_roots(roots);
@@ -2583,8 +2619,7 @@ impl<M: Machine> Emitter<M> {
             .last_mut()
             .expect("emitter scope")
             .insert(binding.to_string(), (element, ValueType::Int));
-        self.widen_loop_mutables(body);
-        self.statement(body)?;
+        self.loop_body(body)?;
         self.pop_binding_scopes();
         let roots = self.scope_root_counts.pop().expect("emitter root scope");
         self.drop_frame_roots(roots);
@@ -3253,7 +3288,7 @@ impl<M: Machine> Emitter<M> {
                 for (argument, (_, expected)) in arguments.iter().zip(fields.iter()) {
                     let ty = self.expression(argument)?;
                     let ty = self.unbox_nullable_for(ty, *expected);
-                    if !assignable(ty, *expected) {
+                    if !self.fits(ty, *expected) {
                         return Err(unsupported(argument.span(), "a record field of this type"));
                     }
                     if is_boxed_scalar(ty) {
@@ -7858,7 +7893,7 @@ impl<M: Machine> Emitter<M> {
     /// Stop the program with `message`, placed at the expression being
     /// emitted. It is written like any other program output (blocked when
     /// mutators can spawn), then the process exits.
-    fn emit_runtime_error(&mut self, message: &str) {
+    pub(super) fn emit_runtime_error(&mut self, message: &str) {
         let prefix = self.source.error_prefix(self.error_site.span);
         let line = format!("{prefix}{message}\n");
         self.emit_raise_text(message);
@@ -10535,7 +10570,7 @@ impl<M: Machine> Emitter<M> {
                         && let Some(mut ty) = self.static_type_under(value, locals, depth + 1)
                     {
                         if let Some(annotation) = annotation
-                            && self.array_element(ty).is_some()
+                            && (*mutable || self.array_element(ty).is_some())
                         {
                             ty = self.declared_mutable_type(annotation, ty);
                         }
@@ -11808,7 +11843,7 @@ impl<M: Machine> Emitter<M> {
         }
         let folded = self.expression(body)?;
         let folded = self.unbox_nullable_for(folded, acc_ty);
-        if !assignable(folded, acc_ty) {
+        if !self.fits(folded, acc_ty) {
             return Err(unsupported(
                 body.span(),
                 "a fold whose accumulator changes type",
@@ -12777,6 +12812,65 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
+    /// Compile the body of a loop, whose turns read what earlier ones wrote.
+    fn loop_body(&mut self, body: &Expr) -> Result<(), Diagnostic> {
+        self.widen_loop_mutables(body);
+        let slots: HashMap<u32, (String, ValueType)> = self
+            .scopes
+            .iter()
+            .flatten()
+            .map(|(name, (slot, ty))| (*slot, (name.clone(), *ty)))
+            .collect();
+        self.statement(body)?;
+        // A call in the body picks from the functions known when it was
+        // compiled. One the body itself makes out of what the last turn left
+        // would be taken for one of those.
+        let changed = self.scopes.iter().flatten().find_map(|(_, (slot, now))| {
+            let (name, before) = slots.get(slot)?;
+            (before != now && self.more_functions(*before, *now, 0)).then_some(name)
+        });
+        match changed {
+            Some(name) => Err(unsupported(
+                body.span(),
+                &format!("a loop that builds up functions in `{name}`, whose type is not known"),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether a value of type `now` can hold a function that one of type
+    /// `before` could not.
+    fn more_functions(&self, before: ValueType, now: ValueType, depth: u32) -> bool {
+        let more = |before: &ValueType, now: &ValueType| {
+            before != now && self.more_functions(*before, *now, depth + 1)
+        };
+        let elements =
+            |before: ListElem, now: ListElem| more(&elem_value_type(before), &elem_value_type(now));
+        if depth > 8 {
+            return false;
+        }
+        match (before, now) {
+            (ValueType::Closure(before), ValueType::Closure(now)) => before != now,
+            (ValueType::List(before), ValueType::List(now))
+            | (ValueType::Set(before), ValueType::Set(now))
+            | (ValueType::Nullable(before), ValueType::Nullable(now)) => elements(before, now),
+            (ValueType::Map(_, before), ValueType::Map(_, now)) => elements(before, now),
+            (ValueType::Record(before), ValueType::Record(now)) => {
+                let fields = |record: u32| self.records[record as usize].fields.iter();
+                fields(before)
+                    .zip(fields(now))
+                    .any(|((_, before), (_, now))| more(before, now))
+            }
+            (ValueType::Enum(before), ValueType::Enum(now)) => {
+                let payloads = |shape: u32| self.enum_shapes[shape as usize].1.iter().flatten();
+                payloads(before)
+                    .zip(payloads(now))
+                    .any(|(before, now)| more(before, now))
+            }
+            _ => false,
+        }
+    }
+
     /// The generator's state cell, reserved on first use so a program that
     /// never asks for a random number carries no data section for one.
     fn emit_random_state_address(&mut self) {
@@ -13551,13 +13645,14 @@ impl<M: Machine> Emitter<M> {
                 let end_label = self.asm.new_label();
                 self.asm.bind(loop_label);
                 self.emit_gen_mutator_poll();
+                // The condition reads what the last turn assigned, too.
+                self.widen_loop_mutables(body);
                 let condition_ty = self.present_expression(condition)?;
                 if condition_ty != ValueType::Bool {
                     return Err(unsupported(condition.span(), "a non-Bool condition"));
                 }
                 self.asm.branch(end_label, BranchKind::CompareZero(Reg::X0));
-                self.widen_loop_mutables(body);
-                self.statement(body)?;
+                self.loop_body(body)?;
                 self.asm.branch(loop_label, BranchKind::Unconditional);
                 self.asm.bind(end_label);
                 Ok(())
@@ -13729,12 +13824,7 @@ fn collect_records<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
                 usable = false;
                 break;
             };
-            // Which functions a field can hold is up to the constructors.
-            if annotation.text.contains("=>") {
-                usable = false;
-                break;
-            }
-            let Ok(ty) = emitter.annotation_type(&annotation.text, *span) else {
+            let Some(ty) = emitter.held_type(&annotation.text, *span) else {
                 usable = false;
                 break;
             };
@@ -13828,9 +13918,16 @@ fn collect_functions<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
         // parameter types exist only at the call site, so it is compiled
         // once per distinct tuple of argument types (see
         // emit_generic_function_call).
-        let concrete_return = return_annotation
-            .as_ref()
-            .and_then(|annotation| emitter.annotation_type(&annotation.text, *span).ok());
+        let concrete_return = return_annotation.as_ref().and_then(|annotation| {
+            // What a function that calls itself answers with can hold a
+            // function it got from that call: the lambdas it can be have no
+            // end.
+            if crate::expr_walk::free_names(body).contains(name) {
+                emitter.held_type(&annotation.text, *span)
+            } else {
+                emitter.annotation_type(&annotation.text, *span).ok()
+            }
+        });
         if signature.len() != params.len() || concrete_return.is_none() {
             emitter.generic_functions.push(GenericFunction {
                 name: name.clone(),
@@ -14206,6 +14303,7 @@ fn emit_program_boxing<M: Machine + Default>(
         emitter.emit_member_string_routine(label);
     }
     emitter.emit_open_dispatchers();
+    emitter.emit_function_text_routine();
     emitter.emit_foreign_callbacks();
     emitter.emit_recover_routines();
     if let Some(label) = emitter.string_hash_label {

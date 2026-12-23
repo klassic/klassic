@@ -1,0 +1,41 @@
+import std.list
+record Handler { name: String; run: (Int) => Int }
+def wrap(h: #Handler, n: Int): #Handler = if(n == 0) h else wrap(#Handler(h.name + "'", (x) => h.run(x) + 1), n - 1)
+println(wrap(#Handler("h", (x) => x), 3).run(4))
+def recordLoop(n: Int): Int = {
+  mutable h = #Handler("h", (x) => x)
+  mutable i = 0
+  while(i < n) { val old = h; h = #Handler(old.name + "'", (x) => old.run(x) + 1); i += 1 }
+  h.run(4)
+}
+println(recordLoop(5))
+def optionLoop(n: Int): Int = {
+  mutable h = Some((x: Int) => x)
+  mutable i = 0
+  while(i < n) { val old = h; h = Some((x: Int) => old match { case Some(g) => g(x) + 1; case None => 0 }); i += 1 }
+  h match { case Some(g) => g(4); case None => 0 }
+}
+println(optionLoop(5))
+def listLoop(n: Int): Int = {
+  mutable h = [(x: Int) => x]
+  mutable i = 0
+  while(i < n) { val old = h; h = [(x: Int) => head(old)(x) + 1] + old; i += 1 }
+  head(h)(4)
+}
+println(listLoop(5))
+enum Step { case Done(value: Int); case Next(run: () => Step) }
+def countDown(n: Int): Step = if(n == 0) Done(42) else Next(() => countDown(n - 1))
+def finish(s: Step): Int = s match { case Done(v) => v; case Next(f) => finish(f()) }
+println(finish(countDown(1000)))
+enum Lazy { case End; case Cell(head: Int, tail: () => Lazy) }
+def from(n: Int): Lazy = Cell(n, () => from(n + 1))
+def takeL(s: Lazy, n: Int): List<Int> = if(n == 0) [] else s match { case End => []; case Cell(h, t) => [h] + takeL(t(), n - 1) }
+println(takeL(from(5), 4))
+mutable last = (x: Int) => x
+while(last(0) < 5) { val before = last; last = (x) => before(x) + 1 }
+println(last(10))
+// A builtin keeps its name wherever it is put.
+mutable cut = toUpperCase
+println(cut)
+cut = toLowerCase
+println("#{cut} #{cut("A")}")
