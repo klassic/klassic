@@ -1,0 +1,8 @@
+// A comma in the type of a parameter, and parameters on lines of their own.
+val sizes = (m: Map<Int, List<Int>>) => m.size()
+println(sizes(%[1: [2], 2: []]))
+val sum = (
+  a: Int,
+  b: Int
+) => a + b
+println(sum(1, 2))

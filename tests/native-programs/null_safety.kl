@@ -1,0 +1,101 @@
+import std.list
+import std.result
+
+// An empty collection is there; it is not null.
+val groups = %["empty": [], "full": [1 2]]
+println(groups.get("empty") == null)
+println(groups.get("none") == null)
+println(groups.get("empty"))
+println(groups.get("full"))
+println(groups.get("empty") == [])
+println(groups.get("empty") == groups.get("empty"))
+println(groups.get("none") == groups.get("empty"))
+
+def sizeIn(key: String): Int = {
+  val found = groups.get(key)
+  if(found == null) return -1
+  found.size()
+}
+println([sizeIn("empty") sizeIn("full") sizeIn("none")])
+
+def pick(which: Int): List<Int>? = if(which == 0) null else if(which == 1) [] else [which]
+foreach(which in [0 1 2]) {
+  println(pick(which) match {
+    case null => "nothing"
+    case [] => "empty"
+    case [x,...rest] => "#{x} and #{rest.size()} more"
+  })
+}
+
+// Lists, maps, sets and records of values that may be null.
+val rows: List<List<Int>?> = [null, [], [3]]
+println(rows)
+println(rows.map((row) => if(row == null) -1 else row.size()))
+println(rows.contains([]))
+println(rows.contains(null))
+val numbers: List<Int?> = [1, null, 3]
+println(numbers.contains(3))
+println(numbers.contains(null))
+println(numbers == [1, null, 3])
+val byName: Map<String, Set<Int>?> = %["a": null, "b": %(), "c": %(1)]
+println(byName)
+println(byName.get("b") == null)
+println(byName["c"])
+record Entry {
+  name: String?
+  tags: List<String>?
+}
+val entries = [#Entry(null, []), #Entry("x", null), #Entry("y", ["t"])]
+foreach(e in entries) {
+  if(e.name != null && e.tags != null) {
+    println(e.name.length() + e.tags.size())
+  } else {
+    println(e)
+  }
+}
+
+// What a condition says lasts until an assignment.
+mutable best: Int? = null
+foreach(n in [3 9 4]) {
+  if(best == null || n > best) { best = n }
+}
+println(best)
+mutable late = null
+late = "text"
+println(late.length())
+mutable kept: List<Int>? = []
+println(kept == null)
+kept = null
+println(kept == null)
+kept = [1]
+println(kept.size())
+
+def firstLong(words: List<String>): String? = {
+  foreach(word in words) { if(word.length() > 3) return word }
+  null
+}
+println(firstLong(["a" "bcdef"]))
+println(firstLong([]))
+def orElse(x: 'a?, other: 'a): 'a = if(x == null) other else x
+println(orElse(null, 3))
+println(orElse([], [1]))
+println(orElse(groups.get("none"), [7]))
+val operation: ((Int) => Int)? = (x) => x + 1
+if(operation != null) println(operation(3))
+val wide: Long? = 5
+if(wide != null) println(wide + 1L)
+val exact: List<UInt64?> = [18446744073709551615UL, null]
+println(exact)
+
+def search(xs, p) = if(xs.isEmpty()) null else if(p(xs.head())) xs.head() else search(xs.tail(), p)
+println(search([1 5 8], (x) => x > 4))
+println(search([1], (x) => x > 4))
+val pairs = [(1, null), (2, "b")]
+foreach((n, text) in pairs) {
+  println(text match {
+    case null => "#{n}: none"
+    case t => "#{n}: #{t.toUpperCase()}"
+  })
+}
+println(groups["full"])
+println(attempt(() => groups["none"]))

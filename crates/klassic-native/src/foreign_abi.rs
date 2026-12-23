@@ -12,6 +12,8 @@ pub(crate) enum CType {
     Double,
     /// `const char *`
     Text,
+    /// `const char *` as a result that tells `NULL` from an empty text.
+    TextOrNull,
     Unit,
     /// The record of this name, by value.
     Record(String),
@@ -27,6 +29,7 @@ impl CType {
             'l' => 8,
             'f' => return Some(Self::Single),
             'd' => return Some(Self::Double),
+            's' if letter == 'S' => return Some(Self::TextOrNull),
             's' => return Some(Self::Text),
             'v' => return Some(Self::Unit),
             _ => return None,

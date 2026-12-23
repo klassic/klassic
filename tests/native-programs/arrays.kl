@@ -62,7 +62,7 @@ def part2(): Unit = {
   println(first(build(2))[1])
   println(first(Array#fromList(["q"])))
   val m = %["k": Array#fromList([1 2])]
-  m.get("k").push(3)
+  m["k"].push(3)
   println(m)
   val s = %(Array#fromList([1]), Array#fromList([1]))
   println(s)

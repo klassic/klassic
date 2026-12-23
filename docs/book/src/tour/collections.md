@@ -68,8 +68,8 @@ println(xs[1])                  // 20
 
 `xs[i]` stops the program when there is no such element. It walks the list up
 to there; an [array](#arrays) answers at once. Maps are read by key,
-`ages["ann"]`, with `null` for a key that is not there, and `text[i]` is a
-character of a string.
+`ages["ann"]`, which stops the program for a key that is not there, and `text[i]`
+is a character of a string.
 
 ### Sorting, zipping, grouping
 
@@ -164,14 +164,15 @@ foreach(name in ages.keys()) {
 | `m.getOrElse(key, default)` | The value for `key`, or `default` if absent — typed as the value type |
 | `m.keys()` | The keys as `List<K>`, in insertion order |
 | `m.values()` | The values as `List<V>`, in insertion order |
-| `m.get(key)` | The value, or `null` if absent |
+| `m[key]` | The value; an error if absent |
+| `m.get(key)` | The value, or [`null`](./null.md) if absent |
 | `m.containsKey(key)` / `m.containsValue(value)` | Boolean |
 | `m.size()` / `m.isEmpty()` | Self-explanatory |
 
 `keys()` and `values()` return real lists, so they iterate with
 `foreach` and feed the `std.list` helpers. Reach for `getOrElse` over
-`get` when you have a sensible default — it keeps the result a plain
-value instead of a nullable one.
+`get` when you have a sensible default: its result is a plain value, while
+the one of `get` has to be tested for `null` before it can be used.
 
 ### Building and transforming maps
 

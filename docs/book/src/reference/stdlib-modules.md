@@ -669,7 +669,7 @@ import std.cli.{flag, option, positionals}
 
 val args = CommandLine#args()
 val verbose = flag(args, "--verbose")        // Boolean
-val output  = option(args, "--out")          // String or null
+val output  = option(args, "--out")          // String?
 val files   = positionals(args)              // remaining non-flag args
 ```
 

@@ -11,26 +11,26 @@ module std.map
 
 // mapValues — apply f to every value, keeping keys and order.
 def mapValues(m: Map<'k, 'v>, f: ('v) => 'w): Map<'k, 'w> =
-  foldLeft(Map#keys(m))(Map#empty())((acc, k) => Map#put(acc, k, f(Map#get(m, k))))
+  foldLeft(Map#keys(m))(Map#empty())((acc, k) => Map#put(acc, k, f(m[k])))
 
 // filterValues — keep only entries whose value satisfies p.
 def filterValues(m: Map<'k, 'v>, p: ('v) => Boolean): Map<'k, 'v> =
   foldLeft(Map#keys(m))(Map#empty())((acc, k) =>
-    if(p(Map#get(m, k))) Map#put(acc, k, Map#get(m, k)) else acc)
+    if(p(m[k])) Map#put(acc, k, m[k]) else acc)
 
 // Keep only the entries whose key and value together satisfy p.
 def filterEntries(m: Map<'k, 'v>, p: ('k, 'v) => Boolean): Map<'k, 'v> =
   foldLeft(Map#keys(m))(Map#empty())((acc, k) =>
-    if(p(k, Map#get(m, k))) Map#put(acc, k, Map#get(m, k)) else acc)
+    if(p(k, m[k])) Map#put(acc, k, m[k]) else acc)
 
 // filterKeys — keep only entries whose key satisfies p.
 def filterKeys(m: Map<'k, 'v>, p: ('k) => Boolean): Map<'k, 'v> =
   foldLeft(Map#keys(m))(Map#empty())((acc, k) =>
-    if(p(k)) Map#put(acc, k, Map#get(m, k)) else acc)
+    if(p(k)) Map#put(acc, k, m[k]) else acc)
 
 // merge — overlay other on top of m; other's entries win on key clash.
 def merge(m: Map<'k, 'v>, other: Map<'k, 'v>): Map<'k, 'v> =
-  foldLeft(Map#keys(other))(m)((acc, k) => Map#put(acc, k, Map#get(other, k)))
+  foldLeft(Map#keys(other))(m)((acc, k) => Map#put(acc, k, other[k]))
 
 // Reverse a list using only the global `cons` / `foldLeft` builtins
 // (so std.map stays import-free). Used to undo the prepend order of
@@ -49,14 +49,14 @@ record MapEntry<'k, 'v> {
 // toPairs — convert a map to a list of entries in insertion order.
 // entries is an alias for toPairs.
 def toPairs(m) =
-  mapReverse(foldLeft(Map#keys(m))([])((acc, k) => cons(#MapEntry(k, Map#get(m, k)))(acc)))
+  mapReverse(foldLeft(Map#keys(m))([])((acc, k) => cons(#MapEntry(k, m[k]))(acc)))
 
 def entries(m) = toPairs(m)
 
 // pairs -- the entries as tuples, which patterns take apart:
 // `m.pairs().map(((k, v)) => ...)`. In insertion order.
 def pairs(m: Map<'k, 'v>): List<('k, 'v)> =
-  mapReverse(foldLeft(Map#keys(m))([])((acc, k) => cons((k, Map#get(m, k)))(acc)))
+  mapReverse(foldLeft(Map#keys(m))([])((acc, k) => cons((k, m[k]))(acc)))
 
 // toMap -- a map of the pairs; of two with the same key the later one counts.
 def toMap(xs: List<('k, 'v)>): Map<'k, 'v> =
@@ -66,7 +66,7 @@ def toMap(xs: List<('k, 'v)>): Map<'k, 'v> =
 // f takes (acc, key, value) as three separate arguments.
 // Also exported as `fold` for ergonomics.
 def foldMap(m: Map<'k, 'v>, init: 'b, f: ('b, 'k, 'v) => 'b): 'b =
-  foldLeft(Map#keys(m))(init)((acc, k) => f(acc, k, Map#get(m, k)))
+  foldLeft(Map#keys(m))(init)((acc, k) => f(acc, k, m[k]))
 
 def fold(m: Map<'k, 'v>, init: 'b, f: ('b, 'k, 'v) => 'b): 'b = foldMap(m, init, f)
 
@@ -77,7 +77,7 @@ def fold(m: Map<'k, 'v>, init: 'b, f: ('b, 'k, 'v) => 'b): 'b = foldMap(m, init,
 // backend implements -- and whose argument is a list of two-element lists
 // holding a key and a value at once, which has no element type.
 def mapKeys(m: Map<'k, 'v>, g: ('k) => 'j): Map<'j, 'v> =
-  foldLeft(Map#keys(m))(Map#empty())((acc, k) => Map#put(acc, g(k), Map#get(m, k)))
+  foldLeft(Map#keys(m))(Map#empty())((acc, k) => Map#put(acc, g(k), m[k]))
 
 extension <k, v>(this: Map<k, v>) {
   // Called with a key and its value.
@@ -88,7 +88,7 @@ extension <k, v>(this: Map<k, v>) {
   def get(key) = Map#get(this, key)
   def isEmptyMap() = Map#isEmpty(this)
   def sizeOf() = Map#size(this)
-  def getOrElse(key, fallback) = if(Map#containsKey(this, key)) Map#get(this, key) else fallback
+  def getOrElse(key, fallback) = if(Map#containsKey(this, key)) this[key] else fallback
   def mapValues(f) = mapValues(this, f)
   def filterValues(p) = filterValues(this, p)
   def filterKeys(p) = filterKeys(this, p)
@@ -96,7 +96,7 @@ extension <k, v>(this: Map<k, v>) {
   def toPairs() = toPairs(this)
   def entries() = toPairs(this)
   def pairs() = pairs(this)
-  def foldMap(init) = (f) => foldLeft(Map#keys(this))(init)((acc, k) => f(acc, k, Map#get(this, k)))
+  def foldMap(init) = (f) => foldLeft(Map#keys(this))(init)((acc, k) => f(acc, k, this[k]))
   def mapKeys(g) = mapKeys(this, g)
 }
 

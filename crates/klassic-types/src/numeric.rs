@@ -127,6 +127,8 @@ pub(super) struct NodeInfo {
     adapted: HashMap<usize, Type>,
     /// Identifiers that name a builtin rather than a program's binding.
     builtins: HashSet<usize>,
+    /// Identifiers that name a method of a type class.
+    class_methods: HashSet<usize>,
     /// Unsuffixed integer literals: value (negated under a unary minus) and
     /// where to report one no context gave a wider type.
     literals: HashMap<usize, (i128, Span)>,
@@ -151,6 +153,10 @@ impl NodeInfo {
 
     pub(super) fn mark_builtin(&mut self, expr: &Expr) {
         self.builtins.insert(key(expr));
+    }
+
+    pub(super) fn mark_class_method(&mut self, expr: &Expr) {
+        self.class_methods.insert(key(expr));
     }
 
     pub(super) fn negate_literal(&mut self, expr: &Expr) {
@@ -187,12 +193,12 @@ impl TypeChecker {
         }
     }
 
-    fn node_type(&self, expr: &Expr) -> Option<Type> {
+    pub(super) fn node_type(&self, expr: &Expr) -> Option<Type> {
         self.numeric.get(expr).map(|ty| self.resolve(ty))
     }
 
     /// Whether `pred` holds for `ty` or a type a value of it can contain.
-    fn mentions(&self, ty: &Type, pred: fn(&Type) -> bool) -> bool {
+    pub(super) fn mentions(&self, ty: &Type, pred: fn(&Type) -> bool) -> bool {
         self.mentions_within(ty, pred, &mut Vec::new())
     }
 
@@ -202,9 +208,10 @@ impl TypeChecker {
             return true;
         }
         match &ty {
-            Type::List(inner) | Type::Set(inner) | Type::StructuralRecord(inner) => {
-                self.mentions_within(inner, pred, seen)
-            }
+            Type::List(inner)
+            | Type::Set(inner)
+            | Type::Nullable(inner)
+            | Type::StructuralRecord(inner) => self.mentions_within(inner, pred, seen),
             Type::Map(key, value) => {
                 self.mentions_within(key, pred, seen) || self.mentions_within(value, pred, seen)
             }
@@ -264,9 +271,10 @@ impl TypeChecker {
     fn is_open(&self, ty: &Type) -> bool {
         match self.resolve(ty) {
             Type::Var(_) | Type::RowVar(_) | Type::Generic(_) | Type::Dynamic | Type::Null => true,
-            Type::List(inner) | Type::Set(inner) | Type::StructuralRecord(inner) => {
-                self.is_open(&inner)
-            }
+            Type::List(inner)
+            | Type::Set(inner)
+            | Type::Nullable(inner)
+            | Type::StructuralRecord(inner) => self.is_open(&inner),
             Type::Map(first, second) | Type::RowExtend(_, first, second) => {
                 self.is_open(&first) || self.is_open(&second)
             }
@@ -281,26 +289,45 @@ impl TypeChecker {
         }
     }
 
-    /// The first parameter of a type class method that is a value of the
-    /// class's own type (`'a`, or `'f<'a>` for a class of type constructors),
-    /// so that its type names the instance.
-    fn dispatch_argument(&self, class_name: &str, method: &str) -> Option<usize> {
-        let class = self.typeclasses.get(class_name)?;
-        let [type_param] = class.type_params.as_slice() else {
-            return None;
-        };
-        let is_class_type = |ty: &Type| {
-            matches!(ty, Type::Generic(name)
-                if name.trim_start_matches('\'') == type_param.trim_start_matches('\''))
-        };
-        let method = class.methods.iter().find(|found| found.name == method)?;
-        let Type::Function(params, _) = &method.ty else {
-            return None;
-        };
-        params.iter().position(|param| match param {
-            Type::Applied(head, _) => is_class_type(head),
-            other => is_class_type(other),
+    /// Whether only the result of a class method tells which of several
+    /// instances a call means. The generator goes by the arguments.
+    fn chosen_by_result(&self, name: &str) -> bool {
+        self.typeclasses.iter().any(|(class, info)| {
+            info.methods.iter().any(|method| {
+                let Type::Function(params, _) = &method.ty else {
+                    return false;
+                };
+                let mut mentioned = Vec::new();
+                for param in params {
+                    collect_generics(param, &mut mentioned);
+                }
+                method.name == name
+                    && !info
+                        .type_params
+                        .iter()
+                        .any(|param| mentioned.contains(param))
+            }) && self
+                .instances
+                .iter()
+                .filter(|instance| instance.provided.class_name == *class)
+                .count()
+                > 1
         })
+    }
+
+    /// The types that a type class method is about where it is used as a
+    /// function of the type `used`: what stands for the parameters of its
+    /// class.
+    fn class_arguments(&self, class_name: &str, method: &str, used: &Type) -> Option<Vec<Type>> {
+        let class = self.typeclasses.get(class_name)?;
+        let method = class.methods.iter().find(|found| found.name == method)?;
+        let mut found = HashMap::new();
+        match_generics(&method.ty, used, &mut found);
+        class
+            .type_params
+            .iter()
+            .map(|param| found.remove(param))
+            .collect()
     }
 
     pub(super) fn mentions_sized_type(&self, ty: &Type) -> bool {
@@ -334,11 +361,22 @@ impl TypeChecker {
     ) -> Result<Type, Diagnostic> {
         let expected = self.resolve(expected);
         let actual = self.resolve(&actual);
+        self.reject_null_elements(expr, &expected)?;
+        // What an operator answers is never null, whatever its type will be.
+        if let (Type::Var(_), Type::Nullable(present), Expr::Binary { .. } | Expr::Unary { .. }) =
+            (&actual, &expected, expr)
+        {
+            return self.unify(actual, (**present).clone(), expr.span());
+        }
         if actual == expected || !self.can_adapt(expr, &expected) {
             return Ok(actual);
         }
         self.adapt(expr, &expected)?;
-        Ok(expected)
+        Ok(match actual {
+            Type::Nullable(_) => expected,
+            // The value is there, wherever it goes.
+            _ => without_null(&expected).clone(),
+        })
     }
 
     /// Like `fit`, for two expressions of which neither is the declared one.
@@ -388,7 +426,11 @@ impl TypeChecker {
         if self.node_type(expr).as_ref() == Some(target) {
             return true;
         }
+        let may_be_null = matches!(target, Type::Nullable(_));
+        let whole = target;
+        let target = without_null(target);
         match expr {
+            Expr::Null { .. } => may_be_null,
             Expr::Int {
                 kind: IntLiteralKind::Int,
                 ..
@@ -419,16 +461,16 @@ impl TypeChecker {
             }
             Expr::Block { expressions, .. } => expressions
                 .last()
-                .is_some_and(|last| self.can_adapt(last, target)),
-            Expr::Cleanup { body, .. } => self.can_adapt(body, target),
+                .is_some_and(|last| self.can_adapt(last, whole)),
+            Expr::Cleanup { body, .. } => self.can_adapt(body, whole),
             // Its own type is that of whatever comes instead of it.
             Expr::Exit { .. } => true,
             Expr::If {
                 then_branch,
                 else_branch: Some(else_branch),
                 ..
-            } => self.can_adapt(then_branch, target) && self.can_adapt(else_branch, target),
-            Expr::Match { arms, .. } => arms.iter().all(|arm| self.can_adapt(&arm.body, target)),
+            } => self.can_adapt(then_branch, whole) && self.can_adapt(else_branch, whole),
+            Expr::Match { arms, .. } => arms.iter().all(|arm| self.can_adapt(&arm.body, whole)),
             Expr::ListLiteral { elements, .. } => {
                 matches!(target, Type::List(inner)
                     if elements.iter().all(|element| self.can_adapt(element, inner)))
@@ -507,7 +549,18 @@ impl TypeChecker {
         if self.node_type(expr).as_ref() == Some(target) {
             return Ok(());
         }
-        self.numeric.adapted.insert(key(expr), target.clone());
+        let whole = target;
+        let target = without_null(target);
+        let value_or_null = matches!(
+            expr,
+            Expr::Null { .. }
+                | Expr::If { .. }
+                | Expr::Match { .. }
+                | Expr::Block { .. }
+                | Expr::Cleanup { .. }
+        );
+        let adapted = if value_or_null { whole } else { target };
+        self.numeric.adapted.insert(key(expr), adapted.clone());
         match expr {
             Expr::Int { value, span, .. } => {
                 let value = self
@@ -534,25 +587,25 @@ impl TypeChecker {
                 self.adapt(rhs, target)
             }
             Expr::Block { expressions, .. } => match expressions.last() {
-                Some(last) => self.adapt(last, target),
+                Some(last) => self.adapt(last, whole),
                 None => Ok(()),
             },
-            Expr::Cleanup { body, .. } => self.adapt(body, target),
+            Expr::Cleanup { body, .. } => self.adapt(body, whole),
             Expr::Exit { .. } => Ok(()),
             Expr::If {
                 then_branch,
                 else_branch,
                 ..
             } => {
-                self.adapt(then_branch, target)?;
+                self.adapt(then_branch, whole)?;
                 match else_branch {
-                    Some(branch) => self.adapt(branch, target),
+                    Some(branch) => self.adapt(branch, whole),
                     None => Ok(()),
                 }
             }
-            Expr::Match { arms, .. } => arms
-                .iter()
-                .try_for_each(|arm| self.adapt(&arm.body, target)),
+            Expr::Match { arms, .. } => {
+                arms.iter().try_for_each(|arm| self.adapt(&arm.body, whole))
+            }
             Expr::ListLiteral { elements, .. } | Expr::SetLiteral { elements, .. } => {
                 let (Type::List(inner) | Type::Set(inner)) = target else {
                     return Ok(());
@@ -621,15 +674,6 @@ impl TypeChecker {
         result: Type,
         span: Span,
     ) -> Result<Type, Diagnostic> {
-        if let Expr::FieldAccess { target, field, .. } = callee {
-            if field == "get"
-                && let Some(Type::Map(_, value)) = self.node_type(target)
-                && self.mentions_sized_type(&value)
-            {
-                return Ok(*value);
-            }
-            return Ok(result);
-        }
         let Expr::Identifier { name, .. } = callee else {
             return Ok(result);
         };
@@ -678,7 +722,7 @@ impl TypeChecker {
             return Ok(result);
         };
         let (expected, refined) = match (name.as_str(), &container) {
-            ("Map#get", Type::Map(k, v)) => (vec![k], (**v).clone()),
+            ("Map#get", Type::Map(k, v)) => (vec![k], nullable((**v).clone())),
             ("Map#getOrElse", Type::Map(k, v)) => (vec![k, v], (**v).clone()),
             ("Map#put", Type::Map(k, v)) => (vec![k, v], container.clone()),
             ("Map#remove", Type::Map(k, _)) => (vec![k], container.clone()),
@@ -962,11 +1006,6 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
     };
     let mut methods = HashMap::new();
     let mut existing = HashSet::new();
-    // A method whose name is also bound by the program is left alone.
-    let mut shadowed = HashSet::new();
-    for expression in expressions.iter_mut() {
-        collect_bound_names(expression, &mut shadowed);
-    }
     for (index, declaration) in expressions.iter().enumerate() {
         match declaration {
             Expr::ExtensionDeclaration {
@@ -996,9 +1035,7 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
                             (receiver.clone(), method),
                             vec![Candidate {
                                 index,
-                                any_receiver: false,
-                                argument: 0,
-                                receiver: None,
+                                instance: None,
                                 function,
                             }],
                         );
@@ -1023,19 +1060,19 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
                         let method = name.clone();
                         *name = format!("klassicSizedInstance{index}__{method}");
                         own_constraints.extend(constraints.iter().cloned());
-                        let receiver = checker.normalize_constraint_type(
-                            parse_schema_type_annotation(&for_type_annotation.text, &[]),
-                        );
-                        let argument = checker.dispatch_argument(class_name, &method);
-                        let any_receiver = argument.is_some() && !shadowed.contains(&method);
+                        let instance = split_top_level(&for_type_annotation.text, ',')
+                            .into_iter()
+                            .map(|text| {
+                                let ty = parse_schema_type_annotation(&text, &[]);
+                                checker.resolve(&checker.normalize_constraint_type(ty))
+                            })
+                            .collect();
                         methods
                             .entry((String::new(), method))
                             .or_insert_with(Vec::new)
                             .push(Candidate {
                                 index,
-                                any_receiver,
-                                argument: argument.unwrap_or(0),
-                                receiver: Some(checker.resolve(&receiver)),
+                                instance: Some((class_name.clone(), instance)),
                                 function,
                             });
                     }
@@ -1070,61 +1107,12 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
     Ok(changed)
 }
 
-/// The names `expr` binds, except those of instance and extension methods.
-fn collect_bound_names(expr: &mut Expr, out: &mut HashSet<String>) {
-    fn collect_pattern(pattern: &klassic_syntax::Pattern, out: &mut HashSet<String>) {
-        match pattern {
-            klassic_syntax::Pattern::Variable { name, .. } => {
-                out.insert(name.clone());
-            }
-            klassic_syntax::Pattern::Constructor { args, .. } => {
-                args.iter().for_each(|arg| collect_pattern(arg, out));
-            }
-            _ => {}
-        }
-    }
-    match expr {
-        Expr::InstanceDeclaration { methods, .. } | Expr::ExtensionDeclaration { methods, .. } => {
-            for method in methods {
-                if let Expr::DefDecl { params, body, .. } = method {
-                    out.extend(params.iter().cloned());
-                    collect_bound_names(body, out);
-                }
-            }
-            return;
-        }
-        Expr::DefDecl { name, params, .. } => {
-            out.insert(name.clone());
-            out.extend(params.iter().cloned());
-        }
-        Expr::Lambda { params, .. } => out.extend(params.iter().cloned()),
-        Expr::VarDecl { name, .. } => {
-            out.insert(name.clone());
-        }
-        Expr::Foreach { binding, .. } => {
-            out.insert(binding.clone());
-        }
-        Expr::Match { arms, .. } => {
-            for arm in arms {
-                collect_pattern(&arm.pattern, out);
-            }
-        }
-        _ => {}
-    }
-    expr.for_each_child_mut(&mut |child| collect_bound_names(child, out));
-}
-
 struct Candidate {
     /// Position of the declaration the method comes from.
     index: usize,
-    /// The instance's type; `None` for an extension method, whose receiver
-    /// was already matched by name.
-    receiver: Option<Type>,
-    /// Whether to use it for receivers of every type, not only for those a
-    /// backend would mistake for another.
-    any_receiver: bool,
-    /// Which argument the receiver is.
-    argument: usize,
+    /// The class of an instance and the types it is for; `None` for an
+    /// extension method, whose receiver was already matched by name.
+    instance: Option<(String, Vec<Type>)>,
     function: Expr,
 }
 
@@ -1142,78 +1130,98 @@ impl Dispatch<'_> {
         if let Expr::Call {
             callee, arguments, ..
         } = expr
+            && let Expr::FieldAccess { target, field, .. } = callee.as_mut()
+            && let Some(receiver) = self.checker.node_type(target)
+            && let Some((index, function)) = self.find_extension(&receiver, field)
+            && let Expr::DefDecl { name, .. } = &function
         {
-            let found = match callee.as_ref() {
-                Expr::FieldAccess { target, field, .. } => {
-                    self.checker.node_type(target).and_then(|receiver| {
-                        let key = dispatch_key_for_type(&receiver)?;
-                        self.find(key, field, &[Some(receiver)])
-                    })
-                }
-                Expr::Identifier { name, .. } => {
-                    let types: Vec<Option<Type>> = arguments
-                        .iter()
-                        .map(|argument| self.checker.node_type(argument))
-                        .collect();
-                    self.find(String::new(), name, &types)
-                }
-                _ => None,
-            };
-            if let Some((index, function)) = found
-                && let Expr::DefDecl { name, .. } = &function
-            {
-                let span = callee.span();
-                if let Expr::FieldAccess { target, .. } = callee.as_mut() {
-                    let target = std::mem::replace(target.as_mut(), Expr::Unit { span });
-                    // The receiver moves, so its own calls are resolved in the
-                    // next round, from fresh addresses.
-                    arguments.insert(0, target);
-                    **callee = identifier(name.clone(), span);
-                    self.used.push((index, function));
-                    self.changed = true;
-                    return;
-                }
-                **callee = identifier(name.clone(), span);
-                self.used.push((index, function));
-                self.changed = true;
-            }
+            let span = target.span();
+            let target = std::mem::replace(target.as_mut(), Expr::Unit { span });
+            // The receiver moves, so its own calls are resolved in the
+            // next round, from fresh addresses.
+            arguments.insert(0, target);
+            **callee = identifier(name.clone(), callee.span());
+            self.used.push((index, function));
+            self.changed = true;
+            return;
+        }
+        let named = self.checker.numeric.class_methods.contains(&key(expr));
+        let used = named.then(|| self.checker.node_type(expr)).flatten();
+        if let (Expr::Identifier { name, span }, Some(used)) = (&*expr, used)
+            && let Some((index, function)) = self.find_instance(name, &used)
+            && let Expr::DefDecl { name, .. } = &function
+        {
+            *expr = identifier(name.clone(), *span);
+            self.used.push((index, function));
+            self.changed = true;
+            return;
         }
         expr.for_each_child_mut(&mut |child| self.visit(child));
     }
 
-    fn find(&self, key: String, method: &str, arguments: &[Option<Type>]) -> Option<(usize, Expr)> {
+    fn find_extension(&self, receiver: &Type, method: &str) -> Option<(usize, Expr)> {
+        if !self.checker.mentions_sized_type(receiver) {
+            return None;
+        }
+        let key = dispatch_key_for_type(receiver)?;
+        let candidate = self.methods.get(&(key, method.to_string()))?.last()?;
+        Some((candidate.index, candidate.function.clone()))
+    }
+
+    /// The instance method that `method` stands for as a function of the type
+    /// `used`, once that says which instance it is.
+    fn find_instance(&self, method: &str, used: &Type) -> Option<(usize, Expr)> {
         self.methods
-            .get(&(key, method.to_string()))?
+            .get(&(String::new(), method.to_string()))?
             .iter()
             .rev()
             .find(|candidate| {
-                let Some(Some(receiver)) = arguments.get(candidate.argument) else {
+                let Some((class, provided)) = &candidate.instance else {
                     return false;
                 };
-                let usable = self.checker.mentions_sized_type(receiver)
-                    || (candidate.any_receiver && !self.checker.is_open(receiver));
-                usable
-                    && candidate.receiver.as_ref().is_none_or(|expected| {
-                        match_type_pattern(expected, receiver, &mut HashMap::new())
-                            || is_constructor_of(expected, receiver)
+                let Some(arguments) = self.checker.class_arguments(class, method, used) else {
+                    return false;
+                };
+                let mut replacements = HashMap::new();
+                provided.len() == arguments.len()
+                    && provided.iter().zip(&arguments).all(|(provided, argument)| {
+                        !self.checker.is_open(argument)
+                            && match_type_pattern(provided, argument, &mut replacements)
                     })
             })
             .map(|candidate| (candidate.index, candidate.function.clone()))
     }
 }
 
-/// Whether `ty` is built by the type constructor an instance of a higher-kinded
-/// class names: `List` for `List<Int>`.
-fn is_constructor_of(constructor: &Type, ty: &Type) -> bool {
-    let Type::Named(name) = constructor else {
-        return false;
-    };
-    match ty {
-        Type::List(_) => name == "List",
-        Type::Set(_) => name == "Set",
-        Type::Map(..) => name == "Map",
-        Type::Enum(actual, _) | Type::Record(actual, _) => name == actual,
-        _ => false,
+/// Find out what the type variables written in `pattern` stand for in `ty`.
+fn match_generics(pattern: &Type, ty: &Type, found: &mut HashMap<String, Type>) {
+    match (pattern, ty) {
+        (Type::Generic(name), ty) => {
+            found.entry(name.clone()).or_insert_with(|| ty.clone());
+        }
+        (Type::Applied(head, args), ty) => {
+            let Some((constructor, given)) = constructor_and_arguments(ty) else {
+                return;
+            };
+            match_generics(head, &constructor, found);
+            for (arg, given) in args.iter().zip(&given) {
+                match_generics(arg, given, found);
+            }
+        }
+        (Type::List(pattern), Type::List(ty))
+        | (Type::Set(pattern), Type::Set(ty))
+        | (Type::Nullable(pattern), Type::Nullable(ty)) => match_generics(pattern, ty, found),
+        (Type::Map(key, value), Type::Map(given_key, given_value)) => {
+            match_generics(key, given_key, found);
+            match_generics(value, given_value, found);
+        }
+        (Type::Function(params, result), Type::Function(given, given_result)) => {
+            for (param, given) in params.iter().zip(given) {
+                match_generics(param, given, found);
+            }
+            match_generics(result, given_result, found);
+        }
+        _ => {}
     }
 }
 
@@ -1300,6 +1308,16 @@ impl Lowering<'_> {
                 expressions: Vec::new(),
                 span: expr.span(),
             };
+            return;
+        }
+        let method = self.checker.numeric.class_methods.contains(&key(expr));
+        if let (true, Expr::Identifier { name, span }) = (method, &*expr)
+            && self.checker.chosen_by_result(name)
+        {
+            *expr = unsupported(
+                format_args!("choosing the instance that `{name}` belongs to here"),
+                *span,
+            );
             return;
         }
         expr.for_each_child_mut(&mut |child| self.visit(child));
@@ -1676,6 +1694,22 @@ impl Lowering<'_> {
             };
         }
         match &ty {
+            Type::Nullable(inner) => {
+                let bound = self.fresh_name();
+                let shown = self.show_within(inner, identifier(&bound, span), span, inside);
+                let shown = Expr::If {
+                    condition: Box::new(Expr::Binary {
+                        lhs: Box::new(identifier(&bound, span)),
+                        op: BinaryOp::Equal,
+                        rhs: Box::new(Expr::Null { span }),
+                        span,
+                    }),
+                    then_branch: Box::new(string("null", span)),
+                    else_branch: Some(Box::new(shown)),
+                    span,
+                };
+                bind(bound, value, shown, span)
+            }
             Type::UInt64 => call("klassicNumericUInt64ToString", vec![value], span),
             Type::Float32 => call("__float32ToString", vec![value], span),
             Type::List(element) => concat(

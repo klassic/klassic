@@ -57,6 +57,8 @@ enum Type {
     List(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Set(Box<Type>),
+    /// `T?`: `null` or a `T`, which is not nullable itself.
+    Nullable(Box<Type>),
     Function(Vec<Type>, Box<Type>),
     Record(String, Vec<Type>),
     /// A nominal algebraic data type instantiated at the given type
@@ -131,6 +133,10 @@ struct Binding {
     constraints: Vec<Constraint>,
     /// Whether `install_builtins` made this binding.
     builtin: bool,
+    /// Tells the binding from others of the name.
+    number: u32,
+    /// Whether a function assigns it, so that any call can change it.
+    shared: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -227,9 +233,21 @@ struct TypeChecker {
     /// calls and the eventual definition share one set of variables.
     predeclared_defs: HashMap<String, (Vec<Type>, Type)>,
     typeclasses: HashMap<String, TypeClassInfo>,
+    /// The methods of type classes that have the name of a builtin, which a
+    /// call can mean as well.
+    overloaded_methods: HashMap<String, Binding>,
+    /// What the `where` clauses of the functions around promise.
+    promised: Vec<Constraint>,
+    /// The numbers of the bindings that are methods of type classes.
+    class_methods: HashSet<u32>,
     instances: Vec<InstanceInfo>,
     current_module: Option<String>,
     next_var: u32,
+    next_binding: u32,
+    /// Which names are known not to hold `null` here.
+    flow: nullable::Flow,
+    /// The names that functions in the innermost block assign.
+    assigned_by_functions: HashSet<String>,
     substitutions: HashMap<GenericVar, Type>,
     /// The declared record that a type with an open row turned out to be, by
     /// the variable at the end of the row.
@@ -368,11 +386,32 @@ fn dispatch_key_for_type(ty: &Type) -> Option<String> {
     })
 }
 
+/// A type apart: `List` and `Int` for `List<Int>`. That is how the type
+/// constructor a higher-kinded class is about meets the types it makes.
+fn constructor_and_arguments(ty: &Type) -> Option<(Type, Vec<Type>)> {
+    let named = |name: &str| Type::Named(name.to_string());
+    Some(match ty {
+        Type::List(inner) => (named("List"), vec![(**inner).clone()]),
+        Type::Set(inner) => (named("Set"), vec![(**inner).clone()]),
+        Type::Map(key, value) => (named("Map"), vec![(**key).clone(), (**value).clone()]),
+        Type::Enum(name, args) if !args.is_empty() => {
+            (Type::Enum(name.clone(), Vec::new()), args.clone())
+        }
+        Type::Record(name, args) if !args.is_empty() => {
+            (Type::Record(name.clone(), Vec::new()), args.clone())
+        }
+        _ => return None,
+    })
+}
+
 /// The type of mutable arrays, which the prelude declares.
 const ARRAY: &str = "Array";
 
 /// The name under which reading `x[i]` is required of a type that is open.
 const INDEX: &str = "[]";
+
+/// The name that `open_methods` has for walking a value with `foreach`.
+const FOREACH: &str = "foreach(";
 
 /// (receiver type constructor, method name) -> the method per receiver
 /// annotation it was declared for, in declaration order.
@@ -446,6 +485,8 @@ mod check_order;
 mod isolated;
 mod method_calls;
 mod notes;
+mod nullable;
+use nullable::{mismatch, nullable, without_null};
 mod open_methods;
 pub use method_calls::arrange_method_calls;
 pub use notes::{Member, ProgramNotes, TypeNote, program_notes};
@@ -585,6 +626,10 @@ fn concrete_annotation(ty: &Type) -> Option<String> {
         Type::Unit => "Unit".to_string(),
         Type::List(inner) => format!("List<{}>", concrete_annotation(inner)?),
         Type::Set(inner) => format!("Set<{}>", concrete_annotation(inner)?),
+        Type::Nullable(inner) if matches!(**inner, Type::Function(..)) => {
+            format!("({})?", concrete_annotation(inner)?)
+        }
+        Type::Nullable(inner) => format!("{}?", concrete_annotation(inner)?),
         Type::Map(key, value) => format!(
             "Map<{}, {}>",
             concrete_annotation(key)?,
@@ -715,6 +760,7 @@ where
             adopted.constraints,
         );
     }
+    checker.adopt_class_methods();
     for (binding, ty) in bindings {
         let binding = binding.into();
         if checker.lookup(&binding).is_none() {
@@ -820,6 +866,8 @@ impl TypeChecker {
         generalized_vars: Vec<GenericVar>,
         constraints: Vec<Constraint>,
     ) {
+        self.next_binding += 1;
+        let shared = mutable && self.assigned_by_functions.contains(&name);
         self.scopes
             .last_mut()
             .expect("type checker always has a scope")
@@ -831,6 +879,8 @@ impl TypeChecker {
                     generalized_vars,
                     constraints,
                     builtin: self.installing_builtins,
+                    number: self.next_binding,
+                    shared,
                 },
             );
     }
@@ -1006,9 +1056,17 @@ impl TypeChecker {
         pattern: &klassic_syntax::Pattern,
         scrutinee_type: &Type,
     ) -> Result<(), Diagnostic> {
+        let resolved = self.resolve(scrutinee_type);
+        let scrutinee_type = match pattern {
+            klassic_syntax::Pattern::Variable { .. } => &resolved,
+            _ => without_null(&resolved),
+        };
         match pattern {
-            klassic_syntax::Pattern::Wildcard { .. }
-            | klassic_syntax::Pattern::LiteralNull { .. } => Ok(()),
+            klassic_syntax::Pattern::Wildcard { .. } => Ok(()),
+            klassic_syntax::Pattern::LiteralNull { span } => {
+                let null = nullable(self.fresh_var());
+                self.compare(resolved, null, *span)
+            }
             klassic_syntax::Pattern::Variable { name, .. } => {
                 self.declare(
                     name.clone(),
@@ -1130,6 +1188,7 @@ impl TypeChecker {
                 Type::Map(Box::new(self.resolve(key)), Box::new(self.resolve(value)))
             }
             Type::Set(inner) => Type::Set(Box::new(self.resolve(inner))),
+            Type::Nullable(inner) => nullable(self.resolve(inner)),
             Type::Function(params, result) => Type::Function(
                 params.iter().map(|param| self.resolve(param)).collect(),
                 Box::new(self.resolve(result)),
@@ -1392,6 +1451,7 @@ impl TypeChecker {
                 self.bind_var(GenericVar::Row(id), ty.clone());
                 Ok(ty)
             }
+            (Type::Nullable(a), Type::Nullable(b)) => Ok(nullable(self.unify(*a, *b, span)?)),
             (Type::List(a), Type::List(b)) => {
                 let inner = self.unify(*a, *b, span)?;
                 Ok(Type::List(Box::new(inner)))
@@ -1408,43 +1468,29 @@ impl TypeChecker {
             (Type::Bool, Type::Prop) | (Type::Prop, Type::Bool) | (Type::Prop, Type::Prop) => {
                 Ok(Type::Prop)
             }
-            (Type::Applied(left_head, left_args), Type::List(inner)) if left_args.len() == 1 => {
-                let head = self.unify(*left_head, Type::Named("List".to_string()), span)?;
-                let arg = self.unify(left_args.into_iter().next().unwrap(), *inner, span)?;
-                Ok(Type::Applied(Box::new(head), vec![arg]))
-            }
-            (Type::List(inner), Type::Applied(right_head, right_args)) if right_args.len() == 1 => {
-                let head = self.unify(Type::Named("List".to_string()), *right_head, span)?;
-                let arg = self.unify(*inner, right_args.into_iter().next().unwrap(), span)?;
-                Ok(Type::Applied(Box::new(head), vec![arg]))
-            }
-            (Type::Applied(left_head, left_args), Type::Set(inner)) if left_args.len() == 1 => {
-                let head = self.unify(*left_head, Type::Named("Set".to_string()), span)?;
-                let arg = self.unify(left_args.into_iter().next().unwrap(), *inner, span)?;
-                Ok(Type::Applied(Box::new(head), vec![arg]))
-            }
-            (Type::Set(inner), Type::Applied(right_head, right_args)) if right_args.len() == 1 => {
-                let head = self.unify(Type::Named("Set".to_string()), *right_head, span)?;
-                let arg = self.unify(*inner, right_args.into_iter().next().unwrap(), span)?;
-                Ok(Type::Applied(Box::new(head), vec![arg]))
-            }
-            (Type::Applied(left_head, left_args), Type::Map(key, value))
-                if left_args.len() == 2 =>
+            (Type::Applied(left_head, left_args), right)
+                if let Some((right_head, right_args)) = constructor_and_arguments(&right)
+                    && left_args.len() == right_args.len() =>
             {
-                let head = self.unify(*left_head, Type::Named("Map".to_string()), span)?;
-                let mut args = left_args.into_iter();
-                let key_ty = self.unify(args.next().unwrap(), *key, span)?;
-                let value_ty = self.unify(args.next().unwrap(), *value, span)?;
-                Ok(Type::Applied(Box::new(head), vec![key_ty, value_ty]))
+                let head = self.unify(*left_head, right_head, span)?;
+                let args = left_args
+                    .into_iter()
+                    .zip(right_args)
+                    .map(|(left, right)| self.unify(left, right, span))
+                    .collect::<Result<_, _>>()?;
+                Ok(Type::Applied(Box::new(head), args))
             }
-            (Type::Map(key, value), Type::Applied(right_head, right_args))
-                if right_args.len() == 2 =>
+            (left, Type::Applied(right_head, right_args))
+                if let Some((left_head, left_args)) = constructor_and_arguments(&left)
+                    && left_args.len() == right_args.len() =>
             {
-                let head = self.unify(Type::Named("Map".to_string()), *right_head, span)?;
-                let mut args = right_args.into_iter();
-                let key_ty = self.unify(*key, args.next().unwrap(), span)?;
-                let value_ty = self.unify(*value, args.next().unwrap(), span)?;
-                Ok(Type::Applied(Box::new(head), vec![key_ty, value_ty]))
+                let head = self.unify(left_head, *right_head, span)?;
+                let args = left_args
+                    .into_iter()
+                    .zip(right_args)
+                    .map(|(left, right)| self.unify(left, right, span))
+                    .collect::<Result<_, _>>()?;
+                Ok(Type::Applied(Box::new(head), args))
             }
             (Type::Function(mut ap, ar), Type::Function(mut bp, br)) if ap.len() == bp.len() => {
                 let mut params = Vec::with_capacity(ap.len());
@@ -1521,14 +1567,7 @@ impl TypeChecker {
                     Box::new(unified_rest),
                 ))
             }
-            (left, right) => Err(type_error(
-                span,
-                format!(
-                    "type mismatch: expected {}, found {}",
-                    display_type(&left),
-                    display_type(&right)
-                ),
-            )),
+            (left, right) => Err(mismatch(&left, &right, span)),
         }
     }
 
@@ -1549,6 +1588,9 @@ impl TypeChecker {
         }
         match (expected, actual) {
             (Type::Var(id), ty) => {
+                if ty == nullable(Type::Var(id)) {
+                    return Err(mismatch(&Type::Var(id), &ty, span));
+                }
                 if occurs_in(GenericVar::Type(id), &ty) {
                     return Err(type_error(span, "recursive type"));
                 }
@@ -1559,6 +1601,10 @@ impl TypeChecker {
                 Ok(ty)
             }
             (ty, Type::Var(id)) => {
+                // A value of any type is one that may be null, too.
+                if ty == nullable(Type::Var(id)) {
+                    return Ok(ty);
+                }
                 if occurs_in(GenericVar::Type(id), &ty) {
                     return Err(type_error(span, "recursive type"));
                 }
@@ -1588,6 +1634,10 @@ impl TypeChecker {
                 self.bind_var(GenericVar::Row(id), ty.clone());
                 Ok(ty)
             }
+            (Type::Nullable(expected), actual) => {
+                let actual = without_null(&actual).clone();
+                Ok(nullable(self.enforce_assignable(*expected, actual, span)?))
+            }
             (Type::List(a), Type::List(b)) => {
                 let inner = self.enforce_assignable(*a, *b, span)?;
                 Ok(Type::List(Box::new(inner)))
@@ -1604,72 +1654,36 @@ impl TypeChecker {
             (Type::Bool, Type::Prop) | (Type::Prop, Type::Bool) | (Type::Prop, Type::Prop) => {
                 Ok(Type::Prop)
             }
-            (Type::Applied(expected_head, expected_args), Type::List(inner))
-                if expected_args.len() == 1 =>
+            (Type::Applied(expected_head, expected_args), actual)
+                if let Some((actual_head, actual_args)) = constructor_and_arguments(&actual)
+                    && expected_args.len() == actual_args.len() =>
             {
-                let head =
-                    self.enforce_assignable(*expected_head, Type::Named("List".to_string()), span)?;
-                let arg = self.enforce_assignable(
-                    expected_args.into_iter().next().unwrap(),
-                    *inner,
-                    span,
-                )?;
-                Ok(Type::Applied(Box::new(head), vec![arg]))
+                let head = self.enforce_assignable(*expected_head, actual_head, span)?;
+                let args = expected_args
+                    .into_iter()
+                    .zip(actual_args)
+                    .map(|(expected, actual)| self.enforce_assignable(expected, actual, span))
+                    .collect::<Result<_, _>>()?;
+                Ok(Type::Applied(Box::new(head), args))
             }
-            (Type::List(inner), Type::Applied(actual_head, actual_args))
-                if actual_args.len() == 1 =>
+            (expected, Type::Applied(actual_head, actual_args))
+                if let Some((expected_head, expected_args)) =
+                    constructor_and_arguments(&expected)
+                    && expected_args.len() == actual_args.len() =>
             {
-                let head =
-                    self.enforce_assignable(Type::Named("List".to_string()), *actual_head, span)?;
-                let arg =
-                    self.enforce_assignable(*inner, actual_args.into_iter().next().unwrap(), span)?;
-                Ok(Type::Applied(Box::new(head), vec![arg]))
-            }
-            (Type::Applied(expected_head, expected_args), Type::Set(inner))
-                if expected_args.len() == 1 =>
-            {
-                let head =
-                    self.enforce_assignable(*expected_head, Type::Named("Set".to_string()), span)?;
-                let arg = self.enforce_assignable(
-                    expected_args.into_iter().next().unwrap(),
-                    *inner,
-                    span,
-                )?;
-                Ok(Type::Applied(Box::new(head), vec![arg]))
-            }
-            (Type::Set(inner), Type::Applied(actual_head, actual_args))
-                if actual_args.len() == 1 =>
-            {
-                let head =
-                    self.enforce_assignable(Type::Named("Set".to_string()), *actual_head, span)?;
-                let arg =
-                    self.enforce_assignable(*inner, actual_args.into_iter().next().unwrap(), span)?;
-                Ok(Type::Applied(Box::new(head), vec![arg]))
-            }
-            (Type::Applied(expected_head, expected_args), Type::Map(key, value))
-                if expected_args.len() == 2 =>
-            {
-                let head =
-                    self.enforce_assignable(*expected_head, Type::Named("Map".to_string()), span)?;
-                let mut args = expected_args.into_iter();
-                let key_ty = self.enforce_assignable(args.next().unwrap(), *key, span)?;
-                let value_ty = self.enforce_assignable(args.next().unwrap(), *value, span)?;
-                Ok(Type::Applied(Box::new(head), vec![key_ty, value_ty]))
-            }
-            (Type::Map(key, value), Type::Applied(actual_head, actual_args))
-                if actual_args.len() == 2 =>
-            {
-                let head =
-                    self.enforce_assignable(Type::Named("Map".to_string()), *actual_head, span)?;
-                let mut args = actual_args.into_iter();
-                let key_ty = self.enforce_assignable(*key, args.next().unwrap(), span)?;
-                let value_ty = self.enforce_assignable(*value, args.next().unwrap(), span)?;
-                Ok(Type::Applied(Box::new(head), vec![key_ty, value_ty]))
+                let head = self.enforce_assignable(expected_head, *actual_head, span)?;
+                let args = expected_args
+                    .into_iter()
+                    .zip(actual_args)
+                    .map(|(expected, actual)| self.enforce_assignable(expected, actual, span))
+                    .collect::<Result<_, _>>()?;
+                Ok(Type::Applied(Box::new(head), args))
             }
             (Type::Function(mut ap, ar), Type::Function(mut bp, br)) if ap.len() == bp.len() => {
                 let mut params = Vec::with_capacity(ap.len());
+                // What the caller passes has to suit the function.
                 for (left, right) in ap.drain(..).zip(bp.drain(..)) {
-                    params.push(self.enforce_assignable(left, right, span)?);
+                    params.push(self.enforce_parameter(left, right, span)?);
                 }
                 let result = self.enforce_assignable(*ar, *br, span)?;
                 Ok(Type::Function(params, Box::new(result)))
@@ -1693,6 +1707,15 @@ impl TypeChecker {
             (Type::Enum(left_name, left_args), Type::Enum(right_name, right_args))
                 if left_name == right_name =>
             {
+                let holder = Type::Enum(left_name.clone(), Vec::new());
+                if left_args.len() == right_args.len() && self.only_holds(&holder) {
+                    let args = left_args
+                        .into_iter()
+                        .zip(right_args)
+                        .map(|(expected, actual)| self.enforce_assignable(expected, actual, span))
+                        .collect::<Result<_, _>>()?;
+                    return Ok(Type::Enum(left_name, args));
+                }
                 self.unify_enum_types(left_name, left_args, right_args, span)
             }
             (Type::StructuralRecord(expected_row), Type::Record(name, args)) => {
@@ -1749,15 +1772,21 @@ impl TypeChecker {
                     Box::new(unified_rest),
                 ))
             }
-            (left, right) => Err(type_error(
-                span,
-                format!(
-                    "type mismatch: expected {}, found {}",
-                    display_type(&left),
-                    display_type(&right)
-                ),
-            )),
+            (left, right) => Err(mismatch(&left, &right, span)),
         }
+    }
+
+    /// Check a parameter of a function that stands where one with a parameter
+    /// of the type `expected` belongs.
+    fn enforce_parameter(
+        &mut self,
+        expected: Type,
+        actual: Type,
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        let (expected, actual) = (self.resolve(&expected), self.resolve(&actual));
+        self.enforce_assignable(actual.clone(), expected.clone(), span)
+            .map_err(|_| mismatch(&expected, &actual, span))
     }
 
     /// Mirror of `unify_record_types` for nominal enums: an empty
@@ -1826,9 +1855,14 @@ impl TypeChecker {
                 ),
             ));
         }
+        let only_holds = self.only_holds(&Type::Record(name.clone(), Vec::new()));
         let mut args = Vec::with_capacity(left_args.len());
         for (left, right) in left_args.into_iter().zip(right_args) {
-            args.push(self.enforce_assignable(left, right, span)?);
+            args.push(if only_holds {
+                self.enforce_assignable(left, right, span)?
+            } else {
+                self.unify(left, right, span)?
+            });
         }
         Ok(Type::Record(name, args))
     }
@@ -1925,8 +1959,13 @@ impl TypeChecker {
 
     fn infer_program(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
         self.top_level_scopes = self.scopes.len();
+        self.predeclare_classes(match expr {
+            Expr::Block { expressions, .. } => expressions,
+            other => std::slice::from_ref(other),
+        })?;
         match expr {
             Expr::Block { expressions, span } => {
+                self.enter_block(expressions);
                 self.predeclare_proofs(expressions);
                 let order =
                     check_order::check_order(expressions, |name| self.lookup(name).is_some());
@@ -1941,7 +1980,13 @@ impl TypeChecker {
                     };
                     let scopes = self.scopes.len();
                     let constraints = self.inferred_constraints.len();
-                    match self.infer_expr(expression) {
+                    let here = matches!(expression, Expr::DefDecl { .. })
+                        .then(|| std::mem::take(&mut self.flow));
+                    let result = self.infer_expr(expression);
+                    if let Some(here) = here {
+                        self.flow = here;
+                    }
+                    match result {
                         Ok(ty) => {
                             if position + 1 == expressions.len() {
                                 last = ty;
@@ -2031,6 +2076,8 @@ impl TypeChecker {
             let vars = free_vars_in_constraints(std::slice::from_ref(&resolved));
             if vars.is_empty() {
                 self.ensure_constraints_satisfied(std::slice::from_ref(&resolved), span)?;
+            } else if self.typeclasses.contains_key(&resolved.class_name) {
+                self.settle_class(&resolved, span)?;
             } else {
                 for var in vars {
                     if let GenericVar::Type(id) = var {
@@ -2043,6 +2090,93 @@ impl TypeChecker {
         self.settle_open_methods()?;
         self.inferred_constraints.clear();
         Ok(())
+    }
+
+    /// Drop what the body of an instance method requires of the type variables
+    /// of the instance, which its `where` has to promise.
+    fn discharge_constraints(
+        &mut self,
+        since: usize,
+        given: &[Constraint],
+        named: &HashMap<String, Type>,
+    ) -> Result<(), Diagnostic> {
+        let given: Vec<Constraint> = given
+            .iter()
+            .map(|constraint| self.resolve_constraint(constraint))
+            .collect();
+        for constraint in self.inferred_constraints.split_off(since) {
+            let resolved = self.resolve_constraint(&constraint);
+            let promised = given.iter().any(|given| {
+                given.class_name == resolved.class_name && given.arguments == resolved.arguments
+            });
+            if promised {
+                continue;
+            }
+            let variable = match resolved.arguments.as_slice() {
+                [argument @ Type::Var(_)] => named
+                    .iter()
+                    .find(|(_, ty)| self.resolve(ty) == *argument)
+                    .map(|(name, _)| name),
+                _ => None,
+            };
+            if let (Some(name), Some(origin), true) = (
+                variable,
+                &constraint.origin,
+                self.typeclasses.contains_key(&constraint.class_name),
+            ) {
+                let class = &constraint.class_name;
+                return Err(type_error(
+                    origin.span,
+                    format!(
+                        "this needs a `{class}<{name}>`; add it to the `where` of the instance"
+                    ),
+                ));
+            }
+            self.inferred_constraints.push(constraint);
+        }
+        Ok(())
+    }
+
+    /// Take the only instance there is for a type that nothing decides, as in
+    /// `println(zero())`.
+    fn settle_class(&mut self, constraint: &Constraint, span: Span) -> Result<(), Diagnostic> {
+        let span = constraint
+            .origin
+            .as_ref()
+            .map_or(span, |origin| origin.span);
+        let provided: Vec<Constraint> = self
+            .instances
+            .iter()
+            .map(|instance| instance.provided.clone())
+            .filter(|provided| provided.class_name == constraint.class_name)
+            .collect();
+        let class = &constraint.class_name;
+        match provided.as_slice() {
+            // A class without instances belongs to code that never runs.
+            [] => Ok(()),
+            [only] => {
+                for (open, given) in constraint.arguments.iter().zip(&only.arguments) {
+                    if free_vars(given).is_empty() {
+                        self.unify(open.clone(), given.clone(), span)?;
+                    }
+                }
+                Ok(())
+            }
+            _ if constraint
+                .arguments
+                .iter()
+                .all(|argument| matches!(argument, Type::Var(_))) =>
+            {
+                Err(type_error(
+                    span,
+                    format!(
+                        "nothing here says which instance of `{class}` is meant; give the \
+                         value a type, as in `val x: T = ...`"
+                    ),
+                ))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Fold operator constraints inferred since `since` into a generalized
@@ -2059,6 +2193,9 @@ impl TypeChecker {
         span: Span,
     ) -> Result<(Type, Vec<GenericVar>, Vec<Constraint>), Diagnostic> {
         self.solve_open_methods()?;
+        for constraint in &mut constraints {
+            *constraint = self.resolve_constraint(constraint);
+        }
         let (mut methods, inferred): (Vec<_>, Vec<_>) = self
             .inferred_constraints
             .split_off(since)
@@ -2127,6 +2264,7 @@ impl TypeChecker {
                 params,
                 param_annotations,
                 return_annotation,
+                body,
                 ..
             } = expression
             else {
@@ -2153,7 +2291,7 @@ impl TypeChecker {
             let return_type = return_annotation
                 .as_ref()
                 .map(|annotation| self.parse_annotation_with_named_vars(annotation, &mut named))
-                .unwrap_or_else(|| self.fresh_var());
+                .unwrap_or_else(|| self.open_return_type(body));
             let function_type = Type::Function(param_types.clone(), Box::new(return_type.clone()));
             self.declare(name.clone(), false, function_type, Vec::new(), Vec::new());
             self.predeclared_defs
@@ -2162,6 +2300,10 @@ impl TypeChecker {
     }
 
     fn infer_identifier(&mut self, name: &str, span: Span) -> Result<Type, Diagnostic> {
+        // The lowering has put it there; the generator reports it.
+        if name.starts_with(numeric::UNSUPPORTED_PREFIX) {
+            return Ok(self.fresh_var());
+        }
         if let Some(binding) = self.lookup(name).cloned() {
             if !binding.constraints.is_empty() {
                 // Referencing a constrained binding indirectly (a val,
@@ -2179,11 +2321,7 @@ impl TypeChecker {
                 // function in a `val` and calling it later still works.
                 let (ty, constraints) = self.instantiate_binding_signature(&binding);
                 self.require_methods(&constraints, span);
-                for constraint in constraints {
-                    if !constraint.is_method() && !self.inferred_constraints.contains(&constraint) {
-                        self.inferred_constraints.push(constraint);
-                    }
-                }
+                self.require_instances(constraints, span);
                 Ok(ty)
             } else {
                 Ok(self.instantiate(&binding))
@@ -2197,6 +2335,40 @@ impl TypeChecker {
                 format!("undefined variable `{name}`{}", self.name_hint(name)),
             ))
         }
+    }
+
+    /// Get ready for the declarations of a block; returns what was known
+    /// about those of the block around it.
+    fn enter_block(&mut self, expressions: &[Expr]) -> HashSet<String> {
+        let mut assigned = HashSet::new();
+        if expressions
+            .iter()
+            .any(|expression| matches!(expression, Expr::VarDecl { mutable: true, .. }))
+        {
+            for expression in expressions {
+                nullable::assigned_by_functions(expression, &mut assigned);
+            }
+        }
+        std::mem::replace(&mut self.assigned_by_functions, assigned)
+    }
+
+    /// The type a function answers with that nothing declares.
+    fn open_return_type(&mut self, body: &Expr) -> Type {
+        let ty = self.fresh_var();
+        if nullable::ends_in_null(body) {
+            nullable(ty)
+        } else {
+            ty
+        }
+    }
+
+    /// Check the body of a function, which runs at any later time.
+    fn infer_function_body(&mut self, body: &Expr) -> Result<Type, Diagnostic> {
+        let inside = Self::inside_function(&self.flow);
+        let outside = std::mem::replace(&mut self.flow, inside);
+        let result = self.infer_expr(body);
+        self.flow = outside;
+        result
     }
 
     fn infer_expr(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
@@ -2232,7 +2404,7 @@ impl TypeChecker {
                 }
                 Ok(Type::String)
             }
-            Expr::Null { .. } => Ok(Type::Null),
+            Expr::Null { .. } => Ok(nullable(self.fresh_var())),
             Expr::Unit { .. } => Ok(Type::Unit),
             Expr::Identifier { name, span } => {
                 let generic = self
@@ -2261,7 +2433,10 @@ impl TypeChecker {
                 if self.lookup(name).is_none_or(|binding| binding.builtin) {
                     self.numeric.mark_builtin(expr);
                 }
-                Ok(ty)
+                if self.is_class_method(name) {
+                    self.numeric.mark_class_method(expr);
+                }
+                Ok(self.present_type(expr, ty))
             }
             Expr::ModuleHeader { name, .. } => {
                 self.current_module = Some(name.clone());
@@ -2289,10 +2464,8 @@ impl TypeChecker {
                 methods,
                 ..
             } => {
-                let info = self.build_typeclass_info(type_params, methods);
-                self.typeclasses.insert(name.clone(), info);
-                for method in methods {
-                    self.declare_mono(method.name.clone(), false, Type::Dynamic);
+                if self.scopes.len() > self.top_level_scopes {
+                    self.declare_class(name, type_params, methods);
                 }
                 Ok(Type::Unit)
             }
@@ -2304,7 +2477,10 @@ impl TypeChecker {
                 span,
                 ..
             } => {
-                self.register_instance(class_name, for_type_annotation, constraints, *span)?;
+                if self.scopes.len() > self.top_level_scopes {
+                    self.register_instance(class_name, for_type_annotation, constraints, *span)?;
+                }
+                let since = self.inferred_constraints.len();
                 // Type-check each instance method against the class. Two checks:
                 // (1) its body must match its declared return type, and (2) its
                 // declared signature must match the class method signature
@@ -2383,10 +2559,12 @@ impl TypeChecker {
                         }
 
                         // (1) body vs declared return type.
-                        let body_type = self.infer_expr(body)?;
+                        let body_type = self.infer_function_body(body)?;
                         let body_type = self.fit(body, body_type, &return_type)?;
                         self.enforce_assignable(return_type, body_type, body.span())?;
-                        Ok(())
+                        self.parse_annotation_with_named_vars(for_type_annotation, &mut named);
+                        let given = self.build_constraints(constraints, &mut named, *span)?;
+                        self.discharge_constraints(since, &given, &named)
                     })();
                     self.pop_scope();
                     result?;
@@ -2517,21 +2695,48 @@ impl TypeChecker {
                 let scrutinee_type = self.infer_expr(scrutinee)?;
                 let mut arm_type = self.fresh_var();
                 let mut bodies = Vec::with_capacity(arms.len());
+                let mut null_taken = false;
+                let mut end: Option<nullable::Flow> = None;
                 for arm in arms {
+                    let before = self.flow.clone();
+                    let is_null =
+                        matches!(arm.pattern, klassic_syntax::Pattern::LiteralNull { .. });
+                    if is_null {
+                        self.reject_vain_test(scrutinee, &scrutinee_type, arm.pattern.span())?;
+                        let null = nullable(self.fresh_var());
+                        self.compare(scrutinee_type.clone(), null, arm.span)?;
+                    }
+                    let matched = self.matched_type(&arm.pattern, &scrutinee_type, null_taken);
+                    if !is_null && !matches!(matched, Type::Nullable(_)) {
+                        self.assume_present(scrutinee);
+                    }
                     self.push_scope();
-                    self.declare_pattern_bindings(&arm.pattern, &scrutinee_type)?;
+                    self.declare_pattern_bindings(&arm.pattern, &matched)?;
                     if let Some(guard) = &arm.guard {
                         let guard_type = self.infer_expr(guard)?;
                         let _ = self.unify(guard_type, Type::Bool, guard.span())?;
+                        self.assume(guard, true);
                     }
                     let body_type = self.infer_expr(&arm.body)?;
                     self.pop_scope();
                     bodies.push((&arm.body, body_type));
+                    null_taken |= is_null && arm.guard.is_none();
+                    let after = std::mem::replace(&mut self.flow, before);
+                    if let Some(guard) = &arm.guard {
+                        self.forget_assigned_in(&[guard]);
+                    }
+                    end = Some(match end {
+                        Some(end) => end.meet(after),
+                        None => after,
+                    });
+                }
+                if let Some(end) = end {
+                    self.flow = end;
                 }
                 for (body, body_type) in self.fit_siblings(bodies)? {
                     // Point a cross-arm type mismatch at the conflicting body
                     // expression, not at the start of the arm's pattern.
-                    arm_type = self.unify(arm_type, body_type, body.span())?;
+                    arm_type = self.join(arm_type, body_type, body.span())?;
                 }
                 self.check_match_coverage(&scrutinee_type, arms, *span)?;
                 Ok(self.resolve(&arm_type))
@@ -2670,6 +2875,22 @@ impl TypeChecker {
                 let predeclared = self.predeclared_defs.remove(name);
                 let was_predeclared = predeclared.is_some();
                 let (mut param_types, return_type) = if let Some((params, ret)) = predeclared {
+                    // The type variables of the `where` clause are those of
+                    // the signature.
+                    if !constraints.is_empty() {
+                        let written = param_annotations
+                            .iter()
+                            .map(Option::as_ref)
+                            .zip(params.iter())
+                            .chain(std::iter::once((return_annotation.as_ref(), &ret)));
+                        for (annotation, ty) in written {
+                            if let Some(annotation) = annotation {
+                                let named =
+                                    self.parse_annotation_with_named_vars(annotation, &mut named);
+                                self.unify(ty.clone(), named, annotation.span)?;
+                            }
+                        }
+                    }
                     (params, ret)
                 } else {
                     let param_types = param_annotations
@@ -2688,7 +2909,7 @@ impl TypeChecker {
                         .map(|annotation| {
                             self.parse_annotation_with_named_vars(annotation, &mut named)
                         })
-                        .unwrap_or_else(|| self.fresh_var());
+                        .unwrap_or_else(|| self.open_return_type(body));
                     (param_types, return_type)
                 };
                 if param_types.len() < params.len() {
@@ -2709,12 +2930,15 @@ impl TypeChecker {
                 for (param, ty) in params.iter().zip(param_types.iter()) {
                     self.declare(param.clone(), false, ty.clone(), Vec::new(), Vec::new());
                 }
-                self.declare_constraint_methods(&resolved_constraints, *span)?;
                 let constraints_before = self.inferred_constraints.len();
                 if matches!(body.as_ref(), Expr::ExitTarget { .. }) {
                     self.return_type = Some(return_type.clone());
                 }
-                let body_type = self.infer_expr(body)?;
+                let outside = self.promised.len();
+                self.promised.extend(resolved_constraints.iter().cloned());
+                let body_type = self.infer_function_body(body);
+                self.promised.truncate(outside);
+                let body_type = body_type?;
                 self.pop_scope();
 
                 // Point a return-type mismatch at the body expression, not at
@@ -2779,7 +3003,7 @@ impl TypeChecker {
                 for (param, ty) in params.iter().zip(param_types.iter()) {
                     self.declare(param.clone(), false, ty.clone(), Vec::new(), Vec::new());
                 }
-                let body_type = self.infer_expr(body)?;
+                let body_type = self.infer_function_body(body)?;
                 self.pop_scope();
                 let resolved_params = param_types
                     .into_iter()
@@ -2807,7 +3031,8 @@ impl TypeChecker {
                 }
                 let value_type = self.infer_expr(value)?;
                 let value_type = self.fit(value, value_type, &binding.ty)?;
-                self.enforce_assignable(binding.ty, value_type, *span)?;
+                self.enforce_assignable(binding.ty, value_type.clone(), *span)?;
+                self.assigned(name, &value_type);
                 // An assignment is done for its effect. Giving it the assigned
                 // value's type meant two `match` arms that both end in one
                 // disagreed unless the values happened to share a type, which
@@ -2848,15 +3073,34 @@ impl TypeChecker {
                                 }
                                 Ok(other)
                             }
-                            _ => Err(type_error(*span, "unary numeric operator expects a number")),
+                            other => {
+                                self.reject_null(&other, expr.span())?;
+                                Err(type_error(*span, "unary numeric operator expects a number"))
+                            }
                         }
                     }
                 }
             }
             Expr::Binary { lhs, op, rhs, span } => {
-                let left = self.infer_expr(lhs)?;
-                let right = self.infer_expr(rhs)?;
                 use klassic_syntax::BinaryOp;
+                let left = self.infer_expr(lhs)?;
+                let right = if matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr) {
+                    // The right side is only reached after one of the answers.
+                    let skipped = self.flow.clone();
+                    self.assume(lhs, matches!(op, BinaryOp::LogicalAnd));
+                    let right = self.infer_expr(rhs)?;
+                    self.meet_flow(skipped);
+                    right
+                } else {
+                    self.infer_expr(rhs)?
+                };
+                let is_text = matches!(op, BinaryOp::Add)
+                    && (matches!(self.resolve(&left), Type::String)
+                        || matches!(self.resolve(&right), Type::String));
+                if !matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) && !is_text {
+                    self.reject_null(&left, lhs.span())?;
+                    self.reject_null(&right, rhs.span())?;
+                }
                 // How far to shift is an `Int`, whatever is shifted.
                 let (left, right) = if op.is_shift() {
                     (left, right)
@@ -2867,13 +3111,16 @@ impl TypeChecker {
                 match op {
                     BinaryOp::Long(_) | BinaryOp::ULong(_) => self.unify(left, right, *span),
                     BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
-                        if matches!(op, BinaryOp::Add)
-                            && (matches!(self.resolve(&left), Type::String)
-                                || matches!(self.resolve(&right), Type::String))
-                        {
+                        if is_text {
                             return Ok(Type::String);
                         }
-                        let unified = self.unify(left.clone(), right.clone(), *span)?;
+                        let lists = matches!(self.resolve(&left), Type::List(_))
+                            && matches!(self.resolve(&right), Type::List(_));
+                        let unified = if lists && matches!(op, BinaryOp::Add) {
+                            self.join(left.clone(), right.clone(), *span)?
+                        } else {
+                            self.unify(left.clone(), right.clone(), *span)?
+                        };
                         match self.resolve(&unified) {
                             // `+` puts one list behind another.
                             Type::List(element) if matches!(op, BinaryOp::Add) => {
@@ -2940,10 +3187,17 @@ impl TypeChecker {
                     BinaryOp::Less
                     | BinaryOp::LessEqual
                     | BinaryOp::Greater
-                    | BinaryOp::GreaterEqual
-                    | BinaryOp::Equal
-                    | BinaryOp::NotEqual => {
+                    | BinaryOp::GreaterEqual => {
                         let _ = self.unify(left, right, *span)?;
+                        Ok(Type::Bool)
+                    }
+                    BinaryOp::Equal | BinaryOp::NotEqual => {
+                        if matches!(rhs.as_ref(), Expr::Null { .. }) {
+                            self.reject_vain_test(lhs, &left, *span)?;
+                        } else if matches!(lhs.as_ref(), Expr::Null { .. }) {
+                            self.reject_vain_test(rhs, &right, *span)?;
+                        }
+                        self.compare(left, right, *span)?;
                         Ok(Type::Bool)
                     }
                 }
@@ -2959,6 +3213,10 @@ impl TypeChecker {
                     && !binding.constraints.is_empty()
                 {
                     let (callee_type, constraints) = self.instantiate_binding_signature(&binding);
+                    self.numeric.record(callee, &callee_type);
+                    if self.is_class_method(name) {
+                        self.numeric.mark_class_method(callee);
+                    }
                     let local = self.is_local(name);
                     if let Some(uses) = &mut self.function_uses
                         && !self.in_extension
@@ -2980,17 +3238,20 @@ impl TypeChecker {
                         self.infer_constrained_call(callee_type, arguments, *span, noun)?;
                     self.require_methods(&constraints, *span);
                     self.solve_open_methods()?;
-                    self.ensure_constraints_satisfied(&constraints, *span)?;
-                    // What the call leaves open is up to the function around it.
-                    for constraint in &constraints {
-                        let open = self.resolve_constraint(constraint);
-                        if !open.is_method()
-                            && open.arguments.iter().any(|ty| matches!(ty, Type::Var(_)))
-                            && !self.inferred_constraints.contains(&open)
-                        {
-                            self.inferred_constraints.push(open);
-                        }
+                    // The mistake is in this call, not where the function
+                    // came to need the instance.
+                    let mut required = constraints.clone();
+                    for constraint in &mut required {
+                        constraint.origin = None;
                     }
+                    self.ensure_constraints_satisfied(&required, *span)?;
+                    // What the call leaves open is up to the function around it.
+                    let open = constraints
+                        .iter()
+                        .map(|constraint| self.resolve_constraint(constraint))
+                        .filter(|open| open.arguments.iter().any(|ty| matches!(ty, Type::Var(_))))
+                        .collect();
+                    self.require_instances(open, *span);
                     return Ok(self.resolve(&result));
                 }
                 // `assertResult(5)(x)`: the two sides are equals, so a literal
@@ -3006,7 +3267,7 @@ impl TypeChecker {
                     && let ([expected], [actual]) = (expected.as_slice(), arguments.as_slice())
                 {
                     let sides = self.infer_siblings([expected, actual].into_iter())?;
-                    let _ = self.unify(sides[0].1.clone(), sides[1].1.clone(), *span)?;
+                    self.compare(sides[0].1.clone(), sides[1].1.clone(), *span)?;
                     return Ok(Type::Unit);
                 }
                 // The body of an `extern`: the declaration around it says
@@ -3027,7 +3288,20 @@ impl TypeChecker {
                 if matches!(callee.as_ref(), Expr::FieldAccess { .. }) {
                     self.called_with = Some(arguments.len());
                 }
-                let callee_type = self.infer_expr(callee)?;
+                let method = match callee.as_ref() {
+                    Expr::Identifier { name, span } => {
+                        self.overloaded_method(name, arguments, *span)?
+                    }
+                    _ => None,
+                };
+                let callee_type = match method {
+                    Some(ty) => {
+                        self.numeric.record(callee, &ty);
+                        self.numeric.mark_class_method(callee);
+                        ty
+                    }
+                    None => self.infer_expr(callee)?,
+                };
                 if let (Expr::Identifier { name, .. }, [indexed, at]) =
                     (callee.as_ref(), arguments.as_slice())
                     && name == "Array#get"
@@ -3039,8 +3313,9 @@ impl TypeChecker {
                 {
                     return Ok(result);
                 }
-                let result = self.infer_call(callee_type, arguments, *span, noun)?;
+                let result = self.infer_call(callee_type.clone(), arguments, *span, noun)?;
                 self.solve_open_methods()?;
+                self.reject_null_arguments(callee, &callee_type, arguments)?;
                 self.refine_numeric_call(callee, arguments, result, *span)
             }
             Expr::FieldAccess {
@@ -3075,7 +3350,8 @@ impl TypeChecker {
                     self.require_member(target_type, field, part.clone(), *span);
                     return Ok(part);
                 }
-                self.member_type(&target_type, field, *span, true)
+                let ty = self.member_type(&target_type, field, *span, true)?;
+                Ok(self.present_type(expr, ty))
             }
             Expr::ExitTarget { kind, body, .. } => {
                 let target = match kind {
@@ -3083,12 +3359,16 @@ impl TypeChecker {
                     ExitKind::Break | ExitKind::Continue => Type::Unit,
                 };
                 self.exits.push((*kind, target.clone()));
+                self.forget_assigned_in(&[body]);
+                let before = self.flow.clone();
                 let body_type = self.infer_expr(body);
+                self.flow = before;
                 self.exits.pop();
+                let body_type = body_type?;
                 if *kind != ExitKind::Return {
                     return Ok(Type::Unit);
                 }
-                let body_type = self.fit(body, body_type?, &target)?;
+                let body_type = self.fit(body, body_type, &target)?;
                 self.enforce_assignable(target, body_type, body.span())
             }
             // Nothing comes after it, so it can stand for a value of any type.
@@ -3104,6 +3384,7 @@ impl TypeChecker {
                     let ty = self.fit(value, ty, &target)?;
                     self.enforce_assignable(target, ty, value.span())?;
                 }
+                self.end_flow();
                 Ok(self.fresh_var())
             }
             Expr::Cleanup {
@@ -3111,8 +3392,14 @@ impl TypeChecker {
                 cleanup,
                 span: _,
             } => {
+                let mut before = self.flow.clone();
                 let body_type = self.infer_expr(body)?;
+                // It also runs when the body stops halfway.
+                std::mem::swap(&mut self.flow, &mut before);
+                self.forget_assigned_in(&[body]);
                 let _ = self.infer_expr(cleanup)?;
+                self.flow = before;
+                self.forget_assigned_in(&[cleanup]);
                 Ok(self.resolve(&body_type))
             }
             Expr::NamedArgument { name, span, .. } => Err(type_error(
@@ -3130,7 +3417,7 @@ impl TypeChecker {
             Expr::ListLiteral { elements, .. } => {
                 let mut element_type = self.fresh_var();
                 for (element, ty) in self.infer_siblings(elements.iter())? {
-                    element_type = self.unify(element_type, ty, element.span())?;
+                    element_type = self.join(element_type, ty, element.span())?;
                 }
                 Ok(Type::List(Box::new(self.resolve(&element_type))))
             }
@@ -3140,8 +3427,8 @@ impl TypeChecker {
                 let keys = self.infer_siblings(entries.iter().map(|(key, _)| key))?;
                 let values = self.infer_siblings(entries.iter().map(|(_, value)| value))?;
                 for ((key, inferred_key), (value, inferred_value)) in keys.into_iter().zip(values) {
-                    key_type = self.unify(key_type, inferred_key, key.span())?;
-                    value_type = self.unify(value_type, inferred_value, value.span())?;
+                    key_type = self.join(key_type, inferred_key, key.span())?;
+                    value_type = self.join(value_type, inferred_value, value.span())?;
                 }
                 Ok(Type::Map(
                     Box::new(self.resolve(&key_type)),
@@ -3151,7 +3438,7 @@ impl TypeChecker {
             Expr::SetLiteral { elements, .. } => {
                 let mut element_type = self.fresh_var();
                 for (element, inferred) in self.infer_siblings(elements.iter())? {
-                    element_type = self.unify(element_type, inferred, element.span())?;
+                    element_type = self.join(element_type, inferred, element.span())?;
                 }
                 Ok(Type::Set(Box::new(self.resolve(&element_type))))
             }
@@ -3163,9 +3450,14 @@ impl TypeChecker {
             } => {
                 let condition_type = self.infer_expr(condition)?;
                 self.unify(Type::Bool, condition_type, condition.span())?;
+                let mut other = self.flow.clone();
+                self.assume(condition, true);
                 let then_type = self.infer_expr(then_branch)?;
+                std::mem::swap(&mut self.flow, &mut other);
+                self.assume(condition, false);
                 if let Some(branch) = else_branch {
                     let else_type = self.infer_expr(branch)?;
+                    self.meet_flow(other);
                     let else_type = self.fit_sibling(branch, else_type, &then_type)?;
                     let then_type = self.fit_sibling(then_branch, then_type, &else_type)?;
                     // Reported at the else branch, which is the one the reader
@@ -3173,17 +3465,23 @@ impl TypeChecker {
                     // keyword -- often several lines above, since `else` may
                     // start a continuation line -- while a list and a `match`
                     // both name the offending element.
-                    self.unify(then_type, else_type, branch.span())
+                    self.join(then_type, else_type, branch.span())
                 } else {
+                    self.meet_flow(other);
                     Ok(Type::Unit)
                 }
             }
             Expr::While {
                 condition, body, ..
             } => {
+                self.forget_assigned_in(&[condition, body]);
                 let condition_type = self.infer_expr(condition)?;
                 self.unify(Type::Bool, condition_type, condition.span())?;
+                let before = self.flow.clone();
+                self.assume(condition, true);
                 let _ = self.infer_expr(body)?;
+                self.flow = before;
+                self.assume(condition, false);
                 Ok(Type::Unit)
             }
             Expr::Foreach {
@@ -3193,33 +3491,27 @@ impl TypeChecker {
                 ..
             } => {
                 let iterable_type = self.infer_expr(iterable)?;
-                let element_type = match self.resolve(&iterable_type) {
-                    Type::List(inner) | Type::Set(inner) => *inner,
-                    Type::Enum(name, args) if name == ARRAY && args.len() == 1 => args[0].clone(),
-                    Type::Map(key, value) => Type::Enum("__Tuple2".to_string(), vec![*key, *value]),
-                    Type::String => Type::String,
-                    other
-                        if other.is_numeric()
-                            || matches!(other, Type::Bool | Type::Unit | Type::Function(..)) =>
-                    {
-                        return Err(type_error(
-                            iterable.span(),
-                            format!(
-                                "`foreach` walks a list, an array, a set, a map or a string, \
-                                 but this is {}",
-                                display_type(&other)
-                            ),
-                        ));
-                    }
-                    _ => Type::Dynamic,
+                self.reject_null(&iterable_type, iterable.span())?;
+                self.forget_assigned_in(&[body]);
+                let before = self.flow.clone();
+                let element_type = if matches!(self.resolve(&iterable_type), Type::Var(_)) {
+                    let element = self.fresh_var();
+                    let walked = Type::Function(Vec::new(), Box::new(element.clone()));
+                    self.require_member(iterable_type, FOREACH, walked, iterable.span());
+                    element
+                } else {
+                    self.element_type(&iterable_type, iterable.span())?
                 };
                 self.push_scope();
                 self.declare_mono(binding.clone(), false, element_type);
                 let _ = self.infer_expr(body)?;
                 self.pop_scope();
+                self.flow = before;
                 Ok(Type::Unit)
             }
             Expr::Block { expressions, .. } => {
+                let around = self.enter_block(expressions);
+                let entry = self.flow.clone();
                 self.push_scope();
                 self.predeclare_proofs(expressions);
                 let order =
@@ -3227,12 +3519,22 @@ impl TypeChecker {
                 self.predeclare_defs(expressions);
                 let mut last = Type::Unit;
                 for position in order {
-                    let ty = self.infer_expr(&expressions[position])?;
+                    let expression = &expressions[position];
+                    let ty = if matches!(expression, Expr::DefDecl { .. }) {
+                        // It can be called from anywhere in the block.
+                        let here = std::mem::replace(&mut self.flow, entry.clone());
+                        let ty = self.infer_expr(expression);
+                        self.flow = here;
+                        ty?
+                    } else {
+                        self.infer_expr(expression)?
+                    };
                     if position + 1 == expressions.len() {
                         last = ty;
                     }
                 }
                 self.pop_scope();
+                self.assigned_by_functions = around;
                 Ok(last)
             }
         }
@@ -3285,6 +3587,28 @@ impl TypeChecker {
     }
 
     /// From what to what `x[i]` goes, for an `x` of the type `indexed`.
+    /// What `foreach` finds in a value of the type `walked`.
+    fn element_type(&mut self, walked: &Type, span: Span) -> Result<Type, Diagnostic> {
+        Ok(match self.resolve(walked) {
+            Type::List(inner) | Type::Set(inner) => *inner,
+            Type::Enum(name, args) if name == ARRAY && args.len() == 1 => args[0].clone(),
+            Type::Map(key, value) => Type::Enum("__Tuple2".to_string(), vec![*key, *value]),
+            Type::String => Type::String,
+            Type::Dynamic | Type::Null | Type::Var(_) => Type::Dynamic,
+            other => {
+                self.reject_null(&other, span)?;
+                return Err(type_error(
+                    span,
+                    format!(
+                        "`foreach` walks a list, an array, a set, a map or a string, \
+                         but this is {}",
+                        display_type(&other)
+                    ),
+                ));
+            }
+        })
+    }
+
     fn index_type(&mut self, indexed: &Type, span: Span) -> Result<Type, Diagnostic> {
         let (position, answer) = match self.resolve(indexed) {
             Type::List(element) => (Type::Int, *element),
@@ -3295,6 +3619,7 @@ impl TypeChecker {
             Type::Map(key, value) => (*key, *value),
             Type::Dynamic | Type::Null => (Type::Dynamic, Type::Dynamic),
             other => {
+                self.reject_null(&other, span)?;
                 return Err(type_error(
                     span,
                     format!(
@@ -3397,10 +3722,13 @@ impl TypeChecker {
                 }
                 Ok(Type::Dynamic)
             }
-            other => Err(type_error(
-                span,
-                format!("{} is not callable", display_type(&other)),
-            )),
+            other => {
+                self.reject_null(&other, span)?;
+                Err(type_error(
+                    span,
+                    format!("{} is not callable", display_type(&other)),
+                ))
+            }
         }
     }
 
@@ -3602,10 +3930,13 @@ impl TypeChecker {
                 }
                 Ok(Type::Dynamic)
             }
-            other => Err(type_error(
-                span,
-                format!("{} is not callable", display_type(&other)),
-            )),
+            other => {
+                self.reject_null(&other, span)?;
+                Err(type_error(
+                    span,
+                    format!("{} is not callable", display_type(&other)),
+                ))
+            }
         }
     }
 
@@ -3628,7 +3959,8 @@ impl TypeChecker {
             {
                 let param_type = if let Some(annotation) = annotation {
                     let declared = self.parse_annotation_with_named_vars(annotation, &mut named);
-                    self.enforce_assignable(expected, declared.clone(), argument.span())?
+                    self.enforce_parameter(expected, declared.clone(), argument.span())?;
+                    declared
                 } else {
                     expected
                 };
@@ -3640,7 +3972,7 @@ impl TypeChecker {
                 self.declare(param, false, param_type, Vec::new(), Vec::new());
             }
             let result = match self
-                .infer_expr(body)
+                .infer_function_body(body)
                 .and_then(|body_type| self.fit(body, body_type, &expected_result))
             {
                 Ok(body_type) => self
@@ -4500,6 +4832,264 @@ impl TypeChecker {
         }
     }
 
+    /// Declare the type classes of a program and their instances, which can be
+    /// used before the place where they are written.
+    fn predeclare_classes(&mut self, expressions: &[Expr]) -> Result<(), Diagnostic> {
+        let mut owners: HashMap<&str, &str> = HashMap::new();
+        for expression in expressions {
+            if let Expr::TypeClassDeclaration {
+                name,
+                type_params,
+                methods,
+                span,
+            } = expression
+            {
+                for method in methods {
+                    if let Some(class) = owners.insert(&method.name, name) {
+                        return Err(type_error(
+                            *span,
+                            format!(
+                                "the type class `{class}` has a method `{}` already",
+                                method.name
+                            ),
+                        ));
+                    }
+                }
+                self.declare_class(name, type_params, methods);
+            }
+        }
+        for expression in expressions {
+            if let Expr::InstanceDeclaration {
+                class_name,
+                for_type_annotation,
+                constraints,
+                methods,
+                span,
+                ..
+            } = expression
+            {
+                self.reject_wrong_methods(class_name, methods, *span)?;
+                self.register_instance(class_name, for_type_annotation, constraints, *span)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// An instance has the methods of its class, each once, and no others.
+    fn reject_wrong_methods(
+        &self,
+        class_name: &str,
+        methods: &[Expr],
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let Some(class) = self.typeclasses.get(class_name) else {
+            let hint = similar::hint(class_name, self.typeclasses.keys().map(String::as_str));
+            return Err(type_error(
+                span,
+                format!("unknown typeclass `{class_name}`{hint}"),
+            ));
+        };
+        let mut missing: Vec<&str> = class
+            .methods
+            .iter()
+            .map(|method| method.name.as_str())
+            .collect();
+        for method in methods {
+            let Expr::DefDecl { name, span, .. } = method else {
+                continue;
+            };
+            let Some(at) = missing.iter().position(|open| open == name) else {
+                let known = class.methods.iter().map(|method| method.name.as_str());
+                let twice = known.clone().any(|known| known == name);
+                return Err(type_error(
+                    *span,
+                    if twice {
+                        format!("this instance has `{name}` twice")
+                    } else {
+                        let hint = similar::hint(name, known);
+                        format!("`{class_name}` has no method `{name}`{hint}")
+                    },
+                ));
+            };
+            missing.remove(at);
+        }
+        if let Some(name) = missing.first() {
+            return Err(type_error(
+                span,
+                format!("this instance of `{class_name}` lacks the method `{name}`"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn declare_class(&mut self, name: &str, type_params: &[String], methods: &[TypeClassMethod]) {
+        let info = self.build_typeclass_info(type_params, methods);
+        for method in &info.methods {
+            self.declare_class_method(name, &info.type_params, method);
+        }
+        self.typeclasses.insert(name.to_string(), info);
+    }
+
+    /// Declare a method of a type class: for every type that has an instance,
+    /// a function of the type written in the class.
+    fn declare_class_method(
+        &mut self,
+        class_name: &str,
+        type_params: &[String],
+        method: &TypeClassMethodInfo,
+    ) {
+        // A builtin such as `map` stays callable beside a method of that name.
+        let overloaded = self
+            .lookup(&method.name)
+            .is_some_and(|binding| binding.builtin);
+        if !matches!(method.ty, Type::Function(..)) {
+            self.declare_mono(method.name.clone(), false, Type::Dynamic);
+            return;
+        }
+        let mut generics = type_params.to_vec();
+        collect_generics(&method.ty, &mut generics);
+        let variables: HashMap<String, Type> = generics
+            .into_iter()
+            .map(|generic| (generic, self.fresh_var()))
+            .collect();
+        let ty = substitute_generics(&method.ty, &variables);
+        let class_arguments: Vec<Type> = type_params
+            .iter()
+            .map(|param| variables[param].clone())
+            .collect();
+        let constraints = vec![Constraint::of_class(class_name, class_arguments)];
+        let generalized = self.generalize_signature(&ty, &constraints);
+        if overloaded {
+            self.push_scope();
+        }
+        self.declare(method.name.clone(), false, ty, generalized, constraints);
+        self.class_methods.insert(self.next_binding);
+        if overloaded && let Some(own) = self.scopes.pop() {
+            self.overloaded_methods.extend(own);
+        }
+    }
+
+    /// Whether `name` stands for a method of a type class here.
+    fn is_class_method(&self, name: &str) -> bool {
+        self.lookup(name)
+            .is_some_and(|binding| self.class_methods.contains(&binding.number))
+    }
+
+    /// Declare the methods of the type classes of an earlier program.
+    fn adopt_class_methods(&mut self) {
+        for (name, class) in self.typeclasses.clone() {
+            for method in &class.methods {
+                self.declare_class_method(&name, &class.type_params, method);
+            }
+        }
+    }
+
+    /// The type of the class method that a call of `name` means, when a
+    /// builtin of that name exists as well: its arguments tell them apart.
+    fn overloaded_method(
+        &mut self,
+        name: &str,
+        arguments: &[Expr],
+        span: Span,
+    ) -> Result<Option<Type>, Diagnostic> {
+        let Some(method) = self.overloaded_methods.get(name).cloned() else {
+            return Ok(None);
+        };
+        if !self.lookup(name).is_some_and(|binding| binding.builtin) {
+            return Ok(None);
+        }
+        let (ty, constraints) = self.instantiate_binding_signature(&method);
+        let Type::Function(params, _) = &ty else {
+            return Ok(None);
+        };
+        if params.len() != arguments.len() {
+            return Ok(None);
+        }
+        // Two arguments of which nothing is known, as in
+        // `def f(g, xs) = map(xs, g)`, leave it open.
+        let mut decided = arguments.is_empty();
+        for (param, argument) in params.iter().zip(arguments) {
+            let wants_function = matches!(param, Type::Function(..));
+            let lambda = matches!(argument, Expr::Lambda { .. });
+            if lambda {
+                if !wants_function {
+                    return Ok(None);
+                }
+                decided = true;
+                continue;
+            }
+            let given = self.infer_expr(argument)?;
+            let given = self.resolve(&given);
+            if matches!(given, Type::Var(_) | Type::Dynamic) {
+                decided |= self.is_of_class(&given, &constraints);
+                continue;
+            }
+            if matches!(given, Type::Function(..)) != wants_function {
+                return Ok(None);
+            }
+            decided = true;
+        }
+        if !decided {
+            return Ok(Some(Type::Dynamic));
+        }
+        // What an instance is chosen by has to have one.
+        let bindings = self.substitutions.clone();
+        let mut fits = true;
+        for (param, argument) in params.iter().zip(arguments) {
+            if matches!(param, Type::Function(..)) {
+                continue;
+            }
+            let given = self.infer_expr(argument)?;
+            fits &= self.unify(param.clone(), given, argument.span()).is_ok();
+        }
+        fits &= constraints.iter().all(|constraint| {
+            let resolved = self.resolve_constraint(constraint);
+            self.constraint_is_satisfied(&resolved, &mut Vec::new())
+        });
+        self.substitutions = bindings;
+        if !fits {
+            return Ok(None);
+        }
+        self.require_instances(constraints, span);
+        Ok(Some(ty))
+    }
+
+    /// Whether an open type is known to have an instance of a class in
+    /// `constraints`.
+    fn is_of_class(&self, ty: &Type, constraints: &[Constraint]) -> bool {
+        self.promised
+            .iter()
+            .chain(&self.inferred_constraints)
+            .filter(|known| {
+                constraints
+                    .iter()
+                    .any(|constraint| constraint.class_name == known.class_name)
+            })
+            .any(|known| {
+                known.arguments.iter().any(|argument| {
+                    let argument = self.resolve(argument);
+                    argument == *ty && matches!(argument, Type::Var(_))
+                })
+            })
+    }
+
+    /// Remember what a use at `span` requires, to check it once the types are
+    /// known.
+    fn require_instances(&mut self, constraints: Vec<Constraint>, span: Span) {
+        for mut constraint in constraints {
+            if constraint.is_method() {
+                continue;
+            }
+            constraint.origin = Some(Origin {
+                span,
+                instantiated: true,
+            });
+            if !self.inferred_constraints.contains(&constraint) {
+                self.inferred_constraints.push(constraint);
+            }
+        }
+    }
+
     /// `unify` lets an `Int` stand for a `Double`, which is wrong for what a
     /// collection holds: a `List<Int>` is no `List<Double>`.
     fn require_same_numbers(
@@ -4580,51 +5170,6 @@ impl TypeChecker {
         Ok(resolved)
     }
 
-    fn declare_constraint_methods(
-        &mut self,
-        constraints: &[Constraint],
-        span: Span,
-    ) -> Result<(), Diagnostic> {
-        for constraint in constraints {
-            let info = self
-                .constraint_class(&constraint.class_name)
-                .ok_or_else(|| {
-                    type_error(
-                        span,
-                        format!("unknown typeclass `{}`", constraint.class_name),
-                    )
-                })?;
-            let substitutions: HashMap<String, Type> = info
-                .type_params
-                .iter()
-                .cloned()
-                .zip(constraint.arguments.iter().cloned())
-                .collect();
-            for method in &info.methods {
-                // Declare the class method polymorphically over the
-                // constraint's type variables with the constraint attached,
-                // rather than monomorphically tied to one constraint's
-                // argument. Each use then instantiates fresh and records the
-                // constraint at its concrete type. This lets two constraints
-                // on the same class with different type variables
-                // (`def pair<Show 'a, Show 'b>`) both reach `show` without
-                // unifying `'a` and `'b` — the old `declare_mono` overwrote
-                // the method with the last constraint's type, forcing the two
-                // variables equal and spuriously rejecting mixed-type calls.
-                let ty = substitute_generics(&method.ty, &substitutions);
-                let generalized = free_vars(&ty);
-                self.declare(
-                    method.name.clone(),
-                    false,
-                    ty,
-                    generalized,
-                    vec![constraint.clone()],
-                );
-            }
-        }
-        Ok(())
-    }
-
     fn register_instance(
         &mut self,
         class_name: &str,
@@ -4633,12 +5178,33 @@ impl TypeChecker {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let mut named = HashMap::new();
-        let provided_type = self.parse_annotation_with_named_vars(for_type_annotation, &mut named);
-        let provided = Constraint::of_class(
-            class_name,
-            vec![self.normalize_constraint_type(provided_type)],
-        );
+        // `Convert<Int, String>` is an instance of a class about two types.
+        let provided = split_top_level(&for_type_annotation.text, ',')
+            .into_iter()
+            .map(|text| {
+                let annotation = TypeAnnotation {
+                    text,
+                    span: for_type_annotation.span,
+                };
+                self.parse_annotation_with_named_vars(&annotation, &mut named)
+            })
+            .collect();
+        let provided = Constraint::of_class(class_name, provided);
         let requirements = self.build_constraints(constraints, &mut named, span)?;
+        let covers = |general: &Constraint, special: &Constraint| {
+            match_constraint_pattern(general, special).is_some()
+        };
+        if self
+            .instances
+            .iter()
+            .any(|known| covers(&known.provided, &provided) && covers(&provided, &known.provided))
+        {
+            let types = &for_type_annotation.text;
+            return Err(type_error(
+                span,
+                format!("there is an instance `{class_name}<{types}>` already"),
+            ));
+        }
         self.instances.push(InstanceInfo {
             provided,
             requirements,
@@ -4651,8 +5217,12 @@ impl TypeChecker {
             Type::Named(name) if self.record_schemas.contains_key(&name) => {
                 Type::Record(name, Vec::new())
             }
+            Type::Named(name) if self.enum_schemas.contains_key(&name) => {
+                Type::Enum(name, Vec::new())
+            }
             Type::List(inner) => Type::List(Box::new(self.normalize_constraint_type(*inner))),
             Type::Set(inner) => Type::Set(Box::new(self.normalize_constraint_type(*inner))),
+            Type::Nullable(inner) => nullable(self.normalize_constraint_type(*inner)),
             Type::Map(key, value) => Type::Map(
                 Box::new(self.normalize_constraint_type(*key)),
                 Box::new(self.normalize_constraint_type(*value)),
@@ -4703,7 +5273,10 @@ impl TypeChecker {
                     .collect::<Vec<_>>()
                     .join(", ");
                 return Err(type_error(
-                    span,
+                    constraint
+                        .origin
+                        .as_ref()
+                        .map_or(span, |origin| origin.span),
                     format!("missing instance for {}<{}>", resolved.class_name, args),
                 ));
             }
@@ -4740,7 +5313,14 @@ impl TypeChecker {
             return true;
         }
         for instance in self.instances.iter().rev() {
-            let Some(replacements) = match_constraint_pattern(&instance.provided, required) else {
+            // Its type may have been declared after it.
+            let mut provided = instance.provided.clone();
+            provided.arguments = provided
+                .arguments
+                .into_iter()
+                .map(|argument| self.normalize_constraint_type(argument))
+                .collect();
+            let Some(replacements) = match_constraint_pattern(&provided, required) else {
                 continue;
             };
             let mut next_stack = stack.to_owned();
@@ -4790,7 +5370,7 @@ impl TypeChecker {
                     ),
                 ));
             }
-            let mut substitutions: HashMap<String, Type> = schema
+            let substitutions: HashMap<String, Type> = schema
                 .type_params
                 .iter()
                 .map(|param| (param.clone(), self.fresh_var()))
@@ -4804,12 +5384,7 @@ impl TypeChecker {
                 }
                 let actual = self.infer_expr(argument)?;
                 let actual = self.fit(argument, actual, &expected)?;
-                self.match_generic_annotation(
-                    expected,
-                    self.resolve(&actual),
-                    argument.span(),
-                    &mut substitutions,
-                )?;
+                self.enforce_assignable(expected, actual, argument.span())?;
             }
             let type_args = schema
                 .type_params
@@ -4822,181 +5397,6 @@ impl TypeChecker {
                 let _ = self.infer_expr(argument)?;
             }
             Ok(Type::Record(name.to_string(), Vec::new()))
-        }
-    }
-
-    fn match_generic_annotation(
-        &mut self,
-        expected: Type,
-        actual: Type,
-        span: Span,
-        substitutions: &mut HashMap<String, Type>,
-    ) -> Result<Type, Diagnostic> {
-        let expected = self.resolve(&expected);
-        let actual = self.resolve(&actual);
-        match (expected, actual) {
-            (Type::Generic(name), actual) => {
-                if let Some(bound) = substitutions.get(&name).cloned() {
-                    self.enforce_assignable(bound, actual, span)
-                } else {
-                    substitutions.insert(name, actual.clone());
-                    Ok(actual)
-                }
-            }
-            (Type::Bool, Type::Prop) | (Type::Prop, Type::Bool) | (Type::Prop, Type::Prop) => {
-                Ok(Type::Prop)
-            }
-            (Type::List(expected), Type::List(actual)) => {
-                let inner =
-                    self.match_generic_annotation(*expected, *actual, span, substitutions)?;
-                Ok(Type::List(Box::new(inner)))
-            }
-            (Type::Map(expected_key, expected_value), Type::Map(actual_key, actual_value)) => {
-                let key =
-                    self.match_generic_annotation(*expected_key, *actual_key, span, substitutions)?;
-                let value = self.match_generic_annotation(
-                    *expected_value,
-                    *actual_value,
-                    span,
-                    substitutions,
-                )?;
-                Ok(Type::Map(Box::new(key), Box::new(value)))
-            }
-            (Type::Set(expected), Type::Set(actual)) => {
-                let inner =
-                    self.match_generic_annotation(*expected, *actual, span, substitutions)?;
-                Ok(Type::Set(Box::new(inner)))
-            }
-            (Type::Applied(expected_head, expected_args), Type::List(actual))
-                if expected_args.len() == 1 =>
-            {
-                let head = self.match_generic_annotation(
-                    *expected_head,
-                    Type::Named("List".to_string()),
-                    span,
-                    substitutions,
-                )?;
-                let arg = self.match_generic_annotation(
-                    expected_args.into_iter().next().unwrap(),
-                    *actual,
-                    span,
-                    substitutions,
-                )?;
-                Ok(Type::Applied(Box::new(head), vec![arg]))
-            }
-            (Type::Applied(expected_head, expected_args), Type::Set(actual))
-                if expected_args.len() == 1 =>
-            {
-                let head = self.match_generic_annotation(
-                    *expected_head,
-                    Type::Named("Set".to_string()),
-                    span,
-                    substitutions,
-                )?;
-                let arg = self.match_generic_annotation(
-                    expected_args.into_iter().next().unwrap(),
-                    *actual,
-                    span,
-                    substitutions,
-                )?;
-                Ok(Type::Applied(Box::new(head), vec![arg]))
-            }
-            (Type::Applied(expected_head, expected_args), Type::Map(actual_key, actual_value))
-                if expected_args.len() == 2 =>
-            {
-                let head = self.match_generic_annotation(
-                    *expected_head,
-                    Type::Named("Map".to_string()),
-                    span,
-                    substitutions,
-                )?;
-                let mut args = expected_args.into_iter();
-                let key = self.match_generic_annotation(
-                    args.next().unwrap(),
-                    *actual_key,
-                    span,
-                    substitutions,
-                )?;
-                let value = self.match_generic_annotation(
-                    args.next().unwrap(),
-                    *actual_value,
-                    span,
-                    substitutions,
-                )?;
-                Ok(Type::Applied(Box::new(head), vec![key, value]))
-            }
-            (
-                Type::Function(expected_params, expected_result),
-                Type::Function(actual_params, actual_result),
-            ) if expected_params.len() == actual_params.len() => {
-                let mut params = Vec::with_capacity(expected_params.len());
-                for (expected, actual) in expected_params.into_iter().zip(actual_params) {
-                    params.push(self.match_generic_annotation(
-                        expected,
-                        actual,
-                        span,
-                        substitutions,
-                    )?);
-                }
-                let result = self.match_generic_annotation(
-                    *expected_result,
-                    *actual_result,
-                    span,
-                    substitutions,
-                )?;
-                Ok(Type::Function(params, Box::new(result)))
-            }
-            (
-                Type::Applied(expected_head, expected_args),
-                Type::Applied(actual_head, actual_args),
-            ) if expected_args.len() == actual_args.len() => {
-                let head = self.match_generic_annotation(
-                    *expected_head,
-                    *actual_head,
-                    span,
-                    substitutions,
-                )?;
-                let mut args = Vec::with_capacity(expected_args.len());
-                for (expected, actual) in expected_args.into_iter().zip(actual_args) {
-                    args.push(self.match_generic_annotation(
-                        expected,
-                        actual,
-                        span,
-                        substitutions,
-                    )?);
-                }
-                Ok(Type::Applied(Box::new(head), args))
-            }
-            (
-                Type::Record(expected_name, expected_args),
-                Type::Record(actual_name, actual_args),
-            ) if expected_name == actual_name && expected_args.len() == actual_args.len() => {
-                let mut args = Vec::with_capacity(expected_args.len());
-                for (expected, actual) in expected_args.into_iter().zip(actual_args) {
-                    args.push(self.match_generic_annotation(
-                        expected,
-                        actual,
-                        span,
-                        substitutions,
-                    )?);
-                }
-                Ok(Type::Record(expected_name, args))
-            }
-            (Type::Enum(expected_name, expected_args), Type::Enum(actual_name, actual_args))
-                if expected_name == actual_name && expected_args.len() == actual_args.len() =>
-            {
-                let mut args = Vec::with_capacity(expected_args.len());
-                for (expected, actual) in expected_args.into_iter().zip(actual_args) {
-                    args.push(self.match_generic_annotation(
-                        expected,
-                        actual,
-                        span,
-                        substitutions,
-                    )?);
-                }
-                Ok(Type::Enum(expected_name, args))
-            }
-            (expected, actual) => self.enforce_assignable(expected, actual, span),
         }
     }
 
@@ -5172,6 +5572,8 @@ impl TypeChecker {
         let mut closed = false;
         let mut closed_variants: HashSet<String> = HashSet::new();
         let mut closed_literals: HashSet<String> = HashSet::new();
+        let scrutinee = self.resolve(scrutinee_type);
+        let scrutinee_type = without_null(&scrutinee);
         for arm in arms {
             if closed {
                 return Err(type_error(
@@ -5225,6 +5627,15 @@ impl TypeChecker {
         }
         if closed {
             return Ok(());
+        }
+        if matches!(scrutinee, Type::Nullable(_)) && !closed_literals.contains("`null`") {
+            return Err(type_error(
+                span,
+                format!(
+                    "match on a {} is not exhaustive: missing null",
+                    display_type(&scrutinee)
+                ),
+            ));
         }
         // A `Boolean` scrutinee has a finite domain, so an unguarded match
         // without a wildcard (which would have set `closed` above) is
@@ -5342,6 +5753,22 @@ impl TypeChecker {
             return Some(starting_with("_", others));
         }
         match self.resolve(first) {
+            Type::Nullable(inner) => {
+                let is_null = |row: &&Vec<&Pattern>| matches!(row[0], Pattern::LiteralNull { .. });
+                let nulls: Vec<Vec<&Pattern>> = rows
+                    .iter()
+                    .filter(|row| is_null(row) || pattern_is_irrefutable(row[0]))
+                    .map(|row| row[1..].to_vec())
+                    .collect();
+                if let Some(others) = self.uncovered(&nulls, rest) {
+                    return Some(starting_with("null", others));
+                }
+                let values: Vec<Vec<&Pattern>> =
+                    rows.iter().filter(|row| !is_null(row)).cloned().collect();
+                let mut types = vec![*inner];
+                types.extend_from_slice(rest);
+                self.uncovered(&values, &types)
+            }
             Type::Bool => [true, false].into_iter().find_map(|wanted| {
                 let left: Vec<Vec<&Pattern>> = rows
                     .iter()
@@ -5536,7 +5963,7 @@ impl TypeChecker {
             let return_type = return_annotation
                 .as_ref()
                 .map(|annotation| self.parse_annotation_with_named_vars(annotation, &mut named))
-                .unwrap_or_else(|| self.fresh_var());
+                .unwrap_or_else(|| self.open_return_type(body));
             let resolved_constraints = self.build_constraints(constraints, &mut named, *span)?;
             let function_type = Type::Function(param_types.clone(), Box::new(return_type.clone()));
 
@@ -5567,9 +5994,8 @@ impl TypeChecker {
             for (param, ty) in params.iter().zip(param_types.iter().skip(1)) {
                 self.declare(param.clone(), false, ty.clone(), Vec::new(), Vec::new());
             }
-            self.declare_constraint_methods(&resolved_constraints, *span)?;
             let constraints_before = self.inferred_constraints.len();
-            let body_type = self.infer_expr(body)?;
+            let body_type = self.infer_function_body(body)?;
             self.pop_scope();
 
             let body_type = self.fit(body, body_type, &return_type)?;
@@ -5659,6 +6085,9 @@ impl TypeChecker {
         written_here: bool,
     ) -> Result<Type, Diagnostic> {
         self.select_method(None);
+        if field != "toString" {
+            self.reject_null(target_type, span)?;
+        }
         if let Some(method_type) = self.builtin_value_method_type(target_type, field) {
             // What a fold builds up can be a function, whose type the native
             // compiler needs.
@@ -5778,6 +6207,8 @@ impl TypeChecker {
             generalized_vars: adopted.generalized_vars,
             constraints: adopted.constraints,
             builtin: false,
+            number: 0,
+            shared: false,
         });
         self.require_methods(&constraints, span);
         match instantiated {
@@ -5814,6 +6245,9 @@ impl TypeChecker {
                 "toString" => Some(Type::Function(vec![], Box::new(Type::String))),
                 _ => None,
             },
+            Type::Nullable(_) => {
+                (field == "toString").then(|| Type::Function(vec![], Box::new(Type::String)))
+            }
             Type::String => match field {
                 "toString" => Some(Type::Function(vec![], Box::new(Type::String))),
                 "substring" => Some(Type::Function(
@@ -5905,15 +6339,14 @@ impl TypeChecker {
                 // map's declared key/value type rather than `Dynamic`, matching
                 // `getOrElse`/`put`/`remove` below: a wrong-typed lookup such as
                 // `%["a": 1].get(99)` is a type error instead of being silently
-                // accepted. What `get` answers for an absent key is null, which
-                // any type has.
+                // accepted. `get` answers null for an absent key.
                 "containsKey" => Some(Type::Function(vec![(*key).clone()], Box::new(Type::Bool))),
                 "containsValue" => {
                     Some(Type::Function(vec![(*value).clone()], Box::new(Type::Bool)))
                 }
                 "get" => Some(Type::Function(
                     vec![(*key).clone()],
-                    Box::new((*value).clone()),
+                    Box::new(nullable((*value).clone())),
                 )),
                 "getOrElse" => Some(Type::Function(
                     vec![(*key).clone(), (*value).clone()],
@@ -6071,8 +6504,7 @@ fn process_run_result_type() -> Type {
 }
 
 /// The functions of `Map`. Every use gets its own types in the place of the
-/// variables. `get` answers with `null` for a key that is not there, which no
-/// type of a value says.
+/// variables. `get` answers with `null` for a key that is not there.
 fn map_module_types() -> Vec<(&'static str, Type)> {
     let key = || Type::Var(0);
     let value = || Type::Var(1);
@@ -6081,7 +6513,7 @@ fn map_module_types() -> Vec<(&'static str, Type)> {
     [
         ("containsKey", vec![map(), key()], Type::Bool),
         ("containsValue", vec![map(), value()], Type::Bool),
-        ("get", vec![map(), key()], value()),
+        ("get", vec![map(), key()], nullable(value())),
         ("getOrElse", vec![map(), key(), value()], value()),
         ("keys", vec![map()], list(key())),
         ("values", vec![map()], list(value())),
@@ -6540,6 +6972,7 @@ fn generify_named_params(ty: Type, type_params: &[String]) -> Type {
         Type::Named(name) if type_params.contains(&name) => Type::Generic(name),
         Type::List(inner) => Type::List(Box::new(generify_named_params(*inner, type_params))),
         Type::Set(inner) => Type::Set(Box::new(generify_named_params(*inner, type_params))),
+        Type::Nullable(inner) => nullable(generify_named_params(*inner, type_params)),
         Type::Map(key, value) => Type::Map(
             Box::new(generify_named_params(*key, type_params)),
             Box::new(generify_named_params(*value, type_params)),
@@ -6581,8 +7014,11 @@ fn parse_schema_type_annotation(text: &str, type_params: &[String]) -> Type {
     if text == "*" {
         return Type::Dynamic;
     }
-    if text.starts_with('\'') && !text.contains('<') {
+    if text.starts_with('\'') && !text.contains(['<', '?']) {
         return Type::Generic(text.to_string());
+    }
+    if let Some(inner) = nullable_annotation(text) {
+        return nullable(parse_schema_type_annotation(inner, type_params));
     }
     if let Some((params, result)) = split_function_type(text) {
         let params = if params.starts_with('(') && params.ends_with(')') {
@@ -6667,6 +7103,11 @@ fn parse_type_annotation_with_named_vars(
             named,
             next_var,
         )));
+    }
+    if let Some(inner) = nullable_annotation(text) {
+        return nullable(parse_type_annotation_with_named_vars(
+            inner, named, next_var,
+        ));
     }
     if text.starts_with('\'') && !text.contains('<') {
         return named
@@ -6770,6 +7211,18 @@ fn parse_type_annotation_with_named_vars(
     }
 }
 
+/// The `T` of an annotation `T?`. The `?` of `(A) => B?` belongs to `B`.
+pub fn nullable_annotation(text: &str) -> Option<&str> {
+    if split_function_type(text).is_some() {
+        return None;
+    }
+    let inner = text.strip_suffix('?')?.trim();
+    let grouped = inner
+        .strip_prefix('(')
+        .and_then(|inner| inner.strip_suffix(')'));
+    Some(grouped.unwrap_or(inner))
+}
+
 /// The characters of a type annotation that stand outside every bracket.
 /// The `>` of an arrow closes nothing.
 fn outside_brackets(text: &str) -> Vec<(usize, char)> {
@@ -6855,9 +7308,15 @@ fn parse_structural_row(text: &str, named: &mut HashMap<String, Type>, next_var:
     let mut row = Type::RowEmpty;
     let mut fields = split_top_level_multi(text, &[',', ';']);
     fields.retain(|field| !field.trim().is_empty());
+    // `...` at the end: any further fields.
+    if fields.last().is_some_and(|last| last == "...") {
+        fields.pop();
+        row = Type::RowVar(*next_var);
+        *next_var += 1;
+    }
     for field in fields.into_iter().rev() {
         let Some((name, annotation)) = split_label_annotation(&field) else {
-            return Type::Dynamic;
+            return Type::Named(field);
         };
         row = Type::RowExtend(
             name,
@@ -6897,6 +7356,33 @@ fn split_label_annotation(text: &str) -> Option<(String, String)> {
     ))
 }
 
+/// The type variables written in `ty` that `out` does not have yet.
+fn collect_generics(ty: &Type, out: &mut Vec<String>) {
+    match ty {
+        Type::Generic(name) => {
+            if !out.contains(name) {
+                out.push(name.clone());
+            }
+        }
+        Type::List(inner)
+        | Type::Set(inner)
+        | Type::Nullable(inner)
+        | Type::StructuralRecord(inner) => collect_generics(inner, out),
+        Type::Map(first, second) | Type::RowExtend(_, first, second) => {
+            collect_generics(first, out);
+            collect_generics(second, out);
+        }
+        Type::Function(args, inner) | Type::Applied(inner, args) => {
+            collect_generics(inner, out);
+            args.iter().for_each(|arg| collect_generics(arg, out));
+        }
+        Type::Record(_, args) | Type::Enum(_, args) => {
+            args.iter().for_each(|arg| collect_generics(arg, out));
+        }
+        _ => {}
+    }
+}
+
 fn substitute_generics(ty: &Type, substitutions: &HashMap<String, Type>) -> Type {
     match ty {
         Type::Generic(name) => substitutions.get(name).cloned().unwrap_or(Type::Dynamic),
@@ -6906,6 +7392,7 @@ fn substitute_generics(ty: &Type, substitutions: &HashMap<String, Type>) -> Type
             Box::new(substitute_generics(value, substitutions)),
         ),
         Type::Set(inner) => Type::Set(Box::new(substitute_generics(inner, substitutions))),
+        Type::Nullable(inner) => nullable(substitute_generics(inner, substitutions)),
         Type::Function(params, result) => Type::Function(
             params
                 .iter()
@@ -6970,6 +7457,7 @@ fn replace_generic_vars(ty: &Type, replacements: &HashMap<GenericVar, Type>) -> 
             Box::new(replace_generic_vars(value, replacements)),
         ),
         Type::Set(inner) => Type::Set(Box::new(replace_generic_vars(inner, replacements))),
+        Type::Nullable(inner) => nullable(replace_generic_vars(inner, replacements)),
         Type::Function(params, result) => Type::Function(
             params
                 .iter()
@@ -7030,7 +7518,10 @@ fn collect_var_ids(ty: &Type, type_map: &mut HashMap<u32, u32>, row_map: &mut Ha
         Type::RowVar(id) => {
             row_map.entry(*id).or_insert(0);
         }
-        Type::List(inner) | Type::Set(inner) | Type::StructuralRecord(inner) => {
+        Type::List(inner)
+        | Type::Set(inner)
+        | Type::Nullable(inner)
+        | Type::StructuralRecord(inner) => {
             collect_var_ids(inner, type_map, row_map);
         }
         Type::Map(key, value) => {
@@ -7068,6 +7559,7 @@ fn rewrite_var_ids(ty: &Type, type_map: &HashMap<u32, u32>, row_map: &HashMap<u3
         Type::RowVar(id) => Type::RowVar(*row_map.get(id).unwrap_or(id)),
         Type::List(inner) => Type::List(Box::new(rewrite_var_ids(inner, type_map, row_map))),
         Type::Set(inner) => Type::Set(Box::new(rewrite_var_ids(inner, type_map, row_map))),
+        Type::Nullable(inner) => nullable(rewrite_var_ids(inner, type_map, row_map)),
         Type::StructuralRecord(inner) => {
             Type::StructuralRecord(Box::new(rewrite_var_ids(inner, type_map, row_map)))
         }
@@ -7160,6 +7652,9 @@ fn match_type_pattern(
         Type::Set(expected) => {
             matches!(actual, Type::Set(inner) if match_type_pattern(expected, inner, replacements))
         }
+        Type::Nullable(expected) => {
+            matches!(actual, Type::Nullable(inner) if match_type_pattern(expected, inner, replacements))
+        }
         Type::Map(expected_key, expected_value) => matches!(
             actual,
             Type::Map(actual_key, actual_value)
@@ -7243,7 +7738,10 @@ fn tuple_part(name: &str, field: &str) -> Option<usize> {
 /// Whether two types that are alike otherwise hold different types of number.
 fn differ_in_numbers(left: &Type, right: &Type) -> bool {
     match (left, right) {
-        (Type::List(left), Type::List(right)) | (Type::Set(left), Type::Set(right)) => {
+        (Type::List(left), Type::List(right))
+        | (Type::Set(left), Type::Set(right))
+        | (Type::Nullable(left), Type::Nullable(right)) => differ_in_numbers(left, right),
+        (Type::Nullable(left), right) | (right, Type::Nullable(left)) => {
             differ_in_numbers(left, right)
         }
         (Type::Map(key, value), Type::Map(other_key, other_value)) => {
@@ -7275,9 +7773,10 @@ fn collect_free_vars(ty: &Type, vars: &mut Vec<GenericVar>) {
     match ty {
         Type::Var(id) => push_unique(vars, GenericVar::Type(*id)),
         Type::RowVar(id) => push_unique(vars, GenericVar::Row(*id)),
-        Type::List(inner) | Type::Set(inner) | Type::StructuralRecord(inner) => {
-            collect_free_vars(inner, vars)
-        }
+        Type::List(inner)
+        | Type::Set(inner)
+        | Type::Nullable(inner)
+        | Type::StructuralRecord(inner) => collect_free_vars(inner, vars),
         Type::Map(key, value) => {
             collect_free_vars(key, vars);
             collect_free_vars(value, vars);
@@ -7352,9 +7851,10 @@ fn occurs_in(var: GenericVar, ty: &Type) -> bool {
     match ty {
         Type::Var(id) => var == GenericVar::Type(*id),
         Type::RowVar(id) => var == GenericVar::Row(*id),
-        Type::List(inner) | Type::Set(inner) | Type::StructuralRecord(inner) => {
-            occurs_in(var, inner)
-        }
+        Type::List(inner)
+        | Type::Set(inner)
+        | Type::Nullable(inner)
+        | Type::StructuralRecord(inner) => occurs_in(var, inner),
         Type::Map(key, value) => occurs_in(var.clone(), key) || occurs_in(var, value),
         Type::Function(params, result) => {
             params.iter().any(|param| occurs_in(var.clone(), param)) || occurs_in(var, result)
@@ -7529,6 +8029,12 @@ fn display_type_named(ty: &Type, namer: &mut TypeVarNamer) -> String {
             display_type_named(value, namer)
         ),
         Type::Set(inner) => format!("Set<{}>", display_type_named(inner, namer)),
+        Type::Nullable(inner) => match inner.as_ref() {
+            Type::Function(..) => format!("({})?", display_type_named(inner, namer)),
+            // Nothing says what it could be besides `null`.
+            Type::Var(_) => "null".to_string(),
+            _ => format!("{}?", display_type_named(inner, namer)),
+        },
         Type::Function(params, result) => format!(
             "({}) => {}",
             params

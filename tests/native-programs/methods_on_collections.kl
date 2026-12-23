@@ -28,7 +28,7 @@ println([[1], [2, 9], [1, 2, 3]].map((xs) => xs match { case [x] | [_, x] => x; 
 println([1 2 3].join("-"))
 println(join([1.5 2.0].map((x) => toString(x)), " "))
 val names = %["a": "Ann"]
-println(["a" "b"].map((k) => names[k]).join(","))
+println(["a" "b"].map((k) => names.get(k)).join(","))
 println([[1 2] [3]].join(" | "))
 println([true false].join("/"))
 println([Leaf("z", 1)].join(""))

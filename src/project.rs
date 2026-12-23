@@ -48,6 +48,13 @@ pub fn test(paths: &[PathBuf], config: NativeCompilerConfig, args: &[String]) ->
             continue;
         };
         let executable = TemporaryExecutable::write(&bytes)?;
+        // The call of the test is not in the file.
+        let last_line = text.split('\n').count();
+        let is_added = |line: &str| {
+            line.strip_prefix(&format!("  at {}:", path.display()))
+                .and_then(|place| place.split(':').next()?.parse::<usize>().ok())
+                .is_some_and(|line| line > last_line)
+        };
         for (index, name) in tests.iter().enumerate() {
             match run_test(&executable, index, args)? {
                 None => {
@@ -57,7 +64,7 @@ pub fn test(paths: &[PathBuf], config: NativeCompilerConfig, args: &[String]) ->
                 Some(output) => {
                     failed += 1;
                     println!("  FAIL  {name}");
-                    for line in output.lines() {
+                    for line in output.lines().filter(|line| !is_added(line)) {
                         println!("        {line}");
                     }
                 }

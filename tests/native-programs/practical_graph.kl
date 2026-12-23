@@ -14,7 +14,7 @@ def dijkstra(g, from) = {
       seen = seen.add(n)
       foreach((to, w) in edges(g, n)) {
         val nd = d + w
-        if(!dist.containsKey(to) || nd < dist.get(to)) {
+        if(!dist.containsKey(to) || nd < dist[to]) {
           dist = dist.put(to, nd)
           queue = (queue + [(nd, to)]).sortBy(((c, _)) => c)
         }

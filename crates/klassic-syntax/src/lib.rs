@@ -477,110 +477,123 @@ pub enum Expr {
     },
 }
 
-impl Expr {
-    /// Call `f` on each direct child expression, in evaluation order.
-    pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
-        match self {
-            Self::Int { .. }
-            | Self::Double { .. }
-            | Self::Bool { .. }
-            | Self::String { .. }
-            | Self::Null { .. }
-            | Self::Unit { .. }
-            | Self::Identifier { .. }
-            | Self::ModuleHeader { .. }
-            | Self::Import { .. }
-            | Self::RecordDeclaration { .. }
-            | Self::TypeClassDeclaration { .. }
-            | Self::EnumDeclaration { .. }
-            | Self::PegRuleBlock { .. } => {}
-            Self::StringInterpolation { parts, .. } => {
+/// The match of `for_each_child` and `for_each_child_mut`, which differ only in
+/// what they lend.
+macro_rules! each_child {
+    ($expr:expr, $f:ident, $iter:ident $(, $mutable:tt)?) => {
+        match $expr {
+            Expr::Int { .. }
+            | Expr::Double { .. }
+            | Expr::Bool { .. }
+            | Expr::String { .. }
+            | Expr::Null { .. }
+            | Expr::Unit { .. }
+            | Expr::Identifier { .. }
+            | Expr::ModuleHeader { .. }
+            | Expr::Import { .. }
+            | Expr::RecordDeclaration { .. }
+            | Expr::TypeClassDeclaration { .. }
+            | Expr::EnumDeclaration { .. }
+            | Expr::PegRuleBlock { .. } => {}
+            Expr::StringInterpolation { parts, .. } => {
                 for part in parts {
                     if let StringPart::Interpolation(hole) = part {
-                        f(hole);
+                        $f(hole);
                     }
                 }
             }
-            Self::RecordLiteral { fields, .. } => {
+            Expr::RecordLiteral { fields, .. } => {
                 for (_, value) in fields {
-                    f(value);
+                    $f(value);
                 }
             }
-            Self::InstanceDeclaration { methods, .. }
-            | Self::ExtensionDeclaration { methods, .. } => methods.iter_mut().for_each(f),
-            Self::TheoremDeclaration {
+            Expr::InstanceDeclaration { methods, .. }
+            | Expr::ExtensionDeclaration { methods, .. } => methods.$iter().for_each($f),
+            Expr::TheoremDeclaration {
                 proposition, body, ..
             } => {
-                f(proposition);
-                f(body);
+                $f(proposition);
+                $f(body);
             }
-            Self::AxiomDeclaration { proposition, .. } => f(proposition),
-            Self::Match {
+            Expr::AxiomDeclaration { proposition, .. } => $f(proposition),
+            Expr::Match {
                 scrutinee, arms, ..
             } => {
-                f(scrutinee);
+                $f(scrutinee);
                 for arm in arms {
-                    if let Some(guard) = &mut arm.guard {
-                        f(guard);
+                    if let Some(guard) = &$($mutable)? arm.guard {
+                        $f(guard);
                     }
-                    f(&mut arm.body);
+                    $f(&$($mutable)? arm.body);
                 }
             }
-            Self::VarDecl { value, .. }
-            | Self::Assign { value, .. }
-            | Self::NamedArgument { value, .. } => f(value),
-            Self::DefDecl { body, .. } | Self::Lambda { body, .. } => f(body),
-            Self::Unary { expr, .. } => f(expr),
-            Self::Binary { lhs, rhs, .. } => {
-                f(lhs);
-                f(rhs);
+            Expr::VarDecl { value, .. }
+            | Expr::Assign { value, .. }
+            | Expr::NamedArgument { value, .. } => $f(value),
+            Expr::DefDecl { body, .. } | Expr::Lambda { body, .. } => $f(body),
+            Expr::Unary { expr, .. } => $f(expr),
+            Expr::Binary { lhs, rhs, .. } => {
+                $f(lhs);
+                $f(rhs);
             }
-            Self::Call {
+            Expr::Call {
                 callee, arguments, ..
             } => {
-                f(callee);
-                arguments.iter_mut().for_each(f);
+                $f(callee);
+                arguments.$iter().for_each($f);
             }
-            Self::FieldAccess { target, .. } => f(target),
-            Self::ExitTarget { body: value, .. } | Self::Exit { value, .. } => f(value),
-            Self::Cleanup { body, cleanup, .. } => {
-                f(body);
-                f(cleanup);
+            Expr::FieldAccess { target, .. } => $f(target),
+            Expr::ExitTarget { body: value, .. } | Expr::Exit { value, .. } => $f(value),
+            Expr::Cleanup { body, cleanup, .. } => {
+                $f(body);
+                $f(cleanup);
             }
-            Self::RecordConstructor { arguments, .. } => arguments.iter_mut().for_each(f),
-            Self::ListLiteral { elements, .. } | Self::SetLiteral { elements, .. } => {
-                elements.iter_mut().for_each(f);
+            Expr::RecordConstructor { arguments, .. } => arguments.$iter().for_each($f),
+            Expr::ListLiteral { elements, .. } | Expr::SetLiteral { elements, .. } => {
+                elements.$iter().for_each($f);
             }
-            Self::MapLiteral { entries, .. } => {
+            Expr::MapLiteral { entries, .. } => {
                 for (key, value) in entries {
-                    f(key);
-                    f(value);
+                    $f(key);
+                    $f(value);
                 }
             }
-            Self::If {
+            Expr::If {
                 condition,
                 then_branch,
                 else_branch,
                 ..
             } => {
-                f(condition);
-                f(then_branch);
+                $f(condition);
+                $f(then_branch);
                 if let Some(branch) = else_branch {
-                    f(branch);
+                    $f(branch);
                 }
             }
-            Self::While {
+            Expr::While {
                 condition, body, ..
             } => {
-                f(condition);
-                f(body);
+                $f(condition);
+                $f(body);
             }
-            Self::Foreach { iterable, body, .. } => {
-                f(iterable);
-                f(body);
+            Expr::Foreach { iterable, body, .. } => {
+                $f(iterable);
+                $f(body);
             }
-            Self::Block { expressions, .. } => expressions.iter_mut().for_each(f),
+            Expr::Block { expressions, .. } => expressions.$iter().for_each($f),
         }
+    };
+}
+
+impl Expr {
+    /// Call `f` on each direct child expression, in evaluation order.
+    pub fn for_each_child(&self, f: &mut dyn FnMut(&Expr)) {
+        each_child!(self, f, iter)
+    }
+
+    /// The same, for a function that changes them.
+    pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        each_child!(self, f, iter_mut, mut)
     }
 
     /// Call `f` on each type annotation written directly on this expression
@@ -768,6 +781,8 @@ enum TokenKind {
     Ampersand,
     Pipe,
     Hash,
+    /// Behind a type whose values may be `null`.
+    Question,
     At,
     Percent,
     PercentEqual,
@@ -1051,6 +1066,10 @@ impl<'a> Lexer<'a> {
             Some('@') => {
                 self.bump_char();
                 TokenKind::At
+            }
+            Some('?') => {
+                self.bump_char();
+                TokenKind::Question
             }
             Some('%') => {
                 self.bump_char();
@@ -3333,6 +3352,7 @@ impl Parser {
             let text = a.text.trim();
             match text {
                 "Unit" => Some("v".to_owned()),
+                "String?" => Some("S".to_owned()),
                 _ => extern_type(text).filter(|ty| !ty.starts_with('(')),
             }
         });
@@ -4715,86 +4735,15 @@ impl Parser {
         Ok(parameters)
     }
 
+    /// Whether the `(` here opens the parameters of a lambda: nothing else has
+    /// `=>` behind its `)`.
     fn looks_like_lambda(&self) -> bool {
-        let mut index = self.index + 1;
-        while matches!(
-            self.tokens.get(index).map(|token| &token.kind),
-            Some(TokenKind::Newline)
-        ) {
-            index += 1;
-        }
-
-        if matches!(
-            self.tokens.get(index).map(|token| &token.kind),
-            Some(TokenKind::RParen)
-        ) {
-            index += 1;
-            return matches!(
-                self.tokens.get(index).map(|token| &token.kind),
+        self.closing_paren(self.index).is_some_and(|close| {
+            matches!(
+                self.tokens.get(close + 1).map(|token| &token.kind),
                 Some(TokenKind::FatArrow)
-            );
-        }
-
-        loop {
-            match self.tokens.get(index).map(|token| &token.kind) {
-                Some(TokenKind::Identifier(_)) => index += 1,
-                // A parameter that is taken apart.
-                Some(TokenKind::LParen) => match self.closing_paren(index) {
-                    Some(end) => index = end + 1,
-                    None => return false,
-                },
-                _ => return false,
-            }
-
-            if matches!(
-                self.tokens.get(index).map(|token| &token.kind),
-                Some(TokenKind::Colon)
-            ) {
-                index += 1;
-                let mut depth = 0usize;
-                loop {
-                    match self.tokens.get(index).map(|token| &token.kind) {
-                        Some(TokenKind::LParen) => {
-                            depth += 1;
-                            index += 1;
-                        }
-                        Some(TokenKind::RParen) if depth == 0 => break,
-                        Some(TokenKind::RParen) => {
-                            depth -= 1;
-                            index += 1;
-                        }
-                        Some(TokenKind::Comma) if depth == 0 => break,
-                        Some(TokenKind::Eof) | None => return false,
-                        _ => index += 1,
-                    }
-                }
-            }
-
-            match self.tokens.get(index).map(|token| &token.kind) {
-                Some(TokenKind::Comma) => {
-                    index += 1;
-                    // A trailing comma before `)` still looks like a lambda.
-                    if matches!(
-                        self.tokens.get(index).map(|token| &token.kind),
-                        Some(TokenKind::RParen)
-                    ) {
-                        index += 1;
-                        return matches!(
-                            self.tokens.get(index).map(|token| &token.kind),
-                            Some(TokenKind::FatArrow)
-                        );
-                    }
-                }
-                Some(TokenKind::RParen) => {
-                    index += 1;
-                    return matches!(
-                        self.tokens.get(index).map(|token| &token.kind),
-                        Some(TokenKind::FatArrow)
-                    );
-                }
-                _ => return false,
-            }
-        }
+            )
+        })
     }
 
     fn looks_like_brace_lambda(&self) -> bool {
@@ -5785,6 +5734,7 @@ fn token_text(kind: &TokenKind) -> String {
         TokenKind::Ampersand => "&".to_string(),
         TokenKind::Pipe => "|".to_string(),
         TokenKind::Hash => "#".to_string(),
+        TokenKind::Question => "?".to_string(),
         TokenKind::At => "@".to_string(),
         TokenKind::Percent => "%".to_string(),
         TokenKind::PercentEqual => "%=".to_string(),
@@ -6112,6 +6062,8 @@ fn extern_type(annotation: &str) -> Option<String> {
         signature.push(')');
         return Some(signature);
     }
+    // `null` goes to C as `NULL`.
+    let text = if text == "String?" { "String" } else { text };
     if let Some(letter) = extern_letter(text) {
         return Some(letter.to_string());
     }

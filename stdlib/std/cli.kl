@@ -11,7 +11,7 @@ def flag(args: List<String>, name: String): Boolean = if(isEmpty(args)) false el
 // Returns the value associated with the first occurrence of `name`
 // in `args` (`--out OUT` form: the value follows the flag).
 // Returns `null` when the flag is missing or has no value after it.
-def option(args: List<String>, name: String): String = if(isEmpty(args)) null else if((head(args) == name)) (if(isEmpty(tail(args))) null else head(tail(args))) else option(tail(args), name)
+def option(args: List<String>, name: String): String? = if(isEmpty(args)) null else if((head(args) == name)) (if(isEmpty(tail(args))) null else head(tail(args))) else option(tail(args), name)
 
 // Returns the arguments that do not look like `--flag` style flags.
 // This is the bare positional-args helper; it does not try to be

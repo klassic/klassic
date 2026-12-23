@@ -6,10 +6,10 @@ val m = %["a": 1 "b": 2]
 println(m.get("a") == 1)
 println(m.get("z") == 1)
 println(m.get("z") == m.get("y"))
-println(1 + m.get("b"))
-println(%["on": true].get("on") && true)
-println(%["xs": [1 2]].get("xs").map((x) => x + 1))
-println(%["xs": [1 2]].containsValue(%["ys": [1 2]].get("ys")))
+println(1 + m["b"])
+println((%["on": true])["on"] && true)
+println((%["xs": [1 2]])["xs"].map((x) => x + 1))
+println(%["xs": [1 2]].containsValue((%["ys": [1 2]])["ys"]))
 println(%["n": null, "i": 2])
 def count(words: List<String>): Map<String, Int> = {
   mutable seen = %[]

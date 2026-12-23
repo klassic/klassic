@@ -30,6 +30,9 @@ run by the tests.
 ## What does not
 
 - A list whose elements mix `Int` and `Double`. Convert them first.
+- A `List<List<Int>>` where a `List<List<Int>?>` is expected, and the like: a
+  collection that may be null is kept in an object of its own. Give the list
+  its type where it is made.
 - With `--gc=legacy`, a `thread` inside another construct. That collector knows
   one thread, so a thread's body runs after the main program.
 - On Windows, paths, environment names and environment values outside ASCII:

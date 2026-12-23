@@ -84,10 +84,10 @@ def httpReadHeaders(c: #Connection): Map<String, String> = {
     if(!httpIsToken(written)) __fail("the message has a header without a name")
     val name = toLowerCase(written)
     val text = trim(value)
-    if(name == "content-length" && Map#containsKey(headers, name) && Map#get(headers, name) != text) {
+    if(name == "content-length" && Map#containsKey(headers, name) && headers[name] != text) {
       __fail("the message has two lengths")
     }
-    val all = if(Map#containsKey(headers, name) && name != "content-length") Map#get(headers, name) + ", " + text else text
+    val all = if(Map#containsKey(headers, name) && name != "content-length") headers[name] + ", " + text else text
     headers = Map#put(headers, name, all)
     line = httpLine(c)
   }
@@ -121,7 +121,7 @@ def httpExactly(c: #Connection, count: Int): String = {
 // on to the end of the connection if `toEnd`, and is empty otherwise.
 def httpReadBody(c: #Connection, headers: Map<String, String>, toEnd: Boolean, most: Int): String = {
   if(Map#containsKey(headers, "transfer-encoding")) {
-    if(toLowerCase(Map#get(headers, "transfer-encoding")) != "chunked") __fail("the message has an unknown encoding")
+    if(toLowerCase(headers["transfer-encoding"]) != "chunked") __fail("the message has an unknown encoding")
     if(Map#containsKey(headers, "content-length") && !toEnd) __fail("the message has two lengths")
     val parts: Array<String> = Array#empty()
     mutable total = 0
@@ -141,7 +141,7 @@ def httpReadBody(c: #Connection, headers: Map<String, String>, toEnd: Boolean, m
     }
     join(parts.toList(), "")
   } else if(Map#containsKey(headers, "content-length")) {
-    val count = httpNumber(Map#get(headers, "content-length"), 10)
+    val count = httpNumber(headers["content-length"], 10)
     if(count > most) __fail("the body is too large")
     httpExactly(c, count)
   } else if(toEnd) c.readAll()
@@ -225,7 +225,7 @@ def httpExchange(c: #Connection, state: Array<Int>, method: String, url: #HttpUr
 
 def httpEntries(headers: Map<String, String>): List<(String, String)> = {
   val pairs: Array<(String, String)> = Array#empty()
-  foreach(name in Map#keys(headers)) { pairs.push((name, Map#get(headers, name))) }
+  foreach(name in Map#keys(headers)) { pairs.push((name, headers[name])) }
   pairs.toList()
 }
 
@@ -307,7 +307,7 @@ def httpGet(url: String, headers: Map<String, String>, send: (String, Map<String
   mutable answer = send(at, headers)
   while(left > 0 && httpRedirects(answer)) {
     left -= 1
-    val next = httpFollow(at, Map#get(answer.headers, "location"))
+    val next = httpFollow(at, answer.headers["location"])
     if(!httpSameServer(at, next)) { sent = httpPublic(sent) }
     at = next
     answer = send(at, sent)
@@ -448,7 +448,7 @@ def httpReadRequest(c: #Connection, keep: Array<Int>, most: Int): #Request = {
     __fail("this is not an HTTP request")
   }
   val headers = httpReadHeaders(c)
-  if(Map#containsKey(headers, "expect") && toLowerCase(Map#get(headers, "expect")) == "100-continue") {
+  if(Map#containsKey(headers, "expect") && toLowerCase(headers["expect"]) == "100-continue") {
     c.write("HTTP/1.1 100 Continue\r\n\r\n")
   }
   val body = httpReadBody(c, headers, false, most)
@@ -622,7 +622,7 @@ extension (this: Request) {
   // The header `name`, in any case, or `None`.
   def header(name: String): Option<String> = {
     val lower = toLowerCase(name)
-    if(Map#containsKey(this.headers, lower)) Some(Map#get(this.headers, lower)) else None
+    if(Map#containsKey(this.headers, lower)) Some(this.headers[lower]) else None
   }
 
   // The value of `name` in the query, as in `?name=value`, or `None`.
@@ -640,7 +640,7 @@ extension (this: Request) {
 extension (this: Response) {
   def header(name: String): Option<String> = {
     val lower = toLowerCase(name)
-    if(Map#containsKey(this.headers, lower)) Some(Map#get(this.headers, lower)) else None
+    if(Map#containsKey(this.headers, lower)) Some(this.headers[lower]) else None
   }
 
   def isOk(): Boolean = this.status >= 200 && this.status < 300

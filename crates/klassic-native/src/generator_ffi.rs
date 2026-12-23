@@ -25,7 +25,7 @@ use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
 
 use super::generator_closures::ClosureSet;
-use super::{Emitter, FunctionInfo, ValueType, unsupported};
+use super::{Emitter, FunctionInfo, ListElem, ValueType, unsupported};
 use crate::foreign_abi::{CStruct, CType, Convention, ForeignArg, Signature, StructResult};
 use crate::machine::{
     Address, BranchKind, Cond, EVENT_QUEUE_CELLS, ForeignFunction, Label, Machine, Reg,
@@ -473,6 +473,13 @@ impl<M: Machine> Emitter<M> {
                 self.emit_string_at();
                 ValueType::Str
             }
+            (CType::TextOrNull, _) => {
+                let done = self.asm.new_label();
+                self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
+                self.emit_heap_string_from_cstring();
+                self.asm.bind(done);
+                ValueType::Nullable(ListElem::Str)
+            }
             (number, _) => {
                 self.emit_extend(number);
                 value_type(number).ok_or_else(|| unsupported(span, "this foreign result"))?
@@ -494,7 +501,9 @@ impl<M: Machine> Emitter<M> {
         let refused = || Err(unsupported(span, "this foreign argument"));
         Ok(match ty {
             CType::Text => match self.expression(parameter)? {
-                ValueType::Str | ValueType::Null => Argument::Text,
+                ValueType::Str | ValueType::Null | ValueType::Nullable(ListElem::Str) => {
+                    Argument::Text
+                }
                 _ => return refused(),
             },
             CType::Record(_) => {
@@ -877,6 +886,7 @@ fn value_type(ty: &CType) -> Option<ValueType> {
         CType::Integer { .. } => ValueType::Int,
         CType::Single | CType::Double => ValueType::Double,
         CType::Text => ValueType::Str,
+        CType::TextOrNull => ValueType::Nullable(ListElem::Str),
         CType::Unit => ValueType::Unit,
         CType::Record(_) | CType::Function(..) => return None,
     })

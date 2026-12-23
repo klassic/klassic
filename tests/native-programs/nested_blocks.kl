@@ -1,0 +1,45 @@
+// The names of a block end with it.
+val k = 3
+{
+  val k = 5
+  println(k)
+}
+println(k)
+mutable count = 1
+if(k == 3) {
+  {
+    mutable count = 10
+    count = 11
+    println(count)
+  }
+  count += 1
+  println(count)
+}
+def twice(x: Int): Int = x * 2
+def f(): Int = {
+  val a = 1
+  {
+    val a = 2
+    def twice(x: Int): Int = x + 100
+    println(twice(a))
+  }
+  println(twice(a))
+  {
+    count = 40
+    val unused = "text"
+  }
+  foreach(i in [1 2]) {
+    { val a = i * 7; println(a) }
+  }
+  a
+}
+println(f())
+println(count)
+{
+  def onlyHere(): String = "inner #{k}"
+  println(onlyHere())
+}
+val v = { val k = 8; { val k = 9 }; k }
+println(v)
+{}
+println(k)

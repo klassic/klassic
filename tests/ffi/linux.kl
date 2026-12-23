@@ -27,3 +27,10 @@ mutable i = 0
 mutable t = 0L
 while(i < 2000) { t += strlen("abcdefgh #{i}"); i += 1 }
 println(t)
+// `String?` tells `NULL` from an empty text, both ways.
+extern "libc.so.6" def maybe(name: String): String? = "getenv"
+extern "libc.so.6" def setlocale(category: Int, locale: String?): String? = "setlocale"
+println(maybe("KLASSIC_NO_SUCH_VARIABLE"))
+println(maybe("PATH") == null)
+println(setlocale(0, null))
+println(setlocale(0, "no such locale"))

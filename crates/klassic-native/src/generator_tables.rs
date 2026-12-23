@@ -225,8 +225,8 @@ impl<M: Machine> Emitter<M> {
         {
             wanted = elem_value_type(inner);
             self.asm.branch(absent, BranchKind::CompareZero(Reg::X1));
-            if is_boxed_scalar(wanted) {
-                self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
+            if super::is_boxed_if_nullable(wanted) {
+                self.emit_unbox_operand(Reg::X1, wanted);
             }
         }
         let table = self.reserve_locals(16);
@@ -556,7 +556,12 @@ impl<M: Machine> Emitter<M> {
                 self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
             }
             ValueType::Nullable(elem) => {
-                self.emit_values_same(elem_value_type(elem), span)?;
+                let present = elem_value_type(elem);
+                if super::is_collection(present) {
+                    self.emit_unbox_operand(Reg::X0, present);
+                    self.emit_unbox_operand(Reg::X1, present);
+                }
+                self.emit_values_same(present, span)?;
                 self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
             }
             ValueType::Record(index) => {

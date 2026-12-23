@@ -2,14 +2,14 @@ val m = %["a": 1]
 val s = StandardInput#all()
 val n = length(s) + 5
 println(m.put("b", n))
-println(m.get("a") + n)
+println(m["a"] + n)
 println(m.get(s))
 val ks = %(1, 2)
 println(ks.add(n))
 println(ks.union(%(n)))
 println(%[n: "x"].get(5))
 println([1, 2].map((x) => %[x: n]))
-def lookup(m: Map<String, Int>, k: String): Int = m.get(k)
+def lookup(m: Map<String, Int>, k: String): Int = m[k]
 println(lookup(m.put("q", n), "q"))
 val g = if (n > 3) %["z": n] else m
 println(g)

@@ -1011,7 +1011,9 @@ impl<M: Machine> Emitter<M> {
             (_, ValueType::Null) => super::nullable(left),
             (left, right) => self.merge_types(left, right)?,
         };
-        list_elem_of(merged)
+        let alike = super::is_kept_alike(super::elem_value_type(left), merged)
+            && super::is_kept_alike(super::elem_value_type(right), merged);
+        list_elem_of(merged).filter(|_| alike)
     }
 
     /// Merge what two lists, sets or maps hold. Both keep their elements

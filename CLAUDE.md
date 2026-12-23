@@ -249,6 +249,11 @@ When adding syntax or semantics:
 - `foreach` walks lists, arrays, sets, maps (as tuples) and strings. `x[i]` reads
   from lists, maps and strings too; `xs + ys` joins lists; `t._1` is a part of a
   tuple.
+- `T?` is a `T` or `null`; no other type holds `null`. `if(x != null)`, `&&`,
+  `return` and `case null` narrow it (`nullable.rs` in `klassic-types`).
+  `m.get(k)` answers `V?`, `m[k]` a `V` or a run-time error. A collection that may
+  be null is kept in an object of its own (`is_boxed_if_nullable`), since an empty
+  one is 0.
 - A method called on a parameter without a type is a requirement of the function
   (`open_methods.rs` in `klassic-types`), checked at each use.
 - `@test def name() = ...` is run by `klassic test`; `@deprecated("...")` warns
@@ -287,7 +292,9 @@ When adding syntax or semantics:
   `stdlib/std/tls/`), `std.x509`, `std.crypto`.
 - `extern "library" def f(...): T = "symbol"` calls a shared library of the
   system. Records go by value, lambdas as function pointers.
-- Type classes with constraints, including higher-kinded examples.
+- Type classes with constraints, including higher-kinded ones. The type of a method
+  where it is used chooses the instance (`resolve_dispatch` in `numeric.rs`),
+  so the result can decide it, as for `val s: String = zero()`.
 - Arithmetic operators are type-class-constrained, so unannotated generic
   arithmetic infers a polymorphic signature: `def add(x, y) = x + y` is
   `(a, a) -> a where Plus<a>` (works at Int / Double / String), and

@@ -478,7 +478,7 @@ fn constrained_binding_indirect_reference_carries_constraint() {
     check(&[
         Case {
             source: "typeclass Show<'a> where { show: ('a) => String }\ninstance Show<Int> where { def show(x: Int): String = \"n:\" + x }\ndef display<Show 'a>(x: 'a): String = show(x)\nval f: (Boolean) => String = display\nf(true)",
-            expect: Expect::Error(":4:1: missing instance for Show<Boolean>"),
+            expect: Expect::Error(":4:30: missing instance for Show<Boolean>"),
             ..Case::DEFAULT
         },
         Case {
@@ -1338,7 +1338,7 @@ fn runtime_error_helper_specs_are_covered_more_directly() {
         },
         Case {
             source: "def fact(n) = if(n < 2) ToDo() else n * fact(n - 1)\nfact(0)",
-            expect: Expect::Error(":1:25: fact: not implemented yet"),
+            expect: Expect::Error(":1:25: fact: not implemented yet\n  at <expression>:2:1"),
             ..Case::DEFAULT
         },
     ]);
@@ -2256,12 +2256,15 @@ fn what_a_map_answers_has_the_type_of_its_values() {
     check(&[
         Case {
             source: "val x: Int = %[\"a\": \"b\"].get(\"a\")\nx",
-            expect: Expect::Error(":1:14: type mismatch: expected Int, found String"),
+            expect: Expect::Error(":1:14: type mismatch: expected Int, found String?"),
             ..Case::DEFAULT
         },
         Case {
-            source: "Map#get(%[\"a\": \"b\"], \"a\") - 1",
-            expect: Expect::Error(":1:1: type mismatch: expected String, found Int"),
+            source: "%[\"a\": \"b\"].get(\"a\") - 1",
+            expect: Expect::Error(
+                ":1:1: this may be null, its type is String?; test it with `if(x != null)` or a \
+                 `match` with `case null` first",
+            ),
             ..Case::DEFAULT
         },
         Case {
@@ -2432,6 +2435,166 @@ fn errors_name_what_is_wrong_and_propose_what_was_meant() {
         .map(|(source, message)| Case {
             source,
             expect: Expect::Error(message),
+            ..Case::DEFAULT
+        })
+        .collect();
+    check(&cases);
+}
+
+/// What the checker once let through.
+#[test]
+fn mistakes_are_found_wherever_they_are() {
+    let class = "typeclass S<a> where { sh: (a) => String }\n\
+                 instance S<Int> where { def sh(x: Int): String = \"i\" }\n";
+    let two = "typeclass Z<a> where { zero: () => a }\n\
+               instance Z<Int> where { def zero(): Int = 0 }\n\
+               instance Z<String> where { def zero(): String = \"\" }\n";
+    let cases = [
+        // Loops that are left early.
+        (
+            "foreach(x in [1]) { val v: Int = \"a\"; if(true) break }".to_string(),
+            ":1:34: type mismatch: expected Int, found String",
+        ),
+        (
+            "while(true) { nope(1); if(true) continue }".to_string(),
+            ":1:15: undefined variable `nope`",
+        ),
+        // Methods of type classes.
+        (
+            format!("{class}val i: Int = sh(1)"),
+            ":3:14: type mismatch: expected Int, found String",
+        ),
+        (
+            format!("{class}println(sh(\"a\"))"),
+            ":3:9: missing instance for S<String>",
+        ),
+        (
+            format!("{class}println([true].map(sh))"),
+            ":3:20: missing instance for S<Boolean>",
+        ),
+        (
+            format!("{class}println(sh(1, 2))"),
+            ":3:9: function expects 1 argument but got 2",
+        ),
+        (
+            format!("{two}println(zero())"),
+            ":4:9: nothing here says which instance of `Z` is meant; \
+             give the value a type, as in `val x: T = ...`",
+        ),
+        (
+            format!("{class}instance S<Int> where {{ def sh(x: Int): String = \"j\" }}"),
+            ":3:1: there is an instance `S<Int>` already",
+        ),
+        (
+            format!("{class}instance S<String> where {{ def shh(x: String): String = x }}"),
+            ":3:28: `S` has no method `shh`; did you mean `sh`?",
+        ),
+        (
+            format!("{class}instance S<String> where {{ }}"),
+            ":3:1: this instance of `S` lacks the method `sh`",
+        ),
+        (
+            format!(
+                "{class}instance S<List<'a>> where {{ \
+                 def sh(x: List<'a>): String = sh(head(x)) }}"
+            ),
+            ":3:60: this needs a `S<'a>`; add it to the `where` of the instance",
+        ),
+        // A parameter without a type that `foreach` walks.
+        (
+            "def f(xs) = { foreach(x in xs) { val y: Int = x } }\nf([\"a\"])".to_string(),
+            ":2:1: type mismatch: expected String, found Int",
+        ),
+        (
+            "def f(xs) = { foreach(x in xs) { println(x) } }\nf(3)".to_string(),
+            ":2:1: `foreach` walks a list, an array, a set, a map or a string, but this is Int",
+        ),
+        (
+            "def f(r: { x: Int; ... }) = r.x\nf(record { x: \"a\"; y: 1 })".to_string(),
+            ":2:3: type mismatch: expected Int, found String",
+        ),
+        // The value type is one that arithmetic treats apart.
+        (
+            "val y: Long = %[\"a\": 1L].get(\"b\")".to_string(),
+            ":1:15: type mismatch: expected Long, but this may be null, its type is Long?; \
+             test it with `if(x != null)` or a `match` with `case null` first",
+        ),
+    ];
+    let checked: Vec<Case> = cases
+        .iter()
+        .map(|(source, message)| Case {
+            source: source.clone().leak(),
+            expect: Expect::Error(message),
+            ..Case::DEFAULT
+        })
+        .collect();
+    check(&checked);
+}
+
+#[test]
+fn null_goes_only_where_the_type_says_so() {
+    let first = "test it with `if(x != null)` or a `match` with `case null` first";
+    let cases = [
+        (
+            "val s: String = null",
+            ":1:17: type mismatch: expected String, but this is null, which cannot be used here"
+                .to_string(),
+        ),
+        (
+            "val xs: List<Int> = [1, null]",
+            ":1:25: type mismatch: expected Int, but this is null, which cannot be used here"
+                .to_string(),
+        ),
+        (
+            "def f(x: Int?): Int = x + 1",
+            format!(":1:23: this may be null, its type is Int?; {first}"),
+        ),
+        (
+            "def f(x: String?): Int = x.length()",
+            format!(":1:26: this may be null, its type is String?; {first}"),
+        ),
+        (
+            "println(size(null))",
+            ":1:14: this is null, which cannot be used here".to_string(),
+        ),
+        (
+            "def f(x: Int?): Int = x match { case 1 => 2; case _ => 3 }\n\
+             def g(x: Int?): Int = x match { case 1 => 2; case n => n }",
+            format!(
+                ":2:23: type mismatch: expected Int, but this may be null, its type is Int?; {first}"
+            ),
+        ),
+        // A loop that is left early says nothing about its condition.
+        (
+            "mutable i: Int? = null\nwhile(i == null) { break }\ni + 1",
+            format!(":3:1: this may be null, its type is Int?; {first}"),
+        ),
+        // `f` can change what the condition found out.
+        (
+            "mutable i: Int? = 3\ndef f(): Unit = { i = null }\n\
+             if(i != null) { f(); println(i + 1) }",
+            format!(":3:30: this may be null, its type is Int?; {first}"),
+        ),
+        (
+            "def h(f: (Int?) => Int): Int = f(null)\nh((x: Int) => x + 1)",
+            ":2:3: type mismatch: expected Int?, found Int".to_string(),
+        ),
+        (
+            "val n = 3\nn == null",
+            ":2:1: this is never null, its type is Int".to_string(),
+        ),
+        (
+            "val m = %[\"a\": 1]\nm[\"b\"] match { case null => 0; case n => n }",
+            ":2:21: this is never null, its type is Int; for a key that a map may lack, use \
+             `m.get(key)`"
+                .to_string(),
+        ),
+    ];
+    let cases: Vec<Case> = cases
+        .iter()
+        .map(|(source, message)| Case {
+            source,
+            expect: Expect::Error(message.clone().leak()),
             ..Case::DEFAULT
         })
         .collect();

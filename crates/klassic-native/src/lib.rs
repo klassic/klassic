@@ -2222,18 +2222,16 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             Expr::Block { expressions, span }
         }
         Expr::Block { expressions, span } => {
-            // Flatten any nested `Expr::Block` that the desugar
-            // produces from `ExtensionDeclaration` so the resulting
-            // top-level expression list stays one level deep — the
-            // codegen's `predeclare_top_level_functions` only iterates
-            // the outer block and won't reach mangled defs hidden
-            // inside an inner block.
+            // The methods of an extension join the block it stands in: the
+            // generator looks for functions in the outermost block only. A
+            // block of the program stays one, since its names end with it.
             let mut flattened = Vec::with_capacity(expressions.len());
             for sub in expressions {
+                let is_extension = matches!(sub, Expr::ExtensionDeclaration { .. });
                 match desugar_extensions_with(sub, registry) {
                     Expr::Block {
                         expressions: inner, ..
-                    } => flattened.extend(inner),
+                    } if is_extension => flattened.extend(inner),
                     other => flattened.push(other),
                 }
             }

@@ -7,7 +7,7 @@ def f(s: String): Unit = {
   println(m.get("b"))
   println(m.get("zz"))
   println(m.get("zz") == null)
-  println(m.get("b") + 1)
+  println(m["b"] + 1)
   println("v=" + m.get("b"))
   println(m.keys())
   println(m.values())

@@ -122,6 +122,7 @@ enum Role {
     ConditionClose,
     BraceClose,
     SelectorClose,
+    /// `>` behind type arguments, and the `?` behind a type.
     GenericClose,
     LineComment,
     BlockComment,
@@ -398,6 +399,7 @@ impl<'a> Roles<'a> {
                 Role::Prefix
             }
             TokenKind::Bang | TokenKind::At => Role::Prefix,
+            TokenKind::Question => Role::GenericClose,
             TokenKind::Hash => {
                 let selects = before == Some(Role::Value)
                     && self.touches(index)
@@ -524,6 +526,7 @@ impl<'a> Roles<'a> {
                 | TokenKind::Dot
                 | TokenKind::Hash
                 | TokenKind::Star
+                | TokenKind::Question
                 | TokenKind::FatArrow => {}
                 _ => return None,
             }

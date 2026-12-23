@@ -29,6 +29,7 @@ any target and runs where its libraries are.
 | `Int8` ... `UInt64` | the integer of that size | the same |
 | `Double`, `Float` | `double`, `float` | the same |
 | `String` | `const char *`, zero-terminated UTF-8 | copied up to the zero; `""` for `NULL` |
+| `String?` | the same, or `NULL` for `null` | the same, but `null` for `NULL` |
 | a record of numbers | the structure, by value | the same |
 | `(Int, Double) => Int` | a pointer to a function | |
 | `Unit` | | `void` |

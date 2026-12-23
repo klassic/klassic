@@ -68,7 +68,8 @@ impl<M: Machine> Emitter<M> {
     pub(super) fn same_storage(left: ValueType, right: ValueType) -> bool {
         left == ValueType::Never
             || right == ValueType::Never
-            || is_boxed_scalar(left) == is_boxed_scalar(right)
+            || (is_boxed_scalar(left) == is_boxed_scalar(right)
+                && super::is_kept_alike(left, right))
     }
 
     /// Replace the array in x0 by a list of its elements, and give its type.
@@ -151,13 +152,6 @@ impl<M: Machine> Emitter<M> {
     fn array_value(&mut self, value: &Expr, element: ValueType) -> Result<(), Diagnostic> {
         let ty = self.expression(value)?;
         let ty = self.unbox_nullable_for(ty, element);
-        if let ValueType::Nullable(inner) = element
-            && is_boxed_scalar(ty)
-            && elem_value_type(inner) == ty
-        {
-            self.emit_box_scalar();
-            return Ok(());
-        }
         let ty = self.narrow_record(ty, element);
         if ty == ValueType::Never || self.fits(ty, element) && Self::same_storage(ty, element) {
             return Ok(());
@@ -563,7 +557,9 @@ impl<M: Machine> Emitter<M> {
         let read = |name| crate::en_call(name, vec![indexed.clone(), at.clone()], span);
         match ty {
             Some(ValueType::Str) => self.expression(&read("at")),
-            Some(ValueType::Map(..) | ValueType::EmptyMap) => self.expression(&read("Map#get")),
+            Some(ValueType::Map(..) | ValueType::EmptyMap) => {
+                self.expression(&read("klassicMapAt"))
+            }
             _ => {
                 let rest = self.expression(&read("klassicBuiltinFrom"))?;
                 let found = self.asm.new_label();
@@ -602,7 +598,7 @@ impl<M: Machine> Emitter<M> {
                 Some(ValueType::EmptyList) => return Some(ValueType::Never),
                 Some(ValueType::Str) => return Some(ValueType::Str),
                 Some(ValueType::Map(..) | ValueType::EmptyMap) => {
-                    let found = crate::en_call("Map#get", arguments.to_vec(), span);
+                    let found = crate::en_call("klassicMapAt", arguments.to_vec(), span);
                     return self.static_type_under(&found, locals, depth + 1);
                 }
                 _ => {}
