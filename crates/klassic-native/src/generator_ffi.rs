@@ -764,7 +764,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.branch(threads.unblock, BranchKind::Link);
         }
         // A failure must not jump over the frames of the library.
-        if self.uses_attempt {
+        if self.keeps_records {
             self.emit_innermost_address(Reg::X1);
             self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
         }
@@ -803,7 +803,7 @@ impl<M: Machine> Emitter<M> {
         }
 
         self.asm.pop(Reg::X2);
-        if self.uses_attempt {
+        if self.keeps_records {
             self.emit_innermost_address(Reg::X1);
             self.asm.str_imm(Reg::X2, Reg::X1, 0);
         }

@@ -1189,6 +1189,13 @@ fn mentions_null(expr: &Expr) -> bool {
     found
 }
 
+fn has_cleanup(expr: &Expr) -> bool {
+    matches!(expr, Expr::Cleanup { .. })
+        || crate::expr_walk::children(expr)
+            .into_iter()
+            .any(has_cleanup)
+}
+
 #[derive(Default)]
 struct Emitter<M: Machine> {
     asm: M,
@@ -1245,6 +1252,8 @@ struct Emitter<M: Machine> {
     string_hash_label: Option<Label>,
     /// Whether the program can recover from a failure.
     uses_attempt: bool,
+    /// Whether it keeps the records of `generator_recover.rs`.
+    keeps_records: bool,
     foreign: generator_ffi::ForeignState<M>,
     open_functions: Vec<OpenFunctions>,
     /// Whether an annotation being read is that of a `held_type`.
@@ -14793,6 +14802,8 @@ fn emit_program_boxing<M: Machine + Default>(
     must_box: HashSet<String>,
     wants_box: &mut HashSet<String>,
 ) -> Result<Vec<u8>, Diagnostic> {
+    let uses_attempt =
+        crate::expr_references_any_name(expr, &HashSet::from(["__attempt".to_owned()]));
     let mut emitter = Emitter::<M> {
         source,
         gc_options: GcOptions::from_config(&config)
@@ -14800,10 +14811,8 @@ fn emit_program_boxing<M: Machine + Default>(
         box_mutable_captures: config.gc_generational
             && crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()])),
         mentions_null: mentions_null(expr),
-        uses_attempt: crate::expr_references_any_name(
-            expr,
-            &HashSet::from(["__attempt".to_owned()]),
-        ),
+        uses_attempt,
+        keeps_records: uses_attempt || has_cleanup(expr),
         mutable_names: mutable_names(expr),
         assigned_by_functions: crate::expr_walk::assigned_by_functions(expr),
         must_box,

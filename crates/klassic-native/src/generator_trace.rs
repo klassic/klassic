@@ -239,7 +239,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(more);
         self.emit_native_output(STDERR_FD, b"  ...\n");
         self.asm.bind(done);
-        self.asm.emit_exit(1);
+        self.emit_end_after_failure();
     }
 
     /// The entries for every call noted, with addresses relative to `base`.

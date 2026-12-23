@@ -3,9 +3,11 @@
 //! `__attempt(f)` runs `f` and answers the message of the run-time error that
 //! stopped it, or the empty string. It keeps a record in its frame of how to
 //! come back, and the thread points to the innermost one. A failing operation
-//! jumps to that record, which drops the frames and the roots above it. With
-//! no record the failure ends the program, as it does in a program that never
-//! uses `__attempt`.
+//! jumps to that record, which drops the frames and the roots above it.
+//!
+//! A `cleanup` clause keeps such a record as well, runs, and goes on to the
+//! next one. If no `__attempt` is among the records, the failure is reported
+//! first and the program ends behind the last clause.
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
@@ -16,13 +18,15 @@ use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
 use crate::portable_asm::{self, PortableAsm};
 
 // The record: the stack pointer inside `emit_enter_routine`, the two words of
-// its frame record, the record around this one, and where the roots stood.
+// its frame record, the record around this one, where the roots stood, and
+// whether this record or one around it is that of an `__attempt`.
 const SP: u32 = 0;
 const FRAME: u32 = 8;
 const RETURN: u32 = 16;
 const OUTER: u32 = 24;
 const ROOTS: u32 = 32;
-const RECORD_BYTES: u32 = 40;
+const RECEIVED: u32 = 40;
+const RECORD_BYTES: u32 = 48;
 
 /// The routines `__attempt` shares, emitted when used.
 #[derive(Clone, Copy)]
@@ -76,7 +80,7 @@ impl<M: Machine> Emitter<M> {
 
     /// A new thread has no record to come back to.
     pub(super) fn emit_reset_recovery(&mut self) {
-        if self.uses_attempt {
+        if self.keeps_records {
             self.emit_innermost_address(Reg::X1);
             self.asm.mov_imm64(Reg::X0, 0);
             self.asm.str_imm(Reg::X0, Reg::X1, 0);
@@ -84,14 +88,24 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Make the record in slot `record` the innermost. Falls through to run
-    /// what may fail, and comes back to `failed` with x0 = the message.
-    fn emit_open_record(&mut self, record: u32, failed: Label) {
+    /// what may fail, and comes back to `failed` with x1 = the message, which is
+    /// null if it is reported already.
+    fn emit_open_record(&mut self, record: u32, receives: bool, failed: Label) {
         self.emit_roots_top_address();
         self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
         self.store_slot(Reg::X0, record + ROOTS);
         self.emit_innermost_address(Reg::X1);
         self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
         self.store_slot(Reg::X0, record + OUTER);
+        if receives {
+            self.asm.mov_imm64(Reg::X0, 1);
+        } else {
+            let outermost = self.asm.new_label();
+            self.asm.branch(outermost, BranchKind::CompareZero(Reg::X0));
+            self.asm.ldr_imm(Reg::X0, Reg::X0, RECEIVED);
+            self.asm.bind(outermost);
+        }
+        self.store_slot(Reg::X0, record + RECEIVED);
         self.asm.add_reg_imm(Reg::X0, Reg::X29, record);
         let enter = self.recover_routines().enter;
         self.asm.branch(enter, BranchKind::Link);
@@ -152,60 +166,69 @@ impl<M: Machine> Emitter<M> {
         let failed = self.asm.new_label();
         let done = self.asm.new_label();
         let record = self.reserve_locals(RECORD_BYTES);
-        self.emit_open_record(record, failed);
+        self.emit_open_record(record, true, failed);
         let index = self.intern_lambda(params, body);
         self.emit_inline_lambda_call(index, &[], span)?;
         self.emit_close_record(record);
         self.emit_interned_string("");
         self.asm.branch(done, BranchKind::Unconditional);
         self.asm.bind(failed);
+        self.asm.mov_reg(Reg::X0, Reg::X1);
         self.asm.bind(done);
         Ok(())
     }
 
-    /// `body cleanup { ... }` where something may recover from a failure of
-    /// `body`: the cleanup runs on the way there as well. A failure that ends
-    /// the program does not run it. Answers with the value and the record.
+    /// `body cleanup { ... }`: the cleanup also runs when `body` fails.
+    /// Answers with the value and the record.
     pub(super) fn emit_with_cleanup<T>(
         &mut self,
         cleanup: &Expr,
         body: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
-    ) -> Result<(T, Option<u32>), Diagnostic> {
-        if !self.uses_attempt {
-            return Ok((body(self)?, None));
-        }
+    ) -> Result<(T, u32), Diagnostic> {
         let failed = self.asm.new_label();
-        let start = self.asm.new_label();
         let end = self.asm.new_label();
         let record = self.reserve_locals(RECORD_BYTES);
-        self.emit_innermost_address(Reg::X1);
-        self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
-        self.store_slot(Reg::X0, record + OUTER);
-        self.asm.branch(start, BranchKind::CompareZero(Reg::X0));
-        self.emit_open_record(record, failed);
-        self.asm.bind(start);
+        self.emit_open_record(record, false, failed);
         let value = body(self)?;
         self.emit_close_record(record);
         self.asm.branch(end, BranchKind::Unconditional);
         self.asm.bind(failed);
-        self.push_rooted(Reg::X0);
+        self.push_rooted(Reg::X1);
         self.statement(cleanup)?;
         self.pop_rooted(Reg::X0);
         let raise = self.recover_routines().raise;
         self.asm.branch(raise, BranchKind::Unconditional);
         self.asm.bind(end);
-        Ok((value, Some(record)))
+        Ok((value, record))
     }
 
-    /// Go to the innermost record, if there is one, with this message.
+    /// Go to `uncaught` if no `__attempt` is going to receive a failure.
+    fn emit_unless_received(&mut self, uncaught: Label) {
+        self.emit_innermost_address(Reg::X1);
+        self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
+        self.asm.branch(uncaught, BranchKind::CompareZero(Reg::X0));
+        self.asm.ldr_imm(Reg::X0, Reg::X0, RECEIVED);
+        self.asm.branch(uncaught, BranchKind::CompareZero(Reg::X0));
+    }
+
+    /// A failure is reported and ends the program: first run the `cleanup`
+    /// clauses around it.
+    pub(super) fn emit_end_after_failure(&mut self) {
+        if let Some(RecoverRoutines { raise, .. }) = self.recover {
+            self.asm.mov_imm64(Reg::X0, 0);
+            self.asm.branch(raise, BranchKind::Unconditional);
+        } else {
+            self.asm.emit_exit(1);
+        }
+    }
+
+    /// Go to the innermost record with this message, if something receives it.
     pub(super) fn emit_raise_text(&mut self, message: &str) {
         if !self.uses_attempt {
             return;
         }
         let uncaught = self.asm.new_label();
-        self.emit_innermost_address(Reg::X1);
-        self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
-        self.asm.branch(uncaught, BranchKind::CompareZero(Reg::X0));
+        self.emit_unless_received(uncaught);
         self.emit_interned_string(message);
         let raise = self.recover_routines().raise;
         self.asm.branch(raise, BranchKind::Unconditional);
@@ -217,9 +240,7 @@ impl<M: Machine> Emitter<M> {
         self.push_rooted(Reg::X0);
         if self.uses_attempt {
             let uncaught = self.asm.new_label();
-            self.emit_innermost_address(Reg::X1);
-            self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
-            self.asm.branch(uncaught, BranchKind::CompareZero(Reg::X0));
+            self.emit_unless_received(uncaught);
             // The root goes with the others.
             self.asm.add_reg_sp_imm(Reg::X0, 0);
             self.load_rooted_field(Reg::X0, Reg::X0, 0);
@@ -239,8 +260,8 @@ impl<M: Machine> Emitter<M> {
         let Some(RecoverRoutines { enter, raise }) = self.recover else {
             return;
         };
-        // enter: x0 = the record. Returns 0, and once more, with the message,
-        // when something inside fails.
+        // enter: x0 = the record. Returns 0, and once more, with 1 and the
+        // message in x1, when something inside fails.
         self.asm.bind(enter);
         self.asm.push_frame_record();
         self.asm.add_reg_sp_imm(Reg::X1, 0);
@@ -253,8 +274,13 @@ impl<M: Machine> Emitter<M> {
         self.asm.mov_imm64(Reg::X0, 0);
         self.asm.ret();
 
-        // raise: x0 = the message; there is a record.
+        // raise: x0 = the message, or null behind a report. Without a record
+        // that was the last clause.
+        let last = self.asm.new_label();
         self.asm.bind(raise);
+        self.emit_innermost_address(Reg::X1);
+        self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
+        self.asm.branch(last, BranchKind::CompareZero(Reg::X1));
         self.emit_unwind_roots();
         self.emit_innermost_address(Reg::X1);
         self.asm.ldr_imm(Reg::X2, Reg::X1, 0);
@@ -267,7 +293,11 @@ impl<M: Machine> Emitter<M> {
         self.asm.str_imm(Reg::X4, Reg::X3, 0);
         self.asm.str_imm(Reg::X5, Reg::X3, 8);
         self.asm.pop_frame_record();
+        self.asm.mov_reg(Reg::X1, Reg::X0);
+        self.asm.mov_imm64(Reg::X0, 1);
         self.asm.ret();
+        self.asm.bind(last);
+        self.asm.emit_exit(1);
     }
 
     /// The message of a failed `assertResult`, then the failure itself.

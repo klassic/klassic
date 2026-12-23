@@ -198,8 +198,8 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(label, BranchKind::Unconditional);
     }
 
-    /// The value of `body`, whose `cleanup` clause also runs when an exit or,
-    /// inside `attempt`, a failure leaves it. Running it at the end of `body`
+    /// The value of `body`, whose `cleanup` clause also runs when an exit or a
+    /// failure leaves it. Running it at the end of `body`
     /// is up to the caller.
     pub(super) fn emit_guarded(
         &mut self,
@@ -232,9 +232,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(end, BranchKind::Unconditional);
         for (kind, label) in landings {
             self.asm.bind(label);
-            if let Some(record) = record {
-                self.emit_close_record(record);
-            }
+            self.emit_close_record(record);
             let rooted = self.exit_type(kind).is_some_and(is_heap_pointer);
             self.push_value(rooted);
             self.statement(cleanup)?;

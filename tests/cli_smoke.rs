@@ -1211,7 +1211,7 @@ fn list_at_rejects_negative_index() {
         "a negative index should be out of range"
     );
     assert!(
-        String::from_utf8_lossy(&negative.stderr).contains("head expects a non-empty list"),
+        String::from_utf8_lossy(&negative.stderr).contains("index out of range for the list"),
         "expected an out-of-range error, got:\n{}",
         String::from_utf8_lossy(&negative.stderr)
     );
@@ -5354,6 +5354,78 @@ if(which == "none") { val zero = 0; println(1 / zero) }
                 stderr.ends_with(&expected.replace("FILE", &place)),
                 "{which} {flags:?}\n{stderr}"
             );
+        }
+    }
+    let _ = fs::remove_file(&path);
+}
+
+/// An error nothing receives is reported, and then the `cleanup` clauses around
+/// it run, on the thread where it happened.
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+#[test]
+fn cleanup_clauses_run_when_an_error_ends_the_program() {
+    let source = r#"import std.list
+import std.result
+val which = CommandLine#args().head()
+def divide(x: Int): Int = {
+  { 10 / x } cleanup { println("divide #{x}") }
+}
+def deep(n: Int): Int = 1 + deep(n + 1)
+def failing(): Unit = {
+  foreach(i in [2, 0]) {
+    { println(divide(i)) } cleanup {
+      println(attempt(() => { { divide(0) } cleanup { println("received") } }))
+    }
+  }
+}
+{
+  if(which == "divide") failing()
+  if(which == "deep") println(deep(1))
+  if(which == "exit") exit(3)
+  if(which == "clause") { { println(divide(0)) } cleanup { println([1].at(5)) } }
+  if(which == "thread") {
+    thread(() => { { println(divide(0)) } cleanup { println("thread") } })
+    sleep(20000)
+  }
+} cleanup {
+  println("last")
+}
+"#;
+    let path = std::env::temp_dir().join(format!("klassic-clauses-{}.kl", std::process::id()));
+    fs::write(&path, source).expect("source should write");
+    let received = "divide 0\nreceived\nErr(division by zero)\n";
+    for (which, code, stdout, stderr) in [
+        (
+            "divide",
+            1,
+            format!("divide 2\n5\n{received}divide 0\n{received}last\n"),
+            "division by zero",
+        ),
+        ("deep", 1, "last\n".to_owned(), "stack overflow"),
+        ("exit", 3, String::new(), ""),
+        ("clause", 1, "divide 0\nlast\n".to_owned(), "out of range"),
+        (
+            "thread",
+            1,
+            "divide 0\nthread\n".to_owned(),
+            "division by zero",
+        ),
+        ("none", 0, "last\n".to_owned(), ""),
+    ] {
+        let stressed = ["divide", "deep"].contains(&which);
+        for flags in [&[][..], &["--gc-stress", "--gc-verify"]] {
+            if !flags.is_empty() && !stressed {
+                continue;
+            }
+            let run = build_and_run(&path, flags, &[which], "");
+            let errors = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(run.status.code(), Some(code), "{which} {flags:?}\n{errors}");
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout),
+                stdout,
+                "{which} {flags:?}"
+            );
+            assert!(errors.contains(stderr), "{which} {flags:?}\n{errors}");
         }
     }
     let _ = fs::remove_file(&path);

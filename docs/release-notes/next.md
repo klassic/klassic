@@ -95,6 +95,8 @@ otherwise.
 
 ## Fixed
 
+- `cleanup` clauses also run when a run-time error ends the program. They used to
+  run only inside `attempt`.
 - Results that were silently wrong: functions piled up in a loop, folds that
   begin with an empty list, writes to a `mutable` from a function passed on,
   variables, types and extension methods of one name in two modules, and a
