@@ -1073,18 +1073,9 @@ def backendTooltip(id: Int, text: String): Unit = {
 extern "user32.dll" def getCursorPos(point: Long): Int = "GetCursorPos"
 extern "user32.dll" def screenToClient(window: Long, point: Long): Int = "ScreenToClient"
 extern "user32.dll" def drawTextW(context: Long, words: Long, count: Int, rectangle: Long, format: Int): Int = "DrawTextW"
-extern "gdi32.dll" def createCompatibleDC(context: Long): Long = "CreateCompatibleDC"
-extern "gdi32.dll" def createCompatibleBitmap(context: Long, width: Int, height: Int): Long = "CreateCompatibleBitmap"
-extern "gdi32.dll" def deleteDC(context: Long): Int = "DeleteDC"
-extern "gdi32.dll" def selectObject(context: Long, object: Long): Long = "SelectObject"
-extern "gdi32.dll" def getStockObject(index: Int): Long = "GetStockObject"
-extern "gdi32.dll" def createSolidBrush(color: Int): Long = "CreateSolidBrush"
-extern "gdi32.dll" def createPen(style: Int, width: Int, color: Int): Long = "CreatePen"
 extern "gdi32.dll" def moveToEx(context: Long, x: Int, y: Int, old: Long): Int = "MoveToEx"
 extern "gdi32.dll" def lineTo(context: Long, x: Int, y: Int): Int = "LineTo"
 extern "gdi32.dll" def ellipse(context: Long, left: Int, top: Int, right: Int, bottom: Int): Int = "Ellipse"
-extern "gdi32.dll" def setBkMode(context: Long, mode: Int): Int = "SetBkMode"
-extern "gdi32.dll" def setTextColor(context: Long, color: Int): Int = "SetTextColor"
 
 // The low 32 bits of a result, with its sign.
 def guiSigned(result: Long): Int = {

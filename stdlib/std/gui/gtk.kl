@@ -866,7 +866,6 @@ def guiTreeSelect(id: Int, node: Int): Unit = {
 extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufNewFromFile(path: String, error: Long): Long = "gdk_pixbuf_new_from_file"
 extern "libgdk-3.so.0" def gdkCairoSetSourcePixbuf(context: Long, picture: Long, x: Double, y: Double): Unit = "gdk_cairo_set_source_pixbuf"
 extern "libcairo.so.2" def cairoPaint(context: Long): Unit = "cairo_paint"
-extern "libgobject-2.0.so.0" def gObjectUnref(object: Long): Unit = "g_object_unref"
 
 def backendHasImage(path: String): Boolean = {
   guiStart()
