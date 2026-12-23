@@ -12,8 +12,6 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 - `std.gui`: multi-line text, lists, menus, file and message dialogs, images,
   timers; resizing on macOS; high-density displays on Windows; a Windows
   program without a console window; a macOS application bundle.
-- Foreign functions: Linux on arm64; callbacks from C, variadic functions,
-  structures by value.
 - The planned targets in
   [native-coverage.md](native-coverage.md#target-matrix).
 

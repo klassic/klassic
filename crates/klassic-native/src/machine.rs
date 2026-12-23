@@ -15,6 +15,7 @@
 //! - No operation changes a register it was not given, except as documented.
 
 use crate::NativeTarget;
+use crate::foreign_abi::{Convention, ForeignArg, StructResult};
 use crate::gc_codegen::production::{Data, Labels, MutatorHooks};
 use crate::gc_options::GcOptions;
 use crate::portable_asm::PortableAsm;
@@ -369,20 +370,34 @@ pub(crate) struct Collector<M: Machine> {
     pub threads: Option<ThreadRoutines>,
 }
 
-/// How a C function takes an argument.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ForeignArg {
-    /// An integer or a pointer.
-    Word,
-    Double,
-}
-
-/// A function of a C library.
+/// A call of a function of a C library.
 pub(crate) struct ForeignFunction<'a> {
     pub library: &'a str,
     pub symbol: &'a str,
     pub arguments: &'a [ForeignArg],
+    /// How many arguments come before the `...` of a variadic function.
+    pub named: Option<usize>,
+    /// Where a structure comes back, and the frame offset of the buffer for
+    /// it. On x86-64 one that comes back in memory has its address among the
+    /// arguments.
+    pub returns: Option<(StructResult, u32)>,
 }
+
+impl<'a> ForeignFunction<'a> {
+    /// A function of integers and pointers.
+    pub(crate) fn of_words(library: &'a str, symbol: &'a str, count: usize) -> Self {
+        const WORDS: [ForeignArg; 8] = [const { ForeignArg::Word(8) }; 8];
+        Self {
+            library,
+            symbol,
+            arguments: &WORDS[..count],
+            named: None,
+            returns: None,
+        }
+    }
+}
+
+pub(crate) const THREAD_REGISTER_CELLS: usize = 7;
 
 /// Words the event queue holds after its count: `EVENT_CAPACITY` events of
 /// four.
@@ -737,19 +752,28 @@ pub(crate) trait Machine: Sized {
 
     // ---- C libraries
 
-    /// Whether the executable can import a library's functions.
-    fn calls_libraries(&self) -> bool {
-        true
-    }
-
     /// Called first of all for a program with `extern` declarations.
     fn use_foreign_libraries(&mut self) {}
 
+    fn convention(&self) -> Convention;
+
     /// Call a C function. Argument `i` of `n` is the word `16 * (n - 1 - i)`
     /// bytes above the stack top, as `push` leaves them. The answer is in x0,
-    /// or in the first floating point register; keeps no register but the
-    /// frame's.
+    /// in the first floating point register, or in the buffer for it; keeps
+    /// no register but the frame's.
     fn foreign_call(&mut self, function: &ForeignFunction);
+
+    /// Keep what this thread always has in registers in the cells at `cell`,
+    /// `THREAD_REGISTER_CELLS` of them, for a function that C calls.
+    fn keep_thread_registers(&mut self, _cell: Address<Self>) {}
+    fn reload_thread_registers(&mut self, _cell: Address<Self>) {}
+
+    /// The start of a function that C calls: save the registers it must keep
+    /// and push its arguments, as `foreign_call` finds them.
+    fn enter_from_library(&mut self, parameters: &[ForeignArg]);
+    /// Drop those `count` arguments, and return to C what is in x0, as a
+    /// floating point number if `float`.
+    fn return_to_library(&mut self, count: usize, float: bool);
 
     /// A C function, bound to `entry`, that only notes that it ran: it adds
     /// its first four arguments to the queue at `queue` (a count, then the

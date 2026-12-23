@@ -17,9 +17,6 @@ The string after `extern` names the library as the system's loader knows it:
 own name for the function, when it differs from yours. No C compiler or linker
 is involved: Klassic writes the import tables itself.
 
-Linux on arm64 does not have `extern` yet: a program that calls one does not
-build for it, and neither does one that opens a `std.gui` window.
-
 A library exists on one system only, so a program with an `extern` builds for
 any target and runs where its libraries are.
 
@@ -29,14 +26,64 @@ any target and runs where its libraries are.
 | --- | --- | --- |
 | `Int` | `int` | `int` |
 | `Long` | any 64-bit integer or pointer | the same |
-| `Double` | `double` | `double` |
+| `Int8` ... `UInt64` | the integer of that size | the same |
+| `Double`, `Float` | `double`, `float` | the same |
 | `String` | `const char *`, zero-terminated UTF-8 | copied up to the zero; `""` for `NULL` |
+| a record of numbers | the structure, by value | the same |
+| `(Int, Double) => Int` | a pointer to a function | |
 | `Unit` | | `void` |
 
 A `String` argument is a copy that lasts for the call, so a library that keeps
 the pointer must be given memory of its own. The arguments of one call share
-128 KiB for their copies. Variadic functions, `float`, structures passed by
-value and C callbacks are not supported.
+128 KiB for their copies.
+
+### Structures
+
+A `record` whose fields are numbers, or records of numbers, is passed and
+returned by value. Its fields have the types and the order of those in C:
+
+```klassic,norun
+record Division { quotient: Int; remainder: Int }
+
+extern "libc.so.6" def div(a: Int, b: Int): Division
+
+println(div(17, 5).remainder)   // 2
+```
+
+### Functions with `...`
+
+Write `...` where C has it, and after it the arguments that this declaration
+passes. Another combination of types is another declaration of the same symbol:
+
+```klassic,norun
+extern "libc.so.6" def printInt(format: String, ..., value: Int): Int = "printf"
+extern "libc.so.6" def printTwo(format: String, ..., a: Double, b: String): Int = "printf"
+```
+
+### Functions that C calls
+
+A parameter with a function type takes a lambda or a function, which the
+library can call until the foreign call returns:
+
+```klassic,norun
+extern "libc.so.6" def malloc(size: Long): Long
+extern "libc.so.6" def sort(values: Long, count: Long, size: Long, compare: (Long, Long) => Int): Unit = "qsort"
+
+val values = malloc(24L)
+__pokeWord(values, 30L)
+__pokeWord(values + 8L, 10L)
+__pokeWord(values + 16L, 20L)
+sort(values, 3L, 8L, (a, b) => int(__peekWord(a) - __peekWord(b)))
+println(__peekWord(values))     // 10
+```
+
+Its parameters are numbers and strings, its result is a number or `Unit`. The
+library must call it on the thread that made the call. A run-time error in it
+ends the program, unless an `attempt` inside the function receives it: one
+around the foreign call does not. A function that a library calls after the
+foreign call returned, such as one registered for later, is a run-time error.
+
+### Memory
 
 A pointer is a `Long`. To fill in or read a structure, allocate memory with the
 library's own allocator and use these:

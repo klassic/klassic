@@ -1589,13 +1589,7 @@ impl Lowering<'_> {
         self.show_within(ty, value, span, &mut Vec::new())
     }
 
-    fn show_within(
-        &mut self,
-        ty: &Type,
-        value: Expr,
-        span: Span,
-        inside: &mut Vec<String>,
-    ) -> Expr {
+    fn show_within(&mut self, ty: &Type, value: Expr, span: Span, inside: &mut Vec<Type>) -> Expr {
         let ty = self.checker.resolve(ty);
         if !self.checker.mentions(&ty, needs_own_display) {
             return match ty {
@@ -1712,7 +1706,10 @@ impl Lowering<'_> {
                 )
             }
             Type::Enum(name, args) => {
-                if inside.contains(name) {
+                // A type that grows with each level would never repeat.
+                const DEEPEST: usize = 32;
+                let ty = Type::Enum(name.clone(), args.clone());
+                if inside.contains(&ty) || inside.len() > DEEPEST {
                     return unsupported(
                         format_args!(
                             "displaying the recursive enum `{name}` with a UInt64 or Float inside"
@@ -1723,7 +1720,7 @@ impl Lowering<'_> {
                 let Some(schema) = self.checker.enum_schemas.get(name).cloned() else {
                     return unsupported(format_args!("displaying `{name}`"), span);
                 };
-                inside.push(name.clone());
+                inside.push(ty);
                 let substitutions = schema
                     .type_params
                     .iter()
@@ -1735,7 +1732,8 @@ impl Lowering<'_> {
                     .iter()
                     .map(|(variant, fields)| {
                         let names: Vec<String> = fields.iter().map(|_| self.fresh_name()).collect();
-                        let mut parts = vec![string(variant.clone(), span)];
+                        let shown = if is_tuple_name(variant) { "" } else { variant };
+                        let mut parts = vec![string(shown, span)];
                         for (index, (field, bound)) in fields.iter().zip(&names).enumerate() {
                             parts.push(string(if index == 0 { "(" } else { ", " }, span));
                             let field = substitute_generics(field, &substitutions);
@@ -1784,7 +1782,7 @@ impl Lowering<'_> {
         fields: Vec<(String, Type)>,
         value: Expr,
         span: Span,
-        inside: &mut Vec<String>,
+        inside: &mut Vec<Type>,
     ) -> Expr {
         let bound = self.fresh_name();
         let mut parts = vec![string(format!("#{name}("), span)];

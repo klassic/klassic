@@ -47,7 +47,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// `dst` = the address of this thread's pointer to its innermost record.
-    fn emit_innermost_address(&mut self, dst: Reg) {
+    pub(super) fn emit_innermost_address(&mut self, dst: Reg) {
         if self.gc_gen.is_some() {
             self.asm
                 .mutator_field_address(dst, thread_offsets().recover as u32);

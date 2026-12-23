@@ -1,0 +1,69 @@
+import std.result.{attempt}
+record Point { x: Double; y: Double }
+record Color { r: Float; g: Float; b: Float }
+record Small { a: Int8; b: UInt16; c: Float }
+record Line { from: Point; to: Point; id: Long }
+record Mixed { d: Double; l: Long }
+record One { v: Int }
+record Four { a: Float; b: Float; c: Float; d: Float }
+extern "@LIBRARY@" def add(a: Point, b: Point): Point = "point_add"
+extern "@LIBRARY@" def scale(c: Color, by: Float): Color = "color_scale"
+extern "@LIBRARY@" def next(s: Small): Small = "small_next"
+extern "@LIBRARY@" def turn(skip: Int, l: Line, by: Double): Line = "line_turn"
+extern "@LIBRARY@" def swap(m: Mixed): Mixed = "mixed_swap"
+extern "@LIBRARY@" def more(o: One): One = "one_more"
+extern "@LIBRARY@" def many(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int8, h: Int16, i: Int, j: Int8, m: Mixed, x1: Double, x2: Float, x3: Double, x4: Double, x5: Double, x6: Double, x7: Double, q: Four, x8: Float, x9: Float, l: Line, o: One): Double
+extern "@LIBRARY@" def sumOf(kinds: String,..., a: Int, b: Double, c: Long, p: Point, d: Float): Double = "sum_of"
+extern "@LIBRARY@" def u8(x: UInt8): UInt8
+extern "@LIBRARY@" def i8(x: Int8): Int8
+extern "@LIBRARY@" def u16(x: UInt16): UInt16
+extern "@LIBRARY@" def i16(x: Int16): Int16
+extern "@LIBRARY@" def u32(x: UInt32): UInt32
+extern "@LIBRARY@" def u64(x: UInt64): UInt64
+extern "@LIBRARY@" def half(x: Float): Float
+extern "@LIBRARY@" def apply(f: (Int, Float, String, Double, Long, Int8, Int, Int, Int, UInt8) => Double, n: Int): Double
+extern "@LIBRARY@" def applyFloat(f: (Float) => Float): Float = "apply_float"
+extern "@LIBRARY@" def each(n: Int, f: (Int) => Unit): Unit
+extern "@LIBRARY@" def withText(text: String, f: (Int) => Int, more: String): Int = "with_text"
+extern "@LIBRARY@" def keep(f: (Int) => Int): Unit
+extern "@LIBRARY@" def callKept(x: Int): Int = "call_kept"
+
+println(add(#Point(1.5, 2.0), #Point(0.25, -4.0)))
+println(scale(#Color(0.5F, 1.0F, 2.0F), 3.0F))
+println(next(#Small(int8(-128 + 1), uint16(65534), 1.5F)))
+println(turn(5, #Line(#Point(1.0, 2.0), #Point(3.0, 4.0), 37L), 0.5))
+println(swap(#Mixed(7.0, 8L)))
+println(more(#One(41)))
+println(many(1, 2, 3, 4, 5, 6, int8(-7), int16(-8), -9, int8(-10), #Mixed(0.5, 11L), 1.0, 2.0F, 3.0, 4.0, 5.0, 6.0, 7.0, #Four(1.0F, 2.0F, 3.0F, 4.0F), 8.0F, 9.0F, #Line(#Point(0.125, 0.0), #Point(0.0, 0.25), 3L), #One(5)))
+println(sumOf("idlpd", -1, 2.5, 3L, #Point(4.0, 5.0), 0.25F))
+println((u8(uint8(255 - 1)), i8(int8(-127)), u16(uint16(65534)), i16(int16(-32767)), u32(4294967294U), u64(18446744073709551614UL)))
+println(half(5.0F))
+val seen = Array#fromList([""])
+val total = apply((a, b, c, d, e, f, g, h, i, j) => {
+  if(a == 1) { seen[0] = "#{a} #{b} #{c} #{d} #{e} #{f} #{g} #{h} #{i} #{j}" }
+  double(a) + d
+}, 3)
+println(total)
+println(seen[0])
+println(applyFloat((x) => x * 3.0F))
+mutable sum = 0
+each(5, (i) => { sum += i })
+println(sum)
+// Functions that call C themselves, also the function that runs them.
+def nested(depth: Int): Int = {
+  mutable count = 0
+  each(3, (i) => { count += if(depth == 0) i else nested(depth - 1) + i })
+  count
+}
+println(nested(3))
+println(withText("4", (x) => withText("7", (y) => x + y, "8"), "5"))
+def twice(x: Int): Int = x * 2
+println(withText("1", twice, "2"))
+// Something to collect while C is on the stack.
+val words = Array#empty()
+each(300, (i) => {
+  val parts = [1 2 3 4 5 6 7 8].map((n) => "#{n * i}")
+  if(i % 100 == 0) { words.push(parts.join("-")) }
+})
+println(words)
+println(attempt(() => { each(2, (i) => { println(attempt(() => 10 / i)) }); "done" }))

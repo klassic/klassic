@@ -101,6 +101,8 @@ external toolchain. One generator serves all targets
   `generator_recover.rs` (`attempt`: receiving run-time errors),
   `generator_exits.rs` (`break`, `continue`, `return`),
   `generator_net.rs` (the socket calls under `std.net`),
+  `generator_ffi.rs` + `foreign_abi.rs` (`extern`, and where C expects
+  arguments),
   `generator_gc.rs` (its side of the generational collector).
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.
@@ -275,7 +277,7 @@ When adding syntax or semantics:
   under `stdlib/std/net/`), `std.http`, `std.tls` (likewise, under
   `stdlib/std/tls/`), `std.x509`, `std.crypto`.
 - `extern "library" def f(...): T = "symbol"` calls a shared library of the
-  system (`generator_ffi.rs`).
+  system. Records go by value, lambdas as function pointers.
 - Type classes with constraints, including higher-kinded examples.
 - Arithmetic operators are type-class-constrained, so unannotated generic
   arithmetic infers a polymorphic signature: `def add(x, y) = x + y` is

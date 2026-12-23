@@ -588,6 +588,7 @@ mod deprecation;
 mod double_format;
 mod double_parse;
 mod expr_walk;
+mod foreign_abi;
 mod function_values;
 mod gc_layout;
 mod gc_options;

@@ -17,10 +17,11 @@
 //! The legacy collector wants r13-r15 for its colours. Here they are ordinary
 //! registers, loaded with the colours around each of its routines.
 
+use crate::foreign_abi::{Convention, ForeignArg, Move, Place, StructResult};
 use crate::gc_codegen::production::thread_offsets;
 use crate::gc_options::GcOptions;
 use crate::machine::{
-    Address, BranchKind, Collector, CollectorEntries, Cond, EVENT_CAPACITY, FileKind, ForeignArg,
+    Address, BranchKind, Collector, CollectorEntries, Cond, EVENT_CAPACITY, FileKind,
     ForeignFunction, Label, Machine, NativeCall, NetCall, OpenFor, OsCall, OsError, Reg,
     ThreadRoutines,
 };
@@ -128,6 +129,59 @@ fn r(reg: Reg) -> R {
 }
 
 impl<const WINDOWS: bool> X64<WINDOWS> {
+    /// What `enter_from_library` saves, and what makes the stack pointer a
+    /// multiple of 16 again after a return address.
+    const LIBRARY_FRAME: i32 = if WINDOWS {
+        8 * 8 + 10 * 16 + 8
+    } else {
+        6 * 8 + 8
+    };
+
+    /// General register `number` of those that carry arguments.
+    fn library_register(number: u32) -> R {
+        const SYSTEM_V: [R; 6] = [R::Rdi, R::Rsi, R::Rdx, R::Rcx, R::R8, R::R9];
+        const WINDOWS_X64: [R; 4] = [R::Rcx, R::Rdx, R::R8, R::R9];
+        match WINDOWS {
+            true => WINDOWS_X64[number as usize],
+            false => SYSTEM_V[number as usize],
+        }
+    }
+
+    /// Store at the stack top the registers a function must keep, or load
+    /// them.
+    fn library_frame(&mut self, load: bool) {
+        const KEPT: [R; 8] = [
+            R::Rbx,
+            R::Rbp,
+            R::R12,
+            R::R13,
+            R::R14,
+            R::R15,
+            R::Rdi,
+            R::Rsi,
+        ];
+        for (at, reg) in KEPT[..if WINDOWS { 8 } else { 6 }].iter().enumerate() {
+            let at = 8 * at as i32;
+            if load {
+                self.asm().load_ptr_disp32(*reg, R::Rsp, at);
+            } else {
+                self.asm().store_ptr_disp32(R::Rsp, at, *reg);
+            }
+        }
+        if WINDOWS {
+            for number in 6..16_u8 {
+                // movups between xmm`number` and [rsp + offset]
+                if number >= 8 {
+                    self.asm().byte(0x44);
+                }
+                self.asm().bytes(&[0x0f, if load { 0x10 } else { 0x11 }]);
+                self.asm().bytes(&[0x84 | ((number & 7) << 3), 0x24]);
+                let at = 8 * 8 + 16 * (i32::from(number) - 6);
+                self.asm().bytes(&at.to_le_bytes());
+            }
+        }
+    }
+
     fn asm(&mut self) -> &mut crate::Assembler {
         &mut self.generator.asm
     }
@@ -534,11 +588,11 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             NetCall::Forget => "freeaddrinfo",
         };
         let certificates = symbol.starts_with("Cert");
-        self.foreign_call(&ForeignFunction {
-            library: if certificates { "crypt32.dll" } else { SOCKETS },
+        self.foreign_call(&ForeignFunction::of_words(
+            if certificates { "crypt32.dll" } else { SOCKETS },
             symbol,
-            arguments: &[ForeignArg::Word; 8][..count],
-        });
+            count,
+        ));
         if certificates {
             return;
         }
@@ -550,11 +604,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         let ok = self.new_label();
         self.cmp_imm(Reg::X0, 0);
         self.branch(ok, BranchKind::Conditional(Cond::Ge));
-        self.foreign_call(&ForeignFunction {
-            library: SOCKETS,
-            symbol: "WSAGetLastError",
-            arguments: &[],
-        });
+        self.foreign_call(&ForeignFunction::of_words(SOCKETS, "WSAGetLastError", 0));
         self.sxtw_reg(Reg::X0, Reg::X0);
         self.neg_x0();
         self.bind(ok);
@@ -580,11 +630,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
                 for argument in [Reg::X0, Reg::X1, Reg::X2, Reg::X3] {
                     self.push(argument);
                 }
-                self.foreign_call(&ForeignFunction {
-                    library: WAITING,
-                    symbol: "WaitOnAddress",
-                    arguments: &[ForeignArg::Word; 4],
-                });
+                self.foreign_call(&ForeignFunction::of_words(WAITING, "WaitOnAddress", 4));
                 self.add_sp_imm(64);
             }
             _ => {
@@ -603,11 +649,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
                         self.branch(done, BranchKind::Unconditional);
                         self.bind(label);
                     }
-                    self.foreign_call(&ForeignFunction {
-                        library: WAITING,
-                        symbol,
-                        arguments: &[ForeignArg::Word],
-                    });
+                    self.foreign_call(&ForeignFunction::of_words(WAITING, symbol, 1));
                 }
                 self.bind(done);
                 self.add_sp_imm(16);
@@ -628,11 +670,11 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         self.push(Reg::X1);
         self.mov_imm64(Reg::X2, SYSTEM_PREFERRED);
         self.push(Reg::X2);
-        self.foreign_call(&ForeignFunction {
-            library: "bcrypt.dll",
-            symbol: "BCryptGenRandom",
-            arguments: &[ForeignArg::Word; 4],
-        });
+        self.foreign_call(&ForeignFunction::of_words(
+            "bcrypt.dll",
+            "BCryptGenRandom",
+            4,
+        ));
         self.add_sp_imm(64);
         // Zero, or an `NTSTATUS` that is negative.
         self.sxtw_reg(Reg::X0, Reg::X0);
@@ -662,11 +704,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             self.push(Reg::X0);
         }
         let count = if call == NetCall::Allocate { 4 } else { 3 };
-        self.foreign_call(&ForeignFunction {
-            library: "kernel32.dll",
-            symbol,
-            arguments: &[ForeignArg::Word; 4][..count],
-        });
+        self.foreign_call(&ForeignFunction::of_words("kernel32.dll", symbol, count));
         self.add_sp_imm(16 * count as u32);
         let ok = self.new_label();
         self.branch(ok, BranchKind::CompareNonZero(Reg::X0));
@@ -1367,81 +1405,94 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         unreachable!("`std.net` has its own resolver on Linux")
     }
 
-    fn foreign_call(&mut self, function: &ForeignFunction) {
-        const SYSTEM_V: [R; 6] = [R::Rdi, R::Rsi, R::Rdx, R::Rcx, R::R8, R::R9];
-        const WINDOWS_X64: [R; 4] = [R::Rcx, R::Rdx, R::R8, R::R9];
-        // Where each argument goes: a register, or a slot of the stack.
-        enum Place {
-            General(R),
-            Sse(u32),
-            Stack(i32),
+    fn convention(&self) -> Convention {
+        match WINDOWS {
+            true => Convention::Windows,
+            false => Convention::SystemV,
         }
+    }
+
+    fn foreign_call(&mut self, function: &ForeignFunction) {
         let count = function.arguments.len();
-        let (mut general, mut sse) = (0, 0);
-        // Windows leaves room below the stacked arguments for the four
-        // passed in registers.
-        let mut stacked = if WINDOWS { 32 } else { 0 };
-        let places: Vec<Place> = function
-            .arguments
-            .iter()
-            .enumerate()
-            .map(|(at, kind)| {
-                let place = if WINDOWS {
-                    // Position decides the register, whatever the type.
-                    match (at < 4, kind) {
-                        (true, ForeignArg::Word) => Some(Place::General(WINDOWS_X64[at])),
-                        (true, ForeignArg::Double) => Some(Place::Sse(at as u32)),
-                        (false, _) => None,
-                    }
-                } else {
-                    match kind {
-                        ForeignArg::Word if general < SYSTEM_V.len() => {
-                            general += 1;
-                            Some(Place::General(SYSTEM_V[general - 1]))
-                        }
-                        ForeignArg::Double if sse < 8 => {
-                            sse += 1;
-                            Some(Place::Sse(sse - 1))
-                        }
-                        _ => None,
-                    }
-                };
-                place.unwrap_or_else(|| {
-                    stacked += 8;
-                    Place::Stack(stacked - 8)
-                })
-            })
-            .collect();
+        let plan = self.convention().plan(function.arguments, function.named);
         // Both ABIs keep r12; it remembers where the arguments are.
         self.mov(SCRATCH, R::Rsp);
         self.asm().and_reg_imm32(R::Rsp, -16);
-        let room = (stacked + 15) & !15;
-        if room > 0 {
-            self.asm().sub_reg_imm32(R::Rsp, room);
+        if plan.stack > 0 {
+            self.asm().sub_reg_imm32(R::Rsp, plan.stack as i32);
         }
-        let from = |at: usize| 16 * (count - 1 - at) as i32;
-        for (at, place) in places.iter().enumerate() {
-            if let Place::Stack(to) = place {
-                self.asm().load_ptr_disp32(R::Rax, SCRATCH, from(at));
-                self.asm().store_ptr_disp32(R::Rsp, *to, R::Rax);
+        let load = |machine: &mut Self, to: R, step: &Move| {
+            let from = 16 * (count - 1 - step.argument) as i32;
+            machine.asm().load_ptr_disp32(to, SCRATCH, from);
+            if let Some(at) = step.within {
+                machine.asm().load_ptr_disp32(to, to, at as i32);
             }
-        }
-        for (at, place) in places.iter().enumerate() {
-            match place {
-                Place::General(reg) => {
-                    self.asm().load_ptr_disp32(*reg, SCRATCH, from(at));
+        };
+        for step in &plan.moves {
+            match step.place {
+                Place::Stack(to) => {
+                    load(self, R::Rax, step);
+                    self.asm().store_ptr_disp32(R::Rsp, to as i32, R::Rax);
                 }
-                Place::Sse(number) => {
-                    self.asm().load_ptr_disp32(R::Rax, SCRATCH, from(at));
-                    self.sse(0x66, true, 0x6e, *number, R::Rax as u32); // movq
+                Place::Float(number) => {
+                    load(self, R::Rax, step);
+                    self.sse(0x66, true, 0x6e, number, R::Rax as u32); // movq
                 }
-                Place::Stack(_) => {}
+                Place::General(number) => load(self, Self::library_register(number), step),
             }
         }
         // A variadic function reads here how many SSE registers it got.
-        self.constant(R::Rax, u64::from(sse));
+        self.constant(R::Rax, u64::from(plan.floats));
         self.asm().call_foreign(function.library, function.symbol);
         self.mov(R::Rsp, SCRATCH);
+        if let Some((StructResult::Registers(registers), buffer)) = &function.returns {
+            for &(at, place) in registers {
+                let from = match place {
+                    Place::General(0) => R::Rax,
+                    Place::General(_) => R::Rdx,
+                    Place::Float(number) => {
+                        self.sse(0x66, true, 0x7e, number, R::Rcx as u32); // movq
+                        R::Rcx
+                    }
+                    Place::Stack(_) => unreachable!("a result in registers"),
+                };
+                let to = (buffer + at) as i32;
+                self.asm().store_ptr_disp32(R::Rbp, to, from);
+            }
+        }
+    }
+
+    fn enter_from_library(&mut self, parameters: &[ForeignArg]) {
+        self.lea(R::Rsp, R::Rsp, -Self::LIBRARY_FRAME);
+        self.library_frame(false);
+        let plan = self.convention().plan(parameters, None);
+        for (pushed, step) in plan.moves.iter().enumerate() {
+            let reg = match step.place {
+                Place::General(number) => Self::library_register(number),
+                Place::Float(number) => {
+                    self.sse(0x66, true, 0x7e, number, R::Rax as u32); // movq
+                    R::Rax
+                }
+                Place::Stack(at) => {
+                    // The return address is between.
+                    let above = Self::LIBRARY_FRAME + 8 + 16 * pushed as i32 + at as i32;
+                    self.asm().load_ptr_disp32(R::Rax, R::Rsp, above);
+                    R::Rax
+                }
+            };
+            self.asm().push_reg(reg);
+            self.asm().push_reg(reg);
+        }
+    }
+
+    fn return_to_library(&mut self, count: usize, float: bool) {
+        self.lea(R::Rsp, R::Rsp, 16 * count as i32);
+        if float {
+            self.sse(0x66, true, 0x6e, 0, R::Rax as u32); // movq
+        }
+        self.library_frame(true);
+        self.lea(R::Rsp, R::Rsp, Self::LIBRARY_FRAME);
+        self.ret();
     }
 
     fn emit_event_callback(&mut self, entry: Label, queue: Address<Self>, result: u64) {
