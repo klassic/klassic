@@ -1,0 +1,19 @@
+6
+none
+one
+two x y
+many x [z, w]
+two 1 2
+3
+bye
+bye
+unknown go
+[31, 29, 30, 30]
+a
+a1
+-
+4
+2000
+empty
+[(a!, b?), (c!, d?), (e, )]
+[same, same, guarded, other]

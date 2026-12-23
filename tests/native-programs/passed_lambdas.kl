@@ -1,0 +1,15 @@
+// Lambdas passed to functions whose parameters have the name of what they call.
+import std.list
+def key(x: Int): Int = x % 2
+def p(x: Int): Boolean = x > 1
+def acc(): Int = 100
+println([1 2 3].groupBy((x) => key(x)))
+println([1 2 3].filter((x) => p(x)))
+println([1 2 3].filter((x) => x < acc()))
+println([3 1 2].sortBy((x) => key(x)))
+import std.result.{attempt}
+def f(): Int = 1
+println(attempt(() => f()))
+def twice(f, x) = f(f(x))
+def g(x: Int): Int = x + f()
+println(twice((y) => g(y), 1))

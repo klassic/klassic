@@ -155,7 +155,7 @@ impl<M: Machine> Emitter<M> {
         key: &Expr,
         key_elem: ListElem,
     ) -> Result<(), Diagnostic> {
-        let key_ty = self.expression(key)?;
+        let key_ty = self.present_expression(key)?;
         if list_elem_of(key_ty) != Some(key_elem) {
             if !never_equal(key_ty, elem_value_type(key_elem)) {
                 return Err(unsupported(
@@ -256,7 +256,7 @@ impl<M: Machine> Emitter<M> {
             _ => return Err(unsupported(table.span(), "removing from this value")),
         };
         self.push_rooted(Reg::X0);
-        let key_ty = self.expression(key)?;
+        let key_ty = self.present_expression(key)?;
         let Some(key_elem) = list_elem_of(key_ty) else {
             return Err(unsupported(key.span(), what));
         };

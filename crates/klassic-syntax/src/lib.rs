@@ -1497,6 +1497,11 @@ impl<'a> Lexer<'a> {
 const TUPLE_PREFIX: &str = "__Tuple";
 const LARGEST_TUPLE: usize = 6;
 
+/// The names of the constructors in the patterns of lists: the empty list, and
+/// one of a first element and the others.
+pub const EMPTY_LIST_PATTERN: &str = "__Nil";
+pub const LIST_PATTERN: &str = "__Cons";
+
 /// Whether an enum or a variant stands for tuples.
 pub fn is_tuple_name(name: &str) -> bool {
     name.starts_with(TUPLE_PREFIX)
@@ -2462,8 +2467,24 @@ impl Parser {
                 }
                 _ => return Err(Diagnostic::parse(self.peek().span, "expected `case`")),
             }
-            let pattern = self.parse_pattern()?;
-            let pattern_span = pattern.span();
+            let mut patterns = vec![self.parse_pattern()?];
+            while matches!(self.peek().kind, TokenKind::Pipe) {
+                self.bump();
+                self.consume_separators();
+                patterns.push(self.parse_pattern()?);
+            }
+            if patterns.len() > 1 {
+                let mut names = Vec::new();
+                for pattern in &patterns {
+                    pattern_variables(pattern, &mut names);
+                }
+                if let Some((name, span)) = names.first() {
+                    return Err(Diagnostic::parse(
+                        *span,
+                        format!("`{name}` cannot be bound in one of several patterns; use `_`"),
+                    ));
+                }
+            }
             let guard = if matches!(self.peek().kind, TokenKind::If) {
                 self.bump();
                 Some(self.parse_expression()?)
@@ -2477,13 +2498,15 @@ impl Parser {
                 _ => return Err(Diagnostic::parse(self.peek().span, "expected `=>`")),
             }
             let body = self.parse_expression()?;
-            let arm_span = pattern_span.merge(body.span());
-            arms.push(MatchArm {
-                pattern,
-                guard,
-                body,
-                span: arm_span,
-            });
+            // `case 1 | 2 => body` is an arm for each of the patterns.
+            for pattern in patterns {
+                arms.push(MatchArm {
+                    span: pattern.span().merge(body.span()),
+                    pattern,
+                    guard: guard.clone(),
+                    body: body.clone(),
+                });
+            }
             self.consume_separators();
         }
         let end = match self.peek().kind {
@@ -2619,8 +2642,73 @@ impl Parser {
                     span,
                 })
             }
+            TokenKind::LBracket => self.parse_list_pattern(),
             _ => Err(Diagnostic::parse(token.span, "expected a pattern")),
         }
+    }
+
+    /// The span of `...`, which the lexer reads as three dots.
+    fn expect_ellipsis(&mut self) -> Result<Span, Diagnostic> {
+        let mut span = self.peek().span;
+        for _ in 0..3 {
+            if !matches!(self.peek().kind, TokenKind::Dot) {
+                return Err(Diagnostic::parse(self.peek().span, "expected `...`"));
+            }
+            span = span.merge(self.bump().span);
+        }
+        Ok(span)
+    }
+
+    /// `[]`, `[a, b]` for a list of just these elements, or `[a, ...rest]`
+    /// with the elements that follow. As in a list, commas may be left out.
+    fn parse_list_pattern(&mut self) -> Result<Pattern, Diagnostic> {
+        let start = self.bump().span;
+        let mut elements = Vec::new();
+        let mut rest = None;
+        loop {
+            self.consume_separators();
+            if matches!(self.peek().kind, TokenKind::RBracket) {
+                break;
+            }
+            if rest.is_some() {
+                return Err(Diagnostic::parse(
+                    self.peek().span,
+                    "expected `]`: nothing can follow the rest of a list",
+                ));
+            }
+            if matches!(self.peek().kind, TokenKind::Dot) {
+                let dots = self.expect_ellipsis()?;
+                let (name, span) = self.expect_identifier()?;
+                rest = Some(if name == "_" {
+                    Pattern::Wildcard { span }
+                } else {
+                    Pattern::Variable {
+                        name,
+                        span: dots.merge(span),
+                    }
+                });
+            } else {
+                elements.push(self.parse_pattern()?);
+            }
+            self.consume_separators();
+            if matches!(self.peek().kind, TokenKind::Comma) {
+                self.bump();
+            }
+        }
+        let span = start.merge(self.bump().span);
+        let end = rest.unwrap_or(Pattern::Constructor {
+            name: EMPTY_LIST_PATTERN.to_string(),
+            args: Vec::new(),
+            span,
+        });
+        Ok(elements
+            .into_iter()
+            .rev()
+            .fold(end, |tail, head| Pattern::Constructor {
+                name: LIST_PATTERN.to_string(),
+                args: vec![head, tail],
+                span,
+            }))
     }
 
     fn parse_proof_declaration(&mut self) -> Result<Expr, Diagnostic> {

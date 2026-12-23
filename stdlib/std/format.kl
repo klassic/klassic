@@ -1,0 +1,170 @@
+module std.format
+
+// Numbers as text: a fixed number of decimals, digits in groups of three, and
+// other bases than ten.
+
+// A natural number is an array of digits to this base, the lowest first.
+def formatBase(): Long = 1000000000L
+
+def formatNatural(n: Long): Array<Long> = {
+  val digits: Array<Long> = Array#empty()
+  mutable left = n
+  while(left > 0L) {
+    digits.push(left % formatBase())
+    left = left / formatBase()
+  }
+  digits
+}
+
+def formatMultiply(digits: Array<Long>, factor: Long): Unit = {
+  mutable carry = 0L
+  mutable i = 0
+  while(i < digits.size()) {
+    val part = digits[i] * factor + carry
+    digits[i] = part % formatBase()
+    carry = part / formatBase()
+    i += 1
+  }
+  if(carry > 0L) digits.push(carry)
+}
+
+// Divide by `divisor` and answer the remainder.
+def formatDivide(digits: Array<Long>, divisor: Long): Long = {
+  mutable rest = 0L
+  mutable i = digits.size() - 1
+  while(i >= 0) {
+    val part = rest * formatBase() + digits[i]
+    digits[i] = part / divisor
+    rest = part % divisor
+    i -= 1
+  }
+  while(digits.size() > 0 && digits[digits.size() - 1] == 0L) { digits.pop() }
+  rest
+}
+
+def formatText(digits: Array<Long>): String = {
+  if(digits.size() == 0) return "0"
+  val parts: Array<String> = Array#empty()
+  mutable i = digits.size() - 1
+  parts.push(digits[i].toString())
+  while(i > 0) {
+    i -= 1
+    parts.push(digits[i].toString().padStart(9, "0"))
+  }
+  join(Array#toList(parts), "")
+}
+
+// `x` with exactly `digits` decimals. It is the value of the Double itself that
+// is rounded, a half away from zero: 0.125 gives "0.13", and 1.005, which is
+// a little less than that, "1.00".
+def toFixed(x: Double, digits: Int): String = {
+  if(digits < 0) __fail("toFixed: the number of digits is negative")
+  if(x != x) return "NaN"
+  val size = if(x < 0.0) -x else x
+  val sign = if(x < 0.0) "-" else ""
+  if(size > 0.0 && size / 2.0 == size) return sign + "Infinity"
+  // size = whole * 2^up / 2^down
+  mutable whole = size
+  mutable up = 0
+  mutable down = 0
+  while(whole >= 9007199254740992.0) {
+    whole = whole / 2.0
+    up += 1
+  }
+  while(whole < 9007199254740992.0 && whole != double(long(whole))) {
+    whole = whole * 2.0
+    down += 1
+  }
+  val number = formatNatural(long(whole))
+  while(up > 0) {
+    val step = if(up > 29) 29 else up
+    formatMultiply(number, 1L << step)
+    up -= step
+  }
+  mutable places = digits
+  while(places > 0) {
+    formatMultiply(number, 10L)
+    places -= 1
+  }
+  // Of what the last halving leaves over, one half or more rounds up.
+  while(down > 1) {
+    val step = if(down > 30) 29 else down - 1
+    formatDivide(number, 1L << step)
+    down -= step
+  }
+  if(down == 1 && formatDivide(number, 2L) == 1L) {
+    mutable at = 0
+    while(at < number.size() && number[at] == formatBase() - 1L) {
+      number[at] = 0L
+      at += 1
+    }
+    if(at == number.size()) { number.push(1L) } else { number[at] = number[at] + 1L }
+  }
+  val text = formatText(number).padStart(digits + 1, "0")
+  val point = length(text) - digits
+  val shown = if(digits == 0) text else substring(text, 0, point) + "." + substring(text, point, length(text))
+  if(number.size() == 0) shown else sign + shown
+}
+
+// The digits before the point of a number written in decimal, in groups of
+// three with `separator` between them.
+def groupDigits(text: String, separator: String = ","): String = {
+  val sign = if(text.startsWith("-")) "-" else ""
+  val digits = substring(text, length(sign), length(text))
+  val point = indexOf(digits, ".")
+  val whole = if(point < 0) digits else substring(digits, 0, point)
+  val rest = if(point < 0) "" else substring(digits, point, length(digits))
+  mutable groups: List<String> = []
+  mutable end = length(whole)
+  while(end > 3) {
+    groups = cons(substring(whole, end - 3, end))(groups)
+    end -= 3
+  }
+  sign + join(cons(substring(whole, 0, end))(groups), separator) + rest
+}
+
+val formatDigits = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+// `n` to the base `base`, 2 to 36, in lower case.
+def toRadix(n: Long, base: Int): String = {
+  if(base < 2 || base > 36) __fail("toRadix: the base is not from 2 to 36")
+  if(n == 0L) return "0"
+  mutable left = n
+  mutable digits: List<String> = []
+  while(left != 0L) {
+    val digit = int(left % long(base))
+    val at = if(digit < 0) -digit else digit
+    digits = cons(substring(formatDigits, at, at + 1))(digits)
+    left = left / long(base)
+  }
+  (if(n < 0L) "-" else "") + join(digits, "")
+}
+
+// The number that `text` writes to the base `base`.
+def fromRadix(text: String, base: Int): Long = {
+  if(base < 2 || base > 36) __fail("fromRadix: the base is not from 2 to 36")
+  val negative = text.startsWith("-")
+  val digits = toLowerCase(if(negative) substring(text, 1, length(text)) else text)
+  if(digits == "") __fail("fromRadix: no digits in \"#{text}\"")
+  mutable value = 0L
+  foreach(digit in split(digits, "")) {
+    val at = indexOf(formatDigits, digit)
+    if(at < 0 || at >= base) __fail("fromRadix: \"#{text}\" is not a number to the base #{base}")
+    value = value * long(base) + (if(negative) -long(at) else long(at))
+  }
+  value
+}
+
+extension (this: Double) {
+  def toFixed(digits) = toFixed(this, digits)
+}
+
+extension (this: Int) {
+  def toRadix(base) = toRadix(long(this), base)
+  def grouped() = groupDigits(this.toString())
+}
+
+extension (this: Long) {
+  def toRadix(base) = toRadix(this, base)
+  def grouped() = groupDigits(this.toString())
+}

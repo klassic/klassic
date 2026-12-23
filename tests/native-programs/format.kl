@@ -1,0 +1,8 @@
+// Numbers as text.
+import std.format
+println([0.125.toFixed(2), 1.005.toFixed(2), 2.5.toFixed(0), 0.0.toFixed(2), 1234.5.toFixed(1), (-0.001).toFixed(2), (-3.14159).toFixed(3), 99.999.toFixed(2)])
+println([1.0e22.toFixed(0), 1.0e-7.toFixed(8), 5.0e-324.toFixed(3), 1.7976931348623157e308.toFixed(0), 0.1.toFixed(30)])
+println([1234567.grouped(), (-1234).grouped(), 12.grouped(), 123.grouped(), 1000000000000L.grouped()])
+println(groupDigits(1234567.891.toFixed(2)))
+println([255.toRadix(16), (-255).toRadix(2), 0.toRadix(8), (-9223372036854775807L - 1L).toRadix(16)])
+println([fromRadix("ff", 16), fromRadix("-8000000000000000", 16), fromRadix("1010", 2)])

@@ -50,6 +50,41 @@ println(describe(None))      // nothing
 The pattern variable names are local to each arm. Wildcard arms
 `case _ => ...` accept any variant and bind no fields.
 
+An arm can have several patterns, with `|` between them. They cannot bind
+names, since only one of them has matched:
+
+```klassic
+def days(month: Int): Int = month match {
+  case 2 => 28
+  case 4 | 6 | 9 | 11 => 30
+  case _ => 31
+}
+println(days(9))   // 30
+```
+
+## Lists
+
+A list matches `[]`, a pattern for each of its elements, or patterns for the
+first ones and `...` before a name for the others. `..._` leaves them unnamed.
+
+```klassic
+def sum(xs: List<Int>): Int = xs match {
+  case [] => 0
+  case [first, ...rest] => first + sum(rest)
+}
+println(sum([1, 2, 3]))   // 6
+
+def run(line: String): String = line.split(" ") match {
+  case ["quit"] | ["exit"] => "bye"
+  case ["greet", name] => "hello " + name
+  case [other, ..._] => "unknown: " + other
+  case [] => ""
+}
+println(run("greet Ada"))   // hello Ada
+```
+
+The checker reports the lengths that no arm matches.
+
 ## Comparison with records
 
 Records (`record Point { x: Int; y: Int }`) and enums are

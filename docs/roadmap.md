@@ -7,6 +7,13 @@ failed, crawled or could not be written. An item leaves this file when it is
 done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 [native-coverage.md](native-coverage.md).
 
+## Language and library
+
+- An unannotated parameter that a method is called on, `def show(xs) =
+  xs.toList()`, is taken for a record with such a field. It should take what
+  has the method.
+- `std.math`'s `min`, `max` and `clamp` for every type of number.
+
 ## Reach
 
 - `std.gui`: images, drop-down choices and tables; menus within menus and keys

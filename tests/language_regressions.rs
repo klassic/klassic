@@ -2203,3 +2203,64 @@ fn a_chain_of_calls_goes_on_in_the_next_line() {
         assert_eq!(value_of(source), expected, "{source}");
     }
 }
+
+#[test]
+fn list_patterns_are_checked() {
+    check(&[
+        Case {
+            source: "def f(xs: List<Int>): Int = xs match { case [a] => a }\nf([1])",
+            expect: Expect::Error(
+                ":1:29: match on `List` is not exhaustive: missing [], [_, _, ..._]",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(xs: List<Int>): Int = xs match { case [] => 1; case [1, ...t] => 2 }\nf([1])",
+            expect: Expect::Error(":1:29: match on `List` is not exhaustive: missing [_, ..._]"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(xs: List<Int>): Int = xs match { case [_, ...t] => 1; case [b] => 2; case [] => 3 }\nf([1])",
+            expect: Expect::Error(
+                ":1:66: unreachable match arm: a list with elements is already matched by a preceding arm",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "[1] match { case [...t, a] => 1 }",
+            expect: Expect::Error(":1:25: expected `]`: nothing can follow the rest of a list"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "[1] match { case [\"a\"] => 1; case _ => 2 }",
+            expect: Expect::Error(":1:19: type mismatch: Int is not compatible with String"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "[1] match { case [a] | [a, _] => 1; case _ => 2 }",
+            expect: Expect::Error(":1:19: `a` cannot be bound in one of several patterns; use `_`"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn what_a_map_answers_has_the_type_of_its_values() {
+    check(&[
+        Case {
+            source: "val x: Int = %[\"a\": \"b\"].get(\"a\")\nx",
+            expect: Expect::Error(":1:14: type mismatch: Int is not compatible with String"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "Map#get(%[\"a\": \"b\"], \"a\") - 1",
+            expect: Expect::Error(":1:1: type mismatch: String is not compatible with Int"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val m = %[\"a\": 1]\nm.get(\"b\") == null",
+            expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
