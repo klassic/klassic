@@ -327,7 +327,7 @@ fn native_runtime_error_in_stdlib_does_not_invent_a_user_line() {
     let _ = fs::remove_dir_all(&dir);
 
     assert!(
-        stderr.contains("head expects a non-empty list"),
+        stderr.contains("index out of range for the list"),
         "the failure should still be reported: {stderr}"
     );
     for line in 1..=line_count + 3 {
@@ -1211,7 +1211,7 @@ fn list_at_rejects_negative_index() {
         "a negative index should be out of range"
     );
     assert!(
-        String::from_utf8_lossy(&negative.stderr).contains("head expects a non-empty list"),
+        String::from_utf8_lossy(&negative.stderr).contains("index out of range for the list"),
         "expected an out-of-range error, got:\n{}",
         String::from_utf8_lossy(&negative.stderr)
     );
@@ -5354,6 +5354,78 @@ if(which == "none") { val zero = 0; println(1 / zero) }
                 stderr.ends_with(&expected.replace("FILE", &place)),
                 "{which} {flags:?}\n{stderr}"
             );
+        }
+    }
+    let _ = fs::remove_file(&path);
+}
+
+/// An error nothing receives is reported, and then the `cleanup` clauses around
+/// it run, on the thread where it happened.
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+#[test]
+fn cleanup_clauses_run_when_an_error_ends_the_program() {
+    let source = r#"import std.list
+import std.result
+val which = CommandLine#args().head()
+def divide(x: Int): Int = {
+  { 10 / x } cleanup { println("divide #{x}") }
+}
+def deep(n: Int): Int = 1 + deep(n + 1)
+def failing(): Unit = {
+  foreach(i in [2, 0]) {
+    { println(divide(i)) } cleanup {
+      println(attempt(() => { { divide(0) } cleanup { println("received") } }))
+    }
+  }
+}
+{
+  if(which == "divide") failing()
+  if(which == "deep") println(deep(1))
+  if(which == "exit") exit(3)
+  if(which == "clause") { { println(divide(0)) } cleanup { println([1].at(5)) } }
+  if(which == "thread") {
+    thread(() => { { println(divide(0)) } cleanup { println("thread") } })
+    sleep(20000)
+  }
+} cleanup {
+  println("last")
+}
+"#;
+    let path = std::env::temp_dir().join(format!("klassic-clauses-{}.kl", std::process::id()));
+    fs::write(&path, source).expect("source should write");
+    let received = "divide 0\nreceived\nErr(division by zero)\n";
+    for (which, code, stdout, stderr) in [
+        (
+            "divide",
+            1,
+            format!("divide 2\n5\n{received}divide 0\n{received}last\n"),
+            "division by zero",
+        ),
+        ("deep", 1, "last\n".to_owned(), "stack overflow"),
+        ("exit", 3, String::new(), ""),
+        ("clause", 1, "divide 0\nlast\n".to_owned(), "out of range"),
+        (
+            "thread",
+            1,
+            "divide 0\nthread\n".to_owned(),
+            "division by zero",
+        ),
+        ("none", 0, "last\n".to_owned(), ""),
+    ] {
+        let stressed = ["divide", "deep"].contains(&which);
+        for flags in [&[][..], &["--gc-stress", "--gc-verify"]] {
+            if !flags.is_empty() && !stressed {
+                continue;
+            }
+            let run = build_and_run(&path, flags, &[which], "");
+            let errors = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(run.status.code(), Some(code), "{which} {flags:?}\n{errors}");
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout),
+                stdout,
+                "{which} {flags:?}"
+            );
+            assert!(errors.contains(stderr), "{which} {flags:?}\n{errors}");
         }
     }
     let _ = fs::remove_file(&path);
@@ -17556,17 +17628,14 @@ fn builds_native_executable_for_todo_runtime_error() {
     );
 }
 
-/// Negative `substring` / `at` indices clamp to 0 everywhere — the
-/// evaluator used to reject them while the native backends
-/// clamped (issue #434). Static and dynamic index paths both covered.
+/// Negative `substring` positions clamp to 0 (issue #434). Static and dynamic
+/// index paths both covered.
 #[test]
-fn substring_and_at_clamp_negative_indices() {
+fn substring_clamps_negative_indices() {
     let program = "mutable s = 0 - 2\n\
          println(substring(\"abc\", 0 - 2, 1))\n\
-         println(at(\"abc\", 0 - 1))\n\
-         println(substring(\"abc\", s, 1))\n\
-         println(at(\"abc\", s))\n";
-    let expected = "a\na\na\na\n";
+         println(substring(\"abc\", s, 1))\n";
+    let expected = "a\na\n";
 
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -18988,10 +19057,9 @@ fn evaluator_string_parse_int_handles_typical_inputs() {
 
 #[test]
 fn evaluator_string_parse_int_rejects_garbage() {
-    // We mirror Rust's `i64::parse` semantics on the eval side, so
-    // leading "+" is accepted (e.g. `"+5" → 5`). Surrounding spaces
-    // and any non-digit body are rejected.
-    for bad in ["", "abc", "12abc", " 5", "5 "] {
+    // A leading "+" and space around the number are accepted, as they are by
+    // `String#isInt` and `String#parseDouble`.
+    for bad in ["", " ", "abc", "12abc", "1 2", "- 5"] {
         let output = Command::new(klassic_bin())
             .args(["-e", &format!("String#parseInt({bad:?})")])
             .output()

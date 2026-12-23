@@ -1137,8 +1137,13 @@ fn rename_sites(
     enclosing: &Option<String>,
     renames: &HashMap<(Option<String>, (usize, usize)), String>,
 ) {
-    // A use in an extension declaration has no enclosing name to tell it by.
-    if matches!(expr, Expr::ExtensionDeclaration { .. }) {
+    // A use in an extension or an instance has no enclosing name to tell it by,
+    // and its type variables may have been taken for some type. The functions
+    // that are made out of the methods used have a name.
+    if matches!(
+        expr,
+        Expr::ExtensionDeclaration { .. } | Expr::InstanceDeclaration { .. }
+    ) {
         return;
     }
     let renamed = |span: Span| renames.get(&(enclosing.clone(), (span.start, span.end)));

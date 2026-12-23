@@ -31,6 +31,12 @@ println(content)
 
 It also runs when `break`, `continue` or `return` leaves the expression.
 
-A runtime error normally ends the program on the spot. Inside
-[`attempt`](../reference/stdlib-modules.md#recovering-from-errors), the
-cleanup bodies between the error and the `attempt` run first.
+A runtime error runs the cleanup bodies around it as well, from the inside
+out. They run before
+[`attempt`](../reference/stdlib-modules.md#recovering-from-errors) answers with
+an `Err`. Where no `attempt` receives the error, its message is written first,
+and the program ends with status 1 after the last cleanup body.
+
+`exit(...)` and running out of memory end the program without any cleanup. An
+error on one thread ends the whole program and runs only the cleanup bodies of
+that thread.

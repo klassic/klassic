@@ -1,0 +1,44 @@
+import std.result
+import std.string
+
+// Values at the ends of their types, however much is known while compiling.
+val least: Int8 = -128
+mutable word = -9223371761976868865L
+println(attempt(() => -int8(-128)))
+println(attempt(() => long(-int16(-32768))))
+println(attempt(() => long(-least)))
+println(attempt(() => -(-9223372036854775808L)))
+println(-int8(-127))
+println(-9223372036854775808L)
+println(int8(5) % int8(-128))
+
+// Once from a word to a Float, not by way of a Double.
+println(float(9007199791611905L))
+println(float(-9007199791611905L))
+println(float(9223372586610589697UL))
+println(float(word))
+println(double(9007199791611905L))
+
+// A variable of the program and a parameter of the same name.
+val x = 7
+mutable f = 5
+def first(f: () => Int, x: () => Int): Int = f() * 100 + x()
+println(attempt(() => {
+  f = f + 1
+  f + x
+}))
+println(first(() => f, () => x))
+println(first(() => x, () => f))
+
+// Characters that are not there.
+mutable text = "a日\u{1F600}"
+mutable at = -1
+println(text[2])
+println(attempt(() => text[3]))
+println(attempt(() => text[at]))
+println(attempt(() => "".at(0)))
+println("[#{substring(text, at, 9)}]")
+
+println("\u0023{f} \u0023" + "{x} #{f}")
+println(String#parseInt(" -5\t"))
+println("\n12 ".isInteger())

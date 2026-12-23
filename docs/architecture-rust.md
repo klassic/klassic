@@ -107,8 +107,10 @@ The generator's parts:
   leaves again.
 - `generator_recover.rs`: `attempt` keeps a record in its frame of how to come
   back, and the thread points to the innermost one. A run-time error drops the
-  frames and roots above it; a `cleanup` clause in between has a record of its
-  own. A program without `attempt` contains none of this.
+  frames and roots above it; a `cleanup` clause has a record of its own. An
+  error that no `attempt` receives is reported where it happens and then goes
+  through the clauses, up to the end of the program. A program without either
+  contains none of this.
 - `generator_system.rs`: directory listings, `Process#run` and the like,
   written as short Klassic programs over primitives that wrap one or two system
   calls. `windows_system.rs` holds the Windows side of those primitives.

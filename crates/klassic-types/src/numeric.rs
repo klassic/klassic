@@ -1052,6 +1052,9 @@ fn unsupported(what: impl std::fmt::Display, span: Span) -> Expr {
     identifier(format!("{UNSUPPORTED_PREFIX}{what}"), span)
 }
 
+/// What the name of the function made out of an extension method begins with.
+pub(super) const METHOD_FUNCTION: &str = "klassicSizedExt";
+
 /// Rewrite extension method calls and type class method calls on receivers
 /// that involve a sized numeric type into calls of plain top-level functions,
 /// adding a copy of each method used that way. The backends dispatch on the
@@ -1087,7 +1090,7 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
                     } = &mut function
                     {
                         let method = name.clone();
-                        *name = format!("klassicSizedExt{receiver}__{method}");
+                        *name = format!("{METHOD_FUNCTION}{receiver}__{method}");
                         own_type_params.splice(0..0, type_params.iter().cloned());
                         params.insert(0, this_name.clone());
                         param_annotations.insert(0, Some(receiver_type.clone()));
@@ -1497,6 +1500,7 @@ impl Lowering<'_> {
         };
         if let Expr::Int { value, .. } = inner.as_ref()
             && ty.is_integral()
+            && int_range(&ty).is_some_and(|(min, _)| i128::from(*value) > min)
             && (ty != Type::Int || *value > i64::from(i32::MAX))
         {
             return Some(int(value.wrapping_neg(), span));
@@ -2033,11 +2037,14 @@ fn convert(value: Expr, from: &Type, to: &Type, span: Span) -> Expr {
             }
         }
         (Some(_), None) => {
-            let double = if *from == Type::UInt64 {
-                call("klassicNumericUInt64ToDouble", vec![value], span)
-            } else {
-                call("double", vec![value], span)
+            // Rounding to a Double and then to a Float32 is not rounding once.
+            let double = match (from, to) {
+                (Type::UInt64, Type::Float32) => "klassicNumericUInt64ToFloat32",
+                (Type::Int64, Type::Float32) => "klassicNumericInt64ToFloat32",
+                (Type::UInt64, _) => "klassicNumericUInt64ToDouble",
+                _ => "double",
             };
+            let double = call(double, vec![value], span);
             if *to == Type::Float32 {
                 narrow(NarrowKind::Float32, double)
             } else {
