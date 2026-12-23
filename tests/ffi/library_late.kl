@@ -1,0 +1,4 @@
+extern "@LIBRARY@" def keep(f: (Int) => Int): Unit
+extern "@LIBRARY@" def callKept(x: Int): Int = "call_kept"
+keep((x) => x + 1)
+println(callKept(1))

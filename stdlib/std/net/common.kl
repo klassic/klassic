@@ -293,6 +293,25 @@ def netFill(c: #Connection): Boolean = {
   n > 0L
 }
 
+// Whether `netFill` would return at once, after at most `millis`.
+def netReady(c: #Connection, millis: Int): Boolean = {
+  netCheckOpen(c)
+  if(c.state[0] < c.state[1]) return true
+  if(c.layer.size() > 0) {
+    c.layer[4]()
+    if(c.passed[0] != "") return true
+  }
+  val memory = netAllocate(32)
+  netSystemWaitFor(memory, c.handle)
+  __pokeWord(memory + 16L, long(millis / 1000))
+  __pokeWord(memory + 24L, long(millis % 1000) * 1000000L)
+  mutable n = -4L
+  while(n == -4L) { n = __net("wait", memory, 1L, long(millis)) }
+  netRelease(memory, 32)
+  if(n < 0L) netFail("cannot wait for the connection", n)
+  n > 0L
+}
+
 // The next `count` bytes of the buffer.
 def netTake(c: #Connection, count: Int): String = {
   val text = __bytesAt(c.buffer + long(c.state[0]), count)
@@ -413,6 +432,12 @@ extension (this: Connection) {
   // Wait until something arrives and return what is there, "" at the end. It
   // may stop in the middle of a character.
   def readSome(): String = if(netFill(this)) netTake(this, this.state[1] - this.state[0]) else ""
+
+  // Whether something can be read, be it the end, within `millis`.
+  def ready(millis: Int): Boolean = netReady(this, if(millis < 0) 0 else millis)
+
+  // Whether there are bytes that have arrived here already.
+  def holds(): Boolean = this.state[0] < this.state[1]
 
   def write(text: String): Unit = netWrite(this, text)
   def writeBytes(bytes: Array<Byte>): Unit = netWrite(this, rawText(bytes))

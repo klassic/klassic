@@ -90,6 +90,7 @@ macro_rules! tls_source {
         concat!(
             "module std.tls\n",
             include_str!("../../../stdlib/std/tls/common.kl"),
+            include_str!("../../../stdlib/std/tls/server.kl"),
             include_str!(concat!("../../../stdlib/std/tls/", $system))
         )
     };
@@ -112,6 +113,7 @@ const STD_BYTES_SOURCE: &str = include_str!("../../../stdlib/std/bytes.kl");
 const STD_ENCODING_SOURCE: &str = include_str!("../../../stdlib/std/encoding.kl");
 const STD_HASH_SOURCE: &str = include_str!("../../../stdlib/std/hash.kl");
 const STD_REGEX_SOURCE: &str = include_str!("../../../stdlib/std/regex.kl");
+const STD_CONCURRENT_SOURCE: &str = include_str!("../../../stdlib/std/concurrent.kl");
 const STD_ZONE_SOURCE: &str = include_str!("../../../stdlib/std/zone.kl");
 const STD_SET_SOURCE: &str = include_str!("../../../stdlib/std/set.kl");
 const STD_CSV_SOURCE: &str = include_str!("../../../stdlib/std/csv.kl");
@@ -270,6 +272,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.zone",
         diagnostic_name: "<stdlib std.zone>",
         source: STD_ZONE_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.concurrent",
+        diagnostic_name: "<stdlib std.concurrent>",
+        source: STD_CONCURRENT_SOURCE,
     },
 ];
 

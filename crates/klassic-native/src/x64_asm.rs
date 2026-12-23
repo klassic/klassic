@@ -587,6 +587,18 @@ impl Assembler {
         self.imm32(0);
     }
 
+    /// Exchange `reg` and the word at `base` in one step, as this instruction
+    /// does without being told to.
+    pub(crate) fn xchg_mem_reg(&mut self, base: Reg, reg: Reg) {
+        self.rex_w(reg, base);
+        self.byte(0x87);
+        self.byte(0x80 | (((reg as u8) & 7) << 3) | ((base as u8) & 7));
+        if (base as u8) & 7 == 4 {
+            self.byte(0x24);
+        }
+        self.imm32(0);
+    }
+
     pub(crate) fn load_u32_ptr_disp32(&mut self, dst: Reg, base: Reg, disp: i32) {
         let rex = 0x40 | (((dst as u8) >> 3) << 2) | ((base as u8) >> 3);
         if rex != 0x40 {

@@ -5,19 +5,42 @@ new keys: Ok([hello]<again>)
 cut: Err(TLS: the connection ends early)
 end in the open: Err(TLS: the connection ends early)
 refuses: Err(TLS: the server does not know this name)
-wants another share: Err(TLS: the server and std.tls have no cipher or key exchange in common)
-TLS 1.2: Err(TLS: the server does not speak TLS 1.3)
+wants another share: Err(TLS: the server chose what was not offered)
+TLS 1.2: Err(TLS: the server chose what was not offered)
 other session: Err(TLS: the server chose what was not offered)
 cipher not offered: Err(TLS: the server chose what was not offered)
 group not offered: Err(TLS: the server chose what was not offered)
-share without a secret: Err(TLS: the server sent a key that is no secret)
-message in the open: Err(TLS: the server sent something out of turn)
+share without a secret: Err(TLS: the other side sent a key that is no secret)
+message in the open: Err(TLS: the other side sent something out of turn)
 changed record: Err(TLS: a message was damaged or changed on the way)
-no certificate: Err(TLS: the server sent something out of turn)
+no certificate: Err(TLS: the other side sent something out of turn)
 empty certificate: Err(TLS: the server has no certificate)
-no proof: Err(TLS: the server sent something out of turn)
+no proof: Err(TLS: the other side sent something out of turn)
 proof for others: Err(TLS: the server cannot prove that the certificate is its own)
 old kind of proof: Err(TLS: the server cannot prove that the certificate is its own)
 proof of another key: Err(TLS: the server cannot prove that the certificate is its own)
 wrong end: Err(TLS: the server did not see the same messages)
+older: Ok([hello])
+older keys: Ok([hello])
+another handshake: Ok([hello])
+made older: Err(TLS: somebody on the way wants an older version of TLS)
+certificate of another kind: Err(TLS: the server has a certificate of the wrong kind)
+older group not offered: Err(TLS: the server chose what was not offered)
+older proof for others: Err(TLS: the server cannot prove that the certificate is its own)
+no exchange: Err(TLS: the other side sent something out of turn)
+older wrong end: Err(TLS: the server did not see the same messages)
+never encrypted: Err(TLS: the other side sent something out of turn)
+older changed record: Err(TLS: a message was damaged or changed on the way)
+older cut: Err(TLS: the connection ends early)
 another cipher: [hello]
+true
+own server: [hello][again]
+no TLS: TLS: the other side does not speak TLS
+only TLS 1.2: TLS: the client does not speak TLS 1.3
+no common cipher: TLS: the client and std.tls have no cipher or signature in common
+no common proof: TLS: the client and std.tls have no cipher or signature in common
+damaged: TLS: the other side sent a damaged message
+nothing secret: TLS: the other side sent a key that is no secret
+never sends the key: TLS: the client did not send the key it was asked for
+no end: TLS: a message was damaged or changed on the way
+Err(TLS: there is no secret key in this text, or one with a password)

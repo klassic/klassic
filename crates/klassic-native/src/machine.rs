@@ -15,6 +15,7 @@
 //! - No operation changes a register it was not given, except as documented.
 
 use crate::NativeTarget;
+use crate::foreign_abi::{Convention, ForeignArg, StructResult};
 use crate::gc_codegen::production::{Data, Labels, MutatorHooks};
 use crate::gc_options::GcOptions;
 use crate::portable_asm::PortableAsm;
@@ -194,6 +195,12 @@ pub(crate) enum OsCall {
     Execute,
     /// (poll records, their number, milliseconds) -> records with an event
     Poll,
+    /// Linux only: (address, operation, value, `struct timespec` or null)
+    Futex,
+    /// Darwin only, `ulock_wait`: (operation, address, value, microseconds)
+    UserLockWait,
+    /// Darwin only, `ulock_wake`: (operation, address, 0)
+    UserLockWake,
     /// (process, status cell, options, resource usage)
     WaitProcess,
     /// See `os_stat_arguments`
@@ -251,6 +258,9 @@ pub(crate) enum NetCall {
     Accept,
     Send,
     Receive,
+    /// (list of `struct pollfd`, its length, milliseconds): `poll`. The same
+    /// time is a `struct timespec` 16 bytes behind the start of the list.
+    Wait,
     Name,
     Option,
     Shutdown,
@@ -260,6 +270,16 @@ pub(crate) enum NetCall {
     Lookup,
     /// `freeaddrinfo`
     Forget,
+    /// (address, value) -> the word that was there, exchanged in one step.
+    /// What other threads wrote before their exchange can be read after it.
+    Swap,
+    /// (address, expected, seconds, nanoseconds, milliseconds, microseconds):
+    /// sleep while the 32 bits at the address are the expected ones, until
+    /// `Wake` or the end of the time, which is given in every unit that some
+    /// system wants. No limit is -1, 0, -1, 0. May return for no reason.
+    Park,
+    /// (address, how many): wake one thread, or all if it is more than one.
+    Wake,
     /// (buffer, bytes): fill it with numbers nobody can guess, 256 at most
     Random,
     // How `std.tls` has Windows judge a server's certificate: functions of
@@ -350,20 +370,34 @@ pub(crate) struct Collector<M: Machine> {
     pub threads: Option<ThreadRoutines>,
 }
 
-/// How a C function takes an argument.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ForeignArg {
-    /// An integer or a pointer.
-    Word,
-    Double,
-}
-
-/// A function of a C library.
+/// A call of a function of a C library.
 pub(crate) struct ForeignFunction<'a> {
     pub library: &'a str,
     pub symbol: &'a str,
     pub arguments: &'a [ForeignArg],
+    /// How many arguments come before the `...` of a variadic function.
+    pub named: Option<usize>,
+    /// Where a structure comes back, and the frame offset of the buffer for
+    /// it. On x86-64 one that comes back in memory has its address among the
+    /// arguments.
+    pub returns: Option<(StructResult, u32)>,
 }
+
+impl<'a> ForeignFunction<'a> {
+    /// A function of integers and pointers.
+    pub(crate) fn of_words(library: &'a str, symbol: &'a str, count: usize) -> Self {
+        const WORDS: [ForeignArg; 8] = [const { ForeignArg::Word(8) }; 8];
+        Self {
+            library,
+            symbol,
+            arguments: &WORDS[..count],
+            named: None,
+            returns: None,
+        }
+    }
+}
+
+pub(crate) const THREAD_REGISTER_CELLS: usize = 7;
 
 /// Words the event queue holds after its count: `EVENT_CAPACITY` events of
 /// four.
@@ -609,6 +643,7 @@ pub(crate) trait Machine: Sized {
     fn unix_net_call(&mut self, call: NetCall, count: usize) {
         const ARGUMENTS: [Reg; 6] = [Reg::X0, Reg::X1, Reg::X2, Reg::X3, Reg::X4, Reg::X5];
         let system = match call {
+            NetCall::Swap | NetCall::Park | NetCall::Wake => OsCall::Futex,
             NetCall::Start => return self.mov_imm64(Reg::X0, 0),
             NetCall::Lookup
             | NetCall::Forget
@@ -629,6 +664,7 @@ pub(crate) trait Machine: Sized {
             NetCall::Accept => OsCall::Accept,
             NetCall::Send => OsCall::SendTo,
             NetCall::Receive => OsCall::ReceiveFrom,
+            NetCall::Wait => OsCall::Poll,
             NetCall::Name => OsCall::SocketName,
             NetCall::Option => OsCall::SocketOption,
             NetCall::Shutdown => OsCall::Shutdown,
@@ -639,6 +675,9 @@ pub(crate) trait Machine: Sized {
             self.ldr_imm(reg, Reg::X9, 16 * (count - 1 - at) as u32);
         }
         match call {
+            NetCall::Swap => return self.swap(),
+            NetCall::Park => return self.park(),
+            NetCall::Wake => return self.wake(),
             NetCall::Allocate => {
                 self.mov_reg(Reg::X1, Reg::X0);
                 self.mov_imm64(Reg::X0, 0);
@@ -663,6 +702,48 @@ pub(crate) trait Machine: Sized {
         self.sub_reg(Reg::X0, Reg::X1, Reg::X0);
         self.bind(ok);
     }
+
+    /// `NetCall::Swap` with its arguments in x0 and x1.
+    fn swap(&mut self);
+
+    /// `NetCall::Park` with its arguments in x0 to x5. What the call answers
+    /// says nothing that the caller does not look at anyway.
+    fn park(&mut self) {
+        self.linux_park();
+    }
+
+    /// `NetCall::Wake` with its arguments in x0 and x1.
+    fn wake(&mut self) {
+        self.linux_wake();
+    }
+
+    fn linux_park(&mut self) {
+        const FUTEX_WAIT_PRIVATE: u64 = 128;
+        // struct timespec
+        self.sub_sp_imm(16);
+        self.add_reg_sp_imm(Reg::X9, 0);
+        self.str_imm(Reg::X2, Reg::X9, 0);
+        self.str_imm(Reg::X3, Reg::X9, 8);
+        let limited = self.new_label();
+        self.cmp_imm(Reg::X2, 0);
+        self.mov_reg(Reg::X3, Reg::X9);
+        self.branch(limited, BranchKind::Conditional(Cond::Ge));
+        self.mov_imm64(Reg::X3, 0);
+        self.bind(limited);
+        self.mov_reg(Reg::X2, Reg::X1);
+        self.mov_imm64(Reg::X1, FUTEX_WAIT_PRIVATE);
+        self.os_call(OsCall::Futex);
+        self.add_sp_imm(16);
+    }
+
+    fn linux_wake(&mut self) {
+        const FUTEX_WAKE_PRIVATE: u64 = 129;
+        self.mov_reg(Reg::X2, Reg::X1);
+        self.mov_imm64(Reg::X1, FUTEX_WAKE_PRIVATE);
+        self.mov_imm64(Reg::X3, 0);
+        self.os_call(OsCall::Futex);
+    }
+
     /// The part of `net_call` that no kernel does.
     fn library_net_call(&mut self, call: NetCall);
 
@@ -674,11 +755,25 @@ pub(crate) trait Machine: Sized {
     /// Called first of all for a program with `extern` declarations.
     fn use_foreign_libraries(&mut self) {}
 
+    fn convention(&self) -> Convention;
+
     /// Call a C function. Argument `i` of `n` is the word `16 * (n - 1 - i)`
     /// bytes above the stack top, as `push` leaves them. The answer is in x0,
-    /// or in the first floating point register; keeps no register but the
-    /// frame's.
+    /// in the first floating point register, or in the buffer for it; keeps
+    /// no register but the frame's.
     fn foreign_call(&mut self, function: &ForeignFunction);
+
+    /// Keep what this thread always has in registers in the cells at `cell`,
+    /// `THREAD_REGISTER_CELLS` of them, for a function that C calls.
+    fn keep_thread_registers(&mut self, _cell: Address<Self>) {}
+    fn reload_thread_registers(&mut self, _cell: Address<Self>) {}
+
+    /// The start of a function that C calls: save the registers it must keep
+    /// and push its arguments, as `foreign_call` finds them.
+    fn enter_from_library(&mut self, parameters: &[ForeignArg]);
+    /// Drop those `count` arguments, and return to C what is in x0, as a
+    /// floating point number if `float`.
+    fn return_to_library(&mut self, count: usize, float: bool);
 
     /// A C function, bound to `entry`, that only notes that it ran: it adds
     /// its first four arguments to the queue at `queue` (a count, then the

@@ -1,0 +1,66 @@
+import std.concurrent
+import std.http
+import std.net.{listen}
+import std.result
+import std.time
+
+val l = lock()
+val total = Array#new(1, 0)
+val tasks = [1 2 3 4 5 6 7 8].map((n) => task(() => {
+  mutable i = 0
+  while(i < 2000) { l.hold(() => { total[0] = total[0] + 1 }); i += 1 }
+  n
+}))
+println(tasks.map((t) => t.await()))
+println(total[0])
+println(attempt(() => l.hold(() => String#parseInt("x"))))
+println(l.hold(() => "free again"))
+
+val c: Channel<(Int, String)> = channel(capacity = 3)
+val producers = [1 2 3].map((n) => task(() => { mutable i = 0; while(i < 1000) { c.send((i, "p#{n}")); i += 1 }; n }))
+val consumers = [1 2].map((n) => task(() => {
+  mutable count = 0
+  mutable sum = 0
+  mutable more = true
+  while(more) { c.receive() match { case Some((i, _)) => { count += 1; sum += i }; case None => { more = false } } }
+  (count, sum)
+}))
+foreach(p in producers) { p.await() }
+c.close()
+mutable count = 0
+mutable sum = 0
+foreach(t in consumers) { val (n, s) = t.await(); count += n; sum += s }
+println("#{count} #{sum}")
+println(attempt(() => c.send((1, "late"))))
+val d: Channel<String> = channel()
+val t0 = nowMillis()
+println(d.receiveWithin(100))
+val waited = nowMillis() - t0
+println(waited >= 99L && waited < 1000L)
+d.send("a"); d.send("b"); d.close()
+println("#{d.size()} #{d.receive()} #{d.receive()} #{d.receive()} #{d.isClosed()}")
+println(attempt(() => task(() => 1 / (total[0] - total[0])).await()))
+
+// A server whose requests, on several threads, share what is in a function.
+def app(name: String): Unit = {
+  val visits: Map<String, Int> = %[]
+  val guard = lock()
+  val counts = Array#fromList([visits])
+  val listener = listen(0)
+  val server = task(() => serveOn(listener, (r) => {
+    val n = guard.hold(() => {
+      val old = counts[0]
+      val next = (if(Map#containsKey(old, r.path)) Map#get(old, r.path) else 0) + 1
+      counts[0] = Map#put(old, r.path, next)
+      next
+    })
+    respond(200, "#{name} #{n}")
+  }, threads = 8))
+  val base = "http://127.0.0.1:#{listener.port}"
+  val clients = [1 2 3].map((_) => task(() => { val s = session(); mutable i = 0; while(i < 20) { s.get(base + "/a"); i += 1 }; s.close(); 1 }))
+  foreach(c in clients) { c.await() }
+  println(get(base + "/a").body)
+  listener.close()
+  server.await()
+}
+app("visit")

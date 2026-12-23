@@ -13,10 +13,6 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
   items; dark themes; moving a window to a screen of another density on
   Windows; a Windows program without a console window; a macOS application
   bundle.
-- Foreign functions: callbacks from C, variadic functions, structures by
-  value.
-- More than one request to an HTTP connection. TLS for servers, and TLS 1.2
-  for the servers that know nothing newer.
 - The planned targets in
   [native-coverage.md](native-coverage.md#target-matrix).
 

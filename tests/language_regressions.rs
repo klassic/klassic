@@ -1877,6 +1877,7 @@ fn tuples_are_checked() {
     for (source, expected) in [
         ("val (a, b) = (1, \"x\"); b + a", "x1"),
         ("(2.5, (true, null))", "(2.5, (true, null))"),
+        ("(1UL, (2.5F, \"a\"))", "(1, (2.5, a))"),
         (
             "val f: ((Int, Int)) => Int = ((x, y)) => x * y; f((2, 3))",
             "6",
