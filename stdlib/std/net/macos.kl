@@ -35,6 +35,9 @@ def netSystemTimeout(handle: Long, millis: Int): Unit = {
   netRelease(memory, 16)
 }
 
+// A `struct pollfd` for something to read.
+def netSystemWaitFor(memory: Long, handle: Long): Unit = __pokeWord(memory, handle + (1L << 32))
+
 def netSystemReason(error: Int): String =
   if(error == 13) "permission denied"
   else if(error == 24) "too many open files"

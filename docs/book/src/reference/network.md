@@ -35,6 +35,26 @@ status like 404 is an answer, not an error; `isOk()` tells whether it is 200 to
 
 An address with `https` is encrypted, as the next but one section describes.
 
+### Several requests to one server
+
+Connecting takes time, with `https` often more than the request itself. A
+session keeps its connections and uses them again:
+
+```klassic,norun
+import std.http
+
+val s = session()
+foreach(id in [1 2 3]) {
+  println(s.get("https://example.com/items/#{id}").status)
+}
+s.close()
+```
+
+It has `get`, `post` and `request` like the functions above. A server may end a
+connection that is not in use; the session then opens another one. If that
+happens just while a `GET`, `HEAD`, `PUT`, `DELETE` or `OPTIONS` is on its way,
+it is sent again; anything else fails. A session is for one thread at a time.
+
 ## An HTTP server
 
 ```klassic,norun
@@ -58,7 +78,9 @@ header.
   once. `serveOn(listen(8080), f, threads = 4, maxBody = 1000000)` sets the
   number, and the longest body in bytes.
 - An error in the function is reported on standard error and answered with 500.
-- Each connection serves one request.
+- A connection serves further requests until the client is done, or sends
+  nothing for five seconds. While most threads are busy, it is ended after an
+  answer, so that new clients get their turn.
 - The server has no encryption. Put it behind one that has, such as nginx or
   Caddy, before others reach it over the internet.
 
@@ -121,7 +143,8 @@ c.close()
   `server.port` tells. `accept()` returns the next connection.
 - `readLine()` returns `None` at the end, `readAll()` everything up to it,
   `readBytes(n)` and `readText(n)` the next `n` bytes, and `readSome()` what
-  has arrived.
+  has arrived. `ready(millis)` waits up to that long and tells whether there is
+  something to read, or the end.
 - `write(text)` and `writeBytes(bytes)` send all of it. `finish()` tells the
   other side that nothing more follows.
 - `timeout(millis)` ends reading and writing that makes no progress.

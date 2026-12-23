@@ -28,6 +28,12 @@ def netSystemTimeout(handle: Long, millis: Int): Unit = {
   ()
 }
 
+// A `WSAPOLLFD` for something to read (POLLRDNORM).
+def netSystemWaitFor(memory: Long, handle: Long): Unit = {
+  __pokeWord(memory, handle)
+  __pokeWord(memory + 8L, 256L)
+}
+
 def netSystemReason(error: Int): String =
   if(error == 10013) "permission denied"
   else if(error == 10024) "too many open sockets"

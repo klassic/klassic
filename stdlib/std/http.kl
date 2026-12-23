@@ -5,7 +5,7 @@ import std.net.{connect, listen}
 import std.result.{attempt}
 import std.tls.{connectTls}
 
-// HTTP/1.1, as a client and as a server, one request to a connection.
+// HTTP/1.1, as a client and as a server.
 // The client speaks `https` as well, by std.tls; the server does not.
 //
 // A body is a `String` that holds the bytes as they are: UTF-8 text can be
@@ -15,11 +15,20 @@ import std.tls.{connectTls}
 record Request { method: String; path: String; query: String; headers: Map<String, String>; body: String }
 record Response { status: Int; headers: Map<String, String>; body: String }
 
+// Connections that are open for further requests: `servers[i]` names what
+// `open[i]` is connected to. For one thread at a time.
+record Session { servers: Array<String>; open: Array<#Connection> }
+
 // `secure` is for `https`.
 record HttpUrl { secure: Boolean; host: String; port: Int; target: String }
 
 val httpLineBytes: Int = 65536
 val httpMostHeaders: Int = 200
+
+// How long a server waits for another request, and how often it looks around
+// meanwhile.
+val httpIdleMillis: Int = 5000
+val httpStepMillis: Int = 100
 
 // ---------- messages ------------------------------------------------------------
 
@@ -47,6 +56,16 @@ def httpHeader(name: String, value: String): String = {
   if(!httpIsToken(name)) __fail("`#{name}` is not the name of a header")
   if(contains(value, "\r") || contains(value, "\n")) __fail("the header `#{name}` has more than one line")
   "#{name}: #{value}\r\n"
+}
+
+// Whether `headers` ask to end the connection.
+def httpCloses(headers: Map<String, String>): Boolean = {
+  foreach((name, value) in httpEntries(headers)) {
+    if(toLowerCase(name) == "connection") {
+      foreach(word in split(value, ",")) { if(toLowerCase(trim(word)) == "close") return true }
+    }
+  }
+  false
 }
 
 def httpLine(c: #Connection): String = c.readLineUpTo(httpLineBytes) match {
@@ -160,7 +179,10 @@ def httpUrl(url: String): #HttpUrl = {
   #HttpUrl(secure, host, if(port != "") httpNumber(port, 10) else if(secure) 443 else 80, target)
 }
 
-def httpExchange(c: #Connection, method: String, url: #HttpUrl, headers: Map<String, String>, body: String): #Response = {
+// Send a request over `c` and read the answer. `state[0]` says whether another
+// one is to follow, and becomes 0 if none can. `state[1]` becomes 1 once the
+// answer has begun.
+def httpExchange(c: #Connection, state: Array<Int>, method: String, url: #HttpUrl, headers: Map<String, String>, body: String): #Response = {
   val parts: Array<String> = Array#empty()
   parts.push("#{method} #{url.target} HTTP/1.1\r\n")
   mutable given: Set<String> = %()
@@ -175,7 +197,8 @@ def httpExchange(c: #Connection, method: String, url: #HttpUrl, headers: Map<Str
   if(!Set#contains(given, "content-length") && (body != "" || method == "POST" || method == "PUT")) {
     parts.push("Content-Length: #{String#byteLength(body)}\r\n")
   }
-  parts.push("Connection: close\r\n\r\n")
+  if(state[0] == 0) { parts.push("Connection: close\r\n") }
+  parts.push("\r\n")
   parts.push(body)
   c.write(join(parts.toList(), ""))
   mutable status = 100
@@ -183,14 +206,20 @@ def httpExchange(c: #Connection, method: String, url: #HttpUrl, headers: Map<Str
   // 1xx only announces the answer.
   while(status < 200) {
     val line = httpLine(c)
+    state[1] = 1
     val (version, rest) = httpSplit(line, " ")
     if(!startsWith(version, "HTTP/1.")) __fail("the answer is not HTTP")
+    if(version == "HTTP/1.0") { state[0] = 0 }
     val (code, _) = httpSplit(rest, " ")
     status = httpNumber(code, 10)
     if(status < 100 || status > 999) __fail("the answer is not HTTP")
     answer = httpReadHeaders(c)
   }
   val empty = method == "HEAD" || status == 204 || status == 304
+  val ends = empty || Map#containsKey(answer, "transfer-encoding") || Map#containsKey(answer, "content-length")
+  // With both, another program on the way may have seen another end.
+  val both = Map#containsKey(answer, "transfer-encoding") && Map#containsKey(answer, "content-length")
+  if(!ends || both || httpCloses(answer)) { state[0] = 0 }
   #Response(status, answer, if(empty) "" else httpReadBody(c, answer, true, 2147483647))
 }
 
@@ -200,14 +229,17 @@ def httpEntries(headers: Map<String, String>): List<(String, String)> = {
   pairs.toList()
 }
 
+def httpConnect(url: #HttpUrl, timeout: Int): #Connection =
+  if(url.secure) connectTls(url.host, url.port, timeout = timeout) else connect(url.host, url.port)
+
 // Send a request and return the answer, whatever its status. Failing to get
 // one is a run-time error, as is `timeout` milliseconds without progress.
 def request(method: String, url: String, headers: Map<String, String> = %[], body: String = "", timeout: Int = 30000): #Response = {
   if(!httpIsToken(method)) __fail("`#{method}` is not a method")
   val target = httpUrl(url)
-  val c = if(target.secure) connectTls(target.host, target.port, timeout = timeout) else connect(target.host, target.port)
+  val c = httpConnect(target, timeout)
   c.timeout(timeout)
-  val answer = attempt(() => httpExchange(c, method, target, headers, body))
+  val answer = attempt(() => httpExchange(c, Array#new(2, 0), method, target, headers, body))
   c.close()
   answer match {
     case Ok(response) => response
@@ -265,17 +297,20 @@ def httpPublic(headers: Map<String, String>): Map<String, String> = {
 }
 
 // GET `url`, following up to ten redirections.
-def get(url: String, headers: Map<String, String> = %[]): #Response = {
+def get(url: String, headers: Map<String, String> = %[]): #Response =
+  httpGet(url, headers, (at, sent) => request("GET", at, sent))
+
+def httpGet(url: String, headers: Map<String, String>, send: (String, Map<String, String>) => #Response): #Response = {
   mutable at = url
   mutable left = 10
   mutable sent = headers
-  mutable answer = request("GET", at, headers)
+  mutable answer = send(at, headers)
   while(left > 0 && httpRedirects(answer)) {
     left -= 1
     val next = httpFollow(at, Map#get(answer.headers, "location"))
     if(!httpSameServer(at, next)) { sent = httpPublic(sent) }
     at = next
-    answer = request("GET", at, sent)
+    answer = send(at, sent)
   }
   answer
 }
@@ -285,6 +320,101 @@ def httpRedirects(r: #Response): Boolean =
 
 def post(url: String, body: String, contentType: String = "application/json"): #Response =
   request("POST", url, %["Content-Type": contentType], body)
+
+// Requests that share connections: those to one server go over the same one,
+// as long as it lets them. Close it in the end.
+def session(): #Session = {
+  // Only for its type.
+  val none = #Connection(0L, 0L, Array#new(0, 0), Array#new(0, ""), Array#new(0, __handler(() => ())))
+  #Session(Array#new(0, ""), Array#new(0, none))
+}
+
+def httpNameOf(url: #HttpUrl): String = "#{url.secure} #{url.port} #{toLowerCase(url.host)}"
+
+// Take the open connection to `server` out of `s`, if there is one that the
+// other side has not closed or written to unasked.
+def httpTake(s: #Session, server: String): Option<#Connection> = {
+  mutable i = 0
+  while(i < s.servers.size()) {
+    if(s.servers[i] == server) {
+      val c = s.open[i]
+      val lastServer = s.servers.pop()
+      val lastOpen = s.open.pop()
+      if(i < s.servers.size()) {
+        s.servers[i] = lastServer
+        s.open[i] = lastOpen
+      }
+      attempt(() => c.ready(0)) match {
+        case Ok(false) => return Some(c)
+        case _ => {
+          httpDrop(c)
+          return None
+        }
+      }
+    }
+    i += 1
+  }
+  None
+}
+
+def httpDrop(c: #Connection): Unit = {
+  attempt(() => c.close())
+  ()
+}
+
+// Whether doing it twice is the same as doing it once.
+def httpRepeats(method: String): Boolean =
+  method == "GET" || method == "HEAD" || method == "PUT" || method == "DELETE" || method == "OPTIONS"
+
+def httpSend(s: #Session, method: String, url: String, headers: Map<String, String>, body: String, timeout: Int): #Response = {
+  if(!httpIsToken(method)) __fail("`#{method}` is not a method")
+  val target = httpUrl(url)
+  val server = httpNameOf(target)
+  mutable kept = httpTake(s, server)
+  while(true) {
+    val c = kept match {
+      case Some(open) => open
+      case None => httpConnect(target, timeout)
+    }
+    val state = Array#fromList([1, 0])
+    c.timeout(timeout)
+    attempt(() => httpExchange(c, state, method, target, headers, body)) match {
+      case Ok(answer) => {
+        if(state[0] == 1) {
+          s.servers.push(server)
+          s.open.push(c)
+        } else httpDrop(c)
+        return answer
+      }
+      case Err(message) => {
+        httpDrop(c)
+        // The server may have closed it just when the request was sent.
+        if(kept.isNone() || state[1] == 1 || !httpRepeats(method)) __fail("#{method} #{url}: #{message}")
+        kept = None
+      }
+    }
+  }
+  __fail("unreachable")
+}
+
+extension (this: Session) {
+  // Like the functions of the same names.
+  def request(method: String, url: String, headers: Map<String, String> = %[], body: String = "", timeout: Int = 30000): #Response =
+    httpSend(this, method, url, headers, body, timeout)
+
+  def get(url: String, headers: Map<String, String> = %[]): #Response =
+    httpGet(url, headers, (at, sent) => httpSend(this, "GET", at, sent, "", 30000))
+
+  def post(url: String, body: String, contentType: String = "application/json"): #Response =
+    httpSend(this, "POST", url, %["Content-Type": contentType], body, 30000)
+
+  // Close all connections. A request after that opens new ones.
+  def close(): Unit =
+    while(this.open.size() > 0) {
+      this.servers.pop()
+      httpDrop(this.open.pop())
+    }
+}
 
 // ---------- server --------------------------------------------------------------
 
@@ -307,8 +437,11 @@ def httpReason(status: Int): String =
   else if(status == 503) "Service Unavailable"
   else "Status"
 
-def httpReadRequest(c: #Connection, most: Int): #Request = {
-  val line = httpLine(c)
+// `keep[0]` becomes 1 if the client may send another one after it.
+def httpReadRequest(c: #Connection, keep: Array<Int>, most: Int): #Request = {
+  mutable line = httpLine(c)
+  // Some send an empty line too many behind a body.
+  if(line == "") { line = httpLine(c) }
   val (method, rest) = httpSplit(line, " ")
   val (target, version) = httpSplit(rest, " ")
   if(!httpIsToken(method) || !startsWith(version, "HTTP/1.") || !startsWith(target, "/") && target != "*") {
@@ -319,11 +452,12 @@ def httpReadRequest(c: #Connection, most: Int): #Request = {
     c.write("HTTP/1.1 100 Continue\r\n\r\n")
   }
   val body = httpReadBody(c, headers, false, most)
+  keep[0] = if(version != "HTTP/1.0" && !httpCloses(headers)) 1 else 0
   val (path, query) = httpSplit(target, "?")
   #Request(method, path, query, headers, body)
 }
 
-def httpWriteResponse(c: #Connection, r: #Response, head: Boolean): Unit = {
+def httpWriteResponse(c: #Connection, r: #Response, head: Boolean, more: Boolean): Unit = {
   val parts: Array<String> = Array#empty()
   parts.push("HTTP/1.1 #{r.status} #{httpReason(r.status)}\r\n")
   foreach((name, value) in httpEntries(r.headers)) {
@@ -334,21 +468,24 @@ def httpWriteResponse(c: #Connection, r: #Response, head: Boolean): Unit = {
   }
   val empty = r.status == 204 || r.status == 304
   if(!empty) { parts.push("Content-Length: #{String#byteLength(r.body)}\r\n") }
-  parts.push("Connection: close\r\n\r\n")
+  parts.push(if(more) "\r\n" else "Connection: close\r\n\r\n")
   if(!head && !empty) { parts.push(r.body) }
   c.write(join(parts.toList(), ""))
 }
 
-def httpAnswer(c: #Connection, handler: (#Request) => #Response, most: Int): Unit = {
+// Answer one request; whether another one may follow.
+def httpAnswer(c: #Connection, handler: (#Request) => #Response, most: Int, free: () => Boolean): Boolean = {
+  val keep = Array#new(1, 0)
   c.timeout(30000)
-  attempt(() => httpReadRequest(c, most)) match {
+  attempt(() => httpReadRequest(c, keep, most)) match {
     case Err(message) => {
-      httpWriteResponse(c, respond(400, message + "\n"), false)
+      httpWriteResponse(c, respond(400, message + "\n"), false, false)
       // Closing with something unread can take the answer back.
       c.finish()
       c.timeout(1000)
       mutable left = 100
       while(left > 0 && c.readSome() != "") { left -= 1 }
+      false
     }
     case Ok(r) => {
       val response = attempt(() => handler(r)) match {
@@ -358,17 +495,40 @@ def httpAnswer(c: #Connection, handler: (#Request) => #Response, most: Int): Uni
           respond(500, "internal server error\n")
         }
       }
-      httpWriteResponse(c, response, r.method == "HEAD")
+      val more = keep[0] == 1 && response.status >= 200 && !httpCloses(response.headers) && free()
+      httpWriteResponse(c, response, r.method == "HEAD", more)
+      more
     }
   }
 }
 
-def httpWork(listener: #Listener, handler: (#Request) => #Response, most: Int): Unit = {
+// Whether a request arrives on `c` soon enough. A thread that waits here
+// answers nobody else, so this ends when the others are busy.
+def httpAwaits(c: #Connection, free: () => Boolean): Boolean = {
+  mutable left = httpIdleMillis / httpStepMillis
+  while(left > 0) {
+    if(c.ready(httpStepMillis)) return true
+    if(!free()) return false
+    left -= 1
+  }
+  false
+}
+
+// `waiting[i]` is 1 while thread `i` waits for a connection. This is number `me`.
+def httpWork(listener: #Listener, handler: (#Request) => #Response, most: Int, waiting: Array<Int>, me: Int): Unit = {
+  // Whether a quarter of the threads is there for new connections.
+  val free = () => {
+    mutable n = 0
+    foreach(one in waiting.toList()) { n += one }
+    n > 0 && n * 4 >= waiting.size() && !listener.isClosed()
+  }
   while(!listener.isClosed()) {
+    waiting[me] = 1
     attempt(() => listener.accept()) match {
       case Ok(c) => {
         // A client that goes away must not end the server.
-        attempt(() => httpAnswer(c, handler, most))
+        waiting[me] = 0
+        attempt(() => while(httpAnswer(c, handler, most, free) && httpAwaits(c, free)) {})
         c.close()
       }
       // Too many open files, say: others are about to be closed.
@@ -382,12 +542,15 @@ def httpWork(listener: #Listener, handler: (#Request) => #Response, most: Int): 
 // A handler that fails is answered with status 500. A body of more than
 // `maxBody` bytes is refused.
 def serveOn(listener: #Listener, handler: (#Request) => #Response, threads: Int = 16, maxBody: Int = 16777216): Unit = {
+  // The threads that are about to start count as waiting.
+  val waiting = Array#new(if(threads < 1) 1 else threads, 1)
   mutable i = 1
   while(i < threads) {
-    thread(() => httpWork(listener, handler, maxBody))
+    val me = i
+    thread(() => httpWork(listener, handler, maxBody, waiting, me))
     i += 1
   }
-  httpWork(listener, handler, maxBody)
+  httpWork(listener, handler, maxBody, waiting, 0)
 }
 
 // Answer the requests to `port`. Programs on this machine can send some; with

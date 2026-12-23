@@ -107,11 +107,17 @@ impl Assembler {
             }
             OsCall::Duplicate => self.mov_imm64(Reg::X2, 0),
             OsCall::Poll => {
-                // No time limit, which is all the generator asks for, and no
-                // signal mask.
-                for reg in [Reg::X2, Reg::X3, Reg::X4] {
-                    self.mov_imm64(reg, 0);
-                }
+                // `ppoll` takes a `struct timespec`, or none for no limit. Who
+                // sets one has put it behind the list. No signal mask.
+                let limited = self.new_label();
+                self.add_reg_imm(Reg::X3, Reg::X0, 16);
+                self.cmp_imm(Reg::X2, 0);
+                self.mov_reg(Reg::X2, Reg::X3);
+                self.branch(limited, BranchKind::Conditional(Cond::Ge));
+                self.mov_imm64(Reg::X2, 0);
+                self.bind(limited);
+                self.mov_imm64(Reg::X3, 0);
+                self.mov_imm64(Reg::X4, 0);
             }
             OsCall::Map => self.mov_imm64(Reg::X3, MAP_ANONYMOUS),
             OsCall::Accept => self.mov_imm64(Reg::X3, SOCK_CLOEXEC),

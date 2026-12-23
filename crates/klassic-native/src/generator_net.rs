@@ -27,6 +27,7 @@ impl NetCall {
             "accept" => (NetCall::Accept, 3),
             "send" => (NetCall::Send, 4),
             "receive" => (NetCall::Receive, 4),
+            "wait" => (NetCall::Wait, 3),
             "name" => (NetCall::Name, 3),
             "option" => (NetCall::Option, 5),
             "shutdown" => (NetCall::Shutdown, 2),

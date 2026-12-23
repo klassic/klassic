@@ -251,6 +251,9 @@ pub(crate) enum NetCall {
     Accept,
     Send,
     Receive,
+    /// (list of `struct pollfd`, its length, milliseconds): `poll`. The same
+    /// time is a `struct timespec` 16 bytes behind the start of the list.
+    Wait,
     Name,
     Option,
     Shutdown,
@@ -629,6 +632,7 @@ pub(crate) trait Machine: Sized {
             NetCall::Accept => OsCall::Accept,
             NetCall::Send => OsCall::SendTo,
             NetCall::Receive => OsCall::ReceiveFrom,
+            NetCall::Wait => OsCall::Poll,
             NetCall::Name => OsCall::SocketName,
             NetCall::Option => OsCall::SocketOption,
             NetCall::Shutdown => OsCall::Shutdown,

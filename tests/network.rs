@@ -73,7 +73,8 @@ fn start_server(source: &str) -> (Running, u16) {
     (running, line.trim().parse().expect("a port"))
 }
 
-/// Send the parts one after another and return the whole answer.
+/// Send the parts one after another and return everything up to the end of the
+/// connection, so one of them has to ask for that.
 fn exchange(port: u16, parts: &[&[u8]]) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("the server should listen");
     stream
@@ -107,7 +108,10 @@ fn http_server_reads_requests_however_they_arrive() {
         )
     };
     assert_eq!(
-        exchange(port, &[b"GET /a?b=1 HTTP/1.1\r\nHost: x\r\n\r\n"]),
+        exchange(
+            port,
+            &[b"GET /a?b=1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"]
+        ),
         ok("GET /a b=1 ")
     );
     // In pieces that end anywhere, with a body in chunks.
@@ -116,7 +120,7 @@ fn http_server_reads_requests_however_they_arrive() {
             port,
             &[
                 b"PO",
-                b"ST / HTTP/1.1\r\nTransfer-Enc",
+                b"ST / HTTP/1.1\r\nConnection: x, Close\r\nTransfer-Enc",
                 b"oding: chunked\r\n\r\n3\r",
                 b"\nab",
                 b"c\r\n2;x=y\r\nde\r\n0\r\n",
@@ -126,9 +130,60 @@ fn http_server_reads_requests_however_they_arrive() {
         ok("POST /  abcde")
     );
     // An answer to HEAD has the length but no body.
-    let head = exchange(port, &[b"HEAD /a HTTP/1.1\r\n\r\n"]);
+    let head = exchange(port, &[b"HEAD /a HTTP/1.0\r\n\r\n"]);
     assert!(head.contains("Content-Length: 9\r\n"), "{head}");
     assert!(head.ends_with("\r\n\r\n"), "{head}");
+}
+
+#[test]
+fn http_server_answers_several_requests_on_a_connection() {
+    let (_running, port) = start_server(SERVER);
+    // The second one is sent before the first is answered, and there is an
+    // empty line too many. The last one ends it.
+    let answers = exchange(
+        port,
+        &[
+            b"POST /1 HTTP/1.1\r\nContent-Length: 2\r\n\r\nab\r\nGET /2 HTTP/1.1\r\n\r\n",
+            b"GET /3 HTTP/1.1\r\nConnection: close\r\n\r\nGET /4 HTTP/1.1\r\n\r\n",
+        ],
+    );
+    let bodies = ["POST /1  ab", "GET /2  ", "GET /3  "];
+    let expected: String = bodies
+        .iter()
+        .enumerate()
+        .map(|(at, body)| {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n{}\r\n{body}",
+                body.len(),
+                if at == 2 { "Connection: close\r\n" } else { "" }
+            )
+        })
+        .collect();
+    assert_eq!(answers, expected);
+    // Many clients that keep their connections do not lock others out.
+    let mut idle = Vec::new();
+    for _ in 0..40 {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("a connection");
+        stream
+            .write_all(b"GET /idle HTTP/1.1\r\n\r\n")
+            .expect("the request should be sent");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .expect("a time limit");
+        let mut start = [0; 15];
+        stream.read_exact(&mut start).expect("an answer in time");
+        assert_eq!(&start, b"HTTP/1.1 200 OK");
+        idle.push(stream);
+    }
+    // Nothing more comes, so the server ends them.
+    for mut stream in idle {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .expect("a time limit");
+        stream
+            .read_to_end(&mut Vec::new())
+            .expect("the connection should end");
+    }
 }
 
 #[test]
@@ -167,7 +222,7 @@ fn http_server_refuses_what_it_cannot_read_and_goes_on() {
     for _ in 0..40 {
         drop(TcpStream::connect(("127.0.0.1", port)).expect("the server should listen"));
     }
-    assert!(exchange(port, &[b"GET / HTTP/1.1\r\n\r\n"]).ends_with("GET /  "));
+    assert!(exchange(port, &[b"GET / HTTP/1.0\r\n\r\n"]).ends_with("GET /  "));
 }
 
 #[test]
@@ -225,6 +280,80 @@ fn http_client_reads_answers_of_other_servers() {
     );
     assert!(requests[1].starts_with("GET /x/b "), "{}", requests[1]);
     assert!(requests[2].starts_with("GET / "), "{}", requests[2]);
+}
+
+#[test]
+fn http_session_uses_connections_again() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let port = listener.local_addr().expect("an address").port();
+    let plain: &'static [u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let chunked: &'static [u8] =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n";
+    let last: &'static [u8] =
+        b"HTTP/1.1 200 OK\r\nConnection: Close\r\nContent-Length: 2\r\n\r\nok";
+    let to_the_end: &'static [u8] = b"HTTP/1.1 200 OK\r\n\r\nok";
+    let nothing: &'static [u8] = b"";
+    // What each connection answers before it ends.
+    let connections: [Vec<&'static [u8]>; 5] = [
+        vec![plain, chunked, last],
+        vec![to_the_end],
+        // Ends without having said so, and once with the request unanswered.
+        vec![plain],
+        vec![plain, nothing],
+        vec![plain],
+    ];
+    let server = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for answers in connections {
+            let (mut stream, _) = listener.accept().expect("a connection");
+            let mut reader = BufReader::new(stream.try_clone().expect("the same connection"));
+            let mut lines = Vec::new();
+            for answer in answers {
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut request).expect("a line"), 0);
+                }
+                assert!(!request.contains("Connection:"), "{request}");
+                lines.push(request.lines().next().expect("a line").to_owned());
+                stream.write_all(answer).expect("the answer should be sent");
+            }
+            requests.push(lines);
+        }
+        requests
+    });
+    let path = source_file(&format!(
+        "import std.http\n\
+         val s = session()\n\
+         val base = \"http://127.0.0.1:{port}/\"\n\
+         foreach(name in [\"1\" \"2\" \"3\" \"4\" \"5\"]) {{ println(s.get(base + name).body) }}\n\
+         sleep(300)\n\
+         println(s.post(base + \"6\", \"\").body)\n\
+         println(s.get(base + \"7\").body)\n\
+         s.close()\n"
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+        .arg(&path)
+        .output()
+        .expect("klassic should run");
+    let _ = fs::remove_file(&path);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "ok\n".repeat(7),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let line = |method: &str, name: u32| format!("{method} /{name} HTTP/1.1");
+    assert_eq!(
+        server.join().expect("the server should finish"),
+        [
+            vec![line("GET", 1), line("GET", 2), line("GET", 3)],
+            vec![line("GET", 4)],
+            vec![line("GET", 5)],
+            // The one without an answer is sent again.
+            vec![line("POST", 6), line("GET", 7)],
+            vec![line("GET", 7)],
+        ]
+    );
 }
 
 /// `openssl s_server` with a certificate of its own, which goes into a file.

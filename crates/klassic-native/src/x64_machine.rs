@@ -517,6 +517,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             NetCall::Accept => "accept",
             NetCall::Send => "send",
             NetCall::Receive => "recv",
+            NetCall::Wait => "WSAPoll",
             NetCall::Name => "getsockname",
             NetCall::Option => "setsockopt",
             NetCall::Shutdown => "shutdown",
