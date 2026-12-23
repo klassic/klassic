@@ -297,6 +297,10 @@ def netFill(c: #Connection): Boolean = {
 def netReady(c: #Connection, millis: Int): Boolean = {
   netCheckOpen(c)
   if(c.state[0] < c.state[1]) return true
+  if(c.layer.size() > 0) {
+    c.layer[4]()
+    if(c.passed[0] != "") return true
+  }
   val memory = netAllocate(32)
   netSystemWaitFor(memory, c.handle)
   __pokeWord(memory + 16L, long(millis / 1000))
@@ -431,6 +435,9 @@ extension (this: Connection) {
 
   // Whether something can be read, be it the end, within `millis`.
   def ready(millis: Int): Boolean = netReady(this, if(millis < 0) 0 else millis)
+
+  // Whether there are bytes that have arrived here already.
+  def holds(): Boolean = this.state[0] < this.state[1]
 
   def write(text: String): Unit = netWrite(this, text)
   def writeBytes(bytes: Array<Byte>): Unit = netWrite(this, rawText(bytes))

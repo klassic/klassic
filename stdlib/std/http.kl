@@ -3,10 +3,10 @@ module std.http
 import std.bytes.{bytesOf, rawText}
 import std.net.{connect, listen}
 import std.result.{attempt}
-import std.tls.{connectTls}
+import std.tls.{connectTls, secureAs}
 
 // HTTP/1.1, as a client and as a server.
-// The client speaks `https` as well, by std.tls; the server does not.
+// Both speak `https` as well, by std.tls.
 //
 // A body is a `String` that holds the bytes as they are: UTF-8 text can be
 // used at once, and `bytes()` returns anything else.
@@ -514,8 +514,16 @@ def httpAwaits(c: #Connection, free: () => Boolean): Boolean = {
   false
 }
 
+// Answer the requests on `c`.
+def httpTalk(c: #Connection, prepare: (#Connection) => #Connection, handler: (#Request) => #Response, most: Int, free: () => Boolean): Unit = {
+  c.timeout(10000)
+  val ready = prepare(c)
+  attempt(() => while(httpAnswer(ready, handler, most, free) && httpAwaits(ready, free)) {})
+  ready.close()
+}
+
 // `waiting[i]` is 1 while thread `i` waits for a connection. This is number `me`.
-def httpWork(listener: #Listener, handler: (#Request) => #Response, most: Int, waiting: Array<Int>, me: Int): Unit = {
+def httpWork(listener: #Listener, prepare: (#Connection) => #Connection, handler: (#Request) => #Response, most: Int, waiting: Array<Int>, me: Int): Unit = {
   // Whether a quarter of the threads is there for new connections.
   val free = () => {
     mutable n = 0
@@ -528,7 +536,7 @@ def httpWork(listener: #Listener, handler: (#Request) => #Response, most: Int, w
       case Ok(c) => {
         // A client that goes away must not end the server.
         waiting[me] = 0
-        attempt(() => while(httpAnswer(c, handler, most, free) && httpAwaits(c, free)) {})
+        attempt(() => httpTalk(c, prepare, handler, most, free))
         c.close()
       }
       // Too many open files, say: others are about to be closed.
@@ -541,21 +549,32 @@ def httpWork(listener: #Listener, handler: (#Request) => #Response, most: Int, w
 // threads.
 // A handler that fails is answered with status 500. A body of more than
 // `maxBody` bytes is refused.
-def serveOn(listener: #Listener, handler: (#Request) => #Response, threads: Int = 16, maxBody: Int = 16777216): Unit = {
+def serveOn(listener: #Listener, handler: (#Request) => #Response, threads: Int = 16, maxBody: Int = 16777216): Unit =
+  httpServe(listener, (c) => c, handler, threads, maxBody)
+
+def httpServe(listener: #Listener, prepare: (#Connection) => #Connection, handler: (#Request) => #Response, threads: Int, maxBody: Int): Unit = {
   // The threads that are about to start count as waiting.
   val waiting = Array#new(if(threads < 1) 1 else threads, 1)
   mutable i = 1
   while(i < threads) {
     val me = i
-    thread(() => httpWork(listener, handler, maxBody, waiting, me))
+    thread(() => httpWork(listener, prepare, handler, maxBody, waiting, me))
     i += 1
   }
-  httpWork(listener, handler, maxBody, waiting, 0)
+  httpWork(listener, prepare, handler, maxBody, waiting, 0)
 }
 
 // Answer the requests to `port`. Programs on this machine can send some; with
 // `host = "0.0.0.0"`, those on any other too.
 def serve(port: Int, handler: (#Request) => #Response, host: String = "127.0.0.1"): Unit = serveOn(listen(port, host), handler)
+
+// The same with `https`, for clients that speak TLS 1.3. `who` is the
+// `identity` that std.tls makes of a certificate and its key.
+def serveTlsOn(listener: #Listener, handler: (#Request) => #Response, who: #TlsIdentity, threads: Int = 16, maxBody: Int = 16777216): Unit =
+  httpServe(listener, (c) => secureAs(c, who), handler, threads, maxBody)
+
+def serveTls(port: Int, handler: (#Request) => #Response, who: #TlsIdentity, host: String = "127.0.0.1"): Unit =
+  serveTlsOn(listen(port, host), handler, who)
 
 // ---------- texts in addresses ----------------------------------------------------
 

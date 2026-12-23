@@ -210,7 +210,7 @@ Windows and macOS look names up with `getaddrinfo`; on Linux `linux.kl` reads
 TLS is Klassic too, for the same reasons as sockets: no library for it is on
 every Linux system. `std.crypto` has the ciphers, X25519 and the checking of
 signatures, `std.x509` reads and judges certificates, and `std.tls` has the
-protocol. A connection of `std.net` can have a layer, four functions that read,
+protocol, 1.3 for both sides and 1.2 for clients. A connection of `std.net` can have a layer, functions that read,
 write, end and close; `std.tls` puts one there, so `std.http` does not see a
 difference. What a system has to supply is random bytes and its list of
 authorities. Windows does not have a complete list, so there `crypt32.dll`

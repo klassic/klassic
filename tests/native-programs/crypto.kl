@@ -47,5 +47,28 @@ println(aesOpen(aesKey, aesNonce, aesExtra, aes).map((bytes) => toHex(bytes) == 
 aesExtra[0] = 0BY
 println(aesOpen(aesKey, aesNonce, aesExtra, aes).isNone())
 
+// RFC 6979, appendix A.2.5, and two exchanges computed with OpenSSL
+val signer = fromHex("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721")
+val p256 = curveP256()
+check("P-256 key", ecPublic(p256, signer), "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299")
+val signature = ecdsaSign(signer, "sample".toBytes())
+check("ECDSA r", signature[0], "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716")
+check("ECDSA s", signature[1], "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8")
+println(ecdsaVerify(p256, ecPublic(p256, signer), sha256("sample".toBytes()), signature[0], signature[1]))
+val other = fromHex("0417adbc1de77fa5af22a3414cfc950e493e11597d5b4e2161d2bbbc91bd9e566259115fb966343e7f07e0c3621b430b3c9f4c2df928be60c28920efccd2fa1281")
+val mine = Array#new(32, 90BY)
+mine[0] = 26BY
+check("P-256", ecShared(p256, mine, other), "012031b7849ff62f64527ad0d9b3a08cb539983bb3f0a15e0b32100f518cf4e6")
+other[64] = 0BY
+println(ecShared(p256, mine, other).size())
+val p384 = curveP384()
+val longer = Array#new(48, 90BY)
+longer[0] = 26BY
+check("P-384", ecShared(p384, longer, fromHex("04581d8d35758033edeea1112fc20b5b8a921a8a87e9703c529c94f188e0c42cc6de0f0c955937dc2fd4c9d6acade945e8ac4cabe281d360708f140c4ac62ef09b47b59339e624c092328f778bd3822ca5b78d572268613f46490f970845eac3eb")), "4f6f5ef051cedda8e14e80fe42966ad73558eeef3f418655aec4151b81163c7c7f19376a30cd2713eb0ecf6ba2faae09")
+// The order of the curve, one less, and nothing
+foreach(scalar in ["ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550", "0000000000000000000000000000000000000000000000000000000000000000"]) {
+  println(ecIsScalar(p256, fromHex(scalar)))
+}
+
 println(randomBytes(300).size())
 println(toHex(randomBytes(16)) == toHex(randomBytes(16)))

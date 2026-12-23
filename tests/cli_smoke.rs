@@ -5158,6 +5158,7 @@ fn native_programs_give_the_expected_output() {
         "default_arguments",
         "empty_collections",
         "recover_threads",
+        "thread_captures",
         "json",
         "lambda_globals",
         "strings",
@@ -5181,7 +5182,13 @@ fn native_programs_give_the_expected_output() {
             // is done, and these wait for their threads.
             if matches!(
                 name,
-                "system" | "redefined_names" | "recover_threads" | "net" | "http" | "tls"
+                "system"
+                    | "redefined_names"
+                    | "recover_threads"
+                    | "thread_captures"
+                    | "net"
+                    | "http"
+                    | "tls"
             ) && flags.contains(&"--gc=legacy")
             {
                 continue;

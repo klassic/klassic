@@ -81,12 +81,31 @@ header.
 - A connection serves further requests until the client is done, or sends
   nothing for five seconds. While most threads are busy, it is ended after an
   answer, so that new clients get their turn.
-- The server has no encryption. Put it behind one that has, such as nginx or
-  Caddy, before others reach it over the internet.
+
+### With encryption
+
+```klassic,norun
+import std.http
+import std.tls
+
+val who = identity(FileInput#all("fullchain.pem"), FileInput#all("privkey.pem"))
+serveTls(443, (r) => respond(200, "hello"), who, host = "0.0.0.0")
+```
+
+`identity(certificates, key)` takes the texts of two PEM files: the certificate
+of the server, followed by those that lead to an authority, and its secret key,
+RSA of 2048 bits or more or P-256, without a password. These are the files that
+Let's Encrypt hands out. `serveTlsOn(listener, f, who, threads, maxBody)` is to
+`serveTls` what `serveOn` is to `serve`.
+
+Clients must speak TLS 1.3, as browsers have since 2020. The program reads the
+certificate once, so it has to be started again when there is a new one. Read
+the next section before others depend on it.
 
 ## Encryption
 
-`https` requests and `std.tls` use TLS 1.3, written in Klassic like the rest.
+`https` and `std.tls` use TLS 1.3, and requests to servers that know nothing
+newer TLS 1.2, written in Klassic like the rest.
 
 > **Nobody but its author has reviewed this code.** It is tested against OpenSSL,
 > published test vectors, and servers and certificates that break the rules.
@@ -114,9 +133,12 @@ c.close()
 - To trust an authority of your own, pass the text of a PEM file as `roots`, or
   name the file in the environment variable `SSL_CERT_FILE`. Either replaces the
   list of the system.
-- Only TLS 1.3 is spoken, with X25519 and ChaCha20-Poly1305 or AES-128-GCM. A
-  server that only knows TLS 1.2 is refused. So are certificates signed with
-  SHA-1, and RSA keys below 2048 bits.
+- Keys are agreed on with X25519, P-256 or P-384, and the ciphers are
+  ChaCha20-Poly1305 and AES-128-GCM. In TLS 1.2, nothing else is accepted
+  either: no key exchange without forward secrecy, no CBC. Certificates signed
+  with SHA-1 are refused, and RSA keys below 2048 bits.
+- `secureAs(connection, who)` is the other side: it encrypts a connection that a
+  listener accepted, with an `identity` as above.
 - Whether a certificate has been revoked is not checked.
 
 ## Connections

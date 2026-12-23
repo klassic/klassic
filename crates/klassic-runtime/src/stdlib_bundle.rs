@@ -90,6 +90,7 @@ macro_rules! tls_source {
         concat!(
             "module std.tls\n",
             include_str!("../../../stdlib/std/tls/common.kl"),
+            include_str!("../../../stdlib/std/tls/server.kl"),
             include_str!(concat!("../../../stdlib/std/tls/", $system))
         )
     };

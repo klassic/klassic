@@ -1323,6 +1323,8 @@ struct SpawnedThread {
     frame_bytes: u32,
     boxed_slots: HashSet<u32>,
     cell_slots: Vec<u32>,
+    /// Those of the function that started it, whose frame it copies.
+    capture_slots: HashMap<(usize, String), (u32, ValueType)>,
     span: Span,
 }
 
@@ -8865,6 +8867,7 @@ impl<M: Machine> Emitter<M> {
                         frame_bytes,
                         boxed_slots: self.boxed_mutable_slots.clone(),
                         cell_slots: copied,
+                        capture_slots: self.capture_slots.clone(),
                         span,
                     });
                 } else if self.statement_calls.contains(&span) {
@@ -13658,6 +13661,8 @@ fn emit_program_boxing<M: Machine + Default>(
             let saved_matched = std::mem::take(&mut emitter.matched_enum_slots);
             let saved_cells = std::mem::replace(&mut emitter.cell_slots, thread.cell_slots);
             let saved_temps = std::mem::take(&mut emitter.temp_cells);
+            let saved_captures =
+                std::mem::replace(&mut emitter.capture_slots, thread.capture_slots);
             emitter.next_local_offset = thread.frame_bytes;
             emitter.max_local_offset = thread.frame_bytes;
             emitter.asm.bind(thread.entry);
@@ -13683,6 +13688,7 @@ fn emit_program_boxing<M: Machine + Default>(
             emitter.matched_enum_slots = saved_matched;
             emitter.cell_slots = saved_cells;
             emitter.temp_cells = saved_temps;
+            emitter.capture_slots = saved_captures;
             continue;
         }
         let Some(index) = emitter.pending.pop() else {

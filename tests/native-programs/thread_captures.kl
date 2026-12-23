@@ -1,0 +1,33 @@
+import std.string
+
+// A function that reads what is around it, handed on to other functions and
+// called on a thread that one of them starts.
+def call(f: (String) => String, text: String): String = f(text)
+
+def run(f: (String) => String, times: Int): String = {
+  val answers = Array#new(times, "")
+  mutable i = 0
+  while(i < times) {
+    val me = i
+    val local = "me".toUpperCase()
+    thread(() => {
+      mutable round = 0
+      mutable text = local
+      while(round < 100) {
+        text = call(f, local)
+        round += 1
+      }
+      answers[me] = "#{me}#{text}"
+    })
+    i += 1
+  }
+  foreach(at in [0 1 2]) { while(answers[at] == "") { sleep(1) } }
+  join(answers.toList(), " ")
+}
+
+def around(prefix: String): String = {
+  val marks = Array#fromList([prefix, ">"])
+  run((text) => marks[0] + text + marks[1] + prefix, 3)
+}
+
+println(around("<" + "-"))
