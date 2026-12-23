@@ -20,10 +20,14 @@ def setFilter(s: Set<'a>, p: ('a) => Boolean): Set<'a> =
 def setFold(s: Set<'a>, init: 'b, f: ('b, 'a) => 'b): 'b = foldLeft(Set#toList(s))(init)(f)
 
 extension <a>(this: Set<a>) {
+  def foreach(f) = { foreach(x in this) f(x) }
+  def map(f) = setMap(this, f)
+  def filter(p) = setFilter(this, p)
+  def foldLeft(init, f) = setFold(this, init, f)
   def containsElement(value) = Set#contains(this, value)
   def isEmptySet() = Set#isEmpty(this)
   def sizeOf() = Set#size(this)
-  def setMap(f) = Set#fromList(setReverse(foldLeft(Set#toList(this))([])((acc, x) => cons(f(x))(acc))))
-  def setFilter(p) = foldLeft(Set#toList(this))(Set#empty())((acc, x) => if(p(x)) Set#add(acc, x) else acc)
+  def setMap(f) = setMap(this, f)
+  def setFilter(p) = setFilter(this, p)
   def setFold(init) = (f) => foldLeft(Set#toList(this))(init)(f)
 }

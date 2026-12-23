@@ -4989,11 +4989,14 @@ fn build_and_run(
     arguments: &[&str],
     input: &str,
 ) -> std::process::Output {
+    // Tests run at the same time, and a clock can give two of them one name.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time should be monotonic")
         .as_nanos();
-    let directory = std::env::temp_dir().join(format!("klassic-native-{unique}"));
+    let directory = std::env::temp_dir().join(format!("klassic-native-{unique}-{next}"));
     fs::create_dir(&directory).expect("directory should be new");
     let output_path = directory.join("program.exe");
     let mut build = Command::new(klassic_bin());
@@ -5132,89 +5135,95 @@ fn local_zone_follows_the_tz_variable() {
     let _ = fs::remove_dir_all(&directory);
 }
 
-/// The programs in `tests/native-programs`: functions kept in variables,
-/// lists, maps and records, values of types put together at run time, and
-/// calls to the operating system.
+/// Every program in `tests/native-programs`, with the output its `.out` file
+/// expects, under each setting of the collector.
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn native_programs_give_the_expected_output() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native-programs");
-    for name in [
-        "function_values",
-        "types",
-        "system",
-        "redefined_names",
-        "assigned_by_functions",
-        "shared_chains",
-        "tail_calls",
-        "operators",
-        "list_module",
-        "tables",
-        "recover",
-        "exits",
-        "tuples",
-        "arrays",
-        "named_arguments",
-        "default_arguments",
-        "empty_collections",
-        "recover_threads",
-        "thread_captures",
-        "concurrent",
-        "json",
-        "lambda_globals",
-        "strings",
-        "net",
-        "http",
-        "crypto",
-        "certificates",
-        "tls",
-    ] {
-        let source_path = directory.join(format!("{name}.kl"));
-        let expected = fs::read_to_string(directory.join(format!("{name}.out")))
-            .expect("fixture should have an expected output")
-            .replace("\r\n", "\n");
-        for flags in [
-            &[][..],
-            &["--gc-stress"],
-            &["--gc-verify"],
-            &["--gc=legacy", "--gc-stress"],
-        ] {
-            // The legacy collector starts a thread only when the main program
-            // is done, and these wait for their threads.
-            if matches!(
-                name,
-                "system"
-                    | "redefined_names"
-                    | "recover_threads"
-                    | "thread_captures"
-                    | "concurrent"
-                    | "net"
-                    | "http"
-                    | "tls"
-            ) && flags.contains(&"--gc=legacy")
-            {
-                continue;
-            }
-            // Hundreds of megabytes of small numbers take the legacy collector
-            // minutes; the generational one sees them under stress.
-            if name == "certificates" && flags.contains(&"--gc=legacy") {
-                continue;
-            }
-            // Dozens of handshakes, with a collection before every
-            // allocation: longer than the server waits. `certificates` does
-            // the same arithmetic.
-            if name == "tls" && flags.contains(&"--gc-stress") {
-                continue;
-            }
-            let run = build_and_run(&source_path, flags, &["first", "second one"], "typed");
-            assert_eq!(
-                String::from_utf8_lossy(&run.stdout),
-                expected,
-                "{name} {flags:?}\n{}",
-                String::from_utf8_lossy(&run.stderr)
-            );
-            assert!(run.status.success(), "{name} {flags:?}");
+    let mut names: Vec<String> = fs::read_dir(&directory)
+        .expect("fixtures should be listed")
+        .map(|entry| entry.expect("fixture should be readable").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "kl"))
+        .map(|path| {
+            path.file_stem()
+                .expect("a program has a name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(2, |count| count.get());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(name) =
+                    names.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    check_native_program(&directory, name);
+                }
+            });
         }
+    });
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn check_native_program(directory: &std::path::Path, name: &str) {
+    let source_path = directory.join(format!("{name}.kl"));
+    let expected = fs::read_to_string(directory.join(format!("{name}.out")))
+        .unwrap_or_else(|error| panic!("{name}.out: {error}"))
+        .replace("\r\n", "\n");
+    for flags in [
+        &[][..],
+        &["--gc-stress"],
+        &["--gc-verify"],
+        &["--gc=legacy", "--gc-stress"],
+    ] {
+        // The legacy collector starts a thread only when the main program
+        // is done, and these wait for their threads.
+        if matches!(
+            name,
+            "system"
+                | "redefined_names"
+                | "recover_threads"
+                | "thread_captures"
+                | "concurrent"
+                | "net"
+                | "http"
+                | "tls"
+        ) && flags.contains(&"--gc=legacy")
+        {
+            continue;
+        }
+        // Hundreds of megabytes of small numbers take the legacy collector
+        // minutes; the generational one sees them under stress.
+        if name == "certificates" && flags.contains(&"--gc=legacy") {
+            continue;
+        }
+        // Dozens of handshakes, with a collection before every
+        // allocation: longer than the server waits. `certificates` does
+        // the same arithmetic.
+        if name == "tls" && flags.contains(&"--gc-stress") {
+            continue;
+        }
+        // Thousands of elements, with a legacy collection before every
+        // allocation, take minutes: these go without the stress. The
+        // generational collector sees them under stress.
+        let flags = match name {
+            "map_pairs" | "ordering" | "practical_statistics" if flags.contains(&"--gc=legacy") => {
+                &["--gc=legacy"][..]
+            }
+            _ => flags,
+        };
+        let run = build_and_run(&source_path, flags, &["first", "second one"], "typed");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            expected,
+            "{name} {flags:?}\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(run.status.success(), "{name} {flags:?}");
     }
 }
 

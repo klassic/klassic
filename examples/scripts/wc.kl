@@ -1,28 +1,23 @@
-// Word count utility — usage:
-//   klassic run examples/scripts/wc.kl -- <path>
+#!/usr/bin/env klassic
+// Count the lines, words and characters of files:
 //
-// Prints `<lines> <words> <chars> <path>` to stdout. The script
-// uses the v0.2 stdlib modules (`std.cli`, `std.file`).
-//
-// Caveat: word counting uses `split(text, " ")` and counts every
-// whitespace-separated token, including consecutive blanks. Good
-// enough for a script-language smoke test; refine with `trim` /
-// regex once those land in the stdlib.
+//   klassic examples/scripts/wc.kl FILE...
 
-import std.cli.{positionals}
-import std.file.{readAll}
+import std.file
+import std.list
+import std.string
 
-val args = positionals(CommandLine#args())
-
-if(isEmpty(args)) {
-  printlnError("usage: klassic run wc.kl -- <path>")
-  Process#exit(1)
+val args = CommandLine#args()
+if(args.isEmpty()) {
+  printlnError("usage: wc.kl FILE...")
+  Process#exit(2)
 }
 
-val path = head(args)
-val text = readAll(path)
-val linesCount = size(split(text, "\n"))
-val wordsCount = size(split(text, " "))
-val charsCount = length(text)
-
-println(toString(linesCount) + " " + toString(wordsCount) + " " + toString(charsCount) + " " + path)
+val counts = args.map((path) => {
+  val text = readAll(path)
+  println("#{text.lines().size()} #{text.words().size()} #{text.length()} #{path}")
+  (text.lines().size(), text.words().size(), text.length())
+})
+if(args.size() > 1) {
+  println("#{counts.sumBy((c) => c._1)} #{counts.sumBy((c) => c._2)} #{counts.sumBy((c) => c._3)} total")
+}

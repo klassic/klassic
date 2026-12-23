@@ -271,7 +271,7 @@ When adding syntax or semantics:
 - Algebraic data types: `enum Option<a> { case Some(value: a); case None }` and
   Scala-style postfix pattern matching (`o match { case Some(v) => v; case None
   => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`; `case 1 | 2` has
-  several patterns. Enums are real nominal types in the checker (match exhaustiveness and
+  several patterns, which bind the same names if any. Enums are real nominal types in the checker (match exhaustiveness and
   unreachable arms are diagnosed); native builds compile
   monomorphic and generic enums, recursive ones included.
 - Extension methods: `extension <a>(this: List<a>) { def headOr(d) = ... }` adds

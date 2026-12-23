@@ -604,6 +604,13 @@ pub fn typecheck_program_isolated_typed(expr: &Expr) -> Result<String, Diagnosti
     typecheck_program_with_bindings_typed(expr, std::iter::empty::<(String, KnownType)>())
 }
 
+/// Do `work` without what earlier programs declared, and leave nothing behind:
+/// one process compiles many programs (`klassic check`, the language server).
+pub fn as_new_program<T>(work: impl FnOnce() -> T) -> T {
+    let _scope = isolated::UserTypesGuard::enter();
+    work()
+}
+
 /// Check an ordered static module bundle with one temporary registry. Module
 /// exports are visible to later units; the caller's session is restored even
 /// when a later unit fails or checking unwinds.
@@ -1284,19 +1291,30 @@ impl TypeChecker {
         replace_generic_vars(&self.resolve(&stored.ty), &replacements)
     }
 
+    /// The variables the surroundings still leave open. What a binding names
+    /// may have been unified with another variable since it was declared, so
+    /// each is looked up.
     fn free_vars_in_env(&self) -> Vec<GenericVar> {
-        let mut vars = Vec::new();
+        let mut named = HashSet::new();
         for scope in &self.scopes {
             for binding in scope.values() {
-                for var in free_vars(&binding.ty) {
-                    if !binding.generalized_vars.contains(&var) && !vars.contains(&var) {
-                        vars.push(var);
-                    }
-                }
-                for var in free_vars_in_constraints(&binding.constraints) {
-                    if !binding.generalized_vars.contains(&var) && !vars.contains(&var) {
-                        vars.push(var);
-                    }
+                named.extend(
+                    free_vars(&binding.ty)
+                        .into_iter()
+                        .chain(free_vars_in_constraints(&binding.constraints))
+                        .filter(|var| !binding.generalized_vars.contains(var)),
+                );
+            }
+        }
+        let mut vars = Vec::new();
+        for var in named {
+            let current = match var {
+                GenericVar::Type(id) => self.resolve(&Type::Var(id)),
+                GenericVar::Row(id) => self.resolve(&Type::RowVar(id)),
+            };
+            for var in free_vars(&current) {
+                if !vars.contains(&var) {
+                    vars.push(var);
                 }
             }
         }

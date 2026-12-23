@@ -3553,6 +3553,13 @@ impl<M: Machine> Emitter<M> {
                     // two-argument method form, compiled as the curried one.
                     if field == "foldLeft"
                         && arguments.len() == 2
+                        && !matches!(
+                            self.static_type_under(target, &mut Vec::new(), 0),
+                            Some(ty) if !matches!(
+                                without_null(ty),
+                                ValueType::List(_) | ValueType::EmptyList | ValueType::Never
+                            )
+                        )
                         && let Some((params, body)) = self.lambda_argument(&arguments[1])
                         && params.len() == 2
                     {
@@ -8693,6 +8700,33 @@ impl<M: Machine> Emitter<M> {
                 self.pop_rooted(Reg::X0);
                 self.emit_str_ends_with();
                 Ok(Some(ValueType::Bool))
+            }
+            // What is no string is joined as it prints.
+            ("join", 2)
+                if matches!(
+                    self.static_type_under(&arguments[0], &mut Vec::new(), 0),
+                    Some(ValueType::List(elem)) if elem != ListElem::Str
+                ) =>
+            {
+                let shown = crate::en_ident("$shown", span);
+                let show = Expr::Lambda {
+                    params: vec!["$shown".to_string()],
+                    param_annotations: vec![None],
+                    body: Box::new(crate::en_call("toString", vec![shown], span)),
+                    span,
+                };
+                let partial = crate::en_call("map", vec![arguments[0].clone()], span);
+                let texts = Expr::Call {
+                    callee: Box::new(partial),
+                    arguments: vec![show],
+                    span,
+                };
+                self.expression(&crate::en_call(
+                    "join",
+                    vec![texts, arguments[1].clone()],
+                    span,
+                ))
+                .map(Some)
             }
             ("join", 2) => {
                 let list_ty = self.present_expression(&arguments[0])?;

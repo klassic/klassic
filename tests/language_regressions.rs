@@ -2237,8 +2237,10 @@ fn list_patterns_are_checked() {
             ..Case::DEFAULT
         },
         Case {
-            source: "[1] match { case [a] | [a, _] => 1; case _ => 2 }",
-            expect: Expect::Error(":1:19: `a` cannot be bound in one of several patterns; use `_`"),
+            source: "[1] match { case [a] | [_, _] => 1; case _ => 2 }",
+            expect: Expect::Error(
+                ":1:19: `a` has to be bound in each of these patterns; or use `_`",
+            ),
             ..Case::DEFAULT
         },
     ]);
@@ -2341,6 +2343,17 @@ fn what_foreach_and_indexes_take() {
             expect: Expect::Error(
                 ":1:1: `int` expects a number, but got String; read it with `String#parseInt`",
             ),
+            ..Case::DEFAULT
+        },
+        Case {
+            // What a pattern takes apart belongs to the parameter: one type.
+            source: "def f(p) = { val a = p match { case (x, _) => x }\nval i: Int = a\nval s: String = a\n1 }",
+            expect: Expect::Error(":3:17: type mismatch: String is not compatible with Int"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(m: Map<'k, 'v>, g) = foreach((k, v) in m) g(k, v)\nf(%[\"a\": 1], (k, v) => v.nope)",
+            expect: Expect::Error(":2:24: no method or field `nope` on Int"),
             ..Case::DEFAULT
         },
         Case {

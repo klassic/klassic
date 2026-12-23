@@ -289,6 +289,7 @@ extension <a>(this: List<a>) {
   // `take(xs, 2)`. `.map`, `.contains`, `.join`, `.size`, `.isEmpty` are
   // builtin value methods already, and `.foldLeft(init, f)` takes both
   // args at once.
+  def foreach(f) = { foreach(x in this) f(x) }
   def take(n) = take(this, n)
   def drop(n) = drop(this, n)
   def filter(p) = filter(this, p)

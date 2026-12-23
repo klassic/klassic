@@ -867,9 +867,17 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex(mut self) -> Result<Vec<Token>, Diagnostic> {
-        let mut tokens = Vec::new();
+        let mut tokens: Vec<Token> = Vec::new();
         loop {
-            let token = self.next_token()?;
+            let mut token = self.next_token()?;
+            // `xs.foreach(f)` is a method.
+            if token.kind == TokenKind::Foreach
+                && tokens
+                    .last()
+                    .is_some_and(|before| matches!(before.kind, TokenKind::Dot | TokenKind::Def))
+            {
+                token.kind = TokenKind::Identifier("foreach".to_string());
+            }
             let done = matches!(token.kind, TokenKind::Eof);
             tokens.push(token);
             if done {
@@ -2594,11 +2602,21 @@ impl Parser {
                 for pattern in &patterns {
                     pattern_variables(pattern, &mut names);
                 }
-                if let Some((name, span)) = names.first() {
-                    return Err(Diagnostic::parse(
-                        *span,
-                        format!("`{name}` cannot be bound in one of several patterns; use `_`"),
-                    ));
+                // The body can count on every name, whichever pattern matched.
+                for pattern in &patterns {
+                    let mut own = Vec::new();
+                    pattern_variables(pattern, &mut own);
+                    let missing = names
+                        .iter()
+                        .find(|(name, _)| !own.iter().any(|(known, _)| known == name));
+                    if let Some((name, span)) = missing {
+                        return Err(Diagnostic::parse(
+                            *span,
+                            format!(
+                                "`{name}` has to be bound in each of these patterns; or use `_`"
+                            ),
+                        ));
+                    }
                 }
             }
             let guard = if matches!(self.peek().kind, TokenKind::If) {

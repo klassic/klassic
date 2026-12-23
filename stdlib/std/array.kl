@@ -92,6 +92,7 @@ def sortArrayWith(a: Array<'a>, before: ('a, 'a) => Boolean): Unit = {
 }
 
 extension <a>(this: Array<a>) {
+  def foreach(f) = { foreach(x in this) f(x) }
   def copy() = copyArray(this)
   def swap(i: Int, j: Int) = swap(this, i, j)
   def fill(value: a) = fill(this, value)

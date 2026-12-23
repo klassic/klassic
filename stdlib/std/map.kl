@@ -18,6 +18,11 @@ def filterValues(m: Map<'k, 'v>, p: ('v) => Boolean): Map<'k, 'v> =
   foldLeft(Map#keys(m))(Map#empty())((acc, k) =>
     if(p(Map#get(m, k))) Map#put(acc, k, Map#get(m, k)) else acc)
 
+// Keep only the entries whose key and value together satisfy p.
+def filterEntries(m: Map<'k, 'v>, p: ('k, 'v) => Boolean): Map<'k, 'v> =
+  foldLeft(Map#keys(m))(Map#empty())((acc, k) =>
+    if(p(k, Map#get(m, k))) Map#put(acc, k, Map#get(m, k)) else acc)
+
 // filterKeys — keep only entries whose key satisfies p.
 def filterKeys(m: Map<'k, 'v>, p: ('k) => Boolean): Map<'k, 'v> =
   foldLeft(Map#keys(m))(Map#empty())((acc, k) =>
@@ -75,6 +80,9 @@ def mapKeys(m: Map<'k, 'v>, g: ('k) => 'j): Map<'j, 'v> =
   foldLeft(Map#keys(m))(Map#empty())((acc, k) => Map#put(acc, g(k), Map#get(m, k)))
 
 extension <k, v>(this: Map<k, v>) {
+  // Called with a key and its value.
+  def foreach(f) = { foreach((k, v) in this) f(k, v) }
+  def filter(p) = filterEntries(this, p)
   def containsKey(key) = Map#containsKey(this, key)
   def containsValue(value) = Map#containsValue(this, value)
   def get(key) = Map#get(this, key)

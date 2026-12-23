@@ -855,6 +855,19 @@ fn resolve_program(
 #[allow(clippy::result_large_err)]
 fn compile_internal(
     source: SourceFile,
+    user_view: UserSourceView,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+    warnings: &mut Vec<NativeCompileError>,
+) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
+    klassic_types::as_new_program(|| {
+        compile_new_program(source, user_view, user_modules, config, warnings)
+    })
+}
+
+#[allow(clippy::result_large_err)]
+fn compile_new_program(
+    source: SourceFile,
     mut user_view: UserSourceView,
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,

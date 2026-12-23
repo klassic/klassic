@@ -59,6 +59,74 @@ const TEXT_MODULE: &str = "module util.text\nimport util.mark\n\
      @test def shouts() = assertResult(\"a?!\")(shout(\"a\"))\n";
 const MARK_MODULE: &str = "module util.mark\ndef marked(s: String): String = s + \"?\"\n";
 
+/// What one file defines is unknown in the next, before its own definition
+/// of the name as well.
+#[test]
+fn check_looks_at_each_file_on_its_own() {
+    let project = Project::new(
+        "check-alone",
+        &[
+            (
+                "a.kl",
+                "def keep(a: Int, b: Int): Int = a\nprintln(keep(1, 2))\n",
+            ),
+            (
+                "b.kl",
+                "val f = (x: Int) => keep(x)\ndef keep(a: Int): Int = a\nprintln(f(1))\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        project.run(&["check", "."]),
+        (Some(0), String::new(), String::new())
+    );
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+#[test]
+fn the_example_scripts_read_files() {
+    let project = Project::new(
+        "example-scripts",
+        &[
+            ("a.txt", "one two\nthree\n"),
+            ("b.txt", "over\n\nthree  x \u{e9}\n"),
+        ],
+    );
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/scripts");
+    let grep = scripts.join("grep.kl").display().to_string();
+    assert_eq!(
+        project.run(&[&grep, "^t|v.r", "a.txt", "b.txt"]),
+        (
+            Some(0),
+            "a.txt:2: three\nb.txt:1: over\nb.txt:3: three  x \u{e9}\n".to_string(),
+            String::new()
+        )
+    );
+    let wc = scripts.join("wc.kl").display().to_string();
+    assert_eq!(
+        project.run(&[&wc, "a.txt", "b.txt"]),
+        (
+            Some(0),
+            "2 3 14 a.txt\n3 4 17 b.txt\n5 7 31 total\n".to_string(),
+            String::new()
+        )
+    );
+}
+
+#[test]
+fn the_examples_have_no_errors() {
+    let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+        .args(["check", "examples"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("klassic should run");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[test]
 fn check_reports_every_mistake_at_once() {
     let project = Project::new(
