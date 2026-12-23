@@ -62,7 +62,9 @@ otherwise.
 - `at(s, i)` and `s[i]` of a string stop the program where there is no such
   character. They used to answer an empty string, or the first character for a
   negative `i`.
-
+- `parseIso` stops the program for text that is no date or time, such as
+  `2026-02-30` or `2026-01-01T25:00`. It used to count on into the next month or
+  day.
 - `zip` and `partition` answer tuples instead of nested lists.
 - In `std.json`, `JArr` holds a `List<Json>` and `JObj` a `Map<String, Json>`.
   `JReal` is new, and `JNum` holds a `Long`.
@@ -105,6 +107,8 @@ otherwise.
   `Float`.
 - `attempt(() => f + 1)` did not build in a program with a variable `f`, and
   neither did a text with `\u0023{`.
+- `formatIso` wrote years before 1000 without zeros in front and dates before
+  the year 0 wrong. `millisOf(2026, 13, 1)` is the January after.
 - `String#parseInt(" 5 ")` is 5, as `isInteger()` says.
 - Results that were silently wrong: functions piled up in a loop, folds that
   begin with an empty list, writes to a `mutable` from a function passed on,
@@ -116,6 +120,8 @@ otherwise.
   `m[[]]`, `%[Some(1): "a", None: "b"]`.
 - Code for a value that is never there no longer keeps a program from building,
   such as `z.length()` after `if(z == null) return 0` when the map was empty.
+- The compiler crashed on `#Node<Int>` with `record Node<a> { value: a; next:
+  #Node<a>? }`, and refused some records with a field of type `a?`.
 - Some programs with recursive functions, or with `unzip`, kept the compiler busy
   for ever or did not build.
 - `_ + 1` works inside `match`.

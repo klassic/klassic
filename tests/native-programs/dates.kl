@@ -1,0 +1,13 @@
+import std.time.{parseIso, formatIso, formatHuman, millisOf}
+import std.result
+
+println("-- dates")
+foreach(text in ["0986-03-04T05:06:07.008Z" "0000-01-01" "2024-02-29" "2023-02-29" "2026-13-01" "2026-1-1" "2026-01-01T24:00:00Z" "2026-01-01T12" "2026-12-31T23:59:60Z" "2026-01-01T12:00:00.1.2" "2026-01-01T12:00:00.12x" "2026-01-01T12:00:00.123456789+09:00" "2026-01-01T12:00+9" "2026-01-01T12:00Z12" "+026-01-01" ""]) {
+  println(attempt(() => formatIso(parseIso(text))) match {
+    case Ok(v) => v
+    case Err(message) => message
+  })
+}
+println(formatIso(-70000000000000L))
+println(formatHuman(-31000000000000L))
+println([formatIso(millisOf(2026, 13, 1)) formatIso(millisOf(2026, 0, 1))])

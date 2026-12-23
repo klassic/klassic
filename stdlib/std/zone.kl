@@ -1,6 +1,6 @@
 module std.zone
 
-import std.time.{toDate, millisOf, weekday, timeFloorDiv, timePad2, timePad3}
+import std.time.{toDate, millisOf, weekday, timeFloorDiv, timePad2, timePad3, timePad4}
 
 // Time zones: dates in local time. A point in time stays a `Long` count of
 // milliseconds since the epoch, as in `std.time`; a zone says what the clocks
@@ -274,7 +274,7 @@ private def zoneFormat(zone: #Zone, millis: Long, pattern: String): String = {
     else {
       escaped = false
       parts.push(
-        if(c == "Y") "#{date.year}"
+        if(c == "Y") timePad4(date.year)
         else if(c == "m") timePad2(date.month)
         else if(c == "d") timePad2(date.day)
         else if(c == "e") "#{date.day}"

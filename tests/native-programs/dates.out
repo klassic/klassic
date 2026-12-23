@@ -1,0 +1,20 @@
+-- dates
+0986-03-04T05:06:07.008Z
+0000-01-01T00:00:00.000Z
+2024-02-29T00:00:00.000Z
+`2023-02-29` has no day between 1 and 28
+`2026-13-01` has no month between 1 and 12
+2026-01-01T00:00:00.000Z
+`2026-01-01T24:00:00Z` has no hour between 0 and 23
+`2026-01-01T12` has no time like 12:00 or 12:00:00
+2027-01-01T00:00:00.000Z
+`2026-01-01T12:00:00.1.2` has two points in its seconds
+`2026-01-01T12:00:00.12x` has a fraction that is not a number
+2026-01-01T03:00:00.123Z
+`2026-01-01T12:00+9` has an offset that is not like +09:00
+`2026-01-01T12:00Z12` has an offset that is not like +09:00
+`+026-01-01` has no year between 0 and 9999
+`` is not a date like 2026-01-31 or 2026-01-31T12:00:00Z
+-0249-10-15T19:33:20.000Z
+0987-08-25 16:53:20
+[2027-01-01T00:00:00.000Z, 2025-12-01T00:00:00.000Z]

@@ -2,10 +2,9 @@ module std.time
 
 // Wall-clock helpers over the Time#nowMillis builtin. A point in time is a
 // Long count of milliseconds since the epoch; the parts of a date are Ints. formatIso
-// renders UTC (`YYYY-MM-DDTHH:MM:SS.mmmZ`) for non-negative epoch
-// milliseconds; dates before 1970 are out of v1's scope. The civil
-// date conversion is Howard Hinnant's days-to-civil algorithm on
-// integer arithmetic.
+// renders UTC (`YYYY-MM-DDTHH:MM:SS.mmmZ`), dates before 1970 included. The
+// civil date conversion is Howard Hinnant's days-to-civil algorithm on integer
+// arithmetic, in the Gregorian calendar throughout.
 
 def nowMillis(): Long = Time#nowMillis()
 
@@ -24,28 +23,13 @@ def timePad2(n: Int): String = if(n < 10) "0#{n}" else "#{n}"
 
 def timePad3(n: Int): String = if(n < 10) "00#{n}" else if(n < 100) "0#{n}" else "#{n}"
 
-private def timeRenderCivil(z0: Int, hour: Int, minute: Int, second: Int, ms: Int): String = {
-  val z = z0 + 719468
-  val era = z / 146097
-  val doe = z - era * 146097
-  val yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-  val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-  val mp = (5 * doy + 2) / 153
-  val day = doy - (153 * mp + 2) / 5 + 1
-  val month = if(mp < 10) mp + 3 else mp - 9
-  val year = yoe + era * 400 + (if(month <= 2) 1 else 0)
-  "#{year}-" + timePad2(month) + "-" + timePad2(day) + "T" + timePad2(hour) + ":" + timePad2(minute) + ":" + timePad2(second) + "." + timePad3(ms) + "Z"
-}
+// A year in four digits at least, as ISO 8601 has it.
+def timePad4(year: Int): String = if(year < 0) "-" + timePad4(-year) else "#{year}".padStart(4, "0")
 
 def formatIso(millis: Long): String = {
-  val totalSeconds = timeFloorDiv(millis, 1000)
-  val ms = int(millis - totalSeconds * 1000)
-  val days = timeFloorDiv(totalSeconds, 86400)
-  val secondOfDay = int(totalSeconds - days * 86400)
-  val hour = secondOfDay / 3600
-  val minute = (secondOfDay - hour * 3600) / 60
-  val second = secondOfDay - hour * 3600 - minute * 60
-  timeRenderCivil(int(days), hour, minute, second, ms)
+  val date = timeDecompose(millis)
+  val ms = int(millis - timeFloorDiv(millis, 1000) * 1000)
+  timePad4(date.year) + "-" + timePad2(date.month) + "-" + timePad2(date.day) + "T" + timePad2(date.hour) + ":" + timePad2(date.minute) + ":" + timePad2(date.second) + "." + timePad3(ms) + "Z"
 }
 
 def nowIso(): String = formatIso(nowMillis())
@@ -58,7 +42,7 @@ def nowIso(): String = formatIso(nowMillis())
 // This is the core of Howard Hinnant's days_to_civil algorithm.
 private def timeDaysToCivil(z0: Int): { year: Int; month: Int; day: Int } = {
   val z = z0 + 719468
-  val era = z / 146097
+  val era = int(timeFloorDiv(long(z), 146097))
   val doe = z - era * 146097
   val yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
   val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
@@ -125,13 +109,15 @@ def toDate(millis: Long): { year: Int; month: Int; day: Int; hour: Int; minute: 
 // Format as "YYYY-MM-DD HH:MM:SS" (space separator, no timezone suffix).
 def formatHuman(millis: Long): String = {
   val dt = timeDecompose(millis)
-  "#{dt.year}-" + timePad2(dt.month) + "-" + timePad2(dt.day) + " " +
+  timePad4(dt.year) + "-" + timePad2(dt.month) + "-" + timePad2(dt.day) + " " +
     timePad2(dt.hour) + ":" + timePad2(dt.minute) + ":" + timePad2(dt.second)
 }
 
 // The milliseconds since the epoch of a date and time in UTC.
-def millisOf(year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0): Long =
-  (long(timeDaysFromCivil(year, month, day)) * 86400 + long(hour) * 3600 + long(minute) * 60 + long(second)) * 1000
+def millisOf(year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0): Long = {
+  val years = int(timeFloorDiv(long(month) - 1, 12))
+  (long(timeDaysFromCivil(year + years, month - years * 12, day)) * 86400 + long(hour) * 3600 + long(minute) * 60 + long(second)) * 1000
+}
 
 // The day of the week in UTC, from 0 for Sunday to 6 for Saturday.
 def weekday(millis: Long): Int = {
@@ -139,26 +125,38 @@ def weekday(millis: Long): Int = {
   int(days - timeFloorDiv(days, 7) * 7)
 }
 
+// A part of a date in text, which has only digits and is between `least` and
+// `most`.
+private def timePart(s: String, text: String, name: String, least: Int, most: Int): Int = {
+  mutable digits = length(text) > 0 && length(text) < 5
+  foreach(c in split(text, "")) if(c < "0" || c > "9") digits = false
+  val value = if(digits) String#parseInt(text) else -1
+  if(value < least || value > most) __fail("`#{s}` has no #{name} between #{least} and #{most}")
+  value
+}
+
 // Seconds of a UTC offset written as `+09:00`, `+0900` or `+09`.
-private def timeParseOffset(s: String): Int = {
-  val digits = replaceAll(substring(s, 1, length(s)), ":", "")
-  val hours = String#parseInt(substring(digits, 0, 2))
-  val minutes = if(length(digits) > 2) String#parseInt(substring(digits, 2, 4)) else 0
+private def timeParseOffset(s: String, zone: String): Int = {
+  val digits = replaceAll(substring(zone, 1, length(zone)), ":", "")
+  if(startsWith(zone, "Z") || length(digits) != 2 && length(digits) != 4) __fail("`#{s}` has an offset that is not like +09:00")
+  val hours = timePart(s, substring(digits, 0, 2), "hour of an offset", 0, 23)
+  val minutes = if(length(digits) > 2) timePart(s, substring(digits, 2, 4), "minute of an offset", 0, 59) else 0
   val seconds = hours * 3600 + minutes * 60
-  if(startsWith(s, "-")) -seconds else seconds
+  if(startsWith(zone, "-")) -seconds else seconds
 }
 
 // Parse "YYYY-MM-DDTHH:MM:SS.mmmZ" back to epoch milliseconds. An offset such
 // as `+09:00` may stand for the Z; without either the time is taken as UTC.
 // The fraction, the seconds and the whole time are optional, and a space may
-// stand for the T.
+// stand for the T. A day that is not in the calendar is an error.
 def parseIso(s: String): Long = {
   val dateParts = split(substring(s, 0, if(length(s) < 10) length(s) else 10), "-")
   if(size(dateParts) != 3) __fail("`#{s}` is not a date like 2026-01-31 or 2026-01-31T12:00:00Z")
-  val yr = String#parseInt(head(dateParts))
-  val mo = String#parseInt(head(tail(dateParts)))
-  val dy = String#parseInt(head(tail(tail(dateParts))))
-  if(length(s) == 10) return millisOf(yr, mo, dy)
+  val yr = timePart(s, dateParts[0], "year", 0, 9999)
+  val mo = timePart(s, dateParts[1], "month", 1, 12)
+  val monthDays = timeDaysFromCivil(if(mo == 12) yr + 1 else yr, if(mo == 12) 1 else mo + 1, 1) - timeDaysFromCivil(yr, mo, 1)
+  val dy = timePart(s, dateParts[2], "day", 1, monthDays)
+  if(length(s) <= 10) return millisOf(yr, mo, dy)
   val separator = at(s, 10)
   if(separator != "T" && separator != " ") __fail("`#{s}` has no `T` between date and time")
   val rest = substring(s, 11, length(s))
@@ -166,14 +164,20 @@ def parseIso(s: String): Long = {
   mutable end = 0
   while(end < length(rest) && !contains("Z+-", at(rest, end))) end += 1
   val zone = substring(rest, end, length(rest))
-  val offset = if(zone == "" || zone == "Z") 0 else timeParseOffset(zone)
-  val colonParts = split(substring(rest, 0, end), ":")
-  val hr = String#parseInt(head(colonParts))
-  val mn = String#parseInt(head(tail(colonParts)))
-  val dotParts = if(size(colonParts) > 2) split(head(tail(tail(colonParts))), ".") else ["0"]
-  val sc = String#parseInt(head(dotParts))
-  // Scale the fractional part positionally: ".5" is 500ms, ".05" is
-  // 50ms, ".123" is 123ms. Pad to (and truncate at) three digits.
-  val ms = if(isEmpty(tail(dotParts))) 0 else String#parseInt(substring(head(tail(dotParts)) + "000", 0, 3))
+  val offset = if(zone == "" || zone == "Z") 0 else timeParseOffset(s, zone)
+  val parts = split(substring(rest, 0, end), ":")
+  if(size(parts) < 2 || size(parts) > 3) __fail("`#{s}` has no time like 12:00 or 12:00:00")
+  val hr = timePart(s, parts[0], "hour", 0, 23)
+  val mn = timePart(s, parts[1], "minute", 0, 59)
+  val seconds = if(size(parts) > 2) split(parts[2], ".") else ["0"]
+  // 60 is a leap second, which counts as the first of the next minute.
+  val sc = timePart(s, seconds[0], "second", 0, 60)
+  if(size(seconds) > 2) __fail("`#{s}` has two points in its seconds")
+  // The fraction by position: ".5" is 500 ms, ".05" is 50 ms. What is less than
+  // a millisecond is left out.
+  val ms = if(size(seconds) == 1) 0 else {
+    foreach(c in split(seconds[1], "")) if(c < "0" || c > "9") __fail("`#{s}` has a fraction that is not a number")
+    timePart(s, substring(seconds[1] + "000", 0, 3), "fraction", 0, 999)
+  }
   millisOf(yr, mo, dy, hr, mn, sc) - long(offset) * 1000 + long(ms)
 }
