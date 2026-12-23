@@ -73,8 +73,8 @@ character of a string.
 ### Sorting, zipping, grouping
 
 `std.list` ships higher-order helpers, each with a dot-callable
-twin. `sort` / `.sorted()` order a list of numbers ascending; `zip` /
-`.zip(ys)` pair two equal-typed lists into 2-element lists;
+twin. `sort` / `.sorted()` order a list ascending; `zip` /
+`.zip(ys)` pair two lists into a list of tuples;
 `groupBy` / `.groupBy(key)` bucket by a key into `{key, items}`
 records; `mkString` / `.mkString(sep)` render with `toString` and
 a separator.

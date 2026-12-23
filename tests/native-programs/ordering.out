@@ -1,0 +1,14 @@
+true
+true
+false
+true
+true
+[dan, bob, ann, cat]
+[dan, bob, cat, ann]
+[apple, fig, pear]
+[1, 2, 3]
+[5, 3, 2, 1]
+[(1, a), (1, z), (2, b)]
+[(1, a), (2, b), (1, z)]
+(2, 9)
+[99995, 99988, 99981]

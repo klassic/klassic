@@ -1,0 +1,22 @@
+// Ordering tuples, and sorting by several keys.
+import std.list
+import std.array
+println((1, 2) < (1, 3))
+println((1, "b") >= (1, "b"))
+println((2, "a", 0.5) <= (1, "z", 0.5))
+println(((1, 2), "x") > ((1, 1), "y"))
+println(false < true)
+record Emp { name: String; dept: String; pay: Int }
+val emps = [#Emp("cat", "ops", 5), #Emp("bob", "dev", 7), #Emp("ann", "ops", 5), #Emp("dan", "dev", 9)]
+println(emps.sortBy((e) => (e.dept, 0 - e.pay, e.name)).map((e) => e.name))
+println(emps.sortWith((x, y) => x.pay > y.pay).map((e) => e.name))
+println(["pear" "fig" "apple"].sorted())
+println([3L 1L 2L].sorted())
+println(sortWith([3 1 2 5], (a, b) => a > b))
+println([(2, "b"), (1, "z"), (1, "a")].sorted())
+val a = Array#fromList([(2, "b"), (1, "z"), (1, "a")])
+a.sortBy((p) => (p._2, p._1))
+println(a)
+def smaller(x, y) = if(x < y) x else y
+println(smaller((3, 1), (2, 9)))
+println(range(0, 100000).sortBy((i) => (i % 7, 0 - i)).take(3))

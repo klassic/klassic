@@ -49,5 +49,8 @@ println(sides((true, Some(3))))   // left 3
 Without its last case, this is refused with `match on a tuple is not
 exhaustive: missing (true, None)`.
 
+`<` and its like compare the first parts, and the next ones when those are
+equal, which makes a tuple a way to sort by several keys.
+
 Tuples are equal when their parts are, so they can be map keys and members of
 sets. A [record](records.md) is the better choice once the parts need names.

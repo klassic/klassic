@@ -67,7 +67,9 @@ The higher-order helpers have matching method twins:
 ```klassic
 import std.list
 
-println([5, 3, 8, 1].sorted())            // [1, 3, 5, 8] (List<Int>/<Double>)
+println([5, 3, 8, 1].sorted())            // [1, 3, 5, 8]
+println([5, 3, 8, 1].sortWith((x, y) => x > y))  // [8, 5, 3, 1]
+println([(2, "b"), (1, "c"), (1, "a")].sortBy((p) => (p._1, p._2)))  // several keys
 println([1, 2, 3].zip([10, 20, 30]))  // [(1, 10), (2, 20), (3, 30)]
 println([1, 2, 3].mkString(" - "))    // 1 - 2 - 3
 ```

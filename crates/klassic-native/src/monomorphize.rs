@@ -301,7 +301,15 @@ fn collect_declared(expr: &mut Expr, out: &mut HashSet<String>) {
     if let Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } = &*expr {
         out.insert(name.clone());
     }
-    expr.for_each_child_mut(&mut |child| collect_declared(child, out));
+    // A method is not in scope by its name alone.
+    let holds_methods = matches!(
+        expr,
+        Expr::ExtensionDeclaration { .. } | Expr::InstanceDeclaration { .. }
+    );
+    expr.for_each_child_mut(&mut |child| match child {
+        Expr::DefDecl { body, .. } if holds_methods => collect_declared(body, out),
+        child => collect_declared(child, out),
+    });
 }
 
 /// Specialize the generic functions in `expr` that need it. Leaves `expr`

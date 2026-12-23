@@ -1,0 +1,18 @@
+// mutable linked structure through arrays, generic stack/queue records, default args
+record Node { value: Int; next: Array<Int> }
+enum Shape { case Sq(s: Double); case Ci(r: Double) }
+extension (this: Shape) { def area() = this match { case Sq(s) => s * s; case Ci(r) => 3.0 * r * r } }
+def describe(s: Shape, prefix: String = "shape") = "#{prefix} #{s.area()}"
+println([Sq(2.0), Ci(1.0)].map((s) => describe(s)))
+println(describe(Sq(1.0), prefix = "sq"))
+record Stack<a> { items: Array<a> }
+def stack() = #Stack(Array#empty())
+extension <a>(this: Stack<a>) {
+  def push(x: a) = { this.items.push(x); this }
+  def pop() = if(this.items.isEmpty()) None else Some(this.items.pop())
+}
+val s = stack().push(1).push(2)
+println(s.pop()); println(s.pop()); println(s.pop())
+val t = stack()
+t.push("x")
+println(t.pop())

@@ -188,6 +188,21 @@ def sortFirstBy(xs, n, key) =
   if(n <= 1) take(xs, n)
   else reverse(mergeUpBy(sortFirstBy(xs, n / 2, key), sortFirstBy(drop(xs, n / 2), n - n / 2, key), key, []))
 
+// The same with a function that says which of two elements comes first.
+def mergeUpWith(xs, ys, before, acc) =
+  if(isEmpty(xs)) reverseOnto(ys, acc)
+  else if(isEmpty(ys)) reverseOnto(xs, acc)
+  else if(before(head(ys), head(xs))) mergeUpWith(xs, tail(ys), before, cons(head(ys))(acc))
+  else mergeUpWith(tail(xs), ys, before, cons(head(xs))(acc))
+
+def sortFirstWith(xs, n, before) =
+  if(n <= 1) take(xs, n)
+  else reverse(mergeUpWith(sortFirstWith(xs, n / 2, before), sortFirstWith(drop(xs, n / 2), n - n / 2, before), before, []))
+
+// Sort `xs` so that `x` goes in front of `y` where `before(x, y)`:
+// `sortWith(xs, (x, y) => x > y)` is descending.
+def sortWith(xs, before) = sortFirstWith(xs, size(xs), before)
+
 // Sort in ascending order: numbers, strings, whatever `<` compares. Equal
 // elements keep their order.
 def sort(xs) = sortFirstBy(xs, size(xs), (x) => x)
@@ -255,8 +270,6 @@ extension (this: List<Int>) {
   def minimum() = smallest(this)
   @deprecated("use .max()")
   def maximum() = largest(this)
-  // Sort in ascending order: `xs.sorted()`.
-  def sorted() = sort(this)
 }
 
 extension (this: List<Long>) {
@@ -269,8 +282,6 @@ extension (this: List<Double>) {
   def product() = foldLeft(this)(1.0)((acc, x) => acc * x)
   @deprecated("use .sum()")
   def totalDouble() = this.sum()
-  // Sort in ascending order: `xs.sorted()`.
-  def sorted() = sort(this)
 }
 
 extension <a>(this: List<a>) {
@@ -296,8 +307,13 @@ extension <a>(this: List<a>) {
   def fold(init) = (f) => foldLeft(this)(init)(f)
   // `reduce` over a non-empty list: fold from the head with no seed.
   def reduce(f) = foldLeft(tail(this))(head(this))(f)
-  // Sort by a key function: `xs.sortBy((x) => x.field)`.
+  // Sort in ascending order.
   def sort() = sort(this)
+  def sorted() = sort(this)
+  // Sort so that `before(x, y)` holds for no `y` in front of an `x`.
+  def sortWith(before) = sortWith(this, before)
+  // Sort by a key function: `xs.sortBy((x) => x.field)`. A tuple of keys
+  // sorts by the first, then by the second.
   def sortBy(key) = sortBy(this, key)
   def zip(ys) = zip(this, ys)
   def unzip() = unzip(this)

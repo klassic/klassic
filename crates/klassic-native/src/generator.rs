@@ -4197,6 +4197,59 @@ impl<M: Machine> Emitter<M> {
         is_list(lhs) && is_list(rhs)
     }
 
+    /// `lhs < rhs` of two tuples, written as comparisons of their parts: the
+    /// first ones that differ decide.
+    fn compared_tuples(
+        &mut self,
+        lhs: &Expr,
+        op: BinaryOp,
+        rhs: &Expr,
+        span: Span,
+    ) -> Option<Expr> {
+        let strict = match op {
+            BinaryOp::Less | BinaryOp::LessEqual => BinaryOp::Less,
+            BinaryOp::Greater | BinaryOp::GreaterEqual => BinaryOp::Greater,
+            _ => return None,
+        };
+        let ValueType::Enum(shape) =
+            without_null(self.static_type_under(lhs, &mut Vec::new(), 0)?)
+        else {
+            return None;
+        };
+        let (enum_index, _) = self.enum_shapes.get(shape as usize)?;
+        let name = self.generic_enums.get(*enum_index)?.0.clone();
+        let parts: usize = name.strip_prefix("__Tuple")?.parse().ok()?;
+        let (left, right) = (self.fresh_name(), self.fresh_name());
+        let part = |of: &str, at: usize| {
+            klassic_types::read_tuple_part(crate::en_ident(of, span), &name, &format!("_{at}"))
+        };
+        let compare = |at: usize, op: BinaryOp| {
+            Some(Expr::Binary {
+                lhs: Box::new(part(&left, at)?),
+                op,
+                rhs: Box::new(part(&right, at)?),
+                span,
+            })
+        };
+        let mut compared = compare(parts, op)?;
+        for at in (1..parts).rev() {
+            compared = crate::en_if(
+                compare(at, BinaryOp::Equal)?,
+                compared,
+                compare(at, strict)?,
+                span,
+            );
+        }
+        Some(crate::en_block(
+            vec![
+                crate::en_vardecl(&left, lhs.clone(), span),
+                crate::en_vardecl(&right, rhs.clone(), span),
+                compared,
+            ],
+            span,
+        ))
+    }
+
     fn binary(
         &mut self,
         lhs: &Expr,
@@ -4214,6 +4267,9 @@ impl<M: Machine> Emitter<M> {
             let joined =
                 crate::en_call("klassicBuiltinConcat", vec![lhs.clone(), rhs.clone()], span);
             return self.expression(&joined);
+        }
+        if let Some(compared) = self.compared_tuples(lhs, op, rhs, span) {
+            return self.expression(&compared);
         }
 
         // Short-circuit logic first: rhs must not evaluate eagerly.
@@ -4596,8 +4652,11 @@ impl<M: Machine> Emitter<M> {
                 Ok(ValueType::Int)
             }
             BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual => {
-                if ty != ValueType::Int {
-                    return Err(unsupported(span, "comparison on non-Int operands"));
+                if !matches!(ty, ValueType::Int | ValueType::Bool) {
+                    return Err(unsupported(
+                        span,
+                        "ordering anything but numbers, strings, Booleans and tuples of them",
+                    ));
                 }
                 let cond = match op {
                     BinaryOp::Less => Cond::Lt,

@@ -140,7 +140,7 @@ fn int(value: u32, span: Span) -> Expr {
 }
 
 impl<M: Machine> Emitter<M> {
-    fn fresh_name(&mut self) -> String {
+    pub(super) fn fresh_name(&mut self) -> String {
         self.fresh_names += 1;
         format!("$v{}", self.fresh_names)
     }

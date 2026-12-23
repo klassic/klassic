@@ -1,0 +1,2 @@
+[TNum(12.0), TOp(+), TName(foo), TOp(*), TOp((), TNum(3.5), TOp(-), TNum(1.0), TOp()), TEnd]
+9.5
