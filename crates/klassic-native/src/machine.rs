@@ -194,6 +194,12 @@ pub(crate) enum OsCall {
     Execute,
     /// (poll records, their number, milliseconds) -> records with an event
     Poll,
+    /// Linux only: (address, operation, value, `struct timespec` or null)
+    Futex,
+    /// Darwin only, `ulock_wait`: (operation, address, value, microseconds)
+    UserLockWait,
+    /// Darwin only, `ulock_wake`: (operation, address, 0)
+    UserLockWake,
     /// (process, status cell, options, resource usage)
     WaitProcess,
     /// See `os_stat_arguments`
@@ -263,6 +269,16 @@ pub(crate) enum NetCall {
     Lookup,
     /// `freeaddrinfo`
     Forget,
+    /// (address, value) -> the word that was there, exchanged in one step.
+    /// What other threads wrote before their exchange can be read after it.
+    Swap,
+    /// (address, expected, seconds, nanoseconds, milliseconds, microseconds):
+    /// sleep while the 32 bits at the address are the expected ones, until
+    /// `Wake` or the end of the time, which is given in every unit that some
+    /// system wants. No limit is -1, 0, -1, 0. May return for no reason.
+    Park,
+    /// (address, how many): wake one thread, or all if it is more than one.
+    Wake,
     /// (buffer, bytes): fill it with numbers nobody can guess, 256 at most
     Random,
     // How `std.tls` has Windows judge a server's certificate: functions of
@@ -612,6 +628,7 @@ pub(crate) trait Machine: Sized {
     fn unix_net_call(&mut self, call: NetCall, count: usize) {
         const ARGUMENTS: [Reg; 6] = [Reg::X0, Reg::X1, Reg::X2, Reg::X3, Reg::X4, Reg::X5];
         let system = match call {
+            NetCall::Swap | NetCall::Park | NetCall::Wake => OsCall::Futex,
             NetCall::Start => return self.mov_imm64(Reg::X0, 0),
             NetCall::Lookup
             | NetCall::Forget
@@ -643,6 +660,9 @@ pub(crate) trait Machine: Sized {
             self.ldr_imm(reg, Reg::X9, 16 * (count - 1 - at) as u32);
         }
         match call {
+            NetCall::Swap => return self.swap(),
+            NetCall::Park => return self.park(),
+            NetCall::Wake => return self.wake(),
             NetCall::Allocate => {
                 self.mov_reg(Reg::X1, Reg::X0);
                 self.mov_imm64(Reg::X0, 0);
@@ -667,6 +687,48 @@ pub(crate) trait Machine: Sized {
         self.sub_reg(Reg::X0, Reg::X1, Reg::X0);
         self.bind(ok);
     }
+
+    /// `NetCall::Swap` with its arguments in x0 and x1.
+    fn swap(&mut self);
+
+    /// `NetCall::Park` with its arguments in x0 to x5. What the call answers
+    /// says nothing that the caller does not look at anyway.
+    fn park(&mut self) {
+        self.linux_park();
+    }
+
+    /// `NetCall::Wake` with its arguments in x0 and x1.
+    fn wake(&mut self) {
+        self.linux_wake();
+    }
+
+    fn linux_park(&mut self) {
+        const FUTEX_WAIT_PRIVATE: u64 = 128;
+        // struct timespec
+        self.sub_sp_imm(16);
+        self.add_reg_sp_imm(Reg::X9, 0);
+        self.str_imm(Reg::X2, Reg::X9, 0);
+        self.str_imm(Reg::X3, Reg::X9, 8);
+        let limited = self.new_label();
+        self.cmp_imm(Reg::X2, 0);
+        self.mov_reg(Reg::X3, Reg::X9);
+        self.branch(limited, BranchKind::Conditional(Cond::Ge));
+        self.mov_imm64(Reg::X3, 0);
+        self.bind(limited);
+        self.mov_reg(Reg::X2, Reg::X1);
+        self.mov_imm64(Reg::X1, FUTEX_WAIT_PRIVATE);
+        self.os_call(OsCall::Futex);
+        self.add_sp_imm(16);
+    }
+
+    fn linux_wake(&mut self) {
+        const FUTEX_WAKE_PRIVATE: u64 = 129;
+        self.mov_reg(Reg::X2, Reg::X1);
+        self.mov_imm64(Reg::X1, FUTEX_WAKE_PRIVATE);
+        self.mov_imm64(Reg::X3, 0);
+        self.os_call(OsCall::Futex);
+    }
+
     /// The part of `net_call` that no kernel does.
     fn library_net_call(&mut self, call: NetCall);
 

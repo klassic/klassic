@@ -5159,6 +5159,7 @@ fn native_programs_give_the_expected_output() {
         "empty_collections",
         "recover_threads",
         "thread_captures",
+        "concurrent",
         "json",
         "lambda_globals",
         "strings",
@@ -5186,6 +5187,7 @@ fn native_programs_give_the_expected_output() {
                     | "redefined_names"
                     | "recover_threads"
                     | "thread_captures"
+                    | "concurrent"
                     | "net"
                     | "http"
                     | "tls"

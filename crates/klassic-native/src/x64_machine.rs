@@ -398,6 +398,10 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             OsCall::SocketName => (51, 3),
             OsCall::SocketOption => (54, 5),
             OsCall::Accept => (288, 4), // accept4
+            OsCall::Futex => (202, 4),
+            OsCall::UserLockWait | OsCall::UserLockWake => {
+                unreachable!("{call:?} is made on Darwin")
+            }
             OsCall::Random => (318, 3), // getrandom
         }
     }
@@ -440,6 +444,9 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             | OsCall::SocketName
             | OsCall::SocketOption
             | OsCall::Shutdown
+            | OsCall::Futex
+            | OsCall::UserLockWait
+            | OsCall::UserLockWake
             | OsCall::Random => {
                 unreachable!("{call:?} is not made on Windows")
             }
@@ -502,6 +509,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         let symbol = match call {
             NetCall::Allocate | NetCall::Release => return self.windows_memory(call),
             NetCall::Random => return self.windows_random(),
+            NetCall::Swap | NetCall::Park | NetCall::Wake => return self.windows_words(call),
             NetCall::OpenStore => "CertOpenStore",
             NetCall::AddCertificate => "CertAddEncodedCertificateToStore",
             NetCall::BuildChain => "CertGetCertificateChain",
@@ -550,6 +558,61 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         self.sxtw_reg(Reg::X0, Reg::X0);
         self.neg_x0();
         self.bind(ok);
+    }
+
+    /// `NetCall::Swap`, `NetCall::Park` and `NetCall::Wake`.
+    fn windows_words(&mut self, call: NetCall) {
+        const WAITING: &str = "api-ms-win-core-synch-l1-2-0.dll";
+        self.add_reg_sp_imm(Reg::X9, 0);
+        match call {
+            NetCall::Swap => {
+                self.ldr_imm(Reg::X0, Reg::X9, 16);
+                self.ldr_imm(Reg::X1, Reg::X9, 0);
+                self.swap();
+            }
+            NetCall::Park => {
+                // The address, where the expected value is (its argument on
+                // the stack), its size and the milliseconds.
+                self.ldr_imm(Reg::X0, Reg::X9, 16 * 5);
+                self.add_reg_imm(Reg::X1, Reg::X9, 16 * 4);
+                self.mov_imm64(Reg::X2, 4);
+                self.ldr_imm(Reg::X3, Reg::X9, 16);
+                for argument in [Reg::X0, Reg::X1, Reg::X2, Reg::X3] {
+                    self.push(argument);
+                }
+                self.foreign_call(&ForeignFunction {
+                    library: WAITING,
+                    symbol: "WaitOnAddress",
+                    arguments: &[ForeignArg::Word; 4],
+                });
+                self.add_sp_imm(64);
+            }
+            _ => {
+                let one = self.new_label();
+                let done = self.new_label();
+                self.ldr_imm(Reg::X1, Reg::X9, 0);
+                self.ldr_imm(Reg::X0, Reg::X9, 16);
+                self.push(Reg::X0);
+                self.cmp_imm(Reg::X1, 1);
+                self.branch(one, BranchKind::Conditional(Cond::Eq));
+                for (symbol, next) in [
+                    ("WakeByAddressAll", None),
+                    ("WakeByAddressSingle", Some(one)),
+                ] {
+                    if let Some(label) = next {
+                        self.branch(done, BranchKind::Unconditional);
+                        self.bind(label);
+                    }
+                    self.foreign_call(&ForeignFunction {
+                        library: WAITING,
+                        symbol,
+                        arguments: &[ForeignArg::Word],
+                    });
+                }
+                self.bind(done);
+                self.add_sp_imm(16);
+            }
+        }
     }
 
     /// `NetCall::Random`.
@@ -1295,6 +1358,10 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         } else {
             self.unix_net_call(call, count);
         }
+    }
+    fn swap(&mut self) {
+        self.asm().xchg_mem_reg(r(Reg::X0), r(Reg::X1));
+        self.mov_reg(Reg::X0, Reg::X1);
     }
     fn library_net_call(&mut self, _call: NetCall) {
         unreachable!("`std.net` has its own resolver on Linux")

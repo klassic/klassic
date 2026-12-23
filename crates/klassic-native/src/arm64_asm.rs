@@ -1911,6 +1911,45 @@ impl Machine for Assembler {
     const MAP_PRIVATE_ANONYMOUS: u64 = 0x1002;
     const ACCEPT_FLAGS: u64 = 0; // Linux has some: see `linux_select`
 
+    fn swap(&mut self) {
+        let again = Machine::new_label(self);
+        Machine::bind(self, again);
+        self.word(0xc85f_fc02); // ldaxr x2, [x0]
+        self.word(0xc803_fc01); // stlxr w3, x1, [x0]
+        Machine::branch(self, again, BranchKind::CompareNonZero(Reg::X3));
+        Machine::mov_reg(self, Reg::X0, Reg::X2);
+    }
+
+    fn park(&mut self) {
+        const COMPARE_AND_WAIT: u64 = 1;
+        if self.linux {
+            return self.linux_park();
+        }
+        self.mov_reg(Reg::X3, Reg::X5);
+        self.mov_reg(Reg::X2, Reg::X1);
+        self.mov_reg(Reg::X1, Reg::X0);
+        self.mov_imm64(Reg::X0, COMPARE_AND_WAIT);
+        self.os_call(OsCall::UserLockWait);
+    }
+
+    fn wake(&mut self) {
+        const COMPARE_AND_WAIT: u64 = 1;
+        const WAKE_ALL: u64 = 0x100;
+        if self.linux {
+            return self.linux_wake();
+        }
+        let one = Machine::new_label(self);
+        self.mov_reg(Reg::X9, Reg::X1);
+        self.mov_reg(Reg::X1, Reg::X0);
+        self.mov_imm64(Reg::X0, COMPARE_AND_WAIT);
+        self.mov_imm64(Reg::X2, 0);
+        self.cmp_imm(Reg::X9, 1);
+        Machine::branch(self, one, BranchKind::Conditional(Cond::Eq));
+        self.mov_imm64(Reg::X0, COMPARE_AND_WAIT | WAKE_ALL);
+        Machine::bind(self, one);
+        self.os_call(OsCall::UserLockWake);
+    }
+
     fn library_net_call(&mut self, call: NetCall) {
         assert!(!self.linux, "`std.net` has its own resolver on Linux");
         let (symbol, count) = match call {

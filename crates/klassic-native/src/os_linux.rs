@@ -69,6 +69,8 @@ fn number_of(call: OsCall) -> u64 {
         OsCall::ReceiveFrom => 207,
         OsCall::SocketOption => 208,
         OsCall::Shutdown => 210,
+        OsCall::Futex => number::FUTEX,
+        OsCall::UserLockWait | OsCall::UserLockWake => unreachable!("{call:?} is made on Darwin"),
         OsCall::Random => 278, // `getrandom`
         OsCall::Accept => 242, // `accept4`
     }

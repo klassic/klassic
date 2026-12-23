@@ -15,7 +15,8 @@ import std.path.{basename, join}
 Only `Option` (`Some` / `None`) and the basics of `Array` are in scope without an import; see
 [Standard Prelude](./stdlib-prelude.md).
 
-Two subjects have their own pages: [`std.net`, `std.tls` and `std.http`](./network.md), and
+Some subjects have their own pages: [`std.net`, `std.tls` and `std.http`](./network.md),
+[`std.concurrent`](../native/concurrency.md), and
 [`std.gui`](./gui.md).
 
 ## std.list

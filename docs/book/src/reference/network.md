@@ -75,7 +75,8 @@ header.
 - Only programs on the same machine can connect. `serve(8080, f, host =
   "0.0.0.0")` lets others in.
 - Requests are answered on 16 threads, so the function runs several times at
-  once. `serveOn(listen(8080), f, threads = 4, maxBody = 1000000)` sets the
+  once: what it changes needs a [lock](../native/concurrency.md#locks).
+  `serveOn(listen(8080), f, threads = 4, maxBody = 1000000)` sets the
   number, and the longest body in bytes.
 - An error in the function is reported on standard error and answered with 500.
 - A connection serves further requests until the client is done, or sends

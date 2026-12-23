@@ -1,0 +1,215 @@
+module std.concurrent
+
+import std.result.{attempt}
+
+// What threads need to work together: locks, channels and tasks.
+//
+// All of it is made of 64 places outside the managed heap, which locks,
+// channels and tasks share. A place has a guard, held for a few instructions
+// at a time and never while a program's own code runs; a number that changes
+// whenever something has happened at the place; and how many threads wait for
+// that. What has happened, a lock given back or a value sent, stands in
+// ordinary arrays that are only touched under the guard. So sharing a place
+// costs a thread at most a look at its own array.
+
+val concurrentMemory: Long = concurrentStart()
+
+def concurrentStart(): Long = {
+  val memory = __net("allocate", 4096L)
+  if(memory < 0L) __fail("cannot get memory for threads to wait at")
+  memory
+}
+
+// The next place in turn. Two threads may get the same one, which is no harm.
+def concurrentPlace(): Long = {
+  val turn = __peekWord(concurrentMemory + 32L) + 1L
+  __pokeWord(concurrentMemory + 32L, turn)
+  concurrentMemory + (turn & 63L) * 64L
+}
+
+// The guard is 0 when free, 1 when held, and 2 when held and somebody may
+// wait for it.
+def concurrentEnter(place: Long): Unit =
+  if(__net("swap", place, 1L) != 0L) {
+    while(__net("swap", place, 2L) != 0L) { __net("park", place, 2L, -1L, 0L, -1L, 0L) }
+  }
+
+def concurrentLeave(place: Long): Unit =
+  if(__net("swap", place, 0L) == 2L) {
+    __net("wake", place, 1L)
+    ()
+  }
+
+// Leave, wait until something happens at `place`, for at most `millis` unless
+// that is negative, and enter again. May return early.
+def concurrentWait(place: Long, millis: Long): Unit = {
+  val seen = __peekWord(place + 8L)
+  __pokeWord(place + 16L, __peekWord(place + 16L) + 1L)
+  concurrentLeave(place)
+  // On macOS, no microseconds are no limit.
+  val most = if(millis > 1000000L) 1000000L else if(millis == 0L) 1L else millis
+  if(most < 0L) {
+    __net("park", place + 8L, seen, -1L, 0L, -1L, 0L)
+    ()
+  } else {
+    __net("park", place + 8L, seen, most / 1000L, most % 1000L * 1000000L, most, most * 1000L)
+    ()
+  }
+  concurrentEnter(place)
+  __pokeWord(place + 16L, __peekWord(place + 16L) - 1L)
+}
+
+// Something has happened: whoever waits looks again.
+def concurrentTell(place: Long): Unit =
+  if(__peekWord(place + 16L) > 0L) {
+    __pokeWord(place + 8L, (__peekWord(place + 8L) + 1L) & 1073741823L)
+    __net("wake", place + 8L, 1000000L)
+    ()
+  }
+
+// ---------- locks -----------------------------------------------------------------
+
+// `state` holds 1 while a thread has the lock.
+record Lock { place: Long; state: Array<Int> }
+
+def lock(): #Lock = #Lock(concurrentPlace(), Array#new(1, 0))
+
+extension (this: Lock) {
+  // The value of `f()`, during which no other thread is in `hold` of this
+  // lock. A thread that has the lock waits forever if it asks for it again.
+  def hold(f) = {
+    concurrentEnter(this.place)
+    while(this.state[0] == 1) { concurrentWait(this.place, -1L) }
+    this.state[0] = 1
+    concurrentLeave(this.place)
+    val outcome = attempt(f)
+    concurrentEnter(this.place)
+    this.state[0] = 0
+    concurrentTell(this.place)
+    concurrentLeave(this.place)
+    outcome match {
+      case Ok(value) => value
+      case Err(message) => __fail(message)
+    }
+  }
+}
+
+// ---------- channels ----------------------------------------------------------------
+
+// Values on their way from some threads to others. `items` holds them from
+// index `state[0]` on; `state[1]` is 1 once the channel is closed, `state[2]`
+// how many it takes at once, or 0 for any number.
+record Channel<'a> { place: Long; items: Array<'a>; state: Array<Int> }
+
+// `capacity` limits how many values wait to be received; the next `send` then
+// waits as well.
+def channel(capacity: Int = 0): Channel<'a> = {
+  if(capacity < 0) __fail("a channel cannot have the capacity #{capacity}")
+  #Channel(concurrentPlace(), Array#empty(), Array#fromList([0, 0, capacity]))
+}
+
+// The next value, or `None` at the time `end`, unless that is negative.
+def concurrentReceive(c: Channel<'a>, end: Long): Option<'a> = {
+  concurrentEnter(c.place)
+  mutable left = if(end < 0L) -1L else end - Time#nowMillis()
+  while(c.items.size() == c.state[0] && c.state[1] == 0 && (end < 0L || left > 0L)) {
+    concurrentWait(c.place, left)
+    if(end >= 0L) { left = end - Time#nowMillis() }
+  }
+  val from = c.state[0]
+  val some = from < c.items.size()
+  val found = if(some) Some(c.items[from]) else None
+  if(some) {
+    c.state[0] = from + 1
+    concurrentTidy(c)
+    concurrentTell(c.place)
+  }
+  concurrentLeave(c.place)
+  found
+}
+
+// Move what is left to the front once that is no more than what is gone.
+def concurrentTidy(c: Channel<'a>): Unit = {
+  val gone = c.state[0]
+  val left = c.items.size() - gone
+  if(gone >= left) {
+    mutable i = 0
+    while(i < left) {
+      c.items[i] = c.items[gone + i]
+      i += 1
+    }
+    while(c.items.size() > left) { c.items.pop() }
+    c.state[0] = 0
+  }
+}
+
+extension <a>(this: Channel<a>) {
+  // How many values wait to be received.
+  def size(): Int = this.items.size() - this.state[0]
+
+  def isClosed(): Boolean = this.state[1] == 1
+
+  // Hand over `value`. Fails if the channel is closed.
+  def send(value: a): Unit = {
+    concurrentEnter(this.place)
+    while(this.state[1] == 0 && this.state[2] > 0 && this.items.size() - this.state[0] >= this.state[2]) {
+      concurrentWait(this.place, -1L)
+    }
+    val closed = this.state[1] == 1
+    if(!closed) {
+      this.items.push(value)
+      concurrentTell(this.place)
+    }
+    concurrentLeave(this.place)
+    if(closed) __fail("the channel is closed")
+  }
+
+  // The next value, for which this waits, or `None` when the channel is closed
+  // and nothing is left.
+  def receive(): Option<a> = concurrentReceive(this, -1L)
+
+  // The same, but also `None` if nothing comes within `millis`.
+  def receiveWithin(millis: Int): Option<a> = concurrentReceive(this, Time#nowMillis() + long(if(millis < 0) 0 else millis))
+
+  // No more values follow. What was sent can still be received.
+  def close(): Unit = {
+    concurrentEnter(this.place)
+    this.state[1] = 1
+    concurrentTell(this.place)
+    concurrentLeave(this.place)
+  }
+}
+
+// ---------- tasks ---------------------------------------------------------------------
+
+// A computation on another thread. `outcome` holds its result once it is done.
+record Task<'a> { place: Long; outcome: Array<Result<'a, String>> }
+
+// Start computing `f()` on a thread of its own.
+def task(f: () => 'a): Task<'a> = {
+  val place = concurrentPlace()
+  val outcome: Array<Result<'a, String>> = Array#empty()
+  thread(() => {
+    val result = attempt(f)
+    concurrentEnter(place)
+    outcome.push(result)
+    concurrentTell(place)
+    concurrentLeave(place)
+  })
+  #Task(place, outcome)
+}
+
+extension <a>(this: Task<a>) {
+  def isDone(): Boolean = this.outcome.size() > 0
+
+  // Wait for the value. If the computation failed, this fails in the same way.
+  def await(): a = {
+    concurrentEnter(this.place)
+    while(this.outcome.size() == 0) { concurrentWait(this.place, -1L) }
+    concurrentLeave(this.place)
+    this.outcome[0] match {
+      case Ok(value) => value
+      case Err(message) => __fail(message)
+    }
+  }
+}

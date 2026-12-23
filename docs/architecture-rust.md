@@ -216,6 +216,15 @@ difference. What a system has to supply is random bytes and its list of
 authorities. Windows does not have a complete list, so there `crypt32.dll`
 judges the chain (`stdlib/std/tls/windows.kl`).
 
+## Threads that wait for each other
+
+`std.concurrent` is Klassic on three more calls of `__net`: an atomic exchange
+of a word outside the managed heap, sleeping while such a word has a given
+value, and waking those that sleep there. The latter two are `futex` on Linux,
+`ulock_wait` and `ulock_wake` on macOS, and `WaitOnAddress` on Windows. A
+sleeping thread is outside managed execution, so the collector does not wait
+for it.
+
 ## Tests
 
 - `tests/cli_smoke.rs`: builds and runs one program per scenario.
