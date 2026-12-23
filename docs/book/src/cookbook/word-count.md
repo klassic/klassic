@@ -3,7 +3,7 @@
 Read a file, count how many times each word appears, print the
 result. Demonstrates file I/O, string splitting, and `Map<String,
 Int>` from `std.map` — Klassic's automatic GC means none of this
-touches a heap pointer directly. Run it with `klassic wc.kl -- <path>`
+touches a heap pointer directly. Run it with `klassic wc.kl <path>`
 or build a native executable for any target.
 
 ```kl,norun
@@ -30,7 +30,7 @@ Sample run:
 
 ```bash
 echo "alpha beta alpha gamma beta alpha" > sample.txt
-klassic wc.kl -- sample.txt
+klassic wc.kl sample.txt
 # alpha: 3
 # beta: 2
 # gamma: 1

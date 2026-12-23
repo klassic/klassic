@@ -1744,8 +1744,9 @@ pub fn is_default_name(name: &str) -> bool {
 }
 
 /// The `+` and `-` that are the sign of a new element rather than an operator:
-/// `[1 -1]` has two elements, `[1 - 1]`, `[1-1]` and `[1 -1, 2]` do not. Only
-/// collections whose elements are apart by spaces need the distinction.
+/// `[1 -1]` has two elements, `[1 - 1]`, `[1-1]` and `[1 -1, 2]` do not. Also
+/// each `(` that opens a new element rather than the arguments of a call:
+/// `[a (b)]` has two elements, `[a(b)]` has one. Only collections whose elements are apart by spaces need the distinction.
 fn element_signs(tokens: &[Token]) -> std::collections::HashSet<usize> {
     struct Bracket {
         collection: bool,
@@ -1758,6 +1759,14 @@ fn element_signs(tokens: &[Token]) -> std::collections::HashSet<usize> {
     for (at, token) in tokens.iter().enumerate() {
         match &token.kind {
             TokenKind::LBracket | TokenKind::LParen | TokenKind::LBrace => {
+                // `[(1 + 2) (3 + 4)]`: a group with a space before it.
+                if matches!(token.kind, TokenKind::LParen)
+                    && at > 0
+                    && !touch(at - 1)
+                    && let Some(bracket) = open.last_mut()
+                {
+                    bracket.signs.push(at);
+                }
                 let behind = at
                     .checked_sub(1)
                     .filter(|before| touch(*before))
@@ -1815,7 +1824,8 @@ fn element_signs(tokens: &[Token]) -> std::collections::HashSet<usize> {
 struct Parser {
     tokens: Vec<Token>,
     index: usize,
-    /// The signs that start an element of a collection, as in `[1 -1]`.
+    /// The signs and opening parentheses that start an element of a
+    /// collection, as in `[1 -1]` and `[a (b + c)]`.
     element_signs: std::collections::HashSet<usize>,
     /// Names of records declared so far. A `#Name` that resolves to a
     /// declared record is a record constructor, never the infix-`#`
@@ -3931,7 +3941,10 @@ impl Parser {
         let mut expr = self.parse_primary()?;
         loop {
             // Nobody calls a tuple: `[(1, 2) (3, 4)]` has two elements.
-            if matches!(self.peek().kind, TokenKind::LParen) && !is_tuple_literal(&expr) {
+            if matches!(self.peek().kind, TokenKind::LParen)
+                && !is_tuple_literal(&expr)
+                && !self.element_signs.contains(&self.index)
+            {
                 let start = self.bump().span;
                 let mut arguments = Vec::new();
                 self.consume_separators();
@@ -5612,6 +5625,16 @@ impl Parser {
         let TokenKind::Identifier(member) = self.tokens.get(cursor + 1)?.kind.clone() else {
             return None;
         };
+
+        // `xs Set#add x` puts the function between its arguments. With its own
+        // arguments right behind it, `Array#new(1, 0)` is a value of its own:
+        // the next element of `[Array#new(1, 0) Array#new(1, 0)]`.
+        if let Some(next) = self.tokens.get(cursor + 2)
+            && matches!(next.kind, TokenKind::LParen)
+            && next.span.start == self.tokens[cursor + 1].span.end
+        {
+            return None;
+        }
 
         let start = self.index;
         let mut merged = self.bump().span;

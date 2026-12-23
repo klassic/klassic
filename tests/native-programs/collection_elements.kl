@@ -1,0 +1,14 @@
+// Elements that are apart by spaces only.
+def twice(x) = x * 2
+
+println([Array#new(2, 0) Array#new(1, 7)])
+println([Map#empty() Map#empty()].size())
+println([(1 + 2) (3 + 4) 5])
+println([twice(1) (2 + 1) twice(4)])
+println(%((1 + 1) (2 + 2)))
+println(%["a": (1 + 2) "b": (3)])
+// A comma turns the space into nothing special.
+println([twice (1), 2])
+// The function between its arguments.
+println(%["x": 1] Map#get "x")
+println([%["x": 1] Map#containsKey "y"])

@@ -243,7 +243,8 @@ When adding syntax or semantics:
   defs may forward-reference each other (mutual recursion); `else` may start a
   continuation line.
 - Space- / comma- / newline-separated collection literals: `[1 2 3]`,
-  `%["a":1 "b":2]`, `%(1 2 3)`.
+  `%["a":1 "b":2]`, `%(1 2 3)`. In them a sign or `(` behind a space starts
+  an element (`element_signs` in `klassic-syntax`).
 - String interpolation: `"Hello #{name}"`; `"""` holds text without escapes.
 - `foreach` walks lists, arrays, sets, maps (as tuples) and strings. `x[i]` reads
   from lists, maps and strings too; `xs + ys` joins lists; `t._1` is a part of a

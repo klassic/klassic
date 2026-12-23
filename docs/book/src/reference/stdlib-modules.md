@@ -476,6 +476,19 @@ println(a.intersect(b).toList())   // [3]
 println(a.subtract(b).toList())    // [1, 2]
 ```
 
+`m.pairs()` lists the entries as tuples, which patterns take apart, and
+`xs.toMap()` makes a map of a list of tuples; of two with the same key the
+later one counts:
+
+```klassic
+import std.list
+import std.map
+
+val stock = %["pen": 3, "book": 7]
+println(stock.pairs().sortBy(((name, n)) => -n))       // [(book, 7), (pen, 3)]
+println(stock.pairs().map(((k, v)) => (v, k)).toMap()) // %[3: pen, 7: book]
+```
+
 For traversal and reshaping, `std.map` adds `toPairs(m)` (alias
 `entries(m)`) to materialise the entries as `MapEntry` records --
 read them with `.key` and `.value` -- in insertion order, `fold(m, init, f)` (alias `foldMap`) to fold over
@@ -631,9 +644,9 @@ println(crc32("123456789".toBytes()))       // 3421780262
 ## std.cli
 
 Tiny CLI-argument helpers for scripts that read
-`CommandLine#args()`. The module pairs naturally with
-`klassic run file.kl -- <args>` (PR 7) — every member operates on
-the `List<String>` that `--` populates.
+`CommandLine#args()`. What follows the file in `klassic file.kl <args>`, or in
+`./file.kl <args>` when its first line is `#!/usr/bin/env klassic`, is that
+`List<String>`, options included.
 
 ```klassic
 import std.cli.{flag, option, positionals}

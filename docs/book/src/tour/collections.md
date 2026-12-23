@@ -17,7 +17,8 @@ val list3 = [1 2 3]    // space-separated also works
 ```
 
 Where spaces separate, a sign with a space before it and none behind it starts
-the next element: `[1 -1]` has two elements, `[1 - 1]` one.
+the next element: `[1 -1]` has two elements, `[1 - 1]` one. A parenthesis after a space starts
+the next element as well: `[a (b)]` has two elements, `[a(b)]` is one call.
 
 ### Common operations
 
