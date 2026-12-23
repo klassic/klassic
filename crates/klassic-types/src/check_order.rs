@@ -10,10 +10,18 @@ use klassic_syntax::Expr;
 
 use super::proof::collect_referenced_names;
 
-/// The positions of `expressions` in the order to check them in. Everything
-/// that is not a function keeps its place. `is_bound` says whether a name
-/// means something before any of them is declared.
-pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool) -> Vec<usize> {
+pub(super) struct CheckOrder {
+    /// The positions of the expressions in the order to check them in.
+    pub(super) positions: Vec<usize>,
+    /// The functions that something checked before them uses: those that call
+    /// each other, for example.
+    pub(super) used_early: HashSet<String>,
+}
+
+/// The order to check `expressions` in. Everything that is not a function
+/// keeps its place. `is_bound` says whether a name means something before any
+/// of them is declared.
+pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool) -> CheckOrder {
     let mut declared: HashMap<&str, usize> = HashMap::new();
     for expression in expressions {
         if let Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } = expression {
@@ -58,7 +66,26 @@ pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool)
         order.positions.push(position);
     }
     order.check_waiting(|_| true);
-    order.positions
+    let positions = order.positions;
+    let mut used_early = HashSet::new();
+    let mut checked: HashSet<&str> = HashSet::new();
+    for &position in &positions {
+        let own = match &expressions[position] {
+            Expr::DefDecl { name, .. } => Some(name.as_str()),
+            _ => None,
+        };
+        used_early.extend(
+            used[position]
+                .iter()
+                .filter(|name| !checked.contains(name.as_str()) && own != Some(name.as_str()))
+                .cloned(),
+        );
+        checked.extend(own);
+    }
+    CheckOrder {
+        positions,
+        used_early,
+    }
 }
 
 struct Order<'a> {

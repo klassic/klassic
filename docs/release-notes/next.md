@@ -95,5 +95,8 @@ otherwise.
   begin with an empty list, writes to a `mutable` from a function passed on,
   variables, types and extension methods of one name in two modules, and a
   function inside another one with the name of an imported one.
+- Type class instances for generic enums, records and tuples, such as
+  `instance Show<Option<'a>> where Show<'a>`, were not found. Functions with a
+  `where` clause or type parameters may call each other.
 - Files and standard input above 1 MiB were cut off. Maps and sets are hash
   tables, and loops written as tail calls do not run out of stack.

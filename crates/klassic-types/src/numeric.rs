@@ -1006,6 +1006,7 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
     };
     let mut methods = HashMap::new();
     let mut existing = HashSet::new();
+    let mut instance_number = 0;
     for (index, declaration) in expressions.iter().enumerate() {
         match declaration {
             Expr::ExtensionDeclaration {
@@ -1049,6 +1050,7 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
                 methods: declared,
                 ..
             } if checker.typeclasses.contains_key(class_name) => {
+                instance_number += 1;
                 for method in declared {
                     let mut function = method.clone();
                     if let Expr::DefDecl {
@@ -1058,7 +1060,9 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
                     } = &mut function
                     {
                         let method = name.clone();
-                        *name = format!("klassicSizedInstance{index}__{method}");
+                        // Not by `index`, which grows when functions are added
+                        // in front of it, and would then name another one.
+                        *name = format!("klassicSizedInstance{instance_number}__{method}");
                         own_constraints.extend(constraints.iter().cloned());
                         let instance = split_top_level(&for_type_annotation.text, ',')
                             .into_iter()
@@ -1220,6 +1224,14 @@ fn match_generics(pattern: &Type, ty: &Type, found: &mut HashMap<String, Type>) 
                 match_generics(param, given, found);
             }
             match_generics(result, given_result, found);
+        }
+        (Type::Enum(name, args), Type::Enum(given_name, given))
+        | (Type::Record(name, args), Type::Record(given_name, given))
+            if name == given_name =>
+        {
+            for (arg, given) in args.iter().zip(given) {
+                match_generics(arg, given, found);
+            }
         }
         _ => {}
     }

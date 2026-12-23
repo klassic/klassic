@@ -241,6 +241,9 @@ struct TypeChecker {
     /// predeclaration, consumed by the DefDecl inference so forward
     /// calls and the eventual definition share one set of variables.
     predeclared_defs: HashMap<String, (Vec<Type>, Type)>,
+    /// The functions that are used by their written signature before their
+    /// body has been checked, which must therefore not ask for more.
+    trusted_signatures: HashSet<String>,
     typeclasses: HashMap<String, TypeClassInfo>,
     /// The methods of type classes that have the name of a builtin, which a
     /// call can mean as well.
@@ -1996,10 +1999,10 @@ impl TypeChecker {
                 self.predeclare_proofs(expressions);
                 let order =
                     check_order::check_order(expressions, |name| self.lookup(name).is_some());
-                self.predeclare_defs(expressions);
+                self.predeclare_defs(expressions, &order.used_early);
                 let mut last = Type::Unit;
                 let mut errors: Vec<(usize, Diagnostic)> = Vec::new();
-                for position in order {
+                for position in order.positions {
                     let expression = &expressions[position];
                     self.current_top_level_def = match expression {
                         Expr::DefDecl { name, .. } => Some(name.clone()),
@@ -2282,7 +2285,7 @@ impl TypeChecker {
     /// Defs with type parameters or constraints keep sequential
     /// scoping for now — their annotation-shared variables would
     /// disconnect from a separately-built constraint set.
-    fn predeclare_defs(&mut self, expressions: &[Expr]) {
+    fn predeclare_defs(&mut self, expressions: &[Expr], used_early: &HashSet<String>) {
         for expression in expressions {
             let Expr::DefDecl {
                 name,
@@ -2297,7 +2300,13 @@ impl TypeChecker {
             else {
                 continue;
             };
-            if !type_params.is_empty() || !constraints.is_empty() || self.lookup(name).is_some() {
+            if self.lookup(name).is_some() {
+                continue;
+            }
+            if !type_params.is_empty() || !constraints.is_empty() {
+                if used_early.contains(name) {
+                    self.predeclare_signature(expression);
+                }
                 continue;
             }
             let mut named = HashMap::new();
@@ -2324,6 +2333,101 @@ impl TypeChecker {
             self.predeclared_defs
                 .insert(name.clone(), (param_types, return_type));
         }
+    }
+
+    /// Declare a function with type parameters or a `where` clause as what its
+    /// signature says, if that leaves nothing open.
+    fn predeclare_signature(&mut self, definition: &Expr) {
+        let Expr::DefDecl {
+            name,
+            type_params,
+            constraints,
+            param_annotations,
+            return_annotation: Some(return_annotation),
+            span,
+            ..
+        } = definition
+        else {
+            return;
+        };
+        let mut named = HashMap::new();
+        for type_param in type_params {
+            named.insert(type_param.clone(), self.fresh_var());
+        }
+        let mut params = Vec::new();
+        for annotation in param_annotations {
+            let Some(annotation) = annotation else {
+                return;
+            };
+            params.push(self.parse_annotation_with_named_vars(annotation, &mut named));
+        }
+        let result = self.parse_annotation_with_named_vars(return_annotation, &mut named);
+        // An unknown class is reported at the definition.
+        let Ok(constraints) = self.build_constraints(constraints, &mut named, *span) else {
+            return;
+        };
+        let ty = Type::Function(params, Box::new(result));
+        let generalized = self.generalize_signature(&ty, &constraints);
+        self.declare(name.clone(), false, ty, generalized, constraints);
+        self.trusted_signatures.insert(name.clone());
+    }
+
+    /// Check that a function used by its signature alone does not turn out to
+    /// be less general than that says. `named` has its type variables.
+    fn require_written_signature(
+        &self,
+        name: &str,
+        named: &HashMap<String, Type>,
+        written: &[Constraint],
+        found: &[Constraint],
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let mut variables: Vec<(&String, Type)> = named
+            .iter()
+            .map(|(variable, ty)| (variable, self.resolve(ty)))
+            .collect();
+        variables.sort_by_key(|(variable, _)| *variable);
+        let error = |needs: String, place: &str| {
+            Err(type_error(
+                span,
+                format!("the body of `{name}` needs {needs}, which its {place} does not say"),
+            ))
+        };
+        let mut seen: Vec<(&String, &Type)> = Vec::new();
+        for (variable, ty) in &variables {
+            if !matches!(ty, Type::Var(_)) {
+                let needs = format!("`{variable}` to be `{}`", display_type(ty));
+                return error(needs, "signature");
+            }
+            if let Some((other, _)) = seen.iter().find(|(_, known)| *known == ty) {
+                let needs = format!("`{other}` and `{variable}` to be the same type");
+                return error(needs, "signature");
+            }
+            seen.push((variable, ty));
+        }
+        let written: Vec<Constraint> = written
+            .iter()
+            .map(|constraint| self.resolve_constraint(constraint))
+            .collect();
+        for constraint in found {
+            let found = self.resolve_constraint(constraint);
+            if written.iter().any(|written| {
+                written.class_name == found.class_name && written.arguments == found.arguments
+            }) {
+                continue;
+            }
+            if found.is_method() || found.class_name.is_empty() {
+                return error("a method of a type".to_string(), "signature");
+            }
+            let variable = found
+                .arguments
+                .first()
+                .and_then(|argument| variables.iter().find(|(_, ty)| ty == argument))
+                .map_or("_", |(variable, _)| variable.as_str());
+            let needs = format!("`{}<{variable}>`", found.class_name);
+            return error(needs, "`where` clause");
+        }
+        Ok(())
     }
 
     fn infer_identifier(&mut self, name: &str, span: Span) -> Result<Type, Diagnostic> {
@@ -2988,6 +3092,7 @@ impl TypeChecker {
                 }
                 // Fold operator constraints inferred from this body into the
                 // generalized signature (`forall a: Plus. (a, a) -> a`).
+                let written = resolved_constraints.clone();
                 let (final_type, generalized_vars, resolved_constraints) = self
                     .generalize_with_operator_constraints(
                         constraints_before,
@@ -2995,6 +3100,15 @@ impl TypeChecker {
                         resolved_constraints,
                         *span,
                     )?;
+                if self.trusted_signatures.remove(name) {
+                    self.require_written_signature(
+                        name,
+                        &named,
+                        &written,
+                        &resolved_constraints,
+                        *span,
+                    )?;
+                }
                 self.declare(
                     name.clone(),
                     false,
@@ -3539,8 +3653,10 @@ impl TypeChecker {
             Expr::Block { expressions, .. } => {
                 // A function in here can have the name of one further out.
                 let around = std::mem::take(&mut self.predeclared_defs);
+                let trusted = std::mem::take(&mut self.trusted_signatures);
                 let result = self.infer_block(expressions);
                 self.predeclared_defs = around;
+                self.trusted_signatures = trusted;
                 result
             }
         }
@@ -3552,9 +3668,9 @@ impl TypeChecker {
         self.push_scope();
         self.predeclare_proofs(expressions);
         let order = check_order::check_order(expressions, |name| self.lookup(name).is_some());
-        self.predeclare_defs(expressions);
+        self.predeclare_defs(expressions, &order.used_early);
         let mut last = Type::Unit;
-        for position in order {
+        for position in order.positions {
             let expression = &expressions[position];
             let ty = if matches!(expression, Expr::DefDecl { .. }) {
                 // It can be called from anywhere in the block.
@@ -5289,6 +5405,18 @@ impl TypeChecker {
                 Box::new(self.normalize_constraint_type(*field)),
                 Box::new(self.normalize_constraint_type(*rest)),
             ),
+            // `Option<'a>`, `#Pair<'a, 'b>`: written as an application.
+            Type::Applied(head, args) => {
+                let args: Vec<Type> = args
+                    .into_iter()
+                    .map(|arg| self.normalize_constraint_type(arg))
+                    .collect();
+                match self.normalize_constraint_type(*head) {
+                    Type::Enum(name, given) if given.is_empty() => Type::Enum(name, args),
+                    Type::Record(name, given) if given.is_empty() => Type::Record(name, args),
+                    head => Type::Applied(Box::new(head), args),
+                }
+            }
             other => other,
         }
     }

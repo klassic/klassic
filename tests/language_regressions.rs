@@ -494,6 +494,41 @@ fn constrained_binding_indirect_reference_carries_constraint() {
     ]);
 }
 
+/// Functions that call each other are used by their signature before their
+/// body has been checked, so it has to say all the body needs.
+#[test]
+fn functions_that_call_each_other_keep_to_their_signatures() {
+    check(&[
+        Case {
+            source: "def f<a>(x: a, n: Int): a = if(n == 0) x else g(x, n)\n\
+                     def g<a>(x: a, n: Int): a = f(x, n - 1)\n\
+                     f(\"a\", 3) + f(1, 2)",
+            expect: Expect::Value("a1"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f<a, b>(x: a, y: b, n: Int): a = if(n == 0) g(x, y, 1) else x\n\
+                     def g<a, b>(x: a, y: b, n: Int): a = if(n == 5) y else f(x, y, n - 1)\n\
+                     f(\"a\", 1, 0)",
+            expect: Expect::Error(
+                ":1:1: the body of `f` needs `a` and `b` to be the same type, \
+                 which its signature does not say",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "typeclass Show<a> where { show: (a) => String }\n\
+                     def f<a>(x: a, n: Int): String = if(n == 0) show(x) else g(x, n)\n\
+                     def g<a>(x: a, n: Int): String = f(x, n - 1)\n\
+                     f(1, 2)",
+            expect: Expect::Error(
+                ":2:1: the body of `f` needs `Show<a>`, which its `where` clause does not say",
+            ),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
 #[test]
 fn closures_keep_the_innermost_binding_of_a_captured_name() {
     check(&[Case {
