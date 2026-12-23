@@ -734,6 +734,10 @@ fn method_call_on_stdlib_function_says_what_it_is() {
         ),
         (
             "[1 2 3].take(2)",
+            "no method or field `take` on List<Int> -- `import std.list` brings one",
+        ),
+        (
+            "1.take(2)",
             "`std.list` defines a `take`, so check the receiver's type and that `import std.list` is there",
         ),
     ] {

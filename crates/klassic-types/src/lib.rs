@@ -6166,6 +6166,15 @@ impl TypeChecker {
                     ),
                 ))
             }
+            other if let Some(module) = stdlib_module_extending(&display_type(&other), field) => {
+                Err(type_error(
+                    span,
+                    format!(
+                        "no method or field `{field}` on {} -- `import {module}` brings one",
+                        display_type(&other)
+                    ),
+                ))
+            }
             other => Err(type_error(
                 span,
                 match stdlib_module_defining(field) {
@@ -7998,6 +8007,33 @@ fn import_hint(name: &str) -> String {
         [module] => format!(" -- {module} brings one"),
         several => format!(" -- {} each bring one", several.join(", ")),
     }
+}
+
+/// Which module of the standard library has the method `name` for the type
+/// written as `receiver`.
+fn stdlib_module_extending(receiver: &str, name: &str) -> Option<&'static str> {
+    let method = format!("  def {name}(");
+    klassic_runtime::STDLIB_MODULES.iter().find_map(|module| {
+        let mut here = false;
+        for line in module.source.lines() {
+            if let Some(declared) = line.strip_prefix("extension ") {
+                let ty = declared
+                    .split_once("(this: ")
+                    .and_then(|(_, rest)| rest.strip_suffix(") {"))
+                    .unwrap_or_default();
+                // `List<a>` is every list.
+                here = match ty.split_once('<') {
+                    Some((head, arguments)) if !arguments.contains(char::is_uppercase) => {
+                        receiver.split('<').next() == Some(head)
+                    }
+                    _ => ty == receiver,
+                };
+            } else if here && line.starts_with(&method) {
+                return Some(module.path);
+            }
+        }
+        None
+    })
 }
 
 /// Which embedded stdlib module defines a `def` with this name, if any, and

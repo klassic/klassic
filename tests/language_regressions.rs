@@ -2513,6 +2513,10 @@ fn mistakes_are_found_wherever_they_are() {
             "def f(r: { x: Int; ... }) = r.x\nf(record { x: \"a\"; y: 1 })".to_string(),
             ":2:3: type mismatch: expected Int, found String",
         ),
+        (
+            "val a: Array<String> = Array#empty()\na.join(\",\")".to_string(),
+            ":2:1: no method or field `join` on Array<String> -- `import std.array` brings one",
+        ),
         // The value type is one that arithmetic treats apart.
         (
             "val y: Long = %[\"a\": 1L].get(\"b\")".to_string(),
@@ -2552,8 +2556,9 @@ fn long_programs_compile_in_no_time() {
 /// end the compiler.
 #[test]
 fn deep_programs_are_refused() {
+    // Just past the limits: Windows takes no command line beyond 32 KiB.
     let nested = |open: &str, close: &str| {
-        format!("val x = {}1{}\n1", open.repeat(5000), close.repeat(5000))
+        format!("val x = {}1{}\n1", open.repeat(1100), close.repeat(1100))
     };
     let cases = [
         (
@@ -2577,12 +2582,12 @@ fn deep_programs_are_refused() {
             ":1:16002: this is nested more than 1000 levels deep",
         ),
         (
-            nested("1 + ", ""),
+            format!("val x = {}1", "1 + ".repeat(3100)),
             ":1:12011: this goes on for more than 3000 steps; give a part of it a name",
         ),
         (
-            nested("", ".toString()"),
-            ":1:16510: this goes on for more than 3000 steps; give a part of it a name",
+            format!("val x = 1{}", ".a".repeat(3100)),
+            ":1:6010: this goes on for more than 3000 steps; give a part of it a name",
         ),
         (
             format!(
