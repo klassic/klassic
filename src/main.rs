@@ -55,7 +55,7 @@ fn strip_shebang(text: String) -> String {
 }
 
 /// Stack for the thread that compiles; only the pages used are committed.
-const COMPILER_STACK_BYTES: usize = 64 * 1024 * 1024;
+const COMPILER_STACK_BYTES: usize = 256 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();

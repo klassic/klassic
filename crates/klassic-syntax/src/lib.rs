@@ -1883,6 +1883,26 @@ struct Parser {
     /// The functions for the default values of the `def` just parsed, which
     /// the block around it has to declare.
     default_values: Vec<Expr>,
+    /// How many expressions, patterns or types are around the current place.
+    depth: usize,
+}
+
+/// How deep a program may nest, and how many operators, calls or fields may
+/// follow each other in one expression. The passes over the tree recurse, so
+/// without a limit a program could end the compiler instead of being refused.
+const MAX_DEPTH: usize = 1000;
+const MAX_LINKS: usize = 3000;
+const MAX_TYPE_DEPTH: usize = 100;
+
+fn check_links(links: &mut usize, span: Span) -> Result<(), Diagnostic> {
+    *links += 1;
+    if *links > MAX_LINKS {
+        return Err(Diagnostic::parse(
+            span,
+            format!("this goes on for more than {MAX_LINKS} steps; give a part of it a name"),
+        ));
+    }
+    Ok(())
 }
 
 /// Something `break`, `continue` or `return` can leave, or in the case of a
@@ -1920,7 +1940,25 @@ impl Parser {
             enum_variant_names: std::collections::HashSet::new(),
             exits: Vec::new(),
             default_values: Vec::new(),
+            depth: 0,
         }
+    }
+
+    /// Parse something that can hold itself.
+    fn nested<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
+        if self.depth >= MAX_DEPTH {
+            return Err(Diagnostic::parse(
+                self.peek().span,
+                format!("this is nested more than {MAX_DEPTH} levels deep"),
+            ));
+        }
+        self.depth += 1;
+        let parsed = parse(self);
+        self.depth -= 1;
+        parsed
     }
 
     fn parse_program(mut self) -> Result<Expr, Diagnostic> {
@@ -2690,6 +2728,10 @@ impl Parser {
     }
 
     fn parse_pattern(&mut self) -> Result<Pattern, Diagnostic> {
+        self.nested(Self::parse_pattern_itself)
+    }
+
+    fn parse_pattern_itself(&mut self) -> Result<Pattern, Diagnostic> {
         let token = self.peek().clone();
         match token.kind {
             TokenKind::True => {
@@ -3580,11 +3622,10 @@ impl Parser {
     }
 
     fn parse_branch_expression(&mut self) -> Result<Expr, Diagnostic> {
-        if matches!(self.peek().kind, TokenKind::LBrace) {
-            self.parse_primary()
-        } else {
-            self.parse_expression()
-        }
+        self.nested(|parser| match parser.peek().kind {
+            TokenKind::LBrace => parser.parse_primary(),
+            _ => parser.parse_expression(),
+        })
     }
 
     fn parse_assignment(&mut self) -> Result<Expr, Diagnostic> {
@@ -3816,6 +3857,7 @@ impl Parser {
     /// `List<List<Int>>` closes two brackets with them.
     fn parse_shift(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_additive()?;
+        let mut links = 0;
         loop {
             let first = self.peek();
             let op = match first.kind {
@@ -3831,7 +3873,8 @@ impl Parser {
                 return Ok(expr);
             }
             self.bump();
-            self.bump();
+            let op_token = self.bump().span;
+            check_links(&mut links, op_token)?;
             self.consume_separators();
             let rhs = self.parse_additive()?;
             expr = Expr::Binary {
@@ -3853,6 +3896,7 @@ impl Parser {
 
     fn parse_multiplicative(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_unary()?;
+        let mut links = 0;
         loop {
             let op = match self.peek().kind {
                 TokenKind::Star => BinaryOp::Multiply,
@@ -3861,6 +3905,7 @@ impl Parser {
                 _ => return Ok(expr),
             };
             let op_token = self.bump().span;
+            check_links(&mut links, op_token)?;
             self.consume_separators();
             let rhs = self.parse_unary()?;
             expr = Expr::Binary {
@@ -3894,10 +3939,12 @@ impl Parser {
         operator: impl Fn(&TokenKind) -> Option<BinaryOp>,
     ) -> Result<Expr, Diagnostic> {
         let mut expr = inner(self)?;
+        let mut links = 0;
         while let Some(op) = operator(&self.peek().kind)
             && !self.element_signs.contains(&self.index)
         {
             let op_token = self.bump().span;
+            check_links(&mut links, op_token)?;
             self.consume_separators();
             let rhs = inner(self)?;
             expr = Expr::Binary {
@@ -3911,6 +3958,10 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, Diagnostic> {
+        self.nested(Self::parse_unary_operator)
+    }
+
+    fn parse_unary_operator(&mut self) -> Result<Expr, Diagnostic> {
         match self.peek().kind {
             TokenKind::Plus => {
                 let token = self.bump().span;
@@ -3996,7 +4047,9 @@ impl Parser {
 
     fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_primary()?;
+        let mut links = 0;
         loop {
+            check_links(&mut links, self.peek().span)?;
             // Nobody calls a tuple: `[(1, 2) (3, 4)]` has two elements.
             if matches!(self.peek().kind, TokenKind::LParen)
                 && !is_tuple_literal(&expr)
@@ -4101,7 +4154,7 @@ impl Parser {
             {
                 let hash_span = self.bump().span;
                 let (name, name_span) = self.expect_identifier()?;
-                let rhs = self.parse_postfix()?;
+                let rhs = self.nested(Self::parse_postfix)?;
                 let callee = Expr::Identifier {
                     name,
                     span: hash_span.merge(name_span),
@@ -4808,7 +4861,15 @@ impl Parser {
         // so stop tokens only apply outside `<...>`. `>>` lexes as two
         // `Greater` tokens, so nested generics close one level each.
         let mut angle_depth = 0usize;
+        let mut links = 0;
         loop {
+            check_links(&mut links, self.peek().span)?;
+            if depth + angle_depth > MAX_TYPE_DEPTH {
+                return Err(Diagnostic::parse(
+                    self.peek().span,
+                    format!("this type is nested more than {MAX_TYPE_DEPTH} levels deep"),
+                ));
+            }
             let marker = TokenMarker::from_kind(&self.peek().kind);
             if depth == 0 && angle_depth == 0 && stop_tokens.contains(&marker) {
                 let end_index = self.index;

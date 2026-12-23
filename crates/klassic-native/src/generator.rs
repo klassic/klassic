@@ -11038,6 +11038,9 @@ impl<M: Machine> Emitter<M> {
                 {
                     return Some(ValueType::Unit);
                 }
+                if let Some(ty) = self.type_of_call_chain(expr, locals, depth) {
+                    return Some(ty);
+                }
                 if let Some(builtin) = self.builtin_behind_instance(expr, locals, depth) {
                     return self.static_type_under(&builtin, locals, depth + 1);
                 }
@@ -12966,6 +12969,63 @@ impl<M: Machine> Emitter<M> {
         Some((params, applied))
     }
 
+    /// The type of `a().b().c()` or `c(b(a()))`. Each rule for a call asks for
+    /// the types of its receiver and arguments, some of them more than once,
+    /// and each answer asks for the ones before it. So the calls among them are
+    /// typed first, and names of those types stand for them. They are parts of
+    /// this expression, so they need no bound.
+    fn type_of_call_chain(
+        &mut self,
+        call: &Expr,
+        locals: &mut Vec<(String, ValueType)>,
+        depth: u32,
+    ) -> Option<ValueType> {
+        let Expr::Call {
+            callee, arguments, ..
+        } = call
+        else {
+            return None;
+        };
+        let receiver = match callee.as_ref() {
+            Expr::FieldAccess { target, .. } => Some(target.as_ref()),
+            Expr::Identifier { .. } => None,
+            _ => return None,
+        };
+        let is_call = |part: &Expr| matches!(part, Expr::Call { .. });
+        if !receiver.is_some_and(is_call) && !arguments.iter().any(is_call) {
+            return None;
+        }
+        let mut named = call.clone();
+        let Expr::Call {
+            callee, arguments, ..
+        } = &mut named
+        else {
+            return None;
+        };
+        let receiver = match callee.as_mut() {
+            Expr::FieldAccess { target, .. } => Some(target.as_mut()),
+            _ => None,
+        };
+        let known = locals.len();
+        let mut bound = Vec::new();
+        for part in receiver.into_iter().chain(arguments.iter_mut()) {
+            if is_call(part)
+                && let Some(ty) = self.static_type_under(part, locals, depth)
+            {
+                let name = self.fresh_name();
+                *part = crate::en_ident(&name, part.span());
+                bound.push((name, ty));
+            }
+        }
+        if bound.is_empty() {
+            return None;
+        }
+        locals.extend(bound);
+        let ty = self.static_type_under(&named, locals, depth + 1);
+        locals.truncate(known);
+        ty
+    }
+
     /// The type of mapping `list` through `f`: a list of whatever the lambda's
     /// body produces with its parameter bound to the element type. Inference
     /// only -- nothing is emitted.
@@ -14536,7 +14596,16 @@ fn emit_program_boxing<M: Machine + Default>(
     emitter.emit_gen_thread_join();
     let frame_size = emitter.max_local_offset.div_ceil(16) * 16;
     if frame_size >= 4096 {
-        return Err(unsupported(expr.span(), "this many local variables"));
+        // The program begins with the prelude and its modules; what it says
+        // itself comes last.
+        let span = match expr {
+            Expr::Block { expressions, .. } => expressions.last().unwrap_or(expr).span(),
+            _ => expr.span(),
+        };
+        return Err(unsupported(
+            span,
+            "a program with this many variables outside its functions",
+        ));
     }
     emitter.asm.patch_sub_sp(frame_patch, frame_size);
     if let Some(gc) = &legacy_gc {

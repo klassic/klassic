@@ -2531,6 +2531,83 @@ fn mistakes_are_found_wherever_they_are() {
     check(&checked);
 }
 
+/// These once took minutes, each step four times as long as the one before.
+#[test]
+fn long_programs_compile_in_no_time() {
+    let chain = ".map((x) => x + 1).filter((x) => x > 0).take(2)".repeat(13);
+    let functions: String = (0..1000)
+        .map(|i| format!("def f{i}(x) = x + {i}\n"))
+        .collect();
+    let start = std::time::Instant::now();
+    assert_eq!(
+        value_of(&format!("import std.list\n[1 2 3]{chain}")),
+        "[14, 15]"
+    );
+    assert_eq!(value_of(&format!("{functions}f999(1)")), "1000");
+    let taken = start.elapsed();
+    assert!(taken.as_secs() < 60, "{taken:?}");
+}
+
+/// A program that nests deeper than the compiler goes is refused; it does not
+/// end the compiler.
+#[test]
+fn deep_programs_are_refused() {
+    let nested = |open: &str, close: &str| {
+        format!("val x = {}1{}\n1", open.repeat(5000), close.repeat(5000))
+    };
+    let cases = [
+        (
+            nested("(", ")"),
+            ":1:1009: this is nested more than 1000 levels deep",
+        ),
+        (
+            nested("[", "]"),
+            ":1:1009: this is nested more than 1000 levels deep",
+        ),
+        (
+            nested("-", ""),
+            ":1:1009: this is nested more than 1000 levels deep",
+        ),
+        (
+            nested("(x) => ", ""),
+            ":1:7009: this is nested more than 1000 levels deep",
+        ),
+        (
+            nested("if(true) 2 else ", ""),
+            ":1:16002: this is nested more than 1000 levels deep",
+        ),
+        (
+            nested("1 + ", ""),
+            ":1:12011: this goes on for more than 3000 steps; give a part of it a name",
+        ),
+        (
+            nested("", ".toString()"),
+            ":1:16510: this goes on for more than 3000 steps; give a part of it a name",
+        ),
+        (
+            format!(
+                "def f(x: {}Int{}) = 1",
+                "List<".repeat(500),
+                ">".repeat(500)
+            ),
+            ":1:515: this type is nested more than 100 levels deep",
+        ),
+    ];
+    let cases: Vec<Case> = cases
+        .iter()
+        .map(|(source, message)| Case {
+            source: source.clone().leak(),
+            expect: Expect::Error(message),
+            ..Case::DEFAULT
+        })
+        .collect();
+    check(&cases);
+    assert_eq!(
+        value_of(&format!("{}1{}", "(".repeat(900), ")".repeat(900))),
+        "1"
+    );
+}
+
 #[test]
 fn null_goes_only_where_the_type_says_so() {
     let first = "test it with `if(x != null)` or a `match` with `case null` first";

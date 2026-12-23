@@ -137,6 +137,15 @@ struct Binding {
     number: u32,
     /// Whether a function assigns it, so that any call can change it.
     shared: bool,
+    /// The variables of the type that are not generalized.
+    open: Vec<GenericVar>,
+}
+
+fn open_vars(ty: &Type, constraints: &[Constraint], generalized: &[GenericVar]) -> Vec<GenericVar> {
+    let mut vars = free_vars(ty);
+    vars.extend(free_vars_in_constraints(constraints));
+    vars.retain(|var| !generalized.contains(var));
+    vars
 }
 
 #[derive(Clone, Debug)]
@@ -868,6 +877,7 @@ impl TypeChecker {
     ) {
         self.next_binding += 1;
         let shared = mutable && self.assigned_by_functions.contains(&name);
+        let open = open_vars(&ty, &constraints, &generalized_vars);
         self.scopes
             .last_mut()
             .expect("type checker always has a scope")
@@ -881,6 +891,7 @@ impl TypeChecker {
                     builtin: self.installing_builtins,
                     number: self.next_binding,
                     shared,
+                    open,
                 },
             );
     }
@@ -1369,41 +1380,35 @@ impl TypeChecker {
     /// The variables the surroundings still leave open. What a binding names
     /// may have been unified with another variable since it was declared, so
     /// each is looked up.
-    fn free_vars_in_env(&self) -> Vec<GenericVar> {
+    fn free_vars_in_env(&self) -> HashSet<GenericVar> {
         let mut named = HashSet::new();
         for scope in &self.scopes {
             for binding in scope.values() {
-                named.extend(
-                    free_vars(&binding.ty)
-                        .into_iter()
-                        .chain(free_vars_in_constraints(&binding.constraints))
-                        .filter(|var| !binding.generalized_vars.contains(var)),
-                );
+                named.extend(binding.open.iter().cloned());
             }
         }
-        let mut vars = Vec::new();
+        let mut vars = HashSet::new();
         for var in named {
             let current = match var {
                 GenericVar::Type(id) => self.resolve(&Type::Var(id)),
                 GenericVar::Row(id) => self.resolve(&Type::RowVar(id)),
             };
-            for var in free_vars(&current) {
-                if !vars.contains(&var) {
-                    vars.push(var);
-                }
-            }
+            vars.extend(free_vars(&current));
         }
         vars
     }
 
     fn generalize_signature(&self, ty: &Type, constraints: &[Constraint]) -> Vec<GenericVar> {
-        let env_vars = self.free_vars_in_env();
         let mut signature_vars = free_vars(ty);
         for var in free_vars_in_constraints(constraints) {
             if !signature_vars.contains(&var) {
                 signature_vars.push(var);
             }
         }
+        if signature_vars.is_empty() {
+            return signature_vars;
+        }
+        let env_vars = self.free_vars_in_env();
         signature_vars
             .into_iter()
             .filter(|var| !env_vars.contains(var))
@@ -3789,6 +3794,7 @@ impl TypeChecker {
         let resolved = self.resolve(&ty);
         for scope in self.scopes.iter_mut().rev() {
             if let Some(binding) = scope.get_mut(name) {
+                binding.open = open_vars(&resolved, &[], &[]);
                 binding.ty = resolved;
                 binding.generalized_vars.clear();
                 binding.constraints.clear();
@@ -6209,6 +6215,7 @@ impl TypeChecker {
             builtin: false,
             number: 0,
             shared: false,
+            open: Vec::new(),
         });
         self.require_methods(&constraints, span);
         match instantiated {
