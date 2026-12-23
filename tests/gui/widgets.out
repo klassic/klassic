@@ -57,6 +57,21 @@ row 1
 Ready
 Done ✓
 pressed, a new handler
+3
+20
+-5
+pressed here
+press 12 34
+press 56 7
+4
+-1
+node 3
+3
+1
+1
+-1
+0
+node 0
 false
 1
 Err(gui: the widget's window has been closed)

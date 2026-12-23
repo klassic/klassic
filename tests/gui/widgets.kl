@@ -1,5 +1,5 @@
 // Every widget, driven by the program in place of the user.
-import std.gui.{window, column, row, label, button, textField, textArea, checkbox, slider, listBox, setItems, selected, select, choose, menu, menuItem, after, every, stop, alert, confirm, openFile, saveFile, scriptDialogs, setText, text, click, step, value, setValue, isChecked, setEnabled, show, close, isOpen, openWindows, heading, progressBar, separator, group, dropDown, primary, setColor, setBackground, setFont, passwordField, radioGroup, tabs, page, table, setRows, statusBar, setTooltip, onClick}
+import std.gui.{window, column, row, label, button, textField, textArea, checkbox, slider, listBox, setItems, selected, select, choose, menu, menuItem, after, every, stop, alert, confirm, openFile, saveFile, scriptDialogs, setText, text, click, step, value, setValue, isChecked, setEnabled, show, close, isOpen, openWindows, heading, progressBar, separator, group, dropDown, primary, setColor, setBackground, setFont, passwordField, radioGroup, tabs, page, table, setRows, statusBar, setTooltip, onClick, numberBox, panel, place, canvas, clear, fillRect, fillOval, drawLine, drawText, onPress, pressAt, drawImage, tree, addNode, clearNodes}
 import std.result.{attempt}
 
 val win = window("Klassic", 360, 260)
@@ -185,6 +185,60 @@ setTooltip(hidden, "Press it")
 setTooltip(hidden, "Press it again")
 onClick(hidden, () => println("pressed, a new handler"))
 click(hidden)
+step(false)
+
+// A number box, placed widgets and a canvas.
+val count = numberBox(col, -5, 20, 3, (n) => println("count #{n}"))
+println(value(count))
+setValue(count, 40)
+println(value(count))
+setValue(count, -40)
+println(value(count))
+step(false)
+
+val free = panel(col, 60)
+val here = button(free, "Here", () => println("pressed here"))
+val there = label(free, "not placed")
+place(here, 10, 5, 80, 30)
+step(false)
+place(here, 40, 20, 90, 30)
+click(here)
+step(false)
+
+val paper = canvas(col, 120, 80)
+fillRect(paper, 0, 0, 40, 40, "#ff0000")
+fillOval(paper, 40, 0, 40, 40, "#00ff00")
+drawLine(paper, 0, 0, 120, 80, 2, "#0000ff")
+drawText(paper, 4, 50, "Canvas ✓", 10, "#000000")
+onPress(paper, (x, y) => println("press #{x} #{y}"))
+pressAt(paper, 12, 34)
+pressAt(paper, 56, 7)
+step(false)
+clear(paper, "#ffffff")
+drawImage(paper, "tests/gui/checks.png", 10, 10)
+step(false)
+
+// A tree.
+val files = tree(col, (node) => println("node #{node}"))
+val src = addNode(files, -1, "src")
+addNode(files, src, "main.kl")
+val lib = addNode(files, src, "lib")
+addNode(files, lib, "util.kl")
+println(addNode(files, -1, "README.md"))
+println(selected(files))
+choose(files, 3)
+step(false)
+println(selected(files))
+select(files, 1)
+step(false)
+println(selected(files))
+addNode(files, -1, "another")
+println(selected(files))
+select(files, -1)
+println(selected(files))
+clearNodes(files)
+println(addNode(files, -1, "again"))
+choose(files, 0)
 step(false)
 
 click(done)

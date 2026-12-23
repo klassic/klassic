@@ -51,8 +51,8 @@ extern "user32.dll" def setWindowLong(window: Long, index: Int, value: Long): Lo
 extern "user32.dll" def redrawWindow(window: Long, rectangle: Long, region: Long, flags: Int): Int = "RedrawWindow"
 extern "user32.dll" def getDC(window: Long): Long = "GetDC"
 extern "user32.dll" def releaseDC(window: Long, dc: Long): Int = "ReleaseDC"
-extern "user32.dll" def fillRect(dc: Long, rectangle: Long, brush: Long): Int = "FillRect"
-extern "user32.dll" def drawText(dc: Long, text: Long, length: Int, rectangle: Long, format: Int): Int = "DrawTextW"
+extern "user32.dll" def fillArea(dc: Long, rectangle: Long, brush: Long): Int = "FillRect"
+extern "user32.dll" def drawWords(dc: Long, text: Long, length: Int, rectangle: Long, format: Int): Int = "DrawTextW"
 extern "gdi32.dll" def getDeviceCaps(dc: Long, which: Int): Int = "GetDeviceCaps"
 extern "gdi32.dll" def createCompatibleDC(dc: Long): Long = "CreateCompatibleDC"
 extern "gdi32.dll" def createCompatibleBitmap(dc: Long, width: Int, height: Int): Long = "CreateCompatibleBitmap"
@@ -124,7 +124,7 @@ def backendStart(): Unit = {
   guiScratch = guiAllocate(80L)
   // INITCOMMONCONTROLSEX: its size, then the classes of list views,
   // trackbars, tabs and progress bars.
-  __pokeWord(guiScratch, 8L + 45L * 4294967296L)
+  __pokeWord(guiScratch, 8L + 63L * 4294967296L)
   initCommonControls(guiScratch)
   guiClassName = guiWide("KlassicWindow")
   val screen = getDC(0L)
@@ -172,6 +172,12 @@ def guiMix(rgb: Int, other: Int, part: Int): Int = {
   val blue = (rgb % 256 * part + other % 256 * (100 - part)) / 100
   red * 65536 + green * 256 + blue
 }
+
+// The arrows of each number box.
+val guiSpins: Array<Long> = Array#empty()
+
+// The handle of each node of each tree.
+val guiNodes: Array<Array<Long>> = Array#empty()
 
 def guiRoom(id: Int): Unit = while(Array#size(guiRecords) <= id) {
   guiRecords.push(0L)
@@ -246,7 +252,7 @@ def guiPicture(id: Int, screen: Long, slot: Long, width: Int, height: Int, fill:
   val rectangle = guiAllocate(16L)
   __pokeWord(rectangle + 8L, long(width) + long(height) * 4294967296L)
   val paper = createSolidBrush(guiColorRef(guiAround(id)))
-  fillRect(dc, rectangle, paper)
+  fillArea(dc, rectangle, paper)
   deleteObject(paper)
   val brush = createSolidBrush(guiColorRef(fill))
   selectObject(dc, brush)
@@ -269,7 +275,7 @@ def guiPicture(id: Int, screen: Long, slot: Long, width: Int, height: Int, fill:
   setBkMode(dc, 1)
   val words = guiWide(backendText(id))
   // DT_CENTER | DT_VCENTER | DT_SINGLELINE
-  drawText(dc, words, -1, rectangle, 37)
+  drawWords(dc, words, -1, rectangle, 37)
   guiFree(words)
   deleteObject(brush)
   guiFree(rectangle)
@@ -499,6 +505,8 @@ def backendSelected(id: Int): Int = if(guiKinds[id] == guiTabsKind) {
 } else if(guiKinds[id] == guiTableKind) {
   // LVM_GETNEXTITEM with LVNI_SELECTED
   int(sendMessage(guiHandles[id], 4108, -1L, 2L))
+} else if(guiKinds[id] == guiTreeKind) {
+  guiTreeSelected(id)
 } else {
   int(sendMessage(guiHandles[id], if(guiKinds[id] == guiDropKind) 327 else 392, 0L, 0L))
 }
@@ -511,6 +519,10 @@ def backendSelect(id: Int, place: Int): Unit = {
     ()
   } else if(guiKinds[id] == guiTableKind) {
     guiTableSelect(id, place)
+  } else if(guiKinds[id] == guiTreeKind) {
+    // TVM_SELECTITEM with TVGN_CARET
+    sendMessage(guiHandles[id], 4363, 9L, if(place < 0) 0L else guiNodes[id][place])
+    ()
   } else {
     sendMessage(guiHandles[id], if(guiKinds[id] == guiDropKind) 334 else 390, long(place), 0L)
     ()
@@ -524,7 +536,7 @@ def backendChoose(id: Int, place: Int): Unit = {
     // WM_NOTIFY
     sendMessage(guiHandles[guiOwners[id]], 78, long(id + 1000), 0L)
     ()
-  } else if(guiKinds[id] != guiTableKind) {
+  } else if(guiKinds[id] != guiTableKind && guiKinds[id] != guiTreeKind) {
     // WM_COMMAND with LBN_SELCHANGE
     sendMessage(guiHandles[guiOwners[id]], 273, 65536L, guiHandles[id])
     ()
@@ -676,7 +688,13 @@ def backendEvent(window: Long, message: Long, first: Long, second: Long): Int = 
     val notification = first / 65536L % 65536L
     if(id < 0 || number == 276L) {
       id
-    } else if(guiKinds[id] == guiTextFieldKind || guiKinds[id] == guiTextAreaKind) {
+    } else if(guiKinds[id] == guiCanvasKind) {
+      // STN_CLICKED
+      if(notification == 0L) {
+        guiPointer(id)
+        id
+      } else -1
+    } else if(guiKinds[id] == guiTextFieldKind || guiKinds[id] == guiTextAreaKind || guiKinds[id] == guiNumberKind) {
       // EN_CHANGE
       if(notification == 768L) id else -1
     } else if(guiKinds[id] == guiListKind || guiKinds[id] == guiDropKind) {
@@ -724,14 +742,18 @@ def backendSetChecked(id: Int, checked: Boolean): Unit = {
   sendMessage(guiHandles[id], 241, if(checked) 1L else 0L, 0L)
   ()
 }
-def backendValue(id: Int): Int = int(sendMessage(guiHandles[id], 1024, 0L, 0L))
+def backendValue(id: Int): Int = if(guiKinds[id] == guiNumberKind) {
+  // UDM_GETPOS32 reads what the field says.
+  guiSigned(sendMessage(guiSpins[id], 1138, 0L, 0L))
+} else int(sendMessage(guiHandles[id], 1024, 0L, 0L))
 def backendSetValue(id: Int, value: Int): Unit = {
   // PBM_SETPOS or TBM_SETPOS
-  if(guiKinds[id] == guiProgressKind) sendMessage(guiHandles[id], 1026, long(value), 0L)
+  if(guiKinds[id] == guiNumberKind) sendMessage(guiSpins[id], 1137, 0L, long(value))
+  else if(guiKinds[id] == guiProgressKind) sendMessage(guiHandles[id], 1026, long(value), 0L)
   else sendMessage(guiHandles[id], 1029, 1L, long(value))
   ()
 }
-def guiIsChooser(id: Int): Boolean = guiKinds[id] == guiTabsKind || guiKinds[id] == guiTableKind
+def guiIsChooser(id: Int): Boolean = guiKinds[id] == guiTabsKind || guiKinds[id] == guiTableKind || guiKinds[id] == guiTreeKind
 
 def backendSetEnabled(id: Int, enabled: Boolean): Unit = {
   if(guiKinds[id] == guiMenuItemKind) {
@@ -761,8 +783,17 @@ def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = if(gu
   }
   // The height of a drop-down is that of its open list.
   val tall = if(guiKinds[id] == guiDropKind) 240 else height
-  moveWindow(guiHandles[id], guiPixels(x), guiPixels(y), guiPixels(width), guiPixels(tall), 1)
-  guiPaintButton(id)
+  // A panel has no window of its own.
+  if(guiHandles[id] != 0L) {
+    val mark = guiMark()
+    moveWindow(guiHandles[id], guiPixels(x), guiPixels(y), guiPixels(width), guiPixels(tall), 1)
+    if(guiKinds[id] == guiNumberKind) {
+      // UDM_SETBUDDY puts the arrows at the right end of the field again.
+      sendMessage(guiSpins[id], 1129, guiHandles[id], 0L)
+    }
+    guiDropSince(mark)
+    guiPaintButton(id)
+  }
 }
 
 def backendShow(id: Int): Unit = {
@@ -773,6 +804,17 @@ def backendShow(id: Int): Unit = {
 }
 
 def backendClose(id: Int, handle: Long): Unit = {
+  mutable picture = id
+  while(picture < Array#size(guiKinds)) {
+    if(guiOwners[picture] == id && guiKinds[picture] == guiCanvasKind && guiAlive[picture]) {
+      // STM_GETIMAGE, IMAGE_BITMAP
+      val bitmap = sendMessage(guiHandles[picture], 371, 0L, 0L)
+      if(bitmap != 0L) {
+        deleteObject(bitmap)
+      }
+    }
+    picture += 1
+  }
   val mark = guiMark()
   destroyWindow(handle)
   guiDropSince(mark)
@@ -868,6 +910,9 @@ def backendPage(id: Int, title: String): Long = {
 def backendVisible(id: Int, seen: Boolean): Unit = {
   if(guiHandles[id] != 0L) {
     showWindow(guiHandles[id], if(seen) 8 else 0)
+    if(guiKinds[id] == guiNumberKind) {
+      showWindow(guiSpins[id], if(seen) 8 else 0)
+    }
   }
   ()
 }
@@ -964,7 +1009,7 @@ def guiNotified(id: Int): Int = {
       val place = backendSelected(id)
       if(place != guiAmounts[id]) {
         // The handler of tabs takes the new place itself.
-        if(guiKinds[id] == guiTableKind) {
+        if(guiKinds[id] != guiTabsKind) {
           guiAmounts[id] = place
         }
         found = id
@@ -1021,4 +1066,258 @@ def backendTooltip(id: Int, text: String): Unit = {
   }
   guiFree(info)
   guiFree(words)
+}
+
+// ---- numbers, placed widgets and canvases
+
+extern "user32.dll" def getCursorPos(point: Long): Int = "GetCursorPos"
+extern "user32.dll" def screenToClient(window: Long, point: Long): Int = "ScreenToClient"
+extern "user32.dll" def drawTextW(context: Long, words: Long, count: Int, rectangle: Long, format: Int): Int = "DrawTextW"
+extern "gdi32.dll" def createCompatibleDC(context: Long): Long = "CreateCompatibleDC"
+extern "gdi32.dll" def createCompatibleBitmap(context: Long, width: Int, height: Int): Long = "CreateCompatibleBitmap"
+extern "gdi32.dll" def deleteDC(context: Long): Int = "DeleteDC"
+extern "gdi32.dll" def selectObject(context: Long, object: Long): Long = "SelectObject"
+extern "gdi32.dll" def getStockObject(index: Int): Long = "GetStockObject"
+extern "gdi32.dll" def createSolidBrush(color: Int): Long = "CreateSolidBrush"
+extern "gdi32.dll" def createPen(style: Int, width: Int, color: Int): Long = "CreatePen"
+extern "gdi32.dll" def moveToEx(context: Long, x: Int, y: Int, old: Long): Int = "MoveToEx"
+extern "gdi32.dll" def lineTo(context: Long, x: Int, y: Int): Int = "LineTo"
+extern "gdi32.dll" def ellipse(context: Long, left: Int, top: Int, right: Int, bottom: Int): Int = "Ellipse"
+extern "gdi32.dll" def setBkMode(context: Long, mode: Int): Int = "SetBkMode"
+extern "gdi32.dll" def setTextColor(context: Long, color: Int): Int = "SetTextColor"
+
+// The low 32 bits of a result, with its sign.
+def guiSigned(result: Long): Int = {
+  val low = (result % 4294967296L + 4294967296L) % 4294967296L
+  int(if(low >= 2147483648L) low - 4294967296L else low)
+}
+
+def backendNumberBox(id: Int, low: Int, high: Int, value: Int): Long = {
+  // WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, and ES_NUMBER where no sign is
+  // to be typed
+  val field = guiControl(id, "EDIT", "", 65536 + 8388608 + 128 + (if(low >= 0) 8192 else 0))
+  val name = guiWide("msctls_updown32")
+  // WS_CHILD | WS_VISIBLE | UDS_SETBUDDYINT | UDS_ALIGNRIGHT |
+  // UDS_ARROWKEYS | UDS_NOTHOUSANDS
+  val arrows = createWindow(0, name, 0L, 1342177280 + 2 + 4 + 32 + 128, 0, 0, 0, 0, guiHandles[guiOwners[id]], 0L, guiInstance, 0L)
+  guiFree(name)
+  while(Array#size(guiSpins) <= id) {
+    guiSpins.push(0L)
+  }
+  guiSpins[id] = arrows
+  // UDM_SETBUDDY, UDM_SETRANGE32, UDM_SETPOS32
+  sendMessage(arrows, 1129, field, 0L)
+  sendMessage(arrows, 1135, long(low), long(high))
+  sendMessage(arrows, 1137, 0L, long(value))
+  field
+}
+
+def backendPanel(id: Int, height: Int): Long = {
+  guiStale.push(guiOwners[id])
+  0L
+}
+
+def backendSpot(id: Int): Unit = guiStale.push(guiOwners[id])
+
+// A label that shows a bitmap: SS_BITMAP | SS_NOTIFY
+def backendCanvas(id: Int, width: Int, height: Int): Long = guiControl(id, "STATIC", "", 14 + 256)
+
+def guiPointer(id: Int): Unit = {
+  val point = guiAllocate(8L)
+  getCursorPos(point)
+  screenToClient(guiHandles[id], point)
+  val both = __peekWord(point)
+  guiFree(point)
+  guiPressed(id, guiSigned(both) * 96 / guiDpi, guiSigned(both >> 32) * 96 / guiDpi)
+}
+
+def guiSetRectangle(rectangle: Long, left: Int, top: Int, right: Int, bottom: Int): Unit = {
+  __pokeWord(rectangle, guiPack(left, top))
+  __pokeWord(rectangle + 8L, guiPack(right, bottom))
+}
+
+def guiPack(first: Int, second: Int): Long =
+  (long(first) + 4294967296L) % 4294967296L + long(second) * 4294967296L
+
+// Draw with a brush or a pen that is then thrown away.
+def guiWith(context: Long, tool: Long, draw: () => Unit): Unit = {
+  val before = selectObject(context, tool)
+  draw()
+  selectObject(context, before)
+  deleteObject(tool)
+  ()
+}
+
+def guiStroke(context: Long, shape: guiShape): Unit = shape match {
+  case GuiRect(x, y, width, height, color) => {
+    val rectangle = guiAllocate(16L)
+    guiSetRectangle(rectangle, guiPixels(x), guiPixels(y), guiPixels(x + width), guiPixels(y + height))
+    val brush = createSolidBrush(guiColorRef(color))
+    fillArea(context, rectangle, brush)
+    deleteObject(brush)
+    guiFree(rectangle)
+  }
+  case GuiOval(x, y, width, height, color) => guiWith(context, createSolidBrush(guiColorRef(color)), () => {
+    // NULL_PEN, so that there is no outline
+    val pen = selectObject(context, getStockObject(8))
+    ellipse(context, guiPixels(x), guiPixels(y), guiPixels(x + width) + 1, guiPixels(y + height) + 1)
+    selectObject(context, pen)
+    ()
+  })
+  case GuiLine(x, y, toX, toY, thickness, color) => guiWith(context, createPen(0, guiPixels(thickness), guiColorRef(color)), () => {
+    moveToEx(context, guiPixels(x), guiPixels(y), 0L)
+    lineTo(context, guiPixels(toX), guiPixels(toY))
+    ()
+  })
+  case GuiWords(x, y, words, size, color) => {
+    val face = guiWide("Segoe UI")
+    // A negative height is that of the characters: points at the screen's
+    // density.
+    val font = createFont(0 - size * guiDpi / 72, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face)
+    guiFree(face)
+    guiWith(context, font, () => {
+      // TRANSPARENT
+      setBkMode(context, 1)
+      setTextColor(context, guiColorRef(color))
+      val wide = guiWide(words)
+      val rectangle = guiAllocate(16L)
+      guiSetRectangle(rectangle, guiPixels(x), guiPixels(y), guiPixels(x), guiPixels(y))
+      // DT_SINGLELINE | DT_NOCLIP | DT_NOPREFIX
+      drawTextW(context, wide, -1, rectangle, 32 + 256 + 2048)
+      guiFree(rectangle)
+      guiFree(wide)
+    })
+  }
+  case GuiPicture(x, y, path) => {
+    val picture = guiLoadImage(path)
+    if(picture != 0L) {
+      val out = guiAllocate(8L)
+      gdipCreateFromHDC(context, out)
+      val graphics = __peekWord(out)
+      __pokeWord(out, 0L)
+      gdipGetImageWidth(picture, out)
+      gdipGetImageHeight(picture, out + 4L)
+      val both = __peekWord(out)
+      gdipDrawImageRect(graphics, picture, guiPixels(x), guiPixels(y), guiPixels(int(both % 4294967296L)), guiPixels(int(both >> 32)))
+      gdipDeleteGraphics(graphics)
+      gdipDisposeImage(picture)
+      guiFree(out)
+    }
+  }
+}
+
+def backendPaint(id: Int, shapes: Array<guiShape>): Unit = {
+  val screen = getDC(0L)
+  val context = createCompatibleDC(screen)
+  val bitmap = createCompatibleBitmap(screen, guiPixels(guiLows[id]), guiPixels(guiHighs[id]))
+  releaseDC(0L, screen)
+  val before = selectObject(context, bitmap)
+  guiStroke(context, GuiRect(0, 0, guiLows[id], guiHighs[id], guiFills[id]))
+  foreach(shape in Array#toList(shapes)) {
+    guiStroke(context, shape)
+  }
+  selectObject(context, before)
+  deleteDC(context)
+  // STM_SETIMAGE, IMAGE_BITMAP
+  val old = sendMessage(guiHandles[id], 370, 0L, bitmap)
+  if(old != 0L) {
+    deleteObject(old)
+  }
+}
+
+// ---- trees
+
+// WS_TABSTOP | WS_BORDER | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT |
+// TVS_SHOWSELALWAYS
+def backendTree(id: Int): Long = {
+  while(Array#size(guiNodes) <= id) {
+    guiNodes.push(Array#empty())
+  }
+  guiControl(id, "SysTreeView32", "", 65536 + 8388608 + 1 + 2 + 4 + 32)
+}
+
+def backendAddNode(id: Int, node: Int, under: Int, title: String): Unit = {
+  // TVINSERTSTRUCTW
+  val insert = guiAllocate(96L)
+  val words = guiWide(title)
+  // TVI_ROOT and TVI_LAST
+  __pokeWord(insert, if(under < 0) -65536L else guiNodes[id][under])
+  __pokeWord(insert + 8L, -65534L)
+  // TVIF_TEXT
+  __pokeWord(insert + 16L, 1L)
+  __pokeWord(insert + 40L, words)
+  // TVM_INSERTITEMW
+  guiNodes[id].push(sendMessage(guiHandles[id], 4402, 0L, insert))
+  if(under >= 0) {
+    // TVM_EXPAND with TVE_EXPAND
+    sendMessage(guiHandles[id], 4354, 2L, guiNodes[id][under])
+  }
+  guiFree(words)
+  guiFree(insert)
+}
+
+def backendClearNodes(id: Int): Unit = {
+  // TVM_DELETEITEM of TVI_ROOT
+  sendMessage(guiHandles[id], 4353, 0L, -65536L)
+  while(Array#size(guiNodes[id]) > 0) {
+    Array#pop(guiNodes[id])
+  }
+}
+
+def guiTreeSelected(id: Int): Int = {
+  // TVM_GETNEXTITEM with TVGN_CARET
+  val chosen = sendMessage(guiHandles[id], 4362, 9L, 0L)
+  mutable found = -1
+  mutable node = 0
+  while(node < Array#size(guiNodes[id])) {
+    if(guiNodes[id][node] == chosen) {
+      found = node
+    }
+    node += 1
+  }
+  found
+}
+
+// ---- pictures, which GDI+ reads
+
+extern "gdiplus.dll" def gdiplusStartup(token: Long, input: Long, output: Long): Int = "GdiplusStartup"
+extern "gdiplus.dll" def gdipCreateBitmapFromFile(path: Long, picture: Long): Int = "GdipCreateBitmapFromFile"
+extern "gdiplus.dll" def gdipCreateFromHDC(context: Long, graphics: Long): Int = "GdipCreateFromHDC"
+extern "gdiplus.dll" def gdipGetImageWidth(picture: Long, width: Long): Int = "GdipGetImageWidth"
+extern "gdiplus.dll" def gdipGetImageHeight(picture: Long, height: Long): Int = "GdipGetImageHeight"
+extern "gdiplus.dll" def gdipDrawImageRect(graphics: Long, picture: Long, x: Int, y: Int, width: Int, height: Int): Int = "GdipDrawImageRectI"
+extern "gdiplus.dll" def gdipDeleteGraphics(graphics: Long): Int = "GdipDeleteGraphics"
+extern "gdiplus.dll" def gdipDisposeImage(picture: Long): Int = "GdipDisposeImage"
+
+mutable guiPlus = false
+
+// The picture in `path`, or 0. The caller disposes of it.
+def guiLoadImage(path: String): Long = {
+  if(!guiPlus) {
+    // GdiplusStartupInput of version 1
+    val input = guiAllocate(24L)
+    val token = guiAllocate(8L)
+    __pokeWord(input, 1L)
+    gdiplusStartup(token, input, 0L)
+    guiFree(input)
+    guiFree(token)
+    guiPlus = true
+  }
+  val wide = guiWide(path)
+  val out = guiAllocate(8L)
+  val failed = gdipCreateBitmapFromFile(wide, out)
+  val picture = if(failed == 0) __peekWord(out) else 0L
+  guiFree(wide)
+  guiFree(out)
+  picture
+}
+
+def backendHasImage(path: String): Boolean = {
+  guiStart()
+  val picture = guiLoadImage(path)
+  if(picture != 0L) {
+    gdipDisposeImage(picture)
+    ()
+  }
+  picture != 0L
 }

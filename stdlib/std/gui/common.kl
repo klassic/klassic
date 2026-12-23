@@ -32,10 +32,15 @@ val guiTabsKind = 16
 val guiPageKind = 17
 val guiTableKind = 18
 // Those from here on are not stacked with the others.
-val guiStatusKind = 19
-val guiMenuKind = 20
-val guiMenuItemKind = 21
-val guiTimerKind = 22
+val guiNumberKind = 19
+val guiPanelKind = 20
+val guiCanvasKind = 21
+val guiTreeKind = 22
+// From here on, kinds that the layout passes over.
+val guiStatusKind = 23
+val guiMenuKind = 24
+val guiMenuItemKind = 25
+val guiTimerKind = 26
 
 def guiNothing(): Unit = ()
 
@@ -59,6 +64,35 @@ val guiBolds: Array<Boolean> = Array#empty()
 val guiAmounts: Array<Int> = Array#empty()
 // Empty, or the one answer every dialog gives without being shown.
 val guiScript: Array<Option<String>> = Array#empty()
+
+// The range of a number box, or the width and height of a canvas.
+val guiLows: Array<Int> = Array#empty()
+val guiHighs: Array<Int> = Array#empty()
+// Where a widget of a panel was placed; a width of -1 for one that was not.
+val guiLefts: Array<Int> = Array#empty()
+val guiTops: Array<Int> = Array#empty()
+val guiWides: Array<Int> = Array#empty()
+val guiTalls: Array<Int> = Array#empty()
+
+// What is drawn on a canvas.
+enum guiShape {
+  case GuiRect(x: Int, y: Int, width: Int, height: Int, color: Int)
+  case GuiOval(x: Int, y: Int, width: Int, height: Int, color: Int)
+  case GuiLine(x: Int, y: Int, toX: Int, toY: Int, thickness: Int, color: Int)
+  case GuiWords(x: Int, y: Int, words: String, size: Int, color: Int)
+  case GuiPicture(x: Int, y: Int, path: String)
+}
+
+// The shapes of each canvas, the canvases to paint again, and where the last
+// press of each was.
+val guiShapes: Array<Array<guiShape>> = Array#empty()
+val guiUnpainted: Array<Int> = Array#empty()
+val guiPointsX: Array<Int> = Array#empty()
+val guiPointsY: Array<Int> = Array#empty()
+// How many nodes each tree has.
+val guiNodeCounts: Array<Int> = Array#empty()
+// Presses made by `pressAt`, not yet delivered: the canvas, x and y.
+val guiPresses: Array<(Int, Int, Int)> = Array#empty()
 
 mutable guiStarted = false
 mutable guiQuitting = false
@@ -84,6 +118,12 @@ def guiAdd(kind: Int, owner: Int, parent: Int): Int = {
   guiSizes.push(0)
   guiBolds.push(false)
   guiAmounts.push(0)
+  guiLows.push(0)
+  guiHighs.push(0)
+  guiLefts.push(0)
+  guiTops.push(0)
+  guiWides.push(-1)
+  guiTalls.push(0)
   id
 }
 
@@ -98,7 +138,7 @@ def guiCheck(widget: Widget): Int = {
 // A new widget inside `parent`, which must be able to hold one.
 def guiChild(kind: Int, parent: Widget): Int = {
   val into = guiCheck(parent)
-  val holds = guiKinds[into] <= guiRowKind || guiKinds[into] == guiGroupKind || guiKinds[into] == guiPageKind
+  val holds = guiKinds[into] <= guiRowKind || guiKinds[into] == guiGroupKind || guiKinds[into] == guiPageKind || guiKinds[into] == guiPanelKind
   if(!holds && kind != guiRadioKind) {
     __fail("gui: only a window, a column or a row can hold widgets")
   }
@@ -153,6 +193,19 @@ def guiHandle(id: Int, handler: () => Unit): Unit = {
 // Run the handler of every queued event. A handler may itself step, so each
 // event is taken off the queue before its handler runs.
 def guiDeliver(): Unit = {
+  mutable press = 0
+  while(press < Array#size(guiPresses)) {
+    val (id, x, y) = guiPresses[press]
+    press += 1
+    if(guiAlive[id]) {
+      guiPressed(id, x, y)
+      val handler = guiHandlers[id]
+      handler()
+    }
+  }
+  while(Array#size(guiPresses) > 0) {
+    Array#pop(guiPresses)
+  }
   val queue = __eventQueue()
   while(guiRead < __peekWord(queue)) {
     val at = queue + 8L + guiRead * 32L
@@ -171,6 +224,205 @@ def guiDeliver(): Unit = {
   }
   guiRead = 0L
   __pokeWord(queue, 0L)
+}
+
+def guiBetween(value: Int, low: Int, high: Int): Int = if(value < low) low else if(value > high) high else value
+
+// ---- numbers
+
+// A field for a whole number from `low` to `high`, with arrows to step it.
+def numberBox(parent: Widget, low: Int, high: Int, value: Int, onChange: (Int) => Unit): Widget = {
+  val id = guiChild(guiNumberKind, parent)
+  guiLows[id] = low
+  guiHighs[id] = high
+  val mark = guiMark()
+  guiHandles[id] = backendNumberBox(id, low, high, guiBetween(value, low, high))
+  guiDropSince(mark)
+  guiHandle(id, () => onChange(guiBetween(backendValue(id), low, high)))
+  backendWatch(id)
+  guiRefresh(id)
+  #Widget(id)
+}
+
+// ---- trees
+
+// Nodes with nodes under them, one of which the user can choose. `onSelect`
+// gets the number of the chosen node, as `addNode` answered it.
+def tree(parent: Widget, onSelect: (Int) => Unit): Widget = {
+  val id = guiChild(guiTreeKind, parent)
+  while(Array#size(guiNodeCounts) <= id) {
+    guiNodeCounts.push(0)
+  }
+  guiHandles[id] = backendTree(id)
+  guiAmounts[id] = -1
+  guiHandle(id, () => onSelect(guiAmounts[id]))
+  backendWatch(id)
+  guiRefresh(id)
+  #Widget(id)
+}
+
+def guiTreeOf(widget: Widget): Int = {
+  val id = guiCheck(widget)
+  if(guiKinds[id] != guiTreeKind) {
+    __fail("gui: this widget is not a tree")
+  }
+  id
+}
+
+// Add a node under node `under`, or at the top with -1, and answer its number:
+// 0 for the first, 1 for the next.
+def addNode(tree: Widget, under: Int, title: String): Int = {
+  val id = guiTreeOf(tree)
+  val node = guiNodeCounts[id]
+  if(under < -1 || under >= node) {
+    __fail("gui: there is no node #{under}")
+  }
+  val mark = guiMark()
+  backendAddNode(id, node, under, title)
+  guiDropSince(mark)
+  guiNodeCounts[id] = node + 1
+  node
+}
+
+// Take every node out of a tree. The next one is node 0 again.
+def clearNodes(tree: Widget): Unit = {
+  val id = guiTreeOf(tree)
+  val mark = guiMark()
+  backendClearNodes(id)
+  guiDropSince(mark)
+  guiNodeCounts[id] = 0
+  guiAmounts[id] = -1
+}
+
+// ---- places of one's own
+
+// A part of a window, `height` high, whose widgets lie where `place` puts them.
+def panel(parent: Widget, height: Int): Widget = {
+  val id = guiChild(guiPanelKind, parent)
+  guiAmounts[id] = height
+  guiHandles[id] = backendPanel(id, height)
+  #Widget(id)
+}
+
+// Put a widget of a panel `x` to the right of and `y` below the panel's upper
+// left corner, `width` by `height`.
+def place(widget: Widget, x: Int, y: Int, width: Int, height: Int): Unit = {
+  val id = guiCheck(widget)
+  val parent = guiParents[id]
+  if(parent < 0 || guiKinds[parent] != guiPanelKind) {
+    __fail("gui: only the widgets of a panel can be placed")
+  }
+  if(width <= 0 || height <= 0) {
+    __fail("gui: a placed widget needs a width and a height")
+  }
+  guiLefts[id] = x
+  guiTops[id] = y
+  guiWides[id] = width
+  guiTalls[id] = height
+  backendSpot(id)
+}
+
+// ---- drawing
+
+// A surface to draw on, white to begin with.
+def canvas(parent: Widget, width: Int, height: Int): Widget = {
+  if(width <= 0 || height <= 0) {
+    __fail("gui: a canvas needs a width and a height")
+  }
+  val id = guiChild(guiCanvasKind, parent)
+  guiLows[id] = width
+  guiHighs[id] = height
+  guiFills[id] = 16777215
+  while(Array#size(guiShapes) <= id) {
+    guiShapes.push(Array#empty())
+    guiPointsX.push(0)
+    guiPointsY.push(0)
+  }
+  guiHandles[id] = backendCanvas(id, width, height)
+  guiHandle(id, () => ())
+  backendWatch(id)
+  guiRefresh(id)
+  guiUnpainted.push(id)
+  #Widget(id)
+}
+
+def guiCanvasOf(widget: Widget): Int = {
+  val id = guiCheck(widget)
+  if(guiKinds[id] != guiCanvasKind) {
+    __fail("gui: this widget is not a canvas")
+  }
+  id
+}
+
+def guiStain(id: Int): Unit = {
+  mutable listed = false
+  foreach(other in Array#toList(guiUnpainted)) {
+    if(other == id) {
+      listed = true
+    }
+  }
+  if(!listed) {
+    guiUnpainted.push(id)
+  }
+}
+
+def guiDraw(widget: Widget, shape: guiShape): Unit = {
+  val id = guiCanvasOf(widget)
+  guiShapes[id].push(shape)
+  guiStain(id)
+}
+
+// Take everything off a canvas and give it the color `color`.
+def clear(canvas: Widget, color: String): Unit = {
+  val id = guiCanvasOf(canvas)
+  guiFills[id] = guiRgb(color)
+  guiShapes[id] = Array#empty()
+  guiStain(id)
+}
+
+def fillRect(canvas: Widget, x: Int, y: Int, width: Int, height: Int, color: String): Unit =
+  guiDraw(canvas, GuiRect(x, y, width, height, guiRgb(color)))
+
+// The ellipse that fits the rectangle.
+def fillOval(canvas: Widget, x: Int, y: Int, width: Int, height: Int, color: String): Unit =
+  guiDraw(canvas, GuiOval(x, y, width, height, guiRgb(color)))
+
+def drawLine(canvas: Widget, x: Int, y: Int, toX: Int, toY: Int, thickness: Int, color: String): Unit =
+  guiDraw(canvas, GuiLine(x, y, toX, toY, thickness, guiRgb(color)))
+
+// A line of text whose upper left corner is at `x`, `y`; `size` is in points.
+def drawText(canvas: Widget, x: Int, y: Int, words: String, size: Int, color: String): Unit =
+  guiDraw(canvas, GuiWords(x, y, words, size, guiRgb(color)))
+
+// The picture in a file, such as a PNG or a JPEG, with its upper left corner at
+// `x`, `y`.
+def drawImage(canvas: Widget, path: String, x: Int, y: Int): Unit = {
+  val id = guiCanvasOf(canvas)
+  if(!backendHasImage(path)) {
+    __fail("gui: cannot read a picture from #{path}")
+  }
+  guiDraw(canvas, GuiPicture(x, y, path))
+}
+
+// Call `handler` with the place of each press of the mouse on a canvas.
+def onPress(canvas: Widget, handler: (Int, Int) => Unit): Unit = {
+  val id = guiCanvasOf(canvas)
+  guiHandle(id, () => handler(guiPointsX[id], guiPointsY[id]))
+}
+
+def guiPressed(id: Int, x: Int, y: Int): Unit = {
+  guiPointsX[id] = x
+  guiPointsY[id] = y
+}
+
+// What the user would do: press the mouse on a canvas.
+def pressAt(canvas: Widget, x: Int, y: Int): Unit = guiPresses.push((guiCanvasOf(canvas), x, y))
+
+def guiPaint(): Unit = while(Array#size(guiUnpainted) > 0) {
+  val id = Array#pop(guiUnpainted)
+  if(guiAlive[id]) {
+    backendPaint(id, guiShapes[id])
+  }
 }
 
 // ---- windows and containers
@@ -494,7 +746,7 @@ def guiRgb(color: String): Int = {
 def guiStyled(widget: Widget): Int = {
   val id = guiCheck(widget)
   val kind = guiKinds[id]
-  if(kind == guiColumnKind || kind == guiRowKind || kind == guiSeparatorKind || kind == guiProgressKind || kind == guiGroupKind || kind == guiRadioGroupKind || kind == guiPageKind || kind == guiTabsKind || kind >= guiStatusKind) {
+  if(kind == guiColumnKind || kind == guiRowKind || kind == guiSeparatorKind || kind == guiProgressKind || kind == guiGroupKind || kind == guiRadioGroupKind || kind == guiPageKind || kind == guiTabsKind || kind >= guiNumberKind) {
     __fail("gui: this widget has no looks to set")
   }
   id
@@ -572,7 +824,7 @@ def dropDown(parent: Widget, items: List<String>, onSelect: (Int) => Unit): Widg
 def guiList(widget: Widget): Int = {
   val id = guiCheck(widget)
   val kind = guiKinds[id]
-  if(kind != guiListKind && kind != guiDropKind && kind != guiTableKind && kind != guiTabsKind && kind != guiRadioGroupKind) {
+  if(kind != guiListKind && kind != guiDropKind && kind != guiTableKind && kind != guiTabsKind && kind != guiRadioGroupKind && kind != guiTreeKind) {
     __fail("gui: nothing can be chosen in this widget")
   }
   id
@@ -607,6 +859,9 @@ def select(list: Widget, place: Int): Unit = {
     guiAmounts[id] = place
     guiCheckRadios(guiOwners[id])
   } else {
+    if(kind == guiTreeKind && (place < -1 || place >= guiNodeCounts[id])) {
+      __fail("gui: there is no node #{place}")
+    }
     guiAmounts[id] = place
     backendSelect(id, place)
     if(kind == guiTabsKind) {
@@ -623,6 +878,9 @@ def choose(list: Widget, place: Int): Unit = {
   if(guiKinds[id] == guiRadioGroupKind) {
     backendClick(guiRadios(id)[place])
   } else {
+    if(guiKinds[id] == guiTreeKind && (place < 0 || place >= guiNodeCounts[id])) {
+      __fail("gui: there is no node #{place}")
+    }
     backendChoose(id, place)
   }
 }
@@ -734,7 +992,7 @@ def scriptDialogs(answer: Option<String>): Unit = {
 def onSelect(list: Widget, handler: (Int) => Unit): Unit = {
   val id = guiList(list)
   val kind = guiKinds[id]
-  if(kind == guiRadioGroupKind || kind == guiTableKind) {
+  if(kind == guiRadioGroupKind || kind == guiTableKind || kind == guiTreeKind) {
     guiHandle(id, () => handler(guiAmounts[id]))
   } else if(kind == guiTabsKind) {
     guiHandle(id, () => {
@@ -789,9 +1047,8 @@ def isChecked(widget: Widget): Boolean = backendChecked(guiCheck(widget))
 
 def setValue(widget: Widget, value: Int): Unit = {
   val id = guiCheck(widget)
-  val shown = if(guiKinds[id] != guiProgressKind) value
-    else if(value < 0) 0
-    else if(value > 100) 100
+  val shown = if(guiKinds[id] == guiProgressKind) guiBetween(value, 0, 100)
+    else if(guiKinds[id] == guiNumberKind) guiBetween(value, guiLows[id], guiHighs[id])
     else value
   guiAmounts[id] = shown
   val mark = guiMark()
@@ -801,7 +1058,9 @@ def setValue(widget: Widget, value: Int): Unit = {
 
 def value(widget: Widget): Int = {
   val id = guiCheck(widget)
-  if(guiKinds[id] == guiProgressKind) guiAmounts[id] else backendValue(id)
+  if(guiKinds[id] == guiProgressKind) guiAmounts[id]
+  else if(guiKinds[id] == guiNumberKind) guiBetween(backendValue(id), guiLows[id], guiHighs[id])
+  else backendValue(id)
 }
 
 def setEnabled(widget: Widget, enabled: Boolean): Unit = backendSetEnabled(guiCheck(widget), enabled)
@@ -860,6 +1119,7 @@ def show(window: Widget): Unit = {
 // Deliver what has happened. With `wait`, first sleep until something does.
 def step(wait: Boolean): Unit = {
   guiStart()
+  guiPaint()
   backendStep(wait && guiRead >= __peekWord(__eventQueue()))
   guiDeliver()
 }
@@ -936,6 +1196,12 @@ def guiHeight(id: Int): Int = {
     if(kind == guiGroupKind) inside + guiGroupTop + guiGroupSide else inside
   } else if(kind == guiSeparatorKind) {
     2
+  } else if(kind == guiPanelKind) {
+    guiAmounts[id]
+  } else if(kind == guiCanvasKind) {
+    guiHighs[id]
+  } else if(kind == guiNumberKind) {
+    28
   } else if(kind == guiProgressKind) {
     16
   } else if(kind == guiDropKind) {
@@ -968,7 +1234,7 @@ def guiHeight(id: Int): Int = {
 // holds one.
 def guiGrows(id: Int): Boolean = {
   val kind = guiKinds[id]
-  if(kind == guiTextAreaKind || kind == guiListKind || kind == guiTableKind) {
+  if(kind == guiTextAreaKind || kind == guiListKind || kind == guiTableKind || kind == guiTreeKind) {
     true
   } else {
     mutable grows = false
@@ -1006,16 +1272,28 @@ def guiStack(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
 
 // Put widget `id` and what it holds at (x, y), `width` wide and, if it grows,
 // `height` high.
+// Whether widget `id` takes the height it is given.
+def guiSized(id: Int): Boolean = guiWides[id] >= 0 || guiGrows(id)
+
 def guiPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
   val kind = guiKinds[id]
-  if(kind == guiTabsKind) {
-    val tall = if(guiGrows(id)) height else guiHeight(id)
+  if(kind == guiPanelKind) {
+    backendPlace(id, x, y, width, height)
+    foreach(child in guiPlaced(id)) {
+      if(guiWides[child] >= 0) {
+        guiPlace(child, x + guiLefts[child], y + guiTops[child], guiWides[child], guiTalls[child])
+      } else {
+        guiPlace(child, x, y, 100, guiHeight(child))
+      }
+    }
+  } else if(kind == guiTabsKind) {
+    val tall = if(guiSized(id)) height else guiHeight(id)
     backendPlace(id, x, y, width, tall)
     foreach(child in guiPlaced(id)) {
       guiStack(child, x + guiTabsSide, y + guiTabsTop, width - 2 * guiTabsSide, tall - guiTabsTop - guiTabsSide)
     }
   } else if(kind == guiGroupKind) {
-    backendPlace(id, x, y, width, if(guiGrows(id)) height else guiHeight(id))
+    backendPlace(id, x, y, width, if(guiSized(id)) height else guiHeight(id))
     guiStack(id, x + guiGroupSide, y + guiGroupTop, width - 2 * guiGroupSide, height - guiGroupTop - guiGroupSide)
   } else if(kind == guiColumnKind || kind == guiWindowKind || kind == guiRadioGroupKind) {
     guiStack(id, x, y, width, height)
@@ -1032,6 +1310,8 @@ def guiPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
       }
     }
   } else {
-    backendPlace(id, x, y, width, if(guiGrows(id)) height else guiHeight(id))
+    // A canvas keeps its own width where nothing else was asked.
+    val wide = if(kind == guiCanvasKind && guiWides[id] < 0) guiLows[id] else width
+    backendPlace(id, x, y, wide, if(guiSized(id)) height else guiHeight(id))
   }
 }
