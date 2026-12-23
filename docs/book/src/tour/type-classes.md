@@ -66,6 +66,33 @@ val nothing: String = zero()
 
 Where nothing says it, as in `println(zero())`, the compiler asks for a type.
 
+An instance can be for a generic type, and there can be another for a special
+case of it. The more specific one is meant wherever both fit:
+
+```klassic
+typeclass Show<'a> where {
+  show: ('a) => String
+}
+
+instance Show<Int> where {
+  def show(x: Int): String = "Int: " + x
+}
+
+instance Show<Option<'a>> where Show<'a> {
+  def show(x: Option<'a>): String = x match {
+    case Some(v) => "some " + show(v)
+    case None => "nothing"
+  }
+}
+
+instance Show<Option<Boolean>> where {
+  def show(x: Option<Boolean>): String = "a flag, perhaps"
+}
+
+println(show(Some(Some(1))))   // some some Int: 1
+println(show(Some(true)))      // a flag, perhaps
+```
+
 ## Constrained polymorphism
 
 Functions can require a class constraint two ways. Both compile to

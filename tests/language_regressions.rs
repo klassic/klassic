@@ -495,6 +495,48 @@ fn constrained_binding_indirect_reference_carries_constraint() {
 }
 
 #[test]
+fn the_most_specific_instance_is_meant() {
+    let general = "instance S<List<'a>> where { def show(x: List<'a>): String = \"list\" }\n";
+    let special = "instance S<List<Int>> where { def show(x: List<Int>): String = \"ints\" }\n";
+    let class = "typeclass S<a> where { show: (a) => String }\n";
+    let uses = "def f(x: 'a): String where S<List<'a>> = show([x])\n\
+                show([1]) + show([\"a\"]) + f(1) + f(\"a\")";
+    for (first, second) in [(general, special), (special, general)] {
+        let source = format!("{class}{first}{second}{uses}");
+        assert_eq!(value_of(&source), "intslistintslist");
+    }
+    check(&[
+        // Neither of the two goes before the other.
+        Case {
+            source: "typeclass S<a> where { show: (a) => String }\n\
+                     instance S<(Int, 'a)> where { def show(x: (Int, 'a)): String = \"l\" }\n\
+                     instance S<('a, Int)> where { def show(x: ('a, Int)): String = \"r\" }\n\
+                     show((1, 2))",
+            expect: Expect::Error(":4:1: missing instance for S<(Int, Int)>"),
+            ..Case::DEFAULT
+        },
+        // The method is called for lists of anything.
+        Case {
+            source: "typeclass S<a> where { twice: (a) => a }\n\
+                     instance S<List<'a>> where { def twice(x: List<'a>): List<'a> = [1] }\n\
+                     twice([\"a\"])",
+            expect: Expect::Error(
+                ":2:30: the body of `twice` needs `'a` to be `Int`, \
+                 which its signature does not say",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f<a>(x: a): a = 1\nf(2)",
+            expect: Expect::Error(
+                ":1:1: the body of `f` needs `a` to be `Int`, which its signature does not say",
+            ),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
 fn types_can_be_used_above_their_declaration() {
     check(&[
         Case {
@@ -535,7 +577,7 @@ fn functions_that_call_each_other_keep_to_their_signatures() {
                      def g<a, b>(x: a, y: b, n: Int): a = if(n == 5) y else f(x, y, n - 1)\n\
                      f(\"a\", 1, 0)",
             expect: Expect::Error(
-                ":1:1: the body of `f` needs `a` and `b` to be the same type, \
+                ":2:1: the body of `g` needs `a` and `b` to be the same type, \
                  which its signature does not say",
             ),
             ..Case::DEFAULT

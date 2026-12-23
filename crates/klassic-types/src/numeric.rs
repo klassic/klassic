@@ -1059,7 +1059,7 @@ fn unsupported(what: impl std::fmt::Display, span: Span) -> Expr {
 /// Returns whether anything changed.
 pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
     let _scope = isolated::UserTypesGuard::enter();
-    let checker = check(expr)?;
+    let mut checker = check(expr)?;
     let Expr::Block { expressions, .. } = expr else {
         return Ok(false);
     };
@@ -1123,10 +1123,16 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
                         // in front of it, and would then name another one.
                         *name = format!("klassicSizedInstance{instance_number}__{method}");
                         own_constraints.extend(constraints.iter().cloned());
+                        let mut variables = HashMap::new();
                         let instance = split_top_level(&for_type_annotation.text, ',')
                             .into_iter()
                             .map(|text| {
-                                let ty = parse_schema_type_annotation(&text, &[]);
+                                let written = TypeAnnotation {
+                                    text,
+                                    span: for_type_annotation.span,
+                                };
+                                let ty = checker
+                                    .parse_annotation_with_named_vars(&written, &mut variables);
                                 checker.resolve(&checker.normalize_constraint_type(ty))
                             })
                             .collect();
@@ -1234,25 +1240,23 @@ impl Dispatch<'_> {
     /// The instance method that `method` stands for as a function of the type
     /// `used`, once that says which instance it is.
     fn find_instance(&self, method: &str, used: &Type) -> Option<(usize, Expr)> {
-        self.methods
-            .get(&(String::new(), method.to_string()))?
+        let candidates = self.methods.get(&(String::new(), method.to_string()))?;
+        // The method belongs to one class.
+        let class = &candidates.first()?.instance.as_ref()?.0;
+        let arguments = self.checker.class_arguments(class, method, used)?;
+        if arguments
             .iter()
-            .rev()
-            .find(|candidate| {
-                let Some((class, provided)) = &candidate.instance else {
-                    return false;
-                };
-                let Some(arguments) = self.checker.class_arguments(class, method, used) else {
-                    return false;
-                };
-                let mut replacements = HashMap::new();
-                provided.len() == arguments.len()
-                    && provided.iter().zip(&arguments).all(|(provided, argument)| {
-                        !self.checker.is_open(argument)
-                            && match_type_pattern(provided, argument, &mut replacements)
-                    })
-            })
-            .map(|candidate| (candidate.index, candidate.function.clone()))
+            .any(|argument| self.checker.is_open(argument))
+        {
+            return None;
+        }
+        let matching: Vec<(Vec<Type>, &Candidate)> = candidates
+            .iter()
+            .filter_map(|candidate| Some((candidate.instance.as_ref()?.1.clone(), candidate)))
+            .filter(|(provided, _)| match_types(provided, &arguments).is_some())
+            .collect();
+        let (_, candidate) = most_specific(&matching)?;
+        Some((candidate.index, candidate.function.clone()))
     }
 }
 

@@ -49,6 +49,10 @@ otherwise.
   are errors.
 - A type has one instance of a class, and an instance has exactly the methods of
   its class. `println(zero())` needs a type.
+- `def f<a>(x: a): a = 1` is an error: a declared type parameter stands for any
+  type. So does a type variable of an instance in its methods.
+- Of two instances for a type, `Show<List<Int>>` goes before `Show<List<'a>>`
+  whatever their order. *Changes results* where the general one came last.
 - `match` has to cover every combination of the fields of a variant.
 - `Array` is the name of mutable arrays, not one for an enum of a program.
 - `foreach` over something that cannot be walked is an error.
