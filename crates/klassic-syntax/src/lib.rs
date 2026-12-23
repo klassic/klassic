@@ -100,6 +100,10 @@ pub enum Pattern {
         value: bool,
         span: Span,
     },
+    /// `null`, which a map answers for a missing key.
+    LiteralNull {
+        span: Span,
+    },
 }
 
 impl Pattern {
@@ -108,6 +112,7 @@ impl Pattern {
             Pattern::Constructor { span, .. }
             | Pattern::Variable { span, .. }
             | Pattern::Wildcard { span }
+            | Pattern::LiteralNull { span }
             | Pattern::LiteralInt { span, .. }
             | Pattern::LiteralString { span, .. }
             | Pattern::LiteralBool { span, .. } => *span,
@@ -870,13 +875,20 @@ impl<'a> Lexer<'a> {
         let mut tokens: Vec<Token> = Vec::new();
         loop {
             let mut token = self.next_token()?;
-            // `xs.foreach(f)` is a method.
-            if token.kind == TokenKind::Foreach
-                && tokens
-                    .last()
-                    .is_some_and(|before| matches!(before.kind, TokenKind::Dot | TokenKind::Def))
+            // Behind a `.` or a `def` a keyword is a name like any other:
+            // `xs.foreach(f)`, `parser.then(g)`.
+            let names = tokens
+                .last()
+                .is_some_and(|before| matches!(before.kind, TokenKind::Dot | TokenKind::Def));
+            let word = &self.input[token.span.start..token.span.end];
+            if names
+                && word.starts_with(Self::is_identifier_start)
+                && !matches!(
+                    token.kind,
+                    TokenKind::True | TokenKind::False | TokenKind::Null
+                )
             {
-                token.kind = TokenKind::Identifier("foreach".to_string());
+                token.kind = TokenKind::Identifier(word.to_string());
             }
             let done = matches!(token.kind, TokenKind::Eof);
             tokens.push(token);
@@ -2669,6 +2681,9 @@ impl Parser {
                 let span = self.bump().span;
                 Ok(Pattern::LiteralBool { value: false, span })
             }
+            TokenKind::Null => Ok(Pattern::LiteralNull {
+                span: self.bump().span,
+            }),
             TokenKind::Minus => {
                 let start = self.bump().span;
                 match self.peek().kind.clone() {

@@ -2368,5 +2368,16 @@ fn what_foreach_and_indexes_take() {
             ),
             ..Case::DEFAULT
         },
+        Case {
+            // The declared field gives the parameter its type.
+            source: "record H { h: (String) => String }\nval n = 3\n#H((s) => s + n).h(\"a\")",
+            expect: Expect::Value("a3"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record H { h: (String) => Int }\n#H((s) => s + 1).h(\"a\")",
+            expect: Expect::Error(":2:4: type mismatch: Int is not compatible with String"),
+            ..Case::DEFAULT
+        },
     ]);
 }

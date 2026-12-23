@@ -420,11 +420,12 @@ fn merge_branch_types(then_ty: ValueType, else_ty: ValueType) -> Option<ValueTyp
 }
 
 /// Those of `locals` that lambdas passed to the function being typed read. They
-/// have names that no function gives its own variables, such as `m#7`.
+/// have names that no function gives its own variables, such as `m#7`. What a
+/// closure holds of the program's bindings goes along.
 fn carried_locals(locals: &[(String, ValueType)]) -> Vec<(String, ValueType)> {
     locals
         .iter()
-        .filter(|(name, _)| name.contains('#'))
+        .filter(|(name, _)| name.contains('#') || global_name(name).is_some())
         .cloned()
         .collect()
 }
@@ -512,6 +513,9 @@ fn may_take(expected: ValueType, actual: Option<ValueType>) -> bool {
 
 /// What the name of an instance method gets when a builtin has it too.
 const INSTANCE_METHOD_SUFFIX: &str = "$own";
+
+/// Names a record by its place in the table, where its declaration does not.
+const RECORD_REFERENCE: &str = "__Record";
 
 /// One nominal record declaration or interned structural shape:
 /// values are heap objects with one qword per field in declaration
@@ -1146,10 +1150,28 @@ fn mutable_names(expr: &Expr) -> HashSet<String> {
     names
 }
 
+/// Whether a value of type `ty` can be null: numbers and the like are kept as
+/// they are, and only a `Nullable` one has a place for it.
+fn may_be_null(ty: ValueType) -> bool {
+    matches!(ty, ValueType::Nullable(_) | ValueType::Null) || is_heap_pointer(ty)
+}
+
+fn looks_for_null(pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::LiteralNull { .. } => true,
+        Pattern::Constructor { args, .. } => args.iter().any(looks_for_null),
+        _ => false,
+    }
+}
+
 /// Whether `null` is written anywhere in `expr`.
 fn mentions_null(expr: &Expr) -> bool {
     fn visit(expr: &mut Expr, found: &mut bool) {
-        *found |= matches!(expr, Expr::Null { .. });
+        *found |= match expr {
+            Expr::Null { .. } => true,
+            Expr::Match { arms, .. } => arms.iter().any(|arm| looks_for_null(&arm.pattern)),
+            _ => false,
+        };
         if !*found {
             expr.for_each_child_mut(&mut |child| visit(child, found));
         }
@@ -1451,6 +1473,11 @@ impl<M: Machine> Emitter<M> {
     fn annotation_type(&mut self, text: &str, span: Span) -> Result<ValueType, Diagnostic> {
         let trimmed = text.trim();
         let bare = trimmed.trim_start_matches('#');
+        if let Some(index) = bare.strip_prefix(RECORD_REFERENCE)
+            && let Ok(index) = index.parse()
+        {
+            return Ok(ValueType::Record(index));
+        }
         if let Some(index) = self
             .records
             .iter()
@@ -1582,13 +1609,7 @@ impl<M: Machine> Emitter<M> {
         };
         let mut typed = Vec::with_capacity(fields.len());
         for (field, annotation) in &fields {
-            // A field named by a parameter takes that argument's type; any
-            // other annotation resolves as it stands (including a nested
-            // instantiation, which recurses through here).
-            let text = match params.iter().position(|param| param == annotation.trim()) {
-                Some(at) => arguments[at].clone(),
-                None => annotation.clone(),
-            };
+            let text = substitute_type_params(annotation.trim(), &params, arguments);
             typed.push((field.clone(), self.annotation_type(&text, span)?));
         }
         if let Some(index) = self
@@ -1747,31 +1768,105 @@ impl<M: Machine> Emitter<M> {
 
     /// The annotation text for a type, for the cases that have a name. Used to
     /// turn a constructor's argument types back into the enum's type arguments.
-    fn annotation_of(&self, ty: ValueType) -> Option<String> {
+    fn annotation_of(&mut self, ty: ValueType, span: Span) -> Option<String> {
         Some(match ty {
             ValueType::Int => "Int".to_string(),
             ValueType::Double => "Double".to_string(),
             ValueType::Bool => "Boolean".to_string(),
             ValueType::Str => "String".to_string(),
             ValueType::List(elem) => {
-                format!("List<{}>", self.annotation_of(elem_value_type(elem))?)
+                format!("List<{}>", self.annotation_of(elem_value_type(elem), span)?)
             }
             ValueType::Set(elem) => {
-                format!("Set<{}>", self.annotation_of(elem_value_type(elem))?)
+                format!("Set<{}>", self.annotation_of(elem_value_type(elem), span)?)
             }
             ValueType::Record(index) => {
                 let record = self.records.get(index as usize)?;
                 if record.name.is_empty() {
                     return None;
                 }
-                record.name.clone()
+                let name = record.name.clone();
+                if !self.generic_records.iter().any(|known| known.name == name) {
+                    return Some(name);
+                }
+                // `Pair<Int, String>` and `Pair<Int, Int>` share a name.
+                self.applied_record_name(index, span)
+                    .unwrap_or_else(|| format!("{RECORD_REFERENCE}{index}"))
             }
+            ValueType::Map(key, value) => format!(
+                "Map<{}, {}>",
+                self.annotation_of(elem_value_type(key), span)?,
+                self.annotation_of(elem_value_type(value), span)?
+            ),
             ValueType::Enum(shape) => {
-                let (enum_index, _) = self.enum_shapes.get(shape as usize)?;
-                self.generic_enums.get(*enum_index)?.0.clone()
+                let (enum_index, payloads) = self.enum_shapes.get(shape as usize)?.clone();
+                let name = self.generic_enums.get(enum_index)?.0.clone();
+                if !self.enum_is_generic[enum_index] {
+                    return Some(name);
+                }
+                let annotations = self.enum_annotations[enum_index].clone();
+                let mut arguments = Vec::new();
+                for param in self.enum_type_params[enum_index].clone() {
+                    let payload = annotations.iter().flatten().zip(payloads.iter().flatten());
+                    let known = payload
+                        .filter(|(annotation, _)| annotation.trim() == param)
+                        .map(|(_, ty)| *ty)
+                        .find(|ty| *ty != ValueType::Never)?;
+                    arguments.push(self.annotation_of(known, span)?);
+                }
+                format!("{name}<{}>", arguments.join(", "))
             }
             _ => return None,
         })
+    }
+
+    /// The type of a generic record built from values of these types.
+    fn constructed_record(
+        &mut self,
+        name: &str,
+        fields: Vec<(String, ValueType)>,
+        span: Span,
+    ) -> u32 {
+        if let Some(index) = self.record_of_functions(name, &fields, span) {
+            return index;
+        }
+        let known = self
+            .records
+            .iter()
+            .position(|record| record.usable && record.name == name && record.fields == fields);
+        let index = known.unwrap_or_else(|| {
+            self.records.push(RecordInfo {
+                declared: Vec::new(),
+                name: name.to_string(),
+                fields,
+                usable: true,
+            });
+            self.records.len() - 1
+        });
+        index as u32
+    }
+
+    /// A generic record named with its arguments, if its fields say them and
+    /// the name stands for a type that takes in every such value.
+    fn applied_record_name(&mut self, index: u32, span: Span) -> Option<String> {
+        let RecordInfo { name, fields, .. } = self.records[index as usize].clone();
+        let declaration = self
+            .generic_records
+            .iter()
+            .find(|record| record.name == name)?
+            .clone();
+        let mut arguments = Vec::with_capacity(declaration.params.len());
+        for param in &declaration.params {
+            let at = declaration
+                .fields
+                .iter()
+                .position(|(_, annotation)| annotation.trim() == param)?;
+            arguments.push(self.annotation_of(fields.get(at)?.1, span)?);
+        }
+        let text = format!("{name}<{}>", arguments.join(", "));
+        let actual = ValueType::Record(index);
+        let named = self.annotation_type(&text, span).ok()?;
+        (named == actual || self.merge_types(actual, named) == Some(named)).then_some(text)
     }
 
     /// The canonical shape for a *generic* enum whose type arguments this
@@ -1800,7 +1895,7 @@ impl<M: Machine> Emitter<M> {
         for (annotation, ty) in annotations.iter().zip(payload.iter()) {
             // Only a payload that *is* a parameter says what that parameter is.
             if let Some(at) = params.iter().position(|param| param == annotation.trim()) {
-                let named = self.annotation_of(*ty)?;
+                let named = self.annotation_of(*ty, span)?;
                 match &arguments[at] {
                     Some(existing) if *existing != named => return None,
                     _ => arguments[at] = Some(named),
@@ -2276,6 +2371,7 @@ impl<M: Machine> Emitter<M> {
                 locals.push((name.clone(), ty));
                 true
             }
+            Pattern::LiteralNull { .. } => may_be_null(ty),
             Pattern::LiteralInt { .. } => present == ValueType::Int,
             Pattern::LiteralBool { .. } => present == ValueType::Bool,
             Pattern::LiteralString { .. } => present == ValueType::Str,
@@ -2335,6 +2431,14 @@ impl<M: Machine> Emitter<M> {
                 return Ok(true);
             }
             _ => {}
+        }
+        if let Pattern::LiteralNull { .. } = pattern {
+            if !may_be_null(ty) {
+                return Ok(false);
+            }
+            self.load_slot(Reg::X0, slot);
+            self.asm.branch(next, BranchKind::CompareNonZero(Reg::X0));
+            return Ok(true);
         }
         // Null matches none of the patterns that look at a value.
         let nullable = matches!(ty, ValueType::Nullable(_));
@@ -3236,23 +3340,14 @@ impl<M: Machine> Emitter<M> {
                             }
                             self.push_rooted(Reg::X0);
                         }
-                        let count = arguments.len();
-                        let index = match self.records.iter().position(|record| {
-                            record.usable && record.name == *name && record.fields == typed
-                        }) {
-                            Some(index) => index,
-                            None => {
-                                self.records.push(RecordInfo {
-                                    declared: Vec::new(),
-                                    name: name.clone(),
-                                    fields: typed,
-                                    usable: true,
-                                });
-                                self.records.len() - 1
-                            }
-                        };
-                        self.emit_record_object(count);
-                        return Ok(ValueType::Record(index as u32));
+                        let index = self.constructed_record(name, typed.clone(), *span);
+                        // The functions become some a call of the field reaches.
+                        let fields = self.records[index as usize].fields.clone();
+                        for ((_, given), (_, kept)) in typed.into_iter().zip(fields) {
+                            self.merge_types(given, kept);
+                        }
+                        self.emit_record_object(arguments.len());
+                        return Ok(ValueType::Record(index));
                     }
                     // `#Point(x, y)` is built in: the evaluator and the type
                     // checker both know it without a declaration, so this
@@ -10545,21 +10640,8 @@ impl<M: Machine> Emitter<M> {
                     }
                     typed.push((field.clone(), ty));
                 }
-                let index = match self.records.iter().position(|record| {
-                    record.usable && record.name == *name && record.fields == typed
-                }) {
-                    Some(index) => index,
-                    None => {
-                        self.records.push(RecordInfo {
-                            declared: Vec::new(),
-                            name: name.clone(),
-                            fields: typed,
-                            usable: true,
-                        });
-                        self.records.len() - 1
-                    }
-                };
-                Some(ValueType::Record(index as u32))
+                let index = self.constructed_record(name, typed, expr.span());
+                Some(ValueType::Record(index))
             }
             // Collection literals over locals: the whole-program inference
             // cannot see these bindings, so the element type is inferred here.

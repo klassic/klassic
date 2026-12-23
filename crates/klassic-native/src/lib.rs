@@ -1689,6 +1689,7 @@ fn collect_pattern_bindings(pattern: &Pattern, out: &mut HashSet<String>) {
             }
         }
         Pattern::Wildcard { .. }
+        | Pattern::LiteralNull { .. }
         | Pattern::LiteralInt { .. }
         | Pattern::LiteralString { .. }
         | Pattern::LiteralBool { .. } => {}
@@ -2689,6 +2690,7 @@ fn collect_pattern_binding_names(pattern: &Pattern, names: &mut HashSet<String>)
             }
         }
         Pattern::Wildcard { .. }
+        | Pattern::LiteralNull { .. }
         | Pattern::LiteralInt { .. }
         | Pattern::LiteralString { .. }
         | Pattern::LiteralBool { .. } => {}

@@ -992,7 +992,8 @@ impl TypeChecker {
         scrutinee_type: &Type,
     ) -> Result<(), Diagnostic> {
         match pattern {
-            klassic_syntax::Pattern::Wildcard { .. } => Ok(()),
+            klassic_syntax::Pattern::Wildcard { .. }
+            | klassic_syntax::Pattern::LiteralNull { .. } => Ok(()),
             klassic_syntax::Pattern::Variable { name, .. } => {
                 self.declare(
                     name.clone(),
@@ -4776,6 +4777,11 @@ impl TypeChecker {
                 .collect();
             for (argument, (_, expected)) in arguments.iter().zip(schema.fields.iter()) {
                 let expected = substitute_generics(expected, &substitutions);
+                // The declared field says what the parameters of a function are.
+                if matches!(argument, Expr::Lambda { .. }) {
+                    self.check_call_argument(expected, argument)?;
+                    continue;
+                }
                 let actual = self.infer_expr(argument)?;
                 let actual = self.fit(argument, actual, &expected)?;
                 self.match_generic_annotation(
@@ -7268,6 +7274,7 @@ fn pattern_is_irrefutable(pattern: &klassic_syntax::Pattern) -> bool {
 fn literal_pattern_key(pattern: &klassic_syntax::Pattern) -> Option<String> {
     use klassic_syntax::Pattern;
     match pattern {
+        Pattern::LiteralNull { .. } => Some("`null`".to_string()),
         Pattern::LiteralBool { value, .. } => Some(format!("`{value}`")),
         Pattern::LiteralInt { value, .. } => Some(format!("`{value}`")),
         Pattern::LiteralString { value, .. } => Some(format!("`{value:?}`")),

@@ -1,0 +1,33 @@
+import std.result
+import std.list
+import std.option
+record P<'a> { value: 'a; rest: String }
+enum O<a> { case N; case S(v: a) }
+def show(x) = println(x)
+show(Some(#P("t", "q")))
+show(Some(#P(1, "q")))
+val b = Some(#P(1, "q"))
+println(b match { case Some(p) => p.value + 1; case None => 0 })
+println(S(#P(1.5, "q")).toString() + S(#P([1 2], "l")) + S(#P(#P(true, "in"), "o")))
+println([Some(#P(1, "a")), None].size())
+println([S([#P("x", "y")]), N])
+println([S([#P(3, "y")]), N])
+println(Ok(#P(1, "a")))
+println(Ok(#P("b", "a")))
+record Node<'a> { v: 'a; next: Option<Node<'a>> }
+def chain(n: Int): Option<Node<Int>> = { mutable c = None; mutable i = 0; while(i < n) { c = Some(#Node(i, c)); i += 1 }; c }
+def total(c: Option<Node<Int>>): Int = c match { case Some(n) => n.v + total(n.next); case None => 0 }
+println(total(chain(4)))
+record F<'a> { run: (Int) => 'a }
+println(S(#F((n) => n + 1)) match { case S(f) => f.run(1); case N => 0 })
+println(S(#F((n) => "s" + n)) match { case S(f) => f.run(1); case N => "" })
+
+// The declared field says what the parameters of a function are.
+record Both<'a> { f: (Int) => 'a; g: ('a) => 'a; v: 'a }
+val n = 3
+val a = #Both((x) => x + n, (y) => y * 2, 5)
+println(a.g(a.f(1)) + a.v)
+val c = #Both((x) => "k" + x, (y) => y + n, "z")
+println(c.g(c.f(1)) + c.v)
+record H { h: (String) => String }
+println(#H((s) => s + n).h("a"))

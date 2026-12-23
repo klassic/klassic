@@ -1,0 +1,8 @@
+Some(#Parsed(123, +4))
+Some(#Parsed(42, rest))
+None
+Some(#Parsed([1, x, 2], y))
+Some(1)
+Some(q11)
+Some(10)
+1

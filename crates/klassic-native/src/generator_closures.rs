@@ -13,6 +13,8 @@
 //! way is only known once the lambda is compiled, so the program is compiled
 //! again with the names in `must_box` when it was not boxed the first time.
 
+use std::collections::{HashMap, HashSet};
+
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, IntLiteralKind};
 
@@ -160,10 +162,11 @@ impl<M: Machine> Emitter<M> {
             .into_iter()
             .filter(|name| !params.contains(name))
             .collect();
-        // What the functions it calls read of the program's own bindings.
+        // What the functions it calls read of the program's own bindings. What
+        // it reads itself is among its free names, which may have been renamed.
         names.extend(
             self.global_uses
-                .reached_from(params, body)
+                .reached_through_calls(params, body)
                 .iter()
                 .map(|name| global_key(name)),
         );
@@ -191,7 +194,11 @@ impl<M: Machine> Emitter<M> {
             if function {
                 let value = crate::en_ident(&name, body.span());
                 captures.push(Capture {
-                    ty: self.static_type_under(&value, &mut Vec::new(), depth + 1)?,
+                    ty: self.static_type_under(
+                        &value,
+                        &mut super::carried_locals(locals),
+                        depth + 1,
+                    )?,
                     name,
                     source: Source::Function(Box::new(value)),
                 });
@@ -267,12 +274,32 @@ impl<M: Machine> Emitter<M> {
         locals: &[(String, ValueType)],
         depth: u32,
     ) -> Option<ValueType> {
-        let captures = self
+        let mut captures: Vec<(String, ValueType)> = self
             .closure_captures(params, body, locals, depth)?
             .into_iter()
             .map(|capture| (capture.name, capture.ty))
             .collect();
-        let id = self.closure_id(params, body, captures, text);
+        // A carried local, `m#7`, has its own name where the function is built.
+        let mut body = body.clone();
+        let mut names = HashMap::new();
+        for (name, _) in &captures {
+            if let Some((own, _)) = name.split_once('#')
+                && !params.iter().any(|param| param == own)
+                && !captures.iter().any(|(other, _)| other == own)
+            {
+                names.insert(name.clone(), own.to_owned());
+            }
+        }
+        if !names.is_empty() {
+            crate::expr_walk::make_names_unique(&mut body, &names, &mut HashSet::new());
+            for (name, _) in &mut captures {
+                if let Some(own) = names.get(name) {
+                    name.clone_from(own);
+                }
+            }
+            captures.sort_by(|left, right| left.0.cmp(&right.0));
+        }
+        let id = self.closure_id(params, &body, captures, text);
         Some(ValueType::Closure(closure_set(vec![id])))
     }
 
@@ -325,8 +352,9 @@ impl<M: Machine> Emitter<M> {
             Expr::Identifier { name, .. } => {
                 if let Some(index) = self.lookup_lambda(name) {
                     let (params, body) = self.lambdas[index].clone();
+                    let carried = super::carried_locals(locals);
                     return self.in_lambda_scope(index, |emitter| {
-                        emitter.closure_type(&params, &body, FUNCTION_TEXT, &[], depth)
+                        emitter.closure_type(&params, &body, FUNCTION_TEXT, &carried, depth)
                     })?;
                 }
                 let (params, body) = self.lambda_argument(expr)?;
@@ -485,6 +513,92 @@ impl<M: Machine> Emitter<M> {
             index
         });
         ValueType::Closure(closure_set(vec![u32::MAX - index as u32]))
+    }
+
+    /// The type of a generic record some of whose fields hold functions:
+    /// `#Parser((s) => ...)`. What the functions answer with says what the
+    /// record is applied to, and with that its fields can be typed from the
+    /// declaration, to hold any function of their type. Two parsers of an
+    /// `Int` then are of one type, and one can be made of another.
+    pub(super) fn record_of_functions(
+        &mut self,
+        name: &str,
+        fields: &[(String, ValueType)],
+        span: Span,
+    ) -> Option<u32> {
+        fields.iter().find_map(|(_, ty)| functions_of(*ty))?;
+        let declaration = self
+            .generic_records
+            .iter()
+            .find(|record| record.name == name && record.fields.len() == fields.len())?
+            .clone();
+        let params = declaration.params;
+        if params.is_empty() {
+            return None;
+        }
+        let mut solved: Vec<Option<String>> = vec![None; params.len()];
+        for ((_, ty), (_, annotation)) in fields.iter().zip(&declaration.fields) {
+            if function_type_parts(annotation).is_none()
+                && let Some(actual) = self.annotation_of(*ty, span)
+            {
+                solve_arguments(annotation, &actual, &params, &mut solved);
+            }
+        }
+        for ((_, ty), (_, annotation)) in fields.iter().zip(&declaration.fields) {
+            if solved.iter().all(Option::is_some) {
+                break;
+            }
+            let Some((taken, result)) = function_type_parts(annotation) else {
+                continue;
+            };
+            let set = functions_of(*ty)?;
+            let known: Vec<String> = params
+                .iter()
+                .zip(&solved)
+                .map(|(param, argument)| argument.clone().unwrap_or_else(|| param.clone()))
+                .collect();
+            let mut arguments = Vec::with_capacity(taken.len());
+            for param in taken {
+                let text = super::substitute_type_params(param, &params, &known);
+                arguments.push(self.held_type(&text, span)?);
+            }
+            let answer = self.function_result(*ty, set, &arguments, span)?;
+            let actual = self.annotation_of(answer, span)?;
+            solve_arguments(result, &actual, &params, &mut solved);
+        }
+        let arguments: Vec<String> = solved.into_iter().collect::<Option<_>>()?;
+        let text = format!("{name}<{}>", arguments.join(", "));
+        let ValueType::Record(index) = self.held_type(&text, span)? else {
+            return None;
+        };
+        let kept = self.records[index as usize].fields.clone();
+        fields
+            .iter()
+            .zip(&kept)
+            .all(|((_, given), (_, kept))| {
+                functions_of(*given).is_some() == functions_of(*kept).is_some()
+                    && (functions_of(*given).is_some() || self.fits(*given, *kept))
+            })
+            .then_some(index)
+    }
+
+    /// What a function of type `ty`, one of `set`, answers with when given
+    /// arguments of these types.
+    fn function_result(
+        &mut self,
+        ty: ValueType,
+        set: ClosureSet,
+        arguments: &[ValueType],
+        span: Span,
+    ) -> Option<ValueType> {
+        let mut locals = vec![(SELF.to_string(), ty)];
+        let mut passed = Vec::with_capacity(arguments.len());
+        for (at, ty) in arguments.iter().enumerate() {
+            locals.push((open_param(at), *ty));
+            passed.push(crate::en_ident(&open_param(at), span));
+        }
+        let call = self.dispatch(SELF, set, &passed, span);
+        self.static_type_under(&call, &mut locals, 1)
     }
 
     /// The type of a value `__handler` answers with: any function that takes
@@ -916,6 +1030,32 @@ impl<M: Machine> Emitter<M> {
             }
             _ => return None,
         })
+    }
+}
+
+/// Match the type `actual` with `annotation`, which names some of `params`, and
+/// note what they stand for.
+fn solve_arguments(
+    annotation: &str,
+    actual: &str,
+    params: &[String],
+    solved: &mut [Option<String>],
+) {
+    let annotation = annotation.trim().trim_start_matches('#');
+    if let Some(at) = params.iter().position(|param| param == annotation) {
+        solved[at].get_or_insert_with(|| actual.to_string());
+        return;
+    }
+    let (Some((head, wanted)), Some((actual_head, given))) = (
+        super::split_type_arguments(annotation),
+        super::split_type_arguments(actual),
+    ) else {
+        return;
+    };
+    if head == actual_head && wanted.len() == given.len() {
+        for (wanted, given) in wanted.iter().zip(&given) {
+            solve_arguments(wanted, given, params, solved);
+        }
     }
 }
 

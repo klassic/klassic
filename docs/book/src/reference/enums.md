@@ -66,6 +66,18 @@ def weight(t: Tree): Int = t match { case Leaf(n) | Node(_, _, n) => n }
 println(weight(Node(Leaf(1), Leaf(2), 7)))   // 7
 ```
 
+`case null` matches a value that is not there, such as what a map gives for a
+key it does not have. In the arms behind it the value is no longer nullable:
+
+```klassic
+val ages = %["ann": 40]
+def age(name: String): String = ages.get(name) match {
+  case null => "unknown"
+  case n => toString(n + 1)
+}
+println(age("ann") + " " + age("bob"))   // 41 unknown
+```
+
 ## Lists
 
 A list matches `[]`, a pattern for each of its elements, or patterns for the

@@ -207,6 +207,15 @@ impl GlobalUses {
     /// The globals running a function of these parameters can reach, in a
     /// fixed order. A parameter hides the program binding of its name.
     pub(super) fn reached_from(&self, params: &[String], body: &Expr) -> Vec<String> {
+        self.reached(params, body, true)
+    }
+
+    /// Like `reached_from`, without the globals only `body` itself reads.
+    pub(super) fn reached_through_calls(&self, params: &[String], body: &Expr) -> Vec<String> {
+        self.reached(params, body, false)
+    }
+
+    fn reached(&self, params: &[String], body: &Expr, directly: bool) -> Vec<String> {
         if self.names.is_empty() {
             return Vec::new();
         }
@@ -216,7 +225,9 @@ impl GlobalUses {
         }
         let mut reached: HashSet<&String> = HashSet::new();
         for name in &mentioned {
-            reached.extend(self.names.get(name));
+            if directly {
+                reached.extend(self.names.get(name));
+            }
             reached.extend(self.used_through(name).into_iter().flatten());
         }
         let mut reached: Vec<String> = reached.into_iter().cloned().collect();
