@@ -2,7 +2,7 @@ module std.encoding
 
 // Bytes as text: hexadecimal and Base64 (RFC 4648).
 
-val hexDigits = "0123456789abcdef"
+private val hexDigits = "0123456789abcdef"
 
 def toHex(bytes: Array<Byte>): String = {
   val parts: Array<String> = Array#empty()
@@ -13,7 +13,7 @@ def toHex(bytes: Array<Byte>): String = {
   join(Array#toList(parts), "")
 }
 
-def hexDigit(text: String, i: Int): Int = {
+private def hexDigit(text: String, i: Int): Int = {
   val c = String#byteAt(text, i)
   if(48 <= c && c <= 57) c - 48
   else if(97 <= c && c <= 102) c - 87
@@ -34,11 +34,11 @@ def fromHex(text: String): Array<Byte> = {
   bytes
 }
 
-val base64Digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+private val base64Digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
-val base64UrlDigits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+private val base64UrlDigits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
-def encodeBase64(bytes: Array<Byte>, digits: String, padded: Boolean): String = {
+private def encodeBase64(bytes: Array<Byte>, digits: String, padded: Boolean): String = {
   val n = Array#size(bytes)
   def at(i: Int): Int = if(i < n) int(bytes[i]) else 0
   def digit(value: Int): String = String#byteSlice(digits, value & 63, (value & 63) + 1)
@@ -61,7 +61,7 @@ def toBase64(bytes: Array<Byte>): String = encodeBase64(bytes, base64Digits, tru
 // With `-` and `_` for `+` and `/`, and without padding.
 def toBase64Url(bytes: Array<Byte>): String = encodeBase64(bytes, base64UrlDigits, false)
 
-def base64Digit(text: String, i: Int): Int = {
+private def base64Digit(text: String, i: Int): Int = {
   val c = String#byteAt(text, i)
   if(65 <= c && c <= 90) c - 65
   else if(97 <= c && c <= 122) c - 71

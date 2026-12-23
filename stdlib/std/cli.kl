@@ -18,7 +18,7 @@ def option(args: List<String>, name: String): String? = if(isEmpty(args)) null e
 // clever about pairing flags with values — callers that need the
 // distinction should use `flag(args, name)` / `option(args, name)`
 // on the original arg list directly.
-def isFlagToken(tok: String): Boolean = if((length(tok) < 2)) false else if((substring(tok, 0, 2) == "--")) true else false
+private def isFlagToken(tok: String): Boolean = if((length(tok) < 2)) false else if((substring(tok, 0, 2) == "--")) true else false
 
 // The first fold keeps the non-flag tokens in reverse, the second turns
 // them back around.

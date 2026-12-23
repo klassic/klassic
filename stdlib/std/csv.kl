@@ -15,11 +15,11 @@ module std.csv
 // The byte at `i`, or -1 past the end. Every character with a meaning in CSV
 // is one byte that never occurs inside another character: 34 is a quote, 44 a
 // comma, 10 and 13 are the line breaks.
-def csvByte(text: String, i: Int): Int = if(i < String#byteLength(text)) String#byteAt(text, i) else -1
+private def csvByte(text: String, i: Int): Int = if(i < String#byteLength(text)) String#byteAt(text, i) else -1
 
 // Where the record starting at `from` ends: the index of the first line
 // break outside quotes, or the end of the text.
-def csvRecordEnd(text: String, from: Int): Int = {
+private def csvRecordEnd(text: String, from: Int): Int = {
   val n = String#byteLength(text)
   mutable i = from
   mutable quoted = false
@@ -41,7 +41,7 @@ def csvRecordEnd(text: String, from: Int): Int = {
 
 // The index of the quote that closes a quoted field whose content starts
 // at `from` (a doubled `""` is skipped), or `end` if it is never closed.
-def csvClosingQuote(text: String, from: Int, end: Int): Int = {
+private def csvClosingQuote(text: String, from: Int, end: Int): Int = {
   mutable i = from
   mutable found = end
   while(i < end) {
@@ -60,7 +60,7 @@ def csvClosingQuote(text: String, from: Int, end: Int): Int = {
 }
 
 // The index of the next comma at or after `from`, or `end`.
-def csvNextComma(text: String, from: Int, end: Int): Int = {
+private def csvNextComma(text: String, from: Int, end: Int): Int = {
   mutable i = from
   mutable found = end
   while(i < end) {
@@ -76,7 +76,7 @@ def csvNextComma(text: String, from: Int, end: Int): Int = {
 
 // The fields of the record in `text[from, end)`. Built with a loop, so
 // a long record does not cost stack.
-def csvFields(text: String, from: Int, end: Int): List<String> = {
+private def csvFields(text: String, from: Int, end: Int): List<String> = {
   mutable reversed: List<String> = []
   mutable i = from
   mutable more = true
@@ -99,7 +99,7 @@ def csvFields(text: String, from: Int, end: Int): List<String> = {
   fields
 }
 
-def csvRecords(text: String, from: Int): List<List<String>> =
+private def csvRecords(text: String, from: Int): List<List<String>> =
   if(from >= String#byteLength(text)) [] else {
     val stop = csvRecordEnd(text, from)
     val end = if((stop > from) && (csvByte(text, stop - 1) == 13)) stop - 1 else stop
@@ -108,7 +108,7 @@ def csvRecords(text: String, from: Int): List<List<String>> =
 
 // The start of field `index` (0-based) in the record `text[from, end)`,
 // or -1 when the record has fewer fields.
-def csvFieldStart(text: String, from: Int, end: Int, index: Int): Int = {
+private def csvFieldStart(text: String, from: Int, end: Int, index: Int): Int = {
   mutable i = from
   mutable k = 0
   mutable found = -1
@@ -132,7 +132,7 @@ def csvFieldStart(text: String, from: Int, end: Int, index: Int): Int = {
 }
 
 // The value of the field that starts at `start` in `text[.., end)`.
-def csvFieldValue(text: String, start: Int, end: Int): String =
+private def csvFieldValue(text: String, start: Int, end: Int): String =
   if(csvByte(text, start) == 34)
     replaceAll(String#byteSlice(text, start + 1, csvClosingQuote(text, start + 1, end)), "\"\"", "\"")
   else String#byteSlice(text, start, csvNextComma(text, start, end))

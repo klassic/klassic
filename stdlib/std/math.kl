@@ -70,7 +70,7 @@ def isPrime(n: Int): Boolean =
   else if((mod(n, 2) == 0)) false
   else isPrimeHelper(n, 3)
 
-def isPrimeHelper(n: Int, divisor: Int): Boolean =
+private def isPrimeHelper(n: Int, divisor: Int): Boolean =
   if((divisor * divisor > n)) true
   else if((mod(n, divisor) == 0)) false
   else isPrimeHelper(n, divisor + 2)

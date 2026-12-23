@@ -18,11 +18,11 @@ module std.random
 //   println(between(r, 10, 20))
 
 // The modulus, 2^31 - 1.
-def randomModulus(): Int = 2147483647
+private def randomModulus(): Int = 2147483647
 
-def randomRem(n: Int, m: Int): Int = n - (n / m) * m
+private def randomRem(n: Int, m: Int): Int = n - (n / m) * m
 
-def randomRemLong(n: Long): Int = {
+private def randomRemLong(n: Long): Int = {
   val m = long(randomModulus())
   int(n - (n / m) * m)
 }

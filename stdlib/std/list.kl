@@ -11,9 +11,9 @@ module std.list
 def reverse(xs: List<'a>): List<'a> = foldLeft(xs)([])((acc, x) => cons(x)(acc))
 
 // `xs` turned around, in front of `ys`.
-def reverseOnto(xs: List<'a>, ys: List<'a>): List<'a> = foldLeft(xs)(ys)((acc, x) => cons(x)(acc))
+private def reverseOnto(xs: List<'a>, ys: List<'a>): List<'a> = foldLeft(xs)(ys)((acc, x) => cons(x)(acc))
 
-def rangeOnto(start: Int, end: Int, acc: List<Int>): List<Int> =
+private def rangeOnto(start: Int, end: Int, acc: List<Int>): List<Int> =
   if(start >= end) acc else rangeOnto(start, end - 1, cons(end - 1)(acc))
 
 // The integers from `start` up to but not including `end`.
@@ -21,7 +21,7 @@ def range(start: Int, end: Int): List<Int> = rangeOnto(start, end, [])
 
 def rangeInclusive(start: Int, end: Int): List<Int> = if(start > end) [] else rangeOnto(start, end, [end])
 
-def takeOnto(xs: List<'a>, n: Int, acc: List<'a>): List<'a> =
+private def takeOnto(xs: List<'a>, n: Int, acc: List<'a>): List<'a> =
   if(n <= 0) acc else if(isEmpty(xs)) acc else takeOnto(tail(xs), n - 1, cons(head(xs))(acc))
 
 // The first `n` elements, or all when there are fewer.
@@ -40,7 +40,7 @@ def all(xs: List<'a>, p: ('a) => Boolean): Boolean = if(isEmpty(xs)) true else i
 
 def count(xs: List<'a>, p: ('a) => Boolean): Int = foldLeft(xs)(0)((acc, x) => if(p(x)) acc + 1 else acc)
 
-def replicateOnto(n: Int, x: 'a, acc: List<'a>): List<'a> =
+private def replicateOnto(n: Int, x: 'a, acc: List<'a>): List<'a> =
   if(n <= 0) acc else replicateOnto(n - 1, x, cons(x)(acc))
 
 def replicate(n: Int, x: 'a): List<'a> = replicateOnto(n, x, [])
@@ -70,7 +70,7 @@ def flatMap(xs: List<'a>, f: ('a) => List<'b>): List<'b> =
 // builtin; this is the list form.)
 def contains(xs: List<'a>, x: 'a): Boolean = if(isEmpty(xs)) false else if(head(xs) == x) true else contains(tail(xs), x)
 
-def indexOfFrom(xs: List<'a>, x: 'a, i: Int): Int = if(isEmpty(xs)) (0 - 1) else if(head(xs) == x) i else indexOfFrom(tail(xs), x, i + 1)
+private def indexOfFrom(xs: List<'a>, x: 'a, i: Int): Int = if(isEmpty(xs)) (0 - 1) else if(head(xs) == x) i else indexOfFrom(tail(xs), x, i + 1)
 
 // The index of the first element equal to `x`, or -1 if absent.
 def indexOf(xs: List<'a>, x: 'a): Int = indexOfFrom(xs, x, 0)
@@ -86,7 +86,7 @@ def flatten(xss: List<List<'a>>): List<'a> = reverse(foldLeft(xss)([])((acc, xs)
 
 // ---------- takeWhile / dropWhile -------------------------------------------
 
-def takeWhileOnto(xs: List<'a>, p: ('a) => Boolean, acc: List<'a>): List<'a> =
+private def takeWhileOnto(xs: List<'a>, p: ('a) => Boolean, acc: List<'a>): List<'a> =
   if(isEmpty(xs)) acc
   else if(p(head(xs))) takeWhileOnto(tail(xs), p, cons(head(xs))(acc))
   else acc
@@ -103,7 +103,7 @@ def dropWhile(xs: List<'a>, p: ('a) => Boolean): List<'a> =
 // ---------- zipWithIndex ----------------------------------------------------
 
 // The pairs of `xs`, numbered from `i`, last one first, in front of `acc`.
-def zipWithIndexOnto(xs: List<'a>, i: Int, acc: List<{ item: 'a; index: Int }>): List<{ item: 'a; index: Int }> =
+private def zipWithIndexOnto(xs: List<'a>, i: Int, acc: List<{ item: 'a; index: Int }>): List<{ item: 'a; index: Int }> =
   if(isEmpty(xs)) acc
   else zipWithIndexOnto(tail(xs), i + 1, cons(record { item: head(xs); index: i })(acc))
 
@@ -127,7 +127,7 @@ def largest(xs) = foldLeft(tail(xs))(head(xs))((a, b) => if(a >= b) a else b)
 
 // ---------- chunk -----------------------------------------------------------
 
-def chunkOnto(xs: List<'a>, n: Int, acc: List<List<'a>>): List<List<'a>> =
+private def chunkOnto(xs: List<'a>, n: Int, acc: List<List<'a>>): List<List<'a>> =
   if(isEmpty(xs)) acc
   else chunkOnto(drop(xs, n), n, cons(take(xs, n))(acc))
 
@@ -177,25 +177,25 @@ def foldRight(xs: List<'a>, init: 'b, f: ('a, 'b) => 'b): 'b = foldLeft(reverse(
 
 // Merge two lists sorted by `key` in front of `acc`, reversed. `ys` holds the
 // later elements: of equal keys, the ones in `xs` come first going up.
-def mergeUpBy(xs, ys, key, acc) =
+private def mergeUpBy(xs, ys, key, acc) =
   if(isEmpty(xs)) reverseOnto(ys, acc)
   else if(isEmpty(ys)) reverseOnto(xs, acc)
   else if(key(head(ys)) < key(head(xs))) mergeUpBy(xs, tail(ys), key, cons(head(ys))(acc))
   else mergeUpBy(tail(xs), ys, key, cons(head(xs))(acc))
 
 // Sort the first `n` elements of `xs` by the value `key` returns.
-def sortFirstBy(xs, n, key) =
+private def sortFirstBy(xs, n, key) =
   if(n <= 1) take(xs, n)
   else reverse(mergeUpBy(sortFirstBy(xs, n / 2, key), sortFirstBy(drop(xs, n / 2), n - n / 2, key), key, []))
 
 // The same with a function that says which of two elements comes first.
-def mergeUpWith(xs, ys, before, acc) =
+private def mergeUpWith(xs, ys, before, acc) =
   if(isEmpty(xs)) reverseOnto(ys, acc)
   else if(isEmpty(ys)) reverseOnto(xs, acc)
   else if(before(head(ys), head(xs))) mergeUpWith(xs, tail(ys), before, cons(head(ys))(acc))
   else mergeUpWith(tail(xs), ys, before, cons(head(xs))(acc))
 
-def sortFirstWith(xs, n, before) =
+private def sortFirstWith(xs, n, before) =
   if(n <= 1) take(xs, n)
   else reverse(mergeUpWith(sortFirstWith(xs, n / 2, before), sortFirstWith(drop(xs, n / 2), n - n / 2, before), before, []))
 
@@ -213,7 +213,7 @@ def sortBy(xs, key) = sortFirstBy(xs, size(xs), key)
 
 // ---------- zip -------------------------------------------------------------
 
-def zipOnto(xs: List<'a>, ys: List<'b>, acc: List<('a, 'b)>): List<('a, 'b)> =
+private def zipOnto(xs: List<'a>, ys: List<'b>, acc: List<('a, 'b)>): List<('a, 'b)> =
   if(isEmpty(xs)) acc
   else if(isEmpty(ys)) acc
   else zipOnto(tail(xs), tail(ys), cons((head(xs), head(ys)))(acc))
@@ -233,7 +233,7 @@ def partition(xs: List<'a>, p: ('a) => Boolean): (List<'a>, List<'a>) =
 
 // ---------- groupBy ---------------------------------------------------------
 
-def addToGroup(groups: Map<'k, List<'a>>, k: 'k, x: 'a): Map<'k, List<'a>> =
+private def addToGroup(groups: Map<'k, List<'a>>, k: 'k, x: 'a): Map<'k, List<'a>> =
   if(Map#containsKey(groups, k)) Map#put(groups, k, cons(x)(groups[k]))
   else Map#put(groups, k, [x])
 

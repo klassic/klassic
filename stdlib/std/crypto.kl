@@ -90,11 +90,11 @@ def hkdfExpand(key: Array<Byte>, info: Array<Byte>, count: Int): Array<Byte> = {
 // ---------- ChaCha20-Poly1305 (RFC 8439) --------------------------------------------
 
 // The four bytes at `i`, lowest first.
-def crypto32(bytes: Array<Byte>, i: Int): Long =
+private def crypto32(bytes: Array<Byte>, i: Int): Long =
   long(bytes[i]) | (long(bytes[i + 1]) << 8) | (long(bytes[i + 2]) << 16) | (long(bytes[i + 3]) << 24)
 
 // The 16 words of block `counter` into `out`.
-def chachaBlock(key: Array<Long>, counter: Long, nonce: Array<Long>, out: Array<Long>): Unit = {
+private def chachaBlock(key: Array<Long>, counter: Long, nonce: Array<Long>, out: Array<Long>): Unit = {
   val mask = 4294967295L
   mutable a0 = 1634760805L
   mutable a1 = 857760878L
@@ -231,7 +231,7 @@ def chachaBlock(key: Array<Long>, counter: Long, nonce: Array<Long>, out: Array<
 }
 
 // `count` bytes of `text` from `from` on, encrypted or decrypted, with blocks from 1 on.
-def chachaApply(key: Array<Long>, nonce: Array<Long>, text: Array<Byte>, from: Int, count: Int): Array<Byte> = {
+private def chachaApply(key: Array<Long>, nonce: Array<Long>, text: Array<Byte>, from: Int, count: Int): Array<Byte> = {
   if(count == 0) return Array#empty()
   val result: Array<Byte> = Array#new(count, 0BY)
   val block: Array<Long> = Array#new(16, 0L)
@@ -259,7 +259,7 @@ def chachaApply(key: Array<Long>, nonce: Array<Long>, text: Array<Byte>, from: I
 // Poly1305 of `extra` and of `count` bytes of `text` from `from` on, each
 // filled up to 16 bytes, and of their lengths. The numbers have five parts of
 // 26 bits.
-def polyTag(key: Array<Long>, nonce: Array<Long>, extra: Array<Byte>, text: Array<Byte>, from: Int, count: Int): Array<Byte> = {
+private def polyTag(key: Array<Long>, nonce: Array<Long>, extra: Array<Byte>, text: Array<Byte>, from: Int, count: Int): Array<Byte> = {
   val mask = 67108863L
   val block: Array<Long> = Array#new(16, 0L)
   chachaBlock(key, 0L, nonce, block)
@@ -370,7 +370,7 @@ def polyTag(key: Array<Long>, nonce: Array<Long>, extra: Array<Byte>, text: Arra
   tag
 }
 
-def chachaWords(bytes: Array<Byte>): Array<Long> = {
+private def chachaWords(bytes: Array<Byte>): Array<Long> = {
   val words: Array<Long> = Array#empty()
   mutable i = 0
   while(i < bytes.size()) {
@@ -408,7 +408,7 @@ def chachaOpen(key: Array<Byte>, nonce: Array<Byte>, extra: Array<Byte>, sealed:
 // no tables, which would tell the key to whoever can watch the cache.
 
 // The products of 64 pairs of elements of the field with 256 elements.
-def aesMultiply(a: Array<Long>, b: Array<Long>, out: Array<Long>): Unit = {
+private def aesMultiply(a: Array<Long>, b: Array<Long>, out: Array<Long>): Unit = {
   val a0 = a[0]
   val a1 = a[1]
   val a2 = a[2]
@@ -451,7 +451,7 @@ def aesMultiply(a: Array<Long>, b: Array<Long>, out: Array<Long>): Unit = {
 }
 
 // The squares, `times` times over.
-def aesSquare(a: Array<Long>, times: Int, out: Array<Long>): Unit = {
+private def aesSquare(a: Array<Long>, times: Int, out: Array<Long>): Unit = {
   mutable i = 0
   while(i < 8) {
     out[i] = a[i]
@@ -481,7 +481,7 @@ def aesSquare(a: Array<Long>, times: Int, out: Array<Long>): Unit = {
 
 // Replace every byte by its value in the S-box: its inverse, which is its
 // 254th power, and then a fixed mixture of the bits.
-def aesSubstitute(s: Array<Long>): Unit = {
+private def aesSubstitute(s: Array<Long>): Unit = {
   val x2: Array<Long> = Array#new(8, 0L)
   val x3: Array<Long> = Array#new(8, 0L)
   val x12: Array<Long> = Array#new(8, 0L)
@@ -504,7 +504,7 @@ def aesSubstitute(s: Array<Long>): Unit = {
   }
 }
 
-def aesShiftRows(s: Array<Long>): Unit = {
+private def aesShiftRows(s: Array<Long>): Unit = {
   mutable i = 0
   while(i < 8) {
     val x = s[i]
@@ -514,7 +514,7 @@ def aesShiftRows(s: Array<Long>): Unit = {
   }
 }
 
-def aesMixColumns(s: Array<Long>): Unit = {
+private def aesMixColumns(s: Array<Long>): Unit = {
   val once: Array<Long> = Array#new(8, 0L)
   val sum: Array<Long> = Array#new(8, 0L)
   mutable i = 0
@@ -539,7 +539,7 @@ def aesMixColumns(s: Array<Long>): Unit = {
 }
 
 // The 64 bytes at `from` as eight words, and back.
-def aesPack(bytes: Array<Byte>, from: Int, s: Array<Long>): Unit = {
+private def aesPack(bytes: Array<Byte>, from: Int, s: Array<Long>): Unit = {
   mutable bit = 0
   while(bit < 8) {
     mutable word = 0L
@@ -553,7 +553,7 @@ def aesPack(bytes: Array<Byte>, from: Int, s: Array<Long>): Unit = {
   }
 }
 
-def aesUnpack(s: Array<Long>, bytes: Array<Byte>): Unit = {
+private def aesUnpack(s: Array<Long>, bytes: Array<Byte>): Unit = {
   val s0 = s[0]
   val s1 = s[1]
   val s2 = s[2]
@@ -571,7 +571,7 @@ def aesUnpack(s: Array<Long>, bytes: Array<Byte>): Unit = {
 }
 
 // The eleven round keys, eight words each.
-def aesKeys(key: Array<Byte>): Array<Long> = {
+private def aesKeys(key: Array<Byte>): Array<Long> = {
   val bytes: Array<Byte> = Array#empty()
   cryptoAppend(bytes, key)
   val s: Array<Long> = Array#new(8, 0L)
@@ -614,7 +614,7 @@ def aesKeys(key: Array<Byte>): Array<Long> = {
   keys
 }
 
-def aesAddKey(s: Array<Long>, keys: Array<Long>, round: Int): Unit = {
+private def aesAddKey(s: Array<Long>, keys: Array<Long>, round: Int): Unit = {
   mutable i = 0
   while(i < 8) {
     s[i] = s[i] ^ keys[8 * round + i]
@@ -623,7 +623,7 @@ def aesAddKey(s: Array<Long>, keys: Array<Long>, round: Int): Unit = {
 }
 
 // Encrypt the four blocks in `blocks`.
-def aesBlocks(keys: Array<Long>, blocks: Array<Byte>): Unit = {
+private def aesBlocks(keys: Array<Long>, blocks: Array<Byte>): Unit = {
   val s: Array<Long> = Array#new(8, 0L)
   aesPack(blocks, 0, s)
   aesAddKey(s, keys, 0)
@@ -639,7 +639,7 @@ def aesBlocks(keys: Array<Long>, blocks: Array<Byte>): Unit = {
 }
 
 // `count` bytes of `text` from `from` on, with the blocks from `counter` on.
-def aesApply(keys: Array<Long>, nonce: Array<Byte>, counter: Int, text: Array<Byte>, from: Int, count: Int): Array<Byte> = {
+private def aesApply(keys: Array<Long>, nonce: Array<Byte>, counter: Int, text: Array<Byte>, from: Int, count: Int): Array<Byte> = {
   if(count == 0) return Array#empty()
   val result: Array<Byte> = Array#new(count, 0BY)
   val blocks: Array<Byte> = Array#new(64, 0BY)
@@ -672,7 +672,7 @@ def aesApply(keys: Array<Long>, nonce: Array<Byte>, counter: Int, text: Array<By
 }
 
 // The eight bytes at `i` of `bytes`, highest first, with zeros from `end` on.
-def ghashWord(bytes: Array<Byte>, i: Int, end: Int): Long = {
+private def ghashWord(bytes: Array<Byte>, i: Int, end: Int): Long = {
   mutable word = 0L
   mutable j = i
   while(j < i + 8) {
@@ -682,7 +682,7 @@ def ghashWord(bytes: Array<Byte>, i: Int, end: Int): Long = {
   word
 }
 
-def gcmTag(keys: Array<Long>, nonce: Array<Byte>, extra: Array<Byte>, text: Array<Byte>, from: Int, count: Int): Array<Byte> = {
+private def gcmTag(keys: Array<Long>, nonce: Array<Byte>, extra: Array<Byte>, text: Array<Byte>, from: Int, count: Int): Array<Byte> = {
   val zeros: Array<Byte> = Array#new(64, 0BY)
   aesBlocks(keys, zeros)
   // The hash key times every power of x.
@@ -800,7 +800,7 @@ def bigBytes(number: Array<Long>, count: Int): Array<Byte> = {
   bytes
 }
 
-def bigCopy(a: Array<Long>): Array<Long> = {
+private def bigCopy(a: Array<Long>): Array<Long> = {
   val copy: Array<Long> = Array#empty()
   mutable i = 0
   while(i < a.size()) {
@@ -811,7 +811,7 @@ def bigCopy(a: Array<Long>): Array<Long> = {
 }
 
 // Whether a < b. For numbers that are no secret.
-def bigLess(a: Array<Long>, b: Array<Long>): Boolean = {
+private def bigLess(a: Array<Long>, b: Array<Long>): Boolean = {
   mutable i = a.size() - 1
   while(i >= 0) {
     if(a[i] != b[i]) return a[i] < b[i]
@@ -820,7 +820,7 @@ def bigLess(a: Array<Long>, b: Array<Long>): Boolean = {
   false
 }
 
-def bigIsZero(a: Array<Long>): Boolean = {
+private def bigIsZero(a: Array<Long>): Boolean = {
   mutable all = 0L
   mutable i = 0
   while(i < a.size()) {
@@ -866,7 +866,7 @@ def modAdd(m: #CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> = {
   sum
 }
 
-def modSubtract(m: #CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> = {
+private def modSubtract(m: #CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> = {
   val n = m.n
   val size = n.size()
   val result: Array<Long> = Array#new(size, 0L)
@@ -923,7 +923,7 @@ def modMultiply(m: #CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> 
 }
 
 // For an odd modulus that uses its highest part.
-def cryptoModulus(n: Array<Long>): #CryptoModulus = {
+private def cryptoModulus(n: Array<Long>): #CryptoModulus = {
   // Each step doubles the number of correct bits.
   mutable x = 1L
   mutable i = 0
@@ -948,14 +948,14 @@ def cryptoModulus(n: Array<Long>): #CryptoModulus = {
 
 def modEnter(m: #CryptoModulus, a: Array<Long>): Array<Long> = modMultiply(m, a, m.square)
 
-def modLeave(m: #CryptoModulus, a: Array<Long>): Array<Long> = {
+private def modLeave(m: #CryptoModulus, a: Array<Long>): Array<Long> = {
   val one: Array<Long> = Array#new(a.size(), 0L)
   one[0] = 1L
   modMultiply(m, a, one)
 }
 
 // `base` to the power of `exponent`, highest byte first and no secret.
-def modPower(m: #CryptoModulus, base: Array<Long>, exponent: Array<Byte>): Array<Long> = {
+private def modPower(m: #CryptoModulus, base: Array<Long>, exponent: Array<Byte>): Array<Long> = {
   mutable result = m.one
   foreach(byte in exponent) {
     mutable bit = 7
@@ -970,7 +970,7 @@ def modPower(m: #CryptoModulus, base: Array<Long>, exponent: Array<Byte>): Array
 
 // The same for a secret exponent, whose length alone may show. Four bits at a
 // time choose among sixteen powers, and all sixteen are read.
-def modSecretPower(m: #CryptoModulus, base: Array<Long>, exponent: Array<Byte>): Array<Long> = {
+private def modSecretPower(m: #CryptoModulus, base: Array<Long>, exponent: Array<Byte>): Array<Long> = {
   val powers: Array<Array<Long>> = Array#fromList([m.one])
   while(powers.size() < 16) { powers.push(modMultiply(m, powers[powers.size() - 1], base)) }
   mutable result = m.one
@@ -988,7 +988,7 @@ def modSecretPower(m: #CryptoModulus, base: Array<Long>, exponent: Array<Byte>):
 }
 
 // `numbers[secret]`, without a place in memory that tells which it was.
-def bigChoose(numbers: Array<Array<Long>>, secret: Int): Array<Long> = {
+private def bigChoose(numbers: Array<Array<Long>>, secret: Int): Array<Long> = {
   val chosen: Array<Long> = Array#new(numbers[0].size(), 0L)
   mutable i = 0
   while(i < numbers.size()) {
@@ -1006,7 +1006,7 @@ def bigChoose(numbers: Array<Array<Long>>, secret: Int): Array<Long> = {
 }
 
 // 1 / a for a prime modulus: a to the power of the modulus less 2.
-def modInvert(m: #CryptoModulus, a: Array<Long>): Array<Long> = {
+private def modInvert(m: #CryptoModulus, a: Array<Long>): Array<Long> = {
   val size = m.n.size()
   val less: Array<Long> = Array#new(size, 0L)
   mutable borrow = -2L
@@ -1022,7 +1022,7 @@ def modInvert(m: #CryptoModulus, a: Array<Long>): Array<Long> = {
 
 // ---------- X25519 (RFC 7748) --------------------------------------------------------
 
-def cryptoReversed(bytes: Array<Byte>): Array<Byte> = {
+private def cryptoReversed(bytes: Array<Byte>): Array<Byte> = {
   val result: Array<Byte> = Array#empty()
   mutable i = bytes.size() - 1
   while(i >= 0) {
@@ -1083,7 +1083,7 @@ def x25519(scalar: Array<Byte>, u: Array<Byte>): Array<Byte> = {
 }
 
 // Exchange `a` and `b` where `mask` is all ones, not where it is zero.
-def modExchange(a: Array<Long>, b: Array<Long>, mask: Long): Unit = {
+private def modExchange(a: Array<Long>, b: Array<Long>, mask: Long): Unit = {
   mutable i = 0
   while(i < a.size()) {
     val difference = (a[i] ^ b[i]) & mask
@@ -1128,7 +1128,7 @@ def cryptoBits(bytes: Array<Byte>): Int = {
 
 // `signature` to the power of the public `exponent`, as many bytes as the
 // modulus has, or none for a key or a signature that cannot be right.
-def rsaPublic(modulus: Array<Byte>, exponent: Array<Byte>, signature: Array<Byte>): Array<Byte> = {
+private def rsaPublic(modulus: Array<Byte>, exponent: Array<Byte>, signature: Array<Byte>): Array<Byte> = {
   val n = cryptoStrip(modulus)
   val e = cryptoStrip(exponent)
   val bits = cryptoBits(n)
@@ -1164,7 +1164,7 @@ def rsaVerify(modulus: Array<Byte>, exponent: Array<Byte>, bits: Int, message: A
 }
 
 // MGF1: `count` bytes that follow from `start`.
-def cryptoMask(bits: Int, start: Array<Byte>, count: Int): Array<Byte> = {
+private def cryptoMask(bits: Int, start: Array<Byte>, count: Int): Array<Byte> = {
   val mask: Array<Byte> = Array#empty()
   mutable counter = 0
   while(mask.size() < count) {
@@ -1221,7 +1221,7 @@ record EcCurve { bytes: Int; p: #CryptoModulus; n: #CryptoModulus; b: Array<Long
 // A point as (X / Z^2, Y / Z^3); Z is 0 for the one at infinity.
 record EcPoint { x: Array<Long>; y: Array<Long>; z: Array<Long> }
 
-def ecHex(text: String, parts: Int): Array<Long> = {
+private def ecHex(text: String, parts: Int): Array<Long> = {
   val bytes: Array<Byte> = Array#empty()
   mutable i = 0
   while(i < String#byteLength(text)) {
@@ -1233,7 +1233,7 @@ def ecHex(text: String, parts: Int): Array<Long> = {
   bigOf(bytes, parts)
 }
 
-def ecCurve(bytes: Int, p: String, n: String, b: String, x: String, y: String): #EcCurve = {
+private def ecCurve(bytes: Int, p: String, n: String, b: String, x: String, y: String): #EcCurve = {
   val parts = (8 * bytes + 29) / 30
   val field = cryptoModulus(ecHex(p, parts))
   val order = cryptoModulus(ecHex(n, parts))
@@ -1254,7 +1254,7 @@ def curveP384(): #EcCurve = ecCurve(48,
   "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
   "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")
 
-def ecDouble(p: #CryptoModulus, a: #EcPoint): #EcPoint = {
+private def ecDouble(p: #CryptoModulus, a: #EcPoint): #EcPoint = {
   if(bigIsZero(a.z)) return a
   val zz = modMultiply(p, a.z, a.z)
   val yy = modMultiply(p, a.y, a.y)
@@ -1272,7 +1272,7 @@ def ecDouble(p: #CryptoModulus, a: #EcPoint): #EcPoint = {
   #EcPoint(x, y, modAdd(p, yz, yz))
 }
 
-def ecAdd(p: #CryptoModulus, a: #EcPoint, b: #EcPoint): #EcPoint = {
+private def ecAdd(p: #CryptoModulus, a: #EcPoint, b: #EcPoint): #EcPoint = {
   if(bigIsZero(a.z)) return b
   if(bigIsZero(b.z)) return a
   val za = modMultiply(p, a.z, a.z)
@@ -1290,7 +1290,7 @@ def ecAdd(p: #CryptoModulus, a: #EcPoint, b: #EcPoint): #EcPoint = {
   #EcPoint(x, y, modMultiply(p, h, modMultiply(p, a.z, b.z)))
 }
 
-def ecIsOn(c: #EcCurve, x: Array<Long>, y: Array<Long>): Boolean = {
+private def ecIsOn(c: #EcCurve, x: Array<Long>, y: Array<Long>): Boolean = {
   val p = c.p
   val cube = modMultiply(p, modMultiply(p, x, x), x)
   val right = modAdd(p, modSubtract(p, cube, modAdd(p, x, modAdd(p, x, x))), c.b)
@@ -1355,7 +1355,7 @@ def ecdsaVerify(c: #EcCurve, key: Array<Byte>, hash: Array<Byte>, r: Array<Byte>
 // formula adds any two of them, equal or not, so that nothing shows in the way
 // the computation goes: algorithm 4 of Renes, Costello and Batina, "Complete
 // addition formulas for prime order elliptic curves".
-def ecSecretAdd(c: #EcCurve, a: #EcPoint, b: #EcPoint): #EcPoint = {
+private def ecSecretAdd(c: #EcCurve, a: #EcPoint, b: #EcPoint): #EcPoint = {
   val p = c.p
   val xx = modMultiply(p, a.x, b.x)
   val yy = modMultiply(p, a.y, b.y)
@@ -1380,7 +1380,7 @@ def ecSecretAdd(c: #EcCurve, a: #EcPoint, b: #EcPoint): #EcPoint = {
 
 // The product of the secret number `scalar`, `c.bytes` bytes, and a point: its
 // two coordinates, or none if it is the point at infinity.
-def ecSecretMultiply(c: #EcCurve, scalar: Array<Byte>, x: Array<Long>, y: Array<Long>): Array<Array<Byte>> = {
+private def ecSecretMultiply(c: #EcCurve, scalar: Array<Byte>, x: Array<Long>, y: Array<Long>): Array<Array<Byte>> = {
   val p = c.p
   val zero: Array<Long> = Array#new(p.n.size(), 0L)
   val point = #EcPoint(x, y, p.one)
@@ -1509,7 +1509,7 @@ def ecdsaSign(key: Array<Byte>, message: Array<Byte>): Array<Array<Byte>> = {
 record RsaKey { n: Array<Byte>; e: Array<Byte>; p: Array<Byte>; q: Array<Byte>; dp: Array<Byte>; dq: Array<Byte>; inverse: Array<Byte> }
 
 // `number` to the power of `exponent`, modulo the secret prime `m`.
-def rsaHalf(m: #CryptoModulus, number: Array<Long>, exponent: Array<Byte>): Array<Long> = {
+private def rsaHalf(m: #CryptoModulus, number: Array<Long>, exponent: Array<Byte>): Array<Long> = {
   val parts = m.n.size()
   // number = low + high * R
   val low: Array<Long> = Array#new(parts, 0L)
@@ -1524,7 +1524,7 @@ def rsaHalf(m: #CryptoModulus, number: Array<Long>, exponent: Array<Byte>): Arra
 }
 
 // `bytes`, a number below the modulus, to the power of the secret exponent.
-def rsaPrivate(key: #RsaKey, bytes: Array<Byte>): Array<Byte> = {
+private def rsaPrivate(key: #RsaKey, bytes: Array<Byte>): Array<Byte> = {
   val primeBits = cryptoBits(key.p)
   val parts = (primeBits + 29) / 30
   val p = cryptoModulus(bigOf(key.p, parts))

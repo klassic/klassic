@@ -4,9 +4,9 @@ module std.format
 // other bases than ten.
 
 // A natural number is an array of digits to this base, the lowest first.
-def formatBase(): Long = 1000000000L
+private def formatBase(): Long = 1000000000L
 
-def formatNatural(n: Long): Array<Long> = {
+private def formatNatural(n: Long): Array<Long> = {
   val digits: Array<Long> = Array#empty()
   mutable left = n
   while(left > 0L) {
@@ -16,7 +16,7 @@ def formatNatural(n: Long): Array<Long> = {
   digits
 }
 
-def formatMultiply(digits: Array<Long>, factor: Long): Unit = {
+private def formatMultiply(digits: Array<Long>, factor: Long): Unit = {
   mutable carry = 0L
   mutable i = 0
   while(i < digits.size()) {
@@ -29,7 +29,7 @@ def formatMultiply(digits: Array<Long>, factor: Long): Unit = {
 }
 
 // Divide by `divisor` and answer the remainder.
-def formatDivide(digits: Array<Long>, divisor: Long): Long = {
+private def formatDivide(digits: Array<Long>, divisor: Long): Long = {
   mutable rest = 0L
   mutable i = digits.size() - 1
   while(i >= 0) {
@@ -42,7 +42,7 @@ def formatDivide(digits: Array<Long>, divisor: Long): Long = {
   rest
 }
 
-def formatText(digits: Array<Long>): String = {
+private def formatText(digits: Array<Long>): String = {
   if(digits.size() == 0) return "0"
   val parts: Array<String> = Array#empty()
   mutable i = digits.size() - 1
@@ -123,7 +123,7 @@ def groupDigits(text: String, separator: String = ","): String = {
   sign + join(cons(substring(whole, 0, end))(groups), separator) + rest
 }
 
-val formatDigits = "0123456789abcdefghijklmnopqrstuvwxyz"
+private val formatDigits = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 // `n` to the base `base`, 2 to 36, in lower case.
 def toRadix(n: Long, base: Int): String = {

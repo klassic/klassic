@@ -5,7 +5,7 @@ import std.encoding.{toHex}
 // Digests of bytes. The 32-bit words are kept in `Long`s, which have room
 // for the sums before they are cut.
 
-def crc32Table(): Array<Long> = {
+private def crc32Table(): Array<Long> = {
   val table: Array<Long> = Array#empty()
   mutable i = 0
   while(i < 256) {
@@ -34,7 +34,7 @@ def crc32(bytes: Array<Byte>): Long = {
   c ^ 4294967295L
 }
 
-def sha256Constants(): Array<Long> = Array#fromList([
+private def sha256Constants(): Array<Long> = Array#fromList([
   1116352408L 1899447441L 3049323471L 3921009573L 961987163L 1508970993L 2453635748L 2870763221L
   3624381080L 310598401L 607225278L 1426881987L 1925078388L 2162078206L 2614888103L 3248222580L
   3835390401L 4022224774L 264347078L 604807628L 770255983L 1249150122L 1555081692L 1996064986L
@@ -128,13 +128,13 @@ def sha256(bytes: Array<Byte>): Array<Byte> = {
 def sha256Hex(bytes: Array<Byte>): String = toHex(sha256(bytes))
 
 // Two 64-bit words added without regard to what does not fit.
-def sha512Add(a: Long, b: Long): Long = {
+private def sha512Add(a: Long, b: Long): Long = {
   val low = (a & 4294967295L) + (b & 4294967295L)
   val high = ((a >> 32) & 4294967295L) + ((b >> 32) & 4294967295L) + (low >> 32)
   (high << 32) | (low & 4294967295L)
 }
 
-def sha512Constants(): Array<Long> = Array#fromList([
+private def sha512Constants(): Array<Long> = Array#fromList([
   4794697086780616226L, 8158064640168781261L, -5349999486874862801L, -1606136188198331460L,
   4131703408338449720L, 6480981068601479193L, -7908458776815382629L, -6116909921290321640L,
   -2880145864133508542L, 1334009975649890238L, 2608012711638119052L, 6128411473006802146L,
@@ -157,7 +157,7 @@ def sha512Constants(): Array<Long> = Array#fromList([
   5532061633213252278L, 6448918945643986474L, 6902733635092675308L, 7801388544844847127L
 ])
 
-def sha512Digest(bytes: Array<Byte>, start: List<Long>, digestBytes: Int): Array<Byte> = {
+private def sha512Digest(bytes: Array<Byte>, start: List<Long>, digestBytes: Int): Array<Byte> = {
   // `>>` brings in copies of the sign, which a rotation or shift has to drop.
   def shift(x: Long, by: Int): Long = (x >> by) & (9223372036854775807L >> (by - 1))
   def turn(x: Long, by: Int): Long = shift(x, by) | (x << (64 - by))

@@ -1,32 +1,32 @@
 // ---------- macOS --------------------------------------------------------------
 
-val netFamily4: Int = 2
-val netFamily6: Int = 30
-val netStream: Int = 1
-val netSendFlags: Int = 0
+private val netFamily4: Int = 2
+private val netFamily6: Int = 30
+private val netStream: Int = 1
+private val netSendFlags: Int = 0
 // ECONNABORTED
-val netAborted: Int = 53
+private val netAborted: Int = 53
 
-def netSystemStart(): Unit = ()
+private def netSystemStart(): Unit = ()
 
 // SO_NOSIGPIPE: writing to a closed connection is an error, not a signal.
-def netSystemPrepare(handle: Long): Unit = {
+private def netSystemPrepare(handle: Long): Unit = {
   netOption(handle, 65535, 4130, 1L, 4)
   ()
 }
 
-def netSystemFamily(memory: Long, family: Int, length: Int): Unit = {
+private def netSystemFamily(memory: Long, family: Int, length: Int): Unit = {
   __pokeByte(memory, length)
   __pokeByte(memory + 1L, family)
 }
 
-def netSystemReuse(handle: Long): Unit = {
+private def netSystemReuse(handle: Long): Unit = {
   netOption(handle, 65535, 4, 1L, 4)
   ()
 }
 
 // Seconds and microseconds, for receiving and for sending.
-def netSystemTimeout(handle: Long, millis: Int): Unit = {
+private def netSystemTimeout(handle: Long, millis: Int): Unit = {
   val memory = netAllocate(16)
   __pokeWord(memory, long(millis / 1000))
   __pokeWord(memory + 8L, long(millis % 1000) * 1000L)
@@ -36,9 +36,9 @@ def netSystemTimeout(handle: Long, millis: Int): Unit = {
 }
 
 // A `struct pollfd` for something to read.
-def netSystemWaitFor(memory: Long, handle: Long): Unit = __pokeWord(memory, handle + (1L << 32))
+private def netSystemWaitFor(memory: Long, handle: Long): Unit = __pokeWord(memory, handle + (1L << 32))
 
-def netSystemReason(error: Int): String =
+private def netSystemReason(error: Int): String =
   if(error == 13) "permission denied"
   else if(error == 24) "too many open files"
   else if(error == 32) "the other side closed the connection"
@@ -52,4 +52,4 @@ def netSystemReason(error: Int): String =
   else if(error == 65) "the host is unreachable"
   else "error #{error}"
 
-def netPeekFamily(address: Long): Int = netByte(address + 1L)
+private def netPeekFamily(address: Long): Int = netByte(address + 1L)

@@ -33,39 +33,39 @@ enum JsonText {
   case Text(text: String, next: Int)
 }
 
-def jsonFail(text: String, message: String, i: Int) =
+private def jsonFail(text: String, message: String, i: Int) =
   __fail(message + " at position " + length(String#byteSlice(text, 0, i)))
 
 // The byte at `i`, or -1 at the end.
-def jsonByte(text: String, i: Int): Int = if(i < String#byteLength(text)) String#byteAt(text, i) else -1
+private def jsonByte(text: String, i: Int): Int = if(i < String#byteLength(text)) String#byteAt(text, i) else -1
 
-def jsonSkip(text: String, i: Int): Int = {
+private def jsonSkip(text: String, i: Int): Int = {
   val c = jsonByte(text, i)
   if(c == 32 || c == 10 || c == 13 || c == 9) jsonSkip(text, i + 1) else i
 }
 
-def jsonLiteral(text: String, i: Int, literal: String, value: Json): JsonStep = {
+private def jsonLiteral(text: String, i: Int, literal: String, value: Json): JsonStep = {
   val end = i + String#byteLength(literal)
   if(end <= String#byteLength(text) && jsonStartsAt(text, i, literal, 0)) Step(value, end)
   else jsonFail(text, "expected `" + literal + "`", i)
 }
 
-def jsonStartsAt(text: String, i: Int, literal: String, at: Int): Boolean =
+private def jsonStartsAt(text: String, i: Int, literal: String, at: Int): Boolean =
   if(at == String#byteLength(literal)) true
   else if(String#byteAt(text, i + at) != String#byteAt(literal, at)) false
   else jsonStartsAt(text, i, literal, at + 1)
 
-def jsonIsDigit(c: Int): Boolean = 48 <= c && c <= 57
+private def jsonIsDigit(c: Int): Boolean = 48 <= c && c <= 57
 
-def jsonDigits(text: String, i: Int): Int = if(jsonIsDigit(jsonByte(text, i))) jsonDigits(text, i + 1) else i
+private def jsonDigits(text: String, i: Int): Int = if(jsonIsDigit(jsonByte(text, i))) jsonDigits(text, i + 1) else i
 
 // The end of a run of at least one digit.
-def jsonSomeDigits(text: String, i: Int): Int = {
+private def jsonSomeDigits(text: String, i: Int): Int = {
   val end = jsonDigits(text, i)
   if(end == i) jsonFail(text, "expected digits", i) else end
 }
 
-def jsonNumber(text: String, i: Int): JsonStep = {
+private def jsonNumber(text: String, i: Int): JsonStep = {
   val start = if(jsonByte(text, i) == 45) i + 1 else i
   val whole = jsonSomeDigits(text, start)
   if(jsonByte(text, start) == 48 && whole > start + 1) {
@@ -85,7 +85,7 @@ def jsonNumber(text: String, i: Int): JsonStep = {
 
 // The string whose opening quote is before `i`. `from` is where the characters
 // not yet in `done`, a reversed list of pieces, start.
-def jsonString(text: String, from: Int, i: Int, done: List<String>): JsonText = {
+private def jsonString(text: String, from: Int, i: Int, done: List<String>): JsonText = {
   val c = jsonByte(text, i)
   if(c == 34) {
     val last = String#byteSlice(text, from, i)
@@ -111,14 +111,14 @@ def jsonString(text: String, from: Int, i: Int, done: List<String>): JsonText = 
   }
 }
 
-def jsonUnescape(e: Int): String =
+private def jsonUnescape(e: Int): String =
   if(e == 34) "\"" else if(e == 92) "\\" else if(e == 47) "/" else if(e == 110) "\n"
   else if(e == 116) "\t" else if(e == 114) "\r" else if(e == 98) "\u0008" else if(e == 102) "\u000c"
   else ""
 
 // The `\uXXXX` at `i`, together with a second one when the two are halves of
 // one character. A half on its own becomes U+FFFD.
-def jsonCodePoint(text: String, i: Int): JsonText = {
+private def jsonCodePoint(text: String, i: Int): JsonText = {
   val unit = jsonHex(text, i + 2, i + 6, 0)
   if(unit < 55296 || unit > 57343) {
     Text(fromCodePoint(unit), i + 6)
@@ -132,7 +132,7 @@ def jsonCodePoint(text: String, i: Int): JsonText = {
   }
 }
 
-def jsonHex(text: String, i: Int, end: Int, acc: Int): Int = if(i == end) acc else {
+private def jsonHex(text: String, i: Int, end: Int, acc: Int): Int = if(i == end) acc else {
   val c = jsonByte(text, i)
   val digit =
     if(jsonIsDigit(c)) c - 48
@@ -142,9 +142,9 @@ def jsonHex(text: String, i: Int, end: Int, acc: Int): Int = if(i == end) acc el
   jsonHex(text, i + 1, end, acc * 16 + digit)
 }
 
-def jsonConcat(reversed: List<String>): String = join(jsonReversed(reversed), "")
+private def jsonConcat(reversed: List<String>): String = join(jsonReversed(reversed), "")
 
-def jsonItems(text: String, i: Int, reversed: List<Json>): JsonStep = jsonValue(text, jsonSkip(text, i)) match {
+private def jsonItems(text: String, i: Int, reversed: List<Json>): JsonStep = jsonValue(text, jsonSkip(text, i)) match {
   case Step(item, next) => {
     val at = jsonSkip(text, next)
     val c = jsonByte(text, at)
@@ -154,7 +154,7 @@ def jsonItems(text: String, i: Int, reversed: List<Json>): JsonStep = jsonValue(
   }
 }
 
-def jsonMembers(text: String, i: Int, members: Map<String, Json>): JsonStep = {
+private def jsonMembers(text: String, i: Int, members: Map<String, Json>): JsonStep = {
   val keyAt = jsonSkip(text, i)
   if(jsonByte(text, keyAt) != 34) {
     jsonFail(text, "expected object key", keyAt)
@@ -181,7 +181,7 @@ def jsonMembers(text: String, i: Int, members: Map<String, Json>): JsonStep = {
   }
 }
 
-def jsonValue(text: String, i: Int): JsonStep = {
+private def jsonValue(text: String, i: Int): JsonStep = {
   val c = jsonByte(text, i)
   if(c == 34) {
     jsonString(text, i + 1, i + 1, []) match {
@@ -208,7 +208,7 @@ def jsonValue(text: String, i: Int): JsonStep = {
   }
 }
 
-def jsonDocument(text: String): Json = jsonValue(text, jsonSkip(text, 0)) match {
+private def jsonDocument(text: String): Json = jsonValue(text, jsonSkip(text, 0)) match {
   case Step(value, next) => {
     val rest = jsonSkip(text, next)
     if(rest == String#byteLength(text)) value else jsonFail(text, "trailing input", rest)
@@ -219,17 +219,17 @@ def parse(text: String): Result<Json, String> = attempt(() => jsonDocument(text)
 
 // ---------- rendering -------------------------------------------------------
 
-def jsonHexDigit(n: Int): String = String#byteSlice("0123456789abcdef", n, n + 1)
+private def jsonHexDigit(n: Int): String = String#byteSlice("0123456789abcdef", n, n + 1)
 
-def jsonEscape(c: Int): String =
+private def jsonEscape(c: Int): String =
   if(c == 34) "\\\"" else if(c == 92) "\\\\" else if(c == 10) "\\n" else if(c == 9) "\\t" else if(c == 13) "\\r"
   else "\\u00" + jsonHexDigit(c / 16) + jsonHexDigit(c % 16)
 
-def jsonQuote(s: String): String = jsonQuoteFrom(s, 0, 0, [])
+private def jsonQuote(s: String): String = jsonQuoteFrom(s, 0, 0, [])
 
 // `from` is where the characters not yet in `done`, a reversed list of
 // pieces, start.
-def jsonQuoteFrom(s: String, from: Int, i: Int, done: List<String>): String =
+private def jsonQuoteFrom(s: String, from: Int, i: Int, done: List<String>): String =
   if(i == String#byteLength(s)) {
     val last = String#byteSlice(s, from, i)
     "\"" + (if(isEmpty(done)) last else jsonConcat(cons(last)(done))) + "\""
@@ -242,7 +242,7 @@ def jsonQuoteFrom(s: String, from: Int, i: Int, done: List<String>): String =
 
 // `line` starts a new line at the depth of `json`, and `step` indents it by
 // one more level. Both are empty in compact JSON.
-def jsonRender(json: Json, step: String, line: String): String = json match {
+private def jsonRender(json: Json, step: String, line: String): String = json match {
   case JNull => "null"
   case JBool(b) => if(b) "true" else "false"
   case JNum(n) => toString(n)
@@ -263,13 +263,13 @@ def jsonRender(json: Json, step: String, line: String): String = json match {
     }
 }
 
-def jsonReversed(xs: List<String>): List<String> = foldLeft(xs)([])((acc, x) => cons(x)(acc))
+private def jsonReversed(xs: List<String>): List<String> = foldLeft(xs)([])((acc, x) => cons(x)(acc))
 
-def jsonRenderItems(items: List<Json>, step: String, line: String, done: List<String>): List<String> =
+private def jsonRenderItems(items: List<Json>, step: String, line: String, done: List<String>): List<String> =
   if(isEmpty(items)) jsonReversed(done)
   else jsonRenderItems(tail(items), step, line, cons(jsonRender(head(items), step, line))(done))
 
-def jsonRenderMembers(keys: List<String>, members: Map<String, Json>, step: String, line: String, done: List<String>): List<String> =
+private def jsonRenderMembers(keys: List<String>, members: Map<String, Json>, step: String, line: String, done: List<String>): List<String> =
   if(isEmpty(keys)) jsonReversed(done)
   else {
     val value = jsonRender(members[head(keys)], step, line)
@@ -295,7 +295,7 @@ def item(json: Json, i: Int): Option<Json> = json match {
   case _ => None
 }
 
-def jsonItemAt(items: List<Json>, i: Int): Option<Json> =
+private def jsonItemAt(items: List<Json>, i: Int): Option<Json> =
   if(isEmpty(items) || i < 0) None
   else if(i == 0) Some(head(items))
   else jsonItemAt(tail(items), i - 1)
