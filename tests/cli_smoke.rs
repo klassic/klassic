@@ -258,7 +258,7 @@ fn native_compares_a_string_with_null() {
     let bin_path = dir.join("program");
     fs::write(
         &source_path,
-        "import std.string\n         val s: String = getEnv(\"PATH\")\n         println(s == null)\n         println(s != null)\n         val t = \"abc\"\n         println(t == null)\n         println(null == t)\n         println(t.toUpperCase() == null)\n",
+        "import std.string\n         val s: String? = getEnv(\"PATH\")\n         println(s == null)\n         println(s != null)\n         val m = %[\"k\": \"v\"]\n         println(m.get(\"k\") == null)\n         println(null == m.get(\"k\"))\n         println(null != m.get(\"z\"))\n",
     )
     .expect("source should be writable");
 
@@ -517,7 +517,7 @@ fn runtime_error_inside_stdlib_function_reports_stdlib_source() {
     // "6:1" (5 lines + 1), never a real location inside std.list.
     fs::write(
         &source_path,
-        "val a = 1\nval b = 2\nval c = 3\nimport std.list.{last}\nprintln(last([]))\n",
+        "val _a = 1\nval _b = 2\nval _c = 3\nimport std.list.{last}\nprintln(last([]))\n",
     )
     .expect("temp source file should write");
     let output = Command::new(klassic_bin())
@@ -558,7 +558,7 @@ fn runtime_error_inside_local_module_reports_module_source() {
     .expect("helper.kl should write");
     fs::write(
         &main_path,
-        "import helper.{dangerous}\nval a = 1\nval b = 2\nprintln(dangerous([]))\n",
+        "import helper.{dangerous}\nval _a = 1\nval _b = 2\nprintln(dangerous([]))\n",
     )
     .expect("main.kl should write");
     let output = Command::new(klassic_bin())
@@ -589,7 +589,7 @@ fn runtime_error_names_the_function_the_user_called() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.trim_end(),
-        "<stdlib std.list>:52:52: last: head expects a non-empty list"
+        "<stdlib std.list>:52:52: last: head expects a non-empty list\n  at <expression>:2:1"
     );
 }
 
@@ -627,7 +627,7 @@ fn runtime_error_through_wrapper_names_innermost_def() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.trim_end(),
-        "<stdlib std.list>:52:52: last: head expects a non-empty list"
+        "<stdlib std.list>:52:52: last: head expects a non-empty list\n  at <expression>:3:1"
     );
 }
 
@@ -734,6 +734,10 @@ fn method_call_on_stdlib_function_says_what_it_is() {
         ),
         (
             "[1 2 3].take(2)",
+            "no method or field `take` on List<Int> -- `import std.list` brings one",
+        ),
+        (
+            "1.take(2)",
             "`std.list` defines a `take`, so check the receiver's type and that `import std.list` is there",
         ),
     ] {
@@ -929,7 +933,7 @@ fn higher_order_param_application_is_typed() {
         "apply(g, true) should be a type error"
     );
     assert!(
-        String::from_utf8_lossy(&bad.stderr).contains("Int is not compatible with Boolean"),
+        String::from_utf8_lossy(&bad.stderr).contains("expected Int, found Boolean"),
         "expected an argument type error, got:\n{}",
         String::from_utf8_lossy(&bad.stderr)
     );
@@ -967,7 +971,7 @@ fn list_map_is_element_typed() {
         "a Bool mapper over a List<Int> should be a type error"
     );
     assert!(
-        String::from_utf8_lossy(&bad.stderr).contains("Int is not compatible with Boolean"),
+        String::from_utf8_lossy(&bad.stderr).contains("expected Int, found Boolean"),
         "expected an element type error, got:\n{}",
         String::from_utf8_lossy(&bad.stderr)
     );
@@ -1005,7 +1009,7 @@ fn collection_contains_is_element_typed() {
         "a String argument to List<Int>.contains should be a type error"
     );
     assert!(
-        String::from_utf8_lossy(&bad_list.stderr).contains("Int is not compatible with String"),
+        String::from_utf8_lossy(&bad_list.stderr).contains("expected Int, found String"),
         "expected an element type error, got:\n{}",
         String::from_utf8_lossy(&bad_list.stderr)
     );
@@ -1019,7 +1023,7 @@ fn collection_contains_is_element_typed() {
         "a String argument to Set<Int>.contains should be a type error"
     );
     assert!(
-        String::from_utf8_lossy(&bad_set.stderr).contains("Int is not compatible with String"),
+        String::from_utf8_lossy(&bad_set.stderr).contains("expected Int, found String"),
         "expected an element type error, got:\n{}",
         String::from_utf8_lossy(&bad_set.stderr)
     );
@@ -1053,16 +1057,13 @@ fn map_key_value_methods_are_typed() {
     let cases = [
         (
             "println(%[\"a\": 1].containsKey(42))",
-            "String is not compatible with Int",
+            "expected String, found Int",
         ),
         (
             "println(%[\"a\": 1].containsValue(true))",
-            "Int is not compatible with Boolean",
+            "expected Int, found Boolean",
         ),
-        (
-            "println(%[\"a\": 1].get(99))",
-            "String is not compatible with Int",
-        ),
+        ("println(%[\"a\": 1].get(99))", "expected String, found Int"),
     ];
     for (src, expected) in cases {
         let bad = Command::new(klassic_bin())
@@ -1134,7 +1135,7 @@ fn list_foldleft_is_element_typed() {
         "treating an Int element as a String should be a type error"
     );
     assert!(
-        String::from_utf8_lossy(&bad.stderr).contains("String is not compatible with Int"),
+        String::from_utf8_lossy(&bad.stderr).contains("expected String, found Int"),
         "expected an element type error, got:\n{}",
         String::from_utf8_lossy(&bad.stderr)
     );
@@ -1295,7 +1296,7 @@ fn match_arm_mismatch_points_at_body() {
     // The body `"s"` is at line 2, column 34; the arm's pattern is earlier,
     // so a `2:34` span proves the caret moved onto the body expression.
     assert!(
-        stderr.contains("2:34") && stderr.contains("Int is not compatible with String"),
+        stderr.contains("2:34") && stderr.contains("expected Int, found String"),
         "expected the error to point at the body `\"s\"` (2:34), got:\n{stderr}"
     );
 }
@@ -1443,7 +1444,7 @@ fn stdlib_enum_type_annotations_resolve() {
         .expect("binary should run");
     assert!(!bad.status.success(), "an element mismatch should fail");
     assert!(
-        String::from_utf8_lossy(&bad.stderr).contains("Int is not compatible with String"),
+        String::from_utf8_lossy(&bad.stderr).contains("expected Int, found String"),
         "expected an element type error, got:\n{}",
         String::from_utf8_lossy(&bad.stderr)
     );
@@ -3793,8 +3794,8 @@ println(head(stringFns)(text, length(text) - 1))
 println(join(head(lineFns)(lines, 1), "|"))
 println(recordFns.text(text, length(text) - 1))
 println(join(recordFns.lines(lines, 1), "|"))
-println(Map#get(stringMap, "text")(text, length(text) - 1))
-println(join(Map#get(lineMap, "lines")(lines, 1), "|"))
+println(stringMap["text"](text, length(text) - 1))
+println(join(lineMap["lines"](lines, 1), "|"))
 println(picks)
 assertResult(11)(picks)
 	"#,
@@ -4547,33 +4548,33 @@ val text = FileInput#all("{}")
 val lines = FileInput#lines("{}")
 val delta = length(runtimeStringKey)
 val capturedFns = %["add": (x: Int) => x + delta, "sub": (x: Int) => x - delta]
-println(Map#get(stringFns, "reverse")(text, length(text) - 1) + stringFns.get("reverse")("xy", 1))
-println(join(Map#get(lineFns, "keep")(lines, 2), "|"))
-println(Map#get(stringFns, "re" + suffix)(text, length(text) - 1) + stringFns.get("re" + suffix)("xy", 1))
-println(join(Map#get(lineFns, keepKey)(lines, 2), "|"))
-println(Map#get(stringFns, runtimeStringKey)(text, length(text) - 1))
-println(stringFns.get(runtimeStringKey)("xy", 1))
-println(join(Map#get(lineFns, runtimeLineKey)(lines, 2), "|"))
-println(Map#get(builtinFns, runtimeBuiltinKey)("AbC"))
-val pickedBuiltin = Map#get(builtinFns, runtimeBuiltinKey)
+println(stringFns["reverse"](text, length(text) - 1) + stringFns["reverse"]("xy", 1))
+println(join(lineFns["keep"](lines, 2), "|"))
+println(stringFns["re" + suffix](text, length(text) - 1) + stringFns["re" + suffix]("xy", 1))
+println(join(lineFns[keepKey](lines, 2), "|"))
+println(stringFns[runtimeStringKey](text, length(text) - 1))
+println(stringFns[runtimeStringKey]("xy", 1))
+println(join(lineFns[runtimeLineKey](lines, 2), "|"))
+println(builtinFns[runtimeBuiltinKey]("AbC"))
+val pickedBuiltin = builtinFns[runtimeBuiltinKey]
 println(pickedBuiltin)
 println("picked=#{{pickedBuiltin}}")
 println("picked=" + pickedBuiltin)
 println(toString(pickedBuiltin))
-val missingBuiltin = Map#get(builtinFns, "missing-" + runtimeBuiltinKey)
+val missingBuiltin = builtinFns.get("missing-" + runtimeBuiltinKey)
 println("missing=#{{missingBuiltin}}")
 println("missing=" + missingBuiltin)
 println(toString(missingBuiltin))
 println(pickedBuiltin("AbC"))
-val pickedLengthBuiltin = Map#get(builtinFnsByLength, length(runtimeBuiltinKey))
+val pickedLengthBuiltin = builtinFnsByLength[length(runtimeBuiltinKey)]
 println(pickedLengthBuiltin)
 println(pickedLengthBuiltin("AbC"))
-val pickedFlagBuiltin = Map#get(builtinFnsByFlag, runtimeBuiltinKey == "upper")
+val pickedFlagBuiltin = builtinFnsByFlag[runtimeBuiltinKey == "upper"]
 println(pickedFlagBuiltin)
 println(pickedFlagBuiltin("AbC"))
-val pickedIntFn = Map#get(intFns, runtimeIntFnKey)
+val pickedIntFn = intFns[runtimeIntFnKey]
 println(pickedIntFn(40))
-val pickedCapturedFn = Map#get(capturedFns, runtimeCapturedFnKey)
+val pickedCapturedFn = capturedFns[runtimeCapturedFnKey]
 println("captured=#{{pickedCapturedFn}}")
 println("captured=" + pickedCapturedFn)
 println(toString(pickedCapturedFn))
@@ -4581,20 +4582,20 @@ println(pickedBuiltin == pickedBuiltin)
 println(pickedIntFn != pickedCapturedFn)
 println(toString(pickedBuiltin) == "not-a-function")
 println(pickedCapturedFn(10))
-val pickedSameBuiltin = Map#get(sameBuiltinFns, runtimeBuiltinKey)
+val pickedSameBuiltin = sameBuiltinFns[runtimeBuiltinKey]
 println(pickedSameBuiltin)
 println(pickedSameBuiltin("AbC"))
-println(join(Map#get(lineGroups, runtimeLineKey), "|"))
-println(lineGroups.containsValue(Map#get(lineGroups, runtimeLineKey)))
-println(staticLineOptions.contains(Map#get(lineGroups, runtimeLineKey)))
-assertResult("cbayx")(Map#get(stringFns, "reverse")(text, length(text) - 1) + stringFns.get("reverse")("xy", 1))
-assertResult(["a", "b", "c"])(lineFns.get("keep")(lines, 2))
-assertResult("cbayx")(Map#get(stringFns, "re" + suffix)(text, length(text) - 1) + stringFns.get("re" + suffix)("xy", 1))
-assertResult(["a", "b", "c"])(Map#get(lineFns, keepKey)(lines, 2))
-assertResult("cba")(Map#get(stringFns, runtimeStringKey)(text, length(text) - 1))
-assertResult("yx")(stringFns.get(runtimeStringKey)("xy", 1))
-assertResult(["a", "b", "c"])(Map#get(lineFns, runtimeLineKey)(lines, 2))
-assertResult("ABC")(Map#get(builtinFns, runtimeBuiltinKey)("AbC"))
+println(join(lineGroups[runtimeLineKey], "|"))
+println(lineGroups.containsValue(lineGroups[runtimeLineKey]))
+println(staticLineOptions.contains(lineGroups[runtimeLineKey]))
+assertResult("cbayx")(stringFns["reverse"](text, length(text) - 1) + stringFns["reverse"]("xy", 1))
+assertResult(["a", "b", "c"])(lineFns["keep"](lines, 2))
+assertResult("cbayx")(stringFns["re" + suffix](text, length(text) - 1) + stringFns["re" + suffix]("xy", 1))
+assertResult(["a", "b", "c"])(lineFns[keepKey](lines, 2))
+assertResult("cba")(stringFns[runtimeStringKey](text, length(text) - 1))
+assertResult("yx")(stringFns[runtimeStringKey]("xy", 1))
+assertResult(["a", "b", "c"])(lineFns[runtimeLineKey](lines, 2))
+assertResult("ABC")(builtinFns[runtimeBuiltinKey]("AbC"))
 assertResult("ABC")(pickedBuiltin("AbC"))
 assertResult("<builtin:toUpperCase>")(toString(pickedBuiltin))
 assertResult("picked=<builtin:toUpperCase>")("picked=" + pickedBuiltin)
@@ -4610,9 +4611,9 @@ assert(pickedIntFn != pickedCapturedFn)
 assert(!(toString(pickedBuiltin) == "not-a-function"))
 assertResult(17)(pickedCapturedFn(10))
 assertResult("ABC")(pickedSameBuiltin("AbC"))
-assertResult(["a", "b", "c"])(Map#get(lineGroups, runtimeLineKey))
-assert(lineGroups.containsValue(Map#get(lineGroups, runtimeLineKey)))
-assert(staticLineOptions.contains(Map#get(lineGroups, runtimeLineKey)))
+assertResult(["a", "b", "c"])(lineGroups[runtimeLineKey])
+assert(lineGroups.containsValue(lineGroups[runtimeLineKey]))
+assert(staticLineOptions.contains(lineGroups[runtimeLineKey]))
 "#,
             text_path.display(),
             lines_path.display()
@@ -4888,7 +4889,7 @@ later(1)
              Permission denied (os error 13)\n-1\n900\ntrue\n0\n"
         );
         assert!(
-            String::from_utf8_lossy(&run.stderr).ends_with("later: not implemented yet\n"),
+            String::from_utf8_lossy(&run.stderr).contains("later: not implemented yet\n"),
             "{}",
             String::from_utf8_lossy(&run.stderr)
         );
@@ -4989,11 +4990,14 @@ fn build_and_run(
     arguments: &[&str],
     input: &str,
 ) -> std::process::Output {
+    // Tests run at the same time, and a clock can give two of them one name.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time should be monotonic")
         .as_nanos();
-    let directory = std::env::temp_dir().join(format!("klassic-native-{unique}"));
+    let directory = std::env::temp_dir().join(format!("klassic-native-{unique}-{next}"));
     fs::create_dir(&directory).expect("directory should be new");
     let output_path = directory.join("program.exe");
     let mut build = Command::new(klassic_bin());
@@ -5132,89 +5136,95 @@ fn local_zone_follows_the_tz_variable() {
     let _ = fs::remove_dir_all(&directory);
 }
 
-/// The programs in `tests/native-programs`: functions kept in variables,
-/// lists, maps and records, values of types put together at run time, and
-/// calls to the operating system.
+/// Every program in `tests/native-programs`, with the output its `.out` file
+/// expects, under each setting of the collector.
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[test]
 fn native_programs_give_the_expected_output() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native-programs");
-    for name in [
-        "function_values",
-        "types",
-        "system",
-        "redefined_names",
-        "assigned_by_functions",
-        "shared_chains",
-        "tail_calls",
-        "operators",
-        "list_module",
-        "tables",
-        "recover",
-        "exits",
-        "tuples",
-        "arrays",
-        "named_arguments",
-        "default_arguments",
-        "empty_collections",
-        "recover_threads",
-        "thread_captures",
-        "concurrent",
-        "json",
-        "lambda_globals",
-        "strings",
-        "net",
-        "http",
-        "crypto",
-        "certificates",
-        "tls",
-    ] {
-        let source_path = directory.join(format!("{name}.kl"));
-        let expected = fs::read_to_string(directory.join(format!("{name}.out")))
-            .expect("fixture should have an expected output")
-            .replace("\r\n", "\n");
-        for flags in [
-            &[][..],
-            &["--gc-stress"],
-            &["--gc-verify"],
-            &["--gc=legacy", "--gc-stress"],
-        ] {
-            // The legacy collector starts a thread only when the main program
-            // is done, and these wait for their threads.
-            if matches!(
-                name,
-                "system"
-                    | "redefined_names"
-                    | "recover_threads"
-                    | "thread_captures"
-                    | "concurrent"
-                    | "net"
-                    | "http"
-                    | "tls"
-            ) && flags.contains(&"--gc=legacy")
-            {
-                continue;
-            }
-            // Hundreds of megabytes of small numbers take the legacy collector
-            // minutes; the generational one sees them under stress.
-            if name == "certificates" && flags.contains(&"--gc=legacy") {
-                continue;
-            }
-            // Dozens of handshakes, with a collection before every
-            // allocation: longer than the server waits. `certificates` does
-            // the same arithmetic.
-            if name == "tls" && flags.contains(&"--gc-stress") {
-                continue;
-            }
-            let run = build_and_run(&source_path, flags, &["first", "second one"], "typed");
-            assert_eq!(
-                String::from_utf8_lossy(&run.stdout),
-                expected,
-                "{name} {flags:?}\n{}",
-                String::from_utf8_lossy(&run.stderr)
-            );
-            assert!(run.status.success(), "{name} {flags:?}");
+    let mut names: Vec<String> = fs::read_dir(&directory)
+        .expect("fixtures should be listed")
+        .map(|entry| entry.expect("fixture should be readable").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "kl"))
+        .map(|path| {
+            path.file_stem()
+                .expect("a program has a name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(2, |count| count.get());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(name) =
+                    names.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    check_native_program(&directory, name);
+                }
+            });
         }
+    });
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn check_native_program(directory: &std::path::Path, name: &str) {
+    let source_path = directory.join(format!("{name}.kl"));
+    let expected = fs::read_to_string(directory.join(format!("{name}.out")))
+        .unwrap_or_else(|error| panic!("{name}.out: {error}"))
+        .replace("\r\n", "\n");
+    for flags in [
+        &[][..],
+        &["--gc-stress"],
+        &["--gc-verify"],
+        &["--gc=legacy", "--gc-stress"],
+    ] {
+        // The legacy collector starts a thread only when the main program
+        // is done, and these wait for their threads.
+        if matches!(
+            name,
+            "system"
+                | "redefined_names"
+                | "recover_threads"
+                | "thread_captures"
+                | "concurrent"
+                | "net"
+                | "http"
+                | "tls"
+        ) && flags.contains(&"--gc=legacy")
+        {
+            continue;
+        }
+        // Hundreds of megabytes of small numbers take the legacy collector
+        // minutes; the generational one sees them under stress.
+        if name == "certificates" && flags.contains(&"--gc=legacy") {
+            continue;
+        }
+        // Dozens of handshakes, with a collection before every
+        // allocation: longer than the server waits. `certificates` does
+        // the same arithmetic.
+        if name == "tls" && flags.contains(&"--gc-stress") {
+            continue;
+        }
+        // Thousands of elements, with a legacy collection before every
+        // allocation, take minutes: these go without the stress. The
+        // generational collector sees them under stress.
+        let flags = match name {
+            "map_pairs" | "ordering" | "practical_statistics" if flags.contains(&"--gc=legacy") => {
+                &["--gc=legacy"][..]
+            }
+            _ => flags,
+        };
+        let run = build_and_run(&source_path, flags, &["first", "second one"], "typed");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            expected,
+            "{name} {flags:?}\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(run.status.success(), "{name} {flags:?}");
     }
 }
 
@@ -5240,6 +5250,115 @@ fn assert_program_prints(source: &str, expected: &str) {
     assert!(output.status.success(), "{source}");
 }
 
+/// Debuggers and profilers find functions and lines in a program, and `strip`
+/// can take that away again.
+#[cfg(target_os = "linux")]
+#[test]
+fn executables_name_their_functions_and_lines() {
+    let tool = |name: &str, arguments: &[&str]| {
+        let run = Command::new(name).args(arguments).output();
+        let run = run.unwrap_or_else(|error| panic!("{name} of binutils should run: {error}"));
+        assert!(run.status.success(), "{name}: {run:?}");
+        assert!(run.stderr.is_empty(), "{name}: {run:?}");
+        String::from_utf8(run.stdout).expect("the output is text")
+    };
+    let directory = std::env::temp_dir().join(format!("klassic-debug-{}", std::process::id()));
+    fs::create_dir_all(&directory).expect("a directory");
+    let file = |name: &str| directory.join(name).display().to_string();
+    let library = "extern \"libc.so.6\" def getpid(): Int = \"getpid\"\nprintln(getpid() > 0)\n";
+    for (extra, expected) in [("", "6\n"), (library, "6\ntrue\n")] {
+        let source = format!(
+            "def area(w: Int, h: Int): Int = {{\n  val a = w * h\n  a / (w - 1)\n}}\n\nprintln(area(2, 3))\n{extra}"
+        );
+        let (path, program, stripped) = (file("area.kl"), file("area"), file("stripped"));
+        fs::write(&path, source).expect("source should write");
+        let build = Command::new(env!("CARGO_BIN_EXE_klassic"))
+            .args(["build", &path, "-o", &program])
+            .output()
+            .expect("klassic should run");
+        assert!(build.status.success(), "{build:?}");
+
+        let symbols = tool("nm", &[&program]);
+        let address = |name: &str| {
+            let mut words = symbols.lines().map(|line| line.split(' '));
+            let mut line = words.find(|line| line.clone().next_back() == Some(name));
+            let line = line
+                .as_mut()
+                .unwrap_or_else(|| panic!("{name} in {symbols}"));
+            line.next().expect("an address").to_owned()
+        };
+        for name in ["main", "klassic.error", "klassic.gc"] {
+            address(name);
+        }
+        assert_eq!(
+            tool("addr2line", &["-f", "-e", &program, &address("area")]),
+            format!("area\n{path}:1\n")
+        );
+        let lines = tool("readelf", &["--debug-dump=decodedline", &program]);
+        for line in ["2", "3", "6"] {
+            let found = |text: &str| text.split_whitespace().nth(1) == Some(line);
+            assert!(lines.lines().any(found), "line {line} in {lines}");
+        }
+        let frames = tool("readelf", &["--debug-dump=frames", &program]);
+        assert!(frames.contains("FDE"), "{frames}");
+        tool("readelf", &["-aW", &program]);
+
+        tool("strip", &[&program, "-o", &stripped]);
+        assert_eq!(tool("readelf", &["--debug-dump=info", &stripped]), "");
+        for program in [&program, &stripped] {
+            assert_eq!(tool(program, &[]), expected);
+        }
+    }
+    let _ = fs::remove_dir_all(&directory);
+}
+
+/// A run-time error is followed by the calls that led to it: through functions
+/// with many arguments, lambdas in a list, the standard library and a thread.
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+#[test]
+fn runtime_errors_list_the_calls_that_led_there() {
+    let source = r#"import std.list
+def fail(n: Int): Int = { val m = n * 100000; m * 100000 }
+def many(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int): Int =
+  a + fail(i)
+def second(xs: List<Int>): Int = 1 + xs.at(1)
+val which = CommandLine#args().head()
+if(which == "many") { println(many(1, 2, 3, 4, 5, 6, 7, 8, 9)) }
+if(which == "list") { foreach(f in [(x) => 1 + fail(x), (x) => x]) { println(f(7)) } }
+if(which == "library") { println(second([])) }
+
+thread(() => { if(which == "thread") { println(1 + second([])) } })
+if(which == "none") { val zero = 0; println(1 / zero) }
+"#;
+    let path = std::env::temp_dir().join(format!("klassic-calls-{}.kl", std::process::id()));
+    fs::write(&path, source).expect("source should write");
+    let place = path.display().to_string();
+    for (which, expected) in [
+        (
+            "many",
+            "FILE:2:47: fail: integer overflow\n  at FILE:4:7 in many\n  at FILE:7:31\n",
+        ),
+        (
+            "list",
+            "FILE:2:47: fail: integer overflow\n  at FILE:8:48\n  at FILE:8:78\n",
+        ),
+        ("library", "  at FILE:5:38 in second\n  at FILE:9:34\n"),
+        ("thread", "  at FILE:5:38 in second\n  at FILE:11:52\n"),
+        ("none", "FILE:12:45: division by zero\n"),
+    ] {
+        for flags in [&[][..], &["--gc-verify"], &["--gc-stress"]] {
+            let run = build_and_run(&path, flags, &[which], "");
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(run.status.code(), Some(1), "{which} {flags:?}\n{stderr}");
+            assert!(
+                stderr.ends_with(&expected.replace("FILE", &place)),
+                "{which} {flags:?}\n{stderr}"
+            );
+        }
+    }
+    let _ = fs::remove_file(&path);
+}
+
 /// Recursion without an end stops with a message, on the main thread and on
 /// one the program started.
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
@@ -5258,11 +5377,14 @@ fn native_reports_stack_overflow() {
         fs::write(&source_path, format!("{down}{call}\n")).expect("source should be writable");
         let run = build_and_run(&source_path, &[], &[], "");
         assert_eq!(run.status.code(), Some(1), "{call}");
-        assert_eq!(
-            String::from_utf8_lossy(&run.stderr),
-            "klassic: stack overflow\n",
-            "{call}"
-        );
+        // The recursion is one line, and then the call that began it.
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(lines[0], "klassic: stack overflow", "{stderr}");
+        assert!(lines[1].ends_with(".kl:1:48 in down"), "{stderr}");
+        assert_eq!(lines[2], "  ... and again", "{stderr}");
+        assert!(lines[3].contains(".kl:2:"), "{stderr}");
+        assert_eq!(lines.len(), 4, "{stderr}");
         assert_eq!(String::from_utf8_lossy(&run.stdout), "", "{call}");
     }
     let _ = fs::remove_file(&source_path);
@@ -6106,7 +6228,7 @@ fn builds_native_executable_for_mutable_static_capture_binding_identity() {
         std::env::temp_dir().join(format!("klassic-native-static-capture-id-{unique}"));
     fs::write(
         &source_path,
-        "mutable xs = [\"a\", \"b\"]\nval first = () => head(xs)\nprintln(first())\nxs = tail(xs)\nprintln(first())\nassertResult(\"b\")(first())\n\nmutable row = record { x: 1 }\nval get = () => row.x\nprintln(get())\nrow = record { x: 2 }\nprintln(get())\nassertResult(2)(get())\n\nval x = 1\nval f = () => x\n{\n  val x = 2\n  println(f())\n  assertResult(1)(f())\n}\n",
+        "mutable xs = [\"a\", \"b\"]\nval first = () => head(xs)\nprintln(first())\nxs = tail(xs)\nprintln(first())\nassertResult(\"b\")(first())\n\nmutable row = record { x: 1 }\nval get = () => row.x\nprintln(get())\nrow = record { x: 2 }\nprintln(get())\nassertResult(2)(get())\n\nval x = 1\nval f = () => x\n{\n  val x = 2\n  println(f())\n  assertResult(1)(f())\n  assertResult(2)(x)\n}\n",
     )
     .expect("source should write");
 
@@ -9761,7 +9883,7 @@ fn builds_native_executable_for_conditional_builtin_function_values() {
         std::env::temp_dir().join(format!("klassic-native-conditional-builtin-{unique}"));
     fs::write(
         &source_path,
-        "def chooseCase() = {\n  val nestedFlag = size(CommandLine#args()) == 0\n  if(nestedFlag) toLowerCase else toUpperCase\n}\nval flag = size(CommandLine#args()) == 0\nval lower = toLowerCase\nval upper = toUpperCase\nval pickCase = if(flag) toLowerCase else toUpperCase\nval aliasPick = if(flag) lower else upper\nval fns = [if(flag) lower else upper]\nval rec = record { f: if(flag) toLowerCase else toUpperCase }\nval mapFns = %[\"case\": if(flag) lower else upper]\nval mapKeyFns = %[if(flag) lower else upper: \"case\"]\nval setFns = %(if(flag) lower else upper)\nval aggregateText = \"fns=#{fns}; rec=#{rec}; map=#{mapFns}; mapKey=#{mapKeyFns}; set=#{setFns}\"\nval aggregateConcat = \"concat=\" + fns + \"; rec=\" + rec + \"; map=\" + mapFns + \"; mapKey=\" + mapKeyFns + \"; set=\" + setFns\nval directConcat = \"picked+\" + pickCase\nval returnedPick = chooseCase()\nprintln(if(flag) toLowerCase else toUpperCase)\nprintln(pickCase)\nprintln(aliasPick)\nprintln(head(fns))\nprintln(rec.f)\nprintln(Map#get(mapFns, \"case\"))\nprintln(returnedPick)\nprintln(toString(fns))\nprintln(toString(rec))\nprintln(toString(mapFns))\nprintln(toString(mapKeyFns))\nprintln(toString(setFns))\nprintln(aggregateText)\nprintln(aggregateConcat)\nprintln(directConcat)\nprintln(\"picked=#{aliasPick}\")\nprintln(toString(pickCase))\nprintln(toString(returnedPick))\nprintln((if(flag) toLowerCase else toUpperCase)(\"AbC\"))\nprintln(pickCase(\"AbC\"))\nprintln(aliasPick(\"AbC\"))\nprintln(head(fns)(\"AbC\"))\nprintln(rec.f(\"AbC\"))\nprintln(Map#get(mapFns, \"case\")(\"AbC\"))\nprintln(returnedPick(\"AbC\"))\n",
+        "def chooseCase() = {\n  val nestedFlag = size(CommandLine#args()) == 0\n  if(nestedFlag) toLowerCase else toUpperCase\n}\nval flag = size(CommandLine#args()) == 0\nval lower = toLowerCase\nval upper = toUpperCase\nval pickCase = if(flag) toLowerCase else toUpperCase\nval aliasPick = if(flag) lower else upper\nval fns = [if(flag) lower else upper]\nval rec = record { f: if(flag) toLowerCase else toUpperCase }\nval mapFns = %[\"case\": if(flag) lower else upper]\nval mapKeyFns = %[if(flag) lower else upper: \"case\"]\nval setFns = %(if(flag) lower else upper)\nval aggregateText = \"fns=#{fns}; rec=#{rec}; map=#{mapFns}; mapKey=#{mapKeyFns}; set=#{setFns}\"\nval aggregateConcat = \"concat=\" + fns + \"; rec=\" + rec + \"; map=\" + mapFns + \"; mapKey=\" + mapKeyFns + \"; set=\" + setFns\nval directConcat = \"picked+\" + pickCase\nval returnedPick = chooseCase()\nprintln(if(flag) toLowerCase else toUpperCase)\nprintln(pickCase)\nprintln(aliasPick)\nprintln(head(fns))\nprintln(rec.f)\nprintln(mapFns[\"case\"])\nprintln(returnedPick)\nprintln(toString(fns))\nprintln(toString(rec))\nprintln(toString(mapFns))\nprintln(toString(mapKeyFns))\nprintln(toString(setFns))\nprintln(aggregateText)\nprintln(aggregateConcat)\nprintln(directConcat)\nprintln(\"picked=#{aliasPick}\")\nprintln(toString(pickCase))\nprintln(toString(returnedPick))\nprintln((if(flag) toLowerCase else toUpperCase)(\"AbC\"))\nprintln(pickCase(\"AbC\"))\nprintln(aliasPick(\"AbC\"))\nprintln(head(fns)(\"AbC\"))\nprintln(rec.f(\"AbC\"))\nprintln(mapFns[\"case\"](\"AbC\"))\nprintln(returnedPick(\"AbC\"))\n",
     )
     .expect("source should write");
 
@@ -10999,7 +11121,7 @@ fn builds_native_executable_for_recursive_runtime_top_level_captures() {
     fs::write(
         &source_path,
         format!(
-            "val path = FileInput#all(\"{}\")\nval text = FileInput#all(path)\nval lines = FileInput#lines(path)\nval sizes = [length(text), lines.size()]\nval variedKey = if(length(text) == 8) \"short\" else \"long\"\nval varied = Map#get(%[\n  \"short\": [length(text)],\n  \"long\": [length(text), lines.size()]\n], variedKey)\nval bag = record {{ sizes: sizes, first: lines.head() }}\ndef textLengthAfter(n: Int): Int = if(n == 0) length(text) else textLengthAfter(n - 1)\ndef lineCountAfter(n: Int): Int = if(n == 0) lines.size() else lineCountAfter(n - 1)\ndef firstLineLengthAfter(n: Int): Int = if(n == 0) length(lines.head()) else firstLineLengthAfter(n - 1)\ndef sizeSumAfter(n: Int): Int = if(n == 0) sizes.foldLeft(0, (acc, value) => acc + value) else sizeSumAfter(n - 1)\ndef variedSizeAfter(n: Int): Int = if(n == 0) varied.size() else variedSizeAfter(n - 1)\ndef variedSumAfter(n: Int): Int = if(n == 0) varied.foldLeft(0, (acc, value) => acc + value) else variedSumAfter(n - 1)\ndef bagFirstAfter(n: Int): String = if(n == 0) bag.first else bagFirstAfter(n - 1)\ndef bagHeadAfter(n: Int): Int = if(n == 0) head(bag.sizes) else bagHeadAfter(n - 1)\nprintln(textLengthAfter(2))\nprintln(lineCountAfter(3))\nprintln(firstLineLengthAfter(1))\nprintln(sizeSumAfter(1))\nprintln(variedSizeAfter(1))\nprintln(variedSumAfter(1))\nprintln(bagFirstAfter(1))\nprintln(bagHeadAfter(1))\nassertResult(8)(textLengthAfter(2))\nassertResult(3)(lineCountAfter(3))\nassertResult(3)(firstLineLengthAfter(1))\nassertResult(11)(sizeSumAfter(1))\nassertResult(1)(variedSizeAfter(1))\nassertResult(8)(variedSumAfter(1))\nassertResult(\"abc\")(bagFirstAfter(1))\nassertResult(8)(bagHeadAfter(1))\n",
+            "val path = FileInput#all(\"{}\")\nval text = FileInput#all(path)\nval lines = FileInput#lines(path)\nval sizes = [length(text), lines.size()]\nval variedKey = if(length(text) == 8) \"short\" else \"long\"\nval varied = (%[\n  \"short\": [length(text)],\n  \"long\": [length(text), lines.size()]\n])[variedKey]\nval bag = record {{ sizes: sizes, first: lines.head() }}\ndef textLengthAfter(n: Int): Int = if(n == 0) length(text) else textLengthAfter(n - 1)\ndef lineCountAfter(n: Int): Int = if(n == 0) lines.size() else lineCountAfter(n - 1)\ndef firstLineLengthAfter(n: Int): Int = if(n == 0) length(lines.head()) else firstLineLengthAfter(n - 1)\ndef sizeSumAfter(n: Int): Int = if(n == 0) sizes.foldLeft(0, (acc, value) => acc + value) else sizeSumAfter(n - 1)\ndef variedSizeAfter(n: Int): Int = if(n == 0) varied.size() else variedSizeAfter(n - 1)\ndef variedSumAfter(n: Int): Int = if(n == 0) varied.foldLeft(0, (acc, value) => acc + value) else variedSumAfter(n - 1)\ndef bagFirstAfter(n: Int): String = if(n == 0) bag.first else bagFirstAfter(n - 1)\ndef bagHeadAfter(n: Int): Int = if(n == 0) head(bag.sizes) else bagHeadAfter(n - 1)\nprintln(textLengthAfter(2))\nprintln(lineCountAfter(3))\nprintln(firstLineLengthAfter(1))\nprintln(sizeSumAfter(1))\nprintln(variedSizeAfter(1))\nprintln(variedSumAfter(1))\nprintln(bagFirstAfter(1))\nprintln(bagHeadAfter(1))\nassertResult(8)(textLengthAfter(2))\nassertResult(3)(lineCountAfter(3))\nassertResult(3)(firstLineLengthAfter(1))\nassertResult(11)(sizeSumAfter(1))\nassertResult(1)(variedSizeAfter(1))\nassertResult(8)(variedSumAfter(1))\nassertResult(\"abc\")(bagFirstAfter(1))\nassertResult(8)(bagHeadAfter(1))\n",
             input_path_holder.display()
         ),
     )
@@ -11068,17 +11190,17 @@ fn builds_native_executable_for_recursive_callable_dispatch_capture() {
 def plusTwo(x: Int): Int = x + 2\n\
 val key = head(args())\n\
 val selector = head(tail(args()))\n\
-val f = Map#get(%[\"one\": plusOne, \"two\": plusTwo], key)\n\
-val byLength = Map#get(%[3: plusOne, 5: plusTwo], length(selector))\n\
-val byFlag = Map#get(%[false: plusOne, true: plusTwo], selector == \"wide!\")\n\
+val f = (%[\"one\": plusOne, \"two\": plusTwo])[key]\n\
+val byLength = (%[3: plusOne, 5: plusTwo])[length(selector)]\n\
+val byFlag = (%[false: plusOne, true: plusTwo])[selector == \"wide!\"]\n\
 def applyMany(n: Int, x: Int): Int = if(n < 1) x else applyMany(n - 1, f(x))\n\
 def applyLength(n: Int, x: Int): Int = if(n < 1) x else applyLength(n - 1, byLength(x))\n\
 def applyFlag(n: Int, x: Int): Int = if(n < 1) x else applyFlag(n - 1, byFlag(x))\n\
 def localPick(k: Int, n: Int): Int = if(n < 1) {\n\
-  val picked = Map#get(%[1: plusOne, 2: plusTwo], k)\n\
+  val picked = (%[1: plusOne, 2: plusTwo])[k]\n\
   picked(0)\n\
 } else {\n\
-  val picked = Map#get(%[1: plusOne, 2: plusTwo], k)\n\
+  val picked = (%[1: plusOne, 2: plusTwo])[k]\n\
   localPick(2, n - 1) + picked(0)\n\
 }\n\
 val actual = applyMany(3, 0)\n\
@@ -11643,7 +11765,7 @@ fn builds_native_executable_for_process_exit() {
     let output_path = std::env::temp_dir().join(format!("klassic-native-process-exit-{unique}"));
     fs::write(
         &source_path,
-        "val direct = Process#exit\nval quit = exit\nprintln(\"before exit\")\nquit({ println(\"code path\"); 7 })\nprintln(\"after exit\")\n",
+        "val _direct = Process#exit\nval quit = exit\nprintln(\"before exit\")\nquit({ println(\"code path\"); 7 })\nprintln(\"after exit\")\n",
     )
     .expect("source should write");
 
@@ -14600,7 +14722,7 @@ fn builds_native_executable_for_dynamic_if_branch_local_map_closure() {
         std::env::temp_dir().join(format!("klassic-native-dynamic-if-map-closure-{unique}"));
     fs::write(
         &source_path,
-        "val flag = stopwatch(() => 1) >= 0\nval table = if(flag) {\n  mutable x = 1\n  %[\"inc\": (y) => {\n    x = x + y\n    x\n  }]\n} else {\n  mutable x = 1\n  %[\"inc\": (y) => {\n    x = x + y\n    x\n  }]\n}\nval f = Map#get(table, \"inc\")\nprintln(f(2))\nprintln(f(3))\nassertResult(6)(f(0))\n",
+        "val flag = stopwatch(() => 1) >= 0\nval table = if(flag) {\n  mutable x = 1\n  %[\"inc\": (y) => {\n    x = x + y\n    x\n  }]\n} else {\n  mutable x = 1\n  %[\"inc\": (y) => {\n    x = x + y\n    x\n  }]\n}\nval f = table[\"inc\"]\nprintln(f(2))\nprintln(f(3))\nassertResult(6)(f(0))\n",
     )
     .expect("source should write");
 
@@ -14935,7 +15057,7 @@ fn builds_native_executable_for_statically_skipped_while_body() {
     let output_path = std::env::temp_dir().join(format!("klassic-native-skipped-while-{unique}"));
     fs::write(
         &source_path,
-        "mutable hits = 0\nwhile(false) {\n  mutable skipped = \"x\"\n  skipped = skipped + \"y\"\n  hits += 100\n}\nwhile({ hits += 1; false }) {\n  mutable skipped = [1]\n  skipped = [2]\n  hits += 100\n}\nprintln(hits)\nassertResult(1)(hits)\n",
+        "mutable hits = 0\nwhile(false) {\n  mutable skipped = \"x\"\n  skipped = skipped + \"y\"\n  println(skipped)\n  hits += 100\n}\nwhile({ hits += 1; false }) {\n  mutable skipped = [1]\n  skipped = [2]\n  println(skipped)\n  hits += 100\n}\nprintln(hits)\nassertResult(1)(hits)\n",
     )
     .expect("source should write");
 
@@ -15213,8 +15335,8 @@ val pickedExisting = if(FileOutput#exists(path)) #Box(FileInput#all(path), FileI
 val pickedFallback = if(FileOutput#exists(missing)) #Box(FileInput#all(missing), FileInput#lines(missing), length(FileInput#all(missing)), true) else #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), false)
 val chosen = chooseBox(FileOutput#exists(path), constructed, #Box("fallback", ["fallback"], 8, false))
 val recursive = recursiveBox(2)
-val mappedBox = Map#get(%["live": #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true), "static": #Box("static", ["static"], 6, false)], "live")
-val missingMappedBox = Map#get(%["live": #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true)], "missing")
+val mappedBox = (%["live": #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true), "static": #Box("static", ["static"], 6, false)])["live"]
+val missingMappedBox = (%["live": #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true)]).get("missing")
 mutable listHits = 0
 val headedBox = head([{{ listHits += 1; #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true) }}, {{ listHits += 1; #Box("unused", ["unused"], 6, false) }}])
 mutable mutableBox = #Box("start", ["start"], 5, false)
@@ -15403,7 +15525,7 @@ val setNonEmpty = Set#isEmpty(%({{ hits += 1; runtimeBox }}))
 val setRuntimeSize = Set#size(%({{ hits += 1; runtimeBox }}, {{ hits += 1; #Box("other", ["other"], 5, false) }}, {{ hits += 1; runtimeBox }}))
 val keyHit = Map#containsKey(%[{{ hits += 1; FileInput#all(path) }}: {{ hits += 1; runtimeBox }}, {{ hits += 1; "other" }}: {{ hits += 1; runtimeBox }}], FileInput#all(path))
 val keyMiss = %[{{ hits += 1; "other" }}: {{ hits += 1; runtimeBox }}].containsKey(FileInput#all(path))
-val pickedRuntimeBox = Map#get(%[{{ hits += 1; FileInput#all(path) }}: {{ hits += 1; runtimeBox }}, {{ hits += 1; "other" }}: {{ hits += 1; #Box("other", ["other"], 5, false) }}], FileInput#all(path))
+val pickedRuntimeBox = (%[{{ hits += 1; FileInput#all(path) }}: {{ hits += 1; runtimeBox }}, {{ hits += 1; "other" }}: {{ hits += 1; #Box("other", ["other"], 5, false) }}])[FileInput#all(path)]
 mutable foreachHits = 0
 mutable foreachScore = 0
 foreach(box in [{{ foreachHits += 1; #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true) }}, {{ foreachHits += 1; #Box("other", ["other"], 5, false) }}]) {{
@@ -16472,15 +16594,15 @@ mutable hits = 0
 val chooseLeft = size(args()) == 0
 val xs = [{{ hits += 1; runtime }}, {{ hits += 1; "tail" }}]
 val dynamicKey = if(chooseLeft) "live" else "static"
-val variedPrefix = Map#get(%[
+val variedPrefix = (%[
   "live": [runtime],
   "static": [runtime, "tail"]
-], dynamicKey)
+])[dynamicKey]
 val oneKey = if(chooseLeft) "live" else "live"
-val onePrefix = Map#get(%[
+val onePrefix = (%[
   "live": [runtime],
   "static": [runtime, "tail"]
-], oneKey)
+])[oneKey]
 val picked = if(chooseLeft) xs else cons("fallback")(tail(xs))
 val prefixPicked = if(chooseLeft) variedPrefix else ["fallback", "tail"]
 val staticThenPrefix = if(chooseLeft) ["fallback", "tail"] else onePrefix
@@ -16618,15 +16740,15 @@ val runtime = FileInput#all(path)
 val key = head(args())
 mutable hits = 0
 val xs = [{{ hits += 1; runtime }}, {{ hits += 1; "tail" }}]
-val picked = Map#get(%["live": xs, "static": ["static", "branch"]], key)
-val bag = Map#get(%[
+val picked = (%["live": xs, "static": ["static", "branch"]])[key]
+val bag = (%[
   "live": #Bag(xs, "live"),
   "static": #Bag(["static", "branch"], "static")
-], key)
-val varied = Map#get(%[
+])[key]
+val varied = (%[
   "live": [#Bag(xs, "live")],
   "static": [#Bag(["static"], "short"), #Bag(["branch"], "long")]
-], key)
+])[key]
 mutable seen = 0
 foreach(item in varied) {{
   seen += 1
@@ -16761,10 +16883,10 @@ fn builds_native_executable_for_variable_runtime_list_fold_left_list_accumulator
   label: String
 }
 val key = head(args())
-val varied = Map#get(%[
+val varied = (%[
   "live": [#Bag([key], "live")],
   "static": [#Bag(["static"], "short"), #Bag(["branch"], "long")]
-], key)
+])[key]
 val folded = foldLeft(varied)([#Bag(["seed"], "seed")])((acc, item) => cons(item)(acc))
 println(folded)
 if(key == "live") {
@@ -16865,10 +16987,10 @@ val runtime = FileInput#all(path)
 mutable hits = 0
 val xs = [{{ hits += 1; runtime }}, {{ hits += 1; "tail" }}]
 val selectedKey = if(length(runtime) == 2) "short" else "long"
-val selected = Map#get(%[
+val selected = (%[
   "short": [runtime],
   "long": [runtime, "tail"]
-], selectedKey)
+])[selectedKey]
 def makeLines(): List<String> = [runtime, "tail"]
 def makeSelected(): List<String> = selected
 def makeBag(): #Bag = #Bag([runtime, "tail"], "made")
@@ -17167,7 +17289,7 @@ fn builds_native_executable_for_static_string_collection_runtime_membership() {
         std::env::temp_dir().join(format!("klassic-native-runtime-membership-{unique}"));
     fs::write(
         &source_path,
-        "val keyword = head(args())\nval op = head(tail(args()))\nval kind = head(tail(tail(args())))\nval keywordLen = length(keyword)\nval keywordKnown = keyword == \"if\"\nval keywords = %(\"if\", \"else\", \"while\")\nval precedence = %[\"+\": 10, \"*\": 20]\nval kinds = %[\"if\": \"keyword\", \"+\": \"operator\"]\nval lengthKeys = %[2: \"short\", 5: \"wide\"]\nval lengthValues = %[\"short\": 2, \"kind\": 7]\nval boolKeys = %[true: \"known\", false: \"unknown\"]\nval boolValues = %[\"known\": true]\nval keywordTruthy = %[\"if\": true, \"while\": false]\nval nullValues = %[\"if\": null, \"while\": null]\nval unitValues = %[\"if\": (), \"while\": ()]\nval sameLists = %[\"if\": [1, 2], \"while\": [1, 2]]\nval listValues = %[\"if\": [1, 2], \"+\": [3, 4]]\nval tokenRecords = %[\"if\": record { kind: \"keyword\", text: \"if\", len: 2, ok: true }, \"+\": record { kind: \"operator\", text: \"+\", len: 1, ok: false }]\nval lengthRecords = %[2: record { kind: \"short\", text: \"two\", len: 2, ok: true }, 5: record { kind: \"wide\", text: \"five\", len: 5, ok: false }]\nval tokenSet = %(record { kind: \"keyword\", text: \"if\", len: 2, ok: true }, record { kind: \"operator\", text: \"+\", len: 1, ok: false })\nval tokenList = [record { kind: \"keyword\", text: \"if\", len: 2, ok: true }, record { kind: \"operator\", text: \"+\", len: 1, ok: false }]\nval token = Map#get(tokenRecords, keyword)\nval lengthRecord = Map#get(lengthRecords, keywordLen)\nval pickedList = Map#get(listValues, keyword)\nval pickedListByMethod = listValues.get(op)\nprintln(Set#contains(keywords, keyword))\nprintln(keywords.contains(keyword))\nprintln(keywords.contains(\"return\"))\nprintln(Map#containsKey(precedence, op))\nprintln(precedence.containsKey(\"/\"))\nprintln(Map#containsValue(kinds, kind))\nprintln(kinds.containsValue(kind))\nprintln([1, 2, 3].contains(keywordLen))\nprintln(%(1, 2, 3).contains(keywordLen))\nprintln(Map#containsKey(lengthKeys, keywordLen))\nprintln(Map#containsValue(lengthValues, keywordLen))\nprintln(Map#containsKey(boolKeys, keywordKnown))\nprintln(Map#containsValue(boolValues, keywordKnown))\nprintln(Map#get(precedence, op))\nprintln(kinds.get(op))\nprintln(Map#get(lengthKeys, keywordLen))\nprintln(Map#get(boolKeys, keywordKnown))\nprintln(Map#get(keywordTruthy, keyword))\nprintln(Map#get(nullValues, keyword))\nprintln(Map#get(nullValues, op))\nprintln(unitValues.get(keyword))\nprintln(Map#get(nullValues, keyword) == null)\nprintln(unitValues.get(keyword) == ())\nprintln(Map#get(sameLists, keyword))\nprintln(sameLists.containsValue(Map#get(sameLists, keyword)))\nprintln(pickedList)\nprintln(head(pickedList))\nprintln(pickedListByMethod)\nprintln(pickedListByMethod.contains(4))\nprintln(token)\nprintln(token.kind)\nprintln(lengthRecord.kind)\nprintln(Map#containsValue(tokenRecords, token))\nprintln(tokenRecords.containsValue(token))\nprintln(Set#contains(tokenSet, token))\nprintln(tokenSet.contains(token))\nprintln(tokenList.contains(token))\nprintln(tokenList.contains(lengthRecord))\nprintln(Map#get(lengthKeys, keywordLen + 100))\nprintln(Map#get(kinds, keyword + \"?\"))\nassert(Set#contains(keywords, keyword))\nassert(keywords.contains(keyword))\nassert(!keywords.contains(\"return\"))\nassert(Map#containsKey(precedence, op))\nassert(!precedence.containsKey(\"/\"))\nassert(Map#containsValue(kinds, kind))\nassert(kinds.containsValue(kind))\nassert([1, 2, 3].contains(keywordLen))\nassert(%(1, 2, 3).contains(keywordLen))\nassert(Map#containsKey(lengthKeys, keywordLen))\nassert(Map#containsValue(lengthValues, keywordLen))\nassert(Map#containsKey(boolKeys, keywordKnown))\nassert(Map#containsValue(boolValues, keywordKnown))\nassertResult(10)(Map#get(precedence, op))\nassertResult(\"operator\")(kinds.get(op))\nassertResult(\"short\")(Map#get(lengthKeys, keywordLen))\nassertResult(\"known\")(Map#get(boolKeys, keywordKnown))\nassert(Map#get(keywordTruthy, keyword))\nassertResult(null)(Map#get(nullValues, keyword))\nassertResult(null)(Map#get(nullValues, op))\nassertResult(())(unitValues.get(keyword))\nassert(Map#get(nullValues, keyword) == null)\nassert(unitValues.get(keyword) == ())\nassertResult([1, 2])(Map#get(sameLists, keyword))\nassert(sameLists.containsValue(Map#get(sameLists, keyword)))\nassertResult([1, 2])(pickedList)\nassertResult(1)(head(pickedList))\nassertResult([3, 4])(pickedListByMethod)\nassert(pickedListByMethod.contains(4))\nassertResult(record { kind: \"keyword\", text: \"if\", len: 2, ok: true })(token)\nassertResult(\"keyword\")(token.kind)\nassertResult(\"short\")(lengthRecord.kind)\nassert(Map#containsValue(tokenRecords, token))\nassert(tokenRecords.containsValue(token))\nassert(Set#contains(tokenSet, token))\nassert(tokenSet.contains(token))\nassert(tokenList.contains(token))\nassert(!tokenList.contains(lengthRecord))\nassertResult(null)(Map#get(lengthKeys, keywordLen + 100))\nassertResult(null)(Map#get(kinds, keyword + \"?\"))\n",
+        "val keyword = head(args())\nval op = head(tail(args()))\nval kind = head(tail(tail(args())))\nval keywordLen = length(keyword)\nval keywordKnown = keyword == \"if\"\nval keywords = %(\"if\", \"else\", \"while\")\nval precedence = %[\"+\": 10, \"*\": 20]\nval kinds = %[\"if\": \"keyword\", \"+\": \"operator\"]\nval lengthKeys = %[2: \"short\", 5: \"wide\"]\nval lengthValues = %[\"short\": 2, \"kind\": 7]\nval boolKeys = %[true: \"known\", false: \"unknown\"]\nval boolValues = %[\"known\": true]\nval keywordTruthy = %[\"if\": true, \"while\": false]\nval nullValues = %[\"if\": null, \"while\": null]\nval unitValues = %[\"if\": (), \"while\": ()]\nval sameLists = %[\"if\": [1, 2], \"while\": [1, 2]]\nval listValues = %[\"if\": [1, 2], \"+\": [3, 4]]\nval tokenRecords = %[\"if\": record { kind: \"keyword\", text: \"if\", len: 2, ok: true }, \"+\": record { kind: \"operator\", text: \"+\", len: 1, ok: false }]\nval lengthRecords = %[2: record { kind: \"short\", text: \"two\", len: 2, ok: true }, 5: record { kind: \"wide\", text: \"five\", len: 5, ok: false }]\nval tokenSet = %(record { kind: \"keyword\", text: \"if\", len: 2, ok: true }, record { kind: \"operator\", text: \"+\", len: 1, ok: false })\nval tokenList = [record { kind: \"keyword\", text: \"if\", len: 2, ok: true }, record { kind: \"operator\", text: \"+\", len: 1, ok: false }]\nval token = tokenRecords[keyword]\nval lengthRecord = lengthRecords[keywordLen]\nval pickedList = listValues[keyword]\nval pickedListByMethod = listValues[op]\nprintln(Set#contains(keywords, keyword))\nprintln(keywords.contains(keyword))\nprintln(keywords.contains(\"return\"))\nprintln(Map#containsKey(precedence, op))\nprintln(precedence.containsKey(\"/\"))\nprintln(Map#containsValue(kinds, kind))\nprintln(kinds.containsValue(kind))\nprintln([1, 2, 3].contains(keywordLen))\nprintln(%(1, 2, 3).contains(keywordLen))\nprintln(Map#containsKey(lengthKeys, keywordLen))\nprintln(Map#containsValue(lengthValues, keywordLen))\nprintln(Map#containsKey(boolKeys, keywordKnown))\nprintln(Map#containsValue(boolValues, keywordKnown))\nprintln(precedence[op])\nprintln(kinds.get(op))\nprintln(lengthKeys[keywordLen])\nprintln(boolKeys[keywordKnown])\nprintln(keywordTruthy[keyword])\nprintln(nullValues[keyword])\nprintln(nullValues.get(op))\nprintln(unitValues.get(keyword))\nprintln(nullValues[keyword] == null)\nprintln(unitValues.get(keyword) == ())\nprintln(sameLists[keyword])\nprintln(sameLists.containsValue(sameLists[keyword]))\nprintln(pickedList)\nprintln(head(pickedList))\nprintln(pickedListByMethod)\nprintln(pickedListByMethod.contains(4))\nprintln(token)\nprintln(token.kind)\nprintln(lengthRecord.kind)\nprintln(Map#containsValue(tokenRecords, token))\nprintln(tokenRecords.containsValue(token))\nprintln(Set#contains(tokenSet, token))\nprintln(tokenSet.contains(token))\nprintln(tokenList.contains(token))\nprintln(tokenList.contains(lengthRecord))\nprintln(lengthKeys.get(keywordLen + 100))\nprintln(kinds.get(keyword + \"?\"))\nassert(Set#contains(keywords, keyword))\nassert(keywords.contains(keyword))\nassert(!keywords.contains(\"return\"))\nassert(Map#containsKey(precedence, op))\nassert(!precedence.containsKey(\"/\"))\nassert(Map#containsValue(kinds, kind))\nassert(kinds.containsValue(kind))\nassert([1, 2, 3].contains(keywordLen))\nassert(%(1, 2, 3).contains(keywordLen))\nassert(Map#containsKey(lengthKeys, keywordLen))\nassert(Map#containsValue(lengthValues, keywordLen))\nassert(Map#containsKey(boolKeys, keywordKnown))\nassert(Map#containsValue(boolValues, keywordKnown))\nassertResult(10)(precedence[op])\nassertResult(\"operator\")(kinds.get(op))\nassertResult(\"short\")(lengthKeys[keywordLen])\nassertResult(\"known\")(boolKeys[keywordKnown])\nassert(keywordTruthy[keyword])\nassertResult(null)(nullValues[keyword])\nassertResult(null)(nullValues.get(op))\nassertResult(())(unitValues.get(keyword))\nassert(nullValues[keyword] == null)\nassert(unitValues.get(keyword) == ())\nassertResult([1, 2])(sameLists[keyword])\nassert(sameLists.containsValue(sameLists[keyword]))\nassertResult([1, 2])(pickedList)\nassertResult(1)(head(pickedList))\nassertResult([3, 4])(pickedListByMethod)\nassert(pickedListByMethod.contains(4))\nassertResult(record { kind: \"keyword\", text: \"if\", len: 2, ok: true })(token)\nassertResult(\"keyword\")(token.kind)\nassertResult(\"short\")(lengthRecord.kind)\nassert(Map#containsValue(tokenRecords, token))\nassert(tokenRecords.containsValue(token))\nassert(Set#contains(tokenSet, token))\nassert(tokenSet.contains(token))\nassert(tokenList.contains(token))\nassert(!tokenList.contains(lengthRecord))\nassertResult(null)(lengthKeys.get(keywordLen + 100))\nassertResult(null)(kinds.get(keyword + \"?\"))\n",
     )
     .expect("source should write");
 
@@ -18342,7 +18464,7 @@ fn shares_mutable_thread_captures_via_cli() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "mutable counter = 0\nthread(() => {\n  sleep(1)\n  counter = counter + 1\n})\nsleep(300)\ncounter",
+            "mutable counter = 0\nthread(() => {\n  sleep(1)\n  counter = counter + 1\n})\nmutable waited = 0\nwhile(counter == 0 && waited < 10000) {\n  sleep(10)\n  waited += 10\n}\ncounter",
         ])
         .output()
         .expect("binary should run");
@@ -19226,6 +19348,8 @@ fn native_math_gcd_handles_typical_cases() {
 ///   defs because each def's env was re-walked once per env slot.
 ///   The Arc-based cache plus restore-side dedup brings it back to
 ///   O(N), but only if the recursive cycle break stays correct.
+///
+/// How soon a busy machine runs the thread is not what this is about.
 #[test]
 fn recursive_user_def_coexists_with_thread_spawn() {
     let output = Command::new(klassic_bin())
@@ -19234,7 +19358,8 @@ fn recursive_user_def_coexists_with_thread_spawn() {
             "def loop(n) = if(n <= 0) 0 else loop(n - 1)\n\
              mutable counter = 0\n\
              thread(() => {\n  sleep(1)\n  counter = counter + 1\n})\n\
-             sleep(200)\n\
+             mutable waited = 0\n\
+             while(counter == 0 && waited < 10000) {\n  sleep(10)\n  waited += 10\n}\n\
              counter",
         ])
         .output()
@@ -19504,7 +19629,8 @@ fn extension_method_dispatch_checks_receiver_type_arguments() {
         "Box<Int>.getOr must reject a String argument"
     );
     assert!(
-        String::from_utf8_lossy(&wrong_arg.stderr).contains("not compatible"),
+        String::from_utf8_lossy(&wrong_arg.stderr)
+            .contains("type mismatch: expected Int, found String"),
         "expected a type-mismatch diagnostic, got:\n{}",
         String::from_utf8_lossy(&wrong_arg.stderr)
     );
@@ -23273,7 +23399,7 @@ fn native_build_rejects_generic_enum_argument_shape_mismatch() {
     // remains as a backstop for shapes the checker cannot see.
     let stderr = String::from_utf8_lossy(&build.stderr);
     assert!(
-        stderr.contains("is not compatible with")
+        stderr.contains(", found ")
             || stderr.contains("payload shape does not match the parameter annotation"),
         "{stderr}"
     );
@@ -27042,7 +27168,7 @@ fn string_builtins_take_string_parameters_every_time() {
                 "def digits(s: String): String = s.replaceAll(\"[0-9]\", \"#\")\n",
                 "def asks(s: String): List<Boolean> =\n",
                 "  [contains(s, \"b\"), \"a,b\".contains(s), s.matches(\".*\"), s.matches(\"[0-9]+\")]\n",
-                "def pick(b: Boolean): String = if (b) \"a\" else null\n",
+                "def pick(b: Boolean): String? = if (b) \"a\" else null\n",
                 "def show(s: String): Unit = println([s, \"a\"])\n",
                 "def mixed(a: Int, b: Double) = a + b * a\n",
                 "println(text(\"a,b\", 2))\n",
@@ -31467,8 +31593,8 @@ fn if_joining_null_with_a_runtime_string_is_a_nullable_string() {
          val v = if(isEmpty(args)) null else head(args)\n\
          println(v)\n\
          println(v == null)\n\
-         println(\"v=\" + v)\n\
-         println(length(v))\n",
+         println(\"v=#{v}\")\n\
+         println(if(v == null) -1 else length(v))\n",
     )
     .expect("source should write");
     let build = Command::new(klassic_bin())
@@ -31498,15 +31624,10 @@ fn if_joining_null_with_a_runtime_string_is_a_nullable_string() {
 
     let absent = Command::new(&binary).output().expect("binary should run");
     let _ = fs::remove_dir_all(&dir);
-    assert!(!absent.status.success());
+    assert!(absent.status.success());
     assert_eq!(
         String::from_utf8_lossy(&absent.stdout),
-        "null\ntrue\nv=null\n"
-    );
-    assert!(
-        String::from_utf8_lossy(&absent.stderr).contains("a string operation was given null"),
-        "stderr: {}",
-        String::from_utf8_lossy(&absent.stderr)
+        "null\ntrue\nv=null\n-1\n"
     );
 }
 

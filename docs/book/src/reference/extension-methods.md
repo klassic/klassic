@@ -34,6 +34,9 @@ by receiver type, before falling back to record-field access. That
 ordering means user extensions cannot shadow a builtin method name
 on the same type, but they can add brand-new method names freely.
 
+A method may have the name of a keyword, since it always stands behind a `.`:
+`def then(next) = ...` is called as `parser.then(next)`.
+
 ## Generic receivers
 
 Extension blocks accept type parameters before the receiver

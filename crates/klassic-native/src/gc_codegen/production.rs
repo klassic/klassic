@@ -539,6 +539,10 @@ pub(crate) struct Data<D> {
     pub recommit_text: Option<D>,
 }
 
+/// The word of the runtime block that is not zero while a relocation phase is
+/// open, when a root may still name an object that has moved.
+pub(crate) const PHASE_OPEN: usize = RT_PHASE_OPEN;
+
 fn load_runtime<E: PortableAsm>(a: &mut E, runtime: E::DataLabel) {
     a.mov_data_addr(R::V3, runtime);
     a.load_ptr_disp32(R::V3, R::V3, 0);

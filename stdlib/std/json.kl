@@ -272,7 +272,7 @@ def jsonRenderItems(items: List<Json>, step: String, line: String, done: List<St
 def jsonRenderMembers(keys: List<String>, members: Map<String, Json>, step: String, line: String, done: List<String>): List<String> =
   if(isEmpty(keys)) jsonReversed(done)
   else {
-    val value = jsonRender(Map#get(members, head(keys)), step, line)
+    val value = jsonRender(members[head(keys)], step, line)
     jsonRenderMembers(tail(keys), members, step, line, cons(jsonQuote(head(keys)) + (if(step == "") ":" else ": ") + value)(done))
   }
 
@@ -285,7 +285,7 @@ def pretty(json: Json): String = jsonRender(json, "  ", "\n")
 
 // The member `key` of an object, if there is one.
 def field(json: Json, key: String): Option<Json> = json match {
-  case JObj(members) => if(Map#containsKey(members, key)) Some(Map#get(members, key)) else None
+  case JObj(members) => if(Map#containsKey(members, key)) Some(members[key]) else None
   case _ => None
 }
 

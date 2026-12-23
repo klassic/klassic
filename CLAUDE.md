@@ -30,7 +30,8 @@ cargo run -- -e "1 + 2"                              # compile + run an expressi
 cargo run -- path/to/program.kl                      # compile + run a file (also: -f path)
 cargo run                                            # REPL (`:history`, `:exit`), native per entry
 cargo run -- build path/to/program.kl -o program     # native build (host-detected target)
-cargo run -- check path/to/dir                       # report the errors of files / directories
+cargo run -- check path/to/dir                       # report the errors and warnings of files / directories
+cargo run -- --deny-warnings check path/to/dir       # the same, warnings count as errors (`lints.rs`)
 cargo run -- test path/to/dir                        # run their `@test` functions
 cargo run -- fmt stdlib examples                     # lay out Klassic sources (`--check` only names them)
 cargo run -- fetch                                    # bring the packages of klassic.toml here (runs git)
@@ -103,7 +104,11 @@ external toolchain. One generator serves all targets
   `generator_net.rs` (the socket calls under `std.net`),
   `generator_ffi.rs` + `foreign_abi.rs` (`extern`, and where C expects
   arguments),
-  `generator_gc.rs` (its side of the generational collector).
+  `generator_gc.rs` (its side of the generational collector),
+  `generator_trace.rs` (the calls listed after a run-time error),
+  `generator_debug.rs` + `debug_info.rs` (names and lines for `gdb` and `perf`,
+  ELF only).
+- `divide_by_constant.rs` — reciprocals for divisions by a constant.
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.
 - `arm64_asm.rs` + `os_darwin.rs` — `Machine` for arm64. For Linux on arm64,
@@ -249,6 +254,11 @@ When adding syntax or semantics:
 - `foreach` walks lists, arrays, sets, maps (as tuples) and strings. `x[i]` reads
   from lists, maps and strings too; `xs + ys` joins lists; `t._1` is a part of a
   tuple.
+- `T?` is a `T` or `null`; no other type holds `null`. `if(x != null)`, `&&`,
+  `return` and `case null` narrow it (`nullable.rs` in `klassic-types`).
+  `m.get(k)` answers `V?`, `m[k]` a `V` or a run-time error. A collection that may
+  be null is kept in an object of its own (`is_boxed_if_nullable`), since an empty
+  one is 0.
 - A method called on a parameter without a type is a requirement of the function
   (`open_methods.rs` in `klassic-types`), checked at each use.
 - `@test def name() = ...` is run by `klassic test`; `@deprecated("...")` warns
@@ -271,7 +281,8 @@ When adding syntax or semantics:
 - Algebraic data types: `enum Option<a> { case Some(value: a); case None }` and
   Scala-style postfix pattern matching (`o match { case Some(v) => v; case None
   => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`; `case 1 | 2` has
-  several patterns. Enums are real nominal types in the checker (match exhaustiveness and
+  several patterns, which bind the same names if any; `case null` is the absent
+  value. Enums are real nominal types in the checker (match exhaustiveness and
   unreachable arms are diagnosed); native builds compile
   monomorphic and generic enums, recursive ones included.
 - Extension methods: `extension <a>(this: List<a>) { def headOr(d) = ... }` adds
@@ -286,7 +297,9 @@ When adding syntax or semantics:
   `stdlib/std/tls/`), `std.x509`, `std.crypto`.
 - `extern "library" def f(...): T = "symbol"` calls a shared library of the
   system. Records go by value, lambdas as function pointers.
-- Type classes with constraints, including higher-kinded examples.
+- Type classes with constraints, including higher-kinded ones. The type of a method
+  where it is used chooses the instance (`resolve_dispatch` in `numeric.rs`),
+  so the result can decide it, as for `val s: String = zero()`.
 - Arithmetic operators are type-class-constrained, so unannotated generic
   arithmetic infers a polymorphic signature: `def add(x, y) = x + y` is
   `(a, a) -> a where Plus<a>` (works at Int / Double / String), and

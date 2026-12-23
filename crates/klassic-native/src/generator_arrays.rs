@@ -68,7 +68,8 @@ impl<M: Machine> Emitter<M> {
     pub(super) fn same_storage(left: ValueType, right: ValueType) -> bool {
         left == ValueType::Never
             || right == ValueType::Never
-            || is_boxed_scalar(left) == is_boxed_scalar(right)
+            || (is_boxed_scalar(left) == is_boxed_scalar(right)
+                && super::is_kept_alike(left, right))
     }
 
     /// Replace the array in x0 by a list of its elements, and give its type.
@@ -129,6 +130,13 @@ impl<M: Machine> Emitter<M> {
         array: &Expr,
         quiet: bool,
     ) -> Result<(ValueType, ValueType), Diagnostic> {
+        let types = self.array(array)?;
+        self.push_value(!quiet);
+        Ok(types)
+    }
+
+    /// Evaluate an array into x0. Answers its type and its elements'.
+    fn array(&mut self, array: &Expr) -> Result<(ValueType, ValueType), Diagnostic> {
         let ty = self.present_expression(array)?;
         let Some(element) = self.array_element(ty) else {
             return Err(unsupported(
@@ -136,7 +144,6 @@ impl<M: Machine> Emitter<M> {
                 "an array operation on this value",
             ));
         };
-        self.push_value(!quiet);
         Ok((ty, element))
     }
 
@@ -151,13 +158,6 @@ impl<M: Machine> Emitter<M> {
     fn array_value(&mut self, value: &Expr, element: ValueType) -> Result<(), Diagnostic> {
         let ty = self.expression(value)?;
         let ty = self.unbox_nullable_for(ty, element);
-        if let ValueType::Nullable(inner) = element
-            && is_boxed_scalar(ty)
-            && elem_value_type(inner) == ty
-        {
-            self.emit_box_scalar();
-            return Ok(());
-        }
         let ty = self.narrow_record(ty, element);
         if ty == ValueType::Never || self.fits(ty, element) && Self::same_storage(ty, element) {
             return Ok(());
@@ -280,11 +280,19 @@ impl<M: Machine> Emitter<M> {
                 return self.indexed(indexed, at, span).map(Some);
             }
             ("Array#get", [array, at]) => {
-                let quiet = self.is_quiet(at);
-                let (_, element) = self.push_array(array, quiet)?;
-                self.array_index(at)?;
-                self.asm.mov_reg(Reg::X4, Reg::X0);
-                self.pop_value(!quiet, Reg::X3);
+                let element = if self.plain_operand(at) == Some(ValueType::Int) {
+                    let (_, element) = self.array(array)?;
+                    self.asm.mov_reg(Reg::X3, Reg::X0);
+                    self.load_plain_operand(Reg::X4, at);
+                    element
+                } else {
+                    let quiet = self.is_quiet(at);
+                    let (_, element) = self.push_array(array, quiet)?;
+                    self.array_index(at)?;
+                    self.asm.mov_reg(Reg::X4, Reg::X0);
+                    self.pop_value(!quiet, Reg::X3);
+                    element
+                };
                 self.emit_array_element(span)?;
                 self.emit_load_element(element);
                 element
@@ -293,11 +301,19 @@ impl<M: Machine> Emitter<M> {
                 let quiet_value = self.is_quiet(value);
                 let quiet = quiet_value && self.is_quiet(at);
                 let (_, element) = self.push_array(array, quiet)?;
-                self.array_index(at)?;
-                self.asm.push(Reg::X0);
+                // Assigning to a variable in between must not move the index.
+                let plain = quiet_value && self.plain_operand(at) == Some(ValueType::Int);
+                if !plain {
+                    self.array_index(at)?;
+                    self.asm.push(Reg::X0);
+                }
                 self.array_value(value, element)?;
                 self.asm.mov_reg(Reg::X2, Reg::X0);
-                self.asm.pop(Reg::X4);
+                if plain {
+                    self.load_plain_operand(Reg::X4, at);
+                } else {
+                    self.asm.pop(Reg::X4);
+                }
                 self.pop_value(!quiet, Reg::X3);
                 self.emit_array_element(span)?;
                 self.emit_store_element(element);
@@ -563,7 +579,9 @@ impl<M: Machine> Emitter<M> {
         let read = |name| crate::en_call(name, vec![indexed.clone(), at.clone()], span);
         match ty {
             Some(ValueType::Str) => self.expression(&read("at")),
-            Some(ValueType::Map(..) | ValueType::EmptyMap) => self.expression(&read("Map#get")),
+            Some(ValueType::Map(..) | ValueType::EmptyMap) => {
+                self.expression(&read("klassicMapAt"))
+            }
             _ => {
                 let rest = self.expression(&read("klassicBuiltinFrom"))?;
                 let found = self.asm.new_label();
@@ -602,7 +620,7 @@ impl<M: Machine> Emitter<M> {
                 Some(ValueType::EmptyList) => return Some(ValueType::Never),
                 Some(ValueType::Str) => return Some(ValueType::Str),
                 Some(ValueType::Map(..) | ValueType::EmptyMap) => {
-                    let found = crate::en_call("Map#get", arguments.to_vec(), span);
+                    let found = crate::en_call("klassicMapAt", arguments.to_vec(), span);
                     return self.static_type_under(&found, locals, depth + 1);
                 }
                 _ => {}

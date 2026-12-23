@@ -31,7 +31,7 @@ def square(n: Int): Int = n * n
 | `Float32`, `Float64` | IEEE 754 floating point | `3.14F`, `3.14`, `1.0e9` |
 | `Boolean` | | `true`, `false` |
 | `String` | | `"hello"`, `"interpolated #{x}"` |
-| `Null` | | `null` (singleton) |
+| `T?` | a `T`, or no value | `null`; see [Values That May Be Missing](./null.md) |
 | `Unit` | | `()` (the only inhabitant) |
 
 The everyday names are aliases of the sized types. Either name means

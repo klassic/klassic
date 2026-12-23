@@ -9,9 +9,7 @@
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{ExitKind, Expr};
 
-use super::{
-    Emitter, ValueType, collect_assignments, is_boxed_scalar, is_heap_pointer, unsupported,
-};
+use super::{Emitter, ValueType, collect_assignments, is_heap_pointer, unsupported};
 use crate::machine::{BranchKind, Label, Machine, Reg};
 
 /// The name that `collect_assignments` collects returned values under. As a
@@ -133,10 +131,7 @@ impl<M: Machine> Emitter<M> {
         let actual = self.unbox_nullable_for(actual, ty);
         let actual = self.narrow_record(actual, ty);
         let fits = if matches!(ty, ValueType::Nullable(_)) {
-            if is_boxed_scalar(actual) {
-                self.emit_box_scalar();
-            }
-            self.merge_types(actual, ty) == Some(ty)
+            super::is_kept_alike(actual, ty) && self.merge_types(actual, ty) == Some(ty)
         } else {
             self.fits(actual, ty)
         };

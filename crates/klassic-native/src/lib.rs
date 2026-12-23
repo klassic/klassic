@@ -35,6 +35,8 @@ pub struct NativeCompilerConfig {
     pub target: NativeTarget,
     pub deny_trust: bool,
     pub warn_trust: bool,
+    /// `--deny-warnings`: a program with warnings does not build.
+    pub deny_warnings: bool,
     /// `--gc-log`: the emitted program prints one line of GC statistics
     /// to stderr at exit (collections, allocations, bytes, max/total
     /// pause nanoseconds). Off by default; zero cost when off.
@@ -500,6 +502,17 @@ impl Default for ProgramSource {
 }
 
 impl ProgramSource {
+    /// `file:line:column in function` of a call; `None` for one that is not
+    /// in the user's program or a module.
+    fn place_of_call(&self, span: Span) -> Option<String> {
+        let view = self.user_view.as_ref()?;
+        let place = view.locate(span)?;
+        Some(match view.function_at(span) {
+            Some(function) => format!("{place} in {function}"),
+            None => place,
+        })
+    }
+
     /// `file:line:column: ` of the start of `span`, followed by the innermost
     /// function it is written in.
     fn error_prefix(&self, span: Span) -> String {
@@ -546,13 +559,17 @@ impl NativeCompileError {
                 klassic_span::Severity::Error => "",
                 klassic_span::Severity::Warning => "warning: ",
             };
-            return write!(f, "{place}: {severity}{}", diagnostic.message);
+            write!(f, "{place}: {severity}{}", diagnostic.message)?;
+            return match self.user_view.excerpt(span) {
+                Some(excerpt) => write!(f, "\n{excerpt}"),
+                None => Ok(()),
+            };
         }
         write!(f, "{}", diagnostic.render(&self.source))
     }
 }
 
-/// One line for each error.
+/// For each error a line that says where and what, and the source below it.
 impl fmt::Display for NativeCompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.write_one(f, &self.diagnostic)?;
@@ -579,9 +596,12 @@ pub fn compile_source_to_elf(
 
 mod arguments;
 mod builtin_helpers;
+mod debug_info;
 mod deprecation;
+mod divide_by_constant;
 mod double_format;
 mod double_parse;
+mod duplicates;
 mod expr_walk;
 mod foreign_abi;
 mod function_values;
@@ -590,6 +610,7 @@ mod gc_options;
 mod gc_shape;
 mod inspect;
 mod legacy_gc;
+mod lints;
 mod local_functions;
 #[allow(clippy::result_large_err)]
 mod monomorphize;
@@ -822,11 +843,26 @@ fn compile_and_warn(
 ) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
     let mut warnings = Vec::new();
     let result = compile_internal(source, user_view, user_modules, config, &mut warnings);
+    if config.deny_warnings && result.is_ok() && !warnings.is_empty() {
+        let mut denied = warnings.remove(0);
+        denied.diagnostic.severity = klassic_span::Severity::Error;
+        denied
+            .diagnostic
+            .further
+            .extend(warnings.into_iter().map(|warning| Diagnostic {
+                severity: klassic_span::Severity::Error,
+                ..warning.diagnostic
+            }));
+        return Err(denied);
+    }
     for warning in warnings {
         eprintln!("{warning}");
     }
     result
 }
+
+/// The name the REPL gives its program, made of everything entered so far.
+pub const REPL_SOURCE: &str = "<repl>";
 
 /// Parse the program with everything it imports, and give names and
 /// arguments the form the type checker expects.
@@ -839,11 +875,16 @@ fn resolve_program(
 ) -> Result<Expr, Diagnostic> {
     let prelude_offset = view.prelude_byte_offset;
     let expr = parse_source(source)?;
+    // An entry of the REPL may declare a name again.
+    if view.source.name() != REPL_SOURCE {
+        duplicates::reject_duplicates(&expr, prelude_offset)?;
+    }
     warnings.extend(deprecation::deprecation_warnings(
         &expr,
         prelude_offset,
         user_modules,
     ));
+    warnings.extend(lints::warnings(&expr, source, view, user_modules));
     let expr = rewrite_expression(expr);
     view.note_functions(&expr);
     let expr = inline_module_imports(expr, prelude_offset, user_modules, view, target)?;
@@ -854,6 +895,19 @@ fn resolve_program(
 
 #[allow(clippy::result_large_err)]
 fn compile_internal(
+    source: SourceFile,
+    user_view: UserSourceView,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+    warnings: &mut Vec<NativeCompileError>,
+) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
+    klassic_types::as_new_program(|| {
+        compile_new_program(source, user_view, user_modules, config, warnings)
+    })
+}
+
+#[allow(clippy::result_large_err)]
+fn compile_new_program(
     source: SourceFile,
     mut user_view: UserSourceView,
     user_modules: &[UserModuleSource],
@@ -1676,6 +1730,7 @@ fn collect_pattern_bindings(pattern: &Pattern, out: &mut HashSet<String>) {
             }
         }
         Pattern::Wildcard { .. }
+        | Pattern::LiteralNull { .. }
         | Pattern::LiteralInt { .. }
         | Pattern::LiteralString { .. }
         | Pattern::LiteralBool { .. } => {}
@@ -1755,7 +1810,9 @@ fn inline_module_imports(
     let mut parse_module = |name: String, text: String| {
         let file = SourceFile::new(name, text);
         let base = view.add_module(file.clone());
-        let parsed = rewrite_expression(parse_source_at(&file, base)?);
+        let parsed = parse_source_at(&file, base)?;
+        duplicates::reject_duplicates(&parsed, base)?;
+        let parsed = rewrite_expression(parsed);
         view.note_functions(&parsed);
         Ok::<_, Diagnostic>(parsed)
     };
@@ -2183,18 +2240,16 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             Expr::Block { expressions, span }
         }
         Expr::Block { expressions, span } => {
-            // Flatten any nested `Expr::Block` that the desugar
-            // produces from `ExtensionDeclaration` so the resulting
-            // top-level expression list stays one level deep — the
-            // codegen's `predeclare_top_level_functions` only iterates
-            // the outer block and won't reach mangled defs hidden
-            // inside an inner block.
+            // The methods of an extension join the block it stands in: the
+            // generator looks for functions in the outermost block only. A
+            // block of the program stays one, since its names end with it.
             let mut flattened = Vec::with_capacity(expressions.len());
             for sub in expressions {
+                let is_extension = matches!(sub, Expr::ExtensionDeclaration { .. });
                 match desugar_extensions_with(sub, registry) {
                     Expr::Block {
                         expressions: inner, ..
-                    } => flattened.extend(inner),
+                    } if is_extension => flattened.extend(inner),
                     other => flattened.push(other),
                 }
             }
@@ -2676,6 +2731,7 @@ fn collect_pattern_binding_names(pattern: &Pattern, names: &mut HashSet<String>)
             }
         }
         Pattern::Wildcard { .. }
+        | Pattern::LiteralNull { .. }
         | Pattern::LiteralInt { .. }
         | Pattern::LiteralString { .. }
         | Pattern::LiteralBool { .. } => {}

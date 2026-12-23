@@ -100,6 +100,10 @@ pub enum Pattern {
         value: bool,
         span: Span,
     },
+    /// `null`, which a map answers for a missing key.
+    LiteralNull {
+        span: Span,
+    },
 }
 
 impl Pattern {
@@ -108,6 +112,7 @@ impl Pattern {
             Pattern::Constructor { span, .. }
             | Pattern::Variable { span, .. }
             | Pattern::Wildcard { span }
+            | Pattern::LiteralNull { span }
             | Pattern::LiteralInt { span, .. }
             | Pattern::LiteralString { span, .. }
             | Pattern::LiteralBool { span, .. } => *span,
@@ -472,110 +477,123 @@ pub enum Expr {
     },
 }
 
-impl Expr {
-    /// Call `f` on each direct child expression, in evaluation order.
-    pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
-        match self {
-            Self::Int { .. }
-            | Self::Double { .. }
-            | Self::Bool { .. }
-            | Self::String { .. }
-            | Self::Null { .. }
-            | Self::Unit { .. }
-            | Self::Identifier { .. }
-            | Self::ModuleHeader { .. }
-            | Self::Import { .. }
-            | Self::RecordDeclaration { .. }
-            | Self::TypeClassDeclaration { .. }
-            | Self::EnumDeclaration { .. }
-            | Self::PegRuleBlock { .. } => {}
-            Self::StringInterpolation { parts, .. } => {
+/// The match of `for_each_child` and `for_each_child_mut`, which differ only in
+/// what they lend.
+macro_rules! each_child {
+    ($expr:expr, $f:ident, $iter:ident $(, $mutable:tt)?) => {
+        match $expr {
+            Expr::Int { .. }
+            | Expr::Double { .. }
+            | Expr::Bool { .. }
+            | Expr::String { .. }
+            | Expr::Null { .. }
+            | Expr::Unit { .. }
+            | Expr::Identifier { .. }
+            | Expr::ModuleHeader { .. }
+            | Expr::Import { .. }
+            | Expr::RecordDeclaration { .. }
+            | Expr::TypeClassDeclaration { .. }
+            | Expr::EnumDeclaration { .. }
+            | Expr::PegRuleBlock { .. } => {}
+            Expr::StringInterpolation { parts, .. } => {
                 for part in parts {
                     if let StringPart::Interpolation(hole) = part {
-                        f(hole);
+                        $f(hole);
                     }
                 }
             }
-            Self::RecordLiteral { fields, .. } => {
+            Expr::RecordLiteral { fields, .. } => {
                 for (_, value) in fields {
-                    f(value);
+                    $f(value);
                 }
             }
-            Self::InstanceDeclaration { methods, .. }
-            | Self::ExtensionDeclaration { methods, .. } => methods.iter_mut().for_each(f),
-            Self::TheoremDeclaration {
+            Expr::InstanceDeclaration { methods, .. }
+            | Expr::ExtensionDeclaration { methods, .. } => methods.$iter().for_each($f),
+            Expr::TheoremDeclaration {
                 proposition, body, ..
             } => {
-                f(proposition);
-                f(body);
+                $f(proposition);
+                $f(body);
             }
-            Self::AxiomDeclaration { proposition, .. } => f(proposition),
-            Self::Match {
+            Expr::AxiomDeclaration { proposition, .. } => $f(proposition),
+            Expr::Match {
                 scrutinee, arms, ..
             } => {
-                f(scrutinee);
+                $f(scrutinee);
                 for arm in arms {
-                    if let Some(guard) = &mut arm.guard {
-                        f(guard);
+                    if let Some(guard) = &$($mutable)? arm.guard {
+                        $f(guard);
                     }
-                    f(&mut arm.body);
+                    $f(&$($mutable)? arm.body);
                 }
             }
-            Self::VarDecl { value, .. }
-            | Self::Assign { value, .. }
-            | Self::NamedArgument { value, .. } => f(value),
-            Self::DefDecl { body, .. } | Self::Lambda { body, .. } => f(body),
-            Self::Unary { expr, .. } => f(expr),
-            Self::Binary { lhs, rhs, .. } => {
-                f(lhs);
-                f(rhs);
+            Expr::VarDecl { value, .. }
+            | Expr::Assign { value, .. }
+            | Expr::NamedArgument { value, .. } => $f(value),
+            Expr::DefDecl { body, .. } | Expr::Lambda { body, .. } => $f(body),
+            Expr::Unary { expr, .. } => $f(expr),
+            Expr::Binary { lhs, rhs, .. } => {
+                $f(lhs);
+                $f(rhs);
             }
-            Self::Call {
+            Expr::Call {
                 callee, arguments, ..
             } => {
-                f(callee);
-                arguments.iter_mut().for_each(f);
+                $f(callee);
+                arguments.$iter().for_each($f);
             }
-            Self::FieldAccess { target, .. } => f(target),
-            Self::ExitTarget { body: value, .. } | Self::Exit { value, .. } => f(value),
-            Self::Cleanup { body, cleanup, .. } => {
-                f(body);
-                f(cleanup);
+            Expr::FieldAccess { target, .. } => $f(target),
+            Expr::ExitTarget { body: value, .. } | Expr::Exit { value, .. } => $f(value),
+            Expr::Cleanup { body, cleanup, .. } => {
+                $f(body);
+                $f(cleanup);
             }
-            Self::RecordConstructor { arguments, .. } => arguments.iter_mut().for_each(f),
-            Self::ListLiteral { elements, .. } | Self::SetLiteral { elements, .. } => {
-                elements.iter_mut().for_each(f);
+            Expr::RecordConstructor { arguments, .. } => arguments.$iter().for_each($f),
+            Expr::ListLiteral { elements, .. } | Expr::SetLiteral { elements, .. } => {
+                elements.$iter().for_each($f);
             }
-            Self::MapLiteral { entries, .. } => {
+            Expr::MapLiteral { entries, .. } => {
                 for (key, value) in entries {
-                    f(key);
-                    f(value);
+                    $f(key);
+                    $f(value);
                 }
             }
-            Self::If {
+            Expr::If {
                 condition,
                 then_branch,
                 else_branch,
                 ..
             } => {
-                f(condition);
-                f(then_branch);
+                $f(condition);
+                $f(then_branch);
                 if let Some(branch) = else_branch {
-                    f(branch);
+                    $f(branch);
                 }
             }
-            Self::While {
+            Expr::While {
                 condition, body, ..
             } => {
-                f(condition);
-                f(body);
+                $f(condition);
+                $f(body);
             }
-            Self::Foreach { iterable, body, .. } => {
-                f(iterable);
-                f(body);
+            Expr::Foreach { iterable, body, .. } => {
+                $f(iterable);
+                $f(body);
             }
-            Self::Block { expressions, .. } => expressions.iter_mut().for_each(f),
+            Expr::Block { expressions, .. } => expressions.$iter().for_each($f),
         }
+    };
+}
+
+impl Expr {
+    /// Call `f` on each direct child expression, in evaluation order.
+    pub fn for_each_child(&self, f: &mut dyn FnMut(&Expr)) {
+        each_child!(self, f, iter)
+    }
+
+    /// The same, for a function that changes them.
+    pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        each_child!(self, f, iter_mut, mut)
     }
 
     /// Call `f` on each type annotation written directly on this expression
@@ -763,6 +781,8 @@ enum TokenKind {
     Ampersand,
     Pipe,
     Hash,
+    /// Behind a type whose values may be `null`.
+    Question,
     At,
     Percent,
     PercentEqual,
@@ -867,9 +887,24 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex(mut self) -> Result<Vec<Token>, Diagnostic> {
-        let mut tokens = Vec::new();
+        let mut tokens: Vec<Token> = Vec::new();
         loop {
-            let token = self.next_token()?;
+            let mut token = self.next_token()?;
+            // Behind a `.` or a `def` a keyword is a name like any other:
+            // `xs.foreach(f)`, `parser.then(g)`.
+            let names = tokens
+                .last()
+                .is_some_and(|before| matches!(before.kind, TokenKind::Dot | TokenKind::Def));
+            let word = &self.input[token.span.start..token.span.end];
+            if names
+                && word.starts_with(Self::is_identifier_start)
+                && !matches!(
+                    token.kind,
+                    TokenKind::True | TokenKind::False | TokenKind::Null
+                )
+            {
+                token.kind = TokenKind::Identifier(word.to_string());
+            }
             let done = matches!(token.kind, TokenKind::Eof);
             tokens.push(token);
             if done {
@@ -1031,6 +1066,10 @@ impl<'a> Lexer<'a> {
             Some('@') => {
                 self.bump_char();
                 TokenKind::At
+            }
+            Some('?') => {
+                self.bump_char();
+                TokenKind::Question
             }
             Some('%') => {
                 self.bump_char();
@@ -1426,6 +1465,10 @@ impl<'a> Lexer<'a> {
                     };
                     self.bump_char();
                     value.push(escaped);
+                }
+                // How the file ends its lines is not part of the text.
+                Some('\r') if self.starts_with("\r\n") => {
+                    self.bump_char();
                 }
                 Some(ch) => {
                     self.bump_char();
@@ -1840,6 +1883,26 @@ struct Parser {
     /// The functions for the default values of the `def` just parsed, which
     /// the block around it has to declare.
     default_values: Vec<Expr>,
+    /// How many expressions, patterns or types are around the current place.
+    depth: usize,
+}
+
+/// How deep a program may nest, and how many operators, calls or fields may
+/// follow each other in one expression. The passes over the tree recurse, so
+/// without a limit a program could end the compiler instead of being refused.
+const MAX_DEPTH: usize = 1000;
+const MAX_LINKS: usize = 3000;
+const MAX_TYPE_DEPTH: usize = 100;
+
+fn check_links(links: &mut usize, span: Span) -> Result<(), Diagnostic> {
+    *links += 1;
+    if *links > MAX_LINKS {
+        return Err(Diagnostic::parse(
+            span,
+            format!("this goes on for more than {MAX_LINKS} steps; give a part of it a name"),
+        ));
+    }
+    Ok(())
 }
 
 /// Something `break`, `continue` or `return` can leave, or in the case of a
@@ -1877,7 +1940,25 @@ impl Parser {
             enum_variant_names: std::collections::HashSet::new(),
             exits: Vec::new(),
             default_values: Vec::new(),
+            depth: 0,
         }
+    }
+
+    /// Parse something that can hold itself.
+    fn nested<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
+        if self.depth >= MAX_DEPTH {
+            return Err(Diagnostic::parse(
+                self.peek().span,
+                format!("this is nested more than {MAX_DEPTH} levels deep"),
+            ));
+        }
+        self.depth += 1;
+        let parsed = parse(self);
+        self.depth -= 1;
+        parsed
     }
 
     fn parse_program(mut self) -> Result<Expr, Diagnostic> {
@@ -2594,11 +2675,21 @@ impl Parser {
                 for pattern in &patterns {
                     pattern_variables(pattern, &mut names);
                 }
-                if let Some((name, span)) = names.first() {
-                    return Err(Diagnostic::parse(
-                        *span,
-                        format!("`{name}` cannot be bound in one of several patterns; use `_`"),
-                    ));
+                // The body can count on every name, whichever pattern matched.
+                for pattern in &patterns {
+                    let mut own = Vec::new();
+                    pattern_variables(pattern, &mut own);
+                    let missing = names
+                        .iter()
+                        .find(|(name, _)| !own.iter().any(|(known, _)| known == name));
+                    if let Some((name, span)) = missing {
+                        return Err(Diagnostic::parse(
+                            *span,
+                            format!(
+                                "`{name}` has to be bound in each of these patterns; or use `_`"
+                            ),
+                        ));
+                    }
                 }
             }
             let guard = if matches!(self.peek().kind, TokenKind::If) {
@@ -2637,6 +2728,10 @@ impl Parser {
     }
 
     fn parse_pattern(&mut self) -> Result<Pattern, Diagnostic> {
+        self.nested(Self::parse_pattern_itself)
+    }
+
+    fn parse_pattern_itself(&mut self) -> Result<Pattern, Diagnostic> {
         let token = self.peek().clone();
         match token.kind {
             TokenKind::True => {
@@ -2647,6 +2742,9 @@ impl Parser {
                 let span = self.bump().span;
                 Ok(Pattern::LiteralBool { value: false, span })
             }
+            TokenKind::Null => Ok(Pattern::LiteralNull {
+                span: self.bump().span,
+            }),
             TokenKind::Minus => {
                 let start = self.bump().span;
                 match self.peek().kind.clone() {
@@ -3296,6 +3394,7 @@ impl Parser {
             let text = a.text.trim();
             match text {
                 "Unit" => Some("v".to_owned()),
+                "String?" => Some("S".to_owned()),
                 _ => extern_type(text).filter(|ty| !ty.starts_with('(')),
             }
         });
@@ -3523,11 +3622,10 @@ impl Parser {
     }
 
     fn parse_branch_expression(&mut self) -> Result<Expr, Diagnostic> {
-        if matches!(self.peek().kind, TokenKind::LBrace) {
-            self.parse_primary()
-        } else {
-            self.parse_expression()
-        }
+        self.nested(|parser| match parser.peek().kind {
+            TokenKind::LBrace => parser.parse_primary(),
+            _ => parser.parse_expression(),
+        })
     }
 
     fn parse_assignment(&mut self) -> Result<Expr, Diagnostic> {
@@ -3759,6 +3857,7 @@ impl Parser {
     /// `List<List<Int>>` closes two brackets with them.
     fn parse_shift(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_additive()?;
+        let mut links = 0;
         loop {
             let first = self.peek();
             let op = match first.kind {
@@ -3774,7 +3873,8 @@ impl Parser {
                 return Ok(expr);
             }
             self.bump();
-            self.bump();
+            let op_token = self.bump().span;
+            check_links(&mut links, op_token)?;
             self.consume_separators();
             let rhs = self.parse_additive()?;
             expr = Expr::Binary {
@@ -3796,6 +3896,7 @@ impl Parser {
 
     fn parse_multiplicative(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_unary()?;
+        let mut links = 0;
         loop {
             let op = match self.peek().kind {
                 TokenKind::Star => BinaryOp::Multiply,
@@ -3804,6 +3905,7 @@ impl Parser {
                 _ => return Ok(expr),
             };
             let op_token = self.bump().span;
+            check_links(&mut links, op_token)?;
             self.consume_separators();
             let rhs = self.parse_unary()?;
             expr = Expr::Binary {
@@ -3837,10 +3939,12 @@ impl Parser {
         operator: impl Fn(&TokenKind) -> Option<BinaryOp>,
     ) -> Result<Expr, Diagnostic> {
         let mut expr = inner(self)?;
+        let mut links = 0;
         while let Some(op) = operator(&self.peek().kind)
             && !self.element_signs.contains(&self.index)
         {
             let op_token = self.bump().span;
+            check_links(&mut links, op_token)?;
             self.consume_separators();
             let rhs = inner(self)?;
             expr = Expr::Binary {
@@ -3854,6 +3958,10 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, Diagnostic> {
+        self.nested(Self::parse_unary_operator)
+    }
+
+    fn parse_unary_operator(&mut self) -> Result<Expr, Diagnostic> {
         match self.peek().kind {
             TokenKind::Plus => {
                 let token = self.bump().span;
@@ -3939,7 +4047,9 @@ impl Parser {
 
     fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_primary()?;
+        let mut links = 0;
         loop {
+            check_links(&mut links, self.peek().span)?;
             // Nobody calls a tuple: `[(1, 2) (3, 4)]` has two elements.
             if matches!(self.peek().kind, TokenKind::LParen)
                 && !is_tuple_literal(&expr)
@@ -4044,7 +4154,7 @@ impl Parser {
             {
                 let hash_span = self.bump().span;
                 let (name, name_span) = self.expect_identifier()?;
-                let rhs = self.parse_postfix()?;
+                let rhs = self.nested(Self::parse_postfix)?;
                 let callee = Expr::Identifier {
                     name,
                     span: hash_span.merge(name_span),
@@ -4678,86 +4788,15 @@ impl Parser {
         Ok(parameters)
     }
 
+    /// Whether the `(` here opens the parameters of a lambda: nothing else has
+    /// `=>` behind its `)`.
     fn looks_like_lambda(&self) -> bool {
-        let mut index = self.index + 1;
-        while matches!(
-            self.tokens.get(index).map(|token| &token.kind),
-            Some(TokenKind::Newline)
-        ) {
-            index += 1;
-        }
-
-        if matches!(
-            self.tokens.get(index).map(|token| &token.kind),
-            Some(TokenKind::RParen)
-        ) {
-            index += 1;
-            return matches!(
-                self.tokens.get(index).map(|token| &token.kind),
+        self.closing_paren(self.index).is_some_and(|close| {
+            matches!(
+                self.tokens.get(close + 1).map(|token| &token.kind),
                 Some(TokenKind::FatArrow)
-            );
-        }
-
-        loop {
-            match self.tokens.get(index).map(|token| &token.kind) {
-                Some(TokenKind::Identifier(_)) => index += 1,
-                // A parameter that is taken apart.
-                Some(TokenKind::LParen) => match self.closing_paren(index) {
-                    Some(end) => index = end + 1,
-                    None => return false,
-                },
-                _ => return false,
-            }
-
-            if matches!(
-                self.tokens.get(index).map(|token| &token.kind),
-                Some(TokenKind::Colon)
-            ) {
-                index += 1;
-                let mut depth = 0usize;
-                loop {
-                    match self.tokens.get(index).map(|token| &token.kind) {
-                        Some(TokenKind::LParen) => {
-                            depth += 1;
-                            index += 1;
-                        }
-                        Some(TokenKind::RParen) if depth == 0 => break,
-                        Some(TokenKind::RParen) => {
-                            depth -= 1;
-                            index += 1;
-                        }
-                        Some(TokenKind::Comma) if depth == 0 => break,
-                        Some(TokenKind::Eof) | None => return false,
-                        _ => index += 1,
-                    }
-                }
-            }
-
-            match self.tokens.get(index).map(|token| &token.kind) {
-                Some(TokenKind::Comma) => {
-                    index += 1;
-                    // A trailing comma before `)` still looks like a lambda.
-                    if matches!(
-                        self.tokens.get(index).map(|token| &token.kind),
-                        Some(TokenKind::RParen)
-                    ) {
-                        index += 1;
-                        return matches!(
-                            self.tokens.get(index).map(|token| &token.kind),
-                            Some(TokenKind::FatArrow)
-                        );
-                    }
-                }
-                Some(TokenKind::RParen) => {
-                    index += 1;
-                    return matches!(
-                        self.tokens.get(index).map(|token| &token.kind),
-                        Some(TokenKind::FatArrow)
-                    );
-                }
-                _ => return false,
-            }
-        }
+            )
+        })
     }
 
     fn looks_like_brace_lambda(&self) -> bool {
@@ -4822,7 +4861,15 @@ impl Parser {
         // so stop tokens only apply outside `<...>`. `>>` lexes as two
         // `Greater` tokens, so nested generics close one level each.
         let mut angle_depth = 0usize;
+        let mut links = 0;
         loop {
+            check_links(&mut links, self.peek().span)?;
+            if depth + angle_depth > MAX_TYPE_DEPTH {
+                return Err(Diagnostic::parse(
+                    self.peek().span,
+                    format!("this type is nested more than {MAX_TYPE_DEPTH} levels deep"),
+                ));
+            }
             let marker = TokenMarker::from_kind(&self.peek().kind);
             if depth == 0 && angle_depth == 0 && stop_tokens.contains(&marker) {
                 let end_index = self.index;
@@ -5748,6 +5795,7 @@ fn token_text(kind: &TokenKind) -> String {
         TokenKind::Ampersand => "&".to_string(),
         TokenKind::Pipe => "|".to_string(),
         TokenKind::Hash => "#".to_string(),
+        TokenKind::Question => "?".to_string(),
         TokenKind::At => "@".to_string(),
         TokenKind::Percent => "%".to_string(),
         TokenKind::PercentEqual => "%=".to_string(),
@@ -6075,6 +6123,8 @@ fn extern_type(annotation: &str) -> Option<String> {
         signature.push(')');
         return Some(signature);
     }
+    // `null` goes to C as `NULL`.
+    let text = if text == "String?" { "String" } else { text };
     if let Some(letter) = extern_letter(text) {
         return Some(letter.to_string());
     }
@@ -6191,6 +6241,29 @@ mod tests {
             } => {}
             other => panic!("unexpected expression: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_text_has_the_same_line_ends_in_every_file() {
+        use crate::{Lexer, TokenKind};
+        let texts = |source: &str| {
+            Lexer::new(&SourceFile::new("test.kl", source))
+                .lex()
+                .expect("source should lex")
+                .into_iter()
+                .filter_map(|token| match token.kind {
+                    TokenKind::String(text)
+                    | TokenKind::StringStart(text)
+                    | TokenKind::StringEnd(text) => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let source = "val a = \"\"\"\n  x\n\n#{1}\ny\"\"\"\nval b = \"p\nq\\r\"";
+        let expected = ["  x\n\n", "\ny", "p\nq\r"];
+        assert_eq!(texts(source), expected);
+        assert_eq!(texts(&source.replace('\n', "\r\n")), expected);
+        assert_eq!(texts("\"a\rb\""), ["a\rb"]);
     }
 
     #[test]

@@ -2,14 +2,14 @@ val k = "a" + args().size().toString()
 val m = %["a0": true, "b": false]
 val f = %["a0": [1, 2], "b": [3]]
 val d = %["a0": 1.5, "b": 2.5]
-assert(m.get(k))
+assert(m[k])
 assert(m.get(k) == true)
 assertResult(true)(m.get(k))
 println(m.get(k + "x"))
 println(f.get(k))
 println(d.get(k))
 println(d.get(k + "z"))
-println(if (m.get(k)) 1 else 2)
+println(if (m[k]) 1 else 2)
 val n = %[1: "one", 2: "two"]
 println(n.get(args().size() + 1))
 println(n.get(args().size() + 9))

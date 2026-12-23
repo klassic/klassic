@@ -479,6 +479,8 @@ pub(crate) struct X64Runtime {
     /// (thread stacks live at unrelated addresses).
     pub(crate) stack_floor: DataLabel,
     pub(crate) stack_overflow_abort: TextLabel,
+    /// What follows the message, instead of the end of the program.
+    pub(crate) stack_overflow_trace: Option<TextLabel>,
     pub(crate) stack_overflow_text: DataLabel,
 }
 
@@ -564,6 +566,7 @@ impl X64Runtime {
             can_spawn_mutators: false,
             stack_floor,
             stack_overflow_abort,
+            stack_overflow_trace: None,
             stack_overflow_text,
         }
     }
@@ -2311,7 +2314,10 @@ impl X64Runtime {
             self.stack_overflow_text,
             b"klassic: stack overflow\n".len(),
         );
-        self.emit_exit_code(1);
+        match self.stack_overflow_trace {
+            Some(trace) => self.asm.jmp_label(trace),
+            None => self.emit_exit_code(1),
+        }
     }
 
     /// rax = a new zero-filled mapping of `bytes` bytes; exits with a

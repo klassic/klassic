@@ -29,7 +29,7 @@ def drain(i: Int, n: Int, acc: Map<Int, Int>): Map<Int, Int> =
   if(i == n) acc else drain(i + 1, n, if(i % 10 == 3) acc else Map#remove(acc, i * 7 - 1000))
 def total(i: Int, n: Int, t: Map<Int, Int>, acc: Int): Int =
   if(i == n) acc
-  else total(i + 1, n, t, acc + (if(Map#containsKey(t, i * 7 - 1000)) Map#get(t, i * 7 - 1000) else 0))
+  else total(i + 1, n, t, acc + (if(Map#containsKey(t, i * 7 - 1000)) t[i * 7 - 1000] else 0))
 val big = fill(0, 300, %[0: 0])
 println(Map#size(big))
 println(total(0, 300, big, 0))
@@ -39,7 +39,7 @@ println(total(0, 300, small, 0))
 println(foldLeft(Map#values(small))(0)((a, b) => a + b))
 println(foldLeft(Map#values(big))(0)((a, b) => a + b))
 println(Map#size(fill(0, 300, small)))
-val again = foldLeft(Map#keys(small))(Map#remove(%[5: 5], 5))((acc, k) => Map#put(acc, k, Map#get(small, k)))
+val again = foldLeft(Map#keys(small))(Map#remove(%[5: 5], 5))((acc, k) => Map#put(acc, k, small[k]))
 println(again == small)
 println(again == big)
 println(Map#put(again, 1, 1) == again)

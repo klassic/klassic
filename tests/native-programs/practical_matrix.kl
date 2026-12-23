@@ -1,6 +1,5 @@
 import std.array
 import std.list.{range}
-import std.math
 import std.format
 // Gaussian elimination, doubles, 2-D arrays
 def grid(r, c, v) = { val a = Array#empty(); foreach(i in range(0, r)) a.push(Array#new(c, v)); a }

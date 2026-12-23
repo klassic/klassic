@@ -1,6 +1,5 @@
 // LCG random, histogram, statistics on 200k numbers
 import std.list
-import std.math
 import std.format
 mutable seed = 42L
 def next() = { seed = (seed * 1103515245L + 12345L) % 2147483648L; double(seed) / 2147483648.0 }

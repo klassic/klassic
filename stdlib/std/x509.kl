@@ -1,6 +1,6 @@
 module std.x509
 
-import std.crypto.{cryptoAppend, cryptoEqual, cryptoHash, cryptoSlice, curveP256, curveP384, ecdsaVerify, rsaVerify}
+import std.crypto.{cryptoEqual, cryptoHash, cryptoSlice, curveP256, curveP384, ecdsaVerify, rsaVerify}
 import std.encoding.{fromBase64, toHex}
 import std.result.{attempt}
 import std.time.{millisOf}

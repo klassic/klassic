@@ -1,0 +1,50 @@
+// Parser combinators.
+import std.list
+import std.option
+import std.string
+
+record Parsed<'a> { value: 'a; rest: String }
+record Parser<'a> { run: (String) => Option<Parsed<'a>> }
+
+def item(ok: (String) => Boolean): Parser<String> = #Parser((s) =>
+  if(s != "" && ok(s.substring(0, 1))) Some(#Parsed(s.substring(0, 1), s.substring(1, s.length()))) else None)
+extension <a>(this: Parser<a>) {
+  def map(f) = #Parser((s) => this.run(s).map((p) => #Parsed(f(p.value), p.rest)))
+  def then(next) = #Parser((s) => this.run(s).flatMap((p) => next(p.value).run(p.rest)))
+  def or(other: Parser<a>): Parser<a> = #Parser((s) => this.run(s) match { case None => other.run(s); case found => found })
+  def many(): Parser<List<a>> = #Parser((s) => {
+    mutable rest = s
+    mutable out = []
+    mutable going = true
+    while(going) {
+      this.run(rest) match {
+        case Some(p) => { out = p.value #cons out; rest = p.rest }
+        case None => { going = false }
+      }
+    }
+    Some(#Parsed(out.reverse(), rest))
+  })
+}
+val digit = item((c) => c >= "0" && c <= "9")
+val number = digit.many().map((ds) => String#parseInt(ds.join("")))
+println(number.run("123+4"))
+val sum = number.then((a) => item((c) => c == "+").then((_) => number.map((b) => a + b)))
+println(sum.run("12+30rest"))
+println(sum.run("12-30"))
+println(digit.or(item((c) => c == "x")).many().run("1x2y"))
+
+// A function inside a function, each reading names of the ones around it.
+record Step<'a> { go: (String) => Option<'a> }
+val one = #Step((s) => Some(1))
+def andThen(self, next) = #Step((s) => self.go(s) match {
+  case Some(v) => { val c = next(v); c.go(s) }
+  case None => None
+})
+println(andThen(one, (v) => andThen(one, (_) => one)).go("q"))
+println(andThen(one, (v) => andThen(one, (w) => #Step((s) => Some(s + v + w)))).go("q"))
+def local(): Int = {
+  val one = #Step((s) => Some(10))
+  println(andThen(one, (v) => andThen(one, (_) => one)).go("q"))
+  1
+}
+println(local())

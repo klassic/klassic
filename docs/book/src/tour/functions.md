@@ -49,6 +49,17 @@ println(sumTo(1000000, 0))   // 500000500000
 Other recursion uses stack for every step, and stops with
 `klassic: stack overflow` when it runs out.
 
+A run-time error names its place and the calls that led there, the innermost
+first:
+
+```text
+rates.kl:3:3: rate: division by zero
+  at rates.kl:5:38 in total
+  at rates.kl:7:9
+```
+
+A call in tail position is not in the list, since its frame was reused.
+
 ## Default and named arguments
 
 A parameter of a `def` can have a default value. A call may leave out the

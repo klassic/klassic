@@ -56,12 +56,17 @@ fn mismatch(case: &Case, output: &Output) -> Option<String> {
     let ok = match case.expect {
         Expect::Value(value) => output.status.success() && stdout.ends_with(&format!("{value}\n")),
         Expect::Error(message) => {
+            // Without the lines of the source shown below each error.
+            let said: Vec<&str> = stderr
+                .lines()
+                .filter(|line| {
+                    let line = line.trim_start().trim_start_matches(char::is_numeric);
+                    !line.trim_start().starts_with("| ")
+                })
+                .collect();
+            let said = said.join("\n");
             !output.status.success()
-                && stderr
-                    .strip_prefix("<expression>")
-                    .unwrap_or(&stderr)
-                    .trim()
-                    == message.trim()
+                && said.strip_prefix("<expression>").unwrap_or(&said).trim() == message.trim()
         }
     };
     (!ok).then(|| {
@@ -473,7 +478,7 @@ fn constrained_binding_indirect_reference_carries_constraint() {
     check(&[
         Case {
             source: "typeclass Show<'a> where { show: ('a) => String }\ninstance Show<Int> where { def show(x: Int): String = \"n:\" + x }\ndef display<Show 'a>(x: 'a): String = show(x)\nval f: (Boolean) => String = display\nf(true)",
-            expect: Expect::Error(":4:1: missing instance for Show<Boolean>"),
+            expect: Expect::Error(":4:30: missing instance for Show<Boolean>"),
             ..Case::DEFAULT
         },
         Case {
@@ -625,12 +630,12 @@ fn free_map_and_set_builtins_are_element_typed() {
         },
         Case {
             source: "val ks: List<Int> = Map#keys(%[\"a\": 1 \"b\": 2])\nks",
-            expect: Expect::Error(":1:21: type mismatch: Int is not compatible with String"),
+            expect: Expect::Error(":1:21: type mismatch: expected Int, found String"),
             ..Case::DEFAULT
         },
         Case {
             source: "Set#union(%(1 2 3), %(\"a\" \"b\"))",
-            expect: Expect::Error(":1:21: type mismatch: Int is not compatible with String"),
+            expect: Expect::Error(":1:21: type mismatch: expected Int, found String"),
             ..Case::DEFAULT
         },
         Case {
@@ -727,7 +732,7 @@ fn instance_method_body_is_checked_against_its_return_type() {
     check(&[
         Case {
             source: "typeclass Compute<'a> where { compute: ('a) => Int }\ninstance Compute<Boolean> where { def compute(x: Boolean): Int = \"not an int\" }\ncompute(true)",
-            expect: Expect::Error(":2:66: type mismatch: Int is not compatible with String"),
+            expect: Expect::Error(":2:66: type mismatch: expected Int, found String"),
             ..Case::DEFAULT
         },
         Case {
@@ -743,12 +748,12 @@ fn instance_method_signature_is_checked_against_the_class() {
     check(&[
         Case {
             source: "typeclass Compute<'a> where { compute: ('a) => Int }\ninstance Compute<String> where { def compute(x: Int): Int = x - 1 }\ncompute(\"hello\")",
-            expect: Expect::Error(":2:34: type mismatch: String is not compatible with Int"),
+            expect: Expect::Error(":2:34: type mismatch: expected String, found Int"),
             ..Case::DEFAULT
         },
         Case {
             source: "typeclass Eq<'a> where { equals: ('a, 'a) => Boolean }\ninstance Eq<Int> where { def equals(x: Int, y: String): Boolean = true }\nequals(1, 2)",
-            expect: Expect::Error(":2:26: type mismatch: Int is not compatible with String"),
+            expect: Expect::Error(":2:26: type mismatch: expected Int, found String"),
             ..Case::DEFAULT
         },
         Case {
@@ -911,7 +916,7 @@ fn integer_ordering_preserves_adjacent_values_across_float_precision_boundaries(
         },
         Case {
             source: "9007199254740993L > 9007199254740992.0",
-            expect: Expect::Error(":1:1: type mismatch: Long is not compatible with Double"),
+            expect: Expect::Error(":1:1: type mismatch: expected Long, found Double"),
             ..Case::DEFAULT
         },
         Case {
@@ -1230,12 +1235,12 @@ fn record_specs_are_covered_more_directly() {
         },
         Case {
             source: "record Person {\n  name: *\n  age: Int\n}\nval p = #Person(\"Hoge\", 1.0)",
-            expect: Expect::Error(":5:25: type mismatch: Int is not compatible with Double"),
+            expect: Expect::Error(":5:25: type mismatch: expected Int, found Double"),
             ..Case::DEFAULT
         },
         Case {
             source: "record Tuple<'a, 'b> {\n  _1: 'a\n  _2: 'b\n}\nval t = #Tuple(1, 2)\nval k: Double = t._1",
-            expect: Expect::Error(":6:17: type mismatch: Double is not compatible with Int"),
+            expect: Expect::Error(":6:17: type mismatch: expected Double, found Int"),
             ..Case::DEFAULT
         },
         Case {
@@ -1333,7 +1338,7 @@ fn runtime_error_helper_specs_are_covered_more_directly() {
         },
         Case {
             source: "def fact(n) = if(n < 2) ToDo() else n * fact(n - 1)\nfact(0)",
-            expect: Expect::Error(":1:25: fact: not implemented yet"),
+            expect: Expect::Error(":1:25: fact: not implemented yet\n  at <expression>:2:1"),
             ..Case::DEFAULT
         },
     ]);
@@ -1560,12 +1565,12 @@ fn typechecker_specs_are_covered_more_directly() {
         },
         Case {
             source: "val a = 1\nval b = 2L\na + b",
-            expect: Expect::Error(":3:1: type mismatch: Int is not compatible with Long"),
+            expect: Expect::Error(":3:1: type mismatch: expected Int, found Long"),
             ..Case::DEFAULT
         },
         Case {
             source: "val a = 1\nval b: Long = a\nb",
-            expect: Expect::Error(":2:15: type mismatch: Long is not compatible with Int"),
+            expect: Expect::Error(":2:15: type mismatch: expected Long, found Int"),
             ..Case::DEFAULT
         },
         Case {
@@ -1902,7 +1907,7 @@ fn tuples_are_checked() {
     }
     for (source, message) in [
         ("val x: (Int, String) = (1, 2)", "type mismatch"),
-        ("val (a, b) = 3", "Int is not compatible with ('a, 'b)"),
+        ("val (a, b) = 3", "expected Int, found ('a, 'b)"),
         ("val (a, a) = (1, 2)", "`a` is bound twice"),
         (
             "val (a, Some(b)) = (1, Some(2))",
@@ -1954,22 +1959,22 @@ fn arrays_are_checked() {
     for (source, message) in [
         (
             "val a = Array#new(2, 1); a[0] = \"x\"",
-            "Int is not compatible with String",
+            "expected Int, found String",
         ),
         // An array has one element type, also when it starts empty.
         (
             "val a = Array#empty(); a.push(1); a.push(\"x\")",
-            "Int is not compatible with String",
+            "expected Int, found String",
         ),
         (
             "record S<t> { items: Array<t> }; val s = #S(Array#empty()); s.items.push(1); s.items.push(\"x\")",
-            "Int is not compatible with String",
+            "expected Int, found String",
         ),
         (
             "val a = Array#new(1, 1); val b: Array<Double> = a",
-            "Array<Int> is not compatible with Array<Double>",
+            "expected Array<Int>, found Array<Double>",
         ),
-        ("val xs = [1 2]; xs[0] = 3", "is not compatible with List"),
+        ("val xs = [1 2]; xs[0] = 3", ", found List"),
         ("enum Array<a> { case X }; 1", "conflicts with the built-in"),
         ("1 + 1 = 2", "must be an identifier or an array element"),
     ] {
@@ -2233,12 +2238,14 @@ fn list_patterns_are_checked() {
         },
         Case {
             source: "[1] match { case [\"a\"] => 1; case _ => 2 }",
-            expect: Expect::Error(":1:19: type mismatch: Int is not compatible with String"),
+            expect: Expect::Error(":1:19: type mismatch: expected Int, found String"),
             ..Case::DEFAULT
         },
         Case {
-            source: "[1] match { case [a] | [a, _] => 1; case _ => 2 }",
-            expect: Expect::Error(":1:19: `a` cannot be bound in one of several patterns; use `_`"),
+            source: "[1] match { case [a] | [_, _] => 1; case _ => 2 }",
+            expect: Expect::Error(
+                ":1:19: `a` has to be bound in each of these patterns; or use `_`",
+            ),
             ..Case::DEFAULT
         },
     ]);
@@ -2249,12 +2256,15 @@ fn what_a_map_answers_has_the_type_of_its_values() {
     check(&[
         Case {
             source: "val x: Int = %[\"a\": \"b\"].get(\"a\")\nx",
-            expect: Expect::Error(":1:14: type mismatch: Int is not compatible with String"),
+            expect: Expect::Error(":1:14: type mismatch: expected Int, found String?"),
             ..Case::DEFAULT
         },
         Case {
-            source: "Map#get(%[\"a\": \"b\"], \"a\") - 1",
-            expect: Expect::Error(":1:1: type mismatch: String is not compatible with Int"),
+            source: "%[\"a\": \"b\"].get(\"a\") - 1",
+            expect: Expect::Error(
+                ":1:1: this may be null, its type is String?; test it with `if(x != null)` or a \
+                 `match` with `case null` first",
+            ),
             ..Case::DEFAULT
         },
         Case {
@@ -2280,7 +2290,7 @@ fn the_caller_says_what_a_parameter_with_methods_is() {
         },
         Case {
             source: "def has(xs, x) = xs.contains(x)\nhas([1 2], \"a\")",
-            expect: Expect::Error(":2:1: type mismatch: Int is not compatible with String"),
+            expect: Expect::Error(":2:1: type mismatch: expected Int, found String"),
             ..Case::DEFAULT
         },
         Case {
@@ -2319,7 +2329,7 @@ fn what_foreach_and_indexes_take() {
         },
         Case {
             source: "val m = %[\"a\": 1]\nm[1]",
-            expect: Expect::Error(":2:3: type mismatch: String is not compatible with Int"),
+            expect: Expect::Error(":2:3: type mismatch: expected String, found Int"),
             ..Case::DEFAULT
         },
         Case {
@@ -2331,9 +2341,7 @@ fn what_foreach_and_indexes_take() {
         },
         Case {
             source: "[1] + [2.5]",
-            expect: Expect::Error(
-                ":1:1: type mismatch: List<Int> is not compatible with List<Double>",
-            ),
+            expect: Expect::Error(":1:1: type mismatch: expected List<Int>, found List<Double>"),
             ..Case::DEFAULT
         },
         Case {
@@ -2341,6 +2349,17 @@ fn what_foreach_and_indexes_take() {
             expect: Expect::Error(
                 ":1:1: `int` expects a number, but got String; read it with `String#parseInt`",
             ),
+            ..Case::DEFAULT
+        },
+        Case {
+            // What a pattern takes apart belongs to the parameter: one type.
+            source: "def f(p) = { val a = p match { case (x, _) => x }\nval i: Int = a\nval s: String = a\n1 }",
+            expect: Expect::Error(":3:17: type mismatch: expected String, found Int"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def f(m: Map<'k, 'v>, g) = foreach((k, v) in m) g(k, v)\nf(%[\"a\": 1], (k, v) => v.nope)",
+            expect: Expect::Error(":2:24: no method or field `nope` on Int"),
             ..Case::DEFAULT
         },
         Case {
@@ -2355,5 +2374,311 @@ fn what_foreach_and_indexes_take() {
             ),
             ..Case::DEFAULT
         },
+        Case {
+            // The declared field gives the parameter its type.
+            source: "record H { h: (String) => String }\nval n = 3\n#H((s) => s + n).h(\"a\")",
+            expect: Expect::Value("a3"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record H { h: (String) => Int }\n#H((s) => s + 1).h(\"a\")",
+            expect: Expect::Error(":2:4: type mismatch: expected Int, found String"),
+            ..Case::DEFAULT
+        },
     ]);
+}
+
+#[test]
+fn errors_name_what_is_wrong_and_propose_what_was_meant() {
+    let cases = [
+        (
+            "def f(x: Nope): Int = 1\nval y: Strng = \"a\"",
+            ":1:10: unknown type `Nope`\n\
+             <expression>:2:8: unknown type `Strng`; did you mean `String`?",
+        ),
+        (
+            "record A<T> { x: T; f: (Missing) => T }",
+            ":1:24: unknown type `Missing`",
+        ),
+        (
+            "val total = 1\ntotla",
+            ":2:1: undefined variable `totla`; did you mean `total`?",
+        ),
+        (
+            "\"abc\".lenght()",
+            ":1:1: no method or field `lenght` on String; did you mean `length`?",
+        ),
+        (
+            "record P { count: Int }\n#P(1).coutn",
+            ":2:1: record `P` does not have a `coutn` field; did you mean `count`?",
+        ),
+        (
+            "extension (this: Int) { def doubled() = this * 2 }\n1.dubled()",
+            ":2:1: no method or field `dubled` on Int; did you mean `doubled`?",
+        ),
+        (
+            "import std.lits",
+            ":1:1: unknown module `std.lits`; did you mean `std.list`?",
+        ),
+        (
+            "def f() = 1\ndef g() = { def h() = 1; def h() = 2; h() }\ndef f() = 2",
+            ":2:26: function `h` is declared twice\n\
+             <expression>:3:1: function `f` is declared twice",
+        ),
+        (
+            "record P { x: Int }\nenum P { case A }",
+            ":2:1: type `P` is declared twice",
+        ),
+    ];
+    let cases: Vec<Case> = cases
+        .iter()
+        .map(|(source, message)| Case {
+            source,
+            expect: Expect::Error(message),
+            ..Case::DEFAULT
+        })
+        .collect();
+    check(&cases);
+}
+
+/// What the checker once let through.
+#[test]
+fn mistakes_are_found_wherever_they_are() {
+    let class = "typeclass S<a> where { sh: (a) => String }\n\
+                 instance S<Int> where { def sh(x: Int): String = \"i\" }\n";
+    let two = "typeclass Z<a> where { zero: () => a }\n\
+               instance Z<Int> where { def zero(): Int = 0 }\n\
+               instance Z<String> where { def zero(): String = \"\" }\n";
+    let cases = [
+        // Loops that are left early.
+        (
+            "foreach(x in [1]) { val v: Int = \"a\"; if(true) break }".to_string(),
+            ":1:34: type mismatch: expected Int, found String",
+        ),
+        (
+            "while(true) { nope(1); if(true) continue }".to_string(),
+            ":1:15: undefined variable `nope`",
+        ),
+        // Methods of type classes.
+        (
+            format!("{class}val i: Int = sh(1)"),
+            ":3:14: type mismatch: expected Int, found String",
+        ),
+        (
+            format!("{class}println(sh(\"a\"))"),
+            ":3:9: missing instance for S<String>",
+        ),
+        (
+            format!("{class}println([true].map(sh))"),
+            ":3:20: missing instance for S<Boolean>",
+        ),
+        (
+            format!("{class}println(sh(1, 2))"),
+            ":3:9: function expects 1 argument but got 2",
+        ),
+        (
+            format!("{two}println(zero())"),
+            ":4:9: nothing here says which instance of `Z` is meant; \
+             give the value a type, as in `val x: T = ...`",
+        ),
+        (
+            format!("{class}instance S<Int> where {{ def sh(x: Int): String = \"j\" }}"),
+            ":3:1: there is an instance `S<Int>` already",
+        ),
+        (
+            format!("{class}instance S<String> where {{ def shh(x: String): String = x }}"),
+            ":3:28: `S` has no method `shh`; did you mean `sh`?",
+        ),
+        (
+            format!("{class}instance S<String> where {{ }}"),
+            ":3:1: this instance of `S` lacks the method `sh`",
+        ),
+        (
+            format!(
+                "{class}instance S<List<'a>> where {{ \
+                 def sh(x: List<'a>): String = sh(head(x)) }}"
+            ),
+            ":3:60: this needs a `S<'a>`; add it to the `where` of the instance",
+        ),
+        // A parameter without a type that `foreach` walks.
+        (
+            "def f(xs) = { foreach(x in xs) { val y: Int = x } }\nf([\"a\"])".to_string(),
+            ":2:1: type mismatch: expected String, found Int",
+        ),
+        (
+            "def f(xs) = { foreach(x in xs) { println(x) } }\nf(3)".to_string(),
+            ":2:1: `foreach` walks a list, an array, a set, a map or a string, but this is Int",
+        ),
+        (
+            "def f(r: { x: Int; ... }) = r.x\nf(record { x: \"a\"; y: 1 })".to_string(),
+            ":2:3: type mismatch: expected Int, found String",
+        ),
+        (
+            "val a: Array<String> = Array#empty()\na.join(\",\")".to_string(),
+            ":2:1: no method or field `join` on Array<String> -- `import std.array` brings one",
+        ),
+        // The value type is one that arithmetic treats apart.
+        (
+            "val y: Long = %[\"a\": 1L].get(\"b\")".to_string(),
+            ":1:15: type mismatch: expected Long, but this may be null, its type is Long?; \
+             test it with `if(x != null)` or a `match` with `case null` first",
+        ),
+    ];
+    let checked: Vec<Case> = cases
+        .iter()
+        .map(|(source, message)| Case {
+            source: source.clone().leak(),
+            expect: Expect::Error(message),
+            ..Case::DEFAULT
+        })
+        .collect();
+    check(&checked);
+}
+
+/// These once took minutes, each step four times as long as the one before.
+#[test]
+fn long_programs_compile_in_no_time() {
+    let chain = ".map((x) => x + 1).filter((x) => x > 0).take(2)".repeat(13);
+    let functions: String = (0..1000)
+        .map(|i| format!("def f{i}(x) = x + {i}\n"))
+        .collect();
+    let start = std::time::Instant::now();
+    assert_eq!(
+        value_of(&format!("import std.list\n[1 2 3]{chain}")),
+        "[14, 15]"
+    );
+    assert_eq!(value_of(&format!("{functions}f999(1)")), "1000");
+    let taken = start.elapsed();
+    assert!(taken.as_secs() < 60, "{taken:?}");
+}
+
+/// A program that nests deeper than the compiler goes is refused; it does not
+/// end the compiler.
+#[test]
+fn deep_programs_are_refused() {
+    // Just past the limits: Windows takes no command line beyond 32 KiB.
+    let nested = |open: &str, close: &str| {
+        format!("val x = {}1{}\n1", open.repeat(1100), close.repeat(1100))
+    };
+    let cases = [
+        (
+            nested("(", ")"),
+            ":1:1009: this is nested more than 1000 levels deep",
+        ),
+        (
+            nested("[", "]"),
+            ":1:1009: this is nested more than 1000 levels deep",
+        ),
+        (
+            nested("-", ""),
+            ":1:1009: this is nested more than 1000 levels deep",
+        ),
+        (
+            nested("(x) => ", ""),
+            ":1:7009: this is nested more than 1000 levels deep",
+        ),
+        (
+            nested("if(true) 2 else ", ""),
+            ":1:16002: this is nested more than 1000 levels deep",
+        ),
+        (
+            format!("val x = {}1", "1 + ".repeat(3100)),
+            ":1:12011: this goes on for more than 3000 steps; give a part of it a name",
+        ),
+        (
+            format!("val x = 1{}", ".a".repeat(3100)),
+            ":1:6010: this goes on for more than 3000 steps; give a part of it a name",
+        ),
+        (
+            format!(
+                "def f(x: {}Int{}) = 1",
+                "List<".repeat(500),
+                ">".repeat(500)
+            ),
+            ":1:515: this type is nested more than 100 levels deep",
+        ),
+    ];
+    let cases: Vec<Case> = cases
+        .iter()
+        .map(|(source, message)| Case {
+            source: source.clone().leak(),
+            expect: Expect::Error(message),
+            ..Case::DEFAULT
+        })
+        .collect();
+    check(&cases);
+    assert_eq!(
+        value_of(&format!("{}1{}", "(".repeat(900), ")".repeat(900))),
+        "1"
+    );
+}
+
+#[test]
+fn null_goes_only_where_the_type_says_so() {
+    let first = "test it with `if(x != null)` or a `match` with `case null` first";
+    let cases = [
+        (
+            "val s: String = null",
+            ":1:17: type mismatch: expected String, but this is null, which cannot be used here"
+                .to_string(),
+        ),
+        (
+            "val xs: List<Int> = [1, null]",
+            ":1:25: type mismatch: expected Int, but this is null, which cannot be used here"
+                .to_string(),
+        ),
+        (
+            "def f(x: Int?): Int = x + 1",
+            format!(":1:23: this may be null, its type is Int?; {first}"),
+        ),
+        (
+            "def f(x: String?): Int = x.length()",
+            format!(":1:26: this may be null, its type is String?; {first}"),
+        ),
+        (
+            "println(size(null))",
+            ":1:14: this is null, which cannot be used here".to_string(),
+        ),
+        (
+            "def f(x: Int?): Int = x match { case 1 => 2; case _ => 3 }\n\
+             def g(x: Int?): Int = x match { case 1 => 2; case n => n }",
+            format!(
+                ":2:23: type mismatch: expected Int, but this may be null, its type is Int?; {first}"
+            ),
+        ),
+        // A loop that is left early says nothing about its condition.
+        (
+            "mutable i: Int? = null\nwhile(i == null) { break }\ni + 1",
+            format!(":3:1: this may be null, its type is Int?; {first}"),
+        ),
+        // `f` can change what the condition found out.
+        (
+            "mutable i: Int? = 3\ndef f(): Unit = { i = null }\n\
+             if(i != null) { f(); println(i + 1) }",
+            format!(":3:30: this may be null, its type is Int?; {first}"),
+        ),
+        (
+            "def h(f: (Int?) => Int): Int = f(null)\nh((x: Int) => x + 1)",
+            ":2:3: type mismatch: expected Int?, found Int".to_string(),
+        ),
+        (
+            "val n = 3\nn == null",
+            ":2:1: this is never null, its type is Int".to_string(),
+        ),
+        (
+            "val m = %[\"a\": 1]\nm[\"b\"] match { case null => 0; case n => n }",
+            ":2:21: this is never null, its type is Int; for a key that a map may lack, use \
+             `m.get(key)`"
+                .to_string(),
+        ),
+    ];
+    let cases: Vec<Case> = cases
+        .iter()
+        .map(|(source, message)| Case {
+            source,
+            expect: Expect::Error(message.clone().leak()),
+            ..Case::DEFAULT
+        })
+        .collect();
+    check(&cases);
 }

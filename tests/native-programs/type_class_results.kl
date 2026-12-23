@@ -1,0 +1,93 @@
+// Type class methods whose instance the type of the result decides, methods
+// used as values, classes about two types and about type constructors.
+typeclass Monoid3<a> where {
+  zero: () => a
+  add: (a, a) => a
+}
+def sum3(xs: List<'a>): 'a where Monoid3<'a> = xs.foldLeft(zero(), (a, b) => add(a, b))
+def orZero(x: 'a?): 'a = if(x == null) zero() else x
+def nothing(): 'a where Monoid3<'a> = zero()
+// An instance can follow its use.
+println(sum3([1, 2, 3]))
+println(sum3(["a", "b"]))
+println(sum3([1.5, 2.0]))
+
+val i: Int = zero()
+val s: String = zero()
+val l: Long = nothing()
+println("#{i} [#{s}] #{l}")
+val missing: String? = null
+println("[" + orZero(missing) + "]")
+instance Monoid3<Int> where {
+  def zero(): Int = 0
+  def add(x: Int, y: Int): Int = x + y
+}
+instance Monoid3<Long> where {
+  def zero(): Long = 100L
+  def add(x: Long, y: Long): Long = x + y
+}
+instance Monoid3<Double> where {
+  def zero(): Double = 0.5
+  def add(x: Double, y: Double): Double = x + y
+}
+instance Monoid3<String> where {
+  def zero(): String = "<>"
+  def add(x: String, y: String): String = x + y
+}
+
+typeclass Read<a> where {
+  from: (String) => a
+}
+instance Read<Int> where { def from(s: String): Int = s.length() }
+instance Read<List<String>> where { def from(s: String): List<String> = [s] }
+val length: Int = from("abc")
+val single: List<String> = from("abc")
+println(length)
+println(single)
+val reader: (String) => Int = from
+println(["a", "bcd"].map(reader))
+
+typeclass Convert<a, b> where {
+  convert: (a) => b
+}
+instance Convert<Int, String> where { def convert(x: Int): String = "n#{x}" }
+instance Convert<Int, Boolean> where { def convert(x: Int): Boolean = x > 0 }
+val text: String = convert(3)
+val truth: Boolean = convert(3)
+println(text)
+println(truth)
+
+typeclass Monad3<'m: * => *> where {
+  bind: ('m<'a>, ('a) => 'm<'b>) => 'm<'b>
+  unit: ('a) => 'm<'a>
+}
+instance Monad3<List> where {
+  def bind(xs: List<'a>, f: ('a) => List<'b>): List<'b> = xs.foldLeft([], (all, x) => all + f(x))
+  def unit(x: 'a): List<'a> = [x]
+}
+instance Monad3<Option> where {
+  def bind(o: Option<'a>, f: ('a) => Option<'b>): Option<'b> = o match {
+    case Some(x) => f(x)
+    case None => None
+  }
+  def unit(x: 'a): Option<'a> = Some(x)
+}
+def next(m: 'm<Int>): 'm<Int> where Monad3<'m> = bind(m, (x) => unit(x + 1))
+println(next([1, 2]))
+println(next(Some(1)))
+
+// A parameter without a type that `foreach` walks.
+def total(xs) = {
+  mutable all = zero()
+  foreach(x in xs) { all = add(all, x) }
+  all
+}
+println(total([1, 2]))
+println(total(Array#fromList(["x", "y"])))
+def show(xs) = { foreach((k, v) in xs) { println("#{k}=#{v}") } }
+show(%["a": 1])
+show([(1, true)])
+
+// `...` stands for further fields.
+def x(p: { x: Int;...}): Int = p.x
+println(x(record { x: 3; y: "s" }) + x(record { x: 4 }))

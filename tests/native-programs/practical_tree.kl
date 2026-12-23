@@ -1,6 +1,5 @@
 // A binary search tree and a trie, generic.
 import std.list
-import std.option
 enum Tree<a> { case Leaf; case Node(l: Tree<a>, v: a, r: Tree<a>) }
 extension <a>(this: Tree<a>) {
   def insert(x) = this match {

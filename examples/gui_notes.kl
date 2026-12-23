@@ -1,5 +1,5 @@
 // A list of notes, with a menu, dialogs and a clock.
-import std.gui.{window, column, row, label, button, textArea, listBox, setItems, onSelect, onEdit, selected, select, menu, menuItem, every, confirm, saveFile, setText, text, close, run}
+import std.gui.{window, column, row, label, button, textArea, listBox, setItems, onSelect, onEdit, selected, select, menu, menuItem, every, confirm, saveFile, setText, close, run}
 
 val win = window("Notes", 420, 420)
 val content = column(win)

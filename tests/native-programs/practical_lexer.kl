@@ -1,7 +1,5 @@
 // Tokenizer with enum tokens, recursive descent, precedence, error values
-import std.list
 import std.string
-import std.result
 enum Tok { case TNum(v: Double); case TOp(c: String); case TName(n: String); case TEnd }
 def isDigit(c) = c >= "0" && c <= "9"
 def isAlpha(c) = c >= "a" && c <= "z"

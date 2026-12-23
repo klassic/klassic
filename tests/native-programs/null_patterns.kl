@@ -1,0 +1,26 @@
+import std.map
+import std.list
+val ages = %["ann": 30, "bob": 0]
+def say(name: String): String = ages.get(name) match {
+  case null => "nobody"
+  case 0 => "zero"
+  case n => "age " + n
+}
+println(["ann" "bob" "cy"].map((n) => say(n)))
+val names = %[1: "one"]
+foreach(k in [1 2]) names.get(k) match { case null => println("none"); case s => println(s.length()) }
+enum Shape { case Dot; case Box(w: Int) }
+val shapes = %["a": Dot, "b": Box(3)]
+def area(k: String): Int = shapes.get(k) match { case null => -1; case Dot => 0; case Box(w) => w * w }
+println(["a" "b" "c"].map((k) => area(k)))
+println((shapes.get("z"), ages.get("ann")) match { case (null, null) => 0; case (null, n) => n; case _ => -1 })
+val five: Int? = 5
+println(five match { case null => "null"; case _ => "five" })
+println(null match { case null => "null"; case _ => "no" })
+def pick(s: String?): String = s match { case "a" | null => "a or null"; case _ => "no" }
+println([pick("a"), pick(null), pick("b")])
+val flags = %["k": true]
+println(["k" "j"].map((k) => flags.get(k)).map((b) => b match { case null => "?"; case true => "yes"; case false => "no" }))
+record P { x: Int }
+val ps = %["p": #P(4)]
+println(["p" "q"].map((k) => ps.get(k) match { case null => 0; case p => p.x }))

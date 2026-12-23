@@ -17,4 +17,4 @@ Err(division by zero)
 [a!, b!, c!]
 Some(31)
 None
-Err(null used as a value)
+Err(the map does not have this key)

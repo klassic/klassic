@@ -50,7 +50,7 @@ def app(name: String): Unit = {
   val server = task(() => serveOn(listener, (r) => {
     val n = guard.hold(() => {
       val old = counts[0]
-      val next = (if(Map#containsKey(old, r.path)) Map#get(old, r.path) else 0) + 1
+      val next = (if(Map#containsKey(old, r.path)) old[r.path] else 0) + 1
       counts[0] = Map#put(old, r.path, next)
       next
     })

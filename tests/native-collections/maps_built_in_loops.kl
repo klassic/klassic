@@ -5,7 +5,7 @@ def count(words: List<String>): Map<String, Int> = {
 }
 def build(n: Int): Map<Int, String> = if (n == 0) %[] else build(n - 1).put(n, "v" + n)
 def inc(m: Map<String, Int>, k: String): Map<String, Int> =
-  if (m.containsKey(k)) m.put(k, m.get(k) + 1) else m.put(k, 1)
+  if (m.containsKey(k)) m.put(k, m[k] + 1) else m.put(k, 1)
 val s = "a b c a b a d"
 val m = count(s.split(" "))
 println(m)
@@ -30,7 +30,7 @@ println(nested)
 record P { x: Int; y: Map<String, Int> }
 def mk(n: Int): P = #P(n, %["k": n])
 println(mk(i))
-println(mk(i).y.get("k") + 1)
+println(mk(i).y["k"] + 1)
 println([m, inc(m, "a")])
 println(if (i > 3) m else %[])
 val o = Some(m)

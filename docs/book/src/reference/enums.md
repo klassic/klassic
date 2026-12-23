@@ -50,8 +50,8 @@ println(describe(None))      // nothing
 The pattern variable names are local to each arm. Wildcard arms
 `case _ => ...` accept any variant and bind no fields.
 
-An arm can have several patterns, with `|` between them. They cannot bind
-names, since only one of them has matched:
+An arm can have several patterns, with `|` between them. A name one of them
+binds has to be bound by all of them:
 
 ```klassic
 def days(month: Int): Int = month match {
@@ -60,6 +60,22 @@ def days(month: Int): Int = month match {
   case _ => 31
 }
 println(days(9))   // 30
+
+enum Tree { case Leaf(n: Int); case Node(left: Tree, right: Tree, n: Int) }
+def weight(t: Tree): Int = t match { case Leaf(n) | Node(_, _, n) => n }
+println(weight(Node(Leaf(1), Leaf(2), 7)))   // 7
+```
+
+`case null` matches a value that is not there, such as what a map gives for a
+key it does not have. In the arms behind it the value is no longer nullable:
+
+```klassic
+val ages = %["ann": 40]
+def age(name: String): String = ages.get(name) match {
+  case null => "unknown"
+  case n => toString(n + 1)
+}
+println(age("ann") + " " + age("bob"))   // 41 unknown
 ```
 
 ## Lists

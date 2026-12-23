@@ -46,8 +46,8 @@ mutable big: List<Int> = []
 mutable i = 0
 while(i < 2000) { big = cons(i)(big); i += 1 }
 println(countUp(big, 0))
-val nothing: List<Int> = null
-println(nothing match { case [] => "empty"; case _ => "not empty" })
+val nothing: List<Int>? = null
+println(nothing match { case null => "not empty"; case [] => "empty"; case _ => "not empty" })
 // The rest of a list outlives the collections its arm causes.
 def pairs(xs: List<String>): List<(String, String)> = xs match {
   case [a, b,...rest] => cons((a + "!", b + "?"))(pairs(rest))

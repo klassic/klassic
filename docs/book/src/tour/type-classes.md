@@ -17,6 +17,10 @@ the given signature.
 ## Implementing instances
 
 ```klassic
+typeclass Show<'a> where {
+  show: ('a) => String
+}
+
 instance Show<Int> where {
   def show(x: Int): String = "Int: " + x
 }
@@ -25,6 +29,42 @@ instance Show<Boolean> where {
   def show(b: Boolean): String = if(b) "yes" else "no"
 }
 ```
+
+An instance has every method of its class, and a type has at most one
+instance of a class. Classes and instances can be used before the place where
+they are written.
+
+## Methods chosen by their result
+
+A method need not take a value of the class's type. What the program does with
+the result then says which instance is meant:
+
+```klassic
+typeclass Monoid<'a> where {
+  zero: () => 'a
+  plus: ('a, 'a) => 'a
+}
+
+instance Monoid<Int> where {
+  def zero(): Int = 0
+  def plus(x: Int, y: Int): Int = x + y
+}
+
+instance Monoid<String> where {
+  def zero(): String = ""
+  def plus(x: String, y: String): String = x + y
+}
+
+def sum(xs: List<'a>): 'a where Monoid<'a> =
+  xs.foldLeft(zero(), (a, b) => plus(a, b))
+
+println(sum([1, 2, 3]))    // 6
+println(sum(["a", "b"]))   // ab
+
+val nothing: String = zero()
+```
+
+Where nothing says it, as in `println(zero())`, the compiler asks for a type.
 
 ## Constrained polymorphism
 

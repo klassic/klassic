@@ -20,6 +20,18 @@ impl Span {
     }
 }
 
+/// How many characters of a line an excerpt shows.
+const EXCERPT_WIDTH: usize = 120;
+
+/// Whether a terminal gives the character two columns: the scripts of East
+/// Asia, their full-width forms, and emoji.
+fn is_wide(ch: char) -> bool {
+    matches!(u32::from(ch),
+        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0xA4CF | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF | 0xFE30..=0xFE6F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1F64F | 0x1F900..=0x1F9FF | 0x20000..=0x3FFFD)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceFile {
     name: String,
@@ -52,6 +64,7 @@ impl SourceFile {
         &self.text
     }
 
+    /// The line and the column, in characters, both counted from 1.
     pub fn line_col(&self, offset: usize) -> (usize, usize) {
         let clamped = offset.min(self.text.len());
         let line_index = self
@@ -59,7 +72,65 @@ impl SourceFile {
             .partition_point(|line_start| *line_start <= clamped)
             .saturating_sub(1);
         let line_start = self.line_starts[line_index];
-        (line_index + 1, clamped - line_start + 1)
+        let before = self.text.as_bytes()[line_start..clamped]
+            .iter()
+            .filter(|byte| **byte & 0xC0 != 0x80)
+            .count();
+        (line_index + 1, before + 1)
+    }
+
+    /// The line `span` starts in, with the part of it `span` covers marked
+    /// below. `None` when there is nothing to show.
+    pub fn excerpt(&self, span: Span) -> Option<String> {
+        let (line, column) = self.line_col(span.start);
+        let line_start = self.line_starts[line - 1];
+        let text = self.text[line_start..].lines().next()?;
+        if text.trim().is_empty() || span.start > line_start + text.len() {
+            return None;
+        }
+        let covered = |(at, _): &(usize, char)| line_start + at < span.end;
+        let marked = text
+            .char_indices()
+            .skip(column - 1)
+            .take_while(covered)
+            .count()
+            .max(1);
+        // A long line is cut to the surroundings of the mark.
+        let first = if column + marked > EXCERPT_WIDTH {
+            column.saturating_sub(EXCERPT_WIDTH / 3).max(1) - 1
+        } else {
+            0
+        };
+        let shown: Vec<char> = text.chars().skip(first).take(EXCERPT_WIDTH).collect();
+        let lead = if first > 0 { "..." } else { "" };
+        let trail = if text.chars().count() > first + EXCERPT_WIDTH {
+            "..."
+        } else {
+            ""
+        };
+        let before = &shown[..(column - 1 - first).min(shown.len())];
+        let under = &shown[before.len()..(before.len() + marked).min(shown.len())];
+        let indent: String = before
+            .iter()
+            .map(|ch| {
+                if *ch == '\t' {
+                    "\t"
+                } else {
+                    [" ", "  "][usize::from(is_wide(*ch))]
+                }
+            })
+            .collect();
+        let marks: usize = under.iter().map(|ch| 1 + usize::from(is_wide(*ch))).sum();
+        let number = line.to_string();
+        Some(format!(
+            "  {number} | {lead}{}{trail}\n  {:width$} | {:pad$}{indent}{}",
+            shown.iter().collect::<String>(),
+            "",
+            "",
+            "^".repeat(marks.max(1)),
+            width = number.len(),
+            pad = lead.len(),
+        ))
     }
 }
 
@@ -182,6 +253,16 @@ impl Diagnostic {
         }
     }
 
+    /// `render`, and below it the line of the source it is about.
+    pub fn render_with_excerpt(&self, source: &SourceFile) -> String {
+        let mut text = self.render(source);
+        if let Some(excerpt) = self.span.and_then(|span| source.excerpt(span)) {
+            text.push('\n');
+            text.push_str(&excerpt);
+        }
+        text
+    }
+
     /// Render against `self.source` when tagged (a runtime error that
     /// crossed into a different module's function body), falling back
     /// to `fallback` (the file actually being evaluated) otherwise.
@@ -218,6 +299,45 @@ mod tests {
         assert_eq!(file.line_col(0), (1, 1));
         assert_eq!(file.line_col(5), (1, 6));
         assert_eq!(file.line_col(6), (2, 1));
+    }
+
+    #[test]
+    fn columns_count_characters() {
+        let file = SourceFile::new("test.kl", "\"\u{3042}\" + x\n");
+        assert_eq!(file.line_col(8), (1, 7));
+    }
+
+    #[test]
+    fn an_excerpt_marks_what_the_span_covers() {
+        let file = SourceFile::new("test.kl", "val a = 1\n\tf(\"\u{3042}\", bad)\r\n");
+        assert_eq!(
+            file.excerpt(Span::new(20, 23)).as_deref(),
+            Some("  2 | \tf(\"\u{3042}\", bad)\n    | \t        ^^^")
+        );
+        // To the end of the line at most.
+        assert_eq!(
+            file.excerpt(Span::new(4, 23)).as_deref(),
+            Some("  1 | val a = 1\n    |     ^^^^^")
+        );
+        // Right behind the last character, where something is missing.
+        assert_eq!(
+            file.excerpt(Span::new(9, 9)).as_deref(),
+            Some("  1 | val a = 1\n    |          ^")
+        );
+        assert_eq!(file.excerpt(Span::new(26, 26)), None);
+    }
+
+    #[test]
+    fn an_excerpt_of_a_long_line_is_cut() {
+        let file = SourceFile::new(
+            "test.kl",
+            format!("{}bad{}", "a".repeat(500), "b".repeat(500)),
+        );
+        let excerpt = file.excerpt(Span::new(500, 503)).expect("there is a line");
+        let (line, marks) = excerpt.split_once('\n').expect("two lines");
+        assert!(line.len() < 140 && line.ends_with("..."), "{excerpt}");
+        let at = marks.find("^^^").expect("marks");
+        assert_eq!(&line[at..at + 3], "bad", "{excerpt}");
     }
 
     #[test]

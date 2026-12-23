@@ -15,8 +15,8 @@ use cli::{
     ExecutionConfig, ParsedCommand, RunAction, parse_command_line, render_command_line_error,
 };
 use klassic_native::{
-    GcLargePages, GenerationalBackendConfig, NativeCompilerConfig, NativeTarget, UserModuleSource,
-    compile_source_with_prelude_and_modules_for_target,
+    GcLargePages, GenerationalBackendConfig, NativeCompilerConfig, NativeTarget, REPL_SOURCE,
+    UserModuleSource, compile_source_with_prelude_and_modules_for_target,
     compile_source_with_prelude_and_modules_typed,
 };
 use std::path::Path;
@@ -55,7 +55,7 @@ fn strip_shebang(text: String) -> String {
 }
 
 /// Stack for the thread that compiles; only the pages used are committed.
-const COMPILER_STACK_BYTES: usize = 64 * 1024 * 1024;
+const COMPILER_STACK_BYTES: usize = 256 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -155,6 +155,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
     let native_config = |target: NativeTarget| NativeCompilerConfig {
         target,
         deny_trust: command.config.deny_trust,
+        deny_warnings: command.config.deny_warnings,
         warn_trust: command.config.warn_trust,
         gc_log: command.config.gc_log,
         gc_log_json: command.config.gc_log_json,
@@ -432,7 +433,7 @@ impl ReplSession {
             ..self.config
         };
         let (bytes, ty) = compile_source_with_prelude_and_modules_typed(
-            "<repl>",
+            REPL_SOURCE,
             STDLIB_PRELUDE,
             &program,
             &[],
@@ -464,7 +465,7 @@ impl ReplSession {
     fn load(&mut self, text: &str) -> Result<(), String> {
         let program = self.program_with(text);
         compile_source_with_prelude_and_modules_for_target(
-            "<repl>",
+            REPL_SOURCE,
             STDLIB_PRELUDE,
             &program,
             &[],

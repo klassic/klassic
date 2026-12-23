@@ -1,0 +1,118 @@
+// Division by a constant takes another way than division by a variable, and a
+// comparison that decides a branch another way than one kept as a value: both
+// have to agree.
+import std.list
+
+def same(what: String, a: Long, b: Long): Unit = {
+  if(a != b) { println(what + ": " + a + " and " + b) }
+}
+
+def small(n: Int, by: Int, q: Int, r: Int): Unit = {
+  same("#{n} / #{by}", long(n / by), long(q))
+  same("#{n} % #{by}", long(n % by), long(r))
+}
+def large(n: Long, by: Long, q: Long, r: Long): Unit = {
+  same("#{n} / #{by}", n / by, q)
+  same("#{n} % #{by}", n % by, r)
+}
+
+def ints(n: Int): Unit = {
+  small(n, 2, n / 2, n % 2)
+  small(n, -2, n / -2, n % -2)
+  small(n, 3, n / 3, n % 3)
+  small(n, -3, n / -3, n % -3)
+  small(n, 4, n / 4, n % 4)
+  small(n, 5, n / 5, n % 5)
+  small(n, -5, n / -5, n % -5)
+  small(n, 6, n / 6, n % 6)
+  small(n, 7, n / 7, n % 7)
+  small(n, 10, n / 10, n % 10)
+  small(n, -10, n / -10, n % -10)
+  small(n, 16, n / 16, n % 16)
+  small(n, 100, n / 100, n % 100)
+  small(n, 641, n / 641, n % 641)
+  small(n, 1000, n / 1000, n % 1000)
+  small(n, 1024, n / 1024, n % 1024)
+  small(n, -4096, n / -4096, n % -4096)
+  small(n, 65536, n / 65536, n % 65536)
+  small(n, 1000003, n / 1000003, n % 1000003)
+  small(n, 2147483647, n / 2147483647, n % 2147483647)
+}
+
+def longs(n: Long): Unit = {
+  large(n, 2L, n / 2L, n % 2L)
+  large(n, -2L, n / -2L, n % -2L)
+  large(n, 3L, n / 3L, n % 3L)
+  large(n, -3L, n / -3L, n % -3L)
+  large(n, 4L, n / 4L, n % 4L)
+  large(n, 5L, n / 5L, n % 5L)
+  large(n, -5L, n / -5L, n % -5L)
+  large(n, 6L, n / 6L, n % 6L)
+  large(n, 7L, n / 7L, n % 7L)
+  large(n, 10L, n / 10L, n % 10L)
+  large(n, -10L, n / -10L, n % -10L)
+  large(n, 16L, n / 16L, n % 16L)
+  large(n, 100L, n / 100L, n % 100L)
+  large(n, 641L, n / 641L, n % 641L)
+  large(n, 1000L, n / 1000L, n % 1000L)
+  large(n, 1024L, n / 1024L, n % 1024L)
+  large(n, -4096L, n / -4096L, n % -4096L)
+  large(n, 65536L, n / 65536L, n % 65536L)
+  large(n, 1000003L, n / 1000003L, n % 1000003L)
+  large(n, 2147483647L, n / 2147483647L, n % 2147483647L)
+  large(n, 4294967296L, n / 4294967296L, n % 4294967296L)
+  large(n, -4294967297L, n / -4294967297L, n % -4294967297L)
+  large(n, 1000000007L, n / 1000000007L, n % 1000000007L)
+  large(n, 4611686018427387904L, n / 4611686018427387904L, n % 4611686018427387904L)
+  large(n, 9223372036854775807L, n / 9223372036854775807L, n % 9223372036854775807L)
+  large(n, -9223372036854775807L, n / -9223372036854775807L, n % -9223372036854775807L)
+  large(n, 6700417000001L, n / 6700417000001L, n % 6700417000001L)
+}
+
+foreach(n in [0, 1, -1, 2, -2, 3, 7, -7, 9, 10, 99, -100, 1023, 1024, -1025, 65535, 1000002, 2147483646, 2147483647, -2147483647, -2147483647 - 1]) {
+  ints(n)
+  longs(long(n))
+}
+val most = 9223372036854775807L
+foreach(n in [most, most - 1L, -most, -most - 1L, 4611686018427387904L, -4611686018427387905L, 4294967296L, 6700417000000L]) {
+  longs(n)
+}
+mutable seed = 12345L
+foreach(i in range(0, 2000)) {
+  seed = (seed * 48271L) % 2147483647L
+  ints(int(seed) - 1073741824)
+  longs((seed - 1073741824L) * 4294967311L + long(i))
+}
+
+def doubles(a: Double, b: Double): String = {
+  mutable s = ""
+  if(a < b) { s = s + "<" }
+  if(a <= b) { s = s + "l" }
+  if(a > b) { s = s + ">" }
+  if(a >= b) { s = s + "g" }
+  if(a == b) { s = s + "=" }
+  if(a != b) { s = s + "!" }
+  val kept = [a < b, a <= b, a > b, a >= b, a == b, a != b]
+  s + " " + kept.filter((it) => it).size()
+}
+val zero = 0.0
+val nan = zero / zero
+println(doubles(1.0, 2.0))
+println(doubles(2.0, 1.0))
+println(doubles(2.0, 2.0))
+println(doubles(nan, 1.0))
+println(doubles(1.0, nan))
+println(doubles(nan, nan))
+println(doubles(-zero, zero))
+
+def both(a: Int, b: Int, c: Boolean): String =
+  if(a < b && b < 10 && c) "yes" else if(a == b && !c) "same" else "no"
+println([both(1, 2, true), both(1, 2, false), both(1, 12, true), both(3, 3, false), both(3, 3, true)])
+def nested(x: Int?): Int = if(x != null && x > 3 && x % 2 == 0) x else 0
+println([nested(null), nested(2), nested(5), nested(8)])
+mutable i = 0
+while(i < 10 && i * i < 50) { i += 1 }
+println(i)
+val flag = i == 8
+println(if(flag == true) "eight" else "other")
+println("done")

@@ -1,4 +1,3 @@
-import std.string
 
 // A function that reads what is around it, handed on to other functions and
 // called on a thread that one of them starts.

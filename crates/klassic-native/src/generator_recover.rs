@@ -232,7 +232,7 @@ impl<M: Machine> Emitter<M> {
         self.pop_rooted(Reg::X0);
         self.emit_print_str_to(super::STDERR_FD);
         self.emit_native_output(super::STDERR_FD, b"\n");
-        self.asm.emit_exit(1);
+        self.emit_trace_and_exit();
     }
 
     pub(super) fn emit_recover_routines(&mut self) {

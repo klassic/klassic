@@ -45,8 +45,8 @@ println(kept)
 
 // A looked-up value that is not there, used where one has to be.
 def lookup(ages: Map<String, Int>, name: String): Option<Int> =
-  if(Map#containsKey(ages, name)) Some(Map#get(ages, name)) else None
-def age(ages: Map<String, Int>, name: String): Int = Map#get(ages, name)
+  if(Map#containsKey(ages, name)) Some(ages[name]) else None
+def age(ages: Map<String, Int>, name: String): Int = ages[name]
 val ages = %["ann": 31]
 println(lookup(ages, "ann"))
 println(lookup(ages, "bob"))

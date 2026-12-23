@@ -1,0 +1,23 @@
+// Products of Longs on both sides of what fits.
+import std.result
+
+def times(a: Long, b: Long): String = attempt(() => a * b) match {
+  case Ok(p) => "#{p}"
+  case Err(_) => "overflow"
+}
+val most = 9223372036854775807L
+val least = -most - 1L
+println(times(3037000499L, 3037000499L))
+println(times(3037000500L, 3037000500L))
+println(times(-3037000500L, 3037000500L))
+println(times(4294967296L, 2147483647L))
+println(times(4294967296L, 2147483648L))
+println(times(-4294967296L, 2147483648L))
+println(times(4294967296L, -2147483649L))
+println(times(most, 1L))
+println(times(most, -1L))
+println(times(least, 1L))
+println(times(least, -1L))
+println(times(-1L, least))
+println(times(least, 0L))
+println(times(4294967296L, 4294967296L))

@@ -1,0 +1,422 @@
+//! Warnings about code that does nothing: variables and imports nobody uses,
+//! statements that cannot be reached, and values that are thrown away.
+//!
+//! Like the scan for `@deprecated`, this looks at the program as it was
+//! parsed, before modules are spliced in, and only at the user's own file. It
+//! goes by names, not types, and stays silent where it is not sure.
+
+use std::collections::HashSet;
+
+use klassic_span::{Diagnostic, Severity, SourceFile, Span};
+use klassic_syntax::{BinaryOp, ExitKind, Expr, parse_source};
+
+use crate::deprecation::{module_source, top_level};
+use crate::{REPL_SOURCE, UserModuleSource, UserSourceView};
+
+/// Methods of lists, maps, sets and strings that answer with a new one and
+/// leave theirs alone, which is easily taken for a change.
+const WITHOUT_EFFECT: &[&str] = &[
+    "add",
+    "concat",
+    "distinct",
+    "drop",
+    "intersect",
+    "lower",
+    "merge",
+    "put",
+    "remove",
+    "replace",
+    "replaceAll",
+    "substring",
+    "take",
+    "toLowerCase",
+    "toUpperCase",
+    "trim",
+    "union",
+    "upper",
+];
+
+/// The warnings about the user's part of the parsed program `expr`.
+pub(crate) fn warnings(
+    expr: &Expr,
+    source: &SourceFile,
+    view: &UserSourceView,
+    user_modules: &[UserModuleSource],
+) -> Vec<Diagnostic> {
+    let name = view.source.name();
+    // What the REPL runs is made of everything entered so far, and an
+    // expression given with `-e` is not kept.
+    if name == REPL_SOURCE || name == "<expression>" {
+        return Vec::new();
+    }
+    let start = view.prelude_byte_offset;
+    let items: Vec<&Expr> = top_level(expr)
+        .iter()
+        .filter(|item| item.span().start >= start)
+        .collect();
+    let mut declared = HashSet::new();
+    for item in &items {
+        collect_functions(item, &mut declared);
+    }
+    for module in user_modules {
+        if let Ok(parsed) =
+            parse_source(&SourceFile::new(module.path.clone(), module.source.clone()))
+        {
+            collect_functions(&parsed, &mut declared);
+        }
+    }
+    let mut lints = Lints {
+        source,
+        start,
+        declared,
+        found: Vec::new(),
+    };
+    lints.imports(&items, user_modules);
+    let is_module = items
+        .iter()
+        .any(|item| matches!(item, Expr::ModuleHeader { .. }));
+    lints.program(&items, is_module);
+    lints
+        .found
+        .sort_by_key(|warning| warning.span.map(|span| span.start));
+    lints.found
+}
+
+fn collect_functions(expr: &Expr, into: &mut HashSet<String>) {
+    if let Expr::DefDecl { name, .. } = expr {
+        into.insert(name.clone());
+    }
+    expr.for_each_child(&mut |child| collect_functions(child, into));
+}
+
+struct Lints<'a> {
+    source: &'a SourceFile,
+    /// Where the user's file starts in `source`.
+    start: usize,
+    /// The functions and methods of the program and its own modules, whose
+    /// effects are not known.
+    declared: HashSet<String>,
+    found: Vec<Diagnostic>,
+}
+
+impl Lints<'_> {
+    fn warn(&mut self, span: Span, message: String) {
+        // The parser makes some code itself, without a place of its own.
+        if span.start < self.start {
+            return;
+        }
+        let mut diagnostic = Diagnostic::compile(span, message);
+        diagnostic.severity = Severity::Warning;
+        self.found.push(diagnostic);
+    }
+
+    /// The names an import brings are looked for as words in the text, since
+    /// types and patterns name them too.
+    fn imports(&mut self, items: &[&Expr], user_modules: &[UserModuleSource]) {
+        let mut text = self.source.text()[self.start..].to_string();
+        for item in items {
+            if let Expr::Import { span, .. } = item {
+                let range = span.start - self.start..(span.end - self.start).min(text.len());
+                let blank = " ".repeat(range.len());
+                text.replace_range(range, &blank);
+            }
+        }
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let words: HashSet<&str> = text.split(|c| !is_word(c)).collect();
+        for item in items {
+            let Expr::Import {
+                path,
+                alias,
+                members,
+                span,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            if let Some(alias) = alias {
+                if !words.contains(alias.as_str()) && !alias.starts_with('_') {
+                    self.warn(*span, format!("nothing uses the import `{alias}`"));
+                }
+                continue;
+            }
+            if let Some(members) = members {
+                let unused: Vec<String> = members
+                    .iter()
+                    .filter(|member| !words.contains(member.as_str()))
+                    .map(|member| format!("`{member}`"))
+                    .collect();
+                if !unused.is_empty() {
+                    let unused = unused.join(", ");
+                    self.warn(*span, format!("nothing uses {unused} of this import"));
+                }
+                continue;
+            }
+            let Some(module) = module_source(path, user_modules) else {
+                continue;
+            };
+            let Ok(parsed) = parse_source(&SourceFile::new(path.clone(), module)) else {
+                continue;
+            };
+            let mut brings = HashSet::new();
+            let only_names = top_level(&parsed)
+                .iter()
+                .all(|item| names_brought(item, &mut brings));
+            let last = path.rsplit('.').next().unwrap_or(path);
+            if only_names
+                && !words.contains(last)
+                && !brings.iter().any(|name| words.contains(name.as_str()))
+            {
+                self.warn(*span, format!("nothing uses the import of `{path}`"));
+            }
+        }
+    }
+
+    /// The statements outside of functions. Those of a module may be used
+    /// elsewhere.
+    fn program(&mut self, items: &[&Expr], is_module: bool) {
+        self.sequence(items, |value| !is_module && !does_something(value), false);
+    }
+
+    /// Statements that follow each other. `matters` says for which values it
+    /// is worth a warning that nobody uses the variable. With `discarded`,
+    /// nobody uses the value of the last statement either.
+    fn sequence(&mut self, items: &[&Expr], matters: impl Fn(&Expr) -> bool, discarded: bool) {
+        for (index, item) in items.iter().enumerate() {
+            let rest = &items[index + 1..];
+            if let Expr::VarDecl {
+                name, value, span, ..
+            } = item
+                && matters(value)
+                && !rest.is_empty()
+                && !name.starts_with(['_', '$'])
+                && !items.iter().any(|other| reads(other, name))
+            {
+                // Point at the declaration, not at all of its value.
+                let place = Span::new(span.start, value.span().start.max(span.start));
+                let place = self.without_equals(place);
+                let message = if rest.iter().any(|other| assigns(other, name)) {
+                    format!("`{name}` is assigned, but nothing reads it")
+                } else {
+                    format!("nothing uses `{name}`; name it `_{name}` if that is meant")
+                };
+                self.warn(place, message);
+            }
+            if !rest.is_empty() || discarded {
+                self.discard(item);
+            }
+            if let Some(next) = rest.first()
+                && leaves(item)
+                && !matches!(next, Expr::DefDecl { .. } | Expr::Unit { .. })
+            {
+                self.warn(next.span(), "this is never reached".to_string());
+                break;
+            }
+        }
+        for item in items {
+            self.look_inside(item);
+        }
+    }
+
+    /// `val x: Int = ` without what follows the name and the type.
+    fn without_equals(&self, span: Span) -> Span {
+        let text = &self.source.text()[span.start..span.end];
+        let kept = text.trim_end().trim_end_matches('=').trim_end().len();
+        Span::new(span.start, span.start + kept.max(1))
+    }
+
+    fn look_inside(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Block { expressions, .. } => {
+                let items: Vec<&Expr> = expressions.iter().collect();
+                self.sequence(&items, |_| true, false);
+            }
+            Expr::While {
+                condition, body, ..
+            } => {
+                self.look_inside(condition);
+                self.loop_body(body);
+            }
+            Expr::Foreach { iterable, body, .. } => {
+                self.look_inside(iterable);
+                self.loop_body(body);
+            }
+            _ => {
+                expr.for_each_child(&mut |child| self.look_inside(child));
+            }
+        }
+    }
+
+    fn loop_body(&mut self, body: &Expr) {
+        match body {
+            Expr::Block { expressions, .. } => {
+                let items: Vec<&Expr> = expressions.iter().collect();
+                self.sequence(&items, |_| true, true);
+            }
+            Expr::ExitTarget {
+                kind: ExitKind::Continue,
+                body,
+                ..
+            } => self.loop_body(body),
+            other => {
+                self.discard(other);
+                self.look_inside(other);
+            }
+        }
+    }
+
+    /// `expr` stands where nobody uses its value.
+    fn discard(&mut self, expr: &Expr) {
+        match expr {
+            Expr::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.discard_last(then_branch);
+                if let Some(branch) = else_branch {
+                    self.discard_last(branch);
+                }
+            }
+            Expr::Match { arms, .. } => {
+                for arm in arms {
+                    self.discard_last(&arm.body);
+                }
+            }
+            // A plain `0` or `""` often stands at the end of a branch to give
+            // it the type of the other one.
+            Expr::StringInterpolation { .. }
+            | Expr::Identifier { .. }
+            | Expr::Unary { .. }
+            | Expr::Lambda { .. }
+            | Expr::ListLiteral { .. }
+            | Expr::MapLiteral { .. }
+            | Expr::SetLiteral { .. }
+            | Expr::RecordLiteral { .. } => {
+                self.warn(expr.span(), "nothing uses this value".to_string());
+            }
+            // `ready && start()` is a short `if`.
+            Expr::Binary { op, .. }
+                if !matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr) =>
+            {
+                self.warn(expr.span(), "nothing uses this value".to_string());
+            }
+            Expr::Call { callee, span, .. } => {
+                if let Expr::FieldAccess { target, field, .. } = callee.as_ref()
+                    && !matches!(target.as_ref(), Expr::Identifier { name, .. }
+                        if name.starts_with(char::is_uppercase))
+                    && WITHOUT_EFFECT.contains(&field.as_str())
+                    && !self.declared.contains(field)
+                {
+                    self.warn(
+                        *span,
+                        format!(
+                            "nothing uses this value; `{field}` changes nothing, it answers \
+                             with a new value"
+                        ),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The same for a branch, whose earlier statements are looked at as part
+    /// of its block.
+    fn discard_last(&mut self, branch: &Expr) {
+        match branch {
+            Expr::Block { expressions, .. } => {
+                if let Some(last) = expressions.last() {
+                    self.discard(last);
+                }
+            }
+            other => self.discard(other),
+        }
+    }
+}
+
+/// Put the names a declaration of a module brings into `names`; false if the
+/// item does something else, such as declare an instance or run code.
+fn names_brought(item: &Expr, names: &mut HashSet<String>) -> bool {
+    match item {
+        Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } => {
+            names.insert(name.clone());
+        }
+        Expr::ExtensionDeclaration { methods, .. } => {
+            return methods.iter().all(|method| names_brought(method, names));
+        }
+        Expr::RecordDeclaration { name, .. } => {
+            names.insert(name.clone());
+        }
+        Expr::EnumDeclaration { name, variants, .. } => {
+            names.insert(name.clone());
+            names.extend(variants.iter().map(|variant| variant.name.clone()));
+        }
+        Expr::TypeClassDeclaration { name, methods, .. } => {
+            names.insert(name.clone());
+            names.extend(methods.iter().map(|method| method.name.clone()));
+        }
+        Expr::ModuleHeader { .. } | Expr::Import { .. } | Expr::Unit { .. } => {}
+        _ => return false,
+    }
+    true
+}
+
+/// Whether `expr` uses the value of `name`. `x = x + 1` alone does not.
+fn reads(expr: &Expr, name: &str) -> bool {
+    match expr {
+        Expr::Identifier { name: used, .. } => used == name,
+        Expr::Assign {
+            name: target,
+            value,
+            ..
+        } if target == name => match value.as_ref() {
+            Expr::Binary { lhs, rhs, .. } if matches!(lhs.as_ref(), Expr::Identifier { name: used, .. } if used == name) => {
+                reads(rhs, name)
+            }
+            value => reads(value, name),
+        },
+        _ => {
+            let mut found = false;
+            expr.for_each_child(&mut |child| found = found || reads(child, name));
+            found
+        }
+    }
+}
+
+fn assigns(expr: &Expr, name: &str) -> bool {
+    if matches!(expr, Expr::Assign { name: target, .. } if target == name) {
+        return true;
+    }
+    let mut found = false;
+    expr.for_each_child(&mut |child| found = found || assigns(child, name));
+    found
+}
+
+/// Whether working out `expr` may do something besides: `val quit = button(...)`
+/// is there for the button.
+fn does_something(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { .. } | Expr::Assign { .. } => true,
+        Expr::Lambda { .. } => false,
+        _ => {
+            let mut found = false;
+            expr.for_each_child(&mut |child| found = found || does_something(child));
+            found
+        }
+    }
+}
+
+/// Whether nothing after `expr` in its block is reached.
+fn leaves(expr: &Expr) -> bool {
+    match expr {
+        Expr::Exit { .. } => true,
+        Expr::Block { expressions, .. } => expressions.iter().any(leaves),
+        Expr::If {
+            then_branch,
+            else_branch: Some(else_branch),
+            ..
+        } => leaves(then_branch) && leaves(else_branch),
+        _ => false,
+    }
+}

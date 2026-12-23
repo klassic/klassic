@@ -25,7 +25,9 @@ assertResult([2, 1])(distinct([2, 1]))
 assertResult(1)(size(distinct([1, 1, 1])))
 assertResult(0)(size(distinct([])))
 
-println(Process#exit != null)
-println(Time#nowMillis != null)
-assertResult(true)(Process#exit != null)
+val exit: ((Int) => Unit)? = Process#exit
+val now: (() => Long)? = Time#nowMillis
+println(exit != null)
+println(now != null)
+assertResult(true)(exit != null)
 println("done")

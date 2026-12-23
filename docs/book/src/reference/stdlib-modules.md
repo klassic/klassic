@@ -57,6 +57,8 @@ println([1.5, 2.5, 3.5].sum())       // 7.5
 println([1, 2, 3, 4].product())      // 24
 println([3, 1, 4, 1, 5, 9].min())    // 1
 println(["b", "c", "a"].max())       // c
+println([1, 2, 3].join("-"))         // 1-2-3
+["a", "b"].foreach((s) => println(s))
 ```
 
 `sum`, `product` and `sumBy` are there for lists of `Int`, `Long` and
@@ -476,6 +478,20 @@ println(a.intersect(b).toList())   // [3]
 println(a.subtract(b).toList())    // [1, 2]
 ```
 
+Both have the names lists have, too: `foreach`, `filter`, and for sets `map`
+and `foldLeft(init, f)`. The function for a map takes the key and the value:
+
+```klassic
+import std.map
+import std.set
+
+val stock = %["pen": 3, "book": 7]
+stock.foreach((name, n) => println("#{name}: #{n}"))   // pen: 3, then book: 7
+println(stock.filter((name, n) => n > 5))              // %[book: 7]
+println(%(1, 2, 3).map((x) => x * x).toList())         // [1, 4, 9]
+println(%(1, 2, 3).foldLeft(10, (acc, x) => acc + x))  // 16
+```
+
 `m.pairs()` lists the entries as tuples, which patterns take apart, and
 `xs.toMap()` makes a map of a list of tuples; of two with the same key the
 later one counts:
@@ -653,7 +669,7 @@ import std.cli.{flag, option, positionals}
 
 val args = CommandLine#args()
 val verbose = flag(args, "--verbose")        // Boolean
-val output  = option(args, "--out")          // String or null
+val output  = option(args, "--out")          // String?
 val files   = positionals(args)              // remaining non-flag args
 ```
 

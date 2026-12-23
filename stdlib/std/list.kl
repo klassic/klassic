@@ -32,7 +32,7 @@ def drop(xs: List<'a>, n: Int): List<'a> = if((n <= 0)) xs else if(isEmpty(xs)) 
 def filter(xs: List<'a>, p: ('a) => Boolean): List<'a> =
   reverse(foldLeft(xs)([])((acc, x) => if(p(x)) cons(x)(acc) else acc))
 
-def find(xs: List<'a>, p: ('a) => Boolean): 'a = if(isEmpty(xs)) null else if(p(head(xs))) head(xs) else find(tail(xs), p)
+def find(xs: List<'a>, p: ('a) => Boolean): 'a? = if(isEmpty(xs)) null else if(p(head(xs))) head(xs) else find(tail(xs), p)
 
 def any(xs: List<'a>, p: ('a) => Boolean): Boolean = if(isEmpty(xs)) false else if(p(head(xs))) true else any(tail(xs), p)
 
@@ -234,7 +234,7 @@ def partition(xs: List<'a>, p: ('a) => Boolean): (List<'a>, List<'a>) =
 // ---------- groupBy ---------------------------------------------------------
 
 def addToGroup(groups: Map<'k, List<'a>>, k: 'k, x: 'a): Map<'k, List<'a>> =
-  if(Map#containsKey(groups, k)) Map#put(groups, k, cons(x)(Map#get(groups, k)))
+  if(Map#containsKey(groups, k)) Map#put(groups, k, cons(x)(groups[k]))
   else Map#put(groups, k, [x])
 
 // The elements of `xs` for each value of `key(x)`, in their order.
@@ -245,7 +245,7 @@ def groupToMap(xs: List<'a>, key: ('a) => 'k): Map<'k, List<'a>> =
 // Returns a list of records { key: K; items: List<V> } in insertion order.
 def groupBy(xs, key) = {
   val groups = groupToMap(xs, key)
-  map(Map#keys(groups), (k) => record { key: k; items: Map#get(groups, k) })
+  map(Map#keys(groups), (k) => record { key: k; items: groups[k] })
 }
 
 // ---------- mkString --------------------------------------------------------
@@ -289,6 +289,7 @@ extension <a>(this: List<a>) {
   // `take(xs, 2)`. `.map`, `.contains`, `.join`, `.size`, `.isEmpty` are
   // builtin value methods already, and `.foldLeft(init, f)` takes both
   // args at once.
+  def foreach(f) = { foreach(x in this) f(x) }
   def take(n) = take(this, n)
   def drop(n) = drop(this, n)
   def filter(p) = filter(this, p)

@@ -53,6 +53,40 @@ supported there.
 See [Native Compiler Coverage](../reference/native-coverage.md) for the known
 gaps.
 
+## Debugging and profiling
+
+An executable for Linux carries the names of its functions, the source line of
+each instruction and what a debugger needs to go from a call to its caller.
+There is no option for it, and it costs no time: it lies behind the part of the
+file that is loaded.
+
+```bash
+klassic build rates.kl -o rates
+gdb ./rates
+```
+
+```text
+(gdb) break rate
+(gdb) run
+Thread 1 "rates" hit Breakpoint 1, rate () at rates.kl:2
+(gdb) next
+(gdb) backtrace
+#0  rate () at rates.kl:3
+#1  0x0000000000402a19 in total () at rates.kl:9
+#2  0x0000000000401e51 in main () at rates.kl:13
+```
+
+`main` is the code outside of functions. A breakpoint on `klassic.error` stops
+at every run-time error, with the calls that led there still on the stack; its
+message is already printed. Debuggers do not know the variables of a program.
+
+Profilers such as `perf` read the same names. `klassic.gc` stands for the
+allocation of memory and the garbage collector, `klassic.library` for other
+code the compiler adds.
+
+`strip rates` removes all of this. Executables for macOS and Windows do not
+have it yet.
+
 ## Unsupported constructs
 
 If you hit something the native compilers do not yet handle, the build

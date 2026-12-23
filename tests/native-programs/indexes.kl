@@ -18,7 +18,7 @@ val abc = "abc"
 println(abc[1])
 val m = %["a": 1L]
 println(m["a"] + 1)
-println(m["b"])
+println(m.get("b"))
 println(attempt(() => xs[5]))
 println(attempt(() => xs[-1]))
 val grid = [[1 2] [3 4]]

@@ -8,17 +8,48 @@ klassic check src examples/demo.kl
 ```
 
 `check` compiles the files, and every `.kl` file in the directories,
-without running or writing anything. It prints one line for each
-mistake, with its place, and exits with status 1 if there was one:
+without running or writing anything. It prints the place of each mistake with
+the line it is in, and exits with status 1 if there was one:
 
 ```text
-program.kl:1:14: type mismatch: Int is not compatible with String
-program.kl:5:9: undefined variable `nope`
+program.kl:1:14: type mismatch: expected Int, found String
+  1 | val x: Int = "one"
+    |              ^^^^^
+program.kl:5:9: undefined variable `totla`; did you mean `total`?
+  5 | println(totla)
+    |         ^^^^^
 ```
 
 Type errors are reported for the whole file at once, also by
 `klassic build` and `klassic program.kl`. A syntax error ends the
 reading of its file.
+
+## Warnings
+
+Code that does nothing is most often a mistake. `check`, `build` and running a
+program point it out, and go on:
+
+```text
+program.kl:3:3: warning: nothing uses `total`; name it `_total` if that is meant
+  3 |   val total = price * count
+    |   ^^^^^^^^^
+program.kl:4:3: warning: nothing uses this value; `put` changes nothing, it answers with a new value
+  4 |   prices.put("tea", 3)
+    |   ^^^^^^^^^^^^^^^^^^^^
+```
+
+There are warnings about variables and imports nobody uses, variables that are
+only assigned, values that are thrown away, statements after a `return`,
+`break` or `continue`, and uses of
+[deprecated](../reference/deprecation.md) functions. A name that starts with
+`_` says that nobody needs to use it.
+
+With `--deny-warnings` a program with warnings is refused, for a check before a
+commit:
+
+```bash
+klassic --deny-warnings check src
+```
 
 ## Writing tests
 

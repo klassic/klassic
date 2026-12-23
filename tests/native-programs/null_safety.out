@@ -1,0 +1,43 @@
+false
+true
+[]
+[1, 2]
+true
+true
+false
+[0, 2, -1]
+nothing
+empty
+2 and 0 more
+[null, [], [3]]
+[-1, 0, 1]
+true
+true
+true
+true
+true
+%[a: null, b: %(), c: %(1)]
+false
+%(1)
+#Entry(null, [])
+#Entry(x, null)
+2
+9
+4
+false
+true
+1
+bcdef
+null
+3
+[]
+[7]
+4
+6
+[18446744073709551615, null]
+5
+null
+1: none
+2: B
+[1, 2]
+Err(the map does not have this key)

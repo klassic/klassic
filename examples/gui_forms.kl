@@ -1,6 +1,6 @@
 // A form in the manner of a desktop program: pages, a table, radio buttons and
 // a status bar.
-import std.gui.{window, column, row, group, label, button, textField, passwordField, checkbox, radioGroup, dropDown, tabs, page, table, setRows, onSelect, onClick, statusBar, setTooltip, primary, setText, text, selected, alert, run}
+import std.gui.{window, column, group, label, button, textField, passwordField, checkbox, radioGroup, tabs, page, table, setRows, onSelect, onClick, statusBar, setTooltip, primary, setText, text, selected, alert, run}
 
 val win = window("Members", 480, 420)
 val content = column(win)

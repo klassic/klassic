@@ -63,14 +63,14 @@ fn declared(expr: &Expr) -> (HashMap<String, String>, HashMap<String, String>) {
     (free, methods)
 }
 
-fn top_level(expr: &Expr) -> &[Expr] {
+pub(crate) fn top_level(expr: &Expr) -> &[Expr] {
     match expr {
         Expr::Block { expressions, .. } => expressions,
         other => std::slice::from_ref(other),
     }
 }
 
-fn module_source(path: &str, user_modules: &[UserModuleSource]) -> Option<String> {
+pub(crate) fn module_source(path: &str, user_modules: &[UserModuleSource]) -> Option<String> {
     if let Some(module) = user_modules.iter().find(|module| module.path == path) {
         return Some(module.source.clone());
     }

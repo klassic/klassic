@@ -1,0 +1,53 @@
+import std.array
+import std.list
+import std.map
+import std.set
+
+// foreach as a method.
+["a", "b"].foreach((s) => println(s))
+Array#fromList([1 2]).foreach((n) => println(n * 10))
+%["x": 1 "y": 2].foreach((k, v) => println("#{k}=#{v}"))
+mutable sum = 0
+%(1 2 3).foreach((n) => { sum += n })
+println(sum)
+[3 4]
+  .foreach((n) => println(n))
+foreach(c in "hi") println(c)
+
+// Several patterns that bind the same names.
+enum Tree { case Leaf(tag: String, n: Int); case Node(left: Tree, right: Tree, n: Int); case Empty }
+def weight(t: Tree): Int = t match {
+  case Leaf(_, n) | Node(_, _, n) => n
+  case Empty => 0
+}
+println([weight(Leaf("a", 3)), weight(Node(Empty, Empty, 7)), weight(Empty)])
+println([[1], [2, 9], [1, 2, 3]].map((xs) => xs match { case [x] | [_, x] => x; case _ => 0 }))
+
+// What is joined need not be text.
+println([1 2 3].join("-"))
+println(join([1.5 2.0].map((x) => toString(x)), " "))
+val names = %["a": "Ann"]
+println(["a" "b"].map((k) => names.get(k)).join(","))
+println([[1 2] [3]].join(" | "))
+println([true false].join("/"))
+println([Leaf("z", 1)].join(""))
+
+// Sets and maps filter and map as lists do.
+println(%(1 2 3 4).filter((n) => n % 2 == 0).size())
+println(%(1 2 3).map((n) => n * 2).contains(6))
+println(%(1 2 3).foldLeft(10, (acc, n) => acc + n))
+println(%["x": 1 "y": 2 "z": 3].filter((k, v) => k == "x" || v == 3))
+
+// The parts of a pair keep their types on the way into a function.
+%["a": [1 2]].foreach((name, sizes) => println(name + " " + sizes.sum()))
+extension <a>(this: Array<a>) {
+  def foldLeft(start, f) = {
+    mutable result = start
+    foreach(x in this) { result = f(result, x) }
+    result
+  }
+}
+println(Array#fromList([1 2 3]).foldLeft(10, (sum, x) => sum + x))
+
+// A comment may end in a full stop. Or in def
+foreach(x in [1]) println(x)

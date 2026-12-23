@@ -175,7 +175,7 @@
         { "name": "storage.type.function.arrow.klassic", "match": "=>|->" },
         {
           "name": "keyword.operator.klassic",
-          "match": "<<|>>|<=|>=|==|!=|&&|\\|\\||[-+*/%]=|[-+*/%&|^<>!=]"
+          "match": "<<|>>|<=|>=|==|!=|&&|\\|\\||[-+*/%]=|[-+*/%&|^<>!=?]"
         }
       ]
     }

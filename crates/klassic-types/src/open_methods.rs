@@ -11,8 +11,8 @@
 use klassic_span::{Diagnostic, Span};
 
 use super::{
-    Constraint, INDEX, Origin, StoredType, Type, TypeChecker, USER_EXTENSION_METHODS, free_vars,
-    type_error,
+    Constraint, FOREACH, INDEX, Origin, StoredType, Type, TypeChecker, USER_EXTENSION_METHODS,
+    free_vars, type_error,
 };
 
 /// The parameters of a method and what it answers.
@@ -234,6 +234,9 @@ impl TypeChecker {
         let span = origin.span;
         let method = if name == INDEX {
             self.index_type(receiver, span)?
+        } else if name == FOREACH {
+            let element = self.element_type(receiver, span)?;
+            Type::Function(Vec::new(), Box::new(element))
         } else {
             self.member_type(receiver, name, span, !origin.instantiated)?
         };

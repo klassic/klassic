@@ -18,6 +18,7 @@
 - [Strings](./tour/strings.md)
 - [Collections](./tour/collections.md)
 - [Tuples](./tour/tuples.md)
+- [Values That May Be Missing](./tour/null.md)
 - [Records](./tour/records.md)
 - [Modules and Imports](./tour/modules.md)
 - [Type Classes](./tour/type-classes.md)

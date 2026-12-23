@@ -1,27 +1,23 @@
-// Minimal grep utility — usage:
-//   klassic run examples/scripts/grep.kl -- <pattern> <path>
+#!/usr/bin/env klassic
+// Print the lines that a regular expression finds something in:
 //
-// Prints every line in <path> that contains <pattern>. Pattern is
-// a literal substring match (no regex). Demonstrates std.cli /
-// std.file plus the existing `contains` builtin on String.
+//   klassic examples/scripts/grep.kl PATTERN FILE...
 
-import std.cli.{positionals}
-import std.file.{readAll}
+import std.file
+import std.list
+import std.regex
 
-val args = positionals(CommandLine#args())
-
-if((size(args) < 2)) {
-  printlnError("usage: klassic run grep.kl -- <pattern> <path>")
-  Process#exit(1)
+val args = CommandLine#args()
+if(args.size() < 2) {
+  printlnError("usage: grep.kl PATTERN FILE...")
+  Process#exit(2)
 }
 
-val pattern = head(args)
-val path = head(tail(args))
-val text = readAll(path)
-val ls = text.lines()
-
-def maybePrint(line: String, pat: String) = if(line.contains(pat)) println(line) else ()
-
-def printMatching(remaining: List<String>, pat: String) = if(isEmpty(remaining)) () else { maybePrint(head(remaining), pat); printMatching(tail(remaining), pat) }
-
-printMatching(ls, pattern)
+val pattern = regex(args[0])
+foreach(file in args.drop(1)) {
+  mutable number = 0
+  foreach(line in readLines(file)) {
+    number += 1
+    if(pattern.isIn(line)) println("#{file}:#{number}: #{line}")
+  }
+}

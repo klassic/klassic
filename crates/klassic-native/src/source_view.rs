@@ -7,6 +7,8 @@
 use klassic_span::{SourceFile, Span};
 use klassic_syntax::{Expr, is_default_name};
 
+use crate::debug_info::Place;
+
 #[derive(Clone, Debug)]
 pub(crate) struct UserSourceView {
     pub(crate) source: SourceFile,
@@ -45,6 +47,15 @@ impl UserSourceView {
         Some(format!("{}:{line}:{column}", source.name()))
     }
 
+    /// The line `span` is in, marked; `None` for one in the prelude.
+    pub(crate) fn excerpt(&self, span: Span) -> Option<String> {
+        let (source, start) = self.origin(span.start)?;
+        source.excerpt(Span::new(
+            start,
+            start + (span.end.saturating_sub(span.start)),
+        ))
+    }
+
     /// The file a position is in and the offset there; `None` for one in the
     /// prelude.
     pub(crate) fn origin(&self, position: usize) -> Option<(&SourceFile, usize)> {
@@ -77,10 +88,26 @@ impl UserSourceView {
 
     /// The innermost function `span` is written in.
     pub(crate) fn function_at(&self, span: Span) -> Option<&str> {
+        self.definition_at(span).map(|(_, name)| name)
+    }
+
+    /// The same with the place of the whole definition.
+    pub(crate) fn definition_at(&self, span: Span) -> Option<(Span, &str)> {
         self.functions
             .iter()
             .filter(|(function, _)| function.start <= span.start && span.start < function.end)
             .min_by_key(|(function, _)| function.end - function.start)
-            .map(|(_, name)| name.as_str())
+            .map(|(function, name)| (*function, name.as_str()))
+    }
+
+    /// The start of `span`; `None` for one in the prelude.
+    pub(crate) fn place(&self, span: Span) -> Option<Place> {
+        let (source, start) = self.origin(span.start)?;
+        let (line, column) = source.line_col(start);
+        Some(Place {
+            file: source.name().to_owned(),
+            line,
+            column,
+        })
     }
 }

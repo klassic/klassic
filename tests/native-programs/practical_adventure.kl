@@ -9,13 +9,13 @@ val rooms = %[
 val commands = %[
   "take": (g: Game, arg: String) => #Game(g.here, [arg] + g.bag, g.turns + 1)
   "go": (g: Game, arg: String) => {
-    val to = rooms[g.here].exits[arg]
+    val to = rooms[g.here].exits.get(arg)
     if(to == null) g else #Game(to, g.bag, g.turns + 1)
   }
 ]
 def play(g, line) = {
   val parts = line.split(" ")
-  val c = commands[parts[0]]
+  val c = commands.get(parts[0])
   if(c == null) { println("? #{line}"); g } else c(g, parts[1])
 }
 val end = ["take lamp" "go north" "go west" "dance now" "take rope"].foldLeft(#Game("hall", [], 0), (g, l) => play(g, l))

@@ -397,7 +397,7 @@ def drawText(canvas: Widget, x: Int, y: Int, words: String, size: Int, color: St
 // The picture in a file, such as a PNG or a JPEG, with its upper left corner at
 // `x`, `y`.
 def drawImage(canvas: Widget, path: String, x: Int, y: Int): Unit = {
-  val id = guiCanvasOf(canvas)
+  guiCanvasOf(canvas)
   if(!backendHasImage(path)) {
     __fail("gui: cannot read a picture from #{path}")
   }

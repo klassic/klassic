@@ -7,6 +7,22 @@ failed, crawled or could not be written. An item leaves this file when it is
 done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 [native-coverage.md](native-coverage.md).
 
+## For professional work
+
+What someone who has to answer for a program needs from its language, most
+useful first.
+
+1. **Speed of plain loops.** Integer loops take about twice, loops over arrays
+   of `Double` about 9 times as long as C compiled with `-O1`: every variable
+   lives in memory, and each access to an array looks its storage up again.
+2. **Private definitions** in modules.
+3. **Tools**: documentation from comments, choosing tests by name, coverage.
+4. **A compatibility policy**: what may change in which release, and a changelog
+   that names each incompatible change.
+5. **Debuggers and profilers** on macOS and Windows, and the values of
+   variables in them: programs for Linux carry the names of functions and the
+   lines of the source.
+
 ## Language and library
 
 - A function in a field of a record without a declared type, `record { act: (n)
