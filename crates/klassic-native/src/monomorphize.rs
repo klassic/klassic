@@ -212,7 +212,12 @@ pub(crate) fn specialize_and_lower_numerics(expr: Expr) -> Result<Expr, Diagnost
     collect_declared(&mut expr, &mut declared);
     numeric::mark_unsupported_uses(&mut expr, &uses.functions, &declared);
     annotate_new_arrays(&mut expr, &uses.functions);
+    let resolved = match &expr {
+        Expr::Block { expressions, .. } => resolved_methods(&extension_methods(expressions)),
+        _ => HashSet::new(),
+    };
     numeric::lower(&mut expr)?;
+    drop_methods(&mut expr, &resolved);
     Ok(expr)
 }
 
@@ -474,8 +479,10 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
     // Worth a copy at any concrete type: the type picks the instance whose
     // methods a function calls, or says how an array is stored.
     let extensions: Vec<ExtensionMethod> = extension_methods(expressions);
+    // Or which of several methods is meant: `sum` of a `List<Int>` is not
+    // that of a `List<Double>`.
     let mut array_users: HashMap<&str, &Expr> = HashMap::new();
-    let mut array_methods: HashSet<&str> = HashSet::new();
+    let mut array_methods: HashSet<&str> = overloaded_methods(&extensions);
     add_generic_callers(
         expressions,
         &extensions,
@@ -710,6 +717,60 @@ fn extension_methods(expressions: &[Expr]) -> Vec<ExtensionMethod<'_>> {
         })
         .flatten()
         .collect()
+}
+
+/// The methods declared more than once for a type constructor. The backends
+/// only see the constructor, so every use is resolved here.
+fn overloaded_methods<'a>(extensions: &[ExtensionMethod<'a>]) -> HashSet<&'a str> {
+    let resolved = resolved_methods(extensions);
+    extensions
+        .iter()
+        .filter_map(|method| match method.def {
+            Expr::DefDecl { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .filter(|name| resolved.iter().any(|(_, method)| method == name))
+        .collect()
+}
+
+/// The type constructor and name of the methods `overloaded_methods` finds.
+/// Their uses have become calls of copies.
+fn resolved_methods(extensions: &[ExtensionMethod]) -> HashSet<(String, String)> {
+    let mut receivers: HashMap<(String, &str), HashSet<&str>> = HashMap::new();
+    for method in extensions {
+        let receiver = method.receiver.text.trim();
+        receivers
+            .entry((crate::normalise_native_receiver(receiver), method.name()))
+            .or_default()
+            .insert(receiver);
+    }
+    receivers
+        .into_iter()
+        .filter(|(_, receivers)| receivers.len() > 1)
+        .map(|((constructor, name), _)| (constructor, name.to_owned()))
+        .collect()
+}
+
+/// Take the declarations of `methods` out: a use that is still there must not
+/// end up with the wrong one.
+fn drop_methods(expr: &mut Expr, dropped: &HashSet<(String, String)>) {
+    let Expr::Block { expressions, .. } = expr else {
+        return;
+    };
+    for expression in expressions {
+        if let Expr::ExtensionDeclaration {
+            receiver_type,
+            methods,
+            ..
+        } = expression
+        {
+            let constructor = crate::normalise_native_receiver(&receiver_type.text);
+            methods.retain(|method| {
+                !matches!(method, Expr::DefDecl { name, .. }
+                    if dropped.contains(&(constructor.clone(), name.clone())))
+            });
+        }
+    }
 }
 
 /// The declaration `usage` selects. Several extensions of one type

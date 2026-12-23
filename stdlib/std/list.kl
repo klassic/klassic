@@ -121,6 +121,10 @@ def maxBy(xs, key) =
 def minBy(xs, key) =
   foldLeft(tail(xs))(head(xs))((acc, x) => if(key(x) < key(acc)) x else acc)
 
+def smallest(xs) = foldLeft(tail(xs))(head(xs))((a, b) => if(a <= b) a else b)
+
+def largest(xs) = foldLeft(tail(xs))(head(xs))((a, b) => if(a >= b) a else b)
+
 // ---------- chunk -----------------------------------------------------------
 
 def chunkOnto(xs: List<'a>, n: Int, acc: List<List<'a>>): List<List<'a>> =
@@ -240,6 +244,35 @@ def mkString(xs, sep) = join(map(xs, (x) => toString(x)), sep)
 // Method-style helpers for any list. `this.method()` syntax delegates
 // to the equivalent module-level def above; users can pick whichever
 // reads better at the call site.
+extension (this: List<Int>) {
+  def sum() = sum(this)
+  def product() = product(this)
+  @deprecated("use .sum()")
+  def total() = sum(this)
+  @deprecated("use .product()")
+  def productOf() = product(this)
+  @deprecated("use .min()")
+  def minimum() = smallest(this)
+  @deprecated("use .max()")
+  def maximum() = largest(this)
+  // Sort in ascending order: `xs.sorted()`.
+  def sorted() = sort(this)
+}
+
+extension (this: List<Long>) {
+  def sum() = foldLeft(this)(0L)((acc, x) => acc + x)
+  def product() = foldLeft(this)(1L)((acc, x) => acc * x)
+}
+
+extension (this: List<Double>) {
+  def sum() = foldLeft(this)(0.0)((acc, x) => acc + x)
+  def product() = foldLeft(this)(1.0)((acc, x) => acc * x)
+  @deprecated("use .sum()")
+  def totalDouble() = this.sum()
+  // Sort in ascending order: `xs.sorted()`.
+  def sorted() = sort(this)
+}
+
 extension <a>(this: List<a>) {
   // Methods are named after the free functions they call: `xs.take(2)` is
   // `take(xs, 2)`. `.map`, `.contains`, `.join`, `.size`, `.isEmpty` are
@@ -289,7 +322,10 @@ extension <a>(this: List<a>) {
   // Intermediate fold results: `xs.scanLeft(init)(f)`.
   def scanLeft(init) = (f) => scanLeft(this, init, f)
   // Sum f(x) over the list: `xs.sumBy(f)`.
-  def sumBy(f) = sumBy(this, f)
+  // Of any number that `sum()` takes: `items.sumBy((i) => i.price)`.
+  def sumBy(f) = map(this, f).sum()
+  def min() = smallest(this)
+  def max() = largest(this)
   // Curried right fold: `xs.foldRight(init)(f)`. Inlines the
   // reverse-then-foldLeft definition rather than calling the free
   // `foldRight`, since the same-named extension method would shadow it.
@@ -352,26 +388,4 @@ extension <a>(this: List<a>) {
   def scanned(init) = (f) => scanLeft(this, init, f)
   @deprecated("use .at(i)")
   def atIndex(i) = at(this, i)
-}
-extension (this: List<Int>) {
-  def sum() = sum(this)
-  def product() = product(this)
-  def min() = foldLeft(tail(this))(head(this))((a, b) => if((a <= b)) a else b)
-  def max() = foldLeft(tail(this))(head(this))((a, b) => if((a >= b)) a else b)
-  @deprecated("use .sum()")
-  def total() = sum(this)
-  @deprecated("use .product()")
-  def productOf() = product(this)
-  @deprecated("use .min()")
-  def minimum() = foldLeft(tail(this))(head(this))((a, b) => if((a <= b)) a else b)
-  @deprecated("use .max()")
-  def maximum() = foldLeft(tail(this))(head(this))((a, b) => if((a >= b)) a else b)
-  // Sort in ascending order: `xs.sorted()`.
-  def sorted() = sort(this)
-}
-
-extension (this: List<Double>) {
-  def totalDouble() = foldLeft(this)(0.0)((a, b) => a + b)
-  // Sort in ascending order: `xs.sorted()`.
-  def sorted() = sort(this)
 }

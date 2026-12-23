@@ -22,13 +22,16 @@ use crate::expr_walk::map_children;
 /// calls for operations on the types the backends do not know.
 /// `klassicBuiltinTake` / `klassicBuiltinLast` are not lowered builtins: the
 /// AArch64 backend's own desugaring of `StandardInput#lines` and
-/// `FileInput#lines` calls them. It calls `klassicBuiltinReplaceAll` for a
+/// `FileInput#lines` calls them, and `klassicBuiltinConcat` for `+`
+/// between lists. It calls `klassicBuiltinReplaceAll` for a
 /// `replaceAll` whose pattern is, or may be, the one that is not literal, and
 /// `klassicBuiltinSortNames` for `Dir#list`.
 pub const HELPERS: &str = r#"
 def klassicBuiltinTakeOnto(xs, n, acc) = if((n <= 0)) acc else if(isEmpty(xs)) acc else klassicBuiltinTakeOnto(tail(xs), n - 1, cons(head(xs))(acc))
 
 def klassicBuiltinTake(xs, n) = foldLeft(klassicBuiltinTakeOnto(xs, n, []))([])((acc, x) => cons(x)(acc))
+
+def klassicBuiltinConcat(xs, ys) = if(isEmpty(xs)) ys else if(isEmpty(ys)) xs else foldLeft(foldLeft(xs)([])((acc, x) => cons(x)(acc)))(ys)((acc, x) => cons(x)(acc))
 
 def klassicBuiltinLast(xs) = if(isEmpty(tail(xs))) head(xs) else klassicBuiltinLast(tail(xs))
 

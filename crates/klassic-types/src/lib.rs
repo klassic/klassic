@@ -229,6 +229,9 @@ struct TypeChecker {
     current_module: Option<String>,
     next_var: u32,
     substitutions: HashMap<GenericVar, Type>,
+    /// The declared record that a type with an open row turned out to be, by
+    /// the variable at the end of the row.
+    records_behind_rows: HashMap<u32, Type>,
     /// Constraints inferred from arithmetic operators on still-unresolved
     /// type variables (built-in `Num` / `Plus` classes). They are drained
     /// into a `def`'s generalized signature, or defaulted to `Int` for
@@ -1160,7 +1163,10 @@ impl TypeChecker {
                 name.clone(),
                 args.iter().map(|arg| self.resolve(arg)).collect(),
             ),
-            Type::StructuralRecord(row) => Type::StructuralRecord(Box::new(self.resolve(row))),
+            Type::StructuralRecord(row) => match self.record_behind_row(row) {
+                Some(record) => self.resolve(record),
+                None => Type::StructuralRecord(Box::new(self.resolve(row))),
+            },
             Type::RowExtend(label, field, rest) => Type::RowExtend(
                 label.clone(),
                 Box::new(self.resolve(field)),
@@ -1168,6 +1174,37 @@ impl TypeChecker {
             ),
             other => other.clone(),
         }
+    }
+
+    /// The declared record a structural type has met, if any: a function that
+    /// only asks for a field is used with that record, not with its fields.
+    fn record_behind_row(&self, row: &Type) -> Option<&Type> {
+        let mut row = row;
+        loop {
+            row = match row {
+                Type::RowExtend(_, _, rest) => rest,
+                Type::RowVar(id) => match self.records_behind_rows.get(id) {
+                    Some(record) => return Some(record),
+                    None => self.substitutions.get(&GenericVar::Row(*id))?,
+                },
+                _ => return None,
+            };
+        }
+    }
+
+    /// What the structural type with the row `row`, as it was before it met
+    /// the record `name`, is from now on: that record, when the row was open.
+    fn record_met_by_row(&mut self, row: &Type, name: String, args: Vec<Type>) -> Type {
+        let mut tail = row;
+        while let Type::RowExtend(_, _, rest) = tail {
+            tail = rest;
+        }
+        let Type::RowVar(id) = tail else {
+            return Type::StructuralRecord(Box::new(self.resolve(row)));
+        };
+        let record = Type::Record(name, args);
+        self.records_behind_rows.insert(*id, record.clone());
+        record
     }
 
     fn bind_var(&mut self, var: GenericVar, ty: Type) {
@@ -1404,10 +1441,11 @@ impl TypeChecker {
                     .structural_row_for_record_type(&name, &args)
                     .ok_or_else(|| type_error(span, format!("unknown record `{name}`")))?;
                 self.unify(
-                    Type::StructuralRecord(left),
+                    Type::StructuralRecord(left.clone()),
                     Type::StructuralRecord(Box::new(row)),
                     span,
-                )
+                )?;
+                Ok(self.record_met_by_row(&left, name, args))
             }
             (Type::Record(name, args), Type::StructuralRecord(right)) => {
                 let row = self
@@ -1415,9 +1453,10 @@ impl TypeChecker {
                     .ok_or_else(|| type_error(span, format!("unknown record `{name}`")))?;
                 self.unify(
                     Type::StructuralRecord(Box::new(row)),
-                    Type::StructuralRecord(right),
+                    Type::StructuralRecord(right.clone()),
                     span,
-                )
+                )?;
+                Ok(self.record_met_by_row(&right, name, args))
             }
             (Type::StructuralRecord(left), Type::StructuralRecord(right)) => {
                 let row = self.unify(*left, *right, span)?;
@@ -1623,10 +1662,11 @@ impl TypeChecker {
                     .structural_row_for_record_type(&name, &args)
                     .ok_or_else(|| type_error(span, format!("unknown record `{name}`")))?;
                 self.enforce_assignable(
-                    Type::StructuralRecord(expected_row),
+                    Type::StructuralRecord(expected_row.clone()),
                     Type::StructuralRecord(Box::new(actual_row)),
                     span,
-                )
+                )?;
+                Ok(self.record_met_by_row(&expected_row, name, args))
             }
             (Type::Record(name, args), Type::StructuralRecord(actual_row)) => {
                 let expected_row = self
@@ -1634,9 +1674,10 @@ impl TypeChecker {
                     .ok_or_else(|| type_error(span, format!("unknown record `{name}`")))?;
                 self.enforce_assignable(
                     Type::StructuralRecord(Box::new(expected_row)),
-                    Type::StructuralRecord(actual_row),
+                    Type::StructuralRecord(actual_row.clone()),
                     span,
-                )
+                )?;
+                Ok(self.record_met_by_row(&actual_row, name, args))
             }
             (Type::StructuralRecord(left), Type::StructuralRecord(right)) => {
                 let row = self.enforce_assignable(*left, *right, span)?;
@@ -1961,7 +2002,7 @@ impl TypeChecker {
             }
         }
         // A receiver that is still open belongs to code that never runs.
-        self.solve_open_methods()?;
+        self.settle_open_methods()?;
         self.inferred_constraints.clear();
         Ok(())
     }
@@ -2790,6 +2831,11 @@ impl TypeChecker {
                         }
                         let unified = self.unify(left.clone(), right.clone(), *span)?;
                         match self.resolve(&unified) {
+                            // `+` puts one list behind another.
+                            Type::List(element) if matches!(op, BinaryOp::Add) => {
+                                self.require_same_numbers(&left, &right, *span)?;
+                                Ok(Type::List(element))
+                            }
                             // Operands stay an unresolved variable: instead of
                             // eagerly defaulting to Int, record an operator
                             // constraint so the enclosing `def` generalizes over
@@ -4316,8 +4362,30 @@ impl TypeChecker {
         }
     }
 
+    /// `unify` lets an `Int` stand for a `Double`, which is wrong for what a
+    /// collection holds: a `List<Int>` is no `List<Double>`.
+    fn require_same_numbers(
+        &mut self,
+        left: &Type,
+        right: &Type,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let (left, right) = (self.resolve(left), self.resolve(right));
+        if differ_in_numbers(&left, &right) {
+            return Err(type_error(
+                span,
+                format!(
+                    "type mismatch: {} is not compatible with {}",
+                    display_type(&left),
+                    display_type(&right)
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// The type class of that name. `Num` has the numeric types, `Plus` also
-    /// `String`; neither has methods, only the operators.
+    /// `String` and lists; neither has methods, only the operators.
     fn constraint_class(&self, name: &str) -> Option<TypeClassInfo> {
         self.typeclasses.get(name).cloned().or_else(|| {
             matches!(name, "Num" | "Plus").then(|| TypeClassInfo {
@@ -4523,7 +4591,10 @@ impl TypeChecker {
             let resolved = self.resolve(argument);
             match required.class_name.as_str() {
                 "Num" => return resolved.is_numeric(),
-                "Plus" => return resolved.is_numeric() || matches!(resolved, Type::String),
+                "Plus" => {
+                    return resolved.is_numeric()
+                        || matches!(resolved, Type::String | Type::List(_));
+                }
                 _ => {}
             }
         }
@@ -5512,7 +5583,11 @@ impl TypeChecker {
                 // kept `Int` and silently accepted ill-typed arguments, and a
                 // generic `extension <a>(this: Box<a>)` left `a` free.
                 let this_param = params.remove(0);
-                self.unify(this_param, resolved, span).ok()?;
+                self.unify(this_param.clone(), resolved.clone(), span)
+                    .ok()?;
+                // A method of `List<Int>` is none of `List<Double>`.
+                self.require_same_numbers(&this_param, &resolved, span)
+                    .ok()?;
                 Some(Type::Function(params, ret))
             }
             other => Some(other),
@@ -6989,6 +7064,27 @@ fn free_vars(ty: &Type) -> Vec<GenericVar> {
     let mut vars = Vec::new();
     collect_free_vars(ty, &mut vars);
     vars
+}
+
+/// Whether two types that are alike otherwise hold different types of number.
+fn differ_in_numbers(left: &Type, right: &Type) -> bool {
+    match (left, right) {
+        (Type::List(left), Type::List(right)) | (Type::Set(left), Type::Set(right)) => {
+            differ_in_numbers(left, right)
+        }
+        (Type::Map(key, value), Type::Map(other_key, other_value)) => {
+            differ_in_numbers(key, other_key) || differ_in_numbers(value, other_value)
+        }
+        (Type::Enum(name, args), Type::Enum(other_name, others))
+        | (Type::Record(name, args), Type::Record(other_name, others)) => {
+            name == other_name
+                && args
+                    .iter()
+                    .zip(others)
+                    .any(|(left, right)| differ_in_numbers(left, right))
+        }
+        _ => left.is_numeric() && right.is_numeric() && left != right,
+    }
 }
 
 fn free_vars_in_constraints(constraints: &[Constraint]) -> Vec<GenericVar> {

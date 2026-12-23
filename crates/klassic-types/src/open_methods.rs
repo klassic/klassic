@@ -39,16 +39,21 @@ impl TypeChecker {
         arguments: usize,
         span: Span,
     ) -> Result<Option<Type>, Diagnostic> {
-        if !matches!(self.resolve(receiver), Type::Var(_)) {
+        if !self.method_is_open(receiver, name) {
             return Ok(None);
         }
         self.solve_open_methods()?;
-        let resolved = self.resolve(receiver);
         // Every value has `toString`.
-        if !matches!(resolved, Type::Var(_)) || name == "toString" {
+        if !self.method_is_open(receiver, name) || name == "toString" {
             return Ok(None);
         }
-        let candidates = self.methods_named(name);
+        let resolved = self.resolve(receiver);
+        let mut candidates = self.methods_named(name);
+        if let Some(key) = super::dispatch_key_for_type(&resolved) {
+            candidates.retain(|(receiver, _)| {
+                super::dispatch_key_for_type(receiver).as_ref() == Some(&key)
+            });
+        }
         if candidates.is_empty() {
             return Ok(None);
         }
@@ -98,6 +103,39 @@ impl TypeChecker {
             }),
         });
         Ok(Some(method))
+    }
+
+    /// Whether the type of a receiver does not say yet which method `name`
+    /// means: nothing is known about it, or the methods for a `List<Int>` and
+    /// a `List<Double>` are different ones and what the list holds is open.
+    fn method_is_open(&self, receiver: &Type, name: &str) -> bool {
+        let resolved = self.resolve(receiver);
+        if matches!(resolved, Type::Var(_)) {
+            return true;
+        }
+        let Some(key) = super::dispatch_key_for_type(&resolved) else {
+            return false;
+        };
+        !free_vars(&resolved).is_empty()
+            && USER_EXTENSION_METHODS.with(|registry| {
+                registry
+                    .borrow()
+                    .get(&(key, name.to_string()))
+                    .is_some_and(|declared| declared.len() > 1)
+            })
+    }
+
+    /// Take the last method declared for each receiver that nothing in the
+    /// program decides further, like that of `[].sum()`.
+    pub(super) fn settle_open_methods(&mut self) -> Result<(), Diagnostic> {
+        while let Some(at) = self.inferred_constraints.iter().position(|constraint| {
+            constraint.is_method()
+                && !matches!(self.resolve(&constraint.arguments[0]), Type::Var(_))
+        }) {
+            let constraint = self.inferred_constraints.remove(at);
+            self.solve_open_method(&constraint)?;
+        }
+        Ok(())
     }
 
     /// The receiver type and the type of each method of that name.
@@ -165,8 +203,9 @@ impl TypeChecker {
     pub(super) fn solve_open_methods(&mut self) -> Result<(), Diagnostic> {
         loop {
             let ready = self.inferred_constraints.iter().position(|constraint| {
-                constraint.is_method()
-                    && !matches!(self.resolve(&constraint.arguments[0]), Type::Var(_))
+                constraint
+                    .method()
+                    .is_some_and(|name| !self.method_is_open(&constraint.arguments[0], name))
             });
             let Some(ready) = ready else {
                 return Ok(());

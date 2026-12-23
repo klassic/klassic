@@ -4084,6 +4084,18 @@ impl<M: Machine> Emitter<M> {
             .os_wall_clock_millis(b"klassic: Time#nowMillis failed\n");
     }
 
+    /// Whether `lhs + rhs` makes one list of two.
+    fn joins_lists(&mut self, lhs: &Expr, rhs: &Expr) -> bool {
+        let mut is_list = |operand| {
+            self.static_type_under(operand, &mut Vec::new(), 0)
+                .map(without_null)
+                .is_some_and(|ty| matches!(ty, ValueType::List(_) | ValueType::EmptyList))
+        };
+        // The checker has seen to it that one is a list when the other is,
+        // unless that is a string.
+        is_list(lhs) && is_list(rhs)
+    }
+
     fn binary(
         &mut self,
         lhs: &Expr,
@@ -4096,6 +4108,11 @@ impl<M: Machine> Emitter<M> {
             collect_text_pieces(lhs, &mut pieces);
             collect_text_pieces(rhs, &mut pieces);
             return self.emit_joined_text(&pieces);
+        }
+        if op == BinaryOp::Add && self.joins_lists(lhs, rhs) {
+            let joined =
+                crate::en_call("klassicBuiltinConcat", vec![lhs.clone(), rhs.clone()], span);
+            return self.expression(&joined);
         }
 
         // Short-circuit logic first: rhs must not evaluate eagerly.
@@ -10453,6 +10470,13 @@ impl<M: Machine> Emitter<M> {
                     let lhs_ty = self.static_type_under(lhs, locals, depth + 1);
                     match lhs_ty.map(without_null) {
                         Some(ty @ (ValueType::Str | ValueType::Double)) => Some(ty),
+                        Some(ty @ (ValueType::List(_) | ValueType::EmptyList)) => {
+                            let rhs_ty = self.static_type_under(rhs, locals, depth + 1)?;
+                            match without_null(rhs_ty) {
+                                ValueType::Str => Some(ValueType::Str),
+                                other => self.merge_types(ty, other),
+                            }
+                        }
                         // The other side decides whether it is text, or an Int
                         // stands for a Double.
                         lhs_ty => match self
