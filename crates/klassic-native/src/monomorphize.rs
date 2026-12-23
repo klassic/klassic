@@ -275,7 +275,7 @@ fn annotate_new_arrays(expr: &mut Expr, uses: &[FunctionUse]) {
     }
     let mut types: HashMap<DeclarationSite, Option<String>> = HashMap::new();
     for usage in uses {
-        if !ARRAY_MAKERS.contains(&usage.name.as_str()) || usage.result.contains("=>") {
+        if !ARRAY_MAKERS.contains(&usage.name.as_str()) {
             continue;
         }
         let site = (

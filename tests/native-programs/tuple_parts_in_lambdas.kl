@@ -1,0 +1,9 @@
+// A lambda without types learns which tuples it reads from its callers.
+def keep(less) = [less]
+foreach(f in keep((x, y) => x._1 < y._1)) println(f((1, "a"), (2, "b")))
+val less = (x, y) => x._1 < y._1
+println(less((1, "a"), (2, "b")))
+println(less((1.5, "a", 1), (0.5, "b", 1)))
+record Sorted<a> { items: List<a>; less: (a, a) => Boolean }
+def sorted(less) = #Sorted([], less)
+println(sorted((x, y) => x._2 < y._2).less((1, "a"), (2, "b")))

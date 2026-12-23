@@ -2348,5 +2348,12 @@ fn what_foreach_and_indexes_take() {
             expect: Expect::Error(":1:1: no method or field `_3` on (Int, Int)"),
             ..Case::DEFAULT
         },
+        Case {
+            source: "println(range(0, 2))",
+            expect: Expect::Error(
+                ":1:9: undefined variable `range` -- `import std.list` brings one",
+            ),
+            ..Case::DEFAULT
+        },
     ]);
 }

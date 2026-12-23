@@ -435,6 +435,7 @@ mod notes;
 mod open_methods;
 pub use method_calls::arrange_method_calls;
 pub use notes::{Member, ProgramNotes, TypeNote, program_notes};
+pub use numeric::read_tuple_part;
 /// Check one standalone translation unit with only builtins, restoring the
 /// caller's REPL/module registries on success, error or unwind.
 pub fn typecheck_program_isolated(expr: &Expr) -> Result<(), Diagnostic> {
@@ -2157,7 +2158,10 @@ impl TypeChecker {
             let adopted = self.adopt_stored_type(&stored);
             Ok(self.instantiate_stored_type(&adopted))
         } else {
-            Err(type_error(span, format!("undefined variable `{name}`")))
+            Err(type_error(
+                span,
+                format!("undefined variable `{name}`{}", import_hint(name)),
+            ))
         }
     }
 
@@ -4740,12 +4744,17 @@ impl TypeChecker {
                     ),
                 ));
             }
-            let mut substitutions = HashMap::new();
+            let mut substitutions: HashMap<String, Type> = schema
+                .type_params
+                .iter()
+                .map(|param| (param.clone(), self.fresh_var()))
+                .collect();
             for (argument, (_, expected)) in arguments.iter().zip(schema.fields.iter()) {
+                let expected = substitute_generics(expected, &substitutions);
                 let actual = self.infer_expr(argument)?;
-                let actual = self.fit(argument, actual, expected)?;
+                let actual = self.fit(argument, actual, &expected)?;
                 self.match_generic_annotation(
-                    expected.clone(),
+                    expected,
                     self.resolve(&actual),
                     argument.span(),
                     &mut substitutions,
@@ -7350,6 +7359,23 @@ impl TypeVarNamer {
         self.next += 1;
         self.row_vars.insert(id, name.clone());
         name
+    }
+}
+
+/// Which modules of the standard library an undefined name may be missing from.
+fn import_hint(name: &str) -> String {
+    let function = format!("\ndef {name}(");
+    let variant = format!("\n  case {name}(");
+    let modules: Vec<String> = klassic_runtime::STDLIB_MODULES
+        .iter()
+        .filter(|module| module.source.contains(&function) || module.source.contains(&variant))
+        .map(|module| format!("`import {}`", module.path))
+        .take(4)
+        .collect();
+    match modules.as_slice() {
+        [] => String::new(),
+        [module] => format!(" -- {module} brings one"),
+        several => format!(" -- {} each bring one", several.join(", ")),
     }
 }
 

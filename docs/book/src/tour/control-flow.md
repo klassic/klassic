@@ -74,8 +74,15 @@ foreach((name, age) in %["ann": 31 "bob": 28]) {
 }
 ```
 
-The native compiler unrolls `foreach` over static integer lists, so
-small loops have zero per-iteration overhead.
+To count, walk a `range` from `std.list`. No list is made for it, so it is as
+fast as a `while`:
+
+```klassic
+import std.list
+
+foreach(i in range(0, 3)) println(i)            // 0 1 2
+foreach(i in rangeInclusive(1, 3)) println(i)   // 1 2 3
+```
 
 ## Leaving early
 

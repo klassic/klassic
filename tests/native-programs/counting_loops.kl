@@ -1,0 +1,13 @@
+// `foreach` over `range` counts instead of walking a list.
+import std.list
+mutable fs = [() => 9]
+foreach(i in range(0, 3)) fs = fs + [() => i]
+foreach(f in fs) println(f())
+foreach(i in rangeInclusive(2147483646, 2147483647)) println(i)
+foreach(i in range(3, 3)) println("no")
+def first(n) = { foreach(i in range(0, n)) { if(i * i > 50) return i; if(i % 2 == 0) continue; print("#{i} ") }; -1 }
+println(first(100))
+mutable e = 3
+foreach(i in range(0, e)) { e += 1; println(i) }
+foreach(i in range(0, 2)) foreach(j in range(i, 2)) { val s = "#{i}#{j}"; if(j == 1) break; println(s) }
+println(foreach(i in range(0, 1)) i)

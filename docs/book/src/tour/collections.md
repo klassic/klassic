@@ -16,6 +16,9 @@ val list2 = [
 val list3 = [1 2 3]    // space-separated also works
 ```
 
+Where spaces separate, a sign with a space before it and none behind it starts
+the next element: `[1 -1]` has two elements, `[1 - 1]` one.
+
 ### Common operations
 
 | Function | Behaviour |

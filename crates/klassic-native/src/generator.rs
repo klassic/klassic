@@ -64,7 +64,9 @@ mod os_linux;
 pub(crate) use asm::Assembler as Arm64;
 use asm::*;
 use generator_calls::{GlobalUses, Hidden, global_name};
-use generator_closures::{ClosureDef, ClosureSet, is_closure_function, merge_closure_sets};
+use generator_closures::{
+    ClosureDef, ClosureSet, OpenFunctions, is_closure_function, merge_closure_sets,
+};
 use generator_exits::{ExitFrame, RETURNED};
 use generator_gc::GenRuntime;
 use generator_recover::RecoverRoutines;
@@ -930,8 +932,9 @@ fn split_type_arguments(text: &str) -> Option<(&str, Vec<String>)> {
     let mut start = 0usize;
     for (at, ch) in inner.char_indices() {
         match ch {
-            '<' => depth += 1,
-            '>' => depth = depth.saturating_sub(1),
+            '<' | '(' => depth += 1,
+            '>' if inner[..at].ends_with('=') => {}
+            '>' | ')' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
                 arguments.push(inner[start..at].trim().to_string());
                 start = at + 1;
@@ -1205,10 +1208,7 @@ struct Emitter<M: Machine> {
     /// Whether the program can recover from a failure.
     uses_attempt: bool,
     foreign: generator_ffi::ForeignState<M>,
-    /// The lambdas `__handler` was given, each with the function that calls
-    /// it, and the routine that picks among them.
-    handlers: Vec<(u32, Label)>,
-    handler_dispatcher: Option<Label>,
+    open_functions: Vec<OpenFunctions>,
     recover: Option<RecoverRoutines>,
     /// `--gc=legacy`: the pointer to the innermost record to come back to.
     recover_cell: Option<Address<M>>,
@@ -1669,7 +1669,12 @@ impl<M: Machine> Emitter<M> {
                 // and `Chain<a>` resolve. Whole identifiers only: a plain
                 // `replace` would rewrite the `a` inside `Char`.
                 let text = substitute_type_params(annotation.trim(), &params, arguments);
-                match self.annotation_type(&text, span) {
+                let function = if name == "Array" {
+                    self.open_functions_type(&text, span)
+                } else {
+                    None
+                };
+                match function.map_or_else(|| self.annotation_type(&text, span), Ok) {
                     // A payload that is a lowered enum is stored as the bare
                     // pointer it is. Which enum it is only matters where the
                     // value is printed, and letting the distinction into a
@@ -2139,6 +2144,9 @@ impl<M: Machine> Emitter<M> {
     /// merge field by field and a nullary constructor learns the other's
     /// payload.
     fn merge_types(&mut self, left: ValueType, right: ValueType) -> Option<ValueType> {
+        if let (ValueType::Closure(left), ValueType::Closure(right)) = (left, right) {
+            self.open_to(left, right);
+        }
         if let (ValueType::Enum(left), ValueType::Enum(right)) = (left, right)
             && left != right
         {
@@ -2450,6 +2458,19 @@ impl<M: Machine> Emitter<M> {
         body: &Expr,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if let Expr::Call {
+            callee, arguments, ..
+        } = iterable
+            && let Expr::Identifier { name, .. } = callee.as_ref()
+            && let [start, end] = arguments.as_slice()
+            && let Some(past_end) = match name.as_str() {
+                "__mod_std_list_range" => Some(Cond::Ge),
+                "__mod_std_list_rangeInclusive" => Some(Cond::Gt),
+                _ => None,
+            }
+        {
+            return self.emit_counting_loop(binding, start, end, past_end, body);
+        }
         let walked = match self
             .static_type_under(iterable, &mut Vec::new(), 0)
             .map(without_null)
@@ -2525,6 +2546,63 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(done);
         self.close_temp_roots(mark);
         Ok(())
+    }
+
+    /// `foreach(i in range(start, end))`, without making the list.
+    fn emit_counting_loop(
+        &mut self,
+        binding: &str,
+        start: &Expr,
+        end: &Expr,
+        past_end: Cond,
+        body: &Expr,
+    ) -> Result<(), Diagnostic> {
+        let next = self.reserve_locals(24);
+        let (limit, element) = (next + 8, next + 16);
+        for (bound, slot) in [(start, next), (end, limit)] {
+            match self.present_expression(bound)? {
+                ValueType::Int => self.store_slot(Reg::X0, slot),
+                ValueType::Never => return Ok(()),
+                _ => return Err(unsupported(bound.span(), "a range of these values")),
+            }
+        }
+        let loop_start = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.bind(loop_start);
+        self.emit_gen_mutator_poll();
+        self.load_slot(Reg::X0, next);
+        self.load_slot(Reg::X1, limit);
+        self.asm.cmp_reg(Reg::X0, Reg::X1);
+        self.asm.branch(done, BranchKind::Conditional(past_end));
+        self.store_slot(Reg::X0, element);
+        self.asm.add_reg_imm(Reg::X0, Reg::X0, 1);
+        self.store_slot(Reg::X0, next);
+        self.push_binding_scopes();
+        self.scope_root_counts.push(0);
+        self.scopes
+            .last_mut()
+            .expect("emitter scope")
+            .insert(binding.to_string(), (element, ValueType::Int));
+        self.widen_loop_mutables(body);
+        self.statement(body)?;
+        self.pop_binding_scopes();
+        let roots = self.scope_root_counts.pop().expect("emitter root scope");
+        self.drop_frame_roots(roots);
+        self.asm.branch(loop_start, BranchKind::Unconditional);
+        self.asm.bind(done);
+        Ok(())
+    }
+
+    /// The `match` that reads `t._1` of the tuple `target`. The type checker
+    /// writes it out where it knows the tuple; the body of a lambda without
+    /// types learns that at each call.
+    fn tuple_part(&mut self, target: &Expr, field: &str, ty: Option<ValueType>) -> Option<Expr> {
+        let ValueType::Enum(shape) = without_null(ty?) else {
+            return None;
+        };
+        let (enum_index, _) = self.enum_shapes.get(shape as usize)?;
+        let name = &self.generic_enums.get(*enum_index)?.0;
+        klassic_types::read_tuple_part(target.clone(), name, field)
     }
 
     /// `o match { case Some(v) => ...; case None => ... }`.
@@ -3211,6 +3289,12 @@ impl<M: Machine> Emitter<M> {
                 field,
                 span,
             } => {
+                if field.starts_with('_') {
+                    let ty = self.static_type_under(target, &mut Vec::new(), 0);
+                    if let Some(read) = self.tuple_part(target, field, ty) {
+                        return self.expression(&read);
+                    }
+                }
                 let target_ty = self.present_expression(target)?;
                 if target_ty == ValueType::Never {
                     return Ok(target_ty);
@@ -10521,7 +10605,11 @@ impl<M: Machine> Emitter<M> {
                 Some(ValueType::Record(self.intern_structural_record(typed)))
             }
             Expr::FieldAccess { target, field, .. } => {
-                let index = match without_null(self.static_type_under(target, locals, depth + 1)?) {
+                let target_ty = self.static_type_under(target, locals, depth + 1)?;
+                if let Some(read) = self.tuple_part(target, field, Some(target_ty)) {
+                    return self.static_type_under(&read, locals, depth + 1);
+                }
+                let index = match without_null(target_ty) {
                     ValueType::Record(index) => index,
                     ValueType::Never => return Some(ValueType::Never),
                     _ => return None,
@@ -10893,7 +10981,7 @@ impl<M: Machine> Emitter<M> {
                     "__net" => return Some(ValueType::Int),
                     "__pokeByte" | "__pokeWord" | "__pokeText" => return Some(ValueType::Unit),
                     "__stringAt" | "__bytesAt" => return Some(ValueType::Str),
-                    "__handler" => return Some(Self::handler_type()),
+                    "__handler" => return Some(self.handler_type()),
                     "__closure_id" => return Some(ValueType::Int),
                     "__closure_call_handler" => return Some(ValueType::Unit),
                     "__float32ToString" | "__attempt" | "String#byteSlice" | "__stringOfBytes" => {
@@ -14031,6 +14119,10 @@ fn emit_program_boxing<M: Machine + Default>(
         }
         if !emitted[index] {
             emitted[index] = true;
+            if emitter.is_open_dispatcher(index) {
+                // Written last, once every member is known.
+                continue;
+            }
             emitter.emit_function(index)?;
         }
     }
@@ -14054,7 +14146,7 @@ fn emit_program_boxing<M: Machine + Default>(
     if let Some(label) = emitter.member_string_label {
         emitter.emit_member_string_routine(label);
     }
-    emitter.emit_handler_dispatcher();
+    emitter.emit_open_dispatchers();
     emitter.emit_foreign_callbacks();
     emitter.emit_recover_routines();
     if let Some(label) = emitter.string_hash_label {

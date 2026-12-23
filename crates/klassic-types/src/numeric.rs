@@ -1255,37 +1255,12 @@ impl Lowering<'_> {
         match expr {
             // `t._2` of a tuple.
             Expr::FieldAccess { target, field, .. } => {
-                let Type::Enum(name, args) = self.ty(target) else {
+                let Type::Enum(name, _) = self.ty(target) else {
                     return None;
                 };
-                let position = tuple_part(&name, field)?;
-                let part = format!("__part_{}", field);
-                let patterns = (0..args.len())
-                    .map(|at| {
-                        if at == position {
-                            Pattern::Variable {
-                                name: part.clone(),
-                                span,
-                            }
-                        } else {
-                            Pattern::Wildcard { span }
-                        }
-                    })
-                    .collect();
-                Some(Expr::Match {
-                    scrutinee: Box::new(std::mem::replace(target.as_mut(), Expr::Unit { span })),
-                    arms: vec![MatchArm {
-                        pattern: Pattern::Constructor {
-                            name,
-                            args: patterns,
-                            span,
-                        },
-                        guard: None,
-                        body: identifier(part, span),
-                        span,
-                    }],
-                    span,
-                })
+                tuple_part(&name, field)?;
+                let target = std::mem::replace(target.as_mut(), Expr::Unit { span });
+                read_tuple_part(target, &name, field)
             }
             Expr::Int { value, kind, .. } => Some(match ty {
                 Some(Type::Float32) => Expr::Double {
@@ -1908,4 +1883,39 @@ fn convert(value: Expr, from: &Type, to: &Type, span: Span) -> Expr {
             }
         }
     }
+}
+
+/// `target._2`, for a `target` of the tuple type `name`, as a `match`. `None`
+/// when the tuple has no such part.
+pub fn read_tuple_part(target: Expr, name: &str, field: &str) -> Option<Expr> {
+    let position = tuple_part(name, field)?;
+    let parts: usize = name.strip_prefix("__Tuple")?.parse().ok()?;
+    let span = target.span();
+    let part = format!("__part_{field}");
+    let args = (0..parts)
+        .map(|at| {
+            if at == position {
+                Pattern::Variable {
+                    name: part.clone(),
+                    span,
+                }
+            } else {
+                Pattern::Wildcard { span }
+            }
+        })
+        .collect();
+    Some(Expr::Match {
+        scrutinee: Box::new(target),
+        arms: vec![MatchArm {
+            pattern: Pattern::Constructor {
+                name: name.to_string(),
+                args,
+                span,
+            },
+            guard: None,
+            body: identifier(part, span),
+            span,
+        }],
+        span,
+    })
 }

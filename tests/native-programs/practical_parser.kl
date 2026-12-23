@@ -1,0 +1,22 @@
+// Parser combinators: functions returning functions, generic records of functions
+import std.list
+import std.string
+enum Parsed<a> { case Got(value: a, rest: String); case Fail(at: String) }
+def char(c) = (s) => if(s.startsWith(c)) Got(c, s.substring(1, s.length())) else Fail(s)
+def digit() = (s) => if(!s.isEmpty() && "0123456789".contains(s[0])) Got(s[0], s.substring(1, s.length())) else Fail(s)
+def many(p) = (s) => {
+  mutable out = []
+  mutable rest = s
+  mutable go = true
+  while(go) p(rest) match { case Got(v, r) => { out = [v] + out; rest = r }; case Fail(_) => go = false }
+  Got(out.reverse(), rest)
+}
+def map2(p, f) = (s) => p(s) match { case Got(v, r) => Got(f(v), r); case Fail(a) => Fail(a) }
+def andThen(p, q) = (s) => p(s) match {
+  case Got(a, r) => q(r) match { case Got(b, r2) => Got((a, b), r2); case Fail(x) => Fail(x) }
+  case Fail(x) => Fail(x)
+}
+val number = map2(many(digit()), (ds) => ds.join("").toInt())
+val sum = map2(andThen(number, many(andThen(char("+"), number))), (p) => p._2.foldLeft(p._1, (a, t) => a + t._2))
+println(sum("12+30+8;"))
+println(number("7x"))

@@ -1743,9 +1743,80 @@ pub fn is_default_name(name: &str) -> bool {
     name.contains(DEFAULT_MARK)
 }
 
+/// The `+` and `-` that are the sign of a new element rather than an operator:
+/// `[1 -1]` has two elements, `[1 - 1]`, `[1-1]` and `[1 -1, 2]` do not. Only
+/// collections whose elements are apart by spaces need the distinction.
+fn element_signs(tokens: &[Token]) -> std::collections::HashSet<usize> {
+    struct Bracket {
+        collection: bool,
+        commas: bool,
+        signs: Vec<usize>,
+    }
+    let touch = |at: usize| tokens[at].span.end == tokens[at + 1].span.start;
+    let mut found = std::collections::HashSet::new();
+    let mut open: Vec<Bracket> = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        match &token.kind {
+            TokenKind::LBracket | TokenKind::LParen | TokenKind::LBrace => {
+                let behind = at
+                    .checked_sub(1)
+                    .filter(|before| touch(*before))
+                    .map(|before| &tokens[before].kind);
+                let collection = match token.kind {
+                    TokenKind::LBracket => !matches!(
+                        behind,
+                        Some(
+                            TokenKind::Identifier(_)
+                                | TokenKind::RParen
+                                | TokenKind::RBracket
+                                | TokenKind::RBrace
+                                | TokenKind::String(_)
+                        )
+                    ),
+                    TokenKind::LParen => matches!(behind, Some(TokenKind::Percent)),
+                    _ => false,
+                };
+                open.push(Bracket {
+                    collection,
+                    commas: false,
+                    signs: Vec::new(),
+                });
+            }
+            TokenKind::RBracket | TokenKind::RParen | TokenKind::RBrace => {
+                if let Some(bracket) = open.pop()
+                    && bracket.collection
+                    && !bracket.commas
+                {
+                    found.extend(bracket.signs);
+                }
+            }
+            TokenKind::Comma => {
+                if let Some(bracket) = open.last_mut() {
+                    bracket.commas = true;
+                }
+            }
+            TokenKind::Plus | TokenKind::Minus => {
+                if at > 0
+                    && at + 1 < tokens.len()
+                    && !touch(at - 1)
+                    && touch(at)
+                    && !matches!(tokens[at + 1].kind, TokenKind::Newline)
+                    && let Some(bracket) = open.last_mut()
+                {
+                    bracket.signs.push(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 struct Parser {
     tokens: Vec<Token>,
     index: usize,
+    /// The signs that start an element of a collection, as in `[1 -1]`.
+    element_signs: std::collections::HashSet<usize>,
     /// Names of records declared so far. A `#Name` that resolves to a
     /// declared record is a record constructor, never the infix-`#`
     /// operator (`a #f b` == `f(a, b)`), so `[#P(1, 2) #P(3, 4)]` parses as
@@ -1789,6 +1860,7 @@ fn exit_target(kind: ExitKind, used: &[ExitKind], body: Expr) -> Expr {
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
         Self {
+            element_signs: element_signs(&tokens),
             tokens,
             index: 0,
             record_names: std::collections::HashSet::new(),
@@ -3755,7 +3827,9 @@ impl Parser {
         operator: impl Fn(&TokenKind) -> Option<BinaryOp>,
     ) -> Result<Expr, Diagnostic> {
         let mut expr = inner(self)?;
-        while let Some(op) = operator(&self.peek().kind) {
+        while let Some(op) = operator(&self.peek().kind)
+            && !self.element_signs.contains(&self.index)
+        {
             let op_token = self.bump().span;
             self.consume_separators();
             let rhs = inner(self)?;

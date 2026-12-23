@@ -1,0 +1,43 @@
+// Priority queue on a mutable array, generic by a comparison
+import std.array
+record Heap<a> { items: Array<a>; less: (a, a) => Boolean }
+def heap(less) = #Heap(Array#empty(), less)
+extension <a>(this: Heap<a>) {
+  def swap(i, j) = { val t = this.items[i]; this.items[i] = this.items[j]; this.items[j] = t }
+  def add(x) = {
+    this.items.push(x)
+    mutable i = this.items.size() - 1
+    while(i > 0 && this.less(this.items[i], this.items[(i - 1) / 2])) { this.swap(i, (i - 1) / 2); i = (i - 1) / 2 }
+  }
+  def take() = {
+    val top = this.items[0]
+    val last = this.items.pop()
+    val n = this.items.size()
+    if(n > 0) {
+      this.items[0] = last
+      mutable i = 0
+      while(true) {
+        mutable m = i
+        foreach(c in [2 * i + 1, 2 * i + 2]) if(c < n && this.less(this.items[c], this.items[m])) m = c
+        if(m == i) break
+        this.swap(i, m)
+        i = m
+      }
+    }
+    top
+  }
+}
+val g = %["a": [("b", 7), ("c", 3)] "b": [("d", 2)] "c": [("b", 1), ("d", 8)] "d": []]
+def shortest(from) = {
+  mutable dist = %[from: 0]
+  val q = heap((x, y) => x._1 < y._1)
+  q.add((0, from))
+  while(q.items.size() > 0) {
+    val (d, u) = q.take()
+    if(d <= dist[u]) foreach((v, w) in g[u]) {
+      if(!dist.containsKey(v) || d + w < dist[v]) { dist = dist.put(v, d + w); q.add((d + w, v)) }
+    }
+  }
+  dist
+}
+println(shortest("a"))
