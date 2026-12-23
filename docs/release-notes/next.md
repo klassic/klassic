@@ -110,6 +110,15 @@ otherwise.
   begin with an empty list, writes to a `mutable` from a function passed on,
   variables, types and extension methods of one name in two modules, and a
   function inside another one with the name of an imported one.
+- `y[i]` printed nothing, or gave no error out of range, when `y` was a list made
+  out of `m.get(k)`, and a value that was null matched `case []`.
+- An empty collection or a `None` works as a key or an element beside others:
+  `m[[]]`, `%[Some(1): "a", None: "b"]`.
+- Code for a value that is never there no longer keeps a program from building,
+  such as `z.length()` after `if(z == null) return 0` when the map was empty.
+- Some programs with recursive functions, or with `unzip`, kept the compiler busy
+  for ever or did not build.
+- `_ + 1` works inside `match`.
 - Many programs with type classes did not build: those with instances for generic
   enums, records and tuples, such as `instance Show<Option<'a>> where Show<'a>`,
   with instances that call themselves, and with functions that reach a class

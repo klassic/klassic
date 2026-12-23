@@ -3141,8 +3141,13 @@ impl TypeChecker {
                 let declared = self.variables_in(&named, |variable| {
                     type_params.iter().any(|param| param == variable)
                 });
-                self.require_open_variables(name, &declared, *span)?;
-                if trusted == Some(true) {
+                // The parameters of an extension belong to its receiver, which a
+                // method may ask more of: `unzip` is for lists of pairs.
+                let is_method = name.starts_with(numeric::METHOD_FUNCTION);
+                if !is_method {
+                    self.require_open_variables(name, &declared, *span)?;
+                }
+                if trusted == Some(true) && !is_method {
                     self.require_written_signature(
                         name,
                         &named,

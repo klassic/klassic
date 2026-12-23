@@ -1,0 +1,156 @@
+// Collections that are empty or null for certain, as keys, elements and
+// receivers.
+import std.list
+import std.array
+import std.map
+import std.set
+import std.result.{attempt}
+
+enum Tag { case Num(n: Int); case Many(xs: List<Int>); case Nothing }
+
+def keysThatSayLittle(): Unit = {
+  val m = [[1L, 3L], [], [1L]].groupToMap((x) => x)
+  println(m[[]])
+  println(m.get([]))
+  println(m.containsKey([]))
+  println(m.getOrElse([], [[7L]]))
+  println(m.remove([]))
+  println([[1], [2]].groupToMap((x) => [x]).get([]))
+  val o = %[Some(1): "one", None: "none"]
+  println(o[None])
+  println(o[Some(1)])
+  println(o.containsKey(Some(2)))
+  val e = %[[]: 0, [5]: 1]
+  println(e[[]])
+  println(e[[5]])
+  println(e.put([], 9))
+  println(%([], [1], []))
+  println(%(None, Some("a"), None, Some("a")))
+  println(Set#add(%([1]), []))
+  println(Set#add(Set#add(%([]), [1]), []).contains([1]))
+  println(%([1], []).contains([]))
+  println(%([1], []).remove([]))
+  println(Set#remove(%(Some(2), None), None))
+  mutable grown: Map<List<Int>, Int> = %[]
+  foreach(i in [0, 1, 2, 1, 0]) { val k = if(i == 0) [] else range(0, i); grown = grown.put(k, grown.getOrElse(k, 0) + 1) }
+  println(grown)
+  println(grown[[]])
+  mutable seen: Set<Option<Int>> = %()
+  foreach(i in [0, 1, 0, 1]) { seen = seen.add(if(i == 0) None else Some(i)) }
+  println(seen)
+  println((%[([], 1): "a", ([2], 1): "b"])[([], 1)])
+  println((%[Many([]): 1, Nothing: 2, Many([3]): 4])[Many([])])
+  println((%[%(): 1, %(1): 2])[%()])
+  val none: List<String> = []
+  println(none.map((x) => x + "!").reverse())
+}
+
+def neverThere(): Unit = {
+  val e: Map<List<Int>, List<Double>> = %[]
+  val z = e.get([1])
+  println(if(z != null) size(z) else -1)
+  println(if(z == null) -1 else size(z))
+  println(if(z != null && size(z) > 0) 1 else -1)
+  println(if(z == null || size(z) > 0) 1 else -1)
+  println(z == null || size(z) > 0)
+  println(!(z == null) && size(z) > 0)
+  def f(m: Map<Int, String>) = { val z = m.get(1); if(z == null) return "none"; z.length().toString() }
+  println(f(%[]))
+  println(f(%[1: "four"]))
+  def g(m: Map<Int, String>): String = { val z = m.get(1); if(z == null) { return "none" }; val n = z.length(); if(n > 2) return "long"; "short" }
+  println(g(%[]))
+  println(g(%[1: "four"]))
+  println(g(%[1: "f"]))
+  println((e.get([1]) match { case null => []; case found => found }).reverse())
+  println(e.get([1]) match { case [] => "empty"; case null => "nothing"; case _ => "some" })
+  println(e.get([1]) match { case null => 1.5; case found => found[0] })
+  if(z != null) println(size(z)) else println("no list")
+  if(z != null) println(size(z))
+  val none: List<(Boolean, String)> = []
+  println(none.toMap().mapValues((x) => x).get(true) match { case null => "Z"; case found => found })
+}
+
+def presentAfterNull(): Unit = {
+  val m = %[1: [1.5], 2: []]
+  def pick(k: Int) = m.get(k) match { case null => []; case found => found }
+  println(pick(1)[0])
+  println(pick(3))
+  val x = m.get(1)
+  val y = if(x != null) x else []
+  println(y[0])
+  val n = %["a": 5]
+  println(n.get("a") match { case null => -1; case 5 => 50; case v => v })
+  println(n.get("b") match { case null => -1; case 5 => 50; case v => v })
+  def twice(v: Int?): Int = v match { case null => 0; case 3 => 9; case v if v > 10 => 10; case v => v * 2 }
+  println([twice(null), twice(3), twice(11), twice(4)])
+  def len(v: String?): Int = v match { case "x" => 100; case null => -1; case "" => 0; case s => s.length() }
+  println([len(null), len("x"), len(""), len("abc")])
+  def sum(v: List<Int>?): Int = v match { case null => -1; case [] => 0; case [h,...t] => h + sum(t) }
+  println([sum(null), sum([]), sum([1, 2, 3])])
+  val z = if(m.get(9) != null) m[9] else []
+}
+
+def madeOfNullable(): Unit = {
+  val m = %[1: [1.5], 2: []]
+  val x = m.get(1)
+  val y = if(x != null) x else []
+  println([y.max(), y.sum(), y[0], y.head(), foldLeft(y)(1.0)((a, b) => a + b)])
+  println(y.map((v) => v + 1.0))
+  println(y.reverse() + y)
+  println(cons(2.5)(y))
+  println(y.contains(1.5))
+  println(y == [1.5])
+  println([y.size(), y.indexOf(1.5)])
+  foreach(v in y) println(v)
+  println(y match { case [] => "none"; case [a] => "one #{a}"; case _ => "many" })
+  println(toString(y) + y)
+  println(y.sortBy((v) => v).take(3).join(","))
+  val a = Array#fromList(y)
+  println(a)
+  val w = %[1: %["k": 2]].get(1)
+  val k = if(w != null) w else %[]
+  println([k["k"], k.size()])
+  println(k.keys())
+  println(k.containsKey("k"))
+  println(k.put("z", 3))
+  val s = %[1: %(1, 2)].get(1)
+  val u = if(s != null) s else %()
+  println(u.contains(2))
+  println(u.add(5))
+  println(u.toList())
+  val r = %[1: Array#fromList([1, 2])].get(1)
+  val q = if(r != null) r else Array#fromList([0])
+  println(q[1])
+  q.push(7)
+  println(q.size())
+  println(q.pop())
+}
+
+def unzipAndSort(): Unit = {
+  val v6: List<(Long, Long)> = [(1L, 3L)]
+  val v62: List<Int> = [1, 2]
+  println(v6.unzip())
+  println({ val v65 = Array#fromList(v62); v65.sort(); 1 })
+}
+
+def outOfRange(): Unit = {
+  val m = %[1: [1.5], 2: []]
+  val x = m.get(1)
+  val y = if(x != null) x else []
+  println(attempt(() => { val r = y[5]; "#{r}" }))
+  val e: Map<List<Int>, List<Double>> = %[]
+  println(attempt(() => { val r = (e.get([1]) match { case null => []; case found => found })[5]; "#{r}" }))
+}
+
+// A placeholder inside a match.
+def placeholders(): Unit = {
+  println(Some([1, 2]) match { case Some(xs) => xs.map(_ + 1); case _ => [] })
+}
+
+keysThatSayLittle()
+neverThere()
+presentAfterNull()
+madeOfNullable()
+unzipAndSort()
+outOfRange()
+placeholders()

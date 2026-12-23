@@ -1,0 +1,77 @@
+[[]]
+[[]]
+true
+[[]]
+%[[1, 3]: [[1, 3]], [1]: [[1]]]
+null
+none
+one
+false
+0
+1
+%[[]: 9, [5]: 1]
+%([], [1])
+%(None, Some(a))
+%([1], [])
+true
+true
+%([1])
+%(Some(2))
+%[[]: 2, [0]: 2, [0, 1]: 1]
+2
+%(None, Some(1))
+a
+1
+1
+[]
+-1
+-1
+-1
+1
+true
+false
+none
+4
+none
+long
+short
+[]
+nothing
+1.5
+no list
+Z
+1.5
+[]
+1.5
+50
+-1
+[0, 9, 10, 8]
+[-1, 100, 0, 3]
+[-1, 0, 6]
+[1.5, 1.5, 1.5, 1.5, 2.5]
+[2.5]
+[1.5, 1.5]
+[2.5, 1.5]
+true
+true
+[1, 0]
+1.5
+one 1.5
+[1.5][1.5]
+1.5
+[1.5]
+[2, 1]
+[k]
+true
+%[k: 2, z: 3]
+true
+%(1, 2, 5)
+[1, 2]
+2
+3
+7
+([1], [3])
+1
+Err(index out of range for the list)
+Err(index out of range for the list)
+[2, 3]

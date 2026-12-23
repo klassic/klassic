@@ -1052,6 +1052,9 @@ fn unsupported(what: impl std::fmt::Display, span: Span) -> Expr {
     identifier(format!("{UNSUPPORTED_PREFIX}{what}"), span)
 }
 
+/// What the name of the function made out of an extension method begins with.
+pub(super) const METHOD_FUNCTION: &str = "klassicSizedExt";
+
 /// Rewrite extension method calls and type class method calls on receivers
 /// that involve a sized numeric type into calls of plain top-level functions,
 /// adding a copy of each method used that way. The backends dispatch on the
@@ -1087,7 +1090,7 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
                     } = &mut function
                     {
                         let method = name.clone();
-                        *name = format!("klassicSizedExt{receiver}__{method}");
+                        *name = format!("{METHOD_FUNCTION}{receiver}__{method}");
                         own_type_params.splice(0..0, type_params.iter().cloned());
                         params.insert(0, this_name.clone());
                         param_annotations.insert(0, Some(receiver_type.clone()));

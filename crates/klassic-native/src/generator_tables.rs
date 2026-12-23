@@ -148,6 +148,22 @@ impl<M: Machine> Emitter<M> {
         self.call_table_function("klassicTableFind", &[(table, ValueType::Ptr), key], span)
     }
 
+    /// What a table of `held` keys holds once one of type `key` is among them,
+    /// which is also the type to look `key` up with: `[]` is a key of a map
+    /// from lists, and `None` of one from `Some(1)`. `None` when no table has
+    /// both.
+    pub(super) fn merge_key(&mut self, held: Option<ListElem>, key: ValueType) -> Option<ListElem> {
+        let key = list_elem_of(key)?;
+        match held {
+            Some(held) if held != key => self
+                .merge_elements(held, key)
+                // A key that may be null is kept in another way than one that
+                // is not.
+                .filter(|merged| !matches!(elem_value_type(*merged), ValueType::Nullable(_))),
+            _ => Some(key),
+        }
+    }
+
     /// x0 = the entry for `key` in the map pushed as a root, or null. Keys of
     /// another type than the map's equal none of them.
     pub(super) fn emit_map_entry(
@@ -156,7 +172,7 @@ impl<M: Machine> Emitter<M> {
         key_elem: ListElem,
     ) -> Result<(), Diagnostic> {
         let key_ty = self.present_expression(key)?;
-        if list_elem_of(key_ty) != Some(key_elem) {
+        let Some(merged) = self.merge_key(Some(key_elem), key_ty) else {
             if !never_equal(key_ty, elem_value_type(key_elem)) {
                 return Err(unsupported(
                     key.span(),
@@ -166,7 +182,8 @@ impl<M: Machine> Emitter<M> {
             self.pop_rooted(Reg::X0);
             self.asm.mov_imm64(Reg::X0, 0);
             return Ok(());
-        }
+        };
+        let key_ty = elem_value_type(merged);
         let table = self.reserve_locals(16);
         self.store_slot(Reg::X0, table + 8);
         self.pop_rooted(Reg::X0);
@@ -257,23 +274,27 @@ impl<M: Machine> Emitter<M> {
         };
         self.push_rooted(Reg::X0);
         let key_ty = self.present_expression(key)?;
-        let Some(key_elem) = list_elem_of(key_ty) else {
+        if list_elem_of(key_ty).is_none() {
             return Err(unsupported(key.span(), what));
-        };
+        }
         let slots = self.reserve_locals(16);
         self.store_slot(Reg::X0, slots + 8);
         self.pop_rooted(Reg::X0);
-        match held {
-            Some(held) if held == key_elem => {
+        let merged = held.and_then(|held| self.merge_key(Some(held), key_ty));
+        match (merged, held) {
+            (Some(merged), _) => {
                 self.store_slot(Reg::X0, slots);
                 self.call_table_function(
                     "klassicTableRemove",
-                    &[(slots, ValueType::Ptr), (slots + 8, key_ty)],
+                    &[
+                        (slots, ValueType::Ptr),
+                        (slots + 8, elem_value_type(merged)),
+                    ],
                     key.span(),
                 )?;
             }
             // Nothing the table holds can equal it.
-            Some(held) if !never_equal(key_ty, elem_value_type(held)) => {
+            (None, Some(held)) if !never_equal(key_ty, elem_value_type(held)) => {
                 return Err(unsupported(key.span(), "a key of another type"));
             }
             _ => {}

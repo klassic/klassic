@@ -583,13 +583,15 @@ impl<M: Machine> Emitter<M> {
                 self.expression(&read("klassicMapAt"))
             }
             _ => {
-                let rest = self.expression(&read("klassicBuiltinFrom"))?;
+                let rest = self.present_expression(&read("klassicBuiltinFrom"))?;
                 let found = self.asm.new_label();
                 self.asm.branch(found, BranchKind::CompareNonZero(Reg::X0));
                 self.emit_runtime_error("index out of range for the list");
                 self.asm.bind(found);
-                let ValueType::List(elem) = rest else {
-                    return Ok(ValueType::Never);
+                let elem = match rest {
+                    ValueType::List(elem) => elem,
+                    ValueType::EmptyList | ValueType::Never => return Ok(ValueType::Never),
+                    _ => return Err(unsupported(span, "reading an element of this value")),
                 };
                 self.emit_gc_load_ptr(Reg::X0, 0);
                 let element = elem_value_type(elem);
@@ -612,10 +614,11 @@ impl<M: Machine> Emitter<M> {
     ) -> Option<ValueType> {
         let first = arguments
             .first()
-            .and_then(|argument| self.static_type_under(argument, locals, depth + 1));
+            .and_then(|argument| self.static_type_under(argument, locals, depth + 1))
+            .map(super::without_null);
         let element = first.and_then(|ty| self.array_element(ty));
         if name == "Array#get" {
-            match first.map(super::without_null) {
+            match first {
                 Some(ValueType::List(elem)) => return Some(elem_value_type(elem)),
                 Some(ValueType::EmptyList) => return Some(ValueType::Never),
                 Some(ValueType::Str) => return Some(ValueType::Str),

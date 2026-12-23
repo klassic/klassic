@@ -305,7 +305,14 @@ fn rewrite(expr: Expr) -> Expr {
             },
             span,
         ),
-        other => other,
+        mut other => {
+            other.for_each_child_mut(&mut |child| {
+                let span = child.span();
+                let inner = std::mem::replace(child, Expr::Unit { span });
+                *child = rewrite(inner);
+            });
+            other
+        }
     }
 }
 
