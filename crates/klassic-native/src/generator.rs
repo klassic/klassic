@@ -14746,9 +14746,10 @@ fn rename_instance_methods(mut program: Expr) -> Expr {
     program
 }
 
-/// Give the variables of functions that have the name of a function another
-/// one. A lambda is compiled inside the function it is passed to, where
-/// `attempt(() => f())` would otherwise call the parameter `f` of `attempt`.
+/// Give the variables of functions that have the name of a function or variable
+/// of the program another one. A lambda is compiled inside the function it is
+/// passed to, where `attempt(() => f())` would otherwise call the parameter `f`
+/// of `attempt`, and in `attempt(() => f + 1)` the program's `f` would hide it.
 fn rename_parameters(mut program: Expr) -> Expr {
     fn binds_any(expr: &Expr, names: &HashSet<String>) -> bool {
         let here = match expr {
@@ -14770,10 +14771,10 @@ fn rename_parameters(mut program: Expr) -> Expr {
     let Expr::Block { expressions, .. } = &mut program else {
         return program;
     };
-    let functions: HashSet<String> = expressions
+    let names: HashSet<String> = expressions
         .iter()
         .filter_map(|expression| match expression {
-            Expr::DefDecl { name, .. } => Some(name.clone()),
+            Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } => Some(name.clone()),
             _ => None,
         })
         .collect();
@@ -14785,8 +14786,8 @@ fn rename_parameters(mut program: Expr) -> Expr {
             _ => Vec::new(),
         });
     for function in bodies {
-        if binds_any(function, &functions) {
-            let mut taken = functions.clone();
+        if binds_any(function, &names) {
+            let mut taken = names.clone();
             crate::expr_walk::make_names_unique(function, &HashMap::new(), &mut taken);
         }
     }

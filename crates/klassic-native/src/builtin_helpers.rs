@@ -179,6 +179,20 @@ def klassicNumericUInt64ToDouble(x: UInt64): Double =
     double(int64(half | odd)) * 2.0
   }
 
+// A word a Double holds that rounds to the same Float32: the bits a Double has
+// no room for only matter as "there is something".
+def klassicNumericKept(x: Long): Long =
+  if (x > -9007199254740992L && x < 9007199254740992L) x else (x | ((x & 2047L) + 2047L)) & -2048L
+
+def klassicNumericInt64ToFloat32(x: Long): Double = double(klassicNumericKept(x))
+
+def klassicNumericUInt64ToFloat32(x: UInt64): Double =
+  if (x <= 9223372036854775807UL) double(klassicNumericKept(int64(x))) else {
+    val half = x / 2UL
+    val odd = x - half * 2UL
+    double(klassicNumericKept(int64(half | odd))) * 2.0
+  }
+
 def klassicNumericDoubleToUInt64(x: Double): UInt64 =
   if (x < 9223372036854775808.0) uint64(int64(x)) else uint64(int64(x - 9223372036854775808.0)) + 9223372036854775808UL
 "#;

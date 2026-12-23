@@ -1497,6 +1497,7 @@ impl Lowering<'_> {
         };
         if let Expr::Int { value, .. } = inner.as_ref()
             && ty.is_integral()
+            && int_range(&ty).is_some_and(|(min, _)| i128::from(*value) > min)
             && (ty != Type::Int || *value > i64::from(i32::MAX))
         {
             return Some(int(value.wrapping_neg(), span));
@@ -2033,11 +2034,14 @@ fn convert(value: Expr, from: &Type, to: &Type, span: Span) -> Expr {
             }
         }
         (Some(_), None) => {
-            let double = if *from == Type::UInt64 {
-                call("klassicNumericUInt64ToDouble", vec![value], span)
-            } else {
-                call("double", vec![value], span)
+            // Rounding to a Double and then to a Float32 is not rounding once.
+            let double = match (from, to) {
+                (Type::UInt64, Type::Float32) => "klassicNumericUInt64ToFloat32",
+                (Type::Int64, Type::Float32) => "klassicNumericInt64ToFloat32",
+                (Type::UInt64, _) => "klassicNumericUInt64ToDouble",
+                _ => "double",
             };
+            let double = call(double, vec![value], span);
             if *to == Type::Float32 {
                 narrow(NarrowKind::Float32, double)
             } else {
