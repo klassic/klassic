@@ -5246,6 +5246,53 @@ fn assert_program_prints(source: &str, expected: &str) {
     assert!(output.status.success(), "{source}");
 }
 
+/// A run-time error is followed by the calls that led to it: through functions
+/// with many arguments, lambdas in a list, the standard library and a thread.
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+#[test]
+fn runtime_errors_list_the_calls_that_led_there() {
+    let source = r#"import std.list
+def fail(n: Int): Int = { val m = n * 100000; m * 100000 }
+def many(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int): Int =
+  a + fail(i)
+def second(xs: List<Int>): Int = 1 + xs.at(1)
+val which = CommandLine#args().head()
+if(which == "many") { println(many(1, 2, 3, 4, 5, 6, 7, 8, 9)) }
+if(which == "list") { foreach(f in [(x) => 1 + fail(x), (x) => x]) { println(f(7)) } }
+if(which == "library") { println(second([])) }
+
+thread(() => { if(which == "thread") { println(1 + second([])) } })
+if(which == "none") { val zero = 0; println(1 / zero) }
+"#;
+    let path = std::env::temp_dir().join(format!("klassic-calls-{}.kl", std::process::id()));
+    fs::write(&path, source).expect("source should write");
+    let place = path.display().to_string();
+    for (which, expected) in [
+        (
+            "many",
+            "FILE:2:47: fail: integer overflow\n  at FILE:4:7 in many\n  at FILE:7:31\n",
+        ),
+        (
+            "list",
+            "FILE:2:47: fail: integer overflow\n  at FILE:8:48\n  at FILE:8:78\n",
+        ),
+        ("library", "  at FILE:5:38 in second\n  at FILE:9:34\n"),
+        ("thread", "  at FILE:5:38 in second\n  at FILE:11:52\n"),
+        ("none", "FILE:12:45: division by zero\n"),
+    ] {
+        for flags in [&[][..], &["--gc-verify"], &["--gc-stress"]] {
+            let run = build_and_run(&path, flags, &[which], "");
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(run.status.code(), Some(1), "{which} {flags:?}\n{stderr}");
+            assert!(
+                stderr.ends_with(&expected.replace("FILE", &place)),
+                "{which} {flags:?}\n{stderr}"
+            );
+        }
+    }
+    let _ = fs::remove_file(&path);
+}
+
 /// Recursion without an end stops with a message, on the main thread and on
 /// one the program started.
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
@@ -5264,11 +5311,14 @@ fn native_reports_stack_overflow() {
         fs::write(&source_path, format!("{down}{call}\n")).expect("source should be writable");
         let run = build_and_run(&source_path, &[], &[], "");
         assert_eq!(run.status.code(), Some(1), "{call}");
-        assert_eq!(
-            String::from_utf8_lossy(&run.stderr),
-            "klassic: stack overflow\n",
-            "{call}"
-        );
+        // The recursion is one line, and then the call that began it.
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(lines[0], "klassic: stack overflow", "{stderr}");
+        assert!(lines[1].ends_with(".kl:1:48 in down"), "{stderr}");
+        assert_eq!(lines[2], "  ... and again", "{stderr}");
+        assert!(lines[3].contains(".kl:2:"), "{stderr}");
+        assert_eq!(lines.len(), 4, "{stderr}");
         assert_eq!(String::from_utf8_lossy(&run.stdout), "", "{call}");
     }
     let _ = fs::remove_file(&source_path);

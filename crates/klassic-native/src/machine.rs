@@ -443,6 +443,8 @@ pub(crate) trait Machine: Sized {
 
     fn new_label(&mut self) -> Label;
     fn bind(&mut self, label: Label);
+    /// Where a bound label is, in bytes from the start of the code.
+    fn label_offset(&self, label: Label) -> usize;
     fn branch(&mut self, label: Label, kind: BranchKind);
     /// Leave room for a jump that `patch_jump` may write later; until then
     /// execution falls through.
@@ -833,6 +835,9 @@ pub(crate) trait Machine: Sized {
     /// At a function's entry: abort when the stack is nearly used up. A
     /// machine without a known stack limit does nothing.
     fn check_stack(&mut self) {}
+    /// Go to `label` once the message about the stack is written, with the
+    /// stack and the frame register as they were at the check.
+    fn set_overflow_trace(&mut self, label: Label);
     /// `dst` = the address `offset` bytes into the current thread's record.
     fn mutator_field_address(&mut self, dst: Reg, offset: u32);
     /// The generational heap-field load: x8 = field address, x0 = payload
@@ -859,6 +864,10 @@ pub(crate) trait Machine: Sized {
         let offset = self.rodata().len();
         self.rodata().extend_from_slice(bytes);
         offset
+    }
+
+    fn rodata_len(&mut self) -> usize {
+        self.rodata().len()
     }
 
     /// Intern a string literal as a `[len: u64][bytes]` object —

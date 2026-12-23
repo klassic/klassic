@@ -12,9 +12,8 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 What someone who has to answer for a program needs from its language, most
 useful first.
 
-1. **Failures that can be traced.** A run-time error lists the calls that led to
-   it. Executables carry function names and line numbers, so that `gdb`,
-   `perf` and their like on macOS work on them.
+1. **Debuggers and profilers.** Executables carry function names and line
+   numbers, so that `gdb`, `perf` and their like on macOS work on them.
 2. **Warnings.** Unused bindings and imports, code that cannot be reached; a flag
    that turns warnings into errors, for CI.
 3. **`null` in the types.** `m[key]` and `m.get(key)` can give `null`, and the

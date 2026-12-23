@@ -56,6 +56,8 @@ mod generator_system;
 mod generator_tables;
 #[path = "generator_tail.rs"]
 mod generator_tail;
+#[path = "generator_trace.rs"]
+mod generator_trace;
 #[path = "os_darwin.rs"]
 mod os;
 #[path = "os_linux.rs"]
@@ -1216,7 +1218,9 @@ struct Emitter<M: Machine> {
     float32_format: Option<Label>,
     /// Where checked arithmetic reports an overflow, emitted once when used.
     /// Reports of `integer overflow` to emit, by the expression at fault.
-    overflow_sites: Vec<(Span, Label)>,
+    /// The function each is in, the place and the code.
+    overflow_sites: Vec<(usize, Span, Label)>,
+    trace: generator_trace::Trace,
     /// What a run-time error raised by the code being emitted names.
     error_site: ErrorSite,
     /// Functions whose body can only stop the program, such as `head([])`.
@@ -5003,12 +5007,16 @@ impl<M: Machine> Emitter<M> {
     /// report itself is emitted out of line, once for each expression.
     fn emit_overflow_unless(&mut self, cond: Cond) {
         let site = self.error_site.span;
-        let known = self.overflow_sites.iter().find(|(span, _)| *span == site);
+        let known = self
+            .overflow_sites
+            .iter()
+            .find(|(function, span, _)| (*function, *span) == (self.traced_function(), site));
         let overflow = match known {
-            Some(&(_, label)) => label,
+            Some(&(_, _, label)) => label,
             None => {
                 let label = self.asm.new_label();
-                self.overflow_sites.push((site, label));
+                self.overflow_sites
+                    .push((self.traced_function(), site, label));
                 label
             }
         };
@@ -8000,7 +8008,7 @@ impl<M: Machine> Emitter<M> {
         let line = format!("{prefix}{message}\n");
         self.emit_raise_text(message);
         self.emit_native_output(STDERR_FD, line.as_bytes());
-        self.asm.emit_exit(1);
+        self.emit_trace_and_exit();
     }
 
     /// `emit_runtime_error` about the builtin being called.
@@ -13196,6 +13204,7 @@ impl<M: Machine> Emitter<M> {
         };
         self.next_frame_id += 1;
         let saved_frame = std::mem::replace(&mut self.frame_id, self.next_frame_id);
+        let outer_function = self.begin_traced_function();
         let saved_captures = std::mem::take(&mut self.capture_slots);
         let saved_exits = std::mem::take(&mut self.exits);
         self.asm.bind(label);
@@ -13252,6 +13261,7 @@ impl<M: Machine> Emitter<M> {
             return Err(unsupported(body.span(), "this many local variables"));
         }
         self.asm.patch_sub_sp(frame_patch, frame_size);
+        self.end_traced_function(outer_function, frame_size);
         self.next_local_offset = saved_offset;
         self.max_local_offset = saved_max;
         self.matched_enum_slots = saved_matched;
@@ -14362,7 +14372,9 @@ fn emit_program_boxing<M: Machine + Default>(
                 &mut emitter.frame_id,
                 emitter.lambda_envs[thread.lambda].frame,
             );
+            let outer_function = emitter.set_traced_function(0);
             emitter.emit_inline_lambda_call(thread.lambda, &[], thread.span)?;
+            emitter.set_traced_function(outer_function);
             emitter.frame_id = saved_frame;
             emitter.emit_pop_cells(emitter.cell_slots.len());
             emitter.asm.pop_frame_record();
@@ -14410,11 +14422,13 @@ fn emit_program_boxing<M: Machine + Default>(
     if let Some(entry) = emitter.double_parse {
         crate::double_parse::emit(emitter.asm.shared(), entry);
     }
-    for (span, label) in std::mem::take(&mut emitter.overflow_sites) {
+    for (function, span, label) in std::mem::take(&mut emitter.overflow_sites) {
+        emitter.set_traced_function(function);
         emitter.asm.bind(label);
         emitter.error_site.span = span;
         emitter.emit_runtime_error("integer overflow");
     }
+    emitter.set_traced_function(0);
     if let Some(label) = emitter.member_string_label {
         emitter.emit_member_string_routine(label);
     }
@@ -14422,6 +14436,7 @@ fn emit_program_boxing<M: Machine + Default>(
     emitter.emit_function_text_routine();
     emitter.emit_foreign_callbacks();
     emitter.emit_recover_routines();
+    emitter.emit_trace_routine();
     if let Some(label) = emitter.string_hash_label {
         emitter.emit_string_hash_routine(label);
     }

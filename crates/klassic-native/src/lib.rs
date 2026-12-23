@@ -500,6 +500,17 @@ impl Default for ProgramSource {
 }
 
 impl ProgramSource {
+    /// `file:line:column in function` of a call; `None` for one that is not
+    /// in the user's program or a module.
+    fn place_of_call(&self, span: Span) -> Option<String> {
+        let view = self.user_view.as_ref()?;
+        let place = view.locate(span)?;
+        Some(match view.function_at(span) {
+            Some(function) => format!("{place} in {function}"),
+            None => place,
+        })
+    }
+
     /// `file:line:column: ` of the start of `span`, followed by the innermost
     /// function it is written in.
     fn error_prefix(&self, span: Span) -> String {

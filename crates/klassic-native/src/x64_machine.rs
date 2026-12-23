@@ -1795,6 +1795,12 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.asm().jmp_label(exit);
         self.bind(body);
     }
+    fn label_offset(&self, label: Label) -> usize {
+        self.generator.asm.text_labels[label.0].expect("the label is bound")
+    }
+    fn set_overflow_trace(&mut self, label: Label) {
+        self.generator.stack_overflow_trace = Some(label);
+    }
     fn check_stack(&mut self) {
         let abort = self.generator.stack_overflow_abort;
         if WINDOWS {

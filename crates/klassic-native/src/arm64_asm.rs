@@ -79,6 +79,7 @@ pub(crate) struct Assembler {
     pub(super) mutators: Option<gc_generational::Mutators>,
     /// Where `check_stack` goes when the stack is nearly used up.
     pub(super) stack_overflow: Option<Label>,
+    overflow_trace: Option<Label>,
     /// The lowest address the stack may reach. With the generational collector
     /// each thread's record has its own.
     pub(super) stack_floor: Option<DataLabel>,
@@ -167,7 +168,10 @@ impl Assembler {
         if let Some(entry) = self.stack_overflow {
             self.bind(entry);
             self.emit_write_rodata(STDERR_FD, b"klassic: stack overflow\n");
-            self.emit_exit(1);
+            match self.overflow_trace {
+                Some(trace) => self.branch(trace, BranchKind::Unconditional),
+                None => self.emit_exit(1),
+            }
         }
     }
 
@@ -2200,6 +2204,12 @@ impl Machine for Assembler {
     fn start_collector(&mut self, collector: &Collector<Self>) {
         gc_generational::start(self, collector);
         self.emit_initialize_stack_floor();
+    }
+    fn label_offset(&self, label: Label) -> usize {
+        self.labels[label.0].expect("the label is bound")
+    }
+    fn set_overflow_trace(&mut self, label: Label) {
+        self.overflow_trace = Some(label);
     }
     fn check_stack(&mut self) {
         let overflow = match self.stack_overflow {

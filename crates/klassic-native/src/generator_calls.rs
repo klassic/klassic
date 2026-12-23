@@ -374,10 +374,12 @@ impl<M: Machine> Emitter<M> {
                 }
             }
             self.asm.branch(label, BranchKind::Link);
+            self.note_call_site();
             return;
         }
         self.asm.add_reg_sp_imm(Reg::X7, 0);
         self.asm.branch(label, BranchKind::Link);
+        self.note_call_site();
         self.emit_shadow_pop(rooted.iter().filter(|rooted| **rooted).count());
         self.asm.add_sp_imm(16 * rooted.len() as u32);
     }
