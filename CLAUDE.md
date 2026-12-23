@@ -108,6 +108,7 @@ external toolchain. One generator serves all targets
   `generator_trace.rs` (the calls listed after a run-time error),
   `generator_debug.rs` + `debug_info.rs` (names and lines for `gdb` and `perf`,
   ELF only).
+- `divide_by_constant.rs` — reciprocals for divisions by a constant.
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.
 - `arm64_asm.rs` + `os_darwin.rs` — `Machine` for arm64. For Linux on arm64,

@@ -19,7 +19,7 @@
 
 use crate::debug_info::DebugInfo;
 use crate::foreign_abi::{Convention, ForeignArg, Move, Place, StructResult};
-use crate::gc_codegen::production::thread_offsets;
+use crate::gc_codegen::production::{PHASE_OPEN, thread_offsets};
 use crate::gc_options::GcOptions;
 use crate::machine::{
     Address, BranchKind, Collector, CollectorEntries, Cond, EVENT_CAPACITY, FileKind,
@@ -537,7 +537,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
                     Cond::Lt => Condition::Less,
                     Cond::Gt => Condition::Greater,
                     Cond::Le => Condition::LessEqual,
-                    Cond::Mi => unreachable!("a sign test after an integer operation"),
+                    Cond::Mi | Cond::Pl => unreachable!("a sign test after an integer operation"),
                 };
                 (condition, false)
             }
@@ -895,6 +895,30 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn bind(&mut self, label: Label) {
         self.asm().bind_text_label(label);
     }
+    fn mul_checked(&mut self, dst: Reg, lhs: Reg, rhs: Reg, _scratch: Reg) -> Cond {
+        self.mul_reg(dst, lhs, rhs);
+        self.flags = Flags::Compared; // OF says that it does not fit
+        Cond::Vc
+    }
+    fn branch_unless(&mut self, label: Label, cond: Cond) {
+        // An unordered comparison sets CF, so what is left of "above" and
+        // "above or equal" takes the branch for it.
+        let (condition, ordered) = self.condition(cond);
+        if ordered && cond == Cond::Ne {
+            let unordered = self.asm().create_text_label();
+            self.asm().jcc_label(Condition::Parity, unordered);
+            self.asm().jcc_label(Condition::Equal, label);
+            self.asm().bind_text_label(unordered);
+            return;
+        }
+        if ordered {
+            self.asm().jcc_label(Condition::Parity, label);
+        }
+        self.asm().jcc_label(condition.negated(), label);
+    }
+    fn leave_unless(&mut self, label: Label, cond: Cond) {
+        self.branch_unless(label, cond);
+    }
     fn branch(&mut self, label: Label, kind: BranchKind) {
         match kind {
             BranchKind::Address(reg) | BranchKind::FarAddress(reg) => {
@@ -1034,6 +1058,10 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.mov(r(dst), r(src));
         self.asm().shr_reg_imm8(r(dst), shift as u8);
     }
+    fn asr_imm(&mut self, dst: Reg, src: Reg, shift: u32) {
+        self.mov(r(dst), r(src));
+        self.asm().sar_reg_imm8(r(dst), shift as u8);
+    }
     fn cmp_reg(&mut self, lhs: Reg, rhs: Reg) {
         self.compare(r(lhs), r(rhs));
     }
@@ -1157,10 +1185,10 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     }
 
     fn ldr_imm(&mut self, dst: Reg, base: Reg, imm: u32) {
-        self.asm().load_ptr_disp32(r(dst), r(base), imm as i32);
+        self.asm().load_ptr(r(dst), r(base), imm as i32);
     }
     fn str_imm(&mut self, src: Reg, base: Reg, imm: u32) {
-        self.asm().store_ptr_disp32(r(base), imm as i32, r(src));
+        self.asm().store_ptr(r(base), imm as i32, r(src));
     }
     fn ldr_post_increment(&mut self, dst: Reg, base: Reg) {
         self.ldr_imm(dst, base, 0);
@@ -1846,6 +1874,20 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.asm()
             .load_local_mutator_word(r(dst), thread_offsets().self_ptr);
         self.add_reg_imm(dst, dst, offset);
+    }
+    fn read_root_cell(&mut self, runtime: Address<Self>, closed: Label) {
+        self.asm().load_ptr(SCRATCH, R::Rax, 0);
+        self.asm().push_reg(R::Rax);
+        self.asm().mov_data_addr(R::Rax, runtime);
+        self.asm().load_ptr(R::Rax, R::Rax, 0);
+        self.asm().bytes(&[0x48, 0x83, 0xb8]); // cmp qword [rax + disp32], imm8
+        self.asm().imm32(PHASE_OPEN as i32);
+        self.asm().byte(0);
+        self.asm().pop_reg(R::Rax);
+        self.asm().jcc_label(Condition::Equal, closed);
+    }
+    fn take_root_value(&mut self) {
+        self.mov(R::Rax, SCRATCH);
     }
     fn emit_heap_field_load(&mut self, slow: Label, check: Option<Label>) {
         let mut fast = self.generator.load_fast();

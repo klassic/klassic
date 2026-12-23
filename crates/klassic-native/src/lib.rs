@@ -598,6 +598,7 @@ mod arguments;
 mod builtin_helpers;
 mod debug_info;
 mod deprecation;
+mod divide_by_constant;
 mod double_format;
 mod double_parse;
 mod duplicates;

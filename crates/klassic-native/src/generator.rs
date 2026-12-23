@@ -66,6 +66,7 @@ mod os;
 mod os_linux;
 
 use crate::debug_info::Frame;
+use crate::divide_by_constant::Reciprocal;
 pub(crate) use asm::Assembler as Arm64;
 use asm::*;
 use generator_calls::{GlobalUses, Hidden, global_name};
@@ -1225,6 +1226,9 @@ struct Emitter<M: Machine> {
     /// What a run-time error raised by the code being emitted names.
     error_site: ErrorSite,
     debug: generator_debug::DebugNotes,
+    /// Where the code that turned a comparison into x0 begins and ends, and
+    /// what it asked for.
+    condition: Option<(usize, usize, Cond)>,
     /// Functions whose body can only stop the program, such as `head([])`.
     diverging_functions: HashSet<usize>,
     /// The call of the builtin whose own program is being emitted.
@@ -3053,8 +3057,23 @@ impl<M: Machine> Emitter<M> {
     fn load_binding(&mut self, offset: u32) {
         self.load_slot(Reg::X0, offset);
         if self.cell_slots.contains(&offset) {
-            self.emit_root_cell_call(self.gen_labels().root_load);
+            self.emit_root_load();
         }
+    }
+
+    /// Replace the RootCell pointer in x0 by the cell's value. Preserves every
+    /// other register.
+    fn emit_root_load(&mut self) {
+        let collector = &self.gc_gen.as_ref().expect("generational").collector;
+        let (slow, runtime) = (collector.labels.root_load, collector.data.runtime);
+        let closed = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.read_root_cell(runtime, closed);
+        self.emit_root_cell_call(slow);
+        self.asm.branch(done, BranchKind::Unconditional);
+        self.asm.bind(closed);
+        self.asm.take_root_value();
+        self.asm.bind(done);
     }
 
     /// The portable root barrier preserves the other portable registers.
@@ -3867,14 +3886,9 @@ impl<M: Machine> Emitter<M> {
                 if let Some(taken) = self.static_condition(condition) {
                     return self.expression(if taken { then_branch } else { else_branch });
                 }
-                let condition_ty = self.present_expression(condition)?;
-                if condition_ty != ValueType::Bool {
-                    return Err(unsupported(condition.span(), "a non-Bool condition"));
-                }
                 let else_label = self.asm.new_label();
                 let end_label = self.asm.new_label();
-                self.asm
-                    .branch(else_label, BranchKind::CompareZero(Reg::X0));
+                self.emit_branch_unless(condition, else_label)?;
                 let then_ty = self.expression(then_branch)?;
                 self.asm.branch(end_label, BranchKind::Unconditional);
                 self.asm.bind(else_label);
@@ -4505,11 +4519,26 @@ impl<M: Machine> Emitter<M> {
             }
             _ => false,
         };
+        let simple_rhs = self.plain_operand(rhs);
+        let simple_lhs = simple_lhs && simple_rhs.is_none();
         let mut lhs_ty = if simple_lhs {
             ValueType::Int
         } else {
             self.expression(lhs)?
         };
+        if let Some(rhs_ty) = simple_rhs
+            && lhs_ty == rhs_ty
+        {
+            // Nothing can happen to x0 while the right operand is read.
+            if lhs_ty == ValueType::Int
+                && let Expr::Int { value, .. } = rhs
+                && self.emit_division_by_constant(op, *value)
+            {
+                return Ok(ValueType::Int);
+            }
+            self.load_plain_operand(Reg::X1, rhs);
+            return self.same_type_operation(op, lhs_ty, span);
+        }
         // A heap-reference left operand (a string being concatenated, a
         // collection being compared) waits while the right operand is
         // evaluated, which can allocate -- root its slot for that window.
@@ -4672,6 +4701,135 @@ impl<M: Machine> Emitter<M> {
             return Ok(ValueType::Bool);
         }
         self.same_type_operation(op, lhs_ty, span)
+    }
+
+    /// The type of an operand that one instruction reads into any register: a
+    /// constant, or a number or truth value in a slot of the frame.
+    fn plain_operand(&self, expr: &Expr) -> Option<ValueType> {
+        match expr {
+            Expr::Int { .. } => Some(ValueType::Int),
+            Expr::Double { .. } => Some(ValueType::Double),
+            Expr::Bool { .. } => Some(ValueType::Bool),
+            Expr::Identifier { name, .. } => {
+                let (slot, ty) = self.lookup(name)?;
+                let plain = matches!(ty, ValueType::Int | ValueType::Double | ValueType::Bool)
+                    && !self.boxed_mutable_slots.contains(&slot)
+                    && !self.cell_slots.contains(&slot)
+                    && !self.temp_cells.contains(&slot);
+                plain.then_some(ty)
+            }
+            _ => None,
+        }
+    }
+
+    /// Read a `plain_operand` into `register`. Changes nothing else.
+    fn load_plain_operand(&mut self, register: Reg, expr: &Expr) {
+        match expr {
+            Expr::Int { value, .. } => self.asm.mov_imm64(register, *value as u64),
+            Expr::Double { value, .. } => self.asm.mov_imm64(register, value.to_bits()),
+            Expr::Bool { value, .. } => self.asm.mov_imm64(register, u64::from(*value)),
+            Expr::Identifier { name, .. } => {
+                let (slot, _) = self.lookup(name).expect("a plain operand has a slot");
+                self.asm.load_local(register, slot);
+            }
+            _ => unreachable!("not a plain operand"),
+        }
+    }
+
+    /// Divide the integer in x0 by a constant, or take the remainder, without
+    /// a division. Answers false, having done nothing, for other operations
+    /// and for divisors that need a check. Clobbers x1 and x2.
+    fn emit_division_by_constant(&mut self, op: BinaryOp, divisor: i64) -> bool {
+        let remainder = match op {
+            BinaryOp::Divide | BinaryOp::Long(ArithOp::Divide) => false,
+            BinaryOp::Remainder | BinaryOp::Long(ArithOp::Remainder) => true,
+            _ => return false,
+        };
+        let size = divisor.unsigned_abs();
+        if size < 2 || divisor == i64::MIN {
+            return false;
+        }
+        let (x0, x1, x2) = (Reg::X0, Reg::X1, Reg::X2);
+        if size.is_power_of_two() {
+            // Shifting rounds down; adding `size - 1` to a negative number
+            // before makes that rounding towards zero.
+            let shift = size.trailing_zeros();
+            self.asm.asr_imm(x2, x0, 63);
+            self.asm.lsr_imm(x2, x2, 64 - shift);
+            self.asm.add_reg(x2, x2, x0);
+            self.asm.asr_imm(x2, x2, shift);
+            if remainder {
+                self.asm.lsl_imm(x2, x2, shift);
+                self.asm.sub_reg(x0, x0, x2);
+                return true;
+            }
+        } else {
+            let by = Reciprocal::of(size);
+            self.asm.mov_imm64(x1, by.factor);
+            self.asm.smulh_reg(x2, x0, x1);
+            if by.factor >> 63 != 0 {
+                // The factor was read as `factor - 2^64`.
+                self.asm.add_reg(x2, x2, x0);
+            }
+            if by.shift > 0 {
+                self.asm.asr_imm(x2, x2, by.shift);
+            }
+            self.asm.lsr_imm(x1, x0, 63);
+            self.asm.add_reg(x2, x2, x1);
+            if remainder {
+                self.asm.mov_imm64(x1, size);
+                self.asm.msub_reg(x0, x2, x1, x0);
+                return true;
+            }
+        }
+        if divisor < 0 {
+            self.asm.mov_imm64(x0, 0);
+            self.asm.sub_reg(x0, x0, x2);
+        } else {
+            self.asm.mov_reg(x0, x2);
+        }
+        true
+    }
+
+    /// x0 = whether `cond` holds after a comparison. A branch on it right
+    /// behind (`branch_if_false`) takes the comparison's flags instead.
+    fn emit_condition(&mut self, cond: Cond) {
+        let start = self.asm.code_end();
+        self.asm.cset(Reg::X0, cond);
+        self.condition = Some((start, self.asm.code_end(), cond));
+    }
+
+    /// Go to `label` when the condition just evaluated into x0 is false. x0 is
+    /// lost.
+    fn branch_if_false(&mut self, label: Label) {
+        if let Some((start, end, cond)) = self.condition.take()
+            && self.asm.code_end() == end
+            && self.asm.undo_to(start)
+        {
+            self.asm.branch_unless(label, cond);
+        } else {
+            self.asm.branch(label, BranchKind::CompareZero(Reg::X0));
+        }
+    }
+
+    /// Evaluate the condition of an `if` or a loop, and go to `label` when it
+    /// is false.
+    fn emit_branch_unless(&mut self, condition: &Expr, label: Label) -> Result<(), Diagnostic> {
+        if let Expr::Binary {
+            lhs,
+            op: BinaryOp::LogicalAnd,
+            rhs,
+            ..
+        } = condition
+        {
+            self.emit_branch_unless(lhs, label)?;
+            return self.emit_branch_unless(rhs, label);
+        }
+        if self.present_expression(condition)? != ValueType::Bool {
+            return Err(unsupported(condition.span(), "a non-Bool condition"));
+        }
+        self.branch_if_false(label);
+        Ok(())
     }
 
     /// Replace the operand in x0 or x1, which may be null but is there, by what
@@ -4848,7 +5006,7 @@ impl<M: Machine> Emitter<M> {
                         _ => Cond::Ne,
                     };
                     self.asm.fcmp_d(0, 1);
-                    self.asm.cset(Reg::X0, cond);
+                    self.emit_condition(cond);
                     Ok(ValueType::Bool)
                 }
                 _ => Err(unsupported(span, "this double operator")),
@@ -4902,7 +5060,7 @@ impl<M: Machine> Emitter<M> {
                     _ => Cond::Ge,
                 };
                 self.asm.cmp_reg(Reg::X0, Reg::X1);
-                self.asm.cset(Reg::X0, cond);
+                self.emit_condition(cond);
                 Ok(ValueType::Bool)
             }
             BinaryOp::Equal | BinaryOp::NotEqual => {
@@ -4951,7 +5109,7 @@ impl<M: Machine> Emitter<M> {
                     Cond::Ne
                 };
                 self.asm.cmp_reg(Reg::X0, Reg::X1);
-                self.asm.cset(Reg::X0, cond);
+                self.emit_condition(cond);
                 Ok(ValueType::Bool)
             }
             _ => Err(unsupported(span, "this binary operator")),
@@ -4999,11 +5157,8 @@ impl<M: Machine> Emitter<M> {
                         self.emit_overflow_unless(Cond::Vc);
                     }
                     ArithOp::Multiply => {
-                        // In range when the high half is the low one's sign.
-                        self.asm.smulh_reg(x2, x0, x1);
-                        self.asm.mul_reg(x0, x0, x1);
-                        self.asm.cmp_reg_sign_of(x2, x0);
-                        self.emit_overflow_unless(Cond::Eq);
+                        let fits = self.asm.mul_checked(x0, x0, x1, x2);
+                        self.emit_overflow_unless(fits);
                     }
                     ArithOp::Divide => {
                         // Only i64::MIN / -1 leaves the range, where the
@@ -5116,10 +5271,7 @@ impl<M: Machine> Emitter<M> {
                 label
             }
         };
-        let ok = self.asm.new_label();
-        self.asm.branch(ok, BranchKind::Conditional(cond));
-        self.asm.branch(overflow, BranchKind::Unconditional);
-        self.asm.bind(ok);
+        self.asm.leave_unless(overflow, cond);
     }
 
     /// The Double whose bits are in x0 as an integer in x0, rounded the way
@@ -5565,13 +5717,12 @@ impl<M: Machine> Emitter<M> {
     /// `reg` holds a RootCell pointer: replace it with the cell's value,
     /// through the root load barrier. Preserves every other register.
     fn emit_cell_value(&mut self, reg: Reg) {
-        let load = self.gen_labels().root_load;
         if reg == Reg::X0 {
-            self.emit_root_cell_call(load);
+            self.emit_root_load();
         } else {
             self.asm.push(Reg::X0);
             self.asm.mov_reg(Reg::X0, reg);
-            self.emit_root_cell_call(load);
+            self.emit_root_load();
             self.asm.mov_reg(reg, Reg::X0);
             self.asm.pop(Reg::X0);
         }
@@ -14050,11 +14201,7 @@ impl<M: Machine> Emitter<M> {
                 self.emit_gen_mutator_poll();
                 // The condition reads what the last turn assigned, too.
                 self.widen_loop_mutables(body);
-                let condition_ty = self.present_expression(condition)?;
-                if condition_ty != ValueType::Bool {
-                    return Err(unsupported(condition.span(), "a non-Bool condition"));
-                }
-                self.asm.branch(end_label, BranchKind::CompareZero(Reg::X0));
+                self.emit_branch_unless(condition, end_label)?;
                 self.loop_body(body)?;
                 self.asm.branch(loop_label, BranchKind::Unconditional);
                 self.asm.bind(end_label);
@@ -14066,14 +14213,9 @@ impl<M: Machine> Emitter<M> {
                 else_branch,
                 ..
             } => {
-                let condition_ty = self.present_expression(condition)?;
-                if condition_ty != ValueType::Bool {
-                    return Err(unsupported(condition.span(), "a non-Bool condition"));
-                }
                 let else_label = self.asm.new_label();
                 let end_label = self.asm.new_label();
-                self.asm
-                    .branch(else_label, BranchKind::CompareZero(Reg::X0));
+                self.emit_branch_unless(condition, else_label)?;
                 self.statement(then_branch)?;
                 self.asm.branch(end_label, BranchKind::Unconditional);
                 self.asm.bind(else_label);

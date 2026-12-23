@@ -110,6 +110,8 @@ pub(crate) enum Cond {
     Cc = 3,
     /// After `fcmp`: strictly less, unordered fails — the float `<`.
     Mi = 4,
+    /// After `fcmp`: not strictly less, or unordered.
+    Pl = 5,
     /// No signed overflow.
     Vc = 7,
     /// Unsigned "higher" (strictly greater). The GC port's `Above`.
@@ -130,6 +132,25 @@ impl Cond {
     /// condition) relies on.
     pub(crate) fn inverted_bits(self) -> u32 {
         (self as u32) ^ 1
+    }
+
+    /// What holds exactly when `self` does not.
+    pub(crate) fn negated(self) -> Self {
+        match self {
+            Self::Eq => Self::Ne,
+            Self::Ne => Self::Eq,
+            Self::Hs => Self::Cc,
+            Self::Cc => Self::Hs,
+            Self::Mi => Self::Pl,
+            Self::Pl => Self::Mi,
+            Self::Hi => Self::Ls,
+            Self::Ls => Self::Hi,
+            Self::Ge => Self::Lt,
+            Self::Lt => Self::Ge,
+            Self::Gt => Self::Le,
+            Self::Le => Self::Gt,
+            Self::Vc => unreachable!("nothing asks for an overflow"),
+        }
     }
 }
 
@@ -447,6 +468,24 @@ pub(crate) trait Machine: Sized {
     /// Where a bound label is, in bytes from the start of the code.
     fn label_offset(&self, label: Label) -> usize;
     fn branch(&mut self, label: Label, kind: BranchKind);
+    /// `dst = lhs * rhs`, signed. The condition answered holds when the
+    /// product fits. May change `scratch`.
+    fn mul_checked(&mut self, dst: Reg, lhs: Reg, rhs: Reg, scratch: Reg) -> Cond {
+        // In range when the high half is the low one's sign.
+        self.smulh_reg(scratch, lhs, rhs);
+        self.mul_reg(dst, lhs, rhs);
+        self.cmp_reg_sign_of(scratch, dst);
+        Cond::Eq
+    }
+    /// Go to `label` when `cond` does not hold, also for unordered doubles.
+    fn branch_unless(&mut self, label: Label, cond: Cond);
+    /// The same for a place that may be far away and is hardly ever reached.
+    fn leave_unless(&mut self, label: Label, cond: Cond) {
+        let stay = self.new_label();
+        self.branch(stay, BranchKind::Conditional(cond));
+        self.branch(label, BranchKind::Unconditional);
+        self.bind(stay);
+    }
     /// Leave room for a jump that `patch_jump` may write later; until then
     /// execution falls through.
     fn jump_placeholder(&mut self) -> usize;
@@ -489,6 +528,8 @@ pub(crate) trait Machine: Sized {
     fn lsl_imm(&mut self, dst: Reg, src: Reg, shift: u32);
     /// Logical shift right.
     fn lsr_imm(&mut self, dst: Reg, src: Reg, shift: u32);
+    /// Arithmetic shift right.
+    fn asr_imm(&mut self, dst: Reg, src: Reg, shift: u32);
     fn cmp_reg(&mut self, lhs: Reg, rhs: Reg);
     fn cmp_imm(&mut self, reg: Reg, imm: u32);
     fn cmp_x0_zero(&mut self);
@@ -842,6 +883,13 @@ pub(crate) trait Machine: Sized {
     fn set_overflow_trace(&mut self, label: Label);
     /// `dst` = the address `offset` bytes into the current thread's record.
     fn mutator_field_address(&mut self, dst: Reg, offset: u32);
+    /// x0 = address of a RootCell. Read the cell into a register of the
+    /// machine's own and go to `closed`, where `take_root_value` gets it, when
+    /// no relocation phase is open: only then is it sure to be current.
+    /// `runtime` holds the address of the collector's runtime block.
+    fn read_root_cell(&mut self, runtime: Address<Self>, closed: Label);
+    /// x0 = the value `read_root_cell` has read.
+    fn take_root_value(&mut self);
     /// The generational heap-field load: x8 = field address, x0 = payload
     /// address or null on return. `slow` is the wrapper around `field_load`.
     fn emit_heap_field_load(&mut self, slow: Label, check: Option<Label>);

@@ -12,9 +12,9 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 What someone who has to answer for a program needs from its language, most
 useful first.
 
-1. **Speed of plain loops.** Integer loops take about 5 times, loops over arrays
-   of `Double` about 15 times as long as C compiled with `-O1`: every variable
-   lives in memory.
+1. **Speed of plain loops.** Integer loops take about twice, loops over arrays
+   of `Double` about 9 times as long as C compiled with `-O1`: every variable
+   lives in memory, and each access to an array looks its storage up again.
 2. **Private definitions** in modules.
 3. **Tools**: documentation from comments, choosing tests by name, coverage.
 4. **A compatibility policy**: what may change in which release, and a changelog

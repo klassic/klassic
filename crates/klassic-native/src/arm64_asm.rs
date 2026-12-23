@@ -8,7 +8,7 @@ use super::{gc_generational, os, os_linux};
 use crate::debug_info::DebugInfo;
 use crate::elf;
 use crate::foreign_abi::{Convention, ForeignArg, Move, Place, StructResult};
-use crate::gc_codegen::production::thread_offsets;
+use crate::gc_codegen::production::{PHASE_OPEN, thread_offsets};
 use crate::gc_options::GcOptions;
 use crate::machine::*;
 use crate::macho::{self, DataFixup, FixupSection};
@@ -738,11 +738,17 @@ impl Assembler {
         label
     }
 
+    pub(super) fn load_port_address(&mut self, reg: Reg, address: PortDataAddr) {
+        match address {
+            PortDataAddr::Rodata(offset) => self.load_rodata_address(reg, offset),
+            PortDataAddr::Bss(label) => self.load_data_address(reg, label),
+            PortDataAddr::Mutator(offset) => self.add_reg_imm(reg, Reg::X28, offset),
+        }
+    }
+
     /// `adrp xd, <page>` + `add xd, xd, #<pageoff>` addressing a cell in
     /// `__DATA,__bss`; the immediates are zero placeholders patched by the
-    /// Mach-O writer against the segment vmaddr once the layout is final.
-    /// The GC port lowers `mov_data_addr` here.
-    #[allow(dead_code)]
+    /// file writers once the layout is final.
     pub(super) fn load_data_address(&mut self, reg: Reg, label: DataLabel) {
         let adrp_offset = self.code.len();
         self.word(0x9000_0000 | reg as u32);
@@ -882,6 +888,12 @@ impl Assembler {
     pub(super) fn lsr_imm(&mut self, dst: Reg, src: Reg, shift: u32) {
         debug_assert!(shift < 64);
         self.word(0xd340_0000 | (shift << 16) | (63 << 10) | ((src as u32) << 5) | dst as u32);
+    }
+
+    /// `asr xd, xn, #shift`
+    pub(super) fn asr_imm(&mut self, dst: Reg, src: Reg, shift: u32) {
+        debug_assert!(shift < 64);
+        self.word(0x9340_0000 | (shift << 16) | (63 << 10) | ((src as u32) << 5) | dst as u32);
     }
 
     /// `lsl xd, xn, #shift`
@@ -1445,12 +1457,7 @@ impl portable_asm::PortableAsm for Assembler {
         Assembler::mov_imm64(self, port_reg(dst), imm);
     }
     fn mov_data_addr(&mut self, dst: portable_asm::Reg, label: PortDataAddr) {
-        let reg = port_reg(dst);
-        match label {
-            PortDataAddr::Rodata(off) => self.load_rodata_address(reg, off),
-            PortDataAddr::Bss(dl) => self.load_data_address(reg, dl),
-            PortDataAddr::Mutator(off) => self.add_reg_imm(reg, Reg::X28, off),
-        }
+        self.load_port_address(port_reg(dst), label);
     }
 
     fn load_ptr_disp32(&mut self, dst: portable_asm::Reg, base: portable_asm::Reg, disp: i32) {
@@ -1785,6 +1792,7 @@ impl Machine for Assembler {
         fn eor_reg(dst: Reg, lhs: Reg, rhs: Reg);
         fn lsl_imm(dst: Reg, src: Reg, shift: u32);
         fn lsr_imm(dst: Reg, src: Reg, shift: u32);
+        fn asr_imm(dst: Reg, src: Reg, shift: u32);
         fn cmp_reg(lhs: Reg, rhs: Reg);
         fn cmp_imm(reg: Reg, imm: u32);
         fn cmp_x0_zero();
@@ -2161,6 +2169,9 @@ impl Machine for Assembler {
     /// Writable cells and any libSystem imports share the signed image's
     /// `__DATA` mapping, with BSS kept separate from file-backed binding
     /// slots.
+    fn branch_unless(&mut self, label: Label, cond: Cond) {
+        self.branch(label, BranchKind::Conditional(cond.negated()));
+    }
     fn into_executable(mut self, debug: DebugInfo) -> Vec<u8> {
         self.emit_stack_overflow_abort();
         if self.linux {
@@ -2260,6 +2271,16 @@ impl Machine for Assembler {
     fn begin_thread(&mut self, _frame_bytes: u32) {}
     fn mutator_field_address(&mut self, dst: Reg, offset: u32) {
         self.add_reg_imm(dst, Reg::X28, offset);
+    }
+    fn read_root_cell(&mut self, runtime: PortDataAddr, closed: Label) {
+        self.word(0xc8df_fc00 | Reg::X16 as u32); // ldar x16, [x0]
+        self.load_port_address(Reg::X17, runtime);
+        self.ldr_imm(Reg::X17, Reg::X17, 0);
+        self.ldr_imm(Reg::X17, Reg::X17, PHASE_OPEN as u32);
+        self.branch(closed, BranchKind::CompareZero(Reg::X17));
+    }
+    fn take_root_value(&mut self) {
+        self.mov_reg(Reg::X0, Reg::X16);
     }
     fn emit_heap_field_load(&mut self, slow: Label, check: Option<Label>) {
         let o = thread_offsets();

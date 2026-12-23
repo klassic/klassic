@@ -284,6 +284,8 @@ pub(crate) enum Condition {
     Greater,
     GreaterEqual,
     NoOverflow,
+    Overflow,
+    NoParity,
     /// PF=1 (x86 "parity"). `ucomisd` sets PF=1 exactly when the operands
     /// are unordered (either is NaN) -- used to guard NaN-aware Double
     /// equality/inequality before trusting the ZF-based Equal/NotEqual
@@ -306,7 +308,29 @@ impl Condition {
             Self::Greater => 0x9f,
             Self::GreaterEqual => 0x9d,
             Self::NoOverflow => 0x91,
+            Self::Overflow => 0x90,
+            Self::NoParity => 0x9b,
             Self::Parity => 0x9a,
+        }
+    }
+
+    /// What holds exactly when `self` does not, but for unordered doubles.
+    pub(crate) fn negated(self) -> Self {
+        match self {
+            Self::Equal => Self::NotEqual,
+            Self::NotEqual => Self::Equal,
+            Self::Below => Self::AboveOrEqual,
+            Self::BelowOrEqual => Self::Above,
+            Self::Above => Self::BelowOrEqual,
+            Self::AboveOrEqual => Self::Below,
+            Self::Less => Self::GreaterEqual,
+            Self::LessEqual => Self::Greater,
+            Self::Greater => Self::LessEqual,
+            Self::GreaterEqual => Self::Less,
+            Self::NoOverflow => Self::Overflow,
+            Self::Overflow => Self::NoOverflow,
+            Self::Parity => Self::NoParity,
+            Self::NoParity => Self::Parity,
         }
     }
 
@@ -323,6 +347,8 @@ impl Condition {
             Self::Greater => 0x8f,
             Self::GreaterEqual => 0x8d,
             Self::NoOverflow => 0x81,
+            Self::Overflow => 0x80,
+            Self::NoParity => 0x8b,
             Self::Parity => 0x8a,
         }
     }
@@ -572,6 +598,32 @@ impl Assembler {
             self.byte(0x24);
         }
         self.text.extend_from_slice(&disp.to_le_bytes());
+    }
+
+    /// `load_ptr_disp32` in its shortest form.
+    pub(crate) fn load_ptr(&mut self, dst: Reg, base: Reg, disp: i32) {
+        self.memory_word(0x8b, dst, base, disp);
+    }
+
+    /// `store_ptr_disp32` in its shortest form.
+    pub(crate) fn store_ptr(&mut self, base: Reg, disp: i32, src: Reg) {
+        self.memory_word(0x89, src, base, disp);
+    }
+
+    fn memory_word(&mut self, opcode: u8, reg: Reg, base: Reg, disp: i32) {
+        let short = i8::try_from(disp);
+        self.rex_w(reg, base);
+        self.byte(opcode);
+        let mode = if short.is_ok() { 0x40 } else { 0x80 };
+        self.byte(mode | (((reg as u8) & 7) << 3) | ((base as u8) & 7));
+        // See `load_ptr_disp32`: rsp and r12 require a SIB byte.
+        if (base as u8) & 7 == 4 {
+            self.byte(0x24);
+        }
+        match short {
+            Ok(short) => self.byte(short as u8),
+            Err(_) => self.imm32(disp),
+        }
     }
 
     /// Aligned 64-bit CAS. RAX is both expected input and observed output.
@@ -1344,6 +1396,13 @@ impl Assembler {
         self.byte(0x83);
         self.modrm(5, reg as u8);
         self.byte(imm as u8);
+    }
+
+    pub(crate) fn sar_reg_imm8(&mut self, reg: Reg, imm: u8) {
+        self.rex_w(Reg::Rax, reg);
+        self.byte(0xc1);
+        self.modrm(7, reg as u8);
+        self.byte(imm);
     }
 
     pub(crate) fn shr_reg_imm8(&mut self, reg: Reg, imm: u8) {
