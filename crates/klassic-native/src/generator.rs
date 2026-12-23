@@ -10672,6 +10672,19 @@ impl<M: Machine> Emitter<M> {
                     }
                     let method =
                         receiver.and_then(|ty| self.extension_method_for(ty, field, all.len()));
+                    if let (None, "foldLeft", [initial, folder]) =
+                        (&method, field.as_str(), arguments.as_slice())
+                    {
+                        let mut fold = crate::en_ident(field, *access);
+                        for argument in [target.as_ref(), initial, folder] {
+                            fold = Expr::Call {
+                                callee: Box::new(fold),
+                                arguments: vec![argument.clone()],
+                                span: *access,
+                            };
+                        }
+                        return self.static_type_under(&fold, locals, depth + 1);
+                    }
                     let dispatched = Expr::Call {
                         callee: Box::new(Expr::Identifier {
                             name: method.unwrap_or_else(|| field.clone()),
@@ -10865,7 +10878,7 @@ impl<M: Machine> Emitter<M> {
                     }
                     "Set#intersect" | "intersect" | "Set#subtract" | "subtract" | "Set#remove"
                     | "remove" => return first_type,
-                    "Set#toList" => {
+                    "Set#toList" | "toList" => {
                         return match first_type {
                             Some(ValueType::Set(elem)) => Some(ValueType::List(elem)),
                             Some(ValueType::EmptySet) => Some(ValueType::EmptyList),
@@ -10875,7 +10888,7 @@ impl<M: Machine> Emitter<M> {
                             _ => None,
                         };
                     }
-                    "Set#add" | "Set#fromList" => {
+                    "Set#add" | "add" | "Set#fromList" => {
                         return match first_type {
                             Some(ValueType::Set(elem)) | Some(ValueType::List(elem)) => {
                                 Some(ValueType::Set(elem))
@@ -10886,7 +10899,7 @@ impl<M: Machine> Emitter<M> {
                             // folds from `Set#empty()`. The element being
                             // added is the only thing that says what the set
                             // holds, so read it from there.
-                            Some(ValueType::EmptySet) if name == "Set#add" => arguments
+                            Some(ValueType::EmptySet) if name != "Set#fromList" => arguments
                                 .get(1)
                                 .and_then(|argument| {
                                     self.static_type_under(argument, locals, depth + 1)

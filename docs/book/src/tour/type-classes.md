@@ -99,7 +99,8 @@ function over a list.
 The arithmetic operators are themselves type-class-constrained, so you
 get the same overloading for free — no `instance` declarations needed.
 `+` requires `Plus` (the numeric types and `String`), while `-`, `*`,
-`/`, and unary minus require `Num` (numbers only). An unannotated helper
+`/`, and unary minus require `Num` (numbers only); you can write them too:
+`def larger<a>(x: a, y: a): a where Num<a> = if(x > y) x else y`. An unannotated helper
 therefore infers a *polymorphic* signature instead of being pinned to
 `Int`:
 

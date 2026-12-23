@@ -483,9 +483,18 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
         &mut array_users,
         &mut array_methods,
     );
+    // What a method call means, and answers, depends on the receiver.
+    let open: HashSet<&str> = uses
+        .functions
+        .iter()
+        .filter(|usage| usage.open_methods)
+        .map(|usage| usage.name.as_str())
+        .collect();
     let mut candidates: HashMap<&str, &Expr> = definitions()
-        .filter(|(_, definition)| {
-            is_candidate(definition) || calls_class_method(definition, &class_methods)
+        .filter(|(name, definition)| {
+            is_candidate(definition)
+                || calls_class_method(definition, &class_methods)
+                || (open.contains(name) && is_specializable(definition))
         })
         .collect();
     let mut methods = array_methods.clone();
@@ -502,7 +511,7 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
     let mut specializations: HashMap<(String, Vec<String>, Option<String>), String> =
         HashMap::new();
     let mut new_defs: HashMap<String, Vec<Expr>> = HashMap::new();
-    for usage in &uses.functions {
+    for usage in uses.functions.iter().filter(|usage| !usage.local) {
         let candidate = candidates.get(usage.name.as_str()).or_else(|| {
             sized_candidates
                 .get(usage.name.as_str())
@@ -515,6 +524,7 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
         // values as they are.
         if usage.constrained
             && !usage.generic_at_sized_type
+            && !usage.open_methods
             && !calls_class_method(original, &class_methods)
             && !array_users.contains_key(usage.name.as_str())
         {

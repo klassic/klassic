@@ -646,10 +646,8 @@ impl TypeChecker {
             if target.is_integral() && self.can_adapt(argument, target) {
                 self.adapt(argument, target)?;
             } else if let Type::Var(_) = actual {
-                self.inferred_constraints.push(Constraint {
-                    class_name: "Num".to_string(),
-                    arguments: vec![actual.clone()],
-                });
+                self.inferred_constraints
+                    .push(Constraint::of_class("Num", vec![actual.clone()]));
             } else if !actual.is_numeric()
                 && !actual.is_dynamic_like()
                 && !matches!(name.as_str(), "int" | "double")

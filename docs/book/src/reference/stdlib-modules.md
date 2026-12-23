@@ -181,6 +181,9 @@ println((-7).signOf())        // -1
 println(15.clampTo(0, 10))    // 10
 ```
 
+`min`, `max` and `clamp` take any type of number, as long as all arguments
+have the same one: `max(1.5, 2.0)`.
+
 `Long` receivers have the same methods. For another integer type,
 convert the receiver first: `int(b).isEvenN()`.
 

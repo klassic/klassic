@@ -1,0 +1,17 @@
+// `min`, `max` and `clamp` take every type of number.
+import std.math.{min, max, clamp}
+println(min(1, 2))
+println(max(1.5, 2.5))
+println(min(3L, 5000000000L))
+println(max(200BY, 100BY))
+println(max(18446744073709551615UL, 1UL))
+println(min(1.5F, 0.5F))
+println(clamp(7.5, 0.0, 5.0))
+println(clamp(9000000000L, 0L, 8000000000L))
+val limit: Long = 10
+println(min(limit, 20))
+println([3, 1, 2].map((x) => clamp(x, 2, 3)))
+println([3, 1, 2].foldLeft(0, max))
+println([3L, 1L].foldLeft(0L, (a, x) => max(a, x)))
+def widest(xs) = xs.foldLeft(0.0, (a, x) => max(a, x))
+println(widest([1.5, 0.5]))

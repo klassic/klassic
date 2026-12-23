@@ -24,6 +24,16 @@ def repeat(s: String, n: Int): String =
   else s + repeat(s, n - 1)
 ```
 
+A parameter whose methods are called needs no type either. Every type that
+has the method will do, and each call is checked for its own:
+
+```klassic
+def describe(xs) = "#{xs.size()} in #{xs}"
+
+println(describe([1 2 3]))        // 3 in [1, 2, 3]
+println(describe(%["a": 1]))      // 1 in %[a: 1]
+```
+
 A call whose value is the function's own value (a call in tail
 position) reuses the function's frame. Recursion written that way runs
 like a loop, however many steps it takes:

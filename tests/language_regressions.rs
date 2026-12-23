@@ -2264,3 +2264,45 @@ fn what_a_map_answers_has_the_type_of_its_values() {
         },
     ]);
 }
+
+#[test]
+fn the_caller_says_what_a_parameter_with_methods_is() {
+    check(&[
+        Case {
+            source: "def count(xs) = xs.size() + 1\ncount([1 2]) + count(%[\"a\": 1])",
+            expect: Expect::Value("5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def flip(xs) = xs.turned()\nextension (this: Int) { def turned() = -this }\nextension (this: String) { def turned() = this.reverse() }\ndef twice(xs) = flip(flip(xs))\ntwice(true)",
+            expect: Expect::Error(":5:1: no method or field `turned` on Boolean"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def has(xs, x) = xs.contains(x)\nhas([1 2], \"a\")",
+            expect: Expect::Error(":2:1: type mismatch: Int is not compatible with String"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def count(xs) = xs.size(1)\ncount([1])",
+            expect: Expect::Error(":2:1: method `size` expects 0 arguments but got 1"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn num_can_be_required_of_a_type() {
+    check(&[
+        Case {
+            source: "def big<a>(x: a, y: a): a where Num<a> = if(x > y) x else y\nbig(1.5, 2.5)",
+            expect: Expect::Value("2.5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def big<a>(x: a, y: a): a where Num<a> = if(x > y) x else y\ndef of(x, y) = big(x, y)\nof(true, false)",
+            expect: Expect::Error(":3:1: missing instance for Num<Boolean>"),
+            ..Case::DEFAULT
+        },
+    ]);
+}

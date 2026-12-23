@@ -9,10 +9,9 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 
 ## Language and library
 
-- An unannotated parameter that a method is called on, `def show(xs) =
-  xs.toList()`, is taken for a record with such a field. It should take what
-  has the method.
-- `std.math`'s `min`, `max` and `clamp` for every type of number.
+- A function in a field of a record without a declared type, `record { act: (n)
+  => n * 2 }`, cannot be called through a parameter of a function whose result
+  type is not written.
 
 ## Reach
 
