@@ -19,7 +19,11 @@ fn gui_programs_build_for_every_target() {
         "x86_64-pc-windows-msvc",
         "aarch64-apple-darwin",
     ] {
-        for source in ["tests/gui/widgets.kl", "examples/gui_counter.kl"] {
+        for source in [
+            "tests/gui/widgets.kl",
+            "examples/gui_counter.kl",
+            "examples/gui_notes.kl",
+        ] {
             let executable = std::env::temp_dir().join(format!(
                 "klassic-gui-{}-{target}-{}",
                 std::process::id(),

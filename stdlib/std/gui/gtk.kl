@@ -34,6 +34,43 @@ extern "libgtk-3.so.0" def gtkMainIterationDo(blocking: Int): Int = "gtk_main_it
 extern "libgtk-3.so.0" def gtkEventsPending(): Int = "gtk_events_pending"
 extern "libgobject-2.0.so.0" def gSignalConnect(object: Long, signal: String, handler: Long, data: Long, destroy: Long, flags: Int): Long = "g_signal_connect_data"
 
+extern "libgtk-3.so.0" def gtkBoxReorderChild(box: Long, child: Long, place: Int): Unit = "gtk_box_reorder_child"
+extern "libgtk-3.so.0" def gtkScrolledWindowNew(horizontal: Long, vertical: Long): Long = "gtk_scrolled_window_new"
+extern "libgtk-3.so.0" def gtkScrolledWindowSetShadowType(window: Long, kind: Int): Unit = "gtk_scrolled_window_set_shadow_type"
+extern "libgtk-3.so.0" def gtkWidgetSetSizeRequest(widget: Long, width: Int, height: Int): Unit = "gtk_widget_set_size_request"
+extern "libgtk-3.so.0" def gtkWidgetSetVexpand(widget: Long, expand: Int): Unit = "gtk_widget_set_vexpand"
+extern "libgtk-3.so.0" def gtkTextViewNew(): Long = "gtk_text_view_new"
+extern "libgtk-3.so.0" def gtkTextViewGetBuffer(view: Long): Long = "gtk_text_view_get_buffer"
+extern "libgtk-3.so.0" def gtkTextBufferSetText(buffer: Long, text: String, length: Int): Unit = "gtk_text_buffer_set_text"
+extern "libgtk-3.so.0" def gtkTextBufferGetBounds(buffer: Long, from: Long, to: Long): Unit = "gtk_text_buffer_get_bounds"
+extern "libgtk-3.so.0" def gtkTextBufferGetText(buffer: Long, from: Long, to: Long, hidden: Int): Long = "gtk_text_buffer_get_text"
+extern "libgtk-3.so.0" def gtkListBoxNew(): Long = "gtk_list_box_new"
+extern "libgtk-3.so.0" def gtkListBoxInsert(list: Long, child: Long, place: Int): Unit = "gtk_list_box_insert"
+extern "libgtk-3.so.0" def gtkListBoxGetRowAtIndex(list: Long, place: Int): Long = "gtk_list_box_get_row_at_index"
+extern "libgtk-3.so.0" def gtkListBoxGetSelectedRow(list: Long): Long = "gtk_list_box_get_selected_row"
+extern "libgtk-3.so.0" def gtkListBoxRowGetIndex(row: Long): Int = "gtk_list_box_row_get_index"
+extern "libgtk-3.so.0" def gtkListBoxSelectRow(list: Long, row: Long): Unit = "gtk_list_box_select_row"
+extern "libgtk-3.so.0" def gtkLabelSetXalign(label: Long, place: Double): Unit = "gtk_label_set_xalign"
+extern "libgtk-3.so.0" def gtkMenuBarNew(): Long = "gtk_menu_bar_new"
+extern "libgtk-3.so.0" def gtkMenuNew(): Long = "gtk_menu_new"
+extern "libgtk-3.so.0" def gtkMenuItemNewWithLabel(text: String): Long = "gtk_menu_item_new_with_label"
+extern "libgtk-3.so.0" def gtkMenuItemSetSubmenu(item: Long, menu: Long): Unit = "gtk_menu_item_set_submenu"
+extern "libgtk-3.so.0" def gtkMenuShellAppend(menu: Long, item: Long): Unit = "gtk_menu_shell_append"
+extern "libgtk-3.so.0" def gtkMenuItemActivate(item: Long): Unit = "gtk_menu_item_activate"
+extern "libgtk-3.so.0" def gtkMenuItemSetLabel(item: Long, text: String): Unit = "gtk_menu_item_set_label"
+extern "libgtk-3.so.0" def gtkMenuItemGetLabel(item: Long): String = "gtk_menu_item_get_label"
+extern "libgtk-3.so.0" def gtkMessageDialogNew(parent: Long, flags: Int, kind: Int, buttons: Int, format: Long): Long = "gtk_message_dialog_new"
+extern "libgtk-3.so.0" def gtkMessageDialogGetMessageArea(dialog: Long): Long = "gtk_message_dialog_get_message_area"
+extern "libgtk-3.so.0" def gtkDialogRun(dialog: Long): Int = "gtk_dialog_run"
+extern "libgtk-3.so.0" def gtkFileChooserNativeNew(title: String, parent: Long, action: Int, accept: Long, cancel: Long): Long = "gtk_file_chooser_native_new"
+extern "libgtk-3.so.0" def gtkNativeDialogRun(dialog: Long): Int = "gtk_native_dialog_run"
+extern "libgtk-3.so.0" def gtkFileChooserGetFilename(chooser: Long): Long = "gtk_file_chooser_get_filename"
+extern "libglib-2.0.so.0" def gMalloc(bytes: Long): Long = "g_malloc"
+extern "libglib-2.0.so.0" def gFree(block: Long): Unit = "g_free"
+extern "libglib-2.0.so.0" def gTimeoutAdd(millis: Int, call: Long, data: Long): Int = "g_timeout_add"
+extern "libglib-2.0.so.0" def gSourceRemove(source: Int): Int = "g_source_remove"
+extern "libgobject-2.0.so.0" def gObjectUnref(object: Long): Unit = "g_object_unref"
+
 def backendStart(): Unit = if(gtkInitCheck(0L, 0L) == 0) {
   __fail("gui: cannot open a display")
 }
@@ -50,35 +87,40 @@ def backendWindow(title: String, width: Int, height: Int): Long = {
   val window = gtkWindowNew(0)
   gtkWindowSetTitle(window, title)
   gtkWindowSetDefaultSize(window, width, height)
-  gtkContainerSetBorderWidth(window, guiMargin)
   window
 }
 
 // A GTK window holds one child: a column of what is put in it.
 val guiBoxes: Array<Long> = Array#empty()
 
-def guiBoxOf(id: Int): Long = {
-  while(Array#size(guiBoxes) <= id) {
-    guiBoxes.push(0L)
-  }
-  guiBoxes[id]
+val guiColumns: Array<Long> = Array#empty()
+val guiBars: Array<Long> = Array#empty()
+
+def guiRoom(id: Int): Unit = while(Array#size(guiBoxes) <= id) {
+  guiBoxes.push(0L)
+  guiColumns.push(0L)
+  guiBars.push(0L)
 }
 
 // `true` from `delete-event` keeps GTK from destroying the window.
 def backendWatchWindow(id: Int): Unit = {
+  val column = gtkBoxNew(1, 0)
   val box = gtkBoxNew(1, guiSpacing)
-  gtkContainerAdd(guiHandles[id], box)
-  guiBoxOf(id)
+  gtkContainerSetBorderWidth(box, guiMargin)
+  gtkContainerAdd(guiHandles[id], column)
+  gtkBoxPackStart(column, box, 1, 1, 0)
+  guiRoom(id)
   guiBoxes[id] = box
+  guiColumns[id] = column
   guiConnect(id, "delete-event", __eventCallback(1))
 }
 
 def guiInsert(id: Int, widget: Long): Long = {
   val parent = guiParents[id]
-  val into = if(guiKinds[parent] == guiWindowKind) guiBoxOf(parent) else guiHandles[parent]
+  val into = if(guiKinds[parent] == guiWindowKind) guiBoxes[parent] else guiHandles[parent]
   gtkBoxPackStart(into, widget, 0, 1, 0)
   if(guiShown(guiOwners[id])) {
-    gtkWidgetShow(widget)
+    gtkWidgetShowAll(widget)
   }
   widget
 }
@@ -126,13 +168,142 @@ def backendSlider(id: Int, low: Int, high: Int, value: Int): Long = {
   guiInsert(id, scale)
 }
 
+// `widget` in a frame that scrolls it, put into the window.
+def guiScrolled(id: Int, widget: Long): Long = {
+  val frame = gtkScrolledWindowNew(0L, 0L)
+  // GTK_SHADOW_IN
+  gtkScrolledWindowSetShadowType(frame, 1)
+  gtkWidgetSetSizeRequest(frame, -1, 120)
+  gtkContainerAdd(frame, widget)
+  // Text areas and lists take the room the others leave, and so do the boxes
+  // they are in.
+  gtkWidgetSetVexpand(frame, 1)
+  guiInsert(id, frame)
+  widget
+}
+
+def backendTextArea(id: Int, text: String): Long = {
+  val view = gtkTextViewNew()
+  gtkTextBufferSetText(gtkTextViewGetBuffer(view), text, -1)
+  guiScrolled(id, view)
+}
+
+def backendListBox(id: Int): Long = guiScrolled(id, gtkListBoxNew())
+
+def backendSetItems(id: Int, items: List<String>): Unit = {
+  val list = guiHandles[id]
+  while(gtkListBoxGetRowAtIndex(list, 0) != 0L) {
+    gtkWidgetDestroy(gtkListBoxGetRowAtIndex(list, 0))
+  }
+  foreach(item in items) {
+    val line = gtkLabelNew(item)
+    gtkLabelSetXalign(line, 0.0)
+    gtkListBoxInsert(list, line, -1)
+  }
+  gtkWidgetShowAll(list)
+}
+
+def backendSelected(id: Int): Int = {
+  val row = gtkListBoxGetSelectedRow(guiHandles[id])
+  if(row == 0L) -1 else gtkListBoxRowGetIndex(row)
+}
+
+def backendSelect(id: Int, place: Int): Unit = {
+  val list = guiHandles[id]
+  // No row is the choice of none.
+  val row = if(place < 0) 0L else gtkListBoxGetRowAtIndex(list, place)
+  gtkListBoxSelectRow(list, row)
+}
+
+def backendChoose(id: Int, place: Int): Unit = backendSelect(id, place)
+
+def backendMenu(id: Int, title: String): Long = {
+  val window = guiOwners[id]
+  if(guiBars[window] == 0L) {
+    val bar = gtkMenuBarNew()
+    gtkBoxPackStart(guiColumns[window], bar, 0, 1, 0)
+    gtkBoxReorderChild(guiColumns[window], bar, 0)
+    guiBars[window] = bar
+  }
+  val entry = gtkMenuItemNewWithLabel(title)
+  val menu = gtkMenuNew()
+  gtkMenuItemSetSubmenu(entry, menu)
+  gtkMenuShellAppend(guiBars[window], entry)
+  if(guiShown(window)) {
+    gtkWidgetShowAll(guiBars[window])
+  }
+  menu
+}
+
+def backendMenuItem(id: Int, text: String): Long = {
+  val item = gtkMenuItemNewWithLabel(text)
+  gtkMenuShellAppend(guiHandles[guiParents[id]], item)
+  gtkWidgetShow(item)
+  item
+}
+
+// The callback's answer, 1, keeps the timer going.
+def backendTimer(id: Int, millis: Int): Long = long(gTimeoutAdd(millis, __eventCallback(1), long(id)))
+
+// A menu goes with its window.
+def backendForget(id: Int): Unit = if(guiKinds[id] == guiTimerKind) {
+  gSourceRemove(int(guiHandles[id]))
+  ()
+}
+
+def backendAlert(owner: Int, message: String, show: Boolean): Unit = {
+  backendDialog(owner, message, 1, show)
+  ()
+}
+
+def backendConfirm(owner: Int, message: String, show: Boolean): Boolean = backendDialog(owner, message, 5, show)
+
+// A message with the buttons of a GtkButtonsType; true for OK.
+def backendDialog(owner: Int, message: String, buttons: Int, show: Boolean): Boolean = {
+  // Modal, destroyed with its window.
+  val dialog = gtkMessageDialogNew(guiHandles[owner], 3, 0, buttons, 0L)
+  val words = gtkLabelNew(message)
+  gtkBoxPackStart(gtkMessageDialogGetMessageArea(dialog), words, 0, 1, 0)
+  gtkWidgetShow(words)
+  // GTK_RESPONSE_OK
+  val ok = show && gtkDialogRun(dialog) == -5
+  gtkWidgetDestroy(dialog)
+  backendStep(false)
+  ok
+}
+
+def backendChooseFile(owner: Int, save: Boolean, show: Boolean): Option<String> = {
+  val title = if(save) "Save file" else "Open file"
+  val dialog = gtkFileChooserNativeNew(title, guiHandles[owner], if(save) 1 else 0, 0L, 0L)
+  mutable chosen: Option<String> = None
+  // GTK_RESPONSE_ACCEPT
+  if(show && gtkNativeDialogRun(dialog) == -3) {
+    val path = gtkFileChooserGetFilename(dialog)
+    chosen = Some(__stringAt(path))
+    gFree(path)
+  }
+  gObjectUnref(dialog)
+  backendStep(false)
+  chosen
+}
+
 def backendWatch(id: Int): Unit = {
   val kind = guiKinds[id]
-  val signal = if(kind == guiButtonKind) "clicked"
-    else if(kind == guiTextFieldKind) "changed"
-    else if(kind == guiCheckboxKind) "toggled"
-    else "value-changed"
-  guiConnect(id, signal, __eventCallback(0))
+  if(kind == guiTextAreaKind) {
+    // The text lives in the view's buffer, which tells of changes.
+    gSignalConnect(gtkTextViewGetBuffer(guiHandles[id]), "changed", __eventCallback(0), long(id), 0L, 2)
+    ()
+  } else {
+    val signal = if(kind == guiButtonKind) "clicked"
+      else if(kind == guiTextFieldKind) "changed"
+      else if(kind == guiCheckboxKind) "toggled"
+      else if(kind == guiListKind) "row-selected"
+      else if(kind == guiMenuItemKind) "activate"
+      else "value-changed"
+    // `row-selected` passes the row between the list and the data, which
+    // "swapped" puts first.
+    guiConnect(id, signal, __eventCallback(0))
+  }
 }
 
 def backendEvent(data: Long, b: Long, c: Long, d: Long): Int = int(data)
@@ -143,6 +314,8 @@ def backendSetText(id: Int, text: String): Unit = {
   if(kind == guiWindowKind) gtkWindowSetTitle(handle, text)
   else if(kind == guiLabelKind) gtkLabelSetText(handle, text)
   else if(kind == guiTextFieldKind) gtkEntrySetText(handle, text)
+  else if(kind == guiTextAreaKind) gtkTextBufferSetText(gtkTextViewGetBuffer(handle), text, -1)
+  else if(kind == guiMenuItemKind) gtkMenuItemSetLabel(handle, text)
   else gtkButtonSetLabel(handle, text)
 }
 
@@ -152,7 +325,20 @@ def backendText(id: Int): String = {
   if(kind == guiWindowKind) gtkWindowGetTitle(handle)
   else if(kind == guiLabelKind) gtkLabelGetText(handle)
   else if(kind == guiTextFieldKind) gtkEntryGetText(handle)
+  else if(kind == guiTextAreaKind) guiBufferText(gtkTextViewGetBuffer(handle))
+  else if(kind == guiMenuItemKind) gtkMenuItemGetLabel(handle)
   else gtkButtonGetLabel(handle)
+}
+
+def guiBufferText(buffer: Long): String = {
+  // Room for two GtkTextIter, which the program only hands back.
+  val from = gMalloc(256L)
+  gtkTextBufferGetBounds(buffer, from, from + 128L)
+  val held = gtkTextBufferGetText(buffer, from, from + 128L, 0)
+  val text = __stringAt(held)
+  gFree(held)
+  gFree(from)
+  text
 }
 
 def backendChecked(id: Int): Boolean = gtkToggleButtonGetActive(guiHandles[id]) != 0
@@ -164,7 +350,8 @@ def backendSetValue(id: Int, value: Int): Unit = gtkRangeSetValue(guiHandles[id]
 
 def backendSetEnabled(id: Int, enabled: Boolean): Unit = gtkWidgetSetSensitive(guiHandles[id], guiBool(enabled))
 
-def backendClick(id: Int): Unit = gtkButtonClicked(guiHandles[id])
+def backendClick(id: Int): Unit = if(guiKinds[id] == guiMenuItemKind) gtkMenuItemActivate(guiHandles[id])
+  else gtkButtonClicked(guiHandles[id])
 
 def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = ()
 

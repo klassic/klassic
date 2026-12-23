@@ -1,5 +1,5 @@
 // Every widget, driven by the program in place of the user.
-import std.gui.{window, column, row, label, button, textField, checkbox, slider, setText, text, click, step, value, setValue, isChecked, setEnabled, show, close, isOpen, openWindows}
+import std.gui.{window, column, row, label, button, textField, textArea, checkbox, slider, listBox, setItems, selected, select, choose, menu, menuItem, after, every, stop, alert, confirm, openFile, saveFile, scriptDialogs, setText, text, click, step, value, setValue, isChecked, setEnabled, show, close, isOpen, openWindows}
 import std.result.{attempt}
 
 val win = window("Klassic", 360, 260)
@@ -45,10 +45,66 @@ val other = window("Other", 200, 100)
 button(other, "Nothing", () => println("clicked"))
 println(openWindows())
 
+// Text of several lines.
+val notes = textArea(col, "one\ntwo", (t) => println("notes: #{t}"))
+println(text(notes))
+setText(notes, "a\nb\nc ✓")
+step(false)
+println(text(notes))
+
+// A list.
+val fruits = listBox(col, ["apple", "banana"], (place) => println("chose #{place}"))
+println(selected(fruits))
+select(fruits, 1)
+step(false)
+println(selected(fruits))
+choose(fruits, 0)
+step(false)
+println(selected(fruits))
+setItems(fruits, ["cherry", "date", "elderberry"])
+step(false)
+println(selected(fruits))
+choose(fruits, 2)
+step(false)
+
+// A menu.
+val file = menu(win, "File")
+val save = menuItem(file, "Save", () => println("saved"))
+click(save)
+step(false)
+println(text(save))
+setText(save, "Save all")
+println(text(save))
+
+// Timers.
+mutable ticks = 0
+mutable once = 0
+val ticking = every(win, 10, () => ticks += 1)
+after(win, 10, () => once += 1)
+val never = after(win, 10, () => println("never"))
+stop(never)
+while(ticks < 3 || once < 1) {
+  step(true)
+}
+stop(ticking)
+println("once #{once}")
+
+// Dialogs, answered by the script in place of the user.
+scriptDialogs(Some("/tmp/chosen.txt"))
+alert(win, "Saved")
+println(confirm(win, "Sure?"))
+println(openFile(win))
+println(saveFile(win))
+scriptDialogs(None)
+println(confirm(win, "Sure?"))
+println(openFile(win))
+
 click(done)
 step(false)
 println(isOpen(win))
 println(openWindows())
+// Its timers went with the window.
+every(other, 5, () => println("tick"))
 println(attempt(() => text(counter)))
 close(other)
 println(openWindows())
