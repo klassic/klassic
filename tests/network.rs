@@ -37,9 +37,8 @@ impl Drop for Running {
     }
 }
 
-/// Start the server in `source`, which prints its port first.
-fn start_server(source: &str) -> (Running, u16) {
-    let path = source_file(source);
+/// Build the program at `path`; where the executable is.
+fn build(path: &PathBuf) -> PathBuf {
     let executable = path.with_extension(std::env::consts::EXE_EXTENSION);
     let executable = if executable.extension().is_none() {
         path.with_extension("bin")
@@ -48,7 +47,7 @@ fn start_server(source: &str) -> (Running, u16) {
     };
     let built = Command::new(env!("CARGO_BIN_EXE_klassic"))
         .arg("build")
-        .arg(&path)
+        .arg(path)
         .arg("-o")
         .arg(&executable)
         .output()
@@ -58,6 +57,13 @@ fn start_server(source: &str) -> (Running, u16) {
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
+    executable
+}
+
+/// Start the server in `source`, which prints its port first.
+fn start_server(source: &str) -> (Running, u16) {
+    let path = source_file(source);
+    let executable = build(&path);
     let mut program = Command::new(&executable)
         .stdout(Stdio::piped())
         .spawn()
@@ -73,7 +79,8 @@ fn start_server(source: &str) -> (Running, u16) {
     (running, line.trim().parse().expect("a port"))
 }
 
-/// Send the parts one after another and return the whole answer.
+/// Send the parts one after another and return everything up to the end of the
+/// connection, so one of them has to ask for that.
 fn exchange(port: u16, parts: &[&[u8]]) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("the server should listen");
     stream
@@ -107,7 +114,10 @@ fn http_server_reads_requests_however_they_arrive() {
         )
     };
     assert_eq!(
-        exchange(port, &[b"GET /a?b=1 HTTP/1.1\r\nHost: x\r\n\r\n"]),
+        exchange(
+            port,
+            &[b"GET /a?b=1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"]
+        ),
         ok("GET /a b=1 ")
     );
     // In pieces that end anywhere, with a body in chunks.
@@ -116,7 +126,7 @@ fn http_server_reads_requests_however_they_arrive() {
             port,
             &[
                 b"PO",
-                b"ST / HTTP/1.1\r\nTransfer-Enc",
+                b"ST / HTTP/1.1\r\nConnection: x, Close\r\nTransfer-Enc",
                 b"oding: chunked\r\n\r\n3\r",
                 b"\nab",
                 b"c\r\n2;x=y\r\nde\r\n0\r\n",
@@ -126,9 +136,60 @@ fn http_server_reads_requests_however_they_arrive() {
         ok("POST /  abcde")
     );
     // An answer to HEAD has the length but no body.
-    let head = exchange(port, &[b"HEAD /a HTTP/1.1\r\n\r\n"]);
+    let head = exchange(port, &[b"HEAD /a HTTP/1.0\r\n\r\n"]);
     assert!(head.contains("Content-Length: 9\r\n"), "{head}");
     assert!(head.ends_with("\r\n\r\n"), "{head}");
+}
+
+#[test]
+fn http_server_answers_several_requests_on_a_connection() {
+    let (_running, port) = start_server(SERVER);
+    // The second one is sent before the first is answered, and there is an
+    // empty line too many. The last one ends it.
+    let answers = exchange(
+        port,
+        &[
+            b"POST /1 HTTP/1.1\r\nContent-Length: 2\r\n\r\nab\r\nGET /2 HTTP/1.1\r\n\r\n",
+            b"GET /3 HTTP/1.1\r\nConnection: close\r\n\r\nGET /4 HTTP/1.1\r\n\r\n",
+        ],
+    );
+    let bodies = ["POST /1  ab", "GET /2  ", "GET /3  "];
+    let expected: String = bodies
+        .iter()
+        .enumerate()
+        .map(|(at, body)| {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n{}\r\n{body}",
+                body.len(),
+                if at == 2 { "Connection: close\r\n" } else { "" }
+            )
+        })
+        .collect();
+    assert_eq!(answers, expected);
+    // Many clients that keep their connections do not lock others out.
+    let mut idle = Vec::new();
+    for _ in 0..40 {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("a connection");
+        stream
+            .write_all(b"GET /idle HTTP/1.1\r\n\r\n")
+            .expect("the request should be sent");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .expect("a time limit");
+        let mut start = [0; 15];
+        stream.read_exact(&mut start).expect("an answer in time");
+        assert_eq!(&start, b"HTTP/1.1 200 OK");
+        idle.push(stream);
+    }
+    // Nothing more comes, so the server ends them.
+    for mut stream in idle {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .expect("a time limit");
+        stream
+            .read_to_end(&mut Vec::new())
+            .expect("the connection should end");
+    }
 }
 
 #[test]
@@ -167,7 +228,7 @@ fn http_server_refuses_what_it_cannot_read_and_goes_on() {
     for _ in 0..40 {
         drop(TcpStream::connect(("127.0.0.1", port)).expect("the server should listen"));
     }
-    assert!(exchange(port, &[b"GET / HTTP/1.1\r\n\r\n"]).ends_with("GET /  "));
+    assert!(exchange(port, &[b"GET / HTTP/1.0\r\n\r\n"]).ends_with("GET /  "));
 }
 
 #[test]
@@ -227,17 +288,90 @@ fn http_client_reads_answers_of_other_servers() {
     assert!(requests[2].starts_with("GET / "), "{}", requests[2]);
 }
 
-/// `openssl s_server` with a certificate of its own, which goes into a file.
-/// It answers every request with a page that names the cipher.
+#[test]
+fn http_session_uses_connections_again() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let port = listener.local_addr().expect("an address").port();
+    let plain: &'static [u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let chunked: &'static [u8] =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n";
+    let last: &'static [u8] =
+        b"HTTP/1.1 200 OK\r\nConnection: Close\r\nContent-Length: 2\r\n\r\nok";
+    let to_the_end: &'static [u8] = b"HTTP/1.1 200 OK\r\n\r\nok";
+    let nothing: &'static [u8] = b"";
+    // What each connection answers before it ends.
+    let connections: [Vec<&'static [u8]>; 5] = [
+        vec![plain, chunked, last],
+        vec![to_the_end],
+        // Ends without having said so, and once with the request unanswered.
+        vec![plain],
+        vec![plain, nothing],
+        vec![plain],
+    ];
+    let server = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for answers in connections {
+            let (mut stream, _) = listener.accept().expect("a connection");
+            let mut reader = BufReader::new(stream.try_clone().expect("the same connection"));
+            let mut lines = Vec::new();
+            for answer in answers {
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut request).expect("a line"), 0);
+                }
+                assert!(!request.contains("Connection:"), "{request}");
+                lines.push(request.lines().next().expect("a line").to_owned());
+                stream.write_all(answer).expect("the answer should be sent");
+            }
+            requests.push(lines);
+        }
+        requests
+    });
+    let path = source_file(&format!(
+        "import std.http\n\
+         val s = session()\n\
+         val base = \"http://127.0.0.1:{port}/\"\n\
+         foreach(name in [\"1\" \"2\" \"3\" \"4\" \"5\"]) {{ println(s.get(base + name).body) }}\n\
+         sleep(300)\n\
+         println(s.post(base + \"6\", \"\").body)\n\
+         println(s.get(base + \"7\").body)\n\
+         s.close()\n"
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+        .arg(&path)
+        .output()
+        .expect("klassic should run");
+    let _ = fs::remove_file(&path);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "ok\n".repeat(7),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let line = |method: &str, name: u32| format!("{method} /{name} HTTP/1.1");
+    assert_eq!(
+        server.join().expect("the server should finish"),
+        [
+            vec![line("GET", 1), line("GET", 2), line("GET", 3)],
+            vec![line("GET", 4)],
+            vec![line("GET", 5)],
+            // The one without an answer is sent again.
+            vec![line("POST", 6), line("GET", 7)],
+            vec![line("GET", 7)],
+        ]
+    );
+}
+
+/// Files with a new certificate for `localhost` and its key.
 #[cfg(not(target_os = "macos"))]
-fn start_openssl(name: &str, key: &[&str], ciphers: &str) -> (Running, u16) {
+fn make_certificate(name: &str, key: &[&str]) -> [PathBuf; 2] {
     let file = |extension: &str| {
         std::env::temp_dir().join(format!(
             "klassic-tls-{}-{name}.{extension}",
             std::process::id()
         ))
     };
-    let (config, certificate) = (file("cnf"), file("pem"));
+    let (config, certificate, secret) = (file("cnf"), file("pem"), file("key"));
     fs::write(
         &config,
         "[req]\ndistinguished_name=name\nx509_extensions=v3\nprompt=no\n[name]\nCN=test\n\
@@ -250,7 +384,7 @@ fn start_openssl(name: &str, key: &[&str], ciphers: &str) -> (Running, u16) {
         .arg("-newkey")
         .args(key)
         .arg("-keyout")
-        .arg(file("key"))
+        .arg(&secret)
         .arg("-out")
         .arg(&certificate)
         .output()
@@ -260,17 +394,26 @@ fn start_openssl(name: &str, key: &[&str], ciphers: &str) -> (Running, u16) {
         "{}",
         String::from_utf8_lossy(&made.stderr)
     );
+    let _ = fs::remove_file(&config);
+    [certificate, secret]
+}
+
+/// `openssl s_server` with a certificate of its own, which goes into a file.
+/// It answers every request with a page that names the cipher.
+#[cfg(not(target_os = "macos"))]
+fn start_openssl(name: &str, key: &[&str], options: &[&str]) -> (Running, u16) {
+    let [certificate, secret] = make_certificate(name, key);
     let mut program = Command::new("openssl")
-        .args(["s_server", "-www", "-accept", "0", "-ciphersuites", ciphers])
+        .args(["s_server", "-www", "-accept", "0"])
+        .args(options)
         .arg("-cert")
         .arg(&certificate)
         .arg("-key")
-        .arg(file("key"))
+        .arg(&secret)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .expect("the server should start");
-    let _ = fs::remove_file(&config);
     let mut lines = BufReader::new(program.stdout.take().expect("a pipe")).lines();
     let port = lines
         .by_ref()
@@ -284,13 +427,14 @@ fn start_openssl(name: &str, key: &[&str], ciphers: &str) -> (Running, u16) {
     thread::spawn(move || lines.for_each(drop));
     let running = Running {
         program,
-        files: [certificate, file("key")],
+        files: [certificate, secret],
     };
     (running, port)
 }
 
-/// `https` against another implementation of TLS: both ciphers, the kinds of
-/// keys that servers have, and a server that nobody vouches for.
+/// `https` against another implementation of TLS: both versions and ciphers,
+/// the kinds of keys that servers have, servers that want another key exchange,
+/// and one that nobody vouches for.
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn https_requests_reach_openssl() {
@@ -298,33 +442,109 @@ fn https_requests_reach_openssl() {
         "import std.http\nimport std.result.{attempt}\n\
          println(attempt(() => get(head(args())).body))\n",
     );
+    let program = build(&source);
     let chacha = "TLS_CHACHA20_POLY1305_SHA256";
     let aes = "TLS_AES_128_GCM_SHA256";
     let p256 = ["ec", "-pkeyopt", "ec_paramgen_curve:P-256"];
     let p384 = ["ec", "-pkeyopt", "ec_paramgen_curve:P-384"];
+    let rsa = ["rsa:2048"];
     let mut last = None;
-    for (name, key, ciphers) in [
-        ("rsa", &["rsa:2048"][..], chacha),
-        ("p256", &p256[..], aes),
-        ("p384", &p384[..], chacha),
+    for (name, key, options, cipher) in [
+        ("rsa", &rsa[..], &["-ciphersuites", chacha][..], chacha),
+        ("p256", &p256, &["-ciphersuites", aes], aes),
+        ("p384", &p384, &["-ciphersuites", chacha], chacha),
+        ("retry", &rsa, &["-groups", "P-256"], chacha),
+        (
+            "rsa-older",
+            &rsa,
+            &["-tls1_2", "-cipher", "ECDHE-RSA-AES128-GCM-SHA256"],
+            "ECDHE-RSA-AES128-GCM-SHA256",
+        ),
+        (
+            "p256-older",
+            &p256,
+            &["-tls1_2", "-groups", "P-384:P-256"],
+            "ECDHE-ECDSA-CHACHA20-POLY1305",
+        ),
     ] {
-        let (server, port) = start_openssl(name, key, ciphers);
+        let (server, port) = start_openssl(name, key, options);
         let request = |roots: &PathBuf| {
-            let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
-                .arg(&source)
-                .arg("--")
+            let output = Command::new(&program)
                 .arg(format!("https://localhost:{port}/"))
                 .env("SSL_CERT_FILE", roots)
                 .output()
-                .expect("klassic should run");
+                .expect("the program should run");
             String::from_utf8_lossy(&output.stdout).into_owned()
         };
         let page = request(&server.files[0]);
-        assert!(page.starts_with("Ok(") && page.contains(ciphers), "{page}");
+        assert!(page.starts_with("Ok(") && page.contains(cipher), "{page}");
         if let Some(other) = last.replace(server) {
             let refused = request(&other.files[0]);
             assert!(refused.contains("nobody this system trusts"), "{refused}");
         }
     }
+    let _ = fs::remove_file(&program);
     let _ = fs::remove_file(&source);
+}
+
+/// The server's side against the same, with the keys it can have.
+#[cfg(target_os = "linux")]
+#[test]
+fn https_server_answers_openssl() {
+    let p256 = ["ec", "-pkeyopt", "ec_paramgen_curve:P-256"];
+    for (name, key, options) in [
+        ("serve-rsa", &["rsa:2048"][..], &[][..]),
+        (
+            "serve-p256",
+            &p256,
+            // Its first share is for a group the server does not have.
+            &[
+                "-groups",
+                "P-521:P-256",
+                "-ciphersuites",
+                "TLS_AES_128_GCM_SHA256",
+            ],
+        ),
+    ] {
+        let [certificate, secret] = make_certificate(name, key);
+        let (_running, port) = start_server(&format!(
+            "import std.net.{{listen}}\n\
+             import std.http\n\
+             import std.tls.{{identity}}\n\
+             def start(greeting: String): Unit = {{\n\
+               val who = identity(FileInput#all({certificate:?}), FileInput#all({secret:?}))\n\
+               val listener = listen(0)\n\
+               println(listener.port)\n\
+               serveTlsOn(listener, (r) => respond(200, greeting + r.path), who)\n\
+             }}\n\
+             start(\"hello \")\n"
+        ));
+        let client = |options: &[&str]| {
+            let mut program = Command::new("openssl")
+                .args(["s_client", "-verify_return_error", "-ign_eof", "-connect"])
+                .arg(format!("localhost:{port}"))
+                .arg("-CAfile")
+                .arg(&certificate)
+                .args(options)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("this test needs openssl");
+            let mut input = program.stdin.take().expect("a pipe");
+            // It may have given up already.
+            let _ = input
+                .write_all(b"GET /1 HTTP/1.1\r\n\r\nGET /2 HTTP/1.1\r\nConnection: close\r\n\r\n");
+            let output = program.wait_with_output().expect("openssl should end");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let answer = client(options);
+        assert!(answer.contains("Verify return code: 0"), "{answer}");
+        assert!(answer.contains("hello /1"), "{answer}");
+        assert!(answer.contains("hello /2"), "{answer}");
+        assert!(!client(&["-tls1_2"]).contains("hello"));
+        for file in [certificate, secret] {
+            let _ = fs::remove_file(file);
+        }
+    }
 }

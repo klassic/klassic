@@ -453,6 +453,8 @@ const INSTANCE_METHOD_SUFFIX: &str = "$own";
 struct RecordInfo {
     name: String,
     fields: Vec<(String, ValueType)>,
+    /// The types a declaration gave the fields, as written.
+    declared: Vec<String>,
     /// False when the declaration could not be typed (generics,
     /// function-typed fields): the entry stays so `Record` indices
     /// remain stable, but every lookup skips it.
@@ -1323,6 +1325,8 @@ struct SpawnedThread {
     frame_bytes: u32,
     boxed_slots: HashSet<u32>,
     cell_slots: Vec<u32>,
+    /// Those of the function that started it, whose frame it copies.
+    capture_slots: HashMap<(usize, String), (u32, ValueType)>,
     span: Span,
 }
 
@@ -1434,6 +1438,7 @@ impl<M: Machine> Emitter<M> {
                 return Ok(ValueType::Record(index as u32));
             }
             self.records.push(RecordInfo {
+                declared: Vec::new(),
                 name: String::new(),
                 fields: typed,
                 usable: true,
@@ -1501,6 +1506,7 @@ impl<M: Machine> Emitter<M> {
             return Ok(ValueType::Record(index as u32));
         }
         self.records.push(RecordInfo {
+            declared: Vec::new(),
             name: name.to_string(),
             fields: typed,
             usable: true,
@@ -2484,6 +2490,7 @@ impl<M: Machine> Emitter<M> {
             return index as u32;
         }
         self.records.push(RecordInfo {
+            declared: Vec::new(),
             name: "Point".to_string(),
             fields,
             usable: true,
@@ -2500,6 +2507,7 @@ impl<M: Machine> Emitter<M> {
             return index as u32;
         }
         self.records.push(RecordInfo {
+            declared: Vec::new(),
             name: String::new(),
             fields,
             usable: true,
@@ -2926,6 +2934,7 @@ impl<M: Machine> Emitter<M> {
                             Some(index) => index,
                             None => {
                                 self.records.push(RecordInfo {
+                                    declared: Vec::new(),
                                     name: name.clone(),
                                     fields: typed,
                                     usable: true,
@@ -8865,6 +8874,7 @@ impl<M: Machine> Emitter<M> {
                         frame_bytes,
                         boxed_slots: self.boxed_mutable_slots.clone(),
                         cell_slots: copied,
+                        capture_slots: self.capture_slots.clone(),
                         span,
                     });
                 } else if self.statement_calls.contains(&span) {
@@ -10113,6 +10123,7 @@ impl<M: Machine> Emitter<M> {
                     Some(index) => index,
                     None => {
                         self.records.push(RecordInfo {
+                            declared: Vec::new(),
                             name: name.clone(),
                             fields: typed,
                             usable: true,
@@ -10632,9 +10643,7 @@ impl<M: Machine> Emitter<M> {
                     }
                     "__extern" => {
                         return match arguments.get(2) {
-                            Some(Expr::String { value, .. }) => {
-                                Some(generator_ffi::extern_result_type(value))
-                            }
+                            Some(Expr::String { value, .. }) => self.extern_result_type(value),
                             _ => None,
                         };
                     }
@@ -13235,6 +13244,7 @@ fn collect_records<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
             // Provisionally usable so pass 2 can resolve mutual
             // references; refined below.
             emitter.records.push(RecordInfo {
+                declared: Vec::new(),
                 name: name.clone(),
                 fields: Vec::new(),
                 usable: true,
@@ -13319,6 +13329,8 @@ fn collect_records<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
             .position(|record| record.name == *name)
             .expect("registered in pass 1");
         emitter.records[index].fields = typed;
+        emitter.records[index].declared =
+            fields.iter().map(|field| field.declared.clone()).collect();
         emitter.records[index].usable = usable;
         // A declaration whose field types cannot be written down -- `name: *`,
         // say -- has no layout of its own, but its *constructor* pins every
@@ -13658,6 +13670,8 @@ fn emit_program_boxing<M: Machine + Default>(
             let saved_matched = std::mem::take(&mut emitter.matched_enum_slots);
             let saved_cells = std::mem::replace(&mut emitter.cell_slots, thread.cell_slots);
             let saved_temps = std::mem::take(&mut emitter.temp_cells);
+            let saved_captures =
+                std::mem::replace(&mut emitter.capture_slots, thread.capture_slots);
             emitter.next_local_offset = thread.frame_bytes;
             emitter.max_local_offset = thread.frame_bytes;
             emitter.asm.bind(thread.entry);
@@ -13683,6 +13697,7 @@ fn emit_program_boxing<M: Machine + Default>(
             emitter.matched_enum_slots = saved_matched;
             emitter.cell_slots = saved_cells;
             emitter.temp_cells = saved_temps;
+            emitter.capture_slots = saved_captures;
             continue;
         }
         let Some(index) = emitter.pending.pop() else {
@@ -13720,9 +13735,9 @@ fn emit_program_boxing<M: Machine + Default>(
     if let Some(label) = emitter.member_string_label {
         emitter.emit_member_string_routine(label);
     }
-    emitter.emit_recover_routines();
     emitter.emit_handler_dispatcher();
     emitter.emit_foreign_callbacks();
+    emitter.emit_recover_routines();
     if let Some(label) = emitter.string_hash_label {
         emitter.emit_string_hash_routine(label);
     }

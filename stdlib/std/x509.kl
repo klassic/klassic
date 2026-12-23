@@ -375,23 +375,36 @@ def certificateIsTrusted(c: #Certificate, leaf: #Certificate, below: Int, others
   false
 }
 
-// The certificates in the text of a PEM file. One that cannot be read is left out.
-def pemCertificates(text: String): Array<#Certificate> = {
-  val found: Array<#Certificate> = Array#empty()
+// What the text of a PEM file holds between lines with `kind`, such as
+// "CERTIFICATE".
+def pemBlocks(text: String, kind: String): Array<Array<Byte>> = {
+  val found: Array<Array<Byte>> = Array#empty()
   mutable lines: Array<String> = Array#empty()
   mutable inside = false
   foreach(line in split(text, "\n")) {
-    if(startsWith(line, "-----BEGIN CERTIFICATE-----")) {
+    if(startsWith(line, "-----BEGIN #{kind}-----")) {
       inside = true
       lines = Array#empty()
-    } else if(startsWith(line, "-----END CERTIFICATE-----") && inside) {
+    } else if(startsWith(line, "-----END #{kind}-----") && inside) {
       inside = false
       val body = join(lines.toList(), "")
-      attempt(() => parseCertificate(fromBase64(body))) match {
-        case Ok(c) => found.push(c)
+      attempt(() => fromBase64(body)) match {
+        case Ok(bytes) => found.push(bytes)
         case Err(_) => ()
       }
     } else if(inside) { lines.push(trim(line)) }
+  }
+  found
+}
+
+// The certificates among them. One that cannot be read is left out.
+def pemCertificates(text: String): Array<#Certificate> = {
+  val found: Array<#Certificate> = Array#empty()
+  foreach(der in pemBlocks(text, "CERTIFICATE")) {
+    attempt(() => parseCertificate(der)) match {
+      case Ok(c) => found.push(c)
+      case Err(_) => ()
+    }
   }
   found
 }

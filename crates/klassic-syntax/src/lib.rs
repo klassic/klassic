@@ -46,6 +46,9 @@ pub struct TypeAnnotation {
 pub struct RecordField {
     pub name: String,
     pub annotation: Option<TypeAnnotation>,
+    /// The type as written. Later passes make the widths of numbers in
+    /// `annotation` equal; C structures need them.
+    pub declared: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1906,6 +1909,10 @@ impl Parser {
             }
             fields.push(RecordField {
                 name: field,
+                declared: annotation
+                    .as_ref()
+                    .map(|annotation| annotation.text.clone())
+                    .unwrap_or_default(),
                 annotation,
             });
             self.consume_separators();
@@ -3021,7 +3028,7 @@ impl Parser {
         })
     }
 
-    /// `extern "library" def name(a: Long, b: String): Int`, optionally
+    /// `extern "library" def name(a: Long, ..., b: String): Int`, optionally
     /// followed by `= "symbol"`: a function of a C library. It becomes a
     /// `def` whose body is a call of `__extern`, which names the library,
     /// the symbol and the C types.
@@ -3040,49 +3047,62 @@ impl Parser {
         self.bump();
         let (name, name_span) = self.expect_identifier()?;
         self.expect_lparen()?;
-        let Parameters {
-            names: params,
-            annotations: param_annotations,
-            parts,
-            defaults,
-        } = self.parse_parameters()?;
-        if !parts.is_empty() || !defaults.is_empty() {
-            return Err(Diagnostic::parse(
-                name_span,
-                "a parameter of an `extern` is a name and its type",
-            ));
+        let mut params = Vec::new();
+        let mut param_annotations = Vec::new();
+        let mut signature = String::new();
+        self.consume_separators();
+        while !matches!(self.peek().kind, TokenKind::RParen) {
+            if matches!(self.peek().kind, TokenKind::Dot) && !signature.contains('.') {
+                // `...`: C declares the parameters that follow only so.
+                for _ in 0..3 {
+                    if !matches!(self.peek().kind, TokenKind::Dot) {
+                        return Err(Diagnostic::parse(self.peek().span, "expected `...`"));
+                    }
+                    self.bump();
+                }
+                signature.push('.');
+            } else {
+                let (param, param_span) = self.expect_identifier()?;
+                let annotation = self
+                    .parse_optional_type_annotation(&[TokenMarker::Comma, TokenMarker::RParen])?;
+                let Some(ty) = annotation.as_ref().and_then(|a| extern_type(&a.text)) else {
+                    return Err(Diagnostic::parse(
+                        param_span,
+                        "a parameter of an `extern` needs a number type, String, a record or a function of numbers",
+                    ));
+                };
+                signature.push_str(&ty);
+                params.push(param);
+                param_annotations.push(annotation);
+            }
+            self.consume_separators();
+            if !matches!(self.peek().kind, TokenKind::Comma) {
+                break;
+            }
+            self.bump();
+            self.consume_separators();
         }
+        self.expect_rparen()?;
         let return_annotation = self.parse_optional_type_annotation(&[
             TokenMarker::Assign,
             TokenMarker::Newline,
             TokenMarker::Semicolon,
         ])?;
-        let mut signature = String::new();
-        for annotation in &param_annotations {
-            match annotation
-                .as_ref()
-                .and_then(|a| extern_type_letter(&a.text))
-            {
-                Some(letter) if letter != 'v' => signature.push(letter),
-                _ => {
-                    return Err(Diagnostic::parse(
-                        name_span,
-                        "each parameter of an `extern` needs one of the types Int, Long, Double and String",
-                    ));
-                }
+        let result = return_annotation.as_ref().and_then(|a| {
+            let text = a.text.trim();
+            match text {
+                "Unit" => Some("v".to_owned()),
+                _ => extern_type(text).filter(|ty| !ty.starts_with('(')),
             }
-        }
-        let Some(result) = return_annotation
-            .as_ref()
-            .and_then(|a| extern_type_letter(&a.text))
-        else {
+        });
+        let Some(result) = result else {
             return Err(Diagnostic::parse(
                 name_span,
-                "an `extern` needs one of the result types Unit, Int, Long, Double and String",
+                "an `extern` needs a result type: Unit, a number type, String or a record",
             ));
         };
         signature.push('>');
-        signature.push(result);
+        signature.push_str(&result);
         let mut symbol = name.clone();
         let mut end = name_span;
         if matches!(self.peek().kind, TokenKind::Assign) {
@@ -5808,16 +5828,53 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
     }
 }
 
-/// How `__extern` writes the C type of an annotation.
-fn extern_type_letter(annotation: &str) -> Option<char> {
-    match annotation.trim() {
-        "Int" | "Int32" => Some('i'),
-        "Long" | "Int64" => Some('l'),
-        "Double" | "Float64" => Some('d'),
-        "String" => Some('s'),
-        "Unit" => Some('v'),
-        _ => None,
+/// How `__extern` writes the C type of a parameter: a letter, `{Name}` for a
+/// record, or `(` parameters `>` result `)` for a function.
+fn extern_type(annotation: &str) -> Option<String> {
+    let text = annotation.trim();
+    if let Some((parameters, result)) = text.rsplit_once("=>") {
+        let parameters = parameters.trim();
+        let parameters = parameters
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+            .unwrap_or(parameters);
+        let mut signature = "(".to_owned();
+        for parameter in parameters.split(',').filter(|part| !part.trim().is_empty()) {
+            signature.push(extern_letter(parameter.trim())?);
+        }
+        signature.push('>');
+        match result.trim() {
+            "Unit" => signature.push('v'),
+            // Nobody would free the memory of a string.
+            "String" => return None,
+            result => signature.push(extern_letter(result)?),
+        }
+        signature.push(')');
+        return Some(signature);
     }
+    if let Some(letter) = extern_letter(text) {
+        return Some(letter.to_string());
+    }
+    let is_name = text.starts_with(|c: char| c.is_ascii_uppercase())
+        && text.chars().all(|c| c.is_alphanumeric() || c == '_');
+    (is_name && text != "Boolean").then(|| format!("{{{text}}}"))
+}
+
+fn extern_letter(name: &str) -> Option<char> {
+    Some(match name {
+        "Int8" => 'b',
+        "UInt8" | "Byte" => 'B',
+        "Int16" => 'h',
+        "UInt16" => 'H',
+        "Int32" | "Int" => 'i',
+        "UInt32" => 'I',
+        "Int64" | "Long" => 'l',
+        "UInt64" => 'L',
+        "Float32" | "Float" => 'f',
+        "Float64" | "Double" => 'd',
+        "String" => 's',
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

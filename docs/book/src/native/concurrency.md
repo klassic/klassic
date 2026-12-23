@@ -1,8 +1,7 @@
 # Threads, Sleep, and Stopwatch
 
-The native compiler implements three lightweight concurrency / timing
-primitives. They are deliberately small — the goal is to cover the
-80% of scripting use cases without a full runtime.
+`thread` starts a thread, and `std.concurrent` has what threads need to work
+together: tasks, which return a value, locks and channels.
 
 ## Threads
 
@@ -42,6 +41,9 @@ println("main #{count}")    // main 11
   is reported as `klassic: stack overflow`.
 - A runtime error on a thread ends the program.
 
+What two threads change at the same time needs a lock, or goes through a channel;
+see below. `count = count + 1` on two threads at once can lose one of the two.
+
 With `--gc=legacy` there are no OS threads: each body is queued and runs
 after the main program finishes. Start threads only at the top level of the
 program there, not inside an `if`, a loop or a function.
@@ -52,6 +54,73 @@ You can also pass a saved lambda value:
 val job = () => println("hello from job")
 thread(job)
 ```
+
+## Tasks
+
+```kl
+import std.concurrent
+
+val sizes = ["one", "three", "seven"].map((word) => task(() => word.length()))
+println(sizes.map((t) => t.await()))   // [3, 5, 5]
+```
+
+`task(() => ...)` computes a value on a thread of its own, and `await()` waits
+for it. If the computation fails, `await()` fails in the same way, so
+`attempt(() => t.await())` receives it; the program goes on otherwise.
+`isDone()` tells whether `await()` would return at once.
+
+## Locks
+
+```kl
+import std.concurrent
+
+val guard = lock()
+val total = Array#fromList([0])
+val workers = [1 2 3 4].map((_) => task(() => {
+  foreach(i in [1 2 3 4 5]) { guard.hold(() => { total[0] = total[0] + i }) }
+}))
+foreach(w in workers) { w.await() }
+println(total[0])                      // 60
+```
+
+`guard.hold(() => ...)` returns the value of the function, during which no
+other thread is in a `hold` of the same lock. The lock is given back when the
+function fails, too. Asking for a lock inside its own `hold` waits forever.
+
+The functions of an [HTTP server](../reference/network.md) run on several
+threads, so what they change needs a lock.
+
+## Channels
+
+```kl
+import std.concurrent
+
+val jobs: Channel<Int> = channel()
+val worker = task(() => {
+  mutable sum = 0
+  mutable more = true
+  while(more) {
+    jobs.receive() match {
+      case Some(n) => { sum += n }
+      case None => { more = false }
+    }
+  }
+  sum
+})
+foreach(n in [1 2 3]) { jobs.send(n) }
+jobs.close()
+println(worker.await())                // 6
+```
+
+- `send(value)` hands a value over, `receive()` waits for the next one. Each
+  value goes to one receiver, in the order in which they were sent.
+- After `close()` no more can be sent. `receive()` returns what is left and
+  then `None`.
+- `channel(capacity = 10)` makes `send` wait while ten values are waiting.
+- `receiveWithin(millis)` returns `None` when nothing comes in that time.
+
+With `--gc=legacy`, whose threads run after the main program, waiting for one
+never ends.
 
 ## Sleep
 

@@ -27,12 +27,16 @@ impl NetCall {
             "accept" => (NetCall::Accept, 3),
             "send" => (NetCall::Send, 4),
             "receive" => (NetCall::Receive, 4),
+            "wait" => (NetCall::Wait, 3),
             "name" => (NetCall::Name, 3),
             "option" => (NetCall::Option, 5),
             "shutdown" => (NetCall::Shutdown, 2),
             "close" => (NetCall::Close, 1),
             "lookup" => (NetCall::Lookup, 4),
             "forget" => (NetCall::Forget, 1),
+            "swap" => (NetCall::Swap, 2),
+            "park" => (NetCall::Park, 6),
+            "wake" => (NetCall::Wake, 2),
             "random" => (NetCall::Random, 2),
             "openStore" => (NetCall::OpenStore, 5),
             "addCertificate" => (NetCall::AddCertificate, 6),
@@ -107,7 +111,8 @@ impl<M: Machine> Emitter<M> {
     /// Make `call` with the `count` arguments on the stack, and drop them and
     /// the link saved below them.
     fn emit_net_call(&mut self, call: NetCall, count: usize) {
-        let threads = self.thread_routines();
+        // An exchange takes no longer than any other instruction.
+        let threads = self.thread_routines().filter(|_| call != NetCall::Swap);
         if let Some(threads) = threads {
             self.asm.branch(threads.block, BranchKind::Link);
         }

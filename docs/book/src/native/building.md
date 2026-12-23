@@ -21,8 +21,8 @@ A target-less `build` compiles for the **detected host**:
 | Windows x86_64 | direct PE64 writer | PE64 talking to the kernel via Win64 `kernel32.dll` import calls |
 
 To pick a target explicitly, pass `--target` with a canonical name or
-triple — `linux-x86_64` / `x86_64-unknown-linux-gnu`,
-`linux-aarch64` / `aarch64-unknown-linux-gnu`,
+triple — `linux-x86_64` / `x86_64-unknown-linux-gnu` (or `-musl`),
+`linux-aarch64` / `aarch64-unknown-linux-gnu` (or `-musl`),
 `macos-aarch64` / `aarch64-apple-darwin`, and `windows-x86_64` /
 `x86_64-pc-windows-msvc` are the implemented direct targets, and
 `--target native` selects the host's. Every target

@@ -644,6 +644,8 @@ mod tests {
         for (target, expected) in [
             ("linux-x86_64", NativeTarget::LinuxX86_64),
             ("x86_64-unknown-linux-gnu", NativeTarget::LinuxX86_64),
+            ("x86_64-unknown-linux-musl", NativeTarget::LinuxX86_64),
+            ("aarch64-unknown-linux-musl", NativeTarget::LinuxAarch64),
             ("x86_64-pc-windows-msvc", NativeTarget::WindowsX86_64),
             ("aarch64-unknown-linux-gnu", NativeTarget::LinuxAarch64),
             ("aarch64-apple-darwin", NativeTarget::MacosAarch64),
@@ -713,16 +715,16 @@ mod tests {
         let args = vec![
             "build".to_string(),
             "--target".to_string(),
-            "x86_64-unknown-linux-musl".to_string(),
+            "wasm32-wasi".to_string(),
             "sample.kl".to_string(),
             "-o".to_string(),
             "sample".to_string(),
         ];
         match parse_command_line(&args).unwrap_err() {
             CommandLineError::PlannedTarget { argument, planned } => {
-                assert_eq!(argument, "x86_64-unknown-linux-musl");
-                assert_eq!(planned.triple, "x86_64-unknown-linux-musl");
-                assert_eq!(planned.tier, 1);
+                assert_eq!(argument, "wasm32-wasi");
+                assert_eq!(planned.triple, "wasm32-wasi");
+                assert_eq!(planned.tier, 2);
             }
             other => panic!("unexpected error: {other:?}"),
         }

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use super::{gc_generational, os, os_linux};
 use crate::NativeTarget;
 use crate::elf;
+use crate::foreign_abi::{Convention, ForeignArg, Move, Place, StructResult};
 use crate::gc_codegen::production::thread_offsets;
 use crate::gc_options::GcOptions;
 use crate::machine::*;
@@ -25,6 +26,20 @@ pub(super) struct BranchFixup {
     pub(super) label: Label,
     pub(super) kind: BranchKind,
 }
+
+/// What `enter_from_library` saves: x19 to x30 and d8 to d15.
+const LIBRARY_FRAME: u32 = 160;
+
+/// The registers that hold something for as long as a thread runs.
+const THREAD_REGISTERS: [Reg; THREAD_REGISTER_CELLS] = [
+    Reg::X21,
+    Reg::X22,
+    Reg::X23,
+    Reg::X24,
+    Reg::X25,
+    Reg::X26,
+    Reg::X28,
+];
 
 /// How far a conditional branch reaches, in bytes, in either direction.
 const SHORT_REACH: usize = 1 << 20;
@@ -69,7 +84,7 @@ pub(crate) struct Assembler {
     pub(super) stack_floor: Option<DataLabel>,
     /// Whether the program is for Linux rather than macOS.
     pub(super) linux: bool,
-    /// What a Linux program has instead of `imports`.
+    /// What a Linux program has instead of libSystem.
     pub(super) linux_library: os_linux::Library,
 }
 
@@ -252,6 +267,19 @@ impl Assembler {
             return self.linux_call_library(symbol);
         }
         self.call_slot(symbol.into());
+    }
+
+    /// Store at the stack top the registers a function must keep, or load
+    /// them with `load` set in the instructions.
+    fn library_frame(&mut self, load: u32) {
+        let pair =
+            |first: u32, at: u32| load | (at / 8) << 15 | (first + 1) << 10 | (31 << 5) | first;
+        for (at, first) in (19..=29).step_by(2).enumerate() {
+            self.word(0xa900_0000 | pair(first, 16 * at as u32)); // x19..x30
+        }
+        for (at, first) in (8..=14).step_by(2).enumerate() {
+            self.word(0x6d00_0000 | pair(first, 96 + 16 * at as u32)); // d8..d15
+        }
     }
 
     fn call_slot(&mut self, symbol: macho::Import) {
@@ -1901,15 +1929,47 @@ impl Machine for Assembler {
         });
     }
 
-    /// AAPCS64 as Darwin has it: integers in x0-x7, doubles in d0-d7, the
-    /// rest in 8-byte slots of the stack.
-    /// A program for Linux on arm64 is static and depends on the kernel alone.
-    fn calls_libraries(&self) -> bool {
-        !self.linux
-    }
-
     const MAP_PRIVATE_ANONYMOUS: u64 = 0x1002;
     const ACCEPT_FLAGS: u64 = 0; // Linux has some: see `linux_select`
+
+    fn swap(&mut self) {
+        let again = Machine::new_label(self);
+        Machine::bind(self, again);
+        self.word(0xc85f_fc02); // ldaxr x2, [x0]
+        self.word(0xc803_fc01); // stlxr w3, x1, [x0]
+        Machine::branch(self, again, BranchKind::CompareNonZero(Reg::X3));
+        Machine::mov_reg(self, Reg::X0, Reg::X2);
+    }
+
+    fn park(&mut self) {
+        const COMPARE_AND_WAIT: u64 = 1;
+        if self.linux {
+            return self.linux_park();
+        }
+        self.mov_reg(Reg::X3, Reg::X5);
+        self.mov_reg(Reg::X2, Reg::X1);
+        self.mov_reg(Reg::X1, Reg::X0);
+        self.mov_imm64(Reg::X0, COMPARE_AND_WAIT);
+        self.os_call(OsCall::UserLockWait);
+    }
+
+    fn wake(&mut self) {
+        const COMPARE_AND_WAIT: u64 = 1;
+        const WAKE_ALL: u64 = 0x100;
+        if self.linux {
+            return self.linux_wake();
+        }
+        let one = Machine::new_label(self);
+        self.mov_reg(Reg::X9, Reg::X1);
+        self.mov_reg(Reg::X1, Reg::X0);
+        self.mov_imm64(Reg::X0, COMPARE_AND_WAIT);
+        self.mov_imm64(Reg::X2, 0);
+        self.cmp_imm(Reg::X9, 1);
+        Machine::branch(self, one, BranchKind::Conditional(Cond::Eq));
+        self.mov_imm64(Reg::X0, COMPARE_AND_WAIT | WAKE_ALL);
+        Machine::bind(self, one);
+        self.os_call(OsCall::UserLockWake);
+    }
 
     fn library_net_call(&mut self, call: NetCall) {
         assert!(!self.linux, "`std.net` has its own resolver on Linux");
@@ -1918,69 +1978,131 @@ impl Machine for Assembler {
             NetCall::Forget => ("freeaddrinfo", 1),
             other => unreachable!("{other:?} is a system call"),
         };
-        self.foreign_call(&ForeignFunction {
-            library: "/usr/lib/libSystem.B.dylib",
+        self.foreign_call(&ForeignFunction::of_words(
+            "/usr/lib/libSystem.B.dylib",
             symbol,
-            arguments: &[ForeignArg::Word; 4][..count],
-        });
+            count,
+        ));
         self.sxtw_reg(Reg::X0, Reg::X0);
+    }
+
+    fn convention(&self) -> Convention {
+        match self.linux {
+            true => Convention::Arm,
+            false => Convention::Darwin,
+        }
     }
 
     fn foreign_call(&mut self, function: &ForeignFunction) {
         let count = function.arguments.len();
-        let (mut general, mut double, mut stacked) = (0_u32, 0_u32, 0_u32);
-        let places: Vec<(Option<u32>, u32)> = function
-            .arguments
-            .iter()
-            .map(|kind| match kind {
-                ForeignArg::Word if general < 8 => {
-                    general += 1;
-                    (None, general - 1)
-                }
-                ForeignArg::Double if double < 8 => {
-                    double += 1;
-                    (Some(1), double - 1)
-                }
-                _ => {
-                    stacked += 8;
-                    (Some(0), stacked - 8)
-                }
-            })
-            .collect();
-        let room = stacked.next_multiple_of(16);
-        if room > 0 {
-            self.sub_sp_imm(room);
+        let plan = Machine::convention(self).plan(function.arguments, function.named);
+        if plan.stack > 0 {
+            self.sub_sp_imm(plan.stack);
         }
-        let from = |at: usize| room + 16 * (count - 1 - at) as u32;
-        // Stacked and floating point arguments first: they pass through x9.
-        for (at, &(class, number)) in places.iter().enumerate() {
-            match class {
-                Some(0) => {
-                    self.add_reg_sp_imm(Reg::X9, 0);
-                    self.ldr_imm(Reg::X10, Reg::X9, from(at));
-                    self.str_imm(Reg::X10, Reg::X9, number);
-                }
-                Some(_) => {
-                    self.add_reg_sp_imm(Reg::X9, 0);
-                    self.ldr_imm(Reg::X10, Reg::X9, from(at));
-                    self.fmov_d_from_x(number, Reg::X10);
-                }
-                None => {}
-            }
-        }
+        // x9 = the stack pointer, which `ldr` and `str` cannot index from
+        // everywhere; x10 and x11 carry what goes elsewhere.
         self.add_reg_sp_imm(Reg::X9, 0);
-        for (at, &(class, number)) in places.iter().enumerate() {
-            if class.is_none() {
-                self.ldr_imm(ARG_REGS[number as usize], Reg::X9, from(at));
+        let load = |asm: &mut Self, to: Reg, step: &Move| {
+            let from = plan.stack + 16 * (count - 1 - step.argument) as u32;
+            asm.ldr_imm(to, Reg::X9, from);
+            if let Some(at) = step.within {
+                asm.add_reg_imm(to, to, at);
+                asm.ldr_imm(to, to, 0);
             }
+        };
+        for step in &plan.moves {
+            load(self, Reg::X10, step);
+            match step.place {
+                Place::Stack(to) => {
+                    self.add_reg_imm(Reg::X11, Reg::X9, to);
+                    self.str_imm(Reg::X10, Reg::X11, 0);
+                }
+                Place::Float(number) => self.fmov_d_from_x(number, Reg::X10),
+                Place::General(_) => {}
+            }
+        }
+        for step in &plan.moves {
+            if let Place::General(number) = step.place {
+                load(self, ARG_REGS[number as usize], step);
+            }
+        }
+        if let Some((StructResult::Memory, buffer)) = &function.returns {
+            self.add_reg_imm(Reg::X8, Reg::X29, *buffer);
         }
         self.call_slot(macho::Import {
-            symbol: format!("_{}", function.symbol),
+            // Darwin's C compiler puts an underscore before every name.
+            symbol: match self.linux {
+                true => function.symbol.to_owned(),
+                false => format!("_{}", function.symbol),
+            },
             library: function.library.to_owned(),
         });
-        if room > 0 {
-            self.add_sp_imm(room);
+        if plan.stack > 0 {
+            self.add_sp_imm(plan.stack);
         }
+        if let Some((StructResult::Registers(registers), buffer)) = &function.returns {
+            for &(at, place) in registers {
+                let from = match place {
+                    Place::Float(number) => {
+                        self.fmov_x_from_d(Reg::X10, number);
+                        Reg::X10
+                    }
+                    Place::General(number) => ARG_REGS[number as usize],
+                    Place::Stack(_) => unreachable!("a result in registers"),
+                };
+                self.add_reg_imm(Reg::X11, Reg::X29, buffer + at);
+                self.str_imm(from, Reg::X11, 0);
+            }
+        }
+    }
+
+    fn keep_thread_registers(&mut self, cell: Address<Self>) {
+        portable_asm::PortableAsm::mov_data_addr(self, portable_asm::Reg::V11, cell); // x9
+        for (at, reg) in THREAD_REGISTERS.into_iter().enumerate() {
+            self.str_imm(reg, Reg::X9, 8 * at as u32);
+        }
+    }
+
+    fn reload_thread_registers(&mut self, cell: Address<Self>) {
+        portable_asm::PortableAsm::mov_data_addr(self, portable_asm::Reg::V11, cell); // x9
+        for (at, reg) in THREAD_REGISTERS.into_iter().enumerate() {
+            self.ldr_imm(reg, Reg::X9, 8 * at as u32);
+        }
+    }
+
+    fn enter_from_library(&mut self, parameters: &[ForeignArg]) {
+        self.sub_sp_imm(LIBRARY_FRAME);
+        self.library_frame(0);
+        let plan = Machine::convention(self).plan(parameters, None);
+        for (pushed, step) in plan.moves.iter().enumerate() {
+            let reg = match step.place {
+                Place::General(number) => ARG_REGS[number as usize],
+                Place::Float(number) => {
+                    self.fmov_x_from_d(Reg::X10, number);
+                    Reg::X10
+                }
+                Place::Stack(at) => {
+                    let above = LIBRARY_FRAME + 16 * pushed as u32 + at;
+                    self.add_reg_sp_imm(Reg::X9, 0);
+                    self.add_reg_imm(Reg::X9, Reg::X9, above);
+                    self.ldr_imm(Reg::X10, Reg::X9, 0);
+                    Reg::X10
+                }
+            };
+            self.push(reg);
+        }
+    }
+
+    fn return_to_library(&mut self, count: usize, float: bool) {
+        if count > 0 {
+            self.add_sp_imm(16 * count as u32);
+        }
+        if float {
+            self.fmov_d_from_x(0, Reg::X0);
+        }
+        self.library_frame(0x0040_0000); // `ldp` instead of `stp`
+        self.add_sp_imm(LIBRARY_FRAME);
+        self.ret();
     }
 
     fn emit_event_callback(&mut self, entry: Label, queue: Address<Self>, result: u64) {
@@ -2039,11 +2161,17 @@ impl Machine for Assembler {
         if self.linux {
             self.linux_emit_library();
             self.finish();
+            let foreign: Vec<(String, String)> = self
+                .imports
+                .into_iter()
+                .map(|import| (import.library, import.symbol))
+                .collect();
             return elf::write_arm64_executable(
                 self.code,
                 self.rodata,
                 &self.fixups,
                 self.bss_len as u64,
+                &foreign,
             );
         }
         self.finish();

@@ -49,6 +49,9 @@ impl OsCall {
             OsCall::Listen => 106,
             OsCall::SendTo => 133,
             OsCall::Shutdown => 134,
+            OsCall::UserLockWait => 515,
+            OsCall::UserLockWake => 516,
+            OsCall::Futex => unreachable!("Linux has futexes"),
             OsCall::Random => 500, // `getentropy`
         }
     }

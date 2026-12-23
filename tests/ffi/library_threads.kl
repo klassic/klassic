@@ -1,0 +1,8 @@
+// C calls a function of the main thread while another thread allocates.
+import std.concurrent
+extern "@LIBRARY@" def each(n: Int, f: (Int) => Unit): Unit
+val busy = task(() => { mutable n = 0; foreach(i in [1 2 3 4 5 6 7 8]) { n += size(["#{i}" "b"].map((x) => x + "c")) }; n })
+mutable total = 0
+each(20000, (i) => { total += "#{i}".length() })
+println(total)
+println(busy.await())

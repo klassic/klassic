@@ -7,10 +7,15 @@
 //! a library must copy what it wants to keep. A collection may run while the
 //! foreign function does.
 //!
-//! A library never calls Klassic code. The callbacks here only add their
-//! arguments to a queue that the program reads when the foreign call that ran
-//! them has returned, so no handler runs inside a library and no collector
-//! has to know about C frames.
+//! A parameter of a function type passes a stub that C can call while the
+//! foreign call runs. The stub ends the state in which the thread is away,
+//! calls the function value, which the foreign call has rooted, and goes back.
+//! C frames in between hold nothing a collector has to know about, and
+//! `attempt` does not reach across them.
+//!
+//! The callbacks of a user interface outlive the call they are given to.
+//! `__eventCallback` and `__messageCallback` make some that only add their
+//! arguments to a queue, which the program reads.
 //!
 //! Foreign functions may be called from the main thread only: the buffer and
 //! the queue are one each, and so is what most user interface libraries
@@ -19,9 +24,12 @@
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
 
-use super::{Emitter, ValueType, unsupported};
+use super::generator_closures::ClosureSet;
+use super::{Emitter, FunctionInfo, ValueType, unsupported};
+use crate::foreign_abi::{CStruct, CType, Convention, ForeignArg, Signature, StructResult};
 use crate::machine::{
-    Address, BranchKind, Cond, EVENT_QUEUE_CELLS, ForeignArg, ForeignFunction, Label, Machine, Reg,
+    Address, BranchKind, Cond, EVENT_QUEUE_CELLS, ForeignFunction, Label, Machine, Reg,
+    THREAD_REGISTER_CELLS,
 };
 use crate::portable_asm::{self, PortableAsm};
 
@@ -32,19 +40,39 @@ const TEXT_BYTES: u32 = 8 * TEXT_CELLS as u32;
 /// What the program's foreign calls share, made when first used.
 pub(super) struct ForeignState<M: Machine> {
     text: Option<Address<M>>,
+    /// How much of that buffer belongs to calls that are running.
+    text_used: Option<Address<M>>,
     events: Option<Address<M>>,
     /// The main thread's record, when the program can start others.
     pub(super) main_record: Option<Address<M>>,
     callbacks: Vec<(Label, Callback<M>)>,
+    functions: Vec<PassedFunction<M>>,
+    /// See `Machine::keep_thread_registers`.
+    registers: Option<Address<M>>,
+}
+
+/// Klassic functions of one type that C calls through `entry`.
+struct PassedFunction<M: Machine> {
+    set: ClosureSet,
+    parameters: Vec<CType>,
+    result: CType,
+    entry: Label,
+    /// The function that calls the function value it gets first.
+    body: Label,
+    /// Where the function value of the running foreign call is rooted, or 0.
+    current: Address<M>,
 }
 
 impl<M: Machine> Default for ForeignState<M> {
     fn default() -> Self {
         Self {
             text: None,
+            text_used: None,
             events: None,
             main_record: None,
             callbacks: Vec::new(),
+            functions: Vec::new(),
+            registers: None,
         }
     }
 }
@@ -59,14 +87,13 @@ enum Callback<M: Machine> {
     },
 }
 
-/// The type a `__extern` signature names after its `>`.
-pub(super) fn extern_result_type(signature: &str) -> ValueType {
-    match signature.rsplit('>').next() {
-        Some("d") => ValueType::Double,
-        Some("s") => ValueType::Str,
-        Some("v") => ValueType::Unit,
-        _ => ValueType::Int,
-    }
+/// An argument on its way: what C gets, and the frame slot that holds the
+/// word for it.
+enum Argument {
+    Number(ForeignArg),
+    Text,
+    Struct(CStruct, u32),
+    Function(usize),
 }
 
 impl<M: Machine> Emitter<M> {
@@ -90,6 +117,56 @@ impl<M: Machine> Emitter<M> {
             other => unreachable!("no address is loaded into {other:?}"),
         };
         self.asm.shared().mov_data_addr(shared, cell);
+    }
+
+    /// The type a `__extern` signature names after its `>`.
+    pub(super) fn extern_result_type(&self, signature: &str) -> Option<ValueType> {
+        Some(match Signature::parse(signature)?.result {
+            CType::Record(name) => self.c_record(&name)?,
+            other => value_type(&other)?,
+        })
+    }
+
+    fn c_record(&self, name: &str) -> Option<ValueType> {
+        self.records
+            .iter()
+            .position(|record| record.usable && record.name == name)
+            .map(|index| ValueType::Record(index as u32))
+    }
+
+    /// How C lays out the record with this index.
+    fn c_struct(&self, record: u32, span: Span) -> Result<CStruct, Diagnostic> {
+        const LARGEST: u32 = 512;
+        let record = &self.records[record as usize];
+        let mut layout = CStruct::default();
+        for ((_, ty), declared) in record.fields.iter().zip(&record.declared) {
+            match (ty, CType::of_field(declared)) {
+                (_, Some(ty)) => {
+                    layout.add(&ty);
+                }
+                (ValueType::Record(inner), None) => {
+                    let inner = self.c_struct(*inner, span)?;
+                    layout.add_struct(&inner);
+                }
+                _ => {
+                    return Err(unsupported(
+                        span,
+                        &format!(
+                            "`{}` as a C structure, which holds numbers only",
+                            record.name
+                        ),
+                    ));
+                }
+            }
+        }
+        layout.finish();
+        if layout.leaves.is_empty() || layout.size > LARGEST {
+            return Err(unsupported(
+                span,
+                &format!("a C structure of the size of `{}`", record.name),
+            ));
+        }
+        Ok(layout)
     }
 
     fn text_buffer(&mut self) -> Address<M> {
@@ -221,35 +298,35 @@ impl<M: Machine> Emitter<M> {
         parameters: &[Expr],
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
-        if !self.asm.calls_libraries() {
-            return Err(unsupported(span, "`extern` on Linux on arm64"));
-        }
-        let (kinds, _) = signature.split_once('>').unwrap_or((signature, ""));
-        if kinds.len() != parameters.len() {
-            return Err(unsupported(span, "this foreign function"));
-        }
+        let signature = Signature::parse(signature)
+            .filter(|signature| signature.parameters.len() == parameters.len())
+            .ok_or_else(|| unsupported(span, "this foreign function"))?;
         let mark = self.open_temp_roots();
         // All arguments first: one of them may make a foreign call itself.
-        let mut slots = Vec::with_capacity(parameters.len());
-        for (kind, parameter) in kinds.chars().zip(parameters) {
-            let fits = match kind {
-                's' => matches!(
-                    self.expression(parameter)?,
-                    ValueType::Str | ValueType::Null
-                ),
-                'd' => self.present_expression(parameter)? == ValueType::Double,
-                _ => self.present_expression(parameter)? == ValueType::Int,
-            };
-            if !fits {
-                return Err(unsupported(parameter.span(), "this foreign argument"));
-            }
+        let mut arguments = Vec::with_capacity(parameters.len());
+        for (at, (ty, parameter)) in signature.parameters.iter().zip(parameters).enumerate() {
+            let variadic = signature.named.is_some_and(|named| at >= named);
+            let argument = self.emit_foreign_argument(ty, variadic, parameter)?;
             let slot = self.reserve_locals(8);
             self.store_slot(Reg::X0, slot);
-            if kind == 's' {
+            if matches!(argument, Argument::Text | Argument::Function(_)) {
                 self.emit_root_frame_slot(slot);
             }
-            slots.push((kind, slot));
+            arguments.push((argument, slot));
         }
+        // The structure that comes back.
+        let result = match &signature.result {
+            CType::Record(name) => {
+                let Some(ValueType::Record(record)) = self.c_record(name) else {
+                    return Err(unsupported(span, &format!("`{name}` as a C structure")));
+                };
+                let layout = self.c_struct(record, span)?;
+                let buffer = self.struct_buffer(&layout);
+                let returned = self.asm.convention().struct_result(&layout);
+                Some((record, returned, buffer))
+            }
+            _ => None,
+        };
         if let Some(cell) = self.foreign.main_record {
             self.asm.mutator_field_address(Reg::X0, 0);
             self.load_cell_address(Reg::X1, cell);
@@ -260,55 +337,475 @@ impl<M: Machine> Emitter<M> {
             self.emit_runtime_error("a foreign function can be called from the main thread only");
             self.asm.bind(main);
         }
-        let used = self.reserve_locals(8);
-        self.asm.mov_imm64(Reg::X0, 0);
-        self.store_slot(Reg::X0, used);
-        let threads = self.thread_routines();
-        self.asm.save_link();
-        for &(kind, slot) in &slots {
-            self.load_slot(Reg::X0, slot);
-            if kind == 's' {
-                self.emit_text_argument(used);
-            }
-            self.asm.push(Reg::X0);
-        }
-        let arguments: Vec<ForeignArg> = slots
+        let functions: Vec<(usize, u32)> = arguments
             .iter()
-            .map(|&(kind, _)| match kind {
-                'd' => ForeignArg::Double,
-                _ => ForeignArg::Word,
+            .filter_map(|(argument, slot)| match argument {
+                Argument::Function(function) => Some((*function, *slot)),
+                _ => None,
             })
             .collect();
+        let has_text = arguments
+            .iter()
+            .any(|(argument, _)| matches!(argument, Argument::Text));
+        let used = self.reserve_locals(8);
+        if has_text {
+            // A function that C calls can make a foreign call itself, while
+            // the strings of the one around it are still in use.
+            let cell = self.text_used();
+            self.load_cell_address(Reg::X1, cell);
+            self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
+            self.store_slot(Reg::X0, used);
+        }
+        let threads = self.thread_routines();
+        self.asm.save_link();
+        let mut passed = Vec::with_capacity(arguments.len() + 1);
+        if let Some((_, StructResult::Memory, buffer)) = &result
+            && matches!(
+                self.asm.convention(),
+                Convention::SystemV | Convention::Windows
+            )
+        {
+            self.asm.add_reg_imm(Reg::X0, Reg::X29, *buffer);
+            self.asm.push(Reg::X0);
+            passed.push(ForeignArg::Word(8));
+        }
+        let hidden = passed.len();
+        for (argument, slot) in arguments {
+            passed.push(match argument {
+                Argument::Number(kind) => {
+                    self.load_slot(Reg::X0, slot);
+                    kind
+                }
+                Argument::Text => {
+                    self.load_slot(Reg::X0, slot);
+                    self.emit_text_argument(used);
+                    ForeignArg::Word(8)
+                }
+                Argument::Struct(layout, buffer) => {
+                    self.asm.add_reg_imm(Reg::X0, Reg::X29, buffer);
+                    ForeignArg::Struct(layout)
+                }
+                Argument::Function(function) => {
+                    let entry = self.foreign.functions[function].entry;
+                    self.asm.branch(entry, BranchKind::FarAddress(Reg::X0));
+                    ForeignArg::Word(8)
+                }
+            });
+            self.asm.push(Reg::X0);
+        }
+        // What the functions given to C need, and what an outer call of the
+        // same function had there.
+        let mut outer = Vec::new();
+        for &(function, slot) in &functions {
+            let saved = self.reserve_locals(8);
+            let current = self.foreign.functions[function].current;
+            self.load_cell_address(Reg::X1, current);
+            self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
+            self.store_slot(Reg::X0, saved);
+            if self.gc_gen.is_some() {
+                self.asm.load_local(Reg::X0, slot); // the root cell
+            } else {
+                self.asm.add_reg_imm(Reg::X0, Reg::X29, slot);
+            }
+            self.asm.str_imm(Reg::X0, Reg::X1, 0);
+            outer.push((current, saved));
+        }
+        let mut text_before = None;
+        if !functions.is_empty() {
+            let registers = self.thread_registers();
+            self.asm.keep_thread_registers(registers);
+            if has_text {
+                let saved = self.reserve_locals(8);
+                let cell = self.text_used();
+                self.load_cell_address(Reg::X1, cell);
+                self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
+                self.store_slot(Reg::X0, saved);
+                self.load_slot(Reg::X0, used);
+                self.asm.str_imm(Reg::X0, Reg::X1, 0);
+                text_before = Some((cell, saved));
+            }
+        }
         if let Some(threads) = threads {
             self.asm.branch(threads.block, BranchKind::Link);
         }
         self.asm.foreign_call(&ForeignFunction {
             library,
             symbol,
-            arguments: &arguments,
+            arguments: &passed,
+            named: signature.named.map(|named| named + hidden),
+            returns: result
+                .as_ref()
+                .map(|(_, returned, buffer)| (returned.clone(), *buffer)),
         });
-        match signature.rsplit('>').next() {
-            // A C `int` is 32 bits; the rest of the register is anything.
-            Some("i") => self.asm.sxtw_reg(Reg::X0, Reg::X0),
-            Some("d") => self.asm.fmov_x_from_d(Reg::X0, 0),
-            Some("v") => self.asm.mov_imm64(Reg::X0, 0),
+        match &signature.result {
+            CType::Single => {
+                self.asm.fcvt_d_from_s(0, 0);
+                self.asm.fmov_x_from_d(Reg::X0, 0);
+            }
+            CType::Double => self.asm.fmov_x_from_d(Reg::X0, 0),
+            CType::Unit | CType::Record(_) => self.asm.mov_imm64(Reg::X0, 0),
             _ => {}
         }
-        for _ in 0..arguments.len() {
-            self.asm.add_sp_imm(16);
+        if !functions.is_empty() {
+            let registers = self.thread_registers();
+            self.asm.reload_thread_registers(registers);
         }
-        if let Some(threads) = threads {
+        self.asm.add_sp_imm(16 * passed.len() as u32);
+        if threads.is_some() || !functions.is_empty() {
             self.asm.push(Reg::X0);
-            self.asm.branch(threads.unblock, BranchKind::Link);
+            if let Some(threads) = threads {
+                self.asm.branch(threads.unblock, BranchKind::Link);
+            }
+            for (cell, saved) in outer.into_iter().chain(text_before) {
+                self.load_slot(Reg::X0, saved);
+                self.load_cell_address(Reg::X1, cell);
+                self.asm.str_imm(Reg::X0, Reg::X1, 0);
+            }
             self.asm.pop(Reg::X0);
         }
         self.asm.restore_link();
-        let result = extern_result_type(signature);
-        if result == ValueType::Str {
-            self.emit_string_at();
-        }
+        let ty = match (&signature.result, result) {
+            (_, Some((record, _, buffer))) => {
+                self.emit_record_from_struct(record, buffer, span)?;
+                ValueType::Record(record)
+            }
+            (CType::Text, _) => {
+                self.emit_string_at();
+                ValueType::Str
+            }
+            (number, _) => {
+                self.emit_extend(number);
+                value_type(number).ok_or_else(|| unsupported(span, "this foreign result"))?
+            }
+        };
         self.close_temp_roots(mark);
-        Ok(result)
+        Ok(ty)
+    }
+
+    /// Evaluate an argument. For a number the word to pass is in x0, for a
+    /// string or a function the value.
+    fn emit_foreign_argument(
+        &mut self,
+        ty: &CType,
+        variadic: bool,
+        parameter: &Expr,
+    ) -> Result<Argument, Diagnostic> {
+        let span = parameter.span();
+        let refused = || Err(unsupported(span, "this foreign argument"));
+        Ok(match ty {
+            CType::Text => match self.expression(parameter)? {
+                ValueType::Str | ValueType::Null => Argument::Text,
+                _ => return refused(),
+            },
+            CType::Record(_) => {
+                let ValueType::Record(record) = self.present_expression(parameter)? else {
+                    return refused();
+                };
+                let layout = self.c_struct(record, span)?;
+                let buffer = self.struct_buffer(&layout);
+                self.emit_struct_from_record(record, buffer, span)?;
+                Argument::Struct(layout, buffer)
+            }
+            CType::Function(parameters, result) => {
+                let is_name = matches!(parameter, Expr::Identifier { name, .. } if self.lookup(name).is_none());
+                let value = if is_name || matches!(parameter, Expr::Lambda { .. }) {
+                    self.emit_function_value(parameter)?
+                } else {
+                    self.expression(parameter)?
+                };
+                let ValueType::Closure(set) = value else {
+                    return refused();
+                };
+                Argument::Function(self.passed_function(set, parameters, result, span)?)
+            }
+            number => {
+                let found = self.present_expression(parameter)?;
+                if value_type(number) != Some(found) {
+                    return refused();
+                }
+                Argument::Number(match number {
+                    CType::Integer { bytes, .. } => ForeignArg::Word(*bytes),
+                    // C passes a `float` after `...` as a `double`.
+                    CType::Single if !variadic => {
+                        self.emit_single_bits();
+                        ForeignArg::Single
+                    }
+                    _ => ForeignArg::Double,
+                })
+            }
+        })
+    }
+
+    /// The Double in x0 as the bits of a C `float`.
+    fn emit_single_bits(&mut self) {
+        self.asm.fmov_d_from_x(0, Reg::X0);
+        self.asm.fcvt_s_from_d(0, 0);
+        self.asm.fmov_x_from_d(Reg::X0, 0);
+    }
+
+    /// The number in the low bytes of x0, where the others are anything, as a
+    /// whole word. Clobbers x1. Leaves floating point numbers alone.
+    fn emit_extend(&mut self, ty: &CType) {
+        let CType::Integer { bytes, signed } = *ty else {
+            return;
+        };
+        let unused = 64 - 8 * bytes;
+        match (bytes, signed) {
+            (8, _) => {}
+            (4, true) => self.asm.sxtw_reg(Reg::X0, Reg::X0),
+            _ => {
+                // Flipping the sign bit and taking it away again extends it.
+                let sign = 1_u64 << (8 * bytes - 1);
+                if signed {
+                    self.asm.mov_imm64(Reg::X1, sign);
+                    self.asm.add_reg(Reg::X0, Reg::X0, Reg::X1);
+                }
+                self.asm.lsl_imm(Reg::X0, Reg::X0, unused);
+                self.asm.lsr_imm(Reg::X0, Reg::X0, unused);
+                if signed {
+                    self.asm.sub_reg(Reg::X0, Reg::X0, Reg::X1);
+                }
+            }
+        }
+    }
+
+    /// Frame space for a structure. Whole words are written to it and read
+    /// from it at any of its offsets.
+    fn struct_buffer(&mut self, layout: &CStruct) -> u32 {
+        self.reserve_locals((layout.size + 8).next_multiple_of(8))
+    }
+
+    /// Write the fields of the record in x0 to the frame at `buffer`.
+    fn emit_struct_from_record(
+        &mut self,
+        record: u32,
+        buffer: u32,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let slot = self.reserve_locals(8);
+        self.store_slot(Reg::X0, slot);
+        self.emit_root_frame_slot(slot);
+        for (field, (offset, ty)) in self.c_fields(record, span)?.into_iter().enumerate() {
+            self.load_slot(Reg::X0, slot);
+            self.emit_gc_load_ptr(Reg::X0, 8 * field as u32);
+            let Some(ty) = ty else {
+                let ValueType::Record(inner) = self.records[record as usize].fields[field].1 else {
+                    unreachable!("a field without a C type is a record");
+                };
+                self.emit_struct_from_record(inner, buffer + offset, span)?;
+                continue;
+            };
+            self.emit_unbox_scalar();
+            if ty == CType::Single {
+                self.emit_single_bits();
+            }
+            self.asm.add_reg_imm(Reg::X1, Reg::X29, buffer + offset);
+            self.asm.str_imm(Reg::X0, Reg::X1, 0);
+        }
+        Ok(())
+    }
+
+    /// Make the record whose fields are in the frame at `buffer`, in x0.
+    fn emit_record_from_struct(
+        &mut self,
+        record: u32,
+        buffer: u32,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let fields = self.c_fields(record, span)?;
+        let count = fields.len();
+        for (field, (offset, ty)) in fields.into_iter().enumerate() {
+            if let Some(ty) = ty {
+                self.asm.add_reg_imm(Reg::X1, Reg::X29, buffer + offset);
+                self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
+                self.emit_number(&ty);
+                self.emit_box_scalar();
+            } else if let ValueType::Record(inner) = self.records[record as usize].fields[field].1 {
+                self.emit_record_from_struct(inner, buffer + offset, span)?;
+            }
+            self.push_rooted(Reg::X0);
+        }
+        self.emit_record_object(count);
+        Ok(())
+    }
+
+    /// The offset of each field, and its type if it is a number.
+    fn c_fields(&self, record: u32, span: Span) -> Result<Vec<(u32, Option<CType>)>, Diagnostic> {
+        let info = &self.records[record as usize];
+        let mut layout = CStruct::default();
+        info.fields
+            .iter()
+            .zip(&info.declared)
+            .map(|((_, ty), declared)| {
+                Ok(match (ty, CType::of_field(declared)) {
+                    (ValueType::Record(inner), None) => {
+                        (layout.add_struct(&self.c_struct(*inner, span)?), None)
+                    }
+                    (_, ty) => {
+                        let ty = ty.expect("`c_struct` accepted the record");
+                        (layout.add(&ty), Some(ty))
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// A number as C has it, in x0, as a value.
+    fn emit_number(&mut self, ty: &CType) {
+        if *ty == CType::Single {
+            self.asm.fmov_d_from_x(0, Reg::X0);
+            self.asm.fcvt_d_from_s(0, 0);
+            self.asm.fmov_x_from_d(Reg::X0, 0);
+        } else {
+            self.emit_extend(ty);
+        }
+    }
+
+    fn text_used(&mut self) -> Address<M> {
+        match self.foreign.text_used {
+            Some(cell) => cell,
+            None => *self.foreign.text_used.insert(self.asm.reserve_cells(1)),
+        }
+    }
+
+    fn thread_registers(&mut self) -> Address<M> {
+        match self.foreign.registers {
+            Some(cell) => cell,
+            None => *self
+                .foreign
+                .registers
+                .insert(self.asm.reserve_cells(THREAD_REGISTER_CELLS)),
+        }
+    }
+
+    /// The stub through which C calls function values of this type.
+    fn passed_function(
+        &mut self,
+        set: ClosureSet,
+        parameters: &[CType],
+        result: &CType,
+        span: Span,
+    ) -> Result<usize, Diagnostic> {
+        if let Some(known) = self.foreign.functions.iter().position(|known| {
+            known.set == set && known.parameters == parameters && known.result == *result
+        }) {
+            return Ok(known);
+        }
+        const FUNCTION: &str = "$function";
+        let name = |at: usize| format!("$argument{at}");
+        let mut params = vec![(FUNCTION.to_owned(), ValueType::Closure(set))];
+        for (at, ty) in parameters.iter().enumerate() {
+            let ty = value_type(ty).ok_or_else(|| unsupported(span, "this C function type"))?;
+            params.push((name(at), ty));
+        }
+        let ret = value_type(result).ok_or_else(|| unsupported(span, "this C function type"))?;
+        let arguments = (0..parameters.len())
+            .map(|at| crate::en_ident(&name(at), span))
+            .collect();
+        let mut body = crate::en_call(FUNCTION, arguments, span);
+        if ret == ValueType::Unit {
+            body = crate::en_block(vec![body, Expr::Unit { span }], span);
+        }
+        let number = self.foreign.functions.len();
+        let label = self.asm.new_label();
+        self.functions.push((
+            format!("$passed{number}"),
+            FunctionInfo {
+                label,
+                params,
+                lambda_params: Vec::new(),
+                dict_params: Vec::new(),
+                capture_params: Vec::new(),
+                global_params: Some(Vec::new()),
+                ret,
+                body,
+            },
+        ));
+        self.pending.push(self.functions.len() - 1);
+        let passed = PassedFunction {
+            set,
+            parameters: parameters.to_vec(),
+            result: result.clone(),
+            entry: self.asm.new_label(),
+            body: label,
+            current: self.asm.reserve_cells(1),
+        };
+        self.foreign.functions.push(passed);
+        Ok(number)
+    }
+
+    /// The function C calls for `function`.
+    fn emit_passed_function(&mut self, function: &PassedFunction<M>) {
+        let parameters: Vec<ForeignArg> = function
+            .parameters
+            .iter()
+            .map(|ty| match ty {
+                CType::Integer { bytes, .. } => ForeignArg::Word(*bytes),
+                CType::Single => ForeignArg::Single,
+                CType::Double => ForeignArg::Double,
+                _ => ForeignArg::Word(8),
+            })
+            .collect();
+        let threads = self.thread_routines();
+        let registers = self.thread_registers();
+        self.asm.bind(function.entry);
+        self.asm.enter_from_library(&parameters);
+        self.asm.reload_thread_registers(registers);
+        if let Some(threads) = threads {
+            self.asm.branch(threads.unblock, BranchKind::Link);
+        }
+        // A failure must not jump over the frames of the library.
+        if self.uses_attempt {
+            self.emit_innermost_address(Reg::X1);
+            self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
+        }
+        self.asm.push(Reg::X0);
+        self.emit_reset_recovery();
+
+        let given = self.asm.new_label();
+        self.load_cell_address(Reg::X1, function.current);
+        self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
+        self.asm.branch(given, BranchKind::CompareNonZero(Reg::X0));
+        self.emit_runtime_error("a library called a function after the call it was given to");
+        self.asm.bind(given);
+        if self.gc_gen.is_some() {
+            self.emit_cell_value(Reg::X0);
+        } else {
+            self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+        }
+        let mut rooted = Vec::with_capacity(1 + parameters.len());
+        self.push_argument(true, &mut rooted);
+        let count = parameters.len();
+        for (at, ty) in function.parameters.iter().enumerate() {
+            // Above are the later ones, the record and what is pushed now.
+            let from = 16 * (count - 1 - at + 1 + rooted.len()) as u32;
+            self.asm.add_reg_sp_imm(Reg::X1, 0);
+            self.asm.ldr_imm(Reg::X0, Reg::X1, from);
+            if *ty == CType::Text {
+                self.emit_string_at();
+            } else {
+                self.emit_number(ty);
+            }
+            self.push_argument(*ty == CType::Text, &mut rooted);
+        }
+        self.emit_call_with_pushed(function.body, &rooted);
+        if function.result == CType::Single {
+            self.emit_single_bits();
+        }
+
+        self.asm.pop(Reg::X2);
+        if self.uses_attempt {
+            self.emit_innermost_address(Reg::X1);
+            self.asm.str_imm(Reg::X2, Reg::X1, 0);
+        }
+        if let Some(threads) = threads {
+            self.asm.push(Reg::X0);
+            self.asm.branch(threads.block, BranchKind::Link);
+            self.asm.pop(Reg::X0);
+        }
+        self.asm.keep_thread_registers(registers);
+        let float = matches!(function.result, CType::Single | CType::Double);
+        self.asm.return_to_library(count, float);
     }
 
     /// Replace the string object in x0 (or null) by the address of a copy of
@@ -353,6 +850,9 @@ impl<M: Machine> Emitter<M> {
 
     /// The callbacks the program asked for, after its functions.
     pub(super) fn emit_foreign_callbacks(&mut self) {
+        for function in std::mem::take(&mut self.foreign.functions) {
+            self.emit_passed_function(&function);
+        }
         let callbacks = std::mem::take(&mut self.foreign.callbacks);
         let Some(queue) = self.foreign.events else {
             return;
@@ -369,4 +869,15 @@ impl<M: Machine> Emitter<M> {
             }
         }
     }
+}
+
+/// The type of a number of C, a `char *` or nothing as a value.
+fn value_type(ty: &CType) -> Option<ValueType> {
+    Some(match ty {
+        CType::Integer { .. } => ValueType::Int,
+        CType::Single | CType::Double => ValueType::Double,
+        CType::Text => ValueType::Str,
+        CType::Unit => ValueType::Unit,
+        CType::Record(_) | CType::Function(..) => return None,
+    })
 }

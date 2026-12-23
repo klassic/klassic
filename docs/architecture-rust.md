@@ -177,19 +177,26 @@ main program, so a `thread` inside another construct is refused.
 
 `extern` parses to a function whose body is `__extern(library, symbol,
 signature, arguments...)`. `generator_ffi.rs` emits the call, copying `String`
-arguments into a static area and telling the collector the thread is away;
-`Machine::foreign_call` follows the target's C calling convention. The imports
-go into the executable itself:
+arguments into a static area and telling the collector the thread is away.
+`foreign_abi.rs` knows the calling conventions: `Convention::plan` says into
+which register or stack slot each argument, or part of a structure, goes, and
+`Machine::foreign_call` moves it there. The imports go into the executable
+itself:
 
 - ELF: a program with an `extern` is dynamic (`write_dynamic_executable`:
   interpreter, `PT_DYNAMIC`, `GLOB_DAT` relocations). The C library owns FS,
-  so such a program keeps its thread record in GS. Others stay static.
+  so such a program on x86-64 keeps its thread record in GS. Others stay
+  static.
 - PE: one import descriptor per DLL.
 - Mach-O: one `LC_LOAD_DYLIB` per library, bound by ordinal.
 
-C never calls Klassic. A callback handed to a library is a stub that appends
-four words to a queue (`__eventCallback`, `__messageCallback`), which the
-program reads; `__handler` turns any `() => Unit` into one type that can be
+A function passed to C is a stub (`emit_passed_function`) that saves the
+registers of C, ends the state in which the thread is away and calls the
+function value, which the foreign call keeps rooted while it runs.
+
+The callbacks of a user interface are kept by the library, so they are stubs of
+another kind, which append four words to a queue that the program reads
+(`__eventCallback`, `__messageCallback`); `__handler` turns any `() => Unit` into one type that can be
 stored for it.
 
 ## Sockets
@@ -210,11 +217,20 @@ Windows and macOS look names up with `getaddrinfo`; on Linux `linux.kl` reads
 TLS is Klassic too, for the same reasons as sockets: no library for it is on
 every Linux system. `std.crypto` has the ciphers, X25519 and the checking of
 signatures, `std.x509` reads and judges certificates, and `std.tls` has the
-protocol. A connection of `std.net` can have a layer, four functions that read,
+protocol, 1.3 for both sides and 1.2 for clients. A connection of `std.net` can have a layer, functions that read,
 write, end and close; `std.tls` puts one there, so `std.http` does not see a
 difference. What a system has to supply is random bytes and its list of
 authorities. Windows does not have a complete list, so there `crypt32.dll`
 judges the chain (`stdlib/std/tls/windows.kl`).
+
+## Threads that wait for each other
+
+`std.concurrent` is Klassic on three more calls of `__net`: an atomic exchange
+of a word outside the managed heap, sleeping while such a word has a given
+value, and waking those that sleep there. The latter two are `futex` on Linux,
+`ulock_wait` and `ulock_wake` on macOS, and `WaitOnAddress` on Windows. A
+sleeping thread is outside managed execution, so the collector does not wait
+for it.
 
 ## Tests
 
