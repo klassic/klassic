@@ -671,11 +671,6 @@ pub(crate) trait Machine: Sized {
 
     // ---- C libraries
 
-    /// Whether the executable can import a library's functions.
-    fn calls_libraries(&self) -> bool {
-        true
-    }
-
     /// Called first of all for a program with `extern` declarations.
     fn use_foreign_libraries(&mut self) {}
 

@@ -70,7 +70,7 @@ builds.
 The two arm64 targets are one `Machine`, told by `prepare_for` which system it
 writes for. The collector there calls Darwin's library for threads and waiting;
 `os_linux.rs` has a routine of its own for each of those functions, so a Linux
-executable depends on nothing but the kernel.
+executable depends on nothing but the kernel, unless it has an `extern`.
 
 What differs between machines is stated in the trait: `push_group` lays saved
 registers out as the machine likes, `ATOMIC_TEMPORARIES` names registers only
@@ -183,7 +183,8 @@ go into the executable itself:
 
 - ELF: a program with an `extern` is dynamic (`write_dynamic_executable`:
   interpreter, `PT_DYNAMIC`, `GLOB_DAT` relocations). The C library owns FS,
-  so such a program keeps its thread record in GS. Others stay static.
+  so such a program keeps its thread record in GS on x86-64 (arm64 has it in
+  x28, and leaves the C library's thread pointer alone). Others stay static.
 - PE: one import descriptor per DLL.
 - Mach-O: one `LC_LOAD_DYLIB` per library, bound by ordinal.
 

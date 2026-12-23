@@ -41,7 +41,7 @@ const ALL: &[&[&str]] = &[
     &["--gc=legacy", "--gc-stress"],
 ];
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn calls_into_the_linux_libraries() {
     check("linux", ALL);

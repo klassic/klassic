@@ -1903,11 +1903,6 @@ impl Machine for Assembler {
 
     /// AAPCS64 as Darwin has it: integers in x0-x7, doubles in d0-d7, the
     /// rest in 8-byte slots of the stack.
-    /// A program for Linux on arm64 is static and depends on the kernel alone.
-    fn calls_libraries(&self) -> bool {
-        !self.linux
-    }
-
     const MAP_PRIVATE_ANONYMOUS: u64 = 0x1002;
     const ACCEPT_FLAGS: u64 = 0; // Linux has some: see `linux_select`
 
@@ -2044,6 +2039,7 @@ impl Machine for Assembler {
                 self.rodata,
                 &self.fixups,
                 self.bss_len as u64,
+                &self.imports,
             );
         }
         self.finish();

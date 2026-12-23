@@ -17,9 +17,6 @@ The string after `extern` names the library as the system's loader knows it:
 own name for the function, when it differs from yours. No C compiler or linker
 is involved: Klassic writes the import tables itself.
 
-Linux on arm64 does not have `extern` yet: a program that calls one does not
-build for it, and neither does one that opens a `std.gui` window.
-
 A library exists on one system only, so a program with an `extern` builds for
 any target and runs where its libraries are.
 
