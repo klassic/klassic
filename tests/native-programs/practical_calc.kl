@@ -1,0 +1,51 @@
+import std.list
+import std.result.{attempt}
+import std.string
+enum Expr {
+  case Num(v: Double)
+  case Bin(op: String, l: Expr, r: Expr)
+  case Neg(e: Expr)
+}
+record Parsed { e: Expr; rest: List<String> }
+def tokenize(s) = {
+  val out = Array#empty()
+  mutable i = 0
+  while(i < s.length()) {
+    val c = s.at(i)
+    if(c == " ") { i += 1 }
+    else if(c.matches("[0-9.]")) {
+      mutable j = i
+      while(j < s.length() && s.at(j).matches("[0-9.]")) { j += 1 }
+      out.push(s.substring(i, j))
+      i = j
+    } else { out.push(c); i += 1 }
+  }
+  out.toList()
+}
+def binary(ops, next) = (ts) => {
+  mutable left = next(ts)
+  while(!left.rest.isEmpty() && ops.contains(left.rest.head())) {
+    val op = left.rest.head()
+    val right = next(left.rest.tail())
+    left = #Parsed(Bin(op, left.e, right.e), right.rest)
+  }
+  left
+}
+def atom(ts) = ts match {
+  case ["-",...more] => { val p = atom(more); #Parsed(Neg(p.e), p.rest) }
+  case ["(",...more] => { val p = sum(more); #Parsed(p.e, p.rest.tail()) }
+  case [n,...more] => #Parsed(Num(String#parseDouble(n)), more)
+  case [] => throwError("unexpected end")
+}
+def throwError(m) = { assert(false); #Parsed(Num(0.0), []) }
+def term(ts) = binary(["*", "/"], atom)(ts)
+def sum(ts) = binary(["+", "-"], term)(ts)
+def eval(e) = e match {
+  case Num(v) => v
+  case Neg(x) => -eval(x)
+  case Bin("+", a, b) => eval(a) + eval(b)
+  case Bin("-", a, b) => eval(a) - eval(b)
+  case Bin("*", a, b) => eval(a) * eval(b)
+  case Bin(_, a, b) => eval(a) / eval(b)
+}
+foreach(s in ["1 + 2 * 3" "-(4 - 6) / 4" "2 *"]) println(attempt(() => eval(sum(tokenize(s)).e)))

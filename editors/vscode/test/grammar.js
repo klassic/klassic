@@ -48,6 +48,8 @@ async function main() {
   expect("xs match { case Some(v) => v }", "match", "keyword.control");
   expect('"a #{if(b) "c" else {d}} e"', "if", "keyword.control");
   expect('"a #{if(b) "c" else {d}} e"', "e", "string.quoted");
+  expect('"""a "b" #{if(c) d} e""" + 0b10', "if", "keyword.control");
+  expect('"""a "b" #{if(c) d} e""" + 0b10', "0b10", "constant.numeric");
   expect('"\\u3042"', "\\u3042", "constant.character.escape");
   expect("/* a /* b */ c */ val", "c", "comment.block");
   expect("/* a /* b */ c */ val", "val", "storage.type");

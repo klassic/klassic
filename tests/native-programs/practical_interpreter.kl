@@ -1,0 +1,28 @@
+import std.result
+// A small expression interpreter with environments and closures
+enum Term {
+  case Num(n: Int)
+  case Var(name: String)
+  case Lam(param: String, body: Term)
+  case App(f: Term, x: Term)
+  case Add(l: Term, r: Term)
+}
+enum Value { case IntV(n: Int); case Clo(param: String, body: Term, env: Map<String, Value>) }
+def eval(t, env) = t match {
+  case Num(n) => Ok(IntV(n))
+  case Var(x) => if(env.containsKey(x)) Ok(env[x]) else Err("unbound #{x}")
+  case Lam(p, b) => Ok(Clo(p, b, env))
+  case App(f, x) => eval(f, env) match {
+    case Ok(Clo(p, b, e)) => eval(x, env) match { case Ok(v) => eval(b, e.put(p, v)); case Err(m) => Err(m) }
+    case Ok(_) => Err("not a function")
+    case Err(m) => Err(m)
+  }
+  case Add(l, r) => (eval(l, env), eval(r, env)) match {
+    case (Ok(IntV(a)), Ok(IntV(b))) => Ok(IntV(a + b))
+    case (Err(m), _) => Err(m)
+    case (_, Err(m)) => Err(m)
+    case _ => Err("not a number")
+  }
+}
+println(eval(App(App(Lam("x", Lam("y", Add(Var("x"), Var("y")))), Num(3)), Num(4)), %[]))
+println(eval(Var("q"), %[]))

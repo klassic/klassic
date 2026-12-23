@@ -1,0 +1,24 @@
+// Conway's life on a grid, arrays and strings.
+import std.list
+def parse(text) = Array#fromList(text.split("\n").map((l) => Array#fromList(l.split("").map((c) => c == "#"))))
+def neighbours(g, r, c) = {
+  mutable n = 0
+  foreach(dr in [-1, 0, 1]) foreach(dc in [-1, 0, 1]) {
+    val y = r + dr
+    val x = c + dc
+    if((dr != 0 || dc != 0) && y >= 0 && y < g.size() && x >= 0 && x < g[0].size() && g[y][x]) n += 1
+  }
+  n
+}
+def step(g) = Array#fromList(range(0, g.size()).map((r) => Array#fromList(range(0, g[r].size()).map((c) => {
+  val n = neighbours(g, r, c)
+  n == 3 || (g[r][c] && n == 2)
+}))))
+def show(g) = g.toList().map((row) => row.toList().map((x) => if(x) "#" else ".").join("")).join("\n")
+mutable g = parse(""".....
+..#..
+..#..
+..#..
+.....""")
+foreach(i in range(0, 2)) { println(show(g)); println(""); g = step(g) }
+println(show(g))

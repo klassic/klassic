@@ -22,13 +22,25 @@ use crate::expr_walk::map_children;
 /// calls for operations on the types the backends do not know.
 /// `klassicBuiltinTake` / `klassicBuiltinLast` are not lowered builtins: the
 /// AArch64 backend's own desugaring of `StandardInput#lines` and
-/// `FileInput#lines` calls them. It calls `klassicBuiltinReplaceAll` for a
+/// `FileInput#lines` calls them, and `klassicBuiltinConcat` for `+`
+/// between lists, `klassicBuiltinFrom` for `xs[i]`, and `klassicBuiltinPairs`
+/// and `klassicBuiltinCharacters` for a `foreach` over a map or a string. It calls `klassicBuiltinReplaceAll` for a
 /// `replaceAll` whose pattern is, or may be, the one that is not literal, and
 /// `klassicBuiltinSortNames` for `Dir#list`.
 pub const HELPERS: &str = r#"
 def klassicBuiltinTakeOnto(xs, n, acc) = if((n <= 0)) acc else if(isEmpty(xs)) acc else klassicBuiltinTakeOnto(tail(xs), n - 1, cons(head(xs))(acc))
 
 def klassicBuiltinTake(xs, n) = foldLeft(klassicBuiltinTakeOnto(xs, n, []))([])((acc, x) => cons(x)(acc))
+
+def klassicBuiltinConcat(xs, ys) = if(isEmpty(xs)) ys else if(isEmpty(ys)) xs else foldLeft(foldLeft(xs)([])((acc, x) => cons(x)(acc)))(ys)((acc, x) => cons(x)(acc))
+
+def klassicBuiltinPairsOnto(ks, vs, acc) = if(isEmpty(ks)) acc else klassicBuiltinPairsOnto(tail(ks), tail(vs), cons(__Tuple2(head(ks), head(vs)))(acc))
+
+def klassicBuiltinPairs(m) = foldLeft(klassicBuiltinPairsOnto(Map#keys(m), Map#values(m), []))([])((acc, x) => cons(x)(acc))
+
+def klassicBuiltinCharacters(s) = if(isEmptyString(s)) [] else split(s, "")
+
+def klassicBuiltinFrom(xs, i) = if(i < 0) [] else if(i == 0 || isEmpty(xs)) xs else klassicBuiltinFrom(tail(xs), i - 1)
 
 def klassicBuiltinLast(xs) = if(isEmpty(tail(xs))) head(xs) else klassicBuiltinLast(tail(xs))
 

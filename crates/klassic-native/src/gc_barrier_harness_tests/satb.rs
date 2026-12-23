@@ -226,6 +226,36 @@ fn reusing_an_old_extent_triggers_an_old_mark_without_moving_the_frontier() {
     assert_eq!(output.get("pressure_after"), 1);
 }
 
+/// The pool is filled and a relocation is open when a large allocation
+/// arrives. The allocation closes that phase itself, which opens a
+/// reclamation job; it has to finish the job to take the extent instead
+/// of moving the Old frontier.
+#[test]
+fn a_large_allocation_that_closes_a_phase_still_reaches_a_filled_pool() {
+    const BYTES: u64 = HEAP_PAGE_BYTES * 2 + 64;
+    fn probe(g: &mut X64Runtime, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, BYTES, A);
+        h.report("dead", |h| h.value(Src::Raw(A)));
+        h.alloc(1, BYTES, B);
+        h.root(B);
+        h.mark_start();
+        h.drain_marks();
+        emit_collection(h.g, &h.l);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        emit_collection(h.g, &h.l);
+        h.alloc(1, BYTES, C);
+        h.report("reused_at", |h| h.value(Src::Raw(C)));
+        h.report_counter("reused", Counter::OldReusedAllocations);
+        h.report_counter("full", Counter::FullCollections);
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("reused"), 1);
+    assert_eq!(output.get("reused_at"), output.get("dead"));
+    assert_eq!(output.get("full"), 0);
+}
+
 #[test]
 fn a_dead_old_extent_can_supply_three_smaller_allocations() {
     const HEADER: u64 = size_of::<ObjectHeader>() as u64;

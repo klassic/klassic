@@ -174,6 +174,32 @@ struct TypeClassInfo {
 struct Constraint {
     class_name: String,
     arguments: Vec<Type>,
+    /// Where a method is called that the receiver's type has to have
+    /// (`open_methods`); `None` for a type class.
+    origin: Option<Origin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Origin {
+    span: Span,
+    /// Whether the constraint came with a function that is used at `span`,
+    /// rather than from a method call there.
+    instantiated: bool,
+}
+
+impl Constraint {
+    fn of_class(class_name: &str, arguments: Vec<Type>) -> Self {
+        Self {
+            class_name: class_name.to_string(),
+            arguments,
+            origin: None,
+        }
+    }
+
+    /// What stands in for a constraint that has been dealt with.
+    fn settled() -> Self {
+        Self::of_class("", Vec::new())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,11 +229,18 @@ struct TypeChecker {
     current_module: Option<String>,
     next_var: u32,
     substitutions: HashMap<GenericVar, Type>,
+    /// The declared record that a type with an open row turned out to be, by
+    /// the variable at the end of the row.
+    records_behind_rows: HashMap<u32, Type>,
     /// Constraints inferred from arithmetic operators on still-unresolved
     /// type variables (built-in `Num` / `Plus` classes). They are drained
     /// into a `def`'s generalized signature, or defaulted to `Int` for
     /// vars that never become generalizable.
     inferred_constraints: Vec<Constraint>,
+    /// How many arguments the field access inferred next is called with.
+    called_with: Option<usize>,
+    /// How many scopes are around the declarations of the program.
+    top_level_scopes: usize,
     inferred_locals: Option<Vec<(String, Span, Type)>>,
     /// When set, every reference to a bound name records its instantiated
     /// type here (with the top-level `def` it appears in), for
@@ -248,6 +281,10 @@ struct RecordedUse {
     /// Whether the name carries type class constraints. Such a use is
     /// reported only at a sized numeric type; the backends expand the others.
     constrained: bool,
+    /// Whether it calls methods of a value whose type each use decides.
+    open_methods: bool,
+    /// Whether the name stands for a parameter or a variable of a function.
+    local: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -332,6 +369,9 @@ fn dispatch_key_for_type(ty: &Type) -> Option<String> {
 /// The type of mutable arrays, which the prelude declares.
 const ARRAY: &str = "Array";
 
+/// The name under which reading `x[i]` is required of a type that is open.
+const INDEX: &str = "[]";
+
 /// (receiver type constructor, method name) -> the method per receiver
 /// annotation it was declared for, in declaration order.
 type ExtensionMethods = HashMap<(String, String), Vec<(String, StoredType)>>;
@@ -392,8 +432,10 @@ mod check_order;
 mod isolated;
 mod method_calls;
 mod notes;
+mod open_methods;
 pub use method_calls::arrange_method_calls;
 pub use notes::{Member, ProgramNotes, TypeNote, program_notes};
+pub use numeric::read_tuple_part;
 /// Check one standalone translation unit with only builtins, restoring the
 /// caller's REPL/module registries on success, error or unwind.
 pub fn typecheck_program_isolated(expr: &Expr) -> Result<(), Diagnostic> {
@@ -421,6 +463,11 @@ pub struct FunctionUse {
     pub generic_at_sized_type: bool,
     /// Whether its type carries type class constraints.
     pub constrained: bool,
+    /// Whether it calls methods of a value whose type each use decides.
+    pub open_methods: bool,
+    /// Whether the name stands for a parameter or a variable of a function,
+    /// which can have the name of a top-level `def`.
+    pub local: bool,
 }
 
 /// Every use of a function or extension method at concrete types.
@@ -841,9 +888,18 @@ impl TypeChecker {
                         .iter()
                         .map(|t| rewrite_var_ids(t, &type_map, &row_map))
                         .collect(),
+                    origin: c.origin.clone(),
                 })
                 .collect(),
         }
+    }
+
+    /// Whether a function around the current place declares `name`.
+    fn is_local(&self, name: &str) -> bool {
+        self.scopes
+            .iter()
+            .rposition(|scope| scope.contains_key(name))
+            .is_some_and(|at| at >= self.top_level_scopes)
     }
 
     fn lookup(&self, name: &str) -> Option<&Binding> {
@@ -1111,7 +1167,10 @@ impl TypeChecker {
                 name.clone(),
                 args.iter().map(|arg| self.resolve(arg)).collect(),
             ),
-            Type::StructuralRecord(row) => Type::StructuralRecord(Box::new(self.resolve(row))),
+            Type::StructuralRecord(row) => match self.record_behind_row(row) {
+                Some(record) => self.resolve(record),
+                None => Type::StructuralRecord(Box::new(self.resolve(row))),
+            },
             Type::RowExtend(label, field, rest) => Type::RowExtend(
                 label.clone(),
                 Box::new(self.resolve(field)),
@@ -1119,6 +1178,37 @@ impl TypeChecker {
             ),
             other => other.clone(),
         }
+    }
+
+    /// The declared record a structural type has met, if any: a function that
+    /// only asks for a field is used with that record, not with its fields.
+    fn record_behind_row(&self, row: &Type) -> Option<&Type> {
+        let mut row = row;
+        loop {
+            row = match row {
+                Type::RowExtend(_, _, rest) => rest,
+                Type::RowVar(id) => match self.records_behind_rows.get(id) {
+                    Some(record) => return Some(record),
+                    None => self.substitutions.get(&GenericVar::Row(*id))?,
+                },
+                _ => return None,
+            };
+        }
+    }
+
+    /// What the structural type with the row `row`, as it was before it met
+    /// the record `name`, is from now on: that record, when the row was open.
+    fn record_met_by_row(&mut self, row: &Type, name: String, args: Vec<Type>) -> Type {
+        let mut tail = row;
+        while let Type::RowExtend(_, _, rest) = tail {
+            tail = rest;
+        }
+        let Type::RowVar(id) = tail else {
+            return Type::StructuralRecord(Box::new(self.resolve(row)));
+        };
+        let record = Type::Record(name, args);
+        self.records_behind_rows.insert(*id, record.clone());
+        record
     }
 
     fn bind_var(&mut self, var: GenericVar, ty: Type) {
@@ -1235,6 +1325,7 @@ impl TypeChecker {
                 .iter()
                 .map(|argument| self.resolve(argument))
                 .collect(),
+            origin: constraint.origin.clone(),
         }
     }
 
@@ -1354,10 +1445,11 @@ impl TypeChecker {
                     .structural_row_for_record_type(&name, &args)
                     .ok_or_else(|| type_error(span, format!("unknown record `{name}`")))?;
                 self.unify(
-                    Type::StructuralRecord(left),
+                    Type::StructuralRecord(left.clone()),
                     Type::StructuralRecord(Box::new(row)),
                     span,
-                )
+                )?;
+                Ok(self.record_met_by_row(&left, name, args))
             }
             (Type::Record(name, args), Type::StructuralRecord(right)) => {
                 let row = self
@@ -1365,9 +1457,10 @@ impl TypeChecker {
                     .ok_or_else(|| type_error(span, format!("unknown record `{name}`")))?;
                 self.unify(
                     Type::StructuralRecord(Box::new(row)),
-                    Type::StructuralRecord(right),
+                    Type::StructuralRecord(right.clone()),
                     span,
-                )
+                )?;
+                Ok(self.record_met_by_row(&right, name, args))
             }
             (Type::StructuralRecord(left), Type::StructuralRecord(right)) => {
                 let row = self.unify(*left, *right, span)?;
@@ -1573,10 +1666,11 @@ impl TypeChecker {
                     .structural_row_for_record_type(&name, &args)
                     .ok_or_else(|| type_error(span, format!("unknown record `{name}`")))?;
                 self.enforce_assignable(
-                    Type::StructuralRecord(expected_row),
+                    Type::StructuralRecord(expected_row.clone()),
                     Type::StructuralRecord(Box::new(actual_row)),
                     span,
-                )
+                )?;
+                Ok(self.record_met_by_row(&expected_row, name, args))
             }
             (Type::Record(name, args), Type::StructuralRecord(actual_row)) => {
                 let expected_row = self
@@ -1584,9 +1678,10 @@ impl TypeChecker {
                     .ok_or_else(|| type_error(span, format!("unknown record `{name}`")))?;
                 self.enforce_assignable(
                     Type::StructuralRecord(Box::new(expected_row)),
-                    Type::StructuralRecord(actual_row),
+                    Type::StructuralRecord(actual_row.clone()),
                     span,
-                )
+                )?;
+                Ok(self.record_met_by_row(&actual_row, name, args))
             }
             (Type::StructuralRecord(left), Type::StructuralRecord(right)) => {
                 let row = self.enforce_assignable(*left, *right, span)?;
@@ -1751,6 +1846,8 @@ impl TypeChecker {
                     ty,
                     generic,
                     constrained,
+                    open_methods,
+                    local,
                 } = usage;
                 let mut ty = self.resolve(&ty);
                 let result_unknown = match &ty {
@@ -1785,12 +1882,15 @@ impl TypeChecker {
                     result_unknown,
                     generic_at_sized_type: sized,
                     constrained,
+                    open_methods,
+                    local,
                 })
             })
             .collect()
     }
 
     fn infer_program(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
+        self.top_level_scopes = self.scopes.len();
         match expr {
             Expr::Block { expressions, span } => {
                 self.predeclare_proofs(expressions);
@@ -1887,7 +1987,11 @@ impl TypeChecker {
     /// variable became concrete must satisfy its class; an unresolved
     /// variable is ambiguous and defaults to `Int`.
     fn settle_inferred_constraints(&mut self, span: Span) -> Result<(), Diagnostic> {
-        let pending = std::mem::take(&mut self.inferred_constraints);
+        self.solve_open_methods()?;
+        let (methods, pending): (Vec<_>, Vec<_>) = std::mem::take(&mut self.inferred_constraints)
+            .into_iter()
+            .partition(Constraint::is_method);
+        self.inferred_constraints = methods;
         for constraint in pending {
             let resolved = self.resolve_constraint(&constraint);
             let vars = free_vars_in_constraints(std::slice::from_ref(&resolved));
@@ -1901,6 +2005,9 @@ impl TypeChecker {
                 }
             }
         }
+        // A receiver that is still open belongs to code that never runs.
+        self.settle_open_methods()?;
+        self.inferred_constraints.clear();
         Ok(())
     }
 
@@ -1917,8 +2024,39 @@ impl TypeChecker {
         mut constraints: Vec<Constraint>,
         span: Span,
     ) -> Result<(Type, Vec<GenericVar>, Vec<Constraint>), Diagnostic> {
-        let inferred = self.inferred_constraints.split_off(since);
-        let candidate = self.generalize_signature(final_type, &constraints);
+        self.solve_open_methods()?;
+        let (mut methods, inferred): (Vec<_>, Vec<_>) = self
+            .inferred_constraints
+            .split_off(since)
+            .iter()
+            .map(|constraint| self.resolve_constraint(constraint))
+            .partition(Constraint::is_method);
+        methods.extend(constraints.iter().cloned());
+        let mut candidate = self.generalize_signature(final_type, &methods);
+        methods.retain(Constraint::is_method);
+        // A method called on something from outside leaves the types of the
+        // call open until that is known, so they cannot vary from use to use.
+        let mut held = Vec::new();
+        for constraint in &self.inferred_constraints {
+            if constraint.is_method() {
+                held.extend(free_vars_in_constraints(&[
+                    self.resolve_constraint(constraint)
+                ]));
+            }
+        }
+        candidate.retain(|var| !held.contains(var));
+        while let Some(at) = methods.iter().position(|constraint| {
+            free_vars_in_constraints(std::slice::from_ref(constraint))
+                .iter()
+                .any(|var| !candidate.contains(var))
+        }) {
+            let constraint = methods.remove(at);
+            let vars = free_vars_in_constraints(std::slice::from_ref(&constraint));
+            candidate.retain(|var| !vars.contains(var));
+            held.extend(vars);
+            self.inferred_constraints.push(constraint);
+        }
+        constraints.extend(methods);
         for constraint in inferred {
             let resolved = self.resolve_constraint(&constraint);
             let vars = free_vars_in_constraints(std::slice::from_ref(&resolved));
@@ -1933,7 +2071,8 @@ impl TypeChecker {
             }
         }
         let resolved_final = self.resolve(final_type);
-        let generalized = self.generalize_signature(&resolved_final, &constraints);
+        let mut generalized = self.generalize_signature(&resolved_final, &constraints);
+        generalized.retain(|var| !held.contains(var));
         Ok((resolved_final, generalized, constraints))
     }
 
@@ -2005,8 +2144,9 @@ impl TypeChecker {
                 // than rejected, so storing a polymorphic constrained
                 // function in a `val` and calling it later still works.
                 let (ty, constraints) = self.instantiate_binding_signature(&binding);
+                self.require_methods(&constraints, span);
                 for constraint in constraints {
-                    if !self.inferred_constraints.contains(&constraint) {
+                    if !constraint.is_method() && !self.inferred_constraints.contains(&constraint) {
                         self.inferred_constraints.push(constraint);
                     }
                 }
@@ -2018,7 +2158,10 @@ impl TypeChecker {
             let adopted = self.adopt_stored_type(&stored);
             Ok(self.instantiate_stored_type(&adopted))
         } else {
-            Err(type_error(span, format!("undefined variable `{name}`")))
+            Err(type_error(
+                span,
+                format!("undefined variable `{name}`{}", import_hint(name)),
+            ))
         }
     }
 
@@ -2062,6 +2205,10 @@ impl TypeChecker {
                     .lookup(name)
                     .is_some_and(|binding| !binding.generalized_vars.is_empty());
                 let ty = self.infer_identifier(name, *span)?;
+                let local = self.is_local(name);
+                let open_methods = self
+                    .lookup(name)
+                    .is_some_and(|binding| binding.constraints.iter().any(Constraint::is_method));
                 if let Some(uses) = &mut self.function_uses
                     && !self.in_extension
                     && matches!(ty, Type::Function(_, _))
@@ -2073,6 +2220,8 @@ impl TypeChecker {
                         ty: ty.clone(),
                         generic,
                         constrained: false,
+                        open_methods,
+                        local,
                     });
                 }
                 if self.lookup(name).is_none_or(|binding| binding.builtin) {
@@ -2444,6 +2593,8 @@ impl TypeChecker {
                         ty: final_type.clone(),
                         generic: !*mutable,
                         constrained: false,
+                        open_methods: false,
+                        local: false,
                     });
                 }
                 self.declare(
@@ -2638,10 +2789,7 @@ impl TypeChecker {
                     klassic_syntax::UnaryOp::Plus | klassic_syntax::UnaryOp::Minus => {
                         match self.resolve(&inner) {
                             Type::Var(id) => {
-                                let constraint = Constraint {
-                                    class_name: "Num".to_string(),
-                                    arguments: vec![Type::Var(id)],
-                                };
+                                let constraint = Constraint::of_class("Num", vec![Type::Var(id)]);
                                 if !self.inferred_constraints.contains(&constraint) {
                                     self.inferred_constraints.push(constraint);
                                 }
@@ -2690,6 +2838,11 @@ impl TypeChecker {
                         }
                         let unified = self.unify(left.clone(), right.clone(), *span)?;
                         match self.resolve(&unified) {
+                            // `+` puts one list behind another.
+                            Type::List(element) if matches!(op, BinaryOp::Add) => {
+                                self.require_same_numbers(&left, &right, *span)?;
+                                Ok(Type::List(element))
+                            }
                             // Operands stay an unresolved variable: instead of
                             // eagerly defaulting to Int, record an operator
                             // constraint so the enclosing `def` generalizes over
@@ -2700,10 +2853,8 @@ impl TypeChecker {
                                 } else {
                                     "Num"
                                 };
-                                let constraint = Constraint {
-                                    class_name: class_name.to_string(),
-                                    arguments: vec![Type::Var(id)],
-                                };
+                                let constraint =
+                                    Constraint::of_class(class_name, vec![Type::Var(id)]);
                                 if !self.inferred_constraints.contains(&constraint) {
                                     self.inferred_constraints.push(constraint);
                                 }
@@ -2771,6 +2922,7 @@ impl TypeChecker {
                     && !binding.constraints.is_empty()
                 {
                     let (callee_type, constraints) = self.instantiate_binding_signature(&binding);
+                    let local = self.is_local(name);
                     if let Some(uses) = &mut self.function_uses
                         && !self.in_extension
                     {
@@ -2780,13 +2932,29 @@ impl TypeChecker {
                             span: callee.span(),
                             ty: callee_type.clone(),
                             generic: true,
-                            constrained: true,
+                            constrained: constraints
+                                .iter()
+                                .any(|constraint| !constraint.is_method()),
+                            open_methods: constraints.iter().any(Constraint::is_method),
+                            local,
                         });
                     }
                     let result =
                         self.infer_constrained_call(callee_type, arguments, *span, noun)?;
+                    self.require_methods(&constraints, *span);
+                    self.solve_open_methods()?;
                     self.ensure_constraints_satisfied(&constraints, *span)?;
-                    return Ok(result);
+                    // What the call leaves open is up to the function around it.
+                    for constraint in &constraints {
+                        let open = self.resolve_constraint(constraint);
+                        if !open.is_method()
+                            && open.arguments.iter().any(|ty| matches!(ty, Type::Var(_)))
+                            && !self.inferred_constraints.contains(&open)
+                        {
+                            self.inferred_constraints.push(open);
+                        }
+                    }
+                    return Ok(self.resolve(&result));
                 }
                 // `assertResult(5)(x)`: the two sides are equals, so a literal
                 // on either takes the type of the other.
@@ -2819,13 +2987,23 @@ impl TypeChecker {
                     }
                     return Ok(Type::Int64);
                 }
+                if matches!(callee.as_ref(), Expr::FieldAccess { .. }) {
+                    self.called_with = Some(arguments.len());
+                }
                 let callee_type = self.infer_expr(callee)?;
+                if let (Expr::Identifier { name, .. }, [indexed, at]) =
+                    (callee.as_ref(), arguments.as_slice())
+                    && name == "Array#get"
+                {
+                    return self.infer_index(callee_type, indexed, at, *span);
+                }
                 if let Some(result) =
                     self.infer_arranged_call(expr, callee, &callee_type, arguments)?
                 {
                     return Ok(result);
                 }
                 let result = self.infer_call(callee_type, arguments, *span, noun)?;
+                self.solve_open_methods()?;
                 self.refine_numeric_call(callee, arguments, result, *span)
             }
             Expr::FieldAccess {
@@ -2833,6 +3011,7 @@ impl TypeChecker {
                 field,
                 span,
             } => {
+                let called_with = self.called_with.take();
                 // `M.member` where `M` is an aliased module import: the
                 // import declared `M#member` bindings, so dot access on
                 // an otherwise-unbound identifier resolves through them
@@ -2845,103 +3024,21 @@ impl TypeChecker {
                 }
                 let target_type = self.infer_expr(target)?;
                 self.note_members(*span, &target_type);
-                self.select_method(None);
-                if let Some(method_type) = self.builtin_value_method_type(&target_type, field) {
-                    return Ok(method_type);
-                }
-                if let Some(method_type) =
-                    self.user_extension_method_type(&target_type, field, *span)
+                if let Some(arguments) = called_with
+                    && let Some(method_type) =
+                        self.open_method_type(&target_type, field, arguments, *span)?
                 {
-                    self.select_method(Some((&target_type, field)));
-                    if self.function_uses.is_some()
-                        && !self.in_extension
-                        && let Type::Function(params, result) = &method_type
-                    {
-                        let params = std::iter::once(target_type).chain(params.iter().cloned());
-                        self.method_uses.push(RecordedUse {
-                            enclosing_def: self.current_top_level_def.clone(),
-                            name: field.clone(),
-                            span: *span,
-                            ty: Type::Function(params.collect(), result.clone()),
-                            generic: true,
-                            constrained: false,
-                        });
-                    }
+                    self.select_method(None);
                     return Ok(method_type);
                 }
-                match self.resolve(&target_type) {
-                    Type::Record(name, args) => self
-                        .lookup_record_field_type(&name, &args, field)
-                        .ok_or_else(|| {
-                            type_error(
-                                *span,
-                                format!("record `{name}` does not have a `{field}` field"),
-                            )
-                        }),
-                    Type::StructuralRecord(row) => {
-                        let field_type = self.fresh_var();
-                        let row_tail = self.fresh_row_var();
-                        let expected = Type::StructuralRecord(Box::new(Type::RowExtend(
-                            field.clone(),
-                            Box::new(field_type.clone()),
-                            Box::new(row_tail),
-                        )));
-                        let _ = self.unify(Type::StructuralRecord(row), expected, *span)?;
-                        Ok(self.resolve(&field_type))
-                    }
-                    Type::Named(name) => self
-                        .lookup_record_field_type(&name, &[], field)
-                        .ok_or_else(|| {
-                            type_error(
-                                *span,
-                                format!("record `{name}` does not have a `{field}` field"),
-                            )
-                        }),
-                    Type::Dynamic | Type::Null | Type::Var(_) | Type::RowVar(_) => {
-                        let field_type = self.fresh_var();
-                        let row_tail = self.fresh_row_var();
-                        let expected = Type::StructuralRecord(Box::new(Type::RowExtend(
-                            field.clone(),
-                            Box::new(field_type.clone()),
-                            Box::new(row_tail),
-                        )));
-                        let _ = self.unify(target_type, expected, *span)?;
-                        Ok(self.resolve(&field_type))
-                    }
-                    other => Err(type_error(
-                        *span,
-                        match stdlib_module_defining(field) {
-                            // The evaluator loads every stdlib module, so a
-                            // program that runs can still fail to compile with
-                            // the same source: the native path only sees the
-                            // modules it was told to import. Saying where the
-                            // name lives covers that and the plain typo.
-                            Some((module, true)) => format!(
-                                "no method or field `{}` on {} -- `{module}` defines a function \
-                                 `{}`, not a method; call it as `{}(value, ...)` after \
-                                 `import {module}`",
-                                field,
-                                display_type(&other),
-                                field,
-                                field
-                            ),
-                            Some((module, false)) => format!(
-                                "no method or field `{}` on {} -- `{module}` defines a `{}`, \
-                                 so check the receiver's type and that `import {module}` is there",
-                                field,
-                                display_type(&other),
-                                field
-                            ),
-                            None => {
-                                format!(
-                                    "no method or field `{}` on {}",
-                                    field,
-                                    display_type(&other)
-                                )
-                            }
-                        },
-                    )),
+                if tuple_position(field).is_some()
+                    && matches!(self.resolve(&target_type), Type::Var(_))
+                {
+                    let part = self.fresh_var();
+                    self.require_member(target_type, field, part.clone(), *span);
+                    return Ok(part);
                 }
+                self.member_type(&target_type, field, *span, true)
             }
             Expr::ExitTarget { kind, body, .. } => {
                 let target = match kind {
@@ -3062,6 +3159,21 @@ impl TypeChecker {
                 let element_type = match self.resolve(&iterable_type) {
                     Type::List(inner) | Type::Set(inner) => *inner,
                     Type::Enum(name, args) if name == ARRAY && args.len() == 1 => args[0].clone(),
+                    Type::Map(key, value) => Type::Enum("__Tuple2".to_string(), vec![*key, *value]),
+                    Type::String => Type::String,
+                    other
+                        if other.is_numeric()
+                            || matches!(other, Type::Bool | Type::Unit | Type::Function(..)) =>
+                    {
+                        return Err(type_error(
+                            iterable.span(),
+                            format!(
+                                "`foreach` walks a list, an array, a set, a map or a string, \
+                                 but this is {}",
+                                display_type(&other)
+                            ),
+                        ));
+                    }
                     _ => Type::Dynamic,
                 };
                 self.push_scope();
@@ -3099,6 +3211,63 @@ impl TypeChecker {
         } else {
             "function"
         }
+    }
+
+    /// `x[i]`, which reads from an array unless `x` is known to be a list, a
+    /// map or a string.
+    fn infer_index(
+        &mut self,
+        of_array: Type,
+        indexed: &Expr,
+        at: &Expr,
+        span: Span,
+    ) -> Result<Type, Diagnostic> {
+        let indexed_type = self.infer_expr(indexed)?;
+        self.solve_open_methods()?;
+        let read = if matches!(self.resolve(&indexed_type), Type::Var(_)) {
+            let read = Type::Function(vec![self.fresh_var()], Box::new(self.fresh_var()));
+            self.require_member(indexed_type, INDEX, read.clone(), span);
+            read
+        } else {
+            // What `Array#get` is here is recorded with the rest.
+            if let (Type::Function(params, result), Type::Enum(..)) =
+                (self.resolve(&of_array), self.resolve(&indexed_type))
+                && let [array, position] = params.as_slice()
+            {
+                self.enforce_assignable(array.clone(), indexed_type, span)?;
+                Type::Function(vec![position.clone()], result)
+            } else {
+                self.index_type(&indexed_type, span)?
+            }
+        };
+        if let Type::Function(params, answer) = read {
+            self.check_call_argument(params[0].clone(), at)?;
+            return Ok(self.resolve(&answer));
+        }
+        Ok(Type::Dynamic)
+    }
+
+    /// From what to what `x[i]` goes, for an `x` of the type `indexed`.
+    fn index_type(&mut self, indexed: &Type, span: Span) -> Result<Type, Diagnostic> {
+        let (position, answer) = match self.resolve(indexed) {
+            Type::List(element) => (Type::Int, *element),
+            Type::Enum(name, args) if name == ARRAY && args.len() == 1 => {
+                (Type::Int, args[0].clone())
+            }
+            Type::String => (Type::Int, Type::String),
+            Type::Map(key, value) => (*key, *value),
+            Type::Dynamic | Type::Null => (Type::Dynamic, Type::Dynamic),
+            other => {
+                return Err(type_error(
+                    span,
+                    format!(
+                        "`x[i]` reads from an array, a list, a map or a string, but this is {}",
+                        display_type(&other)
+                    ),
+                ));
+            }
+        };
+        Ok(Type::Function(vec![position], Box::new(answer)))
     }
 
     fn infer_call(
@@ -4292,6 +4461,39 @@ impl TypeChecker {
         }
     }
 
+    /// `unify` lets an `Int` stand for a `Double`, which is wrong for what a
+    /// collection holds: a `List<Int>` is no `List<Double>`.
+    fn require_same_numbers(
+        &mut self,
+        left: &Type,
+        right: &Type,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let (left, right) = (self.resolve(left), self.resolve(right));
+        if differ_in_numbers(&left, &right) {
+            return Err(type_error(
+                span,
+                format!(
+                    "type mismatch: {} is not compatible with {}",
+                    display_type(&left),
+                    display_type(&right)
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The type class of that name. `Num` has the numeric types, `Plus` also
+    /// `String` and lists; neither has methods, only the operators.
+    fn constraint_class(&self, name: &str) -> Option<TypeClassInfo> {
+        self.typeclasses.get(name).cloned().or_else(|| {
+            matches!(name, "Num" | "Plus").then(|| TypeClassInfo {
+                type_params: vec!["a".to_string()],
+                methods: Vec::new(),
+            })
+        })
+    }
+
     fn build_constraints(
         &mut self,
         constraints: &[TypeClassConstraint],
@@ -4301,8 +4503,7 @@ impl TypeChecker {
         let mut resolved = Vec::with_capacity(constraints.len());
         for constraint in constraints {
             let info = self
-                .typeclasses
-                .get(&constraint.class_name)
+                .constraint_class(&constraint.class_name)
                 .ok_or_else(|| {
                     type_error(
                         constraint.span,
@@ -4334,10 +4535,7 @@ impl TypeChecker {
                     self.normalize_constraint_type(parsed)
                 })
                 .collect();
-            resolved.push(Constraint {
-                class_name: constraint.class_name.clone(),
-                arguments,
-            });
+            resolved.push(Constraint::of_class(&constraint.class_name, arguments));
         }
         let _ = span;
         Ok(resolved)
@@ -4350,9 +4548,7 @@ impl TypeChecker {
     ) -> Result<(), Diagnostic> {
         for constraint in constraints {
             let info = self
-                .typeclasses
-                .get(&constraint.class_name)
-                .cloned()
+                .constraint_class(&constraint.class_name)
                 .ok_or_else(|| {
                     type_error(
                         span,
@@ -4399,10 +4595,10 @@ impl TypeChecker {
     ) -> Result<(), Diagnostic> {
         let mut named = HashMap::new();
         let provided_type = self.parse_annotation_with_named_vars(for_type_annotation, &mut named);
-        let provided = Constraint {
-            class_name: class_name.to_string(),
-            arguments: vec![self.normalize_constraint_type(provided_type)],
-        };
+        let provided = Constraint::of_class(
+            class_name,
+            vec![self.normalize_constraint_type(provided_type)],
+        );
         let requirements = self.build_constraints(constraints, &mut named, span)?;
         self.instances.push(InstanceInfo {
             provided,
@@ -4477,6 +4673,9 @@ impl TypeChecker {
     }
 
     fn constraint_is_satisfied(&self, required: &Constraint, stack: &mut [Constraint]) -> bool {
+        if required.is_method() || required.class_name.is_empty() {
+            return true;
+        }
         if required
             .arguments
             .iter()
@@ -4491,7 +4690,10 @@ impl TypeChecker {
             let resolved = self.resolve(argument);
             match required.class_name.as_str() {
                 "Num" => return resolved.is_numeric(),
-                "Plus" => return resolved.is_numeric() || matches!(resolved, Type::String),
+                "Plus" => {
+                    return resolved.is_numeric()
+                        || matches!(resolved, Type::String | Type::List(_));
+                }
                 _ => {}
             }
         }
@@ -4549,12 +4751,17 @@ impl TypeChecker {
                     ),
                 ));
             }
-            let mut substitutions = HashMap::new();
+            let mut substitutions: HashMap<String, Type> = schema
+                .type_params
+                .iter()
+                .map(|param| (param.clone(), self.fresh_var()))
+                .collect();
             for (argument, (_, expected)) in arguments.iter().zip(schema.fields.iter()) {
+                let expected = substitute_generics(expected, &substitutions);
                 let actual = self.infer_expr(argument)?;
-                let actual = self.fit(argument, actual, expected)?;
+                let actual = self.fit(argument, actual, &expected)?;
                 self.match_generic_annotation(
-                    expected.clone(),
+                    expected,
                     self.resolve(&actual),
                     argument.span(),
                     &mut substitutions,
@@ -5317,6 +5524,7 @@ impl TypeChecker {
                 self.declare(param.clone(), false, ty.clone(), Vec::new(), Vec::new());
             }
             self.declare_constraint_methods(&resolved_constraints, *span)?;
+            let constraints_before = self.inferred_constraints.len();
             let body_type = self.infer_expr(body)?;
             self.pop_scope();
 
@@ -5328,7 +5536,13 @@ impl TypeChecker {
                 .collect::<Vec<_>>();
             let final_type =
                 Type::Function(resolved_params, Box::new(self.resolve(&resolved_return)));
-            let generalized_vars = self.generalize_signature(&final_type, &resolved_constraints);
+            let (final_type, generalized_vars, resolved_constraints) = self
+                .generalize_with_operator_constraints(
+                    constraints_before,
+                    &final_type,
+                    resolved_constraints,
+                    *span,
+                )?;
             let stored = StoredType {
                 ty: final_type,
                 generalized_vars,
@@ -5337,6 +5551,115 @@ impl TypeChecker {
             register_user_extension_method(receiver_type, name.clone(), stored);
         }
         Ok(Type::Unit)
+    }
+
+    /// The type of `target.field`, a method or a field. `written_here` says
+    /// whether that stands at `span`, not in a function used there.
+    fn member_type(
+        &mut self,
+        target_type: &Type,
+        field: &str,
+        span: Span,
+        written_here: bool,
+    ) -> Result<Type, Diagnostic> {
+        self.select_method(None);
+        if let Some(method_type) = self.builtin_value_method_type(target_type, field) {
+            return Ok(method_type);
+        }
+        if let Some(method_type) = self.user_extension_method_type(target_type, field, span) {
+            self.select_method(Some((target_type, field)));
+            if written_here
+                && self.function_uses.is_some()
+                && !self.in_extension
+                && let Type::Function(params, result) = &method_type
+            {
+                let params = std::iter::once(target_type.clone()).chain(params.iter().cloned());
+                self.method_uses.push(RecordedUse {
+                    enclosing_def: self.current_top_level_def.clone(),
+                    name: field.to_string(),
+                    span,
+                    ty: Type::Function(params.collect(), result.clone()),
+                    generic: true,
+                    constrained: false,
+                    open_methods: false,
+                    local: false,
+                });
+            }
+            return Ok(method_type);
+        }
+        match self.resolve(target_type) {
+            Type::Enum(name, args) if tuple_part(&name, field).is_some() => {
+                Ok(args[tuple_part(&name, field).unwrap_or(0)].clone())
+            }
+            Type::Record(name, args) => self
+                .lookup_record_field_type(&name, &args, field)
+                .ok_or_else(|| {
+                    type_error(
+                        span,
+                        format!("record `{name}` does not have a `{field}` field"),
+                    )
+                }),
+            Type::StructuralRecord(row) => {
+                let field_type = self.fresh_var();
+                let row_tail = self.fresh_row_var();
+                let expected = Type::StructuralRecord(Box::new(Type::RowExtend(
+                    field.to_string(),
+                    Box::new(field_type.clone()),
+                    Box::new(row_tail),
+                )));
+                let _ = self.unify(Type::StructuralRecord(row), expected, span)?;
+                Ok(self.resolve(&field_type))
+            }
+            Type::Named(name) => {
+                self.lookup_record_field_type(&name, &[], field)
+                    .ok_or_else(|| {
+                        type_error(
+                            span,
+                            format!("record `{name}` does not have a `{field}` field"),
+                        )
+                    })
+            }
+            Type::Dynamic | Type::Null | Type::Var(_) | Type::RowVar(_) => {
+                let field_type = self.fresh_var();
+                let row_tail = self.fresh_row_var();
+                let expected = Type::StructuralRecord(Box::new(Type::RowExtend(
+                    field.to_string(),
+                    Box::new(field_type.clone()),
+                    Box::new(row_tail),
+                )));
+                let _ = self.unify(target_type.clone(), expected, span)?;
+                Ok(self.resolve(&field_type))
+            }
+            other => Err(type_error(
+                span,
+                match stdlib_module_defining(field) {
+                    // The evaluator loads every stdlib module, so a
+                    // program that runs can still fail to compile with
+                    // the same source: the native path only sees the
+                    // modules it was told to import. Saying where the
+                    // name lives covers that and the plain typo.
+                    Some((module, true)) => format!(
+                        "no method or field `{}` on {} -- `{module}` defines a function \
+                         `{}`, not a method; call it as `{}(value, ...)` after \
+                         `import {module}`",
+                        field,
+                        display_type(&other),
+                        field,
+                        field
+                    ),
+                    Some((module, false)) => format!(
+                        "no method or field `{}` on {} -- `{module}` defines a `{}`, \
+                         so check the receiver's type and that `import {module}` is there",
+                        field,
+                        display_type(&other),
+                        field
+                    ),
+                    None => {
+                        format!("no method or field `{}` on {}", field, display_type(&other))
+                    }
+                },
+            )),
+        }
     }
 
     fn user_extension_method_type(
@@ -5348,7 +5671,14 @@ impl TypeChecker {
         let resolved = self.resolve(target);
         let stored = resolve_user_extension_method_type(&resolved, field)?;
         let adopted = self.adopt_stored_type(&stored);
-        let instantiated = self.instantiate_stored_type(&adopted);
+        let (instantiated, constraints) = self.instantiate_binding_signature(&Binding {
+            mutable: false,
+            ty: adopted.ty,
+            generalized_vars: adopted.generalized_vars,
+            constraints: adopted.constraints,
+            builtin: false,
+        });
+        self.require_methods(&constraints, span);
         match instantiated {
             Type::Function(mut params, ret) if !params.is_empty() => {
                 // Unify the receiver against the declared `this` type before
@@ -5360,7 +5690,11 @@ impl TypeChecker {
                 // kept `Int` and silently accepted ill-typed arguments, and a
                 // generic `extension <a>(this: Box<a>)` left `a` free.
                 let this_param = params.remove(0);
-                self.unify(this_param, resolved, span).ok()?;
+                self.unify(this_param.clone(), resolved.clone(), span)
+                    .ok()?;
+                // A method of `List<Int>` is none of `List<Double>`.
+                self.require_same_numbers(&this_param, &resolved, span)
+                    .ok()?;
                 Some(Type::Function(params, ret))
             }
             other => Some(other),
@@ -6629,6 +6963,7 @@ fn replace_constraint_generics(
             .iter()
             .map(|argument| replace_generic_vars(argument, replacements))
             .collect(),
+        origin: constraint.origin.clone(),
     }
 }
 
@@ -6838,6 +7173,39 @@ fn free_vars(ty: &Type) -> Vec<GenericVar> {
     vars
 }
 
+/// Which part of a tuple the field `_1`, `_2`, ... names, from 0.
+fn tuple_position(field: &str) -> Option<usize> {
+    let position: usize = field.strip_prefix('_')?.parse().ok()?;
+    (1..=6).contains(&position).then(|| position - 1)
+}
+
+/// The same, when the enum `name` is a tuple type that has such a part.
+fn tuple_part(name: &str, field: &str) -> Option<usize> {
+    let parts: usize = name.strip_prefix("__Tuple")?.parse().ok()?;
+    tuple_position(field).filter(|position| *position < parts)
+}
+
+/// Whether two types that are alike otherwise hold different types of number.
+fn differ_in_numbers(left: &Type, right: &Type) -> bool {
+    match (left, right) {
+        (Type::List(left), Type::List(right)) | (Type::Set(left), Type::Set(right)) => {
+            differ_in_numbers(left, right)
+        }
+        (Type::Map(key, value), Type::Map(other_key, other_value)) => {
+            differ_in_numbers(key, other_key) || differ_in_numbers(value, other_value)
+        }
+        (Type::Enum(name, args), Type::Enum(other_name, others))
+        | (Type::Record(name, args), Type::Record(other_name, others)) => {
+            name == other_name
+                && args
+                    .iter()
+                    .zip(others)
+                    .any(|(left, right)| differ_in_numbers(left, right))
+        }
+        _ => left.is_numeric() && right.is_numeric() && left != right,
+    }
+}
+
 fn free_vars_in_constraints(constraints: &[Constraint]) -> Vec<GenericVar> {
     let mut vars = Vec::new();
     for constraint in constraints {
@@ -6998,6 +7366,23 @@ impl TypeVarNamer {
         self.next += 1;
         self.row_vars.insert(id, name.clone());
         name
+    }
+}
+
+/// Which modules of the standard library an undefined name may be missing from.
+fn import_hint(name: &str) -> String {
+    let function = format!("\ndef {name}(");
+    let variant = format!("\n  case {name}(");
+    let modules: Vec<String> = klassic_runtime::STDLIB_MODULES
+        .iter()
+        .filter(|module| module.source.contains(&function) || module.source.contains(&variant))
+        .map(|module| format!("`import {}`", module.path))
+        .take(4)
+        .collect();
+    match modules.as_slice() {
+        [] => String::new(),
+        [module] => format!(" -- {module} brings one"),
+        several => format!(" -- {} each bring one", several.join(", ")),
     }
 }
 

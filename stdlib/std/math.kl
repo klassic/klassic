@@ -6,11 +6,12 @@ module std.math
 
 def mod(n: Int, m: Int): Int = if((m == -1)) 0 else n - (n / m) * m
 
-def min(a: Int, b: Int): Int = if((a <= b)) a else b
+// These take any type of number, the same for every argument.
+def min<a>(x: a, y: a): a where Num<a> = if(x <= y) x else y
 
-def max(a: Int, b: Int): Int = if((a >= b)) a else b
+def max<a>(x: a, y: a): a where Num<a> = if(x >= y) x else y
 
-def clamp(n: Int, lo: Int, hi: Int): Int = if((n < lo)) lo else if((n > hi)) hi else n
+def clamp<a>(n: a, lo: a, hi: a): a where Num<a> = if(n < lo) lo else if(n > hi) hi else n
 
 def isEven(n: Int): Boolean = mod(n, 2) == 0
 

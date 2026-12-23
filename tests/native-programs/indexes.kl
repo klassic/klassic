@@ -1,0 +1,39 @@
+// Walking maps and strings, and reading `x[i]`.
+import std.list
+import std.result.{attempt}
+foreach((k, v) in %["a": 1 "b": 2]) {
+  if(k == "z") continue
+  println("#{k}=#{v}")
+}
+foreach(c in "aあ") print("<#{c}>")
+println("")
+foreach(c in "") println("never")
+foreach((k, v) in %[]) println("never")
+def dump(m) = foreach((k, v) in m) println(k + ": " + v)
+dump(%["x": [1 2]])
+dump(%[1: true])
+val xs = [3 1 2]
+println(xs[0] + xs[2])
+val abc = "abc"
+println(abc[1])
+val m = %["a": 1L]
+println(m["a"] + 1)
+println(m["b"])
+println(attempt(() => xs[5]))
+println(attempt(() => xs[-1]))
+val grid = [[1 2] [3 4]]
+println(grid[1][0])
+val byName = %["k": ["p", "q"]]
+println(byName["k"][1])
+mutable total = 0
+foreach((_, n) in %["a": 5 "b": 6]) total += n
+println(total)
+def first(ys: List<String>) = ys[0]
+println(first(["z"]))
+val a = Array#fromList([[1 2]])
+println(a[0][1])
+def nth(q, i) = q[i]
+println(nth(Array#fromList([1 2]), 1))
+println(nth([1 2], 1))
+println(nth(%["a": 2], "a"))
+println(nth("xyz", 2))

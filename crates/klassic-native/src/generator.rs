@@ -64,7 +64,9 @@ mod os_linux;
 pub(crate) use asm::Assembler as Arm64;
 use asm::*;
 use generator_calls::{GlobalUses, Hidden, global_name};
-use generator_closures::{ClosureDef, ClosureSet, is_closure_function, merge_closure_sets};
+use generator_closures::{
+    ClosureDef, ClosureSet, OpenFunctions, is_closure_function, merge_closure_sets,
+};
 use generator_exits::{ExitFrame, RETURNED};
 use generator_gc::GenRuntime;
 use generator_recover::RecoverRoutines;
@@ -930,8 +932,9 @@ fn split_type_arguments(text: &str) -> Option<(&str, Vec<String>)> {
     let mut start = 0usize;
     for (at, ch) in inner.char_indices() {
         match ch {
-            '<' => depth += 1,
-            '>' => depth = depth.saturating_sub(1),
+            '<' | '(' => depth += 1,
+            '>' if inner[..at].ends_with('=') => {}
+            '>' | ')' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
                 arguments.push(inner[start..at].trim().to_string());
                 start = at + 1;
@@ -1205,10 +1208,7 @@ struct Emitter<M: Machine> {
     /// Whether the program can recover from a failure.
     uses_attempt: bool,
     foreign: generator_ffi::ForeignState<M>,
-    /// The lambdas `__handler` was given, each with the function that calls
-    /// it, and the routine that picks among them.
-    handlers: Vec<(u32, Label)>,
-    handler_dispatcher: Option<Label>,
+    open_functions: Vec<OpenFunctions>,
     recover: Option<RecoverRoutines>,
     /// `--gc=legacy`: the pointer to the innermost record to come back to.
     recover_cell: Option<Address<M>>,
@@ -1669,7 +1669,12 @@ impl<M: Machine> Emitter<M> {
                 // and `Chain<a>` resolve. Whole identifiers only: a plain
                 // `replace` would rewrite the `a` inside `Char`.
                 let text = substitute_type_params(annotation.trim(), &params, arguments);
-                match self.annotation_type(&text, span) {
+                let function = if name == "Array" {
+                    self.open_functions_type(&text, span)
+                } else {
+                    None
+                };
+                match function.map_or_else(|| self.annotation_type(&text, span), Ok) {
                     // A payload that is a lowered enum is stored as the bare
                     // pointer it is. Which enum it is only matters where the
                     // value is printed, and letting the distinction into a
@@ -2139,6 +2144,9 @@ impl<M: Machine> Emitter<M> {
     /// merge field by field and a nullary constructor learns the other's
     /// payload.
     fn merge_types(&mut self, left: ValueType, right: ValueType) -> Option<ValueType> {
+        if let (ValueType::Closure(left), ValueType::Closure(right)) = (left, right) {
+            self.open_to(left, right);
+        }
         if let (ValueType::Enum(left), ValueType::Enum(right)) = (left, right)
             && left != right
         {
@@ -2450,6 +2458,36 @@ impl<M: Machine> Emitter<M> {
         body: &Expr,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        if let Expr::Call {
+            callee, arguments, ..
+        } = iterable
+            && let Expr::Identifier { name, .. } = callee.as_ref()
+            && let [start, end] = arguments.as_slice()
+            && let Some(past_end) = match name.as_str() {
+                "__mod_std_list_range" => Some(Cond::Ge),
+                "__mod_std_list_rangeInclusive" => Some(Cond::Gt),
+                _ => None,
+            }
+        {
+            return self.emit_counting_loop(binding, start, end, past_end, body);
+        }
+        let walked = match self
+            .static_type_under(iterable, &mut Vec::new(), 0)
+            .map(without_null)
+        {
+            Some(ValueType::Map(..)) => Some(crate::en_call(
+                "klassicBuiltinPairs",
+                vec![iterable.clone()],
+                iterable.span(),
+            )),
+            Some(ValueType::Str) => Some(crate::en_call(
+                "klassicBuiltinCharacters",
+                vec![iterable.clone()],
+                iterable.span(),
+            )),
+            _ => None,
+        };
+        let iterable = walked.as_ref().unwrap_or(iterable);
         let mark = self.open_temp_roots();
         let mut iterated = self.present_expression(iterable)?;
         if let Some(element) = self.array_element(iterated) {
@@ -2462,7 +2500,7 @@ impl<M: Machine> Emitter<M> {
                 elem
             }
             // Nothing to walk, but the iterable still had to be evaluated.
-            ValueType::EmptyList | ValueType::EmptySet => {
+            ValueType::EmptyList | ValueType::EmptySet | ValueType::EmptyMap => {
                 self.close_temp_roots(mark);
                 return Ok(());
             }
@@ -2508,6 +2546,63 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(done);
         self.close_temp_roots(mark);
         Ok(())
+    }
+
+    /// `foreach(i in range(start, end))`, without making the list.
+    fn emit_counting_loop(
+        &mut self,
+        binding: &str,
+        start: &Expr,
+        end: &Expr,
+        past_end: Cond,
+        body: &Expr,
+    ) -> Result<(), Diagnostic> {
+        let next = self.reserve_locals(24);
+        let (limit, element) = (next + 8, next + 16);
+        for (bound, slot) in [(start, next), (end, limit)] {
+            match self.present_expression(bound)? {
+                ValueType::Int => self.store_slot(Reg::X0, slot),
+                ValueType::Never => return Ok(()),
+                _ => return Err(unsupported(bound.span(), "a range of these values")),
+            }
+        }
+        let loop_start = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.bind(loop_start);
+        self.emit_gen_mutator_poll();
+        self.load_slot(Reg::X0, next);
+        self.load_slot(Reg::X1, limit);
+        self.asm.cmp_reg(Reg::X0, Reg::X1);
+        self.asm.branch(done, BranchKind::Conditional(past_end));
+        self.store_slot(Reg::X0, element);
+        self.asm.add_reg_imm(Reg::X0, Reg::X0, 1);
+        self.store_slot(Reg::X0, next);
+        self.push_binding_scopes();
+        self.scope_root_counts.push(0);
+        self.scopes
+            .last_mut()
+            .expect("emitter scope")
+            .insert(binding.to_string(), (element, ValueType::Int));
+        self.widen_loop_mutables(body);
+        self.statement(body)?;
+        self.pop_binding_scopes();
+        let roots = self.scope_root_counts.pop().expect("emitter root scope");
+        self.drop_frame_roots(roots);
+        self.asm.branch(loop_start, BranchKind::Unconditional);
+        self.asm.bind(done);
+        Ok(())
+    }
+
+    /// The `match` that reads `t._1` of the tuple `target`. The type checker
+    /// writes it out where it knows the tuple; the body of a lambda without
+    /// types learns that at each call.
+    fn tuple_part(&mut self, target: &Expr, field: &str, ty: Option<ValueType>) -> Option<Expr> {
+        let ValueType::Enum(shape) = without_null(ty?) else {
+            return None;
+        };
+        let (enum_index, _) = self.enum_shapes.get(shape as usize)?;
+        let name = &self.generic_enums.get(*enum_index)?.0;
+        klassic_types::read_tuple_part(target.clone(), name, field)
     }
 
     /// `o match { case Some(v) => ...; case None => ... }`.
@@ -3194,6 +3289,12 @@ impl<M: Machine> Emitter<M> {
                 field,
                 span,
             } => {
+                if field.starts_with('_') {
+                    let ty = self.static_type_under(target, &mut Vec::new(), 0);
+                    if let Some(read) = self.tuple_part(target, field, ty) {
+                        return self.expression(&read);
+                    }
+                }
                 let target_ty = self.present_expression(target)?;
                 if target_ty == ValueType::Never {
                     return Ok(target_ty);
@@ -4084,6 +4185,71 @@ impl<M: Machine> Emitter<M> {
             .os_wall_clock_millis(b"klassic: Time#nowMillis failed\n");
     }
 
+    /// Whether `lhs + rhs` makes one list of two.
+    fn joins_lists(&mut self, lhs: &Expr, rhs: &Expr) -> bool {
+        let mut is_list = |operand| {
+            self.static_type_under(operand, &mut Vec::new(), 0)
+                .map(without_null)
+                .is_some_and(|ty| matches!(ty, ValueType::List(_) | ValueType::EmptyList))
+        };
+        // The checker has seen to it that one is a list when the other is,
+        // unless that is a string.
+        is_list(lhs) && is_list(rhs)
+    }
+
+    /// `lhs < rhs` of two tuples, written as comparisons of their parts: the
+    /// first ones that differ decide.
+    fn compared_tuples(
+        &mut self,
+        lhs: &Expr,
+        op: BinaryOp,
+        rhs: &Expr,
+        span: Span,
+    ) -> Option<Expr> {
+        let strict = match op {
+            BinaryOp::Less | BinaryOp::LessEqual => BinaryOp::Less,
+            BinaryOp::Greater | BinaryOp::GreaterEqual => BinaryOp::Greater,
+            _ => return None,
+        };
+        let ValueType::Enum(shape) =
+            without_null(self.static_type_under(lhs, &mut Vec::new(), 0)?)
+        else {
+            return None;
+        };
+        let (enum_index, _) = self.enum_shapes.get(shape as usize)?;
+        let name = self.generic_enums.get(*enum_index)?.0.clone();
+        let parts: usize = name.strip_prefix("__Tuple")?.parse().ok()?;
+        let (left, right) = (self.fresh_name(), self.fresh_name());
+        let part = |of: &str, at: usize| {
+            klassic_types::read_tuple_part(crate::en_ident(of, span), &name, &format!("_{at}"))
+        };
+        let compare = |at: usize, op: BinaryOp| {
+            Some(Expr::Binary {
+                lhs: Box::new(part(&left, at)?),
+                op,
+                rhs: Box::new(part(&right, at)?),
+                span,
+            })
+        };
+        let mut compared = compare(parts, op)?;
+        for at in (1..parts).rev() {
+            compared = crate::en_if(
+                compare(at, BinaryOp::Equal)?,
+                compared,
+                compare(at, strict)?,
+                span,
+            );
+        }
+        Some(crate::en_block(
+            vec![
+                crate::en_vardecl(&left, lhs.clone(), span),
+                crate::en_vardecl(&right, rhs.clone(), span),
+                compared,
+            ],
+            span,
+        ))
+    }
+
     fn binary(
         &mut self,
         lhs: &Expr,
@@ -4096,6 +4262,14 @@ impl<M: Machine> Emitter<M> {
             collect_text_pieces(lhs, &mut pieces);
             collect_text_pieces(rhs, &mut pieces);
             return self.emit_joined_text(&pieces);
+        }
+        if op == BinaryOp::Add && self.joins_lists(lhs, rhs) {
+            let joined =
+                crate::en_call("klassicBuiltinConcat", vec![lhs.clone(), rhs.clone()], span);
+            return self.expression(&joined);
+        }
+        if let Some(compared) = self.compared_tuples(lhs, op, rhs, span) {
+            return self.expression(&compared);
         }
 
         // Short-circuit logic first: rhs must not evaluate eagerly.
@@ -4478,8 +4652,11 @@ impl<M: Machine> Emitter<M> {
                 Ok(ValueType::Int)
             }
             BinaryOp::Less | BinaryOp::LessEqual | BinaryOp::Greater | BinaryOp::GreaterEqual => {
-                if ty != ValueType::Int {
-                    return Err(unsupported(span, "comparison on non-Int operands"));
+                if !matches!(ty, ValueType::Int | ValueType::Bool) {
+                    return Err(unsupported(
+                        span,
+                        "ordering anything but numbers, strings, Booleans and tuples of them",
+                    ));
                 }
                 let cond = match op {
                     BinaryOp::Less => Cond::Lt,
@@ -10453,6 +10630,13 @@ impl<M: Machine> Emitter<M> {
                     let lhs_ty = self.static_type_under(lhs, locals, depth + 1);
                     match lhs_ty.map(without_null) {
                         Some(ty @ (ValueType::Str | ValueType::Double)) => Some(ty),
+                        Some(ty @ (ValueType::List(_) | ValueType::EmptyList)) => {
+                            let rhs_ty = self.static_type_under(rhs, locals, depth + 1)?;
+                            match without_null(rhs_ty) {
+                                ValueType::Str => Some(ValueType::Str),
+                                other => self.merge_types(ty, other),
+                            }
+                        }
                         // The other side decides whether it is text, or an Int
                         // stands for a Double.
                         lhs_ty => match self
@@ -10480,7 +10664,11 @@ impl<M: Machine> Emitter<M> {
                 Some(ValueType::Record(self.intern_structural_record(typed)))
             }
             Expr::FieldAccess { target, field, .. } => {
-                let index = match self.static_type_under(target, locals, depth + 1)? {
+                let target_ty = self.static_type_under(target, locals, depth + 1)?;
+                if let Some(read) = self.tuple_part(target, field, Some(target_ty)) {
+                    return self.static_type_under(&read, locals, depth + 1);
+                }
+                let index = match without_null(target_ty) {
                     ValueType::Record(index) => index,
                     ValueType::Never => return Some(ValueType::Never),
                     _ => return None,
@@ -10672,6 +10860,19 @@ impl<M: Machine> Emitter<M> {
                     }
                     let method =
                         receiver.and_then(|ty| self.extension_method_for(ty, field, all.len()));
+                    if let (None, "foldLeft", [initial, folder]) =
+                        (&method, field.as_str(), arguments.as_slice())
+                    {
+                        let mut fold = crate::en_ident(field, *access);
+                        for argument in [target.as_ref(), initial, folder] {
+                            fold = Expr::Call {
+                                callee: Box::new(fold),
+                                arguments: vec![argument.clone()],
+                                span: *access,
+                            };
+                        }
+                        return self.static_type_under(&fold, locals, depth + 1);
+                    }
                     let dispatched = Expr::Call {
                         callee: Box::new(Expr::Identifier {
                             name: method.unwrap_or_else(|| field.clone()),
@@ -10839,7 +11040,7 @@ impl<M: Machine> Emitter<M> {
                     "__net" => return Some(ValueType::Int),
                     "__pokeByte" | "__pokeWord" | "__pokeText" => return Some(ValueType::Unit),
                     "__stringAt" | "__bytesAt" => return Some(ValueType::Str),
-                    "__handler" => return Some(Self::handler_type()),
+                    "__handler" => return Some(self.handler_type()),
                     "__closure_id" => return Some(ValueType::Int),
                     "__closure_call_handler" => return Some(ValueType::Unit),
                     "__float32ToString" | "__attempt" | "String#byteSlice" | "__stringOfBytes" => {
@@ -10865,7 +11066,7 @@ impl<M: Machine> Emitter<M> {
                     }
                     "Set#intersect" | "intersect" | "Set#subtract" | "subtract" | "Set#remove"
                     | "remove" => return first_type,
-                    "Set#toList" => {
+                    "Set#toList" | "toList" => {
                         return match first_type {
                             Some(ValueType::Set(elem)) => Some(ValueType::List(elem)),
                             Some(ValueType::EmptySet) => Some(ValueType::EmptyList),
@@ -10875,7 +11076,7 @@ impl<M: Machine> Emitter<M> {
                             _ => None,
                         };
                     }
-                    "Set#add" | "Set#fromList" => {
+                    "Set#add" | "add" | "Set#fromList" => {
                         return match first_type {
                             Some(ValueType::Set(elem)) | Some(ValueType::List(elem)) => {
                                 Some(ValueType::Set(elem))
@@ -10886,7 +11087,7 @@ impl<M: Machine> Emitter<M> {
                             // folds from `Set#empty()`. The element being
                             // added is the only thing that says what the set
                             // holds, so read it from there.
-                            Some(ValueType::EmptySet) if name == "Set#add" => arguments
+                            Some(ValueType::EmptySet) if name != "Set#fromList" => arguments
                                 .get(1)
                                 .and_then(|argument| {
                                     self.static_type_under(argument, locals, depth + 1)
@@ -13977,6 +14178,10 @@ fn emit_program_boxing<M: Machine + Default>(
         }
         if !emitted[index] {
             emitted[index] = true;
+            if emitter.is_open_dispatcher(index) {
+                // Written last, once every member is known.
+                continue;
+            }
             emitter.emit_function(index)?;
         }
     }
@@ -14000,7 +14205,7 @@ fn emit_program_boxing<M: Machine + Default>(
     if let Some(label) = emitter.member_string_label {
         emitter.emit_member_string_routine(label);
     }
-    emitter.emit_handler_dispatcher();
+    emitter.emit_open_dispatchers();
     emitter.emit_foreign_callbacks();
     emitter.emit_recover_routines();
     if let Some(label) = emitter.string_hash_label {

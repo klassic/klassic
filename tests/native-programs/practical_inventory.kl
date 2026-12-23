@@ -1,0 +1,31 @@
+import std.list
+import std.map
+import std.string
+import std.format
+import std.csv
+
+record Item { name: String; price: Double; qty: Int; tags: List<String> }
+
+def value(i) = i.price * double(i.qty)
+def byTag(items) = {
+  mutable out: Map<String, List<Item>> = %[]
+  foreach(i in items) {
+    foreach(t in i.tags) {
+      out = out.put(t, out.getOrElse(t, []) + [i])
+    }
+  }
+  out
+}
+def table(rows) = {
+  val widths = range(0, rows.head().size()).map((c) => rows.map((r) => r.at(c).length()).max())
+  rows.map((r) => r.zip(widths).map(((cell, w)) => cell.padEnd(w, " ")).mkString(" | ")).mkString("\n")
+}
+val items = [
+  #Item("bolt", 0.25, 1200, ["metal", "small"])
+  #Item("panel", 45.5, 12, ["metal"])
+  #Item("washer", 0.05, 9000, ["small"])
+]
+println(table([["name", "value"]] + items.map((i) => [i.name, value(i).toFixed(2)])))
+foreach((tag, xs) in byTag(items)) {
+  println(tag + ": " + xs.map((i) => i.name).mkString(", ") + " = " + xs.map(value).sum().toFixed(2))
+}

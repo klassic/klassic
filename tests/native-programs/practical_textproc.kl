@@ -1,0 +1,27 @@
+// caesar, palindromes, run-length encoding, roman numerals, bases
+import std.string
+import std.list
+def shift(c, k) = if(c >= "a" && c <= "z") fromCodePoint((c.codePoint() - 97 + k) % 26 + 97) else c
+println("hello, world".chars().map((c) => shift(c, 3)).join(""))
+def rle(s) = {
+  mutable out = ""
+  mutable i = 0
+  while(i < s.length()) {
+    mutable j = i
+    while(j < s.length() && s[j] == s[i]) j += 1
+    out += "#{j - i}#{s[i]}"
+    i = j
+  }
+  out
+}
+println(rle("aaabccdddd"))
+def roman(n) = [(1000, "M") (900, "CM") (500, "D") (400, "CD") (100, "C") (90, "XC") (50, "L") (40, "XL") (10, "X") (9, "IX") (5, "V") (4, "IV") (1, "I")]
+  .foldLeft((n, ""), (acc, p) => {
+    val (rest, out) = acc
+    (rest % p._1, out + p._2.repeat(rest / p._1))
+  })._2
+println(roman(1994))
+def base(n: Int, b: Int): String = if(n < b) "0123456789abcdef"[n] else base(n / b, b) + "0123456789abcdef"[n % b]
+println(base(255, 16) + " " + base(10, 2))
+val word = "racecar"
+println(word == word.reverse())

@@ -52,19 +52,24 @@ println([1, 2, 3].size())          // 3
 println([1, 2, 3].isEmpty())       // false
 println([1, 2, 3].headOr(0))           // 1
 println([1, 2, 3].filter((x) => x > 1))
-println([1, 2, 3, 4].sum())          // 10  (List<Int>)
-println([1, 2, 3, 4].product())      // 24  (List<Int>)
-println([3, 1, 4, 1, 5, 9].min())  // 1   (List<Int>)
-println([3, 1, 4, 1, 5, 9].max())  // 9   (List<Int>)
-println([1.5, 2.5, 3.5].totalDouble()) // 7.5 (List<Double>)
+println([1, 2, 3, 4].sum())          // 10
+println([1.5, 2.5, 3.5].sum())       // 7.5
+println([1, 2, 3, 4].product())      // 24
+println([3, 1, 4, 1, 5, 9].min())    // 1
+println(["b", "c", "a"].max())       // c
 ```
+
+`sum`, `product` and `sumBy` are there for lists of `Int`, `Long` and
+`Double`; `min` and `max` for everything `<=` compares.
 
 The higher-order helpers have matching method twins:
 
 ```klassic
 import std.list
 
-println([5, 3, 8, 1].sorted())            // [1, 3, 5, 8] (List<Int>/<Double>)
+println([5, 3, 8, 1].sorted())            // [1, 3, 5, 8]
+println([5, 3, 8, 1].sortWith((x, y) => x > y))  // [8, 5, 3, 1]
+println([(2, "b"), (1, "c"), (1, "a")].sortBy((p) => (p._1, p._2)))  // several keys
 println([1, 2, 3].zip([10, 20, 30]))  // [(1, 10), (2, 20), (3, 30)]
 println([1, 2, 3].mkString(" - "))    // 1 - 2 - 3
 ```
@@ -149,7 +154,7 @@ println("hello".sliceFromTo(1, 4))        // ell
 their cost grows with the position. Code that scans a long text should go
 by its UTF-8 bytes, which cost the same anywhere: `byteLength()`,
 `byteAt(i)`, `byteSlice(start, end)`, `byteIndexOf(needle)` and
-`byteLastIndexOf(needle)`. `byteSlice` refuses to cut a character in two. `fromCodePoint(n)` is the character with a Unicode
+`byteLastIndexOf(needle)`. `byteSlice` refuses to cut a character in two. `codePoint()` is the Unicode code point of the first character, `chars()` a list of all, and `fromCodePoint(n)` the character with a Unicode
 number.
 
 ```klassic
@@ -180,6 +185,9 @@ println((-3).absValue())      // 3
 println((-7).signOf())        // -1
 println(15.clampTo(0, 10))    // 10
 ```
+
+`min`, `max` and `clamp` take any type of number, as long as all arguments
+have the same one: `max(1.5, 2.0)`.
 
 `Long` receivers have the same methods. For another integer type,
 convert the receiver first: `int(b).isEvenN()`.

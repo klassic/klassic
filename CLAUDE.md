@@ -244,7 +244,12 @@ When adding syntax or semantics:
   continuation line.
 - Space- / comma- / newline-separated collection literals: `[1 2 3]`,
   `%["a":1 "b":2]`, `%(1 2 3)`.
-- String interpolation: `"Hello #{name}"`.
+- String interpolation: `"Hello #{name}"`; `"""` holds text without escapes.
+- `foreach` walks lists, arrays, sets, maps (as tuples) and strings. `x[i]` reads
+  from lists, maps and strings too; `xs + ys` joins lists; `t._1` is a part of a
+  tuple.
+- A method called on a parameter without a type is a requirement of the function
+  (`open_methods.rs` in `klassic-types`), checked at each use.
 - `@test def name() = ...` is run by `klassic test`; `@deprecated("...")` warns
   at each use. `attempt(() => ...)` in `std.result` turns a run-time error into
   an `Err(message)`.
@@ -261,6 +266,7 @@ When adding syntax or semantics:
   `foreach((k, v) in xs)` and `((a, b)) => ...` take them apart.
 - Structural records (`record { x: 1; y: 2 }`) and nominal record declarations
   (`record Point { x: Int; y: Int }`), constructed positionally as `#Point(1, 2)`.
+  `p.copy(y = 3)` changes some fields (`record_copies.rs` in `klassic-native`).
 - Algebraic data types: `enum Option<a> { case Some(value: a); case None }` and
   Scala-style postfix pattern matching (`o match { case Some(v) => v; case None
   => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`; `case 1 | 2` has

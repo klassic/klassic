@@ -851,6 +851,9 @@ struct Lexer<'a> {
     /// adjust the top depth, and a `}` at depth 0 closes the hole and
     /// resumes lexing the enclosing string literal.
     interp_braces: Vec<usize>,
+    /// Whether the string literal around each of these holes is one in three
+    /// quotes.
+    interp_raw: Vec<bool>,
 }
 
 impl<'a> Lexer<'a> {
@@ -859,6 +862,7 @@ impl<'a> Lexer<'a> {
             input: source.text(),
             position: 0,
             interp_braces: Vec::new(),
+            interp_raw: Vec::new(),
         }
     }
 
@@ -929,7 +933,8 @@ impl<'a> Lexer<'a> {
                     // enclosing string literal where the hole opened.
                     self.bump_char();
                     self.interp_braces.pop();
-                    return self.lex_string_resume(start);
+                    let raw = self.interp_raw.pop().unwrap_or(false);
+                    return self.lex_string_resume(start, raw);
                 }
                 self.bump_char();
                 if let Some(depth) = self.interp_braces.last_mut() {
@@ -1069,18 +1074,20 @@ impl<'a> Lexer<'a> {
 
     fn lex_number(&mut self) -> Result<Token, Diagnostic> {
         let start = self.position;
-        // Hex literal `0x..` / `0X..` (with `_` separators and an optional
-        // integer-width suffix), parsed in radix 16.
-        if self.peek_char() == Some('0')
-            && matches!(self.peek_nth_char(1), Some('x' | 'X'))
-            && matches!(self.peek_nth_char(2), Some(ch) if ch.is_ascii_hexdigit())
-        {
+        // `0x..` and `0b..`, with `_` separators and an optional suffix for
+        // the width.
+        let radix = match (self.peek_char(), self.peek_nth_char(1)) {
+            (Some('0'), Some('x' | 'X')) => 16,
+            (Some('0'), Some('b')) => 2,
+            _ => 10,
+        };
+        let is_digit = |ch: Option<char>| ch.is_some_and(|ch| ch.is_digit(radix));
+        if radix != 10 && is_digit(self.peek_nth_char(2)) {
             self.bump_char();
             self.bump_char();
             let digits_start = self.position;
-            while matches!(self.peek_char(), Some(ch) if ch.is_ascii_hexdigit())
-                || (self.peek_char() == Some('_')
-                    && matches!(self.peek_nth_char(1), Some(ch) if ch.is_ascii_hexdigit()))
+            while is_digit(self.peek_char())
+                || (self.peek_char() == Some('_') && is_digit(self.peek_nth_char(1)))
             {
                 self.bump_char();
             }
@@ -1088,14 +1095,14 @@ impl<'a> Lexer<'a> {
             let kind = self.lex_int_suffix(start)?;
             let text = self.input[digits_start..digits_end].replace('_', "");
             let value = if kind == IntLiteralKind::UInt64 {
-                u64::from_str_radix(&text, 16).map(|value| value as i64)
+                u64::from_str_radix(&text, radix).map(|value| value as i64)
             } else {
-                i64::from_str_radix(&text, 16)
+                i64::from_str_radix(&text, radix)
             }
             .map_err(|_| {
                 Diagnostic::parse(
                     Span::new(start, digits_end),
-                    out_of_range_message(u128::from_str_radix(&text, 16).ok()),
+                    out_of_range_message(u128::from_str_radix(&text, radix).ok()),
                 )
             })?;
             return Ok(Token {
@@ -1267,12 +1274,25 @@ impl<'a> Lexer<'a> {
     /// hole tokens are then lexed by the normal `next_token` loop.
     fn lex_string_open(&mut self) -> Result<Token, Diagnostic> {
         let start = self.position;
-        self.bump_char(); // opening '"'
-        let (text, end) = self.read_string_segment(start)?;
+        let raw = self.starts_with("\"\"\"");
+        for _ in 0..if raw { 3 } else { 1 } {
+            self.bump_char(); // opening '"'
+        }
+        if raw {
+            // The text may start on a line of its own.
+            if self.starts_with("\r\n") {
+                self.bump_char();
+            }
+            if self.peek_char() == Some('\n') {
+                self.bump_char();
+            }
+        }
+        let (text, end) = self.read_string_segment(start, raw)?;
         let kind = match end {
             SegmentEnd::Quote => TokenKind::String(text),
             SegmentEnd::Interpolation => {
                 self.interp_braces.push(0);
+                self.interp_raw.push(raw);
                 TokenKind::StringStart(text)
             }
         };
@@ -1286,12 +1306,13 @@ impl<'a> Lexer<'a> {
     /// consumed. Produces `StringMid(text)` (another hole follows) or
     /// `StringEnd(text)` (the literal closes). `start` is the position of
     /// the `}` that closed the preceding hole.
-    fn lex_string_resume(&mut self, start: usize) -> Result<Token, Diagnostic> {
-        let (text, end) = self.read_string_segment(start)?;
+    fn lex_string_resume(&mut self, start: usize, raw: bool) -> Result<Token, Diagnostic> {
+        let (text, end) = self.read_string_segment(start, raw)?;
         let kind = match end {
             SegmentEnd::Quote => TokenKind::StringEnd(text),
             SegmentEnd::Interpolation => {
                 self.interp_braces.push(0);
+                self.interp_raw.push(raw);
                 TokenKind::StringMid(text)
             }
         };
@@ -1341,8 +1362,13 @@ impl<'a> Lexer<'a> {
 
     /// Read string content (decoding escapes) up to and consuming either a
     /// closing `"` or a `#{` hole opener. The opening `"` (or the prior
-    /// hole's `}`) must already have been consumed.
-    fn read_string_segment(&mut self, start: usize) -> Result<(String, SegmentEnd), Diagnostic> {
+    /// hole's `}`) must already have been consumed. A `raw` literal, one in
+    /// three quotes, has no escapes and ends at the last three quotes of a row.
+    fn read_string_segment(
+        &mut self,
+        start: usize,
+        raw: bool,
+    ) -> Result<(String, SegmentEnd), Diagnostic> {
         let mut value = String::new();
         loop {
             match self.peek_char() {
@@ -1353,8 +1379,16 @@ impl<'a> Lexer<'a> {
                     )
                     .with_incomplete_input());
                 }
-                Some('"') => {
+                Some('"')
+                    if raw && (!self.starts_with("\"\"\"") || self.starts_with("\"\"\"\"")) =>
+                {
                     self.bump_char();
+                    value.push('"');
+                }
+                Some('"') => {
+                    for _ in 0..if raw { 3 } else { 1 } {
+                        self.bump_char();
+                    }
                     return Ok((value, SegmentEnd::Quote));
                 }
                 Some('#') if self.peek_nth_char(1) == Some('{') => {
@@ -1362,7 +1396,7 @@ impl<'a> Lexer<'a> {
                     self.bump_char(); // '{'
                     return Ok((value, SegmentEnd::Interpolation));
                 }
-                Some('\\') => {
+                Some('\\') if !raw => {
                     self.bump_char();
                     if self.peek_char() == Some('u') {
                         value.push(self.read_unicode_escape()?);
@@ -1709,9 +1743,80 @@ pub fn is_default_name(name: &str) -> bool {
     name.contains(DEFAULT_MARK)
 }
 
+/// The `+` and `-` that are the sign of a new element rather than an operator:
+/// `[1 -1]` has two elements, `[1 - 1]`, `[1-1]` and `[1 -1, 2]` do not. Only
+/// collections whose elements are apart by spaces need the distinction.
+fn element_signs(tokens: &[Token]) -> std::collections::HashSet<usize> {
+    struct Bracket {
+        collection: bool,
+        commas: bool,
+        signs: Vec<usize>,
+    }
+    let touch = |at: usize| tokens[at].span.end == tokens[at + 1].span.start;
+    let mut found = std::collections::HashSet::new();
+    let mut open: Vec<Bracket> = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        match &token.kind {
+            TokenKind::LBracket | TokenKind::LParen | TokenKind::LBrace => {
+                let behind = at
+                    .checked_sub(1)
+                    .filter(|before| touch(*before))
+                    .map(|before| &tokens[before].kind);
+                let collection = match token.kind {
+                    TokenKind::LBracket => !matches!(
+                        behind,
+                        Some(
+                            TokenKind::Identifier(_)
+                                | TokenKind::RParen
+                                | TokenKind::RBracket
+                                | TokenKind::RBrace
+                                | TokenKind::String(_)
+                        )
+                    ),
+                    TokenKind::LParen => matches!(behind, Some(TokenKind::Percent)),
+                    _ => false,
+                };
+                open.push(Bracket {
+                    collection,
+                    commas: false,
+                    signs: Vec::new(),
+                });
+            }
+            TokenKind::RBracket | TokenKind::RParen | TokenKind::RBrace => {
+                if let Some(bracket) = open.pop()
+                    && bracket.collection
+                    && !bracket.commas
+                {
+                    found.extend(bracket.signs);
+                }
+            }
+            TokenKind::Comma => {
+                if let Some(bracket) = open.last_mut() {
+                    bracket.commas = true;
+                }
+            }
+            TokenKind::Plus | TokenKind::Minus => {
+                if at > 0
+                    && at + 1 < tokens.len()
+                    && !touch(at - 1)
+                    && touch(at)
+                    && !matches!(tokens[at + 1].kind, TokenKind::Newline)
+                    && let Some(bracket) = open.last_mut()
+                {
+                    bracket.signs.push(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 struct Parser {
     tokens: Vec<Token>,
     index: usize,
+    /// The signs that start an element of a collection, as in `[1 -1]`.
+    element_signs: std::collections::HashSet<usize>,
     /// Names of records declared so far. A `#Name` that resolves to a
     /// declared record is a record constructor, never the infix-`#`
     /// operator (`a #f b` == `f(a, b)`), so `[#P(1, 2) #P(3, 4)]` parses as
@@ -1755,6 +1860,7 @@ fn exit_target(kind: ExitKind, used: &[ExitKind], body: Expr) -> Expr {
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
         Self {
+            element_signs: element_signs(&tokens),
             tokens,
             index: 0,
             record_names: std::collections::HashSet::new(),
@@ -3721,7 +3827,9 @@ impl Parser {
         operator: impl Fn(&TokenKind) -> Option<BinaryOp>,
     ) -> Result<Expr, Diagnostic> {
         let mut expr = inner(self)?;
-        while let Some(op) = operator(&self.peek().kind) {
+        while let Some(op) = operator(&self.peek().kind)
+            && !self.element_signs.contains(&self.index)
+        {
             let op_token = self.bump().span;
             self.consume_separators();
             let rhs = inner(self)?;
@@ -3783,15 +3891,19 @@ impl Parser {
     /// Whether the `[` ahead indexes `expr`: `xs[0]`. After a space it opens
     /// a list instead, as in `[xs [0]]`.
     fn at_index(&self, expr: &Expr) -> bool {
+        let Some(before) = self.index.checked_sub(1).map(|before| &self.tokens[before]) else {
+            return false;
+        };
         matches!(self.peek().kind, TokenKind::LBracket)
-            && matches!(
+            && before.span.end == self.peek().span.start
+            && (matches!(
                 expr,
-                Expr::Identifier { .. } | Expr::Call { .. } | Expr::FieldAccess { .. }
-            )
-            && self
-                .index
-                .checked_sub(1)
-                .is_some_and(|before| self.tokens[before].span.end == self.peek().span.start)
+                Expr::Identifier { .. }
+                    | Expr::Call { .. }
+                    | Expr::FieldAccess { .. }
+                    | Expr::String { .. }
+                    | Expr::StringInterpolation { .. }
+            ) || matches!(before.kind, TokenKind::RParen))
     }
 
     /// A value, or `name = value`.

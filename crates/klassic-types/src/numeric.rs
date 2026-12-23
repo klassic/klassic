@@ -24,7 +24,7 @@
 //! these types must be resolved to plain functions ([`resolve_dispatch`]).
 
 use super::*;
-use klassic_syntax::{ArithOp, BinaryOp, NarrowKind, ShiftKind, UnaryOp};
+use klassic_syntax::{ArithOp, BinaryOp, MatchArm, NarrowKind, Pattern, ShiftKind, UnaryOp};
 
 /// Every spelling of a numeric type. The first one listed for a type is the
 /// one diagnostics use.
@@ -646,18 +646,21 @@ impl TypeChecker {
             if target.is_integral() && self.can_adapt(argument, target) {
                 self.adapt(argument, target)?;
             } else if let Type::Var(_) = actual {
-                self.inferred_constraints.push(Constraint {
-                    class_name: "Num".to_string(),
-                    arguments: vec![actual.clone()],
-                });
-            } else if !actual.is_numeric()
-                && !actual.is_dynamic_like()
-                && !matches!(name.as_str(), "int" | "double")
-            {
+                self.inferred_constraints
+                    .push(Constraint::of_class("Num", vec![actual.clone()]));
+            } else if !actual.is_numeric() && !actual.is_dynamic_like() {
+                let hint = match (actual, name.as_str()) {
+                    (Type::String, "int" | "long" | "double") => format!(
+                        "; read it with `String#parse{}{}`",
+                        name[..1].to_uppercase(),
+                        &name[1..]
+                    ),
+                    _ => String::new(),
+                };
                 return Err(type_error(
                     span,
                     format!(
-                        "`{name}` expects a number, but got {}",
+                        "`{name}` expects a number, but got {}{hint}",
                         display_type(actual)
                     ),
                 ));
@@ -1250,6 +1253,15 @@ impl Lowering<'_> {
         let ty = self.checker.node_type(expr);
         let builtin = self.checker.numeric.builtins.contains(&key(expr));
         match expr {
+            // `t._2` of a tuple.
+            Expr::FieldAccess { target, field, .. } => {
+                let Type::Enum(name, _) = self.ty(target) else {
+                    return None;
+                };
+                tuple_part(&name, field)?;
+                let target = std::mem::replace(target.as_mut(), Expr::Unit { span });
+                read_tuple_part(target, &name, field)
+            }
             Expr::Int { value, kind, .. } => Some(match ty {
                 Some(Type::Float32) => Expr::Double {
                     value: f64::from(*value as f32),
@@ -1871,4 +1883,39 @@ fn convert(value: Expr, from: &Type, to: &Type, span: Span) -> Expr {
             }
         }
     }
+}
+
+/// `target._2`, for a `target` of the tuple type `name`, as a `match`. `None`
+/// when the tuple has no such part.
+pub fn read_tuple_part(target: Expr, name: &str, field: &str) -> Option<Expr> {
+    let position = tuple_part(name, field)?;
+    let parts: usize = name.strip_prefix("__Tuple")?.parse().ok()?;
+    let span = target.span();
+    let part = format!("__part_{field}");
+    let args = (0..parts)
+        .map(|at| {
+            if at == position {
+                Pattern::Variable {
+                    name: part.clone(),
+                    span,
+                }
+            } else {
+                Pattern::Wildcard { span }
+            }
+        })
+        .collect();
+    Some(Expr::Match {
+        scrutinee: Box::new(target),
+        arms: vec![MatchArm {
+            pattern: Pattern::Constructor {
+                name: name.to_string(),
+                args,
+                span,
+            },
+            guard: None,
+            body: identifier(part, span),
+            span,
+        }],
+        span,
+    })
 }

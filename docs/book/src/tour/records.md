@@ -18,6 +18,19 @@ println(origin.x)    // 0
 println(origin.y)    // 0
 ```
 
+Fields do not change. `copy` gives another record in which the named fields
+have new values:
+
+```klassic
+record Size { width: Int; height: Int; unit: String }
+
+val small = #Size(320, 200, "px")
+println(small.copy(width = 640))   // #Size(640, 200, px)
+```
+
+A function parameter that is copied this way needs its type written when
+several records have the field.
+
 ## Structural records
 
 Built inline with `record { ... }`, they don't need a name and are

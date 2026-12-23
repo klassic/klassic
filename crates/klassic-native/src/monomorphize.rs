@@ -212,7 +212,12 @@ pub(crate) fn specialize_and_lower_numerics(expr: Expr) -> Result<Expr, Diagnost
     collect_declared(&mut expr, &mut declared);
     numeric::mark_unsupported_uses(&mut expr, &uses.functions, &declared);
     annotate_new_arrays(&mut expr, &uses.functions);
+    let resolved = match &expr {
+        Expr::Block { expressions, .. } => resolved_methods(&extension_methods(expressions)),
+        _ => HashSet::new(),
+    };
     numeric::lower(&mut expr)?;
+    drop_methods(&mut expr, &resolved);
     Ok(expr)
 }
 
@@ -270,7 +275,7 @@ fn annotate_new_arrays(expr: &mut Expr, uses: &[FunctionUse]) {
     }
     let mut types: HashMap<DeclarationSite, Option<String>> = HashMap::new();
     for usage in uses {
-        if !ARRAY_MAKERS.contains(&usage.name.as_str()) || usage.result.contains("=>") {
+        if !ARRAY_MAKERS.contains(&usage.name.as_str()) {
             continue;
         }
         let site = (
@@ -296,7 +301,15 @@ fn collect_declared(expr: &mut Expr, out: &mut HashSet<String>) {
     if let Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } = &*expr {
         out.insert(name.clone());
     }
-    expr.for_each_child_mut(&mut |child| collect_declared(child, out));
+    // A method is not in scope by its name alone.
+    let holds_methods = matches!(
+        expr,
+        Expr::ExtensionDeclaration { .. } | Expr::InstanceDeclaration { .. }
+    );
+    expr.for_each_child_mut(&mut |child| match child {
+        Expr::DefDecl { body, .. } if holds_methods => collect_declared(body, out),
+        child => collect_declared(child, out),
+    });
 }
 
 /// Specialize the generic functions in `expr` that need it. Leaves `expr`
@@ -474,8 +487,10 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
     // Worth a copy at any concrete type: the type picks the instance whose
     // methods a function calls, or says how an array is stored.
     let extensions: Vec<ExtensionMethod> = extension_methods(expressions);
+    // Or which of several methods is meant: `sum` of a `List<Int>` is not
+    // that of a `List<Double>`.
     let mut array_users: HashMap<&str, &Expr> = HashMap::new();
-    let mut array_methods: HashSet<&str> = HashSet::new();
+    let mut array_methods: HashSet<&str> = overloaded_methods(&extensions);
     add_generic_callers(
         expressions,
         &extensions,
@@ -483,9 +498,18 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
         &mut array_users,
         &mut array_methods,
     );
+    // What a method call means, and answers, depends on the receiver.
+    let open: HashSet<&str> = uses
+        .functions
+        .iter()
+        .filter(|usage| usage.open_methods)
+        .map(|usage| usage.name.as_str())
+        .collect();
     let mut candidates: HashMap<&str, &Expr> = definitions()
-        .filter(|(_, definition)| {
-            is_candidate(definition) || calls_class_method(definition, &class_methods)
+        .filter(|(name, definition)| {
+            is_candidate(definition)
+                || calls_class_method(definition, &class_methods)
+                || (open.contains(name) && is_specializable(definition))
         })
         .collect();
     let mut methods = array_methods.clone();
@@ -502,7 +526,7 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
     let mut specializations: HashMap<(String, Vec<String>, Option<String>), String> =
         HashMap::new();
     let mut new_defs: HashMap<String, Vec<Expr>> = HashMap::new();
-    for usage in &uses.functions {
+    for usage in uses.functions.iter().filter(|usage| !usage.local) {
         let candidate = candidates.get(usage.name.as_str()).or_else(|| {
             sized_candidates
                 .get(usage.name.as_str())
@@ -515,6 +539,7 @@ fn specialize_round(expr: &Expr, uses: &ProgramUses, next_id: &mut usize) -> Opt
         // values as they are.
         if usage.constrained
             && !usage.generic_at_sized_type
+            && !usage.open_methods
             && !calls_class_method(original, &class_methods)
             && !array_users.contains_key(usage.name.as_str())
         {
@@ -700,6 +725,60 @@ fn extension_methods(expressions: &[Expr]) -> Vec<ExtensionMethod<'_>> {
         })
         .flatten()
         .collect()
+}
+
+/// The methods declared more than once for a type constructor. The backends
+/// only see the constructor, so every use is resolved here.
+fn overloaded_methods<'a>(extensions: &[ExtensionMethod<'a>]) -> HashSet<&'a str> {
+    let resolved = resolved_methods(extensions);
+    extensions
+        .iter()
+        .filter_map(|method| match method.def {
+            Expr::DefDecl { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .filter(|name| resolved.iter().any(|(_, method)| method == name))
+        .collect()
+}
+
+/// The type constructor and name of the methods `overloaded_methods` finds.
+/// Their uses have become calls of copies.
+fn resolved_methods(extensions: &[ExtensionMethod]) -> HashSet<(String, String)> {
+    let mut receivers: HashMap<(String, &str), HashSet<&str>> = HashMap::new();
+    for method in extensions {
+        let receiver = method.receiver.text.trim();
+        receivers
+            .entry((crate::normalise_native_receiver(receiver), method.name()))
+            .or_default()
+            .insert(receiver);
+    }
+    receivers
+        .into_iter()
+        .filter(|(_, receivers)| receivers.len() > 1)
+        .map(|((constructor, name), _)| (constructor, name.to_owned()))
+        .collect()
+}
+
+/// Take the declarations of `methods` out: a use that is still there must not
+/// end up with the wrong one.
+fn drop_methods(expr: &mut Expr, dropped: &HashSet<(String, String)>) {
+    let Expr::Block { expressions, .. } = expr else {
+        return;
+    };
+    for expression in expressions {
+        if let Expr::ExtensionDeclaration {
+            receiver_type,
+            methods,
+            ..
+        } = expression
+        {
+            let constructor = crate::normalise_native_receiver(&receiver_type.text);
+            methods.retain(|method| {
+                !matches!(method, Expr::DefDecl { name, .. }
+                    if dropped.contains(&(constructor.clone(), name.clone())))
+            });
+        }
+    }
 }
 
 /// The declaration `usage` selects. Several extensions of one type

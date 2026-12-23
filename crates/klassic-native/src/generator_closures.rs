@@ -21,21 +21,71 @@ use super::{
     Emitter, FunctionInfo, GenericFunction, ListElem, ValueType, is_heap_pointer, list_elem_of,
     unsupported,
 };
-use crate::machine::{BranchKind, Cond, Machine, Reg};
+use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
 
 const FUNCTION_PREFIX: &str = "$closure";
+const OPEN_PREFIX: &str = "$open";
 const SELF: &str = "$self";
 const IS: &str = "__closure_is";
 const CLOSURE_ID: &str = "__closure_id";
-const CALL_HANDLER: &str = "__closure_call_handler";
-/// The set of a value `__handler` made: a function that takes nothing and
-/// answers nothing, whichever it is. Every lambda passed to `__handler` can be
-/// behind it, so values of this one type go into one array, map or field.
-const ANY_HANDLER: u32 = u32::MAX;
 const CAPTURE: &str = "__closure_capture";
 
-/// The lambdas a value can be, in increasing order.
+/// The lambdas a value can be, in increasing order, or the one number of an
+/// `OpenFunctions`.
 pub(super) type ClosureSet = &'static [u32];
+
+/// Numbers from here on count `OpenFunctions`, downwards from the last one.
+const FIRST_OPEN: u32 = u32::MAX / 2;
+
+/// Any function of a written type, whichever lambda it is: what an array of
+/// functions holds, since more can be put into it anywhere. Calling one goes
+/// through a dispatcher that jumps by the lambda's number to a function made
+/// for each member, so the types of parameters and result are fixed.
+pub(super) struct OpenFunctions {
+    params: Vec<ValueType>,
+    result: ValueType,
+    /// The lambdas such a value has been made from, with what calls each.
+    members: Vec<(u32, Label)>,
+    dispatcher: Label,
+}
+
+fn is_open(id: u32) -> bool {
+    id >= FIRST_OPEN
+}
+
+fn open_index(id: u32) -> usize {
+    (u32::MAX - id) as usize
+}
+
+/// The parameter types and the result type that `(A, B) => C` names.
+fn function_type_parts(text: &str) -> Option<(Vec<&str>, &str)> {
+    let inner = text.trim().strip_prefix('(')?;
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut params = Vec::new();
+    let mut before = ' ';
+    for (at, ch) in inner.char_indices() {
+        match ch {
+            ')' if depth == 0 => {
+                if !inner[start..at].trim().is_empty() {
+                    params.push(inner[start..at].trim());
+                }
+                let result = inner[at + 1..].trim_start().strip_prefix("=>")?;
+                return Some((params, result.trim()));
+            }
+            '(' | '<' | '{' => depth += 1,
+            '>' if before == '=' => {}
+            ')' | '>' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                params.push(inner[start..at].trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+        before = ch;
+    }
+    None
+}
 
 /// The types are `Copy`, so a set lives as long as the compiler does.
 fn closure_set(mut ids: Vec<u32>) -> ClosureSet {
@@ -45,8 +95,11 @@ fn closure_set(mut ids: Vec<u32>) -> ClosureSet {
 }
 
 pub(super) fn merge_closure_sets(left: ClosureSet, right: ClosureSet) -> ClosureSet {
-    if right.iter().all(|id| left.contains(id)) {
+    if right.iter().all(|id| left.contains(id)) || left.iter().any(|id| is_open(*id)) {
         return left;
+    }
+    if right.iter().any(|id| is_open(*id)) {
+        return right;
     }
     closure_set(left.iter().chain(right).copied().collect())
 }
@@ -87,7 +140,7 @@ fn int(value: u32, span: Span) -> Expr {
 }
 
 impl<M: Machine> Emitter<M> {
-    fn fresh_name(&mut self) -> String {
+    pub(super) fn fresh_name(&mut self) -> String {
         self.fresh_names += 1;
         format!("$v{}", self.fresh_names)
     }
@@ -386,14 +439,106 @@ impl<M: Machine> Emitter<M> {
         Ok(true)
     }
 
-    /// The type of a value `__handler` answers with.
-    pub(super) fn handler_type() -> ValueType {
-        ValueType::Closure(closure_set(vec![ANY_HANDLER]))
+    /// The number of the open functions of this type; `None` when its types
+    /// cannot be named.
+    pub(super) fn open_functions_type(&mut self, text: &str, span: Span) -> Option<ValueType> {
+        let (params, result) = function_type_parts(text)?;
+        let params: Vec<ValueType> = params
+            .into_iter()
+            .map(|param| self.annotation_type(param, span).ok())
+            .collect::<Option<_>>()?;
+        let result = self.annotation_type(result, span).ok()?;
+        // The value itself and its number take a register each.
+        (params.len() + 2 <= super::ARG_REGS.len()).then(|| self.open_functions(params, result))
+    }
+
+    fn open_functions(&mut self, params: Vec<ValueType>, result: ValueType) -> ValueType {
+        let known = self
+            .open_functions
+            .iter()
+            .position(|open| open.params == params && open.result == result);
+        let index = known.unwrap_or_else(|| {
+            let index = self.open_functions.len();
+            let id = u32::MAX - index as u32;
+            let dispatcher = self.asm.new_label();
+            let ty = ValueType::Closure(closure_set(vec![id]));
+            self.functions.push((
+                format!("{OPEN_PREFIX}{index}"),
+                open_function_info(
+                    dispatcher,
+                    ty,
+                    &params,
+                    result,
+                    Expr::Unit {
+                        span: Span::new(0, 0),
+                    },
+                ),
+            ));
+            self.open_functions.push(OpenFunctions {
+                params,
+                result,
+                members: Vec::new(),
+                dispatcher,
+            });
+            index
+        });
+        ValueType::Closure(closure_set(vec![u32::MAX - index as u32]))
+    }
+
+    /// The type of a value `__handler` answers with: any function that takes
+    /// nothing and answers nothing.
+    pub(super) fn handler_type(&mut self) -> ValueType {
+        self.open_functions(Vec::new(), ValueType::Unit)
+    }
+
+    /// Where a function that can be one of `left` meets one of `right` and
+    /// one of the two is open: let that one have the other's members.
+    pub(super) fn open_to(&mut self, left: ClosureSet, right: ClosureSet) {
+        for (open, others) in [(left, right), (right, left)] {
+            if let [open] = open
+                && is_open(*open)
+            {
+                for id in others {
+                    self.add_open_member(*open, *id);
+                }
+            }
+        }
+    }
+
+    /// Give lambda `id` a function that calls it, for the dispatcher of the
+    /// open functions `open`.
+    fn add_open_member(&mut self, open: u32, id: u32) {
+        let index = open_index(open);
+        let OpenFunctions {
+            params,
+            result,
+            members,
+            ..
+        } = &self.open_functions[index];
+        if is_open(id) || members.iter().any(|(known, _)| *known == id) {
+            return;
+        }
+        let (params, result) = (params.clone(), *result);
+        let span = self.closures[id as usize].body.span();
+        let mut arguments = vec![crate::en_ident(SELF, span)];
+        arguments.extend((0..params.len()).map(|at| crate::en_ident(&open_param(at), span)));
+        let call = crate::en_call(&format!("{FUNCTION_PREFIX}{id}"), arguments, span);
+        let body = if result == ValueType::Unit {
+            crate::en_block(vec![call, Expr::Unit { span }], span)
+        } else {
+            call
+        };
+        let label = self.asm.new_label();
+        self.open_functions[index].members.push((id, label));
+        let ty = ValueType::Closure(closure_set(vec![open]));
+        self.functions.push((
+            format!("{OPEN_PREFIX}{index}_{id}"),
+            open_function_info(label, ty, &params, result, body),
+        ));
+        self.pending.push(self.functions.len() - 1);
     }
 
     /// `__handler(f)`: `f` as a value that no longer says which lambda it is.
-    /// Each lambda it can be gets a function that calls it, which the shared
-    /// dispatcher jumps to by the lambda's number.
     pub(super) fn emit_handler(&mut self, value: &Expr) -> Result<ValueType, Diagnostic> {
         let span = value.span();
         let is_lambda = matches!(value, Expr::Lambda { .. })
@@ -403,78 +548,43 @@ impl<M: Machine> Emitter<M> {
         } else {
             self.expression(value)?
         };
-        let Some(set) = functions_of(ty) else {
+        let handler = self.handler_type();
+        let (Some(set), Some(open)) = (functions_of(ty), functions_of(handler)) else {
             return Err(unsupported(span, "this value as an event handler"));
         };
-        for &id in set {
-            if id == ANY_HANDLER || self.handlers.iter().any(|(known, _)| *known == id) {
-                continue;
+        self.open_to(open, set);
+        Ok(handler)
+    }
+
+    pub(super) fn is_open_dispatcher(&self, function: usize) -> bool {
+        let label = self.functions[function].1.label;
+        self.open_functions
+            .iter()
+            .any(|open| open.dispatcher == label)
+    }
+
+    /// The dispatchers, once every member is known: x0 = the function value,
+    /// x1 = its lambda's number, then the arguments.
+    pub(super) fn emit_open_dispatchers(&mut self) {
+        for open in &self.open_functions {
+            self.asm.bind(open.dispatcher);
+            for &(id, label) in &open.members {
+                self.asm.mov_imm64(Reg::X12, u64::from(id));
+                self.asm.cmp_reg(Reg::X1, Reg::X12);
+                self.asm.branch(label, BranchKind::Conditional(Cond::Eq));
             }
-            let call = crate::en_call(
-                &format!("{FUNCTION_PREFIX}{id}"),
-                vec![crate::en_ident(SELF, span)],
-                span,
-            );
-            let body = crate::en_block(vec![call, Expr::Unit { span }], span);
-            let label = self.asm.new_label();
-            self.handlers.push((id, label));
-            self.functions.push((
-                format!("$handler{id}"),
-                FunctionInfo {
-                    label,
-                    params: vec![(SELF.to_owned(), Self::handler_type())],
-                    lambda_params: Vec::new(),
-                    dict_params: Vec::new(),
-                    capture_params: Vec::new(),
-                    global_params: Some(Vec::new()),
-                    ret: ValueType::Unit,
-                    body,
-                },
-            ));
-            self.pending.push(self.functions.len() - 1);
+            self.asm.ret();
         }
-        Ok(Self::handler_type())
-    }
-
-    /// `__closure_call_handler(function, number)`.
-    fn emit_call_handler(&mut self, function: &Expr, number: &Expr) -> Result<(), Diagnostic> {
-        let mut rooted = Vec::with_capacity(2);
-        self.expression(function)?;
-        self.push_argument(true, &mut rooted);
-        self.expression(number)?;
-        self.push_argument(false, &mut rooted);
-        let dispatcher = match self.handler_dispatcher {
-            Some(label) => label,
-            None => *self.handler_dispatcher.insert(self.asm.new_label()),
-        };
-        self.emit_call_with_pushed(dispatcher, &rooted);
-        Ok(())
-    }
-
-    /// The dispatcher, once every handler is known: x0 = the function value,
-    /// x1 = its lambda's number.
-    pub(super) fn emit_handler_dispatcher(&mut self) {
-        let Some(dispatcher) = self.handler_dispatcher else {
-            return;
-        };
-        self.asm.bind(dispatcher);
-        for &(id, label) in &self.handlers {
-            self.asm.mov_imm64(Reg::X2, u64::from(id));
-            self.asm.cmp_reg(Reg::X1, Reg::X2);
-            self.asm.branch(label, BranchKind::Conditional(Cond::Eq));
-        }
-        self.asm.ret();
     }
 
     /// The type of a call to one of this module's primitives.
-    pub(super) fn closure_primitive_type(&self, call: &Expr) -> Option<ValueType> {
+    pub(super) fn closure_primitive_type(&mut self, call: &Expr) -> Option<ValueType> {
         if let Expr::Call { callee, .. } = call
             && let Expr::Identifier { name, .. } = callee.as_ref()
         {
             match name.as_str() {
                 CLOSURE_ID => return Some(ValueType::Int),
-                CALL_HANDLER => return Some(ValueType::Unit),
-                "__handler" => return Some(Self::handler_type()),
+                "__handler" => return Some(self.handler_type()),
                 _ => {}
             }
         }
@@ -494,10 +604,6 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<Option<ValueType>, Diagnostic> {
         match (name, arguments) {
             ("__handler", [value]) => return self.emit_handler(value).map(Some),
-            (CALL_HANDLER, [function, number]) => {
-                self.emit_call_handler(function, number)?;
-                return Ok(Some(ValueType::Unit));
-            }
             (CLOSURE_ID, [value]) => {
                 self.expression(value)?;
                 self.emit_gc_load_ptr(Reg::X0, 0);
@@ -594,10 +700,13 @@ impl<M: Machine> Emitter<M> {
         arguments: &[Expr],
         span: Span,
     ) -> Expr {
-        if set.contains(&ANY_HANDLER) {
+        if let Some(open) = set.iter().find(|id| is_open(**id)) {
             let value = crate::en_ident(function, span);
             let number = crate::en_call(CLOSURE_ID, vec![value.clone()], span);
-            return crate::en_call(CALL_HANDLER, vec![value, number], span);
+            let mut passed = vec![value, number];
+            passed.extend(arguments.iter().cloned());
+            let name = format!("{OPEN_PREFIX}{}", open_index(*open));
+            return crate::en_call(&name, passed, span);
         }
         let mut expressions = Vec::new();
         let mut passed = vec![crate::en_ident(function, span)];
@@ -644,9 +753,10 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn closure_arity(&self, id: u32) -> usize {
-        match id {
-            ANY_HANDLER => 0,
-            _ => self.closures[id as usize].params.len(),
+        if is_open(id) {
+            self.open_functions[open_index(id)].params.len()
+        } else {
+            self.closures[id as usize].params.len()
         }
     }
 
@@ -771,6 +881,40 @@ impl<M: Machine> Emitter<M> {
             }
             _ => return None,
         })
+    }
+}
+
+fn open_param(at: usize) -> String {
+    format!("$open_arg{at}")
+}
+
+/// What is known of a dispatcher or of a function it jumps to.
+fn open_function_info(
+    label: Label,
+    function: ValueType,
+    params: &[ValueType],
+    result: ValueType,
+    body: Expr,
+) -> FunctionInfo {
+    let mut all = vec![
+        (SELF.to_owned(), function),
+        ("$number".to_owned(), ValueType::Int),
+    ];
+    all.extend(
+        params
+            .iter()
+            .enumerate()
+            .map(|(at, ty)| (open_param(at), *ty)),
+    );
+    FunctionInfo {
+        label,
+        params: all,
+        lambda_params: Vec::new(),
+        dict_params: Vec::new(),
+        capture_params: Vec::new(),
+        global_params: Some(Vec::new()),
+        ret: result,
+        body,
     }
 }
 

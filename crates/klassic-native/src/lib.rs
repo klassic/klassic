@@ -611,6 +611,7 @@ mod machine;
 mod macho;
 mod pe;
 mod portable_asm;
+mod record_copies;
 mod source_view;
 mod windows_system;
 pub use inspect::{Problem, find_problems, notes_for};
@@ -856,6 +857,7 @@ fn resolve_program(
     view.note_functions(&expr);
     let expr = inline_module_imports(expr, prelude_offset, user_modules, view, target)?;
     let expr = own_names::rename_own_builtins(expr, prelude_offset..source.text().len());
+    let expr = record_copies::declare_copies(expr, source.text().len());
     arguments::arrange_arguments(expr).and_then(arrange_method_calls)
 }
 

@@ -1,0 +1,5 @@
+%[ERROR: 2, INFO: 1, WARN: 1]
+%[db: 2, web: 2]
+[timeout after 30s, bad request]
+2 / 2
+[db, db, web, web]

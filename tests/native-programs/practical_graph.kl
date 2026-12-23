@@ -1,0 +1,32 @@
+import std.list
+import std.map
+import std.set
+// Shortest paths with a priority queue as a sorted list.
+def edges(g, n) = g.getOrElse(n, [])
+def dijkstra(g, from) = {
+  mutable dist = %[from: 0]
+  mutable queue = [(0, from)]
+  mutable seen = %()
+  while(!queue.isEmpty()) {
+    val (d, n) = queue.head()
+    queue = queue.tail()
+    if(!seen.contains(n)) {
+      seen = seen.add(n)
+      foreach((to, w) in edges(g, n)) {
+        val nd = d + w
+        if(!dist.containsKey(to) || nd < dist.get(to)) {
+          dist = dist.put(to, nd)
+          queue = (queue + [(nd, to)]).sortBy(((c, _)) => c)
+        }
+      }
+    }
+  }
+  dist
+}
+val g = %["a": [("b", 7), ("c", 3)] "c": [("b", 1), ("d", 8)] "b": [("d", 2)]]
+println(dijkstra(g, "a"))
+def topo(g) = {
+  def visit(n, acc) = if(acc.contains(n)) acc else edges(g, n).foldLeft(acc, (a, (to, _)) => visit(to, a)) + [n]
+  g.keys().foldLeft([], (acc, n) => visit(n, acc)).reverse()
+}
+println(topo(g))

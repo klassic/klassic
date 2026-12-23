@@ -1,0 +1,26 @@
+import std.option
+record Entry { key: String; value: Int; used: Int }
+record Cache { capacity: Int; entries: Map<String, Entry>; clock: Int }
+extension (this: Cache) {
+  def lookup(key) = {
+    val e = this.entries[key]
+    if(e == null) (None, this)
+    else (Some(e.value), #Cache(this.capacity, this.entries.put(key, #Entry(key, e.value, this.clock)), this.clock + 1))
+  }
+  def store(key, value) = {
+    val kept = if(this.entries.size() >= this.capacity && !this.entries.containsKey(key)) {
+      mutable oldest = null
+      foreach((_, e) in this.entries) if(oldest == null || e.used < oldest.used) oldest = e
+      this.entries.remove(oldest.key)
+    } else this.entries
+    #Cache(this.capacity, kept.put(key, #Entry(key, value, this.clock)), this.clock + 1)
+  }
+}
+mutable c = #Cache(2, %[], 0)
+c = c.store("a", 1)
+c = c.store("b", 2)
+val (hit, next) = c.lookup("a")
+println(hit)
+c = next.store("c", 3)
+println(c.entries.keys())
+println(c.lookup("b")._1.getOrElse(-1))

@@ -1,0 +1,36 @@
+import std.list
+// Functions kept in arrays, whichever they are.
+val fs: Array<(Int) => Int> = Array#empty()
+fs.push((x) => x + 3)
+fs.push((x) => x * 3)
+println(fs[0](1))
+foreach(f in fs) println(f(5))
+val jobs = Array#empty()
+mutable count = 0
+foreach(i in range(0, 3)) jobs.push(() => { count += i })
+jobs[1] = () => { count += 100 }
+foreach(j in jobs) j()
+println(count)
+val made = Array#fromList([(a, b) => a + b, (a, b) => a * b])
+made[0] = (a, b) => a - b
+made.push((a: Double, b: Double) => a / b)
+println(made.toList().map((f) => f(6.0, 4.0)))
+record Bus { handlers: Array<(String, Int) => String> }
+extension (this: Bus) {
+  def on(h: (String, Int) => String) = this.handlers.push(h)
+  def fire(name: String, n: Int) = { val out = Array#empty(); foreach(h in this.handlers) out.push(h(name, n)); out.toList() }
+}
+val bus = #Bus(Array#empty())
+bus.on((s, n) => s + "#{n}")
+println(bus.fire("a", 2))
+// Undo steps, each a function that remembers the text before.
+record Undo { steps: Array<() => Unit> }
+val undo = #Undo(Array#empty())
+mutable text = "a"
+def edit(t) = { val before = text; undo.steps.push(() => { text = before }); text = t }
+edit("b")
+edit("c")
+undo.steps.pop()()
+println(text)
+undo.steps.pop()()
+println(text)

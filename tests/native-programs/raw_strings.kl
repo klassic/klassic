@@ -1,0 +1,11 @@
+// Text in three quotes, and numbers in base 2.
+val name = "x"
+println("""{"a": "#{name}", "b": "\d"}""")
+println("""
+<p>
+  "hi"
+</p>""")
+println("""a""b""""")
+println("""""".length())
+println("#{"""#{name}!"""}?")
+println(0b1010_1010 + 1_000 + 0xffU.toString())

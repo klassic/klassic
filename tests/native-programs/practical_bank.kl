@@ -1,0 +1,26 @@
+import std.result
+import std.list
+import std.format
+enum Tx { case Deposit(to: String, amount: Long); case Transfer(from: String, to: String, amount: Long) }
+enum TxError { case Unknown(name: String); case Short(name: String, missing: Long) }
+def apply(accounts, tx) = tx match {
+  case Deposit(to, n) if accounts.containsKey(to) => Ok(accounts.put(to, accounts[to] + n))
+  case Deposit(to, _) => Err(Unknown(to))
+  case Transfer(from, to, n) =>
+    if(!accounts.containsKey(from)) Err(Unknown(from))
+    else if(!accounts.containsKey(to)) Err(Unknown(to))
+    else if(accounts[from] < n) Err(Short(from, n - accounts[from]))
+    else Ok(accounts.put(from, accounts[from] - n).put(to, accounts[to] + n))
+}
+def explain(e) = e match {
+  case Unknown(n) => "no account #{n}"
+  case Short(n, m) => "#{n} is short of #{m.grouped()}"
+}
+mutable accounts = %["ann": 1000000L "bob": 0L]
+foreach(tx in [Deposit("ann", 500L), Transfer("ann", "bob", 2000000L), Transfer("ann", "bob", 250L), Deposit("eve", 1L)]) {
+  apply(accounts, tx) match {
+    case Ok(next) => accounts = next
+    case Err(e) => println(explain(e))
+  }
+}
+foreach((name, n) in accounts) println("#{name.padEnd(5, ".")} #{n.grouped().padStart(12, " ")}")

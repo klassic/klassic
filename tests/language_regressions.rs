@@ -1969,7 +1969,7 @@ fn arrays_are_checked() {
             "val a = Array#new(1, 1); val b: Array<Double> = a",
             "Array<Int> is not compatible with Array<Double>",
         ),
-        ("val xs = [1 2]; xs[0]", "is not compatible with List<Int>"),
+        ("val xs = [1 2]; xs[0] = 3", "is not compatible with List"),
         ("enum Array<a> { case X }; 1", "conflicts with the built-in"),
         ("1 + 1 = 2", "must be an identifier or an array element"),
     ] {
@@ -2260,6 +2260,99 @@ fn what_a_map_answers_has_the_type_of_its_values() {
         Case {
             source: "val m = %[\"a\": 1]\nm.get(\"b\") == null",
             expect: Expect::Value("true"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn the_caller_says_what_a_parameter_with_methods_is() {
+    check(&[
+        Case {
+            source: "def count(xs) = xs.size() + 1\ncount([1 2]) + count(%[\"a\": 1])",
+            expect: Expect::Value("5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def flip(xs) = xs.turned()\nextension (this: Int) { def turned() = -this }\nextension (this: String) { def turned() = this.reverse() }\ndef twice(xs) = flip(flip(xs))\ntwice(true)",
+            expect: Expect::Error(":5:1: no method or field `turned` on Boolean"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def has(xs, x) = xs.contains(x)\nhas([1 2], \"a\")",
+            expect: Expect::Error(":2:1: type mismatch: Int is not compatible with String"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def count(xs) = xs.size(1)\ncount([1])",
+            expect: Expect::Error(":2:1: method `size` expects 0 arguments but got 1"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn num_can_be_required_of_a_type() {
+    check(&[
+        Case {
+            source: "def big<a>(x: a, y: a): a where Num<a> = if(x > y) x else y\nbig(1.5, 2.5)",
+            expect: Expect::Value("2.5"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "def big<a>(x: a, y: a): a where Num<a> = if(x > y) x else y\ndef of(x, y) = big(x, y)\nof(true, false)",
+            expect: Expect::Error(":3:1: missing instance for Num<Boolean>"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
+fn what_foreach_and_indexes_take() {
+    check(&[
+        Case {
+            source: "foreach(x in 3) println(x)",
+            expect: Expect::Error(
+                ":1:14: `foreach` walks a list, an array, a set, a map or a string, but this is Int",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val m = %[\"a\": 1]\nm[1]",
+            expect: Expect::Error(":2:3: type mismatch: String is not compatible with Int"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val n = 1\nn[0]",
+            expect: Expect::Error(
+                ":2:1: `x[i]` reads from an array, a list, a map or a string, but this is Int",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "[1] + [2.5]",
+            expect: Expect::Error(
+                ":1:1: type mismatch: List<Int> is not compatible with List<Double>",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "int(\"12\")",
+            expect: Expect::Error(
+                ":1:1: `int` expects a number, but got String; read it with `String#parseInt`",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "(1, 2)._3",
+            expect: Expect::Error(":1:1: no method or field `_3` on (Int, Int)"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "println(range(0, 2))",
+            expect: Expect::Error(
+                ":1:9: undefined variable `range` -- `import std.list` brings one",
+            ),
             ..Case::DEFAULT
         },
     ]);

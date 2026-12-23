@@ -1,0 +1,60 @@
+// Methods called on parameters without a type: the caller decides.
+import std.string
+import std.list
+import std.map
+import std.array
+import std.option
+record Point { x: Int; y: Int }
+enum Shape { case Sq(s: Int) }
+extension (this: Shape) { def size() = 4 }
+def up(s) = s.toUpperCase()
+def count(xs) = xs.size() + 1
+def items(xs) = xs.toList()
+def twice(xs) = count(xs) * 2
+def inc(c) = c.map((x) => x + 1)
+def shout(c) = c.map((s) => s.toUpperCase())
+def has(c, x) = if(c.contains(x)) "yes" else "no"
+def longest(names) = names.foldLeft(0, (n, name) => if(name.length() > n) name.length() else n)
+def outer(xs) = {
+  val n = xs.size()
+  val ys = [1 2 3].map((i) => i + n)
+  def inner(k) = k + n
+  inner(ys.size())
+}
+println(up("ab"))
+println(count([1 2 3]))
+println(count(%["a": 1]))
+println(count(%(1 2)))
+println(count(Sq(3)))
+println(twice([1]))
+println(items(%(1 2)))
+println(inc([1 2]))
+println(inc(Some(3)))
+println(inc(["a"].map((s) => s.length())))
+println(shout(["a" "b"]))
+println(has("abc", "b"))
+println(has([1 2], 3))
+println(longest(["abc" "de"]))
+println(outer(["x" "y"]))
+val f = (s) => s.trim().length()
+println(f("  abc "))
+println([[1 2] [3]].map(count))
+val a = Array#fromList([1 2 3])
+println(count(a))
+println(inc(a))
+println(inc(Array#fromList([15 25])))
+// A parameter named like a top-level function.
+def f2(q) = q.copy()
+def tab(n, f2) = f2(n)
+println(f2(a))
+println(tab(2, (n) => n + 1))
+println(inc(inc(a)))
+def total(xs) = xs.foldLeft(0, (n, x) => n + x)
+println(total([1 2 3]))
+def reversed(q) = {
+  val r = q.reverse()
+  r
+}
+println(reversed("abc"))
+println(reversed([1 2 3]))
+println(["ab" "c"].map((s) => s.length()))

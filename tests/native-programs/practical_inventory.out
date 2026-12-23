@@ -1,0 +1,6 @@
+name   | value 
+bolt   | 300.00
+panel  | 546.00
+washer | 450.00
+metal: bolt, panel = 846.00
+small: bolt, washer = 750.00

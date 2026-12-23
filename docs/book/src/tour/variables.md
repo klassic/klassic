@@ -26,7 +26,7 @@ def square(n: Int): Int = n * n
 
 | Type | Values | Examples |
 |---|---|---|
-| `Int8`, `Int16`, `Int32`, `Int64` | signed integers of that many bits | `42`, `-7`, `0xff`, `42L` |
+| `Int8`, `Int16`, `Int32`, `Int64` | signed integers of that many bits | `42`, `-7`, `0xff`, `0b1010`, `1_000_000`, `42L` |
 | `UInt8`, `UInt16`, `UInt32`, `UInt64` | unsigned integers of that many bits | `42`, `200BY`, `42U`, `42UL` |
 | `Float32`, `Float64` | IEEE 754 floating point | `3.14F`, `3.14`, `1.0e9` |
 | `Boolean` | | `true`, `false` |

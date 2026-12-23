@@ -1,0 +1,26 @@
+import std.format
+enum Shape { case Circle(r: Double); case Rect(w: Double, h: Double) }
+typeclass Area<'a> where { area: ('a) => Double }
+instance Area<Shape> where {
+  def area(s: Shape): Double = s match { case Circle(r) => 3.14159 * r * r; case Rect(w, h) => w * h }
+}
+def biggest(xs) = xs.foldLeft(xs[0], (a, b) => if(area(b) > area(a)) b else a)
+val shapes = [Circle(1.0), Rect(2.0, 3.0)]
+println(biggest(shapes))
+println(shapes.map((s) => area(s).toFixed(2)))
+val config = """
+name = demo
+port = 8080
+# comment
+"""
+def settings(text) = {
+  mutable m = %[]
+  foreach(l in text.split("\n")) {
+    if(l.trim().isEmpty() || l.startsWith("#")) continue
+    val at = l.indexOf("=")
+    m = m.put(l.substring(0, at).trim(), l.substring(at + 1, l.length()).trim())
+  }
+  m
+}
+val s = settings(config)
+println(s["name"] + ":" + s["port"])

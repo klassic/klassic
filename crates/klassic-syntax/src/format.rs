@@ -288,6 +288,8 @@ fn block_comment_end(text: &str) -> usize {
 /// and `List<b>`.
 struct Roles<'a> {
     tokens: &'a [Token],
+    /// The signs that start an element of a collection.
+    element_signs: std::collections::HashSet<usize>,
     /// The role of the token before, or `None` where a statement starts.
     before: Option<Role>,
     /// The brackets that are open.
@@ -300,6 +302,7 @@ impl<'a> Roles<'a> {
     fn new(tokens: &'a [Token]) -> Self {
         Self {
             tokens,
+            element_signs: super::element_signs(tokens),
             before: None,
             open: Vec::new(),
             generic_closes: Vec::new(),
@@ -391,6 +394,9 @@ impl<'a> Roles<'a> {
             TokenKind::Minus if self.is_arrow(index) => Role::BinaryStart,
             TokenKind::Star if before.is_some() && !after_value => Role::Value, // `:> *`
             TokenKind::Plus | TokenKind::Minus | TokenKind::Star if !after_value => Role::Prefix,
+            TokenKind::Plus | TokenKind::Minus if self.element_signs.contains(&index) => {
+                Role::Prefix
+            }
             TokenKind::Bang | TokenKind::At => Role::Prefix,
             TokenKind::Hash => {
                 let selects = before == Some(Role::Value)

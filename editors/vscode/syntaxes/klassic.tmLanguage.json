@@ -6,6 +6,7 @@
     "code": {
       "patterns": [
         { "include": "#comments" },
+        { "include": "#raw-string" },
         { "include": "#string" },
         { "include": "#numbers" },
         { "include": "#declarations" },
@@ -26,6 +27,21 @@
       "begin": "/\\*",
       "end": "\\*/",
       "patterns": [{ "include": "#block-comment" }]
+    },
+    "raw-string": {
+      "name": "string.quoted.triple.klassic",
+      "begin": "\"\"\"",
+      "end": "\"\"\"(?!\")",
+      "patterns": [
+        {
+          "name": "meta.embedded.klassic",
+          "begin": "#\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.klassic" } },
+          "endCaptures": { "0": { "name": "punctuation.section.embedded.end.klassic" } },
+          "patterns": [{ "include": "#braces" }, { "include": "#code" }]
+        }
+      ]
     },
     "string": {
       "name": "string.quoted.double.klassic",
@@ -54,7 +70,7 @@
     },
     "numbers": {
       "name": "constant.numeric.klassic",
-      "match": "(?<![A-Za-z0-9_'])[0-9][0-9_]*(?:(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9]+)F?|\\.[0-9][0-9_]*F?|BY|UL|U|L)?"
+      "match": "(?<![A-Za-z0-9_'])(?:0[xX][0-9A-Fa-f][0-9A-Fa-f_]*(?:UL|U|L)?|0b[01][01_]*(?:UL|U|L)?|[0-9][0-9_]*(?:(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9]+)F?|\\.[0-9][0-9_]*F?|BY|UL|U|L)?)"
     },
     "declarations": {
       "patterns": [

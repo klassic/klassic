@@ -16,6 +16,9 @@ val list2 = [
 val list3 = [1 2 3]    // space-separated also works
 ```
 
+Where spaces separate, a sign with a space before it and none behind it starts
+the next element: `[1 -1]` has two elements, `[1 - 1]` one.
+
 ### Common operations
 
 | Function | Behaviour |
@@ -41,21 +44,37 @@ println(sum)                 // 15
 
 ### Concatenating lists
 
-`concat(xs, ys)` (from `std.list`) joins two lists into one — the
-equivalent of `+` for strings:
+`+` makes one list of two that hold the same type:
 
-```kl
-import std.list.{concat}
+```klassic
+println([1, 2, 3] + [4, 5, 6])  // [1, 2, 3, 4, 5, 6]
 
-println(concat([1, 2, 3], [4, 5, 6]))  // [1, 2, 3, 4, 5, 6]
-println(concat(["a", "b"], ["c"]))     // [a, b, c]
+mutable names = ["a", "b"]
+names += ["c"]
+println(names)                  // [a, b, c]
 ```
+
+Both lists are walked, so do not build a long one an element at a time this
+way: push to an array, or put new elements in front with `#cons`.
+`concat(xs, ys)` from `std.list` is the same as a function.
+
+### Reading by position
+
+```klassic
+val xs = [10, 20, 30]
+println(xs[1])                  // 20
+```
+
+`xs[i]` stops the program when there is no such element. It walks the list up
+to there; an [array](#arrays) answers at once. Maps are read by key,
+`ages["ann"]`, with `null` for a key that is not there, and `text[i]` is a
+character of a string.
 
 ### Sorting, zipping, grouping
 
 `std.list` ships higher-order helpers, each with a dot-callable
-twin. `sort` / `.sorted()` order a list of numbers ascending; `zip` /
-`.zip(ys)` pair two equal-typed lists into 2-element lists;
+twin. `sort` / `.sorted()` order a list ascending; `zip` /
+`.zip(ys)` pair two lists into a list of tuples;
 `groupBy` / `.groupBy(key)` bucket by a key into `{key, items}`
 records; `mkString` / `.mkString(sep)` render with `toString` and
 a separator.
