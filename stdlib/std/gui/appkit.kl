@@ -1,5 +1,5 @@
 // ---- AppKit, through the Objective-C runtime. Controls are placed by the
-// program; a window keeps the size it was made with.
+// program.
 
 extern "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit" def applicationLoad(): Int = "NSApplicationLoad"
 extern "/usr/lib/libobjc.A.dylib" def objcClass(name: String): Long = "objc_getClass"
@@ -21,6 +21,10 @@ extern "/usr/lib/libobjc.A.dylib" def sendRectangle(object: Long, name: Long, x:
 extern "/usr/lib/libobjc.A.dylib" def sendWindowInit(object: Long, name: Long, x: Double, y: Double, width: Double, height: Double, style: Long, backing: Long, defer: Long): Long = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendSliderInit(object: Long, name: Long, value: Double, low: Double, high: Double, target: Long, action: Long): Long = "objc_msgSend"
 
+extern "/usr/lib/libobjc.A.dylib" def sendDouble(object: Long, name: Long, value: Double): Long = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendFrame(object: Long, name: Long, x: Double, y: Double, width: Double, height: Double): Long = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendTimer(object: Long, name: Long, seconds: Double, target: Long, action: Long, info: Long, repeats: Long): Long = "objc_msgSend"
+
 mutable guiApplication = 0L
 mutable guiTargetClass = 0L
 // The object that AppKit tells about each widget's events, or 0.
@@ -30,6 +34,17 @@ val guiTargets: Array<Long> = Array#empty()
 val guiHeights: Array<Int> = Array#empty()
 val guiWidths: Array<Int> = Array#empty()
 val guiStale: Array<Int> = Array#empty()
+// What is put into the window for a widget: its view, or the view that
+// scrolls it.
+val guiFrames: Array<Long> = Array#empty()
+// A list box's lines, which its table reads through an NSArrayController.
+val guiItems: Array<Long> = Array#empty()
+// The entry of the menu bar that holds each menu.
+val guiEntries: Array<Long> = Array#empty()
+mutable guiBar = 0L
+
+extern "/usr/lib/libSystem.B.dylib" def guiAllocate(bytes: Long): Long = "malloc"
+extern "/usr/lib/libSystem.B.dylib" def guiRelease(block: Long): Unit = "free"
 
 def guiString(text: String): Long = sendText(objcClass("NSString"), selector("stringWithUTF8String:"), text)
 def guiUtf8(string: Long): String = sendUtf8(string, selector("UTF8String"))
@@ -45,9 +60,53 @@ def backendStart(): Unit = {
   val note = __eventCallback(0)
   addMethod(guiTargetClass, selector("act:"), note, "v@:@")
   addMethod(guiTargetClass, selector("controlTextDidChange:"), note, "v@:@")
+  addMethod(guiTargetClass, selector("textDidChange:"), note, "v@:@")
+  addMethod(guiTargetClass, selector("tableViewSelectionDidChange:"), note, "v@:@")
+  addMethod(guiTargetClass, selector("tick:"), note, "v@:@")
+  addMethod(guiTargetClass, selector("windowDidResize:"), note, "v@:@")
   // Answering NO keeps the window; the handler closes it.
   addMethod(guiTargetClass, selector("windowShouldClose:"), note, "c@:@")
   registerClass(guiTargetClass)
+  guiStandardMenus()
+}
+
+def guiNew(className: String): Long = send(send(objcClass(className), selector("alloc")), selector("init"))
+
+// An entry of a menu. `action` is 0 for one that only opens a menu.
+def guiEntry(title: String, action: Long, key: String): Long = sendThree(
+  send(objcClass("NSMenuItem"), selector("alloc")),
+  selector("initWithTitle:action:keyEquivalent:"),
+  guiString(title),
+  action,
+  guiString(key)
+)
+
+// A menu under a new entry of the bar, answered with the entry.
+def guiBarMenu(title: String): Long = {
+  val entry = guiEntry(title, 0L, "")
+  val menu = sendOne(send(objcClass("NSMenu"), selector("alloc")), selector("initWithTitle:"), guiString(title))
+  sendOne(entry, selector("setSubmenu:"), menu)
+  sendOne(guiBar, selector("addItem:"), entry)
+  entry
+}
+
+def guiStandard(menu: Long, title: String, action: String, key: String): Unit = {
+  sendOne(menu, selector("addItem:"), guiEntry(title, selector(action), key))
+  ()
+}
+
+// Without these, the keys for quitting, copying and pasting do nothing.
+def guiStandardMenus(): Unit = {
+  guiBar = guiNew("NSMenu")
+  val application = send(guiBarMenu(""), selector("submenu"))
+  guiStandard(application, "Quit", "terminate:", "q")
+  val edit = send(guiBarMenu("Edit"), selector("submenu"))
+  guiStandard(edit, "Cut", "cut:", "x")
+  guiStandard(edit, "Copy", "copy:", "c")
+  guiStandard(edit, "Paste", "paste:", "v")
+  guiStandard(edit, "Select All", "selectAll:", "a")
+  sendOne(guiApplication, selector("setMainMenu:"), guiBar)
+  ()
 }
 
 def guiRoom(id: Int): Unit = {
@@ -55,6 +114,9 @@ def guiRoom(id: Int): Unit = {
     guiTargets.push(0L)
     guiHeights.push(0)
     guiWidths.push(0)
+    guiFrames.push(0L)
+    guiItems.push(0L)
+    guiEntries.push(0L)
   }
 }
 
@@ -66,10 +128,10 @@ def guiTarget(id: Int): Long = {
 }
 
 def backendWindow(title: String, width: Int, height: Int): Long = {
-  // Titled, closable and miniaturizable; NSBackingStoreBuffered.
+  // Titled, closable, miniaturizable and resizable; NSBackingStoreBuffered.
   val window = sendWindowInit(send(objcClass("NSWindow"), selector("alloc")),
     selector("initWithContentRect:styleMask:backing:defer:"),
-    0.0, 0.0, double(width), double(height), 7L, 2L, 0L)
+    0.0, 0.0, double(width), double(height), 15L, 2L, 0L)
   sendOne(window, selector("setReleasedWhenClosed:"), 0L)
   sendOne(window, selector("setTitle:"), guiString(title))
   send(window, selector("center"))
@@ -85,6 +147,8 @@ def backendWatchWindow(id: Int): Unit = {
 }
 
 def guiInsert(id: Int, view: Long): Long = {
+  guiRoom(id)
+  guiFrames[id] = view
   val content = send(guiHandles[guiOwners[id]], selector("contentView"))
   sendOne(content, selector("addSubview:"), view)
   guiStale.push(guiOwners[id])
@@ -112,10 +176,144 @@ def backendSlider(id: Int, low: Int, high: Int, value: Int): Long =
   guiInsert(id, sendSliderInit(objcClass("NSSlider"), selector("sliderWithValue:minValue:maxValue:target:action:"),
     double(value), double(low), double(high), 0L, 0L))
 
+def backendTextArea(id: Int, text: String): Long = {
+  val frame = send(objcClass("NSTextView"), selector("scrollableTextView"))
+  val view = send(frame, selector("documentView"))
+  sendOne(view, selector("setRichText:"), 0L)
+  sendOne(view, selector("setString:"), guiString(text))
+  guiInsert(id, frame)
+  view
+}
+
+def backendListBox(id: Int): Long = {
+  val lines = guiNew("NSArrayController")
+  sendOne(lines, selector("setSelectsInsertedObjects:"), 0L)
+  sendOne(lines, selector("setAvoidsEmptySelection:"), 0L)
+  val table = sendFrame(send(objcClass("NSTableView"), selector("alloc")), selector("initWithFrame:"), 0.0, 0.0, 100.0, 100.0)
+  val column = sendOne(send(objcClass("NSTableColumn"), selector("alloc")), selector("initWithIdentifier:"), guiString("line"))
+  sendOne(column, selector("setEditable:"), 0L)
+  sendOne(table, selector("addTableColumn:"), column)
+  sendOne(table, selector("setHeaderView:"), 0L)
+  // Each line is a string, and its description is itself.
+  sendFour(
+    column,
+    selector("bind:toObject:withKeyPath:options:"),
+    guiString("value"),
+    lines,
+    guiString("arrangedObjects.description"),
+    0L
+  )
+  val frame = sendFrame(send(objcClass("NSScrollView"), selector("alloc")), selector("initWithFrame:"), 0.0, 0.0, 100.0, 100.0)
+  sendOne(frame, selector("setHasVerticalScroller:"), 1L)
+  // NSBezelBorder
+  sendOne(frame, selector("setBorderType:"), 2L)
+  sendOne(frame, selector("setDocumentView:"), table)
+  guiInsert(id, frame)
+  guiItems[id] = lines
+  table
+}
+
+def backendSetItems(id: Int, items: List<String>): Unit = {
+  val lines = guiItems[id]
+  sendOne(lines, selector("setContent:"), send(objcClass("NSMutableArray"), selector("array")))
+  foreach(item in items) {
+    sendOne(lines, selector("addObject:"), guiString(item))
+  }
+  sendOne(guiHandles[id], selector("deselectAll:"), 0L)
+  ()
+}
+
+def backendSelected(id: Int): Int = sendInt(guiHandles[id], selector("selectedRow"))
+
+def backendSelect(id: Int, place: Int): Unit = {
+  if(place < 0) {
+    sendOne(guiHandles[id], selector("deselectAll:"), 0L)
+  } else {
+    val places = sendOne(objcClass("NSIndexSet"), selector("indexSetWithIndex:"), long(place))
+    sendThree(guiHandles[id], selector("selectRowIndexes:byExtendingSelection:"), places, 0L, 0L)
+  }
+  ()
+}
+
+// The table tells its delegate of a change made this way, too.
+def backendChoose(id: Int, place: Int): Unit = backendSelect(id, place)
+
+def backendMenu(id: Int, title: String): Long = {
+  guiRoom(id)
+  val entry = guiBarMenu(title)
+  guiEntries[id] = entry
+  val menu = send(entry, selector("submenu"))
+  // Otherwise AppKit decides which items are enabled.
+  sendOne(menu, selector("setAutoenablesItems:"), 0L)
+  menu
+}
+
+def backendMenuItem(id: Int, text: String): Long = {
+  val item = guiEntry(text, 0L, "")
+  sendOne(guiHandles[guiParents[id]], selector("addItem:"), item)
+  item
+}
+
+def backendTimer(id: Int, millis: Int): Long = sendTimer(
+  objcClass("NSTimer"),
+  selector("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"),
+  double(millis) / 1000.0,
+  guiTarget(id),
+  selector("tick:"),
+  0L,
+  if(guiRepeats[id]) 1L else 0L
+)
+
+def backendForget(id: Int): Unit = {
+  if(guiKinds[id] == guiTimerKind) {
+    // A timer that fired once has invalidated itself, and the run loop has let
+    // it go.
+    if(guiRepeats[id]) {
+      send(guiHandles[id], selector("invalidate"))
+    }
+  } else {
+    sendOne(guiBar, selector("removeItem:"), guiEntries[id])
+    ()
+  }
+  ()
+}
+
+def backendAlert(owner: Int, message: String, show: Boolean): Unit = {
+  val dialog = guiNew("NSAlert")
+  sendOne(dialog, selector("setMessageText:"), guiString(message))
+  if(show) {
+    send(dialog, selector("runModal"))
+  }
+  send(dialog, selector("release"))
+  ()
+}
+
+def backendConfirm(owner: Int, message: String, show: Boolean): Boolean = {
+  val dialog = guiNew("NSAlert")
+  sendOne(dialog, selector("setMessageText:"), guiString(message))
+  sendOne(dialog, selector("addButtonWithTitle:"), guiString("OK"))
+  sendOne(dialog, selector("addButtonWithTitle:"), guiString("Cancel"))
+  // NSAlertFirstButtonReturn
+  val ok = show && sendInt(dialog, selector("runModal")) == 1000
+  send(dialog, selector("release"))
+  ok
+}
+
+def backendChooseFile(owner: Int, save: Boolean, show: Boolean): Option<String> = {
+  val panel = if(save) send(objcClass("NSSavePanel"), selector("savePanel"))
+    else send(objcClass("NSOpenPanel"), selector("openPanel"))
+  // NSModalResponseOK
+  if(show && sendInt(panel, selector("runModal")) == 1) {
+    Some(guiUtf8(send(send(panel, selector("URL")), selector("path"))))
+  } else {
+    None
+  }
+}
+
 def backendWatch(id: Int): Unit = {
   val control = guiHandles[id]
   val target = guiTarget(id)
-  if(guiKinds[id] == guiTextFieldKind) {
+  if(guiKinds[id] == guiTextFieldKind || guiKinds[id] == guiTextAreaKind || guiKinds[id] == guiListKind) {
     sendOne(control, selector("setDelegate:"), target)
   } else {
     sendOne(control, selector("setTarget:"), target)
@@ -134,22 +332,32 @@ def backendEvent(target: Long, name: Long, sender: Long, unused: Long): Int = {
     }
     i += 1
   }
-  found
+  if(found >= 0 && name == selector("windowDidResize:")) {
+    guiMeasure(found)
+    guiLayout(found)
+    -1
+  } else {
+    found
+  }
 }
 
 def guiHasTitle(id: Int): Boolean = {
   val kind = guiKinds[id]
-  kind == guiWindowKind || kind == guiButtonKind || kind == guiCheckboxKind
+  kind == guiWindowKind || kind == guiButtonKind || kind == guiCheckboxKind || kind == guiMenuItemKind
 }
 
 def backendSetText(id: Int, text: String): Unit = {
-  val name = if(guiHasTitle(id)) "setTitle:" else "setStringValue:"
+  val name = if(guiHasTitle(id)) "setTitle:"
+    else if(guiKinds[id] == guiTextAreaKind) "setString:"
+    else "setStringValue:"
   sendOne(guiHandles[id], selector(name), guiString(text))
   ()
 }
 
 def backendText(id: Int): String = {
-  val name = if(guiHasTitle(id)) "title" else "stringValue"
+  val name = if(guiHasTitle(id)) "title"
+    else if(guiKinds[id] == guiTextAreaKind) "string"
+    else "stringValue"
   guiUtf8(send(guiHandles[id], selector(name)))
 }
 
@@ -168,16 +376,50 @@ def backendSetEnabled(id: Int, enabled: Boolean): Unit = {
   ()
 }
 def backendClick(id: Int): Unit = {
-  sendOne(guiHandles[id], selector("performClick:"), 0L)
+  if(guiKinds[id] == guiMenuItemKind) {
+    val menu = guiHandles[guiParents[id]]
+    val place = sendOne(menu, selector("indexOfItem:"), guiHandles[id])
+    sendOne(menu, selector("performActionForItemAtIndex:"), place)
+  } else {
+    sendOne(guiHandles[id], selector("performClick:"), 0L)
+  }
   ()
 }
 
 def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
   val bottom = guiHeights[guiOwners[id]] - y - height
-  sendRectangle(guiHandles[id], selector("setFrame:"), double(x), double(bottom), double(width), double(height))
+  sendRectangle(guiFrames[id], selector("setFrame:"), double(x), double(bottom), double(width), double(height))
 }
 
-def guiLayout(id: Int): Unit = guiPlace(id, guiMargin, guiMargin, guiWidths[id] - 2 * guiMargin)
+// A number of points from the bits of a positive double.
+def guiWhole(bits: Long): Int = {
+  val exponent = bits >> 52
+  if(exponent < 1023L) {
+    0
+  } else {
+    int((bits % 4503599627370496L + 4503599627370496L) >> int(1075L - exponent))
+  }
+}
+
+// The size of the inside of window `id` as it is now. A rectangle cannot come
+// back from a call, so it is taken out of an NSValue.
+def guiMeasure(id: Int): Unit = {
+  val content = send(guiHandles[id], selector("contentView"))
+  val value = sendOne(content, selector("valueForKey:"), guiString("frame"))
+  val rectangle = guiAllocate(32L)
+  sendThree(value, selector("getValue:size:"), rectangle, 32L, 0L)
+  guiWidths[id] = guiWhole(__peekWord(rectangle + 16L))
+  guiHeights[id] = guiWhole(__peekWord(rectangle + 24L))
+  guiRelease(rectangle)
+}
+
+def guiLayout(id: Int): Unit = guiPlace(
+  id,
+  guiMargin,
+  guiMargin,
+  guiWidths[id] - 2 * guiMargin,
+  guiHeights[id] - 2 * guiMargin
+)
 
 def backendShow(id: Int): Unit = {
   guiLayout(id)
@@ -193,8 +435,9 @@ def backendClose(id: Int, handle: Long): Unit = {
 }
 
 // Hand the next event on. `until` says how long to wait for one.
-def guiNextEvent(until: String): Boolean = {
-  val date = send(objcClass("NSDate"), selector(until))
+def guiNextEvent(until: String): Boolean = guiEventBy(send(objcClass("NSDate"), selector(until)))
+
+def guiEventBy(date: Long): Boolean = {
   // Every kind of event, in the default run loop mode, taken off the queue.
   val event = sendFour(guiApplication, selector("nextEventMatchingMask:untilDate:inMode:dequeue:"),
     -1L, date, guiString("kCFRunLoopDefaultMode"), 1L)
@@ -215,7 +458,20 @@ def backendStep(wait: Boolean): Unit = {
     }
   }
   if(wait) {
-    guiNextEvent("distantFuture")
+    if(guiLive(guiTimerKind)) {
+      // A timer's firing is not an event AppKit returns, so look every now and
+      // then whether one has queued.
+      val queue = __eventQueue()
+      val before = __peekWord(queue)
+      mutable waiting = true
+      while(waiting) {
+        val date = sendDouble(objcClass("NSDate"), selector("dateWithTimeIntervalSinceNow:"), 0.01)
+        waiting = !guiEventBy(date) && __peekWord(queue) == before
+      }
+    } else {
+      guiNextEvent("distantFuture")
+      ()
+    }
   }
   while(guiNextEvent("distantPast")) {
   }
