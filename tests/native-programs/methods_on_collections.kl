@@ -41,13 +41,13 @@ println(%["x": 1 "y": 2 "z": 3].filter((k, v) => k == "x" || v == 3))
 // The parts of a pair keep their types on the way into a function.
 %["a": [1 2]].foreach((name, sizes) => println(name + " " + sizes.sum()))
 extension <a>(this: Array<a>) {
-  def foldLeft(start, f) = {
+  def foldUp(start, f) = {
     mutable result = start
     foreach(x in this) { result = f(result, x) }
     result
   }
 }
-println(Array#fromList([1 2 3]).foldLeft(10, (sum, x) => sum + x))
+println(Array#fromList([1 2 3]).foldUp(10, (sum, x) => sum + x))
 
 // A comment may end in a full stop. Or in def
 foreach(x in [1]) println(x)

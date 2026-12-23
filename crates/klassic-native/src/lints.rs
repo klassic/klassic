@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use klassic_span::{Diagnostic, Severity, SourceFile, Span};
-use klassic_syntax::{BinaryOp, ExitKind, Expr, parse_source};
+use klassic_syntax::{BinaryOp, ExitKind, Expr, is_default_name, parse_source};
 
 use crate::deprecation::{module_source, top_level};
 use crate::{REPL_SOURCE, UserModuleSource, UserSourceView};
@@ -72,10 +72,11 @@ pub(crate) fn warnings(
         found: Vec::new(),
     };
     lints.imports(&items, user_modules);
-    let is_module = items
-        .iter()
-        .any(|item| matches!(item, Expr::ModuleHeader { .. }));
-    lints.program(&items, is_module);
+    let private = items.iter().find_map(|item| match item {
+        Expr::ModuleHeader { private, .. } => Some(private.as_slice()),
+        _ => None,
+    });
+    lints.program(&items, private);
     lints
         .found
         .sort_by_key(|warning| warning.span.map(|span| span.start));
@@ -173,21 +174,47 @@ impl Lints<'_> {
     }
 
     /// The statements outside of functions. Those of a module may be used
-    /// elsewhere.
-    fn program(&mut self, items: &[&Expr], is_module: bool) {
-        self.sequence(items, |value| !is_module && !does_something(value), false);
+    /// elsewhere, except for the ones named in `private`.
+    fn program(&mut self, items: &[&Expr], private: Option<&[String]>) {
+        let is_module = private.is_some();
+        let private = private.unwrap_or_default();
+        let matters = |name: &String, value: &Expr| {
+            (!is_module || private.contains(name)) && !does_something(value)
+        };
+        self.sequence(items, matters, false);
+        for item in items {
+            if let Expr::DefDecl {
+                name, span, body, ..
+            } = item
+                && private.contains(name)
+                && !name.starts_with(['_', '$'])
+                && !is_default_name(name)
+                && !items
+                    .iter()
+                    .any(|other| !std::ptr::eq(*other, *item) && reads(other, name))
+            {
+                let place = Span::new(span.start, body.span().start.max(span.start));
+                let place = self.without_equals(place);
+                self.warn(place, format!("nothing uses the private function `{name}`"));
+            }
+        }
     }
 
     /// Statements that follow each other. `matters` says for which values it
     /// is worth a warning that nobody uses the variable. With `discarded`,
     /// nobody uses the value of the last statement either.
-    fn sequence(&mut self, items: &[&Expr], matters: impl Fn(&Expr) -> bool, discarded: bool) {
+    fn sequence(
+        &mut self,
+        items: &[&Expr],
+        matters: impl Fn(&String, &Expr) -> bool,
+        discarded: bool,
+    ) {
         for (index, item) in items.iter().enumerate() {
             let rest = &items[index + 1..];
             if let Expr::VarDecl {
                 name, value, span, ..
             } = item
-                && matters(value)
+                && matters(name, value)
                 && !rest.is_empty()
                 && !name.starts_with(['_', '$'])
                 && !items.iter().any(|other| reads(other, name))
@@ -229,7 +256,7 @@ impl Lints<'_> {
         match expr {
             Expr::Block { expressions, .. } => {
                 let items: Vec<&Expr> = expressions.iter().collect();
-                self.sequence(&items, |_| true, false);
+                self.sequence(&items, |_, _| true, false);
             }
             Expr::While {
                 condition, body, ..
@@ -251,7 +278,7 @@ impl Lints<'_> {
         match body {
             Expr::Block { expressions, .. } => {
                 let items: Vec<&Expr> = expressions.iter().collect();
-                self.sequence(&items, |_| true, true);
+                self.sequence(&items, |_, _| true, true);
             }
             Expr::ExitTarget {
                 kind: ExitKind::Continue,

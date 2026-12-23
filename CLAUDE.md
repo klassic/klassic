@@ -267,7 +267,13 @@ When adding syntax or semantics:
 - `cleanup { ... }` clauses run after the associated expression.
 - A module is a whole file, declared by `module foo.bar` on its first line
   (there is no block form); imports may be selective or aliased. It is looked
-  for next to the program, then in the packages of `klassic.toml`.
+  for next to the program, then in the packages of `klassic.toml`. `private` in
+  front of a top-level `def`, `val` or `mutable` hides it from importers.
+- Names of several modules: functions and variables of modules are renamed
+  (`__mod_...`) when they are put into the program; types, constructors and type
+  classes only where two units declare the same name (`type_names.rs`, undone for
+  messages by `written_name`). Two extension methods of one name for a type are an
+  error (`extension_clashes.rs`).
 - Mutable arrays: `Array#new(n, v)`, `Array#empty()`, `Array#fromList(xs)`,
   `a[i]`, `a[i] = v`, `a.push(v)`, `a.pop()`. The type is the prelude's
   `enum Array<a>`; `generator_arrays.rs` lays the values out. `a[i]` needs the

@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{
     ArithOp, BinaryOp, ExitKind, Expr, MatchArm, NarrowKind, Pattern, ShiftKind, StringPart,
-    UnaryOp, is_tuple_name,
+    UnaryOp, is_tuple_name, written_name,
 };
 use klassic_types::numeric::UNSUPPORTED_PREFIX;
 
@@ -595,7 +595,11 @@ fn is_heap_pointer(ty: ValueType) -> bool {
 /// someone reading their own program.
 /// How values of a variant begin when they are printed.
 fn shown_variant(name: &str) -> &str {
-    if is_tuple_name(name) { "" } else { name }
+    if is_tuple_name(name) {
+        ""
+    } else {
+        written_name(name)
+    }
 }
 
 fn type_display_name(ty: ValueType) -> String {
@@ -2654,8 +2658,8 @@ impl<M: Machine> Emitter<M> {
             && let Expr::Identifier { name, .. } = callee.as_ref()
             && let [start, end] = arguments.as_slice()
             && let Some(past_end) = match name.as_str() {
-                "__mod_std_list_range" => Some(Cond::Ge),
-                "__mod_std_list_rangeInclusive" => Some(Cond::Gt),
+                "__mod_std_list__range" => Some(Cond::Ge),
+                "__mod_std_list__rangeInclusive" => Some(Cond::Gt),
                 _ => None,
             }
         {
@@ -7488,7 +7492,7 @@ impl<M: Machine> Emitter<M> {
         }
         self.printing_records.push(index);
         let info = &self.records[index as usize];
-        let open = format!("#{}(", info.name);
+        let open = format!("#{}(", written_name(&info.name));
         let fields = info.fields.clone();
         let mark = self.open_temp_roots();
         let (record, acc) = self.open_text(&open);
@@ -8116,7 +8120,7 @@ impl<M: Machine> Emitter<M> {
 
     fn emit_print_record_fields(&mut self, index: u32, span: Span) -> Result<(), Diagnostic> {
         let info = &self.records[index as usize];
-        let opener = format!("#{}(", info.name);
+        let opener = format!("#{}(", written_name(&info.name));
         let fields = info.fields.clone();
         for (_, ty) in &fields {
             if list_elem_of(*ty).is_none() && !matches!(ty, ValueType::Nullable(_)) {

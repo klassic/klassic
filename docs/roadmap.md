@@ -15,11 +15,10 @@ useful first.
 1. **Speed of plain loops.** Integer loops take about twice, loops over arrays
    of `Double` about 9 times as long as C compiled with `-O1`: every variable
    lives in memory, and each access to an array looks its storage up again.
-2. **Private definitions** in modules.
-3. **Tools**: documentation from comments, choosing tests by name, coverage.
-4. **A compatibility policy**: what may change in which release, and a changelog
+2. **Tools**: documentation from comments, choosing tests by name, coverage.
+3. **A compatibility policy**: what may change in which release, and a changelog
    that names each incompatible change.
-5. **Debuggers and profilers** on macOS and Windows, and the values of
+4. **Debuggers and profilers** on macOS and Windows, and the values of
    variables in them: programs for Linux carry the names of functions and the
    lines of the source.
 

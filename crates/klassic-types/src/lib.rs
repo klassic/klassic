@@ -459,6 +459,28 @@ fn resolve_user_extension_method_type(receiver: &Type, method: &str) -> Option<S
     })
 }
 
+/// The name of the type that an extension is about: `List` for `List<Int>`.
+pub fn receiver_type_name(receiver: &TypeAnnotation) -> String {
+    normalise_receiver_annotation(receiver)
+}
+
+/// Whether values of the type named `receiver` have a method `method` without
+/// any extension.
+pub fn has_builtin_method(receiver: &str, method: &str) -> bool {
+    let mut checker = TypeChecker::default();
+    let mut part = || Box::new(checker.fresh_var());
+    let ty = match receiver {
+        "String" => Type::String,
+        "List" => Type::List(part()),
+        "Set" => Type::Set(part()),
+        "Map" => Type::Map(part(), part()),
+        "Boolean" => Type::Bool,
+        "Unit" => Type::Unit,
+        name => numeric::type_named(name).unwrap_or(Type::Enum(name.to_owned(), Vec::new())),
+    };
+    checker.builtin_value_method_type(&ty, method).is_some()
+}
+
 /// The names of the extension methods declared for the kind of `receiver`.
 fn extension_methods_of(receiver: &Type) -> Vec<String> {
     let Some(key) = dispatch_key_for_type(receiver) else {

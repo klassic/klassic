@@ -28,7 +28,10 @@ and the builtin manifest; `klassic-macro-peg` is a separate library.
 takes the same path:
 
 1. `deprecation.rs` reports uses of `@deprecated` names.
-2. Imports are inlined, each module's names kept apart by a prefix.
+2. Imports are inlined, each module's functions and variables kept apart by a
+   prefix. `type_names.rs` gives types, constructors and type classes an ending
+   where several units declare the same name. `extension_clashes.rs` rejects a
+   second extension method of one name for a type.
    `source_view.rs` lets a span name one place in one file, so an error inside
    a module is reported there.
 3. `own_names.rs` renames the program's functions and variables that are named
