@@ -7,6 +7,26 @@ false
 7
 Add one
 2
+one
+two
+a
+b
+c ✓
+-1
+1
+chose 0
+0
+-1
+chose 2
+saved
+Save
+Save all
+once 1
+true
+Some(/tmp/chosen.txt)
+Some(/tmp/chosen.txt)
+false
+None
 false
 1
 Err(gui: the widget's window has been closed)

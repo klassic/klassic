@@ -1,0 +1,77 @@
+// A list of notes, with a menu, dialogs and a clock.
+import std.gui.{window, column, row, label, button, textArea, listBox, setItems, onSelect, onEdit, selected, select, menu, menuItem, every, confirm, saveFile, setText, text, close, run}
+
+val win = window("Notes", 420, 420)
+val content = column(win)
+val notes: Array<String> = Array#fromList(["Buy milk", "Write a GUI library"])
+
+val list = listBox(content, notes.toList(), (place) => ())
+val editor = textArea(content, "", (written) => ())
+val buttons = row(content)
+button(buttons, "New", () => add())
+button(buttons, "Delete", () => remove())
+val status = label(content, "Ready")
+
+val file = menu(win, "File")
+menuItem(file, "Save as...", () => save())
+menuItem(file, "Close", () => close(win))
+
+mutable seconds = 0
+every(win, 1000, () => {
+  seconds += 1
+  setText(status, "Open for #{seconds} s")
+})
+
+// These need both the list and the editor.
+onSelect(list, (place) => show(place))
+onEdit(editor, (written) => keep(written))
+
+def show(place: Int): Unit = if(place >= 0) {
+  setText(editor, notes[place])
+}
+
+def keep(written: String): Unit = {
+  val place = selected(list)
+  if(place >= 0) {
+    notes[place] = written
+  }
+}
+
+def add(): Unit = {
+  notes.push("New note")
+  setItems(list, notes.toList())
+  select(list, notes.size() - 1)
+  show(notes.size() - 1)
+}
+
+def remove(): Unit = {
+  val place = selected(list)
+  if(place >= 0 && confirm(win, "Delete this note?")) {
+    val kept: Array<String> = Array#empty()
+    mutable i = 0
+    while(i < notes.size()) {
+      if(i != place) {
+        kept.push(notes[i])
+      }
+      i += 1
+    }
+    while(notes.size() > 0) {
+      notes.pop()
+    }
+    foreach(note in kept.toList()) {
+      notes.push(note)
+    }
+    setItems(list, notes.toList())
+    setText(editor, "")
+  }
+}
+
+def save(): Unit = saveFile(win) match {
+  case Some(path) => {
+    FileOutput#writeLines(path, notes.toList())
+    setText(status, "Saved")
+  }
+  case None => ()
+}
+
+run()

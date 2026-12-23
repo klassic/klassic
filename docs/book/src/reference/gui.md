@@ -18,7 +18,8 @@ button(content, "Add one", () => {
 run()
 ```
 
-`examples/gui_counter.kl` in the repository uses every widget.
+`examples/gui_counter.kl` and `examples/gui_notes.kl` in the repository show
+the widgets, menus and dialogs.
 
 On Linux the program needs GTK 3 (`libgtk-3-0`) when it runs. Windows and
 macOS need nothing installed.
@@ -35,10 +36,16 @@ macOS need nothing installed.
 | `textField(parent, text, onChange)` | an editable line; `onChange` gets the text |
 | `checkbox(parent, text, checked, onToggle)` | a checkbox; `onToggle` gets the new state |
 | `slider(parent, low, high, value, onChange)` | a slider over whole numbers |
+| `textArea(parent, text, onChange)` | editable lines, separated by `\n` |
+| `listBox(parent, items, onSelect)` | lines to choose one from |
 
-A window stacks what is put directly in it, like a column.
+A window stacks what is put directly in it, like a column. Text areas and list
+boxes take the height the other widgets leave, so they grow with the window.
 
 ## Reading and changing
+
+A list box has `selected(list)` (a place counted from 0, or -1),
+`select(list, place)` and `setItems(list, items)`.
 
 `setText`, `text`, `setChecked`, `isChecked`, `setValue`, `value` and
 `setEnabled` take the widget. A change the program makes does not call the
@@ -46,6 +53,40 @@ widget's handler; only what the user does.
 
 `click(widget)` does what the user's click would, which is how a program can
 test itself. The handler runs at the next `step` or in `run`.
+
+A handler can only read what is bound where it is written. When two widgets
+need each other, set the handler after both are made, with
+`onSelect(list, handler)` or `onEdit(field, handler)`.
+
+`choose(list, place)` chooses a line as the user would, and `click` also works
+on a menu item.
+
+## Menus
+
+```klassic,norun
+val file = menu(win, "File")
+menuItem(file, "Save", () => println("save"))
+```
+
+On macOS the bar at the top of the screen holds the menus of all windows, with
+Quit and Edit menus in front.
+
+## Timers
+
+`every(window, millis, handler)` runs the handler again and again,
+`after(window, millis, handler)` once. Both return the timer, which
+`stop(timer)` ends; closing the window ends it too. A handler runs when the
+program is waiting for events, so a timer can be late but never interrupts.
+
+## Dialogs
+
+`alert(window, message)` shows a message. `confirm(window, message)` is true
+when the user answers OK. `openFile(window)` and `saveFile(window)` give the
+chosen path as `Some(path)`, or `None`. Each waits for the user, and no handler
+runs meanwhile.
+
+`scriptDialogs(Some(path))` and `scriptDialogs(None)` are for tests: no dialog
+is shown from then on, and each is answered as said.
 
 ## Running
 
@@ -70,7 +111,6 @@ window stays open unless the handler calls `close`.
 
 ## Differences between the systems
 
-- macOS: a window cannot be resized by the user.
 - Windows: a program also gets a console window when it is started outside a
   terminal.
 - Sizes are in the system's units. Windows scales the window on high-density

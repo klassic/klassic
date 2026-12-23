@@ -20,6 +20,12 @@ val guiButtonKind = 4
 val guiTextFieldKind = 5
 val guiCheckboxKind = 6
 val guiSliderKind = 7
+val guiTextAreaKind = 8
+val guiListKind = 9
+// Those from here on take no room in a window.
+val guiMenuKind = 10
+val guiMenuItemKind = 11
+val guiTimerKind = 12
 
 def guiNothing(): Unit = ()
 
@@ -30,6 +36,10 @@ val guiOwners: Array<Int> = Array#empty()
 val guiParents: Array<Int> = Array#empty()
 val guiAlive: Array<Boolean> = Array#empty()
 val guiHandlers = Array#new(0, __handler(guiNothing))
+// Whether a timer goes on after it has fired.
+val guiRepeats: Array<Boolean> = Array#empty()
+// Empty, or the one answer every dialog gives without being shown.
+val guiScript: Array<Option<String>> = Array#empty()
 
 mutable guiStarted = false
 mutable guiQuitting = false
@@ -49,6 +59,7 @@ def guiAdd(kind: Int, owner: Int, parent: Int): Int = {
   guiParents.push(parent)
   guiAlive.push(true)
   guiHandlers.push(__handler(guiNothing))
+  guiRepeats.push(false)
   id
 }
 
@@ -93,6 +104,18 @@ def guiWidgetAt(handle: Long): Int = {
   found
 }
 
+def guiLive(kind: Int): Boolean = {
+  mutable found = false
+  mutable i = 0
+  while(i < Array#size(guiKinds)) {
+    if(guiKinds[i] == kind && guiAlive[i]) {
+      found = true
+    }
+    i += 1
+  }
+  found
+}
+
 // The events of a setter are not the user's, so what arrives during one is
 // dropped.
 def guiMark(): Long = __peekWord(__eventQueue())
@@ -113,6 +136,10 @@ def guiDeliver(): Unit = {
     if(id >= 0) {
       if(guiAlive[id]) {
         val handler = guiHandlers[id]
+        // A timer that fires once is gone before its handler runs.
+        if(guiKinds[id] == guiTimerKind && !guiRepeats[id]) {
+          guiForget(id)
+        }
         handler()
       }
     }
@@ -188,9 +215,184 @@ def slider(parent: Widget, low: Int, high: Int, value: Int, onChange: (Int) => U
   #Widget(id)
 }
 
+// Lines of text the user can edit, separated by "\n". `onChange` gets all of
+// it after each edit.
+def textArea(parent: Widget, text: String, onChange: (String) => Unit): Widget = {
+  val id = guiChild(guiTextAreaKind, parent)
+  guiHandles[id] = backendTextArea(id, text)
+  guiHandle(id, () => onChange(backendText(id)))
+  backendWatch(id)
+  #Widget(id)
+}
+
+// ---- lists
+
+// Lines to choose one from. `onSelect` gets the place of the chosen one,
+// counted from 0, or -1 when the user takes the choice back.
+def listBox(parent: Widget, items: List<String>, onSelect: (Int) => Unit): Widget = {
+  val id = guiChild(guiListKind, parent)
+  guiHandles[id] = backendListBox(id)
+  val mark = guiMark()
+  backendSetItems(id, items)
+  guiDropSince(mark)
+  guiHandle(id, () => onSelect(backendSelected(id)))
+  backendWatch(id)
+  #Widget(id)
+}
+
+def guiList(widget: Widget): Int = {
+  val id = guiCheck(widget)
+  if(guiKinds[id] != guiListKind) {
+    __fail("gui: this widget is not a list box")
+  }
+  id
+}
+
+// Replace the lines of a list box. None of them is chosen afterwards.
+def setItems(list: Widget, items: List<String>): Unit = {
+  val id = guiList(list)
+  val mark = guiMark()
+  backendSetItems(id, items)
+  guiDropSince(mark)
+}
+
+// The place of the chosen line, or -1.
+def selected(list: Widget): Int = backendSelected(guiList(list))
+
+// Choose a line; -1 chooses none.
+def select(list: Widget, place: Int): Unit = {
+  val id = guiList(list)
+  val mark = guiMark()
+  backendSelect(id, place)
+  guiDropSince(mark)
+}
+
+// What the user would do: choose a line. The handler runs at the next `step`
+// or in `run`.
+def choose(list: Widget, place: Int): Unit = backendChoose(guiList(list), place)
+
+// ---- menus
+
+// A menu in the bar of a window. On macOS the bar at the top of the screen
+// holds the menus of all windows.
+def menu(window: Widget, title: String): Widget = {
+  val owner = guiCheck(window)
+  if(guiKinds[owner] != guiWindowKind) {
+    __fail("gui: only a window has menus")
+  }
+  val id = guiAdd(guiMenuKind, owner, owner)
+  guiHandles[id] = backendMenu(id, title)
+  #Widget(id)
+}
+
+def menuItem(menu: Widget, text: String, onClick: () => Unit): Widget = {
+  val into = guiCheck(menu)
+  if(guiKinds[into] != guiMenuKind) {
+    __fail("gui: only a menu has menu items")
+  }
+  val id = guiAdd(guiMenuItemKind, guiOwners[into], into)
+  guiHandles[id] = backendMenuItem(id, text)
+  guiHandle(id, onClick)
+  backendWatch(id)
+  #Widget(id)
+}
+
+// ---- timers
+
+def guiTimer(window: Widget, millis: Int, repeats: Boolean, handler: () => Unit): Widget = {
+  val owner = guiCheck(window)
+  if(guiKinds[owner] != guiWindowKind) {
+    __fail("gui: a timer belongs to a window")
+  }
+  if(millis < 1) {
+    __fail("gui: a timer needs at least 1 millisecond")
+  }
+  val id = guiAdd(guiTimerKind, owner, owner)
+  guiRepeats[id] = repeats
+  guiHandle(id, handler)
+  guiHandles[id] = backendTimer(id, millis)
+  #Widget(id)
+}
+
+// Run `handler` once, `millis` milliseconds from now, unless the window is
+// closed or the timer stopped before.
+def after(window: Widget, millis: Int, handler: () => Unit): Widget = guiTimer(window, millis, false, handler)
+
+// Run `handler` every `millis` milliseconds while the window is open.
+def every(window: Widget, millis: Int, handler: () => Unit): Widget = guiTimer(window, millis, true, handler)
+
+def stop(timer: Widget): Unit = {
+  val id = timer.id
+  if(guiAlive[id]) {
+    if(guiKinds[id] != guiTimerKind) {
+      __fail("gui: this widget is not a timer")
+    }
+    guiForget(id)
+  }
+}
+
+// ---- dialogs. Each waits for the user; handlers wait until it is gone.
+
+// Show a message with a button to close it.
+def alert(window: Widget, message: String): Unit = backendAlert(guiCheck(window), message, Array#size(guiScript) == 0)
+
+// Ask a question to be answered with OK or Cancel; true for OK.
+def confirm(window: Widget, message: String): Boolean = {
+  val owner = guiCheck(window)
+  val scripted = Array#size(guiScript) > 0
+  val answer = backendConfirm(owner, message, !scripted)
+  if(scripted) guiScript[0] match {
+    case Some(_) => true
+    case None => false
+  } else answer
+}
+
+def guiChooseFile(window: Widget, save: Boolean): Option<String> = {
+  val owner = guiCheck(window)
+  val scripted = Array#size(guiScript) > 0
+  val answer = backendChooseFile(owner, save, !scripted)
+  if(scripted) guiScript[0] else answer
+}
+
+// The file the user picked to read, or `None`.
+def openFile(window: Widget): Option<String> = guiChooseFile(window, false)
+
+// Where the user wants a file written, or `None`.
+def saveFile(window: Widget): Option<String> = guiChooseFile(window, true)
+
+// For tests, where no user is there: from now on no dialog is shown. With
+// `Some(path)`, `confirm` is true and a file dialog picks `path`; with `None`,
+// each is cancelled.
+def scriptDialogs(answer: Option<String>): Unit = {
+  while(Array#size(guiScript) > 0) {
+    Array#pop(guiScript)
+  }
+  guiScript.push(answer)
+}
+
+// ---- handlers that need a widget made later
+
+// Replace the handler of a list box. A handler can only read what is bound
+// where it is written, so one that needs a widget made after its own is set
+// here.
+def onSelect(list: Widget, handler: (Int) => Unit): Unit = {
+  val id = guiList(list)
+  guiHandle(id, () => handler(backendSelected(id)))
+}
+
+// Replace the `onChange` of a text field or a text area.
+def onEdit(field: Widget, handler: (String) => Unit): Unit = {
+  val id = guiCheck(field)
+  if(guiKinds[id] != guiTextFieldKind && guiKinds[id] != guiTextAreaKind) {
+    __fail("gui: this widget is not a text field or a text area")
+  }
+  guiHandle(id, () => handler(backendText(id)))
+}
+
 // ---- what a widget shows
 
-// The text of a label, button, checkbox or text field, or a window's title.
+// The text of a label, button, checkbox, text field, text area or menu item,
+// or a window's title.
 def setText(widget: Widget, text: String): Unit = {
   val id = guiCheck(widget)
   val mark = guiMark()
@@ -233,6 +435,9 @@ def guiForget(id: Int): Unit = {
   foreach(child in guiChildren(id)) {
     guiForget(child)
   }
+  if(guiKinds[id] == guiTimerKind || guiKinds[id] == guiMenuKind) {
+    backendForget(id)
+  }
   guiAlive[id] = false
   guiHandlers[id] = __handler(guiNothing)
 }
@@ -240,6 +445,9 @@ def guiForget(id: Int): Unit = {
 def close(window: Widget): Unit = {
   val id = window.id
   if(guiAlive[id]) {
+    if(guiKinds[id] != guiWindowKind) {
+      __fail("gui: only a window can be closed")
+    }
     val handle = guiHandles[id]
     guiForget(id)
     backendClose(id, handle)
@@ -298,10 +506,23 @@ def run(): Unit = {
 val guiSpacing = 8
 val guiMargin = 10
 
+// The children of `id` that take room.
+def guiPlaced(id: Int): List<Int> = {
+  mutable found: List<Int> = []
+  mutable i = Array#size(guiKinds) - 1
+  while(i > id) {
+    if(guiParents[i] == id && guiAlive[i] && guiKinds[i] < guiMenuKind) {
+      found = cons(i)(found)
+    }
+    i -= 1
+  }
+  found
+}
+
 def guiHeight(id: Int): Int = {
   val kind = guiKinds[id]
   if(kind == guiColumnKind) {
-    val children = guiChildren(id)
+    val children = guiPlaced(id)
     mutable total = 0
     foreach(child in children) {
       total += guiHeight(child) + guiSpacing
@@ -309,7 +530,7 @@ def guiHeight(id: Int): Int = {
     if(total > 0) total - guiSpacing else 0
   } else if(kind == guiRowKind) {
     mutable tallest = 0
-    foreach(child in guiChildren(id)) {
+    foreach(child in guiPlaced(id)) {
       val height = guiHeight(child)
       if(height > tallest) {
         tallest = height
@@ -322,32 +543,67 @@ def guiHeight(id: Int): Int = {
     30
   } else if(kind == guiSliderKind) {
     30
+  } else if(kind == guiTextAreaKind || kind == guiListKind) {
+    120
   } else {
     24
   }
 }
 
-// Put widget `id` and what it holds at (x, y), `width` wide.
-def guiPlace(id: Int, x: Int, y: Int, width: Int): Unit = {
+// Whether `id` takes the height the others leave: a text area, a list, or what
+// holds one.
+def guiGrows(id: Int): Boolean = {
+  val kind = guiKinds[id]
+  if(kind == guiTextAreaKind || kind == guiListKind) {
+    true
+  } else {
+    mutable grows = false
+    foreach(child in guiPlaced(id)) {
+      if(guiGrows(child)) {
+        grows = true
+      }
+    }
+    grows
+  }
+}
+
+// Put widget `id` and what it holds at (x, y), `width` wide and, if it grows,
+// `height` high.
+def guiPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
   val kind = guiKinds[id]
   if(kind == guiColumnKind || kind == guiWindowKind) {
+    val children = guiPlaced(id)
+    // The height the others take, and how many share the rest.
+    mutable fixed = guiSpacing * (size(children) - 1)
+    mutable growing = 0
+    foreach(child in children) {
+      if(guiGrows(child)) {
+        growing += 1
+      } else {
+        fixed += guiHeight(child)
+      }
+    }
     mutable top = y
-    foreach(child in guiChildren(id)) {
-      guiPlace(child, x, top, width)
-      top += guiHeight(child) + guiSpacing
+    foreach(child in children) {
+      val least = guiHeight(child)
+      val share = if(guiGrows(child)) (height - fixed) / growing else least
+      val tall = if(share > least) share else least
+      guiPlace(child, x, top, width, tall)
+      top += tall + guiSpacing
     }
   } else if(kind == guiRowKind) {
-    val children = guiChildren(id)
+    val children = guiPlaced(id)
     val count = size(children)
     if(count > 0) {
       val each = (width - guiSpacing * (count - 1)) / count
       mutable left = x
       foreach(child in children) {
-        guiPlace(child, left, y, each)
+        val tall = if(guiGrows(child)) height else guiHeight(child)
+        guiPlace(child, left, y, each, tall)
         left += each + guiSpacing
       }
     }
   } else {
-    backendPlace(id, x, y, width, guiHeight(id))
+    backendPlace(id, x, y, width, if(guiGrows(id)) height else guiHeight(id))
   }
 }

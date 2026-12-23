@@ -30,6 +30,22 @@ extern "user32.dll" def dispatchMessage(message: Long): Long = "DispatchMessageW
 extern "user32.dll" def isDialogMessage(window: Long, message: Long): Int = "IsDialogMessageW"
 extern "user32.dll" def getAncestor(window: Long, which: Int): Long = "GetAncestor"
 
+extern "user32.dll" def createMenu(): Long = "CreateMenu"
+extern "user32.dll" def createPopupMenu(): Long = "CreatePopupMenu"
+extern "user32.dll" def appendMenu(menu: Long, flags: Int, id: Long, text: Long): Int = "AppendMenuW"
+extern "user32.dll" def modifyMenu(menu: Long, place: Int, flags: Int, id: Long, text: Long): Int = "ModifyMenuW"
+extern "user32.dll" def getMenuString(menu: Long, item: Int, text: Long, space: Int, flags: Int): Int = "GetMenuStringW"
+extern "user32.dll" def enableMenuItem(menu: Long, item: Int, flags: Int): Int = "EnableMenuItem"
+extern "user32.dll" def setMenu(window: Long, menu: Long): Int = "SetMenu"
+extern "user32.dll" def drawMenuBar(window: Long): Int = "DrawMenuBar"
+extern "user32.dll" def getSystemMetrics(which: Int): Int = "GetSystemMetrics"
+extern "user32.dll" def getWindowRect(window: Long, rectangle: Long): Int = "GetWindowRect"
+extern "user32.dll" def setTimer(window: Long, id: Long, millis: Int, call: Long): Long = "SetTimer"
+extern "user32.dll" def killTimer(window: Long, id: Long): Int = "KillTimer"
+extern "user32.dll" def messageBox(window: Long, text: Long, caption: Long, kind: Int): Int = "MessageBoxW"
+extern "comdlg32.dll" def getOpenFileName(description: Long): Int = "GetOpenFileNameW"
+extern "comdlg32.dll" def getSaveFileName(description: Long): Int = "GetSaveFileNameW"
+
 val guiCodePage = 65001
 mutable guiHeap = 0L
 mutable guiInstance = 0L
@@ -38,6 +54,8 @@ mutable guiFont = 0L
 // Room for one MSG, RECT or other structure a call fills in.
 mutable guiScratch = 0L
 val guiStale: Array<Int> = Array#empty()
+// The menu bar of each window that has one, by the window's id.
+val guiBars: Array<Long> = Array#empty()
 
 def guiAllocate(bytes: Long): Long = heapAlloc(guiHeap, 8, bytes)
 def guiFree(block: Long): Unit = {
@@ -169,7 +187,169 @@ def backendWatch(id: Int): Unit = ()
 def guiLayout(id: Int): Unit = {
   getClientRect(guiHandles[id], guiScratch)
   val width = guiRead32(guiScratch + 8L)
-  guiPlace(id, guiMargin, guiMargin, width - 2 * guiMargin)
+  val height = guiRead32(guiScratch + 12L)
+  guiPlace(id, guiMargin, guiMargin, width - 2 * guiMargin, height - 2 * guiMargin)
+}
+
+// ---- text areas, which end their lines with a carriage return and a line feed
+
+def guiWindowsLines(text: String): String = replaceAll(replaceAll(text, "\r", ""), "\n", "\r\n")
+
+// WS_TABSTOP | WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL |
+// ES_WANTRETURN
+def backendTextArea(id: Int, text: String): Long = {
+  val mark = guiMark()
+  val area = guiControl(id, "EDIT", guiWindowsLines(text), 65536 + 8388608 + 2097152 + 4 + 64 + 4096)
+  guiDropSince(mark)
+  area
+}
+
+// ---- list boxes: WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY |
+// LBS_NOINTEGRALHEIGHT
+
+def backendListBox(id: Int): Long = guiControl(id, "LISTBOX", "", 65536 + 8388608 + 2097152 + 1 + 256)
+
+// LB_RESETCONTENT, LB_ADDSTRING
+def backendSetItems(id: Int, items: List<String>): Unit = {
+  sendMessage(guiHandles[id], 388, 0L, 0L)
+  foreach(item in items) {
+    val wide = guiWide(item)
+    sendMessage(guiHandles[id], 384, 0L, wide)
+    guiFree(wide)
+  }
+}
+
+// LB_GETCURSEL, which says -1 when no line is chosen.
+def backendSelected(id: Int): Int = int(sendMessage(guiHandles[id], 392, 0L, 0L))
+
+// LB_SETCURSEL
+def backendSelect(id: Int, place: Int): Unit = {
+  sendMessage(guiHandles[id], 390, long(place), 0L)
+  ()
+}
+
+// Choosing by message tells the window nothing, so the event is made here.
+def backendChoose(id: Int, place: Int): Unit = {
+  backendSelect(id, place)
+  // WM_COMMAND with LBN_SELCHANGE
+  sendMessage(guiHandles[guiOwners[id]], 273, 65536L, guiHandles[id])
+  ()
+}
+
+// ---- menus. An item's command number is its id and one.
+
+def backendMenu(id: Int, title: String): Long = {
+  val owner = guiOwners[id]
+  while(Array#size(guiBars) <= owner) {
+    guiBars.push(0L)
+  }
+  val first = guiBars[owner] == 0L
+  if(first) {
+    guiBars[owner] = createMenu()
+  }
+  val menu = createPopupMenu()
+  val wide = guiWide(title)
+  // MF_POPUP
+  appendMenu(guiBars[owner], 16, menu, wide)
+  guiFree(wide)
+  if(first) {
+    val window = guiHandles[owner]
+    setMenu(window, guiBars[owner])
+    // The bar takes room from the inside: make the window that much taller
+    // (SM_CYMENU).
+    getWindowRect(window, guiScratch)
+    val x = guiRead32(guiScratch)
+    val y = guiRead32(guiScratch + 4L)
+    val width = guiRead32(guiScratch + 8L) - x
+    val height = guiRead32(guiScratch + 12L) - y
+    moveWindow(window, x, y, width, height + getSystemMetrics(15), 1)
+  }
+  drawMenuBar(guiHandles[owner])
+  menu
+}
+
+// An item's handle is the menu it is in.
+def backendMenuItem(id: Int, text: String): Long = {
+  val menu = guiHandles[guiParents[id]]
+  val wide = guiWide(text)
+  appendMenu(menu, 0, long(id + 1), wide)
+  guiFree(wide)
+  menu
+}
+
+// ---- timers, which post WM_TIMER to the thread
+
+def backendTimer(id: Int, millis: Int): Long = setTimer(0L, 0L, millis, 0L)
+
+// A menu goes with its window.
+def backendForget(id: Int): Unit = if(guiKinds[id] == guiTimerKind) {
+  killTimer(0L, guiHandles[id])
+  ()
+}
+
+def guiTimerOf(number: Long): Int = {
+  mutable found = -1
+  mutable i = 0
+  while(i < Array#size(guiKinds)) {
+    if(guiKinds[i] == guiTimerKind && guiAlive[i] && guiHandles[i] == number) {
+      found = i
+    }
+    i += 1
+  }
+  found
+}
+
+// Append an event to the queue, as the window procedure does.
+def guiPost(window: Long, message: Long, first: Long, second: Long): Unit = {
+  val queue = __eventQueue()
+  val count = __peekWord(queue)
+  if(count < 1024L) {
+    val at = queue + 8L + count * 32L
+    __pokeWord(at, window)
+    __pokeWord(at + 8L, message)
+    __pokeWord(at + 16L, first)
+    __pokeWord(at + 24L, second)
+    __pokeWord(queue, count + 1L)
+  }
+}
+
+// ---- dialogs
+
+// MB_OK | MB_ICONINFORMATION
+def backendAlert(owner: Int, message: String, show: Boolean): Unit = {
+  guiMessageBox(owner, message, 64, show)
+  ()
+}
+
+// MB_OKCANCEL | MB_ICONQUESTION; IDOK is 1.
+def backendConfirm(owner: Int, message: String, show: Boolean): Boolean = guiMessageBox(owner, message, 33, show) == 1
+
+def guiMessageBox(owner: Int, message: String, kind: Int, show: Boolean): Int = {
+  val words = guiWide(message)
+  val caption = guiWide(backendText(owner))
+  val answer = if(show) messageBox(guiHandles[owner], words, caption, kind) else 0
+  guiFree(words)
+  guiFree(caption)
+  answer
+}
+
+def backendChooseFile(owner: Int, save: Boolean, show: Boolean): Option<String> = {
+  // OPENFILENAMEW, and room for the name it answers with.
+  val description = guiAllocate(152L)
+  val path = guiAllocate(65536L)
+  __pokeWord(description, 152L)
+  __pokeWord(description + 8L, guiHandles[owner])
+  __pokeWord(description + 48L, path)
+  // nMaxFile
+  __pokeWord(description + 56L, 32768L)
+  // OFN_NOCHANGEDIR with OFN_PATHMUSTEXIST and OFN_FILEMUSTEXIST, or with
+  // OFN_OVERWRITEPROMPT
+  __pokeWord(description + 96L, if(save) 10L else 6152L)
+  val picked = show && (if(save) getSaveFileName(description) else getOpenFileName(description)) != 0
+  val chosen = if(picked) Some(guiNarrow(path)) else None
+  guiFree(path)
+  guiFree(description)
+  chosen
 }
 
 // The arguments of the window procedure: window, message, and two words.
@@ -183,14 +363,27 @@ def backendEvent(window: Long, message: Long, first: Long, second: Long): Int = 
       guiLayout(id)
     }
     -1
+  } else if(number == 275L) {
+    // WM_TIMER, posted by `guiDispatch`
+    guiTimerOf(first)
+  } else if(number == 273L && second == 0L) {
+    // A menu item's command.
+    val id = int(first % 65536L) - 1
+    if(id >= 0 && id < Array#size(guiKinds)) {
+      if(guiKinds[id] == guiMenuItemKind) id else -1
+    } else -1
   } else {
     val id = if(second == 0L) -1 else guiWidgetAt(second)
     // Of the notifications, only BN_CLICKED and EN_CHANGE matter.
     val notification = first / 65536L % 65536L
     if(id < 0 || number == 276L) {
       id
-    } else if(guiKinds[id] == guiTextFieldKind) {
+    } else if(guiKinds[id] == guiTextFieldKind || guiKinds[id] == guiTextAreaKind) {
+      // EN_CHANGE
       if(notification == 768L) id else -1
+    } else if(guiKinds[id] == guiListKind) {
+      // LBN_SELCHANGE
+      if(notification == 1L) id else -1
     } else if(notification == 0L && guiKinds[id] != guiLabelKind) {
       id
     } else {
@@ -200,18 +393,29 @@ def backendEvent(window: Long, message: Long, first: Long, second: Long): Int = 
 }
 
 def backendSetText(id: Int, text: String): Unit = {
-  val wide = guiWide(text)
-  setWindowText(guiHandles[id], wide)
+  val wide = guiWide(if(guiKinds[id] == guiTextAreaKind) guiWindowsLines(text) else text)
+  if(guiKinds[id] == guiMenuItemKind) {
+    // MF_BYCOMMAND | MF_STRING
+    modifyMenu(guiHandles[id], id + 1, 0, long(id + 1), wide)
+  } else {
+    setWindowText(guiHandles[id], wide)
+  }
   guiFree(wide)
 }
 
-def backendText(id: Int): String = {
+def backendText(id: Int): String = if(guiKinds[id] == guiMenuItemKind) {
+  val wide = guiAllocate(2048L)
+  getMenuString(guiHandles[id], id + 1, wide, 1024, 0)
+  val text = guiNarrow(wide)
+  guiFree(wide)
+  text
+} else {
   val length = getWindowTextLength(guiHandles[id]) + 1
   val wide = guiAllocate(long(length) * 2L)
   getWindowText(guiHandles[id], wide, length)
   val text = guiNarrow(wide)
   guiFree(wide)
-  text
+  if(guiKinds[id] == guiTextAreaKind) replaceAll(text, "\r\n", "\n") else text
 }
 
 // BM_GETCHECK, BM_SETCHECK, TBM_GETPOS, TBM_SETPOS
@@ -226,13 +430,22 @@ def backendSetValue(id: Int, value: Int): Unit = {
   ()
 }
 def backendSetEnabled(id: Int, enabled: Boolean): Unit = {
-  enableWindow(guiHandles[id], if(enabled) 1 else 0)
+  if(guiKinds[id] == guiMenuItemKind) {
+    // MF_GRAYED
+    enableMenuItem(guiHandles[id], id + 1, if(enabled) 0 else 1)
+  } else {
+    enableWindow(guiHandles[id], if(enabled) 1 else 0)
+  }
   ()
 }
 
-// BM_CLICK
+// BM_CLICK, or the command of a menu item
 def backendClick(id: Int): Unit = {
-  sendMessage(guiHandles[id], 245, 0L, 0L)
+  if(guiKinds[id] == guiMenuItemKind) {
+    sendMessage(guiHandles[guiOwners[id]], 273, long(id + 1), 0L)
+  } else {
+    sendMessage(guiHandles[id], 245, 0L, 0L)
+  }
   ()
 }
 
@@ -254,7 +467,12 @@ def backendClose(id: Int, handle: Long): Unit = {
   guiDropSince(mark)
 }
 
-def guiDispatch(message: Long): Unit = {
+// Whether `message` is WM_TIMER for the thread rather than for a window.
+def guiIsTimer(message: Long): Boolean = guiRead32(message + 8L) == 275 && __peekWord(message) == 0L
+
+def guiDispatch(message: Long): Unit = if(guiIsTimer(message)) {
+  guiPost(0L, 275L, __peekWord(message + 16L), 0L)
+} else {
   // GA_ROOT; dialog handling gives the Tab key its meaning.
   val root = getAncestor(__peekWord(message), 2)
   if(root == 0L || isDialogMessage(root, message) == 0) {
