@@ -1,0 +1,23 @@
+Err(integer overflow)
+Err(integer overflow)
+Err(integer overflow)
+Err(integer overflow)
+127
+-9223372036854775808
+5
+9007200328482816.0
+-9007200328482816.0
+9.223373e18
+-9.223372e18
+9007199791611904.0
+Ok(13)
+607
+706
+😀
+Err(index out of range for the string)
+Err(index out of range for the string)
+Err(index out of range for the string)
+[a日😀]
+#{f} #{x} 6
+-5
+true

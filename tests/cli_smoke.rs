@@ -17628,17 +17628,14 @@ fn builds_native_executable_for_todo_runtime_error() {
     );
 }
 
-/// Negative `substring` / `at` indices clamp to 0 everywhere — the
-/// evaluator used to reject them while the native backends
-/// clamped (issue #434). Static and dynamic index paths both covered.
+/// Negative `substring` positions clamp to 0 (issue #434). Static and dynamic
+/// index paths both covered.
 #[test]
-fn substring_and_at_clamp_negative_indices() {
+fn substring_clamps_negative_indices() {
     let program = "mutable s = 0 - 2\n\
          println(substring(\"abc\", 0 - 2, 1))\n\
-         println(at(\"abc\", 0 - 1))\n\
-         println(substring(\"abc\", s, 1))\n\
-         println(at(\"abc\", s))\n";
-    let expected = "a\na\na\na\n";
+         println(substring(\"abc\", s, 1))\n";
+    let expected = "a\na\n";
 
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)

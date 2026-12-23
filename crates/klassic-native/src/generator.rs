@@ -190,7 +190,7 @@ enum TextPiece<'a> {
 /// Whether `expr` is a string by its form alone.
 fn is_text(expr: &Expr) -> bool {
     match expr {
-        Expr::String { value, .. } => !value.contains("#{"),
+        Expr::String { .. } => true,
         Expr::StringInterpolation { .. } => true,
         Expr::Binary {
             lhs,
@@ -3320,10 +3320,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.mov_imm64(Reg::X0, u64::from(*value));
                 Ok(ValueType::Bool)
             }
-            Expr::String { value, span } => {
-                if value.contains("#{") {
-                    return Err(unsupported(*span, "string interpolation"));
-                }
+            Expr::String { value, .. } => {
                 let offset = self.asm.intern_string_object(value);
                 self.asm.load_rodata_address(Reg::X0, offset);
                 // Materialise the literal as a real heap object (see
@@ -4487,10 +4484,7 @@ impl<M: Machine> Emitter<M> {
     /// Leave the key of an `Environment#*` call in x9 (bytes) and x10 (length),
     /// whether it is written at the call site or computed.
     fn emit_environment_key(&mut self, key: &Expr) -> Result<(), Diagnostic> {
-        if let Expr::String { value, span } = key {
-            if value.contains("#{") {
-                return Err(unsupported(*span, "string interpolation"));
-            }
+        if let Expr::String { value, .. } = key {
             let offset = self.asm.intern_rodata(value.as_bytes());
             self.asm.load_rodata_address(Reg::X9, offset);
             self.asm.mov_imm64(Reg::X10, value.len() as u64);
@@ -6034,10 +6028,7 @@ impl<M: Machine> Emitter<M> {
 
     /// Leave a C string for `path` in x0, whether it is a literal or computed.
     fn emit_path_cstring(&mut self, path: &Expr) -> Result<(), Diagnostic> {
-        if let Expr::String { value, span } = path {
-            if value.contains("#{") {
-                return Err(unsupported(*span, "string interpolation"));
-            }
+        if let Expr::String { value, .. } = path {
             let offset = self.asm.intern_nul_terminated(value);
             self.asm.load_rodata_address(Reg::X0, offset);
             return Ok(());
@@ -8751,16 +8742,18 @@ impl<M: Machine> Emitter<M> {
                 }
                 self.asm.mov_reg(Reg::X1, Reg::X0);
                 self.pop_rooted(Reg::X0);
-                // at(s, i) = substring(s, i, i + 1), with a negative index
-                // clamped to 0 first (so `at("abc", -1)` is "a", as on x86-64).
-                let non_negative = self.asm.new_label();
+                // at(s, i) = substring(s, i, i + 1), which is empty behind the end.
+                let missing = self.asm.new_label();
+                let found = self.asm.new_label();
                 self.asm.cmp_imm(Reg::X1, 0);
-                self.asm
-                    .branch(non_negative, BranchKind::Conditional(Cond::Ge));
-                self.asm.mov_imm64(Reg::X1, 0);
-                self.asm.bind(non_negative);
+                self.asm.branch(missing, BranchKind::Conditional(Cond::Lt));
                 self.asm.add_reg_imm(Reg::X2, Reg::X1, 1);
                 self.emit_substring();
+                self.asm.ldr_imm(Reg::X1, Reg::X0, 0);
+                self.asm.branch(found, BranchKind::CompareNonZero(Reg::X1));
+                self.asm.bind(missing);
+                self.emit_runtime_error("index out of range for the string");
+                self.asm.bind(found);
                 Ok(Some(ValueType::Str))
             }
             ("String#byteLength", 1) => {
@@ -9612,6 +9605,8 @@ impl<M: Machine> Emitter<M> {
                 if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(arguments[0].span(), "parsing a non-string"));
                 }
+                // What `String#isInt` calls a number may have space around it.
+                self.emit_str_trim(true, true);
                 let fail = self.asm.new_label();
                 let done = self.asm.new_label();
                 let digits = self.asm.new_label();
@@ -12984,7 +12979,7 @@ impl<M: Machine> Emitter<M> {
     /// not known until it runs.
     fn literal_string(&self, expr: &Expr) -> Option<String> {
         match expr {
-            Expr::String { value, .. } if !value.contains("#{") => Some(value.clone()),
+            Expr::String { value, .. } => Some(value.clone()),
             Expr::Identifier { name, .. } => self
                 .literal_strings
                 .iter()
@@ -13834,12 +13829,7 @@ impl<M: Machine> Emitter<M> {
     /// Display, the same formatter the evaluator uses.
     fn literal_line(argument: &Expr) -> Result<Option<String>, Diagnostic> {
         match argument {
-            Expr::String { value, span } => {
-                if value.contains("#{") {
-                    return Err(unsupported(*span, "string interpolation"));
-                }
-                Ok(Some(format!("{value}\n")))
-            }
+            Expr::String { value, .. } => Ok(Some(format!("{value}\n"))),
             Expr::Double { value, .. } => Ok(Some(format!("{}\n", format_double(*value)))),
             _ => Ok(None),
         }
@@ -14106,7 +14096,7 @@ impl<M: Machine> Emitter<M> {
                 // so a shadowing one does not inherit the wrong text.
                 {
                     let literal = match value.as_ref() {
-                        Expr::String { value, .. } if !value.contains("#{") => Some(value.clone()),
+                        Expr::String { value, .. } => Some(value.clone()),
                         _ => None,
                     };
                     let scope = self

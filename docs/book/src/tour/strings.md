@@ -28,7 +28,8 @@ println("outer #{ "inner #{x}" }")   // outer inner 9
 
 A character can be written by its number, `\uXXXX` with four
 hexadecimal digits or `\u{X}` with up to six. The other escapes are
-`\n`, `\r`, `\t`, `\b`, `\f`, `\"` and `\\`.
+`\n`, `\r`, `\t`, `\b`, `\f`, `\"` and `\\`. A `#{` that is only text is
+`\u0023{`.
 
 ```klassic
 println("\u3042 \u{1F600}")   // あ 😀
@@ -61,8 +62,8 @@ val mixed = "count = " + 42
 | Function | Behaviour |
 |---|---|
 | `length(s)` | Character (code point) count |
-| `substring(s, i, j)` | Characters `[i, j)` |
-| `at(s, i)` | One-character string at index |
+| `substring(s, i, j)` | Characters `[i, j)`; positions outside `s` mean its ends |
+| `at(s, i)`, `s[i]` | One-character string at index; a run-time error if there is none |
 | `trim(s)`, `trimLeft(s)`, `trimRight(s)` | Strip ASCII whitespace |
 | `toLowerCase(s)`, `toUpperCase(s)` | ASCII case shift |
 | `replace(s, from, to)` | Replace first occurrence |
@@ -149,8 +150,8 @@ println("foobar".withoutPrefix("foo"))     // bar
 
 ## Parsing numbers
 
-`String#parseInt` / `String#parseDouble` parse a string or abort on
-bad input. The recoverable variants never crash: `toIntOr(d)` /
+`String#parseInt` / `String#parseDouble` parse a string, which may have
+space around the number, or abort on bad input. The recoverable variants never crash: `toIntOr(d)` /
 `toDoubleOr(d)` fall back to `d`, and `isInteger()` / `isFloat()`
 report whether a parse would succeed. `String#parseLong`,
 `toLongOr(d)` and `isLong()` do the same for the `Long` range.

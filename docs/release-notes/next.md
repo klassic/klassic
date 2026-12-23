@@ -59,6 +59,10 @@ otherwise.
 
 ### Library
 
+- `at(s, i)` and `s[i]` of a string stop the program where there is no such
+  character. They used to answer an empty string, or the first character for a
+  negative `i`.
+
 - `zip` and `partition` answer tuples instead of nested lists.
 - In `std.json`, `JArr` holds a `List<Json>` and `JObj` a `Map<String, Json>`.
   `JReal` is new, and `JNum` holds a `Long`.
@@ -97,6 +101,11 @@ otherwise.
 
 - `cleanup` clauses also run when a run-time error ends the program. They used to
   run only inside `attempt`.
+- `-int8(-128)` was 128, and a large `Long` was not always rounded to the nearest
+  `Float`.
+- `attempt(() => f + 1)` did not build in a program with a variable `f`, and
+  neither did a text with `\u0023{`.
+- `String#parseInt(" 5 ")` is 5, as `isInteger()` says.
 - Results that were silently wrong: functions piled up in a loop, folds that
   begin with an empty list, writes to a `mutable` from a function passed on,
   variables, types and extension methods of one name in two modules, and a
