@@ -327,7 +327,7 @@ fn native_runtime_error_in_stdlib_does_not_invent_a_user_line() {
     let _ = fs::remove_dir_all(&dir);
 
     assert!(
-        stderr.contains("head expects a non-empty list"),
+        stderr.contains("index out of range for the list"),
         "the failure should still be reported: {stderr}"
     );
     for line in 1..=line_count + 3 {
