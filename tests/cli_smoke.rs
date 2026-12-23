@@ -517,7 +517,7 @@ fn runtime_error_inside_stdlib_function_reports_stdlib_source() {
     // "6:1" (5 lines + 1), never a real location inside std.list.
     fs::write(
         &source_path,
-        "val a = 1\nval b = 2\nval c = 3\nimport std.list.{last}\nprintln(last([]))\n",
+        "val _a = 1\nval _b = 2\nval _c = 3\nimport std.list.{last}\nprintln(last([]))\n",
     )
     .expect("temp source file should write");
     let output = Command::new(klassic_bin())
@@ -558,7 +558,7 @@ fn runtime_error_inside_local_module_reports_module_source() {
     .expect("helper.kl should write");
     fs::write(
         &main_path,
-        "import helper.{dangerous}\nval a = 1\nval b = 2\nprintln(dangerous([]))\n",
+        "import helper.{dangerous}\nval _a = 1\nval _b = 2\nprintln(dangerous([]))\n",
     )
     .expect("main.kl should write");
     let output = Command::new(klassic_bin())
@@ -6166,7 +6166,7 @@ fn builds_native_executable_for_mutable_static_capture_binding_identity() {
         std::env::temp_dir().join(format!("klassic-native-static-capture-id-{unique}"));
     fs::write(
         &source_path,
-        "mutable xs = [\"a\", \"b\"]\nval first = () => head(xs)\nprintln(first())\nxs = tail(xs)\nprintln(first())\nassertResult(\"b\")(first())\n\nmutable row = record { x: 1 }\nval get = () => row.x\nprintln(get())\nrow = record { x: 2 }\nprintln(get())\nassertResult(2)(get())\n\nval x = 1\nval f = () => x\n{\n  val x = 2\n  println(f())\n  assertResult(1)(f())\n}\n",
+        "mutable xs = [\"a\", \"b\"]\nval first = () => head(xs)\nprintln(first())\nxs = tail(xs)\nprintln(first())\nassertResult(\"b\")(first())\n\nmutable row = record { x: 1 }\nval get = () => row.x\nprintln(get())\nrow = record { x: 2 }\nprintln(get())\nassertResult(2)(get())\n\nval x = 1\nval f = () => x\n{\n  val x = 2\n  println(f())\n  assertResult(1)(f())\n  assertResult(2)(x)\n}\n",
     )
     .expect("source should write");
 
@@ -11703,7 +11703,7 @@ fn builds_native_executable_for_process_exit() {
     let output_path = std::env::temp_dir().join(format!("klassic-native-process-exit-{unique}"));
     fs::write(
         &source_path,
-        "val direct = Process#exit\nval quit = exit\nprintln(\"before exit\")\nquit({ println(\"code path\"); 7 })\nprintln(\"after exit\")\n",
+        "val _direct = Process#exit\nval quit = exit\nprintln(\"before exit\")\nquit({ println(\"code path\"); 7 })\nprintln(\"after exit\")\n",
     )
     .expect("source should write");
 
@@ -14995,7 +14995,7 @@ fn builds_native_executable_for_statically_skipped_while_body() {
     let output_path = std::env::temp_dir().join(format!("klassic-native-skipped-while-{unique}"));
     fs::write(
         &source_path,
-        "mutable hits = 0\nwhile(false) {\n  mutable skipped = \"x\"\n  skipped = skipped + \"y\"\n  hits += 100\n}\nwhile({ hits += 1; false }) {\n  mutable skipped = [1]\n  skipped = [2]\n  hits += 100\n}\nprintln(hits)\nassertResult(1)(hits)\n",
+        "mutable hits = 0\nwhile(false) {\n  mutable skipped = \"x\"\n  skipped = skipped + \"y\"\n  println(skipped)\n  hits += 100\n}\nwhile({ hits += 1; false }) {\n  mutable skipped = [1]\n  skipped = [2]\n  println(skipped)\n  hits += 100\n}\nprintln(hits)\nassertResult(1)(hits)\n",
     )
     .expect("source should write");
 

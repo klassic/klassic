@@ -12,8 +12,8 @@ import std.list.{range, sum, filter}
 // imports, so the imports have to be written down for the demo to build.
 import std.string
 import std.map
-import std.math.{mod, clamp}
-import std.option.{some, none, getOrElse}
+import std.math.{mod}
+import std.option.{some, getOrElse}
 
 val numbers = range(1, 11)
 

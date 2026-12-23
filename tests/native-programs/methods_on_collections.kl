@@ -2,7 +2,6 @@ import std.array
 import std.list
 import std.map
 import std.set
-import std.string
 
 // foreach as a method.
 ["a", "b"].foreach((s) => println(s))

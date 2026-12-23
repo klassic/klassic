@@ -1,8 +1,6 @@
 import std.list
 import std.map
-import std.string
 import std.format
-import std.csv
 
 record Item { name: String; price: Double; qty: Int; tags: List<String> }
 

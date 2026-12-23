@@ -24,6 +24,33 @@ Type errors are reported for the whole file at once, also by
 `klassic build` and `klassic program.kl`. A syntax error ends the
 reading of its file.
 
+## Warnings
+
+Code that does nothing is most often a mistake. `check`, `build` and running a
+program point it out, and go on:
+
+```text
+program.kl:3:3: warning: nothing uses `total`; name it `_total` if that is meant
+  3 |   val total = price * count
+    |   ^^^^^^^^^
+program.kl:4:3: warning: nothing uses this value; `put` changes nothing, it answers with a new value
+  4 |   prices.put("tea", 3)
+    |   ^^^^^^^^^^^^^^^^^^^^
+```
+
+There are warnings about variables and imports nobody uses, variables that are
+only assigned, values that are thrown away, statements after a `return`,
+`break` or `continue`, and uses of
+[deprecated](../reference/deprecation.md) functions. A name that starts with
+`_` says that nobody needs to use it.
+
+With `--deny-warnings` a program with warnings is refused, for a check before a
+commit:
+
+```bash
+klassic --deny-warnings check src
+```
+
 ## Writing tests
 
 Put `@test` in front of a function without parameters:

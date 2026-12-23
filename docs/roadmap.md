@@ -14,14 +14,12 @@ useful first.
 
 1. **Debuggers and profilers.** Executables carry function names and line
    numbers, so that `gdb`, `perf` and their like on macOS work on them.
-2. **Warnings.** Unused bindings and imports, code that cannot be reached; a flag
-   that turns warnings into errors, for CI.
-3. **Speed of plain loops.** Integer loops take about 5 times, loops over arrays
+2. **Speed of plain loops.** Integer loops take about 5 times, loops over arrays
    of `Double` about 15 times as long as C compiled with `-O1`: every variable
    lives in memory.
-4. **Private definitions** in modules.
-5. **Tools**: documentation from comments, choosing tests by name, coverage.
-6. **A compatibility policy**: what may change in which release, and a changelog
+3. **Private definitions** in modules.
+4. **Tools**: documentation from comments, choosing tests by name, coverage.
+5. **A compatibility policy**: what may change in which release, and a changelog
    that names each incompatible change.
 
 ## Language and library

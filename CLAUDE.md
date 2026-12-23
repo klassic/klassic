@@ -30,7 +30,8 @@ cargo run -- -e "1 + 2"                              # compile + run an expressi
 cargo run -- path/to/program.kl                      # compile + run a file (also: -f path)
 cargo run                                            # REPL (`:history`, `:exit`), native per entry
 cargo run -- build path/to/program.kl -o program     # native build (host-detected target)
-cargo run -- check path/to/dir                       # report the errors of files / directories
+cargo run -- check path/to/dir                       # report the errors and warnings of files / directories
+cargo run -- --deny-warnings check path/to/dir       # the same, warnings count as errors (`lints.rs`)
 cargo run -- test path/to/dir                        # run their `@test` functions
 cargo run -- fmt stdlib examples                     # lay out Klassic sources (`--check` only names them)
 cargo run -- fetch                                    # bring the packages of klassic.toml here (runs git)

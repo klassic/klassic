@@ -296,7 +296,6 @@ def regexRepeated(r: #RegexReader): RegexNode = {
   mutable node = regexAtom(r)
   mutable more = true
   while(more) {
-    val c = regexPeek(r)
     mutable least = 0
     mutable most = -1
     if(regexTake(r, 42)) ()

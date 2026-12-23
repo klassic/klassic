@@ -1,6 +1,5 @@
 import std.result
 import std.list
-import std.option
 record P<'a> { value: 'a; rest: String }
 enum O<a> { case N; case S(v: a) }
 def show(x) = println(x)

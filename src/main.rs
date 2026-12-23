@@ -155,6 +155,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
     let native_config = |target: NativeTarget| NativeCompilerConfig {
         target,
         deny_trust: command.config.deny_trust,
+        deny_warnings: command.config.deny_warnings,
         warn_trust: command.config.warn_trust,
         gc_log: command.config.gc_log,
         gc_log_json: command.config.gc_log_json,

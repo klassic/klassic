@@ -1,6 +1,5 @@
 // Enum-heavy: bank account events, exhaustive match, option methods
 import std.option
-import std.list
 import std.result
 enum Event { case Opened(name: String); case Deposited(n: Long); case Withdrawn(n: Long); case Closed }
 record Account { name: String; balance: Long; open: Boolean }

@@ -7,6 +7,7 @@ use klassic_native::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionConfig {
     pub deny_trust: bool,
+    pub deny_warnings: bool,
     pub warn_trust: bool,
     pub native_target: NativeTarget,
     /// True when `--target` was given on the command line. On a host
@@ -46,6 +47,7 @@ impl ExecutionConfig {
     pub const fn new(deny_trust: bool, warn_trust: bool, native_target: NativeTarget) -> Self {
         Self {
             deny_trust,
+            deny_warnings: false,
             warn_trust,
             native_target,
             explicit_target: false,
@@ -150,6 +152,7 @@ pub enum CommandLineError {
 
 pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineError> {
     let mut deny_trust = false;
+    let mut deny_warnings = false;
     let mut warn_trust = false;
     let mut native_target = NativeTarget::default();
     let mut explicit_target = false;
@@ -181,6 +184,10 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         match args[index].as_str() {
             "--" => {
                 seen_separator = true;
+                index += 1;
+            }
+            "--deny-warnings" => {
+                deny_warnings = true;
                 index += 1;
             }
             "--deny-trust" => {
@@ -324,6 +331,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     }
 
     let mut config = ExecutionConfig::new(deny_trust, warn_trust, native_target);
+    config.deny_warnings = deny_warnings;
     config.explicit_target = explicit_target;
     config.gc_log = gc_log;
     config.gc_log_json = gc_log_json;
@@ -412,12 +420,13 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
 
 pub fn usage() -> String {
     format!(
-        "Usage: klassic [--deny-trust] [--warn-trust] [--target <target>] \
+        "Usage: klassic [--deny-warnings] [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> [<args>...] | -e <expression> [-- <args>...] | \
          run <fileName> [<args>...] | <fileName> [<args>...] | \
          build <fileName> -o <output> | check <path>... | test [<path>...] | \
          fmt [--check] <path>... | fetch [--update] | lsp | targets)\n\
      Options:\n\
+       --deny-warnings    : reject programs that have warnings\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
        --warn-trust       : warn when trusted proofs are used\n\
        --target <target>  : native build target (supported: {})\n\

@@ -35,6 +35,8 @@ pub struct NativeCompilerConfig {
     pub target: NativeTarget,
     pub deny_trust: bool,
     pub warn_trust: bool,
+    /// `--deny-warnings`: a program with warnings does not build.
+    pub deny_warnings: bool,
     /// `--gc-log`: the emitted program prints one line of GC statistics
     /// to stderr at exit (collections, allocations, bytes, max/total
     /// pause nanoseconds). Off by default; zero cost when off.
@@ -606,6 +608,7 @@ mod gc_options;
 mod gc_shape;
 mod inspect;
 mod legacy_gc;
+mod lints;
 mod local_functions;
 #[allow(clippy::result_large_err)]
 mod monomorphize;
@@ -838,6 +841,18 @@ fn compile_and_warn(
 ) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
     let mut warnings = Vec::new();
     let result = compile_internal(source, user_view, user_modules, config, &mut warnings);
+    if config.deny_warnings && result.is_ok() && !warnings.is_empty() {
+        let mut denied = warnings.remove(0);
+        denied.diagnostic.severity = klassic_span::Severity::Error;
+        denied
+            .diagnostic
+            .further
+            .extend(warnings.into_iter().map(|warning| Diagnostic {
+                severity: klassic_span::Severity::Error,
+                ..warning.diagnostic
+            }));
+        return Err(denied);
+    }
     for warning in warnings {
         eprintln!("{warning}");
     }
@@ -867,6 +882,7 @@ fn resolve_program(
         prelude_offset,
         user_modules,
     ));
+    warnings.extend(lints::warnings(&expr, source, view, user_modules));
     let expr = rewrite_expression(expr);
     view.note_functions(&expr);
     let expr = inline_module_imports(expr, prelude_offset, user_modules, view, target)?;

@@ -484,3 +484,53 @@ fn mistakes_in_a_manifest_have_a_place() {
     // A program that needs no package does not care.
     assert_eq!(project.run(&["alone.kl"]).1, "2\n");
 }
+
+/// Code that does nothing is pointed out. Names with `_` in front, what a
+/// module exports, the widgets of a program and values that only give a branch
+/// its type are left alone.
+#[test]
+fn check_warns_of_code_that_does_nothing() {
+    let quiet = "module util.quiet\nval limit = 3\ndef put(x: Int): Int = { println(x); x }\n\
+         extension (this: Int) { def trim(): Int = { println(this); this } }\n";
+    let program = "import std.path\nimport std.option.{some, none}\nimport util.quiet as Q\n\
+         import util.quiet\n\
+         def f(x: Int): Int = {\n  val lost = x + 1\n  val _meant = x\n  mutable n = 0\n  n += 1\n\
+         \x20 val sum = x\n    + 5\n  mutable m = %[\"a\": 1]\n  m.put(\"b\", 2)\n  x.trim()\n\
+         \x20 if(x > 9) { put(x); () } else ()\n  foreach(i in [0, 1]) { i == sum }\n\
+         \x20 return m.size()\n  println(1)\n  0\n}\n\
+         val top = 1\nval made = f(1)\nprintln(some(limit))\n";
+    let project = Project::new(
+        "check-warnings",
+        &[("util/quiet.kl", quiet), ("program.kl", program)],
+    );
+    let expected = "\
+program.kl:1:1: warning: nothing uses the import of `std.path`
+program.kl:2:1: warning: nothing uses `none` of this import
+program.kl:3:1: warning: nothing uses the import `Q`
+program.kl:6:3: warning: nothing uses `lost`; name it `_lost` if that is meant
+program.kl:8:3: warning: `n` is assigned, but nothing reads it
+program.kl:11:5: warning: nothing uses this value
+program.kl:16:26: warning: nothing uses this value
+program.kl:18:3: warning: this is never reached
+program.kl:21:1: warning: nothing uses `top`; name it `_top` if that is meant
+";
+    let (code, _, errors) = project.run(&["check", "program.kl"]);
+    assert_eq!((code, messages(&errors).as_str()), (Some(0), expected));
+    let (code, _, errors) = project.run(&["--deny-warnings", "check", "program.kl"]);
+    assert_eq!(
+        (code, messages(&errors)),
+        (Some(1), expected.replace("warning: ", ""))
+    );
+    assert_eq!(
+        project.run(&["--deny-warnings", "check", "util/quiet.kl"]),
+        (Some(0), String::new(), String::new())
+    );
+    let lost = "def f(m: Map<String, Int>): Int = {\n  m.put(\"b\", 2)\n  m.size()\n}\n";
+    let project = Project::new("check-lost", &[("lost.kl", lost)]);
+    let (_, _, errors) = project.run(&["check", "lost.kl"]);
+    assert_eq!(
+        messages(&errors),
+        "lost.kl:2:3: warning: nothing uses this value; `put` changes nothing, it answers with \
+         a new value\n"
+    );
+}
