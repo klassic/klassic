@@ -266,6 +266,7 @@ When adding syntax or semantics:
   `foreach((k, v) in xs)` and `((a, b)) => ...` take them apart.
 - Structural records (`record { x: 1; y: 2 }`) and nominal record declarations
   (`record Point { x: Int; y: Int }`), constructed positionally as `#Point(1, 2)`.
+  `p.copy(y = 3)` changes some fields (`record_copies.rs` in `klassic-native`).
 - Algebraic data types: `enum Option<a> { case Some(value: a); case None }` and
   Scala-style postfix pattern matching (`o match { case Some(v) => v; case None
   => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`; `case 1 | 2` has

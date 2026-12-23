@@ -18,6 +18,17 @@ println(origin.x)    // 0
 println(origin.y)    // 0
 ```
 
+Fields do not change. `copy` gives another record in which the named fields
+have new values:
+
+```klassic
+val corner = origin.copy(x = 640)
+println(corner)      // #Point(640, 0)
+```
+
+A function parameter that is copied this way needs its type written when
+several records have the field.
+
 ## Structural records
 
 Built inline with `record { ... }`, they don't need a name and are

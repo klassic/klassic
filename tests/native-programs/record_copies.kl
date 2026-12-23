@@ -1,0 +1,23 @@
+// `copy` gives a record with other values in some fields.
+record P { x: Int; y: Int }
+val p = #P(1, 2)
+println(p.copy(y = 3))
+println(p)
+println(p.copy(y = p.x + p.y).copy(x = 0))
+println([p, #P(5, 6)].map((q) => q.copy(x = 9)))
+def left(q: P) = q.copy(x = q.x - 1)
+println(left(p))
+record Box<a> { value: a; count: Int; show: (a) => String }
+val b = #Box("s", 1, (x) => "<" + x + ">")
+val c = b.copy(count = 2)
+println(c.show(c.value) + c.count)
+println(b.copy(show = (x) => x + "!").show("z"))
+println(b.copy(value = "t", count = 7).count)
+record Game { here: P; bag: List<String>; turns: Int }
+val game = #Game(p, [], 0)
+val later = game.copy(bag = ["lamp"] + game.bag, turns = game.turns + 1)
+println(later)
+println(later.copy(here = later.here.copy(y = 8)))
+record Own { n: Int }
+extension (this: Own) { def copy(n: Int) = #Own(n * 2) }
+println(#Own(1).copy(n = 4))
