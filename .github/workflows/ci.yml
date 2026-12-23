@@ -288,15 +288,6 @@ jobs:
   # x86_64-pc-windows-msvc PE64 backend: the build-and-run tests
   # are cfg-gated to Windows, so the generated machine code is
   # crash-checked here on every push.
-  windows-screenshot:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build
-      - run: ./tools-tmp/shot.ps1
-        shell: pwsh
-
   test-windows:
     if: ${{ !inputs.gc_performance }}
     runs-on: windows-latest
