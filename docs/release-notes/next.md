@@ -1,9 +1,14 @@
 ## New
 
-- **Library:** `std.sqlite`, databases in a file, by the SQLite of the system.
+- **Library:** `std.sqlite`, databases in a file, by the SQLite of the system;
+  `std.sorted`, maps and sets in order; `std.queue`, a queue with two ends and
+  one by priority.
 
 ## Changed
 
+- `'a` in the body of a function means the `'a` of its signature. Before,
+  `val y: 'a = 3` was accepted in `def f(x: 'a)` whatever `x` was; now that
+  makes `f` a function of `Int`s.
 - Numbers, booleans and characters in lists, maps, sets, tuples, records and
   enums no longer take an object each: a list of 6 million `Int`s is built in
   0.8 seconds instead of 2, and a map of 1.2 million items in 1.5 instead of
@@ -25,3 +30,5 @@
 - On Windows, a program read its arguments, paths and environment variables in
   the code page of the system, where other characters turned into `?`. They are
   UTF-8 now, from Windows 10 version 1903 on.
+- An array that starts full of `null`, made in a function called from a method
+  with type parameters, could not be built.

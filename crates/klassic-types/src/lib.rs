@@ -251,6 +251,9 @@ struct TypeChecker {
     overloaded_methods: HashMap<String, Binding>,
     /// What the `where` clauses of the functions around promise.
     promised: Vec<Constraint>,
+    /// The type variables written in the signatures around this place, `'a` in
+    /// `def f(x: 'a)`. An annotation in the body means the same ones.
+    signature_variables: HashMap<String, Type>,
     /// The numbers of the bindings that are methods of type classes.
     class_methods: HashSet<u32>,
     instances: Vec<InstanceInfo>,
@@ -2900,7 +2903,7 @@ impl TypeChecker {
                 let constraints_before = self.inferred_constraints.len();
                 let value_type = self.infer_expr(value)?;
                 let final_type = if let Some(annotation) = annotation {
-                    let mut named = HashMap::default();
+                    let mut named = self.signature_variables.clone();
                     let declared = self.parse_annotation_with_named_vars(annotation, &mut named);
                     let value_type = self.fit(value, value_type, &declared)?;
                     // Point a declared-vs-value mismatch at the value, not at
@@ -2984,20 +2987,18 @@ impl TypeChecker {
                 let predeclared = self.predeclared_defs.remove(name);
                 let was_predeclared = predeclared.is_some();
                 let (mut param_types, return_type) = if let Some((params, ret)) = predeclared {
-                    // The type variables of the `where` clause are those of
-                    // the signature.
-                    if !constraints.is_empty() {
-                        let written = param_annotations
-                            .iter()
-                            .map(Option::as_ref)
-                            .zip(params.iter())
-                            .chain(std::iter::once((return_annotation.as_ref(), &ret)));
-                        for (annotation, ty) in written {
-                            if let Some(annotation) = annotation {
-                                let named =
-                                    self.parse_annotation_with_named_vars(annotation, &mut named);
-                                self.unify(ty.clone(), named, annotation.span)?;
-                            }
+                    // The type variables of the `where` clause and of the body
+                    // are those of the signature.
+                    let written = param_annotations
+                        .iter()
+                        .map(Option::as_ref)
+                        .zip(params.iter())
+                        .chain(std::iter::once((return_annotation.as_ref(), &ret)));
+                    for (annotation, ty) in written {
+                        if let Some(annotation) = annotation {
+                            let named =
+                                self.parse_annotation_with_named_vars(annotation, &mut named);
+                            self.unify(ty.clone(), named, annotation.span)?;
                         }
                     }
                     (params, ret)
@@ -3045,7 +3046,11 @@ impl TypeChecker {
                 }
                 let outside = self.promised.len();
                 self.promised.extend(resolved_constraints.iter().cloned());
+                let mut inside = self.signature_variables.clone();
+                inside.extend(named.iter().map(|(name, ty)| (name.clone(), ty.clone())));
+                let around = std::mem::replace(&mut self.signature_variables, inside);
                 let body_type = self.infer_function_body(body);
+                self.signature_variables = around;
                 self.promised.truncate(outside);
                 let body_type = body_type?;
                 self.pop_scope();
@@ -3114,7 +3119,7 @@ impl TypeChecker {
                 span,
             } => {
                 reject_duplicate_params(params, *span)?;
-                let mut named = HashMap::default();
+                let mut named = self.signature_variables.clone();
                 let mut param_types = param_annotations
                     .iter()
                     .map(|annotation| {
@@ -4089,7 +4094,7 @@ impl TypeChecker {
             } = argument
             && params.len() == expected_params.len()
         {
-            let mut named = HashMap::default();
+            let mut named = self.signature_variables.clone();
             let mut param_types = Vec::with_capacity(params.len());
             for ((param, expected), annotation) in params
                 .iter()

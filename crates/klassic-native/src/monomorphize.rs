@@ -836,6 +836,8 @@ fn specialize_round(
 
 /// One method of an `extension` declaration.
 struct ExtensionMethod<'a> {
+    /// The parameters of the extension, `a` in `extension <a>(this: List<a>)`.
+    type_params: &'a [String],
     this_name: &'a str,
     receiver: &'a TypeAnnotation,
     def: &'a Expr,
@@ -853,11 +855,13 @@ impl ExtensionMethod<'_> {
     fn as_function(&self) -> Expr {
         let mut def = self.def.clone();
         if let Expr::DefDecl {
+            type_params,
             params,
             param_annotations,
             ..
         } = &mut def
         {
+            type_params.extend_from_slice(self.type_params);
             params.insert(0, self.this_name.to_string());
             param_annotations.insert(0, Some(self.receiver.clone()));
         }
@@ -870,11 +874,13 @@ fn extension_methods(expressions: &[Expr]) -> Vec<ExtensionMethod<'_>> {
         .iter()
         .filter_map(|expression| match expression {
             Expr::ExtensionDeclaration {
+                type_params,
                 this_name,
                 receiver_type,
                 methods,
                 ..
             } => Some(methods.iter().map(move |def| ExtensionMethod {
+                type_params,
                 this_name,
                 receiver: receiver_type,
                 def,

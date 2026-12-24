@@ -537,6 +537,73 @@ println(setFold(s, 0, (acc, x) => acc + x))      // 10
 println(s.setFold(0)((acc, x) => acc + x))       // 10
 ```
 
+## std.sorted
+
+Maps and sets that keep their items in order. Like `Map` and `Set` they never
+change: `put`, `add` and `remove` answer a new one. Each of these, and looking
+something up by its key or its place, takes a few steps even among millions of
+items.
+
+```kl
+import std.sorted
+
+val prices: #SortedMap<Int, String> = sortedMap().putAll([(300, "cup"), (100, "pen"), (900, "bag")])
+println(prices.keys())             // [100, 300, 900]
+println(prices.first())            // (100, pen)
+println(prices.floor(500))         // (300, cup)
+println(prices.between(100, 900))  // [(100, pen), (300, cup)]
+
+val names = sortedSetBy((x: String, y: String) => length(x) < length(y)).addAll(["Penelope" "Al" "Mia"])
+println(names.toList())            // [Al, Mia, Penelope]
+```
+
+`sortedMap()` and `sortedSet()` order by `<`; `sortedMapBy(before)` and
+`sortedSetBy(before)` by a function of yours that says whether one key comes
+before another. Two keys of which neither comes first are the same key.
+
+| Member of a map | Meaning |
+| --- | --- |
+| `put(k, v)`, `putAll(pairs)`, `remove(k)` | A map with that change. |
+| `get(k)`, `getOrElse(k, other)`, `containsKey(k)` | Look a key up; `get` answers null without one. |
+| `keys()`, `values()`, `pairs()`, `foreach((k, v) => ...)` | All of it, in order. |
+| `first()`, `last()`, `at(i)` | A pair by its place, or null. |
+| `floor(k)`, `ceiling(k)` | The last pair up to `k`, the first one from `k` on, or null. |
+| `rank(k)` | How many keys come before `k`. |
+| `between(from, to)` | The pairs from `from` up to, not including, `to`. |
+| `mapValues(f)`, `filter((k, v) => ...)`, `size()`, `isEmpty()` | As for `Map`. |
+
+A set has `add`, `addAll`, `remove`, `contains` and `toList`, and the rest with
+items in place of pairs.
+
+## std.queue
+
+Containers that change in place. A `Deque` takes and gives items at both ends;
+a `PriorityQueue` always gives the item that comes first in its order.
+
+```kl
+import std.queue
+
+val line: #Deque<String> = deque()
+line.pushLast("b")
+line.pushLast("c")
+line.pushFirst("a")
+println(line.popFirst())   // a
+println(line.popLast())    // c
+println(line.size())       // 1
+
+record Job { name: String; urgency: Int }
+val jobs = priorityQueueBy((x: #Job, y: #Job) => x.urgency > y.urgency)
+jobs.push(#Job("tidy", 1))
+jobs.push(#Job("save", 9))
+val next = jobs.pop()
+if(next != null) println(next.name)   // save
+```
+
+`popFirst`, `popLast`, `pop`, `first` and `last` answer null when nothing is
+there. `line.at(i)` reads any place of a `Deque` at once. `priorityQueue()`
+gives the smallest item first. For passing values between threads, use a
+channel of [`std.concurrent`](../native/concurrency.md).
+
 ## std.dir
 
 Wraps the existing `Dir#*` builtins. All members delegate to their

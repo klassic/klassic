@@ -37,6 +37,8 @@ const STD_TEST_SOURCE: &str = include_str!("../../../stdlib/std/test.kl");
 const STD_CLI_SOURCE: &str = include_str!("../../../stdlib/std/cli.kl");
 const STD_ENV_SOURCE: &str = include_str!("../../../stdlib/std/env.kl");
 const STD_FILE_SOURCE: &str = include_str!("../../../stdlib/std/file.kl");
+const STD_SORTED_SOURCE: &str = include_str!("../../../stdlib/std/sorted.kl");
+const STD_QUEUE_SOURCE: &str = include_str!("../../../stdlib/std/queue.kl");
 const STD_SQLITE_SOURCE: &str = include_str!("../../../stdlib/std/sqlite.kl");
 const STD_SIGNAL_SOURCE: &str = include_str!("../../../stdlib/std/signal.kl");
 const STD_PROCESS_SOURCE: &str = include_str!("../../../stdlib/std/process.kl");
@@ -190,6 +192,16 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.file",
         diagnostic_name: "<stdlib std.file>",
         source: STD_FILE_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.sorted",
+        diagnostic_name: "<stdlib std.sorted>",
+        source: STD_SORTED_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.queue",
+        diagnostic_name: "<stdlib std.queue>",
+        source: STD_QUEUE_SOURCE,
     },
     EmbeddedModule {
         path: "std.sqlite",
