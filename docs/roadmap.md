@@ -43,15 +43,14 @@ that nearly everyone uses, most useful first.
    takes compressed answers.
 2. **Data formats**: reading CSV and rows of a database into records, as
    `decode` does for JSON.
-3. **Names and secrets**: UUIDs, storing passwords, signed tokens (JWT).
-4. **Archives**: tar and zip; Zstandard and Brotli.
-5. **Numbers and time**: integers of any size, statistics, random numbers with
+3. **Archives**: tar and zip; Zstandard and Brotli.
+4. **Numbers and time**: integers of any size, statistics, random numbers with
    other distributions; dates written and read by a pattern, calendar arithmetic.
-6. **Text**: templates, comparing two texts line by line, Unicode normal forms,
+5. **Text**: templates, comparing two texts line by line, Unicode normal forms,
    the width of characters in a terminal; colors and progress in a terminal.
-7. **Other servers**: Redis, MySQL, mail (SMTP); UDP and names (DNS).
-8. **Watching programs**: metrics and traces in the usual formats.
-9. **Tests**: values made at random that shrink when a test fails, measuring
+6. **Other servers**: Redis, MySQL, mail (SMTP); UDP and names (DNS).
+7. **Watching programs**: metrics and traces in the usual formats.
+8. **Tests**: values made at random that shrink when a test fails, measuring
    speed.
 
 ## Reach

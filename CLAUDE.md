@@ -339,7 +339,8 @@ When adding syntax or semantics:
   `matches` uses it as well), `std.gui`
   (one source per operating system under `stdlib/std/gui/`), `std.net` (likewise,
   under `stdlib/std/net/`), `std.http`, `std.websocket`, `std.web`, `std.url`, `std.tls` (likewise, under
-  `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.postgres`,
+  `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.uuid`,
+  `std.password`, `std.jwt`, `std.postgres`,
   `std.sqlite`, `std.sorted`, `std.queue`.
 - `extern "library" def f(...): T = "symbol"` calls a shared library of the
   system. Records go by value, lambdas as function pointers.

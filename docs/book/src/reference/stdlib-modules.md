@@ -858,6 +858,62 @@ println(sha256Hex("abc".toBytes()))
 println(crc32("123456789".toBytes()))       // 3421780262
 ```
 
+## std.uuid
+
+```klassic
+import std.uuid
+
+println(length(uuid()))        // 36
+println(parseUuid("{F81D4FAE-7DEC-41D0-A765-00A0C91E6BF6}"))
+// f81d4fae-7dec-41d0-a765-00a0c91e6bf6
+```
+
+`uuid()` makes one of random bits (version 4), `timeUuid()` one that begins with the
+time (version 7), so that they are sorted by age, which suits the keys of a database.
+Both answer a text in lower case. `parseUuid(text)` answers it in that form, or null
+if it is none; `uuidBytes` and `uuidOfBytes` go to its 16 bytes and back.
+
+## std.password
+
+Store what `hashPassword` makes of a password, never the password:
+
+```klassic
+import std.password
+
+val stored = hashPassword("correct horse")   // $scrypt$ln=15,r=8,p=3$...
+println(checkPassword("correct horse", stored))  // true
+println(checkPassword("battery staple", stored)) // false
+```
+
+Each takes about a second and 32 MiB on purpose (scrypt), which makes trying out
+passwords expensive for whoever steals the table. The settings stand in the text;
+`isOldPassword(stored)` tells when later versions of Klassic use stronger ones.
+`scrypt(password, salt, log, block, rounds, count)` makes a key of a password.
+
+## std.jwt
+
+Signed tokens (JSON Web Tokens), with which a service recognizes who it has let in:
+
+```klassic
+import std.jwt
+
+record Claims { sub: String; admin: Boolean }
+
+val key = sharedKey("a secret of at least 32 characters!!")
+val token = signToken(#Claims("ann", true), key, seconds = 3600L)
+val claims: #Claims = readToken(token, key)
+println(claims)  // #Claims(ann, true)
+```
+
+- `readToken` fails, for `attempt` of `std.result` to receive, if the token was not
+  signed with the key, has ended (`exp`) or not begun (`nbf`). With `issuer = "..."`
+  and `audience = "..."` it compares `iss` and `aud` too.
+- The key says which algorithm is meant; a token that names another one is refused.
+  `sharedKey(secret)` is HS256. `signingKey(pem)` takes a secret key of RSA (RS256) or
+  P-256 (ES256), and `verifyingKey(pem)` the public key or certificate, for services
+  that only read tokens.
+- Everybody can read what is in a token.
+
 ## std.cli
 
 Describe what a program accepts, and `parse` reads it:

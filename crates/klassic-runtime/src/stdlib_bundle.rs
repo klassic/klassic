@@ -25,6 +25,9 @@ const STD_TOML_SOURCE: &str = include_str!("../../../stdlib/std/toml.kl");
 const STD_YAML_SOURCE: &str = include_str!("../../../stdlib/std/yaml.kl");
 const STD_XML_SOURCE: &str = include_str!("../../../stdlib/std/xml.kl");
 const STD_WEBSOCKET_SOURCE: &str = include_str!("../../../stdlib/std/websocket.kl");
+const STD_UUID_SOURCE: &str = include_str!("../../../stdlib/std/uuid.kl");
+const STD_PASSWORD_SOURCE: &str = include_str!("../../../stdlib/std/password.kl");
+const STD_JWT_SOURCE: &str = include_str!("../../../stdlib/std/jwt.kl");
 const STD_TIME_SOURCE: &str = include_str!("../../../stdlib/std/time.kl");
 const STD_TEST_SOURCE: &str = include_str!("../../../stdlib/std/test.kl");
 const STD_CLI_SOURCE: &str = include_str!("../../../stdlib/std/cli.kl");
@@ -201,6 +204,21 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.websocket",
         diagnostic_name: "<stdlib std.websocket>",
         source: STD_WEBSOCKET_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.uuid",
+        diagnostic_name: "<stdlib std.uuid>",
+        source: STD_UUID_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.password",
+        diagnostic_name: "<stdlib std.password>",
+        source: STD_PASSWORD_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.jwt",
+        diagnostic_name: "<stdlib std.jwt>",
+        source: STD_JWT_SOURCE,
     },
     EmbeddedModule {
         path: "std.time",

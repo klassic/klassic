@@ -687,3 +687,45 @@ fn web_socket_clients_and_servers_understand_each_other() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn tokens_are_signed_with_keys_of_openssl() {
+    for (name, key, algorithm) in [
+        ("token-rsa", &["rsa:2048"][..], "RS256"),
+        (
+            "token-p256",
+            &["ec", "-pkeyopt", "ec_paramgen_curve:P-256"][..],
+            "ES256",
+        ),
+    ] {
+        let [certificate, secret] = make_certificate(name, key);
+        let path = source_file(&format!(
+            "import std.jwt\n\
+             import std.result.{{attempt}}\n\
+             record Claims {{ sub: String }}\n\
+             def read(token: String, key: #TokenKey): #Claims = readToken(token, key)\n\
+             val signing = signingKey(FileInput#all({secret:?}))\n\
+             val checking = verifyingKey(FileInput#all({certificate:?}))\n\
+             println(signing.algorithm)\n\
+             val token = signToken(#Claims(\"ann\"), signing, 60L)\n\
+             println(read(token, checking))\n\
+             println(read(token, signing))\n\
+             println(attempt(() => read(substring(token, 0, length(token) - 8) + \"AAAAAAAA\", checking)))\n\
+             println(attempt(() => signToken(#Claims(\"ann\"), checking)))\n"
+        ));
+        let executable = build(&path);
+        let output = Command::new(&executable).output().expect("it should run");
+        for file in [&path, &executable, &certificate, &secret] {
+            let _ = fs::remove_file(file);
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).replace('\r', ""),
+            format!(
+                "{algorithm}\n#Claims(ann)\n#Claims(ann)\n\
+                 Err(the token is not signed with this key)\nErr(this key can only check tokens)\n"
+            ),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
