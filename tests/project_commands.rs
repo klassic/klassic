@@ -363,6 +363,25 @@ fn coverage_names_the_lines_no_test_runs() {
 }
 
 #[test]
+fn a_reader_may_stop_early() {
+    // More than a pipe holds, so that the write meets the closed end for certain.
+    let introduction = "// A line of the introduction.\n".repeat(5000);
+    let text = format!("{introduction}module long\ndef twice(x: Int): Int = x + x\n");
+    let project = Project::new("pipe", &[("long.kl", &text)]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_klassic"))
+        .args(["doc", "long.kl"])
+        .current_dir(project.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("klassic should run");
+    drop(child.stdout.take());
+    let output = child.wait_with_output().expect("klassic should end");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
 fn doc_describes_modules() {
     let project = Project::new(
         "doc",
