@@ -47,7 +47,7 @@ language-servers = ["klassic"]
 For Visual Studio Code there is an extension, which also colors the source,
 has buttons that run, debug and profile the file, and shows the `@test`
 functions of open files in the view of tests. Each
-[release](https://github.com/klassic/klassic/releases) after v0.10.0 has it as
+[release](https://github.com/klassic/klassic/releases) from v0.11.0 on has it as
 `klassic-vscode.vsix`:
 
 ```sh
