@@ -67,6 +67,19 @@ pub(super) const SCANNER: Lab = Lab {
 };
 pub(super) const LABS: [Lab; 3] = [WORKER, AUX, SCANNER];
 
+pub(super) const TAIL_BYTES: usize = offset_of!(Runtime, old_lab_tail_bytes);
+const TAIL_LIMIT: usize = offset_of!(Runtime, old_lab_tail_limit);
+
+/// A full flip begins: let its buffers leave as much unused as the
+/// relocation reserve holds. A scan that keeps up with a copier closes a
+/// chunk after every few objects; without a bound the tails could fill an
+/// Old half that has room for all live data. Clobbers V0.
+pub(super) fn at_full_flip<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    a.load_ptr_disp32(R::V0, R::V3, d(TAIL_BYTES));
+    a.add_reg_u64(R::V0, g.reserve_bytes);
+    a.store_ptr_disp32(R::V3, d(TAIL_LIMIT), R::V0);
+}
+
 /// In `copy::promote_copy`, owner only: V2 = footprint (preserved), V1 =
 /// payload bytes (preserved). On success V6 = the header offset and
 /// control goes to `reserved`; otherwise falls through to the shared
@@ -119,6 +132,10 @@ pub(super) fn alloc<E: PortableAsm>(
     a.bind_text_label(close_refill);
     close(a, g, lab, discard);
     a.bind_text_label(refill);
+    a.load_ptr_disp32(R::V7, R::V3, d(TAIL_BYTES));
+    a.load_ptr_disp32(R::V9, R::V3, d(TAIL_LIMIT));
+    a.cmp_reg_reg(R::V7, R::V9);
+    a.jcc_label(C::AboveOrEqual, shared);
     a.mov_reg_reg(R::V8, R::V3);
     a.add_reg_imm32(R::V8, d(RT_OLD_TOP));
     a.bind_text_label(retry);
@@ -186,6 +203,7 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lab: Lab, disca
     a.jcc_label(C::NotEqual, done);
     a.mov_reg_reg(R::V0, R::V7);
     a.sub_reg_reg(R::V0, R::V6);
+    a.add_shared_word(R::V3, d(TAIL_BYTES), R::V0, R::V8);
     a.sub_reg_imm32(R::V0, HEADER);
     a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
