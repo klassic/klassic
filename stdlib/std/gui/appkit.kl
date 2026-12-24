@@ -1011,15 +1011,28 @@ private def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit
   }
 }
 
+// A window is being made larger for its contents, which calls the functions
+// here that lay it out.
+private mutable guiGrowing = false
+
 private def backendPlacing(id: Int, begins: Boolean): Unit = if(begins) {
   val window = guiHandle(id)
   val least = guiLeastWidth(id)
   val tall = guiLeastHeight(id, guiMost(least, guiInts[id][pInnerWide]))
-  sendE(window, selector("setContentMinSize:"), #GuiExtent(double(least), double(tall)))
-  // A window whose contents got larger than it is grows with them.
-  if(guiInts[id][pFlag] == 1 && (guiInts[id][pInnerWide] < least || guiInts[id][pInnerTall] < tall) && (guiGet(window, "styleMask") & 16384L) == 0L) {
-    backendResize(id, guiMost(guiInts[id][pInnerWide], least), guiMost(guiInts[id][pInnerTall], tall))
-    guiStain(id)
+  // No larger than the screen, or the user could not make it fit
+  val (mostWide, mostTall) = guiMostInner(id)
+  sendE(window, selector("setContentMinSize:"), #GuiExtent(double(guiFewest(least, mostWide)), double(guiFewest(tall, mostTall))))
+  // A window whose contents got larger than it is grows with them, as far as
+  // the screen goes. It is laid out again only if it did grow.
+  val wideNow = guiInts[id][pInnerWide]
+  val tallNow = guiInts[id][pInnerTall]
+  if(!guiGrowing && guiInts[id][pFlag] == 1 && (wideNow < least || tallNow < tall) && (guiGet(window, "styleMask") & 16384L) == 0L) {
+    guiGrowing = true
+    backendResize(id, guiMost(wideNow, least), guiMost(tallNow, tall))
+    guiGrowing = false
+    if(guiInts[id][pInnerWide] != wideNow || guiInts[id][pInnerTall] != tallNow) {
+      guiStain(id)
+    }
   }
 } else guiSet(guiLongs[id][hFrame], "setNeedsDisplay:", 1L)
 
@@ -1031,12 +1044,18 @@ private def guiScreenOf(window: Long): GuiFrame = {
   sendForFrame(if(own != 0L) own else guiGet(objcClass("NSScreen"), "mainScreen"), selector("visibleFrame"))
 }
 
+// The largest inside of window `id` that its screen has room for.
+private def guiMostInner(id: Int): (Int, Int) = {
+  val screen = guiScreenOf(guiHandle(id))
+  val room = if(guiInts[id][pStyle] == 1) 0 else 40
+  (guiMost(int(screen.width), 200), guiMost(int(screen.height) - room, 200))
+}
+
 private def backendResize(id: Int, width: Int, height: Int): Unit = {
   val window = guiHandle(id)
-  val screen = guiScreenOf(window)
-  val room = if(guiInts[id][pStyle] == 1) 0 else 40
-  val wide = guiFewest(width, guiMost(int(screen.width), 200))
-  val tall = guiFewest(height, guiMost(int(screen.height) - room, 200))
+  val (mostWide, mostTall) = guiMostInner(id)
+  val wide = guiFewest(width, mostWide)
+  val tall = guiFewest(height, mostTall)
   val frame = sendForFrame(window, selector("frame"))
   guiInts[id][pInnerWide] = wide
   guiInts[id][pInnerTall] = tall
