@@ -41,13 +41,18 @@ impl Debugger {
     }
 }
 
+fn script_text() -> String {
+    let (word, mark) = klassic_native::moved_object_mark();
+    // Sources that git has written on Windows have its ends of lines.
+    SCRIPT
+        .replace("\r\n", "\n")
+        .replacen("\nMOVED_WORD = 0\n", &format!("\nMOVED_WORD = {word}\n"), 1)
+        .replacen("\nMOVED = 0\n", &format!("\nMOVED = {mark}\n"), 1)
+}
+
 /// The file with the script that both debuggers can load.
 pub fn script() -> Result<PathBuf, u8> {
-    let (word, mark) = klassic_native::moved_object_mark();
-    let text = SCRIPT
-        .replacen("\nMOVED_WORD = 0\n", &format!("\nMOVED_WORD = {word}\n"), 1)
-        .replacen("\nMOVED = 0\n", &format!("\nMOVED = {mark}\n"), 1);
-    cache::file("klassic_debugger.py", &text).ok_or_else(|| {
+    cache::file("klassic_debugger.py", &script_text()).ok_or_else(|| {
         eprintln!("error: the script for debuggers cannot be written to the user's cache");
         1
     })
@@ -206,7 +211,15 @@ fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::quoted;
+    use super::{quoted, script_text};
+
+    #[test]
+    fn the_script_knows_how_moved_objects_are_marked() {
+        let (word, mark) = klassic_native::moved_object_mark();
+        let text = script_text();
+        assert!(text.contains(&format!("\nMOVED_WORD = {word}\n")));
+        assert!(text.contains(&format!("\nMOVED = {mark}\n")));
+    }
 
     #[test]
     fn arguments_are_quoted_for_windows() {

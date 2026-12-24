@@ -1251,6 +1251,18 @@ impl Assembler {
         self.ldr_imm(Reg::X16, Reg::X28, field_color);
         self.orr_reg(Reg::X17, Reg::X17, Reg::X16);
         self.bind(cas);
+        if !self.linux {
+            // Every Mac has this instruction. lldb takes single steps through
+            // code of the program, and with one in between, `stlxr` never
+            // stores.
+            self.mov_imm64(Reg::X16, 0);
+            self.word(0xc8e0_fc00 | (16 << 16) | (5 << 5) | 17); // casal x16, x17, [x5]
+            self.branch(done, BranchKind::CompareZero(Reg::X16));
+            self.branch(miss, BranchKind::Unconditional);
+            self.bind(lost);
+            self.bind(done);
+            return hit_range;
+        }
         self.word(0xc85f_fc00 | (5 << 5) | 16); // ldaxr x16, [x5]
         self.branch(lost, BranchKind::CompareNonZero(Reg::X16));
         self.word(0xc800_fc00 | (16 << 16) | (5 << 5) | 17); // stlxr w16, x17, [x5]

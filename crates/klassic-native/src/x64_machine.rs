@@ -1333,7 +1333,12 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.asm().push_reg(R::Rbp);
     }
     fn mark_function(&mut self) {
-        self.mov(R::Rbp, R::Rsp);
+        // `mov rbp, rsp`, but not in the usual form: behind that lldb expects
+        // the caller's frame at rbp for the rest of the function, and does not
+        // step over calls when it is elsewhere.
+        for byte in [0x48, 0x8b, 0xec] {
+            self.asm().byte(byte);
+        }
     }
     fn pop_frame_record(&mut self) {
         self.asm().pop_reg(R::Rbp);

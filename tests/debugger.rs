@@ -126,6 +126,12 @@ fn stop_in(function: &str) -> String {
     format!("breakpoint set -n {function}")
 }
 
+/// lldb has a word of its own for this.
+#[cfg(not(target_os = "macos"))]
+const EMPTY: &str = "empty = []";
+#[cfg(target_os = "macos")]
+const EMPTY: &str = "empty = NULL";
+
 fn assert_shows(shown: &str, expected: &[&str]) {
     for value in expected {
         let found = shown.lines().any(|line| line.ends_with(value));
@@ -194,7 +200,7 @@ fn variables_are_shown_as_klassic_writes_them() {
                 "shapes = [Circle(1), Empty]",
                 "point = #Point(1, 2.5)",
                 r#"made = record { a: 1; b: "x, y" }"#,
-                "empty = []",
+                EMPTY,
                 r#"names = ["a", "b"]"#,
                 "nested = [[1, 2], [3]]",
                 r#"ages = %["k": 1, "j": 2]"#,
@@ -305,7 +311,10 @@ impl Editor {
             adapter,
             sent: 0,
         };
-        let initialized = editor.request("initialize", r#"{"adapterID": "klassic"}"#);
+        let initialized = editor.request(
+            "initialize",
+            r#"{"adapterID": "klassic", "pathFormat": "path"}"#,
+        );
         assert_eq!(member(&initialized, "success"), "true", "{initialized}");
         editor
     }
