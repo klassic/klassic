@@ -1,0 +1,38 @@
+import std.decimal
+import std.list
+import std.result
+
+// What a Double gets wrong.
+println(decimal("0.1").plus(decimal("0.2")) == decimal("0.3"))
+println(["1.50" "-0.0" "+7" ".5" "5." "007" "1e3" "1.25E-3"].map((s) => decimal(s).text))
+println(["" "." "-" "1.2.3" "1e" "e1" "0x1" " 1" "1 " "1e-2" "-.5"].map((s) => isDecimal(s)))
+println(["" "1,5" "1e999999999"].map((s) => attempt(() => decimal(s))))
+
+val a = decimal("123456789012345678901234567890.125")
+val b = decimal("-98765432109876543210.5")
+println(a.plus(b).text)
+println(a.minus(b).text)
+println(a.times(b).text)
+println(a.dividedBy(b, 20).text)
+println(a.remainder(b).text)
+println([a.compare(b) b.compare(a) a.compare(a) a.sign() b.sign() decimal("0").sign()])
+println(b.abs().text + " " + b.negate().text)
+println(attempt(() => a.dividedBy(decimal("0.00"), 2)))
+
+val modes = [HalfUp HalfEven HalfDown AwayFromZero TowardsZero Floor Ceiling]
+foreach(n in ["2.5" "-2.5" "3.5" "2.4" "-2.6"]) { println(n + ": " + join(modes.map((m) => decimal(n).round(0, m).text), " ")) }
+
+println(decimal("2").toFixed(2) + " " + decimal("-0.005").toFixed(2) + " " + decimal("-0.004").toFixed(2) + " " + decimal("1234.5").toFixed(0))
+println(decimalOf(-42L).toLong() + decimal("2.99").toLong())
+println(decimal("0.1").toDouble())
+println(attempt(() => decimal("9223372036854775808").toLong()).isErr())
+
+// Shares of a bill, with the last cent going to the last one.
+val total = decimal("100")
+val share = total.dividedBy(decimalOf(3L), 2, TowardsZero)
+val shares = [share, share, total.minus(share.plus(share))]
+println(shares.map((s) => s.toFixed(2)))
+println(sumOf(shares) == total)
+val names = %[decimal("1.0"): "one"]
+println(names[decimal("1.00")])
+println(sortWith(["10" "9.5" "-3" "9.45"].map((s) => decimal(s)), (x, y) => x.isLess(y)).map((d) => d.text))

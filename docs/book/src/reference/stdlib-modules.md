@@ -942,6 +942,92 @@ println(7.toString().padStart(3, "0"))       // 007
 | `toRadix(n, base)`, `n.toRadix(base)` | an `Int` or a `Long` to the base 2 to 36, in lower case |
 | `fromRadix(text, base)` | the `Long` that such text stands for |
 
+## std.decimal
+
+Decimal numbers without rounding, for money and whatever else has to add up. A
+`Double` cannot hold 0.1, so sums of cents drift; a `Decimal` has as many digits
+as it needs.
+
+```kl
+import std.decimal
+
+val price = decimal("19.99")
+val tax = price.times(decimal("0.1")).round(2)
+println(price.plus(tax).text)                                        // 21.99
+println(decimal("0.1").plus(decimal("0.2")) == decimal("0.30"))      // true
+println(decimal("10").dividedBy(decimal("3"), 4).text)               // 3.3333
+println(decimal("1234.5").toFixed(2))                                // 1234.50
+```
+
+| | |
+|---|---|
+| `decimal(text)`, `decimalOf(n)` | The number `text` writes, or an error; the whole number `n`, a `Long`. |
+| `isDecimal(text)` | Whether `decimal` takes the text. |
+| `a.plus(b)`, `a.minus(b)`, `a.times(b)` | Exact. |
+| `a.dividedBy(b, digits, rounding)` | The quotient with at most `digits` digits after the point. |
+| `a.remainder(b)` | What a division without fraction leaves, with the sign of `a`. |
+| `a.round(digits, rounding)` | At most `digits` digits after the point. |
+| `a.toFixed(digits, rounding)` | Text with exactly that many. |
+| `a.compare(b)`, `a.isLess(b)`, `a.isMore(b)`, `a.sign()` | `compare` and `sign` answer -1, 0 or 1. |
+| `a.negate()`, `a.abs()`, `sumOf(list)` | |
+| `a.text`, `a.toLong()`, `a.toDouble()` | The number written out; without its fraction; the nearest `Double`. |
+
+The rounding is `HalfUp` unless another is given: `HalfEven`, which banks use,
+`HalfDown`, `AwayFromZero`, `TowardsZero`, `Floor` or `Ceiling`. A number has one
+way to be written, without zeros at its end, so `decimal("1.50") ==
+decimal("1.5")`, also as the key of a map. Sort with
+`sortWith(xs, (a, b) => a.isLess(b))`. For thousands separators, give the text
+to `groupDigits` of `std.format`.
+
+## std.log
+
+Lines about what a program does, with a time and a level:
+
+```kl
+import std.log
+
+val log = logger()
+log.info("order accepted", [("order", "1042"), ("customer", "J. Smith")])
+// 2026-01-31T09:30:00.125Z INFO  order accepted order=1042 customer="J. Smith"
+
+val request = log.withFields([("request", "7")])
+request.warn("slow answer", [("millis", "2300")])
+```
+
+`logger(level, json)` writes to standard error, `fileLogger(path, level, json,
+most, keep)` adds to a file. What is less important than `level`, which is
+`Info` unless given, is left out: the levels are `Debug`, `Info`, `Warn`, `Error`
+and `Off`, and `levelOf("warn")` reads one from a setting. With `json = true`
+each line is a JSON object.
+
+Before the file would grow past `most` bytes, it is renamed to `path.1`, the old
+`path.1` to `path.2`, and so on; `keep` old ones stay, 5 unless given. One logger
+can be used by several threads. Two programs can share a file only without
+`most`.
+
+A message is always one line. A line break in it or in a field is written as
+`\n`, so what comes from outside cannot pass for a line of its own.
+`log.writes(Debug)` says whether a message is worth making.
+
+## std.compress
+
+`gzip` makes bytes smaller, `gunzip` gives them back. `zlib` and `unzlib` do the
+same for the format that HTTP calls `deflate`, `deflate` and `inflate` for the
+bare data inside zip files.
+
+```kl
+import std.bytes
+import std.compress
+
+val bytes = repeat("the same again ", 1000).toBytes()
+val small = gzip(bytes)
+println(small.size() < 200)                          // true
+println(gunzip(small, most = 100000) == bytes)       // true
+```
+
+Damaged data is an error. A small file can hold gigabytes of zeros: `most`
+limits how many bytes come out, and belongs with every file from outside.
+
 ## std.zone
 
 Dates in local time. A point in time stays a `Long` count of milliseconds; a

@@ -1,0 +1,42 @@
+import std.bytes
+import std.compress
+import std.encoding
+import std.result
+
+val text = repeat("Klassic compiles to native code. ", 200)
+val bytes = text.toBytes()
+println(gzip(bytes).size() < 200)
+println(gunzip(gzip(bytes)).toText() == text)
+println(unzlib(zlib(bytes)) == bytes)
+println(inflate(deflate(bytes)) == bytes)
+
+// Nothing, one byte, a long run, and bytes in no order.
+val run: Array<Byte> = Array#new(100000, 7BY)
+val mixed: Array<Byte> = Array#empty()
+mutable state = 1L
+while(mixed.size() < 100000) {
+  state = state * 48271L % 2147483647L
+  mixed.push(uint8(state % 251L))
+}
+foreach(data in [Array#empty(), "x".toBytes(), run, mixed]) { println([data.size() gunzip(gzip(data)).size()] + [if(gunzip(gzip(data)) == data) 1 else 0]) }
+
+// Made by gzip and zlib: a file with a name, two files in a row, stored bytes,
+// and fixed codes.
+val named = fromBase64("H4sICAAAAAACA2EudHh0AMtIzcnJVyjPL8pJAQCFEUoNCwAAAA==")
+println(isGzip(named))
+println(gunzip(named).toText())
+println(gunzip(Array#fromList(named.toList() + named.toList())).toText())
+println(unzlib(fromBase64("eAEBAwD8/2FiYwJNASc=")).toText())
+println(unzlib(fromBase64("eJxLTEpOBKNkABUTA9Y=")).toText())
+
+// What is damaged is an error, and so is more than was expected.
+def failure(f) = attempt(f) match { case Ok(_) => "no error"
+ case Err(message) => message }
+println(failure(() => gunzip("plain".toBytes())))
+println(failure(() => gunzip(gzip(bytes).slice(0, 60))))
+val changed = gzip(bytes)
+changed[changed.size() - 5] = uint8(int(changed[changed.size() - 5]) ^ 1)
+println(failure(() => gunzip(changed)))
+println(failure(() => inflate(fromHex("07"))))
+println(failure(() => gunzip(gzip(run), 99999)))
+println(gunzip(gzip(run), 100000).size())
