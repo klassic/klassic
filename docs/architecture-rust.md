@@ -155,6 +155,12 @@ The generator's parts:
   function if that is small, has no loop and does not call itself. The body
   stands in a call of its own, `__inlined`, by which a run-time error in there
   still names the calls around it.
+- `generator_parts.rs`: records in such a loop are taken apart: each field is a
+  variable of its own, so that `p = #Point(p.y, p.x)` makes no object. A record
+  from outside is read once in front of the loop, and made anew once behind it
+  if the loop changes it. That goes for records whose fields are numbers,
+  Booleans or such records, as long as the loop only reads their fields, assigns
+  them to variables and passes them to functions that are written out.
 - `generator_exits.rs`: `break`, `continue` and `return`. The parser wraps what
   an exit leaves in an `ExitTarget`, which notes the stack pointer and the top
   of the roots in the frame; an exit goes back to both and jumps to the

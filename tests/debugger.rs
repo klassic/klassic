@@ -264,6 +264,30 @@ fn an_error_in_a_loop_shows_its_variables() {
     assert!(shown.contains("integer overflow"), "{shown}");
 }
 
+const RECORDS: &str = "record Point { x: Double; y: Double }
+def turn(n: Int): Double = {
+  mutable p = #Point(1.0, 2.0)
+  mutable i = 0
+  while(i < n) {
+    p = #Point(p.y + 1.0, p.x)
+    i += 1
+    val rest = 10 / (4 - i)
+  }
+  p.x
+}
+println(turn(9))
+";
+
+/// The fields of the record are variables of their own in the loop.
+#[test]
+fn a_record_in_a_loop_shows_its_fields() {
+    let directory = Directory::new("debug-records");
+    let program = directory.write("records.kl", RECORDS);
+    let shown = debug(&directory, &[], &program, &["run", LOCALS]);
+    assert_shows(&shown, &["i = 4", "p.x = 3", "p.y = 4"]);
+    assert!(!shown.contains("p = #Point"), "{shown}");
+}
+
 /// An editor that talks to `klassic dap`. Messages are searched as text, whose
 /// members come in the debugger's order.
 struct Editor {

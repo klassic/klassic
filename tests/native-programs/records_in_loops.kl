@@ -1,0 +1,78 @@
+import std.list
+
+// Loops that only compute keep the fields of records as variables.
+
+record Point { x: Double; y: Double }
+record Line { from: Point; to: Point }
+record Count { all: Int; even: Boolean; last: Long }
+
+def turn(p: Point): Point = #Point(p.y, p.x)
+def move(l: Line, by: Double): Line = #Line(l.to, #Point(l.from.x + by, l.from.y / 2.0))
+def norm(p: Point): Double = p.x * p.x + p.y * p.y
+
+// The values of the new record see the old one.
+mutable p = #Point(1.0, 2.0)
+val before = p
+foreach(i in range(0, 3)) { p = turn(p); p = #Point(p.x + p.y, p.x - p.y) }
+println(p)
+println(before)
+
+// Records in records, and a loop without a turn.
+mutable l = #Line(#Point(0.0, 1.0), #Point(2.0, 3.0))
+foreach(i in range(0, 5)) { l = move(l, 1.0) }
+println(l)
+foreach(i in range(0, 0)) { l = move(l, 1.0) }
+println(l)
+foreach(i in range(0, 3)) { l = #Line(l.to, l.from) }
+println(l)
+
+// `return` from the middle of a loop.
+def escape(c: Point, most: Int): Int = {
+  mutable z = #Point(0.0, 0.0)
+  mutable n = 0
+  while(n < most) {
+    z = #Point(z.x * z.x - z.y * z.y + c.x, 2.0 * z.x * z.y + c.y)
+    if(norm(z) > 4.0) return n
+    n += 1
+  }
+  n
+}
+println([escape(#Point(0.3, 0.5), 100) escape(#Point(0.4, 0.5), 100)])
+
+// Some fields change, by a condition; the function changes a variable of the
+// program.
+mutable count = #Count(0, true, 0L)
+def tally(n: Int): Int = {
+  foreach(i in range(0, n)) {
+    count = if(i % 3 == 0) count.copy(all = count.all + 1) else #Count(count.all, !count.even, long(i) + count.last)
+    if(count.all > 5) return i
+  }
+  0 - 1
+}
+println([tally(4) tally(100)])
+println(count)
+
+// A record that leaves the loop another way stays one.
+mutable points: List<Point> = []
+foreach(i in range(0, 3)) {
+  p = #Point(p.x, double(i))
+  points = p #cons points
+}
+println(points)
+
+// One without a declaration, and one of any type.
+record Pair<a> { left: a; right: a }
+mutable s = record { x: 1; y: 2 }
+mutable q = #Pair(1, 2)
+foreach(i in range(0, 4)) {
+  s = record { x: s.y; y: s.x + i }
+  q = #Pair(q.right, q.left + s.x)
+}
+println(s)
+println(q)
+
+// What a lambda reads is shared with it.
+mutable shared = #Point(0.0, 0.0)
+val look = () => shared.x
+foreach(i in range(0, 3)) shared = #Point(shared.x + 1.0, 0.0)
+println(look())

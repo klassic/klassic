@@ -320,6 +320,23 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
+    /// A number for a call that was written out whose types are known to fit,
+    /// and what the function declares to answer.
+    pub(super) fn inlined_as_checked(&mut self, number: usize) -> (usize, Option<ValueType>) {
+        let result = self.inlined[number].result;
+        self.inlined.push(Declared {
+            parameters: Vec::new(),
+            result: None,
+        });
+        (self.inlined.len() - 1, result)
+    }
+
+    /// `body` in place of the call at `span`, which is written down under
+    /// `number`.
+    pub(super) fn inlined_body(number: usize, body: Expr, span: Span) -> Expr {
+        crate::en_call(&format!("{INLINED}{number}"), vec![body], span)
+    }
+
     /// The body of a function in place of its call at `span`.
     pub(super) fn emit_inlined(
         &mut self,

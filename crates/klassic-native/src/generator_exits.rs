@@ -24,10 +24,10 @@ const NOTE_BYTES: u32 = 16;
 pub(super) struct ExitFrame {
     /// None if an exit only has to jump.
     note: Option<u32>,
-    to: Destination,
+    pub(super) to: Destination,
 }
 
-enum Destination {
+pub(super) enum Destination {
     /// The end of a target whose value has this type.
     Target(ExitKind, ValueType, Label),
     /// A `cleanup` clause, with where the exits that pass it land.

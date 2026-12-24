@@ -28,6 +28,7 @@ use klassic_syntax::{ArithOp, BinaryOp, ExitKind, Expr, IntLiteralKind, NarrowKi
 use super::generator_arrays::{ELEMENTS, SIZE, STORAGE};
 use super::generator_calls::global_name;
 use super::generator_inline::inlined_call;
+use super::generator_parts::RecordInParts;
 use super::{Emitter, ErrorSite, ValueType, is_boxed_scalar, unsupported};
 use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
 
@@ -173,6 +174,12 @@ impl Survey {
     }
 }
 
+/// The variables of `records` that do not have their values during the loop.
+fn stale_slots(records: &[RecordInParts]) -> Vec<u32> {
+    let changed = records.iter().filter(|record| record.changed);
+    changed.map(|record| record.slot).collect()
+}
+
 /// The name under which the end of `foreach(name in range(...))` is counted.
 fn end_of(counter: &str) -> String {
     format!("{counter} end")
@@ -200,7 +207,7 @@ pub(super) fn counted_range(iterable: &Expr) -> Option<(&Expr, &Expr, Cond)> {
     Some((start, end, past_end))
 }
 
-fn zero(span: Span) -> Expr {
+pub(super) fn zero(span: Span) -> Expr {
     Expr::Int {
         value: 0,
         kind: IntLiteralKind::Int,
@@ -265,6 +272,35 @@ impl<M: Machine> Emitter<M> {
         }
         let with_calls_inlined = self.with_calls_inlined(expr);
         let expr = with_calls_inlined.as_ref().unwrap_or(expr);
+        if let Some((in_parts, records)) = self.with_records_in_parts(expr) {
+            return self.computing_loop_of(&in_parts, &records);
+        }
+        self.computing_loop_of(expr, &[])
+    }
+
+    /// The same for a loop with `records` in parts.
+    fn computing_loop_of(
+        &mut self,
+        expr: &Expr,
+        records: &[RecordInParts],
+    ) -> Result<Option<()>, Diagnostic> {
+        let slots = self.next_local_offset;
+        self.push_binding_scopes();
+        self.declare_parts(records);
+        let result = self.computing_loop_in_scope(expr, records);
+        self.pop_binding_scopes();
+        self.release_locals_to(slots);
+        if let Ok(Some(())) = result {
+            self.debug_show(&stale_slots(records));
+        }
+        result
+    }
+
+    fn computing_loop_in_scope(
+        &mut self,
+        expr: &Expr,
+        records: &[RecordInParts],
+    ) -> Result<Option<()>, Diagnostic> {
         let mut survey = Survey {
             turns: 1,
             ..Survey::default()
@@ -274,8 +310,10 @@ impl<M: Machine> Emitter<M> {
             return Ok(None);
         }
         survey.name_once(self);
+        self.emit_take_apart(records);
+        self.debug_line(Some(self.error_site.span));
+        self.debug_hide(&stale_slots(records));
 
-        let slots = self.next_local_offset;
         let mut candidates = Vec::new();
         for (name, uses) in &survey.outer {
             let (slot, ty) = self.lookup(name).expect("surveyed");
@@ -390,7 +428,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.bind(behind);
         }
         self.homes.clear();
-        self.release_locals_to(slots);
+        self.emit_put_together(records);
         Ok(Some(()))
     }
 

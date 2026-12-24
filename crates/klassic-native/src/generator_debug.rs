@@ -46,6 +46,19 @@ struct NotedVariable {
     end: usize,
 }
 
+impl NotedVariable {
+    /// The same variable, described for the code from `start` on.
+    fn again(&self, start: usize) -> Self {
+        NotedVariable {
+            name: self.name.clone(),
+            parameter: false,
+            start,
+            end: usize::MAX,
+            ..*self
+        }
+    }
+}
+
 /// A slot whose value is in a register between two addresses.
 struct NotedHome {
     slot: u32,
@@ -191,6 +204,44 @@ impl<M: Machine> Emitter<M> {
         });
     }
 
+    /// The variables in `slots` do not have their values from here on.
+    ///
+    /// A variable is described for the code up to the end of its scope, those
+    /// declared later for a part of that code. So those behind one that ends
+    /// here end as well and begin again.
+    pub(super) fn debug_hide(&mut self, slots: &[u32]) {
+        let at = self.asm.code_end();
+        let notes = &mut self.debug;
+        let mut ending = false;
+        for index in &mut notes.open {
+            let variable = &mut notes.variables[*index];
+            let hidden = slots.contains(&variable.slot);
+            ending |= hidden;
+            if hidden || (ending && !variable.parameter) {
+                variable.end = at;
+            }
+            if ending && !hidden && !variable.parameter {
+                let again = variable.again(at);
+                *index = notes.variables.len();
+                notes.variables.push(again);
+            }
+        }
+    }
+
+    /// They have them again.
+    pub(super) fn debug_show(&mut self, slots: &[u32]) {
+        let at = self.asm.code_end();
+        let notes = &mut self.debug;
+        for index in &mut notes.open {
+            let hidden = &notes.variables[*index];
+            if slots.contains(&hidden.slot) {
+                let again = hidden.again(at);
+                *index = notes.variables.len();
+                notes.variables.push(again);
+            }
+        }
+    }
+
     /// The innermost scope ends here.
     pub(super) fn debug_scope_end(&mut self) {
         let depth = self.scopes.len();
@@ -250,6 +301,12 @@ impl<M: Machine> Emitter<M> {
     /// What a debugger could be told here.
     pub(super) fn debug_surroundings(&self) -> Surroundings {
         let set = &self.debug.open[..self.debug.open.len() - self.debug.unset];
+        // One that has ended and is still open is hidden.
+        let set: Vec<usize> = set
+            .iter()
+            .copied()
+            .filter(|index| matches!(self.debug.variables[*index].end, 0 | usize::MAX))
+            .collect();
         let mut homes: Vec<(u32, Home)> = self
             .homes
             .iter()
@@ -296,15 +353,8 @@ impl<M: Machine> Emitter<M> {
         let function = self.debug.functions.len() - 1;
         let start = self.asm.code_end();
         for index in &surroundings.variables {
-            let known = &self.debug.variables[*index];
-            let again = NotedVariable {
-                function,
-                name: known.name.clone(),
-                parameter: false,
-                start,
-                end: usize::MAX,
-                ..*known
-            };
+            let mut again = self.debug.variables[*index].again(start);
+            again.function = function;
             self.debug.variables.push(again);
         }
     }

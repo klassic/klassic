@@ -57,6 +57,8 @@ mod generator_inline;
 mod generator_loops;
 #[path = "generator_net.rs"]
 mod generator_net;
+#[path = "generator_parts.rs"]
+mod generator_parts;
 #[path = "generator_profile.rs"]
 pub(crate) mod generator_profile;
 #[path = "generator_recover.rs"]
