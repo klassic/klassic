@@ -355,6 +355,24 @@ fn pattern_names(pattern: &Pattern, out: &mut Vec<String>) {
 }
 
 impl Context<'_> {
+    /// Whether `expr` mentions something that `rewrite` may replace.
+    fn concerns(&self, expr: &Expr) -> bool {
+        let here = match expr {
+            Expr::Identifier { name, .. } => self
+                .active
+                .iter()
+                .chain(EMITTED)
+                .any(|(old, _)| old == name),
+            Expr::FieldAccess { field, .. } => {
+                self.methods.iter().any(|(method, ..)| method == field)
+            }
+            _ => false,
+        };
+        let mut found = here;
+        expr.for_each_child(&mut |child| found = found || self.concerns(child));
+        found
+    }
+
     /// What to call instead of the builtin `name`, unless a local variable
     /// has taken the name.
     fn helper(&self, name: &str) -> Option<&str> {
@@ -572,7 +590,11 @@ fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
                         Expr::VarDecl { name, .. } => Some(name.clone()),
                         _ => None,
                     };
-                    let expression = rewrite(expression, cx);
+                    let expression = if cx.concerns(&expression) {
+                        rewrite(expression, cx)
+                    } else {
+                        expression
+                    };
                     cx.shadowed.extend(bound);
                     expression
                 })

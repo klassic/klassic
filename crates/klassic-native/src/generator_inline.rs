@@ -13,8 +13,7 @@
 //! its parameters and its result, and a run-time error in there which call it
 //! belongs to, as if there were a frame.
 
-use std::collections::{HashMap, HashSet};
-
+use klassic_span::collections::{HashMap, HashSet};
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
 
@@ -120,7 +119,7 @@ impl<M: Machine> Emitter<M> {
             return None;
         }
         let mut copy = expr.clone();
-        make_names_unique(&mut copy, &HashMap::new(), &mut inliner.taken);
+        make_names_unique(&mut copy, &HashMap::default(), &mut inliner.taken);
         self.inline_calls(&mut copy, &mut inliner);
         inliner.found.then_some(copy)
     }
@@ -157,8 +156,8 @@ impl<M: Machine> Emitter<M> {
         if size > LARGEST || size > inliner.room || has_loop(&body) {
             return None;
         }
-        let mut names = HashMap::new();
-        let mut assigns = HashSet::new();
+        let mut names = HashMap::default();
+        let mut assigns = HashSet::default();
         assigned(&body, &mut assigns);
         for name in free_names(&body) {
             if params.contains(&name) {
@@ -179,11 +178,11 @@ impl<M: Machine> Emitter<M> {
 
         // An argument that is a variable or a literal can stand in the body
         // itself, unless another one changes the variable first.
-        let mut changed = HashSet::new();
+        let mut changed = HashSet::default();
         for argument in arguments {
             assigned(argument, &mut changed);
         }
-        let mut literals = HashMap::new();
+        let mut literals = HashMap::default();
         let mut block = Vec::new();
         let mut values = Vec::new();
         for (param, argument) in params.iter().zip(arguments) {

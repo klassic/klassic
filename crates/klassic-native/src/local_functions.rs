@@ -12,18 +12,28 @@
 //! is called instead. A recursive one is passed two functions, one that reads
 //! the variable and one that assigns it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use klassic_span::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use klassic_syntax::{Expr, TypeAnnotation, TypeClassConstraint};
 
 use crate::expr_walk::{free_names, make_names_unique};
 
 /// Move the local functions of `expr` out of the declarations around them.
-/// `expr` comes back unchanged when the result would not type-check.
-pub(crate) fn lift_local_functions(expr: Expr) -> Expr {
-    let Expr::Block { expressions, span } = &expr else {
-        return expr;
+/// `None` if there are none.
+pub(crate) fn lift_local_functions(expr: &Expr) -> Option<Expr> {
+    let Expr::Block { expressions, span } = expr else {
+        return None;
     };
+    let concerned = |expression: &Expr| match expression {
+        Expr::InstanceDeclaration { methods, .. } | Expr::ExtensionDeclaration { methods, .. } => {
+            methods.iter().any(has_local_functions)
+        }
+        other => has_local_functions(other),
+    };
+    if !expressions.iter().any(concerned) {
+        return None;
+    }
     let top_level: HashSet<String> = expressions
         .iter()
         .filter_map(|expression| match expression {
@@ -70,22 +80,18 @@ pub(crate) fn lift_local_functions(expr: Expr) -> Expr {
         lifted.push(expression);
     }
     if !changed {
-        return expr;
+        return None;
     }
-    let rewritten = Expr::Block {
+    Some(Expr::Block {
         expressions: lifted,
         span: *span,
-    };
-    if klassic_types::typecheck_program_isolated(&rewritten).is_err() {
-        return expr;
-    }
-    rewritten
+    })
 }
 
 /// Whether a `def` is written somewhere inside `item`.
-pub(crate) fn has_local_functions(item: &mut Expr) -> bool {
+pub(crate) fn has_local_functions(item: &Expr) -> bool {
     let mut found = false;
-    item.for_each_child_mut(&mut |child| {
+    item.for_each_child(&mut |child| {
         found = found || matches!(child, Expr::DefDecl { .. }) || has_local_functions(child);
     });
     found
@@ -121,7 +127,7 @@ fn lift_within(
         return;
     }
     let mut taken = top_level.clone();
-    make_names_unique(item, &HashMap::new(), &mut taken);
+    make_names_unique(item, &HashMap::default(), &mut taken);
 
     let enclosing = match &*item {
         Expr::DefDecl { name, .. } => name.clone(),
@@ -212,7 +218,7 @@ fn collect_locals(
         }
         Expr::Match { arms, .. } => {
             for arm in arms {
-                let mut names = HashSet::new();
+                let mut names = HashSet::default();
                 crate::collect_pattern_bindings(&arm.pattern, &mut names);
                 locals
                     .variables
@@ -234,11 +240,11 @@ fn expand_one_writer(item: &mut Expr, locals: &Locals) -> bool {
         }
         let mut found = None;
         find_function(item, name, &mut found);
-        let Some(mut function) = found else {
+        let Some(function) = found else {
             continue;
         };
         // Copies of what it declares would no longer have unique names.
-        if !has_local_functions(&mut function) && replace_calls(item, name, &function) {
+        if !has_local_functions(&function) && replace_calls(item, name, &function) {
             if !mentions(item, name) {
                 remove_function(item, name);
             }
@@ -249,7 +255,7 @@ fn expand_one_writer(item: &mut Expr, locals: &Locals) -> bool {
 }
 
 fn reaches_itself(name: &str, locals: &Locals) -> bool {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut pending = vec![name];
     while let Some(current) = pending.pop() {
         let Some(function) = locals.functions.get(current) else {

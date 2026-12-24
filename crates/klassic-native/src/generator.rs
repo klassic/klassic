@@ -14,7 +14,7 @@
 //! Darwin arm64 syscall convention: number in `x16`, arguments in
 //! `x0..`, trap via `svc #0x80`. BSD numbers: `exit` = 1, `write` = 4.
 
-use std::collections::{HashMap, HashSet};
+use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{
@@ -917,6 +917,14 @@ fn pattern_binds(pattern: &Pattern, name: &str) -> bool {
     }
 }
 
+fn pattern_binds_any(pattern: &Pattern, names: &HashSet<String>) -> bool {
+    match pattern {
+        Pattern::Variable { name, .. } => names.contains(name),
+        Pattern::Constructor { args, .. } => args.iter().any(|arg| pattern_binds_any(arg, names)),
+        _ => false,
+    }
+}
+
 /// Whether values of the two types are certain to differ: plain ones of
 /// different kinds, where one is not a number the other could equal.
 fn never_equal(left: ValueType, right: ValueType) -> bool {
@@ -1185,7 +1193,7 @@ fn statement_calls(expr: &Expr) -> Vec<Span> {
 
 /// Every name the program declares `mutable`.
 fn mutable_names(expr: &Expr) -> HashSet<String> {
-    let mut names = HashSet::new();
+    let mut names = HashSet::default();
     let mut rest = vec![expr];
     while let Some(expr) = rest.pop() {
         if let Expr::VarDecl {
@@ -1449,7 +1457,7 @@ struct Emitter<M: Machine> {
     /// one of those in place would be wrong -- the match decided which arms
     /// were reachable from the shape it saw -- so those assignments are still
     /// reported instead.
-    matched_enum_slots: std::collections::HashSet<u32>,
+    matched_enum_slots: klassic_span::collections::HashSet<u32>,
     /// Payload annotations per enum, per variant, as written -- what a
     /// canonical shape is built from.
     enum_annotations: Vec<Vec<Vec<String>>>,
@@ -1860,7 +1868,7 @@ impl<M: Machine> Emitter<M> {
 
     /// Whether a value of the generic record `name` can have another one inside.
     fn is_recursive_record(&self, name: &str) -> bool {
-        let mut reached = HashSet::new();
+        let mut reached = HashSet::default();
         let mut open = vec![name.to_string()];
         while let Some(next) = open.pop() {
             let records = self.generic_records.iter();
@@ -11759,7 +11767,7 @@ impl<M: Machine> Emitter<M> {
                                 (generic.params.clone(), generic.body.clone())
                             };
                             let mark = locals.len();
-                            self.lambda_bindings.push(HashMap::new());
+                            self.lambda_bindings.push(HashMap::default());
                             for (param, argument) in params.iter().zip(flattened.iter()) {
                                 // A function argument is bound as one; anything
                                 // else contributes its type.
@@ -12261,7 +12269,7 @@ impl<M: Machine> Emitter<M> {
                         } = argument
                         {
                             let mut lambda_body = lambda_body.as_ref().clone();
-                            let mut captured = HashMap::new();
+                            let mut captured = HashMap::default();
                             for name in crate::expr_walk::free_names(&lambda_body) {
                                 if !name.contains('#')
                                     && !lambda_params.contains(&name)
@@ -12277,7 +12285,7 @@ impl<M: Machine> Emitter<M> {
                                 crate::expr_walk::make_names_unique(
                                     &mut lambda_body,
                                     &captured,
-                                    &mut HashSet::new(),
+                                    &mut HashSet::default(),
                                 );
                             }
                             let index = self.intern_lambda(lambda_params.clone(), lambda_body);
@@ -12615,7 +12623,7 @@ impl<M: Machine> Emitter<M> {
                     .push(lambda_params.iter().cloned().collect());
                 self.dict_bindings
                     .push(dict_params.iter().cloned().collect());
-                self.alias_bindings.push(HashMap::new());
+                self.alias_bindings.push(HashMap::default());
                 let inferred = declared_return
                     .or(matched_return)
                     .or_else(|| self.static_type_under(&body, &mut locals, 0));
@@ -12739,15 +12747,10 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
         let mark = self.open_temp_roots();
-        let initial_ty = self.expression(initial)?;
         let acc = self.reserve_locals(32);
         let cursor = acc + 8;
         let acc_slot = cursor + 8;
         let elem_slot = acc_slot + 8;
-        self.store_slot(Reg::X0, acc);
-        if is_heap_pointer(initial_ty) {
-            self.emit_root_frame_slot(acc);
-        }
         let mut list_ty = self.present_expression(list)?;
         if let Some(element) = self.array_element(list_ty) {
             list_ty = self.emit_array_list(element, list_ty, list.span())?;
@@ -12756,7 +12759,7 @@ impl<M: Machine> Emitter<M> {
             ValueType::List(elem) => elem,
             // Folding an empty list is the initial value.
             ValueType::EmptyList => {
-                self.load_slot(Reg::X0, acc);
+                let initial_ty = self.expression(initial)?;
                 self.close_temp_roots(mark);
                 return Ok(initial_ty);
             }
@@ -12764,6 +12767,11 @@ impl<M: Machine> Emitter<M> {
         };
         self.store_slot(Reg::X0, cursor);
         self.emit_root_frame_slot(cursor);
+        let initial_ty = self.expression(initial)?;
+        self.store_slot(Reg::X0, acc);
+        if is_heap_pointer(initial_ty) {
+            self.emit_root_frame_slot(acc);
+        }
 
         let elem_ty = elem_value_type(elem);
         // The accumulator's type can be *widened* by the body:
@@ -12848,12 +12856,12 @@ impl<M: Machine> Emitter<M> {
     /// them is a single operation now.
     fn push_binding_scopes(&mut self) {
         self.cell_scope_bases.push(self.cell_slots.len());
-        self.scopes.push(HashMap::new());
-        self.lambda_bindings.push(HashMap::new());
-        self.dict_bindings.push(HashMap::new());
-        self.alias_bindings.push(HashMap::new());
-        self.literal_strings.push(HashMap::new());
-        self.literal_doubles.push(HashMap::new());
+        self.scopes.push(HashMap::default());
+        self.lambda_bindings.push(HashMap::default());
+        self.dict_bindings.push(HashMap::default());
+        self.alias_bindings.push(HashMap::default());
+        self.literal_strings.push(HashMap::default());
+        self.literal_doubles.push(HashMap::default());
     }
 
     /// Close the scopes `push_binding_scopes` opened.
@@ -13321,13 +13329,13 @@ impl<M: Machine> Emitter<M> {
     /// binding of each name only, as (name, type).
     fn lambda_captures_used(&self, index: usize) -> Vec<(String, ValueType)> {
         let (params, body) = &self.lambdas[index];
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut used = Vec::new();
         for (name, _, ty) in self.lambda_envs[index].values.iter().rev() {
             if params.contains(name) || !seen.insert(name.clone()) {
                 continue;
             }
-            let names = HashSet::from([name.clone()]);
+            let names = HashSet::from_iter([name.clone()]);
             if crate::expr_references_any_name(body, &names) {
                 used.push((name.clone(), *ty));
             }
@@ -15086,9 +15094,9 @@ pub(crate) fn emit_program<M: Machine + Default>(
     let expr = &rename_parameters(rename_instance_methods(resolve_builtin_module_aliases(
         expr,
     )));
-    let mut must_box = HashSet::new();
+    let mut must_box = HashSet::default();
     loop {
-        let mut wants_box = HashSet::new();
+        let mut wants_box = HashSet::default();
         let image = emit_program_boxing::<M>(
             expr,
             config,
@@ -15131,7 +15139,7 @@ fn resolve_builtin_module_aliases(program: &Expr) -> Expr {
                 _ => None,
             })
             .collect(),
-        _ => HashMap::new(),
+        _ => HashMap::default(),
     };
     if aliases.is_empty() {
         program.clone()
@@ -15149,7 +15157,7 @@ fn rename_instance_methods(mut program: Expr) -> Expr {
         return program;
     };
     let builtins = klassic_types::builtin_names();
-    let mut methods = HashSet::new();
+    let mut methods = HashSet::default();
     for expression in expressions.iter_mut() {
         if let Expr::InstanceDeclaration { methods: own, .. } = expression {
             for method in own {
@@ -15165,7 +15173,7 @@ fn rename_instance_methods(mut program: Expr) -> Expr {
     for from in methods {
         for expression in expressions.iter_mut() {
             let to = format!("{from}{INSTANCE_METHOD_SUFFIX}");
-            crate::monomorphize::rename_free(expression, &from, &to, &HashSet::new());
+            crate::monomorphize::rename_free(expression, &from, &to, &HashSet::default());
         }
     }
     program
@@ -15186,7 +15194,7 @@ fn rename_parameters(mut program: Expr) -> Expr {
             }
             Expr::Match { arms, .. } => arms
                 .iter()
-                .any(|arm| names.iter().any(|name| pattern_binds(&arm.pattern, name))),
+                .any(|arm| pattern_binds_any(&arm.pattern, names)),
             _ => false,
         };
         here || crate::expr_walk::children(expr)
@@ -15213,7 +15221,7 @@ fn rename_parameters(mut program: Expr) -> Expr {
     for function in bodies {
         if binds_any(function, &names) {
             let mut taken = names.clone();
-            crate::expr_walk::make_names_unique(function, &HashMap::new(), &mut taken);
+            crate::expr_walk::make_names_unique(function, &HashMap::default(), &mut taken);
         }
     }
     program
@@ -15229,13 +15237,13 @@ fn emit_program_boxing<M: Machine + Default>(
     wants_box: &mut HashSet<String>,
 ) -> Result<Vec<u8>, Diagnostic> {
     let uses_attempt =
-        crate::expr_references_any_name(expr, &HashSet::from(["__attempt".to_owned()]));
+        crate::expr_references_any_name(expr, &HashSet::from_iter(["__attempt".to_owned()]));
     let mut emitter = Emitter::<M> {
         source,
         gc_options: GcOptions::from_config(&config)
             .map_err(|message| Diagnostic::compile(Span::new(0, 0), message))?,
         box_mutable_captures: config.gc_generational
-            && crate::expr_references_any_name(expr, &HashSet::from(["thread".to_owned()])),
+            && crate::expr_references_any_name(expr, &HashSet::from_iter(["thread".to_owned()])),
         mentions_null: mentions_null(expr),
         uses_attempt,
         keeps_records: uses_attempt || has_cleanup(expr),
@@ -15246,10 +15254,10 @@ fn emit_program_boxing<M: Machine + Default>(
         ..Emitter::default()
     };
     emitter.asm.prepare_for(config.target);
-    emitter.scopes.push(HashMap::new());
-    emitter.lambda_bindings.push(HashMap::new());
-    emitter.dict_bindings.push(HashMap::new());
-    emitter.alias_bindings.push(HashMap::new());
+    emitter.scopes.push(HashMap::default());
+    emitter.lambda_bindings.push(HashMap::default());
+    emitter.dict_bindings.push(HashMap::default());
+    emitter.alias_bindings.push(HashMap::default());
     emitter.cell_scope_bases.push(0);
     emitter.scope_root_counts.push(0);
     collect_records(expr, &mut emitter);
@@ -15259,7 +15267,7 @@ fn emit_program_boxing<M: Machine + Default>(
     emitter.shared_globals = emitter.global_uses.captured_by_functions(expr);
 
     let uses_foreign =
-        crate::expr_references_any_name(expr, &HashSet::from(["__extern".to_owned()]));
+        crate::expr_references_any_name(expr, &HashSet::from_iter(["__extern".to_owned()]));
     if uses_foreign {
         emitter.asm.use_foreign_libraries();
     }

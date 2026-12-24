@@ -1,3 +1,5 @@
+pub mod collections;
+
 use std::fmt;
 use std::sync::Arc;
 

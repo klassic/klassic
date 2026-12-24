@@ -3,7 +3,7 @@
 //! over. Both travel as hidden trailing arguments, so a function's frame holds
 //! everything it reads and a thread's copy of a frame is complete.
 
-use std::collections::{HashMap, HashSet};
+use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::Span;
 use klassic_syntax::Expr;
@@ -63,8 +63,8 @@ impl GlobalUses {
         let Expr::Block { expressions, .. } = program else {
             return Self::default();
         };
-        let mut globals = HashSet::new();
-        let mut uses: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut globals = HashSet::default();
+        let mut uses: HashMap<String, HashSet<String>> = HashMap::default();
         let mut add = |name: &str, params: &[String], body: &Expr| {
             let mut mentioned = mentioned_names(body);
             for param in params {
@@ -170,13 +170,13 @@ impl GlobalUses {
     /// reads or assigns.
     pub(super) fn captured_by_functions(&self, program: &Expr) -> HashSet<String> {
         let Expr::Block { expressions, .. } = program else {
-            return HashSet::new();
+            return HashSet::default();
         };
-        let mut captured = HashSet::new();
+        let mut captured = HashSet::default();
         for expression in expressions {
             captured.extend(match expression {
                 Expr::VarDecl { value, .. } if !matches!(**value, Expr::Lambda { .. }) => {
-                    let mut lambdas = HashSet::new();
+                    let mut lambdas = HashSet::default();
                     self.in_lambdas(value, &mut lambdas);
                     lambdas
                 }
@@ -184,7 +184,7 @@ impl GlobalUses {
                     self.reached_by(expression).into_iter().collect()
                 }
                 other => {
-                    let mut lambdas = HashSet::new();
+                    let mut lambdas = HashSet::default();
                     self.in_lambdas(other, &mut lambdas);
                     lambdas
                 }
@@ -227,7 +227,7 @@ impl GlobalUses {
         for param in params {
             mentioned.remove(param);
         }
-        let mut reached: HashSet<&String> = HashSet::new();
+        let mut reached: HashSet<&String> = HashSet::default();
         for name in &mentioned {
             if directly {
                 reached.extend(self.names.get(name));

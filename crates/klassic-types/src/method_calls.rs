@@ -5,7 +5,7 @@
 //! finds. Afterwards no call names its arguments or leaves any out. Calls of
 //! functions by name need no types; the native compiler has dealt with those.
 
-use std::collections::{HashMap, HashSet};
+use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::Diagnostic;
 use klassic_syntax::arguments::{Signature, Source, declare, is_constant};

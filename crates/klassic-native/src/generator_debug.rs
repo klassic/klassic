@@ -1,7 +1,7 @@
 //! What the generator notes down for `debug_info.rs` while it writes code:
 //! where each function is and which expression an instruction belongs to.
 
-use std::collections::HashMap;
+use klassic_span::collections::HashMap;
 
 use klassic_span::Span;
 
@@ -78,7 +78,7 @@ impl<M: Machine> Emitter<M> {
 
     pub(super) fn take_debug_info(&mut self) -> DebugInfo {
         let notes = std::mem::take(&mut self.debug);
-        let mut places: HashMap<(usize, usize), Option<Place>> = HashMap::new();
+        let mut places: HashMap<(usize, usize), Option<Place>> = HashMap::default();
         let mut place = |span: Option<Span>| {
             let span = span?;
             let view = self.source.user_view.as_ref()?;

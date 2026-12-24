@@ -5,7 +5,7 @@
 //! `if(x != null)`, an early `return`, or a match arm for `null`, the name
 //! `x` stands for a `T` again.
 
-use std::collections::HashSet;
+use klassic_span::collections::HashSet;
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{BinaryOp, Expr, Pattern, UnaryOp};
@@ -165,7 +165,7 @@ impl TypeChecker {
                         (Expr::Null { .. }, other) | (other, Expr::Null { .. }) => {
                             self.place(other).into_iter().collect()
                         }
-                        _ => HashSet::new(),
+                        _ => HashSet::default(),
                     }
                 }
                 BinaryOp::LogicalAnd | BinaryOp::LogicalOr => {
@@ -177,9 +177,9 @@ impl TypeChecker {
                         left.intersection(&right).cloned().collect()
                     }
                 }
-                _ => HashSet::new(),
+                _ => HashSet::default(),
             },
-            _ => HashSet::new(),
+            _ => HashSet::default(),
         }
     }
 
@@ -190,7 +190,7 @@ impl TypeChecker {
             return;
         }
         self.flow.present.extend(present);
-        let mut assigned = HashSet::new();
+        let mut assigned = HashSet::default();
         assigned_in(condition, &mut assigned);
         self.forget_places(&assigned);
     }
@@ -214,7 +214,7 @@ impl TypeChecker {
         if self.flow.present.is_empty() {
             return;
         }
-        let mut assigned = HashSet::new();
+        let mut assigned = HashSet::default();
         for part in parts {
             assigned_in(part, &mut assigned);
         }

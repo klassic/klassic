@@ -20,7 +20,7 @@ use crate::{
     DataLabel, GcTestProgram, NativeTarget, NativeTargetContext, TextLabel, X64Runtime,
     write_executable_for_target,
 };
-use std::collections::HashMap;
+use klassic_span::collections::HashMap;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::process::Command;

@@ -8,7 +8,7 @@
 //! a function and its defaults have their final names. Methods depend on the
 //! type of the receiver: see `klassic_types::arrange_method_calls`.
 
-use std::collections::HashMap;
+use klassic_span::collections::HashMap;
 
 use klassic_span::Diagnostic;
 use klassic_syntax::arguments::{Signature, is_constant};

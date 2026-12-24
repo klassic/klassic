@@ -1,0 +1,9 @@
+list a
+start 1
+7
+list b
+start 2
+8
+[new2, new1, new]
+cleaned1
+empty
