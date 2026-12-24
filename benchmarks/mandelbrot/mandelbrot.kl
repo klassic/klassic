@@ -1,0 +1,25 @@
+def inside(size: Int): Int = {
+  mutable count = 0
+  mutable y = 0
+  while(y < size) {
+    mutable x = 0
+    while(x < size) {
+      val cr = 2.0 * double(x) / double(size) - 1.5
+      val ci = 2.0 * double(y) / double(size) - 1.0
+      mutable zr = 0.0
+      mutable zi = 0.0
+      mutable n = 0
+      while(n < 50 && zr * zr + zi * zi <= 4.0) {
+        val next = zr * zr - zi * zi + cr
+        zi = 2.0 * zr * zi + ci
+        zr = next
+        n += 1
+      }
+      if(n == 50) { count += 1 }
+      x += 1
+    }
+    y += 1
+  }
+  count
+}
+println(inside(2000))

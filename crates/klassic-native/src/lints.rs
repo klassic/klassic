@@ -8,7 +8,7 @@
 use klassic_span::collections::HashSet;
 
 use klassic_span::{Diagnostic, Severity, SourceFile, Span};
-use klassic_syntax::{BinaryOp, ExitKind, Expr, is_default_name};
+use klassic_syntax::{BinaryOp, ExitKind, Expr, StringPart, is_default_name};
 
 use crate::deprecation::{parsed_module, top_level};
 use crate::{ParsedModule, REPL_SOURCE, UserSourceView};
@@ -75,6 +75,7 @@ pub(crate) fn warnings(
         _ => None,
     });
     lints.program(&items, private);
+    lints.habits(&items, private.is_some());
     lints
         .found
         .sort_by_key(|warning| warning.span.map(|span| span.start));
@@ -86,6 +87,23 @@ fn collect_functions(expr: &Expr, into: &mut HashSet<String>) {
         into.insert(name.clone());
     }
     expr.for_each_child(&mut |child| collect_functions(child, into));
+}
+
+/// The names of variables and parameters anywhere in `expr`.
+fn collect_variables(expr: &Expr, into: &mut HashSet<String>) {
+    match expr {
+        Expr::VarDecl { name, .. } => {
+            into.insert(name.clone());
+        }
+        Expr::DefDecl { params, .. } | Expr::Lambda { params, .. } => {
+            into.extend(params.iter().cloned());
+        }
+        Expr::Foreach { binding, .. } => {
+            into.insert(binding.clone());
+        }
+        _ => {}
+    }
+    expr.for_each_child(&mut |child| collect_variables(child, into));
 }
 
 struct Lints<'a> {
@@ -201,6 +219,89 @@ impl Lints<'_> {
                 self.warn(place, format!("nothing uses the private function `{name}`"));
             }
         }
+    }
+
+    /// Code that would do something in another language.
+    fn habits(&mut self, items: &[&Expr], is_module: bool) {
+        let mut variables = HashSet::default();
+        for item in items {
+            collect_variables(item, &mut variables);
+        }
+        for item in items {
+            self.dollar_signs(item, &variables);
+        }
+        let only_declares = |item: &&Expr| {
+            matches!(
+                item,
+                Expr::DefDecl { .. }
+                    | Expr::VarDecl { .. }
+                    | Expr::Import { .. }
+                    | Expr::RecordDeclaration { .. }
+                    | Expr::EnumDeclaration { .. }
+                    | Expr::ExtensionDeclaration { .. }
+                    | Expr::TypeClassDeclaration { .. }
+                    | Expr::InstanceDeclaration { .. }
+                    | Expr::Unit { .. }
+            )
+        };
+        if is_module || !items.iter().all(only_declares) {
+            return;
+        }
+        for item in items {
+            if let Expr::DefDecl {
+                name,
+                params,
+                body,
+                span,
+                ..
+            } = item
+                && name == "main"
+                && !items.iter().any(|other| reads(other, name))
+            {
+                let place = Span::new(span.start, body.span().start.max(span.start));
+                let place = self.without_equals(place);
+                let call = if params.is_empty() {
+                    "main()"
+                } else {
+                    "main(CommandLine#args())"
+                };
+                self.warn(
+                    place,
+                    format!(
+                        "nothing calls `main`; a program runs from its first line to its last, \
+                         so end it with `{call}`"
+                    ),
+                );
+            }
+        }
+    }
+
+    /// `"${x}"`, where `x` is a variable of the program.
+    fn dollar_signs(&mut self, expr: &Expr, variables: &HashSet<String>) {
+        let mut look = |text: &str, span: Span| {
+            let is_word = |c: char| c.is_alphanumeric() || c == '_';
+            let named = text.split("${").skip(1).find_map(|rest| {
+                let name = rest.split(|c| !is_word(c)).next()?;
+                (rest.contains('}') && variables.contains(name)).then_some(name)
+            });
+            if let Some(name) = named {
+                let message =
+                    format!("`${{{name}}}` is only text; `#{{{name}}}` stands for the value");
+                self.warn(span, message);
+            }
+        };
+        match expr {
+            Expr::String { value, span } => look(value, *span),
+            Expr::StringInterpolation { parts, span } => {
+                for part in parts {
+                    if let StringPart::Literal(text) = part {
+                        look(text, *span);
+                    }
+                }
+            }
+            _ => {}
+        }
+        expr.for_each_child(&mut |child| self.dollar_signs(child, variables));
     }
 
     /// Statements that follow each other. `matters` says for which values it

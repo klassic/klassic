@@ -177,6 +177,16 @@ Details worth knowing:
 
 - Values that hold references are rooted in frame slots or on the machine
   stack. `push_rooted` followed directly by `pop_rooted` costs nothing.
+- A root is a `RootCell` that the collector finds and corrects, and making and
+  dropping one takes a call each. Only a reference that is read again after the
+  collector may have run needs one. To know which do, `emit_program` compiles a
+  program twice: the first time every root has a cell, and the assembler notes
+  jumps, calls and what happens to the roots; `root_lifetimes.rs` follows these
+  notes; the second time the other roots are plain slots. Code that reads or
+  drops roots in a way the notes do not show has to say so
+  (`keep_slot_in_cell`, `keep_pushed_roots`, `keep_roots_in_cells`).
+  `klassic debug` and `klassic dap` keep all cells, so that every variable can
+  be shown wherever the program stops.
 - A concatenation chain or an interpolation evaluates all its pieces and then
   allocates one string (`emit_joined_text`).
 - A `match` reads the tag once. Patterns, guards and enums are compiled
@@ -303,6 +313,30 @@ value, and waking those that sleep there. The latter two are `futex` on Linux,
 sleeping thread is outside managed execution, so the collector does not wait
 for it.
 
+## What AI assistants use
+
+`klassic mcp` (`src/mcp.rs`) answers the Model Context Protocol, one JSON message on
+a line. Each tool runs `klassic` in a process group of its own, so a program that
+does not end, or a crash of the compiler, never takes the server along, and the
+tools can do nothing that the command line cannot. Answers are kept short: a page
+of the library has a line for each declaration, long output loses its middle.
+
+Two kinds of clients exist. Since version 2026-07-28 each request names the version
+it speaks and `server/discover` takes the place of `initialize`; older clients begin
+with `initialize`. The server keeps no state, so it answers both.
+
+`src/reference.rs` makes the short pages out of what `klassic doc` finds, for the
+builtins out of the types the checker has for them. `src/repair.rs` looks for fixes
+with the code of the language server (`src/quick_fixes.rs`). `check --fix` makes only
+those that are `preferred` (there is no other candidate) and `complete` (nothing is
+left to fill in), and those for warnings only when there are no errors, since an
+unfinished program may still need what it does not use yet.
+
+An assistant writes Klassic with the habits of the languages it knows better. Two
+tables called `habits.rs` answer them: the one in `klassic-syntax` looks at the tokens
+around a syntax error, after the parser has failed, so it never changes what a
+program means; the one in `klassic-types` knows names, methods and types.
+
 ## Tests
 
 - `tests/cli_smoke.rs`: builds and runs one program per scenario.
@@ -316,4 +350,6 @@ for it.
 - `tests/gc_*.rs` and the `gc_*_tests.rs` modules of `klassic-native`: the
   collector, partly through `gc_test_program.rs`, which wraps one hand-written
   routine in the run-time system.
+- `benchmarks/`: small programs in Klassic, Go and Rust that do the same;
+  `python3 benchmarks/run.py` builds them and compares results and times.
 - `tests/cross-exec/`: executables cross-built on Linux and run on the target.

@@ -12,15 +12,20 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 What someone who has to answer for a program needs from its language, most
 useful first.
 
-1. **Speed of plain loops.** Loops that only compute keep their variables in
+1. **Speed next to Go and Rust.** `python3 benchmarks/run.py` compares them.
+   Against Go, integer loops and calls take 1.2 to 1.8 times as long, loops over
+   arrays and `Double`s 2 to 3 times, trees of small objects 6 times, lists
+   that lambdas go through 12 times, counting in a `Map` 16 times, and
+   replacing a record by a changed one 20 times.
+2. **Speed of plain loops.** Loops that only compute keep their variables in
    registers: integer loops take about 1.5 times, loops over arrays of `Double`
    about 3 times as long as C compiled with `-O1`. Small functions called
    in them are written out. A loop that calls a recursive function, a method, a
    lambda or a function that changes a variable of the program, or stands
    inside `attempt` or `cleanup`, still has every variable in memory.
-2. **What WinDbg and Visual Studio read**: programs carry debug information as
+3. **What WinDbg and Visual Studio read**: programs carry debug information as
    DWARF on every system, which `gdb` and `lldb` understand.
-3. **Many small objects that stay.** A program that builds millions of tuples,
+4. **Many small objects that stay.** A program that builds millions of tuples,
    records or texts spends most of its time in the collector, about 300 ns for
    each. Numbers in a list or a map cost less, since they take no object.
 

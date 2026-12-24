@@ -2,6 +2,7 @@ use klassic_span::{Diagnostic, SourceFile, Span};
 
 pub mod arguments;
 pub mod format;
+mod habits;
 pub mod names;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -929,7 +930,15 @@ fn negate_out_of_range_literal(magnitude: u128, span: Span) -> Result<i64, Diagn
 
 pub fn parse_source(source: &SourceFile) -> Result<Expr, Diagnostic> {
     let tokens = Lexer::new(source).lex()?;
-    Parser::new(tokens).parse_program()
+    parse_tokens(tokens, source, 0)
+}
+
+/// Parse the tokens of `source`, which begins at `base`.
+fn parse_tokens(tokens: Vec<Token>, source: &SourceFile, base: usize) -> Result<Expr, Diagnostic> {
+    let mut parser = Parser::new(tokens);
+    parser
+        .parse_program()
+        .map_err(|error| habits::explain(error, &parser.tokens, source.text(), base))
 }
 
 /// Parse `source` as if it began `base` bytes into a longer text: every span,
@@ -943,7 +952,7 @@ pub fn parse_source_at(source: &SourceFile, base: usize) -> Result<Expr, Diagnos
     for token in &mut tokens {
         token.span = moved(token.span);
     }
-    Parser::new(tokens).parse_program()
+    parse_tokens(tokens, source, base)
 }
 
 pub fn parse_inline_expression(name: &str, text: &str) -> Result<Expr, Diagnostic> {
@@ -2066,7 +2075,7 @@ impl Parser {
         parsed
     }
 
-    fn parse_program(mut self) -> Result<Expr, Diagnostic> {
+    fn parse_program(&mut self) -> Result<Expr, Diagnostic> {
         let mut expressions = self.parse_sequence_until(|kind| matches!(kind, TokenKind::Eof))?;
         let eof_span = self.peek().span;
         if let Some(at) = self.private_at {

@@ -1,0 +1,11 @@
+{
+  "klassic": {
+    "command": "klassic",
+    "args": [
+      "lsp"
+    ],
+    "extensionToLanguage": {
+      ".kl": "klassic"
+    }
+  }
+}
