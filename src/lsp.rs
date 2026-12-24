@@ -2,7 +2,7 @@
 //! output. It answers from the same parser, checker and formatter that
 //! `klassic build` and `klassic fmt` use.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -76,6 +76,7 @@ pub fn serve(config: NativeCompilerConfig) -> Result<(), u8> {
         documents: BTreeMap::new(),
         texts: BTreeMap::new(),
         roots: Vec::new(),
+        written_roots: HashMap::new(),
         library: Library::default(),
         stopping: false,
     }
@@ -266,6 +267,9 @@ struct Server {
     texts: Texts,
     /// The folders that the editor has open.
     roots: Vec<PathBuf>,
+    /// What the editor calls each of `roots`: a path through a link, or a
+    /// short name of Windows, is another one than the folder's own.
+    written_roots: HashMap<PathBuf, PathBuf>,
     library: Library,
     stopping: bool,
 }
@@ -275,6 +279,7 @@ struct Context<'a> {
     config: NativeCompilerConfig,
     documents: &'a BTreeMap<String, Document>,
     texts: &'a Texts,
+    written_roots: &'a HashMap<PathBuf, PathBuf>,
     workspace: Workspace<'a>,
 }
 
@@ -288,7 +293,14 @@ impl Context<'_> {
                     .documents
                     .iter()
                     .find(|(_, document)| document.path == *path);
-                Some(open.map_or_else(|| uri_of(path), |(uri, _)| uri.clone()))
+                if let Some((uri, _)) = open {
+                    return Some(uri.clone());
+                }
+                let written = path.ancestors().find_map(|root| {
+                    let written = self.written_roots.get(root)?;
+                    Some(written.join(path.strip_prefix(root).ok()?))
+                });
+                Some(uri_of(written.as_ref().unwrap_or(path)))
             }
             FileKey::Library(module) => library_file(module).map(|path| uri_of(&path)),
         }
@@ -363,13 +375,20 @@ impl Server {
         };
         for folder in folders {
             if let Some(uri) = folder.at(&["uri"]).as_str() {
-                let path = real_path(&path_of(uri));
+                let written = path_of(uri);
+                let path = real_path(&written);
                 self.roots.retain(|known| *known != path);
                 if is_added {
-                    self.roots.push(path);
+                    self.add_folder(written);
                 }
             }
         }
+    }
+
+    fn add_folder(&mut self, written: PathBuf) {
+        let path = real_path(&written);
+        self.roots.push(path.clone());
+        self.written_roots.insert(path, written);
     }
 
     fn notified(&mut self, method: &str, params: &Json) {
@@ -440,7 +459,7 @@ impl Server {
                 if self.roots.is_empty()
                     && let Some(root) = params.at(&["rootUri"]).as_str()
                 {
-                    self.roots.push(real_path(&path_of(root)));
+                    self.add_folder(path_of(root));
                 }
                 return Some(Ok(Some(capabilities())));
             }
@@ -462,6 +481,7 @@ impl Server {
             config: self.config,
             documents: &self.documents,
             texts: &self.texts,
+            written_roots: &self.written_roots,
             workspace: Workspace::new(&self.texts, &self.roots, &self.library),
         };
         if method == "workspace/symbol" {

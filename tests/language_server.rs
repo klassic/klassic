@@ -34,6 +34,13 @@ impl Editor {
             fs::write(path, text).expect("file");
         }
         fs::create_dir_all(&directory).expect("directory");
+        // An editor may know a folder by a link.
+        #[cfg(unix)]
+        let directory = {
+            let link = directory.join("link");
+            std::os::unix::fs::symlink(&directory, &link).expect("a link");
+            link
+        };
         let mut server = Command::new(env!("CARGO_BIN_EXE_klassic"))
             .arg("lsp")
             // Where it puts copies of the standard library.
@@ -156,7 +163,8 @@ impl Drop for Editor {
     fn drop(&mut self) {
         drop(self.input.take());
         let _ = self.server.wait();
-        let _ = fs::remove_dir_all(&self.directory);
+        let real = fs::canonicalize(&self.directory);
+        let _ = fs::remove_dir_all(real.as_ref().unwrap_or(&self.directory));
     }
 }
 
