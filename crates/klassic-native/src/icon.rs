@@ -194,7 +194,7 @@ impl Icon {
             out.extend(field.to_le_bytes());
         }
         for row in self.dots.chunks_exact(self.size * 4).rev() {
-            for dot in row.chunks_exact(4) {
+            for dot in row.as_chunks::<4>().0 {
                 out.extend([dot[2], dot[1], dot[0], dot[3]]);
             }
         }

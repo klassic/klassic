@@ -28016,7 +28016,7 @@
       }
     },
     "crates/klassic-native/src/icon.rs": {
-      "sha256": "4470f3a513ae3848cb60884cccb5e9f7818f282babd1eec3da844830db4e8d41",
+      "sha256": "47d8a36b4764f51356a2e34fb6f54bf0a8f412a4228d60676e3842c6427d4b04",
       "site_count": 9,
       "functions": {
         "read": {
