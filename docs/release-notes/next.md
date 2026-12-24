@@ -142,6 +142,8 @@ otherwise.
   function inside another one with the name of an imported one.
 - A loop that only computes, with a `mutable last: Int? = i` inside, left wrong
   numbers in its other variables.
+- `foldLeft` works out the list before the value it starts with, as it is
+  written. It used to be the other way round.
 - `y[i]` printed nothing, or gave no error out of range, when `y` was a list made
   out of `m.get(k)`, and a value that was null matched `case []`.
 - An empty collection or a `None` works as a key or an element beside others:

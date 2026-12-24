@@ -12720,15 +12720,10 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
         let mark = self.open_temp_roots();
-        let initial_ty = self.expression(initial)?;
         let acc = self.reserve_locals(32);
         let cursor = acc + 8;
         let acc_slot = cursor + 8;
         let elem_slot = acc_slot + 8;
-        self.store_slot(Reg::X0, acc);
-        if is_heap_pointer(initial_ty) {
-            self.emit_root_frame_slot(acc);
-        }
         let mut list_ty = self.present_expression(list)?;
         if let Some(element) = self.array_element(list_ty) {
             list_ty = self.emit_array_list(element, list_ty, list.span())?;
@@ -12737,7 +12732,7 @@ impl<M: Machine> Emitter<M> {
             ValueType::List(elem) => elem,
             // Folding an empty list is the initial value.
             ValueType::EmptyList => {
-                self.load_slot(Reg::X0, acc);
+                let initial_ty = self.expression(initial)?;
                 self.close_temp_roots(mark);
                 return Ok(initial_ty);
             }
@@ -12745,6 +12740,11 @@ impl<M: Machine> Emitter<M> {
         };
         self.store_slot(Reg::X0, cursor);
         self.emit_root_frame_slot(cursor);
+        let initial_ty = self.expression(initial)?;
+        self.store_slot(Reg::X0, acc);
+        if is_heap_pointer(initial_ty) {
+            self.emit_root_frame_slot(acc);
+        }
 
         let elem_ty = elem_value_type(elem);
         // The accumulator's type can be *widened* by the body:
