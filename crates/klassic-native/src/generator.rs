@@ -1509,6 +1509,8 @@ struct Emitter<M: Machine> {
     /// declaration order, each with how many fields it carries. The order is
     /// the tag, so it has to be the declaration's.
     generic_enums: Vec<(String, Vec<(String, usize)>)>,
+    /// Where the roots of the values without fields are kept, by their tag.
+    shared_cases: Vec<(usize, Address<M>)>,
     /// Whether each enum has type parameters, i.e. whether its payloads vary
     /// per value rather than being fixed by the declaration.
     enum_is_generic: Vec<bool>,
@@ -2148,6 +2150,13 @@ impl<M: Machine> Emitter<M> {
             })
     }
 
+    /// The names of the cases without fields that have this tag in some enum.
+    fn fieldless_cases(&self, tag: usize) -> HashSet<String> {
+        let cases = self.generic_enums.iter().map(|(_, cases)| cases.get(tag));
+        let fieldless = cases.flatten().filter(|(_, fields)| *fields == 0);
+        fieldless.map(|(name, _)| name.clone()).collect()
+    }
+
     /// The annotation text for a type, for the cases that have a name. Used to
     /// turn a constructor's argument types back into the enum's type arguments.
     fn annotation_of(&mut self, ty: ValueType, span: Span) -> Option<String> {
@@ -2353,15 +2362,16 @@ impl<M: Machine> Emitter<M> {
             parts.push(self.push_part(ty));
             payload.push(ty);
         }
-        // The tag, a plain number, and then the fields: a shape whose first
-        // word the collector does not follow.
-        self.emit_gc_alloc_object(
-            arguments.len() + 1,
-            crate::gc_shape::BuiltinShape::PointerList,
-        );
-        self.emit_fill_object(8, &parts);
-        self.asm.mov_imm64(Reg::X1, tag as u64);
-        self.asm.str_imm(Reg::X1, Reg::X0, 0);
+        let shared = self.shared_cases.iter().find(|(of, _)| *of == tag);
+        if arguments.is_empty()
+            && let Some(&(_, cell)) = shared
+        {
+            self.load_cell_address(Reg::X0, cell);
+            self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+            self.emit_root_load();
+        } else {
+            self.emit_enum_object(tag, &parts);
+        }
         // An enum with no type parameters has one shape for every value, taken
         // from its declaration; only a generic one varies per value.
         if !self.enum_is_generic[enum_index]
@@ -2383,6 +2393,46 @@ impl<M: Machine> Emitter<M> {
         }
         let shape = self.intern_enum_shape(enum_index, tag, payload);
         Ok(ValueType::Enum(shape))
+    }
+
+    /// Build the object of a case, whose fields are on the machine stack: the
+    /// tag, a plain number, and then the fields. That is a shape whose first
+    /// word the collector does not follow.
+    fn emit_enum_object(&mut self, tag: usize, fields: &[Part]) {
+        self.emit_gc_alloc_object(fields.len() + 1, crate::gc_shape::BuiltinShape::PointerList);
+        self.emit_fill_object(8, fields);
+        self.asm.mov_imm64(Reg::X1, tag as u64);
+        self.asm.str_imm(Reg::X1, Reg::X0, 0);
+    }
+
+    /// Make the values of the cases without fields that `program` mentions, one
+    /// for each tag, rooted in the frame of the program, which stays to its end.
+    /// They are the same in every enum, and nothing changes them.
+    ///
+    /// A program with threads makes a new one each time: a root cell belongs to
+    /// one thread.
+    fn emit_shared_cases(&mut self, program: &Expr) {
+        const SHARED: usize = 8;
+        if self.gc_gen.is_none() || self.box_mutable_captures {
+            return;
+        }
+        for tag in 0..SHARED {
+            let names = self.fieldless_cases(tag);
+            if !crate::expr_references_any_name(program, &names) {
+                continue;
+            }
+            self.emit_enum_object(tag, &[]);
+            let slot = self.reserve_locals(8);
+            self.store_slot(Reg::X0, slot);
+            self.emit_root_frame_slot(slot);
+            // It is read through the cell itself.
+            self.keep_slot_in_cell(slot);
+            let cell = self.asm.reserve_cells(1);
+            self.asm.load_local(Reg::X0, slot);
+            self.load_cell_address(Reg::X1, cell);
+            self.asm.str_imm(Reg::X0, Reg::X1, 0);
+            self.shared_cases.push((tag, cell));
+        }
     }
 
     /// `f(a)(b)(c)` where `f` is a def whose body is `(b) => (c) => ...`.
@@ -16084,6 +16134,7 @@ fn emit_program_knowing<M: Machine + Default>(
         emitter.emit_lasting_roots();
     }
 
+    emitter.emit_shared_cases(expr);
     emitter.statement(expr)?;
     // The queued `thread` bodies, in the order they were handed over. They run
     // inside the program's own frame, so anything they closed over is still

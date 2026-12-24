@@ -206,6 +206,8 @@ Details worth knowing:
   directly; there is no lowering to records before the generator.
 - An enum value is one object: the tag as a plain number, then the fields as
   references (`BuiltinShape::PointerList`). A record has only the fields.
+  A case without fields is one object for the whole program, made at its start
+  and rooted there (`emit_shared_cases`), except in programs with threads.
 - The parts of a new object wait on the machine stack, numbers as they are
   (`push_part`). They become words for reference slots only in the object
   (`emit_fill_object`), so that evaluating a field allocates nothing for them.
