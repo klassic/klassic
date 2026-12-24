@@ -234,6 +234,8 @@ struct ProofSignature {
 #[derive(Default)]
 struct TypeChecker {
     scopes: Vec<HashMap<String, Binding>>,
+    /// The variables that the program itself declares, wherever that is.
+    own_variables: HashSet<String>,
     proof_scopes: Vec<HashMap<String, ProofSignature>>,
     record_schemas: HashMap<String, RecordSchema>,
     enum_schemas: EnumSchemas,
@@ -1939,6 +1941,13 @@ impl TypeChecker {
         })?;
         match expr {
             Expr::Block { expressions, span } => {
+                self.own_variables = expressions
+                    .iter()
+                    .filter_map(|expression| match expression {
+                        Expr::VarDecl { name, .. } => Some(name.clone()),
+                        _ => None,
+                    })
+                    .collect();
                 self.enter_block(expressions);
                 self.predeclare_proofs(expressions);
                 let order =
@@ -4298,20 +4307,8 @@ impl TypeChecker {
             ("__childEnded", vec![Type::Int64], Type::Int64),
             ("__childStop", vec![Type::Int64, Type::Int64], Type::Unit),
             ("__stopCell", vec![], Type::Int64),
-            ("__eventQueue", vec![], Type::Int64),
-            ("__eventCallback", vec![Type::Int], Type::Int64),
-            (
-                "__messageCallback",
-                vec![
-                    Type::Int64,
-                    Type::Int,
-                    Type::Int,
-                    Type::Int,
-                    Type::Int,
-                    Type::Int,
-                ],
-                Type::Int64,
-            ),
+            ("__doubleFromBits", vec![Type::Int64], Type::Double),
+            ("__lasting", vec![Type::String, any.clone()], Type::Int64),
         ] {
             self.declare_poly(
                 name.to_string(),
@@ -6177,6 +6174,10 @@ impl TypeChecker {
     /// What to say about a name that does not exist: a module that has it, or
     /// a name in scope that is almost the same.
     fn name_hint(&self, name: &str) -> String {
+        if self.own_variables.contains(name) {
+            return " -- it is made further down; a function can use it if it is written below it"
+                .to_string();
+        }
         let import = import_hint(name);
         if !import.is_empty() {
             return import;
@@ -8164,13 +8165,24 @@ fn import_hint(name: &str) -> String {
     let function = format!("\ndef {name}(");
     let generic = format!("\ndef {name}<");
     let variant = format!("\n  case {name}(");
+    modules_hint(&[function, generic, variant])
+}
+
+/// The same for the name of a type.
+pub(crate) fn type_import_hint(name: &str) -> String {
+    modules_hint(&[
+        format!("\nenum {name} "),
+        format!("\nenum {name}<"),
+        format!("\nrecord {name} "),
+        format!("\nrecord {name}<"),
+    ])
+}
+
+fn modules_hint(declarations: &[String]) -> String {
+    let declares = |source: &str| declarations.iter().any(|text| source.contains(text));
     let modules: Vec<String> = klassic_runtime::STDLIB_MODULES
         .iter()
-        .filter(|module| {
-            [&function, &generic, &variant]
-                .iter()
-                .any(|declaration| module.source.contains(declaration.as_str()))
-        })
+        .filter(|module| declares(module.source))
         .map(|module| format!("`import {}`", module.path))
         .take(4)
         .collect();

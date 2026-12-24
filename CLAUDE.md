@@ -42,6 +42,7 @@ cargo run -- profile program.kl                      # run it, then say where it
 cargo run -- new hello                                # begin a project; `run` and `build` in it need no file
 cargo run -- fetch                                    # bring the packages of klassic.toml here (runs git; also `add`, `remove`)
 cargo run -- upgrade                                  # what an installed klassic replaces itself with (`src/setup.rs`; also `vscode`)
+cargo run -- build --icon app.png app.kl -o App       # an application with windows: no console, an icon (`--windowed` without one)
 cargo run -- targets                                  # print the live target matrix
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
 cargo run -- --warn-trust program.kl                 # report trusted proofs
@@ -119,6 +120,7 @@ external toolchain. One generator serves all targets
   run-time values), `generator_system.rs` (directories, processes),
   `generator_tables.rs` + `tables.kl` (maps and sets),
   `generator_arrays.rs` + `arrays.kl` (mutable arrays),
+  `generator_text_place.rs` (finding the characters of long strings),
   `generator_recover.rs` (`attempt`: receiving run-time errors),
   `generator_exits.rs` (`break`, `continue`, `return`),
   `generator_loops.rs` (loops that only compute, with variables in registers),
@@ -134,6 +136,7 @@ external toolchain. One generator serves all targets
 - `root_lifetimes.rs` — which references the collector has to find; the program
   is compiled twice for it.
 - `reachable.rs` — drops functions that nothing reaches, right after the check.
+- `late_bindings.rs` — variables that a function value reads before they are made.
 - `divide_by_constant.rs` — reciprocals for divisions by a constant.
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.
@@ -145,7 +148,8 @@ external toolchain. One generator serves all targets
 - `x64_asm.rs`, `x64_runtime.rs` — the x86-64 assembler, and `X64Runtime`: the
   run-time routines an x86-64 executable carries, `win_*` shims included.
 - `lib.rs` — targets, the driver (`compile_internal`), module inlining.
-- `elf.rs`, `pe.rs`, `macho.rs` — the ELF64, PE64 and Mach-O writers.
+- `elf.rs`, `pe.rs`, `macho.rs` — the ELF64, PE64 and Mach-O writers;
+  `application.rs` + `icon.rs`, applications with an icon.
 - `portable_asm.rs` — `PortableAsm`, the instruction interface that run-time
   routines shared by all targets are written on.
 - `gc_codegen/` (notably `gc_codegen/production/`) plus `gc_abi.rs` — the
@@ -220,7 +224,8 @@ program.
 a client that starts `klassic lsp` and `klassic dap`; `install.js` finds or
 installs the compiler; `tests.js` shows the
 `@test` functions. A new keyword goes into
-`syntaxes/klassic.tmLanguage.json` as well; `npm test` there tokenizes the
+`syntaxes/klassic.tmLanguage.json` as well, and into `docs/book/theme/klassic.js`,
+which colors the sources in the Book; `npm test` there tokenizes the
 standard library and the examples.
 
 ### AI assistants
@@ -243,7 +248,11 @@ of habit from other languages is answered by the two `habits.rs`.
 - `docs/releasing.md` — cutting a release. `Formula/` (Homebrew) and `bucket/`
   (Scoop) are written by `tools/package_managers.py`; `action.yml` is the step for
   GitHub Actions.
-- `docs/book/` — the user-facing Klassic Book.
+- `docs/book/` — the user-facing Klassic Book. English (`src/`) is the source;
+  `translations/*.po` has the other languages of `languages.toml`, paragraph by
+  paragraph, and `tools/book.py` builds and updates them. A pull request that
+  changes the English text need not touch the translations: a paragraph whose
+  English changed is shown in English until it is translated again.
 
 ## Native Compiler Development Pattern
 
@@ -360,7 +369,7 @@ When adding syntax or semantics:
   `std.file`, `std.process`, `std.signal`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`,
   `std.zone`, `std.format`, `std.decimal`, `std.log`, `std.compress`, `std.concurrent` (tasks, locks, channels), `std.regex` (the builtin
   `matches` uses it as well), `std.gui`
-  (one source per operating system under `stdlib/std/gui/`), `std.net` (likewise,
+  (shared parts and one backend per operating system under `stdlib/std/gui/`), `std.net` (likewise,
   under `stdlib/std/net/`), `std.http`, `std.tls` (likewise, under
   `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.postgres`.
 - `extern "library" def f(...): T = "symbol"` calls a shared library of the

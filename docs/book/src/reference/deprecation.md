@@ -45,5 +45,5 @@ Uses that are not reported:
   parameter, or a non-deprecated `def` of the same name), because that
   name may refer to your binding.
 
-`@deprecated` is the only attribute today; any other `@name` is a parse
-error.
+`@deprecated` and [`@test`](../getting-started/checking-and-testing.md) are the only
+attributes; any other `@name` is a parse error.

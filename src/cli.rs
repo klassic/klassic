@@ -75,15 +75,27 @@ impl ExecutionConfig {
     }
 }
 
+/// What `build` makes of a program.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ProgramKind {
+    /// One that is started in a terminal.
+    #[default]
+    Console,
+    /// `--windowed`: one with windows, perhaps with the picture of its icon.
+    Windowed { icon: Option<PathBuf> },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunAction {
     BuildFile {
         input: PathBuf,
         output: PathBuf,
+        kind: ProgramKind,
     },
     /// `build` without a file: the program that `klassic.toml` names.
     BuildProject {
         output: Option<PathBuf>,
+        kind: ProgramKind,
     },
     /// `run` without a file.
     RunProject,
@@ -666,18 +678,11 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             }
         }
         [command] if command == "run" => RunAction::RunProject,
-        [command] if command == "build" => RunAction::BuildProject { output: None },
-        [command, flag, output] if command == "build" && flag == "-o" => RunAction::BuildProject {
-            output: Some(output.into()),
-        },
+        [command, rest @ ..] if command == "build" => {
+            parse_build(rest).ok_or(CommandLineError::Usage)?
+        }
         [command, file_name] if command == "run" => {
             RunAction::EvaluateFile(PathBuf::from(file_name))
-        }
-        [command, input, output_flag, output] if command == "build" && output_flag == "-o" => {
-            RunAction::BuildFile {
-                input: PathBuf::from(input),
-                output: PathBuf::from(output),
-            }
         }
         _ => return Err(CommandLineError::Usage),
     };
@@ -692,6 +697,44 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         action,
         config,
         script_args,
+    })
+}
+
+/// `build` with a file, for which an output is needed, or without one.
+fn parse_build(arguments: &[String]) -> Option<RunAction> {
+    let mut input = None;
+    let mut output = None;
+    let mut icon = None;
+    let mut windowed = false;
+    let mut rest = arguments.iter();
+    while let Some(argument) = rest.next() {
+        let earlier = match argument.as_str() {
+            "-o" => output.replace(PathBuf::from(rest.next()?)),
+            "--icon" => icon.replace(PathBuf::from(rest.next()?)),
+            "--windowed" => {
+                windowed = true;
+                continue;
+            }
+            // `-` alone is the standard input.
+            flag if flag.starts_with('-') && flag != "-" => return None,
+            file => input.replace(PathBuf::from(file)),
+        };
+        if earlier.is_some() {
+            return None;
+        }
+    }
+    let kind = if windowed || icon.is_some() {
+        ProgramKind::Windowed { icon }
+    } else {
+        ProgramKind::Console
+    };
+    Some(match input {
+        Some(input) => RunAction::BuildFile {
+            input,
+            output: output?,
+            kind,
+        },
+        None => RunAction::BuildProject { output, kind },
     })
 }
 
@@ -733,7 +776,7 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-warnings] [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> [<args>...] | -e <expression> [-- <args>...] | \
          run <fileName> [<args>...] | <fileName> [<args>...] | \
-         build <fileName> -o <output> | build [-o <output>] | run [-- <args>...] | \
+         build [--windowed] [--icon <picture>] [<fileName>] [-o <output>] | run [-- <args>...] | \
          debug [--with gdb|lldb] <fileName> [<args>...] | \
          profile [--stacks <file>] [--stacks-memory <file>] <fileName> [<args>...] | \
          check [--fix] [--json] <path>... | test [--name <text>] [--coverage] [<path>...] | \
@@ -770,7 +813,9 @@ pub fn usage() -> String {
        -e <expression>    : compile and run <expression>, printing its value\n\
        build <fileName> -o <output>: compile <fileName> to a native executable \
 for the detected host (or for an explicit --target), written directly by \
-klassic with no external compiler, assembler, or linker\n\
+klassic with no external compiler, assembler, or linker; with --windowed it is an application \
+without a console: on Windows no console window opens, on macOS <output>.app is a bundle; --icon \
+gives it the square PNG <picture> as its icon\n\
        debug <fileName>   : run <fileName> with <args> in gdb or lldb, whichever is here, with \
 its values shown as Klassic writes them; debug --script names the file that \
 teaches them to a debugger that is started in another way\n\
@@ -999,7 +1044,7 @@ mod tests {
         ];
         let parsed = parse_command_line(&args).expect("build command should parse");
         match parsed.action {
-            RunAction::BuildFile { input, output } => {
+            RunAction::BuildFile { input, output, .. } => {
                 assert_eq!(input.to_string_lossy(), "sample.kl");
                 assert_eq!(output.to_string_lossy(), "sample");
                 assert_eq!(parsed.config.native_target, NativeTarget::LinuxX86_64);
@@ -1107,7 +1152,7 @@ mod tests {
             assert!(parsed.config.explicit_target);
             assert!(parsed.config.gc_generational);
             match parsed.action {
-                RunAction::BuildFile { input, output } => {
+                RunAction::BuildFile { input, output, .. } => {
                     assert_eq!(input.to_string_lossy(), "sample.kl");
                     assert_eq!(output.to_string_lossy(), "sample");
                 }
@@ -1130,7 +1175,7 @@ mod tests {
         let parsed = parse_command_line(&args).expect("build command should parse");
         assert_eq!(parsed.config.native_target, NativeTarget::host().unwrap());
         match parsed.action {
-            RunAction::BuildFile { input, output } => {
+            RunAction::BuildFile { input, output, .. } => {
                 assert_eq!(input.to_string_lossy(), "sample.kl");
                 assert_eq!(output.to_string_lossy(), "sample");
             }

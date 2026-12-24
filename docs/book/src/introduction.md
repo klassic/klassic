@@ -1,21 +1,31 @@
 <div class="kl-hero">
-  <p class="kl-eyebrow">The Klassic Book</p>
-  <h1 class="kl-wordmark">Forged straight<br>into <em>machine code</em>.</h1>
-  <p class="kl-tagline">
-    Klassic is a statically typed object-functional language whose
-    compiler writes executables byte by byte — ELF on Linux,
-    ad-hoc-signed Mach-O on Apple Silicon, PE64 on Windows — with no
-    <code>cc</code>, <code>as</code>, <code>ld</code>,
-    <code>codesign</code>, or <code>link.exe</code> anywhere in the
-    loop.
-  </p>
-  <ul class="kl-chips">
-    <li>Hindley–Milner inference</li>
-    <li>ADTs + match</li>
-    <li>generational GC</li>
-    <li>linux · macos · windows</li>
-    <li>zero toolchain</li>
-  </ul>
+<div class="kl-eyebrow">
+
+The Klassic Book
+
+</div>
+<div class="kl-wordmark">
+
+# Forged straight into *machine code*. {#klassic}
+
+</div>
+<div class="kl-tagline">
+
+Klassic is a statically typed object-functional language whose compiler
+writes executables byte by byte — ELF on Linux, ad-hoc-signed Mach-O on
+Apple Silicon, PE64 on Windows — with no `cc`, `as`, `ld`, `codesign`, or
+`link.exe` anywhere in the loop.
+
+</div>
+<div class="kl-chips">
+
+- Hindley–Milner inference
+- ADTs + match
+- generational GC
+- linux · macos · windows
+- zero toolchain
+
+</div>
 </div>
 
 <div class="kl-terminal">
@@ -48,53 +58,95 @@ right away.
 ## Why Klassic?
 
 <div class="kl-cards">
-  <div class="kl-card">
-    <span class="kl-card-glyph">type system</span>
-    <h3>Inference that works for you</h3>
-    <p>Hindley–Milner inference with generalized schemes, nominal
-    algebraic data types with exhaustiveness checking, row-polymorphic
-    records, and type classes — annotations are for APIs, not for
-    appeasing the compiler.</p>
-  </div>
-  <div class="kl-card">
-    <span class="kl-card-glyph">backend</span>
-    <h3>No toolchain, anywhere</h3>
-    <p>The compiler emits machine code and the executable container
-    itself: ELF64 via direct syscalls on Linux, signed Mach-O arm64 via
-    <code>svc #0x80</code> on macOS, PE64 calling
-    <code>kernel32.dll</code> through a hand-built import table on
-    Windows. One static file per program, no runtime to install.</p>
-  </div>
-  <div class="kl-card">
-    <span class="kl-card-glyph">memory</span>
-    <h3>A real garbage collector</h3>
-    <p>Native binaries embed a generational, concurrent, moving
-    collector that runs alongside parallel threads — strings, lists,
-    maps, records, and enums all live on its heap.</p>
-  </div>
-  <div class="kl-card">
-    <span class="kl-card-glyph">pattern matching</span>
-    <h3>Enums and match, compiled</h3>
-    <p><code>enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }</code>
-    — construction, nested patterns, guards, and recursive functions
-    over them compile natively on all three targets.</p>
-  </div>
-  <div class="kl-card">
-    <span class="kl-card-glyph">stdlib</span>
-    <h3>A standard library in Klassic</h3>
-    <p><code>std.list</code>, <code>std.string</code>, <code>std.option</code>,
-    <code>std.result</code>, <code>std.json</code>, <code>std.time</code>
-    and more — written in the language itself and compiled into every
-    native build.</p>
-  </div>
-  <div class="kl-card">
-    <span class="kl-card-glyph">proofs</span>
-    <h3>A trust surface</h3>
-    <p>A lightweight <code>axiom</code> / <code>theorem</code> layer
-    models trust dependencies; <code>--warn-trust</code> and
-    <code>--deny-trust</code> decide how much faith your build is
-    allowed to take on.</p>
-  </div>
+<div class="kl-card">
+<div class="kl-card-glyph">
+
+type system
+
+</div>
+
+### Inference that works for you
+
+Hindley–Milner inference with generalized schemes, nominal
+algebraic data types with exhaustiveness checking, row-polymorphic
+records, and type classes — annotations are for APIs, not for
+appeasing the compiler.
+
+</div>
+<div class="kl-card">
+<div class="kl-card-glyph">
+
+backend
+
+</div>
+
+### No toolchain, anywhere
+
+The compiler emits machine code and the executable container
+itself: ELF64 via direct syscalls on Linux, signed Mach-O arm64 via
+`svc #0x80` on macOS, PE64 calling
+`kernel32.dll` through a hand-built import table on
+Windows. One static file per program, no runtime to install.
+
+</div>
+<div class="kl-card">
+<div class="kl-card-glyph">
+
+memory
+
+</div>
+
+### A real garbage collector
+
+Native binaries embed a generational, concurrent, moving
+collector that runs alongside parallel threads — strings, lists,
+maps, records, and enums all live on its heap.
+
+</div>
+<div class="kl-card">
+<div class="kl-card-glyph">
+
+pattern matching
+
+</div>
+
+### Enums and match, compiled
+
+`enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }`
+— construction, nested patterns, guards, and recursive functions
+over them compile natively on all three targets.
+
+</div>
+<div class="kl-card">
+<div class="kl-card-glyph">
+
+stdlib
+
+</div>
+
+### A standard library in Klassic
+
+`std.list`, `std.string`, `std.option`,
+`std.result`, `std.json`, `std.time`
+and more — written in the language itself and compiled into every
+native build.
+
+</div>
+<div class="kl-card">
+<div class="kl-card-glyph">
+
+proofs
+
+</div>
+
+### A trust surface
+
+A lightweight `axiom` / `theorem` layer
+models trust dependencies; `--warn-trust` and
+`--deny-trust` decide how much faith your build is
+allowed to take on.
+
+</div>
 </div>
 
 ## A taste

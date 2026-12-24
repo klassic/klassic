@@ -242,6 +242,19 @@ pub fn uses_math(text: &str) -> bool {
     words(text).any(|word| MATH.iter().any(|(name, _)| *name == word))
 }
 
+/// Whether `text` mentions a module of the standard library that calls one.
+pub fn imports_math(text: &str) -> bool {
+    let calls = |source: &str, name: &str| {
+        source.match_indices(name).any(|(at, _)| {
+            source[at + name.len()..].starts_with('(')
+                && !source[..at].ends_with(|c: char| c.is_alphanumeric() || "_.".contains(c))
+        })
+    };
+    klassic_runtime::STDLIB_MODULES.iter().any(|module| {
+        text.contains(module.path) && MATH.iter().any(|(name, _)| calls(module.source, name))
+    })
+}
+
 /// Whether `text` mentions `matches`.
 pub fn uses_matches(text: &str) -> bool {
     words(text).any(|word| word == "matches")
