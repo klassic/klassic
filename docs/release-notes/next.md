@@ -56,6 +56,7 @@ otherwise.
 - `match` has to cover every combination of the fields of a variant.
 - `Array` is the name of mutable arrays, not one for an enum of a program.
 - `foreach` over something that cannot be walked is an error.
+- `Map#fromPairs` answers a map. Its result used to pass for a value of any type.
 - `abs(x)` has the type of `x`, and `FileInput#open(path, f)` the type of what `f`
   answers. Both used to pass for a value of any type.
 
@@ -109,9 +110,13 @@ otherwise.
   variables in registers. Loops over arrays run up to three times as fast.
   `sort`, `sortBy` and `sortWith` of lists take a tenth of the time, `distinct`,
   `indent` and `unlines` no longer a time that grows with the square of the size.
+  `Map#fromLists(keys, values)`, `toMap`, `mapValues`, `filter` and `merge` of
+  maps and `Set#fromList` fill a new table in place, in about half the time.
 
 ## Fixed
 
+- A function with type variables may fill a `mutable` that starts as an empty
+  list, map or set. Such functions did not build.
 - Comparing tuples, records or enums that hold a list of 100,000s of elements
   ended the program with a segmentation fault.
 - `[Show_Int]`, `(p, 3)` or `Array#fromList([p])` did not build where the name

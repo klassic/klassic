@@ -1,0 +1,67 @@
+// Maps and sets that are built as a whole, and functions for any type that fill
+// a collection that starts empty.
+import std.map
+import std.list
+import std.set
+val m = %["a": 1, "b": 2, "c": 3]
+println(m.mapValues((v) => "v#{v}"))
+println(m.filter((k, v) => k != "b"))
+println(m.filterValues((v) => v > 1))
+println(m.filterKeys((k) => k == "zz"))
+println(m.merge(%["b": 20, "d": 4]))
+println(%["a": 1, "b": 2, "c": 3, "d": 4, "e": 5].merge(%["e": 6]))
+println(m.mapKeys((k) => if(k == "c") "a" else k))
+println([(1, "x"), (2, "y"), (1, "z")].toMap())
+val n: Map<Int, String?> = %[1: "a", 2: null]
+println(n.filter((k, v) => v == null))
+println(n.mapValues((v) => v == null))
+println(m.mapValues((v) => if(v == 1) null else v))
+val e: Map<Int, Int> = %[]
+println(e.mapValues((v) => "q"))
+println(e.merge(%[1: 2]))
+println(m.mapValues((v) => [v]).mapValues((v) => size(v)))
+println(%(3 1 2).filter((x) => x > 1))
+println(Map#fromLists([1 2 3], ["a" "b"]))
+println(Map#fromLists([], ["a" "b"]))
+println(groupToMap([1 2 3 4], (x) => x % 2))
+println(Map#fromPairs([[1, 10], [2, 20], [1, 99]]))
+val kept = m.mapValues((v) => v + 1)
+val more = kept.put("z", 0)
+println("#{kept} #{more}")
+def odd(m: Map<'k, 'v>, p: ('k, 'v) => Boolean): List<'k> = {
+  mutable keys: List<'k> = []
+  foreach((k, v) in m) {
+    if(p(k, v)) { keys = cons(k)(keys) }
+  }
+  keys
+}
+println(odd(%["a": 1, "b": 2], (k, v) => v > 1))
+def uniq(xs: List<'a>): Set<'a> = { mutable s: Set<'a> = %()
+  foreach(x in xs) s = s.add(x)
+  s }
+println(uniq(["a" "b" "a"]))
+println(uniq([1.5 1.5]))
+def tally(xs) = { mutable m = %[]
+  foreach(x in xs) m = m.put(x, m.getOrElse(x, 0) + 1)
+  m }
+println(tally(["a" "b" "a"]))
+println(tally([1 1]))
+def outer(xs: List<'a>): Int = size(uniq(xs)) + size(both(xs))
+def both(xs: List<'a>): List<List<'a>> = { mutable r: List<List<'a>> = []
+  while(size(r) < 2) r = cons(xs)(r)
+  r }
+println(outer([1 1 2]))
+extension <a>(this: List<a>) { def twice() = { mutable r: List<a> = []
+  foreach(x in this) { r = cons(x)(cons(x)(r)) }
+  r } }
+println([1 2].twice())
+println(["x"].twice())
+val nothing: List<Int> = []
+println(uniq(nothing))
+// Growing past several sizes, in place, leaves what was made before alone.
+val many = Map#fromLists(range(0, 600), range(0, 600).map((i) => i * 2))
+val changed = many.mapValues((v) => v + 1)
+println([size(many.filter((k, v) => many[k] == k * 2)), size(changed.filter((k, v) => v == k * 2 + 1))])
+val repeated = Map#fromLists(range(0, 600).map((i) => i % 70), range(0, 600))
+println([size(repeated), repeated[0], repeated[69]])
+println(Set#size(Set#fromList(range(0, 600).map((i) => i % 70))))

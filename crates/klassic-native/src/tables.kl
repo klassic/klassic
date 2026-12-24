@@ -13,8 +13,9 @@
 //
 // Both trees have nodes of eight fields and `depth` levels, so a table has at
 // most as many numbers as buckets. An item is [key, value] in a map and
-// [element] in a set. Nothing is changed in place: an update copies the nodes
-// on the way to what it changes, and older versions of the table stay whole.
+// [element] in a set. An update copies the nodes on the way to what it
+// changes, so older versions of the table stay whole. Only a table that is still
+// being built is changed in place.
 
 def klassicTableMake(live: Int, next: Int, depth: Int, items: Ref, index: Ref): Ref =
   __object(live | (next << 28) | (depth << 56), items, index)
@@ -38,11 +39,35 @@ def klassicTreeSet(node: Ref, depth: Int, at: Int, leaf: Ref): Ref =
     __withField(node, branch, klassicTreeSet(child, depth - 1, at, leaf))
   }
 
+// The same in place, for a tree nobody else has a reference to yet.
+def klassicTreePut(node: Ref, depth: Int, at: Int, leaf: Ref): Ref =
+  if(__absent(node)) klassicTreeSet(node, depth, at, leaf)
+  else {
+    klassicTreeFill(node, depth, at, leaf)
+    node
+  }
+
+// `leaf` is stored below `node`; the answer means nothing.
+def klassicTreeFill(node: Ref, depth: Int, at: Int, leaf: Ref): Ref = {
+  val branch = (at >> (3 * depth - 3)) & 7
+  if(depth == 1) __setField(node, branch, leaf)
+  else {
+    val child = __field(node, branch)
+    if(__absent(child)) __setField(node, branch, klassicTreeSet(child, depth - 1, at, leaf))
+    else klassicTreeFill(child, depth - 1, at, leaf)
+  }
+}
+
 def klassicBucket(hash: Int, depth: Int): Int = hash & ((1 << (3 * depth)) - 1)
 
 def klassicIndexAdd(index: Ref, depth: Int, hash: Int, number: Int, key: Ref): Ref = {
   val at = klassicBucket(hash, depth)
   klassicTreeSet(index, depth, at, __object(key, number | (hash << 28), klassicTreeGet(index, depth, at)))
+}
+
+def klassicIndexPut(index: Ref, depth: Int, hash: Int, number: Int, key: Ref): Ref = {
+  val at = klassicBucket(hash, depth)
+  klassicTreePut(index, depth, at, __object(key, number | (hash << 28), klassicTreeGet(index, depth, at)))
 }
 
 def klassicCellNumber(cell: Ref): Int = __int(__field(cell, 1)) & 268435455
@@ -89,6 +114,20 @@ def klassicTableAppend(table: Ref, hash: Int, item: Ref): Ref =
     }
   }
 
+// The same in place, for a table nobody else has a reference to yet.
+def klassicTableExtend(table: Ref, hash: Int, item: Ref): Ref =
+  if(__absent(table)) klassicTableAppend(table, hash, item)
+  else {
+    val next = klassicTableNext(table)
+    val depth = klassicTableDepth(table)
+    if(next == (1 << (3 * depth))) klassicTableExtend(klassicTableDeepen(table), hash, item)
+    else {
+      klassicTreeFill(__field(table, 1), depth, next, item)
+      klassicIndexPut(__field(table, 2), depth, hash, next, __field(item, 0))
+      klassicTableMake(klassicTableLive(table) + 1, next + 1, depth, __field(table, 1), __field(table, 2))
+    }
+  }
+
 def klassicTableDeepen(table: Ref): Ref = {
   val depth = klassicTableDepth(table)
   klassicTableMake(klassicTableLive(table), klassicTableNext(table), depth + 1,
@@ -104,7 +143,7 @@ def klassicIndexSpread(index: Ref, depth: Int, bucket: Int, cell: Ref, spread: R
     else klassicIndexSpread(index, depth, bucket + 1, klassicTreeGet(index, depth, bucket), spread)
   } else {
     klassicIndexSpread(index, depth, bucket, __field(cell, 2),
-      klassicIndexAdd(spread, depth + 1, klassicCellHash(cell), klassicCellNumber(cell), __field(cell, 0)))
+      klassicIndexPut(spread, depth + 1, klassicCellHash(cell), klassicCellNumber(cell), __field(cell, 0)))
   }
 
 // The table without its gaps.
@@ -120,7 +159,7 @@ def klassicCellsByNumber(index: Ref, depth: Int, bucket: Int, cell: Ref, cells: 
     else klassicCellsByNumber(index, depth, bucket + 1, klassicTreeGet(index, depth, bucket), cells)
   } else {
     klassicCellsByNumber(index, depth, bucket, __field(cell, 2),
-      klassicTreeSet(cells, depth, klassicCellNumber(cell), cell))
+      klassicTreePut(cells, depth, klassicCellNumber(cell), cell))
   }
 
 def klassicTableRefill(table: Ref, depth: Int, next: Int, number: Int, cells: Ref, filled: Ref): Ref =
@@ -129,7 +168,7 @@ def klassicTableRefill(table: Ref, depth: Int, next: Int, number: Int, cells: Re
     val item = klassicTreeGet(__field(table, 1), depth, number)
     klassicTableRefill(table, depth, next, number + 1, cells,
       if(__absent(item)) filled
-      else klassicTableAppend(filled, klassicCellHash(klassicTreeGet(cells, depth, number)), item))
+      else klassicTableExtend(filled, klassicCellHash(klassicTreeGet(cells, depth, number)), item))
   }
 
 def klassicMapPut(table: Ref, key, value: Ref): Ref = {
@@ -149,9 +188,34 @@ def klassicSetAdd(table: Ref, element): Ref = {
   else table
 }
 
-def klassicSetAddAll(table: Ref, elements): Ref =
+// The set of `elements`, added to a new table.
+def klassicSetFill(table: Ref, elements): Ref =
   if(isEmpty(elements)) table
-  else klassicSetAddAll(klassicSetAdd(table, head(elements)), tail(elements))
+  else {
+    val element = head(elements)
+    val hash = __hash(element)
+    klassicSetFill(
+      if(klassicTableNumber(table, element, hash) == -1) klassicTableExtend(table, hash, __object(element)) else table,
+      tail(elements))
+  }
+
+// The map of `keys` and the values of the other list, added to a new table. Of
+// two equal keys the later one has its value kept, the first one its place.
+def klassicMapFill(table: Ref, keys, values: Ref): Ref =
+  if(isEmpty(keys) || __absent(values)) table
+  else {
+    val key = head(keys)
+    val hash = __hash(key)
+    val number = klassicTableNumber(table, key, hash)
+    val item = __object(key, __field(values, 0))
+    klassicMapFill(
+      if(number == -1) klassicTableExtend(table, hash, item)
+      else {
+        klassicTreeFill(__field(table, 1), klassicTableDepth(table), number, item)
+        table
+      },
+      tail(keys), __field(values, 1))
+  }
 
 def klassicTableRemove(table: Ref, key): Ref = {
   val hash = __hash(key)

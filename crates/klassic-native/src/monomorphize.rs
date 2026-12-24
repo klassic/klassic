@@ -951,7 +951,8 @@ fn add_generic_callers<'a>(
 
 /// A top-level `def` worth specializing on its own account: it is generic or
 /// leaves a parameter or its result unannotated, and it calls itself or has a
-/// function assign one of its variables, whose type must be known up front.
+/// `mutable` whose type must be known up front: one a function assigns, or a
+/// collection that starts empty and does not say what it will hold.
 fn is_candidate(def: &Expr) -> bool {
     let Expr::DefDecl {
         name, params, body, ..
@@ -961,7 +962,39 @@ fn is_candidate(def: &Expr) -> bool {
     };
     is_specializable(def)
         && (refers_to(body, name, &params.iter().cloned().collect())
-            || !assigned_by_functions(body).is_empty())
+            || !assigned_by_functions(body).is_empty()
+            || fills_collection(body))
+}
+
+/// Whether `expr` declares a `mutable` that starts as an empty collection.
+fn fills_collection(expr: &Expr) -> bool {
+    if let Expr::VarDecl {
+        mutable: true,
+        value,
+        ..
+    } = expr
+    {
+        let empty = match value.as_ref() {
+            Expr::ListLiteral { elements, .. } | Expr::SetLiteral { elements, .. } => {
+                elements.is_empty()
+            }
+            Expr::MapLiteral { entries, .. } => entries.is_empty(),
+            Expr::Call {
+                callee, arguments, ..
+            } => {
+                arguments.is_empty()
+                    && matches!(callee.as_ref(), Expr::Identifier { name, .. }
+                        if name == "Map#empty" || name == "Set#empty")
+            }
+            _ => false,
+        };
+        if empty {
+            return true;
+        }
+    }
+    let mut found = false;
+    expr.for_each_child(&mut |child| found = found || fills_collection(child));
+    found
 }
 
 /// A `def` a copy with concrete annotations can be made of.

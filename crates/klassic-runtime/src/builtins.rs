@@ -624,6 +624,11 @@ pub const BUILTINS: &[BuiltinDescriptor] = &[
         arity: 1,
     },
     BuiltinDescriptor {
+        canonical: "Map#fromLists",
+        aliases: &[],
+        arity: 2,
+    },
+    BuiltinDescriptor {
         canonical: "Map#empty",
         aliases: &[],
         arity: 0,
