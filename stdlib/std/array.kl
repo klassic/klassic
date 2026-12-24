@@ -1,6 +1,6 @@
 module std.array
 
-import std.sorting.{sortArray}
+import std.sorting.{sortArray, sortArrayBy}
 
 // More to do with mutable arrays. The prelude has the basics: `a[i]`,
 // `a[i] = v`, `push`, `pop`, `size`, `isEmpty` and `toList`.
@@ -91,9 +91,10 @@ extension <a>(this: Array<a>) {
   def reverse() = reverseArray(this)
   def map(f) = tabulate(Array#size(this), (i) => f(Array#get(this, i)))
   def foldLeft(init, f) = foldArray(this, init, f)
-  // Sort in place by `before(x, y)`, or by the value `key(x)`, ascending.
+  // Sort in place by `before(x, y)`, or by the value `key(x)`, ascending. The
+  // key of each element is computed once.
   def sortWith(before) = sortArray(this, before)
-  def sortBy(key) = sortArray(this, (x, y) => key(x) < key(y))
+  def sortBy(key) = sortArrayBy(this, tabulate(Array#size(this), (i) => key(Array#get(this, i))), (x, y) => x < y)
 }
 
 extension (this: Array<Int>) {

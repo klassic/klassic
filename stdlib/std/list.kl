@@ -1,6 +1,6 @@
 module std.list
 
-import std.sorting.{sortArray}
+import std.sorting.{sortArray, sortArrayBy}
 
 // Plain-Klassic list helpers under `std.list`, imported as a module
 // (`import std.list`) or selectively (`import std.list.{range, sum}`).
@@ -184,7 +184,11 @@ def sort(xs) = sortWith(xs, (x, y) => x < y)
 
 // Sort `xs` by the value `key(x)`, ascending. Elements with equal keys keep
 // their order.
-def sortBy(xs, key) = sortWith(xs, (x, y) => key(x) < key(y))
+def sortBy(xs, key) = {
+  val sorted = Array#fromList(xs)
+  sortArrayBy(sorted, Array#fromList(map(xs, key)), (x, y) => x < y)
+  Array#toList(sorted)
+}
 
 // ---------- zip -------------------------------------------------------------
 
