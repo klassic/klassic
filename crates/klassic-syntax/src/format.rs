@@ -290,7 +290,7 @@ fn block_comment_end(text: &str) -> usize {
 struct Roles<'a> {
     tokens: &'a [Token],
     /// The signs that start an element of a collection.
-    element_signs: std::collections::HashSet<usize>,
+    element_signs: klassic_span::collections::HashSet<usize>,
     /// The role of the token before, or `None` where a statement starts.
     before: Option<Role>,
     /// The brackets that are open.

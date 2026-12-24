@@ -13,12 +13,14 @@
 //! `import` itself. Resolution is by name: a local binding with the same
 //! name anywhere in the user's code suppresses the warning for that name.
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+
+use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Severity, SourceFile, Span};
 use klassic_syntax::{Expr, StringPart, parse_source};
 
-use crate::{UserModuleSource, stdlib_module_source};
+use crate::{ParsedModule, stdlib_module_source};
 
 #[derive(Default)]
 struct Deprecations {
@@ -32,8 +34,8 @@ struct Deprecations {
 
 /// Deprecated free defs and extension methods declared at the top of `expr`.
 fn declared(expr: &Expr) -> (HashMap<String, String>, HashMap<String, String>) {
-    let mut free = HashMap::new();
-    let mut methods = HashMap::new();
+    let mut free = HashMap::default();
+    let mut methods = HashMap::default();
     for item in top_level(expr) {
         match item {
             // `klassic test` calls the tests, and nobody can change that call.
@@ -72,11 +74,15 @@ pub(crate) fn top_level(expr: &Expr) -> &[Expr] {
     }
 }
 
-pub(crate) fn module_source(path: &str, user_modules: &[UserModuleSource]) -> Option<String> {
-    if let Some(module) = user_modules.iter().find(|module| module.path == path) {
-        return Some(module.source.clone());
+/// The module `path` as it was parsed, if there is one and it has no syntax
+/// errors.
+pub(crate) fn parsed_module<'a>(path: &str, modules: &'a [ParsedModule]) -> Option<Cow<'a, Expr>> {
+    if let Some(module) = modules.iter().find(|module| module.path == path) {
+        return module.parsed.as_ref().ok().map(Cow::Borrowed);
     }
-    stdlib_module_source(path).map(str::to_string)
+    let source = stdlib_module_source(path)?;
+    let parsed = parse_source(&SourceFile::new(path.to_owned(), source.to_owned()));
+    parsed.ok().map(Cow::Owned)
 }
 
 /// Warnings for every use of a deprecated def in the user's region
@@ -84,7 +90,7 @@ pub(crate) fn module_source(path: &str, user_modules: &[UserModuleSource]) -> Op
 pub(crate) fn deprecation_warnings(
     expr: &Expr,
     prelude_offset: usize,
-    user_modules: &[UserModuleSource],
+    modules: &[ParsedModule],
 ) -> Vec<Diagnostic> {
     let mut table = Deprecations::default();
     let (free, methods) = declared(expr);
@@ -107,10 +113,7 @@ pub(crate) fn deprecation_warnings(
         else {
             continue;
         };
-        let Some(source) = module_source(path, user_modules) else {
-            continue;
-        };
-        let Ok(parsed) = parse_source(&SourceFile::new(path.clone(), source)) else {
+        let Some(parsed) = parsed_module(path, modules) else {
             continue;
         };
         let (free, methods) = declared(&parsed);
@@ -133,7 +136,7 @@ pub(crate) fn deprecation_warnings(
     }
 
     // A user binding with the same name shadows a deprecated free def.
-    let mut bound = HashSet::new();
+    let mut bound = HashSet::default();
     for item in &user_items {
         collect_bindings(item, &mut bound);
     }

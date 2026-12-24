@@ -19,20 +19,52 @@
 //! Anything it cannot make concrete is left alone, so the backend reports it
 //! exactly as before.
 
-use std::collections::{HashMap, HashSet};
+use klassic_span::collections::{HashMap, HashSet};
 
 use crate::expr_walk::assigned_by_functions;
 use crate::generator::function_type_parts;
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, MatchArm, Pattern, StringPart, TypeAnnotation};
-use klassic_types::{
-    FunctionUse, ProgramUses, numeric, typecheck_program_function_uses,
-    typecheck_program_uses_with_defaults, typecheck_program_variable_types,
-};
+use klassic_types::{CheckedProgram, FunctionUse, ProgramUses, numeric};
 
 /// A round reaches one call deeper into generic functions that call generic
 /// functions, so this bounds that nesting, not the size of the program.
 const MAX_ROUNDS: usize = 16;
+
+/// A program on its way through the passes. Checking a large one takes longer
+/// than everything else here, so what a check found out is kept until a pass
+/// changes the program.
+// There is one of them at a time.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Program {
+    Unchecked(Expr),
+    Checked(CheckedProgram),
+}
+
+impl Program {
+    fn expr(&self) -> &Expr {
+        match self {
+            Self::Unchecked(expr) => expr,
+            Self::Checked(checked) => checked.expr(),
+        }
+    }
+
+    fn check(self) -> Result<CheckedProgram, Box<(Expr, Diagnostic)>> {
+        match self {
+            Self::Unchecked(expr) => CheckedProgram::check(expr),
+            Self::Checked(checked) => Ok(checked),
+        }
+    }
+
+    /// The program a pass made of this one, or this one if the pass changed
+    /// nothing or its result has type errors.
+    fn rewritten(self, pass: impl FnOnce(&Expr) -> Option<Expr>) -> Self {
+        match pass(self.expr()).map(CheckedProgram::check) {
+            Some(Ok(checked)) => Self::Checked(checked),
+            Some(Err(_)) | None => self,
+        }
+    }
+}
 
 /// Give every recursive curried function a companion that takes all of its
 /// arguments at once. `def fold(xs) = (z) => (f) => ... fold(tail(xs))(...)(f)`
@@ -40,11 +72,11 @@ const MAX_ROUNDS: usize = 16;
 /// value where it is called cannot express; `fold__uncurried(xs, z, f)` is an
 /// ordinary recursive function. Calls that pass every argument go to the
 /// companion, and the curried definition stays for the others.
-fn uncurry_recursive_functions(expr: Expr) -> Expr {
-    let Expr::Block { expressions, .. } = &expr else {
-        return expr;
+fn uncurry_recursive_functions(expr: &Expr) -> Option<Expr> {
+    let Expr::Block { expressions, .. } = expr else {
+        return None;
     };
-    let mut arities: HashMap<String, usize> = HashMap::new();
+    let mut arities: HashMap<String, usize> = HashMap::default();
     for expression in expressions {
         if let Some((curried, _)) = uncurry(expression)
             && let Expr::DefDecl { name, .. } = &curried
@@ -54,7 +86,7 @@ fn uncurry_recursive_functions(expr: Expr) -> Expr {
         }
     }
     if arities.is_empty() {
-        return expr;
+        return None;
     }
     let mut out = Vec::with_capacity(expressions.len() + arities.len());
     for expression in expressions {
@@ -67,7 +99,7 @@ fn uncurry_recursive_functions(expr: Expr) -> Expr {
         expressions: out,
         span: expr.span(),
     };
-    walk(&mut rewritten, &HashSet::new(), &mut |site, locals| {
+    walk(&mut rewritten, &HashSet::default(), &mut |site, locals| {
         let Site::Call { call } = site else {
             return;
         };
@@ -108,10 +140,7 @@ fn uncurry_recursive_functions(expr: Expr) -> Expr {
             span: call_span,
         };
     });
-    if klassic_types::typecheck_program_isolated(&rewritten).is_err() {
-        return expr;
-    }
-    rewritten
+    Some(rewritten)
 }
 
 const UNCURRIED: &str = "__uncurried";
@@ -201,24 +230,38 @@ fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
 /// Turn a checked program into the one the backends compile: generic
 /// functions copied where they have to be, and every numeric type expressed
 /// through `Int` and `Double` (see `klassic_types::numeric`).
-pub(crate) fn specialize_and_lower_numerics(mut expr: Expr) -> Result<Expr, Diagnostic> {
-    numeric::quote_variables(&mut expr);
-    let expr = annotate_variables(expr, Annotate::AroundLocalFunctions);
-    let expr = crate::local_functions::lift_local_functions(expr);
-    let expr = crate::function_values::expand_function_makers(expr);
-    let expr = uncurry_recursive_functions(expr);
-    let expr = specialize_generic_functions(expr);
-    let mut expr = annotate_variables(expr, Annotate::MutableCollections);
-    let uses = typecheck_program_function_uses(&expr)?;
-    let mut declared = HashSet::new();
-    collect_declared(&mut expr, &mut declared);
-    numeric::mark_unsupported_uses(&mut expr, &uses.functions, &declared);
-    annotate_start_values(&mut expr, &uses);
-    let resolved = match &expr {
+pub(crate) fn specialize_and_lower_numerics(
+    mut checked: CheckedProgram,
+) -> Result<Expr, Diagnostic> {
+    checked.annotate(numeric::quote_variables);
+    let program = annotate_variables(Program::Checked(checked), Annotate::AroundLocalFunctions)
+        .rewritten(crate::local_functions::lift_local_functions)
+        .rewritten(crate::function_values::expand_function_makers)
+        .rewritten(uncurry_recursive_functions);
+    let program = specialize_generic_functions(program);
+    let program = annotate_variables(program, Annotate::MutableCollections);
+    let checked = program.check().map_err(|failed| failed.1)?;
+    let uses = checked.uses(false);
+    let resolved = match checked.expr() {
         Expr::Block { expressions, .. } => resolved_methods(&extension_methods(expressions)),
-        _ => HashSet::new(),
+        _ => HashSet::default(),
     };
-    numeric::lower(&mut expr)?;
+    let mut declared = HashSet::default();
+    collect_declared(checked.expr(), &mut declared);
+    let start_values = start_value_types(&uses);
+    let unsupported = uses
+        .functions
+        .iter()
+        .any(|usage| usage.generic_at_sized_type && declared.contains(&usage.name));
+    let checked = if unsupported || !start_values.is_empty() {
+        let mut expr = checked.into_expr();
+        numeric::mark_unsupported_uses(&mut expr, &uses.functions, &declared);
+        annotate_start_values(&mut expr, &start_values);
+        CheckedProgram::check(expr).map_err(|failed| failed.1)?
+    } else {
+        checked
+    };
+    let mut expr = checked.lower();
     drop_methods(&mut expr, &resolved);
     Ok(expr)
 }
@@ -232,7 +275,7 @@ const FOLD: &str = "foldLeft";
 /// and likewise the other ways to make an array: what is put into it later
 /// can say more about the element type than what it starts with. The same goes
 /// for the start value of a `foldLeft` that builds up a function.
-fn annotate_start_values(expr: &mut Expr, uses: &ProgramUses) {
+fn annotate_start_values(expr: &mut Expr, types: &StartValueTypes) {
     fn visit(
         expr: &mut Expr,
         enclosing: Option<&str>,
@@ -304,7 +347,17 @@ fn annotate_start_values(expr: &mut Expr, uses: &ProgramUses) {
             span,
         );
     }
-    let mut types: HashMap<DeclarationSite, Option<String>> = HashMap::new();
+    if !types.is_empty() {
+        visit(expr, None, types);
+    }
+}
+
+/// What to write for the values `annotate_start_values` is about, by the place
+/// of the call. A call that makes several types has none.
+type StartValueTypes = HashMap<DeclarationSite, Option<String>>;
+
+fn start_value_types(uses: &ProgramUses) -> StartValueTypes {
+    let mut types: HashMap<DeclarationSite, Option<String>> = HashMap::default();
     for usage in uses.functions.iter().chain(&uses.methods) {
         let made = if ARRAY_MAKERS.contains(&usage.name.as_str()) {
             usage.result.clone()
@@ -336,15 +389,13 @@ fn annotate_start_values(expr: &mut Expr, uses: &ProgramUses) {
             })
             .or_insert(Some(made.clone()));
     }
-    if !types.is_empty() {
-        visit(expr, None, &types);
-    }
+    types
 }
 
 /// The names declared outside functions. One declared inside a function can be
 /// that of a builtin, which it hides there and nowhere else.
-fn collect_declared(expr: &mut Expr, out: &mut HashSet<String>) {
-    match &*expr {
+fn collect_declared(expr: &Expr, out: &mut HashSet<String>) {
+    match expr {
         Expr::DefDecl { name, .. } => {
             out.insert(name.clone());
             return;
@@ -356,48 +407,59 @@ fn collect_declared(expr: &mut Expr, out: &mut HashSet<String>) {
         Expr::ExtensionDeclaration { .. } | Expr::InstanceDeclaration { .. } => return,
         _ => {}
     }
-    expr.for_each_child_mut(&mut |child| collect_declared(child, out));
+    expr.for_each_child(&mut |child| collect_declared(child, out));
 }
 
 /// Specialize the generic functions in `expr` that need it. Leaves `expr`
 /// unchanged when nothing applies, or when the specialized program would not
 /// type-check (a polymorphically recursive function, for example), so the
 /// original diagnostic stands.
-fn specialize_generic_functions(expr: Expr) -> Expr {
+fn specialize_generic_functions(program: Program) -> Program {
     let mut next_id = 0usize;
-    let known = specialize_with(expr, typecheck_program_function_uses, &mut next_id);
-    specialize_with(known, typecheck_program_uses_with_defaults, &mut next_id)
+    let known = specialize_with(program, false, &mut next_id);
+    // The same for uses with a type that nothing in the program decides.
+    specialize_with(known, true, &mut next_id)
 }
 
-fn specialize_with(
-    expr: Expr,
-    uses_of: fn(&Expr) -> Result<ProgramUses, Diagnostic>,
-    next_id: &mut usize,
-) -> Expr {
-    let mut current = expr.clone();
-    let mut changed = false;
-    let mut copies = Copies::new();
-    for _ in 0..MAX_ROUNDS {
-        let Ok(uses) = uses_of(&current) else {
-            break;
+fn specialize_with(program: Program, defaults: bool, next_id: &mut usize) -> Program {
+    let mut original = None;
+    let mut current = program;
+    let mut copies = Copies::default();
+    for round in 0.. {
+        let checked = match current.check() {
+            Ok(checked) => checked,
+            Err(failed) => return Program::Unchecked(original.unwrap_or(failed.0)),
         };
-        let specialized = specialize_round(&current, &uses, &mut copies, next_id);
-        let copied = specialized.is_some();
-        if let Some(specialized) = specialized {
-            current = specialized;
+        if round == MAX_ROUNDS {
+            return Program::Checked(checked);
         }
+        let uses = checked.uses(defaults);
+        let specialized = specialize_round(checked.expr(), &uses, &mut copies, next_id);
+        let copied = specialized.is_some();
+        let checked = match specialized {
+            Some(specialized) => {
+                original.get_or_insert(checked.into_expr());
+                match CheckedProgram::check(specialized) {
+                    Ok(checked) => checked,
+                    Err(failed) => {
+                        return Program::Unchecked(original.unwrap_or(failed.0));
+                    }
+                }
+            }
+            None => checked,
+        };
         // Extension and type class methods become plain functions, which the
         // next round can copy, once their receiver's type is concrete.
-        let resolved = numeric::resolve_dispatch(&mut current).unwrap_or(false);
-        if !copied && !resolved {
-            break;
-        }
-        changed = true;
+        current = match checked.resolve_dispatch() {
+            Ok(checked) if copied => Program::Checked(checked),
+            Ok(checked) => return Program::Checked(checked),
+            Err(dispatch) => {
+                original.get_or_insert(dispatch.before);
+                Program::Unchecked(dispatch.after)
+            }
+        };
     }
-    if changed && typecheck_program_function_uses(&current).is_err() {
-        return expr;
-    }
-    current
+    unreachable!("the last round returns")
 }
 
 /// Which variables get their type written into the declaration.
@@ -422,36 +484,47 @@ impl Annotate {
         }
     }
 
-    fn is_for(self, declaration: &mut Expr) -> bool {
+    fn is_for(self, declaration: &Expr) -> bool {
         self == Self::MutableCollections || crate::local_functions::has_local_functions(declaration)
     }
 }
 
-fn annotate_variables(mut expr: Expr, which: Annotate) -> Expr {
-    let Expr::Block { expressions, .. } = &mut expr else {
-        return expr;
+/// Whether `expr` declares a variable without a type that `which` may want.
+fn has_unannotated(expr: &Expr, which: Annotate) -> bool {
+    if let Expr::VarDecl {
+        mutable,
+        annotation: None,
+        ..
+    } = expr
+        && (*mutable || which == Annotate::AroundLocalFunctions)
+    {
+        return true;
+    }
+    let mut found = false;
+    expr.for_each_child(&mut |child| found = found || has_unannotated(child, which));
+    found
+}
+
+fn annotate_variables(program: Program, which: Annotate) -> Program {
+    let Expr::Block { expressions, .. } = program.expr() else {
+        return program;
     };
     let mut unannotated = false;
     for expression in expressions {
         if which.is_for(expression) {
-            walk(expression, &HashSet::new(), &mut |site, _locals| {
-                unannotated |= matches!(
-                    site,
-                    Site::Declaration { mutable, annotation: None, .. }
-                        if mutable || which == Annotate::AroundLocalFunctions
-                );
-            });
+            unannotated |= has_unannotated(expression, which);
         }
     }
     if !unannotated {
-        return expr;
+        return program;
     }
-    let Ok(types) = typecheck_program_variable_types(&expr) else {
-        return expr;
+    let mut checked = match program.check() {
+        Ok(checked) => checked,
+        Err(failed) => return Program::Unchecked(failed.0),
     };
     // A declaration checked at several types has none to write down.
-    let mut settled: HashMap<DeclarationSite, Option<String>> = HashMap::new();
-    for declared in types {
+    let mut settled: HashMap<DeclarationSite, Option<String>> = HashMap::default();
+    for declared in checked.variable_types() {
         if !which.wants(declared.mutable, &declared.annotation) {
             continue;
         }
@@ -469,35 +542,38 @@ fn annotate_variables(mut expr: Expr, which: Annotate) -> Expr {
             })
             .or_insert(Some(declared.annotation));
     }
-    let Expr::Block { expressions, .. } = &mut expr else {
-        return expr;
-    };
-    for expression in expressions {
-        if !which.is_for(expression) {
-            continue;
-        }
-        let enclosing = match expression {
-            Expr::DefDecl { name, .. } => Some(name.clone()),
-            _ => None,
+    // The types are those the check found, so what it found stays true.
+    checked.annotate(|expr| {
+        let Expr::Block { expressions, .. } = expr else {
+            return;
         };
-        walk(expression, &HashSet::new(), &mut |site, _locals| {
-            if let Site::Declaration {
-                name,
-                span,
-                annotation: annotation @ None,
-                ..
-            } = site
-                && let Some(Some(text)) =
-                    settled.get(&(enclosing.clone(), name.to_string(), (span.start, span.end)))
-            {
-                *annotation = Some(TypeAnnotation {
-                    text: text.clone(),
-                    span,
-                });
+        for expression in expressions {
+            if !which.is_for(expression) {
+                continue;
             }
-        });
-    }
-    expr
+            let enclosing = match expression {
+                Expr::DefDecl { name, .. } => Some(name.clone()),
+                _ => None,
+            };
+            walk(expression, &HashSet::default(), &mut |site, _locals| {
+                if let Site::Declaration {
+                    name,
+                    span,
+                    annotation: annotation @ None,
+                    ..
+                } = site
+                    && let Some(Some(text)) =
+                        settled.get(&(enclosing.clone(), name.to_string(), (span.start, span.end)))
+                {
+                    *annotation = Some(TypeAnnotation {
+                        text: text.clone(),
+                        span,
+                    });
+                }
+            });
+        }
+    });
+    Program::Checked(checked)
 }
 
 /// One round: find the candidates, specialize their concrete uses, and
@@ -550,7 +626,7 @@ fn specialize_round(
     let extensions: Vec<ExtensionMethod> = extension_methods(expressions);
     // Or which of several methods is meant: `sum` of a `List<Int>` is not
     // that of a `List<Double>`.
-    let mut type_users: HashMap<&str, &Expr> = HashMap::new();
+    let mut type_users: HashMap<&str, &Expr> = HashMap::default();
     let mut type_methods: HashSet<&str> = overloaded_methods(&extensions);
     add_generic_callers(
         expressions,
@@ -561,8 +637,8 @@ fn specialize_round(
     );
     // Worth a copy when it answers with a function: a fold has to know the
     // type of the function it builds up.
-    let mut folders: HashMap<&str, &Expr> = HashMap::new();
-    let mut folding_methods: HashSet<&str> = HashSet::from([FOLD]);
+    let mut folders: HashMap<&str, &Expr> = HashMap::default();
+    let mut folding_methods: HashSet<&str> = HashSet::from_iter([FOLD]);
     add_generic_callers(
         expressions,
         &extensions,
@@ -600,9 +676,9 @@ fn specialize_round(
 
     // (enclosing def, span) -> specialized name. A use inside the
     // candidate's own body is its recursion and follows the copy instead.
-    let mut renames: HashMap<(Option<String>, (usize, usize)), String> = HashMap::new();
-    let mut conflicting: HashSet<(Option<String>, (usize, usize))> = HashSet::new();
-    let mut new_defs: HashMap<String, Vec<Expr>> = HashMap::new();
+    let mut renames: HashMap<(Option<String>, (usize, usize)), String> = HashMap::default();
+    let mut conflicting: HashSet<(Option<String>, (usize, usize))> = HashSet::default();
+    let mut new_defs: HashMap<String, Vec<Expr>> = HashMap::default();
     for usage in uses.functions.iter().filter(|usage| !usage.local) {
         let candidate = candidates.get(usage.name.as_str()).or_else(|| {
             sized_candidates
@@ -826,7 +902,7 @@ fn overloaded_methods<'a>(extensions: &[ExtensionMethod<'a>]) -> HashSet<&'a str
 /// The type constructor and name of the methods `overloaded_methods` finds.
 /// Their uses have become calls of copies.
 fn resolved_methods(extensions: &[ExtensionMethod]) -> HashSet<(String, String)> {
-    let mut receivers: HashMap<(String, &str), HashSet<&str>> = HashMap::new();
+    let mut receivers: HashMap<(String, &str), HashSet<&str>> = HashMap::default();
     for method in extensions {
         let receiver = method.receiver.text.trim();
         receivers
@@ -1183,7 +1259,7 @@ fn rename_sites(
         return;
     }
     let renamed = |span: Span| renames.get(&(enclosing.clone(), (span.start, span.end)));
-    walk(expr, &HashSet::new(), &mut |site, _locals| match site {
+    walk(expr, &HashSet::default(), &mut |site, _locals| match site {
         Site::Reference { name, span } => {
             if let Some(new_name) = renamed(span)
                 && strip_suffix(new_name) == strip_suffix(name)
@@ -1267,7 +1343,6 @@ enum Site<'a> {
     Declaration {
         name: &'a str,
         span: Span,
-        mutable: bool,
         annotation: &'a mut Option<TypeAnnotation>,
     },
 }
@@ -1381,15 +1456,14 @@ fn walk(expr: &mut Expr, locals: &HashSet<String>, f: &mut dyn FnMut(Site<'_>, &
         Expr::VarDecl {
             name,
             value,
-            mutable,
             annotation,
             span,
+            ..
         } => {
             f(
                 Site::Declaration {
                     name,
                     span: *span,
-                    mutable: *mutable,
                     annotation,
                 },
                 locals,
@@ -1468,7 +1542,7 @@ fn walk(expr: &mut Expr, locals: &HashSet<String>, f: &mut dyn FnMut(Site<'_>, &
 }
 
 fn pattern_bindings(pattern: &Pattern, out: &mut HashSet<String>) {
-    let mut set = HashSet::new();
+    let mut set = HashSet::default();
     crate::collect_pattern_bindings(pattern, &mut set);
     out.extend(set);
 }

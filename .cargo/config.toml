@@ -1,0 +1,4 @@
+# Programs built by the tests, or by a compiler that changes all the time, are
+# no use to a later run.
+[env]
+KLASSIC_CACHE = "off"

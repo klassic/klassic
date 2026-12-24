@@ -938,11 +938,11 @@ fn gc_model_missing_remset_and_early_reuse_have_counterexamples() {
 
 #[test]
 fn gc_model_explores_store_flip_mark_scan_and_promotion_schedules() {
-    use std::collections::HashSet;
+    use klassic_span::collections::HashSet;
     let mut initial = seed();
     assert!(initial.start(Generation::Old));
     let mut stack = vec![(initial, [0u8; 4])];
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut terminals = 0;
     let mut overlapping = 0;
     while let Some((g, pc)) = stack.pop() {

@@ -9,7 +9,7 @@
 //! call loads its arguments and branches to an exit of its own, which
 //! `emit_tail_exits` writes behind the function.
 
-use std::collections::HashSet;
+use klassic_span::collections::HashSet;
 
 use klassic_syntax::{ExitKind, Expr};
 
@@ -120,7 +120,7 @@ fn collect_returned(expr: &Expr, calls: &mut HashSet<*const Expr>) {
 
 impl TailCalls {
     pub(super) fn of_function(body: &Expr, ret: ValueType, roots_below: usize) -> Self {
-        let mut calls = HashSet::new();
+        let mut calls = HashSet::default();
         collect(body, &mut calls);
         Self {
             calls,

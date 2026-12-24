@@ -41,6 +41,28 @@ supported subset to machine code and writes the executable.
 `klassic file.kl` and `klassic -e` do the same for the host and run the
 result immediately.
 
+## Building again
+
+Klassic keeps what it built. `klassic program.kl`, `build`, `check` and `test`
+compile a program again only if something changed: its text, a module it
+imports, the options, or the compiler. Warnings are shown each time. The same
+program always gives the same file, byte by byte.
+
+These files are in `~/.cache/klassic` (or `$XDG_CACHE_HOME/klassic`) on Linux,
+`~/Library/Caches/klassic` on macOS and `%LOCALAPPDATA%\klassic\cache` on
+Windows. They take up to 512 MiB, then those not used for the longest time go.
+Deleting the directory does no harm.
+
+`KLASSIC_CACHE` names another directory, which only you should be able to write
+to, since Klassic runs the programs in it. `KLASSIC_CACHE=off` builds everything
+again:
+
+```bash
+KLASSIC_CACHE=off klassic build program.kl -o program
+```
+
+`-e`, the REPL, `--coverage` and `--warn-trust` always compile.
+
 ## What gets compiled
 
 One code generator serves Linux, Windows and macOS, so a program that builds

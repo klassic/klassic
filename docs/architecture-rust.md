@@ -17,7 +17,8 @@ documents, starting at [gc/README.md](gc/README.md).
 5. `klassic-native`: rewrites on the checked tree, then machine code and the
    executable file.
 6. The root package: command line (`src/cli.rs`), running a freshly built
-   executable for `klassic file.kl`, `-e` and the REPL (`src/main.rs`).
+   executable for `klassic file.kl`, `-e` and the REPL (`src/main.rs`), and what
+   earlier runs built (`src/cache.rs`).
 
 There is no interpreter. `klassic-runtime` holds the standard library's sources
 and the builtin manifest; `klassic-macro-peg` is a separate library.
@@ -41,7 +42,9 @@ takes the same path:
    For `klassic test --coverage`, `coverage.rs` then puts a probe in front of
    every statement and body a user wrote, as ordinary code.
 4. The checker runs on the whole program. `check_order.rs` has it check a
-   function when something first needs its type.
+   function when something first needs its type. Then `reachable.rs` drops the
+   functions and methods that nothing reaches, most of the standard library in
+   a usual program, so the steps below see only what is used.
 5. `monomorphize.rs` makes a copy of each recursive generic function per
    concrete use and expresses the sized numeric types through `Int` and
    `Double`; `local_functions.rs` moves nested functions to the top level;
@@ -67,6 +70,26 @@ every millisecond, and the allocator when 256 KiB are full. The routine behind
 it walks the frames with the table of calls that run-time errors use, and
 appends the return addresses to a file; `src/profile.rs` makes the report from
 that. There are no signals, which would cut system calls short.
+
+## How long a build takes
+
+A program is compiled as a whole: functions are copied for the types they are
+used at, and only what is reached gets machine code. So there are no object
+files and no linker. Machine code is a small part of the time anyway, and most
+of it goes into checking types. What keeps it short:
+
+- `CheckedProgram` (`klassic-types/src/checked.rs`) is a program with what its
+  check found out. The passes after the check ask it instead of checking again;
+  only a pass that changed the program makes a new one.
+- The modules of a large program are parsed on several threads, and `klassic
+  check` and `klassic test` compile several files at once (`src/in_order.rs`,
+  which reports the results in the order of the files).
+- `src/cache.rs` keeps executables, and the warnings that came with them. An
+  entry holds everything the build depended on (the compiler, the options, the
+  text of the program and of each module) and is used only if all of it is the
+  same. So the output must depend on nothing else: the compiler uses the
+  `HashMap` and `HashSet` of `klassic_span::collections`, whose order is the same
+  in every run, and not those of the standard library.
 
 ## One generator, four targets
 

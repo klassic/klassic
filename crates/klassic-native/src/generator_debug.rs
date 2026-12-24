@@ -2,9 +2,8 @@
 //! where each function is, which expression an instruction belongs to, and
 //! where the variables are.
 
-use std::collections::HashMap;
-
 use klassic_span::Span;
+use klassic_span::collections::HashMap;
 use klassic_syntax::{MODULE_PREFIX, with_written_names};
 
 use super::generator_loops::Home;
@@ -322,7 +321,7 @@ impl<M: Machine> Emitter<M> {
         self.debug_end_variables(0);
         self.debug_homes_end();
         let mut notes = std::mem::take(&mut self.debug);
-        let mut places: HashMap<(usize, usize), Option<Place>> = HashMap::new();
+        let mut places: HashMap<(usize, usize), Option<Place>> = HashMap::default();
         let mut place = |span: Option<Span>| {
             let span = span?;
             let view = self.source.user_view.as_ref()?;
@@ -356,7 +355,7 @@ impl<M: Machine> Emitter<M> {
         notes.variables.retain(|it| place(Some(it.span)).is_some());
         let mut types = Types {
             emitter: self,
-            known: HashMap::new(),
+            known: HashMap::default(),
             types: Vec::new(),
         };
         notes.homes.sort_by_key(|home| home.start);

@@ -6,7 +6,7 @@
 //! lambda it returns with `a` and `b` written into it:
 //! `(x) => { val y = x; ... }`. What is left captures plain values only.
 
-use std::collections::{HashMap, HashSet};
+use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::Span;
 use klassic_syntax::{Expr, TypeAnnotation};
@@ -17,14 +17,14 @@ use crate::expr_walk::{free_names, make_names_unique};
 const BUDGET: usize = 20_000;
 
 /// Expand the calls of non-recursive top-level functions that return a
-/// lambda. `expr` comes back unchanged when the result would not type-check.
-pub(crate) fn expand_function_makers(expr: Expr) -> Expr {
-    let Expr::Block { expressions, span } = &expr else {
-        return expr;
+/// lambda. `None` if there are none, or too much would be written.
+pub(crate) fn expand_function_makers(expr: &Expr) -> Option<Expr> {
+    let Expr::Block { expressions, span } = expr else {
+        return None;
     };
     let makers = function_makers(expressions);
-    let mut taken: HashSet<String> = HashSet::new();
-    let mut mutable: HashSet<String> = HashSet::new();
+    let mut taken: HashSet<String> = HashSet::default();
+    let mut mutable: HashSet<String> = HashSet::default();
     for expression in expressions {
         if let Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } = expression {
             taken.insert(name.clone());
@@ -44,27 +44,26 @@ pub(crate) fn expand_function_makers(expr: Expr) -> Expr {
         mutable,
         written: 0,
     };
+    if !expressions.iter().any(|item| expander.concerns(item)) {
+        return None;
+    }
     let mut out = Vec::with_capacity(expressions.len());
     for original in expressions {
         let mut item = original.clone();
-        if expander.concerns(&mut item) {
-            make_names_unique(&mut item, &HashMap::new(), &mut expander.taken);
+        if expander.concerns(&item) {
+            make_names_unique(&mut item, &HashMap::default(), &mut expander.taken);
             collect_mutable(&mut item, &mut expander.mutable);
             expander.expand(&mut item);
         }
         out.extend(unwrap_function_value(item));
     }
     if out == *expressions || expander.written > BUDGET {
-        return expr;
+        return None;
     }
-    let rewritten = Expr::Block {
+    Some(Expr::Block {
         expressions: out,
         span: *span,
-    };
-    if klassic_types::typecheck_program_isolated(&rewritten).is_err() {
-        return expr;
-    }
-    rewritten
+    })
 }
 
 /// A theorem or axiom that the program calls is a function that evaluates its
@@ -73,7 +72,7 @@ pub(crate) fn declare_proofs_used_as_values(mut expr: Expr) -> Expr {
     let Expr::Block { expressions, .. } = &mut expr else {
         return expr;
     };
-    let mut proofs: HashMap<String, usize> = HashMap::new();
+    let mut proofs: HashMap<String, usize> = HashMap::default();
     let mut pending: Vec<String> = Vec::new();
     for (index, expression) in expressions.iter().enumerate() {
         match expression {
@@ -142,14 +141,14 @@ struct Maker {
 /// The top-level functions whose result is a lambda, leaving out the ones
 /// that can call themselves.
 fn function_makers(expressions: &[Expr]) -> HashMap<String, Maker> {
-    let mut calls: HashMap<&str, HashSet<String>> = HashMap::new();
+    let mut calls: HashMap<&str, HashSet<String>> = HashMap::default();
     for expression in expressions {
         if let Expr::DefDecl { name, .. } = expression {
             calls.insert(name, free_names(expression));
         }
     }
     let recursive = |name: &str| {
-        let mut seen: HashSet<&str> = HashSet::new();
+        let mut seen: HashSet<&str> = HashSet::default();
         let mut pending = vec![name];
         while let Some(current) = pending.pop() {
             for used in calls.get(current).into_iter().flatten() {
@@ -268,15 +267,15 @@ struct Expander {
 
 impl Expander {
     /// Whether `item` has something to expand.
-    fn concerns(&self, item: &mut Expr) -> bool {
-        let mut found = match &*item {
+    fn concerns(&self, item: &Expr) -> bool {
+        let mut found = match item {
             Expr::Identifier { name, .. } => self.makers.contains_key(name),
             Expr::VarDecl { value, .. } => {
                 matches!(value.as_ref(), Expr::Block { .. }) && returns_lambda(value)
             }
             _ => false,
         };
-        item.for_each_child_mut(&mut |child| found = found || self.concerns(child));
+        item.for_each_child(&mut |child| found = found || self.concerns(child));
         found
     }
 
@@ -345,7 +344,7 @@ impl Expander {
             body: Box::new(body),
             span,
         };
-        make_names_unique(&mut function, &HashMap::new(), &mut self.taken);
+        make_names_unique(&mut function, &HashMap::default(), &mut self.taken);
         let Expr::Lambda {
             params, mut body, ..
         } = function
@@ -353,7 +352,7 @@ impl Expander {
             unreachable!("built above");
         };
         let mut expressions = Vec::new();
-        let mut written_in = HashMap::new();
+        let mut written_in = HashMap::default();
         for (index, (param, argument)) in params.into_iter().zip(arguments).enumerate() {
             let annotation = annotations.get(index).cloned().flatten();
             // A function made in the argument: its variables come first.
@@ -414,7 +413,7 @@ impl Expander {
         if let Expr::Identifier { name, .. } = expr {
             if let Some(argument) = arguments.get(name) {
                 *expr = argument.clone();
-                make_names_unique(expr, &HashMap::new(), &mut self.taken);
+                make_names_unique(expr, &HashMap::default(), &mut self.taken);
             }
             return;
         }

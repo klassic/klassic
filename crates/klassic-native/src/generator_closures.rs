@@ -13,7 +13,7 @@
 //! way is only known once the lambda is compiled, so the program is compiled
 //! again with the names in `must_box` when it was not boxed the first time.
 
-use std::collections::{HashMap, HashSet};
+use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, IntLiteralKind};
@@ -281,7 +281,7 @@ impl<M: Machine> Emitter<M> {
             .collect();
         // A carried local, `m#7`, has its own name where the function is built.
         let mut body = body.clone();
-        let mut names = HashMap::new();
+        let mut names = HashMap::default();
         for (name, _) in &captures {
             if let Some((own, _)) = name.split_once('#')
                 && !params.iter().any(|param| param == own)
@@ -291,7 +291,7 @@ impl<M: Machine> Emitter<M> {
             }
         }
         if !names.is_empty() {
-            crate::expr_walk::make_names_unique(&mut body, &names, &mut HashSet::new());
+            crate::expr_walk::make_names_unique(&mut body, &names, &mut HashSet::default());
             for (name, _) in &mut captures {
                 if let Some(own) = names.get(name) {
                     name.clone_from(own);

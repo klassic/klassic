@@ -589,6 +589,65 @@ macro_rules! each_child {
     };
 }
 
+/// The match of `for_each_annotation` and `for_each_annotation_mut`.
+macro_rules! each_annotation {
+    ($expr:expr, $f:ident, $iter:ident $(, $mutable:tt)?) => {
+        match $expr {
+            Expr::RecordDeclaration { fields, .. } => {
+                for field in fields {
+                    field.annotation.$iter().for_each(&mut *$f);
+                }
+            }
+            Expr::TypeClassDeclaration { methods, .. } => {
+                for method in methods {
+                    $f(&$($mutable)? method.annotation);
+                }
+            }
+            Expr::InstanceDeclaration {
+                for_type_annotation,
+                constraints: required,
+                ..
+            } => {
+                $f(for_type_annotation);
+                for constraint in required {
+                    constraint.arguments.$iter().for_each(&mut *$f);
+                }
+            }
+            Expr::ExtensionDeclaration { receiver_type, .. } => $f(receiver_type),
+            Expr::EnumDeclaration { variants, .. } => {
+                for variant in variants {
+                    for (_, annotation) in &$($mutable)? variant.params {
+                        $f(annotation);
+                    }
+                }
+            }
+            Expr::VarDecl { annotation, .. } => annotation.$iter().for_each(&mut *$f),
+            Expr::DefDecl {
+                constraints: required,
+                param_annotations,
+                return_annotation,
+                ..
+            } => {
+                param_annotations.$iter().flatten().for_each(&mut *$f);
+                return_annotation.$iter().for_each(&mut *$f);
+                for constraint in required {
+                    constraint.arguments.$iter().for_each(&mut *$f);
+                }
+            }
+            Expr::TheoremDeclaration {
+                param_annotations, ..
+            }
+            | Expr::AxiomDeclaration {
+                param_annotations, ..
+            }
+            | Expr::Lambda {
+                param_annotations, ..
+            } => param_annotations.$iter().flatten().for_each(&mut *$f),
+            _ => {}
+        }
+    };
+}
+
 impl Expr {
     /// Call `f` on each direct child expression, in evaluation order.
     pub fn for_each_child(&self, f: &mut dyn FnMut(&Expr)) {
@@ -602,64 +661,13 @@ impl Expr {
 
     /// Call `f` on each type annotation written directly on this expression
     /// (not on its children).
+    pub fn for_each_annotation(&self, f: &mut dyn FnMut(&TypeAnnotation)) {
+        each_annotation!(self, f, iter)
+    }
+
+    /// The same, for a function that changes them.
     pub fn for_each_annotation_mut(&mut self, f: &mut dyn FnMut(&mut TypeAnnotation)) {
-        fn constraints(
-            constraints: &mut [TypeClassConstraint],
-            f: &mut dyn FnMut(&mut TypeAnnotation),
-        ) {
-            for constraint in constraints {
-                constraint.arguments.iter_mut().for_each(&mut *f);
-            }
-        }
-        match self {
-            Self::RecordDeclaration { fields, .. } => {
-                for field in fields {
-                    field.annotation.iter_mut().for_each(&mut *f);
-                }
-            }
-            Self::TypeClassDeclaration { methods, .. } => {
-                for method in methods {
-                    f(&mut method.annotation);
-                }
-            }
-            Self::InstanceDeclaration {
-                for_type_annotation,
-                constraints: required,
-                ..
-            } => {
-                f(for_type_annotation);
-                constraints(required, f);
-            }
-            Self::ExtensionDeclaration { receiver_type, .. } => f(receiver_type),
-            Self::EnumDeclaration { variants, .. } => {
-                for variant in variants {
-                    for (_, annotation) in &mut variant.params {
-                        f(annotation);
-                    }
-                }
-            }
-            Self::VarDecl { annotation, .. } => annotation.iter_mut().for_each(f),
-            Self::DefDecl {
-                constraints: required,
-                param_annotations,
-                return_annotation,
-                ..
-            } => {
-                param_annotations.iter_mut().flatten().for_each(&mut *f);
-                return_annotation.iter_mut().for_each(&mut *f);
-                constraints(required, f);
-            }
-            Self::TheoremDeclaration {
-                param_annotations, ..
-            }
-            | Self::AxiomDeclaration {
-                param_annotations, ..
-            }
-            | Self::Lambda {
-                param_annotations, ..
-            } => param_annotations.iter_mut().flatten().for_each(f),
-            _ => {}
-        }
+        each_annotation!(self, f, iter_mut, mut)
     }
 }
 
@@ -1878,14 +1886,14 @@ pub fn is_default_name(name: &str) -> bool {
 /// `[1 -1]` has two elements, `[1 - 1]`, `[1-1]` and `[1 -1, 2]` do not. Also
 /// each `(` that opens a new element rather than the arguments of a call:
 /// `[a (b)]` has two elements, `[a(b)]` has one. Only collections whose elements are apart by spaces need the distinction.
-fn element_signs(tokens: &[Token]) -> std::collections::HashSet<usize> {
+fn element_signs(tokens: &[Token]) -> klassic_span::collections::HashSet<usize> {
     struct Bracket {
         collection: bool,
         commas: bool,
         signs: Vec<usize>,
     }
     let touch = |at: usize| tokens[at].span.end == tokens[at + 1].span.start;
-    let mut found = std::collections::HashSet::new();
+    let mut found = klassic_span::collections::HashSet::default();
     let mut open: Vec<Bracket> = Vec::new();
     for (at, token) in tokens.iter().enumerate() {
         match &token.kind {
@@ -1957,15 +1965,15 @@ struct Parser {
     index: usize,
     /// The signs and opening parentheses that start an element of a
     /// collection, as in `[1 -1]` and `[a (b + c)]`.
-    element_signs: std::collections::HashSet<usize>,
+    element_signs: klassic_span::collections::HashSet<usize>,
     /// Names of records declared so far. A `#Name` that resolves to a
     /// declared record is a record constructor, never the infix-`#`
     /// operator (`a #f b` == `f(a, b)`), so `[#P(1, 2) #P(3, 4)]` parses as
     /// two space-separated elements instead of `P(#P(1, 2), ...)`. Records
     /// must be declared before use (forward references already fail), so
     /// the set is complete by the time a `#Name` is reached.
-    record_names: std::collections::HashSet<String>,
-    enum_variant_names: std::collections::HashSet<String>,
+    record_names: klassic_span::collections::HashSet<String>,
+    enum_variant_names: klassic_span::collections::HashSet<String>,
     /// The loops, functions and lambdas around the current place.
     exits: Vec<ExitScope>,
     /// The functions for the default values of the `def` just parsed, which
@@ -2030,8 +2038,8 @@ impl Parser {
             element_signs: element_signs(&tokens),
             tokens,
             index: 0,
-            record_names: std::collections::HashSet::new(),
-            enum_variant_names: std::collections::HashSet::new(),
+            record_names: klassic_span::collections::HashSet::default(),
+            enum_variant_names: klassic_span::collections::HashSet::default(),
             exits: Vec::new(),
             default_values: Vec::new(),
             depth: 0,

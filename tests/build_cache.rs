@@ -1,0 +1,239 @@
+//! What `klassic` keeps of earlier builds, and the work it does on several
+//! threads: neither may show in what a command prints or writes.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+/// A directory for the sources and one for the cache, both removed at the end.
+struct Project {
+    root: PathBuf,
+    cache: PathBuf,
+}
+
+impl Project {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("klassic-kept-{}-{name}", std::process::id()));
+        let cache = root.with_extension("cache");
+        fs::create_dir_all(&root).expect("directory should be created");
+        Self { root, cache }
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.root.join(path);
+        fs::create_dir_all(path.parent().expect("file in the project"))
+            .expect("directory should be created");
+        fs::write(path, text).expect("source should write");
+    }
+
+    fn run_with(&self, cache: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+        let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+            .args(args)
+            .current_dir(&self.root)
+            .env("KLASSIC_CACHE", cache)
+            .output()
+            .expect("klassic should run");
+        let text = |bytes: &[u8]| {
+            String::from_utf8_lossy(bytes)
+                .replace("\r\n", "\n")
+                .replace('\\', "/")
+        };
+        (
+            output.status.code(),
+            text(&output.stdout),
+            text(&output.stderr),
+        )
+    }
+
+    /// The exit code, standard output and standard error of `klassic args`.
+    fn run(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        self.run_with(&self.cache, args)
+    }
+
+    fn entries(&self) -> Vec<PathBuf> {
+        let Ok(directory) = fs::read_dir(&self.cache) else {
+            return Vec::new();
+        };
+        let mut entries: Vec<PathBuf> = directory
+            .map(|entry| entry.expect("entry").path())
+            .collect();
+        entries.sort();
+        entries
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+        let _ = fs::remove_dir_all(&self.cache);
+    }
+}
+
+fn printed(text: &str) -> (Option<i32>, String, String) {
+    (Some(0), text.to_owned(), String::new())
+}
+
+const LONG_AGO: SystemTime = SystemTime::UNIX_EPOCH;
+
+/// Whether `run` took what it needed from the one entry there is: a use is
+/// noted in the time of the file.
+fn uses_the_entry(project: &Project, run: impl FnOnce()) -> bool {
+    let entries = project.entries();
+    let [entry] = entries.as_slice() else {
+        panic!("one entry expected: {entries:?}");
+    };
+    let time = LONG_AGO + Duration::from_secs(1_000_000);
+    let file = fs::File::options().append(true).open(entry);
+    file.expect("entry").set_modified(time).expect("time");
+    run();
+    let used = fs::metadata(entry).and_then(|metadata| metadata.modified());
+    used.expect("time") != time && project.entries() == entries
+}
+
+#[test]
+fn a_program_is_built_again_only_after_a_change() {
+    let project = Project::new("change");
+    project.write("main.kl", "import a.b\nprintln(answer())\n");
+    project.write("a/b.kl", "module a.b\ndef answer(): Int = 1\n");
+    assert_eq!(project.run(&["main.kl"]), printed("1\n"));
+    assert!(uses_the_entry(&project, || {
+        assert_eq!(project.run(&["main.kl"]), printed("1\n"));
+    }));
+    // `build` wants the same executable.
+    assert!(uses_the_entry(&project, || {
+        assert_eq!(project.run(&["build", "main.kl", "-o", "p"]).0, Some(0));
+    }));
+    // As long as before, and perhaps within the same tick of the clock.
+    project.write("a/b.kl", "module a.b\ndef answer(): Int = 2\n");
+    assert_eq!(project.run(&["main.kl"]), printed("2\n"));
+    assert_eq!(project.entries().len(), 2);
+    project.write("main.kl", "import a.b\nprintln(answer() + 1)\n");
+    assert_eq!(project.run(&["main.kl"]), printed("3\n"));
+    // What was there before is still known.
+    project.write("a/b.kl", "module a.b\ndef answer(): Int = 1\n");
+    project.write("main.kl", "import a.b\nprintln(answer())\n");
+    assert_eq!(project.run(&["main.kl"]), printed("1\n"));
+    assert_eq!(project.entries().len(), 3);
+}
+
+#[test]
+fn options_and_mistakes_are_not_mixed_up() {
+    let project = Project::new("options");
+    project.write("main.kl", "val unused = 1\nprintln(1 / (1 - 1))\n");
+    let first = project.run(&["main.kl"]);
+    assert_ne!(first.0, Some(0));
+    assert!(first.2.contains("unused"), "{first:?}");
+    // The warning and the failure of the program come every time.
+    assert_eq!(project.run(&["main.kl"]), first);
+    let check = project.run(&["check", "main.kl"]);
+    assert_eq!(check.0, Some(0));
+    assert!(check.2.contains("unused"), "{check:?}");
+    assert_eq!(project.run(&["check", "main.kl"]), check);
+    let denied = project.run(&["--deny-warnings", "check", "main.kl"]);
+    assert_eq!(denied.0, Some(1));
+    assert_eq!(
+        project.run(&["--deny-warnings", "check", "main.kl"]),
+        denied
+    );
+    project.write("main.kl", "println(1 + true)\n");
+    let wrong = project.run(&["main.kl"]);
+    assert_eq!(wrong.0, Some(1));
+    assert_eq!(project.run(&["main.kl"]), wrong);
+}
+
+#[test]
+fn a_cache_that_is_off_or_damaged_does_no_harm() {
+    let project = Project::new("off");
+    project.write("main.kl", "println(\"here\")\n");
+    assert_eq!(
+        project.run_with(Path::new("off"), &["main.kl"]),
+        printed("here\n")
+    );
+    assert_eq!(fs::read_dir(&project.root).expect("project").count(), 1);
+    assert_eq!(project.run(&["main.kl"]), printed("here\n"));
+    for entry in project.entries() {
+        let mut bytes = fs::read(&entry).expect("entry");
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        fs::write(&entry, bytes).expect("entry should write");
+    }
+    assert_eq!(project.run(&["main.kl"]), printed("here\n"));
+    // A place where nothing can be written.
+    let file = project.root.join("main.kl");
+    assert_eq!(project.run_with(&file, &["main.kl"]), printed("here\n"));
+}
+
+/// More files than threads, some of which take longer than others.
+#[test]
+fn files_are_reported_in_their_order() {
+    let project = Project::new("order");
+    let mut checked = String::new();
+    let mut tested = String::new();
+    for index in 10..40 {
+        let slow = if index % 7 == 0 {
+            "import std.http\n"
+        } else {
+            ""
+        };
+        project.write(
+            &format!("t{index}.kl"),
+            &format!(
+                "{slow}@test def works{index}() = assertResult({index})({index})\n\
+                 def later() = {{\n  val unused{index} = 1\n  2\n}}\nprintln(later())\n"
+            ),
+        );
+        checked += &format!("t{index}.kl:unused{index}\n");
+        tested += &format!("t{index}.kl\n  ok    works{index}\n");
+    }
+    tested += "30 passed, 0 failed\n";
+    let places = |errors: &str| -> String {
+        errors
+            .lines()
+            .filter_map(|line| {
+                let (file, message) = line.split_once(':')?;
+                let (_, name) = message.split_once("nothing uses `")?;
+                Some(format!("{file}:{}\n", name.split('`').next()?))
+            })
+            .collect()
+    };
+    for _ in 0..2 {
+        let (code, _, errors) = project.run(&["check", "."]);
+        assert_eq!(code, Some(0), "{errors}");
+        assert_eq!(places(&errors), checked, "{errors}");
+        let (code, output, _) = project.run(&["test", "."]);
+        assert_eq!((code, output.as_str()), (Some(0), tested.as_str()));
+    }
+}
+
+/// The same program gives the same file, byte by byte, in every run.
+#[test]
+fn builds_can_be_repeated() {
+    let project = Project::new("repeat");
+    project.write(
+        "main.kl",
+        "import std.json\nimport std.list\n\
+         def counter(a: Int, b: Int, c: Int, d: Int) = {\n\
+         \x20 mutable w = a\n  mutable x = b\n  mutable y = c\n  mutable z = d\n\
+         \x20 () => { w = w + 1; x = x + w; y = y + x; z = z + y; w + x + y + z }\n}\n\
+         val f = counter(1, 2, 3, 4)\nprintln(f() + f())\nprintln(parse(\"[1, 2]\"))\n",
+    );
+    let off = Path::new("off");
+    for target in [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let build = |name: &str| {
+            let args = ["--target", target, "build", "main.kl", "-o", name];
+            let (code, _, errors) = project.run_with(off, &args);
+            assert_eq!(code, Some(0), "{errors}");
+            fs::read(project.root.join(name)).expect("executable")
+        };
+        let first = build("p");
+        for _ in 0..3 {
+            // The name goes into the signature of a Mach-O file.
+            assert!(build("p") == first, "{target}");
+        }
+    }
+}

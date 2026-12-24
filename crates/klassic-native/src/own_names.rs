@@ -5,7 +5,7 @@
 //! any of them sees it, in the program alone: the library goes on using the
 //! builtin.
 
-use std::collections::{HashMap, HashSet};
+use klassic_span::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use klassic_syntax::{Expr, default_name, default_position};
@@ -30,7 +30,7 @@ pub(crate) fn rename_own_builtins(mut expr: Expr, program: Range<usize>) -> Expr
         .collect();
     let builtins = klassic_types::builtin_names();
     // Each name with its declarations: where, and whether by a `def`.
-    let mut redefined: HashMap<String, Vec<(usize, bool)>> = HashMap::new();
+    let mut redefined: HashMap<String, Vec<(usize, bool)>> = HashMap::default();
     for at in &own {
         let (name, by_def) = match &expressions[*at] {
             Expr::DefDecl { name, .. } => (name, true),
@@ -48,7 +48,7 @@ pub(crate) fn rename_own_builtins(mut expr: Expr, program: Range<usize>) -> Expr
                 .push((*at, by_def));
         }
     }
-    let nothing_local = HashSet::new();
+    let nothing_local = HashSet::default();
     for (name, declarations) in redefined {
         let renamed = |at: usize| format!("{name}{OWN}{at}");
         for at in &own {

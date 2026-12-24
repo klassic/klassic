@@ -118,6 +118,12 @@ otherwise.
   functions and lines took its time and allocated its memory.
 - **Targets:** Linux on arm64.
 
+- **Builds:** a program that has not changed is not compiled again; what was
+  built is kept in the user's cache directory (`KLASSIC_CACHE=off` switches this
+  off). `klassic check` and `klassic test` work on several files at once. Large
+  programs compile in about half the time, small ones that import a large
+  module such as `std.http` in less than a fifth. The same program gives the same
+  file in every build.
 - **Speed:** loops that only compute, without calls or new objects, keep their
   variables in registers. Loops over arrays run up to three times as fast.
   `sort`, `sortBy` and `sortWith` of lists take a tenth of the time, `distinct`,
@@ -148,6 +154,10 @@ otherwise.
   begin with an empty list, writes to a `mutable` from a function passed on,
   variables, types and extension methods of one name in two modules, and a
   function inside another one with the name of an imported one.
+- A loop that only computes, with a `mutable last: Int? = i` inside, left wrong
+  numbers in its other variables.
+- `foldLeft` works out the list before the value it starts with, as it is
+  written. It used to be the other way round.
 - `y[i]` printed nothing, or gave no error out of range, when `y` was a list made
   out of `m.get(k)`, and a value that was null matched `case []`.
 - An empty collection or a `None` works as a key or an element beside others:

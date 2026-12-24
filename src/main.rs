@@ -22,6 +22,7 @@ mod coverage;
 mod dap;
 mod debug;
 mod doc;
+mod in_order;
 mod json;
 mod lsp;
 mod modules;
@@ -38,12 +39,13 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::process::ExitCode;
 
+use cache::{Cache, Wanted};
 use cli::{
     ExecutionConfig, ParsedCommand, RunAction, parse_command_line, render_command_line_error,
 };
 use klassic_native::{
     GcLargePages, GenerationalBackendConfig, NativeCompilerConfig, NativeTarget, REPL_SOURCE,
-    UserModuleSource, compile_source_with_prelude_and_modules_for_target,
+    UserModuleSource, compile_program, compile_source_with_prelude_and_modules_for_target,
     compile_source_with_prelude_and_modules_typed,
 };
 use std::path::{Path, PathBuf};
@@ -248,19 +250,14 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 return Err(1);
             };
             let user_modules = user_modules_for(&input, &text)?;
-            let bytes = match compile_source_with_prelude_and_modules_for_target(
+            let bytes = compile_or_find(
+                Wanted::Executable,
                 &input.display().to_string(),
-                STDLIB_PRELUDE,
                 &text,
                 &user_modules,
                 native_config(target),
-            ) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    eprintln!("{error}");
-                    return Err(1);
-                }
-            };
+            )
+            .report()?;
             write_executable_output(&output, &bytes)
         }
         RunAction::EvaluateExpression(expression) => {
@@ -276,12 +273,14 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             let target = run_target(&command.config)?;
             let text = read_program(&path)?;
             let user_modules = user_modules_for(&path, &text)?;
-            let bytes = compile_and_report(
+            let bytes = compile_or_find(
+                Wanted::Executable,
                 &path.display().to_string(),
                 &text,
                 &user_modules,
                 native_config(target),
-            )?;
+            )
+            .report()?;
             run_executable(&bytes, &command.script_args, false).and_then(exit_status)
         }
         RunAction::DebugFile { path, debugger } => {
@@ -408,12 +407,16 @@ fn find_user_modules(path: &Path, text: &str) -> Result<Vec<UserModuleSource>, S
 }
 
 fn read_program(path: &Path) -> Result<String, u8> {
+    load_program(path).map_err(|error| {
+        eprintln!("{error}");
+        1
+    })
+}
+
+fn load_program(path: &Path) -> Result<String, String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(strip_shebang(text)),
-        Err(error) => {
-            eprintln!("{}: {error}", path.display());
-            Err(1)
-        }
+        Err(error) => Err(format!("{}: {error}", path.display())),
     }
 }
 
@@ -453,6 +456,72 @@ fn compile_and_report(
         eprintln!("{error}");
         1
     })
+}
+
+/// What building a program led to, with nothing said about it yet.
+struct Compiled {
+    executable: Result<Vec<u8>, String>,
+    warnings: String,
+}
+
+impl Compiled {
+    fn failed(error: String) -> Self {
+        Self {
+            executable: Err(error),
+            warnings: String::new(),
+        }
+    }
+
+    /// The executable, with the warnings or the errors on standard error.
+    fn report(self) -> Result<Vec<u8>, u8> {
+        eprint!("{}", self.warnings);
+        self.executable.map_err(|error| {
+            eprintln!("{error}");
+            1
+        })
+    }
+}
+
+/// Compile a program, unless an earlier run has built the very same one.
+fn compile_or_find(
+    wanted: Wanted,
+    name: &str,
+    text: &str,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+) -> Compiled {
+    static CACHE: std::sync::OnceLock<Option<Cache>> = std::sync::OnceLock::new();
+    // The report about trusted proofs is written while compiling.
+    let cache = CACHE
+        .get_or_init(Cache::open)
+        .as_ref()
+        .filter(|_| !config.warn_trust);
+    let key = cache.map(|cache| cache.key(wanted, name, text, user_modules, &config));
+    if let (Some(cache), Some(key)) = (cache, &key)
+        && let Some(built) = cache.find(key)
+    {
+        return Compiled {
+            executable: Ok(built.executable),
+            warnings: built.warnings,
+        };
+    }
+    let (result, warnings) = compile_program(name, STDLIB_PRELUDE, text, user_modules, config);
+    let warnings: String = warnings
+        .iter()
+        .map(|warning| format!("{warning}\n"))
+        .collect();
+    let executable = match (result, wanted) {
+        (Ok(bytes), Wanted::Executable) => Ok(bytes),
+        (Ok(_), Wanted::Problems) => Ok(Vec::new()),
+        (Err(error), _) => Err(error.to_string()),
+    };
+    if let (Some(cache), Some(key), Ok(bytes)) = (cache, &key, &executable) {
+        cache.keep(key, bytes, &warnings);
+    }
+    Compiled {
+        executable,
+        warnings,
+    }
 }
 
 /// Distinguishes temporary executables written by this process.

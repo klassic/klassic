@@ -3,7 +3,7 @@
 //! A program that says so gets an extension method `copy` for its records,
 //! with the fields as parameters and those of the receiver as their defaults.
 
-use std::collections::HashSet;
+use klassic_span::collections::HashSet;
 
 use klassic_span::SourceFile;
 use klassic_syntax::{Expr, RecordField, parse_source};
@@ -12,8 +12,8 @@ use klassic_syntax::{Expr, RecordField, parse_source};
 /// be meant for. `offset` is `UserSourceView::end`, so that the positions in
 /// what is declared here are its own.
 pub(crate) fn declare_copies(mut expr: Expr, offset: usize) -> Expr {
-    let mut named = HashSet::new();
-    let mut own = HashSet::new();
+    let mut named = HashSet::default();
+    let mut own = HashSet::default();
     collect(&mut expr, &mut named, &mut own);
     if named.is_empty() {
         return expr;
