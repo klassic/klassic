@@ -375,7 +375,7 @@ impl<'a> Workspace<'a> {
                 let class = names
                     .iter()
                     .find(|class| class.kind == NameKind::TypeClass && Some(&*class.name) == owner)
-                    .map(&own)
+                    .map(own)
                     .or_else(|| self.imported(unit, owner?, true))?;
                 let methods = class.unit.names.names.iter();
                 let method = methods.clone().find(|method| {
