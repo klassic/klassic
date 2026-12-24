@@ -4,44 +4,129 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use klassic_native::notes_for;
+use klassic_native::{UserModuleSource, notes_for};
+use klassic_runtime::STDLIB_MODULES;
 use klassic_span::{SourceFile, Span};
 use klassic_syntax::{Expr, is_default_name, parse_source};
 use klassic_types::TypeNote;
 
 use crate::project::source_files;
+use crate::reference;
 use crate::{STDLIB_PRELUDE, read_program, user_modules_for};
 
-struct Page {
-    module: String,
+/// A module as others see it.
+pub struct Page {
+    pub module: String,
     /// What the module says about itself.
-    introduction: String,
-    text: String,
+    pub introduction: String,
+    pub entries: Vec<Entry>,
 }
 
-/// Describe the modules among `paths`: on standard output, or in one file
-/// each in `directory`, with an index. Files that are no modules have nobody
-/// who would import them and are passed over.
-pub fn doc(paths: &[PathBuf], directory: Option<&Path>) -> Result<(), u8> {
-    let mut pages = Vec::new();
-    let mut failed = false;
-    for path in source_files(paths)? {
-        match page_of(&path) {
-            Ok(page) => pages.extend(page),
-            Err(_) => failed = true,
+/// What a module declares.
+pub struct Entry {
+    pub section: Section,
+    pub name: String,
+    /// The declaration without its body.
+    pub code: String,
+    /// The comment above it.
+    pub comment: String,
+    /// What to use instead; may be empty.
+    pub deprecated: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Section {
+    Types,
+    Values,
+    Functions,
+    /// Of values of this type.
+    Methods(String),
+}
+
+impl Page {
+    /// The entries in the order they are shown in, each kind together.
+    pub fn sections(&self) -> Vec<(&Section, Vec<&Entry>)> {
+        let mut sections = vec![
+            (&Section::Types, Vec::new()),
+            (&Section::Values, Vec::new()),
+            (&Section::Functions, Vec::new()),
+        ];
+        for entry in &self.entries {
+            match sections
+                .iter_mut()
+                .find(|(section, _)| **section == entry.section)
+            {
+                Some((_, entries)) => entries.push(entry),
+                None => sections.push((&entry.section, vec![entry])),
+            }
         }
+        sections.retain(|(_, entries)| !entries.is_empty());
+        sections
     }
+
+    pub fn markdown(&self) -> String {
+        let mut page = format!("# {}\n", self.module);
+        if !self.introduction.is_empty() {
+            let _ = write!(page, "\n{}\n", self.introduction);
+        }
+        for (section, entries) in self.sections() {
+            let title = match section {
+                Section::Types => "Types".to_owned(),
+                Section::Values => "Values".to_owned(),
+                Section::Functions => "Functions".to_owned(),
+                Section::Methods(receiver) => format!("Methods of `{receiver}`"),
+            };
+            let _ = write!(page, "\n## {title}\n");
+            for entry in entries {
+                let _ = write!(
+                    page,
+                    "\n### {}\n\n```klassic\n{}\n```\n",
+                    entry.name, entry.code
+                );
+                if !entry.comment.is_empty() {
+                    let _ = write!(page, "\n{}\n", entry.comment);
+                }
+                if let Some(message) = &entry.deprecated {
+                    let colon = if message.is_empty() { "" } else { ": " };
+                    let _ = write!(page, "\n**Deprecated**{colon}{message}\n");
+                }
+            }
+        }
+        page
+    }
+}
+
+/// How `klassic doc` shows the modules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// On standard output.
+    Whole,
+    /// The same with one line for each declaration.
+    Brief,
+    /// A file for each in this directory, with an index.
+    Files(PathBuf),
+}
+
+/// Describe the modules among `paths`, which can also name modules of the
+/// standard library. Files that are no modules have nobody who would import
+/// them and are passed over.
+pub fn doc(paths: &[PathBuf], form: &Form) -> Result<(), u8> {
+    let (mut pages, failed) = pages_of(paths)?;
     if pages.is_empty() && !failed {
         eprintln!("error: no modules found; a module begins with `module <name>`");
         return Err(1);
     }
     pages.sort_by(|a, b| a.module.cmp(&b.module));
-    match directory {
-        None => {
-            let texts: Vec<&str> = pages.iter().map(|page| page.text.as_str()).collect();
+    match form {
+        Form::Whole => {
+            let texts: Vec<String> = pages.iter().map(Page::markdown).collect();
             print!("{}", texts.join("\n"));
         }
-        Some(directory) => write_pages(&pages, directory).map_err(|error| {
+        Form::Brief => {
+            let texts: Vec<String> = pages.iter().map(reference::brief).collect();
+            print!("{}", texts.join("\n"));
+        }
+        Form::Files(directory) => write_pages(&pages, directory).map_err(|error| {
             eprintln!("{}: {error}", directory.display());
             1
         })?,
@@ -49,12 +134,34 @@ pub fn doc(paths: &[PathBuf], directory: Option<&Path>) -> Result<(), u8> {
     if failed { Err(1) } else { Ok(()) }
 }
 
+/// The pages of the modules among `paths`, and whether there were mistakes in
+/// some files, which are reported and left out.
+pub fn pages_of(paths: &[PathBuf]) -> Result<(Vec<Page>, bool), u8> {
+    let mut pages = Vec::new();
+    let mut files = Vec::new();
+    for path in paths {
+        // A directory called `std.list` goes before the module.
+        match reference::page(&path.to_string_lossy()).filter(|_| !path.exists()) {
+            Some(page) => pages.push(page),
+            None => files.push(path.clone()),
+        }
+    }
+    let mut failed = false;
+    for path in source_files(&files)? {
+        match page_of(&path) {
+            Ok(page) => pages.extend(page),
+            Err(_) => failed = true,
+        }
+    }
+    Ok((pages, failed))
+}
+
 fn write_pages(pages: &[Page], directory: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(directory)?;
     let mut index = String::from("# Modules\n\n");
     for page in pages {
         let module = &page.module;
-        std::fs::write(directory.join(format!("{module}.md")), &page.text)?;
+        std::fs::write(directory.join(format!("{module}.md")), page.markdown())?;
         let _ = write!(index, "- [{module}]({module}.md)");
         let about = first_sentence(&page.introduction);
         if !about.is_empty() {
@@ -65,13 +172,35 @@ fn write_pages(pages: &[Page], directory: &Path) -> std::io::Result<()> {
     std::fs::write(directory.join("index.md"), index)
 }
 
-fn first_sentence(text: &str) -> String {
+pub fn first_sentence(text: &str) -> String {
     let paragraph = text.split("\n\n").next().unwrap_or_default();
     let line = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
     match line.find(". ") {
         Some(end) => line[..=end].to_owned(),
         None => line,
     }
+}
+
+/// The text and the syntax of a module of the standard library.
+fn library_module(module: &str) -> Option<(&'static str, Expr)> {
+    let known = STDLIB_MODULES.iter().find(|known| known.path == module)?;
+    let source = SourceFile::new(known.path, known.source);
+    Some((known.source, parse_source(&source).ok()?))
+}
+
+/// The page of a module of the standard library.
+pub fn library_page(module: &str) -> Option<Page> {
+    let (text, program) = library_module(module)?;
+    page_from(text, program, &[])
+}
+
+/// What the page of a module of the standard library begins with. Finding out
+/// the types for the rest takes much longer.
+pub fn library_introduction(module: &str) -> Option<String> {
+    let (text, program) = library_module(module)?;
+    let items = top_level(program);
+    let (_, _, header) = module_header(&items)?;
+    Some(introduction_of(text, &items, header))
 }
 
 /// The page of the module in `path`, if it is one.
@@ -82,33 +211,24 @@ fn page_of(path: &Path) -> Result<Option<Page>, u8> {
         eprintln!("{}", error.render_with_excerpt(&source));
         1
     })?;
-    let items = match program {
-        Expr::Block { expressions, .. } => expressions,
-        single => vec![single],
-    };
-    let Some((module, private, header)) = items.iter().find_map(|item| match item {
-        Expr::ModuleHeader {
-            name,
-            private,
-            span,
-        } if !name.is_empty() => Some((name.clone(), private, *span)),
-        _ => None,
-    }) else {
-        return Ok(None);
-    };
     let modules = user_modules_for(path, &text)?;
-    let notes = notes_for(STDLIB_PRELUDE, &text, &modules, None).types;
+    Ok(page_from(&text, program, &modules))
+}
 
-    let mut types = String::new();
-    let mut values = String::new();
-    let mut functions = String::new();
-    let mut methods: Vec<(String, String)> = Vec::new();
+/// The page of the module `program`, whose source is `text`.
+fn page_from(text: &str, program: Expr, modules: &[UserModuleSource]) -> Option<Page> {
+    let items = top_level(program);
+    let (module, private, header) = module_header(&items)?;
+    let notes = notes_for(STDLIB_PRELUDE, text, modules, None).types;
+
+    let mut entries = Vec::new();
     for item in &items {
         match item {
             Expr::RecordDeclaration { name, span, .. }
             | Expr::EnumDeclaration { name, span, .. }
             | Expr::TypeClassDeclaration { name, span, .. } => {
-                entry(&mut types, name, &text[span.start..span.end], &text, *span);
+                let code = &text[span.start..span.end];
+                entries.push(entry(Section::Types, name, code, text, *span));
             }
             Expr::VarDecl {
                 name,
@@ -126,72 +246,72 @@ fn page_of(path: &Path) -> Result<Option<Page>, u8> {
                     Some(ty) => format!("{keyword} {name}: {ty}"),
                     None => format!("{keyword} {name}"),
                 };
-                entry(&mut values, name, &code, &text, *span);
+                entries.push(entry(Section::Values, name, &code, text, *span));
             }
             Expr::DefDecl { name, .. } if !private.contains(name) => {
-                function(&mut functions, item, &text, &notes);
+                entries.extend(function(Section::Functions, item, text, &notes));
             }
             Expr::TheoremDeclaration { name, body, .. } => {
-                let code = declaration(&text, item.span(), body.span());
-                entry(&mut functions, name, code, &text, item.span());
+                let code = declaration(text, item.span(), body.span());
+                entries.push(entry(Section::Functions, name, code, text, item.span()));
             }
             Expr::AxiomDeclaration { name, span, .. } => {
                 let code = &text[span.start..span.end];
-                entry(&mut functions, name, code, &text, *span);
+                entries.push(entry(Section::Functions, name, code, text, *span));
             }
             Expr::ExtensionDeclaration {
                 receiver_type,
-                methods: declared,
+                methods,
                 ..
             } => {
                 let receiver = &text[receiver_type.span.start..receiver_type.span.end];
-                let place = match methods.iter().position(|(known, _)| known == receiver) {
-                    Some(place) => place,
-                    None => {
-                        methods.push((receiver.to_owned(), String::new()));
-                        methods.len() - 1
-                    }
-                };
-                for method in declared {
-                    function(&mut methods[place].1, method, &text, &notes);
+                for method in methods {
+                    let section = Section::Methods(receiver.to_owned());
+                    entries.extend(function(section, method, text, &notes));
                 }
             }
             _ => {}
         }
     }
 
+    Some(Page {
+        introduction: introduction_of(text, &items, header),
+        module: module.to_owned(),
+        entries,
+    })
+}
+
+fn top_level(program: Expr) -> Vec<Expr> {
+    match program {
+        Expr::Block { expressions, .. } => expressions,
+        single => vec![single],
+    }
+}
+
+/// The name of the module, its private names, and where that is written.
+fn module_header(items: &[Expr]) -> Option<(&str, &[String], Span)> {
+    items.iter().find_map(|item| match item {
+        Expr::ModuleHeader {
+            name,
+            private,
+            span,
+        } if !name.is_empty() => Some((name.as_str(), private.as_slice(), *span)),
+        _ => None,
+    })
+}
+
+/// The comment between the header of a module and its first declaration.
+fn introduction_of(text: &str, items: &[Expr], header: Span) -> String {
     let first = items
         .iter()
         .filter(|item| !matches!(item, Expr::Import { .. }))
         .map(Expr::span)
         .find(|span| span.start >= header.end)
         .map_or(text.len(), |span| span.start);
-    let introduction = introduction(&text[header.end..first]);
-    let mut page = format!("# {module}\n");
-    if !introduction.is_empty() {
-        let _ = write!(page, "\n{introduction}\n");
-    }
-    let sections = [
-        ("Types".to_owned(), types),
-        ("Values".to_owned(), values),
-        ("Functions".to_owned(), functions),
-    ];
-    let methods = methods
-        .into_iter()
-        .map(|(receiver, text)| (format!("Methods of `{receiver}`"), text));
-    for (title, entries) in sections.into_iter().chain(methods) {
-        if !entries.is_empty() {
-            let _ = write!(page, "\n## {title}\n{entries}");
-        }
-    }
-    Ok(Some(Page {
-        module,
-        introduction,
-        text: page,
-    }))
+    introduction(&text[header.end..first])
 }
 
-fn function(section: &mut String, item: &Expr, text: &str, notes: &[TypeNote]) {
+fn function(section: Section, item: &Expr, text: &str, notes: &[TypeNote]) -> Option<Entry> {
     let Expr::DefDecl {
         name,
         param_annotations,
@@ -203,21 +323,20 @@ fn function(section: &mut String, item: &Expr, text: &str, notes: &[TypeNote]) {
         ..
     } = item
     else {
-        return;
+        return None;
     };
     if is_default_name(name) {
-        return;
+        return None;
     }
     let mut code = declaration(text, *span, body.span()).to_owned();
     let is_typed = return_annotation.is_some() && param_annotations.iter().all(Option::is_some);
     if !is_typed && let Some(ty) = noted(notes, *span) {
         let _ = write!(code, "\n// {ty}");
     }
-    entry(section, name, &code, text, *span);
-    if let Some(message) = deprecated {
-        let colon = if message.is_empty() { "" } else { ": " };
-        let _ = write!(section, "\n**Deprecated**{colon}{message}\n");
-    }
+    Some(Entry {
+        deprecated: deprecated.clone(),
+        ..entry(section, name, &code, text, *span)
+    })
 }
 
 /// A declaration without the `=` and the body behind it.
@@ -234,11 +353,13 @@ fn noted(notes: &[TypeNote], declaration: Span) -> Option<&str> {
         .map(|note| note.ty.as_str())
 }
 
-fn entry(section: &mut String, name: &str, code: &str, text: &str, declaration: Span) {
-    let _ = write!(section, "\n### {name}\n\n```klassic\n{code}\n```\n");
-    let comment = comment_above(text, declaration.start);
-    if !comment.is_empty() {
-        let _ = write!(section, "\n{comment}\n");
+fn entry(section: Section, name: &str, code: &str, text: &str, declaration: Span) -> Entry {
+    Entry {
+        section,
+        name: name.to_owned(),
+        code: code.to_owned(),
+        comment: comment_above(text, declaration.start),
+        deprecated: None,
     }
 }
 

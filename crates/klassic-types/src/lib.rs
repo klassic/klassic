@@ -522,6 +522,7 @@ mod check_order;
 mod checked;
 pub use checked::{CheckedProgram, ResolvedDispatch};
 mod enum_schemas;
+mod habits;
 use enum_schemas::EnumSchemas;
 mod isolated;
 mod method_calls;
@@ -6181,6 +6182,17 @@ impl TypeChecker {
         if !import.is_empty() {
             return import;
         }
+        if self.record_schemas.contains_key(name) {
+            return format!("; a record is made by `#{name}(...)`");
+        }
+        if let Some(schema) = self.enum_schemas.by_name.get(name)
+            && let Some((variant, _)) = schema.variants.first()
+        {
+            return format!("; a case of an enum stands alone: `{variant}`");
+        }
+        if let Some(instead) = habits::variable(name) {
+            return format!("; {instead}");
+        }
         let known = self
             .scopes
             .iter()
@@ -6191,12 +6203,17 @@ impl TypeChecker {
 
     /// The same for a method or a field of a `target`.
     fn member_hint(&mut self, target: &Type, field: &str) -> String {
+        let resolved = self.resolve(target);
+        if let Some(instead) = habits::member(&resolved, field)
+            && stdlib_module_extending(&display_type(&resolved), field).is_none()
+        {
+            return format!("; {instead}");
+        }
         let mut known: Vec<String> = BUILTIN_METHODS
             .iter()
             .filter(|method| self.builtin_value_method_type(target, method).is_some())
             .map(|method| method.to_string())
             .collect();
-        let resolved = self.resolve(target);
         known.extend(extension_methods_of(&resolved));
         if let Type::Record(name, _) | Type::Named(name) = &resolved
             && let Some(schema) = self.record_schemas.get(name)
@@ -8146,10 +8163,15 @@ const BUILTIN_METHODS: &[&str] = &[
 /// Which modules of the standard library an undefined name may be missing from.
 fn import_hint(name: &str) -> String {
     let function = format!("\ndef {name}(");
+    let generic = format!("\ndef {name}<");
     let variant = format!("\n  case {name}(");
     let modules: Vec<String> = klassic_runtime::STDLIB_MODULES
         .iter()
-        .filter(|module| module.source.contains(&function) || module.source.contains(&variant))
+        .filter(|module| {
+            [&function, &generic, &variant]
+                .iter()
+                .any(|declaration| module.source.contains(declaration.as_str()))
+        })
         .map(|module| format!("`import {}`", module.path))
         .take(4)
         .collect();

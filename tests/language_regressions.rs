@@ -1017,7 +1017,9 @@ fn integer_ordering_preserves_adjacent_values_across_float_precision_boundaries(
         },
         Case {
             source: "9007199254740993L > 9007199254740992.0",
-            expect: Expect::Error(":1:1: type mismatch: expected Long, found Double"),
+            expect: Expect::Error(
+                ":1:1: type mismatch: expected Long, found Double; `long(x)` converts",
+            ),
             ..Case::DEFAULT
         },
         Case {
@@ -1336,12 +1338,16 @@ fn record_specs_are_covered_more_directly() {
         },
         Case {
             source: "record Person {\n  name: *\n  age: Int\n}\nval p = #Person(\"Hoge\", 1.0)",
-            expect: Expect::Error(":5:25: type mismatch: expected Int, found Double"),
+            expect: Expect::Error(
+                ":5:25: type mismatch: expected Int, found Double; `int(x)` converts",
+            ),
             ..Case::DEFAULT
         },
         Case {
             source: "record Tuple<'a, 'b> {\n  _1: 'a\n  _2: 'b\n}\nval t = #Tuple(1, 2)\nval k: Double = t._1",
-            expect: Expect::Error(":6:17: type mismatch: expected Double, found Int"),
+            expect: Expect::Error(
+                ":6:17: type mismatch: expected Double, found Int; `double(x)` converts",
+            ),
             ..Case::DEFAULT
         },
         Case {
@@ -1666,12 +1672,16 @@ fn typechecker_specs_are_covered_more_directly() {
         },
         Case {
             source: "val a = 1\nval b = 2L\na + b",
-            expect: Expect::Error(":3:1: type mismatch: expected Int, found Long"),
+            expect: Expect::Error(
+                ":3:1: type mismatch: expected Int, found Long; `int(x)` converts",
+            ),
             ..Case::DEFAULT
         },
         Case {
             source: "val a = 1\nval b: Long = a\nb",
-            expect: Expect::Error(":2:15: type mismatch: expected Long, found Int"),
+            expect: Expect::Error(
+                ":2:15: type mismatch: expected Long, found Int; `long(x)` converts",
+            ),
             ..Case::DEFAULT
         },
         Case {

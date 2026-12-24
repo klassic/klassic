@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use crate::debug::Debugger;
+use crate::doc::Form;
 use crate::profile::Stacks;
 use klassic_native::{
     GcLargePages, GenerationalBackendConfig, NativeTarget, PlannedTarget, TargetRecognition,
@@ -120,7 +121,21 @@ pub enum RunAction {
     /// `debug --script`: say where the script for debuggers is.
     ShowDebuggerScript,
     /// `check`: report the errors of these files and directories.
-    CheckFiles(Vec<PathBuf>),
+    CheckFiles {
+        paths: Vec<PathBuf>,
+        /// `--json`: as data for other programs.
+        json: bool,
+        /// `--fix`: first make the changes that are sure.
+        fix: bool,
+    },
+    /// `rename`: give what a file calls `old` in a line another name, in every
+    /// file that uses it.
+    Rename {
+        path: PathBuf,
+        line: usize,
+        old: String,
+        new: String,
+    },
     /// `test`: run the `@test` functions of these files and directories.
     TestFiles {
         paths: Vec<PathBuf>,
@@ -153,8 +168,20 @@ pub enum RunAction {
     /// Describe the modules in Markdown.
     DescribeModules {
         paths: Vec<PathBuf>,
-        directory: Option<PathBuf>,
+        form: Form,
     },
+    /// `doc`: name the modules of the standard library.
+    ListModules,
+    /// `doc --search`: look for declarations with these words.
+    SearchModules {
+        words: String,
+        paths: Vec<PathBuf>,
+    },
+    /// `guide`: the language on a few pages.
+    ShowGuide,
+    /// `mcp`: serve the commands to an assistant over standard input and
+    /// output.
+    ServeAssistant,
     /// `lsp`: answer an editor over standard input and output.
     ServeEditor,
     StartRepl,
@@ -170,6 +197,10 @@ impl RunAction {
             self,
             RunAction::FormatFiles { .. }
                 | RunAction::DescribeModules { .. }
+                | RunAction::ListModules
+                | RunAction::SearchModules { .. }
+                | RunAction::ShowGuide
+                | RunAction::ServeAssistant
                 | RunAction::NewProject { .. }
                 | RunAction::FetchPackages(_)
                 | RunAction::AddPackage { .. }
@@ -468,8 +499,36 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         }
         [flag, file_name] if flag == "-f" => RunAction::EvaluateFile(PathBuf::from(file_name)),
         [flag, expression] if flag == "-e" => RunAction::EvaluateExpression(expression.clone()),
-        [command, paths @ ..] if command == "check" && !paths.is_empty() => {
-            RunAction::CheckFiles(paths.iter().map(PathBuf::from).collect())
+        [command, rest @ ..] if command == "check" => {
+            let is_option = |arg: &&String| arg.starts_with("--");
+            let options: Vec<&str> = rest
+                .iter()
+                .take_while(is_option)
+                .map(String::as_str)
+                .collect();
+            let paths = &rest[options.len()..];
+            if paths.is_empty()
+                || paths.iter().any(|path| path.starts_with("--"))
+                || !options
+                    .iter()
+                    .all(|option| ["--json", "--fix"].contains(option))
+            {
+                return Err(CommandLineError::Usage);
+            }
+            RunAction::CheckFiles {
+                paths: paths.iter().map(PathBuf::from).collect(),
+                json: options.contains(&"--json"),
+                fix: options.contains(&"--fix"),
+            }
+        }
+        [command, place, old, new] if command == "rename" => {
+            let (path, line) = place.rsplit_once(':').ok_or(CommandLineError::Usage)?;
+            RunAction::Rename {
+                path: path.into(),
+                line: line.parse().map_err(|_| CommandLineError::Usage)?,
+                old: old.clone(),
+                new: new.clone(),
+            }
         }
         [command, rest @ ..] if command == "test" => {
             let mut paths = rest;
@@ -519,17 +578,32 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 check: false,
             }
         }
+        [command] if command == "guide" => RunAction::ShowGuide,
+        [command] if command == "mcp" => RunAction::ServeAssistant,
+        [command] if command == "doc" => RunAction::ListModules,
+        [command, flag, words, paths @ ..] if command == "doc" && flag == "--search" => {
+            if words.trim().is_empty() || paths.iter().any(|path| path.starts_with('-')) {
+                return Err(CommandLineError::Usage);
+            }
+            RunAction::SearchModules {
+                words: words.clone(),
+                paths: paths.iter().map(PathBuf::from).collect(),
+            }
+        }
         [command, rest @ ..] if command == "doc" => {
-            let (directory, paths) = match rest {
-                [flag, directory, paths @ ..] if flag == "-o" => (Some(directory.into()), paths),
-                paths => (None, paths),
+            let (form, paths) = match rest {
+                [flag, directory, paths @ ..] if flag == "-o" => {
+                    (Form::Files(directory.into()), paths)
+                }
+                [flag, paths @ ..] if flag == "--brief" => (Form::Brief, paths),
+                paths => (Form::Whole, paths),
             };
             if paths.is_empty() || paths.iter().any(|path| path.starts_with('-')) {
                 return Err(CommandLineError::Usage);
             }
             RunAction::DescribeModules {
                 paths: paths.iter().map(PathBuf::from).collect(),
-                directory,
+                form,
             }
         }
         [command] if command == "dap" => RunAction::ServeDebugger(None),
@@ -620,7 +694,8 @@ fn parse_build(arguments: &[String]) -> Option<RunAction> {
                 windowed = true;
                 continue;
             }
-            flag if flag.starts_with('-') => return None,
+            // `-` alone is the standard input.
+            flag if flag.starts_with('-') && flag != "-" => return None,
             file => input.replace(PathBuf::from(file)),
         };
         if earlier.is_some() {
@@ -683,10 +758,12 @@ pub fn usage() -> String {
          build [--windowed] [--icon <picture>] [<fileName>] [-o <output>] | run [-- <args>...] | \
          debug [--with gdb|lldb] <fileName> [<args>...] | \
          profile [--stacks <file>] [--stacks-memory <file>] <fileName> [<args>...] | \
-         check <path>... | test [--name <text>] [--coverage] [<path>...] | \
-         fmt [--check] <path>... | doc [-o <directory>] <path>... | new [--lib] <directory> | \
+         check [--fix] [--json] <path>... | test [--name <text>] [--coverage] [<path>...] | \
+         fmt [--check] <path>... | rename <file>:<line> <name> <new name> | \
+         doc [-o <directory> | --brief] [<path or module>...] | \
+         doc --search <words> [<path>...] | guide | new [--lib] <directory> | \
          add <name> (--git <url> [--version <version> | --rev <rev>] | --path <path>) [--directory <directory>] | \
-         remove <name> | fetch [--locked | --update [<name>...]] | lsp | dap [--with gdb|lldb] | targets)\n\
+         remove <name> | fetch [--locked | --update [<name>...]] | lsp | dap [--with gdb|lldb] | mcp | targets)\n\
      Options:\n\
        --deny-warnings    : reject programs that have warnings\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
@@ -724,13 +801,21 @@ teaches them to a debugger that is started in another way\n\
 its time and allocated its memory; --stacks and --stacks-memory write the calls to a file that \
 programs for flame graphs read\n\
        check <path>...    : report the errors of these files, and of every .kl file \
-in these directories, without running anything\n\
+in these directories, without running anything; with --fix first make the changes that \
+leave no doubt, such as a missing import, with --json report for other programs\n\
+       rename <file>:<line> <name> <new name> : change a name that stands in that line, in every \
+file of the project that means the same thing by it\n\
        test [<path>...]   : run the @test functions of these files and directories \
 (default: the current directory); with --name only those with <text> in their name, with --coverage also say which lines have run\n\
        fmt <path>...      : lay out these files, and every .kl file in these \
 directories, in the standard way; with --check only name the files that would change\n\
        doc <path>...      : describe the modules among these files and directories in \
-Markdown, from their declarations and comments; with -o write a file for each\n\
+Markdown, from their declarations and comments; with -o write a file for each, with --brief give each \
+declaration one line; a module of the standard library goes by its name, `std.list`, and what needs \
+no import by `builtins`; without a path name them all\n\
+       doc --search <words> : the declarations of the standard library, and of <path>..., \
+with all of these words\n\
+       guide              : the language on a few pages, for those who know another one\n\
        new <directory>    : begin a project there: a program, or with --lib a package for others\n\
        build, run         : without a file, the program that klassic.toml names as `main`; \
 it is built as build/<name>\n\
@@ -743,6 +828,8 @@ does not have all of them\n\
        lsp                : serve an editor through the Language Server Protocol\n\
        dap                : let an editor debug .kl files through the Debug Adapter Protocol, with \
 gdb or lldb\n\
+       mcp                : let an AI assistant check, run, test and look things up, through the \
+Model Context Protocol\n\
        targets            : list known native targets and their support status\n\
        --                 : after -e <expression>, separates klassic flags from the arguments \
 of the program (CommandLine#args())\n",
@@ -792,6 +879,7 @@ mod tests {
     use klassic_native::NativeTarget;
 
     use crate::debug::Debugger;
+    use crate::doc::Form;
     use crate::profile::Stacks;
 
     use super::{
@@ -826,8 +914,25 @@ mod tests {
         };
         assert_eq!(
             parse(&["check", "a.kl", "lib"]),
-            Ok(RunAction::CheckFiles(vec!["a.kl".into(), "lib".into()]))
+            Ok(RunAction::CheckFiles {
+                paths: vec!["a.kl".into(), "lib".into()],
+                json: false,
+                fix: false,
+            })
         );
+        assert_eq!(
+            parse(&["check", "--fix", "--json", "a.kl"]),
+            Ok(RunAction::CheckFiles {
+                paths: vec!["a.kl".into()],
+                json: true,
+                fix: true,
+            })
+        );
+        assert_eq!(
+            parse(&["check", "--fix", "--other", "a.kl"]),
+            Err(CommandLineError::Usage)
+        );
+        assert_eq!(parse(&["check", "--fix"]), Err(CommandLineError::Usage));
         assert_eq!(parse(&["check"]), Err(CommandLineError::Usage));
         let tests = |path: &str, name: Option<&str>| {
             Ok(RunAction::TestFiles {
@@ -856,10 +961,30 @@ mod tests {
             parse(&["doc", "-o", "out", "a.kl"]),
             Ok(RunAction::DescribeModules {
                 paths: vec!["a.kl".into()],
-                directory: Some("out".into()),
+                form: Form::Files("out".into()),
             })
         );
-        assert_eq!(parse(&["doc"]), Err(CommandLineError::Usage));
+        assert_eq!(parse(&["doc"]), Ok(RunAction::ListModules));
+        assert_eq!(
+            parse(&["doc", "--search", "read file", "lib"]),
+            Ok(RunAction::SearchModules {
+                words: "read file".to_owned(),
+                paths: vec!["lib".into()],
+            })
+        );
+        assert_eq!(
+            parse(&["rename", "lib/a.kl:12", "x", "y"]),
+            Ok(RunAction::Rename {
+                path: "lib/a.kl".into(),
+                line: 12,
+                old: "x".to_owned(),
+                new: "y".to_owned(),
+            })
+        );
+        assert_eq!(
+            parse(&["rename", "lib/a.kl", "x", "y"]),
+            Err(CommandLineError::Usage)
+        );
         assert_eq!(parse(&["doc", "-o", "out"]), Err(CommandLineError::Usage));
         assert_eq!(
             parse(&["test", "a.kl", "--name", "add"]),

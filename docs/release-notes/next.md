@@ -40,8 +40,30 @@ application on macOS.
 - `std.array`: `insertAt`, `removeAt`, `clear`.
 - `extern` functions without a library call the address they are given.
 
+## Added
+
+- Klassic works with AI assistants: there are plugins for Claude Code, Codex and
+  Antigravity, and `klassic mcp` serves every other assistant that speaks the Model
+  Context Protocol. It checks, fixes, runs and tests programs, renames, and looks
+  the library up. See "AI Assistants" in the Book.
+- `klassic check --fix` adds missing imports, corrects misspelled names and removes
+  unused imports. `klassic check --json` prints problems, and how to fix them, as
+  data.
+- `klassic rename main.kl:3 old new` gives a name another one in the whole project.
+- `klassic guide` prints the language in one page. `klassic doc` lists the modules
+  of the standard library, `doc --brief std.list` shows one with types, and
+  `doc --search "sort by"` finds functions by words.
+
 ## Changed
 
+- **Can break a program:** `string`, `int`, `bool` and other names that types have in
+  other languages are errors in annotations. They were taken for type parameters,
+  so `def f(x: string)` accepted everything. Declared, as in `def f<text>(x: text)`,
+  they still work.
+- Errors say what to write instead of what other languages have: `let x = 1`,
+  `for x in xs`, `c ? a : b`, `x => x + 1`, `List[Int]`, `len(xs)` and many
+  more. A mismatch of numeric types names the conversion.
+- New warnings: `"${x}"` where `x` is a variable, and a `main` that nothing calls.
 - Numbers, booleans and characters in lists, maps, sets, tuples, records and
   enums no longer take an object each: a list of 6 million `Int`s is built in
   0.8 seconds instead of 2, and a map of 1.2 million items in 1.5 instead of

@@ -122,6 +122,10 @@ impl Project {
             .ok_or_else(|| format!("there is no {MANIFEST} here or in a directory above"))
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Where the modules of the project itself are.
     pub fn modules(&self) -> PathBuf {
         self.root.join(&self.manifest.directory)
