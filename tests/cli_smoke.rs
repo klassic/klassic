@@ -589,7 +589,7 @@ fn runtime_error_names_the_function_the_user_called() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.trim_end(),
-        "<stdlib std.list>:52:52: last: head expects a non-empty list\n  at <expression>:2:1"
+        "<stdlib std.list>:54:52: last: head expects a non-empty list\n  at <expression>:2:1"
     );
 }
 
@@ -627,7 +627,7 @@ fn runtime_error_through_wrapper_names_innermost_def() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.trim_end(),
-        "<stdlib std.list>:52:52: last: head expects a non-empty list\n  at <expression>:3:1"
+        "<stdlib std.list>:54:52: last: head expects a non-empty list\n  at <expression>:3:1"
     );
 }
 

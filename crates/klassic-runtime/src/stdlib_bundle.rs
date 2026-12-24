@@ -109,6 +109,7 @@ const STD_HTTP_SOURCE: &str = include_str!("../../../stdlib/std/http.kl");
 const STD_DIR_SOURCE: &str = include_str!("../../../stdlib/std/dir.kl");
 const STD_MAP_SOURCE: &str = include_str!("../../../stdlib/std/map.kl");
 const STD_ARRAY_SOURCE: &str = include_str!("../../../stdlib/std/array.kl");
+const STD_SORTING_SOURCE: &str = include_str!("../../../stdlib/std/sorting.kl");
 const STD_BYTES_SOURCE: &str = include_str!("../../../stdlib/std/bytes.kl");
 const STD_ENCODING_SOURCE: &str = include_str!("../../../stdlib/std/encoding.kl");
 const STD_HASH_SOURCE: &str = include_str!("../../../stdlib/std/hash.kl");
@@ -233,6 +234,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.array",
         diagnostic_name: "<stdlib std.array>",
         source: STD_ARRAY_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.sorting",
+        diagnostic_name: "<stdlib std.sorting>",
+        source: STD_SORTING_SOURCE,
     },
     EmbeddedModule {
         path: "std.bytes",

@@ -107,9 +107,13 @@ otherwise.
 
 - **Speed:** loops that only compute, without calls or new objects, keep their
   variables in registers. Loops over arrays run up to three times as fast.
+  `sort`, `sortBy` and `sortWith` of lists take a tenth of the time, `distinct`,
+  `indent` and `unlines` no longer a time that grows with the square of the size.
 
 ## Fixed
 
+- Comparing tuples, records or enums that hold a list of 100,000s of elements
+  ended the program with a segmentation fault.
 - `[Show_Int]`, `(p, 3)` or `Array#fromList([p])` did not build where the name
   was a `val` with a `record { ... }` of nothing but functions.
 - `cleanup` clauses also run when a run-time error ends the program. They used to

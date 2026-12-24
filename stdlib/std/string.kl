@@ -153,22 +153,18 @@ def capitalize(s: String): String =
 
 // Join a list of strings with newline separators (no trailing newline).
 // Returns "" for an empty list.
-def unlines(xs: List<String>): String =
-  if(isEmpty(xs)) ""
-  else foldLeft(tail(xs))(toString(head(xs)))((acc, x) => acc + "\n" + toString(x))
+def unlines(xs: List<String>): String = join(xs, "\n")
 
 // ---------- indent ----------------------------------------------------------
 
 // Build a string of `n` space characters.
 private def stringSpaces(n: Int): String = "".padStart(n, " ")
 
-// Join a non-empty list of lines with newline separators, prefixing
-// each line with `prefix`.
-private def indentJoinLines(ls: List<String>, prefix: String): String =
-  foldLeft(tail(ls))(prefix + toString(head(ls)))((acc, x) => acc + "\n" + prefix + toString(x))
-
 // Indent every line of `s` by `n` spaces.
-def indent(s: String, n: Int): String = if(s == "") "" else indentJoinLines(split(s, "\n"), stringSpaces(n))
+def indent(s: String, n: Int): String = {
+  val margin = stringSpaces(n)
+  if(s == "") "" else margin + join(split(s, "\n"), "\n" + margin)
+}
 
 // ---------- stripPrefix / stripSuffix ---------------------------------------
 

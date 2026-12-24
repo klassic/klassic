@@ -1,5 +1,7 @@
 module std.list
 
+import std.sorting.{sortArray}
+
 // Plain-Klassic list helpers under `std.list`, imported as a module
 // (`import std.list`) or selectively (`import std.list.{range, sum}`).
 
@@ -164,43 +166,25 @@ def foldRight(xs: List<'a>, init: 'b, f: ('a, 'b) => 'b): 'b = foldLeft(reverse(
 
 // ---------- sort / sortBy ---------------------------------------------------
 
-// A stable merge sort.
-
-// Merge two lists sorted by `key` in front of `acc`, reversed. `ys` holds the
-// later elements: of equal keys, the ones in `xs` come first going up.
-private def mergeUpBy(xs, ys, key, acc) =
-  if(isEmpty(xs)) reverseOnto(ys, acc)
-  else if(isEmpty(ys)) reverseOnto(xs, acc)
-  else if(key(head(ys)) < key(head(xs))) mergeUpBy(xs, tail(ys), key, cons(head(ys))(acc))
-  else mergeUpBy(tail(xs), ys, key, cons(head(xs))(acc))
-
-// Sort the first `n` elements of `xs` by the value `key` returns.
-private def sortFirstBy(xs, n, key) =
-  if(n <= 1) take(xs, n)
-  else reverse(mergeUpBy(sortFirstBy(xs, n / 2, key), sortFirstBy(drop(xs, n / 2), n - n / 2, key), key, []))
-
-// The same with a function that says which of two elements comes first.
-private def mergeUpWith(xs, ys, before, acc) =
-  if(isEmpty(xs)) reverseOnto(ys, acc)
-  else if(isEmpty(ys)) reverseOnto(xs, acc)
-  else if(before(head(ys), head(xs))) mergeUpWith(xs, tail(ys), before, cons(head(ys))(acc))
-  else mergeUpWith(tail(xs), ys, before, cons(head(xs))(acc))
-
-private def sortFirstWith(xs, n, before) =
-  if(n <= 1) take(xs, n)
-  else reverse(mergeUpWith(sortFirstWith(xs, n / 2, before), sortFirstWith(drop(xs, n / 2), n - n / 2, before), before, []))
+// The sorting is done in an array, which is much faster than building the
+// lists in between.
 
 // Sort `xs` so that `x` goes in front of `y` where `before(x, y)`:
-// `sortWith(xs, (x, y) => x > y)` is descending.
-def sortWith(xs, before) = sortFirstWith(xs, size(xs), before)
+// `sortWith(xs, (x, y) => x > y)` is descending. Elements neither of which
+// goes first keep their order.
+def sortWith(xs: List<'a>, before: ('a, 'a) => Boolean): List<'a> = {
+  val sorted = Array#fromList(xs)
+  sortArray(sorted, before)
+  Array#toList(sorted)
+}
 
 // Sort in ascending order: numbers, strings, whatever `<` compares. Equal
 // elements keep their order.
-def sort(xs) = sortFirstBy(xs, size(xs), (x) => x)
+def sort(xs) = sortWith(xs, (x, y) => x < y)
 
 // Sort `xs` by the value `key(x)`, ascending. Elements with equal keys keep
 // their order.
-def sortBy(xs, key) = sortFirstBy(xs, size(xs), key)
+def sortBy(xs, key) = sortWith(xs, (x, y) => key(x) < key(y))
 
 // ---------- zip -------------------------------------------------------------
 
@@ -224,13 +208,17 @@ def partition(xs: List<'a>, p: ('a) => Boolean): (List<'a>, List<'a>) =
 
 // ---------- groupBy ---------------------------------------------------------
 
-private def addToGroup(groups: Map<'k, List<'a>>, k: 'k, x: 'a): Map<'k, List<'a>> =
-  if(Map#containsKey(groups, k)) Map#put(groups, k, cons(x)(groups[k]))
-  else Map#put(groups, k, [x])
-
 // The elements of `xs` for each value of `key(x)`, in their order.
-def groupToMap(xs: List<'a>, key: ('a) => 'k): Map<'k, List<'a>> =
-  foldLeft(reverse(xs))(foldLeft(xs)(%[])((acc, x) => Map#put(acc, key(x), [])))((acc, x) => addToGroup(acc, key(x), x))
+def groupToMap(xs: List<'a>, key: ('a) => 'k): Map<'k, List<'a>> = {
+  mutable groups: Map<'k, Array<'a>> = Map#empty()
+  foreach(x in xs) {
+    val k = key(x)
+    val group = Map#get(groups, k)
+    if(group == null) groups = Map#put(groups, k, Array#fromList([x]))
+    else group.push(x)
+  }
+  foldLeft(Map#keys(groups))(Map#empty())((acc, k) => Map#put(acc, k, Array#toList(groups[k])))
+}
 
 // Group elements of `xs` by the value returned by `key(x)`.
 // Returns a list of records { key: K; items: List<V> } in insertion order.

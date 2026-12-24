@@ -1,0 +1,48 @@
+module std.sorting
+
+// The sorting behind `std.array` and `std.list`: a stable merge sort.
+
+// Merge the sorted runs [low, middle) and [middle, high) of `from` into `to`.
+private def mergeRuns(from: Array<'a>, to: Array<'a>, low: Int, middle: Int, high: Int, before: ('a, 'a) => Boolean): Unit = {
+  mutable i = low
+  mutable j = middle
+  mutable k = low
+  while(k < high) {
+    if(i < middle && (j >= high || !before(from[j], from[i]))) {
+      to[k] = from[i]
+      i += 1
+    } else {
+      to[k] = from[j]
+      j += 1
+    }
+    k += 1
+  }
+}
+
+// Sort in place. `before(x, y)` says whether x must come before y; elements
+// neither of which must keep their order.
+def sortArray(a: Array<'a>, before: ('a, 'a) => Boolean): Unit = {
+  val n = Array#size(a)
+  val other = Array#fromList(Array#toList(a))
+  mutable width = 1
+  mutable inOther = false
+  while(width < n) {
+    mutable low = 0
+    while(low < n) {
+      val middle = if(n - low < width) n else low + width
+      val high = if(n - middle < width) n else middle + width
+      if(inOther) mergeRuns(other, a, low, middle, high, before)
+      else mergeRuns(a, other, low, middle, high, before)
+      low = high
+    }
+    inOther = !inOther
+    width = if(width > n / 2) n else width * 2
+  }
+  if(inOther) {
+    mutable i = 0
+    while(i < n) {
+      a[i] = other[i]
+      i += 1
+    }
+  }
+}
