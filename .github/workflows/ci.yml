@@ -1,9 +1,16 @@
 name: CI
 
+# No test reads the Book; docs.yml checks and builds it.
 on:
   pull_request:
+    paths-ignore:
+      - 'docs/book/**'
+      - 'tools/book.py'
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/book/**'
+      - 'tools/book.py'
   workflow_dispatch:
     inputs:
       gc_performance:
