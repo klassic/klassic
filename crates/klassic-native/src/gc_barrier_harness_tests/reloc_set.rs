@@ -4,7 +4,8 @@ use super::{H, Src};
 use crate::X64Runtime;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
-    Counter, emit_collection, emit_object_identity, emit_old_pin_count, emit_scan_budget,
+    Counter, emit_collection, emit_has_object_start, emit_object_identity, emit_old_pin_count,
+    emit_scan_budget,
 };
 use crate::portable_asm::{PortableAsm, Reg as R};
 
@@ -256,4 +257,153 @@ fn thirty_two_old_pages_can_move_in_one_phase() {
             );
         }
     }
+}
+
+/// The header of free storage that a sparse move left is not published as
+/// an object start: a run of dead pages in front of it must end there, also
+/// when a small object lives at the end of the same page. A start published
+/// inside such storage would outlive it, and a later move would take the
+/// middle of an object for the first object of a page.
+#[test]
+fn a_dead_run_stops_before_free_storage_with_a_live_object_behind_it() {
+    const DEAD_PAGES: u32 = 4;
+    const DEAD_FIELD: u32 = 16;
+    const SMALL: u32 = 14;
+
+    fn probe(g: &mut X64Runtime, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 2 * PAGE - HEADER, HOLDER);
+        h.root(HOLDER);
+        for i in 0..=DEAD_PAGES {
+            h.alloc(2, 16, FIRST_SOURCE);
+            h.set_scalar(Src::Raw(FIRST_SOURCE), 1, SCALAR);
+            let field = DEAD_FIELD + 2 * i;
+            h.store(Src::Root(HOLDER), field, Src::Raw(FIRST_SOURCE), true);
+            h.alloc(1, PAGE - 2 * HEADER - 16, FIRST_FILLER);
+            h.store(Src::Root(HOLDER), field + 1, Src::Raw(FIRST_FILLER), true);
+        }
+        collect(&mut h);
+        collect(&mut h);
+        // The last page is nearly empty: it moves and becomes free storage.
+        let last = DEAD_FIELD + 2 * DEAD_PAGES;
+        h.store(Src::Root(HOLDER), last + 1, Src::Null, true);
+        h.alloc(2, PAGE, BOUNDARY);
+        h.root(BOUNDARY);
+        h.report("page", |h| h.load_barriered(Src::Root(HOLDER), last));
+        h.load_barriered(Src::Root(HOLDER), last);
+        h.keep(FIRST_FILLER);
+        h.mark_start();
+        h.drain_marks();
+        collect(&mut h);
+        collect(&mut h);
+        h.report_counter("moved", Counter::OldSparsePagesMovedMax);
+        h.report_counter("free", Counter::OldSparseFree);
+        // The worker promotes a small object to the end of that storage.
+        h.alloc(2, 16, SMALL);
+        h.set_scalar(Src::Raw(SMALL), 1, SCALAR);
+        h.root(SMALL);
+        collect(&mut h);
+        emit_collection(h.g, &h.l);
+        h.g.call_label(h.l.lock);
+        emit_scan_budget(h.g, u64::MAX);
+        h.g.call_label(h.l.worker_cheney);
+        h.g.call_label(h.l.unlock);
+        h.settle();
+        h.g.call_label(h.l.reclaim_all);
+        h.report("small", |h| h.value(Src::Root(SMALL)));
+        // Now the pages in front of it die, and a mark finds them.
+        for field in DEAD_FIELD..last {
+            h.store(Src::Root(HOLDER), field, Src::Null, true);
+        }
+        h.mark_start();
+        h.drain_marks();
+        collect(&mut h);
+        h.report("published", |h| {
+            h.g.load_rbp_slot(R::V0, super::slot_offset(FIRST_FILLER));
+            emit_has_object_start(h.g);
+        });
+        h.report("small_published", |h| {
+            h.value(Src::Root(SMALL));
+            emit_has_object_start(h.g);
+        });
+        h.report_counter("full", Counter::FullCollections);
+    }
+
+    let output = super::observe(super::run_configured(probe, 0, false, true, false));
+    let text = output.text();
+    assert_eq!(output.get("moved"), 1, "{text}");
+    assert_eq!(output.get("free"), 1, "{text}");
+    let distance = output.get("small") - output.get("page");
+    assert!(distance > 0 && distance < PAGE as i64, "{text}");
+    assert_eq!(output.get("full"), 0, "{text}");
+    assert_eq!(output.get("small_published"), 1, "{text}");
+    assert_eq!(output.get("published"), 0, "{text}");
+}
+
+/// Two moves free neighbouring pages, one object fills both, and dies
+/// together with the pages in front of it. The second move's page list still
+/// names the page in the middle of that object: the run of dead pages must
+/// take in the whole object, not end inside it.
+#[test]
+fn a_dead_run_takes_in_an_object_over_pages_that_a_move_left() {
+    const DEAD_PAGES: u32 = 3;
+    const MOVED_PAGES: u32 = 2;
+    const FIELD: u32 = 16;
+    const LARGE: u32 = 14;
+
+    fn probe(g: &mut X64Runtime, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 2 * PAGE - HEADER, HOLDER);
+        h.root(HOLDER);
+        for i in 0..DEAD_PAGES + MOVED_PAGES {
+            h.alloc(2, 16, FIRST_SOURCE);
+            h.set_scalar(Src::Raw(FIRST_SOURCE), 1, SCALAR);
+            let field = FIELD + 2 * i;
+            h.store(Src::Root(HOLDER), field, Src::Raw(FIRST_SOURCE), true);
+            h.alloc(1, PAGE - 2 * HEADER - 16, FIRST_FILLER);
+            h.store(Src::Root(HOLDER), field + 1, Src::Raw(FIRST_FILLER), true);
+        }
+        collect(&mut h);
+        collect(&mut h);
+        h.alloc(2, PAGE, BOUNDARY);
+        h.root(BOUNDARY);
+        let first = FIELD + 2 * DEAD_PAGES;
+        h.report("page", |h| h.load_barriered(Src::Root(HOLDER), first));
+        for i in 0..MOVED_PAGES {
+            h.store(Src::Root(HOLDER), first + 2 * i + 1, Src::Null, true);
+            h.mark_start();
+            h.drain_marks();
+            collect(&mut h);
+            collect(&mut h);
+            h.report_counter(&format!("free{i}"), Counter::OldSparseFree);
+        }
+        h.alloc(2, 2 * PAGE - HEADER, LARGE);
+        h.root(LARGE);
+        h.report("large", |h| h.value(Src::Root(LARGE)));
+        h.report_counter("free", Counter::OldSparseFree);
+        h.pop_root();
+        for field in FIELD..first {
+            h.store(Src::Root(HOLDER), field, Src::Null, true);
+        }
+        h.mark_start();
+        h.drain_marks();
+        collect(&mut h);
+        h.report_counter("run_bytes", Counter::OldRunBytes);
+        h.report_counter("moved_max", Counter::OldSparsePagesMovedMax);
+        h.report_counter("full", Counter::FullCollections);
+    }
+
+    let output = super::observe(super::run_configured(probe, 0, false, true, false));
+    let text = output.text();
+    assert_eq!(output.get("free0"), 1, "{text}");
+    assert_eq!(output.get("free1"), 1, "{text}");
+    assert_eq!(output.get("moved_max"), 1, "{text}");
+    assert_eq!(output.get("large"), output.get("page"), "{text}");
+    assert_eq!(output.get("free"), 0, "{text}");
+    assert_eq!(output.get("full"), 0, "{text}");
+    assert_eq!(
+        output.get("run_bytes"),
+        (u64::from(DEAD_PAGES + MOVED_PAGES) * PAGE) as i64,
+        "{text}"
+    );
 }

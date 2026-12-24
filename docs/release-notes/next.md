@@ -26,6 +26,14 @@
 
 ## Fixed
 
+- The collector could overwrite the end of an object in old memory when a
+  program freed and reused many scattered pages there. It was found by the check
+  at exit (`--gc-verify`), in one of ten runs of a test; a program without the
+  check could have read wrong data or crashed. v0.10.0 and v0.11.0 have the
+  defect.
+- A program whose live data came near half of its heap limit could end with "out
+  of memory" although the data fitted: a full collection could leave tens of
+  megabytes unused between the objects.
 - On Windows every program took 2.2 GB from the system at its start, however
   small it was, so that a few of them at once could fail. It is 0.6 GB now, and
   more only when the program needs it. The default heap is as large there as on

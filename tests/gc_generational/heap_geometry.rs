@@ -154,7 +154,7 @@ fn every_direct_target_builds_at_the_largest_hard_max() {
 fn an_array_of_five_million_strings_survives_old_marking() {
     let run = build_and_run_host(
         "many_gray_objects",
-        &["--gc=generational", "--gc-hard-max=1073741824"],
+        &["--gc=generational", "--gc-log", "--gc-hard-max=1073741824"],
         "val texts: Array<String> = Array#empty()\n\
              mutable i = 0\n\
              while(i < 5000000) { texts.push(\"#{i}\"); i += 1 }\n\
@@ -166,6 +166,15 @@ fn an_array_of_five_million_strings_survives_old_marking() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{stderr}");
     assert_eq!(run.stdout, b"213888890\n");
+    // A full collection leaves gaps no larger than its relocation reserve
+    // (and a last chunk per collector thread). They once took up to 100 MB
+    // of it, depending on how the threads ran: enough to run out of memory.
+    let stats = gc_stats(&stderr);
+    let gaps = stats["reserve_bytes"] + 3 * 8192;
+    assert!(
+        stats["old_lab_tail_bytes"] <= stats["full_collections"] * gaps,
+        "{stats:?}"
+    );
 }
 
 /// Every slot of a large Old array refers to one Young string: more than the
