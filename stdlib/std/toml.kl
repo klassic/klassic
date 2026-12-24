@@ -1,0 +1,587 @@
+module std.toml
+
+import std.bytes.{bytesOf, textOf}
+import std.json
+import std.result.{attempt}
+import std.string.{fromCodePoint}
+
+// TOML 1.0, the format of configuration files. A document is read into the type
+// `Json`, or straight into a value of the program, by the rules of `encode` and
+// `decode` in std.json. Dates and times, which JSON does not have, are texts.
+
+// The value of a document, or a message with the line and column at fault.
+def parseToml(text: String): Result<Json, String> = attempt(() => tomlDocument(text))
+
+// The value of a document, of the type that the place of the call asks for. One
+// that does not fit is a run-time error, as for `decode`.
+def decodeToml(text: String): 'a where JsonForm<'a> = fromJson(tomlDocument(text))
+
+// A document for a value, whose type has to be a record, a map or another that
+// has members.
+def encodeToml(value: 'a): String where JsonForm<'a> = formatToml(toJson(value))
+
+// ---------- reading ---------------------------------------------------------
+
+// The text, and the byte that comes next.
+record TomlInput { text: String; place: Array<Int> }
+
+enum TomlNode {
+  case TomlValue(value: Json)
+  case TomlTable(members: Array<Map<String, TomlNode>>, origin: Array<Int>)
+  case TomlTables(tables: Array<TomlNode>)
+}
+
+// How a table came to be (`origin`): by the way to another one, `a` in `[a.b]`,
+// by its own header, or by a key with dots. Only the first may have a header
+// later.
+private val tomlOnTheWay = 0
+private val tomlByHeader = 1
+private val tomlByKey = 2
+
+private def tomlNewTable(origin: Int): TomlNode = TomlTable(Array#new(1, Map#empty()), Array#new(1, origin))
+
+private def tomlFail(input: #TomlInput, message: String): 'a = {
+  val before = String#byteSlice(input.text, 0, input.place[0])
+  val line = String#byteLastIndexOf(before, "\n") + 1
+  val column = length(String#byteSlice(before, line, String#byteLength(before))) + 1
+  __fail("line #{size(split(before, "\n"))}, column #{column}: #{message}")
+}
+
+private def tomlPeek(input: #TomlInput, ahead: Int): Int = {
+  val i = input.place[0] + ahead
+  if(i < String#byteLength(input.text)) String#byteAt(input.text, i) else -1
+}
+
+private def tomlSkip(input: #TomlInput, count: Int): Unit = {
+  input.place[0] = input.place[0] + count
+}
+
+private def tomlFrom(input: #TomlInput, start: Int): String = String#byteSlice(input.text, start, input.place[0])
+
+private def tomlSpaces(input: #TomlInput): Unit = {
+  while(tomlPeek(input, 0) == 32 || tomlPeek(input, 0) == 9) tomlSkip(input, 1)
+}
+
+// Whether a line ends here, which it does before `\n` and `\r\n`.
+private def tomlAtLineEnd(input: #TomlInput): Boolean = {
+  val c = tomlPeek(input, 0)
+  c == 10 || c == -1 || c == 13 && tomlPeek(input, 1) == 10
+}
+
+private def tomlIsControl(c: Int): Boolean = c >= 0 && c < 32 && c != 9 || c == 127
+
+private def tomlComment(input: #TomlInput): Unit = {
+  if(tomlPeek(input, 0) == 35) {
+    while(!tomlAtLineEnd(input)) {
+      if(tomlIsControl(tomlPeek(input, 0))) tomlFail(input, "a control character in a comment")
+      tomlSkip(input, 1)
+    }
+  }
+}
+
+private def tomlLineEnd(input: #TomlInput): Unit = {
+  tomlSpaces(input)
+  tomlComment(input)
+  if(!tomlAtLineEnd(input)) tomlFail(input, "expected the end of the line")
+  if(tomlPeek(input, 0) == 13) tomlSkip(input, 1)
+  if(tomlPeek(input, 0) == 10) tomlSkip(input, 1)
+}
+
+// Spaces, comments and line ends, between the items of an array.
+private def tomlGap(input: #TomlInput): Unit = {
+  tomlSpaces(input)
+  while(tomlPeek(input, 0) == 35 || tomlPeek(input, 0) != -1 && tomlAtLineEnd(input)) {
+    tomlLineEnd(input)
+    tomlSpaces(input)
+  }
+}
+
+private def tomlDocument(text: String): Json = {
+  val input = #TomlInput(textOf(bytesOf(text)), Array#new(1, if(text.startsWith("\ufeff")) 3 else 0))
+  val root = tomlNewTable(tomlByHeader)
+  mutable current = root
+  tomlGap(input)
+  while(tomlPeek(input, 0) != -1) {
+    if(tomlPeek(input, 0) == 91) {
+      current = tomlHeader(input, root)
+    } else {
+      tomlMember(input, current, 1)
+    }
+    tomlLineEnd(input)
+    tomlGap(input)
+  }
+  tomlFinished(root)
+}
+
+private def tomlFinished(node: TomlNode): Json = node match {
+  case TomlValue(value) => value
+  case TomlTable(members, _) => {
+    mutable finished: Map<String, Json> = Map#empty()
+    foreach((name, member) in members[0]) finished = Map#put(finished, name, tomlFinished(member))
+    JObj(finished)
+  }
+  case TomlTables(tables) => JArr(map(tables.toList())((table) => tomlFinished(table)))
+}
+
+private def tomlHeader(input: #TomlInput, root: TomlNode): TomlNode = {
+  val start = input.place[0]
+  val several = tomlPeek(input, 1) == 91
+  tomlSkip(input, if(several) 2 else 1)
+  tomlSpaces(input)
+  val path = tomlKey(input)
+  if(tomlPeek(input, 0) != 93 || several && tomlPeek(input, 1) != 93) {
+    tomlFail(input, if(several) "expected `]]`" else "expected `]`")
+  }
+  val end = input.place[0] + (if(several) 2 else 1)
+  // What is wrong with the header as a whole is so at its start.
+  input.place[0] = start
+  val name = path[size(path) - 1]
+  val table = tomlWay(input, root, path, tomlOnTheWay)
+  val result = tomlLast(input, table, name, several)
+  input.place[0] = end
+  result
+}
+
+private def tomlLast(input: #TomlInput, table: TomlNode, name: String, several: Boolean): TomlNode = table match {
+  case TomlTable(members, _) =>
+    if(!Map#containsKey(members[0], name)) {
+      val made = tomlNewTable(tomlByHeader)
+      members[0] = Map#put(members[0], name, if(several) TomlTables(Array#new(1, made)) else made)
+      made
+    } else members[0][name] match {
+      case TomlTables(tables) =>
+        if(several) {
+          val made = tomlNewTable(tomlByHeader)
+          tables.push(made)
+          made
+        } else tomlFail(input, "`#{name}` is an array of tables")
+      case TomlTable(inner, origin) =>
+        if(several || origin[0] != tomlOnTheWay) tomlFail(input, "the table `#{name}` is there already")
+        else {
+          origin[0] = tomlByHeader
+          TomlTable(inner, origin)
+        }
+      case TomlValue(_) => tomlFail(input, "`#{name}` has a value already")
+    }
+  case _ => tomlFail(input, "not a table")
+}
+
+// The table `name` in `table`, which is made if it is not there. `origin` says
+// whether a header or a key with dots goes this way.
+private def tomlStep(input: #TomlInput, table: TomlNode, name: String, origin: Int): TomlNode = table match {
+  case TomlTable(members, _) =>
+    if(!Map#containsKey(members[0], name)) {
+      val made = tomlNewTable(origin)
+      members[0] = Map#put(members[0], name, made)
+      made
+    } else members[0][name] match {
+      case TomlTable(inner, before) => {
+        if(origin == tomlByKey) {
+          if(before[0] == tomlByHeader) tomlFail(input, "the table `#{name}` has a header of its own")
+          before[0] = tomlByKey
+        }
+        TomlTable(inner, before)
+      }
+      case TomlTables(tables) =>
+        if(origin == tomlByKey) tomlFail(input, "`#{name}` is an array of tables") else tables[tables.size() - 1]
+      case TomlValue(_) => tomlFail(input, "`#{name}` has a value already")
+    }
+  case _ => tomlFail(input, "not a table")
+}
+
+// The table that all but the last part of `path` lead to.
+private def tomlWay(input: #TomlInput, from: TomlNode, path: List<String>, origin: Int): TomlNode = {
+  if(size(path) > jsonDepthLimit()) tomlFail(input, "nested more than #{jsonDepthLimit()} levels deep")
+  mutable table = from
+  mutable left = path
+  while(size(left) > 1) {
+    table = tomlStep(input, table, head(left), origin)
+    left = tail(left)
+  }
+  table
+}
+
+// `key = value`, put into `table`.
+private def tomlMember(input: #TomlInput, table: TomlNode, depth: Int): Unit = {
+  val start = input.place[0]
+  val path = tomlKey(input)
+  if(tomlPeek(input, 0) != 61) tomlFail(input, "expected `=`")
+  val equals = input.place[0]
+  input.place[0] = start
+  val name = path[size(path) - 1]
+  tomlWay(input, table, path, tomlByKey) match {
+    case TomlTable(members, _) => {
+      if(Map#containsKey(members[0], name)) tomlFail(input, "`#{name}` is there already")
+      input.place[0] = equals + 1
+      tomlSpaces(input)
+      members[0] = Map#put(members[0], name, TomlValue(tomlValueAt(input, depth)))
+    }
+    case _ => tomlFail(input, "not a table")
+  }
+}
+
+private def tomlIsDigit(c: Int): Boolean = 48 <= c && c <= 57
+
+private def tomlIsBare(c: Int): Boolean = tomlIsDigit(c) || 65 <= c && c <= 90 || 97 <= c && c <= 122 || c == 95 || c == 45
+
+// The parts of a key, `a."b c".d`, and the spaces behind it.
+private def tomlKey(input: #TomlInput): List<String> = {
+  val parts: Array<String> = Array#empty()
+  while(true) {
+    val c = tomlPeek(input, 0)
+    if(c == 34 || c == 39) {
+      if(tomlPeek(input, 1) == c && tomlPeek(input, 2) == c) tomlFail(input, "a key has one line")
+      parts.push(tomlString(input, c, false))
+    } else {
+      val start = input.place[0]
+      while(tomlIsBare(tomlPeek(input, 0))) tomlSkip(input, 1)
+      if(input.place[0] == start) tomlFail(input, "expected a key")
+      parts.push(tomlFrom(input, start))
+    }
+    tomlSpaces(input)
+    if(tomlPeek(input, 0) != 46) return parts.toList()
+    tomlSkip(input, 1)
+    tomlSpaces(input)
+  }
+  []
+}
+
+private def tomlValueAt(input: #TomlInput, depth: Int): Json = {
+  val c = tomlPeek(input, 0)
+  if(depth > jsonDepthLimit()) tomlFail(input, "nested more than #{jsonDepthLimit()} levels deep")
+  if(c == 34 || c == 39) JStr(tomlString(input, c, tomlPeek(input, 1) == c && tomlPeek(input, 2) == c))
+  else if(c == 91) tomlArray(input, depth)
+  else if(c == 123) tomlInlineTable(input, depth)
+  else tomlWord(input)
+}
+
+private def tomlArray(input: #TomlInput, depth: Int): Json = {
+  val items: Array<Json> = Array#empty()
+  tomlSkip(input, 1)
+  tomlGap(input)
+  while(tomlPeek(input, 0) != 93) {
+    items.push(tomlValueAt(input, depth + 1))
+    tomlGap(input)
+    if(tomlPeek(input, 0) == 44) {
+      tomlSkip(input, 1)
+      tomlGap(input)
+    } else if(tomlPeek(input, 0) != 93) tomlFail(input, "expected `,` or `]`")
+  }
+  tomlSkip(input, 1)
+  JArr(items.toList())
+}
+
+private def tomlInlineTable(input: #TomlInput, depth: Int): Json = {
+  val table = tomlNewTable(tomlByHeader)
+  tomlSkip(input, 1)
+  tomlSpaces(input)
+  if(tomlPeek(input, 0) != 125) {
+    tomlInlineMember(input, table, depth)
+    while(tomlPeek(input, 0) == 44) {
+      tomlSkip(input, 1)
+      tomlSpaces(input)
+      tomlInlineMember(input, table, depth)
+    }
+  }
+  if(tomlPeek(input, 0) != 125) tomlFail(input, "expected `,` or `}`")
+  tomlSkip(input, 1)
+  tomlFinished(table)
+}
+
+private def tomlInlineMember(input: #TomlInput, table: TomlNode, depth: Int): Unit = {
+  tomlMember(input, table, depth + 1)
+  tomlSpaces(input)
+}
+
+// A text in quotes, `quote` or three of them.
+private def tomlString(input: #TomlInput, quote: Int, several: Boolean): String = {
+  tomlSkip(input, if(several) 3 else 1)
+  if(several) tomlOneLineEnd(input)
+  val pieces: Array<String> = Array#empty()
+  mutable start = input.place[0]
+  while(true) {
+    val c = tomlPeek(input, 0)
+    if(c == quote && !several) {
+      pieces.push(tomlFrom(input, start))
+      tomlSkip(input, 1)
+      return join(pieces.toList(), "")
+    } else if(c == quote && tomlPeek(input, 1) == quote && tomlPeek(input, 2) == quote) {
+      // Up to two quotes may stand right before the three at the end.
+      if(tomlPeek(input, 3) == quote) tomlSkip(input, 1)
+      if(tomlPeek(input, 3) == quote) tomlSkip(input, 1)
+      pieces.push(tomlFrom(input, start))
+      tomlSkip(input, 3)
+      return join(pieces.toList(), "")
+    } else if(c == 92 && quote == 34) {
+      pieces.push(tomlFrom(input, start))
+      pieces.push(tomlEscape(input, several))
+      start = input.place[0]
+    } else if(c == -1 || !several && tomlAtLineEnd(input)) {
+      tomlFail(input, "the text does not end")
+    } else if(tomlIsControl(c) && !tomlAtLineEnd(input)) {
+      tomlFail(input, "a control character in a text")
+    } else {
+      tomlSkip(input, 1)
+    }
+  }
+  ""
+}
+
+private def tomlOneLineEnd(input: #TomlInput): Unit = {
+  if(tomlPeek(input, 0) == 13 && tomlPeek(input, 1) == 10) tomlSkip(input, 2)
+  else if(tomlPeek(input, 0) == 10) tomlSkip(input, 1)
+}
+
+private def tomlEscape(input: #TomlInput, several: Boolean): String = {
+  val c = tomlPeek(input, 1)
+  val simple = if(c == 34) "\"" else if(c == 92) "\\" else if(c == 110) "\n" else if(c == 116) "\t" else if(c == 114) "\r"
+  else if(c == 98) "\u0008" else if(c == 102) "\u000c" else ""
+  if(simple != "") {
+    tomlSkip(input, 2)
+    simple
+  } else if(c == 117 || c == 85) {
+    val count = if(c == 117) 4 else 8
+    mutable code = 0L
+    mutable i = 2
+    while(i < count + 2) {
+      val digit = tomlDigit(tomlPeek(input, i))
+      if(digit >= 16) tomlFail(input, "expected #{count} hexadecimal digits")
+      code = code * 16L + long(digit)
+      i += 1
+    }
+    if(code > 1114111L || 55296L <= code && code <= 57343L) tomlFail(input, "there is no such character")
+    tomlSkip(input, count + 2)
+    fromCodePoint(int(code))
+  } else {
+    // A backslash at the end of a line takes the space up to the next text away.
+    val start = input.place[0]
+    tomlSkip(input, 1)
+    tomlSpaces(input)
+    if(!several || !tomlAtLineEnd(input) || tomlPeek(input, 0) == -1) {
+      input.place[0] = start
+      tomlFail(input, "unknown escape")
+    }
+    while(tomlAtLineEnd(input) && tomlPeek(input, 0) != -1) {
+      tomlOneLineEnd(input)
+      tomlSpaces(input)
+    }
+    ""
+  }
+}
+
+// The value of a digit in any base up to 16; 99 for another character.
+private def tomlDigit(c: Int): Int =
+  if(tomlIsDigit(c)) c - 48 else if(97 <= c && c <= 102) c - 87 else if(65 <= c && c <= 70) c - 55 else 99
+
+// A number, a boolean or a time.
+private def tomlWord(input: #TomlInput): Json = {
+  val start = input.place[0]
+  while(tomlIsBare(tomlPeek(input, 0)) || tomlPeek(input, 0) == 43 || tomlPeek(input, 0) == 46 || tomlPeek(input, 0) == 58) tomlSkip(input, 1)
+  // A date can have its time behind a space.
+  if(input.place[0] - start == 10 && tomlPeek(input, 0) == 32 && tomlIsDigit(tomlPeek(input, 1)) && tomlIsDigit(tomlPeek(input, 2)) && tomlPeek(input, 3) == 58) {
+    tomlSkip(input, 1)
+    while(tomlIsBare(tomlPeek(input, 0)) || tomlPeek(input, 0) == 43 || tomlPeek(input, 0) == 46 || tomlPeek(input, 0) == 58) tomlSkip(input, 1)
+  }
+  val word = tomlFrom(input, start)
+  val value =
+    if(word == "true") JBool(true)
+    else if(word == "false") JBool(false)
+    else if(tomlLooksLikeTime(word)) tomlTime(word)
+    else tomlNumber(word)
+  value match {
+    case JNull => {
+      input.place[0] = start
+      tomlFail(input, if(word == "") "expected a value" else "`#{word}` is not a value")
+    }
+    case _ => value
+  }
+}
+
+private def tomlLooksLikeTime(word: String): Boolean = {
+  val c = if(String#byteLength(word) > 7) String#byteAt(word, 4) else 0
+  c == 45 && tomlIsDigit(String#byteAt(word, 0)) || String#byteLength(word) > 4 && String#byteAt(word, 2) == 58
+}
+
+// The number that the digits of `word` from `i` to `end` make; -1 if one of
+// them is none.
+private def tomlDigits(word: String, i: Int, end: Int): Int = {
+  if(end > String#byteLength(word)) return -1
+  mutable number = 0
+  mutable at = i
+  while(at < end) {
+    if(!tomlIsDigit(String#byteAt(word, at))) return -1
+    number = number * 10 + String#byteAt(word, at) - 48
+    at += 1
+  }
+  number
+}
+
+private def tomlIsByte(word: String, i: Int, wanted: String): Boolean =
+  i < String#byteLength(word) && wanted.contains(String#byteSlice(word, i, i + 1))
+
+private def tomlIsWithin(number: Int, least: Int, most: Int): Boolean = least <= number && number <= most
+
+// JNull if it is not one. The date and the time are divided by `T` in the text.
+private def tomlTime(word: String): Json = {
+  val hasDate = String#byteAt(word, 2) != 58
+  val size = String#byteLength(word)
+  if(hasDate) {
+    val year = tomlDigits(word, 0, 4)
+    val month = tomlDigits(word, 5, 7)
+    val leap = year % 4 == 0 && year % 100 != 0 || year % 400 == 0
+    val days = if(month == 2) (if(leap) 29 else 28) else if(month == 4 || month == 6 || month == 9 || month == 11) 30 else 31
+    if(year < 0 || !tomlIsWithin(month, 1, 12) || !tomlIsByte(word, 7, "-") || !tomlIsWithin(tomlDigits(word, 8, 10), 1, days)) return JNull
+    if(size == 10) return JStr(word)
+    if(!tomlIsByte(word, 10, "Tt ")) return JNull
+  }
+  val at = if(hasDate) 11 else 0
+  if(!tomlIsWithin(tomlDigits(word, at, at + 2), 0, 23) || !tomlIsByte(word, at + 2, ":") ||
+      !tomlIsWithin(tomlDigits(word, at + 3, at + 5), 0, 59) || !tomlIsByte(word, at + 5, ":") ||
+      !tomlIsWithin(tomlDigits(word, at + 6, at + 8), 0, 60)) return JNull
+  mutable end = at + 8
+  if(tomlIsByte(word, end, ".")) {
+    end += 1
+    if(end == size || !tomlIsDigit(String#byteAt(word, end))) return JNull
+    while(end < size && tomlIsDigit(String#byteAt(word, end))) end += 1
+  }
+  val time = String#byteSlice(word, at, end)
+  if(!hasDate) return if(end == size) JStr(word) else JNull
+  val zone = if(tomlIsByte(word, end, "zZ") && size == end + 1) "Z" else String#byteSlice(word, end, size)
+  if(zone != "" && zone != "Z") {
+    if(size != end + 6 || !tomlIsByte(word, end, "+-") || !tomlIsByte(word, end + 3, ":") ||
+        !tomlIsWithin(tomlDigits(word, end + 1, end + 3), 0, 23) || !tomlIsWithin(tomlDigits(word, end + 4, end + 6), 0, 59)) return JNull
+  }
+  JStr(String#byteSlice(word, 0, 10) + "T" + time + zone)
+}
+
+// JNull if it is not one.
+private def tomlNumber(word: String): Json = {
+  val signed = tomlIsByte(word, 0, "+-")
+  val start = if(signed) 1 else 0
+  val size = String#byteLength(word)
+  val rest = String#byteSlice(word, start, size)
+  val negative = word.startsWith("-")
+  if(rest == "inf") return JReal(if(negative) -1.0 / 0.0 else 1.0 / 0.0)
+  if(rest == "nan") return JReal(0.0 / 0.0)
+  if(!signed && (word.startsWith("0x") || word.startsWith("0o") || word.startsWith("0b"))) {
+    return tomlInBase(word, if(word.startsWith("0x")) 16L else if(word.startsWith("0o")) 8L else 2L)
+  }
+  val whole = tomlDigitsEnd(word, start)
+  if(whole < 0 || String#byteAt(word, start) == 48 && whole > start + 1) return JNull
+  mutable end = whole
+  if(tomlIsByte(word, end, ".")) end = tomlDigitsEnd(word, end + 1)
+  if(end > 0 && tomlIsByte(word, end, "eE")) end = tomlDigitsEnd(word, if(tomlIsByte(word, end + 1, "+-")) end + 2 else end + 1)
+  if(end != size) return JNull
+  val plain = replaceAll(if(negative) word else rest, "_", "")
+  if(whole < size) JReal(String#parseDouble(plain)) else if(String#isLong(plain)) JNum(String#parseLong(plain)) else JNull
+}
+
+// The end of digits with single `_` between them; -1 if there are none.
+private def tomlDigitsEnd(word: String, start: Int): Int = {
+  mutable i = start
+  while(i < String#byteLength(word) && (tomlIsDigit(String#byteAt(word, i)) || tomlIsByte(word, i, "_") && i > start && tomlDigits(word, i - 1, i) >= 0 && tomlDigits(word, i + 1, i + 2) >= 0)) {
+    i += 1
+  }
+  if(i == start) -1 else i
+}
+
+private def tomlInBase(word: String, base: Long): Json = {
+  mutable number = 0L
+  mutable i = 2
+  val size = String#byteLength(word)
+  if(size == 2) return JNull
+  while(i < size) {
+    val digit = long(tomlDigit(String#byteAt(word, i)))
+    if(tomlIsByte(word, i, "_")) {
+      if(i == 2 || i + 1 == size || tomlIsByte(word, i + 1, "_")) return JNull
+    } else {
+      if(digit >= base || number > (9223372036854775807L - digit) / base) return JNull
+      number = number * base + digit
+    }
+    i += 1
+  }
+  JNum(number)
+}
+
+// ---------- writing ---------------------------------------------------------
+
+// The document for `value`, which has to be an object. Members that are null are
+// left out; there is no null in TOML.
+def formatToml(value: Json): String = value match {
+  case JObj(members) => {
+    val lines: Array<String> = Array#empty()
+    tomlWriteTable(lines, "", members)
+    if(lines.size() == 0) "" else join(lines.toList(), "\n") + "\n"
+  }
+  case _ => __fail("a TOML document is a table, not #{stringify(value)}")
+}
+
+private def tomlWriteTable(lines: Array<String>, path: String, members: Map<String, Json>): Unit = {
+  foreach((name, member) in members) {
+    if(member != JNull && !tomlIsSection(member)) lines.push(tomlWriteKey(name) + " = " + tomlWrite(member))
+  }
+  foreach((name, member) in members) {
+    val below = if(path == "") tomlWriteKey(name) else path + "." + tomlWriteKey(name)
+    member match {
+      case JObj(inner) => {
+        if(lines.size() > 0) lines.push("")
+        lines.push("[#{below}]")
+        tomlWriteTable(lines, below, inner)
+      }
+      case JArr(tables) => if(tomlIsSection(member)) {
+        foreach(table in tables) {
+          if(lines.size() > 0) lines.push("")
+          lines.push("[[#{below}]]")
+          tomlWriteTable(lines, below, table match {
+            case JObj(inner) => inner
+            case _ => Map#empty()
+          })
+        }
+      }
+      case _ => ()
+    }
+  }
+}
+
+// Whether it gets a header: tables, and arrays of nothing but tables.
+private def tomlIsSection(value: Json): Boolean = value match {
+  case JObj(_) => true
+  case JArr(items) => {
+    foreach(item in items) {
+      item match {
+        case JObj(_) => ()
+        case _ => return false
+      }
+    }
+    size(items) > 0
+  }
+  case _ => false
+}
+
+private def tomlWriteKey(name: String): String = {
+  mutable bare = String#byteLength(name) > 0
+  mutable i = 0
+  while(i < String#byteLength(name)) {
+    if(!tomlIsBare(String#byteAt(name, i))) bare = false
+    i += 1
+  }
+  if(bare) name else tomlQuote(name)
+}
+
+// JSON writes texts as TOML does, but for one character.
+private def tomlQuote(text: String): String = replaceAll(stringify(JStr(text)), "\u007f", "\\u007f")
+
+private def tomlWrite(value: Json): String = value match {
+  case JReal(x) => if(x != x) "nan" else if(x == 1.0 / 0.0) "inf" else if(x == -1.0 / 0.0) "-inf" else toString(x)
+  case JStr(text) => tomlQuote(text)
+  case JArr(items) => "[" + join(map(items)((item) => tomlWrite(item)), ", ") + "]"
+  case JObj(members) => {
+    val parts: Array<String> = Array#empty()
+    foreach((name, member) in members) {
+      if(member != JNull) parts.push(tomlWriteKey(name) + " = " + tomlWrite(member))
+    }
+    if(parts.size() == 0) "{}" else "{ " + join(parts.toList(), ", ") + " }"
+  }
+  case JNull => __fail("an array in TOML cannot hold null")
+  case _ => stringify(value)
+}

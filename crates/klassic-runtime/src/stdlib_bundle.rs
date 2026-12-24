@@ -1,16 +1,5 @@
-//! Embedded sources for the stdlib module namespace.
-//!
-//! All stdlib modules (`std.list`, `std.string`, `std.math`, `std.path`,
-//! `std.option`, `std.result`, `std.json`, `std.time`, `std.test`,
-//! `std.cli`, `std.env`, `std.file`, `std.process`, `std.dir`,
-//! `std.map`, `std.set`) ship in this bundle.
-//!
-//! The evaluator loads each module here as its own translation unit so
-//! the `module std.X` header at the top of every file ends up
-//! populating that module's exports cleanly. The native backends
-//! support `import std.<X>` for all bundled modules; `std.json` is
-//! the only current exception (its `List<Json>` payload fields are
-//! not yet lowerable by the native enum path).
+//! The sources of the standard library, which every `klassic` carries. The
+//! compiler takes the modules that a program imports from here.
 
 /// One embedded stdlib module.
 pub struct EmbeddedModule {
@@ -32,6 +21,7 @@ const STD_PATH_SOURCE: &str = include_str!("../../../stdlib/std/path.kl");
 const STD_OPTION_SOURCE: &str = include_str!("../../../stdlib/std/option.kl");
 const STD_RESULT_SOURCE: &str = include_str!("../../../stdlib/std/result.kl");
 const STD_JSON_SOURCE: &str = include_str!("../../../stdlib/std/json.kl");
+const STD_TOML_SOURCE: &str = include_str!("../../../stdlib/std/toml.kl");
 const STD_TIME_SOURCE: &str = include_str!("../../../stdlib/std/time.kl");
 const STD_TEST_SOURCE: &str = include_str!("../../../stdlib/std/test.kl");
 const STD_CLI_SOURCE: &str = include_str!("../../../stdlib/std/cli.kl");
@@ -188,6 +178,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.json",
         diagnostic_name: "<stdlib std.json>",
         source: STD_JSON_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.toml",
+        diagnostic_name: "<stdlib std.toml>",
+        source: STD_TOML_SOURCE,
     },
     EmbeddedModule {
         path: "std.time",

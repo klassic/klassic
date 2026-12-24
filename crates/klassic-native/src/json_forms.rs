@@ -13,8 +13,6 @@ use crate::source_view::UserSourceView;
 use crate::{is_library_place, mangled_def_name};
 
 const MODULE: &str = "std.json";
-/// The functions that need the class, besides its methods.
-const FUNCTIONS: [&str; 3] = ["encode", "decode", "fromJson"];
 
 /// Types of `std.json` and the language that have an instance by themselves or
 /// if what they hold has one.
@@ -103,8 +101,10 @@ pub(crate) fn declare_json_forms(expr: Expr, view: &UserSourceView) -> Expr {
     let Some(names) = Names::of(expressions, view) else {
         return expr;
     };
-    if !is_used(&expr, &names, view) {
-        return without_forms(expr, &names);
+    let functions = functions(expressions, &names, view);
+    if !is_used(&expr, &functions, &names, view) {
+        let functions = functions.into_iter().map(str::to_owned).collect();
+        return without_forms(expr, &functions, &names);
     }
     let shapes = shapes(expressions, view);
     let chosen = with_forms(&shapes, expressions, &names);
@@ -146,9 +146,36 @@ pub(crate) fn declare_json_forms(expr: Expr, view: &UserSourceView) -> Expr {
     Expr::Block { expressions, span }
 }
 
+/// The functions of the library that need the class: `encode`, `decode`, those of
+/// other formats.
+fn functions<'a>(
+    expressions: &'a [Expr],
+    names: &Names,
+    view: &UserSourceView,
+) -> HashSet<&'a str> {
+    expressions
+        .iter()
+        .filter_map(|each| match each {
+            Expr::DefDecl {
+                name,
+                constraints,
+                span,
+                ..
+            } if is_library_place(view, *span)
+                && constraints
+                    .iter()
+                    .any(|each| each.class_name == names.class) =>
+            {
+                Some(name.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The program without the class, which would be checked with all its instances
 /// for nothing.
-fn without_forms(expr: Expr, names: &Names) -> Expr {
+fn without_forms(expr: Expr, functions: &HashSet<String>, names: &Names) -> Expr {
     let Expr::Block {
         mut expressions,
         span,
@@ -156,7 +183,6 @@ fn without_forms(expr: Expr, names: &Names) -> Expr {
     else {
         return expr;
     };
-    let functions = FUNCTIONS.map(|name| mangled_def_name(MODULE, name));
     expressions.retain(|each| match each {
         Expr::TypeClassDeclaration { name, .. } => *name != names.class,
         Expr::InstanceDeclaration { class_name, .. } => *class_name != names.class,
@@ -168,29 +194,26 @@ fn without_forms(expr: Expr, names: &Names) -> Expr {
 
 /// Whether the program outside of the standard library turns values into JSON
 /// or back.
-fn is_used(expr: &Expr, names: &Names, view: &UserSourceView) -> bool {
-    let mut wanted: HashSet<String> = FUNCTIONS
-        .map(|name| mangled_def_name(MODULE, name))
-        .into_iter()
-        .collect();
+fn is_used(expr: &Expr, functions: &HashSet<&str>, names: &Names, view: &UserSourceView) -> bool {
+    let mut wanted = functions.clone();
     wanted.extend([
-        names.class.clone(),
-        names.to_json.clone(),
-        names.read_json.clone(),
+        names.class.as_str(),
+        names.to_json.as_str(),
+        names.read_json.as_str(),
     ]);
-    fn visit(expr: &Expr, names: &HashSet<String>, view: &UserSourceView) -> bool {
+    fn visit(expr: &Expr, wanted: &HashSet<&str>, view: &UserSourceView) -> bool {
         let known = match expr {
-            Expr::Identifier { name, span } => names.contains(name).then_some(*span),
+            Expr::Identifier { name, span } => wanted.contains(name.as_str()).then_some(*span),
             Expr::InstanceDeclaration {
                 class_name, span, ..
-            } => (names.contains(class_name)).then_some(*span),
+            } => wanted.contains(class_name.as_str()).then_some(*span),
             _ => None,
         };
         if known.is_some_and(|span| !is_library_place(view, span)) {
             return true;
         }
         let mut found = false;
-        expr.for_each_child(&mut |child| found = found || visit(child, names, view));
+        expr.for_each_child(&mut |child| found = found || visit(child, wanted, view));
         found
     }
     visit(expr, &wanted, view)
