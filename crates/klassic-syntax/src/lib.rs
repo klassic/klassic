@@ -2644,7 +2644,7 @@ impl Parser {
                     ));
                 }
             }
-            let (variant_name, variant_span) = self.expect_identifier()?;
+            let (variant_name, mut variant_span) = self.expect_identifier()?;
             // Remembered so a pattern can name this constructor even when the
             // name does not start with an uppercase letter, which is how the
             // pattern parser otherwise tells a constructor from a binding.
@@ -2680,7 +2680,7 @@ impl Parser {
                 }
                 match self.peek().kind {
                     TokenKind::RParen => {
-                        self.bump();
+                        variant_span = variant_span.merge(self.bump().span);
                     }
                     _ => return Err(Diagnostic::parse(self.peek().span, "expected `)`")),
                 }

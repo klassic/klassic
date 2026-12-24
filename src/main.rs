@@ -24,6 +24,8 @@ mod lsp;
 mod modules;
 mod packages;
 mod project;
+mod quick_fixes;
+mod workspace;
 
 use std::fs;
 use std::io::{self, Write};

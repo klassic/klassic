@@ -18,9 +18,19 @@ pub struct FoundModule {
 /// The modules that the program at `path` imports, directly or through others,
 /// each behind those it imports itself.
 pub fn find_modules(path: &Path, text: &str) -> Result<Vec<FoundModule>, String> {
+    find_modules_with(path, text, &|_| None)
+}
+
+/// The same, where `changed` may have another text for a file than the disk.
+pub fn find_modules_with(
+    path: &Path,
+    text: &str,
+    changed: &dyn Fn(&Path) -> Option<String>,
+) -> Result<Vec<FoundModule>, String> {
     let base = import_base(path, text);
     let mut search = Search {
         base,
+        changed,
         project: None,
         loading: Vec::new(),
         found: Vec::new(),
@@ -31,6 +41,7 @@ pub fn find_modules(path: &Path, text: &str) -> Result<Vec<FoundModule>, String>
 
 struct Search<'a> {
     base: &'a Path,
+    changed: &'a dyn Fn(&Path) -> Option<String>,
     /// Read when an import is not next to the program: most need no manifest.
     project: Option<Option<Project>>,
     loading: Vec<String>,
@@ -90,9 +101,12 @@ impl Search<'_> {
                 "import cycle detected through module `{module_path}`"
             ));
         }
-        let source = match fs::read_to_string(&file) {
-            Ok(source) => strip_shebang(source),
-            Err(error) => return Err(format!("{}: {error}", file.display())),
+        let source = match (self.changed)(&file) {
+            Some(source) => source,
+            None => match fs::read_to_string(&file) {
+                Ok(source) => strip_shebang(source),
+                Err(error) => return Err(format!("{}: {error}", file.display())),
+            },
         };
         self.loading.push(module_path.to_owned());
         self.add_imports(&source, package)?;

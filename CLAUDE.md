@@ -71,7 +71,8 @@ compiler: the C code is test-only.
    executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`),
    `klassic check` / `klassic test` / `klassic fmt` (`src/project.rs`),
    `klassic doc` (`src/doc.rs`), coverage of tests (`src/coverage.rs`),
-   the language server `klassic lsp` (`src/lsp.rs`), the search for imported
+   the language server `klassic lsp` (`src/lsp.rs`; `src/workspace.rs`, what
+   names mean across files; `src/quick_fixes.rs`), the search for imported
    modules (`src/modules.rs`), and packages, `klassic.toml` and `klassic fetch`
    (`src/packages.rs`)
 

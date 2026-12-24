@@ -98,7 +98,8 @@ otherwise.
   been audited.
 - **Tools:** `klassic check`, `klassic test` (`--name` picks tests, `--coverage` names
   the lines they do not run), `klassic fmt`, `klassic doc`, `klassic lsp` with
-  an extension for Visual Studio Code, and packages with `klassic.toml` and
+  an extension for Visual Studio Code (types, completion, uses of a name in all
+  files, changing a name, fixes for errors), and packages with `klassic.toml` and
   `klassic fetch`.
 - **Messages:** compile errors show the line, name both types and suggest names;
   all errors of a file come at once. Run-time errors list the calls that led to

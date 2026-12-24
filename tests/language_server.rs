@@ -36,6 +36,10 @@ impl Editor {
         fs::create_dir_all(&directory).expect("directory");
         let mut server = Command::new(env!("CARGO_BIN_EXE_klassic"))
             .arg("lsp")
+            // Where it puts copies of the standard library.
+            .env("XDG_CACHE_HOME", &directory)
+            .env("LOCALAPPDATA", &directory)
+            .env("HOME", &directory)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -50,7 +54,8 @@ impl Editor {
             requests: 0,
             published: Vec::new(),
         };
-        let started = editor.request("initialize", "{}");
+        let folder = editor.uri("");
+        let started = editor.request("initialize", &format!("{{\"rootUri\":\"{folder}\"}}"));
         assert!(started.contains("\"hoverProvider\":true"), "{started}");
         editor.notify("initialized", "{}");
         editor
@@ -302,4 +307,333 @@ fn it_formats_lists_symbols_and_shuts_down() {
     editor.request("shutdown", "null");
     editor.notify("exit", "null");
     assert!(editor.server.wait().expect("an end").success());
+}
+
+/// How an edit is written in an answer: on `line`, from one column to another,
+/// all counted from 0.
+fn edit(line: usize, from: usize, to: usize, text: &str) -> String {
+    format!("{{{},\"newText\":{}}}", place(line, from, to), quoted(text))
+}
+
+fn place(line: usize, from: usize, to: usize) -> String {
+    format!(
+        "\"range\":{{\"start\":{{\"line\":{line},\"character\":{from}}},\
+         \"end\":{{\"line\":{line},\"character\":{to}}}}}"
+    )
+}
+
+fn assert_has(answer: &str, parts: &[String]) {
+    for part in parts {
+        assert!(answer.contains(part), "{part}\nis not in\n{answer}");
+    }
+}
+
+const SHAPES: &str = "\
+module lib.shapes
+record Shape { width: Int; height: Int }
+enum Side { case Top; case Rim(at: Int) }
+typeclass Named<'a> where { nameOf: ('a) => String }
+def area(shape: Shape, times: Int = 1): Int = shape.width * shape.height * times
+extension (this: Shape) { def wider(by: Int) = this.copy(width = this.width + by) }
+";
+
+const DRAWING: &str = "\
+import lib.shapes
+record Other { width: Int }
+instance Named<Shape> where { def nameOf(s: Shape): String = \"shape\" }
+val shape = #Shape(1, height = 2)
+println(area(shape, times = 3))
+println(shape.wider(by = 1).width + #Other(1).width)
+println(Rim(2) match { case Rim(w) => w; case Top => 0 })
+println(nameOf(shape))
+";
+
+impl Editor {
+    fn ask_with(&mut self, method: &str, file: &str, marked: &str, more: &str) -> String {
+        self.open(file, &marked.replacen('|', "", 1));
+        let offset = marked.find('|').expect("a mark");
+        let line = marked[..offset].matches('\n').count();
+        let start = marked[..offset].rfind('\n').map_or(0, |end| end + 1);
+        let character = marked[start..offset].encode_utf16().count();
+        let uri = self.uri(file);
+        self.request(
+            &format!("textDocument/{method}"),
+            &format!(
+                "{{\"textDocument\":{{\"uri\":\"{uri}\"}},\
+                 \"position\":{{\"line\":{line},\"character\":{character}}},{more}}}"
+            ),
+        )
+    }
+
+    fn rename(&mut self, file: &str, marked: &str, new: &str) -> String {
+        self.ask_with("rename", file, marked, &format!("\"newName\":\"{new}\""))
+    }
+
+    /// The fixes for the whole of `text`.
+    fn fixes(&mut self, file: &str, text: &str) -> String {
+        self.open(file, text);
+        let uri = self.uri(file);
+        self.request(
+            "textDocument/codeAction",
+            &format!(
+                "{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"context\":{{\"diagnostics\":[]}},\
+                 \"range\":{{\"start\":{{\"line\":0,\"character\":0}},\
+                 \"end\":{{\"line\":999,\"character\":0}}}}}}"
+            ),
+        )
+    }
+}
+
+#[test]
+fn it_finds_uses_in_all_files() {
+    let files = [("lib/shapes.kl", SHAPES), ("drawing.kl", DRAWING)];
+    let mut editor = Editor::new("uses", &files);
+    let library = editor.uri("lib/shapes.kl");
+    let drawing = editor.uri("drawing.kl");
+    let at = |uri: &str, line, from, to| format!("\"uri\":\"{uri}\",{}", place(line, from, to));
+
+    // The width of a shape is not that of the other record.
+    let marked = SHAPES.replacen("{ width", "{ wid|th", 1);
+    let answer = editor.ask("references", "lib/shapes.kl", &marked);
+    assert_has(
+        &answer,
+        &[
+            at(&library, 1, 15, 20),
+            at(&library, 4, 52, 57),
+            at(&library, 5, 57, 62),
+            at(&library, 5, 70, 75),
+            at(&drawing, 5, 28, 33),
+        ],
+    );
+    assert_eq!(answer.matches("\"uri\"").count(), 5, "{answer}");
+
+    // The method of an instance is that of its class.
+    let marked = DRAWING.replacen("println(nameOf", "println(name|Of", 1);
+    let answer = editor.ask("references", "drawing.kl", &marked);
+    assert_has(
+        &answer,
+        &[
+            at(&library, 3, 28, 34),
+            at(&drawing, 2, 34, 40),
+            at(&drawing, 7, 8, 14),
+        ],
+    );
+    let answer = editor.ask_with(
+        "references",
+        "drawing.kl",
+        &marked,
+        "\"context\":{\"includeDeclaration\":false}",
+    );
+    assert!(!answer.contains(&library), "{answer}");
+
+    let marked = DRAWING.replacen("Rim(w) => w", "Rim(w) => |w", 1);
+    let answer = editor.ask("documentHighlight", "drawing.kl", &marked);
+    assert_has(&answer, &[place(6, 32, 33), place(6, 38, 39)]);
+
+    let answer = editor.request("workspace/symbol", "{\"query\":\"wdr\"}");
+    assert_has(&answer, &["\"wider\"".to_string(), library]);
+    assert!(!answer.contains("\"area\""), "{answer}");
+}
+
+#[test]
+fn it_renames_across_files() {
+    let files = [("lib/shapes.kl", SHAPES), ("drawing.kl", DRAWING)];
+    let mut editor = Editor::new("rename", &files);
+    let library = editor.uri("lib/shapes.kl");
+    let drawing = editor.uri("drawing.kl");
+
+    let marked = SHAPES.replacen("times:", "tim|es:", 1);
+    let answer = editor.rename("lib/shapes.kl", &marked, "count");
+    assert_has(
+        &answer,
+        &[
+            format!("\"{library}\":[{}", edit(4, 23, 28, "count")),
+            edit(4, 75, 80, "count"),
+            format!("\"{drawing}\":[{}]", edit(4, 20, 25, "count")),
+        ],
+    );
+    let marked = DRAWING.replacen("wider", "wid|er", 1);
+    let answer = editor.rename("drawing.kl", &marked, "stretched");
+    assert_has(
+        &answer,
+        &[edit(5, 30, 35, "stretched"), edit(5, 14, 19, "stretched")],
+    );
+    let answer = editor.ask("prepareRename", "drawing.kl", &marked);
+    assert_has(&answer, &["\"placeholder\":\"wider\"".to_string()]);
+    let marked = DRAWING.replacen("#Shape", "#Sh|ape", 1);
+    let answer = editor.rename("drawing.kl", &marked, "Box");
+    assert_eq!(answer.matches("newText").count(), 6, "{answer}");
+}
+
+#[test]
+fn it_refuses_a_name_that_changes_the_program() {
+    let mut editor = Editor::new("refused", &[("lib/shapes.kl", SHAPES)]);
+    for (marked, new, reason) in [
+        (
+            "val a = 1\ndef f(b: Int) = |a + b",
+            "b",
+            "means something else",
+        ),
+        (
+            "val a = 1\ndef f(b: Int) = a + |b",
+            "a",
+            "means something else",
+        ),
+        // `println` would be the function of the program.
+        (
+            "def f|(x: Int) = 1\nprintln(f(2))",
+            "println",
+            "means something else",
+        ),
+        // A pattern in small letters is a variable.
+        (
+            "import lib.shapes\nprintln(To|p match { case Rim(w) => w; case Top => 0 })",
+            "top",
+            "means something else",
+        ),
+        ("val a| = 1\nval b = 2\nprintln(a + b)", "b", ""),
+        ("val a| = 1", "while", "is not a name"),
+        ("val a| = 1", "a b", "is not a name"),
+        ("print|ln(1)", "show", "no name here"),
+        // Nobody says what `p` is.
+        (
+            "record P { x|: Int }\ndef f(p) = p.x\nprintln(f(#P(1)))",
+            "y",
+            "is not known",
+        ),
+        (
+            "import std.list\nprintln([1].head|Or(2))",
+            "first",
+            "outside",
+        ),
+    ] {
+        let answer = editor.rename("main.kl", marked, new);
+        assert!(!answer.contains("newText"), "{marked}: {answer}");
+        assert!(
+            answer.contains("\"error\"") && answer.contains(reason),
+            "{marked}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn it_offers_fixes() {
+    let mut editor = Editor::new("fixes", &[("lib/shapes.kl", SHAPES)]);
+    for (text, title, edit) in [
+        (
+            "prinltn(1)",
+            "Change it to `println`",
+            edit(0, 0, 7, "println"),
+        ),
+        (
+            "val a = 1\nprintln(area(a))",
+            "Import `area` from `lib.shapes`",
+            edit(0, 0, 0, "import lib.shapes.{area}\n"),
+        ),
+        (
+            "import std.list.{zip}\nprintln(zip([1], range(1, 2)))",
+            "Import `range` from `std.list`",
+            edit(0, 20, 20, ", range"),
+        ),
+        (
+            "module m\nval a = [1].headOr(2)\n",
+            "Import `std.list`",
+            edit(1, 0, 0, "\nimport std.list\n"),
+        ),
+        (
+            "import std.list\nimport std.math\nprintln([1].headOr(2))",
+            "Remove the import",
+            "\"range\":{\"start\":{\"line\":1,\"character\":0},\
+             \"end\":{\"line\":2,\"character\":0}},\"newText\":\"\""
+                .to_string(),
+        ),
+        (
+            "def f() = { val a = 1; 2 }",
+            "Name it `_a`",
+            edit(0, 16, 17, "_a"),
+        ),
+        (
+            "Some(1) match { case Some(1) => 2 }",
+            "Add the missing cases",
+            edit(0, 33, 34, "; case Some(_) => ToDo(); case None => ToDo() "),
+        ),
+        (
+            "Some(1) match {\n  case None => 2\n}",
+            "Add the missing cases",
+            edit(1, 16, 16, "\n  case Some(_) => ToDo()"),
+        ),
+    ] {
+        let answer = editor.fixes("main.kl", text);
+        assert_has(&answer, &[quoted(title), edit]);
+    }
+}
+
+#[test]
+fn it_shows_parameters_types_and_what_to_import() {
+    let files = [("lib/shapes.kl", SHAPES), ("drawing.kl", DRAWING)];
+    let mut editor = Editor::new("signature", &files);
+    let head = "def area(shape: Shape, times: Int = 1): Int";
+    for (marked, label, active) in [
+        ("import lib.shapes\nprintln(area(|", head, 0),
+        ("import lib.shapes\nprintln(area(#Shape(1, 2), |))", head, 1),
+        ("import lib.shapes\narea(times = |", head, 1),
+        (
+            "import lib.shapes\n#Shape(1, 2).wider(|)",
+            "def wider(by: Int)",
+            0,
+        ),
+        (
+            "import lib.shapes\n#Shape(1, |)",
+            "record Shape { width: Int; height: Int }",
+            1,
+        ),
+        (
+            "def f(g: (Int) => Int, x: Int) = 1\nf((n) => n, |)",
+            "def f(g: (Int) => Int, x: Int)",
+            1,
+        ),
+    ] {
+        let answer = editor.ask("signatureHelp", "main.kl", marked);
+        assert_has(
+            &answer,
+            &[
+                format!("\"label\":{}", quoted(label)),
+                format!("\"activeParameter\":{active}"),
+            ],
+        );
+    }
+    let answer = editor.ask("signatureHelp", "main.kl", "if(|");
+    assert!(answer.contains("\"result\":null"), "{answer}");
+
+    let answer = editor.ask("completion", "main.kl", "val shape = 1\nare|");
+    assert_has(&answer, &[edit(0, 0, 0, "import lib.shapes.{area}\n")]);
+
+    editor.open("main.kl", "val a = [1]\nval b: Int = 2\ndef f(x) = x + 1\n");
+    let uri = editor.uri("main.kl");
+    let answer = editor.request(
+        "textDocument/inlayHint",
+        &format!(
+            "{{\"textDocument\":{{\"uri\":\"{uri}\"}},\
+             \"range\":{{\"start\":{{\"line\":0,\"character\":0}},\
+             \"end\":{{\"line\":3,\"character\":0}}}}}}"
+        ),
+    );
+    assert_has(
+        &answer,
+        &["\": List<Int>\"".to_string(), "\": Int\"".to_string()],
+    );
+    assert_eq!(answer.matches("\"label\"").count(), 2, "{answer}");
+}
+
+#[test]
+fn it_sees_changes_that_are_not_saved() {
+    let mut editor = Editor::new("unsaved", &[("lib/a.kl", "module lib.a\ndef one() = 1\n")]);
+    let found = editor.problems("main.kl", "import lib.a\nprintln(two())\n");
+    assert!(found.contains("undefined variable `two`"));
+    let first = editor.problems("lib/a.kl", "module lib.a\ndef two() = 2\n");
+    let found = first + &editor.receive();
+    assert_eq!(found.matches("\"diagnostics\":[]").count(), 2, "{found}");
+    // To a declaration in the standard library.
+    let answer = editor.ask("definition", "main.kl", "import std.list\n[1].head|Or(2)");
+    assert!(answer.contains("std/list.kl"), "{answer}");
 }

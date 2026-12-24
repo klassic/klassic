@@ -147,7 +147,17 @@ impl Lints<'_> {
                     .filter(|member| !words.contains(member.as_str()))
                     .map(|member| format!("`{member}`"))
                     .collect();
-                if !unused.is_empty() {
+                // Whatever is listed, the methods of the module come along.
+                let is_for_methods = || {
+                    module_source(path, user_modules)
+                        .and_then(|module| parse_source(&SourceFile::new("", module)).ok())
+                        .is_some_and(|module| {
+                            top_level(&module)
+                                .iter()
+                                .any(|item| brings_method(item, &words))
+                        })
+                };
+                if !unused.is_empty() && !(unused.len() == members.len() && is_for_methods()) {
                     let unused = unused.join(", ");
                     self.warn(*span, format!("nothing uses {unused} of this import"));
                 }
@@ -387,6 +397,18 @@ fn names_brought(item: &Expr, names: &mut HashSet<String>) -> bool {
         _ => return false,
     }
     true
+}
+
+/// Whether `item` of a module declares an extension method that is among
+/// `words`, or an instance, which is used without its name.
+fn brings_method(item: &Expr, words: &HashSet<&str>) -> bool {
+    match item {
+        Expr::ExtensionDeclaration { methods, .. } => methods.iter().any(
+            |method| matches!(method, Expr::DefDecl { name, .. } if words.contains(name.as_str())),
+        ),
+        Expr::InstanceDeclaration { .. } => true,
+        _ => false,
+    }
 }
 
 /// Whether `expr` uses the value of `name`. `x = x + 1` alone does not.

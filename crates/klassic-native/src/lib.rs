@@ -913,6 +913,18 @@ fn resolve_program(
     target: NativeTarget,
     warnings: &mut Vec<Diagnostic>,
 ) -> Result<Expr, Diagnostic> {
+    let expr = resolve_names(source, view, user_modules, target, warnings)?;
+    arguments::arrange_arguments(expr).and_then(arrange_method_calls)
+}
+
+/// The same with the arguments of calls in the order they are written in.
+fn resolve_names(
+    source: &SourceFile,
+    view: &mut UserSourceView,
+    user_modules: &[UserModuleSource],
+    target: NativeTarget,
+    warnings: &mut Vec<Diagnostic>,
+) -> Result<Expr, Diagnostic> {
     let prelude_offset = view.prelude_byte_offset;
     let expr = parse_source(source)?;
     require_module_header(&expr)?;
@@ -933,8 +945,7 @@ fn resolve_program(
         extension_clashes::reject_clashes(&expr, view)?;
     }
     let expr = own_names::rename_own_builtins(expr, prelude_offset..source.text().len());
-    let expr = record_copies::declare_copies(expr, view.end());
-    arguments::arrange_arguments(expr).and_then(arrange_method_calls)
+    Ok(record_copies::declare_copies(expr, view.end()))
 }
 
 #[allow(clippy::result_large_err)]
