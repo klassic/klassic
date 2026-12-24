@@ -28,6 +28,15 @@ Klassic writes itself.
 
 📖 **[The Klassic Book](https://klassic.github.io/klassic/)** is the
 documentation: installation, a full language tour, and native compilation.
+Also in
+[日本語](https://klassic.github.io/klassic/ja/),
+[简体中文](https://klassic.github.io/klassic/zh-CN/),
+[한국어](https://klassic.github.io/klassic/ko/),
+[Español](https://klassic.github.io/klassic/es/),
+[Português](https://klassic.github.io/klassic/pt-BR/),
+[Français](https://klassic.github.io/klassic/fr/),
+[Deutsch](https://klassic.github.io/klassic/de/) and
+[Русский](https://klassic.github.io/klassic/ru/).
 
 ## Install
 
@@ -94,9 +103,11 @@ klassic                            # typed REPL (3: Int), native per entry
 klassic build program.kl -o out    # native executable for the host
 klassic --target windows-x86_64 build program.kl -o out.exe
 klassic check src                  # report mistakes without running anything
+klassic check --fix src            # add missing imports, correct misspelled names
 klassic test                       # run the @test functions in this directory
 klassic fmt src                    # lay out the source files in the standard way
 klassic doc -o doc src             # describe the modules in Markdown
+klassic doc --search "sort by"     # look something up in the standard library
 klassic debug program.kl           # run it in gdb or lldb
 klassic profile program.kl         # run it, then say where its time and memory went
 klassic new hello                  # begin a project; in it: klassic run, klassic build
@@ -104,10 +115,25 @@ klassic add tools --git <url>      # use a package, by the versions its git tags
 klassic fetch                      # bring the packages named in klassic.toml here
 klassic lsp                        # language server, started by your editor
 klassic dap                        # the same for debugging
+klassic mcp                        # tools for AI assistants (plugins: Claude Code, Codex, Antigravity)
+klassic guide                      # the language in one page, for an assistant or for you
 klassic targets                    # target matrix
 klassic --warn-trust proofs.kl     # report trusted proofs
 klassic --gc=legacy build program.kl -o out   # opt out of the generational GC
 ```
+
+## AI assistants
+
+A plugin gives assistants the compiler's own guide, library reference, checks and
+fixes. In Claude Code:
+
+```text
+/plugin install klassic --marketplace klassic/klassic
+```
+
+[AI Assistants](https://klassic.github.io/klassic/getting-started/ai-assistants.html)
+has the lines for Codex, Antigravity and every other client of the Model Context
+Protocol.
 
 ## Going deeper
 

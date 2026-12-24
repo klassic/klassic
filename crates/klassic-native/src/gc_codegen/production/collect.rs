@@ -245,6 +245,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V1);
     super::on_demand::at_old_flip(a, l);
     super::mark_bits::reuse_old_half(a, l);
+    super::old_lab::at_full_flip(a, g);
     if l.worker.is_some() {
         super::mark::reset_old_trigger(a, g);
     }

@@ -1,0 +1,50 @@
+// Places in long strings: a loop goes on from the last one, whichever string,
+// direction and width of characters it is.
+import std.string
+
+val plain = "abcdefghij".repeat(3000)
+val wide = "a日é😀".repeat(5000)
+
+def countOf(text: String, wanted: String): Int = {
+  mutable found = 0
+  mutable i = 0
+  while(i < length(text)) {
+    if(text[i] == wanted) found += 1
+    i += 1
+  }
+  found
+}
+
+def lastOf(text: String, wanted: String): Int = {
+  mutable i = length(text) - 1
+  while(i >= 0) {
+    if(at(text, i) == wanted) return i
+    i -= 1
+  }
+  -1
+}
+
+println("#{countOf(plain, "j")} #{countOf(wide, "😀")} #{lastOf(wide, "日")} #{lastOf(plain, "x")}")
+
+// Two at a time, and pieces that overlap.
+mutable same = 0
+foreach(i in [0, 1, 2, 3, 19999, 10000, 10001, 5, 0]) if(plain[i] == "a" && wide[i] == "a") same += 1
+println(same)
+mutable pieces = ""
+mutable at = 0
+while(at < length(wide)) {
+  pieces += substring(wide, at, at + 3)
+  at += 1999
+}
+println(pieces)
+println("[" + substring(wide, 19998, 30000) + "] [" + substring(wide, 20000, 20005) + "] [" + substring(plain, -5, 3) + "]")
+
+// The strings move while a loop is on its way.
+mutable kept: List<String> = []
+mutable i = 0
+while(i < 20000) {
+  if(wide[i] == "é") kept = [wide[i] + "#{i}"] + kept
+  i += 1
+}
+println("#{size(kept)} #{head(kept)}")
+println(length(wide) + length(plain) + length(wide + plain))

@@ -21,7 +21,7 @@ use super::{
     unsupported,
 };
 use crate::gc_shape::BuiltinShape;
-use crate::machine::{BranchKind, Cond, Machine, Reg};
+use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
 
 const ARRAY: &str = "Array";
 pub(super) const SIZE: u32 = 0;
@@ -587,20 +587,34 @@ impl<M: Machine> Emitter<M> {
         self.expression(array)?;
         self.asm.ldr_imm(Reg::X3, Reg::X0, SIZE);
         self.emit_gc_load_ptr(Reg::X0, STORAGE);
-        let next = self.asm.new_label();
-        let bounded = self.asm.new_label();
         let copied = self.asm.new_label();
         self.asm.branch(copied, BranchKind::CompareZero(Reg::X0));
         // The old storage is full; its capacity says how much there is.
         self.asm.ldr_imm(Reg::X3, Reg::X0, 0);
         self.load_slot(Reg::X1, capacity);
+        self.emit_copy_elements(element, grown, copied);
+        self.asm.bind(copied);
+        self.expression(array)?;
+        self.asm.mov_reg(Reg::X3, Reg::X0);
+        self.load_slot(Reg::X2, grown);
+        self.emit_gc_store_field(Reg::X3, STORAGE, Reg::X2);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.close_temp_roots(mark);
+        Ok(())
+    }
+
+    /// Copy x3 elements, but at most x1, from storage x0 to that in slot
+    /// `to`, and go to `none` if that makes none. Allocates nothing.
+    fn emit_copy_elements(&mut self, element: ValueType, to: u32, none: Label) {
+        let next = self.asm.new_label();
+        let bounded = self.asm.new_label();
         self.asm.cmp_reg(Reg::X3, Reg::X1);
         self.asm.branch(bounded, BranchKind::Conditional(Cond::Cc));
         self.asm.mov_reg(Reg::X3, Reg::X1);
         self.asm.bind(bounded);
-        self.asm.branch(copied, BranchKind::CompareZero(Reg::X3));
+        self.asm.branch(none, BranchKind::CompareZero(Reg::X3));
         self.asm.mov_reg(Reg::X4, Reg::X0);
-        self.load_slot(Reg::X6, grown);
+        self.load_slot(Reg::X6, to);
         self.asm.bind(next);
         self.asm.mov_reg(Reg::X0, Reg::X4);
         self.emit_load_element(element);
@@ -611,13 +625,63 @@ impl<M: Machine> Emitter<M> {
         self.asm.add_reg_imm(Reg::X6, Reg::X6, 8);
         self.asm.sub_reg_imm(Reg::X3, Reg::X3, 1);
         self.asm.branch(next, BranchKind::CompareNonZero(Reg::X3));
-        self.asm.bind(copied);
-        self.expression(array)?;
-        self.asm.mov_reg(Reg::X3, Reg::X0);
-        self.load_slot(Reg::X2, grown);
-        self.emit_gc_store_field(Reg::X3, STORAGE, Reg::X2);
+    }
+
+    /// `foreach(binding in array) body` for the array in x0. The loop walks
+    /// over the elements that are there when it starts, whatever the body does
+    /// to the array: it has storage of its own.
+    pub(super) fn emit_array_loop(
+        &mut self,
+        element: ValueType,
+        binding: &str,
+        body: &Expr,
+    ) -> Result<(), Diagnostic> {
+        let slots = self.reserve_locals(40);
+        let (array, storage) = (slots, slots + 8);
+        let (count, at, current) = (slots + 16, slots + 24, slots + 32);
+        self.store_slot(Reg::X0, array);
+        self.emit_root_frame_slot(array);
+        self.asm.ldr_imm(Reg::X1, Reg::X0, SIZE);
+        self.store_slot(Reg::X1, count);
         self.asm.mov_imm64(Reg::X0, 0);
-        self.close_temp_roots(mark);
+        self.store_slot(Reg::X0, storage);
+        self.emit_root_frame_slot(storage);
+        self.store_slot(Reg::X0, at);
+        let next = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.branch(done, BranchKind::CompareZero(Reg::X1));
+        self.emit_array_storage(count, element);
+        self.store_slot(Reg::X0, storage);
+        // Another thread may have taken elements away since.
+        self.load_slot(Reg::X0, array);
+        self.asm.ldr_imm(Reg::X3, Reg::X0, SIZE);
+        self.emit_gc_load_ptr(Reg::X0, STORAGE);
+        self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
+        self.load_slot(Reg::X1, count);
+        self.asm.cmp_reg(Reg::X3, Reg::X1);
+        let enough = self.asm.new_label();
+        self.asm.branch(enough, BranchKind::Conditional(Cond::Hs));
+        self.store_slot(Reg::X3, count);
+        self.asm.bind(enough);
+        self.asm.ldr_imm(Reg::X1, Reg::X0, 0);
+        self.load_slot(Reg::X3, count);
+        self.emit_copy_elements(element, storage, done);
+        self.asm.bind(next);
+        self.emit_gen_mutator_poll();
+        self.load_slot(Reg::X1, at);
+        self.load_slot(Reg::X2, count);
+        self.asm.cmp_reg(Reg::X1, Reg::X2);
+        self.asm.branch(done, BranchKind::Conditional(Cond::Hs));
+        self.load_slot(Reg::X0, storage);
+        self.asm.lsl_imm(Reg::X2, Reg::X1, 3);
+        self.asm.add_reg(Reg::X0, Reg::X0, Reg::X2);
+        self.asm.add_reg_imm(Reg::X1, Reg::X1, 1);
+        self.store_slot(Reg::X1, at);
+        self.emit_load_element(element);
+        self.store_slot(Reg::X0, current);
+        self.loop_turn(binding, current, element, body)?;
+        self.asm.branch(next, BranchKind::Unconditional);
+        self.asm.bind(done);
         Ok(())
     }
 

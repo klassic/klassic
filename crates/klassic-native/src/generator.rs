@@ -65,6 +65,8 @@ mod generator_system;
 mod generator_tables;
 #[path = "generator_tail.rs"]
 mod generator_tail;
+#[path = "generator_text_place.rs"]
+mod generator_text_place;
 #[path = "generator_trace.rs"]
 mod generator_trace;
 #[path = "os_darwin.rs"]
@@ -1351,6 +1353,7 @@ struct Emitter<M: Machine> {
     /// The routine that hashes a string for a map or a set.
     string_hash_label: Option<Label>,
     tree_get_label: Option<Label>,
+    text_place: generator_text_place::TextPlace<M>,
     hash_secret: Option<Address<M>>,
     /// Whether the program can recover from a failure.
     uses_attempt: bool,
@@ -3136,9 +3139,13 @@ impl<M: Machine> Emitter<M> {
         };
         let iterable = walked.as_ref().unwrap_or(iterable);
         let mark = self.open_temp_roots();
-        let mut iterated = self.present_expression(iterable)?;
+        let iterated = self.present_expression(iterable)?;
         if let Some(element) = self.array_element(iterated) {
-            iterated = self.emit_array_list(element, iterated, iterable.span())?;
+            if element != ValueType::Never {
+                self.emit_array_loop(element, binding, body)?;
+            }
+            self.close_temp_roots(mark);
+            return Ok(());
         }
         let elem = match iterated {
             ValueType::List(elem) => elem,
@@ -3171,10 +3178,28 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
         self.emit_load_field(Reg::X0, 0, elem_ty);
         self.store_slot(Reg::X0, element);
+        self.loop_turn(binding, element, elem_ty, body)?;
+        self.load_slot(Reg::X0, cursor);
+        self.emit_gc_load_ptr(Reg::X0, 8);
+        self.store_slot(Reg::X0, cursor);
+        self.asm.branch(loop_start, BranchKind::Unconditional);
+        self.asm.bind(done);
+        self.close_temp_roots(mark);
+        Ok(())
+    }
+
+    /// The body of a loop, with `binding` for the value in slot `element`.
+    pub(super) fn loop_turn(
+        &mut self,
+        binding: &str,
+        element: u32,
+        ty: ValueType,
+        body: &Expr,
+    ) -> Result<(), Diagnostic> {
         self.push_binding_scopes();
         self.scope_root_counts.push(0);
-        self.bind_slot(binding, elem_ty, element);
-        if is_heap_pointer(elem_ty) {
+        self.bind_slot(binding, ty, element);
+        if is_heap_pointer(ty) {
             self.emit_root_frame_slot(element);
         }
         // The body's reads have to see what the body's writes will make of a
@@ -3184,12 +3209,6 @@ impl<M: Machine> Emitter<M> {
         self.pop_binding_scopes();
         let roots = self.scope_root_counts.pop().expect("emitter root scope");
         self.drop_frame_roots(roots);
-        self.load_slot(Reg::X0, cursor);
-        self.emit_gc_load_ptr(Reg::X0, 8);
-        self.store_slot(Reg::X0, cursor);
-        self.asm.branch(loop_start, BranchKind::Unconditional);
-        self.asm.bind(done);
-        self.close_temp_roots(mark);
         Ok(())
     }
 
@@ -3242,17 +3261,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.add_reg_imm(Reg::X7, Reg::X5, 8);
         self.emit_copy_bytes(Reg::X2, Reg::X3, Reg::X7, Reg::X1);
         self.store_slot(Reg::X5, element);
-        self.push_binding_scopes();
-        self.scope_root_counts.push(0);
-        self.scopes
-            .last_mut()
-            .expect("emitter scope")
-            .insert(binding.to_string(), (element, ValueType::Str));
-        self.emit_root_frame_slot(element);
-        self.loop_body(body)?;
-        self.pop_binding_scopes();
-        let roots = self.scope_root_counts.pop().expect("emitter root scope");
-        self.drop_frame_roots(roots);
+        self.loop_turn(binding, element, ValueType::Str, body)?;
         self.asm.branch(loop_start, BranchKind::Unconditional);
         self.asm.bind(done);
         Ok(())
@@ -7826,13 +7835,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(done);
     }
 
-    /// `length(s)`: s in x0 -> how many characters it has in x0.
-    fn emit_str_char_count(&mut self) {
-        self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
-        self.asm.add_reg_imm(Reg::X3, Reg::X0, 8);
-        self.emit_count_chars();
-    }
-
     /// Turn what `emit_str_index_of` answered into a count of characters.
     fn emit_char_index_from_byte_offset(&mut self) {
         let absent = self.asm.new_label();
@@ -7842,61 +7844,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.mov_reg(Reg::X2, Reg::X0);
         self.emit_count_chars();
         self.asm.bind(absent);
-    }
-
-    /// x0 = how many characters start in the x2 bytes at x3: every byte whose
-    /// top two bits are not `10` starts one. x2-x5 are clobbered.
-    fn emit_count_chars(&mut self) {
-        self.asm.mov_imm64(Reg::X4, 0);
-        let count_loop = self.asm.new_label();
-        let done = self.asm.new_label();
-        let continuation = self.asm.new_label();
-        self.asm.bind(count_loop);
-        self.asm.branch(done, BranchKind::CompareZero(Reg::X2));
-        self.asm.ldrb_post_increment(Reg::X5, Reg::X3);
-        self.asm.lsr_imm(Reg::X5, Reg::X5, 6);
-        self.asm.cmp_imm(Reg::X5, 2);
-        self.asm
-            .branch(continuation, BranchKind::Conditional(Cond::Eq));
-        self.asm.add_reg_imm(Reg::X4, Reg::X4, 1);
-        self.asm.bind(continuation);
-        self.asm.sub_reg_imm(Reg::X2, Reg::X2, 1);
-        self.asm.branch(count_loop, BranchKind::Unconditional);
-        self.asm.bind(done);
-        self.asm.mov_reg(Reg::X0, Reg::X4);
-    }
-
-    /// Advance over up to x5 UTF-8 characters: x3 = byte pointer
-    /// (advanced), x4 = remaining bytes (decremented), x5 destroyed,
-    /// x6 clobbered. Stops early when the bytes run out, which is
-    /// what clamps out-of-range indices.
-    fn emit_skip_chars(&mut self) {
-        let scan_loop = self.asm.new_label();
-        let done = self.asm.new_label();
-        let char_done = self.asm.new_label();
-        let continuation_loop = self.asm.new_label();
-        self.asm.bind(scan_loop);
-        self.asm.branch(done, BranchKind::CompareZero(Reg::X5));
-        self.asm.branch(done, BranchKind::CompareZero(Reg::X4));
-        // Consume the lead byte, then any continuation bytes (top
-        // bits `10`).
-        self.asm.ldrb_post_increment(Reg::X6, Reg::X3);
-        self.asm.sub_reg_imm(Reg::X4, Reg::X4, 1);
-        self.asm.bind(continuation_loop);
-        self.asm.branch(char_done, BranchKind::CompareZero(Reg::X4));
-        self.asm.ldrb(Reg::X6, Reg::X3);
-        self.asm.lsr_imm(Reg::X6, Reg::X6, 6);
-        self.asm.cmp_imm(Reg::X6, 2);
-        self.asm
-            .branch(char_done, BranchKind::Conditional(Cond::Ne));
-        self.asm.add_reg_imm(Reg::X3, Reg::X3, 1);
-        self.asm.sub_reg_imm(Reg::X4, Reg::X4, 1);
-        self.asm
-            .branch(continuation_loop, BranchKind::Unconditional);
-        self.asm.bind(char_done);
-        self.asm.sub_reg_imm(Reg::X5, Reg::X5, 1);
-        self.asm.branch(scan_loop, BranchKind::Unconditional);
-        self.asm.bind(done);
     }
 
     /// `substring(s, start, end)` with the evaluator's semantics:
@@ -7924,7 +7871,7 @@ impl<M: Machine> Emitter<M> {
         // chars to take = max(end - start, 0); computed before the
         // scans clobber x1/x2.
         self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
-        self.emit_skip_chars();
+        self.emit_find_char();
         // x0 is free now: keep the slice's first byte there.
         self.asm.mov_reg(Reg::X0, Reg::X3);
         let non_negative_take = self.asm.new_label();
@@ -9252,6 +9199,36 @@ impl<M: Machine> Emitter<M> {
         self.emit_runtime_error(&message);
     }
 
+    /// Fail because the text in x0 is not `what`.
+    fn emit_unread_text(&mut self, what: &str, span: Span) -> Result<(), Diagnostic> {
+        let before = format!(
+            "{} failed to parse ",
+            crate::written_builtin_name(&self.error_site.call)
+        );
+        let mark = self.open_temp_roots();
+        let slots = self.reserve_locals(24);
+        self.store_slot(Reg::X0, slots + 8);
+        self.emit_root_frame_slot(slots + 8);
+        let around = [(slots, before), (slots + 16, format!(" as {what}"))];
+        for (slot, value) in around {
+            self.expression(&Expr::String { value, span })?;
+            self.store_slot(Reg::X0, slot);
+            self.emit_root_frame_slot(slot);
+        }
+        self.call_table_function(
+            "klassicUnread",
+            &[
+                (slots, ValueType::Str),
+                (slots + 8, ValueType::Str),
+                (slots + 16, ValueType::Str),
+            ],
+            span,
+        )?;
+        self.emit_fail(self.error_site.span);
+        self.close_temp_roots(mark);
+        Ok(())
+    }
+
     fn emit_call_error_unless(&mut self, fine: Cond, what: &str) {
         let ok = self.asm.new_label();
         self.asm.branch(ok, BranchKind::Conditional(fine));
@@ -10519,11 +10496,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.sub_reg(Reg::X0, Reg::X3, Reg::X0);
                 self.asm.branch(done, BranchKind::Unconditional);
                 self.asm.bind(fail);
-                let text = match self.literal_string(&arguments[0]) {
-                    Some(text) => format!("{text:?}"),
-                    None => "runtime string".to_owned(),
-                };
-                self.emit_call_error(&format!("failed to parse {text} as a decimal integer"));
+                self.emit_unread_text("a decimal integer", span)?;
                 self.asm.bind(done);
                 Ok(Some(ValueType::Int))
             }
@@ -10926,12 +10899,13 @@ impl<M: Machine> Emitter<M> {
                     return Err(unsupported(arguments[0].span(), "parsing a non-string"));
                 }
                 let parsed = self.asm.new_label();
+                let text = self.reserve_locals(8);
+                self.store_slot(Reg::X0, text);
                 self.emit_str_to_double();
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm.branch(parsed, BranchKind::Conditional(Cond::Ne));
-                self.emit_runtime_error(
-                    "String#parseDouble failed to parse runtime string as a number",
-                );
+                self.load_slot(Reg::X0, text);
+                self.emit_unread_text("a number", span)?;
                 self.asm.bind(parsed);
                 Ok(Some(ValueType::Double))
             }
@@ -15897,9 +15871,9 @@ fn emit_program_knowing<M: Machine + Default>(
         }
     }
 
-    let choose_hash_secret = emitter.asm.jump_placeholder();
-    let hash_secret_chosen = emitter.asm.new_label();
-    emitter.asm.bind(hash_secret_chosen);
+    let prepare_program = emitter.asm.jump_placeholder();
+    let program_prepared = emitter.asm.new_label();
+    emitter.asm.bind(program_prepared);
 
     emitter.asm.flow().on = !known.roots_are_known;
     let main = emitter.asm.new_label();
@@ -16058,7 +16032,6 @@ fn emit_program_knowing<M: Machine + Default>(
     if let Some(label) = emitter.tree_get_label {
         emitter.emit_tree_get_routine(label);
     }
-    emitter.emit_choose_hash_secret(choose_hash_secret, hash_secret_chosen);
     if let Some(label) = emitter.init_boxed_label {
         emitter.begin_flow(label);
         emitter.emit_init_boxed_routine(label);
@@ -16073,6 +16046,8 @@ fn emit_program_knowing<M: Machine + Default>(
             emitter.emit_load_scalar_routine(label, ty);
         }
     }
+    emitter.emit_text_routines();
+    emitter.emit_prepare_program(prepare_program, program_prepared);
     // The shadow-stack helpers the mutator's root pushes call. Under
     // `--gc=generational` every root is a RootCell and nothing walks a
     // shadow stack, so a push there would silently unroot its slot.

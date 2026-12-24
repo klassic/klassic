@@ -44,8 +44,8 @@ const BYTES: i32 = offset_of!(ObjectHeader, payload_bytes) as i32;
 const DESC: i32 = offset_of!(ObjectHeader, descriptor_id) as i32;
 
 /// Jump to `target` if the Old page at V8 is moving in the open relocation
-/// set or is on the sparse page list (retired, free or reused since): the
-/// move and the list, not the page walk, own it (`old_runs.rs`). A walk
+/// set, retired or part of a free extent: the move and its lists, not the
+/// page walk, own it (`old_runs.rs`). A walk
 /// under a newer mark can find such a page empty. Clobbers V0 and V1.
 pub(super) fn listed_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E::TextLabel) {
     let scan = a.create_text_label();
@@ -54,6 +54,12 @@ pub(super) fn listed_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry, target: E
     reloc_set::member(a, g, R::V8, R::V0, unmoved);
     a.jmp_label(target);
     a.bind_text_label(unmoved);
+    // Once every page is cleared, the extents alone name what the move
+    // left. The list can then name pages that hold objects again, and an
+    // object can cross into such a page: a run must not be cut there.
+    a.load_ptr_disp32(R::V1, R::V3, d(RETIRED));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, done);
     a.load_ptr_disp32(R::V1, R::V3, d(LEN));
     a.bind_text_label(scan);
     a.test_reg_reg(R::V1, R::V1);

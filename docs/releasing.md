@@ -11,7 +11,9 @@ Releases are fully automated by `.github/workflows/release.yml`.
    `docs/book/src/introduction.md` (the 0.3.0 bump missed the book
    files because nothing syncs them automatically).
    It also stands in `editors/vscode/package.json` and its lock file, in
-   `docs/book/src/native/building.md` and in the texts of the installers.
+   `docs/book/src/native/building.md`, in the texts of the installers, and in the
+   three `plugin.json` below `plugins/klassic` (`tests/ai_assistants.rs` fails
+   without them; assistants keep an old plugin until its version changes).
 2. Rename `docs/release-notes/next.md`, which collects the changes since the
    last release, to `docs/release-notes/<tag>.md`, and read it through. Its
    incompatible changes decide which number goes up

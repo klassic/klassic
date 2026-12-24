@@ -512,10 +512,12 @@ pub(super) fn mismatch(expected: &Type, found: &Type, span: Span) -> Diagnostic 
     type_error(
         span,
         message.unwrap_or_else(|| {
+            let instead = crate::habits::conversion(expected, found);
             format!(
-                "type mismatch: expected {}, found {}",
+                "type mismatch: expected {}, found {}{}",
                 display_type(expected),
-                display_type(found)
+                display_type(found),
+                instead.map_or(String::new(), |instead| format!("; {instead}"))
             )
         }),
     )

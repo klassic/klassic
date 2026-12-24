@@ -588,15 +588,25 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
-    /// Choose the secret, then go to `ready`, which stands behind `jump` at the
-    /// start of the program. Does nothing for a program that hashes nothing.
-    pub(super) fn emit_choose_hash_secret(&mut self, jump: usize, ready: Label) {
-        let Some(secret) = self.hash_secret else {
+    /// What has to happen before the program begins, as far as it turned out
+    /// to need any of it; then go to `ready`, which stands behind `jump` at the
+    /// start of the program.
+    pub(super) fn emit_prepare_program(&mut self, jump: usize, ready: Label) {
+        if self.hash_secret.is_none() && !self.remembers_a_place() {
             return;
-        };
+        }
         let entry = self.asm.new_label();
         self.asm.patch_jump(jump, entry);
         self.asm.bind(entry);
+        self.emit_choose_hash_secret();
+        self.emit_prepare_text_place();
+        self.asm.branch(ready, BranchKind::Unconditional);
+    }
+
+    fn emit_choose_hash_secret(&mut self) {
+        let Some(secret) = self.hash_secret else {
+            return;
+        };
         // Should the system have no random numbers, where the stack is has to do.
         self.asm
             .shared()
@@ -626,7 +636,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.mov_imm64(Reg::X2, 1);
         self.asm.orr_reg(Reg::X0, Reg::X0, Reg::X2);
         self.asm.str_imm(Reg::X0, Reg::X1, 16);
-        self.asm.branch(ready, BranchKind::Unconditional);
     }
 
     /// `bl`-called: x0 = a hash of the string in x0 (SipHash-1-3, with the last
