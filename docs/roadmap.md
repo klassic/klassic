@@ -43,7 +43,7 @@ that nearly everyone uses, most useful first.
    takes compressed answers.
 2. **Data formats**: reading CSV and rows of a database into records, as
    `decode` does for JSON.
-3. **Archives**: tar and zip; Zstandard and Brotli.
+3. **Compression**: Zstandard and Brotli.
 4. **Numbers and time**: integers of any size, statistics, random numbers with
    other distributions; dates written and read by a pattern, calendar arithmetic.
 5. **Text**: templates, comparing two texts line by line, Unicode normal forms,

@@ -1498,6 +1498,45 @@ println(gunzip(small, most = 100000) == bytes)       // true
 Damaged data is an error. A small file can hold gigabytes of zeros: `most`
 limits how many bytes come out, and belongs with every file from outside.
 
+## std.archive
+
+Zip and tar files, read and made in memory. An archive is a list of entries.
+
+```kl
+import std.archive
+import std.bytes
+import std.compress
+
+val entries = [archiveFile("notes/today.txt", "buy milk"), archiveFile("empty.txt", "")]
+writeBytes("notes.zip", packZip(entries))
+writeBytes("notes.tar.gz", gzip(packTar(entries)))
+
+foreach(entry in unpackZip(readBytes("notes.zip"), most = 100000000)) {
+  println("#{entry.name}: #{entry.bytes().size()} bytes")
+}
+unpackInto(unpackTar(gunzip(readBytes("notes.tar.gz"))), "copy")
+writeBytes("copy.zip", packZip(packDirectory("copy", (name) => !name.endsWith(".tmp"))))
+```
+
+| Function | |
+|--------|--------|
+| `packZip(entries)`, `unpackZip(bytes, most)` | a zip file and its entries; `most` limits their bytes together |
+| `packTar(entries)`, `unpackTar(bytes)` | the same for tar; `gzip` and `gunzip` of `std.compress` compress it |
+| `isZip(bytes)` | whether they begin like a zip file |
+| `archiveFile(name, content, modified, permissions)`, `archiveDirectory(name, ...)` | an entry; the time is now unless it is given |
+| `packDirectory(directory, choose)` | the entries below a directory, without symbolic links |
+| `unpackInto(entries, directory)` | writes them there, with their times and permissions |
+
+An `ArchiveEntry` has `name`, `content`, `modified` (milliseconds since 1970),
+`permissions` (`"rw-r--r--"`), `isDirectory` and `link`, where a symbolic link
+leads. `content` is a `String` of the bytes as they are; `entry.bytes()` has
+them as an array.
+
+`unpackInto` refuses an archive with a name that leads out of the directory, as
+`../x` does, or with a symbolic link, before it writes anything. Encrypted
+entries, and methods other than Deflate, are errors. An archive has to fit in
+memory and is smaller than 2 GB.
+
 ## std.zone
 
 Dates in local time. A point in time stays a `Long` count of milliseconds; a

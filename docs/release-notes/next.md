@@ -12,7 +12,7 @@
   `std.http` for other protocols that begin as a request; `sha1` and `md5` in
   `std.hash` for protocols that ask for them.
 - **Library:** `std.uuid`; `std.password`, for storing passwords; `std.jwt`, for
-  signed tokens.
+  signed tokens; `std.archive`, zip and tar files.
 - **Library:** `std.toml`, `std.yaml` and `std.xml` read and write these formats,
   the first two straight into records, like `std.json`.
 - **JSON for the types of a program:** `encode(user)` and
