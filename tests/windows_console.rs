@@ -14,8 +14,11 @@ const GENERIC_READ_WRITE: u32 = 0xc000_0000;
 const SHARE_READ_WRITE: u32 = 3;
 const TEXT_MODE: u32 = 1;
 const KEY_EVENT: u16 = 1;
-const WIDTH: i16 = 100;
+/// The screen, larger than any window, as the system demands.
+const WIDTH: i16 = 400;
 const HEIGHT: i16 = 200;
+/// How much of it is read, which is more than the program writes.
+const READ: usize = 16_000;
 
 /// `COORD` of the system, two 16-bit numbers in one word.
 #[repr(C)]
@@ -136,7 +139,7 @@ fn consoles_show_and_read_unicode() {
         .expect("the program should run");
     let _ = fs::remove_file(&program);
     assert!(status.success());
-    let mut units = vec![0u16; WIDTH as usize * HEIGHT as usize];
+    let mut units = vec![0u16; READ];
     let mut read = 0;
     // SAFETY: the buffer has as many units as the call is told.
     let done = unsafe {
