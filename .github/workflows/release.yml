@@ -167,6 +167,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Package
         run: |
           npm ci
@@ -214,7 +218,7 @@ jobs:
             "$mirror/klassic-v999.0.0-x86_64-unknown-linux-musl.tar.gz"
           (cd "$mirror" && sha256sum -- *.tar.gz > SHA256SUMS)
           KLASSIC_VERSION=v999.0.0 KLASSIC_DOWNLOAD_URL="file://$RUNNER_TEMP/files" \
-            KLASSIC_HOME="$RUNNER_TEMP/klassic" sh install.sh
+            KLASSIC_HOME="$RUNNER_TEMP/klassic" KLASSIC_NO_MODIFY_PATH=1 sh install.sh
 
       - name: Attest where the files come from
         if: startsWith(github.ref, 'refs/tags/')
@@ -229,3 +233,18 @@ jobs:
           files: assets/*
           fail_on_unmatched_files: true
           body_path: docs/release-notes/${{ github.ref_name }}.md
+
+  # A workflow of its own, since the Marketplace trusts one by its file name.
+  # What `github.token` publishes starts no workflow by itself, but it may do so.
+  extension:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh workflow run publish-extension.yml --repo "$GITHUB_REPOSITORY"
+          --ref main -f tag="$GITHUB_REF_NAME"

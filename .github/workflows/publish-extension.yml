@@ -1,0 +1,63 @@
+# Puts the extension of a release into the Marketplace of Visual Studio Code and
+# into Open VSX. release.yml starts it. docs/releasing.md says how each of them
+# is set up; until then it is left out.
+name: Publish extension
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release whose extension is published, like v0.12.0
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  marketplace:
+    if: vars.PUBLISH_TO_MARKETPLACE == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The Marketplace recognizes the workflow by this, without a password.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch the extension of the release
+        run: |
+          gh release download "$TAG" -p klassic-vscode.vsix -p SHA256SUMS -D "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP" && sha256sum --check --ignore-missing SHA256SUMS
+      - name: Publish
+        working-directory: editors/vscode
+        run: |
+          npm ci --ignore-scripts
+          npx vsce publish --oidc --skip-duplicate --packagePath "$RUNNER_TEMP/klassic-vscode.vsix"
+
+  open-vsx:
+    runs-on: ubuntu-latest
+    env:
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}
+    steps:
+      - if: env.OVSX_PAT == ''
+        run: echo "::notice::Open VSX is left out, since there is no secret OVSX_PAT"
+      - if: env.OVSX_PAT != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: env.OVSX_PAT != ''
+        name: Publish
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            -p klassic-vscode.vsix -p SHA256SUMS -D "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          sha256sum --check --ignore-missing SHA256SUMS
+          # Fails when the namespace is there, which is all that is wanted.
+          npx --yes ovsx@1 create-namespace klassic || true
+          npx --yes ovsx@1 publish --skip-duplicate klassic-vscode.vsix

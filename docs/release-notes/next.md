@@ -1,3 +1,15 @@
+## Added
+
+- The installers put Klassic on your `PATH`: `install.sh` in the file of your
+  shell, `install.ps1` in the `PATH` of the user. `KLASSIC_NO_MODIFY_PATH=1`
+  leaves both alone.
+- `klassic upgrade` replaces the compiler by the latest release, or by the one
+  that is named.
+- `klassic vscode` installs the extension of the release into Visual Studio
+  Code, VSCodium, Cursor, Windsurf and Antigravity.
+- The extension offers to install Klassic when it finds none, and also looks
+  where the installer puts it.
+
 ## Changed
 
 - Numbers, booleans and characters in lists, maps, sets, tuples, records and

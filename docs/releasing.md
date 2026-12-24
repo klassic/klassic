@@ -53,6 +53,27 @@ The ways to install a release are described in the
 raw from `main`, Homebrew and Scoop, for both of which this repository is the
 source, and `action.yml` for GitHub Actions.
 
+## The extension in the Marketplace and in Open VSX
+
+After publishing, the release starts `.github/workflows/publish-extension.yml`,
+which puts `klassic-vscode.vsix` of the release into the
+[Marketplace](https://marketplace.visualstudio.com/) of Visual Studio Code and
+into [Open VSX](https://open-vsx.org/), where VSCodium, Cursor and others look.
+Each is left out until it has been set up once, by an owner of the repository:
+
+- Marketplace: make the publisher `klassic` at
+  <https://marketplace.visualstudio.com/manage>. In its tab Trusted Publishing, add
+  a policy for the repository `klassic/klassic` and the workflow
+  `publish-extension.yml`. No password is kept. Then set the variable
+  `PUBLISH_TO_MARKETPLACE` of the repository to `true`.
+- Open VSX: sign in at <https://open-vsx.org/> with GitHub, connect an Eclipse
+  account, sign the Publisher Agreement, and make an access token. Keep it as the
+  secret `OVSX_PAT` of the repository. The workflow makes the namespace `klassic`.
+
+For a release that is already there, run the workflow by hand:
+`gh workflow run publish-extension.yml -f tag=v0.12.0`. v0.11.0 has no icon and is
+not meant for it.
+
 ## Dry run
 
 To verify the build and packaging without publishing anything, run the

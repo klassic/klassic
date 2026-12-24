@@ -138,6 +138,11 @@ pub enum RunAction {
     },
     /// `remove`: take a package out of `klassic.toml`.
     RemovePackage(String),
+    /// `upgrade`: replace this compiler by the newest release, or by this one.
+    Upgrade(Option<String>),
+    /// `vscode`: put the extension into the editors that are here, or into the
+    /// one with this command.
+    InstallExtension(Option<String>),
     /// Describe the modules in Markdown.
     DescribeModules {
         paths: Vec<PathBuf>,
@@ -162,6 +167,8 @@ impl RunAction {
                 | RunAction::FetchPackages(_)
                 | RunAction::AddPackage { .. }
                 | RunAction::RemovePackage(_)
+                | RunAction::Upgrade(_)
+                | RunAction::InstallExtension(_)
                 | RunAction::ListTargets
                 | RunAction::ShowDebuggerScript
                 | RunAction::ReportProfile { .. }
@@ -450,6 +457,20 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             parse_add(name, options).ok_or(CommandLineError::Usage)?
         }
         [command, name] if command == "remove" => RunAction::RemovePackage(name.clone()),
+        [command, rest @ ..]
+            if command == "upgrade"
+                && matches!(rest, [] | [_])
+                && !rest.iter().any(|version| version.starts_with('-')) =>
+        {
+            RunAction::Upgrade(rest.first().cloned())
+        }
+        [command, rest @ ..]
+            if command == "vscode"
+                && matches!(rest, [] | [_])
+                && !rest.iter().any(|editor| editor.starts_with('-')) =>
+        {
+            RunAction::InstallExtension(rest.first().cloned())
+        }
         [] => RunAction::StartRepl,
         [file_name] if file_name.ends_with(".kl") => {
             RunAction::EvaluateFile(PathBuf::from(file_name))
@@ -644,7 +665,8 @@ pub fn usage() -> String {
          check <path>... | test [--name <text>] [--coverage] [<path>...] | \
          fmt [--check] <path>... | doc [-o <directory>] <path>... | new [--lib] <directory> | \
          add <name> (--git <url> [--version <version> | --rev <rev>] | --path <path>) [--directory <directory>] | \
-         remove <name> | fetch [--locked | --update [<name>...]] | lsp | dap [--with gdb|lldb] | targets)\n\
+         remove <name> | fetch [--locked | --update [<name>...]] | lsp | dap [--with gdb|lldb] | \
+         vscode [<editor>] | upgrade [<version>] | targets)\n\
      Options:\n\
        --deny-warnings    : reject programs that have warnings\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
@@ -699,6 +721,9 @@ does not have all of them\n\
        lsp                : serve an editor through the Language Server Protocol\n\
        dap                : let an editor debug .kl files through the Debug Adapter Protocol, with \
 gdb or lldb\n\
+       vscode             : put the extension of this release into Visual Studio Code and the \
+editors made from it that are here, or into the one with the command <editor>\n\
+       upgrade            : replace this klassic by the newest release, or by <version>\n\
        targets            : list known native targets and their support status\n\
        --                 : after -e <expression>, separates klassic flags from the arguments \
 of the program (CommandLine#args())\n",

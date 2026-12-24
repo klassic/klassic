@@ -46,6 +46,9 @@ irm https://raw.githubusercontent.com/klassic/klassic/main/install.ps1 | iex
 (or grab the zip from the
 [releases](https://github.com/klassic/klassic/releases) by hand.)
 
+The installers set your `PATH`. After that, `klassic vscode` installs the extension
+for Visual Studio Code, and `klassic upgrade` a newer release (both after v0.11.0).
+
 Also with Homebrew, Scoop and a step for GitHub Actions, see
 [Installing](https://klassic.github.io/klassic/getting-started/install.html).
 

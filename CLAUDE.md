@@ -39,6 +39,7 @@ cargo run -- debug program.kl                        # run it in gdb or lldb (`s
 cargo run -- profile program.kl                      # run it, then say where its time and memory went (`src/profile.rs`)
 cargo run -- new hello                                # begin a project; `run` and `build` in it need no file
 cargo run -- fetch                                    # bring the packages of klassic.toml here (runs git; also `add`, `remove`)
+cargo run -- upgrade                                  # what an installed klassic replaces itself with (`src/setup.rs`; also `vscode`)
 cargo run -- targets                                  # print the live target matrix
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
 cargo run -- --warn-trust program.kl                 # report trusted proofs
@@ -81,7 +82,8 @@ compiler: the C code is test-only.
    (`src/coverage.rs`), the language server `klassic lsp` (`src/lsp.rs`;
    `src/workspace.rs`, what names mean across files; `src/quick_fixes.rs`), the
    search for imported modules (`src/modules.rs`), and packages, `klassic.toml`,
-   `klassic new` and `klassic fetch` (`src/packages.rs`, `src/versions.rs`)
+   `klassic new` and `klassic fetch` (`src/packages.rs`, `src/versions.rs`),
+   `klassic upgrade` and `klassic vscode` (`src/setup.rs`)
 
 Every target takes the same path. When a construct is not yet supported, the
 build fails with a source-located `Diagnostic` — never wrong code. There is no
@@ -176,7 +178,8 @@ program.
     `klassic -e`, with the expected value or diagnostic pinned.
   - `tests/project_commands.rs` — `klassic check`, `klassic test`, `klassic fmt`,
     projects and packages.
-  - `tests/install_script.rs` — `install.sh` against a directory of releases.
+  - `tests/install_script.rs` — `install.sh`, `klassic upgrade` and `klassic vscode`
+    against a directory of releases.
   - `tests/build_cache.rs` — builds that are kept, their order, equal output.
     `.cargo/config.toml` switches the cache off for `cargo run` and `cargo test`.
   - `tests/network.rs` — `std.net` and `std.http` against sockets of the test,
@@ -200,7 +203,8 @@ program.
 ### Editors
 
 `editors/vscode/` is the extension for Visual Studio Code: a TextMate grammar and
-a client that starts `klassic lsp` and `klassic dap`; `tests.js` shows the
+a client that starts `klassic lsp` and `klassic dap`; `install.js` finds or
+installs the compiler; `tests.js` shows the
 `@test` functions. A new keyword goes into
 `syntaxes/klassic.tmLanguage.json` as well; `npm test` there tokenizes the
 standard library and the examples.

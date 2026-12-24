@@ -14,6 +14,12 @@
   "engines": {
     "vscode": "^1.91.0"
   },
+  "icon": "icon.png",
+  "keywords": [
+    "klassic",
+    "language server",
+    "compiler"
+  ],
   "categories": [
     "Programming Languages",
     "Formatters",
@@ -59,6 +65,11 @@
       {
         "command": "klassic.restart",
         "title": "Restart Language Server",
+        "category": "Klassic"
+      },
+      {
+        "command": "klassic.install",
+        "title": "Install Klassic",
         "category": "Klassic"
       },
       {
@@ -169,13 +180,13 @@
   },
   "scripts": {
     "package": "vsce package",
-    "test": "node test/grammar.js && node test/tests.js"
+    "test": "node test/grammar.js && node test/tests.js && node test/install.js"
   },
   "dependencies": {
     "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {
-    "@vscode/vsce": "^3.0.0",
+    "@vscode/vsce": "^4.1.1",
     "vscode-oniguruma": "^2.0.1",
     "vscode-textmate": "^9.0.0"
   }

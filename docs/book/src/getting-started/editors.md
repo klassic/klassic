@@ -44,18 +44,27 @@ comment-token = "//"
 language-servers = ["klassic"]
 ```
 
-For Visual Studio Code there is an extension, which also colors the source,
-has buttons that run, debug and profile the file, and shows the `@test`
-functions of open files in the view of tests. Each
-[release](https://github.com/klassic/klassic/releases) from v0.11.0 on has it as
-`klassic-vscode.vsix`:
+## Visual Studio Code
 
 ```sh
-code --install-extension klassic-vscode.vsix
+klassic vscode
 ```
 
+installs the extension of the same release into Visual Studio Code, VSCodium,
+Cursor, Windsurf and Antigravity, whichever are there. For another editor made
+from Visual Studio Code, name its command: `klassic vscode /opt/editor/bin/code`.
+Run it again after `klassic upgrade`. v0.11.0 does not have this command yet;
+its [release](https://github.com/klassic/klassic/releases) has the extension as
+`klassic-vscode.vsix`, for `code --install-extension klassic-vscode.vsix`.
+
+Besides what the server offers, the extension colors the source, has buttons
+that run, debug and profile the file, and shows the `@test` functions of open
+files in the view of tests. If it finds no compiler, it offers to install one. It
+looks for `klassic` in your `PATH` and then in `~/.klassic/bin`; the setting
+`klassic.path` names another place.
+
 To make it from the source, run `npm ci && npm run package` in
-`editors/vscode`. If `klassic` is not in your `PATH`, set `klassic.path`.
+`editors/vscode`.
 
 ## Debugging
 

@@ -30,6 +30,7 @@ mod packages;
 mod profile;
 mod project;
 mod quick_fixes;
+mod setup;
 mod versions;
 mod workspace;
 
@@ -339,6 +340,10 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             modules,
         } => packages::add(Path::new("."), &name, &origin, modules.as_deref()).map_err(report),
         RunAction::RemovePackage(name) => packages::remove(Path::new("."), &name).map_err(report),
+        RunAction::Upgrade(version) => setup::upgrade(version.as_deref()).map_err(report),
+        RunAction::InstallExtension(editor) => {
+            setup::install_extension(editor.as_deref()).map_err(report)
+        }
         RunAction::ServeEditor => lsp::serve(native_config(direct_target.unwrap_or_default())),
         RunAction::StartRepl => {
             let target = run_target(&command.config)?;
