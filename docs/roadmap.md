@@ -21,9 +21,9 @@ useful first.
 2. **Values of variables in debuggers**, and what WinDbg and Visual Studio
    read: programs carry the names of functions and the lines of the source, as
    DWARF on every system.
-3. **Many small objects that stay.** A program that builds millions of lists,
-   tuples or map items spends most of its time in the collector, about 300 ns
-   for each: a map of 1.2 million items takes about 4 seconds.
+3. **Many small objects that stay.** A program that builds millions of tuples,
+   records or texts spends most of its time in the collector, about 300 ns for
+   each. Numbers in a list or a map cost less, since they take no object.
 
 ## Language and library
 

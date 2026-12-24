@@ -610,7 +610,7 @@ impl<M: Machine> Emitter<M> {
                 self.emit_gc_load_ptr(Reg::X0, 0);
                 let element = elem_value_type(elem);
                 if super::is_boxed_scalar(element) {
-                    self.emit_unbox_scalar();
+                    self.emit_unbox_scalar(element);
                 }
                 Ok(element)
             }

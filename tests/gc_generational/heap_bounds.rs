@@ -175,13 +175,13 @@ fn soft_max_starts_marks_earlier() {
     let source = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
                   def build(n: Int): Tree = if (n <= 0) Leaf(1) else Branch(build(n - 1), build(n - 1))\n\
                   def total(t: Tree): Int = t match { case Leaf(v) => v; case Branch(l, r) => total(l) + total(r) }\n\
-                  println(total(build(16)))\n";
-    let default = run_stats("soft_max_off", &[], source, "65536\n");
+                  println(total(build(17)))\n";
+    let default = run_stats("soft_max_off", &[], source, "131072\n");
     let soft = run_stats(
         "soft_max_on",
         &["--gc-soft-max=50331648"],
         source,
-        "65536\n",
+        "131072\n",
     );
     for stats in [&default, &soft] {
         assert_eq!(stats["collections"], 0, "{stats:?}");

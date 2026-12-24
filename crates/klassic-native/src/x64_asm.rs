@@ -868,6 +868,14 @@ impl Assembler {
             self.pop_reg(RECORD);
         }
         self.bind_text_label(slow);
+        // A word for something else than an address in the heap has bit 0 set
+        // and the rest above it (`production/fields.rs`).
+        let call = self.create_text_label();
+        self.bt_reg_imm8(Reg::Rax, 0);
+        self.jcc_label(Condition::AboveOrEqual, call);
+        self.shr_reg_imm8(Reg::Rax, 1);
+        self.jmp_label(done);
+        self.bind_text_label(call);
         self.call_label(fast.field_load);
         self.bind_text_label(done);
         hit
@@ -1043,6 +1051,14 @@ impl Assembler {
         self.mov_reg_reg(Reg::Rcx, Reg::Rsi);
         self.test_reg_reg(Reg::Rcx, Reg::Rcx);
         self.jcc_label(Condition::Equal, cas);
+        // A scalar in place of an address has bit 62 set (`emit_box_scalar`).
+        let reference = self.create_text_label();
+        self.bt_reg_imm8(Reg::Rcx, 62);
+        self.jcc_label(Condition::AboveOrEqual, reference);
+        self.shl_reg_imm8(Reg::Rcx, 1);
+        self.add_reg_imm32(Reg::Rcx, 1);
+        self.jmp_label(cas);
+        self.bind_text_label(reference);
         young(self, Reg::Rsi);
         self.shl_reg_imm8(Reg::Rcx, 16);
         if in_register {

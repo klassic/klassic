@@ -81,8 +81,8 @@ fn decode_x86_in(text: &[u8], at: usize, locked: bool) -> (usize, X86) {
         }
         0x81 => {
             assert!(
-                matches!((text[i] >> 3) & 7, 4 | 7),
-                "only and/cmp imm32 at {at:#x}"
+                matches!((text[i] >> 3) & 7, 0 | 4 | 7),
+                "only add/and/cmp imm32 at {at:#x}"
             );
             i += modrm(i) + 4;
             X86::Plain
@@ -99,6 +99,11 @@ fn decode_x86_in(text: &[u8], at: usize, locked: bool) -> (usize, X86) {
         }
         0x0f if locked && text[i] == 0xb1 => {
             i += 1 + modrm(i + 1);
+            X86::Plain
+        }
+        0x0f if text[i] == 0xba => {
+            assert_eq!((text[i + 1] >> 3) & 7, 4, "only bt imm8 at {at:#x}");
+            i += 1 + modrm(i + 1) + 1;
             X86::Plain
         }
         0x0f if (0x80..=0x8f).contains(&text[i]) => {
