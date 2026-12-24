@@ -8302,6 +8302,8 @@ impl<M: Machine> Emitter<M> {
     /// just allocated, from `offset` on. Clobbers x1, x2 and x8.
     fn emit_fill_object(&mut self, offset: u32, parts: &[Part]) {
         for (position, part) in parts.iter().enumerate().rev() {
+            // There can be thousands of parts.
+            self.asm.extend_branches();
             let offset = offset + 8 * position as u32;
             match part {
                 Part::Reference => {
