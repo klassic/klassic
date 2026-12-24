@@ -1060,8 +1060,17 @@ fn resolve_program(
     target: NativeTarget,
     warnings: &mut Vec<Diagnostic>,
 ) -> Result<Expr, Diagnostic> {
-    let expr = resolve_names(source, view, user_modules, target, warnings)?;
+    let clashes = Clashes::Refused;
+    let expr = resolve_names(source, view, user_modules, target, clashes, warnings)?;
     arguments::arrange_arguments(expr).and_then(arrange_method_calls)
+}
+
+/// What to do about two extension methods of one name for the same type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Clashes {
+    Refused,
+    /// For a look at a program: the types of everything else are known still.
+    Ignored,
 }
 
 /// The same with the arguments of calls in the order they are written in.
@@ -1070,6 +1079,7 @@ fn resolve_names(
     view: &mut UserSourceView,
     user_modules: &[UserModuleSource],
     target: NativeTarget,
+    clashes: Clashes,
     warnings: &mut Vec<Diagnostic>,
 ) -> Result<Expr, Diagnostic> {
     let prelude_offset = view.prelude_byte_offset;
@@ -1089,7 +1099,7 @@ fn resolve_names(
     let expr = rewrite_expression(expr);
     view.note_functions(&expr);
     let expr = inline_module_imports(expr, prelude_offset, modules, view, target)?;
-    if view.source.name() != REPL_SOURCE {
+    if clashes == Clashes::Refused && view.source.name() != REPL_SOURCE {
         extension_clashes::reject_clashes(&expr, view)?;
     }
     let expr = own_names::rename_own_builtins(expr, prelude_offset..source.text().len());

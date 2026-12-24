@@ -35,6 +35,8 @@ cargo run -- --deny-warnings check path/to/dir       # the same, warnings count 
 cargo run -- test path/to/dir                        # run their `@test` functions (`--name text` picks some, `--coverage`)
 cargo run -- fmt stdlib examples                     # lay out Klassic sources (`--check` only names them)
 cargo run -- doc -o out path/to/dir                  # describe the modules there in Markdown (`src/doc.rs`)
+cargo run -- check --fix path/to/dir                  # make the changes that are sure (`--json`: problems as data; `src/repair.rs`)
+cargo run -- doc --search "sort by"                   # look up the library (`--brief std.list`; `src/reference.rs`)
 cargo run -- debug program.kl                        # run it in gdb or lldb (`src/debug.rs`, `src/debugger.py`)
 cargo run -- profile program.kl                      # run it, then say where its time and memory went (`src/profile.rs`)
 cargo run -- new hello                                # begin a project; `run` and `build` in it need no file
@@ -79,7 +81,10 @@ compiler: the C code is test-only.
    `klassic doc` (`src/doc.rs`), `klassic debug` (`src/debug.rs`; `src/debugger.py`
    shows values in gdb and lldb), `klassic dap`, the same for editors
    (`src/dap.rs`), `klassic profile` (`src/profile.rs`), coverage of tests
-   (`src/coverage.rs`), the language server `klassic lsp` (`src/lsp.rs`;
+   (`src/coverage.rs`), `klassic guide`, `doc --brief` and `doc --search`
+   (`src/reference.rs`, `src/guide.md`), `check --json`, `check --fix` and `rename`
+   (`src/repair.rs`), these as tools for AI assistants, `klassic mcp`
+   (`src/mcp.rs`), the language server `klassic lsp` (`src/lsp.rs`;
    `src/workspace.rs`, what names mean across files; `src/quick_fixes.rs`), the
    search for imported modules (`src/modules.rs`), and packages, `klassic.toml`,
    `klassic new` and `klassic fetch` (`src/packages.rs`, `src/versions.rs`),
@@ -191,6 +196,8 @@ program.
   - `tests/postgres.rs` — `std.postgres` against a script of the protocol; with
     `--include-ignored` also against a PostgreSQL server that it starts.
   - `tests/language_server.rs` — `klassic lsp`, driven like an editor would.
+  - `tests/ai_assistants.rs` — `klassic mcp`, driven like a client would; the
+    examples of `src/guide.md`; the versions of the plugins.
   - `tests/profile.rs` — the report of `klassic profile`.
   - `tests/debugger.rs` — variables in gdb (Linux, Windows) and lldb (macOS),
     which have to be installed.
@@ -215,6 +222,15 @@ installs the compiler; `tests.js` shows the
 `@test` functions. A new keyword goes into
 `syntaxes/klassic.tmLanguage.json` as well; `npm test` there tokenizes the
 standard library and the examples.
+
+### AI assistants
+
+`plugins/klassic/` is one plugin for Claude Code, Codex and Antigravity, with a
+manifest for each; `.claude-plugin/marketplace.json` and
+`.agents/plugins/marketplace.json` offer it. The skill in it only says how to work.
+What the language is like stands in `src/guide.md`, which `klassic guide` prints: a
+change of the language that others would trip over goes there. What people write out
+of habit from other languages is answered by the two `habits.rs`.
 
 ### Docs
 
