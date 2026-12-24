@@ -507,6 +507,23 @@ private def guiStack(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
     at += 1
   }
   val heights = guiShare(room, wishes, weights)
+  if(guiKind(id) == guiWindowKind) {
+    // On a small screen a window can be less high than it should.
+    mutable over = 0 - room
+    at = 0
+    while(at < heights.size()) {
+      over += heights[at]
+      at += 1
+    }
+    while(at > 0 && over > 0) {
+      at -= 1
+      if(weights[at] > 0) {
+        val less = guiFewest(over, heights[at])
+        heights[at] -= less
+        over -= less
+      }
+    }
+  }
   mutable top = y + guiAbove(id)
   at = 0
   while(at < kids.size()) {

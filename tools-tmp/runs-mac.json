@@ -1,0 +1,5 @@
+[
+ {"program":"studio","theme":"light","tag":"mlight","steps":["none all","click 476 391","key 53","click 400 131","click 471 131","bar 130"]},
+ {"program":"studio","theme":"dark","tag":"mdark","steps":["none","click 400 131","click 471 131"]},
+ {"program":"dialogs","theme":"light","tag":"mdialog","steps":["none","click 45 60","key 36","double 100 180","key 53","right 100 180","key 53"]}
+]

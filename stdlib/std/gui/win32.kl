@@ -939,8 +939,9 @@ private def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit
       numbers[pDotY] = top - moved
       numbers[pDotW] = wide
       numbers[pDotH] = tall
-      // SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOCOPYBITS
-      setWindowPos(guiHandle(id), 0L, left, top - moved, wide, if(kind == guiDropKind) tall + guiDropRoom(id) else tall, 4 + 16 + 512 + 256)
+      // SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOCOPYBITS.
+      // The status bar lies over what reaches down to it in a low window.
+      setWindowPos(guiHandle(id), 0L, left, top - moved, wide, if(kind == guiDropKind) tall + guiDropRoom(id) else tall, (if(kind == guiStatusKind) 0 else 4) + 16 + 512 + 256)
       if(resized) {
         guiSizedTo(id, kind, tall)
       }
@@ -2546,9 +2547,9 @@ private def guiPaintBar(id: Int, window: Long, dc: Long): Unit = {
   if(getMenuBarInfo(window, -3, 0, bar) != 0) {
     val whole = guiRoom(16L)
     getWindowRect(window, whole)
-    val left = guiInt32(bar + 8L) - guiInt32(whole)
-    val top = guiInt32(bar + 12L) - guiInt32(whole + 4L)
-    guiFill(dc, left, top, guiInt32(bar + 16L) - guiInt32(whole), guiInt32(bar + 20L) - guiInt32(whole + 4L) + 1, guiTop(id))
+    val left = guiInt32(bar + 4L) - guiInt32(whole)
+    val top = guiInt32(bar + 8L) - guiInt32(whole + 4L)
+    guiFill(dc, left, top, guiInt32(bar + 12L) - guiInt32(whole), guiInt32(bar + 16L) - guiInt32(whole + 4L) + 1, guiTop(id))
   }
   guiStackTop = before
 }

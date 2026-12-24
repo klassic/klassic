@@ -1,5 +1,5 @@
 [
- {"program":"studio","theme":"light","title":"Klassic Studio","tag":"light","steps":["none","click 490 412","key {ESC}","click 480 450","key {ESC}","click 30 42"]},
- {"program":"studio","theme":"dark","title":"Klassic Studio","tag":"dark","steps":["none","click 490 412","key {ESC}","click 480 450","key {ESC}","click 30 42","key {ESC}{ESC}","click 400 160","click 470 160"]},
- {"program":"dialogs","theme":"light","title":"Dialogs","tag":"dialog","steps":["none","click 100 128","double 100 220","key {ESC}","right 100 220","key {ESC}","click 45 75"]}
+ {"program":"studio","theme":"light","title":"Klassic Studio","tag":"light","steps":["none","click 476 391","key {ESC}","click 600 433","key {ESC}","click 400 131","click 471 131","move 200 73"]},
+ {"program":"studio","theme":"dark","title":"Klassic Studio","tag":"dark","steps":["none","click 476 391","key {ESC}","click 600 433","key {ESC}","click 30 42","key {ESC}{ESC}","click 400 131","click 471 131"]},
+ {"program":"dialogs","theme":"dark","title":"Dialogs","tag":"dialog","steps":["none","click 230 67","key {ESC}","click 360 67","key {ESC}","right 100 220"]}
 ]
