@@ -781,6 +781,10 @@ private def backendMake(id: Int): Unit = {
     guiArea(id, guiTabStop, 0)
   } else if(kind == guiTabsKind) {
     guiControl(id, "SysTabControl32", guiTabStop)
+    // Wide while the tabs are put in: it makes arrows to scroll with as soon as
+    // they have no room. SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+    setWindowPos(guiHandle(id), 0L, 0, 0, guiDots(4000), guiDots(guiStripHeight), 2 + 4 + 16)
+    ()
   } else if(kind == guiLabelKind || kind == guiStatusKind || kind == guiSeparatorKind) {
     // SS_NOTIFY, without which no tooltip shows
     guiControl(id, "STATIC", 256)
@@ -877,6 +881,26 @@ private def backendPage(tabs: Int): Unit = {
   }
   guiStackTop = before
   guiInvalidate(book)
+}
+
+// Windows scrolls tabs that it takes for too many, and may do so when there is
+// room for all of them. Those go back to where they were.
+private def guiUnscrollTabs(id: Int): Unit = {
+  val book = guiHandle(id)
+  val last = guiKids[id].size() - 1
+  if(last > 0) {
+    val before = guiStackTop
+    val rectangle = guiRoom(16L)
+    // TCM_GETITEMRECT
+    guiSend(book, 4874, 0L, rectangle)
+    val left = guiInt32(rectangle)
+    guiSend(book, 4874, long(last), rectangle)
+    if(left < 0 && guiInt32(rectangle + 8L) - left < guiInts[id][pDotW]) {
+      // WM_HSCROLL with SB_THUMBPOSITION and 0
+      guiSend(book, 276, 4L, 0L)
+    }
+    guiStackTop = before
+  }
 }
 
 // Not every version heeds the padding it is given: a tab that came out too
@@ -2266,8 +2290,9 @@ private def guiFilesIn(drop: Long): List<String> = {
 // WM_APP and one more: what the icon of a notification tells its window.
 private val guiNoticeMessage = 32769
 
-// Windows shows a notification for an icon in the notification area, which is
-// there as long as the message is.
+// Windows shows a notification for an icon in the notification area. When the
+// icon goes the notification goes as well, also from the list of those that the
+// user has missed: so it stays until the user comes to the window.
 private def backendNotify(id: Int, title: String, detail: String): Unit = {
   val shown = guiInts[id][pNotice] == 1
   val before = guiStackTop
@@ -2561,6 +2586,7 @@ private def backendSetValue(id: Int): Unit = {
     } else if(kind == guiTabsKind) {
       // TCM_SETCURSEL
       guiSend(window, 4876, long(value), 0L)
+      guiUnscrollTabs(id)
       guiInvalidate(window)
       guiInvalidate(guiSurface(id))
     }
@@ -3417,6 +3443,7 @@ private def guiNotified(id: Int, code: Int, at: Long): Long = {
     } else 0L
   } else if(kind == guiTabsKind && code == -551) {
     // TCN_SELCHANGE, TCM_GETCURSEL
+    guiUnscrollTabs(id)
     guiTurned(id, int(sendMessage(guiHandle(id), 4875, 0L, 0L)))
     guiInvalidate(guiHandle(id))
     0L
@@ -3464,12 +3491,9 @@ private def guiWindowSays(id: Int, window: Long, message: Int, first: Long, seco
     guiPaintInside(window, (dc, graphics, width, height) => guiPaintSurface(id, dc, graphics, width, height))
   } else if(message == 20) 1L
   else if(message == guiNoticeMessage) {
-    // NIN_BALLOONHIDE, NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK
-    val what = guiLow(second)
-    if(what == 1027 || what == 1028 || what == 1029) {
+    // NIN_BALLOONUSERCLICK
+    if(guiLow(second) == 1029) {
       guiEndNotice(id)
-    }
-    if(what == 1029) {
       setForegroundWindow(window)
     }
     0L
@@ -3505,7 +3529,9 @@ private def guiWindowSays(id: Int, window: Long, message: Int, first: Long, seco
     guiRaise(id, aMain)
     0L
   } else if(message == 6) {
-    // WM_ACTIVATE
+    // WM_ACTIVATE: the user is here and needs no notification any more, or
+    // leaves.
+    guiEndNotice(id)
     if((first & 65535L) == 0L) {
       if(numbers[pStyle] == 1 && numbers[pFlag] == 1) {
         guiRaise(id, aMain)
