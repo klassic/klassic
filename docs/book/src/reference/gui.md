@@ -208,5 +208,3 @@ window stays open unless the handler calls `close`.
 
 - Windows: a program also gets a console window when it is started outside a
   terminal.
-- Sizes are in the system's units. Windows scales the window on high-density
-  displays, so text there is not sharp.
