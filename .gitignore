@@ -29,6 +29,9 @@ dist
 # mdBook output
 docs/book/book/
 
+# Python bytecode
+__pycache__/
+
 # Stray native build outputs from local experiments
 /hello
 /hello.kl
