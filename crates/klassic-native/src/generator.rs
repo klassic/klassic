@@ -7190,7 +7190,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(end);
     }
 
-    /// String equality: a in x0, b in x1 → Bool in x0.
     /// Order two strings by code point, which is UTF-8 byte order: lhs in
     /// x0, rhs in x1 -> x0 = 0 (less), 1 (equal) or 2 (greater). A proper
     /// prefix orders first.
@@ -7204,6 +7203,24 @@ impl<M: Machine> Emitter<M> {
         self.asm.add_reg_imm(Reg::X6, Reg::X0, 8);
         self.asm.add_reg_imm(Reg::X7, Reg::X1, 8);
         let byte_loop = self.asm.new_label();
+        // Pass over words that are the same.
+        let words = self.asm.new_label();
+        self.asm.bind(words);
+        for left in [Reg::X2, Reg::X3] {
+            self.asm.cmp_imm(left, 8);
+            self.asm
+                .branch(byte_loop, BranchKind::Conditional(Cond::Cc));
+        }
+        self.asm.ldr_imm(Reg::X4, Reg::X6, 0);
+        self.asm.ldr_imm(Reg::X5, Reg::X7, 0);
+        self.asm.cmp_reg(Reg::X4, Reg::X5);
+        self.asm
+            .branch(byte_loop, BranchKind::Conditional(Cond::Ne));
+        for (left, at) in [(Reg::X2, Reg::X6), (Reg::X3, Reg::X7)] {
+            self.asm.sub_reg_imm(left, left, 8);
+            self.asm.add_reg_imm(at, at, 8);
+        }
+        self.asm.branch(words, BranchKind::Unconditional);
         self.asm.bind(byte_loop);
         self.asm.branch(lhs_end, BranchKind::CompareZero(Reg::X2));
         self.asm.branch(greater, BranchKind::CompareZero(Reg::X3));
@@ -7227,25 +7244,42 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(end);
     }
 
+    /// x0 = whether the strings in x0 and x1 are the same.
     fn emit_str_eq(&mut self) {
         let differ = self.asm.new_label();
         let same = self.asm.new_label();
         let end = self.asm.new_label();
+        self.asm.cmp_reg(Reg::X0, Reg::X1);
+        self.asm.branch(same, BranchKind::Conditional(Cond::Eq));
         self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
         self.asm.ldr_imm(Reg::X3, Reg::X1, 0);
         self.asm.cmp_reg(Reg::X2, Reg::X3);
         self.asm.branch(differ, BranchKind::Conditional(Cond::Ne));
-        self.asm.add_reg_imm(Reg::X6, Reg::X0, 8);
-        self.asm.add_reg_imm(Reg::X7, Reg::X1, 8);
-        let byte_loop = self.asm.new_label();
-        self.asm.bind(byte_loop);
-        self.asm.branch(same, BranchKind::CompareZero(Reg::X2));
-        self.asm.ldrb_post_increment(Reg::X3, Reg::X6);
-        self.asm.ldrb_post_increment(Reg::X4, Reg::X7);
+        // x6 and x7 are 8 bytes before what is to be compared, x2 its length.
+        self.asm.mov_reg(Reg::X6, Reg::X0);
+        self.asm.mov_reg(Reg::X7, Reg::X1);
+        let words = self.asm.new_label();
+        let rest = self.asm.new_label();
+        self.asm.bind(words);
+        self.asm.cmp_imm(Reg::X2, 8);
+        self.asm.branch(rest, BranchKind::Conditional(Cond::Cc));
+        self.asm.ldr_imm(Reg::X3, Reg::X6, 8);
+        self.asm.ldr_imm(Reg::X4, Reg::X7, 8);
         self.asm.cmp_reg(Reg::X3, Reg::X4);
         self.asm.branch(differ, BranchKind::Conditional(Cond::Ne));
-        self.asm.sub_reg_imm(Reg::X2, Reg::X2, 1);
-        self.asm.branch(byte_loop, BranchKind::Unconditional);
+        self.asm.add_reg_imm(Reg::X6, Reg::X6, 8);
+        self.asm.add_reg_imm(Reg::X7, Reg::X7, 8);
+        self.asm.sub_reg_imm(Reg::X2, Reg::X2, 8);
+        self.asm.branch(words, BranchKind::Unconditional);
+        // The word that ends with the last byte. It begins with bytes that are
+        // the same already, of the length if the strings are short.
+        self.asm.bind(rest);
+        self.asm.add_reg(Reg::X6, Reg::X6, Reg::X2);
+        self.asm.add_reg(Reg::X7, Reg::X7, Reg::X2);
+        self.asm.ldr_imm(Reg::X3, Reg::X6, 0);
+        self.asm.ldr_imm(Reg::X4, Reg::X7, 0);
+        self.asm.cmp_reg(Reg::X3, Reg::X4);
+        self.asm.branch(differ, BranchKind::Conditional(Cond::Ne));
         self.asm.bind(same);
         self.asm.mov_imm64(Reg::X0, 1);
         self.asm.branch(end, BranchKind::Unconditional);
