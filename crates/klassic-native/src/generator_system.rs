@@ -23,12 +23,15 @@ const SLOT: u32 = 16;
 const LIST: &str = r#"
   val directory = __openDirectory(path)
   mutable names = ""
-  mutable more = __directoryNames(directory)
-  while (more != "") {
-    names = names + more
-    more = __directoryNames(directory)
+  {
+    mutable more = __directoryNames(directory)
+    while (more != "") {
+      names = names + more
+      more = __directoryNames(directory)
+    }
+  } cleanup {
+    __closeDirectory(directory)
   }
-  __closeDirectory(directory)
   mutable found: List<String> = []
   foreach (name in split(names, "/")) {
     if (name != "") {
@@ -40,14 +43,20 @@ const LIST: &str = r#"
 
 const COPY: &str = r#"{
   val input = __openSource(source)
-  val output = __openTarget(target)
-  mutable part = __readPart(input, "failed to copy file")
-  while (part != "") {
-    __writePart(output, part, "failed to copy file")
-    part = __readPart(input, "failed to copy file")
+  {
+    val output = __openTarget(target)
+    {
+      mutable part = __readPart(input, "failed to copy file")
+      while (part != "") {
+        __writePart(output, part, "failed to copy file")
+        part = __readPart(input, "failed to copy file")
+      }
+    } cleanup {
+      __closeDescriptor(output)
+    }
+  } cleanup {
+    __closeDescriptor(input)
   }
-  __closeDescriptor(input)
-  __closeDescriptor(output)
 }"#;
 
 /// A prefix that is a directory is left alone: creating the `C:` of a Windows
@@ -92,7 +101,19 @@ const RUN: &str = r#"{
   val out = __openPipe()
   val err = __openPipe()
   val status = __openPipe()
+  if (out < 0 || err < 0 || status < 0) {
+    __closePipe(out)
+    __closePipe(err)
+    __closePipe(status)
+    __giveUp("failed to create a pipe")
+  }
   val child = __startProcess(out, err, status, size(arguments) + 1, words)
+  if (child < 0) {
+    __closeDescriptor(__readEnd(out))
+    __closeDescriptor(__readEnd(err))
+    __closeDescriptor(__readEnd(status))
+    __giveUp("failed to fork")
+  }
   val failure = __readNumber(__readEnd(status))
   __closeDescriptor(__readEnd(status))
   val failureText = if (failure == 0) ""
@@ -111,6 +132,11 @@ const RUN: &str = r#"{
 const RUN_COMMAND_LINE: &str = r#"{
   val out = __openPipe()
   val err = __openPipe()
+  if (out < 0 || err < 0) {
+    __closePipe(out)
+    __closePipe(err)
+    __giveUp("failed to create a pipe")
+  }
   mutable name = toLowerCase(program)
   while (endsWith(name, ".") || endsWith(name, " ")) {
     name = substring(name, 0, length(name) - 1)
@@ -356,17 +382,45 @@ impl<M: Machine> Emitter<M> {
                 self.asm.push(Reg::X0);
                 self.expression(text)?;
                 self.asm.pop(Reg::X3);
-                self.emit_string_write(failure);
+                self.emit_string_write();
+                self.emit_abort_if_os_failed(failure);
                 self.asm.mov_imm64(Reg::X0, 0);
                 ValueType::Unit
             }
-            // Both ends in one number: reading low, writing high.
+            // Both ends in one number: reading low, writing high; -1 if the
+            // system has none to give.
             ("__openPipe", []) => {
+                let opened = self.asm.new_label();
+                let done = self.asm.new_label();
                 self.asm.os_pipe();
-                self.emit_abort_if_os_failed("failed to create a pipe");
+                self.asm.os_branch_if_ok(opened);
+                self.asm.mov_imm64(Reg::X0, u64::MAX);
+                self.asm.branch(done, BranchKind::Unconditional);
+                self.asm.bind(opened);
                 self.asm.lsl_imm(Reg::X1, Reg::X1, 32);
                 self.asm.orr_reg(Reg::X0, Reg::X0, Reg::X1);
+                self.asm.bind(done);
                 ValueType::Int
+            }
+            // Close both ends of a pipe, if it is one.
+            ("__closePipe", [pipe]) => {
+                let none = self.asm.new_label();
+                self.expression(pipe)?;
+                self.asm.cmp_imm(Reg::X0, 0);
+                self.asm.branch(none, BranchKind::Conditional(Cond::Lt));
+                self.asm.push(Reg::X0);
+                self.low_half(Reg::X0);
+                self.emit_os_call(OsCall::Close);
+                self.load_write_end(Reg::X0, 0);
+                self.emit_os_call(OsCall::Close);
+                self.asm.pop(Reg::X0);
+                self.asm.bind(none);
+                self.asm.mov_imm64(Reg::X0, 0);
+                ValueType::Unit
+            }
+            ("__giveUp", [Expr::String { value: what, .. }]) => {
+                self.emit_call_error(what);
+                ValueType::Unit
             }
             ("__readEnd", [pipe]) => {
                 self.expression(pipe)?;
@@ -535,7 +589,7 @@ impl<M: Machine> Emitter<M> {
     /// Start a child process: x0 = the file to run and the words of its
     /// command line, each ended by a zero byte. The stack holds, last pushed
     /// first, the number of words and the status, error and output pipes.
-    /// Leaves the child's number in x0 and closes the pipes' writing ends.
+    /// Leaves the child's number, or -1, in x0 and closes the pipes' writing ends.
     ///
     /// The child is a copy of this thread alone. It makes system calls and
     /// nothing else: the collector's threads do not exist there.
@@ -543,8 +597,12 @@ impl<M: Machine> Emitter<M> {
         let [count, status, err, out] = [0, SLOT, 2 * SLOT, 3 * SLOT];
         self.asm.add_reg_imm(Reg::X4, Reg::X0, 8); // bytes of the words
         self.asm.os_fork();
-        self.emit_abort_if_os_failed("failed to fork");
         let parent = self.asm.new_label();
+        let copied = self.asm.new_label();
+        self.asm.os_branch_if_ok(copied);
+        self.asm.mov_imm64(Reg::X0, u64::MAX);
+        self.asm.branch(parent, BranchKind::Unconditional);
+        self.asm.bind(copied);
         self.asm.branch(parent, BranchKind::CompareNonZero(Reg::X0));
 
         for (pipe, stream) in [(out, STDOUT_FD), (err, STDERR_FD)] {

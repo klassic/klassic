@@ -1,8 +1,10 @@
 //! What debuggers and profilers read: the names of functions, the source line
 //! of each instruction and how to find a caller's frame.
 //!
-//! A program for Linux gets a symbol table and DWARF sections behind its
-//! loaded part, so they cost space in the file but nothing at run time.
+//! A program gets a symbol table and DWARF sections behind the parts that are
+//! used at run time, so they cost space in the file but no time. The tables of
+//! DWARF are the same for ELF, Mach-O and PE; `elf.rs`, `macho.rs` and `pe.rs`
+//! have symbol tables of their own.
 
 use super::NativeArchitecture;
 
@@ -52,6 +54,37 @@ pub(crate) struct DebugInfo {
     /// Where the instructions from an address on were written; `None` for
     /// code of the compiler's own. Ascending.
     pub(crate) lines: Vec<(usize, Option<Place>)>,
+}
+
+impl DebugInfo {
+    /// The code ends at `code_len`, and the last function with it.
+    pub(crate) fn end_at(&mut self, code_len: usize) {
+        if let Some(last) = self.functions.last_mut() {
+            last.end = code_len;
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.functions.is_empty()
+    }
+}
+
+/// The sections of DWARF, by their names without the mark in front that each
+/// file format has, for code of `code_len` bytes at `code_address`.
+pub(crate) fn dwarf_sections(
+    info: &DebugInfo,
+    architecture: NativeArchitecture,
+    code_address: u64,
+    code_len: usize,
+) -> [(&'static str, Vec<u8>); 4] {
+    let tables = Tables::new(info, architecture, code_address, code_len);
+    let (units, abbreviations) = tables.units();
+    [
+        ("debug_info", units),
+        ("debug_abbrev", abbreviations),
+        ("debug_line", tables.lines()),
+        ("debug_frame", tables.frames()),
+    ]
 }
 
 fn uleb(out: &mut Vec<u8>, mut value: u64) {
@@ -464,17 +497,14 @@ pub(crate) fn append_to_elf(
     (code_offset, code_address, code_len): (u64, u64, usize),
 ) {
     let tables = Tables::new(info, architecture, code_address, code_len);
-    let (units, abbreviations) = tables.units();
     let (symbols, names) = tables.symbols();
     let symbol_count = symbols.len() / 24;
-    let sections = [
-        (".debug_info", units),
-        (".debug_abbrev", abbreviations),
-        (".debug_line", tables.lines()),
-        (".debug_frame", tables.frames()),
-        (".symtab", symbols),
-        (".strtab", names),
-    ];
+    let dwarf = dwarf_sections(info, architecture, code_address, code_len);
+    let mut sections = dwarf
+        .map(|(name, bytes)| (format!(".{name}"), bytes))
+        .to_vec();
+    sections.push((".symtab".to_owned(), symbols));
+    sections.push((".strtab".to_owned(), names));
 
     struct Header {
         name: u32,
@@ -565,10 +595,10 @@ pub(crate) fn append_to_elf(
     }
     for (name, bytes) in &sections {
         image.resize(image.len().next_multiple_of(8), 0);
-        let symbols = *name == ".symtab";
+        let symbols = name == ".symtab";
         headers.push(Header {
             name: named(name),
-            kind: match *name {
+            kind: match name.as_str() {
                 ".symtab" => SYMBOLS,
                 ".strtab" => STRINGS,
                 _ => PROGRAM,

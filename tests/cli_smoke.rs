@@ -5316,6 +5316,144 @@ fn executables_name_their_functions_and_lines() {
     let _ = fs::remove_dir_all(&directory);
 }
 
+/// An executable for Windows carries the same tables, which the tools of
+/// binutils read on Linux as well.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn windows_executables_name_their_functions_and_lines() {
+    let directory = std::env::temp_dir().join(format!("klassic-debug-pe-{}", std::process::id()));
+    fs::create_dir_all(&directory).expect("a directory");
+    let path = directory.join("area.kl").display().to_string();
+    let program = directory.join("area.exe").display().to_string();
+    let tool = |name: &str, arguments: &[&str]| {
+        let run = Command::new(name).args(arguments).output();
+        let run = run.unwrap_or_else(|error| panic!("{name} should run: {error}"));
+        assert!(run.status.success(), "{name}: {run:?}");
+        assert!(run.stderr.is_empty(), "{name}: {run:?}");
+        String::from_utf8(run.stdout).expect("the output is text")
+    };
+    let source = "println(area(2, 3))\n\ndef area(w: Int, h: Int): Int =\n  w * h\n";
+    fs::write(&path, source).expect("source should write");
+    let target = "x86_64-pc-windows-msvc";
+    let klassic = env!("CARGO_BIN_EXE_klassic");
+    tool(
+        klassic,
+        &["--target", target, "build", &path, "-o", &program],
+    );
+    let symbols = tool("nm", &[&program]);
+    let line = symbols.lines().find(|line| line.ends_with(" area"));
+    let address = line.unwrap_or_else(|| panic!("area in {symbols}"));
+    let address = address.split(' ').next().expect("an address");
+    assert_eq!(
+        tool("addr2line", &["-f", "-e", &program, address]),
+        format!("area\n{path}:3\n")
+    );
+    let frames = tool("objdump", &["--dwarf=frames", &program]);
+    assert!(frames.contains("FDE"), "{frames}");
+    let _ = fs::remove_dir_all(&directory);
+}
+
+/// The tools of macOS find functions and lines too, and accept the layout of
+/// the file: `strip` followed by a new signature leaves a program that runs.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn macos_executables_name_their_functions_and_lines() {
+    let directory = std::env::temp_dir().join(format!("klassic-debug-{}", std::process::id()));
+    fs::create_dir_all(&directory).expect("a directory");
+    let file = |name: &str| directory.join(name).display().to_string();
+    let (path, program, stripped) = (file("area.kl"), file("area"), file("stripped"));
+    let tool = |name: &str, arguments: &[&str]| {
+        let run = Command::new(name).args(arguments).output();
+        let run = run.unwrap_or_else(|error| panic!("{name} should run: {error}"));
+        assert!(run.status.success(), "{name}: {run:?}");
+        String::from_utf8(run.stdout).expect("the output is text")
+    };
+    let source = "println(area(2, 3))\n\ndef area(w: Int, h: Int): Int =\n  w * h\n";
+    fs::write(&path, source).expect("source should write");
+    let klassic = env!("CARGO_BIN_EXE_klassic");
+    tool(klassic, &["build", &path, "-o", &program]);
+    assert_eq!(tool(&program, &[]), "6\n");
+    tool("codesign", &["--verify", "--strict", &program]);
+    let symbols = tool("nm", &[&program]);
+    assert!(
+        symbols.lines().any(|line| line.ends_with(" t area")),
+        "{symbols}"
+    );
+    let found = tool(
+        "lldb",
+        &["-b", "-o", "image lookup -v -n area", program.as_str()],
+    );
+    assert!(found.contains("area.kl:3"), "{found}");
+
+    tool("strip", &["-o", &stripped, &program]);
+    tool("codesign", &["--force", "--sign", "-", &stripped]);
+    assert_eq!(tool(&stripped, &[]), "6\n");
+    let _ = fs::remove_dir_all(&directory);
+}
+
+/// A file operation that fails closes what it had opened: a server that goes
+/// on after errors would run out of files.
+#[cfg(unix)]
+#[test]
+fn failed_file_operations_leave_nothing_open() {
+    let directory = std::env::temp_dir().join(format!("klassic-open-files-{}", std::process::id()));
+    fs::create_dir_all(&directory).expect("a directory");
+    let file = |name: &str| directory.join(name).display().to_string();
+    let (path, program) = (file("open.kl"), file("open"));
+    let source = r#"import std.result
+import std.net
+val here = CommandLine#args().head()
+val text = here + "/open.kl"
+def fails(f: () => Unit): Unit = attempt(f) match {
+  case Ok(_) => println("this should have failed")
+  case Err(_) => ()
+}
+mutable i = 0
+while(i < 100) {
+  fails(() => { FileInput#readAll(here); () })
+  fails(() => { FileInput#readLines(here); () })
+  fails(() => { Dir#copy(here, here + "/copy"); () })
+  fails(() => { Dir#copy(text, here + "/none/copy"); () })
+  i += 1
+}
+println(FileInput#readAll(text).length() > 0)
+
+// Without room for its pipes a child does not start, and leaves none.
+val held: Array<#Listener> = Array#empty()
+attempt(() => while(true) held.push(listen(0)))
+i = 0
+while(i < 3) {
+  held.pop().close()
+  i += 1
+}
+i = 0
+while(i < 5) {
+  fails(() => { Process#run("true", []); () })
+  i += 1
+}
+while(held.size() > 0) held.pop().close()
+println(Process#run("true", []).exitCode)
+"#;
+    fs::write(&path, source).expect("source should write");
+    let build = Command::new(klassic_bin())
+        .args(["build", &path, "-o", &program])
+        .output()
+        .expect("klassic should run");
+    assert!(build.status.success(), "{build:?}");
+    let run = Command::new("sh")
+        .args(["-c", "ulimit -n 40; exec \"$0\" \"$1\"", &program])
+        .arg(directory.display().to_string())
+        .output()
+        .expect("sh should run");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "true\n0\n",
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = fs::remove_dir_all(&directory);
+}
+
 /// The comparison of two deep trees is code the compiler adds: what it needs
 /// the stack for is told by the place of the `==`.
 #[test]
@@ -27540,7 +27678,8 @@ fn build_target_windows_x86_64_emits_pe() {
             characteristics: u32_at(off + 36),
         });
     }
-    assert_eq!(sections.len(), 3);
+    // .text, .rdata, .data and four with DWARF.
+    assert_eq!(sections.len(), 7);
 
     // 8, 9: every section's VA/PointerToRawData aligned, sections
     // ascending and non-overlapping.

@@ -11,6 +11,9 @@
 //! bindings into writable GOT slots. No external `codesign` / `cc` / `ld`
 //! is involved, keeping the direct backend's no-toolchain policy.
 
+use crate::NativeArchitecture;
+use crate::debug_info::{DebugInfo, dwarf_sections};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImportSymbol {
     ClockGettime,
@@ -163,6 +166,9 @@ const VM_PROT_EXECUTE: u32 = 0x4;
 /// signature's `codeLimit`.
 const S_ZEROFILL: u32 = 0x1;
 
+const S_ATTR_DEBUG: u32 = 0x0200_0000;
+const DWARF_SECTIONS: u32 = 4;
+
 const SEGMENT_COMMAND_SIZE: u32 = 72;
 const SECTION_SIZE: u32 = 80;
 /// cmd + cmdsize + name offset + "/usr/lib/dyld\0" padded to 8.
@@ -217,7 +223,7 @@ impl Writer {
 
 /// Serialize a complete signed Mach-O arm64 executable. `code` starts
 /// executing at its first byte; `fixups` are resolved against the
-/// final layout before signing.
+/// final layout before signing. `debug` may be empty.
 pub(crate) fn write_executable(
     mut code: Vec<u8>,
     rodata: Vec<u8>,
@@ -225,6 +231,7 @@ pub(crate) fn write_executable(
     identifier: &str,
     bss_size: u64,
     imports: &[Import],
+    debug: &DebugInfo,
 ) -> Vec<u8> {
     // Imports require a file-backed GOT; GC globals require zero-fill BSS.
     // Omit both sections when unused. Without imports, preserve the existing
@@ -237,9 +244,16 @@ pub(crate) fn write_executable(
     } else {
         0
     };
+    let has_dwarf = !debug.is_empty();
+    let dwarf_cmd_size = if has_dwarf {
+        SEGMENT_COMMAND_SIZE + DWARF_SECTIONS * SECTION_SIZE
+    } else {
+        0
+    };
     let sizeofcmds = SEGMENT_COMMAND_SIZE          // __PAGEZERO
         + SEGMENT_COMMAND_SIZE + 2 * SECTION_SIZE  // __TEXT (__text, __const)
         + data_cmd_size                            // __DATA (__bss), if any
+        + dwarf_cmd_size                           // __DWARF, if any
         + SEGMENT_COMMAND_SIZE                     // __LINKEDIT
         + LOAD_DYLINKER_COMMAND_SIZE
         + MAIN_COMMAND_SIZE
@@ -258,15 +272,35 @@ pub(crate) fn write_executable(
     } else {
         0
     };
-    let ncmds = 9 + u32::from(has_data) + u32::from(has_imports) + loaded;
+    let ncmds = 9 + u32::from(has_data) + u32::from(has_dwarf) + u32::from(has_imports) + loaded;
     let header_end = 32 + u64::from(sizeofcmds);
     let code_offset = align_to(header_end, 16);
     let rodata_offset = align_to(code_offset + code.len() as u64, 8);
     let text_filesize = align_to(rodata_offset + rodata.len() as u64, PAGE_SIZE);
     // Signed file bytes include the GOT and binding/symbol tables, but no BSS.
     let data_filesize = align_to(imports.len() as u64 * 8, PAGE_SIZE);
-    let linkedit_offset = text_filesize + data_filesize;
-    let linkedit = ImportTables::new(imports, linkedit_offset);
+    let dwarf_offset = text_filesize + data_filesize;
+    let dwarf = has_dwarf.then(|| {
+        dwarf_sections(
+            debug,
+            NativeArchitecture::Aarch64,
+            TEXT_BASE + code_offset,
+            code.len(),
+        )
+    });
+    let dwarf = dwarf.as_ref().map_or(&[][..], |sections| sections);
+    let dwarf_bytes = dwarf.iter().map(|(_, bytes)| bytes.len() as u64).sum();
+    let dwarf_filesize = align_to(dwarf_bytes, PAGE_SIZE);
+    let linkedit_offset = dwarf_offset + dwarf_filesize;
+    let functions: Vec<(&str, u64)> = debug
+        .functions
+        .iter()
+        .map(|function| {
+            let address = TEXT_BASE + code_offset + function.start as u64;
+            (function.name.as_str(), address)
+        })
+        .collect();
+    let linkedit = LinkTables::new(imports, &functions, linkedit_offset);
     let signature_offset = linkedit_offset + linkedit.bytes.len() as u64;
     // __DATA maps in VM immediately after __TEXT; __LINKEDIT then moves
     // past __DATA's (page-rounded) vm size.
@@ -413,6 +447,38 @@ pub(crate) fn write_executable(
         }
     }
 
+    // __DWARF takes no part in the program: without protection or a size in
+    // memory the kernel and dyld pass over it, and debuggers read the file.
+    if has_dwarf {
+        out.u32(LC_SEGMENT_64);
+        out.u32(dwarf_cmd_size);
+        out.name16("__DWARF");
+        out.u64(0);
+        out.u64(0);
+        out.u64(dwarf_offset);
+        out.u64(dwarf_filesize);
+        out.u32(0);
+        out.u32(0);
+        out.u32(DWARF_SECTIONS);
+        out.u32(0);
+        let mut at = 0;
+        for (name, bytes) in dwarf {
+            out.name16(&format!("__{name}"));
+            out.name16("__DWARF");
+            out.u64(at);
+            out.u64(bytes.len() as u64);
+            out.u32((dwarf_offset + at) as u32);
+            out.u32(0);
+            out.u32(0);
+            out.u32(0);
+            out.u32(S_ATTR_DEBUG);
+            out.u32(0);
+            out.u32(0);
+            out.u32(0);
+            at += bytes.len() as u64;
+        }
+    }
+
     // __LINKEDIT holds binding/symbol tables (if any) and the signature.
     let linkedit_size = linkedit.bytes.len() as u64 + signature_size;
     out.u32(LC_SEGMENT_64);
@@ -467,17 +533,20 @@ pub(crate) fn write_executable(
         } // no weak/lazy bindings or exports
     }
 
-    // The dynamic symbol table describes exactly the eager import slots.
+    // The functions of the program, for debuggers and profilers, then the
+    // eager import slots.
+    let local_count = functions.len() as u32;
     out.u32(LC_SYMTAB);
     out.u32(SYMTAB_COMMAND_SIZE);
     out.u32(linkedit.symoff);
-    out.u32(imports.len() as u32);
+    out.u32(local_count + imports.len() as u32);
     out.u32(linkedit.stroff);
     out.u32(linkedit.strsize);
     out.u32(LC_DYSYMTAB);
     out.u32(DYSYMTAB_COMMAND_SIZE);
     for field in 0..18 {
         out.u32(match field {
+            1..=2 | 4 => local_count,       // nlocalsym, iextdefsym, iundefsym
             5 | 13 => imports.len() as u32, // nundefsym, nindirectsyms
             12 => linkedit.indirectoff,
             _ => 0,
@@ -502,6 +571,10 @@ pub(crate) fn write_executable(
     out.bytes.extend_from_slice(&code);
     out.pad_to(rodata_offset);
     out.bytes.extend_from_slice(&rodata);
+    out.pad_to(dwarf_offset);
+    for (_, bytes) in dwarf {
+        out.bytes.extend_from_slice(bytes);
+    }
     out.pad_to(linkedit_offset);
     out.bytes.extend_from_slice(&linkedit.bytes);
     out.pad_to(signature_offset);
@@ -539,7 +612,7 @@ pub(crate) fn patch_data_fixup(
 }
 
 #[derive(Default)]
-struct ImportTables {
+struct LinkTables {
     bytes: Vec<u8>,
     bind_size: u32,
     symoff: u32,
@@ -548,9 +621,9 @@ struct ImportTables {
     indirectoff: u32,
 }
 
-impl ImportTables {
-    fn new(imports: &[Import], file_offset: u64) -> Self {
-        if imports.is_empty() {
+impl LinkTables {
+    fn new(imports: &[Import], functions: &[(&str, u64)], file_offset: u64) -> Self {
+        if imports.is_empty() && functions.is_empty() {
             return Self::default();
         }
         let libraries = libraries(imports);
@@ -577,12 +650,22 @@ impl ImportTables {
             push_uleb(&mut bytes, index as u64 * 8);
             bytes.push(0x90); // DO_BIND, advances the location by a pointer
         }
-        bytes.push(0); // DONE
-        let bind_size = bytes.len() as u32;
+        if !imports.is_empty() {
+            bytes.push(0); // DONE
+        }
         bytes.resize(bytes.len().next_multiple_of(8), 0);
+        let bind_size = bytes.len() as u32;
         let symoff =
             u32::try_from(file_offset + bytes.len() as u64).expect("Mach-O symoff overflow");
         let mut strings = vec![0];
+        for (name, address) in functions {
+            bytes.extend_from_slice(&(strings.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&[0xe, 1]); // N_SECT, in __text
+            bytes.extend_from_slice(&0_u16.to_le_bytes());
+            bytes.extend_from_slice(&address.to_le_bytes());
+            strings.extend(name.bytes().filter(|byte| *byte != 0));
+            strings.push(0);
+        }
         for import in imports {
             bytes.extend_from_slice(&(strings.len() as u32).to_le_bytes());
             bytes.extend_from_slice(&[1, 0]); // N_UNDF | N_EXT, NO_SECT
@@ -592,17 +675,18 @@ impl ImportTables {
             strings.extend_from_slice(import.symbol.as_bytes());
             strings.push(0);
         }
-        let stroff =
-            u32::try_from(file_offset + bytes.len() as u64).expect("Mach-O stroff overflow");
-        let strsize = strings.len() as u32;
-        bytes.extend_from_slice(&strings);
-        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        // `strip` and `codesign` of macOS want the tables in this order and
+        // nothing between them.
         let indirectoff =
             u32::try_from(file_offset + bytes.len() as u64).expect("Mach-O indirectoff overflow");
         for index in 0..imports.len() {
-            bytes.extend_from_slice(&(index as u32).to_le_bytes());
+            bytes.extend_from_slice(&((functions.len() + index) as u32).to_le_bytes());
         }
+        let stroff =
+            u32::try_from(file_offset + bytes.len() as u64).expect("Mach-O stroff overflow");
+        bytes.extend_from_slice(&strings);
         bytes.resize(bytes.len().next_multiple_of(16), 0); // signature alignment
+        let strsize = (file_offset + bytes.len() as u64) as u32 - stroff;
         Self {
             bytes,
             bind_size,
@@ -876,6 +960,7 @@ mod tests {
                 "binding-test",
                 bss_size,
                 &[ImportSymbol::ClockGettime.into()],
+                &Default::default(),
             );
             let u32_at = |p| u32::from_le_bytes(image[p..p + 4].try_into().unwrap()) as usize;
             let u64_at = |p| u64::from_le_bytes(image[p..p + 8].try_into().unwrap());
@@ -917,15 +1002,18 @@ mod tests {
             assert_eq!(&bind[..4], &[0x20, 1, 0x51, 0x40]); // ordinal, type, symbol
             let end = bind[4..].iter().position(|&b| b == 0).unwrap() + 4;
             assert_eq!(&bind[4..end], b"_clock_gettime");
-            assert_eq!(&bind[end + 1..], &[0x72, 0, 0x90, 0]); // __DATA+0, bind, done
+            assert_eq!(&bind[end + 1..end + 5], &[0x72, 0, 0x90, 0]); // __DATA+0, bind, done
+            assert!(bind[end + 5..].iter().all(|byte| *byte == 0));
             let symtab = command(LC_SYMTAB);
             let symbol = u32_at(symtab + 8);
             let strings = u32_at(symtab + 16);
             assert_eq!(u32_at(symtab + 12), 1);
             assert_eq!(&image[symbol + 4..symbol + 8], &[1, 0, 0, 1]);
+            let names = &image[strings + u32_at(symbol)..strings + u32_at(symtab + 20)];
+            assert!(names.starts_with(b"_clock_gettime\0"));
             assert_eq!(
-                &image[strings + u32_at(symbol)..strings + u32_at(symtab + 20)],
-                b"_clock_gettime\0"
+                strings + u32_at(symtab + 20),
+                u32_at(command(LC_CODE_SIGNATURE) + 8)
             );
             let dynamic = command(LC_DYSYMTAB);
             assert_eq!(u32_at(dynamic + 28), 1); // nundefsym
@@ -950,6 +1038,54 @@ mod tests {
             }
         }
     }
+
+    /// The functions of a program stand before the imports in the symbol
+    /// table, and its DWARF in a segment that takes no memory.
+    #[test]
+    fn debug_info_is_outside_the_loaded_parts() {
+        use crate::debug_info::{Frame, Function};
+        let function = |name: &str, start: usize| Function {
+            name: name.to_owned(),
+            place: None,
+            start,
+            end: start + 4,
+            frame: Frame::Unknown,
+        };
+        let debug = DebugInfo {
+            functions: vec![function("main", 0), function("area", 4)],
+            lines: vec![],
+        };
+        let image = write_executable(
+            vec![0; 8],
+            vec![],
+            &[],
+            "debug-test",
+            0,
+            &[ImportSymbol::ClockGettime.into()],
+            &debug,
+        );
+        let u32_at = |p| u32::from_le_bytes(image[p..p + 4].try_into().unwrap()) as usize;
+        let u64_at = |p| u64::from_le_bytes(image[p..p + 8].try_into().unwrap());
+        let dwarf = find_segment(&image, u32_at(16) as u32, "__DWARF").unwrap();
+        assert_eq!((u64_at(dwarf + 24), u64_at(dwarf + 32)), (0, 0));
+        assert_eq!((u32_at(dwarf + 56), u32_at(dwarf + 60)), (0, 0));
+        assert_eq!(&image[dwarf + 72..dwarf + 84], b"__debug_info");
+        let mut commands = std::iter::successors(Some(32), |at| Some(at + u32_at(at + 4)));
+        let symtab = commands
+            .find(|at| u32_at(*at) == LC_SYMTAB as usize)
+            .unwrap();
+        let (symbols, names) = (u32_at(symtab + 8), u32_at(symtab + 16));
+        assert_eq!(u32_at(symtab + 12), 3);
+        for (at, name) in ["main\0", "area\0", "_clock_gettime\0"].iter().enumerate() {
+            let text = names + u32_at(symbols + 16 * at);
+            assert!(image[text..].starts_with(name.as_bytes()), "{name}");
+        }
+        assert_eq!(u64_at(symbols + 24), u64_at(symbols + 8) + 4);
+        let dynamic = symtab + SYMTAB_COMMAND_SIZE as usize;
+        assert_eq!((u32_at(dynamic + 12), u32_at(dynamic + 24)), (2, 2));
+        assert_eq!(u32_at(u32_at(dynamic + 56)), 2); // the import behind them
+    }
+
     #[test]
     fn imports_have_dyld_binding_metadata() {
         let image = super::write_executable(
@@ -959,6 +1095,7 @@ mod tests {
             "imports",
             16,
             &[super::ImportSymbol::ClockGettime.into()],
+            &Default::default(),
         );
         assert!(
             image
@@ -1001,7 +1138,7 @@ mod tests {
     fn executable_layout_is_structurally_sound() {
         let code = vec![0xd2, 0x80, 0x00, 0x40]; // mov x0, #2
         let rodata = b"hi\n".to_vec();
-        let image = write_executable(code, rodata, &[], "klassic", 0, &[]);
+        let image = write_executable(code, rodata, &[], "klassic", 0, &[], &DebugInfo::default());
 
         assert_eq!(&image[0..4], &MH_MAGIC_64.to_le_bytes());
         assert_eq!(&image[4..8], &CPU_TYPE_ARM64.to_le_bytes());
@@ -1060,7 +1197,15 @@ mod tests {
     fn writable_data_segment_is_gated_and_structurally_sound() {
         let code = vec![0xd2, 0x80, 0x00, 0x40]; // mov x0, #2
         let bss_size = 30 * 8; // ~30 zero-init GC cells
-        let image = write_executable(code, b"hi\n".to_vec(), &[], "klassic", bss_size, &[]);
+        let image = write_executable(
+            code,
+            b"hi\n".to_vec(),
+            &[],
+            "klassic",
+            bss_size,
+            &[],
+            &DebugInfo::default(),
+        );
 
         // The data segment bumps the command count.
         let ncmds = u32::from_le_bytes(image[16..20].try_into().unwrap());
@@ -1126,7 +1271,15 @@ mod tests {
             data_offset: 0,
             section: FixupSection::Rodata,
         }];
-        let image = write_executable(code, b"x".to_vec(), &fixups, "klassic", 0, &[]);
+        let image = write_executable(
+            code,
+            b"x".to_vec(),
+            &fixups,
+            "klassic",
+            0,
+            &[],
+            &DebugInfo::default(),
+        );
         // Locate the code from the layout formula: header (32) +
         // sizeofcmds, aligned to 16.
         let sizeofcmds = u32::from_le_bytes(image[20..24].try_into().unwrap()) as u64;
@@ -1170,7 +1323,15 @@ mod tests {
             data_offset: 8,
             section: FixupSection::Data,
         }];
-        let image = write_executable(code, b"x".to_vec(), &fixups, "klassic", 16, &[]);
+        let image = write_executable(
+            code,
+            b"x".to_vec(),
+            &fixups,
+            "klassic",
+            16,
+            &[],
+            &DebugInfo::default(),
+        );
 
         let ncmds = u32::from_le_bytes(image[16..20].try_into().unwrap());
         let text = find_segment(&image, ncmds, "__TEXT").unwrap();

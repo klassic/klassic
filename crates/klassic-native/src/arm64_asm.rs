@@ -2213,7 +2213,7 @@ impl Machine for Assembler {
     fn branch_unless(&mut self, label: Label, cond: Cond) {
         self.branch(label, BranchKind::Conditional(cond.negated()));
     }
-    fn into_executable(mut self, debug: DebugInfo) -> Vec<u8> {
+    fn into_executable(mut self, mut debug: DebugInfo) -> Vec<u8> {
         self.emit_stack_overflow_abort();
         if self.linux {
             self.linux_emit_library();
@@ -2235,6 +2235,7 @@ impl Machine for Assembler {
             return image;
         }
         self.finish();
+        debug.end_at(self.code.len());
         macho::write_executable(
             self.code,
             self.rodata,
@@ -2242,6 +2243,7 @@ impl Machine for Assembler {
             "klassic",
             self.bss_len as u64,
             &self.imports,
+            &debug,
         )
     }
 

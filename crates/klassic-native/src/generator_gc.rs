@@ -233,7 +233,17 @@ impl<M: Machine> Emitter<M> {
         self.asm.ldr_imm(Reg::X1, Reg::X4, BUFFER);
         self.asm.add_reg(Reg::X1, Reg::X1, Reg::X3);
         self.emit_os_call(OsCall::Read);
-        self.emit_abort_if_os_failed("failed to read file");
+        self.emit_abort_after("failed to read file", |emitter| {
+            if close_fd {
+                emitter.asm.add_reg_sp_imm(Reg::X4, 0);
+                emitter.asm.ldr_imm(Reg::X0, Reg::X4, FD);
+                emitter.emit_os_call(OsCall::Close);
+            }
+            emitter.asm.add_reg_sp_imm(Reg::X4, 0);
+            emitter.asm.ldr_imm(Reg::X0, Reg::X4, BUFFER);
+            emitter.asm.ldr_imm(Reg::X1, Reg::X4, CAP);
+            emitter.asm.os_call(OsCall::Unmap);
+        });
         self.asm.branch(read_done, BranchKind::CompareZero(Reg::X0));
         self.asm.add_reg_sp_imm(Reg::X4, 0);
         self.asm.ldr_imm(Reg::X3, Reg::X4, DONE);
