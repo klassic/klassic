@@ -12037,6 +12037,7 @@ impl<M: Machine> Emitter<M> {
                     "__peekByte" | "__peekWord" | "__eventQueue" | "__eventCallback"
                     | "__messageCallback" => return Some(ValueType::Int),
                     "__net" => return Some(ValueType::Int),
+                    "__firstTime" => return Some(ValueType::Bool),
                     "__pokeByte" | "__pokeWord" | "__pokeText" => return Some(ValueType::Unit),
                     "__stringAt" | "__bytesAt" => return Some(ValueType::Str),
                     "__handler" => return Some(self.handler_type()),

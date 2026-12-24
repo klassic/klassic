@@ -4329,6 +4329,7 @@ impl TypeChecker {
         // What `std.ffi` and the libraries over it are written with.
         for (name, params, result) in [
             ("__peekByte", vec![Type::Int64], Type::Int),
+            ("__firstTime", vec![Type::Int], Type::Bool),
             ("__peekWord", vec![Type::Int64], Type::Int64),
             ("__pokeByte", vec![Type::Int64, Type::Int], Type::Unit),
             ("__pokeWord", vec![Type::Int64, Type::Int64], Type::Unit),

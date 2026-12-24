@@ -38,6 +38,8 @@ takes the same path:
    like a builtin. `arguments.rs` puts named arguments in order and fills in
    default values; for methods, `arrange_method_calls` in `klassic-types` does
    it by the type of the receiver.
+   For `klassic test --coverage`, `coverage.rs` then puts a probe in front of
+   every statement and body a user wrote, as ordinary code.
 4. The checker runs on the whole program. `check_order.rs` has it check a
    function when something first needs its type.
 5. `monomorphize.rs` makes a copy of each recursive generic function per

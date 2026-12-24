@@ -365,6 +365,19 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
+    /// The record that a name stands for whose lambdas are known while
+    /// compiling (`dict_value_of`), where it is needed as a value.
+    fn dictionary_as_record(&mut self, name: &str, span: Span) -> Option<Expr> {
+        let mut fields = Vec::new();
+        for (field, lambda) in self.lookup_dict(name)? {
+            let bound = format!("{name}.{field}");
+            let scope = self.lambda_bindings.last_mut().expect("a lambda scope");
+            scope.insert(bound.clone(), lambda);
+            fields.push((field, crate::en_ident(&bound, span)));
+        }
+        Some(Expr::RecordLiteral { fields, span })
+    }
+
     /// Build the value of a lambda, or of a name that stands for a function.
     pub(super) fn emit_function_value(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
         let span = expr.span();
@@ -373,6 +386,9 @@ impl<M: Machine> Emitter<M> {
                 self.emit_closure(params, body, FUNCTION_TEXT, span)
             }
             Expr::Identifier { name, .. } => {
+                if let Some(record) = self.dictionary_as_record(name, span) {
+                    return self.expression(&record);
+                }
                 if let Some(index) = self.lookup_lambda(name) {
                     let (params, body) = self.lambdas[index].clone();
                     return self

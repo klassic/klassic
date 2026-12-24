@@ -1,4 +1,5 @@
 mod cli;
+mod coverage;
 mod doc;
 mod json;
 mod lsp;
@@ -235,14 +236,14 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             };
             project::check(&paths, native_config(target))
         }
-        RunAction::TestFiles { paths, name } => {
-            let target = run_target(&command.config)?;
-            project::test(
-                &paths,
-                name.as_deref(),
-                native_config(target),
-                &command.script_args,
-            )
+        RunAction::TestFiles {
+            paths,
+            name,
+            coverage,
+        } => {
+            let config = native_config(run_target(&command.config)?);
+            let args = &command.script_args;
+            project::test(&paths, name.as_deref(), coverage, config, args)
         }
         RunAction::FormatFiles { paths, check } => project::format(&paths, check),
         RunAction::DescribeModules { paths, directory } => doc::doc(&paths, directory.as_deref()),

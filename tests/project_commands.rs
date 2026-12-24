@@ -302,6 +302,67 @@ fn test_runs_each_test_on_its_own() {
 }
 
 #[test]
+fn coverage_names_the_lines_no_test_runs() {
+    let project = Project::new(
+        "coverage",
+        &[
+            (
+                "util/calc.kl",
+                "module util.calc\n\n\
+                 def fizz(n: Int): String =\n\
+                 \x20 if(n % 3 == 0) \"Fizz\"\n\
+                 \x20 else if(n % 5 == 0) \"Buzz\"\n\
+                 \x20 else toString(n)\n\n\
+                 def never(x: Int): Int = {\n\
+                 \x20 val y = x + 1\n\n\
+                 \x20 y * 2\n\
+                 }\n\n\
+                 def total(xs: List<Int>): Int = {\n\
+                 \x20 mutable sum = 0\n\
+                 \x20 foreach(x in xs) {\n\
+                 \x20   if(x < 0) return -1\n\
+                 \x20   sum += x\n\
+                 \x20 }\n\
+                 \x20 sum\n\
+                 }\n",
+            ),
+            (
+                "a.kl",
+                "import util.calc\n\
+                 @test def adds() = assertResult(6)(total([1 2 3]))\n\
+                 @test def fails() = { fizz(3); println(head(tail([1]))) }\n",
+            ),
+            (
+                "b.kl",
+                "import util.calc\n\
+                 def own(): String = fizz(4)\n\
+                 @test def numbers() = assertResult(\"4\")(own())\n",
+            ),
+            ("script.kl", "println(1)\n"),
+        ],
+    );
+    let report = |args: &[&str]| {
+        let (_, out, errors) = project.run(args);
+        let (_, report) = out.split_once("Lines run by the tests:\n").expect(&errors);
+        report.to_owned()
+    };
+    // What ran before an error counts, and so does what another file's tests
+    // ran.
+    assert_eq!(
+        report(&["test", "--coverage"]),
+        "\x20 b.kl: 1 of 1 (100%)\n\
+         \x20 util/calc.kl: 6 of 10 (60%), not 9-11, partly 5, 17\n\
+         \x20 7 of 11 (63%)\n\
+         \x20 script.kl: in no test\n"
+    );
+    assert_eq!(
+        report(&["test", "--name", "adds", "--coverage", "a.kl"]),
+        "\x20 util/calc.kl: 4 of 10 (40%), not 4-11, partly 17\n\
+         \x20 4 of 10 (40%)\n"
+    );
+}
+
+#[test]
 fn doc_describes_modules() {
     let project = Project::new(
         "doc",

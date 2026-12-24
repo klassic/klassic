@@ -205,6 +205,19 @@ impl<M: Machine> Emitter<M> {
                     parameters @ ..,
                 ],
             ) => self.emit_extern(library, symbol, signature, parameters, span)?,
+            // Whether the program is here for the first time.
+            ("__firstTime", [_]) => {
+                let cell = self.asm.reserve_cells(1);
+                let done = self.asm.new_label();
+                self.load_cell_address(Reg::X1, cell);
+                self.asm.ldr_imm(Reg::X2, Reg::X1, 0);
+                self.asm.mov_imm64(Reg::X0, 0);
+                self.asm.branch(done, BranchKind::CompareNonZero(Reg::X2));
+                self.asm.mov_imm64(Reg::X0, 1);
+                self.asm.str_imm(Reg::X0, Reg::X1, 0);
+                self.asm.bind(done);
+                ValueType::Bool
+            }
             ("__peekByte" | "__peekWord", [address]) => {
                 self.integer(address)?;
                 if name == "__peekByte" {

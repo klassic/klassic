@@ -92,7 +92,8 @@ otherwise.
   `std.tls`, `std.concurrent`, `std.gui`, and `extern` for shared libraries of
   the system. The cryptography under `https` is written in Klassic and has not
   been audited.
-- **Tools:** `klassic check`, `klassic test` (`--name` picks tests), `klassic fmt`, `klassic doc`, `klassic lsp` with
+- **Tools:** `klassic check`, `klassic test` (`--name` picks tests, `--coverage` names
+  the lines they do not run), `klassic fmt`, `klassic doc`, `klassic lsp` with
   an extension for Visual Studio Code, and packages with `klassic.toml` and
   `klassic fetch`.
 - **Messages:** compile errors show the line, name both types and suggest names;
@@ -106,6 +107,8 @@ otherwise.
 
 ## Fixed
 
+- `[Show_Int]`, `(p, 3)` or `Array#fromList([p])` did not build where the name
+  was a `val` with a `record { ... }` of nothing but functions.
 - `cleanup` clauses also run when a run-time error ends the program. They used to
   run only inside `attempt`.
 - `-int8(-128)` was 128, and a large `Long` was not always rounded to the nearest

@@ -85,6 +85,8 @@ pub enum RunAction {
         paths: Vec<PathBuf>,
         /// Only the tests with this text in their name.
         name: Option<String>,
+        /// Say which lines have run.
+        coverage: bool,
     },
     /// `fmt`: lay out these files and directories, or with `--check` only
     /// name the files whose layout would change.
@@ -381,10 +383,22 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             RunAction::CheckFiles(paths.iter().map(PathBuf::from).collect())
         }
         [command, rest @ ..] if command == "test" => {
-            let (name, paths) = match rest {
-                [flag, name, paths @ ..] if flag == "--name" => (Some(name.clone()), paths),
-                paths => (None, paths),
-            };
+            let mut paths = rest;
+            let mut name = None;
+            let mut coverage = false;
+            loop {
+                match paths {
+                    [flag, text, rest @ ..] if flag == "--name" => {
+                        name = Some(text.clone());
+                        paths = rest;
+                    }
+                    [flag, rest @ ..] if flag == "--coverage" => {
+                        coverage = true;
+                        paths = rest;
+                    }
+                    _ => break,
+                }
+            }
             if paths.iter().any(|path| path.starts_with("--")) {
                 return Err(CommandLineError::Usage);
             }
@@ -395,6 +409,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                     paths.iter().map(PathBuf::from).collect()
                 },
                 name,
+                coverage,
             }
         }
         [command, flag, paths @ ..]
@@ -458,7 +473,7 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-warnings] [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> [<args>...] | -e <expression> [-- <args>...] | \
          run <fileName> [<args>...] | <fileName> [<args>...] | \
-         build <fileName> -o <output> | check <path>... | test [--name <text>] [<path>...] | \
+         build <fileName> -o <output> | check <path>... | test [--name <text>] [--coverage] [<path>...] | \
          fmt [--check] <path>... | doc [-o <directory>] <path>... | fetch [--update] | lsp | targets)\n\
      Options:\n\
        --deny-warnings    : reject programs that have warnings\n\
@@ -491,7 +506,7 @@ klassic with no external compiler, assembler, or linker\n\
        check <path>...    : report the errors of these files, and of every .kl file \
 in these directories, without running anything\n\
        test [<path>...]   : run the @test functions of these files and directories \
-(default: the current directory); with --name only those with <text> in their name\n\
+(default: the current directory); with --name only those with <text> in their name, with --coverage also say which lines have run\n\
        fmt <path>...      : lay out these files, and every .kl file in these \
 directories, in the standard way; with --check only name the files that would change\n\
        doc <path>...      : describe the modules among these files and directories in \
@@ -586,8 +601,17 @@ mod tests {
             Ok(RunAction::TestFiles {
                 paths: vec![path.into()],
                 name: name.map(str::to_owned),
+                coverage: false,
             })
         };
+        assert_eq!(
+            parse(&["test", "--coverage", "--name", "add"]),
+            Ok(RunAction::TestFiles {
+                paths: vec![".".into()],
+                name: Some("add".into()),
+                coverage: true,
+            })
+        );
         assert_eq!(parse(&["test"]), tests(".", None));
         assert_eq!(parse(&["test", "a.kl"]), tests("a.kl", None));
         assert_eq!(parse(&["test", "--name", "add"]), tests(".", Some("add")));

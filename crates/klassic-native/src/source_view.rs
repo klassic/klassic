@@ -31,12 +31,19 @@ impl UserSourceView {
 
     /// Add an imported module, and return the offset to parse it at.
     pub(crate) fn add_module(&mut self, source: SourceFile) -> usize {
-        let base = match self.modules.last() {
-            Some((base, last)) => base + last.text().len() + 1,
-            None => self.prelude_byte_offset + self.source.text().len() + 1,
-        };
+        let base = self.end();
         self.modules.push((base, source));
         base
+    }
+
+    /// The first position behind the program and its modules. What the
+    /// compiler makes up has its place from here on: types are looked up by
+    /// place, so nothing may share one with written code.
+    pub(crate) fn end(&self) -> usize {
+        match self.modules.last() {
+            Some((base, last)) => base + last.text().len() + 1,
+            None => self.prelude_byte_offset + self.source.text().len() + 1,
+        }
     }
 
     /// `file:line:column` of a position in the user's program or a module;
@@ -57,7 +64,7 @@ impl UserSourceView {
     }
 
     /// The file a position is in and the offset there; `None` for one in the
-    /// prelude.
+    /// prelude or in made-up code.
     pub(crate) fn origin(&self, position: usize) -> Option<(&SourceFile, usize)> {
         let after = self.modules.partition_point(|(base, _)| *base <= position);
         let (base, source) = match after.checked_sub(1) {
@@ -67,7 +74,8 @@ impl UserSourceView {
             }
             None => (self.prelude_byte_offset, &self.source),
         };
-        Some((source, position.checked_sub(base)?))
+        let offset = position.checked_sub(base)?;
+        (offset <= source.text().len()).then_some((source, offset))
     }
 
     /// Record where the functions of the program or a module were written,

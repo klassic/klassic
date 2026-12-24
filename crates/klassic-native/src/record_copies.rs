@@ -9,8 +9,8 @@ use klassic_span::SourceFile;
 use klassic_syntax::{Expr, RecordField, parse_source};
 
 /// Declare `copy` behind the records that a `copy` with named arguments can
-/// be meant for. `offset` is where no program text has a place any more, so
-/// that the positions in what is declared here are its own.
+/// be meant for. `offset` is `UserSourceView::end`, so that the positions in
+/// what is declared here are its own.
 pub(crate) fn declare_copies(mut expr: Expr, offset: usize) -> Expr {
     let mut named = HashSet::new();
     let mut own = HashSet::new();
