@@ -502,11 +502,15 @@ pub(super) struct Runtime {
     pub(super) young_marked: u64,
     /// The primary worker's next lane when both have work (collector lock).
     pub(super) mark_lane_turn: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_before_roots_pending: [u64; 8],
     /// Nonzero while either lane still scans its root snapshot: the inline
     /// root-store barrier's single flag. Written under the collector lock;
     /// mutators read it without the lock as one aligned word (a stale
     /// nonzero only sends a store through the slow path).
     pub(super) mroots_any_pending: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_after_roots_pending: [u64; 8],
     pub(super) mark_cycles: u64,
     pub(super) old_pressure_mark_starts: u64,
     pub(super) old_marks_finished_independently: u64,

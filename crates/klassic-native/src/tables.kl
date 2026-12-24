@@ -188,33 +188,58 @@ def klassicSetAdd(table: Ref, element): Ref = {
   else table
 }
 
-// The set of `elements`, added to a new table.
+// A new table is filled in place: its trees have the depth that so many items
+// need at most, and what `counts` says is written at the end.
+def klassicDepthFor(items: Int, depth: Int): Int =
+  if(items <= (1 << (3 * depth))) depth else klassicDepthFor(items, depth + 1)
+
+def klassicListSize(elements, counted: Int): Int =
+  if(isEmpty(elements)) counted else klassicListSize(tail(elements), counted + 1)
+
+// The number of `key` in the index of a table being filled, or -1.
+def klassicIndexNumber(index: Ref, depth: Int, key, hash: Int): Int =
+  klassicChainFind(klassicTreeGet(index, depth, klassicBucket(hash, depth)), key, hash)
+
+// The set of `elements`. `table` is null.
 def klassicSetFill(table: Ref, elements): Ref =
   if(isEmpty(elements)) table
+  else klassicSetGrow(table, table, klassicDepthFor(klassicListSize(elements, 0), 1), 0, elements)
+
+def klassicSetGrow(items: Ref, index: Ref, depth: Int, next: Int, elements): Ref =
+  if(isEmpty(elements)) klassicTableMake(next, next, depth, items, index)
   else {
     val element = head(elements)
     val hash = __hash(element)
-    klassicSetFill(
-      if(klassicTableNumber(table, element, hash) == -1) klassicTableExtend(table, hash, __object(element)) else table,
-      tail(elements))
+    if(klassicIndexNumber(index, depth, element, hash) == -1) {
+      val item = __object(element)
+      klassicSetGrow(
+        klassicTreePut(items, depth, next, item),
+        klassicIndexPut(index, depth, hash, next, __field(item, 0)),
+        depth, next + 1, tail(elements))
+    } else klassicSetGrow(items, index, depth, next, tail(elements))
   }
 
-// The map of `keys` and the values of the other list, added to a new table. Of
-// two equal keys the later one has its value kept, the first one its place.
+// The map of `keys` and the values of the other list. `table` is null. Of two
+// equal keys the later one has its value kept, the first one its place.
 def klassicMapFill(table: Ref, keys, values: Ref): Ref =
   if(isEmpty(keys) || __absent(values)) table
+  else klassicMapGrow(table, table, klassicDepthFor(klassicListSize(keys, 0), 1), 0, keys, values)
+
+def klassicMapGrow(items: Ref, index: Ref, depth: Int, next: Int, keys, values: Ref): Ref =
+  if(isEmpty(keys) || __absent(values)) klassicTableMake(next, next, depth, items, index)
   else {
     val key = head(keys)
     val hash = __hash(key)
-    val number = klassicTableNumber(table, key, hash)
+    val number = klassicIndexNumber(index, depth, key, hash)
     val item = __object(key, __field(values, 0))
-    klassicMapFill(
-      if(number == -1) klassicTableExtend(table, hash, item)
-      else {
-        klassicTreeFill(__field(table, 1), klassicTableDepth(table), number, item)
-        table
-      },
-      tail(keys), __field(values, 1))
+    if(number == -1) klassicMapGrow(
+      klassicTreePut(items, depth, next, item),
+      klassicIndexPut(index, depth, hash, next, __field(item, 0)),
+      depth, next + 1, tail(keys), __field(values, 1))
+    else {
+      klassicTreeFill(items, depth, number, item)
+      klassicMapGrow(items, index, depth, next, tail(keys), __field(values, 1))
+    }
   }
 
 def klassicTableRemove(table: Ref, key): Ref = {

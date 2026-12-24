@@ -123,7 +123,11 @@ otherwise.
   `sort`, `sortBy` and `sortWith` of lists take a tenth of the time, `distinct`,
   `indent` and `unlines` no longer a time that grows with the square of the size.
   `Map#fromLists(keys, values)`, `toMap`, `mapValues`, `filter` and `merge` of
-  maps and `Set#fromList` fill a new table in place, in about half the time.
+  maps and `Set#fromList` fill a new table in place, in a quarter to half of the
+  time.
+  Programs that build large data take up to a third less time and half the
+  processor time, because helping the collector no longer wakes its threads each
+  time.
 
 ## Fixed
 
