@@ -367,6 +367,10 @@ pub(crate) struct MutatorHooks<T> {
     pub(crate) start: T,
     pub(crate) start_from_worker: T,
     pub(crate) poll: T,
+    /// `(V7 = address, V1 = bytes) -> V0 = 1`, else 0: make more of the space
+    /// reserved for a thread's cells usable, where that is a step of its own.
+    /// Preserves every other register.
+    pub(crate) commit_cells: Option<T>,
 }
 
 impl<T> MutatorHooks<T> {
@@ -379,6 +383,7 @@ impl<T> MutatorHooks<T> {
             start: create(),
             start_from_worker: create(),
             poll: create(),
+            commit_cells: None,
         }
     }
 }

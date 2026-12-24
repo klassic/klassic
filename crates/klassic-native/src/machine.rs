@@ -528,6 +528,8 @@ pub(crate) trait Machine: Sized {
     fn lsl_imm(&mut self, dst: Reg, src: Reg, shift: u32);
     /// Logical shift right.
     fn lsr_imm(&mut self, dst: Reg, src: Reg, shift: u32);
+    /// Turn `reg` left by `bits`.
+    fn rotate_left(&mut self, reg: Reg, bits: u32);
     /// Arithmetic shift right.
     fn asr_imm(&mut self, dst: Reg, src: Reg, shift: u32);
     fn cmp_reg(&mut self, lhs: Reg, rhs: Reg);
@@ -887,6 +889,9 @@ pub(crate) trait Machine: Sized {
     /// Go to `label` once the message about the stack is written, with the
     /// stack and the frame register as they were at the check.
     fn set_overflow_trace(&mut self, label: Label);
+    /// Go to `receiver` first when the stack is nearly used up, with the same
+    /// state. It goes to the label answered here if the error is to be reported.
+    fn set_overflow_receiver(&mut self, receiver: Label) -> Label;
     /// `dst` = the address `offset` bytes into the current thread's record.
     fn mutator_field_address(&mut self, dst: Reg, offset: u32);
     /// x0 = address of a RootCell. Read the cell into a register of the

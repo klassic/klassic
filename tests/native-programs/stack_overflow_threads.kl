@@ -1,0 +1,20 @@
+import std.concurrent
+import std.result
+
+// A thread that runs out of stack says so, however many references its frames
+// hold, and the others go on.
+
+def down(xs: List<Int>, n: Int): Int = xs.size() + down(xs, n + 1)
+
+def many(a: List<Int>, b: List<Int>, c: String, d: String, n: Int): Int =
+  a.size() + b.size() + c.length() + d.length() + many(b, a, d, c, n + 1)
+
+def deep(xs: List<Int>, n: Int): Int = if(n == 0) 0 else xs.size() + deep(xs, n - 1)
+
+val tasks = [1 2 3 4].map((i) => task(() => attempt(() => if(i % 2 == 0) down([i], 0) else many([i], [i], "c", "d", 0)) match {
+  case Ok(_) => "no error?"
+  case Err(message) => "#{i} #{message}"
+}))
+println(task(() => deep([1], 60000)).await())
+foreach(t in tasks) println(t.await())
+println(attempt(() => task(() => down([1], 0)).await()))

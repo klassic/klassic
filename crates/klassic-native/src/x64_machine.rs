@@ -1073,6 +1073,9 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.mov(r(dst), r(src));
         self.asm().shl_reg_imm8(r(dst), shift as u8);
     }
+    fn rotate_left(&mut self, reg: Reg, bits: u32) {
+        self.asm().rol_reg_imm8(r(reg), bits as u8);
+    }
     fn lsr_imm(&mut self, dst: Reg, src: Reg, shift: u32) {
         self.mov(r(dst), r(src));
         self.asm().shr_reg_imm8(r(dst), shift as u8);
@@ -1863,6 +1866,11 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     }
     fn set_overflow_trace(&mut self, label: Label) {
         self.generator.stack_overflow_trace = Some(label);
+    }
+    fn set_overflow_receiver(&mut self, receiver: Label) -> Label {
+        let report = self.new_label();
+        self.generator.stack_overflow_receiver = Some((receiver, report));
+        report
     }
     fn check_stack(&mut self) {
         let abort = self.generator.stack_overflow_abort;

@@ -50,6 +50,8 @@ const _: () = assert!(RECORD_WORDS * 8 == 1 << RECORD_SHIFT);
 pub(super) const TH_STATE: i32 = 0;
 /// Its RootCell array (cell 0 is never a frame root).
 pub(super) const TH_CELLS: i32 = 8;
+/// See `ThreadOffsets::cells_step`.
+pub(super) const CELLS_STEP: i32 = 2 << 20;
 /// Its top live cell and the end of its cells.
 pub(super) const TH_TOP: i32 = 16;
 pub(super) const TH_LIMIT: i32 = 24;
@@ -339,6 +341,9 @@ pub(crate) struct ThreadOffsets {
     /// Records `[0, high)` are the only ones ever used.
     pub high: i32,
     pub cell_bytes: i32,
+    /// What a thread's cells take up at first where more of them have to be
+    /// asked for, and how much they grow by.
+    pub cells_step: i32,
 }
 
 pub(crate) fn thread_offsets() -> ThreadOffsets {
@@ -385,6 +390,7 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         live: d(RT_LIVE_THREADS),
         high: d(RT_THREAD_HIGH),
         cell_bytes: size_of::<RootCell>() as i32,
+        cells_step: CELLS_STEP,
     }
 }
 

@@ -146,3 +146,10 @@ otherwise.
   because of its statements, and compiling one with thousands of functions or
   enums takes a fraction of the time.
 - `klassic doc src | head` and the like ended with a crash of the compiler.
+- Anyone who could send a server JSON, headers or numbers that become the keys of
+  a map could keep it busy for long with keys that all hash alike. The hash
+  now depends on a random number of each run.
+- `attempt` receives a stack overflow (`stack overflow`) like any other run-time
+  error; it answered with a message that was null. A thread that recursed deeply
+  ended the program with "runtime invariant violated". `parse` of `std.json`
+  refuses a text nested more than 1000 levels deep, which used up the stack.

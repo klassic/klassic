@@ -13,7 +13,8 @@ use super::{
     is_heap_pointer, list_elem_of, never_equal, unsupported,
 };
 use crate::gc_shape::BuiltinShape;
-use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
+use crate::machine::{Address, BranchKind, Cond, Label, Machine, NetCall, Reg};
+use crate::portable_asm::{self, PortableAsm};
 
 const SOURCES: [(&str, &str); 2] = [
     ("tables.kl", include_str!("tables.kl")),
@@ -454,33 +455,157 @@ impl<M: Machine> Emitter<M> {
                 .get_or_insert_with(|| self.asm.new_label());
             self.asm.branch(label, BranchKind::Link);
         }
-        self.asm.mov_imm64(Reg::X1, 0x9e37_79b9_7f4a_7c15);
+        // The upper bits of a product with a random number are hard to foresee.
+        let secret = self.hash_secret();
+        self.asm
+            .shared()
+            .mov_data_addr(portable_asm::Reg::V1, secret);
+        self.asm.ldr_imm(Reg::X1, Reg::X1, 16);
         self.asm.mul_reg(Reg::X0, Reg::X0, Reg::X1);
         self.asm.lsr_imm(Reg::X0, Reg::X0, 34);
         Ok(())
     }
 
-    /// `bl`-called: x0 = a hash of the string in x0 (FNV-1a), 0 for null.
+    /// The secret of this run of the program: two words for the hash of strings,
+    /// and an odd number.
+    ///
+    /// Whoever knows how keys are hashed can send a server many that all end up
+    /// in one place, and searching those one by one keeps it busy.
+    fn hash_secret(&mut self) -> Address<M> {
+        match self.hash_secret {
+            Some(cells) => cells,
+            None => *self.hash_secret.insert(self.asm.reserve_cells(3)),
+        }
+    }
+
+    /// Choose the secret, then go to `ready`, which stands behind `jump` at the
+    /// start of the program. Does nothing for a program that hashes nothing.
+    pub(super) fn emit_choose_hash_secret(&mut self, jump: usize, ready: Label) {
+        let Some(secret) = self.hash_secret else {
+            return;
+        };
+        let entry = self.asm.new_label();
+        self.asm.patch_jump(jump, entry);
+        self.asm.bind(entry);
+        // Should the system have no random numbers, where the stack is has to do.
+        self.asm
+            .shared()
+            .mov_data_addr(portable_asm::Reg::V1, secret);
+        self.asm.add_reg_sp_imm(Reg::X0, 0);
+        for (word, factor) in [
+            0x9e37_79b9_7f4a_7c15,
+            0xff51_afd7_ed55_8ccd,
+            0xc4ce_b9fe_1a85_ec53,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            self.asm.mov_imm64(Reg::X2, factor);
+            self.asm.mul_reg(Reg::X0, Reg::X0, Reg::X2);
+            self.asm.str_imm(Reg::X0, Reg::X1, 8 * word as u32);
+        }
+        self.asm.save_link();
+        self.asm.push(Reg::X1);
+        self.asm.mov_imm64(Reg::X0, 24);
+        self.asm.push(Reg::X0);
+        self.emit_net_call(NetCall::Random, 2);
+        self.asm
+            .shared()
+            .mov_data_addr(portable_asm::Reg::V1, secret);
+        self.asm.ldr_imm(Reg::X0, Reg::X1, 16);
+        self.asm.mov_imm64(Reg::X2, 1);
+        self.asm.orr_reg(Reg::X0, Reg::X0, Reg::X2);
+        self.asm.str_imm(Reg::X0, Reg::X1, 16);
+        self.asm.branch(ready, BranchKind::Unconditional);
+    }
+
+    /// `bl`-called: x0 = a hash of the string in x0 (SipHash-1-3, with the last
+    /// bytes in the opposite order), 0 for null.
     pub(super) fn emit_string_hash_routine(&mut self, label: Label) {
+        const STATE: [Reg; 4] = [Reg::X4, Reg::X5, Reg::X6, Reg::X7];
+        const AT: Reg = Reg::X1;
+        const LEFT: Reg = Reg::X2;
+        const WORD: Reg = Reg::X3;
+        const SCRATCH: Reg = Reg::X8;
+        let [v0, v1, v2, v3] = STATE;
+        let secret = self.hash_secret();
         let next = self.asm.new_label();
+        let bytes = self.asm.new_label();
+        let byte = self.asm.new_label();
+        let last = self.asm.new_label();
         let done = self.asm.new_label();
         self.asm.bind(label);
-        self.asm.mov_reg(Reg::X1, Reg::X0);
-        self.asm.mov_imm64(Reg::X0, 0);
-        self.asm.branch(done, BranchKind::CompareZero(Reg::X1));
-        self.asm.ldr_imm(Reg::X2, Reg::X1, 0); // the length
-        self.asm.add_reg_imm(Reg::X1, Reg::X1, 8);
-        self.asm.mov_imm64(Reg::X0, 0xcbf2_9ce4_8422_2325);
-        self.asm.mov_imm64(Reg::X4, 0x100_0000_01b3);
+        self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
+        self.asm
+            .shared()
+            .mov_data_addr(portable_asm::Reg::V1, secret);
+        for (reg, key, constant) in [
+            (v0, 0, 0x736f_6d65_7073_6575),
+            (v1, 8, 0x646f_7261_6e64_6f6d),
+            (v2, 0, 0x6c79_6765_6e65_7261),
+            (v3, 8, 0x7465_6462_7974_6573),
+        ] {
+            self.asm.ldr_imm(reg, Reg::X1, key);
+            self.asm.mov_imm64(SCRATCH, constant);
+            self.asm.eor_reg(reg, reg, SCRATCH);
+        }
+        self.asm.ldr_imm(LEFT, Reg::X0, 0); // the length
+        self.asm.add_reg_imm(AT, Reg::X0, 8);
+        self.asm.lsl_imm(Reg::X0, LEFT, 56);
+
         self.asm.bind(next);
-        self.asm.branch(done, BranchKind::CompareZero(Reg::X2));
-        self.asm.ldrb_post_increment(Reg::X3, Reg::X1);
-        self.asm.eor_reg(Reg::X0, Reg::X0, Reg::X3);
-        self.asm.mul_reg(Reg::X0, Reg::X0, Reg::X4);
-        self.asm.sub_reg_imm(Reg::X2, Reg::X2, 1);
+        self.asm.mov_imm64(SCRATCH, 8);
+        self.asm.cmp_reg(LEFT, SCRATCH);
+        self.asm.branch(bytes, BranchKind::Conditional(Cond::Cc));
+        self.asm.ldr_post_increment(WORD, AT);
+        self.asm.eor_reg(v3, v3, WORD);
+        self.emit_sip_round(STATE);
+        self.asm.eor_reg(v0, v0, WORD);
+        self.asm.sub_reg_imm(LEFT, LEFT, 8);
         self.asm.branch(next, BranchKind::Unconditional);
+
+        // The rest and the low byte of the length in one word.
+        self.asm.bind(bytes);
+        self.asm.mov_imm64(WORD, 0);
+        self.asm.bind(byte);
+        self.asm.branch(last, BranchKind::CompareZero(LEFT));
+        self.asm.ldrb_post_increment(SCRATCH, AT);
+        self.asm.lsl_imm(WORD, WORD, 8);
+        self.asm.orr_reg(WORD, WORD, SCRATCH);
+        self.asm.sub_reg_imm(LEFT, LEFT, 1);
+        self.asm.branch(byte, BranchKind::Unconditional);
+        self.asm.bind(last);
+        self.asm.orr_reg(WORD, WORD, Reg::X0);
+        self.asm.eor_reg(v3, v3, WORD);
+        self.emit_sip_round(STATE);
+        self.asm.eor_reg(v0, v0, WORD);
+
+        self.asm.mov_imm64(SCRATCH, 0xff);
+        self.asm.eor_reg(v2, v2, SCRATCH);
+        for _ in 0..3 {
+            self.emit_sip_round(STATE);
+        }
+        self.asm.eor_reg(Reg::X0, v0, v1);
+        self.asm.eor_reg(Reg::X0, Reg::X0, v2);
+        self.asm.eor_reg(Reg::X0, Reg::X0, v3);
         self.asm.bind(done);
         self.asm.ret();
+    }
+
+    fn emit_sip_round(&mut self, [v0, v1, v2, v3]: [Reg; 4]) {
+        for (sum, by, turn, half) in [
+            (v0, v1, 13, Some(v0)),
+            (v2, v3, 16, None),
+            (v0, v3, 21, None),
+            (v2, v1, 17, Some(v2)),
+        ] {
+            self.asm.add_reg(sum, sum, by);
+            self.asm.rotate_left(by, turn);
+            self.asm.eor_reg(by, by, sum);
+            if let Some(half) = half {
+                self.asm.rotate_left(half, 32);
+            }
+        }
     }
 
     /// Whether a value of this type may have a map or a set inside.

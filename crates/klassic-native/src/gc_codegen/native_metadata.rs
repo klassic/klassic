@@ -130,17 +130,30 @@ pub(crate) fn emit_linux_heap_uncommit(out: &mut X64Runtime) {
 /// when `VirtualFree(MEM_DECOMMIT)` returned the pages (the reservation
 /// stays), else 0. Preserves every other register.
 pub(crate) fn emit_windows_heap_uncommit(out: &mut X64Runtime) {
-    emit_windows_heap_commit_call(out, false);
+    emit_windows_virtual_call(out, VirtualCall::Decommit);
 }
 
 /// Win64: `(rdi = address, rcx = bytes) -> rax = 1` when
 /// `VirtualAlloc(MEM_COMMIT)` made decommitted pages usable (and zero)
 /// again, else 0. Preserves every other register.
 pub(crate) fn emit_windows_heap_recommit(out: &mut X64Runtime) {
-    emit_windows_heap_commit_call(out, true);
+    emit_windows_virtual_call(out, VirtualCall::Commit);
 }
 
-fn emit_windows_heap_commit_call(out: &mut X64Runtime, commit: bool) {
+/// Win64: `(rcx = bytes) -> rax` = the address of so much reserved space, of
+/// which nothing is usable yet, else 0. Preserves every other register.
+pub(crate) fn emit_windows_reserve(out: &mut X64Runtime) {
+    emit_windows_virtual_call(out, VirtualCall::Reserve);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum VirtualCall {
+    Reserve,
+    Commit,
+    Decommit,
+}
+
+fn emit_windows_virtual_call(out: &mut X64Runtime, call: VirtualCall) {
     const SAVED: [Reg; 6] = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9, Reg::R10, Reg::R11];
     let a = &mut out.asm;
     let fail = a.create_text_label();
@@ -154,8 +167,13 @@ fn emit_windows_heap_commit_call(out: &mut X64Runtime, commit: bool) {
     a.sub_reg_imm32(Reg::Rsp, 32); // Win64 shadow space
     a.mov_reg_reg(Reg::Rdx, Reg::Rcx);
     a.mov_reg_reg(Reg::Rcx, Reg::Rdi);
-    if commit {
-        a.mov_imm64(Reg::R8, 0x1000); // MEM_COMMIT
+    if call != VirtualCall::Decommit {
+        if call == VirtualCall::Reserve {
+            a.mov_imm64(Reg::Rcx, 0); // anywhere
+            a.mov_imm64(Reg::R8, 0x2000); // MEM_RESERVE
+        } else {
+            a.mov_imm64(Reg::R8, 0x1000); // MEM_COMMIT
+        }
         a.mov_imm64(Reg::R9, 4); // PAGE_READWRITE
         a.call_import(crate::ImportSymbol::VirtualAlloc);
     } else {
@@ -163,13 +181,15 @@ fn emit_windows_heap_commit_call(out: &mut X64Runtime, commit: bool) {
         a.call_import(crate::ImportSymbol::VirtualFree);
         a.mov_u32_reg_reg(Reg::Rax, Reg::Rax); // BOOL's upper bits are unspecified
     }
-    a.test_reg_reg(Reg::Rax, Reg::Rax);
-    a.jcc_label(Condition::Equal, fail);
-    a.mov_imm64(Reg::Rax, 1);
-    a.jmp_label(done);
-    a.bind_text_label(fail);
-    a.mov_imm64(Reg::Rax, 0);
-    a.bind_text_label(done);
+    if call != VirtualCall::Reserve {
+        a.test_reg_reg(Reg::Rax, Reg::Rax);
+        a.jcc_label(Condition::Equal, fail);
+        a.mov_imm64(Reg::Rax, 1);
+        a.jmp_label(done);
+        a.bind_text_label(fail);
+        a.mov_imm64(Reg::Rax, 0);
+        a.bind_text_label(done);
+    }
     a.mov_reg_reg(Reg::Rsp, Reg::Rbp);
     a.sub_reg_imm32(Reg::Rsp, 8 * SAVED.len() as i32);
     for reg in SAVED.into_iter().rev() {

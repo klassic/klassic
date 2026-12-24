@@ -1,0 +1,41 @@
+import std.json.{parse}
+import std.result
+
+// `attempt` receives a used-up stack like any other run-time error.
+
+def down(n: Int): Int = 1 + down(n + 1)
+println(attempt(() => down(0)))
+
+// Each frame holds references, and the clauses of the frames run.
+mutable closed = 0
+def holding(xs: List<Int>, name: String): Int = xs.size() + holding(xs, name) + name.length()
+def closing(n: Int): Int = {
+  if(n == 0) holding([1 2 3], "held") else { closing(n - 1) } cleanup { closed += 1 }
+}
+val text = "kept " + "alive"
+println(attempt(() => closing(20)))
+println("#{closed} #{text}")
+
+// The stack is whole again, any number of times.
+mutable failures = 0
+foreach(i in [1 2 3 4 5 6 7 8 9 10]) {
+  attempt(() => holding([i], "again")) match {
+    case Err(message) => if(message == "stack overflow") failures += 1
+    case Ok(_) => println("no error?")
+  }
+}
+println(failures)
+
+def deep(n: Int): Int = if(n == 0) 0 else 1 + deep(n - 1)
+println(deep(10000))
+
+// A text from outside cannot use it up.
+def tell(json: String): Unit = parse(json) match {
+  case Ok(_) => println("read")
+  case Err(message) => println(message)
+}
+tell("[".repeat(20000))
+tell("{\"a\":".repeat(20000))
+tell("[".repeat(1000) + "]".repeat(1000))
+tell("[".repeat(1001) + "]".repeat(1001))
+tell("[[1, [2]], [3]]")

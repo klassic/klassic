@@ -1297,6 +1297,7 @@ struct Emitter<M: Machine> {
     table_functions: bool,
     /// The routine that hashes a string for a map or a set.
     string_hash_label: Option<Label>,
+    hash_secret: Option<Address<M>>,
     /// Whether the program can recover from a failure.
     uses_attempt: bool,
     /// Whether it keeps the records of `generator_recover.rs`.
@@ -15324,6 +15325,10 @@ fn emit_program_boxing<M: Machine + Default>(
         }
     }
 
+    let choose_hash_secret = emitter.asm.jump_placeholder();
+    let hash_secret_chosen = emitter.asm.new_label();
+    emitter.asm.bind(hash_secret_chosen);
+
     // Reserved now, sized once the program has been compiled -- see
     // `sub_sp_placeholder`.
     let frame_patch = emitter.asm.sub_sp_placeholder();
@@ -15466,6 +15471,7 @@ fn emit_program_boxing<M: Machine + Default>(
     if let Some(label) = emitter.string_hash_label {
         emitter.emit_string_hash_routine(label);
     }
+    emitter.emit_choose_hash_secret(choose_hash_secret, hash_secret_chosen);
     if let Some(label) = emitter.member_deep_label {
         emitter.emit_member_deep_routine(label);
     }

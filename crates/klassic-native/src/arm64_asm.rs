@@ -81,6 +81,8 @@ pub(crate) struct Assembler {
     /// Where `check_stack` goes when the stack is nearly used up.
     pub(super) stack_overflow: Option<Label>,
     overflow_trace: Option<Label>,
+    /// What to try before the report, and the label of the report.
+    overflow_receiver: Option<(Label, Label)>,
     /// The lowest address the stack may reach. With the generational collector
     /// each thread's record has its own.
     pub(super) stack_floor: Option<DataLabel>,
@@ -166,8 +168,14 @@ impl Assembler {
     }
 
     fn emit_stack_overflow_abort(&mut self) {
-        if let Some(entry) = self.stack_overflow {
-            self.bind(entry);
+        if self.stack_overflow.is_some() || self.overflow_receiver.is_some() {
+            if let Some(entry) = self.stack_overflow {
+                self.bind(entry);
+            }
+            if let Some((receiver, report)) = self.overflow_receiver {
+                self.branch(receiver, BranchKind::Unconditional);
+                self.bind(report);
+            }
             self.emit_write_rodata(STDERR_FD, b"klassic: stack overflow\n");
             match self.overflow_trace {
                 Some(trace) => self.branch(trace, BranchKind::Unconditional),
@@ -1943,6 +1951,12 @@ impl Machine for Assembler {
         }
     }
 
+    fn rotate_left(&mut self, reg: Reg, bits: u32) {
+        debug_assert!(0 < bits && bits < 64);
+        // `extr reg, reg, reg, #(64 - bits)`, a turn to the right
+        let reg = reg as u32;
+        self.word(0x93c0_0000 | (reg << 16) | ((64 - bits) << 10) | (reg << 5) | reg);
+    }
     fn save_link(&mut self) {
         self.push_frame_record(); // the bl clobbers x30
     }
@@ -2252,6 +2266,11 @@ impl Machine for Assembler {
     }
     fn set_overflow_trace(&mut self, label: Label) {
         self.overflow_trace = Some(label);
+    }
+    fn set_overflow_receiver(&mut self, receiver: Label) -> Label {
+        let report = self.new_label();
+        self.overflow_receiver = Some((receiver, report));
+        report
     }
     fn check_stack(&mut self) {
         let overflow = match self.stack_overflow {

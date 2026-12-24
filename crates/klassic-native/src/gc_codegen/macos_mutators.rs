@@ -47,6 +47,7 @@ impl Mutators {
             broadcast_resume: a.new_label(),
             resume_error: a.new_label(),
             hooks: MutatorHooks {
+                commit_cells: None,
                 block,
                 enter_gate: a.new_label(),
                 leave_gate: a.new_label(),
@@ -531,7 +532,9 @@ fn mapped(a: &mut Assembler, field: i32, bytes: u64, map: Label, failed: Label) 
 /// RootCell offset table (terminated by all ones, or null for no cells).
 pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data: PortDataAddr) {
     let o = thread_offsets();
-    let root_bytes = (1u64 << 16) * o.cell_bytes as u64;
+    // Every root has a word of the stack that points to it, so the stack runs
+    // out first.
+    let root_bytes = THREAD_STACK_BYTES / 8 * o.cell_bytes as u64;
     let failed = a.new_label();
     let claim = a.new_label();
     let unavailable = a.new_label();
