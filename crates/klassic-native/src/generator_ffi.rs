@@ -618,7 +618,8 @@ impl<M: Machine> Emitter<M> {
                 self.emit_struct_from_record(inner, buffer + offset, span)?;
                 continue;
             };
-            self.emit_unbox_scalar();
+            let kept = self.records[record as usize].fields[field].1;
+            self.emit_unbox_scalar(kept);
             if ty == CType::Single {
                 self.emit_single_bits();
             }
@@ -642,7 +643,8 @@ impl<M: Machine> Emitter<M> {
                 self.asm.add_reg_imm(Reg::X1, Reg::X29, buffer + offset);
                 self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
                 self.emit_number(&ty);
-                self.emit_box_scalar();
+                let kept = self.records[record as usize].fields[field].1;
+                self.emit_box_scalar(kept);
             } else if let ValueType::Record(inner) = self.records[record as usize].fields[field].1 {
                 self.emit_record_from_struct(inner, buffer + offset, span)?;
             }

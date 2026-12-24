@@ -20,8 +20,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.mov_data_addr(R::V1, runtime);
     a.store_ptr_disp32(R::V1, 0, R::V3);
     // Heap mapping: offset 0 is never a page, so page i starts at (i+1) pages.
-    a.mov_imm64(R::V7, g.heap_bytes);
-    a.call_label(l.heap_map.unwrap_or(l.map));
+    super::on_demand::map_heap(a, l, pre_touch);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, l.oom);
     a.store_ptr_disp32(R::V3, d(RT_HEAP_BASE), R::V0);
@@ -36,8 +35,6 @@ pub(super) fn emit_startup<E: PortableAsm>(
     let page = |field: usize| d(field);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     lea_rt(a, R::V8, g.layout.pages as usize);
-    lea_rt(a, R::V11, g.layout.tables as usize);
-    lea_rt(a, R::V2, g.layout.cells as usize);
     a.mov_imm64(R::V6, HEAP_PAGE_BYTES);
     a.mov_imm64(R::V7, 1);
     a.mov_imm64(R::V9, 0);
@@ -71,11 +68,6 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.store_ptr_disp32(R::V0, g.layout.young_slots as i32, R::V8);
     a.mov_imm64(R::V0, PAGE_READY);
     a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, state)), R::V0);
-    a.store_ptr_disp32(R::V11, d(offset_of!(ForwardTable, cells)), R::V2);
-    a.mov_imm64(R::V0, CELLS_PER_PAGE);
-    a.store_ptr_disp32(R::V11, d(offset_of!(ForwardTable, capacity)), R::V0);
-    a.add_reg_imm32(R::V11, d(size_of::<ForwardTable>()));
-    a.add_reg_imm32(R::V2, imm(CELLS_PER_PAGE * size_of::<ForwardCell>() as u64));
     a.bind_text_label(next);
     a.add_reg_imm32(R::V8, d(size_of::<AllocationPage>()));
     a.add_reg_imm32(R::V6, imm(HEAP_PAGE_BYTES));
@@ -108,17 +100,6 @@ pub(super) fn emit_startup<E: PortableAsm>(
         a.test_reg_reg(R::V9, R::V9);
         a.jcc_label(C::NotEqual, next);
     }
-    // Mark-record arena covering every possible object.
-    store_rt_addr(
-        a,
-        RT_MARKS + offset_of!(MarkArena, records),
-        g.layout.marks as usize,
-    );
-    store_rt_imm(
-        a,
-        RT_MARKS + offset_of!(MarkArena, capacity),
-        g.half * CELLS_PER_PAGE,
-    );
     store_rt_imm(a, RT_SPACE_END, g.half);
     store_rt_imm(a, RT_BOUNDS, g.half << 32);
     store_rt_imm(a, RT_OLD_TOP, g.young_end);
@@ -134,7 +115,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     store_rt_imm(a, RT_PROMOTION_AGE, 1);
     store_rt_imm(a, RT_YOUNG_ALLOCATION_EPOCH, 1);
     store_rt_imm(a, RT_MARK_TRIGGER_PAGES, g.mark_trigger_pages);
-    super::uncommit::startup(a, l);
+    super::uncommit::startup(a, l, pre_touch);
     super::reserve::startup(a, g);
     super::pace::calibrate(a);
     super::mark_bits::initialize(a);
@@ -189,7 +170,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
         RT_JOURNAL,
         g.layout.roots as usize + offset_of!(RootStorage, journal),
     );
-    // Allocation requests: raw-bytes descriptor, result, mark arena.
+    // Allocation requests: raw-bytes descriptor, result.
     store_rt_addr(
         a,
         RT_REQUEST + offset_of!(AllocationRequest, descriptor),
@@ -200,17 +181,6 @@ pub(super) fn emit_startup<E: PortableAsm>(
         RT_REQUEST + offset_of!(AllocationRequest, output),
         RT_RESULT,
     );
-    store_rt_addr(
-        a,
-        RT_REQUEST + offset_of!(AllocationRequest, marks),
-        RT_MARKS,
-    );
-    store_rt_addr(
-        a,
-        RT_INTO + offset_of!(AllocationInto, allocation),
-        RT_REQUEST,
-    );
-    store_rt_addr(a, RT_INTO + offset_of!(AllocationInto, root), RT_ALLOC_ROOT);
     // Cell 0 is the allocation scratch root; frame roots use cells 1...
     root_step(a, l, RT_ALLOC_ROOT, ROOT_RESERVE);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_SEGMENT));

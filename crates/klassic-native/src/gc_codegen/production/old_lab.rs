@@ -73,11 +73,12 @@ pub(super) const LABS: [Lab; 3] = [WORKER, AUX, SCANNER];
 /// frontier. Clobbers V0, V6..V9.
 pub(super) fn alloc<E: PortableAsm>(
     a: &mut E,
-    g: &HeapGeometry,
+    l: &Labels<E::TextLabel>,
     lab: Lab,
     discard: bool,
     reserved: E::TextLabel,
 ) {
+    let g = &l.geo;
     let shared = a.create_text_label();
     let refill = a.create_text_label();
     let close_refill = a.create_text_label();
@@ -148,6 +149,7 @@ pub(super) fn alloc<E: PortableAsm>(
     a.add_reg_u64(R::V9, g.old_half);
     a.cmp_reg_reg(R::V7, R::V9);
     a.jcc_label(C::Above, shared);
+    super::on_demand::ensure_old(a, l, R::V7);
     a.mov_reg_reg(R::V0, R::V6);
     a.atomic_compare_exchange(R::V8, R::V7);
     a.cmp_reg_reg(R::V0, R::V6);

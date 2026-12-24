@@ -105,12 +105,19 @@ fn pages(g: &super::HeapGeometry, index: usize) -> u64 {
     }
 }
 
-/// At startup: the whole heap is committed, and the half of each space
-/// that is not allocated from is idle from the start. Clobbers V0.
-pub(super) fn startup<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+/// At startup: the half of each space that is not allocated from is idle
+/// from the start. The whole heap is committed, but for the Old halves where
+/// `on_demand.rs` commits them later (never with an uncommit policy).
+/// Clobbers V0.
+pub(super) fn startup<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, pre_touch: bool) {
     let g = &l.geo;
     if l.timing || g.uncommit.is_some() {
-        super::store_rt_imm(a, COMMITTED, g.heap_bytes - HEAP_PAGE_BYTES);
+        let end = if super::on_demand::whole_heap_at_once(l, pre_touch) {
+            g.heap_bytes
+        } else {
+            g.young_end
+        };
+        super::store_rt_imm(a, COMMITTED, end - HEAP_PAGE_BYTES);
     }
     if g.uncommit.is_none() {
         return;

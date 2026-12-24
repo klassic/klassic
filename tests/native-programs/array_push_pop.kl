@@ -1,0 +1,20 @@
+enum T { case A(x: Int); case B }
+record P { x: Int; s: String }
+val b: Array<Byte> = Array#empty(); b.push(7BY); b.push(255)
+val l: Array<Long> = Array#empty(); l.push(5); l.push(6L)
+val d: Array<Double> = Array#empty(); d.push(1.5); d.push(-0.0)
+val n: Array<Int?> = Array#empty(); n.push(null); n.push(3)
+val t: Array<T> = Array#empty(); t.push(A(1)); t.push(B)
+val p: Array<#P> = Array#empty(); p.push(#P(1, "a")); p.push(#P(2, "b"))
+val s = Array#fromList(["q"]); foreach(i in [1 2 3 4 5 6 7 8 9 10]) s.push("s#{i}")
+val a: Array<Array<Int>> = Array#empty(); a.push(Array#empty()); a[0].push(4); a[0].push(5)
+val f: Array<(Int) => Int> = Array#empty(); f.push((x) => x + 1); f.push((x) => x * 10)
+val ls: Array<List<Int>> = Array#empty(); ls.push([]); ls.push([1])
+val u: Array<(Int, String)> = Array#empty(); u.push((1, "z"))
+def g<a>(xs: Array<a>, x: a): Int = { xs.push(x); xs.push(x); xs.size() }
+println(g(s, "w") + g(l, 9L))
+mutable k = 0
+def next(): Int = { k += 1; k }
+val o: Array<Int> = Array#empty(); o.push(next()); o.push(next() * 10); o.push({ o.push(77); next() })
+println("#{b} #{l} #{d} #{n} #{t} #{p} #{s} #{a} #{f[0](1) + f[1](2)} #{ls} #{u} #{o}")
+println("#{b.pop()} #{l.pop()} #{d.pop()} #{n.pop()} #{n.pop()} #{t.pop()} #{p.pop()} #{s.pop()} #{a.pop()} #{f.pop()(3)} #{ls.pop()} #{u.pop()} #{o.pop()} #{o.size()}")

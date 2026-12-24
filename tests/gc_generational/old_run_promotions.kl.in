@@ -1,12 +1,12 @@
-enum Tree { case Leaf(value: Int, b: Int, c: Int); case Branch(left: Tree, right: Tree) }
+enum Tree { case Leaf(value: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int, j: Int, k: Int, l: Int); case Branch(left: Tree, right: Tree) }
 
 def total(tree: Tree): Int = tree match {
-  case Leaf(value, _, _) => value
+  case Leaf(value, _, _, _, _, _, _, _, _, _, _, _) => value
   case Branch(left, right) => total(left) + total(right)
 }
 
 def build(depth: Int, seed: Int): Tree =
-  if (depth <= 0) Leaf(seed, seed, seed)
+  if (depth <= 0) Leaf(seed, seed, seed, seed, seed, seed, seed, seed, seed, seed, seed, seed)
   else Branch(build(depth - 1, seed + 1), build(depth - 1, seed + 2))
 
 def churn(input: String, count: Int): Int = {

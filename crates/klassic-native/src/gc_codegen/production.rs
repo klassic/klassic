@@ -13,11 +13,10 @@
 //! the root storage. The heap payload is a second mapping. Internal routines
 //! expect the runtime pointer in `V3` (rbx), which no component touches.
 use crate::gc_abi::{
-    ABI_VERSION, AllocationInto, AllocationPage, AllocationRequest, ForwardCell, ForwardTable,
-    GuardedMarkPrepare, HEAP_PAGE_BYTES, MarkArena, MarkRecord, MetadataLeaseRequest,
-    MutatorContext, ObjectHeader, PAGE_READY, PhaseSnapshot, ROOT_SEGMENT_ACTIVE, RootCell,
-    RootChange, RootHandle, RootRequest, RootSegment, RootStorage, RootStorageSpec,
-    SourceAccessRequest,
+    ABI_VERSION, AllocationPage, AllocationRequest, GuardedMarkPrepare, HEAP_PAGE_BYTES,
+    MarkRecord, MetadataLeaseRequest, MutatorContext, ObjectHeader, PAGE_READY, PhaseSnapshot,
+    ROOT_SEGMENT_ACTIVE, RootCell, RootChange, RootHandle, RootRequest, RootSegment, RootStorage,
+    RootStorageSpec, SourceAccessRequest,
 };
 use crate::gc_options::GcOptions;
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -101,10 +100,7 @@ pub(crate) const HEAP_BASE: usize = RT_HEAP_BASE;
 pub(crate) const MOVED_WORD: i32 = copy::DESCRIPTOR;
 pub(crate) const MOVED: i32 = copy::FWD16;
 
-/// Forward cells per page: one per smallest object (32-byte header plus
-/// 16-byte minimum payload), so a page can never exhaust its table first.
 const MAX_YOUNG_AGE: usize = 4;
-const CELLS_PER_PAGE: u64 = HEAP_PAGE_BYTES / 48;
 /// Object-start bitmap words per page (one bit per 16-byte granule).
 const STARTS_WORDS: u64 = HEAP_PAGE_BYTES / 16 / 64;
 /// Old pages one sparse relocation can move (`reloc_set.rs`).
@@ -178,8 +174,6 @@ pub(crate) const PARK_SAMPLE_START: &[u8] =
 pub(crate) const PARK_SAMPLE_DURATION: &[u8] = br#", "park_ns":"#;
 pub(crate) const PAUSE_SAMPLE_END: &[u8] = b"}\n";
 const _: () = assert!(size_of::<crate::gc_abi::ObjectHeader>() + 16 >= 32);
-// One forward cell per smallest possible object on a page.
-const _: () = assert!(CELLS_PER_PAGE * 48 <= HEAP_PAGE_BYTES);
 
 fn d(offset: usize) -> i32 {
     i32::try_from(offset).expect("runtime offset fits disp32")
@@ -242,7 +236,6 @@ pub(crate) struct Labels<T> {
     step: T,
     tlab_page: T,
     pub(crate) close_tlab: T,
-    alloc_into: T,
     source_access: T,
     publish: T,
     builtin_prepare: T,
@@ -422,7 +415,6 @@ impl<T: Copy> Labels<T> {
             step: create(),
             tlab_page: create(),
             close_tlab: create(),
-            alloc_into: create(),
             source_access: create(),
             publish: create(),
             builtin_prepare: create(),
@@ -692,9 +684,6 @@ fn emit_leaves<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.ret();
     a.bind_text_label(l.tlab_page);
     heap::emit_tlab_page_locked(a);
-    a.ret();
-    a.bind_text_label(l.alloc_into);
-    root_lifetime::alloc_into::emit_alloc_into(a);
     a.ret();
     a.bind_text_label(l.source_access);
     root_lifetime::source_access::emit_source_access(a);
