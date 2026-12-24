@@ -1,0 +1,285 @@
+// ---- looks: a light and a dark set of tones, and what stands out
+
+private val guiTone = 16777216
+private val toneWindow = 0
+private val toneCard = 1
+private val toneControl = 2
+private val toneHover = 3
+private val tonePressed = 4
+private val toneBorder = 5
+private val toneEdge = 6
+private val toneText = 7
+private val toneMuted = 8
+private val toneFaint = 9
+private val toneAccent = 10
+private val toneAccentHover = 11
+private val toneAccentPressed = 12
+private val toneOnAccent = 13
+private val toneChosen = 14
+private val toneOver = 15
+private val toneLine = 16
+private val toneField = 17
+private val toneDanger = 18
+private val toneTrack = 19
+private val toneHead = 20
+private val toneLink = 21
+private val toneSuccess = 22
+private val toneWarning = 23
+
+private val guiLightTones = Array#fromList([
+  0xF5F6F8, 0xFFFFFF, 0xFFFFFF, 0xF3F4F6, 0xE9EBEF, 0xD5D9E0, 0x9AA1AD, 0x1B1F27,
+  0x5B6472, 0xA3A9B4, 0x2563EB, 0x2F6EF2, 0x1D4FC4, 0xFFFFFF, 0xDCE7FD, 0xF1F3F7,
+  0xE2E5EA, 0xFFFFFF, 0xD03A3A, 0xD5D9E0, 0xF5F6F8, 0x1D55CF, 0x18794E, 0x9A6700
+])
+private val guiDarkTones = Array#fromList([
+  0x1F2126, 0x292C33, 0x33363F, 0x3C404A, 0x2C2F37, 0x444955, 0x6B7280, 0xF1F3F6,
+  0xAEB4C0, 0x6F7683, 0x4C8DFF, 0x629BFF, 0x3D7AE6, 0xFFFFFF, 0x2C4268, 0x343841,
+  0x3A3E48, 0x25282E, 0xE5645F, 0x4A4F5B, 0x292C33, 0x7FB0FF, 0x5CC58F, 0xE0B04A
+])
+// "system" is 0, "light" 1 and "dark" 2; and the program's accent color or -1.
+private mutable guiMood = 0
+private mutable guiOwnAccent = -1
+
+// `rgb` with `part` percent of it, and the rest of `other`.
+private def guiMix(rgb: Int, other: Int, part: Int): Int = {
+  val red = (rgb / 65536 * part + other / 65536 * (100 - part)) / 100
+  val green = (rgb / 256 % 256 * part + other / 256 % 256 * (100 - part)) / 100
+  val blue = (rgb % 256 * part + other % 256 * (100 - part)) / 100
+  red * 65536 + green * 256 + blue
+}
+
+// How bright a color looks, from 0 to 255.
+private def guiBrightness(rgb: Int): Int = (rgb / 65536 * 299 + rgb / 256 % 256 * 587 + rgb % 256 * 114) / 1000
+private def guiInkOn(rgb: Int): Int = if(guiBrightness(rgb) > 150) 0x101318 else 0xFFFFFF
+
+private def guiToneOf(tone: Int): Int = {
+  val tones = if(guiDark) guiDarkTones else guiLightTones
+  if(guiOwnAccent >= 0 && ((tone >= toneAccent && tone <= toneChosen) || tone == toneLink)) {
+    // On a dark window the same color has to be a little lighter.
+    val accent = if(guiDark && guiBrightness(guiOwnAccent) < 90) guiMix(guiOwnAccent, 0xFFFFFF, 70) else guiOwnAccent
+    if(tone == toneAccent) accent
+    else if(tone == toneAccentHover) guiMix(accent, 0xFFFFFF, 90)
+    else if(tone == toneAccentPressed) guiMix(accent, 0, 84)
+    else if(tone == toneOnAccent) guiInkOn(accent)
+    else if(tone == toneChosen) guiMix(accent, tones[toneCard], if(guiDark) 35 else 18)
+    else if(guiDark) guiMix(accent, 0xFFFFFF, 75) else guiMix(accent, 0, 88)
+  } else tones[tone]
+}
+
+// A color of a widget as the program gave it: a number, a tone, or `other`.
+private def guiShade(color: Int, other: Int): Int = if(color < 0) other else if(color >= guiTone) guiToneOf(color - guiTone) else color
+
+// "#RRGGBB" as 0xRRGGBB, or the name of a tone, which changes with the theme.
+private def guiRgb(color: String): Int = {
+  if(color == "text") guiTone + toneText
+  else if(color == "muted") guiTone + toneMuted
+  else if(color == "accent") guiTone + toneLink
+  else if(color == "danger") guiTone + toneDanger
+  else if(color == "success") guiTone + toneSuccess
+  else if(color == "warning") guiTone + toneWarning
+  else if(color == "window") guiTone + toneWindow
+  else if(color == "card") guiTone + toneCard
+  else if(color == "border") guiTone + toneBorder
+  else if(color == "selection") guiTone + toneChosen
+  else if(color == "fill") guiTone + toneAccent
+  else {
+    val digits = "0123456789abcdef"
+    val lower = toLowerCase(color)
+    mutable good = length(lower) == 7 && startsWith(lower, "#")
+    mutable value = 0
+    mutable i = 1
+    while(good && i < 7) {
+      val digit = indexOf(digits, substring(lower, i, i + 1))
+      if(digit < 0) {
+        good = false
+      } else {
+        value = value * 16 + digit
+      }
+      i += 1
+    }
+    if(!good) {
+      __fail("gui: a color is written \"#RRGGBB\" or is the name of a tone, not \"" + color + "\"")
+    }
+    value
+  }
+}
+
+// What shows behind widget `id`: the color of what holds it.
+private def guiBehind(id: Int): Int = {
+  val parent = guiInts[id][pParent]
+  if(parent < 0) {
+    guiGround(id)
+  } else {
+    val kind = guiKind(parent)
+    if(guiInts[parent][pFill] >= 0) guiShade(guiInts[parent][pFill], 0)
+    else if(kind == guiWindowKind || kind == guiCardKind || kind == guiToolbarKind || kind == guiTabsKind) guiGround(parent)
+    else guiBehind(parent)
+  }
+}
+
+// The color a widget has between its parts.
+private def guiGround(id: Int): Int = {
+  val kind = guiKind(id)
+  if(guiInts[id][pFill] >= 0) guiShade(guiInts[id][pFill], 0)
+  else if(kind == guiWindowKind) guiToneOf(toneWindow)
+  else if(kind == guiCardKind || kind == guiToolbarKind || kind == guiStatusKind) guiToneOf(toneCard)
+  else guiBehind(id)
+}
+
+private def guiInk(id: Int): Int = {
+  val numbers = guiInts[id]
+  if(numbers[pEnabled] == 0) guiToneOf(toneFaint)
+  else guiShade(numbers[pColor], guiToneOf(if(numbers[pKind] == guiLinkKind) toneLink else if(numbers[pKind] == guiStatusKind) toneMuted else toneText))
+}
+
+// How a button looks.
+private val guiPlainStyle = 0
+private val guiPrimaryStyle = 1
+private val guiDangerStyle = 2
+private val guiFlatStyle = 3
+// A button that looks like a field: its icon is at the end.
+private val guiFieldStyle = 4
+
+private def guiStyled(widget: Widget): Int = {
+  val id = guiCheck(widget)
+  if(guiKind(id) >= guiMenuKind) {
+    __fail("gui: this widget has no looks to set")
+  }
+  id
+}
+
+private def guiRestyle(id: Int): Unit = {
+  backendStyle(id)
+  guiResized(id)
+}
+
+// The color of the text of a widget. A color is "#RRGGBB", or the name of a
+// tone that follows the theme: "text", "muted", "accent", "danger", "success",
+// "warning", "window", "card", "border", "selection" or "fill".
+def setColor(widget: Widget, color: String): Unit = {
+  val id = guiStyled(widget)
+  guiInts[id][pColor] = guiRgb(color)
+  guiRestyle(id)
+}
+
+// The color behind a widget and what it holds.
+def setBackground(widget: Widget, color: String): Unit = {
+  val id = guiStyled(widget)
+  guiInts[id][pFill] = guiRgb(color)
+  guiRestyleAll(id)
+}
+
+private def guiRestyleAll(id: Int): Unit = if(guiKind(id) < guiMenuKind) {
+  guiRestyle(id)
+  val kids = guiKids[id]
+  mutable at = 0
+  while(at < kids.size()) {
+    guiRestyleAll(kids[at])
+    at += 1
+  }
+}
+
+// The size of the text in points, and whether it is bold.
+def setFont(widget: Widget, size: Int, bold: Boolean): Unit = {
+  val id = guiStyled(widget)
+  if(size < 1) {
+    __fail("gui: a font size is at least 1")
+  }
+  guiInts[id][pSize] = size
+  guiInts[id][pBold] = guiOne(bold)
+  guiRestyle(id)
+}
+
+private def guiSetStyle(button: Widget, style: Int): Unit = {
+  val id = guiCheckKind(button, guiButtonKind, "a button")
+  guiInts[id][pStyle] = style
+  guiRestyle(id)
+}
+
+// Make a button stand out as the one to press. Enter presses it too.
+def primary(button: Widget): Unit = guiSetStyle(button, guiPrimaryStyle)
+
+// Make a button look like the dangerous one.
+def danger(button: Widget): Unit = guiSetStyle(button, guiDangerStyle)
+
+// Show a button without a frame until the pointer is on it.
+def flat(button: Widget): Unit = guiSetStyle(button, guiFlatStyle)
+
+// "light", "dark", or "system" to follow the setting of the system, which is
+// how a program begins.
+def setTheme(theme: String): Unit = {
+  guiMood = if(theme == "system") 0 else if(theme == "light") 1 else if(theme == "dark") 2 else __fail("gui: a theme is \"system\", \"light\" or \"dark\", not \"#{theme}\"")
+  guiStart()
+  guiRepaint()
+}
+
+// The color of what stands out: chosen lines, primary buttons, links.
+def setAccent(color: String): Unit = {
+  val rgb = guiRgb(color)
+  if(rgb >= guiTone) {
+    __fail("gui: the accent is a color \"#RRGGBB\"")
+  }
+  guiOwnAccent = rgb
+  guiStart()
+  guiRepaint()
+}
+
+// Whether the windows are dark now.
+def isDark(): Boolean = {
+  guiStart()
+  guiDark
+}
+
+private def guiStart(): Unit = if(!guiStarted) {
+  guiStarted = true
+  backendStart()
+  guiDark = guiMood == 2 || (guiMood == 0 && backendDark())
+  backendTheme()
+}
+
+// Take over a new theme everywhere.
+private def guiRepaint(): Unit = {
+  guiDark = guiMood == 2 || (guiMood == 0 && backendDark())
+  backendTheme()
+  mutable id = 0
+  while(id < guiInts.size()) {
+    if(guiKind(id) == guiWindowKind && guiAlive(id)) {
+      guiRestyleAll(id)
+      backendRedraw(id)
+    }
+    id += 1
+  }
+  guiRedrawCanvases()
+}
+
+extension (this: Widget) {
+  def color(color: String): Widget = {
+    setColor(this, color)
+    this
+  }
+
+  def background(color: String): Widget = {
+    setBackground(this, color)
+    this
+  }
+
+  def font(size: Int, bold: Boolean = false): Widget = {
+    setFont(this, size, bold)
+    this
+  }
+
+  def primary(): Widget = {
+    guiSetStyle(this, guiPrimaryStyle)
+    this
+  }
+
+  def danger(): Widget = {
+    guiSetStyle(this, guiDangerStyle)
+    this
+  }
+
+  def flat(): Widget = {
+    guiSetStyle(this, guiFlatStyle)
+    this
+  }
+}

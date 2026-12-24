@@ -4299,6 +4299,7 @@ impl TypeChecker {
             ("__stopCell", vec![], Type::Int64),
             ("__eventQueue", vec![], Type::Int64),
             ("__eventCallback", vec![Type::Int], Type::Int64),
+            ("__doubleFromBits", vec![Type::Int64], Type::Double),
             ("__lasting", vec![Type::String, any.clone()], Type::Int64),
             (
                 "__messageCallback",
