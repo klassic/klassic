@@ -23,12 +23,12 @@ untranslated = "このページには、英語の原文が新しくなり、ま�
 [zh-CN]
 name = "简体中文"
 title = "Klassic 教程"
-description = "静态类型的面向对象函数式语言 Klassic,无需任何外部工具链,直接生成 Linux、macOS 和 Windows 的可执行文件。"
-untranslated = "本页有些段落的英文原文已更新,尚未翻译。"
+description = "静态类型的面向对象函数式语言 Klassic，无需任何外部工具链，直接生成 Linux、macOS 和 Windows 的可执行文件。"
+untranslated = "本页有些段落的英文原文已更新，尚未翻译。"
 
 [zh-CN.interface]
 "Search this book ..." = "搜索本书"
-"Search. (Shortkey: s)" = "搜索(快捷键:s)"
+"Search. (Shortkey: s)" = "搜索（快捷键：s）"
 "Toggle Searchbar" = "显示或隐藏搜索栏"
 "Toggle Table of Contents" = "显示或隐藏目录"
 "Table of contents" = "目录"

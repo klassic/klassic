@@ -28,7 +28,8 @@ Klassic writes itself.
 
 📖 **[The Klassic Book](https://klassic.github.io/klassic/)** is the
 documentation: installation, a full language tour, and native compilation.
-Also in [日本語](https://klassic.github.io/klassic/ja/).
+Also in [日本語](https://klassic.github.io/klassic/ja/) and
+[简体中文](https://klassic.github.io/klassic/zh-CN/).
 
 ## Install
 
