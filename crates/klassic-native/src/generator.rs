@@ -7841,7 +7841,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(absent);
     }
 
-    /// `substring(s, start, end)` with the evaluator's semantics:
+    /// `substring(s, start, end)` as the language defines it:
     /// char-indexed, negatives clamp to 0, everything clamps to the
     /// string, `end < start` yields the empty string. In: s = x0,
     /// start = x1, end = x2; out: fresh object pointer in x0.
