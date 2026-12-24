@@ -549,7 +549,7 @@ msgid "Compile to a native executable"
 msgstr "ネイティブの実行ファイルにコンパイルする"
 
 #: getting-started/hello-world.md
-msgid "A target-less `build` compiles for the detected host, writing the executable container itself with no external toolchain: a direct ELF64 on Linux, an ad-hoc-signed Mach-O arm64 on Apple Silicon macOS, or a PE64 on Windows x86_64 (`klassic build hello.kl -o hello.exe`). None of them depend on `libc`, so the resulting binary is a few KiB and starts essentially instantly. See [Building Executables](../native/building.md) for the full host/target matrix."
+msgid "A target-less `build` compiles for the detected host, writing the executable container itself with no external toolchain: a direct ELF64 on Linux, an ad-hoc-signed Mach-O arm64 on Apple Silicon macOS, or a PE64 on Windows x86_64 (`klassic build hello.kl -o hello.exe`). None of them depend on `libc`, so the resulting binary is small and starts essentially instantly. See [Building Executables](../native/building.md) for the full host/target matrix."
 msgstr "対象を指定しない `build` は、動かしているマシン向けにコンパイルします。実行ファイルは外部ツールなしで自分で書き出します。Linux では ELF64、Apple Silicon の macOS ではアドホック署名済みの arm64 Mach-O、Windows x86_64 では PE64 (`klassic build hello.kl -o hello.exe`) です。どれも `libc` に依存しないので、できるファイルは小さく、起動は一瞬です。どのマシンからどの環境向けにビルドできるかは[実行ファイルをつくる](../native/building.md)を見てください。"
 
 #: getting-started/hello-world.md

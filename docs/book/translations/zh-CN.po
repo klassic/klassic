@@ -549,7 +549,7 @@ msgid "Compile to a native executable"
 msgstr "编译为原生可执行文件"
 
 #: getting-started/hello-world.md
-msgid "A target-less `build` compiles for the detected host, writing the executable container itself with no external toolchain: a direct ELF64 on Linux, an ad-hoc-signed Mach-O arm64 on Apple Silicon macOS, or a PE64 on Windows x86_64 (`klassic build hello.kl -o hello.exe`). None of them depend on `libc`, so the resulting binary is a few KiB and starts essentially instantly. See [Building Executables](../native/building.md) for the full host/target matrix."
+msgid "A target-less `build` compiles for the detected host, writing the executable container itself with no external toolchain: a direct ELF64 on Linux, an ad-hoc-signed Mach-O arm64 on Apple Silicon macOS, or a PE64 on Windows x86_64 (`klassic build hello.kl -o hello.exe`). None of them depend on `libc`, so the resulting binary is small and starts essentially instantly. See [Building Executables](../native/building.md) for the full host/target matrix."
 msgstr "不指定目标的 `build` 会为当前机器编译，并且无需任何外部工具链就能自己写出可执行文件：Linux 上是 ELF64，Apple Silicon 的 macOS 上是带临时签名的 arm64 Mach-O，Windows x86_64 上是 PE64（`klassic build hello.kl -o hello.exe`）。它们都不依赖 `libc`，因此生成的文件很小，启动几乎是瞬间完成的。完整的平台对照表见[构建可执行文件](../native/building.md)。"
 
 #: getting-started/hello-world.md
