@@ -186,7 +186,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.add_reg_reg(R::V2, R::V0);
     // Promotions are reserved against the accounted capacity; the
     // relocation reserve beyond it is left to evacuation copies.
-    a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
+    a.cmp_reg_u64(R::V2, g.old_capacity);
     a.jcc_label(C::Below, young_only);
     // A dead Old run can take the promotions the frontier cannot: open
     // its window now, so the phase is certain to have it. A page of its
@@ -200,7 +200,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, promotion_bound);
         a.sub_reg_reg(R::V2, R::V0);
-        a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
+        a.cmp_reg_u64(R::V2, g.old_capacity);
         a.jcc_label(C::AboveOrEqual, promotion_bound);
         a.push_reg(R::V1);
         super::old_window::open(a, l, true);
@@ -256,7 +256,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     super::uncommit::at_old_flip(a, l);
     let second = a.create_text_label();
     let flipped = a.create_text_label();
-    a.cmp_reg_imm32(R::V1, imm(g.young_end));
+    a.cmp_reg_u64(R::V1, g.young_end);
     a.jcc_label(C::Equal, second);
     a.mov_imm64(R::V1, g.young_end);
     a.jmp_label(flipped);
@@ -455,7 +455,6 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 }
 
 fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    let g = &l.geo;
     super::cycle_log::record(a, l, false);
     // Frame roots are not evacuated here: the relocation scan visits the
     // cells of every thread live now, concurrently with the mutators, and the
@@ -479,7 +478,6 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.push_reg(reg);
     }
     super::old_window::open(a, l, false);
-    super::root_window::open(a, g);
     for reg in [R::V9, R::V8, R::V7, R::V6] {
         a.pop_reg(reg);
     }
@@ -537,14 +535,14 @@ fn prepare_old_for_promotion<E: PortableAsm>(
         a.load_ptr_disp32(R::V0, R::V3, d(field));
         a.add_reg_reg(R::V2, R::V0);
     }
-    a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
+    a.cmp_reg_u64(R::V2, g.old_capacity);
     a.jcc_label(C::Below, done);
     // A window already in the pool can avoid the extra relocation.
     a.push_reg(R::V2);
     super::old_window::room(a, l);
     a.pop_reg(R::V2);
     a.sub_reg_reg(R::V2, R::V0);
-    a.cmp_reg_imm32(R::V2, imm(g.old_capacity));
+    a.cmp_reg_u64(R::V2, g.old_capacity);
     a.jcc_label(C::Below, done);
     a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::READY));
     a.test_reg_reg(R::V0, R::V0);
@@ -764,7 +762,6 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     for reg in [R::V6, R::V7, R::V8, R::V9] {
         a.push_reg(reg);
     }
-    super::root_window::close(a, g);
     for reg in [R::V9, R::V8, R::V7, R::V6] {
         a.pop_reg(reg);
     }
@@ -906,9 +903,9 @@ fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V0, R::V1);
-    a.cmp_reg_imm32(R::V0, imm(3 * limit / 4));
+    a.cmp_reg_u64(R::V0, 3 * limit / 4);
     a.jcc_label(C::AboveOrEqual, high);
-    a.cmp_reg_imm32(R::V0, imm(limit / 2));
+    a.cmp_reg_u64(R::V0, limit / 2);
     a.jcc_label(C::Above, done);
     super::store_rt_imm(a, super::RT_PROMOTION_AGE, 1);
     a.jmp_label(done);

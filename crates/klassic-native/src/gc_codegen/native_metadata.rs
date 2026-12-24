@@ -6,7 +6,8 @@ use crate::{Condition, Reg, X64Runtime};
 /// `(bytes) -> zeroed_page_aligned_pointer_or_null`; bytes is a page multiple.
 #[allow(dead_code)]
 pub(crate) fn emit_linux_map(out: &mut X64Runtime) {
-    emit_linux_anonymous_map(out, 0);
+    // MAP_NORESERVE: most of the heap and its metadata is never touched.
+    emit_linux_anonymous_map(out, 0x4000);
 }
 
 pub(crate) fn emit_linux_hugetlb_map(out: &mut X64Runtime) {

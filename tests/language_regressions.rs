@@ -2830,3 +2830,17 @@ fn a_program_may_have_any_number_of_statements() {
         "[2, 3]\n[3, 3]\n4 [4]\n".repeat(700)
     );
 }
+
+/// A variable of a function that is called like a builtin hides that builtin
+/// there, not in the rest of the program.
+#[test]
+fn a_variable_named_like_a_builtin_leaves_the_builtin_to_others() {
+    check(&[Case {
+        source: "def f(text: String): Int = { val tail = text; length(tail) }\n\
+                 val xs = [1L 2L]\n\
+                 println(f(\"abc\"))\n\
+                 println(tail(xs))",
+        expect: Expect::Value("3\n[2]\n()"),
+        ..Case::DEFAULT
+    }]);
+}

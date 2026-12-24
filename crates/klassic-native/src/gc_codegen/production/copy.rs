@@ -629,7 +629,7 @@ fn promote_copy<E: PortableAsm>(
     a.mov_reg_reg(R::V7, R::V6);
     a.add_reg_reg(R::V7, R::V2);
     a.load_ptr_disp32(R::V9, R::V3, d(RT_OLD_BASE));
-    a.add_reg_imm32(R::V9, g.old_half as i32);
+    a.add_reg_u64(R::V9, g.old_half);
     a.cmp_reg_reg(R::V7, R::V9);
     a.jcc_label(C::Above, l.old_full);
     if concurrent {

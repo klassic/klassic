@@ -1,0 +1,58 @@
+import std.log
+import std.concurrent
+import std.result
+import std.json
+
+def shown(path: String): Unit =
+  foreach(line in FileInput#readLines(path)) { println(substring(line, 25, length(line))) }
+def removed(path: String): Unit = if(FileOutput#exists(path)) FileOutput#delete(path)
+
+removed("log_fixture.log")
+val log = fileLogger("log_fixture.log", Info)
+log.debug("not written")
+log.info("order accepted", [("order", "1042"), ("customer", "J. \"Smith\""), ("note", "")])
+log.warn("two\nlines", [("a=b", "x\ty")])
+val request = log.withFields([("request", "7")])
+request.error("failed", [("path", "C:\\x")])
+shown("log_fixture.log")
+println([log.writes(Debug) log.writes(Info) log.writes(Error) log.writes(Off)])
+FileOutput#delete("log_fixture.log")
+
+val asJson = fileLogger("log_fixture.log", Debug, json = true)
+asJson.debug("a\nb", [("user", "é\""), ("level", "forged")])
+parse(FileInput#readLines("log_fixture.log")[0]) match {
+  case Ok(j) => println(["level" "message" "user"].map((k) => j.field(k).flatMap((v) => v.asString()).getOrElse("-")).map((s) => length(s)))
+  case Err(e) => println(e)
+}
+FileOutput#delete("log_fixture.log")
+
+fileLogger("log_fixture.log", Off).error("nothing")
+println(FileInput#all("log_fixture.log") == "")
+
+// Two old files stay. Lines have 38 bytes.
+def rotating() = fileLogger("log_fixture.log", most = 100L, keep = 2)
+val first = rotating()
+mutable i = 0
+while(i < 5) { first.info("line #{i}"); i += 1 }
+val second = rotating()
+while(i < 9) { second.info("line #{i}"); i += 1 }
+foreach(path in ["log_fixture.log.2" "log_fixture.log.1" "log_fixture.log"]) {
+  println(path)
+  shown(path)
+}
+println(FileOutput#exists("log_fixture.log.3"))
+["log_fixture.log.2" "log_fixture.log.1" "log_fixture.log"].map((path) => FileOutput#delete(path))
+
+// Lines of several threads stay whole, and none is lost.
+val shared = fileLogger("log_fixture.log", most = 1000000L)
+val tasks = [1 2 3 4].map((t) => task(() => {
+  mutable n = 0
+  while(n < 50) { shared.info("thread #{t}"); n += 1 }
+  n
+}))
+println(tasks.map((t) => t.await()))
+println(size(FileInput#readLines("log_fixture.log")))
+FileOutput#delete("log_fixture.log")
+
+println(levelOf("warning"))
+println(attempt(() => levelOf("loud")))

@@ -7,6 +7,7 @@
 - [Installing Klassic](./getting-started/install.md)
 - [Hello, World](./getting-started/hello-world.md)
 - [The REPL](./getting-started/repl.md)
+- [Projects and Packages](./getting-started/projects.md)
 - [Checking, Testing and Laying Out](./getting-started/checking-and-testing.md)
 - [Editors](./getting-started/editors.md)
 

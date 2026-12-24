@@ -20,6 +20,7 @@ const AT_FDCWD: i64 = -100;
 
 /// `MAP_PRIVATE | MAP_ANONYMOUS`.
 const MAP_ANONYMOUS: u64 = 0x22;
+const MAP_NORESERVE: u64 = 0x4000;
 const SOCK_CLOEXEC: u64 = 0x8_0000;
 
 mod number {
@@ -121,7 +122,8 @@ impl Assembler {
                 self.mov_imm64(Reg::X3, 0);
                 self.mov_imm64(Reg::X4, 0);
             }
-            OsCall::Map => self.mov_imm64(Reg::X3, MAP_ANONYMOUS),
+            // Most of the heap and its metadata is never touched.
+            OsCall::Map => self.mov_imm64(Reg::X3, MAP_ANONYMOUS | MAP_NORESERVE),
             OsCall::Accept => self.mov_imm64(Reg::X3, SOCK_CLOEXEC),
             _ => {}
         }
@@ -356,7 +358,6 @@ impl Assembler {
         const STACK_BYTES: u64 = super::asm::THREAD_STACK_BYTES;
         /// A whole page of any size arm64 kernels use.
         const GUARD_BYTES: u64 = 64 << 10;
-        const MAP_NORESERVE: u64 = 0x4000;
         const MAP_STACK: u64 = 0x2_0000;
         // CLONE_VM | FS | FILES | SIGHAND | THREAD | SYSVSEM
         const THREAD: u64 = 0x100 | 0x200 | 0x400 | 0x800 | 0x1_0000 | 0x4_0000;

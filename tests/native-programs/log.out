@@ -1,0 +1,19 @@
+INFO  order accepted order=1042 customer="J. \"Smith\"" note=""
+WARN  two\nlines "a=b"="x\ty"
+ERROR failed request=7 path="C:\\x"
+[false, true, true, false]
+[5, 3, 2]
+true
+log_fixture.log.2
+INFO  line 4
+INFO  line 5
+log_fixture.log.1
+INFO  line 6
+INFO  line 7
+log_fixture.log
+INFO  line 8
+false
+[50, 50, 50, 50]
+200
+Warn
+Err("loud" is no level: it is debug, info, warn, error or off)

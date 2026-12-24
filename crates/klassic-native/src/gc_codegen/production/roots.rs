@@ -561,7 +561,7 @@ fn verify_remembered<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr_disp32(R::V8, R::V3, d(super::RT_REMSET_BASE));
     a.add_reg_reg(R::V8, R::V3);
     a.load_ptr_disp32(R::V9, R::V3, d(super::RT_REMSET_LEN));
-    a.cmp_reg_imm32(R::V9, l.geo.remset_entries as i32);
+    a.cmp_reg_u64(R::V9, l.geo.remset_entries);
     a.jcc_label(C::Above, l.fail);
     a.bind_text_label(entry);
     a.test_reg_reg(R::V9, R::V9);

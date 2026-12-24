@@ -37,7 +37,8 @@ cargo run -- fmt stdlib examples                     # lay out Klassic sources (
 cargo run -- doc -o out path/to/dir                  # describe the modules there in Markdown (`src/doc.rs`)
 cargo run -- debug program.kl                        # run it in gdb or lldb (`src/debug.rs`, `src/debugger.py`)
 cargo run -- profile program.kl                      # run it, then say where its time and memory went (`src/profile.rs`)
-cargo run -- fetch                                    # bring the packages of klassic.toml here (runs git)
+cargo run -- new hello                                # begin a project; `run` and `build` in it need no file
+cargo run -- fetch                                    # bring the packages of klassic.toml here (runs git; also `add`, `remove`)
 cargo run -- targets                                  # print the live target matrix
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
 cargo run -- --warn-trust program.kl                 # report trusted proofs
@@ -74,11 +75,11 @@ compiler: the C code is test-only.
    `klassic check` / `klassic test` / `klassic fmt` (`src/project.rs`),
    `klassic doc` (`src/doc.rs`), `klassic debug` (`src/debug.rs`; `src/debugger.py`
    shows values in gdb and lldb), `klassic dap`, the same for editors
-   (`src/dap.rs`), `klassic profile` (`src/profile.rs`), coverage of tests (`src/coverage.rs`),
-   the language server `klassic lsp` (`src/lsp.rs`; `src/workspace.rs`, what
-   names mean across files; `src/quick_fixes.rs`), the search for imported
-   modules (`src/modules.rs`), and packages, `klassic.toml` and `klassic fetch`
-   (`src/packages.rs`)
+   (`src/dap.rs`), `klassic profile` (`src/profile.rs`), coverage of tests
+   (`src/coverage.rs`), the language server `klassic lsp` (`src/lsp.rs`;
+   `src/workspace.rs`, what names mean across files; `src/quick_fixes.rs`), the
+   search for imported modules (`src/modules.rs`), and packages, `klassic.toml`,
+   `klassic new` and `klassic fetch` (`src/packages.rs`, `src/versions.rs`)
 
 Every target takes the same path. When a construct is not yet supported, the
 build fails with a source-located `Diagnostic` — never wrong code. There is no
@@ -166,7 +167,9 @@ program.
     `test-programs/` against its expected output.
   - `tests/language_regressions.rs` — language-level cases run through
     `klassic -e`, with the expected value or diagnostic pinned.
-  - `tests/project_commands.rs` — `klassic check`, `klassic test`, `klassic fmt`.
+  - `tests/project_commands.rs` — `klassic check`, `klassic test`, `klassic fmt`,
+    projects and packages.
+  - `tests/install_script.rs` — `install.sh` against a directory of releases.
   - `tests/network.rs` — `std.net` and `std.http` against sockets of the test,
     `https` against `openssl s_server`.
   - `tests/language_server.rs` — `klassic lsp`, driven like an editor would.
@@ -197,6 +200,9 @@ standard library and the examples.
 - `docs/gc/README.md` — entry point for the current generational GC docs.
 - `docs/roadmap.md` — what is missing for practical use, in the order it is being
   done. Remove an item when it is done.
+- `docs/releasing.md` — cutting a release. `Formula/` (Homebrew) and `bucket/`
+  (Scoop) are written by `tools/package_managers.py`; `action.yml` is the step for
+  GitHub Actions.
 - `docs/book/` — the user-facing Klassic Book.
 
 ## Native Compiler Development Pattern
@@ -312,7 +318,7 @@ When adding syntax or semantics:
   `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
   `std.set`, `std.time`, `std.json`, `std.path`, `std.cli`, `std.dir`, `std.env`,
   `std.file`, `std.process`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`,
-  `std.zone`, `std.format`, `std.concurrent` (tasks, locks, channels), `std.regex` (the builtin
+  `std.zone`, `std.format`, `std.decimal`, `std.log`, `std.compress`, `std.concurrent` (tasks, locks, channels), `std.regex` (the builtin
   `matches` uses it as well), `std.gui`
   (one source per operating system under `stdlib/std/gui/`), `std.net` (likewise,
   under `stdlib/std/net/`), `std.http`, `std.tls` (likewise, under

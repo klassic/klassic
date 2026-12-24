@@ -109,8 +109,6 @@ pub(super) struct Runtime {
     pub(super) young_allocation_epoch: u64,
     pub(super) ro_lo: u64,
     pub(super) ro_hi: u64,
-    /// Active root load barrier map (`root_window.rs`).
-    pub(super) root_bad_active: u64,
     pub(super) healed: u64,
     /// Settled loads that installed the good remap color (`fields.rs`).
     pub(super) load_recolored: u64,
@@ -418,6 +416,10 @@ pub(super) struct Runtime {
     pub(super) pad_after_mark_flags: [u64; 8],
     /// Young and Old pending offsets grow from opposite ends of the mark arena.
     pub(super) mstack_len: u64,
+    /// Entries of the Old mark stack and of each remembered set that are
+    /// committed (`on_demand.rs`; unused where the system does it).
+    pub(super) mstack_usable: u64,
+    pub(super) remset_usable: u64,
     pub(super) old_mark_stack_len: u64,
     pub(super) m_obj: u64,
     pub(super) m_field: u64,

@@ -128,7 +128,7 @@ pub(super) fn maybe_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
     if g.soft_max != 0 {
         update_soft_target(a, g);
     }
-    a.cmp_reg_imm32(R::V0, imm(g.old_capacity - g.young_semi_bytes));
+    a.cmp_reg_u64(R::V0, g.old_capacity - g.young_semi_bytes);
     a.jcc_label(C::AboveOrEqual, done);
     a.load_ptr_disp32(R::V6, R::V3, d(CYCLE_NS));
     a.test_reg_reg(R::V6, R::V6);
@@ -162,12 +162,12 @@ pub(super) fn maybe_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
         let positive = a.create_text_label();
         a.load_ptr_disp32(R::V1, R::V3, d(YOUNG_SOFT_TARGET));
         a.add_reg_reg(R::V0, R::V1);
-        a.cmp_reg_imm32(R::V0, imm(g.young_semi_bytes));
+        a.cmp_reg_u64(R::V0, g.young_semi_bytes);
         a.jcc_label(C::AboveOrEqual, positive);
         a.mov_imm64(R::V0, 0);
         a.jmp_label(remaining);
         a.bind_text_label(positive);
-        a.sub_reg_imm32(R::V0, imm(g.young_semi_bytes));
+        a.sub_reg_u64(R::V0, g.young_semi_bytes);
         a.bind_text_label(remaining);
     }
     a.mov_imm64(R::V1, 1_000_000);
@@ -213,7 +213,7 @@ pub(super) fn update_soft_target<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.jcc_label(C::AboveOrEqual, floor);
     a.mov_imm64(R::V1, g.soft_max);
     a.sub_reg_reg(R::V1, R::V0);
-    a.cmp_reg_imm32(R::V1, imm(g.young_semi_bytes));
+    a.cmp_reg_u64(R::V1, g.young_semi_bytes);
     a.jcc_label(C::Below, save);
     a.mov_imm64(R::V1, g.young_semi_bytes);
     a.jmp_label(save);

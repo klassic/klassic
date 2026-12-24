@@ -58,7 +58,7 @@ fn direct_build_honors_hard_max_32m_and_256m() {
 
 #[test]
 fn hard_max_outside_the_supported_range_is_a_build_error() {
-    for value in ["16777216", "33554431", "2147483649", "4294967296"] {
+    for value in ["16777216", "33554431", "17179869185", "34359738368"] {
         let flag = format!("--gc-hard-max={value}");
         let stderr = build_failure_stderr(
             "hard_max_range",
@@ -68,7 +68,7 @@ fn hard_max_outside_the_supported_range_is_a_build_error() {
         assert!(
             stderr.contains(&format!("--gc-hard-max={value} is outside the range"))
                 && stderr.contains("32 MiB")
-                && stderr.contains("2 GiB"),
+                && stderr.contains("16 GiB"),
             "{value}: {stderr}"
         );
     }
@@ -82,13 +82,13 @@ fn hard_max_outside_the_supported_range_is_a_build_error() {
 }
 
 /// The largest supported heap: two 128 MiB Young semispaces and two Old
-/// halves of 894 MiB, the heap just under 2^31 bytes. About 1.3 GB of
+/// halves of almost 8 GiB. About 1.3 GB of
 /// strings pass through Old, so the run collects Old (in practice with a
 /// full collection into the upper half) under `--gc-verify`. Run on Linux
 /// only: Windows commits the whole heap and its metadata at startup.
 #[cfg(target_os = "linux")]
 #[test]
-fn direct_build_runs_at_the_2g_hard_max() {
+fn direct_build_runs_at_the_largest_hard_max() {
     let source = "def churn(s: String, n: Int): Int = if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
 mutable k = 0\n\
 mutable total = 0\n\
@@ -98,10 +98,10 @@ while(k < 5) {\n\
 }\n\
 println(total)\n";
     let run = build_and_run_host(
-        "hard_max_2g",
+        "hard_max_largest",
         &[
             "--gc=generational",
-            "--gc-hard-max=2147483648",
+            "--gc-hard-max=17179869184",
             "--gc-verify",
             "--gc-log",
         ],
@@ -118,7 +118,7 @@ println(total)\n";
 /// Every direct target encodes the largest geometry (immediates, AArch64
 /// displacement ranges) without running it.
 #[test]
-fn every_direct_target_builds_at_the_2g_hard_max() {
+fn every_direct_target_builds_at_the_largest_hard_max() {
     for target in [
         "x86_64-unknown-linux-gnu",
         "aarch64-unknown-linux-gnu",
@@ -132,7 +132,7 @@ fn every_direct_target_builds_at_the_2g_hard_max() {
                 "--target",
                 target,
                 "--gc=generational",
-                "--gc-hard-max=2147483648",
+                "--gc-hard-max=17179869184",
                 "--gc-verify",
             ],
             &input,
@@ -146,4 +146,43 @@ fn every_direct_target_builds_at_the_2g_hard_max() {
             String::from_utf8_lossy(&result.stderr)
         );
     }
+}
+
+/// More objects gray at once than the Old mark stack had entries (4 million)
+/// while its size was fixed.
+#[test]
+fn an_array_of_five_million_strings_survives_old_marking() {
+    let run = build_and_run_host(
+        "many_gray_objects",
+        &["--gc=generational", "--gc-hard-max=1073741824"],
+        "val texts: Array<String> = Array#empty()\n\
+             mutable i = 0\n\
+             while(i < 5000000) { texts.push(\"#{i}\"); i += 1 }\n\
+             mutable size = 0\n\
+             i = 0\n\
+             while(i < 25000000) { size += (\"x\" + i.toString()).length(); if(i % 1000 == 0) texts[i / 1000] = \"ab\" + i.toString(); i += 1 }\n\
+             println(size)\n",
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"213888890\n");
+}
+
+/// Every slot of a large Old array refers to one Young string: more than the
+/// remembered set had entries (a million) while its size was fixed.
+#[test]
+fn a_young_string_can_fill_an_array_of_twenty_million() {
+    let run = build_and_run_host(
+        "many_remembered_slots",
+        &["--gc=generational", "--gc-hard-max=1073741824"],
+        "val one = \"o\" + \"ne\"\n\
+             val texts = Array#new(20000000, one)\n\
+             mutable size = 0\n\
+             mutable i = 0\n\
+             while(i < 20000000) { size += texts[i].length(); i += 1000 }\n\
+             println(size)\n",
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(run.stdout, b"60000\n");
 }

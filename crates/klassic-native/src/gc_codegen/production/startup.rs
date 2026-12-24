@@ -13,17 +13,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.bind_text_label(l.startup);
     a.push_reg(R::V3);
     // Metadata mapping; the runtime block sits at its start.
-    a.mov_imm64(
-        R::V7,
-        if l.cycle_events {
-            g.layout.total
-        } else if l.pause_samples {
-            g.layout.cycle_events
-        } else {
-            super::round_up(g.layout.pause_samples, 4096)
-        },
-    );
-    a.call_label(l.map);
+    super::on_demand::map_metadata(a, l);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, l.oom);
     a.mov_reg_reg(R::V3, R::V0);
@@ -144,7 +134,6 @@ pub(super) fn emit_startup<E: PortableAsm>(
     store_rt_imm(a, RT_PROMOTION_AGE, 1);
     store_rt_imm(a, RT_YOUNG_ALLOCATION_EPOCH, 1);
     store_rt_imm(a, RT_MARK_TRIGGER_PAGES, g.mark_trigger_pages);
-    super::root_window::startup(a, g);
     super::uncommit::startup(a, l);
     super::reserve::startup(a, g);
     super::pace::calibrate(a);
@@ -251,7 +240,7 @@ fn emit_pre_touch<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     const STRIDE: i32 = 4096;
     let touch = a.create_text_label();
     a.mov_reg_reg(R::V1, R::V0);
-    a.add_reg_imm32(R::V1, imm(g.heap_bytes));
+    a.add_reg_u64(R::V1, g.heap_bytes);
     a.add_reg_imm32(R::V0, imm(HEAP_PAGE_BYTES));
     a.mov_imm64(R::V2, 0);
     a.bind_text_label(touch);

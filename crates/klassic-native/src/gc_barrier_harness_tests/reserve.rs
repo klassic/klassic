@@ -253,16 +253,16 @@ fn a_relocation_past_old_capacity_finishes_in_the_reserve() {
     }
 }
 
-/// More distinct Old slots than the default remembered set holds, with
-/// room for the slots a mutator buffers before it publishes them.
+/// Distinct Old slots of one record: more than a remembered set of an entry
+/// per 128 bytes of Old would hold.
 const REMEMBERED_SLOTS: u64 = (1 << 20) + 4096;
 const WIDE: u32 = 4;
 const YOUNG: u32 = 5;
 
-/// An Old pointer record wider than the remembered set receives the same
-/// Young record in every field through the real store barrier. No
-/// allocation intervenes, so no flip can retire an entry.
-fn remembered_overflow(g: &mut X64Runtime, _: u64) {
+/// A large Old pointer record receives the same Young record in every field
+/// through the real store barrier. No allocation intervenes, so no flip can
+/// retire an entry. A collection then moves the Young record.
+fn remembered_wide(g: &mut X64Runtime, _: u64) {
     let mut h = H::begin(g);
     h.alloc(2, REMEMBERED_SLOTS * 8, WIDE);
     h.root(WIDE);
@@ -282,21 +282,25 @@ fn remembered_overflow(g: &mut X64Runtime, _: u64) {
         h.g.mov_reg_reg(R::V7, R::V0);
         h.g.call_label(h.l.field_store);
     });
-    h.report("survived", |h| h.g.mov_imm64(R::V0, 1));
+    collect(&mut h);
+    let last = (REMEMBERED_SLOTS - 1) as u32;
+    for (name, field) in [("first", 0), ("last", last)] {
+        h.report(name, |h| {
+            h.field_is(Src::Root(WIDE), field, Src::Root(YOUNG));
+        });
+    }
 }
 
 #[test]
-fn a_full_remembered_set_is_an_honest_metadata_oom() {
-    let output = super::run_configured(remembered_overflow, 0, false, false, false);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stdout}\n{stderr}");
-    assert!(stdout.contains("stores="), "{stdout}");
-    assert!(!stdout.contains("survived="), "{stdout}");
-    assert!(
-        stderr.contains(
-            "out of memory (--gc=generational remembered set is full: too many Old slots refer to Young objects)"
-        ),
-        "{stderr}"
-    );
+fn every_slot_of_a_large_record_can_be_remembered() {
+    let output = super::observe(super::run_configured(
+        remembered_wide,
+        0,
+        false,
+        false,
+        false,
+    ));
+    let text = output.text();
+    assert_eq!(output.get("first"), 1, "{text}");
+    assert_eq!(output.get("last"), 1, "{text}");
 }

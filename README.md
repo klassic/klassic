@@ -46,6 +46,9 @@ irm https://raw.githubusercontent.com/klassic/klassic/main/install.ps1 | iex
 (or grab the zip from the
 [releases](https://github.com/klassic/klassic/releases) by hand.)
 
+Also with Homebrew, Scoop and a step for GitHub Actions, see
+[Installing](https://klassic.github.io/klassic/getting-started/install.html).
+
 From source: `cargo install --git https://github.com/klassic/klassic`
 
 | Host | `klassic build` | Cross-builds |
@@ -96,6 +99,8 @@ klassic fmt src                    # lay out the source files in the standard wa
 klassic doc -o doc src             # describe the modules in Markdown
 klassic debug program.kl           # run it in gdb or lldb
 klassic profile program.kl         # run it, then say where its time and memory went
+klassic new hello                  # begin a project; in it: klassic run, klassic build
+klassic add tools --git <url>      # use a package, by the versions its git tags name
 klassic fetch                      # bring the packages named in klassic.toml here
 klassic lsp                        # language server, started by your editor
 klassic dap                        # the same for debugging
@@ -127,3 +132,7 @@ cargo test
 Crates live under `crates/` (`klassic-syntax`, `klassic-types`,
 `klassic-native`, …); sample programs under
 `test-programs/`; the book source under `docs/book/`.
+
+## License
+
+[MIT](LICENSE)

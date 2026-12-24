@@ -21,7 +21,7 @@ fn check_x86(record: LoadRecord, verify: bool) {
         page_metadata: o.page_metadata,
         field_color: o.field_color,
         threads: o.threads,
-        heap_end: HeapGeometry::default().heap_bytes as i32,
+        heap_pages: HeapGeometry::default().payload_pages() as i32,
         field_store,
         check: verify.then_some(check),
         fresh: false,
@@ -80,7 +80,7 @@ fn store_fast_path_has_no_call_or_lock_on_hit() {
         page_metadata: o.page_metadata,
         field_color: o.field_color,
         threads: o.threads,
-        heap_end: HeapGeometry::default().heap_bytes as i32,
+        heap_pages: HeapGeometry::default().payload_pages() as i32,
         field_store,
         check: None,
         fresh: false,
@@ -92,7 +92,7 @@ fn store_fast_path_has_no_call_or_lock_on_hit() {
     assert_eq!(asm.text[..expected.len()], expected[..]);
 
     let geometry = HeapGeometry::default();
-    let pages = (geometry.heap_bytes / crate::gc_abi::HEAP_PAGE_BYTES - 1) as u32;
+    let pages = geometry.payload_pages();
     for verify in [false, true] {
         let (code, hit, slow_at, check_at) = crate::generator::gc_store_fast_test_code(
             o.store_bad as u32,

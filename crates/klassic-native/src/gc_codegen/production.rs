@@ -52,6 +52,7 @@ mod old_lab;
 mod old_reuse;
 mod old_runs;
 mod old_window;
+mod on_demand;
 mod pace;
 mod page_help;
 mod pause;
@@ -63,7 +64,6 @@ mod remset;
 mod remset_lease;
 mod remset_remap;
 mod reserve;
-mod root_window;
 mod roots;
 mod runtime;
 mod scan;
@@ -84,6 +84,7 @@ mod young_lane;
 
 pub(crate) use geometry::HeapGeometry;
 pub(crate) use host::{Host, emit_exit_report, prepare};
+pub(crate) use on_demand::CommitLabels;
 
 use cycle_log::{CYCLE_EVENT_FIELDS, cycle_event_offsets};
 use offsets::*;
@@ -176,8 +177,6 @@ pub(crate) const PARK_SAMPLE_START: &[u8] =
     br#"{"collector":"generational","event":"park","mutator_slot":"#;
 pub(crate) const PARK_SAMPLE_DURATION: &[u8] = br#", "park_ns":"#;
 pub(crate) const PAUSE_SAMPLE_END: &[u8] = b"}\n";
-/// Maximum pending mark work items.
-pub(super) const MSTACK_ENTRIES: u64 = 1 << 22;
 const _: () = assert!(size_of::<crate::gc_abi::ObjectHeader>() + 16 >= 32);
 // One forward cell per smallest possible object on a page.
 const _: () = assert!(CELLS_PER_PAGE * 48 <= HEAP_PAGE_BYTES);
@@ -303,7 +302,6 @@ pub(crate) struct Labels<T> {
     too_large: T,
     old_full: T,
     /// A remembered set is full (`remset::remember`).
-    remset_full: T,
     /// One bounded step of the open reclamation job: V0 = 1 when none is
     /// left. The caller holds the collector lock.
     reclaim_step: T,
@@ -332,6 +330,8 @@ pub(crate) struct Labels<T> {
     pub(crate) pause_samples: bool,
     pub(crate) cycle_events: bool,
     pub(crate) mutators: Option<MutatorHooks<T>>,
+    /// Present where reserved memory has to be committed (`on_demand.rs`).
+    pub(crate) commit: Option<CommitLabels<T>>,
     /// The heap geometry (`--gc-hard-max`), fixed at build time.
     pub(crate) geo: HeapGeometry,
 }
@@ -466,7 +466,6 @@ impl<T: Copy> Labels<T> {
             oom: create(),
             too_large: create(),
             old_full: create(),
-            remset_full: create(),
             reclaim_step: create(),
             reclaim_all: create(),
             clean_young_page: create(),
@@ -485,6 +484,7 @@ impl<T: Copy> Labels<T> {
             pause_samples: false,
             cycle_events: false,
             mutators: None,
+            commit: None,
             geo: HeapGeometry::default(),
         }
     }
@@ -518,12 +518,10 @@ pub(crate) const INVALID_FIELD_TEXT: &[u8] =
 pub(crate) const MISSING_HEAP_TARGET_TEXT: &[u8] =
     b"klassic gc: exit heap verification found a missing reference target\n";
 pub(crate) const OOM_TEXT: &[u8] =
-    b"klassic gc: out of memory (--gc=generational live data exceeds a young semispace)\n";
+    b"klassic gc: out of memory (--gc=generational live data exceeds a Young semispace, or the system has no memory left)\n";
 pub(crate) const OLD_FULL_TEXT: &[u8] =
-    b"klassic gc: out of memory (--gc=generational live data exceeds an Old semispace)\n";
-pub(crate) const REMSET_FULL_TEXT: &[u8] =
-    b"klassic gc: out of memory (--gc=generational remembered set is full: too many Old slots refer to Young objects)
-";
+    b"klassic gc: out of memory (--gc=generational live data exceeds an Old semispace)\n\
+      klassic gc: `klassic --gc-hard-max=<bytes> build` makes a program with a larger heap\n";
 pub(crate) const RECOMMIT_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational could not recommit idle heap pages)
 ";
@@ -541,7 +539,6 @@ pub(crate) struct Data<D> {
     pub oom_text: D,
     pub too_large_text: D,
     pub old_full_text: D,
-    pub remset_full_text: D,
     /// Present with `UncommitLabels::recommit`.
     pub recommit_text: Option<D>,
 }
@@ -626,6 +623,7 @@ pub(crate) fn emit<E: PortableAsm>(
     reclaim::emit_reclaim(a, l);
     reclaim::emit_clean_young_page(a, l);
     uncommit::emit_step(a, l);
+    on_demand::emit(a, l);
     old_inbound::emit_access(a, l);
     enums::emit_enums(a, l, data.runtime);
     remset::emit_flush_remembered(a, l, data.runtime);
@@ -674,7 +672,6 @@ pub(crate) fn emit<E: PortableAsm>(
         (l.oom, data.oom_text, OOM_TEXT.len()),
         (l.too_large, data.too_large_text, TOO_LARGE_TEXT.len()),
         (l.old_full, data.old_full_text, OLD_FULL_TEXT.len()),
-        (l.remset_full, data.remset_full_text, REMSET_FULL_TEXT.len()),
     ] {
         a.bind_text_label(label);
         a.plat_write_data(STDERR_FD, text, len);

@@ -93,14 +93,19 @@ otherwise.
   errors as values with `attempt`.
 - **Library:** `std.array`, `std.bytes`, `std.encoding`, `std.hash`, `std.regex`,
   `std.format`, `std.zone`, `std.random`, `std.csv`, `std.net`, `std.http`,
-  `std.tls`, `std.concurrent`, `std.gui`, and `extern` for shared libraries of
+  `std.tls`, `std.concurrent`, `std.decimal`, `std.log`, `std.compress`, `std.gui`, and `extern` for shared libraries of
   the system. The cryptography under `https` is written in Klassic and has not
   been audited.
 - **Tools:** `klassic check`, `klassic test` (`--name` picks tests, `--coverage` names
   the lines they do not run), `klassic fmt`, `klassic doc`, `klassic lsp` with
   an extension for Visual Studio Code (types, completion, uses of a name in all
-  files, changing a name, fixes for errors), and packages with `klassic.toml` and
-  `klassic fetch`.
+  files, changing a name, fixes for errors), projects and packages with
+  `klassic.toml`: `klassic new`, `add`, `remove` and `fetch`, versions that are
+  chosen among the git tags of a package, and `klassic.lock`. `klassic build` and
+  `klassic run` without a file are about the program of the project.
+- **License:** Klassic is under the MIT license.
+- **Installing:** Homebrew, Scoop and a step for GitHub Actions. Releases carry
+  checksums, which the installers compare, and attestations of their origin.
 - **Messages:** compile errors show the line, name both types and suggest names;
   all errors of a file come at once. Run-time errors list the calls that led to
   them. Unused variables and imports and code that is never reached are warnings.
@@ -122,6 +127,8 @@ otherwise.
 
 ## Fixed
 
+- A variable of a function with the name of a builtin, such as `tail`, kept other
+  functions from using that builtin on a list that holds `Long`s.
 - A function with type variables may fill a `mutable` that starts as an empty
   list, map or set. Such functions did not build.
 - Comparing tuples, records or enums that hold a list of 100,000s of elements
@@ -165,6 +172,18 @@ otherwise.
   because of its statements, and compiling one with thousands of functions or
   enums takes a fraction of the time.
 - `klassic doc src | head` and the like ended with a crash of the compiler.
+- `split`, `lines` and `foreach` over a string crashed the program when there
+  were more than about 500,000 parts, lines or characters, and earlier on a
+  thread or in deep recursion. `foreach` over a string no longer makes a list of
+  all its characters first. `parse` of `std.csv` ran out of stack on long
+  files, and `format` took time that grew with the square of the rows.
+- A program can keep about 1.9 GB of data alive instead of 380 MB, on Windows as
+  before; `--gc-hard-max` goes up to 16 GiB (7.9 GB of data) instead of 2 GiB.
+  Memory is taken from the system only when it is used. The message about a heap
+  that is full names the option.
+- The collector stopped programs with "runtime invariant violated" when an array
+  held more than about 4 million strings or records, and with "remembered set is
+  full" when more than a million places held one new value.
 - A file operation that failed left the file open: reading a directory as a
   file, writing to a full disk, `Dir#copy` to a place that does not exist. A
   program that received such errors and went on could open nothing any more after

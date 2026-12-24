@@ -4,6 +4,7 @@
   "description": "Highlighting, errors, completion, formatting, debugging and tests for Klassic programs",
   "version": "0.10.0",
   "publisher": "klassic",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/klassic/klassic.git",
@@ -167,7 +168,7 @@
     ]
   },
   "scripts": {
-    "package": "vsce package --skip-license",
+    "package": "vsce package",
     "test": "node test/grammar.js && node test/tests.js"
   },
   "dependencies": {
