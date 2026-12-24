@@ -1407,7 +1407,7 @@ fn module_free_def_names(parsed: &Expr) -> Vec<String> {
 /// Every name that a selective `import` may say: functions, variables, types
 /// and their constructors, type classes and their methods. Extension methods
 /// have none. Used only to validate the members of `import a.{x}`.
-fn module_member_names(parsed: &Expr) -> Vec<String> {
+fn module_member_names(path: &str, parsed: &Expr) -> Vec<String> {
     fn collect(expr: &Expr, out: &mut Vec<String>) {
         match expr {
             Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } => out.push(name.clone()),
@@ -1432,7 +1432,19 @@ fn module_member_names(parsed: &Expr) -> Vec<String> {
     }
     let mut out = Vec::new();
     collect(parsed, &mut out);
+    out.extend(prelude_names_of(path).iter().map(|name| name.to_string()));
     out
+}
+
+/// The types and constructors that belong to a module of the library but are
+/// declared in the prelude. Naming them in an import or behind an alias works
+/// as for the names that the module declares itself.
+fn prelude_names_of(path: &str) -> &'static [&'static str] {
+    match path {
+        "std.option" => &["Option", "Some", "None"],
+        "std.result" => &["Result", "Ok", "Err"],
+        _ => &[],
+    }
 }
 
 /// What a name resolves to inside one rewrite scope (one user module, or
@@ -1517,6 +1529,11 @@ fn build_rename_scope(
             user_aliases.insert(alias.clone(), import.path.clone());
         }
         let is_public = |name: &&String| !hidden.contains(&format!("{}#{name}", import.path));
+        members.extend(
+            prelude_names_of(&import.path)
+                .iter()
+                .map(|name| (format!("{}#{name}", import.path), name.to_string())),
+        );
         members.extend(type_names.values_of(&import.path));
         qualified.extend(defs.iter().filter(is_public).map(|name| {
             (
@@ -2296,7 +2313,7 @@ fn inline_module_imports(
     // mangling keys off. Only inlined modules are checked.
     let module_members: HashMap<&str, Vec<String>> = parsed_by_path
         .iter()
-        .map(|(path, parsed)| (path.as_str(), module_member_names(parsed)))
+        .map(|(path, parsed)| (path.as_str(), module_member_names(path, parsed)))
         .collect();
     for import in main_imports.iter().chain(module_imports.values().flatten()) {
         let (Some(members), Some(exports)) =

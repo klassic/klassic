@@ -8,6 +8,10 @@
   unused imports. `klassic check --json` prints problems, and how to fix them, as
   data.
 - `klassic rename main.kl:3 old new` gives a name another one in the whole project.
+- `Result` with `Ok` and `Err` needs no import any more, as `Option` did not.
+  `std.result` still has `attempt` and the methods. An
+  `import std.result` only for `Ok` and `Err` now gets the warning of an unused
+  import, which `klassic check --fix` removes.
 - `xs.sliding(n)` and `xss.flatten()` in `std.list`; `filter`, `indexOf` and
   `contains` for arrays in `std.array`.
 - `klassic guide` prints the language in one page. `klassic doc` lists the modules

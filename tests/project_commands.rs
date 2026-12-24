@@ -1308,8 +1308,8 @@ fn names_of_other_languages_are_answered() {
             "there is `toBase64` of `std.encoding`",
         ),
         (
-            "println(Ok(1))",
-            "undefined variable `Ok` -- `import std.result` brings one",
+            "println(JNum(1L))",
+            "undefined variable `JNum` -- `import std.json` brings one",
         ),
         ("println([1].first())", "did you mean `head`?"),
         (

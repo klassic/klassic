@@ -172,8 +172,9 @@ case. Patterns: constructors, literals, `A | B`, `[]`, `[first, ...rest]`, `(a, 
 ## Missing values and errors
 
 Only `T?` can hold `null`, and it has to be tested before use. `Option` (`Some`,
-`None`) exists too. Functions that can fail answer a `Result`; a run-time error
-stops the program unless `attempt` receives it.
+`None`) exists too. Functions that can fail answer a `Result`; `Ok` and `Err` need no
+import, its methods and `attempt` do. A run-time error stops the program unless
+`attempt` receives it.
 
 ```klassic
 import std.result

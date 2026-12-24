@@ -1,0 +1,6 @@
+Ok(2)
+3 is odd
+true
+true
+Ok(Ok(3))
+Some(Err(1 is odd))

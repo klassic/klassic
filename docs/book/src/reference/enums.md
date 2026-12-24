@@ -24,8 +24,6 @@ function.
 ## Constructing values
 
 ```klassic
-import std.result
-
 val good = Ok(42)             // Result<Int, _>
 val bad  = Err("nope")        // Result<_, String>
 val maybe = Some("hi")        // Option<String>
