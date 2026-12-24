@@ -88,6 +88,13 @@ pub(crate) fn type_name(ty: &Type) -> Option<&'static str> {
         .map(|(spelling, _)| *spelling)
 }
 
+/// `Int` for `Int32` and the like, and any other name as it is.
+pub fn usual_type_name(name: &str) -> &str {
+    type_named(name)
+        .and_then(|ty| type_name(&ty))
+        .unwrap_or(name)
+}
+
 /// The inclusive value range of an integer type.
 pub(crate) fn int_range(ty: &Type) -> Option<(i128, i128)> {
     Some(match ty {

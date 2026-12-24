@@ -1,4 +1,4 @@
-//! JSON for the messages between an editor and `klassic lsp`.
+//! JSON for the messages between an editor and `klassic lsp` or `klassic dap`.
 
 use std::fmt;
 
@@ -31,6 +31,25 @@ impl Json {
                 .map_or(&Self::Null, |(_, value)| value),
             _ => &Self::Null,
         })
+    }
+
+    pub fn member_mut(&mut self, name: &str) -> Option<&mut Json> {
+        match self {
+            Self::Object(members) => members
+                .iter_mut()
+                .find(|(known, _)| known == name)
+                .map(|(_, value)| value),
+            _ => None,
+        }
+    }
+
+    /// Give the member `name` of an object this value.
+    pub fn set(&mut self, name: &str, value: Json) {
+        if let Some(member) = self.member_mut(name) {
+            *member = value;
+        } else if let Self::Object(members) = self {
+            members.push((name.to_string(), value));
+        }
     }
 
     pub fn as_str(&self) -> Option<&str> {

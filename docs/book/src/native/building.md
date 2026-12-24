@@ -75,42 +75,126 @@ supported there.
 See [Native Compiler Coverage](../reference/native-coverage.md) for the known
 gaps.
 
-## Debugging and profiling
+## Debugging
 
-An executable carries the names of its functions, the source line of
-each instruction and what a debugger needs to go from a call to its caller.
-There is no option for it, and it costs no time, only space in the file.
+`klassic debug` builds a program and starts it in `gdb`, or in `lldb` on macOS
+and where there is no `gdb`. `--with gdb` or `--with lldb` chooses one. What
+follows the file goes to the program.
 
 ```bash
-klassic build rates.kl -o rates
-gdb ./rates
+klassic debug rates.kl 2026
 ```
 
 ```text
 (gdb) break rate
 (gdb) run
-Thread 1 "rates" hit Breakpoint 1, rate () at rates.kl:2
+Breakpoint 2, rate (day=#Day(24, 12), table=%["EUR": 1.08, "JPY": 0.0064]) at rates.kl:2
 (gdb) next
+(gdb) info locals
+found = 1.08
 (gdb) backtrace
-#0  rate () at rates.kl:3
-#1  0x0000000000402a19 in total () at rates.kl:9
+#0  rate (day=#Day(24, 12), table=%["EUR": 1.08, "JPY": 0.0064]) at rates.kl:3
+#1  0x0000000000402a19 in total (days=[#Day(24, 12)]) at rates.kl:9
 #2  0x0000000000401e51 in main () at rates.kl:13
 ```
 
-`main` is the code outside of functions. A breakpoint on `klassic.error` stops
-at every run-time error, with the calls that led there still on the stack; its
-message is already printed. Debuggers do not know the variables of a program.
+Values are shown the way Klassic writes them. `main` is the code outside of
+functions. The program stops at every run-time error, where it happened and
+with its variables, also at one that `attempt` receives; `delete 1` turns that
+off. The expressions that `print` takes are those of C: `print count * 2` works
+and `print names.size()` does not.
 
-Profilers such as `perf` read the same names. `klassic.gc` stands for the
-allocation of memory and the garbage collector, `klassic.library` for other
-code the compiler adds.
+Not everything is a variable to the debugger:
 
-On macOS `lldb` reads all of this, and on Windows the `gdb` of MinGW and `lldb`
-do. WinDbg and Visual Studio do not: they want a `.pdb` file, which Klassic does
-not write.
+- `val f = (x) => ...` and other names that always mean the same function, whose
+  calls the compiler replaces by the body.
+- Variables of the standard library.
+- Numbers are 64 bits wide whatever their type is, so a `UInt64` above 2^63
+  appears as a negative number.
+- A program built with `--gc=legacy` shows numbers and Booleans only.
+
+### In an editor
+
+`klassic dap` lets an editor debug through the Debug Adapter Protocol. The editor
+names a `.kl` file as the program to launch, which is built first. It needs `gdb`
+14 or later with Python, or `lldb-dap`, which comes with LLVM and Xcode.
+[Editors](../getting-started/editors.md#debugging) shows how to set it up.
+
+### Other ways to start it
+
+Every executable carries the names of its functions, the source line of each
+instruction, and the places and types of its variables. There is no option for
+it, and it takes space in the file but no time. So any debugger that reads DWARF
+can start a program or join one that runs. A script teaches it Klassic's values,
+which it would otherwise show as addresses; `klassic debug --script` prints
+where that is:
+
+```text
+(gdb) source /home/me/.cache/klassic/0.10.0/klassic_debugger.py
+(lldb) command script import /home/me/.cache/klassic/0.10.0/klassic_debugger.py
+```
+
+`break klassic.error` stops at run-time errors. For an editor that shows values
+as trees, tell `gdb` to `set klassic-trees on`.
+
+On Windows the `gdb` of MinGW and `lldb` read all of this. WinDbg and Visual
+Studio do not: they want a `.pdb` file, which Klassic does not write.
 
 `strip rates` removes it. On macOS a stripped program needs a new signature,
 `codesign --force --sign - rates`.
+
+## Profiling
+
+`klassic profile` runs a program and then says where its time and its memory
+went. What follows the file goes to the program.
+
+```bash
+klassic profile report.kl 2026
+```
+
+```text
+Time: 1.56 s (looked 1442 times)
+
+    self   total  function
+   36.2%   36.2%  checksum
+   24.3%   45.6%  squares
+   21.3%   21.3%  rangeOnto
+   13.8%  100.0%  main
+
+    line
+   45.6%  report.kl:6  range(0, n).map((x) => x % 100 * 7)
+   33.5%  report.kl:13  total = (total * 31 + i) % 1000003
+
+Allocated: 618.5 MiB
+
+    self   total  function
+   36.7%   69.1%  squares
+...
+```
+
+`self` is what was spent in the function itself, `total` includes the functions
+it called. `main` is the code outside of functions. The work of the standard
+library counts for the line of your program that called it.
+
+- About a thousand times in a second the program notes where it is, so a time
+  below some ten milliseconds says little. A program runs about as fast as
+  without it.
+- Time is what passes on the clock, also while the program waits for input or
+  sleeps. When several threads run, each moment belongs to one of them.
+- Every 256 KiB of new objects belong to the statement that filled them up. How
+  much of it is still in use is a question for `--gc-log`.
+- A function called in tail position has taken the place of its caller, which
+  then does not appear.
+- On Linux and macOS Control-C ends the program and not the report, so a server
+  can be measured too. On Windows it ends both.
+
+The report goes to standard error. `--stacks FILE` also writes every chain of
+calls with its microseconds, `--stacks-memory FILE` with its bytes, one in a
+line. [speedscope](https://www.speedscope.app) and `flamegraph.pl` draw them.
+
+Other profilers, such as `perf`, read the names in every executable.
+`klassic.gc` stands for the allocation of memory and the garbage collector,
+`klassic.library` for other code the compiler adds.
 
 ## Unsupported constructs
 

@@ -18,9 +18,8 @@ useful first.
    in them are written out. A loop that calls a recursive function, a method, a
    lambda or a function that changes a variable of the program, or stands
    inside `attempt` or `cleanup`, still has every variable in memory.
-2. **Values of variables in debuggers**, and what WinDbg and Visual Studio
-   read: programs carry the names of functions and the lines of the source, as
-   DWARF on every system.
+2. **What WinDbg and Visual Studio read**: programs carry debug information as
+   DWARF on every system, which `gdb` and `lldb` understand.
 
 ## Language and library
 

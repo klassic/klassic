@@ -1,7 +1,7 @@
 {
   "name": "klassic",
   "displayName": "Klassic",
-  "description": "Highlighting, errors, completion and formatting for Klassic programs",
+  "description": "Highlighting, errors, completion, formatting, debugging and tests for Klassic programs",
   "version": "0.10.0",
   "publisher": "klassic",
   "license": "MIT",
@@ -16,7 +16,9 @@
   },
   "categories": [
     "Programming Languages",
-    "Formatters"
+    "Formatters",
+    "Debuggers",
+    "Testing"
   ],
   "main": "./extension.js",
   "activationEvents": [
@@ -64,6 +66,18 @@
         "title": "Run File",
         "category": "Klassic",
         "enablement": "editorLangId == klassic"
+      },
+      {
+        "command": "klassic.debug",
+        "title": "Debug File",
+        "category": "Klassic",
+        "enablement": "editorLangId == klassic"
+      },
+      {
+        "command": "klassic.profile",
+        "title": "Profile File",
+        "category": "Klassic",
+        "enablement": "editorLangId == klassic"
       }
     ],
     "menus": {
@@ -71,13 +85,91 @@
         {
           "command": "klassic.run",
           "when": "resourceLangId == klassic"
+        },
+        {
+          "command": "klassic.debug",
+          "when": "resourceLangId == klassic"
+        },
+        {
+          "command": "klassic.profile",
+          "when": "resourceLangId == klassic"
         }
       ]
-    }
+    },
+    "breakpoints": [
+      {
+        "language": "klassic"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "klassic",
+        "label": "Klassic",
+        "languages": [
+          "klassic"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The .kl file, which is built first, or an executable that Klassic has made.",
+                "default": "${file}"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "What the program is started with.",
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The directory it runs in.",
+                "default": "${workspaceFolder}"
+              },
+              "debugger": {
+                "type": "string",
+                "enum": [
+                  "gdb",
+                  "lldb"
+                ],
+                "description": "What runs the program. Without it, the one that is installed."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "klassic",
+            "request": "launch",
+            "name": "Debug Klassic file",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Klassic: Debug file",
+            "description": "Build a Klassic program and debug it",
+            "body": {
+              "type": "klassic",
+              "request": "launch",
+              "name": "Debug Klassic file",
+              "program": "^\"\\${file}\"",
+              "args": []
+            }
+          }
+        ]
+      }
+    ]
   },
   "scripts": {
     "package": "vsce package",
-    "test": "node test/grammar.js"
+    "test": "node test/grammar.js && node test/tests.js"
   },
   "dependencies": {
     "vscode-languageclient": "^12.0.0"

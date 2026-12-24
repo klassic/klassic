@@ -421,6 +421,9 @@ impl<M: Machine> Emitter<M> {
                 roots.push(offset);
             }
         }
+        if let Some((_, parameter)) = &mut self.debug.receiving {
+            *parameter = false;
+        }
         let hidden = captures
             .iter()
             .map(|(lambda, hidden)| (Some(*lambda), hidden))

@@ -98,7 +98,8 @@ otherwise.
   been audited.
 - **Tools:** `klassic check`, `klassic test` (`--name` picks tests, `--coverage` names
   the lines they do not run), `klassic fmt`, `klassic doc`, `klassic lsp` with
-  an extension for Visual Studio Code, projects and packages with
+  an extension for Visual Studio Code (types, completion, uses of a name in all
+  files, changing a name, fixes for errors), projects and packages with
   `klassic.toml`: `klassic new`, `add`, `remove` and `fetch`, versions that are
   chosen among the git tags of a package, and `klassic.lock`. `klassic build` and
   `klassic run` without a file are about the program of the project.
@@ -108,8 +109,14 @@ otherwise.
 - **Messages:** compile errors show the line, name both types and suggest names;
   all errors of a file come at once. Run-time errors list the calls that led to
   them. Unused variables and imports and code that is never reached are warnings.
-- **Targets:** Linux on arm64. Programs carry the names and lines that `gdb`,
-  `lldb` and profilers need, on every system.
+- **Debugging:** `klassic debug program.kl` runs a program in `gdb` or `lldb`, with
+  its variables shown the way Klassic writes them. Programs carry what these and
+  profilers need, on every system.
+  `klassic dap` does the same for editors; the extension for Visual Studio Code
+  debugs a file with F5 and runs its `@test` functions from the view of tests.
+- **Profiling:** `klassic profile program.kl` runs a program and says which
+  functions and lines took its time and allocated its memory.
+- **Targets:** Linux on arm64.
 - **Builds:** a program that has not changed is not compiled again; what was
   built is kept in the user's cache directory (`KLASSIC_CACHE=off` switches this
   off). `klassic check` and `klassic test` work on several files at once. Large

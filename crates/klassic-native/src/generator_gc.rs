@@ -328,9 +328,16 @@ impl<M: Machine> Emitter<M> {
     pub(super) fn emit_generational_runtime(&mut self) {
         let runtime = self.gc_gen.take().expect("generational runtime prepared");
         let trampolines = [self.alloc_trampoline_label(), self.store_trampoline_label()];
+        let allocates = trampolines[0];
         for ((legacy, inner), trampoline) in runtime.wrapped.into_iter().zip(trampolines) {
             self.asm.bind(trampoline);
-            emit_keep_registers(&mut self.asm, legacy, inner);
+            let counted = self.profile.as_ref();
+            let counted = counted.filter(|_| trampoline == allocates);
+            emit_keep_registers(&mut self.asm, legacy, inner, |asm| {
+                if let Some(profile) = counted {
+                    Self::emit_count_allocation(asm, profile);
+                }
+            });
         }
         self.asm
             .emit_collector(&runtime.collector, &self.gc_options);
@@ -339,8 +346,13 @@ impl<M: Machine> Emitter<M> {
 }
 
 /// `entry`: call `target` keeping x1-x12 (x0 carries the result, or is
-/// kept by the target).
-fn emit_keep_registers<M: Machine>(asm: &mut M, entry: Label, target: Label) {
+/// kept by the target), after what `before` emits.
+fn emit_keep_registers<M: Machine>(
+    asm: &mut M,
+    entry: Label,
+    target: Label,
+    before: impl FnOnce(&mut M),
+) {
     const KEPT: [Reg; 9] = [
         Reg::X1,
         Reg::X2,
@@ -356,6 +368,7 @@ fn emit_keep_registers<M: Machine>(asm: &mut M, entry: Label, target: Label) {
     asm.push_frame_record();
     asm.push_group(&KEPT);
     asm.push_group(M::ATOMIC_TEMPORARIES);
+    before(asm);
     asm.branch(target, BranchKind::Link);
     asm.pop_group(M::ATOMIC_TEMPORARIES);
     asm.pop_group(&KEPT);

@@ -348,6 +348,7 @@ impl<M: Machine> Emitter<M> {
                 }
             }
             self.homes.insert(slot, home);
+            self.debug_home(slot, home);
             if is_changed {
                 changed.push(slot);
             }
@@ -365,8 +366,10 @@ impl<M: Machine> Emitter<M> {
         let computing = self.computing.take().expect("set above");
         if result.is_err() {
             self.homes.clear();
+            self.debug_homes_end();
             return result.map(Some);
         }
+        self.debug_homes_end();
         if !computing.out_of_range.is_empty() {
             let behind = self.asm.new_label();
             self.asm.branch(behind, BranchKind::Unconditional);
@@ -378,6 +381,10 @@ impl<M: Machine> Emitter<M> {
                 if let Some(length) = length {
                     self.load_slot(Reg::X1, length);
                 }
+                let homes = self.debug_surroundings().homes;
+                self.asm.push(Reg::X1);
+                self.emit_store_homes(&homes);
+                self.asm.pop(Reg::X1);
                 self.emit_array_range_error(span)?;
                 self.error_site = outer;
             }
@@ -649,6 +656,7 @@ impl<M: Machine> Emitter<M> {
         }
         let slot = self.reserve_locals(8);
         self.homes.insert(slot, home);
+        self.debug_home(slot, home);
         Some(slot)
     }
 

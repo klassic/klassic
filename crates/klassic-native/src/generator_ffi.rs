@@ -205,6 +205,7 @@ impl<M: Machine> Emitter<M> {
                     parameters @ ..,
                 ],
             ) => self.emit_extern(library, symbol, signature, parameters, span)?,
+            ("__profileTo", [path]) => self.emit_profile_to(path)?,
             // Whether the program is here for the first time.
             ("__firstTime", [_]) => {
                 let cell = self.asm.reserve_cells(1);
