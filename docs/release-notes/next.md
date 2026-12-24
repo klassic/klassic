@@ -41,6 +41,8 @@
 
 ## Changed
 
+- The client of `std.http` asks for compressed answers and unpacks them, and a
+  `session()` keeps cookies and sends them back.
 - **Can break a program:** `string`, `int`, `bool` and other names that types have in
   other languages are errors in annotations. They were taken for type parameters,
   so `def f(x: string)` accepted everything. Declared, as in `def f<text>(x: text)`,

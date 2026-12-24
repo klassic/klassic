@@ -729,3 +729,63 @@ fn tokens_are_signed_with_keys_of_openssl() {
         );
     }
 }
+
+#[test]
+fn http_sessions_keep_cookies_and_unpack_answers() {
+    let (_running, port) = start_server(
+        "import std.http\n\
+         import std.net\n\
+         import std.web\n\
+         val listener = listen(0)\n\
+         println(listener.port)\n\
+         val app = (r: #Request) => {\n\
+           val said = \"#{r.path} \" + r.cookies() + repeat(\" more\", 300)\n\
+           if(r.path == \"/login\") respond(302, \"\").withHeader(\"Location\", \"/a/home\")\n\
+             .withCookie(\"id\", \"1\", secure = false).withCookie(\"deep\", \"2\", path = \"/a\", secure = false)\n\
+             .withCookie(\"hidden\", \"3\").withCookie(\"far\", \"4\", domain = \"example.org\", secure = false)\n\
+           else if(r.path == \"/logout\") respond(200, said).withoutCookie(\"id\")\n\
+           else respond(200, said)\n\
+         }\n\
+         serveOn(listener, compressed(app))\n",
+    );
+    let path = source_file(&format!(
+        "import std.http\n\
+         val base = \"http://127.0.0.1:{port}\"\n\
+         val s = session()\n\
+         def show(r: #Response): Unit = println(\"#{{length(r.body)}} #{{substring(r.body, 0, 40)}} #{{Map#containsKey(r.headers, \"content-encoding\")}}\")\n\
+         show(s.get(base + \"/login\"))\n\
+         show(s.get(base + \"/ab\"))\n\
+         show(s.get(base + \"/logout\"))\n\
+         show(s.get(base + \"/a\"))\n\
+         show(get(base + \"/a\"))\n\
+         val raw = get(base + \"/a\", %[\"Accept-Encoding\": \"gzip\"])\n\
+         println(\"#{{raw.headers[\"content-encoding\"]}} #{{raw.bytes().size() < 200}}\")\n\
+         s.keepCookie(\"https://a.example.org/x/y\", \"l=ja; Domain=.Example.org; Expires=Wed, 21-Oct-99 07:28:00 GMT\")\n\
+         s.keepCookie(\"https://a.example.org/x/y\", \"l=ja; Domain=.Example.org; Expires=Wed, 21 Oct 2099 07:28:00 GMT\")\n\
+         s.keepCookie(\"https://a.example.org/\", \"one=1; Domain=org\")\n\
+         s.keepCookie(\"https://a.example.org/\", \"two=2; Domain=b.example.org\")\n\
+         s.keepCookie(\"https://a.example.org/\", \"three=3; Secure\")\n\
+         println([s.cookies(\"http://example.org/x/z\"), s.cookies(\"http://example.org/xy\"), s.cookies(\"https://a.example.org/x\"), s.cookies(\"http://a.example.org/x\")])\n\
+         s.forgetCookies()\n\
+         println(s.cookies(\"https://a.example.org/x\"))\n\
+         s.close()\n"
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+        .arg(&path)
+        .output()
+        .expect("klassic should run");
+    let _ = fs::remove_file(&path);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).replace('\r', ""),
+        "1528 /a/home [(deep, 2), (id, 1)] more more m false\n\
+         1513 /ab [(id, 1)] more more more more more m false\n\
+         1517 /logout [(id, 1)] more more more more mo false\n\
+         1523 /a [(deep, 2), (id, 1)] more more more m false\n\
+         1505 /a [] more more more more more more more false\n\
+         gzip true\n\
+         [[(l, ja)], [], [(l, ja), (three, 3)], [(l, ja)]]\n\
+         []\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

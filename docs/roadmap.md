@@ -44,8 +44,7 @@ What programs in Go and Rust take from the standard library or from a package
 that nearly everyone uses, most useful first.
 
 1. **Web services**: thousands of connections at once, where a program has 64
-   threads now and a WebSocket takes one; HTTP/2; a client that keeps cookies and
-   takes compressed answers.
+   threads now and a WebSocket takes one; HTTP/2.
 2. **Compression**: Zstandard and Brotli.
 3. **Numbers and time**: statistics, random numbers with
    other distributions; time zones by name on every system.

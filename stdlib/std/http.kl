@@ -1,9 +1,11 @@
 module std.http
 
 import std.bytes.{bytesOf, rawText}
+import std.compress.{gunzip, isGzip}
 import std.concurrent.{lock}
 import std.net.{connect, listen}
 import std.result.{attempt}
+import std.time.{millisOf, nowMillis}
 import std.tls.{connectTls, secureAs}
 
 // HTTP/1.1, as a client and as a server.
@@ -17,8 +19,14 @@ record Request { method: String; path: String; query: String; headers: Map<Strin
 record Response { status: Int; headers: Map<String, String>; body: String }
 
 // Connections that are open for further requests: `servers[i]` names what
-// `open[i]` is connected to. For one thread at a time.
-record Session { servers: Array<String>; open: Array<#Connection> }
+// `open[i]` is connected to. `kept` holds the cookies of the servers. For one thread
+// at a time.
+record Session { servers: Array<String>; open: Array<#Connection>; kept: Array<#KeptCookie> }
+
+// `domain` is in lower case; `exactly` says that only this host gets the cookie, not
+// those below it. `expires` is in milliseconds since 1970, or null for one that
+// lasts as long as the session.
+record KeptCookie { name: String; value: String; domain: String; exactly: Boolean; path: String; secure: Boolean; expires: Long? }
 
 // `secure` is for `https`.
 record HttpUrl { secure: Boolean; host: String; port: Int; target: String }
@@ -189,14 +197,14 @@ private def httpUrl(url: String): #HttpUrl = {
 private def httpExchange(c: #Connection, state: Array<Int>, method: String, url: #HttpUrl, headers: Map<String, String>, body: String): #Response = {
   val parts: Array<String> = Array#empty()
   parts.push("#{method} #{url.target} HTTP/1.1\r\n")
+  if(!httpHas(headers, "host")) {
+    val host = if(contains(url.host, ":")) "[" + url.host + "]" else url.host
+    parts.push(httpHeader("Host", if(url.port == (if(url.secure) 443 else 80)) host else "#{host}:#{url.port}"))
+  }
   mutable given: Set<String> = %()
   foreach((name, value) in httpEntries(headers)) {
     given = Set#add(given, toLowerCase(name))
     parts.push(httpHeader(name, value))
-  }
-  if(!Set#contains(given, "host")) {
-    val host = if(contains(url.host, ":")) "[" + url.host + "]" else url.host
-    parts.push(httpHeader("Host", if(url.port == (if(url.secure) 443 else 80)) host else "#{host}:#{url.port}"))
   }
   if(!Set#contains(given, "content-length") && (body != "" || method == "POST" || method == "PUT")) {
     parts.push("Content-Length: #{String#byteLength(body)}\r\n")
@@ -227,6 +235,23 @@ private def httpExchange(c: #Connection, state: Array<Int>, method: String, url:
   #Response(status, answer, if(empty) "" else httpReadBody(c, answer, true, 2147483647))
 }
 
+private def httpHas(headers: Map<String, String>, name: String): Boolean = {
+  foreach(each in Map#keys(headers)) if(toLowerCase(each) == name) return true
+  false
+}
+
+// The same, where the server may compress the answer, which is made whole here. Who
+// asks for an encoding or for a part gets the answer as it comes.
+private def httpAsk(c: #Connection, state: Array<Int>, method: String, url: #HttpUrl, headers: Map<String, String>, body: String): #Response = {
+  if(httpHas(headers, "accept-encoding") || httpHas(headers, "range")) return httpExchange(c, state, method, url, headers, body)
+  val answer = httpExchange(c, state, method, url, Map#put(headers, "Accept-Encoding", "gzip"), body)
+  if(answer.body == "" || !Map#containsKey(answer.headers, "content-encoding") || toLowerCase(answer.headers["content-encoding"]) != "gzip") return answer
+  val bytes = bytesOf(answer.body)
+  if(!isGzip(bytes)) __fail("the answer is not compressed as it says")
+  val left = Map#remove(Map#remove(answer.headers, "content-encoding"), "content-length")
+  #Response(answer.status, left, rawText(gunzip(bytes)))
+}
+
 private def httpEntries(headers: Map<String, String>): List<(String, String)> = {
   val pairs: Array<(String, String)> = Array#empty()
   foreach(name in Map#keys(headers)) { pairs.push((name, headers[name])) }
@@ -243,7 +268,7 @@ def request(method: String, url: String, headers: Map<String, String> = %[], bod
   val target = httpUrl(url)
   val c = httpConnect(target, timeout)
   c.timeout(timeout)
-  val answer = attempt(() => httpExchange(c, Array#new(2, 0), method, target, headers, body))
+  val answer = attempt(() => httpAsk(c, Array#new(2, 0), method, target, headers, body))
   c.close()
   answer match {
     case Ok(response) => response
@@ -346,7 +371,7 @@ def post(url: String, body: String, contentType: String = "application/json"): #
 def session(): #Session = {
   // Only for its type.
   val none = #Connection(0L, 0L, Array#new(0, 0), Array#new(0, ""), Array#new(0, __handler(() => ())))
-  #Session(Array#new(0, ""), Array#new(0, none))
+  #Session(Array#new(0, ""), Array#new(0, none), Array#empty())
 }
 
 private def httpNameOf(url: #HttpUrl): String = "#{url.secure} #{url.port} #{toLowerCase(url.host)}"
@@ -382,13 +407,119 @@ private def httpDrop(c: #Connection): Unit = {
   ()
 }
 
+// ---------- cookies of a session --------------------------------------------------
+
+// The path of a target up to its last `/`, for cookies that do not name one.
+private def httpDirectory(target: String): String = {
+  val (path, _) = httpSplit(target, "?")
+  val last = String#byteLastIndexOf(path, "/")
+  if(last <= 0) "/" else httpSlice(path, 0, last)
+}
+
+private def httpIsBelow(host: String, domain: String): Boolean = host == domain || endsWith(host, "." + domain)
+
+// The point in time that `Expires` gives, in one of several ways to write it, or null.
+private def httpExpires(text: String): Long? = {
+  mutable day = 0
+  mutable month = 0
+  mutable year = -1
+  mutable time: List<String> = []
+  foreach(part in split(replaceAll(replaceAll(text, "-", " "), ",", " "), " ")) {
+    val at = String#byteIndexOf("janfebmaraprmayjunjulaugsepoctnovdec", toLowerCase(substring(part, 0, if(length(part) < 3) length(part) else 3)))
+    if(contains(part, ":")) time = split(part, ":")
+    else if(String#isInt(part)) {
+      val n = String#parseInt(part)
+      if(day == 0) day = n else if(year < 0) year = if(n < 70) 2000 + n else if(n < 100) 1900 + n else n
+    } else if(length(part) >= 3 && at >= 0 && at % 3 == 0) month = at / 3 + 1
+  }
+  if(day < 1 || day > 31 || month == 0 || year < 1601 || year > 9999 || size(time) != 3) return null
+  foreach(part in time) if(!String#isInt(part) || length(part) > 2) return null
+  millisOf(year, month, day, String#parseInt(time[0]), String#parseInt(time[1]), String#parseInt(time[2]))
+}
+
+// Keep the cookies that came with an answer.
+private def httpKeep(s: #Session, url: #HttpUrl, headers: Map<String, String>): Unit =
+  if(Map#containsKey(headers, "set-cookie")) foreach(line in split(headers["set-cookie"], "\n")) httpKeepOne(s, url, line)
+
+private def httpKeepOne(s: #Session, url: #HttpUrl, line: String): Unit = {
+  val host = toLowerCase(url.host)
+  val parts = split(line, ";")
+  if(!contains(parts[0], "=")) return ()
+  val (name, value) = httpSplit(parts[0], "=")
+  mutable domain = ""
+  mutable path = httpDirectory(url.target)
+  mutable secure = false
+  mutable expires: Long? = null
+  mutable aged = false
+  foreach(part in tail(parts)) {
+    val (written, given) = httpSplit(part, "=")
+    val key = toLowerCase(trim(written))
+    val text = trim(given)
+    if(key == "domain") domain = toLowerCase(if(startsWith(text, ".")) substring(text, 1, length(text)) else text)
+    else if(key == "path") path = if(startsWith(text, "/")) text else httpDirectory(url.target)
+    else if(key == "secure") secure = true
+    else if(key == "max-age" && String#isLong(text)) {
+      val seconds = String#parseLong(text)
+      aged = true
+      expires = if(seconds <= 0L) 0L else nowMillis() + (if(seconds > 34560000L) 34560000L else seconds) * 1000L
+    } else if(key == "expires" && !aged) expires = httpExpires(text)
+  }
+  // A server speaks for itself and the names above it, but not for all of `com`; an
+  // address of digits has no names above it.
+  val isAddress = contains(host, ":") || String#isInt(httpSlice(host, String#byteLastIndexOf(host, ".") + 1, String#byteLength(host)))
+  if(domain != "" && domain != host && (isAddress || !contains(domain, ".") || !httpIsBelow(host, domain))) return ()
+  if(trim(name) == "" || secure && !url.secure) return ()
+  val cookie = #KeptCookie(trim(name), trim(value), if(domain == "") host else domain, domain == "" || isAddress, path, secure, expires)
+  httpForget(s, (old) => old.name == cookie.name && old.domain == cookie.domain && old.path == cookie.path)
+  if(expires == null || expires > nowMillis()) s.kept.push(cookie)
+}
+
+private def httpForget(s: #Session, which: (#KeptCookie) => Boolean): Unit = {
+  mutable left = 0
+  mutable i = 0
+  while(i < s.kept.size()) {
+    val cookie = s.kept[i]
+    if(!which(cookie)) {
+      s.kept[left] = cookie
+      left += 1
+    }
+    i += 1
+  }
+  while(s.kept.size() > left) s.kept.pop()
+}
+
+// What belongs in the header `Cookie`: those with a longer path first.
+private def httpCookies(s: #Session, url: #HttpUrl): String = {
+  if(s.kept.isEmpty()) return ""
+  val now = nowMillis()
+  httpForget(s, (cookie) => cookie.expires != null && cookie.expires <= now)
+  val host = toLowerCase(url.host)
+  val (path, _) = httpSplit(url.target, "?")
+  val fitting: Array<#KeptCookie> = Array#empty()
+  foreach(cookie in s.kept) {
+    val fits = path == cookie.path || startsWith(path, if(endsWith(cookie.path, "/")) cookie.path else cookie.path + "/")
+    if(fits && (host == cookie.domain || !cookie.exactly && httpIsBelow(host, cookie.domain)) && (url.secure || !cookie.secure)) {
+      mutable i = fitting.size()
+      fitting.push(cookie)
+      while(i > 0 && length(fitting[i - 1].path) < length(cookie.path)) {
+        fitting[i] = fitting[i - 1]
+        i -= 1
+      }
+      fitting[i] = cookie
+    }
+  }
+  join(map(fitting.toList())((cookie) => cookie.name + "=" + cookie.value), "; ")
+}
+
 // Whether doing it twice is the same as doing it once.
 private def httpRepeats(method: String): Boolean =
   method == "GET" || method == "HEAD" || method == "PUT" || method == "DELETE" || method == "OPTIONS"
 
-private def httpSend(s: #Session, method: String, url: String, headers: Map<String, String>, body: String, timeout: Int): #Response = {
+private def httpSend(s: #Session, method: String, url: String, given: Map<String, String>, body: String, timeout: Int): #Response = {
   if(!httpIsToken(method)) __fail("`#{method}` is not a method")
   val target = httpUrl(url)
+  val cookies = if(httpHas(given, "cookie")) "" else httpCookies(s, target)
+  val headers = if(cookies == "") given else Map#put(given, "Cookie", cookies)
   val server = httpNameOf(target)
   mutable kept = httpTake(s, server)
   while(true) {
@@ -398,8 +529,9 @@ private def httpSend(s: #Session, method: String, url: String, headers: Map<Stri
     }
     val state = Array#fromList([1, 0])
     c.timeout(timeout)
-    attempt(() => httpExchange(c, state, method, target, headers, body)) match {
+    attempt(() => httpAsk(c, state, method, target, headers, body)) match {
       case Ok(answer) => {
+        httpKeep(s, target, answer.headers)
         if(state[0] == 1) {
           s.servers.push(server)
           s.open.push(c)
@@ -427,6 +559,16 @@ extension (this: Session) {
 
   def post(url: String, body: String, contentType: String = "application/json"): #Response =
     httpSend(this, "POST", url, %["Content-Type": contentType], body, 30000)
+
+  // The cookies that a request for `url` would take along.
+  def cookies(url: String): List<(String, String)> =
+    map(split(httpCookies(this, httpUrl(url)), "; ").filter((pair) => pair != ""))((pair) => httpSplit(pair, "="))
+
+  // Take a cookie as if the server of `url` had sent it, in the form of `Set-Cookie`:
+  // `s.keepCookie("https://example.org/", "language=ja; Path=/")`.
+  def keepCookie(url: String, cookie: String): Unit = httpKeepOne(this, httpUrl(url), cookie)
+
+  def forgetCookies(): Unit = httpForget(this, (cookie) => true)
 
   // Close all connections. A request after that opens new ones.
   def close(): Unit =

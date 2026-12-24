@@ -55,6 +55,17 @@ connection that is not in use; the session then opens another one. If that
 happens just while a `GET`, `HEAD`, `PUT`, `DELETE` or `OPTIONS` is on its way,
 it is sent again; anything else fails. A session is for one thread at a time.
 
+A session also keeps the cookies that servers send, and takes them along to the
+addresses they are for, as a browser does. `s.cookies(url)` lists them,
+`s.keepCookie(url, "language=en; Path=/")` adds one, `s.forgetCookies()` drops all.
+A request with a `Cookie` header of its own is sent with that one.
+
+### Compressed answers
+
+Every request says that the answer may be compressed with gzip, and `body` holds it
+as it was before. A request that names an `Accept-Encoding` or a `Range` itself gets
+the answer as the server sent it.
+
 ## An HTTP server
 
 ```klassic,norun
