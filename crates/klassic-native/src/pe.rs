@@ -14,12 +14,11 @@
 //! `kernel32.dll` PE64 image: no linker, no CRT, no `.reloc` section
 //! (fixed `ImageBase`, `IMAGE_FILE_RELOCS_STRIPPED`).
 //!
-//! Layout follows the standard three-section shape a real linker
-//! would produce (`.text` RX, `.rdata` R holding the import
+//! Layout follows the shape a real linker would produce (`.text` RX, `.rdata` R holding the import
 //! directory/ILT/IAT/hint-name table, `.data` RW holding the
 //! generator's `object.data` blob verbatim -- it mixes read-only
 //! string constants with mutable globals like the GC heap pointers,
-//! so it must be writable as a whole). `AddressOfEntryPoint` is the
+//! so it must be writable as a whole; `.rsrc` R holding the manifest). `AddressOfEntryPoint` is the
 //! very first byte of `.text`, exactly like the ELF writer's
 //! `_start`.
 
@@ -74,20 +73,39 @@ const SIZE_OF_STACK_COMMIT: u64 = 0x0001_0000;
 const SIZE_OF_HEAP_RESERVE: u64 = 0x0010_0000;
 const SIZE_OF_HEAP_COMMIT: u64 = 0x0000_1000;
 
-/// Asks for version 6 of the common controls, the ones that follow the look of
-/// the system. Without it Windows gives a program the controls of Windows 95.
-const COMMON_CONTROLS_MANIFEST: &str = concat!(
-    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-    r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">"#,
-    r#"<dependency><dependentAssembly><assemblyIdentity type="win32" "#,
-    r#"name="Microsoft.Windows.Common-Controls" version="6.0.0.0" "#,
-    r#"processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>"#,
-    r#"</dependentAssembly></dependency>"#,
+/// What a program tells Windows about itself. Its texts are UTF-8 in every
+/// call: command lines, paths and the environment, which the functions whose
+/// names end in `A` otherwise read in the code page of the system. Windows knows
+/// this from version 1903 on.
+///
+/// One with `controls` also asks for version 6 of the common controls, the ones
+/// that follow the look of the system. Without it Windows gives a program the
+/// controls of Windows 95.
+fn manifest(controls: bool) -> String {
+    const CONTROLS: &str = concat!(
+        r#"<dependency><dependentAssembly><assemblyIdentity type="win32" "#,
+        r#"name="Microsoft.Windows.Common-Controls" version="6.0.0.0" "#,
+        r#"processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>"#,
+        r#"</dependentAssembly></dependency>"#,
+    );
     // The program scales to the screen itself; Windows would blur it.
-    r#"<application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings>"#,
-    r#"<dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>"#,
-    r#"</windowsSettings></application></assembly>"#,
-);
+    const SCALING: &str = r#"<dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>"#;
+    let (dependency, scaling) = if controls {
+        (CONTROLS, SCALING)
+    } else {
+        ("", "")
+    };
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">{}"#,
+            r#"<application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings>{}"#,
+            r#"<activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>"#,
+            r#"</windowsSettings></application></assembly>"#,
+        ),
+        dependency, scaling
+    )
+}
 
 /// A `.rsrc` section whose only resource is `manifest`, loaded at `rva`: the
 /// directories by type, name and language, each with one entry, then the
@@ -157,19 +175,18 @@ impl Writer {
 /// `debug`, which may be empty, is written the way MinGW's tools do: DWARF in
 /// sections of its own and a COFF symbol table at the end of the file.
 pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec<u8> {
-    // .text, .rdata, .data and, for a program with controls, .rsrc.
-    let manifest = object
+    let controls = object
         .foreign
         .iter()
-        .any(|(library, _)| library.eq_ignore_ascii_case("comctl32.dll"))
-        .then_some(COMMON_CONTROLS_MANIFEST);
+        .any(|(library, _)| library.eq_ignore_ascii_case("comctl32.dll"));
     let dwarf = (!debug.is_empty()).then(|| {
         let address = IMAGE_BASE + SECTION_ALIGNMENT;
         let code_len = object.text.len();
         dwarf_sections(debug, NativeArchitecture::X86_64, address, code_len)
     });
     let dwarf = dwarf.as_ref().map_or(&[][..], |sections| sections);
-    let section_count: u16 = 3 + u16::from(manifest.is_some()) + dwarf.len() as u16;
+    // .text, .rdata, .data and .rsrc.
+    let section_count: u16 = 4 + dwarf.len() as u16;
     let section_headers_size = SECTION_HEADER_SIZE * u64::from(section_count);
     let headers_end = DOS_HEADER_SIZE
         + PE_SIGNATURE_SIZE
@@ -260,7 +277,7 @@ pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec
 
     let rsrc_rva = align_to(data_rva + data_virtual_size, SECTION_ALIGNMENT);
     let rsrc_file_offset = align_to(data_file_offset + data_raw_size, FILE_ALIGNMENT);
-    let rsrc = manifest.map_or_else(Vec::new, |manifest| manifest_resource(manifest, rsrc_rva));
+    let rsrc = manifest_resource(&manifest(controls), rsrc_rva);
     let rsrc_virtual_size = rsrc.len() as u64;
     let rsrc_raw_size = align_to(rsrc_virtual_size, FILE_ALIGNMENT);
 
@@ -412,7 +429,7 @@ pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec
     out.u32(0); // 0: Export
     out.u32((rdata_rva + import_dir_off) as u32);
     out.u32(import_dir_size as u32); // 1: Import
-    out.u32(if rsrc.is_empty() { 0 } else { rsrc_rva as u32 });
+    out.u32(rsrc_rva as u32);
     out.u32(rsrc_virtual_size as u32); // 2: Resource
     for _ in 3..16 {
         out.u32(0);
@@ -450,17 +467,15 @@ pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec
         data_file_offset,
         IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
     );
-    if !rsrc.is_empty() {
-        write_section_header(
-            &mut out,
-            b".rsrc",
-            rsrc_virtual_size,
-            rsrc_rva,
-            rsrc_raw_size,
-            rsrc_file_offset,
-            IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
-        );
-    }
+    write_section_header(
+        &mut out,
+        b".rsrc",
+        rsrc_virtual_size,
+        rsrc_rva,
+        rsrc_raw_size,
+        rsrc_file_offset,
+        IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
+    );
     for ((_, bytes), (name, rva, file_offset)) in dwarf.iter().zip(&dwarf_headers) {
         write_section_header(
             &mut out,
@@ -487,11 +502,9 @@ pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec
     out.push_bytes(&object.data);
     out.pad_to((data_file_offset + data_raw_size) as usize);
 
-    if !rsrc.is_empty() {
-        debug_assert_eq!(out.bytes.len() as u64, rsrc_file_offset);
-        out.push_bytes(&rsrc);
-        out.pad_to((rsrc_file_offset + rsrc_raw_size) as usize);
-    }
+    debug_assert_eq!(out.bytes.len() as u64, rsrc_file_offset);
+    out.push_bytes(&rsrc);
+    out.pad_to((rsrc_file_offset + rsrc_raw_size) as usize);
 
     for ((_, bytes), (_, _, file_offset)) in dwarf.iter().zip(&dwarf_headers) {
         out.pad_to(*file_offset as usize);
