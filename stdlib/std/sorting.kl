@@ -1,48 +1,89 @@
 module std.sorting
 
-// The sorting behind `std.array` and `std.list`: a stable merge sort.
+// The sorting behind `std.array` and `std.list`: a stable merge sort. It orders
+// places, not the elements themselves: those move once, at the end.
 
 // Merge the sorted runs [low, middle) and [middle, high) of `from` into `to`.
-private def mergeRuns(from: Array<'a>, to: Array<'a>, low: Int, middle: Int, high: Int, before: ('a, 'a) => Boolean): Unit = {
+private def mergeRuns(items: Array<'a>, from: Array<Int>, to: Array<Int>, low: Int, middle: Int, high: Int, before: ('a, 'a) => Boolean): Unit = {
   mutable i = low
   mutable j = middle
   mutable k = low
-  while(k < high) {
-    if(i < middle && (j >= high || !before(from[j], from[i]))) {
-      to[k] = from[i]
-      i += 1
-    } else {
-      to[k] = from[j]
-      j += 1
+  if(middle < high) {
+    mutable left = items[from[i]]
+    mutable right = items[from[j]]
+    while(i < middle && j < high) {
+      if(before(right, left)) {
+        to[k] = from[j]
+        j += 1
+        if(j < high) right = items[from[j]]
+      } else {
+        to[k] = from[i]
+        i += 1
+        if(i < middle) left = items[from[i]]
+      }
+      k += 1
     }
+  }
+  while(i < middle) {
+    to[k] = from[i]
+    i += 1
     k += 1
+  }
+  while(j < high) {
+    to[k] = from[j]
+    j += 1
+    k += 1
+  }
+}
+
+// The places of `items` in the order that `before` puts them in.
+private def sortedPlaces(items: Array<'a>, before: ('a, 'a) => Boolean): Array<Int> = {
+  val n = Array#size(items)
+  mutable from: Array<Int> = Array#new(n, 0)
+  mutable to: Array<Int> = Array#new(n, 0)
+  mutable i = 0
+  while(i < n) {
+    from[i] = i
+    i += 1
+  }
+  mutable width = 1
+  while(width < n) {
+    mutable low = 0
+    while(low < n) {
+      val middle = if(n - low < width) n else low + width
+      val high = if(n - middle < width) n else middle + width
+      mergeRuns(items, from, to, low, middle, high, before)
+      low = high
+    }
+    val sorted = to
+    to = from
+    from = sorted
+    width = if(width > n / 2) n else width * 2
+  }
+  from
+}
+
+private def copyOf(a: Array<'a>): Array<'a> = {
+  val items: Array<'a> = Array#empty()
+  foreach(x in a) items.push(x)
+  items
+}
+
+private def arrange(a: Array<'a>, items: Array<'a>, places: Array<Int>): Unit = {
+  mutable i = 0
+  while(i < Array#size(places)) {
+    a[i] = items[places[i]]
+    i += 1
   }
 }
 
 // Sort in place. `before(x, y)` says whether x must come before y; elements
 // neither of which must keep their order.
 def sortArray(a: Array<'a>, before: ('a, 'a) => Boolean): Unit = {
-  val n = Array#size(a)
-  val other = Array#fromList(Array#toList(a))
-  mutable width = 1
-  mutable inOther = false
-  while(width < n) {
-    mutable low = 0
-    while(low < n) {
-      val middle = if(n - low < width) n else low + width
-      val high = if(n - middle < width) n else middle + width
-      if(inOther) mergeRuns(other, a, low, middle, high, before)
-      else mergeRuns(a, other, low, middle, high, before)
-      low = high
-    }
-    inOther = !inOther
-    width = if(width > n / 2) n else width * 2
-  }
-  if(inOther) {
-    mutable i = 0
-    while(i < n) {
-      a[i] = other[i]
-      i += 1
-    }
-  }
+  val items = copyOf(a)
+  arrange(a, items, sortedPlaces(items, before))
 }
+
+// The same by the keys of the elements, `keys[i]` for `a[i]`.
+def sortArrayBy(a: Array<'a>, keys: Array<'k>, before: ('k, 'k) => Boolean): Unit =
+  arrange(a, copyOf(a), sortedPlaces(keys, before))

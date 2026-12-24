@@ -8202,20 +8202,34 @@ const BUILTIN_METHODS: &[&str] = &[
 fn import_hint(name: &str) -> String {
     let function = format!("\ndef {name}(");
     let generic = format!("\ndef {name}<");
-    let variant = format!("  case {name}(");
-    let declares_variant = |source: &str| {
-        // An arm of a `match` looks the same up to its `=>`.
-        let mut lines = source.lines();
-        lines.any(|line| line.starts_with(&variant) && !line.contains("=>"))
+    let variant = format!("\n  case {name}(");
+    modules_hint(&[function, generic, variant])
+}
+
+/// The same for the name of a type.
+pub(crate) fn type_import_hint(name: &str) -> String {
+    modules_hint(&[
+        format!("\nenum {name} "),
+        format!("\nenum {name}<"),
+        format!("\nrecord {name} "),
+        format!("\nrecord {name}<"),
+    ])
+}
+
+fn modules_hint(declarations: &[String]) -> String {
+    // An arm of a `match` looks like a constructor up to its `=>`.
+    let declares = |source: &str| {
+        declarations.iter().any(|text| {
+            let mut found = source.match_indices(text.as_str());
+            found.any(|(at, _)| {
+                let line = source[at + 1..].lines().next();
+                line.is_some_and(|line| !line.contains("=>"))
+            })
+        })
     };
     let modules: Vec<String> = klassic_runtime::STDLIB_MODULES
         .iter()
-        .filter(|module| {
-            [&function, &generic]
-                .iter()
-                .any(|declaration| module.source.contains(declaration.as_str()))
-                || declares_variant(module.source)
-        })
+        .filter(|module| declares(module.source))
         .map(|module| format!("`import {}`", module.path))
         .take(4)
         .collect();

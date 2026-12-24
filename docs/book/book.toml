@@ -1,7 +1,7 @@
 [book]
 title = "The Klassic Book"
 authors = ["Klassic contributors"]
-description = "Statically typed object-functional programming language that compiles straight to native executables - ELF on Linux, signed Mach-O on Apple Silicon - with no external toolchain."
+description = "Statically typed object-functional programming language that compiles straight to native executables for Linux, macOS and Windows, with no external toolchain."
 language = "en"
 multilingual = false
 src = "src"
@@ -11,8 +11,9 @@ git-repository-url = "https://github.com/klassic/klassic"
 edit-url-template = "https://github.com/klassic/klassic/edit/main/docs/book/{path}"
 default-theme = "light"
 preferred-dark-theme = "ayu"
-no-section-label = false
+no-section-label = true
 additional-css = ["theme/custom.css"]
+additional-js = ["theme/search.js", "theme/klassic.js"]
 fold = { enable = true, level = 1 }
 
 [output.html.search]
