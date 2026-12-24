@@ -103,8 +103,8 @@ impl Cache {
 
     /// Keep what was built. A cache that cannot be written is no error: the
     /// next run just builds again.
-    pub fn keep(&self, key: &[u8], built: &Built) {
-        let entry = encode(key, built);
+    pub fn keep(&self, key: &[u8], executable: &[u8], warnings: &str) {
+        let entry = encode(key, executable, warnings);
         if entry.len() as u64 <= self.most_bytes / 4 && self.write(key, &entry).is_ok() {
             let _ = self.make_room();
         }
@@ -213,8 +213,8 @@ fn hash(bytes: &[u8]) -> u64 {
 
 /// The lengths of the key, the warnings and the executable, a check sum, and
 /// then those three.
-fn encode(key: &[u8], built: &Built) -> Vec<u8> {
-    let parts = [key, built.warnings.as_bytes(), &built.executable];
+fn encode(key: &[u8], executable: &[u8], warnings: &str) -> Vec<u8> {
+    let parts = [key, warnings.as_bytes(), executable];
     let content = parts.concat();
     let mut entry = Vec::with_capacity(MAGIC.len() + 32 + content.len());
     entry.extend(MAGIC);
@@ -264,10 +264,12 @@ mod tests {
         }
     }
 
+    const WARNING: &str = "a warning\n";
+
     fn built(length: usize) -> Built {
         Built {
             executable: vec![7; length],
-            warnings: "a warning\n".to_owned(),
+            warnings: WARNING.to_owned(),
         }
     }
 
@@ -282,7 +284,7 @@ mod tests {
         let modules = [module("a", "bc")];
         let key = cache.key(Wanted::Executable, "p.kl", "text", &modules, &config);
         assert_eq!(cache.find(&key), None);
-        cache.keep(&key, &built(100));
+        cache.keep(&key, &[7; 100], WARNING);
         assert_eq!(cache.find(&key), Some(built(100)));
         let stricter = NativeCompilerConfig {
             deny_warnings: !config.deny_warnings,
@@ -304,14 +306,14 @@ mod tests {
             assert_ne!(key, other);
             assert_eq!(cache.find(&other), None);
             // Not even if the names of the files were the same.
-            assert_eq!(decode(&encode(&key, &built(100)), &other), None);
+            assert_eq!(decode(&encode(&key, &[7; 100], WARNING), &other), None);
         }
         fs::remove_dir_all(&cache.directory).unwrap();
     }
 
     #[test]
     fn a_damaged_entry_is_none() {
-        let entry = encode(b"key", &built(50));
+        let entry = encode(b"key", &[7; 50], WARNING);
         assert_eq!(decode(&entry, b"key"), Some(built(50)));
         for length in 0..entry.len() {
             assert_eq!(decode(&entry[..length], b"key"), None);
@@ -329,7 +331,7 @@ mod tests {
         let key = |number: u8| vec![number; 10];
         let other = cache.directory.join("notes.txt");
         for number in 0..20 {
-            cache.keep(&key(number), &built(2000));
+            cache.keep(&key(number), &[7; 2000], WARNING);
             if number == 0 {
                 fs::write(&other, vec![0; 20_000]).unwrap();
             }

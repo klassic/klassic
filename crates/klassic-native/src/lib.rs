@@ -761,6 +761,21 @@ pub fn compile_source_with_prelude_and_modules_for_target(
     compile_and_warn(source, user_view, user_modules, config, None).map(|(bytes, _)| bytes)
 }
 
+/// Like `compile_source_with_prelude_and_modules_for_target`, but returns the
+/// warnings instead of writing them to standard error.
+#[allow(clippy::result_large_err)]
+pub fn compile_program(
+    name: &str,
+    prelude_text: &str,
+    user_text: &str,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+) -> (Result<Vec<u8>, NativeCompileError>, Vec<NativeCompileError>) {
+    let (source, user_view) = bundle(name, prelude_text, user_text, user_modules);
+    let (result, warnings) = compile_with_warnings(source, user_view, user_modules, config, None);
+    (result.map(|(bytes, _)| bytes), warnings)
+}
+
 /// Like `compile_source_with_prelude_and_modules_for_target`, but the program
 /// notes which of the returned probes it passes: see `COVERAGE_VARIABLE`.
 #[allow(clippy::result_large_err)]
@@ -875,6 +890,25 @@ fn compile_and_warn(
     config: NativeCompilerConfig,
     probes: Option<&mut Vec<Probe>>,
 ) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
+    let (result, warnings) = compile_with_warnings(source, user_view, user_modules, config, probes);
+    for warning in warnings {
+        eprintln!("{warning}");
+    }
+    result
+}
+
+/// `compile_internal`, where the warnings are errors if the options say so.
+#[allow(clippy::result_large_err)]
+fn compile_with_warnings(
+    source: SourceFile,
+    user_view: UserSourceView,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+    probes: Option<&mut Vec<Probe>>,
+) -> (
+    Result<(Vec<u8>, Option<String>), NativeCompileError>,
+    Vec<NativeCompileError>,
+) {
     let mut warnings = Vec::new();
     let result = compile_internal(
         source,
@@ -894,12 +928,9 @@ fn compile_and_warn(
                 severity: klassic_span::Severity::Error,
                 ..warning.diagnostic
             }));
-        return Err(denied);
+        return (Err(denied), Vec::new());
     }
-    for warning in warnings {
-        eprintln!("{warning}");
-    }
-    result
+    (result, warnings)
 }
 
 /// The name the REPL gives its program, made of everything entered so far.

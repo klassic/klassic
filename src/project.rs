@@ -8,8 +8,12 @@ use klassic_native::{COVERAGE_VARIABLE, NativeCompilerConfig};
 use klassic_span::SourceFile;
 use klassic_syntax::{Expr, format::format_source, parse_source};
 
+use crate::cache::Wanted;
 use crate::coverage::Coverage;
-use crate::{TemporaryExecutable, compile_and_report, read_program, user_modules_for};
+use crate::in_order::{all_processors, in_order};
+use crate::{
+    Compiled, TemporaryExecutable, compile_or_find, find_user_modules, load_program, read_program,
+};
 
 /// Tells a program built by `klassic test` which of its tests to run.
 const TEST_VARIABLE: &str = "KLASSIC_TEST";
@@ -21,9 +25,18 @@ const FAILED_CHECK: &str = "[FAIL] ";
 /// Report the errors of `paths`.
 pub fn check(paths: &[PathBuf], config: NativeCompilerConfig) -> Result<(), u8> {
     let mut failed = false;
-    for path in source_files(paths)? {
-        failed |= build(&path, &read_program(&path)?, config).is_err();
-    }
+    in_order(
+        compiler_threads(&config),
+        &source_files(paths)?,
+        |path| {
+            let text = load_program(path)?;
+            Ok(build(Wanted::Problems, path, &text, config))
+        },
+        |_, checked: Result<Compiled, String>| {
+            failed |= checked.map_err(report)?.report().is_err();
+            Ok(())
+        },
+    )?;
     if failed { Err(1) } else { Ok(()) }
 }
 
@@ -45,59 +58,82 @@ pub fn test(
         None
     };
     let files = source_files(paths)?;
-    for path in &files {
-        let path = path.as_path();
-        let text = read_program(path)?;
+    let is_wanted = |name: &String| wanted.is_none_or(|wanted| name.contains(wanted));
+    let prepare = |path: &PathBuf| -> Result<Option<TestProgram>, String> {
+        let text = load_program(path)?;
         if !text.contains("@test") {
-            continue;
+            return Ok(None);
         }
-        let is_wanted = |name: &String| wanted.is_none_or(|wanted| name.contains(wanted));
         let tests = match test_names(path, &text) {
-            Some(tests) if !tests.iter().any(is_wanted) => continue,
+            Some(tests) if !tests.iter().any(is_wanted) => return Ok(None),
             Some(tests) => tests,
             None => Vec::new(), // Building it reports the syntax error.
         };
-        println!("{}", path.display());
-        // The calls of the tests are not in the file.
-        let last_line = text.split('\n').count();
         let program = with_test_calls(&text, &tests);
-        let built = match &mut coverage {
-            Some(coverage) => coverage.build(path, &program, last_line, config),
-            None => build(path, &program, config),
-        };
-        let Ok(bytes) = built else {
-            broken += 1;
-            println!("  FAIL  does not compile");
-            continue;
-        };
-        let executable = TemporaryExecutable::write(&bytes)?;
-        let is_added = |line: &str| {
-            line.strip_prefix(&format!("  at {}:", path.display()))
-                .and_then(|place| place.split(':').next()?.parse::<usize>().ok())
-                .is_some_and(|line| line > last_line)
-        };
-        for (index, name) in tests.iter().enumerate() {
-            if !is_wanted(name) {
-                continue;
-            }
-            match run_test(&executable, index, coverage.as_ref(), args)? {
-                None => {
-                    passed += 1;
-                    println!("  ok    {name}");
+        // Programs that measure count together, so they are built in turn.
+        let compiled = (!measure).then(|| build(Wanted::Executable, path, &program, config));
+        Ok(Some(TestProgram {
+            last_line: text.split('\n').count(),
+            tests,
+            program,
+            compiled,
+        }))
+    };
+    in_order(
+        compiler_threads(&config),
+        &files,
+        prepare,
+        |path, prepared| {
+            let Some(TestProgram {
+                last_line,
+                tests,
+                program,
+                compiled,
+            }) = prepared.map_err(report)?
+            else {
+                return Ok(());
+            };
+            println!("{}", path.display());
+            let built = match (compiled, &mut coverage) {
+                (Some(compiled), _) => compiled.report(),
+                (None, Some(coverage)) => coverage.build(path, &program, last_line, config),
+                (None, None) => unreachable!("only a program that measures is not built yet"),
+            };
+            let Ok(bytes) = built else {
+                broken += 1;
+                println!("  FAIL  does not compile");
+                return Ok(());
+            };
+            let executable = TemporaryExecutable::write(&bytes)?;
+            let is_added = |line: &str| {
+                line.strip_prefix(&format!("  at {}:", path.display()))
+                    .and_then(|place| place.split(':').next()?.parse::<usize>().ok())
+                    .is_some_and(|line| line > last_line)
+            };
+            for (index, name) in tests.iter().enumerate() {
+                if !is_wanted(name) {
+                    continue;
                 }
-                Some(output) => {
-                    failed += 1;
-                    println!("  FAIL  {name}");
-                    for line in output.lines().filter(|line| !is_added(line)) {
-                        println!("        {line}");
+                match run_test(&executable, index, coverage.as_ref(), args)? {
+                    None => {
+                        passed += 1;
+                        println!("  ok    {name}");
+                    }
+                    Some(output) => {
+                        failed += 1;
+                        println!("  FAIL  {name}");
+                        for line in output.lines().filter(|line| !is_added(line)) {
+                            println!("        {line}");
+                        }
                     }
                 }
             }
-        }
-        if let Some(coverage) = &mut coverage {
-            coverage.read_hits()?;
-        }
-    }
+            if let Some(coverage) = &mut coverage {
+                coverage.read_hits()?;
+            }
+            Ok(())
+        },
+    )?;
     if passed + failed + broken == 0 {
         match wanted {
             Some(wanted) => eprintln!("error: no `@test` function has `{wanted}` in its name"),
@@ -152,9 +188,38 @@ pub fn format(paths: &[PathBuf], only_check: bool) -> Result<(), u8> {
     if failed { Err(1) } else { Ok(()) }
 }
 
-fn build(path: &Path, text: &str, config: NativeCompilerConfig) -> Result<Vec<u8>, u8> {
-    let modules = user_modules_for(path, text)?;
-    compile_and_report(&path.display().to_string(), text, &modules, config)
+/// The report about trusted proofs is written while compiling, and those of
+/// several programs must not mix.
+fn compiler_threads(config: &NativeCompilerConfig) -> usize {
+    if config.warn_trust {
+        1
+    } else {
+        all_processors()
+    }
+}
+
+fn report(error: String) -> u8 {
+    eprintln!("{error}");
+    1
+}
+
+/// A file with tests, and the program that runs them.
+struct TestProgram {
+    /// The calls of the tests come behind it and are not in the file.
+    last_line: usize,
+    tests: Vec<String>,
+    program: String,
+    compiled: Option<Compiled>,
+}
+
+fn build(wanted: Wanted, path: &Path, text: &str, config: NativeCompilerConfig) -> Compiled {
+    match find_user_modules(path, text) {
+        Ok(modules) => {
+            let name = path.display().to_string();
+            compile_or_find(wanted, &name, text, &modules, config)
+        }
+        Err(error) => Compiled::failed(error),
+    }
 }
 
 /// The names of the `@test` functions in `text`, or `None` if it has a syntax
