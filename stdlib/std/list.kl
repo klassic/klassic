@@ -6,8 +6,8 @@ import std.sorting.{sortArray}
 // (`import std.list`) or selectively (`import std.list.{range, sum}`).
 
 // Everything here runs in constant stack space, so the length of a list is
-// limited by memory only. A result is built back to front by consing onto the
-// front and turned around at the end.
+// limited by memory only. `__mapped` and `__filtered` build their result in order;
+// the others cons onto the front and turn the list around at the end.
 
 // Reverse a list. (`reverse` is a string builtin as well.)
 def reverse(xs: List<'a>): List<'a> = foldLeft(xs)([])((acc, x) => cons(x)(acc))
@@ -32,7 +32,7 @@ def take(xs: List<'a>, n: Int): List<'a> = reverse(takeOnto(xs, n, []))
 def drop(xs: List<'a>, n: Int): List<'a> = if((n <= 0)) xs else if(isEmpty(xs)) xs else drop(tail(xs), n - 1)
 
 def filter(xs: List<'a>, p: ('a) => Boolean): List<'a> =
-  reverse(foldLeft(xs)([])((acc, x) => if(p(x)) cons(x)(acc) else acc))
+  __filtered(xs)((x) => p(x))
 
 def find(xs: List<'a>, p: ('a) => Boolean): 'a? = if(isEmpty(xs)) null else if(p(head(xs))) head(xs) else find(tail(xs), p)
 
@@ -62,7 +62,7 @@ def product(xs) = foldLeft(xs)(1)((acc, x) => acc * x)
 
 // Transform every element. (`map` exists as a value-method builtin;
 // this is the free-function form.)
-def map(xs: List<'a>, f: ('a) => 'b): List<'b> = reverse(foldLeft(xs)([])((acc, x) => cons(f(x))(acc)))
+def map(xs: List<'a>, f: ('a) => 'b): List<'b> = __mapped(xs)((x) => f(x))
 
 // Map each element to a list and flatten the results.
 def flatMap(xs: List<'a>, f: ('a) => List<'b>): List<'b> =

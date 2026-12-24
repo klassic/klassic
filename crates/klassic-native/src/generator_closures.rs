@@ -1150,7 +1150,14 @@ fn takes_function(callee: &Expr) -> bool {
     match callee {
         Expr::Identifier { name, .. } | Expr::FieldAccess { field: name, .. } => matches!(
             name.as_str(),
-            "map" | "foldLeft" | "FileInput#open" | "thread" | "stopwatch" | "__attempt"
+            "map"
+                | "__mapped"
+                | "__filtered"
+                | "foldLeft"
+                | "FileInput#open"
+                | "thread"
+                | "stopwatch"
+                | "__attempt"
         ),
         Expr::Call { callee, .. } => takes_function(callee),
         _ => false,

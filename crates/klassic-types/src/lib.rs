@@ -4627,14 +4627,28 @@ impl TypeChecker {
                 )),
             ),
         );
+        // `__mapped` is `map` for `std.list`, which has a `map` of its own.
+        for name in ["map", "__mapped"] {
+            self.declare_poly(
+                name.to_string(),
+                false,
+                Type::Function(
+                    vec![Type::List(Box::new(a.clone()))],
+                    Box::new(Type::Function(
+                        vec![Type::Function(vec![a.clone()], Box::new(b.clone()))],
+                        Box::new(Type::List(Box::new(b.clone()))),
+                    )),
+                ),
+            );
+        }
         self.declare_poly(
-            "map".to_string(),
+            "__filtered".to_string(),
             false,
             Type::Function(
                 vec![Type::List(Box::new(a.clone()))],
                 Box::new(Type::Function(
-                    vec![Type::Function(vec![a.clone()], Box::new(b.clone()))],
-                    Box::new(Type::List(Box::new(b.clone()))),
+                    vec![Type::Function(vec![a.clone()], Box::new(Type::Bool))],
+                    Box::new(Type::List(Box::new(a.clone()))),
                 )),
             ),
         );

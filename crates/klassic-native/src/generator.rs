@@ -1586,6 +1586,9 @@ struct Root {
     in_cell: bool,
 }
 
+/// Fields from this offset on are out of reach for a single load or store.
+const FAR: u32 = 1 << 15;
+
 /// What was put on the machine stack to become part of an object.
 #[derive(Clone, Copy, Debug)]
 enum Part {
@@ -4304,10 +4307,13 @@ impl<M: Machine> Emitter<M> {
                     } = callee.as_ref()
                     && list_args.len() == 1
                     && let Expr::Identifier { name, .. } = inner.as_ref()
-                    && name == "map"
+                    && matches!(name.as_str(), "map" | "__mapped" | "__filtered")
                     && let Some((params, body)) = self.lambda_argument(&arguments[0])
                     && params.len() == 1
                 {
+                    if name == "__filtered" {
+                        return self.emit_list_filter(&list_args[0], &params[0], &body);
+                    }
                     return self.emit_list_map(&list_args[0], &params[0], &body, *span);
                 }
                 // Curried `cons(head)(tail)` — the evaluator's list
@@ -8352,7 +8358,12 @@ impl<M: Machine> Emitter<M> {
             self.asm.mov_imm64(Reg::X8, 1 << 63 | 1);
             self.asm.orr_reg(Reg::X1, Reg::X1, Reg::X8);
         }
-        self.asm.str_imm(Reg::X1, Reg::X0, offset);
+        if offset < FAR {
+            self.asm.str_imm(Reg::X1, Reg::X0, offset);
+        } else {
+            self.asm.add_reg_imm(Reg::X8, Reg::X0, offset);
+            self.asm.str_imm(Reg::X1, Reg::X8, 0);
+        }
         self.asm.branch(done, BranchKind::Unconditional);
         self.asm.bind(object);
         let label = match self.init_boxed_label {
@@ -8401,8 +8412,8 @@ impl<M: Machine> Emitter<M> {
         }
         let elsewhere = self.asm.new_label();
         let done = self.asm.new_label();
-        if base == Reg::X0 {
-            self.asm.add_reg_imm(Reg::X0, Reg::X0, offset);
+        if base == Reg::X0 || offset >= FAR {
+            self.asm.add_reg_imm(Reg::X0, base, offset);
             self.asm.ldr_imm(Reg::X8, Reg::X0, 0);
         } else {
             self.asm.ldr_imm(Reg::X8, base, offset);
@@ -8425,7 +8436,7 @@ impl<M: Machine> Emitter<M> {
         }
         self.asm.branch(done, BranchKind::Unconditional);
         self.asm.bind(elsewhere);
-        if base != Reg::X0 {
+        if base != Reg::X0 && offset < FAR {
             self.asm.add_reg_imm(Reg::X0, base, offset);
         }
         let label = self.load_scalar_label(ty);
@@ -8537,6 +8548,21 @@ impl<M: Machine> Emitter<M> {
             self.emit_root_frame_slot(slot);
         }
         chain
+    }
+
+    /// Append the element that `push_part` has put on the machine stack.
+    fn emit_chain_append_part(&mut self, chain: ChainSlots, part: Part) {
+        if self.gc_gen.is_some() {
+            // The other field of a new cell is null already.
+            self.emit_gc_alloc_object(2, crate::gc_shape::BuiltinShape::PointerRecord);
+            self.emit_fill_object(0, &[part]);
+        } else {
+            self.asm.mov_imm64(Reg::X0, 0);
+            self.emit_cons_of(part);
+        }
+        self.asm.mov_reg(Reg::X1, Reg::X0);
+        self.emit_chain_link(chain);
+        self.store_slot(Reg::X1, chain.last);
     }
 
     /// Append the element on top of the machine stack, a rooted pointer.
@@ -11731,11 +11757,52 @@ impl<M: Machine> Emitter<M> {
         body: &Expr,
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
+        let _ = span;
+        self.emit_list_from(list, param, |emitter, _, _, chain| {
+            let mapped = emitter.expression(body)?;
+            let Some(mapped_elem) = list_elem_of(mapped) else {
+                return Err(unsupported(body.span(), "a mapped element of this type"));
+            };
+            let part = emitter.push_part(mapped);
+            emitter.emit_chain_append_part(chain, part);
+            Ok(mapped_elem)
+        })
+    }
+
+    /// `__filtered(list)(p)`: a fresh list of the elements for which `body`
+    /// holds.
+    fn emit_list_filter(
+        &mut self,
+        list: &Expr,
+        param: &str,
+        body: &Expr,
+    ) -> Result<ValueType, Diagnostic> {
+        self.emit_list_from(list, param, |emitter, elem, slot, chain| {
+            let without = emitter.asm.new_label();
+            emitter.emit_branch_unless(body, without)?;
+            emitter.load_slot(Reg::X0, slot);
+            let part = emitter.push_part(elem_value_type(elem));
+            emitter.emit_chain_append_part(chain, part);
+            emitter.asm.bind(without);
+            Ok(elem)
+        })
+    }
+
+    /// A fresh list made by code that `each` emits once: it runs for every
+    /// element of `list`, which is then in the slot it is given and bound to
+    /// `param`, and may append to the chain. It answers what the elements of
+    /// the new list are.
+    fn emit_list_from(
+        &mut self,
+        list: &Expr,
+        param: &str,
+        each: impl FnOnce(&mut Self, ListElem, u32, ChainSlots) -> Result<ListElem, Diagnostic>,
+    ) -> Result<ValueType, Diagnostic> {
         let mark = self.open_temp_roots();
         let list_ty = self.present_expression(list)?;
         let elem = match list_ty {
             ValueType::List(elem) => elem,
-            // Mapping over an empty list is an empty list, whatever f is.
+            // An empty list gives an empty one, whatever the function is.
             ValueType::EmptyList => {
                 self.close_temp_roots(mark);
                 return Ok(ValueType::EmptyList);
@@ -11757,6 +11824,7 @@ impl<M: Machine> Emitter<M> {
         let loop_start = self.asm.new_label();
         let done = self.asm.new_label();
         self.asm.bind(loop_start);
+        self.emit_gen_mutator_poll();
         self.load_slot(Reg::X0, cursor);
         self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
         // element = [cursor + 0], unboxed when it is a scalar
@@ -11768,15 +11836,7 @@ impl<M: Machine> Emitter<M> {
         if is_heap_pointer(elem_ty) {
             self.emit_root_frame_slot(param_slot);
         }
-        let mapped = self.expression(body)?;
-        let Some(mapped_elem) = list_elem_of(mapped) else {
-            return Err(unsupported(body.span(), "a mapped element of this type"));
-        };
-        if is_boxed_scalar(mapped) {
-            self.emit_box_scalar(mapped);
-        }
-        self.push_rooted(Reg::X0);
-        self.emit_chain_append(chain);
+        let made = each(self, elem, param_slot, chain)?;
         self.pop_binding_scopes();
         let roots = self.scope_root_counts.pop().expect("emitter root scope");
         self.drop_frame_roots(roots);
@@ -11789,8 +11849,7 @@ impl<M: Machine> Emitter<M> {
 
         self.load_slot(Reg::X0, chain.first);
         self.close_temp_roots(mark);
-        let _ = span;
-        Ok(ValueType::List(mapped_elem))
+        Ok(ValueType::List(made))
     }
 
     /// The type of an expression under an overlay of extra bindings, worked
@@ -12220,8 +12279,12 @@ impl<M: Machine> Emitter<M> {
                         ..
                     } = callee.as_ref()
                     && list_args.len() == 1
-                    && matches!(inner.as_ref(), Expr::Identifier { name, .. } if name == "map")
+                    && let Expr::Identifier { name, .. } = inner.as_ref()
+                    && matches!(name.as_str(), "map" | "__mapped" | "__filtered")
                 {
+                    if name == "__filtered" {
+                        return self.static_type_under(&list_args[0], locals, depth + 1);
+                    }
                     return self.mapped_list_type(&list_args[0], &arguments[0], locals, depth);
                 }
                 // A curried call `f(a)(b)(c)`: the emitter compiles it as one
