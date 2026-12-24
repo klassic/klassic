@@ -102,7 +102,7 @@ const SERVER: &str = "import std.net.{listen}\n\
     import std.http\n\
     val listener = listen(0)\n\
     println(listener.port)\n\
-    serveOn(listener, (r) => respond(200, \"#{r.method} #{r.path} #{r.query} #{r.body}\"), maxBody = 10)\n";
+    serveOn(listener, (r) => respond(200, \"#{r.method} #{r.path} #{r.query} #{r.body}\"), maxBody = 10, idle = 1500)\n";
 
 #[test]
 fn http_server_reads_requests_however_they_arrive() {

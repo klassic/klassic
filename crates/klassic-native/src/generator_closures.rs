@@ -432,6 +432,10 @@ impl<M: Machine> Emitter<M> {
             match source {
                 Source::Function(value) => {
                     self.emit_function_value(&value)?;
+                    // The body looks into a box here as well.
+                    if self.is_shared_capture(&name) {
+                        self.emit_box_binding(ty);
+                    }
                 }
                 Source::Slot(slot) => {
                     self.load_binding(slot);
