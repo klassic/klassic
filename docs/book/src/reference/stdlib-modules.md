@@ -997,6 +997,71 @@ A passing check prints `[ OK ] <name>` on stdout; a failing one
 prints `[FAIL] <name>: <reason>` on stderr without aborting, so a
 script can run a whole suite and aggregate results.
 
+## std.property
+
+Tests with values made at random. `forAll` calls a function a hundred times with a
+`v` that it takes values from, and looks for a case in which it fails:
+
+```klassic,norun
+import std.list
+import std.property
+
+@test
+def reversing(): Unit = forAll((v) => {
+  val xs = v.list(() => v.int())
+  assert(reverse(xs) == xs)
+})
+```
+
+```text
+  FAIL  reversing
+        fails after 5 runs with
+          [0, 1]
+        (for the same values again: seed = 411793491L)
+        reverse_test.kl:7:3: reversing: assertion failed
+```
+
+The values that failed first may have been a list of twenty long numbers. They are
+made simpler for as long as the test still fails, so what is shown is about the
+smallest example there is. `forAll(..., seed = 411793491L)` takes the same values
+again; without a seed they are others each time. `runs = 1000` tries more.
+
+- `v.int()`, `v.long()`, `v.double()` take limits: `v.int(1, 6)`. The limits
+  themselves come up often, as do small numbers. `v.boolean()`, `v.byte()`.
+- `v.text()` has line ends, emoji and other characters that programs often get
+  wrong; `v.textOf("abc", least = 1, most = 8)` only those of its alphabet.
+- `v.list(() => ..., least = 0, most = 30)`; `v.oneOf([...])`.
+- `v.made(() => #User(v.text(), v.int(0, 120)))` makes a value of your own type and
+  shows it as one. It becomes simpler without any code for that.
+- `v.require(a != b)` skips values that do not fit the test.
+
+Good things to test this way: that reading gives back what was written, that a quick
+way and a simple way agree, that an order or a sum holds whatever comes in.
+
+## std.benchmark
+
+How long something takes:
+
+```klassic,norun
+import std.benchmark
+
+val quick = benchmark("fib 20", () => fib(20))
+val slow = benchmark("fib 25", () => fib(25))
+println(slow.timesAsLong(quick))
+def fib(n: Int): Int = if(n < 2) n else fib(n - 1) + fib(n - 2)
+```
+
+```text
+fib 20                             44.0 us   +- 1.52%        22727 / s
+fib 25                              490 us   +- 0.97%         2038 / s
+11.147186147186147
+```
+
+A line has the time of one call, how far the samples are from it at most, and how many
+calls there are in a second. `measure(name, f, samples = 11, millis = 100)` writes
+nothing. Both answer a `#Timing`, whose `middle`, `least` and `most` are nanoseconds.
+To see where the time goes, use [`klassic profile`](../native/building.md).
+
 ## std.json
 
 `encode` writes a value as JSON, and `decode` reads one. The types of the

@@ -43,16 +43,14 @@ useful first.
 What programs in Go and Rust take from the standard library or from a package
 that nearly everyone uses, most useful first.
 
-1. **Tests**: values made at random that shrink when a test fails, measuring
-   speed.
-2. **Numbers and time**: statistics, random numbers with
+1. **Numbers and time**: statistics, random numbers with
    other distributions; time zones by name on every system.
-3. **Text**: templates, comparing two texts line by line, Unicode normal forms,
+2. **Text**: templates, comparing two texts line by line, Unicode normal forms,
    the width of characters in a terminal; colors and progress in a terminal.
-4. **Other servers**: Redis, MySQL, mail (SMTP); UDP and names (DNS).
-5. **Compression**: Zstandard and Brotli.
-6. **Watching programs**: metrics and traces in the usual formats.
-7. **Web services**: HTTP/2. Until then, a proxy in front of a server speaks it.
+3. **Other servers**: Redis, MySQL, mail (SMTP); UDP and names (DNS).
+4. **Compression**: Zstandard and Brotli.
+5. **Watching programs**: metrics and traces in the usual formats.
+6. **Web services**: HTTP/2. Until then, a proxy in front of a server speaks it.
 
 ## Reach
 

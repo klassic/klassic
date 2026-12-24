@@ -27,6 +27,8 @@
   `webSocketEvents` in `std.websocket` it has thousands of WebSockets, too.
   `std.workers` is what both stand on: threads that take work and wait for
   connections.
+- **Library:** `std.property`, tests with values made at random that say what the
+  smallest example is for which they fail; `std.benchmark`, for measuring speed.
 - **Library:** `std.uuid`; `std.password`, for storing passwords; `std.jwt`, for
   signed tokens; `std.archive`, zip and tar files; `std.bigint`,
   whole numbers of any size; `std.date`, days of the calendar and lengths of time.

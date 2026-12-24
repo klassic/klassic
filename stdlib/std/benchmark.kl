@@ -1,0 +1,100 @@
+module std.benchmark
+
+// How long something takes. `benchmark` calls it often enough for the clock, says what
+// a call takes, and answers it:
+//
+//   benchmark("sort 1000", () => sort(numbers))
+//   // sort 1000                             52.1 us   +- 1.2%       19194 / s
+//
+// Build a program that measures like any other; there is no slower way to run one.
+
+// In nanoseconds for one call: the one in the middle of the samples, the quickest and
+// the slowest.
+record Timing { name: String; middle: Double; least: Double; most: Double; calls: Long }
+
+private def benchmarkRun(f: () => 'a, calls: Long): Long = {
+  val start = Time#nowMillis()
+  mutable i = 0L
+  while(i < calls) {
+    f()
+    i += 1L
+  }
+  Time#nowMillis() - start
+}
+
+// Measure without writing anything. Each of the `samples` takes about `millis`
+// milliseconds.
+def measure(name: String, f: () => 'a, samples: Int = 11, millis: Int = 100): #Timing = {
+  if(samples < 1 || millis < 1) __fail("a benchmark needs at least one sample of a millisecond")
+  // Find out how many calls take that long. This also warms the caches of the processor.
+  mutable calls = 1L
+  mutable took = benchmarkRun(f, calls)
+  while(took < long(millis) / 2L) {
+    val factor = if(took < 5L) 10L else long(millis) / took + 1L
+    calls = calls * factor
+    took = benchmarkRun(f, calls)
+  }
+  if(took > long(millis) * 2L && calls > 1L) {
+    calls = calls * long(millis) / took
+    if(calls < 1L) calls = 1L
+  }
+  val times: Array<Double> = Array#empty()
+  while(times.size() < samples) {
+    // In order, the shortest first.
+    val time = double(benchmarkRun(f, calls)) * 1000000.0 / double(calls)
+    mutable at = times.size()
+    times.push(time)
+    while(at > 0 && times[at - 1] > time) {
+      times[at] = times[at - 1]
+      at -= 1
+    }
+    times[at] = time
+  }
+  #Timing(name, times[samples / 2], times[0], times[samples - 1], calls * long(samples))
+}
+
+def benchmark(name: String, f: () => 'a): #Timing = {
+  val timing = measure(name, f)
+  println(timing.line())
+  timing
+}
+
+// `x` with three digits that count.
+private def benchmarkDigits(x: Double): String = {
+  val places = if(x >= 100.0) 0 else if(x >= 10.0) 1 else 2
+  val scale = if(places == 0) 1L else if(places == 1) 10L else 100L
+  val n = long(x * double(scale) + 0.5)
+  if(places == 0) "#{n}" else {
+    val part = "#{n % scale}"
+    "#{n / scale}." + (if(length(part) < places) "0" else "") + part
+  }
+}
+
+private def benchmarkTime(nanos: Double): String =
+  if(nanos < 1000.0) benchmarkDigits(nanos) + " ns"
+  else if(nanos < 1000000.0) benchmarkDigits(nanos / 1000.0) + " us"
+  else if(nanos < 1000000000.0) benchmarkDigits(nanos / 1000000.0) + " ms"
+  else benchmarkDigits(nanos / 1000000000.0) + " s"
+
+private def benchmarkPad(text: String, width: Int, left: Boolean): String = {
+  val room = if(length(text) < width) repeat(" ", width - length(text)) else ""
+  if(left) room + text else text + room
+}
+
+extension (this: Timing) {
+  // How many calls there are in a second.
+  def rate(): Double = if(this.middle > 0.0) 1000000000.0 / this.middle else 0.0
+
+  // How many times as long as `other` it takes.
+  def timesAsLong(other: #Timing): Double = if(other.middle > 0.0) this.middle / other.middle else 0.0
+
+  // What `benchmark` writes: the name, the time of a call, how far samples are from it,
+  // and how many calls there are in a second.
+  def line(): String = {
+    val above = this.most - this.middle
+    val below = this.middle - this.least
+    val far = if(this.middle > 0.0) (if(above > below) above else below) * 100.0 / this.middle else 0.0
+    benchmarkPad(this.name, 32, false) + " " + benchmarkPad(benchmarkTime(this.middle), 9, true) +
+      "   +- " + benchmarkPad(benchmarkDigits(far) + "%", 6, false) + benchmarkPad("#{long(this.rate())} / s", 16, true)
+  }
+}
