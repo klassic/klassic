@@ -46,6 +46,7 @@ const IMAGE_FILE_EXECUTABLE_IMAGE: u16 = 0x0002;
 const IMAGE_FILE_LARGE_ADDRESS_AWARE: u16 = 0x0020;
 
 const OPTIONAL_HEADER_MAGIC_PE32_PLUS: u16 = 0x020b;
+const IMAGE_SUBSYSTEM_WINDOWS_GUI: u16 = 2;
 const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3;
 /// `NX_COMPAT` only. Deliberately does *not* set `DYNAMIC_BASE` or
 /// `HIGH_ENTROPY_VA`: both require a real `.reloc` table, which this
@@ -88,50 +89,174 @@ fn manifest(controls: bool) -> String {
         r#"processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>"#,
         r#"</dependentAssembly></dependency>"#,
     );
-    // The program scales to the screen itself; Windows would blur it.
-    const SCALING: &str = r#"<dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>"#;
-    let (dependency, scaling) = if controls {
-        (CONTROLS, SCALING)
+    // It knows Windows 10 and later.
+    const SYSTEMS: &str = concat!(
+        r#"<compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1"><application>"#,
+        r#"<supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/></application></compatibility>"#,
+    );
+    // The program scales to each screen itself; Windows would blur it.
+    const SCALING: &str = concat!(
+        r#"<dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>"#,
+        r#"<dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">"#,
+        r#"PerMonitorV2, PerMonitor</dpiAwareness>"#,
+    );
+    let (controls, systems, scaling) = if controls {
+        (CONTROLS, SYSTEMS, SCALING)
     } else {
-        ("", "")
+        ("", "", "")
     };
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-            r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">{}"#,
+            r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">{}{}"#,
             r#"<application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings>{}"#,
             r#"<activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>"#,
             r#"</windowsSettings></application></assembly>"#,
         ),
-        dependency, scaling
+        controls, systems, scaling
     )
 }
 
-/// A `.rsrc` section whose only resource is `manifest`, loaded at `rva`: the
-/// directories by type, name and language, each with one entry, then the
-/// description of the data and the data.
-fn manifest_resource(manifest: &str, rva: u64) -> Vec<u8> {
-    const RT_MANIFEST: u32 = 24;
+pub(crate) const RT_ICON: u32 = 3;
+pub(crate) const RT_GROUP_ICON: u32 = 14;
+const RT_MANIFEST: u32 = 24;
+
+/// Something that Windows finds in a program by its kind and id.
+pub(crate) struct Resource {
+    pub(crate) kind: u32,
+    pub(crate) id: u32,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// The id 1 is the manifest of the program itself.
+fn manifest_resource(bytes: Vec<u8>) -> Resource {
+    Resource {
+        kind: RT_MANIFEST,
+        id: 1,
+        bytes,
+    }
+}
+
+/// A `.rsrc` section with `resources`, ordered by kind and id, loaded at `rva`:
+/// the directories of the kinds, of the ids of each, and of the one language of
+/// each resource, then the descriptions of the data and the data.
+fn resource_section(resources: &[Resource], rva: u64) -> Vec<u8> {
     const SUBDIRECTORY: u32 = 0x8000_0000;
-    // A directory with one entry.
-    const DIRECTORY_SIZE: u32 = 16 + 8;
-    let mut out = Writer { bytes: Vec::new() };
-    // The id 1 is the manifest of the program itself; 0x409 is US English.
-    for (level, id) in [RT_MANIFEST, 1, 0x409].into_iter().enumerate() {
+    const US_ENGLISH: u32 = 0x409;
+    let directory_size = |entries: usize| 16 + 8 * entries as u32;
+    let directory = |out: &mut Writer, entries: &[(u32, u32)]| {
         out.u32(0); // Characteristics
         out.u32(0); // TimeDateStamp
         out.u32(0); // version
         out.u16(0); // named entries
-        out.u16(1); // entries by id
-        out.u32(id);
-        let next = DIRECTORY_SIZE * (level as u32 + 1);
-        out.u32(if level < 2 { next | SUBDIRECTORY } else { next });
+        out.u16(entries.len() as u16); // entries by id
+        for (id, place) in entries {
+            out.u32(*id);
+            out.u32(*place);
+        }
+    };
+    let kinds: Vec<&[Resource]> = resources.chunk_by(|a, b| a.kind == b.kind).collect();
+    let ids_at = directory_size(kinds.len());
+    let languages_at = ids_at
+        + kinds
+            .iter()
+            .map(|kind| directory_size(kind.len()))
+            .sum::<u32>();
+    let descriptions_at = languages_at + resources.len() as u32 * directory_size(1);
+    let data_at = descriptions_at + resources.len() as u32 * 16;
+
+    let mut out = Writer { bytes: Vec::new() };
+    let mut place = ids_at;
+    let mut entries = Vec::new();
+    for kind in &kinds {
+        entries.push((kind[0].kind, place | SUBDIRECTORY));
+        place += directory_size(kind.len());
     }
-    out.u32(rva as u32 + 3 * DIRECTORY_SIZE + 16);
-    out.u32(manifest.len() as u32);
-    out.u32(0); // code page
-    out.u32(0); // reserved
-    out.push_bytes(manifest.as_bytes());
+    directory(&mut out, &entries);
+    for kind in &kinds {
+        let mut entries = Vec::new();
+        for resource in *kind {
+            entries.push((resource.id, place | SUBDIRECTORY));
+            place += directory_size(1);
+        }
+        directory(&mut out, &entries);
+    }
+    for _ in resources {
+        directory(&mut out, &[(US_ENGLISH, place)]);
+        place += 16;
+    }
+    let mut place = data_at;
+    for resource in resources {
+        out.u32(rva as u32 + place);
+        out.u32(resource.bytes.len() as u32);
+        out.u32(0); // code page
+        out.u32(0); // reserved
+        place += align_to(resource.bytes.len() as u64, 8) as u32;
+    }
+    for resource in resources {
+        out.push_bytes(&resource.bytes);
+        out.pad_to(align_to(out.bytes.len() as u64, 8) as usize);
+    }
+    out.bytes
+}
+
+/// `image`, which `write_executable` wrote, as a program for which Windows opens
+/// no console, with `resources` (ordered by kind and id) besides its manifest.
+/// They go into a section of their own at the end, for which there is a place in
+/// the headers.
+pub(crate) fn without_console(mut image: Vec<u8>, mut resources: Vec<Resource>) -> Vec<u8> {
+    const COFF: usize = (DOS_HEADER_SIZE + PE_SIGNATURE_SIZE) as usize;
+    const OPTIONAL: usize = COFF + COFF_HEADER_SIZE as usize;
+    const SECTION_COUNT: usize = COFF + 2;
+    const SIZE_OF_IMAGE: usize = OPTIONAL + 56;
+    const SUBSYSTEM: usize = OPTIONAL + 68;
+    const RESOURCE_DIRECTORY: usize = OPTIONAL + 112 + 2 * 8;
+    let number = |image: &[u8], at: usize| {
+        u32::from_le_bytes(image[at..at + 4].try_into().expect("4 bytes"))
+    };
+    image[SUBSYSTEM..SUBSYSTEM + 2].copy_from_slice(&IMAGE_SUBSYSTEM_WINDOWS_GUI.to_le_bytes());
+    if resources.is_empty() {
+        return image;
+    }
+    let count = number(&image, SECTION_COUNT) as u16;
+    let header_of = |at: u16| OPTIONAL + OPTIONAL_HEADER_SIZE as usize + 40 * usize::from(at);
+    // The manifest is the only resource there is: behind three directories with one
+    // entry each stand where it is and its size, and then the manifest.
+    let old_rva = number(&image, RESOURCE_DIRECTORY);
+    let old = (0..count)
+        .map(header_of)
+        .find(|&header| number(&image, header + 12) == old_rva)
+        .map(|header| number(&image, header + 20) as usize)
+        .expect("the section with the manifest");
+    let (entry, size) = (old + 3 * 24, number(&image, old + 3 * 24 + 4) as usize);
+    let start = old + (number(&image, entry) - old_rva) as usize;
+    resources.push(manifest_resource(image[start..start + size].to_vec()));
+    let rva = u64::from(number(&image, SIZE_OF_IMAGE));
+    let section = resource_section(&resources, rva);
+    let size = section.len() as u64;
+    let file_offset = align_to(image.len() as u64, FILE_ALIGNMENT);
+    let mut header = Writer { bytes: Vec::new() };
+    write_section_header(
+        &mut header,
+        b".icons",
+        size,
+        rva,
+        align_to(size, FILE_ALIGNMENT),
+        file_offset,
+        IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
+    );
+    let place = header_of(count);
+    image[place..place + 40].copy_from_slice(&header.bytes);
+    image[SECTION_COUNT..SECTION_COUNT + 2].copy_from_slice(&(count + 1).to_le_bytes());
+    let end = align_to(rva + size, SECTION_ALIGNMENT) as u32;
+    image[SIZE_OF_IMAGE..SIZE_OF_IMAGE + 4].copy_from_slice(&end.to_le_bytes());
+    image[RESOURCE_DIRECTORY..RESOURCE_DIRECTORY + 4].copy_from_slice(&(rva as u32).to_le_bytes());
+    image[RESOURCE_DIRECTORY + 4..RESOURCE_DIRECTORY + 8]
+        .copy_from_slice(&(size as u32).to_le_bytes());
+    let mut out = Writer { bytes: image };
+    out.pad_to(file_offset as usize);
+    out.push_bytes(&section);
+    out.pad_to(align_to(out.bytes.len() as u64, FILE_ALIGNMENT) as usize);
     out.bytes
 }
 
@@ -188,7 +313,8 @@ pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec
         + COFF_HEADER_SIZE
         + OPTIONAL_HEADER_SIZE
         + section_headers_size;
-    let size_of_headers = align_to(headers_end, FILE_ALIGNMENT);
+    // With a place for the section that `without_console` may add.
+    let size_of_headers = align_to(headers_end + SECTION_HEADER_SIZE, FILE_ALIGNMENT);
 
     // ---- .text ----
     let text_rva = SECTION_ALIGNMENT;
@@ -272,7 +398,10 @@ pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec
 
     let rsrc_rva = align_to(data_rva + data_virtual_size, SECTION_ALIGNMENT);
     let rsrc_file_offset = align_to(data_file_offset + data_raw_size, FILE_ALIGNMENT);
-    let rsrc = manifest_resource(&manifest(controls), rsrc_rva);
+    let rsrc = resource_section(
+        &[manifest_resource(manifest(controls).into_bytes())],
+        rsrc_rva,
+    );
     let rsrc_virtual_size = rsrc.len() as u64;
     let rsrc_raw_size = align_to(rsrc_virtual_size, FILE_ALIGNMENT);
 

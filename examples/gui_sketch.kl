@@ -1,0 +1,68 @@
+// Drawing with the mouse: strokes, colors, undo, and drawing on a canvas that
+// is as large as its window.
+import std.gui
+import std.array
+
+record Stroke { points: Array<(Int, Int)>; width: Int; color: String }
+
+val colors = [("Black", "#1f2937"), ("Blue", "#2563eb"), ("Red", "#d03a3a"), ("Green", "#18794e"), ("Yellow", "#eab308")]
+val strokes: Array<#Stroke> = Array#empty()
+val undone: Array<#Stroke> = Array#empty()
+
+val win = window("Sketch", 760, 560)
+val edit = menu(win, "Edit")
+menuItem(edit, "Undo", () => move(strokes, undone), "Ctrl+Z")
+menuItem(edit, "Redo", () => move(undone, strokes), "Ctrl+Shift+Z")
+menuSeparator(edit)
+menuItem(edit, "Clear", () => { strokes.clear(); undone.clear(); draw() })
+
+val bar = toolbar(win)
+val back = button(bar, "Undo", () => move(strokes, undone)).icon("undo")
+val again = button(bar, "Redo", () => move(undone, strokes)).icon("redo")
+separator(bar)
+label(bar, "Color")
+val color = dropDown(bar, colors.map((c) => c._1)).width(120)
+label(bar, "Width")
+val size = slider(bar, 1, 40, 6).width(160)
+
+val paper = canvas(win, 400, 300).grow()
+
+def move(from: Array<#Stroke>, to: Array<#Stroke>): Unit = if(from.size() > 0) {
+  to.push(from.pop())
+  draw()
+}
+
+def paint(stroke: #Stroke, from: Int): Unit = {
+  val (x, y) = stroke.points[from]
+  val (toX, toY) = stroke.points[stroke.points.size() - 1]
+  drawLine(paper, x, y, toX, toY, stroke.width, stroke.color)
+}
+
+def draw(): Unit = {
+  clear(paper, "#ffffff")
+  if(strokes.size() == 0) {
+    drawText(paper, 24, 24, "Draw something here", 14, "#9ca3af")
+  }
+  foreach(stroke in strokes) {
+    drawLines(paper, stroke.points.toList(), stroke.width, stroke.color)
+  }
+  setEnabled(back, strokes.size() > 0)
+  setEnabled(again, undone.size() > 0)
+}
+
+onMouse(paper, (event) => {
+  if(event.action == "press" && event.button == "left") {
+    strokes.push(#Stroke(Array#fromList([(event.x, event.y)]), size.value(), colors[color.selected()]._2))
+    undone.clear()
+    draw()
+    paint(strokes[strokes.size() - 1], 0)
+  } else if(event.action == "drag" && strokes.size() > 0) {
+    val stroke = strokes[strokes.size() - 1]
+    stroke.points.push((event.x, event.y))
+    paint(stroke, stroke.points.size() - 2)
+  }
+})
+
+color.select(1)
+draw()
+run()
