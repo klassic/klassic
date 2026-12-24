@@ -14,17 +14,41 @@ use klassic_span::Diagnostic;
 use klassic_syntax::arguments::{Signature, is_constant};
 use klassic_syntax::{Expr, Pattern, default_name};
 
-/// What can be called by name here: functions and constructors. A name that
-/// means something else in an inner scope is taken out there.
-#[derive(Clone, Default)]
-struct Scope {
-    functions: HashMap<String, Signature>,
+/// What can be called by name here: functions and constructors. A scope holds
+/// only what differs from the one around it, since a program has as many scopes
+/// as functions and each of them sees all the functions.
+#[derive(Default)]
+struct Scope<'a> {
+    outer: Option<&'a Scope<'a>>,
+    /// `None` for a name that means something else in here.
+    functions: HashMap<String, Option<Signature>>,
     records: HashMap<String, Signature>,
 }
 
-impl Scope {
+impl<'a> Scope<'a> {
+    fn inside(outer: &'a Scope<'a>) -> Self {
+        Self {
+            outer: Some(outer),
+            ..Self::default()
+        }
+    }
+
     fn remove(&mut self, name: &str) {
-        self.functions.remove(name);
+        self.functions.insert(name.to_string(), None);
+    }
+
+    fn chain(&self) -> impl Iterator<Item = &Scope<'a>> {
+        std::iter::successors(Some(self), |scope| scope.outer)
+    }
+
+    fn function(&self, name: &str) -> Option<&Signature> {
+        self.chain()
+            .find_map(|scope| scope.functions.get(name))?
+            .as_ref()
+    }
+
+    fn record(&self, name: &str) -> Option<&Signature> {
+        self.chain().find_map(|scope| scope.records.get(name))
     }
 }
 
@@ -33,7 +57,7 @@ pub(crate) fn arrange_arguments(mut expr: Expr) -> Result<Expr, Diagnostic> {
     Ok(expr)
 }
 
-fn hide_pattern(pattern: &Pattern, scope: &mut Scope) {
+fn hide_pattern(pattern: &Pattern, scope: &mut Scope<'_>) {
     match pattern {
         Pattern::Variable { name, .. } => {
             scope.remove(name);
@@ -47,8 +71,8 @@ fn hide_pattern(pattern: &Pattern, scope: &mut Scope) {
 
 /// `scope` with what a block declares, all of which can be called above the
 /// declarations.
-fn with_declarations(expressions: &[Expr], scope: &Scope) -> Scope {
-    let mut inner = scope.clone();
+fn with_declarations<'a>(expressions: &[Expr], scope: &'a Scope<'a>) -> Scope<'a> {
+    let mut inner = Scope::inside(scope);
     let declared: HashMap<&str, (&[String], &Expr)> = expressions
         .iter()
         .filter_map(|expression| match expression {
@@ -65,7 +89,7 @@ fn with_declarations(expressions: &[Expr], scope: &Scope) -> Scope {
                     let names = variant.params.iter().map(|(name, _)| name.clone());
                     inner.functions.insert(
                         variant.name.clone(),
-                        Signature::without_defaults(names.collect()),
+                        Some(Signature::without_defaults(names.collect())),
                     );
                 }
             }
@@ -86,18 +110,18 @@ fn with_declarations(expressions: &[Expr], scope: &Scope) -> Scope {
             .collect();
         inner.functions.insert(
             name.to_string(),
-            Signature {
+            Some(Signature {
                 names: params.to_vec(),
                 with_default: defaults.len(),
                 constant_defaults: defaults.into_iter().all(|constant| constant),
-            },
+            }),
         );
     }
     inner
 }
 
 /// Put the arguments of the call `expr` in the order of the parameters.
-fn arrange_call(expr: &mut Expr, scope: &Scope) -> Result<(), Diagnostic> {
+fn arrange_call(expr: &mut Expr, scope: &Scope<'_>) -> Result<(), Diagnostic> {
     let (signature, arguments, function, span) = match expr {
         Expr::Call {
             callee,
@@ -107,13 +131,13 @@ fn arrange_call(expr: &mut Expr, scope: &Scope) -> Result<(), Diagnostic> {
             let Expr::Identifier { name, .. } = callee.as_ref() else {
                 return Ok(());
             };
-            (scope.functions.get(name), arguments, name.clone(), *span)
+            (scope.function(name), arguments, name.clone(), *span)
         }
         Expr::RecordConstructor {
             name,
             arguments,
             span,
-        } => (scope.records.get(name), arguments, name.clone(), *span),
+        } => (scope.record(name), arguments, name.clone(), *span),
         _ => return Ok(()),
     };
     let Some(signature) = signature else {
@@ -141,7 +165,7 @@ fn arrange_call(expr: &mut Expr, scope: &Scope) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-fn arrange(expr: &mut Expr, scope: &Scope) -> Result<(), Diagnostic> {
+fn arrange(expr: &mut Expr, scope: &Scope<'_>) -> Result<(), Diagnostic> {
     match expr {
         Expr::Block { expressions, .. } => {
             let mut scope = with_declarations(expressions, scope);
@@ -153,7 +177,7 @@ fn arrange(expr: &mut Expr, scope: &Scope) -> Result<(), Diagnostic> {
             }
         }
         Expr::DefDecl { params, body, .. } | Expr::Lambda { params, body, .. } => {
-            let mut scope = scope.clone();
+            let mut scope = Scope::inside(scope);
             for param in params {
                 scope.remove(param);
             }
@@ -166,7 +190,7 @@ fn arrange(expr: &mut Expr, scope: &Scope) -> Result<(), Diagnostic> {
             ..
         } => {
             arrange(iterable, scope)?;
-            let mut scope = scope.clone();
+            let mut scope = Scope::inside(scope);
             scope.remove(binding);
             arrange(body, &scope)?;
         }
@@ -175,7 +199,7 @@ fn arrange(expr: &mut Expr, scope: &Scope) -> Result<(), Diagnostic> {
         } => {
             arrange(scrutinee, scope)?;
             for arm in arms {
-                let mut scope = scope.clone();
+                let mut scope = Scope::inside(scope);
                 hide_pattern(&arm.pattern, &mut scope);
                 if let Some(guard) = &mut arm.guard {
                     arrange(guard, &scope)?;

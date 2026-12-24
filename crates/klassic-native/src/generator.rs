@@ -3402,6 +3402,7 @@ impl<M: Machine> Emitter<M> {
             .map(|slot| slot + 8)
             .fold(offset, u32::max);
         self.next_local_offset = offset;
+        self.matched_enum_slots.retain(|slot| *slot < offset);
         self.boxed_mutable_slots.retain(|slot| *slot < offset);
         self.mutable_slots.retain(|slot| *slot < offset);
         self.borrowed_slots.retain(|slot| *slot < offset);
@@ -14416,6 +14417,7 @@ impl<M: Machine> Emitter<M> {
         let site = self.error_site_at(expr.span());
         let outer = std::mem::replace(&mut self.error_site, site);
         self.debug_line(Some(self.error_site.span));
+        let locals = self.next_local_offset;
         let result = if self.computing.is_some() {
             // Nothing in there is a reference to root.
             self.statement_inner(expr)
@@ -14429,6 +14431,19 @@ impl<M: Machine> Emitter<M> {
         } else {
             self.statement_inner(expr)
         };
+        // These declare nothing for the statements after them, so what they
+        // kept in the frame is of no more use. A long program has more of them
+        // than a frame has room for.
+        if matches!(
+            expr,
+            Expr::Call { .. }
+                | Expr::If { .. }
+                | Expr::While { .. }
+                | Expr::Foreach { .. }
+                | Expr::Match { .. }
+        ) {
+            self.release_locals_to(locals);
+        }
         self.error_site = outer;
         self.debug_line(Some(self.error_site.span));
         result

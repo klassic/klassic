@@ -1419,7 +1419,7 @@ fn build_rename_scope(
 /// scope's own free defs; then names imported from a mangled module.
 /// Anything else (prelude helpers, builtins, stdlib names, constructors)
 /// is left unchanged.
-fn resolve_bare_name(scope: &RenameScope, locals: &HashSet<String>, name: &str) -> Option<String> {
+fn resolve_bare_name(scope: &RenameScope, locals: &Locals<'_>, name: &str) -> Option<String> {
     if locals.contains(name) {
         return None;
     }
@@ -1465,12 +1465,38 @@ fn private_message(path: &str, name: &str) -> String {
     format!("`{name}` is private to the module `{path}`")
 }
 
+/// The names bound around an expression. A scope holds only its own, since each
+/// function of a program has one and all the functions are visible in it.
+#[derive(Default)]
+struct Locals<'a> {
+    outer: Option<&'a Locals<'a>>,
+    names: HashSet<String>,
+}
+
+impl<'a> Locals<'a> {
+    fn inside(outer: &'a Locals<'a>) -> Self {
+        Self {
+            outer: Some(outer),
+            names: HashSet::new(),
+        }
+    }
+
+    fn insert(&mut self, name: String) {
+        self.names.insert(name);
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        std::iter::successors(Some(self), |scope| scope.outer)
+            .any(|scope| scope.names.contains(name))
+    }
+}
+
 /// Scope-aware rename pass. Mangles the scope's own free top-level `def`
 /// declarations, rewrites identifier references to mangled module names,
 /// collapses aliased module access to the right (mangled or bare) target,
 /// and deletes inlined `import` nodes. Threads the set of locally bound
 /// names so a local never shadows into a mangled rewrite.
-fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) -> Expr {
+fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Expr {
     match expr {
         // Inlined imports vanish (they were spliced as decls already).
         Expr::Import { path, span, .. } if scope.inlined.contains(&path) => Expr::Block {
@@ -1544,11 +1570,13 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
         Expr::Block { expressions, span } => {
             // A `def` binds its name in the whole block, a `val` or `mutable`
             // for the expressions that follow it.
-            let mut locals = locals.clone();
-            locals.extend(expressions.iter().filter_map(|item| match item {
-                Expr::DefDecl { name, .. } => Some(name.clone()),
-                _ => None,
-            }));
+            let mut locals = Locals::inside(locals);
+            locals
+                .names
+                .extend(expressions.iter().filter_map(|item| match item {
+                    Expr::DefDecl { name, .. } => Some(name.clone()),
+                    _ => None,
+                }));
             let mut out = Vec::with_capacity(expressions.len());
             for sub in expressions {
                 let binds = block_binding_name(&sub);
@@ -1581,7 +1609,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
                 Some(mangled) if !locals.contains(&name) => mangled.clone(),
                 _ => name,
             };
-            let mut body_locals = locals.clone();
+            let mut body_locals = Locals::inside(locals);
             for param in &params {
                 body_locals.insert(param.clone());
             }
@@ -1604,7 +1632,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             body,
             span,
         } => {
-            let mut body_locals = locals.clone();
+            let mut body_locals = Locals::inside(locals);
             for param in &params {
                 body_locals.insert(param.clone());
             }
@@ -1622,7 +1650,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             span,
         } => {
             let iterable = Box::new(rename_scope_expr(*iterable, scope, locals));
-            let mut body_locals = locals.clone();
+            let mut body_locals = Locals::inside(locals);
             body_locals.insert(binding.clone());
             Expr::Foreach {
                 binding,
@@ -1640,8 +1668,8 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             arms: arms
                 .into_iter()
                 .map(|arm| {
-                    let mut arm_locals = locals.clone();
-                    collect_pattern_bindings(&arm.pattern, &mut arm_locals);
+                    let mut arm_locals = Locals::inside(locals);
+                    collect_pattern_bindings(&arm.pattern, &mut arm_locals.names);
                     MatchArm {
                         pattern: arm.pattern,
                         guard: arm.guard.map(|g| rename_scope_expr(g, scope, &arm_locals)),
@@ -1843,12 +1871,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
 /// free module defs, so they must NOT be mangled even when the module also
 /// declares a free def of the same name. The receiver (`this`) and the
 /// method's params are local to the body.
-fn rename_method(
-    method: Expr,
-    scope: &RenameScope,
-    locals: &HashSet<String>,
-    this_name: &str,
-) -> Expr {
+fn rename_method(method: Expr, scope: &RenameScope, locals: &Locals<'_>, this_name: &str) -> Expr {
     match method {
         Expr::DefDecl {
             deprecated: _,
@@ -1862,7 +1885,7 @@ fn rename_method(
             body,
             span,
         } => {
-            let mut body_locals = locals.clone();
+            let mut body_locals = Locals::inside(locals);
             if !this_name.is_empty() {
                 body_locals.insert(this_name.to_string());
             }
@@ -2173,7 +2196,7 @@ fn inline_module_imports(
             unit,
             &paths,
         );
-        let locals = HashSet::new();
+        let locals = Locals::default();
         let declarations = stdlib_module_decls(parsed);
         // Above a variable, and in its own value, its name still means what is
         // imported or built in.
@@ -2206,7 +2229,10 @@ fn inline_module_imports(
     // inlined module to that module's mangled name. Main's own top-level
     // defs are locals so they never get mangled.
     let main_defs = module_free_def_names(&expr);
-    let main_locals: HashSet<String> = main_defs.into_iter().collect();
+    let main_locals = Locals {
+        outer: None,
+        names: main_defs.into_iter().collect(),
+    };
     let expressions = match expr {
         Expr::Block { expressions, .. } => expressions,
         single => vec![single],
