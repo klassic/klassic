@@ -140,7 +140,9 @@ Details worth knowing:
 - Maps and sets are persistent hash tables that keep insertion order. They are
   written in Klassic, in `tables.kl`, on a few operations on raw objects that
   `generator_tables.rs` provides; the generator compiles those functions for
-  each key type a program uses. Whatever needs all of a table (printing,
+  each key type a program uses. The hash of a key depends on random numbers
+  chosen at the start of each run, so that nobody can prepare keys that all end
+  up in one place. Whatever needs all of a table (printing,
   iteration, equality) lists its items first. After a removal two equal tables
   may differ in structure, so types that contain one are compared by functions
   of their own rather than by `gc_deep_equal`.

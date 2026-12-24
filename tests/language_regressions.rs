@@ -2803,3 +2803,25 @@ fn null_goes_only_where_the_type_says_so() {
         .collect();
     check(&cases);
 }
+
+/// What one statement keeps in the frame makes room for the next one.
+#[test]
+fn a_program_may_have_any_number_of_statements() {
+    let statement = "println([1 2].map((x) => x + 1))\n\
+        Some(3) match { case Some(v) => println([v v]); case None => println(0) }\n\
+        foreach(x in [4]) println(\"#{x} #{[x]}\")\n";
+    let source = format!("import std.list\n{}", statement.repeat(700));
+    let path = unique_temp_path("statements.kl");
+    std::fs::write(&path, source).expect("source should write");
+    let output = Command::new(klassic_bin())
+        .arg("-f")
+        .arg(&path)
+        .output()
+        .expect("klassic should run");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "[2, 3]\n[3, 3]\n4 [4]\n".repeat(700)
+    );
+}

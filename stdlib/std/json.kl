@@ -36,6 +36,10 @@ enum JsonText {
 private def jsonFail(text: String, message: String, i: Int) =
   __fail(message + " at position " + length(String#byteSlice(text, 0, i)))
 
+// A text from outside must not use up the stack, neither here nor where its
+// values are walked through.
+private val jsonDeepest = 1000
+
 // The byte at `i`, or -1 at the end.
 private def jsonByte(text: String, i: Int): Int = if(i < String#byteLength(text)) String#byteAt(text, i) else -1
 
@@ -144,17 +148,17 @@ private def jsonHex(text: String, i: Int, end: Int, acc: Int): Int = if(i == end
 
 private def jsonConcat(reversed: List<String>): String = join(jsonReversed(reversed), "")
 
-private def jsonItems(text: String, i: Int, reversed: List<Json>): JsonStep = jsonValue(text, jsonSkip(text, i)) match {
+private def jsonItems(text: String, i: Int, depth: Int, reversed: List<Json>): JsonStep = jsonValue(text, jsonSkip(text, i), depth) match {
   case Step(item, next) => {
     val at = jsonSkip(text, next)
     val c = jsonByte(text, at)
-    if(c == 44) jsonItems(text, at + 1, cons(item)(reversed))
+    if(c == 44) jsonItems(text, at + 1, depth, cons(item)(reversed))
     else if(c == 93) Step(JArr(foldLeft(reversed)([item])((acc, x) => cons(x)(acc))), at + 1)
     else jsonFail(text, "expected `,` or `]`", at)
   }
 }
 
-private def jsonMembers(text: String, i: Int, members: Map<String, Json>): JsonStep = {
+private def jsonMembers(text: String, i: Int, depth: Int, members: Map<String, Json>): JsonStep = {
   val keyAt = jsonSkip(text, i)
   if(jsonByte(text, keyAt) != 34) {
     jsonFail(text, "expected object key", keyAt)
@@ -165,12 +169,12 @@ private def jsonMembers(text: String, i: Int, members: Map<String, Json>): JsonS
         if(jsonByte(text, colon) != 58) {
           jsonFail(text, "expected `:`", colon)
         } else {
-          jsonValue(text, jsonSkip(text, colon + 1)) match {
+          jsonValue(text, jsonSkip(text, colon + 1), depth) match {
             case Step(value, next) => {
               val at = jsonSkip(text, next)
               val c = jsonByte(text, at)
               val grown = Map#put(members, key, value)
-              if(c == 44) jsonMembers(text, at + 1, grown)
+              if(c == 44) jsonMembers(text, at + 1, depth, grown)
               else if(c == 125) Step(JObj(grown), at + 1)
               else jsonFail(text, "expected `,` or `}`", at)
             }
@@ -181,8 +185,9 @@ private def jsonMembers(text: String, i: Int, members: Map<String, Json>): JsonS
   }
 }
 
-private def jsonValue(text: String, i: Int): JsonStep = {
+private def jsonValue(text: String, i: Int, depth: Int): JsonStep = {
   val c = jsonByte(text, i)
+  if(depth > jsonDeepest) jsonFail(text, "nested more than #{jsonDeepest} levels deep", i)
   if(c == 34) {
     jsonString(text, i + 1, i + 1, []) match {
       case Text(s, next) => Step(JStr(s), next)
@@ -191,10 +196,10 @@ private def jsonValue(text: String, i: Int): JsonStep = {
     jsonNumber(text, i)
   } else if(c == 123) {
     val at = jsonSkip(text, i + 1)
-    if(jsonByte(text, at) == 125) Step(JObj(Map#empty()), at + 1) else jsonMembers(text, at, Map#empty())
+    if(jsonByte(text, at) == 125) Step(JObj(Map#empty()), at + 1) else jsonMembers(text, at, depth + 1, Map#empty())
   } else if(c == 91) {
     val at = jsonSkip(text, i + 1)
-    if(jsonByte(text, at) == 93) Step(JArr([]), at + 1) else jsonItems(text, at, [])
+    if(jsonByte(text, at) == 93) Step(JArr([]), at + 1) else jsonItems(text, at, depth + 1, [])
   } else if(c == 116) {
     jsonLiteral(text, i, "true", JBool(true))
   } else if(c == 102) {
@@ -208,7 +213,7 @@ private def jsonValue(text: String, i: Int): JsonStep = {
   }
 }
 
-private def jsonDocument(text: String): Json = jsonValue(text, jsonSkip(text, 0)) match {
+private def jsonDocument(text: String): Json = jsonValue(text, jsonSkip(text, 0), 1) match {
   case Step(value, next) => {
     val rest = jsonSkip(text, next)
     if(rest == String#byteLength(text)) value else jsonFail(text, "trailing input", rest)

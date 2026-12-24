@@ -481,6 +481,8 @@ pub(crate) struct X64Runtime {
     pub(crate) stack_overflow_abort: TextLabel,
     /// What follows the message, instead of the end of the program.
     pub(crate) stack_overflow_trace: Option<TextLabel>,
+    /// What to try before the report, and the label of the report.
+    pub(crate) stack_overflow_receiver: Option<(TextLabel, TextLabel)>,
     pub(crate) stack_overflow_text: DataLabel,
 }
 
@@ -567,6 +569,7 @@ impl X64Runtime {
             stack_floor,
             stack_overflow_abort,
             stack_overflow_trace: None,
+            stack_overflow_receiver: None,
             stack_overflow_text,
         }
     }
@@ -2309,6 +2312,10 @@ impl X64Runtime {
     /// SIGSEGV.
     pub(crate) fn emit_stack_overflow_abort_runtime(&mut self) {
         self.asm.bind_text_label(self.stack_overflow_abort);
+        if let Some((receiver, report)) = self.stack_overflow_receiver {
+            self.asm.jmp_label(receiver);
+            self.asm.bind_text_label(report);
+        }
         self.emit_write_data_raw(
             self.platform.stderr_fd(),
             self.stack_overflow_text,
@@ -2391,9 +2398,11 @@ impl X64Runtime {
             alloc: self.gc_alloc,
             field_store: self.gc_store_pointer,
             deep_equal: self.gc_deep_equal,
-            mutators: self
-                .can_spawn_mutators
-                .then(|| MutatorHooks::new(|| self.asm.create_text_label())),
+            mutators: self.can_spawn_mutators.then(|| {
+                let mut hooks = MutatorHooks::new(|| self.asm.create_text_label());
+                hooks.commit_cells = self.is_windows.then(|| self.asm.create_text_label());
+                hooks
+            }),
             separate_parks: self.is_windows,
             recommit: self.is_windows,
         };
@@ -2725,7 +2734,10 @@ impl X64Runtime {
         let (map, root_load) = (labels.map, labels.root_load);
         let hooks = labels.mutators;
         const STACK_BYTES: i32 = 8 << 20;
-        const CELLS: i32 = 1 << 16;
+        // Every root has a word of the stack that points to it, so the stack
+        // runs out first. Windows counts what a thread can use as memory in
+        // use, so there it begins with a part of its cells.
+        const CELLS: i32 = STACK_BYTES / 8;
         const STACK_FLOOR_MARGIN: i32 = 256 * 1024;
         // CLONE_VM | FS | FILES | SIGHAND | THREAD | SYSVSEM | SETTLS
         const FLAGS: u64 = 0x000d_0f00;
@@ -2733,7 +2745,12 @@ impl X64Runtime {
         const WAIT: u64 = 128;
         const WAKE: u64 = 129;
         let o = gc_codegen::production::thread_offsets();
-        let chunk = CELLS * o.cell_bytes;
+        let commit_cells = hooks.as_ref().and_then(|hooks| hooks.commit_cells);
+        let usable = match commit_cells {
+            Some(_) => o.cells_step,
+            None => CELLS * o.cell_bytes,
+        };
+        let map_cells = self.asm.create_text_label();
         let saved = [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
 
         // rbx = the runtime block.
@@ -3055,6 +3072,33 @@ impl X64Runtime {
             asm.store_ptr_disp32(Reg::R15, o.state, Reg::Rax);
         };
 
+        // ---- the cells of a thread ----
+        // rax = their address, or 0.
+        self.asm.bind_text_label(map_cells);
+        if let Some(commit) = commit_cells {
+            let none = self.asm.create_text_label();
+            let reserve = self.asm.create_text_label();
+            self.asm.mov_imm64(Reg::Rcx, (CELLS * o.cell_bytes) as u64);
+            self.asm.call_label(reserve);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, none);
+            self.asm.mov_reg_reg(Reg::Rdi, Reg::Rax);
+            self.asm.mov_imm64(Reg::Rcx, usable as u64);
+            self.asm.call_label(commit);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, none);
+            self.asm.mov_reg_reg(Reg::Rax, Reg::Rdi);
+            self.asm.bind_text_label(none);
+            self.asm.ret();
+            self.asm.bind_text_label(reserve);
+            gc_codegen::native_metadata::emit_windows_reserve(self);
+            self.asm.bind_text_label(commit);
+            gc_codegen::native_metadata::emit_windows_heap_recommit(self);
+        } else {
+            self.asm.mov_imm64(Reg::Rdi, usable as u64);
+            self.asm.jmp_label(map);
+        }
+
         // ---- spawn ----
         let too_many = self.asm.create_text_label();
         let too_many_roots = self.asm.create_text_label();
@@ -3083,16 +3127,13 @@ impl X64Runtime {
         // Leave the sentinel at index zero and reject captures that would
         // extend past the fixed child RootCell array.
         self.asm.load_ptr_disp32(Reg::Rax, Reg::R14, 0);
-        self.asm.cmp_reg_imm32(Reg::Rax, CELLS);
+        self.asm.cmp_reg_imm32(Reg::Rax, usable / o.cell_bytes);
         self.asm.jcc_label(Condition::AboveOrEqual, too_many_roots);
-        for (field, bytes, have) in [
-            (o.cells, chunk, have_cells),
-            (o.stack, STACK_BYTES, have_stack),
-        ] {
+        for (field, map, have) in [(o.cells, map_cells, have_cells), (o.stack, map, have_stack)] {
             self.asm.load_ptr_disp32(Reg::Rax, Reg::R15, field);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::NotEqual, have);
-            self.asm.mov_imm64(Reg::Rdi, bytes as u64);
+            self.asm.mov_imm64(Reg::Rdi, STACK_BYTES as u64);
             self.asm.call_label(map);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, failed);
@@ -3145,7 +3186,7 @@ impl X64Runtime {
         self.asm.load_ptr_disp32(Reg::Rcx, Reg::R15, o.cells);
         self.asm.add_reg_reg(Reg::Rax, Reg::Rcx);
         self.asm.store_ptr_disp32(Reg::R15, o.top, Reg::Rax);
-        self.asm.add_reg_imm32(Reg::Rcx, chunk);
+        self.asm.add_reg_imm32(Reg::Rcx, usable);
         self.asm.store_ptr_disp32(Reg::R15, o.limit, Reg::Rcx);
         publish_record(&mut self.asm);
         if let Some(start) = win_start {
@@ -3339,14 +3380,13 @@ impl X64Runtime {
             self.asm.load_ptr_disp32(Reg::Rax, Reg::R15, o.cells);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::NotEqual, cells_ready);
-            self.asm.mov_imm64(Reg::Rdi, chunk as u64);
-            self.asm.call_label(map);
+            self.asm.call_label(map_cells);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, unavailable);
             self.asm.store_ptr_disp32(Reg::R15, o.cells, Reg::Rax);
             self.asm.bind_text_label(cells_ready);
             self.asm.store_ptr_disp32(Reg::R15, o.top, Reg::Rax);
-            self.asm.add_reg_imm32(Reg::Rax, chunk);
+            self.asm.add_reg_imm32(Reg::Rax, usable);
             self.asm.store_ptr_disp32(Reg::R15, o.limit, Reg::Rax);
             self.asm.store_ptr_disp32(Reg::R15, o.floor, Reg::R13);
             if let Some(tls) = windows_tls {

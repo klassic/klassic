@@ -236,7 +236,7 @@ struct TypeChecker {
     scopes: Vec<HashMap<String, Binding>>,
     proof_scopes: Vec<HashMap<String, ProofSignature>>,
     record_schemas: HashMap<String, RecordSchema>,
-    enum_schemas: HashMap<String, EnumSchema>,
+    enum_schemas: EnumSchemas,
     /// Tentative (params, return) types from block-level def
     /// predeclaration, consumed by the DefDecl inference so forward
     /// calls and the eventual definition share one set of variables.
@@ -517,6 +517,8 @@ pub fn builtin_names() -> HashSet<String> {
 }
 
 mod check_order;
+mod enum_schemas;
+use enum_schemas::EnumSchemas;
 mod isolated;
 mod method_calls;
 mod notes;
@@ -1059,7 +1061,7 @@ impl TypeChecker {
     }
 
     fn user_enum_schemas(&self) -> HashMap<String, EnumSchema> {
-        self.enum_schemas.clone()
+        self.enum_schemas.by_name.clone()
     }
 
     fn user_typeclass_infos(&self) -> HashMap<String, TypeClassInfo> {
@@ -6100,38 +6102,10 @@ impl TypeChecker {
         ))
     }
 
-    /// Resolve a bare constructor name (no scrutinee enum to pin it to)
-    /// against every enum currently in scope. When more than one enum
-    /// declares a variant of this name — most commonly a user enum
-    /// reusing a prelude name like `Some`/`None`/`Ok`/`Err` — the most
-    /// recently declared enum wins, by `EnumSchema::declared_at`. This
-    /// is a deliberate shadowing rule (user declarations, which are
-    /// always registered after the prelude's, shadow the prelude; a
-    /// later user enum shadows an earlier one), not an artifact of
-    /// `HashMap` iteration: iterating `self.enum_schemas` directly for
-    /// the first structural match was the actual bug (`RandomState`
-    /// reseeds every process, so the answer flipped run to run — see
-    /// issue #542). Ties (which `declared_at` cannot produce, since it
-    /// is a strictly increasing counter) would be broken by enum name
-    /// for full determinism, but are unreachable in practice.
+    /// What a constructor name without a scrutinee stands for: the variant of
+    /// the most recently declared enum that has one of this name.
     fn enum_variant_schema(&self, variant: &str) -> Option<(String, Vec<String>, Vec<Type>)> {
-        self.enum_schemas
-            .iter()
-            .filter_map(|(enum_name, schema)| {
-                schema
-                    .variants
-                    .iter()
-                    .find(|(name, _)| name == variant)
-                    .map(|(_, fields)| (enum_name, schema, fields))
-            })
-            .max_by_key(|(enum_name, schema, _)| (schema.declared_at, enum_name.as_str()))
-            .map(|(enum_name, schema, fields)| {
-                (
-                    enum_name.clone(),
-                    schema.type_params.clone(),
-                    fields.clone(),
-                )
-            })
+        self.enum_variant_schema_in(self.enum_schemas.latest_with(variant)?, variant)
     }
 
     fn infer_extension_declaration(

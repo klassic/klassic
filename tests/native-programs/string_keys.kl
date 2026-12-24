@@ -1,0 +1,20 @@
+import std.list
+import std.string
+
+// Keys of every length around the words that a hash reads at a time, looked up
+// by strings made anew.
+mutable seen: Map<String, Int> = %[]
+foreach(n in range(0, 40)) {
+  seen = seen.put("k".repeat(n), n).put("k".repeat(n) + "\u0000", 100 + n).put("é".repeat(n) + "!", 200 + n)
+}
+println(seen.size())
+mutable wrong = 0
+foreach(n in range(0, 40)) {
+  if(seen.get("kk".repeat(n / 2) + "k".repeat(n % 2)) != n) wrong += 1
+  if(seen["k".repeat(n) + "\u0000"] != 100 + n) wrong += 1
+  if(seen["é".repeat(n) + "!"] != 200 + n) wrong += 1
+  if(seen.containsKey("k".repeat(n) + "?")) wrong += 1
+}
+println(wrong)
+val numbers = %[-1L: "a", 4294967295L: "b", 0L: "c"]
+println(numbers[4294967295L] + numbers[-1L])

@@ -350,7 +350,7 @@ println(err("e").contains(5))          // false
 ### Recovering from errors
 
 A runtime error, such as a missing file, text that is not a number, an
-overflow or a failed assertion, stops the program. `attempt` runs a block
+overflow, recursion without an end or a failed assertion, stops the program. `attempt` runs a block
 and answers `Err(message)` instead:
 
 ```klassic
@@ -702,7 +702,8 @@ script can run a whole suite and aggregate results.
 ## std.json
 
 `parse` reads JSON and answers a `Result<Json, String>` whose error
-message says at which character the text went wrong. `stringify` renders
+message says at which character the text went wrong. A text nested more than
+1000 levels deep is an error too. `stringify` renders
 compact JSON, `pretty` puts each item on its own line:
 
 ```klassic

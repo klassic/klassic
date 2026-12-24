@@ -1297,6 +1297,7 @@ struct Emitter<M: Machine> {
     table_functions: bool,
     /// The routine that hashes a string for a map or a set.
     string_hash_label: Option<Label>,
+    hash_secret: Option<Address<M>>,
     /// Whether the program can recover from a failure.
     uses_attempt: bool,
     /// Whether it keeps the records of `generator_recover.rs`.
@@ -3402,6 +3403,7 @@ impl<M: Machine> Emitter<M> {
             .map(|slot| slot + 8)
             .fold(offset, u32::max);
         self.next_local_offset = offset;
+        self.matched_enum_slots.retain(|slot| *slot < offset);
         self.boxed_mutable_slots.retain(|slot| *slot < offset);
         self.mutable_slots.retain(|slot| *slot < offset);
         self.borrowed_slots.retain(|slot| *slot < offset);
@@ -14416,6 +14418,7 @@ impl<M: Machine> Emitter<M> {
         let site = self.error_site_at(expr.span());
         let outer = std::mem::replace(&mut self.error_site, site);
         self.debug_line(Some(self.error_site.span));
+        let locals = self.next_local_offset;
         let result = if self.computing.is_some() {
             // Nothing in there is a reference to root.
             self.statement_inner(expr)
@@ -14429,6 +14432,19 @@ impl<M: Machine> Emitter<M> {
         } else {
             self.statement_inner(expr)
         };
+        // These declare nothing for the statements after them, so what they
+        // kept in the frame is of no more use. A long program has more of them
+        // than a frame has room for.
+        if matches!(
+            expr,
+            Expr::Call { .. }
+                | Expr::If { .. }
+                | Expr::While { .. }
+                | Expr::Foreach { .. }
+                | Expr::Match { .. }
+        ) {
+            self.release_locals_to(locals);
+        }
         self.error_site = outer;
         self.debug_line(Some(self.error_site.span));
         result
@@ -15309,6 +15325,10 @@ fn emit_program_boxing<M: Machine + Default>(
         }
     }
 
+    let choose_hash_secret = emitter.asm.jump_placeholder();
+    let hash_secret_chosen = emitter.asm.new_label();
+    emitter.asm.bind(hash_secret_chosen);
+
     // Reserved now, sized once the program has been compiled -- see
     // `sub_sp_placeholder`.
     let frame_patch = emitter.asm.sub_sp_placeholder();
@@ -15451,6 +15471,7 @@ fn emit_program_boxing<M: Machine + Default>(
     if let Some(label) = emitter.string_hash_label {
         emitter.emit_string_hash_routine(label);
     }
+    emitter.emit_choose_hash_secret(choose_hash_secret, hash_secret_chosen);
     if let Some(label) = emitter.member_deep_label {
         emitter.emit_member_deep_routine(label);
     }

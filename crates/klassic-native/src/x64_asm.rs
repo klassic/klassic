@@ -1412,6 +1412,13 @@ impl Assembler {
         self.byte(imm);
     }
 
+    pub(crate) fn rol_reg_imm8(&mut self, reg: Reg, imm: u8) {
+        self.rex_w(Reg::Rax, reg);
+        self.byte(0xc1);
+        self.modrm(0, reg as u8);
+        self.byte(imm);
+    }
+
     pub(crate) fn shl_reg_imm8(&mut self, reg: Reg, imm: u8) {
         self.rex_w(Reg::Rax, reg);
         self.byte(0xc1);

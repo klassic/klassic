@@ -110,7 +110,7 @@ impl<M: Machine> Emitter<M> {
 
     /// Make `call` with the `count` arguments on the stack, and drop them and
     /// the link saved below them.
-    fn emit_net_call(&mut self, call: NetCall, count: usize) {
+    pub(super) fn emit_net_call(&mut self, call: NetCall, count: usize) {
         // An exchange takes no longer than any other instruction.
         let threads = self.thread_routines().filter(|_| call != NetCall::Swap);
         if let Some(threads) = threads {

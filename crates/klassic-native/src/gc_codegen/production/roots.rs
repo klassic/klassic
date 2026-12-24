@@ -146,13 +146,31 @@ pub(super) fn emit_roots<E: PortableAsm>(
     pop_all(a, &saved);
     a.ret();
     a.bind_text_label(reserve);
-    // Only the main thread's cells grow by RESERVE; another thread has a
-    // fixed array, and running off its end is a stack overflow.
+    // Only the main thread's cells grow by RESERVE. Another thread has an
+    // array of its own with a cell for every word of its stack.
     if a.mutator_uses_tls() {
         super::lea_rt(a, R::V1, super::RT_THREADS);
         a.load_mutator_word(R::V2, R::V3, 0, TH_SELF);
         a.cmp_reg_reg(R::V1, R::V2);
-        a.jcc_label(C::NotEqual, l.fail);
+        if let Some(commit) = l.mutators.as_ref().and_then(|hooks| hooks.commit_cells) {
+            let main = a.create_text_label();
+            a.jcc_label(C::Equal, main);
+            push_all(a, &[R::V0, R::V7]);
+            a.load_mutator_word(R::V7, R::V3, d(RT_CELL_LIMIT), TH_LIMIT);
+            a.mov_imm64(R::V1, super::threads::CELLS_STEP as u64);
+            a.call_label(commit);
+            a.test_reg_reg(R::V0, R::V0);
+            a.jcc_label(C::Equal, l.oom);
+            a.add_reg_imm32(R::V7, super::threads::CELLS_STEP);
+            a.store_mutator_word(R::V3, d(RT_CELL_LIMIT), TH_LIMIT, R::V7);
+            pop_all(a, &[R::V0, R::V7]);
+            a.load_mutator_word(R::V1, R::V3, d(RT_CELL_TOP), TH_TOP);
+            a.add_reg_imm32(R::V1, d(size_of::<RootCell>()));
+            a.jmp_label(have);
+            a.bind_text_label(main);
+        } else {
+            a.jcc_label(C::NotEqual, l.fail);
+        }
     }
     super::threads::ADOPT_SLOT.store(a, R::V0);
     let others = [R::V6, R::V7, R::V8, R::V9, R::V10, R::V11];

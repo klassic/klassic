@@ -47,7 +47,8 @@ println(sumTo(1000000, 0))   // 500000500000
 ```
 
 Other recursion uses stack for every step, and stops with
-`klassic: stack overflow` when it runs out.
+`klassic: stack overflow` when it runs out, unless an
+[`attempt`](../reference/stdlib-modules.md#recovering-from-errors) receives that.
 
 A run-time error names its place and the calls that led there, the innermost
 first:

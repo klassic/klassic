@@ -1,3 +1,21 @@
+/// `print!` of the standard library panics when whoever reads the output has
+/// stopped, as in `klassic doc src | head`. The commands go on without a
+/// reader: what they write to files and their exit status still count.
+macro_rules! print {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stdout(), $($text)*);
+    }};
+}
+
+/// Like `print!`, with the end of the line.
+macro_rules! println {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($text)*);
+    }};
+}
+
 mod cli;
 mod coverage;
 mod doc;

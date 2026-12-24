@@ -68,7 +68,7 @@ const _: () = assert!(GC_MARK_WORKLIST_LEN == 1 << 22);
 /// used. Sized to comfortably exceed the C-call-stack frame count, so a
 /// deep recursion trips the stack-overflow probe (a clean diagnostic)
 /// before this cap.
-pub const GC_SHADOW_STACK_LEN: usize = 262144;
+pub const GC_SHADOW_STACK_LEN: usize = 1 << 20;
 
 /// Total bytes for the single mmap backing the GC's runtime tables: the
 /// shadow stack (the sole root source) and the mark worklist.

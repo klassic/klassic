@@ -266,6 +266,14 @@ impl<M: Machine> Emitter<M> {
         let Some(RecoverRoutines { enter, raise }) = self.recover else {
             return;
         };
+        if self.uses_attempt {
+            // The frames that used up the stack are given up here.
+            let receiver = self.asm.new_label();
+            let report = self.asm.set_overflow_receiver(receiver);
+            self.asm.bind(receiver);
+            self.emit_raise_text("stack overflow");
+            self.asm.branch(report, BranchKind::Unconditional);
+        }
         // enter: x0 = the record. Returns 0, and once more, with 1 and the
         // message in x1, when something inside fails.
         self.asm.bind(enter);

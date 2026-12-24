@@ -41,6 +41,7 @@ pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool)
     let mut order = Order {
         used: &used,
         waiting: HashMap::new(),
+        names: HashMap::new(),
         positions: Vec::with_capacity(expressions.len()),
     };
     let declares_type = |expression: &Expr| {
@@ -61,6 +62,7 @@ pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool)
             // the next one.
             Expr::DefDecl { name, .. } if declared[name.as_str()] == 1 && !is_bound(name) => {
                 order.waiting.insert(name, position);
+                order.names.insert(position, name);
                 continue;
             }
             // From here on the name means something else.
@@ -103,6 +105,8 @@ struct Order<'a> {
     used: &'a [HashSet<String>],
     /// The functions passed by and not checked yet.
     waiting: HashMap<&'a str, usize>,
+    /// Their names by their positions.
+    names: HashMap<usize, &'a str>,
     positions: Vec<usize>,
 }
 
@@ -117,9 +121,8 @@ impl Order<'_> {
     }
 
     fn check(&mut self, position: usize) {
-        let before = self.waiting.len();
-        self.waiting.retain(|_, waiting| *waiting != position);
-        if self.waiting.len() < before {
+        if let Some(name) = self.names.remove(&position) {
+            self.waiting.remove(name);
             self.check_used_by(position);
             self.positions.push(position);
         }

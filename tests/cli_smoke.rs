@@ -5191,6 +5191,7 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
                 | "thread_captures"
                 | "concurrent"
                 | "computing_loops_threads"
+                | "stack_overflow_threads"
                 | "net"
                 | "http"
                 | "tls"
