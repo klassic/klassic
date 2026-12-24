@@ -1,0 +1,20 @@
+// A record of functions written in the program is a value like any other: it
+// can be an element, a part and an argument, also of a lambda that does more.
+val D = record { show: (n: Int) => "i" + n }
+val E = record { show: (n: Int) => "e" + n }
+val both = [D]
+println(both[0].show(1))
+val pick = if(both.size() == 1) D else E
+println(pick.show(2))
+val pair = (D, 3)
+println(pair._1.show(4))
+def keep(d: record { show: (Int) => String }): List<String> = { val s = (x: Int) => d.show(x); [1 2].map(s) }
+println(keep(D))
+val a = Array#fromList([D])
+println(a[0].show(5))
+val L = (d: record { show: ('a) => String }) => {
+  println("made")
+  record { show: (xs: List<'a>) => xs.map((x) => d.show(x)).join(",") }
+}
+def display<'a>(d: record { show: ('a) => String }, x: 'a): Unit = println(d.show(x))
+display(L(D), [1, 2, 3])

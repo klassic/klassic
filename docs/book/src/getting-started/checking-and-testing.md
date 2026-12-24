@@ -79,6 +79,14 @@ fizz.kl
 2 passed, 0 failed
 ```
 
+`--name` runs only the tests that have a text in their name, and builds only the
+files with such a test:
+
+```bash
+klassic test --name fizz
+klassic test --name fizz src/fizz.kl
+```
+
 A test fails when an error stops it, such as an `assert` or
 `assertResult` that does not hold. Its value does not matter, so a test
 has to assert what it expects. The `expect...` functions of
@@ -95,6 +103,46 @@ file. Tests therefore cannot disturb each other's variables, but they do
 share the files they write. Tests can stand next to the functions of a
 module, or in files of their own that import it. In a program that is
 run or built in the usual way, a test is a function that nobody calls.
+
+### Coverage
+
+`--coverage` also says how many of the lines with code the tests have run, and
+which ones they have not:
+
+```text
+$ klassic test --coverage
+fizz_test.kl
+  ok    multiples_of_three_are_fizz
+1 passed, 0 failed
+
+Lines run by the tests:
+  fizz.kl: 1 of 3 (33%), not 5-8
+  1 of 3 (33%)
+```
+
+Lines behind `partly` have run, but not everything in them, such as one side of an
+`if`. The tests themselves do not count. A file that no test imports is
+listed as `in no test`. Programs built this way are slower.
+
+## Documentation
+
+`klassic doc` describes modules in Markdown. It takes the declarations that a
+module does not keep [private](../tour/modules.md), and the comments right above
+them:
+
+```bash
+klassic doc src/fizz.kl
+klassic doc -o doc src
+```
+
+The first prints the description. The second writes a file for each module below
+`src`, and `index.md` with a list of them. A file that does not begin with
+`module` is passed over.
+
+A comment is Markdown itself, so names of types belong between backquotes. What
+stands above the first declaration and is separated from it by an empty line is
+about the module. For a function that leaves out types, the type the compiler
+found is shown below it.
 
 ## Laying out
 

@@ -4,10 +4,11 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use klassic_native::NativeCompilerConfig;
+use klassic_native::{COVERAGE_VARIABLE, NativeCompilerConfig};
 use klassic_span::SourceFile;
 use klassic_syntax::{Expr, format::format_source, parse_source};
 
+use crate::coverage::Coverage;
 use crate::{TemporaryExecutable, compile_and_report, read_program, user_modules_for};
 
 /// Tells a program built by `klassic test` which of its tests to run.
@@ -26,37 +27,60 @@ pub fn check(paths: &[PathBuf], config: NativeCompilerConfig) -> Result<(), u8> 
     if failed { Err(1) } else { Ok(()) }
 }
 
-/// Run the `@test` functions of `paths`, each in a process of its own.
-pub fn test(paths: &[PathBuf], config: NativeCompilerConfig, args: &[String]) -> Result<(), u8> {
+/// Run the `@test` functions of `paths`, each in a process of its own: all, or
+/// those with `wanted` in their name. With `measure`, say which lines have run.
+pub fn test(
+    paths: &[PathBuf],
+    wanted: Option<&str>,
+    measure: bool,
+    config: NativeCompilerConfig,
+    args: &[String],
+) -> Result<(), u8> {
     let mut passed = 0usize;
     let mut failed = 0usize;
     let mut broken = 0usize;
-    for path in source_files(paths)? {
-        let text = read_program(&path)?;
+    let mut coverage = if measure {
+        Some(Coverage::new()?)
+    } else {
+        None
+    };
+    let files = source_files(paths)?;
+    for path in &files {
+        let path = path.as_path();
+        let text = read_program(path)?;
         if !text.contains("@test") {
             continue;
         }
-        let tests = match test_names(&path, &text) {
-            Some(tests) if tests.is_empty() => continue,
+        let is_wanted = |name: &String| wanted.is_none_or(|wanted| name.contains(wanted));
+        let tests = match test_names(path, &text) {
+            Some(tests) if !tests.iter().any(is_wanted) => continue,
             Some(tests) => tests,
             None => Vec::new(), // Building it reports the syntax error.
         };
         println!("{}", path.display());
-        let Ok(bytes) = build(&path, &with_test_calls(&text, &tests), config) else {
+        // The calls of the tests are not in the file.
+        let last_line = text.split('\n').count();
+        let program = with_test_calls(&text, &tests);
+        let built = match &mut coverage {
+            Some(coverage) => coverage.build(path, &program, last_line, config),
+            None => build(path, &program, config),
+        };
+        let Ok(bytes) = built else {
             broken += 1;
             println!("  FAIL  does not compile");
             continue;
         };
         let executable = TemporaryExecutable::write(&bytes)?;
-        // The call of the test is not in the file.
-        let last_line = text.split('\n').count();
         let is_added = |line: &str| {
             line.strip_prefix(&format!("  at {}:", path.display()))
                 .and_then(|place| place.split(':').next()?.parse::<usize>().ok())
                 .is_some_and(|line| line > last_line)
         };
         for (index, name) in tests.iter().enumerate() {
-            match run_test(&executable, index, args)? {
+            if !is_wanted(name) {
+                continue;
+            }
+            match run_test(&executable, index, coverage.as_ref(), args)? {
                 None => {
                     passed += 1;
                     println!("  ok    {name}");
@@ -70,9 +94,15 @@ pub fn test(paths: &[PathBuf], config: NativeCompilerConfig, args: &[String]) ->
                 }
             }
         }
+        if let Some(coverage) = &mut coverage {
+            coverage.read_hits()?;
+        }
     }
     if passed + failed + broken == 0 {
-        eprintln!("error: no `@test` functions found");
+        match wanted {
+            Some(wanted) => eprintln!("error: no `@test` function has `{wanted}` in its name"),
+            None => eprintln!("error: no `@test` functions found"),
+        }
         return Err(1);
     }
     let mut summary = format!("{passed} passed, {failed} failed");
@@ -81,6 +111,9 @@ pub fn test(paths: &[PathBuf], config: NativeCompilerConfig, args: &[String]) ->
         let _ = write!(summary, ", {broken} {files} not compile");
     }
     println!("{summary}");
+    if let Some(coverage) = coverage {
+        coverage.report(&files);
+    }
     if failed + broken == 0 { Ok(()) } else { Err(1) }
 }
 
@@ -162,9 +195,14 @@ fn with_test_calls(text: &str, tests: &[String]) -> String {
 fn run_test(
     executable: &TemporaryExecutable,
     index: usize,
+    coverage: Option<&Coverage>,
     args: &[String],
 ) -> Result<Option<String>, u8> {
-    let output = Command::new(&executable.0)
+    let mut command = Command::new(&executable.0);
+    if let Some(coverage) = coverage {
+        command.env(COVERAGE_VARIABLE, coverage.hits_file());
+    }
+    let output = command
         .args(args)
         .env(TEST_VARIABLE, index.to_string())
         .stdin(Stdio::null())
@@ -186,7 +224,7 @@ fn run_test(
 
 /// The files among `paths` and every `.kl` file in the directories among
 /// them, without hidden directories.
-fn source_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, u8> {
+pub fn source_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, u8> {
     let mut files = Vec::new();
     for path in paths {
         if path.is_dir() {

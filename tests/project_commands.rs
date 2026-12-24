@@ -269,6 +269,29 @@ fn test_runs_each_test_on_its_own() {
     assert_eq!(code, Some(0));
     assert_eq!(out, "util/text.kl\n  ok    shouts\n1 passed, 0 failed\n");
 
+    // `broken.kl` has no such test, so it is not built.
+    let (code, out, errors) = project.run(&["test", "--name", "on"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        out.lines()
+            .filter(|line| !line.starts_with("       "))
+            .collect::<Vec<_>>(),
+        [
+            "calc.kl",
+            "  ok    once",
+            "  FAIL  wrong",
+            "  FAIL  goes_on",
+            "1 passed, 2 failed"
+        ]
+    );
+    assert_eq!(errors, "");
+    let (code, _, errors) = project.run(&["test", "--name", "nothing"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        errors,
+        "error: no `@test` function has `nothing` in its name\n"
+    );
+
     let (code, _, errors) = project.run(&["test", "other.kl"]);
     assert_eq!(code, Some(1));
     assert_eq!(errors, "error: no `@test` functions found\n");
@@ -276,6 +299,145 @@ fn test_runs_each_test_on_its_own() {
     // Outside `klassic test` a test is a function that nobody calls.
     let (code, out, _) = project.run(&["calc.kl"]);
     assert_eq!((code, out.as_str()), (Some(0), ""));
+}
+
+#[test]
+fn coverage_names_the_lines_no_test_runs() {
+    let project = Project::new(
+        "coverage",
+        &[
+            (
+                "util/calc.kl",
+                "module util.calc\n\n\
+                 def fizz(n: Int): String =\n\
+                 \x20 if(n % 3 == 0) \"Fizz\"\n\
+                 \x20 else if(n % 5 == 0) \"Buzz\"\n\
+                 \x20 else toString(n)\n\n\
+                 def never(x: Int): Int = {\n\
+                 \x20 val y = x + 1\n\n\
+                 \x20 y * 2\n\
+                 }\n\n\
+                 def total(xs: List<Int>): Int = {\n\
+                 \x20 mutable sum = 0\n\
+                 \x20 foreach(x in xs) {\n\
+                 \x20   if(x < 0) return -1\n\
+                 \x20   sum += x\n\
+                 \x20 }\n\
+                 \x20 sum\n\
+                 }\n",
+            ),
+            (
+                "a.kl",
+                "import util.calc\n\
+                 @test def adds() = assertResult(6)(total([1 2 3]))\n\
+                 @test def fails() = { fizz(3); println(head(tail([1]))) }\n",
+            ),
+            (
+                "b.kl",
+                "import util.calc\n\
+                 def own(): String = fizz(4)\n\
+                 @test def numbers() = assertResult(\"4\")(own())\n",
+            ),
+            ("script.kl", "println(1)\n"),
+        ],
+    );
+    let report = |args: &[&str]| {
+        let (_, out, errors) = project.run(args);
+        let (_, report) = out.split_once("Lines run by the tests:\n").expect(&errors);
+        report.to_owned()
+    };
+    // What ran before an error counts, and so does what another file's tests
+    // ran.
+    assert_eq!(
+        report(&["test", "--coverage"]),
+        "\x20 b.kl: 1 of 1 (100%)\n\
+         \x20 util/calc.kl: 6 of 10 (60%), not 9-11, partly 5, 17\n\
+         \x20 7 of 11 (63%)\n\
+         \x20 script.kl: in no test\n"
+    );
+    assert_eq!(
+        report(&["test", "--name", "adds", "--coverage", "a.kl"]),
+        "\x20 util/calc.kl: 4 of 10 (40%), not 4-11, partly 17\n\
+         \x20 4 of 10 (40%)\n"
+    );
+}
+
+#[test]
+fn doc_describes_modules() {
+    let project = Project::new(
+        "doc",
+        &[
+            (
+                "geo.kl",
+                "module geo.shapes\n\
+                 // Shapes in the plane. No curves.\n\
+                 import util.text\n\n\
+                 // Not about `Point`.\n\n\
+                 // A place.\n\
+                 record Point { x: Int; y: Int }\n\n\
+                 private def hidden(x) = x\n\
+                 // How far, `scale` times.\n\
+                 @deprecated(\"use `far`\")\n\
+                 def distance(a: #Point, scale: Int = 1): Int = (a.x + a.y) * scale\n\n\
+                 def add(x, y) = x + y\n\
+                 val origin = #Point(0, 0)\n\
+                 @test def adds() = assertResult(3)(add(1, 2))\n\
+                 extension <a>(this: List<a>) {\n\
+                 \x20 // The second one.\n\
+                 \x20 def second() = head(tail(this))\n\
+                 }\n",
+            ),
+            ("util/text.kl", TEXT_MODULE),
+            ("util/mark.kl", MARK_MODULE),
+            ("program.kl", "// No module.\nprintln(1)\n"),
+            ("broken/a.kl", "module a\ndef f( = 1\n"),
+        ],
+    );
+    let (code, out, errors) = project.run(&["doc", "geo.kl", "program.kl"]);
+    assert_eq!((code, errors.as_str()), (Some(0), ""));
+    assert_eq!(
+        out,
+        "# geo.shapes\n\n\
+         Shapes in the plane. No curves.\n\n\
+         Not about `Point`.\n\n\
+         ## Types\n\n\
+         ### Point\n\n\
+         ```klassic\nrecord Point { x: Int; y: Int }\n```\n\n\
+         A place.\n\n\
+         ## Values\n\n\
+         ### origin\n\n\
+         ```klassic\nval origin: #Point\n```\n\n\
+         ## Functions\n\n\
+         ### distance\n\n\
+         ```klassic\ndef distance(a: #Point, scale: Int = 1): Int\n```\n\n\
+         How far, `scale` times.\n\n\
+         **Deprecated**: use `far`\n\n\
+         ### add\n\n\
+         ```klassic\ndef add(x, y)\n// ('a, 'a) => 'a\n```\n\n\
+         ## Methods of `List<a>`\n\n\
+         ### second\n\n\
+         ```klassic\ndef second()\n// () => a\n```\n\n\
+         The second one.\n"
+    );
+
+    let (code, out, errors) = project.run(&["doc", "-o", "out/api", "util", "geo.kl"]);
+    assert_eq!((code, out.as_str(), errors.as_str()), (Some(0), "", ""));
+    let read = |name: &str| fs::read_to_string(project.path().join("out/api").join(name));
+    assert_eq!(
+        read("index.md").expect("an index"),
+        "# Modules\n\n\
+         - [geo.shapes](geo.shapes.md): Shapes in the plane.\n\
+         - [util.mark](util.mark.md)\n\
+         - [util.text](util.text.md)\n"
+    );
+    assert!(read("util.mark.md").is_ok_and(|text| text.contains("def marked(s: String): String")));
+
+    let (code, _, errors) = project.run(&["doc", "program.kl"]);
+    assert_eq!(code, Some(1));
+    assert!(errors.starts_with("error: no modules found"), "{errors}");
+    let (code, _, errors) = project.run(&["doc", "broken"]);
+    assert_eq!(code, Some(1));
+    assert!(errors.starts_with("broken/a.kl:2:"), "{errors}");
 }
 
 #[test]

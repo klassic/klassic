@@ -56,6 +56,8 @@ otherwise.
 - `match` has to cover every combination of the fields of a variant.
 - `Array` is the name of mutable arrays, not one for an enum of a program.
 - `foreach` over something that cannot be walked is an error.
+- `abs(x)` has the type of `x`, and `FileInput#open(path, f)` the type of what `f`
+  answers. Both used to pass for a value of any type.
 
 ### Library
 
@@ -90,7 +92,8 @@ otherwise.
   `std.tls`, `std.concurrent`, `std.gui`, and `extern` for shared libraries of
   the system. The cryptography under `https` is written in Klassic and has not
   been audited.
-- **Tools:** `klassic check`, `klassic test`, `klassic fmt`, `klassic lsp` with
+- **Tools:** `klassic check`, `klassic test` (`--name` picks tests, `--coverage` names
+  the lines they do not run), `klassic fmt`, `klassic doc`, `klassic lsp` with
   an extension for Visual Studio Code, and packages with `klassic.toml` and
   `klassic fetch`.
 - **Messages:** compile errors show the line, name both types and suggest names;
@@ -99,8 +102,13 @@ otherwise.
 - **Targets:** Linux on arm64. Programs for Linux carry the names and lines that
   `gdb` needs.
 
+- **Speed:** loops that only compute, without calls or new objects, keep their
+  variables in registers. Loops over arrays run up to three times as fast.
+
 ## Fixed
 
+- `[Show_Int]`, `(p, 3)` or `Array#fromList([p])` did not build where the name
+  was a `val` with a `record { ... }` of nothing but functions.
 - `cleanup` clauses also run when a run-time error ends the program. They used to
   run only inside `attempt`.
 - `-int8(-128)` was 128, and a large `Long` was not always rounded to the nearest
@@ -124,7 +132,7 @@ otherwise.
   #Node<a>? }`, and refused some records with a field of type `a?`.
 - Some programs with recursive functions, or with `unzip`, kept the compiler busy
   for ever or did not build.
-- `_ + 1` works inside `match`.
+- `_ + 1` works inside `match`, and `long(abs(i))` builds.
 - Many programs with type classes did not build: those with instances for generic
   enums, records and tuples, such as `instance Show<Option<'a>> where Show<'a>`,
   with instances that call themselves, and with functions that reach a class

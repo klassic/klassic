@@ -12,11 +12,12 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 What someone who has to answer for a program needs from its language, most
 useful first.
 
-1. **Speed of plain loops.** Integer loops take about twice, loops over arrays
-   of `Double` about 9 times as long as C compiled with `-O1`: every variable
-   lives in memory, and each access to an array looks its storage up again.
-2. **Tools**: documentation from comments, choosing tests by name, coverage.
-3. **Debuggers and profilers** on macOS and Windows, and the values of
+1. **Speed of plain loops.** Loops that only compute keep their variables in
+   registers: integer loops take about 1.5 times, loops over arrays of `Double`
+   about 3 times as long as C compiled with `-O1`. A loop that calls a function
+   of the program, or stands inside `attempt` or `cleanup`, still has every
+   variable in memory.
+2. **Debuggers and profilers** on macOS and Windows, and the values of
    variables in them: programs for Linux carry the names of functions and the
    lines of the source.
 

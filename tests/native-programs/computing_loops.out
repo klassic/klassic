@@ -1,0 +1,15 @@
+[111, 118]
+[-1.5, 4.0, -2.5, 8.0]
+[1, 2, 3, 4, 5, 6, 7, 8, 9] [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5]
+[50, 30, 34, 38, 42, 46, 50, 54, 50] [25.5, 29.5, 33.5, 37.5, 41.5, 45.5, 49.5, 53.5, 49.5]
+[341, -7, 5]
+stopped at 3
+Ok(3)
+stopped at 4
+Err(index 4 is out of range for an array of size 4)
+[0, 1, 4, 9]
+Err(index 0 is out of range for an array of size 0)
+Err(integer overflow)
+0.6000000000000001
+[-5, 2, 3]
+[40, 20]

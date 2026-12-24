@@ -48,6 +48,8 @@ mod generator_exits;
 mod generator_ffi;
 #[path = "generator_gc.rs"]
 mod generator_gc;
+#[path = "generator_loops.rs"]
+mod generator_loops;
 #[path = "generator_net.rs"]
 mod generator_net;
 #[path = "generator_recover.rs"]
@@ -76,6 +78,7 @@ use generator_closures::{
 };
 use generator_exits::{ExitFrame, RETURNED};
 use generator_gc::GenRuntime;
+use generator_loops::{ComputingLoop, Home, counted_range, foreach_by_index};
 use generator_recover::RecoverRoutines;
 use generator_tables::{ITEMS, KEYS, VALUES};
 use generator_tail::TailCalls;
@@ -1310,6 +1313,13 @@ struct Emitter<M: Machine> {
     /// What `break`, `continue` and `return` can leave from here, innermost
     /// last.
     exits: Vec<ExitFrame>,
+    /// The loop being compiled, if it only computes, and the slots of the frame
+    /// whose values are in registers meanwhile.
+    computing: Option<ComputingLoop>,
+    homes: HashMap<u32, Home>,
+    /// How many records that receive run-time errors are open around the code
+    /// being compiled.
+    guards: usize,
     /// Membership for elements that are heap values (an enum, a
     /// record). Those compare by *contents*: two separately built `Sm(1)`s
     /// are one value, so the scalar scan -- which compares the boxed word,
@@ -3005,18 +3015,13 @@ impl<M: Machine> Emitter<M> {
         body: &Expr,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        if let Expr::Call {
-            callee, arguments, ..
-        } = iterable
-            && let Expr::Identifier { name, .. } = callee.as_ref()
-            && let [start, end] = arguments.as_slice()
-            && let Some(past_end) = match name.as_str() {
-                "__mod_std_list__range" => Some(Cond::Ge),
-                "__mod_std_list__rangeInclusive" => Some(Cond::Gt),
-                _ => None,
-            }
-        {
+        if let Some((start, end, past_end)) = counted_range(iterable) {
             return self.emit_counting_loop(binding, start, end, past_end, body);
+        }
+        if self.computing.is_some() {
+            let by_index = foreach_by_index(binding, iterable, body, span)
+                .expect("a loop that only computes was surveyed this way");
+            return self.statement_inner(&by_index);
         }
         let walked = match self
             .static_type_under(iterable, &mut Vec::new(), 0)
@@ -3103,8 +3108,15 @@ impl<M: Machine> Emitter<M> {
         past_end: Cond,
         body: &Expr,
     ) -> Result<(), Diagnostic> {
-        let next = self.reserve_locals(24);
-        let (limit, element) = (next + 8, next + 16);
+        // In a loop that only computes, nothing changes the counter that the
+        // body sees, or keeps it for later.
+        let counts_in_place = self.computing.is_some();
+        let (next, limit) = self.counter_slots(binding);
+        let element = if counts_in_place {
+            next
+        } else {
+            self.reserve_locals(8)
+        };
         for (bound, slot) in [(start, next), (end, limit)] {
             match self.present_expression(bound)? {
                 ValueType::Int => self.store_slot(Reg::X0, slot),
@@ -3120,9 +3132,11 @@ impl<M: Machine> Emitter<M> {
         self.load_slot(Reg::X1, limit);
         self.asm.cmp_reg(Reg::X0, Reg::X1);
         self.asm.branch(done, BranchKind::Conditional(past_end));
-        self.store_slot(Reg::X0, element);
-        self.asm.add_reg_imm(Reg::X0, Reg::X0, 1);
-        self.store_slot(Reg::X0, next);
+        if !counts_in_place {
+            self.store_slot(Reg::X0, element);
+            self.asm.add_reg_imm(Reg::X0, Reg::X0, 1);
+            self.store_slot(Reg::X0, next);
+        }
         self.push_binding_scopes();
         self.scope_root_counts.push(0);
         self.scopes
@@ -3133,6 +3147,11 @@ impl<M: Machine> Emitter<M> {
         self.pop_binding_scopes();
         let roots = self.scope_root_counts.pop().expect("emitter root scope");
         self.drop_frame_roots(roots);
+        if counts_in_place {
+            self.load_slot(Reg::X0, next);
+            self.asm.add_reg_imm(Reg::X0, Reg::X0, 1);
+            self.store_slot(Reg::X0, next);
+        }
         self.asm.branch(loop_start, BranchKind::Unconditional);
         self.asm.bind(done);
         Ok(())
@@ -3366,6 +3385,8 @@ impl<M: Machine> Emitter<M> {
     /// prologue's reservation can be patched to the real size.
     fn reserve_locals(&mut self, bytes: u32) -> u32 {
         let offset = self.next_local_offset;
+        self.homes
+            .retain(|slot, _| !(offset..offset + bytes).contains(slot));
         self.next_local_offset += bytes;
         self.max_local_offset = self.max_local_offset.max(self.next_local_offset);
         offset
@@ -4106,6 +4127,11 @@ impl<M: Machine> Emitter<M> {
                         return self.emit_inline_lambda_call(index, &with_receiver, *span);
                     }
                     return self.emit_inline_lambda_call(index, arguments, *span);
+                }
+                if let Expr::FieldAccess { target, field, .. } = callee.as_ref()
+                    && let Some(builtin) = self.array_method(target, field, arguments, *span)
+                {
+                    return self.expression(&builtin);
                 }
                 if let Expr::FieldAccess { target, field, .. } = callee.as_ref() {
                     let mut all = Vec::with_capacity(arguments.len() + 1);
@@ -4903,6 +4929,10 @@ impl<M: Machine> Emitter<M> {
             return Ok(ValueType::Bool);
         }
 
+        if let Some(ty) = self.binary_of_registers(lhs, op, rhs)? {
+            return Ok(ty);
+        }
+
         // A literal, or an integer that nothing assigns, is as good read after
         // the right operand, and then needs no stack slot meanwhile.
         let simple_lhs = match lhs {
@@ -4939,9 +4969,8 @@ impl<M: Machine> Emitter<M> {
         let root_lhs = is_heap_pointer(lhs_ty);
         if root_lhs {
             self.push_rooted(Reg::X0);
-        } else if !simple_lhs {
-            self.asm.push(Reg::X0);
         }
+        let waiting = (!root_lhs && !simple_lhs).then(|| self.emit_wait(Reg::X0));
         let mut rhs_ty = self.expression(rhs)?;
         // `"n=" + 42` and `"ok=" + true`: appending to a string converts the
         // right operand, the way the evaluator and the x86-64 backend do. The
@@ -4970,8 +4999,10 @@ impl<M: Machine> Emitter<M> {
                 let (slot, _) = self.lookup(name).expect("found above");
                 self.load_slot(Reg::X0, slot);
             }
-            _ if root_lhs => self.pop_rooted(Reg::X0),
-            _ => self.asm.pop(Reg::X0),
+            _ => match waiting {
+                Some(waiting) => self.emit_take_back(waiting, Reg::X0),
+                None => self.pop_rooted(Reg::X0),
+            },
         }
         // `42 + "px"` converts the left operand the same way.
         if text && (lhs_ty != ValueType::Str || may_answer_null(lhs)) {
@@ -5127,7 +5158,7 @@ impl<M: Machine> Emitter<M> {
             Expr::Bool { value, .. } => self.asm.mov_imm64(register, u64::from(*value)),
             Expr::Identifier { name, .. } => {
                 let (slot, _) = self.lookup(name).expect("a plain operand has a slot");
-                self.asm.load_local(register, slot);
+                self.load_slot(register, slot);
             }
             _ => unreachable!("not a plain operand"),
         }
@@ -6167,6 +6198,11 @@ impl<M: Machine> Emitter<M> {
     /// `ldr reg, [x29, #offset]`, through the RootCell when the slot is a
     /// rooted generational temporary. Preserves every other register.
     fn load_slot(&mut self, reg: Reg, offset: u32) {
+        match self.homes.get(&offset) {
+            Some(Home::Word(home)) => return self.asm.mov_reg(reg, *home),
+            Some(Home::Double(home)) => return self.asm.fmov_x_from_d(reg, *home),
+            None => {}
+        }
         self.asm.load_local(reg, offset);
         if self.temp_cells.contains(&offset) {
             self.emit_cell_value(reg);
@@ -6176,6 +6212,11 @@ impl<M: Machine> Emitter<M> {
     /// `str reg, [x29, #offset]`, through the RootCell when the slot is a
     /// rooted generational temporary. Preserves every register.
     fn store_slot(&mut self, reg: Reg, offset: u32) {
+        match self.homes.get(&offset) {
+            Some(Home::Word(home)) => return self.asm.mov_reg(*home, reg),
+            Some(Home::Double(home)) => return self.asm.fmov_d_from_x(*home, reg),
+            None => {}
+        }
         if !self.temp_cells.contains(&offset) {
             self.asm.store_local(reg, offset);
             return;
@@ -11996,6 +12037,7 @@ impl<M: Machine> Emitter<M> {
                     "__peekByte" | "__peekWord" | "__eventQueue" | "__eventCallback"
                     | "__messageCallback" => return Some(ValueType::Int),
                     "__net" => return Some(ValueType::Int),
+                    "__firstTime" => return Some(ValueType::Bool),
                     "__pokeByte" | "__pokeWord" | "__pokeText" => return Some(ValueType::Unit),
                     "__stringAt" | "__bytesAt" => return Some(ValueType::Str),
                     "__handler" => return Some(self.handler_type()),
@@ -14374,7 +14416,12 @@ impl<M: Machine> Emitter<M> {
         let site = self.error_site_at(expr.span());
         let outer = std::mem::replace(&mut self.error_site, site);
         self.debug_line(Some(self.error_site.span));
-        let result = if matches!(
+        let result = if self.computing.is_some() {
+            // Nothing in there is a reference to root.
+            self.statement_inner(expr)
+        } else if let Some(done) = self.computing_loop(expr).transpose() {
+            done
+        } else if matches!(
             expr,
             Expr::If { .. } | Expr::While { .. } | Expr::ExitTarget { .. }
         ) {
@@ -14613,7 +14660,18 @@ impl<M: Machine> Emitter<M> {
                 if boxed {
                     self.emit_box_binding(ty);
                 }
-                let offset = self.store_scoped_value(is_heap_pointer(ty) || boxed);
+                let in_register = if is_boxed_scalar(ty) && !boxed {
+                    self.slot_in_register(name, ty)
+                } else {
+                    None
+                };
+                let offset = match in_register {
+                    Some(slot) => {
+                        self.store_slot(Reg::X0, slot);
+                        slot
+                    }
+                    None => self.store_scoped_value(is_heap_pointer(ty) || boxed),
+                };
                 self.bind_local(name, ty, offset);
                 self.bind_global(name, ty, offset);
                 if boxed {
@@ -14627,6 +14685,11 @@ impl<M: Machine> Emitter<M> {
                 let Some((offset, expected)) = self.lookup(name) else {
                     return Err(unsupported(*span, &format!("assignment to `{name}`")));
                 };
+                if let Some(Home::Double(home)) = self.homes.get(&offset).copied()
+                    && self.is_double(value)
+                {
+                    return self.double_into(value, home);
+                }
                 let ty = self.expression(value)?;
                 let ty = self.unbox_nullable_for(ty, expected);
                 // A slot typed for everything assigned to it accepts a value

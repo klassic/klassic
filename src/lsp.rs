@@ -16,6 +16,7 @@ use klassic_syntax::format::format_source;
 use klassic_syntax::names::{Name, NameKind, Names, Word, close_brackets, names_of};
 use klassic_types::{TypeNote, builtin_names};
 
+use crate::doc::comment_above;
 use crate::json::Json;
 use crate::modules::find_modules;
 use crate::{STDLIB_PRELUDE, find_user_modules, strip_shebang};
@@ -579,8 +580,8 @@ fn hover(document: &Document, offset: usize) -> Option<Json> {
         }
     };
     let comment = match (own, &imported) {
-        (Some(name), _) => comment_above(document.text(), name),
-        (None, Some(imported)) => comment_above(imported.source.text(), &imported.name),
+        (Some(name), _) => comment_of(document.text(), name),
+        (None, Some(imported)) => comment_of(imported.source.text(), &imported.name),
         _ => String::new(),
     };
     if !comment.is_empty() {
@@ -633,27 +634,13 @@ fn type_of<'a>(
         .map(|note| note.ty.as_str())
 }
 
-/// The comment lines right above a declaration.
-fn comment_above(text: &str, name: &Name) -> String {
+/// The comment above a declaration.
+fn comment_of(text: &str, name: &Name) -> String {
     // Those are about the function or the record.
     if matches!(name.kind, NameKind::Parameter | NameKind::Field) {
         return String::new();
     }
-    let start = text[..name.declaration.start]
-        .rfind('\n')
-        .map_or(0, |end| end + 1);
-    let mut lines: Vec<&str> = text[..start]
-        .lines()
-        .rev()
-        .map(str::trim)
-        .skip_while(|line| line.starts_with('@'))
-        .map_while(|line| line.strip_prefix("//"))
-        // A rule between sections.
-        .take_while(|line| !line.trim_start().starts_with("---"))
-        .map(|line| line.strip_prefix(' ').unwrap_or(line))
-        .collect();
-    lines.reverse();
-    lines.join("\n")
+    comment_above(text, name.declaration.start)
 }
 
 /// The declaration of `word` in a module the document imports.

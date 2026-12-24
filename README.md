@@ -93,6 +93,7 @@ klassic --target windows-x86_64 build program.kl -o out.exe
 klassic check src                  # report mistakes without running anything
 klassic test                       # run the @test functions in this directory
 klassic fmt src                    # lay out the source files in the standard way
+klassic doc -o doc src             # describe the modules in Markdown
 klassic fetch                      # bring the packages named in klassic.toml here
 klassic lsp                        # language server, started by your editor
 klassic targets                    # target matrix

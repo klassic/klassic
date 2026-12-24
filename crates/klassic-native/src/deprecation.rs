@@ -36,9 +36,11 @@ fn declared(expr: &Expr) -> (HashMap<String, String>, HashMap<String, String>) {
     let mut methods = HashMap::new();
     for item in top_level(expr) {
         match item {
+            // `klassic test` calls the tests, and nobody can change that call.
             Expr::DefDecl {
                 name,
                 deprecated: Some(message),
+                test: false,
                 ..
             } => {
                 free.insert(name.clone(), message.clone());

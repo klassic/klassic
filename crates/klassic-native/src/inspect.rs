@@ -29,7 +29,7 @@ pub fn find_problems(
 ) -> Vec<Problem> {
     let (source, view) = bundle(name, prelude_text, user_text, user_modules);
     let mut found = Vec::new();
-    if let Err(error) = compile_internal(source, view, user_modules, config, &mut found) {
+    if let Err(error) = compile_internal(source, view, user_modules, config, &mut found, None) {
         found.push(error);
     }
     found.iter().flat_map(problems_of).collect()

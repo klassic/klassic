@@ -608,6 +608,7 @@ pub fn compile_source_to_elf(
 
 mod arguments;
 mod builtin_helpers;
+mod coverage;
 mod debug_info;
 mod deprecation;
 mod divide_by_constant;
@@ -640,6 +641,7 @@ mod record_copies;
 mod source_view;
 mod type_names;
 mod windows_system;
+pub use coverage::{COVERAGE_VARIABLE, Probe};
 pub use inspect::{Problem, find_problems, notes_for};
 use source_view::UserSourceView;
 mod elf;
@@ -668,7 +670,7 @@ pub fn compile_source_for_target(
 ) -> Result<Vec<u8>, NativeCompileError> {
     let source = SourceFile::new(name, text);
     let user_view = UserSourceView::new(source.clone(), 0);
-    compile_and_warn(source, user_view, &[], config).map(|(bytes, _)| bytes)
+    compile_and_warn(source, user_view, &[], config, None).map(|(bytes, _)| bytes)
 }
 
 /// Compile `user_text` as if `prelude_text` were prepended in front of it.
@@ -755,7 +757,23 @@ pub fn compile_source_with_prelude_and_modules_for_target(
     config: NativeCompilerConfig,
 ) -> Result<Vec<u8>, NativeCompileError> {
     let (source, user_view) = bundle(name, prelude_text, user_text, user_modules);
-    compile_and_warn(source, user_view, user_modules, config).map(|(bytes, _)| bytes)
+    compile_and_warn(source, user_view, user_modules, config, None).map(|(bytes, _)| bytes)
+}
+
+/// Like `compile_source_with_prelude_and_modules_for_target`, but the program
+/// notes which of the returned probes it passes: see `COVERAGE_VARIABLE`.
+#[allow(clippy::result_large_err)]
+pub fn compile_with_coverage(
+    name: &str,
+    prelude_text: &str,
+    user_text: &str,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+) -> Result<(Vec<u8>, Vec<Probe>), NativeCompileError> {
+    let (source, user_view) = bundle(name, prelude_text, user_text, user_modules);
+    let mut probes = Vec::new();
+    compile_and_warn(source, user_view, user_modules, config, Some(&mut probes))
+        .map(|(bytes, _)| (bytes, probes))
 }
 
 /// Like `compile_source_with_prelude_and_modules_for_target`, but also
@@ -772,7 +790,7 @@ pub fn compile_source_with_prelude_and_modules_typed(
     config: NativeCompilerConfig,
 ) -> Result<(Vec<u8>, String), NativeCompileError> {
     let (source, user_view) = bundle(name, prelude_text, user_text, user_modules);
-    compile_and_warn(source, user_view, user_modules, config)
+    compile_and_warn(source, user_view, user_modules, config, None)
         .map(|(bytes, ty)| (bytes, ty.unwrap_or_else(|| "Unit".to_owned())))
 }
 
@@ -854,9 +872,17 @@ fn compile_and_warn(
     user_view: UserSourceView,
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
+    probes: Option<&mut Vec<Probe>>,
 ) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
     let mut warnings = Vec::new();
-    let result = compile_internal(source, user_view, user_modules, config, &mut warnings);
+    let result = compile_internal(
+        source,
+        user_view,
+        user_modules,
+        config,
+        &mut warnings,
+        probes,
+    );
     if config.deny_warnings && result.is_ok() && !warnings.is_empty() {
         let mut denied = warnings.remove(0);
         denied.diagnostic.severity = klassic_span::Severity::Error;
@@ -907,7 +933,7 @@ fn resolve_program(
         extension_clashes::reject_clashes(&expr, view)?;
     }
     let expr = own_names::rename_own_builtins(expr, prelude_offset..source.text().len());
-    let expr = record_copies::declare_copies(expr, source.text().len());
+    let expr = record_copies::declare_copies(expr, view.end());
     arguments::arrange_arguments(expr).and_then(arrange_method_calls)
 }
 
@@ -918,9 +944,10 @@ fn compile_internal(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
     warnings: &mut Vec<NativeCompileError>,
+    probes: Option<&mut Vec<Probe>>,
 ) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
     klassic_types::as_new_program(|| {
-        compile_new_program(source, user_view, user_modules, config, warnings)
+        compile_new_program(source, user_view, user_modules, config, warnings, probes)
     })
 }
 
@@ -931,6 +958,7 @@ fn compile_new_program(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
     warnings: &mut Vec<NativeCompileError>,
+    probes: Option<&mut Vec<Probe>>,
 ) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
     if config.gc_large_pages != GcLargePages::Off
         && (!config.gc_generational || config.target != NativeTarget::LinuxX86_64)
@@ -989,9 +1017,12 @@ fn compile_new_program(
             NativeCompileError::with_view(source.clone(), user_view.clone(), warning)
         }),
     );
-    let expr = resolved.map_err(|diagnostic| {
+    let mut expr = resolved.map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
+    if let Some(probes) = probes {
+        *probes = coverage::add_probes(&mut expr, &user_view);
+    }
     let mut final_type = None;
     let expr = if config.print_final_value {
         final_type = Some(
@@ -1534,7 +1565,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
         }
         Expr::DefDecl {
             deprecated: _,
-            test: _,
+            test,
             name,
             type_params,
             constraints,
@@ -1556,7 +1587,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &HashSet<String>) 
             }
             Expr::DefDecl {
                 deprecated: None,
-                test: false,
+                test,
                 name: mangled,
                 type_params,
                 constraints,
@@ -1821,7 +1852,7 @@ fn rename_method(
     match method {
         Expr::DefDecl {
             deprecated: _,
-            test: _,
+            test,
             name,
             type_params,
             constraints,
@@ -1840,7 +1871,7 @@ fn rename_method(
             }
             Expr::DefDecl {
                 deprecated: None,
-                test: false,
+                test,
                 name,
                 type_params,
                 constraints,

@@ -38,6 +38,8 @@ takes the same path:
    like a builtin. `arguments.rs` puts named arguments in order and fills in
    default values; for methods, `arrange_method_calls` in `klassic-types` does
    it by the type of the receiver.
+   For `klassic test --coverage`, `coverage.rs` then puts a probe in front of
+   every statement and body a user wrote, as ordinary code.
 4. The checker runs on the whole program. `check_order.rs` has it check a
    function when something first needs its type.
 5. `monomorphize.rs` makes a copy of each recursive generic function per
@@ -100,6 +102,13 @@ The generator's parts:
   exit drops the frame's roots and the frame, and is written after the
   function, when both are known. A call with more than eight arguments, or
   whose result is represented differently from the caller's, stays a call.
+- `generator_loops.rs`: loops that only compute. A loop without calls and
+  allocations keeps the variables it uses most in registers, and looks up the
+  storage of an array it does not replace once, in front of the loop. Nothing in
+  such a loop can move an object except the wait for the collector in programs
+  with threads, so those programs look the storage up at each access; the wait
+  keeps the registers. A loop whose variables an `attempt` or `cleanup` around it
+  could see after a run-time error is compiled the ordinary way.
 - `generator_exits.rs`: `break`, `continue` and `return`. The parser wraps what
   an exit leaves in an `ExitTarget`, which notes the stack pointer and the top
   of the roots in the frame; an exit goes back to both and jumps to the
