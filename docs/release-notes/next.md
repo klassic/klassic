@@ -93,7 +93,7 @@ otherwise.
   errors as values with `attempt`.
 - **Library:** `std.array`, `std.bytes`, `std.encoding`, `std.hash`, `std.regex`,
   `std.format`, `std.zone`, `std.random`, `std.csv`, `std.net`, `std.http`,
-  `std.tls`, `std.concurrent`, `std.decimal`, `std.log`, `std.compress`, `std.gui`, and `extern` for shared libraries of
+  `std.tls`, `std.concurrent`, `std.decimal`, `std.log`, `std.compress`, `std.postgres`, `std.signal`, `std.gui`, and `extern` for shared libraries of
   the system. The cryptography under `https` is written in Klassic and has not
   been audited.
 - **Tools:** `klassic check`, `klassic test` (`--name` picks tests, `--coverage` names
@@ -198,3 +198,5 @@ otherwise.
   error; it answered with a message that was null. A thread that recursed deeply
   ended the program with "runtime invariant violated". `parse` of `std.json`
   refuses a text nested more than 1000 levels deep, which used up the stack.
+- On x86-64, a program with threads did not notice that a file could not be
+  written, for example because the disk was full.

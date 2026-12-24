@@ -1,0 +1,45 @@
+[a b]
+0
+2
+1
+[id, name, price, at, ok, raw, x]
+1 x'; drop table t; -- 猫 false
+12.50 1769819400125 true [0, 255] 1.0e300
+[id, name, price, at, ok, raw, x]
+2 null true
+[id, name, price, at, ok, raw, x]
+3 null true
+PostgreSQL: duplicate key value violates unique constraint "t_pkey". Key (id)=(1) already exists. (SQLSTATE 23505) / 23505
+PostgreSQL: syntax error at or near "selec" (SQLSTATE 42601)
+PostgreSQL: bind message supplies 0 parameters, but prepared statement "" requires 1 (SQLSTATE 08P01)
+PostgreSQL: invalid input syntax for type integer: "a" (SQLSTATE 22P02)
+PostgreSQL: the result has no column b, only a
+PostgreSQL: the column a is null
+PostgreSQL: copying from the program is not supported
+PostgreSQL: copying to the program is not supported
+ok
+PostgreSQL: cannot insert multiple commands into a prepared statement (SQLSTATE 42601)
+1
+7
+stop
+PostgreSQL: the transaction was rolled back, since a statement in it had failed
+PostgreSQL: a transaction is open already
+3
+20000100000
+PostgreSQL: the connection is in use; another thread, or a statement inside `each`, needs one of its own
+enough
+5000000
+PostgreSQL: the connection is closed
+[2, 4, 6, 8, 10, 12, 14, 16]
+PostgreSQL: the server closed the connection
+5
+[1, 1, 1, 1]
+PostgreSQL: the pool is closed
+true
+nobody this system trusts vouches for the certificate of the server
+PostgreSQL: password authentication failed for user "app" (SQLSTATE 28P01)
+PostgreSQL: the server asks for a password
+PostgreSQL: database "nope" does not exist (SQLSTATE 3D000)
+old
+PostgreSQL: password authentication failed for user "old" (SQLSTATE 28P01)
+PostgreSQL: an address starts with postgres://
