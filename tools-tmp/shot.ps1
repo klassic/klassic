@@ -19,6 +19,7 @@ public static class Shot {
   [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(byte[] i);
   [DllImport("user32.dll")] static extern int DisplayConfigSetDeviceInfo(byte[] i);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, int f, IntPtr e);
   public static string Dense(bool most) {
     uint p, m; GetDisplayConfigBufferSizes(2, out p, out m);
     byte[] ps = new byte[72 * p], ms = new byte[64 * m];
@@ -85,6 +86,8 @@ foreach ($run in $runs) {
 
 $p = Start-Process ".\note.exe" -PassThru
 Start-Sleep -Seconds 4
-$r = New-Object Shot+R; $r.L = 960; $r.T = 540; $r.Rt = 1920; $r.B = 1080
+[Shot]::keybd_event(0x5B,0,0,0); [Shot]::keybd_event(0x4E,0,0,0); [Shot]::keybd_event(0x4E,0,2,0); [Shot]::keybd_event(0x5B,0,2,0)
+Start-Sleep -Seconds 3
+$r = New-Object Shot+R; $r.L = 960; $r.T = 0; $r.Rt = 1920; $r.B = 1080
 Take "note" $r
 Stop-Process $p
