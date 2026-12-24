@@ -29,6 +29,12 @@
   connections.
 - **Library:** `std.property`, tests with values made at random that say what the
   smallest example is for which they fail; `std.benchmark`, for measuring speed.
+- **Library:** `zone("Europe/Berlin")` in `std.zone` gives a time zone by its name on
+  every system, Windows included, and `zoneNames()` says which there are.
+- **Library:** `std.statistics`: mean, median, quantiles, deviation, correlation, a line
+  through points, histograms. `generator(seed)` in `std.random` makes whole numbers of
+  any range, values of a bell curve and other distributions, and shuffles and samples
+  lists.
 - **Library:** `std.uuid`; `std.password`, for storing passwords; `std.jwt`, for
   signed tokens; `std.archive`, zip and tar files; `std.bigint`,
   whole numbers of any size; `std.date`, days of the calendar and lengths of time.
@@ -82,6 +88,7 @@
 
 ## Fixed
 
+- `sin`, `exp`, `log` and the like can be used in modules of the standard library.
 - A program could crash when a closure kept a function that had been made in the
   program, and some `mutable` elsewhere had the same name as the variable of it.
 - On Windows every program took 2.2 GB from the system at its start, however

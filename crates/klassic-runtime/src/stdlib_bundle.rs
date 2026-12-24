@@ -27,6 +27,8 @@ const STD_XML_SOURCE: &str = include_str!("../../../stdlib/std/xml.kl");
 const STD_WEBSOCKET_SOURCE: &str = include_str!("../../../stdlib/std/websocket.kl");
 const STD_PROPERTY_SOURCE: &str = include_str!("../../../stdlib/std/property.kl");
 const STD_BENCHMARK_SOURCE: &str = include_str!("../../../stdlib/std/benchmark.kl");
+const STD_ZONE_DATA_SOURCE: &str = include_str!("../../../stdlib/std/zone_data.kl");
+const STD_STATISTICS_SOURCE: &str = include_str!("../../../stdlib/std/statistics.kl");
 const STD_WORKERS_SOURCE: &str = include_str!("../../../stdlib/std/workers.kl");
 const STD_UUID_SOURCE: &str = include_str!("../../../stdlib/std/uuid.kl");
 const STD_PASSWORD_SOURCE: &str = include_str!("../../../stdlib/std/password.kl");
@@ -215,6 +217,16 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.benchmark",
         diagnostic_name: "<stdlib std.benchmark>",
         source: STD_BENCHMARK_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.zone_data",
+        diagnostic_name: "<stdlib std.zone_data>",
+        source: STD_ZONE_DATA_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.statistics",
+        diagnostic_name: "<stdlib std.statistics>",
+        source: STD_STATISTICS_SOURCE,
     },
     EmbeddedModule {
         path: "std.workers",

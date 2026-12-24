@@ -1038,6 +1038,38 @@ again; without a seed they are others each time. `runs = 1000` tries more.
 Good things to test this way: that reading gives back what was written, that a quick
 way and a simple way agree, that an order or a sum holds whatever comes in.
 
+## std.statistics
+
+What many numbers have in common. The values are a `List<Double>`:
+
+```klassic
+import std.statistics
+
+val waits = [2.5, 3.25, 5.5, 11.25, 11.75, 5.5]
+println(mean(waits))             // 6.625
+println(median(waits))           // 5.5
+println(quantile(waits, 0.9))    // 11.5: nine in ten are not above it
+println(summary(waits).deviation > 3.96)   // true
+val line = linearFit([1.0, 2.0, 3.0], [5.0, 7.0, 9.0])
+println(line.at(10.0))           // 23.0
+```
+
+| Function | |
+|--------|--------|
+| `total(xs)`, `mean(xs)` | the sum without the errors that adding up one by one makes, and the average |
+| `median(xs)`, `quantile(xs, part)` | the middle value, and the one that `part` (0.0 to 1.0) of them are not above |
+| `variance(xs)`, `standardDeviation(xs)` | how far values are from the mean, for a sample; `populationVariance(xs)` if there are no others |
+| `modes(xs)` | the values that come up most often, of any type |
+| `summary(xs)` | a record with `count`, `mean`, `deviation`, `least`, `quarter`, `median`, `threeQuarters`, `most` |
+| `covariance(xs, ys)`, `correlation(xs, ys)` | how much two lists change together |
+| `linearFit(xs, ys)` | the line nearest to the points: `slope`, `intercept`, `correlation`, and `at(x)` |
+| `histogram(xs, bins = 10)` | how many values are in each of `bins` ranges: `from`, `to`, `count` |
+
+Too few values for an answer are a run-time error. For values that are too many to
+keep, `val r = running()` takes them one by one with `r.note(x)`, and answers
+`r.count()`, `r.mean()`, `r.variance()`, `r.standardDeviation()`, `r.least()` and
+`r.most()` at any time.
+
 ## std.benchmark
 
 How long something takes:
@@ -1411,12 +1443,37 @@ that [std.json](#stdjson) can read.
 
 ## std.random
 
-Deterministic pseudo-random numbers over `Int`, using Park-Miller's
-minimal standard generator (`state * 48271 mod 2^31 - 1`). You keep
-the state yourself: `seed` makes one from any `Int`, `next` advances
-it, and `below` / `between` / `chance` read a value from a state
-without advancing it. The same seed always gives the same sequence,
-on every backend. It is not meant for cryptography.
+Random numbers for simulations, games and tests:
+
+```klassic
+import std.random.{generator, newGenerator}
+
+val dice = generator(42L)          // the same values in every run
+println(dice.int(1, 6) <= 6)       // true: 1 and 6 can both come up
+println(dice.double() < 1.0)       // true
+println(size(dice.sample(["a", "b", "c"], 2)))   // 2
+val other = newGenerator()         // other values in every run
+println(other.normal(170.0, 10.0) > 0.0)         // true
+```
+
+| Method | |
+|--------|--------|
+| `g.int(lo, hi)`, `g.long(lo, hi)` | a whole number from `lo` to `hi`, all of them alike |
+| `g.double(lo = 0.0, hi = 1.0)` | from `lo` up to, but without, `hi` |
+| `g.boolean(chance = 0.5)` | true with this probability |
+| `g.normal(mean = 0.0, deviation = 1.0)` | a value of a bell curve |
+| `g.exponential(mean = 1.0)`, `g.poisson(mean)` | how long until something happens, and how often it does |
+| `g.oneOf(xs)`, `g.weighted([("a", 3.0), ("b", 1.0)])` | one of these values, or one by its weight |
+| `g.shuffle(xs)`, `g.sample(xs, count)` | all values in another order, or `count` of them |
+| `g.bits()`, `g.fork()` | 64 random bits; another generator, for another thread |
+
+A generator belongs to one thread. The numbers are those of xoshiro256++, the same on
+every system. They are not meant for secrets: for those there is `randomBytes(count)`
+in `std.crypto`.
+
+A smaller one keeps no state of its own. `seed` makes a state from any `Int`, `next`
+the one after it, and `below`, `between` and `chance` read a value from it
+(`state * 48271 mod 2^31 - 1`, by Park and Miller):
 
 ```klassic
 import std.random.{seed, next, below, between, chance, skip, seedFromTime}
@@ -1688,7 +1745,7 @@ import std.time.{nowMillis, parseIso}
 val here = localZone()
 println(here.format(nowMillis(), "%Y-%m-%d %H:%M"))   // the time on the wall
 
-val berlin = ruleZone("CET-1CEST,M3.5.0,M10.5.0/3")
+val berlin = zone("Europe/Berlin")
 val start = parseIso("2026-07-01T09:00:00+09:00")
 println(berlin.formatIso(start))                // 2026-07-01T02:00:00.000+02:00
 println(berlin.date(start).hour)                // 2
@@ -1698,6 +1755,7 @@ println(berlin.millisOf(2026, 7, 1, 2) == start) // true
 | Zone | |
 |--------|--------|
 | `localZone()` | what the computer is set to; on Linux and macOS the variable `TZ` can name another (`TZ=Asia/Tokyo`) |
+| `zone(name)` | `zone("Asia/Tokyo")`: a name of the time zone database |
 | `utcZone()`, `fixedZone(seconds)` | always the same offset |
 | `ruleZone(rule)` | a rule as POSIX writes them |
 | `zoneFromFile(path)` | a file of the time zone database, such as those in `/usr/share/zoneinfo` |
@@ -1710,6 +1768,10 @@ println(berlin.millisOf(2026, 7, 1, 2) == start) // true
 | `z.format(millis, pattern)` | text; see below |
 | `z.parse(text, pattern)` | the reverse of `format`; text that does not fit is an error |
 | `z.formatIso(millis)` | `2026-01-31T12:00:00.000+09:00` |
+
+`zone(name)` reads the files that Linux and macOS keep up to date; where there is none,
+as on Windows, it takes the database that comes with Klassic. `zoneNames()` lists the
+names. One that does not exist is a run-time error.
 
 A pattern may hold `%Y` `%m` `%d` `%H` `%M` `%S`, `%L` (milliseconds), `%z`
 (offset), `%a` `%A` (day of the week, short and long), `%b` `%B` (name of the

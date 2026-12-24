@@ -1,0 +1,16 @@
+// Time zones by name, from the system or from the library.
+import std.result.{attempt}
+import std.time.{millisOf}
+import std.zone
+
+foreach(name in ["Asia/Tokyo", "Europe/Berlin", "America/New_York", "Asia/Kathmandu", "Australia/Lord_Howe", "US/Pacific", "Etc/GMT+5", "UTC"]) {
+  val there = zone(name)
+  println(name + " " + there.format(millisOf(2024, 1, 15, 12, 0, 0), "%H:%M %z") + ", " + there.format(millisOf(2024, 7, 15, 12, 0, 0), "%H:%M %z") + ", " + there.format(millisOf(1950, 7, 15, 12, 0, 0), "%H:%M %z"))
+}
+println(zone("Europe/Berlin").format(millisOf(2050, 7, 15, 12, 0, 0), "%Y-%m-%d %H:%M"))
+
+val names = zoneNames()
+println(size(names) > 500)
+println(contains("#{names}", "Europe/Paris"))
+println(head(names))
+foreach(wrong in ["Europe/Atlantis", "", "../passwd", "/etc/passwd", "Europe"]) println(attempt(() => zone(wrong).offsetAt(0L)))

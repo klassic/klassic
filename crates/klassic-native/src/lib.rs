@@ -724,6 +724,40 @@ pub fn compile_source_with_prelude_for_target(
     compile_source_with_prelude_and_modules_for_target(name, prelude_text, user_text, &[], config)
 }
 
+/// The program, its modules, and what they import from the standard library.
+/// The imports are read from the lines, since nothing is parsed yet: one found
+/// in a comment only adds functions that nothing reaches.
+fn texts_of_program<'a>(user_text: &'a str, user_modules: &'a [UserModuleSource]) -> Vec<&'a str> {
+    let mut texts = vec![user_text];
+    texts.extend(user_modules.iter().map(|module| module.source.as_str()));
+    let mut seen = HashSet::default();
+    let mut next = 0;
+    while next < texts.len() {
+        for line in texts[next].lines() {
+            let Some(imported) = line.trim_start().strip_prefix("import ") else {
+                continue;
+            };
+            let path = imported
+                .trim_start()
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+                .next()
+                .unwrap_or_default();
+            // `std.math.sin` names a member of `std.math`.
+            let module = path.trim_end_matches('.');
+            let outer = module.rsplit_once('.').map_or("", |(outer, _)| outer);
+            for path in [module, outer] {
+                if let Some(source) = stdlib_module_source(path)
+                    && seen.insert(path)
+                {
+                    texts.push(source);
+                }
+            }
+        }
+        next += 1;
+    }
+    texts
+}
+
 /// The text the compiler works on, and where the user's program is in it.
 fn bundle(
     name: &str,
@@ -738,18 +772,11 @@ fn bundle(
     }
     // Builtins with no hand-emitted lowering, written in Klassic instead.
     bundled.push_str(builtin_helpers::HELPERS);
-    if builtin_helpers::uses_math(user_text)
-        || user_modules
-            .iter()
-            .any(|module| builtin_helpers::uses_math(&module.source))
-    {
+    let texts = texts_of_program(user_text, user_modules);
+    if texts.iter().any(|text| builtin_helpers::uses_math(text)) {
         bundled.push_str(builtin_helpers::MATH_HELPERS);
     }
-    if builtin_helpers::uses_matches(user_text)
-        || user_modules
-            .iter()
-            .any(|module| builtin_helpers::uses_matches(&module.source))
-    {
+    if texts.iter().any(|text| builtin_helpers::uses_matches(text)) {
         bundled.push_str(builtin_helpers::MATCHES_HELPER);
     }
     if !prelude_text.ends_with('\n') {

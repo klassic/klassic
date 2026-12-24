@@ -1,7 +1,12 @@
 module std.zone
 
+import std.bytes.{textOf}
+import std.compress.{inflate}
+import std.encoding.{fromBase64}
 import std.result.{attempt}
+import std.sorting.{sortArray}
 import std.time.{toDate, millisOf, weekday, timeFloorDiv, timePad2, timePad3, timePad4}
+import std.zone_data.{zoneData}
 
 // Time zones: dates in local time. A point in time stays a `Long` count of
 // milliseconds since the epoch, as in `std.time`; a zone says what the clocks
@@ -215,6 +220,74 @@ def utcZone(): #Zone = fixedZone(0)
 
 // The zone of a POSIX rule: `JST-9`, `CET-1CEST,M3.5.0,M10.5.0/3`.
 def ruleZone(rules: String): #Zone = #Zone(false, Array#empty(), Array#fromList([0]), zoneReadRule(rules))
+
+// The lines of std.zone_data, once something has asked for them, each between two
+// newlines.
+private val zoneLines: Array<String> = Array#new(1, "")
+
+private def zoneBuiltIn(): String = {
+  if(zoneLines[0] == "") zoneLines[0] = "\n" + textOf(inflate(fromBase64(replaceAll(zoneData(), "\n", "")))) + "\n"
+  zoneLines[0]
+}
+
+// The names of all zones that `zone` has with it, in order: `Africa/Abidjan` and so on.
+def zoneNames(): List<String> = {
+  val sorted: Array<String> = Array#empty()
+  foreach(line in split(zoneBuiltIn(), "\n")) if(line != "") {
+    foreach(name in split(String#byteSlice(line, 0, String#byteIndexOf(line, "|")), " ")) sorted.push(name)
+  }
+  sortArray(sorted, (a, b) => a < b)
+  sorted.toList()
+}
+
+private def zoneIsName(name: String): Boolean = {
+  mutable i = 0
+  while(i < String#byteLength(name)) {
+    val c = String#byteAt(name, i)
+    // Letters, digits, and `/_+-`.
+    if(!(65 <= (c & 223) && (c & 223) <= 90 || 48 <= c && c <= 57 || c == 47 || c == 95 || c == 43 || c == 45)) return false
+    i += 1
+  }
+  name != "" && !startsWith(name, "/")
+}
+
+// A number in base 36.
+private def zoneShort(text: String): Long = {
+  val negative = startsWith(text, "-")
+  mutable n = 0L
+  mutable i = if(negative) 1 else 0
+  while(i < String#byteLength(text)) {
+    val c = String#byteAt(text, i)
+    n = n * 36L + long(if(c >= 97) c - 87 else c - 48)
+    i += 1
+  }
+  if(negative) 0L - n else n
+}
+
+// The zone of a name such as `Europe/Berlin`. The time zone files of the system are
+// used where it has them, since those are updated with it. Otherwise it is one of those
+// that came with this library, so that the names are the same everywhere.
+def zone(name: String): #Zone = {
+  if(!zoneIsName(name)) __fail("`#{name}` is not the name of a time zone")
+  val path = "/usr/share/zoneinfo/" + name
+  if(Dir#isFile(path)) return zoneFromFile(path)
+  val text = zoneBuiltIn()
+  mutable at = -1
+  foreach(before in ["\n", " "]) foreach(behind in [" ", "|"]) if(at < 0) at = String#byteIndexOf(text, before + name + behind)
+  if(at < 0) __fail("there is no time zone `#{name}`")
+  val rest = String#byteSlice(text, at + 1, String#byteLength(text))
+  val line = String#byteSlice(rest, 0, String#byteIndexOf(rest, "\n"))
+  val words = Array#fromList(split(String#byteSlice(line, String#byteIndexOf(line, "|") + 1, String#byteLength(line)), " "))
+  val starts: Array<Long> = Array#empty()
+  val offsets = Array#fromList([int(zoneShort(words[1]))])
+  mutable i = 2
+  while(i < words.size()) {
+    starts.push(zoneShort(words[i]) + (if(starts.size() == 0) 0L else starts[starts.size() - 1]))
+    offsets.push(int(zoneShort(words[i + 1])))
+    i += 2
+  }
+  #Zone(false, starts, offsets, zoneReadRule(words[0]))
+}
 
 // The zone the computer is set to. On Linux and macOS the environment variable
 // `TZ` can name another one, as for other programs.

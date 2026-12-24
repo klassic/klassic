@@ -357,7 +357,7 @@ When adding syntax or semantics:
   `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
   `std.set`, `std.time`, `std.json`, `std.toml`, `std.yaml`,
   `std.xml`, `std.path`, `std.cli`, `std.dir`, `std.env`,
-  `std.file`, `std.process`, `std.signal`, `std.test`, `std.property`, `std.benchmark`, `std.bytes`, `std.encoding`, `std.hash`,
+  `std.file`, `std.process`, `std.signal`, `std.test`, `std.property`, `std.benchmark`, `std.random`, `std.statistics`, `std.bytes`, `std.encoding`, `std.hash`,
   `std.zone`, `std.date`, `std.format`, `std.decimal`, `std.bigint`, `std.log`, `std.compress`, `std.archive`, `std.concurrent` (tasks, locks, channels), `std.workers`, `std.regex` (the builtin
   `matches` uses it as well), `std.gui`
   (one source per operating system under `stdlib/std/gui/`), `std.net` (likewise,
