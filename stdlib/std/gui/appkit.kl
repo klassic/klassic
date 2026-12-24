@@ -93,7 +93,8 @@ private mutable guiToldBody = 0L
 private mutable guiMarkOffset = 0L
 private mutable guiViewOffset = 0L
 private mutable guiBar = 0L
-private mutable guiEditMenu = 0L
+// The entry with the standard menu for editing.
+private mutable guiEditEntry = 0L
 // Which window's menus are in the bar, or -1.
 private mutable guiBarOf = -1
 // Above 0 while `backendStep` hands out events, and whether it sleeps.
@@ -325,14 +326,16 @@ private def guiStandardMenus(target: Long): Unit = {
   guiSet(guiStandard(program, guiSay("Hide Others", "ほかを非表示"), "hideOtherApplications:", "h", 0L), "setKeyEquivalentModifierMask:", 1572864L)
   guiMenuLine(program)
   guiStandard(program, guiSay("Quit ", "") + guiProgramName + guiSay("", "を終了"), "leave:", "q", target)
-  guiEditMenu = guiBarMenu(guiSay("Edit", "編集"))
-  guiStandard(guiEditMenu, guiSay("Undo", "取り消す"), "undo:", "z", 0L)
-  guiStandard(guiEditMenu, guiSay("Redo", "やり直す"), "redo:", "Z", 0L)
-  guiMenuLine(guiEditMenu)
-  guiStandard(guiEditMenu, guiSay("Cut", "カット"), "cut:", "x", 0L)
-  guiStandard(guiEditMenu, guiSay("Copy", "コピー"), "copy:", "c", 0L)
-  guiStandard(guiEditMenu, guiSay("Paste", "ペースト"), "paste:", "v", 0L)
-  guiStandard(guiEditMenu, guiSay("Select All", "すべてを選択"), "selectAll:", "a", 0L)
+  val edit = guiBarMenu(guiSay("Edit", "編集"))
+  // `guiShowBar` takes it out of the bar and puts it back.
+  guiEditEntry = guiGet(sendA(guiBar, selector("itemAtIndex:"), 1L), "retain")
+  guiStandard(edit, guiSay("Undo", "取り消す"), "undo:", "z", 0L)
+  guiStandard(edit, guiSay("Redo", "やり直す"), "redo:", "Z", 0L)
+  guiMenuLine(edit)
+  guiStandard(edit, guiSay("Cut", "カット"), "cut:", "x", 0L)
+  guiStandard(edit, guiSay("Copy", "コピー"), "copy:", "c", 0L)
+  guiStandard(edit, guiSay("Paste", "ペースト"), "paste:", "v", 0L)
+  guiStandard(edit, guiSay("Select All", "すべてを選択"), "selectAll:", "a", 0L)
   val windows = guiBarMenu(guiSay("Window", "ウインドウ"))
   guiStandard(windows, guiSay("Minimize", "しまう"), "performMiniaturize:", "m", 0L)
   guiStandard(windows, guiSay("Zoom", "拡大／縮小"), "performZoom:", "", 0L)
@@ -1561,7 +1564,7 @@ private def guiShowBar(id: Int): Unit = {
   }
   if(!own) {
     // After the first of the program's menus, which is the one for files.
-    sendAA(guiBar, selector("insertItem:atIndex:"), guiEditMenu, if(from >= 0) 2L else 1L)
+    sendAA(guiBar, selector("insertItem:atIndex:"), guiEditEntry, if(from >= 0) 2L else 1L)
   }
   poolPop(pool)
 }

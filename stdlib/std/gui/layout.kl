@@ -369,7 +369,7 @@ private def guiHeight(id: Int, width: Int, least: Boolean): Int = {
   } else if(kind >= guiLabelKind) {
     guiMeasured(id)
     val natural = if(kind == guiLabelKind && numbers[pWrap] == 1) backendWrapped(id, width)
-      else if(least && guiGrowsTall(id)) 60
+      else if(least && guiGrowsTall(id)) (if(kind == guiSpacerKind) 0 else 60)
       else numbers[pNaturalTall]
     guiMost(natural, numbers[pLeastTall])
   } else {

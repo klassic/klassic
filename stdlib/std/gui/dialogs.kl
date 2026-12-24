@@ -347,3 +347,8 @@ def setDate(picker: Widget, date: String): Unit = {
   guiTexts[id][tText] = guiCheckDate(date)
   backendSetText(id)
 }
+
+extension (this: Widget) {
+  def date(): String = date(this)
+  def setDate(date: String): Unit = setDate(this, date)
+}

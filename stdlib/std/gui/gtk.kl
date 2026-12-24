@@ -40,6 +40,7 @@ extern "libgtk-3.so.0" def gtkWidgetGetAllocatedHeight(widget: Long): Int = "gtk
 extern "libgtk-3.so.0" def gtkWidgetShow(widget: Long): Unit = "gtk_widget_show"
 extern "libgtk-3.so.0" def gtkWidgetShowAll(widget: Long): Unit = "gtk_widget_show_all"
 extern "libgtk-3.so.0" def gtkWidgetHide(widget: Long): Unit = "gtk_widget_hide"
+extern "libgtk-3.so.0" def gtkWidgetGetVisible(widget: Long): Int = "gtk_widget_get_visible"
 extern "libgtk-3.so.0" def gtkWidgetDestroy(widget: Long): Unit = "gtk_widget_destroy"
 extern "libgtk-3.so.0" def gtkWidgetRealize(widget: Long): Unit = "gtk_widget_realize"
 extern "libgtk-3.so.0" def gtkWidgetSetSensitive(widget: Long, sensitive: Int): Unit = "gtk_widget_set_sensitive"
@@ -101,6 +102,7 @@ extern "libgtk-3.so.0" def gtkSeparatorNew(orientation: Int): Long = "gtk_separa
 extern "libgtk-3.so.0" def gtkFrameNew(title: Long): Long = "gtk_frame_new"
 extern "libgtk-3.so.0" def gtkFrameSetLabel(frame: Long, title: String): Unit = "gtk_frame_set_label"
 extern "libgtk-3.so.0" def gtkEventBoxNew(): Long = "gtk_event_box_new"
+extern "libgtk-3.so.0" def gtkEventBoxSetVisibleWindow(box: Long, visible: Int): Unit = "gtk_event_box_set_visible_window"
 extern "libgtk-3.so.0" def gtkScrolledWindowNew(horizontal: Long, vertical: Long): Long = "gtk_scrolled_window_new"
 extern "libgtk-3.so.0" def gtkScrolledWindowSetPolicy(window: Long, horizontal: Int, vertical: Int): Unit = "gtk_scrolled_window_set_policy"
 extern "libgtk-3.so.0" def gtkScrolledWindowSetShadowType(window: Long, kind: Int): Unit = "gtk_scrolled_window_set_shadow_type"
@@ -654,7 +656,9 @@ private def backendMake(id: Int): Unit = {
   } else if(kind == guiTreeKind) {
     guiMakeTree(id)
   } else if(kind == guiCanvasKind || kind == guiImageKind) {
-    val area = gtkDrawingAreaNew()
+    // Without a window of its own: GTK paints such windows below the cards.
+    val area = gtkEventBoxNew()
+    gtkEventBoxSetVisibleWindow(area, 0)
     // Moving, pressing, releasing, keys, leaving, focus and scrolling
     gtkWidgetAddEvents(area, 4 + 256 + 512 + 1024 + 2048 + 8192 + 16384 + 2097152 + 8388608)
     guiInsert(id, area, area)
@@ -786,8 +790,16 @@ private def backendMeasure(id: Int): Unit = {
   val kind = numbers[pKind]
   val frame = guiLongs[id][hFrame]
   if(kind != guiCanvasKind && kind != guiImageKind && frame != 0L) {
+    // GTK says that a hidden widget needs no room.
+    val hidden = gtkWidgetGetVisible(frame) == 0
+    if(hidden) {
+      gtkWidgetShow(frame)
+    }
     gtkWidgetSetSizeRequest(frame, -1, -1)
     gtkWidgetGetPreferredSize(frame, 0L, guiScratch)
+    if(hidden) {
+      gtkWidgetHide(frame)
+    }
     val wide = guiInt32(guiScratch)
     val tall = guiInt32(guiScratch + 4L)
     numbers[pNaturalWide] = if(kind == guiTextFieldKind) 160

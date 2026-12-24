@@ -1,0 +1,270 @@
+// A program as people use one at work: a table to search and sort, a form that
+// checks what is typed, a page of charts, files, and a question before anything
+// is lost.
+import std.gui
+import std.csv
+import std.file.{readAll, write}
+import std.format.{groupDigits}
+import std.list.{range}
+
+record Expense { date: String; what: String; kind: String; amount: Int }
+
+val kinds = ["Travel", "Meals", "Office", "Software", "Other"]
+val kindColors = ["#2563eb", "#d97706", "#18794e", "#9333ea", "#64748b"]
+val csvFiles = ["CSV files: csv"]
+
+val expenses: Array<#Expense> = Array#fromList([
+  #Expense("2026-10-02", "Train to Osaka", "Travel", 14720)
+  #Expense("2026-10-02", "Lunch with a customer", "Meals", 5400)
+  #Expense("2026-10-15", "Monitor arm", "Office", 12800)
+  #Expense("2026-11-01", "Design tool, a year", "Software", 36000)
+  #Expense("2026-11-09", "Taxi", "Travel", 2380)
+  #Expense("2026-11-20", "Paper and pens", "Office", 1980)
+  #Expense("2026-12-03", "Hotel in Sapporo", "Travel", 18900)
+  #Expense("2026-12-04", "Dinner in Sapporo", "Meals", 8200)
+  #Expense("2026-12-18", "Year-end gift", "Other", 4500)
+])
+// The places in `expenses` of the rows that the table shows.
+val shown: Array<Int> = Array#empty()
+mutable path: String? = null
+mutable changed = false
+
+// ---- the window
+
+val win = window("Expenses", 860, 600)
+
+val file = menu(win, "File")
+menuItem(file, "Open...", () => open(), "Ctrl+O")
+menuItem(file, "Save", () => { save(); () }, "Ctrl+S")
+menuItem(file, "Save as...", () => { saveAs(); () }, "Ctrl+Shift+S")
+menuSeparator(file)
+menuItem(file, "Close", () => leave(), "Ctrl+W")
+val edit = menu(win, "Edit")
+menuItem(edit, "Add...", () => add(), "Ctrl+N")
+val changeItem = menuItem(edit, "Change...", () => change(), "Ctrl+E")
+val deleteItem = menuItem(edit, "Delete", () => remove(), "Ctrl+Backspace")
+val view = menu(win, "View")
+menuCheck(view, "Dark", isDark(), (on) => { setTheme(if(on) "dark" else "light"); draw() }, "Ctrl+D")
+
+val bar = toolbar(win)
+button(bar, "Add", () => add()).icon("add").tooltip("Add an expense")
+val changeButton = button(bar, "Change", () => change()).icon("edit")
+val deleteButton = button(bar, "Delete", () => remove()).icon("delete")
+spacer(bar)
+val search = textField(bar, "", (words) => refresh()).placeholder("Search").width(220)
+shortcut(win, "Ctrl+F", () => focus(search))
+
+val status = statusBar(win)
+val book = tabs(win)
+val listPage = page(book, "List")
+val list = table(listPage, ["Date", "Description", "Kind", "Amount"], (row) => enable())
+setColumnWidths(list, [110, 0, 120, 120])
+alignRight(list, 3)
+onActivate(list, (row) => change())
+val more = contextMenu(list)
+menuItem(more, "Change...", () => change())
+menuItem(more, "Delete", () => remove())
+
+val chartPage = page(book, "Charts")
+val figures = row(chartPage)
+val totalCard = card(figures).grow()
+label(totalCard, "Total").color("muted")
+val totalShown = heading(totalCard, "")
+val largestCard = card(figures).grow()
+label(largestCard, "Largest").color("muted")
+val largestShown = heading(largestCard, "")
+val charts = card(chartPage).grow()
+val chart = canvas(charts, 460, 260).grow()
+onResize(chart, (width, height) => draw())
+
+// ---- what it shows
+
+def yen(amount: Int): String = "¥" + groupDigits(amount.toString())
+
+def refresh(): Unit = {
+  val wanted = toLowerCase(text(search))
+  while(shown.size() > 0) { shown.pop() }
+  mutable at = 0
+  while(at < expenses.size()) {
+    val e = expenses[at]
+    if(wanted == "" || contains(toLowerCase(e.what + " " + e.kind + " " + e.date), wanted)) {
+      shown.push(at)
+    }
+    at += 1
+  }
+  setRows(list, shown.toList().map((place) => {
+    val e = expenses[place]
+    [e.date, e.what, e.kind, yen(e.amount)]
+  }))
+  enable()
+  draw()
+  setTitle(win, (if(changed) "* " else "") + fileName() + " - Expenses")
+}
+
+def fileName(): String = {
+  val now = path
+  if(now == null) "Untitled" else now.split("/").last()
+}
+
+def enable(): Unit = {
+  val some = selected(list) >= 0
+  foreach(widget in [changeItem, deleteItem, changeButton, deleteButton]) {
+    setEnabled(widget, some)
+  }
+  mutable sum = 0
+  foreach(place in shown) { sum += expenses[place].amount }
+  setText(status, "#{shown.size()} of #{expenses.size()} expenses, together #{yen(sum)}")
+}
+
+def sumOfKind(kind: String): Int = {
+  mutable sum = 0
+  foreach(e in expenses) { if(e.kind == kind) { sum += e.amount } }
+  sum
+}
+
+def draw(): Unit = {
+  val sums = kinds.map((kind) => sumOfKind(kind))
+  val total = sums.foldLeft(0, (a, b) => a + b)
+  setText(totalShown, yen(total))
+  mutable largest: #Expense? = null
+  foreach(e in expenses) {
+    val before = largest
+    if(before == null || e.amount > before.amount) { largest = e }
+  }
+  val most = largest
+  setText(largestShown, if(most == null) "none" else yen(most.amount) + "  " + most.what)
+
+  clear(chart, "card")
+  mutable from = 0.0
+  foreach(at in range(0, kinds.size())) {
+    val y = 40 + at * 30
+    val share = if(total == 0) 0.0 else double(sums[at]) / double(total)
+    fillSlice(chart, 130, 130, 100, from, from + share * 360.0, kindColors[at], 60)
+    from += share * 360.0
+    fillOval(chart, 280, y + 3, 12, 12, kindColors[at])
+    drawText(chart, 302, y, kinds[at], 10, "text")
+    val percent = "#{int(share * 100.0 + 0.5)} %"
+    drawText(chart, 440 - textWidth(percent, 10), y, percent, 10, "muted")
+  }
+}
+
+// ---- what the user does
+
+def touched(): Unit = {
+  changed = true
+  refresh()
+}
+
+// Ask for an expense, beginning with `old`; `null` if the user cancels.
+def ask(title: String, old: #Expense): #Expense? = {
+  val answers: Array<#Expense> = Array#empty()
+  val form = dialog(win, title, 420)
+  val fields = grid(form, 2)
+  label(fields, "Date")
+  val date = datePicker(fields, old.date)
+  label(fields, "Description")
+  val what = textField(fields, old.what).placeholder("What was it for?")
+  label(fields, "Kind")
+  val kind = dropDown(fields, kinds)
+  kind.select(kinds.indexOf(old.kind))
+  label(fields, "Amount")
+  val amount = numberBox(fields, 0, 10000000, old.amount)
+  val buttons = row(form).align("end")
+  button(buttons, "Cancel", () => close(form)).minWidth(90)
+  val good = button(buttons, "OK", () => {
+    val named = trim(what.text()) != ""
+    setError(what, if(named) "" else "Say what it was for")
+    if(named) {
+      answers.push(#Expense(date.date(), trim(what.text()), kinds[kind.selected()], amount.value()))
+      close(form)
+    } else focus(what)
+  }).primary().minWidth(90)
+  onEnter(what, () => click(good))
+  focus(what)
+  showDialog(form)
+  if(answers.size() > 0) answers[0] else null
+}
+
+def add(): Unit = {
+  val made = ask("Add an expense", #Expense("2026-12-24", "", "Other", 0))
+  if(made != null) {
+    expenses.push(made)
+    setText(search, "")
+    touched()
+    select(list, shown.size() - 1)
+    enable()
+  }
+}
+
+def change(): Unit = {
+  val row = selected(list)
+  if(row >= 0) {
+    val made = ask("Change an expense", expenses[shown[row]])
+    if(made != null) {
+      expenses[shown[row]] = made
+      touched()
+    }
+  }
+}
+
+def remove(): Unit = {
+  val row = selected(list)
+  if(row >= 0) {
+    val gone = shown[row]
+    if(confirmDanger(win, "Delete \"#{expenses[gone].what}\"?", "This cannot be undone.", "Delete")) {
+      mutable at = gone
+      while(at + 1 < expenses.size()) {
+        expenses[at] = expenses[at + 1]
+        at += 1
+      }
+      expenses.pop()
+      touched()
+    }
+  }
+}
+
+// ---- files
+
+// Whether what is here may go: it is saved, or the user does not want it.
+def mayGo(): Boolean = !changed || confirm(win, "Leave without saving?", "The changes since the last time would be lost.", "Leave")
+
+def leave(): Unit = if(mayGo()) close(win)
+onClose(win, () => leave())
+
+def open(): Unit = if(mayGo()) openFile(win, csvFiles) match {
+  case Some(chosen) => {
+    val rows = parse(readAll(chosen))
+    val wrong = rows.filter((row) => row.size() != 4 || !String#isInt(row[3]))
+    if(wrong.isEmpty()) {
+      while(expenses.size() > 0) { expenses.pop() }
+      foreach(row in rows) { expenses.push(#Expense(row[0], row[1], row[2], String#parseInt(row[3]))) }
+      path = chosen
+      changed = false
+      refresh()
+    } else {
+      alertError(win, "This file has no expenses in it", "A line should have a date, a description, a kind and an amount, but one is: " + wrong[0].join(","))
+    }
+  }
+  case None => ()
+}
+
+def saveTo(target: String): Unit = {
+  write(target, format(expenses.toList().map((e) => [e.date, e.what, e.kind, e.amount.toString()])))
+  path = target
+  changed = false
+  refresh()
+}
+
+def save(): Unit = {
+  val now = path
+  if(now == null) saveAs() else saveTo(now)
+}
+
+def saveAs(): Unit = saveFile(win, csvFiles, "expenses.csv") match {
+  case Some(chosen) => saveTo(chosen)
+  case None => ()
+}
+
+onFailure((message) => { alertError(win, "That did not work", message) })
+refresh()
+run()

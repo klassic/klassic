@@ -674,3 +674,15 @@ private def guiChosenNode(id: Int, node: Int): Unit = if(guiMuted == 0 && guiInt
   guiInts[id][pValue] = node
   guiRaise(id, aMain)
 }
+
+extension (this: Widget) {
+  def selected(): Int = selected(this)
+  def select(place: Int): Widget = {
+    select(this, place)
+    this
+  }
+  def onSelect(handler: (Int) => Unit): Widget = {
+    onSelect(this, handler)
+    this
+  }
+}

@@ -38,6 +38,7 @@ mod gc_macos;
 mod generator_arrays;
 #[path = "generator_calls.rs"]
 mod generator_calls;
+pub(crate) use generator_calls::GlobalUses;
 #[path = "generator_closures.rs"]
 mod generator_closures;
 #[path = "generator_debug.rs"]
@@ -75,7 +76,7 @@ use crate::debug_info::Frame;
 use crate::divide_by_constant::Reciprocal;
 pub(crate) use asm::Assembler as Arm64;
 use asm::*;
-use generator_calls::{GlobalUses, Hidden, global_name};
+use generator_calls::{Hidden, global_name};
 pub(crate) use generator_closures::function_type_parts;
 use generator_closures::{
     ClosureDef, ClosureSet, OpenFunctions, is_closure_function, merge_closure_sets,

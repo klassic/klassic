@@ -626,6 +626,7 @@ mod gc_layout;
 mod gc_options;
 mod gc_shape;
 mod inspect;
+mod late_bindings;
 mod legacy_gc;
 mod lints;
 mod local_functions;
@@ -1200,6 +1201,12 @@ fn compile_new_program(
     let mut checked = CheckedProgram::check_written(expr).map_err(|failed| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), failed.1)
     })?;
+    // What it cannot say in other words is left to the generator to refuse.
+    if let Some(shared) = late_bindings::share_late(checked.expr())
+        && let Ok(again) = CheckedProgram::check_written(shared)
+    {
+        checked = again;
+    }
     reachable::keep_reachable(&mut checked, prelude_offset);
     // Recursive generic functions get one monomorphic copy per concrete use;
     // the backends cannot expand them at each call site. The sized numeric
