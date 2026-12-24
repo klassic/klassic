@@ -1,31 +1,46 @@
-# Tagging vX.Y.Z builds release binaries — statically-linked Linux
-# binaries for x86_64 and arm64 (musl, so they run on any Linux without a
-# Rust toolchain), macOS binaries for Apple Silicon and Intel, and a
-# Windows x86_64 klassic.exe — and attaches them to a GitHub Release.
-# Keep Cargo.toml's `version` in sync with the tag so
-# `klassic --version` matches the release. The release body comes from
-# docs/release-notes/<tag>.md via the release-notes job (the asset
-# jobs deliberately do not generate notes: with several jobs updating
-# one release, generate_release_notes appended the changelog once per
-# job — v0.3.0's body has it twice).
+# Tagging vX.Y.Z builds the release binaries: statically linked ones for Linux
+# on x86_64 and arm64 (musl, so they run on any Linux), macOS binaries for Apple
+# Silicon and Intel, and a Windows x86_64 klassic.exe.
+#
+# The jobs that build only hand their files on. `publish` runs when all of them
+# have passed their tests, and makes the release in one step: there is never
+# one with some of its files. docs/releasing.md says what to do before tagging;
+# `check` refuses a tag for which that was not done.
 name: Release
 
 on:
   push:
     tags:
       - "v*"
-  # Manual runs build and package without publishing — a dry run to
-  # verify the toolchains before cutting a tag.
+  # A manual run does everything but publish: a dry run before cutting a tag.
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   PACKAGE_VERSION: ${{ github.event_name == 'workflow_dispatch' && 'dry-run' || github.ref_name }}
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare the tag with the version and the release notes
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Cargo.toml has version $version, the tag is $GITHUB_REF_NAME"
+            exit 1
+          fi
+          if [ ! -f "docs/release-notes/$GITHUB_REF_NAME.md" ]; then
+            echo "::error::docs/release-notes/$GITHUB_REF_NAME.md is missing"
+            exit 1
+          fi
+
   release-linux:
+    needs: check
     strategy:
       matrix:
         include:
@@ -66,15 +81,16 @@ jobs:
           "$bundle_dir/klassic" --gc-stress build "$bundle_dir/program.kl" -o "$bundle_dir/program"
           test "$("$bundle_dir/program")" = "42"
 
-      - name: Create release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          files: klassic-*.tar.gz
+          name: release-${{ matrix.target }}
+          path: klassic-*.tar.gz
+          if-no-files-found: error
 
   # macOS: the arm64 runner builds the klassic CLI for both Apple
   # Silicon and Intel. `klassic build` writes arm64 Mach-O directly.
   release-macos:
+    needs: check
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -99,17 +115,20 @@ jobs:
           tar czf "klassic-${PACKAGE_VERSION}-aarch64-apple-darwin.tar.gz" klassic
           cp target/x86_64-apple-darwin/release/klassic klassic
           tar czf "klassic-${PACKAGE_VERSION}-x86_64-apple-darwin.tar.gz" klassic
+          tar xzf "klassic-${PACKAGE_VERSION}-aarch64-apple-darwin.tar.gz"
+          test "$(./klassic -e 'println(42)' | head -1)" = "42"
 
-      - name: Create release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          files: klassic-*.tar.gz
+          name: release-macos
+          path: klassic-*.tar.gz
+          if-no-files-found: error
 
   # Windows: the direct x86_64-pc-windows-msvc PE64 backend needs no
   # external toolchain, so `klassic build` on Windows produces a
   # native .exe out of the box.
   release-windows:
+    needs: check
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -132,13 +151,14 @@ jobs:
           Copy-Item target\x86_64-pc-windows-msvc\release\klassic.exe klassic.exe
           Compress-Archive -Path klassic.exe -DestinationPath "klassic-$env:PACKAGE_VERSION-x86_64-pc-windows-msvc.zip"
 
-      - name: Create release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          files: klassic-*.zip
+          name: release-windows
+          path: klassic-*.zip
+          if-no-files-found: error
 
   release-vscode:
+    needs: check
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -153,24 +173,59 @@ jobs:
           npm test
           npm run package -- --out klassic-vscode.vsix
 
-      - name: Create release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-vscode
+          path: editors/vscode/klassic-vscode.vsix
+          if-no-files-found: error
+
+  publish:
+    needs: [release-linux, release-macos, release-windows, release-vscode]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # For the attestation of where the files come from.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: assets
+          merge-multiple: true
+
+      - name: Write the checksums
+        run: |
+          cd assets
+          sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+          cat SHA256SUMS
+          # Five computers, the extension of the editor, and the checksums.
+          test "$(ls | wc -l)" = 7
+
+      - name: Install from the files the way a user does
+        run: |
+          # The files of a dry run are not named after a tag.
+          mirror="$RUNNER_TEMP/files/v999.0.0"
+          mkdir -p "$mirror"
+          cp "assets/klassic-$PACKAGE_VERSION-x86_64-unknown-linux-musl.tar.gz" \
+            "$mirror/klassic-v999.0.0-x86_64-unknown-linux-musl.tar.gz"
+          (cd "$mirror" && sha256sum -- *.tar.gz > SHA256SUMS)
+          KLASSIC_VERSION=v999.0.0 KLASSIC_DOWNLOAD_URL="file://$RUNNER_TEMP/files" \
+            KLASSIC_HOME="$RUNNER_TEMP/klassic" sh install.sh
+
+      - name: Attest where the files come from
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: assets/*
+
+      - name: Publish
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: editors/vscode/klassic-vscode.vsix
-
-  # Sets the curated release body exactly once, after every asset job
-  # has attached its files. Cutting a release therefore requires
-  # docs/release-notes/<tag>.md to exist — write it before tagging.
-  release-notes:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: [release-linux, release-macos, release-windows, release-vscode]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set release body
-        uses: softprops/action-gh-release@v2
-        with:
+          files: assets/*
+          fail_on_unmatched_files: true
           body_path: docs/release-notes/${{ github.ref_name }}.md

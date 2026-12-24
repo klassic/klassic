@@ -24,6 +24,7 @@ mod lsp;
 mod modules;
 mod packages;
 mod project;
+mod versions;
 
 use std::fs;
 use std::io::{self, Write};
@@ -197,7 +198,37 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         gc_generational: command.config.gc_generational,
         print_final_value: false,
     };
-    match command.action {
+    let action = match command.action {
+        RunAction::BuildProject { output } => {
+            let program = main_program()?;
+            let output = match output {
+                Some(output) => output,
+                None => {
+                    let mut output = program.executable;
+                    if let Some(directory) = output.parent()
+                        && let Err(error) = fs::create_dir_all(directory)
+                    {
+                        eprintln!("{}: {error}", directory.display());
+                        return Err(1);
+                    }
+                    if direct_target == Some(NativeTarget::WindowsX86_64) {
+                        output.as_mut_os_string().push(".exe");
+                    }
+                    output
+                }
+            };
+            RunAction::BuildFile {
+                input: program.source,
+                output,
+            }
+        }
+        RunAction::RunProject => RunAction::EvaluateFile(main_program()?.source),
+        action => action,
+    };
+    match action {
+        RunAction::BuildProject { .. } | RunAction::RunProject => {
+            unreachable!("the program of the project has been looked up")
+        }
         RunAction::BuildFile { input, output } => {
             let text = read_program(&input)?;
             // The default target is the detected host (macOS arm64 ->
@@ -265,12 +296,16 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         }
         RunAction::FormatFiles { paths, check } => project::format(&paths, check),
         RunAction::DescribeModules { paths, directory } => doc::doc(&paths, directory.as_deref()),
-        RunAction::FetchPackages { update } => {
-            packages::fetch(Path::new("."), update).map_err(|error| {
-                eprintln!("error: {error}");
-                1
-            })
+        RunAction::NewProject { directory, library } => {
+            packages::new(&directory, library).map_err(report)
         }
+        RunAction::FetchPackages(mode) => packages::fetch(Path::new("."), &mode).map_err(report),
+        RunAction::AddPackage {
+            name,
+            origin,
+            modules,
+        } => packages::add(Path::new("."), &name, &origin, modules.as_deref()).map_err(report),
+        RunAction::RemovePackage(name) => packages::remove(Path::new("."), &name).map_err(report),
         RunAction::ServeEditor => lsp::serve(native_config(direct_target.unwrap_or_default())),
         RunAction::StartRepl => {
             let target = run_target(&command.config)?;
@@ -286,6 +321,15 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             Ok(())
         }
     }
+}
+
+fn report(error: String) -> u8 {
+    eprintln!("error: {error}");
+    1
+}
+
+fn main_program() -> Result<packages::MainProgram, u8> {
+    packages::main_program(Path::new(".")).map_err(report)
 }
 
 fn user_modules_for(path: &Path, text: &str) -> Result<Vec<UserModuleSource>, u8> {

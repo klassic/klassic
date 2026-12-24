@@ -46,6 +46,9 @@ irm https://raw.githubusercontent.com/klassic/klassic/main/install.ps1 | iex
 (or grab the zip from the
 [releases](https://github.com/klassic/klassic/releases) by hand.)
 
+Also with Homebrew, Scoop and a step for GitHub Actions, see
+[Installing](https://klassic.github.io/klassic/getting-started/install.html).
+
 From source: `cargo install --git https://github.com/klassic/klassic`
 
 | Host | `klassic build` | Cross-builds |
@@ -94,6 +97,8 @@ klassic check src                  # report mistakes without running anything
 klassic test                       # run the @test functions in this directory
 klassic fmt src                    # lay out the source files in the standard way
 klassic doc -o doc src             # describe the modules in Markdown
+klassic new hello                  # begin a project; in it: klassic run, klassic build
+klassic add tools --git <url>      # use a package, by the versions its git tags name
 klassic fetch                      # bring the packages named in klassic.toml here
 klassic lsp                        # language server, started by your editor
 klassic targets                    # target matrix
