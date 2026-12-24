@@ -91,6 +91,8 @@ private def guiGrowsWide(id: Int): Boolean = {
   } else {
     val kind = numbers[pKind]
     if(kind == guiColumnKind || kind == guiRowKind || kind == guiGridKind) guiAnyGrowsWide(id)
+    // `grow` means both directions for a canvas.
+    else if(kind == guiCanvasKind && numbers[pGrow] > 0) true
     else if(kind == guiRadioGroupKind || kind == guiPanelKind || kind == guiButtonKind || kind == guiCheckboxKind || kind == guiSwitchKind || kind == guiRadioKind || kind == guiCanvasKind || kind == guiLinkKind || kind == guiImageKind || kind == guiNumberKind) false
     else if(kind == guiLabelKind) numbers[pWrap] == 1
     else if(kind == guiSpacerKind) parent >= 0 && guiIsRow(guiKind(parent))

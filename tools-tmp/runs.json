@@ -1,6 +1,6 @@
 [
- {"program":"expenses","theme":"light","title":"Untitled - Expenses","tag":"exp","steps":["none","click 125 132","key ^d","key ^n","key {ESC}"]},
- {"program":"studio","theme":"light","title":"Klassic Studio","tag":"light","steps":["none","click 400 131"]},
- {"program":"studio","theme":"dark","title":"Klassic Studio","tag":"dark","steps":["none","click 471 131"]},
- {"program":"dialogs","theme":"dark","title":"Dialogs","tag":"dialog","steps":["none","click 230 67","key {ESC}","click 360 67","key {ESC}","right 100 220"]}
+ {"program":"expenses","theme":"light","title":"Untitled - Expenses","tag":"exp","steps":["none","click 125 132","key ^d"]},
+ {"program":"gallery","theme":"light","title":"Gallery","tag":"gal","steps":["none","click 160 150","click 215 150","click 280 150","click 350 150"]},
+ {"program":"notes","theme":"light","title":"Notes","tag":"notes","steps":["none","key ^n","key Hello{ENTER}world"]},
+ {"program":"sketch","theme":"light","title":"Sketch","tag":"sketch","steps":["none"]}
 ]

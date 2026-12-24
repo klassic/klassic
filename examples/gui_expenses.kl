@@ -2,6 +2,7 @@
 // checks what is typed, a page of charts, files, and a question before anything
 // is lost.
 import std.gui
+import std.array
 import std.csv
 import std.file.{readAll, write}
 import std.format.{groupDigits}
@@ -186,7 +187,7 @@ def ask(title: String, old: #Expense): #Expense? = {
 }
 
 def add(): Unit = {
-  val made = ask("Add an expense", #Expense("2026-12-24", "", "Other", 0))
+  val made = ask("Add an expense", #Expense("", "", "Other", 0))
   if(made != null) {
     expenses.push(made)
     setText(search, "")
@@ -212,12 +213,7 @@ def remove(): Unit = {
   if(row >= 0) {
     val gone = shown[row]
     if(confirmDanger(win, "Delete \"#{expenses[gone].what}\"?", "This cannot be undone.", "Delete")) {
-      mutable at = gone
-      while(at + 1 < expenses.size()) {
-        expenses[at] = expenses[at + 1]
-        at += 1
-      }
-      expenses.pop()
+      expenses.removeAt(gone)
       touched()
     }
   }
@@ -236,7 +232,7 @@ def open(): Unit = if(mayGo()) openFile(win, csvFiles) match {
     val rows = parse(readAll(chosen))
     val wrong = rows.filter((row) => row.size() != 4 || !String#isInt(row[3]))
     if(wrong.isEmpty()) {
-      while(expenses.size() > 0) { expenses.pop() }
+      expenses.clear()
       foreach(row in rows) { expenses.push(#Expense(row[0], row[1], row[2], String#parseInt(row[3]))) }
       path = chosen
       changed = false

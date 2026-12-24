@@ -1,4 +1,7 @@
 [
+ {"program":"gallery","theme":"light","tag":"mgal","steps":["none","click 125 120","click 180 120","click 245 120","click 315 120"]},
+ {"program":"notes","theme":"light","tag":"mnotes","steps":["none"]},
+ {"program":"sketch","theme":"light","tag":"msketch","steps":["none"]},
  {"program":"expenses","theme":"light","tag":"mexp","steps":["none","click 110 100"]},
  {"program":"studio","theme":"light","tag":"mlight","steps":["none all","click 476 391","key 53","click 400 131","click 471 131","bar 130"]},
  {"program":"studio","theme":"dark","tag":"mdark","steps":["none","click 400 131","click 471 131"]},

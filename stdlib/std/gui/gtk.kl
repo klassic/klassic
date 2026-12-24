@@ -28,6 +28,9 @@ extern "libgtk-3.so.0" def gtkBoxNew(orientation: Int, spacing: Int): Long = "gt
 extern "libgtk-3.so.0" def gtkBoxPackStart(box: Long, child: Long, expand: Int, fill: Int, padding: Int): Unit = "gtk_box_pack_start"
 extern "libgtk-3.so.0" def gtkBoxPackEnd(box: Long, child: Long, expand: Int, fill: Int, padding: Int): Unit = "gtk_box_pack_end"
 extern "libgtk-3.so.0" def gtkBoxReorderChild(box: Long, child: Long, place: Int): Unit = "gtk_box_reorder_child"
+extern "libgtk-3.so.0" def gtkContainerGetChildren(container: Long): Long = "gtk_container_get_children"
+extern "libgtk-3.so.0" def gtkContainerPropagateDraw(container: Long, child: Long, cairo: Long): Unit = "gtk_container_propagate_draw"
+extern "libgtk-3.so.0" def gtkRenderBackground(context: Long, cairo: Long, x: Double, y: Double, width: Double, height: Double): Unit = "gtk_render_background"
 extern "libgtk-3.so.0" def gtkLayoutNew(horizontal: Long, vertical: Long): Long = "gtk_layout_new"
 extern "libgtk-3.so.0" def gtkLayoutPut(layout: Long, child: Long, x: Int, y: Int): Unit = "gtk_layout_put"
 extern "libgtk-3.so.0" def gtkLayoutMove(layout: Long, child: Long, x: Int, y: Int): Unit = "gtk_layout_move"
@@ -102,7 +105,7 @@ extern "libgtk-3.so.0" def gtkSeparatorNew(orientation: Int): Long = "gtk_separa
 extern "libgtk-3.so.0" def gtkFrameNew(title: Long): Long = "gtk_frame_new"
 extern "libgtk-3.so.0" def gtkFrameSetLabel(frame: Long, title: String): Unit = "gtk_frame_set_label"
 extern "libgtk-3.so.0" def gtkEventBoxNew(): Long = "gtk_event_box_new"
-extern "libgtk-3.so.0" def gtkEventBoxSetVisibleWindow(box: Long, visible: Int): Unit = "gtk_event_box_set_visible_window"
+extern "libgtk-3.so.0" def gtkButtonGetEventWindow(button: Long): Long = "gtk_button_get_event_window"
 extern "libgtk-3.so.0" def gtkScrolledWindowNew(horizontal: Long, vertical: Long): Long = "gtk_scrolled_window_new"
 extern "libgtk-3.so.0" def gtkScrolledWindowSetPolicy(window: Long, horizontal: Int, vertical: Int): Unit = "gtk_scrolled_window_set_policy"
 extern "libgtk-3.so.0" def gtkScrolledWindowSetShadowType(window: Long, kind: Int): Unit = "gtk_scrolled_window_set_shadow_type"
@@ -297,6 +300,7 @@ private val sClosed = 16
 private val sEntered = 17
 private val sIcon = 18
 private val sMenuPress = 19
+private val sSurface = 20
 private val sColumn = 50
 
 private def guiInt32(at: Long): Int = guiSigned(__peekWord(at) % 4294967296L)
@@ -549,6 +553,7 @@ private def backendMake(id: Int): Unit = {
   } else if(kind == guiScrollKind) {
     val layout = gtkLayoutNew(0L, 0L)
     guiClass(layout, "k-surface")
+    guiConnect(layout, "draw", id, sSurface)
     val frame = gtkScrolledWindowNew(0L, 0L)
     // GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC
     gtkScrolledWindowSetPolicy(frame, 2, 1)
@@ -656,9 +661,7 @@ private def backendMake(id: Int): Unit = {
   } else if(kind == guiTreeKind) {
     guiMakeTree(id)
   } else if(kind == guiCanvasKind || kind == guiImageKind) {
-    // Without a window of its own: GTK paints such windows below the cards.
-    val area = gtkEventBoxNew()
-    gtkEventBoxSetVisibleWindow(area, 0)
+    val area = gtkDrawingAreaNew()
     // Moving, pressing, releasing, keys, leaving, focus and scrolling
     gtkWidgetAddEvents(area, 4 + 256 + 512 + 1024 + 2048 + 8192 + 16384 + 2097152 + 8388608)
     guiInsert(id, area, area)
@@ -696,6 +699,7 @@ private def guiMakeWindow(id: Int, text: String): Unit = {
   val box = gtkBoxNew(1, 0)
   val layout = gtkLayoutNew(0L, 0L)
   guiClass(layout, "k-surface")
+  guiConnect(layout, "draw", id, sSurface)
   gtkContainerAdd(window, box)
   gtkBoxPackStart(box, layout, 1, 1, 0)
   guiLongs[id][hHandle] = window
@@ -1306,6 +1310,21 @@ private def guiPaintWidget(id: Int, cairo: Long): Unit = {
   }
 }
 
+// GTK leaves open in which order it paints widgets that lie over each other.
+// Here it has to be the order in which they were made: what a card holds is
+// made after the card.
+private def guiPaintSurface(cairo: Long, layout: Long): Unit = {
+  gtkRenderBackground(gtkWidgetGetStyleContext(layout), cairo, 0.0, 0.0, double(gtkWidgetGetAllocatedWidth(layout)), double(gtkWidgetGetAllocatedHeight(layout)))
+  val children = gtkContainerGetChildren(layout)
+  mutable at = children
+  while(at != 0L) {
+    // A GList: the child, then the next one.
+    gtkContainerPropagateDraw(layout, __peekWord(at), cairo)
+    at = __peekWord(at + 8L)
+  }
+  gListFree(children)
+}
+
 // The icon of a button, in the color of its text.
 private def guiPaintIcon(id: Int, cairo: Long, widget: Long): Unit = {
   val color = guiScratch + 64L
@@ -1583,9 +1602,12 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
   } else if(what == sDraw) {
     guiPaintWidget(id, a)
     1
+  } else if(what == sSurface) {
+    guiPaintSurface(a, b)
+    1
   } else if(what == sIcon) {
     if(kind == guiLinkKind) {
-      gdkWindowSetCursor(gtkWidgetGetWindow(guiHandle(id)), gdkCursorNewFromName(gdkDisplayGetDefault(), "pointer"))
+      gdkWindowSetCursor(gtkButtonGetEventWindow(guiHandle(id)), gdkCursorNewFromName(gdkDisplayGetDefault(), "pointer"))
     } else {
       guiPaintIcon(id, a, b)
     }

@@ -1,77 +1,107 @@
-// A list of notes, with a menu, dialogs and a clock.
-import std.gui.{window, column, row, label, button, textArea, listBox, setItems, onSelect, onEdit, selected, select, menu, menuItem, every, confirm, saveFile, setText, close, run}
+// Notes, which are saved by themselves while they are written: a list that can
+// be searched, an editor, and a file of JSON. `klassic gui_notes.kl FILE` says
+// which file; without it, it is notes.json in the current directory.
+import std.gui
+import std.array
+import std.list
+import std.file.{exists, readAll, write}
+import std.json.{JArr, JStr, parse, stringify}
 
-val win = window("Notes", 420, 420)
-val content = column(win)
-val notes: Array<String> = Array#fromList(["Buy milk", "Write a GUI library"])
+val path = if(args().isEmpty()) "notes.json" else args()[0]
+val notes = load()
+// Which notes the list shows, by their places in `notes`.
+mutable shown: List<Int> = []
+mutable saved = true
 
-val list = listBox(content, notes.toList(), (place) => ())
-val editor = textArea(content, "", (written) => ())
-val buttons = row(content)
-button(buttons, "New", () => add())
-button(buttons, "Delete", () => remove())
-val status = label(content, "Ready")
+val win = window("Notes", 760, 520)
+val bar = toolbar(win)
+button(bar, "New", () => add()).icon("new").tooltip("Begin a note (Ctrl+N)")
+val gone = button(bar, "Delete", () => remove()).icon("delete")
+spacer(bar)
+val state = statusBar(win)
 
-val file = menu(win, "File")
-menuItem(file, "Save as...", () => save())
-menuItem(file, "Close", () => close(win))
+val parts = splitPane(win, 32)
+val left = column(parts)
+val search = textField(left, "", (text) => refresh(current())).placeholder("Search")
+val list = listBox(left, [], (row) => edit()).grow()
+val editor = textArea(parts, "", (text) => keep(text))
 
-mutable seconds = 0
-every(win, 1000, () => {
-  seconds += 1
-  setText(status, "Open for #{seconds} s")
-})
+shortcut(win, "Ctrl+N", () => add())
+shortcut(win, "Ctrl+F", () => focus(search))
 
-// These need both the list and the editor.
-onSelect(list, (place) => show(place))
-onEdit(editor, (written) => keep(written))
-
-def show(place: Int): Unit = if(place >= 0) {
-  setText(editor, notes[place])
+def load(): Array<String> = if(!exists(path)) Array#fromList([""]) else parse(readAll(path)) match {
+  case Ok(JArr(items)) => Array#fromList(items.map((item) => item match {
+    case JStr(text) => text
+    case _ => ""
+  }))
+  case _ => Array#fromList([""])
 }
 
-def keep(written: String): Unit = {
-  val place = selected(list)
+def store(): Unit = if(!saved) {
+  write(path, stringify(JArr(notes.toList().map((note) => JStr(note)))))
+  saved = true
+  tell()
+}
+
+def tell(): Unit = setText(state, "#{notes.size()} notes, " + (if(saved) "saved" else "saving..."))
+
+def title(note: String): String = {
+  val first = trim(split(trim(note), "\n")[0])
+  if(first == "") "New note" else first
+}
+
+// The place in `notes` of the one being edited, or -1.
+def current(): Int = if(list.selected() < 0) -1 else shown[list.selected()]
+
+// Fill the list again and choose note `place`, if it is there.
+def refresh(place: Int): Unit = {
+  val wanted = toLowerCase(search.text())
+  shown = range(0, notes.size()).filter((at) => toLowerCase(notes[at]).contains(wanted))
+  setItems(list, shown.map((at) => title(notes[at])))
+  list.select(shown.indexOf(place))
+  edit()
+  tell()
+}
+
+def edit(): Unit = {
+  val place = current()
+  setEnabled(editor, place >= 0)
+  setEnabled(gone, place >= 0)
+  setText(editor, if(place < 0) "" else notes[place])
+}
+
+def keep(text: String): Unit = {
+  val place = current()
   if(place >= 0) {
-    notes[place] = written
+    val renamed = title(notes[place]) != title(text)
+    notes[place] = text
+    saved = false
+    tell()
+    if(renamed) {
+      setItems(list, shown.map((at) => title(notes[at])))
+      list.select(shown.indexOf(place))
+    }
   }
 }
 
 def add(): Unit = {
-  notes.push("New note")
-  setItems(list, notes.toList())
-  select(list, notes.size() - 1)
-  show(notes.size() - 1)
+  notes.push("")
+  saved = false
+  setText(search, "")
+  refresh(notes.size() - 1)
+  focus(editor)
 }
 
 def remove(): Unit = {
-  val place = selected(list)
-  if(place >= 0 && confirm(win, "Delete this note?")) {
-    val kept: Array<String> = Array#empty()
-    mutable i = 0
-    while(i < notes.size()) {
-      if(i != place) {
-        kept.push(notes[i])
-      }
-      i += 1
-    }
-    while(notes.size() > 0) {
-      notes.pop()
-    }
-    foreach(note in kept.toList()) {
-      notes.push(note)
-    }
-    setItems(list, notes.toList())
-    setText(editor, "")
+  val place = current()
+  if(place >= 0 && confirmDanger(win, "Delete \"#{title(notes[place])}\"?", "This cannot be undone.", "Delete")) {
+    notes.removeAt(place)
+    saved = false
+    refresh(if(place < notes.size()) place else place - 1)
   }
 }
 
-def save(): Unit = saveFile(win) match {
-  case Some(path) => {
-    FileOutput#writeLines(path, notes.toList())
-    setText(status, "Saved")
-  }
-  case None => ()
-}
-
+every(win, 1500, () => store())
+onClose(win, () => { store(); close(win) })
+refresh(0)
 run()

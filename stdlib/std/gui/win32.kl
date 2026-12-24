@@ -1157,6 +1157,10 @@ private def backendStyle(id: Int): Unit = {
         // WM_SETFONT
         guiSend(window, 48, guiFontFor(id), 0L)
       }
+      if(kind == guiDropKind && guiInts[id][pDotH] > 0) {
+        // Its height follows the font.
+        guiDropTall(id, guiInts[id][pDotH])
+      }
       if(kind != guiTabsKind && kind != guiDropKind) {
         // It is there for the scroll bars.
         guiThemeFor(window, if(guiDark) "DarkMode_Explorer" else "Explorer")

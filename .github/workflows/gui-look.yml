@@ -14,7 +14,7 @@ jobs:
           key: look-win-${{ github.sha }}
           restore-keys: look-win-
       - run: cargo build
-      - run: cp examples/gui_expenses.kl tools-tmp/expenses.kl
+      - run: foreach ($n in 'expenses','gallery','notes','sketch') { cp examples/gui_$n.kl tools-tmp/$n.kl }
       - run: ./tools-tmp/shot.ps1
         shell: pwsh
   macos:
@@ -33,7 +33,7 @@ jobs:
           target/debug/klassic build tests/gui/widgets.kl -o widgets
           perl -e 'alarm 40; exec "./widgets"' > widgets.log 2>&1 || echo "widgets failed: $?"
           diff widgets.log tests/gui/widgets.out && echo widgets same || true
-          target/debug/klassic build examples/gui_expenses.kl -o expenses
+          for n in expenses gallery notes sketch; do target/debug/klassic build examples/gui_$n.kl -o $n; done
           target/debug/klassic build tools-tmp/studio.kl -o studio
           target/debug/klassic build tools-tmp/dialogs.kl -o dialogs
           target/debug/klassic build --icon tools-tmp/icon.png tools-tmp/failures.kl -o Failures
