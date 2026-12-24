@@ -35,12 +35,13 @@
 use super::*;
 
 /// The heap a build uses without `--gc-hard-max` where the whole of it counts
-/// from the start (Windows, `--gc-pre-touch`, huge pages): two Young
-/// semispaces of 128 MiB and two Old halves of 384 MiB.
+/// from the start (`--gc-pre-touch`, huge pages, and on Windows a delay for
+/// releasing idle pages): two Young semispaces of 128 MiB and two Old halves of
+/// 384 MiB.
 #[cfg(not(test))]
 pub(crate) const DEFAULT_HARD_MAX: u64 = 1 << 30;
-/// The same where the system backs a page once it is used, so that a small
-/// program stays small: the Old halves have 1920 MiB each.
+/// The same where memory is taken once it is used (by the system, or by
+/// `on_demand.rs` on Windows), so that a small program stays small: the Old halves have 1920 MiB each.
 #[cfg(not(test))]
 pub(super) const DEFAULT_LAZY_HARD_MAX: u64 = 4 << 30;
 /// The unit tests count pages and cycles on a heap that fills quickly.
@@ -135,9 +136,6 @@ pub(super) struct Layout {
     /// Per heap page, the Young allocation epoch last bound to it.
     pub(super) young_page_epochs: u64,
     pub(super) starts: u64,
-    pub(super) tables: u64,
-    pub(super) cells: u64,
-    pub(super) marks: u64,
     pub(super) roots: u64,
     pub(super) roots_bytes: u64,
     pub(super) remset: u64,
@@ -285,21 +283,17 @@ impl HeapGeometry {
                 self.heap_bytes.is_multiple_of(4096),
                 "the heap is page aligned",
             ),
-            (l.marks < i32::MAX as u64, "metadata offsets fit disp32"),
+            (l.near < i32::MAX as u64, "metadata offsets fit disp32"),
             (
                 l.pages >= size_of::<Runtime>() as u64,
                 "the runtime block fits",
             ),
             (
-                l.pages < l.starts && l.starts < l.tables && l.tables < l.cells,
+                l.pages < l.starts && l.starts < l.roots && l.roots < l.near,
                 "metadata regions are ordered",
             ),
             (
-                l.cells < l.roots && l.roots < l.marks && l.marks < l.near,
-                "metadata regions are ordered",
-            ),
-            (
-                [l.starts, l.tables, l.cells, l.marks, l.roots]
+                [l.starts, l.roots]
                     .iter()
                     .all(|offset| offset.is_multiple_of(8)),
                 "metadata regions are word aligned",
@@ -350,9 +344,6 @@ impl Layout {
         page_generations: 0,
         young_page_epochs: 0,
         starts: 0,
-        tables: 0,
-        cells: 0,
-        marks: 0,
         roots: 0,
         roots_bytes: 0,
         remset: 0,
@@ -389,12 +380,7 @@ fn layout(g: &HeapGeometry) -> Layout {
     let pages = round_up(size_of::<Runtime>() as u64, 4096);
     let young_slots = pages + heap_pages * size_of::<AllocationPage>() as u64;
     let starts = young_slots + g.pages * 8;
-    let tables = starts + g.pages * STARTS_WORDS * 8;
-    let cells = round_up(tables + g.pages * size_of::<ForwardTable>() as u64, 64);
-    let roots = round_up(
-        cells + g.pages * CELLS_PER_PAGE * size_of::<ForwardCell>() as u64,
-        64,
-    );
+    let roots = round_up(starts + g.pages * STARTS_WORDS * 8, 64);
     let roots_bytes = size_of::<RootStorage>() as u64
         + ROOT_CELLS * size_of::<RootCell>() as u64
         + JOURNAL_ENTRIES * size_of::<RootChange>() as u64;
@@ -448,13 +434,8 @@ fn layout(g: &HeapGeometry) -> Layout {
         park_samples + PARK_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
         4096,
     );
-    // Last, as only its start has to be in reach.
-    let marks = round_up(
-        cycle_events + super::cycle_log::CAPACITY * super::cycle_log::BYTES,
-        4096,
-    );
     let near = round_up(
-        marks + g.pages * CELLS_PER_PAGE * size_of::<MarkRecord>() as u64,
+        cycle_events + super::cycle_log::CAPACITY * super::cycle_log::BYTES,
         4096,
     );
     let remset = near;
@@ -467,9 +448,6 @@ fn layout(g: &HeapGeometry) -> Layout {
         page_generations,
         young_page_epochs,
         starts,
-        tables,
-        cells,
-        marks,
         roots,
         roots_bytes,
         remset,
@@ -577,13 +555,23 @@ mod tests {
         let mut hard_max = MIN_HARD_MAX;
         while hard_max <= MAX_HARD_MAX {
             let g = HeapGeometry::new(hard_max).unwrap();
-            assert!(g.layout.marks < i32::MAX as u64, "{hard_max}");
+            assert!(g.layout.near < i32::MAX as u64, "{hard_max}");
             hard_max += 37 * MIB;
         }
         let g = HeapGeometry::new(MAX_HARD_MAX).unwrap();
         assert!(g.layout.young_scan_top as u64 > g.layout.verify_starts);
         assert!(g.layout.young_dirty > g.layout.young_scan_top);
         assert!(g.layout.remset_page_moved > g.layout.young_dirty);
+    }
+
+    /// Windows charges a program for this part and the Young generation from
+    /// the start (`on_demand.rs`).
+    #[test]
+    fn the_part_mapped_at_the_start_stays_small() {
+        for (hard_max, most) in [(192 * MIB, 192 * MIB), (4 << 30, 384 * MIB)] {
+            let near = HeapGeometry::new(hard_max).unwrap().layout.near;
+            assert!(near <= most, "{hard_max}: {} MiB", near / MIB);
+        }
     }
 
     #[test]

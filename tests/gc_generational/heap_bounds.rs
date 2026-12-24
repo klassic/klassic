@@ -7,8 +7,10 @@ use super::*;
 use std::collections::HashMap;
 
 /// The default heap: two 32 MiB Young semispaces and two 64 MiB Old
-/// halves, all committed at startup.
+/// halves, all committed at startup except on Windows.
 const HEAP_BYTES: u64 = 192 << 20;
+/// The part of it that Windows commits at startup.
+const YOUNG_BYTES: u64 = 64 << 20;
 const PAGE_BYTES: u64 = 128 << 10;
 
 /// About 200 MB of short-lived strings with idle intervals. The following
@@ -52,12 +54,23 @@ fn run_stats(tag: &str, flags: &[&str], source: &str, stdout: &str) -> HashMap<S
     assert!(run.status.success(), "{flags:?}: {stderr}");
     assert_eq!(String::from_utf8_lossy(&run.stdout), stdout, "{flags:?}");
     let stats = gc_stats(&stderr);
-    // The committed size is the heap less the pages still released.
-    assert_eq!(
-        stats["committed_bytes"],
-        HEAP_BYTES - (stats["uncommitted_pages"] - stats["recommitted_pages"]) * PAGE_BYTES,
-        "{flags:?}: {stats:?}"
-    );
+    let in_steps = cfg!(windows)
+        && !flags
+            .iter()
+            .any(|flag| *flag == "--gc-pre-touch" || flag.starts_with("--gc-uncommit-delay-ms"));
+    if in_steps {
+        // Windows commits an Old half as it fills.
+        let old = stats["committed_bytes"] - YOUNG_BYTES;
+        assert!(old.is_multiple_of(2 << 20), "{flags:?}: {stats:?}");
+        assert!(old <= HEAP_BYTES - YOUNG_BYTES, "{flags:?}: {stats:?}");
+    } else {
+        // The committed size is the heap less the pages still released.
+        assert_eq!(
+            stats["committed_bytes"],
+            HEAP_BYTES - (stats["uncommitted_pages"] - stats["recommitted_pages"]) * PAGE_BYTES,
+            "{flags:?}: {stats:?}"
+        );
+    }
     assert_eq!(stats["uncommit_failures"], 0, "{flags:?}: {stats:?}");
     assert_eq!(
         stats["recommitted_pages"],
@@ -88,13 +101,38 @@ println(i)
     assert!(stats["worker_finished_phases"] > 0, "{stats:?}");
 }
 
+/// On Windows a small program is charged for the Young generation only, and
+/// the Old halves are committed as they fill, also after they change places.
+#[test]
+fn old_halves_are_committed_as_they_fill() {
+    let small = run_stats("commit_small", &[], "println(1)\n", "1\n");
+    let source = "def churn(s: String, n: Int): Int =\n\
+                    if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
+                  println(churn(\"\", 9600))\n\
+                  println(churn(\"\", 9600))\n\
+                  println(churn(\"\", 9600))\n";
+    let filled = run_stats(
+        "commit_filled",
+        &["--gc-verify"],
+        source,
+        "19200\n19200\n19200\n",
+    );
+    assert!(filled["full_collections"] >= 2, "{filled:?}");
+    if cfg!(windows) {
+        assert_eq!(small["committed_bytes"], YOUNG_BYTES, "{small:?}");
+        assert!(filled["committed_bytes"] > YOUNG_BYTES, "{filled:?}");
+    }
+}
+
 #[test]
 fn uncommit_returns_idle_pages_after_delay() {
     const OUTPUT: &str = "98317890\nidle\n";
     // Without a delay every page stays committed.
     let kept = run_stats("uncommit_off", &[], CHURN_THEN_IDLE, OUTPUT);
     assert!(kept["collections"] > 0, "{kept:?}");
-    assert_eq!(kept["committed_bytes"], HEAP_BYTES, "{kept:?}");
+    if !cfg!(windows) {
+        assert_eq!(kept["committed_bytes"], HEAP_BYTES, "{kept:?}");
+    }
     assert_eq!(kept["uncommitted_pages"], 0, "{kept:?}");
     // With one, the idle Young semispace and the unused Old half go back
     // to the OS during the pause.

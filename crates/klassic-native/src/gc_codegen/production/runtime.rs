@@ -48,7 +48,6 @@ pub(super) struct Runtime {
     pub(super) scan_old: u64,
     pub(super) from_base: u64,
     pub(super) from_end: u64,
-    pub(super) from_marks: u64,
     pub(super) alloc_tag: u64,
     pub(super) cs_page: u64,
     /// Keeps the words around it off this cache line (`isolate`).
@@ -420,6 +419,10 @@ pub(super) struct Runtime {
     /// committed (`on_demand.rs`; unused where the system does it).
     pub(super) mstack_usable: u64,
     pub(super) remset_usable: u64,
+    /// Heap offsets up to which the current Old half and the other one are
+    /// committed (likewise).
+    pub(super) old_usable: u64,
+    pub(super) old_usable_idle: u64,
     pub(super) old_mark_stack_len: u64,
     pub(super) m_obj: u64,
     pub(super) m_field: u64,
@@ -623,9 +626,7 @@ pub(super) struct Runtime {
     pub(super) young_dirty: [u64; geometry::RUNTIME_HEAP_PAGES as usize],
     /// Payload bytes zeroed when a Young page was bound (`--gc-log`).
     pub(super) young_bind_zeroed_bytes: u64,
-    pub(super) marks: MarkArena,
     pub(super) request: AllocationRequest,
-    pub(super) into: AllocationInto,
     pub(super) result: AllocationResult,
     pub(super) alloc_root: RootRequest,
     pub(super) frame_root: RootRequest,

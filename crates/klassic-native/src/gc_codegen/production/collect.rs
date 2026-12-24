@@ -7,31 +7,15 @@
 //! evacuated pages and their metadata for the next flip. Shared referents are
 //! copied once: the dead source header is turned into a forwarding record.
 use super::{
-    CELLS_PER_PAGE, HeapGeometry, Labels, REQUEST_VALUE, ROOT_STORE, RT_ALLOC_ROOT, RT_COLLECTIONS,
-    RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS, RT_MARKS, RT_NEXT_PAGE, RT_REQUEST, RT_SPACE_BASE,
-    RT_SPACE_END, d, imm, lea_rt, root_step,
+    HeapGeometry, Labels, REQUEST_VALUE, ROOT_STORE, RT_ALLOC_ROOT, RT_COLLECTIONS, RT_FROM_BASE,
+    RT_FROM_END, RT_NEXT_PAGE, RT_REQUEST, RT_SPACE_BASE, RT_SPACE_END, d, imm, lea_rt, root_step,
 };
-use crate::gc_abi::{AllocationPage, AllocationRequest, MarkArena, MarkRecord};
+use crate::gc_abi::{AllocationPage, AllocationRequest, MarkRecord};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
 pub(super) const TENURE_YOUNG: usize = offset_of!(super::Runtime, tenure_young);
 const YOUNG_PRESSURE_TRACE: usize = offset_of!(super::Runtime, young_pressure_trace);
-
-/// Bytes of one semispace's mark-record arena.
-pub(super) fn arena_bytes(g: &HeapGeometry) -> u64 {
-    g.half * CELLS_PER_PAGE * size_of::<MarkRecord>() as u64
-}
-
-/// `dst = mark arena of the semispace starting at page `base``.
-pub(super) fn arena<E: PortableAsm>(a: &mut E, g: &HeapGeometry, dst: R, base: R) {
-    let first = a.create_text_label();
-    lea_rt(a, dst, g.layout.marks as usize);
-    a.test_reg_reg(base, base);
-    a.jcc_label(C::Equal, first);
-    a.add_reg_imm32(dst, imm(arena_bytes(g)));
-    a.bind_text_label(first);
-}
 
 pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, stress: bool) {
     let g = &l.geo;
@@ -126,14 +110,10 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.store_ptr_disp32(R::V3, d(RT_FROM_END), R::V1);
     super::copy::load_copy_low(a, R::V1);
     a.store_ptr_disp32(R::V3, d(super::RT_FROM_COPY_LOW), R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_MARKS + offset_of!(MarkArena, used)));
-    a.store_ptr_disp32(R::V3, d(RT_FROM_MARKS), R::V1);
     a.mov_imm64(R::V1, g.half);
     a.sub_reg_reg(R::V1, R::V0);
     a.store_ptr_disp32(R::V3, d(RT_SPACE_BASE), R::V1);
     a.store_ptr_disp32(R::V3, d(RT_NEXT_PAGE), R::V1);
-    arena(a, g, R::V2, R::V1);
-    a.store_ptr_disp32(R::V3, d(RT_MARKS + offset_of!(MarkArena, records)), R::V2);
     a.add_reg_imm32(R::V1, imm(g.half));
     a.store_ptr_disp32(R::V3, d(RT_SPACE_END), R::V1);
     // bounds = next_page | copy_low << 32.
@@ -152,8 +132,6 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
             super::old_lab::close(a, g, lab, l.discard_payload.is_some());
         }
     }
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(RT_MARKS + offset_of!(MarkArena, used)), R::V0);
     super::mark_bits::reuse_young_half(a, l);
     if l.worker.is_some() {
         super::mark::adopt_cut(a, &super::lane::OLD);
@@ -265,6 +243,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.bind_text_label(flipped);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_BASE), R::V1);
     a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V1);
+    super::on_demand::at_old_flip(a, l);
     super::mark_bits::reuse_old_half(a, l);
     if l.worker.is_some() {
         super::mark::reset_old_trigger(a, g);

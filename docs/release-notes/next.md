@@ -189,10 +189,13 @@ otherwise.
   thread or in deep recursion. `foreach` over a string no longer makes a list of
   all its characters first. `parse` of `std.csv` ran out of stack on long
   files, and `format` took time that grew with the square of the rows.
-- A program can keep about 1.9 GB of data alive instead of 380 MB, on Windows as
-  before; `--gc-hard-max` goes up to 16 GiB (7.9 GB of data) instead of 2 GiB.
+- A program can keep about 1.9 GB of data alive instead of 380 MB;
+  `--gc-hard-max` goes up to 16 GiB (7.9 GB of data) instead of 2 GiB.
   Memory is taken from the system only when it is used. The message about a heap
   that is full names the option.
+- On Windows every program took 2.2 GB from the system at its start, however
+  small it was, so that a few of them at once could fail. It is 0.6 GB now, and
+  more only when the program needs it.
 - The collector stopped programs with "runtime invariant violated" when an array
   held more than about 4 million strings or records, and with "remembered set is
   full" when more than a million places held one new value.
