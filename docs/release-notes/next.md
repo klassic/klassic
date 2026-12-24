@@ -98,8 +98,13 @@ otherwise.
   been audited.
 - **Tools:** `klassic check`, `klassic test` (`--name` picks tests, `--coverage` names
   the lines they do not run), `klassic fmt`, `klassic doc`, `klassic lsp` with
-  an extension for Visual Studio Code, and packages with `klassic.toml` and
-  `klassic fetch`.
+  an extension for Visual Studio Code, projects and packages with
+  `klassic.toml`: `klassic new`, `add`, `remove` and `fetch`, versions that are
+  chosen among the git tags of a package, and `klassic.lock`. `klassic build` and
+  `klassic run` without a file are about the program of the project.
+- **License:** Klassic is under the MIT license.
+- **Installing:** Homebrew, Scoop and a step for GitHub Actions. Releases carry
+  checksums, which the installers compare, and attestations of their origin.
 - **Messages:** compile errors show the line, name both types and suggest names;
   all errors of a file come at once. Run-time errors list the calls that led to
   them. Unused variables and imports and code that is never reached are warnings.

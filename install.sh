@@ -3,63 +3,95 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/klassic/klassic/main/install.sh | sh
 #
-# Downloads the latest release binary into ~/.klassic/bin. Set KLASSIC_VERSION to
-# pin a tag, KLASSIC_HOME to change the install root.
+# Downloads the latest release binary into ~/.klassic/bin, after comparing it
+# with the checksum of the release. Settings, all optional:
+#
+#   KLASSIC_VERSION       a release instead of the latest, like v0.10.0
+#   KLASSIC_HOME          where to install instead of ~/.klassic
+#   KLASSIC_DOWNLOAD_URL  a mirror of the releases, laid out like
+#                         https://github.com/klassic/klassic/releases/download;
+#                         needs KLASSIC_VERSION
 set -eu
 
 REPO="klassic/klassic"
 INSTALL_DIR="${KLASSIC_HOME:-$HOME/.klassic}/bin"
+DOWNLOADS="${KLASSIC_DOWNLOAD_URL:-https://github.com/$REPO/releases/download}"
+
+fail() {
+    echo "error: $1" >&2
+    exit 1
+}
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
-case "$OS" in
-    Linux)
-        case "$ARCH" in
-            x86_64) TARGET="x86_64-unknown-linux-musl" ;;
-            aarch64 | arm64) TARGET="aarch64-unknown-linux-musl" ;;
-            *)
-                echo "error: no prebuilt binary for Linux/$ARCH yet (try: cargo install --git https://github.com/$REPO)" >&2
-                exit 1
-                ;;
-        esac
-        ;;
-    Darwin)
-        case "$ARCH" in
-            arm64) TARGET="aarch64-apple-darwin" ;;
-            x86_64) TARGET="x86_64-apple-darwin" ;;
-            *)
-                echo "error: no prebuilt binary for macOS/$ARCH" >&2
-                exit 1
-                ;;
-        esac
-        ;;
-    *)
-        echo "error: no prebuilt binary for $OS yet (try: cargo install --git https://github.com/$REPO)" >&2
-        exit 1
-        ;;
+case "$OS/$ARCH" in
+    Linux/x86_64) TARGET="x86_64-unknown-linux-musl" ;;
+    Linux/aarch64 | Linux/arm64) TARGET="aarch64-unknown-linux-musl" ;;
+    Darwin/arm64) TARGET="aarch64-apple-darwin" ;;
+    Darwin/x86_64) TARGET="x86_64-apple-darwin" ;;
+    *) fail "no prebuilt binary for $OS/$ARCH (try: cargo install --git https://github.com/$REPO)" ;;
 esac
 
 TAG="${KLASSIC_VERSION:-}"
 if [ -z "$TAG" ]; then
-    TAG="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
-        | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4)"
+    [ -z "${KLASSIC_DOWNLOAD_URL:-}" ] || fail "KLASSIC_DOWNLOAD_URL needs KLASSIC_VERSION"
+    # The page of the latest release redirects to its tag. The API would say it
+    # too, but answers only so many questions an hour.
+    TAG="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")"
+    TAG="${TAG##*/}"
 fi
-if [ -z "$TAG" ]; then
-    echo "error: could not determine the latest release tag" >&2
-    exit 1
-fi
+case "$TAG" in
+    v[0-9]*) ;;
+    *) fail "'$TAG' is not a release like v0.10.0" ;;
+esac
 
-URL="https://github.com/$REPO/releases/download/$TAG/klassic-$TAG-$TARGET.tar.gz"
-echo "downloading klassic $TAG ($TARGET)..."
 mkdir -p "$INSTALL_DIR"
-curl -fsSL "$URL" | tar xz -C "$INSTALL_DIR"
-chmod +x "$INSTALL_DIR/klassic"
+# Next to its place, so that the last step only renames it: an installation
+# that fails leaves the one before as it was.
+WORK="$(mktemp -d "$INSTALL_DIR/.installing.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+trap 'exit 1' HUP INT TERM
 
-# Dogfooding smoke: the freshly installed compiler verifies itself by
-# evaluating a Klassic program.
-"$INSTALL_DIR/klassic" -e 'println("klassic " + "is " + "alive")' >/dev/null
+ARCHIVE="klassic-$TAG-$TARGET.tar.gz"
+echo "downloading klassic $TAG ($TARGET)..."
+curl -fsSL -o "$WORK/$ARCHIVE" "$DOWNLOADS/$TAG/$ARCHIVE" \
+    || fail "cannot download $DOWNLOADS/$TAG/$ARCHIVE"
 
-echo "installed: $("$INSTALL_DIR/klassic" --version) -> $INSTALL_DIR"
+case "$TAG" in
+    v0.[0-9].* | v0.10.*)
+        echo "note: releases before v0.11.0 have no checksums to compare with"
+        ;;
+    *)
+        curl -fsSL -o "$WORK/SHA256SUMS" "$DOWNLOADS/$TAG/SHA256SUMS" \
+            || fail "cannot download the checksums of $TAG"
+        EXPECTED="$(awk -v name="$ARCHIVE" '$2 == name { print $1 }' "$WORK/SHA256SUMS")"
+        [ -n "$EXPECTED" ] || fail "the checksums of $TAG do not name $ARCHIVE"
+        if command -v sha256sum >/dev/null 2>&1; then
+            ACTUAL="$(sha256sum <"$WORK/$ARCHIVE")"
+        else
+            ACTUAL="$(shasum -a 256 <"$WORK/$ARCHIVE")"
+        fi
+        [ "${ACTUAL%% *}" = "$EXPECTED" ] || fail "$ARCHIVE does not have the checksum of the release"
+        ;;
+esac
+
+# Files of root are not to belong to whoever has the number of the builder.
+tar xzof "$WORK/$ARCHIVE" -C "$WORK"
+chmod +x "$WORK/klassic"
+VERSION="$("$WORK/klassic" --version)"
+# The new compiler proves itself by building and running a program. There are
+# no programs for Macs with an Intel processor, where it only cross-builds.
+if [ "$TARGET" != "x86_64-apple-darwin" ]; then
+    ALIVE="$("$WORK/klassic" -e 'println("klassic " + "is " + "alive")')" \
+        || fail "the downloaded klassic failed its self-check"
+    case "$ALIVE" in
+        "klassic is alive"*) ;;
+        *) fail "the downloaded klassic failed its self-check (got: $ALIVE)" ;;
+    esac
+fi
+mv -f "$WORK/klassic" "$INSTALL_DIR/klassic"
+
+echo "installed: $VERSION -> $INSTALL_DIR"
 case ":$PATH:" in
     *":$INSTALL_DIR:"*) ;;
     *)

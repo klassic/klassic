@@ -10,8 +10,9 @@ curl -fsSL https://raw.githubusercontent.com/klassic/klassic/main/install.sh | s
 
 The installer detects your platform, downloads the latest
 [release](https://github.com/klassic/klassic/releases) into
-`~/.klassic/bin` and **verifies the install by compiling
-and running a Klassic program with it** before reporting success.
+`~/.klassic/bin`. It compares the download with the checksum of the release (from
+v0.11.0 on) and compiles and runs a Klassic program with it. Only then does it
+replace the version that was there. Running it again is how to upgrade.
 
 Then put it on your `PATH`:
 
@@ -20,15 +21,23 @@ export PATH="$HOME/.klassic/bin:$PATH"
 klassic --version
 ```
 
-Two environment variables tune the installer:
+Environment variables tune the installer:
 
 | Variable | Effect |
 | --- | --- |
 | `KLASSIC_VERSION=v0.10.0` | Pin a specific release instead of the latest |
 | `KLASSIC_HOME=/opt/klassic` | Change the install root (binaries go to `$KLASSIC_HOME/bin`) |
+| `KLASSIC_DOWNLOAD_URL=https://mirror.example.com/klassic` | Download from a mirror with files like `v0.11.0/SHA256SUMS`; needs `KLASSIC_VERSION` |
 
 The Linux build is statically linked (musl) and runs on any Linux
 of the same architecture. The macOS builds run on macOS 11+.
+
+## Homebrew
+
+```bash
+brew tap klassic/klassic https://github.com/klassic/klassic
+brew install klassic/klassic/klassic
+```
 
 ## Windows
 
@@ -43,6 +52,13 @@ verifies it by running a Klassic program, and prints the one-liner that
 adds it to your user `PATH`. Set `KLASSIC_VERSION` to pin a tag,
 `KLASSIC_HOME` to change the install root — the same knobs as the Unix
 installer.
+
+With [Scoop](https://scoop.sh):
+
+```powershell
+scoop bucket add klassic https://github.com/klassic/klassic
+scoop install klassic/klassic
+```
 
 Prefer doing it by hand? Download the
 `klassic-vX.Y.Z-x86_64-pc-windows-msvc.zip` asset from the latest
@@ -59,6 +75,16 @@ Windows x86_64 is a tier-0 target with its own direct PE64 backend —
 no Visual Studio, MSVC toolchain, or WSL required to run programs, the
 REPL, or `klassic build`. The Windows release zip ships `klassic.exe`
 alone.
+
+## Checking a download by hand
+
+From v0.11.0 on, a release has a file `SHA256SUMS`, and GitHub keeps a signed
+statement of which commit and workflow each file was built from:
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify klassic-*.tar.gz --repo klassic/klassic
+```
 
 ## What works where
 
