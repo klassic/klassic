@@ -1062,6 +1062,110 @@ An object keeps the order its members were written in. If a key is
 repeated, its last value counts. `JReal` infinities and NaN, which JSON
 cannot write, render as `null`.
 
+## std.toml
+
+TOML 1.0, for configuration files. `decodeToml` reads a document into a value of
+the program, by the same rules as `decode` in `std.json`, and `encodeToml` writes
+one:
+
+```klassic
+import std.toml
+
+record Server { host: String; port: Int }
+record Settings { title: String; timeout: Double?; servers: List<#Server> }
+
+val settings: #Settings = decodeToml("""
+title = "Example"
+
+[[servers]]
+host = "a.example"
+port = 8080
+""")
+println(settings)  // #Settings(Example, null, [#Server(a.example, 8080)])
+print(encodeToml(settings))
+```
+
+`parseToml` answers a `Result<Json, String>` for a document of any shape; a
+mistake is told with its line and column. `formatToml` writes a `Json`. Dates and
+times are texts, `"2024-05-01T12:00:00Z"`, for `parseIso` of `std.time`. TOML has no
+null: members that are null are left out.
+
+## std.yaml
+
+YAML 1.2, with the same functions: `decodeYaml`, `encodeYaml`, `parseYaml` and
+`formatYaml`. `parseYamlDocuments` reads a text with several documents.
+
+```klassic
+import std.yaml
+
+record Step { name: String; run: String }
+record Job { image: String; env: Map<String, String>?; steps: List<#Step> }
+
+val jobs: Map<String, #Job> = decodeYaml("""
+test:
+  image: debian
+  env: {LANG: C.UTF-8}
+  steps:
+    - name: Check
+      run: |
+        make
+        make check
+""")
+println(size(jobs["test"].steps))  // 1
+print(encodeYaml(jobs))
+```
+
+- Words mean what the core schema of YAML 1.2 says: `yes`, `on` and `2024-05-01` are
+  texts, `012` is the number 12.
+- Anchors (`&a`), aliases (`*a`) and `<<` are resolved. A document whose aliases
+  stand for more than ten million values is refused.
+- `!!str`, `!!int`, `!!float`, `!!bool` and `!!null` are followed; a scalar with
+  another tag is a text.
+- Keys become texts. A key that is there twice is an error.
+
+## std.xml
+
+`parseXml` answers the outermost element of a document, as a
+`Result<#XmlElement, String>`:
+
+```klassic
+import std.xml
+
+parseXml("""<shop><item id="1"><name>Tea</name></item><item id="2"/></shop>""") match {
+  case Ok(shop) => foreach(item in shop.select("item")) {
+    println("#{item.attribute("id")}: #{item.textOfFirst("name")}")
+  }
+  case Err(message) => println(message)
+}
+// 1: Tea
+// 2: null
+```
+
+| Method | Answer |
+| --- | --- |
+| `elements()`, `elements(name)` | the elements right in this one |
+| `first(name)` | the first of them, or null |
+| `select("a/b")` | the elements that a way through names leads to; `*` is any |
+| `attribute(name)` | its value, or null |
+| `text()` | all text in it |
+| `textOfFirst(name)` | the text of the first element of the name, or null |
+
+`name`, `attributes` and `children` are the fields; a child is an `XmlText(text)` or
+an `XmlInner(element)`. `element(name, attributes, children)` and
+`textElement(name, text)` make elements, `formatXml` writes one as it is, and
+`prettyXml` a document with an element to a line:
+
+```klassic
+import std.xml
+
+val note = element("note", %["lang": "en"], [XmlInner(textElement("to", "A & B"))])
+println(formatXml(note))  // <note lang="en"><to>A &amp; B</to></note>
+```
+
+Names keep their prefix, `dc:date`. Comments and processing instructions are read
+over, and so is the document type: entities that it declares are not known, so a
+document from outside cannot fetch files or grow while it is read.
+
 ## std.time
 
 Wall-clock helpers over the `Time#nowMillis` builtin. `formatIso`

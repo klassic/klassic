@@ -22,6 +22,8 @@ const STD_OPTION_SOURCE: &str = include_str!("../../../stdlib/std/option.kl");
 const STD_RESULT_SOURCE: &str = include_str!("../../../stdlib/std/result.kl");
 const STD_JSON_SOURCE: &str = include_str!("../../../stdlib/std/json.kl");
 const STD_TOML_SOURCE: &str = include_str!("../../../stdlib/std/toml.kl");
+const STD_YAML_SOURCE: &str = include_str!("../../../stdlib/std/yaml.kl");
+const STD_XML_SOURCE: &str = include_str!("../../../stdlib/std/xml.kl");
 const STD_TIME_SOURCE: &str = include_str!("../../../stdlib/std/time.kl");
 const STD_TEST_SOURCE: &str = include_str!("../../../stdlib/std/test.kl");
 const STD_CLI_SOURCE: &str = include_str!("../../../stdlib/std/cli.kl");
@@ -183,6 +185,16 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.toml",
         diagnostic_name: "<stdlib std.toml>",
         source: STD_TOML_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.yaml",
+        diagnostic_name: "<stdlib std.yaml>",
+        source: STD_YAML_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.xml",
+        diagnostic_name: "<stdlib std.xml>",
+        source: STD_XML_SOURCE,
     },
     EmbeddedModule {
         path: "std.time",

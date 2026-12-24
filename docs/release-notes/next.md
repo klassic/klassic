@@ -8,6 +8,8 @@
   description, with `--help`. `std.web` has routes, forms, cookies, files from a
   directory and compressed answers for `std.http`; `std.url` takes addresses
   apart.
+- **Library:** `std.toml`, `std.yaml` and `std.xml` read and write these formats,
+  the first two straight into records, like `std.json`.
 - **JSON for the types of a program:** `encode(user)` and
   `val user: #User = decode(text)` in `std.json` work for every record and enum
   whose parts JSON can hold, without code for it. A document that does not fit is

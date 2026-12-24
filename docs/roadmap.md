@@ -40,8 +40,8 @@ that nearly everyone uses, most useful first.
 
 1. **Web services**: WebSocket, HTTP/2; a client that keeps cookies and takes
    compressed answers.
-2. **Data formats**: TOML, YAML, XML; reading them, CSV and rows of a
-   database into records, as `decode` does for JSON.
+2. **Data formats**: reading CSV and rows of a database into records, as
+   `decode` does for JSON.
 3. **Names and secrets**: UUIDs, storing passwords, signed tokens (JWT), SHA-1
    and MD5 for old protocols.
 4. **Archives**: tar and zip; Zstandard and Brotli.

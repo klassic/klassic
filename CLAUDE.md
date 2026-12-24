@@ -332,7 +332,8 @@ When adding syntax or semantics:
 - Extension methods: `extension <a>(this: List<a>) { def headOr(d) = ... }` adds
   dot-callable methods. The stdlib (written in Klassic) leans on this for
   `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
-  `std.set`, `std.time`, `std.json`, `std.path`, `std.cli`, `std.dir`, `std.env`,
+  `std.set`, `std.time`, `std.json`, `std.toml`, `std.yaml`,
+  `std.xml`, `std.path`, `std.cli`, `std.dir`, `std.env`,
   `std.file`, `std.process`, `std.signal`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`,
   `std.zone`, `std.format`, `std.decimal`, `std.log`, `std.compress`, `std.concurrent` (tasks, locks, channels), `std.regex` (the builtin
   `matches` uses it as well), `std.gui`
