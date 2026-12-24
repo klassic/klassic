@@ -941,10 +941,20 @@ impl<M: Machine> Emitter<M> {
                 name,
                 value,
                 mutable,
+                annotation,
                 ..
             } => {
                 self.survey_value(value, survey)?;
                 let ty = self.static_type_under(value, &mut survey.types, 0);
+                // A number in a variable that may be null is an object.
+                if *mutable
+                    && let Some(annotation) = annotation
+                    && !is_boxed_scalar(
+                        self.declared_mutable_type(annotation, ty.unwrap_or(ValueType::Int)),
+                    )
+                {
+                    return None;
+                }
                 // One that functions share is an object.
                 if *mutable
                     && (self.box_mutable_captures
