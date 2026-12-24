@@ -18,6 +18,9 @@ pub struct Fix {
     pub edits: Vec<(Span, String)>,
     /// Whether it is most likely what was meant.
     pub preferred: bool,
+    /// Whether it leaves nothing for its author to think about, once it is
+    /// `preferred`. One that hides a warning or adds an unfinished part does.
+    pub complete: bool,
 }
 
 impl Fix {
@@ -26,6 +29,7 @@ impl Fix {
             title,
             edits,
             preferred: false,
+            complete: true,
         }
     }
 }
@@ -86,15 +90,21 @@ pub fn fixes(workspace: &Workspace, path: &Path, unit: &Unit, problem: &Problem)
         && message.contains("if that is meant")
         && let (Some(word), Some(name)) = (word, named)
     {
-        found.push(Fix::new(
-            format!("Name it `_{name}`"),
-            vec![(word.span, format!("_{name}"))],
-        ));
+        found.push(Fix {
+            complete: false,
+            ..Fix::new(
+                format!("Name it `_{name}`"),
+                vec![(word.span, format!("_{name}"))],
+            )
+        });
     }
     if let Some((_, missing)) = message.split_once("is not exhaustive: missing ")
         && let Some(edit) = missing_arms(text, problem.span, &patterns(missing))
     {
-        found.push(Fix::new("Add the missing cases".to_string(), vec![edit]));
+        found.push(Fix {
+            complete: false,
+            ..Fix::new("Add the missing cases".to_string(), vec![edit])
+        });
     }
     if let [only] = found.as_mut_slice() {
         only.preferred = true;

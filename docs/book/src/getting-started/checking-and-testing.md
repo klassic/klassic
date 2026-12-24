@@ -24,6 +24,11 @@ Type errors are reported for the whole file at once, also by
 `klassic build` and `klassic program.kl`. A syntax error ends the
 reading of its file.
 
+`klassic check --fix src` also changes the files where there is no doubt how: it
+adds missing imports, corrects misspelled names and removes unused imports. It
+names each change and reports what is left. `klassic check --json src` prints the
+problems as [data for other programs](./ai-assistants.md#the-commands-behind-it).
+
 ## Warnings
 
 Code that does nothing is most often a mistake. `check`, `build` and running a
@@ -143,6 +148,10 @@ A comment is Markdown itself, so names of types belong between backquotes. What
 stands above the first declaration and is separated from it by an empty line is
 about the module. For a function that leaves out types, the type the compiler
 found is shown below it.
+
+`klassic doc` also knows the standard library. Alone it lists the modules, `klassic
+doc --brief std.list` shows a module with one line for each declaration, and
+`klassic doc --search "sort by"` finds declarations by words.
 
 ## Laying out
 

@@ -134,10 +134,11 @@ impl<M: Machine> Emitter<M> {
         let unset = std::mem::take(&mut self.debug.unset);
         let first = self.debug.open.len() - unset;
         for index in self.debug.open[first..].iter().copied() {
+            let slot = self.debug.variables[index].slot;
+            let in_cell = self.is_in_cell(slot);
             let variable = &mut self.debug.variables[index];
-            let slot = variable.slot;
             variable.start = at;
-            variable.in_cell = self.cell_slots.contains(&slot) || self.temp_cells.contains(&slot);
+            variable.in_cell = in_cell;
             variable.boxed = self.boxed_mutable_slots.contains(&slot);
         }
     }

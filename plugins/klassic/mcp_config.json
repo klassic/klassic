@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "klassic": {
+      "command": "klassic",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

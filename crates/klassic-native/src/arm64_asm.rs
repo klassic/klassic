@@ -13,6 +13,7 @@ use crate::gc_options::GcOptions;
 use crate::machine::*;
 use crate::macho::{self, DataFixup, FixupSection};
 use crate::portable_asm;
+use crate::root_lifetimes::{Event, FlowLog};
 use crate::{NativeArchitecture, NativeTarget};
 
 /// One bump-allocator segment. Exhaustion mmaps a fresh segment (the
@@ -62,6 +63,7 @@ pub(crate) struct Assembler {
     pub(super) labels: Vec<Option<usize>>,
     /// Where the label bound last points.
     pub(super) last_bound: usize,
+    pub(super) flow: FlowLog,
     pub(super) branches: Vec<BranchFixup>,
     /// How many of `branches` reach their target for certain; see
     /// `bridge_far_branches`.
@@ -331,9 +333,27 @@ impl Assembler {
         debug_assert!(self.labels[label.0].is_none(), "label bound twice");
         self.labels[label.0] = Some(self.code.len());
         self.last_bound = self.code.len();
+        self.flow.note(self.code.len(), Event::Bind(label));
     }
 
     pub(super) fn branch(&mut self, label: Label, kind: BranchKind) {
+        let event = match kind {
+            BranchKind::Address(_) | BranchKind::FarAddress(_) => None,
+            BranchKind::Link => Some(Event::Call(label)),
+            BranchKind::Unconditional => Some(Event::Jump {
+                to: label,
+                always: true,
+            }),
+            BranchKind::Conditional(_)
+            | BranchKind::CompareZero(_)
+            | BranchKind::CompareNonZero(_) => Some(Event::Jump {
+                to: label,
+                always: false,
+            }),
+        };
+        if let Some(event) = event {
+            self.flow.note(self.code.len(), event);
+        }
         self.branches.push(BranchFixup {
             code_offset: self.code.len(),
             label,
@@ -357,6 +377,7 @@ impl Assembler {
     }
 
     pub(super) fn patch_jump(&mut self, at: usize, label: Label) {
+        self.flow.fill_gap(at, label);
         self.code[at..at + 4].copy_from_slice(&0x1400_0000_u32.to_le_bytes());
         self.branches.push(BranchFixup {
             code_offset: at,
@@ -1025,6 +1046,7 @@ impl Assembler {
 
     /// `ret`
     pub(super) fn ret(&mut self) {
+        self.flow.note(self.code.len(), Event::End);
         self.word(0xd65f_03c0);
         // Early enough that the function after this one can be large too.
         if let Some(oldest) = self.branches.get(self.bridged)
@@ -1941,10 +1963,14 @@ impl Machine for Assembler {
     }
     fn jump_placeholder(&mut self) -> usize {
         let at = self.code.len();
+        self.flow.note(at, Event::Gap);
         self.word(0xd503_201f); // nop
         at
     }
 
+    fn flow(&mut self) -> &mut FlowLog {
+        &mut self.flow
+    }
     fn code_end(&mut self) -> usize {
         self.code.len()
     }
@@ -1953,6 +1979,7 @@ impl Machine for Assembler {
             return false;
         }
         self.code.truncate(end);
+        self.flow.undo_to(end);
         while self.branches.last().is_some_and(|it| it.code_offset >= end) {
             self.branches.pop();
         }

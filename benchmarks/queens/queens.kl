@@ -1,0 +1,25 @@
+def free(rows: Array<Int>, column: Int, row: Int): Boolean = {
+  mutable i = 0
+  mutable ok = true
+  while(ok && i < column) {
+    val other = rows[i]
+    if(other == row || other - row == column - i || row - other == column - i) { ok = false }
+    i += 1
+  }
+  ok
+}
+def place(rows: Array<Int>, column: Int, n: Int): Int =
+  if(column == n) 1
+  else {
+    mutable found = 0
+    mutable row = 0
+    while(row < n) {
+      if(free(rows, column, row)) {
+        rows[column] = row
+        found += place(rows, column + 1, n)
+      }
+      row += 1
+    }
+    found
+  }
+println(place(Array#new(11, 0), 0, 11))

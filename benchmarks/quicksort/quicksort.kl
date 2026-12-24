@@ -1,0 +1,32 @@
+def sort(a: Array<Int>, from: Int, to: Int): Unit = {
+  if(from < to) {
+    val pivot = a[(from + to) / 2]
+    mutable i = from
+    mutable j = to
+    while(i <= j) {
+      while(a[i] < pivot) { i += 1 }
+      while(a[j] > pivot) { j -= 1 }
+      if(i <= j) {
+        val x = a[i]
+        a[i] = a[j]
+        a[j] = x
+        i += 1
+        j -= 1
+      }
+    }
+    sort(a, from, j)
+    sort(a, i, to)
+  }
+}
+val n = 5000000
+val a = Array#new(n, 0)
+mutable seed = 42L
+mutable i = 0
+while(i < n) {
+  seed = (seed * 1103515245L + 12345L) % 2147483648L
+  a[i] = int(seed)
+  i += 1
+}
+sort(a, 0, n - 1)
+println(a[0])
+println(a[n / 2])
