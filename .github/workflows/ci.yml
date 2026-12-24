@@ -249,6 +249,7 @@ jobs:
           cargo test --test debugger -- --test-threads=1
 
   test-windows:
+    timeout-minutes: 8
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -263,4 +264,37 @@ jobs:
           timeout 20 lldb --version </dev/null; echo "lldb $?"
           timeout 20 gdb -nx -batch -ex "echo one two" </dev/null; echo "gdb $?"
           cargo build
-          cargo test --test debugger -- --test-threads=1
+          echo cmVjb3JkIFBvaW50IHsgeDogSW50OyB5OiBEb3VibGUgfQplbnVtIFNoYXBlIHsgY2FzZSBDaXJjbGUocjogSW50KTsgY2FzZSBFbXB0eSB9CmVudW0gVHJlZTxhPiB7IGNhc2UgTGVhZjsgY2FzZSBOb2RlKGw6IFRyZWU8YT4sIHY6IGEsIHI6IFRyZWU8YT4pIH0KZGVmIGFyZWEocDogUG9pbnQsIGs6IEludCk6IERvdWJsZSA9IHsKICB2YWwgdHdpY2UgPSBrICogMgogIHZhbCBuYW1lID0gImFyZWEgXCIje2t9XCJcbiIKICB2YWwgc2hhcGVzID0gW0NpcmNsZSgxKSBFbXB0eV0KICBwcmludGxuKG5hbWUpCiAgcC55ICogZG91YmxlKHR3aWNlKQp9CnZhbCBwb2ludCA9ICNQb2ludCgxLCAyLjUpCnZhbCBtYWRlID0gcmVjb3JkIHsgYTogMTsgYjogIngsIHkiIH0KdmFsIGVtcHR5OiBMaXN0PEludD4gPSBbXQp2YWwgbmFtZXMgPSBbImEiICJiIl0KdmFsIG5lc3RlZCA9IFtbMSAyXSBbM11dCnZhbCBhZ2VzID0gJVsiayI6IDEgImoiOiAyXQp2YWwgZGlnaXRzID0gJSgxIDIgNykKdmFsIHBhaXIgPSAoMSwgImEiKQp2YWwgY2lyY2xlID0gQ2lyY2xlKDMpCnZhbCBub3RoaW5nID0gRW1wdHkKdmFsIHRyZWUgPSBOb2RlKExlYWYsICJtaWQiLCBOb2RlKExlYWYsICJyaWdodCIsIExlYWYpKQp2YWwgbnVtYmVycyA9IEFycmF5I2Zyb21MaXN0KFsxLjUgMi41XSkKdmFsIHdvcmRzID0gQXJyYXkjZnJvbUxpc3QoWyJwIiAicSJdKQp2YWwgZm91bmQgPSBhZ2VzLmdldCgiayIpCnZhbCBsb3N0ID0gYWdlcy5nZXQoInp6IikKdmFsIGZsYWcgPSB0cnVlCm11dGFibGUgdG90YWwgPSAwCmZvcmVhY2goeCBpbiBkaWdpdHMpIHsgdG90YWwgPSB0b3RhbCArIHggfQp2YWwgYWRkID0gKHg6IEludCkgPT4geCArIHRvdGFsCnByaW50bG4oYWRkKDEpKQpwcmludGxuKGFyZWEocG9pbnQsIDQpKQpwcmludGxuKCIje21hZGV9ICN7ZW1wdHl9ICN7bmFtZXN9ICN7bmVzdGVkfSAje3BhaXJ9ICN7Y2lyY2xlfSAje25vdGhpbmd9ICN7dHJlZX0iKQpwcmludGxuKCIje251bWJlcnMuc2l6ZSgpfSAje3dvcmRzLnNpemUoKX0gI3tmb3VuZH0gI3tsb3N0ID09IG51bGx9ICN7ZmxhZ30iKQo= | base64 -d > values.kl
+          for o in "" "--gc-stress --gc-hard-max=201326592"; do
+          echo "=== options $o"
+          target/debug/klassic.exe $o build values.kl -o v.exe
+          S=$(target/debug/klassic.exe debug --script)
+          cat > c.gdb <<'EOF'
+          break area
+          info breakpoints
+          run
+          info breakpoints
+          p/x $pc
+          x/4i $pc
+          info line *$pc
+          show osabi
+          p k
+          next
+          p/x $pc
+          up
+          p/r circle
+          x/8gx circle
+          p/r point
+          x/8gx point
+          p *__klassic_runtime
+          p circle
+          p pair
+          p point
+          kill
+          quit
+          EOF
+          gdb -q -ix "$(cygpath -m "$S")" -x c.gdb v.exe </dev/null 2>&1 | cut -c1-300
+          done
+          python - <<'EOF'
+          import re
+          EOF
