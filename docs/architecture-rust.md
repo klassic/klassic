@@ -144,6 +144,10 @@ The generator's parts:
   with threads, so those programs look the storage up at each access; the wait
   keeps the registers. A loop whose variables an `attempt` or `cleanup` around it
   could see after a run-time error is compiled the ordinary way.
+- `generator_inline.rs`: a call in such a loop is replaced by the body of its
+  function if that is small, has no loop and does not call itself. The body
+  stands in a call of its own, `__inlined`, by which a run-time error in there
+  still names the calls around it.
 - `generator_exits.rs`: `break`, `continue` and `return`. The parser wraps what
   an exit leaves in an `ExitTarget`, which notes the stack pointer and the top
   of the roots in the frame; an exit goes back to both and jumps to the
@@ -155,7 +159,8 @@ The generator's parts:
   error that no `attempt` receives is reported where it happens and then goes
   through the clauses, up to the end of the program. A program without either
   contains none of this.
-- `generator_system.rs`: directory listings, `Process#run` and the like,
+- `generator_system.rs`: directory listings, `Process#run`, the programs of
+  `std.process`, catching requests to end and the like,
   written as short Klassic programs over primitives that wrap one or two system
   calls. `windows_system.rs` holds the Windows side of those primitives.
 - `generator_gc.rs`: the generator's side of the generational collector.

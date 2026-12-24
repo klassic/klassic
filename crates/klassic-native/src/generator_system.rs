@@ -8,6 +8,8 @@
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, parse_inline_expression};
 
+use crate::foreign_abi::ForeignArg;
+
 use super::{Emitter, ErrorSite, ListElem, ValueType, unsupported};
 use crate::machine::*;
 
@@ -15,6 +17,12 @@ use crate::machine::*;
 const BUFFER_BYTES: u32 = 16_384;
 /// What the stack pointer moves by at once; an AArch64 immediate has 12 bits.
 const STACK_CHUNK: u32 = 2048;
+const STDIN_FD: u64 = 0;
+const SIGPIPE: u64 = 13;
+/// The option of `OsCall::WaitProcess` not to wait.
+const WNOHANG: u64 = 1;
+/// What `__childEnded` answers for a process that has not: -2.
+const STILL_RUNNING: u64 = u64::MAX - 1;
 /// A machine-stack slot, as `Machine::push` makes them.
 const SLOT: u32 = 16;
 
@@ -77,7 +85,7 @@ const MAKE_DIRECTORIES: &str = r#"
 /// without a byte when the child becomes the program, and carries the error
 /// number otherwise. The command stays empty, which no system can run, when
 /// there is no such program. `\0` stands for a zero byte.
-const RUN: &str = r#"{
+const RUN: &str = r#"
   mutable command = ""
   if (contains(program, "/")) {
     command = program
@@ -98,19 +106,19 @@ const RUN: &str = r#"{
   foreach (word in arguments) {
     words = words + word + "\0"
   }
-  val out = __openPipe()
-  val err = __openPipe()
   val status = __openPipe()
-  if (out < 0 || err < 0 || status < 0) {
+  if (input < 0 || out < 0 || err < 0 || status < 0) {
+    __closePipe(input)
     __closePipe(out)
-    __closePipe(err)
+    if (err != out) __closePipe(err)
     __closePipe(status)
     __giveUp("failed to create a pipe")
   }
-  val child = __startProcess(out, err, status, size(arguments) + 1, words)
+  val child = __startProcess(out, err, status, input, size(arguments) + 1, words)
   if (child < 0) {
+    if (input != 0) __closeDescriptor(__writeEnd(input))
     __closeDescriptor(__readEnd(out))
-    __closeDescriptor(__readEnd(err))
+    if (err != 0 && err != out) __closeDescriptor(__readEnd(err))
     __closeDescriptor(__readEnd(status))
     __giveUp("failed to fork")
   }
@@ -129,12 +137,11 @@ const RUN: &str = r#"{
 /// command interpreter, which reads the words by rules of its own, so that a
 /// word could become a command. Elsewhere words are written the way the C
 /// run-time library reads them: backslashes are doubled where a quote follows.
-const RUN_COMMAND_LINE: &str = r#"{
-  val out = __openPipe()
-  val err = __openPipe()
-  if (out < 0 || err < 0) {
+const RUN_COMMAND_LINE: &str = r#"
+  if (input < 0 || out < 0 || err < 0) {
+    __closePipe(input)
     __closePipe(out)
-    __closePipe(err)
+    if (err != out) __closePipe(err)
     __giveUp("failed to create a pipe")
   }
   mutable name = toLowerCase(program)
@@ -161,7 +168,7 @@ const RUN_COMMAND_LINE: &str = r#"{
       line = line + "\""
     }
   }
-  val child = __startProgram(out, err, (if (refused) "\"\"" else line) + "\0")
+  val child = __startProgram(out, err, input, (if (refused) "\"\"" else line) + "\0")
   val failure = if (child < 0) 0 - child else 0
   val failureText = if (failure == 0) ""
     else if (batch && refused) "a batch file cannot be given arguments safely"
@@ -172,7 +179,33 @@ const RUN_COMMAND_LINE: &str = r#"{
     else "failed to start process"
 "#;
 
-/// The rest of both: collect what the child writes and wait for it.
+/// The pipes of `Process#run`, whose program reads the input of this one.
+const RUN_PIPES: &str = r#"{
+  val out = __openPipe()
+  val err = __openPipe()
+  val input = 0
+"#;
+
+/// The pipes of `__startChild`.
+const START_PIPES: &str = r#"{
+  val input = __openPipe()
+  val out = __openPipe()
+  val err = if (joined) out else 0
+"#;
+
+/// The end of `__startChild`: the process, where to write its input and where
+/// to read its output.
+const STARTED: &str = r#"
+  if (failure != 0) {
+    if (child > 0) { __waitProcess(child) }
+    __closeDescriptor(__writeEnd(input))
+    __closeDescriptor(__readEnd(out))
+    __fail("cannot start `" + program + "`: " + failureText)
+  }
+  [child, __writeEnd(input), __readEnd(out)]
+}"#;
+
+/// The rest of `Process#run`: collect what the child writes and wait for it.
 const COLLECT: &str = r#"
   mutable outText = ""
   mutable errText = failureText
@@ -207,7 +240,10 @@ impl<M: Machine> Emitter<M> {
     pub(super) fn error_site_at(&self, span: Span) -> ErrorSite {
         match &self.expansion {
             Some(call) => call.clone(),
-            None => ErrorSite::at(span),
+            None => ErrorSite {
+                inlined_at: self.inlined_at.clone(),
+                ..ErrorSite::at(span)
+            },
         }
     }
 
@@ -252,10 +288,68 @@ impl<M: Machine> Emitter<M> {
                     RUN_COMMAND_LINE
                 };
                 self.run_program(
-                    &format!("{start}{COLLECT}").replace(r"\0", "\0"),
+                    &format!("{RUN_PIPES}{start}{COLLECT}").replace(r"\0", "\0"),
                     &[("program", program, str_ty), ("arguments", words, list_ty)],
                     span,
                 )?
+            }
+            ("__startChild", [program, words, joined]) => {
+                let start = if M::COPIES_PROCESSES {
+                    // Writing to a child that has ended is an error, not the
+                    // end of this program.
+                    self.asm.os_set_signal(SIGPIPE, true);
+                    RUN
+                } else {
+                    RUN_COMMAND_LINE
+                };
+                self.run_program(
+                    &format!("{START_PIPES}{start}{STARTED}").replace(r"\0", "\0"),
+                    &[
+                        ("program", program, str_ty),
+                        ("arguments", words, list_ty),
+                        ("joined", joined, ValueType::Bool),
+                    ],
+                    span,
+                )?
+            }
+            ("__childRead", [output]) => {
+                self.emit_read_part(output, "cannot read from the program")?;
+                str_ty
+            }
+            ("__childWrite", [input, text]) => {
+                self.emit_write_part(input, text, "cannot write to the program")?;
+                ValueType::Unit
+            }
+            ("__childClose", [descriptor]) => {
+                self.expression(descriptor)?;
+                self.emit_os_call(OsCall::Close);
+                self.asm.mov_imm64(Reg::X0, 0);
+                ValueType::Unit
+            }
+            ("__childWait", [child]) => {
+                self.expression(child)?;
+                self.emit_wait_process(0);
+                ValueType::Int
+            }
+            ("__childEnded", [child]) => {
+                self.expression(child)?;
+                self.emit_process_ended();
+                ValueType::Int
+            }
+            ("__childStop", [child, signal]) => {
+                self.expression(child)?;
+                self.asm.push(Reg::X0);
+                self.expression(signal)?;
+                self.asm.mov_reg(Reg::X1, Reg::X0);
+                self.asm.pop(Reg::X0);
+                self.asm.os_end_process();
+                self.emit_abort_if_os_failed("cannot end the program");
+                self.asm.mov_imm64(Reg::X0, 0);
+                ValueType::Unit
+            }
+            ("__stopCell", []) => {
+                self.emit_catch_stop();
+                ValueType::Int
             }
             _ if self.expansion.is_some() => return self.system_primitive(name, arguments),
             _ => return Ok(None),
@@ -276,6 +370,10 @@ impl<M: Machine> Emitter<M> {
                 let fields = fields.map(|(name, ty)| (name.to_owned(), ty)).to_vec();
                 Some(ValueType::Record(self.intern_structural_record(fields)))
             }
+            "__startChild" => Some(ValueType::List(ListElem::Int)),
+            "__childRead" => Some(ValueType::Str),
+            "__childWrite" | "__childClose" | "__childStop" => Some(ValueType::Unit),
+            "__childWait" | "__childEnded" | "__stopCell" => Some(ValueType::Int),
             _ => None,
         }
     }
@@ -365,26 +463,11 @@ impl<M: Machine> Emitter<M> {
                 ValueType::Bool
             }
             ("__readPart", [descriptor, Expr::String { value: failure, .. }]) => {
-                self.expression(descriptor)?;
-                self.reserve_stack(BUFFER_BYTES);
-                self.asm.add_reg_sp_imm(Reg::X1, 0);
-                self.asm.mov_imm64(Reg::X2, u64::from(BUFFER_BYTES));
-                self.emit_os_call(OsCall::Read);
-                self.emit_abort_if_os_failed(failure);
-                self.asm.mov_reg(Reg::X2, Reg::X0);
-                self.asm.add_reg_sp_imm(Reg::X9, 0);
-                self.emit_heap_string_from_bytes();
-                self.release_stack(BUFFER_BYTES);
+                self.emit_read_part(descriptor, failure)?;
                 ValueType::Str
             }
             ("__writePart", [descriptor, text, Expr::String { value: failure, .. }]) => {
-                self.expression(descriptor)?;
-                self.asm.push(Reg::X0);
-                self.expression(text)?;
-                self.asm.pop(Reg::X3);
-                self.emit_string_write();
-                self.emit_abort_if_os_failed(failure);
-                self.asm.mov_imm64(Reg::X0, 0);
+                self.emit_write_part(descriptor, text, failure)?;
                 ValueType::Unit
             }
             // Both ends in one number: reading low, writing high; -1 if the
@@ -402,12 +485,12 @@ impl<M: Machine> Emitter<M> {
                 self.asm.bind(done);
                 ValueType::Int
             }
-            // Close both ends of a pipe, if it is one.
+            // Close both ends of a pipe, if it is one: 0 stands for none.
             ("__closePipe", [pipe]) => {
                 let none = self.asm.new_label();
                 self.expression(pipe)?;
                 self.asm.cmp_imm(Reg::X0, 0);
-                self.asm.branch(none, BranchKind::Conditional(Cond::Lt));
+                self.asm.branch(none, BranchKind::Conditional(Cond::Le));
                 self.asm.push(Reg::X0);
                 self.low_half(Reg::X0);
                 self.emit_os_call(OsCall::Close);
@@ -427,8 +510,13 @@ impl<M: Machine> Emitter<M> {
                 self.low_half(Reg::X0);
                 ValueType::Int
             }
-            ("__startProcess", [out, err, status, count, words]) => {
-                for number in [out, err, status, count] {
+            ("__writeEnd", [pipe]) => {
+                self.expression(pipe)?;
+                self.asm.lsr_imm(Reg::X0, Reg::X0, 32);
+                ValueType::Int
+            }
+            ("__startProcess", [out, err, status, input, count, words]) => {
+                for number in [out, err, status, input, count] {
                     self.expression(number)?;
                     self.asm.push(Reg::X0);
                 }
@@ -438,13 +526,14 @@ impl<M: Machine> Emitter<M> {
             }
             // The process, or a negative error number. The text stays where
             // it is: nothing here lets the collector run.
-            ("__startProgram", [out, err, line]) => {
-                for pipe in [out, err] {
+            ("__startProgram", [out, err, input, line]) => {
+                for pipe in [out, err, input] {
                     self.expression(pipe)?;
                     self.asm.push(Reg::X0);
                 }
                 self.expression(line)?;
                 self.asm.add_reg_imm(Reg::X0, Reg::X0, 8);
+                self.asm.pop(Reg::X3);
                 self.asm.pop(Reg::X2);
                 self.asm.pop(Reg::X1);
                 self.asm.os_start_program();
@@ -469,12 +558,116 @@ impl<M: Machine> Emitter<M> {
             }
             ("__waitProcess", [child]) => {
                 self.expression(child)?;
-                self.emit_wait_process();
+                self.emit_wait_process(0);
                 ValueType::Int
             }
             _ => return Ok(None),
         };
         Ok(Some(ty))
+    }
+
+    /// Some of what can be read from a descriptor, "" at the end.
+    fn emit_read_part(&mut self, descriptor: &Expr, failure: &str) -> Result<(), Diagnostic> {
+        self.expression(descriptor)?;
+        self.reserve_stack(BUFFER_BYTES);
+        self.asm.add_reg_sp_imm(Reg::X1, 0);
+        self.asm.mov_imm64(Reg::X2, u64::from(BUFFER_BYTES));
+        self.emit_os_call(OsCall::Read);
+        self.emit_abort_if_os_failed(failure);
+        self.asm.mov_reg(Reg::X2, Reg::X0);
+        self.asm.add_reg_sp_imm(Reg::X9, 0);
+        self.emit_heap_string_from_bytes();
+        self.release_stack(BUFFER_BYTES);
+        Ok(())
+    }
+
+    fn emit_write_part(
+        &mut self,
+        descriptor: &Expr,
+        text: &Expr,
+        failure: &str,
+    ) -> Result<(), Diagnostic> {
+        self.expression(descriptor)?;
+        self.asm.push(Reg::X0);
+        self.expression(text)?;
+        self.asm.pop(Reg::X3);
+        self.emit_string_write();
+        self.emit_abort_if_os_failed(failure);
+        self.asm.mov_imm64(Reg::X0, 0);
+        Ok(())
+    }
+
+    /// x0 = the exit code of the process x0 as `emit_wait_process` leaves it,
+    /// or `STILL_RUNNING`.
+    fn emit_process_ended(&mut self) {
+        if M::COPIES_PROCESSES {
+            return self.emit_wait_process(WNOHANG);
+        }
+        let running = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.push(Reg::X0);
+        self.asm.os_process_ended();
+        self.asm.mov_reg(Reg::X1, Reg::X0);
+        self.asm.pop(Reg::X0);
+        self.asm.branch(running, BranchKind::CompareZero(Reg::X1));
+        self.emit_wait_process(0);
+        self.asm.branch(done, BranchKind::Unconditional);
+        self.asm.bind(running);
+        self.asm.mov_imm64(Reg::X0, STILL_RUNNING);
+        self.asm.bind(done);
+    }
+
+    /// Have requests to end the program set a word to 1 instead, and wake who
+    /// waits there: x0 = its address.
+    fn emit_catch_stop(&mut self) {
+        let handler = self.asm.new_label();
+        let back = self.asm.new_label();
+        let cell = self.asm.reserve_cells(1);
+        self.stop_callbacks.push((handler, back, cell));
+        self.asm.save_link();
+        self.asm.os_catch_stop(handler, back);
+        self.asm.restore_link();
+        self.load_cell_address(Reg::X0, cell);
+    }
+
+    /// The handlers that `emit_catch_stop` installs, after the functions of the
+    /// program. They run between any two instructions, on Windows on a thread
+    /// of their own, and touch nothing but the word.
+    pub(super) fn emit_stop_callbacks(&mut self) {
+        for (handler, back, cell) in std::mem::take(&mut self.stop_callbacks) {
+            self.asm.bind(handler);
+            self.asm.enter_from_library(&[ForeignArg::Word(4)]);
+            let again = self.asm.new_label();
+            let done = self.asm.new_label();
+            self.load_cell_address(Reg::X1, cell);
+            self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
+            self.asm.branch(again, BranchKind::CompareNonZero(Reg::X0));
+            self.asm.mov_imm64(Reg::X0, 1);
+            self.asm.str_imm(Reg::X0, Reg::X1, 0);
+            self.asm.push(Reg::X1);
+            self.asm.mov_imm64(Reg::X0, 2); // more than one: all
+            self.asm.push(Reg::X0);
+            self.asm.net_call(NetCall::Wake, 2);
+            self.asm.add_sp_imm(2 * SLOT);
+            self.asm.stop_callback_waits();
+            self.asm.mov_imm64(Reg::X0, 1);
+            self.asm.branch(done, BranchKind::Unconditional);
+            self.asm.bind(again);
+            if M::COPIES_PROCESSES {
+                // As a shell reports a program that a signal ended.
+                self.asm.add_reg_sp_imm(Reg::X0, 0);
+                self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+                self.low_half(Reg::X0);
+                self.asm.add_reg_imm(Reg::X0, Reg::X0, 128);
+                self.asm.os_call(OsCall::Exit);
+            }
+            // Windows then goes on to end the program.
+            self.asm.mov_imm64(Reg::X0, 0);
+            self.asm.bind(done);
+            self.asm.return_to_library(1, false);
+            self.asm.bind(back);
+            self.asm.return_from_signal();
+        }
     }
 
     fn emit_open(
@@ -588,13 +781,15 @@ impl<M: Machine> Emitter<M> {
 
     /// Start a child process: x0 = the file to run and the words of its
     /// command line, each ended by a zero byte. The stack holds, last pushed
-    /// first, the number of words and the status, error and output pipes.
-    /// Leaves the child's number, or -1, in x0 and closes the pipes' writing ends.
+    /// first, the number of words and the input, status, error and output pipes.
+    /// Without an input or error pipe, which 0 stands for, the child has the
+    /// stream of this program, and the error pipe may be the output pipe. Leaves
+    /// the child's number, or -1, in x0 and closes the ends of the pipes it uses.
     ///
     /// The child is a copy of this thread alone. It makes system calls and
     /// nothing else: the collector's threads do not exist there.
     fn emit_start_process(&mut self) {
-        let [count, status, err, out] = [0, SLOT, 2 * SLOT, 3 * SLOT];
+        let [count, input, status, err, out] = [0, SLOT, 2 * SLOT, 3 * SLOT, 4 * SLOT];
         self.asm.add_reg_imm(Reg::X4, Reg::X0, 8); // bytes of the words
         self.asm.os_fork();
         let parent = self.asm.new_label();
@@ -605,11 +800,21 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(copied);
         self.asm.branch(parent, BranchKind::CompareNonZero(Reg::X0));
 
-        for (pipe, stream) in [(out, STDOUT_FD), (err, STDERR_FD)] {
-            self.load_write_end(Reg::X0, pipe);
+        for (pipe, stream) in [(input, STDIN_FD), (out, STDOUT_FD), (err, STDERR_FD)] {
+            let own = self.asm.new_label();
+            self.load_pipe(Reg::X0, pipe);
+            self.asm.branch(own, BranchKind::CompareZero(Reg::X0));
+            if pipe == input {
+                self.low_half(Reg::X0);
+            } else {
+                self.asm.lsr_imm(Reg::X0, Reg::X0, 32);
+            }
             self.asm.mov_imm64(Reg::X1, stream);
             self.asm.os_call(OsCall::Duplicate);
+            self.asm.bind(own);
         }
+        // A program inherits which signals are ignored.
+        self.asm.os_set_signal(SIGPIPE, false);
         self.load_write_end(Reg::X12, status);
         self.asm.add_reg_sp_imm(Reg::X6, count);
         self.asm.ldr_imm(Reg::X7, Reg::X6, 0); // words left
@@ -660,19 +865,36 @@ impl<M: Machine> Emitter<M> {
 
         self.asm.bind(parent);
         self.asm.push(Reg::X0);
-        for pipe in [out, err, status] {
-            self.load_write_end(Reg::X0, pipe + SLOT);
+        for pipe in [input, err, out, status] {
+            let next = self.asm.new_label();
+            self.load_pipe(Reg::X0, pipe + SLOT);
+            self.asm.branch(next, BranchKind::CompareZero(Reg::X0));
+            if pipe == err {
+                self.load_pipe(Reg::X1, out + SLOT);
+                self.asm.cmp_reg(Reg::X0, Reg::X1);
+                self.asm.branch(next, BranchKind::Conditional(Cond::Eq));
+            }
+            if pipe == input {
+                self.low_half(Reg::X0);
+            } else {
+                self.asm.lsr_imm(Reg::X0, Reg::X0, 32);
+            }
             self.emit_os_call(OsCall::Close);
+            self.asm.bind(next);
         }
         self.asm.pop(Reg::X0);
-        self.asm.add_sp_imm(4 * SLOT);
+        self.asm.add_sp_imm(5 * SLOT);
     }
 
     /// The writing end of the pipe kept `offset` bytes up the stack.
     fn load_write_end(&mut self, reg: Reg, offset: u32) {
+        self.load_pipe(reg, offset);
+        self.asm.lsr_imm(reg, reg, 32);
+    }
+
+    fn load_pipe(&mut self, reg: Reg, offset: u32) {
         self.asm.add_reg_sp_imm(reg, offset);
         self.asm.ldr_imm(reg, reg, 0);
-        self.asm.lsr_imm(reg, reg, 32);
     }
 
     /// Wait until one of two descriptors can be read, the one on the stack or
@@ -718,14 +940,15 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Wait for the child x0 to end: x0 = its exit code, or -1 if a signal
-    /// ended it.
-    fn emit_wait_process(&mut self) {
+    /// ended it. With `WNOHANG` as an option, `STILL_RUNNING` if it has not.
+    fn emit_wait_process(&mut self, options: u64) {
         self.push_zero();
         self.asm.add_reg_sp_imm(Reg::X1, 0);
-        self.asm.mov_imm64(Reg::X2, 0);
+        self.asm.mov_imm64(Reg::X2, options);
         self.asm.mov_imm64(Reg::X3, 0);
         self.emit_os_call(OsCall::WaitProcess);
         self.emit_abort_if_os_failed("failed to wait for the child");
+        self.asm.mov_reg(Reg::X1, Reg::X0);
         self.asm.pop(Reg::X0);
         if !M::COPIES_PROCESSES {
             self.asm.sxtw_reg(Reg::X0, Reg::X0); // the code itself
@@ -733,6 +956,13 @@ impl<M: Machine> Emitter<M> {
         }
         let exited = self.asm.new_label();
         let done = self.asm.new_label();
+        if options == WNOHANG {
+            let ended = self.asm.new_label();
+            self.asm.branch(ended, BranchKind::CompareNonZero(Reg::X1));
+            self.asm.mov_imm64(Reg::X0, STILL_RUNNING);
+            self.asm.branch(done, BranchKind::Unconditional);
+            self.asm.bind(ended);
+        }
         self.asm.lsl_imm(Reg::X1, Reg::X0, 57); // the signal, in 7 bits
         self.asm.branch(exited, BranchKind::CompareZero(Reg::X1));
         self.asm.mov_imm64(Reg::X0, u64::MAX);

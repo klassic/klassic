@@ -48,6 +48,8 @@ mod generator_exits;
 mod generator_ffi;
 #[path = "generator_gc.rs"]
 mod generator_gc;
+#[path = "generator_inline.rs"]
+mod generator_inline;
 #[path = "generator_loops.rs"]
 mod generator_loops;
 #[path = "generator_net.rs"]
@@ -80,6 +82,7 @@ use generator_closures::{
 };
 use generator_exits::{ExitFrame, RETURNED};
 use generator_gc::GenRuntime;
+use generator_inline::inlined_call;
 use generator_loops::{ComputingLoop, Home, counted_range, foreach_by_index};
 use generator_profile::ProfiledPlace;
 use generator_recover::RecoverRoutines;
@@ -99,6 +102,8 @@ const DOUBLE_BUFFER_BYTES: u32 = crate::double_format::SCRATCH_BYTES as u32;
 struct ErrorSite {
     span: Span,
     call: String,
+    /// The calls around it whose functions are written out where they stand.
+    inlined_at: Vec<Span>,
 }
 
 impl ErrorSite {
@@ -106,6 +111,7 @@ impl ErrorSite {
         Self {
             span,
             call: String::new(),
+            inlined_at: Vec::new(),
         }
     }
 }
@@ -541,7 +547,7 @@ const RECORD_REFERENCE: &str = "__Record";
 /// Where the report of an overflow is still to be written.
 struct OverflowSite {
     function: usize,
-    span: Span,
+    site: ErrorSite,
     label: Label,
     surroundings: generator_debug::Surroundings,
 }
@@ -1230,6 +1236,19 @@ fn looks_for_null(pattern: &Pattern) -> bool {
     }
 }
 
+/// Whether `expr` can start a program that runs beside this one.
+fn starts_children(expr: &Expr) -> bool {
+    fn visit(expr: &mut Expr, found: &mut bool) {
+        *found |= matches!(expr, Expr::Identifier { name, .. } if name == "__startChild");
+        if !*found {
+            expr.for_each_child_mut(&mut |child| visit(child, found));
+        }
+    }
+    let mut found = false;
+    visit(&mut expr.clone(), &mut found);
+    found
+}
+
 /// Whether `null` is written anywhere in `expr`.
 fn mentions_null(expr: &Expr) -> bool {
     fn visit(expr: &mut Expr, found: &mut bool) {
@@ -1294,12 +1313,18 @@ struct Emitter<M: Machine> {
     /// Whether the program says `null` anywhere, so that a `String` may be
     /// the null pointer. Only then do strings pay for the test.
     mentions_null: bool,
+    /// Whether the program ignores SIGPIPE at some time.
+    starts_children: bool,
     /// The same routine for a `Float32`, sharing the table.
     float32_format: Option<Label>,
     /// Where checked arithmetic reports an overflow, emitted once when used.
     /// Reports of `integer overflow` to emit, by the expression at fault.
     /// The function each is in, the place and the code.
     overflow_sites: Vec<OverflowSite>,
+    /// What the functions declare whose bodies `generator_inline.rs` wrote
+    /// into loops, and the calls of those around the code being emitted.
+    inlined: Vec<generator_inline::Declared>,
+    inlined_at: Vec<Span>,
     trace: generator_trace::Trace,
     /// Present if the program is measured.
     profile: Option<generator_profile::Profile<M>>,
@@ -1325,6 +1350,9 @@ struct Emitter<M: Machine> {
     /// Whether it keeps the records of `generator_recover.rs`.
     keeps_records: bool,
     foreign: generator_ffi::ForeignState<M>,
+    /// The handlers for `emit_stop_callbacks`, where they return to, and the
+    /// words they set.
+    stop_callbacks: Vec<(Label, Label, Address<M>)>,
     open_functions: Vec<OpenFunctions>,
     /// Whether an annotation being read is that of a `held_type`.
     open_annotations: bool,
@@ -4035,6 +4063,9 @@ impl<M: Machine> Emitter<M> {
                 }
                 Ok(ty)
             }
+            Expr::Call { span, .. } if let Some((_, body, _)) = inlined_call(expr) => {
+                self.emit_inlined(body, *span)
+            }
             Expr::Call {
                 callee,
                 arguments,
@@ -5768,10 +5799,14 @@ impl<M: Machine> Emitter<M> {
     /// Stop the program with `integer overflow` unless `cond` holds. The
     /// report itself is emitted out of line, once for each expression.
     fn emit_overflow_unless(&mut self, cond: Cond) {
-        let (function, span) = (self.traced_function(), self.error_site.span);
+        let function = self.traced_function();
         let surroundings = self.debug_surroundings();
-        let known = self.overflow_sites.iter().rev().find(|site| {
-            (site.function, site.span) == (function, span) && site.surroundings == surroundings
+        let site = &self.error_site;
+        let known = self.overflow_sites.iter().rev().find(|known| {
+            known.function == function
+                && known.site.span == site.span
+                && known.site.inlined_at == site.inlined_at
+                && known.surroundings == surroundings
         });
         let overflow = match known {
             Some(site) => site.label,
@@ -5779,7 +5814,7 @@ impl<M: Machine> Emitter<M> {
                 let label = self.asm.new_label();
                 self.overflow_sites.push(OverflowSite {
                     function,
-                    span,
+                    site: self.error_site.clone(),
                     label,
                     surroundings,
                 });
@@ -8717,6 +8752,26 @@ impl<M: Machine> Emitter<M> {
         self.asm.load_rodata_address(Reg::X1, data);
         self.asm.mov_imm64(Reg::X2, bytes.len() as u64);
         self.emit_os_call(OsCall::Write);
+        self.emit_exit_if_unread(fd);
+    }
+
+    /// End the program, as SIGPIPE does otherwise, if the preceding write to
+    /// `fd` failed because nobody reads its output any more. A program that
+    /// starts others ignores that signal.
+    fn emit_exit_if_unread(&mut self, fd: u64) {
+        const SIGPIPE: u64 = 13;
+        if !self.starts_children || fd != STDOUT_FD {
+            return;
+        }
+        let ok = self.asm.new_label();
+        let unread = self.asm.new_label();
+        self.asm.os_branch_if_ok(ok);
+        self.asm.os_branch_if_error(OsError::BrokenPipe, unread);
+        self.asm.branch(ok, BranchKind::Unconditional);
+        self.asm.bind(unread);
+        self.asm.mov_imm64(Reg::X0, 128 + SIGPIPE);
+        self.asm.os_call(OsCall::Exit);
+        self.asm.bind(ok);
     }
 
     /// Stop the program with `message`, placed at the expression being
@@ -8800,6 +8855,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.mov_imm64(Reg::X0, fd);
             self.asm.os_call(OsCall::Write);
         }
+        self.emit_exit_if_unread(fd);
     }
 
     /// The shared heap-grow routine: mmap a fresh segment into
@@ -8925,6 +8981,7 @@ impl<M: Machine> Emitter<M> {
         }
         self.error_site = self.expansion.clone().unwrap_or_else(|| ErrorSite {
             span,
+            inlined_at: self.inlined_at.clone(),
             call: match name {
                 "FileInput#readAll" => "FileInput#all",
                 "FileInput#readLines" => "FileInput#lines",
@@ -11637,6 +11694,9 @@ impl<M: Machine> Emitter<M> {
                     .find(|(name, _)| name == field)
                     .map(|(_, ty)| *ty)
             }
+            Expr::Call { .. } if let Some((_, body, _)) = inlined_call(expr) => {
+                self.static_type_under(body, locals, depth + 1)
+            }
             Expr::Call {
                 callee, arguments, ..
             } => {
@@ -12080,7 +12140,9 @@ impl<M: Machine> Emitter<M> {
                     // `words` start, so the inference has to get through it to
                     // type them at all.
                     "split" => return Some(ValueType::List(ListElem::Str)),
-                    "Dir#list" | "Dir#listFull" | "Process#run" => {
+                    "Dir#list" | "Dir#listFull" | "Process#run" | "__startChild"
+                    | "__childRead" | "__childWrite" | "__childClose" | "__childWait"
+                    | "__childEnded" | "__childStop" | "__stopCell" => {
                         return self.system_builtin_type(name);
                     }
                     // `map(list, f)`, the spelling the evaluator's own builtin
@@ -15267,6 +15329,7 @@ fn emit_program_boxing<M: Machine + Default>(
         box_mutable_captures: config.gc_generational
             && crate::expr_references_any_name(expr, &HashSet::from_iter(["thread".to_owned()])),
         mentions_null: mentions_null(expr),
+        starts_children: M::COPIES_PROCESSES && starts_children(expr),
         uses_attempt,
         keeps_records: uses_attempt || has_cleanup(expr),
         mutable_names: mutable_names(expr),
@@ -15441,13 +15504,14 @@ fn emit_program_boxing<M: Machine + Default>(
     }
     for site in std::mem::take(&mut emitter.overflow_sites) {
         emitter.set_traced_function(site.function);
-        emitter.debug_apart(site.function, site.span);
+        emitter.debug_apart(site.function, site.site.span);
         emitter.asm.bind(site.label);
         emitter.emit_store_homes(&site.surroundings.homes);
         emitter.debug_inside(&site.surroundings);
-        emitter.error_site.span = site.span;
+        emitter.error_site = site.site;
         emitter.emit_runtime_error("integer overflow");
     }
+    emitter.error_site.inlined_at.clear();
     emitter.set_traced_function(0);
     emitter.debug_routine("library");
     if let Some(label) = emitter.member_string_label {
@@ -15456,6 +15520,7 @@ fn emit_program_boxing<M: Machine + Default>(
     emitter.emit_open_dispatchers();
     emitter.emit_function_text_routine();
     emitter.emit_foreign_callbacks();
+    emitter.emit_stop_callbacks();
     emitter.emit_recover_routines();
     emitter.emit_profile_clock();
     emitter.emit_profile_routine();

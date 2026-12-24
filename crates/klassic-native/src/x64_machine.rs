@@ -603,6 +603,8 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             OsCall::Duplicate => (33, 2),
             OsCall::Execute => (59, 3),
             OsCall::WaitProcess => (61, 4),
+            OsCall::Kill => (62, 2),
+            OsCall::SignalAction => (13, 4),
             OsCall::DirectoryEntries => (217, 3), // getdents64
             OsCall::Map => (9, 6),
             OsCall::Unmap => (11, 2),
@@ -660,6 +662,8 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             | OsCall::TimeOfDay
             | OsCall::Duplicate
             | OsCall::Execute
+            | OsCall::Kill
+            | OsCall::SignalAction
             | OsCall::Socket
             | OsCall::Connect
             | OsCall::Bind
@@ -714,13 +718,16 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
 
     /// `entry`: call `target`, keeping every generator register. `before`
     /// moves the arguments into place.
-    fn emit_keeping_call(&mut self, entry: Label, target: Label, before: impl FnOnce(&mut Self)) {
+    fn emit_keeping_call(&mut self, entry: Label, target: Label) {
+        self.emit_keeping_calls(entry, |machine| machine.asm().call_label(target));
+    }
+
+    fn emit_keeping_calls(&mut self, entry: Label, calls: impl FnOnce(&mut Self)) {
         self.asm().bind_text_label(entry);
         for reg in ALL {
             self.asm().push_reg(reg);
         }
-        before(self);
-        self.asm().call_label(target);
+        calls(self);
         for reg in ALL.into_iter().rev() {
             self.asm().pop_reg(reg);
         }
@@ -1392,6 +1399,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             OsError::NotFound => 2,       // ENOENT
             OsError::AlreadyExists => 17, // EEXIST
             OsError::Interrupted => 4,    // EINTR
+            OsError::BrokenPipe => 32,    // EPIPE
         };
         self.asm().cmp_reg_imm8(R::Rax, -number);
         self.asm().jcc_label(Condition::Equal, target);
@@ -1410,8 +1418,100 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             "elsewhere a copy of the process becomes the program"
         );
         let routine = self.generator.windows_runtime().system.start_program;
-        self.with_system_arguments(3, |machine| machine.asm().call_label(routine));
+        self.with_system_arguments(4, |machine| machine.asm().call_label(routine));
         self.compare_os_result();
+    }
+    fn os_process_ended(&mut self) {
+        self.push(Reg::X0);
+        self.mov_imm64(Reg::X0, 0);
+        self.push(Reg::X0);
+        self.foreign_call(&ForeignFunction::of_words(
+            "kernel32.dll",
+            "WaitForSingleObject",
+            2,
+        ));
+        self.add_sp_imm(32);
+        self.cmp_imm(Reg::X0, 0);
+        self.cset(Reg::X0, Cond::Eq);
+    }
+    fn os_end_process(&mut self) {
+        if !WINDOWS {
+            return self.os_call(OsCall::Kill);
+        }
+        self.push(Reg::X0);
+        self.mov_imm64(Reg::X0, 1); // its exit code
+        self.push(Reg::X0);
+        self.foreign_call(&ForeignFunction::of_words(
+            "kernel32.dll",
+            "TerminateProcess",
+            2,
+        ));
+        self.add_sp_imm(32);
+        // One that has ended by itself meanwhile is no failure.
+        self.mov_imm64(Reg::X0, 0);
+        self.compare_os_result();
+    }
+    fn os_catch_stop(&mut self, handler: Label, back: Label) {
+        if WINDOWS {
+            self.branch(handler, BranchKind::FarAddress(Reg::X0));
+            self.push(Reg::X0);
+            self.mov_imm64(Reg::X0, 1); // add it
+            self.push(Reg::X0);
+            self.foreign_call(&ForeignFunction::of_words(
+                "kernel32.dll",
+                "SetConsoleCtrlHandler",
+                2,
+            ));
+            return self.add_sp_imm(32);
+        }
+        const SIGINT: u64 = 2;
+        const SIGTERM: u64 = 15;
+        // SA_RESTORER | SA_RESTART | SA_RESETHAND: calls that the signal
+        // interrupts go on, and the next one does what it does by default.
+        const FLAGS: u64 = 0x0400_0000 | 0x1000_0000 | 0x8000_0000;
+        for signal in [SIGINT, SIGTERM] {
+            self.sub_sp_imm(32);
+            self.add_reg_sp_imm(Reg::X1, 0);
+            for (label, at) in [(handler, 0), (back, 16)] {
+                self.branch(label, BranchKind::FarAddress(Reg::X0));
+                self.str_imm(Reg::X0, Reg::X1, at);
+            }
+            self.mov_imm64(Reg::X0, FLAGS);
+            self.str_imm(Reg::X0, Reg::X1, 8);
+            self.mov_imm64(Reg::X0, 0);
+            self.str_imm(Reg::X0, Reg::X1, 24);
+            self.mov_imm64(Reg::X0, signal);
+            self.mov_imm64(Reg::X2, 0);
+            self.mov_imm64(Reg::X3, 8);
+            self.os_call(OsCall::SignalAction);
+            self.add_sp_imm(32);
+        }
+    }
+    fn stop_callback_waits(&mut self) {
+        // Closing the console, signing out and shutting down.
+        const CTRL_CLOSE_EVENT: u32 = 2;
+        const MILLISECONDS: u64 = 60_000;
+        if !WINDOWS {
+            return;
+        }
+        let done = self.new_label();
+        self.add_reg_sp_imm(Reg::X0, 0);
+        self.ldr_imm(Reg::X0, Reg::X0, 0);
+        self.asm().mov_u32_reg_reg(R::Rax, R::Rax);
+        self.cmp_imm(Reg::X0, CTRL_CLOSE_EVENT);
+        self.branch(done, BranchKind::Conditional(Cond::Lt));
+        self.mov_imm64(Reg::X0, MILLISECONDS);
+        self.push(Reg::X0);
+        self.foreign_call(&ForeignFunction::of_words("kernel32.dll", "Sleep", 1));
+        self.add_sp_imm(16);
+        self.bind(done);
+    }
+    fn return_from_signal(&mut self) {
+        if !WINDOWS {
+            const RT_SIGRETURN: u64 = 15;
+            self.constant(R::Rax, RT_SIGRETURN);
+            self.asm().syscall();
+        }
     }
     fn os_pipe(&mut self) {
         if WINDOWS {
@@ -1992,13 +2092,16 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             let threads = threads.expect("thread leaves");
             let write_heap_string = *write_heap_string;
             for (entry, target) in [(block, threads.block), (unblock, threads.unblock)] {
-                self.emit_keeping_call(entry, target, |_| {});
+                self.emit_keeping_call(entry, target);
                 self.ret();
             }
-            self.emit_keeping_call(heap_write, write_heap_string, |machine| {
+            self.emit_keeping_calls(heap_write, |machine| {
                 machine.mov(R::Rdi, R::Rcx);
+                machine.asm().call_label(write_heap_string);
+                // The outcome takes the place of the first of `ALL`.
+                let first = 8 * (ALL.len() as i32 - 1);
+                machine.asm().store_ptr_disp32(R::Rsp, first, R::Rax);
             });
-            self.constant(R::Rax, 0);
             self.compare_os_result();
             self.ret();
         }

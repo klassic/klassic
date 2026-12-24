@@ -1,0 +1,67 @@
+// Against the server that tests/postgres.rs starts: its port and the file with
+// its certificate are the arguments.
+import std.postgres
+import std.result
+import std.decimal
+import std.concurrent
+val place = "localhost:" + CommandLine#args()[0] + "/postgres"
+val url = "postgres://app:se%63ret@#{place}?application_name=a%20b"
+val db = connectPostgres(url)
+println(db.query("show application_name").map((r) => r.text("application_name")))
+println(db.execute("create temp table t(id int primary key, name text, price numeric(10,2), at timestamptz, ok boolean, raw bytea, x double precision)"))
+val none: String? = null
+println(db.execute("insert into t values ($1,$2,$3,$4,$5,$6,$7), (2,null,null,null,null,null,'NaN')", ["1", "x'; drop table t; -- 猫", "12.50", "2026-01-31T09:30:00.125+09:00", "true", pgBytes(Array#fromList([0BY 255BY])), "1e300"]))
+println(db.execute("insert into t(id, name) values ($1, $2)", ["3", none]))
+foreach(r in db.query("select * from t order by id")) {
+  println(r.columns())
+  println("#{r.int("id")} #{r.get("name")} #{r.isNull("price")}")
+  if(!r.isNull("price")) println("#{r.decimal("price").toFixed(2)} #{r.time("at")} #{r.boolean("ok")} #{r.bytes("raw")} #{r.double("x")}")
+}
+def msg(f) = attempt(f) match { case Ok(_) => "ok"
+ case Err(m) => m }
+println(msg(() => db.execute("insert into t(id) values (1)")) + " / " + db.errorCode())
+println(msg(() => db.query("selec")))
+println(msg(() => db.query("select $1::int", [])))
+println(msg(() => db.query("select $1::int", ["a"])))
+println(msg(() => db.query("select 1 as a")[0].text("b")))
+println(msg(() => db.query("select null as a")[0].text("a")))
+println(msg(() => db.execute("copy t from stdin")))
+println(msg(() => db.execute("copy t to stdout")))
+println(msg(() => db.execute("")))
+println(msg(() => db.query("select 1; select 2")))
+println(db.query("select 1 as a")[0].int("a"))
+println(db.transaction(() => { db.execute("update t set name = 'n'"); 7 }))
+println(msg(() => db.transaction(() => { db.execute("delete from t"); __fail("stop") })))
+println(msg(() => db.transaction(() => { db.execute("delete from t"); attempt(() => db.execute("bad")); 1 })))
+println(msg(() => db.transaction(() => { db.transaction(() => 1) })))
+println(db.query("select count(*) as n from t")[0].long("n"))
+mutable sum = 0L
+db.each("select i, repeat('x', 50) as s from generate_series(1, $1) i", ["200000"], (r) => { sum += r.long("i") })
+println(sum)
+println(msg(() => db.each("select 1 as a", [], (r) => { db.query("select 2"); () })))
+println(msg(() => db.each("select i from generate_series(1,100000) i", [], (r) => __fail("enough"))))
+println(length(db.query("select repeat('é', 5000000) as s")[0].text("s")))
+db.close()
+println(msg(() => db.query("select 1")))
+db.close()
+val pool = postgresPool(url, 3)
+val tasks = [1 2 3 4 5 6 7 8].map((n) => task(() => pool.use((c) => { c.execute("select pg_sleep(0.05)"); c.query("select $1::int * 2 as d", ["#{n}"])[0].int("d") })))
+println(tasks.map((x) => x.await()))
+println(msg(() => pool.use((c) => c.execute("select pg_terminate_backend(pg_backend_pid())"))))
+println(pool.use((c) => c.query("select 5 as a")[0].int("a")))
+pool.use((c) => c.execute("begin"))
+println([1 2 3 4].map((i) => pool.use((c) => { c.transaction(() => 1) })))
+pool.close()
+println(msg(() => pool.use((c) => 1)))
+println(connectPostgres("postgres://app:secret@#{place}?sslmode=verify-full&sslrootcert=#{CommandLine#args()[1]}").query("select ssl::text as s from pg_stat_ssl where pid=pg_backend_pid()")[0].text("s"))
+println(msg(() => connectPostgres("postgres://app:secret@#{place}?sslmode=require")))
+println(msg(() => connectPostgres("postgres://app:wrong@#{place}")))
+println(msg(() => connectPostgres("postgres://app@#{place}")))
+println(msg(() => connectPostgres("postgres://app:secret@#{replaceAll(place, "/postgres", "/nope")}")))
+val admin = connectPostgres(url)
+admin.execute("set password_encryption = 'md5'")
+admin.execute("create role old login password 'päss'")
+admin.close()
+println(connectPostgres("postgres://old:p%C3%A4ss@#{place}").query("select current_user::text as u")[0].text("u"))
+println(msg(() => connectPostgres("postgres://old:pass@#{place}")))
+println(msg(() => connectPostgres("mysql://x")))

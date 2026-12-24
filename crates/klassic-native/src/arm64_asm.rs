@@ -2030,6 +2030,10 @@ impl Machine for Assembler {
         self.os_call(OsCall::UserLockWake);
     }
 
+    fn os_catch_stop(&mut self, handler: Label, _back: Label) {
+        Assembler::os_catch_stop(self, handler);
+    }
+
     fn library_net_call(&mut self, call: NetCall) {
         assert!(!self.linux, "`std.net` has its own resolver on Linux");
         let (symbol, count) = match call {

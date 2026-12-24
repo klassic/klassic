@@ -1,5 +1,7 @@
 module std.process
 
+import std.result.{attempt}
+
 // Process helpers wrapping `Process#exit`, `CommandLine#args`, and
 // the StandardInput builtins. All members delegate to the existing
 // builtin so error semantics and native coverage are unchanged.
@@ -11,3 +13,195 @@ def stdinAll(): String = stdin()
 def stdinLines(): List<String> = StandardInput#lines()
 
 def exitWith(code: Int): Unit = Process#exit(code)
+
+// ---------- programs beside this one -------------------------------------------------
+
+// A program that runs beside this one, and the two pipes to it. `state` holds
+// its exit code once that is known, whether its input and its output are still
+// open, and which of `lines` is next; `rest` holds what has been read behind
+// the last of them.
+record ChildProcess {
+  process: Long
+  input: Long
+  output: Long
+  state: Array<Long>
+  lines: Array<String>
+  rest: Array<String>
+}
+
+private val childUnknown: Long = -3L
+private val childRunning: Long = -2L
+
+// Start `program`, looked up as by `Process#run`, and go on without waiting for
+// it. What it writes to its error stream appears where this program's own does,
+// or with `joinErrors` among its output. Fails if it cannot be started.
+def startProcess(program: String, arguments: List<String> = [], joinErrors: Boolean = false): ChildProcess = {
+  val started = __startChild(program, arguments, joinErrors)
+  val state: Array<Long> = Array#fromList([childUnknown, 1L, 1L, 0L])
+  #ChildProcess(started[0], started[1], started[2], state, Array#empty(), Array#empty())
+}
+
+// Read once more; false at the end.
+private def childMore(child: ChildProcess): Boolean =
+  if(child.state[2] == 0L) {
+    false
+  } else {
+    val part = __childRead(child.output)
+    if(part == "") {
+      child.state[2] = 0L
+      __childClose(child.output)
+      false
+    } else {
+      child.rest.push(part)
+      true
+    }
+  }
+
+private def childTakeRest(child: ChildProcess): String = {
+  val text = join(child.rest.toList(), "")
+  while(child.rest.size() > 0) { child.rest.pop() }
+  text
+}
+
+// Make lines of `rest`, except of what stands behind the last end of a line.
+private def childCutLines(child: ChildProcess): Unit =
+  if(child.rest[child.rest.size() - 1].contains("\n")) {
+    val pieces = Array#fromList(split(childTakeRest(child), "\n"))
+    while(child.lines.size() > 0) { child.lines.pop() }
+    child.state[3] = 0L
+    val last = pieces.size() - 1
+    mutable i = 0
+    while(i < last) {
+      child.lines.push(pieces[i])
+      i = i + 1
+    }
+    if(pieces[last] != "") {
+      child.rest.push(pieces[last])
+      ()
+    }
+  }
+
+private def childLine(text: String): Option<String> =
+  Some(if(endsWith(text, "\r")) substring(text, 0, length(text) - 1) else text)
+
+// What has been read and not handed out yet.
+private def childPending(child: ChildProcess): String = {
+  val parts: Array<String> = Array#empty()
+  while(child.state[3] < long(child.lines.size())) {
+    parts.push(child.lines[int(child.state[3])])
+    parts.push("\n")
+    child.state[3] = child.state[3] + 1L
+  }
+  parts.push(childTakeRest(child))
+  join(parts.toList(), "")
+}
+
+private def childEnd(child: ChildProcess, code: Long): Int = {
+  child.state[0] = code
+  int(code)
+}
+
+private def childRuns(child: ChildProcess): Boolean =
+  child.state[0] == childUnknown && {
+    val code = __childEnded(child.process)
+    if(code != childRunning) childEnd(child, code)
+    code == childRunning
+  }
+
+private def childWriteText(child: ChildProcess, text: String): Unit = {
+  if(child.state[1] == 0L) __fail("the input of the program is closed")
+  if(text != "") __childWrite(child.input, text)
+}
+
+private def childCloseInput(child: ChildProcess): Unit =
+  if(child.state[1] != 0L) {
+    child.state[1] = 0L
+    __childClose(child.input)
+  }
+
+private def childReadAll(child: ChildProcess): String = {
+  val pending = childPending(child)
+  while(childMore(child)) { () }
+  pending + childTakeRest(child)
+}
+
+extension (this: ChildProcess) {
+  // Send text to its input. Fails if the program no longer reads.
+  def write(text: String): Unit = childWriteText(this, text)
+
+  def writeLine(text: String): Unit = childWriteText(this, text + "\n")
+
+  // The program then finds the end of its input.
+  def closeInput(): Unit = childCloseInput(this)
+
+  // Wait for the next line of its output, which comes without its end. None
+  // once there are no more.
+  def readLine(): Option<String> = {
+    while(this.state[3] >= long(this.lines.size()) && childMore(this)) { childCutLines(this) }
+    if(this.state[3] < long(this.lines.size())) {
+      val line = this.lines[int(this.state[3])]
+      this.state[3] = this.state[3] + 1L
+      childLine(line)
+    } else if(this.rest.size() > 0) {
+      childLine(childTakeRest(this))
+    } else {
+      None
+    }
+  }
+
+  // Wait for some output, however it is divided; "" once there is no more.
+  def readSome(): String = {
+    val pending = childPending(this)
+    if(pending == "" && childMore(this)) childTakeRest(this) else pending
+  }
+
+  // All the output that is left.
+  def readAll(): String = childReadAll(this)
+
+  // Send `text` as all of its input and answer all of its output. Neither side
+  // waits for the other, however long the texts are.
+  def exchange(text: String): String = {
+    if(this.state[1] == 0L) __fail("the input of the program is closed")
+    this.state[1] = 0L
+    val input = this.input
+    thread(() => {
+      // A program need not read all of its input.
+      attempt(() => if(text != "") __childWrite(input, text))
+      __childClose(input)
+    })
+    childReadAll(this)
+  }
+
+  // Give up both pipes, for a program whose output is not read to its end.
+  def close(): Unit = {
+    childCloseInput(this)
+    if(this.state[2] != 0L) {
+      this.state[2] = 0L
+      __childClose(this.output)
+    }
+  }
+
+  // Wait until the program ends, and answer its exit code: -1 if a signal ended
+  // it. Closes its input first. Read its output before, since a program that
+  // writes more than a pipe holds waits for somebody to read.
+  def wait(): Int = {
+    childCloseInput(this)
+    if(this.state[0] == childUnknown) childEnd(this, __childWait(this.process)) else int(this.state[0])
+  }
+
+  // The same for at most `millis`; None if it still runs then.
+  def waitWithin(millis: Long): Option<Int> = {
+    childCloseInput(this)
+    val end = Time#nowMillis() + millis
+    while(childRuns(this) && Time#nowMillis() < end) { sleep(5) }
+    if(childRuns(this)) None else Some(int(this.state[0]))
+  }
+
+  def isRunning(): Boolean = childRuns(this)
+
+  // Ask the program to end (SIGTERM). Windows has no such request and ends it.
+  def terminate(): Unit = if(childRuns(this)) __childStop(this.process, 15L)
+
+  // End the program at once.
+  def kill(): Unit = if(childRuns(this)) __childStop(this.process, 9L)
+}

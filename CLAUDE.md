@@ -115,6 +115,7 @@ external toolchain. One generator serves all targets
   `generator_recover.rs` (`attempt`: receiving run-time errors),
   `generator_exits.rs` (`break`, `continue`, `return`),
   `generator_loops.rs` (loops that only compute, with variables in registers),
+  `generator_inline.rs` (small functions written out in such loops),
   `generator_net.rs` (the socket calls under `std.net`),
   `generator_ffi.rs` + `foreign_abi.rs` (`extern`, and where C expects
   arguments),
@@ -180,6 +181,10 @@ program.
     `.cargo/config.toml` switches the cache off for `cargo run` and `cargo test`.
   - `tests/network.rs` — `std.net` and `std.http` against sockets of the test,
     `https` against `openssl s_server`.
+  - `tests/child_processes.rs` — `std.process` and `std.signal`, with the programs
+    in `tests/child-processes/`.
+  - `tests/postgres.rs` — `std.postgres` against a script of the protocol; with
+    `--include-ignored` also against a PostgreSQL server that it starts.
   - `tests/language_server.rs` — `klassic lsp`, driven like an editor would.
   - `tests/profile.rs` — the report of `klassic profile`.
   - `tests/debugger.rs` — variables in gdb (Linux, Windows) and lldb (macOS),
@@ -325,12 +330,12 @@ When adding syntax or semantics:
   dot-callable methods. The stdlib (written in Klassic) leans on this for
   `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
   `std.set`, `std.time`, `std.json`, `std.path`, `std.cli`, `std.dir`, `std.env`,
-  `std.file`, `std.process`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`,
+  `std.file`, `std.process`, `std.signal`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`,
   `std.zone`, `std.format`, `std.decimal`, `std.log`, `std.compress`, `std.concurrent` (tasks, locks, channels), `std.regex` (the builtin
   `matches` uses it as well), `std.gui`
   (one source per operating system under `stdlib/std/gui/`), `std.net` (likewise,
   under `stdlib/std/net/`), `std.http`, `std.tls` (likewise, under
-  `stdlib/std/tls/`), `std.x509`, `std.crypto`.
+  `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.postgres`.
 - `extern "library" def f(...): T = "symbol"` calls a shared library of the
   system. Records go by value, lambdas as function pointers.
 - Type classes with constraints, including higher-kinded ones. The type of a method

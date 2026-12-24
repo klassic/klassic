@@ -93,7 +93,7 @@ otherwise.
   errors as values with `attempt`.
 - **Library:** `std.array`, `std.bytes`, `std.encoding`, `std.hash`, `std.regex`,
   `std.format`, `std.zone`, `std.random`, `std.csv`, `std.net`, `std.http`,
-  `std.tls`, `std.concurrent`, `std.decimal`, `std.log`, `std.compress`, `std.gui`, and `extern` for shared libraries of
+  `std.tls`, `std.concurrent`, `std.decimal`, `std.log`, `std.compress`, `std.postgres`, `std.signal`, `std.gui`, and `extern` for shared libraries of
   the system. The cryptography under `https` is written in Klassic and has not
   been audited.
 - **Tools:** `klassic check`, `klassic test` (`--name` picks tests, `--coverage` names
@@ -117,15 +117,16 @@ otherwise.
 - **Profiling:** `klassic profile program.kl` runs a program and says which
   functions and lines took its time and allocated its memory.
 - **Targets:** Linux on arm64.
-
 - **Builds:** a program that has not changed is not compiled again; what was
   built is kept in the user's cache directory (`KLASSIC_CACHE=off` switches this
   off). `klassic check` and `klassic test` work on several files at once. Large
   programs compile in about half the time, small ones that import a large
   module such as `std.http` in less than a fifth. The same program gives the same
   file in every build.
-- **Speed:** loops that only compute, without calls or new objects, keep their
+- **Speed:** loops that only compute, without new objects, keep their
   variables in registers. Loops over arrays run up to three times as fast.
+  Small functions called in such a loop are written out in it, which makes loops
+  over arrays with accessors such as `at(a, x, y)` up to ten times as fast.
   `sort`, `sortBy` and `sortWith` of lists take a tenth of the time, `distinct`,
   `indent` and `unlines` no longer a time that grows with the square of the size.
   `Map#fromLists(keys, values)`, `toMap`, `mapValues`, `filter` and `merge` of
@@ -205,3 +206,5 @@ otherwise.
   error; it answered with a message that was null. A thread that recursed deeply
   ended the program with "runtime invariant violated". `parse` of `std.json`
   refuses a text nested more than 1000 levels deep, which used up the stack.
+- On x86-64, a program with threads did not notice that a file could not be
+  written, for example because the disk was full.

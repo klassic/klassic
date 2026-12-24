@@ -1,0 +1,44 @@
+module std.signal
+
+// Being asked to end: Ctrl-C, `kill`, a service manager or, on Windows, a
+// console that is closed.
+
+// `cell` is a word that becomes 1 with the first request.
+record StopSignal { cell: Long }
+
+// From here on the first request to end does not end this program but is
+// noted. The second one ends it, so that a program that does not get to its end
+// can still be stopped.
+def stopSignal(): StopSignal = #StopSignal(__stopCell())
+
+// Wait for at most `millis`, or for as long as it takes if that is negative.
+// May return early.
+private def signalPark(cell: Long, millis: Long): Unit = {
+  // On macOS, no microseconds are no limit.
+  val most = if(millis > 1000000L) 1000000L else if(millis == 0L) 1L else millis
+  if(most < 0L) {
+    __net("park", cell, 0L, -1L, 0L, -1L, 0L)
+    ()
+  } else {
+    __net("park", cell, 0L, most / 1000L, most % 1000L * 1000000L, most, most * 1000L)
+    ()
+  }
+}
+
+extension (this: StopSignal) {
+  def isRequested(): Boolean = __peekWord(this.cell) != 0L
+
+  // Wait until the program is asked to end.
+  def wait(): Unit = while(!this.isRequested()) { signalPark(this.cell, -1L) }
+
+  // Wait for that for at most `millis`, and answer whether it has happened.
+  def waitWithin(millis: Long): Boolean = {
+    val end = Time#nowMillis() + millis
+    mutable left = millis
+    while(!this.isRequested() && left > 0L) {
+      signalPark(this.cell, left)
+      left = end - Time#nowMillis()
+    }
+    this.isRequested()
+  }
+}

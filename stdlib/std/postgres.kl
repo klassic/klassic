@@ -1,0 +1,678 @@
+module std.postgres
+
+import std.bytes.{addAll, bytesOf, rawText, slice}
+import std.concurrent
+import std.crypto.{cryptoEqual, randomBytes}
+import std.decimal.{decimal}
+import std.encoding.{fromBase64, fromHex, toBase64, toHex}
+import std.hash.{hmacSha256, sha256}
+import std.net.{connect}
+import std.result.{attempt}
+import std.time.{parseIso}
+import std.tls.{secure}
+
+// PostgreSQL, spoken to over the network in its own protocol, version 3. No
+// library has to be installed.
+//
+//   val db = connectPostgres("postgres://user:password@localhost/shop")
+//   foreach(row in db.query("select id, name from customers where city = $1", ["Kyoto"])) {
+//     println("#{row.long("id")} #{row.text("name")}")
+//   }
+//
+// Values travel apart from the statement, never inside it, so that no value can
+// become a part of the statement.
+
+// `state` holds, in this order: 1 while something is going on, 1 once the
+// connection is closed, and what the server said about the transaction: 73 for
+// none, 84 for one that is open, 69 for one that has failed. `code` holds the
+// SQLSTATE of the last error, or "".
+record PgConnection { net: #Connection; state: Array<Int>; code: Array<String>; lock: #Lock }
+
+// One line of a result. `names` is shared by all of them.
+record PgRow { names: Array<String>; values: Array<String?> }
+
+// `idle` holds what nobody uses: a connection, or `None` for one that has yet to
+// be made.
+record PgPool { make: Array<() => #PgConnection>; idle: Channel<Option<#PgConnection>>; size: Int }
+
+record PgAddress { user: String; password: String; host: String; port: Int; database: String; secure: Boolean; roots: String; timeout: Int; others: List<(String, String)> }
+
+// More bytes than this in one message are a mistake.
+private val pgMost: Int = 1073741824
+
+private def pgFail(what: String): 'a = __fail("PostgreSQL: " + what)
+
+// ---------- addresses ----------------------------------------------------------
+
+// `%41` for `A`, as in an address.
+private def pgDecoded(text: String): String = {
+  if(String#byteIndexOf(text, "%") < 0) return text
+  val bytes = bytesOf(text)
+  val out: Array<Byte> = Array#empty()
+  mutable i = 0
+  while(i < bytes.size()) {
+    if(bytes[i] == 37BY && i + 2 < bytes.size()) {
+      out.push(fromHex(String#byteSlice(text, i + 1, i + 3))[0])
+      i += 3
+    } else {
+      out.push(bytes[i])
+      i += 1
+    }
+  }
+  rawText(out)
+}
+
+// What is in front of the first `mark`, or of the last one, and what follows; or
+// all and "".
+private def pgCut(text: String, mark: String): (String, String) = {
+  val at = String#byteIndexOf(text, mark)
+  if(at < 0) (text, "") else (String#byteSlice(text, 0, at), String#byteSlice(text, at + String#byteLength(mark), String#byteLength(text)))
+}
+
+private def pgCutLast(text: String, mark: String): (String, String) = {
+  val at = String#byteLastIndexOf(text, mark)
+  if(at < 0) ("", text) else (String#byteSlice(text, 0, at), String#byteSlice(text, at + String#byteLength(mark), String#byteLength(text)))
+}
+
+// The messages leave the address out, since it holds the password.
+private def pgAddress(url: String): #PgAddress = {
+  val (scheme, afterScheme) = pgCut(url, "://")
+  if(scheme != "postgres" && scheme != "postgresql") pgFail("an address starts with postgres://")
+  val (place, options) = pgCut(afterScheme, "?")
+  val (authority, database) = pgCut(place, "/")
+  val (login, server) = pgCutLast(authority, "@")
+  val (user, password) = pgCut(login, ":")
+  if(user == "") pgFail("the address has no user, as in postgres://user:password@host/database")
+  // An IPv6 address stands in brackets.
+  val bracket = String#byteLastIndexOf(server, "]")
+  val colon = String#byteLastIndexOf(server, ":")
+  val hasPort = colon > bracket
+  val named = if(hasPort) String#byteSlice(server, 0, colon) else server
+  val host = if(startsWith(named, "[") && endsWith(named, "]")) String#byteSlice(named, 1, String#byteLength(named) - 1) else pgDecoded(named)
+  val portText = if(hasPort) String#byteSlice(server, colon + 1, String#byteLength(server)) else "5432"
+  if(!String#isInt(portText)) pgFail("the port in the address is not a number")
+  if(host == "") pgFail("the address has no host")
+  // What passes no network needs no encryption.
+  mutable encrypted = !(host == "localhost" || host == "::1" || startsWith(host, "127.") && String#isInt(replaceAll(host, ".", "")))
+  mutable roots = ""
+  mutable timeout = 30
+  val others: Array<(String, String)> = Array#empty()
+  foreach(option in split(options, "&")) {
+    val (name, coded) = pgCut(option, "=")
+    val value = pgDecoded(coded)
+    if(name == "sslmode") {
+      encrypted = value match {
+        case "disable" => false
+        case "require" => true
+        case "verify-ca" => true
+        case "verify-full" => true
+        case _ => pgFail("sslmode is disable or verify-full, not #{value}")
+      }
+    } else if(name == "sslrootcert") { roots = FileInput#all(value) }
+    else if(name == "connect_timeout") {
+      if(!String#isInt(value)) pgFail("connect_timeout is a number of seconds")
+      timeout = String#parseInt(value)
+    } else if(name != "") others.push((name, value))
+  }
+  val userName = pgDecoded(user)
+  val databaseName = pgDecoded(database)
+  #PgAddress(userName, pgDecoded(password), host, String#parseInt(portText), if(databaseName == "") userName else databaseName, encrypted, roots, timeout, others.toList())
+}
+
+// ---------- messages -----------------------------------------------------------
+
+// Numbers of four and two bytes, the highest first.
+private def pgInt4(n: Int): String = {
+  val x = long(n)
+  __stringOfBytes(((x >> 24) & 255L) | ((x >> 8) & 65280L) | ((x << 8) & 16711680L) | ((x << 24) & 4278190080L), 4)
+}
+private def pgInt2(n: Int): String = __stringOfBytes(long((n >> 8) & 255) | long((n & 255) << 8), 2)
+
+private def pgReadInt4(text: String, at: Int): Int = {
+  val high = String#byteAt(text, at)
+  (if(high > 127) high - 256 else high) * 16777216 + String#byteAt(text, at + 1) * 65536 + String#byteAt(text, at + 2) * 256 + String#byteAt(text, at + 3)
+}
+private def pgReadInt2(text: String, at: Int): Int = String#byteAt(text, at) * 256 + String#byteAt(text, at + 1)
+
+private val pgZero: String = __stringOfBytes(0L, 1)
+
+// Text that ends at a zero byte. One inside it would end it early, and what
+// follows would be read as something else.
+private def pgText(text: String): String = {
+  if(String#byteIndexOf(text, pgZero) >= 0) pgFail("a name or a statement holds a zero byte")
+  text + pgZero
+}
+
+private def pgMessage(kind: String, body: String): String = kind + pgInt4(String#byteLength(body) + 4) + body
+
+// The text at `from` up to the next zero byte.
+private def pgReadText(body: String, from: Int): String = {
+  mutable end = from
+  while(end < String#byteLength(body) && String#byteAt(body, end) != 0) { end += 1 }
+  String#byteSlice(body, from, end)
+}
+
+// After an error on the way nobody knows what the next byte means, so the
+// connection cannot be used again.
+private def pgBroken(net: #Connection, state: Array<Int>, f: () => 'a): 'a =
+  attempt(f) match {
+    case Ok(value) => value
+    case Err(message) => {
+      state[1] = 1
+      attempt(() => net.close())
+      __fail(message)
+    }
+  }
+
+// The next message: the number of its letter, and what it holds.
+private def pgReceive(net: #Connection): (Int, String) = {
+  val head = net.readText(5)
+  if(String#byteLength(head) < 5) pgFail("the server closed the connection")
+  val length = pgReadInt4(head, 1) - 4
+  if(length < 0 || length > pgMost) pgFail("the server sent something that is not a message")
+  val body = if(length == 0) "" else net.readText(length)
+  if(String#byteLength(body) < length) pgFail("the server closed the connection")
+  (String#byteAt(head, 0), body)
+}
+
+// A part of an error by its letter, or "".
+private def pgPart(body: String, letter: Int): String = {
+  mutable at = 0
+  while(at < String#byteLength(body) && String#byteAt(body, at) != 0) {
+    val text = pgReadText(body, at + 1)
+    if(String#byteAt(body, at) == letter) return text
+    at += String#byteLength(text) + 2
+  }
+  ""
+}
+
+private def pgError(body: String): String = {
+  val detail = pgPart(body, 68)
+  val hint = pgPart(body, 72)
+  pgPart(body, 77) + (if(detail == "") "" else ". " + detail) + (if(hint == "") "" else " " + hint) + " (SQLSTATE " + pgPart(body, 67) + ")"
+}
+
+// ---------- signing in ---------------------------------------------------------
+
+private val pgMd5Constants: Array<Long> = Array#fromList([
+  3614090360L 3905402710L 606105819L 3250441966L 4118548399L 1200080426L 2821735955L 4249261313L
+  1770035416L 2336552879L 4294925233L 2304563134L 1804603682L 4254626195L 2792965006L 1236535329L
+  4129170786L 3225465664L 643717713L 3921069994L 3593408605L 38016083L 3634488961L 3889429448L
+  568446438L 3275163606L 4107603335L 1163531501L 2850285829L 4243563512L 1735328473L 2368359562L
+  4294588738L 2272392833L 1839030562L 4259657740L 2763975236L 1272893353L 4139469664L 3200236656L
+  681279174L 3936430074L 3572445317L 76029189L 3654602809L 3873151461L 530742520L 3299628645L
+  4096336452L 1126891415L 2878612391L 4237533241L 1700485571L 2399980690L 4293915773L 2240044497L
+  1873313359L 4264355552L 2734768916L 1309151649L 4149444226L 3174756917L 718787259L 3951481745L
+])
+
+private def pgMd5(bytes: Array<Byte>): String = {
+  val mask = 4294967295L
+  val turns = Array#fromList([7 12 17 22 5 9 14 20 4 11 16 23 6 10 15 21])
+  val data: Array<Byte> = Array#empty()
+  addAll(data, bytes)
+  data.push(128BY)
+  while(data.size() % 64 != 56) { data.push(0BY) }
+  mutable i = 0
+  while(i < 8) {
+    data.push(uint8(((long(bytes.size()) * 8L) >> (8 * i)) & 255L))
+    i += 1
+  }
+  val h: Array<Long> = Array#fromList([1732584193L 4023233417L 2562383102L 271733878L])
+  mutable block = 0
+  while(block < data.size()) {
+    mutable a = h[0]
+    mutable b = h[1]
+    mutable c = h[2]
+    mutable d = h[3]
+    i = 0
+    while(i < 64) {
+      val round = i / 16
+      val mixed = if(round == 0) (b & c) | ((b ^ mask) & d) else if(round == 1) (d & b) | ((d ^ mask) & c) else if(round == 2) b ^ c ^ d else c ^ (b | (d ^ mask))
+      val from = block + 4 * (if(round == 0) i else if(round == 1) (5 * i + 1) % 16 else if(round == 2) (3 * i + 5) % 16 else 7 * i % 16)
+      val word = long(data[from]) | (long(data[from + 1]) << 8) | (long(data[from + 2]) << 16) | (long(data[from + 3]) << 24)
+      val sum = (a + mixed + pgMd5Constants[i] + word) & mask
+      val turn = turns[round * 4 + i % 4]
+      a = d
+      d = c
+      c = b
+      b = (b + (((sum << turn) | (sum >> (32 - turn))) & mask)) & mask
+      i += 1
+    }
+    h[0] = (h[0] + a) & mask
+    h[1] = (h[1] + b) & mask
+    h[2] = (h[2] + c) & mask
+    h[3] = (h[3] + d) & mask
+    block += 64
+  }
+  val digest: Array<Byte> = Array#empty()
+  foreach(word in h) {
+    i = 0
+    while(i < 4) {
+      digest.push(uint8((word >> (8 * i)) & 255L))
+      i += 1
+    }
+  }
+  toHex(digest)
+}
+
+// The password as the server keeps it: SHA-256, `rounds` times over.
+private def pgSalted(password: String, salt: Array<Byte>, rounds: Int): Array<Byte> = {
+  val key = bytesOf(password)
+  val first: Array<Byte> = Array#empty()
+  addAll(first, salt)
+  addAll(first, Array#fromList([0BY, 0BY, 0BY, 1BY]))
+  mutable part = hmacSha256(key, first)
+  val result: Array<Byte> = Array#empty()
+  addAll(result, part)
+  mutable round = 1
+  while(round < rounds) {
+    part = hmacSha256(key, part)
+    mutable i = 0
+    while(i < 32) {
+      result[i] = uint8(int(result[i]) ^ int(part[i]))
+      i += 1
+    }
+    round += 1
+  }
+  result
+}
+
+// What follows `name=` in a list with commas.
+private def pgScramPart(text: String, name: String): String = {
+  foreach(part in split(text, ",")) { if(startsWith(part, name + "=")) return String#byteSlice(part, 2, String#byteLength(part)) }
+  pgFail("the server's answer to the sign-in makes no sense")
+}
+
+// What the server answers while signing in, which is of the kind `wanted`.
+private def pgSignInAnswer(net: #Connection, wanted: Int): String = {
+  val (kind, body) = pgReceive(net)
+  if(kind == 69) pgFail(pgError(body))
+  if(kind != 82 || String#byteLength(body) < 4 || pgReadInt4(body, 0) != wanted) pgFail("the server's answer to the sign-in makes no sense")
+  String#byteSlice(body, 4, String#byteLength(body))
+}
+
+// SCRAM-SHA-256: both sides show that they know the password, and neither says
+// it.
+private def pgScram(net: #Connection, password: String): Unit = {
+  val nonce = toBase64(randomBytes(18))
+  val hello = "n=,r=" + nonce
+  net.write(pgMessage("p", pgText("SCRAM-SHA-256") + pgInt4(String#byteLength(hello) + 3) + "n,," + hello))
+  val challenge = pgSignInAnswer(net, 11)
+  val both = pgScramPart(challenge, "r")
+  val rounds = pgScramPart(challenge, "i")
+  if(!startsWith(both, nonce) || String#byteLength(both) == String#byteLength(nonce)) pgFail("the server's answer to the sign-in makes no sense")
+  if(!String#isInt(rounds) || String#parseInt(rounds) < 1 || String#parseInt(rounds) > 1000000) pgFail("the server asks for #{rounds} rounds of hashing")
+  val salted = pgSalted(password, fromBase64(pgScramPart(challenge, "s")), String#parseInt(rounds))
+  val answer = "c=biws,r=" + both
+  val all = bytesOf(hello + "," + challenge + "," + answer)
+  val clientKey = hmacSha256(salted, bytesOf("Client Key"))
+  val signature = hmacSha256(sha256(clientKey), all)
+  val proof: Array<Byte> = Array#empty()
+  mutable i = 0
+  while(i < 32) {
+    proof.push(uint8(int(clientKey[i]) ^ int(signature[i])))
+    i += 1
+  }
+  net.write(pgMessage("p", answer + ",p=" + toBase64(proof)))
+  val last = pgSignInAnswer(net, 12)
+  val expected = hmacSha256(hmacSha256(salted, bytesOf("Server Key")), all)
+  if(!cryptoEqual(fromBase64(pgScramPart(last, "v")), expected)) pgFail("the server does not know the password itself")
+}
+
+private def pgSignIn(net: #Connection, to: #PgAddress): Unit = {
+  mutable settings = pgText("user") + pgText(to.user) + pgText("database") + pgText(to.database) + pgText("client_encoding") + pgText("UTF8") + pgText("DateStyle") + pgText("ISO")
+  foreach((name, value) in to.others) { settings += pgText(name) + pgText(value) }
+  net.write(pgInt4(String#byteLength(settings) + 9) + pgInt4(196608) + settings + pgZero)
+  val (kind, body) = pgReceive(net)
+  if(kind == 69) pgFail(pgError(body))
+  if(kind != 82 || String#byteLength(body) < 4) pgFail("this is not a PostgreSQL server")
+  val method = pgReadInt4(body, 0)
+  if(method != 0 && to.password == "") pgFail("the server asks for a password")
+  if(method == 10) {
+    if(String#byteIndexOf(body, pgText("SCRAM-SHA-256")) < 0) pgFail("the server signs in by a method that is not known here")
+    pgScram(net, to.password)
+    pgSignInAnswer(net, 0)
+    ()
+  } else if(method == 5) {
+    val known = bytesOf(pgMd5(bytesOf(to.password + to.user)))
+    // The salt is any four bytes, which are no text to cut out.
+    addAll(known, slice(bytesOf(body), 4, 8))
+    net.write(pgMessage("p", pgText("md5" + pgMd5(known))))
+    pgSignInAnswer(net, 0)
+    ()
+  } else if(method == 3) {
+    net.write(pgMessage("p", pgText(to.password)))
+    pgSignInAnswer(net, 0)
+    ()
+  } else if(method != 0) pgFail("the server signs in by a method that is not known here")
+}
+
+private def pgEncrypted(net: #Connection, to: #PgAddress): #Connection = {
+  net.write(pgInt4(8) + pgInt4(80877103))
+  val answer = net.readText(1)
+  if(answer != "S") pgFail("the server has no encryption; sslmode=disable in the address goes without")
+  // Bytes from before the encryption could come from anybody.
+  if(net.holds()) pgFail("the server sent something before the encryption")
+  secure(net, to.host, to.roots)
+}
+
+// Connect to the server and the database that `url` names:
+// `postgres://user:password@host:port/database`. The connection is encrypted and
+// the server's certificate checked, unless the host is this machine or the
+// address ends in `?sslmode=disable`.
+def connectPostgres(url: String): #PgConnection = {
+  val to = pgAddress(url)
+  val plain = connect(to.host, to.port)
+  val state = Array#fromList([0, 0, 73])
+  plain.timeout(to.timeout * 1000)
+  val net = pgBroken(plain, state, () => if(to.secure) pgEncrypted(plain, to) else plain)
+  pgBroken(net, state, () => {
+    pgSignIn(net, to)
+    mutable kind = 0
+    while(kind != 90) {
+      val (next, body) = pgReceive(net)
+      if(next == 69) pgFail(pgError(body))
+      kind = next
+    }
+  })
+  // A statement may take as long as it needs.
+  plain.timeout(0)
+  #PgConnection(net, state, Array#fromList([""]), lock())
+}
+
+// ---------- statements ---------------------------------------------------------
+
+// Do `f` while nobody else uses the connection. A second user is an error rather
+// than somebody who waits: inside `each`, that would be forever.
+private def pgUse(db: #PgConnection, f: () => 'a): 'a = {
+  val problem = db.lock.hold(() => {
+    if(db.state[1] == 1) "the connection is closed"
+    else if(db.state[0] == 1) "the connection is in use; another thread, or a statement inside `each`, needs one of its own"
+    else {
+      db.state[0] = 1
+      ""
+    }
+  })
+  if(problem != "") pgFail(problem)
+  val result = attempt(f)
+  db.state[0] = 0
+  result match {
+    case Ok(value) => value
+    case Err(message) => __fail(message)
+  }
+}
+
+// The names of the columns in a description.
+private def pgNames(body: String): Array<String> = {
+  val names: Array<String> = Array#empty()
+  mutable at = 2
+  mutable left = pgReadInt2(body, 0)
+  while(left > 0) {
+    val name = pgReadText(body, at)
+    names.push(name)
+    at += String#byteLength(name) + 19
+    left -= 1
+  }
+  names
+}
+
+private def pgValues(body: String): Array<String?> = {
+  val count = pgReadInt2(body, 0)
+  val values: Array<String?> = Array#new(count, null)
+  mutable at = 2
+  mutable i = 0
+  while(i < count) {
+    val length = pgReadInt4(body, at)
+    at += 4
+    if(length >= 0) {
+      values[i] = String#byteSlice(body, at, at + length)
+      at += length
+    }
+    i += 1
+  }
+  values
+}
+
+private def pgSend(db: #PgConnection, sql: String, values: List<String?>): Unit = {
+  val count = size(values)
+  if(count > 65535) pgFail("a statement takes at most 65535 values, not #{count}")
+  val parts: Array<String> = Array#empty()
+  parts.push(pgZero + pgZero + pgInt2(0) + pgInt2(count))
+  foreach(value in values) {
+    if(value == null) parts.push(pgInt4(-1))
+    else {
+      parts.push(pgInt4(String#byteLength(value)))
+      parts.push(value)
+    }
+  }
+  parts.push(pgInt2(0))
+  // Parse, bind, describe, execute and sync, all at once.
+  val statement = pgMessage("P", pgZero + pgText(sql) + pgInt2(0))
+  pgBroken(db.net, db.state, () => db.net.write(
+    statement + pgMessage("B", join(parts.toList(), "")) + pgMessage("D", "P" + pgZero) + pgMessage("E", pgZero + pgInt4(0)) + pgMessage("S", "")
+  ))
+}
+
+// Send a statement and give each row to `f`. The answer is what the server says
+// about it at the end, such as `UPDATE 3`.
+private def pgRun(db: #PgConnection, sql: String, values: List<String?>, f: (#PgRow) => Unit): String = pgUse(db, () => {
+  db.code[0] = ""
+  pgSend(db, sql, values)
+  mutable names: Array<String> = Array#empty()
+  mutable tag = ""
+  mutable problem = ""
+  mutable kind = 0
+  // To the end in any case, so that the next statement starts afresh.
+  while(kind != 90) {
+    val (next, body) = pgBroken(db.net, db.state, () => pgReceive(db.net))
+    kind = next
+    if(kind == 84) { names = pgBroken(db.net, db.state, () => pgNames(body)) }
+    else if(kind == 68) {
+      if(problem == "") {
+        val row = #PgRow(names, pgBroken(db.net, db.state, () => pgValues(body)))
+        attempt(() => f(row)) match {
+          case Ok(_) => ()
+          case Err(message) => { problem = message }
+        }
+      }
+    } else if(kind == 67) { tag = pgReadText(body, 0) }
+    else if(kind == 69) {
+      db.code[0] = pgPart(body, 67)
+      if(problem == "") { problem = "PostgreSQL: " + pgError(body) }
+    } else if(kind == 71) {
+      // The server waits for data to copy and has passed over the sync.
+      pgBroken(db.net, db.state, () => db.net.write(pgMessage("f", pgText("there is no data")) + pgMessage("S", "")))
+      if(problem == "") { problem = "PostgreSQL: copying from the program is not supported" }
+    } else if(kind == 72) { if(problem == "") { problem = "PostgreSQL: copying to the program is not supported" } }
+    else if(kind == 90) { db.state[2] = String#byteAt(body, 0) }
+  }
+  if(problem != "") __fail(problem)
+  tag
+})
+
+// The number at the end of `UPDATE 3` or `INSERT 0 1`, or 0.
+private def pgCount(tag: String): Long = {
+  val (_, count) = pgCutLast(tag, " ")
+  if(String#isLong(count)) String#parseLong(count) else 0L
+}
+
+private def pgTransaction(db: #PgConnection, f: () => 'a): 'a = {
+  if(db.state[2] != 73) pgFail("a transaction is open already")
+  def none(row: #PgRow): Unit = ()
+  pgRun(db, "begin", [], none)
+  attempt(f) match {
+    case Ok(value) => {
+      // The server answers a commit of what has failed with a rollback.
+      if(pgRun(db, "commit", [], none) != "COMMIT") pgFail("the transaction was rolled back, since a statement in it had failed")
+      value
+    }
+    case Err(message) => {
+      val code = db.code[0]
+      // Without a connection the server rolls back by itself.
+      if(db.state[1] == 0) attempt(() => pgRun(db, "rollback", [], none))
+      db.code[0] = code
+      __fail(message)
+    }
+  }
+}
+
+extension (this: PgConnection) {
+  // The rows that a statement answers with. `$1` in it stands for the first of
+  // `values`, and so on; the server reads each as the type it needs.
+  def query(sql: String, values: List<String?> = []): List<#PgRow> = {
+    val rows: Array<#PgRow> = Array#empty()
+    pgRun(this, sql, values, (row) => rows.push(row))
+    rows.toList()
+  }
+
+  // Give the rows to `f` one after the other, without keeping them.
+  def each(sql: String, values: List<String?>, f: (#PgRow) => Unit): Unit = {
+    pgRun(this, sql, values, f)
+    ()
+  }
+
+  // Run a statement for what it does. The answer is how many rows it changed.
+  def execute(sql: String, values: List<String?> = []): Long = pgCount(pgRun(this, sql, values, (row) => ()))
+
+  // The value of `f()`, whose statements all count or, if it fails, none does.
+  def transaction(f) = pgTransaction(this, f)
+
+  // The SQLSTATE of the last statement, such as 23505 where a value was there
+  // already, or "" if it did not fail.
+  def errorCode(): String = this.code[0]
+
+  def isClosed(): Boolean = this.state[1] == 1
+
+  def close(): Unit =
+    if(this.state[1] == 0) {
+      this.state[1] = 1
+      attempt(() => this.net.write(pgMessage("X", "")))
+      attempt(() => this.net.close())
+      ()
+    }
+}
+
+// ---------- rows ---------------------------------------------------------------
+
+private def pgColumn(row: #PgRow, name: String): Int = {
+  mutable i = 0
+  while(i < row.names.size()) {
+    if(row.names[i] == name) return i
+    i += 1
+  }
+  pgFail("the result has no column #{name}, only #{join(row.names.toList(), ", ")}")
+}
+
+private def pgValue(row: #PgRow, name: String): String = {
+  val value = row.values[pgColumn(row, name)]
+  if(value == null) pgFail("the column #{name} is null") else value
+}
+
+extension (this: PgRow) {
+  // The names of the columns.
+  def columns(): List<String> = this.names.toList()
+
+  // The value in the column `name` as text, or null.
+  def get(name: String): String? = this.values[pgColumn(this, name)]
+  def isNull(name: String): Boolean = this.values[pgColumn(this, name)] == null
+
+  // The value as what it is. These fail for null.
+  def text(name: String): String = pgValue(this, name)
+  def int(name: String): Int = String#parseInt(pgValue(this, name))
+  def long(name: String): Long = String#parseLong(pgValue(this, name))
+  def double(name: String): Double = pgValue(this, name) match {
+    case "Infinity" => 1.0 / 0.0
+    case "-Infinity" => -1.0 / 0.0
+    case "NaN" => 0.0 / 0.0
+    case text => String#parseDouble(text)
+  }
+  def decimal(name: String): #Decimal = decimal(pgValue(this, name))
+  def boolean(name: String): Boolean = pgValue(this, name) match {
+    case "t" => true
+    case "f" => false
+    case text => pgFail("the column #{name} is not a boolean")
+  }
+  // Milliseconds since the epoch, for a `timestamptz`, or a `timestamp` or
+  // `date` in UTC.
+  def time(name: String): Long = parseIso(pgValue(this, name))
+  // For a `bytea`.
+  def bytes(name: String): Array<Byte> = {
+    val text = pgValue(this, name)
+    if(!startsWith(text, "\\x")) pgFail("the column #{name} is not a bytea")
+    fromHex(String#byteSlice(text, 2, String#byteLength(text)))
+  }
+}
+
+// `bytes` as a value for a `bytea`.
+def pgBytes(bytes: Array<Byte>): String = "\\x" + toHex(bytes)
+
+// ---------- pools --------------------------------------------------------------
+
+// Up to `size` connections for the threads of a program. Each is made when it is
+// needed for the first time.
+def postgresPool(url: String, size: Int = 10): #PgPool = {
+  if(size < 1) pgFail("a pool has at least one connection")
+  // What is wrong with the address shows here.
+  pgAddress(url)
+  val idle: Channel<Option<#PgConnection>> = channel()
+  mutable i = 0
+  while(i < size) {
+    idle.send(None)
+    i += 1
+  }
+  #PgPool(Array#fromList([() => connectPostgres(url)]), idle, size)
+}
+
+// Whether nothing came on an idle connection. A server that is going away says so
+// and closes it.
+private def pgIsAlive(db: #PgConnection): Boolean = db.state[1] == 0 && !db.net.ready(0)
+
+private def pgWith(pool: #PgPool, f: (#PgConnection) => 'a): 'a =
+  pool.idle.receive() match {
+    case None => pgFail("the pool is closed")
+    case Some(kept) => {
+      val made = attempt(() => kept match {
+        case Some(db) => if(pgIsAlive(db)) db else {
+          db.close()
+          pool.make[0]()
+        }
+        case None => pool.make[0]()
+      })
+      made match {
+        case Err(message) => {
+          attempt(() => pool.idle.send(None))
+          __fail(message)
+        }
+        case Ok(db) => {
+          val result = attempt(() => f(db))
+          // A transaction somebody left open must not reach the next user.
+          if(db.state[1] == 0 && db.state[2] != 73) db.close()
+          if(attempt(() => pool.idle.send(if(db.state[1] == 1) None else Some(db))).isErr()) db.close()
+          result match {
+            case Ok(value) => value
+            case Err(message) => __fail(message)
+          }
+        }
+      }
+    }
+  }
+
+extension (this: PgPool) {
+  // The value of `f(db)` for a connection that nobody else uses meanwhile. Waits
+  // while all are in use, so a `use` inside another can wait forever.
+  def use(f) = pgWith(this, f)
+
+  // Close the connections that nobody uses, and the others when they are given
+  // back.
+  def close(): Unit = {
+    this.idle.close()
+    mutable more = true
+    while(more) {
+      this.idle.receive() match {
+        case Some(Some(db)) => db.close()
+        case Some(None) => ()
+        case None => { more = false }
+      }
+    }
+  }
+}
