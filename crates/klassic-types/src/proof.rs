@@ -10,7 +10,7 @@
 //! output for `--warn-trust` and `--deny-trust` stays exactly the same as
 //! before this code was unified.
 
-use std::collections::{HashMap, HashSet};
+use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, StringPart};
@@ -192,8 +192,8 @@ pub fn compute_proof_metadata(
         Ok(level)
     }
 
-    let mut memo = HashMap::new();
-    let mut visiting = HashSet::new();
+    let mut memo = HashMap::default();
+    let mut visiting = HashSet::default();
     for definition in definitions {
         compute_level(
             &definition.name,
@@ -229,7 +229,7 @@ pub fn proof_dependencies(
     definition: &ProofDefinition,
     names: &HashSet<String>,
 ) -> HashSet<String> {
-    let mut dependencies = HashSet::new();
+    let mut dependencies = HashSet::default();
     collect_referenced_names(&definition.proposition, names, &mut dependencies);
     if let Some(body) = &definition.body {
         collect_referenced_names(body, names, &mut dependencies);

@@ -4,7 +4,20 @@ pub fn rewrite_expression(expr: Expr) -> Expr {
     finalize(expr)
 }
 
+/// Most code has no placeholder, and then nothing changes.
+fn has_placeholder(expr: &Expr) -> bool {
+    if matches!(expr, Expr::Identifier { name, .. } if name == "_") {
+        return true;
+    }
+    let mut found = false;
+    expr.for_each_child(&mut |child| found = found || has_placeholder(child));
+    found
+}
+
 fn finalize(expr: Expr) -> Expr {
+    if !has_placeholder(&expr) {
+        return expr;
+    }
     let span = expr.span();
     wrap_placeholders(rewrite(expr), span)
 }

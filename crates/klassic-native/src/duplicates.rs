@@ -4,7 +4,7 @@
 //! that shadows another is for, but two functions, records or enums of one
 //! name are a mistake.
 
-use std::collections::HashMap;
+use klassic_span::collections::HashMap;
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, is_default_name};
@@ -23,7 +23,7 @@ pub(crate) fn reject_duplicates(expr: &Expr, first: usize) -> Result<(), Diagnos
     }
     fn visit(expr: &mut Expr, first: usize, errors: &mut Vec<Diagnostic>) {
         if let Expr::Block { expressions, .. } = &*expr {
-            let mut seen = HashMap::new();
+            let mut seen = HashMap::default();
             for (kind, name, span) in expressions.iter().filter_map(declared) {
                 if span.start >= first && seen.insert((kind, name), span).is_some() {
                     errors.push(Diagnostic::compile(

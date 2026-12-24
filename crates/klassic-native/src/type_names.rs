@@ -6,7 +6,7 @@
 //! module's path as an ending, and so does each use that means it. Messages and
 //! printed values leave the ending out (`written_name`).
 
-use std::collections::{HashMap, HashSet};
+use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, Pattern, TypeAnnotation, TypeClassConstraint, separate_name};
@@ -124,8 +124,8 @@ impl<'a> TypeNames<'a> {
             .iter()
             .map(|(path, module)| (path.as_str(), Declared::of(module)))
             .collect();
-        let mut seen = HashSet::new();
-        let mut shared = HashSet::new();
+        let mut seen = HashSet::default();
+        let mut shared = HashSet::default();
         for unit in [&prelude, &own].into_iter().chain(modules.values()) {
             let types = unit.types.iter().map(|name| (Kind::Type, name.clone()));
             let values = unit.values.iter().map(|name| (Kind::Value, name.clone()));
@@ -222,7 +222,7 @@ impl<'a> TypeNames<'a> {
         }
         // A type of a module that an imported module imports has no other way to
         // be named than this.
-        let mut reached = HashSet::new();
+        let mut reached = HashSet::default();
         let mut open: Vec<&InlineImport> = imports.iter().collect();
         while let Some(import) = open.pop() {
             if reached.insert(import.path.as_str())
@@ -256,8 +256,8 @@ impl<'a> TypeNames<'a> {
     /// What the constructors and methods that several units declare are called
     /// in the whole program, and which are unclear in this unit and why.
     pub(crate) fn values(&self, unit: Unit) -> (HashMap<String, String>, HashMap<String, String>) {
-        let mut names = HashMap::new();
-        let mut unclear = HashMap::new();
+        let mut names = HashMap::default();
+        let mut unclear = HashMap::default();
         for (kind, name) in &self.shared {
             if *kind != Kind::Value {
                 continue;

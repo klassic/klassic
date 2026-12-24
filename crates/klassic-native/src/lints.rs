@@ -5,7 +5,7 @@
 //! parsed, before modules are spliced in, and only at the user's own file. It
 //! goes by names, not types, and stays silent where it is not sure.
 
-use std::collections::HashSet;
+use klassic_span::collections::HashSet;
 
 use klassic_span::{Diagnostic, Severity, SourceFile, Span};
 use klassic_syntax::{BinaryOp, ExitKind, Expr, is_default_name, parse_source};
@@ -54,7 +54,7 @@ pub(crate) fn warnings(
         .iter()
         .filter(|item| item.span().start >= start)
         .collect();
-    let mut declared = HashSet::new();
+    let mut declared = HashSet::default();
     for item in &items {
         collect_functions(item, &mut declared);
     }
@@ -159,7 +159,7 @@ impl Lints<'_> {
             let Ok(parsed) = parse_source(&SourceFile::new(path.clone(), module)) else {
                 continue;
             };
-            let mut brings = HashSet::new();
+            let mut brings = HashSet::default();
             let only_names = top_level(&parsed)
                 .iter()
                 .all(|item| names_brought(item, &mut brings));

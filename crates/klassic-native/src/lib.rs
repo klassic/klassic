@@ -14,8 +14,8 @@ mod gc_test_program;
 #[cfg(test)]
 mod gc_windows_tests;
 
+use klassic_span::collections::{HashMap, HashSet};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use type_names::{TypeNames, Unit, unclear_message};
@@ -32,7 +32,9 @@ use klassic_syntax::{
     parse_source, parse_source_at, with_written_names,
 };
 use klassic_types::proof::{ProofConfig, analyze_proofs};
-use klassic_types::{arrange_method_calls, typecheck_program, typecheck_program_isolated_typed};
+use klassic_types::{
+    arrange_method_calls, typecheck_program_isolated_typed, typecheck_program_open_names,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NativeCompilerConfig {
@@ -637,6 +639,7 @@ mod machine;
 mod macho;
 mod pe;
 mod portable_asm;
+mod reachable;
 mod record_copies;
 mod source_view;
 mod type_names;
@@ -1034,9 +1037,10 @@ fn compile_new_program(
     } else {
         expr
     };
-    typecheck_program(&expr).map_err(|diagnostic| {
+    let open = typecheck_program_open_names(&expr).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
+    let expr = reachable::keep_reachable(expr, prelude_offset, &open);
     // Recursive generic functions get one monomorphic copy per concrete use;
     // the backends cannot expand them at each call site. The sized numeric
     // types are then expressed through `Int` and `Double`, which is all the
@@ -1314,7 +1318,7 @@ fn build_rename_scope(
     unit: Unit,
     inlined: &[String],
 ) -> RenameScope {
-    let mut own = HashMap::new();
+    let mut own = HashMap::default();
     if let Unit::Module(path) = unit
         && let Some(names) = mangled_modules.get(path)
     {
@@ -1322,14 +1326,14 @@ fn build_rename_scope(
         own.extend(names.map(|name| (name.clone(), mangled_def_name(path, name))));
     }
 
-    let mut imported: HashMap<String, String> = HashMap::new();
-    let mut user_aliases: HashMap<String, String> = HashMap::new();
-    let mut stdlib_aliases: HashSet<String> = HashSet::new();
-    let mut qualified: HashMap<String, String> = HashMap::new();
-    let mut sources: HashMap<&str, (&str, bool)> = HashMap::new();
-    let mut twice = HashMap::new();
-    let mut hidden = HashSet::new();
-    let mut members = HashMap::new();
+    let mut imported: HashMap<String, String> = HashMap::default();
+    let mut user_aliases: HashMap<String, String> = HashMap::default();
+    let mut stdlib_aliases: HashSet<String> = HashSet::default();
+    let mut qualified: HashMap<String, String> = HashMap::default();
+    let mut sources: HashMap<&str, (&str, bool)> = HashMap::default();
+    let mut twice = HashMap::default();
+    let mut hidden = HashSet::default();
+    let mut members = HashMap::default();
     for import in imports {
         if let Some(names) = private.get(&import.path) {
             hidden.extend(names.iter().map(|name| format!("{}#{name}", import.path)));
@@ -1477,7 +1481,7 @@ impl<'a> Locals<'a> {
     fn inside(outer: &'a Locals<'a>) -> Self {
         Self {
             outer: Some(outer),
-            names: HashSet::new(),
+            names: HashSet::default(),
         }
     }
 
@@ -1966,7 +1970,7 @@ fn topo_order_module_paths(
 ) -> Vec<String> {
     let mut ordered = Vec::with_capacity(paths.len());
     // 0 = unseen, 1 = on the current DFS path, 2 = emitted.
-    let mut state: HashMap<String, u8> = HashMap::new();
+    let mut state: HashMap<String, u8> = HashMap::default();
     for root in paths {
         let mut stack: Vec<(String, bool)> = vec![(root.clone(), false)];
         while let Some((path, processed)) = stack.pop() {
@@ -2026,7 +2030,7 @@ fn inline_module_imports(
     // namespacing rewrite resolves a reference against the importing
     // module's selectors, not a flattened union.
     let mut user_parsed: Vec<(String, Expr)> = Vec::with_capacity(user_modules.len());
-    let mut module_imports: HashMap<String, Vec<InlineImport>> = HashMap::new();
+    let mut module_imports: HashMap<String, Vec<InlineImport>> = HashMap::default();
     for module in user_modules {
         let parsed = parse_module(module.path.clone(), module.source.clone())?;
         let mut own = Vec::new();
@@ -2064,7 +2068,7 @@ fn inline_module_imports(
     // name with different types can no longer collide. Parse each stdlib
     // module now (user modules are already parsed) so we can record its
     // free def names and its own imports of other inlined modules.
-    let mut parsed_by_path: HashMap<String, Expr> = HashMap::new();
+    let mut parsed_by_path: HashMap<String, Expr> = HashMap::default();
     for (path, parsed) in &user_parsed {
         parsed_by_path.insert(path.clone(), parsed.clone());
     }
@@ -2118,8 +2122,8 @@ fn inline_module_imports(
 
     // `mangled_modules` records each module's free def names so an importer
     // can expand a bulk import and resolve a selective one.
-    let mut mangled_modules: HashMap<String, Vec<String>> = HashMap::new();
-    let mut private: HashMap<String, Vec<String>> = HashMap::new();
+    let mut mangled_modules: HashMap<String, Vec<String>> = HashMap::default();
+    let mut private: HashMap<String, Vec<String>> = HashMap::default();
     for (path, parsed) in &parsed_by_path {
         mangled_modules.insert(path.clone(), module_own_names(parsed));
         private.insert(path.clone(), private_names(parsed));
@@ -2200,7 +2204,7 @@ fn inline_module_imports(
         let declarations = stdlib_module_decls(parsed);
         // Above a variable, and in its own value, its name still means what is
         // imported or built in.
-        let mut variables = HashMap::new();
+        let mut variables = HashMap::default();
         for decl in &declarations {
             if let Expr::VarDecl { name, .. } = decl
                 && (scope.imported.contains_key(name) || builtins.contains(name))
@@ -2343,7 +2347,7 @@ fn en_if(condition: Expr, then_branch: Expr, else_branch: Expr, span: Span) -> E
 }
 
 fn desugar_extensions(expr: Expr) -> Expr {
-    let mut registry: HashMap<String, Vec<String>> = HashMap::new();
+    let mut registry: HashMap<String, Vec<String>> = HashMap::default();
     collect_extension_methods(&expr, &mut registry);
     note_function_fields(&expr, &mut registry);
     desugar_extensions_with(expr, &registry)
@@ -2830,7 +2834,7 @@ fn expr_references_any_name(expr: &Expr, names: &HashSet<String>) -> bool {
     if names.is_empty() {
         return false;
     }
-    let shadowed = HashSet::new();
+    let shadowed = HashSet::default();
     expr_references_any_name_with_shadowing(expr, names, &shadowed)
 }
 
@@ -3133,7 +3137,7 @@ use machine::Label as TextLabel;
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use klassic_span::collections::HashSet;
 
     use super::{
         NativeAbi, NativeArchitecture, NativeBackend, NativeCompilerConfig, NativeEndianness,
@@ -3292,7 +3296,7 @@ mod tests {
     #[test]
     fn native_target_registry_aliases_match_supported_names() {
         let mut aliases = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for spec in NativeTarget::supported_specs() {
             assert!(spec.aliases.contains(&spec.canonical_name));
             assert!(spec.aliases.contains(&spec.standard_triple));

@@ -8,7 +8,7 @@
 #[cfg(test)]
 mod tests {
     use crate::gc_abi::{GcRef, Generation, ObjectId, PhaseSnapshot, encode_ref};
-    use std::collections::HashSet;
+    use klassic_span::collections::HashSet;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     enum Fault {
@@ -166,7 +166,7 @@ mod tests {
     }
 
     fn explore(generation: Generation, fault: Fault) -> Exploration {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut stack = vec![(Model::new(generation), Vec::new())];
         let mut terminals = 0;
         while let Some((state, schedule)) = stack.pop() {

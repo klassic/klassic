@@ -13,7 +13,7 @@
 //! `import` itself. Resolution is by name: a local binding with the same
 //! name anywhere in the user's code suppresses the warning for that name.
 
-use std::collections::{HashMap, HashSet};
+use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Severity, SourceFile, Span};
 use klassic_syntax::{Expr, StringPart, parse_source};
@@ -32,8 +32,8 @@ struct Deprecations {
 
 /// Deprecated free defs and extension methods declared at the top of `expr`.
 fn declared(expr: &Expr) -> (HashMap<String, String>, HashMap<String, String>) {
-    let mut free = HashMap::new();
-    let mut methods = HashMap::new();
+    let mut free = HashMap::default();
+    let mut methods = HashMap::default();
     for item in top_level(expr) {
         match item {
             // `klassic test` calls the tests, and nobody can change that call.
@@ -133,7 +133,7 @@ pub(crate) fn deprecation_warnings(
     }
 
     // A user binding with the same name shadows a deprecated free def.
-    let mut bound = HashSet::new();
+    let mut bound = HashSet::default();
     for item in &user_items {
         collect_bindings(item, &mut bound);
     }

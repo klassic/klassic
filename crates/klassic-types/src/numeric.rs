@@ -321,7 +321,7 @@ impl TypeChecker {
     fn class_arguments(&self, class_name: &str, method: &str, used: &Type) -> Option<Vec<Type>> {
         let class = self.typeclasses.get(class_name)?;
         let method = class.methods.iter().find(|found| found.name == method)?;
-        let mut found = HashMap::new();
+        let mut found = HashMap::default();
         match_generics(&method.ty, used, &mut found);
         class
             .type_params
@@ -956,14 +956,6 @@ fn erase_annotation(text: &str) -> String {
     out
 }
 
-fn check(expr: &Expr) -> Result<TypeChecker, Diagnostic> {
-    let mut checker = TypeChecker::default();
-    checker.push_scope();
-    checker.install_builtins();
-    checker.infer_program(expr)?;
-    Ok(checker)
-}
-
 fn identifier(name: impl Into<String>, span: Span) -> Expr {
     Expr::Identifier {
         name: name.into(),
@@ -1052,19 +1044,15 @@ fn unsupported(what: impl std::fmt::Display, span: Span) -> Expr {
 /// What the name of the function made out of an extension method begins with.
 pub(super) const METHOD_FUNCTION: &str = "klassicSizedExt";
 
-/// Rewrite extension method calls and type class method calls on receivers
-/// that involve a sized numeric type into calls of plain top-level functions,
-/// adding a copy of each method used that way. The backends dispatch on the
-/// kind of the value they see, which cannot tell an `Int64` from an `Int32`.
-/// Returns whether anything changed.
-pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
-    let _scope = isolated::UserTypesGuard::enter();
-    let mut checker = check(expr)?;
+/// (receiver type name, method) for extensions, ("", method) for instances.
+type Candidates = HashMap<(String, String), Vec<Candidate>>;
+
+/// The methods declared in `expr` as functions.
+fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
     let Expr::Block { expressions, .. } = expr else {
-        return Ok(false);
+        return HashMap::default();
     };
-    let mut methods = HashMap::new();
-    let mut existing = HashSet::new();
+    let mut methods = HashMap::default();
     let mut instance_number = 0;
     for (index, declaration) in expressions.iter().enumerate() {
         match declaration {
@@ -1123,7 +1111,7 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
                         // in front of it, and would then name another one.
                         *name = format!("klassicSizedInstance{instance_number}__{method}");
                         own_constraints.extend(constraints.iter().cloned());
-                        let mut variables = HashMap::new();
+                        let mut variables = HashMap::default();
                         let instance = split_top_level(&for_type_annotation.text, ',')
                             .into_iter()
                             .map(|text| {
@@ -1147,22 +1135,48 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
                     }
                 }
             }
-            Expr::DefDecl { name, .. } => {
-                existing.insert(name.clone());
-            }
             _ => {}
         }
     }
-    let mut dispatch = Dispatch {
-        checker: &checker,
+    methods
+}
+
+/// Whether `resolve_dispatch` would change `expr`, which `checker` has checked.
+pub(super) fn has_dispatch(expr: &Expr, checker: &mut TypeChecker) -> bool {
+    let methods = dispatch_candidates(expr, checker);
+    let dispatch = Dispatch {
+        checker,
         methods,
         used: Vec::new(),
-        changed: false,
+    };
+    dispatch.concerns(expr)
+}
+
+/// Rewrite extension method calls and type class method calls on receivers
+/// that involve a sized numeric type into calls of plain top-level functions,
+/// adding a copy of each method used that way. The backends dispatch on the
+/// kind of the value they see, which cannot tell an `Int64` from an `Int32`.
+/// `checker` has checked `expr`.
+pub(super) fn resolve_dispatch(expr: &mut Expr, checker: &mut TypeChecker) {
+    let methods = dispatch_candidates(expr, checker);
+    let Expr::Block { expressions, .. } = expr else {
+        return;
+    };
+    let mut existing: HashSet<String> = expressions
+        .iter()
+        .filter_map(|expression| match expression {
+            Expr::DefDecl { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut dispatch = Dispatch {
+        checker,
+        methods,
+        used: Vec::new(),
     };
     for expression in expressions.iter_mut() {
         dispatch.visit(expression);
     }
-    let changed = dispatch.changed;
     let mut added = dispatch.used;
     // Insert from the back so the earlier indexes stay valid.
     added.sort_by_key(|(index, _)| std::cmp::Reverse(*index));
@@ -1173,7 +1187,6 @@ pub fn resolve_dispatch(expr: &mut Expr) -> Result<bool, Diagnostic> {
             expressions.insert(index + 1, function);
         }
     }
-    Ok(changed)
 }
 
 struct Candidate {
@@ -1187,22 +1200,49 @@ struct Candidate {
 
 struct Dispatch<'a> {
     checker: &'a TypeChecker,
-    /// (receiver type name, method) for extensions, ("", method) for
-    /// instances.
-    methods: HashMap<(String, String), Vec<Candidate>>,
+    methods: Candidates,
     used: Vec<(usize, Expr)>,
-    changed: bool,
 }
 
 impl Dispatch<'_> {
+    /// The function a method call stands for.
+    fn called(&self, callee: &Expr) -> Option<(usize, Expr)> {
+        let Expr::FieldAccess { target, field, .. } = callee else {
+            return None;
+        };
+        self.find_extension(&self.checker.node_type(target)?, field)
+    }
+
+    /// The function a name stands for that is a method of a type class.
+    fn named(&self, expr: &Expr) -> Option<(usize, Expr)> {
+        let Expr::Identifier { name, .. } = expr else {
+            return None;
+        };
+        if !self.checker.numeric.class_methods.contains(&key(expr)) {
+            return None;
+        }
+        self.find_instance(name, &self.checker.node_type(expr)?)
+    }
+
+    /// Whether `visit` would change `expr`.
+    fn concerns(&self, expr: &Expr) -> bool {
+        if matches!(expr, Expr::Call { callee, .. } if self.called(callee).is_some())
+            || self.named(expr).is_some()
+        {
+            return true;
+        }
+        let mut found = false;
+        expr.for_each_child(&mut |child| found = found || self.concerns(child));
+        found
+    }
+
     fn visit(&mut self, expr: &mut Expr) {
         if let Expr::Call {
             callee, arguments, ..
         } = expr
-            && let Expr::FieldAccess { target, field, .. } = callee.as_mut()
-            && let Some(receiver) = self.checker.node_type(target)
-            && let Some((index, function)) = self.find_extension(&receiver, field)
+            && let Some((index, function)) = self.called(callee)
             && let Expr::DefDecl { name, .. } = &function
+            && let Expr::FieldAccess { target, .. } = callee.as_mut()
         {
             let span = target.span();
             let target = std::mem::replace(target.as_mut(), Expr::Unit { span });
@@ -1211,18 +1251,13 @@ impl Dispatch<'_> {
             arguments.insert(0, target);
             **callee = identifier(name.clone(), callee.span());
             self.used.push((index, function));
-            self.changed = true;
             return;
         }
-        let named = self.checker.numeric.class_methods.contains(&key(expr));
-        let used = named.then(|| self.checker.node_type(expr)).flatten();
-        if let (Expr::Identifier { name, span }, Some(used)) = (&*expr, used)
-            && let Some((index, function)) = self.find_instance(name, &used)
+        if let Some((index, function)) = self.named(expr)
             && let Expr::DefDecl { name, .. } = &function
         {
-            *expr = identifier(name.clone(), *span);
+            *expr = identifier(name.clone(), expr.span());
             self.used.push((index, function));
-            self.changed = true;
             return;
         }
         expr.for_each_child_mut(&mut |child| self.visit(child));
@@ -1341,15 +1376,13 @@ pub fn mark_unsupported_uses(expr: &mut Expr, uses: &[FunctionUse], declared: &H
 
 /// Lower a program that passed the type checker to one that only uses `Int`
 /// and `Double`. See the module documentation.
-pub fn lower(expr: &mut Expr) -> Result<(), Diagnostic> {
-    let _scope = isolated::UserTypesGuard::enter();
-    let checker = check(expr)?;
+/// `checker` has checked `expr`.
+pub(super) fn lower(expr: &mut Expr, checker: &TypeChecker) {
     let mut lowering = Lowering {
-        checker: &checker,
+        checker,
         next_name: 0,
     };
     lowering.visit(expr);
-    Ok(())
 }
 
 struct Lowering<'a> {
