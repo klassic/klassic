@@ -1,0 +1,132 @@
+//! Talking to programs with `std.process`, and being asked to end with
+//! `std.signal`.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+/// Build a program of `tests/child-processes`; `variant` keeps the executables
+/// of different tests apart.
+fn build(name: &str, variant: &str, flags: &[&str]) -> PathBuf {
+    let source = format!(
+        "{}/tests/child-processes/{name}.kl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let target = std::env::temp_dir().join(format!(
+        "klassic-{name}-{variant}-{}{}",
+        std::process::id(),
+        std::env::consts::EXE_SUFFIX
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+        .args(flags)
+        .args(["build", &source, "-o"])
+        .arg(&target)
+        .output()
+        .expect("klassic should run");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    target
+}
+
+fn talk(variant: &str, flags: &[&str]) {
+    let helper = build("helper", variant, &[]);
+    let parent = build("parent", variant, flags);
+    let mut child = Command::new(&parent)
+        .arg(&helper)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the program should start");
+    child
+        .stdin
+        .take()
+        .expect("a pipe")
+        .write_all(b"in\n")
+        .expect("it reads its input");
+    let output = child.wait_with_output().expect("the program should end");
+    let expected = include_str!("child-processes/parent.out").replace("\r\n", "\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert!(output.status.success());
+    for path in [helper, parent] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+fn a_program_talks_to_others() {
+    talk("plain", &[]);
+}
+
+#[test]
+fn a_program_talks_to_others_while_everything_moves() {
+    talk("stress", &["--gc-stress", "--gc-verify"]);
+}
+
+/// The first request to end is noted and the second one ends the program.
+/// There is no `kill` on Windows to send them with.
+#[cfg(unix)]
+#[test]
+fn a_program_ends_in_its_own_way_when_asked_to() {
+    use std::io::{BufRead, BufReader};
+
+    fn ask(child: &std::process::Child, signal: &str) {
+        let sent = Command::new("kill")
+            .args([signal, &child.id().to_string()])
+            .status()
+            .expect("kill should run");
+        assert!(sent.success());
+    }
+
+    let helper = build("helper", "signal", &[]);
+    let start = |mode| {
+        let mut child = Command::new(&helper)
+            .arg(mode)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the program should start");
+        let output = BufReader::new(child.stdout.take().expect("a pipe"));
+        (child, output.lines().map(|line| line.expect("a line")))
+    };
+    for signal in ["-TERM", "-INT"] {
+        let (mut child, mut lines) = start("stop");
+        assert_eq!(lines.next().as_deref(), Some("false"));
+        ask(&child, signal);
+        assert_eq!(lines.next().as_deref(), Some("stopping"));
+        assert_eq!(lines.next(), None);
+        assert_eq!(child.wait().expect("it ends").code(), Some(0));
+    }
+    let (mut child, mut lines) = start("deaf");
+    assert_eq!(lines.next().as_deref(), Some("busy"));
+    ask(&child, "-TERM");
+    assert_eq!(lines.next().as_deref(), Some("noted"));
+    ask(&child, "-INT");
+    assert_eq!(child.wait().expect("it ends").code(), Some(128 + 2));
+    let _ = std::fs::remove_file(helper);
+}
+
+/// Starting others makes a program ignore SIGPIPE, but it must still end once
+/// nobody reads its output.
+#[cfg(unix)]
+#[test]
+fn a_program_that_starts_others_ends_with_its_reader() {
+    use std::io::Read;
+
+    let helper = build("helper", "endless", &[]);
+    let mut child = Command::new(&helper)
+        .arg("endless")
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the program should start");
+    let mut start = [0; 4];
+    let mut output = child.stdout.take().expect("a pipe");
+    output.read_exact(&mut start).expect("some output");
+    assert_eq!(&start, b"y\ny\n");
+    drop(output);
+    assert_eq!(child.wait().expect("it ends").code(), Some(128 + 13));
+    let _ = std::fs::remove_file(helper);
+}

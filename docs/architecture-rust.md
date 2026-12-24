@@ -147,7 +147,8 @@ The generator's parts:
   error that no `attempt` receives is reported where it happens and then goes
   through the clauses, up to the end of the program. A program without either
   contains none of this.
-- `generator_system.rs`: directory listings, `Process#run` and the like,
+- `generator_system.rs`: directory listings, `Process#run`, the programs of
+  `std.process`, catching requests to end and the like,
   written as short Klassic programs over primitives that wrap one or two system
   calls. `windows_system.rs` holds the Windows side of those primitives.
 - `generator_gc.rs`: the generator's side of the generational collector.

@@ -73,3 +73,6 @@ thrown:
 val failed = Process#run("false", [])
 println(failed.exitCode)                        // 1
 ```
+
+To talk to a program while it runs, use `startProcess` of
+[`std.process`](./stdlib-modules.md#stdprocess).

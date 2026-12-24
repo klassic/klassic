@@ -37,6 +37,7 @@ const STD_TEST_SOURCE: &str = include_str!("../../../stdlib/std/test.kl");
 const STD_CLI_SOURCE: &str = include_str!("../../../stdlib/std/cli.kl");
 const STD_ENV_SOURCE: &str = include_str!("../../../stdlib/std/env.kl");
 const STD_FILE_SOURCE: &str = include_str!("../../../stdlib/std/file.kl");
+const STD_SIGNAL_SOURCE: &str = include_str!("../../../stdlib/std/signal.kl");
 const STD_PROCESS_SOURCE: &str = include_str!("../../../stdlib/std/process.kl");
 /// `std.gui` is written over the widgets of one system: the shared half and
 /// the half for that system, in one module.
@@ -122,6 +123,7 @@ const STD_CSV_SOURCE: &str = include_str!("../../../stdlib/std/csv.kl");
 const STD_DECIMAL_SOURCE: &str = include_str!("../../../stdlib/std/decimal.kl");
 const STD_LOG_SOURCE: &str = include_str!("../../../stdlib/std/log.kl");
 const STD_COMPRESS_SOURCE: &str = include_str!("../../../stdlib/std/compress.kl");
+const STD_POSTGRES_SOURCE: &str = include_str!("../../../stdlib/std/postgres.kl");
 const STD_RANDOM_SOURCE: &str = include_str!("../../../stdlib/std/random.kl");
 
 /// Every embedded module the compiler ships with. The driver loads
@@ -187,6 +189,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.file",
         diagnostic_name: "<stdlib std.file>",
         source: STD_FILE_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.signal",
+        diagnostic_name: "<stdlib std.signal>",
+        source: STD_SIGNAL_SOURCE,
     },
     EmbeddedModule {
         path: "std.process",
@@ -307,6 +314,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.compress",
         diagnostic_name: "<stdlib std.compress>",
         source: STD_COMPRESS_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.postgres",
+        diagnostic_name: "<stdlib std.postgres>",
+        source: STD_POSTGRES_SOURCE,
     },
 ];
 

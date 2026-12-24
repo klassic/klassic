@@ -1224,6 +1224,19 @@ fn looks_for_null(pattern: &Pattern) -> bool {
     }
 }
 
+/// Whether `expr` can start a program that runs beside this one.
+fn starts_children(expr: &Expr) -> bool {
+    fn visit(expr: &mut Expr, found: &mut bool) {
+        *found |= matches!(expr, Expr::Identifier { name, .. } if name == "__startChild");
+        if !*found {
+            expr.for_each_child_mut(&mut |child| visit(child, found));
+        }
+    }
+    let mut found = false;
+    visit(&mut expr.clone(), &mut found);
+    found
+}
+
 /// Whether `null` is written anywhere in `expr`.
 fn mentions_null(expr: &Expr) -> bool {
     fn visit(expr: &mut Expr, found: &mut bool) {
@@ -1288,6 +1301,8 @@ struct Emitter<M: Machine> {
     /// Whether the program says `null` anywhere, so that a `String` may be
     /// the null pointer. Only then do strings pay for the test.
     mentions_null: bool,
+    /// Whether the program ignores SIGPIPE at some time.
+    starts_children: bool,
     /// The same routine for a `Float32`, sharing the table.
     float32_format: Option<Label>,
     /// Where checked arithmetic reports an overflow, emitted once when used.
@@ -1321,6 +1336,9 @@ struct Emitter<M: Machine> {
     /// Whether it keeps the records of `generator_recover.rs`.
     keeps_records: bool,
     foreign: generator_ffi::ForeignState<M>,
+    /// The handlers for `emit_stop_callbacks`, where they return to, and the
+    /// words they set.
+    stop_callbacks: Vec<(Label, Label, Address<M>)>,
     open_functions: Vec<OpenFunctions>,
     /// Whether an annotation being read is that of a `held_type`.
     open_annotations: bool,
@@ -8703,6 +8721,26 @@ impl<M: Machine> Emitter<M> {
         self.asm.load_rodata_address(Reg::X1, data);
         self.asm.mov_imm64(Reg::X2, bytes.len() as u64);
         self.emit_os_call(OsCall::Write);
+        self.emit_exit_if_unread(fd);
+    }
+
+    /// End the program, as SIGPIPE does otherwise, if the preceding write to
+    /// `fd` failed because nobody reads its output any more. A program that
+    /// starts others ignores that signal.
+    fn emit_exit_if_unread(&mut self, fd: u64) {
+        const SIGPIPE: u64 = 13;
+        if !self.starts_children || fd != STDOUT_FD {
+            return;
+        }
+        let ok = self.asm.new_label();
+        let unread = self.asm.new_label();
+        self.asm.os_branch_if_ok(ok);
+        self.asm.os_branch_if_error(OsError::BrokenPipe, unread);
+        self.asm.branch(ok, BranchKind::Unconditional);
+        self.asm.bind(unread);
+        self.asm.mov_imm64(Reg::X0, 128 + SIGPIPE);
+        self.asm.os_call(OsCall::Exit);
+        self.asm.bind(ok);
     }
 
     /// Stop the program with `message`, placed at the expression being
@@ -8784,6 +8822,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.mov_imm64(Reg::X0, fd);
             self.asm.os_call(OsCall::Write);
         }
+        self.emit_exit_if_unread(fd);
     }
 
     /// The shared heap-grow routine: mmap a fresh segment into
@@ -12069,7 +12108,9 @@ impl<M: Machine> Emitter<M> {
                     // `words` start, so the inference has to get through it to
                     // type them at all.
                     "split" => return Some(ValueType::List(ListElem::Str)),
-                    "Dir#list" | "Dir#listFull" | "Process#run" => {
+                    "Dir#list" | "Dir#listFull" | "Process#run" | "__startChild"
+                    | "__childRead" | "__childWrite" | "__childClose" | "__childWait"
+                    | "__childEnded" | "__childStop" | "__stopCell" => {
                         return self.system_builtin_type(name);
                     }
                     // `map(list, f)`, the spelling the evaluator's own builtin
@@ -15245,6 +15286,7 @@ fn emit_program_boxing<M: Machine + Default>(
         box_mutable_captures: config.gc_generational
             && crate::expr_references_any_name(expr, &HashSet::from_iter(["thread".to_owned()])),
         mentions_null: mentions_null(expr),
+        starts_children: M::COPIES_PROCESSES && starts_children(expr),
         uses_attempt,
         keeps_records: uses_attempt || has_cleanup(expr),
         mutable_names: mutable_names(expr),
@@ -15429,6 +15471,7 @@ fn emit_program_boxing<M: Machine + Default>(
     emitter.emit_open_dispatchers();
     emitter.emit_function_text_routine();
     emitter.emit_foreign_callbacks();
+    emitter.emit_stop_callbacks();
     emitter.emit_recover_routines();
     emitter.emit_trace_routine();
     emitter.debug_routine("library");

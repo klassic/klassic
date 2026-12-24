@@ -167,6 +167,14 @@ jobs:
           KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
         run: cargo test --no-fail-fast
 
+      - name: Run std.postgres against a server
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql
+          cargo test --test postgres -- --include-ignored
+
       - name: Run std.gui on a virtual display
         if: ${{ !cancelled() }}
         timeout-minutes: 10

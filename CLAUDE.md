@@ -175,6 +175,10 @@ program.
     `.cargo/config.toml` switches the cache off for `cargo run` and `cargo test`.
   - `tests/network.rs` — `std.net` and `std.http` against sockets of the test,
     `https` against `openssl s_server`.
+  - `tests/child_processes.rs` — `std.process` and `std.signal`, with the programs
+    in `tests/child-processes/`.
+  - `tests/postgres.rs` — `std.postgres` against a script of the protocol; with
+    `--include-ignored` also against a PostgreSQL server that it starts.
   - `tests/language_server.rs` — `klassic lsp`, driven like an editor would.
   - `tests/native-programs/`, `tests/native-collections/` — programs with their
     expected output, run on every host, also under GC stress.
@@ -316,12 +320,12 @@ When adding syntax or semantics:
   dot-callable methods. The stdlib (written in Klassic) leans on this for
   `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
   `std.set`, `std.time`, `std.json`, `std.path`, `std.cli`, `std.dir`, `std.env`,
-  `std.file`, `std.process`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`,
+  `std.file`, `std.process`, `std.signal`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`,
   `std.zone`, `std.format`, `std.decimal`, `std.log`, `std.compress`, `std.concurrent` (tasks, locks, channels), `std.regex` (the builtin
   `matches` uses it as well), `std.gui`
   (one source per operating system under `stdlib/std/gui/`), `std.net` (likewise,
   under `stdlib/std/net/`), `std.http`, `std.tls` (likewise, under
-  `stdlib/std/tls/`), `std.x509`, `std.crypto`.
+  `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.postgres`.
 - `extern "library" def f(...): T = "symbol"` calls a shared library of the
   system. Records go by value, lambdas as function pointers.
 - Type classes with constraints, including higher-kinded ones. The type of a method

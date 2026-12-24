@@ -16,8 +16,9 @@ pub(super) struct WindowsSystem {
     pub(super) close_directory: TextLabel,
     /// () -> reading end in the low half, writing end in the high half
     pub(super) pipe: TextLabel,
-    /// (command line, output pipe, error pipe) -> process. Closes the pipes'
-    /// writing ends. Fails with the number of the Windows error.
+    /// (command line, output pipe, error pipe, input pipe in r10) -> process.
+    /// Closes the ends of the pipes that the process gets; see
+    /// `Machine::os_start_program`. Fails with the number of the Windows error.
     pub(super) start_program: TextLabel,
     /// (`struct pollfd[2]`) -> 1 once either can be read
     pub(super) poll: TextLabel,
@@ -306,6 +307,7 @@ impl X64Runtime {
         const COMMAND: i32 = 0x80;
         const STARTUP_INFO: i32 = 0x90; // STARTUPINFOA, 104 bytes
         const STARTUP_INFO_BYTES: i32 = 104;
+        const INPUT: i32 = 0x88;
         const FRAME: i32 = 0x100;
         const FLAGS: i32 = STARTUP_INFO + 60;
         const STANDARD_HANDLES: i32 = STARTUP_INFO + 80;
@@ -313,13 +315,15 @@ impl X64Runtime {
         const HANDLE_FLAG_INHERIT: u64 = 1;
         let windows = self.windows_runtime();
         let (label, lock) = (windows.system.start_program, windows.system.start_lock);
-        let stdin = windows.stdin_handle;
+        let (stdin, stderr) = (windows.stdin_handle, windows.stderr_handle);
         self.begin_win_shim(label, FRAME);
         self.asm.store_ptr_disp32(Reg::Rsp, COMMAND, Reg::Rdi);
         self.asm.shr_reg_imm8(Reg::Rsi, 32);
         self.asm.store_ptr_disp32(Reg::Rsp, OUTPUT, Reg::Rsi);
         self.asm.shr_reg_imm8(Reg::Rdx, 32);
         self.asm.store_ptr_disp32(Reg::Rsp, ERRORS, Reg::Rdx);
+        self.asm.mov_u32_reg_reg(Reg::R10, Reg::R10);
+        self.asm.store_ptr_disp32(Reg::Rsp, INPUT, Reg::R10);
         self.asm.mov_data_addr(Reg::Rcx, lock);
         self.asm.call_import(ImportSymbol::AcquireSRWLockExclusive);
 
@@ -329,20 +333,25 @@ impl X64Runtime {
         self.store_frame_imm(STARTUP_INFO, STARTUP_INFO_BYTES as u64);
         self.asm.mov_imm64(Reg::Rax, STARTF_USESTDHANDLES);
         self.asm.store_u32_ptr_disp32(Reg::Rsp, FLAGS, Reg::Rax);
-        self.asm.mov_data_addr(Reg::Rax, stdin);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
-        self.asm
-            .store_ptr_disp32(Reg::Rsp, STANDARD_HANDLES, Reg::Rax);
-        for (index, handle) in [OUTPUT, ERRORS].into_iter().enumerate() {
+        for (index, (handle, own)) in [(INPUT, Some(stdin)), (OUTPUT, None), (ERRORS, Some(stderr))]
+            .into_iter()
+            .enumerate()
+        {
+            let place = STANDARD_HANDLES + 8 * index as i32;
+            let next = self.asm.create_text_label();
+            if let Some(own) = own {
+                self.asm.mov_data_addr(Reg::Rax, own);
+                self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
+                self.asm.store_ptr_disp32(Reg::Rsp, place, Reg::Rax);
+            }
             self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, handle);
-            self.asm.store_ptr_disp32(
-                Reg::Rsp,
-                STANDARD_HANDLES + 8 * (index as i32 + 1),
-                Reg::Rcx,
-            );
+            self.asm.test_reg_reg(Reg::Rcx, Reg::Rcx);
+            self.asm.jcc_label(Condition::Equal, next);
+            self.asm.store_ptr_disp32(Reg::Rsp, place, Reg::Rcx);
             self.asm.mov_imm64(Reg::Rdx, HANDLE_FLAG_INHERIT);
             self.asm.mov_imm64(Reg::R8, HANDLE_FLAG_INHERIT);
             self.asm.call_import(ImportSymbol::SetHandleInformation);
+            self.asm.bind_text_label(next);
         }
 
         for offset in [CREATION_FLAGS, ENVIRONMENT, DIRECTORY] {
@@ -372,8 +381,19 @@ impl X64Runtime {
         self.asm.bind_text_label(answered);
         self.asm.store_ptr_disp32(Reg::Rsp, RESULT, Reg::Rax);
 
-        self.close_frame_handle(OUTPUT);
-        self.close_frame_handle(ERRORS);
+        for (handle, other) in [(INPUT, None), (ERRORS, Some(OUTPUT)), (OUTPUT, None)] {
+            let next = self.asm.create_text_label();
+            self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, handle);
+            self.asm.test_reg_reg(Reg::Rcx, Reg::Rcx);
+            self.asm.jcc_label(Condition::Equal, next);
+            if let Some(other) = other {
+                self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, other);
+                self.asm.cmp_reg_reg(Reg::Rcx, Reg::Rax);
+                self.asm.jcc_label(Condition::Equal, next);
+            }
+            self.close_frame_handle(handle);
+            self.asm.bind_text_label(next);
+        }
         self.asm.mov_data_addr(Reg::Rcx, lock);
         self.asm.call_import(ImportSymbol::ReleaseSRWLockExclusive);
         self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, RESULT);

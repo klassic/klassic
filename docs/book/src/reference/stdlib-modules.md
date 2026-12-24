@@ -564,6 +564,66 @@ val text  = stdinAll()        // stdin contents
 if(isEmpty(files)) exitWith(1)
 ```
 
+`startProcess(program, arguments, joinErrors = false)` starts a program and goes
+on beside it, where `Process#run` waits for its end. It fails if the program
+cannot be started. What the program writes to its error stream goes where this
+program's own does, or with `joinErrors` among its output.
+
+```klassic,norun
+import std.process.{startProcess}
+
+val bc = startProcess("bc")
+bc.writeLine("6 * 7")
+println(bc.readLine())        // Some(42)
+bc.writeLine("2 ^ 100")
+println(bc.readLine())        // Some(1267650600228229401496703205376)
+println(bc.wait())            // 0
+```
+
+| Method | |
+| --- | --- |
+| `write(text)`, `writeLine(text)` | Send text to its input. Fails if the program no longer reads. |
+| `closeInput()` | The program finds the end of its input. |
+| `readLine()` | Wait for the next line of output: `Some(line)`, or `None` at the end. |
+| `readSome()` | Wait for some output, however it is divided; `""` at the end. |
+| `readAll()` | All the output that is left. |
+| `exchange(text)` | Send `text` as all of its input and answer all of its output, however long both are. |
+| `wait()` | Close the input, wait for the end and answer the exit code; -1 if a signal ended it. |
+| `waitWithin(millis)` | The same for a limited time: `Some(code)`, or `None` if it still runs. |
+| `isRunning()` | Whether it still runs. |
+| `terminate()` | Ask it to end (SIGTERM). Windows has no such request and ends it. |
+| `kill()` | End it at once. |
+| `close()` | Give up both pipes, for a program whose output is not read to its end. |
+
+A pipe holds little. A program that writes more waits until somebody reads, so
+read its output before `wait()`, and use `exchange` for long texts. Many
+programs keep their output back until they have a lot of it or end, unless they
+write to a terminal; such a program needs an option of its own to answer line by
+line. A program that is started does not end with this one.
+
+## std.signal
+
+A program is asked to end by Ctrl-C, by `kill` or a service manager (SIGINT and
+SIGTERM), and on Windows by Ctrl-C, Ctrl-Break or closing its console. It then
+ends at once, unless it has called `stopSignal()`: from there on the first
+request is only noted, so that the program can finish what it has begun. The
+second one ends it.
+
+```klassic,norun
+import std.signal.{stopSignal}
+
+val stop = stopSignal()
+while(!stop.waitWithin(1000L)) {
+  println("working")          // once a second
+}
+println("closing files")
+```
+
+`wait()` waits for the request, `waitWithin(millis)` for a limited time and
+answers whether it has come, and `isRequested()` answers at once. Any number of
+threads may wait. When its console is closed, Windows gives a program a few
+seconds.
+
 ## std.env
 
 Wraps the existing `Environment#*` builtins with shorter

@@ -1,0 +1,33 @@
+import std.process.{startProcess}
+import std.signal.{stopSignal}
+val mode = head(args())
+if(mode == "echo") print(stdin())
+if(mode == "talk") {
+  println("ready")
+  printError("noise")
+  Process#exit(7)
+}
+if(mode == "early") {
+  println("hi")
+}
+if(mode == "forever") {
+  println("up")
+  sleep(100000)
+}
+if(mode == "stop") {
+  val s = stopSignal()
+  println(s.waitWithin(20L))
+  s.wait()
+  println("stopping")
+}
+if(mode == "deaf") {
+  val s = stopSignal()
+  println("busy")
+  while(!s.isRequested()) { sleep(5) }
+  println("noted")
+  sleep(100000)
+}
+if(mode == "endless") {
+  startProcess("true").wait()
+  while(true) { println("y") }
+}

@@ -2389,6 +2389,8 @@ fn is_builtin_module(path: &str) -> bool {
 fn written_builtin_name(name: &str) -> &str {
     match name {
         "__parseInt64" => "String#parseLong",
+        "__startChild" | "__childRead" | "__childWrite" | "__childWait" | "__childEnded"
+        | "__childStop" => "std.process",
         other => other,
     }
 }
