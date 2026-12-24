@@ -1,0 +1,154 @@
+# The languages of the Book besides English. tools/book.py reads this file;
+# the text of the chapters is in translations/.
+
+[ja]
+name = "日本語"
+title = "Klassic の本"
+description = "静的型付きのオブジェクト関数型言語 Klassic。外部のツールを使わず、Linux・macOS・Windows の実行ファイルを直接つくります。"
+untranslated = "このページには、英語の原文が新しくなり、まだ訳されていない段落があります。"
+
+[ja.interface]
+"Search this book ..." = "この本を検索"
+"Search. (Shortkey: s)" = "検索 (キー: s)"
+"Toggle Searchbar" = "検索欄を開閉する"
+"Toggle Table of Contents" = "目次を開閉する"
+"Table of contents" = "目次"
+"Change theme" = "配色を変える"
+"Print this book" = "この本を印刷する"
+"Git repository" = "Git リポジトリ"
+"Suggest an edit" = "修正を提案する"
+"Previous chapter" = "前の章"
+"Next chapter" = "次の章"
+
+[zh-CN]
+name = "简体中文"
+title = "Klassic 教程"
+description = "静态类型的面向对象函数式语言 Klassic,无需任何外部工具链,直接生成 Linux、macOS 和 Windows 的可执行文件。"
+untranslated = "本页有些段落的英文原文已更新,尚未翻译。"
+
+[zh-CN.interface]
+"Search this book ..." = "搜索本书"
+"Search. (Shortkey: s)" = "搜索(快捷键:s)"
+"Toggle Searchbar" = "显示或隐藏搜索栏"
+"Toggle Table of Contents" = "显示或隐藏目录"
+"Table of contents" = "目录"
+"Change theme" = "更换主题"
+"Print this book" = "打印本书"
+"Git repository" = "Git 仓库"
+"Suggest an edit" = "提出修改建议"
+"Previous chapter" = "上一章"
+"Next chapter" = "下一章"
+
+[ko]
+name = "한국어"
+title = "Klassic 책"
+description = "정적 타입 객체 함수형 언어 Klassic. 외부 도구 없이 Linux, macOS, Windows 실행 파일을 직접 만듭니다."
+untranslated = "이 페이지에는 영어 원문이 바뀌어 아직 번역되지 않은 단락이 있습니다."
+
+[ko.interface]
+"Search this book ..." = "이 책에서 검색"
+"Search. (Shortkey: s)" = "검색 (단축키: s)"
+"Toggle Searchbar" = "검색창 열기/닫기"
+"Toggle Table of Contents" = "목차 열기/닫기"
+"Table of contents" = "목차"
+"Change theme" = "테마 바꾸기"
+"Print this book" = "이 책 인쇄"
+"Git repository" = "Git 저장소"
+"Suggest an edit" = "수정 제안"
+"Previous chapter" = "이전 장"
+"Next chapter" = "다음 장"
+
+[es]
+name = "Español"
+title = "El libro de Klassic"
+description = "Klassic, un lenguaje funcional y orientado a objetos con tipos estáticos que genera ejecutables para Linux, macOS y Windows sin herramientas externas."
+untranslated = "El original inglés de algunos párrafos de esta página ha cambiado y aún no están traducidos."
+
+[es.interface]
+"Search this book ..." = "Buscar en el libro"
+"Search. (Shortkey: s)" = "Buscar (tecla: s)"
+"Toggle Searchbar" = "Mostrar u ocultar la búsqueda"
+"Toggle Table of Contents" = "Mostrar u ocultar el índice"
+"Table of contents" = "Índice"
+"Change theme" = "Cambiar el tema"
+"Print this book" = "Imprimir el libro"
+"Git repository" = "Repositorio Git"
+"Suggest an edit" = "Proponer un cambio"
+"Previous chapter" = "Capítulo anterior"
+"Next chapter" = "Capítulo siguiente"
+
+[pt-BR]
+name = "Português (Brasil)"
+title = "O livro de Klassic"
+description = "Klassic, uma linguagem funcional e orientada a objetos com tipos estáticos que gera executáveis para Linux, macOS e Windows sem ferramentas externas."
+untranslated = "O original em inglês de alguns parágrafos desta página mudou e eles ainda não foram traduzidos."
+
+[pt-BR.interface]
+"Search this book ..." = "Pesquisar no livro"
+"Search. (Shortkey: s)" = "Pesquisar (tecla: s)"
+"Toggle Searchbar" = "Mostrar ou ocultar a pesquisa"
+"Toggle Table of Contents" = "Mostrar ou ocultar o sumário"
+"Table of contents" = "Sumário"
+"Change theme" = "Mudar o tema"
+"Print this book" = "Imprimir o livro"
+"Git repository" = "Repositório Git"
+"Suggest an edit" = "Sugerir uma alteração"
+"Previous chapter" = "Capítulo anterior"
+"Next chapter" = "Próximo capítulo"
+
+[fr]
+name = "Français"
+title = "Le livre de Klassic"
+description = "Klassic, un langage fonctionnel et objet à typage statique qui produit des exécutables pour Linux, macOS et Windows sans aucun outil externe."
+untranslated = "L’original anglais de certains paragraphes de cette page a changé et ils ne sont pas encore traduits."
+
+[fr.interface]
+"Search this book ..." = "Rechercher dans le livre"
+"Search. (Shortkey: s)" = "Rechercher (touche : s)"
+"Toggle Searchbar" = "Afficher ou masquer la recherche"
+"Toggle Table of Contents" = "Afficher ou masquer le sommaire"
+"Table of contents" = "Sommaire"
+"Change theme" = "Changer de thème"
+"Print this book" = "Imprimer le livre"
+"Git repository" = "Dépôt Git"
+"Suggest an edit" = "Proposer une modification"
+"Previous chapter" = "Chapitre précédent"
+"Next chapter" = "Chapitre suivant"
+
+[de]
+name = "Deutsch"
+title = "Das Klassic-Buch"
+description = "Klassic, eine statisch typisierte objektfunktionale Sprache, die ohne fremde Werkzeuge ausführbare Dateien für Linux, macOS und Windows erzeugt."
+untranslated = "Einige Absätze dieser Seite wurden im englischen Original geändert und sind noch nicht übersetzt."
+
+[de.interface]
+"Search this book ..." = "Im Buch suchen"
+"Search. (Shortkey: s)" = "Suchen (Taste: s)"
+"Toggle Searchbar" = "Suche ein- oder ausblenden"
+"Toggle Table of Contents" = "Inhaltsverzeichnis ein- oder ausblenden"
+"Table of contents" = "Inhaltsverzeichnis"
+"Change theme" = "Farben wechseln"
+"Print this book" = "Buch drucken"
+"Git repository" = "Git-Repository"
+"Suggest an edit" = "Änderung vorschlagen"
+"Previous chapter" = "Voriges Kapitel"
+"Next chapter" = "Nächstes Kapitel"
+
+[ru]
+name = "Русский"
+title = "Книга о Klassic"
+description = "Klassic — объектно-функциональный язык со статической типизацией, который сам, без внешних инструментов, создаёт исполняемые файлы для Linux, macOS и Windows."
+untranslated = "Английский оригинал некоторых абзацев этой страницы изменился, и они ещё не переведены."
+
+[ru.interface]
+"Search this book ..." = "Поиск по книге"
+"Search. (Shortkey: s)" = "Поиск (клавиша: s)"
+"Toggle Searchbar" = "Показать или скрыть поиск"
+"Toggle Table of Contents" = "Показать или скрыть содержание"
+"Table of contents" = "Содержание"
+"Change theme" = "Сменить тему"
+"Print this book" = "Печать книги"
+"Git repository" = "Репозиторий Git"
+"Suggest an edit" = "Предложить правку"
+"Previous chapter" = "Предыдущая глава"
+"Next chapter" = "Следующая глава"

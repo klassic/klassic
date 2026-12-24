@@ -5,43 +5,75 @@ on:
     branches: [main]
     paths:
       - 'docs/book/**'
+      - 'tools/book.py'
+      - '.github/workflows/docs.yml'
+  pull_request:
+    paths:
+      - 'docs/book/**'
+      - 'tools/book.py'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      MDBOOK: v0.4.40
+      I18N_HELPERS: 0.3.5
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install mdBook
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Keep mdbook-i18n-helpers
+        id: helpers
+        uses: actions/cache@v4
+        with:
+          path: ~/helpers
+          key: mdbook-i18n-helpers-${{ env.I18N_HELPERS }}-${{ runner.os }}
+
+      - name: Build mdbook-i18n-helpers
+        if: steps.helpers.outputs.cache-hit != 'true'
+        run: cargo install mdbook-i18n-helpers --locked --version "$I18N_HELPERS" --root "$HOME/helpers"
+
+      - name: Install mdBook and polib
         run: |
           mkdir -p "$HOME/bin"
-          curl -sSL "https://github.com/rust-lang/mdBook/releases/download/v0.4.40/mdbook-v0.4.40-x86_64-unknown-linux-gnu.tar.gz" \
+          curl -sSfL "https://github.com/rust-lang/mdBook/releases/download/$MDBOOK/mdbook-$MDBOOK-x86_64-unknown-linux-gnu.tar.gz" \
             | tar -xz -C "$HOME/bin"
           echo "$HOME/bin" >> "$GITHUB_PATH"
+          echo "$HOME/helpers/bin" >> "$GITHUB_PATH"
+          pip install polib==1.2.0
 
-      - name: Build the book
-        working-directory: docs/book
-        run: mdbook build
+      - name: Check the translations
+        run: |
+          python3 tools/book.py check
+          python3 tools/book.py status
+
+      - name: Build the Book in all languages
+        run: python3 tools/book.py build
 
       - name: Upload Pages artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
           path: docs/book/book
 
   deploy:
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

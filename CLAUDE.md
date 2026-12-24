@@ -216,7 +216,11 @@ standard library and the examples.
 - `docs/releasing.md` — cutting a release. `Formula/` (Homebrew) and `bucket/`
   (Scoop) are written by `tools/package_managers.py`; `action.yml` is the step for
   GitHub Actions.
-- `docs/book/` — the user-facing Klassic Book.
+- `docs/book/` — the user-facing Klassic Book. English (`src/`) is the source;
+  `translations/*.po` has the other languages of `languages.toml`, paragraph by
+  paragraph, and `tools/book.py` builds and updates them. A pull request that
+  changes the English text need not touch the translations: a paragraph whose
+  English changed is shown in English until it is translated again.
 
 ## Native Compiler Development Pattern
 

@@ -1,7 +1,7 @@
 [book]
 title = "The Klassic Book"
 authors = ["Klassic contributors"]
-description = "Statically typed object-functional programming language that compiles straight to native executables - ELF on Linux, signed Mach-O on Apple Silicon - with no external toolchain."
+description = "Statically typed object-functional programming language that compiles straight to native executables for Linux, macOS and Windows, with no external toolchain."
 language = "en"
 multilingual = false
 src = "src"
@@ -13,6 +13,7 @@ default-theme = "light"
 preferred-dark-theme = "ayu"
 no-section-label = false
 additional-css = ["theme/custom.css"]
+additional-js = ["theme/search.js"]
 fold = { enable = true, level = 1 }
 
 [output.html.search]

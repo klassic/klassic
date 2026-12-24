@@ -17,7 +17,7 @@
   --kl-paper-deep: #f1ebdf;
   --kl-muted: #6b6257;
   --kl-serif: 'Fraunces', 'Iowan Old Style', Georgia, serif;
-  --kl-sans: 'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif;
+  --kl-sans: 'IBM Plex Sans', 'Helvetica Neue', Arial, 'Noto Sans', system-ui, sans-serif;
   --kl-mono: 'IBM Plex Mono', 'SF Mono', Consolas, 'Liberation Mono', monospace;
 }
 
@@ -88,7 +88,7 @@ html {
 
 .content {
   font-family: var(--kl-sans);
-  font-size: 1rem;
+  font-size: 1.6rem;
   line-height: 1.65;
   font-feature-settings: 'liga' 1, 'calt' 1;
 }
@@ -116,7 +116,7 @@ html {
   position: absolute;
   left: 0;
   bottom: 0;
-  width: 4.5rem;
+  width: 7.2rem;
   height: 3px;
   background: linear-gradient(90deg, var(--kl-copper-bright), transparent);
 }
@@ -277,8 +277,8 @@ hr {
 
 .kl-hero {
   position: relative;
-  margin: 0.5rem 0 2.5rem;
-  padding: 3rem 2.2rem 2.6rem;
+  margin: 0.8rem 0 4rem;
+  padding: 4.8rem 3.52rem 4.16rem;
   border-radius: 14px;
   overflow: hidden;
   color: #f3ead9;
@@ -307,28 +307,48 @@ hr {
   position: relative;
 }
 
+.kl-eyebrow p {
+  margin: 0;
+}
+
 .kl-eyebrow {
   font-family: var(--kl-mono);
-  font-size: 0.78rem;
+  font-size: 1.248rem;
   letter-spacing: 0.22em;
   text-transform: uppercase;
   color: var(--kl-copper-soft);
-  margin: 0 0 1rem;
+  margin: 0 0 1.6rem;
   animation: kl-rise 0.55s ease-out both;
 }
 
 .kl-wordmark {
-  font-family: var(--kl-serif);
-  font-weight: 700;
-  font-size: clamp(3rem, 8vw, 4.6rem);
-  line-height: 0.95;
-  letter-spacing: -0.025em;
-  margin: 0 0 1.1rem;
-  color: #faf3e3;
   animation: kl-rise 0.55s ease-out 0.08s both;
 }
 
-.kl-wordmark em {
+.kl-wordmark h1 {
+  font-family: var(--kl-serif);
+  font-weight: 700;
+  font-size: clamp(3.84rem, 7vw, 6.72rem);
+  line-height: 1.02;
+  letter-spacing: -0.025em;
+  max-width: 11em;
+  margin: 0 0 1.76rem;
+  padding: 0;
+  color: #faf3e3;
+}
+
+.kl-wordmark h1::after {
+  display: none;
+}
+
+.kl-wordmark h1 a.header,
+.kl-wordmark h1 a.header:link,
+.kl-wordmark h1 a.header:visited {
+  color: inherit;
+}
+
+.kl-wordmark em,
+.kl-wordmark strong {
   font-style: italic;
   font-weight: 600;
   background: linear-gradient(100deg, var(--kl-copper-glow), var(--kl-copper-soft));
@@ -337,30 +357,42 @@ hr {
   color: transparent;
 }
 
+.kl-tagline p {
+  margin: 0;
+}
+
 .kl-tagline {
-  font-size: 1.06rem;
+  font-size: 1.696rem;
   line-height: 1.65;
-  max-width: 38rem;
+  max-width: 60.8rem;
   color: #d8cdb8;
-  margin: 0 0 1.6rem;
+  margin: 0 0 2.56rem;
   animation: kl-rise 0.55s ease-out 0.16s both;
 }
 
+.kl-tagline :not(pre) > code {
+  color: var(--kl-copper-soft);
+  background: rgba(240, 164, 75, 0.14);
+}
+
 .kl-chips {
+  animation: kl-rise 0.55s ease-out 0.24s both;
+}
+
+.kl-chips ul {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  margin: 0 0 0.4rem;
+  gap: 0.8rem;
+  margin: 0 0 0.64rem;
   padding: 0;
   list-style: none;
-  animation: kl-rise 0.55s ease-out 0.24s both;
 }
 
 .kl-chips li {
   font-family: var(--kl-mono);
-  font-size: 0.74rem;
+  font-size: 1.184rem;
   letter-spacing: 0.03em;
-  padding: 0.3rem 0.7rem;
+  padding: 0.48rem 1.12rem;
   border-radius: 999px;
   border: 1px solid rgba(240, 164, 75, 0.4);
   color: var(--kl-copper-soft);
@@ -371,7 +403,7 @@ hr {
 /* === Terminal card ================================================= */
 
 .kl-terminal {
-  margin: 1.8rem 0 2.2rem;
+  margin: 2.88rem 0 3.52rem;
   border-radius: 12px;
   overflow: hidden;
   border: 1px solid rgba(180, 83, 9, 0.25);
@@ -382,8 +414,8 @@ hr {
 .kl-terminal-bar {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
-  padding: 0.55rem 0.9rem;
+  gap: 0.72rem;
+  padding: 0.88rem 1.44rem;
   background: #241e15;
   border-bottom: 1px solid rgba(240, 164, 75, 0.18);
 }
@@ -409,9 +441,9 @@ hr {
 
 .kl-terminal-title {
   font-family: var(--kl-mono);
-  font-size: 0.72rem;
+  font-size: 1.152rem;
   color: #9a8d76;
-  margin-left: 0.5rem;
+  margin-left: 0.8rem;
 }
 
 .kl-terminal pre {
@@ -419,13 +451,13 @@ hr {
   border: none;
   border-radius: 0;
   background: #16130f !important;
-  padding: 1rem 1.1rem;
+  padding: 1.6rem 1.76rem;
   box-shadow: none;
 }
 
 .kl-terminal code {
   font-family: var(--kl-mono);
-  font-size: 0.86rem;
+  font-size: 1.376rem;
   line-height: 1.7;
   color: #e6dcc6;
   background: transparent;
@@ -448,14 +480,14 @@ hr {
 
 .kl-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(15.5rem, 1fr));
-  gap: 0.9rem;
-  margin: 1.6rem 0 2.4rem;
+  grid-template-columns: repeat(auto-fit, minmax(24.8rem, 1fr));
+  gap: 1.44rem;
+  margin: 2.56rem 0 3.84rem;
 }
 
 .kl-card {
   position: relative;
-  padding: 1.1rem 1.15rem 1rem;
+  padding: 1.76rem 1.84rem 1.6rem;
   border-radius: 10px;
   border: 1px solid var(--table-border-color, #e2d8c4);
   background: var(--quote-bg, #f4ecdd);
@@ -479,8 +511,8 @@ hr {
 
 .kl-card h3 {
   font-family: var(--kl-serif);
-  font-size: 1.02rem;
-  margin: 0 0 0.45rem;
+  font-size: 1.632rem;
+  margin: 0 0 0.72rem;
   color: var(--kl-copper) !important;
 }
 
@@ -491,21 +523,90 @@ hr {
 }
 
 .kl-card p {
-  font-size: 0.88rem;
+  font-size: 1.408rem;
   line-height: 1.55;
   margin: 0;
   color: var(--fg);
   opacity: 0.85;
 }
 
+.kl-card h3 a.header {
+  color: inherit;
+}
+
 .kl-card .kl-card-glyph {
   font-family: var(--kl-mono);
-  font-size: 0.72rem;
+  font-size: 1.152rem;
   color: var(--kl-copper-bright);
   letter-spacing: 0.12em;
   display: block;
-  margin-bottom: 0.55rem;
+  margin-bottom: 0.88rem;
   text-transform: uppercase;
+}
+
+/* === Languages ===================================================== */
+
+.kl-languages {
+  display: inline-block;
+  position: relative;
+  font-family: var(--kl-sans);
+  font-size: 1.44rem;
+}
+
+.kl-languages summary {
+  cursor: pointer;
+  padding: 0 0.96rem;
+  color: var(--icons);
+  list-style: none;
+  white-space: nowrap;
+}
+
+.kl-languages summary::-webkit-details-marker {
+  display: none;
+}
+
+.kl-languages summary:hover {
+  color: var(--icons-hover);
+}
+
+.kl-languages ul {
+  position: absolute;
+  inset-inline-end: 0;
+  z-index: 200;
+  margin: 0;
+  padding: 0.48rem 0;
+  list-style: none;
+  line-height: 1.5;
+  border: 1px solid var(--theme-popup-border);
+  border-radius: 8px;
+  background: var(--theme-popup-bg);
+  box-shadow: 0 10px 24px -12px rgba(22, 19, 15, 0.5);
+}
+
+.kl-languages li a,
+.kl-languages li a:visited {
+  display: block;
+  padding: 0.56rem 1.76rem;
+  color: var(--fg);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.kl-languages li a:hover {
+  background: var(--theme-hover);
+}
+
+.kl-languages a[aria-current] {
+  font-weight: 600;
+  color: var(--links);
+}
+
+.kl-untranslated {
+  margin: 0 0 2.4rem;
+  padding: 0.96rem 1.6rem;
+  border-inline-start: 3px solid var(--kl-copper-soft);
+  background: var(--quote-bg);
+  font-size: 1.472rem;
 }
 
 /* === Reduced motion ================================================ */
