@@ -1,0 +1,6 @@
+[
+ {"program":"signs","theme":"light","tag":"msigns","steps":["none"]},
+ {"program":"gallery","theme":"dark","tag":"mgd","steps":["none","click 200 104"]},
+ {"program":"drop","theme":"light","tag":"mdrop","steps":["none","dragfiles x all"]},
+ {"program":"Note.app/Contents/MacOS/Note","theme":"light","tag":"mnote","steps":["none all"]}
+]
