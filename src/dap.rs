@@ -128,8 +128,7 @@ fn runs(command: &mut Command) -> bool {
 fn gdb_adapter(script: &Path) -> Option<Adapter> {
     const CHECK: &str = "python import gdb.dap.launch, inspect; \
                          print('adapter', 'Nothing to do' in inspect.getsource(gdb.dap.launch))";
-    let output = Command::new("gdb")
-        .args(["-q", "-nx", "-batch", "-ex", CHECK])
+    let output = debug::gdb(["-q", "-nx", "-batch", "-ex", CHECK])
         .stdin(Stdio::null())
         .output()
         .ok()?;
@@ -137,8 +136,7 @@ fn gdb_adapter(script: &Path) -> Option<Adapter> {
     let answer = answer
         .lines()
         .find_map(|line| line.strip_prefix("adapter "))?;
-    let mut command = Command::new("gdb");
-    command.args(["-q", "-i", "dap"]);
+    let mut arguments = ["-q", "-i", "dap"].map(str::to_owned).to_vec();
     for setting in [
         "set debuginfod enabled off".to_owned(),
         format!("source {}", script.display()),
@@ -146,11 +144,11 @@ fn gdb_adapter(script: &Path) -> Option<Adapter> {
         "set breakpoint pending on".to_owned(),
         format!("break {ERRORS}"),
     ] {
-        command.args(["-iex", &setting]);
+        arguments.extend(["-iex".to_owned(), setting]);
     }
     Some(Adapter {
         debugger: Debugger::Gdb,
-        command,
+        command: debug::gdb(arguments),
         starts_at_once: answer == "True",
     })
 }

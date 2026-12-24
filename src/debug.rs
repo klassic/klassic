@@ -1,9 +1,10 @@
 //! `klassic debug`: a program in gdb or lldb, which `debugger.py` teaches how
 //! Klassic writes its values.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 use crate::cache;
 
@@ -107,6 +108,52 @@ fn arguments(debugger: Debugger, script: &Path, program: &Path, args: &[String])
     out
 }
 
+/// gdb with these arguments.
+pub fn gdb<T: AsRef<OsStr>>(arguments: impl IntoIterator<Item = T>) -> Command {
+    let mut command = Command::new("gdb");
+    if cfg!(windows) && gdb_splits_arguments() {
+        let arguments = arguments.into_iter();
+        command.args(arguments.map(|it| quoted(&it.as_ref().to_string_lossy())));
+    } else {
+        command.args(arguments);
+    }
+    command
+}
+
+/// The gdb of some distributions for Windows is a small program that starts
+/// the real one and puts spaces between the arguments, but no quotes around
+/// them.
+fn gdb_splits_arguments() -> bool {
+    static SPLITS: OnceLock<bool> = OnceLock::new();
+    *SPLITS.get_or_init(|| {
+        let run = Command::new("gdb")
+            .args(["-nx", "-batch", "-ex", "echo one two"])
+            .stdin(Stdio::null())
+            .output();
+        run.is_ok_and(|output| !String::from_utf8_lossy(&output.stdout).contains("one two"))
+    })
+}
+
+/// `argument` the way a command line of Windows has it.
+fn quoted(argument: &str) -> String {
+    if !argument.is_empty() && !argument.contains([' ', '\t', '"']) {
+        return argument.to_owned();
+    }
+    let mut out = "\"".to_owned();
+    let mut backslashes = 0;
+    for char in argument.chars() {
+        // Backslashes count only in front of a quote.
+        if char == '"' {
+            out.push_str(&"\\".repeat(backslashes + 1));
+        }
+        backslashes = if char == '\\' { backslashes + 1 } else { 0 };
+        out.push(char);
+    }
+    out.push_str(&"\\".repeat(backslashes));
+    out.push('"');
+    out
+}
+
 /// Run `program`, which is alone in its directory, and remove both afterwards.
 pub fn debug(debugger: Debugger, program: &Path, args: &[String]) -> Result<(), u8> {
     let script = script()?;
@@ -145,6 +192,33 @@ fn run(
     _directory: &Path,
     arguments: &[OsString],
 ) -> std::io::Result<Result<(), u8>> {
-    let status = Command::new(debugger.name()).args(arguments).status()?;
+    let mut command = match debugger {
+        Debugger::Gdb => gdb(arguments),
+        Debugger::Lldb => {
+            let mut command = Command::new(debugger.name());
+            command.args(arguments);
+            command
+        }
+    };
+    let status = command.status()?;
     Ok(if status.success() { Ok(()) } else { Err(1) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quoted;
+
+    #[test]
+    fn arguments_are_quoted_for_windows() {
+        for (argument, expected) in [
+            ("-q", "-q"),
+            ("", r#""""#),
+            (r"C:\a\b", r"C:\a\b"),
+            (r"C:\a b\", r#""C:\a b\\""#),
+            (r#"say "x""#, r#""say \"x\"""#),
+            (r#"\" "#, r#""\\\" ""#),
+        ] {
+            assert_eq!(quoted(argument), expected);
+        }
+    }
 }

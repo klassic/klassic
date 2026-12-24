@@ -259,9 +259,8 @@ jobs:
         run: |
           set +e
           which -a gdb lldb lldb-dap python; gdb --version | head -2; ls /c/msys64/mingw64/bin/gdb* /c/msys64/ucrt64/bin/gdb*
-          gdb -q -nx -batch -ex 'python import sys; print(sys.version)' </dev/null
-          gdb -q -nx -batch -ex 'python import gdb.dap.launch, inspect; print("adapter", "Nothing to do" in inspect.getsource(gdb.dap.launch))' </dev/null
           timeout 20 lldb-dap --help </dev/null | head -5; echo "lldb-dap ${PIPESTATUS[0]}"
           timeout 20 lldb --version </dev/null; echo "lldb $?"
+          timeout 20 gdb -nx -batch -ex "echo one two" </dev/null; echo "gdb $?"
           cargo build
           cargo test --test debugger -- --test-threads=1
