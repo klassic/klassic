@@ -1274,7 +1274,7 @@ private def guiPaintWidget(id: Int, cairo: Long): Unit = {
   val widget = guiHandle(id)
   val numbers = guiInts[id]
   if(numbers[pKind] == guiCanvasKind) {
-    guiSource(cairo, guiShade(numbers[pFill], 0xFFFFFF))
+    guiSource(cairo, guiShade(numbers[pFill], guiBehind(id)))
     cairoPaint(cairo)
     val shapes = guiShapesOf(id)
     mutable at = 0

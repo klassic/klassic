@@ -32,8 +32,9 @@ private def guiShapesOf(id: Int): Array<guiShape> = {
   guiShapes[id]
 }
 
-// A surface to draw on, white to begin with. `width` and `height` are what it
-// asks for; with `grow` it is as large as its place.
+// A surface to draw on. `width` and `height` are what it asks for; with `grow`
+// it is as large as its place. It has the color of what it is in until `clear`
+// or `background` gives it one.
 def canvas(parent: Widget, width: Int, height: Int): Widget = {
   if(width <= 0 || height <= 0) {
     __fail("gui: a canvas needs a width and a height")
@@ -41,7 +42,6 @@ def canvas(parent: Widget, width: Int, height: Int): Widget = {
   val id = guiChild(guiCanvasKind, parent)
   guiInts[id][pNaturalWide] = width
   guiInts[id][pNaturalTall] = height
-  guiInts[id][pFill] = 0xFFFFFF
   guiShapesOf(id)
   guiUnpainted.push(id)
   guiMake(id)

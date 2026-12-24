@@ -438,7 +438,7 @@ private def guiPaintView(id: Int, view: Long): Unit = {
       if(guiInts[id][pFlag] == 1) guiBoxed(0, (height - 3) / 2, width, 3, 1, guiToneOf(toneAccent), -1) else guiBoxed((width - 3) / 2, 0, 3, height, 1, guiToneOf(toneAccent), -1)
     }
   } else if(kind == guiCanvasKind) {
-    guiFill(0, 0, width, height, guiShade(guiInts[id][pFill], 0xFFFFFF))
+    guiFill(0, 0, width, height, guiShade(guiInts[id][pFill], guiBehind(id)))
     val shapes = guiShapesOf(id)
     mutable at = 0
     while(at < shapes.size()) {

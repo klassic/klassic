@@ -16,12 +16,9 @@
 //! The callbacks of a user interface outlive the call they are given to.
 //! `__lasting(signature, f)` is the address of a stub that calls `f` for as
 //! long as the program runs; `f` is rooted in the frame of the program.
-//! `__eventCallback` and `__messageCallback` make some that only add their
-//! arguments to a queue, which the program reads.
 //!
-//! Foreign functions may be called from the main thread only: the buffer and
-//! the queue are one each, and so is what most user interface libraries
-//! require.
+//! Foreign functions may be called from the main thread only: there is one
+//! buffer, and most user interface libraries require it.
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
@@ -30,8 +27,7 @@ use super::generator_closures::ClosureSet;
 use super::{Emitter, FunctionInfo, ListElem, ValueType, unsupported};
 use crate::foreign_abi::{CStruct, CType, Convention, ForeignArg, Signature, StructResult};
 use crate::machine::{
-    Address, BranchKind, Cond, EVENT_QUEUE_CELLS, ForeignFunction, Label, Machine, Reg,
-    THREAD_REGISTER_CELLS,
+    Address, BranchKind, Cond, ForeignFunction, Label, Machine, Reg, THREAD_REGISTER_CELLS,
 };
 use crate::portable_asm::{self, PortableAsm};
 
@@ -47,10 +43,8 @@ pub(super) struct ForeignState<M: Machine> {
     text: Option<Address<M>>,
     /// How much of that buffer belongs to calls that are running.
     text_used: Option<Address<M>>,
-    events: Option<Address<M>>,
     /// The main thread's record, when the program can start others.
     pub(super) main_record: Option<Address<M>>,
-    callbacks: Vec<(Label, Callback<M>)>,
     functions: Vec<PassedFunction<M>>,
     /// Where the function values of `__lasting` are rooted, in a program that
     /// uses it.
@@ -78,24 +72,12 @@ impl<M: Machine> Default for ForeignState<M> {
         Self {
             text: None,
             text_used: None,
-            events: None,
             main_record: None,
-            callbacks: Vec::new(),
             functions: Vec::new(),
             lasting: None,
             registers: None,
         }
     }
-}
-
-enum Callback<M: Machine> {
-    Event {
-        result: u64,
-    },
-    Message {
-        fallback: Address<M>,
-        messages: Vec<u32>,
-    },
 }
 
 /// An argument on its way: what C gets, and the frame slot that holds the
@@ -258,16 +240,6 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
-    fn event_queue(&mut self) -> Address<M> {
-        match self.foreign.events {
-            Some(cell) => cell,
-            None => *self
-                .foreign
-                .events
-                .insert(self.asm.reserve_cells(EVENT_QUEUE_CELLS)),
-        }
-    }
-
     /// The builtins of this module.
     pub(super) fn foreign_builtin(
         &mut self,
@@ -329,11 +301,6 @@ impl<M: Machine> Emitter<M> {
                 self.emit_string_at();
                 ValueType::Str
             }
-            ("__eventQueue", []) => {
-                let queue = self.event_queue();
-                self.load_cell_address(Reg::X0, queue);
-                ValueType::Int
-            }
             (
                 "__lasting",
                 [
@@ -344,43 +311,6 @@ impl<M: Machine> Emitter<M> {
                 ],
             ) => {
                 self.emit_lasting(signature, function, span)?;
-                ValueType::Int
-            }
-            ("__eventCallback", [Expr::Int { value: result, .. }]) => {
-                self.event_queue();
-                let label = self.asm.new_label();
-                let result = *result as u64;
-                self.foreign
-                    .callbacks
-                    .push((label, Callback::Event { result }));
-                self.asm.branch(label, BranchKind::FarAddress(Reg::X0));
-                ValueType::Int
-            }
-            ("__messageCallback", [fallback, messages @ ..]) => {
-                let mut numbers = Vec::new();
-                for message in messages {
-                    let Expr::Int { value, .. } = message else {
-                        return Err(unsupported(
-                            message.span(),
-                            "a message that is not a literal",
-                        ));
-                    };
-                    if *value >= 0 {
-                        numbers.push(*value as u32);
-                    }
-                }
-                self.event_queue();
-                let cell = self.asm.reserve_cells(1);
-                self.integer(fallback)?;
-                self.load_cell_address(Reg::X1, cell);
-                self.asm.str_imm(Reg::X0, Reg::X1, 0);
-                let label = self.asm.new_label();
-                let callback = Callback::Message {
-                    fallback: cell,
-                    messages: numbers,
-                };
-                self.foreign.callbacks.push((label, callback));
-                self.asm.branch(label, BranchKind::FarAddress(Reg::X0));
                 ValueType::Int
             }
             _ => return Ok(None),
@@ -988,21 +918,6 @@ impl<M: Machine> Emitter<M> {
     pub(super) fn emit_foreign_callbacks(&mut self) {
         for function in std::mem::take(&mut self.foreign.functions) {
             self.emit_passed_function(&function);
-        }
-        let callbacks = std::mem::take(&mut self.foreign.callbacks);
-        let Some(queue) = self.foreign.events else {
-            return;
-        };
-        for (label, callback) in callbacks {
-            match callback {
-                Callback::Event { result } => {
-                    self.asm.emit_event_callback(label, queue, result);
-                }
-                Callback::Message { fallback, messages } => {
-                    self.asm
-                        .emit_message_callback(label, queue, fallback, &messages);
-                }
-            }
         }
     }
 }

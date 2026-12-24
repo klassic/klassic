@@ -1154,6 +1154,8 @@ private def backendStyle(id: Int): Unit = {
       if(kind != guiTabsKind && kind != guiDropKind) {
         // It is there for the scroll bars.
         guiThemeFor(window, if(guiDark) "DarkMode_Explorer" else "Explorer")
+      } else if(kind == guiDropKind && guiLongs[id][hMore] != 0L) {
+        guiThemeFor(guiLongs[id][hMore], if(guiDark) "DarkMode_Explorer" else "Explorer")
       }
       if(kind == guiListKind || kind == guiTableKind) {
         guiDressTable(id)
@@ -1231,8 +1233,7 @@ private def guiFieldColor(id: Int): Int = {
 // and the pages of tabs.
 private def guiPaintSurface(id: Int, dc: Long, graphics: Long, width: Int, height: Int): Unit = {
   guiFill(dc, 0, 0, width, height, guiGround(id))
-  if(guiKind(id) == guiWindowKind && guiInts[id][pStyle] == 1 && guiVersion < 22000) {
-    // Since Windows 11 the system gives it a frame with round corners.
+  if(guiKind(id) == guiWindowKind && guiInts[id][pStyle] == 1) {
     guiFill(dc, 0, 0, width, height, guiToneOf(toneBorder))
     guiFill(dc, 1, 1, width - 1, height - 1, guiGround(id))
   }
@@ -1524,7 +1525,7 @@ private def guiPaintCanvas(id: Int, dc: Long, graphics: Long, width: Int, height
   val numbers = guiInts[id]
   val by = float(double(guiDpi) / 96.0)
   if(numbers[pKind] == guiCanvasKind) {
-    guiFill(dc, 0, 0, width, height, guiShade(numbers[pFill], 0xFFFFFF))
+    guiFill(dc, 0, 0, width, height, guiShade(numbers[pFill], guiBehind(id)))
     gdipScale(graphics, by, by, 0)
     val shapes = guiShapesOf(id)
     mutable at = 0
@@ -1772,9 +1773,9 @@ private def guiEraseWord(window: Long): Unit = {
 // ---- drop-downs
 
 private def guiMakeDrop(id: Int): Unit = {
-  // WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS |
-  // CBS_NOINTEGRALHEIGHT
-  guiControl(id, "COMBOBOX", guiTabStop + 2097152 + 3 + 16 + 512 + 1024)
+  // WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS. The
+  // open list has the height of its lines, see `guiDropTall`.
+  guiControl(id, "COMBOBOX", guiTabStop + 2097152 + 3 + 16 + 512)
   val before = guiStackTop
   // COMBOBOXINFO, whose last field is the open list
   val information = guiRoom(64L)
@@ -3185,15 +3186,35 @@ private def guiControlSays(id: Int, what: Int): Unit = if(id >= 0) {
   }
 }
 
+// What lies below the last line of a table, where the system would go on with
+// the edges of the columns.
+private def guiPaintBelow(id: Int, dc: Long): Unit = {
+  val before = guiStackTop
+  val window = guiHandle(id)
+  val inner = guiRoom(16L)
+  getClientRect(window, inner)
+  // LVM_GETTOPINDEX
+  val shown = guiShownRows(id) - int(sendMessage(window, 4135, 0L, 0L))
+  val head = if(guiKind(id) == guiTableKind) guiDots(guiLineTall) else 0
+  val end = head + shown * guiDots(guiLineTall)
+  if(shown >= 0 && end < guiInt32(inner + 12L)) {
+    guiFill(dc, 0, end, guiInt32(inner + 8L), guiInt32(inner + 12L), guiFieldColor(id))
+  }
+  guiStackTop = before
+}
+
 // WM_NOTIFY from widget `id` with `code`; `at` is its structure.
 private def guiNotified(id: Int, code: Int, at: Long): Long = {
   val kind = guiKind(id)
   if(kind == guiListKind || kind == guiTableKind) {
     if(code == -12) {
-      // NM_CUSTOMDRAW: CDDS_PREPAINT is answered with CDRF_NOTIFYITEMDRAW, a line
-      // with CDRF_SKIPDEFAULT once it is painted
+      // NM_CUSTOMDRAW: CDDS_PREPAINT is answered with CDRF_NOTIFYITEMDRAW and
+      // CDRF_NOTIFYPOSTPAINT, a line with CDRF_SKIPDEFAULT once it is painted
       val stage = guiInt32(at + 24L)
-      if(stage == 1) 32L else if(stage == 65537) {
+      if(stage == 1) 48L else if(stage == 2) {
+        guiPaintBelow(id, __peekWord(at + 32L))
+        0L
+      } else if(stage == 65537) {
         guiPaintLine(id, int(__peekWord(at + 56L)), __peekWord(at + 32L))
         4L
       } else 0L

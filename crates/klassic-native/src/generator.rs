@@ -12058,8 +12058,7 @@ impl<M: Machine> Emitter<M> {
                             _ => None,
                         };
                     }
-                    "__peekByte" | "__peekWord" | "__eventQueue" | "__eventCallback"
-                    | "__messageCallback" | "__lasting" => return Some(ValueType::Int),
+                    "__peekByte" | "__peekWord" | "__lasting" => return Some(ValueType::Int),
                     "__net" => return Some(ValueType::Int),
                     "__firstTime" => return Some(ValueType::Bool),
                     "__profileTo" | "__pokeByte" | "__pokeWord" | "__pokeText" => {

@@ -430,11 +430,6 @@ impl<'a> ForeignFunction<'a> {
 
 pub(crate) const THREAD_REGISTER_CELLS: usize = 7;
 
-/// Words the event queue holds after its count: `EVENT_CAPACITY` events of
-/// four.
-pub(crate) const EVENT_CAPACITY: u32 = 1024;
-pub(crate) const EVENT_QUEUE_CELLS: usize = 1 + 4 * EVENT_CAPACITY as usize;
-
 pub(crate) trait Machine: Sized {
     /// The interface run-time routines shared between the backends are
     /// written for.
@@ -883,22 +878,6 @@ pub(crate) trait Machine: Sized {
     /// Drop those `count` arguments, and return to C what is in x0, as a
     /// floating point number if `float`.
     fn return_to_library(&mut self, count: usize, float: bool);
-
-    /// A C function, bound to `entry`, that only notes that it ran: it adds
-    /// its first four arguments to the queue at `queue` (a count, then the
-    /// events) and returns `result`. A full queue drops the event.
-    fn emit_event_callback(&mut self, entry: Label, queue: Address<Self>, result: u64);
-
-    /// A window procedure, bound to `entry`: messages listed in `messages`
-    /// are queued and answered with 0, all others go to the function whose
-    /// address is in the cell at `fallback`.
-    fn emit_message_callback(
-        &mut self,
-        entry: Label,
-        queue: Address<Self>,
-        fallback: Address<Self>,
-        messages: &[u32],
-    );
 
     // ---- the program's surroundings
 

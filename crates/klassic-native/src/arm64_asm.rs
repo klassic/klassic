@@ -254,27 +254,6 @@ impl Assembler {
         self.bind(done);
         self.bt_pending = false;
     }
-    /// Eager libSystem import through a GOT slot. IP0/x16 is caller-saved;
-    /// callers preserve LR and any live volatile registers before this call.
-    /// Add the four arguments of a C callback to the queue, using only
-    /// registers a function need not keep and that pass no arguments.
-    fn emit_queue_event(&mut self, queue: PortDataAddr) {
-        let full = self.new_label();
-        portable_asm::PortableAsm::mov_data_addr(self, portable_asm::Reg::V11, queue); // x9
-        self.ldr_imm(Reg::X10, Reg::X9, 0);
-        self.mov_imm64(Reg::X11, u64::from(EVENT_CAPACITY));
-        self.cmp_reg(Reg::X10, Reg::X11);
-        self.branch(full, BranchKind::Conditional(Cond::Hs));
-        self.lsl_imm(Reg::X11, Reg::X10, 5);
-        self.add_reg(Reg::X11, Reg::X11, Reg::X9);
-        for (at, argument) in [Reg::X0, Reg::X1, Reg::X2, Reg::X3].into_iter().enumerate() {
-            self.str_imm(argument, Reg::X11, 8 + 8 * at as u32);
-        }
-        self.add_reg_imm(Reg::X10, Reg::X10, 1);
-        self.str_imm(Reg::X10, Reg::X9, 0);
-        self.bind(full);
-    }
-
     pub(super) fn call_import(&mut self, symbol: macho::ImportSymbol) {
         if self.linux {
             return self.linux_call_library(symbol);
@@ -2184,23 +2163,6 @@ impl Machine for Assembler {
         self.library_frame(0x0040_0000); // `ldp` instead of `stp`
         self.add_sp_imm(LIBRARY_FRAME);
         self.ret();
-    }
-
-    fn emit_event_callback(&mut self, entry: Label, queue: Address<Self>, result: u64) {
-        self.bind(entry);
-        self.emit_queue_event(queue);
-        self.mov_imm64(Reg::X0, result);
-        self.ret();
-    }
-
-    fn emit_message_callback(
-        &mut self,
-        _entry: Label,
-        _queue: Address<Self>,
-        _fallback: Address<Self>,
-        _messages: &[u32],
-    ) {
-        unreachable!("window procedures are a Windows thing")
     }
 
     /// dyld calls the `LC_MAIN` entry as a plain AAPCS64 call: x0 = argc,
