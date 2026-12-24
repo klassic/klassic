@@ -447,7 +447,7 @@ println(describe(\"k\", 3))\n\
 println(depth(5000))\n";
 
 #[test]
-fn aarch64_generational_matches_the_evaluator() {
+fn aarch64_generational_matches_the_direct_run() {
     let expected = evaluate("a64_eval", PROGRAM);
     let Some(run) = build_and_emulate("a64", &["--gc=generational", "--gc-log"], PROGRAM) else {
         return;

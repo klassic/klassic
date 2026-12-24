@@ -1302,7 +1302,7 @@ struct Emitter<M: Machine> {
     printing_enums: Vec<u32>,
     /// The pseudo-random generator's state, reserved the first time a program
     /// asks for a random number. Zero until seeded, which is where the
-    /// evaluator's own generator starts.
+    /// generator starts.
     random_state_cell: Option<Address<M>>,
     /// Lazily emitted set helpers (called via `bl`): scalar / string
     /// membership scans.
@@ -3932,7 +3932,7 @@ impl<M: Machine> Emitter<M> {
                         Ok(ValueType::Double)
                     }
                     (UnaryOp::Minus, ValueType::Int) => {
-                        // 0 - value, which is also how the evaluator negates.
+                        // 0 - value, so that the least value overflows.
                         self.asm.mov_reg(Reg::X1, Reg::X0);
                         self.asm.mov_imm64(Reg::X0, 0);
                         self.asm.sub_reg(Reg::X0, Reg::X0, Reg::X1);
@@ -4093,9 +4093,9 @@ impl<M: Machine> Emitter<M> {
                         self.emit_record_object(arguments.len());
                         return Ok(ValueType::Record(index));
                     }
-                    // `#Point(x, y)` is built in: the evaluator and the type
-                    // checker both know it without a declaration, so this
-                    // backend has to as well.
+                    // `#Point(x, y)` is built in: the type checker knows it
+                    // without a declaration, so the generator has to as
+                    // well.
                     if name == "Point" && arguments.len() == 2 {
                         let point = self.instantiate_builtin_point();
                         for argument in arguments {
@@ -4250,7 +4250,7 @@ impl<M: Machine> Emitter<M> {
                     return self.emit_assert_result(&first_args[0], &arguments[0], *span);
                 }
                 // `map(list, f)` -- the same operation as the curried form,
-                // spelled the way the evaluator's own builtin takes it.
+                // with both arguments at once.
                 if arguments.len() == 2
                     && let Expr::Identifier { name, .. } = callee.as_ref()
                     && name == "map"
@@ -4313,8 +4313,8 @@ impl<M: Machine> Emitter<M> {
                 {
                     return self.emit_list_map(&list_args[0], &params[0], &body, *span);
                 }
-                // Curried `cons(head)(tail)` — the evaluator's list
-                // prepend builtin.
+                // Curried `cons(head)(tail)` — the list prepend
+                // builtin.
                 if arguments.len() == 1
                     && let Expr::Call {
                         callee: inner,
@@ -4359,8 +4359,7 @@ impl<M: Machine> Emitter<M> {
                     return self.emit_enum_value(enum_index, tag, arguments, *span);
                 }
                 // Method-style builtin call `target.method(args)`:
-                // dispatch as `method(target, args)`, the same way the
-                // evaluator and the x86_64 backend resolve value methods.
+                // dispatch as `method(target, args)`.
                 // `dict.show(x)` on a dictionary-bound name: the field names a
                 // lambda, so the call is that lambda inlined here.
                 if let Expr::FieldAccess { target, field, .. } = callee.as_ref()
@@ -4519,8 +4518,7 @@ impl<M: Machine> Emitter<M> {
                     });
                 }
                 // Three map builtins have no free-standing form in the
-                // language: the evaluator rejects `get(m, k)` as an undefined
-                // variable, and only `Map#get(m, k)` and `m.get(k)` exist.
+                // language: `get(m, k)` is an undefined variable, and only `Map#get(m, k)` and `m.get(k)` exist.
                 // The method form reaches `builtin_call` with the same bare
                 // name, so the two are told apart here -- by the callee being
                 // a plain identifier -- rather than inside the dispatch.
@@ -4890,8 +4888,8 @@ impl<M: Machine> Emitter<M> {
 
     /// `FileOutput#delete`(path): unlinks the NUL-terminated path
     /// (rodata, `path_offset`). Tolerates a missing file (`ENOENT`,
-    /// errno 2) as success, matching the evaluator's
-    /// `std::io::ErrorKind::NotFound` leniency; any other failure
+    /// errno 2) as success, since the file is gone
+    /// either way; any other failure
     /// aborts with a source-located message (M14, issue #538).
     fn emit_file_delete(&mut self) {
         self.emit_path_call(OsCall::Unlink, &[Reg::X0]);
@@ -4905,9 +4903,8 @@ impl<M: Machine> Emitter<M> {
 
     /// `Dir#mkdir`(path): mkdir syscall on the NUL-terminated path
     /// (rodata, `path_offset`) with mode `0o755`. Aborts with a
-    /// source-located message on any failure, matching the
-    /// evaluator's `fs::create_dir` (which errors on an
-    /// already-existing path) (M15, issue #538).
+    /// source-located message on any failure, an
+    /// already-existing path included (M15, issue #538).
     fn emit_dir_mkdir(&mut self) {
         self.asm.os_mkdir_arguments();
         self.emit_path_call(OsCall::Mkdir, &[Reg::X0]);
@@ -4918,8 +4915,7 @@ impl<M: Machine> Emitter<M> {
     /// `Dir#mkdirs` per-prefix step: mkdir syscall on the
     /// NUL-terminated path (rodata, `path_offset`), tolerating
     /// `EEXIST` (errno 17) as success -- an intermediate or final
-    /// directory may already exist, matching the evaluator's
-    /// `fs::create_dir_all` leniency. Aborts with a source-located
+    /// directory may already exist. Aborts with a source-located
     /// message on any other failure. Does not set a return value;
     /// callers run this once per `/`-separated prefix and set the
     /// `Unit` result after the last one (M15, issue #538).
@@ -4935,8 +4931,7 @@ impl<M: Machine> Emitter<M> {
 
     /// `Dir#delete`(path): rmdir syscall on the NUL-terminated path
     /// (rodata, `path_offset`). Aborts with a source-located message
-    /// on any failure, matching the evaluator's `fs::remove_dir`
-    /// (errors on a non-empty or missing directory) (M15, issue
+    /// on any failure, a non-empty or missing directory included (M15, issue
     /// #538).
     fn emit_dir_delete(&mut self) {
         self.emit_path_call(OsCall::Rmdir, &[Reg::X0]);
@@ -4974,8 +4969,8 @@ impl<M: Machine> Emitter<M> {
 
     /// `Dir#move`(source, target): rename syscall on the two
     /// NUL-terminated paths (rodata, `source_offset`/`target_offset`).
-    /// Aborts with a source-located message on any failure, matching
-    /// the evaluator's `fs::rename` (M15, issue #538).
+    /// Aborts with a source-located message on any failure
+    /// (M15, issue #538).
     fn emit_dir_move(&mut self) {
         self.emit_path_call(OsCall::Rename, &[Reg::X0, Reg::X1]);
         self.emit_abort_if_os_failed("failed to move path");
@@ -4988,8 +4983,7 @@ impl<M: Machine> Emitter<M> {
     /// entry is a NUL-terminated C string `"KEY=VALUE"`; a match
     /// means the first `key.len()` bytes equal `key` and the very
     /// next byte is `'='` (so `"FOO"` doesn't spuriously match an
-    /// entry for `"FOOBAR"`), matching the evaluator's
-    /// `env::var_os(key).is_some()` (M16, issue #538).
+    /// entry for `"FOOBAR"`) (M16, issue #538).
     /// Find the environment entry whose name is the `x10` bytes at `x9`,
     /// leaving a pointer to the byte after its `=` in x0, or 0 when there is
     /// no such variable.
@@ -5245,7 +5239,7 @@ impl<M: Machine> Emitter<M> {
         let waiting = (!root_lhs && !simple_lhs).then(|| self.emit_wait(Reg::X0));
         let mut rhs_ty = self.expression(rhs)?;
         // `"n=" + 42` and `"ok=" + true`: appending to a string converts the
-        // right operand, the way the evaluator and the x86-64 backend do. The
+        // right operand. The
         // conversion allocates, so it happens while the left operand is still
         // parked as a root, before it is taken back.
         let text = op == BinaryOp::Add
@@ -5770,8 +5764,8 @@ impl<M: Machine> Emitter<M> {
             }
             BinaryOp::Equal | BinaryOp::NotEqual => {
                 // Two collections are equal when their *contents* are, which
-                // is what the evaluator says and what `assertResult([1 2 3])(xs)`
-                // in the sample programs relies on. Comparing the pointers
+                // is what `assertResult([1 2 3])(xs)` in the sample programs
+                // relies on. Comparing the pointers
                 // would call two separately built lists different.
                 if is_heap_pointer(ty) {
                     self.emit_values_same(ty, span)?;
@@ -5995,8 +5989,8 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// `assertResult(expected)(actual)`: the test-program assertion. Equal
-    /// values yield Unit; unequal ones abort with the evaluator's message
-    /// prefix on stderr, which is what the sample programs rely on to fail
+    /// values yield Unit; unequal ones abort with a message on
+    /// stderr, which is what the sample programs rely on to fail
     /// loudly rather than print a wrong answer.
     ///
     /// The two values are bound first, so that the report can show them. The
@@ -7230,8 +7224,7 @@ impl<M: Machine> Emitter<M> {
 
     /// `toUpperCase`/`toLowerCase`: s in x0 -> fresh string object in
     /// x0, ASCII bytes shifted, everything else copied unchanged
-    /// (matching the evaluator's and x86_64 backend's ASCII-only
-    /// convention -- no full Unicode case tables).
+    /// (ASCII only -- no full Unicode case tables).
     fn emit_str_ascii_case(&mut self, to_upper: bool) {
         self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
         // The source is a heap object that must survive the allocation, and
@@ -8563,7 +8556,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.mov_reg(Reg::X0, Reg::X2);
     }
 
-    /// println of the map in x0 in the evaluator's format: `%[k: v, k2: v2]`.
+    /// println of the map in x0: `%[k: v, k2: v2]`.
     fn emit_println_map(
         &mut self,
         key: ListElem,
@@ -8621,7 +8614,7 @@ impl<M: Machine> Emitter<M> {
         Ok(())
     }
 
-    /// println of the set in x0 in the evaluator's format: `%(e1, e2)`.
+    /// println of the set in x0: `%(e1, e2)`.
     fn emit_println_set(&mut self, elem: ListElem, span: Span) -> Result<(), Diagnostic> {
         let loop_start = self.asm.new_label();
         let close = self.asm.new_label();
@@ -8786,7 +8779,7 @@ impl<M: Machine> Emitter<M> {
         Ok(())
     }
 
-    /// println of the record object in x0 in the evaluator's format:
+    /// println of the record object in x0:
     /// `#Name(v1, v2)` for nominal records, `#(v1, v2)` for
     /// structural shapes. Scalar and string fields only for now.
     fn emit_println_record(&mut self, index: u32, span: Span) -> Result<(), Diagnostic> {
@@ -8831,7 +8824,7 @@ impl<M: Machine> Emitter<M> {
             self.emit_gc_load_ptr(Reg::X0, (position * 8) as u32); // barriered
             // A field that may not be there -- `Map#get`'s answer is the one
             // every map entry carries -- prints the word `null` when it is
-            // not, which is what the evaluator prints.
+            // not.
             if let ValueType::Nullable(elem) = *ty {
                 let null_label = self.asm.new_label();
                 let end_label = self.asm.new_label();
@@ -8857,7 +8850,7 @@ impl<M: Machine> Emitter<M> {
         Ok(())
     }
 
-    /// The evaluator's rendering of an enum value in x0 -- `Some(3)`, `None`,
+    /// The text of an enum value in x0 -- `Some(3)`, `None`,
     /// `Ok(1)` -- without a newline, so it reads the same alone, inside a list,
     /// or inside a record. The value is `[tag][payload...]`, so this is a
     /// comparison per variant against the tag the constructor stored.
@@ -8937,7 +8930,7 @@ impl<M: Machine> Emitter<M> {
         Ok(())
     }
 
-    /// println of the list in x0 in the evaluator's format:
+    /// println of the list in x0:
     /// `[e1, e2, ...]` (strings unquoted).
     fn emit_println_list(&mut self, elem: ListElem, span: Span) -> Result<(), Diagnostic> {
         let loop_start = self.asm.new_label();
@@ -9507,8 +9500,8 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Unit))
             }
             // `String#isInt` / `String#isDouble`: folded when the text is known
-            // while compiling (Rust's own parse decides, so the answer is the
-            // evaluator's by construction), scanned when it is not.
+            // while compiling (Rust's own parse decides), scanned when it is
+            // not.
             ("String#isInt" | "__isInt64" | "String#isDouble", 1) => {
                 if let Some(text) = self.literal_string(&arguments[0]) {
                     let answer = if name == "String#isDouble" {
@@ -9609,8 +9602,7 @@ impl<M: Machine> Emitter<M> {
                 self.close_temp_roots(mark);
                 Ok(Some(ValueType::Str))
             }
-            // `replace(s, from, to)`: the *first* occurrence, which is what the
-            // evaluator's `replacen(from, to, 1)` does. `replaceAll` is the
+            // `replace(s, from, to)`: the *first* occurrence. `replaceAll` is the
             // pattern-matching one and lives elsewhere.
             ("replace", 3) => {
                 let mark = self.open_temp_roots();
@@ -9682,10 +9674,9 @@ impl<M: Machine> Emitter<M> {
                 self.close_temp_roots(mark);
                 Ok(Some(ValueType::Str))
             }
-            // `Random#seed(n)` / `Random#nextInt(bound)`: the evaluator's
-            // generator, which is a 64-bit LCG whose high half is the answer.
-            // The same constants and the same shift, so a seeded program
-            // prints the same numbers here as it does there.
+            // `Random#seed(n)` / `Random#nextInt(bound)`: a 64-bit LCG
+            // whose high half is the answer. The constants are part of the
+            // language: a seeded program prints the same numbers everywhere.
             ("Random#seed", 1) => {
                 if self.expression(&arguments[0])? != ValueType::Int {
                     return Err(unsupported(span, "Random#seed of a non-Int"));
@@ -9716,8 +9707,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.msub_reg(Reg::X0, Reg::X2, Reg::X4, Reg::X0);
                 Ok(Some(ValueType::Int))
             }
-            // The `Math#*` integer helpers, by the evaluator's own algorithms:
-            // Euclid on the absolute values, square-and-multiply, and Newton's
+            // The `Math#*` integer helpers: Euclid on the absolute values, square-and-multiply, and Newton's
             // iteration. A negative exponent or radicand is a runtime error, as
             // on x86-64.
             ("Math#gcd", 2) => {
@@ -9980,7 +9970,7 @@ impl<M: Machine> Emitter<M> {
                 if !matches!(ty, ValueType::List(_) | ValueType::EmptyList) {
                     return Err(unsupported(span, "tail of a non-list"));
                 }
-                // The evaluator's tail([]) is [] — nil stays nil.
+                // tail([]) is [] — nil stays nil.
                 let end = self.asm.new_label();
                 self.asm.branch(end, BranchKind::CompareZero(Reg::X0));
                 self.emit_gc_load_ptr(Reg::X0, 8); // barriered: next is a pointer
@@ -10192,8 +10182,7 @@ impl<M: Machine> Emitter<M> {
             }),
             // `CommandLine#args()`: the arguments this binary was run with,
             // as a list of strings, taken from the `argv` the entry point
-            // stashed. Skips element 0, the program name, like the
-            // evaluator's script arguments do.
+            // stashed. Skips element 0, the program name.
             // `Environment#vars()`: every `KEY=VALUE` entry of the `envp`
             // array captured at entry, as a list of heap strings. The same
             // walk `Environment#get` does, without a key to match.
@@ -10253,8 +10242,8 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::List(ListElem::Str)))
             }
             // `String#parseInt(text)`: a decimal integer in the range of its
-            // type, with an optional sign. Anything else stops the program with the same
-            // message the evaluator gives, since there is no value to answer
+            // type, with an optional sign. Anything else stops the program with a
+            // message, since there is no value to answer
             // with that would not be a lie.
             ("String#parseInt" | "__parseInt64", 1) => {
                 // The magnitude of the least value.
@@ -10430,7 +10419,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.push(Reg::X0); // millis
                 self.emit_time_now_millis(); // x0 = now
                 self.asm.pop(Reg::X1); // millis
-                // The evaluator rejects a negative duration at run time.
+                // A negative duration is a run-time error.
                 let non_negative = self.asm.new_label();
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm
@@ -10511,7 +10500,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Unit))
             }
             // `stopwatch(block)`: how many milliseconds the block took. Its
-            // value is discarded, like the evaluator's.
+            // value is discarded.
             ("stopwatch", 1) => {
                 let Some((params, body)) = self.lambda_argument(&arguments[0]) else {
                     return Err(unsupported(arguments[0].span(), "timing this argument"));
@@ -10596,8 +10585,7 @@ impl<M: Machine> Emitter<M> {
             ("contains", 2) | ("Set#contains", 2) => {
                 let set_ty = self.present_expression(&arguments[0])?;
                 // `contains` reads as membership on a set and as substring
-                // containment on a string -- the evaluator dispatches on the
-                // receiver, and `std.string`'s `containsText` is the second.
+                // containment on a string -- the receiver decides, and `std.string`'s `containsText` is the second.
                 if set_ty == ValueType::Str {
                     self.push_rooted(Reg::X0);
                     if self.present_expression(&arguments[1])? != ValueType::Str {
@@ -10765,7 +10753,7 @@ impl<M: Machine> Emitter<M> {
                         self.asm.fmov_x_from_d(Reg::X0, 0);
                         Ok(Some(ValueType::Double))
                     }
-                    // The evaluator's sqrt is Double-valued for an Int too.
+                    // sqrt is Double-valued for an Int too.
                     ValueType::Int => {
                         self.asm.scvtf_d_from_x(0, Reg::X0);
                         self.asm.fsqrt_d(0, 0);
@@ -10865,8 +10853,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Unit))
             }
             // `writeLines(path, lines)` is the lines joined with newlines and
-            // written -- no trailing one, which is what the evaluator's own
-            // `join` does. Building that call rather than a second string
+            // written -- no trailing one. Building that call rather than a second string
             // walker keeps the two spellings the same code.
             ("FileOutput#writeLines", 2) => {
                 let joined = Expr::Call {
@@ -10892,8 +10879,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Unit))
             }
             // `lines(path)` splits the file on newlines *without* a trailing
-            // empty line, which is what the evaluator gets from Rust's
-            // `str::lines`. Built here as the same expression `std.string`'s
+            // empty line. Built here as the same expression `std.string`'s
             // own `lines` is written as, over two hidden locals so the text and
             // the split are each computed once.
             ("FileInput#lines", 1) | ("FileInput#readLines", 1) => {
@@ -10960,8 +10946,8 @@ impl<M: Machine> Emitter<M> {
                 self.close_temp_roots(mark);
                 Ok(Some(lines))
             }
-            // `path FileInput#open { stream => ... }`: the evaluator hands the
-            // block the path itself and answers with the block's value, so this
+            // `path FileInput#open { stream => ... }`: the
+            // block gets the path itself and its value is the answer, so this
             // is the block inlined with its parameter bound to the path. There
             // is no descriptor to keep or close -- reading happens inside.
             ("FileInput#open", 2) => {
@@ -11070,8 +11056,8 @@ impl<M: Machine> Emitter<M> {
                 self.asm.cset(Reg::X0, Cond::Ne);
                 Ok(Some(ValueType::Bool))
             }
-            // `Environment#get(name)`: the variable's value, or the
-            // evaluator's error when there is no such variable.
+            // `Environment#get(name)`: the variable's value, or a
+            // run-time error when there is no such variable.
             ("Environment#get", 1) => {
                 self.emit_environment_key(&arguments[0])?;
                 self.emit_environment_lookup();
@@ -11166,7 +11152,7 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
-    /// Build the evaluator's textual form of a cons list as a heap string:
+    /// Build the text of a cons list as a heap string:
     /// `[1, 2, 3]` for a list, `%(1, 2)` for a set, `[]` when empty.
     ///
     /// Every step allocates -- each element's text, each concatenation -- so
@@ -12291,8 +12277,7 @@ impl<M: Machine> Emitter<M> {
                     }
                     "round" => return Some(ValueType::Int),
                     "abs" => return first_type,
-                    // `floor`/`int`/`ceil` are Int-valued here, like the
-                    // evaluator's -- keeping this in step with the emitter
+                    // `floor`/`int`/`ceil` are Int-valued -- keeping this in step with the emitter
                     // matters, since a wrong guess is a rejected build.
                     "size"
                     | "length"
@@ -12415,8 +12400,7 @@ impl<M: Machine> Emitter<M> {
                     | "__childEnded" | "__childStop" | "__stopCell" => {
                         return self.system_builtin_type(name);
                     }
-                    // `map(list, f)`, the spelling the evaluator's own builtin
-                    // takes.
+                    // `map(list, f)`, with both arguments at once.
                     "map" if arguments.len() == 2 => {
                         return self.mapped_list_type(&arguments[0], &arguments[1], locals, depth);
                     }
@@ -14324,7 +14308,7 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<ValueType, Diagnostic> {
         let in_tail_position = self.tail.take(arguments);
         // rposition: a later (user) definition shadows an earlier
-        // (prelude) one, matching evaluator scoping.
+        // (prelude) one.
         //
         // Typeclass instances break the one-name-one-function assumption:
         // `instance Show<Int>` and `instance Show<String>` both declare
@@ -14569,8 +14553,8 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Render a `println` argument that is a compile-time literal to
-    /// its evaluator-identical line. Doubles go through Rust's `f64`
-    /// Display, the same formatter the evaluator uses.
+    /// the line it prints. Doubles go through Rust's `f64`
+    /// Display, whose text the run-time formatter gives as well.
     fn literal_line(argument: &Expr) -> Result<Option<String>, Diagnostic> {
         match argument {
             Expr::String { value, .. } => Ok(Some(format!("{value}\n"))),
@@ -14660,14 +14644,12 @@ impl<M: Machine> Emitter<M> {
                 self.emit_println_str();
                 Ok(())
             }
-            // The evaluator prints unit as `()`, and an assignment is a unit
-            // now, so a program can reach here by printing one.
+            // Unit prints as `()`, and an assignment is a unit, so a program can reach here by printing one.
             ValueType::Unit => {
                 self.emit_native_output(STDOUT_FD, b"()\n");
                 Ok(())
             }
-            // `null` or a value: the evaluator prints the word `null` for the
-            // empty case, and the value itself otherwise.
+            // `null` or a value: the word `null` for the empty case, and the value itself otherwise.
             ValueType::Nullable(elem) => {
                 let null_label = self.asm.new_label();
                 let end_label = self.asm.new_label();

@@ -32,7 +32,7 @@ executable         (`klassic build` keeps it; `klassic file.kl`, `-e` and
 | `klassic-rewrite` | Placeholder desugaring and normalization. |
 | `klassic-types` | Type checking, type classes, proof checks. |
 | `klassic-native` | x86_64/arm64 codegen and the ELF64, Mach-O arm64, and PE64 writers. |
-| `klassic-runtime` | Shared runtime crate scaffold (work in progress). |
+| `klassic-runtime` | The sources of the standard library, embedded in the compiler. |
 | `klassic-macro-peg` | Standalone Rust macro PEG implementation. |
 
 ## The native compiler
