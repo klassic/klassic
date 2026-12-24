@@ -30,6 +30,7 @@ use crate::machine::{
     Address, BranchKind, Cond, ForeignFunction, Label, Machine, Reg, THREAD_REGISTER_CELLS,
 };
 use crate::portable_asm::{self, PortableAsm};
+use crate::root_lifetimes::Event;
 
 /// The buffer that holds the `String` arguments of one call.
 const TEXT_CELLS: usize = 16 * 1024;
@@ -112,6 +113,8 @@ impl<M: Machine> Emitter<M> {
             self.asm.mov_imm64(Reg::X0, 0);
             self.store_slot(Reg::X0, slot);
             self.emit_root_frame_slot(slot);
+            // `emit_lasting` and the stubs use the cell itself.
+            self.keep_slot_in_cell(slot);
             self.asm.add_reg_imm(Reg::X0, Reg::X29, slot);
             self.load_cell_address(Reg::X1, cells);
             self.asm.str_imm(Reg::X0, Reg::X1, 8 * at);
@@ -484,6 +487,8 @@ impl<M: Machine> Emitter<M> {
         if let Some(threads) = threads {
             self.asm.branch(threads.block, BranchKind::Link);
         }
+        // A function of the program that is called back may run the collector.
+        self.note(Event::Stop);
         self.asm.foreign_call(&ForeignFunction {
             library,
             symbol,

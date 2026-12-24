@@ -136,6 +136,7 @@ fn calls_agree_with_a_c_compiler() {
         ("library", ALL),
         ("library_lasting", ALL),
         ("library_address", ALL),
+        ("library_moves", ALL),
         ("library_threads", threads),
     ] {
         let expected = fs::read_to_string(
