@@ -14,6 +14,8 @@
 //! `attempt` does not reach across them.
 //!
 //! The callbacks of a user interface outlive the call they are given to.
+//! `__lasting(signature, f)` is the address of a stub that calls `f` for as
+//! long as the program runs; `f` is rooted in the frame of the program.
 //! `__eventCallback` and `__messageCallback` make some that only add their
 //! arguments to a queue, which the program reads.
 //!
@@ -37,6 +39,9 @@ use crate::portable_asm::{self, PortableAsm};
 const TEXT_CELLS: usize = 16 * 1024;
 const TEXT_BYTES: u32 = 8 * TEXT_CELLS as u32;
 
+/// How many places of a program may call `__lasting`.
+const LASTING_FUNCTIONS: usize = 32;
+
 /// What the program's foreign calls share, made when first used.
 pub(super) struct ForeignState<M: Machine> {
     text: Option<Address<M>>,
@@ -47,6 +52,9 @@ pub(super) struct ForeignState<M: Machine> {
     pub(super) main_record: Option<Address<M>>,
     callbacks: Vec<(Label, Callback<M>)>,
     functions: Vec<PassedFunction<M>>,
+    /// Where the function values of `__lasting` are rooted, in a program that
+    /// uses it.
+    lasting: Option<Address<M>>,
     /// See `Machine::keep_thread_registers`.
     registers: Option<Address<M>>,
 }
@@ -61,6 +69,8 @@ struct PassedFunction<M: Machine> {
     body: Label,
     /// Where the function value of the running foreign call is rooted, or 0.
     current: Address<M>,
+    /// Whether `__lasting` made it, for one function only.
+    lasting: bool,
 }
 
 impl<M: Machine> Default for ForeignState<M> {
@@ -72,6 +82,7 @@ impl<M: Machine> Default for ForeignState<M> {
             main_record: None,
             callbacks: Vec::new(),
             functions: Vec::new(),
+            lasting: None,
             registers: None,
         }
     }
@@ -107,6 +118,77 @@ impl<M: Machine> Emitter<M> {
         self.asm.mutator_field_address(Reg::X0, 0);
         self.load_cell_address(Reg::X1, cell);
         self.asm.str_imm(Reg::X0, Reg::X1, 0);
+    }
+
+    /// Root the function values that `__lasting` will be given, in the frame
+    /// of the program, which stays to its end.
+    pub(super) fn emit_lasting_roots(&mut self) {
+        let cells = self.asm.reserve_cells(LASTING_FUNCTIONS);
+        self.foreign.lasting = Some(cells);
+        for at in 0..LASTING_FUNCTIONS as u32 {
+            let slot = self.reserve_locals(8);
+            self.asm.mov_imm64(Reg::X0, 0);
+            self.store_slot(Reg::X0, slot);
+            self.emit_root_frame_slot(slot);
+            self.asm.add_reg_imm(Reg::X0, Reg::X29, slot);
+            self.load_cell_address(Reg::X1, cells);
+            self.asm.str_imm(Reg::X0, Reg::X1, 8 * at);
+        }
+    }
+
+    /// `__lasting(signature, f)`: the address of a C function that calls `f`.
+    fn emit_lasting(
+        &mut self,
+        signature: &str,
+        function: &Expr,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let signature = Signature::parse(signature)
+            .filter(|signature| signature.named.is_none())
+            .ok_or_else(|| unsupported(span, "this C function type"))?;
+        let cells = self
+            .foreign
+            .lasting
+            .expect("the program was searched for `__lasting`");
+        let known = self.foreign.functions.iter();
+        let at = known.filter(|known| known.lasting).count();
+        if at == LASTING_FUNCTIONS {
+            return Err(unsupported(span, "this many lasting C functions"));
+        }
+        let set = self.emit_c_function_value(function)?;
+        let passed =
+            self.passed_function(set, &signature.parameters, &signature.result, true, span)?;
+        self.load_cell_address(Reg::X1, cells);
+        self.asm.ldr_imm(Reg::X1, Reg::X1, 8 * at as u32);
+        if self.gc_gen.is_some() {
+            self.asm.push(Reg::X1);
+            self.emit_root_cell_call(self.gen_labels().root_store);
+            self.asm.pop(Reg::X1);
+            self.asm.ldr_imm(Reg::X0, Reg::X1, 0); // the root cell
+        } else {
+            self.asm.str_imm(Reg::X0, Reg::X1, 0);
+            self.asm.mov_reg(Reg::X0, Reg::X1);
+        }
+        let PassedFunction { current, entry, .. } = self.foreign.functions[passed];
+        self.load_cell_address(Reg::X1, current);
+        self.asm.str_imm(Reg::X0, Reg::X1, 0);
+        self.asm.branch(entry, BranchKind::FarAddress(Reg::X0));
+        Ok(())
+    }
+
+    /// Evaluate a function that C will call.
+    fn emit_c_function_value(&mut self, function: &Expr) -> Result<ClosureSet, Diagnostic> {
+        let is_name =
+            matches!(function, Expr::Identifier { name, .. } if self.lookup(name).is_none());
+        let value = if is_name || matches!(function, Expr::Lambda { .. }) {
+            self.emit_function_value(function)?
+        } else {
+            self.expression(function)?
+        };
+        match value {
+            ValueType::Closure(set) => Ok(set),
+            _ => Err(unsupported(function.span(), "this foreign argument")),
+        }
     }
 
     /// `reg` = the address of `cell`; `reg` is `X0` or `X1`.
@@ -250,6 +332,18 @@ impl<M: Machine> Emitter<M> {
             ("__eventQueue", []) => {
                 let queue = self.event_queue();
                 self.load_cell_address(Reg::X0, queue);
+                ValueType::Int
+            }
+            (
+                "__lasting",
+                [
+                    Expr::String {
+                        value: signature, ..
+                    },
+                    function,
+                ],
+            ) => {
+                self.emit_lasting(signature, function, span)?;
                 ValueType::Int
             }
             ("__eventCallback", [Expr::Int { value: result, .. }]) => {
@@ -425,7 +519,9 @@ impl<M: Machine> Emitter<M> {
             outer.push((current, saved));
         }
         let mut text_before = None;
-        if !functions.is_empty() {
+        // A lasting function can be called by any foreign one.
+        let calls_back = !functions.is_empty() || self.foreign.lasting.is_some();
+        if calls_back {
             let registers = self.thread_registers();
             self.asm.keep_thread_registers(registers);
             if has_text {
@@ -460,12 +556,12 @@ impl<M: Machine> Emitter<M> {
             CType::Unit | CType::Record(_) => self.asm.mov_imm64(Reg::X0, 0),
             _ => {}
         }
-        if !functions.is_empty() {
+        if calls_back {
             let registers = self.thread_registers();
             self.asm.reload_thread_registers(registers);
         }
         self.asm.add_sp_imm(16 * passed.len() as u32);
-        if threads.is_some() || !functions.is_empty() {
+        if threads.is_some() || calls_back {
             self.asm.push(Reg::X0);
             if let Some(threads) = threads {
                 self.asm.branch(threads.unblock, BranchKind::Link);
@@ -530,16 +626,8 @@ impl<M: Machine> Emitter<M> {
                 Argument::Struct(layout, buffer)
             }
             CType::Function(parameters, result) => {
-                let is_name = matches!(parameter, Expr::Identifier { name, .. } if self.lookup(name).is_none());
-                let value = if is_name || matches!(parameter, Expr::Lambda { .. }) {
-                    self.emit_function_value(parameter)?
-                } else {
-                    self.expression(parameter)?
-                };
-                let ValueType::Closure(set) = value else {
-                    return refused();
-                };
-                Argument::Function(self.passed_function(set, parameters, result, span)?)
+                let set = self.emit_c_function_value(parameter)?;
+                Argument::Function(self.passed_function(set, parameters, result, false, span)?)
             }
             number => {
                 let found = self.present_expression(parameter)?;
@@ -707,11 +795,17 @@ impl<M: Machine> Emitter<M> {
         set: ClosureSet,
         parameters: &[CType],
         result: &CType,
+        lasting: bool,
         span: Span,
     ) -> Result<usize, Diagnostic> {
-        if let Some(known) = self.foreign.functions.iter().position(|known| {
-            known.set == set && known.parameters == parameters && known.result == *result
-        }) {
+        if !lasting
+            && let Some(known) = self.foreign.functions.iter().position(|known| {
+                !known.lasting
+                    && known.set == set
+                    && known.parameters == parameters
+                    && known.result == *result
+            })
+        {
             return Ok(known);
         }
         const FUNCTION: &str = "$function";
@@ -752,6 +846,7 @@ impl<M: Machine> Emitter<M> {
             entry: self.asm.new_label(),
             body: label,
             current: self.asm.reserve_cells(1),
+            lasting,
         };
         self.foreign.functions.push(passed);
         Ok(number)

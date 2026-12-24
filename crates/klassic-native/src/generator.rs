@@ -12059,7 +12059,7 @@ impl<M: Machine> Emitter<M> {
                         };
                     }
                     "__peekByte" | "__peekWord" | "__eventQueue" | "__eventCallback"
-                    | "__messageCallback" => return Some(ValueType::Int),
+                    | "__messageCallback" | "__lasting" => return Some(ValueType::Int),
                     "__net" => return Some(ValueType::Int),
                     "__firstTime" => return Some(ValueType::Bool),
                     "__profileTo" | "__pokeByte" | "__pokeWord" | "__pokeText" => {
@@ -15386,6 +15386,9 @@ fn emit_program_boxing<M: Machine + Default>(
     let frame_patch = emitter.asm.sub_sp_placeholder();
     emitter.asm.mov_fp_sp();
     let ready = emitter.asm.code_end();
+    if crate::expr_references_any_name(expr, &HashSet::from_iter(["__lasting".to_owned()])) {
+        emitter.emit_lasting_roots();
+    }
 
     emitter.statement(expr)?;
     // The queued `thread` bodies, in the order they were handed over. They run

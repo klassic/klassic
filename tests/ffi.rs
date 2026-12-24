@@ -132,7 +132,11 @@ fn library_directory(name: &str) -> PathBuf {
 fn calls_agree_with_a_c_compiler() {
     let directory = library_directory("library");
     let threads: &[&[&str]] = &[&[], &["--gc-verify"]];
-    for (name, flag_sets) in [("library", ALL), ("library_threads", threads)] {
+    for (name, flag_sets) in [
+        ("library", ALL),
+        ("library_lasting", ALL),
+        ("library_threads", threads),
+    ] {
         let expected = fs::read_to_string(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/ffi/{name}.out")),
         )

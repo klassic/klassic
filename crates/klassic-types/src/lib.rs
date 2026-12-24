@@ -4299,6 +4299,7 @@ impl TypeChecker {
             ("__stopCell", vec![], Type::Int64),
             ("__eventQueue", vec![], Type::Int64),
             ("__eventCallback", vec![Type::Int], Type::Int64),
+            ("__lasting", vec![Type::String, any.clone()], Type::Int64),
             (
                 "__messageCallback",
                 vec![
