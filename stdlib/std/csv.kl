@@ -12,6 +12,8 @@ module std.csv
 // Everything here works on every native backend, also with text known only
 // at run time. `field` and `fieldCount` read a record without building a list.
 
+import std.json
+
 // The byte at `i`, or -1 past the end. Every character with a meaning in CSV
 // is one byte that never occurs inside another character: 34 is a quote, 44 a
 // comma, 10 and 13 are the line breaks.
@@ -189,3 +191,33 @@ def formatLine(fields: List<String>): String = join(map(fields)((f) => escapeFie
 // Rows as CSV text; every record ends with `\n`.
 def format(rows: List<List<String>>): String =
   if(isEmpty(rows)) "" else join(map(rows)((row) => formatLine(row)), "\n") + "\n"
+
+// The values of a CSV text whose first row has the names of the columns, of the type
+// that the place of the call asks for: `val people: List<#Person> = decodeCsv(text)`.
+// A column that the type does not have is passed over. An empty field is null for a
+// `T?`. What does not fit is a run-time error, `row 3: age needs a whole number`.
+def decodeCsv(text: String): List<'a> where JsonForm<'a> = {
+  // Excel puts this mark in front of UTF-8.
+  val rows = csvRecords(if(startsWith(text, "\u{feff}")) substring(text, 1, length(text)) else text)
+  if(isEmpty(rows)) []
+  else fromRows(map(head(rows))((name) => trim(name)), map(tail(rows))((row) => map(row)((cell) => JStr(cell))), true)
+}
+
+private def csvCell(json: Json): String = json match {
+  case JStr(text) => text
+  case JNull => ""
+  case other => stringify(other)
+}
+
+// The CSV text for records, with their names of the parts in the first row.
+def encodeCsv(values: List<'a>): String where JsonForm<'a> = {
+  val rows: Array<List<String>> = Array#empty()
+  foreach(value in values) toJson(value) match {
+    case JObj(members) => {
+      if(rows.isEmpty()) rows.push(Map#keys(members))
+      rows.push(map(Map#keys(members))((name) => csvCell(members[name])))
+    }
+    case _ => __fail("only records have columns")
+  }
+  format(rows.toList())
+}

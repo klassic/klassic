@@ -40,6 +40,24 @@ for `null`; `isNull(name)` asks for it, and `get(name)` is the text or `null`.
 [`std.decimal`](stdlib-modules.md#stddecimal) calculates with exactly. A value
 for a `bytea` is made by `pgBytes(bytes)`.
 
+### Rows as records
+
+`decodeRows` makes values of a record of them, whose parts are found by the names of
+the columns; `first_name` fills `firstName` as well. `T?` takes null.
+
+```kl,norun
+import std.postgres
+
+record Customer { id: Long; firstName: String; age: Int? }
+
+val db = connectPostgres("postgres://shop:secret@localhost/shop")
+val customers: List<#Customer> = decodeRows(db.query("select id, first_name, age from customers"))
+```
+
+A row that does not fit is an error: `row 3: age needs a whole number, not "x"`.
+The parts can be what [`std.json`](stdlib-modules.md#stdjson) can read, `Date` and
+`Decimal` included, and a text with JSON in it fills a list, a map or a record.
+
 ### Errors
 
 A statement that fails stops the program unless `attempt` receives the error. The
@@ -137,6 +155,9 @@ A row answers `text`, `int`, `long`, `double`, `boolean` (1 and 0) and `bytes` f
 the name of a column. These fail for null and for a value of another kind;
 `isNull(name)` asks for null, and `get(name)` answers the `SqliteValue`, whatever it
 is.
+
+`val customers: List<#Customer> = decodeRows(db.query("select * from customers"))`
+makes records of the rows, as [above](#rows-as-records).
 
 Each statement outside a transaction waits until it is safely on the disk, so
 many changes in one `transaction` take a fraction of the time. References between

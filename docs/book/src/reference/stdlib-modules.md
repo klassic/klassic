@@ -1326,6 +1326,24 @@ println(parse("name,age\r\n\"Smith, J\",42\n"))  // [[name, age], [Smith, J, 42]
 println(parseLine("a,,\"b\"\"c\""))               // [a, , b"c]
 ```
 
+`decodeCsv` reads a file whose first row has names into records, and `encodeCsv`
+writes one:
+
+```kl
+import std.csv
+
+record Person { name: String; age: Int; city: String? }
+
+val people: List<#Person> = decodeCsv("name,age,city\nAnn,31,Oslo\nBob,45,\n")
+println(people)                   // [#Person(Ann, 31, Oslo), #Person(Bob, 45, null)]
+print(encodeCsv(people))          // name,age,city / Ann,31,Oslo / Bob,45,
+```
+
+Columns are found by name, `first_name` for `firstName` too, and others are passed
+over. An empty field is null for a `T?`. What does not fit is an error that says
+where: `row 2: age needs a whole number, not "x"`. The parts can be of every type
+that [std.json](#stdjson) can read.
+
 ## std.random
 
 Deterministic pseudo-random numbers over `Int`, using Park-Miller's

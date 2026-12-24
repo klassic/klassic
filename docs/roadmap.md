@@ -46,16 +46,14 @@ that nearly everyone uses, most useful first.
 1. **Web services**: thousands of connections at once, where a program has 64
    threads now and a WebSocket takes one; HTTP/2; a client that keeps cookies and
    takes compressed answers.
-2. **Data formats**: reading CSV and rows of a database into records, as
-   `decode` does for JSON.
-3. **Compression**: Zstandard and Brotli.
-4. **Numbers and time**: statistics, random numbers with
+2. **Compression**: Zstandard and Brotli.
+3. **Numbers and time**: statistics, random numbers with
    other distributions; time zones by name on every system.
-5. **Text**: templates, comparing two texts line by line, Unicode normal forms,
+4. **Text**: templates, comparing two texts line by line, Unicode normal forms,
    the width of characters in a terminal; colors and progress in a terminal.
-6. **Other servers**: Redis, MySQL, mail (SMTP); UDP and names (DNS).
-7. **Watching programs**: metrics and traces in the usual formats.
-8. **Tests**: values made at random that shrink when a test fails, measuring
+5. **Other servers**: Redis, MySQL, mail (SMTP); UDP and names (DNS).
+6. **Watching programs**: metrics and traces in the usual formats.
+7. **Tests**: values made at random that shrink when a test fails, measuring
    speed.
 
 ## Reach

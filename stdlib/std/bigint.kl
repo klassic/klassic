@@ -1,6 +1,7 @@
 module std.bigint
 
 import std.bytes.{rawText}
+import std.json.{Json, JsonForm, JNum, JStr, jsonMismatch}
 
 // Whole numbers of any size. `big(2L).power(200)` has all its 61 digits, and `+`,
 // `<` and the like work on them as on other numbers.
@@ -691,5 +692,15 @@ extension (this: BigInt) {
       i += 1
     }
     bytes
+  }
+}
+
+// In JSON such a number is text, since most programs read numbers as `Double`s.
+instance JsonForm<#BigInt> where {
+  def toJson(value: #BigInt): Json = JStr(value.toString())
+  def readJson(json: Json, place: List<String>): #BigInt = json match {
+    case JStr(text) if isBigInt(text) => parseBigInt(text)
+    case JNum(n) => big(n)
+    case other => jsonMismatch(other, place, "a whole number")
   }
 }

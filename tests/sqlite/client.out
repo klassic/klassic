@@ -49,3 +49,5 @@ Err(SQLite: database is locked)
 5
 7
 990
+[#User(1, Ann, 1.5, true, 2000-02-29, [0, 255]), #User(2, , null, false, 1999-12-31, [])]
+Err(row 2: born needs a date like 2026-01-31, not "then")

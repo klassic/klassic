@@ -34,6 +34,8 @@ PostgreSQL: the connection is closed
 PostgreSQL: the server closed the connection
 5
 [1, 1, 1, 1]
+[#Event(1, 2026-01-31, 12.5, true, null, %[a: 1]), #Event(2, 2026-02-01, -1, false, , %[])]
+true
 PostgreSQL: the pool is closed
 true
 nobody this system trusts vouches for the certificate of the server

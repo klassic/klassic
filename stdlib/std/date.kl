@@ -1,5 +1,7 @@
 module std.date
 
+import std.json.{Json, JsonForm, JStr, jsonMismatch}
+import std.result.{attempt}
 import std.time.{millisOf, nowMillis, timeFloorDiv, timePad2, timePad4, toDate}
 import std.zone
 
@@ -180,4 +182,15 @@ def parseDuration(text: String): Long = {
   if(sum > 9000000000000000.0) fail()
   val millis = long(sum + 0.5)
   if(negative) -millis else millis
+}
+
+instance JsonForm<#Date> where {
+  def toJson(value: #Date): Json = JStr(value.toString())
+  def readJson(json: Json, place: List<String>): #Date = json match {
+    case JStr(text) => attempt(() => parseDate(text)) match {
+      case Ok(d) => d
+      case Err(_) => jsonMismatch(json, place, "a date like 2026-01-31")
+    }
+    case other => jsonMismatch(other, place, "a date like 2026-01-31")
+  }
 }

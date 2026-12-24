@@ -32,6 +32,8 @@
   `val user: #User = decode(text)` in `std.json` work for every record and enum
   whose parts JSON can hold, without code for it. A document that does not fit is
   an error that says where: `$.friends[2].age needs a whole number, not "x"`.
+  `decodeCsv` and `encodeCsv` in `std.csv` do the same for tables, and `decodeRows`
+  in `std.sqlite` and `std.postgres` for the rows of a database.
 - **Operators for the types of a program:** `a + b`, `a < b` and the like call the
   extension methods `plus`, `compare` and so on of a record or an enum, so
   `Decimal`s are calculated like other numbers. An extension method `toString`
