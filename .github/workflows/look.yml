@@ -1,0 +1,30 @@
+name: Look at lldb
+on: pull_request
+concurrency:
+  group: look-at-lldb
+  cancel-in-progress: false
+jobs:
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Look
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          set +e
+          xcrun -f lldb-dap; which lldb lldb-dap gdb; lldb --version; ls -d /Applications/Xcode*; DevToolsSecurity -status
+          perl -e 'alarm 20; exec @ARGV' "$(xcrun -f lldb-dap)" --help | head -5
+          cargo build
+          K=target/debug/klassic
+          printf 'def f(x: Int): Int = {\n  val y = x + 1\n  y * 2\n}\nprintln(f(3))\n' > a.kl
+          $K build a.kl -o a.out
+          S=$($K debug --script)
+          for home in "$HOME" /tmp/other; do
+            mkdir -p $home
+            echo "== $home"
+            HOME=$home perl -e 'alarm 60; exec @ARGV' lldb -b -o "command script import $S" -o 'breakpoint set -n f' -o run -o 'frame variable' -o bt -- ./a.out </dev/null
+          done
+          cargo test --test debugger -- --test-threads=1
+
