@@ -30,11 +30,11 @@
 use super::HeapGeometry;
 pub(super) use super::reclaim_old::*;
 use super::{
-    Labels, RT_FROM_BASE, RT_FROM_END, RT_FROM_MARKS, RT_HEAP_BASE, RT_RC, RT_RC_BUDGET,
-    RT_RC_DONE, RT_RC_PACE, RT_RC_PART, RT_RC_STAGE, STARTS_WORDS, collect::arena, d, imm, lea_rt,
-    load_runtime, scan::page_ptr, worker::WorkerLabels,
+    Labels, RT_FROM_BASE, RT_FROM_END, RT_HEAP_BASE, RT_RC, RT_RC_BUDGET, RT_RC_DONE, RT_RC_PACE,
+    RT_RC_PART, RT_RC_STAGE, STARTS_WORDS, d, imm, lea_rt, load_runtime, scan::page_ptr,
+    worker::WorkerLabels,
 };
-use crate::gc_abi::{AllocationPage, ForwardTable, HEAP_PAGE_BYTES, PAGE_READY};
+use crate::gc_abi::{AllocationPage, HEAP_PAGE_BYTES, PAGE_READY};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
@@ -176,7 +176,7 @@ fn open_young_ranges<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, flip);
     a.mov_imm64(R::V0, 0);
-    for index in 0..=YOUNG_RANGES {
+    for index in 0..YOUNG_RANGES {
         let (cursor, limit) = pair(index);
         a.store_ptr_disp32(R::V3, cursor, R::V0);
         a.store_ptr_disp32(R::V3, limit, R::V0);
@@ -196,19 +196,6 @@ fn open_young_ranges<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
     a.add_reg_imm32(R::V0, imm(g.half));
     a.store_ptr_disp32(R::V3, limit, R::V0);
-    // The used part of from-space's mark arena (168 B = 21 qwords each).
-    let (cursor, limit) = pair(2);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FROM_BASE));
-    arena(a, g, R::V2, R::V0);
-    a.store_ptr_disp32(R::V3, cursor, R::V2);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_FROM_MARKS));
-    a.mov_reg_reg(R::V0, R::V1);
-    a.shl_reg_imm8(R::V0, 4);
-    a.mov_reg_reg(R::V2, R::V1);
-    a.shl_reg_imm8(R::V2, 2);
-    a.add_reg_reg(R::V1, R::V0);
-    a.add_reg_reg(R::V1, R::V2);
-    a.store_ptr_disp32(R::V3, limit, R::V1);
     a.bind_text_label(done);
 }
 
@@ -330,7 +317,6 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     let spent = a.create_text_label();
     let payload = a.create_text_label();
     let starts = a.create_text_label();
-    let cells = a.create_text_label();
     let published_starts = a.create_text_label();
     let marks = a.create_text_label();
     let have = a.create_text_label();
@@ -384,10 +370,8 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.cmp_reg_imm8(R::V0, 1);
     a.jcc_label(C::Equal, starts);
     a.cmp_reg_imm8(R::V0, 2);
-    a.jcc_label(C::Equal, cells);
-    a.cmp_reg_imm8(R::V0, 3);
     a.jcc_label(C::Equal, published_starts);
-    a.cmp_reg_imm8(R::V0, 4);
+    a.cmp_reg_imm8(R::V0, 3);
     a.jcc_label(C::Equal, marks);
     if l.worker.is_some() {
         // All metadata can be cleared during a payload lease. Retirement
@@ -399,13 +383,6 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
         a.cmp_reg_reg(R::V0, R::V1);
         a.jcc_label(C::Equal, spent);
     }
-    a.load_ptr_disp32(
-        R::V7,
-        R::V8,
-        page(offset_of!(AllocationPage, forward_table)),
-    );
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V7, d(offset_of!(ForwardTable, used)), R::V0);
     super::scan::physical_page_word(a, R::V8, R::V7);
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V7, g.layout.young_page_epochs as i32, R::V0);
@@ -449,16 +426,6 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.bind_text_label(starts);
     a.load_ptr_disp32(R::V7, R::V8, page(offset_of!(AllocationPage, starts)));
     a.mov_imm64(R::V1, STARTS_WORDS);
-    a.jmp_label(have);
-    a.bind_text_label(cells);
-    a.load_ptr_disp32(
-        R::V0,
-        R::V8,
-        page(offset_of!(AllocationPage, forward_table)),
-    );
-    a.load_ptr_disp32(R::V7, R::V0, d(offset_of!(ForwardTable, cells)));
-    a.load_ptr_disp32(R::V1, R::V0, d(offset_of!(ForwardTable, used)));
-    a.shl_reg_imm8(R::V1, 2);
     a.jmp_label(have);
     a.bind_text_label(published_starts);
     a.load_ptr_disp32(R::V7, R::V8, page(offset_of!(AllocationPage, start)));
@@ -625,15 +592,6 @@ pub(super) fn emit_clean_young_page<E: PortableAsm>(a: &mut E, l: &Labels<E::Tex
     a.store_ptr_disp32(R::V6, d(offset_of!(AllocationPage, starts)), R::V1);
     a.mov_imm64(R::V1, STARTS_WORDS);
     a.store_ptr_disp32(R::V6, d(offset_of!(AllocationPage, starts_words)), R::V1);
-    // A forward table is three qwords. The slot keeps its backing cells.
-    const _: () = assert!(size_of::<ForwardTable>() == 24);
-    a.shl_reg_imm8(R::V0, 3);
-    a.mov_reg_reg(R::V1, R::V0);
-    a.shl_reg_imm8(R::V1, 1);
-    a.add_reg_reg(R::V1, R::V0);
-    a.add_reg_reg(R::V1, R::V3);
-    a.add_reg_imm32(R::V1, g.layout.tables as i32);
-    a.store_ptr_disp32(R::V6, d(offset_of!(AllocationPage, forward_table)), R::V1);
     a.mov_reg_reg(R::V7, R::V2);
     a.add_reg_imm32(R::V7, g.layout.young_page_epochs as i32);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_ALLOCATION_EPOCH));

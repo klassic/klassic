@@ -39,8 +39,12 @@ impl HeapGeometry {
 
     /// The geometry and bounds a direct build's configuration asks for.
     pub(crate) fn for_config(config: &crate::NativeCompilerConfig) -> Result<Self, String> {
+        // Windows commits the whole heap at the start if idle pages are to be
+        // released (`on_demand.rs`).
+        let committed_at_once = config.target == crate::NativeTarget::WindowsX86_64
+            && config.gc_uncommit_delay_ns.is_some();
         let hard_max = if config.gc_hard_max == 0
-            && config.target != crate::NativeTarget::WindowsX86_64
+            && !committed_at_once
             && !config.gc_pre_touch
             && config.gc_large_pages == crate::GcLargePages::Off
         {

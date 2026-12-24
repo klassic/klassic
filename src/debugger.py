@@ -8,7 +8,8 @@ The program's debug information describes each type; members whose names begin
 with `$` are parts of values that the language has a notation for. A reference
 in an object is a word of the collector: 0 is null, an odd number is twice the
 address of a constant, and any other counts from the start of the heap in its
-upper 48 bits. All of this is worked out by reading memory, so nothing runs in
+upper 48 bits. Most numbers stand in place of a reference to them: such a word
+has bit 62 set, which no address has. All of this is worked out by reading memory, so nothing runs in
 the program.
 """
 
@@ -93,6 +94,23 @@ class Memory:
         return self.moved(self.heap_base + (word >> 16))
 
 
+def in_place(address):
+    """Whether this is a number rather than the address of one."""
+    return address >> 62 == 1
+
+
+def number_bytes(memory, shape, address):
+    """The eight bytes of the number that a reference leads to, or is
+    (`emit_box_scalar` in the generator makes such words)."""
+    if not in_place(address):
+        return memory.read(address, 8)
+    if shape.kind == "double":
+        sign = (address >> 61 & 1) << 63
+        return struct.pack("<Q", sign | (address & (1 << 61) - 1) + (0b011 << 60))
+    value = address & (1 << 62) - 1
+    return struct.pack("<q", value - (value >> 61 << 62))
+
+
 class Part:
     """A value inside of another one. A number is at `address`; a reference
     leads there."""
@@ -119,13 +137,17 @@ def list_parts(memory, shape, address):
         at += 1
 
 
+def table_counts(memory, shape, address):
+    _, offset, counts = shape.target.get("$counts")
+    word = memory.member(address + offset)
+    return struct.unpack("<Q", number_bytes(memory, counts.target, word))[0]
+
+
 def table_items(memory, shape, address):
     """The addresses of a map's or a set's items, in their order."""
     if address == 0:
         return
-    _, offset, _ = shape.target.get("$counts")
-    counts = memory.word(memory.member(address + offset))
-    depth = counts >> 56
+    depth = table_counts(memory, shape, address) >> 56
     _, offset, _ = shape.target.get("$items")
 
     def walk(node, level):
@@ -157,8 +179,7 @@ def table_parts(memory, shape, address):
 def table_size(memory, shape, address):
     if address == 0:
         return 0
-    _, offset, _ = shape.target.get("$counts")
-    return memory.word(memory.member(address + offset)) & ((1 << 28) - 1)
+    return table_counts(memory, shape, address) & ((1 << 28) - 1)
 
 
 def array_parts(memory, shape, address):
@@ -215,16 +236,19 @@ def quoted(text):
 
 
 def number_text(memory, shape, address):
-    if shape.kind == "boolean":
+    if shape.kind == "boolean" and not in_place(address):
         return "true" if memory.read(address, 1) != b"\0" else "false"
+    found = number_bytes(memory, shape, address)
+    if shape.kind == "boolean":
+        return "true" if found[0] else "false"
     if shape.kind == "double":
-        value = struct.unpack("<d", memory.read(address, 8))[0]
+        value = struct.unpack("<d", found)[0]
         if value != value:
             return "NaN"
         if value in (float("inf"), float("-inf")):
             return "Infinity" if value > 0 else "-Infinity"
         return repr(value)
-    return str(memory.number(address))
+    return str(struct.unpack("<q", found)[0])
 
 
 class Writer:
