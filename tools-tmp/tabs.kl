@@ -1,0 +1,6 @@
+import kgui
+val w = window("Tabs", 820, 500)
+val b = tabs(w).grow()
+foreach(n in ["Buttons", "Text", "Lists", "Dialogs", "Pictures"]) { label(page(b, n), n) }
+every(w, 700, () => guiTellTabs(b))
+run()
