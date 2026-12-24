@@ -321,6 +321,8 @@ fn puts_the_extension_into_an_editor() {
     );
     write_sums(&release, &sha256(&extension), "klassic-vscode.vsix");
     let (good, text) = install();
+    // `%*` of a .cmd still has the quotes around the path.
+    let text = text.replace('"', "");
     assert!(
         good && text.contains("editor --install-extension ")
             && text.contains("klassic-vscode.vsix --force"),
