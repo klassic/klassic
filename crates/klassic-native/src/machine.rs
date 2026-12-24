@@ -485,6 +485,9 @@ pub(crate) trait Machine: Sized {
         self.branch(label, BranchKind::Unconditional);
         self.bind(stay);
     }
+    /// Go to `label` when the cell at `address` holds 0. It holds that or all
+    /// ones. Changes no register that the generator uses, only the flags.
+    fn branch_if_clear(&mut self, address: Address<Self>, label: Label);
     /// Leave room for a jump that `patch_jump` may write later; until then
     /// execution falls through.
     fn jump_placeholder(&mut self) -> usize;

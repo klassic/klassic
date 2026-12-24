@@ -34,6 +34,26 @@ pub(crate) fn add_probes(expr: &mut Expr, view: &UserSourceView) -> Vec<Probe> {
     adder.probes
 }
 
+/// Let `expr` begin with `__profileTo(<file>)`.
+pub(crate) fn begin_profile(expr: &mut Expr, view: &UserSourceView) {
+    let mut adder = Adder {
+        view,
+        probes: Vec::new(),
+        next: 0,
+    };
+    let variable = adder.text(crate::PROFILE_VARIABLE.to_owned());
+    let file = adder.call("Environment#get", vec![variable]);
+    let begin = adder.call("__profileTo", vec![file]);
+    let span = expr.span();
+    let program = std::mem::replace(expr, Expr::Unit { span });
+    let mut expressions = match program {
+        Expr::Block { expressions, .. } => expressions,
+        other => vec![other],
+    };
+    expressions.insert(0, begin);
+    *expr = Expr::Block { expressions, span };
+}
+
 struct Adder<'a> {
     view: &'a UserSourceView,
     probes: Vec<Probe>,

@@ -1906,6 +1906,11 @@ impl Machine for Assembler {
         self
     }
 
+    fn branch_if_clear(&mut self, address: PortDataAddr, label: Label) {
+        self.load_port_address(Reg::X16, address);
+        self.ldr_imm(Reg::X16, Reg::X16, 0);
+        Machine::branch(self, label, BranchKind::CompareZero(Reg::X16));
+    }
     fn jump_placeholder(&mut self) -> usize {
         let at = self.code.len();
         self.word(0xd503_201f); // nop

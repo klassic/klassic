@@ -969,6 +969,11 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             }
         }
     }
+    fn branch_if_clear(&mut self, address: DataLabel, label: Label) {
+        // No bit of the stack pointer is needed in particular, and it has some.
+        self.asm().test_data_rsp(address);
+        self.asm().jcc_label(Condition::Equal, label);
+    }
     fn jump_placeholder(&mut self) -> usize {
         let at = self.asm().text.len();
         self.asm().bytes(&[0x0f, 0x1f, 0x44, 0x00, 0x00]); // 5-byte nop

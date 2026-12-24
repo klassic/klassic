@@ -90,7 +90,7 @@ use offsets::*;
 
 use runtime::Runtime;
 pub(crate) use threads::{GATE_SLOTS, MAX_THREADS, ThreadOffsets, thread_offsets};
-pub(crate) use worker::WorkerHooks;
+pub(crate) use worker::{Clock, WorkerHooks};
 
 /// Where the state that `Data::runtime` leads to has the start of the heap.
 pub(crate) const HEAP_BASE: usize = RT_HEAP_BASE;

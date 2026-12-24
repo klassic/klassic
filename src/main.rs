@@ -25,6 +25,7 @@ mod json;
 mod lsp;
 mod modules;
 mod packages;
+mod profile;
 mod project;
 mod quick_fixes;
 mod workspace;
@@ -276,6 +277,16 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             write_executable_output(&program, &bytes)?;
             debug::debug(debugger, &program, &command.script_args)
         }
+        RunAction::ProfileFile { path, stacks } => {
+            let config = native_config(run_target(&command.config)?);
+            if !config.gc_generational {
+                eprintln!("error: `klassic profile` needs --gc=generational");
+                return Err(1);
+            }
+            let text = read_program(&path)?;
+            profile::profile(&path, &text, &stacks, &command.script_args, config)
+        }
+        RunAction::ReportProfile { directory, stacks } => profile::report(&directory, &stacks),
         RunAction::ShowDebuggerScript => {
             println!("{}", debug::script()?.display());
             Ok(())

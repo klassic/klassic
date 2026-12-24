@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use crate::debug::Debugger;
+use crate::profile::Stacks;
 use klassic_native::{
     GcLargePages, GenerationalBackendConfig, NativeTarget, PlannedTarget, TargetRecognition,
 };
@@ -84,6 +85,16 @@ pub enum RunAction {
         path: PathBuf,
         debugger: Option<Debugger>,
     },
+    /// `profile`: run the program and say where its time and memory went.
+    ProfileFile {
+        path: PathBuf,
+        stacks: Stacks,
+    },
+    /// What `profile` starts to report on a program that has ended.
+    ReportProfile {
+        directory: PathBuf,
+        stacks: Stacks,
+    },
     /// `debug --script`: say where the script for debuggers is.
     ShowDebuggerScript,
     /// `check`: report the errors of these files and directories.
@@ -130,6 +141,7 @@ impl RunAction {
                 | RunAction::FetchPackages { .. }
                 | RunAction::ListTargets
                 | RunAction::ShowDebuggerScript
+                | RunAction::ReportProfile { .. }
                 | RunAction::ShowVersion
         )
     }
@@ -339,6 +351,14 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                     [file_name] => file_name.ends_with(".kl"),
                     [command, file] if command == "debug" => !file.starts_with('-'),
                     [command, flag, _, _] if command == "debug" => flag == "--with",
+                    [command, options @ .., file] if command == "profile" => {
+                        !file.starts_with('-')
+                            && options.len().is_multiple_of(2)
+                            && options
+                                .iter()
+                                .step_by(2)
+                                .all(|flag| flag.starts_with("--stacks"))
+                    }
                     [command, _] => command == "run" || command == "-f",
                     _ => false,
                 };
@@ -468,6 +488,35 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 debugger: Some(Debugger::named(debugger).ok_or(CommandLineError::Usage)?),
             }
         }
+        [command, flag, directory, time, memory] if command == "profile" && flag == "--report" => {
+            let file = |name: &String| (!name.is_empty()).then(|| PathBuf::from(name));
+            RunAction::ReportProfile {
+                directory: PathBuf::from(directory),
+                stacks: Stacks {
+                    time: file(time),
+                    memory: file(memory),
+                },
+            }
+        }
+        [command, options @ .., file_name]
+            if command == "profile"
+                && !file_name.starts_with('-')
+                && options.len().is_multiple_of(2) =>
+        {
+            let mut stacks = Stacks::default();
+            for option in options.chunks_exact(2) {
+                let file = Some(PathBuf::from(&option[1]));
+                match option[0].as_str() {
+                    "--stacks" => stacks.time = file,
+                    "--stacks-memory" => stacks.memory = file,
+                    _ => return Err(CommandLineError::Usage),
+                }
+            }
+            RunAction::ProfileFile {
+                path: PathBuf::from(file_name),
+                stacks,
+            }
+        }
         [command, file_name] if command == "run" => {
             RunAction::EvaluateFile(PathBuf::from(file_name))
         }
@@ -498,7 +547,7 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-warnings] [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> [<args>...] | -e <expression> [-- <args>...] | \
          run <fileName> [<args>...] | <fileName> [<args>...] | \
-         build <fileName> -o <output> | debug [--with gdb|lldb] <fileName> [<args>...] | check <path>... | test [--name <text>] [--coverage] [<path>...] | \
+         build <fileName> -o <output> | debug [--with gdb|lldb] <fileName> [<args>...] | profile [--stacks <file>] [--stacks-memory <file>] <fileName> [<args>...] | check <path>... | test [--name <text>] [--coverage] [<path>...] | \
          fmt [--check] <path>... | doc [-o <directory>] <path>... | fetch [--update] | lsp | targets)\n\
      Options:\n\
        --deny-warnings    : reject programs that have warnings\n\
@@ -531,6 +580,9 @@ klassic with no external compiler, assembler, or linker\n\
        debug <fileName>   : run <fileName> with <args> in gdb or lldb, whichever is here, with \
 its values shown as Klassic writes them; debug --script names the file that \
 teaches them to a debugger that is started in another way\n\
+       profile <fileName> : run <fileName> with <args> and report the functions and lines that took \
+its time and allocated its memory; --stacks and --stacks-memory write the calls to a file that \
+programs for flame graphs read\n\
        check <path>...    : report the errors of these files, and of every .kl file \
 in these directories, without running anything\n\
        test [<path>...]   : run the @test functions of these files and directories \
@@ -591,6 +643,7 @@ mod tests {
     use klassic_native::NativeTarget;
 
     use crate::debug::Debugger;
+    use crate::profile::Stacks;
 
     use super::{
         CommandLineError, RunAction, parse_command_line, render_command_line_error, usage,
@@ -932,6 +985,45 @@ mod tests {
             parse(&["debug", "--with", "dbx", "a.kl"]),
             Err(CommandLineError::Usage)
         );
+    }
+
+    #[test]
+    fn parses_profile_with_files_for_stacks() {
+        let parse = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            parse_command_line(&args).map(|parsed| (parsed.action, parsed.script_args))
+        };
+        let profile = |time: Option<&str>, memory: Option<&str>| RunAction::ProfileFile {
+            path: PathBuf::from("a.kl"),
+            stacks: Stacks {
+                time: time.map(PathBuf::from),
+                memory: memory.map(PathBuf::from),
+            },
+        };
+        assert_eq!(
+            parse(&["profile", "a.kl", "--stacks", "x"]),
+            Ok((
+                profile(None, None),
+                vec!["--stacks".to_string(), "x".to_string()]
+            ))
+        );
+        assert_eq!(
+            parse(&[
+                "profile",
+                "--stacks-memory",
+                "m",
+                "--stacks",
+                "t",
+                "a.kl",
+                "1"
+            ]),
+            Ok((profile(Some("t"), Some("m")), vec!["1".to_string()]))
+        );
+        assert_eq!(
+            parse(&["profile", "--other", "t", "a.kl"]),
+            Err(CommandLineError::Usage)
+        );
+        assert_eq!(parse(&["profile"]), Err(CommandLineError::Usage));
     }
 
     #[test]

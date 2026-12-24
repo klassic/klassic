@@ -4333,6 +4333,7 @@ impl TypeChecker {
         for (name, params, result) in [
             ("__peekByte", vec![Type::Int64], Type::Int),
             ("__firstTime", vec![Type::Int], Type::Bool),
+            ("__profileTo", vec![Type::String], Type::Unit),
             ("__peekWord", vec![Type::Int64], Type::Int64),
             ("__pokeByte", vec![Type::Int64, Type::Int], Type::Unit),
             ("__pokeWord", vec![Type::Int64, Type::Int64], Type::Unit),

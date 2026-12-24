@@ -39,6 +39,16 @@ const PAGE_SHIFT: u8 = 17;
 /// mutator starts assisting.
 const ASSIST_MARGIN_PAGES: i32 = 8;
 
+/// A thread that is not the collector's but starts like one.
+#[derive(Clone, Copy)]
+pub(crate) struct Clock<T> {
+    /// Same contract as `WorkerHooks::spawn`.
+    pub spawn: T,
+    pub entry: T,
+    /// Whether `WorkerHooks::park` sleeps for a millisecond, not longer.
+    pub sleeps: bool,
+}
+
 /// Backend leaves the worker needs (platform threads and futexes).
 #[derive(Clone)]
 pub(crate) struct WorkerHooks<T> {
@@ -53,6 +63,8 @@ pub(crate) struct WorkerHooks<T> {
     pub spawn_scanner: Option<T>,
     /// Optional fourth worker, dedicated to marking.
     pub spawn_mark_extra: Option<T>,
+    /// The thread of `generator_profile.rs`, in programs that have it.
+    pub clock: Option<Clock<T>>,
     /// `(V7 = u32 address, V6 = expected)`: sleep while `*V7 == V6`, for
     /// at most about a millisecond. Clobbers the caller-saved registers.
     pub park: T,

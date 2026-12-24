@@ -52,6 +52,8 @@ mod generator_gc;
 mod generator_loops;
 #[path = "generator_net.rs"]
 mod generator_net;
+#[path = "generator_profile.rs"]
+pub(crate) mod generator_profile;
 #[path = "generator_recover.rs"]
 mod generator_recover;
 #[path = "generator_system.rs"]
@@ -79,9 +81,11 @@ use generator_closures::{
 use generator_exits::{ExitFrame, RETURNED};
 use generator_gc::GenRuntime;
 use generator_loops::{ComputingLoop, Home, counted_range, foreach_by_index};
+use generator_profile::ProfiledPlace;
 use generator_recover::RecoverRoutines;
 use generator_tables::{ITEMS, KEYS, VALUES};
 use generator_tail::TailCalls;
+use generator_trace::CallKind;
 
 /// The one `replaceAll` pattern that is not literal text.
 const DIGIT_CLASS: &[u8] = b"[0-9]";
@@ -1289,6 +1293,8 @@ struct Emitter<M: Machine> {
     /// The function each is in, the place and the code.
     overflow_sites: Vec<OverflowSite>,
     trace: generator_trace::Trace,
+    /// Present if the program is measured.
+    profile: Option<generator_profile::Profile<M>>,
     /// What a run-time error raised by the code being emitted names.
     error_site: ErrorSite,
     debug: generator_debug::DebugNotes,
@@ -1518,6 +1524,16 @@ struct SpawnedThread {
     /// Those of the function that started it, whose frame it copies.
     capture_slots: HashMap<(usize, String), (u32, ValueType)>,
     span: Span,
+}
+
+/// Whether time can pass in a statement itself.
+fn does_something(statement: &Expr) -> bool {
+    match statement {
+        // Its statements are looked at.
+        Expr::Block { .. } => false,
+        Expr::VarDecl { .. } => true,
+        other => !crate::is_top_level_declaration(other),
+    }
 }
 
 impl<M: Machine> Emitter<M> {
@@ -4331,7 +4347,9 @@ impl<M: Machine> Emitter<M> {
                 let ty = if ends {
                     ValueType::Never
                 } else {
-                    self.expression(last)?
+                    let ty = self.expression(last)?;
+                    self.emit_look_after(last.span());
+                    ty
                 };
                 self.pop_binding_scopes();
                 // The block's value is already in x0 and nothing allocates
@@ -11967,7 +11985,9 @@ impl<M: Machine> Emitter<M> {
                     | "__messageCallback" => return Some(ValueType::Int),
                     "__net" => return Some(ValueType::Int),
                     "__firstTime" => return Some(ValueType::Bool),
-                    "__pokeByte" | "__pokeWord" | "__pokeText" => return Some(ValueType::Unit),
+                    "__profileTo" | "__pokeByte" | "__pokeWord" | "__pokeText" => {
+                        return Some(ValueType::Unit);
+                    }
                     "__stringAt" | "__bytesAt" => return Some(ValueType::Str),
                     "__handler" => return Some(self.handler_type()),
                     "__closure_id" => return Some(ValueType::Int),
@@ -14134,6 +14154,7 @@ impl<M: Machine> Emitter<M> {
         self.emit_receive_arguments(&params, &capture_params, &globals);
         self.debug.receiving = None;
         self.emit_gen_mutator_poll();
+        self.emit_look(CallKind::Begin);
         let saved_tail = std::mem::replace(
             &mut self.tail,
             TailCalls::of_function(&body, ret, roots_below),
@@ -14144,6 +14165,9 @@ impl<M: Machine> Emitter<M> {
         let outer_site = std::mem::replace(&mut self.error_site, outer_site);
         let body_ty = self.expression(&body)?;
         self.error_site = outer_site;
+        if !matches!(body, Expr::Block { .. }) {
+            self.emit_look_after(body.span());
+        }
         let tail = std::mem::replace(&mut self.tail, saved_tail);
         self.pop_binding_scopes();
         // Drop this activation's roots before returning; the result is in
@@ -14384,6 +14408,9 @@ impl<M: Machine> Emitter<M> {
                 | Expr::Match { .. }
         ) {
             self.release_locals_to(locals);
+        }
+        if does_something(expr) {
+            self.emit_look(CallKind::Look);
         }
         self.error_site = outer;
         self.debug_line(Some(self.error_site.span));
@@ -15065,6 +15092,7 @@ pub(crate) fn emit_program<M: Machine + Default>(
     expr: &Expr,
     config: crate::NativeCompilerConfig,
     source: crate::ProgramSource,
+    mut profile: Option<&mut Vec<ProfiledPlace>>,
 ) -> Result<Vec<u8>, Diagnostic> {
     let expr = &rename_parameters(rename_instance_methods(resolve_builtin_module_aliases(
         expr,
@@ -15078,6 +15106,7 @@ pub(crate) fn emit_program<M: Machine + Default>(
             source.clone(),
             must_box.clone(),
             &mut wants_box,
+            profile.as_deref_mut(),
         )?;
         if wants_box.is_subset(&must_box) {
             return Ok(image);
@@ -15210,6 +15239,7 @@ fn emit_program_boxing<M: Machine + Default>(
     source: crate::ProgramSource,
     must_box: HashSet<String>,
     wants_box: &mut HashSet<String>,
+    profile: Option<&mut Vec<ProfiledPlace>>,
 ) -> Result<Vec<u8>, Diagnostic> {
     let uses_attempt =
         crate::expr_references_any_name(expr, &HashSet::from(["__attempt".to_owned()]));
@@ -15229,6 +15259,10 @@ fn emit_program_boxing<M: Machine + Default>(
         ..Emitter::default()
     };
     emitter.asm.prepare_for(config.target);
+    if profile.is_some() {
+        emitter.gc_options.clock = true;
+        emitter.prepare_profile();
+    }
     emitter.scopes.push(HashMap::new());
     emitter.lambda_bindings.push(HashMap::new());
     emitter.dict_bindings.push(HashMap::new());
@@ -15406,6 +15440,8 @@ fn emit_program_boxing<M: Machine + Default>(
     emitter.emit_function_text_routine();
     emitter.emit_foreign_callbacks();
     emitter.emit_recover_routines();
+    emitter.emit_profile_clock();
+    emitter.emit_profile_routine();
     emitter.emit_trace_routine();
     emitter.debug_routine("library");
     if let Some(label) = emitter.string_hash_label {
@@ -15439,6 +15475,9 @@ fn emit_program_boxing<M: Machine + Default>(
     emitter.emit_gc_call_trampolines();
 
     *wants_box = std::mem::take(&mut emitter.wants_box);
+    if let (Some(places), Some(profile)) = (profile, &mut emitter.profile) {
+        *places = std::mem::take(&mut profile.places);
+    }
     let debug = emitter.take_debug_info();
     Ok(emitter.asm.into_executable(debug))
 }

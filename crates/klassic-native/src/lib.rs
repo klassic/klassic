@@ -642,6 +642,13 @@ mod source_view;
 mod type_names;
 mod windows_system;
 pub use coverage::{COVERAGE_VARIABLE, Probe};
+pub use generator::generator_profile::{PROFILE_VARIABLE, PROFILED_CALLS, ProfiledPlace};
+
+/// What a program tells about its run, and what the numbers in that mean.
+enum Measure<'a> {
+    Coverage(&'a mut Vec<Probe>),
+    Profile(&'a mut Vec<ProfiledPlace>),
+}
 pub use inspect::{Problem, find_problems, notes_for};
 use source_view::UserSourceView;
 mod elf;
@@ -780,8 +787,31 @@ pub fn compile_with_coverage(
 ) -> Result<(Vec<u8>, Vec<Probe>), NativeCompileError> {
     let (source, user_view) = bundle(name, prelude_text, user_text, user_modules);
     let mut probes = Vec::new();
-    compile_and_warn(source, user_view, user_modules, config, Some(&mut probes))
-        .map(|(bytes, _)| (bytes, probes))
+    compile_and_warn(
+        source,
+        user_view,
+        user_modules,
+        config,
+        Some(Measure::Coverage(&mut probes)),
+    )
+    .map(|(bytes, _)| (bytes, probes))
+}
+
+/// The same for a program that notes where it is: see `PROFILE_VARIABLE`.
+/// The places are those the notes can name.
+#[allow(clippy::result_large_err)]
+pub fn compile_with_profile(
+    name: &str,
+    prelude_text: &str,
+    user_text: &str,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+) -> Result<(Vec<u8>, Vec<ProfiledPlace>), NativeCompileError> {
+    let (source, user_view) = bundle(name, prelude_text, user_text, user_modules);
+    let mut places = Vec::new();
+    let measure = Some(Measure::Profile(&mut places));
+    compile_and_warn(source, user_view, user_modules, config, measure)
+        .map(|(bytes, _)| (bytes, places))
 }
 
 /// Like `compile_source_with_prelude_and_modules_for_target`, but also
@@ -880,7 +910,7 @@ fn compile_and_warn(
     user_view: UserSourceView,
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
-    probes: Option<&mut Vec<Probe>>,
+    measure: Option<Measure>,
 ) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
     let mut warnings = Vec::new();
     let result = compile_internal(
@@ -889,7 +919,7 @@ fn compile_and_warn(
         user_modules,
         config,
         &mut warnings,
-        probes,
+        measure,
     );
     if config.deny_warnings && result.is_ok() && !warnings.is_empty() {
         let mut denied = warnings.remove(0);
@@ -963,10 +993,10 @@ fn compile_internal(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
     warnings: &mut Vec<NativeCompileError>,
-    probes: Option<&mut Vec<Probe>>,
+    measure: Option<Measure>,
 ) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
     klassic_types::as_new_program(|| {
-        compile_new_program(source, user_view, user_modules, config, warnings, probes)
+        compile_new_program(source, user_view, user_modules, config, warnings, measure)
     })
 }
 
@@ -977,7 +1007,7 @@ fn compile_new_program(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
     warnings: &mut Vec<NativeCompileError>,
-    probes: Option<&mut Vec<Probe>>,
+    measure: Option<Measure>,
 ) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
     if config.gc_large_pages != GcLargePages::Off
         && (!config.gc_generational || config.target != NativeTarget::LinuxX86_64)
@@ -1039,8 +1069,16 @@ fn compile_new_program(
     let mut expr = resolved.map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
-    if let Some(probes) = probes {
-        *probes = coverage::add_probes(&mut expr, &user_view);
+    let mut profile = None;
+    match measure {
+        Some(Measure::Coverage(probes)) => {
+            *probes = coverage::add_probes(&mut expr, &user_view);
+        }
+        Some(Measure::Profile(places)) => {
+            coverage::begin_profile(&mut expr, &user_view);
+            profile = Some(places);
+        }
+        None => {}
     }
     let mut final_type = None;
     let expr = if config.print_final_value {
@@ -1088,7 +1126,7 @@ fn compile_new_program(
         NativeTarget::WindowsX86_64 => generator::emit_program::<x64_machine::X64Windows>,
         NativeTarget::LinuxX86_64 => generator::emit_program::<x64_machine::X64Linux>,
     };
-    let bytes = emit(&expr, config, program)
+    let bytes = emit(&expr, config, program, profile)
         .map_err(|diagnostic| NativeCompileError::with_view(source, user_view, diagnostic))?;
     Ok((bytes, final_type))
 }
