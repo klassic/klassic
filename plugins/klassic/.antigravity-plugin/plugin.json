@@ -1,0 +1,11 @@
+{
+  "name": "klassic",
+  "displayName": "Klassic",
+  "version": "0.11.0",
+  "description": "Write, check, run and test Klassic programs with the compiler at hand",
+  "suggestedPrompts": [
+    "Write a Klassic program that counts the words in a file",
+    "Find out why this Klassic program does not compile",
+    "Add tests to this Klassic project"
+  ]
+}

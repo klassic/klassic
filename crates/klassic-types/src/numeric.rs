@@ -803,6 +803,8 @@ pub(super) fn reject_unknown_types<'a>(
         used: Vec<(String, Span)>,
         /// The type parameters of the declarations around.
         parameters: Vec<String>,
+        /// Annotations like `List[Int]`.
+        in_brackets: Vec<Span>,
     }
     fn visit(expr: &Expr, found: &mut Found) {
         let around = found.parameters.len();
@@ -829,8 +831,14 @@ pub(super) fn reject_unknown_types<'a>(
             Expr::EnumDeclaration { .. } | Expr::RecordDeclaration { .. }
         );
         expr.for_each_annotation(&mut |annotation| {
+            if annotation.text.contains('[') {
+                found.in_brackets.push(annotation.span);
+            }
             for name in type_names(&annotation.text) {
-                let may_be_open = name.starts_with(char::is_lowercase) && !declares_type;
+                // `string` is a slip, and not a type parameter.
+                let may_be_open = name.starts_with(char::is_lowercase)
+                    && !declares_type
+                    && crate::habits::type_name(name).is_none();
                 if !may_be_open && !found.parameters.iter().any(|parameter| parameter == name) {
                     found.used.push((name.to_owned(), annotation.span));
                 }
@@ -845,13 +853,19 @@ pub(super) fn reject_unknown_types<'a>(
     let known = |name: &str| {
         found.declared.contains(name) || BUILTIN_TYPES.contains(&name) || type_named(name).is_some()
     };
-    let mut errors: Vec<Diagnostic> = Vec::new();
+    let brackets = "a type stands in `<...>` behind another: `List<Int>`";
+    let in_brackets = found.in_brackets.iter();
+    let mut errors: Vec<Diagnostic> = in_brackets
+        .map(|span| type_error(*span, brackets.to_owned()))
+        .collect();
     for (name, span) in &found.used {
         if known(name) || errors.iter().any(|error| error.span == Some(*span)) {
             continue;
         }
         let message = if name == "Short" {
             "the `Short` type was removed; use `Int16`".to_owned()
+        } else if let Some(meant) = crate::habits::type_name(name) {
+            format!("unknown type `{name}`; did you mean `{meant}`?")
         } else if name.len() == 1 && name.starts_with(|first: char| first.is_ascii_lowercase()) {
             format!(
                 "unknown type `{name}`; a type parameter is declared behind the name, `<{name}>`"
@@ -890,7 +904,8 @@ fn type_names(text: &str) -> impl Iterator<Item = &str> {
         let start = word.as_ptr() as usize - text.as_ptr() as usize;
         let after = text[start + word.len()..].trim_start();
         let is_letter = word.len() == 1 && word.starts_with(|ch: char| ch.is_ascii_lowercase());
-        (word.starts_with(char::is_uppercase) || is_letter)
+        let is_slip = crate::habits::type_name(word).is_some();
+        (word.starts_with(char::is_uppercase) || is_letter || is_slip)
             && !text[..start].ends_with('\'')
             && !after.starts_with(':')
     })
