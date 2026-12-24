@@ -84,6 +84,19 @@ ends the program, unless an `attempt` inside the function receives it: one
 around the foreign call does not. A function that a library calls after the
 foreign call returned, such as one registered for later, is a run-time error.
 
+### Functions found at run time
+
+An `extern` without a library calls the function whose address is its first
+argument, such as one that the loader looked up or an entry of a table of
+functions. The function itself gets the others:
+
+```klassic,norun
+extern "libc.so.6" def dlsym(library: Long, name: String): Long
+extern "" def measure(function: Long, text: String): Long
+
+println(measure(dlsym(0L, "strlen"), "klassic"))   // 7
+```
+
 ### Memory
 
 A pointer is a `Long`. To fill in or read a structure, allocate memory with the

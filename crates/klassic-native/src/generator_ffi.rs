@@ -409,6 +409,20 @@ impl<M: Machine> Emitter<M> {
         let signature = Signature::parse(signature)
             .filter(|signature| signature.parameters.len() == parameters.len())
             .ok_or_else(|| unsupported(span, "this foreign function"))?;
+        // Without a library, the first parameter is the function's address.
+        let by_address = library.is_empty();
+        if by_address
+            && !matches!(
+                signature.parameters.first(),
+                Some(CType::Integer { bytes: 8, .. })
+            )
+        {
+            return Err(Diagnostic::compile(
+                span,
+                "an `extern` without a library calls the address in its first parameter, \
+                 which must be a `Long`",
+            ));
+        }
         let mark = self.open_temp_roots();
         // All arguments first: one of them may make a foreign call itself.
         let mut arguments = Vec::with_capacity(parameters.len());
@@ -422,6 +436,7 @@ impl<M: Machine> Emitter<M> {
             }
             arguments.push((argument, slot));
         }
+        let address = by_address.then(|| arguments.remove(0).1);
         // The structure that comes back.
         let result = match &signature.result {
             CType::Record(name) => {
@@ -542,7 +557,10 @@ impl<M: Machine> Emitter<M> {
             library,
             symbol,
             arguments: &passed,
-            named: signature.named.map(|named| named + hidden),
+            named: signature
+                .named
+                .map(|named| named + hidden - usize::from(by_address)),
+            address,
             returns: result
                 .as_ref()
                 .map(|(_, returned, buffer)| (returned.clone(), *buffer)),

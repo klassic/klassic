@@ -2104,14 +2104,20 @@ impl Machine for Assembler {
         if let Some((StructResult::Memory, buffer)) = &function.returns {
             self.add_reg_imm(Reg::X8, Reg::X29, *buffer);
         }
-        self.call_slot(macho::Import {
-            // Darwin's C compiler puts an underscore before every name.
-            symbol: match self.linux {
-                true => function.symbol.to_owned(),
-                false => format!("_{}", function.symbol),
-            },
-            library: function.library.to_owned(),
-        });
+        if let Some(slot) = function.address {
+            self.add_reg_imm(Reg::X16, Reg::X29, slot);
+            self.ldr_imm(Reg::X16, Reg::X16, 0);
+            self.word(0xd63f_0200); // blr x16
+        } else {
+            self.call_slot(macho::Import {
+                // Darwin's C compiler puts an underscore before every name.
+                symbol: match self.linux {
+                    true => function.symbol.to_owned(),
+                    false => format!("_{}", function.symbol),
+                },
+                library: function.library.to_owned(),
+            });
+        }
         if plan.stack > 0 {
             self.add_sp_imm(plan.stack);
         }

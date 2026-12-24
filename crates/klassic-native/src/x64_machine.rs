@@ -1770,7 +1770,14 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         }
         // A variadic function reads here how many SSE registers it got.
         self.constant(R::Rax, u64::from(plan.floats));
-        self.asm().call_foreign(function.library, function.symbol);
+        match function.address {
+            Some(slot) => {
+                // No ABI passes anything in r11.
+                self.asm().load_ptr_disp32(R::R11, R::Rbp, slot as i32);
+                self.asm().call_reg(R::R11);
+            }
+            None => self.asm().call_foreign(function.library, function.symbol),
+        }
         self.mov(R::Rsp, SCRATCH);
         if let Some((StructResult::Registers(registers), buffer)) = &function.returns {
             for &(at, place) in registers {

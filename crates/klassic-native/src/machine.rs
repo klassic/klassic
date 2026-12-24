@@ -408,6 +408,9 @@ pub(crate) struct ForeignFunction<'a> {
     /// it. On x86-64 one that comes back in memory has its address among the
     /// arguments.
     pub returns: Option<(StructResult, u32)>,
+    /// The frame offset of the function's address, for one that is not named
+    /// but found at run time.
+    pub address: Option<u32>,
 }
 
 impl<'a> ForeignFunction<'a> {
@@ -420,6 +423,7 @@ impl<'a> ForeignFunction<'a> {
             arguments: &WORDS[..count],
             named: None,
             returns: None,
+            address: None,
         }
     }
 }
