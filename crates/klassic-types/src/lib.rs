@@ -6716,7 +6716,13 @@ fn map_module_types() -> Vec<(&'static str, Type)> {
         ("size", vec![map()], Type::Int),
         ("put", vec![map(), key(), value()], map()),
         ("remove", vec![map(), key()], map()),
-        ("fromPairs", vec![Type::Dynamic], Type::Dynamic),
+        // A pair is a list of two, so keys and values have one type.
+        (
+            "fromPairs",
+            vec![list(list(key()))],
+            Type::Map(Box::new(key()), Box::new(key())),
+        ),
+        ("fromLists", vec![list(key()), list(value())], map()),
         ("empty", vec![], map()),
     ]
     .map(|(name, params, result)| (name, Type::Function(params, Box::new(result))))
@@ -6838,6 +6844,10 @@ fn builtin_module_type_exports(path: &str) -> Option<ModuleTypeExports> {
             (
                 "fromPairs",
                 Type::Function(vec![Type::Dynamic], Box::new(Type::Dynamic)),
+            ),
+            (
+                "fromLists",
+                Type::Function(vec![Type::Dynamic, Type::Dynamic], Box::new(Type::Dynamic)),
             ),
             ("empty", Type::Function(vec![], Box::new(Type::Dynamic))),
         ],

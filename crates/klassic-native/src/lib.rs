@@ -3119,6 +3119,7 @@ fn builtin_callable_arity(name: &str) -> Option<usize> {
         | "FileInput#open"
         | "Dir#copy"
         | "Dir#move"
+        | "Map#fromLists"
         | "Math#powInt"
         | "Math#gcd" => Some(2),
         "substring" | "replace" | "replaceAll" | "Map#put" | "Map#getOrElse" | "Array#set" => {

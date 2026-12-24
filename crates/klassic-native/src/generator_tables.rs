@@ -397,6 +397,23 @@ impl<M: Machine> Emitter<M> {
                 self.asm.mov_reg(Reg::X0, Reg::X3);
                 ValueType::Ptr
             }
+            // Store into a field of a node in place. The answer is null.
+            ("__setField", [node, at, value]) => {
+                self.expression(node)?;
+                self.push_rooted(Reg::X0);
+                self.expression(at)?;
+                let at = self.reserve_locals(8);
+                self.store_slot(Reg::X0, at);
+                self.expression(value)?;
+                self.asm.mov_reg(Reg::X2, Reg::X0);
+                self.pop_rooted(Reg::X1);
+                self.load_slot(Reg::X0, at);
+                self.asm.lsl_imm(Reg::X0, Reg::X0, 3);
+                self.asm.add_reg(Reg::X1, Reg::X1, Reg::X0);
+                self.emit_gc_store_field(Reg::X1, 0, Reg::X2);
+                self.asm.mov_imm64(Reg::X0, 0);
+                ValueType::Ptr
+            }
             ("__hash", [key]) => {
                 let ty = self.expression(key)?;
                 self.emit_hash(ty, span)?;

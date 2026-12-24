@@ -2434,6 +2434,11 @@ fn what_foreach_and_indexes_take() {
             ..Case::DEFAULT
         },
         Case {
+            source: "val s: String = Map#fromPairs([[1, 2]])",
+            expect: Expect::Error(":1:17: type mismatch: expected String, found Map<Int, Int>"),
+            ..Case::DEFAULT
+        },
+        Case {
             source: "val s: List<String> = [1 2].map(abs)",
             expect: Expect::Error(":1:23: type mismatch: expected String, found Int"),
             ..Case::DEFAULT

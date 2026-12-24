@@ -447,7 +447,7 @@ with the top-level `size` / `isEmpty` builtins.
 `std.map` also adds the immutable transforms `mapValues(f)`,
 `filterValues(p)`, `filterKeys(p)`, and `merge(other)` (right-hand
 entries win on a key clash). They build on the `Map#put` /
-`Map#remove` / `Map#fromPairs` / `Map#empty` builtins, which return
+`Map#fromLists` builtins, which return
 fresh maps rather than mutating:
 
 ```klassic

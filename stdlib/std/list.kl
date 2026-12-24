@@ -217,7 +217,7 @@ def groupToMap(xs: List<'a>, key: ('a) => 'k): Map<'k, List<'a>> = {
     if(group == null) groups = Map#put(groups, k, Array#fromList([x]))
     else group.push(x)
   }
-  foldLeft(Map#keys(groups))(Map#empty())((acc, k) => Map#put(acc, k, Array#toList(groups[k])))
+  Map#fromLists(Map#keys(groups), map(Map#values(groups), (group) => Array#toList(group)))
 }
 
 // Group elements of `xs` by the value returned by `key(x)`.

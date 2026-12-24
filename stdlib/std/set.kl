@@ -13,7 +13,7 @@ def setMap(s: Set<'a>, f: ('a) => 'b): Set<'b> =
 
 // setFilter — keep only elements that satisfy predicate p.
 def setFilter(s: Set<'a>, p: ('a) => Boolean): Set<'a> =
-  foldLeft(Set#toList(s))(Set#empty())((acc, x) => if(p(x)) Set#add(acc, x) else acc)
+  Set#fromList(setReverse(foldLeft(Set#toList(s))([])((acc, x) => if(p(x)) cons(x)(acc) else acc)))
 
 // setFold — fold over all elements of the set.
 // f takes (acc, element) as two separate arguments.

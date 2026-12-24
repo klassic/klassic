@@ -9653,6 +9653,32 @@ impl<M: Machine> Emitter<M> {
                 &arguments[1],
                 "a map key of this type",
             )?)),
+            // `Map#fromLists(keys, values)`: the first key with the first value,
+            // and so on, to the end of the shorter list.
+            ("Map#fromLists", 2) => {
+                let keys = self.present_expression(&arguments[0])?;
+                self.push_rooted(Reg::X0);
+                let values = self.present_expression(&arguments[1])?;
+                let slots = self.reserve_locals(24);
+                self.store_slot(Reg::X0, slots + 16);
+                self.pop_rooted(Reg::X0);
+                self.store_slot(Reg::X0, slots + 8);
+                self.asm.mov_imm64(Reg::X0, 0);
+                self.store_slot(Reg::X0, slots);
+                let (ValueType::List(key), ValueType::List(value)) = (keys, values) else {
+                    return Ok(Some(ValueType::EmptyMap));
+                };
+                self.call_table_function(
+                    "klassicMapFill",
+                    &[
+                        (slots, ValueType::Ptr),
+                        (slots + 8, keys),
+                        (slots + 16, ValueType::Ptr),
+                    ],
+                    span,
+                )?;
+                Ok(Some(ValueType::Map(key, value)))
+            }
             ("Set#remove", 2) => Ok(Some(self.emit_table_remove(
                 &arguments[0],
                 &arguments[1],
@@ -10271,7 +10297,7 @@ impl<M: Machine> Emitter<M> {
                         self.asm.mov_imm64(Reg::X0, 0);
                         self.store_slot(Reg::X0, slots);
                         self.call_table_function(
-                            "klassicSetAddAll",
+                            "klassicSetFill",
                             &[(slots, ValueType::Ptr), (slots + 8, ty)],
                             span,
                         )?;
@@ -12068,6 +12094,18 @@ impl<M: Machine> Emitter<M> {
                                 self.merge_types(map, put).unwrap_or(put)
                             }
                             _ => put,
+                        });
+                    }
+                    "Map#fromLists" if arguments.len() == 2 => {
+                        let values = self.static_type_under(&arguments[1], locals, depth + 1)?;
+                        return Some(match (first_type?, values) {
+                            (ValueType::List(key), ValueType::List(value)) => {
+                                ValueType::Map(key, value)
+                            }
+                            (ValueType::EmptyList, _) | (_, ValueType::EmptyList) => {
+                                ValueType::EmptyMap
+                            }
+                            _ => return None,
                         });
                     }
                     // Dropping an entry keeps the map's type; an empty map

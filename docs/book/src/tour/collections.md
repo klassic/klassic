@@ -195,8 +195,10 @@ println(merged.keys())                            // [a, b, c]
 println(merged.getOrElse("b", 0))                 // 20
 ```
 
-`Map#fromPairs([[k, v], ...])` builds a map from 2-element lists, and
-`Map#empty()` gives the empty map to fold into. `filterValues(p)`
+`Map#fromLists(keys, values)` builds a map from two lists and `xs.toMap()` one
+from a list of pairs, both faster than putting in the entries one by one.
+`Map#fromPairs([[k, v], ...])` takes 2-element lists, whose keys and values have
+the same type. `Map#empty()` gives the empty map to fold into. `filterValues(p)`
 keeps only the entries whose value satisfies `p`.
 
 ## Sets
