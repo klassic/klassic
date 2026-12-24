@@ -5,7 +5,7 @@
 //! on, and compares values of all types (`emit_values_same`).
 
 use klassic_span::{Diagnostic, SourceFile, Span};
-use klassic_syntax::{ArithOp, BinaryOp, Expr, ShiftKind, parse_source};
+use klassic_syntax::{ArithOp, BinaryOp, Expr, ShiftKind, parse_source_at};
 
 use super::{
     Emitter, GenericFunction, ListElem, ValueType, elem_value_type, is_boxed_scalar,
@@ -28,6 +28,10 @@ pub(super) const ITEMS: i64 = -1;
 pub(super) const KEYS: i64 = 0;
 pub(super) const VALUES: i64 = 1;
 
+/// Where these functions are said to be written: behind every program, so that
+/// no list of calls names a place of the program for them.
+const FIRST_PLACE: usize = 1 << 28;
+
 /// The functions of `tables.kl` and `arrays.kl`. Their integers are 64 bits wide.
 fn parse_functions() -> Vec<GenericFunction> {
     fn widen(expr: &mut Expr) {
@@ -48,8 +52,9 @@ fn parse_functions() -> Vec<GenericFunction> {
     }
     SOURCES
         .into_iter()
-        .flat_map(|(file, source)| {
-            match parse_source(&SourceFile::new(file, source)).expect("it parses") {
+        .zip([FIRST_PLACE, 2 * FIRST_PLACE])
+        .flat_map(|((file, source), base)| {
+            match parse_source_at(&SourceFile::new(file, source), base).expect("it parses") {
                 Expr::Block { expressions, .. } => expressions,
                 _ => panic!("{file} is a list of definitions"),
             }

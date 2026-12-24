@@ -195,6 +195,15 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(found);
         self.asm.lsr_imm(Reg::X4, Reg::X4, 32);
         self.asm.store_local(Reg::X4, SIZE);
+        // Calls within what the compiler adds to a program have no place to
+        // name. The first call is the one the message was about.
+        let placed = self.asm.new_label();
+        self.asm.load_local(Reg::X0, COUNT);
+        self.asm.branch(placed, BranchKind::CompareZero(Reg::X0));
+        self.asm.ldr_imm(Reg::X4, Reg::X2, 8);
+        self.asm.lsr_imm(Reg::X4, Reg::X4, 32);
+        self.asm.branch(step, BranchKind::CompareZero(Reg::X4));
+        self.asm.bind(placed);
         // A recursion is one line, and one that says so.
         self.asm.load_local(Reg::X1, LAST);
         self.asm.store_local(Reg::X2, LAST);

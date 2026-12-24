@@ -5316,6 +5316,29 @@ fn executables_name_their_functions_and_lines() {
     let _ = fs::remove_dir_all(&directory);
 }
 
+/// The comparison of two deep trees is code the compiler adds: what it needs
+/// the stack for is told by the place of the `==`.
+#[test]
+fn calls_inside_a_comparison_have_no_place() {
+    let source = r#"enum Tree { case Leaf; case Node(left: Tree, value: Int, right: Tree) }
+def leftmost(n: Int, tree: Tree): Tree =
+  if(n == 0) tree else leftmost(n - 1, Node(tree, n, Leaf))
+def same(n: Int): Boolean = leftmost(n, Leaf) == leftmost(n, Leaf)
+println(same(1000000))
+"#;
+    let path = std::env::temp_dir().join(format!("klassic-deep-{}.kl", std::process::id()));
+    fs::write(&path, source).expect("source should write");
+    let place = path.display().to_string();
+    let run = build_and_run(&path, &[], &[], "");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        format!("klassic: stack overflow\n  at {place}:4:29 in same\n  at {place}:5:9\n")
+    );
+    let _ = fs::remove_file(&path);
+}
+
 /// A run-time error is followed by the calls that led to it: through functions
 /// with many arguments, lambdas in a list, the standard library and a thread.
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
