@@ -1,0 +1,508 @@
+module std.decimal
+
+// Exact decimal numbers, for money and whatever else must add up. A `Double`
+// cannot hold 0.1; a `Decimal` can, and has as many digits as it needs.
+//
+// The record holds the number written out in one way only: no zeros at the end
+// of a fraction, no `-0`, no exponent. So equal numbers are equal values, also
+// as the keys of a map, and 1.50 is `1.5` until `toFixed(2)` writes it.
+
+record Decimal { text: String }
+
+// What to do with digits there is no room for. The first three go to the nearer
+// neighbour and differ for a number halfway between two: away from zero, to the
+// one with an even last digit, towards zero.
+enum Rounding {
+  case HalfUp
+  case HalfEven
+  case HalfDown
+  case AwayFromZero
+  case TowardsZero
+  case Floor
+  case Ceiling
+}
+
+// The number is `digits` / 10^`scale`, without its sign. The digits are to the
+// base 10^9, the lowest first, and the highest is not 0.
+record DecimalParts { negative: Boolean; digits: Array<Long>; scale: Int }
+
+private val decimalBase: Long = 1000000000L
+
+// More digits than this on either side of the point are a mistake or an attack.
+private val decimalMost: Int = 100000
+
+// ---------- natural numbers ----------------------------------------------------
+
+private def naturalTrim(a: Array<Long>): Array<Long> = {
+  while(a.size() > 0 && a[a.size() - 1] == 0L) { a.pop() }
+  a
+}
+
+private def naturalCompare(a: Array<Long>, b: Array<Long>): Int = {
+  if(a.size() != b.size()) return if(a.size() < b.size()) -1 else 1
+  mutable i = a.size() - 1
+  while(i >= 0) {
+    if(a[i] != b[i]) return if(a[i] < b[i]) -1 else 1
+    i -= 1
+  }
+  0
+}
+
+private def naturalAdd(a: Array<Long>, b: Array<Long>): Array<Long> = {
+  val sum: Array<Long> = Array#empty()
+  mutable carry = 0L
+  mutable i = 0
+  while(i < a.size() || i < b.size() || carry > 0L) {
+    val part = (if(i < a.size()) a[i] else 0L) + (if(i < b.size()) b[i] else 0L) + carry
+    carry = if(part >= decimalBase) 1L else 0L
+    sum.push(if(part >= decimalBase) part - decimalBase else part)
+    i += 1
+  }
+  sum
+}
+
+// a - b, where b is not the larger one.
+private def naturalSubtract(a: Array<Long>, b: Array<Long>): Array<Long> = {
+  val rest: Array<Long> = Array#empty()
+  mutable borrow = 0L
+  mutable i = 0
+  while(i < a.size()) {
+    val part = a[i] - (if(i < b.size()) b[i] else 0L) - borrow
+    borrow = if(part < 0L) 1L else 0L
+    rest.push(if(part < 0L) part + decimalBase else part)
+    i += 1
+  }
+  naturalTrim(rest)
+}
+
+private def naturalMultiply(a: Array<Long>, b: Array<Long>): Array<Long> = {
+  if(a.size() == 0 || b.size() == 0) return Array#empty()
+  val product: Array<Long> = Array#new(a.size() + b.size(), 0L)
+  mutable i = 0
+  while(i < a.size()) {
+    val factor = a[i]
+    mutable carry = 0L
+    mutable j = 0
+    while(j < b.size()) {
+      val part = factor * b[j] + product[i + j] + carry
+      carry = part / 1000000000L
+      product[i + j] = part - carry * 1000000000L
+      j += 1
+    }
+    product[i + j] = carry
+    i += 1
+  }
+  naturalTrim(product)
+}
+
+private def naturalPower(exponent: Int): Array<Long> = {
+  val power: Array<Long> = Array#new(exponent / 9, 0L)
+  mutable last = 1L
+  mutable i = 0
+  while(i < exponent % 9) {
+    last = last * 10L
+    i += 1
+  }
+  power.push(last)
+  power
+}
+
+// a * 10^exponent
+private def naturalScale(a: Array<Long>, exponent: Int): Array<Long> =
+  if(exponent == 0 || a.size() == 0) a else naturalMultiply(a, naturalPower(exponent))
+
+// a * factor, with room for one more digit than the result needs.
+private def naturalTimes(a: Array<Long>, factor: Long): Array<Long> = {
+  val product: Array<Long> = Array#empty()
+  mutable carry = 0L
+  mutable i = 0
+  while(i < a.size()) {
+    val part = a[i] * factor + carry
+    carry = part / 1000000000L
+    product.push(part - carry * 1000000000L)
+    i += 1
+  }
+  product.push(carry)
+  product
+}
+
+// The quotient and what is left: long division, Knuth's algorithm D.
+private def naturalDivide(a: Array<Long>, b: Array<Long>): (Array<Long>, Array<Long>) = {
+  if(naturalCompare(a, b) < 0) return (Array#empty(), a)
+  if(b.size() == 1) {
+    val quotient: Array<Long> = Array#new(a.size(), 0L)
+    val divisor = b[0]
+    mutable rest = 0L
+    mutable i = a.size() - 1
+    while(i >= 0) {
+      val part = rest * 1000000000L + a[i]
+      quotient[i] = part / divisor
+      rest = part % divisor
+      i -= 1
+    }
+    return (naturalTrim(quotient), naturalTrim(Array#fromList([rest])))
+  }
+  // Both times a factor that makes the first digit of the divisor large, so
+  // that a guess from the first digits is at most 2 too high.
+  val n = b.size()
+  val factor = decimalBase / (b[n - 1] + 1L)
+  val u = naturalTimes(a, factor)
+  val v = naturalTrim(naturalTimes(b, factor))
+  val quotient: Array<Long> = Array#new(a.size() - n + 1, 0L)
+  mutable j = a.size() - n
+  while(j >= 0) {
+    val top = u[j + n] * 1000000000L + u[j + n - 1]
+    mutable guess = top / v[n - 1]
+    mutable rest = top % v[n - 1]
+    while(rest < decimalBase && (guess >= decimalBase || guess * v[n - 2] > rest * 1000000000L + u[j + n - 2])) {
+      guess -= 1L
+      rest += v[n - 1]
+    }
+    mutable borrow = 0L
+    mutable i = 0
+    while(i < n) {
+      val part = u[i + j] - guess * v[i] - borrow
+      // Rounded down, for a part below zero.
+      borrow = if(part >= 0L) 0L else (999999999L - part) / 1000000000L
+      u[i + j] = part + borrow * 1000000000L
+      i += 1
+    }
+    u[j + n] = u[j + n] - borrow
+    if(u[j + n] < 0L) {
+      guess -= 1L
+      mutable carry = 0L
+      i = 0
+      while(i < n) {
+        val part = u[i + j] + v[i] + carry
+        carry = part / 1000000000L
+        u[i + j] = part - carry * 1000000000L
+        i += 1
+      }
+      u[j + n] = u[j + n] + carry
+    }
+    quotient[j] = guess
+    j -= 1
+  }
+  val (rest, _) = naturalDivide(naturalTrim(u), Array#fromList([factor]))
+  (naturalTrim(quotient), rest)
+}
+
+// ---------- reading and writing ------------------------------------------------
+
+private def decimalRefuse(text: String): 'a = __fail("\"#{text}\" is not a decimal number")
+
+// The parts of a number that is written with or without a sign, a point and an
+// exponent.
+private def decimalRead(text: String): #DecimalParts = {
+  val n = String#byteLength(text)
+  val signed = n > 0 && (String#byteAt(text, 0) == 45 || String#byteAt(text, 0) == 43)
+  mutable at = if(signed) 1 else 0
+  // The digits alone, and how many of them follow the point.
+  val figures: Array<Int> = Array#empty()
+  mutable scale = 0
+  mutable point = false
+  mutable exponent = 0
+  while(at < n) {
+    val c = String#byteAt(text, at)
+    if(c >= 48 && c <= 57) {
+      figures.push(c - 48)
+      if(point) { scale += 1 }
+    } else if(c == 46 && !point) { point = true }
+    else if((c == 69 || c == 101) && figures.size() > 0) {
+      val written = String#byteSlice(text, at + 1, n)
+      exponent = decimalExponent(text, written)
+      at = n
+    } else decimalRefuse(text)
+    at += 1
+  }
+  if(figures.size() == 0) decimalRefuse(text)
+  scale -= exponent
+  if(figures.size() > decimalMost || scale > decimalMost || scale < -decimalMost) __fail("a decimal number has more than #{decimalMost} digits")
+  while(scale < 0) {
+    figures.push(0)
+    scale += 1
+  }
+  val digits: Array<Long> = Array#empty()
+  mutable end = figures.size()
+  while(end > 0) {
+    mutable digit = 0L
+    mutable i = if(end > 9) end - 9 else 0
+    while(i < end) {
+      digit = digit * 10L + long(figures[i])
+      i += 1
+    }
+    digits.push(digit)
+    end -= 9
+  }
+  #DecimalParts(signed && String#byteAt(text, 0) == 45, naturalTrim(digits), scale)
+}
+
+private def decimalExponent(text: String, written: String): Int = {
+  val n = String#byteLength(written)
+  val signed = n > 0 && (String#byteAt(written, 0) == 45 || String#byteAt(written, 0) == 43)
+  mutable value = 0
+  mutable at = if(signed) 1 else 0
+  if(at == n) decimalRefuse(text)
+  while(at < n) {
+    val c = String#byteAt(written, at)
+    if(c < 48 || c > 57) decimalRefuse(text)
+    if(value <= decimalMost) { value = value * 10 + c - 48 }
+    at += 1
+  }
+  if(signed && String#byteAt(written, 0) == 45) -value else value
+}
+
+// All digits of a natural number, "" for 0.
+private def naturalText(digits: Array<Long>): String = {
+  val n = digits.size()
+  if(n == 0) return ""
+  if(n == 1) return digits[0].toString()
+  if(n == 2) return (digits[1] * 1000000000L + digits[0]).toString()
+  val parts: Array<String> = Array#empty()
+  parts.push(digits[n - 1].toString())
+  mutable i = n - 2
+  while(i >= 0) {
+    parts.push(padStart(digits[i].toString(), 9, "0"))
+    i -= 1
+  }
+  join(parts.toList(), "")
+}
+
+// The one way to write a number.
+private def decimalWrite(negative: Boolean, digits: Array<Long>, scale: Int): #Decimal = {
+  if(digits.size() == 0) return #Decimal("0")
+  val text = naturalText(digits)
+  val n = String#byteLength(text)
+  mutable end = n
+  mutable places = scale
+  while(places > 0 && end > 0 && String#byteAt(text, end - 1) == 48) {
+    end -= 1
+    places -= 1
+  }
+  #Decimal((if(negative) "-" else "") + decimalPoint(String#byteSlice(text, 0, end), places))
+}
+
+private def decimalPoint(figures: String, places: Int): String = {
+  if(places == 0) return figures
+  val padded = padStart(figures, places + 1, "0")
+  val point = String#byteLength(padded) - places
+  String#byteSlice(padded, 0, point) + "." + String#byteSlice(padded, point, point + places)
+}
+
+// The number `units` / 10^`scale`, for a small one.
+private def decimalOfUnits(units: Long, scale: Int): #Decimal = {
+  mutable left = units
+  mutable places = scale
+  while(places > 0 && left % 10L == 0L) {
+    left = left / 10L
+    places -= 1
+  }
+  if(places == 0) #Decimal(left.toString())
+  else if(left < 0L) #Decimal("-" + decimalPoint((-left).toString(), places))
+  else #Decimal(decimalPoint(left.toString(), places))
+}
+
+// ---------- small numbers ------------------------------------------------------
+
+// Most numbers have few digits. Up to 18 fit a `Long`, which is much faster.
+
+private def decimalPlaces(text: String): Int = {
+  val point = String#byteIndexOf(text, ".")
+  if(point < 0) 0 else String#byteLength(text) - point - 1
+}
+
+// `text` without its point and with `zeros` more digits, or -1 as the smallest
+// `Long` if that could be too long.
+private val decimalLarge: Long = -9000000000000000000L
+
+private def decimalUnits(text: String, zeros: Int): Long = {
+  val n = String#byteLength(text)
+  if(n + zeros > 17) return decimalLarge
+  val negative = n > 0 && String#byteAt(text, 0) == 45
+  mutable at = if(negative) 1 else 0
+  mutable units = 0L
+  mutable figures = 0
+  mutable points = 0
+  while(at < n) {
+    val c = String#byteAt(text, at)
+    if(c == 46) { points += 1 }
+    else if(c >= 48 && c <= 57) {
+      units = units * 10L + long(c - 48)
+      figures += 1
+    } else decimalRefuse(text)
+    at += 1
+  }
+  if(figures == 0 || points > 1) decimalRefuse(text)
+  mutable i = 0
+  while(i < zeros) {
+    units = units * 10L
+    i += 1
+  }
+  if(negative) -units else units
+}
+
+// ---------- arithmetic ---------------------------------------------------------
+
+private def decimalAdd(a: #Decimal, b: #Decimal, sign: Long): #Decimal = {
+  val aPlaces = decimalPlaces(a.text)
+  val bPlaces = decimalPlaces(b.text)
+  val places = if(aPlaces > bPlaces) aPlaces else bPlaces
+  val x = decimalUnits(a.text, places - aPlaces)
+  val y = decimalUnits(b.text, places - bPlaces)
+  if(x != decimalLarge && y != decimalLarge) return decimalOfUnits(x + sign * y, places)
+  val p = decimalRead(a.text)
+  val q = decimalRead(b.text)
+  val scale = if(p.scale > q.scale) p.scale else q.scale
+  val u = naturalScale(p.digits, scale - p.scale)
+  val v = naturalScale(q.digits, scale - q.scale)
+  val negative = if(sign < 0L) !q.negative else q.negative
+  if(p.negative == negative) decimalWrite(negative, naturalAdd(u, v), scale)
+  else if(naturalCompare(u, v) >= 0) decimalWrite(p.negative, naturalSubtract(u, v), scale)
+  else decimalWrite(negative, naturalSubtract(v, u), scale)
+}
+
+private def decimalMultiply(a: #Decimal, b: #Decimal): #Decimal = {
+  if(String#byteLength(a.text) + String#byteLength(b.text) <= 17) {
+    return decimalOfUnits(decimalUnits(a.text, 0) * decimalUnits(b.text, 0), decimalPlaces(a.text) + decimalPlaces(b.text))
+  }
+  val p = decimalRead(a.text)
+  val q = decimalRead(b.text)
+  decimalWrite(p.negative != q.negative, naturalMultiply(p.digits, q.digits), p.scale + q.scale)
+}
+
+private def decimalCompare(a: #Decimal, b: #Decimal): Int = {
+  val aPlaces = decimalPlaces(a.text)
+  val bPlaces = decimalPlaces(b.text)
+  val places = if(aPlaces > bPlaces) aPlaces else bPlaces
+  val x = decimalUnits(a.text, places - aPlaces)
+  val y = decimalUnits(b.text, places - bPlaces)
+  if(x != decimalLarge && y != decimalLarge) return if(x < y) -1 else if(x > y) 1 else 0
+  decimalSign(decimalAdd(a, b, -1L))
+}
+
+private def decimalSign(a: #Decimal): Int =
+  if(a.text == "0") 0 else if(startsWith(a.text, "-")) -1 else 1
+
+// a / b with `scale` digits after the point, for natural numbers.
+private def decimalRatio(negative: Boolean, a: Array<Long>, b: Array<Long>, scale: Int, rounding: Rounding): #Decimal = {
+  val (quotient, rest) = naturalDivide(a, b)
+  val twice = naturalCompare(naturalAdd(rest, rest), b)
+  val odd = quotient.size() > 0 && quotient[0] % 2L == 1L
+  val away = rest.size() > 0 && (rounding match {
+    case HalfUp => twice >= 0
+    case HalfEven => twice > 0 || twice == 0 && odd
+    case HalfDown => twice > 0
+    case AwayFromZero => true
+    case TowardsZero => false
+    case Floor => negative
+    case Ceiling => !negative
+  })
+  decimalWrite(negative, if(away) naturalAdd(quotient, Array#fromList([1L])) else quotient, scale)
+}
+
+private def decimalCheckDigits(digits: Int): Unit =
+  if(digits < 0 || digits > decimalMost) __fail("a number of digits is from 0 to #{decimalMost}, not #{digits}")
+
+private def decimalDivide(a: #Decimal, b: #Decimal, digits: Int, rounding: Rounding): #Decimal = {
+  decimalCheckDigits(digits)
+  val p = decimalRead(a.text)
+  val q = decimalRead(b.text)
+  if(q.digits.size() == 0) __fail("division by zero")
+  // (u / 10^s) / (v / 10^t) = u * 10^(t + digits) / (v * 10^s) / 10^digits
+  val up = q.scale + digits - p.scale
+  val u = if(up > 0) naturalScale(p.digits, up) else p.digits
+  val v = if(up < 0) naturalScale(q.digits, -up) else q.digits
+  decimalRatio(p.negative != q.negative, u, v, digits, rounding)
+}
+
+private def decimalRound(a: #Decimal, digits: Int, rounding: Rounding): #Decimal = {
+  decimalCheckDigits(digits)
+  if(decimalPlaces(a.text) <= digits) return a
+  val p = decimalRead(a.text)
+  decimalRatio(p.negative, p.digits, naturalPower(p.scale - digits), digits, rounding)
+}
+
+// a - b * (a / b without its fraction)
+private def decimalRemainder(a: #Decimal, b: #Decimal): #Decimal =
+  decimalAdd(a, decimalMultiply(b, decimalDivide(a, b, 0, TowardsZero)), -1L)
+
+// ---------- for programs -------------------------------------------------------
+
+// The number `text` writes, such as `-12.50` or `1e-3`.
+def decimal(text: String): #Decimal = {
+  val parts = decimalRead(text)
+  decimalWrite(parts.negative, parts.digits, parts.scale)
+}
+
+def isDecimal(text: String): Boolean = {
+  val n = String#byteLength(text)
+  mutable at = 0
+  mutable figures = 0
+  mutable points = 0
+  mutable exponent = false
+  while(at < n) {
+    val c = String#byteAt(text, at)
+    val before = if(at == 0) 101 else String#byteAt(text, at - 1)
+    if(c >= 48 && c <= 57) { figures += 1 }
+    else if(c == 46) {
+      points += 1
+      if(exponent) return false
+    } else if(c == 43 || c == 45) { if(before != 101 && before != 69) return false }
+    else if((c == 101 || c == 69) && !exponent && figures > 0) {
+      exponent = true
+      figures = 0
+    } else return false
+    at += 1
+  }
+  figures > 0 && points < 2
+}
+
+// The whole number `n`.
+def decimalOf(n: Long): #Decimal = #Decimal(n.toString())
+
+// The sum of all, 0 for none.
+def sumOf(numbers: List<#Decimal>): #Decimal = {
+  mutable total = #Decimal("0")
+  foreach(number in numbers) { total = decimalAdd(total, number, 1L) }
+  total
+}
+
+extension (this: Decimal) {
+  def plus(other: #Decimal): #Decimal = decimalAdd(this, other, 1L)
+  def minus(other: #Decimal): #Decimal = decimalAdd(this, other, -1L)
+  def times(other: #Decimal): #Decimal = decimalMultiply(this, other)
+
+  // The quotient with at most `digits` digits after the point.
+  def dividedBy(other: #Decimal, digits: Int, rounding: Rounding = HalfUp): #Decimal = decimalDivide(this, other, digits, rounding)
+
+  // What is left of a division without fraction, with the sign of this number.
+  def remainder(other: #Decimal): #Decimal = decimalRemainder(this, other)
+
+  def negate(): #Decimal = decimalAdd(#Decimal("0"), this, -1L)
+  def abs(): #Decimal = if(startsWith(this.text, "-")) decimalAdd(#Decimal("0"), this, -1L) else this
+
+  // -1, 0 or 1.
+  def sign(): Int = decimalSign(this)
+
+  // Below 0 if this is less than `other`, 0 if they are equal, else above 0.
+  def compare(other: #Decimal): Int = decimalCompare(this, other)
+  def isLess(other: #Decimal): Boolean = decimalCompare(this, other) < 0
+  def isMore(other: #Decimal): Boolean = decimalCompare(this, other) > 0
+
+  // At most `digits` digits after the point.
+  def round(digits: Int, rounding: Rounding = HalfUp): #Decimal = decimalRound(this, digits, rounding)
+
+  // Text with exactly `digits` digits after the point.
+  def toFixed(digits: Int, rounding: Rounding = HalfUp): String = {
+    val rounded = decimalRound(this, digits, rounding).text
+    val places = decimalPlaces(rounded)
+    if(places == digits) rounded
+    else (if(places == 0) rounded + "." else rounded) + repeat("0", digits - places)
+  }
+
+  // The number without its fraction. Fails if a `Long` has no room for it.
+  def toLong(): Long = String#parseLong(decimalRound(this, 0, TowardsZero).text)
+
+  // The nearest `Double`.
+  def toDouble(): Double = String#parseDouble(this.text)
+}

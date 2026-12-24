@@ -1,0 +1,682 @@
+module std.compress
+
+import std.hash.{crc32}
+
+// gzip and zlib: smaller bytes, and the bytes again. The format inside both is
+// Deflate (RFC 1951), which finds text that occurred before and writes frequent
+// symbols with fewer bits.
+
+// ---------- tables of the format -----------------------------------------------
+
+// The lengths 257 to 285 stand for, and how many more bits follow; the same for
+// distances.
+private val deflateLengths: Array<Int> = Array#fromList([
+  3 4 5 6 7 8 9 10 11 13 15 17 19 23 27 31 35 43 51 59 67 83 99 115 131 163 195 227 258
+])
+private val deflateLengthBits: Array<Int> = Array#fromList([
+  0 0 0 0 0 0 0 0 1 1 1 1 2 2 2 2 3 3 3 3 4 4 4 4 5 5 5 5 0
+])
+private val deflateDistances: Array<Int> = Array#fromList([
+  1 2 3 4 5 7 9 13 17 25 33 49 65 97 129 193 257 385 513 769 1025 1537 2049 3073 4097 6145 8193 12289 16385 24577
+])
+private val deflateDistanceBits: Array<Int> = Array#fromList([
+  0 0 0 0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 10 10 11 11 12 12 13 13
+])
+private val deflateOrder: Array<Int> = Array#fromList([16 17 18 0 8 7 9 6 10 5 11 4 12 3 13 2 14 1 15])
+
+// ---------- reading ------------------------------------------------------------
+
+// `state` holds the next byte, the bits taken from bytes but not used yet, and
+// how many those are.
+record BitReader { bytes: Array<Byte>; state: Array<Int> }
+
+private def inflateFail(what: String): 'a = __fail("the compressed data is damaged: #{what}")
+
+// Have `count` bits, at most 16, if there are that many.
+private def bitsFill(r: #BitReader, count: Int): Unit =
+  while(r.state[2] < count && r.state[0] < r.bytes.size()) {
+    r.state[1] = r.state[1] | (int(r.bytes[r.state[0]]) << r.state[2])
+    r.state[0] = r.state[0] + 1
+    r.state[2] = r.state[2] + 8
+  }
+
+private def bitsTake(r: #BitReader, count: Int): Int = {
+  if(count == 0) return 0
+  bitsFill(r, count)
+  if(r.state[2] < count) inflateFail("it ends too early")
+  val value = r.state[1] & ((1 << count) - 1)
+  r.state[1] = r.state[1] >> count
+  r.state[2] = r.state[2] - count
+  value
+}
+
+// A code as a table: at the next 15 bits of the input stands the symbol they
+// begin with, times 16, plus the number of its bits; 0 where there is none.
+// `bits` is the longest code's length.
+record HuffmanTable { bits: Int; entries: Array<Int> }
+
+private def huffmanReversed(code: Int, bits: Int): Int = {
+  mutable left = code
+  mutable result = 0
+  mutable i = 0
+  while(i < bits) {
+    result = (result << 1) | (left & 1)
+    left = left >> 1
+    i += 1
+  }
+  result
+}
+
+// The first code of each length, for how often each length occurs.
+private def huffmanStarts(counts: Array<Int>): Array<Int> = {
+  val starts: Array<Int> = Array#new(17, 0)
+  mutable code = 0
+  mutable i = 1
+  while(i < 16) {
+    code = (code + (if(i == 1) 0 else counts[i - 1])) << 1
+    starts[i] = code
+    i += 1
+  }
+  starts
+}
+
+// The table for symbols whose codes have the lengths at `from` up to `to`.
+private def huffmanTable(lengths: Array<Int>, from: Int, to: Int): #HuffmanTable = {
+  val counts: Array<Int> = Array#new(17, 0)
+  mutable longest = 0
+  mutable used = 0
+  mutable i = from
+  while(i < to) {
+    val n = lengths[i]
+    if(n > 0) {
+      counts[n] = counts[n] + 1
+      used += 1
+      if(n > longest) { longest = n }
+    }
+    i += 1
+  }
+  // Codes must fill all their room, except that a lone one has a bit to itself.
+  mutable room = 1
+  i = 1
+  while(i < 16) {
+    room = room * 2 - counts[i]
+    if(room < 0) inflateFail("more codes than there is room for")
+    i += 1
+  }
+  if(room > 0 && used > 0 && (used > 1 || longest > 1)) inflateFail("a code without meaning")
+  val codes = huffmanStarts(counts)
+  val size = 1 << longest
+  val entries: Array<Int> = Array#new(size, 0)
+  i = from
+  while(i < to) {
+    val n = lengths[i]
+    if(n > 0) {
+      mutable at = huffmanReversed(codes[n], n)
+      codes[n] = codes[n] + 1
+      val step = 1 << n
+      val entry = (i - from) * 16 + n
+      while(at < size) {
+        entries[at] = entry
+        at += step
+      }
+    }
+    i += 1
+  }
+  #HuffmanTable(longest, entries)
+}
+
+private def huffmanTake(r: #BitReader, table: #HuffmanTable): Int = {
+  bitsFill(r, table.bits)
+  val entry = table.entries[r.state[1] & ((1 << table.bits) - 1)]
+  val n = entry & 15
+  if(n == 0) inflateFail("a code without meaning")
+  if(r.state[2] < n) inflateFail("it ends too early")
+  r.state[1] = r.state[1] >> n
+  r.state[2] = r.state[2] - n
+  entry >> 4
+}
+
+private def deflateFixedLengths(): Array<Int> = {
+  val lengths: Array<Int> = Array#empty()
+  mutable i = 0
+  while(i < 288) {
+    lengths.push(if(i < 144) 8 else if(i < 256) 9 else if(i < 280) 7 else 8)
+    i += 1
+  }
+  while(i < 320) {
+    lengths.push(5)
+    i += 1
+  }
+  lengths
+}
+
+// The two tables that a block begins with.
+private def inflateTables(r: #BitReader): Array<#HuffmanTable> = {
+  val literals = bitsTake(r, 5) + 257
+  val distances = bitsTake(r, 5) + 1
+  val count = bitsTake(r, 4) + 4
+  if(literals > 286 || distances > 30) inflateFail("too many symbols")
+  val short: Array<Int> = Array#new(19, 0)
+  mutable i = 0
+  while(i < count) {
+    short[deflateOrder[i]] = bitsTake(r, 3)
+    i += 1
+  }
+  val table = huffmanTable(short, 0, 19)
+  val lengths: Array<Int> = Array#empty()
+  while(lengths.size() < literals + distances) {
+    val symbol = huffmanTake(r, table)
+    if(symbol < 16) lengths.push(symbol)
+    else {
+      if(symbol == 16 && lengths.size() == 0) inflateFail("nothing to repeat")
+      val value = if(symbol == 16) lengths[lengths.size() - 1] else 0
+      mutable times = if(symbol == 16) 3 + bitsTake(r, 2) else if(symbol == 17) 3 + bitsTake(r, 3) else 11 + bitsTake(r, 7)
+      if(lengths.size() + times > literals + distances) inflateFail("too many symbols")
+      while(times > 0) {
+        lengths.push(value)
+        times -= 1
+      }
+    }
+  }
+  if(lengths[256] == 0) inflateFail("a block without an end")
+  Array#fromList([huffmanTable(lengths, 0, literals), huffmanTable(lengths, literals, literals + distances)])
+}
+
+private def inflateRoom(out: Array<Byte>, more: Int, most: Int): Unit =
+  if(more > most - out.size()) __fail("the data has more than #{most} bytes when it is not compressed")
+
+private def inflateBlock(r: #BitReader, out: Array<Byte>, tables: Array<#HuffmanTable>, most: Int): Unit = {
+  val literals = tables[0]
+  val distances = tables[1]
+  mutable symbol = huffmanTake(r, literals)
+  while(symbol != 256) {
+    if(symbol < 256) {
+      inflateRoom(out, 1, most)
+      out.push(uint8(symbol))
+    } else {
+      if(symbol > 285) inflateFail("a length that does not exist")
+      val length = deflateLengths[symbol - 257] + bitsTake(r, deflateLengthBits[symbol - 257])
+      val far = huffmanTake(r, distances)
+      if(far > 29) inflateFail("a distance that does not exist")
+      val distance = deflateDistances[far] + bitsTake(r, deflateDistanceBits[far])
+      if(distance > out.size()) inflateFail("it refers to something before its beginning")
+      inflateRoom(out, length, most)
+      mutable from = out.size() - distance
+      val end = from + length
+      while(from < end) {
+        out.push(out[from])
+        from += 1
+      }
+    }
+    symbol = huffmanTake(r, literals)
+  }
+}
+
+private def inflateStored(r: #BitReader, out: Array<Byte>, most: Int): Unit = {
+  // The bits up to the end of the byte have no meaning.
+  bitsTake(r, r.state[2] % 8)
+  val length = bitsTake(r, 16)
+  val check = bitsTake(r, 16)
+  if((length ^ check) != 65535) inflateFail("a length does not match its check")
+  inflateRoom(out, length, most)
+  mutable i = 0
+  while(i < length) {
+    out.push(uint8(bitsTake(r, 8)))
+    i += 1
+  }
+}
+
+// Undo Deflate from the byte `from` on. The answer is where it ended.
+private def inflateInto(bytes: Array<Byte>, from: Int, out: Array<Byte>, most: Int): Int = {
+  val r = #BitReader(bytes, Array#fromList([from, 0, 0]))
+  // References reach back to the beginning of this data only.
+  mutable last = false
+  while(!last) {
+    last = bitsTake(r, 1) == 1
+    val kind = bitsTake(r, 2)
+    if(kind == 0) inflateStored(r, out, most)
+    else if(kind == 1) {
+      val fixed = deflateFixedLengths()
+      inflateBlock(r, out, Array#fromList([huffmanTable(fixed, 0, 288), huffmanTable(fixed, 288, 320)]), most)
+    } else if(kind == 2) inflateBlock(r, out, inflateTables(r), most)
+    else inflateFail("a block of an unknown kind")
+  }
+  // Whole bytes that were taken and not used go back.
+  r.state[0] - r.state[2] / 8
+}
+
+// ---------- writing ------------------------------------------------------------
+
+// `state` holds the bits that do not fill a byte yet, and how many they are.
+record BitWriter { bytes: Array<Byte>; state: Array<Int> }
+
+// The lowest `count` bits of `value`, at most 16.
+private def bitsPut(w: #BitWriter, value: Int, count: Int): Unit = {
+  mutable held = w.state[0] | (value << w.state[1])
+  mutable n = w.state[1] + count
+  while(n >= 8) {
+    w.bytes.push(uint8(held & 255))
+    held = held >> 8
+    n -= 8
+  }
+  w.state[0] = held
+  w.state[1] = n
+}
+
+private def bitsEnd(w: #BitWriter): Unit = if(w.state[1] > 0) bitsPut(w, 0, 8 - w.state[1])
+
+// How many bits each symbol gets, at most `limit`, so that frequent ones have
+// few. Two symbols at least get a code, as some readers want it.
+private def huffmanLengths(counts: Array<Int>, limit: Int): Array<Int> = {
+  val n = counts.size()
+  val weights: Array<Int> = Array#empty()
+  mutable used = 0
+  mutable i = 0
+  while(i < n) {
+    weights.push(counts[i])
+    if(counts[i] > 0) { used += 1 }
+    i += 1
+  }
+  i = 0
+  while(used < 2) {
+    if(weights[i] == 0) {
+      weights[i] = 1
+      used += 1
+    }
+    i += 1
+  }
+  mutable lengths = huffmanTree(weights, used)
+  // Too long a code means that the counts are too far apart.
+  while(huffmanLongest(lengths) > limit) {
+    i = 0
+    while(i < n) {
+      if(weights[i] > 0) { weights[i] = weights[i] / 2 + 1 }
+      i += 1
+    }
+    lengths = huffmanTree(weights, used)
+  }
+  lengths
+}
+
+private def huffmanLongest(lengths: Array<Int>): Int = {
+  mutable longest = 0
+  mutable i = 0
+  while(i < lengths.size()) {
+    if(lengths[i] > longest) { longest = lengths[i] }
+    i += 1
+  }
+  longest
+}
+
+// The depth of each symbol in a Huffman tree. The two nodes with the smallest
+// weights become one until a single one is left; a heap finds them.
+private def huffmanTree(weights: Array<Int>, used: Int): Array<Int> = {
+  val n = weights.size()
+  val weight: Array<Int> = Array#new(n + used, 0)
+  val parent: Array<Int> = Array#new(n + used, 0)
+  val heap: Array<Int> = Array#empty()
+  mutable i = 0
+  while(i < n) {
+    weight[i] = weights[i]
+    if(weights[i] > 0) heapPush(heap, weight, i)
+    i += 1
+  }
+  mutable next = n
+  while(heap.size() > 1) {
+    val a = heapPop(heap, weight)
+    val b = heapPop(heap, weight)
+    weight[next] = weight[a] + weight[b]
+    parent[a] = next
+    parent[b] = next
+    heapPush(heap, weight, next)
+    next += 1
+  }
+  val depth: Array<Int> = Array#new(n + used, 0)
+  i = next - 2
+  while(i >= 0) {
+    if(weight[i] > 0) { depth[i] = depth[parent[i]] + 1 }
+    i -= 1
+  }
+  while(depth.size() > n) { depth.pop() }
+  depth
+}
+
+private def heapPush(heap: Array<Int>, weight: Array<Int>, node: Int): Unit = {
+  heap.push(node)
+  mutable at = heap.size() - 1
+  while(at > 0 && weight[heap[(at - 1) / 2]] > weight[node]) {
+    heap[at] = heap[(at - 1) / 2]
+    at = (at - 1) / 2
+  }
+  heap[at] = node
+}
+
+private def heapPop(heap: Array<Int>, weight: Array<Int>): Int = {
+  val top = heap[0]
+  val last = heap[heap.size() - 1]
+  heap.pop()
+  val n = heap.size()
+  if(n > 0) {
+    mutable at = 0
+    mutable moving = true
+    while(moving) {
+      mutable child = 2 * at + 1
+      if(child + 1 < n && weight[heap[child + 1]] < weight[heap[child]]) { child += 1 }
+      if(child < n && weight[heap[child]] < weight[last]) {
+        heap[at] = heap[child]
+        at = child
+      } else { moving = false }
+    }
+    heap[at] = last
+  }
+  top
+}
+
+// The codes for these lengths, with their first bit lowest.
+private def huffmanCodes(lengths: Array<Int>): Array<Int> = {
+  val counts: Array<Int> = Array#new(17, 0)
+  mutable i = 0
+  while(i < lengths.size()) {
+    if(lengths[i] > 0) { counts[lengths[i]] = counts[lengths[i]] + 1 }
+    i += 1
+  }
+  val next = huffmanStarts(counts)
+  val codes: Array<Int> = Array#new(lengths.size(), 0)
+  i = 0
+  while(i < lengths.size()) {
+    val n = lengths[i]
+    if(n > 0) {
+      codes[i] = huffmanReversed(next[n], n)
+      next[n] = next[n] + 1
+    }
+    i += 1
+  }
+  codes
+}
+
+// Which of the entries of `table`, which grow, is the last one up to `value`.
+private def deflateSymbol(table: Array<Int>, value: Int): Int = {
+  mutable low = 0
+  mutable high = table.size() - 1
+  while(low < high) {
+    val middle = (low + high + 1) / 2
+    if(table[middle] <= value) { low = middle } else { high = middle - 1 }
+  }
+  low
+}
+
+// Write a block of `items`: a byte, or a length times 65536 plus a distance.
+private def deflateBlock(w: #BitWriter, items: Array<Int>, last: Boolean): Unit = {
+  val literals: Array<Int> = Array#new(286, 0)
+  val distances: Array<Int> = Array#new(30, 0)
+  literals[256] = 1
+  mutable i = 0
+  while(i < items.size()) {
+    val item = items[i]
+    if(item < 256) { literals[item] = literals[item] + 1 }
+    else {
+      val length = 257 + deflateSymbol(deflateLengths, item >> 16)
+      val distance = deflateSymbol(deflateDistances, item & 65535)
+      literals[length] = literals[length] + 1
+      distances[distance] = distances[distance] + 1
+    }
+    i += 1
+  }
+  val literalLengths = huffmanLengths(literals, 15)
+  val distanceLengths = huffmanLengths(distances, 15)
+  bitsPut(w, if(last) 1 else 0, 1)
+  bitsPut(w, 2, 2)
+  deflatePutTables(w, literalLengths, distanceLengths)
+  val literalCodes = huffmanCodes(literalLengths)
+  val distanceCodes = huffmanCodes(distanceLengths)
+  i = 0
+  while(i < items.size()) {
+    val item = items[i]
+    if(item < 256) bitsPut(w, literalCodes[item], literalLengths[item])
+    else {
+      val length = deflateSymbol(deflateLengths, item >> 16)
+      val distance = deflateSymbol(deflateDistances, item & 65535)
+      bitsPut(w, literalCodes[257 + length], literalLengths[257 + length])
+      bitsPut(w, (item >> 16) - deflateLengths[length], deflateLengthBits[length])
+      bitsPut(w, distanceCodes[distance], distanceLengths[distance])
+      bitsPut(w, (item & 65535) - deflateDistances[distance], deflateDistanceBits[distance])
+    }
+    i += 1
+  }
+  bitsPut(w, literalCodes[256], literalLengths[256])
+}
+
+private def deflateUsed(lengths: Array<Int>, least: Int): Int = {
+  mutable n = lengths.size()
+  while(n > least && lengths[n - 1] == 0) { n -= 1 }
+  n
+}
+
+// The lengths of all codes, with runs shortened, and coded themselves.
+private def deflatePutTables(w: #BitWriter, literals: Array<Int>, distances: Array<Int>): Unit = {
+  val literalCount = deflateUsed(literals, 257)
+  val distanceCount = deflateUsed(distances, 1)
+  val all: Array<Int> = Array#empty()
+  mutable i = 0
+  while(i < literalCount) {
+    all.push(literals[i])
+    i += 1
+  }
+  i = 0
+  while(i < distanceCount) {
+    all.push(distances[i])
+    i += 1
+  }
+  // A symbol, with what follows it times 32.
+  val symbols: Array<Int> = Array#empty()
+  i = 0
+  while(i < all.size()) {
+    val value = all[i]
+    mutable run = 1
+    while(i + run < all.size() && all[i + run] == value && run < 138) { run += 1 }
+    if(value == 0 && run >= 11) symbols.push(18 + 32 * (run - 11))
+    else if(value == 0 && run >= 3) symbols.push(17 + 32 * (run - 3))
+    else if(value != 0 && run >= 4) {
+      if(run > 7) { run = 7 }
+      symbols.push(value)
+      symbols.push(16 + 32 * (run - 4))
+    } else {
+      run = 1
+      symbols.push(value)
+    }
+    i += run
+  }
+  val counts: Array<Int> = Array#new(19, 0)
+  i = 0
+  while(i < symbols.size()) {
+    counts[symbols[i] & 31] = counts[symbols[i] & 31] + 1
+    i += 1
+  }
+  val lengths = huffmanLengths(counts, 7)
+  val codes = huffmanCodes(lengths)
+  mutable count = 19
+  while(count > 4 && lengths[deflateOrder[count - 1]] == 0) { count -= 1 }
+  bitsPut(w, literalCount - 257, 5)
+  bitsPut(w, distanceCount - 1, 5)
+  bitsPut(w, count - 4, 4)
+  i = 0
+  while(i < count) {
+    bitsPut(w, lengths[deflateOrder[i]], 3)
+    i += 1
+  }
+  i = 0
+  while(i < symbols.size()) {
+    val symbol = symbols[i] & 31
+    bitsPut(w, codes[symbol], lengths[symbol])
+    if(symbol > 15) bitsPut(w, symbols[i] >> 5, if(symbol == 16) 2 else if(symbol == 17) 3 else 7)
+    i += 1
+  }
+}
+
+private def deflateInto(bytes: Array<Byte>, out: Array<Byte>): Unit = {
+  val n = bytes.size()
+  val w = #BitWriter(out, Array#fromList([0, 0]))
+  // Where three bytes with this hash stood last, plus 1, and for each place of
+  // the last 32768 the one before it.
+  val heads: Array<Int> = Array#new(32768, 0)
+  val before: Array<Int> = Array#new(32768, 0)
+  mutable items: Array<Int> = Array#empty()
+  mutable at = 0
+  while(at < n) {
+    mutable best = 0
+    mutable distance = 0
+    if(at + 2 < n) {
+      val most = if(n - at < 258) n - at else 258
+      val hash = ((int(bytes[at]) << 10) ^ (int(bytes[at + 1]) << 5) ^ int(bytes[at + 2])) & 32767
+      mutable from = heads[hash] - 1
+      mutable tries = 32
+      while(from >= 0 && at - from <= 32768 && tries > 0) {
+        // Only what is longer than the best one so far is of use.
+        if(best == 0 || bytes[from + best] == bytes[at + best]) {
+          mutable length = 0
+          while(length < most && bytes[from + length] == bytes[at + length]) { length += 1 }
+          if(length > best) {
+            best = length
+            distance = at - from
+          }
+        }
+        tries = if(best == most) 0 else tries - 1
+        val older = before[from & 32767] - 1
+        from = if(older < from) older else -1
+      }
+    }
+    val step = if(best > 2) best else 1
+    items.push(if(best > 2) (best << 16) | (distance & 65535) else int(bytes[at]))
+    mutable i = at
+    while(i < at + step) {
+      if(i + 2 < n) {
+        val hash = ((int(bytes[i]) << 10) ^ (int(bytes[i + 1]) << 5) ^ int(bytes[i + 2])) & 32767
+        before[i & 32767] = heads[hash]
+        heads[hash] = i + 1
+      }
+      i += 1
+    }
+    at += step
+    if(items.size() == 32768 && at < n) {
+      deflateBlock(w, items, false)
+      items = Array#empty()
+    }
+  }
+  deflateBlock(w, items, true)
+  bitsEnd(w)
+}
+
+// ---------- for programs -------------------------------------------------------
+
+private def compressNumber(bytes: Array<Byte>, at: Int): Long = {
+  if(at + 4 > bytes.size()) inflateFail("it ends too early")
+  long(bytes[at]) | (long(bytes[at + 1]) << 8) | (long(bytes[at + 2]) << 16) | (long(bytes[at + 3]) << 24)
+}
+
+private def compressPutNumber(out: Array<Byte>, value: Long): Unit = {
+  mutable i = 0
+  while(i < 4) {
+    out.push(uint8((value >> (8 * i)) & 255L))
+    i += 1
+  }
+}
+
+// `bytes` as a gzip file.
+def gzip(bytes: Array<Byte>): Array<Byte> = {
+  // Its mark, Deflate, no name, no time, an unknown system.
+  val out: Array<Byte> = Array#fromList([31BY, 139BY, 8BY, 0BY, 0BY, 0BY, 0BY, 0BY, 0BY, 255BY])
+  deflateInto(bytes, out)
+  compressPutNumber(out, crc32(bytes))
+  compressPutNumber(out, long(bytes.size()))
+  out
+}
+
+private def gunzipText(bytes: Array<Byte>, from: Int): Int = {
+  mutable at = from
+  while(at < bytes.size() && bytes[at] != 0BY) { at += 1 }
+  at + 1
+}
+
+// The content of a gzip file. Fails if it is damaged, or if there are more than
+// `most` bytes: a small file can hold gigabytes of zeros, so set a limit for one
+// from somebody else.
+def gunzip(bytes: Array<Byte>, most: Int = 2147483647): Array<Byte> = {
+  if(!isGzip(bytes)) __fail("the data is not a gzip file")
+  val out: Array<Byte> = Array#empty()
+  mutable at = 0
+  // Several files in a row are one with all their contents. Zeros may follow.
+  while(at < bytes.size() && (at == 0 || bytes[at] != 0BY)) {
+    if(at + 18 > bytes.size() || bytes[at] != 31BY || bytes[at + 1] != 139BY) inflateFail("something else follows it")
+    if(bytes[at + 2] != 8BY) inflateFail("an unknown method")
+    val flags = int(bytes[at + 3])
+    if(flags >= 32) inflateFail("an unknown flag")
+    at += 10
+    if((flags & 4) != 0) { at += 2 + int(bytes[at]) + 256 * int(bytes[at + 1]) }
+    if((flags & 8) != 0) { at = gunzipText(bytes, at) }
+    if((flags & 16) != 0) { at = gunzipText(bytes, at) }
+    if((flags & 2) != 0) { at += 2 }
+    val part: Array<Byte> = Array#empty()
+    at = inflateInto(bytes, at, part, most - out.size())
+    if(compressNumber(bytes, at) != crc32(part)) inflateFail("its checksum is wrong")
+    if(compressNumber(bytes, at + 4) != long(part.size())) inflateFail("its size is wrong")
+    at += 8
+    mutable i = 0
+    while(i < part.size()) {
+      out.push(part[i])
+      i += 1
+    }
+  }
+  out
+}
+
+// Whether `bytes` begin like a gzip file.
+def isGzip(bytes: Array<Byte>): Boolean = bytes.size() > 1 && bytes[0] == 31BY && bytes[1] == 139BY
+
+private def adler32(bytes: Array<Byte>): Long = {
+  mutable a = 1L
+  mutable b = 0L
+  mutable i = 0
+  while(i < bytes.size()) {
+    a = (a + long(bytes[i])) % 65521L
+    b = (b + a) % 65521L
+    i += 1
+  }
+  b * 65536L + a
+}
+
+// `bytes` in the format zlib, which HTTP calls `deflate`, and back.
+def zlib(bytes: Array<Byte>): Array<Byte> = {
+  val out: Array<Byte> = Array#fromList([120BY, 156BY])
+  deflateInto(bytes, out)
+  val check = adler32(bytes)
+  mutable i = 24
+  while(i >= 0) {
+    out.push(uint8((check >> i) & 255L))
+    i -= 8
+  }
+  out
+}
+
+def unzlib(bytes: Array<Byte>, most: Int = 2147483647): Array<Byte> = {
+  if(bytes.size() < 6 || (int(bytes[0]) & 15) != 8 || (int(bytes[0]) * 256 + int(bytes[1])) % 31 != 0) __fail("the data is not in the format zlib")
+  if((int(bytes[1]) & 32) != 0) inflateFail("it needs a dictionary")
+  val out: Array<Byte> = Array#empty()
+  val at = inflateInto(bytes, 2, out, most)
+  if(at + 4 > bytes.size()) inflateFail("it ends too early")
+  val check = (long(bytes[at]) << 24) | (long(bytes[at + 1]) << 16) | (long(bytes[at + 2]) << 8) | long(bytes[at + 3])
+  if(check != adler32(out)) inflateFail("its checksum is wrong")
+  out
+}
+
+// The bare Deflate data, as in a zip file, and back.
+def deflate(bytes: Array<Byte>): Array<Byte> = {
+  val out: Array<Byte> = Array#empty()
+  deflateInto(bytes, out)
+  out
+}
+
+def inflate(bytes: Array<Byte>, most: Int = 2147483647): Array<Byte> = {
+  val out: Array<Byte> = Array#empty()
+  inflateInto(bytes, 0, out, most)
+  out
+}
