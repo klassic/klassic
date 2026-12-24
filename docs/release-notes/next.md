@@ -2,7 +2,10 @@
 
 - **Library:** `std.sqlite`, databases in a file, by the SQLite of the system;
   `std.sorted`, maps and sets in order; `std.queue`, a queue with two ends and
-  one by priority.
+  one by priority. `std.file` reads and writes piece by piece, locks files and
+  knows their size, time and permissions; `std.dir` has `glob`, `walk` and
+  `deleteTree`; `std.cli` reads options, arguments and subcommands from a
+  description, with `--help`.
 
 ## Changed
 

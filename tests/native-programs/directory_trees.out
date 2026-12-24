@@ -1,0 +1,26 @@
+a.kl b.txt doc doc/f2.md doc/日本.md src src/c.kl src/deep src/deep/d.kl src/deep/er src/deep/er/e.kl src/deep/er/f1.md
+a.kl b.txt doc doc/f2.md doc/日本.md src src/c.kl src/deep
+a.kl
+a.kl src/c.kl src/deep/d.kl src/deep/er/e.kl
+src/c.kl src/deep src/deep/d.kl src/deep/er src/deep/er/e.kl src/deep/er/f1.md
+src/deep/d.kl src/deep/er/e.kl
+src/deep/er
+doc/f2.md
+doc/日本.md
+doc/f2.md
+true
+a/b/c.kl a/**/c.kl true
+a/c.kl a/**/c.kl true
+a/b/c.kl a/*/c.kl true
+a/b/c.kl a/*.kl false
+a/b/c.kl ** true
+/a/b a/b false
+./a a true
+aXbXc a*b*c true
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab a*a*a*a*a*a*a*a*a*c false
+a]b a[]]b true
+a-b a[x-]b true
+a[b a[b true
+x/a/y/a/z **/a/z true
+b.txt doc doc/f2.md doc/日本.md src src/c.kl
+false

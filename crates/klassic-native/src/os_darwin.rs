@@ -56,6 +56,13 @@ impl OsCall {
             OsCall::UserLockWake => 516,
             OsCall::Futex => unreachable!("Linux has futexes"),
             OsCall::Random => 500, // `getentropy`
+            OsCall::ChangeMode => 15,
+            OsCall::Sync => 95,
+            OsCall::LockFile => 131,
+            OsCall::SetTimes => 138,
+            OsCall::Seek => 199,
+            OsCall::Truncate => 201,
+            OsCall::StatExtended | OsCall::SetTimesAt => unreachable!("made on Linux"),
         }
     }
 }

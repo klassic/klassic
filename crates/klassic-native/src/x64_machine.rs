@@ -631,6 +631,14 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
                 unreachable!("{call:?} is made on Darwin")
             }
             OsCall::Random => (318, 3), // getrandom
+            OsCall::Seek => (8, 3),
+            OsCall::LockFile => (73, 2),
+            OsCall::Sync => (74, 1),
+            OsCall::Truncate => (77, 2),
+            OsCall::ChangeMode => (90, 2),
+            OsCall::SetTimesAt => (280, 4),
+            OsCall::StatExtended => (332, 5),
+            OsCall::SetTimes => unreachable!("{call:?} is made on Darwin"),
         }
     }
 
@@ -677,7 +685,15 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             | OsCall::Futex
             | OsCall::UserLockWait
             | OsCall::UserLockWake
-            | OsCall::Random => {
+            | OsCall::Random
+            | OsCall::Seek
+            | OsCall::StatExtended
+            | OsCall::Truncate
+            | OsCall::Sync
+            | OsCall::LockFile
+            | OsCall::ChangeMode
+            | OsCall::SetTimesAt
+            | OsCall::SetTimes => {
                 unreachable!("{call:?} is not made on Windows")
             }
         }
@@ -765,6 +781,8 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             NetCall::Close => "closesocket",
             NetCall::Lookup => "getaddrinfo",
             NetCall::Forget => "freeaddrinfo",
+            NetCall::Kernel(symbol) => return self.windows_kernel_call(symbol, count),
+            NetCall::File(call) => unreachable!("{call:?} is made on Unix systems"),
         };
         let certificates = symbol.starts_with("Cert");
         self.foreign_call(&ForeignFunction::of_words(
@@ -784,6 +802,25 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         self.cmp_imm(Reg::X0, 0);
         self.branch(ok, BranchKind::Conditional(Cond::Ge));
         self.foreign_call(&ForeignFunction::of_words(SOCKETS, "WSAGetLastError", 0));
+        self.sxtw_reg(Reg::X0, Reg::X0);
+        self.neg_x0();
+        self.bind(ok);
+    }
+
+    /// `NetCall::Kernel`.
+    fn windows_kernel_call(&mut self, symbol: &str, count: usize) {
+        const KERNEL: &str = "kernel32.dll";
+        self.foreign_call(&ForeignFunction::of_words(KERNEL, symbol, count));
+        // A `HANDLE`, which is -1 for none, or a `BOOL`, which is 0.
+        let ok = self.new_label();
+        if symbol == "CreateFileA" {
+            self.cmp_imm(Reg::X0, 0);
+            self.branch(ok, BranchKind::Conditional(Cond::Ge));
+        } else {
+            self.sxtw_reg(Reg::X0, Reg::X0);
+            self.branch(ok, BranchKind::CompareNonZero(Reg::X0));
+        }
+        self.foreign_call(&ForeignFunction::of_words(KERNEL, "GetLastError", 0));
         self.sxtw_reg(Reg::X0, Reg::X0);
         self.neg_x0();
         self.bind(ok);

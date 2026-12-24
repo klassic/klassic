@@ -38,25 +38,21 @@ useful first.
 What programs in Go and Rust take from the standard library or from a package
 that nearly everyone uses, most useful first.
 
-1. **Files and the command line**: size, times and permissions of a file;
-   walking a directory tree, patterns like `**/*.kl`; temporary files; reading
-   and writing piece by piece; commands with subcommands, typed options and
-   `--help`.
-2. **Web services**: taking URLs apart, routes with parameters, cookies, forms,
+1. **Web services**: taking URLs apart, routes with parameters, cookies, forms,
    redirects, compressed answers, files from a directory, WebSocket.
-3. **Data formats**: JSON from and to records without writing the conversion,
+2. **Data formats**: JSON from and to records without writing the conversion,
    TOML, YAML, XML.
-4. **Names and secrets**: UUIDs, storing passwords, signed tokens (JWT), SHA-1
+3. **Names and secrets**: UUIDs, storing passwords, signed tokens (JWT), SHA-1
    and MD5 for old protocols.
-5. **Archives**: tar and zip; Zstandard and Brotli.
-6. **Numbers and time**: integers of any size, statistics, random numbers with
+4. **Archives**: tar and zip; Zstandard and Brotli.
+5. **Numbers and time**: integers of any size, statistics, random numbers with
    other distributions; dates written and read by a pattern, calendar arithmetic.
-7. **Text**: templates, comparing two texts line by line, Unicode normal forms,
+6. **Text**: templates, comparing two texts line by line, Unicode normal forms,
    the width of characters in a terminal; colors and progress in a terminal.
-8. **Other servers**: Redis, MySQL, mail (SMTP); UDP and names (DNS).
-9. **Watching programs**: metrics and traces in the usual formats.
-10. **Tests**: values made at random that shrink when a test fails, measuring
-    speed.
+7. **Other servers**: Redis, MySQL, mail (SMTP); UDP and names (DNS).
+8. **Watching programs**: metrics and traces in the usual formats.
+9. **Tests**: values made at random that shrink when a test fails, measuring
+   speed.
 
 ## Reach
 

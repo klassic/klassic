@@ -1,5 +1,5 @@
-//! What `std.net` is written with: the system's socket calls, and memory
-//! outside the managed heap for their structures and data.
+//! What `std.net` and `std.file` are written with: calls of the system, and
+//! memory outside the managed heap for their structures and data.
 //!
 //! `__net("connect", socket, address, length)` makes one call. Its arguments
 //! are numbers and its answer is the call's, or a negated error number. Other
@@ -11,7 +11,29 @@ use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
 
 use super::{Emitter, ValueType, unsupported};
-use crate::machine::{BranchKind, Machine, NetCall, Reg};
+use crate::machine::{BranchKind, Machine, NetCall, OsCall, Reg};
+
+/// The functions of `kernel32.dll` that `std.file` uses, with how many
+/// arguments they take.
+const KERNEL_FUNCTIONS: [(&str, usize); 17] = [
+    ("CloseHandle", 1),
+    ("CreateDirectoryA", 2),
+    ("CreateFileA", 7),
+    ("DeleteFileA", 1),
+    ("FlushFileBuffers", 1),
+    ("GetFileAttributesExA", 3),
+    ("GetFileInformationByHandle", 2),
+    ("GetFileInformationByHandleEx", 4),
+    ("LockFileEx", 6),
+    ("MoveFileExA", 3),
+    ("ReadFile", 5),
+    ("SetEndOfFile", 1),
+    ("SetFileAttributesA", 2),
+    ("SetFilePointerEx", 4),
+    ("SetFileTime", 4),
+    ("UnlockFileEx", 5),
+    ("WriteFile", 5),
+];
 
 impl NetCall {
     /// The call `__net` names, and how many arguments it takes.
@@ -45,7 +67,26 @@ impl NetCall {
             "freeChain" => (NetCall::FreeChain, 1),
             "freeCertificate" => (NetCall::FreeCertificate, 1),
             "closeStore" => (NetCall::CloseStore, 2),
-            _ => return None,
+            "fileOpen" => (NetCall::File(OsCall::Open), 3),
+            "fileRead" => (NetCall::File(OsCall::Read), 3),
+            "fileWrite" => (NetCall::File(OsCall::Write), 3),
+            "fileClose" => (NetCall::File(OsCall::Close), 1),
+            "fileSeek" => (NetCall::File(OsCall::Seek), 3),
+            "fileStatus" => (NetCall::File(OsCall::Stat), 4),
+            "fileStatusExtended" => (NetCall::File(OsCall::StatExtended), 5),
+            "fileTruncate" => (NetCall::File(OsCall::Truncate), 2),
+            "fileSync" => (NetCall::File(OsCall::Sync), 1),
+            "fileLock" => (NetCall::File(OsCall::LockFile), 2),
+            "fileMode" => (NetCall::File(OsCall::ChangeMode), 2),
+            "fileTimes" => (NetCall::File(OsCall::SetTimes), 2),
+            "fileTimesAt" => (NetCall::File(OsCall::SetTimesAt), 4),
+            "fileMove" => (NetCall::File(OsCall::Rename), 2),
+            "fileRemove" => (NetCall::File(OsCall::Unlink), 1),
+            "directoryMake" => (NetCall::File(OsCall::Mkdir), 2),
+            _ => {
+                let &(name, count) = KERNEL_FUNCTIONS.iter().find(|(known, _)| *known == name)?;
+                (NetCall::Kernel(name), count)
+            }
         })
     }
 }

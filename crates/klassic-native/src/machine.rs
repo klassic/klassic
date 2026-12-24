@@ -267,6 +267,23 @@ pub(crate) enum OsCall {
     Shutdown,
     /// (buffer, bytes, flags)
     Random,
+    // What `std.file` needs besides; see `NetCall::File`.
+    /// (fd, offset, from where) -> the new place
+    Seek,
+    /// Linux only, `statx`: (directory, path, flags, mask, buffer)
+    StatExtended,
+    /// (fd, length)
+    Truncate,
+    /// (fd)
+    Sync,
+    /// (fd, operation), `flock`
+    LockFile,
+    /// (path, mode)
+    ChangeMode,
+    /// Linux only, `utimensat`: (directory, path, two `struct timespec`, flags)
+    SetTimesAt,
+    /// Darwin only, `utimes`: (path, two `struct timeval`)
+    SetTimes,
 }
 
 /// What `std.net` asks of the system. The arguments are the C functions'.
@@ -318,6 +335,11 @@ pub(crate) enum NetCall {
     FreeChain,
     FreeCertificate,
     CloseStore,
+    /// A call of a Unix system for `std.file`.
+    File(OsCall),
+    /// A function of `kernel32.dll` for `std.file`. A failure is a negated
+    /// error number, anything else is the function's answer.
+    Kernel(&'static str),
 }
 
 /// `PROT_READ | PROT_WRITE`.
@@ -774,6 +796,8 @@ pub(crate) trait Machine: Sized {
             NetCall::Option => OsCall::SocketOption,
             NetCall::Shutdown => OsCall::Shutdown,
             NetCall::Close => OsCall::Close,
+            NetCall::File(call) => call,
+            NetCall::Kernel(name) => unreachable!("Windows has `{name}`"),
         };
         self.add_reg_sp_imm(Reg::X9, 0);
         for (at, &reg) in ARGUMENTS.iter().enumerate().take(count) {

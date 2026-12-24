@@ -606,17 +606,35 @@ channel of [`std.concurrent`](../native/concurrency.md).
 
 ## std.dir
 
-Wraps the existing `Dir#*` builtins. All members delegate to their
-builtin counterpart.
-
 ```klassic
 import std.dir.{current, home, temp, isDirectory, list}
 
 println(current())            // current working directory
 println(home())               // user's home directory
 println(isDirectory(temp()))  // true
-println(list(temp()))         // directory entries
+println(list(temp()))         // names of what is in it
 ```
+
+`mkdir`, `mkdirs`, `delete` (an empty directory), `copy` and `move` do what
+their names say.
+
+`glob` finds files by a pattern, `walk` lists everything below a directory:
+
+```klassic
+import std.dir.{glob, walk, fitsPattern}
+
+foreach(path in glob("src/**/*.kl")) println(path)
+val all = walk(".", (directory) => !directory.endsWith("/.git"))
+println(fitsPattern("src/a/b.kl", "src/**/*.kl"))   // true
+```
+
+`*` stands for any characters of one name, `?` for one, `[a-z]` for one of these,
+`[!a-z]` for one of the others, and a part `**` for any number of directories.
+The function given to `walk` says which directories to look into. Neither
+follows a symbolic link found by `**` or on the way down.
+
+`deleteTree(path)` deletes a directory with all that is in it. It deletes
+symbolic links, not what they lead to.
 
 ## std.process
 
@@ -711,11 +729,7 @@ the env var's value when present, otherwise the supplied fallback.
 
 ## std.file
 
-Wraps the existing `FileInput#` / `FileOutput#` builtins so callers
-can write `import std.file.{readAll, write}` instead of typing the
-hash-prefixed builtin names directly. All members delegate to the
-corresponding builtin, so error semantics and native-mode coverage
-are unchanged.
+A file as a whole:
 
 ```klassic
 import std.file.{readAll, writeLines, exists}
@@ -725,6 +739,64 @@ if(exists("config.txt")) {
 }
 writeLines("out.txt", ["hello", "world"])
 ```
+
+`readLines`, `write`, `append` and `delete` belong to these. `rename(from, to)`
+gives a file another name, replacing one that is there.
+`replaceFile(path, text)` writes so that the file holds either the old text or
+the new one, even if the power fails in between.
+
+Piece by piece, for files that are large or stay open:
+
+```klassic
+import std.file.{createFile, eachLine, openFile, withFile}
+
+withFile(createFile("log.txt"), (f) => {
+  f.writeLine("first")
+  f.writeLine("second")
+})
+eachLine("log.txt", (line) => println(line))
+withFile(openFile("log.txt"), (f) => {
+  f.seek(6L)
+  println(f.readLine())   // second
+})
+```
+
+`openFile` reads, `createFile` writes a new or emptied file, `appendFile` writes
+at the end, and `updateFile` reads and writes anywhere. `withFile` closes the file
+afterwards, also after an error; without it, call `close()`.
+
+| Method | |
+|---|---|
+| `readLine()` | the next line, `null` at the end |
+| `readSome()`, `readAll()` | up to 64 KiB, everything that is left; `""` at the end |
+| `write(text)`, `writeLine(text)` | gathered and handed over in larger pieces |
+| `flush()`, `sync()` | hand over now; also wait until it is on the disk |
+| `position()`, `seek(n)`, `size()`, `truncate(n)` | in bytes |
+| `lock()`, `tryLock()`, `unlock()` | among programs that ask the same way |
+
+What the system knows about a file:
+
+```klassic
+import std.file.{fileInfo, setPermissions, write}
+
+write("run.sh", "#!/bin/sh\n")
+val about = fileInfo("run.sh")
+if(about != null) {
+  println(about.size)          // bytes
+  println(about.modified)      // milliseconds since 1970, as in std.time
+  println(about.permissions)   // rw-r--r--
+}
+setPermissions("run.sh", "rwxr-xr-x")
+```
+
+`fileInfo` answers `null` if there is no such file. The record also holds
+`isFile`, `isDirectory` and `isLink`; `fileInfo(path, followLinks = false)`
+describes a symbolic link itself. `setModified(path, millis)` sets the time. On
+Windows the only permission that can be missing is the one to write.
+
+`temporaryFile()` and `temporaryDirectory()` make one with an unused name, which
+only the present user can read, and answer its path:
+`temporaryFile("report-", ".csv")`. They stay until the program deletes them.
 
 ## std.bytes
 
@@ -786,26 +858,67 @@ println(crc32("123456789".toBytes()))       // 3421780262
 
 ## std.cli
 
-Tiny CLI-argument helpers for scripts that read
-`CommandLine#args()`. What follows the file in `klassic file.kl <args>`, or in
-`./file.kl <args>` when its first line is `#!/usr/bin/env klassic`, is that
-`List<String>`, options included.
+Describe what a program accepts, and `parse` reads it:
+
+```klassic
+import std.cli.{command}
+
+val app = command("resize", "Make pictures smaller.", version = "1.0")
+  .flag("verbose", "v", "Say what happens")
+  .option("width", "w", "The new width", value = "PIXELS", default = "800", kind = "integer")
+  .option("format", help = "What to write", choices = ["png", "jpeg"], required = true)
+  .arguments("picture", "What to read", atLeast = 1)
+
+val given = app.parse(["--format=png", "-vw640", "a.png", "b.png"])
+println(given.integer("width"))   // 640
+println(given.has("verbose"))     // true
+println(given.all("picture"))     // [a.png, b.png]
+```
+
+`parse()` without arguments reads those of the program, `CommandLine#args()`:
+what follows the file in `klassic file.kl <args>`. It answers `--help` and
+`--version` by itself. A mistake is told on standard error with exit code 2:
+
+```text
+resize: there is no option `--widht`. Did you mean `--width`?
+Try `resize --help`.
+```
+
+`--width 640`, `--width=640`, `-w 640` and `-w640` are the same, `-vx` is `-v -x`,
+and behind `--` everything is an argument. `argument(name)` takes one,
+`arguments(name)` as many as there are. An option given several times keeps all
+its values in `all(name)`; `text(name)`, `integer(name)` and `number(name)` answer
+the last, `find(name)` a `String?`, `count(name)` how often a flag was given.
+
+Commands inside a command say what they do, and `run` calls it:
+
+```klassic
+import std.cli.{command}
+
+val app = command("notes")
+  .flag("quiet", "q", "Say nothing")
+  .subcommand(command("add", "Add a note")
+    .argument("text")
+    .does((given) => println("added #{given.text("text")}")))
+  .subcommand(command("list", "Show all notes")
+    .does((given) => println("nothing yet")))
+
+app.run(["add", "milk"])   // added milk
+```
+
+`helpText()` answers the text of `--help`, and `read(args)` what `parse` would do,
+as a value of `CliOutcome`, without printing or ending the program.
+
+For a script, three functions on the list of arguments can be enough:
 
 ```klassic
 import std.cli.{flag, option, positionals}
 
 val args = CommandLine#args()
 val verbose = flag(args, "--verbose")        // Boolean
-val output  = option(args, "--out")          // String?
-val files   = positionals(args)              // remaining non-flag args
+val output  = option(args, "--out")          // the word behind it, or null
+val files   = positionals(args)              // all that do not start with --
 ```
-
-`flag(args, name)` returns true iff `name` appears as one of the
-tokens in `args`. `option(args, name)` finds the first occurrence
-and returns the token that follows it (or `null` if absent).
-`positionals(args)` drops everything that starts with `--` and
-returns the rest; callers that need to pair flags with values
-should use `flag` / `option` directly on the original list.
 
 ## std.test
 

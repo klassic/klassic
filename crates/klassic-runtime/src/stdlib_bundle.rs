@@ -36,7 +36,6 @@ const STD_TIME_SOURCE: &str = include_str!("../../../stdlib/std/time.kl");
 const STD_TEST_SOURCE: &str = include_str!("../../../stdlib/std/test.kl");
 const STD_CLI_SOURCE: &str = include_str!("../../../stdlib/std/cli.kl");
 const STD_ENV_SOURCE: &str = include_str!("../../../stdlib/std/env.kl");
-const STD_FILE_SOURCE: &str = include_str!("../../../stdlib/std/file.kl");
 const STD_SORTED_SOURCE: &str = include_str!("../../../stdlib/std/sorted.kl");
 const STD_QUEUE_SOURCE: &str = include_str!("../../../stdlib/std/queue.kl");
 const STD_SQLITE_SOURCE: &str = include_str!("../../../stdlib/std/sqlite.kl");
@@ -87,6 +86,26 @@ const STD_NET_SOURCE: &str = if cfg!(target_os = "windows") {
     STD_NET_MACOS_SOURCE
 } else {
     STD_NET_LINUX_SOURCE
+};
+/// `std.file`, with what one system has its own way for.
+macro_rules! file_source {
+    ($($part:literal),*) => {
+        concat!(
+            "module std.file\n",
+            include_str!("../../../stdlib/std/file/common.kl"),
+            $(include_str!(concat!("../../../stdlib/std/file/", $part)),)*
+        )
+    };
+}
+pub const STD_FILE_LINUX_SOURCE: &str = file_source!("unix.kl", "linux.kl");
+pub const STD_FILE_MACOS_SOURCE: &str = file_source!("unix.kl", "macos.kl");
+pub const STD_FILE_WINDOWS_SOURCE: &str = file_source!("windows.kl");
+const STD_FILE_SOURCE: &str = if cfg!(target_os = "windows") {
+    STD_FILE_WINDOWS_SOURCE
+} else if cfg!(target_os = "macos") {
+    STD_FILE_MACOS_SOURCE
+} else {
+    STD_FILE_LINUX_SOURCE
 };
 /// `std.tls` ends in how one system says whom it trusts.
 macro_rules! tls_source {

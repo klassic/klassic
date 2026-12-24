@@ -26647,6 +26647,49 @@ fn evaluator_uses_std_test_assertions() {
     assert!(stderr.contains("[FAIL] fails"), "stderr: {stderr}");
 }
 
+/// `parse` of `std.cli` answers `--help` with exit code 0 and a mistake with 2.
+#[test]
+fn a_described_command_line_ends_the_program() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let source_path = std::env::temp_dir().join(format!("klassic_cli_command_{stamp}.kl"));
+    fs::write(
+        &source_path,
+        "import std.cli.{command}\n\
+         val app = command(\"tool\", version = \"2.0\").option(\"width\", \"w\")\n\
+         println(app.parse().find(\"width\"))\n",
+    )
+    .expect("temp source file should write");
+    let run = |argument: &str| {
+        let output = Command::new(klassic_bin())
+            .args(["run", source_path.to_str().unwrap(), "--", argument])
+            .output()
+            .expect("binary should run");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let given = run("--width=3");
+    let version = run("--version");
+    let mistake = run("--widht=3");
+    let _ = fs::remove_file(&source_path);
+    assert_eq!(given, (Some(0), "3\n".into(), String::new()));
+    assert_eq!(version, (Some(0), "tool 2.0\n".into(), String::new()));
+    assert_eq!(
+        mistake,
+        (
+            Some(2),
+            String::new(),
+            "tool: there is no option `--widht`. Did you mean `--width`?\nTry `tool --help`.\n"
+                .into()
+        )
+    );
+}
+
 /// `std.cli` cooperates with the new `klassic run file.kl -- args`
 /// path: `flag`, `option`, and `positionals` operate on the list
 /// `CommandLine#args()` returns after the `--` separator.

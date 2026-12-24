@@ -75,6 +75,14 @@ fn number_of(call: OsCall) -> u64 {
         OsCall::Futex => number::FUTEX,
         OsCall::UserLockWait | OsCall::UserLockWake => unreachable!("{call:?} is made on Darwin"),
         OsCall::Random => 278, // `getrandom`
+        OsCall::LockFile => 32,
+        OsCall::Truncate => 46,
+        OsCall::ChangeMode => 53, // `fchmodat`
+        OsCall::Seek => 62,
+        OsCall::Sync => 82,
+        OsCall::SetTimesAt => 88,
+        OsCall::StatExtended => 291,
+        OsCall::SetTimes => unreachable!("{call:?} is made on Darwin"),
         OsCall::Accept => 242, // `accept4`
     }
 }
@@ -93,7 +101,7 @@ impl Assembler {
                 self.mov_reg(Reg::X3, Reg::X2);
                 self.linux_path_at();
             }
-            OsCall::Mkdir | OsCall::Access => self.linux_path_at(),
+            OsCall::Mkdir | OsCall::Access | OsCall::ChangeMode => self.linux_path_at(),
             OsCall::Unlink | OsCall::Rmdir => {
                 const AT_REMOVEDIR: u64 = 0x200;
                 let flags = if call == OsCall::Rmdir {
