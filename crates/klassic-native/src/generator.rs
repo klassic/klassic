@@ -1307,6 +1307,10 @@ struct Emitter<M: Machine> {
     /// Lazily emitted set helpers (called via `bl`): scalar / string
     /// membership scans.
     member_scalar_label: Option<Label>,
+    /// `emit_init_boxed_routine`, if used.
+    init_boxed_label: Option<Label>,
+    /// `emit_load_scalar_routine` for integers and for `Double`, if used.
+    load_scalar_labels: [Option<Label>; 2],
     /// The shared run-time Double formatter's entry and the rodata offset
     /// of its table, created on first use and emitted once at the end.
     double_format: Option<(Label, usize)>,
@@ -1580,6 +1584,15 @@ struct SpawnedThread {
 struct Root {
     number: u32,
     in_cell: bool,
+}
+
+/// What was put on the machine stack to become part of an object.
+#[derive(Clone, Copy, Debug)]
+enum Part {
+    /// A root.
+    Reference,
+    /// A plain number.
+    Scalar(ValueType),
 }
 
 /// A slot of the frame that is a root. It holds a pointer to the cell or the
@@ -2312,12 +2325,10 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
         let mut payload = Vec::with_capacity(arguments.len());
+        let mut parts = Vec::with_capacity(arguments.len());
         for argument in arguments {
             let ty = self.expression(argument)?;
-            if is_boxed_scalar(ty) {
-                self.emit_box_scalar(ty);
-            }
-            self.push_rooted(Reg::X0);
+            parts.push(self.push_part(ty));
             payload.push(ty);
         }
         // The tag, a plain number, and then the fields: a shape whose first
@@ -2326,10 +2337,7 @@ impl<M: Machine> Emitter<M> {
             arguments.len() + 1,
             crate::gc_shape::BuiltinShape::PointerList,
         );
-        for position in (1..=arguments.len()).rev() {
-            self.pop_rooted(Reg::X1);
-            self.emit_gc_init_field(Reg::X0, (position * 8) as u32, Reg::X1);
-        }
+        self.emit_fill_object(8, &parts);
         self.asm.mov_imm64(Reg::X1, tag as u64);
         self.asm.str_imm(Reg::X1, Reg::X0, 0);
         // An enum with no type parameters has one shape for every value, taken
@@ -3158,10 +3166,7 @@ impl<M: Machine> Emitter<M> {
         self.emit_gen_mutator_poll();
         self.load_slot(Reg::X0, cursor);
         self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-        self.emit_gc_load_ptr(Reg::X0, 0);
-        if is_boxed_scalar(elem_ty) {
-            self.emit_unbox_scalar(elem_ty);
-        }
+        self.emit_load_field(Reg::X0, 0, elem_ty);
         self.store_slot(Reg::X0, element);
         self.push_binding_scopes();
         self.scope_root_counts.push(0);
@@ -3689,8 +3694,9 @@ impl<M: Machine> Emitter<M> {
             return None;
         }
         let labels = self.gen_labels();
+        let loads = self.load_scalar_labels;
         // None of these runs the collector, or lets it stop the program.
-        let quiet = HashSet::from_iter([
+        let mut quiet = HashSet::from_iter([
             labels.root_adopt,
             labels.root_pop,
             labels.root_load,
@@ -3699,6 +3705,7 @@ impl<M: Machine> Emitter<M> {
             self.check_trampoline_label(),
             self.store_trampoline_label(),
         ]);
+        quiet.extend(loads.into_iter().flatten());
         let roots = self.roots;
         Some(self.asm.flow().roots_needing_cells(roots, &quiet))
     }
@@ -4066,6 +4073,7 @@ impl<M: Machine> Emitter<M> {
                         .cloned()
                     {
                         let mut typed = Vec::with_capacity(arguments.len());
+                        let mut parts = Vec::with_capacity(arguments.len());
                         for (argument, (field, annotation)) in arguments.iter().zip(&declared) {
                             let given = self.expression(argument)?;
                             let ty = kept_in_field(given, annotation);
@@ -4079,10 +4087,7 @@ impl<M: Machine> Emitter<M> {
                                 ));
                             }
                             typed.push((field.clone(), ty));
-                            if is_boxed_scalar(ty) {
-                                self.emit_box_scalar(ty);
-                            }
-                            self.push_rooted(Reg::X0);
+                            parts.push(self.push_part(ty));
                         }
                         let index = self.constructed_record(name, typed.clone(), *span);
                         // The functions become some a call of the field reaches.
@@ -4090,7 +4095,7 @@ impl<M: Machine> Emitter<M> {
                         for ((_, given), (_, kept)) in typed.into_iter().zip(fields) {
                             self.merge_types(given, kept);
                         }
-                        self.emit_record_object(arguments.len());
+                        self.emit_object_of(&parts);
                         return Ok(ValueType::Record(index));
                     }
                     // `#Point(x, y)` is built in: the evaluator and the type
@@ -4098,6 +4103,7 @@ impl<M: Machine> Emitter<M> {
                     // backend has to as well.
                     if name == "Point" && arguments.len() == 2 {
                         let point = self.instantiate_builtin_point();
+                        let mut parts = Vec::with_capacity(2);
                         for argument in arguments {
                             if self.expression(argument)? != ValueType::Int {
                                 return Err(unsupported(
@@ -4105,10 +4111,9 @@ impl<M: Machine> Emitter<M> {
                                     "a Point field that is not an Int",
                                 ));
                             }
-                            self.emit_box_scalar(ValueType::Int);
-                            self.push_rooted(Reg::X0);
+                            parts.push(self.push_part(ValueType::Int));
                         }
-                        self.emit_record_object(2);
+                        self.emit_object_of(&parts);
                         return Ok(ValueType::Record(point));
                     }
                     return Err(unsupported(*span, &format!("record `{name}`")));
@@ -4124,38 +4129,33 @@ impl<M: Machine> Emitter<M> {
                         ),
                     ));
                 }
+                let mut parts = Vec::with_capacity(fields.len());
                 for (argument, (_, expected)) in arguments.iter().zip(fields.iter()) {
                     let ty = self.expression(argument)?;
                     let ty = self.unbox_nullable_for(ty, *expected);
                     if !self.fits(ty, *expected) {
                         return Err(unsupported(argument.span(), "a record field of this type"));
                     }
-                    if is_boxed_scalar(ty) {
-                        self.emit_box_scalar(ty);
-                    }
-                    self.push_rooted(Reg::X0);
+                    parts.push(self.push_part(ty));
                 }
-                self.emit_record_object(fields.len());
+                self.emit_object_of(&parts);
                 Ok(ValueType::Record(index as u32))
             }
             // Structural literal `record { x: 1; y: 2 }`: the shape
             // is interned so equal shapes share one type.
             Expr::RecordLiteral { fields, .. } => {
                 let mut typed = Vec::with_capacity(fields.len());
+                let mut parts = Vec::with_capacity(fields.len());
                 for (field_name, value) in fields {
                     let ty = self.expression(value)?;
                     if ty == ValueType::Unit || ty == ValueType::Never {
                         return Err(unsupported(value.span(), "a record field of this type"));
                     }
                     typed.push((field_name.clone(), ty));
-                    if is_boxed_scalar(ty) {
-                        self.emit_box_scalar(ty);
-                    }
-                    self.push_rooted(Reg::X0);
+                    parts.push(self.push_part(ty));
                 }
-                let count = fields.len();
                 let index = self.intern_structural_record(typed);
-                self.emit_record_object(count);
+                self.emit_object_of(&parts);
                 Ok(ValueType::Record(index))
             }
             Expr::FieldAccess {
@@ -4193,10 +4193,7 @@ impl<M: Machine> Emitter<M> {
                 // Every record slot is a heap pointer (M6), so the read goes
                 // through the load barrier; the scalar inside its box is
                 // then a plain unbarriered load.
-                self.emit_gc_load_ptr(Reg::X0, (position * 8) as u32);
-                if is_boxed_scalar(ty) {
-                    self.emit_unbox_scalar(ty);
-                }
+                self.emit_load_field(Reg::X0, (position * 8) as u32, ty);
                 Ok(ty)
             }
             Expr::Call { span, .. } if let Some((_, body, _)) = inlined_call(expr) => {
@@ -4331,16 +4328,12 @@ impl<M: Machine> Emitter<M> {
                             "a list element of this type",
                         ));
                     };
-                    // Box a scalar head so the cons cell holds a pointer.
-                    if is_boxed_scalar(head_ty) {
-                        self.emit_box_scalar(head_ty);
-                    }
-                    self.push_rooted(Reg::X0);
+                    let head = self.push_part(head_ty);
                     let tail_ty = self.present_expression(&arguments[0])?;
                     let Some(list) = self.merge_types(tail_ty, ValueType::List(elem)) else {
                         return Err(unsupported(arguments[0].span(), "consing onto this value"));
                     };
-                    self.emit_cons_cell();
+                    self.emit_cons_of(head);
                     return Ok(list);
                 }
                 // A generic enum's constructor: `Some(v)`.
@@ -8132,10 +8125,7 @@ impl<M: Machine> Emitter<M> {
         ty: ValueType,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        self.emit_gc_load_ptr(Reg::X0, offset);
-        if is_boxed_scalar(ty) {
-            self.emit_unbox_scalar(ty);
-        }
+        self.emit_load_field(Reg::X0, offset, ty);
         self.emit_value_to_str(ty, "rendering", span)?;
         self.asm.mov_reg(Reg::X1, Reg::X0);
         self.load_slot(Reg::X0, acc);
@@ -8278,6 +8268,196 @@ impl<M: Machine> Emitter<M> {
         self.emit_heap_string_copy();
     }
 
+    /// Put the value in x0, of type `ty`, on the machine stack as a part of
+    /// the next object. A scalar goes there as it is and becomes a word for
+    /// references only in the object, so that nothing is allocated before.
+    fn push_part(&mut self, ty: ValueType) -> Part {
+        if !is_boxed_scalar(ty) {
+            self.push_rooted(Reg::X0);
+            Part::Reference
+        } else if self.gc_gen.is_some() {
+            self.asm.push(Reg::X0);
+            Part::Scalar(ty)
+        } else {
+            self.emit_box_scalar(ty);
+            self.push_rooted(Reg::X0);
+            Part::Reference
+        }
+    }
+
+    /// Build a record of the parts on the machine stack; its address is then
+    /// in x0.
+    fn emit_object_of(&mut self, parts: &[Part]) {
+        self.emit_gc_alloc_object(parts.len(), crate::gc_shape::BuiltinShape::PointerRecord);
+        self.emit_fill_object(0, parts);
+    }
+
+    /// Move the parts from the machine stack into the object in x0, which was
+    /// just allocated, from `offset` on. Clobbers x1, x2 and x8.
+    fn emit_fill_object(&mut self, offset: u32, parts: &[Part]) {
+        for (position, part) in parts.iter().enumerate().rev() {
+            let offset = offset + 8 * position as u32;
+            match part {
+                Part::Reference => {
+                    self.pop_rooted(Reg::X1);
+                    self.emit_gc_init_field(Reg::X0, offset, Reg::X1);
+                }
+                Part::Scalar(ty) => {
+                    self.asm.pop(Reg::X1);
+                    self.emit_init_scalar(offset, *ty);
+                }
+            }
+        }
+        if parts.iter().any(|part| matches!(part, Part::Scalar(_))) {
+            // Before another thread can see the address.
+            self.asm.publish_stores();
+        }
+    }
+
+    /// Store the scalar in x1 in the empty field at `offset` of the object in
+    /// x0. A scalar in place is no reference, so the store needs no barrier;
+    /// the word is what `field_store` makes of one, shifted left with bit 0
+    /// set.
+    fn emit_init_scalar(&mut self, offset: u32, ty: ValueType) {
+        let object = self.asm.new_label();
+        let store = self.asm.new_label();
+        let done = self.asm.new_label();
+        if ty == ValueType::Double {
+            // See `emit_box_scalar`.
+            let other = self.asm.new_label();
+            self.asm.mov_imm64(Reg::X8, 1 << 60);
+            self.asm.add_reg(Reg::X2, Reg::X1, Reg::X8);
+            self.asm.lsl_imm(Reg::X8, Reg::X2, 1);
+            self.asm.lsr_imm(Reg::X8, Reg::X8, 62);
+            self.asm.cmp_imm(Reg::X8, 0b10);
+            self.asm.branch(other, BranchKind::Conditional(Cond::Ne));
+            self.asm.lsr_imm(Reg::X1, Reg::X1, 63);
+            self.asm.lsl_imm(Reg::X1, Reg::X1, 62);
+            self.asm.lsl_imm(Reg::X2, Reg::X2, 1);
+            self.asm.orr_reg(Reg::X1, Reg::X1, Reg::X2);
+            self.asm.branch(store, BranchKind::Unconditional);
+            self.asm.bind(other);
+            self.asm.branch(object, BranchKind::CompareNonZero(Reg::X1));
+            let zero = self.asm.intern_string_object("");
+            self.asm.load_rodata_address(Reg::X1, zero);
+            self.asm.lsl_imm(Reg::X1, Reg::X1, 1);
+            self.asm.bind(store);
+            self.asm.add_reg_imm(Reg::X1, Reg::X1, 1);
+        } else {
+            self.asm.lsl_imm(Reg::X8, Reg::X1, 2);
+            self.asm.asr_imm(Reg::X8, Reg::X8, 2);
+            self.asm.cmp_reg(Reg::X8, Reg::X1);
+            self.asm.branch(object, BranchKind::Conditional(Cond::Ne));
+            self.asm.lsl_imm(Reg::X1, Reg::X1, 1);
+            self.asm.mov_imm64(Reg::X8, 1 << 63 | 1);
+            self.asm.orr_reg(Reg::X1, Reg::X1, Reg::X8);
+        }
+        self.asm.str_imm(Reg::X1, Reg::X0, offset);
+        self.asm.branch(done, BranchKind::Unconditional);
+        self.asm.bind(object);
+        let label = match self.init_boxed_label {
+            Some(label) => label,
+            None => {
+                let label = self.asm.new_label();
+                self.init_boxed_label = Some(label);
+                label
+            }
+        };
+        self.asm.mov_imm64(Reg::X2, u64::from(offset));
+        self.asm.save_link();
+        self.asm.branch(label, BranchKind::Link);
+        self.asm.restore_link();
+        self.asm.bind(done);
+    }
+
+    /// The rare rest of `emit_init_scalar`: x0 = the object, x1 = the scalar,
+    /// x2 = the offset. The scalar gets an object of its own. x0 is the first
+    /// object again behind it.
+    fn emit_init_boxed_routine(&mut self, label: Label) {
+        self.asm.bind(label);
+        self.asm.push_frame_record();
+        self.asm.push(Reg::X2);
+        self.push_rooted(Reg::X0);
+        self.asm.mov_reg(Reg::X0, Reg::X1);
+        self.emit_scalar_object();
+        self.asm.mov_reg(Reg::X1, Reg::X0);
+        self.pop_rooted(Reg::X0);
+        self.asm.pop(Reg::X2);
+        self.asm.add_reg(Reg::X2, Reg::X0, Reg::X2);
+        self.emit_gc_init_field(Reg::X2, 0, Reg::X1);
+        self.asm.pop_frame_record();
+        self.asm.ret();
+    }
+
+    /// x0 = the field of type `ty` at `offset` of the object in `base`: a
+    /// reference, or a scalar as it is. Clobbers x8.
+    fn emit_load_field(&mut self, base: Reg, offset: u32, ty: ValueType) {
+        if !is_boxed_scalar(ty) || self.gc_gen.is_none() {
+            self.emit_gc_load_ptr(base, offset);
+            if is_boxed_scalar(ty) {
+                self.emit_unbox_scalar(ty);
+            }
+            return;
+        }
+        let elsewhere = self.asm.new_label();
+        let done = self.asm.new_label();
+        if base == Reg::X0 {
+            self.asm.add_reg_imm(Reg::X0, Reg::X0, offset);
+            self.asm.ldr_imm(Reg::X8, Reg::X0, 0);
+        } else {
+            self.asm.ldr_imm(Reg::X8, base, offset);
+        }
+        // Only the word of a scalar in place has bit 63 set.
+        self.asm.cmp_imm(Reg::X8, 0);
+        self.asm
+            .branch(elsewhere, BranchKind::Conditional(Cond::Ge));
+        if ty == ValueType::Double {
+            self.asm.lsl_imm(Reg::X0, Reg::X8, 2);
+            self.asm.lsr_imm(Reg::X0, Reg::X0, 3);
+            self.asm.lsr_imm(Reg::X8, Reg::X8, 62);
+            self.asm.lsl_imm(Reg::X8, Reg::X8, 63); // the sign
+            self.asm.orr_reg(Reg::X0, Reg::X0, Reg::X8);
+            self.asm.mov_imm64(Reg::X8, 0b011 << 60);
+            self.asm.add_reg(Reg::X0, Reg::X0, Reg::X8);
+        } else {
+            self.asm.lsl_imm(Reg::X0, Reg::X8, 1);
+            self.asm.asr_imm(Reg::X0, Reg::X0, 2);
+        }
+        self.asm.branch(done, BranchKind::Unconditional);
+        self.asm.bind(elsewhere);
+        if base != Reg::X0 {
+            self.asm.add_reg_imm(Reg::X0, base, offset);
+        }
+        let label = self.load_scalar_label(ty);
+        self.asm.save_link();
+        self.asm.branch(label, BranchKind::Link);
+        self.asm.restore_link();
+        self.asm.bind(done);
+    }
+
+    fn load_scalar_label(&mut self, ty: ValueType) -> Label {
+        let which = usize::from(ty == ValueType::Double);
+        match self.load_scalar_labels[which] {
+            Some(label) => label,
+            None => {
+                let label = self.asm.new_label();
+                self.load_scalar_labels[which] = Some(label);
+                label
+            }
+        }
+    }
+
+    /// The rare rest of `emit_load_field`: x0 = the address of the field, and
+    /// then its scalar, which is behind a reference. Clobbers x8 besides.
+    fn emit_load_scalar_routine(&mut self, label: Label, ty: ValueType) {
+        self.asm.bind(label);
+        self.asm.push_frame_record();
+        self.emit_gc_load_ptr(Reg::X0, 0);
+        self.emit_unbox_scalar(ty);
+        self.asm.pop_frame_record();
+        self.asm.ret();
+    }
+
     /// Build a record object from `count` field values pushed onto
     /// the machine stack in declaration order → object pointer in x0.
     fn emit_record_object(&mut self, count: usize) {
@@ -8315,6 +8495,15 @@ impl<M: Machine> Emitter<M> {
         self.emit_gc_init_field(Reg::X0, 8, Reg::X1); // next
         self.pop_rooted(Reg::X1);
         self.emit_gc_init_field(Reg::X0, 0, Reg::X1); // head
+    }
+
+    /// The same for a head that `push_part` has put on the stack.
+    fn emit_cons_of(&mut self, head: Part) {
+        self.push_rooted(Reg::X0);
+        self.emit_gc_alloc_object(2, crate::gc_shape::BuiltinShape::PointerRecord);
+        self.pop_rooted(Reg::X1);
+        self.emit_gc_init_field(Reg::X0, 8, Reg::X1);
+        self.emit_fill_object(0, &[head]);
     }
 
     /// Get/create the lazily-emitted membership-scan routine label for
@@ -8596,17 +8785,11 @@ impl<M: Machine> Emitter<M> {
         self.push_rooted(Reg::X3);
         self.emit_gc_load_ptr(Reg::X3, 0); // x0 = entry (barriered)
         self.push_rooted(Reg::X0); // the entry survives printing the key
-        self.emit_gc_load_ptr(Reg::X0, 0); // x0 = key
-        if is_boxed_scalar(elem_value_type(key)) {
-            self.emit_unbox_scalar(elem_value_type(key));
-        }
+        self.emit_load_field(Reg::X0, 0, elem_value_type(key));
         self.emit_print_elem(key, span)?;
         self.emit_native_output(STDOUT_FD, b": ");
         self.pop_rooted(Reg::X3); // the entry
-        self.emit_gc_load_ptr(Reg::X3, 8); // x0 = value
-        if is_boxed_scalar(elem_value_type(value)) {
-            self.emit_unbox_scalar(elem_value_type(value));
-        }
+        self.emit_load_field(Reg::X3, 8, elem_value_type(value));
         self.emit_print_elem(value, span)?;
         self.pop_rooted(Reg::X3); // the cursor
         self.emit_gc_load_ptr(Reg::X3, 8); // x0 = next (barriered)
@@ -8634,12 +8817,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(loop_start);
         self.pop_rooted(Reg::X3);
         self.push_rooted(Reg::X3);
-        self.emit_gc_load_ptr(Reg::X3, 0); // x0 = element (barriered)
-        // Scalar elements are boxed in the cell; unbox before printing
-        // (string elements are already the pointer).
-        if is_boxed_scalar(elem_value_type(elem)) {
-            self.emit_unbox_scalar(elem_value_type(elem));
-        }
+        self.emit_load_field(Reg::X3, 0, elem_value_type(elem));
         self.emit_print_elem(elem, span)?;
         self.pop_rooted(Reg::X3);
         self.emit_gc_load_ptr(Reg::X3, 8); // x0 = next (barriered)
@@ -8955,10 +9133,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
             self.asm.bind(loop_start);
             self.load_slot(Reg::X3, cursor);
-            self.emit_gc_load_ptr(Reg::X3, 0); // x0 = element (barriered)
-            if is_boxed_scalar(elem_value_type(elem)) {
-                self.emit_unbox_scalar(elem_value_type(elem));
-            }
+            self.emit_load_field(Reg::X3, 0, elem_value_type(elem));
             self.emit_print_elem(elem, span)?;
             self.load_slot(Reg::X3, cursor);
             self.emit_gc_load_ptr(Reg::X3, 8); // x0 = next (barriered)
@@ -8979,12 +9154,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(loop_start);
         self.asm.pop(Reg::X3);
         self.asm.push(Reg::X3);
-        self.emit_gc_load_ptr(Reg::X3, 0); // x0 = element (barriered)
-        // Scalar elements are boxed in the cell; unbox before printing
-        // (string elements are already the pointer).
-        if is_boxed_scalar(elem_value_type(elem)) {
-            self.emit_unbox_scalar(elem_value_type(elem));
-        }
+        self.emit_load_field(Reg::X3, 0, elem_value_type(elem));
         self.emit_print_elem(elem, span)?;
         self.asm.pop(Reg::X3);
         self.emit_gc_load_ptr(Reg::X3, 8); // x0 = next (barriered)
@@ -9967,12 +10137,7 @@ impl<M: Machine> Emitter<M> {
                     .branch(non_empty, BranchKind::CompareNonZero(Reg::X0));
                 self.emit_runtime_error("head expects a non-empty list");
                 self.asm.bind(non_empty);
-                self.emit_gc_load_ptr(Reg::X0, 0); // barriered: head is a pointer
-                // Scalar heads are boxed in the cell; unbox before use
-                // (string/list/record heads are already the pointer).
-                if is_boxed_scalar(elem_value_type(elem)) {
-                    self.emit_unbox_scalar(elem_value_type(elem));
-                }
+                self.emit_load_field(Reg::X0, 0, elem_value_type(elem));
                 Ok(Some(elem_value_type(elem)))
             }
             ("tail", 1) => {
@@ -10174,10 +10339,7 @@ impl<M: Machine> Emitter<M> {
                 let end = emitter.asm.new_label();
                 let value_ty = elem_value_type(value_elem);
                 emitter.asm.branch(absent, BranchKind::CompareZero(Reg::X0));
-                emitter.emit_gc_load_ptr(Reg::X0, 8);
-                if is_boxed_scalar(value_ty) {
-                    emitter.emit_unbox_scalar(value_ty);
-                }
+                emitter.emit_load_field(Reg::X0, 8, value_ty);
                 emitter.asm.branch(end, BranchKind::Unconditional);
                 emitter.asm.bind(absent);
                 let fallback_ty = emitter.expression(&arguments[2])?;
@@ -10568,11 +10730,8 @@ impl<M: Machine> Emitter<M> {
                     self.asm.branch(found, BranchKind::CompareNonZero(Reg::X0));
                     self.emit_runtime_error(NO_SUCH_KEY);
                     self.asm.bind(found);
-                    self.emit_gc_load_ptr(Reg::X0, 8);
                     let value = elem_value_type(value_elem);
-                    if is_boxed_scalar(value) {
-                        self.emit_unbox_scalar(value);
-                    }
+                    self.emit_load_field(Reg::X0, 8, value);
                     return Ok(Some(value));
                 }
                 // `get` answers with the value or nothing, which is exactly a
@@ -11190,10 +11349,7 @@ impl<M: Machine> Emitter<M> {
         self.load_slot(Reg::X0, cursor);
         self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
         let elem_ty = elem_value_type(elem);
-        self.emit_gc_load_ptr(Reg::X0, 0);
-        if is_boxed_scalar(elem_ty) {
-            self.emit_unbox_scalar(elem_ty);
-        }
+        self.emit_load_field(Reg::X0, 0, elem_ty);
         self.emit_value_to_str(elem_ty, "rendering", span)?;
         self.push_rooted(Reg::X0);
         self.emit_chain_append(texts);
@@ -11523,17 +11679,11 @@ impl<M: Machine> Emitter<M> {
         self.asm.push(Reg::X1); // rhs cursor, at [sp]
         self.asm.add_reg_sp_imm(Reg::X3, 16);
         self.asm.ldr_imm(Reg::X0, Reg::X3, 0);
-        self.emit_gc_load_ptr(Reg::X0, 0);
-        if is_boxed_scalar(elem_ty) {
-            self.emit_unbox_scalar(elem_ty);
-        }
+        self.emit_load_field(Reg::X0, 0, elem_ty);
         self.asm.mov_reg(Reg::X2, Reg::X0); // the left element
         self.asm.add_reg_sp_imm(Reg::X3, 0);
         self.asm.ldr_imm(Reg::X0, Reg::X3, 0);
-        self.emit_gc_load_ptr(Reg::X0, 0);
-        if is_boxed_scalar(elem_ty) {
-            self.emit_unbox_scalar(elem_ty);
-        }
+        self.emit_load_field(Reg::X0, 0, elem_ty);
         self.asm.mov_reg(Reg::X1, Reg::X0); // the right element
         self.asm.mov_reg(Reg::X0, Reg::X2);
         self.emit_values_same(elem_ty, span)?;
@@ -11610,10 +11760,7 @@ impl<M: Machine> Emitter<M> {
         self.load_slot(Reg::X0, cursor);
         self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
         // element = [cursor + 0], unboxed when it is a scalar
-        self.emit_gc_load_ptr(Reg::X0, 0);
-        if is_boxed_scalar(elem_ty) {
-            self.emit_unbox_scalar(elem_ty);
-        }
+        self.emit_load_field(Reg::X0, 0, elem_ty);
         self.store_slot(Reg::X0, param_slot);
         self.push_binding_scopes();
         self.scope_root_counts.push(0);
@@ -13147,10 +13294,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(loop_start);
         self.load_slot(Reg::X0, cursor);
         self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
-        self.emit_gc_load_ptr(Reg::X0, 0);
-        if is_boxed_scalar(elem_ty) {
-            self.emit_unbox_scalar(elem_ty);
-        }
+        self.emit_load_field(Reg::X0, 0, elem_ty);
         self.store_slot(Reg::X0, elem_slot);
         self.load_slot(Reg::X0, acc);
         self.store_slot(Reg::X0, acc_slot);
@@ -15839,6 +15983,20 @@ fn emit_program_knowing<M: Machine + Default>(
         emitter.emit_tree_get_routine(label);
     }
     emitter.emit_choose_hash_secret(choose_hash_secret, hash_secret_chosen);
+    if let Some(label) = emitter.init_boxed_label {
+        emitter.begin_flow(label);
+        emitter.emit_init_boxed_routine(label);
+    }
+    for (label, ty) in emitter
+        .load_scalar_labels
+        .into_iter()
+        .zip([ValueType::Int, ValueType::Double])
+    {
+        if let Some(label) = label {
+            emitter.begin_flow(label);
+            emitter.emit_load_scalar_routine(label, ty);
+        }
+    }
     // The shadow-stack helpers the mutator's root pushes call. Under
     // `--gc=generational` every root is a RootCell and nothing walks a
     // shadow stack, so a push there would silently unroot its slot.

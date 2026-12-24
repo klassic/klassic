@@ -339,14 +339,12 @@ impl<M: Machine> Emitter<M> {
             }
             // An object of these fields, each a reference or a scalar's box.
             ("__object", fields) => {
+                let mut parts = Vec::with_capacity(fields.len());
                 for field in fields {
                     let ty = self.expression(field)?;
-                    if is_boxed_scalar(ty) {
-                        self.emit_box_scalar(ty);
-                    }
-                    self.push_rooted(Reg::X0);
+                    parts.push(self.push_part(ty));
                 }
-                self.emit_record_object(fields.len());
+                self.emit_object_of(&parts);
                 ValueType::Ptr
             }
             // Whether `__ref` keeps a number of 62 bits in place.

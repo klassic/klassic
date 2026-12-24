@@ -16,7 +16,7 @@ useful first.
    Against Go, integer loops and calls take 1.2 to 1.8 times as long, loops over
    arrays and `Double`s 2 to 3 times, trees of small objects 6 times, lists
    that lambdas go through 12 times, counting in a `Map` 16 times, and
-   replacing a record by a changed one 20 times.
+   replacing a record by a changed one 13 times.
 2. **Speed of plain loops.** Loops that only compute keep their variables in
    registers: integer loops take about 1.5 times, loops over arrays of `Double`
    about 3 times as long as C compiled with `-O1`. Small functions called

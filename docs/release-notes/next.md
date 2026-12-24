@@ -10,6 +10,8 @@
   time.
 - `push` and `pop` of arrays take a third of the time, and with them `gunzip`
   less than half.
+- Making records and enum values that hold numbers, and reading the numbers,
+  takes a third less time.
 - Programs that work with records, trees and strings take 15 to 30% less time:
   a reference is made known to the collector only if the collector may run
   before it is used again.

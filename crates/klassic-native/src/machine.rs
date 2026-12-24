@@ -582,6 +582,9 @@ pub(crate) trait Machine: Sized {
 
     fn ldr_imm(&mut self, dst: Reg, base: Reg, imm: u32);
     fn str_imm(&mut self, src: Reg, base: Reg, imm: u32);
+    /// What was stored before is seen by other threads before what is stored
+    /// from here on.
+    fn publish_stores(&mut self) {}
     /// The word at `base + 8 * index + offset`, where the offset is below 128
     /// and `dst` may be the index. May change no other register.
     fn ldr_index(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32);
