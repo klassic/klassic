@@ -161,7 +161,15 @@ pub(crate) fn dwarf_sections(
     image: Image,
 ) -> [(&'static str, Vec<u8>); DWARF_SECTIONS] {
     let tables = Tables::new(info, architecture, image);
-    let Units { info, locations } = tables.units();
+    let Units {
+        info,
+        mut locations,
+    } = tables.units();
+    if locations.is_empty() {
+        // An empty list: Windows does not start a program that has a section
+        // without contents.
+        locations.resize(16, 0);
+    }
     [
         ("debug_info", info),
         ("debug_abbrev", abbreviations()),

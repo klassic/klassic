@@ -27690,6 +27690,8 @@ fn build_target_windows_x86_64_emits_pe() {
             0,
             "section {i} VA misaligned"
         );
+        // Windows does not start a program with an empty section.
+        assert_ne!(section.virtual_size, 0, "section {i} is empty");
         assert_eq!(
             section.raw_ptr % file_alignment,
             0,

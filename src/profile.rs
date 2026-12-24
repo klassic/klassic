@@ -226,9 +226,10 @@ fn read_words(input: &mut impl Read, count: usize) -> std::io::Result<Option<Vec
     let mut bytes = vec![0; 8 * count];
     match input.read_exact(&mut bytes) {
         Ok(()) => {
-            let words = bytes.chunks_exact(8);
-            let word = |word: &[u8]| u64::from_le_bytes(word.try_into().expect("8 bytes"));
-            Ok(Some(words.map(word).collect()))
+            let (words, _) = bytes.as_chunks();
+            Ok(Some(
+                words.iter().map(|word| u64::from_le_bytes(*word)).collect(),
+            ))
         }
         Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
         Err(error) => Err(error),

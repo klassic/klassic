@@ -557,9 +557,9 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 && options.len().is_multiple_of(2) =>
         {
             let mut stacks = Stacks::default();
-            for option in options.chunks_exact(2) {
-                let file = Some(PathBuf::from(&option[1]));
-                match option[0].as_str() {
+            for [name, file] in options.as_chunks().0 {
+                let file = Some(PathBuf::from(file));
+                match name.as_str() {
                     "--stacks" => stacks.time = file,
                     "--stacks-memory" => stacks.memory = file,
                     _ => return Err(CommandLineError::Usage),
