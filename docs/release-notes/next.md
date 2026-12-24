@@ -1,3 +1,17 @@
+## Added
+
+- Klassic works with AI assistants: there are plugins for Claude Code, Codex and
+  Antigravity, and `klassic mcp` serves every other assistant that speaks the Model
+  Context Protocol. It checks, fixes, runs and tests programs, renames, and looks
+  the library up. See "AI Assistants" in the Book.
+- `klassic check --fix` adds missing imports, corrects misspelled names and removes
+  unused imports. `klassic check --json` prints problems, and how to fix them, as
+  data.
+- `klassic rename main.kl:3 old new` gives a name another one in the whole project.
+- `klassic guide` prints the language in one page. `klassic doc` lists the modules
+  of the standard library, `doc --brief std.list` shows one with types, and
+  `doc --search "sort by"` finds functions by words.
+
 ## Changed
 
 - Numbers, booleans and characters in lists, maps, sets, tuples, records and

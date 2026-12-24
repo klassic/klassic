@@ -5,8 +5,8 @@ use klassic_span::{Diagnostic, Severity, Span};
 use klassic_types::{ProgramNotes, Receiver, TypeNote, arrange_calls_up_to_error, program_notes};
 
 use crate::{
-    NativeCompileError, NativeCompilerConfig, NativeTarget, UserModuleSource, arguments, bundle,
-    compile_internal, resolve_names,
+    Clashes, NativeCompileError, NativeCompilerConfig, NativeTarget, UserModuleSource, arguments,
+    bundle, compile_internal, resolve_names,
 };
 
 /// An error or a warning.
@@ -71,7 +71,14 @@ pub fn notes_for(
     let (source, mut view) = bundle("", prelude_text, user_text, user_modules);
     let offset = view.prelude_byte_offset;
     let target = NativeTarget::host().unwrap_or(NativeTarget::LinuxX86_64);
-    let Ok(expr) = resolve_names(&source, &mut view, user_modules, target, &mut Vec::new()) else {
+    let Ok(expr) = resolve_names(
+        &source,
+        &mut view,
+        user_modules,
+        target,
+        Clashes::Ignored,
+        &mut Vec::new(),
+    ) else {
         return ProgramNotes::default();
     };
     // A program that is being written has mistakes; what is in front of them

@@ -1182,3 +1182,77 @@ fn new_projects_work() {
     assert!(bad("mine", &["build"]).contains("does not say which program is meant"));
     assert!(bad("", &["build"]).contains("there is no klassic.toml"));
 }
+
+#[test]
+fn problems_come_as_json() {
+    let project = Project::new(
+        "check-json",
+        &[
+            ("bad.kl", "println([1].sum())\n"),
+            ("good.kl", "println(1)\n"),
+        ],
+    );
+    let (status, stdout, stderr) = project.run(&["check", "--json", "bad.kl", "good.kl"]);
+    assert_eq!((status, stderr.as_str()), (Some(1), ""));
+    for part in [
+        "{\"files\":2,\"problems\":[{\"file\":\"bad.kl\",\"line\":1,\"column\":9,",
+        "\"severity\":\"error\"",
+        "\"title\":\"Import `std.list`\",\"sure\":true,\"edits\":[{\"line\":1,",
+    ] {
+        assert!(stdout.contains(part), "{part} in {stdout}");
+    }
+    let (status, stdout, _) = project.run(&["check", "--json", "good.kl"]);
+    assert_eq!(
+        (status, stdout.as_str()),
+        (Some(0), "{\"files\":1,\"problems\":[]}\n")
+    );
+}
+
+#[test]
+fn check_can_fix() {
+    let project = Project::new(
+        "check-fix",
+        &[("a.kl", "val total = [1, 2].sum()\nprintln(totla)\n")],
+    );
+    let (status, stdout, stderr) = project.run(&["check", "--fix", "a.kl"]);
+    assert_eq!((status, stderr.as_str()), (Some(0), ""), "{stdout}");
+    assert!(stdout.contains("a.kl:2: Change it to `total`"), "{stdout}");
+    let text = fs::read_to_string(project.path().join("a.kl")).expect("file");
+    assert_eq!(
+        text,
+        "import std.list\nval total = [1, 2].sum()\nprintln(total)\n"
+    );
+}
+
+#[test]
+fn names_change_in_every_file() {
+    let project = Project::new(
+        "rename",
+        &[
+            ("util/text.kl", TEXT_MODULE),
+            ("util/mark.kl", MARK_MODULE),
+            ("main.kl", "import util.text\nprintln(shout(\"a\"))\n"),
+        ],
+    );
+    let (status, _, stderr) = project.run(&["rename", "main.kl:2", "shout", "cry"]);
+    assert_eq!((status, stderr.as_str()), (Some(0), ""));
+    let read = |file| fs::read_to_string(project.path().join(file)).expect("file");
+    assert_eq!(read("util/text.kl"), TEXT_MODULE.replace("shout(", "cry("));
+    assert_eq!(read("main.kl"), "import util.text\nprintln(cry(\"a\"))\n");
+    let (status, _, stderr) = project.run(&["rename", "main.kl:2", "println", "say"]);
+    assert_eq!(status, Some(1), "{stderr}");
+}
+
+#[test]
+fn documentation_can_be_brief() {
+    let project = Project::new("doc-brief", &[("util/mark.kl", MARK_MODULE)]);
+    let (status, stdout, stderr) = project.run(&["doc", "--brief", "util/mark.kl"]);
+    assert_eq!((status, stderr.as_str()), (Some(0), ""));
+    assert_eq!(
+        stdout,
+        "# util.mark\nimport util.mark\ndef marked(s: String): String\n"
+    );
+    let (status, stdout, _) = project.run(&["doc", "--search", "marked", "util"]);
+    assert_eq!(status, Some(0));
+    assert_eq!(stdout, "util.mark: def marked(s: String): String\n");
+}
