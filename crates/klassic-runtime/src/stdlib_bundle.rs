@@ -31,6 +31,8 @@ const STD_ZONE_DATA_SOURCE: &str = include_str!("../../../stdlib/std/zone_data.k
 const STD_STATISTICS_SOURCE: &str = include_str!("../../../stdlib/std/statistics.kl");
 const STD_DIFF_SOURCE: &str = include_str!("../../../stdlib/std/diff.kl");
 const STD_TEMPLATE_SOURCE: &str = include_str!("../../../stdlib/std/template.kl");
+const STD_UNICODE_SOURCE: &str = include_str!("../../../stdlib/std/unicode.kl");
+const STD_UNICODE_DATA_SOURCE: &str = include_str!("../../../stdlib/std/unicode_data.kl");
 const STD_WORKERS_SOURCE: &str = include_str!("../../../stdlib/std/workers.kl");
 const STD_UUID_SOURCE: &str = include_str!("../../../stdlib/std/uuid.kl");
 const STD_PASSWORD_SOURCE: &str = include_str!("../../../stdlib/std/password.kl");
@@ -239,6 +241,16 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.template",
         diagnostic_name: "<stdlib std.template>",
         source: STD_TEMPLATE_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.unicode",
+        diagnostic_name: "<stdlib std.unicode>",
+        source: STD_UNICODE_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.unicode_data",
+        diagnostic_name: "<stdlib std.unicode_data>",
+        source: STD_UNICODE_DATA_SOURCE,
     },
     EmbeddedModule {
         path: "std.workers",

@@ -5222,6 +5222,7 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
             | "ordering"
             | "practical_statistics"
             | "zone_names"
+            | "unicode_text"
                 if flags.contains(&"--gc=legacy") =>
             {
                 &["--gc=legacy"][..]

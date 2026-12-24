@@ -1,0 +1,27 @@
+// std.unicode: normal forms, letters, characters as readers see them, and width.
+import std.result.{attempt}
+import std.unicode
+
+def codes(text: String): List<Int> = codePoints(text).toList()
+
+println(codes(nfc("e\u0301 \u212b")))
+println(codes(nfd("\u00e9\uac01")))
+println(codes(nfc(nfd("\uac01\uac00"))))
+println(nfkc("\uff21\ufb01\u00b2"))
+println(codes(nfkd("\ufb01")))
+// Two marks, in either order.
+println(nfc("a\u0323\u0302") == nfc("a\u0302\u0323"))
+println(nfc("plain") + nfd("plain") + nfkc("") + nfkd(""))
+println(withoutMarks("Crème brûlée, Ångström"))
+
+println([upperCase("straße ŉ"), lowerCase("ΌΣΟΣ ΑΣ. Σ"), titleCase("hello wORLD's ǆ élan"), foldCase("STRAßE")])
+println([equalsIgnoringCase("STRASSE", "straße"), equalsIgnoringCase("É", "e\u0301"), equalsIgnoringCase("a", "b")])
+println([isLetters("Größe"), isLetters("a1"), isDigits("१२३"), isSpaces(" \u3000"), isLetters("")])
+
+println(map(graphemes("e\u0301🇯🇵🇩🇪👨‍👩‍👧한क्षि\r\n"))((g) => size(codes(g))))
+println(map(["abc", "日本語", "e\u0301", "👨‍👩‍👧", "🇯🇵", "❤\ufe0f", "ﾊﾝｶｸ", ""])((s) => displayWidth(s)))
+println([cutToWidth("日本語のテキスト", 9), cutToWidth("short", 9), cutToWidth("日本語", 2), cutToWidth("日本語", 5, "…")])
+println("[" + padToWidth("日本", 6) + "][" + padStartToWidth("ab", 6) + "][" + padToWidth("too long", 3) + "]")
+println(wrapText("The quick brown fox jumps over it 日本語のテキストは、どこでも折り返す。\n\nincomprehensibilities  end ", 12))
+println(attempt(() => wrapText("a", 0)))
+println(codes(textOfCodePoints(Array#fromList([65, 55296, 128512, -1]))))
