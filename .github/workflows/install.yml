@@ -1,0 +1,65 @@
+# Installs the last release on each system in every way the Book describes.
+# It needs the network and the servers of others, so it runs only when one of
+# those ways changes.
+name: Install
+
+on:
+  pull_request:
+    paths:
+      - install.sh
+      - install.ps1
+      - action.yml
+      - Formula/**
+      - bucket/**
+      - .github/workflows/install.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+      - run: klassic --version
+      - uses: ./
+        with:
+          version: v0.10.0
+      - shell: bash
+        run: test "$(klassic --version | tr -d '\r')" = "klassic 0.10.0"
+      - if: runner.os == 'Windows'
+        name: Install with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          .\install.ps1
+          & "$env:USERPROFILE\.klassic\bin\klassic.exe" --version
+
+  homebrew:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git switch -c tap
+          brew tap klassic/klassic "$PWD"
+          brew install klassic/klassic/klassic
+          brew test klassic/klassic/klassic
+          klassic -e '1 + 2'
+
+  scoop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          Invoke-RestMethod get.scoop.sh -OutFile "$env:RUNNER_TEMP\scoop.ps1"
+          & "$env:RUNNER_TEMP\scoop.ps1" -RunAsAdmin
+          $env:PATH = "$env:USERPROFILE\scoop\shims;$env:PATH"
+          scoop install .\bucket\klassic.json
+          klassic --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }

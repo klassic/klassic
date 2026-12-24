@@ -1,0 +1,25 @@
+name: Set up Klassic
+description: Install the Klassic compiler and put it on the PATH
+inputs:
+  version:
+    description: A release like v0.10.0. Without it, the latest one.
+    default: ''
+runs:
+  using: composite
+  steps:
+    - if: runner.os != 'Windows'
+      shell: sh
+      env:
+        KLASSIC_VERSION: ${{ inputs.version }}
+        KLASSIC_HOME: ${{ runner.temp }}/klassic
+      run: |
+        sh "$GITHUB_ACTION_PATH/install.sh"
+        echo "$KLASSIC_HOME/bin" >> "$GITHUB_PATH"
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        KLASSIC_VERSION: ${{ inputs.version }}
+        KLASSIC_HOME: ${{ runner.temp }}\klassic
+      run: |
+        & "$env:GITHUB_ACTION_PATH\install.ps1"
+        "$env:KLASSIC_HOME\bin" >> $env:GITHUB_PATH

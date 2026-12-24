@@ -35,7 +35,8 @@ cargo run -- --deny-warnings check path/to/dir       # the same, warnings count 
 cargo run -- test path/to/dir                        # run their `@test` functions (`--name text` picks some, `--coverage`)
 cargo run -- fmt stdlib examples                     # lay out Klassic sources (`--check` only names them)
 cargo run -- doc -o out path/to/dir                  # describe the modules there in Markdown (`src/doc.rs`)
-cargo run -- fetch                                    # bring the packages of klassic.toml here (runs git)
+cargo run -- new hello                                # begin a project; `run` and `build` in it need no file
+cargo run -- fetch                                    # bring the packages of klassic.toml here (runs git; also `add`, `remove`)
 cargo run -- targets                                  # print the live target matrix
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
 cargo run -- --warn-trust program.kl                 # report trusted proofs
@@ -74,8 +75,8 @@ compiler: the C code is test-only.
    (`src/in_order.rs`),
    `klassic doc` (`src/doc.rs`), coverage of tests (`src/coverage.rs`),
    the language server `klassic lsp` (`src/lsp.rs`), the search for imported
-   modules (`src/modules.rs`), and packages, `klassic.toml` and `klassic fetch`
-   (`src/packages.rs`)
+   modules (`src/modules.rs`), and packages, `klassic.toml`, `klassic new` and
+   `klassic fetch` (`src/packages.rs`, `src/versions.rs`)
 
 Every target takes the same path. When a construct is not yet supported, the
 build fails with a source-located `Diagnostic` — never wrong code. There is no
@@ -166,7 +167,9 @@ program.
     `test-programs/` against its expected output.
   - `tests/language_regressions.rs` — language-level cases run through
     `klassic -e`, with the expected value or diagnostic pinned.
-  - `tests/project_commands.rs` — `klassic check`, `klassic test`, `klassic fmt`.
+  - `tests/project_commands.rs` — `klassic check`, `klassic test`, `klassic fmt`,
+    projects and packages.
+  - `tests/install_script.rs` — `install.sh` against a directory of releases.
   - `tests/build_cache.rs` — builds that are kept, their order, equal output.
     `.cargo/config.toml` switches the cache off for `cargo run` and `cargo test`.
   - `tests/network.rs` — `std.net` and `std.http` against sockets of the test,
@@ -195,6 +198,9 @@ standard library and the examples.
 - `docs/gc/README.md` — entry point for the current generational GC docs.
 - `docs/roadmap.md` — what is missing for practical use, in the order it is being
   done. Remove an item when it is done.
+- `docs/releasing.md` — cutting a release. `Formula/` (Homebrew) and `bucket/`
+  (Scoop) are written by `tools/package_managers.py`; `action.yml` is the step for
+  GitHub Actions.
 - `docs/book/` — the user-facing Klassic Book.
 
 ## Native Compiler Development Pattern

@@ -1,4 +1,5 @@
-//! `klassic check`, `klassic test`, `klassic fmt` and `klassic fetch`.
+//! `klassic check`, `klassic test`, `klassic fmt`, and the commands about
+//! projects and packages.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -659,7 +660,9 @@ fn mistakes_in_a_manifest_have_a_place() {
     let (status, _, stderr) = project.run(&["check", "main.kl"]);
     assert_eq!(status, Some(1));
     assert!(
-        stderr.ends_with("klassic.toml:3: `git` needs a `rev`: a tag, a branch or a commit\n"),
+        stderr.ends_with(
+            "klassic.toml:3: `git` needs a `version`, or a `rev`: a tag, a branch or a commit\n"
+        ),
         "{stderr}"
     );
     // A program that needs no package does not care.
@@ -980,4 +983,202 @@ fn private_definitions_stay_in_their_module() {
             "{file}: {errors}\nexpected {expected}"
         );
     }
+}
+
+/// Commit version `tag` of a package: its module `name` has a function `name`
+/// that answers `answer`, an expression.
+fn release(root: &Path, name: &str, tag: &str, manifest: &str, answer: &str) {
+    let package = root.join(name);
+    fs::create_dir_all(package.join("src")).expect("package should be created");
+    let imports: String = manifest
+        .lines()
+        .filter_map(|line| line.split_once(" = { git"))
+        .map(|(other, _)| format!("import {other}\n"))
+        .collect();
+    fs::write(
+        package.join(format!("src/{name}.kl")),
+        format!("module {name}\n{imports}def {name}(): String = {answer}\n"),
+    )
+    .expect("module should write");
+    fs::write(
+        package.join("klassic.toml"),
+        format!("[package]\ndirectory = \"src\"\n[dependencies]\n{manifest}"),
+    )
+    .expect("manifest should write");
+    commit(&package, tag);
+}
+
+/// The versions that are taken fit everybody, and stay until one asks for
+/// others.
+#[test]
+fn versions_of_packages_fit_together() {
+    let project = Project::new(
+        "versions",
+        &[
+            (
+                "app/klassic.toml",
+                "[dependencies]\nbase = { git = \"../base\", version = \"1.0\" }\n\
+                 top = { git = \"../top\", version = \">=1, <3\" }\n",
+            ),
+            (
+                "app/main.kl",
+                "import base.{base}\nimport top.{top}\nprintln(base() + \" \" + top())\n",
+            ),
+        ],
+    );
+    let root = project.path();
+    let wants =
+        |version: &str| format!("base = {{ git = \"../base\", version = \"{version}\" }}\n");
+    for (tag, answer) in [("v1.0.0", "1.0"), ("v1.9.0", "1.9"), ("v1.10.0", "1.10")] {
+        release(root, "base", tag, "", &format!("\"{answer}\""));
+    }
+    release(root, "base", "v2.0.0", "", "\"2.0\"");
+    release(root, "base", "v3.0.0-rc", "", "\"rc\"");
+    release(
+        root,
+        "top",
+        "v1.0.0",
+        &wants("1.0, <1.10"),
+        "\"a\" + base()",
+    );
+    // The newest version is of no use here: it wants another base.
+    release(root, "top", "2.0.0", &wants("2"), "\"b\" + base()");
+    release(
+        root,
+        "top",
+        "v2.1.0",
+        "[package]\nklassic = \"999\"\n",
+        "\"c\"",
+    );
+
+    let klassic = |args: &[&str]| project.run_in("app", args);
+    let good = |args: &[&str]| {
+        let (status, stdout, stderr) = klassic(args);
+        assert_eq!((status, stderr.as_str()), (Some(0), ""), "{args:?}");
+        stdout
+    };
+    let bad = |args: &[&str]| {
+        let (status, _, stderr) = klassic(args);
+        assert_eq!(status, Some(1), "{args:?}");
+        stderr
+    };
+    assert!(bad(&["fetch", "--locked"]).contains("klassic.lock does not fit klassic.toml"));
+    good(&["fetch"]);
+    assert_eq!(good(&["main.kl"]), "1.9 a1.9\n");
+    good(&["fetch", "--locked"]);
+
+    // A new version changes nothing until one asks for it.
+    release(root, "base", "v1.9.5", "", "\"1.9.5\"");
+    fs::remove_dir_all(root.join("app/.klassic")).expect("store should be removed");
+    good(&["fetch"]);
+    assert_eq!(good(&["main.kl"]), "1.9 a1.9\n");
+    good(&["fetch", "--update", "top"]);
+    assert_eq!(good(&["main.kl"]), "1.9 a1.9\n");
+    good(&["fetch", "--update", "base"]);
+    assert_eq!(good(&["main.kl"]), "1.9.5 a1.9.5\n");
+    // With all packages here, nothing asks their repositories.
+    fs::rename(root.join("base"), root.join("away")).expect("package should move");
+    good(&["fetch"]);
+    good(&["fetch", "--locked"]);
+    fs::rename(root.join("away"), root.join("base")).expect("package should move");
+
+    // Asking for something else shows, and it is refused as a whole if it
+    // cannot be had.
+    let manifest = || fs::read_to_string(root.join("app/klassic.toml")).expect("manifest");
+    let before = manifest();
+    let error = bad(&["add", "base", "--git", "../base", "--version", "1.10"]);
+    assert!(
+        error.contains("no version of ../base fits everybody:")
+            && error.contains("this project wants 1.10")
+            && error.contains("`top` wants 1.0, <1.10"),
+        "{error}"
+    );
+    assert_eq!(manifest(), before);
+    fs::write(
+        root.join("app/klassic.toml"),
+        before.replace("1.0", "1.9.1"),
+    )
+    .expect("manifest should write");
+    good(&["fetch", "--locked"]);
+    fs::write(root.join("app/klassic.toml"), before.replace("1.0", "1.10"))
+        .expect("manifest should write");
+    assert!(bad(&["main.kl"]).contains("run `klassic fetch`"));
+    assert!(bad(&["fetch", "--locked"]).contains("klassic.lock"));
+
+    // `rev` has the last word, also for the packages that want versions.
+    good(&["add", "base", "--git", "../base", "--rev", "v3.0.0-rc"]);
+    assert_eq!(good(&["main.kl"]), "rc arc\n");
+    good(&["remove", "base"]);
+    assert!(!manifest().contains("base"));
+    good(&["add", "base", "--git", "../base"]);
+    assert!(manifest().contains("base = { git = \"../base\", version = \"2.0.0\" }"));
+    assert_eq!(good(&["main.kl"]), "2.0 b2.0\n");
+    assert!(bad(&["remove", "other"]).contains("names no package `other`"));
+    assert!(bad(&["add", "x", "--git", "../nowhere"]).starts_with("error: ../nowhere: "));
+}
+
+/// `klassic new` makes projects that build, run and pass their tests.
+#[test]
+fn new_projects_work() {
+    let project = Project::new("new", &[("mine/notes.txt", "keep\n")]);
+    let good = |directory: &str, args: &[&str]| {
+        let (status, stdout, stderr) = project.run_in(directory, args);
+        assert_eq!((status, stderr.as_str()), (Some(0), ""), "{args:?}");
+        stdout
+    };
+    good("", &["new", "hello-app"]);
+    assert_eq!(good("hello-app", &["run"]), "Hello, world!\n");
+    assert_eq!(good("hello-app/src", &["run"]), "Hello, world!\n");
+    good("hello-app", &["build"]);
+    let executable = project
+        .path()
+        .join("hello-app/build")
+        .join(format!("hello-app{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(executable).output().expect("should run");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello, world!\n");
+    good(
+        "hello-app",
+        &["--target", "x86_64-pc-windows-msvc", "build"],
+    );
+    assert!(
+        project
+            .path()
+            .join("hello-app/build/hello-app.exe")
+            .is_file()
+    );
+
+    good("mine", &["new", "--lib", "."]);
+    for directory in ["hello-app", "mine"] {
+        assert!(
+            good(directory, &["test"]).contains("1 passed, 0 failed"),
+            "{directory}"
+        );
+        good(directory, &["--deny-warnings", "check", "."]);
+        good(directory, &["fmt", "--check", "."]);
+    }
+    // The modules of a project are there for programs elsewhere in it.
+    fs::create_dir_all(project.path().join("mine/examples")).expect("directory");
+    fs::write(
+        project.path().join("mine/examples/a.kl"),
+        "import mine.{greet}\nprintln(greet(\"you\"))\n",
+    )
+    .expect("source should write");
+    assert_eq!(good("mine", &["examples/a.kl"]), "Hello, you!\n");
+    good("hello-app/src", &["add", "mine", "--path", "../../mine"]);
+    fs::write(
+        project.path().join("hello-app/src/main.kl"),
+        "import mine.{greet}\nprintln(greet(\"both\"))\n",
+    )
+    .expect("source should write");
+    assert_eq!(good("hello-app", &["run"]), "Hello, both!\n");
+
+    let bad = |directory: &str, args: &[&str]| {
+        let (status, _, stderr) = project.run_in(directory, args);
+        assert_eq!(status, Some(1), "{args:?}");
+        stderr
+    };
+    assert!(bad("", &["new", "mine"]).contains("mine has klassic.toml already"));
+    assert!(bad("", &["new", "1st"]).contains("cannot be the name of a project"));
+    assert!(bad("mine", &["build"]).contains("does not say which program is meant"));
+    assert!(bad("", &["build"]).contains("there is no klassic.toml"));
 }

@@ -1,5 +1,5 @@
-//! Finding the files of the modules a program imports: next to it, or in the
-//! packages its `klassic.toml` names.
+//! Finding the files of the modules a program imports: next to it, among the
+//! modules of its project, or in the packages its `klassic.toml` names.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -125,7 +125,13 @@ impl Search<'_> {
             return Ok(None);
         };
         let packages = match package {
-            None => project.packages()?,
+            None => {
+                // A program in `examples/` or a test in `tests/`.
+                if let Some(file) = module_file(&project.modules(), module_path) {
+                    return Ok(Some((file, None)));
+                }
+                project.packages()?
+            }
             Some(package) => project.packages_for(package)?,
         };
         let mut result: Option<(PathBuf, Option<Package>)> = None;

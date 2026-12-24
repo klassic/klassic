@@ -4,6 +4,8 @@ use klassic_native::{
     GcLargePages, GenerationalBackendConfig, NativeTarget, PlannedTarget, TargetRecognition,
 };
 
+use crate::packages::{FetchMode, NewOrigin};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionConfig {
     pub deny_trust: bool,
@@ -76,6 +78,12 @@ pub enum RunAction {
         input: PathBuf,
         output: PathBuf,
     },
+    /// `build` without a file: the program that `klassic.toml` names.
+    BuildProject {
+        output: Option<PathBuf>,
+    },
+    /// `run` without a file.
+    RunProject,
     EvaluateExpression(String),
     EvaluateFile(PathBuf),
     /// `check`: report the errors of these files and directories.
@@ -94,11 +102,21 @@ pub enum RunAction {
         paths: Vec<PathBuf>,
         check: bool,
     },
-    /// `fetch`: bring the packages here that `klassic.toml` names. With
-    /// `--update`, look again at what tags and branches stand for.
-    FetchPackages {
-        update: bool,
+    /// `new`: begin a project.
+    NewProject {
+        directory: PathBuf,
+        library: bool,
     },
+    /// `fetch`: bring the packages here that `klassic.toml` names.
+    FetchPackages(FetchMode),
+    /// `add`: name a package in `klassic.toml` and fetch it.
+    AddPackage {
+        name: String,
+        origin: NewOrigin,
+        modules: Option<String>,
+    },
+    /// `remove`: take a package out of `klassic.toml`.
+    RemovePackage(String),
     /// Describe the modules in Markdown.
     DescribeModules {
         paths: Vec<PathBuf>,
@@ -112,15 +130,18 @@ pub enum RunAction {
 }
 
 impl RunAction {
-    /// Every action except `fmt` / `doc` / `fetch` / `targets` / `--version` compiles programs
-    /// natively: `build` writes the executable, `check` drops it, the others
+    /// Every action except `fmt`, `doc`, those about packages, `targets` and
+    /// `--version` compiles programs natively: `build` writes the executable, `check` drops it, the others
     /// run it from a temporary file.
     pub fn compiles_natively(&self) -> bool {
         !matches!(
             self,
             RunAction::FormatFiles { .. }
                 | RunAction::DescribeModules { .. }
-                | RunAction::FetchPackages { .. }
+                | RunAction::NewProject { .. }
+                | RunAction::FetchPackages(_)
+                | RunAction::AddPackage { .. }
+                | RunAction::RemovePackage(_)
                 | RunAction::ListTargets
                 | RunAction::ShowVersion
         )
@@ -369,10 +390,34 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         {
             RunAction::ServeEditor
         }
-        [command] if command == "fetch" => RunAction::FetchPackages { update: false },
-        [command, flag] if command == "fetch" && flag == "--update" => {
-            RunAction::FetchPackages { update: true }
+        [command, rest @ ..] if command == "fetch" => RunAction::FetchPackages(match rest {
+            [] => FetchMode::Keep,
+            [flag] if flag == "--locked" => FetchMode::Locked,
+            [flag, names @ ..]
+                if flag == "--update" && !names.iter().any(|name| name.starts_with('-')) =>
+            {
+                FetchMode::Update(names.to_vec())
+            }
+            _ => return Err(CommandLineError::Usage),
+        }),
+        [command, rest @ ..] if command == "new" => {
+            let (directory, library) = match rest {
+                [directory] => (directory, false),
+                [flag, directory] if flag == "--lib" => (directory, true),
+                _ => return Err(CommandLineError::Usage),
+            };
+            if directory.starts_with('-') {
+                return Err(CommandLineError::Usage);
+            }
+            RunAction::NewProject {
+                directory: directory.into(),
+                library,
+            }
         }
+        [command, name, options @ ..] if command == "add" => {
+            parse_add(name, options).ok_or(CommandLineError::Usage)?
+        }
+        [command, name] if command == "remove" => RunAction::RemovePackage(name.clone()),
         [] => RunAction::StartRepl,
         [file_name] if file_name.ends_with(".kl") => {
             RunAction::EvaluateFile(PathBuf::from(file_name))
@@ -443,6 +488,11 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 directory,
             }
         }
+        [command] if command == "run" => RunAction::RunProject,
+        [command] if command == "build" => RunAction::BuildProject { output: None },
+        [command, flag, output] if command == "build" && flag == "-o" => RunAction::BuildProject {
+            output: Some(output.into()),
+        },
         [command, file_name] if command == "run" => {
             RunAction::EvaluateFile(PathBuf::from(file_name))
         }
@@ -468,13 +518,48 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     })
 }
 
+/// `add <name>` with its options, in any order.
+fn parse_add(name: &str, options: &[String]) -> Option<RunAction> {
+    let mut values = std::collections::BTreeMap::new();
+    let (pairs, []) = options.as_chunks::<2>() else {
+        return None;
+    };
+    for [flag, value] in pairs {
+        if !["--path", "--git", "--version", "--rev", "--directory"].contains(&flag.as_str())
+            || values.insert(flag.as_str(), value.clone()).is_some()
+        {
+            return None;
+        }
+    }
+    let modules = values.remove("--directory");
+    let mut take = |flag| values.remove(flag);
+    let origin = match (
+        take("--path"),
+        take("--git"),
+        take("--version"),
+        take("--rev"),
+    ) {
+        (Some(path), None, None, None) => NewOrigin::Path(path),
+        (None, Some(url), None, Some(rev)) => NewOrigin::Rev { url, rev },
+        (None, Some(url), version, None) => NewOrigin::Version { url, version },
+        _ => return None,
+    };
+    Some(RunAction::AddPackage {
+        name: name.to_owned(),
+        origin,
+        modules,
+    })
+}
+
 pub fn usage() -> String {
     format!(
         "Usage: klassic [--deny-warnings] [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> [<args>...] | -e <expression> [-- <args>...] | \
          run <fileName> [<args>...] | <fileName> [<args>...] | \
-         build <fileName> -o <output> | check <path>... | test [--name <text>] [--coverage] [<path>...] | \
-         fmt [--check] <path>... | doc [-o <directory>] <path>... | fetch [--update] | lsp | targets)\n\
+         build <fileName> -o <output> | build [-o <output>] | run [-- <args>...] | check <path>... | test [--name <text>] [--coverage] [<path>...] | \
+         fmt [--check] <path>... | doc [-o <directory>] <path>... | new [--lib] <directory> | \
+         add <name> (--git <url> [--version <version> | --rev <rev>] | --path <path>) [--directory <directory>] | \
+         remove <name> | fetch [--locked | --update [<name>...]] | lsp | targets)\n\
      Options:\n\
        --deny-warnings    : reject programs that have warnings\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
@@ -511,8 +596,15 @@ in these directories, without running anything\n\
 directories, in the standard way; with --check only name the files that would change\n\
        doc <path>...      : describe the modules among these files and directories in \
 Markdown, from their declarations and comments; with -o write a file for each\n\
+       new <directory>    : begin a project there: a program, or with --lib a package for others\n\
+       build, run         : without a file, the program that klassic.toml names as `main`; \
+it is built as build/<name>\n\
+       add <name>         : name a package in klassic.toml, from its newest version on if none \
+is given, and fetch it\n\
+       remove <name>      : take a package out of klassic.toml\n\
        fetch              : bring the packages here that klassic.toml names, as \
-klassic.lock has them; with --update look for newer commits\n\
+klassic.lock has them; with --update look for newer ones, with --locked fail if klassic.lock \
+does not have all of them\n\
        lsp                : serve an editor through the Language Server Protocol\n\
        targets            : list known native targets and their support status\n\
        --                 : after -e <expression>, separates klassic flags from the arguments \
