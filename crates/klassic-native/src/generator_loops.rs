@@ -20,7 +20,7 @@
 //!
 //! The report for an index out of range is written behind the loop.
 
-use std::collections::{HashMap, HashSet};
+use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{ArithOp, BinaryOp, ExitKind, Expr, IntLiteralKind, NarrowKind, UnaryOp};
@@ -237,7 +237,7 @@ impl<M: Machine> Emitter<M> {
             turns: 1,
             ..Survey::default()
         };
-        survey.scopes.push(HashSet::new());
+        survey.scopes.push(HashSet::default());
         if self.survey_statement(expr, &mut survey).is_none() {
             return Ok(None);
         }
@@ -260,7 +260,7 @@ impl<M: Machine> Emitter<M> {
                 candidates.push((*uses, 0, Some(name.clone()), true, is_double));
             }
         }
-        let mut arrays = HashMap::new();
+        let mut arrays = HashMap::default();
         if self.thread_routines().is_none() {
             let mut names: Vec<_> = survey.arrays.iter().collect();
             names.sort();
@@ -292,7 +292,7 @@ impl<M: Machine> Emitter<M> {
             None => &DOUBLES,
         };
         let mut doubles = doubles.iter();
-        let mut inner = HashMap::new();
+        let mut inner = HashMap::default();
         let mut changed = Vec::new();
         for (_, slot, name, is_changed, is_double) in candidates {
             let double = if is_double { doubles.next() } else { None };
@@ -929,7 +929,7 @@ impl<M: Machine> Emitter<M> {
             Expr::Unit { .. } => Some(()),
             Expr::Block { expressions, .. } => {
                 let known = survey.types.len();
-                survey.scopes.push(HashSet::new());
+                survey.scopes.push(HashSet::default());
                 for expression in expressions {
                     self.survey_statement(expression, survey)?;
                 }
@@ -941,10 +941,20 @@ impl<M: Machine> Emitter<M> {
                 name,
                 value,
                 mutable,
+                annotation,
                 ..
             } => {
                 self.survey_value(value, survey)?;
                 let ty = self.static_type_under(value, &mut survey.types, 0);
+                // A number in a variable that may be null is an object.
+                if *mutable
+                    && let Some(annotation) = annotation
+                    && !is_boxed_scalar(
+                        self.declared_mutable_type(annotation, ty.unwrap_or(ValueType::Int)),
+                    )
+                {
+                    return None;
+                }
                 // One that functions share is an object.
                 if *mutable
                     && (self.box_mutable_captures
@@ -1004,7 +1014,7 @@ impl<M: Machine> Emitter<M> {
                 self.survey_value(end, survey)?;
                 let turns = survey.turns;
                 survey.turns = turns.saturating_mul(TURNS).min(1 << 40);
-                survey.scopes.push(HashSet::new());
+                survey.scopes.push(HashSet::default());
                 let known = survey.types.len();
                 survey.declare(binding, Some(ValueType::Int));
                 survey.declare(&end_of(binding), Some(ValueType::Int));
@@ -1130,7 +1140,7 @@ impl<M: Machine> Emitter<M> {
                 let (last, before) = expressions.split_last()?;
                 let exits = std::mem::take(&mut survey.exits);
                 let known = survey.types.len();
-                survey.scopes.push(HashSet::new());
+                survey.scopes.push(HashSet::default());
                 for expression in before {
                     self.survey_statement(expression, survey)?;
                 }

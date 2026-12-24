@@ -1,12 +1,12 @@
 //! Walks over the syntax tree that the lowerings share.
 
-use std::collections::{HashMap, HashSet};
+use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_syntax::{Expr, MatchArm, Pattern, StringPart};
 
 /// The variables `expr` reads or assigns that it does not bind itself.
 pub(crate) fn free_names(expr: &Expr) -> HashSet<String> {
-    let mut free = HashSet::new();
+    let mut free = HashSet::default();
     collect_free_names(expr, &mut Vec::new(), &mut free);
     free
 }
@@ -21,11 +21,11 @@ pub(crate) fn assigned_by_functions(expr: &Expr) -> HashSet<String> {
             assigned(child, names);
         }
     }
-    let mut names = HashSet::new();
+    let mut names = HashSet::default();
     let mut rest = vec![expr];
     while let Some(expr) = rest.pop() {
         if let Expr::Lambda { .. } | Expr::DefDecl { .. } = expr {
-            let mut within = HashSet::new();
+            let mut within = HashSet::default();
             assigned(expr, &mut within);
             if !within.is_empty() {
                 let free = free_names(expr);

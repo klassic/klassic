@@ -15,8 +15,16 @@ pub(crate) struct UserSourceView {
     pub(crate) prelude_byte_offset: usize,
     /// Imported modules and the offset their spans start at, ascending.
     modules: Vec<(usize, SourceFile)>,
-    /// Every `def` of the user's program and its modules.
-    functions: Vec<(Span, String)>,
+    /// Every `def` of the user's program and its modules, by where it starts.
+    functions: Vec<Function>,
+}
+
+#[derive(Clone, Debug)]
+struct Function {
+    span: Span,
+    name: String,
+    /// The furthest end of this function and those before it.
+    reach: usize,
 }
 
 impl UserSourceView {
@@ -81,17 +89,26 @@ impl UserSourceView {
     /// Record where the functions of the program or a module were written,
     /// before they are renamed or moved.
     pub(crate) fn note_functions(&mut self, expr: &Expr) {
-        fn visit(expr: &mut Expr, first: usize, out: &mut Vec<(Span, String)>) {
-            if let Expr::DefDecl { name, span, .. } = &*expr
+        fn visit(expr: &Expr, first: usize, out: &mut Vec<Function>) {
+            if let Expr::DefDecl { name, span, .. } = expr
                 && span.start >= first
                 && !is_default_name(name)
             {
-                out.push((*span, name.clone()));
+                out.push(Function {
+                    span: *span,
+                    name: name.clone(),
+                    reach: 0,
+                });
             }
-            expr.for_each_child_mut(&mut |child| visit(child, first, out));
+            expr.for_each_child(&mut |child| visit(child, first, out));
         }
-        let first = self.prelude_byte_offset;
-        visit(&mut expr.clone(), first, &mut self.functions);
+        visit(expr, self.prelude_byte_offset, &mut self.functions);
+        self.functions.sort_by_key(|function| function.span.start);
+        let mut reach = 0;
+        for function in &mut self.functions {
+            reach = reach.max(function.span.end);
+            function.reach = reach;
+        }
     }
 
     /// The innermost function `span` is written in.
@@ -101,11 +118,16 @@ impl UserSourceView {
 
     /// The same with the place of the whole definition.
     pub(crate) fn definition_at(&self, span: Span) -> Option<(Span, &str)> {
-        self.functions
+        let after = self
+            .functions
+            .partition_point(|function| function.span.start <= span.start);
+        self.functions[..after]
             .iter()
-            .filter(|(function, _)| function.start <= span.start && span.start < function.end)
-            .min_by_key(|(function, _)| function.end - function.start)
-            .map(|(function, name)| (*function, name.as_str()))
+            .rev()
+            .take_while(|function| span.start < function.reach)
+            .filter(|function| span.start < function.span.end)
+            .min_by_key(|function| function.span.end - function.span.start)
+            .map(|function| (function.span, function.name.as_str()))
     }
 
     /// The start of `span`; `None` for one in the prelude.

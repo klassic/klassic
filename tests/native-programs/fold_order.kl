@@ -1,0 +1,24 @@
+// The parts of a fold are worked out in the order they are written.
+import std.list
+def said(name: String): List<Int> = {
+  println("list " + name)
+  [1, 2, 3]
+}
+def start(n: Int): Int = {
+  println("start #{n}")
+  n
+}
+println(said("a").foldLeft(start(1), (sum: Int, x: Int) => sum + x))
+println(foldLeft(said("b"))(start(2))((sum, x) => sum + x))
+
+mutable word = "old"
+println(({
+  word = "new"
+  [1, 2]
+}).foldLeft([word], (words: List<String>, x: Int) => cons(word + x)(words)))
+println(({ [1] } cleanup { word = "cleaned" }).foldLeft(word, (text: String, x: Int) => text + x))
+def none(): List<Int> = {
+  word = "empty"
+  []
+}
+println(none().foldLeft(word, (text: String, x: Int) => text + x))

@@ -93,3 +93,34 @@ def order(): List<Int> = {
   [x last]
 }
 println(order())
+
+// A variable that may be null holds an object, so its loop allocates.
+mutable turns = 0
+while(turns < 5) {
+  turns += 1
+  mutable _last: Int? = turns
+}
+println(turns)
+def sumOfPresent(n: Int): Int = {
+  mutable sum = 0
+  mutable at = 0
+  while(at < n) {
+    at += 1
+    mutable part: Int? = at
+    if(at % 2 == 0) part = null
+    if(part != null) sum += part
+  }
+  sum
+}
+println(sumOfPresent(10))
+foreach(row in [1, 2]) {
+  mutable long = 0L
+  mutable half = 0.5
+  while(long < 4L) {
+    long += 1L
+    mutable _a: Long? = long
+    half = half + 1.0
+    mutable _b: Double? = half
+  }
+  println((row, long, half))
+}

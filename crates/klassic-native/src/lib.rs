@@ -14,8 +14,8 @@ mod gc_test_program;
 #[cfg(test)]
 mod gc_windows_tests;
 
+use klassic_span::collections::{HashMap, HashSet};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use type_names::{TypeNames, Unit, unclear_message};
@@ -32,7 +32,7 @@ use klassic_syntax::{
     parse_source, parse_source_at, with_written_names,
 };
 use klassic_types::proof::{ProofConfig, analyze_proofs};
-use klassic_types::{arrange_method_calls, typecheck_program, typecheck_program_isolated_typed};
+use klassic_types::{CheckedProgram, arrange_method_calls, typecheck_program_isolated_typed};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NativeCompilerConfig {
@@ -637,6 +637,7 @@ mod machine;
 mod macho;
 mod pe;
 mod portable_asm;
+mod reachable;
 mod record_copies;
 mod source_view;
 mod type_names;
@@ -760,6 +761,21 @@ pub fn compile_source_with_prelude_and_modules_for_target(
     compile_and_warn(source, user_view, user_modules, config, None).map(|(bytes, _)| bytes)
 }
 
+/// Like `compile_source_with_prelude_and_modules_for_target`, but returns the
+/// warnings instead of writing them to standard error.
+#[allow(clippy::result_large_err)]
+pub fn compile_program(
+    name: &str,
+    prelude_text: &str,
+    user_text: &str,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+) -> (Result<Vec<u8>, NativeCompileError>, Vec<NativeCompileError>) {
+    let (source, user_view) = bundle(name, prelude_text, user_text, user_modules);
+    let (result, warnings) = compile_with_warnings(source, user_view, user_modules, config, None);
+    (result.map(|(bytes, _)| bytes), warnings)
+}
+
 /// Like `compile_source_with_prelude_and_modules_for_target`, but the program
 /// notes which of the returned probes it passes: see `COVERAGE_VARIABLE`.
 #[allow(clippy::result_large_err)]
@@ -873,7 +889,26 @@ fn compile_and_warn(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
     probes: Option<&mut Vec<Probe>>,
-) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
+) -> Compilation {
+    let (result, warnings) = compile_with_warnings(source, user_view, user_modules, config, probes);
+    for warning in warnings {
+        eprintln!("{warning}");
+    }
+    result
+}
+
+/// An executable, and the names of its functions if they are wanted.
+type Compilation = Result<(Vec<u8>, Option<String>), NativeCompileError>;
+
+/// `compile_internal`, where the warnings are errors if the options say so.
+#[allow(clippy::result_large_err)]
+fn compile_with_warnings(
+    source: SourceFile,
+    user_view: UserSourceView,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+    probes: Option<&mut Vec<Probe>>,
+) -> (Compilation, Vec<NativeCompileError>) {
     let mut warnings = Vec::new();
     let result = compile_internal(
         source,
@@ -893,16 +928,84 @@ fn compile_and_warn(
                 severity: klassic_span::Severity::Error,
                 ..warning.diagnostic
             }));
-        return Err(denied);
+        return (Err(denied), Vec::new());
     }
-    for warning in warnings {
-        eprintln!("{warning}");
-    }
-    result
+    (result, warnings)
 }
 
 /// The name the REPL gives its program, made of everything entered so far.
 pub const REPL_SOURCE: &str = "<repl>";
+
+/// A module of the user as it was parsed.
+struct ParsedModule {
+    path: String,
+    /// Where its spans start.
+    base: usize,
+    parsed: Result<Expr, Diagnostic>,
+}
+
+/// Stack for a thread that parses; only the pages used are committed.
+const PARSER_STACK_BYTES: usize = 256 * 1024 * 1024;
+
+/// Texts shorter than this together are parsed before a thread has started.
+const WORTH_THREADS: usize = 100_000;
+
+/// Parse the modules, on several threads if there is much to parse.
+fn parse_modules(
+    user_modules: &[UserModuleSource],
+    view: &mut UserSourceView,
+) -> Vec<ParsedModule> {
+    let files: Vec<(SourceFile, usize)> = user_modules
+        .iter()
+        .map(|module| {
+            let file = SourceFile::new(module.path.clone(), module.source.clone());
+            let base = view.add_module(file.clone());
+            (file, base)
+        })
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let parse_some = || {
+        let mut parsed = Vec::new();
+        while let Some((file, base)) =
+            files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        {
+            parsed.push(ParsedModule {
+                path: file.name().to_owned(),
+                base: *base,
+                parsed: parse_source_at(file, *base),
+            });
+        }
+        parsed
+    };
+    let length: usize = files.iter().map(|(file, _)| file.text().len()).sum();
+    let helpers = if length < WORTH_THREADS {
+        0
+    } else {
+        let processors = std::thread::available_parallelism().map_or(1, usize::from);
+        processors.min(8).min(files.len()) - 1
+    };
+    let mut modules = std::thread::scope(|scope| {
+        // Without the threads the work is done here all the same.
+        let threads: Vec<_> = (0..helpers)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .stack_size(PARSER_STACK_BYTES)
+                    .spawn_scoped(scope, parse_some)
+                    .ok()
+            })
+            .collect();
+        let mut modules = parse_some();
+        for thread in threads {
+            match thread.join() {
+                Ok(parsed) => modules.extend(parsed),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        modules
+    });
+    modules.sort_by_key(|module| module.base);
+    modules
+}
 
 /// Parse the program with everything it imports, and give names and
 /// arguments the form the type checker expects.
@@ -920,15 +1023,16 @@ fn resolve_program(
     if view.source.name() != REPL_SOURCE {
         duplicates::reject_duplicates(&expr, prelude_offset)?;
     }
+    let modules = parse_modules(user_modules, view);
     warnings.extend(deprecation::deprecation_warnings(
         &expr,
         prelude_offset,
-        user_modules,
+        &modules,
     ));
-    warnings.extend(lints::warnings(&expr, source, view, user_modules));
+    warnings.extend(lints::warnings(&expr, source, view, &modules));
     let expr = rewrite_expression(expr);
     view.note_functions(&expr);
-    let expr = inline_module_imports(expr, prelude_offset, user_modules, view, target)?;
+    let expr = inline_module_imports(expr, prelude_offset, modules, view, target)?;
     if view.source.name() != REPL_SOURCE {
         extension_clashes::reject_clashes(&expr, view)?;
     }
@@ -945,7 +1049,7 @@ fn compile_internal(
     config: NativeCompilerConfig,
     warnings: &mut Vec<NativeCompileError>,
     probes: Option<&mut Vec<Probe>>,
-) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
+) -> Compilation {
     klassic_types::as_new_program(|| {
         compile_new_program(source, user_view, user_modules, config, warnings, probes)
     })
@@ -959,7 +1063,7 @@ fn compile_new_program(
     config: NativeCompilerConfig,
     warnings: &mut Vec<NativeCompileError>,
     probes: Option<&mut Vec<Probe>>,
-) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
+) -> Compilation {
     if config.gc_large_pages != GcLargePages::Off
         && (!config.gc_generational || config.target != NativeTarget::LinuxX86_64)
     {
@@ -1034,14 +1138,15 @@ fn compile_new_program(
     } else {
         expr
     };
-    typecheck_program(&expr).map_err(|diagnostic| {
-        NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
+    let mut checked = CheckedProgram::check_written(expr).map_err(|failed| {
+        NativeCompileError::with_view(source.clone(), user_view.clone(), failed.1)
     })?;
+    reachable::keep_reachable(&mut checked, prelude_offset);
     // Recursive generic functions get one monomorphic copy per concrete use;
     // the backends cannot expand them at each call site. The sized numeric
     // types are then expressed through `Int` and `Double`, which is all the
     // backends know.
-    let expr = monomorphize::specialize_and_lower_numerics(expr).map_err(|diagnostic| {
+    let expr = monomorphize::specialize_and_lower_numerics(checked).map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
     let expr = builtin_helpers::lower_builtin_helpers(expr);
@@ -1122,11 +1227,7 @@ struct InlineImport {
     span: Span,
 }
 
-fn collect_inlinable_imports(
-    expr: &Expr,
-    user_modules: &[UserModuleSource],
-    out: &mut Vec<InlineImport>,
-) {
+fn collect_inlinable_imports(expr: &Expr, user_paths: &[String], out: &mut Vec<InlineImport>) {
     match expr {
         Expr::Import {
             path,
@@ -1135,9 +1236,7 @@ fn collect_inlinable_imports(
             excludes,
             span,
             ..
-        } if stdlib_module_is_inlinable(path)
-            || user_modules.iter().any(|module| module.path == *path) =>
-        {
+        } if stdlib_module_is_inlinable(path) || user_paths.contains(path) => {
             out.push(InlineImport {
                 path: path.clone(),
                 alias: alias.clone(),
@@ -1148,7 +1247,7 @@ fn collect_inlinable_imports(
         }
         Expr::Block { expressions, .. } => {
             for sub in expressions {
-                collect_inlinable_imports(sub, user_modules, out);
+                collect_inlinable_imports(sub, user_paths, out);
             }
         }
         _ => {}
@@ -1314,7 +1413,7 @@ fn build_rename_scope(
     unit: Unit,
     inlined: &[String],
 ) -> RenameScope {
-    let mut own = HashMap::new();
+    let mut own = HashMap::default();
     if let Unit::Module(path) = unit
         && let Some(names) = mangled_modules.get(path)
     {
@@ -1322,14 +1421,14 @@ fn build_rename_scope(
         own.extend(names.map(|name| (name.clone(), mangled_def_name(path, name))));
     }
 
-    let mut imported: HashMap<String, String> = HashMap::new();
-    let mut user_aliases: HashMap<String, String> = HashMap::new();
-    let mut stdlib_aliases: HashSet<String> = HashSet::new();
-    let mut qualified: HashMap<String, String> = HashMap::new();
-    let mut sources: HashMap<&str, (&str, bool)> = HashMap::new();
-    let mut twice = HashMap::new();
-    let mut hidden = HashSet::new();
-    let mut members = HashMap::new();
+    let mut imported: HashMap<String, String> = HashMap::default();
+    let mut user_aliases: HashMap<String, String> = HashMap::default();
+    let mut stdlib_aliases: HashSet<String> = HashSet::default();
+    let mut qualified: HashMap<String, String> = HashMap::default();
+    let mut sources: HashMap<&str, (&str, bool)> = HashMap::default();
+    let mut twice = HashMap::default();
+    let mut hidden = HashSet::default();
+    let mut members = HashMap::default();
     for import in imports {
         if let Some(names) = private.get(&import.path) {
             hidden.extend(names.iter().map(|name| format!("{}#{name}", import.path)));
@@ -1477,7 +1576,7 @@ impl<'a> Locals<'a> {
     fn inside(outer: &'a Locals<'a>) -> Self {
         Self {
             outer: Some(outer),
-            names: HashSet::new(),
+            names: HashSet::default(),
         }
     }
 
@@ -1966,7 +2065,7 @@ fn topo_order_module_paths(
 ) -> Vec<String> {
     let mut ordered = Vec::with_capacity(paths.len());
     // 0 = unseen, 1 = on the current DFS path, 2 = emitted.
-    let mut state: HashMap<String, u8> = HashMap::new();
+    let mut state: HashMap<String, u8> = HashMap::default();
     for root in paths {
         let mut stack: Vec<(String, bool)> = vec![(root.clone(), false)];
         while let Some((path, processed)) = stack.pop() {
@@ -2001,15 +2100,11 @@ fn topo_order_module_paths(
 fn inline_module_imports(
     expr: Expr,
     prelude_offset: usize,
-    user_modules: &[UserModuleSource],
+    modules: Vec<ParsedModule>,
     view: &mut UserSourceView,
     target: NativeTarget,
 ) -> Result<Expr, Diagnostic> {
-    // Spans of a module follow those of everything before it.
-    let mut parse_module = |name: String, text: String| {
-        let file = SourceFile::new(name, text);
-        let base = view.add_module(file.clone());
-        let parsed = parse_source_at(&file, base)?;
+    let prepare = |parsed: Expr, base: usize, view: &mut UserSourceView| {
         require_module_header(&parsed)?;
         duplicates::reject_duplicates(&parsed, base)?;
         let parsed = rewrite_expression(parsed);
@@ -2017,22 +2112,23 @@ fn inline_module_imports(
         Ok::<_, Diagnostic>(parsed)
     };
     let mut main_imports = Vec::new();
-    collect_inlinable_imports(&expr, user_modules, &mut main_imports);
-    // Parse every user module once up front. Their parsed ASTs feed both
+    let user_paths: Vec<String> = modules.iter().map(|module| module.path.clone()).collect();
+    collect_inlinable_imports(&expr, &user_paths, &mut main_imports);
+    // Every user module has been parsed. Their parsed ASTs feed both
     // import discovery (a std or user module imported only from inside a
     // user module still needs splicing) and the splice loop below, so
     // selective `import a.{x, y}` members survive instead of being lost
     // to a line scan. Each module's own imports are kept separately so the
     // namespacing rewrite resolves a reference against the importing
     // module's selectors, not a flattened union.
-    let mut user_parsed: Vec<(String, Expr)> = Vec::with_capacity(user_modules.len());
-    let mut module_imports: HashMap<String, Vec<InlineImport>> = HashMap::new();
-    for module in user_modules {
-        let parsed = parse_module(module.path.clone(), module.source.clone())?;
+    let mut parsed_by_path: HashMap<String, Expr> = HashMap::default();
+    let mut module_imports: HashMap<String, Vec<InlineImport>> = HashMap::default();
+    for module in modules {
+        let parsed = prepare(module.parsed?, module.base, view)?;
         let mut own = Vec::new();
-        collect_inlinable_imports(&parsed, user_modules, &mut own);
+        collect_inlinable_imports(&parsed, &user_paths, &mut own);
         module_imports.insert(module.path.clone(), own);
-        user_parsed.push((module.path.clone(), parsed));
+        parsed_by_path.insert(module.path, parsed);
     }
     if main_imports.is_empty() && module_imports.values().all(|imports| imports.is_empty()) {
         return Ok(expr);
@@ -2047,15 +2143,13 @@ fn inline_module_imports(
     let mut paths: Vec<String> = Vec::new();
     let all_imports = main_imports.iter().chain(module_imports.values().flatten());
     for import in all_imports {
-        if !paths.contains(&import.path)
-            && !user_modules.iter().any(|module| module.path == import.path)
-        {
+        if !paths.contains(&import.path) && !user_paths.contains(&import.path) {
             paths.push(import.path.clone());
         }
     }
-    for module in user_modules {
-        if !paths.contains(&module.path) {
-            paths.push(module.path.clone());
+    for path in &user_paths {
+        if !paths.contains(path) {
+            paths.push(path.clone());
         }
     }
 
@@ -2064,10 +2158,6 @@ fn inline_module_imports(
     // name with different types can no longer collide. Parse each stdlib
     // module now (user modules are already parsed) so we can record its
     // free def names and its own imports of other inlined modules.
-    let mut parsed_by_path: HashMap<String, Expr> = HashMap::new();
-    for (path, parsed) in &user_parsed {
-        parsed_by_path.insert(path.clone(), parsed.clone());
-    }
     // Worklist over `paths`: parsing a stdlib module can reveal further
     // stdlib imports (e.g. `std.result` imports `std.option`), so append any
     // newly-discovered inlinable module and keep going until the transitive
@@ -2097,13 +2187,14 @@ fn inline_module_imports(
             ("std.tls", _) => STD_TLS_UNIX_SOURCE,
             _ => stdlib_module_source(&path).expect("inlinable module has a source"),
         };
-        let parsed = parse_module(format!("<stdlib {path}>"), source.to_string())?;
+        let file = SourceFile::new(format!("<stdlib {path}>"), source.to_string());
+        // Spans of a module follow those of everything before it.
+        let base = view.add_module(file.clone());
+        let parsed = prepare(parse_source_at(&file, base)?, base, view)?;
         let mut own = Vec::new();
-        collect_inlinable_imports(&parsed, user_modules, &mut own);
+        collect_inlinable_imports(&parsed, &user_paths, &mut own);
         for import in &own {
-            if !paths.contains(&import.path)
-                && !user_modules.iter().any(|module| module.path == import.path)
-            {
+            if !paths.contains(&import.path) && !user_paths.contains(&import.path) {
                 paths.push(import.path.clone());
             }
         }
@@ -2118,8 +2209,8 @@ fn inline_module_imports(
 
     // `mangled_modules` records each module's free def names so an importer
     // can expand a bulk import and resolve a selective one.
-    let mut mangled_modules: HashMap<String, Vec<String>> = HashMap::new();
-    let mut private: HashMap<String, Vec<String>> = HashMap::new();
+    let mut mangled_modules: HashMap<String, Vec<String>> = HashMap::default();
+    let mut private: HashMap<String, Vec<String>> = HashMap::default();
     for (path, parsed) in &parsed_by_path {
         mangled_modules.insert(path.clone(), module_own_names(parsed));
         private.insert(path.clone(), private_names(parsed));
@@ -2200,7 +2291,7 @@ fn inline_module_imports(
         let declarations = stdlib_module_decls(parsed);
         // Above a variable, and in its own value, its name still means what is
         // imported or built in.
-        let mut variables = HashMap::new();
+        let mut variables = HashMap::default();
         for decl in &declarations {
             if let Expr::VarDecl { name, .. } = decl
                 && (scope.imported.contains_key(name) || builtins.contains(name))
@@ -2343,7 +2434,7 @@ fn en_if(condition: Expr, then_branch: Expr, else_branch: Expr, span: Span) -> E
 }
 
 fn desugar_extensions(expr: Expr) -> Expr {
-    let mut registry: HashMap<String, Vec<String>> = HashMap::new();
+    let mut registry: HashMap<String, Vec<String>> = HashMap::default();
     collect_extension_methods(&expr, &mut registry);
     note_function_fields(&expr, &mut registry);
     desugar_extensions_with(expr, &registry)
@@ -2830,7 +2921,7 @@ fn expr_references_any_name(expr: &Expr, names: &HashSet<String>) -> bool {
     if names.is_empty() {
         return false;
     }
-    let shadowed = HashSet::new();
+    let shadowed = HashSet::default();
     expr_references_any_name_with_shadowing(expr, names, &shadowed)
 }
 
@@ -3133,7 +3224,7 @@ use machine::Label as TextLabel;
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use klassic_span::collections::HashSet;
 
     use super::{
         NativeAbi, NativeArchitecture, NativeBackend, NativeCompilerConfig, NativeEndianness,
@@ -3292,7 +3383,7 @@ mod tests {
     #[test]
     fn native_target_registry_aliases_match_supported_names() {
         let mut aliases = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for spec in NativeTarget::supported_specs() {
             assert!(spec.aliases.contains(&spec.canonical_name));
             assert!(spec.aliases.contains(&spec.standard_triple));

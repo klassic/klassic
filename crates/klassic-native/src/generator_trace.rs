@@ -9,7 +9,7 @@
 //! A function that was called in tail position has taken the place of its
 //! caller, which the list then leaves out.
 
-use std::collections::HashMap;
+use klassic_span::collections::HashMap;
 
 use klassic_span::Span;
 
@@ -255,7 +255,7 @@ impl<M: Machine> Emitter<M> {
     fn trace_table(&mut self, base: Label) -> Vec<u8> {
         let base = self.asm.label_offset(base);
         let mut table = Vec::new();
-        let mut texts: HashMap<String, (u32, u32)> = HashMap::new();
+        let mut texts: HashMap<String, (u32, u32)> = HashMap::default();
         for site in std::mem::take(&mut self.trace.sites) {
             let text = match self.source.place_of_call(site.span) {
                 Some(place) => format!("  at {place}\n"),

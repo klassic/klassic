@@ -4,7 +4,7 @@
 //! place where it is declared does not matter, a function waits until
 //! something needs its type, and the functions it uses are checked before it.
 
-use std::collections::{HashMap, HashSet};
+use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_syntax::Expr;
 
@@ -23,7 +23,7 @@ pub(super) struct CheckOrder {
 /// its place. `is_bound` says whether a name means something before any
 /// of them is declared.
 pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool) -> CheckOrder {
-    let mut declared: HashMap<&str, usize> = HashMap::new();
+    let mut declared: HashMap<&str, usize> = HashMap::default();
     for expression in expressions {
         if let Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } = expression {
             *declared.entry(name).or_default() += 1;
@@ -33,15 +33,15 @@ pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool)
     let used: Vec<HashSet<String>> = expressions
         .iter()
         .map(|expression| {
-            let mut used = HashSet::new();
+            let mut used = HashSet::default();
             collect_referenced_names(expression, &names, &mut used);
             used
         })
         .collect();
     let mut order = Order {
         used: &used,
-        waiting: HashMap::new(),
-        names: HashMap::new(),
+        waiting: HashMap::default(),
+        names: HashMap::default(),
         positions: Vec::with_capacity(expressions.len()),
     };
     let declares_type = |expression: &Expr| {
@@ -80,8 +80,8 @@ pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool)
     }
     order.check_waiting(|_| true);
     let positions = order.positions;
-    let mut used_early = HashSet::new();
-    let mut checked: HashSet<&str> = HashSet::new();
+    let mut used_early = HashSet::default();
+    let mut checked: HashSet<&str> = HashSet::default();
     for &position in &positions {
         let own = match &expressions[position] {
             Expr::DefDecl { name, .. } => Some(name.as_str()),

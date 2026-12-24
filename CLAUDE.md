@@ -71,6 +71,8 @@ compiler: the C code is test-only.
 7. Root `src/`: CLI argument handling (`src/cli.rs`), running a freshly built
    executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`),
    `klassic check` / `klassic test` / `klassic fmt` (`src/project.rs`),
+   what earlier runs built (`src/cache.rs`), work on several files at once
+   (`src/in_order.rs`),
    `klassic doc` (`src/doc.rs`), coverage of tests (`src/coverage.rs`),
    the language server `klassic lsp` (`src/lsp.rs`), the search for imported
    modules (`src/modules.rs`), and packages, `klassic.toml`, `klassic new` and
@@ -82,11 +84,14 @@ interpreter to fall back to. Tests pin expected output directly.
 
 ### Crates
 
-- `crates/klassic-span` — spans / diagnostics
+- `crates/klassic-span` — spans / diagnostics; `collections.rs`, the `HashMap` and
+  `HashSet` every crate of the compiler uses (their order is the same in every
+  run, so that builds can be repeated)
 - `crates/klassic-syntax` — parser + AST; `format.rs`, the token-based formatter;
   `names.rs`, where names are declared (for the language server)
 - `crates/klassic-rewrite` — rewrite passes
-- `crates/klassic-types` — static checking
+- `crates/klassic-types` — static checking; `checked.rs`, a program with what its
+  check found out, so that later passes need not check it again
 - `crates/klassic-native` — all native code generation (see below)
 - `crates/klassic-runtime` — shared runtime crate scaffold
 - `crates/klassic-macro-peg` — standalone macro PEG parser/evaluator
@@ -112,6 +117,7 @@ external toolchain. One generator serves all targets
   `generator_trace.rs` (the calls listed after a run-time error),
   `generator_debug.rs` + `debug_info.rs` (names and lines for debuggers and
   profilers).
+- `reachable.rs` — drops functions that nothing reaches, right after the check.
 - `divide_by_constant.rs` — reciprocals for divisions by a constant.
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.
@@ -164,6 +170,8 @@ program.
   - `tests/project_commands.rs` — `klassic check`, `klassic test`, `klassic fmt`,
     projects and packages.
   - `tests/install_script.rs` — `install.sh` against a directory of releases.
+  - `tests/build_cache.rs` — builds that are kept, their order, equal output.
+    `.cargo/config.toml` switches the cache off for `cargo run` and `cargo test`.
   - `tests/network.rs` — `std.net` and `std.http` against sockets of the test,
     `https` against `openssl s_server`.
   - `tests/language_server.rs` — `klassic lsp`, driven like an editor would.

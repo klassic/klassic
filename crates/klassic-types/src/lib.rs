@@ -1,5 +1,5 @@
+use klassic_span::collections::{HashMap, HashSet};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, DiagnosticKind, Severity, Span};
 use klassic_syntax::{
@@ -277,13 +277,13 @@ struct TypeChecker {
     inferred_locals: Option<Vec<(String, Span, Type)>>,
     /// When set, every reference to a bound name records its instantiated
     /// type here (with the top-level `def` it appears in), for
-    /// `typecheck_program_function_uses`.
+    /// `CheckedProgram::uses`.
     function_uses: Option<Vec<RecordedUse>>,
     /// The same for every extension method selected from a receiver; the
     /// receiver is the first parameter of the recorded type.
     method_uses: Vec<RecordedUse>,
     /// When set, every unannotated `val` and `mutable` records its type
-    /// here, for `typecheck_program_variable_types`.
+    /// here, for `CheckedProgram::variable_types`.
     variable_types: Option<Vec<RecordedUse>>,
     /// The top-level `def` whose body is being inferred, if any.
     current_top_level_def: Option<String>,
@@ -330,18 +330,18 @@ struct StoredType {
 type ModuleTypeExports = HashMap<String, StoredType>;
 
 thread_local! {
-    static USER_MODULE_TYPES: RefCell<HashMap<String, ModuleTypeExports>> = RefCell::new(HashMap::new());
-    static USER_RECORD_SCHEMAS: RefCell<HashMap<String, RecordSchema>> = RefCell::new(HashMap::new());
-    static USER_ENUM_SCHEMAS: RefCell<HashMap<String, EnumSchema>> = RefCell::new(HashMap::new());
-    static USER_BINDING_TYPES: RefCell<HashMap<String, StoredType>> = RefCell::new(HashMap::new());
-    static USER_TYPECLASS_INFOS: RefCell<HashMap<String, TypeClassInfo>> = RefCell::new(HashMap::new());
+    static USER_MODULE_TYPES: RefCell<HashMap<String, ModuleTypeExports>> = RefCell::new(HashMap::default());
+    static USER_RECORD_SCHEMAS: RefCell<HashMap<String, RecordSchema>> = RefCell::new(HashMap::default());
+    static USER_ENUM_SCHEMAS: RefCell<HashMap<String, EnumSchema>> = RefCell::new(HashMap::default());
+    static USER_BINDING_TYPES: RefCell<HashMap<String, StoredType>> = RefCell::new(HashMap::default());
+    static USER_TYPECLASS_INFOS: RefCell<HashMap<String, TypeClassInfo>> = RefCell::new(HashMap::default());
     static USER_INSTANCE_INFOS: RefCell<Vec<InstanceInfo>> = const { RefCell::new(Vec::new()) };
     /// User-defined extension methods, keyed by
     /// `(normalised-receiver-type, method-name)`. The stored function
     /// type still carries `this` as its first parameter; the FieldAccess
     /// inference path drops that prefix before returning the type to
     /// the caller.
-    static USER_EXTENSION_METHODS: RefCell<ExtensionMethods> = RefCell::new(HashMap::new());
+    static USER_EXTENSION_METHODS: RefCell<ExtensionMethods> = RefCell::new(HashMap::default());
     /// Backing counter for `next_enum_declaration_order`. Deliberately
     /// never reset by `clear_user_enum_schemas` (or anything else): it
     /// only needs to keep growing so that any two `EnumSchema`s ever
@@ -517,6 +517,8 @@ pub fn builtin_names() -> HashSet<String> {
 }
 
 mod check_order;
+mod checked;
+pub use checked::{CheckedProgram, ResolvedDispatch};
 mod enum_schemas;
 use enum_schemas::EnumSchemas;
 mod isolated;
@@ -571,40 +573,6 @@ pub struct ProgramUses {
     pub methods: Vec<FunctionUse>,
 }
 
-/// Check a standalone program like `typecheck_program_isolated` and report,
-/// for every reference to a function-typed name or an extension method whose
-/// type at that point is fully concrete, the parameter and result types it
-/// was used at. References inside extension declarations are left out, since
-/// a method there has no name of its own. The native compiler uses this to
-/// specialize recursive generic functions.
-pub fn typecheck_program_function_uses(expr: &Expr) -> Result<ProgramUses, Diagnostic> {
-    program_uses(expr, false)
-}
-
-/// The same, and a type nothing in the program decides, like the element type
-/// of `last([])`, counts as `Int` in the uses outside every `def`: no value
-/// of it can exist, so any type will do.
-pub fn typecheck_program_uses_with_defaults(expr: &Expr) -> Result<ProgramUses, Diagnostic> {
-    program_uses(expr, true)
-}
-
-fn program_uses(expr: &Expr, defaults: bool) -> Result<ProgramUses, Diagnostic> {
-    let _scope = isolated::UserTypesGuard::enter();
-    let mut checker = TypeChecker {
-        function_uses: Some(Vec::new()),
-        ..TypeChecker::default()
-    };
-    checker.push_scope();
-    checker.install_builtins();
-    checker.infer_program(expr)?;
-    let functions = checker.function_uses.take().unwrap_or_default();
-    let methods = std::mem::take(&mut checker.method_uses);
-    Ok(ProgramUses {
-        functions: checker.concrete_uses(functions, defaults),
-        methods: checker.concrete_uses(methods, defaults),
-    })
-}
-
 /// The type of one `val` or `mutable` declared without an annotation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VariableType {
@@ -615,35 +583,6 @@ pub struct VariableType {
     pub mutable: bool,
     /// Spelled as a type annotation.
     pub annotation: String,
-}
-
-/// Check a standalone program like `typecheck_program_isolated` and report
-/// the types of its unannotated variables, where fully concrete.
-/// What `mutable xs = []` holds is only settled by the assignments to it,
-/// which the native compiler reads after the declaration.
-pub fn typecheck_program_variable_types(expr: &Expr) -> Result<Vec<VariableType>, Diagnostic> {
-    let _scope = isolated::UserTypesGuard::enter();
-    let mut checker = TypeChecker {
-        variable_types: Some(Vec::new()),
-        ..TypeChecker::default()
-    };
-    checker.push_scope();
-    checker.install_builtins();
-    checker.infer_program(expr)?;
-    let declarations = checker.variable_types.take().unwrap_or_default();
-    Ok(declarations
-        .into_iter()
-        .filter_map(|declared| {
-            Some(VariableType {
-                enclosing_def: declared.enclosing_def,
-                name: declared.name,
-                span: declared.span,
-                // `generic` has no other meaning for a variable.
-                mutable: !declared.generic,
-                annotation: concrete_annotation(&checker.resolve(&declared.ty))?,
-            })
-        })
-        .collect())
 }
 
 /// `ty` spelled as a type annotation, when it has no type variables and
@@ -886,8 +825,8 @@ pub fn clear_user_typeclass_infos() {
 
 impl TypeChecker {
     fn push_scope(&mut self) {
-        self.scopes.push(HashMap::new());
-        self.proof_scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
+        self.proof_scopes.push(HashMap::default());
     }
 
     fn pop_scope(&mut self) {
@@ -953,8 +892,8 @@ impl TypeChecker {
     /// non-generalized free vars (e.g. recursive definitions whose own
     /// placeholder was in scope during generalization) is also neutralised.
     fn adopt_stored_type(&mut self, stored: &StoredType) -> StoredType {
-        let mut type_map: HashMap<u32, u32> = HashMap::new();
-        let mut row_map: HashMap<u32, u32> = HashMap::new();
+        let mut type_map: HashMap<u32, u32> = HashMap::default();
+        let mut row_map: HashMap<u32, u32> = HashMap::default();
         collect_var_ids(&stored.ty, &mut type_map, &mut row_map);
         for v in &stored.generalized_vars {
             match v {
@@ -1350,7 +1289,7 @@ impl TypeChecker {
         if binding.generalized_vars.is_empty() {
             return self.resolve(&binding.ty);
         }
-        let mut replacements = HashMap::new();
+        let mut replacements = HashMap::default();
         for var in &binding.generalized_vars {
             let replacement = match var {
                 GenericVar::Type(_) => self.fresh_var(),
@@ -1372,7 +1311,7 @@ impl TypeChecker {
                     .collect(),
             );
         }
-        let mut replacements = HashMap::new();
+        let mut replacements = HashMap::default();
         for var in &binding.generalized_vars {
             let replacement = match var {
                 GenericVar::Type(_) => self.fresh_var(),
@@ -1394,7 +1333,7 @@ impl TypeChecker {
         if stored.generalized_vars.is_empty() {
             return self.resolve(&stored.ty);
         }
-        let mut replacements = HashMap::new();
+        let mut replacements = HashMap::default();
         for var in &stored.generalized_vars {
             let replacement = match var {
                 GenericVar::Type(_) => self.fresh_var(),
@@ -1409,13 +1348,13 @@ impl TypeChecker {
     /// may have been unified with another variable since it was declared, so
     /// each is looked up.
     fn free_vars_in_env(&self) -> HashSet<GenericVar> {
-        let mut named = HashSet::new();
+        let mut named = HashSet::default();
         for scope in &self.scopes {
             for binding in scope.values() {
                 named.extend(binding.open.iter().cloned());
             }
         }
-        let mut vars = HashSet::new();
+        let mut vars = HashSet::default();
         for var in named {
             let current = match var {
                 GenericVar::Type(id) => self.resolve(&Type::Var(id)),
@@ -1937,8 +1876,8 @@ impl TypeChecker {
         }
     }
 
-    fn concrete_uses(&self, uses: Vec<RecordedUse>, defaults: bool) -> Vec<FunctionUse> {
-        uses.into_iter()
+    fn concrete_uses(&self, uses: &[RecordedUse], defaults: bool) -> Vec<FunctionUse> {
+        uses.iter()
             .filter_map(|usage| {
                 let RecordedUse {
                     enclosing_def,
@@ -1950,7 +1889,7 @@ impl TypeChecker {
                     open_methods,
                     local,
                 } = usage;
-                let mut ty = self.resolve(&ty);
+                let mut ty = self.resolve(ty);
                 let result_unknown = match &ty {
                     Type::Function(params, result) => {
                         let decided: HashSet<GenericVar> =
@@ -1967,14 +1906,14 @@ impl TypeChecker {
                         .collect();
                     ty = replace_generic_vars(&ty, &open);
                 }
-                let sized = generic && self.mentions_sized_type(&ty);
+                let sized = *generic && self.mentions_sized_type(&ty);
                 let Type::Function(params, result) = ty else {
                     return None;
                 };
                 Some(FunctionUse {
-                    enclosing_def,
-                    name,
-                    span,
+                    enclosing_def: enclosing_def.clone(),
+                    name: name.clone(),
+                    span: *span,
                     params: params
                         .iter()
                         .map(concrete_annotation)
@@ -1982,9 +1921,9 @@ impl TypeChecker {
                     result: concrete_annotation(&result)?,
                     result_unknown,
                     generic_at_sized_type: sized,
-                    constrained,
-                    open_methods,
-                    local,
+                    constrained: *constrained,
+                    open_methods: *open_methods,
+                    local: *local,
                 })
             })
             .collect()
@@ -2312,7 +2251,7 @@ impl TypeChecker {
                 }
                 continue;
             }
-            let mut named = HashMap::new();
+            let mut named = HashMap::default();
             let mut param_types = param_annotations
                 .iter()
                 .map(|annotation| {
@@ -2353,7 +2292,7 @@ impl TypeChecker {
         else {
             return;
         };
-        let mut named = HashMap::new();
+        let mut named = HashMap::default();
         for type_param in type_params {
             named.insert(type_param.clone(), self.fresh_var());
         }
@@ -2507,7 +2446,7 @@ impl TypeChecker {
     /// Get ready for the declarations of a block; returns what was known
     /// about those of the block around it.
     fn enter_block(&mut self, expressions: &[Expr]) -> HashSet<String> {
-        let mut assigned = HashSet::new();
+        let mut assigned = HashSet::default();
         if expressions
             .iter()
             .any(|expression| matches!(expression, Expr::VarDecl { mutable: true, .. }))
@@ -2676,7 +2615,7 @@ impl TypeChecker {
                     };
                     self.push_scope();
                     let result = (|| {
-                        let mut named = HashMap::new();
+                        let mut named = HashMap::default();
                         let mut param_types = Vec::with_capacity(params.len());
                         for (index, param) in params.iter().enumerate() {
                             let ty = param_annotations
@@ -2960,7 +2899,7 @@ impl TypeChecker {
                 let constraints_before = self.inferred_constraints.len();
                 let value_type = self.infer_expr(value)?;
                 let final_type = if let Some(annotation) = annotation {
-                    let mut named = HashMap::new();
+                    let mut named = HashMap::default();
                     let declared = self.parse_annotation_with_named_vars(annotation, &mut named);
                     let value_type = self.fit(value, value_type, &declared)?;
                     // Point a declared-vs-value mismatch at the value, not at
@@ -3027,7 +2966,7 @@ impl TypeChecker {
                 span,
             } => {
                 reject_duplicate_params(params, *span)?;
-                let mut named = HashMap::new();
+                let mut named = HashMap::default();
                 // Seed the annotation parser with the explicit type
                 // parameters so a bare `<a>` name is a type variable, like
                 // enums/records/extensions. Without this only the `'a` form
@@ -3174,7 +3113,7 @@ impl TypeChecker {
                 span,
             } => {
                 reject_duplicate_params(params, *span)?;
-                let mut named = HashMap::new();
+                let mut named = HashMap::default();
                 let mut param_types = param_annotations
                     .iter()
                     .map(|annotation| {
@@ -3968,7 +3907,7 @@ impl TypeChecker {
     }
 
     fn proof_binding_type(&mut self, param_annotations: &[Option<TypeAnnotation>]) -> Type {
-        let mut named = HashMap::new();
+        let mut named = HashMap::default();
         let params = param_annotations
             .iter()
             .map(|annotation| match annotation {
@@ -4149,7 +4088,7 @@ impl TypeChecker {
             } = argument
             && params.len() == expected_params.len()
         {
-            let mut named = HashMap::new();
+            let mut named = HashMap::default();
             let mut param_types = Vec::with_capacity(params.len());
             for ((param, expected), annotation) in params
                 .iter()
@@ -5046,7 +4985,7 @@ impl TypeChecker {
     /// Declare the type classes of a program and their instances, which can be
     /// used before the place where they are written.
     fn predeclare_classes(&mut self, expressions: &[Expr]) -> Result<(), Diagnostic> {
-        let mut owners: HashMap<&str, &str> = HashMap::new();
+        let mut owners: HashMap<&str, &str> = HashMap::default();
         for expression in expressions {
             if let Expr::TypeClassDeclaration {
                 name,
@@ -5388,7 +5327,7 @@ impl TypeChecker {
         constraints: &[TypeClassConstraint],
         span: Span,
     ) -> Result<(), Diagnostic> {
-        let mut named = HashMap::new();
+        let mut named = HashMap::default();
         // `Convert<Int, String>` is an instance of a class about two types.
         let provided = split_top_level(&for_type_annotation.text, ',')
             .into_iter()
@@ -5789,8 +5728,8 @@ impl TypeChecker {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let mut closed = false;
-        let mut closed_variants: HashSet<String> = HashSet::new();
-        let mut closed_literals: HashSet<String> = HashSet::new();
+        let mut closed_variants: HashSet<String> = HashSet::default();
+        let mut closed_literals: HashSet<String> = HashSet::default();
         let scrutinee = self.resolve(scrutinee_type);
         let scrutinee_type = without_null(&scrutinee);
         for arm in arms {
@@ -6131,7 +6070,7 @@ impl TypeChecker {
                 continue;
             };
 
-            let mut named = HashMap::new();
+            let mut named = HashMap::default();
             for type_param in type_params {
                 named
                     .entry(type_param.clone())
@@ -7819,7 +7758,7 @@ fn match_constraint_pattern(
 
 /// What the variables of `pattern` stand for if it describes `actual`.
 fn match_types(pattern: &[Type], actual: &[Type]) -> Option<HashMap<GenericVar, Type>> {
-    let mut replacements = HashMap::new();
+    let mut replacements = HashMap::default();
     let matches = pattern.len() == actual.len()
         && pattern
             .iter()

@@ -1,6 +1,6 @@
 //! The enums a checker knows, by name and by the names of their variants.
 
-use std::collections::HashMap;
+use klassic_span::collections::HashMap;
 use std::ops::Deref;
 
 use super::EnumSchema;

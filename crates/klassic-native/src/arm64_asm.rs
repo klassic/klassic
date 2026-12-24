@@ -2,7 +2,7 @@
 //! encoder the Apple Silicon code generator writes through, together with the
 //! `PortableAsm` implementation the shared collector routines use.
 
-use std::collections::HashMap;
+use klassic_span::collections::HashMap;
 
 use super::{gc_generational, os, os_linux};
 use crate::debug_info::DebugInfo;
@@ -369,7 +369,7 @@ impl Assembler {
     /// target is far away, or not known yet, an unconditional branch to go by.
     /// Those are put here, where execution must not arrive by itself.
     fn bridge_far_branches(&mut self) {
-        let mut bridges: HashMap<usize, Label> = HashMap::new();
+        let mut bridges: HashMap<usize, Label> = HashMap::default();
         for index in self.bridged..self.branches.len() {
             let BranchFixup {
                 code_offset, label, ..

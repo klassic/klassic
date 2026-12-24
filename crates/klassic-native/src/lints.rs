@@ -5,13 +5,13 @@
 //! parsed, before modules are spliced in, and only at the user's own file. It
 //! goes by names, not types, and stays silent where it is not sure.
 
-use std::collections::HashSet;
+use klassic_span::collections::HashSet;
 
 use klassic_span::{Diagnostic, Severity, SourceFile, Span};
-use klassic_syntax::{BinaryOp, ExitKind, Expr, is_default_name, parse_source};
+use klassic_syntax::{BinaryOp, ExitKind, Expr, is_default_name};
 
-use crate::deprecation::{module_source, top_level};
-use crate::{REPL_SOURCE, UserModuleSource, UserSourceView};
+use crate::deprecation::{parsed_module, top_level};
+use crate::{ParsedModule, REPL_SOURCE, UserSourceView};
 
 /// Methods of lists, maps, sets and strings that answer with a new one and
 /// leave theirs alone, which is easily taken for a change.
@@ -41,7 +41,7 @@ pub(crate) fn warnings(
     expr: &Expr,
     source: &SourceFile,
     view: &UserSourceView,
-    user_modules: &[UserModuleSource],
+    modules: &[ParsedModule],
 ) -> Vec<Diagnostic> {
     let name = view.source.name();
     // What the REPL runs is made of everything entered so far, and an
@@ -54,15 +54,13 @@ pub(crate) fn warnings(
         .iter()
         .filter(|item| item.span().start >= start)
         .collect();
-    let mut declared = HashSet::new();
+    let mut declared = HashSet::default();
     for item in &items {
         collect_functions(item, &mut declared);
     }
-    for module in user_modules {
-        if let Ok(parsed) =
-            parse_source(&SourceFile::new(module.path.clone(), module.source.clone()))
-        {
-            collect_functions(&parsed, &mut declared);
+    for module in modules {
+        if let Ok(parsed) = &module.parsed {
+            collect_functions(parsed, &mut declared);
         }
     }
     let mut lints = Lints {
@@ -71,7 +69,7 @@ pub(crate) fn warnings(
         declared,
         found: Vec::new(),
     };
-    lints.imports(&items, user_modules);
+    lints.imports(&items, modules);
     let private = items.iter().find_map(|item| match item {
         Expr::ModuleHeader { private, .. } => Some(private.as_slice()),
         _ => None,
@@ -113,7 +111,7 @@ impl Lints<'_> {
 
     /// The names an import brings are looked for as words in the text, since
     /// types and patterns name them too.
-    fn imports(&mut self, items: &[&Expr], user_modules: &[UserModuleSource]) {
+    fn imports(&mut self, items: &[&Expr], modules: &[ParsedModule]) {
         let mut text = self.source.text()[self.start..].to_string();
         for item in items {
             if let Expr::Import { span, .. } = item {
@@ -153,13 +151,10 @@ impl Lints<'_> {
                 }
                 continue;
             }
-            let Some(module) = module_source(path, user_modules) else {
+            let Some(parsed) = parsed_module(path, modules) else {
                 continue;
             };
-            let Ok(parsed) = parse_source(&SourceFile::new(path.clone(), module)) else {
-                continue;
-            };
-            let mut brings = HashSet::new();
+            let mut brings = HashSet::default();
             let only_names = top_level(&parsed)
                 .iter()
                 .all(|item| names_brought(item, &mut brings));
