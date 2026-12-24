@@ -108,6 +108,8 @@ impl<M: Machine> Emitter<M> {
         self.store_slot(Reg::X0, record + RECEIVED);
         self.asm.add_reg_imm(Reg::X0, Reg::X29, record);
         let enter = self.recover_routines().enter;
+        // From anywhere inside, a failure comes back to here.
+        self.keep_roots_in_cells();
         self.asm.branch(enter, BranchKind::Link);
         self.asm.branch(failed, BranchKind::CompareNonZero(Reg::X0));
         self.emit_innermost_address(Reg::X1);
@@ -248,6 +250,7 @@ impl<M: Machine> Emitter<M> {
             let uncaught = self.asm.new_label();
             self.emit_unless_received(uncaught);
             // The root goes with the others.
+            self.keep_pushed_roots(1);
             self.asm.add_reg_sp_imm(Reg::X0, 0);
             self.load_rooted_field(Reg::X0, Reg::X0, 0);
             let raise = self.recover_routines().raise;

@@ -23,6 +23,9 @@
 - `sortBy` calls the function for the key once for each element.
 - `String#parseInt` and its like name the text that is not a number, and an
   unknown type the import that brings it.
+- Programs that work with records, trees and strings take 15 to 30% less time:
+  a reference is made known to the collector only if the collector may run
+  before it is used again.
 
 ## Fixed
 

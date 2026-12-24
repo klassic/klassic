@@ -1,0 +1,11 @@
+%(n1, n2, n3)
+%[n1: n2, n3: n4]
+n5n1n6
+7
+n1n2n3n4n5n6n7n8n9
+n7n1
+n2n8
+n7n4
+none
+#Node(n3!, [n0, n4, n3])
+n1,n2,n4,
