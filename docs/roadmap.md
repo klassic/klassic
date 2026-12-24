@@ -13,8 +13,8 @@ What someone who has to answer for a program needs from its language, most
 useful first.
 
 1. **Speed next to Go and Rust.** `python3 benchmarks/run.py` compares them.
-   Against Go, integer loops and calls take 1.2 to 1.8 times as long, loops over
-   arrays and `Double`s 2 to 3 times, trees of small objects 6 times, lists
+   Against Go, loops and calls take 1.2 to 1.8 times as long, recursion with
+   lists and arrays of `Boolean`s, which take 8 bytes each, 2 to 3 times, trees of small objects 6 times, lists
    that lambdas go through 12 times, counting in a `Map` 16 times, and
    replacing a record by a changed one 13 times.
 2. **Speed of plain loops.** Loops that only compute keep their variables in

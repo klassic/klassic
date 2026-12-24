@@ -15110,6 +15110,21 @@ impl<M: Machine> Emitter<M> {
                 // an assignment became unit-typed there is a second way to
                 // reach one. The slot is written like any other -- the value
                 // in x0 is zero -- so nothing downstream needs a special case.
+                let boxed = *mutable
+                    && (self.box_mutable_captures
+                        || self.must_box.contains(name)
+                        || (self.at_top_level() && self.shared_globals.contains(name)));
+                if annotation.is_none()
+                    && !boxed
+                    && let Some(slot) = self.declare_double(name, value)?
+                {
+                    self.bind_local(name, ValueType::Double, slot);
+                    self.bind_global(name, ValueType::Double, slot);
+                    if *mutable {
+                        self.mutable_slots.insert(slot);
+                    }
+                    return Ok(());
+                }
                 let ty = self.expression(value)?;
                 // A `mutable` slot has to hold everything that will be
                 // assigned to it, not just what it starts as: `mutable c =
@@ -15127,10 +15142,6 @@ impl<M: Machine> Emitter<M> {
                     _ => ty,
                 };
                 self.unbox_nullable_for(initial, ty);
-                let boxed = *mutable
-                    && (self.box_mutable_captures
-                        || self.must_box.contains(name)
-                        || (self.at_top_level() && self.shared_globals.contains(name)));
                 if boxed {
                     self.emit_box_binding(ty);
                 }
