@@ -1,0 +1,19 @@
+true
+true
+true
+true
+[0, 0, 1]
+[1, 1, 1]
+[100000, 100000, 1]
+[100000, 100000, 1]
+true
+hello world
+hello worldhello world
+abc
+abcabcabcc
+the data is not a gzip file
+the compressed data is damaged: it ends too early
+the compressed data is damaged: its checksum is wrong
+the compressed data is damaged: a block of an unknown kind
+the data has more than 99999 bytes when it is not compressed
+100000

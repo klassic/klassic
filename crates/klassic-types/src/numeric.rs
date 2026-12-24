@@ -1357,7 +1357,8 @@ pub fn mark_unsupported_uses(expr: &mut Expr, uses: &[FunctionUse], declared: &H
     }
     let uses: Vec<&FunctionUse> = uses
         .iter()
-        .filter(|usage| usage.generic_at_sized_type && declared.contains(&usage.name))
+        .filter(|usage| usage.generic_at_sized_type)
+        .filter(|usage| usage.local || declared.contains(&usage.name))
         .collect();
     let Expr::Block { expressions, .. } = expr else {
         return;

@@ -93,7 +93,7 @@ otherwise.
   errors as values with `attempt`.
 - **Library:** `std.array`, `std.bytes`, `std.encoding`, `std.hash`, `std.regex`,
   `std.format`, `std.zone`, `std.random`, `std.csv`, `std.net`, `std.http`,
-  `std.tls`, `std.concurrent`, `std.gui`, and `extern` for shared libraries of
+  `std.tls`, `std.concurrent`, `std.decimal`, `std.log`, `std.compress`, `std.gui`, and `extern` for shared libraries of
   the system. The cryptography under `https` is written in Klassic and has not
   been audited.
 - **Tools:** `klassic check`, `klassic test` (`--name` picks tests, `--coverage` names
@@ -121,6 +121,8 @@ otherwise.
 
 ## Fixed
 
+- A variable of a function with the name of a builtin, such as `tail`, kept other
+  functions from using that builtin on a list that holds `Long`s.
 - A function with type variables may fill a `mutable` that starts as an empty
   list, map or set. Such functions did not build.
 - Comparing tuples, records or enums that hold a list of 100,000s of elements

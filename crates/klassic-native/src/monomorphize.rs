@@ -392,19 +392,22 @@ fn start_value_types(uses: &ProgramUses) -> StartValueTypes {
     types
 }
 
+/// The names declared outside functions. One declared inside a function can be
+/// that of a builtin, which it hides there and nowhere else.
 fn collect_declared(expr: &Expr, out: &mut HashSet<String>) {
-    if let Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } = expr {
-        out.insert(name.clone());
+    match expr {
+        Expr::DefDecl { name, .. } => {
+            out.insert(name.clone());
+            return;
+        }
+        Expr::VarDecl { name, .. } => {
+            out.insert(name.clone());
+        }
+        // A method is not in scope by its name alone.
+        Expr::ExtensionDeclaration { .. } | Expr::InstanceDeclaration { .. } => return,
+        _ => {}
     }
-    // A method is not in scope by its name alone.
-    let holds_methods = matches!(
-        expr,
-        Expr::ExtensionDeclaration { .. } | Expr::InstanceDeclaration { .. }
-    );
-    expr.for_each_child(&mut |child| match child {
-        Expr::DefDecl { body, .. } if holds_methods => collect_declared(body, out),
-        child => collect_declared(child, out),
-    });
+    expr.for_each_child(&mut |child| collect_declared(child, out));
 }
 
 /// Specialize the generic functions in `expr` that need it. Leaves `expr`
