@@ -48,6 +48,8 @@ mod generator_exits;
 mod generator_ffi;
 #[path = "generator_gc.rs"]
 mod generator_gc;
+#[path = "generator_inline.rs"]
+mod generator_inline;
 #[path = "generator_loops.rs"]
 mod generator_loops;
 #[path = "generator_net.rs"]
@@ -78,6 +80,7 @@ use generator_closures::{
 };
 use generator_exits::{ExitFrame, RETURNED};
 use generator_gc::GenRuntime;
+use generator_inline::inlined_call;
 use generator_loops::{ComputingLoop, Home, counted_range, foreach_by_index};
 use generator_recover::RecoverRoutines;
 use generator_tables::{ITEMS, KEYS, VALUES};
@@ -95,6 +98,8 @@ const DOUBLE_BUFFER_BYTES: u32 = crate::double_format::SCRATCH_BYTES as u32;
 struct ErrorSite {
     span: Span,
     call: String,
+    /// The calls around it whose functions are written out where they stand.
+    inlined_at: Vec<Span>,
 }
 
 impl ErrorSite {
@@ -102,6 +107,7 @@ impl ErrorSite {
         Self {
             span,
             call: String::new(),
+            inlined_at: Vec::new(),
         }
     }
 }
@@ -1279,7 +1285,11 @@ struct Emitter<M: Machine> {
     /// Where checked arithmetic reports an overflow, emitted once when used.
     /// Reports of `integer overflow` to emit, by the expression at fault.
     /// The function each is in, the place and the code.
-    overflow_sites: Vec<(usize, Span, Label)>,
+    overflow_sites: Vec<(usize, ErrorSite, Label)>,
+    /// What the functions declare whose bodies `generator_inline.rs` wrote
+    /// into loops, and the calls of those around the code being emitted.
+    inlined: Vec<generator_inline::Declared>,
+    inlined_at: Vec<Span>,
     trace: generator_trace::Trace,
     /// What a run-time error raised by the code being emitted names.
     error_site: ErrorSite,
@@ -4005,6 +4015,9 @@ impl<M: Machine> Emitter<M> {
                 }
                 Ok(ty)
             }
+            Expr::Call { span, .. } if let Some((_, body, _)) = inlined_call(expr) => {
+                self.emit_inlined(body, *span)
+            }
             Expr::Call {
                 callee,
                 arguments,
@@ -5736,17 +5749,18 @@ impl<M: Machine> Emitter<M> {
     /// Stop the program with `integer overflow` unless `cond` holds. The
     /// report itself is emitted out of line, once for each expression.
     fn emit_overflow_unless(&mut self, cond: Cond) {
-        let site = self.error_site.span;
-        let known = self
-            .overflow_sites
-            .iter()
-            .find(|(function, span, _)| (*function, *span) == (self.traced_function(), site));
+        let site = &self.error_site;
+        let known = self.overflow_sites.iter().find(|(function, known, _)| {
+            *function == self.traced_function()
+                && known.span == site.span
+                && known.inlined_at == site.inlined_at
+        });
         let overflow = match known {
             Some(&(_, _, label)) => label,
             None => {
                 let label = self.asm.new_label();
                 self.overflow_sites
-                    .push((self.traced_function(), site, label));
+                    .push((self.traced_function(), self.error_site.clone(), label));
                 label
             }
         };
@@ -8887,6 +8901,7 @@ impl<M: Machine> Emitter<M> {
         }
         self.error_site = self.expansion.clone().unwrap_or_else(|| ErrorSite {
             span,
+            inlined_at: self.inlined_at.clone(),
             call: match name {
                 "FileInput#readAll" => "FileInput#all",
                 "FileInput#readLines" => "FileInput#lines",
@@ -11601,6 +11616,9 @@ impl<M: Machine> Emitter<M> {
                     .iter()
                     .find(|(name, _)| name == field)
                     .map(|(_, ty)| *ty)
+            }
+            Expr::Call { .. } if let Some((_, body, _)) = inlined_call(expr) => {
+                self.static_type_under(body, locals, depth + 1)
             }
             Expr::Call {
                 callee, arguments, ..
@@ -15387,13 +15405,14 @@ fn emit_program_boxing<M: Machine + Default>(
     if let Some(entry) = emitter.double_parse {
         crate::double_parse::emit(emitter.asm.shared(), entry);
     }
-    for (function, span, label) in std::mem::take(&mut emitter.overflow_sites) {
+    for (function, site, label) in std::mem::take(&mut emitter.overflow_sites) {
         emitter.set_traced_function(function);
-        emitter.debug_apart(function, span);
+        emitter.debug_apart(function, site.span);
         emitter.asm.bind(label);
-        emitter.error_site.span = span;
+        emitter.error_site = site;
         emitter.emit_runtime_error("integer overflow");
     }
+    emitter.error_site.inlined_at.clear();
     emitter.set_traced_function(0);
     emitter.debug_routine("library");
     if let Some(label) = emitter.member_string_label {

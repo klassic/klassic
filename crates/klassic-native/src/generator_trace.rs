@@ -111,6 +111,12 @@ impl<M: Machine> Emitter<M> {
     /// The message of a run-time error is written: list the calls around it and
     /// end the program.
     pub(super) fn emit_trace_and_exit(&mut self) {
+        // Calls that have no frame because the function is written out there.
+        for span in self.error_site.inlined_at.clone().into_iter().rev() {
+            if let Some(place) = self.source.place_of_call(span) {
+                self.emit_native_output(STDERR_FD, format!("  at {place}\n").as_bytes());
+            }
+        }
         let entry = match self.trace.entry {
             Some(entry) => entry,
             None => *self.trace.entry.insert(self.asm.new_label()),

@@ -111,8 +111,10 @@ otherwise.
 - **Targets:** Linux on arm64. Programs carry the names and lines that `gdb`,
   `lldb` and profilers need, on every system.
 
-- **Speed:** loops that only compute, without calls or new objects, keep their
+- **Speed:** loops that only compute, without new objects, keep their
   variables in registers. Loops over arrays run up to three times as fast.
+  Small functions called in such a loop are written out in it, which makes loops
+  over arrays with accessors such as `at(a, x, y)` up to ten times as fast.
   `sort`, `sortBy` and `sortWith` of lists take a tenth of the time, `distinct`,
   `indent` and `unlines` no longer a time that grows with the square of the size.
   `Map#fromLists(keys, values)`, `toMap`, `mapValues`, `filter` and `merge` of

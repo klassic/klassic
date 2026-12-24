@@ -1,0 +1,335 @@
+//! Calls written out in the loops that only compute.
+//!
+//! `generator_loops.rs` keeps the variables of a loop in registers as long as
+//! nothing in it calls anything. A call of a small function therefore becomes
+//! a block with the function's body, if the function can be known here and does
+//! not call itself:
+//!
+//! ```text
+//! f(a, x + 1)  =>  { val y = x + 1; `__inlined 0`(body of f, a, y) }
+//! ```
+//!
+//! The call around the body tells `survey_*` what the function declares about
+//! its parameters and its result, and a run-time error in there which call it
+//! belongs to, as if there were a frame.
+
+use std::collections::{HashMap, HashSet};
+
+use klassic_span::{Diagnostic, Span};
+use klassic_syntax::Expr;
+
+use super::generator_calls::global_key;
+use super::{Emitter, ValueType, is_closure_function};
+use crate::expr_walk::{children, free_names, make_names_unique};
+use crate::machine::Machine;
+
+/// Begins the name of the call around a body.
+const INLINED: &str = "__inlined ";
+
+/// Expressions a function may consist of.
+const LARGEST: usize = 120;
+/// Expressions that may be written out in one loop.
+const IN_ALL: usize = 1500;
+
+/// What is declared about a function whose body was written out.
+pub(super) struct Declared {
+    parameters: Vec<Option<ValueType>>,
+    result: Option<ValueType>,
+}
+
+struct Inliner {
+    /// Names that stand for something in the loop.
+    taken: HashSet<String>,
+    /// Those that do not come from the loop itself.
+    free: HashSet<String>,
+    /// Functions whose bodies are being written out.
+    around: Vec<String>,
+    room: usize,
+    found: bool,
+}
+
+struct Callee {
+    params: Vec<String>,
+    declared: Declared,
+    body: Expr,
+}
+
+fn size(expr: &Expr) -> usize {
+    1 + children(expr).into_iter().map(size).sum::<usize>()
+}
+
+/// Whether `expr` loops. Its loop is better off with the registers to itself,
+/// and next to it the call costs little.
+fn has_loop(expr: &Expr) -> bool {
+    matches!(expr, Expr::While { .. } | Expr::Foreach { .. })
+        || children(expr).into_iter().any(has_loop)
+}
+
+fn assigned(expr: &Expr, names: &mut HashSet<String>) {
+    if let Expr::Assign { name, .. } = expr {
+        names.insert(name.clone());
+    }
+    for child in children(expr) {
+        assigned(child, names);
+    }
+}
+
+fn replace(expr: &mut Expr, values: &HashMap<String, Expr>) {
+    if let Expr::Identifier { name, .. } = expr
+        && let Some(value) = values.get(name)
+    {
+        *expr = value.clone();
+        return;
+    }
+    expr.for_each_child_mut(&mut |child| replace(child, values));
+}
+
+/// The number, the body and the arguments of a call that was written out.
+pub(super) fn inlined_call(expr: &Expr) -> Option<(usize, &Expr, &[Expr])> {
+    let Expr::Call {
+        callee, arguments, ..
+    } = expr
+    else {
+        return None;
+    };
+    let Expr::Identifier { name, .. } = callee.as_ref() else {
+        return None;
+    };
+    let number = name.strip_prefix(INLINED)?.parse().ok()?;
+    let (body, arguments) = arguments.split_first()?;
+    Some((number, body, arguments))
+}
+
+impl<M: Machine> Emitter<M> {
+    /// The loop `expr` with the bodies of small functions in place of their
+    /// calls, if it has such calls.
+    pub(super) fn with_calls_inlined(&mut self, expr: &Expr) -> Option<Expr> {
+        let free = free_names(expr);
+        let mut inliner = Inliner {
+            taken: free.clone(),
+            free,
+            around: Vec::new(),
+            room: IN_ALL,
+            found: false,
+        };
+        let known = |name: &String| {
+            self.functions.iter().any(|(known, _)| known == name)
+                || self.generic_functions.iter().any(|f| f.name == *name)
+        };
+        if !inliner.free.iter().any(known) {
+            return None;
+        }
+        let mut copy = expr.clone();
+        make_names_unique(&mut copy, &HashMap::new(), &mut inliner.taken);
+        self.inline_calls(&mut copy, &mut inliner);
+        inliner.found.then_some(copy)
+    }
+
+    fn inline_calls(&mut self, expr: &mut Expr, inliner: &mut Inliner) {
+        expr.for_each_child_mut(&mut |child| self.inline_calls(child, inliner));
+        if let Some(body) = self.inline_call(expr, inliner) {
+            *expr = body;
+            inliner.found = true;
+        }
+    }
+
+    fn inline_call(&mut self, call: &Expr, inliner: &mut Inliner) -> Option<Expr> {
+        let Expr::Call {
+            callee,
+            arguments,
+            span,
+        } = call
+        else {
+            return None;
+        };
+        let Expr::Identifier { name, .. } = callee.as_ref() else {
+            return None;
+        };
+        if inliner.around.contains(name) || !self.is_function_here(name, inliner) {
+            return None;
+        }
+        let Callee {
+            params,
+            declared,
+            mut body,
+        } = self.callee(name, arguments.len(), *span)?;
+        let size = size(&body);
+        if size > LARGEST || size > inliner.room || has_loop(&body) {
+            return None;
+        }
+        let mut names = HashMap::new();
+        let mut assigns = HashSet::new();
+        assigned(&body, &mut assigns);
+        for name in free_names(&body) {
+            if params.contains(&name) {
+                continue;
+            }
+            if self.global_uses.is_global(&name) {
+                self.lookup_global(&name)?;
+                if assigns.contains(&name) {
+                    return None;
+                }
+                let key = global_key(&name);
+                names.insert(name, key);
+            } else if !self.is_function_here(&name, inliner) {
+                return None;
+            }
+        }
+        inliner.room -= size;
+
+        // An argument that is a variable or a literal can stand in the body
+        // itself, unless another one changes the variable first.
+        let mut changed = HashSet::new();
+        for argument in arguments {
+            assigned(argument, &mut changed);
+        }
+        let mut literals = HashMap::new();
+        let mut block = Vec::new();
+        let mut values = Vec::new();
+        for (param, argument) in params.iter().zip(arguments) {
+            let mut unique = param.clone();
+            let mut copy = 2;
+            while !inliner.taken.insert(unique.clone()) {
+                unique = format!("{param}__{copy}");
+                copy += 1;
+            }
+            match argument {
+                Expr::Identifier { name, .. } if !changed.contains(name) => {
+                    names.insert(param.clone(), name.clone());
+                    values.push(argument.clone());
+                    continue;
+                }
+                Expr::Int { .. } | Expr::Double { .. } | Expr::Bool { .. } => {
+                    literals.insert(unique.clone(), argument.clone());
+                    values.push(argument.clone());
+                }
+                _ => {
+                    block.push(crate::en_vardecl(&unique, argument.clone(), *span));
+                    values.push(crate::en_ident(&unique, *span));
+                }
+            }
+            names.insert(param.clone(), unique);
+        }
+        make_names_unique(&mut body, &names, &mut inliner.taken);
+        if !literals.is_empty() {
+            replace(&mut body, &literals);
+        }
+        inliner.around.push(name.clone());
+        self.inline_calls(&mut body, inliner);
+        inliner.around.pop();
+
+        let number = self.inlined.len();
+        self.inlined.push(declared);
+        let mut inlined = vec![body];
+        inlined.extend(values);
+        let inlined = crate::en_call(&format!("{INLINED}{number}"), inlined, *span);
+        if block.is_empty() {
+            return Some(inlined);
+        }
+        block.push(inlined);
+        Some(crate::en_block(block, *span))
+    }
+
+    /// Whether `name` means the same here as at the top of the program, where
+    /// it is no variable.
+    fn is_function_here(&self, name: &str, inliner: &Inliner) -> bool {
+        (!inliner.taken.contains(name) || inliner.free.contains(name))
+            && self.lookup(name).is_none()
+            && self.lookup_lambda(name).is_none()
+            && self.lookup_alias(name).is_none()
+    }
+
+    /// The only function a call of `name` can mean.
+    fn callee(&mut self, name: &str, arguments: usize, span: Span) -> Option<Callee> {
+        if is_closure_function(name) {
+            return None;
+        }
+        let mut concrete = self.functions.iter().filter(|(known, _)| known == name);
+        let mut generic = self.generic_functions.iter().filter(|f| f.name == name);
+        match (concrete.next(), generic.next()) {
+            (Some((_, info)), None) => {
+                let is_plain = concrete.next().is_none()
+                    && info.params.len() == arguments
+                    && info.lambda_params.is_empty()
+                    && info.dict_params.is_empty()
+                    && info.capture_params.is_empty();
+                is_plain.then(|| Callee {
+                    params: info.params.iter().map(|(name, _)| name.clone()).collect(),
+                    declared: Declared {
+                        parameters: info.params.iter().map(|(_, ty)| Some(*ty)).collect(),
+                        result: Some(info.ret),
+                    },
+                    body: info.body.clone(),
+                })
+            }
+            (None, Some(function)) => {
+                if generic.next().is_some() || function.params.len() != arguments {
+                    return None;
+                }
+                let function = function.clone();
+                let parameters = function
+                    .param_annotations
+                    .iter()
+                    .map(|annotation| self.annotation_type(annotation.as_ref()?, span).ok())
+                    .chain(std::iter::repeat(None))
+                    .take(arguments)
+                    .collect();
+                Some(Callee {
+                    params: function.params,
+                    declared: Declared {
+                        parameters,
+                        result: function.declared_return,
+                    },
+                    body: function.body,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the arguments of a call that was written out have the types the
+    /// function declares, given those of the variables in the loop.
+    pub(super) fn arguments_fit(
+        &mut self,
+        number: usize,
+        arguments: &[Expr],
+        types: &mut Vec<(String, ValueType)>,
+    ) -> bool {
+        (0..arguments.len()).all(|position| {
+            let actual = self.static_type_under(&arguments[position], types, 0);
+            match (actual, self.inlined[number].parameters[position]) {
+                (Some(actual), Some(declared)) => {
+                    actual == declared
+                        || self.array_element(actual).is_some()
+                            && self.array_element(actual) == self.array_element(declared)
+                }
+                (actual, None) => actual.is_some(),
+                (None, _) => false,
+            }
+        })
+    }
+
+    pub(super) fn result_fits(
+        &mut self,
+        number: usize,
+        body: &Expr,
+        types: &mut Vec<(String, ValueType)>,
+    ) -> bool {
+        match self.inlined[number].result {
+            Some(declared) => self.static_type_under(body, types, 0) == Some(declared),
+            None => true,
+        }
+    }
+
+    /// The body of a function in place of its call at `span`.
+    pub(super) fn emit_inlined(
+        &mut self,
+        body: &Expr,
+        span: Span,
+    ) -> Result<ValueType, Diagnostic> {
+        self.inlined_at.push(span);
+        let value = self.expression(body);
+        self.inlined_at.pop();
+        value
+    }
+}
