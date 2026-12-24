@@ -1,5 +1,10 @@
 # Databases
 
+There are two modules: `std.postgres` for a PostgreSQL server, and
+[`std.sqlite`](#sqlite) for a database in a file.
+
+## PostgreSQL
+
 `std.postgres` speaks the protocol of PostgreSQL itself. Nothing has to be
 installed beside the program, on any system.
 
@@ -35,7 +40,7 @@ for `null`; `isNull(name)` asks for it, and `get(name)` is the text or `null`.
 [`std.decimal`](stdlib-modules.md#stddecimal) calculates with exactly. A value
 for a `bytea` is made by `pgBytes(bytes)`.
 
-## Errors
+### Errors
 
 A statement that fails stops the program unless `attempt` receives the error. The
 SQLSTATE tells one kind from another:
@@ -55,7 +60,7 @@ attempt(() => db.execute("insert into customers(id) values (1)")) match {
 failed and the function goes on regardless, the server cannot commit any more,
 and `transaction` fails as well.
 
-## Several threads
+### Several threads
 
 One connection does one thing at a time; a second thread that uses it meanwhile
 gets an error, and so does a statement inside `each`. A server keeps a pool:
@@ -70,7 +75,7 @@ val count = pool.use((db) => db.query("select count(*) as n from customers")[0].
 `use` waits while all connections are taken. It opens them when they are needed
 and replaces those that broke. A transaction that was left open is not passed on.
 
-## The address
+### The address
 
 `postgres://user:password@host:port/database`, with `%40` for an `@` in the
 password and so on. The port is 5432 and the database that of the user's name if
@@ -88,3 +93,54 @@ A server can ask for the password by SCRAM-SHA-256, MD5 or in plain text.
 Certificates of clients, `COPY` and `LISTEN` are not supported. A password with
 characters that are not ASCII is sent as it is, without the normal form that
 SCRAM asks for.
+
+## SQLite
+
+`std.sqlite` keeps a database in a file, for a program that has its data to
+itself. It uses the SQLite that comes with Windows and macOS. On Linux it needs
+`libsqlite3.so.0`, the package `libsqlite3-0` or `sqlite`, which most systems
+have.
+
+```kl,norun
+import std.sqlite
+
+val db = openSqlite("shop.db")
+db.script("create table if not exists customers(id integer primary key, name text not null, age integer)")
+db.execute("insert into customers(name, age) values (?, ?)", [SqlText("Aoi"), SqlInt(31)])
+foreach(row in db.query("select id, name from customers where age > ?", [SqlInt(30)])) {
+  println("#{row.long("id")} #{row.text("name")}")
+}
+db.close()
+```
+
+`openSqlite` makes the file if there is none; with `readOnly = true` it has to be
+there. `":memory:"` is a database that lasts until it is closed.
+
+SQLite has types for values rather than for columns, and a text never equals a
+number, so each value says what it is: `SqlText(s)`, `SqlInt(n)`, `SqlDouble(x)`,
+`SqlBytes(bytes)` or `SqlNull`. The first `?` stands for the first of them, and so
+on.
+
+| | |
+|---|---|
+| `db.query(sql, values)` | The rows, as a list. |
+| `db.each(sql, values, f)` | Give each row to `f` without keeping them, for large results. |
+| `db.execute(sql, values)` | How many rows the statement changed. |
+| `db.script(sql)` | Run any number of statements without values. |
+| `db.transaction(() => ...)` | The value of the function, whose statements count all together or, if it fails, not at all. |
+| `db.lastId()` | The `integer primary key` of the row inserted last. |
+| `db.errorCode()` | The extended result code of the last statement, such as 2067 for a value that had to be unique, or 0 if it did not fail. |
+| `db.timeout(millis)` | For how long a statement waits while another program writes; 5 seconds at first. |
+| `db.close()`, `db.isClosed()` | |
+
+A row answers `text`, `int`, `long`, `double`, `boolean` (1 and 0) and `bytes` for
+the name of a column. These fail for null and for a value of another kind;
+`isNull(name)` asks for null, and `get(name)` answers the `SqliteValue`, whatever it
+is.
+
+Each statement outside a transaction waits until it is safely on the disk, so
+many changes in one `transaction` take a fraction of the time. References between
+tables are checked, which SQLite by itself leaves out.
+
+As with every [library of the system](../native/foreign-functions.md#threads),
+only the main thread can use it, and a program for Linux is dynamically linked.

@@ -1,0 +1,88 @@
+import std.list
+import std.sqlite
+import std.result
+import std.bytes
+val db = openSqlite(":memory:")
+db.script("""
+create table customers(id integer primary key, name text not null unique, age integer, score real, photo blob);
+-- a comment; with a semicolon
+create table orders(id integer primary key, customer integer not null references customers(id));
+""")
+println(db.execute("insert into customers(name, age, score, photo) values (?, ?, ?, ?)", [SqlText("葵"), SqlInt(31), SqlDouble(1.5), SqlBytes(Array#fromList([0BY 255BY 7BY]))]))
+println(db.lastId())
+println(db.execute("insert into customers(name) values (?), (?)", [SqlText("it's; drop"), SqlText("")]))
+println(db.execute("create index i on customers(age)"))
+foreach(row in db.query("select *, age * 2 as twice from customers order by id")) {
+  println(row.columns())
+  println((row.text("name"), row.isNull("age")))
+  println(row.get("twice"))
+}
+val first = db.query("select * from customers where age * 2 > ? limit ?", [SqlInt(60), SqlInt(1)])[0]
+println(first.int("age") + 1)
+println(first.long("id"))
+println(first.double("score"))
+println(first.double("age"))
+println(first.bytes("photo"))
+println(attempt(() => first.text("age")))
+println(attempt(() => first.text("agee")))
+println(attempt(() => db.execute("insert into customers(name) values ('葵')")))
+println(db.errorCode())
+println(attempt(() => db.execute("insert into orders(customer) values (99)")))
+println(db.errorCode())
+println(attempt(() => db.query("selct 1")))
+println(attempt(() => db.query("select 1; select 2")))
+println(attempt(() => db.query("select 1; selct 2")))
+println(db.query("select 1 as a; -- done").size())
+println(attempt(() => db.query(" -- nothing")))
+println(attempt(() => db.query("select ?")))
+println(attempt(() => db.transaction(() => {
+  db.execute("delete from customers")
+  assert(db.query("select * from customers") == [])
+  fail("changed my mind")
+})))
+println(db.query("select count(*) as n from customers")[0].int("n"))
+println(db.transaction(() => db.execute("update customers set age = 1")))
+println(attempt(() => db.transaction(() => db.transaction(() => 1))))
+println(attempt(() => db.script("create table a(b); selct; create table c(d)")))
+mutable sum = 0L
+db.each("with recursive n(x) as (select 1 union all select x + 1 from n where x < 100000) select x from n", [], (row) => { sum = sum + row.long("x") })
+println(sum)
+println(attempt(() => db.each("select 1 as a union all select 2", [], (row) => fail("stop"))))
+val zero = "a" + rawText(Array#fromList([0BY])) + "b"
+println(db.query("select ? as z", [SqlText(zero)])[0].text("z") == zero)
+val big = "0123456789".repeat(300000)
+println(db.query("select ? as z", [SqlText(big)])[0].text("z") == big)
+println(db.query("select x'' as e")[0].bytes("e").size())
+println(db.query("select ? as e", [SqlBytes(Array#empty())])[0].get("e"))
+println(db.query("select ? as e", [SqlInt(-9223372036854775807L)])[0].long("e"))
+db.close()
+db.close()
+println(db.isClosed())
+println(attempt(() => db.query("select 1")))
+println(attempt(() => openSqlite("not-there.db", readOnly = true)))
+
+// What was written stays in the file, and one that writes keeps others out.
+val path = head(args())
+val shop = openSqlite(path)
+shop.script("create table items(id integer primary key, name text)")
+shop.transaction(() => {
+  mutable i = 0
+  while(i < 1000) {
+    shop.execute("insert into items(name) values (?)", [SqlText("item #{i}")])
+    i = i + 1
+  }
+})
+val reader = openSqlite(path, readOnly = true)
+println(reader.query("select count(*) as n, max(name) as last from items").map((r) => (r.int("n"), r.text("last"))))
+println(attempt(() => reader.execute("delete from items")))
+val other = openSqlite(path)
+other.timeout(20)
+shop.transaction(() => {
+  println(attempt(() => other.execute("delete from items")))
+  println(other.errorCode())
+  println(reader.transaction(() => reader.query("select id from items where id = 7")[0].long("id")))
+})
+println(other.execute("delete from items where id > ?", [SqlInt(10)]))
+shop.close()
+reader.close()
+other.close()
