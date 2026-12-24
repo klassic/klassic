@@ -41,6 +41,29 @@ supported subset to machine code and writes the executable.
 `klassic file.kl` and `klassic -e` do the same for the host and run the
 result immediately.
 
+## Programs with windows
+
+A program that uses [`std.gui`](../reference/gui.md) is better off without a
+console:
+
+```bash
+klassic build --icon notes.png notes.kl -o Notes
+```
+
+- On Windows, `--windowed` makes a `.exe` that opens no console window when it is
+  started from the desktop. `println` goes nowhere then.
+- On macOS it makes the application `Notes.app` around the executable.
+- On Linux it changes nothing.
+
+`--icon` implies `--windowed` and takes a square PNG picture, best of 256 by 256
+pixels or more, which Windows and macOS show as the icon of the program. What is
+written depends on `--target`, not on where it is built.
+
+A macOS application is signed ad hoc, which is enough for the Mac it was built on.
+One that others download needs a signature with a Developer ID and notarization
+by Apple, or they have to allow it in the system settings. On Linux, a menu entry
+is a `.desktop` file, which the package of the program brings along.
+
 ## Building again
 
 Klassic keeps what it built. `klassic program.kl`, `build`, `check` and `test`

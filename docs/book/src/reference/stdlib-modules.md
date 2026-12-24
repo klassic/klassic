@@ -110,7 +110,7 @@ uses one prints a warning naming the replacement:
 ## std.array
 
 More for [mutable arrays](../tour/collections.md#arrays). What changes an array
-changes it in place and returns nothing.
+changes it in place and returns nothing, except for `removeAt`.
 
 | Member | Behaviour |
 | --- | --- |
@@ -119,6 +119,8 @@ changes it in place and returns nothing.
 | `a.foldLeft(init, f)` | As for lists |
 | `a.sort()` | Sort `Int`s, `Double`s or `String`s, ascending |
 | `a.sortBy(key)`, `a.sortWith(before)` | Sort by `key(x)`, or by `before(x, y)`; equal elements keep their order |
+| `a.insertAt(i, v)`, `a.removeAt(i)` | Put a value in front of the one at `i`, or take that one out, which is the result |
+| `a.clear()` | Take everything out |
 | `a.reverse()`, `a.swap(i, j)`, `a.fill(v)` | Self-explanatory |
 | `a.join(separator)` | The strings of an `Array<String>` in one |
 
@@ -152,9 +154,11 @@ println("hello".dropChars(2))             // llo
 println("hello".sliceFromTo(1, 4))        // ell
 ```
 
-`substring` and `at` count characters from the start of the text, so
-their cost grows with the position. Code that scans a long text should go
-by its UTF-8 bytes, which cost the same anywhere: `byteLength()`,
+`substring`, `at` and `text[i]` count characters from the start of the text or
+from the place that was last read, whichever is nearer, so that going through a
+text by places is cheap, but jumping about in a long one is not (and neither is
+any of it in a program with threads or with `--gc=legacy`). The UTF-8 bytes of a
+text cost the same anywhere: `byteLength()`,
 `byteAt(i)`, `byteSlice(start, end)`, `byteIndexOf(needle)` and
 `byteLastIndexOf(needle)`. `byteSlice` refuses to cut a character in two. `codePoint()` is the Unicode code point of the first character, `chars()` a list of all, and `fromCodePoint(n)` the character with a Unicode
 number.
@@ -914,9 +918,7 @@ All stdlib modules compile natively: `import std.<X>` splices
 the module's declarations into the translation unit (selective, bulk,
 and aliased imports all work), so `std.list`, `std.string`,
 `std.math`, `std.option`, `std.result`, `std.time`, `std.json`, and
-the rest run natively. Some examples on this page use functions the
-native compiler cannot build yet; the test suite tracks them as known
-gaps.
+the rest run natively.
 
 ## std.regex
 

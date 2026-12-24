@@ -36,7 +36,13 @@ macro_rules! gui_source {
     ($backend:literal) => {
         concat!(
             "module std.gui\n",
-            include_str!("../../../stdlib/std/gui/common.kl"),
+            include_str!("../../../stdlib/std/gui/core.kl"),
+            include_str!("../../../stdlib/std/gui/layout.kl"),
+            include_str!("../../../stdlib/std/gui/looks.kl"),
+            include_str!("../../../stdlib/std/gui/widgets.kl"),
+            include_str!("../../../stdlib/std/gui/data.kl"),
+            include_str!("../../../stdlib/std/gui/drawing.kl"),
+            include_str!("../../../stdlib/std/gui/dialogs.kl"),
             include_str!(concat!("../../../stdlib/std/gui/", $backend))
         )
     };

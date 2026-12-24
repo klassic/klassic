@@ -82,7 +82,6 @@ and produces identical output.
 
 ## Stdlib usage
 
-The v0.2 standard library uses extension methods to expose
-ergonomic dot-call surfaces alongside the existing function-style
-prelude. See
+The standard library uses extension methods, so that most of its
+functions can also be called with a dot. See
 [Standard Library Modules](./stdlib-modules.md) for the full list.

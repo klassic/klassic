@@ -1,17 +1,16 @@
-import std.gui.{window, column, row, label, button, textField, checkbox, slider, setText, setEnabled, close, run}
+// The smallest useful window: a text, two buttons and a variable.
+import std.gui
 
-val win = window("Klassic GUI", 360, 240)
-val col = column(win)
-val greeting = label(col, "Hello, world")
-val name = textField(col, "world", (text) => setText(greeting, "Hello, #{text}"))
+val win = window("Counter", 280)
 mutable count = 0
-val counter = label(col, "Clicked 0 times")
-val bar = row(col)
-val more = button(bar, "Click me", () => {
-  count += 1
-  setText(counter, "Clicked #{count} times")
-})
-val quit = button(bar, "Close", () => close(win))
-val enabled = checkbox(col, "Button enabled", true, (on) => setEnabled(more, on))
-val level = slider(col, 0, 100, 40, (value) => setText(greeting, "Level #{value}"))
+val shown = label(win, "0").font(32, true).align("center")
+val buttons = row(win).align("center")
+button(buttons, "Less", () => change(-1)).minWidth(90)
+button(buttons, "More", () => change(1)).minWidth(90).primary()
+
+def change(by: Int): Unit = {
+  count += by
+  shown.setText("#{count}")
+}
+
 run()

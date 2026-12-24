@@ -50,3 +50,8 @@ v1+v3+v3+v5+v7+v9
 []
 [(1, a), (2, b)]
 true
+[a, b, c, d, e]
+b
+e
+[a, c, d]
+true

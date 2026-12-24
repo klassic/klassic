@@ -22,3 +22,9 @@ def klassicArrayList(array, size: Int, rest: Ref): Ref =
 
 def klassicArrayRange(at: Int, size: Int): Ref =
   __ref("index #{at} is out of range for an array of size #{size}")
+
+// What a failure says about a text that is not a number.
+def klassicUnread(before: String, text: String, behind: String): Ref = {
+  val shown = replaceAll(if(length(text) > 60) "#{substring(text, 0, 60)}..." else text, "\n", "\\n")
+  __ref("#{before}\"#{shown}\"#{behind}")
+}

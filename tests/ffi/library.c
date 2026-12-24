@@ -47,3 +47,7 @@ API int32_t with_text(const char *text, int32_t (*f)(int32_t), const char *more)
 static int32_t (*kept)(int32_t);
 API void keep(int32_t (*f)(int32_t)) { kept = f; }
 API int32_t call_kept(int32_t x) { return kept(x); }
+// Functions that are found at run time.
+API void *address_of(int which) {
+  void *all[] = { (void *)line_turn, (void *)many, (void *)sum_of, (void *)call_kept, (void *)small_next, (void *)half };
+  return all[which]; }

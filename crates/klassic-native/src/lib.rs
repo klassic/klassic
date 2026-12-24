@@ -1,3 +1,4 @@
+pub mod application;
 pub mod gc_abi;
 #[cfg(test)]
 mod gc_atomic_tests;
@@ -13,6 +14,8 @@ mod gc_store_fast_tests;
 mod gc_test_program;
 #[cfg(test)]
 mod gc_windows_tests;
+
+pub mod icon;
 
 use klassic_span::collections::{HashMap, HashSet};
 use std::cell::RefCell;
@@ -626,6 +629,7 @@ mod gc_layout;
 mod gc_options;
 mod gc_shape;
 mod inspect;
+mod late_bindings;
 mod legacy_gc;
 mod lints;
 mod local_functions;
@@ -736,11 +740,9 @@ fn bundle(
     }
     // Builtins with no hand-emitted lowering, written in Klassic instead.
     bundled.push_str(builtin_helpers::HELPERS);
-    if builtin_helpers::uses_math(user_text)
-        || user_modules
-            .iter()
-            .any(|module| builtin_helpers::uses_math(&module.source))
-    {
+    let needs_math =
+        |text: &str| builtin_helpers::uses_math(text) || builtin_helpers::imports_math(text);
+    if needs_math(user_text) || user_modules.iter().any(|module| needs_math(&module.source)) {
         bundled.push_str(builtin_helpers::MATH_HELPERS);
     }
     if builtin_helpers::uses_matches(user_text)
@@ -1213,6 +1215,12 @@ fn compile_new_program(
     let mut checked = CheckedProgram::check_written(expr).map_err(|failed| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), failed.1)
     })?;
+    // What it cannot say in other words is left to the generator to refuse.
+    if let Some(shared) = late_bindings::share_late(checked.expr())
+        && let Ok(again) = CheckedProgram::check_written(shared)
+    {
+        checked = again;
+    }
     reachable::keep_reachable(&mut checked, prelude_offset);
     // Recursive generic functions get one monomorphic copy per concrete use;
     // the backends cannot expand them at each call site. The sized numeric

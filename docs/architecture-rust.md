@@ -274,10 +274,35 @@ A function passed to C is a stub (`emit_passed_function`) that saves the
 registers of C, ends the state in which the thread is away and calls the
 function value, which the foreign call keeps rooted while it runs.
 
-The callbacks of a user interface are kept by the library, so they are stubs of
-another kind, which append four words to a queue that the program reads
-(`__eventCallback`, `__messageCallback`); `__handler` turns any `() => Unit` into one type that can be
-stored for it.
+The callbacks of a user interface are kept by the library. `__lasting(signature,
+f)` makes a stub of the same kind for each place in the program that calls it,
+whose function value stays rooted in the frame of the main program. An `extern`
+without a library calls an address, which is how window procedures, methods of
+COM objects and messages to Objective-C objects of any signature are called.
+`__handler` turns any `() => Unit` into one type that can be stored.
+
+## Windows and widgets
+
+`stdlib/std/gui/` is one module: `core.kl` (every widget is a row of numbers and
+texts), `layout.kl`, `looks.kl` (themes and tones), `widgets.kl`, `data.kl`
+(lists, tables, trees), `drawing.kl` and `dialogs.kl`, followed by the backend of
+the target, `gtk.kl`, `win32.kl` or `appkit.kl`, which defines the `backend...`
+functions that the others call. Sizes and places are computed in Klassic, the
+same way for all; a backend only measures and moves. What the system reports is
+queued and given to the handlers by `step`, so a handler never runs inside a call
+of the system.
+
+`icon.rs` reads and scales the PNG picture of `--icon`, and `application.rs` puts
+it into the resources of a PE file (`pe.rs`) or into the bundle of a macOS
+application.
+
+## Variables made later
+
+Top-level functions may use variables that are declared further down. A function
+value takes along the variables it reads, so one that is made before such a
+variable, like the handler of a button, would miss it. `late_bindings.rs` moves
+these variables into arrays that exist from the start; reading one too early is a
+run-time error.
 
 ## Sockets
 
