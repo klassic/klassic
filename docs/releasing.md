@@ -25,7 +25,8 @@ Releases are fully automated by `.github/workflows/release.yml`.
    ```
 
    The workflow stops at once if the tag is not the version in `Cargo.toml`, or
-   if the release notes are missing.
+   if the release notes are missing. A job that never got a runner, as happens
+   with macOS, can be run again; the release waits for it.
 4. When the release is there, bring Homebrew and Scoop up to date, in a pull
    request:
 
