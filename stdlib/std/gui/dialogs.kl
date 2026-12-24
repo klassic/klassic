@@ -80,6 +80,17 @@ def confirm(window: Widget, message: String, detail: String = "", yes: String = 
 def confirmDanger(window: Widget, message: String, detail: String = "", yes: String = "OK", no: String = ""): Boolean =
   guiTell(window, message, detail, "warning", "danger", yes, if(no == "") guiSay("Cancel", "キャンセル") else no)
 
+// The error of a handler, where nobody reads standard error.
+private def guiShowFailure(message: String): Unit = {
+  mutable owner = guiInts.size() - 1
+  while(owner >= 0 && !(guiKind(owner) == guiWindowKind && guiAlive(owner) && guiInts[owner][pStyle] == 0)) {
+    owner -= 1
+  }
+  if(owner < 0 || guiScripted() || !guiAsk(owner, guiSay("Something went wrong", "問題が発生しました"), message, "warning", "warning", guiSay("Continue", "続ける"), guiSay("Quit", "終了"))) {
+    guiQuitting = true
+  }
+}
+
 // Ask for a line of text, which begins as `text`.
 def prompt(window: Widget, question: String, text: String = ""): Option<String> = {
   guiCheckKind(window, guiWindowKind, "a window")

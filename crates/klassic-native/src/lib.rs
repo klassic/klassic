@@ -1,3 +1,4 @@
+pub mod application;
 pub mod gc_abi;
 #[cfg(test)]
 mod gc_atomic_tests;
@@ -13,6 +14,8 @@ mod gc_store_fast_tests;
 mod gc_test_program;
 #[cfg(test)]
 mod gc_windows_tests;
+
+pub mod icon;
 
 use klassic_span::collections::{HashMap, HashSet};
 use std::cell::RefCell;

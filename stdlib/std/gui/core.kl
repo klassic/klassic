@@ -10,6 +10,8 @@
 // target system, in this order, are one module. What a system has to provide
 // is named `backend...`; everything else is the same on all of them.
 
+import std.concurrent.{task}
+
 record Widget { id: Int }
 
 // ---- what a widget is
@@ -255,6 +257,35 @@ private def guiRaise(id: Int, act: Int): Unit = if(guiMuted == 0 && guiInts[id][
   guiRaisedActs.push(act)
 }
 
+// What the program does about errors in its handlers: nothing, or one function.
+private val guiFailed: Array<(String) => Unit> = Array#empty()
+// 1 if a message on standard error would be seen, 0 if not, -1 before that was
+// asked.
+private mutable guiHeard = -1
+
+// Run a handler. An error in it ends the program with a message on standard
+// error, as errors do, unless nobody would see that or the program wants to
+// know.
+private def guiRunHandler(handler: () => Unit): Unit = {
+  if(guiHeard < 0) {
+    guiHeard = guiOne(backendIsHeard())
+  }
+  if(guiFailed.size() == 0 && guiHeard == 1) {
+    handler()
+  } else {
+    val muted = guiMuted
+    val message = __attempt(handler)
+    if(message != "") {
+      guiMuted = muted
+      if(guiFailed.size() > 0) {
+        guiFailed[0](message)
+      } else {
+        guiShowFailure(message)
+      }
+    }
+  }
+}
+
 private def guiWaiting(): Boolean = guiRaisedAt < guiRaisedIds.size()
 
 // Run the handler of everything that was noted. A handler may itself step, so
@@ -270,7 +301,7 @@ private def guiDeliver(): Unit = {
       if(guiKind(id) == guiTimerKind && guiInts[id][pFlag] == 0) {
         guiForget(id)
       }
-      handler()
+      guiRunHandler(handler)
     } else if(act == aMouse) {
       guiNextMouse()
       ()

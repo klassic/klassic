@@ -1,0 +1,18 @@
+import std.gui
+import std.list.{range}
+val w = window("Failures", 420, 260)
+val out = label(w, "waiting")
+mutable ticks = 0
+val t = label(w, "0")
+every(w, 50, () => { ticks += 1; setText(t, "#{ticks}") })
+button(w, "Fail", () => { val xs = [1]; println(xs[4]) })
+button(w, "Work", () => inBackground(w, () => {
+  mutable s = 0L
+  mutable i = 0
+  while(i < 200000) { s += long(size(range(0, 1000).map((x) => x + i))); i += 100 }
+  s
+}, (n) => setText(out, "sum #{n}")))
+button(w, "Bad work", () => inBackground(w, () => { val xs = [1]; xs[7] }, (n) => setText(out, "x #{n}")))
+if(size(CommandLine#args()) > 0) onFailure((m) => setText(out, "told: " + m))
+run()
+println("ended")

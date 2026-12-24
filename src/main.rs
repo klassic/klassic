@@ -41,8 +41,11 @@ use std::process::ExitCode;
 
 use cache::{Cache, Wanted};
 use cli::{
-    ExecutionConfig, ParsedCommand, RunAction, parse_command_line, render_command_line_error,
+    ExecutionConfig, ParsedCommand, ProgramKind, RunAction, parse_command_line,
+    render_command_line_error,
 };
+use klassic_native::application::{macos_application, windows_application};
+use klassic_native::icon::Icon;
 use klassic_native::{
     GcLargePages, GenerationalBackendConfig, NativeCompilerConfig, NativeTarget, REPL_SOURCE,
     UserModuleSource, compile_program, compile_source_with_prelude_and_modules_for_target,
@@ -61,6 +64,56 @@ fn write_executable_output(output: &Path, bytes: &[u8]) -> Result<(), u8> {
         return Err(1);
     }
     Ok(())
+}
+
+/// A program with windows, in the form that the system of `target` wants.
+fn write_application(
+    output: &Path,
+    bytes: Vec<u8>,
+    icon: Option<&Path>,
+    target: NativeTarget,
+) -> Result<(), u8> {
+    let icon = match icon {
+        Some(path) => {
+            let read = fs::read(path).map_err(|error| error.to_string());
+            let icon = read.and_then(|bytes| Icon::read(&bytes));
+            Some(icon.map_err(|error| report(format!("the icon {}: {error}", path.display())))?)
+        }
+        None => None,
+    };
+    match target {
+        NativeTarget::WindowsX86_64 => {
+            write_executable_output(output, &windows_application(bytes, icon.as_ref()))
+        }
+        NativeTarget::MacosAarch64 => {
+            let mut bundle = output.to_path_buf();
+            if output.extension().is_none_or(|ending| ending != "app") {
+                bundle.as_mut_os_string().push(".app");
+            }
+            let name = bundle.file_stem().unwrap_or_default().to_string_lossy();
+            let files = macos_application(&name, bytes, icon.as_ref());
+            for (at, (file, bytes)) in files.into_iter().enumerate() {
+                let path = bundle.join(file);
+                let directory = path.parent().unwrap_or(&bundle);
+                fs::create_dir_all(directory)
+                    .map_err(|error| report(format!("{}: {error}", directory.display())))?;
+                if at == 0 {
+                    // The system remembers the signature of a file that ran;
+                    // a new file is judged anew.
+                    let _ = fs::remove_file(&path);
+                    write_executable_output(&path, &bytes)?;
+                } else {
+                    fs::write(&path, bytes)
+                        .map_err(|error| report(format!("{}: {error}", path.display())))?;
+                }
+            }
+            Ok(())
+        }
+        // Desktops on Linux read icons from files beside the program.
+        NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64 => {
+            write_executable_output(output, &bytes)
+        }
+    }
 }
 
 /// The standard prelude is bundled into the compiler at build time. It is
@@ -207,8 +260,12 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         print_final_value: false,
     };
     let action = match command.action {
-        RunAction::BuildProject { output } => {
+        RunAction::BuildProject { output, kind } => {
             let program = main_program()?;
+            let kind = match kind {
+                ProgramKind::Console => program.kind,
+                kind => kind,
+            };
             let output = match output {
                 Some(output) => output,
                 None => {
@@ -228,6 +285,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             RunAction::BuildFile {
                 input: program.source,
                 output,
+                kind,
             }
         }
         RunAction::RunProject => RunAction::EvaluateFile(main_program()?.source),
@@ -237,7 +295,11 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         RunAction::BuildProject { .. } | RunAction::RunProject => {
             unreachable!("the program of the project has been looked up")
         }
-        RunAction::BuildFile { input, output } => {
+        RunAction::BuildFile {
+            input,
+            output,
+            kind,
+        } => {
             let text = read_program(&input)?;
             // The default target is the detected host (macOS arm64 ->
             // the direct Mach-O backend, Linux x86_64 -> direct ELF);
@@ -258,7 +320,12 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 native_config(target),
             )
             .report()?;
-            write_executable_output(&output, &bytes)
+            match kind {
+                ProgramKind::Console => write_executable_output(&output, &bytes),
+                ProgramKind::Windowed { icon } => {
+                    write_application(&output, bytes, icon.as_deref(), target)
+                }
+            }
         }
         RunAction::EvaluateExpression(expression) => {
             let target = run_target(&command.config)?;

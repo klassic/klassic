@@ -5,6 +5,7 @@
 extern "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit" def applicationLoad(): Int = "NSApplicationLoad"
 extern "/usr/lib/libSystem.B.dylib" def calloc(count: Long, bytes: Long): Long = "calloc"
 extern "/usr/lib/libSystem.B.dylib" def free(room: Long): Unit = "free"
+extern "/usr/lib/libSystem.B.dylib" def isTerminal(file: Int): Int = "isatty"
 extern "/usr/lib/libobjc.A.dylib" def objcClass(name: String): Long = "objc_getClass"
 extern "/usr/lib/libobjc.A.dylib" def selector(name: String): Long = "sel_registerName"
 extern "/usr/lib/libobjc.A.dylib" def allocateClass(superclass: Long, name: String, extra: Long): Long = "objc_allocateClassPair"
@@ -271,6 +272,10 @@ private def guiCursors(id: Int, view: Long): Unit = if(id >= 0 && guiAlive(id)) 
 }
 
 private def backendDark(): Boolean = guiUtf8(sendA(guiGet(objcClass("NSUserDefaults"), "standardUserDefaults"), selector("stringForKey:"), guiString("AppleInterfaceStyle"))) == "Dark"
+
+// Whether somebody sees what the program writes to standard error. For a bundle
+// that Finder opens nobody does.
+private def backendIsHeard(): Boolean = guiGet(guiGet(objcClass("NSBundle"), "mainBundle"), "bundleIdentifier") == 0L || isTerminal(2) == 1
 
 private def backendLanguage(): String = substring(guiUtf8(sendA(guiGet(objcClass("NSLocale"), "preferredLanguages"), selector("firstObject"), 0L)) + "  ", 0, 2)
 

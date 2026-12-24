@@ -739,6 +739,20 @@ def after(window: Widget, millis: Int, handler: () => Unit): Widget = guiTimer(w
 // Run `handler` every `millis` milliseconds while the window is open.
 def every(window: Widget, millis: Int, handler: () => Unit): Widget = guiTimer(window, millis, true, handler)
 
+// Compute `work()` on another thread while the program goes on, then call `done`
+// with the value, unless the window has been closed. `work` cannot use widgets.
+// An error in it is one of the handler.
+def inBackground(window: Widget, work: () => 'a, done: ('a) => Unit): Unit = {
+  val running = task(work)
+  val timers: Array<Widget> = Array#empty()
+  timers.push(every(window, 15, () => {
+    if(running.isDone()) {
+      stop(timers[0])
+      done(running.await())
+    }
+  }))
+}
+
 def stop(timer: Widget): Unit = {
   val id = timer.id
   if(guiAlive(id)) {
@@ -901,6 +915,16 @@ def step(wait: Boolean): Unit = {
 // Make `run` return once the handler that calls this is done.
 def quit(): Unit = {
   guiQuitting = true
+}
+
+// Call `handler` with the message of a run-time error in a handler, and go on.
+// Without this such an error ends the program; one that is not run from a
+// terminal shows the message and lets the user choose.
+def onFailure(handler: (String) => Unit): Unit = {
+  if(guiFailed.size() > 0) {
+    guiFailed.pop()
+  }
+  guiFailed.push(handler)
 }
 
 // Show every window and deliver events until all windows are closed or

@@ -2,9 +2,6 @@ name: gui-look
 on:
   push:
     branches: [claude/project-thread-9pakq2]
-concurrency:
-  group: gui-look
-  cancel-in-progress: true
 jobs:
   windows:
     runs-on: windows-latest
@@ -37,5 +34,8 @@ jobs:
           diff widgets.log tests/gui/widgets.out && echo widgets same || true
           target/debug/klassic build tools-tmp/studio.kl -o studio
           target/debug/klassic build tools-tmp/dialogs.kl -o dialogs
+          target/debug/klassic build --icon tools-tmp/icon.png tools-tmp/failures.kl -o Failures
+          plutil -lint Failures.app/Contents/Info.plist; iconutil -c iconset Failures.app/Contents/Resources/icon.icns -o i.iconset && ls i.iconset || true
+          open Failures.app; sleep 4; pgrep -l Failures || true; pkill Failures || true; sleep 1
           swiftc -O tools-tmp/shot.swift -o shot
           ./shot tools-tmp/runs-mac.json

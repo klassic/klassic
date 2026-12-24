@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+use crate::cli::ProgramKind;
 use crate::versions::{Requirement, Version};
 
 pub const MANIFEST: &str = "klassic.toml";
@@ -56,6 +57,10 @@ struct Manifest {
     name: Option<String>,
     /// The program that `klassic build` and `klassic run` are about.
     main: Option<PathBuf>,
+    /// Whether the program has windows and needs no console.
+    windowed: bool,
+    /// The picture of its icon, which only a windowed program has.
+    icon: Option<PathBuf>,
     /// The directory that holds the modules.
     directory: PathBuf,
     dependencies: BTreeMap<String, Dependency>,
@@ -85,6 +90,7 @@ pub struct MainProgram {
     pub source: PathBuf,
     /// Where its executable goes, without the ending that Windows wants.
     pub executable: PathBuf,
+    pub kind: ProgramKind,
 }
 
 impl Project {
@@ -263,6 +269,12 @@ pub fn main_program(directory: &Path) -> Result<MainProgram, String> {
     Ok(MainProgram {
         source: root.join(main),
         executable: root.join("build").join(name),
+        kind: match (&project.manifest.icon, project.manifest.windowed) {
+            (None, false) => ProgramKind::Console,
+            (icon, _) => ProgramKind::Windowed {
+                icon: icon.as_ref().map(|icon| root.join(icon)),
+            },
+        },
     })
 }
 
@@ -1036,13 +1048,24 @@ fn parse_package_line(
     key: &str,
     line: &mut Scanner,
 ) -> Result<(), String> {
-    if !["name", "klassic", "main", "directory"].contains(&key) {
+    if !["name", "klassic", "main", "windowed", "icon", "directory"].contains(&key) {
         return Err(format!(
-            "`{key}` is none of `name`, `klassic`, `main` and `directory`"
+            "`{key}` is none of `name`, `klassic`, `main`, `windowed`, `icon` and `directory`"
         ));
     }
     line.expect('=')?;
     line.skip_blanks();
+    if key == "windowed" {
+        manifest.windowed = match line.word() {
+            "true" => true,
+            "false" => false,
+            _ => return Err("expected `true` or `false`".into()),
+        };
+        if !line.ends() {
+            return Err("expected nothing behind `true` or `false`".into());
+        }
+        return Ok(());
+    }
     let value = line.string()?;
     if !line.ends() {
         return Err("expected nothing behind the string".into());
@@ -1064,6 +1087,7 @@ fn parse_package_line(
         }
         "main" if value.is_empty() => return Err("`main` is empty".into()),
         "main" => manifest.main = Some(inside(key, value)?),
+        "icon" => manifest.icon = Some(inside(key, value)?),
         _ => manifest.directory = inside(key, value)?,
     }
     Ok(())

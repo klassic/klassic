@@ -329,6 +329,9 @@ private def backendStart(): Unit = {
 
 private mutable guiSystemDark = false
 private def backendDark(): Boolean = guiSystemDark
+// Whether somebody sees what the program writes to standard error.
+private def backendIsHeard(): Boolean = true
+
 private def backendLanguage(): String = substring(pangoLanguageToString(gtkGetDefaultLanguage()) + "  ", 0, 2)
 
 // ---- looks
