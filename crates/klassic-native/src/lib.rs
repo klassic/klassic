@@ -623,6 +623,7 @@ mod gc_layout;
 mod gc_options;
 mod gc_shape;
 mod inspect;
+mod json_forms;
 mod legacy_gc;
 mod lints;
 mod local_functions;
@@ -641,6 +642,7 @@ mod reachable;
 mod record_copies;
 mod source_view;
 mod type_names;
+mod type_variables;
 mod windows_system;
 pub use coverage::{COVERAGE_VARIABLE, Probe};
 pub use generator::generator_profile::{PROFILE_VARIABLE, PROFILED_CALLS, ProfiledPlace};
@@ -1088,7 +1090,15 @@ fn resolve_names(
         extension_clashes::reject_clashes(&expr, view)?;
     }
     let expr = own_names::rename_own_builtins(expr, prelude_offset..source.text().len());
-    Ok(record_copies::declare_copies(expr, view.end()))
+    let expr = record_copies::declare_copies(expr, view.end());
+    Ok(json_forms::declare_json_forms(expr, view))
+}
+
+/// Whether what is at `span` comes from the prelude or the standard library, or
+/// was made up.
+fn is_library_place(view: &UserSourceView, span: Span) -> bool {
+    view.origin(span.start)
+        .is_none_or(|(source, _)| source.name().starts_with("<stdlib"))
 }
 
 #[allow(clippy::result_large_err)]

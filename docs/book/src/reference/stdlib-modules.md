@@ -941,7 +941,75 @@ script can run a whole suite and aggregate results.
 
 ## std.json
 
-`parse` reads JSON and answers a `Result<Json, String>` whose error
+`encode` writes a value as JSON, and `decode` reads one. The types of the
+program say what the document looks like; there is nothing else to write:
+
+```klassic
+import std.json
+
+enum Role { case Admin
+  case Guest }
+record User { name: String; age: Int?; role: Role; tags: List<String> }
+
+println(encode(#User("Ann", 30, Admin, ["a"])))
+// {"name":"Ann","age":30,"role":"Admin","tags":["a"]}
+
+val user: #User = decode("""{"name": "Bob", "role": "Guest", "tags": []}""")
+println(user)                                    // #User(Bob, null, Guest, [])
+val counts: Map<String, Int> = decode("""{"x": 1}""")
+println(counts)                                  // %[x: 1]
+```
+
+The place of a call has to say the type to `decode`: a `val` with a type, the
+result of a function, or an argument. A document that does not fit is a run-time
+error, which says where the mistake is and which `attempt` of `std.result`
+receives:
+
+```klassic
+import std.json
+import std.result.{attempt}
+
+record Friend { name: String; age: Int }
+def friends(text: String): List<#Friend> = decode(text)
+
+println(attempt(() => friends("""[{"name": "Bob", "age": "7"}]""")))
+// Err($[0].age needs a whole number, not "7")
+```
+
+| Type | JSON |
+| --- | --- |
+| numbers, `String`, `Boolean` | a number that fits the type, a text, `true` or `false` |
+| `List`, `Array`, `Set`, tuples of two or three | an array |
+| `Map<String, T>` | an object |
+| `T?`, `Option<T>` | `null` for nothing; in a record it can be left out |
+| a record | an object with a member for each field; others are ignored |
+| an enum whose cases hold nothing | the name of the case |
+| another enum | an object with the name of the case as `"type"`: `{"type":"Circle","radius":1.0}` |
+| `Json` | anything, as it is |
+
+A type with a part that is not in the table, such as a function, has no form in
+JSON, and `encode` of it does not compile. For another form than the one above,
+write an instance of the type class behind it. `place` goes to `jsonMismatch`,
+which tells where the mistake is, and to `readJson` for the parts:
+
+```klassic
+import std.json
+
+record Color { red: Int; green: Int; blue: Int }
+instance JsonForm<#Color> where {
+  def toJson(value: #Color): Json = toJson([value.red, value.green, value.blue])
+  def readJson(json: Json, place: List<String>): #Color = {
+    val parts: List<Int> = readJson(json, place)
+    if(size(parts) == 3) #Color(parts[0], parts[1], parts[2])
+    else jsonMismatch(json, place, "three numbers")
+  }
+}
+
+println(encode(%["sky": #Color(120, 180, 255)]))  // {"sky":[120,180,255]}
+```
+
+For JSON whose shape is not known beforehand there is the type `Json`.
+`toJson(value)` makes one of a value, `fromJson(json)` a value of it. `parse` reads JSON and answers a `Result<Json, String>` whose error
 message says at which character the text went wrong. A text nested more than
 1000 levels deep is an error too. `stringify` renders
 compact JSON, `pretty` puts each item on its own line:

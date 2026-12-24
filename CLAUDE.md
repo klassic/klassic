@@ -320,6 +320,8 @@ When adding syntax or semantics:
 - Structural records (`record { x: 1; y: 2 }`) and nominal record declarations
   (`record Point { x: Int; y: Int }`), constructed positionally as `#Point(1, 2)`.
   `p.copy(y = 3)` changes some fields (`record_copies.rs` in `klassic-native`).
+- `encode` / `decode` of `std.json` use the type class `JsonForm`; its instances
+  for the records and enums of a program are made by `json_forms.rs`.
 - Algebraic data types: `enum Option<a> { case Some(value: a); case None }` and
   Scala-style postfix pattern matching (`o match { case Some(v) => v; case None
   => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`; `case 1 | 2` has

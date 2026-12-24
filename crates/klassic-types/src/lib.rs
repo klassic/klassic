@@ -1358,6 +1358,10 @@ impl TypeChecker {
                 named.extend(binding.open.iter().cloned());
             }
         }
+        // `'a` in a function is one type, whether a parameter has it or not.
+        for ty in self.signature_variables.values() {
+            named.extend(free_vars(ty));
+        }
         let mut vars = HashSet::default();
         for var in named {
             let current = match var {
@@ -2389,9 +2393,7 @@ impl TypeChecker {
             .collect();
         for constraint in found {
             let found = self.resolve_constraint(constraint);
-            if written.iter().any(|written| {
-                written.class_name == found.class_name && written.arguments == found.arguments
-            }) {
+            if self.follows_from(&found, &written, &mut Vec::new()) {
                 continue;
             }
             if found.is_method() || found.class_name.is_empty() {
@@ -2483,11 +2485,24 @@ impl TypeChecker {
 
     /// The same for a function whose result is known: a `return` in it answers
     /// a value of that type.
-    fn infer_returning_body(&mut self, body: &Expr, result: &Type) -> Result<Type, Diagnostic> {
+    ///
+    /// `named` are the type variables of its signature, which mean the same
+    /// inside.
+    fn infer_returning_body(
+        &mut self,
+        body: &Expr,
+        result: &Type,
+        named: &HashMap<String, Type>,
+    ) -> Result<Type, Diagnostic> {
         if matches!(body, Expr::ExitTarget { .. }) {
             self.return_type = Some(result.clone());
         }
-        self.infer_function_body(body)
+        let mut inside = self.signature_variables.clone();
+        inside.extend(named.iter().map(|(name, ty)| (name.clone(), ty.clone())));
+        let around = std::mem::replace(&mut self.signature_variables, inside);
+        let ty = self.infer_function_body(body);
+        self.signature_variables = around;
+        ty
     }
 
     fn infer_expr(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
@@ -2678,7 +2693,7 @@ impl TypeChecker {
                         }
 
                         // (1) body vs declared return type.
-                        let body_type = self.infer_returning_body(body, &return_type)?;
+                        let body_type = self.infer_returning_body(body, &return_type, &named)?;
                         let body_type = self.fit(body, body_type, &return_type)?;
                         self.enforce_assignable(return_type, body_type, body.span())?;
                         self.parse_annotation_with_named_vars(for_type_annotation, &mut named);
@@ -2925,10 +2940,16 @@ impl TypeChecker {
                 let (final_type, generalized_vars, constraints) = if *mutable
                     || (!matches!(value.as_ref(), Expr::Lambda { .. })
                         && self.holds_array(&final_type))
+                    || (matches!(value.as_ref(), Expr::Call { .. })
+                        && self.inferred_constraints[constraints_before..]
+                            .iter()
+                            .any(|needed| self.typeclasses.contains_key(&needed.class_name)))
                 {
                     // Mutable bindings don't generalize, and neither does an
                     // array, which every use can change; any operator
-                    // constraints they introduced settle at program end.
+                    // constraints they introduced settle at program end. The
+                    // result of `zero()` is one value of one type, too, which
+                    // some use of it says.
                     (final_type, Vec::new(), Vec::new())
                 } else {
                     self.generalize_with_operator_constraints(
@@ -3052,11 +3073,7 @@ impl TypeChecker {
                 let constraints_before = self.inferred_constraints.len();
                 let outside = self.promised.len();
                 self.promised.extend(resolved_constraints.iter().cloned());
-                let mut inside = self.signature_variables.clone();
-                inside.extend(named.iter().map(|(name, ty)| (name.clone(), ty.clone())));
-                let around = std::mem::replace(&mut self.signature_variables, inside);
-                let body_type = self.infer_returning_body(body, &return_type);
-                self.signature_variables = around;
+                let body_type = self.infer_returning_body(body, &return_type, &named);
                 self.promised.truncate(outside);
                 let body_type = body_type?;
                 self.pop_scope();
@@ -5514,6 +5531,19 @@ impl TypeChecker {
         if stack.contains(required) {
             return true;
         }
+        let Some(requirements) = self.instance_requirements(required) else {
+            return false;
+        };
+        let mut next_stack = stack.to_owned();
+        next_stack.push(required.clone());
+        requirements
+            .iter()
+            .all(|constraint| self.constraint_is_satisfied(constraint, &mut next_stack))
+    }
+
+    /// What the instance that `required` means asks for in turn: `Show<'a>` for
+    /// `Show<List<'a>>`.
+    fn instance_requirements(&self, required: &Constraint) -> Option<Vec<Constraint>> {
         let matching: Vec<(Vec<Type>, &InstanceInfo)> = self
             .instances
             .iter()
@@ -5526,16 +5556,44 @@ impl TypeChecker {
             })
             .filter(|(provided, _)| match_types(provided, &required.arguments).is_some())
             .collect();
-        let Some((provided, instance)) = most_specific(&matching) else {
+        let (provided, instance) = most_specific(&matching)?;
+        let replacements = match_types(provided, &required.arguments).unwrap_or_default();
+        let requirements = instance.requirements.iter();
+        Some(
+            requirements
+                .map(|constraint| replace_constraint_generics(constraint, &replacements))
+                .collect(),
+        )
+    }
+
+    /// Whether `required` holds wherever all of `written` do.
+    fn follows_from(
+        &self,
+        required: &Constraint,
+        written: &[Constraint],
+        stack: &mut Vec<Constraint>,
+    ) -> bool {
+        let same = |known: &Constraint| {
+            known.class_name == required.class_name && known.arguments == required.arguments
+        };
+        if written.iter().any(same) || stack.iter().any(same) {
+            return true;
+        }
+        if required.is_method()
+            || required
+                .arguments
+                .iter()
+                .any(|argument| matches!(argument, Type::Var(_)))
+        {
+            return false;
+        }
+        let Some(requirements) = self.instance_requirements(required) else {
             return false;
         };
-        let replacements = match_types(provided, &required.arguments).unwrap_or_default();
-        let mut next_stack = stack.to_owned();
-        next_stack.push(required.clone());
-        instance.requirements.iter().all(|constraint| {
-            let constraint = replace_constraint_generics(constraint, &replacements);
-            self.constraint_is_satisfied(&constraint, &mut next_stack)
-        })
+        stack.push(required.clone());
+        requirements
+            .iter()
+            .all(|constraint| self.follows_from(constraint, written, stack))
     }
 
     fn parse_annotation_with_named_vars(
@@ -6148,7 +6206,7 @@ impl TypeChecker {
                 self.declare(param.clone(), false, ty.clone(), Vec::new(), Vec::new());
             }
             let constraints_before = self.inferred_constraints.len();
-            let body_type = self.infer_returning_body(body, &return_type)?;
+            let body_type = self.infer_returning_body(body, &return_type, &named)?;
             self.pop_scope();
 
             let body_type = self.fit(body, body_type, &return_type)?;

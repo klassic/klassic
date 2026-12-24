@@ -8,6 +8,10 @@
   description, with `--help`. `std.web` has routes, forms, cookies, files from a
   directory and compressed answers for `std.http`; `std.url` takes addresses
   apart.
+- **JSON for the types of a program:** `encode(user)` and
+  `val user: #User = decode(text)` in `std.json` work for every record and enum
+  whose parts JSON can hold, without code for it. A document that does not fit is
+  an error that says where: `$.friends[2].age needs a whole number, not "x"`.
 
 ## Changed
 
@@ -43,5 +47,7 @@
   `T?`, and a value from a `foreach` over a map, an array or a text.
 - A `mutable` in a block that makes a value could be refused because of one of
   the same name elsewhere.
+- A method that a type class chooses by its result can be used for a `val` inside
+  of an instance or a generic function: `val items: List<'a> = make(text)`.
 - In `(inside) => (r) => ...`, passed where such a function is expected, the type
   of `r` is known.
