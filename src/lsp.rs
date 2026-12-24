@@ -86,7 +86,7 @@ pub fn serve(config: NativeCompilerConfig) -> Result<(), u8> {
 
 /// The next message, or `None` at the end of the input. What is not JSON is
 /// passed over.
-fn read_message(input: &mut impl BufRead) -> Option<Json> {
+pub fn read_message(input: &mut impl BufRead) -> Option<Json> {
     loop {
         let mut length = None;
         loop {
@@ -118,12 +118,16 @@ fn read_message(input: &mut impl BufRead) -> Option<Json> {
     }
 }
 
-fn send(message: &Json) {
-    let body = message.to_string();
+pub fn send(message: &Json) {
     let mut output = io::stdout().lock();
     // An editor that is gone also closed the input, which ends the server.
-    let _ = write!(output, "Content-Length: {}\r\n\r\n{body}", body.len());
+    let _ = write_message(&mut output, message);
     let _ = output.flush();
+}
+
+pub fn write_message(output: &mut impl Write, message: &Json) -> io::Result<()> {
+    let body = message.to_string();
+    write!(output, "Content-Length: {}\r\n\r\n{body}", body.len())
 }
 
 struct Document {

@@ -19,6 +19,7 @@ macro_rules! println {
 mod cache;
 mod cli;
 mod coverage;
+mod dap;
 mod debug;
 mod doc;
 mod json;
@@ -44,7 +45,7 @@ use klassic_native::{
     UserModuleSource, compile_source_with_prelude_and_modules_for_target,
     compile_source_with_prelude_and_modules_typed,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn write_executable_output(output: &Path, bytes: &[u8]) -> Result<(), u8> {
     if let Err(error) = fs::write(output, bytes) {
@@ -255,27 +256,16 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         RunAction::DebugFile { path, debugger } => {
             let target = run_target(&command.config)?;
             let debugger = debug::choose(debugger)?;
-            let text = read_program(&path)?;
-            let user_modules = user_modules_for(&path, &text)?;
-            let bytes = compile_and_report(
-                &path.display().to_string(),
-                &text,
-                &user_modules,
-                native_config(target),
-            )?;
-            // The debugger shows the name of the file.
             let directory = std::env::temp_dir().join(unique_name("klassic-debug"));
-            let stem = path.file_stem().unwrap_or("program".as_ref());
-            let mut program = directory.join(stem);
-            program
-                .as_mut_os_string()
-                .push(std::env::consts::EXE_SUFFIX);
-            if let Err(error) = fs::create_dir_all(&directory) {
-                eprintln!("{}: {error}", directory.display());
-                return Err(1);
-            }
-            write_executable_output(&program, &bytes)?;
+            let program =
+                build_program(&path, &directory, native_config(target)).map_err(|error| {
+                    eprintln!("{error}");
+                    1
+                })?;
             debug::debug(debugger, &program, &command.script_args)
+        }
+        RunAction::ServeDebugger(debugger) => {
+            dap::serve(debugger, native_config(run_target(&command.config)?))
         }
         RunAction::ProfileFile { path, stacks } => {
             let config = native_config(run_target(&command.config)?);
@@ -330,6 +320,35 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             Ok(())
         }
     }
+}
+
+/// Build the program at `path` in `directory`, which is made for it. The
+/// executable has the name of the file, which a debugger shows.
+fn build_program(
+    path: &Path,
+    directory: &Path,
+    config: NativeCompilerConfig,
+) -> Result<PathBuf, String> {
+    let text = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let text = strip_shebang(text);
+    let modules = find_user_modules(path, &text)?;
+    let name = path.display().to_string();
+    let bytes = compile_source_with_prelude_and_modules_for_target(
+        &name,
+        STDLIB_PRELUDE,
+        &text,
+        &modules,
+        config,
+    )
+    .map_err(|error| error.to_string())?;
+    let mut program = directory.join(path.file_stem().unwrap_or("program".as_ref()));
+    program
+        .as_mut_os_string()
+        .push(std::env::consts::EXE_SUFFIX);
+    fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    write_executable_output(&program, &bytes)
+        .map_err(|_| format!("{} cannot be written", program.display()))?;
+    Ok(program)
 }
 
 fn user_modules_for(path: &Path, text: &str) -> Result<Vec<UserModuleSource>, u8> {

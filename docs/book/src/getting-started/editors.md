@@ -44,8 +44,9 @@ comment-token = "//"
 language-servers = ["klassic"]
 ```
 
-For Visual Studio Code there is an extension, which also colors the source and
-adds a button that runs the file. Each
+For Visual Studio Code there is an extension, which also colors the source,
+has buttons that run, debug and profile the file, and shows the `@test`
+functions of open files in the view of tests. Each
 [release](https://github.com/klassic/klassic/releases) after v0.10.0 has it as
 `klassic-vscode.vsix`:
 
@@ -55,6 +56,45 @@ code --install-extension klassic-vscode.vsix
 
 To make it from the source, run `npm ci && npm run package` in
 `editors/vscode`. If `klassic` is not in your `PATH`, set `klassic.path`.
+
+## Debugging
+
+`klassic dap` lets an editor stop a program, step through it and show its
+variables, through the Debug Adapter Protocol. It builds the `.kl` file that the
+editor names and runs it in `gdb` 14 or later with Python, or in `lldb-dap`,
+which comes with LLVM and Xcode. `klassic dap --with lldb` chooses. A run-time
+error stops the program as well; the call below `klassic.error` is where it
+happened. [Debugging](../native/building.md#debugging) says what a debugger does
+not show.
+
+In Visual Studio Code, F5 debugs the file in the editor. A `launch.json` of the
+type `klassic` can set `program`, `args`, `cwd` and `debugger`.
+
+Neovim with `nvim-dap`:
+
+```lua
+local dap = require("dap")
+dap.adapters.klassic = { type = "executable", command = "klassic", args = { "dap" } }
+dap.configurations.klassic = {
+  { type = "klassic", request = "launch", name = "Debug file", program = "${file}" },
+}
+```
+
+Helix, in `languages.toml` under `[[language]]`:
+
+```toml
+[language.debugger]
+name = "klassic"
+transport = "stdio"
+command = "klassic"
+args = ["dap"]
+
+[[language.debugger.templates]]
+name = "file"
+request = "launch"
+completion = [{ name = "file", completion = "filename" }]
+args = { program = "{0}" }
+```
 
 ## Changing a name
 

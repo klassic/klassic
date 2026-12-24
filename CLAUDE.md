@@ -36,6 +36,7 @@ cargo run -- test path/to/dir                        # run their `@test` functio
 cargo run -- fmt stdlib examples                     # lay out Klassic sources (`--check` only names them)
 cargo run -- doc -o out path/to/dir                  # describe the modules there in Markdown (`src/doc.rs`)
 cargo run -- debug program.kl                        # run it in gdb or lldb (`src/debug.rs`, `src/debugger.py`)
+cargo run -- profile program.kl                      # run it, then say where its time and memory went (`src/profile.rs`)
 cargo run -- fetch                                    # bring the packages of klassic.toml here (runs git)
 cargo run -- targets                                  # print the live target matrix
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
@@ -72,7 +73,8 @@ compiler: the C code is test-only.
    executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`),
    `klassic check` / `klassic test` / `klassic fmt` (`src/project.rs`),
    `klassic doc` (`src/doc.rs`), `klassic debug` (`src/debug.rs`; `src/debugger.py`
-   shows values in gdb and lldb), coverage of tests (`src/coverage.rs`),
+   shows values in gdb and lldb), `klassic dap`, the same for editors
+   (`src/dap.rs`), `klassic profile` (`src/profile.rs`), coverage of tests (`src/coverage.rs`),
    the language server `klassic lsp` (`src/lsp.rs`; `src/workspace.rs`, what
    names mean across files; `src/quick_fixes.rs`), the search for imported
    modules (`src/modules.rs`), and packages, `klassic.toml` and `klassic fetch`
@@ -113,7 +115,8 @@ external toolchain. One generator serves all targets
   `generator_gc.rs` (its side of the generational collector),
   `generator_trace.rs` (the calls listed after a run-time error),
   `generator_debug.rs` + `debug_info.rs` (names, lines and variables for
-  debuggers and profilers).
+  debuggers and profilers),
+  `generator_profile.rs` (`klassic profile`: noting where a program is).
 - `divide_by_constant.rs` — reciprocals for divisions by a constant.
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.
@@ -167,6 +170,7 @@ program.
   - `tests/network.rs` — `std.net` and `std.http` against sockets of the test,
     `https` against `openssl s_server`.
   - `tests/language_server.rs` — `klassic lsp`, driven like an editor would.
+  - `tests/profile.rs` — the report of `klassic profile`.
   - `tests/debugger.rs` — variables in gdb (Linux, Windows) and lldb (macOS),
     which have to be installed.
   - `tests/native-programs/`, `tests/native-collections/` — programs with their
@@ -180,7 +184,8 @@ program.
 ### Editors
 
 `editors/vscode/` is the extension for Visual Studio Code: a TextMate grammar and
-a client that starts `klassic lsp`. A new keyword goes into
+a client that starts `klassic lsp` and `klassic dap`; `tests.js` shows the
+`@test` functions. A new keyword goes into
 `syntaxes/klassic.tmLanguage.json` as well; `npm test` there tokenizes the
 standard library and the examples.
 

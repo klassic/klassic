@@ -95,8 +95,10 @@ klassic test                       # run the @test functions in this directory
 klassic fmt src                    # lay out the source files in the standard way
 klassic doc -o doc src             # describe the modules in Markdown
 klassic debug program.kl           # run it in gdb or lldb
+klassic profile program.kl         # run it, then say where its time and memory went
 klassic fetch                      # bring the packages named in klassic.toml here
 klassic lsp                        # language server, started by your editor
+klassic dap                        # the same for debugging
 klassic targets                    # target matrix
 klassic --warn-trust proofs.kl     # report trusted proofs
 klassic --gc=legacy build program.kl -o out   # opt out of the generational GC

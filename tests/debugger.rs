@@ -1,10 +1,11 @@
-//! Programs in gdb and lldb: what `klassic debug` and its script show.
+//! Programs in gdb and lldb: what `klassic debug` and its script show, and what
+//! `klassic dap` tells an editor.
 //!
 //! The debugger has to be installed: gdb on Linux and Windows, lldb on macOS.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 struct Directory(PathBuf);
 
@@ -223,4 +224,180 @@ fn an_error_in_a_loop_shows_its_variables() {
         &["i = 19", "sum = 2109000000", "square = 361", "x = 11"],
     );
     assert!(shown.contains("integer overflow"), "{shown}");
+}
+
+/// An editor that talks to `klassic dap`. Messages are searched as text, whose
+/// members come in the debugger's order.
+struct Editor {
+    adapter: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    sent: usize,
+}
+
+impl Editor {
+    fn new(directory: &Directory) -> Self {
+        let mut adapter = klassic(directory)
+            .arg("dap")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("klassic starts");
+        let mut editor = Self {
+            input: adapter.stdin.take().expect("a pipe"),
+            output: BufReader::new(adapter.stdout.take().expect("a pipe")),
+            adapter,
+            sent: 0,
+        };
+        let initialized = editor.request("initialize", r#"{"adapterID": "klassic"}"#);
+        assert_eq!(member(&initialized, "success"), "true", "{initialized}");
+        editor
+    }
+
+    fn send(&mut self, command: &str, arguments: &str) -> String {
+        self.sent += 1;
+        let sent = self.sent;
+        let body = format!(
+            r#"{{"seq": {sent}, "type": "request", "command": "{command}", "arguments": {arguments}}}"#
+        );
+        write!(self.input, "Content-Length: {}\r\n\r\n{body}", body.len()).expect("a listener");
+        self.input.flush().expect("a listener");
+        sent.to_string()
+    }
+
+    fn receive(&mut self) -> String {
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            let read = self.output.read_line(&mut line).expect("a header");
+            assert!(read > 0, "the adapter has ended");
+            match line.trim().split_once(": ") {
+                Some((_, value)) => length = value.parse().expect("a length"),
+                None => break,
+            }
+        }
+        let mut body = vec![0; length];
+        self.output.read_exact(&mut body).expect("a message");
+        String::from_utf8(body).expect("text")
+    }
+
+    /// The first message that `is_wanted`. What comes before is lost.
+    fn wait(&mut self, is_wanted: impl Fn(&str) -> bool) -> String {
+        loop {
+            let message = self.receive();
+            if is_wanted(&message) {
+                return message;
+            }
+        }
+    }
+
+    fn request(&mut self, command: &str, arguments: &str) -> String {
+        let number = self.send(command, arguments);
+        self.wait(|message| member(message, "request_seq") == number)
+    }
+
+    /// Wait until the program stands, and answer the calls it is in.
+    fn stopped(&mut self) -> (String, String) {
+        let event = self.wait(|message| member(message, "event") == "\"stopped\"");
+        let thread = member(&event, "threadId").to_owned();
+        let calls = self.request("stackTrace", &format!(r#"{{"threadId": {thread}}}"#));
+        (thread, calls)
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        let _ = self.adapter.kill();
+        let _ = self.adapter.wait();
+    }
+}
+
+/// What stands behind the first `"name":`, if it is a number, a word or a
+/// simple string.
+fn member<'a>(message: &'a str, name: &str) -> &'a str {
+    let Some((_, rest)) = message.split_once(&format!("\"{name}\":")) else {
+        return "";
+    };
+    let rest = rest.trim_start();
+    rest[..rest.find([',', '}']).unwrap_or(rest.len())].trim_end()
+}
+
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\"))
+}
+
+#[test]
+fn an_editor_stops_a_program_and_sees_its_variables() {
+    let directory = Directory::new("dap");
+    let program = directory.write(
+        "words.kl",
+        r#"def count(words: List<String>): Int = {
+  val number = words.size()
+  number + 1
+}
+println(count(["one", "two"]))
+val few = [1, 2]
+println(few[count(["three"])])
+"#,
+    );
+    let mut editor = Editor::new(&directory);
+    let program = quoted(&program);
+    let launch = editor.send(
+        "launch",
+        &format!(r#"{{"program": {program}, "args": []}}"#),
+    );
+    // The order of an editor, which hears of this before or after the answer.
+    let breakpoints =
+        format!(r#"{{"source": {{"path": {program}}}, "breakpoints": [{{"line": 3}}]}}"#);
+    editor.wait(|message| {
+        assert!(!message.contains("was not built"), "{message}");
+        member(message, "event") == "\"initialized\""
+    });
+    let set = editor.request("setBreakpoints", &breakpoints);
+    assert!(set.contains("\"verified\""), "{set}");
+    editor.send("configurationDone", "{}");
+
+    let (thread, calls) = editor.stopped();
+    assert!(
+        calls.contains("\"count\"") && calls.contains("\"main\""),
+        "{launch}: {calls}"
+    );
+    let frame = member(&calls, "id").to_owned();
+    let scopes = editor.request("scopes", &format!(r#"{{"frameId": {frame}}}"#));
+    let mut seen = String::new();
+    for scope in scopes.split("\"variablesReference\":").skip(1) {
+        let reference: String = scope
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        let request = format!(r#"{{"variablesReference": {reference}}}"#);
+        seen += &editor.request("variables", &request);
+    }
+    for expected in ["\"words\"", "List<String>", "\"number\"", "\"2\""] {
+        assert!(seen.contains(expected), "no {expected} in {seen}");
+    }
+
+    let go_on = format!(r#"{{"threadId": {thread}}}"#);
+    editor.send("continue", &go_on);
+    editor.stopped();
+    editor.send("continue", &go_on);
+    let (_, calls) = editor.stopped();
+    assert!(calls.contains("klassic.error"), "{calls}");
+    editor.send("continue", &go_on);
+    let exited = editor.wait(|message| member(message, "event") == "\"exited\"");
+    assert_eq!(member(&exited, "exitCode"), "1", "{exited}");
+}
+
+#[test]
+fn an_editor_hears_why_a_program_is_not_built() {
+    let directory = Directory::new("dap-error");
+    let program = directory.write("wrong.kl", "println(1 + undefined)\n");
+    let mut editor = Editor::new(&directory);
+    let answer = editor.request("launch", &format!(r#"{{"program": {}}}"#, quoted(&program)));
+    assert_eq!(member(&answer, "success"), "false", "{answer}");
+    assert!(
+        answer.contains("wrong.kl:1:13: undefined variable"),
+        "{answer}"
+    );
 }

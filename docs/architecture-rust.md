@@ -57,7 +57,16 @@ takes the same path:
    table. An ELF file also gets a section for each loaded part, so that `strip`
    works. The types describe how objects are laid out, with members such as
    `$head`; `src/debugger.py`, which `klassic debug` loads into gdb or lldb,
-   turns those back into Klassic's notation by reading memory alone.
+   turns those back into Klassic's notation by reading memory alone. gdb and
+   lldb speak the Debug Adapter Protocol themselves; `klassic dap` (`src/dap.rs`)
+   stands between them and an editor, and builds the program to start.
+
+`klassic profile` compiles with looks at a flag, at the end of each statement and
+where functions begin and end (`generator_profile.rs`). A thread sets the flag
+every millisecond, and the allocator when 256 KiB are full. The routine behind
+it walks the frames with the table of calls that run-time errors use, and
+appends the return addresses to a file; `src/profile.rs` makes the report from
+that. There are no signals, which would cut system calls short.
 
 ## One generator, four targets
 

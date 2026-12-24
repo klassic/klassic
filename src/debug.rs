@@ -10,7 +10,7 @@ use crate::cache;
 const SCRIPT: &str = include_str!("debugger.py");
 
 /// Stops at every run-time error.
-const ERRORS: &str = "klassic.error";
+pub const ERRORS: &str = "klassic.error";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Debugger {
@@ -52,14 +52,17 @@ pub fn script() -> Result<PathBuf, u8> {
     })
 }
 
-/// Which debugger to use: the one asked for, or one that is here.
-pub fn choose(wanted: Option<Debugger>) -> Result<Debugger, u8> {
-    let order = if cfg!(target_os = "macos") {
+pub fn usual_order() -> [Debugger; 2] {
+    if cfg!(target_os = "macos") {
         [Debugger::Lldb, Debugger::Gdb]
     } else {
         [Debugger::Gdb, Debugger::Lldb]
-    };
-    let candidates = wanted.map_or(order.to_vec(), |debugger| vec![debugger]);
+    }
+}
+
+/// Which debugger to use: the one asked for, or one that is here.
+pub fn choose(wanted: Option<Debugger>) -> Result<Debugger, u8> {
+    let candidates = wanted.map_or(usual_order().to_vec(), |debugger| vec![debugger]);
     let found = candidates.iter().find(|debugger| debugger.is_installed());
     found.copied().ok_or_else(|| {
         let names: Vec<&str> = candidates.iter().map(|debugger| debugger.name()).collect();

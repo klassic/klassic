@@ -91,6 +91,13 @@ Not everything is a variable to the debugger:
   appears as a negative number.
 - A program built with `--gc=legacy` shows numbers and Booleans only.
 
+### In an editor
+
+`klassic dap` lets an editor debug through the Debug Adapter Protocol. The editor
+names a `.kl` file as the program to launch, which is built first. It needs `gdb`
+14 or later with Python, or `lldb-dap`, which comes with LLVM and Xcode.
+[Editors](../getting-started/editors.md#debugging) shows how to set it up.
+
 ### Other ways to start it
 
 Every executable carries the names of its functions, the source line of each
@@ -116,9 +123,56 @@ Studio do not: they want a `.pdb` file, which Klassic does not write.
 
 ## Profiling
 
-Profilers such as `perf` read the same names. `klassic.gc` stands for the
-allocation of memory and the garbage collector, `klassic.library` for other
-code the compiler adds.
+`klassic profile` runs a program and then says where its time and its memory
+went. What follows the file goes to the program.
+
+```bash
+klassic profile report.kl 2026
+```
+
+```text
+Time: 1.56 s (looked 1442 times)
+
+    self   total  function
+   36.2%   36.2%  checksum
+   24.3%   45.6%  squares
+   21.3%   21.3%  rangeOnto
+   13.8%  100.0%  main
+
+    line
+   45.6%  report.kl:6  range(0, n).map((x) => x % 100 * 7)
+   33.5%  report.kl:13  total = (total * 31 + i) % 1000003
+
+Allocated: 618.5 MiB
+
+    self   total  function
+   36.7%   69.1%  squares
+...
+```
+
+`self` is what was spent in the function itself, `total` includes the functions
+it called. `main` is the code outside of functions. The work of the standard
+library counts for the line of your program that called it.
+
+- About a thousand times in a second the program notes where it is, so a time
+  below some ten milliseconds says little. A program runs about as fast as
+  without it.
+- Time is what passes on the clock, also while the program waits for input or
+  sleeps. When several threads run, each moment belongs to one of them.
+- Every 256 KiB of new objects belong to the statement that filled them up. How
+  much of it is still in use is a question for `--gc-log`.
+- A function called in tail position has taken the place of its caller, which
+  then does not appear.
+- On Linux and macOS Control-C ends the program and not the report, so a server
+  can be measured too. On Windows it ends both.
+
+The report goes to standard error. `--stacks FILE` also writes every chain of
+calls with its microseconds, `--stacks-memory FILE` with its bytes, one in a
+line. [speedscope](https://www.speedscope.app) and `flamegraph.pl` draw them.
+
+Other profilers, such as `perf`, read the names in every executable.
+`klassic.gc` stands for the allocation of memory and the garbage collector,
+`klassic.library` for other code the compiler adds.
 
 ## Unsupported constructs
 

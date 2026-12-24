@@ -85,6 +85,8 @@ pub enum RunAction {
         path: PathBuf,
         debugger: Option<Debugger>,
     },
+    /// `dap`: debug programs for an editor.
+    ServeDebugger(Option<Debugger>),
     /// `profile`: run the program and say where its time and memory went.
     ProfileFile {
         path: PathBuf,
@@ -473,6 +475,12 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 directory,
             }
         }
+        [command] if command == "dap" => RunAction::ServeDebugger(None),
+        [command, flag, debugger] if command == "dap" && flag == "--with" => {
+            RunAction::ServeDebugger(Some(
+                Debugger::named(debugger).ok_or(CommandLineError::Usage)?,
+            ))
+        }
         [command, flag] if command == "debug" && flag == "--script" => {
             RunAction::ShowDebuggerScript
         }
@@ -548,7 +556,7 @@ pub fn usage() -> String {
          (-f <fileName> [<args>...] | -e <expression> [-- <args>...] | \
          run <fileName> [<args>...] | <fileName> [<args>...] | \
          build <fileName> -o <output> | debug [--with gdb|lldb] <fileName> [<args>...] | profile [--stacks <file>] [--stacks-memory <file>] <fileName> [<args>...] | check <path>... | test [--name <text>] [--coverage] [<path>...] | \
-         fmt [--check] <path>... | doc [-o <directory>] <path>... | fetch [--update] | lsp | targets)\n\
+         fmt [--check] <path>... | doc [-o <directory>] <path>... | fetch [--update] | lsp | dap [--with gdb|lldb] | targets)\n\
      Options:\n\
        --deny-warnings    : reject programs that have warnings\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
@@ -594,6 +602,8 @@ Markdown, from their declarations and comments; with -o write a file for each\n\
        fetch              : bring the packages here that klassic.toml names, as \
 klassic.lock has them; with --update look for newer commits\n\
        lsp                : serve an editor through the Language Server Protocol\n\
+       dap                : let an editor debug .kl files through the Debug Adapter Protocol, with \
+gdb or lldb\n\
        targets            : list known native targets and their support status\n\
        --                 : after -e <expression>, separates klassic flags from the arguments \
 of the program (CommandLine#args())\n",

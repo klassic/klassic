@@ -107,6 +107,10 @@ otherwise.
 - **Debugging:** `klassic debug program.kl` runs a program in `gdb` or `lldb`, with
   its variables shown the way Klassic writes them. Programs carry what these and
   profilers need, on every system.
+  `klassic dap` does the same for editors; the extension for Visual Studio Code
+  debugs a file with F5 and runs its `@test` functions from the view of tests.
+- **Profiling:** `klassic profile program.kl` runs a program and says which
+  functions and lines took its time and allocated its memory.
 - **Targets:** Linux on arm64.
 
 - **Speed:** loops that only compute, without calls or new objects, keep their
