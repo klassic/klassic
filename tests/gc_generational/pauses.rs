@@ -233,7 +233,8 @@ fn a_burst_of_live_data_is_not_relocated_inside_a_pause() {
 /// budget (`production/pace.rs`). The bound is a tripwire at four budgets:
 /// a quantum overruns by at most one chunk of work, but a thread preempted
 /// while it holds the lock overruns by its whole time off the CPU. So every
-/// run must keep the mean below one budget and overruns (`assist_overruns`,
+/// run with many assists must keep the mean below one budget, and every run
+/// must keep overruns (`assist_overruns`,
 /// holds over four budgets) to a small fraction of the assists, and
 /// `assist_max_ns` must be within four budgets in one of a few runs unless
 /// every run was preempted (on a loaded machine; the full suite running
@@ -273,8 +274,11 @@ fn assist_quanta_stay_within_four_time_budgets_under_the_latency_workloads() {
                 stats["assist_total_ns"] >= stats["assist_max_ns"],
                 "{name}: {stats:?}"
             );
+            // A quantum that uses its budget up ends just behind it, so a
+            // handful of them can have a mean above the budget. Over many,
+            // most have to end early.
             assert!(
-                stats["assist_total_ns"] / assists.max(1) < budget,
+                assists < 100 || stats["assist_total_ns"] / assists < budget,
                 "{name}: {stats:?}"
             );
             assert!(
