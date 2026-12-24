@@ -4376,7 +4376,8 @@ impl<M: Machine> Emitter<M> {
                         format!("undefined variable `{name}`"),
                     ));
                 }
-                // Builtins first, mirroring the x86_64 backend's dispatch.
+                let name = self.array_builtin_behind(name, arguments).unwrap_or(name);
+                // Builtins first.
                 if let Some(ty) = self.builtin_call(name, arguments, *span)? {
                     return Ok(ty);
                 }

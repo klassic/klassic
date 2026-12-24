@@ -132,6 +132,8 @@ otherwise.
   enums no longer take an object each: a list of 6 million `Int`s is built in
   0.8 seconds instead of 2, and a map of 1.2 million items in 1.5 instead of
   3.6, with less memory.
+  `push` and `pop` of arrays take a third of the time, and with them `gunzip`
+  less than half.
 
 ## Fixed
 

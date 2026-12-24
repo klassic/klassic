@@ -343,15 +343,28 @@ impl<M: Machine> Emitter<M> {
                     ));
                 }
                 self.array_value(value, element)?;
+                self.asm.mov_reg(Reg::X2, Reg::X0);
+                self.pop_rooted(Reg::X3);
+                let full = self.asm.new_label();
+                let done = self.asm.new_label();
+                self.asm.ldr_imm(Reg::X4, Reg::X3, SIZE);
+                self.emit_gc_load_ptr(Reg::X3, STORAGE);
+                self.asm.branch(full, BranchKind::CompareZero(Reg::X0));
+                self.asm.ldr_imm(Reg::X1, Reg::X0, 0);
+                self.asm.cmp_reg(Reg::X4, Reg::X1);
+                self.asm.branch(full, BranchKind::Conditional(Cond::Hs));
+                self.emit_append(element);
+                self.asm.branch(done, BranchKind::Unconditional);
+                self.asm.bind(full);
                 let slots = self.reserve_locals(16);
-                self.store_slot(Reg::X0, slots + 8);
-                self.pop_rooted(Reg::X0);
-                self.store_slot(Reg::X0, slots);
+                self.store_slot(Reg::X3, slots);
+                self.store_slot(Reg::X2, slots + 8);
                 self.call_table_function(
                     "klassicArrayPush",
                     &[(slots, ty), (slots + 8, element)],
                     span,
                 )?;
+                self.asm.bind(done);
                 self.asm.mov_imm64(Reg::X0, 0);
                 ValueType::Unit
             }
@@ -424,20 +437,59 @@ impl<M: Machine> Emitter<M> {
                 // Another thread filled it.
                 self.emit_runtime_error("an array was changed by two threads at once");
                 self.asm.bind(room);
-                self.asm.push(Reg::X3);
-                self.asm.push(Reg::X4);
-                self.asm.lsl_imm(Reg::X4, Reg::X4, 3);
-                self.asm.add_reg(Reg::X0, Reg::X0, Reg::X4);
-                self.emit_store_element(element);
-                self.asm.pop(Reg::X4);
-                self.asm.pop(Reg::X3);
-                self.asm.add_reg_imm(Reg::X4, Reg::X4, 1);
-                self.asm.str_imm(Reg::X4, Reg::X3, SIZE);
+                self.emit_append(element);
                 self.asm.mov_imm64(Reg::X0, 0);
                 ValueType::Ptr
             }
             _ => return Ok(None),
         }))
+    }
+
+    /// Put x2 behind the x4 elements of the array x3, whose storage x0 has
+    /// room for it.
+    fn emit_append(&mut self, element: ValueType) {
+        if is_boxed_scalar(element) {
+            self.asm.lsl_imm(Reg::X1, Reg::X4, 3);
+            self.asm.add_reg(Reg::X0, Reg::X0, Reg::X1);
+            self.emit_store_element(element);
+        } else {
+            self.asm.push(Reg::X3);
+            self.asm.push(Reg::X4);
+            self.asm.lsl_imm(Reg::X4, Reg::X4, 3);
+            self.asm.add_reg(Reg::X0, Reg::X0, Reg::X4);
+            self.emit_store_element(element);
+            self.asm.pop(Reg::X4);
+            self.asm.pop(Reg::X3);
+        }
+        self.asm.add_reg_imm(Reg::X4, Reg::X4, 1);
+        self.asm.str_imm(Reg::X4, Reg::X3, SIZE);
+    }
+
+    /// The builtin that a method of the prelude's arrays only passes its
+    /// arguments to. `function` is what the method is called as a function.
+    pub(super) fn array_builtin_behind(
+        &mut self,
+        function: &str,
+        arguments: &[Expr],
+    ) -> Option<&'static str> {
+        let method = function
+            .strip_prefix("__ext_Array_")
+            .or_else(|| function.strip_prefix("klassicSizedExtArray__"))?;
+        let method = method.rsplit_once("__at_").map_or(method, |(name, _)| name);
+        let builtin = match (method, arguments) {
+            ("push", [_, _]) => "Array#push",
+            ("pop", [_]) => "Array#pop",
+            ("size", [_]) => "Array#size",
+            _ => return None,
+        };
+        let array = self.static_type_under(&arguments[0], &mut Vec::new(), 0)?;
+        let element = self.array_element(array)?;
+        // A value that has to be converted on the way is left to the call.
+        let as_it_is = element != ValueType::Never
+            && arguments[1..]
+                .iter()
+                .all(|value| self.static_type_under(value, &mut Vec::new(), 0) == Some(element));
+        as_it_is.then_some(builtin)
     }
 
     /// x0 = the element behind the address `emit_array_element` gives.

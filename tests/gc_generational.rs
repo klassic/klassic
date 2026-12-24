@@ -2245,9 +2245,12 @@ mod linux {
     #[test]
     fn generational_full_collection_uses_young_and_old_destination_space() {
         // Keep all prefixes live and fill Old. The next flip uses the
-        // capacity of both active generations.
-        let source = "def churn(s: String, n: Int): Int = if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
-                      println(churn(\"\", 9300))\n";
+        // capacity of both active generations. It comes only once its
+        // marking is done, so the program goes on allocating until then,
+        // while everything is still live.
+        let source = "def garbage(s: String, n: Int): Int = if (n <= 0) 0 else garbage(s, n - 1 + length(s + \"c\") - length(s + \"d\"))\n\
+                      def churn(s: String, n: Int): Int = if (n <= 0) length(s) + garbage(s, 2500) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
+                      println(churn(\"\", 8900))\n";
         let run = build_and_run_with_timeout(
             "combined_headroom",
             &[
@@ -2260,7 +2263,7 @@ mod linux {
         );
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{stderr}");
-        assert_eq!(run.stdout, b"18600\n");
+        assert_eq!(run.stdout, b"17800\n");
         let stats = gc_stats(&stderr);
         assert!(stats["full_promotion_bound"] > 0, "{stderr}");
         assert!(stats["full_survivor_bytes"] > 32 * 1024 * 1024, "{stderr}");
