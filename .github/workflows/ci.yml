@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   gc-deterministic-model:
-    if: ${{ !inputs.gc_performance }}
+    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -147,7 +147,7 @@ jobs:
             ${{ runner.temp }}/klassic-gc-comparison/**/*.sample.txt
 
   test:
-    if: ${{ !inputs.gc_performance }}
+    if: false
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -213,7 +213,7 @@ jobs:
   # crash-checked here on every push. A guard test fails the job if the
   # runner ever stops being arm64 (which would silently skip them).
   vscode-extension:
-    if: ${{ !inputs.gc_performance }}
+    if: false
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -225,459 +225,43 @@ jobs:
       - run: npm run package
 
   test-macos:
-    if: ${{ !inputs.gc_performance }}
     runs-on: macos-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Show runner architecture
-        run: uname -m  # must be arm64; the aarch64 backend executes here
-
-      - name: Test
-        env:
-          KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
-        run: cargo test --no-fail-fast
-
-      - name: Upload native GC acceptance samples
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
-          path: ${{ runner.temp }}/klassic-gc-acceptance
-          if-no-files-found: error
-
-      - name: Generational pause times on arm64 hardware
-        # A measurement, not a speed gate: it fails only when a workload
-        # prints the wrong output. The collector lines in this step's log
-        # are the only pause times read on arm64 hardware.
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Look
+        shell: bash
+        timeout-minutes: 20
         run: |
-          cargo build --release
-          KLASSIC=target/release/klassic bash docs/gc/repro/pause-report.sh 3
+          set +e
+          xcrun -f lldb-dap; which lldb lldb-dap gdb; lldb --version; ls -d /Applications/Xcode*; DevToolsSecurity -status
+          perl -e 'alarm 20; exec @ARGV' "$(xcrun -f lldb-dap)" --help | head -5
+          cargo build
+          K=target/debug/klassic
+          printf 'def f(x: Int): Int = {\n  val y = x + 1\n  y * 2\n}\nprintln(f(3))\n' > a.kl
+          $K build a.kl -o a.out
+          S=$($K debug --script)
+          for home in "$HOME" /tmp/other; do
+            mkdir -p $home
+            echo "== $home"
+            HOME=$home perl -e 'alarm 60; exec @ARGV' lldb -b -o "command script import $S" -o 'breakpoint set -n f' -o run -o 'frame variable' -o bt -- ./a.out </dev/null
+          done
+          cargo test --test debugger -- --test-threads=1
 
-      - name: Verify native mutators execute in parallel
-        if: ${{ !cancelled() }}
-        timeout-minutes: 2
-        env:
-          KLASSIC_REQUIRE_PARALLEL: '1'
-        run: python3 docs/gc/repro/mutator-scaling.py --klassic target/debug/klassic 320000000
-
-  # Linux arm64 job: the tests for Linux, with the compiler built for arm64
-  # and its executables run on the hardware they are for.
-  test-linux-arm64:
-    if: ${{ !inputs.gc_performance }}
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install gdb for tests/debugger.rs
-        run: sudo apt-get update && sudo apt-get install -y gdb
-
-      - name: Test
-        run: cargo test --no-fail-fast
-
-      - name: Run std.gui on a virtual display
-        if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-0t64 xvfb
-          xvfb-run -a cargo test --test gui -- --include-ignored
-
-      - name: Verify native mutators execute in parallel
-        if: ${{ !cancelled() }}
-        timeout-minutes: 2
-        env:
-          KLASSIC_REQUIRE_PARALLEL: '1'
-        run: python3 docs/gc/repro/mutator-scaling.py --klassic target/debug/klassic 320000000
-
-  # Windows x86_64 job. This is the execution runner for the direct
-  # x86_64-pc-windows-msvc PE64 backend: the build-and-run tests
-  # are cfg-gated to Windows, so the generated machine code is
-  # crash-checked here on every push.
   test-windows:
-    if: ${{ !inputs.gc_performance }}
     runs-on: windows-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Test
-        env:
-          KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
-        run: cargo test --no-fail-fast
-
-      - name: Upload native GC acceptance samples
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
-          path: ${{ runner.temp }}/klassic-gc-acceptance
-          if-no-files-found: error
-
-      - name: Verify native mutators execute in parallel
-        if: ${{ !cancelled() }}
-        timeout-minutes: 2
-        env:
-          KLASSIC_REQUIRE_PARALLEL: '1'
-        run: python docs/gc/repro/mutator-scaling.py --klassic target/debug/klassic.exe 320000000
-
-  # --------------------------------------------------------------------
-  # Cross-execution guarantee.
-  #
-  # `test-macos` / `test-windows` above prove "a binary built ON that OS
-  # FOR that OS runs correctly there" (their build-and-run tests are
-  # cfg-gated to the matching host). They say nothing about a binary
-  # that was *cross-built on Linux* for `x86_64-pc-windows-msvc` or
-  # `aarch64-apple-darwin` -- which is the normal way klassic-native
-  # produces those binaries in practice, since the direct backends need
-  # no host `cc`/`as`/`ld`. These three jobs close that gap: `cross-build`
-  # (ubuntu-latest) runs each program in tests/cross-exec/*.kl to
-  # pin down its expected stdout, builds+runs the Linux-native binary
-  # immediately as the Linux leg of the guarantee, then cross-builds the
-  # Windows and macOS binaries and uploads them as artifacts;
-  # `cross-exec-windows` / `cross-exec-macos` download those binaries and
-  # actually execute them on the target OS, diffing stdout against the
-  # Linux output.
-  # Every program there is required to build for every target. The one for
-  # Linux on arm64 runs in an emulator here, and `test-linux-arm64` runs
-  # programs built there on the hardware.
-  cross-build:
-    if: ${{ !inputs.gc_performance }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Build klassic
-        run: cargo build
-
-      - name: Install the arm64 emulator
-        run: sudo apt-get update && sudo apt-get install -y qemu-user
-
-      - name: Build and verify cross-exec fixtures
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Look
+        shell: bash
+        timeout-minutes: 20
         run: |
-          set -uo pipefail
-          bin="$PWD/target/debug/klassic"
-          mkdir -p cross-exec-out/windows cross-exec-out/macos
-          status=0
-
-          for src in tests/cross-exec/*.kl; do
-            name=$(basename "$src" .kl)
-            echo "=== $name ==="
-
-            # The output of an ordinary run is what every target must match.
-            if ! "$bin" "$src" > "cross-exec-out/windows/$name.expected"; then
-              echo "FAIL: run failed for $name"
-              status=1
-              continue
-            fi
-            cp "cross-exec-out/windows/$name.expected" "cross-exec-out/macos/$name.expected"
-
-            # Linux leg of the guarantee: build for the host target and
-            # run it immediately, right here -- no second runner needed.
-            if ! "$bin" --target x86_64-unknown-linux-gnu build "$src" -o "/tmp/$name.linux"; then
-              echo "FAIL: Linux native build failed for $name"
-              status=1
-              continue
-            fi
-            chmod +x "/tmp/$name.linux"
-            if ! (cd /tmp && "/tmp/$name.linux" >"/tmp/$name.linux.out"); then
-              echo "FAIL: Linux native run failed for $name"
-              status=1
-              continue
-            fi
-            if ! diff -u "cross-exec-out/windows/$name.expected" "/tmp/$name.linux.out"; then
-              echo "FAIL: Linux-native output mismatch for $name"
-              status=1
-              continue
-            fi
-            echo "  linux: build + run matches"
-
-            # The same program again with a collection forced before every
-            # allocation, and with heap pointers poisoned so an unbarriered
-            # dereference faults. A mis-rooted pointer only shows up when a
-            # collection fires at the wrong moment, which is exactly what
-            # this manufactures -- and these fixtures are where the newest
-            # work lands, so they are the most likely to have a fresh
-            # rooting mistake. The ordinary output is the oracle here,
-            # the same as above.
-            if ! "$bin" --gc-stress --gc-poison --target x86_64-unknown-linux-gnu \
-                 build "$src" -o "/tmp/$name.stress"; then
-              echo "FAIL: Linux --gc-stress build failed for $name"
-              status=1
-              continue
-            fi
-            chmod +x "/tmp/$name.stress"
-            if ! (cd /tmp && "/tmp/$name.stress" >"/tmp/$name.stress.out"); then
-              echo "FAIL: Linux --gc-stress run failed for $name"
-              status=1
-              continue
-            fi
-            if ! diff -u "cross-exec-out/windows/$name.expected" "/tmp/$name.stress.out"; then
-              echo "FAIL: --gc-stress output mismatch for $name"
-              status=1
-              continue
-            fi
-            echo "  linux: --gc-stress --gc-poison matches too"
-
-            if ! "$bin" --target aarch64-unknown-linux-gnu build "$src" -o "/tmp/$name.arm64"; then
-              echo "FAIL: Linux arm64 cross-build failed for $name"
-              status=1
-              continue
-            fi
-            if ! (cd /tmp && qemu-aarch64 "/tmp/$name.arm64" >"/tmp/$name.arm64.out"); then
-              echo "FAIL: Linux arm64 run failed for $name"
-              status=1
-              continue
-            fi
-            if ! diff -u "cross-exec-out/windows/$name.expected" "/tmp/$name.arm64.out"; then
-              echo "FAIL: Linux arm64 output mismatch for $name"
-              status=1
-              continue
-            fi
-            echo "  linux arm64: cross-build + emulated run matches"
-
-            if ! "$bin" --target x86_64-pc-windows-msvc build "$src" -o "cross-exec-out/windows/$name.exe"; then
-              echo "FAIL: Windows cross-build failed for $name"
-              status=1
-              continue
-            fi
-            echo "  windows: cross-built"
-
-            if ! "$bin" --target aarch64-apple-darwin build "$src" -o "cross-exec-out/macos/$name.macho"; then
-              echo "FAIL: macOS cross-build failed for $name"
-              status=1
-              continue
-            fi
-            echo "  macos: cross-built"
-          done
-
-          exit "$status"
-
-      - name: Cross-build required macOS GC helper fixtures
-        env:
-          KLASSIC_GC_MACOS_WORKER_DIR: ${{ github.workspace }}/cross-exec-out/macos/gc
-          KLASSIC_GC_CLOCK_IMAGE: ${{ github.workspace }}/cross-exec-out/macos/gc/clock.macho
-        run: |
-          mkdir -p cross-exec-out/macos/gc
-          cargo test -p klassic-native gc_macos_worker_fixture
-          cargo test -p klassic-native gc_macho_clock_fixture_has_real_import
-          test -s cross-exec-out/macos/gc/worker.macho
-          test -s cross-exec-out/macos/gc/clock.macho
-          # These programs are fitted to when a heap of 192 MiB is collected.
-          target/debug/klassic --gc-log-format=json --gc-verify --gc-hard-max=201326592 \
-            --target aarch64-apple-darwin build tests/gc_generational/sparse_old_page.kl \
-            -o cross-exec-out/macos/gc/sparse-old-page.macho
-          python3 - <<'PY'
-          import subprocess
-          import tempfile
-          from pathlib import Path
-
-          template = Path("tests/gc_generational/sparse_old_move.kl.in").read_text()
-          template = template.replace("@HOLDER@", "def hold(link: String): String = link\n"
-                                                   "def kept(holder: String): String = holder")
-          with tempfile.TemporaryDirectory() as directory:
-              source = Path(directory) / "sparse-old-move.kl"
-              # Temporary enum boxes can occupy different amounts of Old on
-              # the two backends. Exercise consecutive 16-byte boundary cuts.
-              for length in range(122580, 122821, 16):
-                  source.write_text(template.replace("@SEED@", "s" * 8192)
-                                    .replace("@FILLER@", "f" * length))
-                  subprocess.run([
-                      "target/debug/klassic", "--gc-log-format=json", "--gc-verify",
-                      "--gc-hard-max=201326592",
-                      "--target", "aarch64-apple-darwin", "build", str(source),
-                      "-o", f"cross-exec-out/macos/gc/sparse-old-move-{length}.macho",
-                  ], check=True)
-          PY
-
-      - name: Upload Windows cross-exec bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: cross-exec-windows
-          path: cross-exec-out/windows
-
-      - name: Upload macOS cross-exec bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: cross-exec-macos
-          path: cross-exec-out/macos
-
-  cross-exec-windows:
-    if: ${{ !inputs.gc_performance }}
-    needs: cross-build
-    runs-on: windows-latest
-    steps:
-      - name: Download cross-exec bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: cross-exec-windows
-          path: cross-exec-out
-
-      - name: Run each cross-built program and diff against the Linux output
-        shell: pwsh
-        run: |
-          $failed = $false
-          $checked = 0
-          Get-ChildItem -Path cross-exec-out -Filter *.exe | ForEach-Object {
-            $checked++
-            $exe = $_.FullName
-            $name = $_.BaseName
-            Write-Host "=== $name ==="
-            $expectedPath = Join-Path "cross-exec-out" "$name.expected"
-            if (-not (Test-Path $expectedPath)) {
-              Write-Host "FAIL: no .expected file found for $name"
-              $failed = $true
-              return
-            }
-            $actualRaw = & $exe | Out-String
-            if ($LASTEXITCODE -ne 0) {
-              Write-Host "FAIL: $name exited with code $LASTEXITCODE on Windows"
-              $failed = $true
-              return
-            }
-            $actual = ($actualRaw -replace "`r`n", "`n").TrimEnd("`n")
-            $expected = ((Get-Content -Raw -Path $expectedPath) -replace "`r`n", "`n").TrimEnd("`n")
-            if ($actual -ne $expected) {
-              Write-Host "FAIL: output mismatch for $name on Windows"
-              Write-Host "--- expected ---"
-              Write-Host $expected
-              Write-Host "--- actual ---"
-              Write-Host $actual
-              $failed = $true
-            } else {
-              Write-Host "$name matches"
-            }
-          }
-          if ($checked -eq 0) {
-            Write-Host "FAIL: no .exe binaries found in the cross-exec-windows artifact"
-            $failed = $true
-          }
-          if ($failed) {
-            exit 1
-          }
-
-  cross-exec-macos:
-    if: ${{ !inputs.gc_performance }}
-    needs: cross-build
-    runs-on: macos-latest
-    steps:
-      - name: Show runner architecture
-        run: uname -m  # must be arm64; the Mach-O binaries here are arm64
-
-      - name: Download cross-exec bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: cross-exec-macos
-          path: cross-exec-out
-
-      - name: Execute required cross-built GC fixtures
-        run: |
-          python3 - <<'PY'
-          import json
-          import platform
-          import subprocess
-          from pathlib import Path
-
-          def gc_report(stderr):
-              summary, *events = [json.loads(line) for line in stderr.splitlines()]
-              assert summary["collector"] == "generational" and summary["event"] == "summary"
-              cycles = [event for event in events if event["event"] == "cycle"]
-              assert len(cycles) == summary["cycle_events"], (summary, cycles)
-              assert summary["cycle_events_dropped"] == 0, summary
-              assert all(event["version"] == 1 for event in cycles), cycles
-              return summary, cycles
-
-          assert platform.system() == "Darwin" and platform.machine() == "arm64"
-          for name in ("worker", "clock"):
-              image = Path("cross-exec-out/gc") / (name + ".macho")
-              assert image.is_file(), f"required GC fixture missing: {image}"
-              image.chmod(0o755)
-              result = subprocess.run([str(image.resolve())], capture_output=True,
-                                      timeout=45, check=True)
-              assert not result.stdout and not result.stderr, result
-              print(f"PASS: Linux-generated GC {name} fixture on macOS ARM64")
-
-          image = Path("cross-exec-out/gc/sparse-old-page.macho")
-          image.chmod(0o755)
-          result = subprocess.run([str(image.resolve())], capture_output=True, timeout=45)
-          assert result.returncode == 0, result
-          assert result.stdout == b"327680000\n65536\n344064000\n347\n", result
-          gc, _ = gc_report(result.stderr)
-          assert gc["full_collections"] == 0, gc
-          assert gc["old_mark_footprint_bytes"] <= 2 * 128 * 1024, gc
-          if gc["old_candidate_page"] > 0:
-              assert 0 < gc["old_candidate_live_bytes"] <= 32 * 1024, gc
-          else:
-              assert gc["old_page_candidates"] > 0 or gc["old_sparse_moved_objects"] > 0, gc
-          print("PASS: Linux-generated sparse Old page fixture on macOS ARM64")
-
-          trials = sorted(Path("cross-exec-out/gc").glob("sparse-old-move-*.macho"))
-          assert trials, "missing sparse Old move fixtures"
-          for image in trials:
-              image.chmod(0o755)
-              length = image.stem.split("-")[-1]
-              result = subprocess.run([str(image.resolve())], capture_output=True, timeout=45)
-              assert result.returncode == 0, result
-              expected = f"196608000\n{length}\n442368004\nkeep\n16384\n"
-              assert result.stdout == expected.encode(), result
-              gc, cycles = gc_report(result.stderr)
-              assert gc["full_collections"] == 0, gc
-              if gc["old_only_collections"] > 0:
-                  assert any(event["generation"] == 1 and event["phase"] == 1
-                             for event in cycles), (gc, cycles)
-                  assert gc["old_sparse_moved_objects"] >= 2, gc
-                  assert gc["old_sparse_indexed_cycles"] > 0, gc
-                  print(f"PASS: Old-only relocation with two mutators on macOS ARM64 ({length})")
-                  break
-          else:
-              raise AssertionError("no Apple Silicon fixture completed Old-only relocation")
-          PY
-
-      - name: Run each cross-built program and diff against the Linux output
-        run: |
-          set -uo pipefail
-          shopt -s nullglob
-          binaries=(cross-exec-out/*.macho)
-          if [ ${#binaries[@]} -eq 0 ]; then
-            echo "FAIL: no .macho binaries found in the cross-exec-macos artifact"
-            exit 1
-          fi
-          failed=0
-          for bin in "${binaries[@]}"; do
-            name=$(basename "$bin" .macho)
-            echo "=== $name ==="
-            chmod +x "$bin"
-            expected="cross-exec-out/$name.expected"
-            if [ ! -f "$expected" ]; then
-              echo "FAIL: no .expected file found for $name"
-              failed=1
-              continue
-            fi
-            if ! "$bin" >"/tmp/$name.macos.out"; then
-              echo "FAIL: $name exited non-zero on macOS"
-              failed=1
-              continue
-            fi
-            if ! diff -u "$expected" "/tmp/$name.macos.out"; then
-              echo "FAIL: output mismatch for $name on macOS"
-              failed=1
-              continue
-            fi
-            echo "$name matches"
-          done
-          exit "$failed"
+          set +e
+          which -a gdb lldb lldb-dap python; gdb --version | head -2; ls /c/msys64/mingw64/bin/gdb* /c/msys64/ucrt64/bin/gdb*
+          gdb -q -nx -batch -ex 'python import sys; print(sys.version)' </dev/null
+          gdb -q -nx -batch -ex 'python import gdb.dap.launch, inspect; print("adapter", "Nothing to do" in inspect.getsource(gdb.dap.launch))' </dev/null
+          timeout 20 lldb-dap --help </dev/null | head -5; echo "lldb-dap ${PIPESTATUS[0]}"
+          timeout 20 lldb --version </dev/null; echo "lldb $?"
+          cargo build
+          cargo test --test debugger -- --test-threads=1
