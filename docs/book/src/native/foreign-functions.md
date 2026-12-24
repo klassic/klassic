@@ -81,8 +81,38 @@ println(__peekWord(values))     // 10
 Its parameters are numbers and strings, its result is a number or `Unit`. The
 library must call it on the thread that made the call. A run-time error in it
 ends the program, unless an `attempt` inside the function receives it: one
-around the foreign call does not. A function that a library calls after the
-foreign call returned, such as one registered for later, is a run-time error.
+around the foreign call does not. Calling it after the foreign call returned is
+a run-time error too.
+
+A library that keeps a function and calls it later gets its address from
+`__lasting(signature, f)`. The signature has a letter for each parameter and,
+after a `>`, one for the result: `i` for `Int`, `l` for `Long`, `d` for `Double`,
+`v` for nothing.
+
+```klassic,norun
+extern "libexample.so" def onEvent(handler: Long): Unit
+
+mutable events = 0
+onEvent(__lasting("i>v", (kind: Int) => { events += 1 }))
+```
+
+The function lasts as long as the program, or until the same place in the program
+is reached again, whose new function then takes over. At most 32 places can call
+`__lasting`. It must be called on the main thread, during another foreign call,
+such as the one that waits for events.
+
+### Functions found at run time
+
+An `extern` without a library calls the function whose address is its first
+argument, such as one that the loader looked up or an entry of a table of
+functions. The function itself gets the others:
+
+```klassic,norun
+extern "libc.so.6" def dlsym(library: Long, name: String): Long
+extern "" def measure(function: Long, text: String): Long
+
+println(measure(dlsym(0L, "strlen"), "klassic"))   // 7
+```
 
 ### Memory
 

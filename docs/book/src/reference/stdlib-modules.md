@@ -110,7 +110,7 @@ uses one prints a warning naming the replacement:
 ## std.array
 
 More for [mutable arrays](../tour/collections.md#arrays). What changes an array
-changes it in place and returns nothing.
+changes it in place and returns nothing, except for `removeAt`.
 
 | Member | Behaviour |
 | --- | --- |
@@ -119,6 +119,8 @@ changes it in place and returns nothing.
 | `a.foldLeft(init, f)` | As for lists |
 | `a.sort()` | Sort `Int`s, `Double`s or `String`s, ascending |
 | `a.sortBy(key)`, `a.sortWith(before)` | Sort by `key(x)`, or by `before(x, y)`; equal elements keep their order |
+| `a.insertAt(i, v)`, `a.removeAt(i)` | Put a value in front of the one at `i`, or take that one out, which is the result |
+| `a.clear()` | Take everything out |
 | `a.reverse()`, `a.swap(i, j)`, `a.fill(v)` | Self-explanatory |
 | `a.join(separator)` | The strings of an `Array<String>` in one |
 
