@@ -14,6 +14,14 @@
 
 ## Changed
 
+- **Can break a program:** `string`, `int`, `bool` and other names that types have in
+  other languages are errors in annotations. They were taken for type parameters,
+  so `def f(x: string)` accepted everything. Declared, as in `def f<text>(x: text)`,
+  they still work.
+- Errors say what to write instead of what other languages have: `let x = 1`,
+  `for x in xs`, `c ? a : b`, `x => x + 1`, `List[Int]`, `len(xs)` and many
+  more. A mismatch of numeric types names the conversion.
+- New warnings: `"${x}"` where `x` is a variable, and a `main` that nothing calls.
 - Numbers, booleans and characters in lists, maps, sets, tuples, records and
   enums no longer take an object each: a list of 6 million `Int`s is built in
   0.8 seconds instead of 2, and a map of 1.2 million items in 1.5 instead of

@@ -218,7 +218,8 @@ standard library and the examples.
 manifest for each; `.claude-plugin/marketplace.json` and
 `.agents/plugins/marketplace.json` offer it. The skill in it only says how to work.
 What the language is like stands in `src/guide.md`, which `klassic guide` prints: a
-change of the language that others would trip over goes there.
+change of the language that others would trip over goes there. What people write out
+of habit from other languages is answered by the two `habits.rs`.
 
 ### Docs
 

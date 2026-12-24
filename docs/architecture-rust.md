@@ -321,6 +321,11 @@ those that are `preferred` (there is no other candidate) and `complete` (nothing
 left to fill in), and those for warnings only when there are no errors, since an
 unfinished program may still need what it does not use yet.
 
+An assistant writes Klassic with the habits of the languages it knows better. Two
+tables called `habits.rs` answer them: the one in `klassic-syntax` looks at the tokens
+around a syntax error, after the parser has failed, so it never changes what a
+program means; the one in `klassic-types` knows names, methods and types.
+
 ## Tests
 
 - `tests/cli_smoke.rs`: builds and runs one program per scenario.

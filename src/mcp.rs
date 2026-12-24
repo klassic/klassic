@@ -633,7 +633,14 @@ impl Work<'_> {
             }
         }
         match finished.status {
-            Some(status) => text.push_str(&format!("[{status}]\n")),
+            Some(status) => {
+                // Windows words it in another way.
+                let shown = match status.code() {
+                    Some(code) => format!("exit status: {code}"),
+                    None => status.to_string(),
+                };
+                text.push_str(&format!("[{shown}]\n"));
+            }
             None => text.push_str(&format!("[stopped after {} s]\n", limit.as_secs())),
         }
         if finished.is_good() {

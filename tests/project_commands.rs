@@ -177,7 +177,7 @@ fn check_reports_every_mistake_at_once() {
         messages(&errors),
         "bad.kl:1:14: type mismatch: expected Int, found String\n\
          bad.kl:2:22: type mismatch: expected Int, found Boolean\n\
-         bad.kl:3:19: undefined variable `undefined`\n\
+         bad.kl:3:19: undefined variable `undefined`; the missing value is `null`\n\
          bad.kl:5:9: undefined variable `nope`\n\
          syntax.kl:1:8: expected an identifier\n"
     );
@@ -957,7 +957,10 @@ fn private_definitions_stay_in_their_module() {
             "alias.kl:3:9: `limit` is private to the module `box`\n\
              alias.kl:4:9: `calls` is private to the module `box`\n",
         ),
-        ("bare.kl", "bare.kl:2:9: undefined variable `clamp`\n"),
+        (
+            "bare.kl",
+            "bare.kl:2:9: undefined variable `clamp` -- `import std.math` brings one\n",
+        ),
         (
             "path.kl",
             "path.kl:2:9: `clamp` is private to the module `box`\n",
@@ -1255,4 +1258,57 @@ fn documentation_can_be_brief() {
     let (status, stdout, _) = project.run(&["doc", "--search", "marked", "util"]);
     assert_eq!(status, Some(0));
     assert_eq!(stdout, "util.mark: def marked(s: String): String\n");
+}
+
+/// Names, types and texts that another language would take. How syntax errors
+/// answer is tested where they are found, in `klassic-syntax`.
+#[test]
+fn names_of_other_languages_are_answered() {
+    let record = "record P { x: Int }\nenum C { case Red; case Green }\n";
+    let cases = [
+        ("println(len([1]))", "collections have `xs.size()`"),
+        ("println([1].length())", "it is `size()`"),
+        ("println(\"a\".size())", "it is `length()`"),
+        ("mutable xs = [1]\nxs.push(2)", "`xs + [x]` is a new one"),
+        ("mutable xs = [1]\nxs[0] = 2", "`Array#fromList(xs)`"),
+        ("panic(\"x\")", "`fail(message)` of `std.result`"),
+        ("println('a')", "text stands in double quotes"),
+        ("println(max(1, 2))", "`import std.math` brings one"),
+        ("println(P(1))", "a record is made by `#P(...)`"),
+        ("println(C.Red)", "a case of an enum stands alone: `Red`"),
+        (
+            "def f(s: string): Int = 1",
+            "unknown type `string`; did you mean `String`?",
+        ),
+        (
+            "def f(s: Void): Int = 1",
+            "unknown type `Void`; did you mean `Unit`?",
+        ),
+        ("val xs: List[Int] = [1]", "`List<Int>`"),
+        ("val a = 1\nval b: Double = a", "`double(x)` converts"),
+        (
+            "val a = 1\nprintln(\"${a}\")",
+            "`#{a}` stands for the value",
+        ),
+        ("def main() = println(1)", "end it with `main()`"),
+    ];
+    let texts = cases.map(|(program, _)| format!("{record}{program}\n"));
+    let names: Vec<String> = (0..cases.len())
+        .map(|index| format!("c{index}.kl"))
+        .collect();
+    let files: Vec<(&str, &str)> = names
+        .iter()
+        .zip(&texts)
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let project = Project::new("habits", &files);
+    for (name, (program, part)) in names.iter().zip(cases) {
+        let (_, _, stderr) = project.run(&["check", name]);
+        assert!(stderr.contains(part), "{program}: {stderr}");
+    }
+    // Shell variables are text, and a type parameter may have such a name.
+    let quiet = "def f<text>(x: text): text = x\nprintln(f(\"${HOME}\"))\n";
+    let project = Project::new("no-habits", &[("a.kl", quiet)]);
+    let (status, _, stderr) = project.run(&["--deny-warnings", "check", "a.kl"]);
+    assert_eq!((status, stderr.as_str()), (Some(0), ""));
 }
