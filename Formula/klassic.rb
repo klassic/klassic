@@ -2,28 +2,28 @@
 class Klassic < Formula
   desc "Statically typed language that writes native executables itself"
   homepage "https://klassic.github.io/klassic/"
-  version "0.11.0"
+  version "0.11.1"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/klassic/klassic/releases/download/v0.11.0/klassic-v0.11.0-aarch64-apple-darwin.tar.gz"
-      sha256 "7e8d73c55d9c35d34769ca2729d8ed5c70574f8dcbd9b59f7e56b647d32f79db"
+      url "https://github.com/klassic/klassic/releases/download/v0.11.1/klassic-v0.11.1-aarch64-apple-darwin.tar.gz"
+      sha256 "52be716c572e27b91631040b4c603e274b4b8cb0fef90ac8339cd1cadf74477a"
     end
     on_intel do
-      url "https://github.com/klassic/klassic/releases/download/v0.11.0/klassic-v0.11.0-x86_64-apple-darwin.tar.gz"
-      sha256 "69b83b849d1b3acf15e73045cca170623f5f8edb94089467c592d514cd187728"
+      url "https://github.com/klassic/klassic/releases/download/v0.11.1/klassic-v0.11.1-x86_64-apple-darwin.tar.gz"
+      sha256 "eb8a940f6fc5ca0926ad6dbf86c1943f302f48c65063ee0c2f614d4371e78c24"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/klassic/klassic/releases/download/v0.11.0/klassic-v0.11.0-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "b07e619d417ce653bd6d329639aabdc1f0f0e3d5842e0b614e6d682ebfc56236"
+      url "https://github.com/klassic/klassic/releases/download/v0.11.1/klassic-v0.11.1-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "19b09ddffbfa08cd5cd4ea043f6cf28d700d7255577785258bbc1ab946a8b9bd"
     end
     on_intel do
-      url "https://github.com/klassic/klassic/releases/download/v0.11.0/klassic-v0.11.0-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "ea887858b1abc22cfb22d0d38f2fc0b07d47c61f272293968c5ffdbf4cf092af"
+      url "https://github.com/klassic/klassic/releases/download/v0.11.1/klassic-v0.11.1-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "70f54c43e0f6999bd9f67a66afcc296fb2fcf57e7b743bb6a7c839d7edc8b27e"
     end
   end
 
