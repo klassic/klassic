@@ -129,6 +129,13 @@ The generator's parts:
   function uses lives in a box both sides share. A function that would settle
   the type of another's `mutable` (one that starts as `null`, say) is reported
   as unsupported.
+- `emit_box_scalar` and `emit_unbox_scalar` in `generator.rs`: a number,
+  boolean or character where a reference stands, as in a list, a map, an enum or
+  a value that may be null. With the generational collector it is the word
+  itself: bit 62 is set, which no address has, and the collector passes it
+  over. A `Long` that needs more than 62 bits and a `Double` whose exponent is
+  very large or very small are kept in an object, as every scalar is with
+  `--gc=legacy`. The box of a `mutable` that is written to is always an object.
 - `generator_closures.rs`: a function is a value whose type is the set of
   lambdas it can be. At run time it is a managed object holding the lambda's
   number and its captures; a call compares the number, unless the set has one

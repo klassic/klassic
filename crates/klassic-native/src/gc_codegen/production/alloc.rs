@@ -448,6 +448,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     super::reserve::load_capacity_end(a, g, R::V9);
     a.cmp_reg_reg(R::V7, R::V9);
     a.jcc_label(C::Above, collect);
+    super::on_demand::ensure_old(a, l, R::V7);
     if l.worker.is_some() {
         a.mov_reg_reg(R::V0, R::V6);
         a.atomic_compare_exchange(R::V8, R::V7);

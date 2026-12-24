@@ -2047,14 +2047,17 @@ mod linux {
         use std::fmt::Write;
 
         const FIELDS: usize = 16_386;
+        // Too large to be kept in place of a reference, so every field
+        // refers to an object.
+        const VALUE: &str = "9000000000000000000L, ";
         let mut source = String::from("enum Wide { case Big(");
         for i in 0..FIELDS - 1 {
-            write!(source, "f{i}: Int, ").unwrap();
+            write!(source, "f{i}: Long, ").unwrap();
         }
-        source.push_str("last: Int) }\nval x = Big(");
-        source.push_str(&"1, ".repeat(FIELDS - 1));
+        source.push_str("last: Long) }\nval x = Big(");
+        source.push_str(&VALUE.repeat(FIELDS - 1));
         source.push_str(
-            "99)\n\
+            "9000000000000000099L)\n\
              def grow(s: String, n: Int): String = if (n <= 0) s else grow(s + \"xxxxxxxxxxxxxxxx\", n - 1)\n\
              mutable i = 0\n\
              mutable total = 0\n\
@@ -2070,7 +2073,7 @@ mod linux {
         );
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{stderr}");
-        assert_eq!(run.stdout, b"15480000\n99\n");
+        assert_eq!(run.stdout, b"15480000\n9000000000000000099\n");
         let stats = gc_stats(&stderr);
         assert!(stats["old_objects"] > 0, "{stats:?}");
         assert_eq!(stats["old_published"], stats["old_objects"], "{stats:?}");
@@ -2242,9 +2245,12 @@ mod linux {
     #[test]
     fn generational_full_collection_uses_young_and_old_destination_space() {
         // Keep all prefixes live and fill Old. The next flip uses the
-        // capacity of both active generations.
-        let source = "def churn(s: String, n: Int): Int = if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
-                      println(churn(\"\", 9300))\n";
+        // capacity of both active generations. It comes only once its
+        // marking is done, so the program goes on allocating until then,
+        // while everything is still live.
+        let source = "def garbage(s: String, n: Int): Int = if (n <= 0) 0 else garbage(s, n - 1 + length(s + \"c\") - length(s + \"d\"))\n\
+                      def churn(s: String, n: Int): Int = if (n <= 0) length(s) + garbage(s, 2500) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
+                      println(churn(\"\", 8900))\n";
         let run = build_and_run_with_timeout(
             "combined_headroom",
             &[
@@ -2257,7 +2263,7 @@ mod linux {
         );
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{stderr}");
-        assert_eq!(run.stdout, b"18600\n");
+        assert_eq!(run.stdout, b"17800\n");
         let stats = gc_stats(&stderr);
         assert!(stats["full_promotion_bound"] > 0, "{stderr}");
         assert!(stats["full_survivor_bytes"] > 32 * 1024 * 1024, "{stderr}");
@@ -2513,11 +2519,11 @@ mod linux {
     const WORKER_PROGRAM: &str = "enum Tree { case Leaf(v: Int); case Node(l: Tree, r: Tree) }\n\
         def build(d: Int): Tree = if (d == 0) Leaf(1) else Node(build(d - 1), build(d - 1))\n\
         def sum(t: Tree): Int = t match { case Leaf(v) => v; case Node(l, r) => sum(l) + sum(r) }\n\
-        val keep = build(14)\n\
+        val keep = build(15)\n\
         mutable i = 0\n\
         mutable total = 0\n\
         while (i < 200) {\n\
-          val t = build(10)\n\
+          val t = build(11)\n\
           total += sum(t)\n\
           if (i / 50 * 50 == i) { total += sum(keep) }\n\
           i += 1\n\

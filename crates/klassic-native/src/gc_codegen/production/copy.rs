@@ -619,7 +619,7 @@ fn promote_copy<E: PortableAsm>(
         CopierKind::Mutator => None,
     };
     if let (Some(lab), true) = (lab, concurrent) {
-        super::old_lab::alloc(a, g, lab, l.discard_payload.is_some(), reserved);
+        super::old_lab::alloc(a, l, lab, l.discard_payload.is_some(), reserved);
     }
     let retry = a.create_text_label();
     a.mov_reg_reg(R::V8, R::V3);
@@ -632,6 +632,7 @@ fn promote_copy<E: PortableAsm>(
     a.add_reg_u64(R::V9, g.old_half);
     a.cmp_reg_reg(R::V7, R::V9);
     a.jcc_label(C::Above, l.old_full);
+    super::on_demand::ensure_old(a, l, R::V7);
     if concurrent {
         a.mov_reg_reg(R::V0, R::V6);
         a.atomic_compare_exchange(R::V8, R::V7);

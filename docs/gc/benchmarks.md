@@ -153,9 +153,9 @@ The option leaves metadata and collector stacks on their ordinary mappings.
 
 `--gc-hard-max=<bytes>` sizes the direct generational heap of every target
 (ELF, PE and Mach-O) at build time. The default is 4 GiB: two 128 MiB Young
-semispaces and two 1918 MiB Old halves. On Windows, with `--gc-pre-touch` and
-with huge pages, where the whole heap counts from the start, it is 1 GiB with
-Old halves of 384 MiB. Accepted values run from 33554432 (32 MiB) to
+semispaces and two 1918 MiB Old halves. With `--gc-pre-touch`, with huge pages
+and on Windows with `--gc-uncommit-delay-ms`, where the whole heap counts from
+the start, it is 1 GiB with Old halves of 384 MiB. Accepted values run from 33554432 (32 MiB) to
 17179869184 (16 GiB); others are build errors. A Young semispace
 is the largest power of two up to a sixth of the value, capped at 128 MiB,
 and the Old halves take the rest in 2 MiB steps, so the heap never exceeds

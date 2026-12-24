@@ -20,6 +20,9 @@ useful first.
    inside `attempt` or `cleanup`, still has every variable in memory.
 2. **What WinDbg and Visual Studio read**: programs carry debug information as
    DWARF on every system, which `gdb` and `lldb` understand.
+3. **Many small objects that stay.** A program that builds millions of tuples,
+   records or texts spends most of its time in the collector, about 300 ns for
+   each. Numbers in a list or a map cost less, since they take no object.
 
 ## Language and library
 

@@ -1,5 +1,6 @@
 module std.zone
 
+import std.result.{attempt}
 import std.time.{toDate, millisOf, weekday, timeFloorDiv, timePad2, timePad3, timePad4}
 
 // Time zones: dates in local time. A point in time stays a `Long` count of
@@ -172,6 +173,13 @@ private def zoneCount(data: String, at: Int): Int = int(zoneInteger(data, at, 4)
 def zoneFromFile(path: String): #Zone = {
   val data = FileInput#all(path)
   if(String#byteLength(data) < 44 || String#byteSlice(data, 0, 4) != "TZif") __fail("`#{path}` is not a time zone file")
+  attempt(() => zoneRead(data)) match {
+    case Ok(zone) => zone
+    case Err(_) => __fail("`#{path}` is a damaged time zone file")
+  }
+}
+
+private def zoneRead(data: String): #Zone = {
   // The first part has 32-bit times. Another with 64 bits follows it, except
   // in files of version 1.
   def partSize(at: Int, width: Int): Int =

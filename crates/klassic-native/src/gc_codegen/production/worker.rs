@@ -30,6 +30,11 @@ const SPIN_POLLS: i32 = 16384;
 /// Sleeps of a collector thread's polite acquire (`gc_lock`) before it
 /// queues a ticket like a mutator, so collector work cannot starve.
 const GC_POLITE_SLEEPS: i32 = 4;
+/// Of the releases with only collector threads asleep, one in this many (less
+/// one, a mask) wakes them. A mutator that helps takes the lock 100,000s of
+/// times a second; a wake for each was half of what it did, and those woken
+/// mostly found the lock taken again.
+const POLITE_WAKE_MASK: i32 = 255;
 
 /// Objects the worker scans per lock hold.
 const WORKER_QUANTUM: u64 = 64;
@@ -649,22 +654,38 @@ pub(super) fn emit_worker<E: PortableAsm>(
 
     // unlock: only the holder writes `serving`. Preserves every register.
     a.bind_text_label(w.unlock);
-    a.push_reg(R::V0);
-    a.push_reg(R::V1);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_LOCK_SERVING));
-    a.add_reg_imm32(R::V0, 1);
+    for reg in [R::V0, R::V1, R::V2] {
+        a.push_reg(reg);
+    }
+    a.load_ptr_disp32(R::V2, R::V3, d(RT_LOCK_SERVING));
+    a.add_reg_imm32(R::V2, 1);
     lea_rt(a, R::V1, RT_LOCK_SERVING);
-    a.atomic_store_release(R::V1, R::V0);
+    a.atomic_store_release(R::V1, R::V2);
     // Pairs with the waiter's fence between its count and its re-check.
     a.atomic_fence();
     let unlocked = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_LOCK_WAITERS));
+    let wake = a.create_text_label();
+    lea_rt(a, R::V1, RT_LOCK_WAITERS);
+    a.atomic_load_acquire(R::V0, R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, unlocked);
+    // A sleeper with a ticket took it before it counted itself, so whoever
+    // reads its count (with acquire) also sees `next` ahead of `serving`. If
+    // `next` is not ahead, only collector threads sleep, waiting for a free
+    // lock. They sleep for a limited time, and most releases let them.
+    a.load_ptr_disp32(R::V0, R::V3, d(RT_LOCK_NEXT));
+    a.cmp_reg_reg(R::V0, R::V2);
+    a.jcc_label(C::NotEqual, wake);
+    a.and_reg_imm32(R::V2, POLITE_WAKE_MASK);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::NotEqual, unlocked);
+    a.bind_text_label(wake);
+    lea_rt(a, R::V1, RT_LOCK_SERVING);
     a.call_label(w.hooks.lock_wake);
     a.bind_text_label(unlocked);
-    a.pop_reg(R::V1);
-    a.pop_reg(R::V0);
+    for reg in [R::V2, R::V1, R::V0] {
+        a.pop_reg(reg);
+    }
     a.ret();
 
     // entry: the worker thread's loop. It never returns; the process ends

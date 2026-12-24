@@ -68,7 +68,7 @@ pub struct NativeCompilerConfig {
     /// epochs just below their wrap points (`production/epoch_wrap.rs`).
     pub gc_epoch_stress: bool,
     /// `--gc-hard-max`: the direct generational heap's size in bytes (0:
-    /// the default, 4 GiB, or 1 GiB on Windows). Validated against the supported range
+    /// the default, 4 GiB). Validated against the supported range
     /// (`gc_codegen::production::HeapGeometry`).
     pub gc_hard_max: u64,
     /// `--gc-soft-max` (0: unset): lowers the direct generational mark

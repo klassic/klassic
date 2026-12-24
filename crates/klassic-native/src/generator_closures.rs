@@ -426,7 +426,7 @@ impl<M: Machine> Emitter<M> {
         let id = self.closure_id(params, body, types, text);
         let fields = captures.len() + 1;
         self.asm.mov_imm64(Reg::X0, u64::from(id));
-        self.emit_box_scalar();
+        self.emit_box_scalar(ValueType::Int);
         self.push_rooted(Reg::X0);
         for Capture { name, ty, source } in captures {
             match source {
@@ -443,7 +443,7 @@ impl<M: Machine> Emitter<M> {
                             self.emit_box_binding(ty);
                         }
                     } else if !is_heap_pointer(ty) {
-                        self.emit_box_scalar();
+                        self.emit_box_scalar(ty);
                     }
                 }
             }
@@ -474,7 +474,7 @@ impl<M: Machine> Emitter<M> {
         let boxed = self.is_shared_capture(name);
         let heap = is_heap_pointer(ty);
         if !boxed && !heap {
-            self.emit_unbox_scalar();
+            self.emit_unbox_scalar(ty);
         }
         let slot = self.store_scoped_value(boxed || heap);
         self.bind_local(name, ty, slot);
@@ -767,7 +767,7 @@ impl<M: Machine> Emitter<M> {
             (CLOSURE_ID, [value]) => {
                 self.expression(value)?;
                 self.emit_gc_load_ptr(Reg::X0, 0);
-                self.emit_unbox_scalar();
+                self.emit_unbox_scalar(ValueType::Int);
                 return Ok(Some(ValueType::Int));
             }
             _ => {}
@@ -777,7 +777,7 @@ impl<M: Machine> Emitter<M> {
         };
         self.expression(value)?;
         self.emit_gc_load_ptr(Reg::X0, 0);
-        self.emit_unbox_scalar();
+        self.emit_unbox_scalar(ValueType::Int);
         self.asm.mov_imm64(Reg::X1, *id as u64);
         self.asm.cmp_reg(Reg::X0, Reg::X1);
         self.asm.cset(Reg::X0, Cond::Eq);
@@ -987,7 +987,7 @@ impl<M: Machine> Emitter<M> {
                 None => *self.function_text_label.insert(self.asm.new_label()),
             };
             self.emit_gc_load_ptr(Reg::X0, 0);
-            self.emit_unbox_scalar();
+            self.emit_unbox_scalar(ValueType::Int);
             self.asm.branch(entry, BranchKind::Link);
             self.emit_heap_string_copy();
             return;
@@ -1002,7 +1002,7 @@ impl<M: Machine> Emitter<M> {
             return;
         }
         self.emit_gc_load_ptr(Reg::X0, 0);
-        self.emit_unbox_scalar();
+        self.emit_unbox_scalar(ValueType::Int);
         let end = self.asm.new_label();
         for (id, text) in texts {
             let next = self.asm.new_label();

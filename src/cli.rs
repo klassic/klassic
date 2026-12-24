@@ -701,7 +701,7 @@ pub fn usage() -> String {
        --gc-epoch-stress  : start direct generational GC epochs near their 32-bit wrap (diagnostic)\n\
        --gc-pause-samples : record individual pauses in a direct generational build\n\
        --gc-hard-max=<bytes> : generational heap size; direct builds accept 33554432 (32 MiB)\n\
-                          to 17179869184 (16 GiB) and default to 4 GiB, on Windows 1 GiB\n\
+                          to 17179869184 (16 GiB) and default to 4 GiB\n\
        --gc-soft-max=<bytes> : start concurrent marking earlier to stay below this size\n\
                           (at most the hard max)\n\
        --gc-uncommit-delay-ms=<ms> : return free pages idle this long to the OS\n\
