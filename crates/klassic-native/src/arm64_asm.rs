@@ -2213,6 +2213,18 @@ impl Machine for Assembler {
     fn branch_unless(&mut self, label: Label, cond: Cond) {
         self.branch(label, BranchKind::Conditional(cond.negated()));
     }
+    fn cell_offset(&self, cell: PortDataAddr) -> usize {
+        match cell {
+            PortDataAddr::Bss(label) => label.0,
+            _ => unreachable!("not a cell"),
+        }
+    }
+    fn dwarf_register(register: Reg) -> u8 {
+        register as u8
+    }
+    fn dwarf_double_register(register: u32) -> u8 {
+        64 + register as u8
+    }
     fn into_executable(mut self, mut debug: DebugInfo) -> Vec<u8> {
         self.emit_stack_overflow_abort();
         if self.linux {
@@ -2231,7 +2243,13 @@ impl Machine for Assembler {
                 self.bss_len as u64,
                 &foreign,
             );
-            elf::add_debug_info(&mut image, debug, NativeArchitecture::Aarch64, code_len);
+            elf::add_debug_info(
+                &mut image,
+                debug,
+                NativeArchitecture::Aarch64,
+                code_len,
+                Some(self.bss_len as u64),
+            );
             return image;
         }
         self.finish();

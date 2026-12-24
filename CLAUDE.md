@@ -35,6 +35,7 @@ cargo run -- --deny-warnings check path/to/dir       # the same, warnings count 
 cargo run -- test path/to/dir                        # run their `@test` functions (`--name text` picks some, `--coverage`)
 cargo run -- fmt stdlib examples                     # lay out Klassic sources (`--check` only names them)
 cargo run -- doc -o out path/to/dir                  # describe the modules there in Markdown (`src/doc.rs`)
+cargo run -- debug program.kl                        # run it in gdb or lldb (`src/debug.rs`, `src/debugger.py`)
 cargo run -- fetch                                    # bring the packages of klassic.toml here (runs git)
 cargo run -- targets                                  # print the live target matrix
 cargo run -- --target x86_64-pc-windows-msvc build program.kl -o program.exe   # cross-build
@@ -70,7 +71,8 @@ compiler: the C code is test-only.
 7. Root `src/`: CLI argument handling (`src/cli.rs`), running a freshly built
    executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`),
    `klassic check` / `klassic test` / `klassic fmt` (`src/project.rs`),
-   `klassic doc` (`src/doc.rs`), coverage of tests (`src/coverage.rs`),
+   `klassic doc` (`src/doc.rs`), `klassic debug` (`src/debug.rs`; `src/debugger.py`
+   shows values in gdb and lldb), coverage of tests (`src/coverage.rs`),
    the language server `klassic lsp` (`src/lsp.rs`; `src/workspace.rs`, what
    names mean across files; `src/quick_fixes.rs`), the search for imported
    modules (`src/modules.rs`), and packages, `klassic.toml` and `klassic fetch`
@@ -110,8 +112,8 @@ external toolchain. One generator serves all targets
   arguments),
   `generator_gc.rs` (its side of the generational collector),
   `generator_trace.rs` (the calls listed after a run-time error),
-  `generator_debug.rs` + `debug_info.rs` (names and lines for debuggers and
-  profilers).
+  `generator_debug.rs` + `debug_info.rs` (names, lines and variables for
+  debuggers and profilers).
 - `divide_by_constant.rs` — reciprocals for divisions by a constant.
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.
@@ -165,6 +167,8 @@ program.
   - `tests/network.rs` — `std.net` and `std.http` against sockets of the test,
     `https` against `openssl s_server`.
   - `tests/language_server.rs` — `klassic lsp`, driven like an editor would.
+  - `tests/debugger.rs` — variables in gdb (Linux, Windows) and lldb (macOS),
+    which have to be installed.
   - `tests/native-programs/`, `tests/native-collections/` — programs with their
     expected output, run on every host, also under GC stress.
   - `tests/cross-exec/` — cross-target execution fixtures.

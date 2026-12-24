@@ -534,6 +534,14 @@ const NO_SUCH_KEY: &str = "the map does not have this key";
 /// Names a record by its place in the table, where its declaration does not.
 const RECORD_REFERENCE: &str = "__Record";
 
+/// Where the report of an overflow is still to be written.
+struct OverflowSite {
+    function: usize,
+    span: Span,
+    label: Label,
+    surroundings: generator_debug::Surroundings,
+}
+
 /// One nominal record declaration or interned structural shape:
 /// values are heap objects with one qword per field in declaration
 /// order. A structural shape has an empty name.
@@ -1279,7 +1287,7 @@ struct Emitter<M: Machine> {
     /// Where checked arithmetic reports an overflow, emitted once when used.
     /// Reports of `integer overflow` to emit, by the expression at fault.
     /// The function each is in, the place and the code.
-    overflow_sites: Vec<(usize, Span, Label)>,
+    overflow_sites: Vec<OverflowSite>,
     trace: generator_trace::Trace,
     /// What a run-time error raised by the code being emitted names.
     error_site: ErrorSite,
@@ -3072,10 +3080,7 @@ impl<M: Machine> Emitter<M> {
         self.store_slot(Reg::X0, element);
         self.push_binding_scopes();
         self.scope_root_counts.push(0);
-        self.scopes
-            .last_mut()
-            .expect("emitter scope")
-            .insert(binding.to_string(), (element, elem_ty));
+        self.bind_slot(binding, elem_ty, element);
         if is_heap_pointer(elem_ty) {
             self.emit_root_frame_slot(element);
         }
@@ -3135,10 +3140,7 @@ impl<M: Machine> Emitter<M> {
         }
         self.push_binding_scopes();
         self.scope_root_counts.push(0);
-        self.scopes
-            .last_mut()
-            .expect("emitter scope")
-            .insert(binding.to_string(), (element, ValueType::Int));
+        self.bind_slot(binding, ValueType::Int, element);
         self.loop_body(body)?;
         self.pop_binding_scopes();
         let roots = self.scope_root_counts.pop().expect("emitter root scope");
@@ -3255,10 +3257,7 @@ impl<M: Machine> Emitter<M> {
             self.push_binding_scopes();
             self.scope_root_counts.push(0);
             for (name, slot, ty) in &bound {
-                self.scopes
-                    .last_mut()
-                    .expect("emitter scope")
-                    .insert(name.clone(), (*slot, *ty));
+                self.bind_slot(name, *ty, *slot);
                 // The scrutinee's own slot is a root already.
                 if is_heap_pointer(*ty) && *slot != value {
                     self.emit_root_frame_slot(*slot);
@@ -3415,10 +3414,17 @@ impl<M: Machine> Emitter<M> {
             .last_mut()
             .expect("emitter lambda scope")
             .remove(name);
+        self.bind_slot(name, ty, offset);
+    }
+
+    /// Make `name` mean the value in the slot at `offset` until the current
+    /// scope ends.
+    fn bind_slot(&mut self, name: &str, ty: ValueType, offset: u32) {
         self.scopes
             .last_mut()
             .expect("emitter scope")
             .insert(name.to_string(), (offset, ty));
+        self.debug_variable(name, ty, offset);
     }
 
     /// Keep the value in x0 in a frame slot until the current scope ends.
@@ -5671,17 +5677,21 @@ impl<M: Machine> Emitter<M> {
     /// Stop the program with `integer overflow` unless `cond` holds. The
     /// report itself is emitted out of line, once for each expression.
     fn emit_overflow_unless(&mut self, cond: Cond) {
-        let site = self.error_site.span;
-        let known = self
-            .overflow_sites
-            .iter()
-            .find(|(function, span, _)| (*function, *span) == (self.traced_function(), site));
+        let (function, span) = (self.traced_function(), self.error_site.span);
+        let surroundings = self.debug_surroundings();
+        let known = self.overflow_sites.iter().rev().find(|site| {
+            (site.function, site.span) == (function, span) && site.surroundings == surroundings
+        });
         let overflow = match known {
-            Some(&(_, _, label)) => label,
+            Some(site) => site.label,
             None => {
                 let label = self.asm.new_label();
-                self.overflow_sites
-                    .push((self.traced_function(), site, label));
+                self.overflow_sites.push(OverflowSite {
+                    function,
+                    span,
+                    label,
+                    surroundings,
+                });
                 label
             }
         };
@@ -8684,9 +8694,11 @@ impl<M: Machine> Emitter<M> {
     pub(super) fn emit_runtime_error(&mut self, message: &str) {
         let prefix = self.source.error_prefix(self.error_site.span);
         let line = format!("{prefix}{message}\n");
-        self.emit_raise_text(message);
-        self.emit_native_output(STDERR_FD, line.as_bytes());
-        self.emit_trace_and_exit();
+        self.with_stored_homes(|emitter| {
+            emitter.emit_raise_text(message);
+            emitter.emit_native_output(STDERR_FD, line.as_bytes());
+            emitter.emit_trace_and_exit();
+        });
     }
 
     /// `emit_runtime_error` about the builtin being called.
@@ -11243,10 +11255,7 @@ impl<M: Machine> Emitter<M> {
         self.store_slot(Reg::X0, param_slot);
         self.push_binding_scopes();
         self.scope_root_counts.push(0);
-        self.scopes
-            .last_mut()
-            .expect("emitter scope")
-            .insert(param.to_string(), (param_slot, elem_ty));
+        self.bind_slot(param, elem_ty, param_slot);
         if is_heap_pointer(elem_ty) {
             self.emit_root_frame_slot(param_slot);
         }
@@ -12778,11 +12787,8 @@ impl<M: Machine> Emitter<M> {
         self.store_slot(Reg::X0, acc_slot);
         self.push_binding_scopes();
         self.scope_root_counts.push(0);
-        {
-            let scope = self.scopes.last_mut().expect("emitter scope");
-            scope.insert(acc_param.to_string(), (acc_slot, acc_ty));
-            scope.insert(elem_param.to_string(), (elem_slot, elem_ty));
-        }
+        self.bind_slot(acc_param, acc_ty, acc_slot);
+        self.bind_slot(elem_param, elem_ty, elem_slot);
         if is_heap_pointer(acc_ty) {
             self.emit_root_frame_slot(acc_slot);
         }
@@ -12831,6 +12837,7 @@ impl<M: Machine> Emitter<M> {
 
     /// Close the scopes `push_binding_scopes` opened.
     fn pop_binding_scopes(&mut self) {
+        self.debug_scope_end();
         let base = self
             .cell_scope_bases
             .pop()
@@ -13265,10 +13272,7 @@ impl<M: Machine> Emitter<M> {
                 _ => self.captured_slot(index, &name, env.frame),
             };
             let (slot, ty) = found.unwrap_or((slot, ty));
-            self.scopes
-                .last_mut()
-                .expect("emitter scope")
-                .insert(name, (slot, ty));
+            self.bind_slot(&name, ty, slot);
         }
     }
 
@@ -13736,10 +13740,7 @@ impl<M: Machine> Emitter<M> {
         self.install_captured_env(index);
         self.scope_root_counts.push(argument_roots);
         for (param, (offset, ty)) in params.iter().zip(bound.iter()) {
-            self.scopes
-                .last_mut()
-                .expect("emitter scope")
-                .insert(param.clone(), (*offset, *ty));
+            self.bind_slot(param, *ty, *offset);
             // A heap-reference parameter is a root for the body's duration,
             // exactly like a binding of the same type would be.
             if !generational && is_heap_pointer(*ty) {
@@ -14085,6 +14086,7 @@ impl<M: Machine> Emitter<M> {
         self.next_frame_id += 1;
         let saved_frame = std::mem::replace(&mut self.frame_id, self.next_frame_id);
         let name = self.debug_name(body.span(), &self.functions[index].0);
+        let name_span = name.1.unwrap_or(body.span());
         self.debug_function(name.0.clone(), name.1, Frame::Unknown);
         let outer_function = self.begin_traced_function(name);
         let saved_captures = std::mem::take(&mut self.capture_slots);
@@ -14092,6 +14094,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(label);
         self.asm.push_frame_record();
         let pushed = self.asm.code_end();
+        self.asm.mark_function();
         self.asm.check_stack();
         let frame_patch = self.asm.sub_sp_placeholder();
         let reserved = self.asm.code_end();
@@ -14127,13 +14130,20 @@ impl<M: Machine> Emitter<M> {
         let saved_borrowed = std::mem::take(&mut self.borrowed_slots);
         self.next_local_offset = 0;
         self.max_local_offset = 0;
+        self.debug.receiving = Some((name_span, true));
         self.emit_receive_arguments(&params, &capture_params, &globals);
+        self.debug.receiving = None;
         self.emit_gen_mutator_poll();
         let saved_tail = std::mem::replace(
             &mut self.tail,
             TailCalls::of_function(&body, ret, roots_below),
         );
+        // The way out of the function is at its last character.
+        let end = body.span().end;
+        let outer_site = self.error_site_at(Span::new(end.saturating_sub(1), end));
+        let outer_site = std::mem::replace(&mut self.error_site, outer_site);
         let body_ty = self.expression(&body)?;
+        self.error_site = outer_site;
         let tail = std::mem::replace(&mut self.tail, saved_tail);
         self.pop_binding_scopes();
         // Drop this activation's roots before returning; the result is in
@@ -15378,11 +15388,13 @@ fn emit_program_boxing<M: Machine + Default>(
     if let Some(entry) = emitter.double_parse {
         crate::double_parse::emit(emitter.asm.shared(), entry);
     }
-    for (function, span, label) in std::mem::take(&mut emitter.overflow_sites) {
-        emitter.set_traced_function(function);
-        emitter.debug_apart(function, span);
-        emitter.asm.bind(label);
-        emitter.error_site.span = span;
+    for site in std::mem::take(&mut emitter.overflow_sites) {
+        emitter.set_traced_function(site.function);
+        emitter.debug_apart(site.function, site.span);
+        emitter.asm.bind(site.label);
+        emitter.emit_store_homes(&site.surroundings.homes);
+        emitter.debug_inside(&site.surroundings);
+        emitter.error_site.span = site.span;
         emitter.emit_runtime_error("integer overflow");
     }
     emitter.set_traced_function(0);

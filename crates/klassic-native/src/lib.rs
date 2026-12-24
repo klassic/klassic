@@ -673,6 +673,14 @@ pub fn compile_source_for_target(
     compile_and_warn(source, user_view, &[], config, None).map(|(bytes, _)| bytes)
 }
 
+/// How to tell that the collector has moved an object, for debuggers: where
+/// from its start there is a word, and what the lower half of it is then. The
+/// other bits count from the start of the heap to the new place.
+pub fn moved_object_mark() -> (i32, i32) {
+    use gc_codegen::production::{MOVED, MOVED_WORD};
+    (MOVED_WORD, MOVED)
+}
+
 /// Compile `user_text` as if `prelude_text` were prepended in front of it.
 /// User-facing diagnostics and runtime error messages are remapped so user
 /// line numbers stay 1-based — the prelude is invisible to the user.

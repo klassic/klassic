@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::debug::Debugger;
 use klassic_native::{
     GcLargePages, GenerationalBackendConfig, NativeTarget, PlannedTarget, TargetRecognition,
 };
@@ -78,6 +79,13 @@ pub enum RunAction {
     },
     EvaluateExpression(String),
     EvaluateFile(PathBuf),
+    /// `debug`: run the program in a debugger.
+    DebugFile {
+        path: PathBuf,
+        debugger: Option<Debugger>,
+    },
+    /// `debug --script`: say where the script for debuggers is.
+    ShowDebuggerScript,
     /// `check`: report the errors of these files and directories.
     CheckFiles(Vec<PathBuf>),
     /// `test`: run the `@test` functions of these files and directories.
@@ -112,8 +120,7 @@ pub enum RunAction {
 }
 
 impl RunAction {
-    /// Every action except `fmt` / `doc` / `fetch` / `targets` / `--version` compiles programs
-    /// natively: `build` writes the executable, `check` drops it, the others
+    /// Whether the action compiles programs natively: `build` writes the executable, `check` drops it, the others
     /// run it from a temporary file.
     pub fn compiles_natively(&self) -> bool {
         !matches!(
@@ -122,6 +129,7 @@ impl RunAction {
                 | RunAction::DescribeModules { .. }
                 | RunAction::FetchPackages { .. }
                 | RunAction::ListTargets
+                | RunAction::ShowDebuggerScript
                 | RunAction::ShowVersion
         )
     }
@@ -329,6 +337,8 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 // too. A `--` in between is allowed and dropped.
                 let runs_program = match others.as_slice() {
                     [file_name] => file_name.ends_with(".kl"),
+                    [command, file] if command == "debug" => !file.starts_with('-'),
+                    [command, flag, _, _] if command == "debug" => flag == "--with",
                     [command, _] => command == "run" || command == "-f",
                     _ => false,
                 };
@@ -443,6 +453,21 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 directory,
             }
         }
+        [command, flag] if command == "debug" && flag == "--script" => {
+            RunAction::ShowDebuggerScript
+        }
+        [command, file_name] if command == "debug" && !file_name.starts_with('-') => {
+            RunAction::DebugFile {
+                path: PathBuf::from(file_name),
+                debugger: None,
+            }
+        }
+        [command, flag, debugger, file_name] if command == "debug" && flag == "--with" => {
+            RunAction::DebugFile {
+                path: PathBuf::from(file_name),
+                debugger: Some(Debugger::named(debugger).ok_or(CommandLineError::Usage)?),
+            }
+        }
         [command, file_name] if command == "run" => {
             RunAction::EvaluateFile(PathBuf::from(file_name))
         }
@@ -473,7 +498,7 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-warnings] [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> [<args>...] | -e <expression> [-- <args>...] | \
          run <fileName> [<args>...] | <fileName> [<args>...] | \
-         build <fileName> -o <output> | check <path>... | test [--name <text>] [--coverage] [<path>...] | \
+         build <fileName> -o <output> | debug [--with gdb|lldb] <fileName> [<args>...] | check <path>... | test [--name <text>] [--coverage] [<path>...] | \
          fmt [--check] <path>... | doc [-o <directory>] <path>... | fetch [--update] | lsp | targets)\n\
      Options:\n\
        --deny-warnings    : reject programs that have warnings\n\
@@ -503,6 +528,9 @@ pub fn usage() -> String {
        build <fileName> -o <output>: compile <fileName> to a native executable \
 for the detected host (or for an explicit --target), written directly by \
 klassic with no external compiler, assembler, or linker\n\
+       debug <fileName>   : run <fileName> with <args> in gdb or lldb, whichever is here, with \
+its values shown as Klassic writes them; debug --script names the file that \
+teaches them to a debugger that is started in another way\n\
        check <path>...    : report the errors of these files, and of every .kl file \
 in these directories, without running anything\n\
        test [<path>...]   : run the @test functions of these files and directories \
@@ -561,6 +589,8 @@ mod tests {
     use std::path::PathBuf;
 
     use klassic_native::NativeTarget;
+
+    use crate::debug::Debugger;
 
     use super::{
         CommandLineError, RunAction, parse_command_line, render_command_line_error, usage,
@@ -873,6 +903,35 @@ mod tests {
     #[test]
     fn usage_lists_supported_native_targets_from_registry() {
         assert!(usage().contains(&NativeTarget::supported_names_csv()));
+    }
+
+    #[test]
+    fn parses_debug_with_what_follows_the_program() {
+        let parse = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            parse_command_line(&args).map(|parsed| (parsed.action, parsed.script_args))
+        };
+        let debug = |debugger| RunAction::DebugFile {
+            path: PathBuf::from("a.kl"),
+            debugger,
+        };
+        assert_eq!(
+            parse(&["debug", "a.kl", "--with", "x"]),
+            Ok((debug(None), vec!["--with".to_string(), "x".to_string()]))
+        );
+        assert_eq!(
+            parse(&["debug", "--with", "lldb", "a.kl", "1"]),
+            Ok((debug(Some(Debugger::Lldb)), vec!["1".to_string()]))
+        );
+        assert_eq!(
+            parse(&["debug", "--script"]),
+            Ok((RunAction::ShowDebuggerScript, vec![]))
+        );
+        assert_eq!(parse(&["debug"]), Err(CommandLineError::Usage));
+        assert_eq!(
+            parse(&["debug", "--with", "dbx", "a.kl"]),
+            Err(CommandLineError::Usage)
+        );
     }
 
     #[test]

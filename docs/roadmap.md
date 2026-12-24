@@ -17,9 +17,8 @@ useful first.
    about 3 times as long as C compiled with `-O1`. A loop that calls a function
    of the program, or stands inside `attempt` or `cleanup`, still has every
    variable in memory.
-2. **Values of variables in debuggers**, and what WinDbg and Visual Studio
-   read: programs carry the names of functions and the lines of the source, as
-   DWARF on every system.
+2. **What WinDbg and Visual Studio read**: programs carry debug information as
+   DWARF on every system, which `gdb` and `lldb` understand.
 
 ## Language and library
 

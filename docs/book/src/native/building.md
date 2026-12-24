@@ -53,42 +53,72 @@ supported there.
 See [Native Compiler Coverage](../reference/native-coverage.md) for the known
 gaps.
 
-## Debugging and profiling
+## Debugging
 
-An executable carries the names of its functions, the source line of
-each instruction and what a debugger needs to go from a call to its caller.
-There is no option for it, and it costs no time, only space in the file.
+`klassic debug` builds a program and starts it in `gdb`, or in `lldb` on macOS
+and where there is no `gdb`. `--with gdb` or `--with lldb` chooses one. What
+follows the file goes to the program.
 
 ```bash
-klassic build rates.kl -o rates
-gdb ./rates
+klassic debug rates.kl 2026
 ```
 
 ```text
 (gdb) break rate
 (gdb) run
-Thread 1 "rates" hit Breakpoint 1, rate () at rates.kl:2
+Breakpoint 2, rate (day=#Day(24, 12), table=%["EUR": 1.08, "JPY": 0.0064]) at rates.kl:2
 (gdb) next
+(gdb) info locals
+found = 1.08
 (gdb) backtrace
-#0  rate () at rates.kl:3
-#1  0x0000000000402a19 in total () at rates.kl:9
+#0  rate (day=#Day(24, 12), table=%["EUR": 1.08, "JPY": 0.0064]) at rates.kl:3
+#1  0x0000000000402a19 in total (days=[#Day(24, 12)]) at rates.kl:9
 #2  0x0000000000401e51 in main () at rates.kl:13
 ```
 
-`main` is the code outside of functions. A breakpoint on `klassic.error` stops
-at every run-time error, with the calls that led there still on the stack; its
-message is already printed. Debuggers do not know the variables of a program.
+Values are shown the way Klassic writes them. `main` is the code outside of
+functions. The program stops at every run-time error, where it happened and
+with its variables, also at one that `attempt` receives; `delete 1` turns that
+off. The expressions that `print` takes are those of C: `print count * 2` works
+and `print names.size()` does not.
+
+Not everything is a variable to the debugger:
+
+- `val f = (x) => ...` and other names that always mean the same function, whose
+  calls the compiler replaces by the body.
+- Variables of the standard library.
+- Numbers are 64 bits wide whatever their type is, so a `UInt64` above 2^63
+  appears as a negative number.
+- A program built with `--gc=legacy` shows numbers and Booleans only.
+
+### Other ways to start it
+
+Every executable carries the names of its functions, the source line of each
+instruction, and the places and types of its variables. There is no option for
+it, and it takes space in the file but no time. So any debugger that reads DWARF
+can start a program or join one that runs. A script teaches it Klassic's values,
+which it would otherwise show as addresses; `klassic debug --script` prints
+where that is:
+
+```text
+(gdb) source /home/me/.cache/klassic/0.10.0/klassic_debugger.py
+(lldb) command script import /home/me/.cache/klassic/0.10.0/klassic_debugger.py
+```
+
+`break klassic.error` stops at run-time errors. For an editor that shows values
+as trees, tell `gdb` to `set klassic-trees on`.
+
+On Windows the `gdb` of MinGW and `lldb` read all of this. WinDbg and Visual
+Studio do not: they want a `.pdb` file, which Klassic does not write.
+
+`strip rates` removes it. On macOS a stripped program needs a new signature,
+`codesign --force --sign - rates`.
+
+## Profiling
 
 Profilers such as `perf` read the same names. `klassic.gc` stands for the
 allocation of memory and the garbage collector, `klassic.library` for other
 code the compiler adds.
-
-On macOS `lldb` reads all of this, and on Windows the `gdb` of MinGW and `lldb`
-do. WinDbg and Visual Studio do not: they want a `.pdb` file, which Klassic does
-not write.
-
-`strip rates` removes it. On macOS a stripped program needs a new signature,
-`codesign --force --sign - rates`.
 
 ## Unsupported constructs
 

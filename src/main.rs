@@ -16,8 +16,10 @@ macro_rules! println {
     }};
 }
 
+mod cache;
 mod cli;
 mod coverage;
+mod debug;
 mod doc;
 mod json;
 mod lsp;
@@ -249,6 +251,35 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             )?;
             run_executable(&bytes, &command.script_args, false).and_then(exit_status)
         }
+        RunAction::DebugFile { path, debugger } => {
+            let target = run_target(&command.config)?;
+            let debugger = debug::choose(debugger)?;
+            let text = read_program(&path)?;
+            let user_modules = user_modules_for(&path, &text)?;
+            let bytes = compile_and_report(
+                &path.display().to_string(),
+                &text,
+                &user_modules,
+                native_config(target),
+            )?;
+            // The debugger shows the name of the file.
+            let directory = std::env::temp_dir().join(unique_name("klassic-debug"));
+            let stem = path.file_stem().unwrap_or("program".as_ref());
+            let mut program = directory.join(stem);
+            program
+                .as_mut_os_string()
+                .push(std::env::consts::EXE_SUFFIX);
+            if let Err(error) = fs::create_dir_all(&directory) {
+                eprintln!("{}: {error}", directory.display());
+                return Err(1);
+            }
+            write_executable_output(&program, &bytes)?;
+            debug::debug(debugger, &program, &command.script_args)
+        }
+        RunAction::ShowDebuggerScript => {
+            println!("{}", debug::script()?.display());
+            Ok(())
+        }
         RunAction::CheckFiles(paths) => {
             let Some(target) = direct_target else {
                 eprintln!("error: no native backend for this host\n  help: pass --target");
@@ -353,6 +384,16 @@ fn compile_and_report(
 /// Distinguishes temporary executables written by this process.
 static RUN_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// A name for a temporary file.
+fn unique_name(prefix: &str) -> String {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let sequence = RUN_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{prefix}-{}-{stamp}-{sequence}", std::process::id())
+}
+
 /// Removes the temporary executable however the run ends.
 struct TemporaryExecutable(std::path::PathBuf);
 
@@ -364,16 +405,8 @@ impl Drop for TemporaryExecutable {
 
 impl TemporaryExecutable {
     fn write(bytes: &[u8]) -> Result<Self, u8> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or_default();
-        let sequence = RUN_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "klassic-run-{}-{stamp}-{sequence}{}",
-            std::process::id(),
-            std::env::consts::EXE_SUFFIX
-        ));
+        let name = unique_name("klassic-run") + std::env::consts::EXE_SUFFIX;
+        let path = std::env::temp_dir().join(name);
         write_executable_output(&path, bytes)?;
         Ok(Self(path))
     }

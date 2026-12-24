@@ -613,6 +613,9 @@ pub(crate) trait Machine: Sized {
     fn mov_sp_reg(&mut self, src: Reg);
     /// Function prologue: save the caller's frame and the return address.
     fn push_frame_record(&mut self);
+    /// Behind that, where debuggers look for more before they take it for the
+    /// start of a function, and stop at a breakpoint only after it.
+    fn mark_function(&mut self) {}
     fn pop_frame_record(&mut self);
     /// Keep the current return address across a call made from the middle of
     /// a function. The frame register is unchanged.
@@ -855,6 +858,12 @@ pub(crate) trait Machine: Sized {
 
     /// Constant data emitted so far.
     fn rodata(&mut self) -> &mut Vec<u8>;
+    /// Where in the writable data a cell of the collector is.
+    fn cell_offset(&self, cell: Address<Self>) -> usize;
+    /// DWARF's number of a general register.
+    fn dwarf_register(register: Reg) -> u8;
+    /// The same for a floating-point register.
+    fn dwarf_double_register(register: u32) -> u8;
     /// Resolve every branch and wrap the program in an executable file, with
     /// `debug` where the format has a place for it.
     fn into_executable(self, debug: DebugInfo) -> Vec<u8>;

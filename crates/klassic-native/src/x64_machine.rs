@@ -1320,6 +1320,9 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         // The call already pushed the return address.
         self.asm().push_reg(R::Rbp);
     }
+    fn mark_function(&mut self) {
+        self.mov(R::Rbp, R::Rsp);
+    }
     fn pop_frame_record(&mut self) {
         self.asm().pop_reg(R::Rbp);
     }
@@ -1769,6 +1772,26 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn rodata(&mut self) -> &mut Vec<u8> {
         &mut self.rodata
     }
+    fn cell_offset(&self, cell: Address<Self>) -> usize {
+        self.generator.asm.data_labels[cell.0]
+    }
+    fn dwarf_register(register: Reg) -> u8 {
+        match r(register) {
+            R::Rax => 0,
+            R::Rdx => 1,
+            R::Rcx => 2,
+            R::Rbx => 3,
+            R::Rsi => 4,
+            R::Rdi => 5,
+            R::Rbp => 6,
+            R::Rsp => 7,
+            // The others have the numbers of the processor.
+            other => other as u8,
+        }
+    }
+    fn dwarf_double_register(register: u32) -> u8 {
+        17 + register as u8
+    }
     fn into_executable(mut self, mut debug: DebugInfo) -> Vec<u8> {
         self.generator.emit_stack_overflow_abort_runtime();
         self.generator.emit_print_i64_runtime();
@@ -1787,7 +1810,13 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             return crate::pe::write_executable(object, &debug);
         }
         let mut image = crate::write_executable_for_target(Self::target(), object);
-        crate::elf::add_debug_info(&mut image, debug, NativeArchitecture::X86_64, code_len);
+        crate::elf::add_debug_info(
+            &mut image,
+            debug,
+            NativeArchitecture::X86_64,
+            code_len,
+            None,
+        );
         image
     }
 

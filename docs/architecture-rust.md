@@ -52,9 +52,12 @@ takes the same path:
 7. The generator writes machine code, and `elf.rs` (ELF64), `pe.rs` (PE64) or
    `macho.rs` (ad-hoc-signed Mach-O) the file around it.
    `generator_debug.rs` notes which function and expression each piece of code
-   belongs to, and `debug_info.rs` writes that as DWARF 4, which each file
-   format carries in sections of its own beside a symbol table. An ELF file
-   also gets a section for each loaded part, so that `strip` works.
+   belongs to and where the variables are, and `debug_info.rs` writes that as
+   DWARF 4, which each file format carries in sections of its own beside a symbol
+   table. An ELF file also gets a section for each loaded part, so that `strip`
+   works. The types describe how objects are laid out, with members such as
+   `$head`; `src/debugger.py`, which `klassic debug` loads into gdb or lldb,
+   turns those back into Klassic's notation by reading memory alone.
 
 ## One generator, four targets
 

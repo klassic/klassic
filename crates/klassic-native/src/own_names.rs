@@ -12,6 +12,13 @@ use klassic_syntax::{Expr, default_name, default_position};
 
 use crate::monomorphize::rename_free;
 
+const OWN: &str = "$own";
+
+/// The name that the program gave to what is now called `name`.
+pub(crate) fn given_name(name: &str) -> &str {
+    name.split_once(OWN).map_or(name, |(given, _)| given)
+}
+
 /// Rename the top-level `def`s and `val`s at `program`, a range of the source,
 /// that have the name of a builtin.
 pub(crate) fn rename_own_builtins(mut expr: Expr, program: Range<usize>) -> Expr {
@@ -43,7 +50,7 @@ pub(crate) fn rename_own_builtins(mut expr: Expr, program: Range<usize>) -> Expr
     }
     let nothing_local = HashSet::new();
     for (name, declarations) in redefined {
-        let renamed = |at: usize| format!("{name}$own{at}");
+        let renamed = |at: usize| format!("{name}{OWN}{at}");
         for at in &own {
             // A `def` can be called above its declaration when it is the
             // first; a `val` does not see itself.

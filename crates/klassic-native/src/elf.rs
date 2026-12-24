@@ -1,6 +1,6 @@
 //! The ELF64 files around x86-64 and arm64 programs.
 
-use super::debug_info::{DebugInfo, append_to_elf};
+use super::debug_info::{DebugInfo, Image, append_to_elf, writable_part};
 use super::macho::{DataFixup, FixupSection, patch_data_fixup};
 use super::{NativeArchitecture, NativeTargetSpec, ObjectFile, RelocKind, RelocTarget};
 
@@ -43,12 +43,14 @@ pub(super) fn write_executable(mut object: ObjectFile, spec: &NativeTargetSpec) 
 }
 
 /// Add what debuggers and profilers read to a finished executable, whose code
-/// starts at its entry point.
+/// starts at its entry point. The writable data ends with `cells` bytes that
+/// the program's cells are counted from, or begins with them if that is `None`.
 pub(super) fn add_debug_info(
     image: &mut Vec<u8>,
     mut debug: DebugInfo,
     architecture: NativeArchitecture,
     code_len: usize,
+    cells: Option<u64>,
 ) {
     let entry = image[0x18..0x20].try_into().expect("an address");
     let address = u64::from_le_bytes(entry);
@@ -57,7 +59,13 @@ pub(super) fn add_debug_info(
         NativeArchitecture::Aarch64 => address - ARM64_BASE,
     };
     debug.end_at(code_len);
-    append_to_elf(image, &debug, architecture, (offset, address, code_len));
+    let (data, end) = writable_part(image);
+    let loaded = Image {
+        code: address,
+        code_len,
+        data: cells.map_or(data, |cells| end - cells),
+    };
+    append_to_elf(image, &debug, architecture, offset, loaded);
 }
 
 fn align_to(value: u64, align: u64) -> u64 {

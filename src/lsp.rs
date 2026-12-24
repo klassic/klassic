@@ -16,6 +16,7 @@ use klassic_syntax::format::format_source;
 use klassic_syntax::names::{Name, NameKind, Names, Role, Word, close_brackets, names_of};
 use klassic_types::{TypeNote, builtin_names};
 
+use crate::cache;
 use crate::doc::comment_above;
 use crate::json::Json;
 use crate::modules::find_modules_with;
@@ -918,29 +919,7 @@ fn definition(context: &Context, document: &Document, params: &Json) -> Option<J
 /// a copy in the user's cache, since the original is inside the compiler.
 fn library_file(module: &str) -> Option<PathBuf> {
     let known = STDLIB_MODULES.iter().find(|known| known.path == module)?;
-    let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    let cache = if cfg!(windows) {
-        PathBuf::from(variable("LOCALAPPDATA")?)
-    } else {
-        variable("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| {
-            let home = PathBuf::from(variable("HOME")?);
-            Some(home.join(if cfg!(target_os = "macos") {
-                "Library/Caches"
-            } else {
-                ".cache"
-            }))
-        })?
-    };
-    let file = cache
-        .join("klassic")
-        .join(env!("CARGO_PKG_VERSION"))
-        .join(format!("{}.kl", module.replace('.', "/")));
-    if std::fs::read_to_string(&file).is_ok_and(|text| text == known.source) {
-        return Some(file);
-    }
-    std::fs::create_dir_all(file.parent()?).ok()?;
-    std::fs::write(&file, known.source).ok()?;
-    Some(file)
+    cache::file(format!("{}.kl", module.replace('.', "/")), known.source)
 }
 
 fn references(context: &Context, document: &Document, params: &Json) -> Option<Json> {

@@ -104,8 +104,10 @@ otherwise.
 - **Messages:** compile errors show the line, name both types and suggest names;
   all errors of a file come at once. Run-time errors list the calls that led to
   them. Unused variables and imports and code that is never reached are warnings.
-- **Targets:** Linux on arm64. Programs carry the names and lines that `gdb`,
-  `lldb` and profilers need, on every system.
+- **Debugging:** `klassic debug program.kl` runs a program in `gdb` or `lldb`, with
+  its variables shown the way Klassic writes them. Programs carry what these and
+  profilers need, on every system.
+- **Targets:** Linux on arm64.
 
 - **Speed:** loops that only compute, without calls or new objects, keep their
   variables in registers. Loops over arrays run up to three times as fast.

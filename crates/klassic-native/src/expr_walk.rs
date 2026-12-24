@@ -118,7 +118,7 @@ fn bind(name: &mut String, scope: &mut HashMap<String, String>, taken: &mut Hash
     let original = name.clone();
     let mut copy = 2;
     while !taken.insert(name.clone()) {
-        *name = format!("{original}__{copy}");
+        *name = klassic_syntax::another_name(&original, copy);
         copy += 1;
     }
     scope.insert(original, name.clone());

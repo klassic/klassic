@@ -1,5 +1,5 @@
 //! What debuggers and profilers read: the names of functions, the source line
-//! of each instruction and how to find a caller's frame.
+//! of each instruction, how to find a caller's frame, and the variables.
 //!
 //! A program gets a symbol table and DWARF sections behind the parts that are
 //! used at run time, so they cost space in the file but no time. The tables of
@@ -7,6 +7,7 @@
 //! have symbol tables of their own.
 
 use super::NativeArchitecture;
+use super::gc_codegen::production::HEAP_BASE;
 
 /// A place in the source.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,12 +26,82 @@ pub(crate) struct Function {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) frame: Frame,
+    pub(crate) variables: Vec<Variable>,
+}
+
+/// A variable, which has a value between two addresses. It is in a slot of the
+/// frame, counted from the frame register.
+#[derive(Clone, Debug)]
+pub(crate) struct Variable {
+    pub(crate) name: String,
+    /// Its place in `DebugInfo::types`.
+    pub(crate) ty: usize,
+    pub(crate) parameter: bool,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) slot: u32,
+    /// The slot has the address of the value.
+    pub(crate) in_cell: bool,
+    /// Between which addresses the value is in a register instead, whose
+    /// number is DWARF's. Ascending.
+    pub(crate) registers: Vec<(usize, usize, u8)>,
+}
+
+/// A type of variables. All values take eight bytes. What is not one of the
+/// first three is a reference: the address of an object.
+#[derive(Clone, Debug)]
+pub(crate) enum Type {
+    Whole,
+    Double,
+    Boolean,
+    /// A reference to an object that holds one of the three.
+    Boxed {
+        name: String,
+        of: usize,
+    },
+    Object {
+        name: String,
+        members: Vec<Member>,
+    },
+}
+
+/// A part of an object. `support/klassic_debugger.py` knows the names that
+/// begin with `$`.
+#[derive(Clone, Debug)]
+pub(crate) struct Member {
+    name: String,
+    offset: u32,
+    holds: Holds,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Holds {
+    /// A value itself.
+    Value(usize),
+    /// The collector's word for the address of an object, which holds a value
+    /// of the type if that is no reference itself.
+    Reference(usize),
+    /// The number of one of these names.
+    Tag(Vec<String>),
+    /// The members of one variant of an enum.
+    Part(Vec<Member>),
+}
+
+impl Member {
+    pub(crate) fn new(name: &str, offset: u32, holds: Holds) -> Self {
+        Self {
+            name: name.to_owned(),
+            offset,
+            holds,
+        }
+    }
 }
 
 /// How a function finds its caller.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Frame {
-    /// Nothing is known about it.
+    /// Routines whose way back is known only where they begin, which is what
+    /// a debugger needs to step over a call of them.
     Unknown,
     /// Code of a function that stands apart from the rest of it: the frame is
     /// there from the start, with `slots` bytes above the frame register.
@@ -54,6 +125,17 @@ pub(crate) struct DebugInfo {
     /// Where the instructions from an address on were written; `None` for
     /// code of the compiler's own. Ascending.
     pub(crate) lines: Vec<(usize, Option<Place>)>,
+    pub(crate) types: Vec<Type>,
+    /// Where in the writable data the address of the collector's state is.
+    pub(crate) runtime: Option<usize>,
+}
+
+/// The places of a program's code and of its writable data in memory.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Image {
+    pub(crate) code: u64,
+    pub(crate) code_len: usize,
+    pub(crate) data: u64,
 }
 
 impl DebugInfo {
@@ -69,19 +151,21 @@ impl DebugInfo {
     }
 }
 
+pub(crate) const DWARF_SECTIONS: usize = 5;
+
 /// The sections of DWARF, by their names without the mark in front that each
-/// file format has, for code of `code_len` bytes at `code_address`.
+/// file format has.
 pub(crate) fn dwarf_sections(
     info: &DebugInfo,
     architecture: NativeArchitecture,
-    code_address: u64,
-    code_len: usize,
-) -> [(&'static str, Vec<u8>); 4] {
-    let tables = Tables::new(info, architecture, code_address, code_len);
-    let (units, abbreviations) = tables.units();
+    image: Image,
+) -> [(&'static str, Vec<u8>); DWARF_SECTIONS] {
+    let tables = Tables::new(info, architecture, image);
+    let Units { info, locations } = tables.units();
     [
-        ("debug_info", units),
-        ("debug_abbrev", abbreviations),
+        ("debug_info", info),
+        ("debug_abbrev", abbreviations()),
+        ("debug_loc", locations),
         ("debug_line", tables.lines()),
         ("debug_frame", tables.frames()),
     ]
@@ -128,21 +212,329 @@ fn with_length(out: &mut Vec<u8>, write: impl FnOnce(&mut Vec<u8>)) {
     u32_at(out, at, length);
 }
 
+/// The kinds of entries in `.debug_info`: a tag with its attributes.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Entry {
+    Unit = 1,
+    Function,
+    PlacedFunction,
+    FunctionWithVariables,
+    PlacedFunctionWithVariables,
+    ListedParameter,
+    Block,
+    Variable,
+    ListedVariable,
+    Base,
+    Pointer,
+    Named,
+    Structure,
+    Member,
+    Enumeration,
+    Enumerator,
+    Global,
+}
+
+/// `.debug_abbrev`, for the entries above.
+fn abbreviations() -> Vec<u8> {
+    const NAME: [u8; 2] = [0x03, 0x08];
+    const LOW: [u8; 2] = [0x11, 0x01];
+    const HIGH: [u8; 2] = [0x12, 0x07];
+    const FILE: [u8; 2] = [0x3a, 0x0f];
+    const LINE: [u8; 2] = [0x3b, 0x0f];
+    const TYPE: [u8; 2] = [0x49, 0x13];
+    const SIZE: [u8; 2] = [0x0b, 0x0f];
+    const FRAME: [u8; 2] = [0x40, 0x18];
+    const PLACE: [u8; 2] = [0x02, 0x18];
+    const PLACES: [u8; 2] = [0x02, 0x17];
+    // Tag, whether there are entries inside, and attributes with their forms.
+    let entries: [(Entry, u8, bool, &[[u8; 2]]); 17] = [
+        // Producer, language, name, table of lines and the code.
+        (
+            Entry::Unit,
+            0x11,
+            true,
+            &[[0x25, 0x08], [0x13, 0x05], NAME, [0x10, 0x17], LOW, HIGH],
+        ),
+        (Entry::Function, 0x2e, false, &[NAME, LOW, HIGH]),
+        (
+            Entry::PlacedFunction,
+            0x2e,
+            false,
+            &[NAME, LOW, HIGH, FILE, LINE],
+        ),
+        (
+            Entry::FunctionWithVariables,
+            0x2e,
+            true,
+            &[NAME, LOW, HIGH, FRAME],
+        ),
+        (
+            Entry::PlacedFunctionWithVariables,
+            0x2e,
+            true,
+            &[NAME, LOW, HIGH, FILE, LINE, FRAME],
+        ),
+        (Entry::ListedParameter, 0x05, false, &[NAME, TYPE, PLACES]),
+        (Entry::Block, 0x0b, true, &[LOW, HIGH]),
+        (Entry::Variable, 0x34, false, &[NAME, TYPE, PLACE]),
+        (Entry::ListedVariable, 0x34, false, &[NAME, TYPE, PLACES]),
+        (Entry::Base, 0x24, false, &[NAME, SIZE, [0x3e, 0x0b]]),
+        (Entry::Pointer, 0x0f, false, &[SIZE, TYPE]),
+        (Entry::Named, 0x16, false, &[NAME, TYPE]),
+        // The line keeps types of one name apart.
+        (Entry::Structure, 0x13, true, &[NAME, SIZE, LINE]),
+        (Entry::Member, 0x0d, false, &[NAME, TYPE, [0x38, 0x0f]]),
+        (Entry::Enumeration, 0x04, true, &[SIZE, TYPE]),
+        (Entry::Enumerator, 0x28, false, &[NAME, [0x1c, 0x0f]]),
+        (Entry::Global, 0x34, false, &[NAME, TYPE, PLACE]),
+    ];
+    let mut out = Vec::new();
+    for (entry, tag, inner, attributes) in entries {
+        out.extend_from_slice(&[entry as u8, tag, u8::from(inner)]);
+        out.extend(attributes.iter().flatten());
+        out.extend_from_slice(&[0, 0]);
+    }
+    out.push(0);
+    out
+}
+
+/// A DWARF expression for the address of a variable in the frame.
+fn place_in_frame(variable: &Variable) -> Vec<u8> {
+    let mut place = vec![0x91]; // DW_OP_fbreg
+    sleb(&mut place, i64::from(variable.slot));
+    if variable.in_cell {
+        place.push(0x06); // DW_OP_deref
+    }
+    place
+}
+
+/// Where the entries of a type are: the one of a variable, and the one of the
+/// word in an object that leads to such a value.
+#[derive(Clone, Copy, Default)]
+struct TypePlaces {
+    itself: usize,
+    referred: usize,
+}
+
+#[derive(Default)]
+struct Units {
+    info: Vec<u8>,
+    locations: Vec<u8>,
+}
+
+impl Units {
+    fn text(&mut self, value: &str) {
+        text(&mut self.info, value);
+    }
+
+    fn address(&mut self, value: u64) {
+        self.info.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn reference(&mut self, to: usize) {
+        self.info.extend_from_slice(&(to as u32).to_le_bytes());
+    }
+
+    fn base(&mut self, name: &str, size: u8, encoding: u8) -> usize {
+        let at = self.info.len();
+        self.info.push(Entry::Base as u8);
+        self.text(name);
+        self.info.extend_from_slice(&[size, encoding]);
+        at
+    }
+
+    fn pointer(&mut self, to: usize) -> usize {
+        let at = self.info.len();
+        self.info.extend_from_slice(&[Entry::Pointer as u8, 8]);
+        self.reference(to);
+        at
+    }
+
+    fn named(&mut self, name: &str, of: usize) -> usize {
+        let at = self.info.len();
+        self.info.push(Entry::Named as u8);
+        self.text(name);
+        self.reference(of);
+        at
+    }
+
+    fn types(&mut self, types: &[Type]) -> Vec<TypePlaces> {
+        const SIGNED: u8 = 5;
+        const FLOAT: u8 = 4;
+        const BOOLEAN: u8 = 2;
+        let mut places = vec![TypePlaces::default(); types.len()];
+        for (at, ty) in types.iter().enumerate() {
+            let itself = match ty {
+                Type::Whole => self.base("Int", 8, SIGNED),
+                Type::Double => self.base("Double", 8, FLOAT),
+                // All but the lowest byte is zero.
+                Type::Boolean => self.base("Boolean", 1, BOOLEAN),
+                _ => continue,
+            };
+            let referred = self.pointer(itself);
+            places[at] = TypePlaces { itself, referred };
+        }
+        // References from the entries of types to such that come later.
+        let mut open = Vec::new();
+        for (at, ty) in types.iter().enumerate() {
+            let place = match ty {
+                Type::Whole | Type::Double | Type::Boolean => continue,
+                Type::Boxed { name, of } => {
+                    let referred = places[*of].referred;
+                    self.named(name, referred)
+                }
+                Type::Object { name, members } => {
+                    // Each type of objects has a name that no other one has.
+                    let unique = format!("{name}#{at}");
+                    let structure = self.structure(&unique, at, members, &mut open);
+                    let pointer = self.pointer(structure);
+                    self.named(name, pointer)
+                }
+            };
+            places[at] = TypePlaces {
+                itself: place,
+                referred: place,
+            };
+        }
+        for (at, ty, itself) in open {
+            let places: TypePlaces = places[ty];
+            let to = if itself {
+                places.itself
+            } else {
+                places.referred
+            };
+            u32_at(&mut self.info, at, to);
+        }
+        places
+    }
+
+    /// Notes in `open` where the entry of a type is still to be filled in:
+    /// the place, the type, and whether its values are meant themselves.
+    fn structure(
+        &mut self,
+        name: &str,
+        number: usize,
+        members: &[Member],
+        open: &mut Vec<(usize, usize, bool)>,
+    ) -> usize {
+        // The entries of a member's type come before it.
+        let inner: Vec<usize> = members
+            .iter()
+            .map(|member| match &member.holds {
+                Holds::Part(parts) => self.structure(&member.name, number, parts, open),
+                Holds::Tag(names) => self.enumeration(names),
+                _ => 0,
+            })
+            .collect();
+        let at = self.info.len();
+        self.info.push(Entry::Structure as u8);
+        self.text(name);
+        uleb(&mut self.info, size_of(members));
+        uleb(&mut self.info, number as u64 + 1);
+        for (member, inner) in members.iter().zip(inner) {
+            self.info.push(Entry::Member as u8);
+            self.text(&member.name);
+            match member.holds {
+                Holds::Value(ty) => open.push((self.info.len(), ty, true)),
+                Holds::Reference(ty) => open.push((self.info.len(), ty, false)),
+                _ => {}
+            }
+            self.reference(inner);
+            uleb(&mut self.info, u64::from(member.offset));
+        }
+        self.info.push(0);
+        at
+    }
+
+    fn enumeration(&mut self, names: &[String]) -> usize {
+        let number = self.base("Tag", 8, 7);
+        let at = self.info.len();
+        self.info.extend_from_slice(&[Entry::Enumeration as u8, 8]);
+        self.reference(number);
+        for (value, name) in names.iter().enumerate() {
+            self.info.push(Entry::Enumerator as u8);
+            self.text(name);
+            uleb(&mut self.info, value as u64);
+        }
+        self.info.push(0);
+        at
+    }
+
+    /// The variable `__klassic_runtime`, by which a reference in an object can
+    /// be followed.
+    fn runtime(&mut self, address: u64) {
+        let word = self.base("Word", 8, 7);
+        let structure = self.info.len();
+        let offset = HEAP_BASE as u64;
+        self.info.push(Entry::Structure as u8);
+        self.text("Runtime");
+        uleb(&mut self.info, offset + 8);
+        uleb(&mut self.info, 0);
+        self.info.push(Entry::Member as u8);
+        self.text("heap_base");
+        self.reference(word);
+        uleb(&mut self.info, offset);
+        self.info.push(0);
+        let pointer = self.pointer(structure);
+        self.info.push(Entry::Global as u8);
+        self.text("__klassic_runtime");
+        self.reference(pointer);
+        self.info.extend_from_slice(&[9, 0x03]); // DW_OP_addr
+        self.address(address);
+    }
+
+    /// Refer to a list, in `.debug_loc`, of where `variable` is when. Its
+    /// addresses count from the start of the code.
+    fn locations_of(&mut self, variable: &Variable) {
+        let at = self.locations.len();
+        self.reference(at);
+        let mut add = |start: usize, end: usize, place: &[u8]| {
+            if start < end {
+                for word in [start as u64, end as u64] {
+                    self.locations.extend_from_slice(&word.to_le_bytes());
+                }
+                let length = place.len() as u16;
+                self.locations.extend_from_slice(&length.to_le_bytes());
+                self.locations.extend_from_slice(place);
+            }
+        };
+        let in_frame = place_in_frame(variable);
+        let mut from = variable.start;
+        for (start, end, register) in &variable.registers {
+            add(from, *start, &in_frame);
+            // DW_OP_regx
+            let mut place = vec![0x90];
+            uleb(&mut place, u64::from(*register));
+            add(*start, *end, &place);
+            from = *end;
+        }
+        add(from, variable.end, &in_frame);
+        self.locations.extend_from_slice(&[0; 16]);
+    }
+}
+
+/// The bytes that `members` take, as far as they are known.
+fn size_of(members: &[Member]) -> u64 {
+    let ends = members.iter().map(|member| {
+        let bytes = match &member.holds {
+            Holds::Part(parts) => size_of(parts),
+            _ => 8,
+        };
+        u64::from(member.offset) + bytes
+    });
+    ends.max().unwrap_or(0)
+}
+
 struct Tables<'a> {
     info: &'a DebugInfo,
     architecture: NativeArchitecture,
-    code_address: u64,
-    code_len: usize,
+    image: Image,
     files: Vec<&'a str>,
 }
 
 impl<'a> Tables<'a> {
-    fn new(
-        info: &'a DebugInfo,
-        architecture: NativeArchitecture,
-        code_address: u64,
-        code_len: usize,
-    ) -> Self {
+    fn new(info: &'a DebugInfo, architecture: NativeArchitecture, image: Image) -> Self {
         let mut files: Vec<&str> = Vec::new();
         let functions = info.functions.iter().map(|function| &function.place);
         for place in functions.chain(info.lines.iter().map(|(_, place)| place)) {
@@ -155,8 +547,7 @@ impl<'a> Tables<'a> {
         Self {
             info,
             architecture,
-            code_address,
-            code_len,
+            image,
             files,
         }
     }
@@ -201,7 +592,7 @@ impl<'a> Tables<'a> {
                 };
                 let (address, file, line, column) = current.unwrap_or_else(|| {
                     out.extend_from_slice(&[0, 9, 2]); // set the address
-                    let start = self.code_address + *at as u64;
+                    let start = self.image.code + *at as u64;
                     out.extend_from_slice(&start.to_le_bytes());
                     (*at, 1, 1, 0)
                 });
@@ -231,101 +622,121 @@ impl<'a> Tables<'a> {
                 current = Some((*at, new_file, new_line, new_column));
             }
             if let Some((address, ..)) = current {
-                end(out, self.code_len - address);
+                end(out, self.image.code_len - address);
             }
         });
         out
     }
 
-    /// `.debug_info` and `.debug_abbrev`, version 4.
-    fn units(&self) -> (Vec<u8>, Vec<u8>) {
-        const UNIT: u8 = 1;
-        const FUNCTION: u8 = 2;
-        const PLACED_FUNCTION: u8 = 3;
-        let abbreviations: &[u8] = &[
-            // DW_TAG_compile_unit with children: producer, language, name,
-            // statement list, low and high address.
-            UNIT,
-            0x11,
-            1,
-            0x25,
-            0x08,
-            0x13,
-            0x05,
-            0x03,
-            0x08,
-            0x10,
-            0x17,
-            0x11,
-            0x01,
-            0x12,
-            0x07,
-            0,
-            0, // DW_TAG_subprogram: name, low and high address.
-            FUNCTION,
-            0x2e,
-            0,
-            0x03,
-            0x08,
-            0x11,
-            0x01,
-            0x12,
-            0x07,
-            0,
-            0,
-            // The same with file and line.
-            PLACED_FUNCTION,
-            0x2e,
-            0,
-            0x03,
-            0x08,
-            0x11,
-            0x01,
-            0x12,
-            0x07,
-            0x3a,
-            0x0f,
-            0x3b,
-            0x0f,
-            0,
-            0,
-            0,
-        ];
-        let mut out = Vec::new();
-        with_length(&mut out, |out| {
-            out.extend_from_slice(&4u16.to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.push(8);
-            out.push(UNIT);
-            text(out, concat!("klassic ", env!("CARGO_PKG_VERSION")));
-            // DW_LANG_C: no number stands for Klassic, and debuggers read
-            // expressions in the way of the language named here.
-            out.extend_from_slice(&2u16.to_le_bytes());
-            text(out, self.files.first().unwrap_or(&""));
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&self.code_address.to_le_bytes());
-            out.extend_from_slice(&(self.code_len as u64).to_le_bytes());
-            for function in &self.info.functions {
-                // A breakpoint on a function stops where it begins.
-                if matches!(function.frame, Frame::Inside { .. }) {
-                    continue;
-                }
-                out.push(match function.place {
-                    Some(_) => PLACED_FUNCTION,
-                    None => FUNCTION,
-                });
-                text(out, &function.name);
-                let address = self.code_address + function.start as u64;
-                out.extend_from_slice(&address.to_le_bytes());
-                out.extend_from_slice(&((function.end - function.start) as u64).to_le_bytes());
-                if let Some(place) = &function.place {
-                    uleb(out, self.file(place));
-                    uleb(out, place.line as u64);
-                }
+    /// `.debug_info` and `.debug_loc`, version 4.
+    fn units(&self) -> Units {
+        let mut out = Units::default();
+        out.info.extend_from_slice(&[0; 4]);
+        out.info.extend_from_slice(&4u16.to_le_bytes());
+        out.info.extend_from_slice(&0u32.to_le_bytes());
+        out.info.push(8);
+        out.info.push(Entry::Unit as u8);
+        out.text(concat!("klassic ", env!("CARGO_PKG_VERSION")));
+        // DW_LANG_C: no number stands for Klassic, and debuggers read
+        // expressions in the way of the language named here.
+        out.info.extend_from_slice(&2u16.to_le_bytes());
+        out.text(self.files.first().unwrap_or(&""));
+        out.info.extend_from_slice(&0u32.to_le_bytes());
+        out.address(self.image.code);
+        out.address(self.image.code_len as u64);
+        let types = if self.info.types.is_empty() {
+            Vec::new()
+        } else {
+            out.types(&self.info.types)
+        };
+        if let (Some(cell), false) = (self.info.runtime, types.is_empty()) {
+            out.runtime(self.image.data + cell as u64);
+        }
+        for function in &self.info.functions {
+            // A breakpoint on a function stops where it begins, and a part
+            // that stands apart has a name of its own. It is worth an entry
+            // for its variables.
+            if matches!(function.frame, Frame::Inside { .. }) && function.variables.is_empty() {
+                continue;
             }
-            out.push(0);
-        });
-        (out, abbreviations.to_vec())
+            self.function(&mut out, function, &types);
+        }
+        out.info.push(0);
+        let length = out.info.len() - 4;
+        u32_at(&mut out.info, 0, length);
+        out
+    }
+
+    fn function(&self, out: &mut Units, function: &Function, types: &[TypePlaces]) {
+        let inner = !function.variables.is_empty();
+        out.info.push(match (&function.place, inner) {
+            (Some(_), true) => Entry::PlacedFunctionWithVariables,
+            (Some(_), false) => Entry::PlacedFunction,
+            (None, true) => Entry::FunctionWithVariables,
+            (None, false) => Entry::Function,
+        } as u8);
+        out.text(&function.name);
+        out.address(self.image.code + function.start as u64);
+        out.address((function.end - function.start) as u64);
+        if let Some(place) = &function.place {
+            uleb(&mut out.info, self.file(place));
+            uleb(&mut out.info, place.line as u64);
+        }
+        if !inner {
+            return;
+        }
+        // DW_OP_breg29 or DW_OP_breg6.
+        let frame = match self.architecture {
+            NativeArchitecture::X86_64 => 0x76,
+            NativeArchitecture::Aarch64 => 0x8d,
+        };
+        out.info.extend_from_slice(&[2, frame, 0]);
+        let of = |variable: &Variable| types[variable.ty].itself;
+        let (parameters, mut variables): (Vec<_>, Vec<_>) =
+            function.variables.iter().partition(|it| it.parameter);
+        for parameter in parameters {
+            // The debugger asks for these everywhere in the function.
+            out.info.push(Entry::ListedParameter as u8);
+            out.text(&parameter.name);
+            out.reference(of(parameter));
+            out.locations_of(parameter);
+        }
+        // A variable is known in a block of its own, inside of the blocks of
+        // those that were there before it.
+        variables.sort_by_key(|it| (it.start, std::cmp::Reverse(it.end)));
+        let mut blocks: Vec<(usize, usize)> = Vec::new();
+        for variable in variables {
+            while blocks.last().is_some_and(|(_, end)| *end <= variable.start) {
+                blocks.pop();
+                out.info.push(0);
+            }
+            let end = blocks
+                .last()
+                .map_or(variable.end, |(_, end)| variable.end.min(*end));
+            if blocks.last() != Some(&(variable.start, end)) {
+                blocks.push((variable.start, end));
+                out.info.push(Entry::Block as u8);
+                out.address(self.image.code + variable.start as u64);
+                out.address((end - variable.start) as u64);
+            }
+            let listed = !variable.registers.is_empty();
+            out.info.push(match listed {
+                true => Entry::ListedVariable,
+                false => Entry::Variable,
+            } as u8);
+            out.text(&variable.name);
+            out.reference(of(variable));
+            if listed {
+                out.locations_of(variable);
+            } else {
+                let place = place_in_frame(variable);
+                uleb(&mut out.info, place.len() as u64);
+                out.info.extend_from_slice(&place);
+            }
+        }
+        // The blocks, and the function around them.
+        out.info.extend(blocks.iter().map(|_| 0));
+        out.info.push(0);
     }
 
     /// `.debug_frame`: where the caller's frame is at each instruction.
@@ -361,13 +772,10 @@ impl<'a> Tables<'a> {
             pad(out, 0);
         });
         for function in &self.info.functions {
-            if matches!(function.frame, Frame::Unknown) {
-                continue;
-            }
             let begin = out.len();
             with_length(&mut out, |out| {
                 out.extend_from_slice(&0u32.to_le_bytes());
-                let address = self.code_address + function.start as u64;
+                let address = self.image.code + function.start as u64;
                 out.extend_from_slice(&address.to_le_bytes());
                 out.extend_from_slice(&((function.end - function.start) as u64).to_le_bytes());
                 let mut at = function.start;
@@ -432,7 +840,7 @@ impl<'a> Tables<'a> {
             text(&mut names, &function.name);
             symbols.extend_from_slice(&[2, 0]); // a local function
             symbols.extend_from_slice(&1u16.to_le_bytes());
-            let address = self.code_address + function.start as u64;
+            let address = self.image.code + function.start as u64;
             symbols.extend_from_slice(&address.to_le_bytes());
             symbols.extend_from_slice(&((function.end - function.start) as u64).to_le_bytes());
         }
@@ -453,6 +861,16 @@ struct Segment {
     address: u64,
     in_file: u64,
     in_memory: u64,
+}
+
+/// Where the writable part of an executable is in memory: its start and end.
+pub(crate) fn writable_part(image: &[u8]) -> (u64, u64) {
+    let segments = segments(image);
+    let mut writable = segments
+        .iter()
+        .filter(|it| it.kind == LOAD && it.flags & 2 != 0);
+    let part = writable.next().expect("a program has writable data");
+    (part.address, part.address + part.in_memory)
 }
 
 fn segments(image: &[u8]) -> Vec<Segment> {
@@ -488,18 +906,23 @@ fn dynamic_strings(image: &[u8], dynamic: &Segment) -> (u64, u64) {
 }
 
 /// Add the tables, and a section table that names them, to the ELF executable
-/// `image`, whose code of `code_len` bytes is at `code_offset` in the file and
-/// at `code_address` in memory.
+/// `image`, whose code is at `code_offset` in the file.
 pub(crate) fn append_to_elf(
     image: &mut Vec<u8>,
     info: &DebugInfo,
     architecture: NativeArchitecture,
-    (code_offset, code_address, code_len): (u64, u64, usize),
+    code_offset: u64,
+    loaded: Image,
 ) {
-    let tables = Tables::new(info, architecture, code_address, code_len);
+    let Image {
+        code: code_address,
+        code_len,
+        ..
+    } = loaded;
+    let tables = Tables::new(info, architecture, loaded);
     let (symbols, names) = tables.symbols();
     let symbol_count = symbols.len() / 24;
-    let dwarf = dwarf_sections(info, architecture, code_address, code_len);
+    let dwarf = dwarf_sections(info, architecture, loaded);
     let mut sections = dwarf
         .map(|(name, bytes)| (format!(".{name}"), bytes))
         .to_vec();

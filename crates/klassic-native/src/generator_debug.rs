@@ -1,13 +1,23 @@
 //! What the generator notes down for `debug_info.rs` while it writes code:
-//! where each function is and which expression an instruction belongs to.
+//! where each function is, which expression an instruction belongs to, and
+//! where the variables are.
 
 use std::collections::HashMap;
 
 use klassic_span::Span;
+use klassic_syntax::{MODULE_PREFIX, with_written_names};
 
-use super::Emitter;
-use crate::debug_info::{DebugInfo, Frame, Function, Place};
-use crate::machine::Machine;
+use super::generator_loops::Home;
+use super::{
+    Emitter, ListElem, ValueType, elem_value_type, is_boxed_scalar, is_collection, is_heap_pointer,
+    shown_variant,
+};
+use crate::debug_info::{DebugInfo, Frame, Function, Holds, Member, Place, Type, Variable};
+use crate::machine::{Machine, Reg};
+
+/// How many variables, the innermost ones, are described again for the code
+/// that stands apart from its function.
+const SHOWN_APART: usize = 32;
 
 /// A function or a routine of the runtime, whose code ends where the next one
 /// begins.
@@ -18,11 +28,67 @@ struct Noted {
     frame: Frame,
 }
 
+/// A variable in a frame slot.
+struct NotedVariable {
+    /// Counted in `DebugNotes::functions`.
+    function: usize,
+    name: String,
+    span: Span,
+    parameter: bool,
+    slot: u32,
+    ty: ValueType,
+    /// How many scopes there were in the generator.
+    depth: usize,
+    /// The slot refers to a cell of the collector that holds the value.
+    in_cell: bool,
+    /// The value is a reference to an object that holds the variable.
+    boxed: bool,
+    start: usize,
+    end: usize,
+}
+
+/// A slot whose value is in a register between two addresses.
+struct NotedHome {
+    slot: u32,
+    home: Home,
+    start: usize,
+    end: usize,
+}
+
 #[derive(Default)]
 pub(super) struct DebugNotes {
     functions: Vec<Noted>,
     /// The expression that the code from an address on belongs to.
     lines: Vec<(usize, Option<Span>)>,
+    variables: Vec<NotedVariable>,
+    /// Those whose scope has not ended, by their places in `variables`.
+    open: Vec<usize>,
+    /// Those of `open`, the last ones, that have no value yet.
+    unset: usize,
+    homes: Vec<NotedHome>,
+    /// While a function takes its arguments: where it was written, and
+    /// whether the next one is a declared parameter.
+    pub(super) receiving: Option<(Span, bool)>,
+}
+
+/// The variable `name` as the program calls it, unless it is one of the
+/// compiler's own or of the standard library.
+fn shown_name(name: &str) -> Option<String> {
+    let name = crate::own_names::given_name(name);
+    let module = name.strip_prefix(MODULE_PREFIX);
+    if module.is_some_and(|module| module.starts_with("std_")) {
+        return None;
+    }
+    let shown = with_written_names(name);
+    (!name.contains('$') && !shown.starts_with("__")).then_some(shown)
+}
+
+/// What a debugger can be told in code that stands apart from its function.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct Surroundings {
+    variables: Vec<usize>,
+    /// The slots that have to be stored first.
+    pub(super) homes: Vec<(u32, Home)>,
 }
 
 impl<M: Machine> Emitter<M> {
@@ -30,6 +96,7 @@ impl<M: Machine> Emitter<M> {
     /// `span`.
     pub(super) fn debug_function(&mut self, name: String, span: Option<Span>, frame: Frame) {
         let start = self.asm.code_end();
+        self.debug_end_variables(0);
         self.debug.functions.push(Noted {
             name,
             span,
@@ -65,6 +132,181 @@ impl<M: Machine> Emitter<M> {
         {
             self.debug.lines.push((at, span));
         }
+        let unset = std::mem::take(&mut self.debug.unset);
+        let first = self.debug.open.len() - unset;
+        for index in self.debug.open[first..].iter().copied() {
+            let variable = &mut self.debug.variables[index];
+            let slot = variable.slot;
+            variable.start = at;
+            variable.in_cell = self.cell_slots.contains(&slot) || self.temp_cells.contains(&slot);
+            variable.boxed = self.boxed_mutable_slots.contains(&slot);
+        }
+    }
+
+    /// `name` now means what is in `slot`. It has its value at the next
+    /// `debug_line`.
+    pub(super) fn debug_variable(&mut self, name: &str, ty: ValueType, slot: u32) {
+        let Some(shown) = shown_name(name) else {
+            return;
+        };
+        // Addresses that the legacy collector keeps say nothing to others.
+        if self.gc_gen.is_none() && !is_boxed_scalar(ty) {
+            return;
+        }
+        let (span, parameter) = match self.debug.receiving {
+            Some((span, parameter)) => (span, parameter),
+            None => (self.error_site.span, false),
+        };
+        // The body of a lambda sees again what is around it.
+        let notes = &mut self.debug;
+        let known = notes
+            .open
+            .iter()
+            .rposition(|index| notes.variables[*index].name == shown);
+        let depth = self.scopes.len();
+        if let Some(at) = known {
+            let variable = &notes.variables[notes.open[at]];
+            if variable.slot == slot {
+                return;
+            }
+            if at >= notes.open.len() - notes.unset && variable.depth == depth {
+                notes.open.remove(at);
+                notes.unset -= 1;
+            }
+        }
+        notes.open.push(notes.variables.len());
+        notes.unset += 1;
+        notes.variables.push(NotedVariable {
+            function: notes.functions.len() - 1,
+            name: shown,
+            span,
+            parameter,
+            slot,
+            ty,
+            depth,
+            in_cell: false,
+            boxed: false,
+            start: 0,
+            end: 0,
+        });
+    }
+
+    /// The innermost scope ends here.
+    pub(super) fn debug_scope_end(&mut self) {
+        let depth = self.scopes.len();
+        let last = self.debug.open.last();
+        if last.is_some_and(|index| self.debug.variables[*index].depth >= depth) {
+            self.debug_end_variables(depth);
+        }
+    }
+
+    /// The scopes from the one at `depth` on end here.
+    fn debug_end_variables(&mut self, depth: usize) {
+        let end = self.asm.code_end();
+        let notes = &mut self.debug;
+        while let Some(index) = notes.open.last().copied() {
+            let variable = &mut notes.variables[index];
+            if variable.depth < depth {
+                break;
+            }
+            // Its type may have become a wider one since.
+            let scope = variable.depth.checked_sub(1);
+            let scope = scope.and_then(|at| self.scopes.get(at));
+            let mut entries = scope.into_iter().flatten();
+            if let Some((_, (_, ty))) = entries.find(|(name, (slot, _))| {
+                *slot == variable.slot && shown_name(name).as_ref() == Some(&variable.name)
+            }) {
+                variable.ty = *ty;
+            }
+            if notes.unset > 0 {
+                notes.unset -= 1;
+            } else {
+                variable.end = end;
+            }
+            notes.open.pop();
+        }
+    }
+
+    /// The value of `slot` is in `home` from here on.
+    pub(super) fn debug_home(&mut self, slot: u32, home: Home) {
+        let start = self.asm.code_end();
+        self.debug.homes.push(NotedHome {
+            slot,
+            home,
+            start,
+            end: usize::MAX,
+        });
+    }
+
+    /// The slots have their values from here on, not the registers.
+    pub(super) fn debug_homes_end(&mut self) {
+        let end = self.asm.code_end();
+        let homes = self.debug.homes.iter_mut().rev();
+        for home in homes.take_while(|home| home.end == usize::MAX) {
+            home.end = end;
+        }
+    }
+
+    /// What a debugger could be told here.
+    pub(super) fn debug_surroundings(&self) -> Surroundings {
+        let set = &self.debug.open[..self.debug.open.len() - self.debug.unset];
+        let mut homes: Vec<(u32, Home)> = self
+            .homes
+            .iter()
+            .map(|(slot, home)| (*slot, *home))
+            .collect();
+        homes.sort_unstable_by_key(|(slot, _)| *slot);
+        Surroundings {
+            variables: set[set.len().saturating_sub(SHOWN_APART)..].to_vec(),
+            homes,
+        }
+    }
+
+    /// The program is about to end by an error. Where that is written to,
+    /// registers lose what a debugger would show. Clobbers x1.
+    pub(super) fn emit_store_homes(&mut self, homes: &[(u32, Home)]) {
+        for (slot, home) in homes {
+            match home {
+                Home::Word(home) => self.asm.store_local(*home, *slot),
+                Home::Double(home) => {
+                    self.asm.fmov_x_from_d(Reg::X1, *home);
+                    self.asm.store_local(Reg::X1, *slot);
+                }
+            }
+        }
+    }
+
+    /// `write` the report of an error in the midst of other code.
+    pub(super) fn with_stored_homes<T>(&mut self, write: impl FnOnce(&mut Self) -> T) -> T {
+        if self.homes.is_empty() {
+            return write(self);
+        }
+        let homes = self.debug_surroundings().homes;
+        self.emit_store_homes(&homes);
+        self.debug_homes_end();
+        let result = write(self);
+        for (slot, home) in homes {
+            self.debug_home(slot, home);
+        }
+        result
+    }
+
+    /// The function begun last is a part of the one around `surroundings`.
+    pub(super) fn debug_inside(&mut self, surroundings: &Surroundings) {
+        let function = self.debug.functions.len() - 1;
+        let start = self.asm.code_end();
+        for index in &surroundings.variables {
+            let known = &self.debug.variables[*index];
+            let again = NotedVariable {
+                function,
+                name: known.name.clone(),
+                parameter: false,
+                start,
+                end: usize::MAX,
+                ..*known
+            };
+            self.debug.variables.push(again);
+        }
     }
 
     /// The name and the definition of the function around `span`.
@@ -77,7 +319,9 @@ impl<M: Machine> Emitter<M> {
     }
 
     pub(super) fn take_debug_info(&mut self) -> DebugInfo {
-        let notes = std::mem::take(&mut self.debug);
+        self.debug_end_variables(0);
+        self.debug_homes_end();
+        let mut notes = std::mem::take(&mut self.debug);
         let mut places: HashMap<(usize, usize), Option<Place>> = HashMap::new();
         let mut place = |span: Option<Span>| {
             let span = span?;
@@ -97,17 +341,287 @@ impl<M: Machine> Emitter<M> {
         }
         let ends: Vec<usize> = notes.functions.iter().skip(1).map(|it| it.start).collect();
         let functions = notes.functions.into_iter().enumerate();
-        let functions = functions.map(|(index, noted)| Function {
-            place: place(noted.span),
-            name: noted.name,
-            start: noted.start,
-            // The last one goes on to the end of the code.
-            end: ends.get(index).copied().unwrap_or(usize::MAX),
-            frame: noted.frame,
-        });
+        let mut functions: Vec<Function> = functions
+            .map(|(index, noted)| Function {
+                place: place(noted.span),
+                name: noted.name,
+                start: noted.start,
+                // The last one goes on to the end of the code.
+                end: ends.get(index).copied().unwrap_or(usize::MAX),
+                frame: noted.frame,
+                variables: Vec::new(),
+            })
+            .collect();
+        // The variables of the library's functions are of no interest.
+        notes.variables.retain(|it| place(Some(it.span)).is_some());
+        let mut types = Types {
+            emitter: self,
+            known: HashMap::new(),
+            types: Vec::new(),
+        };
+        notes.homes.sort_by_key(|home| home.start);
+        for noted in notes.variables {
+            let function = &mut functions[noted.function];
+            let (start, end) = (noted.start, noted.end.min(function.end));
+            if start >= end {
+                continue;
+            }
+            let first = notes
+                .homes
+                .partition_point(|home| home.start < function.start);
+            let homes = notes.homes[first..].iter();
+            let homes = homes.take_while(|home| home.start < end);
+            let registers = homes
+                .filter(|home| home.slot == noted.slot && home.end > start)
+                .map(|home| {
+                    let register = match home.home {
+                        Home::Word(register) => M::dwarf_register(register),
+                        Home::Double(register) => M::dwarf_double_register(register),
+                    };
+                    (home.start.max(start), home.end.min(end), register)
+                })
+                .filter(|(start, end, _)| start < end);
+            function.variables.push(Variable {
+                ty: types.of_variable(noted.ty, noted.boxed),
+                name: noted.name,
+                parameter: noted.parameter,
+                start,
+                end,
+                slot: noted.slot,
+                in_cell: noted.in_cell,
+                registers: registers.collect(),
+            });
+        }
+        let types = types.types;
+        let runtime = self.gc_gen.as_ref().map(|gc| gc.collector.data.runtime);
         DebugInfo {
-            functions: functions.collect(),
+            functions,
             lines,
+            types,
+            runtime: runtime.map(|cell| self.asm.cell_offset(cell)),
+        }
+    }
+}
+
+/// The types of variables, as a debugger is told about them.
+struct Types<'a, M: Machine> {
+    emitter: &'a Emitter<M>,
+    /// The places of types in `types`.
+    known: HashMap<(ValueType, Kept), usize>,
+    types: Vec<Type>,
+}
+
+/// How a value is kept.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Kept {
+    Plain,
+    /// In an object of its own, which functions share.
+    Shared,
+    /// In an object of its own, so that it can be null.
+    Nullable,
+}
+
+impl<M: Machine> Types<'_, M> {
+    fn of_variable(&mut self, ty: ValueType, boxed: bool) -> usize {
+        if boxed {
+            self.around(ty, Kept::Shared)
+        } else {
+            self.of(ty)
+        }
+    }
+
+    fn add(&mut self, key: (ValueType, Kept), make: impl FnOnce(&mut Self) -> Type) -> usize {
+        if let Some(known) = self.known.get(&key) {
+            return *known;
+        }
+        // A type may contain itself.
+        let at = self.types.len();
+        self.types.push(Type::Whole);
+        self.known.insert(key, at);
+        self.types[at] = make(self);
+        at
+    }
+
+    /// The type of an object that holds just one value.
+    fn around(&mut self, ty: ValueType, kept: Kept) -> usize {
+        self.add((ty, kept), |types| {
+            let mut name = types.name(ty, 0);
+            if kept == Kept::Nullable {
+                name.push('?');
+            }
+            let inner = types.of(ty);
+            if is_heap_pointer(ty) {
+                let members = vec![Member::new("$value", 0, Holds::Reference(inner))];
+                Type::Object { name, members }
+            } else {
+                Type::Boxed { name, of: inner }
+            }
+        })
+    }
+
+    fn of(&mut self, ty: ValueType) -> usize {
+        if let ValueType::Nullable(elem) = ty {
+            let inner = elem_value_type(elem);
+            return if is_boxed_scalar(inner) || is_collection(inner) {
+                self.around(inner, Kept::Nullable)
+            } else {
+                self.of(inner)
+            };
+        }
+        self.add((ty, Kept::Plain), |types| {
+            let name = types.name(ty, 0);
+            let members = match ty {
+                ValueType::Int => return Type::Whole,
+                ValueType::Double => return Type::Double,
+                ValueType::Bool => return Type::Boolean,
+                ValueType::Str => {
+                    let length = types.of(ValueType::Int);
+                    vec![Member::new("$length", 0, Holds::Value(length))]
+                }
+                ValueType::List(elem) => types.list(elem_value_type(elem), ty),
+                ValueType::EmptyList => types.list(ValueType::Unit, ty),
+                ValueType::Set(elem) => types.table(None, elem_value_type(elem)),
+                ValueType::EmptySet => types.table(None, ValueType::Unit),
+                ValueType::Map(key, value) => {
+                    types.table(Some(elem_value_type(key)), elem_value_type(value))
+                }
+                ValueType::EmptyMap => types.table(Some(ValueType::Unit), ValueType::Unit),
+                ValueType::Record(index) => {
+                    let fields = types.emitter.records[index as usize].fields.clone();
+                    types.members(fields.iter().map(|(name, ty)| (name.as_str(), *ty)), 0)
+                }
+                ValueType::Enum(shape) => types.variants(ty, shape),
+                ValueType::Closure(_) => {
+                    let number = types.of(ValueType::Int);
+                    vec![Member::new("$function", 0, Holds::Value(number))]
+                }
+                ValueType::Unit
+                | ValueType::Ptr
+                | ValueType::Null
+                | ValueType::Never
+                | ValueType::Nullable(_) => Vec::new(),
+            };
+            Type::Object { name, members }
+        })
+    }
+
+    /// Members for references that follow each other.
+    fn members<'n>(
+        &mut self,
+        fields: impl Iterator<Item = (&'n str, ValueType)>,
+        first: u32,
+    ) -> Vec<Member> {
+        let members = fields.enumerate().map(|(at, (name, ty))| {
+            let holds = Holds::Reference(self.of(ty));
+            Member::new(name, first + 8 * at as u32, holds)
+        });
+        members.collect()
+    }
+
+    fn list(&mut self, element: ValueType, list: ValueType) -> Vec<Member> {
+        self.members([("$head", element), ("$tail", list)].into_iter(), 0)
+    }
+
+    /// A map or a set (`tables.kl`). `$items` is described as what the leaves
+    /// of that tree are.
+    fn table(&mut self, key: Option<ValueType>, value: ValueType) -> Vec<Member> {
+        let counts = self.of(ValueType::Int);
+        let names = [("$key", key), ("$value", Some(value))];
+        let parts = names.into_iter().filter_map(|(name, ty)| Some((name, ty?)));
+        let members = self.members(parts, 0);
+        let item = self.types.len();
+        self.types.push(Type::Object {
+            name: "item".to_owned(),
+            members,
+        });
+        vec![
+            Member::new("$counts", 0, Holds::Reference(counts)),
+            Member::new("$items", 8, Holds::Reference(item)),
+        ]
+    }
+
+    fn variants(&mut self, ty: ValueType, shape: u32) -> Vec<Member> {
+        if let Some(element) = self.emitter.array_element(ty) {
+            let size = self.of(ValueType::Int);
+            let inner = self.of(element);
+            let first = if is_boxed_scalar(element) {
+                Holds::Value(inner)
+            } else {
+                Holds::Reference(inner)
+            };
+            let storage = self.types.len();
+            self.types.push(Type::Object {
+                name: "storage".to_owned(),
+                members: vec![
+                    Member::new("$capacity", 0, Holds::Value(size)),
+                    Member::new("$first", 8, first),
+                ],
+            });
+            return vec![
+                Member::new("$size", 0, Holds::Value(size)),
+                Member::new("$storage", 8, Holds::Reference(storage)),
+            ];
+        }
+        let (index, payloads) = self.emitter.enum_shapes[shape as usize].clone();
+        let variants = self.emitter.generic_enums[index].1.clone();
+        let names: Vec<String> = variants
+            .iter()
+            .map(|(name, _)| shown_variant(name).to_owned())
+            .collect();
+        let mut members = vec![Member::new("$tag", 0, Holds::Tag(names.clone()))];
+        for (name, payload) in names.into_iter().zip(payloads) {
+            let parts: Vec<String> = (1..=payload.len()).map(|at| format!("_{at}")).collect();
+            let fields = parts.iter().map(String::as_str).zip(payload);
+            let members_of = self.members(fields, 0);
+            members.push(Member::new(&name, 8, Holds::Part(members_of)));
+        }
+        members
+    }
+
+    /// The type as the program would write it.
+    fn name(&self, ty: ValueType, depth: u32) -> String {
+        let of = |elem: ListElem| self.name(elem_value_type(elem), depth + 1);
+        if depth > 6 {
+            return "...".to_owned();
+        }
+        match ty {
+            ValueType::Int => "Int".to_owned(),
+            ValueType::Double => "Double".to_owned(),
+            ValueType::Bool => "Boolean".to_owned(),
+            ValueType::Str => "String".to_owned(),
+            ValueType::Unit => "Unit".to_owned(),
+            ValueType::EmptyList => "List".to_owned(),
+            ValueType::EmptySet => "Set".to_owned(),
+            ValueType::EmptyMap => "Map".to_owned(),
+            ValueType::List(elem) => format!("List<{}>", of(elem)),
+            ValueType::Set(elem) => format!("Set<{}>", of(elem)),
+            ValueType::Map(key, value) => format!("Map<{}, {}>", of(key), of(value)),
+            ValueType::Nullable(elem) => format!("{}?", of(elem)),
+            ValueType::Closure(_) => "Function".to_owned(),
+            ValueType::Ptr | ValueType::Null | ValueType::Never => "Any".to_owned(),
+            ValueType::Record(index) => {
+                let record = &self.emitter.records[index as usize];
+                if record.name.is_empty() {
+                    let fields = record.fields.iter();
+                    let fields =
+                        fields.map(|(name, ty)| format!("{name}: {}", self.name(*ty, depth + 1)));
+                    return format!("record {{ {} }}", fields.collect::<Vec<_>>().join("; "));
+                }
+                with_written_names(&record.name)
+            }
+            ValueType::Enum(shape) => {
+                if let Some(element) = self.emitter.array_element(ty) {
+                    return format!("Array<{}>", self.name(element, depth + 1));
+                }
+                let (index, payloads) = &self.emitter.enum_shapes[shape as usize];
+                let name = with_written_names(&self.emitter.generic_enums[*index].0);
+                if shown_variant(&self.emitter.generic_enums[*index].0).is_empty() {
+                    let parts = payloads.iter().flatten();
+                    let parts = parts.map(|ty| self.name(*ty, depth + 1));
+                    return format!("({})", parts.collect::<Vec<_>>().join(", "));
+                }
+                name
+            }
         }
     }
 }

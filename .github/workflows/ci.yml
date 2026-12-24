@@ -162,6 +162,9 @@ jobs:
       - name: Lint
         run: cargo clippy --all-targets --all-features -- -D warnings
 
+      - name: Install gdb for tests/debugger.rs
+        run: sudo apt-get update && sudo apt-get install -y gdb
+
       - name: Test
         env:
           KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
@@ -265,6 +268,9 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Install gdb for tests/debugger.rs
+        run: sudo apt-get update && sudo apt-get install -y gdb
 
       - name: Test
         run: cargo test --no-fail-fast

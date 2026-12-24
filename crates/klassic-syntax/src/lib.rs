@@ -673,6 +673,11 @@ pub fn separate_name(path: &str, name: &str) -> String {
     format!("{name}{MODULE_ENDING}{}", module_ending(path))
 }
 
+/// A name for the variable `name` that no other one has, when `copy` differs.
+pub fn another_name(name: &str, copy: usize) -> String {
+    format!("{name}{MODULE_ENDING}{copy}")
+}
+
 /// The path of a module as a part of names: another one for each path, and
 /// never with `__` in front of a letter.
 pub fn module_ending(path: &str) -> String {

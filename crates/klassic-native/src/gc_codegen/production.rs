@@ -87,9 +87,18 @@ pub(crate) use host::{Host, emit_exit_report, prepare};
 
 use cycle_log::{CYCLE_EVENT_FIELDS, cycle_event_offsets};
 use offsets::*;
+
 use runtime::Runtime;
 pub(crate) use threads::{GATE_SLOTS, MAX_THREADS, ThreadOffsets, thread_offsets};
 pub(crate) use worker::WorkerHooks;
+
+/// Where the state that `Data::runtime` leads to has the start of the heap.
+pub(crate) const HEAP_BASE: usize = RT_HEAP_BASE;
+/// A word in front of an object, by its distance: once the object was moved,
+/// the lowest 16 bits are `MOVED` and the others count from the start of the
+/// heap to its new place.
+pub(crate) const MOVED_WORD: i32 = copy::DESCRIPTOR;
+pub(crate) const MOVED: i32 = copy::FWD16;
 
 /// Forward cells per page: one per smallest object (32-byte header plus
 /// 16-byte minimum payload), so a page can never exhaust its table first.
