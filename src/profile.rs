@@ -6,7 +6,6 @@
 //! shell waits that ran the program: Control-C ends a server, not its report.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -89,15 +88,13 @@ fn run_and_report(
                        \"$@\"; status=$?; \
                        \"$klassic\" profile --report \"$directory\" \"$time\" \"$memory\"; \
                        rm -rf \"$directory\"; exit $status";
-    let file = |path: &Option<PathBuf>| {
-        let path = path.as_ref();
-        path.map_or(OsString::new(), |path| path.clone().into_os_string())
-    };
+    let no_file = Path::new("");
     Err(Command::new("/bin/sh")
         .args(["-c", RUN, "klassic-profile"])
         .arg(std::env::current_exe()?)
         .arg(directory)
-        .args([file(&stacks.time), file(&stacks.memory)])
+        .arg(stacks.time.as_deref().unwrap_or(no_file))
+        .arg(stacks.memory.as_deref().unwrap_or(no_file))
         .arg(program)
         .args(args)
         .env(PROFILE_VARIABLE, directory.join(NOTES))
