@@ -2844,3 +2844,23 @@ fn a_variable_named_like_a_builtin_leaves_the_builtin_to_others() {
         ..Case::DEFAULT
     }]);
 }
+
+/// Nothing of the text gets to the device. With threads, x86-64 took every
+/// write for a success.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_with_threads_notices_a_full_disk() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            "thread(() => 1); sleep(20); FileOutput#write(\"/dev/full\", \"text\")",
+        ])
+        .output()
+        .expect("klassic should run");
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("FileOutput#write failed to write file"),
+        "{message}"
+    );
+}

@@ -110,7 +110,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// `reg` = the address of `cell`; `reg` is `X0` or `X1`.
-    fn load_cell_address(&mut self, reg: Reg, cell: Address<M>) {
+    pub(super) fn load_cell_address(&mut self, reg: Reg, cell: Address<M>) {
         let shared = match reg {
             Reg::X0 => portable_asm::Reg::V0,
             Reg::X1 => portable_asm::Reg::V1,

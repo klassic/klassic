@@ -12,6 +12,7 @@
 
 use super::Assembler;
 use crate::machine::*;
+use crate::macho::ImportSymbol;
 
 impl OsCall {
     /// BSD system call number (bsd/kern/syscalls.master).
@@ -28,6 +29,8 @@ impl OsCall {
             OsCall::Execute => 59,
             OsCall::Duplicate => 90,
             OsCall::Poll => 230,
+            OsCall::Kill => 37,
+            OsCall::SignalAction => 46,
             OsCall::DirectoryEntries => 344, // `getdirentries64`
             OsCall::Unmap => 73,
             OsCall::Advise => 75,
@@ -99,6 +102,7 @@ impl Assembler {
             OsError::NotFound => 2,       // ENOENT
             OsError::AlreadyExists => 17, // EEXIST
             OsError::Interrupted => 4,    // EINTR
+            OsError::BrokenPipe => 32,    // EPIPE
         };
         self.cmp_imm(Reg::X0, number);
         self.branch(target, BranchKind::Conditional(Cond::Eq));
@@ -124,6 +128,43 @@ impl Assembler {
         self.branch(done, BranchKind::CompareZero(Reg::X1));
         self.mov_imm64(Reg::X0, 0);
         self.bind(done);
+    }
+
+    /// SIGINT and SIGTERM, each caught once: afterwards it does what it does
+    /// by default. Calls that it interrupts go on.
+    pub(super) fn os_catch_stop(&mut self, handler: Label) {
+        const SIGINT: u64 = 2;
+        const SIGTERM: u64 = 15;
+        // Darwin: handler, then a mask and flags of 4 bytes each. Linux: handler,
+        // flags, a way back that arm64 does not need, and the mask.
+        const DARWIN_FLAGS: u64 = (0x2 | 0x4) << 32; // SA_RESTART | SA_RESETHAND
+        const LINUX_FLAGS: u64 = 0x1000_0000 | 0x8000_0000;
+        for signal in [SIGINT, SIGTERM] {
+            self.sub_sp_imm(32);
+            self.branch(handler, BranchKind::FarAddress(Reg::X0));
+            self.add_reg_sp_imm(Reg::X1, 0);
+            self.str_imm(Reg::X0, Reg::X1, 0);
+            let flags = if self.linux {
+                LINUX_FLAGS
+            } else {
+                DARWIN_FLAGS
+            };
+            self.mov_imm64(Reg::X0, flags);
+            self.str_imm(Reg::X0, Reg::X1, 8);
+            self.mov_imm64(Reg::X0, 0);
+            self.str_imm(Reg::X0, Reg::X1, 16);
+            self.str_imm(Reg::X0, Reg::X1, 24);
+            self.mov_imm64(Reg::X0, signal);
+            self.mov_imm64(Reg::X2, 0);
+            self.mov_imm64(Reg::X3, 8);
+            if self.linux {
+                self.os_call(OsCall::SignalAction);
+            } else {
+                // The library knows how a handler returns.
+                self.call_import(ImportSymbol::Sigaction);
+            }
+            self.add_sp_imm(32);
+        }
     }
 
     /// The call returns both ends in registers. There is no flag to close

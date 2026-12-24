@@ -4342,6 +4342,20 @@ impl TypeChecker {
                 vec![Type::Int64, Type::String, Type::Int, Type::Int],
                 Type::Unit,
             ),
+            // `std.process` and `std.signal`: a program that runs beside this
+            // one, and a word that is 1 once this one is asked to end.
+            (
+                "__startChild",
+                vec![Type::String, Type::List(Box::new(Type::String)), Type::Bool],
+                Type::List(Box::new(Type::Int64)),
+            ),
+            ("__childRead", vec![Type::Int64], Type::String),
+            ("__childWrite", vec![Type::Int64, Type::String], Type::Unit),
+            ("__childClose", vec![Type::Int64], Type::Unit),
+            ("__childWait", vec![Type::Int64], Type::Int64),
+            ("__childEnded", vec![Type::Int64], Type::Int64),
+            ("__childStop", vec![Type::Int64, Type::Int64], Type::Unit),
+            ("__stopCell", vec![], Type::Int64),
             ("__eventQueue", vec![], Type::Int64),
             ("__eventCallback", vec![Type::Int], Type::Int64),
             (

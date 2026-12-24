@@ -225,6 +225,11 @@ pub(crate) enum OsCall {
     UserLockWake,
     /// (process, status cell, options, resource usage)
     WaitProcess,
+    /// (process, signal, 1 where the system wants to know that it is POSIX's)
+    Kill,
+    /// (signal, `struct sigaction`, null, bytes of a signal set); see
+    /// `os_set_signal`
+    SignalAction,
     /// See `os_stat_arguments`
     Stat,
     /// (fd, buffer)
@@ -336,6 +341,7 @@ pub(crate) enum OsError {
     NotFound,
     AlreadyExists,
     Interrupted,
+    BrokenPipe,
 }
 
 /// The type a path stats to.
@@ -650,11 +656,53 @@ pub(crate) trait Machine: Sized {
     fn os_fork(&mut self);
     /// Start the program that the command line x0, ended by a zero byte,
     /// names, with the writing ends of the pipes x1 and x2 as its output and
-    /// error streams, and close them. The pipes have the form of
-    /// `__openPipe`. x0 = the process, or fails like a system call.
+    /// error streams and the reading end of x3 as its input, and close them.
+    /// 0 in the place of x2 or x3 leaves it the stream of this program, and x2
+    /// may be x1. The pipes have the form of `__openPipe`. x0 = the process,
+    /// or fails like a system call.
     fn os_start_program(&mut self) {
         unreachable!("a copy of the process becomes the program")
     }
+    /// x0 = 1 if the process x0 has ended, otherwise 0, where `os_fork` does
+    /// not start processes.
+    fn os_process_ended(&mut self) {
+        unreachable!("a call for a copy of the process tells")
+    }
+    /// End the process x0 by the signal x1, or at once where there are none.
+    /// Fails like a system call.
+    fn os_end_process(&mut self) {
+        self.mov_imm64(Reg::X2, 1);
+        self.os_call(OsCall::Kill);
+    }
+    /// Have the signal ignored or do what it does by default. Changes x0 to x3.
+    fn os_set_signal(&mut self, signal: u64, ignored: bool) {
+        // `struct sigaction` begins with the handler on every system: 0 is the
+        // default, 1 ignores the signal.
+        self.sub_sp_imm(32);
+        self.add_reg_sp_imm(Reg::X1, 0);
+        self.mov_imm64(Reg::X0, 0);
+        for at in [8, 16, 24] {
+            self.str_imm(Reg::X0, Reg::X1, at);
+        }
+        self.mov_imm64(Reg::X0, u64::from(ignored));
+        self.str_imm(Reg::X0, Reg::X1, 0);
+        self.mov_imm64(Reg::X0, signal);
+        self.mov_imm64(Reg::X2, 0);
+        self.mov_imm64(Reg::X3, 8);
+        self.os_call(OsCall::SignalAction);
+        self.add_sp_imm(32);
+    }
+    /// Have the system call `handler` when it asks the program to end: for
+    /// SIGINT and SIGTERM, or for what the console of Windows reports. The
+    /// second time the program ends. The handler of a signal returns to `back`,
+    /// if the system does not say where.
+    fn os_catch_stop(&mut self, handler: Label, back: Label);
+    /// Stay in the handler while the program ends, where it would be ended as
+    /// soon as the handler returns. What the handler was called for is on top
+    /// of the stack.
+    fn stop_callback_waits(&mut self) {}
+    /// Leave the handler of a signal, where the system leaves that to it.
+    fn return_from_signal(&mut self) {}
     /// Create a pipe: x0 = its reading end and x1 = its writing end, neither
     /// of them open in a program this one starts. Fails like a system call.
     fn os_pipe(&mut self);

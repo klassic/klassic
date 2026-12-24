@@ -3741,6 +3741,7 @@ impl X64Runtime {
 
     /// Keep the string rooted across blocking writes. Regular
     /// files can pin the string; other writes use the stack buffer.
+    /// rax = 0, or a negative error number.
     fn emit_parallel_heap_write(
         &mut self,
         entry: TextLabel,
@@ -3799,7 +3800,18 @@ impl X64Runtime {
         self.asm.sub_reg_reg(Reg::R13, Reg::Rax);
         self.asm.jmp_label(chunk);
         self.asm.bind_text_label(done);
+        self.asm.mov_reg_reg(Reg::Rbx, Reg::Rax);
         self.asm.call_label(labels.root_pop);
+        // Something is left only after an error, or a write without progress.
+        let ended = self.asm.create_text_label();
+        self.asm.mov_imm64(Reg::Rax, 0);
+        self.asm.test_reg_reg(Reg::R13, Reg::R13);
+        self.asm.jcc_label(Condition::Equal, ended);
+        self.asm.mov_reg_reg(Reg::Rax, Reg::Rbx);
+        self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        self.asm.jcc_label(Condition::NotEqual, ended);
+        self.asm.mov_imm64(Reg::Rax, (-5i64) as u64); // EIO
+        self.asm.bind_text_label(ended);
         self.asm.add_reg_imm32(Reg::Rsp, bytes + 8);
         for reg in [Reg::R13, Reg::R12, Reg::Rbx] {
             self.asm.pop_reg(reg);

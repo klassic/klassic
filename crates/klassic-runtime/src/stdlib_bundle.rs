@@ -37,6 +37,7 @@ const STD_TEST_SOURCE: &str = include_str!("../../../stdlib/std/test.kl");
 const STD_CLI_SOURCE: &str = include_str!("../../../stdlib/std/cli.kl");
 const STD_ENV_SOURCE: &str = include_str!("../../../stdlib/std/env.kl");
 const STD_FILE_SOURCE: &str = include_str!("../../../stdlib/std/file.kl");
+const STD_SIGNAL_SOURCE: &str = include_str!("../../../stdlib/std/signal.kl");
 const STD_PROCESS_SOURCE: &str = include_str!("../../../stdlib/std/process.kl");
 /// `std.gui` is written over the widgets of one system: the shared half and
 /// the half for that system, in one module.
@@ -188,6 +189,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.file",
         diagnostic_name: "<stdlib std.file>",
         source: STD_FILE_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.signal",
+        diagnostic_name: "<stdlib std.signal>",
+        source: STD_SIGNAL_SOURCE,
     },
     EmbeddedModule {
         path: "std.process",
