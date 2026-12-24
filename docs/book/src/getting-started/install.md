@@ -25,7 +25,7 @@ Environment variables tune the installer:
 
 | Variable | Effect |
 | --- | --- |
-| `KLASSIC_VERSION=v0.10.0` | Pin a specific release instead of the latest |
+| `KLASSIC_VERSION=v0.11.0` | Pin a specific release instead of the latest |
 | `KLASSIC_HOME=/opt/klassic` | Change the install root (binaries go to `$KLASSIC_HOME/bin`) |
 | `KLASSIC_DOWNLOAD_URL=https://mirror.example.com/klassic` | Download from a mirror with files like `v0.11.0/SHA256SUMS`; needs `KLASSIC_VERSION` |
 
@@ -75,6 +75,12 @@ Windows x86_64 is a tier-0 target with its own direct PE64 backend —
 no Visual Studio, MSVC toolchain, or WSL required to run programs, the
 REPL, or `klassic build`. The Windows release zip ships `klassic.exe`
 alone.
+
+## Uninstalling
+
+Delete `~/.klassic`, or what `KLASSIC_HOME` was, and the directory in which
+Klassic keeps what it has built: `~/.cache/klassic` on Linux,
+`~/Library/Caches/klassic` on macOS and `%LOCALAPPDATA%\klassic` on Windows.
 
 ## Checking a download by hand
 

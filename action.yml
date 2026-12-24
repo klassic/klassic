@@ -2,7 +2,7 @@ name: Set up Klassic
 description: Install the Klassic compiler and put it on the PATH
 inputs:
   version:
-    description: A release like v0.10.0. Without it, the latest one.
+    description: A release like v0.11.0. Without it, the latest one.
     default: ''
 runs:
   using: composite

@@ -29,7 +29,7 @@ if (-not $tag) {
     $tag = $address.AbsoluteUri.Split("/")[-1]
 }
 if ($tag -notmatch '^v[0-9]') {
-    throw "'$tag' is not a release like v0.10.0"
+    throw "'$tag' is not a release like v0.11.0"
 }
 
 $asset = "klassic-$tag-x86_64-pc-windows-msvc.zip"

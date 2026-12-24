@@ -118,7 +118,7 @@ steps:
   - uses: actions/checkout@v4
   - uses: klassic/klassic@main
     with:
-      version: v0.10.0
+      version: v0.11.0
   - run: klassic fetch --locked
   - run: klassic --deny-warnings check .
   - run: klassic test
