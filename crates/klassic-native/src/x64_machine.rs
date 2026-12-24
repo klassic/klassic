@@ -1799,7 +1799,6 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         generator.can_spawn_mutators = can_spawn;
         generator.gc_alloc = host.alloc;
         generator.gc_store_pointer = host.field_store;
-        generator.gc_deep_equal = host.deep_equal;
         generator.prepare_generational_runtime();
         let wrappers = can_spawn.then(|| [(); 3].map(|()| generator.asm.create_text_label()));
         self.wrappers = wrappers;

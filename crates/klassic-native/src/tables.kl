@@ -189,7 +189,6 @@ def klassicItemList(items: Ref, depth: Int, number: Int, field: Int, rest: Ref):
       else __object(if(field == -1) item else __field(item, field), rest))
   }
 
-// Lists of maps or sets, which only the functions above can compare.
 def klassicListHas(elements, wanted): Boolean =
   if(isEmpty(elements)) false
   else if(__same(wanted, __ref(head(elements)))) true
@@ -200,6 +199,10 @@ def klassicListsSame(left, right): Boolean =
   else if(isEmpty(right)) false
   else if(__same(head(left), __ref(head(right)))) klassicListsSame(tail(left), tail(right))
   else false
+
+// The text by which a value with a Double inside is hashed: 0.0 and -0.0 are
+// one key.
+def klassicHashText(text: String): Ref = __ref(__replaceLiteral(text, "-0.0", "0.0"))
 
 def klassicValuesSame(left, right): Boolean = __samePart(left, right)
 

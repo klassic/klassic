@@ -5214,7 +5214,9 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
         // allocation, take minutes: these go without the stress. The
         // generational collector sees them under stress.
         let flags = match name {
-            "map_pairs" | "ordering" | "practical_statistics" if flags.contains(&"--gc=legacy") => {
+            "equal_values" | "map_pairs" | "ordering" | "practical_statistics"
+                if flags.contains(&"--gc=legacy") =>
+            {
                 &["--gc=legacy"][..]
             }
             _ => flags,

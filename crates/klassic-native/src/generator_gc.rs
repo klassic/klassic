@@ -22,28 +22,23 @@ pub(super) struct GenRuntime<M: Machine> {
     /// (legacy label every call site uses, generational routine) pairs:
     /// call sites rely on the legacy routines keeping x1-x12, which the
     /// generational ones do not promise, so a wrapper keeps them.
-    wrapped: [(Label, Label); 3],
+    wrapped: [(Label, Label); 2],
 }
 
 impl<M: Machine> Emitter<M> {
-    /// Create the labels and data. `alloc`, `field_store`, `deep_equal` are
-    /// the legacy labels every call site already uses.
+    /// Create the labels and data. `alloc` and `field_store` are the
+    /// legacy labels every call site already uses.
     pub(super) fn prepare_generational(&mut self) {
-        let legacy = [
-            self.gc_alloc_entry_label(),
-            self.gc_store_pointer_entry(),
-            self.gc_deep_equal_label(),
-        ];
+        let legacy = [self.gc_alloc_entry_label(), self.gc_store_pointer_entry()];
         let options = self.gc_options;
         let asm = &mut self.asm;
-        let inner = [asm.new_label(), asm.new_label(), asm.new_label()];
+        let inner = [asm.new_label(), asm.new_label()];
         let entries = CollectorEntries {
             alloc: inner[0],
             field_store: inner[1],
-            deep_equal: inner[2],
         };
         let collector = asm.prepare_collector(entries, self.box_mutable_captures, &options);
-        let wrapped = [0, 1, 2].map(|i| (legacy[i], inner[i]));
+        let wrapped = [0, 1].map(|i| (legacy[i], inner[i]));
         self.gc_gen = Some(GenRuntime { collector, wrapped });
     }
 
@@ -322,15 +317,9 @@ impl<M: Machine> Emitter<M> {
     /// Emit the runtime, the machine's leaves and the root hook.
     pub(super) fn emit_generational_runtime(&mut self) {
         let runtime = self.gc_gen.take().expect("generational runtime prepared");
-        let trampolines = [
-            Some(self.alloc_trampoline_label()),
-            Some(self.store_trampoline_label()),
-            None,
-        ];
+        let trampolines = [self.alloc_trampoline_label(), self.store_trampoline_label()];
         for ((legacy, inner), trampoline) in runtime.wrapped.into_iter().zip(trampolines) {
-            if let Some(trampoline) = trampoline {
-                self.asm.bind(trampoline);
-            }
+            self.asm.bind(trampoline);
             emit_keep_registers(&mut self.asm, legacy, inner);
         }
         self.asm

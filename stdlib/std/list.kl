@@ -76,8 +76,7 @@ private def indexOfFrom(xs: List<'a>, x: 'a, i: Int): Int = if(isEmpty(xs)) (0 -
 def indexOf(xs: List<'a>, x: 'a): Int = indexOfFrom(xs, x, 0)
 
 // Drop later duplicates, keeping each element's first occurrence.
-def distinct(xs: List<'a>): List<'a> =
-  reverse(foldLeft(xs)([])((acc, x) => if(contains(acc, x)) acc else cons(x)(acc)))
+def distinct(xs: List<'a>): List<'a> = Set#toList(Set#fromList(xs))
 
 // ---------- flatten ---------------------------------------------------------
 

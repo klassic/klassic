@@ -106,6 +106,11 @@ Standard arithmetic operators (`+`, `-`, `*`, `/`, `%`), comparison
 remainder of an integer division that rounds toward zero, so `-7 % 3`
 is `-1`.
 
+`==` compares what values contain, whatever their size: two lists, records or
+maps are equal if their parts are. `0.0 == -0.0` is true and `nan == nan` is
+false, as for all floating-point numbers. As part of another value, or as a key
+of a map or a set, a NaN does equal itself.
+
 ```klassic
 val ok = (1 + 2) * 3 == 9 && true
 println(ok)   // true

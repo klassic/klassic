@@ -67,6 +67,9 @@ otherwise.
 - `parseIso` stops the program for text that is no date or time, such as
   `2026-02-30` or `2026-01-01T25:00`. It used to count on into the next month or
   day.
+- 0.0 and -0.0 are one key of a map or a set, and equal inside a tuple, a record
+  or an enum as well. A NaN in a list, a tuple or such equals itself; `nan == nan`
+  is still false. `distinct` goes by the same rules. *Changes results.*
 - `zip` and `partition` answer tuples instead of nested lists.
 - In `std.json`, `JArr` holds a `List<Json>` and `JObj` a `Map<String, Json>`.
   `JReal` is new, and `JNum` holds a `Long`.
