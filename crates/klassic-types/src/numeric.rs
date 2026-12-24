@@ -797,9 +797,9 @@ pub(super) fn reject_unknown_types<'a>(
         /// The type parameters of the declarations around.
         parameters: Vec<String>,
     }
-    fn visit(expr: &mut Expr, found: &mut Found) {
+    fn visit(expr: &Expr, found: &mut Found) {
         let around = found.parameters.len();
-        match &*expr {
+        match expr {
             Expr::EnumDeclaration {
                 name, type_params, ..
             }
@@ -821,7 +821,7 @@ pub(super) fn reject_unknown_types<'a>(
             expr,
             Expr::EnumDeclaration { .. } | Expr::RecordDeclaration { .. }
         );
-        expr.for_each_annotation_mut(&mut |annotation| {
+        expr.for_each_annotation(&mut |annotation| {
             for name in type_names(&annotation.text) {
                 let may_be_open = name.starts_with(char::is_lowercase) && !declares_type;
                 if !may_be_open && !found.parameters.iter().any(|parameter| parameter == name) {
@@ -829,12 +829,12 @@ pub(super) fn reject_unknown_types<'a>(
                 }
             }
         });
-        expr.for_each_child_mut(&mut |child| visit(child, found));
+        expr.for_each_child(&mut |child| visit(child, found));
         found.parameters.truncate(around);
     }
     let mut found = Found::default();
     found.declared.extend(declared.cloned());
-    visit(&mut expr.clone(), &mut found);
+    visit(expr, &mut found);
     let known = |name: &str| {
         found.declared.contains(name) || BUILTIN_TYPES.contains(&name) || type_named(name).is_some()
     };

@@ -44,10 +44,13 @@ pub(crate) fn expand_function_makers(expr: &Expr) -> Option<Expr> {
         mutable,
         written: 0,
     };
+    if !expressions.iter().any(|item| expander.concerns(item)) {
+        return None;
+    }
     let mut out = Vec::with_capacity(expressions.len());
     for original in expressions {
         let mut item = original.clone();
-        if expander.concerns(&mut item) {
+        if expander.concerns(&item) {
             make_names_unique(&mut item, &HashMap::default(), &mut expander.taken);
             collect_mutable(&mut item, &mut expander.mutable);
             expander.expand(&mut item);
@@ -264,15 +267,15 @@ struct Expander {
 
 impl Expander {
     /// Whether `item` has something to expand.
-    fn concerns(&self, item: &mut Expr) -> bool {
-        let mut found = match &*item {
+    fn concerns(&self, item: &Expr) -> bool {
+        let mut found = match item {
             Expr::Identifier { name, .. } => self.makers.contains_key(name),
             Expr::VarDecl { value, .. } => {
                 matches!(value.as_ref(), Expr::Block { .. }) && returns_lambda(value)
             }
             _ => false,
         };
-        item.for_each_child_mut(&mut |child| found = found || self.concerns(child));
+        item.for_each_child(&mut |child| found = found || self.concerns(child));
         found
     }
 

@@ -25,6 +25,15 @@ pub(crate) fn lift_local_functions(expr: &Expr) -> Option<Expr> {
     let Expr::Block { expressions, span } = expr else {
         return None;
     };
+    let concerned = |expression: &Expr| match expression {
+        Expr::InstanceDeclaration { methods, .. } | Expr::ExtensionDeclaration { methods, .. } => {
+            methods.iter().any(has_local_functions)
+        }
+        other => has_local_functions(other),
+    };
+    if !expressions.iter().any(concerned) {
+        return None;
+    }
     let top_level: HashSet<String> = expressions
         .iter()
         .filter_map(|expression| match expression {

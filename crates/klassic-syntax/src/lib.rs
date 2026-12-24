@@ -589,6 +589,65 @@ macro_rules! each_child {
     };
 }
 
+/// The match of `for_each_annotation` and `for_each_annotation_mut`.
+macro_rules! each_annotation {
+    ($expr:expr, $f:ident, $iter:ident $(, $mutable:tt)?) => {
+        match $expr {
+            Expr::RecordDeclaration { fields, .. } => {
+                for field in fields {
+                    field.annotation.$iter().for_each(&mut *$f);
+                }
+            }
+            Expr::TypeClassDeclaration { methods, .. } => {
+                for method in methods {
+                    $f(&$($mutable)? method.annotation);
+                }
+            }
+            Expr::InstanceDeclaration {
+                for_type_annotation,
+                constraints: required,
+                ..
+            } => {
+                $f(for_type_annotation);
+                for constraint in required {
+                    constraint.arguments.$iter().for_each(&mut *$f);
+                }
+            }
+            Expr::ExtensionDeclaration { receiver_type, .. } => $f(receiver_type),
+            Expr::EnumDeclaration { variants, .. } => {
+                for variant in variants {
+                    for (_, annotation) in &$($mutable)? variant.params {
+                        $f(annotation);
+                    }
+                }
+            }
+            Expr::VarDecl { annotation, .. } => annotation.$iter().for_each(&mut *$f),
+            Expr::DefDecl {
+                constraints: required,
+                param_annotations,
+                return_annotation,
+                ..
+            } => {
+                param_annotations.$iter().flatten().for_each(&mut *$f);
+                return_annotation.$iter().for_each(&mut *$f);
+                for constraint in required {
+                    constraint.arguments.$iter().for_each(&mut *$f);
+                }
+            }
+            Expr::TheoremDeclaration {
+                param_annotations, ..
+            }
+            | Expr::AxiomDeclaration {
+                param_annotations, ..
+            }
+            | Expr::Lambda {
+                param_annotations, ..
+            } => param_annotations.$iter().flatten().for_each(&mut *$f),
+            _ => {}
+        }
+    };
+}
+
 impl Expr {
     /// Call `f` on each direct child expression, in evaluation order.
     pub fn for_each_child(&self, f: &mut dyn FnMut(&Expr)) {
@@ -602,64 +661,13 @@ impl Expr {
 
     /// Call `f` on each type annotation written directly on this expression
     /// (not on its children).
+    pub fn for_each_annotation(&self, f: &mut dyn FnMut(&TypeAnnotation)) {
+        each_annotation!(self, f, iter)
+    }
+
+    /// The same, for a function that changes them.
     pub fn for_each_annotation_mut(&mut self, f: &mut dyn FnMut(&mut TypeAnnotation)) {
-        fn constraints(
-            constraints: &mut [TypeClassConstraint],
-            f: &mut dyn FnMut(&mut TypeAnnotation),
-        ) {
-            for constraint in constraints {
-                constraint.arguments.iter_mut().for_each(&mut *f);
-            }
-        }
-        match self {
-            Self::RecordDeclaration { fields, .. } => {
-                for field in fields {
-                    field.annotation.iter_mut().for_each(&mut *f);
-                }
-            }
-            Self::TypeClassDeclaration { methods, .. } => {
-                for method in methods {
-                    f(&mut method.annotation);
-                }
-            }
-            Self::InstanceDeclaration {
-                for_type_annotation,
-                constraints: required,
-                ..
-            } => {
-                f(for_type_annotation);
-                constraints(required, f);
-            }
-            Self::ExtensionDeclaration { receiver_type, .. } => f(receiver_type),
-            Self::EnumDeclaration { variants, .. } => {
-                for variant in variants {
-                    for (_, annotation) in &mut variant.params {
-                        f(annotation);
-                    }
-                }
-            }
-            Self::VarDecl { annotation, .. } => annotation.iter_mut().for_each(f),
-            Self::DefDecl {
-                constraints: required,
-                param_annotations,
-                return_annotation,
-                ..
-            } => {
-                param_annotations.iter_mut().flatten().for_each(&mut *f);
-                return_annotation.iter_mut().for_each(&mut *f);
-                constraints(required, f);
-            }
-            Self::TheoremDeclaration {
-                param_annotations, ..
-            }
-            | Self::AxiomDeclaration {
-                param_annotations, ..
-            }
-            | Self::Lambda {
-                param_annotations, ..
-            } => param_annotations.iter_mut().flatten().for_each(f),
-            _ => {}
-        }
+        each_annotation!(self, f, iter_mut, mut)
     }
 }
 

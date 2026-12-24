@@ -5,6 +5,7 @@
 //! stays the same, and a large program takes long to check.
 
 use klassic_span::Diagnostic;
+use klassic_span::collections::HashSet;
 use klassic_syntax::Expr;
 
 use super::isolated::UserTypesGuard;
@@ -38,6 +39,42 @@ impl CheckedProgram {
         match checker.infer_program(&expr) {
             Ok(_) => Ok(Self { expr, checker }),
             Err(error) => Err(Box::new((expr, error))),
+        }
+    }
+
+    /// The same for a program as it was written, which can also name types that
+    /// do not exist.
+    pub fn check_written(expr: Expr) -> Result<Self, Box<(Expr, Diagnostic)>> {
+        match numeric::reject_unknown_types(&expr, std::iter::empty()) {
+            Ok(()) => Self::check(expr),
+            Err(error) => Err(Box::new((expr, error))),
+        }
+    }
+
+    /// The names declared outside of functions with a type that uses had to
+    /// settle, as that of `mutable xs = []`.
+    pub fn open_names(&self) -> HashSet<String> {
+        let declared = self.checker.scopes.first().into_iter().flatten();
+        declared
+            .filter(|(_, binding)| !binding.builtin && !binding.open.is_empty())
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// Take the functions `names` out. `remove` must do so without moving an
+    /// expression outside of functions, and nothing left may use them.
+    pub fn leave_out(&mut self, names: &HashSet<String>, remove: impl FnOnce(&mut Expr)) {
+        remove(&mut self.expr);
+        let functions = self.checker.function_uses.iter_mut();
+        let variables = self.checker.variable_types.iter_mut();
+        for uses in functions
+            .chain(variables)
+            .chain([&mut self.checker.method_uses])
+        {
+            uses.retain(|used| {
+                let enclosing = used.enclosing_def.as_ref();
+                enclosing.is_none_or(|enclosing| !names.contains(enclosing))
+            });
         }
     }
 
@@ -87,8 +124,8 @@ impl CheckedProgram {
             .collect()
     }
 
-    /// Write types found by `variable_types` into the declarations. `write`
-    /// must change nothing but annotations.
+    /// Write the types of `expr` in other words, or those that `variable_types`
+    /// found into the declarations. `write` must change nothing else.
     pub fn annotate(&mut self, write: impl FnOnce(&mut Expr)) {
         write(&mut self.expr);
     }

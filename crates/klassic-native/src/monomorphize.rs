@@ -228,9 +228,11 @@ fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
 /// Turn a checked program into the one the backends compile: generic
 /// functions copied where they have to be, and every numeric type expressed
 /// through `Int` and `Double` (see `klassic_types::numeric`).
-pub(crate) fn specialize_and_lower_numerics(mut expr: Expr) -> Result<Expr, Diagnostic> {
-    numeric::quote_variables(&mut expr);
-    let program = annotate_variables(Program::Unchecked(expr), Annotate::AroundLocalFunctions)
+pub(crate) fn specialize_and_lower_numerics(
+    mut checked: CheckedProgram,
+) -> Result<Expr, Diagnostic> {
+    checked.annotate(numeric::quote_variables);
+    let program = annotate_variables(Program::Checked(checked), Annotate::AroundLocalFunctions)
         .rewritten(crate::local_functions::lift_local_functions)
         .rewritten(crate::function_values::expand_function_makers)
         .rewritten(uncurry_recursive_functions);

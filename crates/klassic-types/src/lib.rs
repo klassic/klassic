@@ -672,7 +672,6 @@ pub fn typecheck_programs_with_local_types_isolated(
                 expr,
                 std::iter::empty::<(String, KnownType)>(),
                 Some(&mut locals),
-                None,
             )
             .map_err(|error| (index, error))?;
             Ok(locals)
@@ -682,16 +681,6 @@ pub fn typecheck_programs_with_local_types_isolated(
 
 pub fn typecheck_program(expr: &Expr) -> Result<(), Diagnostic> {
     typecheck_program_with_bindings(expr, std::iter::empty::<(String, KnownType)>())
-}
-
-/// `typecheck_program`, which also says which names declared outside of
-/// functions got a type that later uses could still settle, as that of
-/// `mutable xs = []`.
-pub fn typecheck_program_open_names(expr: &Expr) -> Result<HashSet<String>, Diagnostic> {
-    let mut open = HashSet::default();
-    let bindings = std::iter::empty::<(String, KnownType)>();
-    check_program(expr, bindings, None, Some(&mut open))?;
-    Ok(open)
 }
 
 pub fn typecheck_program_with_bindings<I, S>(expr: &Expr, bindings: I) -> Result<(), Diagnostic>
@@ -713,14 +702,13 @@ where
     I: IntoIterator<Item = (S, KnownType)>,
     S: Into<String>,
 {
-    check_program(expr, bindings, None, None)
+    check_program(expr, bindings, None)
 }
 
 fn check_program<I, S>(
     expr: &Expr,
     bindings: I,
     inferred: Option<&mut Vec<InferredLocal>>,
-    open: Option<&mut HashSet<String>>,
 ) -> Result<String, Diagnostic>
 where
     I: IntoIterator<Item = (S, KnownType)>,
@@ -779,15 +767,6 @@ where
                 };
                 inferred.push(InferredLocal { name, span, ty });
             }
-        }
-
-        if let Some(open) = open {
-            let declared = checker.scopes.first().into_iter().flatten();
-            open.extend(
-                declared
-                    .filter(|(_, binding)| !binding.builtin && !binding.open.is_empty())
-                    .map(|(name, _)| name.clone()),
-            );
         }
 
         export_user_record_schemas(checker.user_record_schemas());
