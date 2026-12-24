@@ -27,6 +27,7 @@ use crate::double_format::Precision;
 use crate::gc_options::GcOptions;
 use crate::legacy_gc::{LegacyGc, MutatorEntries};
 use crate::machine::*;
+use crate::owned_tables::Owners;
 use crate::portable_asm::{self, PortableAsm};
 use crate::root_lifetimes::Event;
 #[path = "arm64_asm.rs"]
@@ -934,7 +935,7 @@ fn pattern_binds(pattern: &Pattern, name: &str) -> bool {
     }
 }
 
-fn pattern_binds_any(pattern: &Pattern, names: &HashSet<String>) -> bool {
+pub(crate) fn pattern_binds_any(pattern: &Pattern, names: &HashSet<String>) -> bool {
     match pattern {
         Pattern::Variable { name, .. } => names.contains(name),
         Pattern::Constructor { args, .. } => args.iter().any(|arg| pattern_binds_any(arg, names)),
@@ -1352,6 +1353,10 @@ struct Emitter<M: Machine> {
     member_string_label: Option<Label>,
     /// Whether the functions of `tables.kl` are among `generic_functions`.
     table_functions: bool,
+    /// The variables that own the maps and sets assigned to them.
+    owners: Owners,
+    /// How many owners of maps and sets there have been.
+    last_owner: Option<Address<M>>,
     /// The routine that hashes a string for a map or a set.
     string_hash_label: Option<Label>,
     tree_get_label: Option<Label>,
@@ -8563,7 +8568,7 @@ impl<M: Machine> Emitter<M> {
                 return Err(unsupported(span, "mixed set element types"));
             };
             elem_ty = Some(elem);
-            self.emit_set_add(set, elem_value_type(elem), span)?;
+            self.emit_set_add(set, elem_value_type(elem), None, span)?;
         }
         self.load_slot(Reg::X0, set);
         self.close_temp_roots(mark);
@@ -8586,7 +8591,7 @@ impl<M: Machine> Emitter<M> {
             )
         });
         for (key, value) in entries {
-            map_ty = self.emit_put(map, map_ty, key, value, nullable)?;
+            map_ty = self.emit_put(map, map_ty, key, value, nullable, None)?;
         }
         self.load_slot(Reg::X0, map);
         self.close_temp_roots(mark);
@@ -8612,6 +8617,7 @@ impl<M: Machine> Emitter<M> {
         key: &Expr,
         value: &Expr,
         nullable: bool,
+        call: Option<Span>,
     ) -> Result<ValueType, Diagnostic> {
         let key_ty = self.present_expression(key)?;
         if list_elem_of(key_ty).is_none() {
@@ -8657,7 +8663,7 @@ impl<M: Machine> Emitter<M> {
         self.store_slot(Reg::X0, slots + 8);
         self.pop_value(rooted, Reg::X0);
         self.store_slot(Reg::X0, slots);
-        self.emit_map_put(map, (slots, key_ty), slots + 8, value.span())?;
+        self.emit_map_put(map, (slots, key_ty), slots + 8, call, value.span())?;
         Ok(ValueType::Map(key_elem, value_elem))
     }
 
@@ -10181,7 +10187,8 @@ impl<M: Machine> Emitter<M> {
                 let map = self.reserve_locals(8);
                 self.store_slot(Reg::X0, map);
                 self.emit_root_frame_slot(map);
-                let map_ty = self.emit_put(map, map_ty, &arguments[1], &arguments[2], false)?;
+                let map_ty =
+                    self.emit_put(map, map_ty, &arguments[1], &arguments[2], false, Some(span))?;
                 self.load_slot(Reg::X0, map);
                 self.close_temp_roots(mark);
                 Ok(Some(map_ty))
@@ -10215,6 +10222,7 @@ impl<M: Machine> Emitter<M> {
                 &arguments[0],
                 &arguments[1],
                 "a map key of this type",
+                span,
             )?)),
             // `Map#fromLists(keys, values)`: the first key with the first value,
             // and so on, to the end of the shorter list.
@@ -10246,6 +10254,7 @@ impl<M: Machine> Emitter<M> {
                 &arguments[0],
                 &arguments[1],
                 "a set element of this type",
+                span,
             )?)),
             // `Map#keys(m)` / `Map#values(m)`: one half of every entry, in
             // insertion order.
@@ -10841,7 +10850,7 @@ impl<M: Machine> Emitter<M> {
                 let Some(elem) = self.merge_key(declared, value_ty) else {
                     return Err(unsupported(span, "adding an element of another type"));
                 };
-                self.emit_set_add(set, elem_value_type(elem), span)?;
+                self.emit_set_add(set, elem_value_type(elem), Some(span), span)?;
                 self.load_slot(Reg::X0, set);
                 self.close_temp_roots(mark);
                 Ok(Some(ValueType::Set(elem)))
@@ -15694,9 +15703,10 @@ pub(crate) fn emit_program<M: Machine + Default>(
     source: crate::ProgramSource,
     mut profile: Option<&mut Vec<ProfiledPlace>>,
 ) -> Result<Vec<u8>, Diagnostic> {
-    let expr = &rename_parameters(rename_instance_methods(resolve_builtin_module_aliases(
-        expr,
-    )));
+    let (expr, owners) = crate::owned_tables::find_owners(rename_parameters(
+        rename_instance_methods(resolve_builtin_module_aliases(expr)),
+    ));
+    let expr = &expr;
     let mut known = Known {
         roots_are_known: !config.gc_generational || config.keep_variables,
         ..Known::default()
@@ -15707,6 +15717,7 @@ pub(crate) fn emit_program<M: Machine + Default>(
             expr,
             config,
             source.clone(),
+            &owners,
             &known,
             &mut found,
             profile.as_deref_mut(),
@@ -15872,6 +15883,7 @@ fn emit_program_knowing<M: Machine + Default>(
     expr: &Expr,
     config: crate::NativeCompilerConfig,
     source: crate::ProgramSource,
+    owners: &Owners,
     known: &Known,
     found: &mut Found,
     profile: Option<&mut Vec<ProfiledPlace>>,
@@ -15897,6 +15909,7 @@ fn emit_program_knowing<M: Machine + Default>(
         mutable_names: mutable_names(expr),
         assigned_by_functions: crate::expr_walk::assigned_by_functions(expr),
         must_box: known.must_box.clone(),
+        owners: owners.clone(),
         roots_in_cells: known.roots_in_cells.clone(),
         statement_calls: statement_calls(expr),
         ..Emitter::default()

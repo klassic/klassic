@@ -206,6 +206,12 @@ Details worth knowing:
   chosen at the start of each run, so that nobody can prepare keys that all end
   up in one place. Whatever needs all of a table (printing,
   iteration, equality) lists its items first.
+- `m = m.put(k, v)` changes nodes in place where only `m` can reach them.
+  `owned_tables.rs` puts a variable `m$owner` beside each `m` that is updated like
+  this, and sets it to 0 before any statement that may keep the map (`val old =
+  m`, `f(m)` unless `f` only asks it something). The update takes a new number if
+  it finds 0, copies nodes that have another owner, and writes its number into the
+  copies; nodes that have it already are its own.
 - Values are compared by their types, not by what the heap looks like: two equal
   tables may differ in structure, and 0.0 has other bits than -0.0.
   `emit_values_same` serves `==` as well as the keys of tables, and compiles one

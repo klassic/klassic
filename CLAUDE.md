@@ -133,6 +133,7 @@ external toolchain. One generator serves all targets
   `generator_debug.rs` + `debug_info.rs` (names, lines and variables for
   debuggers and profilers),
   `generator_profile.rs` (`klassic profile`: noting where a program is).
+- `owned_tables.rs` — which maps and sets `m = m.put(k, v)` changes in place.
 - `root_lifetimes.rs` — which references the collector has to find; the program
   is compiled twice for it.
 - `reachable.rs` — drops functions that nothing reaches, right after the check.

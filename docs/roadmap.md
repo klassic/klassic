@@ -15,7 +15,7 @@ useful first.
 1. **Speed next to Go and Rust.** `python3 benchmarks/run.py` compares them.
    Against Go, loops and calls take 1.2 to 1.8 times as long, recursion with
    lists and arrays of `Boolean`s, which take 8 bytes each, 2 to 3 times, trees of small objects 6 times, lists
-   that lambdas go through 7 times, counting in a `Map` 16 times, and
+   that lambdas go through 7 times, counting in a `Map` 7 times, and
    replacing a record by a changed one 13 times.
 2. **Speed of plain loops.** Loops that only compute keep their variables in
    registers: integer loops take about 1.5 times, loops over arrays of `Double`
@@ -32,8 +32,13 @@ useful first.
 ## Language and library
 
 - Adding to or removing from a map or a set of 100,000s of items takes several
-  microseconds, since every step makes a new version of the table. Tables that
-  are built as a whole are filled in place.
+  microseconds where every step makes a new version of the table: in a fold or a
+  recursion, or in a variable that a lambda uses. `m = m.put(k, v)` changes a
+  table in place that only `m` can reach, and tables that are built as a whole
+  are filled in place.
+- A function in a field of a record without a declared type, `record { act: (n)
+  => n * 2 }`, cannot be called through a parameter of a function whose result
+  type is not written.
 
 ## Reach
 
