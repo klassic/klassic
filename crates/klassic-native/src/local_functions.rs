@@ -240,11 +240,11 @@ fn expand_one_writer(item: &mut Expr, locals: &Locals) -> bool {
         }
         let mut found = None;
         find_function(item, name, &mut found);
-        let Some(mut function) = found else {
+        let Some(function) = found else {
             continue;
         };
         // Copies of what it declares would no longer have unique names.
-        if !has_local_functions(&mut function) && replace_calls(item, name, &function) {
+        if !has_local_functions(&function) && replace_calls(item, name, &function) {
             if !mentions(item, name) {
                 remove_function(item, name);
             }

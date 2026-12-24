@@ -10,8 +10,9 @@ pub fn all_processors() -> usize {
     std::thread::available_parallelism().map_or(1, usize::from)
 }
 
-/// Call `work` on each of `items`, on up to `threads` threads, and give what it answers to `take` in the order of `items`. `take` runs on
-/// the calling thread; when it fails, no more work begins.
+/// Call `work` on each of `items`, on up to `threads` threads, and give what it
+/// answers to `take` in the order of `items`. `take` runs on the calling
+/// thread; when it fails, no more work begins.
 pub fn in_order<T: Sync, R: Send>(
     threads: usize,
     items: &[T],

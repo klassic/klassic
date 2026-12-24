@@ -1,0 +1,64 @@
+// Functions that nothing reaches are left out early. What they are used for
+// nevertheless, such as the type of an empty collection, must not change.
+import std.list
+import std.json
+
+// Its type comes from a function that is never called.
+mutable found = []
+def remember(name: String) = {
+  found = name #cons found
+}
+println(found.size())
+
+mutable table = %[]
+def note(key: String, value: Int) = {
+  table = table.put(key, value)
+}
+println(table.size())
+
+mutable last = null
+def keep(value: String?) = {
+  last = value
+}
+println(last == null)
+
+// Unused, and it calls others that are used by nothing else.
+def even(n: Int): Boolean = if(n == 0) true else odd(n - 1)
+def odd(n: Int): Boolean = if(n == 0) false else even(n - 1)
+def unusedCaller() = even(10)
+
+// Reached only through a value, a default, a method, or an instance.
+def twice(x: Int): Int = x * 2
+val table2 = [twice, (x: Int) => x + 1]
+table2.foreach((f) => println(f(20)))
+
+def start(): Int = 7
+def from(n: Int = start()): Int = n + 1
+println(from())
+
+def shown(x: Int): String = "<#{x}>"
+extension (this: Int) {
+  def boxed(): String = shown(this)
+  def never(): String = nobody(this)
+}
+def nobody(x: Int): String = "nobody"
+println(5.boxed())
+
+typeclass Named<a> where {
+  named: (a) => String
+}
+def intName(x: Int): String = "Int " + x
+def stringName(s: String): String = "String " + s
+instance Named<Int> where {
+  def named(x: Int): String = intName(x)
+}
+instance Named<String> where {
+  def named(s: String): String = stringName(s)
+}
+def describe<a>(x: a): String where Named<a> = named(x)
+println(describe(3))
+
+// A local name that is also the name of an unused function.
+def size2(): Int = 100
+def local(size2: Int): Int = size2 + 1
+println(local(1))

@@ -106,6 +106,12 @@ otherwise.
 - **Targets:** Linux on arm64. Programs carry the names and lines that `gdb`,
   `lldb` and profilers need, on every system.
 
+- **Builds:** a program that has not changed is not compiled again; what was
+  built is kept in the user's cache directory (`KLASSIC_CACHE=off` switches this
+  off). `klassic check` and `klassic test` work on several files at once. Large
+  programs compile in about half the time, small ones that import a large
+  module such as `std.http` in less than a fifth. The same program gives the same
+  file in every build.
 - **Speed:** loops that only compute, without calls or new objects, keep their
   variables in registers. Loops over arrays run up to three times as fast.
   `sort`, `sortBy` and `sortWith` of lists take a tenth of the time, `distinct`,

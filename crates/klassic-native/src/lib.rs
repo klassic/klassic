@@ -889,13 +889,16 @@ fn compile_and_warn(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
     probes: Option<&mut Vec<Probe>>,
-) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
+) -> Compilation {
     let (result, warnings) = compile_with_warnings(source, user_view, user_modules, config, probes);
     for warning in warnings {
         eprintln!("{warning}");
     }
     result
 }
+
+/// An executable, and the names of its functions if they are wanted.
+type Compilation = Result<(Vec<u8>, Option<String>), NativeCompileError>;
 
 /// `compile_internal`, where the warnings are errors if the options say so.
 #[allow(clippy::result_large_err)]
@@ -905,10 +908,7 @@ fn compile_with_warnings(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
     probes: Option<&mut Vec<Probe>>,
-) -> (
-    Result<(Vec<u8>, Option<String>), NativeCompileError>,
-    Vec<NativeCompileError>,
-) {
+) -> (Compilation, Vec<NativeCompileError>) {
     let mut warnings = Vec::new();
     let result = compile_internal(
         source,
@@ -1049,7 +1049,7 @@ fn compile_internal(
     config: NativeCompilerConfig,
     warnings: &mut Vec<NativeCompileError>,
     probes: Option<&mut Vec<Probe>>,
-) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
+) -> Compilation {
     klassic_types::as_new_program(|| {
         compile_new_program(source, user_view, user_modules, config, warnings, probes)
     })
@@ -1063,7 +1063,7 @@ fn compile_new_program(
     config: NativeCompilerConfig,
     warnings: &mut Vec<NativeCompileError>,
     probes: Option<&mut Vec<Probe>>,
-) -> Result<(Vec<u8>, Option<String>), NativeCompileError> {
+) -> Compilation {
     if config.gc_large_pages != GcLargePages::Off
         && (!config.gc_generational || config.target != NativeTarget::LinuxX86_64)
     {

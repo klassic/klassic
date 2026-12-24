@@ -34,6 +34,8 @@ const MAX_ROUNDS: usize = 16;
 /// A program on its way through the passes. Checking a large one takes longer
 /// than everything else here, so what a check found out is kept until a pass
 /// changes the program.
+// There is one of them at a time.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Program {
     Unchecked(Expr),
     Checked(CheckedProgram),
