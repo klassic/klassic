@@ -56,9 +56,7 @@ pub(super) fn add_debug_info(
         NativeArchitecture::X86_64 => TEXT_OFFSET,
         NativeArchitecture::Aarch64 => address - ARM64_BASE,
     };
-    if let Some(last) = debug.functions.last_mut() {
-        last.end = code_len;
-    }
+    debug.end_at(code_len);
     append_to_elf(image, &debug, architecture, (offset, address, code_len));
 }
 

@@ -1450,7 +1450,9 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             OpenFor::Writing => (platform.open_write_flags(false), 0o644),
             OpenFor::Appending => (platform.open_write_flags(true), 0o644),
         };
-        self.mov_imm64(Reg::X1, flags);
+        // A program started later does not keep the file open.
+        let close_on_execute = if WINDOWS { 0 } else { 0o2_000_000 };
+        self.mov_imm64(Reg::X1, flags | close_on_execute);
         self.mov_imm64(Reg::X2, mode);
     }
     fn os_mkdir_arguments(&mut self) {
@@ -1767,7 +1769,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn rodata(&mut self) -> &mut Vec<u8> {
         &mut self.rodata
     }
-    fn into_executable(mut self, debug: DebugInfo) -> Vec<u8> {
+    fn into_executable(mut self, mut debug: DebugInfo) -> Vec<u8> {
         self.generator.emit_stack_overflow_abort_runtime();
         self.generator.emit_print_i64_runtime();
         self.generator.emit_windows_runtime();
@@ -1780,10 +1782,12 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         }
         let object = self.generator.asm.finish();
         let code_len = object.text.len();
-        let mut image = crate::write_executable_for_target(Self::target(), object);
-        if !WINDOWS {
-            crate::elf::add_debug_info(&mut image, debug, NativeArchitecture::X86_64, code_len);
+        if WINDOWS {
+            debug.end_at(code_len);
+            return crate::pe::write_executable(object, &debug);
         }
+        let mut image = crate::write_executable_for_target(Self::target(), object);
+        crate::elf::add_debug_info(&mut image, debug, NativeArchitecture::X86_64, code_len);
         image
     }
 

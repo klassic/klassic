@@ -204,13 +204,14 @@ impl Assembler {
         const O_CREAT: u64 = 0x200;
         const O_TRUNC: u64 = 0x400;
         const O_DIRECTORY: u64 = 0x10_0000;
+        const O_CLOEXEC: u64 = 0x100_0000;
         let (flags, mode) = match purpose {
             OpenFor::Reading => (O_RDONLY, 0),
             OpenFor::Listing => (O_RDONLY | O_DIRECTORY, 0),
             OpenFor::Writing => (O_WRONLY | O_CREAT | O_TRUNC, 0o644),
             OpenFor::Appending => (O_WRONLY | O_CREAT | O_APPEND, 0o644),
         };
-        self.mov_imm64(Reg::X1, flags);
+        self.mov_imm64(Reg::X1, flags | O_CLOEXEC);
         self.mov_imm64(Reg::X2, mode);
     }
 

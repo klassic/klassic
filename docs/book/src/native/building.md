@@ -55,10 +55,9 @@ gaps.
 
 ## Debugging and profiling
 
-An executable for Linux carries the names of its functions, the source line of
+An executable carries the names of its functions, the source line of
 each instruction and what a debugger needs to go from a call to its caller.
-There is no option for it, and it costs no time: it lies behind the part of the
-file that is loaded.
+There is no option for it, and it costs no time, only space in the file.
 
 ```bash
 klassic build rates.kl -o rates
@@ -84,8 +83,12 @@ Profilers such as `perf` read the same names. `klassic.gc` stands for the
 allocation of memory and the garbage collector, `klassic.library` for other
 code the compiler adds.
 
-`strip rates` removes all of this. Executables for macOS and Windows do not
-have it yet.
+On macOS `lldb` reads all of this, and on Windows the `gdb` of MinGW and `lldb`
+do. WinDbg and Visual Studio do not: they want a `.pdb` file, which Klassic does
+not write.
+
+`strip rates` removes it. On macOS a stripped program needs a new signature,
+`codesign --force --sign - rates`.
 
 ## Unsupported constructs
 
