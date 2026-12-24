@@ -4229,8 +4229,8 @@ msgid "uses of a name that your program also binds itself (a `val`, a parameter,
 msgstr "プログラム自身も束縛している名前 (同じ名前の `val`、引数、非推奨でない `def`) の使用。自分の束縛を指しているかもしれないため。"
 
 #: reference/deprecation.md
-msgid "`@deprecated` is the only attribute today; any other `@name` is a parse error."
-msgstr "今あるのは `@deprecated` だけです。それ以外の `@name` は構文エラーになります。"
+msgid "`@deprecated` and [`@test`](../getting-started/checking-and-testing.md) are the only attributes; any other `@name` is a parse error."
+msgstr "この種の印は `@deprecated` と [`@test`](../getting-started/checking-and-testing.md) の 2 つだけです。それ以外の `@name` は構文エラーになります。"
 
 #: reference/compatibility.md
 msgid "What a program can rely on when a new version of Klassic comes out."
