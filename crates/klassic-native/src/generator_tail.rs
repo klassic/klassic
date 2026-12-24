@@ -14,7 +14,7 @@ use klassic_span::collections::HashSet;
 use klassic_syntax::{ExitKind, Expr};
 
 use super::generator_trace::CallKind;
-use super::{ARG_REGS, Emitter, ValueType};
+use super::{ARG_REGS, Emitter, ValueType, cells_among};
 use crate::machine::{BranchKind, Label, Machine};
 
 /// The tail calls of the function being compiled.
@@ -191,7 +191,7 @@ impl<M: Machine> Emitter<M> {
         let from = self.asm.new_label();
         self.asm.branch(from, BranchKind::Unconditional);
         let roots = if self.gc_gen.is_some() {
-            self.cell_slots.len() + self.temp_cells.len()
+            cells_among(&self.cell_slots) + cells_among(&self.temp_cells)
         } else {
             self.scope_root_counts.iter().sum::<usize>() - self.tail.roots_below
         };

@@ -176,6 +176,16 @@ Details worth knowing:
 
 - Values that hold references are rooted in frame slots or on the machine
   stack. `push_rooted` followed directly by `pop_rooted` costs nothing.
+- A root is a `RootCell` that the collector finds and corrects, and making and
+  dropping one takes a call each. Only a reference that is read again after the
+  collector may have run needs one. To know which do, `emit_program` compiles a
+  program twice: the first time every root has a cell, and the assembler notes
+  jumps, calls and what happens to the roots; `root_lifetimes.rs` follows these
+  notes; the second time the other roots are plain slots. Code that reads or
+  drops roots in a way the notes do not show has to say so
+  (`keep_slot_in_cell`, `keep_pushed_roots`, `keep_roots_in_cells`).
+  `klassic debug` and `klassic dap` keep all cells, so that every variable can
+  be shown wherever the program stops.
 - A concatenation chain or an interpolation evaluates all its pieces and then
   allocates one string (`emit_joined_text`).
 - A `match` reads the tag once. Patterns, guards and enums are compiled
@@ -315,4 +325,6 @@ for it.
 - `tests/gc_*.rs` and the `gc_*_tests.rs` modules of `klassic-native`: the
   collector, partly through `gc_test_program.rs`, which wraps one hand-written
   routine in the run-time system.
+- `benchmarks/`: small programs in Klassic, Go and Rust that do the same;
+  `python3 benchmarks/run.py` builds them and compares results and times.
 - `tests/cross-exec/`: executables cross-built on Linux and run on the target.
