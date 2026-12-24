@@ -43,17 +43,16 @@ useful first.
 What programs in Go and Rust take from the standard library or from a package
 that nearly everyone uses, most useful first.
 
-1. **Web services**: thousands of connections at once, where a program has 64
-   threads now and a WebSocket takes one; HTTP/2.
-2. **Compression**: Zstandard and Brotli.
-3. **Numbers and time**: statistics, random numbers with
-   other distributions; time zones by name on every system.
-4. **Text**: templates, comparing two texts line by line, Unicode normal forms,
-   the width of characters in a terminal; colors and progress in a terminal.
-5. **Other servers**: Redis, MySQL, mail (SMTP); UDP and names (DNS).
-6. **Watching programs**: metrics and traces in the usual formats.
-7. **Tests**: values made at random that shrink when a test fails, measuring
+1. **Tests**: values made at random that shrink when a test fails, measuring
    speed.
+2. **Numbers and time**: statistics, random numbers with
+   other distributions; time zones by name on every system.
+3. **Text**: templates, comparing two texts line by line, Unicode normal forms,
+   the width of characters in a terminal; colors and progress in a terminal.
+4. **Other servers**: Redis, MySQL, mail (SMTP); UDP and names (DNS).
+5. **Compression**: Zstandard and Brotli.
+6. **Watching programs**: metrics and traces in the usual formats.
+7. **Web services**: HTTP/2. Until then, a proxy in front of a server speaks it.
 
 ## Reach
 

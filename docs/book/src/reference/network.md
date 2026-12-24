@@ -89,10 +89,11 @@ header.
   once: what it changes needs a [lock](../native/concurrency.md#locks).
   `serveOn(listen(8080), f, threads = 4, maxBody = 1000000)` sets the
   number, and the longest body in bytes.
+- There can be thousands of connections at once. One that waits for a request takes
+  no thread.
 - An error in the function is reported on standard error and answered with 500.
 - A connection serves further requests until the client is done, or sends
-  nothing for five seconds. While most threads are busy, it is ended after an
-  answer, so that new clients get their turn.
+  nothing for a minute; `serveOn` has `idle` for another number of milliseconds.
 
 ### WebSocket
 
@@ -140,10 +141,48 @@ socket.close()
 - A side that is silent for 30 seconds (`idle`) is asked whether it is still there
   and given up if it does not answer. A message of more than 16 MiB (`maxMessage`)
   ends the connection, as does everything that breaks the rules.
-- A server has at most 40 sockets open at once and refuses more with status 503.
+- A server has at most 40 of these sockets open at once and refuses more with
+  status 503.
+
+For more, `webSocketEvents` calls a function with each message instead, on the
+threads of the server. Thousands of sockets can be open, such as in this chat:
+
+```klassic,norun
+import std.concurrent
+import std.http
+import std.result
+import std.websocket
+
+val guard = lock()
+val people: Array<#WebSocket> = Array#empty()
+
+def tellAll(message: Message): Unit = {
+  val now = guard.hold(() => people.toList())
+  message match {
+    // Sending fails if somebody has just left.
+    case TextMessage(text) => foreach(one in now) attempt(() => one.send(text))
+    case BinaryMessage(_) => ()
+  }
+}
+
+def leave(socket: #WebSocket): Unit = guard.hold(() => {
+  val rest = people.toList().filter((one) => one != socket)
+  while(people.size() > 0) people.pop()
+  foreach(one in rest) people.push(one)
+})
+
+serve(8080, (r) => webSocketEvents(r,
+  received = (socket, message) => tellAll(message),
+  opened = (socket) => guard.hold(() => people.push(socket)),
+  ended = (socket) => leave(socket)))
+```
+
+The messages of one socket come one after another, those of several at the same
+time. The functions should return soon, since they keep a thread of the server.
 
 `takeOver(headers, talk)` in `std.http` is for other protocols that begin as a
 request: it answers with status 101 and hands the connection to `talk`.
+`takeOverWith` does so without a thread, for [workers](../native/concurrency.md#workers).
 
 ### Web applications
 

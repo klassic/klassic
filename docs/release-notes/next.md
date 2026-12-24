@@ -22,6 +22,11 @@
 - **Library:** `std.websocket`, for servers and clients; `takeOver` and `upgrade` in
   `std.http` for other protocols that begin as a request; `sha1` and `md5` in
   `std.hash` for protocols that ask for them.
+- **Library:** the server of `std.http` keeps thousands of connections open on its 16
+  threads and answers several times as many requests in a second. With
+  `webSocketEvents` in `std.websocket` it has thousands of WebSockets, too.
+  `std.workers` is what both stand on: threads that take work and wait for
+  connections.
 - **Library:** `std.uuid`; `std.password`, for storing passwords; `std.jwt`, for
   signed tokens; `std.archive`, zip and tar files; `std.bigint`,
   whole numbers of any size; `std.date`, days of the calendar and lengths of time.
@@ -43,6 +48,8 @@
 
 - The client of `std.http` asks for compressed answers and unpacks them, and a
   `session()` keeps cookies and sends them back.
+- The server of `std.http` ends a connection after a minute without a request, not
+  after five seconds. `serveOn` has `idle` for another time.
 - **Can break a program:** `string`, `int`, `bool` and other names that types have in
   other languages are errors in annotations. They were taken for type parameters,
   so `def f(x: string)` accepted everything. Declared, as in `def f<text>(x: text)`,
@@ -73,6 +80,8 @@
 
 ## Fixed
 
+- A program could crash when a closure kept a function that had been made in the
+  program, and some `mutable` elsewhere had the same name as the variable of it.
 - On Windows every program took 2.2 GB from the system at its start, however
   small it was, so that a few of them at once could fail. It is 0.6 GB now, and
   more only when the program needs it. The default heap is as large there as on

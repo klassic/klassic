@@ -50,6 +50,8 @@ impl NetCall {
             "send" => (NetCall::Send, 4),
             "receive" => (NetCall::Receive, 4),
             "wait" => (NetCall::Wait, 3),
+            "limit" => (NetCall::File(OsCall::Limit), 2),
+            "setLimit" => (NetCall::File(OsCall::SetLimit), 2),
             "name" => (NetCall::Name, 3),
             "option" => (NetCall::Option, 5),
             "shutdown" => (NetCall::Shutdown, 2),

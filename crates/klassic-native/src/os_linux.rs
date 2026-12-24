@@ -52,6 +52,8 @@ fn number_of(call: OsCall) -> u64 {
         OsCall::Read => 63,
         OsCall::Write => 64,
         OsCall::Poll => 73, // `ppoll`
+        OsCall::Limit => 163,
+        OsCall::SetLimit => 164,
         OsCall::Stat => 79, // `newfstatat`
         OsCall::StatDescriptor => 80,
         OsCall::Exit => 94, // `exit_group`
@@ -121,9 +123,9 @@ impl Assembler {
             OsCall::Duplicate => self.mov_imm64(Reg::X2, 0),
             OsCall::Poll => {
                 // `ppoll` takes a `struct timespec`, or none for no limit. Who
-                // sets one has put it behind the list. No signal mask.
+                // sets one has put it before the list. No signal mask.
                 let limited = self.new_label();
-                self.add_reg_imm(Reg::X3, Reg::X0, 16);
+                self.sub_reg_imm(Reg::X3, Reg::X0, 16);
                 self.cmp_imm(Reg::X2, 0);
                 self.mov_reg(Reg::X2, Reg::X3);
                 self.branch(limited, BranchKind::Conditional(Cond::Ge));

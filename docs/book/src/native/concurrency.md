@@ -119,6 +119,28 @@ println(worker.await())                // 6
 - `channel(capacity = 10)` makes `send` wait while ten values are waiting.
 - `receiveWithin(millis)` returns `None` when nothing comes in that time.
 
+## Workers
+
+`workers(n)` in `std.workers` starts `n` threads that do whatever they are given,
+one thing after another:
+
+```kl
+import std.concurrent
+import std.workers
+
+val team = workers(4)
+val sizes: Channel<Int> = channel()
+foreach(word in ["one" "three" "seventeen"]) { team.run(() => sizes.send(length(word))) }
+team.close()                           // when all is done, the threads end
+println(sizes.receive().getOrElse(0) + sizes.receive().getOrElse(0) + sizes.receive().getOrElse(0))  // 17
+```
+
+They can also wait for [connections](../reference/network.md), for thousands at
+once: `team.whenMore(c, job, millis, late)` has one of them do `job` as soon as
+something arrives over `c`, or `late` when nothing does for so long. A connection
+that waits takes no thread. Both functions often end with calling `whenMore` again.
+The HTTP server of the library works like this.
+
 With `--gc=legacy`, whose threads run after the main program, waiting for one
 never ends.
 

@@ -3,11 +3,16 @@
 private val netFamily4: Int = 2
 private val netFamily6: Int = 23
 private val netStream: Int = 1
+private val netDatagram: Int = 2
 private val netSendFlags: Int = 0
 // WSAECONNABORTED
 private val netAborted: Int = 10053
 
 // The system counts how often this is called; more than once does no harm.
+// No flag receives without waiting here. WSAEWOULDBLOCK
+private val netAtOnce: Long = 0L
+private val netAgain: Int = 10035
+
 private def netSystemStart(): Unit = {
   val memory = netAllocate(512)
   val error = __net("start", 514L, memory)
@@ -33,6 +38,12 @@ private def netSystemWaitFor(memory: Long, handle: Long): Unit = {
   __pokeWord(memory, handle)
   __pokeWord(memory + 8L, 256L)
 }
+
+// How long such an entry is, and where in it the answer stands.
+private val netSystemEntry: Int = 16
+private val netSystemEvents: Int = 10
+
+private def netSystemRaiseLimit(): Unit = ()
 
 private def netSystemReason(error: Int): String =
   if(error == 10013) "permission denied"

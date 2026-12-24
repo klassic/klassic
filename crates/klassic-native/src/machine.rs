@@ -216,8 +216,13 @@ pub(crate) enum OsCall {
     Duplicate,
     /// (path, argument vector, environment)
     Execute,
-    /// (poll records, their number, milliseconds) -> records with an event
+    /// (poll records, their number, milliseconds) -> records with an event.
+    /// Where there is a limit, a `struct timespec` of it stands before them.
     Poll,
+    /// (resource, `struct rlimit` to fill in)
+    Limit,
+    /// (resource, `struct rlimit`)
+    SetLimit,
     /// Linux only: (address, operation, value, `struct timespec` or null)
     Futex,
     /// Darwin only, `ulock_wait`: (operation, address, value, microseconds)
@@ -304,7 +309,7 @@ pub(crate) enum NetCall {
     Send,
     Receive,
     /// (list of `struct pollfd`, its length, milliseconds): `poll`. The same
-    /// time is a `struct timespec` 16 bytes behind the start of the list.
+    /// time is a `struct timespec` in the 16 bytes before the list.
     Wait,
     Name,
     Option,

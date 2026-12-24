@@ -1,0 +1,60 @@
+// std.workers: work for a few threads, and connections that wait without one.
+import std.concurrent
+import std.net
+import std.workers
+
+val team = workers(3)
+val said: Channel<String> = channel()
+
+foreach(i in [1 2 3 4 5 6 7 8 9]) team.run(() => { said.send("#{i * i}"); () })
+mutable sum = 0
+foreach(i in [1 2 3 4 5 6 7 8 9]) sum += String#parseInt(said.receive().getOrElse("0"))
+println(sum)
+
+// A server of texts that end with an empty line.
+def serveOne(c: #Connection): Unit = {
+  while(!c.holdsBlankLine() && c.gather()) ()
+  if(c.holdsBlankLine()) {
+    c.write("#{length(c.readLine().getOrElse(""))}\n")
+    c.readLine()
+    wait(c, 60000)
+  } else if(c.ended()) {
+    said.send("ended")
+    c.close()
+  } else wait(c, if(c.holds()) 200 else 60000)
+}
+
+def wait(c: #Connection, millis: Int): Unit = team.whenMore(c, () => serveOne(c), millis, () => {
+  said.send(if(team.isClosed()) "closed" else "too slow")
+  c.close()
+})
+
+val listener = listen(0)
+val clients: Array<#Connection> = Array#empty()
+while(clients.size() < 20) {
+  clients.push(connect("127.0.0.1", listener.port))
+  wait(listener.accept(), 60000)
+}
+// All of them have said half before one says the rest.
+foreach(c in clients) c.write("hel")
+foreach(c in clients) c.write("lo\r\n\r")
+foreach(c in clients) c.write("\n")
+println(clients.toList().map((c) => c.readLine().getOrElse("none")))
+clients[0].write("abc\n\n")
+println(clients[0].readLine())
+
+clients[1].write("half")
+println(said.receive())
+println(clients[1].readLine())
+clients[2].close()
+println(said.receive())
+
+team.close()
+mutable closed = 0
+while(closed < 18) if(said.receive() == Some("closed")) closed += 1
+println(closed)
+listener.close()
+
+// Afterwards there is nobody to wait.
+wait(clients[3], 60000)
+println(said.receive())

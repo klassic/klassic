@@ -25,6 +25,7 @@ const STD_TOML_SOURCE: &str = include_str!("../../../stdlib/std/toml.kl");
 const STD_YAML_SOURCE: &str = include_str!("../../../stdlib/std/yaml.kl");
 const STD_XML_SOURCE: &str = include_str!("../../../stdlib/std/xml.kl");
 const STD_WEBSOCKET_SOURCE: &str = include_str!("../../../stdlib/std/websocket.kl");
+const STD_WORKERS_SOURCE: &str = include_str!("../../../stdlib/std/workers.kl");
 const STD_UUID_SOURCE: &str = include_str!("../../../stdlib/std/uuid.kl");
 const STD_PASSWORD_SOURCE: &str = include_str!("../../../stdlib/std/password.kl");
 const STD_JWT_SOURCE: &str = include_str!("../../../stdlib/std/jwt.kl");
@@ -202,6 +203,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.xml",
         diagnostic_name: "<stdlib std.xml>",
         source: STD_XML_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.workers",
+        diagnostic_name: "<stdlib std.workers>",
+        source: STD_WORKERS_SOURCE,
     },
     EmbeddedModule {
         path: "std.websocket",

@@ -3,9 +3,10 @@ module std.http
 import std.bytes.{bytesOf, rawText}
 import std.compress.{gunzip, isGzip}
 import std.concurrent.{lock}
-import std.net.{connect, listen}
+import std.net.{connect, listen, netRaiseLimit}
 import std.result.{attempt}
 import std.time.{millisOf, nowMillis}
+import std.workers.{workers}
 import std.tls.{connectTls, secureAs}
 
 // HTTP/1.1, as a client and as a server.
@@ -34,11 +35,6 @@ record HttpUrl { secure: Boolean; host: String; port: Int; target: String }
 private val httpLineBytes: Int = 65536
 private val httpMostHeaders: Int = 200
 
-// How long a server waits for another request, and how often it looks around
-// meanwhile.
-private val httpIdleMillis: Int = 5000
-private val httpStepMillis: Int = 100
-
 // ---------- messages ------------------------------------------------------------
 
 private def httpSlice(text: String, from: Int, to: Int): String = String#byteSlice(text, from, to)
@@ -52,13 +48,17 @@ private def httpSplit(text: String, mark: String): (String, String) = {
 
 // Whether `text` can be the name of a header, or a method.
 private def httpIsToken(text: String): Boolean = {
+  val n = String#byteLength(text)
   mutable i = 0
-  while(i < String#byteLength(text)) {
+  while(i < n) {
     val c = String#byteAt(text, i)
-    if(c <= 32 || c >= 127 || contains("\"(),/:;<=>?@[\\]{}", String#byteSlice(text, i, i + 1))) return false
+    // Letters, digits, and !#$%&'*+-.^_`|~
+    val fits = c >= 94 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 45 || c == 46 || c == 33 ||
+      c >= 35 && c <= 39 || c == 42 || c == 43 || c == 124 || c == 126
+    if(!fits) return false
     i += 1
   }
-  i > 0
+  n > 0
 }
 
 private def httpHeader(name: String, value: String): String = {
@@ -69,9 +69,9 @@ private def httpHeader(name: String, value: String): String = {
 
 // Whether `headers` ask to end the connection.
 private def httpCloses(headers: Map<String, String>): Boolean = {
-  foreach((name, value) in httpEntries(headers)) {
-    if(toLowerCase(name) == "connection") {
-      foreach(word in split(value, ",")) { if(toLowerCase(trim(word)) == "close") return true }
+  foreach(name in Map#keys(headers)) {
+    if(String#byteLength(name) == 10 && toLowerCase(name) == "connection") {
+      foreach(word in split(headers[name], ",")) { if(toLowerCase(trim(word)) == "close") return true }
     }
   }
   false
@@ -370,7 +370,7 @@ def post(url: String, body: String, contentType: String = "application/json"): #
 // as long as it lets them. Close it in the end.
 def session(): #Session = {
   // Only for its type.
-  val none = #Connection(0L, 0L, Array#new(0, 0), Array#new(0, ""), Array#new(0, __handler(() => ())))
+  val none = #Connection(0L, Array#new(0, 0L), Array#new(0, 0), Array#new(0, ""), Array#new(0, __handler(() => ())))
   #Session(Array#new(0, ""), Array#new(0, none), Array#empty())
 }
 
@@ -653,19 +653,25 @@ private def httpWriteResponse(c: #Connection, r: #Response, head: Boolean, more:
   c.write(join(parts.toList(), ""))
 }
 
+// A server: `prepare` makes the connection that is spoken over from one that was
+// accepted, `most` is how many bytes a body may have, and `idle` for how many
+// milliseconds a connection is kept without a request.
+record HttpServer { workers: #Workers; listener: #Listener; prepare: (#Connection) => #Connection; handler: (#Request) => #Response; most: Int; idle: Int }
+
 // What goes on with connections that leave HTTP, by the body of the answer that
 // says so, which is not sent.
-private val httpLeaving: Array<Map<String, (#Connection) => Unit>> = Array#new(1, %[])
+private val httpLeaving: Array<Map<String, (#Connection, #Workers) => Unit>> = Array#new(1, %[])
 private val httpLeavingLock = lock()
 private val httpLeavingCount: Array<Long> = Array#new(1, 0L)
 
-// How many of them there are, and may be: a program has 64 threads at most.
+// How many of them have a thread of their own, and may: a program has 64 at most.
 private val httpAway: Array<Int> = Array#new(1, 0)
 private val httpMostAway: Int = 40
 
 // Take the place of one more, or refuse to.
 private def httpMayLeave(answer: #Response): #Response = httpLeavingLock.hold(() => {
   if(!Map#containsKey(httpLeaving[0], answer.body)) respond(500, "internal server error\n")
+  else if(!startsWith(answer.body, "alone")) answer
   else if(httpAway[0] < httpMostAway) {
     httpAway[0] = httpAway[0] + 1
     answer
@@ -682,31 +688,52 @@ private def httpCameBack(): Unit = httpLeavingLock.hold(() => {
 // The answer of a handler that takes the connection over: once it is sent, with
 // status 101 and `headers`, `talk` has the connection to itself, on a thread of
 // its own. It is closed when `talk` ends. A server has at most 40 of these at once
-// and answers with status 503 beyond that.
-def takeOver(headers: Map<String, String>, talk: (#Connection) => Unit): #Response = httpLeavingLock.hold(() => {
+// and answers with status 503 beyond that; `takeOverWith` is for more.
+def takeOver(headers: Map<String, String>, talk: (#Connection) => Unit): #Response =
+  httpLeaveBy("alone", headers, (c, _) => talk(c))
+
+// The same without a thread: `begin` gets the connection and the workers of the
+// server, and should return soon. It closes the connection, or has
+// `workers.whenMore` go on with it.
+def takeOverWith(headers: Map<String, String>, begin: (#Connection, #Workers) => Unit): #Response =
+  httpLeaveBy("shared", headers, begin)
+
+private def httpLeaveBy(kind: String, headers: Map<String, String>, talk: (#Connection, #Workers) => Unit): #Response = httpLeavingLock.hold(() => {
   httpLeavingCount[0] = httpLeavingCount[0] + 1L
-  val name = toString(httpLeavingCount[0])
+  val name = "#{kind} #{httpLeavingCount[0]}"
   httpLeaving[0] = Map#put(httpLeaving[0], name, talk)
   #Response(101, headers, name)
 })
 
-private def httpLeave(c: #Connection, answer: #Response): Unit = {
+private def httpLeave(s: #HttpServer, c: #Connection, answer: #Response): Unit = {
   val talk = httpLeavingLock.hold(() => {
     val found = httpLeaving[0][answer.body]
     httpLeaving[0] = Map#remove(httpLeaving[0], answer.body)
     found
   })
-  thread(() => {
-    attempt(() => {
-      httpWriteResponse(c, answer, false, false)
-      talk(c)
-    }) match {
+  val go = () => {
+    httpWriteResponse(c, answer, false, false)
+    talk(c, s.workers)
+  }
+  if(startsWith(answer.body, "alone")) {
+    thread(() => {
+      attempt(go) match {
+        case Ok(_) => ()
+        case Err(message) => printlnError(message)
+      }
+      attempt(() => c.close())
+      httpCameBack()
+    })
+  } else {
+    attempt(go) match {
       case Ok(_) => ()
-      case Err(message) => printlnError(message)
+      case Err(message) => {
+        printlnError(message)
+        attempt(() => c.close())
+        ()
+      }
     }
-    attempt(() => c.close())
-    httpCameBack()
-  })
+  }
 }
 
 // What follows an answer: nothing, another request, or another protocol.
@@ -715,10 +742,10 @@ private val httpGoesOn = 1
 private val httpLeft = 2
 
 // Answer one request and say what follows.
-private def httpAnswer(c: #Connection, handler: (#Request) => #Response, most: Int, free: () => Boolean): Int = {
+private def httpAnswer(s: #HttpServer, c: #Connection): Int = {
   val keep = Array#new(1, 0)
   c.timeout(30000)
-  attempt(() => httpReadRequest(c, keep, most)) match {
+  attempt(() => httpReadRequest(c, keep, s.most)) match {
     case Err(message) => {
       httpWriteResponse(c, respond(400, message + "\n"), false, false)
       // Closing with something unread can take the answer back.
@@ -729,7 +756,7 @@ private def httpAnswer(c: #Connection, handler: (#Request) => #Response, most: I
       httpEnds
     }
     case Ok(r) => {
-      val made = attempt(() => handler(r)) match {
+      val made = attempt(() => s.handler(r)) match {
         case Ok(made) => made
         case Err(message) => {
           printlnError("#{r.method} #{r.path}: #{message}")
@@ -737,9 +764,9 @@ private def httpAnswer(c: #Connection, handler: (#Request) => #Response, most: I
         }
       }
       val response = if(made.status == 101) httpMayLeave(made) else made
-      val more = keep[0] == 1 && response.status >= 200 && !httpCloses(response.headers) && free()
+      val more = keep[0] == 1 && response.status >= 200 && !httpCloses(response.headers) && !s.listener.isClosed()
       if(response.status == 101) {
-        httpLeave(c, response)
+        httpLeave(s, c, response)
         httpLeft
       } else {
         httpWriteResponse(c, response, r.method == "HEAD", more)
@@ -749,74 +776,88 @@ private def httpAnswer(c: #Connection, handler: (#Request) => #Response, most: I
   }
 }
 
-// Whether a request arrives on `c` soon enough. A thread that waits here
-// answers nobody else, so this ends when the others are busy.
-private def httpAwaits(c: #Connection, free: () => Boolean): Boolean = {
-  mutable left = httpIdleMillis / httpStepMillis
-  while(left > 0) {
-    if(c.ready(httpStepMillis)) return true
-    if(!free()) return false
-    left -= 1
-  }
-  false
+// How long the headers of a request may take to arrive.
+private val httpHeadMillis: Int = 30000
+
+// Whether a thread is to be spared for waiting a moment: that is quicker than
+// having another one go on.
+private def httpSpares(s: #HttpServer): Boolean = s.workers.queued() == 0 && s.workers.idle() * 4 >= s.workers.busy.size()
+
+private def httpEnd(c: #Connection): Unit = {
+  attempt(() => c.close())
+  ()
 }
 
-// Answer the requests on `c`; whether it is another thread's now.
-private def httpTalk(c: #Connection, prepare: (#Connection) => #Connection, handler: (#Request) => #Response, most: Int, free: () => Boolean): Boolean = {
-  c.timeout(10000)
-  val ready = prepare(c)
-  val last = Array#new(1, httpGoesOn)
-  attempt(() => while(last[0] == httpGoesOn) {
-    last[0] = httpEnds
-    last[0] = httpAnswer(ready, handler, most, free)
-    if(last[0] == httpGoesOn && !httpAwaits(ready, free)) last[0] = httpEnds
-  })
-  if(last[0] != httpLeft) ready.close()
-  last[0] == httpLeft
-}
+// Go on with `c`, over which something may have arrived, until there is nothing to do
+// but to wait. The headers of a request have to be there by the time `until`.
+private def httpGo(s: #HttpServer, c: #Connection, until: Long): Unit =
+  // A client that goes away must not end the server.
+  if(attempt(() => httpGoOn(s, c, until)).isErr()) httpEnd(c)
 
-// `waiting[i]` is 1 while thread `i` waits for a connection. This is number `me`.
-private def httpWork(listener: #Listener, prepare: (#Connection) => #Connection, handler: (#Request) => #Response, most: Int, waiting: Array<Int>, me: Int): Unit = {
-  // Whether a quarter of the threads is there for new connections.
-  val free = () => {
-    mutable n = 0
-    foreach(one in waiting.toList()) { n += one }
-    n > 0 && n * 4 >= waiting.size() && !listener.isClosed()
-  }
-  while(!listener.isClosed()) {
-    waiting[me] = 1
-    attempt(() => listener.accept()) match {
-      case Ok(c) => {
-        // A client that goes away must not end the server.
-        waiting[me] = 0
-        attempt(() => httpTalk(c, prepare, handler, most, free)) match {
-          case Ok(true) => ()
-          case _ => c.close()
-        }
+private def httpGoOn(s: #HttpServer, c: #Connection, until: Long): Unit = {
+  // -1 stands for a request that has just been answered.
+  mutable left = until
+  while(true) {
+    while(!c.holdsBlankLine() && c.gather()) ()
+    if(c.ended() && !c.holds()) {
+      c.close()
+      return ()
+    }
+    // What is longer than it can hold is read, and refused, from there on.
+    if(c.ended() || c.holdsBlankLine() || c.isFull()) {
+      val follows = httpAnswer(s, c)
+      if(follows == httpEnds) c.close()
+      if(follows != httpGoesOn) return ()
+      left = -1L
+      if(s.workers.queued() > 0 && c.holds()) {
+        // Others first.
+        s.workers.run(() => httpGo(s, c, -1L))
+        return ()
       }
-      // Too many open files, say: others are about to be closed.
-      case Err(_) => sleep(20)
+    } else if(!httpSpares(s) || !c.hasMore(2)) {
+      val now = nowMillis()
+      if(left < 0L) left = now + long(s.idle)
+      // Once a request has begun, it has less time than one that has not.
+      if(c.holds() && left > now + long(httpHeadMillis)) left = now + long(httpHeadMillis)
+      val end = left
+      s.workers.whenMore(c, () => httpGo(s, c, end), if(left > now) int(left - now) else 0, () => httpEnd(c))
+      return ()
     }
   }
 }
 
+private def httpBegin(s: #HttpServer, c: #Connection): Unit = {
+  val ready = attempt(() => {
+    c.timeout(10000)
+    s.prepare(c)
+  })
+  ready match {
+    case Ok(one) => httpGo(s, one, nowMillis() + long(httpHeadMillis))
+    case Err(_) => httpEnd(c)
+  }
+}
+
 // Answer the requests that come to `listener`, until it is closed, on `threads`
-// threads.
+// threads. There may be thousands of connections; those that wait for a request take
+// no thread, and are ended after `idle` milliseconds without one.
 // A handler that fails is answered with status 500. A body of more than
 // `maxBody` bytes is refused.
-def serveOn(listener: #Listener, handler: (#Request) => #Response, threads: Int = 16, maxBody: Int = 16777216): Unit =
-  httpServe(listener, (c) => c, handler, threads, maxBody)
+def serveOn(listener: #Listener, handler: (#Request) => #Response, threads: Int = 16, maxBody: Int = 16777216, idle: Int = 60000): Unit =
+  httpServe(listener, (c) => c, handler, threads, maxBody, idle)
 
-private def httpServe(listener: #Listener, prepare: (#Connection) => #Connection, handler: (#Request) => #Response, threads: Int, maxBody: Int): Unit = {
-  // The threads that are about to start count as waiting.
-  val waiting = Array#new(if(threads < 1) 1 else threads, 1)
-  mutable i = 1
-  while(i < threads) {
-    val me = i
-    thread(() => httpWork(listener, prepare, handler, maxBody, waiting, me))
-    i += 1
+private def httpServe(listener: #Listener, prepare: (#Connection) => #Connection, handler: (#Request) => #Response, threads: Int, maxBody: Int, idle: Int): Unit = {
+  netRaiseLimit()
+  val w = workers(if(threads < 1) 1 else threads)
+  val s = #HttpServer(w, listener, prepare, handler, maxBody, idle)
+  while(!listener.isClosed()) {
+    attempt(() => listener.accept()) match {
+      // One that says nothing takes no thread.
+      case Ok(c) => if(httpSpares(s) || c.ready(0)) w.run(() => httpBegin(s, c)) else w.whenMore(c, () => httpBegin(s, c), httpHeadMillis, () => httpEnd(c))
+      // Too many open files, say: others are about to be closed.
+      case Err(_) => sleep(20)
+    }
   }
-  httpWork(listener, prepare, handler, maxBody, waiting, 0)
+  w.close()
 }
 
 // Answer the requests to `port`. Programs on this machine can send some; with
@@ -825,8 +866,8 @@ def serve(port: Int, handler: (#Request) => #Response, host: String = "127.0.0.1
 
 // The same with `https`, for clients that speak TLS 1.3. `who` is the
 // `identity` that std.tls makes of a certificate and its key.
-def serveTlsOn(listener: #Listener, handler: (#Request) => #Response, who: #TlsIdentity, threads: Int = 16, maxBody: Int = 16777216): Unit =
-  httpServe(listener, (c) => secureAs(c, who), handler, threads, maxBody)
+def serveTlsOn(listener: #Listener, handler: (#Request) => #Response, who: #TlsIdentity, threads: Int = 16, maxBody: Int = 16777216, idle: Int = 60000): Unit =
+  httpServe(listener, (c) => secureAs(c, who), handler, threads, maxBody, idle)
 
 def serveTls(port: Int, handler: (#Request) => #Response, who: #TlsIdentity, host: String = "127.0.0.1"): Unit =
   serveTlsOn(listen(port, host), handler, who)

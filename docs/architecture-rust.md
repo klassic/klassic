@@ -313,6 +313,12 @@ value, and waking those that sleep there. The latter two are `futex` on Linux,
 sleeping thread is outside managed execution, so the collector does not wait
 for it.
 
+`std.workers` has one thread that waits for all connections nobody is reading from,
+by `poll` over a table of their sockets, and gives what is to be done to the others.
+A UDP socket that is connected to itself stands first in the table; one byte through
+it makes that thread look at what was added. `std.http` keeps a connection there from
+one request to the next, and until the headers of a request are complete.
+
 ## What AI assistants use
 
 `klassic mcp` (`src/mcp.rs`) answers the Model Context Protocol, one JSON message on

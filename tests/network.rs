@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -24,6 +24,7 @@ fn source_file(source: &str) -> PathBuf {
 /// A program that is stopped when the test is done with it.
 struct Running {
     program: Child,
+    output: Option<BufReader<ChildStdout>>,
     files: [PathBuf; 2],
 }
 
@@ -69,11 +70,13 @@ fn start_server(source: &str) -> (Running, u16) {
         .spawn()
         .expect("the server should start");
     let mut line = String::new();
-    BufReader::new(program.stdout.take().expect("a pipe"))
+    let mut output = BufReader::new(program.stdout.take().expect("a pipe"));
+    output
         .read_line(&mut line)
         .expect("the server should print its port");
     let running = Running {
         program,
+        output: Some(output),
         files: [path, executable],
     };
     (running, line.trim().parse().expect("a port"))
@@ -452,6 +455,7 @@ fn start_openssl(name: &str, key: &[&str], options: &[&str]) -> (Running, u16) {
     thread::spawn(move || lines.for_each(drop));
     let running = Running {
         program,
+        output: None,
         files: [certificate, secret],
     };
     (running, port)
@@ -601,9 +605,76 @@ const ECHO: &str = "import std.net.{listen}\n\
     }\n\
     serveOn(listener, (r) => webSocket(r, (s) => echo(s), protocols = [\"two\"], maxMessage = 100000), threads = 2)\n";
 
+/// The same without a thread for each socket.
+const ECHO_BY_EVENTS: &str = "import std.net.{listen}\n\
+    import std.http\n\
+    import std.websocket\n\
+    val listener = listen(0)\n\
+    println(listener.port)\n\
+    def answer(s: #WebSocket, message: Message): Unit = message match {\n\
+      case TextMessage(\"fail\") => __fail(\"asked to\")\n\
+      case TextMessage(\"leave\") => { s.close(4001, \"asked to\"); s.close() }\n\
+      case TextMessage(text) => s.send(text)\n\
+      case BinaryMessage(bytes) => s.sendBytes(bytes)\n\
+    }\n\
+    serveOn(listener, (r) => webSocketEvents(r, (s, message) => answer(s, message),\n  \
+      opened = (s) => if(r.path == \"/greet\") s.send(\"welcome\"), ended = (s) => println(\"ended #{s.closeCode()}\"),\n  \
+      protocols = [\"two\"], maxMessage = 100000), threads = 2)\n";
+
 #[test]
 fn web_sockets_follow_the_protocol() {
-    let (_running, port) = start_server(ECHO);
+    for server in [ECHO, ECHO_BY_EVENTS] {
+        check_web_socket_protocol(server);
+    }
+}
+
+#[test]
+fn many_web_sockets_share_a_few_threads() {
+    let (mut running, port) = start_server(ECHO_BY_EVENTS);
+    let path = source_file(&format!(
+        "import std.websocket\n\
+         val url = \"ws://127.0.0.1:{port}/greet\"\n\
+         val many: Array<#WebSocket> = Array#empty()\n\
+         while(many.size() < 400) many.push(connectWebSocket(url))\n\
+         mutable greeted = 0\n\
+         foreach(s in many) if(s.receiveText() == \"welcome\") greeted += 1\n\
+         foreach(s in many) s.send(\"a\")\n\
+         foreach(s in many) s.send(\"b\")\n\
+         mutable answered = 0\n\
+         foreach(s in many) if(s.receiveText() == \"a\" && s.receiveText() == \"b\") answered += 1\n\
+         println(\"#{{greeted}} #{{answered}}\")\n\
+         foreach(word in [\"fail\", \"leave\"]) {{\n\
+           val s = many.pop()\n\
+           s.send(word)\n\
+           println(\"#{{s.receive()}} #{{s.closeCode()}}\")\n\
+         }}\n\
+         foreach(s in many) s.close()\n"
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+        .arg(&path)
+        .output()
+        .expect("klassic should run");
+    let _ = fs::remove_file(&path);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).replace('\r', ""),
+        "400 400\nnull 1011\nnull 4001\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Each of them ends once.
+    let mut ends = Vec::new();
+    let lines = running.output.take().expect("the output of the server");
+    for line in lines.lines().take(400) {
+        ends.push(line.expect("a line").trim().to_owned());
+    }
+    ends.sort();
+    assert_eq!(ends[0], "ended 1000");
+    assert_eq!(ends[397], "ended 1000");
+    assert_eq!(ends[398..], ["ended 1011", "ended 4001"]);
+}
+
+fn check_web_socket_protocol(server: &str) {
+    let (_running, port) = start_server(server);
     let open = "GET / HTTP/1.1\r\nHost: here\r\nUpgrade: WebSocket\r\n\
         Connection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\n\
         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";

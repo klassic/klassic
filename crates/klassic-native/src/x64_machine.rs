@@ -601,6 +601,8 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             OsCall::Close | OsCall::CloseDirectory => (3, 1),
             OsCall::StatDescriptor => (5, 2),
             OsCall::Poll => (7, 3),
+            OsCall::Limit => (97, 2),
+            OsCall::SetLimit => (160, 2),
             OsCall::Duplicate => (33, 2),
             OsCall::Execute => (59, 3),
             OsCall::WaitProcess => (61, 4),
@@ -668,6 +670,8 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             OsCall::StatDescriptor
             | OsCall::Map
             | OsCall::Advise
+            | OsCall::Limit
+            | OsCall::SetLimit
             | OsCall::TimeOfDay
             | OsCall::Duplicate
             | OsCall::Execute
