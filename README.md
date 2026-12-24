@@ -31,8 +31,9 @@ documentation: installation, a full language tour, and native compilation.
 Also in
 [日本語](https://klassic.github.io/klassic/ja/),
 [简体中文](https://klassic.github.io/klassic/zh-CN/),
-[한국어](https://klassic.github.io/klassic/ko/) and
-[Español](https://klassic.github.io/klassic/es/).
+[한국어](https://klassic.github.io/klassic/ko/),
+[Español](https://klassic.github.io/klassic/es/) and
+[Português](https://klassic.github.io/klassic/pt-BR/).
 
 ## Install
 
