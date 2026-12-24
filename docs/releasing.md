@@ -17,16 +17,19 @@ Releases are fully automated by `.github/workflows/release.yml`.
    incompatible changes decide which number goes up
    ([Compatibility](book/src/reference/compatibility.md)). It becomes the text
    of the GitHub Release.
-3. Tag and push:
+3. When that is merged, start the workflow with the version, here or under
+   [Actions](https://github.com/klassic/klassic/actions/workflows/release.yml),
+   "Run workflow":
 
    ```bash
-   git tag v0.11.0
-   git push origin v0.11.0
+   gh workflow run release.yml -f publish=v0.12.0
    ```
 
-   The workflow stops at once if the tag is not the version in `Cargo.toml`, or
-   if the release notes are missing. A job that never got a runner, as happens
-   with macOS, can be run again; the release waits for it.
+   It tags the commit itself when everything has passed. It stops at once if the
+   version is not the one in `Cargo.toml`, if the release notes are missing or if
+   the tag is there already. A job that never got a runner, as happens with
+   macOS, can be run again; the release waits for it. Pushing the tag by hand
+   works as well.
 4. When the release is there, bring Homebrew and Scoop up to date, in a pull
    request:
 
@@ -40,8 +43,8 @@ Releases are fully automated by `.github/workflows/release.yml`.
 
 A release that only repairs defects of the last one, when `main` already has more,
 is made on a branch from its tag: `release-0.11` from `v0.11.0`, with the repairs,
-the version and the release notes. Run the dry run on that branch, tag its last
-commit, and bring the notes and the version to `main` in the pull request of
+the version and the release notes. Start the workflow on that branch with
+`--ref release-0.11`, and bring the notes and the version to `main` in the pull request of
 step 4.
 
 The workflow runs the full test suite on Linux, macOS, and Windows,
@@ -83,7 +86,7 @@ not meant for it.
 ## Dry run
 
 To verify the build and packaging without publishing anything, run the
-workflow manually. It does everything but attest and publish:
+workflow without a version. It does everything but attest and publish:
 
 ```bash
 gh workflow run release.yml

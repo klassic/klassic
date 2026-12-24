@@ -1,41 +1,53 @@
-# Tagging vX.Y.Z builds the release binaries: statically linked ones for Linux
-# on x86_64 and arm64 (musl, so they run on any Linux), macOS binaries for Apple
-# Silicon and Intel, and a Windows x86_64 klassic.exe.
+# Makes a release when it is started with the version to publish, as in
+# `gh workflow run release.yml -f publish=vX.Y.Z`, or when that tag is pushed.
+# Started without one it is a dry run.
+#
+# It builds statically linked binaries for Linux on x86_64 and arm64 (musl, so
+# they run on any Linux), macOS binaries for Apple Silicon and Intel, and a
+# Windows x86_64 klassic.exe.
 #
 # The jobs that build only hand their files on. `publish` runs when all of them
 # have passed their tests, and makes the release in one step: there is never
-# one with some of its files. docs/releasing.md says what to do before tagging;
-# `check` refuses a tag for which that was not done.
+# one with some of its files. docs/releasing.md says what to do before;
+# `check` refuses a version for which that was not done.
 name: Release
 
 on:
   push:
     tags:
       - "v*"
-  # A manual run does everything but publish: a dry run before cutting a tag.
   workflow_dispatch:
+    inputs:
+      publish:
+        description: The version to tag and publish, like v0.12.0. Empty for a dry run.
+        default: ''
 
 permissions:
   contents: read
 
 env:
-  PACKAGE_VERSION: ${{ github.event_name == 'workflow_dispatch' && 'dry-run' || github.ref_name }}
+  PACKAGE_VERSION: ${{ inputs.publish || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || 'dry-run' }}
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compare the tag with the version and the release notes
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Compare what is published with the version and the release notes
+        if: env.PACKAGE_VERSION != 'dry-run'
         run: |
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::Cargo.toml has version $version, the tag is $GITHUB_REF_NAME"
+          if [ "$PACKAGE_VERSION" != "v$version" ]; then
+            echo "::error::Cargo.toml has version $version, to be published is $PACKAGE_VERSION"
             exit 1
           fi
-          if [ ! -f "docs/release-notes/$GITHUB_REF_NAME.md" ]; then
-            echo "::error::docs/release-notes/$GITHUB_REF_NAME.md is missing"
+          if [ ! -f "docs/release-notes/$PACKAGE_VERSION.md" ]; then
+            echo "::error::docs/release-notes/$PACKAGE_VERSION.md is missing"
+            exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/tags/$PACKAGE_VERSION" ] &&
+            git ls-remote --exit-code origin "refs/tags/$PACKAGE_VERSION"; then
+            echo "::error::there is a tag $PACKAGE_VERSION already"
             exit 1
           fi
 
@@ -221,23 +233,38 @@ jobs:
             KLASSIC_HOME="$RUNNER_TEMP/klassic" KLASSIC_NO_MODIFY_PATH=1 sh install.sh
 
       - name: Attest where the files come from
-        if: startsWith(github.ref, 'refs/tags/')
+        if: env.PACKAGE_VERSION != 'dry-run'
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: assets/*
 
+      # A tag that is made with this token starts no workflow, so there is no
+      # second run for it.
+      - name: Tag the commit
+        if: env.PACKAGE_VERSION != 'dry-run' && !startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # It is there when only a later step is run again.
+          tag="$(git ls-remote origin "refs/tags/$PACKAGE_VERSION" | cut -f1)"
+          if [ "$tag" != "$GITHUB_SHA" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$PACKAGE_VERSION" -f sha="$GITHUB_SHA"
+          fi
+
       - name: Publish
-        if: startsWith(github.ref, 'refs/tags/')
+        if: env.PACKAGE_VERSION != 'dry-run'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.PACKAGE_VERSION }}
           files: assets/*
           fail_on_unmatched_files: true
-          body_path: docs/release-notes/${{ github.ref_name }}.md
+          body_path: docs/release-notes/${{ env.PACKAGE_VERSION }}.md
 
   # A workflow of its own, since the Marketplace trusts one by its file name.
   # What `github.token` publishes starts no workflow by itself, but it may do so.
   extension:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: inputs.publish || startsWith(github.ref, 'refs/tags/')
     needs: publish
     runs-on: ubuntu-latest
     permissions:
@@ -247,4 +274,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: >
           gh workflow run publish-extension.yml --repo "$GITHUB_REPOSITORY"
-          --ref main -f tag="$GITHUB_REF_NAME"
+          --ref main -f tag="$PACKAGE_VERSION"
