@@ -123,6 +123,10 @@ impl GlobalUses {
         uses
     }
 
+    pub(super) fn is_global(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
     /// What calling the function a mention stands for reads.
     fn used_through(&self, mention: &str) -> Option<&HashSet<String>> {
         self.uses.get(mention.strip_prefix('.').unwrap_or(mention))
@@ -416,6 +420,9 @@ impl<M: Machine> Emitter<M> {
             if is_heap_pointer(*ty) {
                 roots.push(offset);
             }
+        }
+        if let Some((_, parameter)) = &mut self.debug.receiving {
+            *parameter = false;
         }
         let hidden = captures
             .iter()

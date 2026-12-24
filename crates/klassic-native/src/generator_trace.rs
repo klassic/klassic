@@ -12,13 +12,25 @@
 use klassic_span::collections::HashMap;
 
 use klassic_span::Span;
+use klassic_syntax::with_written_names;
 
+use super::generator_profile::ProfiledPlace;
 use super::{Emitter, STDERR_FD};
 use crate::debug_info::Frame;
 use crate::machine::{BranchKind, Cond, Label, Machine, OsCall, Reg};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CallKind {
+    Call,
+    /// A look at the clock (`generator_profile.rs`), and the one where a
+    /// function begins.
+    Look,
+    Begin,
+}
+
 /// One call: its return address, the function it is in and its place.
 struct CallSite {
+    kind: CallKind,
     returns_to: Label,
     function: usize,
     span: Span,
@@ -99,9 +111,14 @@ impl<M: Machine> Emitter<M> {
 
     /// Right behind a call: remember where it was written.
     pub(super) fn note_call_site(&mut self) {
+        self.note_site(CallKind::Call);
+    }
+
+    pub(super) fn note_site(&mut self, kind: CallKind) {
         let returns_to = self.asm.new_label();
         self.asm.bind(returns_to);
         self.trace.sites.push(CallSite {
+            kind,
             returns_to,
             function: self.trace.function,
             span: self.error_site.span,
@@ -111,6 +128,12 @@ impl<M: Machine> Emitter<M> {
     /// The message of a run-time error is written: list the calls around it and
     /// end the program.
     pub(super) fn emit_trace_and_exit(&mut self) {
+        // Calls that have no frame because the function is written out there.
+        for span in self.error_site.inlined_at.clone().into_iter().rev() {
+            if let Some(place) = self.source.place_of_call(span) {
+                self.emit_native_output(STDERR_FD, format!("  at {place}\n").as_bytes());
+            }
+        }
         let entry = match self.trace.entry {
             Some(entry) => entry,
             None => *self.trace.entry.insert(self.asm.new_label()),
@@ -251,12 +274,59 @@ impl<M: Machine> Emitter<M> {
         self.emit_end_after_failure();
     }
 
+    /// The bytes of the slots of the function a call is in.
+    fn slots_around(&self, site: &CallSite) -> u32 {
+        match site.function.checked_sub(1) {
+            Some(index) => self.trace.frames[index].unwrap_or(OUTERMOST),
+            None => OUTERMOST,
+        }
+    }
+
+    /// For every call noted, by its address relative to `base`: 32 bits of
+    /// that and the frame size. Leaves in `profile` what the addresses mean.
+    pub(super) fn profile_table(&mut self, base: Label) -> Vec<u8> {
+        let base = self.asm.label_offset(base);
+        let mut rows = Vec::new();
+        let mut places = Vec::new();
+        for site in &self.trace.sites {
+            let returns_to = self.asm.label_offset(site.returns_to);
+            let address = returns_to.wrapping_sub(base) as u32;
+            rows.push((address, self.slots_around(site)));
+            let function = match site.function.checked_sub(1) {
+                Some(index) => with_written_names(&self.trace.names[index].0),
+                None => "main".to_owned(),
+            };
+            let view = self.source.user_view.as_ref();
+            let place = view.and_then(|view| view.place(site.span));
+            places.push(ProfiledPlace {
+                address,
+                function,
+                place: place
+                    .filter(|place| !place.file.starts_with('<'))
+                    .map(|place| (place.file, place.line)),
+                begins: site.kind == CallKind::Begin,
+            });
+        }
+        rows.sort_unstable();
+        if let Some(profile) = &mut self.profile {
+            profile.places = places;
+        }
+        while !self.asm.rodata_len().is_multiple_of(8) {
+            self.asm.intern_rodata(&[0]);
+        }
+        let words = rows.into_iter().flat_map(|(address, size)| [address, size]);
+        words.flat_map(u32::to_le_bytes).collect()
+    }
+
     /// The entries for every call noted, with addresses relative to `base`.
     fn trace_table(&mut self, base: Label) -> Vec<u8> {
         let base = self.asm.label_offset(base);
         let mut table = Vec::new();
         let mut texts: HashMap<String, (u32, u32)> = HashMap::default();
         for site in std::mem::take(&mut self.trace.sites) {
+            if site.kind != CallKind::Call {
+                continue;
+            }
             let text = match self.source.place_of_call(site.span) {
                 Some(place) => format!("  at {place}\n"),
                 None => String::new(),
@@ -270,10 +340,7 @@ impl<M: Machine> Emitter<M> {
                 }
             };
             let returns_to = self.asm.label_offset(site.returns_to);
-            let size = match site.function.checked_sub(1) {
-                Some(index) => self.trace.frames[index].unwrap_or(OUTERMOST),
-                None => OUTERMOST,
-            };
+            let size = self.slots_around(&site);
             let address = returns_to.wrapping_sub(base) as u32;
             for word in [address, size, at, bytes] {
                 table.extend_from_slice(&word.to_le_bytes());

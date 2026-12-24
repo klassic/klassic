@@ -240,7 +240,10 @@ impl<M: Machine> Emitter<M> {
     pub(super) fn error_site_at(&self, span: Span) -> ErrorSite {
         match &self.expansion {
             Some(call) => call.clone(),
-            None => ErrorSite::at(span),
+            None => ErrorSite {
+                inlined_at: self.inlined_at.clone(),
+                ..ErrorSite::at(span)
+            },
         }
     }
 

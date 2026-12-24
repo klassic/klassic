@@ -5495,6 +5495,17 @@ if(which == "library") { println(second([])) }
 
 thread(() => { if(which == "thread") { println(1 + second([])) } })
 if(which == "none") { val zero = 0; println(1 / zero) }
+def times(n: Int): Int = { val m = n * 3; m }
+def twice(n: Int): Int = 1 + times(times(n))
+def element(xs: Array<Int>, i: Int): Int = xs[i]
+def loops(): Int = {
+  mutable n = 1
+  val xs = Array#new(4, 1)
+  if(which == "written out") while(n > 0) n = twice(n)
+  while(n < 9) { n += element(xs, n * 2) }
+  n
+}
+if(which.startsWith("written")) println(1 + loops())
 "#;
     let path = std::env::temp_dir().join(format!("klassic-calls-{}.kl", std::process::id()));
     fs::write(&path, source).expect("source should write");
@@ -5511,6 +5522,15 @@ if(which == "none") { val zero = 0; println(1 / zero) }
         ("library", "  at FILE:5:38 in second\n  at FILE:9:34\n"),
         ("thread", "  at FILE:5:38 in second\n  at FILE:11:52\n"),
         ("none", "FILE:12:45: division by zero\n"),
+        // These functions are written out in the loops.
+        (
+            "written out",
+            "FILE:13:36: times: integer overflow\n  at FILE:14:30 in twice\n  at FILE:19:47 in loops\n  at FILE:23:45\n",
+        ),
+        (
+            "written",
+            "FILE:15:44: element: index 4 is out of range for an array of size 4\n  at FILE:20:23 in loops\n  at FILE:23:45\n",
+        ),
     ] {
         for flags in [&[][..], &["--gc-verify"], &["--gc-stress"]] {
             let run = build_and_run(&path, flags, &[which], "");
@@ -27679,8 +27699,8 @@ fn build_target_windows_x86_64_emits_pe() {
             characteristics: u32_at(off + 36),
         });
     }
-    // .text, .rdata, .data, .rsrc and four with DWARF.
-    assert_eq!(sections.len(), 8);
+    // .text, .rdata, .data, .rsrc and five with DWARF.
+    assert_eq!(sections.len(), 9);
 
     // 8, 9: every section's VA/PointerToRawData aligned, sections
     // ascending and non-overlapping.
@@ -27690,6 +27710,8 @@ fn build_target_windows_x86_64_emits_pe() {
             0,
             "section {i} VA misaligned"
         );
+        // Windows does not start a program with an empty section.
+        assert_ne!(section.virtual_size, 0, "section {i} is empty");
         assert_eq!(
             section.raw_ptr % file_alignment,
             0,

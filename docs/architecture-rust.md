@@ -55,9 +55,21 @@ takes the same path:
 7. The generator writes machine code, and `elf.rs` (ELF64), `pe.rs` (PE64) or
    `macho.rs` (ad-hoc-signed Mach-O) the file around it.
    `generator_debug.rs` notes which function and expression each piece of code
-   belongs to, and `debug_info.rs` writes that as DWARF 4, which each file
-   format carries in sections of its own beside a symbol table. An ELF file
-   also gets a section for each loaded part, so that `strip` works.
+   belongs to and where the variables are, and `debug_info.rs` writes that as
+   DWARF 4, which each file format carries in sections of its own beside a symbol
+   table. An ELF file also gets a section for each loaded part, so that `strip`
+   works. The types describe how objects are laid out, with members such as
+   `$head`; `src/debugger.py`, which `klassic debug` loads into gdb or lldb,
+   turns those back into Klassic's notation by reading memory alone. gdb and
+   lldb speak the Debug Adapter Protocol themselves; `klassic dap` (`src/dap.rs`)
+   stands between them and an editor, and builds the program to start.
+
+`klassic profile` compiles with looks at a flag, at the end of each statement and
+where functions begin and end (`generator_profile.rs`). A thread sets the flag
+every millisecond, and the allocator when 256 KiB are full. The routine behind
+it walks the frames with the table of calls that run-time errors use, and
+appends the return addresses to a file; `src/profile.rs` makes the report from
+that. There are no signals, which would cut system calls short.
 
 ## How long a build takes
 
@@ -132,6 +144,10 @@ The generator's parts:
   with threads, so those programs look the storage up at each access; the wait
   keeps the registers. A loop whose variables an `attempt` or `cleanup` around it
   could see after a run-time error is compiled the ordinary way.
+- `generator_inline.rs`: a call in such a loop is replaced by the body of its
+  function if that is small, has no loop and does not call itself. The body
+  stands in a call of its own, `__inlined`, by which a run-time error in there
+  still names the calls around it.
 - `generator_exits.rs`: `break`, `continue` and `return`. The parser wraps what
   an exit leaves in an `ExitTarget`, which notes the stack pointer and the top
   of the roots in the frame; an exit goes back to both and jumps to the

@@ -527,9 +527,10 @@ mod notes;
 mod nullable;
 use nullable::{mismatch, nullable, without_null};
 mod open_methods;
-pub use method_calls::arrange_method_calls;
-pub use notes::{Member, ProgramNotes, TypeNote, program_notes};
+pub use method_calls::{arrange_calls_up_to_error, arrange_method_calls};
+pub use notes::{Member, ProgramNotes, Receiver, TypeNote, program_notes};
 pub use numeric::read_tuple_part;
+pub use numeric::usual_type_name;
 /// Check one standalone translation unit with only builtins, restoring the
 /// caller's REPL/module registries on success, error or unwind.
 pub fn typecheck_program_isolated(expr: &Expr) -> Result<(), Diagnostic> {
@@ -4271,6 +4272,7 @@ impl TypeChecker {
         for (name, params, result) in [
             ("__peekByte", vec![Type::Int64], Type::Int),
             ("__firstTime", vec![Type::Int], Type::Bool),
+            ("__profileTo", vec![Type::String], Type::Unit),
             ("__peekWord", vec![Type::Int64], Type::Int64),
             ("__pokeByte", vec![Type::Int64, Type::Int], Type::Unit),
             ("__pokeWord", vec![Type::Int64, Type::Int64], Type::Unit),
@@ -5859,17 +5861,7 @@ impl TypeChecker {
             .filter_map(|(variant, fields)| {
                 let example =
                     self.uncovered_variant(&rows, variant, &schema, fields, &enum_args, &[])?;
-                let mentioned = patterns.iter().any(|pattern| {
-                    matches!(pattern, klassic_syntax::Pattern::Constructor { name, .. }
-                        if name == variant)
-                });
-                Some(
-                    if mentioned || variant == EMPTY_LIST_PATTERN || variant == LIST_PATTERN {
-                        example.join("")
-                    } else {
-                        variant.clone()
-                    },
-                )
+                Some(example.join(""))
             })
             .collect();
         if missing.is_empty() {

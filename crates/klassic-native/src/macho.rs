@@ -12,7 +12,7 @@
 //! is involved, keeping the direct backend's no-toolchain policy.
 
 use crate::NativeArchitecture;
-use crate::debug_info::{DebugInfo, dwarf_sections};
+use crate::debug_info::{DWARF_SECTIONS, DebugInfo, Image, dwarf_sections};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImportSymbol {
@@ -169,7 +169,6 @@ const VM_PROT_EXECUTE: u32 = 0x4;
 const S_ZEROFILL: u32 = 0x1;
 
 const S_ATTR_DEBUG: u32 = 0x0200_0000;
-const DWARF_SECTIONS: u32 = 4;
 
 const SEGMENT_COMMAND_SIZE: u32 = 72;
 const SECTION_SIZE: u32 = 80;
@@ -248,7 +247,7 @@ pub(crate) fn write_executable(
     };
     let has_dwarf = !debug.is_empty();
     let dwarf_cmd_size = if has_dwarf {
-        SEGMENT_COMMAND_SIZE + DWARF_SECTIONS * SECTION_SIZE
+        SEGMENT_COMMAND_SIZE + DWARF_SECTIONS as u32 * SECTION_SIZE
     } else {
         0
     };
@@ -282,13 +281,17 @@ pub(crate) fn write_executable(
     // Signed file bytes include the GOT and binding/symbol tables, but no BSS.
     let data_filesize = align_to(imports.len() as u64 * 8, PAGE_SIZE);
     let dwarf_offset = text_filesize + data_filesize;
+    // __DATA maps in VM immediately after __TEXT.
+    let data_vmaddr = TEXT_BASE + text_filesize;
+    // BSS follows any file-backed GOT pages in __DATA.
+    let bss_vmaddr = data_vmaddr + data_filesize;
     let dwarf = has_dwarf.then(|| {
-        dwarf_sections(
-            debug,
-            NativeArchitecture::Aarch64,
-            TEXT_BASE + code_offset,
-            code.len(),
-        )
+        let image = Image {
+            code: TEXT_BASE + code_offset,
+            code_len: code.len(),
+            data: bss_vmaddr,
+        };
+        dwarf_sections(debug, NativeArchitecture::Aarch64, image)
     });
     let dwarf = dwarf.as_ref().map_or(&[][..], |sections| sections);
     let dwarf_bytes = dwarf.iter().map(|(_, bytes)| bytes.len() as u64).sum();
@@ -304,9 +307,7 @@ pub(crate) fn write_executable(
         .collect();
     let linkedit = LinkTables::new(imports, &functions, linkedit_offset);
     let signature_offset = linkedit_offset + linkedit.bytes.len() as u64;
-    // __DATA maps in VM immediately after __TEXT; __LINKEDIT then moves
-    // past __DATA's (page-rounded) vm size.
-    let data_vmaddr = TEXT_BASE + text_filesize;
+    // __LINKEDIT moves past __DATA's (page-rounded) vm size.
     let data_vmsize = align_to(data_filesize + bss_size, PAGE_SIZE);
     let linkedit_vmaddr = if has_data {
         data_vmaddr + data_vmsize
@@ -317,8 +318,7 @@ pub(crate) fn write_executable(
     for fixup in fixups {
         let section_base = match fixup.section {
             FixupSection::Rodata => TEXT_BASE + rodata_offset,
-            // BSS follows any file-backed GOT pages in __DATA.
-            FixupSection::Data => data_vmaddr + data_filesize,
+            FixupSection::Data => bss_vmaddr,
             FixupSection::Imports => {
                 assert!(
                     fixup.data_offset.is_multiple_of(8) && fixup.data_offset / 8 < imports.len()
@@ -461,7 +461,7 @@ pub(crate) fn write_executable(
         out.u64(dwarf_filesize);
         out.u32(0);
         out.u32(0);
-        out.u32(DWARF_SECTIONS);
+        out.u32(DWARF_SECTIONS as u32);
         out.u32(0);
         let mut at = 0;
         for (name, bytes) in dwarf {
@@ -1052,10 +1052,11 @@ mod tests {
             start,
             end: start + 4,
             frame: Frame::Unknown,
+            variables: vec![],
         };
         let debug = DebugInfo {
             functions: vec![function("main", 0), function("area", 4)],
-            lines: vec![],
+            ..DebugInfo::default()
         };
         let image = write_executable(
             vec![0; 8],

@@ -3,17 +3,23 @@
 //! The syntax tree has the span of a whole declaration; which of its tokens
 //! is the name is looked up among the tokens.
 
+use std::collections::{HashMap, HashSet};
+
 use klassic_span::{Diagnostic, SourceFile, Span};
 
-use crate::{Expr, Lexer, Pattern, Token, TokenKind, is_default_name, parse_source};
+use crate::{
+    Expr, Lexer, Pattern, Token, TokenKind, TypeAnnotation, is_default_name, parse_source,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NameKind {
     Variable,
     Parameter,
     Function,
-    /// An extension method, or a method of an instance.
+    /// An extension method.
     Method,
+    /// What an instance has for a method of its class.
+    InstanceMethod,
     Field,
     Record,
     Enum,
@@ -34,12 +40,26 @@ pub struct Name {
     /// Where the name can be used.
     pub scope: Span,
     pub top_level: bool,
+    /// The record or variant of a field, the type an extension method is for
+    /// without its arguments, the class of an instance method.
+    pub owner: Option<String>,
 }
 
 impl Name {
     /// Whether it is written behind a `.`.
-    fn is_member(&self) -> bool {
-        matches!(self.kind, NameKind::Method | NameKind::Field)
+    pub fn is_member(&self) -> bool {
+        matches!(
+            self.kind,
+            NameKind::Method | NameKind::InstanceMethod | NameKind::Field
+        )
+    }
+
+    /// Whether it is used where a type is expected.
+    pub fn is_type(&self) -> bool {
+        matches!(
+            self.kind,
+            NameKind::Record | NameKind::Enum | NameKind::TypeClass
+        )
     }
 }
 
@@ -49,6 +69,34 @@ pub struct ImportedModule {
     pub path: String,
     pub alias: Option<String>,
     pub members: Option<Vec<String>>,
+    /// The names it leaves out, written `name => _`.
+    pub excludes: Vec<String>,
+    pub span: Span,
+}
+
+/// What a word stands for, as far as the grammar tells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Role {
+    Value,
+    Type,
+    /// Behind the `.` of a value or of a module.
+    Member,
+    /// In front of the `=` of an argument, or of the `:` of a field in a
+    /// `record { ... }`.
+    Label(LabelOwner),
+    /// In an `import` or behind `module`.
+    Import,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LabelOwner {
+    /// The argument of a call of what is named here.
+    Call(Span),
+    /// The argument of `#Name(...)`.
+    Record(String),
+    /// A field that belongs to no declaration, or an argument of a function
+    /// without a name.
+    Nothing,
 }
 
 /// A place in the text that is spelled like a name.
@@ -59,12 +107,19 @@ pub struct Word {
     /// The word in front of the `.` in front of this one: `Some(None)` if
     /// there is a `.` behind something else.
     pub behind: Option<Option<String>>,
+    pub role: Role,
 }
 
 pub struct Names {
     pub names: Vec<Name>,
+    /// The header of a module, `module a.b`.
+    pub module: Option<Span>,
     pub imports: Vec<ImportedModule>,
+    /// The names of the file's definitions with `private`.
+    pub private: Vec<String>,
     words: Vec<Word>,
+    /// `case A(x) | B(x)` declares `x` twice: from a later place to the first.
+    alternatives: HashMap<Span, Span>,
 }
 
 /// The names of `source`. Fails if it has a syntax error.
@@ -75,7 +130,12 @@ pub fn names_of(source: &SourceFile) -> Result<Names, Diagnostic> {
     let mut finder = Finder {
         tokens: &tokens,
         names: Vec::new(),
+        module: None,
         imports: Vec::new(),
+        private: Vec::new(),
+        roles: HashMap::new(),
+        arms: HashMap::new(),
+        alternatives: HashMap::new(),
     };
     if let Expr::Block { expressions, .. } = &mut program {
         for expression in expressions {
@@ -84,10 +144,17 @@ pub fn names_of(source: &SourceFile) -> Result<Names, Diagnostic> {
     } else {
         finder.visit(&mut program, everything, true);
     }
+    let mut names = finder.names;
+    // The parser copies what is behind `case A | B`.
+    let mut seen = HashSet::new();
+    names.retain(|name| seen.insert(name.at));
     Ok(Names {
-        names: finder.names,
+        names,
+        module: finder.module,
         imports: finder.imports,
-        words: words_of(&tokens),
+        private: finder.private,
+        words: words_of(&tokens, &finder.roles),
+        alternatives: finder.alternatives,
     })
 }
 
@@ -103,18 +170,28 @@ impl Names {
         &self.words
     }
 
-    /// What `word` refers to in this file.
+    /// What `word` refers to in this file. Of a field or a method the types
+    /// decide which one it is; this goes by the name and may take another one.
     pub fn definition_of(&self, word: &Word) -> Option<&Name> {
-        if let Some(own) = self.names.iter().find(|name| name.at == word.span) {
+        if let Some(own) = self.declared_at(word.span) {
             return Some(own);
         }
+        if let Role::Label(owner) = &word.role {
+            return self.label(owner, &word.text);
+        }
+        let fits = |name: &Name| match word.role {
+            Role::Value => !name.is_member() && !name.is_type(),
+            Role::Type => name.is_type(),
+            Role::Member => name.is_member(),
+            Role::Label(_) | Role::Import => false,
+        };
         self.names
             .iter()
             .filter(|name| {
                 name.name == word.text
-                    && name.is_member() == word.behind.is_some()
                     && name.scope.start <= word.span.start
                     && word.span.end <= name.scope.end
+                    && fits(name)
             })
             // The innermost, and of those the last declared.
             .min_by_key(|name| {
@@ -123,6 +200,50 @@ impl Names {
                     usize::MAX - name.at.start,
                 )
             })
+            .map(|name| self.first_alternative(name))
+    }
+
+    /// The name declared at `at`.
+    pub fn declared_at(&self, at: Span) -> Option<&Name> {
+        let name = self.names.iter().find(|name| name.at == at)?;
+        Some(self.first_alternative(name))
+    }
+
+    fn first_alternative<'a>(&'a self, name: &'a Name) -> &'a Name {
+        self.alternatives
+            .get(&name.at)
+            .and_then(|first| self.names.iter().find(|name| name.at == *first))
+            .unwrap_or(name)
+    }
+
+    /// The parameter or field that an argument written `label = value` is for,
+    /// if what is called is in this file.
+    fn label(&self, owner: &LabelOwner, label: &str) -> Option<&Name> {
+        match owner {
+            LabelOwner::Call(callee) => {
+                let callee = self.words.iter().find(|word| word.span == *callee)?;
+                self.argument_of(self.definition_of(callee)?, label)
+            }
+            LabelOwner::Record(record) => self
+                .names
+                .iter()
+                .find(|name| name.kind == NameKind::Record && name.name == *record)
+                .and_then(|record| self.argument_of(record, label)),
+            LabelOwner::Nothing => None,
+        }
+    }
+
+    /// The parameter of the function `callee`, or the field of the record or
+    /// variant, with the name `label`.
+    pub fn argument_of(&self, callee: &Name, label: &str) -> Option<&Name> {
+        let kind = match callee.kind {
+            NameKind::Function | NameKind::Method => NameKind::Parameter,
+            NameKind::Record | NameKind::Variant => NameKind::Field,
+            _ => return None,
+        };
+        self.names.iter().find(|name| {
+            name.kind == kind && name.name == label && name.declaration == callee.declaration
+        })
     }
 
     /// The names that can be used at `offset` without a `.` in front.
@@ -133,7 +254,7 @@ impl Names {
     }
 }
 
-fn words_of(tokens: &[Token]) -> Vec<Word> {
+fn words_of(tokens: &[Token], roles: &HashMap<Span, Role>) -> Vec<Word> {
     let identifier = |index: usize| match tokens.get(index).map(|token| &token.kind) {
         Some(TokenKind::Identifier(name)) => Some(name.clone()),
         _ => None,
@@ -142,13 +263,34 @@ fn words_of(tokens: &[Token]) -> Vec<Word> {
         .filter_map(|index| {
             let behind_dot =
                 index > 0 && matches!(tokens[index - 1].kind, TokenKind::Dot) && index > 1;
+            let span = tokens[index].span;
+            let behind_hash = index > 0 && matches!(tokens[index - 1].kind, TokenKind::Hash);
+            let role = match roles.get(&span) {
+                Some(role) => role.clone(),
+                None if behind_dot => Role::Member,
+                None if behind_hash => Role::Type,
+                None => Role::Value,
+            };
             Some(Word {
                 text: identifier(index)?,
-                span: tokens[index].span,
+                span,
                 behind: behind_dot.then(|| identifier(index - 2)),
+                role,
             })
         })
         .collect()
+}
+
+/// Whether `text` can name something: it is one word and no keyword.
+pub fn is_name(text: &str) -> bool {
+    let tokens = Lexer::new(&SourceFile::new("", text)).lex();
+    tokens.is_ok_and(|tokens| match tokens.as_slice() {
+        [first, end] => {
+            end.kind == TokenKind::Eof
+                && matches!(&first.kind, TokenKind::Identifier(name) if name == text)
+        }
+        _ => false,
+    })
 }
 
 /// `text`, which may stop anywhere in a program, with what is open closed.
@@ -184,10 +326,45 @@ pub fn close_brackets(text: &str) -> Option<String> {
     Some(closed)
 }
 
+/// Where the brackets that are open at the end of `text` stand, each with the
+/// commas directly inside it. `None` if it stops inside a string or a comment.
+pub fn open_brackets(text: &str) -> Option<Vec<(usize, Vec<usize>)>> {
+    let tokens = Lexer::new(&SourceFile::new("", text)).lex().ok()?;
+    let mut open: Vec<(usize, Vec<usize>)> = Vec::new();
+    for token in &tokens {
+        match token.kind {
+            TokenKind::LParen
+            | TokenKind::LBracket
+            | TokenKind::LBrace
+            | TokenKind::StringStart(_) => open.push((token.span.start, Vec::new())),
+            TokenKind::RParen
+            | TokenKind::RBracket
+            | TokenKind::RBrace
+            | TokenKind::StringEnd(_) => {
+                open.pop();
+            }
+            TokenKind::Comma => {
+                if let Some((_, commas)) = open.last_mut() {
+                    commas.push(token.span.start);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(open)
+}
+
 struct Finder<'a> {
     tokens: &'a [Token],
     names: Vec<Name>,
+    module: Option<Span>,
     imports: Vec<ImportedModule>,
+    private: Vec<String>,
+    /// The words that are neither values nor members.
+    roles: HashMap<Span, Role>,
+    /// The first variable of a name whose arm ends at a place.
+    arms: HashMap<(usize, String), Span>,
+    alternatives: HashMap<Span, Span>,
 }
 
 impl Finder<'_> {
@@ -196,17 +373,54 @@ impl Finder<'_> {
     fn visit(&mut self, expr: &mut Expr, scope: Span, top_level: bool) {
         let span = expr.span();
         let rest = Span::new(span.end.min(scope.end), scope.end);
+        self.mark_types(expr);
         match expr {
+            Expr::ModuleHeader { name, private, .. } => {
+                self.module = (!name.is_empty()).then_some(span);
+                self.private.clone_from(private);
+                self.mark(span, &Role::Import);
+            }
             Expr::Import {
                 path,
                 alias,
                 members,
+                excludes,
                 ..
-            } => self.imports.push(ImportedModule {
-                path: path.clone(),
-                alias: alias.clone(),
-                members: members.clone(),
-            }),
+            } => {
+                self.imports.push(ImportedModule {
+                    path: path.clone(),
+                    alias: alias.clone(),
+                    members: members.clone(),
+                    excludes: excludes.clone(),
+                    span,
+                });
+                self.mark(span, &Role::Import);
+            }
+            Expr::Call {
+                callee, arguments, ..
+            } => {
+                let owner = match callee.as_ref() {
+                    Expr::Identifier { span, .. } => LabelOwner::Call(*span),
+                    Expr::FieldAccess { span, .. } => self
+                        .word_ending_at(span.end)
+                        .map_or(LabelOwner::Nothing, LabelOwner::Call),
+                    _ => LabelOwner::Nothing,
+                };
+                self.labels(arguments, &owner);
+            }
+            Expr::RecordConstructor {
+                name, arguments, ..
+            } => {
+                let owner = LabelOwner::Record(name.clone());
+                self.labels(arguments, &owner);
+            }
+            Expr::RecordLiteral { fields, .. } => {
+                for (name, value) in fields {
+                    if let Some(at) = self.word_before(value.span().start, name) {
+                        self.roles.insert(at, Role::Label(LabelOwner::Nothing));
+                    }
+                }
+            }
             Expr::VarDecl { name, .. } => {
                 self.declare(name, NameKind::Variable, span, rest, top_level);
             }
@@ -229,6 +443,7 @@ impl Finder<'_> {
                 self.declare(name, NameKind::Record, span, scope, top_level);
                 for field in fields {
                     self.declare(&field.name, NameKind::Field, span, scope, false);
+                    self.owned_by(name, field.name.as_str());
                 }
             }
             Expr::EnumDeclaration { name, variants, .. } => {
@@ -243,6 +458,7 @@ impl Finder<'_> {
                     );
                     for (field, _) in &variant.params {
                         self.declare(field, NameKind::Field, variant.span, scope, false);
+                        self.owned_by(&variant.name, field);
                     }
                 }
             }
@@ -257,16 +473,25 @@ impl Finder<'_> {
                 self.declare(name, NameKind::Theorem, span, scope, top_level);
                 self.parameters(params, span);
             }
-            Expr::ExtensionDeclaration { methods, .. } => {
+            Expr::ExtensionDeclaration {
+                methods,
+                receiver_type,
+                ..
+            } => {
+                let owner = type_head(&receiver_type.text);
                 for method in methods {
-                    self.method(method, scope);
+                    self.method(method, NameKind::Method, owner, scope);
                 }
                 return;
             }
-            Expr::InstanceDeclaration { methods, .. } => {
+            Expr::InstanceDeclaration {
+                class_name,
+                methods,
+                ..
+            } => {
                 // The class declares what can be called.
                 for method in methods {
-                    self.method(method, span);
+                    self.method(method, NameKind::InstanceMethod, class_name, span);
                 }
                 return;
             }
@@ -284,8 +509,9 @@ impl Finder<'_> {
         });
     }
 
-    fn method(&mut self, method: &mut Expr, scope: Span) {
+    fn method(&mut self, method: &mut Expr, kind: NameKind, owner: &str, scope: Span) {
         let span = method.span();
+        self.mark_types(method);
         let Expr::DefDecl {
             name, params, body, ..
         } = method
@@ -293,7 +519,8 @@ impl Finder<'_> {
             return;
         };
         if !is_default_name(name) {
-            self.declare(name, NameKind::Method, span, scope, false);
+            self.declare(name, kind, span, scope, false);
+            self.owned_by(owner, name);
             self.parameters(params, span);
         }
         let inner = body.span();
@@ -313,9 +540,131 @@ impl Finder<'_> {
             }
             Pattern::Variable { name, span } => {
                 self.declare(name, NameKind::Variable, *span, arm, false);
+                // The arms of `case A(x) | B(x) => ...` end at the same place,
+                // and no arm inside another one ends with it.
+                let first = *self.arms.entry((arm.end, name.clone())).or_insert(*span);
+                if first != *span {
+                    self.alternatives.insert(*span, first);
+                }
             }
             _ => {}
         }
+    }
+
+    /// The name declared last, `name`, belongs to `owner`.
+    fn owned_by(&mut self, owner: &str, name: &str) {
+        if let Some(last) = self.names.last_mut().filter(|last| last.name == name) {
+            last.owner = Some(owner.to_string());
+        }
+    }
+
+    fn tokens_in(&self, span: Span) -> &[Token] {
+        let tokens = self.tokens;
+        let first = tokens.partition_point(|token| token.span.start < span.start);
+        let end = tokens.partition_point(|token| token.span.end <= span.end);
+        &tokens[first..end.max(first)]
+    }
+
+    /// The words in `span` are of the kind `role`.
+    fn mark(&mut self, span: Span, role: &Role) {
+        for index in 0..self.tokens_in(span).len() {
+            let token = &self.tokens_in(span)[index];
+            if matches!(token.kind, TokenKind::Identifier(_)) {
+                self.roles.insert(token.span, role.clone());
+            }
+        }
+    }
+
+    /// Mark the words of the types that are written on `expr` itself.
+    fn mark_types(&mut self, expr: &mut Expr) {
+        let mut types = Vec::new();
+        expr.for_each_annotation_mut(&mut |annotation: &mut TypeAnnotation| {
+            types.push(annotation.span);
+        });
+        let span = expr.span();
+        match expr {
+            Expr::DefDecl { constraints, .. } => {
+                types.extend(constraints.iter().map(|constraint| constraint.span));
+            }
+            // `instance Show<List<'a>> where Show<'a> {`
+            Expr::InstanceDeclaration { .. } => types.extend(self.before_brace(span)),
+            _ => {}
+        }
+        match expr {
+            Expr::DefDecl { type_params, .. }
+            | Expr::RecordDeclaration { type_params, .. }
+            | Expr::EnumDeclaration { type_params, .. }
+            | Expr::TypeClassDeclaration { type_params, .. }
+            | Expr::ExtensionDeclaration { type_params, .. }
+                if !type_params.is_empty() =>
+            {
+                types.extend(self.angle_brackets(span));
+            }
+            _ => {}
+        }
+        for span in types {
+            self.mark(span, &Role::Type);
+        }
+    }
+
+    fn before_brace(&self, span: Span) -> Option<Span> {
+        let brace = self
+            .tokens_in(span)
+            .iter()
+            .find(|token| token.kind == TokenKind::LBrace)?;
+        Some(Span::new(span.start, brace.span.start))
+    }
+
+    /// The first `<...>` in `span`.
+    fn angle_brackets(&self, span: Span) -> Option<Span> {
+        let mut start = None;
+        let mut depth = 0usize;
+        for token in self.tokens_in(span) {
+            match token.kind {
+                TokenKind::Less => {
+                    start.get_or_insert(token.span.start);
+                    depth += 1;
+                }
+                TokenKind::Greater => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(Span::new(start?, token.span.end));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Mark the names in front of the arguments of a call.
+    fn labels(&mut self, arguments: &[Expr], owner: &LabelOwner) {
+        for argument in arguments {
+            if let Expr::NamedArgument { name, value, .. } = argument
+                && let Some(at) = self.word_before(value.span().start, name)
+            {
+                self.roles.insert(at, Role::Label(owner.clone()));
+            }
+        }
+    }
+
+    /// The last word `name` in front of `end`.
+    fn word_before(&self, end: usize, name: &str) -> Option<Span> {
+        let tokens = self.tokens;
+        let end = tokens.partition_point(|token| token.span.end <= end);
+        tokens[..end]
+            .iter()
+            .rev()
+            .find(|token| matches!(&token.kind, TokenKind::Identifier(text) if text == name))
+            .map(|token| token.span)
+    }
+
+    fn word_ending_at(&self, end: usize) -> Option<Span> {
+        let at = self.tokens.partition_point(|token| token.span.end < end);
+        self.tokens
+            .get(at)
+            .filter(|token| token.span.end == end)
+            .map(|token| token.span)
     }
 
     fn declare(
@@ -338,6 +687,7 @@ impl Finder<'_> {
                 declaration,
                 scope,
                 top_level,
+                owner: None,
             });
         }
     }
@@ -375,16 +725,27 @@ impl Finder<'_> {
     }
 }
 
+/// `List` for `List<Int>`, and the name of a number type for its alias.
+fn type_head(annotation: &str) -> &str {
+    let text = annotation.trim().trim_start_matches('#');
+    let end = text
+        .find(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
 #[cfg(test)]
 mod tests {
     use klassic_span::SourceFile;
 
     use super::names_of;
 
-    /// For the name at `|`, the line and column of its declaration.
+    /// For the name at `|`, or at `^` if there is one, the line and column of
+    /// its declaration.
     fn declared_at(marked: &str) -> Option<(usize, usize)> {
-        let offset = marked.find('|').expect("a mark");
-        let source = SourceFile::new("test.kl", marked.replacen('|', "", 1));
+        let mark = if marked.contains('^') { '^' } else { '|' };
+        let offset = marked.find(mark).expect("a mark");
+        let source = SourceFile::new("test.kl", marked.replacen(mark, "", 1));
         let names = names_of(&source).expect("a program without mistakes");
         let word = names.word_at(offset).expect("a name");
         names
@@ -422,11 +783,40 @@ mod tests {
                 (1, 29),
             ),
             ("def f(p: |P) = 1\nrecord P { x: Int }", (2, 8)),
+            // Types, values and labels do not mix.
+            ("record P { x: Int }\ndef f(P: Int, q: |P) = P", (1, 8)),
+            ("record P { x: Int }\ndef f(P: Int, q: P) = |P", (2, 7)),
+            (
+                "def f(y: Int, x: Int) = x\nval x = 1\nf(|x = 2, y = x)",
+                (1, 15),
+            ),
+            (
+                "def f(y: Int, x: Int) = x\nval x = 1\nf(y = |x, x = 2)",
+                (2, 5),
+            ),
+            ("record P { x: Int }\nval x = 1\n#P(|x = x)", (1, 12)),
+            ("enum T { case A(v: Int) }\nA(|v = 1)", (1, 17)),
+            (
+                "extension (this: Int) { def up(n: Int) = n }\n1.up(|n = 2)",
+                (1, 32),
+            ),
+            (
+                "enum T { case A(v: Int); case B(v: Int) }\nA(1) match { case A(w) | B(w) => ^w }",
+                (2, 21),
+            ),
+            (
+                "enum T { case A(v: Int); case B(v: Int) }\nA(1) match { case A(w) | B(^w) => w }",
+                (2, 21),
+            ),
         ] {
             assert_eq!(declared_at(marked), Some(expected), "{marked}");
         }
         assert_eq!(declared_at("val a = 1\nfoo.|a"), None);
         assert_eq!(declared_at("{ val a = 1; a }\n|a"), None);
+        assert_eq!(declared_at("val x = 1\nrecord { |x: x }"), None);
+        assert_eq!(declared_at("def f<a>(a: |a) = a"), None);
+        assert_eq!(declared_at("def f<|a>(a: a) = a"), None);
+        assert_eq!(declared_at("val list = 1\nimport std.|list"), None);
     }
 
     #[test]

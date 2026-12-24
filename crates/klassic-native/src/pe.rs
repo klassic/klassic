@@ -23,7 +23,7 @@
 //! `_start`.
 
 use super::{ImportSymbol, NativeArchitecture, ObjectFile, RelocKind, RelocTarget};
-use crate::debug_info::{DebugInfo, dwarf_sections};
+use crate::debug_info::{DWARF_SECTIONS, DebugInfo, Image, dwarf_sections};
 
 const IMAGE_BASE: u64 = 0x1_4000_0000;
 const SECTION_ALIGNMENT: u64 = 0x1000;
@@ -179,14 +179,9 @@ pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec
         .foreign
         .iter()
         .any(|(library, _)| library.eq_ignore_ascii_case("comctl32.dll"));
-    let dwarf = (!debug.is_empty()).then(|| {
-        let address = IMAGE_BASE + SECTION_ALIGNMENT;
-        let code_len = object.text.len();
-        dwarf_sections(debug, NativeArchitecture::X86_64, address, code_len)
-    });
-    let dwarf = dwarf.as_ref().map_or(&[][..], |sections| sections);
+    let dwarf_count = if debug.is_empty() { 0 } else { DWARF_SECTIONS };
     // .text, .rdata, .data and .rsrc.
-    let section_count: u16 = 4 + dwarf.len() as u16;
+    let section_count: u16 = 4 + dwarf_count as u16;
     let section_headers_size = SECTION_HEADER_SIZE * u64::from(section_count);
     let headers_end = DOS_HEADER_SIZE
         + PE_SIGNATURE_SIZE
@@ -292,6 +287,15 @@ pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec
         strings.push(0);
         at as u32
     };
+    let dwarf = (!debug.is_empty()).then(|| {
+        let image = Image {
+            code: IMAGE_BASE + text_rva,
+            code_len: object.text.len(),
+            data: IMAGE_BASE + data_rva,
+        };
+        dwarf_sections(debug, NativeArchitecture::X86_64, image)
+    });
+    let dwarf = dwarf.as_ref().map_or(&[][..], |sections| sections);
     let mut dwarf_headers = Vec::new();
     for (name, bytes) in dwarf {
         let name = long_name(format!(".{name}"));

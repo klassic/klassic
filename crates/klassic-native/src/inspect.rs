@@ -2,11 +2,11 @@
 //! in it. Positions are offsets in the text the editor has.
 
 use klassic_span::{Diagnostic, Severity, Span};
-use klassic_types::{ProgramNotes, TypeNote, program_notes};
+use klassic_types::{ProgramNotes, Receiver, TypeNote, arrange_calls_up_to_error, program_notes};
 
 use crate::{
-    NativeCompileError, NativeCompilerConfig, NativeTarget, UserModuleSource, bundle,
-    compile_internal, resolve_program,
+    NativeCompileError, NativeCompilerConfig, NativeTarget, UserModuleSource, arguments, bundle,
+    compile_internal, resolve_names,
 };
 
 /// An error or a warning.
@@ -71,10 +71,16 @@ pub fn notes_for(
     let (source, mut view) = bundle("", prelude_text, user_text, user_modules);
     let offset = view.prelude_byte_offset;
     let target = NativeTarget::host().unwrap_or(NativeTarget::LinuxX86_64);
-    let Ok(expr) = resolve_program(&source, &mut view, user_modules, target, &mut Vec::new())
-    else {
+    let Ok(expr) = resolve_names(&source, &mut view, user_modules, target, &mut Vec::new()) else {
         return ProgramNotes::default();
     };
+    // A program that is being written has mistakes; what is in front of them
+    // is of use.
+    let mut expr = match arguments::arrange_arguments(expr.clone()) {
+        Ok(arranged) => arranged,
+        Err(_) => expr,
+    };
+    let _ = arrange_calls_up_to_error(&mut expr);
     let notes = program_notes(&expr, members_at.map(|at| at + offset));
     ProgramNotes {
         types: notes
@@ -87,5 +93,14 @@ pub fn notes_for(
             })
             .collect(),
         members: notes.members,
+        receivers: notes
+            .receivers
+            .into_iter()
+            .filter(|receiver| receiver.end > offset && receiver.end <= source.text().len())
+            .map(|receiver| Receiver {
+                end: receiver.end - offset,
+                ty: receiver.ty,
+            })
+            .collect(),
     }
 }

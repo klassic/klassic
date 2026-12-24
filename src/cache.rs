@@ -181,6 +181,20 @@ fn usual_directory() -> Option<PathBuf> {
     Some(caches.join("klassic"))
 }
 
+/// A file that other programs read and `klassic` has inside, kept by the
+/// version of the compiler. It is written if it is not there.
+pub fn file(name: impl AsRef<Path>, content: &str) -> Option<PathBuf> {
+    let file = usual_directory()?
+        .join(env!("CARGO_PKG_VERSION"))
+        .join(name);
+    if fs::read_to_string(&file).is_ok_and(|text| text == content) {
+        return Some(file);
+    }
+    create_private_directory(file.parent()?).ok()?;
+    fs::write(&file, content).ok()?;
+    Some(file)
+}
+
 /// Others must not be able to put programs there that this user then runs.
 fn create_private_directory(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();

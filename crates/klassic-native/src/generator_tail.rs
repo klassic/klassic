@@ -13,6 +13,7 @@ use klassic_span::collections::HashSet;
 
 use klassic_syntax::{ExitKind, Expr};
 
+use super::generator_trace::CallKind;
 use super::{ARG_REGS, Emitter, ValueType};
 use crate::machine::{BranchKind, Label, Machine};
 
@@ -179,6 +180,7 @@ impl<M: Machine> Emitter<M> {
         if rooted.len() > ARG_REGS.len() || self.tail.ret != Some(ret) {
             return false;
         }
+        self.emit_look(CallKind::Look);
         for (register, rooted) in ARG_REGS.iter().zip(rooted).rev() {
             if *rooted {
                 self.pop_rooted(*register);

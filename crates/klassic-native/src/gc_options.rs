@@ -28,6 +28,8 @@ pub(crate) struct GcOptions {
     pub discard_retired: bool,
     /// `--gc-large-pages` (Linux).
     pub large_pages: GcLargePages,
+    /// `klassic profile`: one more thread that says when time has passed.
+    pub clock: bool,
     /// The generational heap's layout (`--gc-hard-max`, `--gc-soft-max`).
     pub geometry: HeapGeometry,
 }
@@ -45,6 +47,7 @@ impl GcOptions {
             poison: config.gc_poison,
             discard_retired: config.gc_discard_retired,
             large_pages: config.gc_large_pages,
+            clock: false,
             geometry: HeapGeometry::for_config(config)?,
         })
     }

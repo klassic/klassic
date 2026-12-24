@@ -2,24 +2,27 @@
 //! output. It answers from the same parser, checker and formatter that
 //! `klassic build` and `klassic fmt` use.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-use klassic_native::{NativeCompilerConfig, UserModuleSource, find_problems, notes_for};
+use klassic_native::{NativeCompilerConfig, Problem, UserModuleSource, find_problems, notes_for};
 use klassic_runtime::STDLIB_MODULES;
 use klassic_span::{Severity, SourceFile, Span};
 use klassic_syntax::format::format_source;
-use klassic_syntax::names::{Name, NameKind, Names, Word, close_brackets, names_of};
+use klassic_syntax::names::{Name, NameKind, Names, Role, Word, close_brackets, names_of};
 use klassic_types::{TypeNote, builtin_names};
 
+use crate::cache;
 use crate::doc::comment_above;
 use crate::json::Json;
-use crate::modules::find_modules;
-use crate::{STDLIB_PRELUDE, find_user_modules, strip_shebang};
+use crate::modules::find_modules_with;
+use crate::quick_fixes::{fixes, import_edit, modules as importable_modules};
+use crate::workspace::{Declared, FileKey, Library, Meaning, Workspace, real_path};
+use crate::{STDLIB_PRELUDE, strip_shebang};
 
 /// How long the editor has to be quiet before the text is checked.
 const QUIET: Duration = Duration::from_millis(150);
@@ -72,6 +75,10 @@ pub fn serve(config: NativeCompilerConfig) -> Result<(), u8> {
     Server {
         config,
         documents: BTreeMap::new(),
+        texts: BTreeMap::new(),
+        roots: Vec::new(),
+        written_roots: HashMap::new(),
+        library: Library::default(),
         stopping: false,
     }
     .run(&messages)
@@ -79,7 +86,7 @@ pub fn serve(config: NativeCompilerConfig) -> Result<(), u8> {
 
 /// The next message, or `None` at the end of the input. What is not JSON is
 /// passed over.
-fn read_message(input: &mut impl BufRead) -> Option<Json> {
+pub fn read_message(input: &mut impl BufRead) -> Option<Json> {
     loop {
         let mut length = None;
         loop {
@@ -111,12 +118,16 @@ fn read_message(input: &mut impl BufRead) -> Option<Json> {
     }
 }
 
-fn send(message: &Json) {
-    let body = message.to_string();
+pub fn send(message: &Json) {
     let mut output = io::stdout().lock();
     // An editor that is gone also closed the input, which ends the server.
-    let _ = write!(output, "Content-Length: {}\r\n\r\n{body}", body.len());
+    let _ = write_message(&mut output, message);
     let _ = output.flush();
+}
+
+pub fn write_message(output: &mut impl Write, message: &Json) -> io::Result<()> {
+    let body = message.to_string();
+    write!(output, "Content-Length: {}\r\n\r\n{body}", body.len())
 }
 
 struct Document {
@@ -124,15 +135,21 @@ struct Document {
     path: PathBuf,
     /// Whether it has to be checked again.
     changed: bool,
+    /// What the last check found.
+    problems: Vec<Problem>,
 }
+
+/// The texts of the open files, by their paths without links.
+type Texts = BTreeMap<PathBuf, String>;
 
 impl Document {
     fn new(uri: &str, text: String) -> Self {
-        let path = path_of(uri);
+        let path = real_path(&path_of(uri));
         Self {
             source: SourceFile::new(path.display().to_string(), strip_shebang(text)),
             path,
             changed: true,
+            problems: Vec::new(),
         }
     }
 
@@ -140,14 +157,25 @@ impl Document {
         self.source.text()
     }
 
-    fn modules(&self) -> Vec<UserModuleSource> {
-        find_user_modules(&self.path, self.text()).unwrap_or_default()
+    /// The modules it imports, as they are in the editor.
+    fn find_modules(&self, texts: &Texts) -> Result<Vec<UserModuleSource>, String> {
+        let changed = |file: &Path| texts.get(&real_path(file)).cloned();
+        let found = find_modules_with(&self.path, self.text(), &changed)?;
+        Ok(found.into_iter().map(|found| found.module).collect())
+    }
+
+    fn modules(&self, texts: &Texts) -> Vec<UserModuleSource> {
+        self.find_modules(texts).unwrap_or_default()
     }
 
     /// The offset of the position in the parameters of a request.
     fn offset(&self, params: &Json) -> Option<usize> {
-        let line = params.at(&["position", "line"]).as_index()?;
-        let units = params.at(&["position", "character"]).as_index()?;
+        self.offset_at(params.at(&["position"]))
+    }
+
+    fn offset_at(&self, position: &Json) -> Option<usize> {
+        let line = position.at(&["line"]).as_index()?;
+        let units = position.at(&["character"]).as_index()?;
         let mut offset = 0;
         for (index, text) in self.text().split_inclusive('\n').enumerate() {
             if index == line {
@@ -238,19 +266,54 @@ fn uri_of(path: &Path) -> String {
     uri
 }
 
-/// A name declared in an imported module.
-struct Imported {
-    source: SourceFile,
-    name: Name,
-    /// `None` for a module of the standard library.
-    file: Option<PathBuf>,
-}
-
 struct Server {
     config: NativeCompilerConfig,
     documents: BTreeMap<String, Document>,
+    texts: Texts,
+    /// The folders that the editor has open.
+    roots: Vec<PathBuf>,
+    /// What the editor calls each of `roots`: a path through a link, or a
+    /// short name of Windows, is another one than the folder's own.
+    written_roots: HashMap<PathBuf, PathBuf>,
+    library: Library,
     stopping: bool,
 }
+
+/// What a request is answered with.
+struct Context<'a> {
+    config: NativeCompilerConfig,
+    documents: &'a BTreeMap<String, Document>,
+    texts: &'a Texts,
+    written_roots: &'a HashMap<PathBuf, PathBuf>,
+    workspace: Workspace<'a>,
+}
+
+impl Context<'_> {
+    /// The name the editor has for a file. One of the standard library is
+    /// written where an editor can open it.
+    fn uri(&self, file: &FileKey) -> Option<String> {
+        match file {
+            FileKey::Disk(path) => {
+                let open = self
+                    .documents
+                    .iter()
+                    .find(|(_, document)| document.path == *path);
+                if let Some((uri, _)) = open {
+                    return Some(uri.clone());
+                }
+                let written = path.ancestors().find_map(|root| {
+                    let written = self.written_roots.get(root)?;
+                    Some(written.join(path.strip_prefix(root).ok()?))
+                });
+                Some(uri_of(written.as_ref().unwrap_or(path)))
+            }
+            FileKey::Library(module) => library_file(module).map(|path| uri_of(&path)),
+        }
+    }
+}
+
+/// An answer, or why there is none.
+type Answer = Result<Option<Json>, String>;
 
 impl Server {
     fn run(&mut self, messages: &Receiver<Json>) -> Result<(), u8> {
@@ -281,7 +344,8 @@ impl Server {
             // A bug in the compiler must not take the editor's server down.
             let answer = catch_unwind(AssertUnwindSafe(|| self.answer(method, params)));
             let outcome = match answer {
-                Ok(Some(result)) => ("result", result),
+                Ok(Some(Ok(result))) => ("result", result.unwrap_or(Json::Null)),
+                Ok(Some(Err(message))) => ("error", failure(-32803, &message)),
                 Ok(None) => ("error", failure(-32601, "method not supported")),
                 Err(_) => ("error", failure(-32603, "the compiler failed")),
             };
@@ -293,15 +357,58 @@ impl Server {
         }
     }
 
+    fn opened(&mut self, uri: &str, text: &str) {
+        let document = Document::new(uri, text.to_string());
+        // The files that may import it.
+        let header = document.text().trim_start();
+        if let Some(module) = header
+            .strip_prefix("module ")
+            .and_then(|rest| rest.split_whitespace().next())
+        {
+            for other in self.documents.values_mut() {
+                other.changed |= other.text().contains(module);
+            }
+        }
+        self.texts
+            .insert(document.path.clone(), document.text().to_string());
+        self.documents.insert(uri.to_string(), document);
+    }
+
+    fn change_folders(&mut self, folders: &Json, is_added: bool) {
+        let Json::Array(folders) = folders else {
+            return;
+        };
+        for folder in folders {
+            if let Some(uri) = folder.at(&["uri"]).as_str() {
+                let written = path_of(uri);
+                let path = real_path(&written);
+                self.roots.retain(|known| *known != path);
+                if is_added {
+                    self.add_folder(written);
+                }
+            }
+        }
+    }
+
+    fn add_folder(&mut self, written: PathBuf) {
+        let path = real_path(&written);
+        self.roots.push(path.clone());
+        self.written_roots.insert(path, written);
+    }
+
     fn notified(&mut self, method: &str, params: &Json) {
+        if method == "workspace/didChangeWorkspaceFolders" {
+            self.change_folders(params.at(&["event", "removed"]), false);
+            self.change_folders(params.at(&["event", "added"]), true);
+            return;
+        }
         let Some(uri) = params.at(&["textDocument", "uri"]).as_str() else {
             return;
         };
         match method {
             "textDocument/didOpen" => {
                 if let Some(text) = params.at(&["textDocument", "text"]).as_str() {
-                    self.documents
-                        .insert(uri.to_string(), Document::new(uri, text.to_string()));
+                    self.opened(uri, text);
                 }
             }
             "textDocument/didChange" => {
@@ -309,8 +416,7 @@ impl Server {
                 if let Json::Array(changes) = params.at(&["contentChanges"])
                     && let Some(text) = changes.last().and_then(|last| last.at(&["text"]).as_str())
                 {
-                    self.documents
-                        .insert(uri.to_string(), Document::new(uri, text.to_string()));
+                    self.opened(uri, text);
                 }
             }
             "textDocument/didSave" => {
@@ -320,7 +426,9 @@ impl Server {
                 }
             }
             "textDocument/didClose" => {
-                self.documents.remove(uri);
+                if let Some(document) = self.documents.remove(uri) {
+                    self.texts.remove(&document.path);
+                }
                 publish(uri, Vec::new());
             }
             _ => {}
@@ -338,37 +446,88 @@ impl Server {
         };
         document.changed = false;
         let config = self.config;
-        let found = catch_unwind(AssertUnwindSafe(|| problems(document, config)));
-        publish(uri, found.unwrap_or_default());
+        let texts = &self.texts;
+        let found = catch_unwind(AssertUnwindSafe(|| problems(document, texts, config)));
+        document.problems = found.unwrap_or_default();
+        let shown = document.problems.iter();
+        publish(
+            uri,
+            shown.map(|problem| diagnostic(document, problem)).collect(),
+        );
     }
 
-    /// The result of a request, or `None` if there is no such request.
-    fn answer(&mut self, method: &str, params: &Json) -> Option<Json> {
+    /// The answer to a request, or `None` if there is no such request.
+    fn answer(&mut self, method: &str, params: &Json) -> Option<Answer> {
         match method {
-            "initialize" => return Some(capabilities()),
+            "initialize" => {
+                self.change_folders(params.at(&["workspaceFolders"]), true);
+                if self.roots.is_empty()
+                    && let Some(root) = params.at(&["rootUri"]).as_str()
+                {
+                    self.add_folder(path_of(root));
+                }
+                return Some(Ok(Some(capabilities())));
+            }
             "shutdown" => {
                 self.stopping = true;
-                return Some(Json::Null);
+                return Some(Ok(None));
             }
-            "textDocument/formatting"
-            | "textDocument/documentSymbol"
-            | "textDocument/hover"
-            | "textDocument/definition"
-            | "textDocument/completion" => {}
-            _ => return None,
+            _ => {}
         }
-        let document = params
-            .at(&["textDocument", "uri"])
-            .as_str()
-            .and_then(|uri| self.documents.get(uri));
-        let answer = document.and_then(|document| match method {
-            "textDocument/formatting" => formatting(document),
-            "textDocument/documentSymbol" => symbols(document),
-            "textDocument/hover" => hover(document, document.offset(params)?),
-            "textDocument/definition" => definition(document, document.offset(params)?),
-            _ => completion(document, document.offset(params)?),
-        });
-        Some(answer.unwrap_or(Json::Null))
+        // What to fix is only known for the text that was checked.
+        let uri = params.at(&["textDocument", "uri"]).as_str().unwrap_or("");
+        if method == "textDocument/codeAction"
+            && let Some(document) = self.documents.get_mut(uri)
+            && document.changed
+        {
+            document.problems = problems(document, &self.texts, self.config);
+        }
+        let context = Context {
+            config: self.config,
+            documents: &self.documents,
+            texts: &self.texts,
+            written_roots: &self.written_roots,
+            workspace: Workspace::new(&self.texts, &self.roots, &self.library),
+        };
+        if method == "workspace/symbol" {
+            let query = params.at(&["query"]).as_str().unwrap_or("");
+            return Some(Ok(Some(all_symbols(&context, query))));
+        }
+        let handler: fn(&Context, &Document, &Json) -> Answer = match method {
+            "textDocument/formatting" => |_, document, _| Ok(formatting(document)),
+            "textDocument/documentSymbol" => |_, document, _| Ok(symbols(document)),
+            "textDocument/hover" => {
+                |context, document, params| Ok(hover(context, document, params))
+            }
+            "textDocument/definition" => {
+                |context, document, params| Ok(definition(context, document, params))
+            }
+            "textDocument/completion" => {
+                |context, document, params| Ok(completion(context, document, params))
+            }
+            "textDocument/references" => {
+                |context, document, params| Ok(references(context, document, params))
+            }
+            "textDocument/documentHighlight" => {
+                |context, document, params| Ok(highlights(context, document, params))
+            }
+            "textDocument/prepareRename" => prepare_rename,
+            "textDocument/rename" => rename,
+            "textDocument/signatureHelp" => {
+                |context, document, params| Ok(signature(context, document, params))
+            }
+            "textDocument/codeAction" => {
+                |context, document, params| Ok(code_actions(context, document, params))
+            }
+            "textDocument/inlayHint" => {
+                |context, document, params| Ok(inlay_hints(context, document, params))
+            }
+            _ => return None,
+        };
+        Some(match self.documents.get(uri) {
+            Some(document) => handler(&context, document, params),
+            None => Ok(None),
+        })
     }
 }
 
@@ -394,6 +553,35 @@ fn capabilities() -> Json {
                 ),
                 ("hoverProvider", true.into()),
                 ("definitionProvider", true.into()),
+                ("referencesProvider", true.into()),
+                ("documentHighlightProvider", true.into()),
+                (
+                    "renameProvider",
+                    Json::object([("prepareProvider", true.into())]),
+                ),
+                (
+                    "signatureHelpProvider",
+                    Json::object([(
+                        "triggerCharacters",
+                        Json::Array(vec!["(".into(), ",".into()]),
+                    )]),
+                ),
+                (
+                    "codeActionProvider",
+                    Json::object([("codeActionKinds", Json::Array(vec!["quickfix".into()]))]),
+                ),
+                ("inlayHintProvider", true.into()),
+                ("workspaceSymbolProvider", true.into()),
+                (
+                    "workspace",
+                    Json::object([(
+                        "workspaceFolders",
+                        Json::object([
+                            ("supported", true.into()),
+                            ("changeNotifications", true.into()),
+                        ]),
+                    )]),
+                ),
                 ("documentSymbolProvider", true.into()),
                 ("documentFormattingProvider", true.into()),
                 (
@@ -426,51 +614,66 @@ fn publish(uri: &str, diagnostics: Vec<Json>) {
     ]));
 }
 
-fn problems(document: &Document, config: NativeCompilerConfig) -> Vec<Json> {
-    let source = &document.source;
-    let report = |span: Span, severity: usize, message: String| {
-        // Underlining a whole function says less than its first line.
-        let text = &source.text()[span.start..span.end];
-        let line = text.find('\n').unwrap_or(text.len());
-        let shown = text[..line].trim_end_matches('\r').len();
-        Json::object([
-            (
-                "range",
-                range(source, Span::new(span.start, span.start + shown)),
-            ),
-            ("severity", severity.into()),
-            ("source", "klassic".into()),
-            ("message", message.into()),
-        ])
-    };
-    let modules = match find_user_modules(&document.path, document.text()) {
+/// What a build of the document would complain about. A problem in a module is
+/// put at the import, since the module's file may not be open.
+fn problems(document: &Document, texts: &Texts, config: NativeCompilerConfig) -> Vec<Problem> {
+    let modules = match document.find_modules(texts) {
         Ok(modules) => modules,
-        Err(message) => return vec![report(Span::new(0, 0), 1, message)],
+        Err(message) => {
+            return vec![Problem {
+                module: None,
+                span: Span::new(0, 0),
+                severity: Severity::Error,
+                message,
+            }];
+        }
     };
-    find_problems(
-        source.name(),
+    let mut found = find_problems(
+        document.source.name(),
         STDLIB_PRELUDE,
         document.text(),
         &modules,
         config,
-    )
-    .into_iter()
-    .map(|problem| {
-        let severity = match problem.severity {
-            Severity::Error => 1,
-            Severity::Warning => 2,
-        };
-        match problem.module {
-            None => report(problem.span, severity, problem.message),
-            // Shown at the import, the module's file may not be open.
-            Some(module) => report(
-                import_of(document.text(), &module),
-                severity,
-                format!("in `{module}`: {}", problem.message),
-            ),
+    );
+    for problem in &mut found {
+        if let Some(module) = &problem.module {
+            problem.span = import_of(document.text(), module);
+            problem.message = format!("in `{module}`: {}", problem.message);
         }
-    })
-    .collect()
+    }
+    found
+}
+
+fn diagnostic(document: &Document, problem: &Problem) -> Json {
+    let source = &document.source;
+    let span = problem.span;
+    // Underlining a whole function says less than its first line.
+    let text = &source.text()[span.start..span.end];
+    let line = text.find('\n').unwrap_or(text.len());
+    let shown = text[..line].trim_end_matches('\r').len();
+    let severity: usize = match problem.severity {
+        Severity::Error => 1,
+        Severity::Warning => 2,
+    };
+    let shown = range(source, Span::new(span.start, span.start + shown));
+    let mut members = vec![
+        ("range".to_string(), shown),
+        ("severity".to_string(), severity.into()),
+        ("source".to_string(), "klassic".into()),
+        ("message".to_string(), problem.message.as_str().into()),
+    ];
+    // Editors show what nothing uses in grey and what is deprecated struck out.
+    let tag = if problem.message.starts_with("nothing uses")
+        || problem.message.contains("never reached")
+    {
+        Some(1usize)
+    } else {
+        problem.message.contains("is deprecated").then_some(2)
+    };
+    if let Some(tag) = tag {
+        members.push(("tags".to_string(), vec![tag.into()].into()));
+    }
+    Json::Object(members)
 }
 
 /// The line that imports `module`, or the first one.
@@ -516,26 +719,31 @@ fn formatting(document: &Document) -> Option<Json> {
     )
 }
 
+fn symbol_kind(kind: NameKind) -> usize {
+    match kind {
+        NameKind::Method | NameKind::InstanceMethod => 6,
+        NameKind::Field => 8,
+        NameKind::Enum => 10,
+        NameKind::TypeClass => 11,
+        NameKind::Function | NameKind::Theorem => 12,
+        NameKind::Variable | NameKind::Parameter => 13,
+        NameKind::Variant => 22,
+        NameKind::Record => 23,
+    }
+}
+
 fn symbols(document: &Document) -> Option<Json> {
     let names = names_of(&document.source).ok()?;
     let symbols = names
         .names
         .iter()
-        .filter(|name| name.top_level || name.kind == NameKind::Method)
+        .filter(|name| {
+            name.top_level || matches!(name.kind, NameKind::Method | NameKind::InstanceMethod)
+        })
         .map(|name| {
-            let kind: usize = match name.kind {
-                NameKind::Method => 6,
-                NameKind::Field => 8,
-                NameKind::Enum => 10,
-                NameKind::TypeClass => 11,
-                NameKind::Function | NameKind::Theorem => 12,
-                NameKind::Variable | NameKind::Parameter => 13,
-                NameKind::Variant => 22,
-                NameKind::Record => 23,
-            };
             Json::object([
                 ("name", name.name.as_str().into()),
-                ("kind", kind.into()),
+                ("kind", symbol_kind(name.kind).into()),
                 ("range", range(&document.source, name.declaration)),
                 ("selectionRange", range(&document.source, name.at)),
             ])
@@ -544,57 +752,112 @@ fn symbols(document: &Document) -> Option<Json> {
     Some(symbols.into())
 }
 
-fn hover(document: &Document, offset: usize) -> Option<Json> {
+/// The word at the place that a request is about, and what it means.
+fn word_at(context: &Context, document: &Document, params: &Json) -> Option<(Word, Meaning)> {
+    let unit = context.workspace.unit(&document.path)?;
+    let word = unit.names.word_at(document.offset(params)?)?.clone();
+    let meaning = context.workspace.meaning(&unit, &word);
+    Some((word, meaning))
+}
+
+fn declaration_at(context: &Context, document: &Document, params: &Json) -> Option<Declared> {
+    match word_at(context, document, params)?.1 {
+        Meaning::Declared(declared) => Some(declared),
+        Meaning::Open | Meaning::Nothing => None,
+    }
+}
+
+fn is_function(kind: NameKind) -> bool {
+    matches!(
+        kind,
+        NameKind::Function | NameKind::Method | NameKind::InstanceMethod
+    )
+}
+
+fn hover(context: &Context, document: &Document, params: &Json) -> Option<Json> {
+    let (word, meaning) = word_at(context, document, params)?;
     let names = names_of(&document.source).ok()?;
-    let word = names.word_at(offset)?;
-    let own = names.definition_of(word);
-    let modules = document.modules();
-    let imported = match own {
-        Some(_) => None,
-        None => imported_name(document, &names, word, &modules),
+    let declared = match &meaning {
+        Meaning::Declared(declared) => Some(declared),
+        Meaning::Open | Meaning::Nothing => None,
     };
+    let modules = document.modules(context.texts);
     let notes = notes_for(STDLIB_PRELUDE, document.text(), &modules, None).types;
-    let mut shown = match own.or(imported.as_ref().map(|imported| &imported.name)) {
-        Some(name)
-            if matches!(
-                name.kind,
-                NameKind::Record
-                    | NameKind::Enum
-                    | NameKind::Variant
-                    | NameKind::TypeClass
-                    | NameKind::Theorem
-            ) =>
+    let mut shown = match declared {
+        Some(declared)
+            if declared.name.is_type()
+                || matches!(declared.name.kind, NameKind::Variant | NameKind::Theorem) =>
         {
-            let source = imported
-                .as_ref()
-                .map_or(&document.source, |imported| &imported.source);
-            code(&source.text()[name.declaration.start..name.declaration.end])
+            let place = declared.name.declaration;
+            code(&declared.unit.source.text()[place.start..place.end])
         }
-        name => {
-            let ty = type_of(&names, word, own, &notes)?;
-            let keyword = match name.map(|name| name.kind) {
-                Some(NameKind::Function | NameKind::Method) => "def ",
-                _ => "",
+        _ => {
+            let own = names.definition_of(&word);
+            let ty = type_of(&names, &word, own, &notes);
+            let keyword = if declared.is_some_and(|declared| is_function(declared.name.kind)) {
+                "def "
+            } else {
+                ""
             };
-            code(&format!("{keyword}{}: {ty}", word.text))
+            match (ty, declared) {
+                (Some(ty), _) => code(&format!("{keyword}{}: {ty}", word.text)),
+                (None, Some(declared)) => code(&heading(declared)),
+                (None, None) => return None,
+            }
         }
     };
-    let comment = match (own, &imported) {
-        (Some(name), _) => comment_of(document.text(), name),
-        (None, Some(imported)) => comment_of(imported.source.text(), &imported.name),
-        _ => String::new(),
-    };
-    if !comment.is_empty() {
-        shown.push_str("\n\n");
-        shown.push_str(&comment);
+    if let Some(declared) = declared {
+        let comment = comment_of(declared.unit.source.text(), &declared.name);
+        if !comment.is_empty() {
+            shown.push_str("\n\n");
+            shown.push_str(&comment);
+        }
     }
     Some(Json::object([
-        (
-            "contents",
-            Json::object([("kind", "markdown".into()), ("value", shown.into())]),
-        ),
+        ("contents", markdown(shown)),
         ("range", range(&document.source, word.span)),
     ]))
+}
+
+fn markdown(text: String) -> Json {
+    Json::object([("kind", "markdown".into()), ("value", text.into())])
+}
+
+/// A declaration up to its value: `def f(x: Int): Int`. For a parameter or a
+/// field, itself with its type.
+fn heading(declared: &Declared) -> String {
+    let name = &declared.name;
+    let text = declared.unit.source.text();
+    let is_part = matches!(name.kind, NameKind::Parameter | NameKind::Field);
+    let start = if is_part {
+        name.at.start
+    } else {
+        name.declaration.start
+    };
+    let mut depth = 0usize;
+    let rest = &text[start..name.declaration.end];
+    let mut end = rest.len();
+    let mut previous = ' ';
+    for (at, ch) in rest.char_indices() {
+        let next = rest[at + ch.len_utf8()..].chars().next();
+        let is_end = match ch {
+            '=' => next != Some('>') && next != Some('=') && previous != '=',
+            ',' | ';' | ')' | '}' | '\n' => is_part,
+            _ => false,
+        };
+        if depth == 0 && is_end {
+            end = at;
+            break;
+        }
+        match ch {
+            '(' | '[' | '{' | '<' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '>' if previous != '=' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        previous = ch;
+    }
+    rest[..end].split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn code(text: &str) -> String {
@@ -643,68 +906,322 @@ fn comment_of(text: &str, name: &Name) -> String {
     comment_above(text, name.declaration.start)
 }
 
-/// The declaration of `word` in a module the document imports.
-fn imported_name(
-    document: &Document,
-    names: &Names,
-    word: &Word,
-    modules: &[UserModuleSource],
-) -> Option<Imported> {
-    names.imports.iter().find_map(|import| {
-        // `M.name` with `import module as M`.
-        let through_alias = matches!(&word.behind, Some(Some(before))
-            if import.alias.as_ref() == Some(before));
-        let user = modules.iter().find(|module| {
-            module.path == import.path
-                || import
-                    .path
-                    .rsplit_once('.')
-                    .is_some_and(|(parent, _)| parent == module.path)
+fn location(context: &Context, file: &FileKey, source: &SourceFile, at: Span) -> Option<Json> {
+    Some(Json::object([
+        ("uri", context.uri(file)?.into()),
+        ("range", range(source, at)),
+    ]))
+}
+
+fn definition(context: &Context, document: &Document, params: &Json) -> Option<Json> {
+    let declared = declaration_at(context, document, params)?;
+    let unit = &declared.unit;
+    location(context, &unit.file, &unit.source, declared.name.at)
+}
+
+/// Where an editor can open the source of a module of the standard library:
+/// a copy in the user's cache, since the original is inside the compiler.
+fn library_file(module: &str) -> Option<PathBuf> {
+    let known = STDLIB_MODULES.iter().find(|known| known.path == module)?;
+    cache::file(format!("{}.kl", module.replace('.', "/")), known.source)
+}
+
+fn references(context: &Context, document: &Document, params: &Json) -> Option<Json> {
+    let declared = declaration_at(context, document, params)?;
+    let with_declaration = *params.at(&["context", "includeDeclaration"]) != Json::Bool(false);
+    let mut found = Vec::new();
+    for uses in context.workspace.uses(&declared) {
+        let unit = &uses.unit;
+        for at in uses.places {
+            let is_declaration = unit.file == declared.unit.file && at == declared.name.at;
+            if with_declaration || !is_declaration {
+                found.extend(location(context, &unit.file, &unit.source, at));
+            }
+        }
+    }
+    Some(found.into())
+}
+
+fn highlights(context: &Context, document: &Document, params: &Json) -> Option<Json> {
+    let declared = declaration_at(context, document, params)?;
+    let unit = context.workspace.unit(&document.path)?;
+    let places = context.workspace.uses_in(&unit, &declared);
+    let place = |at: &Span| Json::object([("range", range(&unit.source, *at))]);
+    Some(places.iter().map(place).collect::<Vec<_>>().into())
+}
+
+/// Whether the name at the cursor can be changed, and where it is.
+fn prepare_rename(context: &Context, document: &Document, params: &Json) -> Answer {
+    let Some((word, meaning)) = word_at(context, document, params) else {
+        return Ok(None);
+    };
+    match meaning {
+        Meaning::Declared(declared) if context.workspace.may_change(&declared.unit.file) => {
+            Ok(Some(Json::object([
+                ("range", range(&document.source, word.span)),
+                ("placeholder", word.text.as_str().into()),
+            ])))
+        }
+        Meaning::Declared(declared) => Err(match &declared.unit.file {
+            FileKey::Library(module) => {
+                format!(
+                    "`{}` belongs to the standard library, `{module}`",
+                    word.text
+                )
+            }
+            FileKey::Disk(_) => {
+                format!("`{}` is declared outside of the open folders", word.text)
+            }
+        }),
+        Meaning::Open => Err(format!(
+            "it is not known what `{}` belongs to here",
+            word.text
+        )),
+        Meaning::Nothing => Err(format!("`{}` is not declared in a file", word.text)),
+    }
+}
+
+fn rename(context: &Context, document: &Document, params: &Json) -> Answer {
+    let Some(declared) = declaration_at(context, document, params) else {
+        return Err("there is no name here that can be changed".to_string());
+    };
+    let new = params.at(&["newName"]).as_str().unwrap_or("");
+    let mut changes = Vec::new();
+    for uses in context.workspace.rename(&declared, new, context.config)? {
+        let unit = &uses.unit;
+        let uri = context
+            .uri(&unit.file)
+            .ok_or("a file has no name for the editor")?;
+        let edits = uses
+            .places
+            .iter()
+            .map(|at| text_edit(&unit.source, *at, new));
+        changes.push((uri, edits.collect::<Vec<_>>().into()));
+    }
+    Ok(Some(Json::object([("changes", Json::Object(changes))])))
+}
+
+fn text_edit(source: &SourceFile, at: Span, text: &str) -> Json {
+    Json::object([("range", range(source, at)), ("newText", text.into())])
+}
+
+/// The declarations of all files whose names have the letters of `query` in
+/// their order.
+fn all_symbols(context: &Context, query: &str) -> Json {
+    const ENOUGH: usize = 500;
+    let query = query.to_lowercase();
+    let fits = |name: &Name| {
+        let lower = name.name.to_lowercase();
+        let mut letters = lower.chars();
+        (name.top_level || is_function(name.kind))
+            && query.chars().all(|wanted| letters.any(|ch| ch == wanted))
+    };
+    let found = context.workspace.declarations(fits);
+    let shown = found.iter().take(ENOUGH).filter_map(|declared| {
+        let unit = &declared.unit;
+        let mut members = vec![
+            ("name".to_string(), declared.name.name.as_str().into()),
+            ("kind".to_string(), symbol_kind(declared.name.kind).into()),
+            (
+                "location".to_string(),
+                location(context, &unit.file, &unit.source, declared.name.at)?,
+            ),
+        ];
+        if let Some(owner) = &declared.name.owner {
+            members.push(("containerName".to_string(), owner.as_str().into()));
+        }
+        Some(Json::Object(members))
+    });
+    shown.collect::<Vec<_>>().into()
+}
+
+/// The text up to the cursor with a name there and with every bracket closed,
+/// and the offset of the end of that name.
+fn text_so_far(document: &Document, offset: usize) -> Option<(SourceFile, Names, usize)> {
+    let text = format!("{}{PLACEHOLDER}", &document.text()[..offset]);
+    let end = text.len();
+    let source = SourceFile::new("", close_brackets(&text)?);
+    let names = names_of(&source).ok()?;
+    Some((source, names, end))
+}
+
+/// The parameters of the function whose arguments are being written.
+fn signature(context: &Context, document: &Document, params: &Json) -> Option<Json> {
+    let offset = document.offset(params)?;
+    let call = enclosing_call(&document.text()[..offset])?;
+    // While it is written the program has errors: ask about what is there.
+    let (source, names, _) = text_so_far(document, offset)
+        .filter(|(_, names, _)| names.word_at(call.callee).is_some())?;
+    let mut texts = context.texts.clone();
+    texts.insert(document.path.clone(), source.text().to_string());
+    let workspace = context.workspace.with(&texts);
+    let unit = workspace.unit(&document.path)?;
+    let word = names.word_at(call.callee)?;
+    let (label, comment, parameters) = match workspace.meaning(&unit, word) {
+        Meaning::Declared(declared) => {
+            let label = heading(&declared);
+            let comment = comment_of(declared.unit.source.text(), &declared.name);
+            let parameters = declared.unit.names.names.iter().filter(|name| {
+                matches!(name.kind, NameKind::Parameter | NameKind::Field)
+                    && name.declaration == declared.name.declaration
+            });
+            let parameters: Vec<String> = parameters.map(|name| name.name.clone()).collect();
+            (label, comment, parameters)
+        }
+        Meaning::Open | Meaning::Nothing => {
+            let modules = document.modules(context.texts);
+            let notes = notes_for(STDLIB_PRELUDE, source.text(), &modules, None).types;
+            let ty = type_of(&names, word, None, &notes)?;
+            (format!("{}: {ty}", word.text), String::new(), Vec::new())
+        }
+    };
+    // Where each parameter is in the label, in UTF-16 units.
+    let units = |end: usize| Json::from(label[..end].encode_utf16().count());
+    let mut from = label.find('(').unwrap_or(0);
+    let mut shown = Vec::new();
+    for name in &parameters {
+        let is_part = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let at = label[from..].match_indices(name.as_str()).find(|(at, _)| {
+            let after = label[from + at + name.len()..].chars().next();
+            let before = label[..from + at].chars().next_back();
+            !after.is_some_and(is_part) && !before.is_some_and(is_part)
         });
-        let (path, text) = match user {
-            Some(module) => (module.path.as_str(), module.source.as_str()),
-            None => STDLIB_MODULES
-                .iter()
-                .find(|module| {
-                    module.path == import.path
-                        || import.path == format!("{}.{}", module.path, word.text)
-                })
-                .map(|module| (module.path, module.source))?,
+        let Some((at, _)) = at else {
+            continue;
         };
-        let source = SourceFile::new(path, text);
-        let name = names_of(&source).ok()?.names.into_iter().find(|name| {
-            name.name == word.text
-                && if word.behind.is_some() && !through_alias {
-                    matches!(name.kind, NameKind::Method | NameKind::Field)
-                } else {
-                    name.top_level
-                }
-        })?;
-        let file = user.and_then(|module| {
-            find_modules(&document.path, document.text())
-                .ok()?
-                .into_iter()
-                .find(|found| found.module.path == module.path)
-                .map(|found| found.file)
-        });
-        Some(Imported { source, name, file })
+        let start = from + at;
+        from = start + name.len();
+        shown.push(Json::object([(
+            "label",
+            Json::Array(vec![units(start), units(from)]),
+        )]));
+    }
+    let active = match &call.label {
+        Some(label) => parameters.iter().position(|name| name == label),
+        None => Some(call.argument),
+    };
+    let mut signature = vec![
+        ("label".to_string(), label.as_str().into()),
+        ("parameters".to_string(), shown.into()),
+    ];
+    if !comment.is_empty() {
+        signature.push(("documentation".to_string(), markdown(comment)));
+    }
+    Some(Json::object([
+        ("signatures", vec![Json::Object(signature)].into()),
+        ("activeSignature", 0.into()),
+        ("activeParameter", active.map_or(Json::Null, Json::from)),
+    ]))
+}
+
+struct Call {
+    /// Where the name of what is called ends.
+    callee: usize,
+    /// Which argument the cursor is in, from 0.
+    argument: usize,
+    /// The name in front of its `=`.
+    label: Option<String>,
+}
+
+/// The innermost call whose arguments `text` ends in.
+fn enclosing_call(text: &str) -> Option<Call> {
+    let brackets = klassic_syntax::names::open_brackets(text)?;
+    let (at, commas) = brackets
+        .last()
+        .filter(|(at, _)| text[*at..].starts_with('('))?;
+    let at = *at;
+    let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let callee = &text[..at];
+    let name = callee.len() - callee.trim_end_matches(is_name).len();
+    // `if(`, `foreach(` and `def f(` are no calls.
+    let word = &callee[callee.len() - name..];
+    let before = callee[..callee.len() - name].trim_end();
+    if name == 0 || KEYWORDS.contains(&word) || before.ends_with("def") {
+        return None;
+    }
+    let argument = &text[commas.last().map_or(at + 1, |comma| comma + 1)..];
+    let label = argument.split_once('=').and_then(|(label, rest)| {
+        let label = label.trim();
+        let is_label = !label.is_empty() && label.chars().all(is_name);
+        (is_label && !rest.starts_with(['=', '>'])).then(|| label.to_string())
+    });
+    Some(Call {
+        callee: at,
+        argument: commas.len(),
+        label,
     })
 }
 
-fn definition(document: &Document, offset: usize) -> Option<Json> {
-    let names = names_of(&document.source).ok()?;
-    let word = names.word_at(offset)?;
-    let (path, source, at) = match names.definition_of(word) {
-        Some(name) => (document.path.clone(), document.source.clone(), name.at),
-        None => {
-            let imported = imported_name(document, &names, word, &document.modules())?;
-            (imported.file?, imported.source, imported.name.at)
+fn code_actions(context: &Context, document: &Document, params: &Json) -> Option<Json> {
+    let start = document.offset_at(params.at(&["range", "start"]))?;
+    let end = document.offset_at(params.at(&["range", "end"]))?;
+    let unit = context.workspace.unit(&document.path)?;
+    let uri = context.uri(&unit.file)?;
+    let mut actions = Vec::new();
+    for problem in &document.problems {
+        let is_here = problem.span.start <= end && start <= problem.span.end;
+        if !is_here || problem.module.is_some() {
+            continue;
         }
-    };
-    Some(Json::object([
-        ("uri", uri_of(&path).into()),
-        ("range", range(&source, at)),
-    ]))
+        for fix in fixes(&context.workspace, &document.path, &unit, problem) {
+            let edits = fix.edits.iter();
+            let edits = edits.map(|(at, text)| text_edit(&document.source, *at, text));
+            let changes = vec![(uri.clone(), edits.collect::<Vec<_>>().into())];
+            actions.push(Json::object([
+                ("title", fix.title.into()),
+                ("kind", "quickfix".into()),
+                ("diagnostics", vec![diagnostic(document, problem)].into()),
+                ("isPreferred", fix.preferred.into()),
+                ("edit", Json::object([("changes", Json::Object(changes))])),
+            ]));
+        }
+    }
+    Some(actions.into())
+}
+
+/// The types of variables and parameters that are written without one.
+fn inlay_hints(context: &Context, document: &Document, params: &Json) -> Option<Json> {
+    let start = document.offset_at(params.at(&["range", "start"]))?;
+    let end = document.offset_at(params.at(&["range", "end"]))?;
+    let names = names_of(&document.source).ok()?;
+    let modules = document.modules(context.texts);
+    let notes = notes_for(STDLIB_PRELUDE, document.text(), &modules, None).types;
+    let text = document.text();
+    let mut hints = Vec::new();
+    for name in &names.names {
+        if !matches!(name.kind, NameKind::Variable | NameKind::Parameter)
+            || name.at.start < start
+            || name.at.end > end
+            || text[name.at.end..].trim_start().starts_with(':')
+        {
+            continue;
+        }
+        let word = Word {
+            text: name.name.clone(),
+            span: name.at,
+            behind: None,
+            role: Role::Value,
+        };
+        let Some(ty) = type_of(&names, &word, Some(name), &notes) else {
+            continue;
+        };
+        let ty = shortened(ty);
+        hints.push(Json::object([
+            ("position", position(&document.source, name.at.end)),
+            ("label", format!(": {ty}").into()),
+            ("kind", 1.into()),
+        ]));
+    }
+    Some(hints.into())
+}
+
+fn shortened(ty: &str) -> String {
+    const LONGEST: usize = 40;
+    if ty.chars().count() <= LONGEST {
+        return ty.to_string();
+    }
+    let kept: String = ty.chars().take(LONGEST - 3).collect();
+    format!("{kept}...")
 }
 
 /// The kinds of completion items.
@@ -729,7 +1246,7 @@ fn item_kind(kind: NameKind) -> usize {
     match kind {
         NameKind::Variable | NameKind::Parameter => item::VARIABLE,
         NameKind::Function | NameKind::Theorem => item::FUNCTION,
-        NameKind::Method => item::METHOD,
+        NameKind::Method | NameKind::InstanceMethod => item::METHOD,
         NameKind::Field => item::FIELD,
         NameKind::Record => item::CLASS,
         NameKind::Enum => item::ENUM,
@@ -738,12 +1255,36 @@ fn item_kind(kind: NameKind) -> usize {
     }
 }
 
-fn completion(document: &Document, offset: usize) -> Option<Json> {
+fn completion(context: &Context, document: &Document, params: &Json) -> Option<Json> {
+    let offset = document.offset(params)?;
     let text = document.text();
     let line = &text[text[..offset].rfind('\n').map_or(0, |end| end + 1)..offset];
-    let modules = document.modules();
+    let modules = document.modules(context.texts);
     if let Some(import) = line.trim_start().strip_prefix("import ") {
-        return Some(import_completion(import, &modules).into());
+        let mut found = import_completion(import, &modules);
+        if !import.contains(".{") {
+            let others = context.workspace.importable(&document.path);
+            let prefix = import.rsplit_once('.').map_or("", |(before, _)| before);
+            for (path, _) in &others {
+                let rest = match prefix {
+                    "" => Some(path.as_str()),
+                    _ => path
+                        .strip_prefix(prefix)
+                        .and_then(|rest| rest.strip_prefix('.')),
+                };
+                let known = |rest| {
+                    found
+                        .iter()
+                        .any(|item| item.at(&["label"]).as_str() == Some(rest))
+                };
+                if let Some(rest) = rest
+                    && !known(rest)
+                {
+                    found.push(item(rest, item::MODULE));
+                }
+            }
+        }
+        return Some(found.into());
     }
     let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
     let start = text[..offset].trim_end_matches(is_name).len();
@@ -847,13 +1388,63 @@ fn completion(document: &Document, offset: usize) -> Option<Json> {
         items.insert(name.name.clone(), item_kind(name.kind));
     }
     items.retain(|name, _| !name.contains(PLACEHOLDER));
-    Some(
-        items
-            .iter()
-            .map(|(name, kind)| item(name, *kind))
-            .collect::<Vec<_>>()
-            .into(),
-    )
+    let mut shown: Vec<Json> = items.iter().map(|(name, kind)| item(name, *kind)).collect();
+    shown.extend(items_to_import(
+        context,
+        document,
+        &text[start..offset],
+        &items,
+    ));
+    Some(shown.into())
+}
+
+/// The names that begin with `written` in modules which are not imported yet,
+/// with the import they need.
+fn items_to_import(
+    context: &Context,
+    document: &Document,
+    written: &str,
+    known: &BTreeMap<String, usize>,
+) -> Vec<Json> {
+    // Nothing fits one letter less than another.
+    if written.chars().count() < 2 {
+        return Vec::new();
+    }
+    let imports = names_of(&document.source).ok();
+    let mut found = Vec::new();
+    for (module, unit) in importable_modules(&context.workspace, &document.path) {
+        let names = &unit.names;
+        for name in names.names.iter().filter(|name| {
+            name.top_level
+                && name.name.starts_with(written)
+                && !known.contains_key(&name.name)
+                && !names.private.contains(&name.name)
+        }) {
+            let source = crate::quick_fixes::Source {
+                module: module.clone(),
+                member: Some(name.name.clone()),
+            };
+            // While a name is being written the file may not parse.
+            let Some((at, text)) = imports
+                .as_ref()
+                .and_then(|imports| import_edit(document.text(), imports, &source))
+            else {
+                continue;
+            };
+            found.push(Json::object([
+                ("label", name.name.as_str().into()),
+                ("kind", item_kind(name.kind).into()),
+                ("detail", format!("import {module}").into()),
+                // Behind everything that is already there.
+                ("sortText", format!("~{}", name.name).into()),
+                (
+                    "additionalTextEdits",
+                    vec![text_edit(&document.source, at, &text)].into(),
+                ),
+            ]));
+        }
+    }
+    found
 }
 
 /// What can follow `import `, of which `written` is there.
