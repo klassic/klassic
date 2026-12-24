@@ -485,8 +485,12 @@ private def guiPaintShape(shape: guiShape): Unit = shape match {
   }
 }
 
-// The parts of a surface that are no views: grounds, cards, groups, bars and the
-// pages of tabs.
+// Whether a widget of this kind scrolls inside of an edge. The edge is painted
+// behind it: AppKit takes away one that the layer of a scroll view gets.
+private def guiIsFramed(kind: Int): Boolean = kind == guiTextAreaKind || kind == guiListKind || kind == guiTableKind || kind == guiTreeKind
+
+// The parts of a surface that are no views: grounds, cards, groups, bars, the
+// pages of tabs and the edges of what scrolls.
 private def guiPaintHolders(id: Int, surface: Int): Unit = {
   val kids = guiKids[id]
   mutable at = 0
@@ -512,6 +516,9 @@ private def guiPaintHolders(id: Int, surface: Int): Unit = {
         guiWrite(guiTexts[kid][tText], guiFontOf(12.0, true), guiToneOf(toneMuted), double(x) + 2.0, double(y) + 1.0)
       } else if(numbers[pFill] >= 0 && kind != guiSplitKind) guiFill(x, y, width, height, guiShade(numbers[pFill], 0))
       guiPaintHolders(kid, surface)
+    } else if(guiIsFramed(kind) && numbers[pSeen] == 1 && numbers[pSurface] == surface) {
+      val edge = if(kind == guiTextAreaKind && numbers[pStyle] == guiDangerStyle) toneDanger else toneBorder
+      guiBoxed(numbers[pX], numbers[pY], numbers[pW], numbers[pH], 7, guiShade(numbers[pFill], guiToneOf(toneField)), guiToneOf(edge))
     }
     at += 1
   }
@@ -761,7 +768,7 @@ private def guiFieldLooks(field: Long): Unit = {
 
 // Lists, tables, trees and text areas lie in a frame that scrolls them.
 private def guiFramed(id: Int, scroll: Long, view: Long): Unit = {
-  // NSNoBorder: the layer has a border with round corners.
+  // NSNoBorder: `guiPaintHolders` paints one with round corners.
   guiSet(scroll, "setBorderType:", 0L)
   guiSet(scroll, "setHasVerticalScroller:", 1L)
   guiSet(scroll, "setAutohidesScrollers:", 1L)
@@ -840,13 +847,13 @@ private def backendStyle(id: Int): Unit = {
     guiSet(view, "setTextColor:", guiColorOf(guiInk(id)))
     guiSet(view, "setInsertionPointColor:", guiColorOf(guiInk(id)))
     guiSet(view, "setBackgroundColor:", guiColorOf(guiShade(numbers[pFill], guiToneOf(toneField))))
-    guiEdge(guiGet(guiOuter(id), "layer"), 1.0, 7.0, if(numbers[pStyle] == guiDangerStyle) toneDanger else toneBorder)
+    guiRoundOff(id)
   } else if(kind == guiListKind || kind == guiTableKind || kind == guiTreeKind) {
     val ground = guiColorOf(guiShade(numbers[pFill], guiToneOf(toneField)))
     guiSet(view, "setBackgroundColor:", ground)
     guiSet(guiOuter(id), "setBackgroundColor:", ground)
     guiSetDouble(view, "setRowHeight:", guiLineHeight(id))
-    guiEdge(guiGet(guiOuter(id), "layer"), 1.0, 7.0, toneBorder)
+    guiRoundOff(id)
     guiMuted += 1
     guiSay0(view, "reloadData")
     guiMuted -= 1
@@ -860,6 +867,12 @@ private def backendStyle(id: Int): Unit = {
 }
 
 private def guiLineHeight(id: Int): Double = if(guiInts[id][pSize] > 0) guiPoints(guiInts[id][pSize]) * 1.3 + 10.0 else 26.0
+
+// Cut the corners of what scrolls, and paint its edge again.
+private def guiRoundOff(id: Int): Unit = {
+  guiSetDouble(guiGet(guiOuter(id), "layer"), "setCornerRadius:", 6.0)
+  guiSet(guiSurface(id), "setNeedsDisplay:", 1L)
+}
 
 private def guiEdge(layer: Long, thick: Double, corner: Double, tone: Int): Unit = {
   guiSetDouble(layer, "setBorderWidth:", thick)
@@ -982,7 +995,8 @@ private def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit
       val extent = sendForExtent(outer, selector("intrinsicContentSize"))
       val high = guiUp(extent.height)
       guiSetPlace(outer, x + 10, y + (guiStripHeight - high) / 2, guiFewest(guiUp(extent.width), guiMost(wide - 20, 1)), high)
-    } else guiSetPlace(outer, x, y, wide, tall)
+    } else if(guiIsFramed(kind)) guiSetPlace(outer, x + 1, y + 1, guiMost(wide - 2, 1), guiMost(tall - 2, 1))
+    else guiSetPlace(outer, x, y, wide, tall)
     val resized = numbers[pInnerWide] != width || numbers[pInnerTall] != height
     numbers[pInnerWide] = width
     numbers[pInnerTall] = height
