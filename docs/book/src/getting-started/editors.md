@@ -53,7 +53,7 @@ klassic vscode
 installs the extension of the same release into Visual Studio Code, VSCodium,
 Cursor, Windsurf and Antigravity, whichever are there. For another editor made
 from Visual Studio Code, name its command: `klassic vscode /opt/editor/bin/code`.
-Run it again after `klassic upgrade`. v0.11.0 does not have this command yet;
+Run it again after `klassic upgrade`. v0.11.1 does not have this command yet;
 its [release](https://github.com/klassic/klassic/releases) has the extension as
 `klassic-vscode.vsix`, for `code --install-extension klassic-vscode.vsix`.
 

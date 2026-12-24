@@ -38,6 +38,12 @@ Releases are fully automated by `.github/workflows/release.yml`.
    It writes `Formula/klassic.rb` and `bucket/klassic.json`. The workflow
    `install.yml` then installs from them on each system.
 
+A release that only repairs defects of the last one, when `main` already has more,
+is made on a branch from its tag: `release-0.11` from `v0.11.0`, with the repairs,
+the version and the release notes. Run the dry run on that branch, tag its last
+commit, and bring the notes and the version to `main` in the pull request of
+step 4.
+
 The workflow runs the full test suite on Linux, macOS, and Windows,
 builds statically-linked `x86_64-unknown-linux-musl` and
 `aarch64-unknown-linux-musl` binaries (they run on any Linux of that
@@ -71,7 +77,7 @@ Each is left out until it has been set up once, by an owner of the repository:
   secret `OVSX_PAT` of the repository. The workflow makes the namespace `klassic`.
 
 For a release that is already there, run the workflow by hand:
-`gh workflow run publish-extension.yml -f tag=v0.12.0`. v0.11.0 has no icon and is
+`gh workflow run publish-extension.yml -f tag=v0.12.0`. v0.11.1 has no icon and is
 not meant for it.
 
 ## Dry run

@@ -49,7 +49,7 @@ klassic upgrade
 
 It replaces itself by the latest release, checked in the same way, or by the
 one that is named, as in `klassic upgrade 0.11.0`. A Klassic from Homebrew, Scoop or
-`cargo` is upgraded by them; `klassic upgrade` then says how. v0.11.0 and older
+`cargo` is upgraded by them; `klassic upgrade` then says how. v0.11.1 and older
 do not have this command: run the installer again.
 
 ## Homebrew
