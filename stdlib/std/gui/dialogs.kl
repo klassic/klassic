@@ -142,7 +142,12 @@ private def guiChooseFiles(window: Widget, what: Int, kinds: List<String>, name:
   if(guiScripted()) guiScript[0] match {
     case Some(path) => [path]
     case None => []
-  } else backendChooseFile(owner, what, guiKindsOf(kinds), name)
+  } else {
+    // The dialog of the system lets windows be painted, but no `step` run.
+    guiPaint()
+    guiSettle()
+    backendChooseFile(owner, what, guiKindsOf(kinds), name)
+  }
 }
 
 private def guiFirst(paths: List<String>): Option<String> = if(isEmpty(paths)) None else Some(head(paths))

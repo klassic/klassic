@@ -1,6 +1,0 @@
-[
- {"program":"expenses","theme":"light","title":"Untitled - Expenses","tag":"exp","steps":["none","click 125 132","key ^d"]},
- {"program":"gallery","theme":"light","title":"Gallery","tag":"gal","steps":["none","click 142 135","click 212 135","click 287 135","click 365 135"]},
- {"program":"notes","theme":"light","title":"Notes","tag":"notes","steps":["none","key ^n","key Hello{ENTER}world"]},
- {"program":"sketch","theme":"light","title":"Sketch","tag":"sketch","steps":["none"]}
-]

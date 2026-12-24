@@ -113,7 +113,7 @@ extern "libgtk-3.so.0" def gtkTextViewNew(): Long = "gtk_text_view_new"
 extern "libgtk-3.so.0" def gtkTextViewGetBuffer(view: Long): Long = "gtk_text_view_get_buffer"
 extern "libgtk-3.so.0" def gtkTextViewSetWrapMode(view: Long, mode: Int): Unit = "gtk_text_view_set_wrap_mode"
 extern "libgtk-3.so.0" def gtkTextViewSetEditable(view: Long, editable: Int): Unit = "gtk_text_view_set_editable"
-extern "libgtk-3.so.0" def gtkTextBufferSetText(buffer: Long, text: String, length: Int): Unit = "gtk_text_buffer_set_text"
+extern "libgtk-3.so.0" def gtkTextBufferSetText(buffer: Long, text: Long, length: Int): Unit = "gtk_text_buffer_set_text"
 extern "libgtk-3.so.0" def gtkTextBufferGetBounds(buffer: Long, from: Long, to: Long): Unit = "gtk_text_buffer_get_bounds"
 extern "libgtk-3.so.0" def gtkTextBufferGetText(buffer: Long, from: Long, to: Long, hidden: Int): Long = "gtk_text_buffer_get_text"
 extern "libgtk-3.so.0" def gtkTextBufferSelectRange(buffer: Long, from: Long, to: Long): Unit = "gtk_text_buffer_select_range"
@@ -197,7 +197,7 @@ extern "libgtk-3.so.0" def gtkFileFilterNew(): Long = "gtk_file_filter_new"
 extern "libgtk-3.so.0" def gtkFileFilterSetName(filter: Long, name: String): Unit = "gtk_file_filter_set_name"
 extern "libgtk-3.so.0" def gtkFileFilterAddPattern(filter: Long, pattern: String): Unit = "gtk_file_filter_add_pattern"
 extern "libgtk-3.so.0" def gtkClipboardGet(selection: Long): Long = "gtk_clipboard_get"
-extern "libgtk-3.so.0" def gtkClipboardSetText(clipboard: Long, text: String, length: Int): Unit = "gtk_clipboard_set_text"
+extern "libgtk-3.so.0" def gtkClipboardSetText(clipboard: Long, text: Long, length: Int): Unit = "gtk_clipboard_set_text"
 extern "libgtk-3.so.0" def gtkClipboardWaitForText(clipboard: Long): Long = "gtk_clipboard_wait_for_text"
 extern "libgtk-3.so.0" def gtkDrawingAreaNew(): Long = "gtk_drawing_area_new"
 extern "libgtk-3.so.0" def gtkMainIterationDo(blocking: Int): Int = "gtk_main_iteration_do"
@@ -302,6 +302,16 @@ private val sIcon = 18
 private val sMenuPress = 19
 private val sSurface = 20
 private val sColumn = 50
+
+// Call `use` with the address and the size of a copy of `text`, which can be
+// longer than what an `extern` takes as a `String`.
+private def guiWithBytes(text: String, use: (Long, Int) => Unit): Unit = {
+  val size = String#byteLength(text)
+  val bytes = gMalloc0(long(size) + 1L)
+  __pokeText(bytes, text, 0, size)
+  use(bytes, size)
+  gFree(bytes)
+}
 
 private def guiInt32(at: Long): Int = guiSigned(__peekWord(at) % 4294967296L)
 private def guiSigned(half: Long): Int = {
@@ -643,7 +653,7 @@ private def backendMake(id: Int): Unit = {
     gtkContainerSetBorderWidth(view, 9)
     // GTK_WRAP_WORD_CHAR
     gtkTextViewSetWrapMode(view, 3)
-    gtkTextBufferSetText(gtkTextViewGetBuffer(view), text, -1)
+    guiWithBytes(text, (bytes, size) => gtkTextBufferSetText(gtkTextViewGetBuffer(view), bytes, size))
     guiInsert(id, guiFramed(view), view)
     guiConnect(gtkTextViewGetBuffer(view), "changed", id, sMain)
   } else if(kind == guiProgressKind) {
@@ -894,7 +904,7 @@ private def backendSetText(id: Int): Unit = {
   if(kind == guiWindowKind) gtkWindowSetTitle(handle, text)
   else if(kind == guiLabelKind || kind == guiStatusKind) gtkLabelSetText(handle, text)
   else if(kind == guiTextFieldKind) gtkEntrySetText(handle, text)
-  else if(kind == guiTextAreaKind) gtkTextBufferSetText(gtkTextViewGetBuffer(handle), text, -1)
+  else if(kind == guiTextAreaKind) guiWithBytes(text, (bytes, size) => gtkTextBufferSetText(gtkTextViewGetBuffer(handle), bytes, size))
   else if(kind == guiButtonKind || kind == guiLinkKind) guiFace(id)
   else if(kind == guiMenuItemKind) gtkLabelSetText(guiLongs[id][hMore], text)
   else if(kind == guiGroupKind) gtkFrameSetLabel(handle, text)
@@ -1774,4 +1784,4 @@ private def backendClipboard(): String = {
   text
 }
 
-private def backendSetClipboard(text: String): Unit = gtkClipboardSetText(gtkClipboardGet(69L), text, -1)
+private def backendSetClipboard(text: String): Unit = guiWithBytes(text, (bytes, size) => gtkClipboardSetText(gtkClipboardGet(69L), bytes, size))

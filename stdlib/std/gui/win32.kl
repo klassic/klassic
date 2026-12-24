@@ -10,7 +10,7 @@ extern "kernel32.dll" def getProcByNumber(library: Long, number: Long): Long = "
 extern "kernel32.dll" def getProcessHeap(): Long = "GetProcessHeap"
 extern "kernel32.dll" def heapAlloc(heap: Long, flags: Int, bytes: Long): Long = "HeapAlloc"
 extern "kernel32.dll" def heapFree(heap: Long, flags: Int, block: Long): Int = "HeapFree"
-extern "kernel32.dll" def multiByteToWideChar(codePage: Int, flags: Int, text: String, length: Int, wide: Long, space: Int): Int = "MultiByteToWideChar"
+extern "kernel32.dll" def multiByteToWideChar(codePage: Int, flags: Int, text: Long, length: Int, wide: Long, space: Int): Int = "MultiByteToWideChar"
 extern "kernel32.dll" def wideCharToMultiByte(codePage: Int, flags: Int, wide: Long, length: Int, text: Long, space: Int, fallback: Long, used: Long): Int = "WideCharToMultiByte"
 extern "kernel32.dll" def getUserDefaultUILanguage(): UInt16 = "GetUserDefaultUILanguage"
 extern "kernel32.dll" def globalAlloc(flags: Int, bytes: Long): Long = "GlobalAlloc"
@@ -291,10 +291,16 @@ private def guiSetRect(at: Long, left: Int, top: Int, right: Int, bottom: Int): 
 
 // A zero-terminated UTF-16 copy, for the caller to free.
 private def guiWide(text: String): Long = {
+  // An `extern` takes no `String` of any length.
+  val size = String#byteLength(text)
+  val bytes = guiAllocate(long(size) + 1L)
+  __pokeText(bytes, text, 0, size)
+  __pokeByte(bytes + long(size), 0)
   // CP_UTF8
-  val length = multiByteToWideChar(65001, 0, text, -1, 0L, 0)
+  val length = multiByteToWideChar(65001, 0, bytes, -1, 0L, 0)
   val wide = guiAllocate(long(length) * 2L)
-  multiByteToWideChar(65001, 0, text, -1, wide, length)
+  multiByteToWideChar(65001, 0, bytes, -1, wide, length)
+  guiFree(bytes)
   wide
 }
 

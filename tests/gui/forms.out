@@ -38,6 +38,8 @@ true
 false
 answer 42
 failed: index out of range for the list
+9 rows, true
+7 item 1
 copied ✓
 Err(gui: the widget has been removed)
 0

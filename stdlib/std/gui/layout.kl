@@ -705,10 +705,13 @@ private def guiLeastWidth(id: Int): Int = {
 private def guiLeastHeight(id: Int, width: Int): Int = guiHeight(id, width, true) + guiDocked(id, width, true) + guiDocked(id, width, false)
 
 // Place again what has changed.
-private def guiSettle(): Unit = while(guiStale.size() > 0) {
-  val id = guiStale.pop()
-  if(guiAlive(id)) {
-    guiLayoutWindow(id)
+private def guiSettle(): Unit = {
+  guiTidy()
+  while(guiStale.size() > 0) {
+    val id = guiStale.pop()
+    if(guiAlive(id)) {
+      guiLayoutWindow(id)
+    }
   }
 }
 

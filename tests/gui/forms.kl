@@ -77,7 +77,7 @@ setRows(people, [["Ada", "36"], ["Grace", "85"], ["Alan", "9"]])
 alignRight(people, 1)
 setColumnWidths(people, [0, 80])
 setSortable(people)
-sortBy(people, 1)
+sortRows(people, 1)
 println([cell(people, 0, 0), cell(people, 1, 0), cell(people, 2, 0)])
 println(addRow(people, ["Edsger", "72"]))
 setCell(people, 3, 1, "73")
@@ -157,6 +157,21 @@ val none: List<Int> = []
 onClick(add, () => println(none[3]))
 click(add)
 steps()
+
+// ---- a long table and a long text
+
+val long = table(win, ["Number", "Name"])
+sortRows(long, 1)
+foreach(i in [1 2 3 4 5 6 7 8 9]) { addRow(long, ["#{i}", "item #{10 - i}"]) }
+mutable line = "0123456789 ✓\n"
+while(length(line) < 200000) { line += line }
+val much = textArea(win)
+setText(much, line)
+steps()
+println("#{rowCount(long)} rows, #{length(text(much)) == length(line)}")
+long.select(8)
+removeRow(long, 0)
+println("#{long.selected()} #{cell(long, 7, 1)}")
 
 setClipboard("copied ✓")
 println(clipboard())

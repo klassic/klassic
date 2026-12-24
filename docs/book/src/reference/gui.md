@@ -159,7 +159,7 @@ onActivate(people, (row) => println("open #{row}"))
 - `addRow`, `removeRow`, `setCell`, `cell` and `rowCount` work on single rows.
   A row keeps its number however the table is sorted.
 - A press on a title sorts by that column, which `setSortable(table, false)`
-  turns off; `sortBy(table, column, ascending)` does it from the program. A column
+  turns off; `sortRows(table, column, ascending)` does it from the program. A column
   of numbers is sorted as numbers.
 - `setEditable(table, (row, column, text) => ...)` lets the user change cells.
 - `setMultiSelect` allows several rows, which `selectedRows` lists.

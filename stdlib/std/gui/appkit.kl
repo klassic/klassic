@@ -116,7 +116,17 @@ private val guiPictures: Array<(String, Long)> = Array#empty()
 // The object that stands for each node of each tree.
 private val guiNodes: Array<Array<Long>> = Array#empty()
 
-private def guiString(text: String): Long = sendWords(objcClass("NSString"), selector("stringWithUTF8String:"), text)
+private def guiString(text: String): Long = {
+  val size = String#byteLength(text)
+  if(size < 10000) sendWords(objcClass("NSString"), selector("stringWithUTF8String:"), text) else {
+    // An `extern` takes no `String` of any length.
+    val bytes = calloc(1L, long(size) + 1L)
+    __pokeText(bytes, text, 0, size)
+    val string = sendA(objcClass("NSString"), selector("stringWithUTF8String:"), bytes)
+    free(bytes)
+    string
+  }
+}
 private def guiUtf8(string: Long): String = if(string == 0L) "" else sendForText(string, selector("UTF8String"))
 private def guiNew(className: String): Long = send(send(objcClass(className), selector("alloc")), selector("init"))
 private def guiSay0(object: Long, name: String): Unit = {

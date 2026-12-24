@@ -585,11 +585,14 @@ def shortcut(window: Widget, keys: String, handler: () => Unit): Widget = {
 
 // The system tells of a key in window `owner`; whether a shortcut takes it.
 private def guiKeyed(owner: Int, mods: Int, key: String): Boolean = {
+  // Some keyboards want Shift for a sign such as "+".
+  val sign = length(key) == 1 && toUpperCase(key) == toLowerCase(key) && indexOf("0123456789", key) < 0
+  val loose = if(sign && mods % 2 == 1) mods - guiShiftKey else mods
   mutable found = -1
   mutable id = owner + 1
   while(id < guiInts.size() && found < 0) {
     if(guiInts[id][pOwner] == owner && guiInts[id][pAlive] == 1) {
-      if(guiTexts[id][tKey] == key && guiInts[id][pMods] == mods && key != "" && guiInts[id][pEnabled] == 1) {
+      if(guiTexts[id][tKey] == key && (guiInts[id][pMods] == mods || guiInts[id][pMods] == loose) && key != "" && guiInts[id][pEnabled] == 1) {
         found = id
       }
     }

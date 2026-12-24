@@ -44,15 +44,32 @@ private def guiEmpty(numbers: Array<Int>): Unit = while(numbers.size() > 0) {
 
 private def guiShownRows(id: Int): Int = guiOrder[id].size()
 
+// Tables whose rows have changed. They are put in order and shown at the next
+// `step`, once however many rows a program adds.
+private val guiUntidy: Array<Int> = Array#empty()
+
+private def guiRowsChanged(id: Int): Unit = if(!guiContains(guiUntidy, id)) {
+  guiUntidy.push(id)
+}
+
+private def guiTidy(): Unit = while(guiUntidy.size() > 0) {
+  val id = guiUntidy.pop()
+  if(guiAlive(id)) {
+    guiArrange(id)
+    guiShowRows(id)
+  }
+}
+
 private def guiCell(id: Int, line: Int, column: Int): String = if(line < 0 || line >= guiOrder[id].size()) "" else {
-  val cells = guiRows[id][guiOrder[id][line]]
-  if(column < cells.size()) cells[column] else ""
+  val row = guiOrder[id][line]
+  if(row < guiRows[id].size() && column < guiRows[id][row].size()) guiRows[id][row][column] else ""
 }
 
 private def guiIsChosen(id: Int, line: Int): Boolean = line >= 0 && line < guiOrder[id].size() && guiContains(guiMarks[id], guiOrder[id][line])
 
 // The line row `row` is shown in, or -1.
 private def guiLineOf(id: Int, row: Int): Int = {
+  guiTidy()
   val order = guiOrder[id]
   mutable at = 0
   while(at < order.size() && order[at] != row) {
@@ -149,6 +166,7 @@ def selected(list: Widget): Int = guiInts[guiChooser(list)][pValue]
 def select(list: Widget, place: Int): Unit = guiTake(guiChooser(list), place)
 
 private def guiTake(id: Int, place: Int): Unit = {
+  guiTidy()
   val kind = guiKind(id)
   if(kind == guiRadioGroupKind) {
     if(place < 0 || place >= guiKids[id].size()) {
@@ -253,16 +271,14 @@ def setRows(table: Widget, rows: List<List<String>>): Unit = {
   guiRows[id] = all
   guiEmpty(guiMarks[id])
   guiInts[id][pValue] = -1
-  guiArrange(id)
-  guiShowRows(id)
+  guiRowsChanged(id)
 }
 
 // Add a row at the end, and answer its number.
 def addRow(table: Widget, cells: List<String>): Int = {
   val id = guiTableOf(table)
   guiRows[id].push(Array#fromList(cells))
-  guiArrange(id)
-  guiShowRows(id)
+  guiRowsChanged(id)
   guiRows[id].size() - 1
 }
 
@@ -287,8 +303,7 @@ def removeRow(table: Widget, row: Int): Unit = {
     at += 1
   }
   guiInts[id][pValue] = if(marks.size() > 0) marks[0] else -1
-  guiArrange(id)
-  guiShowRows(id)
+  guiRowsChanged(id)
 }
 
 def rowCount(table: Widget): Int = guiRows[guiTableOf(table)].size()
@@ -309,9 +324,8 @@ def setCell(table: Widget, row: Int, column: Int, text: String): Unit = {
   }
   cells[column] = text
   if(guiInts[id][pSortColumn] == column) {
-    guiArrange(id)
-    guiShowRows(id)
-  } else {
+    guiRowsChanged(id)
+  } else if(!guiContains(guiUntidy, id)) {
     backendRow(id, guiLineOf(id, row))
   }
 }
@@ -477,21 +491,20 @@ def setSortable(table: Widget, sortable: Boolean = true): Unit = {
 }
 
 // Sort a table by a column, or with -1 show its rows in their own order.
-def sortBy(table: Widget, column: Int, ascending: Boolean = true): Unit = {
+def sortRows(table: Widget, column: Int, ascending: Boolean = true): Unit = {
   val id = guiTableOf(table)
   if(column < -1 || column >= guiHeads[id].size()) {
     __fail("gui: there is no column #{column}")
   }
   guiInts[id][pSortColumn] = column
   guiInts[id][pSortOrder] = if(ascending) 1 else -1
-  guiArrange(id)
-  guiShowRows(id)
+  guiRowsChanged(id)
 }
 
 // The user has pressed the title of a column.
 private def guiSorted(id: Int, column: Int): Unit = if(guiInts[id][pFlag] == 1) {
   val again = guiInts[id][pSortColumn] == column
-  sortBy(#Widget(id), column, !(again && guiInts[id][pSortOrder] > 0))
+  sortRows(#Widget(id), column, !(again && guiInts[id][pSortOrder] > 0))
 }
 
 // Let the user change the cells of a table: a double click or F2 opens one.
