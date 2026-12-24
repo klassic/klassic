@@ -158,6 +158,24 @@ const STD_TERMINAL_SOURCE: &str = if cfg!(target_os = "windows") {
 } else {
     STD_TERMINAL_LINUX_SOURCE
 };
+/// `std.dns`, whose systems keep the addresses of name servers in different places.
+macro_rules! dns_source {
+    ($part:literal) => {
+        concat!(
+            "module std.dns\n",
+            include_str!("../../../stdlib/std/dns/base.kl"),
+            include_str!(concat!("../../../stdlib/std/dns/", $part)),
+            include_str!("../../../stdlib/std/dns/common.kl")
+        )
+    };
+}
+pub const STD_DNS_UNIX_SOURCE: &str = dns_source!("unix.kl");
+pub const STD_DNS_WINDOWS_SOURCE: &str = dns_source!("windows.kl");
+const STD_DNS_SOURCE: &str = if cfg!(target_os = "windows") {
+    STD_DNS_WINDOWS_SOURCE
+} else {
+    STD_DNS_UNIX_SOURCE
+};
 const STD_CRYPTO_SOURCE: &str = include_str!("../../../stdlib/std/crypto.kl");
 const STD_X509_SOURCE: &str = include_str!("../../../stdlib/std/x509.kl");
 const STD_HTTP_SOURCE: &str = include_str!("../../../stdlib/std/http.kl");
@@ -279,6 +297,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.terminal",
         diagnostic_name: "<stdlib std.terminal>",
         source: STD_TERMINAL_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.dns",
+        diagnostic_name: "<stdlib std.dns>",
+        source: STD_DNS_SOURCE,
     },
     EmbeddedModule {
         path: "std.redis",

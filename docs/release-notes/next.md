@@ -45,6 +45,8 @@
   passwords that are not shown, and single keys.
 - **Library:** `std.redis` speaks to Redis and Valkey: values, queues, rankings, several
   commands at once, transactions and messages.
+- **Library:** `udpSocket` of `std.net` sends and receives messages over UDP. `std.dns`
+  asks name servers for mail servers, texts, services and more.
 - **Library:** `std.mail` writes messages, with HTML, pictures and attached files, and
   hands them to a server by SMTP.
 - **Library:** `std.uuid`; `std.password`, for storing passwords; `std.jwt`, for

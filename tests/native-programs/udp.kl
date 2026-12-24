@@ -1,0 +1,54 @@
+import std.concurrent.{task}
+import std.net
+import std.result.{attempt}
+
+// What two sockets hear of each other.
+def talk(host: String): List<String> = {
+  val seen: Array<String> = Array#empty()
+  val server = udpSocket(host = host)
+  val client = udpSocket(host = host)
+  client.send(host, server.port, "question ü")
+  val message = server.receive()
+  seen.push(toString([message.host == host, message.text == "question ü"]))
+  seen.push(toString(message.port == client.port))
+  server.answer(message, "")
+  seen.push(toString(client.receive().text == ""))
+  server.sendBytes(host, client.port, Array#fromList([255BY, 0BY, 1BY]))
+  seen.push(toString(client.receiveWithin(5000) match { case Some(m) => m.bytes().toList(); case None => [] }))
+  seen.push(toString(client.receiveWithin(20)))
+  // The longest that there is over IPv4; macOS takes less unless told otherwise.
+  val long = "0123456789".repeat(900)
+  client.send(host, server.port, long)
+  seen.push(toString(server.receive().text == long))
+  // Nobody is there: no error, neither now nor for the next message.
+  val gone = udpSocket(host = host)
+  val port = gone.port
+  gone.close()
+  client.send(host, port, "lost")
+  client.send(host, port, "lost")
+  seen.push(toString(client.receiveWithin(20)))
+  client.send(host, server.port, "found")
+  seen.push(toString(server.receive().text))
+  client.close()
+  server.close()
+  seen.toList()
+}
+
+val seen = talk("127.0.0.1")
+println(seen)
+// Not every system has IPv6.
+println(attempt(() => udpSocket(host = "::1").close()).isErr() || talk("::1") == seen)
+
+val socket = udpSocket()
+println(attempt(() => socket.send("::1", 9, "x")))
+println(attempt(() => socket.send("127.0.0.1", 0, "x")))
+println(attempt(() => socket.send("127.0.0.1", 9, "x".repeat(65508))))
+println(attempt(() => { udpSocket(socket.port).close() }).isErr())
+socket.allowBroadcast()
+val waiting = task(() => attempt(() => socket.receive()).isOk())
+sleep(50)
+socket.close()
+socket.close()
+println(waiting.await())
+println(attempt(() => socket.send("127.0.0.1", 9, "x")))
+println(attempt(() => { val other = udpSocket(host = "0.0.0.0"); other.joinGroup("224.0.0.251"); other.close() }))

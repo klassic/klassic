@@ -12,6 +12,14 @@ private val netAborted: Int = 53
 private val netAtOnce: Long = 128L
 private val netAgain: Int = 35
 
+// SOL_SOCKET and SO_BROADCAST, and what joins a group of IPv4 and of IPv6.
+private val netSocketLevel: Int = 65535
+private val netBroadcast: Int = 32
+private val netJoin4: Int = 12
+private val netJoin6: Int = 12
+// ECONNREFUSED: nobody took an earlier message.
+private val netNobody: Int = 61
+
 private def netSystemStart(): Unit = ()
 
 // SO_NOSIGPIPE: writing to a closed connection is an error, not a signal.
@@ -72,6 +80,7 @@ private def netSystemReason(error: Int): String =
   else if(error == 24) "too many open files"
   else if(error == 32) "the other side closed the connection"
   else if(error == 35 || error == 60) "timed out"
+  else if(error == 40) "the message is too long"
   else if(error == 47) "this kind of address is not supported"
   else if(error == 48) "the port is in use"
   else if(error == 49) "the address is not one of this machine"

@@ -362,6 +362,54 @@ A connection is not closed by itself: call `close()`, best in a
 With `--gc=legacy` a thread starts only after the main program, so a program
 cannot be both sides there.
 
+## Messages over UDP
+
+`udpSocket(port, host)` of `std.net` is a socket that sends and receives single messages.
+Without a port it takes a free one, `socket.port`:
+
+```klassic
+import std.net
+
+val server = udpSocket()
+val client = udpSocket()
+client.send("127.0.0.1", server.port, "ping")
+val message = server.receive()
+println(message.text)                    // ping
+server.answer(message, "pong")
+println(client.receiveWithin(1000))
+```
+
+- Like `listen`, it is only for programs on this machine unless `host` is `"0.0.0.0"`, or
+  `"::"` for IPv6.
+- A message has its `text`, or `bytes()`, and the `host` and `port` it came from.
+  `sendBytes(host, port, bytes)` sends what is not text, up to 65507 bytes.
+- `receiveWithin(millis)` is `None` if nothing arrives. That is normal: messages can get
+  lost, arrive twice or in another order, and nothing tells the sender.
+- `allowBroadcast()` allows messages to `255.255.255.255`; `joinGroup("224.0.0.251")`
+  receives what is sent to a group.
+
+## Questions to name servers
+
+`resolve(name)` of `std.net` finds the addresses of a name. `std.dns` finds what else is
+known about it:
+
+```klassic,norun
+import std.dns
+
+mailServers("example.com")               // [#MailServer(mail.example.com, 10)]
+servicePlaces("_ldap._tcp.example.com")  // host, port, priority and weight
+dnsTexts("example.com")                  // the TXT records
+nameServers("example.com")
+realName("www.example.com")              // Some(name) if it is another name for one
+namesOf("192.0.2.1")                     // the names of an address
+dnsRecords("example.com", "CAA")         // any kind, with how long it may be kept
+```
+
+What does not exist is an empty list; no answer is a run-time error. The name servers of
+the machine are asked, or the one in the last argument, such as `"192.0.2.53"` or
+`"192.0.2.53:5353"`. `asciiName("例え.jp")` is `xn--r8jz45g.jp`, as servers know names in
+other scripts.
+
 ## Mail
 
 `std.mail` writes messages and hands them to a mail server, encrypted:

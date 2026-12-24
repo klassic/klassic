@@ -55,6 +55,8 @@ impl NetCall {
             "accept" => (NetCall::Accept, 3),
             "send" => (NetCall::Send, 4),
             "receive" => (NetCall::Receive, 4),
+            "sendTo" => (NetCall::SendTo, 6),
+            "receiveFrom" => (NetCall::ReceiveFrom, 6),
             "wait" => (NetCall::Wait, 3),
             "limit" => (NetCall::File(OsCall::Limit), 2),
             "control" => (NetCall::File(OsCall::Control), 3),

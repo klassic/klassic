@@ -1,0 +1,30 @@
+[#DnsRecord(example.test, A, 300, [192.0.2.7])]
+[#DnsRecord(example.test, AAAA, 300, [2001:db8::1])]
+[#DnsRecord(example.test, CNAME, 300, [host.example.test])]
+[#DnsRecord(example.test, NS, 300, [host.example.test])]
+[#DnsRecord(example.test, PTR, 300, [host.example.test])]
+[#DnsRecord(example.test, MX, 300, [20, second.example.test]), #DnsRecord(example.test, MX, 300, [10, first.example.test])]
+[#DnsRecord(example.test, TXT, 300, [two , pieces]), #DnsRecord(example.test, TXT, 300, [ü])]
+[#DnsRecord(example.test, SRV, 300, [1, 60, 389, host.example.test])]
+[#DnsRecord(example.test, SOA, 300, [ns1.example.test, ann\.lee.example.test, 4294967295, 7200, 3600, 1179668, 300])]
+[#DnsRecord(example.test, CAA, 300, [0, issue, ca.example])]
+[#MailServer(first.example.test, 10), #MailServer(second.example.test, 20)]
+[#ServicePlace(host._ldap._tcp.example.test, 389, 1, 60)]
+[two pieces, ü]
+[host.example.test]
+Some(host.example.test)
+[host.7.2.0.192.in-addr.arpa]
+[host.1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa]
+300
+[]
+xn--r8jz45g.example.xn--zckzah
+xn--strae-oqa.de
+xn--3b-ww4c5e180e575a65lsy2b
+DNS: cannot ask for `refused.test`: the server says that it refuses to answer
+DNS: the answer of the server has a name without an end
+DNS: the answer of the server ends too early
+DNS: `例え.test` has letters outside of ASCII; `asciiName` writes such names as servers know them
+DNS: `a..test` cannot be a name
+DNS: records of the kind `WKS` are not supported
+DNS: `host` is not an address
+DNS: cannot ask for `a.test`: `127.0.0.1:x` is not the address of a server

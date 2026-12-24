@@ -1,7 +1,7 @@
 import std.bytes.{bytesOf, rawText}
 import std.list.{filter}
 
-// Connections over TCP. An operation that fails stops the program with a
+// Connections over TCP, and single messages over UDP. An operation that fails stops the program with a
 // run-time error, which `attempt` of std.result receives.
 //
 // What a system has its own way for is in the file beside this one that is
@@ -23,3 +23,10 @@ record Connection { handle: Long; buffer: Array<Long>; state: Array<Int>; passed
 
 // `state` holds 1 once the listener is closed.
 record Listener { handle: Long; port: Int; state: Array<Int> }
+
+// A socket for messages over UDP. `state` holds 1 once it is closed, and how many bytes
+// its addresses have.
+record UdpSocket { handle: Long; port: Int; state: Array<Int> }
+
+// A message that has arrived, and where it came from.
+record Datagram { host: String; port: Int; text: String }

@@ -201,6 +201,14 @@ private def netShow(address: #NetAddress): String = {
   text
 }
 
+// An address as text, and the bytes of one in text, none if it is not one. `std.dns`
+// uses them.
+def netAddressText(bytes: Array<Byte>): String = netShow(#NetAddress(bytes))
+def netAddressBytes(text: String): Array<Byte> = netParse(text) match {
+  case Some(address) => address.bytes
+  case None => Array#empty()
+}
+
 private def netAddresses(host: String): List<#NetAddress> = {
   netSystemStart()
   netParse(host) match {
@@ -663,4 +671,151 @@ extension (this: Connection) {
         ()
       }
     }
+}
+
+// ---------- UDP ---------------------------------------------------------------------
+
+// A socket that sends messages and receives them at `port`, or at a free one when it is
+// 0. Only programs on this machine reach it, and it reaches only those; with
+// `host = "0.0.0.0"`, or "::" for IPv6, any others too.
+def udpSocket(port: Int = 0, host: String = "127.0.0.1"): #UdpSocket = {
+  netCheckPort(port, 0)
+  val address = head(netAddresses(host))
+  val short = address.bytes.size() == 4
+  val handle = __net("socket", long(if(short) netFamily4 else netFamily6), long(netDatagram), 17L)
+  if(handle < 0L) netFail("cannot open a socket", handle)
+  val memory = netAllocate(64)
+  mutable result = __net("bind", handle, memory, long(netPokeAddress(memory, address, port)))
+  if(result >= 0L) {
+    __pokeWord(memory + 32L, 32L)
+    result = __net("name", handle, memory, memory + 32L)
+  }
+  val bound = netPeek16(memory + 2L)
+  netRelease(memory, 64)
+  if(result < 0L) {
+    __net("close", handle)
+    netFail("cannot use port #{port} of #{host}", result)
+  }
+  #UdpSocket(handle, bound, Array#fromList([0, address.bytes.size()]))
+}
+
+private def netCheckUdp(socket: #UdpSocket): Unit = if(socket.state[0] == 1) __fail("the socket is closed")
+
+// The address of `host` that `socket` can send to.
+private def netUdpAddress(socket: #UdpSocket, host: String): #NetAddress = {
+  foreach(address in netAddresses(host)) {
+    if(address.bytes.size() == socket.state[1]) return address
+  }
+  __fail("`#{host}` has no address for IPv#{if(socket.state[1] == 4) 4 else 6}, which the socket is for")
+}
+
+private def netSendTo(socket: #UdpSocket, host: String, port: Int, text: String): Unit = {
+  netCheckUdp(socket)
+  netCheckPort(port, 1)
+  val address = netUdpAddress(socket, host)
+  val size = String#byteLength(text)
+  if(size > 65507) __fail("a message over UDP has at most 65507 bytes, not #{size}")
+  val place = netAllocate(32)
+  val length = netPokeAddress(place, address, port)
+  val memory = netBorrow()
+  __pokeText(memory, text, 0, size)
+  mutable result = -4L
+  while(result == -4L || result == 0L - long(netNobody)) {
+    result = __net("sendTo", socket.handle, memory, long(size), long(netSendFlags), place, long(length))
+  }
+  netReturn(memory)
+  netRelease(place, 32)
+  if(result < 0L) netFail("cannot send to #{host} at port #{port}", result)
+}
+
+// The next message, if it arrives within `millis`; less than 0 is without a limit.
+private def netReceiveFrom(socket: #UdpSocket, millis: Int): Option<#Datagram> = {
+  val end = Time#nowMillis() + long(millis)
+  // For what is waited for, the length of the address, and the address.
+  val place = netAllocate(128)
+  mutable received: Option<#Datagram> = None
+  mutable error = 0L
+  mutable waiting = true
+  while(waiting) {
+    // Not longer at once, so that a socket another thread closes is noticed on every system.
+    val left = if(millis < 0) 1000L else end - Time#nowMillis()
+    netTablePut(place, 0, socket.handle)
+    val ready = if(socket.state[0] == 1) 0L else netTableWait(place, 1, int(if(left > 1000L) 1000L else if(left < 0L) 0L else left))
+    if(socket.state[0] == 1) { waiting = false }
+    else if(ready > 0L) {
+      val memory = netBorrow()
+      __pokeWord(place + 64L, 32L)
+      val n = __net("receiveFrom", socket.handle, memory, long(netBufferBytes), netAtOnce, place + 80L, place + 64L)
+      if(n >= 0L) {
+        val bytes = netPeekBytes(place + (if(socket.state[1] == 4) 84L else 88L), socket.state[1])
+        received = Some(#Datagram(netShow(#NetAddress(bytes)), netPeek16(place + 82L), __bytesAt(memory, int(n))))
+        waiting = false
+      } else if(n != -4L && n != 0L - long(netAgain) && n != 0L - long(netNobody)) {
+        error = n
+        waiting = false
+      }
+      netReturn(memory)
+    } else if(ready < 0L && ready != -4L) {
+      error = ready
+      waiting = false
+    } else if(millis >= 0 && left <= 0L) { waiting = false }
+  }
+  netRelease(place, 128)
+  netCheckUdp(socket)
+  if(error < 0L) netFail("cannot receive messages", error)
+  received
+}
+
+private def netJoinGroup(socket: #UdpSocket, group: String): Unit = {
+  netCheckUdp(socket)
+  val address = netUdpAddress(socket, group)
+  val short = socket.state[1] == 4
+  // The group, and 0 for whichever network the system chooses.
+  val memory = netAllocate(32)
+  netPokeBytes(memory, address.bytes)
+  val result = __net("option", socket.handle, if(short) 0L else 41L, long(if(short) netJoin4 else netJoin6), memory, if(short) 8L else 20L)
+  netRelease(memory, 32)
+  if(result < 0L) netFail("cannot join the group #{group}", result)
+}
+
+extension (this: UdpSocket) {
+  // Send one message, of at most 65507 bytes. Nothing tells whether it arrives.
+  def send(host: String, port: Int, text: String): Unit = netSendTo(this, host, port, text)
+  def sendBytes(host: String, port: Int, bytes: Array<Byte>): Unit = netSendTo(this, host, port, rawText(bytes))
+
+  // Send `text` to where `message` came from.
+  def answer(message: #Datagram, text: String): Unit = netSendTo(this, message.host, message.port, text)
+
+  // Wait for the next message.
+  def receive(): #Datagram = netReceiveFrom(this, -1) match {
+    case Some(message) => message
+    case None => __fail("the socket is closed")
+  }
+
+  // The next message, or `None` if none arrives for `millis`.
+  def receiveWithin(millis: Int): Option<#Datagram> = netReceiveFrom(this, if(millis < 0) 0 else millis)
+
+  // Allow messages to everyone in a network, such as to 255.255.255.255.
+  def allowBroadcast(): Unit = {
+    netCheckUdp(this)
+    val result = netOption(this.handle, netSocketLevel, netBroadcast, 1L, 4)
+    if(result < 0L) netFail("cannot send to everyone", result)
+  }
+
+  // Receive what is sent to `group` too, an address such as 224.0.0.251.
+  def joinGroup(group: String): Unit = netJoinGroup(this, group)
+
+  // A `receive` that is waiting fails.
+  def close(): Unit =
+    if(this.state[0] == 0) {
+      this.state[0] = 1
+      __net("shutdown", this.handle, 2L)
+      __net("close", this.handle)
+      ()
+    }
+}
+
+extension (this: Datagram) {
+  // The message, if it is not text.
+  def bytes(): Array<Byte> = bytesOf(this.text)
 }
