@@ -501,21 +501,43 @@ def setEditable(table: Widget, onEdit: (Int, Int, String) => Unit): Unit = {
   val id = guiTableOf(table)
   guiInts[id][pStyle] = 1
   guiOn(id, aEdit, () => {
-    val row = guiInts[id][pEditRow]
-    val column = guiInts[id][pEditColumn]
-    if(row < guiRows[id].size()) {
+    val (row, column) = guiNextEdit(id)
+    if(row >= 0 && row < guiRows[id].size()) {
       onEdit(row, column, if(column < guiRows[id][row].size()) guiRows[id][row][column] else "")
     }
   })
   backendColumns(id)
 }
 
+// The cells the user has changed and whose handlers have not run: the table, the
+// row and the column.
+private val guiEditedCells: Array<(Int, Int, Int)> = Array#empty()
+
+private def guiNextEdit(id: Int): (Int, Int) = {
+  mutable at = 0
+  mutable found = (-1, -1)
+  mutable into = 0
+  while(at < guiEditedCells.size()) {
+    val (table, row, column) = guiEditedCells[at]
+    if(table == id && found._1 < 0) {
+      found = (row, column)
+    } else {
+      guiEditedCells[into] = guiEditedCells[at]
+      into += 1
+    }
+    at += 1
+  }
+  while(guiEditedCells.size() > into) {
+    guiEditedCells.pop()
+  }
+  found
+}
+
 // The user has written `text` into a cell.
 private def guiEdited(id: Int, line: Int, column: Int, text: String): Unit = if(line >= 0 && line < guiShownRows(id)) {
   if(guiCell(id, line, column) != text) {
     val row = guiOrder[id][line]
-    guiInts[id][pEditRow] = row
-    guiInts[id][pEditColumn] = column
+    guiEditedCells.push((id, row, column))
     setCell(#Widget(id), row, column, text)
     guiRaise(id, aEdit)
   }

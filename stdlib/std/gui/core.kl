@@ -118,7 +118,7 @@ private val pTop = 41
 private val pLength = 42
 // The places from here on are the system's.
 private val pOwn = 43
-private val guiNumberCount = 60
+private val guiNumberCount = 64
 
 private val hHandle = 0
 // What lies in the window for it, if that is not the handle.

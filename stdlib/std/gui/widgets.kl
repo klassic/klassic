@@ -845,7 +845,7 @@ private def guiFirstSize(id: Int): Unit = {
   val numbers = guiInts[id]
   val wish = guiMost(guiWish(id, false), guiLeastWidth(id))
   val wide = if(numbers[pLow] > 0) numbers[pLow] else guiMost(wish, 160)
-  val tall = if(numbers[pHigh] > 0) numbers[pHigh] else guiHeight(id, wide, false) + guiDocked(id, wide, true) + guiDocked(id, wide, false)
+  val tall = if(numbers[pHigh] > 0) guiMost(numbers[pHigh], guiLeastHeight(id, wide)) else guiHeight(id, wide, false) + guiDocked(id, wide, true) + guiDocked(id, wide, false)
   backendResize(id, wide, tall)
 }
 

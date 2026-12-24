@@ -1,0 +1,13 @@
+name: gui-look
+on:
+  push:
+    branches: [claude/project-thread-9pakq2]
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build
+      - run: ./tools-tmp/shot.ps1
+        shell: pwsh

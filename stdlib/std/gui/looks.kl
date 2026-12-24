@@ -121,8 +121,8 @@ private def guiBehind(id: Int): Int = {
 private def guiGround(id: Int): Int = {
   val kind = guiKind(id)
   if(guiInts[id][pFill] >= 0) guiShade(guiInts[id][pFill], 0)
-  else if(kind == guiWindowKind) guiToneOf(toneWindow)
-  else if(kind == guiCardKind || kind == guiToolbarKind || kind == guiStatusKind) guiToneOf(toneCard)
+  else if(kind == guiWindowKind) guiToneOf(if(guiInts[id][pStyle] == 1) toneCard else toneWindow)
+  else if(kind == guiTabsKind || kind == guiCardKind || kind == guiToolbarKind || kind == guiStatusKind) guiToneOf(toneCard)
   else guiBehind(id)
 }
 

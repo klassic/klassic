@@ -83,9 +83,14 @@ const COMMON_CONTROLS_MANIFEST: &str = concat!(
     r#"name="Microsoft.Windows.Common-Controls" version="6.0.0.0" "#,
     r#"processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>"#,
     r#"</dependentAssembly></dependency>"#,
-    // The program scales to the screen itself; Windows would blur it.
+    // It knows Windows 10 and later.
+    r#"<compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1"><application>"#,
+    r#"<supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/></application></compatibility>"#,
+    // The program scales to each screen itself; Windows would blur it.
     r#"<application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings>"#,
     r#"<dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true</dpiAware>"#,
+    r#"<dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">"#,
+    r#"PerMonitorV2, PerMonitor</dpiAwareness>"#,
     r#"</windowsSettings></application></assembly>"#,
 );
 
