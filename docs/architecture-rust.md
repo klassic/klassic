@@ -55,9 +55,21 @@ takes the same path:
 7. The generator writes machine code, and `elf.rs` (ELF64), `pe.rs` (PE64) or
    `macho.rs` (ad-hoc-signed Mach-O) the file around it.
    `generator_debug.rs` notes which function and expression each piece of code
-   belongs to, and `debug_info.rs` writes that as DWARF 4, which each file
-   format carries in sections of its own beside a symbol table. An ELF file
-   also gets a section for each loaded part, so that `strip` works.
+   belongs to and where the variables are, and `debug_info.rs` writes that as
+   DWARF 4, which each file format carries in sections of its own beside a symbol
+   table. An ELF file also gets a section for each loaded part, so that `strip`
+   works. The types describe how objects are laid out, with members such as
+   `$head`; `src/debugger.py`, which `klassic debug` loads into gdb or lldb,
+   turns those back into Klassic's notation by reading memory alone. gdb and
+   lldb speak the Debug Adapter Protocol themselves; `klassic dap` (`src/dap.rs`)
+   stands between them and an editor, and builds the program to start.
+
+`klassic profile` compiles with looks at a flag, at the end of each statement and
+where functions begin and end (`generator_profile.rs`). A thread sets the flag
+every millisecond, and the allocator when 256 KiB are full. The routine behind
+it walks the frames with the table of calls that run-time errors use, and
+appends the return addresses to a file; `src/profile.rs` makes the report from
+that. There are no signals, which would cut system calls short.
 
 ## How long a build takes
 

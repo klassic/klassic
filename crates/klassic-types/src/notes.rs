@@ -28,6 +28,18 @@ pub struct Member {
 pub struct ProgramNotes {
     pub types: Vec<TypeNote>,
     pub members: Vec<Member>,
+    pub receivers: Vec<Receiver>,
+}
+
+/// What a field or method is taken from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Receiver {
+    /// Where the whole `target.name` ends.
+    pub end: usize,
+    /// The name of the target's type without its arguments, apart from those of
+    /// other modules (`separate_name`); `None` for a type that has no name or
+    /// is not settled.
+    pub ty: Option<String>,
 }
 
 /// What `TypeChecker` writes down for `program_notes`.
@@ -37,6 +49,7 @@ pub(super) struct Notes {
     /// Where the field ends whose place in the program is asked about.
     members_at: Option<usize>,
     members: BTreeMap<String, (Type, bool)>,
+    receivers: Vec<(usize, Type)>,
 }
 
 /// The names `builtin_value_method_type` knows for some type.
@@ -123,6 +136,14 @@ pub fn program_notes(expr: &Expr, members_at: Option<usize>) -> ProgramNotes {
                 is_method: *is_method,
             })
             .collect(),
+        receivers: notes
+            .receivers
+            .iter()
+            .map(|(end, ty)| Receiver {
+                end: *end,
+                ty: dispatch_key_for_type(&checker.resolve(ty)),
+            })
+            .collect(),
     }
 }
 
@@ -174,8 +195,12 @@ impl TypeChecker {
         }
     }
 
-    /// Collect the members of `target` if they are asked for at `field`.
+    /// Note what `field` is taken from, and collect the members of `target` if
+    /// they are asked for there.
     pub(super) fn note_members(&mut self, field: Span, target: &Type) {
+        if let Some(notes) = &mut self.notes {
+            notes.receivers.push((field.end, target.clone()));
+        }
         if self
             .notes
             .as_ref()

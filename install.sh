@@ -6,7 +6,7 @@
 # Downloads the latest release binary into ~/.klassic/bin, after comparing it
 # with the checksum of the release. Settings, all optional:
 #
-#   KLASSIC_VERSION       a release instead of the latest, like v0.10.0
+#   KLASSIC_VERSION       a release instead of the latest, like v0.11.0
 #   KLASSIC_HOME          where to install instead of ~/.klassic
 #   KLASSIC_DOWNLOAD_URL  a mirror of the releases, laid out like
 #                         https://github.com/klassic/klassic/releases/download;
@@ -42,7 +42,7 @@ if [ -z "$TAG" ]; then
 fi
 case "$TAG" in
     v[0-9]*) ;;
-    *) fail "'$TAG' is not a release like v0.10.0" ;;
+    *) fail "'$TAG' is not a release like v0.11.0" ;;
 esac
 
 mkdir -p "$INSTALL_DIR"

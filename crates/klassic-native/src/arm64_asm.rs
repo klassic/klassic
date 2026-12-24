@@ -1267,6 +1267,18 @@ impl Assembler {
         self.ldr_imm(Reg::X16, Reg::X28, field_color);
         self.orr_reg(Reg::X17, Reg::X17, Reg::X16);
         self.bind(cas);
+        if !self.linux {
+            // Every Mac has this instruction. lldb takes single steps through
+            // code of the program, and with one in between, `stlxr` never
+            // stores.
+            self.mov_imm64(Reg::X16, 0);
+            self.word(0xc8e0_fc00 | (16 << 16) | (5 << 5) | 17); // casal x16, x17, [x5]
+            self.branch(done, BranchKind::CompareZero(Reg::X16));
+            self.branch(miss, BranchKind::Unconditional);
+            self.bind(lost);
+            self.bind(done);
+            return hit_range;
+        }
         self.word(0xc85f_fc00 | (5 << 5) | 16); // ldaxr x16, [x5]
         self.branch(lost, BranchKind::CompareNonZero(Reg::X16));
         self.word(0xc800_fc00 | (16 << 16) | (5 << 5) | 17); // stlxr w16, x17, [x5]
@@ -1922,6 +1934,11 @@ impl Machine for Assembler {
         self
     }
 
+    fn branch_if_clear(&mut self, address: PortDataAddr, label: Label) {
+        self.load_port_address(Reg::X16, address);
+        self.ldr_imm(Reg::X16, Reg::X16, 0);
+        Machine::branch(self, label, BranchKind::CompareZero(Reg::X16));
+    }
     fn jump_placeholder(&mut self) -> usize {
         let at = self.code.len();
         self.word(0xd503_201f); // nop
@@ -2233,6 +2250,18 @@ impl Machine for Assembler {
     fn branch_unless(&mut self, label: Label, cond: Cond) {
         self.branch(label, BranchKind::Conditional(cond.negated()));
     }
+    fn cell_offset(&self, cell: PortDataAddr) -> usize {
+        match cell {
+            PortDataAddr::Bss(label) => label.0,
+            _ => unreachable!("not a cell"),
+        }
+    }
+    fn dwarf_register(register: Reg) -> u8 {
+        register as u8
+    }
+    fn dwarf_double_register(register: u32) -> u8 {
+        64 + register as u8
+    }
     fn into_executable(mut self, mut debug: DebugInfo) -> Vec<u8> {
         self.emit_stack_overflow_abort();
         if self.linux {
@@ -2251,7 +2280,13 @@ impl Machine for Assembler {
                 self.bss_len as u64,
                 &foreign,
             );
-            elf::add_debug_info(&mut image, debug, NativeArchitecture::Aarch64, code_len);
+            elf::add_debug_info(
+                &mut image,
+                debug,
+                NativeArchitecture::Aarch64,
+                code_len,
+                Some(self.bss_len as u64),
+            );
             return image;
         }
         self.finish();

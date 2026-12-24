@@ -539,6 +539,18 @@ impl Assembler {
         });
     }
 
+    /// `test [rip+data], rsp`
+    pub(crate) fn test_data_rsp(&mut self, label: DataLabel) {
+        self.bytes(&[0x48, 0x85, 0x25]);
+        let pos = self.text.len();
+        self.imm32(0);
+        self.relocs.push(Reloc {
+            pos,
+            kind: RelocKind::Rel32,
+            target: RelocTarget::Data(label),
+        });
+    }
+
     pub(crate) fn lea_disp32(&mut self, dst: Reg, base: Reg, disp: i32) {
         self.rex_w(dst, base);
         self.byte(0x8d);

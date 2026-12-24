@@ -28,16 +28,23 @@ pub(super) struct MethodCalls {
 /// Put the arguments of method calls in the order of the parameters, with
 /// calls of the functions for default values where one is left out.
 pub fn arrange_method_calls(mut expr: Expr) -> Result<Expr, Diagnostic> {
+    arrange_calls_up_to_error(&mut expr)?;
+    Ok(expr)
+}
+
+/// The same, but a program with a mistake has the calls in front of it
+/// arranged.
+pub fn arrange_calls_up_to_error(expr: &mut Expr) -> Result<(), Diagnostic> {
     let mut calls = MethodCalls::default();
-    calls.collect_signatures(&mut expr);
+    calls.collect_signatures(expr);
     let with_defaults: HashSet<String> = calls
         .signatures
         .iter()
         .filter(|(_, declared)| declared.iter().any(|(_, known)| known.with_default > 0))
         .map(|((_, method), _)| method.clone())
         .collect();
-    if !any_to_arrange(&mut expr, &with_defaults) {
-        return Ok(expr);
+    if !any_to_arrange(expr, &with_defaults) {
+        return Ok(());
     }
     let _scope = isolated::UserTypesGuard::enter();
     let mut checker = TypeChecker {
@@ -46,10 +53,10 @@ pub fn arrange_method_calls(mut expr: Expr) -> Result<Expr, Diagnostic> {
     };
     checker.push_scope();
     checker.install_builtins();
-    checker.infer_program(&expr)?;
+    let checked = checker.infer_program(expr);
     let arranged = checker.method_calls.take().unwrap_or_default().arranged;
-    arrange(&mut expr, &arranged);
-    Ok(expr)
+    arrange(expr, &arranged);
+    checked.map(|_| ())
 }
 
 fn any_to_arrange(expr: &mut Expr, with_defaults: &HashSet<String>) -> bool {

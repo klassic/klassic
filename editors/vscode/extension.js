@@ -1,7 +1,8 @@
-// Starts `klassic lsp` and leaves the rest to it.
+// Starts `klassic lsp` and `klassic dap`, and leaves the rest to them.
 const { execFile } = require("node:child_process");
 const vscode = require("vscode");
 const { LanguageClient } = require("vscode-languageclient/node");
+const tests = require("./tests");
 
 let client;
 
@@ -56,30 +57,76 @@ function restart() {
   return work;
 }
 
+// The file in the editor, as it is there.
+async function savedFile() {
+  const document = vscode.window.activeTextEditor?.document;
+  const saved = document?.languageId === "klassic" && (await document.save());
+  return saved ? document.uri : undefined;
+}
+
 // A task rather than text sent to a terminal: no shell has to be guessed and
 // no path quoted.
-async function run() {
-  const document = vscode.window.activeTextEditor?.document;
-  if (document?.languageId !== "klassic" || !(await document.save())) {
+async function runInTerminal(name, options) {
+  const file = await savedFile();
+  if (!file) {
     return;
   }
-  const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+  const folder = vscode.workspace.getWorkspaceFolder(file);
   const task = new vscode.Task(
     { type: "process" },
     folder ?? vscode.TaskScope.Global,
-    "run file",
+    name,
     "klassic",
-    new vscode.ProcessExecution(program(), [document.uri.fsPath]),
+    new vscode.ProcessExecution(program(), [...options, file.fsPath]),
     [],
   );
   task.presentationOptions = { clear: true };
   await vscode.tasks.executeTask(task);
 }
 
+const thisFile = {
+  type: "klassic",
+  request: "launch",
+  name: "Debug Klassic file",
+  program: "${file}",
+};
+
+async function debug() {
+  const file = await savedFile();
+  if (file) {
+    const folder = vscode.workspace.getWorkspaceFolder(file);
+    await vscode.debug.startDebugging(folder, { ...thisFile, program: file.fsPath });
+  }
+}
+
+const debugConfigurations = {
+  // Without a `launch.json`, F5 debugs the file in the editor.
+  resolveDebugConfiguration(folder, configuration) {
+    const known = configuration.type ? configuration : thisFile;
+    const cwd = folder ? "${workspaceFolder}" : "${fileDirname}";
+    return { cwd, ...known };
+  },
+};
+
+const debugAdapters = {
+  createDebugAdapterDescriptor(session) {
+    const wanted = session.configuration.debugger;
+    const options = wanted ? ["--with", wanted] : [];
+    return new vscode.DebugAdapterExecutable(program(), ["dap", ...options]);
+  },
+};
+
 exports.activate = (context) => {
   context.subscriptions.push(
     vscode.commands.registerCommand("klassic.restart", restart),
-    vscode.commands.registerCommand("klassic.run", run),
+    vscode.commands.registerCommand("klassic.run", () => runInTerminal("run file", [])),
+    vscode.commands.registerCommand("klassic.profile", () =>
+      runInTerminal("profile file", ["profile"]),
+    ),
+    vscode.commands.registerCommand("klassic.debug", debug),
+    vscode.debug.registerDebugConfigurationProvider("klassic", debugConfigurations),
+    vscode.debug.registerDebugAdapterDescriptorFactory("klassic", debugAdapters),
+    tests.controller(vscode, program),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("klassic.path")) {
         return restart();

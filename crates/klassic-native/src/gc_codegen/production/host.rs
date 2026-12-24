@@ -50,6 +50,11 @@ pub(crate) fn prepare<E: PortableAsm>(
         spawn_reclaimer: a.create_text_label(),
         spawn_scanner: Some(a.create_text_label()),
         spawn_mark_extra: Some(a.create_text_label()),
+        clock: options.clock.then(|| Clock {
+            spawn: a.create_text_label(),
+            entry: a.create_text_label(),
+            sleeps: !host.separate_parks,
+        }),
         park,
         park_reclaimer,
         park_scanner,
@@ -90,7 +95,7 @@ pub(crate) fn prepare<E: PortableAsm>(
     (labels, data)
 }
 
-/// A collector thread the backend must be able to start.
+/// A thread the backend must be able to start.
 pub(crate) struct WorkerSpawn<T> {
     /// Label of the leaf that starts it: `() -> V0 = 1`, or 0 if it did not.
     pub leaf: T,
@@ -106,6 +111,11 @@ impl<T: Copy> Labels<T> {
             return Vec::new();
         };
         let hooks = &worker.hooks;
+        let clock = hooks.clock.map(|clock| WorkerSpawn {
+            leaf: clock.spawn,
+            entry: clock.entry,
+            minimum_cpus: 0,
+        });
         [
             (Some(hooks.spawn), worker.entry, 0),
             (Some(hooks.spawn_reclaimer), worker.reclaim_entry, 0),
@@ -120,6 +130,7 @@ impl<T: Copy> Labels<T> {
                 minimum_cpus,
             })
         })
+        .chain(clock)
         .collect()
     }
 }

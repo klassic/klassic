@@ -58,8 +58,8 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install musl tools
-        run: sudo apt-get update && sudo apt-get install -y musl-tools clang
+      - name: Install musl tools, and gdb for the tests
+        run: sudo apt-get update && sudo apt-get install -y musl-tools clang gdb
 
       - name: Test
         run: cargo test

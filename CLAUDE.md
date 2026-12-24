@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project Overview
 
 Klassic is a statically typed object-functional programming language implemented
-as a Rust 2024 Cargo workspace (crate version 0.10.0). The `klassic` executable is
+as a Rust 2024 Cargo workspace (crate version 0.11.0). The `klassic` executable is
 a native compiler that writes executables **byte by
 byte** — ELF64 on Linux x86_64 and arm64, ad-hoc-signed Mach-O on Apple Silicon, PE64 on
 Windows x86_64 — with no `cc`/`as`/`ld`/`codesign`/`link.exe` in the loop. The
@@ -35,6 +35,8 @@ cargo run -- --deny-warnings check path/to/dir       # the same, warnings count 
 cargo run -- test path/to/dir                        # run their `@test` functions (`--name text` picks some, `--coverage`)
 cargo run -- fmt stdlib examples                     # lay out Klassic sources (`--check` only names them)
 cargo run -- doc -o out path/to/dir                  # describe the modules there in Markdown (`src/doc.rs`)
+cargo run -- debug program.kl                        # run it in gdb or lldb (`src/debug.rs`, `src/debugger.py`)
+cargo run -- profile program.kl                      # run it, then say where its time and memory went (`src/profile.rs`)
 cargo run -- new hello                                # begin a project; `run` and `build` in it need no file
 cargo run -- fetch                                    # bring the packages of klassic.toml here (runs git; also `add`, `remove`)
 cargo run -- targets                                  # print the live target matrix
@@ -73,10 +75,13 @@ compiler: the C code is test-only.
    `klassic check` / `klassic test` / `klassic fmt` (`src/project.rs`),
    what earlier runs built (`src/cache.rs`), work on several files at once
    (`src/in_order.rs`),
-   `klassic doc` (`src/doc.rs`), coverage of tests (`src/coverage.rs`),
-   the language server `klassic lsp` (`src/lsp.rs`), the search for imported
-   modules (`src/modules.rs`), and packages, `klassic.toml`, `klassic new` and
-   `klassic fetch` (`src/packages.rs`, `src/versions.rs`)
+   `klassic doc` (`src/doc.rs`), `klassic debug` (`src/debug.rs`; `src/debugger.py`
+   shows values in gdb and lldb), `klassic dap`, the same for editors
+   (`src/dap.rs`), `klassic profile` (`src/profile.rs`), coverage of tests
+   (`src/coverage.rs`), the language server `klassic lsp` (`src/lsp.rs`;
+   `src/workspace.rs`, what names mean across files; `src/quick_fixes.rs`), the
+   search for imported modules (`src/modules.rs`), and packages, `klassic.toml`,
+   `klassic new` and `klassic fetch` (`src/packages.rs`, `src/versions.rs`)
 
 Every target takes the same path. When a construct is not yet supported, the
 build fails with a source-located `Diagnostic` — never wrong code. There is no
@@ -116,8 +121,9 @@ external toolchain. One generator serves all targets
   arguments),
   `generator_gc.rs` (its side of the generational collector),
   `generator_trace.rs` (the calls listed after a run-time error),
-  `generator_debug.rs` + `debug_info.rs` (names and lines for debuggers and
-  profilers).
+  `generator_debug.rs` + `debug_info.rs` (names, lines and variables for
+  debuggers and profilers),
+  `generator_profile.rs` (`klassic profile`: noting where a program is).
 - `reachable.rs` — drops functions that nothing reaches, right after the check.
 - `divide_by_constant.rs` — reciprocals for divisions by a constant.
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
@@ -180,6 +186,9 @@ program.
   - `tests/postgres.rs` — `std.postgres` against a script of the protocol; with
     `--include-ignored` also against a PostgreSQL server that it starts.
   - `tests/language_server.rs` — `klassic lsp`, driven like an editor would.
+  - `tests/profile.rs` — the report of `klassic profile`.
+  - `tests/debugger.rs` — variables in gdb (Linux, Windows) and lldb (macOS),
+    which have to be installed.
   - `tests/native-programs/`, `tests/native-collections/` — programs with their
     expected output, run on every host, also under GC stress.
   - `tests/cross-exec/` — cross-target execution fixtures.
@@ -191,7 +200,8 @@ program.
 ### Editors
 
 `editors/vscode/` is the extension for Visual Studio Code: a TextMate grammar and
-a client that starts `klassic lsp`. A new keyword goes into
+a client that starts `klassic lsp` and `klassic dap`; `tests.js` shows the
+`@test` functions. A new keyword goes into
 `syntaxes/klassic.tmLanguage.json` as well; `npm test` there tokenizes the
 standard library and the examples.
 
