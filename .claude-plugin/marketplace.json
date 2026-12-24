@@ -1,0 +1,16 @@
+{
+  "name": "klassic",
+  "owner": {
+    "name": "The Klassic contributors",
+    "url": "https://github.com/klassic"
+  },
+  "description": "The Klassic programming language",
+  "plugins": [
+    {
+      "name": "klassic",
+      "source": "./plugins/klassic",
+      "description": "Write, check, run and test Klassic programs with the compiler at hand",
+      "category": "development"
+    }
+  ]
+}

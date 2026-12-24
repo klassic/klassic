@@ -10,6 +10,7 @@
 - [Projects and Packages](./getting-started/projects.md)
 - [Checking, Testing and Laying Out](./getting-started/checking-and-testing.md)
 - [Editors](./getting-started/editors.md)
+- [AI Assistants](./getting-started/ai-assistants.md)
 
 # Language Tour
 
