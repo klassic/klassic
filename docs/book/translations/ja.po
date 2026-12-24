@@ -32,6 +32,10 @@ msgstr "Klassic のインストール"
 msgid "Hello, World"
 msgstr "Hello, World"
 
+#: SUMMARY.md getting-started/desktop-programs.md
+msgid "Desktop Programs"
+msgstr "デスクトッププログラム"
+
 #: SUMMARY.md getting-started/repl.md
 msgid "The REPL"
 msgstr "REPL"
@@ -243,6 +247,18 @@ msgstr "外部ツール不要"
 #: introduction.md
 msgid "The same `build` command targets the detected host — a direct ELF64 writer on Linux, a direct Mach-O arm64 writer (including the embedded ad-hoc code signature Apple Silicon requires) on macOS, a direct PE64 writer on Windows x86_64 — and `--target` cross-builds any of them from any machine, as the transcript above shows, with no C compiler, assembler, or linker involved. `klassic file.kl`, `klassic -e`, and the REPL use the same compiler and run the result right away."
 msgstr "`build` コマンドは、動かしているマシンに合わせて書き出す形式を選びます。Linux では ELF64、macOS では arm64 の Mach-O (Apple Silicon が求めるアドホック署名も埋め込みます)、Windows x86_64 では PE64 を直接書きます。上の実行例のように `--target` を付ければ、どのマシンからでも、ほかのどの環境向けにもビルドできます。C コンパイラもアセンブラもリンカも要りません。`klassic file.kl`、`klassic -e`、REPL も同じコンパイラを使い、できたものをすぐに実行します。"
+
+#: introduction.md
+msgid "Desktop programs from one source"
+msgstr "1 つのソースからデスクトッププログラムを"
+
+#: introduction.md
+msgid "This is [one program](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) of 266 lines, recorded on each system. `std.gui` uses the widgets of Windows, macOS and Linux, and one machine can build the program for all three."
+msgstr "266 行の[1 つのプログラム](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl)を、それぞれの OS で録画したものです。`std.gui` は Windows、macOS、Linux のそれぞれが持つ部品を使います。3 つの OS 向けのビルドは、1 台のマシンでできます。"
+
+#: introduction.md
+msgid "[Desktop Programs](./getting-started/desktop-programs.md) starts with a window of 15 lines and shows more of them."
+msgstr "[デスクトッププログラム](./getting-started/desktop-programs.md)では、15 行のウィンドウから始めて、ほかのプログラムも紹介します。"
 
 #: introduction.md
 msgid "Why Klassic?"
@@ -563,6 +579,62 @@ msgstr "コンパイラがまだ扱えないもの"
 #: getting-started/hello-world.md
 msgid "The native compiler does not support every construct yet — see [Native Compiler Coverage](../reference/native-coverage.md) for the known gaps. If you reach for a feature it doesn't handle, the build emits a source-located diagnostic and exits non-zero, whichever command you used."
 msgstr "ネイティブコンパイラは、まだすべての構文に対応しているわけではありません。わかっている不足は[ネイティブコンパイラの対応範囲](../reference/native-coverage.md)にあります。対応していない機能を使うと、どのコマンドで実行した場合も、ソース上の位置を示したエラーになり、0 以外のステータスで終わります。"
+
+#: getting-started/desktop-programs.md
+msgid "A program with windows is as short as one for the terminal. This one counts:"
+msgstr "ウィンドウのあるプログラムも、端末で動くプログラムと同じくらい短く書けます。これは数を数えるプログラムです。"
+
+#: getting-started/desktop-programs.md
+msgid "Save it as `counter.kl` and run it:"
+msgstr "`counter.kl` という名前で保存して、実行します。"
+
+#: getting-started/desktop-programs.md
+msgid "Windows and macOS need nothing else. Linux needs GTK 3, which most desktops have (`libgtk-3-0` on Debian and Ubuntu)."
+msgstr "Windows と macOS では、ほかに必要なものはありません。Linux では GTK 3 が必要ですが、たいていのデスクトップ環境には入っています (Debian と Ubuntu では `libgtk-3-0`)。"
+
+#: getting-started/desktop-programs.md
+msgid "Building it for others"
+msgstr "配布用にビルドする"
+
+#: getting-started/desktop-programs.md
+msgid "`--windowed` leaves out the console window on Windows and makes an application, `Counter.app`, on macOS. Any system can build for the others:"
+msgstr "`--windowed` を付けると、Windows ではコンソールウィンドウが開かなくなり、macOS ではアプリケーション `Counter.app` ができます。どの OS からでも、ほかの OS 向けにビルドできます。"
+
+#: getting-started/desktop-programs.md
+msgid "Drawing"
+msgstr "絵を描く"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_sketch.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_sketch.kl) follows the mouse on a canvas, with colors, undo and redo, in 68 lines."
+msgstr "[`gui_sketch.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_sketch.kl) は、キャンバスの上でマウスの動きを追って線を描きます。色の選択、元に戻す、やり直しも付いて 68 行です。"
+
+#: getting-started/desktop-programs.md
+msgid "Every widget, light and dark"
+msgstr "すべての部品を、明るい配色と暗い配色で"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_gallery.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_gallery.kl) has a page for each kind of widget. The theme and the accent color change while it runs."
+msgstr "[`gui_gallery.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_gallery.kl) には、部品の種類ごとにページがあります。配色とアクセントカラーは、実行中に切り替わります。"
+
+#: getting-started/desktop-programs.md
+msgid "Text in any language"
+msgstr "どの言語の文字でも"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_notes.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_notes.kl) keeps notes in a file and saves them while they are written. The fields are those of the system, so its input methods work in them."
+msgstr "[`gui_notes.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_notes.kl) は、メモをファイルに保管し、書いているそばから保存します。入力欄は OS のものなので、OS の入力メソッドがそのまま使えます。"
+
+#: getting-started/desktop-programs.md
+msgid "A whole application"
+msgstr "本格的なアプリケーション"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_expenses.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) is the program on the [first page](../introduction.md#desktop): a table to search and sort, a form that checks what is typed, charts, files, and a question before anything is lost."
+msgstr "[`gui_expenses.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) は、[最初のページ](../introduction.md#desktop)で紹介したプログラムです。検索と並べ替えのできる表、入力を確かめるフォーム、グラフ、ファイルの読み書きがあり、何かが失われる前には確認します。"
+
+#: getting-started/desktop-programs.md
+msgid "[Windows and Widgets](../reference/gui.md) describes all of `std.gui`."
+msgstr "[ウィンドウと部品](../reference/gui.md)で、`std.gui` のすべてを説明しています。"
 
 #: getting-started/repl.md
 msgid "Run `klassic` with no arguments to enter the read-eval-print loop. Each entry is compiled to a native executable together with the definitions you made earlier, run, and its value and type are printed:"

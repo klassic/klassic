@@ -32,6 +32,10 @@ msgstr "Instalando o Klassic"
 msgid "Hello, World"
 msgstr "Hello, World"
 
+#: SUMMARY.md getting-started/desktop-programs.md
+msgid "Desktop Programs"
+msgstr "Programas para desktop"
+
 #: SUMMARY.md getting-started/repl.md
 msgid "The REPL"
 msgstr "O REPL"
@@ -243,6 +247,18 @@ msgstr "sem ferramentas externas"
 #: introduction.md
 msgid "The same `build` command targets the detected host — a direct ELF64 writer on Linux, a direct Mach-O arm64 writer (including the embedded ad-hoc code signature Apple Silicon requires) on macOS, a direct PE64 writer on Windows x86_64 — and `--target` cross-builds any of them from any machine, as the transcript above shows, with no C compiler, assembler, or linker involved. `klassic file.kl`, `klassic -e`, and the REPL use the same compiler and run the result right away."
 msgstr "O mesmo comando `build` gera o formato da máquina detectada: escreve diretamente ELF64 no Linux, Mach-O arm64 no macOS (com a assinatura de código ad hoc que o Apple Silicon exige) e PE64 no Windows x86_64. Com `--target`, qualquer um deles pode ser gerado a partir de qualquer máquina, como mostra a sessão acima, sem compilador C, montador ou linker. `klassic file.kl`, `klassic -e` e o REPL usam o mesmo compilador e executam o resultado na hora."
+
+#: introduction.md
+msgid "Desktop programs from one source"
+msgstr "Programas para desktop a partir de um único código-fonte"
+
+#: introduction.md
+msgid "This is [one program](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) of 266 lines, recorded on each system. `std.gui` uses the widgets of Windows, macOS and Linux, and one machine can build the program for all three."
+msgstr "Este é [um único programa](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) de 266 linhas, gravado em cada sistema. `std.gui` usa os componentes do Windows, do macOS e do Linux, e uma só máquina pode compilar o programa para os três."
+
+#: introduction.md
+msgid "[Desktop Programs](./getting-started/desktop-programs.md) starts with a window of 15 lines and shows more of them."
+msgstr "[Programas para desktop](./getting-started/desktop-programs.md) começa com uma janela de 15 linhas e mostra outros programas."
 
 #: introduction.md
 msgid "Why Klassic?"
@@ -563,6 +579,62 @@ msgstr "O que o compilador ainda não aceita"
 #: getting-started/hello-world.md
 msgid "The native compiler does not support every construct yet — see [Native Compiler Coverage](../reference/native-coverage.md) for the known gaps. If you reach for a feature it doesn't handle, the build emits a source-located diagnostic and exits non-zero, whichever command you used."
 msgstr "O compilador nativo ainda não aceita todas as construções; as lacunas conhecidas estão em [Cobertura do compilador nativo](../reference/native-coverage.md). Se você usar algo que ele não aceita, a compilação mostra um diagnóstico com o lugar no código-fonte e termina com status diferente de zero, qualquer que seja o comando."
+
+#: getting-started/desktop-programs.md
+msgid "A program with windows is as short as one for the terminal. This one counts:"
+msgstr "Um programa com janelas é tão curto quanto um para o terminal. Este conta:"
+
+#: getting-started/desktop-programs.md
+msgid "Save it as `counter.kl` and run it:"
+msgstr "Salve-o como `counter.kl` e execute:"
+
+#: getting-started/desktop-programs.md
+msgid "Windows and macOS need nothing else. Linux needs GTK 3, which most desktops have (`libgtk-3-0` on Debian and Ubuntu)."
+msgstr "Windows e macOS não precisam de mais nada. O Linux precisa do GTK 3, que a maioria dos ambientes de desktop já tem (`libgtk-3-0` no Debian e no Ubuntu)."
+
+#: getting-started/desktop-programs.md
+msgid "Building it for others"
+msgstr "Compilando para outras pessoas"
+
+#: getting-started/desktop-programs.md
+msgid "`--windowed` leaves out the console window on Windows and makes an application, `Counter.app`, on macOS. Any system can build for the others:"
+msgstr "`--windowed` dispensa a janela de console no Windows e cria um aplicativo, `Counter.app`, no macOS. Qualquer sistema pode compilar para os outros:"
+
+#: getting-started/desktop-programs.md
+msgid "Drawing"
+msgstr "Desenho"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_sketch.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_sketch.kl) follows the mouse on a canvas, with colors, undo and redo, in 68 lines."
+msgstr "[`gui_sketch.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_sketch.kl) segue o mouse sobre uma tela de desenho, com cores, desfazer e refazer, em 68 linhas."
+
+#: getting-started/desktop-programs.md
+msgid "Every widget, light and dark"
+msgstr "Todos os componentes, no claro e no escuro"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_gallery.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_gallery.kl) has a page for each kind of widget. The theme and the accent color change while it runs."
+msgstr "[`gui_gallery.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_gallery.kl) tem uma página para cada tipo de componente. O tema e a cor de destaque mudam durante a execução."
+
+#: getting-started/desktop-programs.md
+msgid "Text in any language"
+msgstr "Texto em qualquer idioma"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_notes.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_notes.kl) keeps notes in a file and saves them while they are written. The fields are those of the system, so its input methods work in them."
+msgstr "[`gui_notes.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_notes.kl) guarda notas em um arquivo e as salva enquanto são escritas. Os campos são os do sistema, então os métodos de entrada dele funcionam neles."
+
+#: getting-started/desktop-programs.md
+msgid "A whole application"
+msgstr "Um aplicativo completo"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_expenses.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) is the program on the [first page](../introduction.md#desktop): a table to search and sort, a form that checks what is typed, charts, files, and a question before anything is lost."
+msgstr "[`gui_expenses.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) é o programa da [primeira página](../introduction.md#desktop): uma tabela para pesquisar e ordenar, um formulário que confere o que é digitado, gráficos, arquivos e uma pergunta antes que algo se perca."
+
+#: getting-started/desktop-programs.md
+msgid "[Windows and Widgets](../reference/gui.md) describes all of `std.gui`."
+msgstr "[Janelas e widgets](../reference/gui.md) descreve todo o `std.gui`."
 
 #: getting-started/repl.md
 msgid "Run `klassic` with no arguments to enter the read-eval-print loop. Each entry is compiled to a native executable together with the definitions you made earlier, run, and its value and type are printed:"
