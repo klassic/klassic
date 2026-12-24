@@ -152,9 +152,11 @@ println("hello".dropChars(2))             // llo
 println("hello".sliceFromTo(1, 4))        // ell
 ```
 
-`substring` and `at` count characters from the start of the text, so
-their cost grows with the position. Code that scans a long text should go
-by its UTF-8 bytes, which cost the same anywhere: `byteLength()`,
+`substring`, `at` and `text[i]` count characters from the start of the text or
+from the place that was last read, whichever is nearer, so that going through a
+text by places is cheap, but jumping about in a long one is not (and neither is
+any of it in a program with threads or with `--gc=legacy`). The UTF-8 bytes of a
+text cost the same anywhere: `byteLength()`,
 `byteAt(i)`, `byteSlice(start, end)`, `byteIndexOf(needle)` and
 `byteLastIndexOf(needle)`. `byteSlice` refuses to cut a character in two. `codePoint()` is the Unicode code point of the first character, `chars()` a list of all, and `fromCodePoint(n)` the character with a Unicode
 number.

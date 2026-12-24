@@ -2,7 +2,9 @@
 // in Old and drops it, and three Young strings of up to 64 KiB. A chain of
 // small enum records keeps one slice of each large string live for up to a
 // hundred iterations, so records survive Young flips and are promoted while
-// dead large strings leave free runs behind.
+// dead large strings leave free runs behind. Only the collector's worker moves
+// records into those, so each iteration computes for a while without allocating:
+// a program that does nothing but allocate gets ahead of the worker.
 enum Node { case Leaf(text: String); case Pair(head: Node, tail: Node) }
 def dbl(s: String, n: Int): String = {
     mutable value = s
@@ -17,11 +19,22 @@ def weight(node: Node): Int = node match {
     case Leaf(text) => length(text)
     case Pair(head, tail) => weight(head) + weight(tail)
 }
+def compute(steps: Int): Int = {
+    mutable x = 1
+    mutable at = 0
+    while (at < steps) {
+        x = (x * 31 + at) % 65521
+        at += 1
+    }
+    x
+}
 val seed = dbl("abcdefgh", 15)
 mutable keep = Leaf("")
 mutable total = 0
+mutable computed = 0
 mutable i = 0
 while (i < 600) {
+    computed = (computed + compute(200000)) % 65521
     val big = seed + "#{i}"
     total += length(big) + length(dbl("j#{i}", 14)) + length(dbl("k#{i}", 14)) + length(dbl("m#{i}", 14))
     keep = Pair(Leaf(substring(big, 262140, 262146)), keep)
@@ -35,3 +48,4 @@ while (i < 600) {
 }
 println(total)
 println(weight(keep))
+assert(computed >= 0)

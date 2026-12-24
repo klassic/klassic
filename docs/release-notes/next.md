@@ -14,6 +14,8 @@
 
 ## Changed
 
+- **Can break a program:** a server of `std.http` answers a request of HTTP/1.1
+  that names no host, or two, with 400, as the standard demands. It took them.
 - **Can break a program:** `string`, `int`, `bool` and other names that types have in
   other languages are errors in annotations. They were taken for type parameters,
   so `def f(x: string)` accepted everything. Declared, as in `def f<text>(x: text)`,
@@ -32,12 +34,28 @@
   time.
 - `push` and `pop` of arrays take a third of the time, and with them `gunzip`
   less than half.
+- Reading a long string by places, as `text[i]` and `substring` in a loop do,
+  no longer starts from its beginning each time: 300,000 reads from 2 MB of text
+  take 0.02 seconds instead of 46.
+- `foreach` over an array whose body changes an array copies the elements in one
+  piece, in a tenth of the time or less. It made a linked list of them.
+- `sortBy` calls the function for the key once for each element.
+- `String#parseInt` and its like name the text that is not a number, and an
+  unknown type the import that brings it.
 - Programs that work with records, trees and strings take 15 to 30% less time:
   a reference is made known to the collector only if the collector may run
   before it is used again.
 
 ## Fixed
 
+- The collector could overwrite the end of an object in old memory when a
+  program freed and reused many scattered pages there. It was found by the check
+  at exit (`--gc-verify`), in one of ten runs of a test; a program without the
+  check could have read wrong data or crashed. v0.10.0 and v0.11.0 have the
+  defect.
+- A program whose live data came near half of its heap limit could end with "out
+  of memory" although the data fitted: a full collection could leave tens of
+  megabytes unused between the objects.
 - On Windows every program took 2.2 GB from the system at its start, however
   small it was, so that a few of them at once could fail. It is 0.6 GB now, and
   more only when the program needs it. The default heap is as large there as on

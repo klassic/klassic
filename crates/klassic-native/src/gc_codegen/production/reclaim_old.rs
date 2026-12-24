@@ -158,7 +158,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     for reg in [R::V1, R::V2, R::V9] {
         a.push_reg(reg);
     }
-    super::old_runs::close(a, g);
+    close_run_before(a, g, l.discard_payload.is_none());
     for reg in [R::V9, R::V2, R::V1] {
         a.pop_reg(reg);
     }
@@ -225,7 +225,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
         a.bind_text_label(pinned_tail);
         super::store_rt_imm(a, super::old_runs::FIRST, 0);
         a.bind_text_label(close);
-        super::old_runs::close(a, g);
+        close_run_before(a, g, true);
     }
     super::copy::bump(a, OLD_PAGE_WALKS, R::V0);
     save_old_candidate_starts(a, g);
@@ -233,6 +233,29 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     // Reload the remaining budget before advancing to the next stage.
     a.jmp_label(top);
     a.bind_text_label(idle);
+}
+
+/// Close the open run at the page V8, which can hold marked objects behind
+/// the rest of a free extent (`sparse_old::take`). The header of such an
+/// extent is not published, so the run must be clipped there: its filler
+/// would publish a start on the page boundary that nothing clears when
+/// extents merge, and a later move would cut the object lying across it.
+/// Clobbers the caller-saved registers except V8.
+fn close_run_before<E: PortableAsm>(a: &mut E, g: &HeapGeometry, runs: bool) {
+    if !runs {
+        // Builds that discard dead pages form no runs.
+        super::old_runs::close(a, g);
+        return;
+    }
+    let listed = a.create_text_label();
+    let close = a.create_text_label();
+    super::sparse_old::listed_page(a, g, listed);
+    a.jmp_label(close);
+    a.bind_text_label(listed);
+    a.store_ptr_disp32(R::V3, d(super::old_runs::CLIP), R::V8);
+    a.bind_text_label(close);
+    super::old_runs::close(a, g);
+    super::store_rt_imm(a, super::old_runs::CLIP, 0);
 }
 
 /// Offer a sparse page to the candidate table (`reloc_set.rs`), which
