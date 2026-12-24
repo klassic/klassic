@@ -29,6 +29,7 @@ const STD_UUID_SOURCE: &str = include_str!("../../../stdlib/std/uuid.kl");
 const STD_PASSWORD_SOURCE: &str = include_str!("../../../stdlib/std/password.kl");
 const STD_JWT_SOURCE: &str = include_str!("../../../stdlib/std/jwt.kl");
 const STD_ARCHIVE_SOURCE: &str = include_str!("../../../stdlib/std/archive.kl");
+const STD_BIGINT_SOURCE: &str = include_str!("../../../stdlib/std/bigint.kl");
 const STD_TIME_SOURCE: &str = include_str!("../../../stdlib/std/time.kl");
 const STD_TEST_SOURCE: &str = include_str!("../../../stdlib/std/test.kl");
 const STD_CLI_SOURCE: &str = include_str!("../../../stdlib/std/cli.kl");
@@ -225,6 +226,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.archive",
         diagnostic_name: "<stdlib std.archive>",
         source: STD_ARCHIVE_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.bigint",
+        diagnostic_name: "<stdlib std.bigint>",
+        source: STD_BIGINT_SOURCE,
     },
     EmbeddedModule {
         path: "std.time",

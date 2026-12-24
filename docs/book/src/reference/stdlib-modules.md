@@ -1449,6 +1449,32 @@ decimal("1.5")`, also as the key of a map. Sort with
 `sortWith(xs, (a, b) => a < b)`. For thousands separators, give the text
 to `groupDigits` of `std.format`.
 
+## std.bigint
+
+Whole numbers of any size, with the operators of other numbers.
+
+```kl
+import std.bigint
+
+println(big(2L).power(100))                                  // 1267650600228229401496703205376
+println(parseBigInt("123456789012345678901") * big(-3L))     // -370370367037037036703
+println(parseBigInt("ff", 16) > big(254L))                   // true
+println(big(3L).powerModulo(big(1000L), big(1009L)))         // 404
+```
+
+| | |
+|---|---|
+| `big(n)`, `parseBigInt(text, base)`, `isBigInt(text, base)` | The number `n`, a `Long`; the one that `text` writes, or an error; whether it writes one. The base is 10 unless given. |
+| `a + b`, `a - b`, `a * b`, `-a`, `a < b` | Exact. |
+| `a / b`, `a % b`, `a.divided(b)` | As for `Int`: the quotient without its fraction, what is left with the sign of `a`, and both. |
+| `a.modulo(b)` | What is left, never below 0. |
+| `a.power(n)`, `a.squareRoot()`, `a.gcd(b)`, `a.abs()`, `a.sign()` | The root is without its fraction. |
+| `a.powerModulo(e, m)`, `a.inverseModulo(m)`, `a.isPrime()` | Not for secrets: how long they take tells something about the numbers. |
+| `a.shiftLeft(n)`, `a.shiftRight(n)`, `a.bitLength()`, `a.bit(n)` | |
+| `a.toString()`, `a.toRadix(base)`, `a.toDouble()` | |
+| `a.toLong()`, `a.fitsLong()` | An error if there is no room, and whether there is. |
+| `a.toBytes(count)`, `bigOfBytes(bytes)` | Without the sign, the highest byte first, at least `count` of them. |
+
 ## std.log
 
 Lines about what a program does, with a time and a level:
