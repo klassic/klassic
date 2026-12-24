@@ -234,6 +234,8 @@ struct ProofSignature {
 #[derive(Default)]
 struct TypeChecker {
     scopes: Vec<HashMap<String, Binding>>,
+    /// The variables that the program itself declares, wherever that is.
+    own_variables: HashSet<String>,
     proof_scopes: Vec<HashMap<String, ProofSignature>>,
     record_schemas: HashMap<String, RecordSchema>,
     enum_schemas: EnumSchemas,
@@ -1938,6 +1940,13 @@ impl TypeChecker {
         })?;
         match expr {
             Expr::Block { expressions, span } => {
+                self.own_variables = expressions
+                    .iter()
+                    .filter_map(|expression| match expression {
+                        Expr::VarDecl { name, .. } => Some(name.clone()),
+                        _ => None,
+                    })
+                    .collect();
                 self.enter_block(expressions);
                 self.predeclare_proofs(expressions);
                 let order =
@@ -6164,6 +6173,10 @@ impl TypeChecker {
     /// What to say about a name that does not exist: a module that has it, or
     /// a name in scope that is almost the same.
     fn name_hint(&self, name: &str) -> String {
+        if self.own_variables.contains(name) {
+            return " -- it is made further down; a function can use it if it is written below it"
+                .to_string();
+        }
         let import = import_hint(name);
         if !import.is_empty() {
             return import;

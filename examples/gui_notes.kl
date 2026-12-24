@@ -43,7 +43,7 @@ def store(): Unit = if(!saved) {
   tell()
 }
 
-def tell(): Unit = setText(state, "#{notes.size()} notes, " + (if(saved) "saved" else "saving..."))
+def tell(): Unit = setText(state, "#{notes.size()} " + (if(notes.size() == 1) "note, " else "notes, ") + (if(saved) "saved" else "saving..."))
 
 def title(note: String): String = {
   val first = trim(split(trim(note), "\n")[0])

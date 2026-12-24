@@ -32,11 +32,10 @@ useful first.
 
 ## Reach
 
-- `std.gui`: date pickers, toolbars; dragging and keys on a canvas; editing
-  and sorting in tables; removing single nodes of a tree;
-  menus within menus and keys for menu items; dark themes; moving a window to a screen of another density on
-  Windows; a Windows program without a console window; a macOS application
-  bundle.
+- `std.gui`: dragging between widgets and from other programs; pictures in
+  tables, trees and lists; printing; notifications and an icon in the
+  notification area; rich text; right-to-left layouts; a Wayland build without
+  XWayland has not been tried.
 - The planned targets in
   [native-coverage.md](native-coverage.md#target-matrix).
 

@@ -33,6 +33,7 @@ jobs:
           target/debug/klassic build tests/gui/widgets.kl -o widgets
           perl -e 'alarm 40; exec "./widgets"' > widgets.log 2>&1 || echo "widgets failed: $?"
           diff widgets.log tests/gui/widgets.out && echo widgets same || true
+          target/debug/klassic build tests/gui/forms.kl -o forms; perl -e 'alarm 40; exec "./forms"' > forms.log 2>&1 || echo "forms failed: $?"; diff forms.log tests/gui/forms.out && echo forms same || true
           for n in expenses gallery notes sketch; do target/debug/klassic build examples/gui_$n.kl -o $n; done
           target/debug/klassic build tools-tmp/studio.kl -o studio
           target/debug/klassic build tools-tmp/dialogs.kl -o dialogs
