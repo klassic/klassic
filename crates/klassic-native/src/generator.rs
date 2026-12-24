@@ -3740,6 +3740,8 @@ impl<M: Machine> Emitter<M> {
             self.store_trampoline_label(),
         ]);
         quiet.extend(loads.into_iter().flatten());
+        quiet.extend(self.tree_get_label);
+        quiet.extend(self.string_hash_label);
         let roots = self.roots;
         Some(self.asm.flow().roots_needing_cells(roots, &quiet))
     }
@@ -10364,14 +10366,14 @@ impl<M: Machine> Emitter<M> {
                 emitter.asm.branch(end, BranchKind::Unconditional);
                 emitter.asm.bind(absent);
                 let fallback_ty = emitter.expression(&arguments[2])?;
-                if !assignable(fallback_ty, value_ty) {
-                    return Err(unsupported(
+                let merged = emitter.merge_types(value_ty, fallback_ty).ok_or_else(|| {
+                    unsupported(
                         arguments[2].span(),
                         "a fallback of a different type than the map's values",
-                    ));
-                }
-                emitter.asm.bind(end);
-                Ok(Some(value_ty))
+                    )
+                })?;
+                emitter.emit_join(&[(end, value_ty)], fallback_ty, merged);
+                Ok(Some(merged))
             }),
             // `CommandLine#args()`: the arguments this binary was run with,
             // as a list of strings, taken from the `argv` the entry point
@@ -12653,7 +12655,16 @@ impl<M: Machine> Emitter<M> {
                     }
                     "getOrElse" | "Map#getOrElse" => {
                         return match first_type {
-                            Some(ValueType::Map(_, value)) => Some(elem_value_type(value)),
+                            Some(ValueType::Map(_, value)) => {
+                                let value = elem_value_type(value);
+                                let fallback = arguments.get(2).and_then(|fallback| {
+                                    self.static_type_under(fallback, locals, depth + 1)
+                                });
+                                match fallback {
+                                    Some(fallback) => self.merge_types(value, fallback),
+                                    None => Some(value),
+                                }
+                            }
                             // On a map with nothing in it the answer is the
                             // fallback, which is what the emitter does -- and
                             // typing it is what lets a `mutable` map that is
@@ -14683,6 +14694,44 @@ impl<M: Machine> Emitter<M> {
         Ok(ret)
     }
 
+    /// Whether a function returns so soon that the collector can wait for it.
+    /// Callers then need no cells for what they use after the call. One that
+    /// calls no other function does; its loops ask the collector themselves.
+    fn is_soon_done(&self, name: &str, body: &Expr) -> bool {
+        // They follow the levels of a tree, or a chain that is short unless
+        // someone can foresee how keys are hashed.
+        const SHORT: [&str; 5] = [
+            "klassicChainFind",
+            "klassicTableNumber",
+            "klassicTableFind",
+            "klassicTreeChange",
+            "klassicTreeFill",
+        ];
+        fn calls_functions(expr: &Expr, known: &impl Fn(&str) -> bool) -> bool {
+            let here = match expr {
+                Expr::Call { callee, .. } => {
+                    !matches!(callee.as_ref(), Expr::Identifier { name, .. }
+                        if name.starts_with("__") && !known(name))
+                }
+                _ => false,
+            };
+            here || crate::expr_walk::children(expr)
+                .into_iter()
+                .any(|child| calls_functions(child, known))
+        }
+        let is_table_function = name
+            .split_once('#')
+            .is_some_and(|(name, _)| SHORT.contains(&name));
+        let known = |name: &str| {
+            self.functions.iter().any(|(known, _)| known == name)
+                || self
+                    .generic_functions
+                    .iter()
+                    .any(|known| known.name == name)
+        };
+        is_table_function || !calls_functions(body, &known)
+    }
+
     /// Emit one collected function: prologue saves the frame record
     /// and binds parameters to frame-pointer slots, the body is a
     /// single expression whose value stays in x0.
@@ -14745,7 +14794,9 @@ impl<M: Machine> Emitter<M> {
         self.debug.receiving = Some((name_span, true));
         self.emit_receive_arguments(&params, &capture_params, &globals);
         self.debug.receiving = None;
-        self.emit_gen_mutator_poll();
+        if !self.is_soon_done(&self.functions[index].0, &body) {
+            self.emit_gen_mutator_poll();
+        }
         self.emit_look(CallKind::Begin);
         let saved_tail = std::mem::replace(
             &mut self.tail,
