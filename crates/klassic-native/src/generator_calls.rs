@@ -132,6 +132,11 @@ impl GlobalUses {
         self.uses.get(mention.strip_prefix('.').unwrap_or(mention))
     }
 
+    /// The first program binding that the function `name` can reach.
+    pub(super) fn any_reached_by(&self, name: &str) -> Option<&String> {
+        self.uses.get(name)?.iter().min()
+    }
+
     /// Follow the calls until nothing new turns up, then keep only globals.
     fn close(&mut self) {
         if self.names.is_empty() {

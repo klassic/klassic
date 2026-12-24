@@ -8059,7 +8059,36 @@ impl<M: Machine> Emitter<M> {
         Ok(())
     }
 
+    /// The text of the value in x0 by the `toString` that the program declares
+    /// for its type. The answer is whether there is one.
+    fn emit_own_text(&mut self, ty: ValueType, span: Span) -> Result<bool, Diagnostic> {
+        let Some(function) = self.extension_method_for(ty, "toString", 1) else {
+            return Ok(false);
+        };
+        // Nothing where a value is shown says that this runs, so it is not
+        // passed what it would read.
+        if let Some(binding) = self.global_uses.any_reached_by(&function) {
+            let binding = written_name(binding);
+            return Err(Diagnostic::compile(
+                span,
+                format!(
+                    "the `toString` that shows this value reads `{binding}`, a variable outside of \
+                     functions, which it cannot; `def {binding}() = ...` would do"
+                ),
+            ));
+        }
+        self.push_binding_scopes();
+        let slot = self.declare_local("$value", ty);
+        self.store_slot(Reg::X0, slot);
+        self.function_call(&function, &[crate::en_ident("$value", span)], span)?;
+        self.pop_binding_scopes();
+        Ok(true)
+    }
+
     fn emit_record_to_str(&mut self, index: u32, span: Span) -> Result<(), Diagnostic> {
+        if self.emit_own_text(ValueType::Record(index), span)? {
+            return Ok(());
+        }
         if self.printing_records.contains(&index) {
             return self.emit_text_by_call(ValueType::Record(index), span);
         }
@@ -8630,6 +8659,10 @@ impl<M: Machine> Emitter<M> {
     /// holds itself would print forever, so the stack of records being
     /// rendered is checked rather than recursed into.
     fn emit_print_record_inline(&mut self, index: u32, span: Span) -> Result<(), Diagnostic> {
+        if self.emit_own_text(ValueType::Record(index), span)? {
+            self.emit_print_str_fragment();
+            return Ok(());
+        }
         if self.printing_records.contains(&index) {
             self.emit_text_by_call(ValueType::Record(index), span)?;
             self.emit_print_str_fragment();
@@ -8692,6 +8725,10 @@ impl<M: Machine> Emitter<M> {
     /// or inside a record. The value is `[tag][payload...]`, so this is a
     /// comparison per variant against the tag the constructor stored.
     fn emit_print_enum_inline(&mut self, shape: u32, span: Span) -> Result<(), Diagnostic> {
+        if self.emit_own_text(ValueType::Enum(shape), span)? {
+            self.emit_print_str_fragment();
+            return Ok(());
+        }
         if self.array_element(ValueType::Enum(shape)).is_some() {
             self.emit_enum_to_str(shape, span)?;
             self.emit_print_str_fragment();
@@ -11072,6 +11109,9 @@ impl<M: Machine> Emitter<M> {
     /// string instead -- which is what `"#{result}"` and a list of enums need.
     /// The value is in x0 and the string replaces it.
     fn emit_enum_to_str(&mut self, shape: u32, span: Span) -> Result<(), Diagnostic> {
+        if self.emit_own_text(ValueType::Enum(shape), span)? {
+            return Ok(());
+        }
         if self.printing_enums.contains(&shape) {
             return self.emit_text_by_call(ValueType::Enum(shape), span);
         }

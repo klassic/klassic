@@ -7,7 +7,7 @@
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, is_default_name, written_name};
-use klassic_types::{has_builtin_method, receiver_type_name};
+use klassic_types::{has_builtin_method, is_basic_type, receiver_type_name};
 
 use crate::source_view::UserSourceView;
 
@@ -16,6 +16,7 @@ struct Method<'a> {
     /// The receiver as written, without spaces.
     whole: String,
     name: &'a str,
+    parameters: usize,
     span: Span,
 }
 
@@ -32,7 +33,22 @@ pub(crate) fn reject_clashes(expr: &Expr, view: &UserSourceView) -> Result<(), D
     let mut errors = Vec::new();
     for (index, method) in methods.iter().enumerate() {
         let shown = written_name(&method.receiver);
-        if !is_library(method.span) && has_builtin_method(&method.receiver, method.name) {
+        if method.name == "toString" && !is_basic_type(&method.receiver) {
+            if method.whole.contains('<') {
+                errors.push(Diagnostic::compile(
+                    method.span,
+                    "a type with type parameters cannot have a `toString` of its own yet",
+                ));
+                continue;
+            }
+            if method.parameters > 0 {
+                errors.push(Diagnostic::compile(
+                    method.span,
+                    "`toString` is how values are shown, and takes no parameters",
+                ));
+                continue;
+            }
+        } else if !is_library(method.span) && has_builtin_method(&method.receiver, method.name) {
             errors.push(Diagnostic::compile(
                 method.span,
                 format!("`{shown}` has a method `{}` already", method.name),
@@ -93,13 +109,16 @@ fn collect<'a>(expr: &'a Expr, methods: &mut Vec<Method<'a>>) {
         } => {
             let whole = receiver_type.text.replace([' ', '#'], "");
             for method in declared {
-                if let Expr::DefDecl { name, span, .. } = method
+                if let Expr::DefDecl {
+                    name, params, span, ..
+                } = method
                     && !is_default_name(name)
                 {
                     methods.push(Method {
                         receiver: receiver_type_name(receiver_type),
                         whole: whole.clone(),
                         name,
+                        parameters: params.len(),
                         span: *span,
                     });
                 }

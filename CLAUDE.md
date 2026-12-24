@@ -342,6 +342,10 @@ When adding syntax or semantics:
   `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.uuid`,
   `std.password`, `std.jwt`, `std.postgres`,
   `std.sqlite`, `std.sorted`, `std.queue`.
+- `a + b` on a record or an enum calls its extension method `plus` (`minus`, `times`,
+  `dividedBy`, `remainder`, `negate`, `compare` for the orderings): `operators.rs`
+  in `klassic-types`. An extension `toString` shows the values of its type
+  (`emit_own_text` in the generator).
 - `extern "library" def f(...): T = "symbol"` calls a shared library of the
   system. Records go by value, lambdas as function pointers.
 - Type classes with constraints, including higher-kinded ones. The type of a method

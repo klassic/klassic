@@ -468,6 +468,7 @@ def sumOf(numbers: List<#Decimal>): #Decimal = {
 }
 
 extension (this: Decimal) {
+  def toString(): String = this.text
   def plus(other: #Decimal): #Decimal = decimalAdd(this, other, 1L)
   def minus(other: #Decimal): #Decimal = decimalAdd(this, other, -1L)
   def times(other: #Decimal): #Decimal = decimalMultiply(this, other)

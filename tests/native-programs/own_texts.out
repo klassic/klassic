@@ -1,0 +1,17 @@
+v1
+v1
+v2 v3 v4 v5
+#W(v1, 1.5, null)
+#W(v1, 1.5, v4)
+[red, mix of v7 and 18446744073709551615]
+%[a: v1]
+%(v1)
+(v1, 5, 1.5)
+[v1!, v2!]
+[v1, v2]
+v1; v2
+<v9><[v8]><mix of v1 and 2>
+null
+null
+a[b, c[d]]
+[v1, v2, v3]

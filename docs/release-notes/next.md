@@ -20,8 +20,14 @@
   whose parts JSON can hold, without code for it. A document that does not fit is
   an error that says where: `$.friends[2].age needs a whole number, not "x"`.
 
+- **Operators for the types of a program:** `a + b`, `a < b` and the like call the
+  extension methods `plus`, `compare` and so on of a record or an enum, so
+  `Decimal`s are calculated like other numbers. An extension method `toString`
+  decides how the values of a type are shown.
+
 ## Changed
 
+- `println` and `#{...}` show a `Decimal` as `1.5`, not as `#Decimal(1.5)`.
 - `'a` in the body of a function means the `'a` of its signature. Before,
   `val y: 'a = 3` was accepted in `def f(x: 'a)` whatever `x` was; now that
   makes `f` a function of `Int`s.

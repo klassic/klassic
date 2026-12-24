@@ -982,7 +982,7 @@ fn apply(callee: Expr, arguments: Vec<Expr>, span: Span) -> Expr {
     }
 }
 
-fn int(value: i64, span: Span) -> Expr {
+pub(super) fn int(value: i64, span: Span) -> Expr {
     Expr::Int {
         value,
         kind: IntLiteralKind::Int,
@@ -1389,6 +1389,7 @@ pub(super) fn lower(expr: &mut Expr, checker: &TypeChecker) {
     let mut lowering = Lowering {
         checker,
         next_name: 0,
+        shown_by_method: types_with_own_text(expr),
     };
     lowering.visit(expr);
 }
@@ -1396,6 +1397,27 @@ pub(super) fn lower(expr: &mut Expr, checker: &TypeChecker) {
 struct Lowering<'a> {
     checker: &'a TypeChecker,
     next_name: usize,
+    /// The types that the program declares a `toString` for.
+    shown_by_method: HashSet<String>,
+}
+
+fn types_with_own_text(expr: &Expr) -> HashSet<String> {
+    let Expr::Block { expressions, .. } = expr else {
+        return HashSet::default();
+    };
+    let declares =
+        |method: &Expr| matches!(method, Expr::DefDecl { name, .. } if name == "toString");
+    expressions
+        .iter()
+        .filter_map(|expression| match expression {
+            Expr::ExtensionDeclaration {
+                receiver_type,
+                methods,
+                ..
+            } if methods.iter().any(declares) => Some(normalise_receiver_annotation(receiver_type)),
+            _ => None,
+        })
+        .collect()
 }
 
 impl Lowering<'_> {
@@ -1809,6 +1831,14 @@ impl Lowering<'_> {
                 Type::String => value,
                 _ => call("toString", vec![value], span),
             };
+        }
+        if dispatch_key_for_type(&ty).is_some_and(|name| self.shown_by_method.contains(&name)) {
+            let access = Expr::FieldAccess {
+                target: Box::new(value),
+                field: "toString".to_owned(),
+                span,
+            };
+            return apply(access, Vec::new(), span);
         }
         match &ty {
             Type::Nullable(inner) => {

@@ -38,7 +38,8 @@ takes the same path:
 3. `own_names.rs` renames the program's functions and variables that are named
    like a builtin. `arguments.rs` puts named arguments in order and fills in
    default values; for methods, `arrange_method_calls` in `klassic-types` does
-   it by the type of the receiver.
+   it by the type of the receiver, and turns operators that stand for extension
+   methods into calls of them (`operators.rs`).
    For `klassic test --coverage`, `coverage.rs` then puts a probe in front of
    every statement and body a user wrote, as ordinary code.
 4. The checker runs on the whole program. `check_order.rs` has it check a

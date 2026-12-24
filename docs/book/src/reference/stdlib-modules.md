@@ -1422,31 +1422,31 @@ as it needs.
 import std.decimal
 
 val price = decimal("19.99")
-val tax = price.times(decimal("0.1")).round(2)
-println(price.plus(tax).text)                                        // 21.99
-println(decimal("0.1").plus(decimal("0.2")) == decimal("0.30"))      // true
-println(decimal("10").dividedBy(decimal("3"), 4).text)               // 3.3333
-println(decimal("1234.5").toFixed(2))                                // 1234.50
+val tax = (price * decimal("0.1")).round(2)
+println(price + tax)                                     // 21.99
+println(decimal("0.1") + decimal("0.2") == decimal("0.30"))   // true
+println(decimal("10").dividedBy(decimal("3"), 4))        // 3.3333
+println(decimal("1234.5").toFixed(2))                    // 1234.50
 ```
 
 | | |
 |---|---|
 | `decimal(text)`, `decimalOf(n)` | The number `text` writes, or an error; the whole number `n`, a `Long`. |
 | `isDecimal(text)` | Whether `decimal` takes the text. |
-| `a.plus(b)`, `a.minus(b)`, `a.times(b)` | Exact. |
+| `a + b`, `a - b`, `a * b` | Exact. |
 | `a.dividedBy(b, digits, rounding)` | The quotient with at most `digits` digits after the point. |
-| `a.remainder(b)` | What a division without fraction leaves, with the sign of `a`. |
+| `a % b` | What a division without fraction leaves, with the sign of `a`. |
 | `a.round(digits, rounding)` | At most `digits` digits after the point. |
 | `a.toFixed(digits, rounding)` | Text with exactly that many. |
-| `a.compare(b)`, `a.isLess(b)`, `a.isMore(b)`, `a.sign()` | `compare` and `sign` answer -1, 0 or 1. |
-| `a.negate()`, `a.abs()`, `sumOf(list)` | |
+| `a < b`, `a.compare(b)`, `a.sign()` | `compare` and `sign` answer -1, 0 or 1. |
+| `-a`, `a.abs()`, `sumOf(list)` | |
 | `a.text`, `a.toLong()`, `a.toDouble()` | The number written out; without its fraction; the nearest `Double`. |
 
 The rounding is `HalfUp` unless another is given: `HalfEven`, which banks use,
 `HalfDown`, `AwayFromZero`, `TowardsZero`, `Floor` or `Ceiling`. A number has one
 way to be written, without zeros at its end, so `decimal("1.50") ==
 decimal("1.5")`, also as the key of a map. Sort with
-`sortWith(xs, (a, b) => a.isLess(b))`. For thousands separators, give the text
+`sortWith(xs, (a, b) => a < b)`. For thousands separators, give the text
 to `groupDigits` of `std.format`.
 
 ## std.log

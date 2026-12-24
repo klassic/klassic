@@ -471,6 +471,15 @@ pub fn receiver_type_name(receiver: &TypeAnnotation) -> String {
     normalise_receiver_annotation(receiver)
 }
 
+/// Whether the compiler itself knows how to show the type named `receiver`,
+/// so that a program cannot declare a `toString` for it.
+pub fn is_basic_type(receiver: &str) -> bool {
+    matches!(
+        receiver,
+        "String" | "List" | "Set" | "Map" | "Boolean" | "Unit" | ARRAY
+    ) || numeric::type_named(receiver).is_some()
+}
+
 /// Whether values of the type named `receiver` have a method `method` without
 /// any extension.
 pub fn has_builtin_method(receiver: &str, method: &str) -> bool {
@@ -530,6 +539,7 @@ mod notes;
 mod nullable;
 use nullable::{mismatch, nullable, without_null};
 mod open_methods;
+mod operators;
 pub use method_calls::{arrange_calls_up_to_error, arrange_method_calls};
 pub use notes::{Member, ProgramNotes, Receiver, TypeNote, program_notes};
 pub use numeric::read_tuple_part;
@@ -3198,8 +3208,12 @@ impl TypeChecker {
                 // effect.
                 Ok(Type::Unit)
             }
-            Expr::Unary { op, expr, span } => {
-                let inner = self.infer_expr(expr)?;
+            Expr::Unary {
+                op,
+                expr: operand,
+                span,
+            } => {
+                let inner = self.infer_expr(operand)?;
                 match op {
                     klassic_syntax::UnaryOp::Not => {
                         self.unify(Type::Bool, inner, *span)?;
@@ -3207,6 +3221,11 @@ impl TypeChecker {
                     }
                     klassic_syntax::UnaryOp::Narrow(_) => Ok(inner),
                     klassic_syntax::UnaryOp::Plus | klassic_syntax::UnaryOp::Minus => {
+                        if matches!(op, klassic_syntax::UnaryOp::Minus)
+                            && let Some(result) = self.infer_own_negation(&inner, expr)?
+                        {
+                            return Ok(result);
+                        }
                         match self.resolve(&inner) {
                             Type::Var(id) => {
                                 let constraint = Constraint::of_class("Num", vec![Type::Var(id)]);
@@ -3227,12 +3246,12 @@ impl TypeChecker {
                             }
                             other if other.is_numeric() || other.is_dynamic_like() => {
                                 if matches!(op, klassic_syntax::UnaryOp::Minus) {
-                                    self.numeric.negate_literal(expr);
+                                    self.numeric.negate_literal(operand);
                                 }
                                 Ok(other)
                             }
                             other => {
-                                self.reject_null(&other, expr.span())?;
+                                self.reject_null(&other, operand.span())?;
                                 Err(type_error(*span, "unary numeric operator expects a number"))
                             }
                         }
@@ -3258,6 +3277,11 @@ impl TypeChecker {
                 if !matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) && !is_text {
                     self.reject_null(&left, lhs.span())?;
                     self.reject_null(&right, rhs.span())?;
+                }
+                if !is_text
+                    && let Some(result) = self.infer_own_operator(&left, *op, rhs, &right, expr)?
+                {
+                    return Ok(result);
                 }
                 // How far to shift is an `Int`, whatever is shifted.
                 let (left, right) = if op.is_shift() {
@@ -3306,8 +3330,9 @@ impl TypeChecker {
                             other => Err(type_error(
                                 *span,
                                 format!(
-                                    "arithmetic operator requires a numeric type, but got {}",
-                                    display_type(&other)
+                                    "arithmetic operator requires a numeric type, but got {}{}",
+                                    display_type(&other),
+                                    operators::hint(&other, *op)
                                 ),
                             )),
                         }
@@ -6135,6 +6160,48 @@ impl TypeChecker {
         self.enum_variant_schema_in(self.enum_schemas.latest_with(variant)?, variant)
     }
 
+    /// Make the methods of an extension known to those above them, where what
+    /// is written says all about their types.
+    fn announce_methods(&mut self, receiver_type: &TypeAnnotation, methods: &[Expr]) {
+        for method in methods {
+            let Expr::DefDecl {
+                name,
+                type_params,
+                params,
+                param_annotations,
+                return_annotation: Some(result),
+                ..
+            } = method
+            else {
+                continue;
+            };
+            let written: Vec<&TypeAnnotation> = param_annotations.iter().flatten().collect();
+            if !type_params.is_empty() || written.len() != params.len() {
+                continue;
+            }
+            let mut named = HashMap::default();
+            let mut types: Vec<Type> = std::iter::once(receiver_type)
+                .chain(written)
+                .chain([result])
+                .map(|annotation| self.parse_annotation_with_named_vars(annotation, &mut named))
+                .collect();
+            let Some(result) = types.pop() else { continue };
+            if named.is_empty()
+                && types
+                    .iter()
+                    .chain([&result])
+                    .all(|ty| free_vars(ty).is_empty())
+            {
+                let method = StoredType {
+                    ty: Type::Function(types, Box::new(result)),
+                    generalized_vars: Vec::new(),
+                    constraints: Vec::new(),
+                };
+                register_user_extension_method(receiver_type, name.clone(), method);
+            }
+        }
+    }
+
     fn infer_extension_declaration(
         &mut self,
         type_params: &[String],
@@ -6143,6 +6210,7 @@ impl TypeChecker {
         methods: &[Expr],
         _span: Span,
     ) -> Result<Type, Diagnostic> {
+        self.announce_methods(receiver_type, methods);
         for method in methods {
             let Expr::DefDecl {
                 name,
@@ -6182,6 +6250,9 @@ impl TypeChecker {
                 .as_ref()
                 .map(|annotation| self.parse_annotation_with_named_vars(annotation, &mut named))
                 .unwrap_or_else(|| self.open_return_type(body));
+            if name == "toString" {
+                self.unify(Type::String, return_type.clone(), *span)?;
+            }
             let resolved_constraints = self.build_constraints(constraints, &mut named, *span)?;
             let function_type = Type::Function(param_types.clone(), Box::new(return_type.clone()));
 

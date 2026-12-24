@@ -2864,3 +2864,70 @@ fn a_program_with_threads_notices_a_full_disk() {
         "{message}"
     );
 }
+
+#[test]
+fn operators_of_own_types_say_which_method_they_need() {
+    let record = "record V { x: Int }\n";
+    for (rest, message) in [
+        (
+            "#V(1) + #V(2)",
+            "got #V -- an extension method `plus` for it would be used here",
+        ),
+        (
+            "extension (this: V) { def plus(o: #V): #V = o }\n#V(1) + 2",
+            "expected #V, found Int",
+        ),
+        (
+            "extension (this: V) { def dividedBy(o: #V, n: Int): #V = o }\n#V(1) / #V(2)",
+            "the operator needs a method `dividedBy` with one parameter, but that of #V has 2",
+        ),
+        (
+            "extension (this: V) { def compare(o: #V): String = \"\" }\n#V(1) < #V(2)",
+            "expected Int, found String",
+        ),
+        (
+            "extension (this: V) { def plus(o: #V): #V = o }\ndef add(a, b) = a + b\nadd(#V(1), #V(2))",
+            "missing instance for Plus<#V>",
+        ),
+    ] {
+        let output = run_expression(&format!("{record}{rest}"), false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(message),
+            "{rest}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_type_can_say_how_it_is_shown_within_limits() {
+    for (source, message) in [
+        (
+            "record V { x: Int }\nextension (this: V) { def toString(): Int = 3 }",
+            "expected String, found Int",
+        ),
+        (
+            "record V { x: Int }\nextension (this: V) { def toString(n: Int): String = \"\" }",
+            "takes no parameters",
+        ),
+        (
+            "record V<a> { x: a }\nextension <a>(this: V<a>) { def toString(): String = \"\" }",
+            "a type with type parameters cannot have a `toString`",
+        ),
+        (
+            "extension (this: Int) { def toString(): String = \"\" }",
+            "`Int` has a method `toString` already",
+        ),
+        (
+            "mutable n = 1\nrecord V { x: Int }\nextension (this: V) { def toString(): String = \"#{n}\" }\nprintln(#V(1))",
+            "reads `n`, a variable outside of functions",
+        ),
+    ] {
+        let output = run_expression(source, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(message),
+            "{source}: {stderr}"
+        );
+    }
+}
