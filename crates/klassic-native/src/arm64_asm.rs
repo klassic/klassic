@@ -1102,6 +1102,14 @@ impl Assembler {
         self.branch(done, BranchKind::Unconditional);
         let hit = start..self.code.len();
         self.bind(miss);
+        // A word for something else than an address in the heap has bit 0 set
+        // and the rest above it (`production/fields.rs`).
+        let call = self.new_label();
+        self.lsl_imm(Reg::X16, Reg::X0, 63);
+        self.branch(call, BranchKind::CompareZero(Reg::X16));
+        self.lsr_imm(Reg::X0, Reg::X0, 1);
+        self.branch(done, BranchKind::Unconditional);
+        self.bind(call);
         self.push_frame_record();
         self.branch(slow, BranchKind::Link);
         self.pop_frame_record();
@@ -1244,6 +1252,14 @@ impl Assembler {
         young(self, Reg::X5, miss);
         self.mov_reg(Reg::X17, Reg::X4);
         self.branch(cas, BranchKind::CompareZero(Reg::X17));
+        // A scalar in place of an address has bit 62 set (`emit_box_scalar`).
+        let reference = self.new_label();
+        self.lsr_imm(Reg::X16, Reg::X4, 62);
+        self.branch(reference, BranchKind::CompareZero(Reg::X16));
+        self.lsl_imm(Reg::X17, Reg::X4, 1);
+        self.add_reg_imm(Reg::X17, Reg::X17, 1);
+        self.branch(cas, BranchKind::Unconditional);
+        self.bind(reference);
         young(self, Reg::X4, miss);
         self.ldr_imm(Reg::X17, Reg::X28, heap_base);
         self.sub_reg(Reg::X17, Reg::X4, Reg::X17);

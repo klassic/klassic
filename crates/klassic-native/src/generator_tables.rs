@@ -328,13 +328,13 @@ impl<M: Machine> Emitter<M> {
             ("__ref", [value]) => {
                 let ty = self.expression(value)?;
                 if is_boxed_scalar(ty) {
-                    self.emit_box_scalar();
+                    self.emit_box_scalar(ty);
                 }
                 ValueType::Ptr
             }
             ("__int", [boxed]) => {
                 self.expression(boxed)?;
-                self.emit_unbox_scalar();
+                self.emit_unbox_scalar(ValueType::Int);
                 ValueType::Int
             }
             // An object of these fields, each a reference or a scalar's box.
@@ -342,11 +342,45 @@ impl<M: Machine> Emitter<M> {
                 for field in fields {
                     let ty = self.expression(field)?;
                     if is_boxed_scalar(ty) {
-                        self.emit_box_scalar();
+                        self.emit_box_scalar(ty);
                     }
                     self.push_rooted(Reg::X0);
                 }
                 self.emit_record_object(fields.len());
+                ValueType::Ptr
+            }
+            // Whether `__ref` keeps a number of 62 bits in place.
+            ("__inPlace", []) => {
+                let in_place = u64::from(self.gc_gen.is_some());
+                self.asm.mov_imm64(Reg::X0, in_place);
+                ValueType::Bool
+            }
+            // The parts of what `klassicEntry` made.
+            ("__entryValue", [entry]) => {
+                self.expression(entry)?;
+                let ready = self.asm.new_label();
+                if self.gc_gen.is_some() {
+                    self.asm.lsr_imm(Reg::X8, Reg::X0, 62);
+                    self.asm.branch(ready, BranchKind::CompareNonZero(Reg::X8));
+                }
+                self.emit_gc_load_ptr(Reg::X0, 0);
+                self.asm.bind(ready);
+                self.emit_unbox_scalar(ValueType::Int);
+                ValueType::Int
+            }
+            ("__entryNext", [entry]) => {
+                self.expression(entry)?;
+                let last = self.asm.new_label();
+                let ready = self.asm.new_label();
+                if self.gc_gen.is_some() {
+                    self.asm.lsr_imm(Reg::X8, Reg::X0, 62);
+                    self.asm.branch(last, BranchKind::CompareNonZero(Reg::X8));
+                }
+                self.emit_gc_load_ptr(Reg::X0, 8);
+                self.asm.branch(ready, BranchKind::Unconditional);
+                self.asm.bind(last);
+                self.asm.mov_imm64(Reg::X0, 0);
+                self.asm.bind(ready);
                 ValueType::Ptr
             }
             ("__field", [object, Expr::Int { value, .. }]) => {
@@ -363,6 +397,22 @@ impl<M: Machine> Emitter<M> {
                 self.asm.lsl_imm(Reg::X1, Reg::X1, 3);
                 self.asm.add_reg(Reg::X0, Reg::X0, Reg::X1);
                 self.emit_gc_load_ptr(Reg::X0, 0);
+                ValueType::Ptr
+            }
+            ("__treeGet", [node, depth, at]) => {
+                self.expression(node)?;
+                self.push_rooted(Reg::X0);
+                self.expression(depth)?;
+                let slot = self.reserve_locals(8);
+                self.store_slot(Reg::X0, slot);
+                self.expression(at)?;
+                self.asm.mov_reg(Reg::X2, Reg::X0);
+                self.load_slot(Reg::X1, slot);
+                self.pop_rooted(Reg::X0);
+                let label = *self
+                    .tree_get_label
+                    .get_or_insert_with(|| self.asm.new_label());
+                self.asm.branch(label, BranchKind::Link);
                 ValueType::Ptr
             }
             // A copy of a tree node, or of an empty one for null, in which
@@ -426,7 +476,7 @@ impl<M: Machine> Emitter<M> {
                 self.push_value(rooted);
                 self.expression(reference)?;
                 if is_boxed_scalar(ty) {
-                    self.emit_unbox_scalar();
+                    self.emit_unbox_scalar(ty);
                 }
                 self.asm.mov_reg(Reg::X1, Reg::X0);
                 self.pop_value(rooted, Reg::X0);
@@ -497,6 +547,35 @@ impl<M: Machine> Emitter<M> {
         self.asm.mul_reg(Reg::X0, Reg::X0, Reg::X1);
         self.asm.lsr_imm(Reg::X0, Reg::X0, 34);
         Ok(())
+    }
+
+    /// x0 = a node, x1 = the levels below it, x2 = a number: go down to what the
+    /// tree has for it, into x0. Each level takes three bits, the uppermost
+    /// first. Nothing in here lets the collector stop the program, so the nodes
+    /// need no roots.
+    pub(super) fn emit_tree_get_routine(&mut self, label: Label) {
+        let next = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.bind(label);
+        // Move the bits of the first level to the top.
+        self.asm.mov_reg(Reg::X3, Reg::X1);
+        self.asm.lsl_imm(Reg::X1, Reg::X3, 1);
+        self.asm.add_reg(Reg::X1, Reg::X1, Reg::X3);
+        self.asm.mov_imm64(Reg::X4, 64);
+        self.asm.sub_reg(Reg::X1, Reg::X4, Reg::X1);
+        self.asm.shared().shl_reg_count(portable_asm::Reg::V2);
+        self.asm.bind(next);
+        self.asm.branch(done, BranchKind::CompareZero(Reg::X3));
+        self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
+        self.asm.sub_reg_imm(Reg::X3, Reg::X3, 1);
+        self.asm.lsr_imm(Reg::X1, Reg::X2, 61);
+        self.asm.lsl_imm(Reg::X1, Reg::X1, 3);
+        self.asm.lsl_imm(Reg::X2, Reg::X2, 3);
+        self.asm.add_reg(Reg::X0, Reg::X0, Reg::X1);
+        self.emit_gc_load_ptr(Reg::X0, 0);
+        self.asm.branch(next, BranchKind::Unconditional);
+        self.asm.bind(done);
+        self.asm.ret();
     }
 
     /// The secret of this run of the program: two words for the hash of strings,
@@ -916,8 +995,8 @@ impl<M: Machine> Emitter<M> {
             }
             self.emit_load_field_pair(left, first + at as u32);
             if is_boxed_scalar(*ty) {
-                self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
-                self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
+                self.emit_unbox_scalar_in(Reg::X0, *ty);
+                self.emit_unbox_scalar_in(Reg::X1, *ty);
             }
             self.emit_values_same(*ty, span)?;
             self.asm.branch(different, BranchKind::CompareZero(Reg::X0));

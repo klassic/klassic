@@ -17,7 +17,7 @@ All of it is in `generator.rs`, for every target:
 | `emit_gc_load_ptr` | a reference field, through the load barrier |
 | `emit_gc_store_field` | a reference field, through the store barrier |
 | `emit_gc_init_field` | the same for an empty field of an object no other thread has seen, without the CAS where the processor orders stores |
-| `emit_unbox_scalar`, `emit_enum_tag`, string loops | raw words and bytes, which never change once written |
+| `emit_unbox_scalar` of a number that is not in place, `emit_enum_tag`, string loops | raw words and bytes, which never change once written |
 
 The collector's own accesses are in `portable_asm.rs` (legacy) and
 `gc_codegen/production/` (generational).

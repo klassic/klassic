@@ -1344,6 +1344,7 @@ struct Emitter<M: Machine> {
     table_functions: bool,
     /// The routine that hashes a string for a map or a set.
     string_hash_label: Option<Label>,
+    tree_get_label: Option<Label>,
     hash_secret: Option<Address<M>>,
     /// Whether the program can recover from a failure.
     uses_attempt: bool,
@@ -2282,7 +2283,7 @@ impl<M: Machine> Emitter<M> {
         for argument in arguments {
             let ty = self.expression(argument)?;
             if is_boxed_scalar(ty) {
-                self.emit_box_scalar();
+                self.emit_box_scalar(ty);
             }
             self.push_rooted(Reg::X0);
             payload.push(ty);
@@ -2926,7 +2927,7 @@ impl<M: Machine> Emitter<M> {
         let value = |emitter: &mut Self| {
             emitter.load_slot(Reg::X0, slot);
             if nullable && is_boxed_scalar(ty) {
-                emitter.emit_unbox_scalar();
+                emitter.emit_unbox_scalar(ty);
             }
         };
         match pattern {
@@ -2978,7 +2979,7 @@ impl<M: Machine> Emitter<M> {
                     self.load_slot(Reg::X0, slot);
                     self.emit_gc_load_ptr(Reg::X0, position as u32 * 8);
                     if is_boxed_scalar(*ty) {
-                        self.emit_unbox_present();
+                        self.emit_unbox_present(*ty);
                     }
                     let part = self.reserve_locals(8);
                     self.store_slot(Reg::X0, part);
@@ -3030,7 +3031,7 @@ impl<M: Machine> Emitter<M> {
                     self.load_slot(Reg::X0, slot);
                     self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
                     if is_boxed_scalar(field_ty) {
-                        self.emit_unbox_present();
+                        self.emit_unbox_present(field_ty);
                     }
                     let field_slot = self.reserve_locals(8);
                     self.store_slot(Reg::X0, field_slot);
@@ -3127,7 +3128,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
         self.emit_gc_load_ptr(Reg::X0, 0);
         if is_boxed_scalar(elem_ty) {
-            self.emit_unbox_scalar();
+            self.emit_unbox_scalar(elem_ty);
         }
         self.store_slot(Reg::X0, element);
         self.push_binding_scopes();
@@ -3862,7 +3863,7 @@ impl<M: Machine> Emitter<M> {
                     // Box a scalar element so the cons cell's head slot is
                     // a pointer (string/list/record heads already are).
                     if is_boxed_scalar(ty) {
-                        self.emit_box_scalar();
+                        self.emit_box_scalar(ty);
                     }
                     self.push_rooted(Reg::X0);
                 }
@@ -3944,7 +3945,7 @@ impl<M: Machine> Emitter<M> {
                             }
                             typed.push((field.clone(), ty));
                             if is_boxed_scalar(ty) {
-                                self.emit_box_scalar();
+                                self.emit_box_scalar(ty);
                             }
                             self.push_rooted(Reg::X0);
                         }
@@ -3969,7 +3970,7 @@ impl<M: Machine> Emitter<M> {
                                     "a Point field that is not an Int",
                                 ));
                             }
-                            self.emit_box_scalar();
+                            self.emit_box_scalar(ValueType::Int);
                             self.push_rooted(Reg::X0);
                         }
                         self.emit_record_object(2);
@@ -3995,7 +3996,7 @@ impl<M: Machine> Emitter<M> {
                         return Err(unsupported(argument.span(), "a record field of this type"));
                     }
                     if is_boxed_scalar(ty) {
-                        self.emit_box_scalar();
+                        self.emit_box_scalar(ty);
                     }
                     self.push_rooted(Reg::X0);
                 }
@@ -4013,7 +4014,7 @@ impl<M: Machine> Emitter<M> {
                     }
                     typed.push((field_name.clone(), ty));
                     if is_boxed_scalar(ty) {
-                        self.emit_box_scalar();
+                        self.emit_box_scalar(ty);
                     }
                     self.push_rooted(Reg::X0);
                 }
@@ -4059,7 +4060,7 @@ impl<M: Machine> Emitter<M> {
                 // then a plain unbarriered load.
                 self.emit_gc_load_ptr(Reg::X0, (position * 8) as u32);
                 if is_boxed_scalar(ty) {
-                    self.emit_unbox_scalar();
+                    self.emit_unbox_scalar(ty);
                 }
                 Ok(ty)
             }
@@ -4197,7 +4198,7 @@ impl<M: Machine> Emitter<M> {
                     };
                     // Box a scalar head so the cons cell holds a pointer.
                     if is_boxed_scalar(head_ty) {
-                        self.emit_box_scalar();
+                        self.emit_box_scalar(head_ty);
                     }
                     self.push_rooted(Reg::X0);
                     let tail_ty = self.present_expression(&arguments[0])?;
@@ -4397,7 +4398,8 @@ impl<M: Machine> Emitter<M> {
                         format!("undefined variable `{name}`"),
                     ));
                 }
-                // Builtins first, mirroring the x86_64 backend's dispatch.
+                let name = self.array_builtin_behind(name, arguments).unwrap_or(name);
+                // Builtins first.
                 if let Some(ty) = self.builtin_call(name, arguments, *span)? {
                     return Ok(ty);
                 }
@@ -5158,7 +5160,7 @@ impl<M: Machine> Emitter<M> {
                 let present = elem_value_type(elem);
                 if is_boxed_scalar(present) {
                     self.emit_require_present(register, "null used as a value");
-                    self.asm.ldr_imm(register, register, 0);
+                    self.emit_unbox_scalar_in(register, present);
                     *ty = present;
                 } else if is_collection(present) && op == BinaryOp::Add && !text {
                     self.emit_require_present(register, "null used as a value");
@@ -5405,7 +5407,7 @@ impl<M: Machine> Emitter<M> {
     /// its object holds. Keeps the other one.
     fn emit_unbox_operand(&mut self, register: Reg, ty: ValueType) {
         if is_boxed_scalar(ty) {
-            self.asm.ldr_imm(register, register, 0);
+            self.emit_unbox_scalar_in(register, ty);
         } else if register == Reg::X0 {
             self.push_rooted(Reg::X1);
             self.emit_unbox_nullable(ty);
@@ -5941,12 +5943,65 @@ impl<M: Machine> Emitter<M> {
         );
     }
 
-    /// Box a scalar (in x0) into its own single-slot `RAW_BYTES` object,
-    /// leaving the box's user pointer in x0. Every heap slot of a
-    /// `POINTER_RECORD` must be a pointer, so scalar record fields and
-    /// list elements are boxed on write and unboxed on read (the uniform
-    /// representation the shared enum lowering already uses).
-    fn emit_box_scalar(&mut self) {
+    /// Turn the scalar of type `ty` in x0 into a word that a slot for
+    /// references can hold. Clobbers x1 and x8.
+    ///
+    /// Most scalars become a word with bit 62 set and bit 63 clear, which no
+    /// address has. The collector leaves words alone that are not addresses in
+    /// its heap.
+    ///
+    /// - An integer that 62 bits can hold is in the low bits.
+    /// - Of a `Double` between about 2^-255 and 2^256, bits 60 to 62 are 011 or
+    ///   100. Adding one to them gives 10x, so that bit 62 is set, and bit 61
+    ///   can take the sign.
+    ///
+    /// 0.0 is the address of a constant. Any other scalar goes into an object
+    /// of its own, as all do for the legacy collector, whose references have
+    /// their color in these bits.
+    fn emit_box_scalar(&mut self, ty: ValueType) {
+        if self.gc_gen.is_none() {
+            self.emit_scalar_object();
+            return;
+        }
+        let object = self.asm.new_label();
+        let done = self.asm.new_label();
+        if ty == ValueType::Double {
+            let other = self.asm.new_label();
+            self.asm.mov_imm64(Reg::X1, 1 << 60);
+            self.asm.add_reg(Reg::X1, Reg::X0, Reg::X1);
+            self.asm.lsl_imm(Reg::X8, Reg::X1, 1);
+            self.asm.lsr_imm(Reg::X8, Reg::X8, 62);
+            self.asm.cmp_imm(Reg::X8, 0b10);
+            self.asm.branch(other, BranchKind::Conditional(Cond::Ne));
+            self.asm.lsr_imm(Reg::X0, Reg::X0, 63);
+            self.asm.lsl_imm(Reg::X0, Reg::X0, 61);
+            self.asm.lsl_imm(Reg::X1, Reg::X1, 1);
+            self.asm.lsr_imm(Reg::X1, Reg::X1, 1);
+            self.asm.orr_reg(Reg::X0, Reg::X0, Reg::X1);
+            self.asm.branch(done, BranchKind::Unconditional);
+            self.asm.bind(other);
+            self.asm.branch(object, BranchKind::CompareNonZero(Reg::X0));
+            // The length of the empty string.
+            let zero = self.asm.intern_string_object("");
+            self.asm.load_rodata_address(Reg::X0, zero);
+        } else {
+            self.asm.lsl_imm(Reg::X1, Reg::X0, 2);
+            self.asm.asr_imm(Reg::X8, Reg::X1, 2);
+            self.asm.cmp_reg(Reg::X8, Reg::X0);
+            self.asm.branch(object, BranchKind::Conditional(Cond::Ne));
+            self.asm.lsr_imm(Reg::X0, Reg::X1, 2);
+            self.asm.mov_imm64(Reg::X1, 1 << 62);
+            self.asm.orr_reg(Reg::X0, Reg::X0, Reg::X1);
+        }
+        self.asm.branch(done, BranchKind::Unconditional);
+        self.asm.bind(object);
+        self.emit_scalar_object();
+        self.asm.bind(done);
+    }
+
+    /// Put the scalar in x0 into an object of its own, whose address is then
+    /// in x0.
+    fn emit_scalar_object(&mut self) {
         let entry = self.alloc_trampoline_label();
         crate::portable_asm::emit_gc_box_scalar(self.asm.shared(), entry);
     }
@@ -5955,7 +6010,8 @@ impl<M: Machine> Emitter<M> {
     /// more than one frame sees.
     fn emit_box_binding(&mut self, ty: ValueType) {
         if !is_heap_pointer(ty) {
-            self.emit_box_scalar();
+            // Assignments write into it, so it is an object always.
+            self.emit_scalar_object();
             return;
         }
         self.push_rooted(Reg::X0);
@@ -6000,7 +6056,7 @@ impl<M: Machine> Emitter<M> {
     /// Turn the value of type `ty` in x0 into one that may be null.
     fn emit_box_nullable(&mut self, ty: ValueType) {
         if is_boxed_scalar(ty) {
-            self.emit_box_scalar();
+            self.emit_box_scalar(ty);
         } else if is_collection(ty) {
             self.push_rooted(Reg::X0);
             self.emit_record_object(1);
@@ -6011,20 +6067,50 @@ impl<M: Machine> Emitter<M> {
     /// value of type `ty` it is.
     fn emit_unbox_nullable(&mut self, ty: ValueType) {
         if is_boxed_scalar(ty) {
-            self.emit_unbox_scalar();
+            self.emit_unbox_scalar(ty);
         } else if is_collection(ty) {
             self.emit_gc_load_ptr(Reg::X0, 0);
         }
     }
 
     /// Unbox the scalar in x0, stopping the program if it is null.
-    fn emit_unbox_present(&mut self) {
+    fn emit_unbox_present(&mut self, ty: ValueType) {
         self.emit_require_present(Reg::X0, "null used as a value");
-        self.emit_unbox_scalar();
+        self.emit_unbox_scalar(ty);
     }
 
-    fn emit_unbox_scalar(&mut self) {
-        crate::portable_asm::emit_gc_unbox_scalar(self.asm.shared());
+    fn emit_unbox_scalar(&mut self, ty: ValueType) {
+        self.emit_unbox_scalar_in(Reg::X0, ty);
+    }
+
+    /// The scalar of type `ty` that `emit_box_scalar` made the word in
+    /// `register` of. Clobbers x8.
+    fn emit_unbox_scalar_in(&mut self, register: Reg, ty: ValueType) {
+        if self.gc_gen.is_none() {
+            self.asm.ldr_imm(register, register, 0);
+            return;
+        }
+        let in_place = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.lsr_imm(Reg::X8, register, 62);
+        self.asm
+            .branch(in_place, BranchKind::CompareNonZero(Reg::X8));
+        self.asm.ldr_imm(register, register, 0);
+        self.asm.branch(done, BranchKind::Unconditional);
+        self.asm.bind(in_place);
+        if ty == ValueType::Double {
+            self.asm.lsr_imm(Reg::X8, register, 61);
+            self.asm.lsl_imm(Reg::X8, Reg::X8, 63); // the sign
+            self.asm.lsl_imm(register, register, 3);
+            self.asm.lsr_imm(register, register, 3);
+            self.asm.orr_reg(register, register, Reg::X8);
+            self.asm.mov_imm64(Reg::X8, 0b011 << 60);
+            self.asm.add_reg(register, register, Reg::X8);
+        } else {
+            self.asm.lsl_imm(register, register, 2);
+            self.asm.asr_imm(register, register, 2);
+        }
+        self.asm.bind(done);
     }
 
     /// Shared pointer-store barrier: marks old/new references during Mark.
@@ -7873,7 +7959,7 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<(), Diagnostic> {
         self.emit_gc_load_ptr(Reg::X0, offset);
         if is_boxed_scalar(ty) {
-            self.emit_unbox_scalar();
+            self.emit_unbox_scalar(ty);
         }
         self.emit_value_to_str(ty, "rendering", span)?;
         self.asm.mov_reg(Reg::X1, Reg::X0);
@@ -8216,7 +8302,7 @@ impl<M: Machine> Emitter<M> {
                 .ok_or_else(|| unsupported(value.span(), "mixed map value types"))?;
         }
         if is_boxed_scalar(value_ty) {
-            self.emit_box_scalar();
+            self.emit_box_scalar(value_ty);
         }
         let slots = self.reserve_locals(16);
         self.store_slot(Reg::X0, slots + 8);
@@ -8337,14 +8423,14 @@ impl<M: Machine> Emitter<M> {
         self.push_rooted(Reg::X0); // the entry survives printing the key
         self.emit_gc_load_ptr(Reg::X0, 0); // x0 = key
         if is_boxed_scalar(elem_value_type(key)) {
-            self.emit_unbox_scalar();
+            self.emit_unbox_scalar(elem_value_type(key));
         }
         self.emit_print_elem(key, span)?;
         self.emit_native_output(STDOUT_FD, b": ");
         self.pop_rooted(Reg::X3); // the entry
         self.emit_gc_load_ptr(Reg::X3, 8); // x0 = value
         if is_boxed_scalar(elem_value_type(value)) {
-            self.emit_unbox_scalar();
+            self.emit_unbox_scalar(elem_value_type(value));
         }
         self.emit_print_elem(value, span)?;
         self.pop_rooted(Reg::X3); // the cursor
@@ -8377,7 +8463,7 @@ impl<M: Machine> Emitter<M> {
         // Scalar elements are boxed in the cell; unbox before printing
         // (string elements are already the pointer).
         if is_boxed_scalar(elem_value_type(elem)) {
-            self.emit_unbox_scalar();
+            self.emit_unbox_scalar(elem_value_type(elem));
         }
         self.emit_print_elem(elem, span)?;
         self.pop_rooted(Reg::X3);
@@ -8404,11 +8490,10 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(loop_start);
         self.asm.branch(not_found, BranchKind::CompareZero(Reg::X2));
         // Both cell slots are heap pointers, so both reads are barriered
-        // (x0/x8 clobbered, the cursor x2 and candidate x1 preserved). The
-        // scalar inside the box is a plain load.
+        // (x0/x8 clobbered, the cursor x2 and candidate x1 preserved).
         self.emit_gc_load_ptr(Reg::X2, 0); // x0 = boxed element pointer
-        self.asm.ldr_imm(Reg::X3, Reg::X0, 0); // unbox to the raw scalar
-        self.asm.cmp_reg(Reg::X3, Reg::X1);
+        self.emit_unbox_scalar(ValueType::Int);
+        self.asm.cmp_reg(Reg::X0, Reg::X1);
         self.asm.branch(found, BranchKind::Conditional(Cond::Eq));
         self.emit_gc_load_ptr(Reg::X2, 8); // x0 = next
         self.asm.mov_reg(Reg::X2, Reg::X0);
@@ -8588,7 +8673,7 @@ impl<M: Machine> Emitter<M> {
             // Scalar fields are boxed in the POINTER_RECORD; unbox before
             // printing (string fields are already the pointer).
             if is_boxed_scalar(*ty) {
-                self.emit_unbox_scalar();
+                self.emit_unbox_scalar(*ty);
             }
             self.emit_print_elem(list_elem_of(*ty).expect("checked above"), span)?;
         }
@@ -8647,7 +8732,7 @@ impl<M: Machine> Emitter<M> {
                     self.push_rooted(Reg::X0);
                     self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
                     if is_boxed_scalar(field_ty) {
-                        self.emit_unbox_present();
+                        self.emit_unbox_present(field_ty);
                     }
                     match field_ty {
                         ValueType::Enum(inner) => {
@@ -8697,7 +8782,7 @@ impl<M: Machine> Emitter<M> {
             self.load_slot(Reg::X3, cursor);
             self.emit_gc_load_ptr(Reg::X3, 0); // x0 = element (barriered)
             if is_boxed_scalar(elem_value_type(elem)) {
-                self.emit_unbox_scalar();
+                self.emit_unbox_scalar(elem_value_type(elem));
             }
             self.emit_print_elem(elem, span)?;
             self.load_slot(Reg::X3, cursor);
@@ -8723,7 +8808,7 @@ impl<M: Machine> Emitter<M> {
         // Scalar elements are boxed in the cell; unbox before printing
         // (string elements are already the pointer).
         if is_boxed_scalar(elem_value_type(elem)) {
-            self.emit_unbox_scalar();
+            self.emit_unbox_scalar(elem_value_type(elem));
         }
         self.emit_print_elem(elem, span)?;
         self.asm.pop(Reg::X3);
@@ -9035,7 +9120,9 @@ impl<M: Machine> Emitter<M> {
                     ValueType::Double => {}
                     // What `Map#get` answers; the key was just read off the
                     // map, so the value is there.
-                    ValueType::Nullable(ListElem::Double) => self.emit_unbox_scalar(),
+                    ValueType::Nullable(ListElem::Double) => {
+                        self.emit_unbox_scalar(ValueType::Double);
+                    }
                     _ => return Err(unsupported(span, "Float text of this type")),
                 }
                 self.emit_number_to_str(Precision::Single);
@@ -9709,7 +9796,7 @@ impl<M: Machine> Emitter<M> {
                 // Scalar heads are boxed in the cell; unbox before use
                 // (string/list/record heads are already the pointer).
                 if is_boxed_scalar(elem_value_type(elem)) {
-                    self.emit_unbox_scalar();
+                    self.emit_unbox_scalar(elem_value_type(elem));
                 }
                 Ok(Some(elem_value_type(elem)))
             }
@@ -9914,7 +10001,7 @@ impl<M: Machine> Emitter<M> {
                 emitter.asm.branch(absent, BranchKind::CompareZero(Reg::X0));
                 emitter.emit_gc_load_ptr(Reg::X0, 8);
                 if is_boxed_scalar(value_ty) {
-                    emitter.emit_unbox_scalar();
+                    emitter.emit_unbox_scalar(value_ty);
                 }
                 emitter.asm.branch(end, BranchKind::Unconditional);
                 emitter.asm.bind(absent);
@@ -10301,7 +10388,7 @@ impl<M: Machine> Emitter<M> {
                     self.emit_gc_load_ptr(Reg::X0, 8);
                     let value = elem_value_type(value_elem);
                     if is_boxed_scalar(value) {
-                        self.emit_unbox_scalar();
+                        self.emit_unbox_scalar(value);
                     }
                     return Ok(Some(value));
                 }
@@ -10922,7 +11009,7 @@ impl<M: Machine> Emitter<M> {
         let elem_ty = elem_value_type(elem);
         self.emit_gc_load_ptr(Reg::X0, 0);
         if is_boxed_scalar(elem_ty) {
-            self.emit_unbox_scalar();
+            self.emit_unbox_scalar(elem_ty);
         }
         self.emit_value_to_str(elem_ty, "rendering", span)?;
         self.push_rooted(Reg::X0);
@@ -11030,7 +11117,7 @@ impl<M: Machine> Emitter<M> {
                     self.load_slot(Reg::X0, value);
                     self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
                     if is_boxed_scalar(field_ty) {
-                        self.emit_unbox_present();
+                        self.emit_unbox_present(field_ty);
                     }
                     self.emit_value_to_str(field_ty, "rendering", span)?;
                     self.asm.mov_reg(Reg::X1, Reg::X0);
@@ -11255,14 +11342,14 @@ impl<M: Machine> Emitter<M> {
         self.asm.ldr_imm(Reg::X0, Reg::X3, 0);
         self.emit_gc_load_ptr(Reg::X0, 0);
         if is_boxed_scalar(elem_ty) {
-            self.emit_unbox_scalar();
+            self.emit_unbox_scalar(elem_ty);
         }
         self.asm.mov_reg(Reg::X2, Reg::X0); // the left element
         self.asm.add_reg_sp_imm(Reg::X3, 0);
         self.asm.ldr_imm(Reg::X0, Reg::X3, 0);
         self.emit_gc_load_ptr(Reg::X0, 0);
         if is_boxed_scalar(elem_ty) {
-            self.emit_unbox_scalar();
+            self.emit_unbox_scalar(elem_ty);
         }
         self.asm.mov_reg(Reg::X1, Reg::X0); // the right element
         self.asm.mov_reg(Reg::X0, Reg::X2);
@@ -11342,7 +11429,7 @@ impl<M: Machine> Emitter<M> {
         // element = [cursor + 0], unboxed when it is a scalar
         self.emit_gc_load_ptr(Reg::X0, 0);
         if is_boxed_scalar(elem_ty) {
-            self.emit_unbox_scalar();
+            self.emit_unbox_scalar(elem_ty);
         }
         self.store_slot(Reg::X0, param_slot);
         self.push_binding_scopes();
@@ -11356,7 +11443,7 @@ impl<M: Machine> Emitter<M> {
             return Err(unsupported(body.span(), "a mapped element of this type"));
         };
         if is_boxed_scalar(mapped) {
-            self.emit_box_scalar();
+            self.emit_box_scalar(mapped);
         }
         self.push_rooted(Reg::X0);
         self.emit_chain_append(chain);
@@ -12879,7 +12966,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
         self.emit_gc_load_ptr(Reg::X0, 0);
         if is_boxed_scalar(elem_ty) {
-            self.emit_unbox_scalar();
+            self.emit_unbox_scalar(elem_ty);
         }
         self.store_slot(Reg::X0, elem_slot);
         self.load_slot(Reg::X0, acc);
@@ -15528,6 +15615,9 @@ fn emit_program_boxing<M: Machine + Default>(
     emitter.debug_routine("library");
     if let Some(label) = emitter.string_hash_label {
         emitter.emit_string_hash_routine(label);
+    }
+    if let Some(label) = emitter.tree_get_label {
+        emitter.emit_tree_get_routine(label);
     }
     emitter.emit_choose_hash_secret(choose_hash_secret, hash_secret_chosen);
     // The shadow-stack helpers the mutator's root pushes call. Under

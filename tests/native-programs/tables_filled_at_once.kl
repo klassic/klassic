@@ -1,0 +1,19 @@
+import std.list
+import std.set
+import std.map
+mutable bad = 0
+foreach(n in [0 1 7 8 9 63 64 65 513]) {
+  foreach(step in [1 5]) {
+    val keys = range(0, n).map((x) => (x * 7919) % (n / step + 1))
+    val vals = range(0, n)
+    val filled = Map#fromLists(keys, vals)
+    mutable put: Map<Int, Int> = %[]
+    mutable added: Set<Int> = %()
+    foreach(i in range(0, n)) { put = put.put((i * 7919) % (n / step + 1), i); added = added.add((i * 7919) % (n / step + 1)) }
+    if(filled != put || filled.toString() != put.toString() || filled.size() != put.size()) bad += 1
+    val s = Set#fromList(keys)
+    if(s != added || s.toString() != added.toString()) bad += 1
+    if(n > 0) { val r = filled.remove(0).put(-5, 1); val q = put.remove(0).put(-5, 1); if(r != q || r.toString() != q.toString()) bad += 1 }
+  }
+}
+println("bad #{bad}")

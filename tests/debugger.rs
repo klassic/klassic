@@ -165,12 +165,16 @@ val words = Array#fromList(["p" "q"])
 val found = ages.get("k")
 val lost = ages.get("zz")
 val flag = true
+val wholes = [-3 2305843009213693951L 2305843009213693952L -9223372036854775808L]
+val reals = [0.0 -0.0 -1.5 1.0e300 -1.0e-300]
+val truths = (true, false)
 mutable total = 0
 foreach(x in digits) { total = total + x }
 val add = (x: Int) => x + total
 println(add(1))
 println(area(point, 4))
 println("#{made} #{empty} #{names} #{nested} #{pair} #{circle} #{nothing} #{tree}")
+println("#{wholes} #{reals} #{truths}")
 println("#{numbers.size()} #{words.size()} #{found} #{lost == null} #{flag}")
 "##;
 
@@ -214,6 +218,9 @@ fn variables_are_shown_as_klassic_writes_them() {
                 "found = 1",
                 "lost = null",
                 "flag = true",
+                "wholes = [-3, 2305843009213693951, 2305843009213693952, -9223372036854775808]",
+                "reals = [0.0, -0.0, -1.5, 1e+300, -1e-300]",
+                "truths = (true, false)",
                 "total = 10",
             ],
         );
