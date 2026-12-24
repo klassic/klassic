@@ -209,7 +209,8 @@ program.
 `editors/vscode/` is the extension for Visual Studio Code: a TextMate grammar and
 a client that starts `klassic lsp` and `klassic dap`; `tests.js` shows the
 `@test` functions. A new keyword goes into
-`syntaxes/klassic.tmLanguage.json` as well; `npm test` there tokenizes the
+`syntaxes/klassic.tmLanguage.json` as well, and into `docs/book/theme/klassic.js`,
+which colors the sources in the Book; `npm test` there tokenizes the
 standard library and the examples.
 
 ### Docs

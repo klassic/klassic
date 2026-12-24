@@ -215,6 +215,8 @@ def finish(text, code, entry, page, names, notice):
     for source, translation in entry.get("interface", {}).items():
         for attribute in ("title", "aria-label", "placeholder"):
             text = text.replace(f'{attribute}="{source}"', f'{attribute}="{html.escape(translation)}"')
+    text = text.replace(">Light</button>", f">{entry.get('light', 'Light')}</button>")
+    text = text.replace(">Ayu</button>", f">{entry.get('dark', 'Dark')}</button>")
     items = "".join(
         f'<li><a href="{up}{address(other)}" lang="{other}" hreflang="{other}"'
         + (' aria-current="true"' if other == code else "")

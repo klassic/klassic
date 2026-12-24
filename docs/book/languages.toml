@@ -6,6 +6,8 @@ name = "日本語"
 title = "Klassic の本"
 description = "静的型付きのオブジェクト関数型言語 Klassic。外部のツールを使わず、Linux・macOS・Windows の実行ファイルを直接つくります。"
 untranslated = "このページには、英語の原文が新しくなり、まだ訳されていない段落があります。"
+light = "明るい配色"
+dark = "暗い配色"
 
 [ja.interface]
 "Search this book ..." = "この本を検索"
@@ -25,6 +27,8 @@ name = "简体中文"
 title = "Klassic 教程"
 description = "静态类型的面向对象函数式语言 Klassic，无需任何外部工具链，直接生成 Linux、macOS 和 Windows 的可执行文件。"
 untranslated = "本页有些段落的英文原文已更新，尚未翻译。"
+light = "浅色"
+dark = "深色"
 
 [zh-CN.interface]
 "Search this book ..." = "搜索本书"
@@ -44,6 +48,8 @@ name = "한국어"
 title = "Klassic 책"
 description = "정적 타입 객체 함수형 언어 Klassic. 외부 도구 없이 Linux, macOS, Windows 실행 파일을 직접 만듭니다."
 untranslated = "이 페이지에는 영어 원문이 바뀌어 아직 번역되지 않은 단락이 있습니다."
+light = "밝게"
+dark = "어둡게"
 
 [ko.interface]
 "Search this book ..." = "이 책에서 검색"
@@ -63,6 +69,8 @@ name = "Español"
 title = "El libro de Klassic"
 description = "Klassic, un lenguaje funcional y orientado a objetos con tipos estáticos que genera ejecutables para Linux, macOS y Windows sin herramientas externas."
 untranslated = "El original inglés de algunos párrafos de esta página ha cambiado y aún no están traducidos."
+light = "Claro"
+dark = "Oscuro"
 
 [es.interface]
 "Search this book ..." = "Buscar en el libro"
@@ -82,6 +90,8 @@ name = "Português (Brasil)"
 title = "O livro de Klassic"
 description = "Klassic, uma linguagem funcional e orientada a objetos com tipos estáticos que gera executáveis para Linux, macOS e Windows sem ferramentas externas."
 untranslated = "O original em inglês de alguns parágrafos desta página mudou e eles ainda não foram traduzidos."
+light = "Claro"
+dark = "Escuro"
 
 [pt-BR.interface]
 "Search this book ..." = "Pesquisar no livro"
@@ -101,6 +111,8 @@ name = "Français"
 title = "Le livre de Klassic"
 description = "Klassic, un langage fonctionnel et objet à typage statique qui produit des exécutables pour Linux, macOS et Windows sans aucun outil externe."
 untranslated = "L’original anglais de certains paragraphes de cette page a changé et ils ne sont pas encore traduits."
+light = "Clair"
+dark = "Sombre"
 
 [fr.interface]
 "Search this book ..." = "Rechercher dans le livre"
@@ -120,6 +132,8 @@ name = "Deutsch"
 title = "Das Klassic-Buch"
 description = "Klassic, eine statisch typisierte objektfunktionale Sprache, die ohne fremde Werkzeuge ausführbare Dateien für Linux, macOS und Windows erzeugt."
 untranslated = "Einige Absätze dieser Seite wurden im englischen Original geändert und sind noch nicht übersetzt."
+light = "Hell"
+dark = "Dunkel"
 
 [de.interface]
 "Search this book ..." = "Im Buch suchen"
@@ -139,6 +153,8 @@ name = "Русский"
 title = "Книга о Klassic"
 description = "Klassic — объектно-функциональный язык со статической типизацией, который сам, без внешних инструментов, создаёт исполняемые файлы для Linux, macOS и Windows."
 untranslated = "Английский оригинал некоторых абзацев этой страницы изменился, и они ещё не переведены."
+light = "Светлая"
+dark = "Тёмная"
 
 [ru.interface]
 "Search this book ..." = "Поиск по книге"
