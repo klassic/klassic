@@ -23,7 +23,8 @@
 //! very first byte of `.text`, exactly like the ELF writer's
 //! `_start`.
 
-use super::{ImportSymbol, NativeTargetSpec, ObjectFile, RelocKind, RelocTarget};
+use super::{ImportSymbol, NativeArchitecture, ObjectFile, RelocKind, RelocTarget};
+use crate::debug_info::{DebugInfo, dwarf_sections};
 
 const IMAGE_BASE: u64 = 0x1_4000_0000;
 const SECTION_ALIGNMENT: u64 = 0x1000;
@@ -54,9 +55,13 @@ const IMAGE_DLLCHARACTERISTICS_NX_COMPAT: u16 = 0x0100;
 
 const IMAGE_SCN_CNT_CODE: u32 = 0x0000_0020;
 const IMAGE_SCN_CNT_INITIALIZED_DATA: u32 = 0x0000_0040;
+const IMAGE_SCN_MEM_DISCARDABLE: u32 = 0x0200_0000;
 const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000;
 const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
+
+const IMAGE_SYM_TYPE_FUNCTION: u16 = 0x20;
+const IMAGE_SYM_CLASS_STATIC: u8 = 3;
 
 /// 8 MiB -- Klassic programs recurse deeply (the native backend's own
 /// stack-overflow probe assumes real headroom); the default MSVC 1 MiB
@@ -149,17 +154,22 @@ impl Writer {
 
 /// Serialize `object` (the same flat text/data/relocs shape
 /// `elf::write_executable` consumes) as a complete PE32+ executable.
-/// `spec` is accepted for signature parity with the ELF writer but
-/// unused: every field this function needs (machine type, subsystem,
-/// section layout) is fixed for this single supported Windows target.
-pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec) -> Vec<u8> {
+/// `debug`, which may be empty, is written the way MinGW's tools do: DWARF in
+/// sections of its own and a COFF symbol table at the end of the file.
+pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec<u8> {
     // .text, .rdata, .data and, for a program with controls, .rsrc.
     let manifest = object
         .foreign
         .iter()
         .any(|(library, _)| library.eq_ignore_ascii_case("comctl32.dll"))
         .then_some(COMMON_CONTROLS_MANIFEST);
-    let section_count: u16 = 3 + u16::from(manifest.is_some());
+    let dwarf = (!debug.is_empty()).then(|| {
+        let address = IMAGE_BASE + SECTION_ALIGNMENT;
+        let code_len = object.text.len();
+        dwarf_sections(debug, NativeArchitecture::X86_64, address, code_len)
+    });
+    let dwarf = dwarf.as_ref().map_or(&[][..], |sections| sections);
+    let section_count: u16 = 3 + u16::from(manifest.is_some()) + dwarf.len() as u16;
     let section_headers_size = SECTION_HEADER_SIZE * u64::from(section_count);
     let headers_end = DOS_HEADER_SIZE
         + PE_SIGNATURE_SIZE
@@ -254,7 +264,35 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
     let rsrc_virtual_size = rsrc.len() as u64;
     let rsrc_raw_size = align_to(rsrc_virtual_size, FILE_ALIGNMENT);
 
-    let size_of_image = align_to(rsrc_rva + rsrc_virtual_size, SECTION_ALIGNMENT);
+    // Sections with names too long for their headers, which refer to the
+    // strings behind the symbols instead.
+    let mut end_rva = align_to(rsrc_rva + rsrc_virtual_size, SECTION_ALIGNMENT);
+    let mut end_of_file = rsrc_file_offset + rsrc_raw_size;
+    let mut strings = Vec::new();
+    let mut long_name = |name: String| {
+        let at = 4 + strings.len(); // behind the length of the strings
+        strings.extend(name.bytes().filter(|byte| *byte != 0));
+        strings.push(0);
+        at as u32
+    };
+    let mut dwarf_headers = Vec::new();
+    for (name, bytes) in dwarf {
+        let name = long_name(format!(".{name}"));
+        dwarf_headers.push((name, end_rva, end_of_file));
+        end_rva += align_to(bytes.len() as u64, SECTION_ALIGNMENT);
+        end_of_file += align_to(bytes.len() as u64, FILE_ALIGNMENT);
+    }
+    let size_of_image = end_rva;
+    let symbols_file_offset = end_of_file;
+    let mut symbols = Vec::new();
+    for function in &debug.functions {
+        symbols.extend_from_slice(&0u32.to_le_bytes()); // the name is a string
+        symbols.extend_from_slice(&long_name(function.name.clone()).to_le_bytes());
+        symbols.extend_from_slice(&(function.start as u32).to_le_bytes());
+        symbols.extend_from_slice(&1u16.to_le_bytes()); // in .text
+        symbols.extend_from_slice(&IMAGE_SYM_TYPE_FUNCTION.to_le_bytes());
+        symbols.extend_from_slice(&[IMAGE_SYM_CLASS_STATIC, 0]);
+    }
 
     // ---- patch relocations now that every section's VA is final ----
     let text_va = IMAGE_BASE + text_rva;
@@ -325,8 +363,13 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
     out.u16(IMAGE_FILE_MACHINE_AMD64);
     out.u16(section_count);
     out.u32(0); // TimeDateStamp
-    out.u32(0); // PointerToSymbolTable
-    out.u32(0); // NumberOfSymbols
+    let has_symbols = !debug.is_empty();
+    out.u32(if has_symbols {
+        symbols_file_offset as u32
+    } else {
+        0
+    }); // PointerToSymbolTable
+    out.u32(debug.functions.len() as u32); // NumberOfSymbols
     out.u16(OPTIONAL_HEADER_SIZE as u16);
     out.u16(
         IMAGE_FILE_RELOCS_STRIPPED | IMAGE_FILE_EXECUTABLE_IMAGE | IMAGE_FILE_LARGE_ADDRESS_AWARE,
@@ -418,6 +461,17 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
             IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
         );
     }
+    for ((_, bytes), (name, rva, file_offset)) in dwarf.iter().zip(&dwarf_headers) {
+        write_section_header(
+            &mut out,
+            format!("/{name}").as_bytes(),
+            bytes.len() as u64,
+            *rva,
+            align_to(bytes.len() as u64, FILE_ALIGNMENT),
+            *file_offset,
+            IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_DISCARDABLE,
+        );
+    }
     debug_assert_eq!(out.bytes.len() as u64, headers_end);
 
     out.pad_to(size_of_headers as usize);
@@ -437,6 +491,17 @@ pub(crate) fn write_executable(mut object: ObjectFile, _spec: &NativeTargetSpec)
         debug_assert_eq!(out.bytes.len() as u64, rsrc_file_offset);
         out.push_bytes(&rsrc);
         out.pad_to((rsrc_file_offset + rsrc_raw_size) as usize);
+    }
+
+    for ((_, bytes), (_, _, file_offset)) in dwarf.iter().zip(&dwarf_headers) {
+        out.pad_to(*file_offset as usize);
+        out.push_bytes(bytes);
+    }
+    if has_symbols {
+        out.pad_to(symbols_file_offset as usize);
+        out.push_bytes(&symbols);
+        out.u32(4 + strings.len() as u32);
+        out.push_bytes(&strings);
     }
 
     out.bytes

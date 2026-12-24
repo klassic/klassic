@@ -103,8 +103,8 @@ otherwise.
 - **Messages:** compile errors show the line, name both types and suggest names;
   all errors of a file come at once. Run-time errors list the calls that led to
   them. Unused variables and imports and code that is never reached are warnings.
-- **Targets:** Linux on arm64. Programs for Linux carry the names and lines that
-  `gdb` needs.
+- **Targets:** Linux on arm64. Programs carry the names and lines that `gdb`,
+  `lldb` and profilers need, on every system.
 
 - **Speed:** loops that only compute, without calls or new objects, keep their
   variables in registers. Loops over arrays run up to three times as fast.
@@ -158,6 +158,10 @@ otherwise.
   because of its statements, and compiling one with thousands of functions or
   enums takes a fraction of the time.
 - `klassic doc src | head` and the like ended with a crash of the compiler.
+- A file operation that failed left the file open: reading a directory as a
+  file, writing to a full disk, `Dir#copy` to a place that does not exist. A
+  program that received such errors and went on could open nothing any more after
+  about a thousand of them. `Process#run` left its pipes when it could not start.
 - Anyone who could send a server JSON, headers or numbers that become the keys of
   a map could keep it busy for long with keys that all hash alike. The hash
   now depends on a random number of each run.

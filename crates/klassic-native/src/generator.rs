@@ -4498,7 +4498,11 @@ impl<M: Machine> Emitter<M> {
         self.emit_abort_if_os_failed("failed to open file");
         self.asm.mov_reg(Reg::X3, Reg::X0); // fd
         self.pop_rooted(Reg::X0); // content object
-        self.emit_string_write("failed to write file");
+        self.emit_string_write();
+        self.emit_abort_after("failed to write file", |emitter| {
+            emitter.asm.mov_reg(Reg::X0, Reg::X3);
+            emitter.emit_os_call(OsCall::Close);
+        });
 
         self.asm.mov_reg(Reg::X0, Reg::X3); // fd
         self.emit_os_call(OsCall::Close);
@@ -4508,14 +4512,14 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Write the string object in x0 to the descriptor in x3, which is kept.
-    fn emit_string_write(&mut self, failure: &str) {
+    /// The caller looks whether that failed.
+    fn emit_string_write(&mut self) {
         if !self.emit_gen_string_write(Reg::X3) {
             self.asm.ldr_imm(Reg::X2, Reg::X0, 0); // length
             self.asm.add_reg_imm(Reg::X1, Reg::X0, 8); // bytes
             self.asm.mov_reg(Reg::X0, Reg::X3);
             self.asm.os_call(OsCall::Write);
         }
-        self.emit_abort_if_os_failed(failure);
     }
 
     /// `FileInput#all`(path): opens the NUL-terminated path in x0 with
@@ -4567,7 +4571,13 @@ impl<M: Machine> Emitter<M> {
         self.asm.add_reg(Reg::X1, Reg::X1, Reg::X3);
         self.asm.ldr_imm(Reg::X0, Reg::X4, FD);
         self.asm.os_call(OsCall::Read);
-        self.emit_abort_if_os_failed("failed to read file");
+        self.emit_abort_after("failed to read file", |emitter| {
+            if close_fd {
+                emitter.asm.add_reg_sp_imm(Reg::X4, 0);
+                emitter.asm.ldr_imm(Reg::X0, Reg::X4, FD);
+                emitter.asm.os_call(OsCall::Close);
+            }
+        });
         self.asm.branch(read_done, BranchKind::CompareZero(Reg::X0));
         self.asm.add_reg_sp_imm(Reg::X4, 0);
         self.asm.ldr_imm(Reg::X3, Reg::X4, DONE);
@@ -8697,6 +8707,16 @@ impl<M: Machine> Emitter<M> {
     pub(super) fn emit_abort_if_os_failed(&mut self, what: &str) {
         let ok = self.asm.new_label();
         self.asm.os_branch_if_ok(ok);
+        self.emit_call_error(what);
+        self.asm.bind(ok);
+    }
+
+    /// The same after `tidy`, which gives back what the program would keep:
+    /// the error may be received, and the program go on.
+    pub(super) fn emit_abort_after(&mut self, what: &str, tidy: impl FnOnce(&mut Self)) {
+        let ok = self.asm.new_label();
+        self.asm.os_branch_if_ok(ok);
+        tidy(self);
         self.emit_call_error(what);
         self.asm.bind(ok);
     }
@@ -15448,6 +15468,7 @@ pub(super) fn gc_clock_test_image() -> Vec<u8> {
         "klassic-clock-test",
         0,
         &asm.imports,
+        &Default::default(),
     )
 }
 

@@ -863,6 +863,7 @@ mod tests {
             "klassic-workers-test",
             a.bss_len as u64,
             &a.imports,
+            &Default::default(),
         );
         (image, offsets)
     }

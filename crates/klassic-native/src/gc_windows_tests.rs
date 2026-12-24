@@ -136,7 +136,7 @@ fn gc_windows_worker_pe_imports_and_relocations() {
                 .any(|r| r.target == RelocTarget::Import(import))
         );
     }
-    let pe = crate::pe::write_executable(object.clone(), crate::NativeTarget::WindowsX86_64.spec());
+    let pe = crate::pe::write_executable(object.clone(), &Default::default());
     assert_eq!(&pe[..2], b"MZ");
     for import in I::ALL {
         assert!(

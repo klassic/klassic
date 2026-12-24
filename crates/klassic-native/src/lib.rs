@@ -2822,7 +2822,7 @@ fn write_executable_for_target(target: NativeTargetContext, object: ObjectFile) 
         // PE64 images reuse the DirectX86_64 ObjectFile the same way
         // ELF does (unlike Mach-O, the Windows target goes through
         // this generic path since it shares the Linux codegen).
-        NativeExecutableFormat::Pe64 => pe::write_executable(object, target.spec),
+        NativeExecutableFormat::Pe64 => pe::write_executable(object, &Default::default()),
     }
 }
 
