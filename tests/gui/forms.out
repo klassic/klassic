@@ -1,0 +1,43 @@
+auto save false
+deep
+find
+false
+add
+dark true
+true
+1
+kind 0
+2024-02-29
+2026-12-24
+Err(gui: a date is written "2026-12-31", not "2026-02-30")
+enter in the name
+ok
+false
+clear
+[Ada, Grace, Alan]
+3
+73
+[3]
+3 rows, chosen 2
+remove
+start.kl in src
+Err(gui: there is no node 1)
+press 5 6 left
+release 5 6 left
+key A 'a' shift false
+key B 'B' shift true
+key Left '' shift false
+true
+Err(gui: there is no icon "unicorn")
+yes
+false
+Some(Ada)
+[Ada]
+false
+true
+false
+answer 42
+failed: index out of range for the list
+copied ✓
+Err(gui: the widget has been removed)
+0

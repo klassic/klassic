@@ -213,7 +213,8 @@ private def guiAdd(kind: Int, parent: Int): Int = {
 private def guiCheck(widget: Widget): Int = {
   val id = widget.id
   if(guiInts[id][pAlive] == 0) {
-    __fail("gui: the widget's window has been closed")
+    val owner = guiInts[id][pOwner]
+    __fail(if(owner >= 0 && guiInts[owner][pAlive] == 1) "gui: the widget has been removed" else "gui: the widget's window has been closed")
   }
   id
 }

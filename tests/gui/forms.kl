@@ -1,0 +1,168 @@
+// What programs with forms, tables and shortcuts use, driven by the program in
+// place of the user.
+import std.gui
+import std.result.{attempt}
+
+// What the handlers were told, which a step hands out.
+def steps(): Unit = { step(false); step(false) }
+
+val win = window("Forms", 700, 600)
+onClose(win, () => println("closing"))
+
+// ---- menus, shortcuts and the toolbar
+
+val file = menu(win, "File")
+// The handler reads widgets that are made further down.
+menuItem(file, "Clear", () => clearAll(), "Ctrl+L")
+menuSeparator(file)
+val auto = menuCheck(file, "Auto save", true, (on) => println("auto save #{on}"), "Ctrl+Shift+A")
+val inner = menu(file, "More")
+menuItem(inner, "Deep", () => println("deep"), "F5")
+shortcut(win, "Ctrl+F", () => println("find"))
+pressKey(win, "Ctrl+Shift+A")
+pressKey(win, "F5")
+pressKey(win, "Ctrl+F")
+steps()
+println(isChecked(auto))
+val bar = toolbar(win)
+val add = button(bar, "Add", () => println("add")).icon("add").tooltip("Add a row")
+spacer(bar)
+val dark = toggle(bar, "Dark", false, (on) => println("dark #{on}"))
+click(add)
+click(dark)
+steps()
+println(dark.isChecked())
+
+// ---- a form
+
+val form = grid(win, 2)
+label(form, "Name")
+val name = textField(form).placeholder("Your name")
+label(form, "Born")
+val born = datePicker(form, "2024-02-29", (day) => println("born #{day}"))
+label(form, "Kind")
+val kind = dropDown(form, ["one", "two"]).select(1).onSelect((at) => println("kind #{at}"))
+println(kind.selected())
+choose(kind, 0)
+steps()
+println(born.date())
+born.setDate("2026-12-24")
+println(born.date())
+println(attempt(() => born.setDate("2026-02-30")))
+setError(name, "missing")
+setError(name, "")
+onEnter(name, () => println("enter in the name"))
+val buttons = row(win).align("end")
+val good = button(buttons, "OK", () => println("ok")).primary()
+val off = button(buttons, "Off", () => println("must not run")).enabled(false)
+pressKey(name, "Enter")
+pressKey(win, "Enter")
+click(off)
+steps()
+println(isEnabled(off))
+setVisible(buttons, false)
+setVisible(buttons, true)
+
+// ---- a table
+
+val people = table(win, ["Name", "Age"], (row) => println("row #{row}"))
+def clearAll(): Unit = {
+  println("clear")
+  setRows(people, [])
+  setText(name, "")
+}
+pressKey(win, "Ctrl+L")
+steps()
+setRows(people, [["Ada", "36"], ["Grace", "85"], ["Alan", "9"]])
+alignRight(people, 1)
+setColumnWidths(people, [0, 80])
+setSortable(people)
+sortBy(people, 1)
+println([cell(people, 0, 0), cell(people, 1, 0), cell(people, 2, 0)])
+println(addRow(people, ["Edsger", "72"]))
+setCell(people, 3, 1, "73")
+println(cell(people, 3, 1))
+people.select(3)
+println(selectedRows(people))
+removeRow(people, 0)
+println("#{rowCount(people)} rows, chosen #{people.selected()}")
+onActivate(people, (row) => println("open #{row}"))
+setMultiSelect(people)
+val beside = contextMenu(people)
+click(menuItem(beside, "Remove", () => println("remove")))
+steps()
+
+// ---- a tree
+
+val parts = splitPane(win, 30)
+val files = tree(parts)
+val src = addNode(files, -1, "src")
+val main = addNode(files, src, "main.kl")
+addNode(files, src, "lib.kl")
+setNodeText(files, main, "start.kl")
+println("#{nodeText(files, main)} in #{nodeText(files, nodeParent(files, main))}")
+setExpanded(files, src, false)
+setExpanded(files, src)
+removeNode(files, main)
+println(attempt(() => nodeText(files, main)))
+
+// ---- a canvas with the mouse and keys
+
+val paper = canvas(card(parts), 200, 120).grow()
+clear(paper, "card")
+fillRoundRect(paper, 10, 10, 40, 40, 8, "fill")
+fillSlice(paper, 100, 60, 40, 0.0, 120.0, "#2563eb", 20)
+drawLines(paper, [(0, 0), (10, 20), (30, 10)], 2, "border")
+drawIcon(paper, "star", 60, 60, 24, "warning")
+onMouse(paper, (event) => println("#{event.action} #{event.x} #{event.y} #{event.button}"))
+onKey(paper, (event) => println("key #{event.key} '#{event.text}' shift #{event.shift}"))
+pressAt(paper, 5, 6)
+pressKey(paper, "a")
+pressKey(paper, "Shift+B")
+pressKey(paper, "Left")
+steps()
+println(textWidth("wide", 12) > textWidth("i", 12))
+println(attempt(() => drawIcon(paper, "unicorn", 0, 0, 24, "text")))
+
+// ---- a dialog
+
+val asked = dialog(win, "Asked", 300)
+label(asked, "Sure?")
+val yes = button(asked, "Yes", () => { println("yes"); close(asked) }).primary()
+after(asked, 1, () => click(yes))
+showDialog(asked)
+println(isOpen(asked))
+scriptDialogs(Some("Ada"))
+println(prompt(win, "Name?"))
+println(openFiles(win, ["Text: txt, md"]))
+scriptDialogs(None)
+println(confirmDanger(win, "Delete?", "For ever", "Delete"))
+
+// ---- looks
+
+setTheme("dark")
+println(isDark())
+setAccent("#7c3aed")
+setTheme("light")
+println(isDark())
+steps()
+
+// ---- work that takes long, and failures
+
+mutable waiting = true
+inBackground(win, () => { sleep(5); 6 * 7 }, (answer) => { println("answer #{answer}"); waiting = false })
+while(waiting) { step(true) }
+onFailure((message) => println("failed: #{message}"))
+val none: List<Int> = []
+onClick(add, () => println(none[3]))
+click(add)
+steps()
+
+setClipboard("copied ✓")
+println(clipboard())
+
+remove(form)
+println(attempt(() => text(name)))
+pressKey(win, "Ctrl+W")
+close(win)
+println(openWindows())
