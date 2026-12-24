@@ -28,6 +28,7 @@ use crate::gc_options::GcOptions;
 use crate::legacy_gc::{LegacyGc, MutatorEntries};
 use crate::machine::*;
 use crate::portable_asm::{self, PortableAsm};
+use crate::root_lifetimes::Event;
 #[path = "arm64_asm.rs"]
 mod asm;
 #[path = "gc_codegen/macos_generational.rs"]
@@ -544,8 +545,9 @@ const NO_SUCH_KEY: &str = "the map does not have this key";
 /// Names a record by its place in the table, where its declaration does not.
 const RECORD_REFERENCE: &str = "__Record";
 
-/// Where the report of an overflow is still to be written.
-struct OverflowSite {
+/// A run-time error whose report is still to be written, behind the program.
+struct LateReport {
+    message: &'static str,
     function: usize,
     site: ErrorSite,
     label: Label,
@@ -1318,9 +1320,9 @@ struct Emitter<M: Machine> {
     /// The same routine for a `Float32`, sharing the table.
     float32_format: Option<Label>,
     /// Where checked arithmetic reports an overflow, emitted once when used.
-    /// Reports of `integer overflow` to emit, by the expression at fault.
+    /// Reports to emit, by the expression at fault.
     /// The function each is in, the place and the code.
-    overflow_sites: Vec<OverflowSite>,
+    late_reports: Vec<LateReport>,
     /// What the functions declare whose bodies `generator_inline.rs` wrote
     /// into loops, and the calls of those around the code being emitted.
     inlined: Vec<generator_inline::Declared>,
@@ -1415,16 +1417,25 @@ struct Emitter<M: Machine> {
     /// a scope pops exactly its own.
     scope_root_counts: Vec<usize>,
     scopes: Vec<HashMap<String, (u32, ValueType)>>,
-    /// Frame offsets that hold a RootCell pointer, in adoption order.
-    cell_slots: Vec<u32>,
+    /// The slots of rooted bindings, in the order they became roots.
+    cell_slots: Vec<RootSlot>,
     /// RootCell stack depth on entry to each lexical binding scope.
     cell_scope_bases: Vec<usize>,
     /// `--gc=generational`: frame offsets rooted as temporaries (loop
     /// cursors, accumulators, scrutinees, helper-bound names), in the order
-    /// they were rooted. Each holds a RootCell pointer while listed, so every
-    /// frame access to it goes through `load_slot` / `store_slot`. They are
-    /// popped by the `scope_root_counts` bookkeeping, not by binding scopes.
-    temp_cells: Vec<u32>,
+    /// they were rooted. Every frame access to one goes through `load_slot` /
+    /// `store_slot`. They are popped by the `scope_root_counts` bookkeeping,
+    /// not by binding scopes.
+    temp_cells: Vec<RootSlot>,
+    /// The roots on the machine stack.
+    pushed_roots: Vec<Root>,
+    /// Whether pushes and pops of roots did not match somewhere. What is known
+    /// about the roots on the machine stack is then not to be used.
+    unmatched_roots: bool,
+    /// How many roots there were so far; numbers them.
+    roots: u32,
+    /// For each root whether it needs a cell. All do if this is not known yet.
+    roots_in_cells: Option<Vec<bool>>,
     deferred_cells: Option<DeferredCells>,
     /// Tail calls of the function being emitted; see `generator_tail.rs`.
     tail: TailCalls,
@@ -1557,10 +1568,31 @@ struct SpawnedThread {
     lambda: usize,
     frame_bytes: u32,
     boxed_slots: HashSet<u32>,
-    cell_slots: Vec<u32>,
+    cell_slots: Vec<RootSlot>,
     /// Those of the function that started it, whose frame it copies.
     capture_slots: HashMap<(usize, String), (u32, ValueType)>,
     span: Span,
+}
+
+/// A reference the generator keeps for later, by number. It is in a RootCell if
+/// the collector may run meanwhile, and plain otherwise.
+#[derive(Clone, Copy, Debug)]
+struct Root {
+    number: u32,
+    in_cell: bool,
+}
+
+/// A slot of the frame that is a root. It holds a pointer to the cell or the
+/// reference itself.
+#[derive(Clone, Copy, Debug)]
+struct RootSlot {
+    offset: u32,
+    root: Root,
+}
+
+/// How many of `slots` have cells.
+fn cells_among(slots: &[RootSlot]) -> usize {
+    slots.iter().filter(|slot| slot.root.in_cell).count()
 }
 
 /// Whether time can pass in a statement itself.
@@ -3388,7 +3420,7 @@ impl<M: Machine> Emitter<M> {
                 let holds = self.asm.new_label();
                 self.asm.branch(holds, BranchKind::CompareNonZero(Reg::X0));
                 let roots = *self.scope_root_counts.last().expect("emitter root scope");
-                self.emit_shadow_pop(roots);
+                self.emit_drop_temp_roots(roots);
                 self.asm.branch(next, BranchKind::Unconditional);
                 self.asm.bind(holds);
             }
@@ -3512,7 +3544,7 @@ impl<M: Machine> Emitter<M> {
             .cell_slots
             .iter()
             .chain(&self.temp_cells)
-            .map(|slot| slot + 8)
+            .map(|slot| slot.offset + 8)
             .fold(offset, u32::max);
         self.next_local_offset = offset;
         self.matched_enum_slots.retain(|slot| *slot < offset);
@@ -3547,11 +3579,13 @@ impl<M: Machine> Emitter<M> {
 
     /// Keep the value in x0 in a frame slot until the current scope ends.
     fn store_scoped_value(&mut self, rooted: bool) -> u32 {
-        let deferred_root = rooted
+        let is_deferred = rooted
             && self
                 .deferred_cells
                 .as_ref()
                 .is_some_and(|cells| cells.depth == self.cell_scope_bases.len());
+        let root = is_deferred.then(|| self.new_root());
+        let deferred_root = root.is_some_and(|root| root.in_cell);
         if deferred_root {
             // The entry code fills this slot before any branch or temporary
             // runs. Use a slot no previous code can touch.
@@ -3563,10 +3597,12 @@ impl<M: Machine> Emitter<M> {
                 .as_mut()
                 .expect("deferred root cells")
                 .roots
-                .push(slot);
+                .extend(root.map(|root| RootSlot { offset: slot, root }));
             self.tail.defer_root();
-            self.cell_slots.push(slot);
-            self.emit_store_cell(slot);
+        }
+        if let Some(root) = root {
+            self.cell_slots.push(RootSlot { offset: slot, root });
+            self.store_slot(Reg::X0, slot);
         } else {
             self.store_slot(Reg::X0, slot);
             if rooted {
@@ -3578,9 +3614,99 @@ impl<M: Machine> Emitter<M> {
 
     fn load_binding(&mut self, offset: u32) {
         self.load_slot(Reg::X0, offset);
-        if self.cell_slots.contains(&offset) {
-            self.emit_root_load();
+    }
+
+    /// The root that the slot at `offset` is now.
+    fn root_at(&self, offset: u32) -> Option<Root> {
+        self.temp_cells
+            .iter()
+            .chain(&self.cell_slots)
+            .find(|slot| slot.offset == offset)
+            .map(|slot| slot.root)
+    }
+
+    /// Whether the slot at `offset` holds a pointer to a RootCell.
+    pub(super) fn is_in_cell(&self, offset: u32) -> bool {
+        self.root_at(offset).is_some_and(|root| root.in_cell)
+    }
+
+    fn new_root(&mut self) -> Root {
+        let number = self.roots;
+        self.roots += 1;
+        let in_cell = match &self.roots_in_cells {
+            Some(known) => known.get(number as usize).is_none_or(|needed| *needed),
+            None => true,
+        };
+        Root { number, in_cell }
+    }
+
+    fn note(&mut self, event: Event) {
+        let at = self.asm.code_end();
+        self.asm.flow().note(at, event);
+    }
+
+    /// What is done to roots here is more than the log shows: those of this
+    /// function stay in cells.
+    pub(super) fn keep_roots_in_cells(&mut self) {
+        self.note(Event::KeepAll);
+    }
+
+    /// The same for the root in the slot at `offset`.
+    pub(super) fn keep_slot_in_cell(&mut self, offset: u32) {
+        if let Some(root) = self.root_at(offset) {
+            self.note(Event::Keep(root.number));
         }
+    }
+
+    /// The same for the `count` roots on top of the machine stack.
+    pub(super) fn keep_pushed_roots(&mut self, count: usize) {
+        for at in self.pushed_roots.len().saturating_sub(count)..self.pushed_roots.len() {
+            self.note(Event::Keep(self.pushed_roots[at].number));
+        }
+    }
+
+    /// They are dropped without `pop_rooted`.
+    pub(super) fn forget_pushed_roots(&mut self, count: usize) {
+        if self.gc_gen.is_some() {
+            for _ in 0..count {
+                match self.pushed_roots.pop() {
+                    Some(root) => self.note(Event::Pop(root.number)),
+                    None => self.unmatched_roots = true,
+                }
+            }
+        }
+    }
+
+    /// The program does not go on here.
+    pub(super) fn note_end(&mut self) {
+        self.note(Event::End);
+    }
+
+    /// After the program is written: for each root whether it needs a cell, or
+    /// None if the log cannot tell.
+    fn find_roots_in_cells(&mut self) -> Option<Vec<bool>> {
+        if self.unmatched_roots || !self.pushed_roots.is_empty() {
+            return None;
+        }
+        let labels = self.gen_labels();
+        // None of these runs the collector, or lets it stop the program.
+        let quiet = HashSet::from_iter([
+            labels.root_adopt,
+            labels.root_pop,
+            labels.root_load,
+            labels.root_store,
+            self.barrier_trampoline_label(),
+            self.check_trampoline_label(),
+            self.store_trampoline_label(),
+        ]);
+        let roots = self.roots;
+        Some(self.asm.flow().roots_needing_cells(roots, &quiet))
+    }
+
+    /// A function that is called by `label` begins here.
+    fn begin_flow(&mut self, label: Label) {
+        self.unmatched_roots |= !self.pushed_roots.is_empty();
+        self.note(Event::Begin(label));
     }
 
     /// Replace the RootCell pointer in x0 by the cell's value. Preserves every
@@ -3613,11 +3739,20 @@ impl<M: Machine> Emitter<M> {
 
     fn adopt_binding_root(&mut self, offset: u32) {
         if self.gc_gen.is_some() {
-            debug_assert!(!self.cell_slots.contains(&offset));
-            self.cell_slots.push(offset);
-            self.emit_adopt_cell(offset);
+            debug_assert!(self.root_at(offset).is_none());
+            let root = self.new_root();
+            self.cell_slots.push(RootSlot { offset, root });
+            self.emit_open_root(RootSlot { offset, root });
         } else {
             self.emit_root_frame_slot(offset);
+        }
+    }
+
+    /// The slot, which holds its value, is a root from here on.
+    fn emit_open_root(&mut self, slot: RootSlot) {
+        self.note(Event::Open(slot.root.number));
+        if slot.root.in_cell {
+            self.emit_adopt_cell(slot.offset);
         }
     }
 
@@ -5279,8 +5414,7 @@ impl<M: Machine> Emitter<M> {
                 let (slot, ty) = self.lookup(name)?;
                 let plain = matches!(ty, ValueType::Int | ValueType::Double | ValueType::Bool)
                     && !self.boxed_mutable_slots.contains(&slot)
-                    && !self.cell_slots.contains(&slot)
-                    && !self.temp_cells.contains(&slot);
+                    && self.root_at(slot).is_none();
                 plain.then_some(ty)
             }
             _ => None,
@@ -5801,11 +5935,18 @@ impl<M: Machine> Emitter<M> {
     /// Stop the program with `integer overflow` unless `cond` holds. The
     /// report itself is emitted out of line, once for each expression.
     fn emit_overflow_unless(&mut self, cond: Cond) {
+        self.emit_report_unless(cond, "integer overflow");
+    }
+
+    /// The same with another message.
+    fn emit_report_unless(&mut self, cond: Cond, message: &'static str) {
         let function = self.traced_function();
         let surroundings = self.debug_surroundings();
         let site = &self.error_site;
-        let known = self.overflow_sites.iter().rev().find(|known| {
-            known.function == function
+        let of_function = self.late_reports.iter().rev();
+        let mut of_function = of_function.take_while(|known| known.function == function);
+        let known = of_function.find(|known| {
+            known.message == message
                 && known.site.span == site.span
                 && known.site.inlined_at == site.inlined_at
                 && known.surroundings == surroundings
@@ -5814,7 +5955,8 @@ impl<M: Machine> Emitter<M> {
             Some(site) => site.label,
             None => {
                 let label = self.asm.new_label();
-                self.overflow_sites.push(OverflowSite {
+                self.late_reports.push(LateReport {
+                    message,
                     function,
                     site: self.error_site.clone(),
                     label,
@@ -6296,8 +6438,14 @@ impl<M: Machine> Emitter<M> {
 
     fn emit_push_rooted(&mut self, reg: Reg) {
         if self.gc_gen.is_some() {
+            let root = self.new_root();
+            self.pushed_roots.push(root);
+            self.note(Event::Push(root.number));
             let adopt = self.gen_labels().root_adopt;
             self.asm.push(reg); // [sp] = the value, then its cell
+            if !root.in_cell {
+                return;
+            }
             self.asm.push(Reg::X0); // x0 is the argument register below
             self.asm.add_reg_sp_imm(Reg::X0, 16); // &value slot
             self.emit_root_cell_call(adopt);
@@ -6318,6 +6466,8 @@ impl<M: Machine> Emitter<M> {
     fn pop_rooted(&mut self, reg: Reg) {
         // Nothing ran since the push, as for the last argument of a call: the
         // value is still in its register.
+        let root = self.pushed_roots.pop();
+        self.unmatched_roots |= self.gc_gen.is_some() && root.is_none();
         if let Some((start, end, pushed)) = self.last_rooted_push.take()
             && end == self.asm.code_end()
             && self.asm.undo_to(start)
@@ -6328,8 +6478,15 @@ impl<M: Machine> Emitter<M> {
             return;
         }
         if self.gc_gen.is_some() {
-            // Read the value through the cell before the cell is popped.
+            let in_cell = root.is_none_or(|root| root.in_cell);
+            if let Some(root) = root {
+                self.note(Event::Pop(root.number));
+            }
             self.asm.pop(reg);
+            if !in_cell {
+                return;
+            }
+            // Read the value through the cell before the cell is popped.
             self.emit_cell_value(reg);
             self.emit_pop_cells(1);
             return;
@@ -6365,36 +6522,50 @@ impl<M: Machine> Emitter<M> {
     /// Generational: move the frame slot at `offset` (which holds a heap
     /// reference or null) into a fresh RootCell, as a temporary.
     fn adopt_temp_cell(&mut self, offset: u32) {
-        debug_assert!(!self.temp_cells.contains(&offset));
-        debug_assert!(!self.cell_slots.contains(&offset));
-        self.emit_adopt_cell(offset);
-        self.temp_cells.push(offset);
+        debug_assert!(self.root_at(offset).is_none());
+        let root = self.new_root();
+        let slot = RootSlot { offset, root };
+        self.emit_open_root(slot);
+        self.temp_cells.push(slot);
     }
 
     /// Drop `count` roots counted in `scope_root_counts`: the frame-slot
     /// temporaries taken last. Preserves every register.
     fn drop_frame_roots(&mut self, count: usize) {
-        self.emit_shadow_pop(count);
+        self.emit_drop_temp_roots(count);
+        if self.gc_gen.is_some() {
+            self.temp_cells.truncate(self.temp_cells.len() - count);
+        }
+    }
+
+    /// The code for that alone, on a way that leaves early.
+    fn emit_drop_temp_roots(&mut self, count: usize) {
+        let mut cells = count;
         if self.gc_gen.is_some() {
             let keep = self
                 .temp_cells
                 .len()
                 .checked_sub(count)
                 .expect("generational temporary roots balanced");
-            self.temp_cells.truncate(keep);
+            cells = cells_among(&self.temp_cells[keep..]);
         }
+        self.emit_shadow_pop(cells);
     }
 
     /// `ldr reg, [x29, #offset]`, through the RootCell when the slot is a
     /// rooted generational temporary. Preserves every other register.
     fn load_slot(&mut self, reg: Reg, offset: u32) {
+        let root = self.root_at(offset);
+        if let Some(root) = root {
+            self.note(Event::Read(root.number));
+        }
         match self.homes.get(&offset) {
             Some(Home::Word(home)) => return self.asm.mov_reg(reg, *home),
             Some(Home::Double(home)) => return self.asm.fmov_x_from_d(reg, *home),
             None => {}
         }
         self.asm.load_local(reg, offset);
-        if self.temp_cells.contains(&offset) {
+        if root.is_some_and(|root| root.in_cell) {
             self.emit_cell_value(reg);
         }
     }
@@ -6407,7 +6578,11 @@ impl<M: Machine> Emitter<M> {
             Some(Home::Double(home)) => return self.asm.fmov_d_from_x(*home, reg),
             None => {}
         }
-        if !self.temp_cells.contains(&offset) {
+        let root = self.root_at(offset);
+        if let Some(root) = root {
+            self.note(Event::Write(root.number));
+        }
+        if !root.is_some_and(|root| root.in_cell) {
             self.asm.store_local(reg, offset);
             return;
         }
@@ -10298,13 +10473,21 @@ impl<M: Machine> Emitter<M> {
                     // A rooted temporary can be a name the body reads (a
                     // `foreach` element, a match binding, an inlined lambda's
                     // parameter), so the child copies those cells as well.
-                    let copied: Vec<u32> = self
+                    let copied: Vec<RootSlot> = self
                         .cell_slots
                         .iter()
                         .chain(&self.temp_cells)
                         .copied()
                         .collect();
-                    self.asm.spawn_thread(spawn, entry, frame_bytes, &copied);
+                    for slot in &copied {
+                        self.note(Event::Keep(slot.root.number));
+                    }
+                    let offsets: Vec<u32> = copied
+                        .iter()
+                        .filter(|slot| slot.root.in_cell)
+                        .map(|slot| slot.offset)
+                        .collect();
+                    self.asm.spawn_thread(spawn, entry, frame_bytes, &offsets);
                     self.spawned_threads.push(SpawnedThread {
                         entry,
                         lambda: index,
@@ -13028,7 +13211,7 @@ impl<M: Machine> Emitter<M> {
             .cell_scope_bases
             .pop()
             .expect("emitter binding root scope");
-        self.emit_pop_cells(self.cell_slots.len() - base);
+        self.emit_pop_cells(cells_among(&self.cell_slots[base..]));
         self.cell_slots.truncate(base);
         self.scopes.pop();
         self.lambda_bindings.pop();
@@ -13723,12 +13906,9 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Stop the program with `message` if `register` holds null.
-    fn emit_require_present(&mut self, register: Reg, message: &str) {
-        let present = self.asm.new_label();
-        self.asm
-            .branch(present, BranchKind::CompareNonZero(register));
-        self.emit_runtime_error(message);
-        self.asm.bind(present);
+    fn emit_require_present(&mut self, register: Reg, message: &'static str) {
+        self.asm.cmp_imm(register, 0);
+        self.emit_report_unless(Cond::Ne, message);
     }
 
     /// A value whose use needs it to be there. One that may be null stops the
@@ -14277,6 +14457,7 @@ impl<M: Machine> Emitter<M> {
         let outer_function = self.begin_traced_function(name);
         let saved_captures = std::mem::take(&mut self.capture_slots);
         let saved_exits = std::mem::take(&mut self.exits);
+        self.begin_flow(label);
         self.asm.bind(label);
         self.asm.push_frame_record();
         let pushed = self.asm.code_end();
@@ -14621,9 +14802,9 @@ impl<M: Machine> Emitter<M> {
             self.asm.bind(init);
             self.asm.push(Reg::X0);
             self.asm.mov_imm64(Reg::X0, 0);
-            for offset in cells.roots {
-                self.store_slot(Reg::X0, offset);
-                self.emit_adopt_cell(offset);
+            for slot in cells.roots {
+                self.asm.store_local(Reg::X0, slot.offset);
+                self.emit_open_root(slot);
             }
             self.asm.pop(Reg::X0);
             self.asm.branch(body, BranchKind::Unconditional);
@@ -14887,8 +15068,6 @@ impl<M: Machine> Emitter<M> {
                             portable_asm::Reg::V0,
                         );
                     }
-                } else if self.cell_slots.contains(&offset) {
-                    self.emit_store_cell(offset);
                 } else {
                     self.store_slot(Reg::X0, offset);
                 }
@@ -14966,7 +15145,7 @@ struct DeferredCells {
     /// Tells this run apart from the others of one function.
     id: usize,
     depth: usize,
-    roots: Vec<u32>,
+    roots: Vec<RootSlot>,
 }
 
 /// Register every monomorphic, fully annotated top-level record
@@ -15263,22 +15442,54 @@ pub(crate) fn emit_program<M: Machine + Default>(
     let expr = &rename_parameters(rename_instance_methods(resolve_builtin_module_aliases(
         expr,
     )));
-    let mut must_box = HashSet::default();
+    let mut known = Known {
+        roots_are_known: !config.gc_generational || config.keep_variables,
+        ..Known::default()
+    };
     loop {
-        let mut wants_box = HashSet::default();
-        let image = emit_program_boxing::<M>(
+        let mut found = Found::default();
+        let image = emit_program_knowing::<M>(
             expr,
             config,
             source.clone(),
-            must_box.clone(),
-            &mut wants_box,
+            &known,
+            &mut found,
             profile.as_deref_mut(),
         )?;
-        if wants_box.is_subset(&must_box) {
-            return Ok(image);
+        if !found.wants_box.is_subset(&known.must_box) {
+            known.must_box.extend(found.wants_box);
+        } else if let Some(image) = image {
+            // The roots were numbered as they were the first time.
+            if known.roots_in_cells.is_none() || found.roots == known.roots {
+                return Ok(image);
+            }
+            known.roots_in_cells = None;
+        } else {
+            known.roots_are_known = true;
+            known.roots_in_cells = found.roots_in_cells;
+            known.roots = found.roots;
         }
-        must_box.extend(wants_box);
     }
+}
+
+/// What earlier attempts to compile the program found out about it.
+#[derive(Default)]
+struct Known {
+    /// The `mutable` bindings that are captured by function values.
+    must_box: HashSet<String>,
+    /// Whether this attempt is to give an executable. Otherwise it is to find
+    /// out which roots need cells.
+    roots_are_known: bool,
+    roots_in_cells: Option<Vec<bool>>,
+    roots: u32,
+}
+
+/// What one attempt finds out.
+#[derive(Default)]
+struct Found {
+    wants_box: HashSet<String>,
+    roots_in_cells: Option<Vec<bool>>,
+    roots: u32,
 }
 
 /// `import Map as M` and then `M#size`: every use under the module's own name.
@@ -15397,16 +15608,17 @@ fn rename_parameters(mut program: Expr) -> Expr {
     program
 }
 
-/// Compile the program with the `mutable` bindings named in `must_box` boxed,
-/// and put in `wants_box` those that a function value turned out to capture.
-fn emit_program_boxing<M: Machine + Default>(
+/// Compile the program with the `mutable` bindings that must be boxed, and find
+/// those that a function value turned out to capture. Answers None if the
+/// attempt was only to find out about the roots.
+fn emit_program_knowing<M: Machine + Default>(
     expr: &Expr,
     config: crate::NativeCompilerConfig,
     source: crate::ProgramSource,
-    must_box: HashSet<String>,
-    wants_box: &mut HashSet<String>,
+    known: &Known,
+    found: &mut Found,
     profile: Option<&mut Vec<ProfiledPlace>>,
-) -> Result<Vec<u8>, Diagnostic> {
+) -> Result<Option<Vec<u8>>, Diagnostic> {
     let uses_attempt =
         crate::expr_references_any_name(expr, &HashSet::from_iter(["__attempt".to_owned()]));
     let mut emitter = Emitter::<M> {
@@ -15421,7 +15633,8 @@ fn emit_program_boxing<M: Machine + Default>(
         keeps_records: uses_attempt || has_cleanup(expr),
         mutable_names: mutable_names(expr),
         assigned_by_functions: crate::expr_walk::assigned_by_functions(expr),
-        must_box,
+        must_box: known.must_box.clone(),
+        roots_in_cells: known.roots_in_cells.clone(),
         statement_calls: statement_calls(expr),
         ..Emitter::default()
     };
@@ -15468,6 +15681,10 @@ fn emit_program_boxing<M: Machine + Default>(
     let hash_secret_chosen = emitter.asm.new_label();
     emitter.asm.bind(hash_secret_chosen);
 
+    emitter.asm.flow().on = !known.roots_are_known;
+    let main = emitter.asm.new_label();
+    emitter.begin_flow(main);
+
     // Reserved now, sized once the program has been compiled -- see
     // `sub_sp_placeholder`.
     let frame_patch = emitter.asm.sub_sp_placeholder();
@@ -15507,6 +15724,7 @@ fn emit_program_boxing<M: Machine + Default>(
         emitter.emit_generational_exit_report();
     }
     emitter.asm.emit_exit(0);
+    emitter.note_end();
 
     // Emit reached functions; their bodies may reach more.
     let mut emitted = vec![false; emitter.functions.len()];
@@ -15524,6 +15742,7 @@ fn emit_program_boxing<M: Machine + Default>(
             emitter.next_local_offset = thread.frame_bytes;
             emitter.max_local_offset = thread.frame_bytes;
             emitter.debug_function("thread".to_owned(), Some(thread.span), Frame::Unknown);
+            emitter.begin_flow(thread.entry);
             emitter.asm.bind(thread.entry);
             emitter.asm.begin_thread(thread.frame_bytes);
             emitter.asm.push_frame_record();
@@ -15542,7 +15761,7 @@ fn emit_program_boxing<M: Machine + Default>(
             emitter.emit_inline_lambda_call(thread.lambda, &[], thread.span)?;
             emitter.set_traced_function(outer_function);
             emitter.frame_id = saved_frame;
-            emitter.emit_pop_cells(emitter.cell_slots.len());
+            emitter.emit_pop_cells(cells_among(&emitter.cell_slots));
             emitter.asm.pop_frame_record();
             emitter.asm.ret();
             if emitter.max_local_offset >= 4096 {
@@ -15589,14 +15808,14 @@ fn emit_program_boxing<M: Machine + Default>(
     if let Some(entry) = emitter.double_parse {
         crate::double_parse::emit(emitter.asm.shared(), entry);
     }
-    for site in std::mem::take(&mut emitter.overflow_sites) {
+    for site in std::mem::take(&mut emitter.late_reports) {
         emitter.set_traced_function(site.function);
         emitter.debug_apart(site.function, site.site.span);
         emitter.asm.bind(site.label);
         emitter.emit_store_homes(&site.surroundings.homes);
         emitter.debug_inside(&site.surroundings);
         emitter.error_site = site.site;
-        emitter.emit_runtime_error("integer overflow");
+        emitter.emit_runtime_error(site.message);
     }
     emitter.error_site.inlined_at.clear();
     emitter.set_traced_function(0);
@@ -15632,6 +15851,13 @@ fn emit_program_boxing<M: Machine + Default>(
         ));
     }
 
+    found.wants_box = std::mem::take(&mut emitter.wants_box);
+    found.roots = emitter.roots;
+    if !known.roots_are_known {
+        found.roots_in_cells = emitter.find_roots_in_cells();
+        return Ok(None);
+    }
+
     // Emit the shared runtime and this backend's allocation/barrier wrappers.
     emitter.debug_routine("gc");
     if let Some(gc) = &legacy_gc {
@@ -15646,12 +15872,11 @@ fn emit_program_boxing<M: Machine + Default>(
     // routines above, so no call site carries a list of its own.
     emitter.emit_gc_call_trampolines();
 
-    *wants_box = std::mem::take(&mut emitter.wants_box);
     if let (Some(places), Some(profile)) = (profile, &mut emitter.profile) {
         *places = std::mem::take(&mut profile.places);
     }
     let debug = emitter.take_debug_info();
-    Ok(emitter.asm.into_executable(debug))
+    Ok(Some(emitter.asm.into_executable(debug)))
 }
 
 #[cfg(test)]

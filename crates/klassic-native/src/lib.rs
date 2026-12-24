@@ -41,6 +41,9 @@ pub struct NativeCompilerConfig {
     pub warn_trust: bool,
     /// `--deny-warnings`: a program with warnings does not build.
     pub deny_warnings: bool,
+    /// For a debugger: every variable has its value until its scope ends, also
+    /// when the program does not read it any more.
+    pub keep_variables: bool,
     /// `--gc-log`: the emitted program prints one line of GC statistics
     /// to stderr at exit (collections, allocations, bytes, max/total
     /// pause nanoseconds). Off by default; zero cost when off.
@@ -639,6 +642,7 @@ mod pe;
 mod portable_asm;
 mod reachable;
 mod record_copies;
+mod root_lifetimes;
 mod source_view;
 mod type_names;
 mod windows_system;

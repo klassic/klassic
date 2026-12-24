@@ -1,0 +1,47 @@
+// References that are used again after code that may run the collector, on
+// every kind of way there: loops that come back, branches, exits in the middle
+// of an expression, and calls with more arguments than registers.
+record Node { name: String; next: List<String> }
+
+def label(n: Int): String = "n" + n
+
+def pick(flag: Boolean, a: String, b: String): String =
+  if(flag) a + label(1) else b
+
+def quiet(a: String, b: String): Int = length(a) + length(b)
+
+def many(a: String, b: String, c: String, d: String, e: String, f: String, g: String, h: String, i: String): String =
+  a + b + c + d + e + f + g + h + i
+
+def early(xs: List<String>): String = {
+  foreach(x in xs) {
+    val joined = label(7) + (if(x == "n2") { return x + label(8) } else x)
+    println(joined)
+  }
+  "none"
+}
+
+def build(n: Int): Node = {
+  val name = label(n)
+  val node = #Node(name, [label(n + 1) name])
+  #Node(node.name + "!", label(0) #cons node.next)
+}
+
+println(%(label(1), label(2), label(3)))
+println(%[label(1): label(2), label(3): label(4)])
+println(pick(true, label(5), label(6)) + pick(false, label(5), label(6)))
+println(quiet(label(10), label(100)))
+println(many(label(1), label(2), label(3), label(4), label(5), label(6), label(7), label(8), label(9)))
+println(early([label(1) label(2) label(3)]))
+println(early([label(4)]))
+println(build(3))
+
+mutable kept = ""
+mutable i = 0
+while(i < 5) {
+  val before = kept
+  i += 1
+  if(i == 3) continue
+  kept = before + label(i) + (if(i == 5) break else ",")
+}
+println(kept)
