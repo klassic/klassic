@@ -140,6 +140,7 @@ impl<M: Machine> Emitter<M> {
         };
         self.asm.branch(entry, BranchKind::Link);
         self.note_call_site();
+        self.note_end();
     }
 
     pub(super) fn emit_trace_routine(&mut self) {

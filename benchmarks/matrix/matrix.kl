@@ -1,0 +1,31 @@
+def multiply(a: Array<Double>, b: Array<Double>, n: Int): Array<Double> = {
+  val c = Array#new(n * n, 0.0)
+  mutable i = 0
+  while(i < n) {
+    mutable j = 0
+    while(j < n) {
+      mutable sum = 0.0
+      mutable k = 0
+      while(k < n) {
+        sum += a[i * n + k] * b[k * n + j]
+        k += 1
+      }
+      c[i * n + j] = sum
+      j += 1
+    }
+    i += 1
+  }
+  c
+}
+val n = 400
+val a = Array#new(n * n, 0.0)
+val b = Array#new(n * n, 0.0)
+mutable i = 0
+while(i < n * n) {
+  a[i] = double(i % 7)
+  b[i] = double(i % 5)
+  i += 1
+}
+val c = multiply(multiply(a, b, n), b, n)
+println(c[n + 3] == c[n + 8])
+println(int(c[n * n - 1] / 1000.0))

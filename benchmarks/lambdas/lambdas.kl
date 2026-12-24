@@ -1,0 +1,8 @@
+import std.list
+def twice(f: (Int) => Int, x: Int): Int = f(f(x))
+val xs = range(0, 1000)
+mutable total = 0L
+foreach(round in range(0, 5000)) {
+  total += long(xs.map((x) => twice((y) => y + round, x)).filter((x) => x % 3 == 0).foldLeft(0, (a, x) => a + x))
+}
+println(total)

@@ -1,0 +1,17 @@
+def steps(start: Long): Int = {
+  mutable n = start
+  mutable count = 0
+  while(n != 1L) {
+    n = if(n % 2L == 0L) n / 2L else 3L * n + 1L
+    count += 1
+  }
+  count
+}
+mutable best = 0
+mutable i = 1
+while(i < 2000000) {
+  val s = steps(long(i))
+  if(s > best) { best = s }
+  i += 1
+}
+println(best)

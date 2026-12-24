@@ -1,0 +1,21 @@
+import std.list
+def countPrimes(limit: Int): Int = {
+  val composite = Array#new(limit + 1, false)
+  mutable count = 0
+  mutable i = 2
+  while(i <= limit) {
+    if(!composite[i]) {
+      count += 1
+      mutable j = long(i) * long(i)
+      while(j <= long(limit)) {
+        composite[int(j)] = true
+        j += long(i)
+      }
+    }
+    i += 1
+  }
+  count
+}
+mutable total = 0
+foreach(round in range(0, 10)) { total += countPrimes(5000000 + round) }
+println(total)
