@@ -381,7 +381,6 @@ pub(crate) type Address<M> = <<M as Machine>::Shared as PortableAsm>::DataLabel;
 pub(crate) struct CollectorEntries {
     pub alloc: Label,
     pub field_store: Label,
-    pub deep_equal: Label,
 }
 
 /// One program's collector.

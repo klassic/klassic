@@ -487,7 +487,6 @@ fn gc_windows_gc_clock_uses_native_shim() {
     let entries = crate::legacy_gc::MutatorEntries {
         alloc: g.asm.create_text_label(),
         store_pointer: g.asm.create_text_label(),
-        deep_equal: g.asm.create_text_label(),
         load_barrier_slow: g.asm.create_text_label(),
         shadow_push: g.asm.create_text_label(),
         shadow_pop: g.asm.create_text_label(),

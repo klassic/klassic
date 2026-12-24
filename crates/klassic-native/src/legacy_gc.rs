@@ -23,7 +23,6 @@ const EVACUATION_OFF: bool = false;
 pub(crate) struct MutatorEntries<T: Copy> {
     pub alloc: T,
     pub store_pointer: T,
-    pub deep_equal: T,
     pub load_barrier_slow: T,
     pub shadow_push: T,
     pub shadow_pop: T,
@@ -286,7 +285,6 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
                 stw_fallback_pending: c.stw_fallback_pending,
             },
         );
-        pa::emit_gc_deep_equal(out, e.deep_equal);
         pa::emit_gc_load_barrier_slow(
             out,
             e.load_barrier_slow,

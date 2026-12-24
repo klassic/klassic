@@ -1325,7 +1325,6 @@ struct Emitter<M: Machine> {
     /// record). Those compare by *contents*: two separately built `Sm(1)`s
     /// are one value, so the scalar scan -- which compares the boxed word,
     /// i.e. the address -- let a set keep both.
-    member_deep_label: Option<Label>,
     /// Label of the GC load barrier's slow path (`gc_load_barrier_slow`).
     /// Created lazily so the first user -- a barriered read or
     /// `prepare_legacy_gc`, whichever comes first -- owns it; the routine
@@ -1356,10 +1355,6 @@ struct Emitter<M: Machine> {
     /// and the GC runtime that defines it.
     gc_alloc_label: Option<Label>,
     gc_store_pointer_label: Option<Label>,
-    /// `gc_deep_equal`, shared between the set literal's membership scan and
-    /// the GC runtime that defines it -- the same lazy hand-off `gc_alloc`
-    /// uses, because the scan is emitted before the runtime is.
-    gc_deep_equal_label: Option<Label>,
     /// The collector flags from the command line.
     gc_options: GcOptions,
     /// `--gc=generational`: the generational runtime replaces the legacy
@@ -5504,35 +5499,8 @@ impl<M: Machine> Emitter<M> {
                 // is what the evaluator says and what `assertResult([1 2 3])(xs)`
                 // in the sample programs relies on. Comparing the pointers
                 // would call two separately built lists different.
-                if self.holds_table(ty) {
+                if is_heap_pointer(ty) {
                     self.emit_values_same(ty, span)?;
-                    if op == BinaryOp::NotEqual {
-                        self.asm.cmp_imm(Reg::X0, 0);
-                        self.asm.cset(Reg::X0, Cond::Eq);
-                    }
-                    return Ok(ValueType::Bool);
-                }
-                if let ValueType::List(elem) = ty {
-                    self.emit_list_eq(elem, span)?;
-                    if op == BinaryOp::NotEqual {
-                        self.asm.cmp_imm(Reg::X0, 0);
-                        self.asm.cset(Reg::X0, Cond::Eq);
-                    }
-                    return Ok(ValueType::Bool);
-                }
-                // The same holds for any other heap value: two separately
-                // built `Sm(1)`s are one value, and a nullary variant has
-                // nothing that *could* differ, so comparing the pointers
-                // called both of them unequal. `gc_deep_equal` is what x86-64
-                // has always used here.
-                if matches!(
-                    ty,
-                    ValueType::Enum(_) | ValueType::Record(_) | ValueType::Ptr
-                ) {
-                    let deep_equal = self.gc_deep_equal_label();
-                    self.asm.mov_reg(Reg::X5, Reg::X0);
-                    self.asm.mov_reg(Reg::X4, Reg::X1);
-                    self.asm.branch(deep_equal, BranchKind::Link);
                     if op == BinaryOp::NotEqual {
                         self.asm.cmp_imm(Reg::X0, 0);
                         self.asm.cset(Reg::X0, Cond::Eq);
@@ -5775,17 +5743,6 @@ impl<M: Machine> Emitter<M> {
         );
         self.expression(&check)?;
         Ok(ValueType::Unit)
-    }
-
-    fn gc_deep_equal_label(&mut self) -> Label {
-        match self.gc_deep_equal_label {
-            Some(label) => label,
-            None => {
-                let label = self.asm.new_label();
-                self.gc_deep_equal_label = Some(label);
-                label
-            }
-        }
     }
 
     fn gc_alloc_entry_label(&mut self) -> Label {
@@ -8019,11 +7976,6 @@ impl<M: Machine> Emitter<M> {
     fn member_label(&mut self, elem: ListElem) -> Label {
         let slot = match elem {
             ListElem::Str => &mut self.member_string_label,
-            ListElem::Enum(_)
-            | ListElem::Record(_)
-            | ListElem::Map(..)
-            | ListElem::Other(_)
-            | ListElem::Nested { .. } => &mut self.member_deep_label,
             _ => &mut self.member_scalar_label,
         };
         match slot {
@@ -8228,7 +8180,7 @@ impl<M: Machine> Emitter<M> {
             }
             _ => {}
         }
-        if self.holds_table(elem_value_type(elem)) {
+        if !matches!(elem, ListElem::Int | ListElem::Bool | ListElem::Str) {
             let slots = self.reserve_locals(16);
             self.store_slot(Reg::X0, slots);
             self.store_slot(Reg::X1, slots + 8);
@@ -8380,56 +8332,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.ret();
         self.asm.bind(not_found);
         self.asm.mov_imm64(Reg::X0, 0);
-        self.asm.ret();
-    }
-
-    /// `bl`-called deep membership scan: x0 = list, x1 = candidate (a heap
-    /// pointer) -> x0 = Bool. Compares with `gc_deep_equal`, the routine `==`
-    /// already uses on a heap value, so a set removes a duplicate enum the way
-    /// the evaluator does.
-    ///
-    /// `gc_deep_equal` takes its operands in x5 and x4 (`V7`/`V6` in the
-    /// portable register naming) and is free to clobber x0-x9, so the cursor
-    /// and candidate are kept in a stack scratch addressed off x10 -- above
-    /// everything the callee can see.
-    fn emit_member_deep_routine(&mut self, label: Label) {
-        let deep_equal = self.gc_deep_equal_label();
-        self.asm.bind(label);
-        self.asm.push_frame_record();
-        self.asm.sub_sp_imm(16);
-        self.asm.add_reg_sp_imm(Reg::X10, 0);
-        self.asm.str_imm(Reg::X1, Reg::X10, 0); // candidate
-        self.asm.str_imm(Reg::X0, Reg::X10, 8); // cursor
-        let loop_start = self.asm.new_label();
-        let found = self.asm.new_label();
-        let not_found = self.asm.new_label();
-        let done = self.asm.new_label();
-        self.asm.bind(loop_start);
-        self.asm.add_reg_sp_imm(Reg::X10, 0);
-        self.asm.ldr_imm(Reg::X2, Reg::X10, 8);
-        self.asm.branch(not_found, BranchKind::CompareZero(Reg::X2));
-        self.emit_gc_load_ptr(Reg::X2, 0); // x0 = this element
-        self.asm.add_reg_sp_imm(Reg::X10, 0);
-        self.asm.mov_reg(Reg::X5, Reg::X0);
-        self.asm.ldr_imm(Reg::X4, Reg::X10, 0); // the candidate
-        self.asm.branch(deep_equal, BranchKind::Link);
-        // The callee restores sp but not x10, so the scratch base is
-        // re-derived rather than kept live across the call.
-        self.asm.add_reg_sp_imm(Reg::X10, 0);
-        self.asm.branch(found, BranchKind::CompareNonZero(Reg::X0));
-        self.asm.ldr_imm(Reg::X2, Reg::X10, 8);
-        self.emit_gc_load_ptr(Reg::X2, 8); // x0 = next
-        self.asm.add_reg_sp_imm(Reg::X10, 0);
-        self.asm.str_imm(Reg::X0, Reg::X10, 8);
-        self.asm.branch(loop_start, BranchKind::Unconditional);
-        self.asm.bind(found);
-        self.asm.mov_imm64(Reg::X0, 1);
-        self.asm.branch(done, BranchKind::Unconditional);
-        self.asm.bind(not_found);
-        self.asm.mov_imm64(Reg::X0, 0);
-        self.asm.bind(done);
-        self.asm.add_sp_imm(16);
-        self.asm.pop_frame_record();
         self.asm.ret();
     }
 
@@ -11214,37 +11116,7 @@ impl<M: Machine> Emitter<M> {
         }
         self.asm.mov_reg(Reg::X1, Reg::X0); // the right element
         self.asm.mov_reg(Reg::X0, Reg::X2);
-        if elem_ty == ValueType::Str {
-            self.emit_str_eq(); // x0 = Bool
-        } else if elem_ty == ValueType::Double {
-            self.asm.fmov_d_from_x(0, Reg::X0);
-            self.asm.fmov_d_from_x(1, Reg::X1);
-            self.asm.fcmp_d(0, 1);
-            self.asm.cset(Reg::X0, Cond::Eq);
-        } else if let ValueType::Nullable(present) = elem_ty {
-            let present = elem_value_type(present);
-            self.nullable_equality(BinaryOp::Equal, (elem_ty, elem_ty), present, span)?;
-        } else if let Some(inner) = elem.nested_inner() {
-            // The elements are themselves lists, so they compare by content
-            // too -- a pointer comparison here would call two separately built
-            // inner lists different, which is what it did before the nested
-            // element type existed. The recursion is at codegen time and
-            // terminates because the depth decreases.
-            self.emit_list_eq(inner, span)?;
-        } else if matches!(
-            elem_ty,
-            ValueType::Enum(_) | ValueType::Record(_) | ValueType::List(_) | ValueType::Ptr
-        ) {
-            // A heap element compares by contents, for the same reason a
-            // nested list does: two separately built `Sm(1)`s are one value.
-            let deep_equal = self.gc_deep_equal_label();
-            self.asm.mov_reg(Reg::X5, Reg::X0);
-            self.asm.mov_reg(Reg::X4, Reg::X1);
-            self.asm.branch(deep_equal, BranchKind::Link);
-        } else {
-            self.asm.cmp_reg(Reg::X0, Reg::X1);
-            self.asm.cset(Reg::X0, Cond::Eq);
-        }
+        self.emit_values_same(elem_ty, span)?;
         // Take the cursors back on both paths, so the stack stays balanced.
         let same = self.asm.new_label();
         self.asm.branch(same, BranchKind::CompareNonZero(Reg::X0));
@@ -15099,7 +14971,6 @@ impl<M: Machine> Emitter<M> {
         let mut entries = MutatorEntries {
             alloc: self.gc_alloc_entry_label(),
             store_pointer: self.gc_store_pointer_entry(),
-            deep_equal: self.gc_deep_equal_label(),
             load_barrier_slow: self.load_barrier_label(),
             shadow_push: self.shadow_push_routine_label(),
             shadow_pop: self.shadow_pop_routine_label(),
@@ -15108,7 +14979,6 @@ impl<M: Machine> Emitter<M> {
             for entry in [
                 &mut entries.alloc,
                 &mut entries.store_pointer,
-                &mut entries.deep_equal,
                 &mut entries.load_barrier_slow,
             ] {
                 let routine = self.asm.new_label();
@@ -15472,9 +15342,6 @@ fn emit_program_boxing<M: Machine + Default>(
         emitter.emit_string_hash_routine(label);
     }
     emitter.emit_choose_hash_secret(choose_hash_secret, hash_secret_chosen);
-    if let Some(label) = emitter.member_deep_label {
-        emitter.emit_member_deep_routine(label);
-    }
     // The shadow-stack helpers the mutator's root pushes call. Under
     // `--gc=generational` every root is a RootCell and nothing walks a
     // shadow stack, so a push there would silently unroot its slot.

@@ -2,11 +2,10 @@
 //!
 //! The data structure is written in Klassic, in `tables.kl`. This module
 //! compiles it into the program, provides the `__` operations it is written
-//! on, and compares values that contain tables: two equal tables may differ in
-//! structure, so the structural `gc_deep_equal` cannot compare them.
+//! on, and compares values of all types (`emit_values_same`).
 
 use klassic_span::{Diagnostic, SourceFile, Span};
-use klassic_syntax::{ArithOp, BinaryOp, Expr, ShiftKind, parse_source};
+use klassic_syntax::{ArithOp, BinaryOp, Expr, ShiftKind, parse_source_at};
 
 use super::{
     Emitter, GenericFunction, ListElem, ValueType, elem_value_type, is_boxed_scalar,
@@ -29,6 +28,10 @@ pub(super) const ITEMS: i64 = -1;
 pub(super) const KEYS: i64 = 0;
 pub(super) const VALUES: i64 = 1;
 
+/// Where these functions are said to be written: behind every program, so that
+/// no list of calls names a place of the program for them.
+const FIRST_PLACE: usize = 1 << 28;
+
 /// The functions of `tables.kl` and `arrays.kl`. Their integers are 64 bits wide.
 fn parse_functions() -> Vec<GenericFunction> {
     fn widen(expr: &mut Expr) {
@@ -49,8 +52,9 @@ fn parse_functions() -> Vec<GenericFunction> {
     }
     SOURCES
         .into_iter()
-        .flat_map(|(file, source)| {
-            match parse_source(&SourceFile::new(file, source)).expect("it parses") {
+        .zip([FIRST_PLACE, 2 * FIRST_PLACE])
+        .flat_map(|((file, source), base)| {
+            match parse_source_at(&SourceFile::new(file, source), base).expect("it parses") {
                 Expr::Block { expressions, .. } => expressions,
                 _ => panic!("{file} is a list of definitions"),
             }
@@ -449,11 +453,23 @@ impl<M: Machine> Emitter<M> {
             // Equal values have equal texts.
             if ty != ValueType::Str {
                 self.emit_value_to_str(ty, "hashing", span)?;
+                if self.holds_double(ty, &mut Vec::new()) {
+                    let text = self.reserve_locals(8);
+                    self.store_slot(Reg::X0, text);
+                    self.call_table_function("klassicHashText", &[(text, ValueType::Str)], span)?;
+                }
             }
             let label = *self
                 .string_hash_label
                 .get_or_insert_with(|| self.asm.new_label());
             self.asm.branch(label, BranchKind::Link);
+        } else if ty == ValueType::Double {
+            // 0.0 and -0.0 are one key.
+            let ready = self.asm.new_label();
+            self.asm.lsl_imm(Reg::X1, Reg::X0, 1);
+            self.asm.branch(ready, BranchKind::CompareNonZero(Reg::X1));
+            self.asm.mov_imm64(Reg::X0, 0);
+            self.asm.bind(ready);
         }
         // The upper bits of a product with a random number are hard to foresee.
         let secret = self.hash_secret();
@@ -608,81 +624,134 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
-    /// Whether a value of this type may have a map or a set inside.
-    pub(super) fn holds_table(&self, ty: ValueType) -> bool {
-        self.holds_table_within(ty, &mut Vec::new())
-    }
-
-    fn holds_table_within(&self, ty: ValueType, seen: &mut Vec<ValueType>) -> bool {
+    /// Whether a value of this type is or contains a Double.
+    fn holds_double(&self, ty: ValueType, seen: &mut Vec<ValueType>) -> bool {
         if seen.contains(&ty) {
             return false;
         }
         match ty {
-            ValueType::Map(..) | ValueType::Set(_) => true,
-            ValueType::List(elem) | ValueType::Nullable(elem) => {
-                self.holds_table_within(elem_value_type(elem), seen)
+            ValueType::Double => true,
+            ValueType::Map(key, value) => {
+                self.holds_double(elem_value_type(key), seen)
+                    || self.holds_double(elem_value_type(value), seen)
+            }
+            ValueType::Set(elem) | ValueType::List(elem) | ValueType::Nullable(elem) => {
+                self.holds_double(elem_value_type(elem), seen)
             }
             ValueType::Record(index) => {
                 seen.push(ty);
                 self.records[index as usize]
                     .fields
                     .iter()
-                    .any(|(_, field)| self.holds_table_within(*field, seen))
+                    .any(|(_, field)| self.holds_double(*field, seen))
             }
-            ValueType::Enum(_) if self.array_element(ty).is_some() => true,
             ValueType::Enum(shape) => {
+                if let Some(element) = self.array_element(ty) {
+                    return self.holds_double(element, seen);
+                }
                 seen.push(ty);
                 self.enum_shapes[shape as usize]
                     .1
                     .iter()
                     .flatten()
-                    .any(|field| self.holds_table_within(*field, seen))
+                    .any(|field| self.holds_double(*field, seen))
             }
             _ => false,
         }
     }
 
-    /// x0 = whether x0 and x1, both of type `ty`, are the same value. Doubles
-    /// compare by their bits, so that a NaN can be found again.
+    /// x0 = whether x0 and x1, both of type `ty`, are the same value: what
+    /// `==` answers for everything but two Doubles, where a NaN differs from
+    /// itself. Here it does not, so that a key can be found again and a value
+    /// equals itself. 0.0 and -0.0 are the same in both.
     pub(super) fn emit_values_same(&mut self, ty: ValueType, span: Span) -> Result<(), Diagnostic> {
-        if ty == ValueType::Str {
-            self.emit_nullable_str_eq();
-        } else if self.holds_table(ty) {
-            let slots = self.reserve_locals(16);
-            self.store_slot(Reg::X0, slots);
-            self.store_slot(Reg::X1, slots + 8);
-            self.call_table_function("klassicValuesSame", &[(slots, ty), (slots + 8, ty)], span)?;
-        } else if is_heap_pointer(ty) && !matches!(ty, ValueType::Closure(_)) {
-            let deep_equal = self.gc_deep_equal_label();
-            self.asm.mov_reg(Reg::X5, Reg::X0);
-            self.asm.mov_reg(Reg::X4, Reg::X1);
-            self.asm.branch(deep_equal, BranchKind::Link);
-        } else {
-            self.asm.cmp_reg(Reg::X0, Reg::X1);
-            self.asm.cset(Reg::X0, Cond::Eq);
+        match ty {
+            ValueType::Str => self.emit_nullable_str_eq(),
+            ValueType::Double => {
+                // Without its sign a zero has no bit set.
+                self.asm.orr_reg(Reg::X2, Reg::X0, Reg::X1);
+                self.asm.lsl_imm(Reg::X2, Reg::X2, 1);
+                self.asm.eor_reg(Reg::X0, Reg::X0, Reg::X1);
+                let zeros = self.asm.new_label();
+                self.asm.branch(zeros, BranchKind::CompareNonZero(Reg::X2));
+                self.asm.mov_imm64(Reg::X0, 0);
+                self.asm.bind(zeros);
+                self.asm.cmp_imm(Reg::X0, 0);
+                self.asm.cset(Reg::X0, Cond::Eq);
+            }
+            ValueType::List(elem) if is_compared_in_place(elem_value_type(elem)) => {
+                self.emit_list_eq(elem, span)?;
+            }
+            ValueType::List(_)
+            | ValueType::Set(_)
+            | ValueType::Map(..)
+            | ValueType::Record(_)
+            | ValueType::Enum(_)
+            | ValueType::Nullable(_) => {
+                // Most comparisons end here, without a call.
+                let same = self.asm.new_label();
+                let different = self.asm.new_label();
+                let done = self.asm.new_label();
+                self.asm.cmp_reg(Reg::X0, Reg::X1);
+                self.asm.branch(same, BranchKind::Conditional(Cond::Eq));
+                self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
+                self.asm.branch(different, BranchKind::CompareZero(Reg::X1));
+                if matches!(ty, ValueType::Enum(_)) && self.array_element(ty).is_none() {
+                    self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
+                    self.asm.ldr_imm(Reg::X3, Reg::X1, 0);
+                    self.asm.cmp_reg(Reg::X2, Reg::X3);
+                    self.asm
+                        .branch(different, BranchKind::Conditional(Cond::Ne));
+                }
+                let slots = self.reserve_locals(16);
+                self.store_slot(Reg::X0, slots);
+                self.store_slot(Reg::X1, slots + 8);
+                self.call_table_function(
+                    "klassicValuesSame",
+                    &[(slots, ty), (slots + 8, ty)],
+                    span,
+                )?;
+                self.asm.branch(done, BranchKind::Unconditional);
+                self.asm.bind(same);
+                self.asm.mov_imm64(Reg::X0, 1);
+                self.asm.branch(done, BranchKind::Unconditional);
+                self.asm.bind(different);
+                self.asm.mov_imm64(Reg::X0, 0);
+                self.asm.bind(done);
+            }
+            _ => {
+                self.asm.cmp_reg(Reg::X0, Reg::X1);
+                self.asm.cset(Reg::X0, Cond::Eq);
+            }
         }
         Ok(())
     }
 
-    /// The same for a type that holds tables, by comparing its parts.
+    /// The same for a type with parts, by comparing those.
     fn emit_parts_same(&mut self, ty: ValueType, span: Span) -> Result<(), Diagnostic> {
         let mark = self.open_temp_roots();
         let left = self.reserve_locals(16);
         let right = left + 8;
         self.store_slot(Reg::X0, left);
-        self.emit_root_frame_slot(left);
         self.store_slot(Reg::X1, right);
-        self.emit_root_frame_slot(right);
+        // Comparing in place calls nothing, so no object moves meanwhile.
+        if !self.has_simple_parts(ty) {
+            self.emit_root_frame_slot(left);
+            self.emit_root_frame_slot(right);
+        }
         let different = self.asm.new_label();
         let same = self.asm.new_label();
         let done = self.asm.new_label();
         // Null is the empty list, map or set, or an absent value.
         let present = self.asm.new_label();
+        let again = self.asm.new_label();
+        self.asm.bind(again);
         self.load_slot(Reg::X0, left);
         self.load_slot(Reg::X1, right);
+        self.asm.cmp_reg(Reg::X0, Reg::X1);
+        self.asm.branch(same, BranchKind::Conditional(Cond::Eq));
         self.asm
             .branch(present, BranchKind::CompareNonZero(Reg::X0));
-        self.asm.branch(same, BranchKind::CompareZero(Reg::X1));
         self.asm.branch(different, BranchKind::Unconditional);
         self.asm.bind(present);
         self.asm.branch(different, BranchKind::CompareZero(Reg::X1));
@@ -703,7 +772,7 @@ impl<M: Machine> Emitter<M> {
             }
             ValueType::Nullable(elem) => {
                 let present = elem_value_type(elem);
-                if super::is_collection(present) {
+                if super::is_boxed_if_nullable(present) {
                     self.emit_unbox_operand(Reg::X0, present);
                     self.emit_unbox_operand(Reg::X1, present);
                 }
@@ -716,7 +785,7 @@ impl<M: Machine> Emitter<M> {
                     .iter()
                     .map(|(_, ty)| *ty)
                     .collect();
-                self.emit_fields_same(left, 0, &fields, different, span)?;
+                self.emit_fields_same(ty, left, 0, &fields, (again, different), span)?;
             }
             ValueType::Enum(_) if self.array_element(ty).is_some() => {
                 let element = self.array_element(ty).expect("an array");
@@ -748,12 +817,12 @@ impl<M: Machine> Emitter<M> {
                     self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
                     self.asm.cmp_imm(Reg::X0, tag as u32);
                     self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
-                    self.emit_fields_same(left, 1, fields, different, span)?;
+                    self.emit_fields_same(ty, left, 1, fields, (again, different), span)?;
                     self.asm.branch(same, BranchKind::Unconditional);
                     self.asm.bind(next);
                 }
             }
-            _ => unreachable!("a value that holds a table"),
+            _ => unreachable!("a value that has parts"),
         }
         self.asm.bind(same);
         self.asm.mov_imm64(Reg::X0, 1);
@@ -763,6 +832,27 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(done);
         self.close_temp_roots(mark);
         Ok(())
+    }
+
+    /// Whether all fields of a record or an enum are compared in place.
+    fn has_simple_parts(&self, ty: ValueType) -> bool {
+        let simple = |fields: &mut dyn Iterator<Item = ValueType>| {
+            fields.filter(|field| !is_compared_in_place(*field)).count() == 0
+        };
+        match ty {
+            ValueType::Record(index) => simple(
+                &mut self.records[index as usize]
+                    .fields
+                    .iter()
+                    .map(|(_, field)| *field),
+            ),
+            ValueType::Enum(shape) if self.array_element(ty).is_none() => self.enum_shapes
+                [shape as usize]
+                .1
+                .iter()
+                .all(|fields| simple(&mut fields.iter().copied())),
+            _ => false,
+        }
     }
 
     /// x0 = whether the tables in slot `left` and the one behind it have the
@@ -784,25 +874,30 @@ impl<M: Machine> Emitter<M> {
         self.emit_values_same(ValueType::List(elem), span)
     }
 
-    /// Compare fields of the objects in slot `left` and the one behind it.
+    /// Compare fields of the objects of type `owner` in slot `left` and the one
+    /// behind it, and go to `different` if a pair is.
+    ///
+    /// Of the fields that hold an `owner` again, the last is not compared by a
+    /// call: its values go into the slots, and then control to `again`. So a
+    /// chain of any length needs no more stack than one of its links.
     fn emit_fields_same(
         &mut self,
+        owner: ValueType,
         left: u32,
         first: u32,
         fields: &[ValueType],
-        different: Label,
+        (again, different): (Label, Label),
         span: Span,
     ) -> Result<(), Diagnostic> {
+        let rest = fields.iter().rposition(|field| match field {
+            ValueType::Nullable(elem) => elem_value_type(*elem) == owner,
+            field => *field == owner,
+        });
         for (at, ty) in fields.iter().enumerate() {
-            let offset = (first + at as u32) * 8;
-            // The second read leaves x1 to x7 alone.
-            self.load_slot(Reg::X0, left);
-            self.emit_gc_load_ptr(Reg::X0, offset);
-            self.asm.mov_reg(Reg::X2, Reg::X0);
-            self.load_slot(Reg::X0, left + 8);
-            self.emit_gc_load_ptr(Reg::X0, offset);
-            self.asm.mov_reg(Reg::X1, Reg::X0);
-            self.asm.mov_reg(Reg::X0, Reg::X2);
+            if Some(at) == rest {
+                continue;
+            }
+            self.emit_load_field_pair(left, first + at as u32);
             if is_boxed_scalar(*ty) {
                 self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
                 self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
@@ -810,6 +905,29 @@ impl<M: Machine> Emitter<M> {
             self.emit_values_same(*ty, span)?;
             self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
         }
+        if let Some(at) = rest {
+            self.emit_load_field_pair(left, first + at as u32);
+            self.store_slot(Reg::X0, left);
+            self.store_slot(Reg::X1, left + 8);
+            self.asm.branch(again, BranchKind::Unconditional);
+        }
         Ok(())
     }
+
+    /// x0, x1 = a field of the object in slot `left` and of the one behind it.
+    fn emit_load_field_pair(&mut self, left: u32, field: u32) {
+        // The second read leaves x1 to x7 alone.
+        self.load_slot(Reg::X0, left);
+        self.emit_gc_load_ptr(Reg::X0, field * 8);
+        self.asm.mov_reg(Reg::X2, Reg::X0);
+        self.load_slot(Reg::X0, left + 8);
+        self.emit_gc_load_ptr(Reg::X0, field * 8);
+        self.asm.mov_reg(Reg::X1, Reg::X0);
+        self.asm.mov_reg(Reg::X0, Reg::X2);
+    }
+}
+
+/// Whether `emit_list_eq` compares elements of this type.
+pub(super) fn is_compared_in_place(ty: ValueType) -> bool {
+    is_boxed_scalar(ty) || matches!(ty, ValueType::Str | ValueType::Closure(_))
 }

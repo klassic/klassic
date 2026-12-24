@@ -589,7 +589,7 @@ fn runtime_error_names_the_function_the_user_called() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.trim_end(),
-        "<stdlib std.list>:52:52: last: head expects a non-empty list\n  at <expression>:2:1"
+        "<stdlib std.list>:54:52: last: head expects a non-empty list\n  at <expression>:2:1"
     );
 }
 
@@ -627,7 +627,7 @@ fn runtime_error_through_wrapper_names_innermost_def() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.trim_end(),
-        "<stdlib std.list>:52:52: last: head expects a non-empty list\n  at <expression>:3:1"
+        "<stdlib std.list>:54:52: last: head expects a non-empty list\n  at <expression>:3:1"
     );
 }
 
@@ -5214,7 +5214,9 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
         // allocation, take minutes: these go without the stress. The
         // generational collector sees them under stress.
         let flags = match name {
-            "map_pairs" | "ordering" | "practical_statistics" if flags.contains(&"--gc=legacy") => {
+            "equal_values" | "map_pairs" | "ordering" | "practical_statistics"
+                if flags.contains(&"--gc=legacy") =>
+            {
                 &["--gc=legacy"][..]
             }
             _ => flags,
@@ -5312,6 +5314,29 @@ fn executables_name_their_functions_and_lines() {
         }
     }
     let _ = fs::remove_dir_all(&directory);
+}
+
+/// The comparison of two deep trees is code the compiler adds: what it needs
+/// the stack for is told by the place of the `==`.
+#[test]
+fn calls_inside_a_comparison_have_no_place() {
+    let source = r#"enum Tree { case Leaf; case Node(left: Tree, value: Int, right: Tree) }
+def leftmost(n: Int, tree: Tree): Tree =
+  if(n == 0) tree else leftmost(n - 1, Node(tree, n, Leaf))
+def same(n: Int): Boolean = leftmost(n, Leaf) == leftmost(n, Leaf)
+println(same(1000000))
+"#;
+    let path = std::env::temp_dir().join(format!("klassic-deep-{}.kl", std::process::id()));
+    fs::write(&path, source).expect("source should write");
+    let place = path.display().to_string();
+    let run = build_and_run(&path, &[], &[], "");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        format!("klassic: stack overflow\n  at {place}:4:29 in same\n  at {place}:5:9\n")
+    );
+    let _ = fs::remove_file(&path);
 }
 
 /// A run-time error is followed by the calls that led to it: through functions

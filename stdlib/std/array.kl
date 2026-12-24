@@ -1,5 +1,7 @@
 module std.array
 
+import std.sorting.{sortArray}
+
 // More to do with mutable arrays. The prelude has the basics: `a[i]`,
 // `a[i] = v`, `push`, `pop`, `size`, `isEmpty` and `toList`.
 
@@ -46,51 +48,6 @@ private def foldArray(a: Array<'a>, init: 'b, f: ('b, 'a) => 'b): 'b = foldLeft(
 
 private def joinArray(a: Array<String>, separator: String): String = join(Array#toList(a), separator)
 
-// Merge the sorted runs [low, middle) and [middle, high) of `from` into `to`.
-private def mergeRuns(from: Array<'a>, to: Array<'a>, low: Int, middle: Int, high: Int, before: ('a, 'a) => Boolean): Unit = {
-  mutable i = low
-  mutable j = middle
-  mutable k = low
-  while(k < high) {
-    if(i < middle && (j >= high || !before(from[j], from[i]))) {
-      to[k] = from[i]
-      i += 1
-    } else {
-      to[k] = from[j]
-      j += 1
-    }
-    k += 1
-  }
-}
-
-// Sort in place. `before(x, y)` says whether x must come before y; elements
-// neither of which must keep their order.
-private def sortArrayWith(a: Array<'a>, before: ('a, 'a) => Boolean): Unit = {
-  val n = Array#size(a)
-  val other = copyArray(a)
-  mutable width = 1
-  mutable inOther = false
-  while(width < n) {
-    mutable low = 0
-    while(low < n) {
-      val middle = if(n - low < width) n else low + width
-      val high = if(n - middle < width) n else middle + width
-      if(inOther) mergeRuns(other, a, low, middle, high, before)
-      else mergeRuns(a, other, low, middle, high, before)
-      low = high
-    }
-    inOther = !inOther
-    width = if(width > n / 2) n else width * 2
-  }
-  if(inOther) {
-    mutable i = 0
-    while(i < n) {
-      a[i] = other[i]
-      i += 1
-    }
-  }
-}
-
 extension <a>(this: Array<a>) {
   def foreach(f) = { foreach(x in this) f(x) }
   def copy() = copyArray(this)
@@ -101,21 +58,21 @@ extension <a>(this: Array<a>) {
   def map(f) = tabulate(Array#size(this), (i) => f(Array#get(this, i)))
   def foldLeft(init, f) = foldArray(this, init, f)
   // Sort in place by `before(x, y)`, or by the value `key(x)`, ascending.
-  def sortWith(before) = sortArrayWith(this, before)
-  def sortBy(key) = sortArrayWith(this, (x, y) => key(x) < key(y))
+  def sortWith(before) = sortArray(this, before)
+  def sortBy(key) = sortArray(this, (x, y) => key(x) < key(y))
 }
 
 extension (this: Array<Int>) {
   // Sort in place, ascending.
-  def sort() = sortArrayWith(this, (x, y) => x < y)
+  def sort() = sortArray(this, (x, y) => x < y)
 }
 
 extension (this: Array<Double>) {
-  def sort() = sortArrayWith(this, (x, y) => x < y)
+  def sort() = sortArray(this, (x, y) => x < y)
 }
 
 extension (this: Array<String>) {
-  def sort() = sortArrayWith(this, (x, y) => x < y)
+  def sort() = sortArray(this, (x, y) => x < y)
   // The strings in one, with `separator` between them.
   def join(separator: String) = joinArray(this, separator)
 }

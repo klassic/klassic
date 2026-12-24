@@ -270,8 +270,6 @@ pub(crate) struct Labels<T> {
     pub flush_remembered: T,
     pub flush_satb: T,
     flush_satb_locked: T,
-    /// Legacy `gc_deep_equal` ABI: V7, V6 = payload addresses -> V0 bool.
-    pub deep_equal: T,
     /// Weak handles. `weak_new`: V0 = registered source RootCell ->
     /// V0 = handle (all ones if empty or full). `weak_load_into`: V0 = handle,
     /// V1 = registered empty RootCell -> V0 = success.
@@ -297,8 +295,6 @@ pub(crate) struct Labels<T> {
     old_full: T,
     /// A remembered set is full (`remset::remember`).
     remset_full: T,
-    /// Recursive body of `deep_equal`.
-    deep_equal_body: T,
     /// One bounded step of the open reclamation job: V0 = 1 when none is
     /// left. The caller holds the collector lock.
     reclaim_step: T,
@@ -391,7 +387,6 @@ impl<T> MutatorHooks<T> {
 /// Labels the backend already calls, bound to M-G routines under the flag.
 pub(crate) struct Backend<T> {
     pub field_store: T,
-    pub deep_equal: T,
 }
 
 impl<T: Copy> Labels<T> {
@@ -445,7 +440,6 @@ impl<T: Copy> Labels<T> {
             flush_remembered: create(),
             flush_satb: create(),
             flush_satb_locked: create(),
-            deep_equal: backend.deep_equal,
             weak_new: create(),
             strong_new: create(),
             strong_load_into: create(),
@@ -464,7 +458,6 @@ impl<T: Copy> Labels<T> {
             too_large: create(),
             old_full: create(),
             remset_full: create(),
-            deep_equal_body: create(),
             reclaim_step: create(),
             reclaim_all: create(),
             clean_young_page: create(),

@@ -14,7 +14,6 @@ pub(crate) struct Host<T> {
     /// Entry points its call sites already use.
     pub alloc: T,
     pub field_store: T,
-    pub deep_equal: T,
     /// Rendezvous leaves, when the program can start threads.
     pub mutators: Option<MutatorHooks<T>>,
     /// Each collector thread needs a park routine of its own (Windows).
@@ -34,7 +33,6 @@ pub(crate) fn prepare<E: PortableAsm>(
     let map = a.create_text_label();
     let backend = Backend {
         field_store: host.field_store,
-        deep_equal: host.deep_equal,
     };
     let park = a.create_text_label();
     let mut park_for = || {

@@ -23,6 +23,9 @@ useful first.
 
 ## Language and library
 
+- Maps and sets of 100,000s of items: adding one takes several microseconds,
+  since every step makes a new version of the table. Functions that build a
+  whole table, such as `mapValues` and `filter`, could fill it in place.
 - A function in a field of a record without a declared type, `record { act: (n)
   => n * 2 }`, cannot be called through a parameter of a function whose result
   type is not written.

@@ -67,6 +67,9 @@ otherwise.
 - `parseIso` stops the program for text that is no date or time, such as
   `2026-02-30` or `2026-01-01T25:00`. It used to count on into the next month or
   day.
+- 0.0 and -0.0 are one key of a map or a set, and equal inside a tuple, a record
+  or an enum as well. A NaN in a list, a tuple or such equals itself; `nan == nan`
+  is still false. `distinct` goes by the same rules. *Changes results.*
 - `zip` and `partition` answer tuples instead of nested lists.
 - In `std.json`, `JArr` holds a `List<Json>` and `JObj` a `Map<String, Json>`.
   `JReal` is new, and `JNum` holds a `Long`.
@@ -104,9 +107,13 @@ otherwise.
 
 - **Speed:** loops that only compute, without calls or new objects, keep their
   variables in registers. Loops over arrays run up to three times as fast.
+  `sort`, `sortBy` and `sortWith` of lists take a tenth of the time, `distinct`,
+  `indent` and `unlines` no longer a time that grows with the square of the size.
 
 ## Fixed
 
+- Comparing tuples, records or enums that hold a list of 100,000s of elements
+  ended the program with a segmentation fault.
 - `[Show_Int]`, `(p, 3)` or `Array#fromList([p])` did not build where the name
   was a `val` with a `record { ... }` of nothing but functions.
 - `cleanup` clauses also run when a run-time error ends the program. They used to

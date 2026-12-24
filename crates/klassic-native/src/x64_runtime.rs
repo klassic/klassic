@@ -470,7 +470,6 @@ pub(crate) struct X64Runtime {
     pub(crate) gc_test: Option<GcTestProgram>,
     pub(crate) gc_alloc: TextLabel,
     pub(crate) gc_store_pointer: TextLabel,
-    pub(crate) gc_deep_equal: TextLabel,
     pub(crate) can_spawn_mutators: bool,
     /// Lowest rsp the program may reach before the prologue probe
     /// aborts: initial rsp minus RLIMIT_STACK plus a safety margin,
@@ -495,7 +494,6 @@ impl X64Runtime {
         let environment_base = asm.data_label_with_i64s(&[0]);
         let gc_alloc = asm.create_text_label();
         let gc_store_pointer = asm.create_text_label();
-        let gc_deep_equal = asm.create_text_label();
         let stack_floor = asm.data_label_with_i64s(&[0]);
         let stack_overflow_abort = asm.create_text_label();
         let stack_overflow_text = asm.data_label_with_bytes(b"klassic: stack overflow\n");
@@ -564,7 +562,6 @@ impl X64Runtime {
             gc_test: None,
             gc_alloc,
             gc_store_pointer,
-            gc_deep_equal,
             can_spawn_mutators: false,
             stack_floor,
             stack_overflow_abort,
@@ -2397,7 +2394,6 @@ impl X64Runtime {
         let host = Host {
             alloc: self.gc_alloc,
             field_store: self.gc_store_pointer,
-            deep_equal: self.gc_deep_equal,
             mutators: self.can_spawn_mutators.then(|| {
                 let mut hooks = MutatorHooks::new(|| self.asm.create_text_label());
                 hooks.commit_cells = self.is_windows.then(|| self.asm.create_text_label());

@@ -29,7 +29,6 @@ pub(super) fn prepare(
     let host = production::Host {
         alloc: entries.alloc,
         field_store: entries.field_store,
-        deep_equal: entries.deep_equal,
         mutators: mutators.map(|threads| threads.hooks),
         separate_parks: false,
         recommit: !asm.linux,

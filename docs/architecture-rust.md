@@ -143,9 +143,12 @@ Details worth knowing:
   each key type a program uses. The hash of a key depends on random numbers
   chosen at the start of each run, so that nobody can prepare keys that all end
   up in one place. Whatever needs all of a table (printing,
-  iteration, equality) lists its items first. After a removal two equal tables
-  may differ in structure, so types that contain one are compared by functions
-  of their own rather than by `gc_deep_equal`.
+  iteration, equality) lists its items first.
+- Values are compared by their types, not by what the heap looks like: two equal
+  tables may differ in structure, and 0.0 has other bits than -0.0.
+  `emit_values_same` serves `==` as well as the keys of tables, and compiles one
+  function for each type with parts. Long lists and chains of records or enums
+  need no stack.
 - A mutable array is an object of its size and a reference to its storage, which
   is replaced by a larger one when it is full. Numbers and Booleans are stored
   as they are, other elements as references. Its type is the prelude's

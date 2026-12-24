@@ -1,0 +1,51 @@
+import std.list
+
+// `==` goes by the types of the values, at any size, and agrees with what sets
+// and maps take for one key.
+enum Chain { case Empty; case Link(value: Double, rest: Chain) }
+enum Tree { case Leaf; case Node(left: Tree, value: Int, right: Tree) }
+record Item { name: String; price: Double; next: Item? }
+
+def chain(n: Int, value: Double, rest: Chain): Chain =
+  if(n == 0) rest else chain(n - 1, value, Link(value, rest))
+def items(n: Int, last: Item?): Item? =
+  if(n == 0) last else items(n - 1, #Item("i#{n}", 0.5, last))
+def leftmost(n: Int, tree: Tree): Tree =
+  if(n == 0) tree else leftmost(n - 1, Node(tree, n, Leaf))
+def rightmost(n: Int, tree: Tree): Tree =
+  if(n == 0) tree else rightmost(n - 1, Node(Leaf, n, tree))
+
+// Long ones.
+println((range(0, 200000), 1) == (range(0, 200000), 1))
+println((range(0, 200000), 1) == (range(0, 200000), 2))
+println(chain(200000, 1.0, Empty) == chain(200000, 1.0, Empty))
+println(chain(200000, 1.0, Empty) == chain(200000, 1.0, Link(1.0, Empty)))
+println(items(100000, null) == items(100000, null))
+println(items(100000, null) == items(100000, #Item("", 0.5, null)))
+println(rightmost(100000, Leaf) == rightmost(100000, Leaf))
+println(leftmost(500, Leaf) == leftmost(500, Leaf))
+println(leftmost(500, Leaf) == leftmost(500, Node(Leaf, 0, Leaf)))
+
+// The two zeros are equal, also inside something.
+val minus = 0.0 * -1.0
+println(minus)
+println([0.0 == minus, [0.0] == [minus], (0.0, 1) == (minus, 1), [(0.0, 1)] == [(minus, 1)]])
+println([Link(0.0, Empty) == Link(minus, Empty), %[1: 0.0] == %[1: minus], %(0.0) == %(minus)])
+println([%(0.0).contains(minus), %((0.0, "a")).contains((minus, "a")), [0.0].contains(minus)])
+println(%[0.0: "zero"].get(minus))
+println(%[[0.0]: "zero"].get([minus]))
+println([1.5 == -1.5, (1.5, 1) == (-1.5, 1), %(1.5).contains(-1.5), %([1.5]).contains([-1.5])])
+
+// A NaN differs from itself, but not a value from itself.
+val nan = 0.0 / 0.0
+println([nan == nan, [nan] == [nan], (nan, 1) == (nan, 1), %(nan).contains(nan)])
+
+// Null.
+val some: Double? = 0.0
+val none: Double? = null
+println([(some, 1) == (minus, 1), (some, 1) == (none, 1), (none, 1) == (none, 1)])
+
+println(distinct([3 1 3 2 1]))
+println(distinct([0.0, minus, nan, nan, 1.0]))
+println(distinct([(1, "a"), (1, "b"), (1, "a")]))
+println(size(distinct(map(range(0, 100000), (i) => i % 50000))))
