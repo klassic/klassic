@@ -26,7 +26,7 @@ pub(super) struct Hidden {
 /// Which of the program's own bindings each function needs, itself or through
 /// what it calls.
 #[derive(Clone, Debug, Default)]
-pub(super) struct GlobalUses {
+pub(crate) struct GlobalUses {
     names: HashSet<String>,
     uses: HashMap<String, HashSet<String>>,
 }
@@ -59,7 +59,7 @@ fn mentioned_names(expr: &Expr) -> HashSet<String> {
 }
 
 impl GlobalUses {
-    pub(super) fn of_program(program: &Expr) -> Self {
+    pub(crate) fn of_program(program: &Expr) -> Self {
         let Expr::Block { expressions, .. } = program else {
             return Self::default();
         };
@@ -102,7 +102,8 @@ impl GlobalUses {
                 Expr::DefDecl {
                     name, params, body, ..
                 } => add(name, params, body),
-                Expr::InstanceDeclaration { methods, .. } => {
+                Expr::InstanceDeclaration { methods, .. }
+                | Expr::ExtensionDeclaration { methods, .. } => {
                     for method in methods {
                         if let Expr::DefDecl {
                             name, params, body, ..
@@ -215,7 +216,7 @@ impl GlobalUses {
     }
 
     /// Like `reached_from`, without the globals only `body` itself reads.
-    pub(super) fn reached_through_calls(&self, params: &[String], body: &Expr) -> Vec<String> {
+    pub(crate) fn reached_through_calls(&self, params: &[String], body: &Expr) -> Vec<String> {
         self.reached(params, body, false)
     }
 

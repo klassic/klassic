@@ -2545,6 +2545,10 @@ fn errors_name_what_is_wrong_and_propose_what_was_meant() {
             ":2:1: undefined variable `totla`; did you mean `total`?",
         ),
         (
+            "def f() = later\nval later = 1\nf()",
+            ":1:11: undefined variable `later` -- it is made further down; a function can use it if it is written below it",
+        ),
+        (
             "\"abc\".lenght()",
             ":1:1: no method or field `lenght` on String; did you mean `length`?",
         ),

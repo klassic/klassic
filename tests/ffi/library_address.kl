@@ -1,0 +1,20 @@
+// Functions called by an address found at run time.
+record Point { x: Double; y: Double }
+record Line { from: #Point; to: #Point; id: Long }
+record Small { a: Int8; b: UInt16; c: Float }
+
+extern "@LIBRARY@" def addressOf(which: Int): Long = "address_of"
+extern "@LIBRARY@" def keep(f: Long): Unit
+extern "" def turned(f: Long, skip: Int, line: Line, by: Double): Line
+extern "" def sum(f: Long, kinds: String, ..., a: Int, b: Double, c: Long, d: Int, e: Double, g: Int, h: Int, i: Int): Double
+extern "" def call(f: Long, x: Int): Int
+extern "" def next(f: Long, small: Small): Small
+extern "" def half(f: Long, x: Float): Float
+
+println(turned(addressOf(0), 5, #Line(#Point(1.0, 2.0), #Point(3.0, 4.0), 7L), 0.5))
+println(sum(addressOf(2), "idlidiii", 1, 2.5, 4294967296L, 3, 0.25, 4, 5, 6))
+println(next(addressOf(4), #Small(int8(1), uint16(2), 1.5F)))
+println(half(addressOf(5), 5.0F))
+val factor = [10 20]
+keep(__lasting("i>i", (x: Int) => x * size(factor) + 1))
+println(call(addressOf(3), 21))

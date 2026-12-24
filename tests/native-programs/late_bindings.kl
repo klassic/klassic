@@ -1,0 +1,36 @@
+// Functions made before the variables that they use, as the handlers of a
+// window's first button are.
+import std.result.{attempt}
+
+val handlers: Array<() => Unit> = Array#empty()
+handlers.push(() => show())
+handlers.push(() => add(7))
+handlers.push(() => names())
+handlers.push(() => weigh())
+println(attempt(() => show()))
+println(attempt(() => handlers[1]()))
+
+val weights = Array#fromList([1 2 3])
+val extra = 100
+mutable count = 3
+val name = "abc"
+val list = ["p" "q"]
+val pair = (1.5, true)
+extension (this: Array<Int>) {
+  def sum(): Int = { mutable all = 0; foreach(x in this) { all += x + extra }; all }
+}
+def weigh(): Unit = println("sum #{weights.sum()}")
+def show(): Unit = println("count #{count}")
+def add(by: Int): Unit = {
+  count += by
+  val count = "local"
+  println(count)
+}
+def names(): Unit = {
+  println("#{name.length()} #{pair._1}")
+  println(list.map((s) => s + name))
+}
+foreach(handler in handlers) { handler() }
+count = 50
+foreach(handler in handlers) { handler() }
+println(count)

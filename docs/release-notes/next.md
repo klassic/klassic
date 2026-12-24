@@ -1,3 +1,45 @@
+## Incompatible changes
+
+- `std.gui`: a `row` gives its widgets the width they need instead of equal
+  widths; `.grow()` shares what is left. Windows are laid out anew and have a look
+  of their own, light or dark like the system; `setTheme("light")` keeps them
+  light. *Changes how programs look.*
+- `std.gui`: a run-time error in a handler of a program that was not started from
+  a terminal shows a dialog, in which the user can go on.
+
+## Windows and widgets
+
+`std.gui` is written anew on all three systems, for
+[programs that people use](https://github.com/klassic/klassic/blob/main/docs/book/src/reference/gui.md):
+
+- Layouts that follow the text and the window: `grid`, `card`, `splitPane`,
+  `scrollPane`, `toolbar`, and `.grow()`, `.align()`, `.minWidth()` and more behind
+  any widget.
+- `toggle`, `datePicker`, `link`, `paragraph`, `icon` with fifty built-in icons,
+  `image`; `setError` marks a field.
+- Tables that the user sorts and edits, with several chosen rows; trees that lose
+  single nodes and are filled in when opened.
+- Menus in menus, context menus, marks and keys for menu items, `shortcut`.
+- Dialogs with details and words of your own on the buttons, dialogs you build
+  yourself, `popup`, the clipboard, kinds of files, folders.
+- Dark and light themes, an accent color, tones that follow the theme.
+- Canvases: the mouse with dragging and the wheel, keys, round corners, polygons,
+  parts of rings, smooth edges on every system.
+- `inBackground` for work that takes long, `onFailure` for errors.
+- Sharp on Windows screens of any density, also when a window moves between them.
+
+`klassic build --windowed` and `--icon picture.png`, or `windowed` and `icon` in
+`klassic.toml`, make a program without a console window on Windows and an
+application on macOS.
+
+## Language and library
+
+- A function value can use top-level variables that are made after it, through a
+  function: a button can be told to call a function that uses widgets further
+  down. This was refused.
+- `std.array`: `insertAt`, `removeAt`, `clear`.
+- `extern` functions without a library call the address they are given.
+
 ## Added
 
 - Klassic works with AI assistants: there are plugins for Claude Code, Codex and
