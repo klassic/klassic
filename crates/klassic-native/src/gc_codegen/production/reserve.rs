@@ -56,7 +56,7 @@ pub(super) fn startup<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 /// `dst = old_base + old_capacity`, the end of the accounted Old bytes.
 pub(super) fn load_capacity_end<E: PortableAsm>(a: &mut E, g: &HeapGeometry, dst: R) {
     a.load_ptr_disp32(dst, R::V3, d(RT_OLD_BASE));
-    a.add_reg_imm32(dst, super::imm(g.old_capacity));
+    a.add_reg_u64(dst, g.old_capacity);
 }
 
 /// In the closing rendezvous, after the last copy: count a phase whose

@@ -32012,3 +32012,22 @@ println("done")"#
         );
     }
 }
+
+/// Each part of a text once took room on the stack until the list was made,
+/// so a file of half a million lines crashed the program.
+#[test]
+fn texts_with_many_parts_do_not_use_up_the_stack() {
+    let source = r#"import std.csv as C
+val line = "a,\"b\"\n"
+val text = line.repeat(600000)
+println(split(text, "\n").size())
+val rows = C.parse(text)
+println(rows.size())
+println(C.format(rows).length())
+mutable commas = 0
+foreach(c in text) { if(c == ",") commas += 1 }
+println(commas)
+thread(() => println(split(text, ",").size()))
+"#;
+    assert_program_prints(source, "600001\n600000\n2400000\n600000\n600001\n");
+}

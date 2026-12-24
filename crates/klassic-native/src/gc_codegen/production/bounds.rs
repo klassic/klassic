@@ -39,7 +39,16 @@ impl HeapGeometry {
 
     /// The geometry and bounds a direct build's configuration asks for.
     pub(crate) fn for_config(config: &crate::NativeCompilerConfig) -> Result<Self, String> {
-        let mut geometry = Self::new(config.gc_hard_max)?.with_bounds(HeapBounds {
+        let hard_max = if config.gc_hard_max == 0
+            && config.target != crate::NativeTarget::WindowsX86_64
+            && !config.gc_pre_touch
+            && config.gc_large_pages == crate::GcLargePages::Off
+        {
+            super::geometry::DEFAULT_LAZY_HARD_MAX
+        } else {
+            config.gc_hard_max
+        };
+        let mut geometry = Self::new(hard_max)?.with_bounds(HeapBounds {
             soft_max: config.gc_soft_max,
             min_heap: config.gc_min_heap,
             uncommit_delay_ns: config.gc_uncommit_delay_ns,

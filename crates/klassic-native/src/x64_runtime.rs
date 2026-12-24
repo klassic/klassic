@@ -2401,6 +2401,7 @@ impl X64Runtime {
             }),
             separate_parks: self.is_windows,
             recommit: self.is_windows,
+            reserves: self.is_windows,
         };
         let runtime = self.asm.data_label_with_bytes(&[0; 8]);
         let options = self.gc_options;
@@ -2465,6 +2466,12 @@ impl X64Runtime {
             gc_codegen::native_metadata::emit_windows_map(self);
         } else {
             gc_codegen::native_metadata::emit_linux_map(self);
+        }
+        if let Some(commit) = runtime.labels.commit {
+            self.asm.bind_text_label(commit.reserve);
+            gc_codegen::native_metadata::emit_windows_reserve(self);
+            self.asm.bind_text_label(commit.commit);
+            gc_codegen::native_metadata::emit_windows_heap_recommit(self);
         }
         if let Some(heap_map) = runtime.labels.heap_map {
             self.emit_generational_linux_heap_map(heap_map, runtime.labels.map);
@@ -3923,7 +3930,7 @@ impl X64Runtime {
             page_metadata: o.page_metadata,
             field_color: o.field_color,
             threads: o.threads,
-            heap_end: self.gc_options.geometry.heap_bytes as i32,
+            heap_pages: self.gc_options.geometry.payload_pages() as i32,
             field_store: self.gc_store_pointer,
             check: runtime
                 .labels

@@ -158,6 +158,18 @@ otherwise.
   because of its statements, and compiling one with thousands of functions or
   enums takes a fraction of the time.
 - `klassic doc src | head` and the like ended with a crash of the compiler.
+- `split`, `lines` and `foreach` over a string crashed the program when there
+  were more than about 500,000 parts, lines or characters, and earlier on a
+  thread or in deep recursion. `foreach` over a string no longer makes a list of
+  all its characters first. `parse` of `std.csv` ran out of stack on long
+  files, and `format` took time that grew with the square of the rows.
+- A program can keep about 1.9 GB of data alive instead of 380 MB, on Windows as
+  before; `--gc-hard-max` goes up to 16 GiB (7.9 GB of data) instead of 2 GiB.
+  Memory is taken from the system only when it is used. The message about a heap
+  that is full names the option.
+- The collector stopped programs with "runtime invariant violated" when an array
+  held more than about 4 million strings or records, and with "remembered set is
+  full" when more than a million places held one new value.
 - A file operation that failed left the file open: reading a directory as a
   file, writing to a full disk, `Dir#copy` to a place that does not exist. A
   program that received such errors and went on could open nothing any more after

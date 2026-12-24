@@ -1,0 +1,23 @@
+import std.bytes.{rawText}
+import std.encoding.{fromHex}
+mutable out = ""
+foreach(c in "h\u3042b\u00e9\u{1F600}!") { if(c == "b") continue; if(c == "!") break; out = c + "|" + out }
+println(out)
+foreach(c in "") println("no")
+val fs: Array<() => String> = Array#empty()
+foreach(c in "abc") { val d = c + c; fs.push(() => d + c) }
+foreach(f in fs) print(f() + " ")
+def nested(s: String): Int = { mutable n = 0; foreach(a in s) { foreach(b in s) { if(a == b) n += 1; val junk = [a, b, a + b] } }; n }
+println(nested("hello world" + "x"))
+foreach(c in rawText(fromHex("8161c382ff"))) print(String#byteLength(c).toString() + " ")
+println("")
+val t: String? = if(out != "") "xy" else null
+if(t != null) { foreach(c in t) print(c + ".") }
+println("")
+def g(s) = { mutable r = ""; foreach(c in s) r = c + r; r }
+println(g("live"))
+println(split("a,b,,c,", ","))
+println(split("aXXbXXXc", "XX"))
+println(split("h\u3042b", "").size())
+def parts(d: Int): Int = if(d == 0) 0 else split("a b c d", " ").size() + parts(d - 1)
+println(parts(100))

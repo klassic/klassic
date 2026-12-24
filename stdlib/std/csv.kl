@@ -99,12 +99,17 @@ private def csvFields(text: String, from: Int, end: Int): List<String> = {
   fields
 }
 
-private def csvRecords(text: String, from: Int): List<List<String>> =
-  if(from >= String#byteLength(text)) [] else {
+private def csvRecords(text: String): List<List<String>> = {
+  val records: Array<List<String>> = Array#empty()
+  mutable from = 0
+  while(from < String#byteLength(text)) {
     val stop = csvRecordEnd(text, from)
     val end = if((stop > from) && (csvByte(text, stop - 1) == 13)) stop - 1 else stop
-    cons(csvFields(text, from, end))(csvRecords(text, stop + 1))
+    records.push(csvFields(text, from, end))
+    from = stop + 1
   }
+  records.toList()
+}
 
 // The start of field `index` (0-based) in the record `text[from, end)`,
 // or -1 when the record has fewer fields.
@@ -167,7 +172,7 @@ def field(line: String, index: Int): String = {
 
 // Parses CSV text into rows of fields. A final line break does not start
 // an empty row.
-def parse(text: String): List<List<String>> = csvRecords(text, 0)
+def parse(text: String): List<List<String>> = csvRecords(text)
 
 // Parses one record (no line break) into its fields.
 def parseLine(line: String): List<String> = csvFields(line, 0, String#byteLength(line))
@@ -179,21 +184,8 @@ def escapeField(field: String): String =
   else field
 
 // One record, fields escaped and joined with commas (no line break).
-def formatLine(fields: List<String>): String = {
-  mutable out = ""
-  mutable first = true
-  foreach(f in fields) {
-    if(first) first = false else out = out + ","
-    out = out + escapeField(f)
-  }
-  out
-}
+def formatLine(fields: List<String>): String = join(map(fields)((f) => escapeField(f)), ",")
 
 // Rows as CSV text; every record ends with `\n`.
-def format(rows: List<List<String>>): String = {
-  mutable out = ""
-  foreach(row in rows) {
-    out = out + formatLine(row) + "\n"
-  }
-  out
-}
+def format(rows: List<List<String>>): String =
+  if(isEmpty(rows)) "" else join(map(rows)((row) => formatLine(row)), "\n") + "\n"

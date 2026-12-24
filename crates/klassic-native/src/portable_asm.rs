@@ -77,6 +77,20 @@ pub enum Condition {
     Parity,
 }
 
+/// `op(reg, value)` with the value in a register borrowed for it.
+fn with_constant<E: PortableAsm + ?Sized>(
+    a: &mut E,
+    reg: Reg,
+    value: u64,
+    op: impl FnOnce(&mut E, Reg, Reg),
+) {
+    let borrowed = if reg == Reg::V0 { Reg::V1 } else { Reg::V0 };
+    a.push_reg(borrowed);
+    a.mov_imm64(borrowed, value);
+    op(a, reg, borrowed);
+    a.pop_reg(borrowed);
+}
+
 /// A portable instruction-emission interface. Covers exactly the
 /// operations the currently-migrated GC functions need; extended one
 /// migration slice at a time.
@@ -215,6 +229,26 @@ pub trait PortableAsm {
     fn and_reg_imm32(&mut self, r: Reg, imm: i32);
     fn cmp_reg_imm8(&mut self, r: Reg, imm: i8);
     fn cmp_reg_imm32(&mut self, r: Reg, imm: i32);
+    /// The same three for a size or offset of the heap, which may need more
+    /// than 31 bits. Preserve every other register; `cmp` leaves the flags.
+    fn add_reg_u64(&mut self, dst: Reg, value: u64) {
+        match i32::try_from(value) {
+            Ok(value) => self.add_reg_imm32(dst, value),
+            Err(_) => with_constant(self, dst, value, Self::add_reg_reg),
+        }
+    }
+    fn sub_reg_u64(&mut self, r: Reg, value: u64) {
+        match i32::try_from(value) {
+            Ok(value) => self.sub_reg_imm32(r, value),
+            Err(_) => with_constant(self, r, value, Self::sub_reg_reg),
+        }
+    }
+    fn cmp_reg_u64(&mut self, r: Reg, value: u64) {
+        match i32::try_from(value) {
+            Ok(value) => self.cmp_reg_imm32(r, value),
+            Err(_) => with_constant(self, r, value, Self::cmp_reg_reg),
+        }
+    }
     fn shl_reg_imm8(&mut self, r: Reg, imm: u8);
     fn shr_reg_imm8(&mut self, r: Reg, imm: u8);
     /// Shift left by V1 modulo 64; preserves V1 unless r itself is V1.

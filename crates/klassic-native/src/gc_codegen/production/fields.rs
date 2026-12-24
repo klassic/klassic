@@ -44,7 +44,7 @@ pub(super) fn publish_field_color<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.add_reg_imm32(R::V1, 1);
     a.bind_text_label(young_first);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_BASE));
-    a.cmp_reg_imm32(R::V0, g.young_end as i32);
+    a.cmp_reg_u64(R::V0, g.young_end);
     a.jcc_label(C::Equal, old_first);
     a.add_reg_imm32(R::V1, 2);
     a.bind_text_label(old_first);
@@ -132,7 +132,7 @@ pub(super) fn field_offset<E: PortableAsm>(
     a.shr_reg_imm8(out, 16);
     a.cmp_reg_imm32(out, YOUNG_LOW);
     a.jcc_label(C::Below, outside);
-    a.cmp_reg_imm32(out, g.heap_bytes as i32);
+    a.cmp_reg_u64(out, g.heap_bytes);
     a.jcc_label(C::AboveOrEqual, outside);
 }
 
@@ -167,7 +167,7 @@ pub(super) fn encode_field<E: PortableAsm>(
     a.sub_reg_reg(offset, scratch);
     a.cmp_reg_imm32(offset, YOUNG_LOW);
     a.jcc_label(C::Below, external);
-    a.cmp_reg_imm32(offset, g.heap_bytes as i32);
+    a.cmp_reg_u64(offset, g.heap_bytes);
     a.jcc_label(C::AboveOrEqual, external);
     a.mov_reg_reg(value, offset);
     a.shl_reg_imm8(value, 16);
@@ -359,7 +359,7 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.bind_text_label(old);
     a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
     a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, g.old_half as i32);
+    a.cmp_reg_u64(R::V1, g.old_half);
     a.jcc_label(C::AboveOrEqual, l.fail);
     // No phase is open and the referent lies in an active half: only the
     // remap color can be stale (a slot to an unmoved object is never

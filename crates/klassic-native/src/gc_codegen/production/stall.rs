@@ -87,13 +87,13 @@ fn estimate_young_flip<E: PortableAsm>(
         a.add_reg_reg(R::V1, R::V2);
     }
     let sized = a.create_text_label();
-    a.cmp_reg_imm32(R::V1, super::imm(g.young_semi_bytes));
+    a.cmp_reg_u64(R::V1, g.young_semi_bytes);
     a.jcc_label(C::Below, sized);
     a.mov_imm64(R::V1, g.young_semi_bytes);
     a.bind_text_label(sized);
     a.add_reg_reg(R::V0, R::V1);
     // As the flip decides: against the capacity, not the reserve.
-    a.cmp_reg_imm32(R::V0, super::imm(g.old_capacity));
+    a.cmp_reg_u64(R::V0, g.old_capacity);
     a.jcc_label(C::Below, target);
     if let Some(l) = locked {
         // Use the same conservative room as the opening pause, including
@@ -104,7 +104,7 @@ fn estimate_young_flip<E: PortableAsm>(
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, full);
         a.sub_reg_reg(R::V1, R::V0);
-        a.cmp_reg_imm32(R::V1, super::imm(g.old_capacity));
+        a.cmp_reg_u64(R::V1, g.old_capacity);
         a.jcc_label(C::Below, target);
     }
     a.bind_text_label(full);

@@ -22,6 +22,8 @@ const ENTRIES_SHIFT: u8 = 7;
 const _: () = assert!(ENTRIES == 1 << ENTRIES_SHIFT);
 const ENTRY_BASE: i32 = 8;
 const PROBES: i32 = 8;
+/// An entry names its slot by the heap offset in words.
+const SLOT_SHIFT: u8 = 3;
 /// This state cannot match the 32-bit incarnation packed into a slot.
 const UNINDEXABLE_HOLDER: u64 = 1 << 32;
 pub(super) const INDEXED: usize = offset_of!(Runtime, old_sparse_indexed_cycles);
@@ -68,7 +70,7 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         let saturate = a.create_text_label();
         a.cmp_reg_imm32(R::V1, super::fields::YOUNG_LOW);
         a.jcc_label(C::Below, done);
-        a.cmp_reg_imm32(R::V1, g.heap_bytes as i32);
+        a.cmp_reg_u64(R::V1, g.heap_bytes);
         a.jcc_label(C::AboveOrEqual, done);
         let saved = [R::V0, R::V6, R::V7, R::V8, R::V9, R::V10];
         for reg in saved {
@@ -83,11 +85,11 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_BASE));
         a.mov_reg_reg(R::V7, R::V6);
         a.sub_reg_reg(R::V7, R::V0);
-        a.cmp_reg_imm32(R::V7, g.old_half as i32);
+        a.cmp_reg_u64(R::V7, g.old_half);
         a.jcc_label(C::AboveOrEqual, restore);
         a.mov_reg_reg(R::V9, R::V1);
         a.sub_reg_reg(R::V9, R::V0);
-        a.cmp_reg_imm32(R::V9, g.old_half as i32);
+        a.cmp_reg_u64(R::V9, g.old_half);
         a.jcc_label(C::AboveOrEqual, restore);
         a.mov_reg_reg(R::V9, R::V1);
         row_address(a, g, R::V9);
@@ -107,6 +109,7 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.shr_reg_imm8(R::V7, HEAP_PAGE_SHIFT);
         a.xor_reg_reg(R::V8, R::V7);
         a.shl_reg_imm8(R::V0, 32);
+        a.shr_reg_imm8(R::V6, SLOT_SHIFT);
         a.or_reg_reg(R::V6, R::V0);
         a.mov_imm64(R::V10, PROBES as u64);
         a.bind_text_label(probe);
@@ -252,11 +255,11 @@ fn load_entry<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::TextLabel) {
     a.jcc_label(C::Equal, next);
     a.mov_reg_reg(R::V1, R::V0);
     a.shl_reg_imm8(R::V1, 32);
-    a.shr_reg_imm8(R::V1, 32);
+    a.shr_reg_imm8(R::V1, 32 - SLOT_SHIFT);
     a.mov_reg_reg(R::V2, R::V1);
     a.load_ptr_disp32(R::V7, R::V3, d(RT_OLD_BASE));
     a.sub_reg_reg(R::V2, R::V7);
-    a.cmp_reg_imm32(R::V2, g.old_half as i32);
+    a.cmp_reg_u64(R::V2, g.old_half);
     a.jcc_label(C::AboveOrEqual, next);
     let holder = a.create_text_label();
     // The selected pages' live holders are scanned at their destinations.

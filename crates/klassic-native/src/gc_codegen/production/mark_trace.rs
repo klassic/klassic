@@ -115,7 +115,8 @@ pub(super) fn remap_pending<E: PortableAsm>(
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
     a.shl_reg_imm8(R::V0, 3);
-    super::lea_rt(a, R::V2, lane.stack(g));
+    a.mov_reg_reg(R::V2, R::V3);
+    a.add_reg_u64(R::V2, lane.stack(g));
     a.add_reg_reg(R::V2, R::V0);
     a.bind_text_label(forward);
     super::scan::spend(a, paused);
@@ -406,11 +407,13 @@ pub(super) fn emit_mark_loop<E: PortableAsm>(
 pub(super) fn stack_slot<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, len: usize) {
     a.shl_reg_imm8(R::V0, 3);
     if len == lane.old_stack_len {
-        let last = (lane.stack_entries(g) - 1) as usize * 8;
-        super::lea_rt(a, R::V1, lane.stack(g) + last);
+        let last = (lane.stack_entries(g) - 1) * 8;
+        a.mov_reg_reg(R::V1, R::V3);
+        a.add_reg_u64(R::V1, lane.stack(g) + last);
         a.sub_reg_reg(R::V1, R::V0);
     } else {
-        super::lea_rt(a, R::V1, lane.stack(g));
+        a.mov_reg_reg(R::V1, R::V3);
+        a.add_reg_u64(R::V1, lane.stack(g));
         a.add_reg_reg(R::V1, R::V0);
     }
 }
