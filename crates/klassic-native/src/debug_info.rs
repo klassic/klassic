@@ -591,7 +591,19 @@ impl<'a> Tables<'a> {
                 uleb(out, bytes as u64);
                 out.extend_from_slice(&[0, 1, 1]);
             };
+            // Where functions have their arguments, and a debugger stops that
+            // is told their names.
+            let mut begun = self.info.functions.iter().filter_map(|function| {
+                let Frame::Called { ready, .. } = function.frame else {
+                    return None;
+                };
+                Some((ready, function.end))
+            });
+            let mut next = begun.next();
             for (at, place) in &self.info.lines {
+                while next.is_some_and(|(_, end)| end <= *at) {
+                    next = begun.next();
+                }
                 let Some(place) = place else {
                     if let Some((address, ..)) = current.take() {
                         end(out, at - address);
@@ -613,6 +625,10 @@ impl<'a> Tables<'a> {
                 if new_column != column {
                     out.push(5);
                     uleb(out, new_column);
+                }
+                if next.is_some_and(|(ready, _)| ready < *at) {
+                    out.push(10);
+                    next = begun.next();
                 }
                 let lines = new_line - line;
                 let special = (lines - LINE_BASE)

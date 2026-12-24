@@ -603,10 +603,12 @@ def load_in_lldb(lldb, debugger):
         value = value.GetNonSyntheticValue()
         shape = shape_of(value)
         if shape is None:
-            return value.GetValue() or ""
+            return ""
         memory = memory_of(value)
         address = memory.moved(value.GetValueAsUnsigned(0))
-        return Writer(memory).value(Part("", shape, address))
+        text = Writer(memory).value(Part("", shape, address))
+        # lldb-dap puts the summary behind the value that lldb shows itself.
+        return "" if text == value.GetValue() else text
 
     class KlassicParts:
         """The parts of a value, for the tree that an editor shows."""
