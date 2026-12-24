@@ -3,9 +3,15 @@
 //!
 //! The debugger has to be installed: gdb on Linux and Windows, lldb on macOS.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+/// A debugger that waits for something else than what it is told would wait
+/// for ever.
+const LONGEST: Duration = Duration::from_secs(120);
 
 struct Directory(PathBuf);
 
@@ -14,6 +20,38 @@ impl Directory {
         let directory = std::env::temp_dir().join(format!("klassic-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&directory).expect("a directory");
         Self(directory)
+    }
+
+    /// Run `command` with this input, and answer everything it writes.
+    fn run(&self, command: &mut Command, input: &str) -> String {
+        let path = self.0.join("output");
+        let output = std::fs::File::create(&path).expect("a file");
+        let errors = output.try_clone().expect("the same file");
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(output)
+            .stderr(errors)
+            .spawn()
+            .unwrap_or_else(|error| panic!("{command:?}: {error}"));
+        // It may have ended without reading this.
+        let _ = child
+            .stdin
+            .take()
+            .expect("a pipe")
+            .write_all(input.as_bytes());
+        let begin = Instant::now();
+        while child.try_wait().expect("a child").is_none() {
+            if begin.elapsed() > LONGEST {
+                let _ = child.kill();
+                let _ = child.wait();
+                let shown = std::fs::read(&path).expect("the file is there");
+                let shown = String::from_utf8_lossy(&shown);
+                panic!("{command:?} does not end:\n{shown}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let shown = std::fs::read(&path).expect("the file is there");
+        String::from_utf8_lossy(&shown).replace("\r\n", "\n")
     }
 
     fn write(&self, name: &str, text: &str) -> String {
@@ -41,23 +79,12 @@ fn klassic(directory: &Directory) -> Command {
 /// `klassic debug` and these options.
 #[cfg(not(target_os = "macos"))]
 fn debug(directory: &Directory, options: &[&str], program: &str, commands: &[&str]) -> String {
-    let mut child = klassic(directory)
+    let mut command = klassic(directory);
+    command
         .args(options)
-        .args(["debug", "--with", "gdb", program, "an argument"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("klassic starts");
-    let mut input = child.stdin.take().expect("a pipe");
-    for command in commands.iter().chain(&["kill", "quit"]) {
-        writeln!(input, "{command}").expect("gdb reads its commands");
-    }
-    drop(input);
-    let output = child.wait_with_output().expect("gdb ends");
-    let text = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
-    let errors = String::from_utf8_lossy(&output.stderr);
-    format!("{text}\n{errors}")
+        .args(["debug", "--with", "gdb", program, "an argument"]);
+    let commands = [commands, &["kill", "quit", ""]].concat();
+    directory.run(&mut command, &commands.join("\n"))
 }
 
 /// `klassic debug` reads the terminal. This gives lldb the same script and its
@@ -82,11 +109,7 @@ fn debug(directory: &Directory, options: &[&str], program: &str, commands: &[&st
     {
         lldb.args(["-o", command]);
     }
-    let output = lldb.args(["--", &executable, "an argument"]).output();
-    let output = output.expect("lldb runs");
-    let text = String::from_utf8_lossy(&output.stdout);
-    let errors = String::from_utf8_lossy(&output.stderr);
-    format!("{text}\n{errors}")
+    directory.run(lldb.args(["--", &executable, "an argument"]), "")
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -231,21 +254,54 @@ fn an_error_in_a_loop_shows_its_variables() {
 struct Editor {
     adapter: Child,
     input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    messages: Receiver<String>,
+    /// What went over the wire, in both directions.
+    seen: String,
+    errors: PathBuf,
     sent: usize,
+}
+
+fn read_message(input: &mut impl BufRead) -> Option<String> {
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if input.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        match line.trim().split_once(": ") {
+            Some((_, value)) => length = value.parse().ok()?,
+            None => break,
+        }
+    }
+    let mut body = vec![0; length];
+    input.read_exact(&mut body).ok()?;
+    String::from_utf8(body).ok()
 }
 
 impl Editor {
     fn new(directory: &Directory) -> Self {
+        let errors = directory.0.join("errors");
         let mut adapter = klassic(directory)
             .arg("dap")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(std::fs::File::create(&errors).expect("a file"))
             .spawn()
             .expect("klassic starts");
+        let mut output = BufReader::new(adapter.stdout.take().expect("a pipe"));
+        let (sender, messages) = channel();
+        std::thread::spawn(move || {
+            while let Some(message) = read_message(&mut output) {
+                if sender.send(message).is_err() {
+                    break;
+                }
+            }
+        });
         let mut editor = Self {
             input: adapter.stdin.take().expect("a pipe"),
-            output: BufReader::new(adapter.stdout.take().expect("a pipe")),
+            messages,
+            seen: String::new(),
+            errors,
             adapter,
             sent: 0,
         };
@@ -260,25 +316,25 @@ impl Editor {
         let body = format!(
             r#"{{"seq": {sent}, "type": "request", "command": "{command}", "arguments": {arguments}}}"#
         );
-        write!(self.input, "Content-Length: {}\r\n\r\n{body}", body.len()).expect("a listener");
-        self.input.flush().expect("a listener");
+        self.seen += &format!("> {body}\n");
+        // Whether anyone listens shows when the answer is waited for.
+        let _ = write!(self.input, "Content-Length: {}\r\n\r\n{body}", body.len());
+        let _ = self.input.flush();
         sent.to_string()
     }
 
     fn receive(&mut self) -> String {
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            let read = self.output.read_line(&mut line).expect("a header");
-            assert!(read > 0, "the adapter has ended");
-            match line.trim().split_once(": ") {
-                Some((_, value)) => length = value.parse().expect("a length"),
-                None => break,
+        match self.messages.recv_timeout(LONGEST) {
+            Ok(message) => {
+                self.seen += &format!("< {message}\n");
+                message
+            }
+            Err(error) => {
+                let errors = std::fs::read(&self.errors).unwrap_or_default();
+                let errors = String::from_utf8_lossy(&errors);
+                panic!("no message: {error}\n{}\n{errors}", self.seen);
             }
         }
-        let mut body = vec![0; length];
-        self.output.read_exact(&mut body).expect("a message");
-        String::from_utf8(body).expect("text")
     }
 
     /// The first message that `is_wanted`. What comes before is lost.
