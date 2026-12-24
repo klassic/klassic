@@ -384,7 +384,11 @@ impl<M: Machine> Emitter<M> {
         self.asm.add_reg_sp_imm(Reg::X7, 0);
         self.asm.branch(label, BranchKind::Link);
         self.note_call_site();
-        self.emit_shadow_pop(rooted.iter().filter(|rooted| **rooted).count());
+        // The function reads them through their cells.
+        let roots = rooted.iter().filter(|rooted| **rooted).count();
+        self.keep_pushed_roots(roots);
+        self.forget_pushed_roots(roots);
+        self.emit_shadow_pop(roots);
         self.asm.add_sp_imm(16 * rooted.len() as u32);
     }
 

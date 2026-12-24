@@ -1,0 +1,8 @@
+import std.list
+enum Tree { case Leaf; case Node(left: Tree, right: Tree) }
+def make(depth: Int): Tree = if(depth == 0) Leaf else Node(make(depth - 1), make(depth - 1))
+def count(tree: Tree): Int = tree match { case Leaf => 1; case Node(l, r) => count(l) + count(r) }
+val kept = make(18)
+mutable total = 0
+foreach(i in range(0, 60)) { total += count(make(16)) }
+println(total + count(kept))

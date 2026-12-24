@@ -279,9 +279,8 @@ impl<M: Machine> Emitter<M> {
         let mut candidates = Vec::new();
         for (name, uses) in &survey.outer {
             let (slot, ty) = self.lookup(name).expect("surveyed");
-            let is_plain = !self.boxed_mutable_slots.contains(&slot)
-                && !self.cell_slots.contains(&slot)
-                && !self.temp_cells.contains(&slot);
+            let is_plain =
+                !self.boxed_mutable_slots.contains(&slot) && self.root_at(slot).is_none();
             if is_plain {
                 let changed = survey.changed.contains(name);
                 candidates.push((*uses, slot, None, changed, ty == ValueType::Double));
