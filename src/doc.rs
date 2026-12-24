@@ -331,6 +331,10 @@ fn function(section: Section, item: &Expr, text: &str, notes: &[TypeNote]) -> Op
     let mut code = declaration(text, *span, body.span()).to_owned();
     let is_typed = return_annotation.is_some() && param_annotations.iter().all(Option::is_some);
     if !is_typed && let Some(ty) = noted(notes, *span) {
+        let ty = match &section {
+            Section::Methods(receiver) => apart_from(receiver, ty),
+            _ => ty.to_owned(),
+        };
         let _ = write!(code, "\n// {ty}");
     }
     Some(Entry {
@@ -339,8 +343,40 @@ fn function(section: Section, item: &Expr, text: &str, notes: &[TypeNote]) -> Op
     })
 }
 
+/// `ty` with other names for its variables `'a`, `'b` where `receiver`, such as
+/// `List<a>`, has parameters of these names.
+pub fn apart_from(receiver: &str, ty: &str) -> String {
+    let is_taken = |letter: char| {
+        receiver
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word.chars().eq([letter]))
+    };
+    let free: Vec<char> = ('a'..='z').filter(|letter| !is_taken(*letter)).collect();
+    let mut renamed = String::new();
+    let mut rest = ty;
+    while let Some((before, after)) = rest.split_once('\'') {
+        renamed.push_str(before);
+        renamed.push('\'');
+        let letter = after.chars().next().filter(char::is_ascii_lowercase);
+        let is_single = !after[1.min(after.len())..].starts_with(char::is_alphanumeric);
+        rest = after;
+        if let Some(letter) = letter.filter(|_| is_single)
+            && let Some(new) = free.get(letter as usize - 'a' as usize)
+        {
+            renamed.push(*new);
+            rest = &after[1..];
+        }
+    }
+    renamed.push_str(rest);
+    renamed
+}
+
 /// A declaration without the `=` and the body behind it.
 fn declaration(text: &str, whole: Span, body: Span) -> &str {
+    // The body of an `extern` function is made up.
+    if body.start <= whole.start {
+        return text[whole.start..whole.end].trim_end();
+    }
     let head = text[whole.start..body.start].trim_end();
     head.strip_suffix('=').unwrap_or(head).trim_end()
 }

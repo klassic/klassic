@@ -2471,6 +2471,15 @@ impl TypeChecker {
     }
 
     /// Check the body of a function, which runs at any later time.
+    /// The type of the body of a `def` that returns `returned`. A `return` in it
+    /// has to fit that, not the values beside it.
+    fn infer_def_body(&mut self, body: &Expr, returned: &Type) -> Result<Type, Diagnostic> {
+        if matches!(body, Expr::ExitTarget { .. }) {
+            self.return_type = Some(returned.clone());
+        }
+        self.infer_function_body(body)
+    }
+
     fn infer_function_body(&mut self, body: &Expr) -> Result<Type, Diagnostic> {
         let inside = Self::inside_function(&self.flow);
         let outside = std::mem::replace(&mut self.flow, inside);
@@ -2667,7 +2676,7 @@ impl TypeChecker {
                         }
 
                         // (1) body vs declared return type.
-                        let body_type = self.infer_function_body(body)?;
+                        let body_type = self.infer_def_body(body, &return_type)?;
                         let body_type = self.fit(body, body_type, &return_type)?;
                         self.enforce_assignable(return_type, body_type, body.span())?;
                         self.parse_annotation_with_named_vars(for_type_annotation, &mut named);
@@ -3041,12 +3050,9 @@ impl TypeChecker {
                     self.declare(param.clone(), false, ty.clone(), Vec::new(), Vec::new());
                 }
                 let constraints_before = self.inferred_constraints.len();
-                if matches!(body.as_ref(), Expr::ExitTarget { .. }) {
-                    self.return_type = Some(return_type.clone());
-                }
                 let outside = self.promised.len();
                 self.promised.extend(resolved_constraints.iter().cloned());
-                let body_type = self.infer_function_body(body);
+                let body_type = self.infer_def_body(body, &return_type);
                 self.promised.truncate(outside);
                 let body_type = body_type?;
                 self.pop_scope();
@@ -3245,6 +3251,13 @@ impl TypeChecker {
                         if is_text {
                             return Ok(Type::String);
                         }
+                        if matches!(op, BinaryOp::Multiply)
+                            && self.resolve(&left) == Type::String
+                            && self.resolve(&right).is_numeric()
+                        {
+                            let message = "a text is repeated by `text.repeat(n)`";
+                            return Err(type_error(*span, message.to_string()));
+                        }
                         let lists = matches!(self.resolve(&left), Type::List(_))
                             && matches!(self.resolve(&right), Type::List(_));
                         let unified = if lists && matches!(op, BinaryOp::Add) {
@@ -3276,13 +3289,22 @@ impl TypeChecker {
                                 Ok(Type::Var(id))
                             }
                             other if other.is_numeric() || other.is_dynamic_like() => Ok(other),
-                            other => Err(type_error(
-                                *span,
-                                format!(
-                                    "arithmetic operator requires a numeric type, but got {}",
-                                    display_type(&other)
-                                ),
-                            )),
+                            other => {
+                                let methods = extension_methods_of(&other);
+                                let instead = if methods.iter().any(|name| name == "plus") {
+                                    "; it has methods for that, such as `a.plus(b)`"
+                                } else {
+                                    ""
+                                };
+                                Err(type_error(
+                                    *span,
+                                    format!(
+                                        "arithmetic operator requires a numeric type, but got \
+                                         {}{instead}",
+                                        display_type(&other)
+                                    ),
+                                ))
+                            }
                         }
                     }
                     BinaryOp::Shift(_) => Ok(left),
@@ -6125,11 +6147,11 @@ impl TypeChecker {
                 self.declare(param.clone(), false, ty.clone(), Vec::new(), Vec::new());
             }
             let constraints_before = self.inferred_constraints.len();
-            let body_type = self.infer_function_body(body)?;
+            let body_type = self.infer_def_body(body, &return_type)?;
             self.pop_scope();
 
             let body_type = self.fit(body, body_type, &return_type)?;
-            let resolved_return = self.enforce_assignable(return_type, body_type, *span)?;
+            let resolved_return = self.enforce_assignable(return_type, body_type, body.span())?;
             let resolved_params = param_types
                 .into_iter()
                 .map(|param| self.resolve(&param))
@@ -6197,7 +6219,11 @@ impl TypeChecker {
             .iter()
             .flat_map(|scope| scope.keys())
             .filter(|known| !known.starts_with(['_', '$']) && !known.contains('#'));
-        similar::hint(name, known.map(String::as_str))
+        let hint = similar::hint(name, known.map(String::as_str));
+        if hint.is_empty() {
+            return longer_names_hint(name);
+        }
+        hint
     }
 
     /// The same for a method or a field of a `target`.
@@ -6207,6 +6233,19 @@ impl TypeChecker {
             && stdlib_module_extending(&display_type(&resolved), field).is_none()
         {
             return format!("; {instead}");
+        }
+        let is_missing = stdlib_module_extending(&display_type(&resolved), field).is_none();
+        if let Some(meant) = habits::method(&resolved, field)
+            && is_missing
+        {
+            return format!("; did you mean `{meant}`?");
+        }
+        // Lists have many more methods.
+        if matches!(&resolved, Type::Enum(name, _) if name == ARRAY)
+            && is_missing
+            && let Some(module) = stdlib_module_extending("List<a>", field)
+        {
+            return format!("; a list has it, `xs.toList().{field}(...)` with `import {module}`");
         }
         let mut known: Vec<String> = BUILTIN_METHODS
             .iter()
@@ -8163,13 +8202,19 @@ const BUILTIN_METHODS: &[&str] = &[
 fn import_hint(name: &str) -> String {
     let function = format!("\ndef {name}(");
     let generic = format!("\ndef {name}<");
-    let variant = format!("\n  case {name}(");
+    let variant = format!("  case {name}(");
+    let declares_variant = |source: &str| {
+        // An arm of a `match` looks the same up to its `=>`.
+        let mut lines = source.lines();
+        lines.any(|line| line.starts_with(&variant) && !line.contains("=>"))
+    };
     let modules: Vec<String> = klassic_runtime::STDLIB_MODULES
         .iter()
         .filter(|module| {
-            [&function, &generic, &variant]
+            [&function, &generic]
                 .iter()
                 .any(|declaration| module.source.contains(declaration.as_str()))
+                || declares_variant(module.source)
         })
         .map(|module| format!("`import {}`", module.path))
         .take(4)
@@ -8178,6 +8223,37 @@ fn import_hint(name: &str) -> String {
         [] => String::new(),
         [module] => format!(" -- {module} brings one"),
         several => format!(" -- {} each bring one", several.join(", ")),
+    }
+}
+
+/// Functions of the standard library whose names contain `name`: `toBase64` for
+/// `base64`.
+fn longer_names_hint(name: &str) -> String {
+    let wanted = name.to_lowercase();
+    if wanted.len() < 4 {
+        return String::new();
+    }
+    let mut found = Vec::new();
+    for module in klassic_runtime::STDLIB_MODULES {
+        // `std.gui.gtk` is a part that programs do not import.
+        if module.path.split('.').count() != 2 {
+            continue;
+        }
+        for line in module.source.lines() {
+            let declared = line.strip_prefix("def ").map(|rest| {
+                let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_');
+                &rest[..end.unwrap_or(rest.len())]
+            });
+            if let Some(declared) = declared.filter(|name| name.to_lowercase().contains(&wanted)) {
+                found.push(format!("`{declared}` of `{}`", module.path));
+            }
+        }
+    }
+    found.dedup();
+    match found.len() {
+        0 => String::new(),
+        1..=4 => format!("; there is {}", found.join(", ")),
+        _ => format!("; `klassic doc --search {name}` lists what has it in its name"),
     }
 }
 

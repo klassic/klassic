@@ -8,6 +8,8 @@
   unused imports. `klassic check --json` prints problems, and how to fix them, as
   data.
 - `klassic rename main.kl:3 old new` gives a name another one in the whole project.
+- `xs.sliding(n)` and `xss.flatten()` in `std.list`; `filter`, `indexOf` and
+  `contains` for arrays in `std.array`.
 - `klassic guide` prints the language in one page. `klassic doc` lists the modules
   of the standard library, `doc --brief std.list` shows one with types, and
   `doc --search "sort by"` finds functions by words.
@@ -21,7 +23,9 @@
 - Errors say what to write instead of what other languages have: `let x = 1`,
   `for x in xs`, `c ? a : b`, `x => x + 1`, `List[Int]`, `len(xs)` and many
   more. A mismatch of numeric types names the conversion.
-- New warnings: `"${x}"` where `x` is a variable, and a `main` that nothing calls.
+- New warnings: `"${x}"` where `x` is a variable, a `main` that nothing calls, and
+  patterns such as `"[^a-z]"` or `"\\s+"` given to `replaceAll` or `split`, which take
+  text as it stands.
 - Numbers, booleans and characters in lists, maps, sets, tuples, records and
   enums no longer take an object each: a list of 6 million `Int`s is built in
   0.8 seconds instead of 2, and a map of 1.2 million items in 1.5 instead of
@@ -38,6 +42,12 @@
 
 ## Fixed
 
+- `return x` in a method of an `extension` or an `instance` that answers a `T?`, or
+  another type wider than that of `x`, was refused with a type mismatch.
+- `"12".isInteger()` and `"1.5".isDouble()` were refused unless `std.string` was
+  imported.
+- `klassic doc` gave the types in methods the names of the type parameters of the
+  receiver, as in `flatMap: ((a) => List<'a>) => List<'a>`.
 - On Windows every program took 2.2 GB from the system at its start, however
   small it was, so that a few of them at once could fail. It is 0.6 GB now, and
   more only when the program needs it. The default heap is as large there as on
