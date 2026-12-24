@@ -589,6 +589,9 @@ pub(crate) trait Machine: Sized {
     fn ldr_index(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32);
     /// The same place, which is written.
     fn str_index(&mut self, src: Reg, base: Reg, index: Reg, offset: u32);
+    /// The byte at `base + index + offset`, on the same terms.
+    fn ldrb_index(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32);
+    fn strb_index(&mut self, src: Reg, base: Reg, index: Reg, offset: u32);
     fn ldr_post_increment(&mut self, dst: Reg, base: Reg);
     fn str_post_increment(&mut self, src: Reg, base: Reg);
     /// Byte loads zero-extend.

@@ -162,6 +162,7 @@ val nothing = Empty
 val tree = Node(Leaf, "mid", Node(Leaf, "right", Leaf))
 val numbers = Array#fromList([1.5 2.5])
 val words = Array#fromList(["p" "q"])
+val flags = Array#fromList([true false true])
 val found = ages.get("k")
 val lost = ages.get("zz")
 val flag = true
@@ -215,6 +216,7 @@ fn variables_are_shown_as_klassic_writes_them() {
                 r#"tree = Node(Leaf, "mid", Node(Leaf, "right", Leaf))"#,
                 "numbers = Array#fromList([1.5, 2.5])",
                 r#"words = Array#fromList(["p", "q"])"#,
+                "flags = Array#fromList([true, false, true])",
                 "found = 1",
                 "lost = null",
                 "flag = true",

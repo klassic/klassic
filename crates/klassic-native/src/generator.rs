@@ -7032,7 +7032,7 @@ impl<M: Machine> Emitter<M> {
 
     /// Copy `count` bytes into a separate destination in normal memory.
     /// `count` reaches zero, `src`/`dst` advance, `scratch` is clobbered.
-    fn emit_copy_bytes(&mut self, count: Reg, src: Reg, dst: Reg, scratch: Reg) {
+    pub(super) fn emit_copy_bytes(&mut self, count: Reg, src: Reg, dst: Reg, scratch: Reg) {
         let words = self.asm.new_label();
         let copy_loop = self.asm.new_label();
         let done = self.asm.new_label();

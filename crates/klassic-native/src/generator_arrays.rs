@@ -8,9 +8,9 @@
 //!   storage  [capacity | element 0 | element 1 | ...], or null if it never
 //!            held anything
 //!
-//! `size` and `capacity` are plain numbers. Numbers and Booleans are stored as
-//! they are, in an object the collector does not look into; other elements are
-//! references. An access checks both the size and the capacity: with two
+//! `size` and `capacity` are plain numbers. Numbers are stored as they are, and
+//! Booleans as one byte each, in an object the collector does not look into;
+//! other elements are references. An access checks both the size and the capacity: with two
 //! threads changing an array at once, the two can disagree.
 
 use klassic_span::{Diagnostic, Span};
@@ -172,9 +172,9 @@ impl<M: Machine> Emitter<M> {
         ))
     }
 
-    /// x0 = 8 bytes before the address of element x4 of the array in x3.
-    /// Fails if there is no such element. Keeps x2.
-    fn emit_array_element(&mut self, span: Span) -> Result<(), Diagnostic> {
+    /// x0 = 8 bytes before the address of element x4, of type `element`, of the
+    /// array in x3. Fails if there is no such element. Keeps x2.
+    fn emit_array_element(&mut self, element: ValueType, span: Span) -> Result<(), Diagnostic> {
         let bad = self.asm.new_label();
         let good = self.asm.new_label();
         self.asm.ldr_imm(Reg::X1, Reg::X3, SIZE);
@@ -187,7 +187,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(bad);
         self.emit_array_range_error(span)?;
         self.asm.bind(good);
-        self.asm.lsl_imm(Reg::X4, Reg::X4, 3);
+        self.emit_scale(Reg::X4, Reg::X4, element);
         self.asm.add_reg(Reg::X0, Reg::X0, Reg::X4);
         Ok(())
     }
@@ -304,7 +304,7 @@ impl<M: Machine> Emitter<M> {
                     self.pop_value(!quiet, Reg::X3);
                     element
                 };
-                self.emit_array_element(span)?;
+                self.emit_array_element(element, span)?;
                 self.emit_load_element(element);
                 element
             }
@@ -329,7 +329,7 @@ impl<M: Machine> Emitter<M> {
                     self.asm.pop(Reg::X4);
                 }
                 self.pop_value(!quiet, Reg::X3);
-                self.emit_array_element(span)?;
+                self.emit_array_element(element, span)?;
                 self.emit_store_element(element);
                 self.asm.mov_imm64(Reg::X0, 0);
                 ValueType::Unit
@@ -382,7 +382,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.sub_reg_imm(Reg::X4, Reg::X4, 1);
                 self.asm.push(Reg::X4);
                 self.asm.push(Reg::X3);
-                self.emit_array_element(span)?;
+                self.emit_array_element(element, span)?;
                 self.asm.mov_reg(Reg::X3, Reg::X0);
                 self.emit_load_element(element);
                 // Let go of the element, then make the array shorter.
@@ -449,7 +449,7 @@ impl<M: Machine> Emitter<M> {
     /// room for it.
     fn emit_append(&mut self, element: ValueType) {
         if is_boxed_scalar(element) {
-            self.asm.lsl_imm(Reg::X1, Reg::X4, 3);
+            self.emit_scale(Reg::X1, Reg::X4, element);
             self.asm.add_reg(Reg::X0, Reg::X0, Reg::X1);
             self.emit_store_element(element);
         } else {
@@ -492,18 +492,35 @@ impl<M: Machine> Emitter<M> {
         as_it_is.then_some(builtin)
     }
 
+    /// `dst` = the bytes that `count` elements take.
+    fn emit_scale(&mut self, dst: Reg, count: Reg, element: ValueType) {
+        if element != ValueType::Bool {
+            self.asm.lsl_imm(dst, count, 3);
+        } else if dst != count {
+            self.asm.mov_reg(dst, count);
+        }
+    }
+
     /// x0 = the element behind the address `emit_array_element` gives.
     fn emit_load_element(&mut self, element: ValueType) {
-        if is_boxed_scalar(element) {
+        if element == ValueType::Bool {
+            self.asm.add_reg_imm(Reg::X0, Reg::X0, ELEMENTS);
+            self.asm.ldrb(Reg::X0, Reg::X0);
+        } else if is_boxed_scalar(element) {
             self.asm.ldr_imm(Reg::X0, Reg::X0, ELEMENTS);
         } else {
             self.emit_gc_load_ptr(Reg::X0, ELEMENTS);
         }
     }
 
-    /// Store x2 as the element behind that address, in x0.
+    /// Store x2 as the element behind that address, in x0, which this may
+    /// change.
     fn emit_store_element(&mut self, element: ValueType) {
-        if is_boxed_scalar(element) {
+        if element == ValueType::Bool {
+            // A byte alone: another thread may write the one beside it.
+            self.asm.add_reg_imm(Reg::X0, Reg::X0, ELEMENTS);
+            self.asm.strb_post_increment(Reg::X2, Reg::X0);
+        } else if is_boxed_scalar(element) {
             self.asm.str_imm(Reg::X2, Reg::X0, ELEMENTS);
         } else {
             self.emit_gc_store_field(Reg::X0, ELEMENTS, Reg::X2);
@@ -521,7 +538,9 @@ impl<M: Machine> Emitter<M> {
     /// x0 = new storage for as many elements as slot `capacity` says.
     fn emit_array_storage(&mut self, capacity: u32, element: ValueType) {
         self.load_slot(Reg::X5, capacity);
-        self.asm.add_reg_imm(Reg::X5, Reg::X5, 1);
+        self.emit_scale(Reg::X5, Reg::X5, element);
+        self.asm.add_reg_imm(Reg::X5, Reg::X5, ELEMENTS + 7);
+        self.asm.lsr_imm(Reg::X5, Reg::X5, 3);
         self.asm.lsl_imm(Reg::X5, Reg::X5, 3);
         self.emit_gc_alloc_call(storage_shape(element));
         self.load_slot(Reg::X1, capacity);
@@ -552,8 +571,19 @@ impl<M: Machine> Emitter<M> {
         self.load_slot(Reg::X2, filler);
         self.load_slot(Reg::X3, count);
         self.load_slot(Reg::X0, storage);
+        let stored = match element {
+            ValueType::Bool => {
+                // Eight at a time; the storage is a number of whole words.
+                self.asm.mov_imm64(Reg::X1, 0x0101_0101_0101_0101);
+                self.asm.mul_reg(Reg::X2, Reg::X2, Reg::X1);
+                self.asm.add_reg_imm(Reg::X3, Reg::X3, 7);
+                self.asm.lsr_imm(Reg::X3, Reg::X3, 3);
+                ValueType::Int
+            }
+            other => other,
+        };
         self.asm.bind(next);
-        self.emit_store_element(element);
+        self.emit_store_element(stored);
         self.asm.add_reg_imm(Reg::X0, Reg::X0, 8);
         self.asm.sub_reg_imm(Reg::X3, Reg::X3, 1);
         self.asm.branch(next, BranchKind::CompareNonZero(Reg::X3));
@@ -615,6 +645,12 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(none, BranchKind::CompareZero(Reg::X3));
         self.asm.mov_reg(Reg::X4, Reg::X0);
         self.load_slot(Reg::X6, to);
+        if element == ValueType::Bool {
+            self.asm.add_reg_imm(Reg::X4, Reg::X4, ELEMENTS);
+            self.asm.add_reg_imm(Reg::X6, Reg::X6, ELEMENTS);
+            self.emit_copy_bytes(Reg::X3, Reg::X4, Reg::X6, Reg::X0);
+            return;
+        }
         self.asm.bind(next);
         self.asm.mov_reg(Reg::X0, Reg::X4);
         self.emit_load_element(element);
@@ -673,7 +709,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.cmp_reg(Reg::X1, Reg::X2);
         self.asm.branch(done, BranchKind::Conditional(Cond::Hs));
         self.load_slot(Reg::X0, storage);
-        self.asm.lsl_imm(Reg::X2, Reg::X1, 3);
+        self.emit_scale(Reg::X2, Reg::X1, element);
         self.asm.add_reg(Reg::X0, Reg::X0, Reg::X2);
         self.asm.add_reg_imm(Reg::X1, Reg::X1, 1);
         self.store_slot(Reg::X1, at);

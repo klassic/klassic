@@ -524,7 +524,9 @@ impl<M: Machine> Emitter<M> {
             self.emit_access(index, span);
             (element, Reg::X0, index)
         };
-        if is_boxed_scalar(element) {
+        if element == ValueType::Bool {
+            self.asm.ldrb_index(Reg::X0, storage, index, ELEMENTS);
+        } else if is_boxed_scalar(element) {
             self.asm.ldr_index(Reg::X0, storage, index, ELEMENTS);
         } else {
             self.asm.lsl_imm(Reg::X4, index, 3);
@@ -592,7 +594,11 @@ impl<M: Machine> Emitter<M> {
                 (Reg::X0, index)
             }
         };
-        self.asm.str_index(Reg::X2, storage, index, ELEMENTS);
+        if element == ValueType::Bool {
+            self.asm.strb_index(Reg::X2, storage, index, ELEMENTS);
+        } else {
+            self.asm.str_index(Reg::X2, storage, index, ELEMENTS);
+        }
         self.asm.mov_imm64(Reg::X0, 0);
         Ok(true)
     }

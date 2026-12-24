@@ -190,8 +190,9 @@ def array_parts(memory, shape, address):
         return
     _, first, element = storage_type[2].target.get("$first")
     capacity = memory.number(storage)
+    width = 1 if element.kind == "boolean" else 8
     for at in range(min(size, capacity)):
-        yield part_at(memory, "[%d]" % at, element, storage + first + 8 * at)
+        yield part_at(memory, "[%d]" % at, element, storage + first + width * at)
 
 
 def array_size(memory, shape, address):

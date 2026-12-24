@@ -959,6 +959,18 @@ impl Assembler {
         self.str_imm(src, Reg::X16, offset);
     }
 
+    pub(super) fn ldrb_index(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32) {
+        assert!(offset < 4096);
+        self.add_reg(Reg::X16, base, index);
+        self.word(0x3940_0000 | (offset << 10) | ((Reg::X16 as u32) << 5) | dst as u32);
+    }
+
+    pub(super) fn strb_index(&mut self, src: Reg, base: Reg, index: Reg, offset: u32) {
+        assert!(offset < 4096);
+        self.add_reg(Reg::X16, base, index);
+        self.word(0x3900_0000 | (offset << 10) | ((Reg::X16 as u32) << 5) | src as u32);
+    }
+
     /// `ldrb wt, [xn]` — peek without advancing.
     pub(super) fn ldrb(&mut self, dst: Reg, base: Reg) {
         self.word(0x3940_0000 | ((base as u32) << 5) | dst as u32);
@@ -1882,6 +1894,8 @@ impl Machine for Assembler {
         fn str_imm(src: Reg, base: Reg, imm: u32);
         fn ldr_index(dst: Reg, base: Reg, index: Reg, offset: u32);
         fn str_index(src: Reg, base: Reg, index: Reg, offset: u32);
+        fn ldrb_index(dst: Reg, base: Reg, index: Reg, offset: u32);
+        fn strb_index(src: Reg, base: Reg, index: Reg, offset: u32);
         fn ldr_post_increment(dst: Reg, base: Reg);
         fn str_post_increment(src: Reg, base: Reg);
         fn ldrb(dst: Reg, base: Reg);
