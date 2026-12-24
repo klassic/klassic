@@ -283,6 +283,9 @@ private def zoneFormat(zone: #Zone, millis: Long, pattern: String): String = {
       escaped = false
       parts.push(
         if(c == "Y") timePad4(date.year)
+        else if(c == "y") timePad2((date.year % 100 + 100) % 100)
+        else if(c == "j") timePad3(int(timeFloorDiv(millisOf(date.year, date.month, date.day) - millisOf(date.year, 1, 1), 86400000L)) + 1)
+        else if(c == "s") toString(timeFloorDiv(millis, 1000L))
         else if(c == "m") timePad2(date.month)
         else if(c == "d") timePad2(date.day)
         else if(c == "e") "#{date.day}"
@@ -306,6 +309,138 @@ private def zoneFormat(zone: #Zone, millis: Long, pattern: String): String = {
   join(parts.toList(), "")
 }
 
+// ---------- reading ------------------------------------------------------------
+
+// The text being read, and at `at[0]` how far.
+record ZoneText { text: String; pattern: String; at: Array<Int> }
+
+private def zoneTextFail(r: #ZoneText, what: String): 'a =
+  __fail("`#{r.text}` does not fit `#{r.pattern}`: #{what} is missing at byte #{r.at[0]}")
+
+private def zoneByte(r: #ZoneText): Int = if(r.at[0] < String#byteLength(r.text)) String#byteAt(r.text, r.at[0]) else -1
+
+private def zoneSpaces(r: #ZoneText): Unit = while(zoneByte(r) == 32) r.at[0] = r.at[0] + 1
+
+private def zoneFigures(r: #ZoneText, most: Int, what: String, least: Int, greatest: Int): Int = {
+  mutable n = 0
+  mutable count = 0
+  while(count < most && 48 <= zoneByte(r) && zoneByte(r) <= 57) {
+    n = n * 10 + zoneByte(r) - 48
+    r.at[0] = r.at[0] + 1
+    count += 1
+  }
+  if(count == 0) zoneTextFail(r, what)
+  if(n < least || n > greatest) __fail("`#{r.text}` has the #{what} #{n}, which is not between #{least} and #{greatest}")
+  n
+}
+
+// Which of the names from `first` on comes next, written out or by its first three
+// letters, in either case.
+private def zoneName(r: #ZoneText, names: (Int) => String, first: Int, last: Int, what: String): Int = {
+  val rest = toLowerCase(String#byteSlice(r.text, r.at[0], String#byteLength(r.text)))
+  mutable i = first
+  while(i <= last) {
+    val name = toLowerCase(names(i))
+    val short = substring(name, 0, 3)
+    if(startsWith(rest, short)) {
+      r.at[0] = r.at[0] + (if(startsWith(rest, name)) length(name) else 3)
+      return i
+    }
+    i += 1
+  }
+  zoneTextFail(r, what)
+}
+
+// 1 for AM and 2 for PM.
+private def zoneHalf(r: #ZoneText): Int = {
+  val rest = toLowerCase(String#byteSlice(r.text, r.at[0], String#byteLength(r.text)))
+  if(!startsWith(rest, "am") && !startsWith(rest, "pm")) zoneTextFail(r, "AM or PM")
+  r.at[0] = r.at[0] + 2
+  if(startsWith(rest, "am")) 1 else 2
+}
+
+// `Z`, `UTC`, `GMT`, `+09:00`, `+0900` or `+09` in seconds.
+private def zoneReadOffset(r: #ZoneText): Int = {
+  val rest = String#byteSlice(r.text, r.at[0], String#byteLength(r.text))
+  foreach(name in ["Z", "UTC", "GMT"]) if(startsWith(rest, name)) {
+    r.at[0] = r.at[0] + length(name)
+    return 0
+  }
+  val sign = zoneByte(r)
+  if(sign != 43 && sign != 45) zoneTextFail(r, "offset")
+  r.at[0] = r.at[0] + 1
+  val hours = zoneFigures(r, 2, "hour of the offset", 0, 23)
+  val colon = zoneByte(r) == 58
+  if(colon) r.at[0] = r.at[0] + 1
+  val minutes = if(colon || 48 <= zoneByte(r) && zoneByte(r) <= 57) zoneFigures(r, 2, "minute of the offset", 0, 59) else 0
+  val seconds = hours * 3600 + minutes * 60
+  if(sign == 45) -seconds else seconds
+}
+
+private def zoneParse(zone: #Zone, text: String, pattern: String): Long = {
+  val r = #ZoneText(text, pattern, Array#fromList([0]))
+  mutable year = 1970
+  mutable month = 1
+  mutable day = 1
+  mutable hour = 0
+  mutable minute = 0
+  mutable second = 0
+  mutable millisecond = 0
+  mutable half = -1
+  mutable offset: Int? = null
+  mutable i = 0
+  while(i < String#byteLength(pattern)) {
+    val byte = String#byteAt(pattern, i)
+    if(byte == 32) zoneSpaces(r)
+    else if(byte != 37) {
+      if(zoneByte(r) != byte) zoneTextFail(r, "what the pattern has")
+      r.at[0] = r.at[0] + 1
+    } else {
+      i += 1
+      if(i == String#byteLength(pattern)) __fail("a date format ends with `%`")
+      val c = String#byteSlice(pattern, i, i + 1)
+      if(c == "Y") year = zoneFigures(r, 4, "year", 0, 9999)
+      else if(c == "y") {
+        val short = zoneFigures(r, 2, "year", 0, 99)
+        year = if(short < 69) 2000 + short else 1900 + short
+      } else if(c == "m") month = zoneFigures(r, 2, "month", 1, 12)
+      else if(c == "d" || c == "e") {
+        zoneSpaces(r)
+        day = zoneFigures(r, 2, "day", 1, 31)
+      } else if(c == "H") hour = zoneFigures(r, 2, "hour", 0, 23)
+      else if(c == "I") {
+        hour = zoneFigures(r, 2, "hour", 1, 12)
+        if(half < 0) half = 0
+      } else if(c == "p") half = zoneHalf(r)
+      else if(c == "M") minute = zoneFigures(r, 2, "minute", 0, 59)
+      else if(c == "S") second = zoneFigures(r, 2, "second", 0, 60)
+      else if(c == "L") {
+        // A fraction of a second, however long.
+        val start = r.at[0]
+        val figures = zoneFigures(r, 3, "fraction", 0, 999)
+        val count = r.at[0] - start
+        millisecond = if(count == 1) figures * 100 else if(count == 2) figures * 10 else figures
+        while(48 <= zoneByte(r) && zoneByte(r) <= 57) r.at[0] = r.at[0] + 1
+      } else if(c == "z") offset = zoneReadOffset(r)
+      else if(c == "a" || c == "A") {
+        zoneName(r, zoneDayName, 0, 6, "day of the week")
+        ()
+      } else if(c == "b" || c == "B") month = zoneName(r, zoneMonthName, 1, 12, "month")
+      else if(c == "%") {
+        if(zoneByte(r) != 37) zoneTextFail(r, "`%`")
+        r.at[0] = r.at[0] + 1
+      } else __fail("`%#{c}` in a date format cannot be read")
+    }
+    i += 1
+  }
+  if(r.at[0] < String#byteLength(text)) __fail("`#{text}` goes on where `#{pattern}` ends")
+  val days = int((millisOf(year, month + 1, 1) - millisOf(year, month, 1)) / 86400000L)
+  if(day > days) __fail("`#{text}` has the day #{day}, but the month has #{days}")
+  if(half >= 0) hour = hour % 12 + (if(half == 2) 12 else 0)
+  val shown = millisOf(year, month, day, hour, minute, second)
+  (if(offset != null) shown - long(offset) * 1000L else zoneMillis(zone, shown)) + long(millisecond)
+}
+
 extension (this: Zone) {
   // Seconds that local time is ahead of UTC.
   def offsetAt(millis: Long): Int = zoneOffsetAt(this, millis)
@@ -321,6 +456,11 @@ extension (this: Zone) {
   // `%Y-%m-%d %H:%M:%S`; also %L milliseconds, %z offset, %a %A day of the
   // week, %b %B name of the month, %e day without 0, %I %p hour with AM or PM.
   def format(millis: Long, pattern: String): String = zoneFormat(this, millis, pattern)
+
+  // The point in time that `text` writes in the way of `pattern`, which can hold what
+  // `format` takes except `%j` and `%s`. What the pattern leaves out is that of
+  // 1970-01-01 00:00. Without `%z` the time is one of this zone.
+  def parse(text: String, pattern: String): Long = zoneParse(this, text, pattern)
 
   // `2026-01-31T12:00:00.000+09:00`
   def formatIso(millis: Long): String = zoneFormat(this, millis, "%Y-%m-%dT%H:%M:%S.%L%z")

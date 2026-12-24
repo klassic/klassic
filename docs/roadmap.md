@@ -50,7 +50,7 @@ that nearly everyone uses, most useful first.
    `decode` does for JSON.
 3. **Compression**: Zstandard and Brotli.
 4. **Numbers and time**: statistics, random numbers with
-   other distributions; dates written and read by a pattern, calendar arithmetic.
+   other distributions; time zones by name on every system.
 5. **Text**: templates, comparing two texts line by line, Unicode normal forms,
    the width of characters in a terminal; colors and progress in a terminal.
 6. **Other servers**: Redis, MySQL, mail (SMTP); UDP and names (DNS).

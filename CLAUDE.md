@@ -358,7 +358,7 @@ When adding syntax or semantics:
   `std.set`, `std.time`, `std.json`, `std.toml`, `std.yaml`,
   `std.xml`, `std.path`, `std.cli`, `std.dir`, `std.env`,
   `std.file`, `std.process`, `std.signal`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`,
-  `std.zone`, `std.format`, `std.decimal`, `std.bigint`, `std.log`, `std.compress`, `std.archive`, `std.concurrent` (tasks, locks, channels), `std.regex` (the builtin
+  `std.zone`, `std.date`, `std.format`, `std.decimal`, `std.bigint`, `std.log`, `std.compress`, `std.archive`, `std.concurrent` (tasks, locks, channels), `std.regex` (the builtin
   `matches` uses it as well), `std.gui`
   (one source per operating system under `stdlib/std/gui/`), `std.net` (likewise,
   under `stdlib/std/net/`), `std.http`, `std.websocket`, `std.web`, `std.url`, `std.tls` (likewise, under

@@ -1,20 +1,42 @@
--- dates
-0986-03-04T05:06:07.008Z
-0000-01-01T00:00:00.000Z
-2024-02-29T00:00:00.000Z
-`2023-02-29` has no day between 1 and 28
-`2026-13-01` has no month between 1 and 12
-2026-01-01T00:00:00.000Z
-`2026-01-01T24:00:00Z` has no hour between 0 and 23
-`2026-01-01T12` has no time like 12:00 or 12:00:00
-2027-01-01T00:00:00.000Z
-`2026-01-01T12:00:00.1.2` has two points in its seconds
-`2026-01-01T12:00:00.12x` has a fraction that is not a number
-2026-01-01T03:00:00.123Z
-`2026-01-01T12:00+9` has an offset that is not like +09:00
-`2026-01-01T12:00Z12` has an offset that is not like +09:00
-`+026-01-01` has no year between 0 and 9999
-`` is not a date like 2026-01-31 or 2026-01-31T12:00:00Z
--0249-10-15T19:33:20.000Z
-0987-08-25 16:53:20
-[2027-01-01T00:00:00.000Z, 2025-12-01T00:00:00.000Z]
+2026-01-31
+2026-02-01
+2025-12-31
+328
+[true, true, true]
+[2026-02-28, 2026-03-31, 2026-04-30, 2027-02-28, 2025-02-28]
+2025-02-28
+[1, 1, -1, 25]
+[6, 31, 366]
+true
+[(2026, 1), (2026, 53), (2025, 1), (2020, 53)]
+[2026-01-26, 2026-01-25, 2026-01-01, 2028-02-29]
+[2026-02-27, 2026-02-28, 2026-03-01]
+[false, true, true, false]
+31.01.26 Saturday, day 031
+1970-01-01
+2026-01-31T00:30:00.000Z
+0
+0
+2026-01-31T21:34:56.000+09:00
+1999-01-05T23:05:00.000+09:00
+1970-01-01T00:00:00.000+09:00
+2026-02-03T04:05:00.000+09:00
+2026-02-03T16:35:06.123+09:00
+1970-01-07T00:00:00.000+09:00
+1700000000 318 23
+2026-02 has no day 29
+there is no month 13
+`2026-02-30` has the day 30, but the month has 28
+`2026-2-3 x` goes on where `%Y-%m-%d` ends
+`2026-13-01` has the month 13, which is not between 1 and 12
+`31.x` does not fit `%d.%m`: month is missing at byte 3
+`Foo` does not fit `%b`: month is missing at byte 0
+`%q` in a date format cannot be read
+[0ms, 5ms, 1m 1s, 1d 2h 3m 4s 5ms, -1m 30s, 1d]
+[5400000, 90000, 5400000, 250, 183600000, -300000, 0]
+`` is not a length of time like `1h 30m` or `250ms`
+`5` is not a length of time like `1h 30m` or `250ms`
+`1x` is not a length of time like `1h 30m` or `250ms`
+`h` is not a length of time like `1h 30m` or `250ms`
+`1h 30` is not a length of time like `1h 30m` or `250ms`
+`1..5s` is not a length of time like `1h 30m` or `250ms`

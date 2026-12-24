@@ -1264,6 +1264,36 @@ println(formatHuman(ms))                       // 2024-06-10 06:13:20
 println(parseIso("2024-06-10T06:13:20.123Z"))  // 1718000000123
 ```
 
+## std.date
+
+Days of the calendar, without a time: due dates, birthdays, months.
+
+```kl
+import std.date
+
+val signed = date(2026, 1, 31)
+println(signed + 14)                            // 2026-02-14
+println(signed.plusMonths(1))                   // 2026-02-28
+println(date(2026, 12, 25) - signed)            // 328
+println(signed < parseDate("24.12.2026", "%d.%m.%Y")) // true
+println(signed.format("%A, %e %B"))             // Saturday, 31 January
+println(formatDuration(parseDuration("1.5h")))  // 1h 30m
+```
+
+| | |
+|---|---|
+| `date(year, month, day)`, `parseDate(text, pattern)` | A `Date`, or an error if the calendar has no such day. Without a pattern the text is like `2026-01-31`. |
+| `today(zone)`, `dateAt(millis, zone)` | The date in a zone of [std.zone](#stdzone), the local one unless given. |
+| `d.at(hour, minute, second, zone)` | The other way: when it is that time of the day. |
+| `d + days`, `d - other`, `d < other` | A date, a number of days, a `Boolean`. |
+| `d.plusMonths(n)`, `d.plusYears(n)` | The last day if the month is too short. |
+| `d.monthsUntil(other)`, `d.yearsUntil(other)` | Whole ones; the second makes an age of a birthday. |
+| `d.weekday()`, `d.isWeekend()`, `d.dayOfYear()`, `d.week()` | From 0 for Sunday; from 1; the year and number of the week by ISO 8601. |
+| `d.startOfWeek(first)`, `d.startOfMonth()`, `d.endOfMonth()` | Weeks start on `Monday` unless `Sunday` is given. |
+| `d.until(end)` | The list of days, without `end`. |
+| `daysInMonth(year, month)`, `isLeapYear(year)` | |
+| `formatDuration(millis)`, `parseDuration(text)` | `1d 2h 3m 4s 5ms`, and the milliseconds of such text, for settings. |
+
 ## std.csv
 
 Reads and writes CSV (RFC 4180). A field may be quoted with `"`;
@@ -1595,12 +1625,23 @@ println(berlin.millisOf(2026, 7, 1, 2) == start) // true
 | `z.millisOf(year, month, day, hour, minute, second)` | the reverse; the time may be left out |
 | `z.offsetAt(millis)` | seconds ahead of UTC |
 | `z.format(millis, pattern)` | text; see below |
+| `z.parse(text, pattern)` | the reverse of `format`; text that does not fit is an error |
 | `z.formatIso(millis)` | `2026-01-31T12:00:00.000+09:00` |
 
 A pattern may hold `%Y` `%m` `%d` `%H` `%M` `%S`, `%L` (milliseconds), `%z`
 (offset), `%a` `%A` (day of the week, short and long), `%b` `%B` (name of the
-month), `%e` (day without a leading zero), `%I` `%p` (hour of 12 and AM or PM)
-and `%%`.
+month), `%e` (day without a leading zero), `%I` `%p` (hour of 12 and AM or PM),
+`%y` (two digits of the year), `%j` (day of the year), `%s` (seconds since 1970)
+and `%%`. `z.parse(text, pattern)` reads what such a pattern writes, except `%j`
+and `%s`, and answers milliseconds; with `%z` the offset in the text counts, else
+the zone:
+
+```kl
+import std.zone
+
+val sent = utcZone().parse("Sat, 31 Jan 2026 12:34:56 +0100", "%a, %d %b %Y %H:%M:%S %z")
+println(utcZone().formatIso(sent))              // 2026-01-31T11:34:56.000+00:00
+```
 
 When clocks are put forward, `millisOf` of a time that is left out counts on
 from before the gap; when they are put back, a time that occurs twice is the

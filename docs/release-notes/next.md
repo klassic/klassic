@@ -24,7 +24,8 @@
   `std.hash` for protocols that ask for them.
 - **Library:** `std.uuid`; `std.password`, for storing passwords; `std.jwt`, for
   signed tokens; `std.archive`, zip and tar files; `std.bigint`,
-  whole numbers of any size.
+  whole numbers of any size; `std.date`, days of the calendar and lengths of time.
+  Zones read dates by a pattern: `zone.parse(text, "%d.%m.%Y")`.
 - **Library:** `std.toml`, `std.yaml` and `std.xml` read and write these formats,
   the first two straight into records, like `std.json`.
 - **JSON for the types of a program:** `encode(user)` and
