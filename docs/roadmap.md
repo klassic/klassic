@@ -14,15 +14,16 @@ useful first.
 
 1. **Speed next to Go and Rust.** `python3 benchmarks/run.py` compares them.
    Against Go, loops, calls and arrays take 1.1 to 1.9 times as long, also with
-   records of numbers, recursion with lists 2.5 times, and trees of small
-   objects, counting in a `Map` and lists that lambdas go through 5 to 6 times.
+   records of numbers and with `map`, `filter` and a fold of numbers in a row,
+   recursion with lists 2.5 times, and trees of small objects and counting in a
+   `Map` 5 to 6 times.
    A record that a loop replaces by a changed one is an object each time if it
    has a text or a list in it, or if the loop does more than compute.
 2. **Speed of plain loops.** Loops that only compute keep their variables in
    registers: integer loops take about 1.5 times, loops over arrays of `Double`
    about 3 times as long as C compiled with `-O1`. Small functions called
    in them are written out. A loop that calls a recursive function, a method, a
-   lambda or a function that changes a variable of the program, or stands
+   lambda kept in a data structure or a function that changes a variable of the program, or stands
    inside `attempt` or `cleanup`, still has every variable in memory.
 3. **What WinDbg and Visual Studio read**: programs carry debug information as
    DWARF on every system, which `gdb` and `lldb` understand.

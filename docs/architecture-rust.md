@@ -146,7 +146,8 @@ The generator's parts:
   whose result is represented differently from the caller's, stays a call.
 - `generator_loops.rs`: loops that only compute. A loop without calls and
   allocations keeps the variables it uses most in registers, and looks up the
-  storage of an array it does not replace once, in front of the loop. Nothing in
+  storage of an array it does not replace once, in front of the loop. It can walk
+  over lists of numbers, too, in programs without threads. Nothing in
   such a loop can move an object except the wait for the collector in programs
   with threads, so those programs look the storage up at each access; the wait
   keeps the registers. A loop whose variables an `attempt` or `cleanup` around it
@@ -155,6 +156,12 @@ The generator's parts:
   function if that is small, has no loop and does not call itself. The body
   stands in a call of its own, `__inlined`, by which a run-time error in there
   still names the calls around it.
+- `generator_fusion.rs`: `xs.map(f).filter(p).foldLeft(z, g)`, also as `sum`,
+  `count` or another function that is a fold, becomes one loop without lists in
+  between if that loop only computes. The functions then take turns for each
+  element, which only shows in which of several run-time errors comes first. So
+  an error in such a loop is not reported: it leads to the fold compiled the
+  ordinary way, which begins again.
 - `generator_parts.rs`: records in such a loop are taken apart: each field is a
   variable of its own, so that `p = #Point(p.y, p.x)` makes no object. A record
   from outside is read once in front of the loop, and made anew once behind it

@@ -49,6 +49,8 @@ mod generator_debug;
 mod generator_exits;
 #[path = "generator_ffi.rs"]
 mod generator_ffi;
+#[path = "generator_fusion.rs"]
+mod generator_fusion;
 #[path = "generator_gc.rs"]
 mod generator_gc;
 #[path = "generator_inline.rs"]
@@ -88,6 +90,7 @@ use generator_closures::{
     ClosureDef, ClosureSet, OpenFunctions, is_closure_function, merge_closure_sets,
 };
 use generator_exits::{ExitFrame, RETURNED};
+use generator_fusion::Fold;
 use generator_gc::GenRuntime;
 use generator_inline::inlined_call;
 use generator_loops::{ComputingLoop, Home, counted_range, foreach_by_index};
@@ -1386,6 +1389,10 @@ struct Emitter<M: Machine> {
     /// The loop being compiled, if it only computes, and the slots of the frame
     /// whose values are in registers meanwhile.
     computing: Option<ComputingLoop>,
+    /// Where that loop goes instead of reporting an error.
+    retreat: Option<generator_fusion::Retreat>,
+    /// The next call is to be compiled as it stands, not as a fold.
+    keeps_call: bool,
     homes: HashMap<u32, Home>,
     /// How many records that receive run-time errors are open around the code
     /// being compiled.
@@ -3131,6 +3138,9 @@ impl<M: Machine> Emitter<M> {
             return self.emit_counting_loop(binding, start, end, past_end, body);
         }
         if self.computing.is_some() {
+            if self.computing_list_loop(binding, iterable, body)? {
+                return Ok(());
+            }
             let by_index = foreach_by_index(binding, iterable, body, span)
                 .expect("a loop that only computes was surveyed this way");
             return self.statement_inner(&by_index);
@@ -4242,6 +4252,9 @@ impl<M: Machine> Emitter<M> {
                 arguments,
                 span,
             } => {
+                if let Some(ty) = self.call_in_loop(expr)? {
+                    return Ok(ty);
+                }
                 if let Expr::Identifier { name, span } = callee.as_ref()
                     && let Some(what) = name.strip_prefix(UNSUPPORTED_PREFIX)
                 {
@@ -4320,14 +4333,14 @@ impl<M: Machine> Emitter<M> {
                     && let Some((params, body)) = self.lambda_argument(&arguments[0])
                     && params.len() == 2
                 {
-                    return self.emit_list_fold_left(
-                        &list_args[0],
-                        &initial_args[0],
-                        &params[0],
-                        &params[1],
-                        &body,
-                        *span,
-                    );
+                    return self.emit_list_fold_left(Fold {
+                        list: &list_args[0],
+                        initial: &initial_args[0],
+                        acc: &params[0],
+                        element: &params[1],
+                        body: &body,
+                        span: *span,
+                    });
                 }
                 // Curried `map(list)(f)`: the list's element type gives the
                 // lambda's parameter type, so the body can be compiled straight
@@ -4443,14 +4456,14 @@ impl<M: Machine> Emitter<M> {
                         && let Some((params, body)) = self.lambda_argument(&arguments[1])
                         && params.len() == 2
                     {
-                        return self.emit_list_fold_left(
-                            target,
-                            &arguments[0],
-                            &params[0],
-                            &params[1],
-                            &body,
-                            *span,
-                        );
+                        return self.emit_list_fold_left(Fold {
+                            list: target,
+                            initial: &arguments[0],
+                            acc: &params[0],
+                            element: &params[1],
+                            body: &body,
+                            span: *span,
+                        });
                     }
                     // An extension on the receiver's own type wins over a
                     // builtin of the same name: `std.list`'s `.reverse()`
@@ -5968,6 +5981,9 @@ impl<M: Machine> Emitter<M> {
 
     /// The same with another message.
     fn emit_report_unless(&mut self, cond: Cond, message: &'static str) {
+        if self.emit_retreat_unless(cond) {
+            return;
+        }
         let function = self.traced_function();
         let surroundings = self.debug_surroundings();
         let site = &self.error_site;
@@ -9237,6 +9253,9 @@ impl<M: Machine> Emitter<M> {
     /// emitted. It is written like any other program output (blocked when
     /// mutators can spawn), then the process exits.
     pub(super) fn emit_runtime_error(&mut self, message: &str) {
+        if self.emit_retreat() {
+            return;
+        }
         let prefix = self.source.error_prefix(self.error_site.span);
         let line = format!("{prefix}{message}\n");
         self.with_stored_homes(|emitter| {
@@ -13313,15 +13332,23 @@ impl<M: Machine> Emitter<M> {
     /// initial value's type, and a body that produced something else would be
     /// a different function on the second iteration -- so that is checked
     /// rather than assumed.
-    fn emit_list_fold_left(
-        &mut self,
-        list: &Expr,
-        initial: &Expr,
-        acc_param: &str,
-        elem_param: &str,
-        body: &Expr,
-        span: Span,
-    ) -> Result<ValueType, Diagnostic> {
+    fn emit_list_fold_left(&mut self, fold: Fold) -> Result<ValueType, Diagnostic> {
+        match self.fold_in_loop(fold)? {
+            Some(ty) => Ok(ty),
+            None => self.emit_list_fold_in_steps(fold),
+        }
+    }
+
+    /// The same without looking for a faster way.
+    fn emit_list_fold_in_steps(&mut self, fold: Fold) -> Result<ValueType, Diagnostic> {
+        let Fold {
+            list,
+            initial,
+            acc: acc_param,
+            element: elem_param,
+            body,
+            span,
+        } = fold;
         let mark = self.open_temp_roots();
         let acc = self.reserve_locals(32);
         let cursor = acc + 8;

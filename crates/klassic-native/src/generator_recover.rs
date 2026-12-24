@@ -245,6 +245,9 @@ impl<M: Machine> Emitter<M> {
 
     /// `__fail(message)`, the message in x0.
     pub(super) fn emit_fail(&mut self, span: Span) {
+        if self.emit_retreat() {
+            return;
+        }
         self.push_rooted(Reg::X0);
         if self.uses_attempt {
             let uncaught = self.asm.new_label();

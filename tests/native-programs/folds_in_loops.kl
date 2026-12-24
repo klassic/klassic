@@ -1,0 +1,50 @@
+import std.list
+import std.result
+
+// `map` and `filter` in front of a fold make no lists if all of it only
+// computes.
+
+def third(x: Int): Boolean = x % 3 == 0
+def twice(f: (Int) => Int, x: Int): Int = f(f(x))
+val square = (x: Int) => x * x
+val xs = range(0, 100)
+
+println(xs.map((x) => twice((y) => y + 7, x)).filter(third).foldLeft(0, (a, x) => a + x))
+println(xs.map(square).filter(third).sum())
+println(xs.filter((x) => x > 90).count(third))
+println(xs.sumBy((x) => x / 2))
+println(range(1, 11).map((x) => long(x)).foldLeft(1L, (a, x) => a * x))
+println([1.5 2.5 -4.0].map((x) => x * 2.0).filter((x) => x > 0.0).sum())
+println([1 2 3].map((x) => x > 1).foldLeft(true, (a, x) => a && x))
+println(xs.filter((x) => x > 500).map((x) => 1 / 0).sum())
+println(foldLeft(xs)({ println("once"); 1 })((a, x) => (a * 31 + x) % 1000))
+
+// Names that mean something else in the lambda.
+val x = 1000
+def around(x: Int, acc: Int): Int = xs.map((y) => y + x).filter((x) => x % 2 == 0).foldLeft(acc, (x, acc) => (x + acc) % 1009)
+println(around(3, 4))
+println(xs.map((y) => y + x).count((y) => y > 1050))
+
+// What the functions change, they change once and in their order.
+mutable seen = 0
+println(xs.map((x) => { seen += 1; x }).filter((x) => x < seen).sum())
+println(seen)
+println([1 2].map((x) => { println("map #{x}"); x }).filter((x) => { println("filter #{x}"); true }).sum())
+
+// The first error is that of the first function, though the fold fails for an
+// element in front.
+def failing(ys: List<Int>): Int = ys.map((x) => 6 / (x - 3)).foldLeft(2147483647, (a, x) => a + abs(x))
+println(attempt(() => failing([1 2 3])))
+println(attempt(() => failing([1 2])))
+
+// Loops over lists of numbers.
+mutable total = 0
+foreach(x in xs) {
+  if(x == 50) break
+  if(third(x)) continue
+  foreach(y in [1 2 3]) total += x * y
+}
+println(total)
+mutable below = 0.0
+foreach(d in [0.5 1.5 9.0]) if(d < 2.0) below += d
+println(below)
