@@ -39,6 +39,9 @@ jobs:
 
       - name: Build mdbook-i18n-helpers
         if: steps.helpers.outputs.cache-hit != 'true'
+        env:
+          # The C library in it, oniguruma, is older than C23, today's default.
+          CFLAGS: -std=gnu17
         run: cargo install mdbook-i18n-helpers --locked --version "$I18N_HELPERS" --root "$HOME/helpers"
 
       - name: Install mdBook and polib
