@@ -10,8 +10,8 @@
 //! The two generations have separate bitmap epochs (`mark_bits.rs`), so the
 //! lanes start, validate and retire their marks independently.
 use super::{
-    HeapGeometry, MSTACK_ENTRIES, RT_M_COUNT, RT_M_FIELD, RT_M_OBJ, RT_MARK_ACTIVE, RT_MARK_DONE,
-    RT_MARK_VALID, RT_MROOT_REC, RT_MROOT_SCAN, RT_MROOTS_PENDING, RT_MSTACK_LEN, Runtime, d,
+    HeapGeometry, RT_M_COUNT, RT_M_FIELD, RT_M_OBJ, RT_MARK_ACTIVE, RT_MARK_DONE, RT_MARK_VALID,
+    RT_MROOT_REC, RT_MROOT_SCAN, RT_MROOTS_PENDING, RT_MSTACK_LEN, Runtime, d,
     worker::WorkerLabels,
 };
 use crate::gc_abi::{OLD_MARK_MASK, YOUNG_MARK_MASK};
@@ -73,11 +73,11 @@ pub(super) struct LaneLabels<T> {
 impl Lane {
     /// The work stack arena (an offset into the runtime mapping) and its
     /// capacity in entries, both sized by the heap geometry.
-    pub(super) fn stack(&self, g: &HeapGeometry) -> usize {
+    pub(super) fn stack(&self, g: &HeapGeometry) -> u64 {
         if self.ignores_old {
-            g.layout.ystack as usize
+            g.layout.ystack
         } else {
-            g.layout.mstack as usize
+            g.layout.mstack
         }
     }
 
@@ -85,7 +85,7 @@ impl Lane {
         if self.ignores_old {
             g.ystack_entries
         } else {
-            MSTACK_ENTRIES
+            g.mstack_entries
         }
     }
 

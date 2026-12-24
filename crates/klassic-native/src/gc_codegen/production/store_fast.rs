@@ -187,7 +187,7 @@ pub(super) fn emit_check<E: PortableAsm>(
     a.sub_reg_reg(R::V1, R::V2);
     a.cmp_reg_imm32(R::V1, g.young_payloads().start);
     a.jcc_label(C::Below, l.fail);
-    a.cmp_reg_imm32(R::V1, g.heap_bytes as i32);
+    a.cmp_reg_u64(R::V1, g.heap_bytes);
     a.jcc_label(C::AboveOrEqual, l.fail);
     super::scan::page_generation(a, g, R::V1, R::V8);
     a.test_reg_reg(R::V8, R::V8);

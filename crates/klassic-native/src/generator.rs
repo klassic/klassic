@@ -3028,11 +3028,6 @@ impl<M: Machine> Emitter<M> {
                 vec![iterable.clone()],
                 iterable.span(),
             )),
-            Some(ValueType::Str) => Some(crate::en_call(
-                "klassicBuiltinCharacters",
-                vec![iterable.clone()],
-                iterable.span(),
-            )),
             _ => None,
         };
         let iterable = walked.as_ref().unwrap_or(iterable);
@@ -3046,6 +3041,11 @@ impl<M: Machine> Emitter<M> {
             ValueType::Set(elem) => {
                 self.emit_table_list(KEYS, span)?;
                 elem
+            }
+            ValueType::Str => {
+                self.emit_character_loop(binding, body)?;
+                self.close_temp_roots(mark);
+                return Ok(());
             }
             // Nothing to walk, but the iterable still had to be evaluated.
             ValueType::EmptyList | ValueType::EmptySet | ValueType::EmptyMap => {
@@ -3092,6 +3092,71 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(loop_start, BranchKind::Unconditional);
         self.asm.bind(done);
         self.close_temp_roots(mark);
+        Ok(())
+    }
+
+    /// `foreach(c in text)` for the text in x0. Each character is made when its
+    /// turn comes: a list of all would take many times the room of the text.
+    /// What starts one is said at `emit_str_split_chars`.
+    fn emit_character_loop(&mut self, binding: &str, body: &Expr) -> Result<(), Diagnostic> {
+        let text = self.reserve_locals(24);
+        let next = text + 8;
+        let element = text + 16;
+        self.store_slot(Reg::X0, text);
+        self.emit_root_frame_slot(text);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.store_slot(Reg::X0, next);
+        let loop_start = self.asm.new_label();
+        let done = self.asm.new_label();
+        let inside = self.asm.new_label();
+        let ended = self.asm.new_label();
+        self.asm.bind(loop_start);
+        self.emit_gen_mutator_poll();
+        self.load_slot(Reg::X0, text);
+        self.load_slot(Reg::X10, next);
+        self.asm.ldr_imm(Reg::X9, Reg::X0, 0);
+        self.asm.cmp_reg(Reg::X10, Reg::X9);
+        self.asm.branch(done, BranchKind::Conditional(Cond::Ge));
+        self.asm.mov_reg(Reg::X11, Reg::X10);
+        self.asm.add_reg_imm(Reg::X8, Reg::X0, 8);
+        self.asm.bind(inside);
+        self.asm.add_reg_imm(Reg::X10, Reg::X10, 1);
+        self.asm.cmp_reg(Reg::X10, Reg::X9);
+        self.asm.branch(ended, BranchKind::Conditional(Cond::Ge));
+        self.asm.ldrb_reg_offset(Reg::X1, Reg::X8, Reg::X10);
+        self.asm.lsr_imm(Reg::X1, Reg::X1, 6);
+        self.asm.cmp_imm(Reg::X1, 2);
+        self.asm.branch(inside, BranchKind::Conditional(Cond::Eq));
+        self.asm.bind(ended);
+        self.store_slot(Reg::X10, next);
+        self.asm.sub_reg(Reg::X2, Reg::X10, Reg::X11);
+        self.asm.push(Reg::X11);
+        self.asm.push(Reg::X2);
+        self.emit_alloc_raw_string(Reg::X2); // x5 = the character
+        self.asm.push(Reg::X5);
+        self.load_slot(Reg::X0, text);
+        self.asm.pop(Reg::X5);
+        self.asm.pop(Reg::X2);
+        self.asm.pop(Reg::X11);
+        self.asm.str_imm(Reg::X2, Reg::X5, 0);
+        self.asm.add_reg_imm(Reg::X0, Reg::X0, 8);
+        self.asm.add_reg(Reg::X3, Reg::X0, Reg::X11);
+        self.asm.add_reg_imm(Reg::X7, Reg::X5, 8);
+        self.emit_copy_bytes(Reg::X2, Reg::X3, Reg::X7, Reg::X1);
+        self.store_slot(Reg::X5, element);
+        self.push_binding_scopes();
+        self.scope_root_counts.push(0);
+        self.scopes
+            .last_mut()
+            .expect("emitter scope")
+            .insert(binding.to_string(), (element, ValueType::Str));
+        self.emit_root_frame_slot(element);
+        self.loop_body(body)?;
+        self.pop_binding_scopes();
+        let roots = self.scope_root_counts.pop().expect("emitter root scope");
+        self.drop_frame_roots(roots);
+        self.asm.branch(loop_start, BranchKind::Unconditional);
+        self.asm.bind(done);
         Ok(())
     }
 
@@ -5936,8 +6001,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.branch(slow, BranchKind::Link);
             return;
         }
-        let heap_pages =
-            (self.gc_options.geometry.heap_bytes / crate::gc_abi::HEAP_PAGE_BYTES - 1) as u32;
+        let heap_pages = self.gc_options.geometry.payload_pages();
         let check = self
             .gen_labels()
             .verify_heap
@@ -7264,69 +7328,44 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(done);
     }
 
-    /// Build a fresh string object holding `input_bytes_base[start..end]`
-    /// (byte offsets, in x0/x1) and push it onto the machine stack.
-    /// Expects the split scratch struct in x6, `input_bytes_base` in
-    /// x8, `input_len` in x9, scan position in x10, segment-start
-    /// offset in x11, and running segment count in x12 -- all six
-    /// survive the `emit_alloc` call this needs, via an explicit
-    /// push/pop bracket (the one-value-survives-the-call discipline
-    /// `emit_str_replace_all` uses, just for six values at once
-    /// instead of one).
-    fn emit_split_build_segment_and_push(&mut self, start: Reg, end: Reg) {
+    /// Append a fresh string with the bytes `start` to `end` of the input, in
+    /// x0 or up, to `chain`. The scratch slots of the split, whose first is
+    /// the rooted input, are where x6 points. Keeps x6, the length of the
+    /// input in x9, the position in x10 and the start of the segment in x11,
+    /// and finds the bytes of the input anew for x8: they may have moved.
+    fn emit_split_segment(&mut self, chain: ChainSlots, start: Reg, end: Reg) {
         self.asm.sub_reg(Reg::X2, end, start); // len = end - start
-        self.asm.push(Reg::X6);
-        self.asm.push(Reg::X8);
-        self.asm.push(Reg::X9);
-        self.asm.push(Reg::X10);
-        self.asm.push(Reg::X11);
-        self.asm.push(Reg::X12);
+        for kept in [Reg::X6, Reg::X9, Reg::X10, Reg::X11] {
+            self.asm.push(kept);
+        }
         self.asm.push(Reg::X2); // len
         self.asm.push(start);
         self.emit_alloc_raw_string(Reg::X2); // x5 = new segment string object
         self.asm.pop(Reg::X0); // start offset
         self.asm.pop(Reg::X2); // len
-        self.asm.pop(Reg::X12);
-        self.asm.pop(Reg::X11);
-        self.asm.pop(Reg::X10);
-        self.asm.pop(Reg::X9);
-        self.asm.pop(Reg::X8);
-        self.asm.pop(Reg::X6);
+        self.asm.add_reg_sp_imm(Reg::X6, 0);
+        self.asm.ldr_imm(Reg::X6, Reg::X6, 48); // the first one kept
 
         self.asm.str_imm(Reg::X2, Reg::X5, 0);
-        // Re-derive the input's payload from the rooted scratch slot: the
-        // allocation above can collect, and once the collector moves objects
-        // the x8 saved across it would be a stale interior pointer.
         self.load_rooted_field(Reg::X8, Reg::X6, 0);
         self.asm.add_reg_imm(Reg::X8, Reg::X8, 8);
         self.asm.add_reg(Reg::X3, Reg::X8, Reg::X0); // src = payload + start
         self.asm.add_reg_imm(Reg::X7, Reg::X5, 8); // dst = new object's payload
         self.emit_copy_bytes(Reg::X2, Reg::X3, Reg::X7, Reg::X1);
-        self.asm.mov_reg(Reg::X0, Reg::X5);
-        // The finished segments queue on the machine stack while the
-        // remaining ones are built (each allocates) and are consumed by
-        // emit_cons_cell, which pops them as roots -- so they are pushed as
-        // roots here.
-        self.push_rooted(Reg::X0);
-        self.asm.add_reg_imm(Reg::X12, Reg::X12, 1);
+        self.push_rooted(Reg::X5);
+        self.emit_chain_append(chain);
+        for kept in [Reg::X11, Reg::X10, Reg::X9, Reg::X6] {
+            self.asm.pop(kept);
+        }
+        self.load_rooted_field(Reg::X8, Reg::X6, 0);
+        self.asm.add_reg_imm(Reg::X8, Reg::X8, 8);
     }
 
-    /// `split`(input, delimiter): non-empty-delimiter path, `Rust
-    /// str::split`-equivalent semantics (non-overlapping matches
-    /// scanned left to right, an empty segment between adjacent
-    /// delimiters or at a leading/trailing delimiter). Two-pass-plus-
-    /// build design: scan once, building each segment string and
-    /// pushing it onto the machine stack in left-to-right order, then
-    /// pop them back off (right-to-left, i.e. last segment first) and
-    /// `cons` each onto a growing list -- since `cons` prepends, this
-    /// naturally reassembles the original left-to-right order.
-    ///
-    /// Uses the same scratch-heap-struct approach as `replaceAll` for
-    /// the two fixed values needed throughout (input/delimiter's
-    /// byte-base pointer and length), since that's what actually
-    /// solved the register-pressure wall that stalled the earlier
-    /// `replaceAll` attempt, generalized here to a 32-byte struct.
-    fn emit_str_split_nonempty_delimiter(&mut self) {
+    /// `split`(input, delimiter) with a delimiter that is not empty: matches
+    /// are looked for from left to right and do not overlap, and what stands
+    /// between two of them, or before the first or behind the last, may be
+    /// empty.
+    fn emit_str_split_nonempty_delimiter(&mut self, chain: ChainSlots) {
         // x0 = input, x1 = delimiter. Machine-stack scratch, not a GC-heap
         // block, and slots 0/16 hold the two *objects* as GC roots: that is
         // what keeps them alive across the segment allocations and what lets
@@ -7352,7 +7391,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.ldr_imm(Reg::X9, Reg::X6, 8); // input_len
         self.asm.mov_imm64(Reg::X10, 0); // pos
         self.asm.mov_imm64(Reg::X11, 0); // segment_start
-        self.asm.mov_imm64(Reg::X12, 0); // segment_count
 
         let scan_loop = self.asm.new_label();
         let scan_is_match = self.asm.new_label();
@@ -7375,42 +7413,21 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(scan_loop, BranchKind::Unconditional);
 
         self.asm.bind(scan_is_match);
-        self.emit_split_build_segment_and_push(Reg::X11, Reg::X10);
+        self.emit_split_segment(chain, Reg::X11, Reg::X10);
         self.asm.ldr_imm(Reg::X7, Reg::X6, 24); // delimiter_len
         self.asm.add_reg(Reg::X10, Reg::X10, Reg::X7);
         self.asm.mov_reg(Reg::X11, Reg::X10);
         self.asm.branch(scan_loop, BranchKind::Unconditional);
 
         self.asm.bind(scan_done);
-        self.emit_split_build_segment_and_push(Reg::X11, Reg::X9);
-
-        // Pop segments back off (last-pushed first) and cons each
-        // onto a growing list -- this reassembles left-to-right order.
-        self.asm.mov_imm64(Reg::X0, 0); // list = nil
-        let cons_loop = self.asm.new_label();
-        let cons_done = self.asm.new_label();
-        self.asm.bind(cons_loop);
-        self.asm
-            .branch(cons_done, BranchKind::CompareZero(Reg::X12));
-        self.emit_cons_cell();
-        self.asm.sub_reg_imm(Reg::X12, Reg::X12, 1);
-        self.asm.branch(cons_loop, BranchKind::Unconditional);
-        self.asm.bind(cons_done);
+        self.emit_split_segment(chain, Reg::X11, Reg::X9);
         self.emit_shadow_pop(2); // the two rooted scratch slots
         self.asm.add_sp_imm(32); // then the scratch itself
     }
 
-    /// `split`(input, ""): each UTF-8 character becomes its own
-    /// one-character list element. Scans left to right, treating any
-    /// byte whose top two bits aren't `10` (a UTF-8 continuation
-    /// byte) as the start of a new character -- the same detection
-    /// `emit_str_char_count`/`emit_str_reverse` already use. Shares
-    /// `emit_split_build_segment_and_push`'s scratch-object
-    /// registers (x6/x8/x9/x10/x11/x12) even though there's no
-    /// delimiter scratch struct here; x6 is simply an unused
-    /// push/pop round-trip in this path (harmless, since nothing
-    /// reads it back).
-    fn emit_str_split_chars(&mut self) {
+    /// `split`(input, ""): each character by itself. Every byte whose top two
+    /// bits are not `10` starts one, as in `emit_count_chars`.
+    fn emit_str_split_chars(&mut self, chain: ChainSlots) {
         // x0 = input. A one-slot machine-stack scratch holds the object as a
         // GC root, so the segment builder can re-derive the payload pointer
         // after each allocation instead of carrying a stale one (see
@@ -7422,7 +7439,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.ldr_imm(Reg::X9, Reg::X0, 0); // input_len
         self.asm.add_reg_imm(Reg::X8, Reg::X0, 8); // input_bytes_base
         self.asm.mov_imm64(Reg::X10, 0); // pos
-        self.asm.mov_imm64(Reg::X12, 0); // char_count
 
         let scan_loop = self.asm.new_label();
         let scan_done = self.asm.new_label();
@@ -7450,27 +7466,16 @@ impl<M: Machine> Emitter<M> {
             .branch(continuation_loop, BranchKind::Unconditional);
 
         self.asm.bind(char_end_found);
-        self.emit_split_build_segment_and_push(Reg::X11, Reg::X10);
+        self.emit_split_segment(chain, Reg::X11, Reg::X10);
         self.asm.branch(scan_loop, BranchKind::Unconditional);
         self.asm.bind(scan_done);
-
-        self.asm.mov_imm64(Reg::X0, 0); // list = nil
-        let cons_loop = self.asm.new_label();
-        let cons_done = self.asm.new_label();
-        self.asm.bind(cons_loop);
-        self.asm
-            .branch(cons_done, BranchKind::CompareZero(Reg::X12));
-        self.emit_cons_cell();
-        self.asm.sub_reg_imm(Reg::X12, Reg::X12, 1);
-        self.asm.branch(cons_loop, BranchKind::Unconditional);
-        self.asm.bind(cons_done);
         self.emit_shadow_pop(1); // the rooted scratch slot
         self.asm.add_sp_imm(16); // then the scratch itself
     }
 
     /// `split`(input, delimiter): dispatches to the empty-delimiter
-    /// (per-character) or non-empty-delimiter path.
-    fn emit_str_split(&mut self) {
+    /// (per-character) or non-empty-delimiter path, which append to `chain`.
+    fn emit_str_split(&mut self, chain: ChainSlots) {
         // x0 = input, x1 = delimiter
         self.asm.push(Reg::X0);
         self.asm.push(Reg::X1);
@@ -7481,12 +7486,12 @@ impl<M: Machine> Emitter<M> {
             .branch(non_empty, BranchKind::CompareNonZero(Reg::X2));
         self.asm.pop(Reg::X1);
         self.asm.pop(Reg::X0);
-        self.emit_str_split_chars();
+        self.emit_str_split_chars(chain);
         self.asm.branch(done, BranchKind::Unconditional);
         self.asm.bind(non_empty);
         self.asm.pop(Reg::X1);
         self.asm.pop(Reg::X0);
-        self.emit_str_split_nonempty_delimiter();
+        self.emit_str_split_nonempty_delimiter(chain);
         self.asm.bind(done);
     }
 
@@ -9575,6 +9580,8 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Str))
             }
             ("split", 2) => {
+                let mark = self.open_temp_roots();
+                let chain = self.open_chain();
                 if self.present_expression(&arguments[0])? != ValueType::Str {
                     return Err(unsupported(span, "split of a non-string"));
                 }
@@ -9584,7 +9591,9 @@ impl<M: Machine> Emitter<M> {
                 }
                 self.asm.mov_reg(Reg::X1, Reg::X0);
                 self.pop_rooted(Reg::X0);
-                self.emit_str_split();
+                self.emit_str_split(chain);
+                self.load_slot(Reg::X0, chain.first);
+                self.close_temp_roots(mark);
                 Ok(Some(ValueType::List(ListElem::Str)))
             }
             ("head", 1) => {

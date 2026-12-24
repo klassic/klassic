@@ -6,8 +6,7 @@ use crate::X64Runtime;
 use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_mark_epoch, emit_permute_young_slots,
-    emit_reassigned_mark_page_wrap, emit_root_filter_byte, emit_scan_budget,
-    emit_young_source_membership,
+    emit_reassigned_mark_page_wrap, emit_scan_budget, emit_young_source_membership,
 };
 use crate::portable_asm::{PortableAsm, Reg as R};
 use std::mem::size_of;
@@ -37,7 +36,7 @@ fn young_from_space_contains_only_bound_pages_of_the_evacuated_epoch() {
     fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         // Leave the tested source beyond the first pages of the half
-        // so the fixture can revisit its granule without rebinding it.
+        // so the fixture can revisit it without rebinding it.
         h.alloc(1, PAGE - HEADER, 2);
         h.alloc(1, PAGE - HEADER, 2);
         h.alloc(1, 16, 0);
@@ -48,15 +47,6 @@ fn young_from_space_contains_only_bound_pages_of_the_evacuated_epoch() {
         h.report("source", |h| {
             h.value(Src::Raw(1));
             emit_young_source_membership(h.g);
-        });
-        h.report("source_filter", |h| {
-            h.value(Src::Raw(1));
-            emit_root_filter_byte(h.g);
-        });
-        h.report("unbound_filter", |h| {
-            h.value(Src::Raw(1));
-            h.g.add_reg_imm32(R::V0, (2 * PAGE) as i32);
-            emit_root_filter_byte(h.g);
         });
         h.report("unbound", |h| {
             h.value(Src::Raw(1));
@@ -73,17 +63,9 @@ fn young_from_space_contains_only_bound_pages_of_the_evacuated_epoch() {
             h.value(Src::Raw(1));
             emit_young_source_membership(h.g);
         });
-        h.report("closed_filter", |h| {
-            h.value(Src::Raw(1));
-            emit_root_filter_byte(h.g);
-        });
         h.pop_root();
         collect(&mut h);
         emit_collection(h.g, &h.l);
-        h.report("reused_filter", |h| {
-            h.value(Src::Raw(1));
-            emit_root_filter_byte(h.g);
-        });
         h.report("reused_source", |h| {
             h.value(Src::Raw(1));
             emit_young_source_membership(h.g);
@@ -94,13 +76,9 @@ fn young_from_space_contains_only_bound_pages_of_the_evacuated_epoch() {
     let output = observe(run_configured(probe, 0, false, true, false));
     let text = output.text();
     assert_eq!(output.get("source"), 1, "{text}");
-    assert_ne!(output.get("source_filter"), 0, "{text}");
-    assert_eq!(output.get("unbound_filter"), 0, "{text}");
     assert_eq!(output.get("unbound"), 0, "{text}");
     assert_eq!(output.get("destination"), 0, "{text}");
     assert_eq!(output.get("retired"), 0, "{text}");
-    assert_eq!(output.get("closed_filter"), 0, "{text}");
-    assert_eq!(output.get("reused_filter"), 0, "{text}");
     assert_eq!(output.get("reused_source"), 0, "{text}");
 }
 

@@ -49,11 +49,6 @@ pages.
 [stall.rs](../../crates/klassic-native/src/gc_codegen/production/stall.rs#L31),
 [uncommit.rs](../../crates/klassic-native/src/gc_codegen/production/uncommit.rs#L124).
 
-The root load barrier selects a map built at startup for the active
-Young and Old from-spaces. Opening and closing only edit the granules of
-the sparse set, at most three per selected page.
-[root_window.rs](../../crates/klassic-native/src/gc_codegen/production/root_window.rs).
-
 ## Bounds still to establish
 
 - Closure accounting bounds units. A wall-clock argument also needs an

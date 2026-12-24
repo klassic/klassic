@@ -31,7 +31,7 @@ pub(super) const SET_COUNT: usize = offset_of!(Runtime, old_reloc_count);
 /// The live bytes one relocation set may hold: a thirty-second of an Old
 /// half, and never less than one candidate page's limit.
 pub(super) fn budget(g: &HeapGeometry) -> i32 {
-    ((g.old_half / 32) as i32).max(MAX_CANDIDATE_BYTES)
+    ((g.old_half / 32).min(super::geometry::MAX_RESERVE) as i32).max(MAX_CANDIDATE_BYTES)
 }
 
 /// `dst = V3 + index * 8 + table`'s entry, loaded. Clobbers only `dst`.
@@ -71,7 +71,7 @@ pub(super) fn member<E: PortableAsm>(
 ) {
     a.mov_reg_reg(entry, off);
     a.sub_reg_imm32(entry, HEAP_PAGE_BYTES as i32);
-    a.cmp_reg_imm32(entry, (g.heap_bytes - HEAP_PAGE_BYTES) as i32);
+    a.cmp_reg_u64(entry, g.heap_bytes - HEAP_PAGE_BYTES);
     a.jcc_label(C::AboveOrEqual, outside);
     a.shr_reg_imm8(entry, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(entry, 3);
@@ -314,7 +314,7 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry, empty: E::TextLa
     a.bind_text_label(fit);
     a.mov_reg_reg(R::V0, R::V2);
     a.add_reg_reg(R::V0, R::V10);
-    a.cmp_reg_imm32(R::V0, g.old_half as i32);
+    a.cmp_reg_u64(R::V0, g.old_half);
     a.jcc_label(C::Above, drop);
     a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::FREE));
     a.add_reg_reg(R::V0, R::V11);

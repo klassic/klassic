@@ -32,6 +32,7 @@ pub(super) fn prepare(
         mutators: mutators.map(|threads| threads.hooks),
         separate_parks: false,
         recommit: !asm.linux,
+        reserves: false,
     };
     let runtime = asm.reserve_cells(1);
     let (labels, data) = production::prepare(asm, options, host, runtime);

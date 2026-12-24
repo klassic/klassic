@@ -152,16 +152,20 @@ the explicit HugeTLB mapping, including the unused prefix and alignment tail.
 The option leaves metadata and collector stacks on their ordinary mappings.
 
 `--gc-hard-max=<bytes>` sizes the direct generational heap of every target
-(ELF, PE and Mach-O) at build time. The default is 1 GiB: two 128 MiB Young
-semispaces and two 384 MiB Old halves. Accepted values run from 33554432
-(32 MiB) to 2147483648 (2 GiB); others are build errors. A Young semispace
+(ELF, PE and Mach-O) at build time. The default is 4 GiB: two 128 MiB Young
+semispaces and two 1918 MiB Old halves. On Windows, with `--gc-pre-touch` and
+with huge pages, where the whole heap counts from the start, it is 1 GiB with
+Old halves of 384 MiB. Accepted values run from 33554432 (32 MiB) to
+17179869184 (16 GiB); others are build errors. A Young semispace
 is the largest power of two up to a sixth of the value, capped at 128 MiB,
 and the Old halves take the rest in 2 MiB steps, so the heap never exceeds
-the hard max (`production/geometry.rs`). At 2 GiB the Old halves are 894
-MiB, which keeps every heap offset below 2^31. The page tables, bitmaps,
-remembered sets and work stacks are sized from the same geometry. Windows
-commits the heap and its metadata at startup, so a large hard max needs
-that much commit charge there.
+the hard max (`production/geometry.rs`). The page tables, bitmaps,
+remembered sets and work stacks are sized from the same geometry, the
+remembered sets and the Old mark stack for the worst case: every word of an
+Old half. Linux and macOS back all of it only where it is used. Windows
+commits the heap and most metadata at startup, so a large hard max needs
+that much commit charge there, and the sets and the stack as they grow
+(`production/on_demand.rs`).
 
 Direct builds on every target also take the other heap bounds
 (`production/bounds.rs`, `production/uncommit.rs`):

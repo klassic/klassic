@@ -412,7 +412,7 @@ pub(crate) struct StoreFast {
     /// Record offset of `TH_FIELD_COLOR` (the null-slot path).
     pub(crate) field_color: i32,
     pub(crate) threads: i32,
-    pub(crate) heap_end: i32,
+    pub(crate) heap_pages: i32,
     pub(crate) field_store: TextLabel,
     /// `--gc-verify`: `field_store_check`, called on every hit.
     pub(crate) check: Option<TextLabel>,
@@ -952,10 +952,10 @@ impl Assembler {
                 gc_abi::HEAP_PAGE_BYTES as i32 + size_of::<gc_abi::ObjectHeader>() as i32,
             );
             asm.jcc_label(Condition::Below, miss);
-            asm.cmp_reg_imm32(Reg::Rcx, fast.heap_end);
-            asm.jcc_label(Condition::AboveOrEqual, miss);
             asm.shr_reg_imm8(Reg::Rcx, gc_abi::HEAP_PAGE_SHIFT);
             asm.sub_reg_imm8(Reg::Rcx, 1);
+            asm.cmp_reg_imm32(Reg::Rcx, fast.heap_pages);
+            asm.jcc_label(Condition::AboveOrEqual, miss);
             asm.shl_reg_imm8(Reg::Rcx, 3);
             if in_register {
                 asm.load_ptr_disp32(Reg::Rdx, RECORD, page_metadata);

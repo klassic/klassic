@@ -1,7 +1,7 @@
 //! G07: double-buffered remembered sets for `--gc=generational`.
 //!
 //! An Old field that holds a Young payload address is recorded as a
-//! heap-relative slot offset tagged with the low 32 bits of its publication
+//! heap-relative slot number tagged with the low 32 bits of its publication
 //! epoch. Two arrays of `REMSET_ENTRIES` words exist; `remset_base`
 //! names the *current* one. Mutators (`field_store`) and the relocation
 //! scan (promoted objects whose children stay Young) append to the current
@@ -41,12 +41,14 @@ use super::{
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
-/// Sum of the two arrays' offsets: `other = sum - current`. A heap offset
-/// fits an entry's low 32 bits (`HeapGeometry::check`).
+/// Sum of the two arrays' offsets: `other = sum - current`.
 fn sum(g: &HeapGeometry) -> u64 {
     g.layout.remset + g.layout.remset2
 }
+/// An entry's low bits name the slot by its heap offset in words, so 32 of
+/// them reach 32 GiB.
 pub(super) const ENTRY_OFFSET_BITS: u8 = 32;
+const SLOT_SHIFT: u8 = 3;
 
 pub(super) const SCAN_END: usize = offset_of!(Runtime, remset_scan_end);
 const HELPER_INFLIGHT: usize = offset_of!(Runtime, remset_helper_inflight);
@@ -213,8 +215,7 @@ fn forget<E: PortableAsm>(a: &mut E, g: &HeapGeometry, slot: R) {
 /// so a loop that keeps storing Young values into Old slots cannot grow the
 /// set. `scratch` must be V1; clobbers V0 and `scratch`/`index`; preserves
 /// the rest. With a worker both threads append, so the entry is reserved by
-/// a CAS on the length. More distinct slots than `remset_entries` is the
-/// honest metadata out-of-memory exit (`l.remset_full`).
+/// a CAS on the length. A set has room for every slot of an Old half.
 pub(super) fn remember<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -234,8 +235,8 @@ pub(super) fn remember<E: PortableAsm>(
     a.jcc_label(C::NotEqual, skip);
     if l.worker.is_none() {
         a.load_ptr_disp32(index, R::V3, d(RT_REMSET_LEN));
-        a.cmp_reg_imm32(index, g.remset_entries as i32);
-        a.jcc_label(C::AboveOrEqual, l.remset_full);
+        a.cmp_reg_u64(index, g.remset_entries);
+        a.jcc_label(C::AboveOrEqual, l.fail);
         a.mov_reg_reg(scratch, index);
         a.add_reg_imm32(scratch, 1);
         a.store_ptr_disp32(R::V3, d(RT_REMSET_LEN), scratch);
@@ -245,8 +246,8 @@ pub(super) fn remember<E: PortableAsm>(
         a.add_reg_imm32(scratch, d(RT_REMSET_LEN));
         a.bind_text_label(retry);
         a.load_ptr_disp32(R::V0, scratch, 0);
-        a.cmp_reg_imm32(R::V0, g.remset_entries as i32);
-        a.jcc_label(C::AboveOrEqual, l.remset_full);
+        a.cmp_reg_u64(R::V0, g.remset_entries);
+        a.jcc_label(C::AboveOrEqual, l.fail);
         a.mov_reg_reg(index, R::V0);
         a.add_reg_imm32(index, 1);
         a.atomic_compare_exchange(scratch, index);
@@ -254,6 +255,7 @@ pub(super) fn remember<E: PortableAsm>(
         a.cmp_reg_reg(R::V0, index);
         a.jcc_label(C::NotEqual, retry);
     }
+    super::on_demand::ensure(a, l, super::on_demand::Array::Remembered, index);
     a.shl_reg_imm8(index, 3);
     a.add_reg_reg(index, R::V3);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_BASE));
@@ -261,6 +263,7 @@ pub(super) fn remember<E: PortableAsm>(
     a.mov_reg_reg(R::V10, field);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V10, R::V0);
+    a.shr_reg_imm8(R::V10, SLOT_SHIFT);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_EPOCH));
     a.shl_reg_imm8(R::V0, ENTRY_OFFSET_BITS);
     a.or_reg_reg(R::V10, R::V0);
@@ -275,7 +278,7 @@ pub(super) fn remember<E: PortableAsm>(
 /// V1 is scratch. A flip advances the epoch only after publishing all slots.
 pub(super) fn decode_entry<E: PortableAsm>(a: &mut E) {
     a.shl_reg_imm8(R::V0, ENTRY_OFFSET_BITS);
-    a.shr_reg_imm8(R::V0, ENTRY_OFFSET_BITS);
+    a.shr_reg_imm8(R::V0, ENTRY_OFFSET_BITS - SLOT_SHIFT);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V0, R::V1);
 }

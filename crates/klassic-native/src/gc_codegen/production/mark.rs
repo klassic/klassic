@@ -302,7 +302,7 @@ pub(super) fn latch_old_pressure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLa
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_imm32(R::V1, super::imm(headroom_watermark));
+    a.cmp_reg_u64(R::V1, headroom_watermark);
     a.jcc_label(C::Below, done);
     a.bind_text_label(check_interval);
     a.load_ptr_disp32(R::V1, R::V3, d(RT_COLLECTIONS));
@@ -353,9 +353,20 @@ fn record_start_pressure<E: PortableAsm>(a: &mut E, g: &HeapGeometry, timing: bo
     super::store_rt_imm(a, OLD_START_PENDING, 0);
     bump(a, OLD_PRESSURE_STARTS, R::V0);
     a.bind_text_label(watermark);
+    // The headroom is an eighth of the space in use, and at least the step:
+    // a trace costs in proportion to what is live.
+    let step = a.create_text_label();
+    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    a.sub_reg_reg(R::V2, R::V1);
+    a.shr_reg_imm8(R::V2, 3);
+    a.cmp_reg_u64(R::V2, g.old_trigger_step);
+    a.jcc_label(C::AboveOrEqual, step);
+    a.mov_imm64(R::V2, g.old_trigger_step);
+    a.bind_text_label(step);
     old_usage(a, R::V0, R::V1);
-    a.add_reg_imm32(R::V0, super::imm(g.old_trigger_step));
-    a.cmp_reg_imm32(R::V0, super::imm(g.old_trigger));
+    a.add_reg_reg(R::V0, R::V2);
+    a.cmp_reg_u64(R::V0, g.old_trigger);
     a.jcc_label(C::AboveOrEqual, store);
     a.mov_imm64(R::V0, g.old_trigger);
     a.bind_text_label(store);
@@ -605,9 +616,10 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, lan
     a.load_ptr_disp32(R::V7, R::V3, d(lane.old_stack_len));
     a.mov_reg_reg(R::V0, R::V6);
     a.add_reg_reg(R::V0, R::V7);
-    a.cmp_reg_imm32(R::V0, lane.stack_entries(g) as i32);
+    a.cmp_reg_u64(R::V0, lane.stack_entries(g));
     a.jcc_label(C::AboveOrEqual, l.fail);
     if lane.ignores_young {
+        super::on_demand::ensure(a, l, super::on_demand::Array::OldMarks, R::V7);
         push_object(a, g, lane, R::V7, lane.old_stack_len);
     } else if lane.ignores_old {
         push_object(a, g, lane, R::V6, lane.young_stack_len);

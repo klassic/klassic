@@ -497,16 +497,6 @@ pub(crate) fn emit_permute_young_slots<E: PortableAsm>(a: &mut E, cross_halves: 
     }
 }
 
-/// V0 is a raw address. Return the inline root filter byte for it.
-pub(crate) fn emit_root_filter_byte<E: PortableAsm>(a: &mut E) {
-    a.shr_reg_imm8(R::V0, 16);
-    a.and_reg_imm32(R::V0, 0xffff);
-    a.load_ptr_disp32(R::V1, R::V3, super::root_window::active_offset());
-    a.add_reg_reg(R::V0, R::V1);
-    a.load_ptr_disp32(R::V0, R::V0, 0);
-    a.and_reg_imm32(R::V0, 0xff);
-}
-
 pub(crate) fn emit_tenuring_collection<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
     super::store_rt_imm(a, super::collect::TENURE_YOUNG, 1);
     emit_collection(a, l);

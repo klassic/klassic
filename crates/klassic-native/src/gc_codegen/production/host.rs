@@ -20,6 +20,8 @@ pub(crate) struct Host<T> {
     pub separate_parks: bool,
     /// Released pages must be committed again before use (not on Linux).
     pub recommit: bool,
+    /// Memory can be reserved and is committed separately (Windows).
+    pub reserves: bool,
 }
 
 /// Create every label and diagnostic for one program. `runtime` is the
@@ -69,6 +71,9 @@ pub(crate) fn prepare<E: PortableAsm>(
     if options.geometry.uncommit.is_some() {
         labels.uncommit = Some(UncommitLabels::new(|| a.create_text_label(), host.recommit));
     }
+    if host.reserves {
+        labels.commit = Some(CommitLabels::new(|| a.create_text_label()));
+    }
     let data = Data {
         runtime,
         fail_text: a.const_bytes(FAIL_TEXT),
@@ -77,7 +82,6 @@ pub(crate) fn prepare<E: PortableAsm>(
         oom_text: a.const_bytes(OOM_TEXT),
         too_large_text: a.const_bytes(TOO_LARGE_TEXT),
         old_full_text: a.const_bytes(OLD_FULL_TEXT),
-        remset_full_text: a.const_bytes(REMSET_FULL_TEXT),
         recommit_text: labels
             .uncommit
             .and_then(|uncommit| uncommit.recommit)

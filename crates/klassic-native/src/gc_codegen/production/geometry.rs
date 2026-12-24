@@ -9,7 +9,7 @@
 //!
 //! Supported range and rounding (`HeapGeometry::new`):
 //! - the hard max is between `MIN_HARD_MAX` (32 MiB) and `MAX_HARD_MAX`
-//!   (2 GiB) inclusive; other values are a build error;
+//!   (16 GiB) inclusive; other values are a build error;
 //! - a Young semispace is the largest power of two not above a sixth of the
 //!   hard max, capped at `MAX_YOUNG_SEMI` (128 MiB): the per-page forward
 //!   cells and mark records then keep the metadata mapping inside a
@@ -17,41 +17,48 @@
 //! - an Old half takes the rest, rounded down to `OLD_GRANULE` (2 MiB), and
 //!   is never smaller than two Young semispaces, so a Young collection can
 //!   always promote one;
-//! - the whole heap, with the reserved page 0, stays below 2^31 bytes, so
-//!   every heap offset is a positive imm32 and fits the 32-bit offset of a
-//!   remembered-set entry. At 2 GiB the Old halves are trimmed to fit.
+//! - the metadata up to `Layout::marks` stays below 2^31 bytes, so the
+//!   emitted code reaches it with a disp32. A heap offset may
+//!   need more bits than an immediate has (`PortableAsm::cmp_reg_u64`).
 //!
-//! The used heap (two Young semispaces plus two Old halves) is therefore at
-//! most the hard max, and equal to it whenever the hard max is 6 x 2^k MiB
-//! or a power of two from 32 MiB to 1 GiB.
+//! The used heap (two Young semispaces plus two Old halves) is at most the
+//! hard max, and equal to it whenever the hard max is 6 x 2^k MiB or a power
+//! of two from 32 MiB on.
 //!
 //! The last `reserve_bytes` of each Old half are the relocation reserve
 //! (step 3.5, `reserve.rs`): a thirty-second of the half rounded up to whole
-//! heap pages, and never less than two pages, so it holds the largest
-//! relocation set (`reloc_set::budget`). Mutator allocation in Old and the
+//! heap pages, never less than two pages and never more than `MAX_RESERVE`,
+//! so it holds the largest relocation set (`reloc_set::budget`). Mutator allocation in Old and the
 //! Young flip's promotion reservation stop at `old_capacity`; only
 //! relocation copies use the reserve. 32 MiB: 384 KiB of a 12 MiB half;
-//! 192 MiB: 2 MiB of 64 MiB; 2 GiB: about 28 MiB of 894 MiB.
+//! 192 MiB: 2 MiB of 64 MiB; 1 GiB: 12 MiB of 384 MiB.
 use super::*;
 
-/// The heap a build uses without `--gc-hard-max`: two Young semispaces of
-/// 128 MiB and two Old halves of 384 MiB. Linux and macOS back a page only
-/// once it is used, so a small program stays small.
+/// The heap a build uses without `--gc-hard-max` where the whole of it counts
+/// from the start (Windows, `--gc-pre-touch`, huge pages): two Young
+/// semispaces of 128 MiB and two Old halves of 384 MiB.
 #[cfg(not(test))]
 pub(crate) const DEFAULT_HARD_MAX: u64 = 1 << 30;
+/// The same where the system backs a page once it is used, so that a small
+/// program stays small: the Old halves have 1920 MiB each.
+#[cfg(not(test))]
+pub(super) const DEFAULT_LAZY_HARD_MAX: u64 = 4 << 30;
 /// The unit tests count pages and cycles on a heap that fills quickly.
 #[cfg(test)]
 pub(crate) const DEFAULT_HARD_MAX: u64 = 192 << 20;
+#[cfg(test)]
+pub(super) const DEFAULT_LAZY_HARD_MAX: u64 = DEFAULT_HARD_MAX;
 pub(crate) const MIN_HARD_MAX: u64 = 32 << 20;
-pub(crate) const MAX_HARD_MAX: u64 = 2 << 30;
+pub(crate) const MAX_HARD_MAX: u64 = 16 << 30;
 const MAX_YOUNG_SEMI: u64 = 128 << 20;
 const OLD_GRANULE: u64 = 2 << 20;
+pub(super) const MAX_RESERVE: u64 = 32 << 20;
+/// The first trace of Old starts once this much of it is in use, however
+/// large the heap: a program that needs little should not grow to its limit.
+const MAX_OLD_TRIGGER: u64 = 96 << 20;
 /// Largest heap-page array kept in the runtime block. A larger heap
 /// places those arrays in the metadata mapping instead (`Layout::spill`).
 pub(super) const RUNTIME_HEAP_PAGES: u64 = 1536;
-/// The remembered sets hold at least this many entries each, and one per
-/// 128 bytes of Old beyond that (the default heap's ratio).
-const MIN_REMSET_ENTRIES: u64 = 1 << 20;
 
 /// The heap layout of one build. Offsets are heap offsets (page 0 is never
 /// a page) unless they say otherwise.
@@ -76,7 +83,9 @@ pub(crate) struct HeapGeometry {
     /// Old pages, both halves (one mark summary per page).
     pub(super) old_pages: u64,
     pub(crate) heap_bytes: u64,
-    /// Capacity of each of the two remembered sets (current/previous).
+    /// Capacity of each of the two remembered sets (current/previous): one
+    /// entry per word of an Old half, as every slot can refer to Young.
+    /// Only the part in use takes memory.
     pub(super) remset_entries: u64,
     /// Remembered-slot bitmap: one bit per 8-byte heap word.
     pub(super) rbits_words: u64,
@@ -88,6 +97,9 @@ pub(crate) struct HeapGeometry {
     /// each Young object once per trace, and the smallest object (header
     /// plus the minimum payload) takes 32 bytes of a Young semispace.
     pub(super) ystack_entries: u64,
+    /// The Old lane's work stack: the same bound for an Old half. Only the
+    /// part in use takes memory.
+    pub(super) mstack_entries: u64,
     /// Concurrent marking starts once this many Young pages are in use.
     pub(super) mark_trigger_pages: u64,
     /// The adaptive Young trigger rises no higher than this
@@ -163,8 +175,8 @@ pub(super) struct Layout {
     pub(super) pause_samples: u64,
     pub(super) park_samples: u64,
     pub(super) cycle_events: u64,
-    /// The root load barrier's bad-granule table (`root_window.rs`).
-    pub(super) root_bad: u64,
+    /// End of the part of a fixed size; the arrays of `on_demand.rs` follow.
+    pub(super) near: u64,
     pub(super) total: u64,
 }
 
@@ -186,12 +198,11 @@ impl HeapGeometry {
         if !(MIN_HARD_MAX..=MAX_HARD_MAX).contains(&requested) {
             return Err(format!(
                 "--gc-hard-max={hard_max} is outside the range a direct generational heap supports: \
-                 {MIN_HARD_MAX} (32 MiB) to {MAX_HARD_MAX} (2 GiB) bytes"
+                 {MIN_HARD_MAX} (32 MiB) to {MAX_HARD_MAX} (16 GiB) bytes"
             ));
         }
-        let budget = requested.min((1 << 31) - HEAP_PAGE_BYTES - 1);
         let young_semi_bytes = prev_power_of_two(requested / 6).min(MAX_YOUNG_SEMI);
-        let old_half = ((budget - 2 * young_semi_bytes) / 2) / OLD_GRANULE * OLD_GRANULE;
+        let old_half = ((requested - 2 * young_semi_bytes) / 2) / OLD_GRANULE * OLD_GRANULE;
         let mut geometry = Self::from_halves(young_semi_bytes, old_half);
         geometry.hard_max = requested;
         geometry.check()?;
@@ -205,7 +216,10 @@ impl HeapGeometry {
         let old_bytes = 2 * old_half;
         let heap_bytes = young_end + old_bytes;
         let old_pages = old_bytes / HEAP_PAGE_BYTES;
-        let reserve_bytes = round_up((old_half / 32).max(2 * HEAP_PAGE_BYTES), HEAP_PAGE_BYTES);
+        let reserve_bytes = round_up(
+            (old_half / 32).clamp(2 * HEAP_PAGE_BYTES, MAX_RESERVE),
+            HEAP_PAGE_BYTES,
+        );
         let mut geometry = Self {
             pages,
             half,
@@ -217,15 +231,16 @@ impl HeapGeometry {
             old_capacity: old_half - reserve_bytes,
             old_pages,
             heap_bytes,
-            remset_entries: (old_bytes / 128).max(MIN_REMSET_ENTRIES),
+            remset_entries: old_half / 8,
             rbits_words: heap_bytes / 8 / 64,
             object_start_words: heap_bytes / 16 / 64,
             mark_words: heap_bytes >> mark_bits::WORD_SHIFT,
             ystack_entries: young_semi_bytes / 32,
+            mstack_entries: old_half / 32,
             mark_trigger_pages: half / 4,
             mark_trigger_cap: half / 2,
-            old_trigger: old_half / 4,
-            old_trigger_step: old_half / 8,
+            old_trigger: (old_half / 4).min(MAX_OLD_TRIGGER),
+            old_trigger_step: (old_half / 8).min(MAX_OLD_TRIGGER / 2),
             hard_max: 0,
             soft_max: 0,
             live_limit: 0,
@@ -263,18 +278,14 @@ impl HeapGeometry {
                 "an Old half is a whole number of 2 MiB granules",
             ),
             (
-                self.heap_bytes < 1 << 31,
-                "heap offsets fit a positive imm32",
-            ),
-            (
-                self.heap_bytes <= u32::MAX as u64,
-                "a remembered entry holds a 32-bit heap offset",
+                self.heap_bytes / 8 <= u32::MAX as u64,
+                "a remembered entry holds a 32-bit slot number",
             ),
             (
                 self.heap_bytes.is_multiple_of(4096),
                 "the heap is page aligned",
             ),
-            (l.total < i32::MAX as u64, "metadata offsets fit disp32"),
+            (l.marks < i32::MAX as u64, "metadata offsets fit disp32"),
             (
                 l.pages >= size_of::<Runtime>() as u64,
                 "the runtime block fits",
@@ -284,7 +295,7 @@ impl HeapGeometry {
                 "metadata regions are ordered",
             ),
             (
-                l.cells < l.marks && l.marks < l.roots && l.roots < l.total,
+                l.cells < l.roots && l.roots < l.marks && l.marks < l.near,
                 "metadata regions are ordered",
             ),
             (
@@ -308,6 +319,11 @@ impl HeapGeometry {
     /// tests a value against this range.
     pub(crate) fn young_payloads(&self) -> std::ops::Range<i32> {
         fields::YOUNG_LOW..self.young_end as i32
+    }
+
+    /// Heap pages that hold payloads: all but the reserved first one.
+    pub(crate) fn payload_pages(&self) -> u32 {
+        (self.heap_bytes / HEAP_PAGE_BYTES - 1) as u32
     }
 
     /// The Old bytes allocation and promotion reservations may use.
@@ -363,7 +379,7 @@ impl Layout {
         pause_samples: 0,
         park_samples: 0,
         cycle_events: 0,
-        root_bad: 0,
+        near: 0,
         total: 0,
     };
 }
@@ -375,20 +391,16 @@ fn layout(g: &HeapGeometry) -> Layout {
     let starts = young_slots + g.pages * 8;
     let tables = starts + g.pages * STARTS_WORDS * 8;
     let cells = round_up(tables + g.pages * size_of::<ForwardTable>() as u64, 64);
-    let marks = cells + g.pages * CELLS_PER_PAGE * size_of::<ForwardCell>() as u64;
     let roots = round_up(
-        marks + g.pages * CELLS_PER_PAGE * size_of::<MarkRecord>() as u64,
+        cells + g.pages * CELLS_PER_PAGE * size_of::<ForwardCell>() as u64,
         64,
     );
     let roots_bytes = size_of::<RootStorage>() as u64
         + ROOT_CELLS * size_of::<RootCell>() as u64
         + JOURNAL_ENTRIES * size_of::<RootChange>() as u64;
-    let remset = round_up(roots + roots_bytes, 64);
-    let remset2 = round_up(remset + g.remset_entries * 8, 64);
-    let rbits = round_up(remset2 + g.remset_entries * 8, 64);
+    let rbits = round_up(roots + roots_bytes, 64);
     let mbits = round_up(rbits + g.rbits_words * 8, 64);
-    let mstack = round_up(mbits + g.mark_words * 8, 64);
-    let ystack = round_up(mstack + MSTACK_ENTRIES * 8, 64);
+    let ystack = round_up(mbits + g.mark_words * 8, 64);
     let old_mark_pages = round_up(ystack + g.ystack_entries * 8, 64);
     let old_mark_span_ends = old_mark_pages + heap_pages * 8;
     let old_discards = old_mark_span_ends + heap_pages * 8;
@@ -428,18 +440,27 @@ fn layout(g: &HeapGeometry) -> Layout {
         RUNTIME_HEAP_PAGES,
         offset_of!(Runtime, remset_page_moved),
     );
-    // The root load barrier's table is always mapped; the pause samples
-    // after it only with `--gc-pause-samples` (`startup.rs`).
     let page_generations = round_up(spill, 8);
     let young_page_epochs = page_generations + heap_pages * 8;
-    let root_bad = round_up(young_page_epochs + heap_pages * 8, 4096);
-    let pause_samples = root_bad + super::root_window::TABLE_BYTES;
+    let pause_samples = round_up(young_page_epochs + heap_pages * 8, 4096);
     let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
     let cycle_events = round_up(
         park_samples + PARK_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
         4096,
     );
-    let total = cycle_events + super::cycle_log::CAPACITY * super::cycle_log::BYTES;
+    // Last, as only its start has to be in reach.
+    let marks = round_up(
+        cycle_events + super::cycle_log::CAPACITY * super::cycle_log::BYTES,
+        4096,
+    );
+    let near = round_up(
+        marks + g.pages * CELLS_PER_PAGE * size_of::<MarkRecord>() as u64,
+        4096,
+    );
+    let remset = near;
+    let remset2 = round_up(remset + g.remset_entries * 8, 4096);
+    let mstack = round_up(remset2 + g.remset_entries * 8, 4096);
+    let total = round_up(mstack + g.mstack_entries * 8, 4096);
     Layout {
         pages,
         young_slots,
@@ -475,7 +496,7 @@ fn layout(g: &HeapGeometry) -> Layout {
         pause_samples,
         park_samples,
         cycle_events,
-        root_bad,
+        near,
         total,
     }
 }
@@ -496,7 +517,7 @@ mod tests {
         assert_eq!(g.reserve_bytes, 2 * MIB);
         assert_eq!(g.old_capacity, 62 * MIB);
         assert_eq!(g.heap_bytes, 192 * MIB + HEAP_PAGE_BYTES);
-        assert_eq!(g.remset_entries, 1 << 20);
+        assert_eq!(g.remset_entries, g.old_half / 8);
         assert_eq!(g.mark_trigger_pages, 64);
         // The per-page arrays stay in the runtime block.
         assert_eq!(g.layout.young_scan_top, offset_of!(Runtime, young_scan_top));
@@ -510,15 +531,11 @@ mod tests {
             round_up(g.layout.verify_starts + g.object_start_words * 8, 8)
         );
         assert_eq!(
-            g.layout.root_bad,
+            g.layout.pause_samples,
             round_up(
                 g.layout.young_page_epochs + (g.pages + g.old_pages) * 8,
                 4096
             )
-        );
-        assert_eq!(
-            g.layout.pause_samples,
-            g.layout.root_bad + super::super::root_window::TABLE_BYTES
         );
     }
 
@@ -529,12 +546,12 @@ mod tests {
             (256 * MIB, 32 * MIB, 96 * MIB),
             (1 << 30, 128 * MIB, 384 * MIB),
             (100 * MIB, 16 * MIB, 34 * MIB),
-            (2 << 30, 128 * MIB, 894 * MIB),
+            (2 << 30, 128 * MIB, 896 * MIB),
+            (16 << 30, 128 * MIB, 8064 * MIB),
         ] {
             let g = HeapGeometry::new(hard_max).unwrap();
             assert_eq!((g.young_semi_bytes, g.old_half), (young_semi, old_half));
             assert!(g.heap_bytes - HEAP_PAGE_BYTES <= hard_max, "{hard_max}");
-            assert!(g.heap_bytes < 1 << 31);
         }
     }
 
@@ -545,6 +562,7 @@ mod tests {
             (DEFAULT_HARD_MAX, 2 * MIB),
             (256 * MIB, 3 * MIB),
             (2 << 30, 28 * MIB),
+            (16 << 30, 32 * MIB),
         ] {
             let g = HeapGeometry::new(hard_max).unwrap();
             assert_eq!(g.reserve_bytes, reserve, "{hard_max}");
@@ -559,8 +577,8 @@ mod tests {
         let mut hard_max = MIN_HARD_MAX;
         while hard_max <= MAX_HARD_MAX {
             let g = HeapGeometry::new(hard_max).unwrap();
-            assert!(g.layout.total < i32::MAX as u64, "{hard_max}");
-            hard_max += 7 * MIB;
+            assert!(g.layout.marks < i32::MAX as u64, "{hard_max}");
+            hard_max += 37 * MIB;
         }
         let g = HeapGeometry::new(MAX_HARD_MAX).unwrap();
         assert!(g.layout.young_scan_top as u64 > g.layout.verify_starts);
