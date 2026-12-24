@@ -4,6 +4,7 @@
 private def guiMake(id: Int): Widget = {
   guiMuted += 1
   backendMake(id)
+  guiLeaveFiles(id)
   guiRefresh(id)
   guiMuted -= 1
   guiStain(id)
@@ -782,6 +783,51 @@ def onResize(widget: Widget, handler: (Int, Int) => Unit): Unit = {
     if(window) backendInner(id, false) else guiInts[id][pH]
   ))
 }
+
+// What was dropped and whose handlers have not run.
+private val guiDropped: Array<List<String>> = Array#empty()
+
+// Call `handler` with the paths of the files that the user drags from another
+// program and drops anywhere on a window.
+def onFilesDropped(window: Widget, handler: (List<String>) => Unit): Unit = {
+  val id = guiCheckKind(window, guiWindowKind, "a window")
+  guiOn(id, aFiles, () => {
+    val paths = guiDropped[0]
+    mutable at = 1
+    while(at < guiDropped.size()) {
+      guiDropped[at - 1] = guiDropped[at]
+      at += 1
+    }
+    guiDropped.pop()
+    handler(paths)
+  })
+  if(guiInts[id][pMany] == 0) {
+    guiInts[id][pMany] = 1
+    backendTakeFiles(id)
+    mutable at = id + 1
+    while(at < guiInts.size()) {
+      if(guiAlive(at) && guiOwner(at) == id) {
+        guiLeaveFiles(at)
+      }
+      at += 1
+    }
+  }
+}
+
+// A field of the system would take a dropped file as a text, its path. In a
+// window that wants files it leaves them to the window.
+private def guiLeaveFiles(id: Int): Unit = if(guiInts[guiOwner(id)][pMany] == 1 && (guiKind(id) == guiTextFieldKind || guiKind(id) == guiTextAreaKind || guiKind(id) == guiNumberKind)) {
+  backendLeaveFiles(id)
+}
+
+private def guiFilesFell(id: Int, paths: List<String>): Unit = if(guiInts[id][pMany] == 1 && size(paths) > 0) {
+  guiDropped.push(paths)
+  guiRaise(id, aFiles)
+}
+
+// What the user would do: drop files on a window. The handler runs at the next
+// `step` or in `run`.
+def dropFiles(window: Widget, paths: List<String>): Unit = guiFilesFell(guiCheckKind(window, guiWindowKind, "a window"), paths)
 
 private def guiForget(id: Int): Unit = {
   val kids = Array#fromList(Array#toList(guiKids[id]))

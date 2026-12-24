@@ -14,6 +14,11 @@ private val guiMarks: Array<Array<Int>> = Array#empty()
 private val guiUnder: Array<Array<Int>> = Array#empty()
 private val guiTitles: Array<Array<String>> = Array#empty()
 private val guiOpened: Array<Array<Int>> = Array#empty()
+// The icons before the texts: for each row its columns, each with a name and a
+// color, and for each node of a tree one of them; the columns that have any,
+// whose texts all begin behind the room for one.
+private val guiSigns: Array<Array<Array<(String, Int)>>> = Array#empty()
+private val guiIconed: Array<Array<Boolean>> = Array#empty()
 
 private def guiDataRoom(id: Int): Unit = while(guiRows.size() <= id) {
   guiRows.push(Array#empty())
@@ -25,6 +30,8 @@ private def guiDataRoom(id: Int): Unit = while(guiRows.size() <= id) {
   guiUnder.push(Array#empty())
   guiTitles.push(Array#empty())
   guiOpened.push(Array#empty())
+  guiSigns.push(Array#empty())
+  guiIconed.push(Array#empty())
 }
 
 private def guiForgetData(id: Int): Unit = if(id < guiRows.size()) {
@@ -34,6 +41,12 @@ private def guiForgetData(id: Int): Unit = if(id < guiRows.size()) {
   guiUnder[id] = Array#empty()
   guiTitles[id] = Array#empty()
   guiOpened[id] = Array#empty()
+  guiForgetSigns(id)
+}
+
+private def guiForgetSigns(id: Int): Unit = {
+  guiSigns[id] = Array#empty()
+  guiIconed[id] = Array#empty()
 }
 
 private def guiEmpty(numbers: Array<Int>): Unit = while(numbers.size() > 0) {
@@ -65,13 +78,58 @@ private def guiCell(id: Int, line: Int, column: Int): String = if(line < 0 || li
   if(row < guiRows[id].size() && column < guiRows[id][row].size()) guiRows[id][row][column] else ""
 }
 
+// The icon before that text, or "" and -1.
+private def guiCellSign(id: Int, line: Int, column: Int): (String, Int) = if(line < 0 || line >= guiOrder[id].size()) ("", -1) else guiSignOf(id, guiOrder[id][line], column)
+
+private def guiSignOf(id: Int, row: Int, column: Int): (String, Int) = if(row < guiSigns[id].size() && column < guiSigns[id][row].size()) guiSigns[id][row][column] else ("", -1)
+
+// Whether the texts of a column leave room for an icon.
+private def guiHasSigns(id: Int, column: Int): Boolean = column < guiIconed[id].size() && guiIconed[id][column]
+
+// How large an icon is and how much room it takes.
+private val guiSignSize = 18
+private val guiSignRoom = 26
+
+// The color of an icon, which is that of quiet texts unless it has its own.
+private def guiSignInk(id: Int, color: Int): Int = if(guiInts[id][pEnabled] == 0) guiToneOf(toneFaint) else guiShade(color, guiToneOf(toneMuted))
+
+// A sign that names a file is a picture, not an icon of this library.
+private def guiIsFile(sign: String): Boolean = contains(sign, ".") || contains(sign, "/")
+
+// Set an icon, and answer whether its column had none before.
+private def guiPutSign(id: Int, row: Int, column: Int, sign: String, color: String): Boolean = {
+  if(guiIsFile(sign)) {
+    guiPictureSize(sign, 0, 0)
+    ()
+  } else if(sign != "") {
+    guiIconPlace(sign)
+    ()
+  }
+  val rgb = if(color == "") -1 else guiRgb(color)
+  while(guiSigns[id].size() <= row) {
+    guiSigns[id].push(Array#empty())
+  }
+  while(guiSigns[id][row].size() <= column) {
+    guiSigns[id][row].push(("", -1))
+  }
+  guiSigns[id][row][column] = (sign, rgb)
+  while(guiIconed[id].size() <= column) {
+    guiIconed[id].push(false)
+  }
+  val first = sign != "" && !guiIconed[id][column]
+  if(first) {
+    guiIconed[id][column] = true
+  }
+  first
+}
+
 private def guiIsChosen(id: Int, line: Int): Boolean = line >= 0 && line < guiOrder[id].size() && guiContains(guiMarks[id], guiOrder[id][line])
 
 // The line row `row` is shown in, or -1.
 private def guiLineOf(id: Int, row: Int): Int = {
   guiTidy()
   val order = guiOrder[id]
-  mutable at = 0
+  mutable at = if(row >= 0 && row < order.size() && order[row] == row) row else 0
   while(at < order.size() && order[at] != row) {
     at += 1
   }
@@ -131,6 +189,7 @@ private def guiFillItems(id: Int, items: List<String>): Unit = {
     rows.push(Array#new(1, item))
   }
   guiRows[id] = rows
+  guiForgetSigns(id)
   guiArrange(id)
 }
 
@@ -269,6 +328,7 @@ def setRows(table: Widget, rows: List<List<String>>): Unit = {
     all.push(Array#fromList(cells))
   }
   guiRows[id] = all
+  guiForgetSigns(id)
   guiEmpty(guiMarks[id])
   guiInts[id][pValue] = -1
   guiRowsChanged(id)
@@ -293,6 +353,15 @@ def removeRow(table: Widget, row: Int): Unit = {
     at += 1
   }
   rows.pop()
+  val signs = guiSigns[id]
+  if(row < signs.size()) {
+    at = row
+    while(at < signs.size() - 1) {
+      signs[at] = signs[at + 1]
+      at += 1
+    }
+    signs.pop()
+  }
   val marks = guiMarks[id]
   guiTakeOut(marks, row)
   at = 0
@@ -324,6 +393,25 @@ def setCell(table: Widget, row: Int, column: Int, text: String): Unit = {
   }
   cells[column] = text
   if(guiInts[id][pSortColumn] == column) {
+    guiRowsChanged(id)
+  } else if(!guiContains(guiUntidy, id)) {
+    backendRow(id, guiLineOf(id, row))
+  }
+}
+
+// Put an icon before the text of a list box's line or of a table's cell: one of
+// `iconNames`, or a picture by the path of its file. "" takes it away. An icon
+// has a quiet color unless `color` says another.
+def setRowIcon(list: Widget, row: Int, icon: String, color: String = "", column: Int = 0): Unit = {
+  val id = guiCheck(list)
+  if(guiKind(id) != guiListKind && guiKind(id) != guiTableKind) {
+    __fail("gui: this widget is not a list box or a table")
+  }
+  guiRowOf(id, row)
+  if(column < 0 || column >= guiHeads[id].size()) {
+    __fail("gui: there is no column #{column}")
+  }
+  if(guiPutSign(id, row, column, icon, color)) {
     guiRowsChanged(id)
   } else if(!guiContains(guiUntidy, id)) {
     backendRow(id, guiLineOf(id, row))
@@ -624,6 +712,7 @@ def clearNodes(tree: Widget): Unit = {
   guiUnder[id] = Array#empty()
   guiTitles[id] = Array#empty()
   guiOpened[id] = Array#empty()
+  guiForgetSigns(id)
   guiInts[id][pValue] = -1
 }
 
@@ -636,6 +725,12 @@ def setNodeText(tree: Widget, node: Int, title: String): Unit = {
   val id = guiTreeOf(tree)
   guiTitles[id][guiNode(id, node)] = title
   backendNodeText(id, node)
+}
+
+// Put an icon before the title of a node, as `setRowIcon` does before a text.
+def setNodeIcon(tree: Widget, node: Int, icon: String, color: String = ""): Unit = {
+  val id = guiTreeOf(tree)
+  backendNodeSign(id, node, guiPutSign(id, guiNode(id, node), 0, icon, color))
 }
 
 // The node that `node` is under, or -1.

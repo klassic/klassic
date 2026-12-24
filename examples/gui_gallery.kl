@@ -94,12 +94,16 @@ val sources = addNode(files, project, "src")
 addNode(files, sources, "main.kl")
 addNode(files, sources, "shapes.kl")
 addNode(files, project, "README.md")
+foreach(node in [project sources]) { setNodeIcon(files, node, "folder", "accent") }
+foreach(node in [2 3 4]) { setNodeIcon(files, node, "file") }
 def open(node: Int): Unit = say(nodeText(files, node))
 val planets = table(parts, ["Planet", "Moons", "Radius (km)"], (at) => say("Row #{at}"))
 setRows(planets, [
   ["Mercury", "0", "2440"], ["Venus", "0", "6052"], ["Earth", "1", "6371"], ["Mars", "2", "3390"],
   ["Jupiter", "95", "69911"], ["Saturn", "146", "58232"], ["Uranus", "28", "25362"], ["Neptune", "16", "24622"]
 ])
+setRowIcon(planets, 2, "home", "success")
+foreach(row in [0 1 3 4 5 6 7]) { setRowIcon(planets, row, "star") }
 alignRight(planets, 1)
 alignRight(planets, 2)
 setSortable(planets)

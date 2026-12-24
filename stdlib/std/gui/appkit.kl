@@ -208,6 +208,8 @@ private def guiMakeTargetClass(): Unit = {
   guiMethodFor(cls, "applicationShouldTerminate:", "Q@:@", asked)
   guiMethodFor(cls, "numberOfRowsInTableView:", "q@:@", asked)
   guiMethodFor(cls, "validateMenuItem:", "c@:@", asked)
+  // A notification is shown also while the program is in front.
+  guiMethodFor(cls, "userNotificationCenter:shouldPresentNotification:", "c@:@@", __lasting("llll>l", (self: Long, name: Long, center: Long, notice: Long) => 1L))
   guiMethodFor(cls, "tableView:viewForTableColumn:row:", "@@:@@q", __lasting("lllll>l", (self: Long, name: Long, table: Long, column: Long, row: Long) => guiCellView(guiMarkOf(self, guiMarkOffset), table, column, int(row))))
   guiMethodFor(cls, "tableView:didClickTableColumn:", "v@:@@", __lasting("llll>v", (self: Long, name: Long, table: Long, column: Long) => guiSorted(guiMarkOf(self, guiMarkOffset), int(sendA(guiGet(table, "tableColumns"), selector("indexOfObject:"), column)))))
   guiMethodFor(cls, "outlineView:numberOfChildrenOfItem:", "q@:@@", __lasting("llll>l", (self: Long, name: Long, view: Long, item: Long) => long(guiUnderNode(guiMarkOf(self, guiMarkOffset), guiNodeOf(item), -1))))
@@ -218,7 +220,8 @@ private def guiMakeTargetClass(): Unit = {
   }))
   guiMethodFor(cls, "outlineView:viewForTableColumn:item:", "@@:@@@", __lasting("lllll>l", (self: Long, name: Long, view: Long, column: Long, item: Long) => {
     val id = guiMarkOf(self, guiMarkOffset)
-    guiLabelView(id, view, "node", guiTitles[id][guiNodeOf(item)], false)
+    val node = guiNodeOf(item)
+    guiLabelView(id, view, "node", guiTitles[id][node], false, 0, guiSignOf(id, node, 0))
   }))
   guiMethodFor(cls, "control:textView:doCommandBySelector:", "c@:@@:", __lasting("lllll>l", (self: Long, name: Long, control: Long, view: Long, command: Long) => guiEditorKey(guiMarkOf(self, guiMarkOffset), command)))
   registerClass(cls)
@@ -255,6 +258,18 @@ private def guiMakeViewClass(): Unit = {
   }
   val cursors = __lasting("ll>v", (self: Long, name: Long) => guiCursors(guiMarkOf(self, guiViewOffset), self))
   guiMethodFor(cls, "resetCursorRects", "v@:", cursors)
+  // NSDragOperationCopy, and YES
+  val takes = __lasting("lll>l", (self: Long, name: Long, drag: Long) => 1L)
+  guiMethodFor(cls, "draggingEntered:", "Q@:@", takes)
+  guiMethodFor(cls, "draggingUpdated:", "Q@:@", takes)
+  guiMethodFor(cls, "prepareForDragOperation:", "c@:@", takes)
+  guiMethodFor(cls, "performDragOperation:", "c@:@", __lasting("lll>l", (self: Long, name: Long, drag: Long) => {
+    val id = guiMarkOf(self, guiViewOffset)
+    if(id >= 0 && guiAlive(id)) {
+      guiFilesFell(guiOwner(id), guiFilesIn(guiGet(drag, "draggingPasteboard")))
+    }
+    1L
+  }))
   registerClass(cls)
   guiViewOffset = variableOffset(variableOf(cls, "widget"))
   guiViewClass = cls
@@ -1258,6 +1273,51 @@ private def backendRows(id: Int): Unit = {
   poolPop(pool)
 }
 
+// ---- notifications
+
+private def backendNotify(id: Int, title: String, detail: String): Unit = {
+  val pool = poolPush()
+  // 0 for a program that is not in a bundle
+  val center = guiGet(objcClass("NSUserNotificationCenter"), "defaultUserNotificationCenter")
+  if(center != 0L) {
+    guiSet(center, "setDelegate:", guiGet(guiApplication, "delegate"))
+    val notice = guiNew("NSUserNotification")
+    guiSet(notice, "setTitle:", guiString(title))
+    if(detail != "") {
+      guiSet(notice, "setInformativeText:", guiString(detail))
+    }
+    guiSet(center, "deliverNotification:", notice)
+    guiSay0(notice, "release")
+  }
+  poolPop(pool)
+}
+
+// ---- files from other programs
+
+private def backendTakeFiles(id: Int): Unit = {
+  val pool = poolPush()
+  guiSet(guiGet(guiHandle(id), "contentView"), "registerForDraggedTypes:", sendA(objcClass("NSArray"), selector("arrayWithObject:"), guiString("public.file-url")))
+  poolPop(pool)
+}
+
+private def backendLeaveFiles(id: Int): Unit = guiSay0(guiHandle(id), "unregisterDraggedTypes")
+
+private def guiFilesIn(board: Long): List<String> = {
+  val paths: Array<String> = Array#empty()
+  val kinds = sendA(objcClass("NSArray"), selector("arrayWithObject:"), objcClass("NSURL"))
+  val urls = sendAA(board, selector("readObjectsForClasses:options:"), kinds, 0L)
+  val count = guiGet(urls, "count")
+  mutable at = 0L
+  while(at < count) {
+    val url = sendA(urls, selector("objectAtIndex:"), at)
+    if(guiGet(url, "isFileURL") % 256L != 0L) {
+      paths.push(guiUtf8(guiGet(url, "path")))
+    }
+    at += 1L
+  }
+  Array#toList(paths)
+}
+
 private def guiIndexSet(at: Int): Long = sendA(objcClass("NSIndexSet"), selector("indexSetWithIndex:"), long(at))
 
 private def backendRow(id: Int, line: Int): Unit = {
@@ -1268,7 +1328,7 @@ private def backendRow(id: Int, line: Int): Unit = {
 }
 
 // A cell with `text`: one that has gone out of view, or a new one.
-private def guiLabelView(id: Int, view: Long, name: String, text: String, right: Boolean): Long = {
+private def guiLabelView(id: Int, view: Long, name: String, text: String, right: Boolean, column: Int, sign: (String, Int)): Long = {
   val identifier = guiString(name)
   val old = sendAA(view, selector("makeViewWithIdentifier:owner:"), identifier, 0L)
   val cell = if(old != 0L) old else {
@@ -1291,14 +1351,35 @@ private def guiLabelView(id: Int, view: Long, name: String, text: String, right:
     guiSet(words, "setTextColor:", guiColorOf(guiInk(id)))
   }
   val bounds = sendForFrame(cell, selector("bounds"))
+  val room = if(guiHasSigns(id, column)) double(guiSignRoom) else 0.0
+  guiShowSign(id, cell, sign, bounds.height)
   val size = sendForExtent(words, selector("intrinsicContentSize"))
-  sendR(words, selector("setFrame:"), #GuiFrame(0.0, double(guiNearest((bounds.height - size.height) / 2.0)), bounds.width, size.height))
+  sendR(words, selector("setFrame:"), #GuiFrame(room, double(guiNearest((bounds.height - size.height) / 2.0)), bounds.width - room, size.height))
   cell
+}
+
+// The icon of a cell, in a view that is made for the first one.
+private def guiShowSign(id: Int, cell: Long, sign: (String, Int), height: Double): Unit = {
+  val (name, color) = sign
+  mutable view = guiGet(cell, "imageView")
+  if(view == 0L && name != "") {
+    view = guiNew("NSImageView")
+    guiSet(cell, "addSubview:", view)
+    guiSet(cell, "setImageView:", view)
+    // NSViewMinYMargin | NSViewMaxYMargin
+    guiSet(view, "setAutoresizingMask:", 40L)
+    guiSay0(view, "release")
+  }
+  if(view != 0L) {
+    guiSet(view, "setImage:", if(name == "") 0L else if(guiIsFile(name)) guiLoad(name) else guiIconImage(name, guiSignSize))
+    guiSet(view, "setContentTintColor:", guiColorOf(guiSignInk(id, color)))
+    sendR(view, selector("setFrame:"), #GuiFrame(1.0, double(guiNearest((height - double(guiSignSize)) / 2.0)), double(guiSignSize), double(guiSignSize)))
+  }
 }
 
 private def guiCellView(id: Int, table: Long, column: Long, line: Int): Long = {
   val at = int(sendA(guiGet(table, "tableColumns"), selector("indexOfObject:"), column))
-  guiLabelView(id, table, "cell#{at}", guiCell(id, line, at), at < guiEnds[id].size() && guiEnds[id][at])
+  guiLabelView(id, table, "cell#{at}", guiCell(id, line, at), at < guiEnds[id].size() && guiEnds[id][at], at, guiCellSign(id, line, at))
 }
 
 private def backendChoose(id: Int): Unit = {
@@ -1506,6 +1587,15 @@ private def backendClearNodes(id: Int): Unit = {
 }
 
 private def backendNodeText(id: Int, node: Int): Unit = guiSet(guiHandle(id), "reloadItem:", guiNodes[id][node])
+
+// Its first icon moves the titles of all nodes.
+private def backendNodeSign(id: Int, node: Int, first: Boolean): Unit = if(!first) backendNodeText(id, node) else if(!guiContains(guiLateTrees, id)) {
+  val pool = poolPush()
+  val view = guiHandle(id)
+  val rows = sendAA(objcClass("NSIndexSet"), selector("indexSetWithIndexesInRange:"), 0L, guiGet(view, "numberOfRows"))
+  sendAA(view, selector("reloadDataForRowIndexes:columnIndexes:"), rows, guiIndexSet(0))
+  poolPop(pool)
+}
 
 private def backendExpand(id: Int, node: Int): Unit = {
   guiFreshTree(id)

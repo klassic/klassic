@@ -72,6 +72,12 @@ def alertError(window: Widget, message: String, detail: String = ""): Unit = {
   ()
 }
 
+// Show a message in a corner of the screen, whichever program is in front, and go
+// on without waiting for the user: for something that has ended in the
+// background. The system decides whether and for how long it is seen; macOS
+// shows those of an application (.app) only.
+def notify(window: Widget, title: String, detail: String = ""): Unit = backendNotify(guiCheckKind(window, guiWindowKind, "a window"), title, detail)
+
 // Ask a question; true for the button that says `yes`.
 def confirm(window: Widget, message: String, detail: String = "", yes: String = "OK", no: String = ""): Boolean =
   guiTell(window, message, detail, "info", "accent", yes, if(no == "") guiSay("Cancel", "キャンセル") else no)

@@ -242,6 +242,15 @@ private def guiPictureSize(path: String, width: Int, height: Int): (Int, Int) = 
   else (wide, tall)
 }
 
+// Where a picture lies in a square of `size`, whole and in the middle.
+private def guiSignFrame(path: String, size: Double): (Double, Double, Double, Double) = {
+  val (wide, tall) = backendPictureSize(path)
+  val by = size / double(guiMost(guiMost(wide, tall), 1))
+  val width = double(wide) * by
+  val height = double(tall) * by
+  ((size - width) / 2.0, (size - height) / 2.0, width, height)
+}
+
 // ---- icons, drawn in a square of 24 by 24 with lines 2 thick
 
 private val guiIconNames = Array#fromList([

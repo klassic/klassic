@@ -18,6 +18,10 @@ extern "kernel32.dll" def globalLock(block: Long): Long = "GlobalLock"
 extern "kernel32.dll" def globalUnlock(block: Long): Int = "GlobalUnlock"
 extern "advapi32.dll" def regGetValue(root: Long, path: Long, name: Long, flags: Int, kind: Long, data: Long, size: Long): Int = "RegGetValueW"
 extern "comctl32.dll" def initCommonControls(settings: Long): Int = "InitCommonControlsEx"
+extern "shell32.dll" def shellNotifyIcon(what: Int, settings: Long): Int = "Shell_NotifyIconW"
+extern "shell32.dll" def dragAcceptFiles(window: Long, accept: Int): Unit = "DragAcceptFiles"
+extern "shell32.dll" def dragQueryFile(drop: Long, place: Int, name: Long, size: Int): Int = "DragQueryFileW"
+extern "shell32.dll" def dragFinish(drop: Long): Unit = "DragFinish"
 extern "comctl32.dll" def imageListCreate(width: Int, height: Int, flags: Int, count: Int, more: Int): Long = "ImageList_Create"
 extern "comctl32.dll" def imageListDestroy(images: Long): Int = "ImageList_Destroy"
 extern "uxtheme.dll" def setWindowTheme(window: Long, name: Long, parts: Long): Int = "SetWindowTheme"
@@ -192,6 +196,8 @@ private val pDpi = pOwn + 15
 // The line and the column of the cell that is open.
 private val pCellLine = pOwn + 16
 private val pCellColumn = pOwn + 17
+// The icon of a notification is there for the window.
+private val pNotice = pOwn + 18
 
 // What the procedure of a control was before this library took it over, and
 // the same for the part of it that is a window of its own.
@@ -651,6 +657,20 @@ private def guiBuffered(like: Long, width: Int, height: Int, draw: (Long, Long) 
   guiStackTop = before
 }
 
+// Draw with GDI+ on `dc`.
+private def guiWithGraphics(dc: Long, draw: (Long) => Unit): Unit = {
+  val before = guiStackTop
+  val out = guiRoom(8L)
+  gdipCreateFromHDC(dc, out)
+  val graphics = __peekWord(out)
+  gdipSetSmoothing(graphics, 4)
+  gdipSetPixelOffset(graphics, 4)
+  gdipSetInterpolation(graphics, 7)
+  draw(graphics)
+  gdipDeleteGraphics(graphics)
+  guiStackTop = before
+}
+
 // Answer WM_PAINT for `window`. `draw` also gets the size of the window's
 // inside.
 private def guiPaintInside(window: Long, draw: (Long, Long, Int, Int) => Unit): Long = {
@@ -761,9 +781,6 @@ private def backendMake(id: Int): Unit = {
     guiArea(id, guiTabStop, 0)
   } else if(kind == guiTabsKind) {
     guiControl(id, "SysTabControl32", guiTabStop)
-    // TCM_SETPADDING, TCM_SETITEMSIZE
-    guiSend(guiHandle(id), 4907, 0L, guiBoth(guiDots(14), 0))
-    guiSend(guiHandle(id), 4905, 0L, guiBoth(guiDots(60), guiDots(guiStripHeight - 4)))
   } else if(kind == guiLabelKind || kind == guiStatusKind || kind == guiSeparatorKind) {
     // SS_NOTIFY, without which no tooltip shows
     guiControl(id, "STATIC", 256)
@@ -855,10 +872,35 @@ private def backendPage(tabs: Int): Unit = {
     val known = long(at) < sendMessage(book, 4868, 0L, 0L)
     guiSend(book, if(known) 4925 else 4926, long(at), entry)
     guiFree(words)
+    guiWidenTab(tabs, book, at, entry)
     at += 1
   }
   guiStackTop = before
   guiInvalidate(book)
+}
+
+// Not every version heeds the padding it is given: a tab that came out too
+// narrow gets spaces behind its text, which this file paints itself.
+private def guiWidenTab(tabs: Int, book: Long, at: Int, entry: Long): Unit = {
+  val rectangle = guiRoom(16L)
+  val font = guiFontFor(tabs)
+  val text = guiTexts[guiKids[tabs][at]][tText]
+  val (wide, _) = guiTextSize(text, font, 0)
+  val (ten, _) = guiTextSize("          ", font, 0)
+  mutable spaces = 0
+  mutable tries = 0
+  while(tries < 4) {
+    // TCM_GETITEMRECT
+    guiSend(book, 4874, long(at), rectangle)
+    val lacking = wide + guiDots(28) - (guiInt32(rectangle + 8L) - guiInt32(rectangle))
+    if(lacking <= 0) break
+    spaces += lacking * 10 / guiMost(ten, 10) + 1
+    val words = guiWide(text + repeat(" ", spaces))
+    __pokeWord(entry + 16L, words)
+    guiSend(book, 4925, long(at), entry)
+    guiFree(words)
+    tries += 1
+  }
 }
 
 // ---- sizes
@@ -1159,9 +1201,17 @@ private def backendStyle(id: Int): Unit = {
     if(kind == guiWindowKind) {
       guiDressWindow(id)
     } else if(kind == guiTextFieldKind || kind == guiTextAreaKind || kind == guiNumberKind || kind == guiTabsKind || kind == guiListKind || kind == guiTableKind || kind == guiTreeKind || kind == guiDropKind || kind == guiScrollKind) {
+      if(kind == guiTabsKind) {
+        // TCM_SETPADDING, TCM_SETITEMSIZE: again whenever the density changes
+        guiSend(window, 4907, 0L, guiBoth(guiDots(14), 0))
+        guiSend(window, 4905, 0L, guiBoth(guiDots(60), guiDots(guiStripHeight - 4)))
+      }
       if(kind != guiScrollKind) {
         // WM_SETFONT
         guiSend(window, 48, guiFontFor(id), 0L)
+      }
+      if(kind == guiTabsKind) {
+        backendPage(id)
       }
       if(kind == guiDropKind && guiInts[id][pDotH] > 0) {
         // Its height follows the font.
@@ -2036,6 +2086,17 @@ private def guiSettleChoices(): Unit = while(guiUnsettled.size() > 0) {
   }
 }
 
+// An icon of a row or a node, with its upper left corner at (x, y).
+private def guiDrawSign(graphics: Long, id: Int, sign: String, color: Int, x: Int, y: Int): Unit = {
+  val size = guiDots(guiSignSize)
+  if(guiIsFile(sign)) {
+    val (left, top, width, height) = guiSignFrame(sign, double(size))
+    guiPaintShape(0L, graphics, GuiPicture(double(x) + left, double(y) + top, width, height, sign))
+  } else {
+    guiDrawIcon(graphics, sign, x, y, size, guiSignInk(id, color))
+  }
+}
+
 private def guiPaintLine(id: Int, line: Int, dc: Long): Unit = {
   val view = guiHandle(id)
   val before = guiStackTop
@@ -2058,7 +2119,11 @@ private def guiPaintLine(id: Int, line: Int, dc: Long): Unit = {
   while(column < guiHeads[id].size()) {
     val width = int(sendMessage(view, 4125, long(column), 0L))
     val end = table && guiEnds[id][column]
-    guiWrite(dc, guiCell(id, line, column), guiFontFor(id), guiInk(id), x + guiDots(12), top, x + width - guiDots(12), top + height, if(end) guiAtRight else guiAtLeft)
+    val (sign, color) = guiCellSign(id, line, column)
+    if(sign != "") {
+      guiWithGraphics(dc, (graphics) => guiDrawSign(graphics, id, sign, color, x + guiDots(12), top + (height - guiDots(guiSignSize)) / 2))
+    }
+    guiWrite(dc, guiCell(id, line, column), guiFontFor(id), guiInk(id), x + guiDots(if(guiHasSigns(id, column)) 12 + guiSignRoom else 12), top, x + width - guiDots(12), top + height, if(end) guiAtRight else guiAtLeft)
     x += width
     column += 1
   }
@@ -2174,6 +2239,70 @@ private def guiCloseEditor(id: Int, keep: Boolean): Unit = {
   }
 }
 
+// ---- files from other programs
+
+private def backendTakeFiles(id: Int): Unit = dragAcceptFiles(guiHandle(id), 1)
+
+// The fields of Windows take no files.
+private def backendLeaveFiles(id: Int): Unit = ()
+
+private def guiFilesIn(drop: Long): List<String> = {
+  val paths: Array<String> = Array#empty()
+  val count = dragQueryFile(drop, -1, 0L, 0)
+  mutable at = 0
+  while(at < count) {
+    val length = dragQueryFile(drop, at, 0L, 0) + 1
+    val wide = guiAllocate(long(length) * 2L)
+    dragQueryFile(drop, at, wide, length)
+    paths.push(guiNarrow(wide))
+    guiFree(wide)
+    at += 1
+  }
+  Array#toList(paths)
+}
+
+// ---- notifications
+
+// WM_APP and one more: what the icon of a notification tells its window.
+private val guiNoticeMessage = 32769
+
+// Windows shows a notification for an icon in the notification area, which is
+// there as long as the message is.
+private def backendNotify(id: Int, title: String, detail: String): Unit = {
+  val shown = guiInts[id][pNotice] == 1
+  val before = guiStackTop
+  // NOTIFYICONDATAW with NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO
+  val settings = guiNotice(id, 1 + 2 + 4 + 16)
+  guiSetInt32(settings + 24L, guiNoticeMessage)
+  val icon = loadIcon(guiProgram, 1L)
+  __pokeWord(settings + 32L, if(icon == 0L) loadIcon(0L, 32512L) else icon)
+  guiCopyWide(guiTexts[id][tText], settings + 40L, 128)
+  // Without a text there is no message at all.
+  guiCopyWide(if(detail == "") " " else detail, settings + 304L, 256)
+  guiCopyWide(title, settings + 820L, 64)
+  // NIM_MODIFY, NIM_ADD
+  shellNotifyIcon(if(shown) 1 else 0, settings)
+  guiInts[id][pNotice] = 1
+  guiStackTop = before
+}
+
+private def guiNotice(id: Int, flags: Int): Long = {
+  val settings = guiRoom(976L)
+  guiSetInt32(settings, 976)
+  __pokeWord(settings + 8L, guiHandle(id))
+  guiSetInt32(settings + 16L, 1)
+  guiSetInt32(settings + 20L, flags)
+  settings
+}
+
+private def guiEndNotice(id: Int): Unit = if(guiInts[id][pNotice] == 1) {
+  guiInts[id][pNotice] = 0
+  val before = guiStackTop
+  // NIM_DELETE
+  shellNotifyIcon(2, guiNotice(id, 0))
+  guiStackTop = before
+}
+
 // ---- trees
 
 private def guiMakeTree(id: Int): Unit = {
@@ -2225,6 +2354,8 @@ private def backendNodeText(id: Int, node: Int): Unit = {
   guiStackTop = before
 }
 
+private def backendNodeSign(id: Int, node: Int, first: Boolean): Unit = guiInvalidate(guiHandle(id))
+
 // TVM_DELETEITEM
 private def backendRemoveNode(id: Int, node: Int): Unit = guiSend(guiHandle(id), 4353, 0L, guiNodes[id][node])
 
@@ -2261,7 +2392,11 @@ private def guiPaintNode(id: Int, node: Int, item: Long, state: Int, dc: Long): 
       if(sendMessage(view, 4362, 4L, item) != 0L) {
         guiChevron(graphics, if(guiOpened[id][node] == 1) "down" else "right", left - guiDots(10), height / 2, guiDots(8), guiToneOf(toneMuted))
       }
-      guiWrite(page, guiTitles[id][node], guiFontFor(id), guiInk(id), left + guiDots(4), 0, width - guiDots(4), height, guiAtLeft)
+      val (sign, color) = guiSignOf(id, node, 0)
+      if(sign != "") {
+        guiDrawSign(graphics, id, sign, color, left + guiDots(4), (height - guiDots(guiSignSize)) / 2)
+      }
+      guiWrite(page, guiTitles[id][node], guiFontFor(id), guiInk(id), left + guiDots(if(guiHasSigns(id, 0)) 4 + guiSignRoom else 4), 0, width - guiDots(4), height, guiAtLeft)
     }, (page) => {
       bitBlt(dc, 0, top, width, height, page, 0, 0, 13369376)
       ()
@@ -2652,6 +2787,7 @@ private def backendForget(id: Int): Unit = {
         backendTooltip(id)
       }
     }
+    guiEndNotice(id)
     destroyWindow(handle)
     if(guiLongs[id][hLines] != 0L) {
       imageListDestroy(guiLongs[id][hLines])
@@ -3327,7 +3463,22 @@ private def guiWindowSays(id: Int, window: Long, message: Int, first: Long, seco
     // WM_PAINT
     guiPaintInside(window, (dc, graphics, width, height) => guiPaintSurface(id, dc, graphics, width, height))
   } else if(message == 20) 1L
-  else if(message == 5) {
+  else if(message == guiNoticeMessage) {
+    // NIN_BALLOONHIDE, NIN_BALLOONTIMEOUT, NIN_BALLOONUSERCLICK
+    val what = guiLow(second)
+    if(what == 1027 || what == 1028 || what == 1029) {
+      guiEndNotice(id)
+    }
+    if(what == 1029) {
+      setForegroundWindow(window)
+    }
+    0L
+  } else if(message == 563) {
+    // WM_DROPFILES
+    guiFilesFell(id, guiFilesIn(first))
+    dragFinish(first)
+    0L
+  } else if(message == 5) {
     // WM_SIZE, but not when it is minimized
     if(first != 1L) {
       val wide = guiLow(second)

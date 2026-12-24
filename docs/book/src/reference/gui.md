@@ -164,10 +164,14 @@ onActivate(people, (row) => println("open #{row}"))
 - `setEditable(table, (row, column, text) => ...)` lets the user change cells.
 - `setMultiSelect` allows several rows, which `selectedRows` lists.
 - `onActivate` hears of a double click and of Enter, on lists and trees too.
+- `setRowIcon(table, row, icon, color, column)` puts an icon before the text of a
+  cell, or of a list box's line: one of `iconNames()` or the path of a picture.
+  The color and the column can be left out.
 
 `addNode(tree, under, title)` adds a node under another, or at the top with
 `-1`, and answers its number. `removeNode` takes it out with what is under it,
-`setExpanded` opens or closes it, and `onExpand` hears when the user opens it,
+`setNodeIcon(tree, node, icon, color)` gives it an icon, `setExpanded` opens or
+closes it, and `onExpand` hears when the user opens it,
 which is the time to fill it in. `nodeText`, `setNodeText` and `nodeParent` tell
 about one.
 
@@ -217,7 +221,15 @@ showDialog(form)
 `popup(anchor)` is a small window at a widget, which goes away when the user
 presses elsewhere.
 
-`clipboard()` and `setClipboard(text)` read and write what is copied.
+`notify(window, title, detail)` shows a message in a corner of the screen, for work
+that has ended while the user does something else. macOS shows it only for an
+[application](#giving-the-program-away).
+
+## Files and texts from other programs
+
+`onFilesDropped(window, (paths) => ...)` hears of files that the user drags from
+the desktop or another program onto a window. `clipboard()` and
+`setClipboard(text)` read and write what is copied.
 
 ## Looks
 

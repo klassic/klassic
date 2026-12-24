@@ -113,6 +113,7 @@ private val pSortColumn = 35
 private val pSortOrder = 36
 private val pEditRow = 37
 private val pEditColumn = 38
+// Whether several rows can be chosen, or a window takes files.
 private val pMany = 39
 // Where it was put in its panel, or where a split begins, and how long that is.
 private val pLeft = 40
@@ -140,7 +141,8 @@ private val guiTextCount = 6
 
 // Handlers: for what the widget is there for, for a double click or Enter,
 // for the head of a column, for an edited cell, for a key, for the mouse, for
-// a new size, and for gaining and losing the keyboard.
+// a new size, for gaining and losing the keyboard, for a node that opens, and
+// for files that are dropped.
 private val aMain = 0
 private val aActivate = 1
 private val aSort = 2
@@ -150,7 +152,8 @@ private val aMouse = 5
 private val aSize = 6
 private val aFocus = 7
 private val aExpand = 8
-private val guiActCount = 9
+private val aFiles = 9
+private val guiActCount = 10
 
 private def guiNothing(): Unit = ()
 private def guiIgnore(place: Int): Unit = ()

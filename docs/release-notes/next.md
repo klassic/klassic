@@ -22,6 +22,10 @@
 - Menus in menus, context menus, marks and keys for menu items, `shortcut`.
 - Dialogs with details and words of your own on the buttons, dialogs you build
   yourself, `popup`, the clipboard, kinds of files, folders.
+- Icons and small pictures in tables, lists and trees: `setRowIcon`,
+  `setNodeIcon`.
+- `onFilesDropped` for files dragged onto a window, `notify` for messages in a
+  corner of the screen.
 - Dark and light themes, an accent color, tones that follow the theme.
 - Canvases: the mouse with dragging and the wheel, keys, round corners, polygons,
   parts of rings, smooth edges on every system.

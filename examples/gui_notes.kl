@@ -1,5 +1,5 @@
 // Notes, which are saved by themselves while they are written: a list that can
-// be searched, an editor, and a file of JSON. `klassic gui_notes.kl FILE` says
+// be searched, an editor, and a file of JSON. Dropped files become notes. `klassic gui_notes.kl FILE` says
 // which file; without it, it is notes.json in the current directory.
 import std.gui
 import std.array
@@ -100,6 +100,16 @@ def remove(): Unit = {
     refresh(if(place < notes.size()) place else place - 1)
   }
 }
+
+// Files that are dropped on the window become notes.
+onFilesDropped(win, (paths) => {
+  foreach(each in paths) {
+    notes.push(readAll(each))
+  }
+  saved = false
+  setText(search, "")
+  refresh(notes.size() - 1)
+})
 
 every(win, 1500, () => store())
 onClose(win, () => { store(); close(win) })

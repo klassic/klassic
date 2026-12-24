@@ -163,6 +163,16 @@ extern "libgtk-3.so.0" def gtkTreeViewColumnSetSortOrder(column: Long, order: In
 extern "libgtk-3.so.0" def gtkTreeViewColumnPackStart(column: Long, cell: Long, expand: Int): Unit = "gtk_tree_view_column_pack_start"
 extern "libgtk-3.so.0" def gtkTreeViewColumnAddAttribute(column: Long, cell: Long, name: String, place: Int): Unit = "gtk_tree_view_column_add_attribute"
 extern "libgtk-3.so.0" def gtkTreeViewColumnSetCellDataFunc(column: Long, cell: Long, call: Long, data: Long, destroy: Long): Unit = "gtk_tree_view_column_set_cell_data_func"
+extern "libgtk-3.so.0" def gtkDragDestSet(widget: Long, defaults: Int, targets: Long, count: Int, actions: Int): Unit = "gtk_drag_dest_set"
+extern "libgtk-3.so.0" def gtkDragDestUnset(widget: Long): Unit = "gtk_drag_dest_unset"
+extern "libgtk-3.so.0" def gtkDragDestAddUriTargets(widget: Long): Unit = "gtk_drag_dest_add_uri_targets"
+extern "libgtk-3.so.0" def gtkSelectionDataGetUris(data: Long): Long = "gtk_selection_data_get_uris"
+extern "libglib-2.0.so.0" def gFilenameFromUri(uri: Long, host: Long, error: Long): Long = "g_filename_from_uri"
+extern "libgio-2.0.so.0" def gBusGetSync(kind: Int, cancel: Long, error: Long): Long = "g_bus_get_sync"
+extern "libgio-2.0.so.0" def gDbusConnectionCall(bus: Long, name: String, path: String, interface: String, method: String, values: Long, answer: Long, flags: Int, wait: Int, cancel: Long, done: Long, data: Long): Unit = "g_dbus_connection_call"
+extern "libglib-2.0.so.0" def gVariantNewParsed(form: String,..., program: String, icon: String, title: String, detail: String): Long = "g_variant_new_parsed"
+extern "libglib-2.0.so.0" def gStrfreev(texts: Long): Unit = "g_strfreev"
+extern "libgtk-3.so.0" def gtkCellRendererPixbufNew(): Long = "gtk_cell_renderer_pixbuf_new"
 extern "libgtk-3.so.0" def gtkCellRendererTextNew(): Long = "gtk_cell_renderer_text_new"
 extern "libgtk-3.so.0" def gtkTreeSelectionSetMode(selection: Long, mode: Int): Unit = "gtk_tree_selection_set_mode"
 extern "libgtk-3.so.0" def gtkTreeSelectionGetSelectedRows(selection: Long, model: Long): Long = "gtk_tree_selection_get_selected_rows"
@@ -228,10 +238,15 @@ extern "libgobject-2.0.so.0" def gObjectRefSink(object: Long): Long = "g_object_
 extern "libgobject-2.0.so.0" def gObjectSetData(object: Long, key: String, value: Long): Unit = "g_object_set_data"
 extern "libgobject-2.0.so.0" def gObjectGetData(object: Long, key: String): Long = "g_object_get_data"
 extern "libgobject-2.0.so.0" def gObjectSetText(object: Long, name: String,..., text: String, end: Long): Unit = "g_object_set"
+extern "libgobject-2.0.so.0" def gObjectSetLong(object: Long, name: String,..., value: Long, end: Long): Unit = "g_object_set"
 extern "libgobject-2.0.so.0" def gObjectSetInt(object: Long, name: String,..., value: Int, end: Long): Unit = "g_object_set"
 extern "libgobject-2.0.so.0" def gObjectSetDouble(object: Long, name: String,..., value: Double, end: Long): Unit = "g_object_set"
 extern "libgobject-2.0.so.0" def gObjectGet(object: Long, name: String,..., into: Long, end: Long): Unit = "g_object_get"
 extern "libgobject-2.0.so.0" def gSignalConnect(object: Long, signal: String, handler: Long, data: Long, destroy: Long, flags: Int): Long = "g_signal_connect_data"
+extern "libcairo.so.2" def cairoImageSurfaceCreate(format: Int, width: Int, height: Int): Long = "cairo_image_surface_create"
+extern "libcairo.so.2" def cairoSurfaceSetDeviceScale(surface: Long, x: Double, y: Double): Unit = "cairo_surface_set_device_scale"
+extern "libcairo.so.2" def cairoCreate(surface: Long): Long = "cairo_create"
+extern "libcairo.so.2" def cairoDestroy(c: Long): Unit = "cairo_destroy"
 extern "libcairo.so.2" def cairoMoveTo(c: Long, x: Double, y: Double): Unit = "cairo_move_to"
 extern "libcairo.so.2" def cairoLineTo(c: Long, x: Double, y: Double): Unit = "cairo_line_to"
 extern "libcairo.so.2" def cairoCurveTo(c: Long, a: Double, b: Double, x: Double, y: Double, toX: Double, toY: Double): Unit = "cairo_curve_to"
@@ -271,6 +286,12 @@ private val hMain = hOwn + 1
 // number the signal was connected with first, and one for the cells of tables.
 private mutable guiNote = 0L
 private mutable guiCellNote = 0L
+private mutable guiSignNote = 0L
+private mutable guiBus = 0L
+private mutable guiFilesNote = 0L
+// The icons of rows as surfaces, by name, color and density.
+private val guiSignKeys: Array<String> = Array#empty()
+private val guiSignSurfaces: Array<Long> = Array#empty()
 private mutable guiTheme = 0L
 // Room for what a call answers through a pointer.
 private mutable guiScratch = 0L
@@ -333,6 +354,8 @@ private def backendStart(): Unit = {
   guiScratch = gMalloc0(256L)
   guiNote = __lasting("llll>i", (data: Long, a: Long, b: Long, c: Long) => guiSignal(int(data / 100L), int(data % 100L), a, b, c))
   guiCellNote = __lasting("lllll>v", (column: Long, cell: Long, model: Long, row: Long, data: Long) => guiShowCell(cell, model, row, int(data / 1000L), int(data % 1000L)))
+  guiSignNote = __lasting("lllll>v", (column: Long, cell: Long, model: Long, row: Long, data: Long) => guiShowSign(cell, model, row, int(data / 1000L), int(data % 1000L)))
+  guiFilesNote = __lasting("lliill>v", (id: Long, context: Long, x: Int, y: Int, data: Long, kind: Long) => guiFilesFell(int(id), guiFilesIn(data)))
   guiTheme = gtkCssProviderNew()
   gtkStyleContextAddProviderForScreen(gdkScreenGetDefault(), guiTheme, 700)
   // What the theme of the system is, before this library sets it.
@@ -438,7 +461,7 @@ private def guiThemeRules(): String = join([
   "scrolledwindow.k-framed > textview, scrolledwindow.k-framed > textview text { border-radius: 5px; background-color: transparent; }",
   "scrolledwindow.k-framed undershoot, scrolledwindow undershoot, scrolledwindow overshoot { background: none; }",
   "textview, textview text { background-color: $17; color: $7; caret-color: $7; } textview text:disabled { color: $9; }",
-  "treeview.view { background-color: $17; color: $7; border-color: $16; -GtkTreeView-vertical-separator: 8; -GtkTreeView-horizontal-separator: 12; }",
+  "treeview.view { background-color: transparent; color: $7; border-color: $16; -GtkTreeView-vertical-separator: 8; -GtkTreeView-horizontal-separator: 12; }",
   "treeview.view:hover { background-color: $15; }",
   "treeview.view:selected, treeview.view:selected:focus { background-color: $14; color: $7; }",
   "treeview.view:disabled { color: $9; }",
@@ -448,7 +471,7 @@ private def guiThemeRules(): String = join([
   "notebook > header { background-color: $0; background-image: none; border-bottom: 1px solid $5; border-radius: 8px 8px 0 0; padding: 0 4px; }",
   "notebook > header tab { background: none; border: none; box-shadow: none; color: $8; padding: 6px 14px; min-height: 26px; margin: 0; }",
   "notebook > header tab:hover { color: $7; } notebook > header tab:checked { color: $7; font-weight: 600; box-shadow: inset 0 -2px $10; }",
-  "notebook > stack { background-color: $1; }",
+  "notebook > stack { background-color: $1; border-radius: 0 0 7px 7px; }",
   "frame.k-card > border { background-color: $1; border: 1px solid $5; border-radius: 10px; }",
   "frame.k-card { background-color: $1; border-radius: 10px; }",
   "frame.k-bar { background-color: $1; } frame.k-bar > border { border: none; border-bottom: 1px solid $16; }",
@@ -982,6 +1005,7 @@ private def guiMakeTable(id: Int): Unit = {
     gObjectSetInt(cell, "ellipsize", 3, 0L)
     gObjectSetInt(cell, "ypad", 5, 0L)
     gObjectSetInt(cell, "xpad", 8, 0L)
+    guiAddSignCell(column, id, at, guiSignRoom + 2)
     gtkTreeViewColumnPackStart(column, cell, 1)
     gtkTreeViewColumnSetCellDataFunc(column, cell, guiCellNote, long(id * 1000 + at), 0L)
     guiConnect(column, "clicked", id, sColumn + at)
@@ -1073,6 +1097,54 @@ private def guiShowCell(cell: Long, model: Long, row: Long, id: Int, column: Int
   gObjectSetText(cell, "text", guiCell(id, guiInt32(at), column), 0L)
 }
 
+// The part of a column that shows icons, `width` wide.
+private def guiAddSignCell(column: Long, id: Int, at: Int, width: Int): Unit = {
+  val cell = gtkCellRendererPixbufNew()
+  gObjectSetInt(cell, "width", width, 0L)
+  gObjectSetInt(cell, "visible", 0, 0L)
+  gObjectSetDouble(cell, "xalign", if(guiKind(id) == guiTreeKind) 0.0 else 1.0, 0L)
+  gtkTreeViewColumnPackStart(column, cell, 0)
+  gtkTreeViewColumnSetCellDataFunc(column, cell, guiSignNote, long(id * 1000 + at), 0L)
+}
+
+private def guiShowSign(cell: Long, model: Long, row: Long, id: Int, column: Int): Unit = {
+  val seen = guiHasSigns(id, column)
+  gObjectSetInt(cell, "visible", guiOne(seen), 0L)
+  if(seen) {
+    val at = guiScratch + 128L
+    val tree = guiKind(id) == guiTreeKind
+    gtkTreeModelGetInt(model, row, if(tree) 1 else 0, at, -1)
+    val (sign, color) = if(tree) guiSignOf(id, guiInt32(at), 0) else guiCellSign(id, guiInt32(at), column)
+    gObjectSetLong(cell, "surface", if(sign == "") 0L else guiSignSurface(sign, guiSignInk(id, color), gtkWidgetGetScaleFactor(guiHandle(id))), 0L)
+  }
+}
+
+private def guiSignSurface(sign: String, rgb: Int, density: Int): Long = {
+  val key = "#{sign} #{if(guiIsFile(sign)) 0 else rgb} #{density}"
+  mutable at = 0
+  while(at < guiSignKeys.size() && guiSignKeys[at] != key) {
+    at += 1
+  }
+  if(at == guiSignKeys.size()) {
+    val size = guiSignSize * density
+    // CAIRO_FORMAT_ARGB32
+    val surface = cairoImageSurfaceCreate(0, size, size)
+    cairoSurfaceSetDeviceScale(surface, double(density), double(density))
+    val cairo = cairoCreate(surface)
+    if(guiIsFile(sign)) {
+      val (x, y, width, height) = guiSignFrame(sign, double(guiSignSize))
+      guiPaintShape(0L, cairo, GuiPicture(x, y, width, height, sign))
+    } else {
+      guiSource(cairo, rgb)
+      guiInkPath(cairo, guiScaled(guiIcon(sign), 0.0, 0.0, double(guiSignSize) / 24.0), double(guiSignSize) / 12.0)
+    }
+    cairoDestroy(cairo)
+    guiSignKeys.push(key)
+    guiSignSurfaces.push(surface)
+  }
+  guiSignSurfaces[at]
+}
+
 private def backendChoose(id: Int): Unit = {
   val kind = guiKind(id)
   if(kind == guiDropKind) {
@@ -1119,6 +1191,55 @@ private def guiViewLines(id: Int): Array<Int> = {
   lines
 }
 
+// ---- files from other programs
+
+private def backendTakeFiles(id: Int): Unit = {
+  // GTK_DEST_DEFAULT_ALL, GDK_ACTION_COPY
+  gtkDragDestSet(guiHandle(id), 7, 0L, 0, 2)
+  gtkDragDestAddUriTargets(guiHandle(id))
+  // G_CONNECT_SWAPPED: the number of the window comes first.
+  gSignalConnect(guiHandle(id), "drag-data-received", guiFilesNote, long(id), 0L, 2)
+  ()
+}
+
+private def backendLeaveFiles(id: Int): Unit = gtkDragDestUnset(guiHandle(id))
+
+private def guiFilesIn(data: Long): List<String> = {
+  val paths: Array<String> = Array#empty()
+  val uris = gtkSelectionDataGetUris(data)
+  if(uris != 0L) {
+    mutable at = uris
+    while(__peekWord(at) != 0L) {
+      // 0 for what is no file of this computer
+      val path = gFilenameFromUri(__peekWord(at), 0L, 0L)
+      if(path != 0L) {
+        paths.push(__stringAt(path))
+        gFree(path)
+      }
+      at += 8L
+    }
+    gStrfreev(uris)
+  }
+  Array#toList(paths)
+}
+
+// ---- notifications
+
+private def backendNotify(id: Int, title: String, detail: String): Unit = {
+  // G_BUS_TYPE_SESSION; without a bus there is nobody to show it. It is kept,
+  // since messages still go out after the call.
+  if(guiBus == 0L) {
+    guiBus = gBusGetSync(2, 0L, 0L)
+  }
+  if(guiBus != 0L) {
+    // The text may hold marks such as <b>, which this one does not mean.
+    val plain = replaceAll(replaceAll(detail, "&", "&amp;"), "<", "&lt;")
+    val values = gVariantNewParsed("(%s, uint32 0, %s, %s, %s, @as [], @a{sv} {}, -1)", guiTexts[id][tText], "", title, plain)
+    val name = "org.freedesktop.Notifications"
+    gDbusConnectionCall(guiBus, name, "/org/freedesktop/Notifications", name, "Notify", values, 0L, 0, -1, 0L, 0L, 0L)
+  }
+}
+
 // ---- trees: a store of titles and numbers
 
 private def guiMakeTree(id: Int): Unit = {
@@ -1132,6 +1253,7 @@ private def guiMakeTree(id: Int): Unit = {
   val column = gtkTreeViewColumnNew()
   val cell = gtkCellRendererTextNew()
   gObjectSetInt(cell, "ypad", 4, 0L)
+  guiAddSignCell(column, id, 0, guiSignRoom - 2)
   gtkTreeViewColumnPackStart(column, cell, 1)
   gtkTreeViewColumnAddAttribute(column, cell, "text", 0)
   gtkTreeViewAppendColumn(view, column)
@@ -1158,6 +1280,8 @@ private def backendAddNode(id: Int, node: Int): Unit = {
 }
 
 private def backendNodeText(id: Int, node: Int): Unit = gtkTreeStoreSetNode(gtkTreeViewGetModel(guiHandle(id)), guiNodes[id][node], 0, guiTitles[id][node], 1, node, -1)
+
+private def backendNodeSign(id: Int, node: Int, first: Boolean): Unit = backendNodeText(id, node)
 
 private def backendRemoveNode(id: Int, node: Int): Unit = {
   gtkTreeStoreRemove(gtkTreeViewGetModel(guiHandle(id)), guiNodes[id][node])
