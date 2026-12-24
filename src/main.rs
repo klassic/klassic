@@ -25,11 +25,14 @@ mod doc;
 mod in_order;
 mod json;
 mod lsp;
+mod mcp;
 mod modules;
 mod packages;
 mod profile;
 mod project;
 mod quick_fixes;
+mod reference;
+mod repair;
 mod versions;
 mod workspace;
 
@@ -316,12 +319,28 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             println!("{}", debug::script()?.display());
             Ok(())
         }
-        RunAction::CheckFiles(paths) => {
+        RunAction::CheckFiles { paths, json, fix } => {
             let Some(target) = direct_target else {
                 eprintln!("error: no native backend for this host\n  help: pass --target");
                 return Err(1);
             };
-            project::check(&paths, native_config(target))
+            if fix {
+                repair::repair(&paths, json, native_config(target))?;
+            }
+            if json {
+                repair::report(&paths, native_config(target))
+            } else {
+                project::check(&paths, native_config(target))
+            }
+        }
+        RunAction::Rename {
+            path,
+            line,
+            old,
+            new,
+        } => {
+            let config = native_config(direct_target.unwrap_or_default());
+            repair::rename(&path, line, &old, &new, config).map_err(report)
         }
         RunAction::TestFiles {
             paths,
@@ -333,7 +352,20 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             project::test(&paths, name.as_deref(), coverage, config, args)
         }
         RunAction::FormatFiles { paths, check } => project::format(&paths, check),
-        RunAction::DescribeModules { paths, directory } => doc::doc(&paths, directory.as_deref()),
+        RunAction::DescribeModules { paths, form } => doc::doc(&paths, &form),
+        RunAction::ListModules => {
+            print!("{}", reference::modules());
+            Ok(())
+        }
+        RunAction::SearchModules { words, paths } => {
+            print!("{}", reference::search(&words, &paths)?);
+            Ok(())
+        }
+        RunAction::ShowGuide => {
+            print!("{}", reference::GUIDE);
+            Ok(())
+        }
+        RunAction::ServeAssistant => mcp::serve(),
         RunAction::NewProject { directory, library } => {
             packages::new(&directory, library).map_err(report)
         }
@@ -418,8 +450,14 @@ fn read_program(path: &Path) -> Result<String, u8> {
     })
 }
 
+/// The program at `path`, or on standard input if that is `-`.
 fn load_program(path: &Path) -> Result<String, String> {
-    match fs::read_to_string(path) {
+    let text = if path == Path::new("-") {
+        io::read_to_string(io::stdin())
+    } else {
+        fs::read_to_string(path)
+    };
+    match text {
         Ok(text) => Ok(strip_shebang(text)),
         Err(error) => Err(format!("{}: {error}", path.display())),
     }

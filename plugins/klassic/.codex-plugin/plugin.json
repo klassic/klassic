@@ -1,0 +1,38 @@
+{
+  "name": "klassic",
+  "version": "0.11.0",
+  "description": "Write, check, run and test Klassic programs with the compiler at hand",
+  "author": {
+    "name": "The Klassic contributors",
+    "url": "https://github.com/klassic"
+  },
+  "homepage": "https://klassic.github.io/klassic/",
+  "repository": "https://github.com/klassic/klassic",
+  "license": "MIT",
+  "keywords": [
+    "klassic",
+    "programming-language",
+    "compiler",
+    "language-server",
+    "mcp"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Klassic",
+    "shortDescription": "Write, check and run Klassic programs",
+    "longDescription": "Klassic is a statically typed language that compiles to native executables. The plugin gives the tools of its compiler (check, fix, run, test, rename and the documentation of the library) and says how to work with them. The klassic command has to be installed.",
+    "developerName": "The Klassic contributors",
+    "category": "Coding",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://klassic.github.io/klassic/",
+    "defaultPrompt": [
+      "Write a Klassic program that counts the words in a file",
+      "Find out why this Klassic program does not compile",
+      "Add tests to this Klassic project"
+    ]
+  }
+}

@@ -1,0 +1,79 @@
+//! What to write instead of a name that other languages have.
+
+use crate::{ARRAY, Type, numeric};
+
+/// For an undefined variable.
+pub(super) fn variable(name: &str) -> Option<&'static str> {
+    if name.starts_with('\'') {
+        return Some("text stands in double quotes: `\"a\"`");
+    }
+    Some(match name {
+        "len" | "length" | "count" => "collections have `xs.size()`, a string has `s.length()`",
+        "error" | "panic" | "raise" | "failwith" | "die" => {
+            "`fail(message)` of `std.result` stops with an error, `Err(message)` answers one"
+        }
+        "printf" | "sprintf" | "puts" | "echo" | "console" | "System" => {
+            "`println(\"x is #{x}\")` prints a line, `std.format` lays numbers out"
+        }
+        "input" | "readLine" | "readln" | "gets" | "readline" => {
+            "`stdin()` is all of the input, `stdinLines()` a list of its lines"
+        }
+        "args" | "argv" | "sys" | "os" => "the arguments of the program are `CommandLine#args()`",
+        "nil" | "undefined" | "NULL" | "nullptr" => "the missing value is `null`",
+        "self" => "in an `extension (this: T)` it is `this`",
+        "str" => "`toString(x)` makes a string of any value",
+        "True" => "it is `true`",
+        "False" => "it is `false`",
+        "Math" => "the functions have no prefix: `sqrt(x)`, `max(a, b)` of `std.math`",
+        _ => return None,
+    })
+}
+
+/// For a method or field that `target` does not have.
+pub(super) fn member(target: &Type, field: &str) -> Option<&'static str> {
+    let is_array = matches!(target, Type::Enum(name, _) if name == ARRAY);
+    let is_list = matches!(target, Type::List(_));
+    let is_collection = is_array || is_list || matches!(target, Type::Map(..) | Type::Set(_));
+    Some(match field {
+        "length" | "len" | "count" if is_collection => "it is `size()`",
+        "size" | "len" | "count" if *target == Type::String => "it is `length()`",
+        "push" | "append" | "add" | "push_back" | "prepend" if is_list => {
+            "a list never changes: `xs + [x]` is a new one; an `Array` has `push`"
+        }
+        "append" | "add" | "push_back" if is_array => "it is `push(x)`",
+        "forEach" | "each" if is_collection => "write `foreach(x in xs) { ... }`",
+        _ => return None,
+    })
+}
+
+/// The name of a type that is written `name` elsewhere.
+pub(super) fn type_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "str" | "string" | "char" | "Char" | "Character" | "Text" | "text" => "String",
+        "bool" | "boolean" => "Boolean",
+        "int" | "integer" | "Integer" | "i32" => "Int",
+        "long" | "i64" | "Int64_t" => "Long",
+        "double" | "f64" | "number" | "Number" => "Double",
+        "float" | "f32" => "Float",
+        "u8" | "byte" => "Byte",
+        "void" | "Void" | "unit" => "Unit",
+        "list" | "Vec" | "Seq" | "ArrayList" => "List",
+        "map" | "dict" | "Dict" | "HashMap" => "Map",
+        "set" | "HashSet" => "Set",
+        _ => return None,
+    })
+}
+
+/// How to get from a value of type `found` to one of type `expected`.
+pub(super) fn conversion(expected: &Type, found: &Type) -> Option<String> {
+    match (numeric::type_name(expected), numeric::type_name(found)) {
+        (Some(wanted), Some(_)) => Some(format!("`{}(x)` converts", wanted.to_lowercase())),
+        (None, None)
+            if matches!(expected, Type::Enum(name, _) if name == ARRAY)
+                && matches!(found, Type::List(_)) =>
+        {
+            Some("a list never changes; `Array#fromList(xs)` makes an array, which can".to_string())
+        }
+        _ => None,
+    }
+}
