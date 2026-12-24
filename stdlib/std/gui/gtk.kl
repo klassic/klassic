@@ -7,9 +7,10 @@ extern "libgtk-3.so.0" def gtkWindowResize(window: Long, width: Int, height: Int
 extern "libgtk-3.so.0" def gtkWindowSetTransientFor(window: Long, owner: Long): Unit = "gtk_window_set_transient_for"
 extern "libgtk-3.so.0" def gtkWindowSetModal(window: Long, modal: Int): Unit = "gtk_window_set_modal"
 extern "libgtk-3.so.0" def gtkWindowSetTypeHint(window: Long, hint: Int): Unit = "gtk_window_set_type_hint"
-extern "libgtk-3.so.0" def gtkWindowSetDecorated(window: Long, decorated: Int): Unit = "gtk_window_set_decorated"
-extern "libgtk-3.so.0" def gtkWindowSetSkipTaskbarHint(window: Long, skip: Int): Unit = "gtk_window_set_skip_taskbar_hint"
 extern "libgtk-3.so.0" def gtkWindowSetPosition(window: Long, place: Int): Unit = "gtk_window_set_position"
+extern "libgtk-3.so.0" def gtkGrabAdd(widget: Long): Unit = "gtk_grab_add"
+extern "libgdk-3.so.0" def gdkDisplayGetDefaultSeat(display: Long): Long = "gdk_display_get_default_seat"
+extern "libgdk-3.so.0" def gdkSeatGrab(seat: Long, window: Long, what: Int, owned: Int, cursor: Long, event: Long, prepare: Long, data: Long): Int = "gdk_seat_grab"
 extern "libgtk-3.so.0" def gtkWindowMove(window: Long, x: Int, y: Int): Unit = "gtk_window_move"
 extern "libgtk-3.so.0" def gtkWindowPresent(window: Long): Unit = "gtk_window_present"
 extern "libgtk-3.so.0" def gtkWindowGetFocus(window: Long): Long = "gtk_window_get_focus"
@@ -366,9 +367,10 @@ private def backendTheme(): Unit = {
 // The style sheet of every window. "$7" is tone 7 of the theme.
 private def guiThemeRules(): String = join([
   "window, .k-surface { background-color: $0; color: $7; }",
-  ".k-popup { background-color: $1; border: 1px solid $5; }",
+  "box.k-popup { background-color: $1; border: 1px solid $5; }",
+  "layout.k-inside { background-color: $1; }",
   "label { color: inherit; }",
-  "button.k { background-image: none; background-color: $2; color: $7; border: 1px solid $5; border-radius: 6px; padding: 4px 12px; min-height: 22px; box-shadow: 0 1px 1px rgba(0,0,0,0.05); text-shadow: none; outline-offset: -4px; outline-color: alpha($10 , 0.6); -gtk-icon-shadow: none; transition: background-color 120ms; }",
+  "button.k { background-image: none; background-color: $2; color: $7; border: 1px solid $5; border-radius: 6px; padding: 4px 12px; min-height: 22px; box-shadow: 0 1px 1px rgba(0,0,0,0.05); text-shadow: none; outline: 2px solid alpha($10 , 0.55); outline-offset: -4px; -gtk-outline-radius: 4px; -gtk-icon-shadow: none; transition: background-color 120ms; }",
   "button.k:hover { background-color: $3; }",
   "button.k:active { background-color: $4; }",
   "button.k:disabled { color: $9; background-color: $0; box-shadow: none; }",
@@ -393,10 +395,11 @@ private def guiThemeRules(): String = join([
   "entry:disabled, spinbutton:disabled { color: $9; background-color: $0; }",
   "entry.wrong { border-color: $18; } entry.wrong:focus { border-color: $18; box-shadow: inset 0 0 0 1px $18; }",
   "entry selection, textview text selection { background-color: $10; color: $13; }",
+  "entry:not(:focus) selection { background-color: transparent; color: $7; }",
   "entry placeholder { color: $9; }",
   "combobox button { background-image: none; background-color: $2; color: $7; border: 1px solid $5; border-radius: 6px; padding: 4px 10px; min-height: 22px; box-shadow: 0 1px 1px rgba(0,0,0,0.05); text-shadow: none; }",
   "combobox button:hover { background-color: $3; } combobox button:disabled { color: $9; background-color: $0; }",
-  "checkbutton, radiobutton { color: $7; outline-color: alpha($10 , 0.6); } checkbutton:disabled, radiobutton:disabled { color: $9; }",
+  "checkbutton, radiobutton { color: $7; outline: 2px solid alpha($10 , 0.55); outline-offset: 0; -gtk-outline-radius: 4px; } checkbutton:disabled, radiobutton:disabled { color: $9; }",
   "checkbutton check, radiobutton radio { background-image: none; background-color: $17; border: 1px solid $6; box-shadow: none; min-width: 16px; min-height: 16px; margin-right: 4px; -gtk-icon-shadow: none; }",
   "checkbutton check { border-radius: 4px; }",
   "checkbutton check:hover, radiobutton radio:hover { border-color: $10; }",
@@ -418,7 +421,7 @@ private def guiThemeRules(): String = join([
   "treeview.view:hover { background-color: $15; }",
   "treeview.view:selected, treeview.view:selected:focus { background-color: $14; color: $7; }",
   "treeview.view:disabled { color: $9; }",
-  "treeview.view header button { background-image: none; background-color: $20; color: $8; border: none; border-bottom: 1px solid $16; border-right: 1px solid $16; box-shadow: none; padding: 5px 10px; font-weight: 600; text-shadow: none; }",
+  "treeview.view header button { background-image: none; background-color: $20; color: $8; border: none; border-bottom: 1px solid $16; border-right: 1px solid $16; box-shadow: none; padding: 5px 14px; font-weight: 600; text-shadow: none; }",
   "treeview.view header button:hover { background-color: $3; color: $7; }",
   "notebook { background-color: $1; border: 1px solid $5; border-radius: 8px; }",
   "notebook > header { background-color: $0; background-image: none; border-bottom: 1px solid $5; border-radius: 8px 8px 0 0; padding: 0 4px; }",
@@ -625,7 +628,7 @@ private def backendMake(id: Int): Unit = {
     guiConnect(spin, "value-changed", id, sMain)
   } else if(kind == guiTextAreaKind) {
     val view = gtkTextViewNew()
-    gtkContainerSetBorderWidth(view, 6)
+    gtkContainerSetBorderWidth(view, 9)
     // GTK_WRAP_WORD_CHAR
     gtkTextViewSetWrapMode(view, 3)
     gtkTextBufferSetText(gtkTextViewGetBuffer(view), text, -1)
@@ -680,7 +683,8 @@ private def backendMake(id: Int): Unit = {
 private def guiMakeWindow(id: Int, text: String): Unit = {
   val numbers = guiInts[id]
   val small = numbers[pStyle] == 1
-  val window = gtkWindowNew(0)
+  // GTK_WINDOW_POPUP: the system leaves it alone, see `backendShow`.
+  val window = gtkWindowNew(guiOne(small))
   gtkWindowSetTitle(window, text)
   val box = gtkBoxNew(1, 0)
   val layout = gtkLayoutNew(0L, 0L)
@@ -699,10 +703,8 @@ private def guiMakeWindow(id: Int, text: String): Unit = {
     // GTK_WIN_POS_CENTER_ON_PARENT
     gtkWindowSetTypeHint(window, if(small) 9 else 1)
     if(small) {
-      gtkWindowSetDecorated(window, 0)
-      gtkWindowSetSkipTaskbarHint(window, 1)
-      guiClass(layout, "k-popup")
-      guiConnect(window, "focus-out-event", id, sFocusOut)
+      guiClass(box, "k-popup")
+      guiClass(layout, "k-inside")
     } else {
       gtkWindowSetPosition(window, 4)
     }
@@ -1403,6 +1405,12 @@ private def backendShow(id: Int): Unit = {
     gtkWindowMove(guiHandle(id), guiInt32(guiScratch) + x, guiInt32(guiScratch + 4L) + y)
   }
   gtkWindowPresent(guiHandle(id))
+  if(guiInts[id][pStyle] == 1) {
+    // Every press and key comes to it until it closes: GDK_SEAT_CAPABILITY_ALL.
+    gtkGrabAdd(guiHandle(id))
+    gdkSeatGrab(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault()), gtkWidgetGetWindow(guiHandle(id)), 15, 1, 0L, 0L, 0L, 0L)
+    ()
+  }
 }
 
 private def backendModal(id: Int, owner: Int, on: Boolean): Unit = gtkWindowSetModal(guiHandle(id), guiOne(on))
@@ -1476,7 +1484,10 @@ private def guiKeyPressed(id: Int, event: Long): Int = {
 }
 
 // The right button on widget `id`: open its menu.
-private def guiMenuPressed(id: Int, event: Long): Int = {
+private def guiMenuPressed(id: Int, event: Long): Int = if(guiKind(id) == guiWindowKind && guiInts[id][pStyle] == 1 && guiIsOutside(id, event)) {
+  guiRaise(id, aMain)
+  1
+} else {
   val menu = if(guiInt32(event + 52L) == 3) guiContextOf(if(guiKind(id) == guiWindowKind) guiUnderPointer(id, event) else id) else -1
   if(menu < 0) 0 else {
     if((guiKind(id) == guiTableKind || guiKind(id) == guiListKind || guiKind(id) == guiTreeKind)) {
@@ -1496,6 +1507,15 @@ private def guiMenuPressed(id: Int, event: Long): Int = {
     gtkMenuPopupAtPointer(guiHandle(menu), event)
     1
   }
+}
+
+// Whether the pointer is not on window `id`.
+private def guiIsOutside(id: Int, event: Long): Boolean = {
+  val window = guiHandle(id)
+  gdkWindowGetOrigin(gtkWidgetGetWindow(window), guiScratch, guiScratch + 4L)
+  val x = int(guiFloatAt(event + 64L)) - guiInt32(guiScratch)
+  val y = int(guiFloatAt(event + 72L)) - guiInt32(guiScratch + 4L)
+  x < 0 || y < 0 || x >= gtkWidgetGetAllocatedWidth(window) || y >= gtkWidgetGetAllocatedHeight(window)
 }
 
 // The deepest widget of window `id` at the place of `event`.
@@ -1597,8 +1617,8 @@ private def guiChanged(id: Int, kind: Int, place: Long): Unit = {
     if(gtkToggleButtonGetActive(handle) != 0 && guiMuted == 0) {
       guiPicked(id)
     }
-  } else if(kind == guiSliderKind) guiMoved(id, guiRound(gtkRangeGetValue(handle)))
-  else if(kind == guiNumberKind) guiMoved(id, guiRound(gtkSpinButtonGetValue(handle)))
+  } else if(kind == guiSliderKind) guiMoved(id, guiNearest(gtkRangeGetValue(handle)))
+  else if(kind == guiNumberKind) guiMoved(id, guiNearest(gtkSpinButtonGetValue(handle)))
   else if(kind == guiMenuItemKind && guiInts[id][pFlag] == 1) guiMarked(id, gtkCheckMenuItemGetActive(handle) != 0)
   else if(kind == guiDropKind) {
     val place = gtkComboBoxGetActive(handle)
@@ -1612,8 +1632,8 @@ private def guiChanged(id: Int, kind: Int, place: Long): Unit = {
 
 private def guiMouseSignal(id: Int, kind: Int, what: Int, event: Long): Int = {
   // The place is in the same words of every event of the mouse.
-  val x = guiRound(guiFloatAt(event + 24L))
-  val y = guiRound(guiFloatAt(event + 32L))
+  val x = guiNearest(guiFloatAt(event + 24L))
+  val y = guiNearest(guiFloatAt(event + 32L))
   if(kind == guiSplitKind) {
     if(what == sPress) {
       guiInts[id][pDragging] = 1
@@ -1648,7 +1668,7 @@ private def guiMouseSignal(id: Int, kind: Int, what: Int, event: Long): Int = {
         } else if(what == sWheel) {
           // GDK_SCROLL_UP, GDK_SCROLL_DOWN, and GDK_SCROLL_SMOOTH with a step
           val direction = guiInt32(event + 44L)
-          val turned = if(direction == 0) 1 else if(direction == 1) -1 else if(direction == 4) 0 - guiRound(guiFloatAt(event + 80L)) else 0
+          val turned = if(direction == 0) 1 else if(direction == 1) -1 else if(direction == 4) 0 - guiNearest(guiFloatAt(event + 80L)) else 0
           if(turned != 0) {
             guiMouse(id, "wheel", x, y, "", 0, turned, guiMods(guiInt32(event + 40L)))
           }

@@ -340,7 +340,7 @@ def alignRight(table: Widget, column: Int): Unit = {
 }
 
 // Whether several rows can be chosen at once; `selectedRows` answers them.
-def setMultiSelect(table: Widget, many: Boolean): Unit = {
+def setMultiSelect(table: Widget, many: Boolean = true): Unit = {
   val id = guiTableOf(table)
   guiInts[id][pMany] = guiOne(many)
   backendColumns(id)
@@ -364,6 +364,36 @@ def selectedRows(table: Widget): List<Int> = {
 
 // `text` as a number, with commas between its thousands if there are any.
 private def guiNumberIn(text: String): String = replaceAll(trim(text), ",", "")
+
+// What sorts like `text`, but with "item 2" before "item 10": each number in it
+// begins with how many digits it has.
+private def guiSortKey(text: String): String = {
+  val size = String#byteLength(text)
+  mutable key = ""
+  // Where what is not in `key` yet begins, and the number at hand, if any.
+  mutable from = 0
+  mutable digits = -1
+  mutable at = 0
+  while(at <= size) {
+    val byte = if(at < size) String#byteAt(text, at) else 0
+    if(byte >= 48 && byte <= 57) {
+      if(digits < 0) {
+        key += String#byteSlice(text, from, at)
+        from = at
+        digits = at
+      }
+      if(byte == 48 && from == at) {
+        from += 1
+      }
+    } else if(digits >= 0) {
+      key = key + guiTwo(at - from) + String#byteSlice(text, from, at)
+      from = at
+      digits = -1
+    }
+    at += 1
+  }
+  if(from == 0) text else key + String#byteSlice(text, from, size)
+}
 
 private def guiArrange(id: Int): Unit = {
   val rows = guiRows[id]
@@ -391,7 +421,7 @@ private def guiArrange(id: Int): Unit = {
         numbers = false
         amounts.push(0.0)
       }
-      texts.push(toLowerCase(text))
+      texts.push(guiSortKey(toLowerCase(text)))
       at += 1
     }
     guiMerge(order, texts, amounts, numbers, guiInts[id][pSortOrder] < 0)
@@ -442,7 +472,7 @@ private def guiMerge(order: Array<Int>, texts: Array<String>, amounts: Array<Dou
 
 // Whether the user can sort by the titles of the columns, which is so at
 // first.
-def setSortable(table: Widget, sortable: Boolean): Unit = {
+def setSortable(table: Widget, sortable: Boolean = true): Unit = {
   guiInts[guiTableOf(table)][pFlag] = guiOne(sortable)
 }
 
@@ -580,7 +610,7 @@ def nodeParent(tree: Widget, node: Int): Int = {
 }
 
 // Show or hide what is under a node.
-def setExpanded(tree: Widget, node: Int, open: Boolean): Unit = {
+def setExpanded(tree: Widget, node: Int, open: Boolean = true): Unit = {
   val id = guiTreeOf(tree)
   guiOpened[id][guiNode(id, node)] = guiOne(open)
   guiMuted += 1

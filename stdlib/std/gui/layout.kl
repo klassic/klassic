@@ -23,7 +23,10 @@ private def guiStain(id: Int): Unit = {
 
 // The contents of widget `id` have a new size.
 private def guiResized(id: Int): Unit = {
-  guiInts[id][pNaturalWide] = -1
+  // The size of these is the program's choice.
+  if(guiKind(id) != guiCanvasKind && guiKind(id) != guiImageKind) {
+    guiInts[id][pNaturalWide] = -1
+  }
   guiStain(id)
 }
 

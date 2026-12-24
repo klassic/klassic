@@ -326,7 +326,7 @@ private def guiRefreshAs(id: Int, seen: Boolean): Unit = {
 }
 
 // `int` and `floor` cut towards zero.
-private def guiRound(number: Double): Int = if(number < 0.0) 0 - int(0.5 - number) else int(number + 0.5)
+private def guiNearest(number: Double): Int = if(number < 0.0) 0 - int(0.5 - number) else int(number + 0.5)
 
 private def guiBetween(value: Int, low: Int, high: Int): Int = if(value > high) (if(high < low) low else high) else if(value < low) low else value
 private def guiMost(a: Int, b: Int): Int = if(a > b) a else b

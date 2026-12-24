@@ -24,7 +24,7 @@ private def guiSay(english: String, japanese: String): String = if(backendLangua
 private def guiAsk(owner: Int, message: String, detail: String, sign: String, tone: String, yes: String, no: String): Boolean = {
   val answers: Array<Boolean> = Array#empty()
   val asked = dialog(#Widget(owner), text(#Widget(owner)), 420)
-  val body = row(asked).spacing(16).padding(4)
+  val body = row(asked).spacing(16).padding(6)
   icon(body, sign, 32).color(tone).align("start")
   val words = column(body).grow()
   paragraph(words, message).font(11, true)

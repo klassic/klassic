@@ -375,7 +375,7 @@ private def guiMarkable(widget: Widget): Int = {
   id
 }
 
-def setChecked(widget: Widget, checked: Boolean): Unit = {
+def setChecked(widget: Widget, checked: Boolean = true): Unit = {
   val id = guiMarkable(widget)
   guiInts[id][pValue] = guiOne(checked)
   guiMuted += 1
@@ -454,7 +454,7 @@ def selectAll(field: Widget): Unit = {
 }
 
 // Whether the text of a field or an area can only be read and copied.
-def setReadOnly(field: Widget, readOnly: Boolean): Unit = {
+def setReadOnly(field: Widget, readOnly: Boolean = true): Unit = {
   val id = guiCheck(field)
   if(!guiEdits(id)) {
     __fail("gui: this widget is not a text field or a text area")
