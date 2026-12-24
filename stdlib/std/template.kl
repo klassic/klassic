@@ -1,0 +1,288 @@
+module std.template
+
+import std.json
+import std.result.{attempt}
+
+// Texts with places to fill in, in the language of Mustache (mustache.github.io):
+//
+//   template("Hello {{name}}!{{#items}} {{.}}{{/items}}").render(order)
+//
+// The values come from a record, a map or anything else that std.json can write.
+
+enum TemplatePart {
+  case TemplateText(text: String)
+  // `{{name}}`, `{{{name}}}`. The path is `[]` for `{{.}}`.
+  case TemplateValue(path: List<String>, escaped: Boolean, line: Int)
+  // `{{#name}}` and `{{^name}}`.
+  case TemplateSection(path: List<String>, wanted: Boolean, parts: List<TemplatePart>, line: Int)
+  // `{{>name}}`.
+  case TemplateInclude(name: String, indent: String, line: Int)
+  // `{{$name}}`, a part that others may replace, and `{{<name}}`, which does so.
+  case TemplateBlock(name: String, parts: List<TemplatePart>, content: #TemplateContent)
+  case TemplateLayout(name: String, indent: String, parts: List<TemplatePart>, line: Int)
+}
+
+// What stands in a `{{$name}}`, as text without the indentation it has there, since it may
+// get another one where it is put in. `indent` is that of the place, for what is put in
+// here, and `whole` whether the first line has it as well. `open` and `close` are the marks
+// of its tags.
+record TemplateContent { text: String; indent: String; whole: Boolean; open: String; close: String; line: Int }
+
+// `others` holds the texts of `{{>name}}`, and `read` those that were needed so far.
+record Template { parts: List<TemplatePart>; others: Map<String, String>; html: Boolean; strict: Boolean; read: Array<Map<String, List<TemplatePart>>> }
+
+// A section that is still open.
+// `from` is where its content starts, `alone` whether the tag had a line for itself and,
+// for `{{<name}}`, whether nothing was before it.
+record TemplateOpen { kind: Int; name: String; indent: String; alone: Boolean; from: Int; line: Int; open: String; close: String; parts: Array<TemplatePart> }
+
+private def templateIsBlank(text: String, from: Int, to: Int): Boolean = {
+  mutable i = from
+  while(i < to) {
+    val c = String#byteAt(text, i)
+    if(c != 32 && c != 9) return false
+    i += 1
+  }
+  true
+}
+
+// Where `needle` is, at `from` or behind it, or -1.
+private def templateFind(text: String, needle: String, from: Int): Int = {
+  val first = String#byteAt(needle, 0)
+  val width = String#byteLength(needle)
+  val last = String#byteLength(text) - width
+  mutable i = from
+  while(i <= last) {
+    if(String#byteAt(text, i) == first) {
+      mutable k = 1
+      while(k < width && String#byteAt(text, i + k) == String#byteAt(needle, k)) k += 1
+      if(k == width) return i
+    }
+    i += 1
+  }
+  -1
+}
+
+private def templatePath(name: String): List<String> = if(name == ".") [] else split(name, ".")
+
+private def templateBlanks(text: String): String = {
+  mutable i = 0
+  while(i < String#byteLength(text) && (String#byteAt(text, i) == 32 || String#byteAt(text, i) == 9)) i += 1
+  String#byteSlice(text, 0, i)
+}
+
+private def templateContent(inside: String, done: #TemplateOpen, broken: Boolean): #TemplateContent = {
+  val own = if(broken) templateBlanks(inside) else ""
+  val lines = if(own == "") "\n" + inside else replaceAll("\n" + inside, "\n" + own, "\n")
+  val text = String#byteSlice(lines, 1, String#byteLength(lines))
+  #TemplateContent(text, if(done.alone && inside != "") own else done.indent, done.alone, done.open, done.close, done.line)
+}
+
+private def templateParse(text: String, opening: String = "{{", closing: String = "}}", firstLine: Int = 1): List<TemplatePart> = {
+  val length = String#byteLength(text)
+  mutable open = opening
+  mutable close = closing
+  mutable at = 0
+  mutable line = firstLine
+  mutable lineStart = 0
+  val stack: Array<#TemplateOpen> = Array#empty()
+  stack.push(#TemplateOpen(0, "", "", false, 0, 0, "", "", Array#empty()))
+  def add(part: TemplatePart): Unit = stack[stack.size() - 1].parts.push(part)
+  def addText(from: Int, to: Int): Unit = if(from < to) add(TemplateText(String#byteSlice(text, from, to)))
+  def pass(from: Int, to: Int): Unit = {
+    mutable i = from
+    while(i < to) {
+      if(String#byteAt(text, i) == 10) {
+        line += 1
+        lineStart = i + 1
+      }
+      i += 1
+    }
+  }
+  while(at < length) {
+    val start = templateFind(text, open, at)
+    if(start < 0) {
+      addText(at, length)
+      at = length
+    } else {
+      pass(at, start)
+      val inside = start + String#byteLength(open)
+      val kind = if(inside < length) String#byteAt(text, inside) else 0
+      val ending = if(kind == 123) "}" + close else if(kind == 61) "=" + close else close
+      val special = kind == 123 || kind == 61 || kind == 35 || kind == 94 || kind == 47 || kind == 33 || kind == 62 || kind == 60 || kind == 36 || kind == 38
+      val from = if(special) inside + 1 else inside
+      val stop = templateFind(text, ending, from)
+      if(stop < 0) __fail("line #{line} of the template: `#{open}` without `#{ending}`")
+      val name = trim(String#byteSlice(text, from, stop))
+      val behind = stop + String#byteLength(ending)
+      if(name == "" && kind != 33) __fail("line #{line} of the template: a tag without a name")
+      // Tags that show nothing themselves take their line with them if they are alone on it.
+      mutable rest = behind
+      while(rest < length && (String#byteAt(text, rest) == 32 || String#byteAt(text, rest) == 9)) rest += 1
+      if(rest + 1 < length && String#byteAt(text, rest) == 13 && String#byteAt(text, rest + 1) == 10) rest += 1
+      val ended = rest >= length || String#byteAt(text, rest) == 10
+      val silent = special && kind != 123 && kind != 38
+      val first = templateIsBlank(text, lineStart, start)
+      val outer = stack[stack.size() - 1]
+      // `{{<name}}` and its end count as one tag, whatever is between them.
+      val alone = silent && ended && (first || kind == 47 && outer.kind == 60 && outer.alone)
+      addText(at, if(first && (alone || kind == 60)) lineStart else start)
+      val indent = if(first && silent) String#byteSlice(text, lineStart, start) else ""
+      // A new line behind the start of a block is not a part of it.
+      val next = if(alone || kind == 36 && ended) (if(rest < length) rest + 1 else length) else behind
+      val opened = line
+      if(kind == 33) ()
+      else if(kind == 61) {
+        val both = filterWords(split(name, " "))
+        if(size(both) != 2) __fail("line #{line} of the template: `#{open}=` needs two new marks, as in `{{=<% %>=}}`")
+        open = both[0]
+        close = both[1]
+      } else if(kind == 35 || kind == 94 || kind == 36 || kind == 60) { stack.push(#TemplateOpen(kind, name, indent, if(kind == 60) first else alone, next, opened, open, close, Array#empty())) }
+      else if(kind == 47) {
+        val done = stack[stack.size() - 1]
+        if(done.kind == 0) __fail("line #{line} of the template: nothing named `#{name}` is open here")
+        if(done.name != name) __fail("line #{line} of the template: `#{name}` ends here, but `#{done.name}` of line #{done.line} is still open")
+        stack.pop()
+        val parts = done.parts.toList()
+        if(done.kind == 36) {
+          val end = if(alone) lineStart else start
+          val inside = if(end > done.from) String#byteSlice(text, done.from, end) else ""
+          add(TemplateBlock(name, parts, templateContent(inside, done, done.from > 0 && String#byteAt(text, done.from - 1) == 10)))
+        } else if(done.kind == 60) {
+          if(!alone && done.indent != "") add(TemplateText(done.indent))
+          add(TemplateLayout(name, if(alone) done.indent else "", parts, done.line))
+        } else add(TemplateSection(templatePath(name), done.kind == 35, parts, done.line))
+      } else if(kind == 62) add(TemplateInclude(name, if(alone) indent else "", opened))
+      else add(TemplateValue(templatePath(name), kind != 123 && kind != 38, opened))
+      pass(start, next)
+      at = next
+    }
+  }
+  val last = stack[stack.size() - 1]
+  if(last.kind != 0) __fail("line #{last.line} of the template: `#{last.name}` is never closed")
+  last.parts.toList()
+}
+
+private def filterWords(words: List<String>): List<String> = {
+  val found: Array<String> = Array#empty()
+  foreach(word in words) if(trim(word) != "") found.push(trim(word))
+  found.toList()
+}
+
+// A template from its text. `{{>name}}` in it puts in the one that `others` has under
+// this name. The values are escaped for HTML unless `html` is false. With `strict`, a
+// name that the values do not have is a run-time error, and not just empty.
+def template(text: String, others: Map<String, String> = %[], html: Boolean = true, strict: Boolean = false): #Template =
+  #Template(templateParse(text), others, html, strict, Array#new(1, %[]))
+
+private def templateEscape(text: String): String = {
+  mutable plain = true
+  mutable i = 0
+  while(plain && i < String#byteLength(text)) {
+    val c = String#byteAt(text, i)
+    if(c == 38 || c == 60 || c == 62 || c == 34 || c == 39) plain = false
+    i += 1
+  }
+  if(plain) return text
+  replaceAll(replaceAll(replaceAll(replaceAll(replaceAll(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;"), "'", "&#39;")
+}
+
+private def templateIndented(text: String, indent: String): String = {
+  if(indent == "" || text == "") return text
+  val whole = indent + replaceAll(text, "\n", "\n" + indent)
+  if(endsWith(text, "\n")) String#byteSlice(whole, 0, String#byteLength(whole) - String#byteLength(indent)) else whole
+}
+
+private def templateKept(t: #Template, key: String, parse: () => List<TemplatePart>): List<TemplatePart> = {
+  val known = t.read[0]
+  if(Map#containsKey(known, key)) return known[key]
+  val parts = parse()
+  t.read[0] = Map#put(t.read[0], key, parts)
+  parts
+}
+
+private def templateOther(t: #Template, name: String, indent: String, line: Int): List<TemplatePart> = {
+  if(!Map#containsKey(t.others, name)) {
+    if(t.strict) __fail("line #{line} of the template: there is no template `#{name}`")
+    return []
+  }
+  templateKept(t, "other" + indent + name, () => attempt(() => templateParse(templateIndented(t.others[name], indent))) match {
+    case Ok(parts) => parts
+    case Err(message) => __fail("in `#{name}`: #{message}")
+  })
+}
+
+// `content` with the indentation of the place `there`.
+private def templatePutIn(t: #Template, content: #TemplateContent, there: #TemplateContent): List<TemplatePart> = {
+  val indented = templateIndented(content.text, there.indent)
+  val text = if(there.whole || content.text == "") indented else String#byteSlice(indented, String#byteLength(there.indent), String#byteLength(indented))
+  templateKept(t, "block" + content.open + content.close + content.line + ":" + text, () => templateParse(text, content.open, content.close, content.line))
+}
+
+// `stack` holds the values that names are looked up in, the innermost first.
+private def templateLookup(t: #Template, stack: List<Json>, path: List<String>, line: Int): Json = {
+  if(isEmpty(path)) return head(stack)
+  mutable value: Json = JNull
+  mutable found = false
+  foreach(level in stack) {
+    level match {
+      case JObj(members) => if(Map#containsKey(members, head(path))) {
+        value = members[head(path)]
+        found = true
+      }
+      case _ => ()
+    }
+    if(found) break
+  }
+  // What is behind a dot must be in the value before it.
+  foreach(name in tail(path)) if(found) value match {
+    case JObj(members) => if(Map#containsKey(members, name)) value = members[name] else found = false
+    case _ => found = false
+  }
+  if(!found && t.strict) __fail("line #{line} of the template: there is no value `#{join(path, ".")}`")
+  if(found) value else JNull
+}
+
+private def templateShown(value: Json): String = value match {
+  case JStr(text) => text
+  case JNull => ""
+  case other => stringify(other)
+}
+
+// `blocks` holds the parts that take the place of those of the same name.
+private def templateWrite(t: #Template, parts: List<TemplatePart>, stack: List<Json>, blocks: Map<String, #TemplateContent>, out: Array<String>): Unit = {
+  foreach(part in parts) part match {
+    case TemplateText(text) => out.push(text)
+    case TemplateValue(path, escaped, line) => {
+      val text = templateShown(templateLookup(t, stack, path, line))
+      out.push(if(escaped && t.html) templateEscape(text) else text)
+    }
+    case TemplateSection(path, wanted, inner, line) => templateLookup(t, stack, path, line) match {
+      case JArr(items) => if(wanted) {
+        foreach(item in items) templateWrite(t, inner, cons(item)(stack), blocks, out)
+      } else if(isEmpty(items)) templateWrite(t, inner, stack, blocks, out)
+      case JNull | JBool(false) | JStr("") => if(!wanted) templateWrite(t, inner, stack, blocks, out)
+      case value => if(wanted) templateWrite(t, inner, cons(value)(stack), blocks, out)
+    }
+    case TemplateInclude(name, indent, line) => templateWrite(t, templateOther(t, name, indent, line), stack, %[], out)
+    case TemplateBlock(name, inner, content) => templateWrite(t, if(Map#containsKey(blocks, name)) templatePutIn(t, blocks[name], content) else inner, stack, blocks, out)
+    case TemplateLayout(name, indent, inner, line) => {
+      // What an outer template puts in counts more.
+      mutable all = blocks
+      foreach(one in inner) one match {
+        case TemplateBlock(block, _, content) => if(!Map#containsKey(blocks, block)) all = Map#put(all, block, content)
+        case _ => ()
+      }
+      templateWrite(t, templateOther(t, name, indent, line), stack, all, out)
+    }
+  }
+}
+
+extension (this: Template) {
+  // The text with the values of `data` in it.
+  def render(data: 'a): String where JsonForm<'a> = {
+    val out: Array<String> = Array#empty()
+    templateWrite(this, this.parts, [toJson(data)], %[], out)
+    join(out.toList(), "")
+  }
+}

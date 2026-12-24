@@ -103,8 +103,7 @@ pub(crate) fn declare_json_forms(expr: Expr, view: &UserSourceView) -> Expr {
     };
     let functions = functions(expressions, &names, view);
     if !is_used(&expr, &functions, &names, view) {
-        let functions = functions.into_iter().map(str::to_owned).collect();
-        return without_forms(expr, &functions, &names);
+        return without_forms(expr, view, &names);
     }
     let shapes = shapes(expressions, view);
     let chosen = with_forms(&shapes, expressions, &names);
@@ -146,36 +145,40 @@ pub(crate) fn declare_json_forms(expr: Expr, view: &UserSourceView) -> Expr {
     Expr::Block { expressions, span }
 }
 
-/// The functions of the library that need the class: `encode`, `decode`, those of
-/// other formats.
+/// Whether `each` is a function of the library that needs the class.
+fn needs_forms(each: &Expr, names: &Names, view: &UserSourceView) -> bool {
+    matches!(each, Expr::DefDecl { constraints, span, .. }
+        if is_library_place(view, *span)
+            && constraints.iter().any(|each| each.class_name == names.class))
+}
+
+/// The functions and extension methods of the library that need the class:
+/// `encode`, `decode`, those of other formats.
 fn functions<'a>(
     expressions: &'a [Expr],
     names: &Names,
     view: &UserSourceView,
 ) -> HashSet<&'a str> {
-    expressions
-        .iter()
-        .filter_map(|each| match each {
-            Expr::DefDecl {
-                name,
-                constraints,
-                span,
-                ..
-            } if is_library_place(view, *span)
-                && constraints
-                    .iter()
-                    .any(|each| each.class_name == names.class) =>
+    let mut found = HashSet::default();
+    for each in expressions {
+        let several = match each {
+            Expr::ExtensionDeclaration { methods, .. } => methods.as_slice(),
+            _ => std::slice::from_ref(each),
+        };
+        for each in several {
+            if let Expr::DefDecl { name, .. } = each
+                && needs_forms(each, names, view)
             {
-                Some(name.as_str())
+                found.insert(name.as_str());
             }
-            _ => None,
-        })
-        .collect()
+        }
+    }
+    found
 }
 
 /// The program without the class, which would be checked with all its instances
 /// for nothing.
-fn without_forms(expr: Expr, functions: &HashSet<String>, names: &Names) -> Expr {
+fn without_forms(expr: Expr, view: &UserSourceView, names: &Names) -> Expr {
     let Expr::Block {
         mut expressions,
         span,
@@ -183,11 +186,14 @@ fn without_forms(expr: Expr, functions: &HashSet<String>, names: &Names) -> Expr
     else {
         return expr;
     };
-    expressions.retain(|each| match each {
+    expressions.retain_mut(|each| match each {
         Expr::TypeClassDeclaration { name, .. } => *name != names.class,
         Expr::InstanceDeclaration { class_name, .. } => *class_name != names.class,
-        Expr::DefDecl { name, .. } => !functions.contains(name),
-        _ => true,
+        Expr::ExtensionDeclaration { methods, .. } => {
+            methods.retain(|method| !needs_forms(method, names, view));
+            true
+        }
+        _ => !needs_forms(each, names, view),
     });
     Expr::Block { expressions, span }
 }
@@ -204,6 +210,9 @@ fn is_used(expr: &Expr, functions: &HashSet<&str>, names: &Names, view: &UserSou
     fn visit(expr: &Expr, wanted: &HashSet<&str>, view: &UserSourceView) -> bool {
         let known = match expr {
             Expr::Identifier { name, span } => wanted.contains(name.as_str()).then_some(*span),
+            Expr::FieldAccess { field, span, .. } => {
+                wanted.contains(field.as_str()).then_some(*span)
+            }
             Expr::InstanceDeclaration {
                 class_name, span, ..
             } => wanted.contains(class_name.as_str()).then_some(*span),

@@ -997,6 +997,72 @@ A passing check prints `[ OK ] <name>` on stdout; a failing one
 prints `[FAIL] <name>: <reason>` on stderr without aborting, so a
 script can run a whole suite and aggregate results.
 
+## std.template
+
+Texts with places to fill in, such as web pages, mails or configuration files. The
+language is [Mustache](https://mustache.github.io/mustache.5.html), which most other
+programming languages know as well:
+
+```klassic
+import std.template
+
+record Item { name: String; price: Double }
+record Order { customer: String; items: List<#Item> }
+
+val mail = template("""
+Dear {{customer}},
+{{#items}}
+- {{name}}: {{price}} EUR
+{{/items}}
+{{^items}}
+Your cart is empty.
+{{/items}}
+""", html = false)
+print(mail.render(#Order("Ann", [#Item("Tea", 4.5)])))
+```
+
+`render` takes a record, a map or whatever else `encode` of [`std.json`](#stdjson)
+takes.
+
+| In the template | |
+|--------|--------|
+| `{{name}}`, `{{owner.name}}` | a value, escaped for HTML unless the template has `html = false` |
+| `{{{name}}}` or `{{&name}}` | a value as it is |
+| `{{#items}}...{{/items}}` | once for each item of a list, whose fields can be used inside; `{{.}}` is the item itself. For other values once, if there is one: `null`, `false`, `""` and an empty list are none |
+| `{{^items}}...{{/items}}` | only if there is none |
+| `{{>name}}` | another template |
+| `{{<layout}}{{$body}}...{{/body}}{{/layout}}` | another template, in which `{{$body}}...{{/body}}` is replaced |
+| `{{! ... }}` | nothing, a comment |
+
+The other templates come as a map from names to texts: `template(text, others)`. A
+mistake in a template is a run-time error with its line, which `template` finds at
+once. A name that the values do not have shows nothing; with `strict = true` it is an
+error.
+
+Make a template once and render it often, also from several threads.
+
+## std.diff
+
+What changed between two texts or two lists:
+
+```klassic
+import std.diff
+
+println(changes([1, 2, 3], [1, 3, 4]))   // [Same(1), Removed(2), Same(3), Added(4)]
+val patch = unifiedDiff("one\ntwo\n", "one\n2\n", "old.txt", "new.txt")
+print(patch)
+println(applyDiff("one\ntwo\n", patch) == "one\n2\n")   // true
+println(closest("instal", ["build", "install"]))         // install
+```
+
+`unifiedDiff(before, after, from, to, context = 3)` writes what `diff -u` does, for
+`patch` and `git apply`, and `""` for equal texts. `applyDiff(text, patch)` makes the
+changes of such a text for one file, also where lines were added before them, and is a
+run-time error where they do not fit. There are always as few changes as possible;
+two texts of tens of thousands of lines with the same lines in quite another order can
+take seconds. `editDistance(a, b)` counts the characters that differ, and `closest(word,
+choices)` answers the choice most like a word, or `null`.
+
 ## std.property
 
 Tests with values made at random. `forAll` calls a function a hundred times with a

@@ -35,6 +35,9 @@
   through points, histograms. `generator(seed)` in `std.random` makes whole numbers of
   any range, values of a bell curve and other distributions, and shuffles and samples
   lists.
+- **Library:** `std.template` fills texts such as web pages and mails from records, in
+  the language of Mustache. `std.diff` says what changed between two texts or lists,
+  writes and applies the format of `diff -u`, and finds the name that somebody meant.
 - **Library:** `std.uuid`; `std.password`, for storing passwords; `std.jwt`, for
   signed tokens; `std.archive`, zip and tar files; `std.bigint`,
   whole numbers of any size; `std.date`, days of the calendar and lengths of time.
