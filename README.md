@@ -129,3 +129,7 @@ cargo test
 Crates live under `crates/` (`klassic-syntax`, `klassic-types`,
 `klassic-native`, …); sample programs under
 `test-programs/`; the book source under `docs/book/`.
+
+## License
+
+[MIT](LICENSE)

@@ -3,6 +3,7 @@ class Klassic < Formula
   desc "Statically typed language that writes native executables itself"
   homepage "https://klassic.github.io/klassic/"
   version "0.10.0"
+  license "MIT"
 
   on_macos do
     on_arm do

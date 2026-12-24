@@ -102,6 +102,7 @@ otherwise.
   `klassic.toml`: `klassic new`, `add`, `remove` and `fetch`, versions that are
   chosen among the git tags of a package, and `klassic.lock`. `klassic build` and
   `klassic run` without a file are about the program of the project.
+- **License:** Klassic is under the MIT license.
 - **Installing:** Homebrew, Scoop and a step for GitHub Actions. Releases carry
   checksums, which the installers compare, and attestations of their origin.
 - **Messages:** compile errors show the line, name both types and suggest names;

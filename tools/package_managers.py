@@ -32,6 +32,7 @@ def formula(tag, sums):
         f'  desc "{DESCRIPTION}"',
         '  homepage "https://klassic.github.io/klassic/"',
         f'  version "{tag[1:]}"',
+        '  license "MIT"',
         "",
     ]
     for system, computers in BREW.items():
@@ -67,7 +68,7 @@ def manifest(tag, sums):
             "version": tag[1:],
             "description": DESCRIPTION,
             "homepage": "https://klassic.github.io/klassic/",
-            "license": "Unknown",
+            "license": "MIT",
             "architecture": {
                 "64bit": {
                     "url": f"{REPOSITORY}/releases/download/{tag}/{asset}",
