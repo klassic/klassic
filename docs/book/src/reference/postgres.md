@@ -1,6 +1,7 @@
 # Databases
 
-There are three modules: `std.postgres` for a PostgreSQL server,
+There are four modules: `std.postgres` for a PostgreSQL server,
+[`std.mysql`](#mysql-and-mariadb) for one of MySQL or MariaDB,
 [`std.sqlite`](#sqlite) for a database in a file, and [`std.redis`](#redis) for a
 Redis or Valkey server.
 
@@ -112,6 +113,45 @@ A server can ask for the password by SCRAM-SHA-256, MD5 or in plain text.
 Certificates of clients, `COPY` and `LISTEN` are not supported. A password with
 characters that are not ASCII is sent as it is, without the normal form that
 SCRAM asks for.
+
+## MySQL and MariaDB
+
+`std.mysql` speaks the protocol of these servers itself, and nothing has to be installed
+beside the program. It is used like `std.postgres`:
+
+```kl,norun
+import std.mysql
+
+val db = connectMysql("mysql://shop:secret@localhost:3306/shop")
+db.execute("insert into customers(name, city) values (?, ?)", ["Aoi", "Kyoto"])
+println(db.lastId())
+foreach(row in db.query("select id, name from customers where city = ?", ["Kyoto"])) {
+  println("#{row.long("id")} #{row.text("name")}")
+}
+db.close()
+```
+
+`query`, `each`, `execute`, `transaction`, `close`, `isClosed`, the rows, `decodeRows`,
+and `mysqlPool(url, size)` with `use` are as described above. What differs:
+
+- Each value has a `?` in the statement. A statement with values is kept ready by the
+  server and quicker the next time, so leave its text the same.
+- `db.errorCode()` is the number of the error, such as 1062 for a value that was there
+  already, or 0. `db.lastId()` is the last `auto_increment`.
+- `execute` counts the rows that changed; one that had the new values already does not.
+- Times are in UTC: `now()` gives it, and `row.time(name)` takes a `datetime` for it.
+- `mysqlBytes(bytes)` makes a value for a `blob`. `row.boolean(name)` reads a `tinyint`
+  or a `bit`.
+- `create table` and other statements that change tables end a transaction in MySQL.
+  `transaction` then fails, as it does when the server has ended one after a deadlock,
+  even if the function went on.
+
+In the address, `ssl-mode` is `verify_identity` or `disabled`; without it, connections to
+this machine are not encrypted and all others are. `ssl-ca` is a PEM file with the
+authorities to trust instead of the system's, and `connect-timeout` a number of seconds.
+A server can ask for the password by `caching_sha2_password`, `sha256_password` or
+`mysql_native_password`, which are the usual ways, and over an encrypted connection in
+plain text. `load data local` and `client_ed25519` are not supported.
 
 ## SQLite
 

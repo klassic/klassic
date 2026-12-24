@@ -170,13 +170,13 @@ jobs:
           KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
         run: cargo test --no-fail-fast
 
-      - name: Run std.postgres and std.redis against servers
+      - name: Run std.postgres, std.mysql and std.redis against servers
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql redis-server
-          cargo test --test postgres --test redis -- --include-ignored
+          sudo apt-get install -y postgresql mysql-server redis-server
+          cargo test --test postgres --test mysql --test redis -- --include-ignored
 
       - name: Run std.gui on a virtual display
         if: ${{ !cancelled() }}

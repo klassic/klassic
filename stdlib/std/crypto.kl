@@ -1,6 +1,6 @@
 module std.crypto
 
-import std.hash.{hmacSha256, sha256, sha384, sha512}
+import std.hash.{hmacSha256, sha1, sha256, sha384, sha512}
 
 // What std.tls is made of. Secrets decide neither which way a computation
 // takes nor which place in memory it reads.
@@ -1168,7 +1168,7 @@ def rsaVerify(modulus: Array<Byte>, exponent: Array<Byte>, bits: Int, message: A
 }
 
 // MGF1: `count` bytes that follow from `start`.
-private def cryptoMask(bits: Int, start: Array<Byte>, count: Int): Array<Byte> = {
+private def cryptoMask(hash: (Array<Byte>) => Array<Byte>, start: Array<Byte>, count: Int): Array<Byte> = {
   val mask: Array<Byte> = Array#empty()
   mutable counter = 0
   while(mask.size() < count) {
@@ -1178,7 +1178,7 @@ private def cryptoMask(bits: Int, start: Array<Byte>, count: Int): Array<Byte> =
     seed.push(0BY)
     seed.push(uint8(counter >> 8))
     seed.push(uint8(counter & 255))
-    cryptoAppend(mask, cryptoHash(bits, seed))
+    cryptoAppend(mask, hash(seed))
     counter += 1
   }
   mask
@@ -1200,7 +1200,7 @@ def rsaPssVerify(modulus: Array<Byte>, exponent: Array<Byte>, bits: Int, message
   val h = cryptoSlice(em, dbBytes, dbBytes + hashBytes)
   val unused = 8 * size - emBits
   if((int(em[0]) >> (8 - unused)) != 0) return false
-  val mask = cryptoMask(bits, h, dbBytes)
+  val mask = cryptoMask((x) => cryptoHash(bits, x), h, dbBytes)
   mutable i = 0
   while(i < dbBytes) {
     val byte = int(em[i]) ^ int(mask[i])
@@ -1217,6 +1217,36 @@ def rsaPssVerify(modulus: Array<Byte>, exponent: Array<Byte>, bits: Int, message
   cryptoAppend(last, hash)
   cryptoAppend(last, cryptoSlice(em, saltAt, dbBytes))
   cryptoEqual(cryptoHash(bits, last), h)
+}
+
+// `message` for whoever has the private key: RSAES-OAEP with SHA-1, which the servers that
+// std.mysql talks to ask for.
+def rsaEncrypt(modulus: Array<Byte>, exponent: Array<Byte>, message: Array<Byte>): Array<Byte> = {
+  val size = cryptoStrip(modulus).size()
+  if(message.size() > size - 42) __fail("the message is too long for the key")
+  // The hash of a label that is empty, zeros, and the message behind a 1.
+  val data = sha1(Array#empty())
+  while(data.size() < size - 22 - message.size()) data.push(0BY)
+  data.push(1BY)
+  cryptoAppend(data, message)
+  val seed = randomBytes(20)
+  val hidden = cryptoXor(data, cryptoMask((x) => sha1(x), seed, data.size()))
+  val whole: Array<Byte> = Array#new(1, 0BY)
+  cryptoAppend(whole, cryptoXor(seed, cryptoMask((x) => sha1(x), hidden, 20)))
+  cryptoAppend(whole, hidden)
+  val sealed = rsaPublic(modulus, exponent, whole)
+  if(sealed.size() == 0) __fail("the key is not one of RSA with 2048 bits or more")
+  sealed
+}
+
+private def cryptoXor(a: Array<Byte>, b: Array<Byte>): Array<Byte> = {
+  val mixed: Array<Byte> = Array#empty()
+  mutable i = 0
+  while(i < a.size()) {
+    mixed.push(uint8(int(a[i]) ^ int(b[i])))
+    i += 1
+  }
+  mixed
 }
 
 // An elliptic curve y^2 = x^3 - 3x + b with a prime number of points.
@@ -1583,7 +1613,7 @@ def rsaPssSign(key: #RsaKey, message: Array<Byte>): Array<Byte> = {
   val em: Array<Byte> = Array#new(dbBytes - 33, 0BY)
   em.push(1BY)
   cryptoAppend(em, salt)
-  val mask = cryptoMask(256, h, dbBytes)
+  val mask = cryptoMask((x) => cryptoHash(256, x), h, dbBytes)
   mutable i = 0
   while(i < dbBytes) {
     em[i] = uint8(int(em[i]) ^ int(mask[i]))

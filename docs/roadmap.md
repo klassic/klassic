@@ -43,10 +43,9 @@ useful first.
 What programs in Go and Rust take from the standard library or from a package
 that nearly everyone uses, most useful first.
 
-1. **Other servers**: MySQL.
-2. **Compression**: Zstandard and Brotli.
-3. **Watching programs**: metrics and traces in the usual formats.
-4. **Web services**: HTTP/2. Until then, a proxy in front of a server speaks it.
+1. **Compression**: Zstandard and Brotli.
+2. **Watching programs**: metrics and traces in the usual formats.
+3. **Web services**: HTTP/2. Until then, a proxy in front of a server speaks it.
 
 ## Reach
 

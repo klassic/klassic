@@ -73,7 +73,7 @@ private def characterSize(bytes: Array<Byte>, i: Int): Int = {
 }
 
 // The position of the first byte that is not part of UTF-8 text, or -1.
-private def firstInvalid(bytes: Array<Byte>): Int = {
+def firstInvalid(bytes: Array<Byte>): Int = {
   val n = Array#size(bytes)
   mutable i = 0
   while(i < n) {

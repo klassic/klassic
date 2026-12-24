@@ -43,10 +43,13 @@ pub(super) fn global_name(key: &str) -> Option<&str> {
 
 /// The variables and functions `expr` mentions and does not bind itself. A
 /// method call names its function by the field, which is listed with a dot in
-/// front: `r.count` can call `count` but does not read a variable of that name.
+/// front: `r.count()` can call `count` but does not read a variable of that name.
+/// Without a call `r.count` is a field.
 fn mentioned_names(expr: &Expr) -> HashSet<String> {
     fn methods(expr: &Expr, names: &mut HashSet<String>) {
-        if let Expr::FieldAccess { field, .. } = expr {
+        if let Expr::Call { callee, .. } = expr
+            && let Expr::FieldAccess { field, .. } = callee.as_ref()
+        {
             names.insert(format!(".{field}"));
         }
         for child in crate::expr_walk::children(expr) {

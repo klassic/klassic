@@ -192,6 +192,7 @@ program.
     in `tests/child-processes/`.
   - `tests/postgres.rs` — `std.postgres` against a script of the protocol; with
     `--include-ignored` also against a PostgreSQL server that it starts.
+  - `tests/mysql.rs` — the same for `std.mysql` and a MySQL server.
   - `tests/redis.rs` — `std.redis` against a script, and with `--include-ignored`
     against `redis-server`.
   - `tests/mail.rs` — `std.mail` against a script of SMTP.
@@ -368,7 +369,7 @@ When adding syntax or semantics:
   (one source per operating system under `stdlib/std/gui/`), `std.net` (likewise,
   under `stdlib/std/net/`), `std.dns` (likewise), `std.http`, `std.websocket`, `std.web`, `std.url`, `std.tls` (likewise, under
   `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.uuid`,
-  `std.password`, `std.jwt`, `std.postgres`,
+  `std.password`, `std.jwt`, `std.postgres`, `std.mysql`,
   `std.sqlite`, `std.redis`, `std.mail`, `std.sorted`, `std.queue`.
 - `a + b` on a record or an enum calls its extension method `plus` (`minus`, `times`,
   `dividedBy`, `remainder`, `negate`, `compare` for the orderings): `operators.rs`

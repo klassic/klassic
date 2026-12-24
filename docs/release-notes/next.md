@@ -47,6 +47,7 @@
   commands at once, transactions and messages.
 - **Library:** `udpSocket` of `std.net` sends and receives messages over UDP. `std.dns`
   asks name servers for mail servers, texts, services and more.
+- **Library:** `std.mysql`, a client for MySQL and MariaDB without a library to install.
 - **Library:** `std.mail` writes messages, with HTML, pictures and attached files, and
   hands them to a server by SMTP.
 - **Library:** `std.uuid`; `std.password`, for storing passwords; `std.jwt`, for
