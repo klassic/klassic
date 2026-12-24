@@ -33,8 +33,9 @@ Also in
 [简体中文](https://klassic.github.io/klassic/zh-CN/),
 [한국어](https://klassic.github.io/klassic/ko/),
 [Español](https://klassic.github.io/klassic/es/),
-[Português](https://klassic.github.io/klassic/pt-BR/) and
-[Français](https://klassic.github.io/klassic/fr/).
+[Português](https://klassic.github.io/klassic/pt-BR/),
+[Français](https://klassic.github.io/klassic/fr/) and
+[Deutsch](https://klassic.github.io/klassic/de/).
 
 ## Install
 
