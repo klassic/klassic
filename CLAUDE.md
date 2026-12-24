@@ -125,6 +125,8 @@ external toolchain. One generator serves all targets
   `generator_debug.rs` + `debug_info.rs` (names, lines and variables for
   debuggers and profilers),
   `generator_profile.rs` (`klassic profile`: noting where a program is).
+- `root_lifetimes.rs` — which references the collector has to find; the program
+  is compiled twice for it.
 - `reachable.rs` — drops functions that nothing reaches, right after the check.
 - `late_bindings.rs` — variables that a function value reads before they are made.
 - `divide_by_constant.rs` — reciprocals for divisions by a constant.
@@ -199,6 +201,11 @@ program.
 - Native integration tests are cfg-gated by host: ELF path `#[cfg(all(target_os
   = "linux", target_arch = "x86_64"))]`, Mach-O path `#[cfg(all(target_os =
   "macos", target_arch = "aarch64"))]`.
+
+### Benchmarks
+
+`benchmarks/` holds the same small programs in Klassic, Go and Rust.
+`python3 benchmarks/run.py [--runs N] [NAME...]` compares results and times.
 
 ### Editors
 

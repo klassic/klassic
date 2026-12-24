@@ -20,6 +20,7 @@ use crate::foreign_abi::{Convention, ForeignArg, StructResult};
 use crate::gc_codegen::production::{Data, Labels, MutatorHooks};
 use crate::gc_options::GcOptions;
 use crate::portable_asm::PortableAsm;
+use crate::root_lifetimes::FlowLog;
 
 pub(crate) const STDOUT_FD: u64 = 1;
 pub(crate) const STDERR_FD: u64 = 2;
@@ -599,6 +600,8 @@ pub(crate) trait Machine: Sized {
 
     fn push(&mut self, reg: Reg);
     fn pop(&mut self, reg: Reg);
+    /// What the code does that matters to roots; see `root_lifetimes.rs`.
+    fn flow(&mut self) -> &mut FlowLog;
     /// The end of the code so far, for `undo_to`.
     fn code_end(&mut self) -> usize;
     /// Drop the code after `end`, unless a label points into it or to its
@@ -936,12 +939,13 @@ pub(crate) trait Machine: Sized {
     fn set_overflow_receiver(&mut self, receiver: Label) -> Label;
     /// `dst` = the address `offset` bytes into the current thread's record.
     fn mutator_field_address(&mut self, dst: Reg, offset: u32);
-    /// x0 = address of a RootCell. Read the cell into a register of the
-    /// machine's own and go to `closed`, where `take_root_value` gets it, when
-    /// no relocation phase is open: only then is it sure to be current.
-    /// `runtime` holds the address of the collector's runtime block.
+    /// x0 = address of a RootCell. Go to `closed`, where `take_root_value`
+    /// gets the value, when no relocation phase is open: only then is the cell
+    /// sure to be current. A phase opens only while the threads are stopped, so
+    /// the cell may be read before or after the test. `runtime` holds the
+    /// address of the collector's runtime block.
     fn read_root_cell(&mut self, runtime: Address<Self>, closed: Label);
-    /// x0 = the value `read_root_cell` has read.
+    /// x0 = the value of the cell that `read_root_cell` was given.
     fn take_root_value(&mut self);
     /// The generational heap-field load: x8 = field address, x0 = payload
     /// address or null on return. `slow` is the wrapper around `field_load`.

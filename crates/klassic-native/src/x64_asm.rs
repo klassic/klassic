@@ -1,5 +1,6 @@
 //! The x86-64 assembler, and what it hands to the file writers.
 
+use crate::root_lifetimes::{Event, FlowLog};
 use crate::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -361,6 +362,7 @@ pub(crate) struct Assembler {
     pub(crate) text_labels: Vec<Option<usize>>,
     /// Where the text label bound last points.
     pub(crate) last_bound: usize,
+    pub(crate) flow: FlowLog,
     pub(crate) data_labels: Vec<usize>,
     pub(crate) windows_current_mutator: Option<TextLabel>,
     pub(crate) relocs: Vec<Reloc>,
@@ -473,6 +475,7 @@ impl Assembler {
         assert!(slot.is_none(), "text label should be bound once");
         *slot = Some(self.text.len());
         self.last_bound = self.text.len();
+        self.flow.note(self.text.len(), Event::Bind(label));
     }
 
     pub(crate) fn data_label_with_bytes(&mut self, bytes: &[u8]) -> DataLabel {
@@ -1324,6 +1327,11 @@ impl Assembler {
     }
 
     pub(crate) fn jcc_label(&mut self, condition: Condition, label: TextLabel) {
+        let jump = Event::Jump {
+            to: label,
+            always: false,
+        };
+        self.flow.note(self.text.len(), jump);
         self.bytes(&[0x0f, condition.jcc_opcode()]);
         let pos = self.text.len();
         self.imm32(0);
@@ -1335,6 +1343,11 @@ impl Assembler {
     }
 
     pub(crate) fn jmp_label(&mut self, label: TextLabel) {
+        let jump = Event::Jump {
+            to: label,
+            always: true,
+        };
+        self.flow.note(self.text.len(), jump);
         self.byte(0xe9);
         let pos = self.text.len();
         self.imm32(0);
@@ -1346,6 +1359,7 @@ impl Assembler {
     }
 
     pub(crate) fn call_label(&mut self, label: TextLabel) {
+        self.flow.note(self.text.len(), Event::Call(label));
         self.byte(0xe8);
         let pos = self.text.len();
         self.imm32(0);
@@ -1364,6 +1378,7 @@ impl Assembler {
     /// label, so this reuses `RelocKind::Rel32` with a
     /// `RelocTarget::Import` target.
     pub(crate) fn call_import(&mut self, symbol: ImportSymbol) {
+        self.flow.note(self.text.len(), Event::Stop);
         self.bytes(&[0xff, 0x15]);
         let pos = self.text.len();
         self.imm32(0);
@@ -1384,6 +1399,7 @@ impl Assembler {
                 self.foreign.push((library.to_owned(), symbol.to_owned()));
                 self.foreign.len() - 1
             });
+        self.flow.note(self.text.len(), Event::Stop);
         self.bytes(&[0xff, 0x15]);
         let pos = self.text.len();
         self.imm32(0);
@@ -1519,6 +1535,7 @@ impl Assembler {
     }
 
     pub(crate) fn ret(&mut self) {
+        self.flow.note(self.text.len(), Event::End);
         self.byte(0xc3);
     }
 }

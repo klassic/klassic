@@ -234,6 +234,10 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         eprintln!("error: GC heap bounds and delayed uncommit require a generational build");
         return Err(1);
     }
+    let keep_variables = matches!(
+        command.action,
+        RunAction::DebugFile { .. } | RunAction::ServeDebugger(_)
+    );
     let native_config = |target: NativeTarget| NativeCompilerConfig {
         target,
         deny_trust: command.config.deny_trust,
@@ -258,6 +262,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         gc_poison: command.config.gc_poison,
         gc_generational: command.config.gc_generational,
         print_final_value: false,
+        keep_variables,
     };
     let action = match command.action {
         RunAction::BuildProject { output, kind } => {

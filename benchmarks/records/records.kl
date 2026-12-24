@@ -1,0 +1,12 @@
+record Point { x: Double; y: Double }
+def step(p: Point, angle: Double): Point = #Point(p.x * angle - p.y * 0.5, p.x * 0.5 + p.y * angle)
+def norm(p: Point): Double = p.x * p.x + p.y * p.y
+mutable p = #Point(1.0, 0.0)
+mutable total = 0.0
+mutable i = 0
+while(i < 20000000) {
+  p = step(p, 0.8660254037844386)
+  total += norm(p)
+  i += 1
+}
+println(int(total / 1000.0 + 0.5))

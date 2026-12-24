@@ -25,6 +25,7 @@ use crate::machine::{
     Address, BranchKind, Collector, CollectorEntries, Cond, FileKind, ForeignFunction, Label,
     Machine, NativeCall, NetCall, OpenFor, OsCall, OsError, Reg, ThreadRoutines,
 };
+use crate::root_lifetimes::{Event, FlowLog};
 use crate::{
     Condition, DataLabel, GenerationalRuntime, NativeArchitecture, NativeTarget,
     NativeTargetContext, Reg as R, Reloc, RelocKind, RelocTarget, X64Runtime,
@@ -803,11 +804,13 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     }
     fn jump_placeholder(&mut self) -> usize {
         let at = self.asm().text.len();
+        self.asm().flow.note(at, Event::Gap);
         self.asm().bytes(&[0x0f, 0x1f, 0x44, 0x00, 0x00]); // 5-byte nop
         at
     }
     fn patch_jump(&mut self, at: usize, label: Label) {
         let asm = self.asm();
+        asm.flow.fill_gap(at, label);
         asm.text[at..at + 5].copy_from_slice(&[0xe9, 0, 0, 0, 0]);
         asm.relocs.push(Reloc {
             pos: at + 1,
@@ -1096,6 +1099,9 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.asm().pop_reg(r(reg));
         self.lea(R::Rsp, R::Rsp, 8);
     }
+    fn flow(&mut self) -> &mut FlowLog {
+        &mut self.asm().flow
+    }
     fn code_end(&mut self) -> usize {
         self.asm().text.len()
     }
@@ -1105,6 +1111,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             return false;
         }
         asm.text.truncate(end);
+        asm.flow.undo_to(end);
         while asm.relocs.last().is_some_and(|reloc| reloc.pos >= end) {
             asm.relocs.pop();
         }
@@ -1845,18 +1852,17 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.add_reg_imm(dst, dst, offset);
     }
     fn read_root_cell(&mut self, runtime: Address<Self>, closed: Label) {
-        self.asm().load_ptr(SCRATCH, R::Rax, 0);
-        self.asm().push_reg(R::Rax);
-        self.asm().mov_data_addr(R::Rax, runtime);
-        self.asm().load_ptr(R::Rax, R::Rax, 0);
-        self.asm().bytes(&[0x48, 0x83, 0xb8]); // cmp qword [rax + disp32], imm8
+        // A phase opens and closes only while this thread waits, so the cell
+        // can be read behind the test.
+        self.asm().mov_data_addr(SCRATCH, runtime);
+        self.asm().load_ptr(SCRATCH, SCRATCH, 0);
+        self.asm().bytes(&[0x49, 0x83, 0xbc, 0x24]); // cmp qword [r12 + disp32], imm8
         self.asm().imm32(PHASE_OPEN as i32);
         self.asm().byte(0);
-        self.asm().pop_reg(R::Rax);
         self.asm().jcc_label(Condition::Equal, closed);
     }
     fn take_root_value(&mut self) {
-        self.mov(R::Rax, SCRATCH);
+        self.asm().load_ptr(R::Rax, R::Rax, 0);
     }
     fn emit_heap_field_load(&mut self, slow: Label, check: Option<Label>) {
         let mut fast = self.generator.load_fast();

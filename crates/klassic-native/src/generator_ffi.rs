@@ -456,6 +456,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
             self.store_slot(Reg::X0, saved);
             if self.gc_gen.is_some() {
+                self.keep_slot_in_cell(slot);
                 self.asm.load_local(Reg::X0, slot); // the root cell
             } else {
                 self.asm.add_reg_imm(Reg::X0, Reg::X29, slot);
