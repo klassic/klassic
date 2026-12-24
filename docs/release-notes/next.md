@@ -1,4 +1,9 @@
-## Changed
+## Incompatible changes
+
+- A server of `std.http` answers a request of HTTP/1.1 that names no host, or
+  two, with 400, as the standard demands. It took them.
+
+## New
 
 - Numbers, booleans and characters in lists, maps, sets, tuples, records and
   enums no longer take an object each: a list of 6 million `Int`s is built in
@@ -10,6 +15,14 @@
   time.
 - `push` and `pop` of arrays take a third of the time, and with them `gunzip`
   less than half.
+- Reading a long string by places, as `text[i]` and `substring` in a loop do,
+  no longer starts from its beginning each time: 300,000 reads from 2 MB of text
+  take 0.02 seconds instead of 46.
+- `foreach` over an array whose body changes an array copies the elements in one
+  piece, in a tenth of the time or less. It made a linked list of them.
+- `sortBy` calls the function for the key once for each element.
+- `String#parseInt` and its like name the text that is not a number, and an
+  unknown type the import that brings it.
 
 ## Fixed
 

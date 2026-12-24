@@ -1,0 +1,4 @@
+import std.result
+import std.string
+def p(s: String): Unit = { println(attempt(() => String#parseInt(s))); println(attempt(() => String#parseLong(s))); println(attempt(() => String#parseDouble(s))); println(attempt(() => s.toInt())) }
+p("x"); p(""); p(" 12a\nb "); p("9999999999"); p("日本" + "語".repeat(80)); p("7")

@@ -112,6 +112,7 @@ external toolchain. One generator serves all targets
   run-time values), `generator_system.rs` (directories, processes),
   `generator_tables.rs` + `tables.kl` (maps and sets),
   `generator_arrays.rs` + `arrays.kl` (mutable arrays),
+  `generator_text_place.rs` (finding the characters of long strings),
   `generator_recover.rs` (`attempt`: receiving run-time errors),
   `generator_exits.rs` (`break`, `continue`, `return`),
   `generator_loops.rs` (loops that only compute, with variables in registers),

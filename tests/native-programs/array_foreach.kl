@@ -1,0 +1,25 @@
+import std.array
+record P { x: Int; s: String }
+val a = Array#fromList([1 2 3 4])
+foreach(x in a) { a.push(x * 10); a[3] = 99; if(x == 2) a.pop() }
+println(a)
+val s = Array#fromList(["a" "b" "c"])
+foreach(x in s) { s[2] = "z"; s.push(x + "!"); foreach(y in s) print(x + y + " ") }
+println(s)
+val e: Array<String> = Array#empty(); foreach(x in e) println(x)
+foreach(x in Array#empty()) println("no")
+foreach(x in Array#fromList([1.5, -0.0, 2.0e300])) println(x)
+foreach(x in Array#fromList([null, 3, null])) println(x)
+foreach(x in Array#fromList([1BY, 255BY])) println(x)
+foreach(x in Array#fromList([9223372036854775807L])) println(x)
+foreach(p in Array#fromList([#P(1, "u"), #P(2, "v")])) println(p.s)
+foreach((k, v) in Array#fromList([("k", 1), ("l", 2)])) println("#{k}#{v}")
+foreach(f in Array#fromList([(x: Int) => x + 1, (x: Int) => x * 9])) println(f(5))
+def find(xs: Array<Int>, n: Int): Boolean = { foreach(x in xs) { if(x == n) return true; if(x < 0) continue; ToDo(x) }; false }
+def ToDo(x: Int): Unit = ()
+println(find(a, 99)); println(find(a, 7))
+val g: Array<Array<Int>> = Array#new(2, Array#fromList([7 8])); foreach(r in g) foreach(c in r) { r[0] = 5; print("#{c} ") }
+println("")
+val made: Array<() => Int> = Array#empty(); foreach(x in a) made.push(() => x); foreach(h in made) print("#{h()} ")
+println("")
+mutable na: Array<Int>? = null; if(na != null) foreach(x in na) println(x)

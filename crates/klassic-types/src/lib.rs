@@ -8146,9 +8146,24 @@ const BUILTIN_METHODS: &[&str] = &[
 fn import_hint(name: &str) -> String {
     let function = format!("\ndef {name}(");
     let variant = format!("\n  case {name}(");
+    modules_hint(&[function, variant])
+}
+
+/// The same for the name of a type.
+pub(crate) fn type_import_hint(name: &str) -> String {
+    modules_hint(&[
+        format!("\nenum {name} "),
+        format!("\nenum {name}<"),
+        format!("\nrecord {name} "),
+        format!("\nrecord {name}<"),
+    ])
+}
+
+fn modules_hint(declarations: &[String]) -> String {
+    let declares = |source: &str| declarations.iter().any(|text| source.contains(text));
     let modules: Vec<String> = klassic_runtime::STDLIB_MODULES
         .iter()
-        .filter(|module| module.source.contains(&function) || module.source.contains(&variant))
+        .filter(|module| declares(module.source))
         .map(|module| format!("`import {}`", module.path))
         .take(4)
         .collect();
