@@ -1,7 +1,8 @@
 # Databases
 
-There are two modules: `std.postgres` for a PostgreSQL server, and
-[`std.sqlite`](#sqlite) for a database in a file.
+There are three modules: `std.postgres` for a PostgreSQL server,
+[`std.sqlite`](#sqlite) for a database in a file, and [`std.redis`](#redis) for a
+Redis or Valkey server.
 
 ## PostgreSQL
 
@@ -165,3 +166,38 @@ tables are checked, which SQLite by itself leaves out.
 
 As with every [library of the system](../native/foreign-functions.md#threads),
 only the main thread can use it, and a program for Linux is dynamically linked.
+
+## Redis
+
+`std.redis` speaks the protocol of Redis itself, for values that many programs share,
+queues, rankings and messages:
+
+```kl,norun
+import std.redis
+
+val redis = connectRedis("redis://localhost")
+redis.set("greeting", "hello", seconds = 60L)
+println(redis.get("greeting"))               // hello
+println(redis.increment("visits"))           // 1
+redis.append("jobs", "resize image 7")       // for another program that calls
+println(redis.awaitFirst("jobs"))            // redis.awaitFirst("jobs")
+```
+
+An address is `redis://user:password@host:port/0`; `rediss://` encrypts the connection
+and checks the certificate of the server. Several threads can use one connection. When
+the server or the network has cut it, the next command makes a new one; a command that
+was under way is a run-time error, since it may have been done or not.
+
+| | |
+|---|---|
+| `get(key)`, `getAll(keys)`, `has(key)` | A value or `null`. |
+| `set(key, value, seconds = 0L, onlyIfNew = false)` | Keep a value, if asked only for some time or only if there is none. |
+| `remove(key)`, `expire(key, seconds)`, `secondsLeft(key)`, `keys(pattern)` | |
+| `increment(key, by = 1L)` | Count, without losing the counts of others. |
+| `setField(key, field, value)`, `getField`, `removeField`, `fields(key)` | Several values under one key. |
+| `append(key, value)`, `takeFirst(key)`, `awaitFirst(key, seconds)`, `items(key)`, `itemCount(key)` | A list or a queue. |
+| `addMember(key, member)`, `removeMember`, `hasMember`, `members(key)` | A set. |
+| `setScore(key, member, score)`, `addScore`, `score`, `ranking(key, from, to, highest)` | Members in the order of a number. |
+| `publish(channel, message)`, `subscribe(channels, (channel, text) => ...)` | Messages for all who listen at that time. `subscribe` goes on until the function answers false and needs a connection of its own. |
+| `command(["OBJECT", "ENCODING", key])` | Any other command; it answers a `RedisValue`. |
+| `pipeline(commands)`, `transaction(commands)` | Several commands at once, the second without those of others in between. |

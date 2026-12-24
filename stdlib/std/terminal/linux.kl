@@ -1,0 +1,15 @@
+// ---------- Linux ---------------------------------------------------------------------------------
+
+// TCGETS, TCSETS and TIOCGWINSZ, and where VMIN and VTIME are in `struct termios`.
+private val terminalGet: Long = 21505L
+private val terminalSet: Long = 21506L
+private val terminalGetSize: Long = 21523L
+private val terminalLeast: Long = 23L
+private val terminalTenths: Long = 22L
+
+// Nothing that is typed is shown, and unless `lines`, it is not kept until Enter either.
+// These are ECHO and ICANON of the fourth number.
+private def terminalSilence(memory: Long, lines: Boolean): Unit = {
+  val word = __peekWord(memory + 8L)
+  __pokeWord(memory + 8L, word & (-1L ^ ((if(lines) 8L else 10L) << 32)))
+}

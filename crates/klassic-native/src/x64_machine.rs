@@ -603,6 +603,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             OsCall::Poll => (7, 3),
             OsCall::Limit => (97, 2),
             OsCall::SetLimit => (160, 2),
+            OsCall::Control => (16, 3),
             OsCall::Duplicate => (33, 2),
             OsCall::Execute => (59, 3),
             OsCall::WaitProcess => (61, 4),
@@ -672,6 +673,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             | OsCall::Advise
             | OsCall::Limit
             | OsCall::SetLimit
+            | OsCall::Control
             | OsCall::TimeOfDay
             | OsCall::Duplicate
             | OsCall::Execute

@@ -361,3 +361,32 @@ A connection is not closed by itself: call `close()`, best in a
 
 With `--gc=legacy` a thread starts only after the main program, so a program
 cannot be both sides there.
+
+## Mail
+
+`std.mail` writes messages and hands them to a mail server, encrypted:
+
+```klassic,norun
+import std.bytes.{readBytes}
+import std.mail
+
+val message = mail("Shop <shop@example.com>", ["ann@example.com"], "Your order", "It is on its way.")
+  .withHtml("<p>It is on its way. <img src='cid:logo'></p>")
+  .withPicture("logo", "logo.png", readBytes("logo.png"))
+  .withFile("invoice.pdf", readBytes("invoice.pdf"))
+sendMail("smtps://shop:secret@smtp.example.com", message)
+```
+
+- An address starts with `smtps://` if the server encrypts from the beginning (port 465)
+  and with `smtp://` if it starts to with the first commands (port 587). A server that
+  does not encrypt is an error, except on this machine or with `?encrypted=no`. Write
+  `@`, `:` and `/` in a user or password as `%40`, `%3A` and `%2F`.
+- `withCopies(addresses)`, `withHiddenCopies(addresses)`, `withReplyTo(address)`,
+  `withHeader(name, value)` add the rest. `message.encoded()` is the whole message, to
+  look at or to pass on in another way.
+- Text of any script can be in names, the subject and the content. A line end in an
+  address, a subject or a header is an error, so that a text from outside cannot add
+  receivers.
+- For several messages, `val mailer = connectMail(address)`, `mailer.send(message)` and
+  `mailer.close()` use one connection. If a server refuses one address of a message,
+  nobody gets it, and `send` is a run-time error.

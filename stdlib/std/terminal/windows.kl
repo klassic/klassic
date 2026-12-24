@@ -1,0 +1,116 @@
+// ---------- Windows --------------------------------------------------------------------------------
+
+// STD_INPUT_HANDLE, STD_OUTPUT_HANDLE and STD_ERROR_HANDLE are -10, -11 and -12.
+private def terminalHandle(fd: Int): Long = __net("GetStdHandle", 4294967286L - long(fd))
+
+private def terminalModeOf(fd: Int): Long = {
+  val memory = terminalMemory()
+  val answer = __net("GetConsoleMode", terminalHandle(fd), memory)
+  val mode = __peekWord(memory) & 4294967295L
+  terminalRelease(memory)
+  if(answer < 0L) -1L else mode
+}
+
+private def terminalIs(fd: Int): Boolean = terminalModeOf(fd) >= 0L
+
+// ENABLE_VIRTUAL_TERMINAL_PROCESSING, which Windows has since version 10 and wants to be
+// asked for.
+private def terminalUnderstandsColors(): Boolean = {
+  mutable good = true
+  foreach(fd in [1, 2]) {
+    val mode = terminalModeOf(fd)
+    if(mode >= 0L && (mode & 4L) == 0L && __net("SetConsoleMode", terminalHandle(fd), mode | 4L) < 0L) good = false
+  }
+  good
+}
+
+private def terminalSize(fd: Int): Array<Int> = {
+  // CONSOLE_SCREEN_BUFFER_INFO: the window is four numbers of 16 bits at 10.
+  val memory = terminalMemory()
+  val answer = __net("GetConsoleScreenBufferInfo", terminalHandle(fd), memory)
+  def at(place: Long): Int = __peekByte(memory + place) | (__peekByte(memory + place + 1L) << 8)
+  val size = if(answer < 0L) Array#fromList([0, 0]) else Array#fromList([at(14L) - at(10L) + 1, at(16L) - at(12L) + 1])
+  terminalRelease(memory)
+  size
+}
+
+// Bytes that were read and not yet asked for: a console answers characters.
+private val terminalPending: Array<Int> = Array#empty()
+
+// The next byte of the input, or -1.
+private def terminalRead(memory: Long): Int = {
+  if(terminalPending.size() > 0) return terminalPending.pop()
+  if(!terminalIs(0)) {
+    val answer = __net("ReadFile", terminalHandle(0), memory + 1024L, 1L, memory + 1032L, 0L)
+    return (if(answer < 0L || (__peekWord(memory + 1032L) & 4294967295L) == 0L) -1 else __peekByte(memory + 1024L))
+  }
+  val code = terminalUnit(memory)
+  if(code < 0) return -1
+  val whole = if(55296 <= code && code < 56320) 65536 + ((code - 55296) << 10) + (terminalUnit(memory) & 1023) else code
+  // Ctrl-Z at the start of a line ends the input.
+  if(whole == 26) return -1
+  val text = fromCodePoint(whole)
+  mutable i = String#byteLength(text) - 1
+  while(i > 0) {
+    terminalPending.push(String#byteAt(text, i))
+    i -= 1
+  }
+  String#byteAt(text, 0)
+}
+
+// The next 16 bits of what is typed.
+private def terminalUnit(memory: Long): Int = {
+  val answer = __net("ReadConsoleW", terminalHandle(0), memory + 1024L, 1L, memory + 1032L, 0L)
+  if(answer < 0L || (__peekWord(memory + 1032L) & 4294967295L) == 0L) -1
+  else __peekByte(memory + 1024L) | (__peekByte(memory + 1025L) << 8)
+}
+
+private def terminalSetMode(memory: Long, lines: Boolean): Array<Long> = {
+  val mode = terminalModeOf(0)
+  if(mode < 0L) return Array#empty()
+  // Without ENABLE_ECHO_INPUT. Keys are read before any of this matters to them.
+  if(lines) { __net("SetConsoleMode", terminalHandle(0), mode & -5L) }
+  Array#fromList([mode])
+}
+
+private def terminalReset(memory: Long, before: Array<Long>): Unit =
+  foreach(mode in before) { __net("SetConsoleMode", terminalHandle(0), mode) }
+
+private def terminalAwaitKey(memory: Long): Unit = ()
+private def terminalHasMore(memory: Long): Boolean = false
+
+// The keys that type nothing, by their numbers.
+private def terminalKeyNumbered(code: Int, shift: Boolean): String = {
+  if(112 <= code && code < 124) return "f#{code - 111}"
+  if(code == 9 && shift) return "shift-tab"
+  val names: Map<Int, String> = %[
+    8: "backspace", 9: "tab", 13: "enter", 27: "escape", 33: "page up", 34: "page down",
+    35: "end", 36: "home", 37: "left", 38: "up", 39: "right", 40: "down", 45: "insert", 46: "delete"
+  ]
+  names.getOrElse(code, "")
+}
+
+private def terminalPressedKey(memory: Long): String? = {
+  val at = memory + 1024L
+  def half(place: Long): Int = __peekByte(at + place) | (__peekByte(at + place + 1L) << 8)
+  // The first half of a character beyond U+FFFF.
+  mutable high = 0
+  while(__net("ReadConsoleInputW", terminalHandle(0), at, 1L, memory + 1048L) >= 0L) {
+    // An INPUT_RECORD: 1 for a key, whether it goes down, its number, what it types, and
+    // which of Alt (1, 2), Ctrl (4, 8) and Shift (16) are held.
+    if(half(0L) == 1 && half(4L) != 0) {
+      val named = terminalKeyNumbered(half(10L), (half(16L) & 16) != 0)
+      val typed = half(14L)
+      val held = half(16L)
+      if(named != "") return named
+      if(55296 <= typed && typed < 56320) high = typed
+      else if(typed != 0) {
+        val code = if(56320 <= typed && typed < 57344) 65536 + ((high - 55296) << 10) + (typed & 1023) else typed
+        if(code < 27) return "ctrl-" + fromCodePoint(code + 96)
+        // Alt and Ctrl at once are the key for the third sign on many keyboards.
+        return (if((held & 3) != 0 && (held & 12) == 0) "alt-" else "") + fromCodePoint(code)
+      }
+    }
+  }
+  null
+}

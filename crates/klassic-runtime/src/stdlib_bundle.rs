@@ -33,6 +33,8 @@ const STD_DIFF_SOURCE: &str = include_str!("../../../stdlib/std/diff.kl");
 const STD_TEMPLATE_SOURCE: &str = include_str!("../../../stdlib/std/template.kl");
 const STD_UNICODE_SOURCE: &str = include_str!("../../../stdlib/std/unicode.kl");
 const STD_UNICODE_DATA_SOURCE: &str = include_str!("../../../stdlib/std/unicode_data.kl");
+const STD_REDIS_SOURCE: &str = include_str!("../../../stdlib/std/redis.kl");
+const STD_MAIL_SOURCE: &str = include_str!("../../../stdlib/std/mail.kl");
 const STD_WORKERS_SOURCE: &str = include_str!("../../../stdlib/std/workers.kl");
 const STD_UUID_SOURCE: &str = include_str!("../../../stdlib/std/uuid.kl");
 const STD_PASSWORD_SOURCE: &str = include_str!("../../../stdlib/std/password.kl");
@@ -134,6 +136,27 @@ const STD_TLS_SOURCE: &str = if cfg!(target_os = "windows") {
     STD_TLS_WINDOWS_SOURCE
 } else {
     STD_TLS_UNIX_SOURCE
+};
+/// `std.terminal`, whose systems differ in how they are asked about one.
+macro_rules! terminal_source {
+    ($($part:literal),*) => {
+        concat!(
+            "module std.terminal\n",
+            include_str!("../../../stdlib/std/terminal/base.kl"),
+            $(include_str!(concat!("../../../stdlib/std/terminal/", $part)),)*
+            include_str!("../../../stdlib/std/terminal/common.kl")
+        )
+    };
+}
+pub const STD_TERMINAL_LINUX_SOURCE: &str = terminal_source!("linux.kl", "unix.kl");
+pub const STD_TERMINAL_MACOS_SOURCE: &str = terminal_source!("macos.kl", "unix.kl");
+pub const STD_TERMINAL_WINDOWS_SOURCE: &str = terminal_source!("windows.kl");
+const STD_TERMINAL_SOURCE: &str = if cfg!(target_os = "windows") {
+    STD_TERMINAL_WINDOWS_SOURCE
+} else if cfg!(target_os = "macos") {
+    STD_TERMINAL_MACOS_SOURCE
+} else {
+    STD_TERMINAL_LINUX_SOURCE
 };
 const STD_CRYPTO_SOURCE: &str = include_str!("../../../stdlib/std/crypto.kl");
 const STD_X509_SOURCE: &str = include_str!("../../../stdlib/std/x509.kl");
@@ -251,6 +274,21 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.unicode_data",
         diagnostic_name: "<stdlib std.unicode_data>",
         source: STD_UNICODE_DATA_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.terminal",
+        diagnostic_name: "<stdlib std.terminal>",
+        source: STD_TERMINAL_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.redis",
+        diagnostic_name: "<stdlib std.redis>",
+        source: STD_REDIS_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.mail",
+        diagnostic_name: "<stdlib std.mail>",
+        source: STD_MAIL_SOURCE,
     },
     EmbeddedModule {
         path: "std.workers",

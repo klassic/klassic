@@ -192,6 +192,10 @@ program.
     in `tests/child-processes/`.
   - `tests/postgres.rs` — `std.postgres` against a script of the protocol; with
     `--include-ignored` also against a PostgreSQL server that it starts.
+  - `tests/redis.rs` — `std.redis` against a script, and with `--include-ignored`
+    against `redis-server`.
+  - `tests/mail.rs` — `std.mail` against a script of SMTP.
+  - `tests/terminal.rs` — `std.terminal` in a terminal that `script` makes.
   - `tests/sqlite.rs` — `std.sqlite`, with the SQLite of the system.
   - `tests/language_server.rs` — `klassic lsp`, driven like an editor would.
   - `tests/ai_assistants.rs` — `klassic mcp`, driven like a client would; the
@@ -357,14 +361,15 @@ When adding syntax or semantics:
   `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
   `std.set`, `std.time`, `std.json`, `std.toml`, `std.yaml`,
   `std.xml`, `std.path`, `std.cli`, `std.dir`, `std.env`,
-  `std.file`, `std.process`, `std.signal`, `std.test`, `std.property`, `std.benchmark`, `std.random`, `std.statistics`, `std.template`, `std.diff`, `std.bytes`, `std.encoding`, `std.hash`,
+  `std.file`, `std.process`, `std.signal`, `std.test`, `std.property`, `std.benchmark`, `std.random`, `std.statistics`, `std.template`, `std.diff`, `std.unicode`, `std.terminal`
+  (one source per operating system under `stdlib/std/terminal/`), `std.bytes`, `std.encoding`, `std.hash`,
   `std.zone`, `std.date`, `std.format`, `std.decimal`, `std.bigint`, `std.log`, `std.compress`, `std.archive`, `std.concurrent` (tasks, locks, channels), `std.workers`, `std.regex` (the builtin
   `matches` uses it as well), `std.gui`
   (one source per operating system under `stdlib/std/gui/`), `std.net` (likewise,
   under `stdlib/std/net/`), `std.http`, `std.websocket`, `std.web`, `std.url`, `std.tls` (likewise, under
   `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.uuid`,
   `std.password`, `std.jwt`, `std.postgres`,
-  `std.sqlite`, `std.sorted`, `std.queue`.
+  `std.sqlite`, `std.redis`, `std.mail`, `std.sorted`, `std.queue`.
 - `a + b` on a record or an enum calls its extension method `plus` (`minus`, `times`,
   `dividedBy`, `remainder`, `negate`, `compare` for the orderings): `operators.rs`
   in `klassic-types`. An extension `toString` shows the values of its type

@@ -1,0 +1,95 @@
+// Driven by tests/redis.rs, with the address of a server.
+import std.concurrent
+import std.list.{sort}
+import std.redis
+import std.result.{attempt}
+
+val url = head(CommandLine#args())
+val redis = connectRedis(url)
+println(redis.ping())
+println(redis.get("nothing"))
+println([redis.set("key", "a \"value\"\r\nof two lines, \u65e5\u672c"), redis.set("key", "other", onlyIfNew = true)])
+println(redis.get("key"))
+println(redis.set("empty", ""))
+println(redis.get("empty") == "")
+println(redis.getAll(["key", "nothing", "empty"]).size())
+println([redis.has("key"), redis.remove("key"), redis.remove("key"), redis.has("key")])
+println([redis.increment("n"), redis.increment("n", by = 41L), redis.increment("n", by = -2L)])
+println(redis.set("short", "lived", seconds = 100L))
+val left = redis.secondsLeft("short")
+println(left != null && left > 90L)
+println([redis.secondsLeft("n"), redis.secondsLeft("nothing")])
+println([redis.expire("n", 50L), redis.expire("nothing", 50L)])
+println(sort(redis.keys("*t*")))
+
+redis.setField("user", "name", "Ann")
+redis.setField("user", "city", "Kyoto")
+println([redis.getField("user", "name"), redis.getField("user", "age")])
+println(redis.fields("user") == %["name": "Ann", "city": "Kyoto"])
+println([redis.removeField("user", "name"), redis.removeField("user", "name")])
+
+println([redis.append("list", "a"), redis.append("list", "b"), redis.append("list", "c")])
+println(redis.items("list"))
+println(redis.items("list", from = 1, to = 1))
+println([redis.takeFirst("list"), redis.awaitFirst("list"), redis.awaitFirst("list", 1), redis.takeFirst("list")])
+println(redis.awaitFirst("list", 1))
+println(redis.itemCount("list"))
+
+println([redis.addMember("set", "x"), redis.addMember("set", "x"), redis.addMember("set", "y"), redis.removeMember("set", "z")])
+println([redis.hasMember("set", "y"), redis.members("set") == %("x", "y")])
+
+redis.setScore("points", "Ann", 3.5)
+redis.setScore("points", "Bob", 10.0)
+println(redis.addScore("points", "Ann", 1.0))
+println([redis.score("points", "Bob"), redis.score("points", "Eve")])
+println(redis.ranking("points"))
+println(redis.ranking("points", to = 0, highest = true))
+
+println(redis.pipeline([["SET", "p", "1"], ["LPOP", "p"], ["GET", "p"], ["LRANGE", "p2", "0", "-1"]]))
+println(redis.transaction([["INCR", "t"], ["INCR", "t"]]))
+println(attempt(() => redis.transaction([["INCR", "t"], ["NOSUCH"]])).isErr())
+println(redis.get("t"))
+println(attempt(() => redis.command(["LPOP", "p"])))
+println(redis.pipeline([]))
+println(redis.command(["ECHO", "still fine"]))
+
+// Several threads on one connection.
+val tasks: Array<Task<Long>> = Array#empty()
+foreach(t in [1, 2, 3, 4]) tasks.push(task(() => {
+  mutable i = 0
+  mutable last = 0L
+  while(i < 100) {
+    last = redis.increment("shared")
+    i += 1
+  }
+  last
+}))
+foreach(t in tasks) t.await()
+println(redis.get("shared"))
+
+// Messages. The listener has a connection of its own.
+val listener = connectRedis(url)
+val heard = channel()
+val listening = task(() => {
+  listener.subscribe(["news", "other"], (from, text) => {
+    heard.send("#{from}: #{text}")
+    text != "end"
+  })
+  listener.ping()
+})
+while(redis.publish("news", "hello") == 0L) sleep(10)
+redis.publish("other", "end")
+println(listening.await())
+println([heard.receive(), heard.receive()])
+
+// The server cuts the connection, and it is made again.
+val id = redis.command(["CLIENT", "ID"]) match {
+  case RedisInt(n) => n
+  case _ => 0L
+}
+listener.command(["CLIENT", "KILL", "ID", "#{id}"])
+sleep(50)
+println(redis.get("t"))
+redis.close()
+println(attempt(() => redis.get("t")))
+println(attempt(() => connectRedis("http://localhost")).isErr())

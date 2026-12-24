@@ -54,6 +54,7 @@ fn number_of(call: OsCall) -> u64 {
         OsCall::Poll => 73, // `ppoll`
         OsCall::Limit => 163,
         OsCall::SetLimit => 164,
+        OsCall::Control => 29,
         OsCall::Stat => 79, // `newfstatat`
         OsCall::StatDescriptor => 80,
         OsCall::Exit => 94, // `exit_group`

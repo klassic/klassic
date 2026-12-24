@@ -13,20 +13,26 @@ use klassic_syntax::Expr;
 use super::{Emitter, ValueType, unsupported};
 use crate::machine::{BranchKind, Machine, NetCall, OsCall, Reg};
 
-/// The functions of `kernel32.dll` that `std.file` uses, with how many
+/// The functions of `kernel32.dll` that `std.file` and `std.terminal` use, with how many
 /// arguments they take.
-const KERNEL_FUNCTIONS: [(&str, usize); 17] = [
+const KERNEL_FUNCTIONS: [(&str, usize); 23] = [
     ("CloseHandle", 1),
     ("CreateDirectoryA", 2),
     ("CreateFileA", 7),
     ("DeleteFileA", 1),
     ("FlushFileBuffers", 1),
+    ("GetConsoleMode", 2),
+    ("GetConsoleScreenBufferInfo", 2),
     ("GetFileAttributesExA", 3),
     ("GetFileInformationByHandle", 2),
     ("GetFileInformationByHandleEx", 4),
+    ("GetStdHandle", 1),
     ("LockFileEx", 6),
     ("MoveFileExA", 3),
+    ("ReadConsoleInputW", 4),
+    ("ReadConsoleW", 5),
     ("ReadFile", 5),
+    ("SetConsoleMode", 2),
     ("SetEndOfFile", 1),
     ("SetFileAttributesA", 2),
     ("SetFilePointerEx", 4),
@@ -51,6 +57,7 @@ impl NetCall {
             "receive" => (NetCall::Receive, 4),
             "wait" => (NetCall::Wait, 3),
             "limit" => (NetCall::File(OsCall::Limit), 2),
+            "control" => (NetCall::File(OsCall::Control), 3),
             "setLimit" => (NetCall::File(OsCall::SetLimit), 2),
             "name" => (NetCall::Name, 3),
             "option" => (NetCall::Option, 5),

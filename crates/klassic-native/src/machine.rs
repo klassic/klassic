@@ -223,6 +223,8 @@ pub(crate) enum OsCall {
     Limit,
     /// (resource, `struct rlimit`)
     SetLimit,
+    /// `ioctl`: (fd, request, structure)
+    Control,
     /// Linux only: (address, operation, value, `struct timespec` or null)
     Futex,
     /// Darwin only, `ulock_wait`: (operation, address, value, microseconds)

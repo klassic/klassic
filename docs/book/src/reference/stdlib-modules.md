@@ -1063,6 +1063,81 @@ two texts of tens of thousands of lines with the same lines in quite another ord
 take seconds. `editDistance(a, b)` counts the characters that differ, and `closest(word,
 choices)` answers the choice most like a word, or `null`.
 
+## std.unicode
+
+Text in all the scripts of the world. A `String` is made of code points, and what a
+reader sees as one letter can be several of them, or the same letter be written in two
+ways:
+
+```klassic
+import std.unicode
+
+println("\u00e9" == "e\u0301")                    // false, though both are shown as é
+println(nfc("\u00e9") == nfc("e\u0301"))          // true
+println(upperCase("straße"))                      // STRASSE
+println(equalsIgnoringCase("STRASSE", "straße"))  // true
+println(withoutMarks("Crème brûlée"))             // Creme brulee
+println(size(graphemes("e\u0301🇯🇵")))              // 2
+println(displayWidth("日本語 abc"))                // 10
+```
+
+| Function | |
+|--------|--------|
+| `nfc(s)`, `nfd(s)` | the same text with letters and their marks as one code point, or as several. Bring texts into one of these forms before you compare them; `nfc` is the usual one |
+| `nfkc(s)`, `nfkd(s)` | the same, and what only looks different becomes equal: wide letters, ligatures, small digits. For searching |
+| `upperCase(s)`, `lowerCase(s)`, `titleCase(s)` | of all scripts. `toUpperCase` and `toLowerCase` are quicker and change only A to Z |
+| `foldCase(s)`, `equalsIgnoringCase(a, b)` | for comparing without regard to capital and small letters |
+| `withoutMarks(s)` | without accents and other marks |
+| `graphemes(s)` | the characters as readers see them |
+| `isLetters(s)`, `isDigits(s)`, `isSpaces(s)` | whether there is nothing else in it, and something at all |
+| `displayWidth(s)` | the columns it takes in a terminal: two for Chinese, Japanese, Korean and emoji |
+| `cutToWidth(s, width, ending = "...")`, `padToWidth(s, width)`, `padStartToWidth(s, width)` | text for a column |
+| `wrapText(s, width)` | in lines of at most `width` columns |
+| `codePoints(s)`, `textOfCodePoints(codes)` | the numbers, as an `Array<Int>`, and back |
+
+The special rules of Turkish and Lithuanian for capital letters are not applied. The
+tables are those of Unicode 18.
+
+## std.terminal
+
+For programs that somebody uses in a terminal:
+
+```klassic
+import std.terminal
+
+print(table([["Tea", "4.50"], ["Coffee", "12.00"]], ["Name", "Price"]))
+println(green("done") + ", " + bold("2") + " rows")
+```
+
+```text
+Name    Price
+------  -----
+Tea      4.50
+Coffee  12.00
+done, 2 rows
+```
+
+- **Colors**: `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `gray`, `onRed`,
+  `onGreen`, `onYellow`, `onBlue`, `colored(text, red, green, blue)`, and `bold`, `dim`,
+  `italic`, `underline`, `strikethrough`, `inverse`. The text stays plain where the output
+  goes to a file or another program, or the variable `NO_COLOR` is set; `FORCE_COLOR`
+  asks for colors there, too, and `useColors(on)` decides it in the program.
+  `withoutStyles(text)` takes them out again.
+- **Tables**: `table(rows, header, borders = false)` answers text. Columns of numbers
+  stand to the right.
+- **Progress**: `eachWithProgress(items, (item) => ..., "copying")` shows how far it is
+  and how long the rest takes. Or `val p = progress(total, label)`, then
+  `p.advance(steps, text)`, `p.say(message)` and `p.finish()`; a total of `0L` is for
+  when nobody knows it. This goes to the errors, and only if they are shown in a terminal.
+- **Questions**: `ask("Name? ")` answers a line or, at the end of the input, `null`;
+  `askHidden("Password? ")` does not show what is typed; `confirm("Delete it?")` wants yes
+  or no.
+- **Keys**: `readKey()` waits for one key: `"a"`, `"enter"`, `"up"`, `"escape"`,
+  `"ctrl-a"`, `"f1"` and so on. `eachKey((key) => ...)` goes on until the function answers
+  false.
+- `terminalColumns()`, `terminalRows()`, `isTerminal()`, `isErrorTerminal()`,
+  `isInputTerminal()`.
+
 ## std.property
 
 Tests with values made at random. `forAll` calls a function a hundred times with a

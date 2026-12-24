@@ -31,6 +31,7 @@ impl OsCall {
             OsCall::Poll => 230,
             OsCall::Limit => 194,
             OsCall::SetLimit => 195,
+            OsCall::Control => 54,
             OsCall::Kill => 37,
             OsCall::SignalAction => 46,
             OsCall::DirectoryEntries => 344, // `getdirentries64`

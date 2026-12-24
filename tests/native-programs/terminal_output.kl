@@ -1,0 +1,35 @@
+// std.terminal where nobody sits in front of one: colors only if asked for, tables, and
+// answers from a file. The test types "typed", without an end of the line.
+import std.terminal
+
+println([isTerminal(), isErrorTerminal(), isInputTerminal()])
+useColors(false)
+println(red("plain") + bold(" text"))
+useColors(true)
+println(hasColors())
+val styled = red("a" + blue("b") + "c") + bold("x" + dim("y") + "z") + colored("w", 255, 128, 0) + onBlue("")
+println(replaceAll(styled, __stringOfBytes(27L, 1), "^"))
+println(withoutStyles(styled) + withoutStyles(__stringOfBytes(27L, 1) + "]0;title" + __stringOfBytes(7L, 1) + "." + __stringOfBytes(27L, 1) + "[1"))
+println([shownWidth(styled), shownWidth(green("日本"))])
+
+useColors(false)
+print(table([["Tea", "4.50"], ["日本茶", "12"], ["", "-3%"]], ["Name", "Price"]))
+print(table([["a", "b"], ["longer"], ["x\ny", "z", "1"]]))
+print(table([["Tea\nhot", "4.50"], ["日本茶", "12"]], ["Name", "Price"], borders = true))
+print(table([]))
+println(terminalColumns() > 0 && terminalRows() > 0)
+
+// Not shown, but it counts.
+val p = progress(3L, "work")
+p.advance()
+p.advance(2L, "more")
+p.finish()
+println(p.done())
+eachWithProgress([1, 2], (i) => println(i))
+
+println(ask())
+println(ask())
+println(askHidden())
+println(confirm(""))
+println(readKey())
+eachKey((key) => __fail("no key"))

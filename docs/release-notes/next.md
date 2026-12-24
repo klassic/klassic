@@ -38,6 +38,15 @@
 - **Library:** `std.template` fills texts such as web pages and mails from records, in
   the language of Mustache. `std.diff` says what changed between two texts or lists,
   writes and applies the format of `diff -u`, and finds the name that somebody meant.
+- **Library:** `std.unicode`: the normal forms of Unicode, capital and small letters of
+  all scripts, what readers take for one character, how wide text is in a terminal, and
+  breaking lines by it.
+- **Library:** `std.terminal`: colors, tables, a line that shows progress, questions,
+  passwords that are not shown, and single keys.
+- **Library:** `std.redis` speaks to Redis and Valkey: values, queues, rankings, several
+  commands at once, transactions and messages.
+- **Library:** `std.mail` writes messages, with HTML, pictures and attached files, and
+  hands them to a server by SMTP.
 - **Library:** `std.uuid`; `std.password`, for storing passwords; `std.jwt`, for
   signed tokens; `std.archive`, zip and tar files; `std.bigint`,
   whole numbers of any size; `std.date`, days of the calendar and lengths of time.

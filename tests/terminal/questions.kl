@@ -1,0 +1,19 @@
+// Driven by tests/terminal.rs.
+import std.terminal
+
+println([isTerminal(), isErrorTerminal(), isInputTerminal(), hasColors()])
+println("password was #{askHidden("password? ")}")
+println("name was #{ask("name? ")}")
+println("sure was #{confirm("sure?")}")
+println("ready")
+mutable key: String? = ""
+while(key != "q" && key != null) {
+  key = readKey()
+  println("<#{key}>")
+}
+println("more")
+eachKey((key) => {
+  println("[#{key}]")
+  key != "escape"
+})
+println("last was #{ask("last? ")}")
