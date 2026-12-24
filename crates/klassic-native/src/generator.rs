@@ -1511,8 +1511,8 @@ struct Emitter<M: Machine> {
     spawned_threads: Vec<SpawnedThread>,
     /// Values assigned to a `mutable` binding later in the block it is
     /// declared in, collected before the block is compiled so the binding's
-    /// slot can be typed for all of them.
-    pending_widenings: HashMap<String, Vec<Expr>>,
+    /// slot can be typed for all of them; one map for each open block.
+    pending_widenings: Vec<HashMap<String, Vec<Expr>>>,
     /// Names bound to a string literal. Some builtins need the *text* of an
     /// argument at compile time -- `Dir#mkdirs` creates each parent directory,
     /// so it splits the path here -- and a literal put in a `val` first is the
@@ -2405,6 +2405,7 @@ impl<M: Machine> Emitter<M> {
     /// Note, for every `mutable` declared in this block, what is assigned to
     /// it later on, so its slot can be typed for all of them.
     fn collect_block_widenings(&mut self, expressions: &[Expr]) {
+        let mut widenings = HashMap::default();
         for (position, expression) in expressions.iter().enumerate() {
             let Expr::VarDecl {
                 name,
@@ -2421,8 +2422,9 @@ impl<M: Machine> Emitter<M> {
                 &mut Vec::new(),
                 &mut assigned,
             );
-            self.pending_widenings.insert(name.clone(), assigned);
+            widenings.insert(name.clone(), assigned);
         }
+        self.pending_widenings.push(widenings);
     }
 
     /// The type a `mutable` binding's slot needs: its initial type merged with
@@ -2433,7 +2435,8 @@ impl<M: Machine> Emitter<M> {
     fn widened_mutable_type(&mut self, name: &str, initial: ValueType) -> ValueType {
         let assigned = self
             .pending_widenings
-            .get(name)
+            .last()
+            .and_then(|widenings| widenings.get(name))
             .cloned()
             .unwrap_or_default();
         if assigned.is_empty() {
@@ -4442,6 +4445,7 @@ impl<M: Machine> Emitter<M> {
                 };
                 self.push_binding_scopes();
                 self.scope_root_counts.push(0);
+                self.collect_block_widenings(expressions);
                 let mut ends = false;
                 for expression in init {
                     self.statement(expression)?;
@@ -4457,6 +4461,7 @@ impl<M: Machine> Emitter<M> {
                     self.emit_look_after(last.span());
                     ty
                 };
+                self.pending_widenings.pop();
                 self.pop_binding_scopes();
                 // The block's value is already in x0 and nothing allocates
                 // between here and its use, so dropping the block's roots
@@ -12039,19 +12044,34 @@ impl<M: Machine> Emitter<M> {
                     // without them a body like `cons(head(xs))(rest)` cannot
                     // be typed and the whole inference collapses to the empty
                     // list its base case shows.
+                    //
+                    // `under_scope` also writes it for what a `foreach` walks,
+                    // which can be anything else that has elements.
                     "head" => {
-                        return arguments
-                            .first()
-                            .and_then(|argument| {
-                                self.static_type_under(argument, locals, depth + 1)
-                            })
-                            .and_then(|ty| match without_null(ty) {
-                                ValueType::EmptyList => Some(ValueType::Never),
-                                ValueType::List(elem) | ValueType::Set(elem) => {
-                                    Some(elem_value_type(elem))
+                        let argument = arguments.first()?;
+                        let walked =
+                            without_null(self.static_type_under(argument, locals, depth + 1)?);
+                        return match walked {
+                            ValueType::EmptyList | ValueType::EmptySet | ValueType::EmptyMap => {
+                                Some(ValueType::Never)
+                            }
+                            ValueType::List(elem) | ValueType::Set(elem) => {
+                                Some(elem_value_type(elem))
+                            }
+                            ValueType::Str => Some(ValueType::Str),
+                            ValueType::Map(..) => {
+                                let pairs = crate::en_call(
+                                    "klassicBuiltinPairs",
+                                    vec![argument.clone()],
+                                    argument.span(),
+                                );
+                                match self.static_type_under(&pairs, locals, depth + 1)? {
+                                    ValueType::List(pair) => Some(elem_value_type(pair)),
+                                    _ => None,
                                 }
-                                _ => None,
-                            });
+                            }
+                            other => self.array_element(other),
+                        };
                     }
                     "tail" => {
                         return arguments
@@ -14641,6 +14661,7 @@ impl<M: Machine> Emitter<M> {
                 for expression in expressions {
                     self.statement(expression)?;
                 }
+                self.pending_widenings.pop();
                 self.pop_binding_scopes();
                 let roots = self.scope_root_counts.pop().expect("emitter root scope");
                 self.drop_frame_roots(roots);

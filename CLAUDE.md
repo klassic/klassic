@@ -335,7 +335,7 @@ When adding syntax or semantics:
   `std.zone`, `std.format`, `std.decimal`, `std.log`, `std.compress`, `std.concurrent` (tasks, locks, channels), `std.regex` (the builtin
   `matches` uses it as well), `std.gui`
   (one source per operating system under `stdlib/std/gui/`), `std.net` (likewise,
-  under `stdlib/std/net/`), `std.http`, `std.tls` (likewise, under
+  under `stdlib/std/net/`), `std.http`, `std.web`, `std.url`, `std.tls` (likewise, under
   `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.postgres`,
   `std.sqlite`, `std.sorted`, `std.queue`.
 - `extern "library" def f(...): T = "symbol"` calls a shared library of the

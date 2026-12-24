@@ -1,0 +1,37 @@
+// What is assigned to a `mutable` says what it can hold; one of the same name in
+// another function, or in a block before it, says nothing about it.
+record Entry { names: List<String> }
+def deepest(xs: List<Int>): Int = {
+  mutable sum = 0
+  foreach(x in xs) {
+    mutable best = 0
+    mutable length = 0
+    while(length < x) {
+      length += 1
+      if(length > best) best = length
+    }
+    sum += best
+  }
+  sum
+}
+def longest(all: List<#Entry>, xs: List<Int>): Int = {
+  val limit = deepest(xs)
+  val first = {
+    mutable best = 0
+    foreach(x in xs) if(x > best) best = x
+    best
+  }
+  val answer = {
+    mutable best: #Entry? = null
+    foreach(entry in all) {
+      val before = best
+      if(before == null || size(entry.names) > size(before.names)) best = entry
+    }
+    val found = best
+    if(found == null) limit else size(found.names) + first
+  }
+  answer * 10
+}
+println(deepest([1, 2]))
+println(longest([#Entry(["a"]), #Entry(["b", "c"])], [3, 1]))
+println(longest([], [3, 1]))

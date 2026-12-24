@@ -83,6 +83,87 @@ header.
   nothing for five seconds. While most threads are busy, it is ended after an
   answer, so that new clients get their turn.
 
+### Web applications
+
+`std.web` has what a server of several pages needs. A router finds the handler
+for a method and a path:
+
+```klassic
+import std.http
+import std.web
+
+val app = router()
+  .get("/", (r) => html("<h1>Hello</h1>"))
+  .get("/users/{id}", (r) => text("user " + r.place("id")))
+  .post("/users", (r) => {
+    val name = r.formValue("name")
+    if(name == null) text("a name is missing\n", 422) else redirect("/users/" + name)
+  })
+  .files("/static", "public")
+  .around((inside) => compressed(inside))
+  .around((inside) => logged(inside, (line) => println(line)))
+
+val handler = app.handler()   // serve(8080, app.handler())
+println(handler(#Request("GET", "/users/7", "", %[], "")).body)   // user 7
+```
+
+- In a path `{name}` stands for one part and `{name...}`, at the end, for all
+  that are left. Where several routes fit, a written part goes before a place:
+  `/users/me` before `/users/{id}`.
+- `get`, `post`, `put`, `patch` and `delete` add a route, `route(method, path, f)`
+  one for any method. `HEAD` and `OPTIONS` are answered by themselves, a path
+  with another method by 405, all else by 404 or by the `fallback` handler.
+- `mount("/admin", other)` puts another router below a path, with what is around
+  it.
+- `around(layer)` puts something around all handlers: a function from the handler
+  inside to the one outside. It can answer itself, or change the request or the
+  answer. The first one is the outermost. `compressed` and `logged` are of this
+  kind.
+- `files(path, directory)` serves the files of a directory, `index.html` for the
+  directory itself. It answers requests for parts of a file, and says when the
+  client has the present version already. Names that lead out of the directory are
+  not found; symbolic links in it are followed.
+
+Answers are made by `text`, `html`, `json` and `redirect`, each with a `status` if it
+is not the usual one, or by `respond`. Put texts from outside into HTML by
+`escapeHtml(text)`.
+
+`r.formValue(name)` and `r.form()` read the fields of a form. For files,
+`r.formParts()` lists records with `name`, `fileName`, `contentType` and `body`.
+
+`r.cookie(name)` answers a `String?`. An answer sets one by
+
+```klassic
+import std.http
+import std.web
+
+val answer = text("welcome").withCookie("session", "4f1c", maxAge = 3600)
+println(answer.headers["Set-Cookie"])
+```
+
+Browsers send it back only over `https` and hide it from scripts, unless it was
+made with `secure = false` or `httpOnly = false`. `withoutCookie(name)` deletes it.
+
+### Addresses
+
+`std.url` takes addresses apart and puts them together:
+
+```klassic
+import std.url
+
+val u = parseUrl("https://example.com:8443/a/b?q=1&q=2#top")
+println("#{u.scheme} #{u.host} #{u.port} #{u.path} #{u.query} #{u.fragment}")
+println(u.parameters())                        // [(q, 1), (q, 2)]
+println(u.resolve("../c?x=y").text())          // https://example.com:8443/c?x=y
+println(u.withParameter("name", "a b").text())
+println(encodePart("a b/c"))                   // a%20b%2Fc
+```
+
+`port` is -1 if none is written; `portOrUsual()` knows the usual ones.
+`parseQuery` and `formatQuery` turn `a=1&b=2` into a list of pairs and back.
+`parseUrl` stops with an error, which `attempt` receives, if a text cannot be an
+address.
+
 ### With encryption
 
 ```klassic,norun

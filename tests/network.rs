@@ -193,6 +193,31 @@ fn http_server_answers_several_requests_on_a_connection() {
 }
 
 #[test]
+fn http_server_writes_a_header_for_each_cookie() {
+    let (_running, port) = start_server(
+        "import std.http\n\
+         import std.net\n\
+         import std.web\n\
+         val listener = listen(0)\n\
+         println(listener.port)\n\
+         val app = router().get(\"/{name}\", (r) =>\n  \
+           text(r.place(\"name\") + r.cookie(\"b\")).withCookie(\"x\", \"1\", secure = false).withoutCookie(\"y\"))\n\
+         serveOn(listener, app.handler())\n",
+    );
+    let answer = exchange(
+        port,
+        &[b"GET /a%20b HTTP/1.1\r\nCookie: a=1; b=2\r\nConnection: close\r\n\r\n"],
+    );
+    assert_eq!(
+        answer,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\
+         Set-Cookie: x=1; Path=/; HttpOnly; SameSite=Lax\r\n\
+         Set-Cookie: y=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax\r\n\
+         Content-Length: 4\r\nConnection: close\r\n\r\na b2"
+    );
+}
+
+#[test]
 fn http_server_refuses_what_it_cannot_read_and_goes_on() {
     let (_running, port) = start_server(SERVER);
     let refused: [(&[u8], &str); 7] = [

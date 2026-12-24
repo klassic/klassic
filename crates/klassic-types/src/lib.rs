@@ -2481,6 +2481,15 @@ impl TypeChecker {
         result
     }
 
+    /// The same for a function whose result is known: a `return` in it answers
+    /// a value of that type.
+    fn infer_returning_body(&mut self, body: &Expr, result: &Type) -> Result<Type, Diagnostic> {
+        if matches!(body, Expr::ExitTarget { .. }) {
+            self.return_type = Some(result.clone());
+        }
+        self.infer_function_body(body)
+    }
+
     fn infer_expr(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
         let ty = self.infer_expr_type(expr)?;
         self.numeric.record(expr, &ty);
@@ -2669,7 +2678,7 @@ impl TypeChecker {
                         }
 
                         // (1) body vs declared return type.
-                        let body_type = self.infer_function_body(body)?;
+                        let body_type = self.infer_returning_body(body, &return_type)?;
                         let body_type = self.fit(body, body_type, &return_type)?;
                         self.enforce_assignable(return_type, body_type, body.span())?;
                         self.parse_annotation_with_named_vars(for_type_annotation, &mut named);
@@ -3041,15 +3050,12 @@ impl TypeChecker {
                     self.declare(param.clone(), false, ty.clone(), Vec::new(), Vec::new());
                 }
                 let constraints_before = self.inferred_constraints.len();
-                if matches!(body.as_ref(), Expr::ExitTarget { .. }) {
-                    self.return_type = Some(return_type.clone());
-                }
                 let outside = self.promised.len();
                 self.promised.extend(resolved_constraints.iter().cloned());
                 let mut inside = self.signature_variables.clone();
                 inside.extend(named.iter().map(|(name, ty)| (name.clone(), ty.clone())));
                 let around = std::mem::replace(&mut self.signature_variables, inside);
-                let body_type = self.infer_function_body(body);
+                let body_type = self.infer_returning_body(body, &return_type);
                 self.signature_variables = around;
                 self.promised.truncate(outside);
                 let body_type = body_type?;
@@ -4114,6 +4120,19 @@ impl TypeChecker {
             self.push_scope();
             for (param, param_type) in param_types {
                 self.declare(param, false, param_type, Vec::new(), Vec::new());
+            }
+            // A function that answers a function: what it is to answer says
+            // what the inner one is called with.
+            if matches!(body.as_ref(), Expr::Lambda { .. })
+                && matches!(self.resolve(&expected_result), Type::Function(..))
+            {
+                let result = self.check_call_argument((*expected_result).clone(), body);
+                self.pop_scope();
+                result?;
+                let ty = self.resolve(&expected_result);
+                self.numeric.record(body, &ty);
+                self.note(body, &ty);
+                return Ok(());
             }
             let result = match self
                 .infer_function_body(body)
@@ -6129,7 +6148,7 @@ impl TypeChecker {
                 self.declare(param.clone(), false, ty.clone(), Vec::new(), Vec::new());
             }
             let constraints_before = self.inferred_constraints.len();
-            let body_type = self.infer_function_body(body)?;
+            let body_type = self.infer_returning_body(body, &return_type)?;
             self.pop_scope();
 
             let body_type = self.fit(body, body_type, &return_type)?;

@@ -5,13 +5,17 @@
   one by priority. `std.file` reads and writes piece by piece, locks files and
   knows their size, time and permissions; `std.dir` has `glob`, `walk` and
   `deleteTree`; `std.cli` reads options, arguments and subcommands from a
-  description, with `--help`.
+  description, with `--help`. `std.web` has routes, forms, cookies, files from a
+  directory and compressed answers for `std.http`; `std.url` takes addresses
+  apart.
 
 ## Changed
 
 - `'a` in the body of a function means the `'a` of its signature. Before,
   `val y: 'a = 3` was accepted in `def f(x: 'a)` whatever `x` was; now that
   makes `f` a function of `Int`s.
+- Several `Set-Cookie` headers of an answer are divided by line ends in
+  `Response.headers`, not by commas, which cookies can hold.
 - Numbers, booleans and characters in lists, maps, sets, tuples, records and
   enums no longer take an object each: a list of 6 million `Int`s is built in
   0.8 seconds instead of 2, and a map of 1.2 million items in 1.5 instead of
@@ -35,3 +39,9 @@
   UTF-8 now, from Windows 10 version 1903 on.
 - An array that starts full of `null`, made in a function called from a method
   with type parameters, could not be built.
+- `return` in a method or an instance of a type class can answer `null` for a
+  `T?`, and a value from a `foreach` over a map, an array or a text.
+- A `mutable` in a block that makes a value could be refused because of one of
+  the same name elsewhere.
+- In `(inside) => (r) => ...`, passed where such a function is expected, the type
+  of `r` is known.

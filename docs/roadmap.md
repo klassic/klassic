@@ -38,8 +38,8 @@ useful first.
 What programs in Go and Rust take from the standard library or from a package
 that nearly everyone uses, most useful first.
 
-1. **Web services**: taking URLs apart, routes with parameters, cookies, forms,
-   redirects, compressed answers, files from a directory, WebSocket.
+1. **Web services**: WebSocket, HTTP/2; a client that keeps cookies and takes
+   compressed answers.
 2. **Data formats**: JSON from and to records without writing the conversion,
    TOML, YAML, XML.
 3. **Names and secrets**: UUIDs, storing passwords, signed tokens (JWT), SHA-1

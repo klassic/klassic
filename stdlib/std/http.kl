@@ -87,7 +87,10 @@ private def httpReadHeaders(c: #Connection): Map<String, String> = {
     if(name == "content-length" && Map#containsKey(headers, name) && headers[name] != text) {
       __fail("the message has two lengths")
     }
-    val all = if(Map#containsKey(headers, name) && name != "content-length") headers[name] + ", " + text else text
+    val all =
+      if(!Map#containsKey(headers, name) || name == "content-length") text
+      // A cookie can hold a comma.
+      else headers[name] + (if(name == "set-cookie") "\n" else ", ") + text
     headers = Map#put(headers, name, all)
     line = httpLine(c)
   }
@@ -425,16 +428,30 @@ private def httpReason(status: Int): String =
   if(status == 200) "OK"
   else if(status == 201) "Created"
   else if(status == 204) "No Content"
+  else if(status == 206) "Partial Content"
   else if(status == 301) "Moved Permanently"
   else if(status == 302) "Found"
+  else if(status == 303) "See Other"
   else if(status == 304) "Not Modified"
+  else if(status == 307) "Temporary Redirect"
+  else if(status == 308) "Permanent Redirect"
   else if(status == 400) "Bad Request"
   else if(status == 401) "Unauthorized"
   else if(status == 403) "Forbidden"
   else if(status == 404) "Not Found"
   else if(status == 405) "Method Not Allowed"
+  else if(status == 409) "Conflict"
+  else if(status == 410) "Gone"
+  else if(status == 413) "Content Too Large"
+  else if(status == 415) "Unsupported Media Type"
+  else if(status == 416) "Range Not Satisfiable"
+  else if(status == 422) "Unprocessable Content"
+  else if(status == 429) "Too Many Requests"
   else if(status == 500) "Internal Server Error"
+  else if(status == 501) "Not Implemented"
+  else if(status == 502) "Bad Gateway"
   else if(status == 503) "Service Unavailable"
+  else if(status == 504) "Gateway Timeout"
   else "Status"
 
 // `keep[0]` becomes 1 if the client may send another one after it.
@@ -462,7 +479,9 @@ private def httpWriteResponse(c: #Connection, r: #Response, head: Boolean, more:
   parts.push("HTTP/1.1 #{r.status} #{httpReason(r.status)}\r\n")
   foreach((name, value) in httpEntries(r.headers)) {
     val lower = toLowerCase(name)
-    if(lower != "content-length" && lower != "connection" && lower != "transfer-encoding") {
+    // Several cookies are divided by the ends of lines, as in what was read.
+    if(lower == "set-cookie") foreach(cookie in split(value, "\n")) parts.push(httpHeader(name, cookie))
+    else if(lower != "content-length" && lower != "connection" && lower != "transfer-encoding") {
       parts.push(httpHeader(name, value))
     }
   }
@@ -638,9 +657,11 @@ extension (this: Request) {
 }
 
 extension (this: Response) {
+  // The header `name`, in any case, or `None`.
   def header(name: String): Option<String> = {
     val lower = toLowerCase(name)
-    if(Map#containsKey(this.headers, lower)) Some(this.headers[lower]) else None
+    foreach((each, value) in this.headers) if(toLowerCase(each) == lower) return Some(value)
+    None
   }
 
   def isOk(): Boolean = this.status >= 200 && this.status < 300
