@@ -114,7 +114,13 @@ Process#exit(3)
     assert!(line[0] > 30.0, "{report}");
 
     let time = std::fs::read_to_string(time).expect("the stacks are written");
-    assert!(time.contains("main;work;work;remainder "), "{time}");
+    // Which of the calls are met depends on when the clock's thread starts.
+    let whole = |stack: &str| {
+        let work = stack.strip_prefix("main;");
+        let work = work.and_then(|calls| calls.split_once("remainder "));
+        work.is_some_and(|(calls, _)| calls.len() > 5 && calls.replace("work;", "").is_empty())
+    };
+    assert!(time.lines().any(whole), "{time}");
     let memory = std::fs::read_to_string(memory).expect("the stacks are written");
     assert!(memory.contains("main;repeated"), "{memory}");
 }
