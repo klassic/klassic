@@ -1,0 +1,71 @@
+import std.math
+import std.list
+
+// Loops whose calls are written out where they stand.
+val size = 6
+mutable calls = 0
+val grid = Array#new(size * size, 0)
+
+def at(x: Int, y: Int): Int = grid[y * size + x]
+def put(x: Int, y: Int, value: Int): Unit = { grid[y * size + x] = value }
+def swap(xs: Array<Int>, i: Int, j: Int): Unit = {
+  val kept = xs[i]
+  xs[i] = xs[j]
+  xs[j] = kept
+}
+def twice(n) = n + n
+def fourTimes(n) = twice(twice(n))
+def middle(a: Double, b: Double): Double = {
+  mutable sum = a
+  sum += b
+  sum / 2.0
+}
+def counted(n: Int): Int = { calls += 1; n }
+def early(n: Int): Int = { if(n > 2) return 0; n }
+def down(n: Int): Int = if(n == 0) 0 else down(n - 1)
+
+foreach(y in range(0, size)) foreach(x in range(0, size)) put(x, y, x * y)
+mutable sum = 0
+foreach(y in range(0, size)) foreach(x in range(0, size)) sum += at(x, y)
+println(sum)
+
+// The names in a function are its own, and the program's are the program's.
+def shadowed(): Int = {
+  val size = 100
+  mutable kept = 1
+  mutable n = 3
+  mutable sum = 0
+  val xs = Array#fromList([5, 4, 3, 2, 1])
+  mutable i = 0
+  while(i < 4) {
+    swap(xs, i, i + 1)
+    sum += at(i, 2) * size + fourTimes(n) + kept
+    kept = twice(kept)
+    n = max(n, i)
+    i += 1
+  }
+  println(xs.toList())
+  println([n, kept])
+  sum
+}
+println(shadowed())
+
+// An argument has its value before the next one changes the variable.
+def minus(a: Int, b: Int): Int = a - b
+mutable x = 1
+mutable i = 0
+while(i < 5) { x = minus(x, { x = x + 3; x * 2 }); i += 1 }
+println(x)
+
+mutable half = 0.0
+mutable long = 1L
+i = 0
+while(i < 10) { half = middle(half, double(i)); long = fourTimes(long); i += 1 }
+println(half)
+println(long)
+
+// Those whose functions have to be called.
+i = 0
+sum = 0
+while(i < 5) { sum += counted(i) + early(i) + down(i); i += 1 }
+println([sum, calls])

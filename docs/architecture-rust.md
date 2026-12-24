@@ -132,6 +132,10 @@ The generator's parts:
   with threads, so those programs look the storage up at each access; the wait
   keeps the registers. A loop whose variables an `attempt` or `cleanup` around it
   could see after a run-time error is compiled the ordinary way.
+- `generator_inline.rs`: a call in such a loop is replaced by the body of its
+  function if that is small, has no loop and does not call itself. The body
+  stands in a call of its own, `__inlined`, by which a run-time error in there
+  still names the calls around it.
 - `generator_exits.rs`: `break`, `continue` and `return`. The parser wraps what
   an exit leaves in an `ExitTarget`, which notes the stack pointer and the top
   of the roots in the frame; an exit goes back to both and jumps to the

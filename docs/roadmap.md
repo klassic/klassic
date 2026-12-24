@@ -14,9 +14,10 @@ useful first.
 
 1. **Speed of plain loops.** Loops that only compute keep their variables in
    registers: integer loops take about 1.5 times, loops over arrays of `Double`
-   about 3 times as long as C compiled with `-O1`. A loop that calls a function
-   of the program, or stands inside `attempt` or `cleanup`, still has every
-   variable in memory.
+   about 3 times as long as C compiled with `-O1`. Small functions called
+   in them are written out. A loop that calls a recursive function, a method, a
+   lambda or a function that changes a variable of the program, or stands
+   inside `attempt` or `cleanup`, still has every variable in memory.
 2. **Values of variables in debuggers**, and what WinDbg and Visual Studio
    read: programs carry the names of functions and the lines of the source, as
    DWARF on every system.

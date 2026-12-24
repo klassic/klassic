@@ -26,6 +26,8 @@ use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{ArithOp, BinaryOp, ExitKind, Expr, IntLiteralKind, NarrowKind, UnaryOp};
 
 use super::generator_arrays::{ELEMENTS, SIZE, STORAGE};
+use super::generator_calls::global_name;
+use super::generator_inline::inlined_call;
 use super::{Emitter, ErrorSite, ValueType, is_boxed_scalar, unsupported};
 use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
 
@@ -143,6 +145,34 @@ impl Survey {
     }
 }
 
+impl Survey {
+    /// A function calls a variable of the program by a name of its own
+    /// (`global_key`): count both as one.
+    fn name_once<M: Machine>(&mut self, emitter: &Emitter<M>) {
+        fn merge(uses: &mut HashMap<String, u64>, key: &str, name: &str) {
+            if let Some(times) = uses.remove(key) {
+                *uses.entry(name.to_owned()).or_default() += times;
+            }
+        }
+        let keys: Vec<String> = self
+            .outer
+            .keys()
+            .chain(self.arrays.keys())
+            .cloned()
+            .collect();
+        for key in keys {
+            let Some(name) = global_name(&key) else {
+                continue;
+            };
+            let slot = |name: &str| emitter.lookup(name).map(|(slot, _)| slot);
+            if slot(name) == slot(&key) {
+                merge(&mut self.outer, &key, name);
+                merge(&mut self.arrays, &key, name);
+            }
+        }
+    }
+}
+
 /// The name under which the end of `foreach(name in range(...))` is counted.
 fn end_of(counter: &str) -> String {
     format!("{counter} end")
@@ -233,6 +263,8 @@ impl<M: Machine> Emitter<M> {
         if !is_loop || self.computing.is_some() || self.guards > 0 || self.gc_gen.is_none() {
             return Ok(None);
         }
+        let with_calls_inlined = self.with_calls_inlined(expr);
+        let expr = with_calls_inlined.as_ref().unwrap_or(expr);
         let mut survey = Survey {
             turns: 1,
             ..Survey::default()
@@ -241,6 +273,7 @@ impl<M: Machine> Emitter<M> {
         if self.survey_statement(expr, &mut survey).is_none() {
             return Ok(None);
         }
+        survey.name_once(self);
 
         let slots = self.next_local_offset;
         let mut candidates = Vec::new();
@@ -1040,6 +1073,12 @@ impl<M: Machine> Emitter<M> {
                     value => self.survey_value(value, survey),
                 }
             }
+            Expr::Call { .. } if let Some((number, body, arguments)) = inlined_call(expr) => {
+                if !self.arguments_fit(number, arguments, &mut survey.types) {
+                    return None;
+                }
+                self.survey_statement(body, survey)
+            }
             Expr::Call {
                 callee, arguments, ..
             } => match (callee.as_ref(), arguments.as_slice()) {
@@ -1149,6 +1188,12 @@ impl<M: Machine> Emitter<M> {
                 survey.types.truncate(known);
                 survey.exits = exits;
                 Some(())
+            }
+            Expr::Call { .. } if let Some((number, body, arguments)) = inlined_call(expr) => {
+                let fits = self.arguments_fit(number, arguments, &mut survey.types)
+                    && self.result_fits(number, body, &mut survey.types);
+                fits.then_some(())?;
+                self.survey_value(body, survey)
             }
             Expr::Call {
                 callee, arguments, ..
