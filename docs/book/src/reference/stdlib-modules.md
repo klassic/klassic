@@ -914,9 +914,7 @@ All stdlib modules compile natively: `import std.<X>` splices
 the module's declarations into the translation unit (selective, bulk,
 and aliased imports all work), so `std.list`, `std.string`,
 `std.math`, `std.option`, `std.result`, `std.time`, `std.json`, and
-the rest run natively. Some examples on this page use functions the
-native compiler cannot build yet; the test suite tracks them as known
-gaps.
+the rest run natively.
 
 ## std.regex
 
