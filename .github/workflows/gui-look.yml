@@ -2,12 +2,20 @@ name: gui-look
 on:
   push:
     branches: [claude/project-thread-9pakq2]
+concurrency:
+  group: gui-look
+  cancel-in-progress: true
 jobs:
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: target
+          key: look-win-${{ github.sha }}
+          restore-keys: look-win-
       - run: cargo build
       - run: ./tools-tmp/shot.ps1
         shell: pwsh

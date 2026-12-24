@@ -732,11 +732,9 @@ fn bundle(
     }
     // Builtins with no hand-emitted lowering, written in Klassic instead.
     bundled.push_str(builtin_helpers::HELPERS);
-    if builtin_helpers::uses_math(user_text)
-        || user_modules
-            .iter()
-            .any(|module| builtin_helpers::uses_math(&module.source))
-    {
+    let needs_math =
+        |text: &str| builtin_helpers::uses_math(text) || builtin_helpers::imports_math(text);
+    if needs_math(user_text) || user_modules.iter().any(|module| needs_math(&module.source)) {
         bundled.push_str(builtin_helpers::MATH_HELPERS);
     }
     if builtin_helpers::uses_matches(user_text)
