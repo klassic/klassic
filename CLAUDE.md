@@ -141,6 +141,7 @@ external toolchain. One generator serves all targets
 - `x64_machine.rs` — `Machine` for x86-64, `X64<WINDOWS>`.
 - `windows_system.rs` — Windows versions of the directory and process
   primitives.
+- `windows_console.rs` — text on a Windows console, which wants UTF-16.
 - `x64_asm.rs`, `x64_runtime.rs` — the x86-64 assembler, and `X64Runtime`: the
   run-time routines an x86-64 executable carries, `win_*` shims included.
 - `lib.rs` — targets, the driver (`compile_internal`), module inlining.
@@ -199,6 +200,7 @@ program.
   - `tests/profile.rs` — the report of `klassic profile`.
   - `tests/debugger.rs` — variables in gdb (Linux, Windows) and lldb (macOS),
     which have to be installed.
+  - `tests/windows_console.rs` — what a console shows and gives, on Windows.
   - `tests/native-programs/`, `tests/native-collections/` — programs with their
     expected output, run on every host, also under GC stress.
   - `tests/cross-exec/` — cross-target execution fixtures.
