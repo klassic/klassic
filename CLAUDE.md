@@ -219,7 +219,8 @@ program.
 `editors/vscode/` is the extension for Visual Studio Code: a TextMate grammar and
 a client that starts `klassic lsp` and `klassic dap`; `tests.js` shows the
 `@test` functions. A new keyword goes into
-`syntaxes/klassic.tmLanguage.json` as well; `npm test` there tokenizes the
+`syntaxes/klassic.tmLanguage.json` as well, and into `docs/book/theme/klassic.js`,
+which colors the sources in the Book; `npm test` there tokenizes the
 standard library and the examples.
 
 ### AI assistants
@@ -242,7 +243,11 @@ of habit from other languages is answered by the two `habits.rs`.
 - `docs/releasing.md` — cutting a release. `Formula/` (Homebrew) and `bucket/`
   (Scoop) are written by `tools/package_managers.py`; `action.yml` is the step for
   GitHub Actions.
-- `docs/book/` — the user-facing Klassic Book.
+- `docs/book/` — the user-facing Klassic Book. English (`src/`) is the source;
+  `translations/*.po` has the other languages of `languages.toml`, paragraph by
+  paragraph, and `tools/book.py` builds and updates them. A pull request that
+  changes the English text need not touch the translations: a paragraph whose
+  English changed is shown in English until it is translated again.
 
 ## Native Compiler Development Pattern
 
