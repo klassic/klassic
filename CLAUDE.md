@@ -163,6 +163,8 @@ program.
   - `tests/project_commands.rs` — `klassic check`, `klassic test`, `klassic fmt`.
   - `tests/network.rs` — `std.net` and `std.http` against sockets of the test,
     `https` against `openssl s_server`.
+  - `tests/postgres.rs` — `std.postgres` against a script of the protocol; with
+    `--include-ignored` also against a PostgreSQL server that it starts.
   - `tests/language_server.rs` — `klassic lsp`, driven like an editor would.
   - `tests/native-programs/`, `tests/native-collections/` — programs with their
     expected output, run on every host, also under GC stress.
@@ -306,7 +308,7 @@ When adding syntax or semantics:
   `matches` uses it as well), `std.gui`
   (one source per operating system under `stdlib/std/gui/`), `std.net` (likewise,
   under `stdlib/std/net/`), `std.http`, `std.tls` (likewise, under
-  `stdlib/std/tls/`), `std.x509`, `std.crypto`.
+  `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.postgres`.
 - `extern "library" def f(...): T = "symbol"` calls a shared library of the
   system. Records go by value, lambdas as function pointers.
 - Type classes with constraints, including higher-kinded ones. The type of a method

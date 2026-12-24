@@ -122,6 +122,7 @@ const STD_CSV_SOURCE: &str = include_str!("../../../stdlib/std/csv.kl");
 const STD_DECIMAL_SOURCE: &str = include_str!("../../../stdlib/std/decimal.kl");
 const STD_LOG_SOURCE: &str = include_str!("../../../stdlib/std/log.kl");
 const STD_COMPRESS_SOURCE: &str = include_str!("../../../stdlib/std/compress.kl");
+const STD_POSTGRES_SOURCE: &str = include_str!("../../../stdlib/std/postgres.kl");
 const STD_RANDOM_SOURCE: &str = include_str!("../../../stdlib/std/random.kl");
 
 /// Every embedded module the compiler ships with. The driver loads
@@ -307,6 +308,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.compress",
         diagnostic_name: "<stdlib std.compress>",
         source: STD_COMPRESS_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.postgres",
+        diagnostic_name: "<stdlib std.postgres>",
+        source: STD_POSTGRES_SOURCE,
     },
 ];
 

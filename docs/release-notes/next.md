@@ -93,7 +93,7 @@ otherwise.
   errors as values with `attempt`.
 - **Library:** `std.array`, `std.bytes`, `std.encoding`, `std.hash`, `std.regex`,
   `std.format`, `std.zone`, `std.random`, `std.csv`, `std.net`, `std.http`,
-  `std.tls`, `std.concurrent`, `std.decimal`, `std.log`, `std.compress`, `std.gui`, and `extern` for shared libraries of
+  `std.tls`, `std.concurrent`, `std.decimal`, `std.log`, `std.compress`, `std.postgres`, `std.gui`, and `extern` for shared libraries of
   the system. The cryptography under `https` is written in Klassic and has not
   been audited.
 - **Tools:** `klassic check`, `klassic test` (`--name` picks tests, `--coverage` names
