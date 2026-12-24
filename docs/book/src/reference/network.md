@@ -83,6 +83,57 @@ header.
   nothing for five seconds. While most threads are busy, it is ended after an
   answer, so that new clients get their turn.
 
+### WebSocket
+
+With `std.websocket` a page and a server send each other messages at any time.
+`webSocket` answers the request that opens one; its function has the socket to
+itself, on a thread of its own, and the socket is closed when it ends:
+
+```klassic,norun
+import std.http
+import std.websocket
+
+def greet(socket: #WebSocket): Unit = {
+  mutable name = socket.receiveText()
+  while(name != null) {
+    socket.send("Hello, #{name}!")
+    name = socket.receiveText()
+  }
+}
+
+serve(8080, (r) =>
+  if(r.path == "/greetings") webSocket(r, (socket) => greet(socket))
+  else respond(200, "<script>...</script>", "text/html"))
+```
+
+`connectWebSocket` is the other side:
+
+```klassic,norun
+import std.websocket
+
+val socket = connectWebSocket("ws://127.0.0.1:8080/greetings")  // or wss://
+socket.send("Ann")
+println(socket.receiveText())  // Hello, Ann!
+socket.close()
+```
+
+- `receive()` answers a `TextMessage(text)`, a `BinaryMessage(bytes)`, or null when
+  the other side has closed; `closeCode()` tells with what code. `receiveText()` is
+  for sides that send nothing but texts.
+- `send(text)` and `sendBytes(bytes)` can be called by several threads at once, for
+  example to send what one client says to all others.
+- A browser may open a socket only from a page of the same server.
+  `origins = ["https://example.com"]` lets in others.
+- `protocols` are names of what is spoken over the socket: the first one of the
+  server that the client offers as well is agreed on and stands in `protocol`.
+- A side that is silent for 30 seconds (`idle`) is asked whether it is still there
+  and given up if it does not answer. A message of more than 16 MiB (`maxMessage`)
+  ends the connection, as does everything that breaks the rules.
+- A server has at most 40 sockets open at once and refuses more with status 503.
+
+`takeOver(headers, talk)` in `std.http` is for other protocols that begin as a
+request: it answers with status 101 and hands the connection to `talk`.
+
 ### Web applications
 
 `std.web` has what a server of several pages needs. A router finds the handler

@@ -573,3 +573,117 @@ fn https_server_answers_openssl() {
         }
     }
 }
+
+/// One frame of a WebSocket client.
+fn client_frame(first: u8, data: &[u8]) -> Vec<u8> {
+    let mask = [1, 2, 3, 4];
+    let mut frame = vec![first, 128 | data.len() as u8];
+    frame.extend(mask);
+    frame.extend(data.iter().zip(mask.iter().cycle()).map(|(a, b)| a ^ b));
+    frame
+}
+
+const ECHO: &str = "import std.net.{listen}\n\
+    import std.http\n\
+    import std.websocket\n\
+    val listener = listen(0)\n\
+    println(listener.port)\n\
+    def echo(s: #WebSocket): Unit = {\n\
+      mutable more = true\n\
+      while(more) {\n\
+        val message = s.receive()\n\
+        if(message == null) more = false\n\
+        else message match {\n\
+          case TextMessage(text) => s.send(text)\n\
+          case BinaryMessage(bytes) => s.sendBytes(bytes)\n\
+        }\n\
+      }\n\
+    }\n\
+    serveOn(listener, (r) => webSocket(r, (s) => echo(s), protocols = [\"two\"], maxMessage = 100000), threads = 2)\n";
+
+#[test]
+fn web_sockets_follow_the_protocol() {
+    let (_running, port) = start_server(ECHO);
+    let open = "GET / HTTP/1.1\r\nHost: here\r\nUpgrade: WebSocket\r\n\
+        Connection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+        Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+    let talk = |frames: &[Vec<u8>]| {
+        let mut parts = vec![format!("{open}\r\n").into_bytes()];
+        parts.extend(frames.iter().cloned());
+        let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        let answer = exchange(port, &parts);
+        let (head, rest) = answer.split_once("\r\n\r\n").expect("a head");
+        assert!(head.starts_with("HTTP/1.1 101 "), "{head}");
+        // The example of RFC 6455.
+        assert!(head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "{head}");
+        rest.to_owned()
+    };
+    // A ping between the parts of a message, then the end.
+    let answer = talk(&[
+        client_frame(0x01, b"Hel"),
+        client_frame(0x89, b"p"),
+        client_frame(0x80, b"lo"),
+        client_frame(0x88, &[3, 232]),
+    ]);
+    assert!(answer.contains("\u{1}p"), "{answer:?}");
+    assert!(answer.contains("\u{5}Hello"), "{answer:?}");
+    for (frame, reason) in [
+        (vec![0x81, 1, b'a'], "not masked"),
+        (client_frame(0xc1, b"a"), "flags"),
+        (client_frame(0x83, b""), "unknown kind"),
+        (client_frame(0x80, b"a"), "out of order"),
+        (client_frame(0x81, &[0xff]), "not UTF-8"),
+        (client_frame(0x09, b""), "divided"),
+        (client_frame(0x88, &[3, 237]), "impossible code"),
+    ] {
+        let answer = talk(&[frame]);
+        assert!(answer.contains(reason), "{reason}: {answer:?}");
+    }
+    let foreign = format!("{open}Origin: http://elsewhere\r\n\r\n");
+    let refused = exchange(port, &[foreign.replace("keep-alive", "close").as_bytes()]);
+    assert!(refused.starts_with("HTTP/1.1 403 "), "{refused}");
+    let plain = exchange(
+        port,
+        &[b"GET / HTTP/1.1\r\nHost: here\r\nConnection: close\r\n\r\n"],
+    );
+    assert!(plain.starts_with("HTTP/1.1 426 "), "{plain}");
+}
+
+#[test]
+fn web_socket_clients_and_servers_understand_each_other() {
+    let (_running, port) = start_server(ECHO);
+    let path = source_file(&format!(
+        "import std.websocket\n\
+         import std.result.{{attempt}}\n\
+         def lengthOf(text: String?): Int = if(text == null) -1 else length(text)\n\
+         val s = connectWebSocket(\"ws://127.0.0.1:{port}/\", protocols = [\"one\", \"two\"])\n\
+         println(s.protocol)\n\
+         foreach(n in [0, 125, 126, 65535, 65536]) {{\n\
+           s.send(repeat(\"x\", n))\n\
+           println(lengthOf(s.receiveText()))\n\
+         }}\n\
+         s.sendBytes(Array#fromList([0BY, 255BY]))\n\
+         println(s.receive())\n\
+         s.send(repeat(\"x\", 100001))\n\
+         println(s.receive())\n\
+         println(s.closeCode())\n\
+         println(attempt(() => s.send(\"late\")))\n\
+         // More at once than the server has threads.\n\
+         val many = map([1, 2, 3, 4, 5, 6, 7, 8])((n) => connectWebSocket(\"ws://127.0.0.1:{port}/\"))\n\
+         foreach(each in many) each.send(\"hi\")\n\
+         foreach(each in many) print(each.receiveText())\n\
+         foreach(each in many) each.close()\n\
+         println(\"\")\n"
+    ));
+    let executable = build(&path);
+    let output = Command::new(&executable).output().expect("it should run");
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(&executable);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).replace('\r', ""),
+        "two\n0\n125\n126\n65535\n65536\nBinaryMessage([0, 255])\nnull\n1009\n\
+         Err(the WebSocket is closed)\nhihihihihihihihi\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

@@ -38,12 +38,12 @@ useful first.
 What programs in Go and Rust take from the standard library or from a package
 that nearly everyone uses, most useful first.
 
-1. **Web services**: WebSocket, HTTP/2; a client that keeps cookies and takes
-   compressed answers.
+1. **Web services**: thousands of connections at once, where a program has 64
+   threads now and a WebSocket takes one; HTTP/2; a client that keeps cookies and
+   takes compressed answers.
 2. **Data formats**: reading CSV and rows of a database into records, as
    `decode` does for JSON.
-3. **Names and secrets**: UUIDs, storing passwords, signed tokens (JWT), SHA-1
-   and MD5 for old protocols.
+3. **Names and secrets**: UUIDs, storing passwords, signed tokens (JWT).
 4. **Archives**: tar and zip; Zstandard and Brotli.
 5. **Numbers and time**: integers of any size, statistics, random numbers with
    other distributions; dates written and read by a pattern, calendar arithmetic.

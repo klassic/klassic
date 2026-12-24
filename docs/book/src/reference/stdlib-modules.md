@@ -845,7 +845,9 @@ println(fromBase64("SGVsbG8=").toText())    // Hello
 
 Digests of bytes. `sha256` gives the 32 bytes and `sha256Hex` the same in
 hexadecimal; `sha384` and `sha512` give longer ones, and `hmacSha256(key,
-message)` one that only the holders of a key can compute. `crc32` is the checksum of zip and PNG files, as a `Long`.
+message)` one that only the holders of a key can compute. `crc32` is the checksum of zip and
+PNG files, as a `Long`. `sha1` and `md5` are for protocols that ask for them; they no
+longer protect against anybody.
 
 ```kl
 import std.bytes
