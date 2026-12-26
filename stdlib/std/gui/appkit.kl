@@ -1456,6 +1456,11 @@ private def backendUndo(id: Int, again: Boolean): Boolean = if(guiIsRich(id)) gu
   val manager = if(editor == 0L) 0L else guiGet(editor, "undoManager")
   if(manager == 0L || !guiIs(manager, if(again) "canRedo" else "canUndo")) false else {
     guiSay0(manager, if(again) "redo" else "undo")
+    // AppKit does not tell this of an area that has not the keyboard. Where it
+    // does, `guiRaise` makes one event of both.
+    if(guiKind(id) == guiTextAreaKind) {
+      guiRaise(id, aMain)
+    }
     true
   }
 }
