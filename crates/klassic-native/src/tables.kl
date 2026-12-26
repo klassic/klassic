@@ -109,6 +109,13 @@ def klassicTableNumber(table: Ref, key, hash: Int): Int =
       __treeGet(__field(table, 2), depth, klassicBucket(hash, depth)), __field(table, 1), depth, key, hash)
   }
 
+def klassicTableNumberOf(table: Ref, key): Int = klassicTableNumber(table, key, __hash(key))
+
+// The item with a number, or null for -1.
+def klassicTableItem(table: Ref, number: Int): Ref =
+  if(number == -1) __none()
+  else __treeGet(__field(table, 1), klassicTableDepth(table), number)
+
 // The item of `key`, or null.
 def klassicTableFind(table: Ref, key): Ref = {
   val number = klassicTableNumber(table, key, __hash(key))
@@ -199,16 +206,27 @@ def klassicMapPut(table: Ref, key, value: Ref, owner: Int): Ref = {
   val number = klassicTableNumber(table, key, hash)
   val item = __object(key, value)
   if(number == -1) klassicTableAppend(table, hash, item, owner)
+  else klassicItemPut(table, number, item, owner)
+}
+
+// The same with the number of the key, -1 for one that is not there, or -2 if
+// nobody has looked.
+def klassicMapPutAt(table: Ref, key, value: Ref, owner: Int, number: Int): Ref =
+  if(number == -2) klassicMapPut(table, key, value, owner)
   else {
-    val depth = klassicTableDepth(table)
-    val items = __field(table, 1)
-    if(__ownedBy(items, owner)) {
-      klassicTreeChange(items, depth, number, item, owner)
-      table
-    } else {
-      __object(__field(table, 0), klassicTreeSet(items, depth, number, item, owner), __field(table, 2))
-    }
+    val item = __object(key, value)
+    if(number == -1) klassicTableAppend(table, __hash(key), item, owner)
+    else klassicItemPut(table, number, item, owner)
   }
+
+// Another item for a number of the table.
+def klassicItemPut(table: Ref, number: Int, item: Ref, owner: Int): Ref = {
+  val depth = klassicTableDepth(table)
+  val items = __field(table, 1)
+  if(__ownedBy(items, owner)) {
+    klassicTreeChange(items, depth, number, item, owner)
+    table
+  } else __object(__field(table, 0), klassicTreeSet(items, depth, number, item, owner), __field(table, 2))
 }
 
 def klassicSetAdd(table: Ref, element, owner: Int): Ref = {

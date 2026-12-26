@@ -96,7 +96,7 @@ use generator_inline::inlined_call;
 use generator_loops::{ComputingLoop, Home, counted_range, foreach_by_index};
 use generator_profile::ProfiledPlace;
 use generator_recover::RecoverRoutines;
-use generator_tables::{ITEMS, KEYS, VALUES};
+use generator_tables::{ITEMS, KEYS, NotedFind, VALUES};
 use generator_tail::TailCalls;
 use generator_trace::CallKind;
 
@@ -1360,6 +1360,8 @@ struct Emitter<M: Machine> {
     table_functions: bool,
     /// The variables that own the maps and sets assigned to them.
     owners: Owners,
+    /// The lookup that the update being compiled can use as well.
+    noted_find: Option<NotedFind>,
     /// How many owners of maps and sets there have been.
     last_owner: Option<Address<M>>,
     /// The routine that hashes a string for a map or a set.
@@ -4293,6 +4295,9 @@ impl<M: Machine> Emitter<M> {
                 // then a plain unbarriered load.
                 self.emit_load_field(Reg::X0, (position * 8) as u32, ty);
                 Ok(ty)
+            }
+            Expr::Call { .. } if let Some(lookup) = self.noted_lookup(expr) => {
+                self.expression_inner(&lookup)
             }
             Expr::Call { span, .. } if let Some((_, body, _)) = inlined_call(expr) => {
                 self.emit_inlined(body, *span)
@@ -8695,7 +8700,7 @@ impl<M: Machine> Emitter<M> {
             )
         });
         for (key, value) in entries {
-            map_ty = self.emit_put(map, map_ty, key, value, nullable, None)?;
+            map_ty = self.emit_put(map, map_ty, None, key, value, nullable)?;
         }
         self.load_slot(Reg::X0, map);
         self.close_temp_roots(mark);
@@ -8713,15 +8718,15 @@ impl<M: Machine> Emitter<M> {
 
     /// Put an entry into the map of type `map_ty` in the rooted slot `map`,
     /// and answer the type it then has. With `nullable`, other values of the
-    /// map may be null.
+    /// map may be null. `update` is the variable the map came from and the call.
     fn emit_put(
         &mut self,
         map: u32,
         map_ty: ValueType,
+        update: Option<(&str, Span)>,
         key: &Expr,
         value: &Expr,
         nullable: bool,
-        call: Option<Span>,
     ) -> Result<ValueType, Diagnostic> {
         let key_ty = self.present_expression(key)?;
         if list_elem_of(key_ty).is_none() {
@@ -8738,7 +8743,11 @@ impl<M: Machine> Emitter<M> {
         // The key waits on the machine stack while the value is evaluated.
         let rooted = is_heap_pointer(key_ty);
         self.push_value(rooted);
-        let mut value_ty = self.expression(value)?;
+        let noted = update.and_then(|(name, call)| self.note_find(name, key, value, call));
+        let outer = std::mem::replace(&mut self.noted_find, noted);
+        let value_ty = self.expression(value);
+        self.noted_find = outer;
+        let mut value_ty = value_ty?;
         let nullable = nullable
             || matches!(map_ty, ValueType::Map(_, elem) if may_be_null(elem_value_type(elem)));
         if nullable
@@ -8767,7 +8776,9 @@ impl<M: Machine> Emitter<M> {
         self.store_slot(Reg::X0, slots + 8);
         self.pop_value(rooted, Reg::X0);
         self.store_slot(Reg::X0, slots);
-        self.emit_map_put(map, (slots, key_ty), slots + 8, call, value.span())?;
+        let number = noted.map(|noted| noted.number);
+        let call = update.map(|(_, call)| call);
+        self.emit_map_put(map, (slots, key_ty), slots + 8, number, call, value.span())?;
         Ok(ValueType::Map(key_elem, value_elem))
     }
 
@@ -10294,8 +10305,12 @@ impl<M: Machine> Emitter<M> {
                 let map = self.reserve_locals(8);
                 self.store_slot(Reg::X0, map);
                 self.emit_root_frame_slot(map);
-                let map_ty =
-                    self.emit_put(map, map_ty, &arguments[1], &arguments[2], false, Some(span))?;
+                let update = match &arguments[0] {
+                    Expr::Identifier { name, .. } => Some((name.as_str(), span)),
+                    _ => None,
+                };
+                let (key, value) = (&arguments[1], &arguments[2]);
+                let map_ty = self.emit_put(map, map_ty, update, key, value, false)?;
                 self.load_slot(Reg::X0, map);
                 self.close_temp_roots(mark);
                 Ok(Some(map_ty))
@@ -10462,7 +10477,7 @@ impl<M: Machine> Emitter<M> {
                     _ => return Err(unsupported(span, "a map builtin on a non-map")),
                 };
                 emitter.push_rooted(Reg::X0);
-                emitter.emit_map_entry(&arguments[1], key_elem)?;
+                emitter.emit_map_entry(&arguments[0], &arguments[1], key_elem)?;
                 let absent = emitter.asm.new_label();
                 let end = emitter.asm.new_label();
                 let value_ty = elem_value_type(value_elem);
@@ -10843,7 +10858,7 @@ impl<M: Machine> Emitter<M> {
                     _ => return Err(unsupported(span, "a map builtin on a non-map")),
                 };
                 self.push_rooted(Reg::X0); // the map survives the key
-                self.emit_map_entry(&arguments[1], key_elem)?;
+                self.emit_map_entry(&arguments[0], &arguments[1], key_elem)?;
                 if name.ends_with("containsKey") {
                     self.asm.cmp_imm(Reg::X0, 0);
                     self.asm.cset(Reg::X0, Cond::Ne);
