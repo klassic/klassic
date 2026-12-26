@@ -24,6 +24,8 @@
   yourself, `popup`, the clipboard, kinds of files, folders.
 - Icons and small pictures in tables, lists and trees: `setRowIcon`,
   `setNodeIcon`.
+- `dragRows` lets the user drag rows and nodes, to sort them or to take them to
+  another list, table or tree; `moveRow`, `moveNode`, and a place for `addRow`.
 - `onFilesDropped` for files dragged onto a window, `notify` for messages in a
   corner of the screen.
 - Fields take back as many changes as were made, on every system; `undo`, `redo`,

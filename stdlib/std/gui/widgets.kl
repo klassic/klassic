@@ -853,6 +853,7 @@ private def guiForget(id: Int): Unit = {
     guiTakeOut(guiKids[parent], id)
   }
   guiForgetData(id)
+  guiForgetMoves(id)
 }
 
 // Take a widget, and all it holds, out of its window.
@@ -928,6 +929,7 @@ private def guiShowWindow(id: Int): Unit = if(guiInts[id][pFlag] == 0) {
   guiFirstSize(id)
   guiLayoutWindow(id)
   guiTakeOut(guiStale, id)
+  guiTidy()
   backendShow(id)
   if(placed && guiPlaced[guiPlaceOf(id)].known[4] == 1) {
     backendState(id, "maximized")

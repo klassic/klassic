@@ -6,9 +6,10 @@
 // on the main thread, one at a time, from `run` or `step`. Using a widget of a
 // closed window is an error.
 //
-// The files core, layout, looks, windows, fields, widgets, data, drawing, dialogs,
-// printing and the one for the target system, in this order, are one module. What a system has to provide
-// is named `backend...`; everything else is the same on all of them.
+// The files core, layout, looks, windows, fields, widgets, data, moving, drawing,
+// dialogs, printing and the one for the target system, in this order, are one
+// module. What a system has to provide is named `backend...`; everything else is
+// the same on all of them.
 
 import std.concurrent.{task}
 
@@ -153,7 +154,8 @@ private val aSize = 6
 private val aFocus = 7
 private val aExpand = 8
 private val aFiles = 9
-private val guiActCount = 10
+private val aDrop = 10
+private val guiActCount = 11
 
 private def guiNothing(): Unit = ()
 private def guiIgnore(place: Int): Unit = ()

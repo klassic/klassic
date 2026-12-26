@@ -14,6 +14,9 @@ private val guiMarks: Array<Array<Int>> = Array#empty()
 private val guiUnder: Array<Array<Int>> = Array#empty()
 private val guiTitles: Array<Array<String>> = Array#empty()
 private val guiOpened: Array<Array<Int>> = Array#empty()
+// The nodes under each node as they are shown, at the number of the node and one
+// more: those at the top come first.
+private val guiBranches: Array<Array<Array<Int>>> = Array#empty()
 // The icons before the texts: for each row its columns, each with a name and a
 // color, and for each node of a tree one of them; the columns that have any,
 // whose texts all begin behind the room for one.
@@ -30,6 +33,7 @@ private def guiDataRoom(id: Int): Unit = while(guiRows.size() <= id) {
   guiUnder.push(Array#empty())
   guiTitles.push(Array#empty())
   guiOpened.push(Array#empty())
+  guiBranches.push(Array#new(1, Array#empty()))
   guiSigns.push(Array#empty())
   guiIconed.push(Array#empty())
 }
@@ -41,6 +45,7 @@ private def guiForgetData(id: Int): Unit = if(id < guiRows.size()) {
   guiUnder[id] = Array#empty()
   guiTitles[id] = Array#empty()
   guiOpened[id] = Array#empty()
+  guiBranches[id] = Array#new(1, Array#empty())
   guiForgetSigns(id)
 }
 
@@ -310,6 +315,14 @@ def table(parent: Widget, columns: List<String>, onSelect: (Int) => Unit = guiIg
 
 private def guiTableOf(table: Widget): Int = guiCheckKind(table, guiTableKind, "a table")
 
+private def guiRowsOf(list: Widget): Int = {
+  val id = guiCheck(list)
+  if(guiKind(id) != guiListKind && guiKind(id) != guiTableKind) {
+    __fail("gui: this widget is not a list box or a table")
+  }
+  id
+}
+
 private def guiRowOf(id: Int, row: Int): Array<String> = if(row < 0 || row >= guiRows[id].size()) __fail("gui: there is no row #{row}") else guiRows[id][row]
 
 private def guiShowRows(id: Int): Unit = {
@@ -334,17 +347,22 @@ def setRows(table: Widget, rows: List<List<String>>): Unit = {
   guiRowsChanged(id)
 }
 
-// Add a row at the end, and answer its number.
-def addRow(table: Widget, cells: List<String>): Int = {
-  val id = guiTableOf(table)
+// Add a row to a table, or a line to a list box, and answer its number. It comes
+// to the end, or in front of row `place`.
+def addRow(table: Widget, cells: List<String>, place: Int = -1): Int = {
+  val id = guiRowsOf(table)
   guiRows[id].push(Array#fromList(cells))
   guiRowsChanged(id)
-  guiRows[id].size() - 1
+  val last = guiRows[id].size() - 1
+  if(place >= 0 && place < last) {
+    moveRow(table, last, place)
+    place
+  } else last
 }
 
 // Take a row out. Those after it move up by one.
 def removeRow(table: Widget, row: Int): Unit = {
-  val id = guiTableOf(table)
+  val id = guiRowsOf(table)
   guiRowOf(id, row)
   val rows = guiRows[id]
   mutable at = row
@@ -375,10 +393,10 @@ def removeRow(table: Widget, row: Int): Unit = {
   guiRowsChanged(id)
 }
 
-def rowCount(table: Widget): Int = guiRows[guiTableOf(table)].size()
+def rowCount(table: Widget): Int = guiRows[guiRowsOf(table)].size()
 
 def cell(table: Widget, row: Int, column: Int): String = {
-  val cells = guiRowOf(guiTableOf(table), row)
+  val cells = guiRowOf(guiRowsOf(table), row)
   if(column >= 0 && column < cells.size()) cells[column] else ""
 }
 
@@ -403,10 +421,7 @@ def setCell(table: Widget, row: Int, column: Int, text: String): Unit = {
 // `iconNames`, or a picture by the path of its file. "" takes it away. An icon
 // has a quiet color unless `color` says another.
 def setRowIcon(list: Widget, row: Int, icon: String, color: String = "", column: Int = 0): Unit = {
-  val id = guiCheck(list)
-  if(guiKind(id) != guiListKind && guiKind(id) != guiTableKind) {
-    __fail("gui: this widget is not a list box or a table")
-  }
+  val id = guiRowsOf(list)
   guiRowOf(id, row)
   if(column < 0 || column >= guiHeads[id].size()) {
     __fail("gui: there is no column #{column}")
@@ -671,6 +686,8 @@ def addNode(tree: Widget, under: Int, title: String): Int = {
   guiUnder[id].push(under)
   guiTitles[id].push(title)
   guiOpened[id].push(1)
+  guiBranches[id].push(Array#empty())
+  guiBranches[id][under + 1].push(node)
   guiMuted += 1
   backendAddNode(id, node)
   guiMuted -= 1
@@ -683,6 +700,7 @@ def removeNode(tree: Widget, node: Int): Unit = {
   guiNode(id, node)
   guiMuted += 1
   backendRemoveNode(id, node)
+  guiTakeOut(guiBranches[id][guiUnder[id][node] + 1], node)
   guiDropNode(id, node)
   if(guiInts[id][pValue] >= 0 && guiOpened[id][guiInts[id][pValue]] < 0) {
     guiInts[id][pValue] = -1
@@ -693,13 +711,46 @@ def removeNode(tree: Widget, node: Int): Unit = {
 
 private def guiDropNode(id: Int, node: Int): Unit = {
   guiOpened[id][node] = -1
-  // Those under a node come after it.
-  mutable at = node + 1
-  while(at < guiUnder[id].size()) {
-    if(guiUnder[id][at] == node && guiOpened[id][at] >= 0) {
-      guiDropNode(id, at)
+  foreach(below in guiBranches[id][node + 1]) {
+    guiDropNode(id, below)
+  }
+  guiBranches[id][node + 1] = Array#empty()
+}
+
+// Take a node, with all that is under it, to the end of what is under node
+// `under`, or of the nodes at the top with -1. Every node keeps its number.
+def moveNode(tree: Widget, node: Int, under: Int): Unit = {
+  val id = guiTreeOf(tree)
+  guiNode(id, node)
+  if(under != -1) {
+    guiNode(id, under)
+  }
+  mutable above = under
+  while(above >= 0) {
+    if(above == node) {
+      __fail("gui: node #{node} cannot go under itself")
     }
-    at += 1
+    above = guiUnder[id][above]
+  }
+  guiTakeOut(guiBranches[id][guiUnder[id][node] + 1], node)
+  guiUnder[id][node] = under
+  guiBranches[id][under + 1].push(node)
+  guiMuted += 1
+  backendMoveNode(id, node)
+  if(guiInts[id][pValue] >= 0) {
+    guiReveal(id, guiInts[id][pValue])
+    backendChoose(id)
+  }
+  guiMuted -= 1
+}
+
+// Open what is open under a node that was made again.
+private def guiOpenAgain(id: Int, node: Int): Unit = if(guiBranches[id][node + 1].size() > 0) {
+  if(guiOpened[id][node] == 1) {
+    backendExpand(id, node)
+  }
+  foreach(below in guiBranches[id][node + 1]) {
+    guiOpenAgain(id, below)
   }
 }
 
@@ -712,6 +763,7 @@ def clearNodes(tree: Widget): Unit = {
   guiUnder[id] = Array#empty()
   guiTitles[id] = Array#empty()
   guiOpened[id] = Array#empty()
+  guiBranches[id] = Array#new(1, Array#empty())
   guiForgetSigns(id)
   guiInts[id][pValue] = -1
 }

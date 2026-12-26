@@ -173,6 +173,9 @@ extern "libgtk-3.so.0" def gtkTreeViewGetSelection(view: Long): Long = "gtk_tree
 extern "libgtk-3.so.0" def gtkTreeViewExpandRow(view: Long, path: Long, all: Int): Int = "gtk_tree_view_expand_row"
 extern "libgtk-3.so.0" def gtkTreeViewCollapseRow(view: Long, path: Long): Int = "gtk_tree_view_collapse_row"
 extern "libgtk-3.so.0" def gtkTreeViewGetPathAtPos(view: Long, x: Int, y: Int, path: Long, column: Long, cellX: Long, cellY: Long): Int = "gtk_tree_view_get_path_at_pos"
+extern "libgtk-3.so.0" def gtkTreeViewGetCursor(view: Long, path: Long, column: Long): Unit = "gtk_tree_view_get_cursor"
+extern "libgtk-3.so.0" def gtkTreeViewSetCursor(view: Long, path: Long, column: Long, edit: Int): Unit = "gtk_tree_view_set_cursor"
+extern "libgtk-3.so.0" def gtkTreePathCompare(a: Long, b: Long): Int = "gtk_tree_path_compare"
 extern "libgtk-3.so.0" def gtkTreeViewScrollToCell(view: Long, path: Long, column: Long, align: Int, row: Float, across: Float): Unit = "gtk_tree_view_scroll_to_cell"
 extern "libgtk-3.so.0" def gtkTreeViewColumnNew(): Long = "gtk_tree_view_column_new"
 extern "libgtk-3.so.0" def gtkTreeViewColumnSetTitle(column: Long, title: String): Unit = "gtk_tree_view_column_set_title"
@@ -191,6 +194,14 @@ extern "libgtk-3.so.0" def gtkTreeViewColumnSetCellDataFunc(column: Long, cell: 
 extern "libgtk-3.so.0" def gtkDragDestSet(widget: Long, defaults: Int, targets: Long, count: Int, actions: Int): Unit = "gtk_drag_dest_set"
 extern "libgtk-3.so.0" def gtkDragDestUnset(widget: Long): Unit = "gtk_drag_dest_unset"
 extern "libgtk-3.so.0" def gtkDragDestAddUriTargets(widget: Long): Unit = "gtk_drag_dest_add_uri_targets"
+extern "libgtk-3.so.0" def gtkDragSourceSet(widget: Long, buttons: Int, targets: Long, count: Int, actions: Int): Unit = "gtk_drag_source_set"
+extern "libgtk-3.so.0" def gtkDragSetIconSurface(context: Long, surface: Long): Unit = "gtk_drag_set_icon_surface"
+extern "libgtk-3.so.0" def gtkDragGetSourceWidget(context: Long): Long = "gtk_drag_get_source_widget"
+extern "libgtk-3.so.0" def gtkDragFinish(context: Long, good: Int, remove: Int, time: Int): Unit = "gtk_drag_finish"
+extern "libgtk-3.so.0" def gtkGetCurrentEventTime(): Int = "gtk_get_current_event_time"
+extern "libgdk-3.so.0" def gdkDragStatus(context: Long, action: Int, time: Int): Unit = "gdk_drag_status"
+extern "libgtk-3.so.0" def gtkTreeViewGetDestRowAtPos(view: Long, x: Int, y: Int, path: Long, place: Long): Int = "gtk_tree_view_get_dest_row_at_pos"
+extern "libgtk-3.so.0" def gtkTreeViewSetDragDestRow(view: Long, path: Long, place: Int): Unit = "gtk_tree_view_set_drag_dest_row"
 extern "libgtk-3.so.0" def gtkSelectionDataGetUris(data: Long): Long = "gtk_selection_data_get_uris"
 extern "libglib-2.0.so.0" def gFilenameFromUri(uri: Long, host: Long, error: Long): Long = "g_filename_from_uri"
 extern "libgio-2.0.so.0" def gBusGetSync(kind: Int, cancel: Long, error: Long): Long = "g_bus_get_sync"
@@ -205,6 +216,7 @@ extern "libgtk-3.so.0" def gtkTreeSelectionSelectPath(selection: Long, path: Lon
 extern "libgtk-3.so.0" def gtkTreeSelectionPathIsSelected(selection: Long, path: Long): Int = "gtk_tree_selection_path_is_selected"
 extern "libgtk-3.so.0" def gtkTreeSelectionUnselectAll(selection: Long): Unit = "gtk_tree_selection_unselect_all"
 extern "libgtk-3.so.0" def gtkTreeModelGetPath(model: Long, row: Long): Long = "gtk_tree_model_get_path"
+extern "libgtk-3.so.0" def gtkTreeModelIterNChildren(model: Long, row: Long): Int = "gtk_tree_model_iter_n_children"
 extern "libgtk-3.so.0" def gtkTreeModelGetIter(model: Long, row: Long, path: Long): Int = "gtk_tree_model_get_iter"
 extern "libgtk-3.so.0" def gtkTreeModelRowChanged(model: Long, path: Long, row: Long): Unit = "gtk_tree_model_row_changed"
 extern "libgtk-3.so.0" def gtkTreePathNewFromString(text: String): Long = "gtk_tree_path_new_from_string"
@@ -296,6 +308,8 @@ extern "libgobject-2.0.so.0" def gObjectGet(object: Long, name: String,..., into
 extern "libgobject-2.0.so.0" def gSignalConnect(object: Long, signal: String, handler: Long, data: Long, destroy: Long, flags: Int): Long = "g_signal_connect_data"
 extern "libcairo.so.2" def cairoImageSurfaceCreate(format: Int, width: Int, height: Int): Long = "cairo_image_surface_create"
 extern "libcairo.so.2" def cairoSurfaceSetDeviceScale(surface: Long, x: Double, y: Double): Unit = "cairo_surface_set_device_scale"
+extern "libcairo.so.2" def cairoSurfaceSetDeviceOffset(surface: Long, x: Double, y: Double): Unit = "cairo_surface_set_device_offset"
+extern "libcairo.so.2" def cairoSetSourceSurface(c: Long, surface: Long, x: Double, y: Double): Unit = "cairo_set_source_surface"
 extern "libcairo.so.2" def cairoCreate(surface: Long): Long = "cairo_create"
 extern "libcairo.so.2" def cairoDestroy(c: Long): Unit = "cairo_destroy"
 extern "libcairo.so.2" def cairoMoveTo(c: Long, x: Double, y: Double): Unit = "cairo_move_to"
@@ -330,6 +344,8 @@ private val pInnerWide = pOwn
 private val pInnerTall = pOwn + 1
 private val pLoaded = pOwn + 2
 private val pDragging = pOwn + 3
+// 1 for a widget whose rows can be dragged away, and 2 for one that takes some.
+private val pDrags = pOwn + 4
 private val hSheet = hOwn
 private val hMain = hOwn + 1
 
@@ -380,6 +396,12 @@ private val sTaken = 22
 private val sFieldMenu = 23
 private val sUndo = 24
 private val sRedo = 25
+// A row is dragged away, over a widget, out of it, and dropped.
+private val sDrag = 26
+private val sOver = 27
+private val sOut = 28
+private val sDrop = 29
+private val sDragEnd = 30
 private val sColumn = 50
 
 // Call `use` with the address and the size of a copy of `text`, which can be
@@ -538,6 +560,7 @@ private def guiThemeRules(): String = join([
   "treeview.view { background-color: transparent; color: $7; border-color: $16; -GtkTreeView-vertical-separator: 8; -GtkTreeView-horizontal-separator: 12; }",
   "treeview.view:hover { background-color: $15; }",
   "treeview.view:selected, treeview.view:selected:focus { background-color: $14; color: $7; }",
+  "treeview.view:drop(active) { border-color: $10; border-width: 2px; box-shadow: none; }",
   "treeview.view:disabled { color: $9; }",
   "treeview.view header button { background-image: none; background-color: $20; color: $8; border: none; border-bottom: 1px solid $16; border-right: 1px solid $16; box-shadow: none; padding: 5px 14px; font-weight: 600; text-shadow: none; }",
   "treeview.view header button:hover { background-color: $3; color: $7; }",
@@ -1276,6 +1299,7 @@ private def backendRows(id: Int): Unit = if(guiKind(id) == guiDropKind) {
     }
   }
   gtkWidgetQueueDraw(guiHandle(id))
+  guiPlaceCursor(id)
 }
 
 private def backendRow(id: Int, line: Int): Unit = gtkWidgetQueueDraw(guiHandle(id))
@@ -1334,12 +1358,39 @@ private def guiSignSurface(sign: String, rgb: Int, density: Int): Long = {
   guiSignSurfaces[at]
 }
 
+// The keys go on from the line that is chosen. Without a line of its own the view
+// would choose the first one as soon as it gets the keyboard.
+private def guiPlaceCursor(id: Int): Unit = {
+  val view = guiHandle(id)
+  val node = guiInts[id][pValue]
+  val wanted = if(guiKind(id) != guiTreeKind) (if(guiShownRows(id) == 0) 0L else gtkTreePathNewFromString("#{if(guiMarks[id].size() > 0) guiLineOf(id, guiMarks[id][0]) else 0}"))
+    else if(node >= 0) gtkTreeModelGetPath(gtkTreeViewGetModel(view), guiNodes[id][node])
+    else if(gtkTreeModelIterNChildren(gtkTreeViewGetModel(view), 0L) == 0) 0L else gtkTreePathNewFromString("0")
+  if(wanted != 0L) {
+    gtkTreeViewGetCursor(view, guiScratch, 0L)
+    val now = __peekWord(guiScratch)
+    val chosen = if(guiKind(id) == guiTreeKind) node >= 0 else guiMarks[id].size() > 0
+    // It ends the editing of a cell, so only where it matters.
+    if(now == 0L || (chosen && gtkTreePathCompare(now, wanted) != 0)) {
+      gtkTreeViewSetCursor(view, wanted, 0L, 0)
+      if(!chosen) {
+        gtkTreeSelectionUnselectAll(gtkTreeViewGetSelection(view))
+      }
+    }
+    if(now != 0L) {
+      gtkTreePathFree(now)
+    }
+    gtkTreePathFree(wanted)
+  }
+}
+
 private def backendChoose(id: Int): Unit = {
   val kind = guiKind(id)
   if(kind == guiDropKind) {
     gtkComboBoxSetActive(guiHandle(id), guiInts[id][pValue])
   } else {
     val selection = gtkTreeViewGetSelection(guiHandle(id))
+    guiPlaceCursor(id)
     gtkTreeSelectionUnselectAll(selection)
     if(kind == guiTreeKind) {
       val node = guiInts[id][pValue]
@@ -1412,6 +1463,114 @@ private def guiFilesIn(data: Long): List<String> = {
   Array#toList(paths)
 }
 
+// ---- rows that the user drags
+
+private def backendDrags(from: Int, into: Int): Unit = {
+  // A GtkTargetEntry with GTK_TARGET_SAME_APP
+  val target = gMalloc0(32L)
+  __pokeText(target + 16L, "klassic-row", 0, 11)
+  __pokeWord(target, target + 16L)
+  __pokeWord(target + 8L, 1L)
+  // GDK_BUTTON1_MASK, GDK_ACTION_MOVE
+  if(guiInts[from][pDrags] % 2 == 0) {
+    guiInts[from][pDrags] = guiInts[from][pDrags] + 1
+    gtkDragSourceSet(guiHandle(from), 256, target, 1, 4)
+    guiConnect(guiHandle(from), "drag-begin", from, sDrag)
+    guiConnect(guiHandle(from), "drag-end", from, sDragEnd)
+  }
+  if(guiInts[into][pDrags] < 2) {
+    guiInts[into][pDrags] = guiInts[into][pDrags] + 2
+    gtkDragDestSet(guiHandle(into), 0, target, 1, 4)
+    guiConnect(guiHandle(into), "drag-motion", into, sOver)
+    guiConnect(guiHandle(into), "drag-leave", into, sOut)
+    guiConnect(guiHandle(into), "drag-drop", into, sDrop)
+  }
+  gFree(target)
+}
+
+// What follows the pointer while row `line` is dragged.
+private def guiRowPicture(id: Int, line: Int): Long = {
+  val tree = guiKind(id) == guiTreeKind
+  val words = gtkWidgetCreatePangoLayout(guiHandle(id), if(tree) guiTitles[id][line] else guiCell(id, line, 0))
+  val (sign, color) = if(tree) guiSignOf(id, line, 0) else guiCellSign(id, line, 0)
+  val room = if(sign == "") 0 else guiSignSize + 8
+  pangoLayoutGetPixelSize(words, guiScratch + 128L, guiScratch + 132L)
+  val width = room + 24 + (if(guiInt32(guiScratch + 128L) > 280) 280 else guiInt32(guiScratch + 128L))
+  val tall = guiInt32(guiScratch + 132L)
+  val height = tall + 14
+  val density = gtkWidgetGetScaleFactor(guiHandle(id))
+  val surface = cairoImageSurfaceCreate(0, width * density, height * density)
+  cairoSurfaceSetDeviceScale(surface, double(density), double(density))
+  val cairo = cairoCreate(surface)
+  guiSource(cairo, guiToneOf(toneAccent))
+  cairoPaint(cairo)
+  guiSource(cairo, guiToneOf(toneChosen))
+  cairoRectangle(cairo, 1.0, 1.0, double(width - 2), double(height - 2))
+  cairoFill(cairo)
+  if(sign != "") {
+    cairoSetSourceSurface(cairo, guiSignSurface(sign, guiSignInk(id, color), density), 12.0, double((height - guiSignSize) / 2))
+    cairoPaint(cairo)
+  }
+  guiSource(cairo, guiToneOf(toneText))
+  cairoMoveTo(cairo, double(12 + room), 7.0)
+  pangoCairoShowLayout(cairo, words)
+  cairoDestroy(cairo)
+  gObjectUnref(words)
+  // Below and to the right of the pointer
+  cairoSurfaceSetDeviceOffset(surface, double(12 * density), double(8 * density))
+  surface
+}
+
+private def guiRowDragged(id: Int, context: Long): Unit = {
+  // The press before has chosen the row.
+  val rows = gtkTreeSelectionGetSelectedRows(gtkTreeViewGetSelection(guiHandle(id)), 0L)
+  if(rows != 0L) {
+    val path = __peekWord(rows)
+    val line = if(guiKind(id) == guiTreeKind) guiViewNode(id) else guiInt32(gtkTreePathGetIndices(path))
+    if(guiDragBegins(id, line)) {
+      val picture = guiRowPicture(id, line)
+      gtkDragSetIconSurface(context, picture)
+      cairoSurfaceDestroy(picture)
+    }
+    mutable at = rows
+    while(at != 0L) {
+      gtkTreePathFree(__peekWord(at))
+      at = __peekWord(at + 8L)
+    }
+    gListFree(rows)
+  }
+}
+
+// The row being dragged is over widget `id`. Answers whether it can be dropped.
+private def guiRowOver(id: Int, context: Long, x: Int, y: Int): Boolean = {
+  val view = guiHandle(id)
+  __pokeWord(guiScratch, 0L)
+  val tree = guiKind(id) == guiTreeKind
+  val found = gtkTreeViewGetDestRowAtPos(view, x, y, guiScratch, guiScratch + 8L) != 0
+  val path = __peekWord(guiScratch)
+  // GTK_TREE_VIEW_DROP_BEFORE, _AFTER, _INTO_OR_BEFORE, _INTO_OR_AFTER
+  val behind = guiInt32(guiScratch + 8L) % 2 == 1
+  val line = if(!found) (if(tree) -1 else guiShownRows(id))
+    else if(tree) {
+      gtkTreeModelGetIter(gtkTreeViewGetModel(view), guiScratch, path)
+      guiNodeAt(id, guiScratch)
+    } else guiInt32(gtkTreePathGetIndices(path)) + guiOne(behind)
+  // Rows of another program have no widget here.
+  val good = gtkDragGetSourceWidget(context) != 0L && guiDragOver(id, line)
+  if(good && !found && !tree && guiShownRows(id) > 0) {
+    val last = gtkTreePathNewFromString("#{guiShownRows(id) - 1}")
+    gtkTreeViewSetDragDestRow(view, last, 1)
+    gtkTreePathFree(last)
+  } else {
+    gtkTreeViewSetDragDestRow(view, if(good && found) path else 0L, if(tree) 2 else guiOne(behind))
+  }
+  if(path != 0L) {
+    gtkTreePathFree(path)
+  }
+  gdkDragStatus(context, if(good) 4 else 0, gtkGetCurrentEventTime())
+  good
+}
+
 // ---- notifications
 
 private def backendNotify(id: Int, title: String, detail: String): Unit = {
@@ -1457,15 +1616,29 @@ private def guiMakeTree(id: Int): Unit = {
 }
 
 private def backendAddNode(id: Int, node: Int): Unit = {
-  val store = gtkTreeViewGetModel(guiHandle(id))
   val under = guiUnder[id][node]
-  val row = gMalloc0(64L)
-  gtkTreeStoreAppend(store, row, if(under < 0) 0L else guiNodes[id][under])
-  gtkTreeStoreSetNode(store, row, 0, guiTitles[id][node], 1, node, -1)
-  guiNodes[id].push(row)
+  guiNodes[id].push(gMalloc0(64L))
+  guiFillNode(id, node)
+  if(under < 0) {
+    guiPlaceCursor(id)
+  }
   if(under >= 0 && guiOpened[id][under] == 1) {
     backendExpand(id, under)
   }
+}
+
+private def guiFillNode(id: Int, node: Int): Unit = {
+  val under = guiUnder[id][node]
+  gtkTreeStoreAppend(gtkTreeViewGetModel(guiHandle(id)), guiNodes[id][node], if(under < 0) 0L else guiNodes[id][under])
+  backendNodeText(id, node)
+  foreach(below in guiBranches[id][node + 1]) { guiFillNode(id, below) }
+}
+
+private def backendMoveNode(id: Int, node: Int): Unit = {
+  backendRemoveNode(id, node)
+  guiFillNode(id, node)
+  guiPlaceCursor(id)
+  guiOpenAgain(id, if(guiUnder[id][node] >= 0) guiUnder[id][node] else node)
 }
 
 private def backendNodeText(id: Int, node: Int): Unit = gtkTreeStoreSetNode(gtkTreeViewGetModel(guiHandle(id)), guiNodes[id][node], 0, guiTitles[id][node], 1, node, -1)
@@ -2014,6 +2187,23 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
       guiPaintIcon(id, a, b)
     }
     0
+  } else if(what == sDrag) {
+    guiRowDragged(id, a)
+    0
+  } else if(what == sDragEnd) {
+    guiDragEnds(false)
+    0
+  } else if(what == sOver) {
+    if(guiRowOver(id, a, guiSigned(b % 4294967296L), guiSigned(c % 4294967296L))) 1 else 0
+  } else if(what == sOut) {
+    gtkTreeViewSetDragDestRow(guiHandle(id), 0L, 0)
+    0
+  } else if(what == sDrop) {
+    val good = guiRowOver(id, a, guiSigned(b % 4294967296L), guiSigned(c % 4294967296L))
+    gtkTreeViewSetDragDestRow(guiHandle(id), 0L, 0)
+    guiDragEnds(good)
+    gtkDragFinish(a, guiOne(good), 0, gtkGetCurrentEventTime())
+    1
   } else if(what == sSelection) {
     if(guiMuted == 0) {
       if(kind == guiTreeKind) guiChosenNode(id, guiViewNode(id)) else guiChosen(id, guiViewLines(id))

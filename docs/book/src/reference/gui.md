@@ -180,10 +180,28 @@ onActivate(people, (row) => println("open #{row}"))
 
 `addNode(tree, under, title)` adds a node under another, or at the top with
 `-1`, and answers its number. `removeNode` takes it out with what is under it,
+`moveNode(tree, node, under)` takes it to another place with what is under it,
 `setNodeIcon(tree, node, icon, color)` gives it an icon, `setExpanded` opens or
 closes it, and `onExpand` hears when the user opens it,
 which is the time to fill it in. `nodeText`, `setNodeText` and `nodeParent` tell
 about one.
+
+The user can drag rows of a table or a list box and nodes of a tree, within one
+widget or to another one in the same window:
+
+```klassic,norun
+dragRows(plans, plans, (row, place) => moveRow(plans, row, place))
+dragRows(plans, done, (row, place) => {
+  addRow(done, [cell(plans, row, 0)], place)
+  removeRow(plans, row)
+})
+dragRows(folders, folders, (node, under) => moveNode(folders, node, under))
+```
+
+The handler decides what happens. It gets the row and the place where it was
+dropped: the row it comes before, the number of all rows if it was dropped behind
+the last one, and on a tree the node it was dropped on, or `-1` beside all of
+them. `moveRow` keeps what is chosen, and the icons go along.
 
 ## Menus and keys
 
@@ -358,8 +376,9 @@ in [`klassic.toml`](../getting-started/projects.md) say the same. See
 ## Testing
 
 A program can do what its user would: `click(widget)`, `choose(list, place)`,
-`pressKey(window, "Ctrl+S")`, `pressAt(canvas, x, y)`. The handlers run at the
-next `step(false)`, which handles what has happened and returns.
+`pressKey(window, "Ctrl+S")`, `pressAt(canvas, x, y)`,
+`dragRow(source, row, target, place)`. The handlers run at the next
+`step(false)`, which handles what has happened and returns.
 `scriptDialogs(Some(answer))` answers every dialog from then on without showing
 it, and `scriptDialogs(None)` cancels them. `printPages` writes the file that is
 the answer, a PDF.

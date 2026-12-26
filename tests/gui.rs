@@ -27,6 +27,7 @@ fn gui_programs_build_for_every_target() {
                     "tests/gui/forms.kl",
                     "tests/gui/fields.kl",
                     "tests/gui/printing.kl",
+                    "tests/gui/moving.kl",
                     "examples/gui_counter.kl",
                     "examples/gui_notes.kl",
                     "examples/gui_gallery.kl",
@@ -73,7 +74,7 @@ fn widgets_answer_the_same_on_every_system() {
     let settings =
         std::env::temp_dir().join(format!("klassic-gui-settings-{}", std::process::id()));
     fs::create_dir_all(&settings).expect("temporary directory");
-    for program in ["widgets", "forms", "fields", "printing"] {
+    for program in ["widgets", "forms", "fields", "printing", "moving"] {
         let expected = fs::read_to_string(repository(&format!("tests/gui/{program}.out")))
             .expect("fixture should have an expected output")
             .replace("\r\n", "\n");

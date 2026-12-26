@@ -71,6 +71,8 @@ extern "user32.dll" def releaseCapture(): Int = "ReleaseCapture"
 extern "user32.dll" def trackMouseEvent(wish: Long): Int = "TrackMouseEvent"
 extern "user32.dll" def getKeyState(key: Int): Int16 = "GetKeyState"
 extern "user32.dll" def mapVirtualKey(key: Int, how: Int): Int = "MapVirtualKeyW"
+extern "user32.dll" def screenToClient(window: Long, point: Long): Int = "ScreenToClient"
+extern "user32.dll" def setLayeredWindow(window: Long, key: Int, alpha: Int, how: Int): Int = "SetLayeredWindowAttributes"
 extern "user32.dll" def getCursorPos(point: Long): Int = "GetCursorPos"
 extern "user32.dll" def getSystemMetrics(which: Int): Int = "GetSystemMetrics"
 extern "user32.dll" def systemParameters(which: Int, first: Int, data: Long, flags: Int): Int = "SystemParametersInfoW"
@@ -2181,6 +2183,11 @@ private def guiPaintLine(id: Int, line: Int, dc: Long): Unit = {
     x += width
     column += 1
   }
+  // Where a row would come that the user is dragging
+  if(guiDropInto == id && (guiDropLine == line || (guiDropLine == line + 1 && guiDropLine == guiShownRows(id)))) {
+    val edge = if(guiDropLine == line) top else top + height - guiDots(2)
+    guiFill(dc, left + guiDots(4), edge, right - guiDots(4), edge + guiDots(2), guiToneOf(toneAccent))
+  }
   guiStackTop = before
 }
 
@@ -2210,6 +2217,131 @@ private def guiPaintHead(id: Int, dc: Long, graphics: Long, width: Int, height: 
   }
   guiFill(dc, 0, height - line, width, height, guiToneOf(toneLine))
   guiStackTop = before
+}
+
+// ---- rows that the user drags. The widget gets the messages of the mouse
+// meanwhile, and a small window with the row follows the pointer.
+
+private mutable guiDragWindow = 0L
+
+private def backendDrags(from: Int, into: Int): Unit = ()
+
+private def guiRowDragged(id: Int, line: Int): Unit = if(guiDragBegins(id, line)) {
+  setCapture(guiHandle(id))
+  guiInts[id][pHot] = 0
+  guiInvalidate(guiHandle(id))
+  // WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW |
+  // WS_EX_NOACTIVATE, WS_POPUP
+  val name = guiWide("STATIC")
+  guiDragWindow = createWindow(524288 + 32 + 8 + 128 + 134217728, name, 0L, -2147483648, 0, 0, 0, 0, guiHandle(guiOwner(id)), 0L, guiProgram, 0L)
+  guiFree(name)
+  val tree = guiKind(id) == guiTreeKind
+  val words = if(tree) guiTitles[id][line] else guiCell(id, line, 0)
+  val (sign, color) = if(tree) guiSignOf(id, line, 0) else guiCellSign(id, line, 0)
+  val room = if(sign == "") 0 else guiDots(guiSignRoom)
+  val (wide, _) = guiTextSize(words, guiFontFor(id), 0)
+  val width = guiFewest(wide + room + guiDots(24), guiDots(320))
+  val height = guiDots(guiLineTall)
+  val screen = getDC(0L)
+  guiBuffered(screen, width, height, (page, graphics) => {
+    guiFill(page, 0, 0, width, height, guiToneOf(toneAccent))
+    guiFill(page, 1, 1, width - 1, height - 1, guiToneOf(toneChosen))
+    if(sign != "") {
+      guiDrawSign(graphics, id, sign, color, guiDots(12), (height - guiDots(guiSignSize)) / 2)
+    }
+    guiWrite(page, words, guiFontFor(id), guiInk(id), guiDots(12) + room, 0, width - guiDots(12), height, guiAtLeft)
+  }, (page) => {
+    // LWA_ALPHA: some of what is below shines through. What is painted stays.
+    setLayeredWindow(guiDragWindow, 0, 215, 2)
+    // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+    setWindowPos(guiDragWindow, 0L, 0, 0, width, height, 2 + 4 + 16)
+    guiRowOver()
+    // SW_SHOWNOACTIVATE
+    showWindow(guiDragWindow, 4)
+    updateWindow(guiDragWindow)
+    val own = getDC(guiDragWindow)
+    // SRCCOPY
+    bitBlt(own, 0, 0, width, height, page, 0, 0, 13369376)
+    releaseDC(guiDragWindow, own)
+    ()
+  })
+  releaseDC(0L, screen)
+  ()
+}
+
+// Find out what is under the pointer.
+private def guiRowOver(): Unit = {
+  val before = guiStackTop
+  val point = guiRoom(8L)
+  getCursorPos(point)
+  // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+  setWindowPos(guiDragWindow, 0L, guiInt32(point) + guiDots(12), guiInt32(point + 4L) + guiDots(8), 0, 0, 1 + 4 + 16)
+  val window = windowFromPoint(__peekWord(point))
+  // Another program can have numbers of its own at its windows.
+  val under = if(getAncestor(window, 2) == getAncestor(guiHandle(guiDragFrom), 2)) guiWidgetOf(window) else -1
+  val into = if(under >= 0 && guiAlive(under) && guiMoveOf(guiDragFrom, under) >= 0) under else -1
+  val old = (guiDropInto, guiDropLine)
+  val line = if(into < 0) -1 else {
+    screenToClient(guiHandle(into), point)
+    if(guiKind(into) == guiTreeKind) guiNodeUnder(into, guiInt32(point), guiInt32(point + 4L)) else {
+      val tall = guiDots(guiLineTall)
+      val y = guiInt32(point + 4L) - (if(guiKind(into) == guiTableKind) tall else 0)
+      guiScrollNear(into, y, tall)
+      guiBetween(int(sendMessage(guiHandle(into), 4135, 0L, 0L)) + (y + tall / 2) / tall, 0, guiShownRows(into))
+    }
+  }
+  val good = guiDragOver(into, line)
+  // IDC_ARROW, IDC_NO
+  setCursor(loadCursor(0L, if(good) 32512L else 32648L))
+  if(old != (guiDropInto, guiDropLine)) {
+    foreach(widget in [old._1, guiDropInto]) {
+      if(widget >= 0) {
+        guiInvalidate(guiHandle(widget))
+      }
+    }
+  }
+  guiStackTop = before
+}
+
+// Scroll a list a line further if the pointer is near its first or last one.
+private def guiScrollNear(id: Int, y: Int, tall: Int): Unit = {
+  // LVM_GETCOUNTPERPAGE, LVM_SCROLL
+  val page = int(sendMessage(guiHandle(id), 4136, 0L, 0L))
+  if(y < tall / 2) {
+    guiSend(guiHandle(id), 4116, 0L, long(0 - tall))
+  } else if(y > page * tall - tall / 2) {
+    guiSend(guiHandle(id), 4116, 0L, long(tall))
+  }
+}
+
+private def guiNodeUnder(id: Int, x: Int, y: Int): Int = {
+  val before = guiStackTop
+  // TVHITTESTINFO for TVM_HITTEST
+  val test = guiRoom(24L)
+  guiSetInt32(test, x)
+  guiSetInt32(test + 4L, y)
+  val item = sendMessage(guiHandle(id), 4369, 0L, test)
+  guiStackTop = before
+  mutable at = if(item == 0L) -1 else guiNodes[id].size() - 1
+  while(at >= 0 && (guiNodes[id][at] != item || guiOpened[id][at] < 0)) {
+    at -= 1
+  }
+  at
+}
+
+private def guiRowLeft(good: Boolean): Unit = if(guiDragFrom >= 0) {
+  val from = guiDragFrom
+  val into = guiDropInto
+  guiDragEnds(good)
+  if(getCapture() == guiHandle(from)) {
+    releaseCapture()
+    ()
+  }
+  destroyWindow(guiDragWindow)
+  guiDragWindow = 0L
+  if(into >= 0) {
+    guiInvalidate(guiHandle(into))
+  }
 }
 
 // Which line of a list view is under a place in it, or -1; and the column.
@@ -2376,6 +2508,14 @@ private def guiMakeTree(id: Int): Unit = {
 }
 
 private def backendAddNode(id: Int, node: Int): Unit = {
+  val under = guiUnder[id][node]
+  guiNodes[id].push(guiNewItem(id, node))
+  if(under >= 0 && guiOpened[id][under] == 1) {
+    backendExpand(id, under)
+  }
+}
+
+private def guiNewItem(id: Int, node: Int): Long = {
   val before = guiStackTop
   val under = guiUnder[id][node]
   // TVINSERTSTRUCTW: TVI_ROOT, TVI_LAST, and a TVITEMW with TVIF_TEXT |
@@ -2388,12 +2528,21 @@ private def backendAddNode(id: Int, node: Int): Unit = {
   __pokeWord(insert + 40L, words)
   __pokeWord(insert + 64L, long(node))
   // TVM_INSERTITEMW
-  guiNodes[id].push(sendMessage(guiHandle(id), 4402, 0L, insert))
+  val item = sendMessage(guiHandle(id), 4402, 0L, insert)
   guiFree(words)
   guiStackTop = before
-  if(under >= 0 && guiOpened[id][under] == 1) {
-    backendExpand(id, under)
-  }
+  item
+}
+
+private def backendMoveNode(id: Int, node: Int): Unit = {
+  backendRemoveNode(id, node)
+  guiMakeAgain(id, node)
+  guiOpenAgain(id, if(guiUnder[id][node] >= 0) guiUnder[id][node] else node)
+}
+
+private def guiMakeAgain(id: Int, node: Int): Unit = {
+  guiNodes[id][node] = guiNewItem(id, node)
+  foreach(below in guiBranches[id][node + 1]) { guiMakeAgain(id, below) }
 }
 
 private def backendNodeText(id: Int, node: Int): Unit = {
@@ -2442,7 +2591,10 @@ private def guiPaintNode(id: Int, node: Int, item: Long, state: Int, dc: Long): 
     val hot = (state & 64) != 0 && guiInts[id][pEnabled] == 1
     val ground = if(guiInts[id][pValue] == node) guiToneOf(toneChosen) else if(hot) guiToneOf(toneOver) else guiFieldColor(id)
     guiBuffered(dc, width, height, (page, graphics) => {
-      guiFill(page, 0, 0, width, height, ground)
+      if(guiDropInto == id && guiDropLine == node) {
+        guiFill(page, 0, 0, width, height, guiToneOf(toneAccent))
+        guiFill(page, guiDots(2), guiDots(2), width - guiDots(2), height - guiDots(2), ground)
+      } else guiFill(page, 0, 0, width, height, ground)
       // TVM_GETNEXTITEM with TVGN_CHILD
       if(sendMessage(view, 4362, 4L, item) != 0L) {
         guiChevron(graphics, if(guiOpened[id][node] == 1) "down" else "right", left - guiDots(10), height / 2, guiDots(8), guiToneOf(toneMuted))
@@ -3661,6 +3813,11 @@ private def guiNotified(id: Int, code: Int, at: Long): Long = {
         guiCopyWide(guiCell(id, guiInt32(at + 28L), guiInt32(at + 32L)), __peekWord(at + 48L), guiInt32(at + 56L))
       }
       0L
+    } else if(code == -109) {
+      // LVN_BEGINDRAG
+      guiSettleChoices()
+      guiRowDragged(id, guiInt32(at + 24L))
+      0L
     } else if(code == -108) {
       // LVN_COLUMNCLICK
       guiSorted(id, guiInt32(at + 28L))
@@ -3685,6 +3842,10 @@ private def guiNotified(id: Int, code: Int, at: Long): Long = {
       // TVN_SELCHANGEDW, and the handle and lParam of the new node
       guiChosenNode(id, if(__peekWord(at + 96L) == 0L) -1 else int(__peekWord(at + 136L)))
       guiInvalidate(guiHandle(id))
+      0L
+    } else if(code == -456) {
+      // TVN_BEGINDRAGW
+      guiRowDragged(id, int(__peekWord(at + 136L)))
       0L
     } else if(code == -455) {
       // TVN_ITEMEXPANDEDW, with TVE_EXPAND
@@ -4300,6 +4461,10 @@ private def guiLinesSay(id: Int, kind: Int, window: Long, message: Int, first: L
   } else if(message == 132) {
     val place = guiPass(id, window, message, first, second)
     if(place == 7L || place == 6L) place else 1L
+  } else if(guiDragFrom == id && (message == 512 || message == 514 || message == 533 || (message == 256 && first == 27L))) {
+    // WM_MOUSEMOVE, WM_LBUTTONUP, WM_CAPTURECHANGED, Escape
+    if(message == 512) guiRowOver() else guiRowLeft(message == 514)
+    0L
   } else if(message == 512 && kind != guiTreeKind) {
     if(guiInts[id][pHot] == 0) {
       guiWatchLeave(window, false)

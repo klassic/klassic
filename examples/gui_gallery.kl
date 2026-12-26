@@ -100,6 +100,7 @@ addNode(files, project, "README.md")
 foreach(node in [project sources]) { setNodeIcon(files, node, "folder", "accent") }
 foreach(node in [2 3 4]) { setNodeIcon(files, node, "file") }
 def open(node: Int): Unit = say(nodeText(files, node))
+dragRows(files, files, (node, under) => moveNode(files, node, under))
 val planets = table(parts, ["Planet", "Moons", "Radius (km)"], (at) => say("Row #{at}"))
 setRows(planets, [
   ["Mercury", "0", "2440"], ["Venus", "0", "6052"], ["Earth", "1", "6371"], ["Mars", "2", "3390"],
@@ -111,6 +112,7 @@ alignRight(planets, 1)
 alignRight(planets, 2)
 setSortable(planets)
 setEditable(planets, (row, column, text) => say("#{cell(planets, row, 0)} has #{text} now"))
+dragRows(planets, planets, (row, place) => moveRow(planets, row, place))
 val beside = contextMenu(planets)
 menuItem(beside, "Copy the name", () => if(planets.selected() >= 0) setClipboard(cell(planets, planets.selected(), 0)))
 
