@@ -170,6 +170,7 @@ The generator's parts:
   `std.process`, catching requests to end and the like,
   written as short Klassic programs over primitives that wrap one or two system
   calls. `windows_system.rs` holds the Windows side of those primitives.
+  `windows_console.rs` hands text to a Windows console as UTF-16.
 - `generator_gc.rs`: the generator's side of the generational collector.
 
 Details worth knowing:
@@ -192,6 +193,10 @@ Details worth knowing:
   directly; there is no lowering to records before the generator.
 - An enum value is one object: the tag as a plain number, then the fields as
   references (`BuiltinShape::PointerList`). A record has only the fields.
+- The parts of a new object wait on the machine stack, numbers as they are
+  (`push_part`). They become words for reference slots only in the object
+  (`emit_fill_object`), so that evaluating a field allocates nothing for them.
+  `emit_load_field` reads such a word back without the load barrier.
 - Lists are chains of two-field cells. Builtins that make a new chain append to
   it (`ChainSlots`), so no cell is written twice.
 - Maps and sets are persistent hash tables that keep insertion order. They are

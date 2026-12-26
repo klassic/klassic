@@ -12,6 +12,7 @@ runs:
       env:
         KLASSIC_VERSION: ${{ inputs.version }}
         KLASSIC_HOME: ${{ runner.temp }}/klassic
+        KLASSIC_NO_MODIFY_PATH: 1
       run: |
         sh "$GITHUB_ACTION_PATH/install.sh"
         echo "$KLASSIC_HOME/bin" >> "$GITHUB_PATH"
@@ -20,6 +21,7 @@ runs:
       env:
         KLASSIC_VERSION: ${{ inputs.version }}
         KLASSIC_HOME: ${{ runner.temp }}\klassic
+        KLASSIC_NO_MODIFY_PATH: 1
       run: |
         & "$env:GITHUB_ACTION_PATH\install.ps1"
         "$env:KLASSIC_HOME\bin" >> $env:GITHUB_PATH

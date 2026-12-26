@@ -1,0 +1,51 @@
+1
+1
+2
+0
+[id, name, age, score, photo, twice]
+(葵, false)
+SqlInt(62)
+[id, name, age, score, photo, twice]
+(it's; drop, true)
+SqlNull
+[id, name, age, score, photo, twice]
+(, true)
+SqlNull
+32
+1
+1.5
+31.0
+[0, 255, 7]
+Err(SQLite: the column age holds an integer, not a text)
+Err(SQLite: the result has no column agee, only id, name, age, score, photo)
+Err(SQLite: UNIQUE constraint failed: customers.name)
+2067
+Err(SQLite: FOREIGN KEY constraint failed)
+787
+Err(SQLite: near "selct": syntax error)
+Err(SQLite: more than one statement; `script` runs several)
+Err(SQLite: more than one statement; `script` runs several)
+1
+Err(SQLite: there is no statement in ` -- nothing`)
+Err(SQLite: the statement takes 1 values, not 0)
+Err(changed my mind)
+3
+3
+Err(SQLite: a transaction is open already)
+Err(SQLite: near "selct": syntax error)
+5000050000
+Err(stop)
+true
+true
+0
+SqlBytes([])
+-9223372036854775807
+true
+Err(SQLite: the database is closed)
+Err(SQLite: cannot open `not-there.db`: unable to open database file)
+[(1000, item 999)]
+Err(SQLite: attempt to write a readonly database)
+Err(SQLite: database is locked)
+5
+7
+990

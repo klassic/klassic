@@ -19,25 +19,35 @@ Releases are fully automated by `.github/workflows/release.yml`.
    incompatible changes decide which number goes up
    ([Compatibility](book/src/reference/compatibility.md)). It becomes the text
    of the GitHub Release.
-3. Tag and push:
+3. When that is merged, start the workflow with the version, here or under
+   [Actions](https://github.com/klassic/klassic/actions/workflows/release.yml),
+   "Run workflow":
 
    ```bash
-   git tag v0.11.0
-   git push origin v0.11.0
+   gh workflow run release.yml -f publish=v0.12.0
    ```
 
-   The workflow stops at once if the tag is not the version in `Cargo.toml`, or
-   if the release notes are missing.
+   It tags the commit itself when everything has passed. It stops at once if the
+   version is not the one in `Cargo.toml`, if the release notes are missing or if
+   the tag is there already. A job that never got a runner, as happens with
+   macOS, can be run again; the release waits for it. Pushing the tag by hand
+   works as well.
 4. When the release is there, bring Homebrew and Scoop up to date, in a pull
    request:
 
    ```bash
-   curl -fsSLO https://github.com/klassic/klassic/releases/download/v0.11.0/SHA256SUMS
-   python3 tools/package_managers.py v0.11.0 SHA256SUMS
+   curl -fsSLO https://github.com/klassic/klassic/releases/download/v0.11.1/SHA256SUMS
+   python3 tools/package_managers.py v0.11.1 SHA256SUMS
    ```
 
    It writes `Formula/klassic.rb` and `bucket/klassic.json`. The workflow
    `install.yml` then installs from them on each system.
+
+A release that only repairs defects of the last one, when `main` already has more,
+is made on a branch from its tag: `release-0.11` from `v0.11.0`, with the repairs,
+the version and the release notes. Start the workflow on that branch with
+`--ref release-0.11`, and bring the notes and the version to `main` in the pull request of
+step 4.
 
 The workflow runs the full test suite on Linux, macOS, and Windows,
 builds statically-linked `x86_64-unknown-linux-musl` and
@@ -54,10 +64,31 @@ The ways to install a release are described in the
 raw from `main`, Homebrew and Scoop, for both of which this repository is the
 source, and `action.yml` for GitHub Actions.
 
+## The extension in the Marketplace and in Open VSX
+
+After publishing, the release starts `.github/workflows/publish-extension.yml`,
+which puts `klassic-vscode.vsix` of the release into the
+[Marketplace](https://marketplace.visualstudio.com/) of Visual Studio Code and
+into [Open VSX](https://open-vsx.org/), where VSCodium, Cursor and others look.
+Each is left out until it has been set up once, by an owner of the repository:
+
+- Marketplace: make the publisher `klassic` at
+  <https://marketplace.visualstudio.com/manage>. In its tab Trusted Publishing, add
+  a policy for the repository `klassic/klassic` and the workflow
+  `publish-extension.yml`. No password is kept. Then set the variable
+  `PUBLISH_TO_MARKETPLACE` of the repository to `true`.
+- Open VSX: sign in at <https://open-vsx.org/> with GitHub, connect an Eclipse
+  account, sign the Publisher Agreement, and make an access token. Keep it as the
+  secret `OVSX_PAT` of the repository. The workflow makes the namespace `klassic`.
+
+For a release that is already there, run the workflow by hand:
+`gh workflow run publish-extension.yml -f tag=v0.12.0`. v0.11.1 has no icon and is
+not meant for it.
+
 ## Dry run
 
 To verify the build and packaging without publishing anything, run the
-workflow manually. It does everything but attest and publish:
+workflow without a version. It does everything but attest and publish:
 
 ```bash
 gh workflow run release.yml

@@ -11,6 +11,11 @@
 #   KLASSIC_DOWNLOAD_URL  a mirror of the releases, laid out like
 #                         https://github.com/klassic/klassic/releases/download;
 #                         needs KLASSIC_VERSION
+#   KLASSIC_NO_MODIFY_PATH  set to anything, leaves the files alone in which
+#                         your shell sets PATH
+#
+# `klassic upgrade` runs this script too. It then has the version that is
+# installed in KLASSIC_CURRENT, which need not be downloaded again.
 set -eu
 
 REPO="klassic/klassic"
@@ -44,6 +49,11 @@ case "$TAG" in
     v[0-9]*) ;;
     *) fail "'$TAG' is not a release like v0.11.0" ;;
 esac
+
+if [ "$TAG" = "${KLASSIC_CURRENT:-}" ]; then
+    echo "klassic $TAG is already installed"
+    exit 0
+fi
 
 mkdir -p "$INSTALL_DIR"
 # Next to its place, so that the last step only renames it: an installation
@@ -92,11 +102,52 @@ fi
 mv -f "$WORK/klassic" "$INSTALL_DIR/klassic"
 
 echo "installed: $VERSION -> $INSTALL_DIR"
+# Adds a line to a file in which a shell sets its PATH, once.
+add_line() {
+    if ! grep -qF "$INSTALL_DIR" "$1" 2>/dev/null; then
+        mkdir -p "$(dirname "$1")" && printf '\n# Klassic\n%s\n' "$2" >>"$1" || return 1
+    fi
+    CHANGED="${CHANGED:+$CHANGED and }$1"
+}
+
+# The shell of the user need not be the one that runs this script.
+set_path() {
+    # What a shell would not take literally is left to the user.
+    case "$INSTALL_DIR" in
+        [!/]* | *[\"\\\$\`:]*) return 1 ;;
+    esac
+    LINE="case \":\$PATH:\" in *\":$INSTALL_DIR:\"*) ;; *) export PATH=\"$INSTALL_DIR:\$PATH\" ;; esac"
+    case "${SHELL:-}" in
+        */zsh) add_line "${ZDOTDIR:-$HOME}/.zshrc" "$LINE" ;;
+        */fish)
+            add_line "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/klassic.fish" \
+                "fish_add_path -g \"$INSTALL_DIR\""
+            ;;
+        */bash)
+            # A login shell reads only the first of these.
+            LOGIN="$HOME/.profile"
+            for FILE in "$HOME/.bash_login" "$HOME/.bash_profile"; do
+                [ ! -f "$FILE" ] || LOGIN="$FILE"
+            done
+            add_line "$HOME/.bashrc" "$LINE" && add_line "$LOGIN" "$LINE"
+            ;;
+        *) add_line "$HOME/.profile" "$LINE" ;;
+    esac
+}
+
 case ":$PATH:" in
     *":$INSTALL_DIR:"*) ;;
     *)
+        CHANGED=""
         echo
-        echo "add it to your PATH, e.g.:"
-        echo "  export PATH=\"$INSTALL_DIR:\$PATH\""
+        if [ -z "${KLASSIC_NO_MODIFY_PATH:-}" ] && set_path; then
+            echo "$CHANGED will put it on the PATH of new terminals. For this one:"
+        else
+            echo "It is not on your PATH yet. To add it:"
+        fi
+        case "${SHELL:-}" in
+            */fish) echo "  fish_add_path -g \"$INSTALL_DIR\"" ;;
+            *) echo "  export PATH=\"$INSTALL_DIR:\$PATH\"" ;;
+        esac
         ;;
 esac

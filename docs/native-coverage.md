@@ -38,8 +38,9 @@ run by the tests.
 - Expressions nested more than 1,000 levels deep, types more than 100.
 - With `--gc=legacy`, a `thread` inside another construct. That collector knows
   one thread, so a thread's body runs after the main program.
-- On Windows, paths, environment names and environment values outside ASCII:
-  the ANSI functions of `kernel32.dll` are used.
+- On Windows before version 1903, paths, arguments and environment variables
+  with characters outside the code page of the system. From that version on they
+  are UTF-8, as the manifest in each executable asks.
 - On Windows, a batch file started with arguments through `Process#run`,
   because its interpreter could read an argument as a command.
 

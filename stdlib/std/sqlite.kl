@@ -1,0 +1,383 @@
+module std.sqlite
+
+import std.bytes.{bytesOf, rawText}
+import std.result.{attempt}
+
+// Databases in a file, by the SQLite of the system.
+//
+//   val db = openSqlite("shop.db")
+//   db.execute("insert into customers(name, age) values (?, ?)", [SqlText("Aoi"), SqlInt(31)])
+//   foreach(row in db.query("select name from customers where age > ?", [SqlInt(30)])) {
+//     println(row.text("name"))
+//   }
+//
+// Values travel apart from the statement, never inside it, so that no value can
+// become a part of the statement.
+
+// The compiler puts the name that the library has on each system here.
+extern "libsqlite3.so.0" def sqliteOpen(path: String, place: Long, flags: Int, vfs: String?): Int = "sqlite3_open_v2"
+extern "libsqlite3.so.0" def sqliteClose(db: Long): Int = "sqlite3_close_v2"
+extern "libsqlite3.so.0" def sqliteMessage(db: Long): String = "sqlite3_errmsg"
+extern "libsqlite3.so.0" def sqliteCode(db: Long): Int = "sqlite3_extended_errcode"
+extern "libsqlite3.so.0" def sqliteExplain(code: Int): String = "sqlite3_errstr"
+extern "libsqlite3.so.0" def sqliteLongCodes(db: Long, on: Int): Int = "sqlite3_extended_result_codes"
+extern "libsqlite3.so.0" def sqliteBusy(db: Long, millis: Int): Int = "sqlite3_busy_timeout"
+extern "libsqlite3.so.0" def sqliteAutocommit(db: Long): Int = "sqlite3_get_autocommit"
+extern "libsqlite3.so.0" def sqliteChanges(db: Long): Int = "sqlite3_changes"
+extern "libsqlite3.so.0" def sqliteAllChanges(db: Long): Int = "sqlite3_total_changes"
+extern "libsqlite3.so.0" def sqliteLastId(db: Long): Long = "sqlite3_last_insert_rowid"
+extern "libsqlite3.so.0" def sqliteAllocate(size: Long): Long = "sqlite3_malloc64"
+extern "libsqlite3.so.0" def sqliteFree(memory: Long): Unit = "sqlite3_free"
+extern "libsqlite3.so.0" def sqlitePrepare(db: Long, sql: Long, size: Int, statement: Long, rest: Long): Int = "sqlite3_prepare_v2"
+extern "libsqlite3.so.0" def sqliteFinish(statement: Long): Int = "sqlite3_finalize"
+extern "libsqlite3.so.0" def sqliteStep(statement: Long): Int = "sqlite3_step"
+extern "libsqlite3.so.0" def sqlitePlaces(statement: Long): Int = "sqlite3_bind_parameter_count"
+extern "libsqlite3.so.0" def sqliteBindNull(statement: Long, at: Int): Int = "sqlite3_bind_null"
+extern "libsqlite3.so.0" def sqliteBindLong(statement: Long, at: Int, value: Long): Int = "sqlite3_bind_int64"
+extern "libsqlite3.so.0" def sqliteBindDouble(statement: Long, at: Int, value: Double): Int = "sqlite3_bind_double"
+extern "libsqlite3.so.0" def sqliteBindText(statement: Long, at: Int, text: Long, size: Int, free: Long): Int = "sqlite3_bind_text"
+extern "libsqlite3.so.0" def sqliteBindBlob(statement: Long, at: Int, bytes: Long, size: Int, free: Long): Int = "sqlite3_bind_blob"
+extern "libsqlite3.so.0" def sqliteColumns(statement: Long): Int = "sqlite3_column_count"
+extern "libsqlite3.so.0" def sqliteColumnName(statement: Long, at: Int): String = "sqlite3_column_name"
+extern "libsqlite3.so.0" def sqliteColumnType(statement: Long, at: Int): Int = "sqlite3_column_type"
+extern "libsqlite3.so.0" def sqliteColumnLong(statement: Long, at: Int): Long = "sqlite3_column_int64"
+extern "libsqlite3.so.0" def sqliteColumnDouble(statement: Long, at: Int): Double = "sqlite3_column_double"
+extern "libsqlite3.so.0" def sqliteColumnText(statement: Long, at: Int): Long = "sqlite3_column_text"
+extern "libsqlite3.so.0" def sqliteColumnBlob(statement: Long, at: Int): Long = "sqlite3_column_blob"
+extern "libsqlite3.so.0" def sqliteColumnSize(statement: Long, at: Int): Int = "sqlite3_column_bytes"
+
+// What SQLite can store.
+enum SqliteValue {
+  case SqlNull
+  case SqlInt(number: Long)
+  case SqlDouble(double: Double)
+  case SqlText(text: String)
+  case SqlBytes(bytes: Array<Byte>)
+}
+
+// `handle` is 0 once the database is closed. `code` holds the number of the last
+// error, or 0.
+record SqliteDatabase { handle: Array<Long>; code: Array<Int>; readOnly: Boolean }
+
+// One line of a result. `names` is shared by all of them.
+record SqliteRow { names: Array<String>; values: Array<SqliteValue> }
+
+private val sqliteZero: String = rawText(Array#fromList([0BY]))
+
+private def sqliteFail(what: String): 'a = __fail("SQLite: " + what)
+
+private def sqliteHandle(db: #SqliteDatabase): Long = {
+  if(db.handle[0] == 0L) sqliteFail("the database is closed")
+  db.handle[0]
+}
+
+// Fail with what SQLite says about the last call.
+private def sqliteProblem(db: #SqliteDatabase): 'a = {
+  db.code[0] = sqliteCode(db.handle[0])
+  sqliteFail(sqliteMessage(db.handle[0]))
+}
+
+private def sqliteCheck(db: #SqliteDatabase, code: Int): Unit = if(code != 0) sqliteProblem(db)
+
+// `text` outside the managed heap, with a zero behind it. It goes to
+// `sqliteFree`.
+private def sqliteCopy(text: String): Long = {
+  val size = String#byteLength(text)
+  val memory = sqliteAllocate(long(size) + 1L)
+  if(memory == 0L) sqliteFail("out of memory")
+  __pokeText(memory, text, 0, size)
+  __pokeByte(memory + long(size), 0)
+  memory
+}
+
+// ---------- statements ---------------------------------------------------------
+
+// The statement at `sql`, or 0 where there is only space or a comment, and the
+// address of what follows it.
+private def sqlitePrepared(db: #SqliteDatabase, sql: Long): (Long, Long) = {
+  val places = sqliteAllocate(16L)
+  if(places == 0L) sqliteFail("out of memory")
+  {
+    __pokeWord(places, 0L)
+    __pokeWord(places + 8L, 0L)
+    sqliteCheck(db, sqlitePrepare(sqliteHandle(db), sql, -1, places, places + 8L))
+    (__peekWord(places), __peekWord(places + 8L))
+  } cleanup {
+    sqliteFree(places)
+  }
+}
+
+private def sqliteStatement(db: #SqliteDatabase, sql: String): Long = {
+  // C would take it for the end.
+  if(sql.contains(sqliteZero)) sqliteFail("a statement with a zero character")
+  val copy = sqliteCopy(sql)
+  {
+    val (statement, rest) = sqlitePrepared(db, copy)
+    if(statement == 0L) sqliteFail("there is no statement in `#{sql}`")
+    val further = attempt(() => sqlitePrepared(db, rest)._1)
+    if(!further.contains(0L)) {
+      further match {
+        case Ok(other) => sqliteFinish(other)
+        case Err(_) => 0
+      }
+      sqliteFinish(statement)
+      sqliteFail("more than one statement; `script` runs several")
+    }
+    statement
+  } cleanup {
+    sqliteFree(copy)
+  }
+}
+
+// SQLite makes a copy of its own before a call returns.
+private val sqliteCopies: Long = -1L
+
+private def sqliteBind(db: #SqliteDatabase, statement: Long, at: Int, value: SqliteValue): Unit =
+  value match {
+    case SqlNull => sqliteCheck(db, sqliteBindNull(statement, at))
+    case SqlInt(number) => sqliteCheck(db, sqliteBindLong(statement, at, number))
+    case SqlDouble(number) => sqliteCheck(db, sqliteBindDouble(statement, at, number))
+    case SqlText(text) => {
+      val copy = sqliteCopy(text)
+      val code = sqliteBindText(statement, at, copy, String#byteLength(text), sqliteCopies)
+      sqliteFree(copy)
+      sqliteCheck(db, code)
+    }
+    case SqlBytes(bytes) => {
+      val copy = sqliteCopy(rawText(bytes))
+      val code = sqliteBindBlob(statement, at, copy, bytes.size(), sqliteCopies)
+      sqliteFree(copy)
+      sqliteCheck(db, code)
+    }
+  }
+
+private def sqliteValue(statement: Long, at: Int): SqliteValue =
+  sqliteColumnType(statement, at) match {
+    case 1 => SqlInt(sqliteColumnLong(statement, at))
+    case 2 => SqlDouble(sqliteColumnDouble(statement, at))
+    // The address first: asking for it can change the size.
+    case 3 => {
+      val text = sqliteColumnText(statement, at)
+      SqlText(__bytesAt(text, sqliteColumnSize(statement, at)))
+    }
+    case 4 => {
+      val bytes = sqliteColumnBlob(statement, at)
+      val size = sqliteColumnSize(statement, at)
+      SqlBytes(if(size == 0) Array#empty() else bytesOf(__bytesAt(bytes, size)))
+    }
+    case _ => SqlNull
+  }
+
+// Run a statement and give each row to `f`.
+private def sqliteRun(db: #SqliteDatabase, sql: String, values: List<SqliteValue>, f: (#SqliteRow) => Unit): Unit = {
+  sqliteHandle(db)
+  db.code[0] = 0
+  val statement = sqliteStatement(db, sql)
+  {
+    val places = sqlitePlaces(statement)
+    if(places != size(values)) sqliteFail("the statement takes #{places} values, not #{size(values)}")
+    mutable at = 1
+    foreach(value in values) {
+      sqliteBind(db, statement, at, value)
+      at += 1
+    }
+    val names: Array<String> = Array#empty()
+    mutable step = sqliteStep(statement)
+    while(step == 100) {
+      val count = sqliteColumns(statement)
+      while(names.size() < count) { names.push(sqliteColumnName(statement, names.size())) }
+      val row: Array<SqliteValue> = Array#empty()
+      while(row.size() < count) { row.push(sqliteValue(statement, row.size())) }
+      f(#SqliteRow(names, row))
+      step = sqliteStep(statement)
+    }
+    if(step != 101) sqliteProblem(db)
+  } cleanup {
+    sqliteFinish(statement)
+  }
+}
+
+private def sqliteDo(db: #SqliteDatabase, sql: String): Unit = sqliteRun(db, sql, [], (row) => ())
+
+private def sqliteTransaction(db: #SqliteDatabase, f: () => 'a): 'a = {
+  if(sqliteAutocommit(sqliteHandle(db)) == 0) sqliteFail("a transaction is open already")
+  // To write only later on could fail, because somebody else has written.
+  sqliteDo(db, if(db.readOnly) "begin" else "begin immediate")
+  val outcome = attempt(() => {
+    val value = f()
+    sqliteDo(db, "commit")
+    value
+  })
+  outcome match {
+    case Ok(value) => value
+    case Err(message) => {
+      val code = db.code[0]
+      // Some errors have rolled back already, and closing does as well.
+      if(db.handle[0] != 0L && sqliteAutocommit(db.handle[0]) == 0) attempt(() => sqliteDo(db, "rollback"))
+      db.code[0] = code
+      __fail(message)
+    }
+  }
+}
+
+// ---------- databases ----------------------------------------------------------
+
+// The database in the file `path`, which is made if there is none, or with
+// `readOnly` has to be there. ":memory:" is one that lasts until it is closed.
+// References between tables are checked, and a statement waits for up to 5
+// seconds while another program writes.
+def openSqlite(path: String, readOnly: Boolean = false): #SqliteDatabase = {
+  if(path.contains(sqliteZero)) sqliteFail("a path with a zero character")
+  val place = sqliteAllocate(8L)
+  if(place == 0L) sqliteFail("out of memory")
+  __pokeWord(place, 0L)
+  // Reading only is 1; reading and writing 2, and making the file 4.
+  val code = sqliteOpen(path, place, if(readOnly) 1 else 6, null)
+  val handle = __peekWord(place)
+  sqliteFree(place)
+  if(code != 0) {
+    val message = if(handle == 0L) sqliteExplain(code) else sqliteMessage(handle)
+    sqliteClose(handle)
+    sqliteFail("cannot open `#{path}`: #{message}")
+  }
+  sqliteLongCodes(handle, 1)
+  sqliteBusy(handle, 5000)
+  val db = #SqliteDatabase(Array#fromList([handle]), Array#fromList([0]), readOnly)
+  sqliteDo(db, "pragma foreign_keys = on")
+  db
+}
+
+extension (this: SqliteDatabase) {
+  // The rows that a statement answers with. The first `?` in it stands for the
+  // first of `values`, and so on.
+  def query(sql: String, values: List<SqliteValue> = []): List<#SqliteRow> = {
+    val rows: Array<#SqliteRow> = Array#empty()
+    sqliteRun(this, sql, values, (row) => rows.push(row))
+    rows.toList()
+  }
+
+  // Give the rows to `f` one after the other, without keeping them.
+  def each(sql: String, values: List<SqliteValue>, f: (#SqliteRow) => Unit): Unit = sqliteRun(this, sql, values, f)
+
+  // Run a statement for what it does. The answer is how many rows it changed.
+  def execute(sql: String, values: List<SqliteValue> = []): Int = {
+    val before = sqliteAllChanges(sqliteHandle(this))
+    sqliteRun(this, sql, values, (row) => ())
+    // A statement that changes no rows leaves the number of the one before.
+    if(sqliteAllChanges(sqliteHandle(this)) == before) 0 else sqliteChanges(sqliteHandle(this))
+  }
+
+  // Run any number of statements without values, such as those that make tables.
+  def script(sql: String): Unit = {
+    sqliteHandle(this)
+    this.code[0] = 0
+    if(sql.contains(sqliteZero)) sqliteFail("a statement with a zero character")
+    val copy = sqliteCopy(sql)
+    {
+      mutable next = copy
+      while(__peekByte(next) != 0) {
+        val (statement, rest) = sqlitePrepared(this, next)
+        next = rest
+        if(statement != 0L) {
+          mutable step = sqliteStep(statement)
+          while(step == 100) { step = sqliteStep(statement) }
+          // This reports the error of the last step again.
+          sqliteCheck(this, sqliteFinish(statement))
+        }
+      }
+    } cleanup {
+      sqliteFree(copy)
+    }
+  }
+
+  // The value of `f()`, whose statements all count or, if it fails, none does.
+  def transaction(f) = sqliteTransaction(this, f)
+
+  // The number of the row that was inserted last, which is also its `integer
+  // primary key`.
+  def lastId(): Long = sqliteLastId(sqliteHandle(this))
+
+  // The extended result code of the last statement, such as 2067 where a value
+  // was there already, or 0 if it did not fail.
+  def errorCode(): Int = this.code[0]
+
+  // For how long a statement waits while somebody else writes.
+  def timeout(millis: Int): Unit = {
+    sqliteBusy(sqliteHandle(this), millis)
+    ()
+  }
+
+  def isClosed(): Boolean = this.handle[0] == 0L
+
+  def close(): Unit =
+    if(this.handle[0] != 0L) {
+      sqliteClose(this.handle[0])
+      this.handle[0] = 0L
+    }
+}
+
+// ---------- rows ---------------------------------------------------------------
+
+private def sqliteAt(row: #SqliteRow, name: String): SqliteValue = {
+  mutable i = 0
+  while(i < row.names.size()) {
+    if(row.names[i] == name) return row.values[i]
+    i += 1
+  }
+  sqliteFail("the result has no column #{name}, only #{join(row.names.toList(), ", ")}")
+}
+
+private def sqliteIsNull(value: SqliteValue): Boolean =
+  value match {
+    case SqlNull => true
+    case _ => false
+  }
+
+private def sqliteWrong(name: String, value: SqliteValue, wanted: String): 'a = {
+  val found = value match {
+    case SqlNull => "null"
+    case SqlInt(_) => "an integer"
+    case SqlDouble(_) => "a real number"
+    case SqlText(_) => "a text"
+    case SqlBytes(_) => "a blob"
+  }
+  sqliteFail("the column #{name} holds #{found}, not #{wanted}")
+}
+
+private def sqliteLong(row: #SqliteRow, name: String): Long =
+  sqliteAt(row, name) match {
+    case SqlInt(number) => number
+    case other => sqliteWrong(name, other, "an integer")
+  }
+
+extension (this: SqliteRow) {
+  // The names of the columns.
+  def columns(): List<String> = this.names.toList()
+
+  // The value in the column `name`, whatever it is. SQLite has types for values
+  // rather than for columns.
+  def get(name: String): SqliteValue = sqliteAt(this, name)
+  def isNull(name: String): Boolean = sqliteIsNull(sqliteAt(this, name))
+
+  // The value as what it is. These fail for null and for one of another kind.
+  def text(name: String): String =
+    sqliteAt(this, name) match {
+      case SqlText(text) => text
+      case other => sqliteWrong(name, other, "a text")
+    }
+  def long(name: String): Long = sqliteLong(this, name)
+  def int(name: String): Int = int(sqliteLong(this, name))
+  // SQLite has no booleans; true and false are 1 and 0.
+  def boolean(name: String): Boolean = sqliteLong(this, name) != 0L
+  def double(name: String): Double =
+    sqliteAt(this, name) match {
+      case SqlDouble(number) => number
+      case SqlInt(number) => double(number)
+      case other => sqliteWrong(name, other, "a number")
+    }
+  def bytes(name: String): Array<Byte> =
+    sqliteAt(this, name) match {
+      case SqlBytes(bytes) => bytes
+      case other => sqliteWrong(name, other, "a blob")
+    }
+}

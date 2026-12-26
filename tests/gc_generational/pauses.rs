@@ -345,9 +345,12 @@ fn dead_old_runs_take_promotions_that_would_have_forced_full_collections() {
     // while the tree is rooted can retain it through that mark.
     let source = include_str!("old_run_promotions.kl.in");
     let expected = include_str!("../../docs/gc/repro/latency-stall-burst.expected");
-    // Only a collection that finds no window open counts as averted. On a busy
-    // machine the worker has now and then opened one each time (1 run in 60).
-    let averted = (0..3).any(|_| {
+    // On a machine that gives the worker no time, every promotion that does
+    // not fit has forced its full collection before a window has room for it.
+    // About one run in ten is like that with a worker that is held up all the
+    // time, so one of several has to avert some.
+    let mut seen = Vec::new();
+    for _ in 0..5 {
         let (stdout, stats) = run_logged(
             "dead_runs",
             &["--gc=generational", "--gc-log", "--gc-verify"],
@@ -357,7 +360,10 @@ fn dead_old_runs_take_promotions_that_would_have_forced_full_collections() {
         assert!(stats["old_runs_formed"] > 0, "{stats:?}");
         assert!(stats["old_window_promoted_bytes"] > 0, "{stats:?}");
         assert!(stats["full_collections"] < 11, "{stats:?}");
-        stats["old_window_full_averted"] > 0
-    });
-    assert!(averted, "no full collection was averted in three runs");
+        seen.push((stats["old_window_full_averted"], stats["full_collections"]));
+        if stats["old_window_full_averted"] > 0 {
+            return;
+        }
+    }
+    panic!("(old_window_full_averted, full_collections) per run: {seen:?}");
 }

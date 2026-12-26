@@ -642,6 +642,7 @@ mod own_names;
 mod generator;
 mod machine;
 mod macho;
+pub use macho::sha256;
 mod pe;
 mod portable_asm;
 mod reachable;
@@ -649,6 +650,7 @@ mod record_copies;
 mod root_lifetimes;
 mod source_view;
 mod type_names;
+mod windows_console;
 mod windows_system;
 pub use coverage::{COVERAGE_VARIABLE, Probe};
 pub use generator::generator_profile::{PROFILE_VARIABLE, PROFILED_CALLS, ProfiledPlace};
@@ -2268,6 +2270,9 @@ fn inline_module_imports(
         if parsed_by_path.contains_key(&path) {
             continue;
         }
+        /// The library that `std.sqlite` names. Windows and macOS have the same
+        /// one by names of their own.
+        const SQLITE_ON_LINUX: &str = "libsqlite3.so.0";
         // `std.gui`, `std.net` and `std.tls` are written per system.
         let source = match (path.as_str(), target) {
             ("std.gui", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
@@ -2284,7 +2289,16 @@ fn inline_module_imports(
             ("std.tls", _) => STD_TLS_UNIX_SOURCE,
             _ => stdlib_module_source(&path).expect("inlinable module has a source"),
         };
-        let file = SourceFile::new(format!("<stdlib {path}>"), source.to_string());
+        let source = match (path.as_str(), target) {
+            ("std.sqlite", NativeTarget::WindowsX86_64) => {
+                source.replace(SQLITE_ON_LINUX, "winsqlite3.dll")
+            }
+            ("std.sqlite", NativeTarget::MacosAarch64) => {
+                source.replace(SQLITE_ON_LINUX, "/usr/lib/libsqlite3.dylib")
+            }
+            _ => source.to_string(),
+        };
+        let file = SourceFile::new(format!("<stdlib {path}>"), source);
         // Spans of a module follow those of everything before it.
         let base = view.add_module(file.clone());
         let parsed = prepare(parse_source_at(&file, base)?, base, view)?;

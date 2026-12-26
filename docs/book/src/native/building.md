@@ -91,9 +91,8 @@ KLASSIC_CACHE=off klassic build program.kl -o program
 One code generator serves Linux, Windows and macOS, so a program that builds
 for one of them builds for all: the whole language of this book, the standard
 library, and access to files, processes, the environment and standard input.
-On Windows the operating system is reached through the ANSI functions of
-`kernel32.dll`, so paths and environment variables outside ASCII are not
-supported there.
+On Windows, paths, arguments and environment variables with characters outside
+ASCII need version 1903 (2019) or later.
 
 See [Native Compiler Coverage](../reference/native-coverage.md) for the known
 gaps.
@@ -153,8 +152,8 @@ which it would otherwise show as addresses; `klassic debug --script` prints
 where that is:
 
 ```text
-(gdb) source /home/me/.cache/klassic/0.11.0/klassic_debugger.py
-(lldb) command script import /home/me/.cache/klassic/0.11.0/klassic_debugger.py
+(gdb) source /home/me/.cache/klassic/0.11.1/klassic_debugger.py
+(lldb) command script import /home/me/.cache/klassic/0.11.1/klassic_debugger.py
 ```
 
 `break klassic.error` stops at run-time errors. For an editor that shows values
