@@ -8,5 +8,8 @@ later or `lldb-dap` is installed. The `@test` functions of open files are in the
 view of tests.
 
 Everything but the highlighting comes from the compiler, so
-[Klassic](https://github.com/klassic/klassic) has to be installed. If `klassic`
-is not in your `PATH`, set `klassic.path`.
+[Klassic](https://github.com/klassic/klassic) has to be installed. If it is not,
+the extension offers to do it. If `klassic` is neither in your `PATH` nor where
+its installer puts it, set `klassic.path`.
+
+[The Klassic Book](https://klassic.github.io/klassic/) teaches the language.

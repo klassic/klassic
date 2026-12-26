@@ -4,7 +4,8 @@
 #
 # Downloads the latest release klassic.exe into ~\.klassic\bin, after comparing
 # it with the checksum of the release. It takes the same settings as
-# install.sh: KLASSIC_VERSION, KLASSIC_HOME and KLASSIC_DOWNLOAD_URL.
+# install.sh: KLASSIC_VERSION, KLASSIC_HOME, KLASSIC_DOWNLOAD_URL and
+# KLASSIC_NO_MODIFY_PATH, which leaves the PATH of the user alone.
 $ErrorActionPreference = "Stop"
 # Windows PowerShell 5.1 downloads many times slower while it draws progress.
 $ProgressPreference = "SilentlyContinue"
@@ -30,6 +31,11 @@ if (-not $tag) {
 }
 if ($tag -notmatch '^v[0-9]') {
     throw "'$tag' is not a release like v0.11.0"
+}
+
+if ($tag -eq $env:KLASSIC_CURRENT) {
+    Write-Host "klassic $tag is already installed"
+    return
 }
 
 $asset = "klassic-$tag-x86_64-pc-windows-msvc.zip"
@@ -84,9 +90,28 @@ try {
 }
 Write-Host "installed: $version -> $installDir"
 
-$onPath = ($env:Path -split ";") -contains $installDir
-if (-not $onPath) {
+if (($env:Path -split ";") -notcontains $installDir) {
     Write-Host ""
-    Write-Host "add it to your PATH (persists for your user):"
-    Write-Host "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';$installDir', 'User')"
+    if ($env:KLASSIC_NO_MODIFY_PATH) {
+        Write-Host "It is not on your PATH yet. To add it to this terminal:"
+        Write-Host "  `$env:Path = '$installDir;' + `$env:Path"
+    } else {
+        # Not [Environment]::GetEnvironmentVariable: it replaces the %NAMES% in
+        # the PATH by their values, which would then be written back.
+        $key = (Get-Item "HKCU:\").OpenSubKey("Environment", $true)
+        $old = [string]$key.GetValue("Path", "", "DoNotExpandEnvironmentNames")
+        if (($old -split ";") -notcontains $installDir) {
+            $new = (@($installDir) + @($old -split ";" | Where-Object { $_ })) -join ";"
+            $key.SetValue("Path", $new, "ExpandString")
+            # Setting any variable this way tells running programs, such as the
+            # Explorer, to read the environment again.
+            [Environment]::SetEnvironmentVariable("KLASSIC_INSTALLING", "1", "User")
+            [Environment]::SetEnvironmentVariable("KLASSIC_INSTALLING", $null, "User")
+        }
+        $key.Close()
+        # `irm | iex` runs in the terminal of the user, which has it at once.
+        $env:Path = "$installDir;$env:Path"
+        Write-Host "Added to your PATH. Terminals that are already open need a new start,"
+        Write-Host "except this one if you ran the installer with iex."
+    }
 }
