@@ -1,12 +1,12 @@
 {
-    "version": "0.11.1",
+    "version": "0.12.0",
     "description": "Statically typed language that writes native executables itself",
     "homepage": "https://klassic.github.io/klassic/",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/klassic/klassic/releases/download/v0.11.1/klassic-v0.11.1-x86_64-pc-windows-msvc.zip",
-            "hash": "27335386049f0a27f5d813e10bdfd7b8c5971d454b3993cee602c52866f181d5"
+            "url": "https://github.com/klassic/klassic/releases/download/v0.12.0/klassic-v0.12.0-x86_64-pc-windows-msvc.zip",
+            "hash": "4bf3807fe6aa6aae425d471c5e5959d1ee9bb5d4b700e4b4bb65f070c7c72ed1"
         }
     },
     "bin": "klassic.exe"
