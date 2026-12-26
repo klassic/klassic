@@ -108,6 +108,10 @@ def klassicBuiltinParseIntOr(s: String, fallback: Int): Int =
 def klassicBuiltinParseDoubleOr(s: String, fallback: Double): Double =
   if (String#isDouble(s)) String#parseDouble(s) else fallback
 
+def klassicBuiltinIsInteger(s: String): Boolean = String#isInt(s)
+
+def klassicBuiltinIsDouble(s: String): Boolean = String#isDouble(s)
+
 def klassicBuiltinFormatNext(t: String, from: Int): Int = {
   val n = String#byteLength(t)
   mutable i = from
@@ -266,6 +270,9 @@ const LOWERED: &[(&str, &str)] = &[
     ("padEnd", "klassicBuiltinPadEnd"),
     ("String#parseIntOr", "klassicBuiltinParseIntOr"),
     ("String#parseDoubleOr", "klassicBuiltinParseDoubleOr"),
+    // These two exist as methods only.
+    ("isInteger", "klassicBuiltinIsInteger"),
+    ("isDouble", "klassicBuiltinIsDouble"),
     ("format", "klassicBuiltinFormat"),
     ("matches", "klassicBuiltinMatches"),
 ];
@@ -278,6 +285,8 @@ const METHODS: &[(&str, usize, &str)] = &[
     ("padEnd", 2, "padEnd"),
     ("parseIntOr", 1, "String#parseIntOr"),
     ("parseDoubleOr", 1, "String#parseDoubleOr"),
+    ("isInteger", 0, "isInteger"),
+    ("isDouble", 0, "isDouble"),
     ("matches", 1, "matches"),
 ];
 
