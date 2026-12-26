@@ -17,25 +17,16 @@ jobs:
         shell: pwsh
       - run: cargo build
       - run: |
-          foreach ($n in 'limits','rows','rich','tray','moving','fields','forms','widgets') {
+          foreach ($n in 'paragraphs','rich','widgets') {
             target\debug\klassic.exe tests/gui/$n.kl > "$n.log"
             "== $n"
             Compare-Object (Get-Content "$n.log") (Get-Content "tests/gui/$n.out") | Format-Table -AutoSize | Out-String -Width 200
           }
+          target\debug\klassic.exe build tools-tmp/pperf.kl -o pperf.exe
+          $p = Start-Process ./pperf.exe -PassThru -RedirectStandardOutput pperf.log
+          $p.WaitForExit(90000)
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id }
+          Get-Content pperf.log
         shell: pwsh
-      - run: |
-          target\debug\klassic.exe build examples/gui_counter.kl -o counter.exe
-          $p = Start-Process ./counter.exe -PassThru
-          Start-Sleep 5
-          $p.Refresh(); $a = $p.TotalProcessorTime.TotalMilliseconds
-          Start-Sleep 20
-          $p.Refresh(); "idle: $($p.TotalProcessorTime.TotalMilliseconds - $a) ms in 20 s"
-          Stop-Process -Id $p.Id
-        shell: pwsh
-      - run: |
-          target\debug\klassic.exe build tools-tmp/names.kl -o names.exe
-          ./tools-tmp/uia.ps1 ./names.exe
-        shell: powershell
-      - run: cargo test --test debugger --test profile --test windows_console
       - run: ./tools-tmp/shot.ps1
         shell: pwsh

@@ -161,7 +161,8 @@ private val aFiles = 9
 private val aDrop = 10
 private val aSelect = 11
 private val aCheck = 12
-private val guiActCount = 13
+private val aLink = 13
+private val guiActCount = 14
 
 private def guiNothing(): Unit = ()
 private def guiIgnore(place: Int): Unit = ()

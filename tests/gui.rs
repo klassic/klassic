@@ -68,7 +68,16 @@ fn widgets_answer_the_same_on_every_system() {
         std::env::temp_dir().join(format!("klassic-gui-settings-{}", std::process::id()));
     fs::create_dir_all(&settings).expect("temporary directory");
     for program in [
-        "widgets", "forms", "fields", "printing", "moving", "tray", "rich", "rows", "limits",
+        "widgets",
+        "forms",
+        "fields",
+        "printing",
+        "moving",
+        "tray",
+        "rich",
+        "rows",
+        "limits",
+        "paragraphs",
     ] {
         let expected = fs::read_to_string(repository(&format!("tests/gui/{program}.out")))
             .expect("fixture should have an expected output")

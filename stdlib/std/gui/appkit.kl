@@ -252,6 +252,13 @@ private def guiMakeTargetClass(): Unit = {
     guiLabelView(id, view, "node", guiTitles[id][node], false, node, 0, guiSignOf(id, node, 0))
   }))
   guiMethodFor(cls, "control:textView:doCommandBySelector:", "c@:@@:", __lasting("lllll>l", (self: Long, name: Long, control: Long, view: Long, command: Long) => guiEditorKey(guiMarkOf(self, guiMarkOffset), command)))
+  guiMethodFor(cls, "textView:clickedOnLink:atIndex:", "c@:@@Q", __lasting("lllll>l", (self: Long, name: Long, view: Long, link: Long, place: Long) => {
+    guiFollow(guiMarkOf(self, guiMarkOffset), guiUtf8(link))
+    if(guiWaiting()) {
+      guiWake()
+    }
+    1L
+  }))
   guiMethodFor(cls, "textView:doCommandBySelector:", "c@:@:", __lasting("llll>l", (self: Long, name: Long, view: Long, command: Long) => {
     val id = guiMarkOf(self, guiMarkOffset)
     val key = if(command == selector("insertNewline:")) "Enter" else if(command == selector("deleteBackward:")) "Backspace" else if(command == selector("insertTab:") || command == selector("insertBacktab:")) "Tab" else ""
@@ -898,6 +905,8 @@ private def guiMakeArea(id: Int, text: String): Unit = {
   guiFramed(id, scroll, view)
   if(guiIsRich(id)) {
     guiSet(view, "setUsesFontPanel:", 0L)
+    // Links look as this library wants them.
+    guiSet(view, "setLinkTextAttributes:", sendAA(objcClass("NSDictionary"), selector("dictionaryWithObject:forKey:"), guiGet(objcClass("NSCursor"), "pointingHandCursor"), guiString("NSCursor")))
     // It has no variables of its own, so that a view can become one.
     setClass(view, guiRichClass)
     guiKeepText(id)
@@ -1494,12 +1503,15 @@ private def guiLookAttributes(id: Int, style: Int): Long = {
   val upright = guiFontOf(if(size > 0) guiPoints(size) else 13.0, bold)
   // NSItalicFontMask
   val font = if(look.italic) sendAA(guiGet(objcClass("NSFontManager"), "sharedFontManager"), selector("convertFont:toHaveTrait:"), upright, 1L) else upright
-  val attributes = guiAttributes(font, if(guiInts[id][pEnabled] == 0) guiToneOf(toneFaint) else if(look.color == "") guiInk(id) else guiShade(guiRgb(look.color), 0))
+  val attributes = guiAttributes(font, if(guiInts[id][pEnabled] == 0) guiToneOf(toneFaint) else guiLookInk(id, look))
   if(look.background != "") {
     sendAA(attributes, selector("setObject:forKey:"), guiColorOf(guiShade(guiRgb(look.background), 0)), guiString("NSBackgroundColor"))
   }
   val one = sendA(objcClass("NSNumber"), selector("numberWithInteger:"), 1L)
-  if(look.underline) {
+  if(look.link != "") {
+    sendAA(attributes, selector("setObject:forKey:"), guiString(look.link), guiString("NSLink"))
+  }
+  if(look.underline || look.link != "") {
     sendAA(attributes, selector("setObject:forKey:"), one, guiString("NSUnderline"))
   }
   if(look.strikeout) {
@@ -1616,7 +1628,7 @@ private def guiPaintMarks(id: Int, top: Double, low: Double): Unit = {
         at = guiListMarks.size()
       } else {
         val look = guiLooks[guiMost(guiStyleAt(rich.wanted, mark.at), 0)]
-        val attributes = guiLookAttributes(id, guiLookOf(#TextStyle(look.color, "", look.bold, false, false, false, look.size)))
+        val attributes = guiLookAttributes(id, guiLookOf(#TextStyle(look.color, "", look.bold, false, false, false, look.size, "")))
         val words = guiString(mark.text)
         val size = sendAForExtent(words, selector("sizeWithAttributes:"), attributes)
         sendPA(words, selector("drawAtPoint:withAttributes:"), #GuiSpot(box.x - size.width - 7.0, box.y + (box.height - size.height) / 2.0), attributes)

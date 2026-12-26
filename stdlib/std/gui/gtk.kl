@@ -141,6 +141,9 @@ extern "libgtk-3.so.0" def gtkTextBufferGetEndIter(buffer: Long, place: Long): U
 extern "libgtk-3.so.0" def gtkTextBufferGetMark(buffer: Long, name: String): Long = "gtk_text_buffer_get_mark"
 extern "libgtk-3.so.0" def gtkTextBufferCreateMark(buffer: Long, name: String, place: Long, stays: Int): Long = "gtk_text_buffer_create_mark"
 extern "libgtk-3.so.0" def gtkTextViewGetIterLocation(view: Long, place: Long, box: Long): Unit = "gtk_text_view_get_iter_location"
+extern "libgtk-3.so.0" def gtkTextViewGetIterAtLocation(view: Long, place: Long, x: Int, y: Int): Int = "gtk_text_view_get_iter_at_location"
+extern "libgtk-3.so.0" def gtkTextViewWindowToBufferCoords(view: Long, window: Int, x: Int, y: Int, toX: Long, toY: Long): Unit = "gtk_text_view_window_to_buffer_coords"
+extern "libgtk-3.so.0" def gtkTextViewGetWindow(view: Long, window: Int): Long = "gtk_text_view_get_window"
 extern "libgtk-3.so.0" def gtkTextViewGetVisibleRect(view: Long, box: Long): Unit = "gtk_text_view_get_visible_rect"
 extern "libgtk-3.so.0" def gtkTextViewGetLineAtY(view: Long, place: Long, y: Int, top: Long): Unit = "gtk_text_view_get_line_at_y"
 extern "libgtk-3.so.0" def gtkTextViewBufferToWindowCoords(view: Long, window: Int, x: Int, y: Int, toX: Long, toY: Long): Unit = "gtk_text_view_buffer_to_window_coords"
@@ -408,6 +411,8 @@ private val pDragging = pOwn + 3
 private val pDrags = pOwn + 4
 // An input method has unfinished letters in a text.
 private val pComposing = pOwn + 5
+// The pointer is on a link in a text.
+private val pOnLink = pOwn + 6
 private val hSheet = hOwn
 private val hMain = hOwn + 1
 
@@ -475,6 +480,9 @@ private val sTick = 35
 // The marks of lists in a text, and letters an input method has not finished
 private val sMarks = 36
 private val sComposed = 37
+// The pointer over a rich text, and a button that is let go there
+private val sLinkOver = 38
+private val sLinkPress = 39
 private val sColumn = 50
 
 // Call `use` with the address and the size of a copy of `text`, which can be
@@ -607,7 +615,9 @@ private def guiThemeRules(): String = join([
   "spinbutton entry:focus { box-shadow: none; }",
   "entry:disabled, spinbutton:disabled { color: $9; background-color: $0; }",
   "entry.wrong { border-color: $18; } entry.wrong:focus { border-color: $18; box-shadow: inset 0 0 0 1px $18; }",
-  "entry selection, textview text selection { background-color: $10; color: $13; }",
+  "entry selection { background-color: $10; color: $13; }",
+  // The letters of a text may have colors of their own, which are to be seen.
+  "textview text selection { background-color: alpha($10 , 0.28); color: $7; }",
   "entry:not(:focus) selection { background-color: transparent; color: $7; }",
   "entry placeholder { color: $9; }",
   "combobox button { background-image: none; background-color: $2; color: $7; border: 1px solid $5; border-radius: 6px; padding: 4px 10px; min-height: 22px; box-shadow: 0 1px 1px rgba(0,0,0,0.05); text-shadow: none; }",
@@ -886,6 +896,10 @@ private def backendMake(id: Int): Unit = {
       guiConnect(view, "cut-clipboard", id, sCopies)
       guiConnect(view, "paste-clipboard", id, sPastes)
       guiConnect(view, "preedit-changed", id, sComposed)
+      // GDK_POINTER_MOTION_MASK
+      gtkWidgetAddEvents(view, 4)
+      guiConnect(view, "motion-notify-event", id, sLinkOver)
+      guiConnect(view, "button-release-event", id, sLinkPress)
       // Behind the text view itself: G_CONNECT_AFTER
       gSignalConnect(view, "draw", guiNote, long(id * 100 + sMarks), 0L, 3)
       ()
@@ -1340,9 +1354,9 @@ private def backendTyping(id: Int, style: Int): Unit = ()
 private def backendDressBegin(id: Int): Unit = ()
 private def backendDressEnd(id: Int): Unit = ()
 
-private def guiTagColors(tag: Long, look: TextStyle): Unit = {
-  if(look.color != "") {
-    gObjectSetText(tag, "foreground", guiCss(guiShade(guiRgb(look.color), 0)), 0L)
+private def guiTagColors(id: Int, tag: Long, look: TextStyle): Unit = {
+  if(look.color != "" || look.link != "") {
+    gObjectSetText(tag, "foreground", guiCss(guiLookInk(id, look)), 0L)
   }
   if(look.background != "") {
     gObjectSetText(tag, "background", guiCss(guiShade(guiRgb(look.background), 0)), 0L)
@@ -1361,14 +1375,14 @@ private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
       if(tag == 0L) {
         val look = guiLooks[style]
         tag = gtkTextBufferCreateTag(buffer, name, 0L)
-        guiTagColors(tag, look)
+        guiTagColors(id, tag, look)
         if(look.bold) {
           gObjectSetInt(tag, "weight", 700, 0L)
         }
         if(look.italic) {
           gObjectSetInt(tag, "style", 2, 0L)
         }
-        if(look.underline) {
+        if(look.underline || look.link != "") {
           gObjectSetInt(tag, "underline", 1, 0L)
         }
         if(look.strikeout) {
@@ -1430,6 +1444,20 @@ private def backendShape(id: Int, at: Int, count: Int, number: Int): Unit = {
 
 private def backendShapesMoved(id: Int): Unit = gtkWidgetQueueDraw(guiHandle(id))
 
+// The link under the pointer
+private def guiLinkUnder(id: Int, event: Long): String = {
+  val view = guiHandle(id)
+  mutable found = ""
+  guiWithPlaces((place, room) => {
+    // GTK_TEXT_WINDOW_TEXT, whose events these are
+    gtkTextViewWindowToBufferCoords(view, 2, int(guiFloatAt(event + 24L)), int(guiFloatAt(event + 32L)), room, room + 4L)
+    if(__peekWord(event + 8L) == gtkTextViewGetWindow(view, 2) && gtkTextViewGetIterAtLocation(view, place, guiInt32(room), guiInt32(room + 4L)) != 0) {
+      found = guiLinkAt(id, gtkTextIterGetOffset(place))
+    }
+  })
+  found
+}
+
 // GTK has no lists: paint the marks beside the lines that are in view.
 private def guiPaintMarks(id: Int, cairo: Long): Unit = {
   guiFindMarks(id)
@@ -1462,7 +1490,7 @@ private def guiPaintMarks(id: Int, cairo: Long): Unit = {
           val look = guiLooks[guiMost(guiStyleAt(rich.wanted, mark.at), 0)]
           val line = if(look.size > 0) guiWordsLine(view, mark.text, look.size, look.bold) else gtkWidgetCreatePangoLayout(view, mark.text)
           pangoLayoutGetPixelSize(line, box + 24L, box + 28L)
-          guiSource(cairo, if(look.color == "") guiInk(id) else guiShade(guiRgb(look.color), 0))
+          guiSource(cairo, if(look.link == "") guiLookInk(id, look) else guiInk(id))
           cairoMoveTo(cairo, double(guiInt32(box + 16L) - guiInt32(box + 24L) - 7), double(guiInt32(box + 20L) + (high - guiInt32(box + 28L)) / 2))
           pangoCairoShowLayout(cairo, line)
           gObjectUnref(line)
@@ -1481,7 +1509,7 @@ private def guiRichColors(id: Int): Unit = {
   while(at < guiLooks.size()) {
     val tag = gtkTextTagTableLookup(table, "look#{at}")
     if(tag != 0L) {
-      guiTagColors(tag, guiLooks[at])
+      guiTagColors(id, tag, guiLooks[at])
     }
     at += 1
   }
@@ -2705,6 +2733,20 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
     0
   } else if(what == sComposed) {
     guiInts[id][pComposing] = guiOne(__stringAt(a) != "")
+    0
+  } else if(what == sLinkOver) {
+    val link = guiLinkUnder(id, a) != ""
+    if(link != (guiInts[id][pOnLink] == 1)) {
+      guiInts[id][pOnLink] = guiOne(link)
+      gdkWindowSetCursor(gtkTextViewGetWindow(guiHandle(id), 2), gdkCursorNewFromName(gdkDisplayGetDefault(), if(link) "pointer" else "text"))
+    }
+    0
+  } else if(what == sLinkPress) {
+    // Not when the user has marked a part of it
+    val (first, last) = backendSelection(id)
+    if(first == last && guiInt32(a + 52L) == 1) {
+      guiFollow(id, guiLinkUnder(id, a))
+    }
     0
   } else if(what == sCopies) {
     guiNoteCopied(id)

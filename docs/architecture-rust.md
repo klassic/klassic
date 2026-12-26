@@ -301,6 +301,9 @@ The systems differ in what their fields know about styles and changes, so
 `fields.kl` keeps the changes that can be taken back and `rich.kl` the styles of a
 rich text area, as runs of characters. A backend tells of each change and is told
 which parts to show in which style, only where that is another one than it shows.
+`paragraphs.kl` does the same for paragraphs, whose looks are runs of characters
+too, each line with its end. GTK and AppKit have no lists, so the marks beside the
+lines are painted there.
 
 `icon.rs` reads and scales the PNG picture of `--icon`, and `application.rs` puts
 it into the resources of a PE file (`pe.rs`) or into the bundle of a macOS

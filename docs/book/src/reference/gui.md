@@ -205,11 +205,30 @@ setStyle(log, 0, 5, underline = true)
 | `selectedStyle(area)` | the looks of what is selected, or of what is typed next, as a `TextStyle` |
 | `onSelection(area, handler)` | runs `handler` when the cursor moves or something else is selected |
 | `appendText(area, words, ...)` | adds words with looks at the end |
+| `onLink(area, handler)` | gives `handler` the `link` of a text that is clicked on |
+| `setParagraphs(area, from, to, ...)` | changes the paragraphs that have these characters |
+| `styleParagraphs(area, ...)`, `selectedParagraph(area)` | the same for those that are selected |
 | `styledParts(area)`, `setStyledParts(area, parts)` | the whole text as a list of `StyledText`, to keep it and to show it again |
+| `paragraphStyles(area)`, `setParagraphStyles(area, styles)` | the looks of all lines, for the same purpose |
 
 The looks are the arguments `color`, `background`, `bold`, `italic`, `underline`,
-`strikeout` and `size`, in points. Colors are written as everywhere in this
-library, and tones follow the theme; `""` and a size of 0 are those of the area.
+`strikeout`, `size`, in points, and `link`. Colors are written as everywhere in
+this library, and tones follow the theme; `""` and a size of 0 are those of the
+area. A click on a text with a `link` opens this address in the browser, unless
+`onLink` gives it to a function of yours.
+
+Paragraphs have an `align`, which is `"left"`, `"center"` or `"right"`, a `list`,
+which is `"bullet"`, `"number"` or `""` for none, and a `level`, which moves them
+in, from 0 to 8:
+
+```klassic,norun
+setParagraphs(area, 0, 40, align = "center")
+styleParagraphs(area, list = "bullet")
+```
+
+In a list, Enter begins the next line of it and ends the list on an empty one, Tab
+at the beginning of a line moves it farther in, and Shift+Tab and Backspace move
+it out again. The marks and numbers are not part of the text.
 
 `setStyle` is for programs that color what they show, such as the words of a
 programming language after each change: no handler runs, and the user cannot take

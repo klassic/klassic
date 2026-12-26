@@ -1269,6 +1269,9 @@ private def guiThemeFor(window: Long, name: String): Unit = {
   guiFree(theme)
 }
 
+// EM_SETMARGINS with EC_RIGHTMARGIN: lines do not reach up to the frame.
+private def guiLeaveRoom(window: Long): Unit = guiSend(window, 211, 2L, guiBoth(0, guiDots(8)))
+
 private def backendStyle(id: Int): Unit = {
   guiUseScreen(id)
   val kind = guiKind(id)
@@ -1287,6 +1290,9 @@ private def backendStyle(id: Int): Unit = {
       if(kind != guiScrollKind) {
         // WM_SETFONT
         guiSend(window, 48, guiFontFor(id), 0L)
+      }
+      if(kind == guiTextAreaKind) {
+        guiLeaveRoom(window)
       }
       if(kind == guiTabsKind) {
         backendPage(id)
@@ -3608,10 +3614,10 @@ private def guiFormat(id: Int, style: Int, whole: Boolean): Long = {
   guiSetInt32(at + 4L, if(whole) -335544305 else -1006632945)
   val bold = look.bold || guiInts[id][pBold] == 1
   // CFE_AUTOBACKCOLOR for nothing behind the letters
-  guiSetInt32(at + 8L, guiOne(bold) + (if(look.italic) 2 else 0) + (if(look.underline) 4 else 0) + (if(look.strikeout) 8 else 0) + (if(look.background == "") 67108864 else 0))
+  guiSetInt32(at + 8L, guiOne(bold) + (if(look.italic) 2 else 0) + (if(look.underline || look.link != "") 4 else 0) + (if(look.strikeout) 8 else 0) + (if(look.background == "") 67108864 else 0))
   // In twentieths of a point
   guiSetInt32(at + 12L, guiLetterDots(id, look) * 1440 / guiLetterDpi)
-  guiSetInt32(at + 20L, guiColorRef(if(look.color == "" || guiInts[id][pEnabled] == 0) guiInk(id) else guiShade(guiRgb(look.color), 0)))
+  guiSetInt32(at + 20L, guiColorRef(if(guiInts[id][pEnabled] == 0) guiInk(id) else guiLookInk(id, look)))
   // DEFAULT_CHARSET
   __pokeByte(at + 24L, 1)
   if(whole) {
@@ -3629,6 +3635,7 @@ private def guiStyleRich(id: Int): Unit = {
   val window = guiHandle(id)
   val before = guiStackTop
   guiThemeFor(window, if(guiDark) "DarkMode_Explorer" else "Explorer")
+  guiLeaveRoom(window)
   // EM_SETBKGNDCOLOR
   guiSend(window, 1091, 0L, long(guiColorRef(guiFieldColor(id))))
   // EM_SETCHARFORMAT with SCF_DEFAULT, for what is typed into an empty text
@@ -3743,6 +3750,34 @@ private def guiDressedUnits(id: Int, at: Int, count: Int): (Int, Int) = {
 }
 
 private def backendHearsFirst(): Boolean = false
+
+// The link under the pointer
+private def guiLinkUnder(id: Int, window: Long): String = if(guiRichOf(id).wanted.list.size() < 2 && guiLinkAt(id, 0) == "") "" else {
+  val before = guiStackTop
+  val spot = guiRoom(8L)
+  val seen = guiRoom(8L)
+  getCursorPos(spot)
+  screenToClient(window, spot)
+  val x = guiInt32(spot)
+  val y = guiInt32(spot + 4L)
+  // EM_CHARFROMPOS, EM_POSFROMCHAR: the pointer is on the nearest character, or
+  // beside or below it.
+  val near = int(sendMessage(window, 215, 0L, spot))
+  mutable unit = near
+  guiSend(window, 214, seen, long(near))
+  if(guiInt32(seen) > x && near > 0) {
+    unit = near - 1
+    guiSend(window, 214, seen, long(unit))
+  }
+  val left = guiInt32(seen)
+  val top = guiInt32(seen + 4L)
+  guiSend(window, 214, seen, long(unit + 1))
+  val right = guiInt32(seen)
+  val sameLine = guiInt32(seen + 4L) == top
+  guiStackTop = before
+  val place = guiRichPlace(id, unit)
+  if(x < left || sameLine && x >= right || y < top || y > top + guiLetterDots(id, guiLooks[guiMost(guiStyleAt(guiRichOf(id).wanted, place), 0)]) * 3 / 2) "" else guiLinkAt(id, place)
+}
 
 // The marks of lists are the business of the control.
 private def backendShapesMoved(id: Int): Unit = ()
@@ -5447,6 +5482,19 @@ private def guiFieldSays(id: Int, kind: Int, window: Long, message: Int, first: 
     // WM_PASTE
     guiPasteRich(id)
     0L
+  } else if(guiIsRich(id) && message == 32 && second % 65536L == 1L && guiLinkUnder(id, window) != "") {
+    // WM_SETCURSOR over the text: IDC_HAND
+    setCursor(loadCursor(0L, 32649L))
+    1L
+  } else if(guiIsRich(id) && message == 514) {
+    val link = guiLinkUnder(id, window)
+    val answer = guiPass(id, window, message, first, second)
+    val (begin, end) = guiRichRange(id)
+    // Not when the user has marked a part of it
+    if(begin == end) {
+      guiFollow(id, link)
+    }
+    answer
   } else if(guiIsRich(id) && message == 517) {
     // WM_RBUTTONUP: it does not ask for the menu itself.
     guiPass(id, window, message, first, second)
