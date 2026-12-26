@@ -642,6 +642,7 @@ mod own_names;
 mod generator;
 mod machine;
 mod macho;
+pub use macho::sha256;
 mod pe;
 mod portable_asm;
 mod reachable;
