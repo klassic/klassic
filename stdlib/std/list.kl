@@ -135,6 +135,22 @@ private def chunkOnto(xs: List<'a>, n: Int, acc: List<List<'a>>): List<List<'a>>
 // Split `xs` into non-overlapping sublists of at most `n` elements.
 def chunk(xs: List<'a>, n: Int): List<List<'a>> = if(n <= 0) [] else reverse(chunkOnto(xs, n, []))
 
+// Every `n` neighbours: `sliding([1, 2, 3], 2)` is `[[1, 2], [2, 3]]`. A list
+// shorter than `n` has none.
+def sliding(xs: List<'a>, n: Int): List<List<'a>> = {
+  val made: Array<List<'a>> = Array#empty()
+  if(n > 0) {
+    mutable left = size(xs) - n
+    mutable rest = xs
+    while(left >= 0) {
+      made.push(take(rest, n))
+      rest = tail(rest)
+      left -= 1
+    }
+  }
+  made.toList()
+}
+
 // ---------- slice -----------------------------------------------------------
 
 // Return elements at indices [from, to) — drop `from`, then take `to - from`.
@@ -267,6 +283,11 @@ extension (this: List<Double>) {
   def totalDouble() = this.sum()
 }
 
+extension <a>(this: List<List<a>>) {
+  // The elements of all the lists in one.
+  def flatten() = flatten(this)
+}
+
 extension <a>(this: List<a>) {
   // Methods are named after the free functions they call: `xs.take(2)` is
   // `take(xs, 2)`. `.map`, `.contains`, `.join`, `.size`, `.isEmpty` are
@@ -317,6 +338,8 @@ extension <a>(this: List<a>) {
   def minBy(key) = minBy(this, key)
   // Sublists of at most `n` elements.
   def chunk(n) = chunk(this, n)
+  // Every `n` neighbours: `[1, 2, 3].sliding(2)` is `[[1, 2], [2, 3]]`.
+  def sliding(n) = sliding(this, n)
   // Sublist [from, to).
   def slice(from, to) = slice(this, from, to)
   // Intermediate fold results: `xs.scanLeft(init)(f)`.

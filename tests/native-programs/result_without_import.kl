@@ -1,0 +1,14 @@
+// `Ok` and `Err` are in the prelude; `std.result` can still be asked for them.
+import std.result.{Ok, Err, attempt}
+import std.result as R
+import std.option.{Some}
+
+def half(n: Int): Result<Int, String> =
+  if(n % 2 == 0) Ok(n / 2) else Err("#{n} is odd")
+
+println(half(4))
+println(half(3) match { case Ok(n) => "got #{n}"; case Err(e) => e })
+println(R.isOk(half(8)))
+println(R.Ok(1) == half(2))
+println(attempt(() => half(6)))
+println(Some(half(1)))
