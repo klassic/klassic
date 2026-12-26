@@ -1,0 +1,27 @@
+// `map` and `filter` of std.list, whose results are built in order.
+import std.list
+record Item { name: String; size: Double }
+
+def positive(xs: List<Int>): List<Int> = xs.filter((x) => x > 0)
+def same(xs: List<'a>, f: ('a) => 'b): List<'b> = map(xs, f)
+def firstLarge(xs: List<Int>): Int = {
+  foreach(x in xs.map((x) => x * 10)) { if(x > 20) { return x } }
+  0
+}
+
+println([1 2 3 4].map((x) => x * 2).filter((x) => x > 3))
+println(filter([], (x) => true))
+println(filter([1 2 3], (x) => false))
+println(positive([-1 0 1 2]))
+println(same([1 2], (x) => "a" + x).filter((s) => s != "a1"))
+val odd = (x: Int) => x % 2 == 1
+println(filter([1 2 3], odd))
+println([0.0 1.5 -2.5].filter((d) => d <= 0.0).map((d) => d / 2.0))
+println(["a" "bb"].map((s) => #Item(s, 0.5)).filter((i) => length(i.name) == 2))
+println([[1 2] [] [3]].map((xs) => xs.filter((x) => x != 2)))
+println([1 null 3].filter((x) => x != null))
+println([9223372036854775807L 1L].map((x) => x - 1L).filter((x) => x > 0L))
+println(firstLarge([1 2 3 4]))
+mutable seen = 0
+println([1 2 3].filter((x) => { seen += x; seen > 1 }).map((x) => { seen += 100; x + seen }))
+println(range(0, 2000).map((x) => x + 1).filter((x) => x % 2 == 0).foldLeft(0L, (a, x) => a + long(x)))

@@ -20,8 +20,8 @@ use klassic_syntax::{Expr, IntLiteralKind};
 
 use super::generator_calls::global_key;
 use super::{
-    Emitter, FunctionInfo, GenericFunction, ListElem, ValueType, is_heap_pointer, list_elem_of,
-    unsupported,
+    Emitter, FunctionInfo, GenericFunction, ListElem, ValueType, is_boxed_scalar, is_heap_pointer,
+    list_elem_of, unsupported,
 };
 use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
 
@@ -424,11 +424,11 @@ impl<M: Machine> Emitter<M> {
             .map(|capture| (capture.name.clone(), capture.ty))
             .collect();
         let id = self.closure_id(params, body, types, text);
-        let fields = captures.len() + 1;
         self.asm.mov_imm64(Reg::X0, u64::from(id));
-        self.emit_box_scalar(ValueType::Int);
-        self.push_rooted(Reg::X0);
+        let mut parts = vec![self.push_part(ValueType::Int)];
         for Capture { name, ty, source } in captures {
+            // What the slot of the object holds: a number, or a reference.
+            let mut kept = ValueType::Ptr;
             match source {
                 Source::Function(value) => {
                     self.emit_function_value(&value)?;
@@ -447,13 +447,17 @@ impl<M: Machine> Emitter<M> {
                             self.emit_box_binding(ty);
                         }
                     } else if !is_heap_pointer(ty) {
-                        self.emit_box_scalar(ty);
+                        kept = if is_boxed_scalar(ty) {
+                            ty
+                        } else {
+                            ValueType::Int
+                        };
                     }
                 }
             }
-            self.push_rooted(Reg::X0);
+            parts.push(self.push_part(kept));
         }
-        self.emit_record_object(fields);
+        self.emit_object_of(&parts);
         Ok(ValueType::Closure(closure_set(vec![id])))
     }
 
@@ -1150,7 +1154,14 @@ fn takes_function(callee: &Expr) -> bool {
     match callee {
         Expr::Identifier { name, .. } | Expr::FieldAccess { field: name, .. } => matches!(
             name.as_str(),
-            "map" | "foldLeft" | "FileInput#open" | "thread" | "stopwatch" | "__attempt"
+            "map"
+                | "__mapped"
+                | "__filtered"
+                | "foldLeft"
+                | "FileInput#open"
+                | "thread"
+                | "stopwatch"
+                | "__attempt"
         ),
         Expr::Call { callee, .. } => takes_function(callee),
         _ => false,

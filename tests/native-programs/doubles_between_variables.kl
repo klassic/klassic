@@ -1,0 +1,40 @@
+// `Double`s that move between variables of a loop, without a calculation.
+def fibonacci(n: Int): Double = {
+  mutable a = 0.0
+  mutable b = 1.0
+  mutable i = 0
+  while(i < n) {
+    val next = a + b
+    a = b
+    b = next
+    i += 1
+  }
+  a
+}
+def swaps(n: Int): String = {
+  mutable x = 1.5
+  mutable y = -0.0
+  mutable z = 1.0 / 0.0
+  mutable i = 0
+  while(i < n) {
+    val kept = x
+    mutable copy = kept
+    x = y
+    y = z
+    z = copy
+    copy = copy
+    i += 1
+  }
+  x + " " + y + " " + z
+}
+mutable sum = 0.0
+mutable k = 0
+while(k < 4) {
+  val half = double(k) / 2.0
+  mutable last = half
+  sum += last
+  k += 1
+}
+println(fibonacci(50))
+foreach(n in [0 1 2 3]) println(swaps(n))
+println(sum)
