@@ -2,7 +2,7 @@
   "name": "klassic",
   "displayName": "Klassic",
   "description": "Highlighting, errors, completion, formatting, debugging and tests for Klassic programs",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "publisher": "klassic",
   "license": "MIT",
   "repository": {
