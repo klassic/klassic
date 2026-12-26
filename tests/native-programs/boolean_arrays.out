@@ -1,0 +1,25 @@
+0 0 0 0
+1 1 1 0
+7 7 7 0
+8 8 8 0
+9 9 9 0
+15 15 15 0
+16 16 16 0
+17 17 17 0
+31 31 31 0
+[true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true, false, false, true]
+false
+14
+[false, true, false, true, false, false, true, false, false]
+23
+[true, false, true, true]
+true
+false
+[false, true, false, false]
+[true, true, true, false]
+[null, true, null, false]
+#Row([false, false, false, false, true], row)
+2
+[[false, false, true], [false, true, true]]
+[true, false, false, true]
+Err(index 4 is out of range for an array of size 4)

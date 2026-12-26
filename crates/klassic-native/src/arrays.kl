@@ -4,7 +4,7 @@
 def klassicArrayNew(size: Int, value): Ref = __arrayNew(size, value)
 
 def klassicArrayPush(array, value): Ref = {
-  if(__arrayIsFull(array)) __arrayGrow(array, value) else __none()
+  if(__arrayIsFull(array)) __arrayGrow(array) else __none()
   __arrayAppend(array, value)
 }
 

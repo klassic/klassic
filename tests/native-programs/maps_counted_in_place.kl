@@ -1,0 +1,45 @@
+import std.map
+import std.option
+def count(words: List<String>): Map<String, Int> = {
+  mutable m: Map<String, Int> = %[]
+  foreach(w in words) { m = m.put(w, m.getOrElse(w, 0) + 1) }
+  m
+}
+println(count(["a" "b" "a" "c" "a" "b"]))
+mutable t: Map<Int, List<Int>> = %[]
+foreach(i in [1, 2, 3, 4, 5, 6, 7]) { val k = i % 3; t = t.put(k, cons(i)(t.getOrElse(k, []))) }
+println(t)
+// Looked up only sometimes.
+mutable u: Map<Int, Int> = %[1: 10]
+foreach(i in [1, 2, 3, 1, 2, 3]) { u = u.put(i, if(i % 2 == 1) u.getOrElse(i, 5) + 1 else 0) }
+println(u)
+// `get`, brackets, and several lookups.
+mutable v: Map<String, Int> = %["x": 1]
+foreach(k in ["x", "x"]) { v = v.put(k, v[k] * 2 + (v.get(k) match { case null => 0; case n => n })) }
+println(v)
+// Removed keys come back at the end.
+mutable r: Map<Int, Int> = %[1: 1, 2: 2, 3: 3]
+foreach(i in [1, 2]) { r = r.remove(i); r = r.put(i, r.getOrElse(i, 40) + i) }
+println(r)
+// An older version keeps what it had.
+mutable o: Map<Int, Int> = %[1: 1]
+val before = o
+foreach(i in [1, 2, 1]) { o = o.put(i, o.getOrElse(i, 0) + 7) }
+println(before)
+println(o)
+// The key changes in the value, or hides another.
+mutable w: Map<Int, Int> = %[]
+mutable j = 1
+foreach(i in [1, 2, 3]) { w = w.put(j, { j += 1; w.getOrElse(j, 9) }) }
+println(w)
+mutable z: Map<Int, Int> = %[1: 5, 2: 6]
+foreach(k in [1, 2]) { z = z.put(k, { val q = k; { val k = 3 - q; z.getOrElse(k, 0) } }) }
+println(z)
+// Keys that may be null, numbers of several kinds, options.
+mutable d: Map<Option<Int>, Double> = %[]
+foreach(i in [1, 2, 1]) { val k = if(i == 1) Some(i) else None; d = d.put(k, d.getOrElse(k, 0.5) + 1.0) }
+println(d)
+// An error in between.
+mutable e: Map<Int, Int> = %[1: 0]
+foreach(k in [1]) { e = e.put(k, 1 + e.getOrElse(k, 3)) }
+println(e)

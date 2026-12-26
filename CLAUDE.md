@@ -125,6 +125,8 @@ external toolchain. One generator serves all targets
   `generator_exits.rs` (`break`, `continue`, `return`),
   `generator_loops.rs` (loops that only compute, with variables in registers),
   `generator_inline.rs` (small functions written out in such loops),
+  `generator_fusion.rs` (`map`, `filter` and a fold as one such loop),
+  `generator_parts.rs` (records in such loops, a variable for each field),
   `generator_net.rs` (the socket calls under `std.net`), `cipher_instructions.rs` (AES-GCM
   by the processor, for `std.crypto`),
   `generator_ffi.rs` + `foreign_abi.rs` (`extern`, and where C expects
@@ -134,6 +136,7 @@ external toolchain. One generator serves all targets
   `generator_debug.rs` + `debug_info.rs` (names, lines and variables for
   debuggers and profilers),
   `generator_profile.rs` (`klassic profile`: noting where a program is).
+- `owned_tables.rs` — which maps and sets `m = m.put(k, v)` changes in place.
 - `root_lifetimes.rs` — which references the collector has to find; the program
   is compiled twice for it.
 - `reachable.rs` — drops functions that nothing reaches, right after the check.

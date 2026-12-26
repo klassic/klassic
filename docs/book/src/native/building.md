@@ -131,6 +131,8 @@ Not everything is a variable to the debugger:
 - `val f = (x) => ...` and other names that always mean the same function, whose
   calls the compiler replaces by the body.
 - Variables of the standard library.
+- A record of numbers in a loop that only computes. Its fields are variables
+  there: `info locals` lists `p.x` and `p.y` instead of `p`.
 - Numbers are 64 bits wide whatever their type is, so a `UInt64` above 2^63
   appears as a negative number.
 - A program built with `--gc=legacy` shows numbers and Booleans only.

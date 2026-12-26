@@ -28,6 +28,7 @@ use crate::embedded::{EMBEDDED, bytes_of};
 use crate::gc_options::GcOptions;
 use crate::legacy_gc::{LegacyGc, MutatorEntries};
 use crate::machine::*;
+use crate::owned_tables::Owners;
 use crate::portable_asm::{self, PortableAsm};
 use crate::root_lifetimes::Event;
 #[path = "arm64_asm.rs"]
@@ -49,6 +50,8 @@ mod generator_debug;
 mod generator_exits;
 #[path = "generator_ffi.rs"]
 mod generator_ffi;
+#[path = "generator_fusion.rs"]
+mod generator_fusion;
 #[path = "generator_gc.rs"]
 mod generator_gc;
 #[path = "generator_inline.rs"]
@@ -57,6 +60,8 @@ mod generator_inline;
 mod generator_loops;
 #[path = "generator_net.rs"]
 mod generator_net;
+#[path = "generator_parts.rs"]
+mod generator_parts;
 #[path = "generator_profile.rs"]
 pub(crate) mod generator_profile;
 #[path = "generator_recover.rs"]
@@ -86,12 +91,13 @@ use generator_closures::{
     ClosureDef, ClosureSet, OpenFunctions, is_closure_function, merge_closure_sets,
 };
 use generator_exits::{ExitFrame, RETURNED};
+use generator_fusion::Fold;
 use generator_gc::GenRuntime;
 use generator_inline::inlined_call;
 use generator_loops::{ComputingLoop, Home, counted_range, foreach_by_index};
 use generator_profile::ProfiledPlace;
 use generator_recover::RecoverRoutines;
-use generator_tables::{ITEMS, KEYS, VALUES};
+use generator_tables::{ITEMS, KEYS, NotedFind, VALUES};
 use generator_tail::TailCalls;
 use generator_trace::CallKind;
 
@@ -400,9 +406,64 @@ enum ValueType {
     Nullable(ListElem),
     /// A function kept in a run-time value: one of these lambdas.
     Closure(ClosureSet),
+    /// The elements of an array that are neither `Int` nor `Double` to the
+    /// checker. Only the type of an array says this; an element taken out of
+    /// it is an `Int` or a `Double`, see [`unpacked`].
+    Packed(Packed),
     /// The "type" of diverging expressions (`Process#exit(1)`): merges
     /// with anything in an if join.
     Never,
+}
+
+/// How an array keeps numbers that take less than a word, or a whole one for
+/// a `Long`. An `Int` takes four bytes there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Packed {
+    Int8,
+    Int16,
+    Int64,
+    UInt8,
+    UInt16,
+    UInt32,
+    Float32,
+}
+
+impl Packed {
+    /// `klassic_types::numeric` writes these names into the types of arrays.
+    fn named(name: &str) -> Option<Self> {
+        Some(match name.strip_prefix(klassic_types::numeric::PACKED)? {
+            "Int8" => Self::Int8,
+            "Int16" => Self::Int16,
+            "Int64" => Self::Int64,
+            "UInt8" => Self::UInt8,
+            "UInt16" => Self::UInt16,
+            "UInt32" => Self::UInt32,
+            "Float32" => Self::Float32,
+            _ => return None,
+        })
+    }
+
+    /// The usual name of the type.
+    fn written(self) -> &'static str {
+        match self {
+            Self::Int8 => "Int8",
+            Self::Int16 => "Int16",
+            Self::Int64 => "Long",
+            Self::UInt8 => "Byte",
+            Self::UInt16 => "UInt16",
+            Self::UInt32 => "UInt32",
+            Self::Float32 => "Float",
+        }
+    }
+}
+
+/// The type of an element once it is out of its array.
+fn unpacked(element: ValueType) -> ValueType {
+    match element {
+        ValueType::Packed(Packed::Float32) => ValueType::Double,
+        ValueType::Packed(_) => ValueType::Int,
+        _ => element,
+    }
 }
 
 /// Merge the types of two branches of an `if` expression: a diverging
@@ -581,7 +642,11 @@ struct RecordInfo {
 fn is_boxed_scalar(ty: ValueType) -> bool {
     matches!(
         ty,
-        ValueType::Int | ValueType::Double | ValueType::Bool | ValueType::Unit
+        ValueType::Int
+            | ValueType::Double
+            | ValueType::Bool
+            | ValueType::Unit
+            | ValueType::Packed(_)
     )
 }
 
@@ -633,6 +698,7 @@ fn type_display_name(ty: ValueType) -> String {
     match ty {
         ValueType::Int => "Int".to_string(),
         ValueType::Double => "Double".to_string(),
+        ValueType::Packed(packed) => packed.written().to_string(),
         ValueType::Bool => "Boolean".to_string(),
         ValueType::Str => "String".to_string(),
         ValueType::Unit => "Unit".to_string(),
@@ -935,7 +1001,7 @@ fn pattern_binds(pattern: &Pattern, name: &str) -> bool {
     }
 }
 
-fn pattern_binds_any(pattern: &Pattern, names: &HashSet<String>) -> bool {
+pub(crate) fn pattern_binds_any(pattern: &Pattern, names: &HashSet<String>) -> bool {
     match pattern {
         Pattern::Variable { name, .. } => names.contains(name),
         Pattern::Constructor { args, .. } => args.iter().any(|arg| pattern_binds_any(arg, names)),
@@ -1353,6 +1419,12 @@ struct Emitter<M: Machine> {
     member_string_label: Option<Label>,
     /// Whether the functions of `tables.kl` are among `generic_functions`.
     table_functions: bool,
+    /// The variables that own the maps and sets assigned to them.
+    owners: Owners,
+    /// The lookup that the update being compiled can use as well.
+    noted_find: Option<NotedFind>,
+    /// How many owners of maps and sets there have been.
+    last_owner: Option<Address<M>>,
     /// The routine that hashes a string for a map or a set.
     string_hash_label: Option<Label>,
     tree_get_label: Option<Label>,
@@ -1380,6 +1452,10 @@ struct Emitter<M: Machine> {
     /// The loop being compiled, if it only computes, and the slots of the frame
     /// whose values are in registers meanwhile.
     computing: Option<ComputingLoop>,
+    /// Where that loop goes instead of reporting an error.
+    retreat: Option<generator_fusion::Retreat>,
+    /// The next call is to be compiled as it stands, not as a fold.
+    keeps_call: bool,
     homes: HashMap<u32, Home>,
     /// How many records that receive run-time errors are open around the code
     /// being compiled.
@@ -1496,6 +1572,8 @@ struct Emitter<M: Machine> {
     /// declaration order, each with how many fields it carries. The order is
     /// the tag, so it has to be the declaration's.
     generic_enums: Vec<(String, Vec<(String, usize)>)>,
+    /// Where the roots of the values without fields are kept, by their tag.
+    shared_cases: Vec<(usize, Address<M>)>,
     /// Whether each enum has type parameters, i.e. whether its payloads vary
     /// per value rather than being fixed by the declaration.
     enum_is_generic: Vec<bool>,
@@ -1870,6 +1948,7 @@ impl<M: Machine> Emitter<M> {
             "Set<Bool>" => Ok(ValueType::Set(ListElem::Bool)),
             "Set<String>" => Ok(ValueType::Set(ListElem::Str)),
             "Unit" => Ok(ValueType::Unit),
+            other if let Some(packed) = Packed::named(other) => Ok(ValueType::Packed(packed)),
             other => match self.open_annotations {
                 true => self.open_functions_type(other, span),
                 false => None,
@@ -2135,12 +2214,22 @@ impl<M: Machine> Emitter<M> {
             })
     }
 
+    /// The names of the cases without fields that have this tag in some enum.
+    fn fieldless_cases(&self, tag: usize) -> HashSet<String> {
+        let cases = self.generic_enums.iter().map(|(_, cases)| cases.get(tag));
+        let fieldless = cases.flatten().filter(|(_, fields)| *fields == 0);
+        fieldless.map(|(name, _)| name.clone()).collect()
+    }
+
     /// The annotation text for a type, for the cases that have a name. Used to
     /// turn a constructor's argument types back into the enum's type arguments.
     fn annotation_of(&mut self, ty: ValueType, span: Span) -> Option<String> {
         Some(match ty {
             ValueType::Int => "Int".to_string(),
             ValueType::Double => "Double".to_string(),
+            ValueType::Packed(packed) => {
+                format!("{}{packed:?}", klassic_types::numeric::PACKED)
+            }
             ValueType::Bool => "Boolean".to_string(),
             ValueType::Str => "String".to_string(),
             ValueType::List(elem) => {
@@ -2340,15 +2429,16 @@ impl<M: Machine> Emitter<M> {
             parts.push(self.push_part(ty));
             payload.push(ty);
         }
-        // The tag, a plain number, and then the fields: a shape whose first
-        // word the collector does not follow.
-        self.emit_gc_alloc_object(
-            arguments.len() + 1,
-            crate::gc_shape::BuiltinShape::PointerList,
-        );
-        self.emit_fill_object(8, &parts);
-        self.asm.mov_imm64(Reg::X1, tag as u64);
-        self.asm.str_imm(Reg::X1, Reg::X0, 0);
+        let shared = self.shared_cases.iter().find(|(of, _)| *of == tag);
+        if arguments.is_empty()
+            && let Some(&(_, cell)) = shared
+        {
+            self.load_cell_address(Reg::X0, cell);
+            self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+            self.emit_root_load();
+        } else {
+            self.emit_enum_object(tag, &parts);
+        }
         // An enum with no type parameters has one shape for every value, taken
         // from its declaration; only a generic one varies per value.
         if !self.enum_is_generic[enum_index]
@@ -2370,6 +2460,46 @@ impl<M: Machine> Emitter<M> {
         }
         let shape = self.intern_enum_shape(enum_index, tag, payload);
         Ok(ValueType::Enum(shape))
+    }
+
+    /// Build the object of a case, whose fields are on the machine stack: the
+    /// tag, a plain number, and then the fields. That is a shape whose first
+    /// word the collector does not follow.
+    fn emit_enum_object(&mut self, tag: usize, fields: &[Part]) {
+        self.emit_gc_alloc_object(fields.len() + 1, crate::gc_shape::BuiltinShape::PointerList);
+        self.emit_fill_object(8, fields);
+        self.asm.mov_imm64(Reg::X1, tag as u64);
+        self.asm.str_imm(Reg::X1, Reg::X0, 0);
+    }
+
+    /// Make the values of the cases without fields that `program` mentions, one
+    /// for each tag, rooted in the frame of the program, which stays to its end.
+    /// They are the same in every enum, and nothing changes them.
+    ///
+    /// A program with threads makes a new one each time: a root cell belongs to
+    /// one thread.
+    fn emit_shared_cases(&mut self, program: &Expr) {
+        const SHARED: usize = 8;
+        if self.gc_gen.is_none() || self.has_threads {
+            return;
+        }
+        for tag in 0..SHARED {
+            let names = self.fieldless_cases(tag);
+            if !crate::expr_references_any_name(program, &names) {
+                continue;
+            }
+            self.emit_enum_object(tag, &[]);
+            let slot = self.reserve_locals(8);
+            self.store_slot(Reg::X0, slot);
+            self.emit_root_frame_slot(slot);
+            // It is read through the cell itself.
+            self.keep_slot_in_cell(slot);
+            let cell = self.asm.reserve_cells(1);
+            self.asm.load_local(Reg::X0, slot);
+            self.load_cell_address(Reg::X1, cell);
+            self.asm.str_imm(Reg::X0, Reg::X1, 0);
+            self.shared_cases.push((tag, cell));
+        }
     }
 
     /// `f(a)(b)(c)` where `f` is a def whose body is `(b) => (c) => ...`.
@@ -3128,6 +3258,9 @@ impl<M: Machine> Emitter<M> {
             return self.emit_counting_loop(binding, start, end, past_end, body);
         }
         if self.computing.is_some() {
+            if self.computing_list_loop(binding, iterable, body)? {
+                return Ok(());
+            }
             let by_index = foreach_by_index(binding, iterable, body, span)
                 .expect("a loop that only computes was surveyed this way");
             return self.statement_inner(&by_index);
@@ -3146,7 +3279,7 @@ impl<M: Machine> Emitter<M> {
         let iterable = walked.as_ref().unwrap_or(iterable);
         let mark = self.open_temp_roots();
         let iterated = self.present_expression(iterable)?;
-        if let Some(element) = self.array_element(iterated) {
+        if let Some(element) = self.stored_element(iterated) {
             if element != ValueType::Never {
                 self.emit_array_loop(element, binding, body)?;
             }
@@ -3739,6 +3872,8 @@ impl<M: Machine> Emitter<M> {
             self.store_trampoline_label(),
         ]);
         quiet.extend(loads.into_iter().flatten());
+        quiet.extend(self.tree_get_label);
+        quiet.extend(self.string_hash_label);
         let roots = self.roots;
         Some(self.asm.flow().roots_needing_cells(roots, &quiet))
     }
@@ -4231,6 +4366,9 @@ impl<M: Machine> Emitter<M> {
                 self.emit_load_field(Reg::X0, (position * 8) as u32, ty);
                 Ok(ty)
             }
+            Expr::Call { .. } if let Some(lookup) = self.noted_lookup(expr) => {
+                self.expression_inner(&lookup)
+            }
             Expr::Call { span, .. } if let Some((_, body, _)) = inlined_call(expr) => {
                 self.emit_inlined(body, *span)
             }
@@ -4239,6 +4377,9 @@ impl<M: Machine> Emitter<M> {
                 arguments,
                 span,
             } => {
+                if let Some(ty) = self.call_in_loop(expr)? {
+                    return Ok(ty);
+                }
                 if let Expr::Identifier { name, span } = callee.as_ref()
                     && let Some(what) = name.strip_prefix(UNSUPPORTED_PREFIX)
                 {
@@ -4317,14 +4458,14 @@ impl<M: Machine> Emitter<M> {
                     && let Some((params, body)) = self.lambda_argument(&arguments[0])
                     && params.len() == 2
                 {
-                    return self.emit_list_fold_left(
-                        &list_args[0],
-                        &initial_args[0],
-                        &params[0],
-                        &params[1],
-                        &body,
-                        *span,
-                    );
+                    return self.emit_list_fold_left(Fold {
+                        list: &list_args[0],
+                        initial: &initial_args[0],
+                        acc: &params[0],
+                        element: &params[1],
+                        body: &body,
+                        span: *span,
+                    });
                 }
                 // Curried `map(list)(f)`: the list's element type gives the
                 // lambda's parameter type, so the body can be compiled straight
@@ -4440,14 +4581,14 @@ impl<M: Machine> Emitter<M> {
                         && let Some((params, body)) = self.lambda_argument(&arguments[1])
                         && params.len() == 2
                     {
-                        return self.emit_list_fold_left(
-                            target,
-                            &arguments[0],
-                            &params[0],
-                            &params[1],
-                            &body,
-                            *span,
-                        );
+                        return self.emit_list_fold_left(Fold {
+                            list: target,
+                            initial: &arguments[0],
+                            acc: &params[0],
+                            element: &params[1],
+                            body: &body,
+                            span: *span,
+                        });
                     }
                     // An extension on the receiver's own type wins over a
                     // builtin of the same name: `std.list`'s `.reverse()`
@@ -5972,6 +6113,9 @@ impl<M: Machine> Emitter<M> {
 
     /// The same with another message.
     fn emit_report_unless(&mut self, cond: Cond, message: &'static str) {
+        if self.emit_retreat_unless(cond) {
+            return;
+        }
         let function = self.traced_function();
         let surroundings = self.debug_surroundings();
         let site = &self.error_site;
@@ -7038,7 +7182,7 @@ impl<M: Machine> Emitter<M> {
 
     /// Copy `count` bytes into a separate destination in normal memory.
     /// `count` reaches zero, `src`/`dst` advance, `scratch` is clobbered.
-    fn emit_copy_bytes(&mut self, count: Reg, src: Reg, dst: Reg, scratch: Reg) {
+    pub(super) fn emit_copy_bytes(&mut self, count: Reg, src: Reg, dst: Reg, scratch: Reg) {
         let words = self.asm.new_label();
         let copy_loop = self.asm.new_label();
         let done = self.asm.new_label();
@@ -7196,7 +7340,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(end);
     }
 
-    /// String equality: a in x0, b in x1 → Bool in x0.
     /// Order two strings by code point, which is UTF-8 byte order: lhs in
     /// x0, rhs in x1 -> x0 = 0 (less), 1 (equal) or 2 (greater). A proper
     /// prefix orders first.
@@ -7210,6 +7353,24 @@ impl<M: Machine> Emitter<M> {
         self.asm.add_reg_imm(Reg::X6, Reg::X0, 8);
         self.asm.add_reg_imm(Reg::X7, Reg::X1, 8);
         let byte_loop = self.asm.new_label();
+        // Pass over words that are the same.
+        let words = self.asm.new_label();
+        self.asm.bind(words);
+        for left in [Reg::X2, Reg::X3] {
+            self.asm.cmp_imm(left, 8);
+            self.asm
+                .branch(byte_loop, BranchKind::Conditional(Cond::Cc));
+        }
+        self.asm.ldr_imm(Reg::X4, Reg::X6, 0);
+        self.asm.ldr_imm(Reg::X5, Reg::X7, 0);
+        self.asm.cmp_reg(Reg::X4, Reg::X5);
+        self.asm
+            .branch(byte_loop, BranchKind::Conditional(Cond::Ne));
+        for (left, at) in [(Reg::X2, Reg::X6), (Reg::X3, Reg::X7)] {
+            self.asm.sub_reg_imm(left, left, 8);
+            self.asm.add_reg_imm(at, at, 8);
+        }
+        self.asm.branch(words, BranchKind::Unconditional);
         self.asm.bind(byte_loop);
         self.asm.branch(lhs_end, BranchKind::CompareZero(Reg::X2));
         self.asm.branch(greater, BranchKind::CompareZero(Reg::X3));
@@ -7233,25 +7394,42 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(end);
     }
 
+    /// x0 = whether the strings in x0 and x1 are the same.
     fn emit_str_eq(&mut self) {
         let differ = self.asm.new_label();
         let same = self.asm.new_label();
         let end = self.asm.new_label();
+        self.asm.cmp_reg(Reg::X0, Reg::X1);
+        self.asm.branch(same, BranchKind::Conditional(Cond::Eq));
         self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
         self.asm.ldr_imm(Reg::X3, Reg::X1, 0);
         self.asm.cmp_reg(Reg::X2, Reg::X3);
         self.asm.branch(differ, BranchKind::Conditional(Cond::Ne));
-        self.asm.add_reg_imm(Reg::X6, Reg::X0, 8);
-        self.asm.add_reg_imm(Reg::X7, Reg::X1, 8);
-        let byte_loop = self.asm.new_label();
-        self.asm.bind(byte_loop);
-        self.asm.branch(same, BranchKind::CompareZero(Reg::X2));
-        self.asm.ldrb_post_increment(Reg::X3, Reg::X6);
-        self.asm.ldrb_post_increment(Reg::X4, Reg::X7);
+        // x6 and x7 are 8 bytes before what is to be compared, x2 its length.
+        self.asm.mov_reg(Reg::X6, Reg::X0);
+        self.asm.mov_reg(Reg::X7, Reg::X1);
+        let words = self.asm.new_label();
+        let rest = self.asm.new_label();
+        self.asm.bind(words);
+        self.asm.cmp_imm(Reg::X2, 8);
+        self.asm.branch(rest, BranchKind::Conditional(Cond::Cc));
+        self.asm.ldr_imm(Reg::X3, Reg::X6, 8);
+        self.asm.ldr_imm(Reg::X4, Reg::X7, 8);
         self.asm.cmp_reg(Reg::X3, Reg::X4);
         self.asm.branch(differ, BranchKind::Conditional(Cond::Ne));
-        self.asm.sub_reg_imm(Reg::X2, Reg::X2, 1);
-        self.asm.branch(byte_loop, BranchKind::Unconditional);
+        self.asm.add_reg_imm(Reg::X6, Reg::X6, 8);
+        self.asm.add_reg_imm(Reg::X7, Reg::X7, 8);
+        self.asm.sub_reg_imm(Reg::X2, Reg::X2, 8);
+        self.asm.branch(words, BranchKind::Unconditional);
+        // The word that ends with the last byte. It begins with bytes that are
+        // the same already, of the length if the strings are short.
+        self.asm.bind(rest);
+        self.asm.add_reg(Reg::X6, Reg::X6, Reg::X2);
+        self.asm.add_reg(Reg::X7, Reg::X7, Reg::X2);
+        self.asm.ldr_imm(Reg::X3, Reg::X6, 0);
+        self.asm.ldr_imm(Reg::X4, Reg::X7, 0);
+        self.asm.cmp_reg(Reg::X3, Reg::X4);
+        self.asm.branch(differ, BranchKind::Conditional(Cond::Ne));
         self.asm.bind(same);
         self.asm.mov_imm64(Reg::X0, 1);
         self.asm.branch(end, BranchKind::Unconditional);
@@ -8051,7 +8229,7 @@ impl<M: Machine> Emitter<M> {
                 self.emit_interned_string("null");
                 self.asm.bind(end);
             }
-            ValueType::Ptr => {
+            ValueType::Ptr | ValueType::Packed(_) => {
                 return Err(unsupported(
                     span,
                     &format!("{context} {}", type_display_name(ty)),
@@ -8593,7 +8771,7 @@ impl<M: Machine> Emitter<M> {
                 return Err(unsupported(span, "mixed set element types"));
             };
             elem_ty = Some(elem);
-            self.emit_set_add(set, elem_value_type(elem), span)?;
+            self.emit_set_add(set, elem_value_type(elem), None, span)?;
         }
         self.load_slot(Reg::X0, set);
         self.close_temp_roots(mark);
@@ -8616,7 +8794,7 @@ impl<M: Machine> Emitter<M> {
             )
         });
         for (key, value) in entries {
-            map_ty = self.emit_put(map, map_ty, key, value, nullable)?;
+            map_ty = self.emit_put(map, map_ty, None, key, value, nullable)?;
         }
         self.load_slot(Reg::X0, map);
         self.close_temp_roots(mark);
@@ -8634,11 +8812,12 @@ impl<M: Machine> Emitter<M> {
 
     /// Put an entry into the map of type `map_ty` in the rooted slot `map`,
     /// and answer the type it then has. With `nullable`, other values of the
-    /// map may be null.
+    /// map may be null. `update` is the variable the map came from and the call.
     fn emit_put(
         &mut self,
         map: u32,
         map_ty: ValueType,
+        update: Option<(&str, Span)>,
         key: &Expr,
         value: &Expr,
         nullable: bool,
@@ -8658,7 +8837,11 @@ impl<M: Machine> Emitter<M> {
         // The key waits on the machine stack while the value is evaluated.
         let rooted = is_heap_pointer(key_ty);
         self.push_value(rooted);
-        let mut value_ty = self.expression(value)?;
+        let noted = update.and_then(|(name, call)| self.note_find(name, key, value, call));
+        let outer = std::mem::replace(&mut self.noted_find, noted);
+        let value_ty = self.expression(value);
+        self.noted_find = outer;
+        let mut value_ty = value_ty?;
         let nullable = nullable
             || matches!(map_ty, ValueType::Map(_, elem) if may_be_null(elem_value_type(elem)));
         if nullable
@@ -8687,7 +8870,9 @@ impl<M: Machine> Emitter<M> {
         self.store_slot(Reg::X0, slots + 8);
         self.pop_value(rooted, Reg::X0);
         self.store_slot(Reg::X0, slots);
-        self.emit_map_put(map, (slots, key_ty), slots + 8, value.span())?;
+        let number = noted.map(|noted| noted.number);
+        let call = update.map(|(_, call)| call);
+        self.emit_map_put(map, (slots, key_ty), slots + 8, number, call, value.span())?;
         Ok(ValueType::Map(key_elem, value_elem))
     }
 
@@ -8891,6 +9076,9 @@ impl<M: Machine> Emitter<M> {
     /// emitted. It is written like any other program output (blocked when
     /// mutators can spawn), then the process exits.
     pub(super) fn emit_runtime_error(&mut self, message: &str) {
+        if self.emit_retreat() {
+            return;
+        }
         let prefix = self.source.error_prefix(self.error_site.span);
         let line = format!("{prefix}{message}\n");
         self.with_stored_homes(|emitter| {
@@ -9886,7 +10074,12 @@ impl<M: Machine> Emitter<M> {
                 let map = self.reserve_locals(8);
                 self.store_slot(Reg::X0, map);
                 self.emit_root_frame_slot(map);
-                let map_ty = self.emit_put(map, map_ty, &arguments[1], &arguments[2], false)?;
+                let update = match &arguments[0] {
+                    Expr::Identifier { name, .. } => Some((name.as_str(), span)),
+                    _ => None,
+                };
+                let (key, value) = (&arguments[1], &arguments[2]);
+                let map_ty = self.emit_put(map, map_ty, update, key, value, false)?;
                 self.load_slot(Reg::X0, map);
                 self.close_temp_roots(mark);
                 Ok(Some(map_ty))
@@ -9920,6 +10113,7 @@ impl<M: Machine> Emitter<M> {
                 &arguments[0],
                 &arguments[1],
                 "a map key of this type",
+                span,
             )?)),
             // `Map#fromLists(keys, values)`: the first key with the first value,
             // and so on, to the end of the shorter list.
@@ -9951,6 +10145,7 @@ impl<M: Machine> Emitter<M> {
                 &arguments[0],
                 &arguments[1],
                 "a set element of this type",
+                span,
             )?)),
             // `Map#keys(m)` / `Map#values(m)`: one half of every entry, in
             // insertion order.
@@ -10051,7 +10246,7 @@ impl<M: Machine> Emitter<M> {
                     _ => return Err(unsupported(span, "a map builtin on a non-map")),
                 };
                 emitter.push_rooted(Reg::X0);
-                emitter.emit_map_entry(&arguments[1], key_elem)?;
+                emitter.emit_map_entry(&arguments[0], &arguments[1], key_elem)?;
                 let absent = emitter.asm.new_label();
                 let end = emitter.asm.new_label();
                 let value_ty = elem_value_type(value_elem);
@@ -10060,14 +10255,14 @@ impl<M: Machine> Emitter<M> {
                 emitter.asm.branch(end, BranchKind::Unconditional);
                 emitter.asm.bind(absent);
                 let fallback_ty = emitter.expression(&arguments[2])?;
-                if !assignable(fallback_ty, value_ty) {
-                    return Err(unsupported(
+                let merged = emitter.merge_types(value_ty, fallback_ty).ok_or_else(|| {
+                    unsupported(
                         arguments[2].span(),
                         "a fallback of a different type than the map's values",
-                    ));
-                }
-                emitter.asm.bind(end);
-                Ok(Some(value_ty))
+                    )
+                })?;
+                emitter.emit_join(&[(end, value_ty)], fallback_ty, merged);
+                Ok(Some(merged))
             }),
             // `CommandLine#args()`: the arguments this binary was run with,
             // as a list of strings, taken from the `argv` the entry point
@@ -10436,7 +10631,7 @@ impl<M: Machine> Emitter<M> {
                     _ => return Err(unsupported(span, "a map builtin on a non-map")),
                 };
                 self.push_rooted(Reg::X0); // the map survives the key
-                self.emit_map_entry(&arguments[1], key_elem)?;
+                self.emit_map_entry(&arguments[0], &arguments[1], key_elem)?;
                 if name.ends_with("containsKey") {
                     self.asm.cmp_imm(Reg::X0, 0);
                     self.asm.cset(Reg::X0, Cond::Ne);
@@ -10550,7 +10745,7 @@ impl<M: Machine> Emitter<M> {
                 let Some(elem) = self.merge_key(declared, value_ty) else {
                     return Err(unsupported(span, "adding an element of another type"));
                 };
-                self.emit_set_add(set, elem_value_type(elem), span)?;
+                self.emit_set_add(set, elem_value_type(elem), Some(span), span)?;
                 self.load_slot(Reg::X0, set);
                 self.close_temp_roots(mark);
                 Ok(Some(ValueType::Set(elem)))
@@ -12379,7 +12574,16 @@ impl<M: Machine> Emitter<M> {
                     }
                     "getOrElse" | "Map#getOrElse" => {
                         return match first_type {
-                            Some(ValueType::Map(_, value)) => Some(elem_value_type(value)),
+                            Some(ValueType::Map(_, value)) => {
+                                let value = elem_value_type(value);
+                                let fallback = arguments.get(2).and_then(|fallback| {
+                                    self.static_type_under(fallback, locals, depth + 1)
+                                });
+                                match fallback {
+                                    Some(fallback) => self.merge_types(value, fallback),
+                                    None => Some(value),
+                                }
+                            }
                             // On a map with nothing in it the answer is the
                             // fallback, which is what the emitter does -- and
                             // typing it is what lets a `mutable` map that is
@@ -12992,15 +13196,23 @@ impl<M: Machine> Emitter<M> {
     /// initial value's type, and a body that produced something else would be
     /// a different function on the second iteration -- so that is checked
     /// rather than assumed.
-    fn emit_list_fold_left(
-        &mut self,
-        list: &Expr,
-        initial: &Expr,
-        acc_param: &str,
-        elem_param: &str,
-        body: &Expr,
-        span: Span,
-    ) -> Result<ValueType, Diagnostic> {
+    fn emit_list_fold_left(&mut self, fold: Fold) -> Result<ValueType, Diagnostic> {
+        match self.fold_in_loop(fold)? {
+            Some(ty) => Ok(ty),
+            None => self.emit_list_fold_in_steps(fold),
+        }
+    }
+
+    /// The same without looking for a faster way.
+    fn emit_list_fold_in_steps(&mut self, fold: Fold) -> Result<ValueType, Diagnostic> {
+        let Fold {
+            list,
+            initial,
+            acc: acc_param,
+            element: elem_param,
+            body,
+            span,
+        } = fold;
         let mark = self.open_temp_roots();
         let acc = self.reserve_locals(32);
         let cursor = acc + 8;
@@ -14409,6 +14621,44 @@ impl<M: Machine> Emitter<M> {
         Ok(ret)
     }
 
+    /// Whether a function returns so soon that the collector can wait for it.
+    /// Callers then need no cells for what they use after the call. One that
+    /// calls no other function does; its loops ask the collector themselves.
+    fn is_soon_done(&self, name: &str, body: &Expr) -> bool {
+        // They follow the levels of a tree, or a chain that is short unless
+        // someone can foresee how keys are hashed.
+        const SHORT: [&str; 5] = [
+            "klassicChainFind",
+            "klassicTableNumber",
+            "klassicTableFind",
+            "klassicTreeChange",
+            "klassicTreeFill",
+        ];
+        fn calls_functions(expr: &Expr, known: &impl Fn(&str) -> bool) -> bool {
+            let here = match expr {
+                Expr::Call { callee, .. } => {
+                    !matches!(callee.as_ref(), Expr::Identifier { name, .. }
+                        if name.starts_with("__") && !known(name))
+                }
+                _ => false,
+            };
+            here || crate::expr_walk::children(expr)
+                .into_iter()
+                .any(|child| calls_functions(child, known))
+        }
+        let is_table_function = name
+            .split_once('#')
+            .is_some_and(|(name, _)| SHORT.contains(&name));
+        let known = |name: &str| {
+            self.functions.iter().any(|(known, _)| known == name)
+                || self
+                    .generic_functions
+                    .iter()
+                    .any(|known| known.name == name)
+        };
+        is_table_function || !calls_functions(body, &known)
+    }
+
     /// Emit one collected function: prologue saves the frame record
     /// and binds parameters to frame-pointer slots, the body is a
     /// single expression whose value stays in x0.
@@ -14471,7 +14721,9 @@ impl<M: Machine> Emitter<M> {
         self.debug.receiving = Some((name_span, true));
         self.emit_receive_arguments(&params, &capture_params, &globals);
         self.debug.receiving = None;
-        self.emit_gen_mutator_poll();
+        if !self.is_soon_done(&self.functions[index].0, &body) {
+            self.emit_gen_mutator_poll();
+        }
         self.emit_look(CallKind::Begin);
         let saved_tail = std::mem::replace(
             &mut self.tail,
@@ -15314,9 +15566,10 @@ pub(crate) fn emit_program<M: Machine + Default>(
     source: crate::ProgramSource,
     mut profile: Option<&mut Vec<ProfiledPlace>>,
 ) -> Result<Vec<u8>, Diagnostic> {
-    let expr = &rename_parameters(rename_instance_methods(resolve_builtin_module_aliases(
-        expr,
-    )));
+    let (expr, owners) = crate::owned_tables::find_owners(rename_parameters(
+        rename_instance_methods(resolve_builtin_module_aliases(expr)),
+    ));
+    let expr = &expr;
     let mut known = Known {
         roots_are_known: !config.gc_generational || config.keep_variables,
         ..Known::default()
@@ -15327,6 +15580,7 @@ pub(crate) fn emit_program<M: Machine + Default>(
             expr,
             config,
             source.clone(),
+            &owners,
             &known,
             &mut found,
             profile.as_deref_mut(),
@@ -15492,6 +15746,7 @@ fn emit_program_knowing<M: Machine + Default>(
     expr: &Expr,
     config: crate::NativeCompilerConfig,
     source: crate::ProgramSource,
+    owners: &Owners,
     known: &Known,
     found: &mut Found,
     profile: Option<&mut Vec<ProfiledPlace>>,
@@ -15517,6 +15772,7 @@ fn emit_program_knowing<M: Machine + Default>(
         mutable_names: mutable_names(expr),
         assigned_by_functions: crate::expr_walk::assigned_by_functions(expr),
         must_box: known.must_box.clone(),
+        owners: owners.clone(),
         roots_in_cells: known.roots_in_cells.clone(),
         statement_calls: statement_calls(expr),
         ..Emitter::default()
@@ -15577,6 +15833,7 @@ fn emit_program_knowing<M: Machine + Default>(
         emitter.emit_lasting_roots();
     }
 
+    emitter.emit_shared_cases(expr);
     emitter.statement(expr)?;
     // The queued `thread` bodies, in the order they were handed over. They run
     // inside the program's own frame, so anything they closed over is still

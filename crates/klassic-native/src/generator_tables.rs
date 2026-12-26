@@ -90,6 +90,42 @@ fn parse_functions() -> Vec<GenericFunction> {
         .collect()
 }
 
+/// A lookup inside an update of the same map for the same key.
+#[derive(Clone, Copy)]
+pub(super) struct NotedFind {
+    /// The slots of the two variables.
+    map: u32,
+    key: u32,
+    /// The slot for the number of the key in the table: -1 if it is not there,
+    /// `NOT_LOOKED_FOR` if the program did not come to the lookup.
+    pub(super) number: u32,
+}
+
+/// See `klassicMapPutAt`.
+const NOT_LOOKED_FOR: i64 = -2;
+
+/// Whether some call in `expr` has both variables among what it is given.
+fn mentions_both(expr: &Expr, map: &str, key: &str) -> bool {
+    let is =
+        |expr: &Expr, wanted: &str| matches!(expr, Expr::Identifier { name, .. } if name == wanted);
+    let here = match expr {
+        Expr::Call {
+            callee, arguments, ..
+        } => {
+            let receiver = match callee.as_ref() {
+                Expr::FieldAccess { target, .. } => is(target, map),
+                _ => false,
+            };
+            (receiver || arguments.iter().any(|argument| is(argument, map)))
+                && arguments.iter().any(|argument| is(argument, key))
+        }
+        _ => false,
+    };
+    here || crate::expr_walk::children(expr)
+        .into_iter()
+        .any(|child| mentions_both(child, map, key))
+}
+
 impl<M: Machine> Emitter<M> {
     /// Call a function of `tables.kl` on the values in these frame slots. The
     /// result is in x0.
@@ -173,6 +209,7 @@ impl<M: Machine> Emitter<M> {
     /// another type than the map's equal none of them.
     pub(super) fn emit_map_entry(
         &mut self,
+        map: &Expr,
         key: &Expr,
         key_elem: ListElem,
     ) -> Result<(), Diagnostic> {
@@ -193,25 +230,214 @@ impl<M: Machine> Emitter<M> {
         self.store_slot(Reg::X0, table + 8);
         self.pop_rooted(Reg::X0);
         self.store_slot(Reg::X0, table);
-        self.emit_table_find(table, (table + 8, key_ty), key.span())
+        let noted = self.noted_find.filter(|noted| {
+            self.slot_of(map) == Some(noted.map) && self.slot_of(key) == Some(noted.key)
+        });
+        let Some(noted) = noted else {
+            return self.emit_table_find(table, (table + 8, key_ty), key.span());
+        };
+        let table_argument = (table, ValueType::Ptr);
+        self.call_table_function(
+            "klassicTableNumberOf",
+            &[table_argument, (table + 8, key_ty)],
+            key.span(),
+        )?;
+        self.store_slot(Reg::X0, noted.number);
+        // Comparing keys may have moved the table; the variable knows where it
+        // is.
+        self.load_slot(Reg::X0, noted.map);
+        self.store_slot(Reg::X0, table);
+        self.call_table_function(
+            "klassicTableItem",
+            &[table_argument, (noted.number, ValueType::Int)],
+            key.span(),
+        )
+    }
+
+    /// The frame slot of the variable that `expr` is, if it is one.
+    fn slot_of(&self, expr: &Expr) -> Option<u32> {
+        let Expr::Identifier { name, .. } = expr else {
+            return None;
+        };
+        self.lookup(name).map(|(slot, _)| slot)
+    }
+
+    /// `call` is `m.put(k, .. m.getOrElse(k, 0) ..)`, assigned to `m`: have the
+    /// lookup in `value` leave the number of the key for the update. Only a
+    /// variable with an owner qualifies, since nothing in `value` can change its
+    /// map, and a key that is a variable which never changes.
+    pub(super) fn note_find(
+        &mut self,
+        map: &str,
+        key: &Expr,
+        value: &Expr,
+        call: Span,
+    ) -> Option<NotedFind> {
+        let Expr::Identifier { name: key_name, .. } = key else {
+            return None;
+        };
+        if self.gc_gen.is_none()
+            || !self.owners.contains_key(&call)
+            || self.mutable_names.contains(key_name)
+            || !mentions_both(value, map, key_name)
+        {
+            return None;
+        }
+        let (map, _) = self.lookup(map)?;
+        let key = self.slot_of(key)?;
+        if self.boxed_mutable_slots.contains(&map) {
+            return None;
+        }
+        let number = self.reserve_locals(8);
+        self.asm.mov_imm64(Reg::X0, NOT_LOOKED_FOR as u64);
+        self.store_slot(Reg::X0, number);
+        Some(NotedFind { map, key, number })
+    }
+
+    /// The builtin that `call` comes to, if it is a method of `std.map` that only
+    /// passes its arguments on, and looks up what the update around it wants to
+    /// know. In a function of its own it could not tell.
+    pub(super) fn noted_lookup(&self, call: &Expr) -> Option<Expr> {
+        let noted = self.noted_find?;
+        let Expr::Call {
+            callee,
+            arguments,
+            span,
+        } = call
+        else {
+            return None;
+        };
+        let (name, arguments) = match callee.as_ref() {
+            Expr::Identifier { name, .. } => (name.clone(), arguments.clone()),
+            Expr::FieldAccess { target, field, .. } => {
+                let receiver = std::iter::once(target.as_ref()).chain(arguments);
+                (format!("__ext_Map_{field}"), receiver.cloned().collect())
+            }
+            _ => return None,
+        };
+        // The fallback of the builtin is only evaluated when it is needed.
+        let is_plain = |argument: &Expr| {
+            matches!(
+                argument,
+                Expr::Identifier { .. }
+                    | Expr::Int { .. }
+                    | Expr::Double { .. }
+                    | Expr::Bool { .. }
+                    | Expr::String { .. }
+            )
+        };
+        if arguments.len() < 2
+            || self.slot_of(&arguments[0]) != Some(noted.map)
+            || self.slot_of(&arguments[1]) != Some(noted.key)
+            || !arguments.iter().all(is_plain)
+        {
+            return None;
+        }
+        let method = self
+            .generic_functions
+            .iter()
+            .find(|function| function.name == name)?;
+        let Expr::Call {
+            callee,
+            arguments: passed,
+            ..
+        } = &method.body
+        else {
+            return None;
+        };
+        let Expr::Identifier { name: builtin, .. } = callee.as_ref() else {
+            return None;
+        };
+        let passes_on = passed.len() == arguments.len()
+            && passed.len() == method.params.len()
+            && passed.iter().zip(&method.params).all(
+                |(argument, param)| matches!(argument, Expr::Identifier { name, .. } if name == param),
+            );
+        (passes_on && matches!(builtin.as_str(), "Map#get" | "Map#getOrElse")).then(|| Expr::Call {
+            callee: Box::new(crate::en_ident(builtin, *span)),
+            arguments,
+            span: *span,
+        })
     }
 
     /// Put the entry of these slots into the map in slot `map`, a root. The
-    /// value is a reference: a scalar's box.
+    /// value is a reference: a scalar's box. The slot `number` has what a lookup
+    /// of the key found just before, if there was one (`note_find`).
     pub(super) fn emit_map_put(
         &mut self,
         map: u32,
         key: (u32, ValueType),
         value: u32,
+        number: Option<u32>,
+        call: Option<Span>,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        self.call_table_function(
-            "klassicMapPut",
-            &[(map, ValueType::Ptr), key, (value, ValueType::Ptr)],
-            span,
-        )?;
+        let owner = self.emit_owner(call);
+        let mut arguments = vec![
+            (map, ValueType::Ptr),
+            key,
+            (value, ValueType::Ptr),
+            (owner, ValueType::Int),
+        ];
+        let function = match number {
+            Some(number) => {
+                arguments.push((number, ValueType::Int));
+                "klassicMapPutAt"
+            }
+            None => "klassicMapPut",
+        };
+        self.call_table_function(function, &arguments, span)?;
         self.store_slot(Reg::X0, map);
         Ok(())
+    }
+
+    /// The slot with the owner for the table that this call makes, whose
+    /// arguments have been evaluated: 0 unless a variable owns the table.
+    fn emit_owner(&mut self, call: Option<Span>) -> u32 {
+        let slot = self.reserve_locals(8);
+        let variable = call
+            .filter(|_| self.gc_gen.is_some())
+            .and_then(|call| self.owners.get(&call).cloned())
+            .and_then(|name| self.lookup(&name))
+            .map(|(variable, _)| variable)
+            .filter(|variable| !self.boxed_mutable_slots.contains(variable));
+        let Some(variable) = variable else {
+            self.asm.mov_imm64(Reg::X0, 0);
+            self.store_slot(Reg::X0, slot);
+            return slot;
+        };
+        let known = self.asm.new_label();
+        let retry = self.asm.new_label();
+        self.load_slot(Reg::X0, variable);
+        self.asm.branch(known, BranchKind::CompareNonZero(Reg::X0));
+        // The next number, which no other thread gets.
+        let last = match self.last_owner {
+            Some(cell) => cell,
+            None => *self.last_owner.insert(self.asm.reserve_cells(1)),
+        };
+        self.load_cell_address(Reg::X1, last);
+        self.asm.bind(retry);
+        self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
+        self.asm.mov_reg(Reg::X3, Reg::X0);
+        self.asm.add_reg_imm(Reg::X2, Reg::X0, 1);
+        self.asm
+            .shared()
+            .atomic_compare_exchange(portable_asm::Reg::V1, portable_asm::Reg::V2);
+        self.asm.cmp_reg(Reg::X0, Reg::X3);
+        self.asm.branch(retry, BranchKind::Conditional(Cond::Ne));
+        self.asm.mov_reg(Reg::X0, Reg::X2);
+        self.store_slot(Reg::X0, variable);
+        self.asm.bind(known);
+        self.store_slot(Reg::X0, slot);
+        slot
+    }
+
+    /// `reg`, an owner, as a node has it in its last field. The empty field of a
+    /// node without one is different from what this makes of 0.
+    fn emit_owner_word(&mut self, reg: Reg) {
+        self.asm.lsl_imm(reg, reg, 1);
+        self.asm.mov_imm64(Reg::X8, (1 << 63) | 1);
+        self.asm.orr_reg(reg, reg, Reg::X8);
     }
 
     /// Add the element in x0 to the set in slot `set`, a root.
@@ -219,13 +445,19 @@ impl<M: Machine> Emitter<M> {
         &mut self,
         set: u32,
         ty: ValueType,
+        call: Option<Span>,
         span: Span,
     ) -> Result<(), Diagnostic> {
         let element = self.reserve_locals(8);
         self.store_slot(Reg::X0, element);
+        let owner = self.emit_owner(call);
         self.call_table_function(
             "klassicSetAdd",
-            &[(set, ValueType::Ptr), (element, ty)],
+            &[
+                (set, ValueType::Ptr),
+                (element, ty),
+                (owner, ValueType::Int),
+            ],
             span,
         )?;
         self.store_slot(Reg::X0, set);
@@ -270,6 +502,7 @@ impl<M: Machine> Emitter<M> {
         table: &Expr,
         key: &Expr,
         what: &str,
+        call: Span,
     ) -> Result<ValueType, Diagnostic> {
         let table_ty = self.present_expression(table)?;
         let held = match table_ty {
@@ -289,11 +522,13 @@ impl<M: Machine> Emitter<M> {
         match (merged, held) {
             (Some(merged), _) => {
                 self.store_slot(Reg::X0, slots);
+                let owner = self.emit_owner(Some(call));
                 self.call_table_function(
                     "klassicTableRemove",
                     &[
                         (slots, ValueType::Ptr),
                         (slots + 8, elem_value_type(merged)),
+                        (owner, ValueType::Int),
                     ],
                     key.span(),
                 )?;
@@ -413,9 +648,22 @@ impl<M: Machine> Emitter<M> {
                 self.asm.branch(label, BranchKind::Link);
                 ValueType::Ptr
             }
+            // Whether a tree node is that owner's.
+            ("__ownedBy", [node, owner]) => {
+                self.expression(node)?;
+                self.push_rooted(Reg::X0);
+                self.expression(owner)?;
+                self.asm.mov_reg(Reg::X1, Reg::X0);
+                self.pop_rooted(Reg::X0);
+                self.emit_owner_word(Reg::X1);
+                self.asm.ldr_imm(Reg::X0, Reg::X0, NODE_FIELDS as u32 * 8);
+                self.asm.cmp_reg(Reg::X0, Reg::X1);
+                self.asm.cset(Reg::X0, Cond::Eq);
+                ValueType::Bool
+            }
             // A copy of a tree node, or of an empty one for null, in which
-            // field `at` is `value`.
-            ("__withField", [node, at, value]) => {
+            // field `at` is `value`, for `owner`.
+            ("__withField", [node, at, value, owner]) => {
                 self.expression(node)?;
                 self.push_rooted(Reg::X0);
                 self.expression(at)?;
@@ -423,8 +671,18 @@ impl<M: Machine> Emitter<M> {
                 self.store_slot(Reg::X0, at);
                 self.expression(value)?;
                 self.push_rooted(Reg::X0);
-                self.emit_gc_alloc_object(NODE_FIELDS, BuiltinShape::PointerRecord);
+                self.expression(owner)?;
+                let owner = self.reserve_locals(8);
+                self.store_slot(Reg::X0, owner);
+                self.emit_gc_alloc_object(NODE_FIELDS + 1, BuiltinShape::PointerRecord);
                 self.asm.mov_reg(Reg::X3, Reg::X0);
+                let nobody = self.asm.new_label();
+                self.load_slot(Reg::X1, owner);
+                self.asm.branch(nobody, BranchKind::CompareZero(Reg::X1));
+                self.emit_owner_word(Reg::X1);
+                self.asm.str_imm(Reg::X1, Reg::X3, NODE_FIELDS as u32 * 8);
+                self.asm.publish_stores();
+                self.asm.bind(nobody);
                 self.pop_rooted(Reg::X2);
                 self.pop_rooted(Reg::X1);
                 self.load_slot(Reg::X4, at);
