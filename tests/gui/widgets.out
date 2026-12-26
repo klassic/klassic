@@ -36,7 +36,7 @@ picked 2
 -1
 Add more
 3
-Err(gui: a color is written "#RRGGBB", not "blue")
+Err(gui: a color is written "#RRGGBB" or is the name of a tone, not "blue")
 secret
 1
 size 2

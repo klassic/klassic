@@ -62,6 +62,7 @@ pub(crate) enum Counter {
     OldOnlyCollections,
     OldSparsePagesMovedMax,
     OldSparseFree,
+    OldRunBytes,
     OldReusedAllocations,
     OldPressureStarts,
     OldTop,
@@ -158,6 +159,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::OldOnlyCollections => super::sparse_old::OLD_ONLY_COLLECTIONS,
         Counter::OldSparsePagesMovedMax => super::sparse_old::PAGES_MOVED_MAX,
         Counter::OldSparseFree => super::sparse_old::FREE,
+        Counter::OldRunBytes => super::old_runs::BYTES,
         Counter::OldReusedAllocations => super::old_reuse::REUSED,
         Counter::OldPressureStarts => mark::OLD_PRESSURE_STARTS,
         Counter::OldTop => super::RT_OLD_TOP,
@@ -398,6 +400,22 @@ pub(crate) fn emit_unpublished_promotion_probe<E: PortableAsm>(
 pub(crate) fn emit_object_identity<E: PortableAsm>(a: &mut E) {
     a.load_ptr_disp32(R::V0, R::V0, super::identity::PAYLOAD_STATE);
     a.shr_reg_imm8(R::V0, super::identity::STATE_SHIFT);
+}
+
+/// V0 = Old payload pointer -> 1 if an object start is published there.
+pub(crate) fn emit_has_object_start<E: PortableAsm>(a: &mut E) {
+    // The barrier harness builds at the default geometry.
+    let g = &HeapGeometry::default();
+    let absent = a.create_text_label();
+    let done = a.create_text_label();
+    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.sub_reg_reg(R::V0, R::V1);
+    super::starts::require(a, g, R::V0, R::V6, R::V2, absent);
+    a.mov_imm64(R::V0, 1);
+    a.jmp_label(done);
+    a.bind_text_label(absent);
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(done);
 }
 
 /// V0 = Old payload pointer -> charge for its page during the current mark.

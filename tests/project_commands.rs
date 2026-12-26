@@ -835,7 +835,7 @@ fn a_variable_of_a_module_begins_at_its_declaration() {
     assert_eq!(project.run(&["check", "v.kl"]).0, Some(0));
     assert_eq!(
         messages(&project.run(&["early.kl"]).2),
-        "late:2:16: undefined variable `later`\n"
+        "late:2:16: undefined variable `later` -- it is made further down; a function can use it if it is written below it\n"
     );
 }
 
@@ -1120,6 +1120,62 @@ fn versions_of_packages_fit_together() {
     assert!(bad(&["add", "x", "--git", "../nowhere"]).starts_with("error: ../nowhere: "));
 }
 
+/// `--windowed` and `--icon`, or `klassic.toml`, make an application.
+#[test]
+fn applications_have_an_icon_and_no_console() {
+    let project = Project::new(
+        "application",
+        &[
+            (
+                "app/klassic.toml",
+                "[package]\nname = \"Hello\"\nmain = \"src/main.kl\"\nicon = \"a.png\"\n",
+            ),
+            ("app/src/main.kl", "println(1)\n"),
+            ("not.png", "no picture"),
+            ("a.kl", "println(1)\n"),
+        ],
+    );
+    let picture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/gui/checks.png");
+    fs::copy(picture, project.path().join("app/a.png")).expect("the icon should be copied");
+    let good = |directory: &str, args: &[&str]| {
+        let (status, _, stderr) = project.run_in(directory, args);
+        assert_eq!((status, stderr.as_str()), (Some(0), ""), "{args:?}");
+    };
+    let read = |path: &str| fs::read(project.path().join(path)).expect("it should be written");
+    // The subsystem of a PE file is 68 bytes into its optional header.
+    let subsystem = |program: &[u8]| {
+        let header = u32::from_le_bytes(program[0x3c..0x40].try_into().unwrap()) as usize;
+        program[header + 24 + 68]
+    };
+
+    let windows = ["--target", "x86_64-pc-windows-msvc", "build"];
+    good("app", &windows);
+    assert_eq!(subsystem(&read("app/build/Hello.exe")), 2);
+    good(
+        "",
+        &[&windows[..], &["--windowed", "a.kl", "-o", "w.exe"]].concat(),
+    );
+    good("", &[&windows[..], &["a.kl", "-o", "c.exe"]].concat());
+    assert_eq!(subsystem(&read("w.exe")), 2);
+    assert_eq!(subsystem(&read("c.exe")), 3);
+    assert!(read("app/build/Hello.exe").len() > read("w.exe").len());
+
+    good("app", &["--target", "aarch64-apple-darwin", "build"]);
+    let contents = "app/build/Hello.app/Contents";
+    let information = String::from_utf8(read(&format!("{contents}/Info.plist"))).unwrap();
+    assert!(
+        information.contains("<string>Hello</string>"),
+        "{information}"
+    );
+    assert!(read(&format!("{contents}/Resources/icon.icns")).starts_with(b"icns"));
+    assert!(!read(&format!("{contents}/MacOS/Hello")).is_empty());
+
+    let icon = ["--icon", "not.png", "a.kl", "-o", "n.exe"];
+    let (status, _, stderr) = project.run(&[&windows[..], &icon].concat());
+    assert_eq!(status, Some(1));
+    assert!(stderr.contains("the icon not.png"), "{stderr}");
+}
+
 /// `klassic new` makes projects that build, run and pass their tests.
 #[test]
 fn new_projects_work() {
@@ -1227,6 +1283,17 @@ fn check_can_fix() {
     );
 }
 
+/// `getOrElse` exists in several modules, but only one has it for an `Option`.
+#[test]
+fn a_method_is_imported_for_its_type() {
+    let program = "println(Some(1).getOrElse(0))\n";
+    let project = Project::new("fix-method", &[("a.kl", program)]);
+    let (status, stdout, stderr) = project.run(&["check", "--fix", "a.kl"]);
+    assert_eq!((status, stderr.as_str()), (Some(0), ""), "{stdout}");
+    let text = fs::read_to_string(project.path().join("a.kl")).expect("file");
+    assert_eq!(text, format!("import std.option\n{program}"));
+}
+
 #[test]
 fn names_change_in_every_file() {
     let project = Project::new(
@@ -1291,6 +1358,44 @@ fn names_of_other_languages_are_answered() {
             "`#{a}` stands for the value",
         ),
         ("def main() = println(1)", "end it with `main()`"),
+        ("println(\"ab\" * 3)", "`text.repeat(n)`"),
+        (
+            "println(base64(1))",
+            "there is `toBase64` of `std.encoding`",
+        ),
+        (
+            "println(JNum(1L))",
+            "undefined variable `JNum` -- `import std.json` brings one",
+        ),
+        ("println([1].first())", "did you mean `head`?"),
+        (
+            "println(%[\"a\": 1].has(\"a\"))",
+            "did you mean `containsKey`?",
+        ),
+        (
+            "println(Array#fromList([1]).take(1))",
+            "a list has it, `xs.toList().take(...)` with `import std.list`",
+        ),
+        (
+            "println(spawn(() => 1))",
+            "`task(() => ...)` of `std.concurrent`",
+        ),
+        (
+            "println(\"a b\".split(\"\\\\s+\"))",
+            "`regex(...).split(text)`",
+        ),
+        (
+            "println(\"ab\".replaceAll(\"[^a]\", \"\"))",
+            "for a pattern there is",
+        ),
+        (
+            "import std.list\n[1].zipWithIndex().map(((x, i)) => x)",
+            "a record is no tuple",
+        ),
+        (
+            "import std.decimal\nprintln(decimal(\"1\") * decimal(\"2\"))",
+            "it has methods for that",
+        ),
     ];
     let texts = cases.map(|(program, _)| format!("{record}{program}\n"));
     let names: Vec<String> = (0..cases.len())
@@ -1307,7 +1412,8 @@ fn names_of_other_languages_are_answered() {
         assert!(stderr.contains(part), "{program}: {stderr}");
     }
     // Shell variables are text, and a type parameter may have such a name.
-    let quiet = "def f<text>(x: text): text = x\nprintln(f(\"${HOME}\"))\n";
+    let quiet = "def f<text>(x: text): text = x\nprintln(f(\"${HOME}\"))\n\
+                 println(\"a.b[0]\".split(\".\"))\n";
     let project = Project::new("no-habits", &[("a.kl", quiet)]);
     let (status, _, stderr) = project.run(&["--deny-warnings", "check", "a.kl"]);
     assert_eq!((status, stderr.as_str()), (Some(0), ""));

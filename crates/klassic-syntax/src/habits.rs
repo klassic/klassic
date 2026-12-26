@@ -224,6 +224,10 @@ impl Error<'_> {
         self.signs()
             .or_else(|| self.words())
             .or_else(|| match (self.kind(-1), self.kind(0)) {
+                (TokenKind::RParen, TokenKind::LParen) if self.message == "expected `=`" => {
+                    here("a `def` has one list of parameters; one that answers a function is \
+                          `def add(x: Int) = (y: Int) => x + y`")
+                }
                 (_, TokenKind::Match) if self.message == "expected an expression" => {
                     here("the value stands in front: `x match { case ... => ... }`")
                 }
@@ -326,6 +330,9 @@ impl Error<'_> {
                     "a list with one more element in front is `[x] + xs`, a function of a module \
                      is `import std.list` and then its name",
                 );
+            }
+            if is(&Greater, &GreaterEqual) || is(&Less, &LessEqual) {
+                return found("write `x = x >> 1`");
             }
             if is(&Question, &Question) || is(&Question, &Colon) || is(&Question, &Dot) {
                 return found(
@@ -485,6 +492,12 @@ mod tests {
         ("println(a?.b)", "?.", "`if(x != null) x else other`"),
         ("mutable i = 0\ni++\ni", "++", "`i += 1`"),
         ("println(2 ** 3)", "**", "`pow(a, b)`"),
+        ("mutable x = 8\nx >>= 1", ">>=", "`x = x >> 1`"),
+        (
+            "def f(x: Int)(y: Int) = x",
+            "(",
+            "`def add(x: Int) = (y: Int) => x + y`",
+        ),
         ("println(1 <> 2)", "<>", "`a != b`"),
         ("val f = x => x", "x", "`(x) => ...`"),
         ("val f = |x| x", "|x|", "`(x) => x + 1`"),

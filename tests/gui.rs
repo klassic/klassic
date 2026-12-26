@@ -14,40 +14,49 @@ fn repository(path: &str) -> PathBuf {
 
 #[test]
 fn gui_programs_build_for_every_target() {
-    for target in [
-        "x86_64-unknown-linux-gnu",
-        "aarch64-unknown-linux-gnu",
-        "x86_64-pc-windows-msvc",
-        "aarch64-apple-darwin",
-    ] {
-        for source in [
-            "tests/gui/widgets.kl",
-            "examples/gui_counter.kl",
-            "examples/gui_notes.kl",
-            "examples/gui_gallery.kl",
-            "examples/gui_forms.kl",
-            "examples/gui_canvas.kl",
+    std::thread::scope(|threads| {
+        for target in [
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-pc-windows-msvc",
+            "aarch64-apple-darwin",
         ] {
-            let executable = std::env::temp_dir().join(format!(
-                "klassic-gui-{}-{target}-{}",
-                std::process::id(),
-                source.replace(['/', '.'], "-")
-            ));
-            let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
-                .args(["--target", target, "build"])
-                .arg(repository(source))
-                .arg("-o")
-                .arg(&executable)
-                .output()
-                .expect("klassic should run");
-            let _ = fs::remove_file(&executable);
-            assert!(
-                output.status.success(),
-                "{source} for {target}\n{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            threads.spawn(move || {
+                for source in [
+                    "tests/gui/widgets.kl",
+                    "tests/gui/forms.kl",
+                    "examples/gui_counter.kl",
+                    "examples/gui_notes.kl",
+                    "examples/gui_gallery.kl",
+                    "examples/gui_sketch.kl",
+                    "examples/gui_expenses.kl",
+                ] {
+                    build(source, target);
+                }
+            });
         }
-    }
+    });
+}
+
+fn build(source: &str, target: &str) {
+    let executable = std::env::temp_dir().join(format!(
+        "klassic-gui-{}-{target}-{}",
+        std::process::id(),
+        source.replace(['/', '.'], "-")
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+        .args(["--target", target, "build"])
+        .arg(repository(source))
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .expect("klassic should run");
+    let _ = fs::remove_file(&executable);
+    assert!(
+        output.status.success(),
+        "{source} for {target}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[cfg(any(
@@ -58,21 +67,23 @@ fn gui_programs_build_for_every_target() {
 #[test]
 #[cfg_attr(target_os = "linux", ignore = "needs GTK 3 and a display")]
 fn widgets_answer_the_same_on_every_system() {
-    let expected = fs::read_to_string(repository("tests/gui/widgets.out"))
-        .expect("fixture should have an expected output")
-        .replace("\r\n", "\n");
-    for flags in [&[][..], &["--gc-stress", "--gc-verify"]] {
-        let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
-            .args(flags)
-            .arg(repository("tests/gui/widgets.kl"))
-            .output()
-            .expect("klassic should run");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-            expected,
-            "{flags:?}\n{stderr}"
-        );
-        assert!(output.status.success(), "{flags:?}\n{stderr}");
+    for program in ["widgets", "forms"] {
+        let expected = fs::read_to_string(repository(&format!("tests/gui/{program}.out")))
+            .expect("fixture should have an expected output")
+            .replace("\r\n", "\n");
+        for flags in [&[][..], &["--gc-stress", "--gc-verify"]] {
+            let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+                .args(flags)
+                .arg(repository(&format!("tests/gui/{program}.kl")))
+                .output()
+                .expect("klassic should run");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+                expected,
+                "{program} {flags:?}\n{stderr}"
+            );
+            assert!(output.status.success(), "{program} {flags:?}\n{stderr}");
+        }
     }
 }

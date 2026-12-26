@@ -108,6 +108,10 @@ def klassicBuiltinParseIntOr(s: String, fallback: Int): Int =
 def klassicBuiltinParseDoubleOr(s: String, fallback: Double): Double =
   if (String#isDouble(s)) String#parseDouble(s) else fallback
 
+def klassicBuiltinIsInteger(s: String): Boolean = String#isInt(s)
+
+def klassicBuiltinIsDouble(s: String): Boolean = String#isDouble(s)
+
 def klassicBuiltinFormatNext(t: String, from: Int): Int = {
   val n = String#byteLength(t)
   mutable i = from
@@ -242,6 +246,19 @@ pub fn uses_math(text: &str) -> bool {
     words(text).any(|word| MATH.iter().any(|(name, _)| *name == word))
 }
 
+/// Whether `text` mentions a module of the standard library that calls one.
+pub fn imports_math(text: &str) -> bool {
+    let calls = |source: &str, name: &str| {
+        source.match_indices(name).any(|(at, _)| {
+            source[at + name.len()..].starts_with('(')
+                && !source[..at].ends_with(|c: char| c.is_alphanumeric() || "_.".contains(c))
+        })
+    };
+    klassic_runtime::STDLIB_MODULES.iter().any(|module| {
+        text.contains(module.path) && MATH.iter().any(|(name, _)| calls(module.source, name))
+    })
+}
+
 /// Whether `text` mentions `matches`.
 pub fn uses_matches(text: &str) -> bool {
     words(text).any(|word| word == "matches")
@@ -253,6 +270,9 @@ const LOWERED: &[(&str, &str)] = &[
     ("padEnd", "klassicBuiltinPadEnd"),
     ("String#parseIntOr", "klassicBuiltinParseIntOr"),
     ("String#parseDoubleOr", "klassicBuiltinParseDoubleOr"),
+    // These two exist as methods only.
+    ("isInteger", "klassicBuiltinIsInteger"),
+    ("isDouble", "klassicBuiltinIsDouble"),
     ("format", "klassicBuiltinFormat"),
     ("matches", "klassicBuiltinMatches"),
 ];
@@ -265,6 +285,8 @@ const METHODS: &[(&str, usize, &str)] = &[
     ("padEnd", 2, "padEnd"),
     ("parseIntOr", 1, "String#parseIntOr"),
     ("parseDoubleOr", 1, "String#parseDoubleOr"),
+    ("isInteger", 0, "isInteger"),
+    ("isDouble", 0, "isDouble"),
     ("matches", 1, "matches"),
 ];
 

@@ -6,10 +6,8 @@ import std.option.{some, none}
 // carries a failure payload. Inspect via postfix `match` or the
 // extension methods at the bottom of the file.
 
-enum Result<a, e> {
-  case Ok(value: a)
-  case Err(message: e)
-}
+// `enum Result<a, e>` itself lives in the prelude, like `Option`, so `Ok` and
+// `Err` need no import; this module has the functions and methods.
 
 def ok(value: 'a): Result<'a, 'e> = Ok(value)
 

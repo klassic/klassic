@@ -163,3 +163,16 @@ def part5(): Unit = {
   println(ok)
 }
 part5()
+def part6(): Unit = {
+  val a = Array#fromList(["b", "d"])
+  a.insertAt(0, "a")
+  a.insertAt(2, "c")
+  a.insertAt(4, "e")
+  println(a)
+  println(a.removeAt(1))
+  println(a.removeAt(3))
+  println(a)
+  a.clear()
+  println(a.isEmpty())
+}
+part6()

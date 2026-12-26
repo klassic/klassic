@@ -1,3 +1,4 @@
+pub mod application;
 pub mod gc_abi;
 #[cfg(test)]
 mod gc_atomic_tests;
@@ -13,6 +14,8 @@ mod gc_store_fast_tests;
 mod gc_test_program;
 #[cfg(test)]
 mod gc_windows_tests;
+
+pub mod icon;
 
 use klassic_span::collections::{HashMap, HashSet};
 use std::cell::RefCell;
@@ -626,6 +629,7 @@ mod gc_layout;
 mod gc_options;
 mod gc_shape;
 mod inspect;
+mod late_bindings;
 mod legacy_gc;
 mod lints;
 mod local_functions;
@@ -736,11 +740,9 @@ fn bundle(
     }
     // Builtins with no hand-emitted lowering, written in Klassic instead.
     bundled.push_str(builtin_helpers::HELPERS);
-    if builtin_helpers::uses_math(user_text)
-        || user_modules
-            .iter()
-            .any(|module| builtin_helpers::uses_math(&module.source))
-    {
+    let needs_math =
+        |text: &str| builtin_helpers::uses_math(text) || builtin_helpers::imports_math(text);
+    if needs_math(user_text) || user_modules.iter().any(|module| needs_math(&module.source)) {
         bundled.push_str(builtin_helpers::MATH_HELPERS);
     }
     if builtin_helpers::uses_matches(user_text)
@@ -1213,6 +1215,12 @@ fn compile_new_program(
     let mut checked = CheckedProgram::check_written(expr).map_err(|failed| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), failed.1)
     })?;
+    // What it cannot say in other words is left to the generator to refuse.
+    if let Some(shared) = late_bindings::share_late(checked.expr())
+        && let Ok(again) = CheckedProgram::check_written(shared)
+    {
+        checked = again;
+    }
     reachable::keep_reachable(&mut checked, prelude_offset);
     // Recursive generic functions get one monomorphic copy per concrete use;
     // the backends cannot expand them at each call site. The sized numeric
@@ -1407,7 +1415,7 @@ fn module_free_def_names(parsed: &Expr) -> Vec<String> {
 /// Every name that a selective `import` may say: functions, variables, types
 /// and their constructors, type classes and their methods. Extension methods
 /// have none. Used only to validate the members of `import a.{x}`.
-fn module_member_names(parsed: &Expr) -> Vec<String> {
+fn module_member_names(path: &str, parsed: &Expr) -> Vec<String> {
     fn collect(expr: &Expr, out: &mut Vec<String>) {
         match expr {
             Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } => out.push(name.clone()),
@@ -1432,7 +1440,19 @@ fn module_member_names(parsed: &Expr) -> Vec<String> {
     }
     let mut out = Vec::new();
     collect(parsed, &mut out);
+    out.extend(prelude_names_of(path).iter().map(|name| name.to_string()));
     out
+}
+
+/// The types and constructors that belong to a module of the library but are
+/// declared in the prelude. Naming them in an import or behind an alias works
+/// as for the names that the module declares itself.
+fn prelude_names_of(path: &str) -> &'static [&'static str] {
+    match path {
+        "std.option" => &["Option", "Some", "None"],
+        "std.result" => &["Result", "Ok", "Err"],
+        _ => &[],
+    }
 }
 
 /// What a name resolves to inside one rewrite scope (one user module, or
@@ -1517,6 +1537,11 @@ fn build_rename_scope(
             user_aliases.insert(alias.clone(), import.path.clone());
         }
         let is_public = |name: &&String| !hidden.contains(&format!("{}#{name}", import.path));
+        members.extend(
+            prelude_names_of(&import.path)
+                .iter()
+                .map(|name| (format!("{}#{name}", import.path), name.to_string())),
+        );
         members.extend(type_names.values_of(&import.path));
         qualified.extend(defs.iter().filter(is_public).map(|name| {
             (
@@ -2296,7 +2321,7 @@ fn inline_module_imports(
     // mangling keys off. Only inlined modules are checked.
     let module_members: HashMap<&str, Vec<String>> = parsed_by_path
         .iter()
-        .map(|(path, parsed)| (path.as_str(), module_member_names(parsed)))
+        .map(|(path, parsed)| (path.as_str(), module_member_names(path, parsed)))
         .collect();
     for import in main_imports.iter().chain(module_imports.values().flatten()) {
         let (Some(members), Some(exports)) =
