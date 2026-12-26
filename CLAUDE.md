@@ -378,7 +378,7 @@ When adding syntax or semantics:
   `std.zone`, `std.date`, `std.format`, `std.decimal`, `std.bigint`, `std.log`, `std.metrics`, `std.trace`, `std.compress`, `std.zstd`, `std.archive`, `std.image`, `std.concurrent` (tasks, locks, channels), `std.workers`, `std.parallel` (one part per operating system under `stdlib/std/parallel/`), `std.regex` (the builtin
   `matches` uses it as well), `std.gui`
   (shared parts and one backend per operating system under `stdlib/std/gui/`), `std.net` (likewise,
-  under `stdlib/std/net/`), `std.dns` (likewise), `std.http`, `std.websocket`, `std.web`, `std.url`, `std.tls` (likewise, under
+  under `stdlib/std/net/`), `std.dns` (likewise), `std.http`, `std.http2` (what `std.http` uses for servers), `std.websocket`, `std.web`, `std.url`, `std.tls` (likewise, under
   `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.uuid`,
   `std.password`, `std.jwt`, `std.postgres`, `std.mysql`,
   `std.sqlite`, `std.redis`, `std.mail`, `std.sorted`, `std.queue`.

@@ -597,6 +597,13 @@ extension (this: Connection) {
   // Whether there are bytes that have arrived here already.
   def holds(): Boolean = this.state[0] < this.state[1]
 
+  // How many bytes those are, and the one behind the first `i` of them, which stays there.
+  def held(): Int = this.state[1] - this.state[0]
+  def peek(i: Int): Int = {
+    if(i < 0 || i >= this.state[1] - this.state[0]) __fail("there is no byte #{i} yet")
+    netByte(this.buffer[0] + long(this.state[0] + i))
+  }
+
   // Take in what has arrived, without waiting for more, and behind what has not been
   // read yet; false if that is nothing. It holds up to about 40,000 bytes.
   def gather(): Boolean = netGather(this)

@@ -67,6 +67,8 @@ application on macOS.
   description, with `--help`. `std.web` has routes, forms, cookies, files from a
   directory and compressed answers for `std.http`; `std.url` takes addresses
   apart.
+- **Library:** `serve` and `serveTls` of `std.http` speak HTTP/2 with clients that ask
+  for it, as browsers do; `secureAs` of `std.tls` takes the `protocols` that may be spoken.
 - **Library:** `std.websocket`, for servers and clients; `takeOver` and `upgrade` in
   `std.http` for other protocols that begin as a request; `sha1` and `md5` in
   `std.hash` for protocols that ask for them.

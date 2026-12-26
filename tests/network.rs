@@ -577,6 +577,17 @@ fn https_server_answers_openssl() {
         assert!(answer.contains("hello /1"), "{answer}");
         assert!(answer.contains("hello /2"), "{answer}");
         assert!(!client(&["-tls1_2"]).contains("hello"));
+        // What is spoken is chosen while the encryption is agreed on.
+        for (offer, chosen) in [
+            ("x,http/1.1,h2", "ALPN protocol: h2"),
+            ("http/1.1", "ALPN protocol: http/1.1"),
+            ("x", "No ALPN negotiated"),
+        ] {
+            let mut offering = options.to_vec();
+            offering.extend(["-alpn", offer]);
+            let answer = client(&offering);
+            assert!(answer.contains(chosen), "{offer}: {answer}");
+        }
         for file in [certificate, secret] {
             let _ = fs::remove_file(file);
         }

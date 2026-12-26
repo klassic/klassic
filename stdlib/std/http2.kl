@@ -1,0 +1,788 @@
+module std.http2
+
+import std.bytes
+import std.concurrent.{lock}
+import std.net
+
+// HTTP/2 (RFC 9113) from the side of a server: many requests at once over one
+// connection. `serve` and `serveTls` of std.http speak it by themselves with clients
+// that ask for it, so a program needs nothing from here.
+
+// ---------- headers (RFC 7541) ------------------------------------------------------------------
+
+// The headers that both sides know, numbered from 1.
+private val hpackStatic: Array<(String, String)> = Array#fromList([
+  (":authority", ""), (":method", "GET"), (":method", "POST"), (":path", "/"),
+  (":path", "/index.html"), (":scheme", "http"), (":scheme", "https"), (":status", "200"),
+  (":status", "204"), (":status", "206"), (":status", "304"), (":status", "400"),
+  (":status", "404"), (":status", "500"), ("accept-charset", ""),
+  ("accept-encoding", "gzip, deflate"), ("accept-language", ""), ("accept-ranges", ""),
+  ("accept", ""), ("access-control-allow-origin", ""), ("age", ""), ("allow", ""),
+  ("authorization", ""), ("cache-control", ""), ("content-disposition", ""),
+  ("content-encoding", ""), ("content-language", ""), ("content-length", ""),
+  ("content-location", ""), ("content-range", ""), ("content-type", ""), ("cookie", ""),
+  ("date", ""), ("etag", ""), ("expect", ""), ("expires", ""), ("from", ""), ("host", ""),
+  ("if-match", ""), ("if-modified-since", ""), ("if-none-match", ""), ("if-range", ""),
+  ("if-unmodified-since", ""), ("last-modified", ""), ("link", ""), ("location", ""),
+  ("max-forwards", ""), ("proxy-authenticate", ""), ("proxy-authorization", ""), ("range", ""),
+  ("referer", ""), ("refresh", ""), ("retry-after", ""), ("server", ""), ("set-cookie", ""),
+  ("strict-transport-security", ""), ("transfer-encoding", ""), ("user-agent", ""), ("vary", ""),
+  ("via", ""), ("www-authenticate", "")
+])
+
+// The code of each byte, and of the end, which must not occur; and how many bits it has.
+private val hpackCodes: Array<Int> = Array#fromList([
+  8184, 8388568, 268435426, 268435427, 268435428, 268435429, 268435430, 268435431, 268435432, 16777194, 1073741820, 268435433, 268435434, 1073741821,
+  268435435, 268435436, 268435437, 268435438, 268435439, 268435440, 268435441, 268435442, 1073741822, 268435443, 268435444, 268435445, 268435446, 268435447,
+  268435448, 268435449, 268435450, 268435451, 20, 1016, 1017, 4090, 8185, 21, 248, 2042, 1018, 1019,
+  249, 2043, 250, 22, 23, 24, 0, 1, 2, 25, 26, 27, 28, 29,
+  30, 31, 92, 251, 32764, 32, 4091, 1020, 8186, 33, 93, 94, 95, 96,
+  97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110,
+  111, 112, 113, 114, 252, 115, 253, 8187, 524272, 8188, 16380, 34, 32765, 3,
+  35, 4, 36, 5, 37, 38, 39, 6, 116, 117, 40, 41, 42, 7,
+  43, 118, 44, 8, 9, 45, 119, 120, 121, 122, 123, 32766, 2044, 16381,
+  8189, 268435452, 1048550, 4194258, 1048551, 1048552, 4194259, 4194260, 4194261, 8388569, 4194262, 8388570, 8388571, 8388572,
+  8388573, 8388574, 16777195, 8388575, 16777196, 16777197, 4194263, 8388576, 16777198, 8388577, 8388578, 8388579, 8388580, 2097116,
+  4194264, 8388581, 4194265, 8388582, 8388583, 16777199, 4194266, 2097117, 1048553, 4194267, 4194268, 8388584, 8388585, 2097118,
+  8388586, 4194269, 4194270, 16777200, 2097119, 4194271, 8388587, 8388588, 2097120, 2097121, 4194272, 2097122, 8388589, 4194273,
+  8388590, 8388591, 1048554, 4194274, 4194275, 4194276, 8388592, 4194277, 4194278, 8388593, 67108832, 67108833, 1048555, 524273,
+  4194279, 8388594, 4194280, 33554412, 67108834, 67108835, 67108836, 134217694, 134217695, 67108837, 16777201, 33554413, 524274, 2097123,
+  67108838, 134217696, 134217697, 67108839, 134217698, 16777202, 2097124, 2097125, 67108840, 67108841, 268435453, 134217699, 134217700, 134217701,
+  1048556, 16777203, 1048557, 2097126, 4194281, 2097127, 2097128, 8388595, 4194282, 4194283, 33554414, 33554415, 16777204, 16777205,
+  67108842, 8388596, 67108843, 134217702, 67108844, 67108845, 134217703, 134217704, 134217705, 134217706, 134217707, 268435454, 134217708, 134217709,
+  134217710, 134217711, 134217712, 67108846, 1073741823
+])
+private val hpackLengths: Array<Int> = Array#fromList([
+  13, 23, 28, 28, 28, 28, 28, 28, 28, 24, 30, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28,
+  28, 28, 6, 10, 10, 12, 13, 6, 8, 11, 10, 10, 8, 11, 8, 6, 6, 6, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 7, 8,
+  15, 6, 12, 10, 13, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 7,
+  8, 13, 19, 13, 14, 6, 15, 5, 6, 5, 6, 5, 6, 6, 6, 5, 7, 7, 6, 6, 6, 5, 6, 7, 6, 5, 5, 6, 7, 7,
+  7, 7, 7, 15, 11, 14, 13, 28, 20, 22, 20, 20, 22, 22, 22, 23, 22, 23, 23, 23, 23, 23, 24, 23, 24, 24, 22, 23, 24, 23,
+  23, 23, 23, 21, 22, 23, 22, 23, 23, 24, 22, 21, 20, 22, 22, 23, 23, 21, 23, 22, 22, 24, 21, 22, 23, 23, 21, 21, 22, 21,
+  23, 22, 23, 23, 20, 22, 22, 22, 23, 22, 22, 23, 26, 26, 20, 19, 22, 23, 22, 25, 26, 26, 26, 27, 27, 26, 24, 25, 19, 21,
+  26, 27, 27, 26, 27, 24, 21, 21, 26, 26, 28, 27, 27, 27, 20, 24, 20, 21, 22, 21, 21, 23, 22, 22, 25, 25, 24, 24, 26, 23,
+  26, 27, 26, 26, 27, 27, 27, 27, 27, 28, 27, 27, 27, 27, 27, 26, 30
+])
+
+// The codes as a tree: at 2 * n + bit stands where to go from place n, or -1 minus the byte.
+private def hpackMakeTree(): Array<Int> = {
+  val tree: Array<Int> = Array#fromList([0, 0])
+  mutable symbol = 0
+  while(symbol < 257) {
+    mutable place = 0
+    mutable bit = hpackLengths[symbol] - 1
+    while(bit >= 0) {
+      val at = place * 2 + ((hpackCodes[symbol] >> bit) & 1)
+      if(bit == 0) tree[at] = -1 - symbol
+      else {
+        if(tree[at] == 0) {
+          tree[at] = tree.size() / 2
+          tree.push(0)
+          tree.push(0)
+        }
+        place = tree[at]
+      }
+      bit -= 1
+    }
+    symbol += 1
+  }
+  tree
+}
+private val hpackTree: Array<Int> = hpackMakeTree()
+
+// The headers that were sent before and can be named by a number. The newest is the last of
+// `entries`; the first `state[0]` are gone. `state` holds further how many bytes they count
+// as, how many they may, and how many they may at most.
+record HpackTable { entries: Array<(String, String)>; state: Array<Int> }
+
+def hpackTable(): #HpackTable = #HpackTable(Array#empty(), Array#fromList([0, 0, 4096, 4096]))
+
+private def hpackFail(what: String): 'a = __fail("the headers of a message are damaged: " + what)
+
+private def hpackShrink(table: #HpackTable, most: Int): Unit = {
+  while(table.state[1] > most) {
+    val (name, value) = table.entries[table.state[0]]
+    table.entries[table.state[0]] = ("", "")
+    table.state[0] = table.state[0] + 1
+    table.state[1] = table.state[1] - String#byteLength(name) - String#byteLength(value) - 32
+  }
+  // Now and then, the places of those that are gone are used again.
+  val gone = table.state[0]
+  if(gone > 64 && gone * 2 > table.entries.size()) {
+    val left = table.entries.size() - gone
+    mutable i = 0
+    while(i < left) {
+      table.entries[i] = table.entries[gone + i]
+      i += 1
+    }
+    while(table.entries.size() > left) table.entries.pop()
+    table.state[0] = 0
+  }
+}
+
+private def hpackAdd(table: #HpackTable, entry: (String, String)): Unit = {
+  val (name, value) = entry
+  val size = String#byteLength(name) + String#byteLength(value) + 32
+  hpackShrink(table, if(size > table.state[2]) 0 else table.state[2] - size)
+  if(size <= table.state[2]) {
+    table.entries.push(entry)
+    table.state[1] = table.state[1] + size
+  }
+}
+
+private def hpackEntry(table: #HpackTable, number: Int): (String, String) = {
+  if(number < 1) hpackFail("a number stands for nothing")
+  if(number <= 61) return hpackStatic[number - 1]
+  val at = table.entries.size() - (number - 61)
+  if(at < table.state[0]) hpackFail("a number stands for nothing")
+  table.entries[at]
+}
+
+// A number that begins with the lowest `bits` bits of the byte at `at[0]`.
+private def hpackNumber(bytes: Array<Byte>, at: Array<Int>, bits: Int): Int = {
+  if(at[0] >= bytes.size()) hpackFail("they end too early")
+  val most = (1 << bits) - 1
+  mutable value = int(bytes[at[0]]) & most
+  at[0] = at[0] + 1
+  if(value < most) return value
+  mutable shift = 0
+  mutable goesOn = true
+  while(goesOn) {
+    if(at[0] >= bytes.size() || shift > 21) hpackFail("a number has no end")
+    val byte = int(bytes[at[0]])
+    at[0] = at[0] + 1
+    value += (byte & 127) << shift
+    goesOn = byte > 127
+    shift += 7
+  }
+  value
+}
+
+private def hpackText(bytes: Array<Byte>, at: Array<Int>): String = {
+  val isCoded = at[0] < bytes.size() && bytes[at[0]] >= 128BY
+  val count = hpackNumber(bytes, at, 7)
+  if(count > bytes.size() - at[0]) hpackFail("they end too early")
+  val from = at[0]
+  at[0] = from + count
+  if(!isCoded) return rawText(bytes.slice(from, from + count))
+  val out: Array<Byte> = Array#empty()
+  mutable place = 0
+  // How many bits there were since the last byte, and whether all were ones.
+  mutable since = 0
+  mutable ones = true
+  mutable i = from
+  while(i < from + count) {
+    val byte = int(bytes[i])
+    mutable bit = 7
+    while(bit >= 0) {
+      val one = (byte >> bit) & 1
+      val next = hpackTree[place * 2 + one]
+      since += 1
+      if(one == 0) ones = false
+      if(next < 0) {
+        if(next == -257) hpackFail("a text goes on behind its end")
+        out.push(uint8(-1 - next))
+        place = 0
+        since = 0
+        ones = true
+      } else place = next
+      bit -= 1
+    }
+    i += 1
+  }
+  if(since > 7 || !ones) hpackFail("a text ends within a character")
+  rawText(out)
+}
+
+// The headers that `bytes` stand for, in their order. For more than `most` bytes of them, each
+// header counted as 32 more than its texts, the answer is null.
+def hpackRead(table: #HpackTable, bytes: Array<Byte>, most: Int): List<(String, String)>? = {
+  val found: Array<(String, String)> = Array#empty()
+  val at = Array#new(1, 0)
+  mutable total = 0
+  while(at[0] < bytes.size()) {
+    val first = int(bytes[at[0]])
+    if(first >= 32 && first < 64) {
+      if(total > 0) hpackFail("the table changes its size too late")
+      val size = hpackNumber(bytes, at, 5)
+      if(size > table.state[3]) hpackFail("the table is too large")
+      table.state[2] = size
+      hpackShrink(table, size)
+    } else {
+      val entry = if(first >= 128) hpackEntry(table, hpackNumber(bytes, at, 7))
+        else {
+          val number = hpackNumber(bytes, at, if(first >= 64) 6 else 4)
+          val name = if(number == 0) hpackText(bytes, at) else hpackEntry(table, number)._1
+          val made = (name, hpackText(bytes, at))
+          if(first >= 64) hpackAdd(table, made)
+          made
+        }
+      // All are read, since the table depends on them, but not kept.
+      if(total <= most) {
+        total += String#byteLength(entry._1) + String#byteLength(entry._2) + 32
+        found.push(entry)
+      }
+    }
+  }
+  if(total > most) null else found.toList()
+}
+
+private def hpackPutNumber(out: Array<Byte>, first: Int, bits: Int, value: Int): Unit = {
+  val most = (1 << bits) - 1
+  if(value < most) out.push(uint8(first | value))
+  else {
+    out.push(uint8(first | most))
+    mutable rest = value - most
+    while(rest > 127) {
+      out.push(uint8((rest & 127) | 128))
+      rest = rest >> 7
+    }
+    out.push(uint8(rest))
+  }
+}
+
+private def hpackPutText(out: Array<Byte>, text: String): Unit = {
+  val bytes = bytesOf(text)
+  mutable bits = 0L
+  foreach(byte in bytes) bits += long(hpackLengths[int(byte)])
+  val size = int((bits + 7L) / 8L)
+  if(size >= bytes.size()) {
+    hpackPutNumber(out, 0, 7, bytes.size())
+    out.addAll(bytes)
+  } else {
+    hpackPutNumber(out, 128, 7, size)
+    mutable held = 0L
+    mutable count = 0
+    foreach(byte in bytes) {
+      held = (held << hpackLengths[int(byte)]) | long(hpackCodes[int(byte)])
+      count += hpackLengths[int(byte)]
+      while(count >= 8) {
+        count -= 8
+        out.push(uint8((held >> count) & 255L))
+      }
+      held = held & ((1L << count) - 1L)
+    }
+    // Ones fill the last byte.
+    if(count > 0) out.push(uint8((held << (8 - count)) | ((1L << (8 - count)) - 1L)))
+  }
+}
+
+private def hpackMakeNumbers(): Map<String, Int> = {
+  mutable numbers: Map<String, Int> = %[]
+  mutable i = 61
+  while(i > 0) {
+    val (name, value) = hpackStatic[i - 1]
+    numbers = Map#put(Map#put(numbers, name + "\n" + value, i), name, i)
+    i -= 1
+  }
+  numbers
+}
+private val hpackNumbers: Map<String, Int> = hpackMakeNumbers()
+
+// `headers` as bytes. Nothing is kept for later ones, which the first byte says.
+def hpackWrite(headers: List<(String, String)>): Array<Byte> = {
+  val out = Array#fromList([32BY])
+  foreach((name, value) in headers) {
+    val whole = hpackNumbers.getOrElse(name + "\n" + value, 0)
+    if(whole > 0) hpackPutNumber(out, 128, 7, whole)
+    else {
+      val number = hpackNumbers.getOrElse(name, 0)
+      hpackPutNumber(out, 0, 4, number)
+      if(number == 0) hpackPutText(out, name)
+      hpackPutText(out, value)
+    }
+  }
+  out
+}
+
+// ---------- the connection -----------------------------------------------------------------------
+
+// A request with its answer. `phase[0]` is 0 while the request arrives, 1 while it is answered,
+// 2 while the answer is sent; `phase[1]` is 1 once the rest of the request is of no use. `size`
+// holds how long the body is to be, or -1, how long it is so far, and how much of the answer has
+// been sent. `window` holds how much more the client takes, and how much has arrived that it has
+// not been told of.
+record Http2Stream {
+  id: Int
+  headers: List<(String, String)>
+  phase: Array<Int>
+  size: Array<Long>
+  window: Array<Long>
+  parts: Array<String>
+  answer: Array<String>
+}
+
+// A connection. `state` holds the largest number of a request so far, how many requests are
+// not done, the number of the request whose headers go on, or 0, the flags they began with,
+// how long a part of an answer may be, 1 once the connection is over, 1 once the client has said
+// its settings, and 1 once nothing more is read. `window` holds how much more the client takes,
+// how much of a new answer, how much has arrived that it has not been told of, and how many
+// bytes of bodies are held.
+record Http2 {
+  connection: #Connection
+  guard: #Lock
+  table: #HpackTable
+  streams: Array<Map<Int, #Http2Stream>>
+  held: Array<Byte>
+  state: Array<Int>
+  window: Array<Long>
+  most: Int
+}
+
+// A request that is complete.
+record Http2Request { id: Int; headers: List<(String, String)>; body: String }
+
+private val http2MostRequests: Int = 128
+private val http2MostHeaders: Int = 65536
+// How much of a body, and of all together, may be on its way.
+private val http2Window: Int = 1048576
+
+// `most` is how many bytes a body may have.
+def http2(c: #Connection, most: Int): #Http2 =
+  #Http2(c, lock(), hpackTable(), Array#new(1, %[]), Array#empty(), Array#fromList([0, 0, 0, 0, 16384, 0, 0, 0]), Array#fromList([65535L, 65535L, 0L, 0L]), most)
+
+private def http2Put(out: Array<Byte>, value: Long, count: Int): Unit = {
+  mutable i = count - 1
+  while(i >= 0) {
+    out.push(uint8((value >> (8 * i)) & 255L))
+    i -= 1
+  }
+}
+
+private def http2Head(length: Int, kind: Int, flags: Int, id: Int): String = {
+  val out: Array<Byte> = Array#empty()
+  http2Put(out, long(length), 3)
+  http2Put(out, long(kind), 1)
+  http2Put(out, long(flags), 1)
+  http2Put(out, long(id), 4)
+  rawText(out)
+}
+
+private def http2Frame(kind: Int, flags: Int, id: Int, body: Array<Byte>): String = http2Head(body.size(), kind, flags, id) + rawText(body)
+
+private def http2Four(value: Long): Array<Byte> = {
+  val out: Array<Byte> = Array#empty()
+  http2Put(out, value, 4)
+  out
+}
+
+// Under the guard: send something, unless the connection is over.
+private def http2Send(h: #Http2, text: String): Unit = if(h.state[5] == 0) h.connection.write(text)
+
+// The first thing to say: how many requests at once, how much of a body, and how long all
+// headers may be.
+def http2Greet(h: #Http2): Unit = h.guard.hold(() => {
+  val settings: Array<Byte> = Array#empty()
+  foreach((name, value) in [(3, http2MostRequests), (4, http2Window), (6, http2MostHeaders)]) {
+    http2Put(settings, long(name), 2)
+    http2Put(settings, long(value), 4)
+  }
+  http2Send(h, http2Frame(4, 0, 0, settings) + http2Frame(8, 0, 0, http2Four(long(http2Window - 65535))))
+})
+
+// Why a request or a connection ends.
+private val http2Protocol: Int = 1
+private val http2FlowControl: Int = 3
+private val http2Closed: Int = 5
+private val http2Size: Int = 6
+private val http2Refused: Int = 7
+private val http2Compression: Int = 9
+private val http2Calm: Int = 11
+
+// Tell the client why the connection ends, and neither read nor write any more.
+private def http2End(h: #Http2, code: Int): Unit = h.guard.hold(() => {
+  if(h.state[5] == 0) {
+    val body = http2Four(long(h.state[0]))
+    http2Put(body, long(code), 4)
+    val message = __attempt(() => http2Send(h, http2Frame(7, 0, 0, body)))
+    h.state[5] = 1
+    h.streams[0] = %[]
+    if(message != "") __fail(message)
+  }
+})
+
+def http2IsOver(h: #Http2): Boolean = h.state[5] == 1
+
+// Close the connection, telling the client first unless that is done.
+def http2Close(h: #Http2): Unit = {
+  val told = __attempt(() => http2End(h, 0))
+  h.guard.hold(() => h.connection.close())
+  if(told != "") __fail(told)
+}
+
+// Under the guard: tell the client that a request comes to nothing.
+private def http2Reset(h: #Http2, id: Int, code: Int): Unit = {
+  http2Send(h, http2Frame(3, 0, id, http2Four(long(code))))
+  http2Forget(h, id)
+}
+
+// Under the guard: drop a request. One that is being answered counts until it is.
+private def http2Forget(h: #Http2, id: Int): Unit = {
+  val s = h.streams[0].get(id)
+  if(s != null) {
+    h.streams[0] = Map#remove(h.streams[0], id)
+    h.window[3] = h.window[3] - s.size[1]
+    if(s.phase[0] != 1) h.state[1] = h.state[1] - 1
+  }
+}
+
+// Under the guard: send as much of the answers as the client takes.
+private def http2Pump(h: #Http2): Unit = {
+  mutable goesOn = true
+  while(goesOn) {
+    goesOn = false
+    // In turn, so that a long answer does not hold up a short one.
+    foreach((id, s) in h.streams[0]) if(s.phase[0] == 2) {
+      val left = long(String#byteLength(s.answer[0])) - s.size[2]
+      mutable count = if(left > long(h.state[4])) long(h.state[4]) else left
+      if(count > s.window[0]) count = s.window[0]
+      if(count > h.window[0]) count = h.window[0]
+      if(count > 0L) {
+        val from = int(s.size[2])
+        val isLast = count == left
+        http2Send(h, http2Head(int(count), 0, if(isLast) 1 else 0, id) + netTextOf(s.answer[0], from, from + int(count)))
+        s.size[2] = s.size[2] + count
+        s.window[0] = s.window[0] - count
+        h.window[0] = h.window[0] - count
+        if(isLast) http2Forget(h, id) else goesOn = true
+      }
+    }
+  }
+}
+
+// Answer request `id`. The names of `headers` are in lower case.
+def http2Answer(h: #Http2, id: Int, status: Int, headers: List<(String, String)>, body: String): Unit = h.guard.hold(() => {
+  val s = h.streams[0].get(id)
+  if(s == null) h.state[1] = h.state[1] - 1
+  else {
+    val packed = hpackWrite(cons((":status", "#{status}"))(headers))
+    val size = String#byteLength(body)
+    val out: Array<String> = Array#empty()
+    mutable from = 0
+    while(from < packed.size()) {
+      val end = if(packed.size() - from > 16384) from + 16384 else packed.size()
+      val flags = (if(end == packed.size()) 4 else 0) + (if(size == 0 && from == 0) 1 else 0)
+      out.push(http2Frame(if(from == 0) 1 else 9, flags, id, packed.slice(from, end)))
+      from = end
+    }
+    s.phase[0] = 2
+    s.answer[0] = body
+    // A short answer goes with its headers.
+    val isShort = size > 0 && size <= h.state[4] && long(size) <= s.window[0] && long(size) <= h.window[0]
+    if(isShort) {
+      out.push(http2Head(size, 0, 1, id) + body)
+      h.window[0] = h.window[0] - long(size)
+    }
+    http2Send(h, join(out.toList(), ""))
+    if(isShort || size == 0) http2Forget(h, id) else http2Pump(h)
+  }
+})
+
+// Whether a field may stand in a request.
+private def http2IsField(name: String, value: String): Boolean = {
+  mutable i = 0
+  while(i < String#byteLength(value)) {
+    val byte = String#byteAt(value, i)
+    if(byte == 0 || byte == 10 || byte == 13) return false
+    i += 1
+  }
+  i = 0
+  while(i < String#byteLength(name)) {
+    val byte = String#byteAt(name, i)
+    // Letters in lower case, digits, and !#$%&'*+-.^_`|~
+    val fits = byte >= 94 && byte <= 122 || byte >= 48 && byte <= 57 || byte == 45 || byte == 46 || byte == 33 ||
+      byte >= 35 && byte <= 39 || byte == 42 || byte == 43 || byte == 124 || byte == 126 || (byte == 58 && i == 0)
+    if(!fits) return false
+    i += 1
+  }
+  i > 0
+}
+
+// How long the body of a request is to be, -1 if it does not say, or -2 if it is no request.
+private def http2Judge(headers: List<(String, String)>): Long = {
+  mutable length = -1L
+  mutable isStart = true
+  mutable method = 0
+  mutable scheme = 0
+  mutable path = 0
+  mutable host = 0
+  foreach((name, value) in headers) {
+    if(!http2IsField(name, value)) return -2L
+    if(startsWith(name, ":")) {
+      if(!isStart) return -2L
+      if(name == ":method" && value != "") method += 1
+      else if(name == ":scheme") scheme += 1
+      else if(name == ":authority") host += 1
+      else if(name == ":path" && (startsWith(value, "/") || value == "*")) path += 1
+      else return -2L
+    } else {
+      isStart = false
+      if(name == "connection" || name == "keep-alive" || name == "proxy-connection" || name == "transfer-encoding" || name == "upgrade") return -2L
+      if(name == "te" && value != "trailers") return -2L
+      if(name == "content-length") {
+        if(!String#isLong(value) || startsWith(value, "-") || startsWith(value, "+")) return -2L
+        if(length >= 0L && length != String#parseLong(value)) return -2L
+        length = String#parseLong(value)
+      }
+    }
+  }
+  if(method != 1 || scheme != 1 || path != 1 || host > 1) -2L else length
+}
+
+// ---------- what arrives -------------------------------------------------------------------------
+
+private def http2Number(bytes: Array<Byte>, at: Int): Long =
+  (long(bytes[at]) << 24) | (long(bytes[at + 1]) << 16) | (long(bytes[at + 2]) << 8) | long(bytes[at + 3])
+
+// What a frame holds, without what fills it up and without what it says about the order of
+// answers, or null if those are longer than it is.
+private def http2Inside(body: Array<Byte>, flags: Int, hasOrder: Boolean): Array<Byte>? = {
+  val hasFill = (flags & 8) != 0
+  val from = (if(hasFill) 1 else 0) + (if(hasOrder) 5 else 0)
+  if(body.size() < from) return null
+  val fill = if(hasFill) int(body[0]) else 0
+  if(fill > body.size() - from) null else body.slice(from, body.size() - fill)
+}
+
+// All headers of request `id` are there. The answer is 0, or why the connection has to end.
+private def http2Begin(h: #Http2, id: Int, ready: Array<#Http2Request>): Int = {
+  val bytes = h.held.slice(0, h.held.size())
+  while(h.held.size() > 0) h.held.pop()
+  h.state[2] = 0
+  val isAll = (h.state[3] & 1) != 0
+  val box: Array<List<(String, String)>?> = Array#new(1, null)
+  if(__attempt(() => { box[0] = hpackRead(h.table, bytes, http2MostHeaders) }) != "") return http2Compression
+  val headers = box[0]
+  val old = h.streams[0].get(id)
+  if(old != null) {
+    // What follows a body has to end the request, and is not kept.
+    if(old.phase[0] != 0) http2Reset(h, id, http2Closed)
+    else if(!isAll || headers == null || http2HasPseudo(headers)) http2Reset(h, id, http2Protocol)
+    else http2Complete(h, old, ready)
+    return 0
+  }
+  if(id <= h.state[0]) return http2Closed
+  h.state[0] = id
+  if(h.state[1] >= http2MostRequests) {
+    http2Reset(h, id, http2Refused)
+    return 0
+  }
+  val length = if(headers == null) -1L else http2Judge(headers)
+  if(length == -2L || isAll && length > 0L) {
+    http2Reset(h, id, http2Protocol)
+    return 0
+  }
+  val s = #Http2Stream(id, if(headers == null) [] else headers, Array#new(2, 0), Array#fromList([length, 0L, 0L]), Array#fromList([h.window[1], 0L]), Array#empty(), Array#new(1, ""))
+  h.streams[0] = Map#put(h.streams[0], id, s)
+  h.state[1] = h.state[1] + 1
+  if(headers == null) http2Refuse(s, 431, ready)
+  else if(length > long(h.most)) http2Refuse(s, 413, ready)
+  else if(isAll) http2Complete(h, s, ready)
+  0
+}
+
+private def http2HasPseudo(headers: List<(String, String)>): Boolean = {
+  foreach((name, _) in headers) if(startsWith(name, ":")) return true
+  false
+}
+
+// The request has no use for what else the client sends of it.
+private def http2Refuse(s: #Http2Stream, status: Int, ready: Array<#Http2Request>): Unit = {
+  s.phase[0] = 1
+  s.phase[1] = 1
+  ready.push(#Http2Request(s.id, [(":status", "#{status}")], ""))
+}
+
+private def http2Complete(h: #Http2, s: #Http2Stream, ready: Array<#Http2Request>): Unit =
+  if(s.size[0] >= 0L && s.size[0] != s.size[1]) http2Reset(h, s.id, http2Protocol)
+  else {
+    s.phase[0] = 1
+    ready.push(#Http2Request(s.id, s.headers, join(s.parts.toList(), "")))
+  }
+
+private def http2Data(h: #Http2, id: Int, flags: Int, body: Array<Byte>, ready: Array<#Http2Request>): Int = {
+  if(id > h.state[0]) return http2Protocol
+  val inside = http2Inside(body, flags, false)
+  if(inside == null) return http2Protocol
+  val size = long(body.size())
+  h.window[2] = h.window[2] + size
+  if(h.window[2] > long(http2Window)) return http2FlowControl
+  if(h.window[2] > long(http2Window / 2)) {
+    http2Send(h, http2Frame(8, 0, 0, http2Four(h.window[2])))
+    h.window[2] = 0L
+  }
+  val s = h.streams[0].get(id)
+  if(s == null || s.phase[0] != 0) {
+    if(s == null || s.phase[1] == 0) http2Reset(h, id, http2Closed)
+    return 0
+  }
+  val more = long(inside.size())
+  s.window[1] = s.window[1] + size
+  if(s.window[1] > long(http2Window)) {
+    http2Reset(h, id, http2FlowControl)
+    return 0
+  }
+  if(s.size[1] + more > long(h.most)) {
+    http2Refuse(s, 413, ready)
+    return 0
+  }
+  // All bodies that are not complete take room together.
+  if(h.window[3] + more > long(h.most) * 4L) {
+    http2Reset(h, id, http2Calm)
+    return 0
+  }
+  s.size[1] = s.size[1] + more
+  h.window[3] = h.window[3] + more
+  if(more > 0L) s.parts.push(rawText(inside))
+  if((flags & 1) != 0) http2Complete(h, s, ready)
+  else if(s.window[1] > long(http2Window / 2)) {
+    http2Send(h, http2Frame(8, 0, id, http2Four(s.window[1])))
+    s.window[1] = 0L
+  }
+  0
+}
+
+private def http2Settings(h: #Http2, flags: Int, body: Array<Byte>): Int = {
+  if((flags & 1) != 0) return (if(body.size() == 0) 0 else http2Size)
+  if(body.size() % 6 != 0) return http2Size
+  mutable at = 0
+  while(at < body.size()) {
+    val name = int(body[at]) * 256 + int(body[at + 1])
+    val value = http2Number(body, at + 2)
+    if(name == 2 && value > 1L) return http2Protocol
+    if(name == 5) {
+      if(value < 16384L || value > 16777215L) return http2Protocol
+      h.state[4] = if(value > 65536L) 65536 else int(value)
+    }
+    if(name == 4) {
+      if(value > 2147483647L) return http2FlowControl
+      foreach((_, s) in h.streams[0]) {
+        s.window[0] = s.window[0] + value - h.window[1]
+        if(s.window[0] > 2147483647L) return http2FlowControl
+      }
+      h.window[1] = value
+    }
+    at += 6
+  }
+  http2Send(h, http2Head(0, 4, 1, 0))
+  http2Pump(h)
+  0
+}
+
+private def http2More(h: #Http2, id: Int, body: Array<Byte>): Int = {
+  if(body.size() != 4) return http2Size
+  val more = http2Number(body, 0) & 2147483647L
+  if(id > h.state[0]) return http2Protocol
+  if(id == 0) {
+    if(more == 0L) return http2Protocol
+    if(h.window[0] + more > 2147483647L) return http2FlowControl
+    h.window[0] = h.window[0] + more
+    http2Pump(h)
+    return 0
+  }
+  val s = h.streams[0].get(id)
+  if(s != null) {
+    if(more == 0L) http2Reset(h, id, http2Protocol)
+    else if(s.window[0] + more > 2147483647L) http2Reset(h, id, http2FlowControl)
+    else {
+      s.window[0] = s.window[0] + more
+      http2Pump(h)
+    }
+  }
+  0
+}
+
+// Under the guard: do what a frame says. Requests that are complete go to `ready`. The answer is
+// 0, or why the connection has to end.
+private def http2Do(h: #Http2, kind: Int, flags: Int, id: Int, body: Array<Byte>, ready: Array<#Http2Request>): Int = {
+  if(h.state[5] == 1) return 0
+  // Headers that go on let nothing in between.
+  if(h.state[2] != 0 && (kind != 9 || id != h.state[2])) return http2Protocol
+  // The first thing to say are the settings.
+  if(h.state[6] == 0 && (kind != 4 || (flags & 1) != 0)) return http2Protocol
+  val isForAll = kind == 4 || kind == 6 || kind == 7
+  val isForOne = kind < 4 || kind == 9
+  if(isForAll && id != 0 || isForOne && id == 0 || isForOne && kind != 2 && id % 2 == 0) return http2Protocol
+  if(kind == 0) http2Data(h, id, flags, body, ready)
+  else if(kind == 1) {
+    val hasOrder = (flags & 32) != 0
+    val inside = http2Inside(body, flags, hasOrder)
+    if(inside == null) return http2Protocol
+    h.held.addAll(inside)
+    h.state[2] = id
+    h.state[3] = flags
+    if((flags & 4) != 0) http2Begin(h, id, ready) else 0
+  } else if(kind == 9) {
+    if(h.state[2] == 0) return http2Protocol
+    if(h.held.size() + body.size() > http2MostHeaders * 2 || body.size() == 0 && (flags & 4) == 0) return http2Calm
+    h.held.addAll(body)
+    if((flags & 4) != 0) http2Begin(h, id, ready) else 0
+  } else if(kind == 2) {
+    // The order of answers that a client wishes for: nobody uses it any more.
+    if(body.size() != 5) http2Reset(h, id, http2Size)
+    0
+  } else if(kind == 3) {
+    if(body.size() != 4) return http2Size
+    if(id > h.state[0]) return http2Protocol
+    http2Forget(h, id)
+    0
+  } else if(kind == 4) {
+    h.state[6] = 1
+    http2Settings(h, flags, body)
+  } else if(kind == 5) http2Protocol
+  else if(kind == 6) {
+    if(body.size() != 8) return http2Size
+    if((flags & 1) == 0) http2Send(h, http2Frame(6, 1, 0, body))
+    0
+  } else if(kind == 7) (if(body.size() < 8) http2Size else 0)
+  else if(kind == 8) http2More(h, id, body)
+  else 0
+}
+
+// Do what has arrived, without waiting for more. The answer is the requests that are complete.
+def http2Read(h: #Http2): List<#Http2Request> = {
+  val c = h.connection
+  val ready: Array<#Http2Request> = Array#empty()
+  mutable goesOn = true
+  while(goesOn && h.state[5] == 0) {
+    val length = if(c.held() < 9) 0 else c.peek(0) * 65536 + c.peek(1) * 256 + c.peek(2)
+    if(length > 16384) http2End(h, http2Size)
+    else if(c.held() >= 9 && c.held() >= 9 + length) {
+      val head = c.readBytes(9)
+      val body = c.readBytes(length)
+      val id = int(http2Number(head, 5) & 2147483647L)
+      val code = h.guard.hold(() => http2Do(h, int(head[3]), int(head[4]), id, body, ready))
+      if(code != 0) http2End(h, code)
+    }
+    // What is complete does not wait for what may come yet.
+    else goesOn = ready.size() == 0 && c.gather()
+  }
+  ready.toList()
+}
+
+// Whether the client still wants the answer of request `id`. If not, that is the end of it.
+def http2Wants(h: #Http2, id: Int): Boolean = h.guard.hold(() => {
+  val isWanted = Map#containsKey(h.streams[0], id)
+  if(!isWanted) h.state[1] = h.state[1] - 1
+  isWanted
+})
+
+// Whether a request is being answered.
+def http2Works(h: #Http2): Boolean = h.guard.hold(() => {
+  mutable works = false
+  foreach((_, s) in h.streams[0]) if(s.phase[0] == 1) works = true
+  works
+})
+
+// Nothing more is read: what is not complete, or waits for the client to take it, is dropped, and
+// the connection ends with the last answer.
+def http2Leave(h: #Http2): Unit = {
+  h.guard.hold(() => {
+    h.state[7] = 1
+    foreach((id, s) in h.streams[0]) if(s.phase[0] != 1) http2Forget(h, id)
+  })
+  if(!http2Works(h)) http2Close(h)
+}
+
+// Whether `http2Leave` was called.
+def http2IsLeft(h: #Http2): Boolean = h.state[7] == 1

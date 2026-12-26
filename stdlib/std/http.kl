@@ -3,13 +3,14 @@ module std.http
 import std.bytes.{bytesOf, rawText}
 import std.compress.{gunzip, isGzip}
 import std.concurrent.{lock}
+import std.http2
 import std.net.{connect, listen, netRaiseLimit}
 import std.result.{attempt}
 import std.time.{millisOf, nowMillis}
 import std.workers.{workers}
 import std.tls.{connectTls, secureAs}
 
-// HTTP/1.1, as a client and as a server.
+// HTTP/1.1, as a client and as a server; a server speaks HTTP/2 as well.
 // Both speak `https` as well, by std.tls.
 //
 // A body is a `String` that holds the bytes as they are: UTF-8 text can be
@@ -791,6 +792,140 @@ private def httpEnd(c: #Connection): Unit = {
   ()
 }
 
+// ---------- HTTP/2 --------------------------------------------------------------
+
+// What a client that speaks HTTP/2 says first.
+private val httpTwoStart: String = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+// What belongs to a connection of HTTP/1, and what is said by the answer itself.
+private val httpTwoOwn: List<String> = ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "content-length"]
+
+private def httpIsTwo(c: #Connection): Boolean = {
+  mutable i = 0
+  while(i < c.held() && i < String#byteLength(httpTwoStart)) {
+    if(c.peek(i) != String#byteAt(httpTwoStart, i)) return false
+    i += 1
+  }
+  i > 0
+}
+
+private def httpTwoBegin(s: #HttpServer, c: #Connection): Unit =
+  if(!httpIsTwo(c) || c.ended()) httpEnd(c)
+  else if(c.held() < String#byteLength(httpTwoStart)) {
+    s.workers.whenMore(c, () => { c.gather(); httpTwoBegin(s, c) }, httpHeadMillis, () => httpEnd(c))
+  } else {
+    val h = http2(c, s.most)
+    val begun = attempt(() => {
+      c.timeout(30000)
+      c.readText(String#byteLength(httpTwoStart))
+      http2Greet(h)
+    })
+    if(begun.isErr()) httpEnd(c) else httpTwoGo(s, h)
+  }
+
+private def httpTwoQuit(h: #Http2): Unit = {
+  attempt(() => http2Close(h))
+  ()
+}
+
+// Do what has arrived over a connection that speaks HTTP/2, and have the threads answer the
+// requests in it.
+private def httpTwoGo(s: #HttpServer, h: #Http2): Unit = {
+  val c = h.connection
+  val requests = attempt(() => http2Read(h)) match {
+    case Ok(requests) => requests
+    // The client is gone.
+    case Err(_) => {
+      httpTwoQuit(h)
+      return ()
+    }
+  }
+  if(http2IsOver(h)) httpTwoQuit(h)
+  else {
+    // The first one is answered here, once another thread can go on reading.
+    if(!isEmpty(requests)) foreach(r in tail(requests)) s.workers.run(() => httpTwoAnswer(s, h, r))
+    if(c.ended() || s.listener.isClosed()) httpTwoLeave(h) else httpTwoWait(s, h)
+    if(!isEmpty(requests)) httpTwoAnswer(s, h, head(requests))
+  }
+}
+
+private def httpTwoLeave(h: #Http2): Unit = if(attempt(() => http2Leave(h)).isErr()) httpTwoQuit(h)
+
+private def httpTwoWait(s: #HttpServer, h: #Http2): Unit =
+  s.workers.whenMore(h.connection, () => httpTwoGo(s, h), s.idle, () => {
+    // A client that waits for its answer has nothing to say.
+    if(http2Works(h) && !s.workers.isClosed()) httpTwoWait(s, h) else httpTwoLeave(h)
+  })
+
+private def httpTwoRequest(r: #Http2Request): #Request = {
+  mutable headers: Map<String, String> = %[]
+  mutable method = ""
+  mutable target = ""
+  foreach((name, value) in r.headers) {
+    if(name == ":method") method = value
+    else if(name == ":path") target = value
+    else if(name != ":scheme") {
+      val key = if(name == ":authority") "host" else name
+      val before = headers.get(key)
+      // The host is said once more by some, and cookies come one by one.
+      val all = if(before == null || key == "host" || key == "content-length") value
+        else before + (if(key == "cookie") "; " else ", ") + value
+      headers = Map#put(headers, key, all)
+    }
+  }
+  val (path, query) = httpSplit(target, "?")
+  #Request(method, path, query, headers, r.body)
+}
+
+private def httpTwoAnswer(s: #HttpServer, h: #Http2, asked: #Http2Request): Unit = {
+  if(http2Wants(h, asked.id)) {
+    val (first, status) = head(asked.headers)
+    val isHead = first == ":method" && status == "HEAD" || contains(asked.headers, (":method", "HEAD"))
+    val response =
+      if(first == ":status") respond(String#parseInt(status), "the request is too large\n")
+      else httpHandle(s, httpTwoRequest(asked))
+    val answered = attempt(() => {
+      val headers: Array<(String, String)> = Array#empty()
+      foreach((name, value) in httpEntries(response.headers)) {
+        val lower = toLowerCase(name)
+        if(lower == "set-cookie") foreach(cookie in split(value, "\n")) {
+          httpHeader(name, cookie)
+          headers.push((lower, cookie))
+        } else if(!contains(httpTwoOwn, lower)) {
+          httpHeader(name, value)
+          headers.push((lower, value))
+        }
+      }
+      val isEmptyKind = response.status == 204 || response.status == 304
+      if(!isEmptyKind) headers.push(("content-length", "#{String#byteLength(response.body)}"))
+      headers.toList()
+    }) match {
+      case Ok(headers) => attempt(() => http2Answer(h, asked.id, response.status, headers, if(isHead || response.status == 204 || response.status == 304) "" else response.body))
+      case Err(message) => {
+        printlnError(message)
+        attempt(() => http2Answer(h, asked.id, 500, [], ""))
+      }
+    }
+    if(answered.isErr()) httpTwoQuit(h)
+  }
+  if(http2IsLeft(h) && !http2Works(h)) httpTwoLeave(h)
+}
+
+// What the handler says to `r`, for a connection that it cannot take over.
+private def httpHandle(s: #HttpServer, r: #Request): #Response = attempt(() => s.handler(r)) match {
+  case Ok(made) => {
+    if(made.status != 101) return made
+    httpLeavingLock.hold(() => { httpLeaving[0] = Map#remove(httpLeaving[0], made.body) })
+    respond(501, "this needs HTTP/1.1\n")
+  }
+  case Err(message) => {
+    printlnError("#{r.method} #{r.path}: #{message}")
+    respond(500, "internal server error\n")
+  }
+}
+
+// ---------- HTTP/1 --------------------------------------------------------------
+
 // Go on with `c`, over which something may have arrived, until there is nothing to do
 // but to wait. The headers of a request have to be there by the time `until`.
 private def httpGo(s: #HttpServer, c: #Connection, until: Long): Unit =
@@ -804,6 +939,10 @@ private def httpGoOn(s: #HttpServer, c: #Connection, until: Long): Unit = {
     while(!c.holdsBlankLine() && c.gather()) ()
     if(c.ended() && !c.holds()) {
       c.close()
+      return ()
+    }
+    if(c.holdsBlankLine() && httpIsTwo(c)) {
+      httpTwoBegin(s, c)
       return ()
     }
     // What is longer than it can hold is read, and refused, from there on.
@@ -870,7 +1009,7 @@ def serve(port: Int, handler: (#Request) => #Response, host: String = "127.0.0.1
 // The same with `https`, for clients that speak TLS 1.3. `who` is the
 // `identity` that std.tls makes of a certificate and its key.
 def serveTlsOn(listener: #Listener, handler: (#Request) => #Response, who: #TlsIdentity, threads: Int = 16, maxBody: Int = 16777216, idle: Int = 60000): Unit =
-  httpServe(listener, (c) => secureAs(c, who), handler, threads, maxBody, idle)
+  httpServe(listener, (c) => secureAs(c, who, ["h2", "http/1.1"]), handler, threads, maxBody, idle)
 
 def serveTls(port: Int, handler: (#Request) => #Response, who: #TlsIdentity, host: String = "127.0.0.1"): Unit =
   serveTlsOn(listen(port, host), handler, who)

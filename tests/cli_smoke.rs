@@ -5199,6 +5199,7 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
                 | "dns"
                 | "parallel"
                 | "http"
+                | "http2"
                 | "tls"
                 | "log"
         ) && flags.contains(&"--gc=legacy")

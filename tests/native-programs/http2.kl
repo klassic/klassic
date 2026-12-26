@@ -1,0 +1,117 @@
+import std.bytes
+import std.http
+import std.http2
+import std.net
+import std.web
+
+// A server, and a client that writes out what goes over the connection.
+val listener = listen(0)
+val app = router()
+  .get("/", (r) => text("hello #{r.header("host")}"))
+  .get("/slow", (r) => { sleep(200); text("slow") })
+  .get("/fail", (r) => __fail("on purpose"))
+  .get("/long", (r) => text(repeat("0123456789é", 10000)))
+  .get("/cookies", (r) => text("#{r.cookies()} #{r.query}").withCookie("a", "1").withCookie("b", "2"))
+  .post("/echo", (r) => text(r.body))
+  .embedded("/files", %["a.txt": "aéb"])
+  .handler()
+thread(() => serveOn(listener, app, threads = 4, maxBody = 100000))
+
+def frame(kind: Int, flags: Int, id: Int, body: Array<Byte>): Array<Byte> = {
+  val out = Array#fromList([uint8(body.size() / 65536), uint8(body.size() / 256 % 256), uint8(body.size() % 256), uint8(kind), uint8(flags), 0BY, 0BY, uint8(id / 256), uint8(id % 256)])
+  out.addAll(body)
+  out
+}
+def ask(id: Int, path: String, more: List<(String, String)> = [], method: String = "GET", ends: Boolean = true): Array<Byte> =
+  frame(1, if(ends) 5 else 4, id, hpackWrite([(":method", method), (":scheme", "http"), (":path", path), (":authority", "example.com")] + more))
+
+def open(): #Connection = {
+  val c = connect("127.0.0.1", listener.port)
+  c.timeout(20000)
+  c.write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+  c.writeBytes(frame(4, 0, 0, Array#empty()))
+  c
+}
+
+// Read frames until `count` requests are done or the connection ends, and say what came. The
+// order of the answers is not certain, so they are listed by number, beginning with `from`.
+def answers(c: #Connection, count: Int, from: Int = 1): Unit = {
+  val table = hpackTable()
+  mutable said: Map<Int, String> = %[]
+  mutable sizes: Map<Int, Int> = %[]
+  mutable done = 0
+  mutable goesOn = true
+  while(goesOn && done < count) {
+    val start = c.readBytes(9)
+    if(start.size() < 9) goesOn = false
+    else {
+      val body = c.readBytes(int(start[0]) * 65536 + int(start[1]) * 256 + int(start[2]))
+      val kind = int(start[3])
+      val id = int(start[7]) * 256 + int(start[8])
+      if(kind == 0) {
+        val size = sizes.getOrElse(id, 0) + body.size()
+        sizes = sizes.put(id, size)
+        said = said.put(id, said.getOrElse(id, "") + (if(size <= 100) " " + rawText(body) else ""))
+      }
+      else if(kind == 1) said = said.put(id, said.getOrElse(id, "") + "#{hpackRead(table, body, 100000)}")
+      else if(kind == 3) said = said.put(id, said.getOrElse(id, "") + " reset #{body[3]}")
+      else if(kind == 6) println("ping #{start[4]} #{rawText(body)}")
+      else if(kind == 7) println("the end: #{body[7]}")
+      if(kind == 3 || kind <= 1 && int(start[4]) % 2 == 1) done += 1
+    }
+  }
+  mutable id = from
+  while(id < 300) {
+    if(said.containsKey(id)) println("#{id}: #{said[id]} #{sizes.getOrElse(id, 0)}")
+    id += 2
+  }
+}
+
+val c = open()
+c.writeBytes(ask(1, "/slow"))
+c.writeBytes(ask(3, "/"))
+c.writeBytes(ask(5, "/cookies?q=a", [("cookie", "x=1"), ("cookie", "y=2")]))
+c.writeBytes(ask(7, "/fail"))
+c.writeBytes(ask(9, "/nothing"))
+c.writeBytes(ask(11, "/", [], "HEAD"))
+c.writeBytes(frame(6, 0, 0, bytesOf("12345678")))
+answers(c, 6)
+
+// A body in two parts, one that is not as long as it says, and one that is too long.
+c.writeBytes(ask(13, "/echo", [("content-length", "10")], "POST", false))
+c.writeBytes(frame(0, 0, 13, bytesOf("12345")))
+c.writeBytes(frame(0, 1, 13, bytesOf("67890")))
+c.writeBytes(ask(15, "/echo", [("content-length", "10")], "POST", false))
+c.writeBytes(frame(0, 1, 15, bytesOf("12345")))
+c.writeBytes(ask(17, "/echo", [("content-length", "100001")], "POST", false))
+c.writeBytes(ask(19, "/", [("connection", "close")]))
+answers(c, 4)
+
+// More than the client takes at first: it has to say that it takes the rest.
+c.writeBytes(ask(21, "/long"))
+c.writeBytes(frame(8, 0, 21, Array#fromList([0BY, 2BY, 0BY, 0BY])))
+c.writeBytes(frame(8, 0, 0, Array#fromList([0BY, 2BY, 0BY, 0BY])))
+answers(c, 1)
+
+// A number that was used already ends the connection.
+c.writeBytes(ask(3, "/"))
+answers(c, 1)
+c.close()
+
+// More requests at once than there may be: the last two are refused.
+val all: Array<Byte> = Array#empty()
+mutable i = 0
+while(i < 130) {
+  all.addAll(ask(i * 2 + 1, if(i < 4) "/slow" else "/"))
+  i += 1
+}
+val d = open()
+d.writeBytes(all)
+answers(d, 130, 253)
+d.close()
+
+// A part of a file that cuts a character in two.
+val part = request("GET", "http://127.0.0.1:#{listener.port}/files/a.txt", %["Range": "bytes=0-1"])
+println("#{part.status} #{part.headers.get("content-range")} #{bytesOf(part.body)}")
+listener.close()
+println("end")

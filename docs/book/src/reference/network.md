@@ -91,6 +91,10 @@ header.
   number, and the longest body in bytes.
 - There can be thousands of connections at once. One that waits for a request takes
   no thread.
+- Clients that ask for HTTP/2 get it, as browsers do from `serveTls`: they send many
+  requests at once over one connection, and a long answer does not hold up a short
+  one. The function sees no difference. WebSockets, and what else takes the connection
+  over, need HTTP/1.1, which browsers use for them by themselves.
 - An error in the function is reported on standard error and answered with 500.
 - A connection serves further requests until the client is done, or sends
   nothing for a minute; `serveOn` has `idle` for another number of milliseconds.
@@ -351,7 +355,8 @@ c.close()
   either: no key exchange without forward secrecy, no CBC. Certificates signed
   with SHA-1 are refused, and RSA keys below 2048 bits.
 - `secureAs(connection, who)` is the other side: it encrypts a connection that a
-  listener accepted, with an `identity` as above.
+  listener accepted, with an `identity` as above. `protocols = ["h2", "http/1.1"]`
+  names what may be spoken over it, the best first.
 - Whether a certificate has been revoked is not checked.
 
 ## Connections

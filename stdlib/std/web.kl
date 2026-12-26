@@ -7,6 +7,7 @@ import std.hash.{crc32}
 import std.http
 import std.json.{JNum, JStr}
 import std.metrics
+import std.net.{netTextOf}
 import std.path.{fileExtension}
 import std.time
 import std.trace
@@ -415,7 +416,7 @@ private def webRead(path: String, from: Long, count: Long): String = withFile(op
     if(some == "") left = 0L
     else {
       val size = long(String#byteLength(some))
-      parts.push(if(size > left) webSlice(some, 0, int(left)) else some)
+      parts.push(if(size > left) netTextOf(some, 0, int(left)) else some)
       left -= size
     }
   }
@@ -469,7 +470,7 @@ private def webEmbedded(all: Map<String, String>, tags: Map<String, String>, nam
   if(range == null) return #Response(200, headers, content)
   val (from, to) = range
   if(from < 0L) #Response(416, Map#put(headers, "Content-Range", "bytes */#{size}"), "")
-  else #Response(206, Map#put(headers, "Content-Range", "bytes #{from}-#{to}/#{size}"), webSlice(content, int(from), int(to) + 1))
+  else #Response(206, Map#put(headers, "Content-Range", "bytes #{from}-#{to}/#{size}"), netTextOf(content, int(from), int(to) + 1))
 }
 
 // ---------- around handlers -------------------------------------------------------------------------

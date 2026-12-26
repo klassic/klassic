@@ -43,7 +43,10 @@ useful first.
 What programs in Go and Rust take from the standard library or from a package
 that nearly everyone uses, most useful first.
 
-1. **Web services**: HTTP/2. Until then, a proxy in front of a server speaks it.
+1. **Web services**: answers that are sent piece by piece, for events and for large
+   downloads, which are in memory as a whole today; the client of `std.http` speaks
+   HTTP/1.1 only.
+2. **Encryption**: `std.tls` moves a few megabytes a second, Go hundreds.
 
 ## Reach
 
