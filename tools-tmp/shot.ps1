@@ -51,19 +51,6 @@ function Take($name, $r) {
     Write-Host "SHOT $name $($b.Substring($i, [Math]::Min(4000, $b.Length - $i)))"
   }
 }
-Copy-Item examples/gui_expenses.kl tools-tmp/expenses.kl
-Get-Printer | Format-Table Name, DriverName | Out-String
-(New-Object -ComObject WScript.Network).SetDefaultPrinter("Microsoft Print to PDF")
-Copy-Item tools-tmp/paper.kl paper.kl
-& target\debug\klassic.exe build tools-tmp\paper.kl -o paper.exe
-& .\paper.exe "$env:TEMP\paper.pdf"
-Start-Sleep 5
-if (Test-Path "$env:TEMP\paper.pdf") {
-  $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:TEMP\paper.pdf"))
-  for ($i = 0; $i -lt $b.Length; $i += 4000) {
-    Write-Host "SHOT paper $($b.Substring($i, [Math]::Min(4000, $b.Length - $i)))"
-  }
-}
 $runs = Get-Content -Raw tools-tmp/runs.json | ConvertFrom-Json
 foreach ($run in $runs) {
   $name = $run.program
@@ -80,6 +67,20 @@ foreach ($run in $runs) {
     $r = New-Object Shot+R
     [Shot]::GetWindowRect($h, [ref]$r) | Out-Null
     if ($a[0] -eq 'key') { [System.Windows.Forms.SendKeys]::SendWait($a[1]) }
+    elseif ($a[0] -eq 'drop') { [Shot]::mouse_event(4,0,0,0,0) }
+    elseif ($a[0] -eq 'drag') {
+      # From and to places in the window at 96 dpi
+      $k = [Shot]::GetDpiForWindow($h) / 96
+      $v = ($step -split ' ')[1..4] | ForEach-Object { [int]$_ }
+      $x = $r.L + 8 * $k + $v[0] * $k; $y = $r.T + 31 * $k + $v[1] * $k
+      [Shot]::SetCursorPos($x, $y) | Out-Null
+      Start-Sleep -Milliseconds 150
+      [Shot]::mouse_event(2,0,0,0,0)
+      foreach ($m in 1..10) {
+        Start-Sleep -Milliseconds 40
+        [Shot]::SetCursorPos($x + ($v[2] - $v[0]) * $k * $m / 10, $y + ($v[3] - $v[1]) * $k * $m / 10) | Out-Null
+      }
+    }
     elseif ($a[0] -ne 'none') {
       [Shot]::SetCursorPos($r.L + [int]$a[1], $r.T + [int]$a[2]) | Out-Null
       Start-Sleep -Milliseconds 100
