@@ -67,6 +67,23 @@ foreach ($run in $runs) {
     $r = New-Object Shot+R
     [Shot]::GetWindowRect($h, [ref]$r) | Out-Null
     if ($a[0] -eq 'key') { [System.Windows.Forms.SendKeys]::SendWait($a[1]) }
+    elseif ($a[0] -eq 'bar') {
+      # A press on the icon in the bar at the bottom, found by its name.
+      Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+      $root = [System.Windows.Automation.AutomationElement]::RootElement
+      $all = $root.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ClassName -like '*Tray*' -or $_.Current.ClassName -like '*Overflow*' }
+      foreach ($e in $all) {
+        foreach ($i in $e.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition)) {
+          $c = $i.Current
+          if ($c.Name -ne '') { "UI $($e.Current.ClassName) | $($c.Name) | $($c.ClassName) | $($c.BoundingRectangle)" }
+          if ($c.Name -like $a[2]) { $b = $c.BoundingRectangle; $bx = [int]($b.X + $b.Width / 2); $by = [int]($b.Y + $b.Height / 2) }
+        }
+      }
+      "BAR at $bx $by"
+      [Shot]::SetCursorPos($bx, $by) | Out-Null
+      Start-Sleep -Milliseconds 300
+      if ($a[1] -eq 'left') { [Shot]::mouse_event(2,0,0,0,0); [Shot]::mouse_event(4,0,0,0,0) } else { [Shot]::mouse_event(8,0,0,0,0); [Shot]::mouse_event(16,0,0,0,0) }
+    }
     elseif ($a[0] -eq 'drop') { [Shot]::mouse_event(4,0,0,0,0) }
     elseif ($a[0] -eq 'drag') {
       # From and to places in the window at 96 dpi
@@ -90,6 +107,7 @@ foreach ($run in $runs) {
     }
     Start-Sleep -Milliseconds 700
     [Shot]::GetWindowRect($h, [ref]$r) | Out-Null
+    if ($run.whole) { $r.L = 0; $r.T = 0; $r.Rt = 1920; $r.B = 1080 }
     Take "$($run.tag)$n" $r
     $n++
   }
