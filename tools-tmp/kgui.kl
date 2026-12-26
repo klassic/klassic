@@ -5065,7 +5065,6 @@ private def guiUnscrollTabs(id: Int): Unit = {
     guiSend(book, 4874, long(last), rectangle)
     if(left < 0 && guiInt32(rectangle + 8L) - left < guiInts[id][pDotW]) {
       // WM_HSCROLL with SB_THUMBPOSITION and 0
-      println("scrolled back from #{left}")
       guiSend(book, 276, 4L, 0L)
     }
     guiStackTop = before
@@ -7699,14 +7698,14 @@ private def guiWindowSays(id: Int, window: Long, message: Int, first: Long, seco
     guiRaise(id, aMain)
     0L
   } else if(message == 6) {
-    // WM_ACTIVATE: the user is here and needs no notification any more, or
-    // leaves.
-    guiEndNotice(id)
+    // WM_ACTIVATE
     if((first & 65535L) == 0L) {
       if(numbers[pStyle] == 1 && numbers[pFlag] == 1) {
         guiRaise(id, aMain)
       }
     } else if((first >> 16) == 0L) {
+      // The user is here and needs no notification any more.
+      guiEndNotice(id)
       val last = guiLongs[id][hLast]
       setFocus(if(last == 0L) window else last)
       ()

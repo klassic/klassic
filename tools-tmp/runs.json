@@ -1,1 +1,1 @@
-[{"program":"tabs","theme":"light","title":"Tabs","tag":"tabs","steps":["none","click 440 90","click 100 90","click 300 90"]},{"program":"narrow","theme":"light","title":"Narrow","tag":"narrow","steps":["none","click 300 90","none"]},{"program":"expenses","theme":"light","title":"Untitled - Expenses","tag":"exp","steps":["none","click 225 265"]},{"program":"gallery","theme":"light","title":"Gallery","tag":"gal","steps":["none","click 368 265","click 290 265"]}]
+[{"program":"gallery","theme":"light","title":"Gallery","tag":"gal","steps":["none","click 340 265"]}]

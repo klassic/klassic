@@ -12,4 +12,4 @@ class V: NSView, NSDraggingSource {
 }
 let app = NSApplication.shared; app.setActivationPolicy(.regular)
 let w = NSWindow(contentRect: NSRect(x: 20, y: 300, width: 120, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
-w.contentView = V(); w.level = .floating; w.makeKeyAndOrderFront(nil); app.run()
+w.contentView = V(); w.makeKeyAndOrderFront(nil); app.activate(ignoringOtherApps: true); app.run()

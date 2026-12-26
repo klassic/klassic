@@ -6,6 +6,11 @@ extern "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit" def appli
 extern "/usr/lib/libSystem.B.dylib" def calloc(count: Long, bytes: Long): Long = "calloc"
 extern "/usr/lib/libSystem.B.dylib" def free(room: Long): Unit = "free"
 extern "/usr/lib/libSystem.B.dylib" def isTerminal(file: Int): Int = "isatty"
+extern "/usr/lib/libSystem.B.dylib" def dlopen(path: String, mode: Int): Long = "dlopen"
+extern "/usr/lib/libSystem.B.dylib" def dlsym(library: Long, name: String): Long = "dlsym"
+extern "/usr/lib/libSystem.B.dylib" def blockCreate(flags: Long, block: Long): Long = "dispatch_block_create"
+extern "/usr/lib/libSystem.B.dylib" def blockWait(block: Long, until: Long): Long = "dispatch_block_wait"
+extern "" def callBlock(function: Long, block: Long, value: Long): Unit
 extern "/usr/lib/libobjc.A.dylib" def objcClass(name: String): Long = "objc_getClass"
 extern "/usr/lib/libobjc.A.dylib" def selector(name: String): Long = "sel_registerName"
 extern "/usr/lib/libobjc.A.dylib" def allocateClass(superclass: Long, name: String, extra: Long): Long = "objc_allocateClassPair"
@@ -209,7 +214,11 @@ private def guiMakeTargetClass(): Unit = {
   guiMethodFor(cls, "numberOfRowsInTableView:", "q@:@", asked)
   guiMethodFor(cls, "validateMenuItem:", "c@:@", asked)
   // A notification is shown also while the program is in front.
-  guiMethodFor(cls, "userNotificationCenter:shouldPresentNotification:", "c@:@@", __lasting("llll>l", (self: Long, name: Long, center: Long, notice: Long) => 1L))
+  guiMethodFor(cls, "userNotificationCenter:willPresentNotification:withCompletionHandler:", "v@:@@@?", __lasting("lllll>v", (self: Long, name: Long, center: Long, notice: Long, answer: Long) => {
+    // The function of a block is at 16. UNNotificationPresentationOptionList |
+    // UNNotificationPresentationOptionBanner
+    callBlock(__peekWord(answer + 16L), answer, 24L)
+  }))
   guiMethodFor(cls, "tableView:viewForTableColumn:row:", "@@:@@q", __lasting("lllll>l", (self: Long, name: Long, table: Long, column: Long, row: Long) => guiCellView(guiMarkOf(self, guiMarkOffset), table, column, int(row))))
   guiMethodFor(cls, "tableView:didClickTableColumn:", "v@:@@", __lasting("llll>v", (self: Long, name: Long, table: Long, column: Long) => guiSorted(guiMarkOf(self, guiMarkOffset), int(sendA(guiGet(table, "tableColumns"), selector("indexOfObject:"), column)))))
   guiMethodFor(cls, "outlineView:numberOfChildrenOfItem:", "q@:@@", __lasting("llll>l", (self: Long, name: Long, view: Long, item: Long) => long(guiUnderNode(guiMarkOf(self, guiMarkOffset), guiNodeOf(item), -1))))
@@ -1275,19 +1284,71 @@ private def backendRows(id: Int): Unit = {
 
 // ---- notifications
 
-private def backendNotify(id: Int, title: String, detail: String): Unit = {
+// Messages that wait until the user has said whether the program may show any,
+// and what tells that the user has.
+private val guiNotices: Array<(String, String)> = Array#empty()
+private mutable guiAnswered = 0L
+private mutable guiMayNotify = false
+
+private def backendNotify(id: Int, title: String, detail: String): Unit = if(guiGet(guiGet(objcClass("NSBundle"), "mainBundle"), "bundleIdentifier") != 0L) {
+  guiNotices.push((title, detail))
+  if(guiAnswered == 0L) {
+    guiAskToNotify()
+  }
+  if(guiMayNotify) guiShowNotices() else {
+    val waiting: Array<Widget> = Array#empty()
+    waiting.push(every(#Widget(id), 200, () => {
+      // 0 as soon as the block has run
+      if(guiMayNotify || blockWait(guiAnswered, 0L) == 0L) {
+        stop(waiting[0])
+        guiMayNotify = true
+        guiShowNotices()
+      }
+    }))
+    ()
+  }
+}
+
+private def guiNoticeCenter(): Long = guiGet(objcClass("UNUserNotificationCenter"), "currentNotificationCenter")
+
+// The answer comes to a block and in another thread, where nothing written in
+// Klassic can run. So the block does nothing, and the system tells whether it
+// has run.
+private def guiAskToNotify(): Unit = {
   val pool = poolPush()
-  // 0 for a program that is not in a bundle
-  val center = guiGet(objcClass("NSUserNotificationCenter"), "defaultUserNotificationCenter")
-  if(center != 0L) {
-    guiSet(center, "setDelegate:", guiGet(guiApplication, "delegate"))
-    val notice = guiNew("NSUserNotification")
-    guiSet(notice, "setTitle:", guiString(title))
-    if(detail != "") {
-      guiSet(notice, "setInformativeText:", guiString(detail))
-    }
-    guiSet(center, "deliverNotification:", notice)
-    guiSay0(notice, "release")
+  dlopen("/System/Library/Frameworks/UserNotifications.framework/UserNotifications", 1)
+  // A block: its class, BLOCK_IS_GLOBAL, its function and its description, which
+  // is 0 and its size. RTLD_DEFAULT is -2.
+  val block = calloc(1L, 48L)
+  __pokeWord(block, dlsym(-2L, "_NSConcreteGlobalBlock"))
+  __pokeWord(block + 8L, 268435456L)
+  __pokeWord(block + 16L, dlsym(-2L, "getpid"))
+  __pokeWord(block + 24L, block + 32L)
+  __pokeWord(block + 40L, 32L)
+  guiAnswered = blockCreate(0L, block)
+  val center = guiNoticeCenter()
+  guiSet(center, "setDelegate:", guiGet(guiApplication, "delegate"))
+  // UNAuthorizationOptionSound | UNAuthorizationOptionAlert
+  sendAA(center, selector("requestAuthorizationWithOptions:completionHandler:"), 6L, guiAnswered)
+  poolPop(pool)
+}
+
+private def guiShowNotices(): Unit = {
+  val pool = poolPush()
+  mutable at = 0
+  while(at < guiNotices.size()) {
+    val (title, detail) = guiNotices[at]
+    val content = guiNew("UNMutableNotificationContent")
+    guiSet(content, "setTitle:", guiString(title))
+    guiSet(content, "setBody:", guiString(detail))
+    val name = guiGet(guiGet(objcClass("NSUUID"), "UUID"), "UUIDString")
+    val request = sendAAA(objcClass("UNNotificationRequest"), selector("requestWithIdentifier:content:trigger:"), name, content, 0L)
+    sendAA(guiNoticeCenter(), selector("addNotificationRequest:withCompletionHandler:"), request, 0L)
+    guiSay0(content, "release")
+    at += 1
+  }
+  while(guiNotices.size() > 0) {
+    guiNotices.pop()
   }
   poolPop(pool)
 }

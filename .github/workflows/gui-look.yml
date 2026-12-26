@@ -17,3 +17,27 @@ jobs:
       - run: foreach ($n in 'expenses','gallery') { cp examples/gui_$n.kl tools-tmp/$n.kl }; target\debug\klassic.exe build tools-tmp\note2.kl -o note2.exe
       - run: ./tools-tmp/shot.ps1
         shell: pwsh
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: target
+          key: look-mac-${{ github.sha }}
+          restore-keys: look-mac-
+      - run: cargo build
+      - run: |
+          shoot() { screencapture -x /tmp/$1.png; base64 -i /tmp/$1.png | fold -w 4000 | sed "s/^/SHOT $1 /"; }
+          target/debug/klassic build tools-tmp/drop.kl -o drop
+          target/debug/klassic build --icon tools-tmp/icon.png tools-tmp/note.kl -o Note
+          codesign -dv Note.app || true
+          touch "/tmp/a b.txt"
+          swiftc -O tools-tmp/shot.swift -o shot; swiftc -O tools-tmp/source.swift -o source; swiftc -O tools-tmp/click.swift -o click
+          ./shot tools-tmp/runs-mac.json
+          open Note.app; sleep 5; shoot n1
+          ./click move 900 80; sleep 2; shoot n2
+          ./click click 970 100; sleep 2; shoot n3
+          pgrep -l Note || true
+          log show --last 1m --style compact --predicate 'eventMessage CONTAINS[c] "klassic" OR (subsystem CONTAINS "sernotifications" AND eventMessage CONTAINS[c] "note")' | tail -40
