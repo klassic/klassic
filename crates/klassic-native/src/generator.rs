@@ -39,6 +39,7 @@ mod gc_macos;
 mod generator_arrays;
 #[path = "generator_calls.rs"]
 mod generator_calls;
+pub(crate) use generator_calls::GlobalUses;
 #[path = "generator_closures.rs"]
 mod generator_closures;
 #[path = "generator_debug.rs"]
@@ -78,7 +79,7 @@ use crate::debug_info::Frame;
 use crate::divide_by_constant::Reciprocal;
 pub(crate) use asm::Assembler as Arm64;
 use asm::*;
-use generator_calls::{GlobalUses, Hidden, global_name};
+use generator_calls::{Hidden, global_name};
 pub(crate) use generator_closures::function_type_parts;
 use generator_closures::{
     ClosureDef, ClosureSet, OpenFunctions, is_closure_function, merge_closure_sets,
@@ -12514,8 +12515,7 @@ impl<M: Machine> Emitter<M> {
                             _ => None,
                         };
                     }
-                    "__peekByte" | "__peekWord" | "__eventQueue" | "__eventCallback"
-                    | "__messageCallback" => return Some(ValueType::Int),
+                    "__peekByte" | "__peekWord" | "__lasting" => return Some(ValueType::Int),
                     "__net" => return Some(ValueType::Int),
                     "__firstTime" => return Some(ValueType::Bool),
                     "__profileTo" | "__pokeByte" | "__pokeWord" | "__pokeText" => {
@@ -15884,6 +15884,9 @@ fn emit_program_knowing<M: Machine + Default>(
     let frame_patch = emitter.asm.sub_sp_placeholder();
     emitter.asm.mov_fp_sp();
     let ready = emitter.asm.code_end();
+    if crate::expr_references_any_name(expr, &HashSet::from_iter(["__lasting".to_owned()])) {
+        emitter.emit_lasting_roots();
+    }
 
     emitter.statement(expr)?;
     // The queued `thread` bodies, in the order they were handed over. They run

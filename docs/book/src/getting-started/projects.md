@@ -53,6 +53,9 @@ Everything in `[package]` can be left out:
 - `main` is the program that `klassic build` and `klassic run` are about.
 - `directory` holds the modules. Programs elsewhere in the project, as in
   `examples/`, find them there, and so do projects that use this one as a package.
+- `windowed = true` is for programs with windows, and `icon = "icon.png"` gives
+  them an icon. They do what [`--windowed` and
+  `--icon`](../native/building.md#programs-with-windows) do.
 
 ## Packages
 

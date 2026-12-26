@@ -1,0 +1,57 @@
+// Functions that C keeps and calls later: with values of the managed heap,
+// from inside other calls, and while collections move everything.
+import std.list
+
+extern "@LIBRARY@" def keep(f: Long): Unit
+extern "@LIBRARY@" def call_kept(x: Int): Int
+extern "@LIBRARY@" def with_text(text: String, f: (Int) => Int, more: String): Int
+
+mutable seen = [""]
+mutable calls = 0
+val names = Array#fromList(["zero" "one" "two" "three"])
+
+def waste(n: Int): Int = {
+  mutable kept = [0]
+  mutable i = 0
+  while(i < n) {
+    kept = [i i + 1 i + 2]
+    i = i + 1
+  }
+  head(kept)
+}
+
+def note(x: Int): Int = {
+  calls = calls + 1
+  seen = "#{names[x % 4]}/#{calls}" #cons seen
+  waste(10)
+  // C calls the kept function again from inside of it.
+  if(x > 4) call_kept(x - 4) + 1 else x * 10
+}
+
+def install(): Unit = {
+  val factor = [1 2 3]
+  keep(__lasting("i>i", (x: Int) => note(x) + size(factor)))
+}
+
+install()
+waste(500)
+println(call_kept(2))
+println(call_kept(9))
+println(with_text("1", (x: Int) => call_kept(x) - 10, "2"))
+mutable total = 0
+foreach(i in range(0, 200)) {
+  total = total + call_kept(i % 4)
+  names[0] = "zero#{i}"
+}
+println(total)
+println(calls)
+println(size(seen))
+println(head(seen))
+println(seen[203])
+
+// The place in the program decides: another function takes over there.
+def give(by: Int): Long = __lasting("i>i", (x: Int) => x * by)
+keep(give(2))
+println(call_kept(21))
+val address = give(3)
+println(call_kept(21))

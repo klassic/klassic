@@ -1,0 +1,13 @@
+Err(`count` is used before it is made)
+Err(`count` is used before it is made)
+count 3
+local
+3 1.5
+[pabc, qabc]
+sum 306
+count 50
+local
+3 1.5
+[pabc, qabc]
+sum 306
+57
