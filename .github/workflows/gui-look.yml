@@ -30,5 +30,10 @@ jobs:
           $p.Refresh(); "idle: $($p.TotalProcessorTime.TotalMilliseconds - $a) ms in 20 s"
           Stop-Process -Id $p.Id
         shell: pwsh
+      - run: |
+          target\debug\klassic.exe build tools-tmp/names.kl -o names.exe
+          ./tools-tmp/uia.ps1 ./names.exe
+        shell: powershell
+      - run: cargo test --test debugger --test profile --test windows_console
       - run: ./tools-tmp/shot.ps1
         shell: pwsh
