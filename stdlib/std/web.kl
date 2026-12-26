@@ -40,7 +40,7 @@ def json(body: String, status: Int = 200): #Response = respond(status, body, "ap
 
 // Send the client to another address. 303 has it GET that, also after a POST; 301
 // and 308 are for good, 307 and 308 repeat the request with its body.
-def redirect(to: String, status: Int = 303): #Response = #Response(status, %["Location": to], "")
+def redirect(to: String, status: Int = 303): #Response = #Response(status, %["Location": to], "", null)
 
 def notFound(): #Response = respond(404, "not found\n")
 
@@ -184,7 +184,7 @@ private def webAnswer(routes: List<#Route>, otherwise: (#Request) => #Response, 
   else {
     val allowed = webAllowed(routes, path)
     if(isEmpty(allowed)) otherwise(r)
-    else if(r.method == "OPTIONS") #Response(204, %["Allow": join(allowed, ", ") + ", OPTIONS"], "")
+    else if(r.method == "OPTIONS") #Response(204, %["Allow": join(allowed, ", ") + ", OPTIONS"], "", null)
     else respond(405, "method not allowed\n").withHeader("Allow", join(allowed, ", ") + ", OPTIONS")
   }
 }
@@ -407,21 +407,64 @@ private def webRange(header: String, size: Long): (Long, Long)? = {
   }
 }
 
-private def webRead(path: String, from: Long, count: Long): String = withFile(openFile(path), (file) => {
+// Give `count` bytes of a file from `from` on to `take`, some at a time.
+private def webRead(path: String, from: Long, count: Long, take: (String) => Unit): Unit = withFile(openFile(path), (file) => {
   file.seek(from)
-  val parts: Array<String> = Array#empty()
   mutable left = count
   while(left > 0L) {
     val some = file.readSome()
     if(some == "") left = 0L
     else {
       val size = long(String#byteLength(some))
-      parts.push(if(size > left) netTextOf(some, 0, int(left)) else some)
+      take(if(size > left) netTextOf(some, 0, int(left)) else some)
       left -= size
     }
   }
-  join(parts.toList(), "")
 })
+
+// An answer with a part of a file. What is long is not read before the client takes it.
+private def webPart(status: Int, headers: Map<String, String>, path: String, from: Long, count: Long): #Response =
+  if(count > 1048576L) {
+    #Response(status, Map#put(headers, "Content-Length", "#{count}"), "", (out) => webRead(path, from, count, (text) => out.write(text)))
+  } else {
+    val parts: Array<String> = Array#empty()
+    if(count > 0L) webRead(path, from, count, (text) => { parts.push(text); () })
+    #Response(status, headers, join(parts.toList(), ""), null)
+  }
+
+// ---------- events ----------------------------------------------------------------------------------
+
+// What `events` writes to.
+record EventWriter { body: #BodyWriter }
+
+// An answer that goes on: a page that has made an `EventSource` for the address gets each
+// event when it is sent, until `handler` is done or the client is gone.
+// `app.get("/news", (r) => events((out) => foreach(line in lines) out.send(line)))`
+def events(handler: (#EventWriter) => Unit): #Response =
+  respondStream(200, "text/event-stream", (out) => {
+    // So that the client knows at once that all is well.
+    out.write(":\n\n")
+    handler(#EventWriter(out))
+  }).withHeader("Cache-Control", "no-cache")
+
+extension (this: EventWriter) {
+  // `name` tells the kinds of events apart, and a client that connects again says in the header
+  // `Last-Event-ID` which `id` it has seen last. `data` can have several lines.
+  def send(data: String, name: String = "", id: String = ""): Unit = {
+    val parts: Array<String> = Array#empty()
+    if(name != "") parts.push("event: " + webOneLine(name) + "\n")
+    if(id != "") parts.push("id: " + webOneLine(id) + "\n")
+    foreach(line in split(replaceAll(replaceAll(data, "\r\n", "\n"), "\r", "\n"), "\n")) parts.push("data: " + line + "\n")
+    parts.push("\n")
+    this.body.write(join(parts.toList(), ""))
+  }
+
+  // Say nothing, so that a proxy does not give the connection up, and fail if the client is gone.
+  def ping(): Unit = this.body.write(":\n\n")
+}
+
+private def webOneLine(text: String): String =
+  if(contains(text, "\n") || contains(text, "\r")) __fail("the name and the id of an event have one line") else text
 
 private def webFile(directory: String, name: String, r: #Request): #Response = {
   if(!webIsSafe(name)) return notFound()
@@ -440,14 +483,14 @@ private def webFile(directory: String, name: String, r: #Request): #Response = {
   val headers = %["Content-Type": contentTypeOf(path) "Last-Modified": webDate(file.modified) "ETag": tag "Accept-Ranges": "bytes" "X-Content-Type-Options": "nosniff"]
   val known = webHeader(r.headers, "if-none-match")
   val same = if(known != "") known == "*" || contains(known, tag) else webHeader(r.headers, "if-modified-since") == webDate(file.modified)
-  if(same) return #Response(304, headers, "")
+  if(same) return #Response(304, headers, "", null)
   // A part is only of use if it belongs to what the client has.
   val ifRange = webHeader(r.headers, "if-range")
   val range = if(ifRange != "" && ifRange != tag) null else webRange(webHeader(r.headers, "range"), file.size)
-  if(range == null) return #Response(200, headers, if(file.size == 0L) "" else webRead(path, 0L, file.size))
+  if(range == null) return webPart(200, headers, path, 0L, file.size)
   val (from, to) = range
-  if(from < 0L) #Response(416, Map#put(headers, "Content-Range", "bytes */#{file.size}"), "")
-  else #Response(206, Map#put(headers, "Content-Range", "bytes #{from}-#{to}/#{file.size}"), webRead(path, from, to - from + 1L))
+  if(from < 0L) #Response(416, Map#put(headers, "Content-Range", "bytes */#{file.size}"), "", null)
+  else webPart(206, Map#put(headers, "Content-Range", "bytes #{from}-#{to}/#{file.size}"), path, from, to - from + 1L)
 }
 
 // The same for files that are part of the program, by their names. `tags` tells whether a client
@@ -464,13 +507,13 @@ private def webEmbedded(all: Map<String, String>, tags: Map<String, String>, nam
   val size = long(String#byteLength(content))
   val headers = %["Content-Type": contentTypeOf(path) "ETag": tag "Accept-Ranges": "bytes" "X-Content-Type-Options": "nosniff"]
   val known = webHeader(r.headers, "if-none-match")
-  if(known == "*" || contains(known, tag)) return #Response(304, headers, "")
+  if(known == "*" || contains(known, tag)) return #Response(304, headers, "", null)
   val ifRange = webHeader(r.headers, "if-range")
   val range = if(ifRange != "" && ifRange != tag) null else webRange(webHeader(r.headers, "range"), size)
-  if(range == null) return #Response(200, headers, content)
+  if(range == null) return #Response(200, headers, content, null)
   val (from, to) = range
-  if(from < 0L) #Response(416, Map#put(headers, "Content-Range", "bytes */#{size}"), "")
-  else #Response(206, Map#put(headers, "Content-Range", "bytes #{from}-#{to}/#{size}"), netTextOf(content, int(from), int(to) + 1))
+  if(from < 0L) #Response(416, Map#put(headers, "Content-Range", "bytes */#{size}"), "", null)
+  else #Response(206, Map#put(headers, "Content-Range", "bytes #{from}-#{to}/#{size}"), netTextOf(content, int(from), int(to) + 1), null)
 }
 
 // ---------- around handlers -------------------------------------------------------------------------

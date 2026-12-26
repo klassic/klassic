@@ -18,7 +18,10 @@ import std.tls.{connectTls, secureAs}
 
 // The names of `headers` are in lower case.
 record Request { method: String; path: String; query: String; headers: Map<String, String>; body: String }
-record Response { status: Int; headers: Map<String, String>; body: String }
+// `stream` writes the body of an answer that `respondStream` made, which `body` does not have.
+record Response { status: Int; headers: Map<String, String>; body: String; stream: ((#BodyWriter) => Unit)? }
+// What such a body is written to.
+record BodyWriter { send: (String) => Unit }
 
 // Connections that are open for further requests: `servers[i]` names what
 // `open[i]` is connected to. `kept` holds the cookies of the servers. For one thread
@@ -233,7 +236,7 @@ private def httpExchange(c: #Connection, state: Array<Int>, method: String, url:
   // With both, another program on the way may have seen another end.
   val both = Map#containsKey(answer, "transfer-encoding") && Map#containsKey(answer, "content-length")
   if(!ends || both || status == 101 || httpCloses(answer)) { state[0] = 0 }
-  #Response(status, answer, if(empty) "" else httpReadBody(c, answer, true, 2147483647))
+  #Response(status, answer, if(empty) "" else httpReadBody(c, answer, true, 2147483647), null)
 }
 
 private def httpHas(headers: Map<String, String>, name: String): Boolean = {
@@ -250,7 +253,7 @@ private def httpAsk(c: #Connection, state: Array<Int>, method: String, url: #Htt
   val bytes = bytesOf(answer.body)
   if(!isGzip(bytes)) __fail("the answer is not compressed as it says")
   val left = Map#remove(Map#remove(answer.headers, "content-encoding"), "content-length")
-  #Response(answer.status, left, rawText(gunzip(bytes)))
+  #Response(answer.status, left, rawText(gunzip(bytes)), null)
 }
 
 private def httpEntries(headers: Map<String, String>): List<(String, String)> = {
@@ -582,7 +585,23 @@ extension (this: Session) {
 // ---------- server --------------------------------------------------------------
 
 def respond(status: Int, body: String, contentType: String = "text/plain; charset=utf-8"): #Response =
-  #Response(status, %["Content-Type": contentType], body)
+  #Response(status, %["Content-Type": contentType], body, null)
+
+// An answer whose body `write` hands over piece by piece, so that it does not have to be in
+// memory as a whole, or can be sent while it comes into being:
+// `respondStream(200, "text/csv", (out) => foreach(row in rows) out.write(row))`. Each `write`
+// waits until the client takes the text, and fails once the client is gone. With a header
+// `Content-Length`, clients know how much there will be.
+def respondStream(status: Int, contentType: String, write: (#BodyWriter) => Unit): #Response =
+  #Response(status, %["Content-Type": contentType], "", write)
+
+extension (this: BodyWriter) {
+  def write(text: String): Unit = if(text != "") {
+    val send = this.send
+    send(text)
+  }
+  def writeBytes(bytes: Array<Byte>): Unit = this.write(rawText(bytes))
+}
 
 private def httpReason(status: Int): String =
   if(status == 101) "Switching Protocols"
@@ -616,7 +635,8 @@ private def httpReason(status: Int): String =
   else if(status == 504) "Gateway Timeout"
   else "Status"
 
-// `keep[0]` becomes 1 if the client may send another one after it.
+// `keep[0]` becomes 1 if the client may send another one after it, and `keep[1]` if it
+// understands a body in pieces.
 private def httpReadRequest(c: #Connection, keep: Array<Int>, most: Int): #Request = {
   mutable line = httpLine(c)
   // Some send an empty line too many behind a body.
@@ -634,12 +654,24 @@ private def httpReadRequest(c: #Connection, keep: Array<Int>, most: Int): #Reque
     c.write("HTTP/1.1 100 Continue\r\n\r\n")
   }
   val body = httpReadBody(c, headers, false, most)
+  keep[1] = if(version != "HTTP/1.0") 1 else 0
   keep[0] = if(version != "HTTP/1.0" && !httpCloses(headers)) 1 else 0
   val (path, query) = httpSplit(target, "?")
   #Request(method, path, query, headers, body)
 }
 
 private def httpWriteResponse(c: #Connection, r: #Response, head: Boolean, more: Boolean): Unit = {
+  val empty = httpHasNoBody(r)
+  val count = if(r.stream != null) httpDeclared(r) else long(String#byteLength(r.body))
+  val parts = httpHeadOf(r, if(empty || count < 0L) "" else "Content-Length: #{count}\r\n", more)
+  if(!head && !empty) { parts.push(r.body) }
+  c.write(join(parts.toList(), ""))
+}
+
+private def httpHasNoBody(r: #Response): Boolean = r.status == 101 || r.status == 204 || r.status == 304
+
+// Everything in front of the body; `size` is the header that says how long it is.
+private def httpHeadOf(r: #Response, size: String, more: Boolean): Array<String> = {
   val parts: Array<String> = Array#empty()
   parts.push("HTTP/1.1 #{r.status} #{httpReason(r.status)}\r\n")
   foreach((name, value) in httpEntries(r.headers)) {
@@ -650,11 +682,88 @@ private def httpWriteResponse(c: #Connection, r: #Response, head: Boolean, more:
       parts.push(httpHeader(name, value))
     }
   }
-  val empty = r.status == 101 || r.status == 204 || r.status == 304
-  if(!empty) { parts.push("Content-Length: #{String#byteLength(r.body)}\r\n") }
+  parts.push(size)
   parts.push(if(more || r.status == 101) "\r\n" else "Connection: close\r\n\r\n")
-  if(!head && !empty) { parts.push(r.body) }
-  c.write(join(parts.toList(), ""))
+  parts
+}
+
+// ---------- answers piece by piece ----------------------------------------------------
+
+// What the handler said that the body will have, or -1.
+private def httpDeclared(r: #Response): Long = {
+  foreach((name, value) in r.headers) if(toLowerCase(name) == "content-length" && String#isLong(value)) return String#parseLong(value)
+  -1L
+}
+
+private def httpHex(value: Int): String = {
+  mutable text = ""
+  mutable left = value
+  while(left > 0 || text == "") {
+    text = httpSlice("0123456789abcdef", left & 15, (left & 15) + 1) + text
+    left = left >> 4
+  }
+  text
+}
+
+// Have `write` make the body of `r`: `begin` is called before the first piece, and `send`
+// with each. `asked` is the request for a message. 0 if all is well, 1 if it failed before anything was sent, else 2.
+private def httpMakeBody(asked: String, r: #Response, begin: () => Unit, send: (String) => Unit): Int = {
+  val write = r.stream
+  if(write == null) return 1
+  val declared = httpDeclared(r)
+  val sent = Array#new(1, 0L)
+  // 1 once it has begun, and 1 once the client is gone.
+  val state = Array#new(2, 0)
+  // Whose fault a failure is, decides whether it is worth a message.
+  val tried = (f: () => Unit) => {
+    if(state[1] == 1) __fail("the client is gone")
+    attempt(f) match {
+      case Ok(_) => ()
+      case Err(message) => {
+        state[1] = 1
+        __fail(message)
+      }
+    }
+  }
+  val start = () => if(state[0] == 0) {
+    state[0] = 1
+    tried(begin)
+  }
+  val outcome = attempt(() => {
+    write(#BodyWriter((text) => {
+      sent[0] = sent[0] + long(String#byteLength(text))
+      if(declared >= 0L && sent[0] > declared) __fail("the body is longer than its Content-Length")
+      start()
+      tried(() => send(text))
+    }))
+    if(declared >= 0L && sent[0] < declared) __fail("the body is shorter than its Content-Length")
+    start()
+  })
+  outcome match {
+    case Ok(_) => 0
+    case Err(message) => {
+      if(state[1] == 0) printlnError("#{asked}: #{message}")
+      if(state[0] == 0) 1 else 2
+    }
+  }
+}
+
+// Send the answer `r`; whether another one may follow.
+private def httpSendStream(asked: String, c: #Connection, r: #Response, more: Boolean, chunks: Boolean): Boolean = {
+  val isCounted = httpDeclared(r) >= 0L
+  val isChunked = !isCounted && chunks
+  val size = if(isCounted) "Content-Length: #{httpDeclared(r)}\r\n" else if(isChunked) "Transfer-Encoding: chunked\r\n" else ""
+  val goesOn = more && size != ""
+  val made = httpMakeBody(asked, r, () => c.write(join(httpHeadOf(r, size, goesOn).toList(), "")), (text) =>
+    c.write(if(isChunked) httpHex(String#byteLength(text)) + "\r\n" + text + "\r\n" else text))
+  if(made == 1) {
+    httpWriteResponse(c, respond(500, "internal server error\n"), false, more)
+    more
+  } else {
+    if(made == 0 && isChunked) c.write("0\r\n\r\n")
+    // Without the end, the client knows that something is missing.
+    made == 0 && goesOn
+  }
 }
 
 // A server: `prepare` makes the connection that is spoken over from one that was
@@ -689,6 +798,43 @@ private def httpCameBack(): Unit = httpLeavingLock.hold(() => {
   httpAway[0] = httpAway[0] - 1
 })
 
+// Do `work`, which can take as long as the program likes: here if enough threads are left
+// for the other requests, else on a thread of its own. If there are too many of those, it has
+// to wait for the end of one, and `late` is done instead once it is `until`.
+private def httpTakeTime(s: #HttpServer, until: Long, work: () => Unit, late: () => Unit): Unit = {
+  if(s.workers.idle() * 4 >= s.workers.busy.size()) {
+    work()
+    return ()
+  }
+  val may = httpLeavingLock.hold(() => {
+    val may = httpAway[0] < httpMostAway
+    if(may) httpAway[0] = httpAway[0] + 1
+    may
+  })
+  if(may) thread(() => {
+    attempt(work)
+    httpCameBack()
+  })
+  else if(nowMillis() >= until) late()
+  else {
+    sleep(10)
+    if(attempt(() => s.workers.run(() => httpTakeTime(s, until, work, late))).isErr()) late()
+  }
+}
+
+// How long a client waits for such a thread.
+private val httpPatience: Long = 20000L
+
+private def httpAnswerStream(s: #HttpServer, asked: String, c: #Connection, r: #Response, more: Boolean, chunks: Boolean): Unit = {
+  httpTakeTime(s, nowMillis() + httpPatience, () => {
+    val goesOn = attempt(() => httpSendStream(asked, c, r, more, chunks)).getOrElse(false)
+    if(!goesOn || attempt(() => s.workers.run(() => httpGo(s, c, -1L))).isErr()) httpEnd(c)
+  }, () => {
+    attempt(() => httpWriteResponse(c, respond(503, "too many connections\n"), false, false))
+    httpEnd(c)
+  })
+}
+
 // The answer of a handler that takes the connection over: once it is sent, with
 // status 101 and `headers`, `talk` has the connection to itself, on a thread of
 // its own. It is closed when `talk` ends. A server has at most 40 of these at once
@@ -706,7 +852,7 @@ private def httpLeaveBy(kind: String, headers: Map<String, String>, talk: (#Conn
   httpLeavingCount[0] = httpLeavingCount[0] + 1L
   val name = "#{kind} #{httpLeavingCount[0]}"
   httpLeaving[0] = Map#put(httpLeaving[0], name, talk)
-  #Response(101, headers, name)
+  #Response(101, headers, name, null)
 })
 
 private def httpLeave(s: #HttpServer, c: #Connection, answer: #Response): Unit = {
@@ -747,7 +893,7 @@ private val httpLeft = 2
 
 // Answer one request and say what follows.
 private def httpAnswer(s: #HttpServer, c: #Connection): Int = {
-  val keep = Array#new(1, 0)
+  val keep = Array#new(2, 0)
   c.timeout(30000)
   attempt(() => httpReadRequest(c, keep, s.most)) match {
     case Err(message) => {
@@ -771,6 +917,9 @@ private def httpAnswer(s: #HttpServer, c: #Connection): Int = {
       val more = keep[0] == 1 && response.status >= 200 && !httpCloses(response.headers) && !s.listener.isClosed()
       if(response.status == 101) {
         httpLeave(s, c, response)
+        httpLeft
+      } else if(response.stream != null && r.method != "HEAD" && !httpHasNoBody(response)) {
+        httpAnswerStream(s, "#{r.method} #{r.path}", c, response, more, keep[1] == 1)
         httpLeft
       } else {
         httpWriteResponse(c, response, r.method == "HEAD", more)
@@ -884,31 +1033,62 @@ private def httpTwoAnswer(s: #HttpServer, h: #Http2, asked: #Http2Request): Unit
     val response =
       if(first == ":status") respond(String#parseInt(status), "the request is too large\n")
       else httpHandle(s, httpTwoRequest(asked))
-    val answered = attempt(() => {
-      val headers: Array<(String, String)> = Array#empty()
-      foreach((name, value) in httpEntries(response.headers)) {
-        val lower = toLowerCase(name)
-        if(lower == "set-cookie") foreach(cookie in split(value, "\n")) {
-          httpHeader(name, cookie)
-          headers.push((lower, cookie))
-        } else if(!contains(httpTwoOwn, lower)) {
-          httpHeader(name, value)
-          headers.push((lower, value))
+    attempt(() => httpTwoHeaders(response)) match {
+      case Ok(headers) => {
+        if(response.stream != null && !isHead && !httpHasNoBody(response)) {
+          httpTwoStream(s, httpTwoName(asked), h, asked.id, response, headers)
+          return ()
         }
+        httpTwoSend(h, asked.id, response.status, headers, if(isHead || httpHasNoBody(response)) "" else response.body)
       }
-      val isEmptyKind = response.status == 204 || response.status == 304
-      if(!isEmptyKind) headers.push(("content-length", "#{String#byteLength(response.body)}"))
-      headers.toList()
-    }) match {
-      case Ok(headers) => attempt(() => http2Answer(h, asked.id, response.status, headers, if(isHead || response.status == 204 || response.status == 304) "" else response.body))
       case Err(message) => {
         printlnError(message)
-        attempt(() => http2Answer(h, asked.id, 500, [], ""))
+        httpTwoSend(h, asked.id, 500, [], "")
       }
     }
-    if(answered.isErr()) httpTwoQuit(h)
   }
-  if(http2IsLeft(h) && !http2Works(h)) httpTwoLeave(h)
+  httpTwoDone(h)
+}
+
+// An answer is over: that can be the last thing a connection was kept for.
+private def httpTwoDone(h: #Http2): Unit = if(http2IsLeft(h) && !http2Works(h)) httpTwoLeave(h)
+
+private def httpTwoSend(h: #Http2, id: Int, status: Int, headers: List<(String, String)>, body: String): Unit =
+  if(attempt(() => http2Answer(h, id, status, headers, body)).isErr()) httpTwoQuit(h)
+
+// The headers of `r` as HTTP/2 has them.
+private def httpTwoHeaders(r: #Response): List<(String, String)> = {
+  val headers: Array<(String, String)> = Array#empty()
+  foreach((name, value) in httpEntries(r.headers)) {
+    val lower = toLowerCase(name)
+    if(lower == "set-cookie") foreach(cookie in split(value, "\n")) {
+      httpHeader(name, cookie)
+      headers.push((lower, cookie))
+    } else if(!contains(httpTwoOwn, lower)) {
+      httpHeader(name, value)
+      headers.push((lower, value))
+    }
+  }
+  val size = if(r.stream != null) httpDeclared(r) else long(String#byteLength(r.body))
+  if(!httpHasNoBody(r) && size >= 0L) headers.push(("content-length", "#{size}"))
+  headers.toList()
+}
+
+private def httpTwoName(asked: #Http2Request): String = {
+  val r = httpTwoRequest(asked)
+  "#{r.method} #{r.path}"
+}
+
+private def httpTwoStream(s: #HttpServer, asked: String, h: #Http2, id: Int, r: #Response, headers: List<(String, String)>): Unit = {
+  httpTakeTime(s, nowMillis() + httpPatience, () => {
+    val made = httpMakeBody(asked, r, () => http2Open(h, id, r.status, headers), (text) => http2Write(h, id, text))
+    if(made == 1) httpTwoSend(h, id, 500, [("content-type", "text/plain; charset=utf-8")], "internal server error\n")
+    else if(attempt(() => http2Finish(h, id, made == 0)).isErr()) httpTwoQuit(h)
+    httpTwoDone(h)
+  }, () => {
+    httpTwoSend(h, id, 503, [("content-type", "text/plain; charset=utf-8")], "too many connections\n")
+    httpTwoDone(h)
+  })
 }
 
 // What the handler says to `r`, for a connection that it cannot take over.
@@ -1088,5 +1268,5 @@ extension (this: Response) {
   def bytes(): Array<Byte> = bytesOf(this.body)
 
   // The same answer with one more header.
-  def withHeader(name: String, value: String): #Response = #Response(this.status, Map#put(this.headers, name, value), this.body)
+  def withHeader(name: String, value: String): #Response = this.copy(headers = Map#put(this.headers, name, value))
 }

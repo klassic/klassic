@@ -226,6 +226,10 @@ println(handler(#Request("GET", "/users/7", "", %[], "")).body)   // user 7
   kind.
 - `embedded(path, Dir#embedded("public"))` serves files that are part of the program, like
   `files` those of a directory.
+- `events(f)` is an answer that a page listens to with `new EventSource("/news")`:
+  `app.get("/news", (r) => events((out) => out.send("hello")))`. `send` takes a `name` and
+  an `id` as well, and `ping()` finds out whether anybody still listens. The function goes on
+  for as long as there is something to tell.
 - `files(path, directory)` serves the files of a directory, `index.html` for the
   directory itself. It answers requests for parts of a file, and says when the
   client has the present version already. Names that lead out of the directory are
@@ -298,6 +302,34 @@ println(encodePart("a b/c"))                   // a%20b%2Fc
 `parseQuery` and `formatQuery` turn `a=1&b=2` into a list of pairs and back.
 `parseUrl` stops with an error, which `attempt` receives, if a text cannot be an
 address.
+
+### Answers in pieces
+
+`respond` takes the whole body. `respondStream` takes a function that writes it, so that a
+long one need not be in memory, and the client has the beginning before the end exists:
+
+```klassic,norun
+import std.file
+import std.http
+
+serve(8080, (r) => respondStream(200, "text/csv", (out) =>
+  withFile(openFile("large.csv"), (file) => {
+    mutable text = file.readSome()
+    while(text != "") {
+      out.write(text)
+      text = file.readSome()
+    }
+  })))
+```
+
+- `out.write(text)` waits until the client takes the text, and fails once the client is
+  gone. `out.writeBytes(bytes)` does the same with bytes.
+- If the function fails, the answer has status 500, or, once something has been sent,
+  stops in a way that the client notices.
+- With `.withHeader("Content-Length", ...)` the client knows how much there will be. The
+  function has to write exactly that many bytes.
+- Up to 40 such answers have a thread of their own when the others are busy. Further ones
+  wait, and get status 503 after 20 seconds.
 
 ### With encryption
 

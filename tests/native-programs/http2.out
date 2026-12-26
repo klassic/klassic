@@ -13,6 +13,18 @@ ping 1 12345678
  25
 19:  reset 1 0
 21: [(:status, 200), (content-type, text/plain; charset=utf-8), (content-length, 120000)] 120000
+23: [(:status, 200), (content-type, text/event-stream), (cache-control, no-cache)] :
+
+ event: tick
+id: 7
+data: one
+data: two
+
+ :
+
+  45
+25: [(:status, 200), (content-type, text/plain)] some reset 2 4
+27: [(:status, 200), (content-type, text/plain)] a bc 90003
 the end: 5
 253: [(:status, 200), (content-type, text/plain; charset=utf-8), (content-length, 23)] hello Some(example.com) 23
 255: [(:status, 200), (content-type, text/plain; charset=utf-8), (content-length, 23)] hello Some(example.com) 23

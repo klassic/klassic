@@ -7,6 +7,9 @@
 - `std.gui`: a run-time error in a handler of a program that was not started from
   a terminal shows a dialog, in which the user can go on.
 
+- `std.http`: the record `Response` has a fourth field, `stream`. Make answers with
+  `respond`, which is as it was, instead of `#Response(...)`.
+
 ## Windows and widgets
 
 `std.gui` is written anew on all three systems, for
@@ -78,6 +81,9 @@ application on macOS.
   apart.
 - `std.tls` encrypts with the AES instructions of the processor, which moves hundreds of
   megabytes a second instead of a few.
+- **Library:** `respondStream` of `std.http` writes the body of an answer piece by piece,
+  and `events` of `std.web` tells a page what happens. `files` no longer reads large
+  files into memory.
 - **Library:** `serve` and `serveTls` of `std.http` speak HTTP/2 with clients that ask
   for it, as browsers do; `secureAs` of `std.tls` takes the `protocols` that may be spoken.
 - **Library:** `std.websocket`, for servers and clients; `takeOver` and `upgrade` in
