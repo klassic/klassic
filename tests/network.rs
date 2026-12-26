@@ -396,7 +396,6 @@ fn http_session_uses_connections_again() {
 }
 
 /// Files with a new certificate for `localhost` and its key.
-#[cfg(not(target_os = "macos"))]
 fn make_certificate(name: &str, key: &[&str]) -> [PathBuf; 2] {
     let file = |extension: &str| {
         std::env::temp_dir().join(format!(
@@ -781,7 +780,14 @@ fn tokens_are_signed_with_keys_of_openssl() {
         ("token-rsa", &["rsa:2048"][..], "RS256"),
         (
             "token-p256",
-            &["ec", "-pkeyopt", "ec_paramgen_curve:P-256"][..],
+            // The openssl of macOS may write the curve itself instead of its name.
+            &[
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:P-256",
+                "-pkeyopt",
+                "ec_param_enc:named_curve",
+            ][..],
             "ES256",
         ),
     ] {
