@@ -75,6 +75,21 @@ private def reverseArray(a: Array<'a>): Unit = {
 
 private def foldArray(a: Array<'a>, init: 'b, f: ('b, 'a) => 'b): 'b = foldLeft(Array#toList(a))(init)(f)
 
+private def filterArray(a: Array<'a>, p: ('a) => Boolean): Array<'a> = {
+  val made: Array<'a> = Array#empty()
+  foreach(x in a) { if(p(x)) made.push(x) }
+  made
+}
+
+private def indexInArray(a: Array<'a>, value: 'a): Int = {
+  mutable i = 0
+  while(i < Array#size(a)) {
+    if(a[i] == value) return i
+    i += 1
+  }
+  -1
+}
+
 private def joinArray(a: Array<String>, separator: String): String = join(Array#toList(a), separator)
 
 extension <a>(this: Array<a>) {
@@ -91,6 +106,11 @@ extension <a>(this: Array<a>) {
   def reverse() = reverseArray(this)
   def map(f) = tabulate(Array#size(this), (i) => f(Array#get(this, i)))
   def foldLeft(init, f) = foldArray(this, init, f)
+  // A new array of the elements for which `p` holds.
+  def filter(p) = filterArray(this, p)
+  // The first place of `value`, or -1.
+  def indexOf(value: a): Int = indexInArray(this, value)
+  def contains(value: a): Boolean = indexInArray(this, value) >= 0
   // Sort in place by `before(x, y)`, or by the value `key(x)`, ascending. The
   // key of each element is computed once.
   def sortWith(before) = sortArray(this, before)

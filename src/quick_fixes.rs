@@ -106,8 +106,22 @@ pub fn fixes(workspace: &Workspace, path: &Path, unit: &Unit, problem: &Problem)
             ..Fix::new("Add the missing cases".to_string(), vec![edit])
         });
     }
+    // Several modules may have a method of the name; the message says which one
+    // has it for the type at hand.
+    let named_module = message
+        .split_once(" -- `import ")
+        .and_then(|(_, rest)| rest.split_once("` brings one"))
+        .map(|(module, _)| module);
+    let from_module = |fix: &&mut Fix| {
+        named_module.is_some_and(|module| {
+            fix.title == format!("Import `{module}`")
+                || fix.title.ends_with(&format!("from `{module}`"))
+        })
+    };
     if let [only] = found.as_mut_slice() {
         only.preferred = true;
+    } else if let Some(fix) = found.iter_mut().find(from_module) {
+        fix.preferred = true;
     }
     found
 }

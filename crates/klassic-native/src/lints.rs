@@ -229,6 +229,7 @@ impl Lints<'_> {
         }
         for item in items {
             self.dollar_signs(item, &variables);
+            self.patterns(item);
         }
         let only_declares = |item: &&Expr| {
             matches!(
@@ -274,6 +275,35 @@ impl Lints<'_> {
                 );
             }
         }
+    }
+
+    /// `text.replaceAll("[^a-z]", "")`, which looks for just these characters.
+    fn patterns(&mut self, expr: &Expr) {
+        if let Expr::Call {
+            callee, arguments, ..
+        } = expr
+            && let Expr::FieldAccess { field, .. } = callee.as_ref()
+            && ["replace", "replaceAll", "split"].contains(&field.as_str())
+            && !self.declared.contains(field)
+            && let Some(Expr::String { value, span }) = arguments.first()
+            && is_pattern(value)
+            // `replaceAll` knows this one.
+            && !(field == "replaceAll" && value == "[0-9]")
+        {
+            let instead = if field == "split" {
+                "`regex(...).split(text)`"
+            } else {
+                "`regex(...).replace(text, (m) => ...)`"
+            };
+            self.warn(
+                *span,
+                format!(
+                    "`{field}` looks for this text as it stands; for a pattern there is {instead} \
+                     of `std.regex`"
+                ),
+            );
+        }
+        expr.for_each_child(&mut |child| self.patterns(child));
     }
 
     /// `"${x}"`, where `x` is a variable of the program.
@@ -464,6 +494,18 @@ impl Lints<'_> {
             other => self.discard(other),
         }
     }
+}
+
+/// Whether `text` is hardly meant as it stands: `\s+`, `[^a-z]`, `.*`.
+fn is_pattern(text: &str) -> bool {
+    let has_class = text.contains("[^")
+        || ["a-z]", "A-Z]", "0-9]"]
+            .iter()
+            .any(|end| text.contains(end) && text.contains('['));
+    let has_escape = ["\\s", "\\d", "\\w", "\\W", "\\D", "\\b"]
+        .iter()
+        .any(|escape| text.contains(escape));
+    has_class || has_escape || text.contains(".*") || text.contains(".+")
 }
 
 /// Put the names a declaration of a module brings into `names`; false if the
