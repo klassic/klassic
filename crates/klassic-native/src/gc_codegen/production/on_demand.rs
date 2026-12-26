@@ -77,7 +77,7 @@ pub(super) fn ensure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, array:
     let scratch = if index == R::V0 { R::V1 } else { R::V0 };
     a.push_reg(scratch);
     a.bind_text_label(again);
-    a.load_ptr_disp32(scratch, R::V3, d(array.usable()));
+    a.load_ptr(scratch, R::V3, d(array.usable()));
     a.cmp_reg_reg(index, scratch);
     a.jcc_label(C::Below, usable);
     a.call_label(commit.grow[array as usize]);
@@ -97,7 +97,7 @@ pub(super) fn ensure_old<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, en
     let scratch = if end == R::V0 { R::V1 } else { R::V0 };
     a.push_reg(scratch);
     a.bind_text_label(again);
-    a.load_ptr_disp32(scratch, R::V3, d(OLD_USABLE));
+    a.load_ptr(scratch, R::V3, d(OLD_USABLE));
     a.cmp_reg_reg(scratch, end);
     a.jcc_label(C::AboveOrEqual, usable);
     a.call_label(commit.grow_old);
@@ -111,10 +111,10 @@ pub(super) fn at_old_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.commit.is_none() {
         return;
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(OLD_USABLE));
-    a.load_ptr_disp32(R::V1, R::V3, d(OLD_USABLE_IDLE));
-    a.store_ptr_disp32(R::V3, d(OLD_USABLE), R::V1);
-    a.store_ptr_disp32(R::V3, d(OLD_USABLE_IDLE), R::V0);
+    a.load_ptr(R::V0, R::V3, d(OLD_USABLE));
+    a.load_ptr(R::V1, R::V3, d(OLD_USABLE_IDLE));
+    a.store_ptr(R::V3, d(OLD_USABLE), R::V1);
+    a.store_ptr(R::V3, d(OLD_USABLE_IDLE), R::V0);
 }
 
 /// `grow_old` (V3 = runtime): commit a step more of the current Old half,
@@ -129,8 +129,8 @@ fn emit_grow_old<E: PortableAsm>(
     for reg in saved {
         a.push_reg(reg);
     }
-    a.load_ptr_disp32(R::V6, R::V3, d(OLD_USABLE));
-    a.load_ptr_disp32(R::V7, R::V3, d(super::RT_HEAP_BASE));
+    a.load_ptr(R::V6, R::V3, d(OLD_USABLE));
+    a.load_ptr(R::V7, R::V3, d(super::RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
     a.mov_imm64(R::V1, OLD_STEP_BYTES);
     a.call_label(commit.commit);
@@ -206,7 +206,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         for reg in saved {
             a.push_reg(reg);
         }
-        a.load_ptr_disp32(R::V6, R::V3, d(array.usable()));
+        a.load_ptr(R::V6, R::V3, d(array.usable()));
         let starts = match array {
             Array::Remembered => [Some(layout.remset), Some(layout.remset2)],
             Array::OldMarks => [Some(layout.mstack + l.geo.mstack_entries * 8), None],

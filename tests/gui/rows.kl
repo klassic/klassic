@@ -1,0 +1,165 @@
+// Check boxes and colors in rows, combo boxes, colors to pick and lines that
+// wrap, driven by the program in place of the user.
+import std.gui
+import std.result.{attempt}
+
+def steps(): Unit = { step(false); step(false) }
+
+val win = window("Rows", 700, 600)
+
+// ---- a list
+
+val tasks = listBox(win, ["Buy milk", "Write", "Call Grace", "Water"], (at) => println("chosen #{at}"))
+println(attempt(() => checkRow(tasks, 0)))
+setCheckable(tasks, (at, on) => println("task #{at} #{on}"))
+checkRow(tasks, 1)
+steps()
+println(checkedRows(tasks))
+toggleRow(tasks, 1)
+toggleRow(tasks, 3)
+toggleRow(tasks, 0)
+steps()
+println(checkedRows(tasks))
+// What is kept about a row goes with it.
+removeRow(tasks, 1)
+println(checkedRows(tasks))
+moveRow(tasks, 2, 0)
+println(checkedRows(tasks))
+println(selected(tasks))
+addRow(tasks, ["New"])
+println(isRowChecked(tasks, 3))
+setRowStyle(tasks, 3, color = "muted")
+setRowStyle(tasks, 0, background = "#FFE0B2", bold = true)
+setItems(tasks, ["one"])
+println(checkedRows(tasks))
+println(attempt(() => checkRow(tasks, 1)))
+println(attempt(() => setRowStyle(tasks, 0, color = "pink")))
+setEnabled(tasks, false)
+toggleRow(tasks, 0)
+steps()
+println(checkedRows(tasks))
+
+// ---- a table, whose rows keep their numbers when it is sorted
+
+val stock = table(win, ["Part", "Left"])
+setRows(stock, [["Screws", "1200"], ["Nuts", "14"], ["Washers", "0"]])
+setCheckable(stock, (at, on) => println("part #{at} #{on}"))
+sortRows(stock, 1)
+toggleRow(stock, 2)
+setRowStyle(stock, 2, background = "#FFCDD2")
+setRowStyle(stock, 1, color = "warning", column = 1)
+setRowStyle(stock, 1)
+steps()
+println(checkedRows(stock))
+println(attempt(() => setRowStyle(stock, 0, column = 2)))
+
+// ---- a tree
+
+val folders = tree(win)
+val home = addNode(folders, -1, "Home")
+val docs = addNode(folders, home, "Documents")
+val music = addNode(folders, home, "Music")
+// A handler can check what is under a node.
+setCheckable(folders, (node, on) => {
+  println("node #{node} #{on}")
+  if(node == home) {
+    checkRow(folders, docs, on)
+    checkRow(folders, music, on)
+  }
+})
+toggleRow(folders, home)
+steps()
+println(checkedRows(folders))
+setRowStyle(folders, music, color = "accent", bold = true)
+removeNode(folders, docs)
+println(checkedRows(folders))
+clearNodes(folders)
+println(checkedRows(folders))
+
+// ---- a combo box
+
+val city = comboBox(win, ["Berlin", "Bern", "Kyoto"], "Paris", (words) => println("city #{words}"))
+println(selected(city))
+choose(city, 1)
+steps()
+println(text(city))
+println(selected(city))
+setText(city, "Oslo")
+steps()
+println(selected(city))
+setItems(city, ["Oslo", "Rome"])
+println(text(city))
+println(selected(city))
+select(city, 1)
+println(text(city))
+undo(city)
+setPlaceholder(city, "Any town")
+setError(city, "unknown")
+setEnabled(city, false)
+println(attempt(() => choose(city, 5)))
+
+// ---- colors
+
+val paint = colorPicker(win, "#2563eb", (color) => println("paint #{color}"))
+println(paint.pickedColor())
+paint.setPickedColor("")
+println(paint.pickedColor() == "")
+paint.setPickedColor("#ffFFff")
+println(paint.pickedColor())
+println(attempt(() => paint.setPickedColor("red")))
+println(attempt(() => pickedColor(city)))
+scriptDialogs(Some("#102030"))
+println(askColor(win))
+scriptDialogs(None)
+println(askColor(win, "#FFFFFF"))
+
+// ---- a flow: as many lines as it takes
+
+val tags = flow(win)
+foreach(name in ["apple", "banana", "cherry", "dragon fruit", "elderberry", "fig", "grape", "honeydew", "kiwi"]) {
+  button(tags, name)
+}
+show(win)
+steps()
+click(paint)
+steps()
+remove(city)
+steps()
+
+// ---- keys in tables and lists
+
+val plain = window("Keys", 500, 400)
+val staff = table(plain, ["Name", "Pay"])
+onSelect(staff, (at) => println("row #{at} #{selectedRows(staff)}"))
+setRows(staff, [["Newton", "3"], ["Ada", "10"], ["New York", "200"], ["Tab\tbed", "4\n5"]])
+setPlaceholder(staff, "Nobody yet")
+show(plain)
+steps()
+pressKey(staff, "Ctrl+C")
+pressKey(staff, "N")
+steps()
+pressKey(staff, "N")
+steps()
+pressKey(staff, "Ctrl+C")
+println(clipboard())
+pressKey(staff, "Ctrl+A")
+steps()
+setMultiSelect(staff)
+pressKey(staff, "Ctrl+A")
+steps()
+sortRows(staff, 0)
+pressKey(staff, "Ctrl+C")
+println(clipboard())
+fitColumns(staff)
+steps()
+println(columnWidths(staff).size())
+println(attempt(() => setPlaceholder(plain, "x")))
+val shelf = tree(plain, (node) => println("node #{node}"))
+val top = addNode(shelf, -1, "Top")
+select(shelf, top)
+pressKey(shelf, "Ctrl+C")
+println(clipboard())
+close(plain)
+steps()
+close(win)
+println("done")

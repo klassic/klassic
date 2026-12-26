@@ -1,8 +1,6 @@
 // Every kind of widget, page by page, in the theme and the color you choose.
 import std.gui
 
-val accents = [("Blue", "#2563eb"), ("Violet", "#7c3aed"), ("Green", "#18794e"), ("Orange", "#c2570c")]
-
 val win = window("Gallery", 820, 600)
 val state = statusBar(win, "Try the widgets: what they say appears here")
 def say(text: String): Unit = setText(state, text)
@@ -20,14 +18,14 @@ button(bar, "New", () => say("New")).icon("new")
 button(bar, "", () => say("Star")).icon("star").tooltip("A button that is only an icon")
 spacer(bar)
 label(bar, "Accent")
-dropDown(bar, accents.map((a) => a._1), (at) => { setAccent(accents[at]._2); draw() }).width(120).select(0)
+colorPicker(bar, "#2563eb", (color) => { setAccent(color); draw() })
 toggle(bar, "Dark", isDark(), (on) => { setTheme(if(on) "dark" else "light"); draw() })
 
 val book = tabs(win).grow()
 
 // ---- buttons and choices
 
-val first = page(book, "Buttons")
+val first = scrollPane(page(book, "Buttons")).grow()
 heading(first, "Buttons")
 val buttons = row(first)
 button(buttons, "Plain", () => say("Plain"))
@@ -54,6 +52,9 @@ label(amounts, "Volume")
 val volume = slider(amounts, 0, 100, 40, (n) => change(n))
 label(amounts, "Level")
 val level = progressBar(amounts, 40)
+label(amounts, "Busy")
+val busy = progressBar(amounts)
+setBusy(busy)
 label(amounts, "Number")
 val count = numberBox(amounts, 0, 100, 40, (n) => change(n))
 
@@ -76,8 +77,12 @@ label(fields, "E-mail")
 val mail = textField(fields, "ada@", (text) => check(text)).placeholder("name@example.com")
 label(fields, "Password")
 passwordField(fields, "secret")
+label(fields, "Country")
+comboBox(fields, ["Austria", "Brazil", "Canada", "Denmark", "Egypt", "France", "Ghana"], "Canada", (text) => say("Country: " + text))
 label(fields, "Birthday")
 datePicker(fields, "1990-12-10", (day) => say("Birthday: " + day))
+label(fields, "Lunch")
+timePicker(fields, "12:30", (time) => say("Lunch: " + time), 15)
 label(fields, "Comment")
 textArea(fields, "Several lines\nof text")
 
@@ -94,16 +99,26 @@ val sources = addNode(files, project, "src")
 addNode(files, sources, "main.kl")
 addNode(files, sources, "shapes.kl")
 addNode(files, project, "README.md")
+foreach(node in [project sources]) { setNodeIcon(files, node, "folder", "accent") }
+foreach(node in [2 3 4]) { setNodeIcon(files, node, "file") }
 def open(node: Int): Unit = say(nodeText(files, node))
+dragRows(files, files, (node, under) => moveNode(files, node, under))
 val planets = table(parts, ["Planet", "Moons", "Radius (km)"], (at) => say("Row #{at}"))
+setColumnChoices(planets, 0, ["Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto"])
 setRows(planets, [
   ["Mercury", "0", "2440"], ["Venus", "0", "6052"], ["Earth", "1", "6371"], ["Mars", "2", "3390"],
   ["Jupiter", "95", "69911"], ["Saturn", "146", "58232"], ["Uranus", "28", "25362"], ["Neptune", "16", "24622"]
 ])
+setRowIcon(planets, 2, "home", "success")
+foreach(row in [0 1 3 4 5 6 7]) { setRowIcon(planets, row, "star") }
 alignRight(planets, 1)
 alignRight(planets, 2)
 setSortable(planets)
+setCheckable(planets, (row, on) => say("#{cell(planets, row, 0)} is #{if(on) "marked" else "not marked"}"))
+checkRow(planets, 2)
+setRowStyle(planets, 2, "success", bold = true)
 setEditable(planets, (row, column, text) => say("#{cell(planets, row, 0)} has #{text} now"))
+dragRows(planets, planets, (row, place) => moveRow(planets, row, place))
 val beside = contextMenu(planets)
 menuItem(beside, "Copy the name", () => if(planets.selected() >= 0) setClipboard(cell(planets, planets.selected(), 0)))
 
@@ -122,6 +137,11 @@ button(asks, "Name", () => prompt(win, "What is your name?", "Ada") match {
   case None => say("No name")
 }).align("fill")
 label(asks, "asks for a text")
+button(asks, "Color", () => askColor(win) match {
+  case Some(color) => say(color)
+  case None => say("No color")
+}).align("fill")
+label(asks, "asks for a color")
 button(asks, "File", () => openFile(win) match {
   case Some(path) => say(path)
   case None => say("No file")

@@ -170,7 +170,7 @@ pub(crate) fn emit_root_journal<A: PortableAsm>(a: &mut A) {
     b.branch(local(STATE), local(USED), C::Equal, copied);
     b.value(add(local(PREV), local(STATE)));
     b.a.load_rbp_slot(R::V11, CTX);
-    b.a.load_ptr_disp32(R::V1, R::V11, offset_of!(BufferCursor, capacity) as i32);
+    b.a.load_ptr(R::V1, R::V11, offset_of!(BufferCursor, capacity) as i32);
     b.a.div_unsigned(R::V1);
     b.a.store_rbp_slot(SEG, R::V2);
     b.set(local(SEG), add(local(KIND), shl(local(SEG), 5)));

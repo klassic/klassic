@@ -1,0 +1,142 @@
+// A text whose parts look different, driven by the program in place of the user.
+import std.gui
+import std.result.{attempt}
+
+def steps(): Unit = { step(false); step(false) }
+def oneLine(text: String): String = replaceAll(text, "\n", "|")
+def marks(style: TextStyle): String = (if(style.bold) "b" else "") + (if(style.italic) "i" else "") + (if(style.underline) "u" else "") + (if(style.strikeout) "s" else "") + (if(style.size > 0) "#{style.size}" else "") + style.color + (if(style.background != "") "/" + style.background else "")
+def shown(area: Widget): String = {
+  mutable all = ""
+  foreach(part in styledParts(area)) {
+    val look = marks(part.style)
+    all = all + (if(look == "") oneLine(part.text) else "[" + look + ":" + oneLine(part.text) + "]")
+  }
+  all
+}
+
+val win = window("Rich", 460, 420)
+val area = richText(win, "one two\nthree", (now) => println("area: #{oneLine(now)}")).grow()
+val plain = textArea(win, "log")
+mutable moves = 0
+onSelection(area, () => { moves += 1 })
+show(win)
+steps()
+println(shown(area))
+
+// ---- what a program colors
+
+setStyle(area, 0, 3, bold = true)
+setStyle(area, 2, 6, color = "danger")
+setStyle(area, 8, 100, background = "#FFEE88", size = 18)
+steps()
+println(shown(area))
+setStyle(area, 0, 100, italic = true)
+setStyle(area, 1, 4, bold = false, color = "", italic = false)
+println(shown(area))
+clearStyles(area, 3, 9)
+println(shown(area))
+clearStyles(area)
+println(shown(area))
+println(undo(area))
+println(attempt(() => setStyle(area, 0, 1, color = "reddish")))
+println(attempt(() => setStyle(plain, 0, 1, bold = true)))
+
+// ---- a text that changes takes its styles along
+
+setStyle(area, 4, 7, bold = true)
+setStyle(area, 8, 13, color = "accent")
+setSelection(area, 0)
+insertText(area, "\u{1F44D} ")
+steps()
+println(shown(area))
+setSelection(area, 9)
+insertText(area, "2")
+steps()
+println(shown(area))
+setSelection(area, 7, 12)
+println(marks(selectedStyle(area)))
+insertText(area, "")
+steps()
+println(shown(area))
+println(undo(area))
+steps()
+println(shown(area))
+println("#{undo(area)} #{undo(area)} #{undo(area)}")
+steps()
+println(shown(area))
+while(redo(area)) {}
+steps()
+println(shown(area))
+
+// ---- what the buttons of an editor do
+
+setSelection(area, 0, 5)
+styleSelection(area, underline = true)
+println(marks(selectedStyle(area)))
+steps()
+println(shown(area))
+undo(area)
+steps()
+println(shown(area))
+redo(area)
+steps()
+println(shown(area))
+setSelection(area, 5)
+styleSelection(area, bold = true, underline = false)
+println(marks(selectedStyle(area)))
+insertText(area, "new")
+steps()
+println(shown(area))
+styleSelection(area, size = 20)
+setSelection(area, 0)
+println(marks(selectedStyle(area)))
+insertText(area, "x")
+steps()
+println(shown(area))
+println(moves > 3)
+
+val bold = button(win, "Bold", () => println("pressed"))
+setChecked(bold)
+click(bold)
+steps()
+println(isChecked(bold))
+setChecked(bold, false)
+println(isChecked(bold))
+
+// ---- the end of a log
+
+setText(area, "")
+setSelection(area, 0)
+appendText(area, "ok\r\n", color = "success")
+appendText(area, "failed", color = "danger", bold = true)
+appendText(area, ": 3\n")
+appendText(plain, "\nmore")
+steps()
+println(shown(area))
+println(selection(area))
+println(oneLine(text(plain)))
+println("#{undo(area)} #{undo(plain)}")
+println(attempt(() => appendText(plain, "x", bold = true)))
+setReadOnly(area)
+appendText(area, "end", italic = true)
+setStyle(area, 0, 2, strikeout = true)
+steps()
+println(shown(area))
+setReadOnly(area, false)
+
+// ---- kept and shown again, also in another theme
+
+val kept = styledParts(area)
+setText(area, "plain")
+println(shown(area))
+setStyledParts(area, kept)
+setTheme("dark")
+steps()
+println(styledParts(area) == kept)
+setStyledParts(area, [])
+println(shown(area) + ".")
+val other = richText(win, "gone")
+appendText(other, " soon", bold = true)
+remove(other)
+steps()
+println("done")

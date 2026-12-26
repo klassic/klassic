@@ -1,0 +1,29 @@
+1 to 5
+one three four five two, 4
+4 to 0
+two one three four five, 0
+three four five | write two test one, -1
+four five | three write two test one
+three on 1
+write on -1
+node 1 under 2
+node 1 under -1
+4
+[-1, 0, 3, 2, -1]
+Err(gui: node 0 cannot go under itself)
+Err(gui: there is no node 99)
+-1
+Err(gui: there is no node 1)
+now 1 to 0
+5
+Err(gui: there is no row 9)
+Err(gui: there is no place 9)
+Err(gui: rows of the first widget cannot be dragged to the second)
+Err(gui: there is no row 7)
+Err(gui: there is no place 9)
+Err(gui: this widget is not a list box, a table or a tree)
+Err(gui: rows can be dragged inside one window)
+four five
+Err(gui: the widget has been removed)
+again 0 to 0
+0

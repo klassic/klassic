@@ -1,0 +1,178 @@
+// ---- check boxes and colors in the rows of lists, tables and trees
+
+// The number of a list box, a table or a tree; its rows are nodes in a tree.
+private def guiLinedOf(list: Widget): Int = {
+  val id = guiCheck(list)
+  if(guiKind(id) != guiListKind && guiKind(id) != guiTableKind && guiKind(id) != guiTreeKind) {
+    __fail("gui: this widget is not a list box, a table or a tree")
+  }
+  id
+}
+
+private def guiCheckRow(id: Int, row: Int): Unit = {
+  if(guiKind(id) == guiTreeKind) {
+    guiNode(id, row)
+    ()
+  } else {
+    guiRowOf(id, row)
+    ()
+  }
+}
+
+// Show a row again that looks different now.
+private def guiShowRow(id: Int, row: Int): Unit = if(guiKind(id) == guiTreeKind) {
+  backendNodeText(id, row)
+} else if(!guiContains(guiUntidy, id)) {
+  backendRow(id, guiLineOf(id, row))
+}
+
+private def guiIgnoreCheck(row: Int, checked: Boolean): Unit = ()
+
+// Put a check box in front of every line of a list box, row of a table or node
+// of a tree. `onCheck` gets the row that the user has checked or unchecked, by
+// its box or with the space bar. Checking is apart from choosing.
+def setCheckable(list: Widget, onCheck: (Int, Boolean) => Unit = guiIgnoreCheck): Unit = {
+  val id = guiLinedOf(list)
+  guiCheckable[id] = true
+  guiOn(id, aCheck, () => {
+    val (row, checked) = guiNextCheck(id)
+    if(row >= 0) {
+      onCheck(row, checked)
+    }
+  })
+  backendCheckable(id)
+}
+
+private def guiCheckableOf(list: Widget, row: Int): Int = {
+  val id = guiLinedOf(list)
+  if(!guiCheckable[id]) {
+    __fail("gui: the rows of this widget have no check boxes, see setCheckable")
+  }
+  if(row >= 0) {
+    guiCheckRow(id, row)
+  }
+  id
+}
+
+private def guiIsTicked(id: Int, row: Int): Boolean = row >= 0 && row < guiTicks[id].size() && guiTicks[id][row]
+
+private def guiTick(id: Int, row: Int, checked: Boolean): Unit = {
+  while(guiTicks[id].size() <= row) {
+    guiTicks[id].push(false)
+  }
+  guiTicks[id][row] = checked
+  guiShowRow(id, row)
+}
+
+def isRowChecked(list: Widget, row: Int): Boolean = guiIsTicked(guiCheckableOf(list, guiMost(row, 0)), row)
+
+// Check or uncheck a row; the handler does not run.
+def checkRow(list: Widget, row: Int, checked: Boolean = true): Unit = guiTick(guiCheckableOf(list, guiMost(row, 0)), row, checked)
+
+// The rows that are checked, from the first to the last.
+def checkedRows(list: Widget): List<Int> = {
+  val id = guiCheckableOf(list, -1)
+  val rows: Array<Int> = Array#empty()
+  mutable row = 0
+  while(row < guiTicks[id].size()) {
+    if(guiTicks[id][row] && (guiKind(id) != guiTreeKind || guiOpened[id][row] >= 0)) {
+      rows.push(row)
+    }
+    row += 1
+  }
+  Array#toList(rows)
+}
+
+// What the user would do: press the check box of a row. The handler runs at the
+// next `step` or in `run`.
+def toggleRow(list: Widget, row: Int): Unit = guiToggled(guiCheckableOf(list, guiMost(row, 0)), row)
+
+private def guiToggled(id: Int, row: Int): Unit = guiTickByUser(id, row, !guiIsTicked(id, row))
+
+private def guiTickByUser(id: Int, row: Int, checked: Boolean): Unit = if(guiInts[id][pEnabled] == 1 && guiIsTicked(id, row) != checked) {
+  guiTick(id, row, checked)
+  guiTickedRows.push((id, row, checked))
+  guiRaise(id, aCheck)
+}
+
+// The space bar: all chosen rows become what the first of them was not.
+private def guiToggleChosen(id: Int): Unit = if(guiKind(id) == guiTreeKind) {
+  if(guiInts[id][pValue] >= 0) {
+    guiToggled(id, guiInts[id][pValue])
+  }
+} else {
+  val marks = guiMarks[id]
+  if(marks.size() > 0) {
+    val checked = !guiIsTicked(id, marks[0])
+    foreach(row in marks) {
+      guiTickByUser(id, row, checked)
+    }
+  }
+}
+
+private def guiNextCheck(id: Int): (Int, Boolean) = {
+  mutable at = 0
+  while(at < guiTickedRows.size() && guiTickedRows[at]._1 != id) {
+    at += 1
+  }
+  if(at == guiTickedRows.size()) (-1, false) else {
+    val (_, row, checked) = guiTickedRows[at]
+    guiTakeAt(guiTickedRows, at)
+    (row, checked)
+  }
+}
+
+// Give a row, or with `column` one cell of a table, a color for its text, one
+// for its ground, or bold letters. What is left out is as it is everywhere: so
+// `setRowStyle(list, row)` takes a style away. In a tree `row` is a node.
+def setRowStyle(list: Widget, row: Int, color: String = "", background: String = "", bold: Boolean = false, column: Int = -1): Unit = {
+  val id = guiLinedOf(list)
+  guiCheckRow(id, row)
+  if(column < -1 || column >= guiHeads[id].size() && column > 0) {
+    __fail("gui: there is no column #{column}")
+  }
+  val dye = (if(color == "") -1 else guiRgb(color), if(background == "") -1 else guiRgb(background), bold)
+  while(guiDyes[id].size() <= row) {
+    guiDyes[id].push(Array#empty())
+  }
+  while(guiDyes[id][row].size() <= column + 1) {
+    guiDyes[id][row].push((-1, -1, false))
+  }
+  guiDyes[id][row][column + 1] = dye
+  guiDyed[id] = true
+  guiShowRow(id, row)
+}
+
+private def guiDyeOf(id: Int, row: Int, place: Int): (Int, Int, Boolean) = if(row >= 0 && row < guiDyes[id].size() && place < guiDyes[id][row].size()) guiDyes[id][row][place] else (-1, -1, false)
+
+// How a cell looks: the color of its text, that of its ground or -1, and
+// whether it is bold. A chosen row keeps the ground of what is chosen.
+private def guiCellLook(id: Int, row: Int, column: Int, chosen: Boolean): (Int, Int, Boolean) = if(!guiDyed[id]) (guiInk(id), -1, false) else {
+  val (ink, fill, bold) = guiDyeOf(id, row, 0)
+  val (cellInk, cellFill, cellBold) = guiDyeOf(id, row, column + 1)
+  val color = if(cellInk >= 0) cellInk else ink
+  val under = if(cellFill >= 0) cellFill else fill
+  val ground = if(chosen || under < 0) -1 else guiShade(under, 0)
+  val plain = if(ground >= 0 && under < guiTone) guiInkOn(ground) else guiInk(id)
+  (if(guiInts[id][pEnabled] == 0) guiInk(id) else guiShade(color, plain), ground, bold || cellBold)
+}
+
+private def guiRowAt(id: Int, line: Int): Int = if(guiKind(id) == guiTreeKind) line else if(line >= 0 && line < guiOrder[id].size()) guiOrder[id][line] else -1
+
+// The room for the box and its distance to what follows.
+private val guiTickRoom = 26
+
+// Where the text of a cell begins behind its box and its icon.
+private def guiBefore(id: Int, column: Int): Int = (if(column == 0 && guiCheckable[id]) guiTickRoom else 0) + (if(guiHasSigns(id, column)) guiSignRoom else 0)
+
+// ---- rows that go or move, with all that is kept about them
+
+private def guiTakeAt<a>(all: Array<a>, place: Int): Unit = if(place < all.size()) {
+  mutable at = place
+  while(at < all.size() - 1) {
+    all[at] = all[at + 1]
+    at += 1
+  }
+  all.pop()
+  ()
+}

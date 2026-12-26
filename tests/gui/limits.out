@@ -1,0 +1,41 @@
+name: abcde
+[abcde] (5, 5)
+[abcde] (5, 5)
+name: aBcde
+[aBcde] (2, 2)
+[longer than that] (16, 16)
+name: longer
+[longer] (6, 6)
+name: longer and longer
+[longer and longer] (17, 17)
+area: one2
+[one2] (4, 4)
+number: -
+[-] (1, 1)
+number: -12
+[-12] (3, 3)
+[-12] (3, 3)
+[-12] (1, 1)
+number: -712
+[-712] (2, 2)
+Err(gui: this widget is not a text field or a text area)
+Err(gui: the text of a rich text area cannot be limited)
+12:30
+[9] (1, 1)
+12:30
+lunch: 09:00
+09:00 09:00
+[09:00] (5, 5)
+lunch: 17:45
+[17:45] (5, 5)
+[2561] (4, 4)
+17:45 17:45
+08:00 08:00 32
+00:15
+lunch: 
+[] (0, 0)
+[]
+Err(gui: a time is written "09:30", not "8:00")
+Err(gui: a time is written "09:30", not "24:00")
+Err(gui: the table has no column 2)
+done

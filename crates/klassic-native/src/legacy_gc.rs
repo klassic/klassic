@@ -26,6 +26,8 @@ pub(crate) struct MutatorEntries<T: Copy> {
     pub load_barrier_slow: T,
     pub shadow_push: T,
     pub shadow_pop: T,
+    /// Where a program goes that has used up its stack.
+    pub stack_overflow: T,
 }
 
 macro_rules! cells {
@@ -154,7 +156,7 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
             (Reg::BadMask, self.cells.bad_mask),
         ] {
             out.mov_data_addr(register, cell);
-            out.load_ptr_disp32(register, register, 0);
+            out.load_ptr(register, register, 0);
         }
     }
 
@@ -166,7 +168,7 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
     {
         let ok = out.create_text_label();
         out.mov_data_addr(scratch, self.cells.bad_mask);
-        out.load_ptr_disp32(scratch, scratch, 0);
+        out.load_ptr(scratch, scratch, 0);
         out.test_reg_reg(Reg::V0, scratch);
         out.jcc_label(pa::Condition::Equal, ok);
         out.call_label(slow);
@@ -523,15 +525,12 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
         );
         pa::emit_gc_grow_budget(out, grow_budget, c.committed_count, c.budget_regions);
 
-        let overflow = b"klassic gc: shadow stack overflow\n";
-        let overflow_text = out.const_bytes(overflow);
         pa::emit_gc_shadow_push_runtime(
             out,
             e.shadow_push,
             c.shadow_stack,
             c.shadow_stack_top,
-            overflow_text,
-            overflow.len(),
+            e.stack_overflow,
         );
         let underflow = b"klassic gc: shadow stack underflow\n";
         let underflow_text = out.const_bytes(underflow);
@@ -565,7 +564,7 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
         ] {
             out.plat_report_text(name);
             out.mov_data_addr(Reg::V0, cell);
-            out.load_ptr_disp32(Reg::V0, Reg::V0, 0);
+            out.load_ptr(Reg::V0, Reg::V0, 0);
             out.plat_report_number();
         }
         out.plat_report_text(b"\n");
@@ -575,7 +574,7 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
 /// `cell = V0`, through V10.
 fn store_cell<E: PortableAsm>(out: &mut E, cell: E::DataLabel) {
     out.mov_data_addr(Reg::V10, cell);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
 }
 
 fn set_cell<E: PortableAsm>(out: &mut E, cell: E::DataLabel, value: u64) {

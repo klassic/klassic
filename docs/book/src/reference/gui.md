@@ -32,6 +32,7 @@ programs:
 | `gui_gallery.kl` | every kind of widget, in the theme and the color you choose |
 | `gui_expenses.kl` | an application: a table with search and sorting, a dialog that checks what is typed, a chart, files, unsaved changes |
 | `gui_notes.kl` | a list and an editor that saves by itself |
+| `gui_editor.kl` | text with colors and sizes, buttons that follow the cursor |
 | `gui_sketch.kl` | drawing with the mouse, undo and redo |
 
 On Linux the program needs GTK 3 (`libgtk-3-0`) when it runs. Windows and macOS
@@ -76,6 +77,7 @@ measured in pixels.
 | `window(title, width, height)` | from top to bottom; without sizes it is as large as its widgets need |
 | `column(parent)` | from top to bottom |
 | `row(parent)` | side by side |
+| `flow(parent)` | side by side, on as many lines as the width asks for |
 | `grid(parent, columns)` | in columns that line up, such as labels and fields |
 | `card(parent)` | from top to bottom on a surface of its own |
 | `group(parent, title)` | from top to bottom in a frame with a title |
@@ -109,20 +111,26 @@ inch; they grow with the density of the screen.
 | `link(parent, text, onClick)` | text to press |
 | `textField(parent, text, onChange)` | a line to type in |
 | `passwordField(parent, text, onChange)` | the same, showing dots |
+| `searchField(parent, text, onChange)` | the same for a search, with a cross that empties it, as Escape does |
 | `textArea(parent, text, onChange)` | several lines, separated by `\n` |
+| `richText(parent, text, onChange)` | the same, in which [parts of the text](#rich-text) have looks of their own |
 | `checkbox(parent, text, checked, onToggle)` | a mark |
 | `toggle(parent, text, on, onToggle)` | a switch |
 | `radioGroup(parent, items, chosen, onSelect)` | choices of which one is taken |
 | `dropDown(parent, items, onSelect)` | one line to choose, shown closed |
+| `comboBox(parent, items, text, onChange)` | a line to type in, with a list of answers to take |
 | `listBox(parent, items, onSelect)` | lines to choose from |
 | `table(parent, columns, onSelect)` | rows of text in columns |
 | `tree(parent, onSelect)` | nodes with nodes under them |
 | `slider(parent, low, high, value, onChange)` | a whole number on a line |
 | `numberBox(parent, low, high, value, onChange)` | a whole number to type or step |
 | `datePicker(parent, date, onChange)` | a day, written `"2026-12-31"`, with a calendar |
+| `timePicker(parent, time, onChange, minutes)` | a time, written `"09:30"`, with a list of times that many minutes apart |
+| `colorPicker(parent, color, onChange)` | a color, written `"#2563EB"`, with a panel to pick another |
 | `progressBar(parent, value)` | how far something is, 0 to 100 |
 | `separator(parent)` | a line |
 | `icon(parent, name, size)`, `image(parent, path, width, height)` | a picture |
+| `columnChart(parent, labels, series, stacked)`, `barChart`, `lineChart`, `pieChart` | [charts](#charts) |
 | `canvas(parent, width, height)` | a surface to draw on |
 
 Reading and changing them:
@@ -131,12 +139,45 @@ Reading and changing them:
 | --- | --- |
 | `text`, `setText` | whatever has a text; `setTitle` for a window |
 | `value`, `setValue` | sliders, number boxes, progress bars |
-| `isChecked`, `setChecked` | check boxes, switches, menu items with a mark |
+| `isChecked`, `setChecked` | check boxes, switches, menu items with a mark, buttons that stay pressed |
 | `selected`, `select`, `setItems` | lists, drop-downs, radio groups, tabs, tables, trees: a place counted from 0, or -1 |
-| `date`, `setDate` | date pickers |
+| `date`, `setDate`, `time`, `setTime` | date pickers and time pickers |
+| `pickedColor`, `setPickedColor` | color pickers; `""` is no color |
 | `setEnabled`, `setVisible`, `focus`, `remove` | every widget |
-| `setPlaceholder`, `setReadOnly`, `selectAll`, `onEnter` | fields |
-| `onFocus`, `setTooltip` | every widget; the handler of `onFocus` learns whether the focus came or went |
+| `setPlaceholder` | fields, tables and lists that are empty |
+| `setReadOnly`, `setLimit`, `setAllowed`, `onEnter` | fields |
+| `selection`, `setSelection`, `selectAll`, `insertText`, `undo`, `redo` | fields: what is marked, and changes |
+| `appendText` | text areas: words at the end, as for a log |
+| `setBusy` | a progress bar for work of unknown length |
+| `onFocus`, `setTooltip`, `setAccessibleName` | every widget; the handler of `onFocus` learns whether the focus came or went |
+
+`selection(field)` is the places of the first marked character and of the one
+behind the last, `setSelection(field, from, to)` marks others, or moves the cursor
+when `to` is left out, and `insertText(field, words)` writes at the cursor. The
+user takes back changes with Ctrl+Z, or Command+Z on macOS, as many as there are;
+`undo(field)` and `redo(field)` do the same for a menu or a button and answer
+whether there was something to do. `setText` begins anew. What was typed for a
+password cannot be taken back.
+
+`appendText(area, words)` adds to the end of a text area without a handler hearing
+of it. The end stays in view if it was, while a user who has scrolled up to read
+stays there.
+
+`setLimit(field, 20)` lets the user write 20 characters at most, and
+`setAllowed(field, allowed)` only texts that a function answers true for; after
+any other change the field shows what it did before. The function also gets the
+texts on the way to a finished one, such as `""` and `"-"` for a number:
+
+```klassic,norun
+val amount = textField(form)
+setAllowed(amount, (text) => text.matches("-?[0-9]*"))
+```
+
+People who hear a window instead of seeing it need a name for each widget. A
+screen reader reads out the texts of buttons and check boxes, for a field or a
+table the label in front of it in the same row, column or grid, and for a button
+with an icon only its tooltip. `setAccessibleName(widget, name)` names what has
+none of these, such as a canvas.
 
 `setError(field, reason)` marks a field as wrong, with the reason as its
 tooltip, until it is called with `""`:
@@ -145,6 +186,68 @@ tooltip, until it is called with `""`:
 val mail = textField(form)
 onEdit(mail, (text) => setError(mail, if(text.contains("@")) "" else "This is not an address"))
 ```
+
+## Rich text
+
+`richText` makes a text area whose characters can have a color, something behind
+them, a size, and be bold, italic, underlined or struck out. What is not named
+stays as it is:
+
+```klassic,norun
+val log = richText(win).grow()
+appendText(log, "12:00 ", color = "muted")
+appendText(log, "The disk is full\n", color = "danger", bold = true)
+setStyle(log, 0, 5, underline = true)
+```
+
+| Function | Does |
+| --- | --- |
+| `setStyle(area, from, to, ...)` | changes looks of the characters from one place up to another |
+| `clearStyles(area, from, to)` | gives them the looks of the area again; all without places |
+| `styleSelection(area, ...)` | changes what is selected, or what is typed next |
+| `selectedStyle(area)` | the looks of what is selected, or of what is typed next, as a `TextStyle` |
+| `onSelection(area, handler)` | runs `handler` when the cursor moves or something else is selected |
+| `appendText(area, words, ...)` | adds words with looks at the end |
+| `onLink(area, handler)` | gives `handler` the `link` of a text that is clicked on |
+| `setParagraphs(area, from, to, ...)` | changes the paragraphs that have these characters |
+| `styleParagraphs(area, ...)`, `selectedParagraph(area)` | the same for those that are selected |
+| `styledParts(area)`, `setStyledParts(area, parts)` | the whole text as a list of `StyledText`, to keep it and to show it again |
+| `paragraphStyles(area)`, `setParagraphStyles(area, styles)` | the looks of all lines, for the same purpose |
+
+The looks are the arguments `color`, `background`, `bold`, `italic`, `underline`,
+`strikeout`, `size`, in points, and `link`. Colors are written as everywhere in
+this library, and tones follow the theme; `""` and a size of 0 are those of the
+area. A click on a text with a `link` opens this address in the browser, unless
+`onLink` gives it to a function of yours.
+
+Paragraphs have an `align`, which is `"left"`, `"center"` or `"right"`, a `list`,
+which is `"bullet"`, `"number"` or `""` for none, and a `level`, which moves them
+in, from 0 to 8:
+
+```klassic,norun
+setParagraphs(area, 0, 40, align = "center")
+styleParagraphs(area, list = "bullet")
+```
+
+In a list, Enter begins the next line of it and ends the list on an empty one, Tab
+at the beginning of a line moves it farther in, and Shift+Tab and Backspace move
+it out again. The marks and numbers are not part of the text.
+
+`setStyle` is for programs that color what they show, such as the words of a
+programming language after each change: no handler runs, and the user cannot take
+it back. `styleSelection` is for the buttons of an editor, and is taken back like
+what was typed. Whatever is typed looks like the character before it. Styles go
+along with copies inside the program; a text from elsewhere comes without any.
+
+A button shows that it is "on" with `setChecked`:
+
+```klassic,norun
+val bold = button(bar, "", () => styleSelection(area, bold = !selectedStyle(area).bold)).icon("bold")
+onSelection(area, () => setChecked(bold, selectedStyle(area).bold))
+```
+
+[gui_editor.kl](https://github.com/klassic/klassic/blob/main/examples/gui_editor.kl)
+is an editor with such buttons, which keeps its texts in files.
 
 ## Tables and trees
 
@@ -161,21 +264,60 @@ onActivate(people, (row) => println("open #{row}"))
 - A press on a title sorts by that column, which `setSortable(table, false)`
   turns off; `sortRows(table, column, ascending)` does it from the program. A column
   of numbers is sorted as numbers.
-- `setEditable(table, (row, column, text) => ...)` lets the user change cells.
+- `setEditable(table, (row, column, text) => ...)` lets the user change cells,
+  after a double click or F2. `setColumnChoices(table, column, ["open", "done"])`
+  offers a menu of texts for the cells of one column instead of a field.
 - `setMultiSelect` allows several rows, which `selectedRows` lists.
+- `fitColumns` makes the columns as wide as what is in them, as a double click on
+  the edge of a title does for one. `columnWidths` tells how wide they are, for
+  `setColumnWidths` when the program runs again. A cell whose text does not fit
+  shows the whole of it under the pointer.
+- `setPlaceholder(table, "No people yet")` is what a table or a list says without
+  rows.
+- Ctrl+C (Command+C on macOS) copies the chosen rows, with tabs between the cells,
+  so that they can be pasted into a spreadsheet; Ctrl+A chooses all rows, where
+  several can be chosen. Typing the beginning of a row's first cell goes to it.
 - `onActivate` hears of a double click and of Enter, on lists and trees too.
+- `setRowIcon(table, row, icon, color, column)` puts an icon before the text of a
+  cell, or of a list box's line: one of `iconNames()` or the path of a picture.
+  The color and the column can be left out.
+- `setRowStyle(table, row, color, background, bold, column)` gives a row, or one
+  cell of it, looks of its own; `setRowStyle(table, row)` takes them away.
+- `setCheckable(table, (row, on) => ...)` puts a check box before each row, which
+  the user presses, or marks with the space bar. `isRowChecked`,
+  `checkRow(table, row, on)` and `checkedRows` work on them.
 
 `addNode(tree, under, title)` adds a node under another, or at the top with
 `-1`, and answers its number. `removeNode` takes it out with what is under it,
-`setExpanded` opens or closes it, and `onExpand` hears when the user opens it,
+`moveNode(tree, node, under)` takes it to another place with what is under it,
+`setNodeIcon(tree, node, icon, color)` gives it an icon, `setCheckable` and
+`setRowStyle` work on nodes too, `setExpanded` opens or
+closes it, and `onExpand` hears when the user opens it,
 which is the time to fill it in. `nodeText`, `setNodeText` and `nodeParent` tell
 about one.
+
+The user can drag rows of a table or a list box and nodes of a tree, within one
+widget or to another one in the same window:
+
+```klassic,norun
+dragRows(plans, plans, (row, place) => moveRow(plans, row, place))
+dragRows(plans, done, (row, place) => {
+  addRow(done, [cell(plans, row, 0)], place)
+  removeRow(plans, row)
+})
+dragRows(folders, folders, (node, under) => moveNode(folders, node, under))
+```
+
+The handler decides what happens. It gets the row and the place where it was
+dropped: the row it comes before, the number of all rows if it was dropped behind
+the last one, and on a tree the node it was dropped on, or `-1` beside all of
+them. `moveRow` keeps what is chosen, and icons, check marks and looks go along.
 
 ## Menus and keys
 
 ```klassic,norun
 val file = menu(win, "File")
-menuItem(file, "Save", () => save(), "Ctrl+S")
+menuItem(file, "Save", () => save(), "Ctrl+S").icon("save")
 menuCheck(file, "Save by itself", true, (on) => println(on))
 menuSeparator(file)
 val recent = menu(file, "Recent")      // a menu in a menu
@@ -188,7 +330,9 @@ shortcut(win, "Ctrl+F", () => focus(search))
 
 `Ctrl` is the Command key on macOS, where the bar at the top of the screen holds
 the menus, with those that every program has. Copy, cut, paste and undo work in
-fields without being asked for. Tab goes from widget to widget, Enter presses the
+fields without being asked for. On Windows and Linux, Alt and the underlined
+letter open a menu; the letters are chosen for you, and a title that ends with
+one, as `"ファイル (F)"`, gets that one. Tab goes from widget to widget, Enter presses the
 `primary` button and Escape closes a dialog.
 
 ## Dialogs
@@ -199,6 +343,7 @@ fields without being asked for. Tab goes from widget to widget, Enter presses th
 | `confirm(window, message, detail, yes, no)` | whether the user agrees |
 | `confirmDanger(...)` | the same, for what cannot be undone |
 | `prompt(window, question, text)` | `Some` text or `None` |
+| `askColor(window, color)` | `Some` color, written `"#2563EB"`, or `None` |
 | `openFile(window, kinds)`, `openFiles`, `saveFile(window, kinds, name)`, `openFolder` | paths, from the dialog of the system |
 
 `yes` and `no` are the words on the buttons; better than OK is what will happen,
@@ -217,7 +362,31 @@ showDialog(form)
 `popup(anchor)` is a small window at a widget, which goes away when the user
 presses elsewhere.
 
-`clipboard()` and `setClipboard(text)` read and write what is copied.
+`messageBar(window, text, look, action, onAction, seconds)` tells something without
+stopping the user: a bar along the top of the window, which goes when the user
+closes it or after `seconds`. `look` is `"info"`, `"success"`, `"warning"` or
+`"danger"`. A button in it can take back what was just done, which is quicker than
+a question before each time:
+
+```klassic,norun
+messageBar(win, "Deleted 3 rows.", action = "Undo", onAction = () => bringBack(), seconds = 8)
+```
+
+`notify(window, title, detail)` shows a message in a corner of the screen, for work
+that has ended while the user does something else. macOS shows it only for an
+[application](#giving-the-program-away).
+
+## Files and texts from other programs
+
+`onFilesDropped(window, (paths) => ...)` hears of files that the user drags from
+the desktop or another program onto a window. `clipboard()` and
+`setClipboard(text)` read and write what is copied.
+
+`openLink("https://...")` shows a page in the user's browser, or begins a mail for
+a `mailto:` address. `openDocument(path)` opens a file or a folder in the program
+the user has for it, as a double click does; that starts a file that is a
+program, so be sure of where the path comes from. Both answer whether there is a
+program for it.
 
 ## Looks
 
@@ -232,8 +401,8 @@ and `.flat()` shows no frame until the pointer is there. `.color(c)`,
 `"text"`, `"muted"`, `"accent"`, `"danger"`, `"success"`, `"warning"`,
 `"window"`, `"card"`, `"border"`, `"selection"`, `"fill"`.
 
-`.icon(name)` puts one of the built-in icons on a button; `iconNames()` lists
-them and the gallery shows them.
+`.icon(name)` puts one of the built-in icons on a button or an item of a menu;
+`iconNames()` lists them and the gallery shows them.
 
 ## Drawing
 
@@ -257,6 +426,52 @@ begins anew. `textWidth(words, size, bold)` helps to place text.
 `ctrl` and `alt`. `onKey` gives a `KeyEvent` with `key`, the `text` it types,
 and the same three. `onResize(canvas, (width, height) => ...)` is the time to
 draw for a new size.
+
+## Charts
+
+```klassic,norun
+val months = ["Jan", "Feb", "Mar"]
+val sales = columnChart(win, months, [("Tea", [12.0, 19.0, 15.0]), ("Coffee", [22.0, 29.0, 13.0])])
+setChartTitle(sales, "Cups sold")
+val visitors = lineChart(win, months, [("Visitors", [1200.0, 1900.0, 3100.0])])
+val costs = pieChart(win, [("Rent", 820.0), ("Food", 410.0), ("Travel", 150.0)]).grow()
+setChartFormat(costs, (value) => "$#{int(value)}")
+onChartPress(costs, (place) => println("slice #{place}"))
+```
+
+- `columnChart` compares numbers side by side, or on top of each other with
+  `stacked = true`; `barChart` lays the bars down, for labels that are long;
+  `lineChart` shows what changes with time; `pieChart` shows the parts of a whole.
+- They follow the size of their place and the theme, and show the numbers of what
+  is under the mouse. Screen readers read the numbers out.
+- `setSeries(chart, labels, series)` and `setSlices(chart, parts)` show other
+  numbers.
+- `setChartTitle`, `setChartFormat`, and `setChartColors(chart, ["#2563eb"])`
+  change how they look. Without colors of your own, series get eight colors that
+  people who are color-blind can tell apart as well. A chart takes eight series at
+  most, and a pie chart puts what is beyond into one slice.
+- `drawChart(canvas, chart, x, y, width, height)` draws a chart on a canvas, or on
+  a page that is [printed](#printing).
+
+## Printing
+
+`printPages` lets the user choose a printer, then asks for page after page. The
+paper is drawn on like a canvas, and the answer tells whether another page
+follows:
+
+```klassic,norun
+printPages(win, "Letter", (paper, page) => {
+  val (width, height) = canvasSize(paper)
+  drawText(paper, 0, 0, "Page #{page}", 18, "text", true)
+  drawRect(paper, 0, 60, width, height - 60, 1, "border")
+  page < 3
+})
+```
+
+The unit is 1/96 inch, the edge of the paper is left out of the size, and tones
+like `"text"` are those of the light theme. `printPages` answers `false` if the
+user cancels. Only the pages that the user asked for get to the printer, but the
+function is called for all of them.
 
 ## Time, long work and errors
 
@@ -287,6 +502,31 @@ the user's close does, so the window stays open unless the handler calls
 `close`: the place to ask about unsaved changes. `setWindowState` makes a window
 `"maximized"`, `"minimized"`, `"fullscreen"` or `"normal"`. `quit()` ends `run`.
 
+`rememberWindow(window, "my-notes")` lets a window appear where the user left it
+and as large as it was, also when the screens have changed since. The name says
+which program that is, and for a further window which one: `"my-notes/search"`. It
+is kept in a small file of the user's settings. `windowSize(window)` and
+`setWindowSize(window, width, height)` read and change the size.
+
+`hide(window)` takes a window off the screen without closing it, and `show` brings
+it back. With an icon in the notification area of Windows, the menu bar of macOS
+or the tray of a Linux desktop a program can go on without a window:
+
+```klassic,norun
+val tray = trayIcon(win, "play", "Player")
+onClick(tray, () => show(win))
+val choices = contextMenu(tray)
+menuItem(choices, "Quit", () => quit())
+onClose(win, () => hide(win))
+```
+
+The icon is one of `iconNames()`, the path of a picture, or `""` for that of the
+program; `setIcon` and `setText` change the icon and its tip. Some desktops of
+Linux have no tray, as GNOME without an extension: `trayShown(tray)` answers
+whether the user can see the icon, and a program should keep its window where that
+is false. Where the desktop itself opens the menu, what a press does is its first
+entry.
+
 All of `std.gui` must be used from the main thread.
 
 ## Giving the program away
@@ -304,7 +544,9 @@ in [`klassic.toml`](../getting-started/projects.md) say the same. See
 ## Testing
 
 A program can do what its user would: `click(widget)`, `choose(list, place)`,
-`pressKey(window, "Ctrl+S")`, `pressAt(canvas, x, y)`. The handlers run at the
-next `step(false)`, which handles what has happened and returns.
+`toggleRow(list, row)`, `pressKey(window, "Ctrl+S")`, `pressAt(canvas, x, y)`,
+`dragRow(source, row, target, place)`. The handlers run at the next
+`step(false)`, which handles what has happened and returns.
 `scriptDialogs(Some(answer))` answers every dialog from then on without showing
-it, and `scriptDialogs(None)` cancels them.
+it, and `scriptDialogs(None)` cancels them. `printPages` writes the file that is
+the answer, a PDF.

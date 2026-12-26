@@ -45,7 +45,7 @@ pub(super) fn wait_before_flip<E: PortableAsm>(
     a.bind_text_label(wait);
     // Take this allocation's request with us. Another mutator can
     // start an ordinary Young flip while we wait for our Full flip.
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
+    a.load_ptr(R::V0, R::V3, d(super::RT_FORCE_FULL));
     a.push_reg(R::V0);
     super::store_rt_imm(a, super::RT_FORCE_FULL, 0);
     a.call_label(hooks.block);
@@ -57,7 +57,7 @@ pub(super) fn wait_before_flip<E: PortableAsm>(
     a.pop_reg(R::V3);
     a.call_label(hooks.enter_gate);
     a.pop_reg(R::V0);
-    a.store_ptr_disp32(R::V3, d(super::RT_FORCE_FULL), R::V0);
+    a.store_ptr(R::V3, d(super::RT_FORCE_FULL), R::V0);
     a.jmp_label(retry);
     a.bind_text_label(done);
 }
@@ -115,7 +115,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, data: E:
     }
     load_runtime(a, data);
     a.mov_reg_reg(R::V8, R::V0);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(super::RT_HEAP_BASE));
     a.mov_reg_reg(R::V2, R::V0);
     a.sub_reg_reg(R::V2, R::V1);
     worker::lock(a, l);
@@ -138,7 +138,7 @@ fn update<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, delta: i32) {
     let young = a.create_text_label();
     a.mov_reg_reg(R::V6, R::V2);
     a.sub_reg_imm32(R::V6, HEADER);
-    a.load_ptr_disp32(R::V1, R::V8, copy::PAYLOAD);
+    a.load_ptr(R::V1, R::V8, copy::PAYLOAD);
     copy::footprint(a, R::V7, R::V1);
     a.add_reg_reg(R::V7, R::V6);
     a.and_reg_imm32(R::V6, -(HEAP_PAGE_BYTES as i32));
@@ -158,13 +158,13 @@ fn update<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, delta: i32) {
     a.bind_text_label(page);
     a.mov_reg_reg(R::V1, R::V6);
     count_address(a, &l.geo, R::V1);
-    a.load_ptr_disp32(R::V0, R::V1, 0);
+    a.load_ptr(R::V0, R::V1, 0);
     a.add_reg_imm32(R::V0, delta);
     a.atomic_store_release(R::V1, R::V0);
     a.add_reg_imm32(R::V6, HEAP_PAGE_BYTES as i32);
     a.cmp_reg_reg(R::V6, R::V7);
     a.jcc_label(C::Below, page);
-    a.load_ptr_disp32(R::V0, R::V10, 0);
+    a.load_ptr(R::V0, R::V10, 0);
     a.add_reg_imm32(R::V0, delta);
     a.atomic_store_release(R::V10, R::V0);
 }

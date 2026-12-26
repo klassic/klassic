@@ -12,10 +12,10 @@ use std::mem::offset_of;
 pub(super) fn open_old_page_job<E: PortableAsm>(a: &mut E) {
     let done = a.create_text_label();
     super::store_rt_imm(a, OLD_END, 0);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FULL));
+    a.load_ptr(R::V0, R::V3, d(super::RT_FULL));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, done);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_VALID));
+    a.load_ptr(R::V0, R::V3, d(super::RT_MARK_VALID));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     open_old_page_scan(a);
@@ -23,12 +23,12 @@ pub(super) fn open_old_page_job<E: PortableAsm>(a: &mut E) {
 }
 
 pub(super) fn open_old_page_scan<E: PortableAsm>(a: &mut E) {
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
-    a.store_ptr_disp32(R::V3, d(OLD_CURSOR), R::V0);
-    a.store_ptr_disp32(R::V3, d(OLD_LIVE_END), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(super::Runtime, old_mark_limit)));
+    a.load_ptr(R::V0, R::V3, d(super::RT_OLD_BASE));
+    a.store_ptr(R::V3, d(OLD_CURSOR), R::V0);
+    a.store_ptr(R::V3, d(OLD_LIVE_END), R::V0);
+    a.load_ptr(R::V0, R::V3, d(offset_of!(super::Runtime, old_mark_limit)));
     a.and_reg_imm32(R::V0, -(HEAP_PAGE_BYTES as i32));
-    a.store_ptr_disp32(R::V3, d(OLD_END), R::V0);
+    a.store_ptr(R::V3, d(OLD_END), R::V0);
     super::store_rt_imm(a, super::old_runs::FIRST, 0);
 }
 
@@ -36,14 +36,14 @@ pub(super) fn open_old_page_scan<E: PortableAsm>(a: &mut E) {
 /// plan, including one whose page walk has not begun. Clobbers V0.
 pub(super) fn reset_old_candidate<E: PortableAsm>(a: &mut E, blocked: bool) {
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(reloc_set::COUNT), R::V0);
-    a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_PAGE), R::V0);
-    a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_LIVE_BYTES), R::V0);
-    a.store_ptr_disp32(R::V3, d(super::sparse_old::READY), R::V0);
+    a.store_ptr(R::V3, d(reloc_set::COUNT), R::V0);
+    a.store_ptr(R::V3, d(OLD_CANDIDATE_PAGE), R::V0);
+    a.store_ptr(R::V3, d(OLD_CANDIDATE_LIVE_BYTES), R::V0);
+    a.store_ptr(R::V3, d(super::sparse_old::READY), R::V0);
     if blocked {
         a.mov_imm64(R::V0, 1);
     }
-    a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_BLOCKED), R::V0);
+    a.store_ptr(R::V3, d(OLD_CANDIDATE_BLOCKED), R::V0);
 }
 
 /// With the worker lock held, freeze the completed walk's result for
@@ -51,22 +51,22 @@ pub(super) fn reset_old_candidate<E: PortableAsm>(a: &mut E, blocked: bool) {
 pub(super) fn snapshot_old_candidate<E: PortableAsm>(a: &mut E) {
     let incomplete = a.create_text_label();
     let save = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(OLD_END));
+    a.load_ptr(R::V0, R::V3, d(OLD_END));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, incomplete);
-    a.load_ptr_disp32(R::V0, R::V3, d(OLD_CANDIDATE_PAGE));
-    a.load_ptr_disp32(R::V1, R::V3, d(OLD_CANDIDATE_LIVE_BYTES));
+    a.load_ptr(R::V0, R::V3, d(OLD_CANDIDATE_PAGE));
+    a.load_ptr(R::V1, R::V3, d(OLD_CANDIDATE_LIVE_BYTES));
     a.jmp_label(save);
     a.bind_text_label(incomplete);
     a.mov_imm64(R::V0, 0);
     a.mov_imm64(R::V1, 0);
     a.bind_text_label(save);
-    a.store_ptr_disp32(
+    a.store_ptr(
         R::V3,
         d(offset_of!(super::Runtime, old_candidate_report_page)),
         R::V0,
     );
-    a.store_ptr_disp32(
+    a.store_ptr(
         R::V3,
         d(offset_of!(super::Runtime, old_candidate_report_live_bytes)),
         R::V1,
@@ -78,7 +78,7 @@ pub(super) fn snapshot_old_candidate<E: PortableAsm>(a: &mut E) {
 /// The table is committed when OLD_END is cleared.
 pub(super) fn save_old_candidate_starts<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(reloc_set::COUNT));
+    a.load_ptr(R::V0, R::V3, d(reloc_set::COUNT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     reloc_set::save(a, g);
@@ -94,7 +94,7 @@ pub(super) fn verify_old_candidate<E: PortableAsm>(
     fail: E::TextLabel,
 ) {
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(OLD_END));
+    a.load_ptr(R::V0, R::V3, d(OLD_END));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, done);
     reloc_set::verify(a, g, fail);
@@ -117,10 +117,10 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     let save = a.create_text_label();
     let idle = a.create_text_label();
 
-    a.load_ptr_disp32(R::V0, R::V3, d(OLD_END));
+    a.load_ptr(R::V0, R::V3, d(OLD_END));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, idle);
-    a.load_ptr_disp32(R::V8, R::V3, d(OLD_CURSOR));
+    a.load_ptr(R::V8, R::V3, d(OLD_CURSOR));
     a.cmp_reg_reg(R::V8, R::V0);
     a.jcc_label(C::AboveOrEqual, save);
     a.cmp_reg_imm32(R::V2, 32);
@@ -128,7 +128,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.mov_imm64(R::V2, 32);
     a.bind_text_label(budget);
     a.sub_reg_imm8(R::V2, 32);
-    a.store_ptr_disp32(R::V3, d(RT_RC_BUDGET), R::V2);
+    a.store_ptr(R::V3, d(RT_RC_BUDGET), R::V2);
     // Dead pointer objects lose their fields before any run is reused.
     if l.discard_payload.is_none() {
         let pinned = a.create_text_label();
@@ -148,8 +148,8 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     a.shr_reg_imm8(R::V9, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(R::V9, 3);
     a.add_reg_reg(R::V9, R::V3);
-    a.load_ptr_disp32(R::V2, R::V3, d(super::epoch_wrap::MARK_TAG));
-    a.load_ptr_disp32(R::V1, R::V9, g.layout.old_mark_pages as i32);
+    a.load_ptr(R::V2, R::V3, d(super::epoch_wrap::MARK_TAG));
+    a.load_ptr(R::V1, R::V9, g.layout.old_mark_pages as i32);
     a.mov_reg_reg(R::V0, R::V1);
     a.shr_reg_imm8(R::V0, 32);
     a.cmp_reg_reg(R::V0, R::V2);
@@ -162,19 +162,19 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     for reg in [R::V9, R::V2, R::V1] {
         a.pop_reg(reg);
     }
-    a.load_ptr_disp32(R::V0, R::V9, g.layout.old_mark_span_ends as i32);
+    a.load_ptr(R::V0, R::V9, g.layout.old_mark_span_ends as i32);
     a.shr_reg_imm8(R::V0, 32);
     a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::NotEqual, contained);
-    a.load_ptr_disp32(R::V0, R::V9, g.layout.old_mark_span_ends as i32);
+    a.load_ptr(R::V0, R::V9, g.layout.old_mark_span_ends as i32);
     a.shl_reg_imm8(R::V0, 32);
     a.shr_reg_imm8(R::V0, 32);
     a.add_reg_imm32(R::V0, HEAP_PAGE_BYTES as i32);
-    a.store_ptr_disp32(R::V3, d(OLD_LIVE_END), R::V0);
+    a.store_ptr(R::V3, d(OLD_LIVE_END), R::V0);
     a.jmp_label(next);
 
     a.bind_text_label(contained);
-    a.load_ptr_disp32(R::V0, R::V3, d(OLD_LIVE_END));
+    a.load_ptr(R::V0, R::V3, d(OLD_LIVE_END));
     a.cmp_reg_reg(R::V8, R::V0);
     a.jcc_label(C::Below, next);
     a.shl_reg_imm8(R::V1, 32);
@@ -194,7 +194,7 @@ pub(super) fn walk_old_page<E: PortableAsm>(
         super::old_runs::extend(a);
         a.jmp_label(extended);
         a.bind_text_label(listed);
-        a.store_ptr_disp32(R::V3, d(super::old_runs::CLIP), R::V8);
+        a.store_ptr(R::V3, d(super::old_runs::CLIP), R::V8);
         a.bind_text_label(window);
         super::old_runs::close(a, g);
         super::store_rt_imm(a, super::old_runs::CLIP, 0);
@@ -202,21 +202,21 @@ pub(super) fn walk_old_page<E: PortableAsm>(
     }
     if let Some(discard) = l.discard_payload {
         super::old_window::covers_page(a, next);
-        a.load_ptr_disp32(R::V0, R::V3, d(OLD_LIVE_END));
+        a.load_ptr(R::V0, R::V3, d(OLD_LIVE_END));
         a.cmp_reg_reg(R::V8, R::V0);
         a.jcc_label(C::Below, next);
         discard_dead_old_payload(a, g, discard, next);
     }
     a.bind_text_label(next);
     a.add_reg_imm32(R::V8, HEAP_PAGE_BYTES as i32);
-    a.store_ptr_disp32(R::V3, d(OLD_CURSOR), R::V8);
+    a.store_ptr(R::V3, d(OLD_CURSOR), R::V8);
     a.jmp_label(top);
     a.bind_text_label(save);
     // The last, partial page below the mark limit, then any open run.
     if l.discard_payload.is_none() {
         let close = a.create_text_label();
         let pinned_tail = a.create_text_label();
-        a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(super::Runtime, old_mark_limit)));
+        a.load_ptr(R::V0, R::V3, d(offset_of!(super::Runtime, old_mark_limit)));
         a.cmp_reg_reg(R::V8, R::V0);
         a.jcc_label(C::AboveOrEqual, close);
         reloc_set::if_pinned(a, g, R::V8, R::V7, pinned_tail);
@@ -252,7 +252,7 @@ fn close_run_before<E: PortableAsm>(a: &mut E, g: &HeapGeometry, runs: bool) {
     super::sparse_old::listed_page(a, g, listed);
     a.jmp_label(close);
     a.bind_text_label(listed);
-    a.store_ptr_disp32(R::V3, d(super::old_runs::CLIP), R::V8);
+    a.store_ptr(R::V3, d(super::old_runs::CLIP), R::V8);
     a.bind_text_label(close);
     super::old_runs::close(a, g);
     super::store_rt_imm(a, super::old_runs::CLIP, 0);
@@ -264,7 +264,7 @@ fn close_run_before<E: PortableAsm>(a: &mut E, g: &HeapGeometry, runs: bool) {
 pub(super) fn consider_old_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::TextLabel) {
     a.cmp_reg_imm32(R::V1, MAX_CANDIDATE_BYTES);
     a.jcc_label(C::Above, next);
-    a.load_ptr_disp32(R::V0, R::V3, d(OLD_CANDIDATE_BLOCKED));
+    a.load_ptr(R::V0, R::V3, d(OLD_CANDIDATE_BLOCKED));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, next);
     a.push_reg(R::V1);
@@ -281,23 +281,23 @@ pub(super) fn discard_dead_old_payload<E: PortableAsm>(
     discard: E::TextLabel,
     next: E::TextLabel,
 ) {
-    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_FULL_COLLECTIONS));
+    a.load_ptr(R::V2, R::V3, d(super::RT_FULL_COLLECTIONS));
     a.add_reg_imm32(R::V2, 1);
-    a.load_ptr_disp32(R::V0, R::V9, g.layout.old_discards as i32);
+    a.load_ptr(R::V0, R::V9, g.layout.old_discards as i32);
     a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::Equal, next);
-    a.load_ptr_disp32(R::V0, R::V9, g.layout.old_headers as i32);
+    a.load_ptr(R::V0, R::V9, g.layout.old_headers as i32);
     a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::Equal, next);
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V8);
     a.mov_imm64(R::V1, HEAP_PAGE_BYTES / 8);
     a.call_label(discard);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, next);
-    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_FULL_COLLECTIONS));
+    a.load_ptr(R::V2, R::V3, d(super::RT_FULL_COLLECTIONS));
     a.add_reg_imm32(R::V2, 1);
-    a.store_ptr_disp32(R::V9, g.layout.old_discards as i32, R::V2);
+    a.store_ptr(R::V9, g.layout.old_discards as i32, R::V2);
     a.add_shared_word(
         R::V3,
         d(offset_of!(super::Runtime, discarded_dead_old_bytes)),
@@ -319,7 +319,7 @@ pub(super) fn discard_or_zero<E: PortableAsm>(
     if l.discard_payload.is_some() {
         let zero = a.create_text_label();
         let done = a.create_text_label();
-        a.load_ptr_disp32(R::V0, R::V3, d(selector));
+        a.load_ptr(R::V0, R::V3, d(selector));
         a.cmp_reg_imm8(R::V0, payload_value);
         a.jcc_label(C::NotEqual, zero);
         clear_payload(a, l);

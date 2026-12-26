@@ -179,15 +179,20 @@ fn an_old_holder_on_a_moving_page_keeps_its_only_young_referent() {
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
-    let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+    // Which pages move depends on when marks end: on a busy machine the holder
+    // is on none of them in 1 run of 180. Each run has to be correct.
+    let remapped = (0..3).any(|_| {
+        let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
+        let gc = json_gc_summary(&stderr);
+        eprintln!("{gc:?}");
+        assert_eq!(gc["full_collections"], 0, "{gc:?}");
+        assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+        assert!(gc["old_sparse_cycles"] > 0, "{gc:?}");
+        gc["remset_remapped"] > 0
+    });
     let _ = fs::remove_file(executable);
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{stderr}");
-    assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
-    let gc = json_gc_summary(&stderr);
-    eprintln!("{gc:?}");
-    assert_eq!(gc["full_collections"], 0, "{gc:?}");
-    assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
-    assert!(gc["old_sparse_cycles"] > 0, "{gc:?}");
-    assert!(gc["remset_remapped"] > 0, "{gc:?}");
+    assert!(remapped, "no remembered slot was on a page that moved");
 }

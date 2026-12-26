@@ -4,7 +4,9 @@
 private def guiMake(id: Int): Widget = {
   guiMuted += 1
   backendMake(id)
+  guiLeaveFiles(id)
   guiRefresh(id)
+  guiSpeak(id)
   guiMuted -= 1
   guiStain(id)
   #Widget(id)
@@ -41,6 +43,10 @@ private def guiHolder(kind: Int, parent: Widget): Widget = guiMake(guiChild(kind
 // Widgets of a column are stacked, widgets of a row are side by side.
 def column(parent: Widget): Widget = guiHolder(guiColumnKind, parent)
 def row(parent: Widget): Widget = guiHolder(guiRowKind, parent)
+
+// Widgets side by side that go on in the next line where they have no room, as
+// words do: for tags, for tiles, or for a bar in a narrow window.
+def flow(parent: Widget): Widget = guiHolder(guiFlowKind, parent)
 
 // Widgets in lines of `columns`, each column as wide as it needs. A form has
 // its labels in one column and its fields in the next.
@@ -162,6 +168,15 @@ def textField(parent: Widget, text: String = "", onChange: (String) => Unit = gu
 
 // A text field that shows dots in place of what is typed.
 def passwordField(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = guiField(parent, text, true, onChange)
+
+// A text field to search with: it shows a magnifying glass, and a cross or Escape
+// empties it. `onChange` gets the text after each edit.
+def searchField(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
+  val id = guiWritten(guiTextFieldKind, parent, text)
+  guiInts[id][pStyle] = guiSearchStyle
+  guiOn(id, aMain, () => onChange(backendText(id)))
+  guiMake(id)
+}
 
 // Lines of text the user can edit, separated by "\n". `onChange` gets all of
 // it after each edit.
@@ -321,12 +336,69 @@ def setTooltip(widget: Widget, text: String): Unit = {
   guiTexts[id][tTip] = text
   if(guiHandle(id) != 0L) {
     backendTooltip(id)
+    guiSpeak(id)
   }
 }
 
-// What an empty text field says about itself.
+// ---- names for those who hear a window instead of seeing it. The system reads
+// out the texts of buttons and labels by itself. A field has the name of the label
+// in front of it, and a button with only an icon that of its tooltip.
+
+private def guiNamedAfterLabel(id: Int): Boolean = {
+  val kind = guiKind(id)
+  guiEdits(id) || kind == guiSliderKind || kind == guiNumberKind || kind == guiDropKind || kind == guiListKind || kind == guiTableKind || kind == guiTreeKind || kind == guiProgressKind || (kind == guiButtonKind && guiInts[id][pStyle] == guiFieldStyle)
+}
+
+// The label in front of a widget that shares its row, column or grid, or -1.
+private def guiLabelOf(id: Int): Int = {
+  val parent = guiInts[id][pParent]
+  mutable found = -1
+  if(parent >= 0) {
+    val kids = guiKids[parent]
+    mutable at = kids.size() - 1
+    while(at > 0 && kids[at] != id) {
+      at -= 1
+    }
+    if(at > 0 && guiKind(kids[at - 1]) == guiLabelKind) {
+      found = kids[at - 1]
+    }
+  }
+  found
+}
+
+private def guiSpokenName(id: Int): String = {
+  val kind = guiKind(id)
+  val label = if(guiTexts[id][tSpoken] == "" && guiNamedAfterLabel(id)) guiLabelOf(id) else -1
+  val words = if(label >= 0) guiTexts[label][tText] else guiTexts[id][tSpoken]
+  val name = if(endsWith(words, ":") || endsWith(words, "：")) substring(words, 0, length(words) - 1) else words
+  if(kind == guiButtonKind && guiInts[id][pStyle] == guiFieldStyle) {
+    // Its text is what is chosen.
+    if(name == "") "" else if(guiTexts[id][tText] == "") name else name + ", " + guiTexts[id][tText]
+  } else if(name == "" && (kind == guiCanvasKind || kind == guiImageKind || kind == guiButtonKind && guiTexts[id][tText] == "")) guiTexts[id][tTip]
+  else name
+}
+
+private def guiSpeak(id: Int): Unit = if(guiKind(id) < guiMenuKind && guiHandle(id) != 0L) {
+  val name = guiSpokenName(id)
+  if(name != "") {
+    backendSpeak(id, name)
+  }
+}
+
+// What a screen reader calls a widget, for those that have neither a text nor a
+// label in front of them, such as a canvas.
+def setAccessibleName(widget: Widget, name: String): Unit = {
+  val id = guiStyled(widget)
+  guiTexts[id][tSpoken] = name
+  guiSpeak(id)
+}
+
+// What an empty text field says about itself, or a table or a list without rows.
 def setPlaceholder(field: Widget, text: String): Unit = {
-  val id = guiCheckKind(field, guiTextFieldKind, "a text field")
+  val id = guiCheck(field)
+  if(guiKind(id) != guiTextFieldKind && guiKind(id) != guiTableKind && guiKind(id) != guiListKind) {
+    __fail("gui: this widget is not a text field, a list box or a table")
+  }
   guiTexts[id][tHint] = text
   backendHint(id)
 }
@@ -335,7 +407,11 @@ def setPlaceholder(field: Widget, text: String): Unit = {
 // away.
 def setError(field: Widget, reason: String): Unit = {
   val id = guiStyled(field)
-  guiInts[id][pStyle] = if(reason == "") guiPlainStyle else guiDangerStyle
+  val kind = guiKind(id)
+  if(!guiEdits(id) && kind != guiDropKind && kind != guiNumberKind && !(kind == guiButtonKind && guiInts[id][pStyle] == guiFieldStyle)) {
+    __fail("gui: this widget is not a field")
+  }
+  guiInts[id][pWrong] = if(reason == "") 0 else 1
   setTooltip(field, reason)
   backendStyle(id)
 }
@@ -348,12 +424,30 @@ private def guiEdits(id: Int): Boolean = guiKind(id) == guiTextFieldKind || guiK
 // or a window's title.
 def setText(widget: Widget, text: String): Unit = {
   val id = guiCheck(widget)
+  if(guiKind(id) == guiButtonKind && guiInts[id][pStyle] == guiFieldStyle) {
+    __fail("gui: the text of this widget is its value, see setDate and setPickedColor")
+  }
   guiMuted += 1
-  guiTexts[id][tText] = text
+  guiTexts[id][tText] = if(guiIsRich(id)) guiLinesOf(text) else text
   if(guiKind(id) == guiPageKind) {
     backendPage(guiInts[id][pParent])
+  } else if(guiKind(id) == guiTrayKind) {
+    backendTray(id)
   } else {
     backendSetText(id)
+    if(guiIsRich(id)) {
+      guiRichReset(id)
+    }
+    if(guiKind(id) == guiLabelKind) {
+      val kids = guiKids[guiInts[id][pParent]]
+      mutable at = 0
+      while(at < kids.size() - 1) {
+        if(kids[at] == id) {
+          guiSpeak(kids[at + 1])
+        }
+        at += 1
+      }
+    }
   }
   guiMuted -= 1
   if(!guiEdits(id) && guiKind(id) != guiStatusKind && guiKind(id) != guiWindowKind && guiKind(id) < guiMenuKind) {
@@ -369,18 +463,24 @@ def text(widget: Widget): String = {
 private def guiMarkable(widget: Widget): Int = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
-  if(kind != guiCheckboxKind && kind != guiSwitchKind && kind != guiMenuItemKind) {
+  if(kind != guiCheckboxKind && kind != guiSwitchKind && kind != guiMenuItemKind && kind != guiButtonKind) {
     __fail("gui: this widget cannot be checked")
   }
   id
 }
 
+// Set a check box, a switch or an item of a menu on or off, or keep a button
+// pressed, as for "Bold" in an editor.
 def setChecked(widget: Widget, checked: Boolean = true): Unit = {
   val id = guiMarkable(widget)
   guiInts[id][pValue] = guiOne(checked)
-  guiMuted += 1
-  backendSetValue(id)
-  guiMuted -= 1
+  if(guiKind(id) == guiButtonKind) {
+    backendStyle(id)
+  } else {
+    guiMuted += 1
+    backendSetValue(id)
+    guiMuted -= 1
+  }
 }
 
 def isChecked(widget: Widget): Boolean = guiInts[guiMarkable(widget)][pValue] == 1
@@ -403,6 +503,26 @@ def setValue(widget: Widget, value: Int): Unit = {
 }
 
 def value(widget: Widget): Int = guiInts[guiCounts(widget)][pValue]
+
+// Let a progress bar show that something goes on, for work of which nobody knows
+// how much is left, or let it show its value again.
+def setBusy(bar: Widget, busy: Boolean = true): Unit = {
+  val id = guiCheckKind(bar, guiProgressKind, "a progress bar")
+  if(guiInts[id][pFlag] != guiOne(busy)) {
+    guiInts[id][pFlag] = guiOne(busy)
+    backendBusy(id)
+  }
+}
+
+// For systems whose bars do not move by themselves: `backendBusyStep` moves one
+// on. `pLength` has its timer.
+private def guiMoveBar(id: Int): Unit = if(guiInts[id][pFlag] == 1) {
+  val timer = every(#Widget(guiOwner(id)), 30, () => if(guiAlive(id) && guiInts[id][pFlag] == 1) backendBusyStep(id) else stop(#Widget(guiInts[id][pLength])))
+  guiInts[id][pLength] = timer.id
+} else {
+  stop(#Widget(guiInts[id][pLength]))
+  backendSetValue(id)
+}
 
 def setEnabled(widget: Widget, enabled: Boolean): Unit = {
   val id = guiCheck(widget)
@@ -444,25 +564,6 @@ def focus(widget: Widget): Unit = {
   }
 }
 
-// Mark the text of a field, so that typing replaces it.
-def selectAll(field: Widget): Unit = {
-  val id = guiCheck(field)
-  if(!guiEdits(id)) {
-    __fail("gui: this widget is not a text field or a text area")
-  }
-  backendSelectAll(id)
-}
-
-// Whether the text of a field or an area can only be read and copied.
-def setReadOnly(field: Widget, readOnly: Boolean = true): Unit = {
-  val id = guiCheck(field)
-  if(!guiEdits(id)) {
-    __fail("gui: this widget is not a text field or a text area")
-  }
-  guiInts[id][pMany] = guiOne(readOnly)
-  backendReadOnly(id)
-}
-
 // ---- handlers
 
 // What the user would do: press a button or flip a checkbox. The handler runs
@@ -477,7 +578,7 @@ def click(widget: Widget): Unit = {
       backendSetValue(id)
       guiMuted -= 1
       guiRaise(id, aMain)
-    } else if(kind == guiButtonKind || kind == guiMenuItemKind || kind == guiLinkKind || kind == guiImageKind) {
+    } else if(kind == guiButtonKind || kind == guiMenuItemKind || kind == guiLinkKind || kind == guiImageKind || kind == guiTrayKind) {
       guiRaise(id, aMain)
     } else {
       __fail("gui: this widget cannot be clicked")
@@ -485,14 +586,19 @@ def click(widget: Widget): Unit = {
   }
 }
 
-// Replace the handler of a button, a link, an image or a menu item.
+// Replace the handler of a button, a link, an image, a menu item or an icon made
+// with `trayIcon`.
 def onClick(widget: Widget, handler: () => Unit): Unit = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
-  if(kind != guiButtonKind && kind != guiMenuItemKind && kind != guiLinkKind && kind != guiImageKind) {
+  if(kind != guiButtonKind && kind != guiMenuItemKind && kind != guiLinkKind && kind != guiImageKind && kind != guiTrayKind) {
     __fail("gui: this widget is not a button, a link, an image or a menu item")
   }
   guiOn(id, aMain, handler)
+  if(kind == guiTrayKind) {
+    guiInts[id][pFlag] = 1
+    backendTray(id)
+  }
   if(kind == guiImageKind) {
     guiInts[id][pFlag] = 1
   }
@@ -631,6 +737,64 @@ private def guiEntered(owner: Int, focused: Int): Boolean = {
 
 // ---- menus
 
+// Alt and a letter open a menu on Windows and Linux, and a letter alone chooses an
+// item of an open one. Programs do not name the letters: each title gets the first
+// letter of a word that none in front of it has, else any such letter. Between
+// parentheses at its end it is certain, as is usual where titles are not in Latin
+// letters: "ファイル (F)".
+
+private def guiIsLatin(letter: String): Boolean = letter >= "A" && letter <= "Z" || letter >= "a" && letter <= "z"
+
+// The place of the letter in the title of menu or item `id`, or -1, if those in
+// `taken` are taken.
+private def guiAccessIn(title: String, taken: String): Int = {
+  val size = length(title)
+  if(size > 2 && substring(title, size - 3, size - 2) == "(" && guiIsLatin(substring(title, size - 2, size - 1)) && endsWith(title, ")")) size - 2 else {
+    mutable first = -1
+    mutable begins = -1
+    mutable at = 0
+    while(at < size && begins < 0) {
+      val letter = substring(title, at, at + 1)
+      if(guiIsLatin(letter) && !contains(taken, toUpperCase(letter))) {
+        if(at == 0 || !guiIsLatin(substring(title, at - 1, at))) {
+          begins = at
+        } else if(first < 0) {
+          first = at
+        }
+      }
+      at += 1
+    }
+    if(begins >= 0) begins else first
+  }
+}
+
+private def guiAccess(id: Int): Int = {
+  val kids = guiKids[guiInts[id][pParent]]
+  mutable taken = ""
+  mutable place = -1
+  mutable at = 0
+  while(at < kids.size() && kids[at] <= id) {
+    val kid = kids[at]
+    if((guiKind(kid) == guiMenuKind && guiInts[kid][pFlag] == 0) || guiKind(kid) == guiMenuItemKind) {
+      val title = guiTexts[kid][tText]
+      place = guiAccessIn(title, taken)
+      if(place >= 0) {
+        taken += toUpperCase(substring(title, place, place + 1))
+      }
+    }
+    at += 1
+  }
+  place
+}
+
+// The title of a menu or an item for the system, with `mark` in front of its letter.
+private def guiWithAccess(id: Int, mark: String): String = {
+  val title = guiTexts[id][tText]
+  val place = guiAccess(id)
+  def plain(words: String): String = replaceAll(words, mark, mark + mark)
+  if(place < 0) plain(title) else plain(substring(title, 0, place)) + mark + plain(substring(title, place, length(title)))
+}
+
 // A menu in the bar of a window, or one inside a menu. On macOS the bar at the
 // top of the screen holds the menus of all windows.
 def menu(parent: Widget, title: String): Widget = {
@@ -652,10 +816,14 @@ def contextMenu(widget: Widget): Widget = {
   val id = guiAdd(guiMenuKind, into)
   guiInts[id][pFlag] = 1
   backendMenu(id)
+  if(guiKind(into) == guiTrayKind) {
+    backendTray(into)
+  }
   #Widget(id)
 }
 
-// The context menu of widget `id`, or of what holds it; or -1.
+// The context menu of widget `id`, or of what holds it; or -1. A field has one of
+// the system, to copy and paste, which only a menu of its own replaces.
 private def guiContextOf(id: Int): Int = {
   mutable found = -1
   mutable at = id
@@ -668,7 +836,7 @@ private def guiContextOf(id: Int): Int = {
       }
       kid += 1
     }
-    at = guiInts[at][pParent]
+    at = if(guiEdits(at) || guiKind(at) == guiNumberKind || guiKind(at) == guiTrayKind) -1 else guiInts[at][pParent]
   }
   found
 }
@@ -777,11 +945,61 @@ def onResize(widget: Widget, handler: (Int, Int) => Unit): Unit = {
   val id = guiCheck(widget)
   val window = guiKind(id) == guiWindowKind
   guiInts[id][pSpan] = 2
-  guiOn(id, aSize, () => handler(
-    if(window) backendInner(id, true) else guiInts[id][pW],
-    if(window) backendInner(id, false) else guiInts[id][pH]
-  ))
+  guiOn(id, aSize, () => {
+    if(guiIsChart(id)) {
+      guiChartStale(id)
+    }
+    handler(
+      if(window) backendInner(id, true) else guiInts[id][pW],
+      if(window) backendInner(id, false) else guiInts[id][pH]
+    )
+  })
 }
+
+// What was dropped and whose handlers have not run.
+private val guiDropped: Array<List<String>> = Array#empty()
+
+// Call `handler` with the paths of the files that the user drags from another
+// program and drops anywhere on a window.
+def onFilesDropped(window: Widget, handler: (List<String>) => Unit): Unit = {
+  val id = guiCheckKind(window, guiWindowKind, "a window")
+  guiOn(id, aFiles, () => {
+    val paths = guiDropped[0]
+    mutable at = 1
+    while(at < guiDropped.size()) {
+      guiDropped[at - 1] = guiDropped[at]
+      at += 1
+    }
+    guiDropped.pop()
+    handler(paths)
+  })
+  if(guiInts[id][pMany] == 0) {
+    guiInts[id][pMany] = 1
+    backendTakeFiles(id)
+    mutable at = id + 1
+    while(at < guiInts.size()) {
+      if(guiAlive(at) && guiOwner(at) == id) {
+        guiLeaveFiles(at)
+      }
+      at += 1
+    }
+  }
+}
+
+// A field of the system would take a dropped file as a text, its path. In a
+// window that wants files it leaves them to the window.
+private def guiLeaveFiles(id: Int): Unit = if(guiInts[guiOwner(id)][pMany] == 1 && (guiKind(id) == guiTextFieldKind || guiKind(id) == guiTextAreaKind || guiKind(id) == guiNumberKind)) {
+  backendLeaveFiles(id)
+}
+
+private def guiFilesFell(id: Int, paths: List<String>): Unit = if(guiInts[id][pMany] == 1 && size(paths) > 0) {
+  guiDropped.push(paths)
+  guiRaise(id, aFiles)
+}
+
+// What the user would do: drop files on a window. The handler runs at the next
+// `step` or in `run`.
+def dropFiles(window: Widget, paths: List<String>): Unit = guiFilesFell(guiCheckKind(window, guiWindowKind, "a window"), paths)
 
 private def guiForget(id: Int): Unit = {
   val kids = Array#fromList(Array#toList(guiKids[id]))
@@ -793,6 +1011,8 @@ private def guiForget(id: Int): Unit = {
     at += 1
   }
   backendForget(id)
+  guiForgetHistory(id)
+  guiForgetRich(id)
   guiInts[id][pAlive] = 0
   at = 0
   while(at < guiActCount) {
@@ -804,6 +1024,8 @@ private def guiForget(id: Int): Unit = {
     guiTakeOut(guiKids[parent], id)
   }
   guiForgetData(id)
+  guiForgetMoves(id)
+  guiForgetRule(id)
 }
 
 // Take a widget, and all it holds, out of its window.
@@ -837,6 +1059,8 @@ def close(window: Widget): Unit = {
       }
       other -= 1
     }
+    guiNotePlaces(true)
+    guiKeepPlace(id)
     backendClosing(id)
     guiForget(id)
     guiMuted -= 1
@@ -868,12 +1092,25 @@ private def guiFirstSize(id: Int): Unit = {
 
 private def guiShowWindow(id: Int): Unit = if(guiInts[id][pFlag] == 0) {
   guiInts[id][pFlag] = 1
+  guiInts[id][pShown] = 1
   guiPaint()
+  val placed = guiHasPlace(id)
+  if(placed) {
+    val known = guiPlaced[guiPlaceOf(id)].known
+    backendPut(id, known[0], known[1])
+  }
   guiFirstSize(id)
   guiLayoutWindow(id)
   guiTakeOut(guiStale, id)
+  guiTidy()
   backendShow(id)
-} else backendShow(id)
+  if(placed && guiPlaced[guiPlaceOf(id)].known[4] == 1) {
+    backendState(id, "maximized")
+  }
+} else {
+  guiInts[id][pShown] = 1
+  backendShow(id)
+}
 
 def show(window: Widget): Unit = guiShowWindow(guiCheckKind(window, guiWindowKind, "a window"))
 
@@ -913,6 +1150,9 @@ def step(wait: Boolean): Unit = {
   guiDeliver()
   guiPaint()
   guiSettle()
+  if(guiPlaced.size() > 0) {
+    guiNotePlaces(false)
+  }
 }
 
 // Make `run` return once the handler that calls this is done.
@@ -930,13 +1170,14 @@ def onFailure(handler: (String) => Unit): Unit = {
   guiFailed.push(handler)
 }
 
-// Show every window and deliver events until all windows are closed or
+// Show every window that is not hidden and deliver events until all windows are closed or
 // `quit` is called. A dialog is left to `showDialog`.
 def run(): Unit = {
   guiQuitting = false
+  guiShowTrays(true)
   mutable id = 0
   while(id < guiInts.size()) {
-    if(guiKind(id) == guiWindowKind && guiAlive(id) && guiInts[id][pValue] < 0) {
+    if(guiKind(id) == guiWindowKind && guiAlive(id) && guiInts[id][pValue] < 0 && guiInts[id][pShown] == 1) {
       guiShowWindow(id)
     }
     id += 1
@@ -944,6 +1185,8 @@ def run(): Unit = {
   while(!guiQuitting && openWindows() > 0) {
     step(true)
   }
+  guiKeepPlaces()
+  guiShowTrays(false)
 }
 
 extension (this: Widget) {

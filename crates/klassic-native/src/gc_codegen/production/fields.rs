@@ -38,24 +38,24 @@ pub(super) fn publish_field_color<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let young_first = a.create_text_label();
     let old_first = a.create_text_label();
     a.mov_imm64(R::V1, 0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
+    a.load_ptr(R::V0, R::V3, d(RT_SPACE_BASE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, young_first);
     a.add_reg_imm32(R::V1, 1);
     a.bind_text_label(young_first);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_BASE));
+    a.load_ptr(R::V0, R::V3, d(RT_OLD_BASE));
     a.cmp_reg_u64(R::V0, g.young_end);
     a.jcc_label(C::Equal, old_first);
     a.add_reg_imm32(R::V1, 2);
     a.bind_text_label(old_first);
     a.mov_imm64(R::V0, 1 << 12);
     a.shl_reg_count(R::V0);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_FIELD_COLOR));
+    a.load_ptr(R::V2, R::V3, d(RT_FIELD_COLOR));
     a.and_reg_imm32(R::V2, i32::from(MARK_MASKS));
     a.or_reg_reg(R::V0, R::V2);
     a.mov_imm64(R::V2, u64::from(REMEMBERED_MASK));
     a.or_reg_reg(R::V0, R::V2);
-    a.store_ptr_disp32(R::V3, d(RT_FIELD_COLOR), R::V0);
+    a.store_ptr(R::V3, d(RT_FIELD_COLOR), R::V0);
 }
 
 /// A lane's mark start: flip its one-hot parity field in `field_color`.
@@ -66,11 +66,11 @@ pub(super) fn publish_field_color<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 /// word carries the previous parity, which every reader accepts and no
 /// barrier treats as current. Clobbers V0, V1.
 pub(super) fn flip_mark_color<E: PortableAsm>(a: &mut E, lane: &super::lane::Lane) {
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FIELD_COLOR));
+    a.load_ptr(R::V0, R::V3, d(RT_FIELD_COLOR));
     a.mov_imm64(R::V1, u64::from(lane.mark_color));
     a.xor_reg_reg(R::V0, R::V1);
     // A plain aligned store: the rendezvous release publishes it.
-    a.store_ptr_disp32(R::V3, d(RT_FIELD_COLOR), R::V0);
+    a.store_ptr(R::V3, d(RT_FIELD_COLOR), R::V0);
 }
 
 /// Convert a raw address to a heap payload offset, or jump to `outside`.
@@ -82,7 +82,7 @@ pub(super) fn heap_offset<E: PortableAsm>(
     outside: E::TextLabel,
 ) {
     a.mov_reg_reg(scratch, value);
-    a.load_ptr_disp32(value, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(value, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(scratch, value);
     a.cmp_reg_imm32(scratch, YOUNG_LOW);
     a.jcc_label(C::Below, outside);
@@ -163,7 +163,7 @@ pub(super) fn encode_field<E: PortableAsm>(
     a.test_reg_reg(value, value);
     a.jcc_label(C::Equal, done);
     a.mov_reg_reg(offset, value);
-    a.load_ptr_disp32(scratch, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(scratch, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(offset, scratch);
     a.cmp_reg_imm32(offset, YOUNG_LOW);
     a.jcc_label(C::Below, external);
@@ -171,7 +171,7 @@ pub(super) fn encode_field<E: PortableAsm>(
     a.jcc_label(C::AboveOrEqual, external);
     a.mov_reg_reg(value, offset);
     a.shl_reg_imm8(value, 16);
-    a.load_ptr_disp32(scratch, R::V3, d(RT_FIELD_COLOR));
+    a.load_ptr(scratch, R::V3, d(RT_FIELD_COLOR));
     a.or_reg_reg(value, scratch);
     a.jmp_label(done);
     a.bind_text_label(external);
@@ -190,7 +190,7 @@ pub(super) fn forward_field<E: PortableAsm>(a: &mut E, forward: E::TextLabel) {
     a.or_reg_reg(R::V0, R::V1);
     a.call_label(forward);
     a.and_reg_imm32(R::V0, -0x10000);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_FIELD_COLOR));
+    a.load_ptr(R::V1, R::V3, d(RT_FIELD_COLOR));
     a.or_reg_reg(R::V0, R::V1);
 }
 
@@ -203,7 +203,7 @@ pub(super) fn decode_field<E: PortableAsm>(a: &mut E, value: R, scratch: R) {
     a.bt_reg_imm8(value, 0);
     a.jcc_label(C::Below, external);
     a.shr_reg_imm8(value, 16);
-    a.load_ptr_disp32(scratch, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(scratch, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(value, scratch);
     a.jmp_label(done);
     a.bind_text_label(external);
@@ -299,7 +299,7 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.push_reg(R::V7);
     super::starts::require(a, g, R::V1, R::V2, R::V7, l.fail);
     a.pop_reg(R::V7);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_PHASE_OPEN));
+    a.load_ptr(R::V1, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, settled);
     a.push_reg(R::V0); // the expected word for the healing CAS
@@ -326,7 +326,7 @@ pub(super) fn emit_field_load<E: PortableAsm>(
         // resolved value it originally observed.
         a.atomic_compare_exchange(R::V10, R::V1);
     } else {
-        a.store_ptr_disp32(R::V10, 0, R::V1);
+        a.store_ptr(R::V10, 0, R::V1);
     }
     a.mov_reg_reg(R::V0, R::V1);
     a.increment_shared_word(R::V3, d(super::RT_HEALED), R::V1);
@@ -352,12 +352,12 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     a.add_reg_reg(R::V1, R::V3);
     a.add_reg_imm32(R::V1, g.layout.young_page_epochs as i32);
     a.atomic_load_acquire(R::V1, R::V1);
-    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_YOUNG_ALLOCATION_EPOCH));
+    a.load_ptr(R::V2, R::V3, d(super::RT_YOUNG_ALLOCATION_EPOCH));
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::NotEqual, l.fail);
     a.jmp_label(recolor);
     a.bind_text_label(old);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
+    a.load_ptr(R::V2, R::V3, d(RT_OLD_BASE));
     a.sub_reg_reg(R::V1, R::V2);
     a.cmp_reg_u64(R::V1, g.old_half);
     a.jcc_label(C::AboveOrEqual, l.fail);
@@ -368,7 +368,7 @@ pub(super) fn emit_field_load<E: PortableAsm>(
     // bits stay. A concurrent store wins the CAS. The load returns the
     // referent it observed either way.
     a.bind_text_label(recolor);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_FIELD_COLOR));
+    a.load_ptr(R::V1, R::V3, d(RT_FIELD_COLOR));
     a.xor_reg_reg(R::V1, R::V0);
     a.and_reg_imm32(R::V1, i32::from(REMAP_MASK));
     a.test_reg_reg(R::V1, R::V1);
@@ -381,7 +381,7 @@ pub(super) fn emit_field_load<E: PortableAsm>(
         a.atomic_compare_exchange(R::V10, R::V1);
         a.pop_reg(R::V0);
     } else {
-        a.store_ptr_disp32(R::V10, 0, R::V1);
+        a.store_ptr(R::V10, 0, R::V1);
     }
     a.increment_shared_word(R::V3, d(RECOLORED), R::V1);
     a.bind_text_label(decode);
@@ -410,7 +410,7 @@ fn emit_field_load_check<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 fn resolve_sparse_store<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let g = &l.geo;
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
+    a.load_ptr(R::V0, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     a.mov_reg_reg(R::V0, R::V6);
@@ -426,7 +426,7 @@ fn resolve_sparse_store<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.or_reg_reg(R::V0, R::V1);
     a.call_label(l.forward);
     a.shr_reg_imm8(R::V0, 16);
-    a.load_ptr_disp32(R::V6, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V6, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V6, R::V0);
     for reg in saved.into_iter().rev() {
         a.pop_reg(reg);
@@ -466,15 +466,15 @@ pub(super) fn emit_field_store<E: PortableAsm>(
         let unlock = a.create_text_label();
         let stored = a.create_text_label();
         // The SATB barrier runs while either mark lane is active.
-        a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.active));
-        a.load_ptr_disp32(R::V1, R::V3, d(super::lane::YOUNG.active));
+        a.load_ptr(R::V0, R::V3, d(super::lane::OLD.active));
+        a.load_ptr(R::V1, R::V3, d(super::lane::YOUNG.active));
         a.or_reg_reg(R::V0, R::V1);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, direct);
         // A successful null replacement has no SATB referent. The CAS
         // keeps this true even if another mutator is writing the slot.
         // The remembered-set barrier below still runs.
-        a.load_ptr_disp32(R::V0, R::V7, 0);
+        a.load_ptr(R::V0, R::V7, 0);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, slow);
         a.atomic_compare_exchange(R::V7, R::V6);
@@ -494,7 +494,7 @@ pub(super) fn emit_field_store<E: PortableAsm>(
             for reg in saved {
                 a.push_reg(reg);
             }
-            a.load_ptr_disp32(R::V0, R::V7, 0);
+            a.load_ptr(R::V0, R::V7, 0);
             a.push_reg(R::V0);
             field_offset(a, g, R::V0, R::V2, skip);
             super::mark::record_previous_unlocked(a, l);
@@ -515,7 +515,7 @@ pub(super) fn emit_field_store<E: PortableAsm>(
         // Serialize the SATB read and replacement with concurrent stores.
         a.call_label(w.lock);
         a.bind_text_label(retry);
-        a.load_ptr_disp32(R::V0, R::V7, 0);
+        a.load_ptr(R::V0, R::V7, 0);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, store);
         // A null slot is also writable by the fast path. If it just won
@@ -537,17 +537,17 @@ pub(super) fn emit_field_store<E: PortableAsm>(
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, unlock);
         // A non-null observation excludes fast-path changes.
-        a.store_ptr_disp32(R::V7, 0, R::V6);
+        a.store_ptr(R::V7, 0, R::V6);
         a.bind_text_label(unlock);
         a.call_label(w.unlock);
         a.jmp_label(stored);
         a.bind_text_label(direct);
-        a.store_ptr_disp32(R::V7, 0, R::V6);
+        a.store_ptr(R::V7, 0, R::V6);
         a.bind_text_label(stored);
     } else {
-        a.store_ptr_disp32(R::V7, 0, R::V6);
+        a.store_ptr(R::V7, 0, R::V6);
     }
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.mov_reg_reg(R::V0, R::V7);
     a.sub_reg_reg(R::V0, R::V1);
     a.cmp_reg_imm32(R::V0, YOUNG_LOW);
@@ -571,7 +571,7 @@ pub(super) fn emit_field_store<E: PortableAsm>(
     super::remset::record_store(a, l);
     // Certify only the word this store published, and only after recording
     // the slot. A loser can leave the newer value to its own writer.
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_EPOCH));
+    a.load_ptr(R::V1, R::V3, d(RT_REMSET_EPOCH));
     a.and_reg_imm32(R::V1, 1);
     a.mov_imm64(R::V2, 1 << REMEMBERED_MASK.trailing_zeros());
     a.shl_reg_count(R::V2);
@@ -581,7 +581,7 @@ pub(super) fn emit_field_store<E: PortableAsm>(
     a.or_reg_reg(R::V1, R::V2);
     a.atomic_compare_exchange(R::V7, R::V1);
     a.bind_text_label(done);
-    a.load_ptr_disp32(R::V6, R::V7, 0);
+    a.load_ptr(R::V6, R::V7, 0);
     decode_field(a, R::V6, R::V1);
     a.pop_reg(R::V3);
     a.pop_reg(R::V2);

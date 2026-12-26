@@ -111,7 +111,7 @@ fn probe(g: &mut X64Runtime, mode: u64) {
     for i in 0..SOURCES {
         h.report(&format!("value{i}"), |h| {
             h.load_barriered(Src::Root(HOLDER), i);
-            h.g.load_ptr_disp32(R::V0, R::V0, 8);
+            h.g.load_ptr(R::V0, R::V0, 8);
         });
     }
     if mode == 4 {
@@ -139,7 +139,7 @@ fn probe(g: &mut X64Runtime, mode: u64) {
     for i in 0..SOURCES {
         h.report(&format!("kept{i}"), |h| {
             h.load_barriered(Src::Root(HOLDER), i);
-            h.g.load_ptr_disp32(R::V0, R::V0, 8);
+            h.g.load_ptr(R::V0, R::V0, 8);
         });
     }
 }

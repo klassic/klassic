@@ -73,7 +73,7 @@ const TURN: usize = offset_of!(Runtime, mark_lane_turn);
 pub(super) fn trigger<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>) {
     let skip = a.create_text_label();
     for flag in [YOUNG.active, RT_PHASE_OPEN] {
-        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.load_ptr(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, skip);
     }
@@ -87,9 +87,9 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, w: &WorkerLabels<E::TextLabel>)
 /// Jump to `skip` if the lane already started in this Young interval.
 /// Clobbers V0 and V1.
 pub(super) fn unless_startable<E: PortableAsm>(a: &mut E, skip: E::TextLabel) {
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
+    a.load_ptr(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
-    a.load_ptr_disp32(R::V1, R::V3, d(START_COLLECTION));
+    a.load_ptr(R::V1, R::V3, d(START_COLLECTION));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, skip);
 }
@@ -115,7 +115,7 @@ pub(super) fn emit_start<E: PortableAsm>(
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, busy);
     for flag in [RT_PHASE_OPEN, YOUNG.active] {
-        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.load_ptr(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, release);
     }
@@ -133,20 +133,20 @@ pub(super) fn emit_start<E: PortableAsm>(
         YOUNG.valid,
         cursor,
     ] {
-        a.store_ptr_disp32(R::V3, d(field), R::V0);
+        a.store_ptr(R::V3, d(field), R::V0);
     }
     for age in 0..=super::MAX_YOUNG_AGE {
-        a.store_ptr_disp32(R::V3, d(MARK_AGE_BYTES + 8 * age), R::V0);
+        a.store_ptr(R::V3, d(MARK_AGE_BYTES + 8 * age), R::V0);
     }
     super::threads::young_mutator_footprint(a);
-    a.store_ptr_disp32(R::V3, d(MARK_START_BYTES), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_REMSET_LEN));
-    a.store_ptr_disp32(R::V3, d(end), R::V0);
+    a.store_ptr(R::V3, d(MARK_START_BYTES), R::V0);
+    a.load_ptr(R::V0, R::V3, d(RT_REMSET_LEN));
+    a.store_ptr(R::V3, d(end), R::V0);
     store_rt_imm(a, YOUNG.active, 1);
     super::masks::publish(a);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
+    a.load_ptr(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(START_COLLECTION), R::V0);
+    a.store_ptr(R::V3, d(START_COLLECTION), R::V0);
     bump(a, STARTED, R::V0);
     // As for the Old lane, the cells live now are scanned by the trace,
     // and the root SATB barrier covers a cell it has not reached yet.
@@ -179,20 +179,20 @@ pub(super) fn remset_roots<E: PortableAsm>(
     let next = a.create_text_label();
     let done = a.create_text_label();
     a.bind_text_label(next);
-    a.load_ptr_disp32(R::V0, R::V3, d(cursor));
-    a.load_ptr_disp32(R::V1, R::V3, d(end));
+    a.load_ptr(R::V0, R::V3, d(cursor));
+    a.load_ptr(R::V1, R::V3, d(end));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
     super::scan::spend(a, paused);
-    a.load_ptr_disp32(R::V0, R::V3, d(cursor));
+    a.load_ptr(R::V0, R::V3, d(cursor));
     a.mov_reg_reg(R::V1, R::V0);
     a.add_reg_imm32(R::V1, 1);
-    a.store_ptr_disp32(R::V3, d(cursor), R::V1);
+    a.store_ptr(R::V3, d(cursor), R::V1);
     a.shl_reg_imm8(R::V0, 3);
     a.add_reg_reg(R::V0, R::V3);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_REMSET_BASE));
     a.add_reg_reg(R::V0, R::V1);
-    a.load_ptr_disp32(R::V0, R::V0, 0);
+    a.load_ptr(R::V0, R::V0, 0);
     super::remset::checked_entry(a, l, false);
     a.atomic_load_acquire(R::V0, R::V0);
     super::fields::young_field_offset(a, g, R::V0, R::V2, R::V6, next);
@@ -210,7 +210,7 @@ pub(super) fn at_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
     let done = a.create_text_label();
     let abandon = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(YOUNG.active));
+    a.load_ptr(R::V0, R::V3, d(YOUNG.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     for field in [
@@ -219,28 +219,28 @@ pub(super) fn at_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         YOUNG.young_stack_len,
         YOUNG.old_stack_len,
     ] {
-        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.load_ptr(R::V0, R::V3, d(field));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, abandon);
     }
     let (cursor, end) = YOUNG
         .remset_roots
         .expect("the Young lane has remembered roots");
-    a.load_ptr_disp32(R::V0, R::V3, d(cursor));
-    a.load_ptr_disp32(R::V1, R::V3, d(end));
+    a.load_ptr(R::V0, R::V3, d(cursor));
+    a.load_ptr(R::V1, R::V3, d(end));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, abandon);
     store_rt_imm(a, YOUNG.active, 0);
     store_rt_imm(a, YOUNG.done, 0);
     store_rt_imm(a, YOUNG.valid, 1);
     for age in 0..=super::MAX_YOUNG_AGE {
-        a.load_ptr_disp32(R::V0, R::V3, d(MARK_AGE_BYTES + 8 * age));
-        a.store_ptr_disp32(R::V3, d(CUT_AGE_BYTES + 8 * age), R::V0);
+        a.load_ptr(R::V0, R::V3, d(MARK_AGE_BYTES + 8 * age));
+        a.store_ptr(R::V3, d(CUT_AGE_BYTES + 8 * age), R::V0);
     }
     if l.geo.live_limit != 0 {
         a.mov_imm64(R::V0, 0);
         for age in 0..=super::MAX_YOUNG_AGE {
-            a.load_ptr_disp32(R::V1, R::V3, d(CUT_AGE_BYTES + 8 * age));
+            a.load_ptr(R::V1, R::V3, d(CUT_AGE_BYTES + 8 * age));
             a.add_reg_reg(R::V0, R::V1);
         }
         super::director::check_assumption(
@@ -262,30 +262,30 @@ pub(super) fn at_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 pub(super) fn account_age<E: PortableAsm>(a: &mut E) {
     use super::copy::{AGE, MARK_RECORD, PAYLOAD, footprint};
 
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(super::RT_HEAP_BASE));
     a.add_reg_reg(R::V1, R::V2);
-    a.load_ptr_disp32(R::V0, R::V1, MARK_RECORD);
-    a.load_ptr_disp32(R::V0, R::V0, AGE);
+    a.load_ptr(R::V0, R::V1, MARK_RECORD);
+    a.load_ptr(R::V0, R::V0, AGE);
     a.shl_reg_imm8(R::V0, 3);
     a.add_reg_reg(R::V0, R::V3);
-    a.load_ptr_disp32(R::V1, R::V1, PAYLOAD);
+    a.load_ptr(R::V1, R::V1, PAYLOAD);
     footprint(a, R::V6, R::V1);
-    a.load_ptr_disp32(R::V1, R::V0, d(MARK_AGE_BYTES));
+    a.load_ptr(R::V1, R::V0, d(MARK_AGE_BYTES));
     a.add_reg_reg(R::V1, R::V6);
-    a.store_ptr_disp32(R::V0, d(MARK_AGE_BYTES), R::V1);
+    a.store_ptr(R::V0, d(MARK_AGE_BYTES), R::V1);
 }
 
 /// Snapshot the nursery bytes allocated while marking. Called after
 /// all mutator TLABs have been closed at a Young flip.
 pub(super) fn account_post_snapshot<E: PortableAsm>(a: &mut E) {
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(YOUNG.valid));
+    a.load_ptr(R::V0, R::V3, d(YOUNG.valid));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_MUTATOR_CLOSED_BYTES));
-    a.load_ptr_disp32(R::V1, R::V3, d(MARK_START_BYTES));
+    a.load_ptr(R::V0, R::V3, d(super::RT_YOUNG_MUTATOR_CLOSED_BYTES));
+    a.load_ptr(R::V1, R::V3, d(MARK_START_BYTES));
     a.sub_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V3, d(CUT_ALLOCATED_BYTES), R::V0);
+    a.store_ptr(R::V3, d(CUT_ALLOCATED_BYTES), R::V0);
     a.bind_text_label(done);
 }
 
@@ -293,7 +293,7 @@ pub(super) fn account_post_snapshot<E: PortableAsm>(a: &mut E) {
 /// never consumed. Clobbers V0, V1.
 pub(super) fn abandon<E: PortableAsm>(a: &mut E) {
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(YOUNG.active));
+    a.load_ptr(R::V0, R::V3, d(YOUNG.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     abandon_active(a);
@@ -310,7 +310,7 @@ fn abandon_active<E: PortableAsm>(a: &mut E) {
         YOUNG.young_stack_len,
         YOUNG.old_stack_len,
     ] {
-        a.store_ptr_disp32(R::V3, d(field), R::V0);
+        a.store_ptr(R::V3, d(field), R::V0);
     }
     lane::set_roots_pending(a, &YOUNG, 0);
     bump(a, ABANDONED, R::V0);
@@ -320,10 +320,10 @@ fn abandon_active<E: PortableAsm>(a: &mut E) {
 /// Clobbers V0.
 pub(super) fn if_unfinished<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(YOUNG.active));
+    a.load_ptr(R::V0, R::V3, d(YOUNG.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V0, R::V3, d(YOUNG.done));
+    a.load_ptr(R::V0, R::V3, d(YOUNG.done));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, target);
     a.bind_text_label(done);
@@ -334,7 +334,7 @@ pub(super) fn if_unfinished<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
 /// before the flip's stop. Preserves every register but V0.
 pub(super) fn flush_own_satb<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(YOUNG.active));
+    a.load_ptr(R::V0, R::V3, d(YOUNG.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     a.call_label(l.flush_satb);
@@ -350,7 +350,7 @@ fn quantum<E: PortableAsm>(
     out: E::TextLabel,
 ) {
     a.mov_imm64(R::V0, budget);
-    a.store_ptr_disp32(R::V3, d(RT_BUDGET), R::V0);
+    a.store_ptr(R::V3, d(RT_BUDGET), R::V0);
     a.call_label(w.young_mark_loop);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, out);
@@ -373,16 +373,16 @@ pub(super) fn worker_turn<E: PortableAsm>(
     if_unfinished(a, young);
     a.jmp_label(old_turn);
     a.bind_text_label(young);
-    a.load_ptr_disp32(R::V0, R::V3, d(TURN));
+    a.load_ptr(R::V0, R::V3, d(TURN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, run);
     // The Old lane's turn, if it has work.
     store_rt_imm(a, TURN, 0);
     let old_idle = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(lane::OLD.active));
+    a.load_ptr(R::V0, R::V3, d(lane::OLD.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, old_idle);
-    a.load_ptr_disp32(R::V0, R::V3, d(lane::OLD.done));
+    a.load_ptr(R::V0, R::V3, d(lane::OLD.done));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, old_turn);
     a.bind_text_label(old_idle);
@@ -406,7 +406,7 @@ pub(super) fn stall_step<E: PortableAsm>(
     };
     let step = a.create_text_label();
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(YOUNG.active));
+    a.load_ptr(R::V0, R::V3, d(YOUNG.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     // A referent this mutator buffered would otherwise reach the lane

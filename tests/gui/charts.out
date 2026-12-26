@@ -1,0 +1,20 @@
+columns 0
+columns 3
+stacked 0
+stacked 3
+lines 0
+lines 3
+bars 0
+bars 1
+ring 0
+ring 1
+ring 2
+columns 1
+Err(gui: a part of a pie chart cannot be less than 0)
+Err(gui: this chart has no slices, see setSeries)
+Err(gui: this chart has slices, see setSlices)
+Err(gui: a chart draws itself and has the mouse for itself)
+Err(gui: this widget is not a chart)
+Err(gui: a color is written "#RRGGBB" or is the name of a tone, not "blue")
+Err(gui: a chart shows eight series at most, since more colors cannot be told apart)
+done

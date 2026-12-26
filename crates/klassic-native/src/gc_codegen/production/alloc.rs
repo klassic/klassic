@@ -16,14 +16,14 @@ const REFILL_ONLY: u64 = 2;
 /// claimed one by one in any case, since copies need them too. Jump to `slow`,
 /// with V6 and V7 unchanged, when a collection may be due or no page is left.
 fn refill_ungated<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, slow: E::TextLabel) {
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, slow);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+    a.load_ptr(R::V0, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, slow);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_BASE));
+    a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
+    a.load_ptr(R::V1, R::V3, d(RT_SPACE_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     a.cmp_reg_imm32(R::V0, imm(super::director::earliest(&l.geo)));
     a.jcc_label(C::AboveOrEqual, slow);
@@ -78,10 +78,10 @@ fn emit_bump<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, slow: E::TextL
     a.jcc_label(C::Equal, raw);
     a.and_reg_imm32(R::V7, -8);
     a.bind_text_label(raw);
-    a.store_ptr_disp32(R::V2, d(offset_of!(ObjectHeader, payload_bytes)), R::V7);
-    a.store_ptr_disp32(R::V2, d(offset_of!(ObjectHeader, descriptor_id)), R::V6);
+    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, payload_bytes)), R::V7);
+    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, descriptor_id)), R::V6);
     lea_rt(a, R::V0, RT_NURSERY);
-    a.store_ptr_disp32(R::V2, d(offset_of!(ObjectHeader, mark_record)), R::V0);
+    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, mark_record)), R::V0);
     threads::TLAB_TOP.store(a, R::V8);
     threads::IDENTITY_NEXT.load(a, R::V0);
     threads::IDENTITY_END.load(a, R::V1);
@@ -96,9 +96,9 @@ fn emit_bump<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, slow: E::TextL
     a.bind_text_label(reserve);
     a.call_label(l.fresh_identity);
     a.bind_text_label(identified);
-    a.store_ptr_disp32(R::V2, identity::STATE, R::V0);
+    a.store_ptr(R::V2, identity::STATE, R::V0);
     // The object is complete: move the page's published top past it.
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V8, R::V1);
     threads::TLAB_PAGE.load(a, R::V7);
     a.add_reg_imm32(R::V7, d(offset_of!(AllocationPage, allocated_top)));
@@ -163,24 +163,24 @@ pub(crate) fn emit_in_window<E: PortableAsm>(
     threads::IDENTITY_NEXT.store(a, R::V1);
     a.shl_reg_imm8(R::V0, identity::STATE_SHIFT);
     a.add_reg_imm32(R::V0, crate::gc_abi::OBJECT_PUBLISHED as i32);
-    a.store_ptr_disp32(R::V2, identity::STATE, R::V0);
+    a.store_ptr(R::V2, identity::STATE, R::V0);
     // Reference-bearing shapes hold whole words.
     a.mov_reg_reg(R::V0, R::V7);
     a.cmp_reg_imm8(R::V6, 1);
     a.jcc_label(C::Equal, raw);
     a.and_reg_imm32(R::V0, -8);
     a.bind_text_label(raw);
-    a.store_ptr_disp32(R::V2, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
-    a.store_ptr_disp32(R::V2, d(offset_of!(ObjectHeader, descriptor_id)), R::V6);
+    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, descriptor_id)), R::V6);
     lea_rt(a, R::V0, RT_NURSERY);
-    a.store_ptr_disp32(R::V2, d(offset_of!(ObjectHeader, mark_record)), R::V0);
+    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, mark_record)), R::V0);
     threads::TLAB_TOP.store(a, R::V8);
     threads::ALLOCATED.load(a, R::V0);
     a.add_reg_reg(R::V0, R::V8);
     a.sub_reg_reg(R::V0, R::V2);
     threads::ALLOCATED.store(a, R::V0);
     // The object is complete: move the page's published top past it.
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V8, R::V1);
     threads::TLAB_PAGE.load(a, R::V0);
     a.add_reg_imm32(R::V0, d(offset_of!(AllocationPage, allocated_top)));
@@ -191,7 +191,7 @@ pub(crate) fn emit_in_window<E: PortableAsm>(
     a.mov_reg_reg(R::V2, R::V0);
     a.sub_reg_reg(R::V2, R::V1);
     starts::location(a, l.geo.layout.object_starts, R::V2, R::V2, R::V8);
-    a.load_ptr_disp32(R::V1, R::V2, 0);
+    a.load_ptr(R::V1, R::V2, 0);
     a.or_reg_reg(R::V1, R::V8);
     a.atomic_store_release(R::V2, R::V1);
     let restored: Vec<R> = saved.into_iter().rev().collect();
@@ -216,17 +216,17 @@ fn open_window<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let closed = a.create_text_label();
     let open = a.create_text_label();
     a.push_reg(R::V0);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V1, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, closed);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_WORKER_ALIVE));
+    a.load_ptr(R::V1, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, closed);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::lane::YOUNG.active));
+    a.load_ptr(R::V1, R::V3, d(super::lane::YOUNG.active));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, open);
     threads::BLACK_PAGE.load(a, R::V1);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::young_lane::STARTED));
+    a.load_ptr(R::V0, R::V3, d(super::young_lane::STARTED));
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::NotEqual, closed);
     a.bind_text_label(open);
@@ -265,20 +265,20 @@ pub(super) fn emit_alloc<E: PortableAsm>(
             a.cmp_reg_imm32(R::V7, imm(MAX_PAYLOAD));
             a.jcc_label(C::Above, slow);
             let idle = a.create_text_label();
-            a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+            a.load_ptr(R::V0, R::V3, d(RT_PHASE_OPEN));
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::Equal, idle);
             // The worker does the relocation. Enter the slow path, where all
             // threads wait for each other, only to close a finished scan
             // under a rendezvous, or to help with one that falls behind.
-            a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+            a.load_ptr(R::V0, R::V3, d(RT_WORKER_ALIVE));
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::Equal, slow);
-            a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
+            a.load_ptr(R::V0, R::V3, d(RT_WORKER_DONE));
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::NotEqual, slow);
             // Old-only leaves this TLAB bound.
-            a.load_ptr_disp32(R::V0, R::V3, d(sparse_old::OLD_ONLY));
+            a.load_ptr(R::V0, R::V3, d(sparse_old::OLD_ONLY));
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::NotEqual, fits);
             super::worker::unless_behind(a, fits);
@@ -288,24 +288,24 @@ pub(super) fn emit_alloc<E: PortableAsm>(
             // Meanwhile only a Young trace can start.
             let no_job = a.create_text_label();
             let watermark = a.create_text_label();
-            a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
+            a.load_ptr(R::V0, R::V3, d(RT_RC_STAGE));
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::Equal, no_job);
-            a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+            a.load_ptr(R::V0, R::V3, d(RT_WORKER_ALIVE));
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::Equal, slow);
             super::worker::unless_reclaim_short(a, l, watermark);
             a.jmp_label(slow);
             a.bind_text_label(no_job);
             for field in [RT_MARK_DONE, sparse_old::READY, mark::OLD_START_PENDING] {
-                a.load_ptr_disp32(R::V0, R::V3, d(field));
+                a.load_ptr(R::V0, R::V3, d(field));
                 a.test_reg_reg(R::V0, R::V0);
                 a.jcc_label(C::NotEqual, slow);
             }
-            a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.cut));
+            a.load_ptr(R::V0, R::V3, d(super::lane::OLD.cut));
             a.cmp_reg_imm8(R::V0, mark::CUT_SWEEP_PENDING);
             a.jcc_label(C::Equal, slow);
-            a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+            a.load_ptr(R::V0, R::V3, d(RT_WORKER_ALIVE));
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::Equal, fits);
             a.bind_text_label(watermark);
@@ -313,14 +313,14 @@ pub(super) fn emit_alloc<E: PortableAsm>(
             a.jcc_label(C::Below, fits);
             // At the watermark either lane may start (`mark::trigger`).
             let old_lane = a.create_text_label();
-            a.load_ptr_disp32(R::V0, R::V3, d(super::lane::YOUNG.active));
+            a.load_ptr(R::V0, R::V3, d(super::lane::YOUNG.active));
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::NotEqual, old_lane);
             super::young_lane::unless_startable(a, old_lane);
             a.jmp_label(slow);
             a.bind_text_label(old_lane);
             for flag in [super::lane::OLD.cut, RT_MARK_ACTIVE, RT_RC_STAGE] {
-                a.load_ptr_disp32(R::V0, R::V3, d(flag));
+                a.load_ptr(R::V0, R::V3, d(flag));
                 a.test_reg_reg(R::V0, R::V0);
                 a.jcc_label(C::NotEqual, fits);
             }
@@ -349,7 +349,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     // worker, finish one it scanned); maybe start a mark cycle.
     a.push_reg(R::V7);
     a.push_reg(R::V6);
-    a.store_ptr_disp32(R::V3, d(RT_RC_PACE), R::V7);
+    a.store_ptr(R::V3, d(RT_RC_PACE), R::V7);
     a.call_label(l.quantum);
     mark::try_finish(a, l, &super::lane::OLD);
     if !stress {
@@ -441,15 +441,15 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.jcc_label(C::Equal, raw);
     a.and_reg_imm32(R::V0, -8);
     a.bind_text_label(raw);
-    a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
-    a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, descriptor_id)), R::V1);
+    a.store_ptr(R::V6, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+    a.store_ptr(R::V6, d(offset_of!(ObjectHeader, descriptor_id)), R::V1);
     lea_rt(a, R::V0, RT_NURSERY);
-    a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, mark_record)), R::V0);
+    a.store_ptr(R::V6, d(offset_of!(ObjectHeader, mark_record)), R::V0);
     threads::TLAB_TOP.store(a, R::V7);
     // Publish ordinary allocations immediately. A relocation copy publishes
     // its top only after it has a payload and has won the forwarding CAS
     // or become a filler.
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V7, R::V1);
     let delay = a.create_text_label();
     let top_ready = a.create_text_label();
@@ -457,7 +457,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, delay);
     a.call_label(l.fresh_identity);
-    a.store_ptr_disp32(R::V6, identity::STATE, R::V0);
+    a.store_ptr(R::V6, identity::STATE, R::V0);
     threads::TLAB_PAGE.load(a, R::V8);
     a.add_reg_imm32(R::V8, d(offset_of!(AllocationPage, allocated_top)));
     a.atomic_store_release(R::V8, R::V7);
@@ -520,7 +520,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
         let full = a.create_text_label();
         let claim = a.create_text_label();
         a.bind_text_label(retry);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_BOUNDS));
+        a.load_ptr(R::V0, R::V3, d(RT_BOUNDS));
         a.mov_reg_reg(R::V1, R::V0);
         a.shl_reg_imm8(R::V1, 32);
         a.shr_reg_imm8(R::V1, 32);
@@ -549,8 +549,8 @@ pub(super) fn emit_alloc<E: PortableAsm>(
         a.jmp_label(have_page);
         a.bind_text_label(full);
     } else {
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
-        a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_END));
+        a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
+        a.load_ptr(R::V1, R::V3, d(RT_SPACE_END));
         a.cmp_reg_reg(R::V0, R::V1);
         a.jcc_label(C::Below, have_page);
     }
@@ -562,16 +562,16 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.call_label(l.collect);
     // Evacuation may have bound a to-space page into the TLAB already, so
     // retry the allocation instead of binding another page here.
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_END));
+    a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
+    a.load_ptr(R::V1, R::V3, d(RT_SPACE_END));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, attempt);
     // Survivors still fill Young. Retry with all survivors promoted when
     // Old can reserve room for them.
     super::store_rt_imm(a, super::collect::TENURE_YOUNG, 1);
     a.call_label(l.collect);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_END));
+    a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
+    a.load_ptr(R::V1, R::V3, d(RT_SPACE_END));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, l.oom);
     a.jmp_label(attempt);
@@ -600,7 +600,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
         a.jcc_label(C::NotEqual, retry);
         a.bind_text_label(sent);
     } else {
-        a.store_ptr_disp32(R::V3, d(RT_NEXT_PAGE), R::V0);
+        a.store_ptr(R::V3, d(RT_NEXT_PAGE), R::V0);
     }
     super::threads::BIND_PAGE.store(a, R::V6);
     threads::tlab_context(a);
@@ -620,8 +620,8 @@ pub(super) fn emit_alloc<E: PortableAsm>(
 /// Add the published footprint of an about-to-close Young page. The
 /// owner calls once, before replacing the page pointer. Clobbers V0/V1/V7.
 pub(super) fn account_closed_young_page<E: PortableAsm>(a: &mut E, page: R, total: usize) {
-    a.load_ptr_disp32(R::V0, page, d(offset_of!(AllocationPage, allocated_top)));
-    a.load_ptr_disp32(R::V1, page, d(offset_of!(AllocationPage, start)));
+    a.load_ptr(R::V0, page, d(offset_of!(AllocationPage, allocated_top)));
+    a.load_ptr(R::V1, page, d(offset_of!(AllocationPage, start)));
     a.sub_reg_reg(R::V0, R::V1);
     a.add_shared_word(R::V3, d(total), R::V0, R::V7);
 }
@@ -666,7 +666,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     // Old to-space belongs to the in-flight relocation until it closes.
     // Keep this allocation's request across the collector's copy calls.
     let settled = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, wait);
     super::old_reuse::wait_if_preparing(a, wait);
@@ -691,7 +691,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.mov_reg_reg(R::V8, R::V3);
     a.add_reg_imm32(R::V8, d(RT_OLD_TOP));
     a.bind_text_label(retry);
-    a.load_ptr_disp32(R::V6, R::V3, d(RT_OLD_TOP));
+    a.load_ptr(R::V6, R::V3, d(RT_OLD_TOP));
     a.mov_reg_reg(R::V7, R::V6);
     a.add_reg_reg(R::V7, R::V2);
     // Allocation stops at the capacity: the reserve is for copies.
@@ -705,18 +705,18 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
         a.cmp_reg_reg(R::V0, R::V6);
         a.jcc_label(C::NotEqual, retry);
     } else {
-        a.store_ptr_disp32(R::V3, d(RT_OLD_TOP), R::V7);
+        a.store_ptr(R::V3, d(RT_OLD_TOP), R::V7);
     }
     a.bind_text_label(allocated_header);
     // V8 = header address, V6 = header offset.
-    a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
     super::threads::ALLOC_SIZE.load(a, R::V0);
-    a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+    a.store_ptr(R::V8, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
     lea_rt(a, R::V0, RT_SURVIVOR);
-    a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, mark_record)), R::V0);
+    a.store_ptr(R::V8, d(offset_of!(ObjectHeader, mark_record)), R::V0);
     a.call_label(l.fresh_identity);
-    a.store_ptr_disp32(R::V8, identity::STATE, R::V0);
+    a.store_ptr(R::V8, identity::STATE, R::V0);
     super::threads::ALLOC_TAG.load(a, R::V0);
     a.add_reg_imm32(R::V8, d(offset_of!(ObjectHeader, descriptor_id)));
     a.atomic_store_release(R::V8, R::V0);
@@ -741,7 +741,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.bind_text_label(collect);
     // Finish reclamation before forcing a flip. A prepared extent may
     // satisfy the request itself or extend the bump room at the tail.
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
+    a.load_ptr(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, wait);
     a.call_label(l.trim_old_tail);
@@ -756,7 +756,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
         let finish = a.create_text_label();
         a.cmp_reg_imm8(R::V0, LARGE_SPARSE_RETRY);
         a.jcc_label(C::Equal, full);
-        a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::READY));
+        a.load_ptr(R::V0, R::V3, d(super::sparse_old::READY));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, mark);
         a.mov_imm64(R::V0, LARGE_SPARSE_RETRY as u64);
@@ -765,17 +765,17 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
         a.jmp_label(attempt);
 
         a.bind_text_label(mark);
-        a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.cut));
+        a.load_ptr(R::V0, R::V3, d(super::lane::OLD.cut));
         a.cmp_reg_imm8(R::V0, mark::CUT_SWEEP_PENDING);
         a.jcc_label(C::Equal, finish);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+        a.load_ptr(R::V0, R::V3, d(RT_MARK_ACTIVE));
         a.test_reg_reg(R::V0, R::V0);
         let active = a.create_text_label();
         a.jcc_label(C::NotEqual, active);
         super::threads::LARGE_RETRY.load(a, R::V0);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, full);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_VALID));
+        a.load_ptr(R::V0, R::V3, d(RT_MARK_VALID));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, full);
         a.mov_imm64(R::V0, LARGE_TRACE_RETRY as u64);
@@ -785,7 +785,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
         a.jmp_label(attempt);
 
         a.bind_text_label(active);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
+        a.load_ptr(R::V0, R::V3, d(RT_MARK_DONE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, finish);
         a.mov_imm64(R::V0, LARGE_TRACE_RETRY as u64);
@@ -806,7 +806,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
 }
 
 fn source_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, op: u64) {
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_PENDING_CELL));
+    a.load_ptr(R::V7, R::V3, d(RT_PENDING_CELL));
     lea_rt(a, R::V6, RT_ACCESS);
     a.mov_imm64(R::V2, op);
     a.call_label(l.source_access);
@@ -818,47 +818,47 @@ fn source_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, op: u64) {
 pub(super) fn emit_publish_pending<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let done = a.create_text_label();
     a.bind_text_label(l.publish_pending);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_PENDING_REF));
+    a.load_ptr(R::V0, R::V3, d(RT_PENDING_REF));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     let access = |field: usize| d(RT_ACCESS + field);
     let publish = |field: usize| d(RT_PUBLISH + field);
     let lease = |field: usize| d(RT_PUBLISH + offset_of!(GuardedMarkPrepare, lease) + field);
     lea_rt(a, R::V1, RT_CTX);
-    a.store_ptr_disp32(
+    a.store_ptr(
         R::V3,
         access(offset_of!(SourceAccessRequest, context)),
         R::V1,
     );
-    a.store_ptr_disp32(
+    a.store_ptr(
         R::V3,
         publish(offset_of!(GuardedMarkPrepare, reference)),
         R::V0,
     );
     a.shr_reg_imm8(R::V0, 16);
-    a.store_ptr_disp32(
+    a.store_ptr(
         R::V3,
         access(offset_of!(SourceAccessRequest, source_offset)),
         R::V0,
     );
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_PENDING_PAGE));
-    a.store_ptr_disp32(R::V3, publish(offset_of!(GuardedMarkPrepare, page)), R::V1);
-    a.store_ptr_disp32(R::V3, lease(offset_of!(MetadataLeaseRequest, page)), R::V1);
-    a.load_ptr_disp32(R::V1, R::V1, d(offset_of!(AllocationPage, incarnation)));
-    a.store_ptr_disp32(
+    a.load_ptr(R::V1, R::V3, d(RT_PENDING_PAGE));
+    a.store_ptr(R::V3, publish(offset_of!(GuardedMarkPrepare, page)), R::V1);
+    a.store_ptr(R::V3, lease(offset_of!(MetadataLeaseRequest, page)), R::V1);
+    a.load_ptr(R::V1, R::V1, d(offset_of!(AllocationPage, incarnation)));
+    a.store_ptr(
         R::V3,
         access(offset_of!(SourceAccessRequest, incarnation)),
         R::V1,
     );
-    a.store_ptr_disp32(
+    a.store_ptr(
         R::V3,
         lease(offset_of!(MetadataLeaseRequest, incarnation)),
         R::V1,
     );
     a.mov_imm64(R::V1, PUBLISH_LEASE_TOKEN);
-    a.store_ptr_disp32(R::V3, lease(offset_of!(MetadataLeaseRequest, token)), R::V1);
+    a.store_ptr(R::V3, lease(offset_of!(MetadataLeaseRequest, token)), R::V1);
     lea_rt(a, R::V1, RT_ACCESS);
-    a.store_ptr_disp32(R::V3, publish(offset_of!(GuardedMarkPrepare, scope)), R::V1);
+    a.store_ptr(R::V3, publish(offset_of!(GuardedMarkPrepare, scope)), R::V1);
     source_access(a, l, SOURCE_ENTER);
     lea_rt(a, R::V7, RT_PUBLISH);
     a.call_label(l.publish);
@@ -866,10 +866,10 @@ pub(super) fn emit_publish_pending<E: PortableAsm>(a: &mut E, l: &Labels<E::Text
     a.jcc_label(C::NotEqual, l.fail);
     source_access(a, l, SOURCE_EXIT);
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(RT_PENDING_REF), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_PUBLISHED));
+    a.store_ptr(R::V3, d(RT_PENDING_REF), R::V0);
+    a.load_ptr(R::V0, R::V3, d(RT_PUBLISHED));
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_PUBLISHED), R::V0);
+    a.store_ptr(R::V3, d(RT_PUBLISHED), R::V0);
     a.bind_text_label(done);
     a.ret();
 }

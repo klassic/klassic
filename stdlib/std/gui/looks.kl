@@ -25,6 +25,8 @@ private val toneHead = 20
 private val toneLink = 21
 private val toneSuccess = 22
 private val toneWarning = 23
+// Added to another: a little of it, for the ground of a message
+private val toneSoft = 32
 
 private val guiLightTones = Array#fromList([
   0xF5F6F8, 0xFFFFFF, 0xFFFFFF, 0xF3F4F6, 0xE9EBEF, 0xD5D9E0, 0x9AA1AD, 0x1B1F27,
@@ -63,7 +65,7 @@ private def guiToneOf(tone: Int): Int = {
     else if(tone == toneOnAccent) guiInkOn(accent)
     else if(tone == toneChosen) guiMix(accent, tones[toneCard], if(guiDark) 35 else 18)
     else if(guiDark) guiMix(accent, 0xFFFFFF, 75) else guiMix(accent, 0, 88)
-  } else tones[tone]
+  } else if(tone >= toneSoft) guiMix(guiToneOf(tone - toneSoft), tones[toneCard], if(guiDark) 22 else 12) else tones[tone]
 }
 
 // A color of a widget as the program gave it: a number, a tone, or `other`.
@@ -139,6 +141,10 @@ private val guiDangerStyle = 2
 private val guiFlatStyle = 3
 // A button that looks like a field: its icon is at the end.
 private val guiFieldStyle = 4
+// A text field to search with
+private val guiSearchStyle = 5
+
+private def guiSearches(id: Int): Boolean = guiKind(id) == guiTextFieldKind && guiInts[id][pStyle] == guiSearchStyle
 
 private def guiStyled(widget: Widget): Int = {
   val id = guiCheck(widget)
@@ -169,8 +175,10 @@ def setBackground(widget: Widget, color: String): Unit = {
   guiRestyleAll(id)
 }
 
-private def guiRestyleAll(id: Int): Unit = if(guiKind(id) < guiMenuKind) {
-  guiRestyle(id)
+private def guiRestyleAll(id: Int): Unit = if(guiKind(id) == guiMenuItemKind) backendStyle(id) else if(guiKind(id) == guiTrayKind) backendTray(id) else if(guiKind(id) <= guiMenuKind) {
+  if(guiKind(id) < guiMenuKind) {
+    guiRestyle(id)
+  }
   val kids = guiKids[id]
   mutable at = 0
   while(at < kids.size()) {

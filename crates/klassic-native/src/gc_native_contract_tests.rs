@@ -23,9 +23,9 @@ fn wrapped(body: impl FnOnce(&mut X64Runtime)) -> Vec<u8> {
 
 fn count(g: &mut X64Runtime, offset: i32) {
     g.asm.push_reg(Reg::Rax);
-    g.asm.load_ptr_disp32(Reg::Rax, Reg::R12, offset);
+    g.asm.load_ptr(Reg::Rax, Reg::R12, offset);
     g.asm.add_reg_imm32(Reg::Rax, 1);
-    g.asm.store_ptr_disp32(Reg::R12, offset, Reg::Rax);
+    g.asm.store_ptr(Reg::R12, offset, Reg::Rax);
     g.asm.pop_reg(Reg::Rax);
 }
 
@@ -36,7 +36,7 @@ fn shared_native_leaf_hooks_and_cleanup_quantum_execute() {
             g,
             &mut |g| {
                 count(g, 0);
-                g.asm.store_ptr_disp32(Reg::R12, 16, Reg::R8);
+                g.asm.store_ptr(Reg::R12, 16, Reg::R8);
             },
             &mut |g| count(g, 8),
         );

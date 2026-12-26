@@ -103,29 +103,29 @@ fn observe_backlog<E: PortableAsm>(a: &mut E, backlog: Backlog) {
     let done = a.create_text_label();
     let same_or_next = a.create_text_label();
     let record = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(lane::OLD.old_stack_len));
+    a.load_ptr(R::V0, R::V3, d(lane::OLD.old_stack_len));
     a.cmp_reg_imm32(R::V0, backlog.objects);
     a.jcc_label(C::Below, done);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_CYCLES));
-    a.load_ptr_disp32(R::V1, R::V3, d(backlog.cycle));
+    a.load_ptr(R::V0, R::V3, d(super::RT_MARK_CYCLES));
+    a.load_ptr(R::V1, R::V3, d(backlog.cycle));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, same_or_next);
-    a.store_ptr_disp32(R::V3, d(backlog.cycle), R::V0);
+    a.store_ptr(R::V3, d(backlog.cycle), R::V0);
     a.add_reg_imm32(R::V1, 1);
     a.cmp_reg_reg(R::V0, R::V1);
     a.mov_imm64(R::V0, 1);
     a.jcc_label(C::NotEqual, record);
-    a.load_ptr_disp32(R::V0, R::V3, d(backlog.streak));
+    a.load_ptr(R::V0, R::V3, d(backlog.streak));
     a.add_reg_imm32(R::V0, 1);
     a.bind_text_label(record);
-    a.store_ptr_disp32(R::V3, d(backlog.streak), R::V0);
+    a.store_ptr(R::V3, d(backlog.streak), R::V0);
     a.bind_text_label(same_or_next);
-    a.load_ptr_disp32(R::V0, R::V3, d(backlog.streak));
+    a.load_ptr(R::V0, R::V3, d(backlog.streak));
     a.cmp_reg_imm8(R::V0, 2);
     a.jcc_label(C::Below, done);
-    a.load_ptr_disp32(R::V0, R::V3, d(backlog.sequence));
+    a.load_ptr(R::V0, R::V3, d(backlog.sequence));
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(backlog.sequence), R::V0);
+    a.store_ptr(R::V3, d(backlog.sequence), R::V0);
     a.bind_text_label(done);
 }
 
@@ -133,7 +133,7 @@ fn observe_backlog<E: PortableAsm>(a: &mut E, backlog: Backlog) {
 pub(super) fn observe_scanner_backlog<E: PortableAsm>(a: &mut E) {
     for backlog in [SCANNER_BACKLOG, EXTRA_BACKLOG] {
         let idle = a.create_text_label();
-        a.load_ptr_disp32(R::V0, R::V3, d(backlog.alive));
+        a.load_ptr(R::V0, R::V3, d(backlog.alive));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, idle);
         observe_backlog(a, backlog);
@@ -163,7 +163,7 @@ pub(super) fn pause_claims<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
         return;
     };
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(lane::OLD.active));
+    a.load_ptr(R::V0, R::V3, d(lane::OLD.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     a.call_label(w.lock);
@@ -231,7 +231,7 @@ fn emit_slot<E: PortableAsm>(
     check_trace(a, lane, idle);
     // The unlocked check is only a hint, so the reclaimer can park
     // without competing for the lock on every idle poll.
-    a.load_ptr_disp32(R::V0, R::V3, d(slot.count));
+    a.load_ptr(R::V0, R::V3, d(slot.count));
     if let Some(backlog) = slot.backlog {
         let resume = a.create_text_label();
         a.test_reg_reg(R::V0, R::V0);
@@ -239,30 +239,30 @@ fn emit_slot<E: PortableAsm>(
         require_backlog(a, lane, backlog, idle);
         a.bind_text_label(resume);
     }
-    a.load_ptr_disp32(R::V1, R::V3, d(lane.old_stack_len));
+    a.load_ptr(R::V1, R::V3, d(lane.old_stack_len));
     a.or_reg_reg(R::V0, R::V1);
     let ready = a.create_text_label();
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V1, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, ready);
-    a.load_ptr_disp32(R::V1, R::V3, d(lane.young_stack_len));
+    a.load_ptr(R::V1, R::V3, d(lane.young_stack_len));
     a.or_reg_reg(R::V0, R::V1);
     a.bind_text_label(ready);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, idle);
     a.call_label(w.gc_lock);
     check_trace(a, lane, unlock_idle);
-    a.load_ptr_disp32(R::V0, R::V3, d(slot.inflight));
+    a.load_ptr(R::V0, R::V3, d(slot.inflight));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, unlock_idle);
-    a.load_ptr_disp32(R::V0, R::V3, d(slot.count));
+    a.load_ptr(R::V0, R::V3, d(slot.count));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, claim);
     if let Some(backlog) = slot.backlog {
         require_backlog(a, lane, backlog, unlock_idle);
         a.jmp_label(take_old);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, take_old);
     mark::pop_young(a, g, lane, take_old);
@@ -271,13 +271,13 @@ fn emit_slot<E: PortableAsm>(
     mark::pop_old(a, g, lane, unlock_idle);
     a.bind_text_label(take_object);
     mark::object_fields(a, unlock_progress);
-    a.store_ptr_disp32(R::V3, d(slot.object), R::V2);
-    a.store_ptr_disp32(R::V3, d(slot.field), R::V7);
-    a.store_ptr_disp32(R::V3, d(slot.count), R::V6);
+    a.store_ptr(R::V3, d(slot.object), R::V2);
+    a.store_ptr(R::V3, d(slot.field), R::V7);
+    a.store_ptr(R::V3, d(slot.count), R::V6);
 
     a.bind_text_label(claim);
-    a.load_ptr_disp32(R::V7, R::V3, d(slot.field));
-    a.load_ptr_disp32(R::V6, R::V3, d(slot.count));
+    a.load_ptr(R::V7, R::V3, d(slot.field));
+    a.load_ptr(R::V6, R::V3, d(slot.count));
     a.cmp_reg_reg(R::V7, R::V6);
     a.jcc_label(C::AboveOrEqual, close_cursor);
     a.sub_reg_reg(R::V6, R::V7);
@@ -287,13 +287,13 @@ fn emit_slot<E: PortableAsm>(
     a.bind_text_label(bounded);
     a.mov_reg_reg(R::V1, R::V7);
     a.add_reg_reg(R::V1, R::V6);
-    a.store_ptr_disp32(R::V3, d(slot.field), R::V1);
+    a.store_ptr(R::V3, d(slot.field), R::V1);
 
     // V7 = next field address. V10 and V11 bound the private batch.
     a.shl_reg_imm8(R::V7, 3);
-    a.load_ptr_disp32(R::V1, R::V3, d(slot.object));
+    a.load_ptr(R::V1, R::V3, d(slot.object));
     a.add_reg_reg(R::V7, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V1);
     lea_rt(a, R::V10, slot.batch);
     a.mov_reg_reg(R::V11, R::V6);
@@ -326,19 +326,19 @@ fn emit_slot<E: PortableAsm>(
     if let Some(backlog) = slot.backlog {
         a.add_shared_word(R::V3, d(backlog.fields), R::V0, R::V1);
     }
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V1, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, count_fields);
-    a.load_ptr_disp32(R::V1, R::V3, d(slot.object));
+    a.load_ptr(R::V1, R::V3, d(slot.object));
     super::scan::page_generation(a, g, R::V1, R::V1);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, count_fields);
     a.add_shared_word(R::V3, d(OLD_FIELDS_DURING_YOUNG), R::V0, R::V1);
     a.bind_text_label(count_fields);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARKED));
+    a.load_ptr(R::V0, R::V3, d(RT_MARKED));
     a.push_reg(R::V0);
     a.bind_text_label(publish);
-    a.load_ptr_disp32(R::V2, R::V10, 0);
+    a.load_ptr(R::V2, R::V10, 0);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, publish_next);
     a.call_label(w.mark_ref);
@@ -347,11 +347,11 @@ fn emit_slot<E: PortableAsm>(
     a.cmp_reg_reg(R::V10, R::V11);
     a.jcc_label(C::Below, publish);
     a.pop_reg(R::V1);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARKED));
+    a.load_ptr(R::V0, R::V3, d(RT_MARKED));
     a.sub_reg_reg(R::V0, R::V1);
     a.add_shared_word(R::V3, d(MARKED), R::V0, R::V1);
-    a.load_ptr_disp32(R::V0, R::V3, d(slot.field));
-    a.load_ptr_disp32(R::V1, R::V3, d(slot.count));
+    a.load_ptr(R::V0, R::V3, d(slot.field));
+    a.load_ptr(R::V1, R::V3, d(slot.count));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, release);
     store_rt_imm(a, slot.count, 0);
@@ -380,38 +380,38 @@ fn require_backlog<E: PortableAsm>(
     backlog: Backlog,
     unavailable: E::TextLabel,
 ) {
-    a.load_ptr_disp32(R::V0, R::V3, d(backlog.cycle));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_MARK_CYCLES));
+    a.load_ptr(R::V0, R::V3, d(backlog.cycle));
+    a.load_ptr(R::V1, R::V3, d(super::RT_MARK_CYCLES));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, unavailable);
-    a.load_ptr_disp32(R::V0, R::V3, d(backlog.streak));
+    a.load_ptr(R::V0, R::V3, d(backlog.streak));
     a.cmp_reg_imm8(R::V0, 2);
     a.jcc_label(C::Below, unavailable);
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.old_stack_len));
+    a.load_ptr(R::V0, R::V3, d(lane.old_stack_len));
     a.cmp_reg_imm32(R::V0, backlog.objects);
     a.jcc_label(C::Below, unavailable);
 }
 
 fn check_trace<E: PortableAsm>(a: &mut E, lane: &Lane, idle: E::TextLabel) {
     let ready = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.active));
+    a.load_ptr(R::V0, R::V3, d(lane.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, idle);
-    a.load_ptr_disp32(R::V0, R::V3, d(PAUSED));
+    a.load_ptr(R::V0, R::V3, d(PAUSED));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, idle);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, ready);
     // A phase can overlap marking only when it moves Young. Wait until
     // Cheney has repaired the partial holders. The helper can resume
     // that repaired cursor or take new work from the independent Old stack.
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_RELOC_CURSOR));
+    a.load_ptr(R::V0, R::V3, d(super::RT_MARK_RELOC_CURSOR));
     a.cmp_reg_imm8(R::V0, 1 + slots(lane).count() as i8);
     a.jcc_label(C::Below, idle);
     // Once Cheney reports completion, let the closing pass retire
     // Young space without a new batch immediately claiming it again.
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_WORKER_DONE));
+    a.load_ptr(R::V0, R::V3, d(super::RT_WORKER_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, idle);
     a.bind_text_label(ready);

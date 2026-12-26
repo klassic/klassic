@@ -24,12 +24,12 @@ fn call_checked(g: &mut X64Runtime, target: TextLabel, fail: TextLabel) {
     g.asm.jcc_label(C::NotEqual, fail);
 }
 fn control_call(g: &mut X64Runtime, field: i32, target: TextLabel, fail: TextLabel) {
-    g.asm.load_ptr_disp32(R::Rdi, R::Rbx, field);
+    g.asm.load_ptr(R::Rdi, R::Rbx, field);
     call_checked(g, target, fail);
 }
 fn step(g: &mut X64Runtime, operation: u64, target: TextLabel) {
-    g.asm.load_ptr_disp32(R::Rdi, R::Rbx, HANDSHAKE);
-    g.asm.load_ptr_disp32(R::Rsi, R::Rbx, REGISTRATION);
+    g.asm.load_ptr(R::Rdi, R::Rbx, HANDSHAKE);
+    g.asm.load_ptr(R::Rsi, R::Rbx, REGISTRATION);
     g.asm.mov_imm64(R::Rdx, operation);
     g.asm.call_label(target);
 }
@@ -49,15 +49,15 @@ pub(super) fn worker_code() -> Vec<u8> {
     let relock = g.asm.create_text_label();
     let detach = g.asm.create_text_label();
     // RBX is control, R12 snapshots the generation, R13 keeps ABI alignment.
-    g.asm.store_ptr_disp32(R::Rdi, ENTRY_SP, R::Rsp);
+    g.asm.store_ptr(R::Rdi, ENTRY_SP, R::Rsp);
     for reg in [R::Rbx, R::R12, R::R13] {
         g.asm.push_reg(reg);
     }
     g.asm.mov_reg_reg(R::Rbx, R::Rdi);
     threads::emit_linux_thread_context(&mut g, R::Rax);
-    g.asm.store_ptr_disp32(R::Rbx, TLS_OBSERVED, R::Rax);
-    g.asm.load_ptr_disp32(R::Rdi, R::Rbx, REGISTRATION);
-    g.asm.load_ptr_disp32(
+    g.asm.store_ptr(R::Rbx, TLS_OBSERVED, R::Rax);
+    g.asm.load_ptr(R::Rdi, R::Rbx, REGISTRATION);
+    g.asm.load_ptr(
         R::Rdi,
         R::Rdi,
         offset_of!(ThreadRegistration, context) as i32,
@@ -71,9 +71,9 @@ pub(super) fn worker_code() -> Vec<u8> {
     control_call(&mut g, COORDINATOR_EVENT, notify, fail);
 
     g.asm.bind_text_label(poll);
-    g.asm.load_ptr_disp32(R::Rdi, R::Rbx, HANDSHAKE);
+    g.asm.load_ptr(R::Rdi, R::Rbx, HANDSHAKE);
     g.asm
-        .load_ptr_disp32(R::Rax, R::Rdi, offset_of!(HandshakeState, active) as i32);
+        .load_ptr(R::Rax, R::Rdi, offset_of!(HandshakeState, active) as i32);
     g.asm.test_reg_reg(R::Rax, R::Rax);
     g.asm.jcc_label(C::Equal, running);
     step(&mut g, 1, hs_step); // first or duplicate acknowledgement
@@ -88,39 +88,39 @@ pub(super) fn worker_code() -> Vec<u8> {
     step(&mut g, 2, hs_step); // resume before test work / detach
     g.asm.test_reg_reg(R::Rax, R::Rax);
     g.asm.jcc_label(C::NotEqual, fail);
-    g.asm.load_ptr_disp32(R::Rdi, R::Rbx, STOP);
-    g.asm.load_u32_ptr_disp32(R::Rax, R::Rdi, 0);
+    g.asm.load_ptr(R::Rdi, R::Rbx, STOP);
+    g.asm.load_u32_ptr(R::Rax, R::Rdi, 0);
     g.asm.test_reg_reg(R::Rax, R::Rax);
     g.asm.jcc_label(C::NotEqual, detach);
-    g.asm.load_ptr_disp32(R::Rdi, R::Rbx, HANDSHAKE);
-    g.asm.load_ptr_disp32(
+    g.asm.load_ptr(R::Rdi, R::Rbx, HANDSHAKE);
+    g.asm.load_ptr(
         R::R12,
         R::Rdi,
         offset_of!(HandshakeState, generation) as i32,
     );
     control_call(&mut g, LOCK, unlock, fail);
-    g.asm.load_ptr_disp32(R::Rdi, R::Rbx, PROGRESS);
-    g.asm.store_ptr_disp32(R::Rdi, 0, R::R12); // release; outside registry lock
+    g.asm.load_ptr(R::Rdi, R::Rbx, PROGRESS);
+    g.asm.store_ptr(R::Rdi, 0, R::R12); // release; outside registry lock
     control_call(&mut g, LOCK, lock, fail);
     control_call(&mut g, COORDINATOR_EVENT, notify, fail);
     // A request may have started while progress was published outside the lock.
-    g.asm.load_ptr_disp32(R::Rdi, R::Rbx, HANDSHAKE);
+    g.asm.load_ptr(R::Rdi, R::Rbx, HANDSHAKE);
     g.asm
-        .load_ptr_disp32(R::Rax, R::Rdi, offset_of!(HandshakeState, active) as i32);
+        .load_ptr(R::Rax, R::Rdi, offset_of!(HandshakeState, active) as i32);
     g.asm.test_reg_reg(R::Rax, R::Rax);
     g.asm.jcc_label(C::NotEqual, poll);
-    g.asm.load_ptr_disp32(R::Rdi, R::Rbx, STOP);
-    g.asm.load_u32_ptr_disp32(R::Rax, R::Rdi, 0);
+    g.asm.load_ptr(R::Rdi, R::Rbx, STOP);
+    g.asm.load_u32_ptr(R::Rax, R::Rdi, 0);
     g.asm.test_reg_reg(R::Rax, R::Rax);
     g.asm.jcc_label(C::NotEqual, detach);
 
     g.asm.bind_text_label(wait);
     // Reset only this owner's event, while still holding the registry lock.
-    g.asm.load_ptr_disp32(R::Rdi, R::Rbx, OWNER_EVENT);
+    g.asm.load_ptr(R::Rdi, R::Rbx, OWNER_EVENT);
     g.asm.mov_imm64(R::Rax, 0);
-    g.asm.store_u32_ptr_disp32(R::Rdi, 0, R::Rax);
+    g.asm.store_u32_ptr(R::Rdi, 0, R::Rax);
     control_call(&mut g, LOCK, unlock, fail);
-    g.asm.load_ptr_disp32(R::Rdi, R::Rbx, OWNER_EVENT);
+    g.asm.load_ptr(R::Rdi, R::Rbx, OWNER_EVENT);
     g.asm.mov_imm64(R::Rsi, 0);
     g.asm.call_label(park);
     for status in [0, -11, -4] {

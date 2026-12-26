@@ -14,6 +14,8 @@ pub(crate) struct Host<T> {
     /// Entry points its call sites already use.
     pub alloc: T,
     pub field_store: T,
+    /// Where a program goes that has used up its stack.
+    pub stack_overflow: T,
     /// Rendezvous leaves, when the program can start threads.
     pub mutators: Option<MutatorHooks<T>>,
     /// Each collector thread needs a park routine of its own (Windows).
@@ -59,6 +61,7 @@ pub(crate) fn prepare<E: PortableAsm>(
         park_reclaimer,
         park_scanner,
         park_mark_extra,
+        doze: a.create_text_label(),
         relax: a.create_text_label(),
         lock_wait: a.create_text_label(),
         lock_wake: a.create_text_label(),
@@ -73,6 +76,7 @@ pub(crate) fn prepare<E: PortableAsm>(
     labels.cycle_events = options.log_json;
     labels.geo = options.geometry;
     labels.mutators = host.mutators;
+    labels.stack_overflow = Some(host.stack_overflow);
     if options.geometry.uncommit.is_some() {
         labels.uncommit = Some(UncommitLabels::new(|| a.create_text_label(), host.recommit));
     }
@@ -194,8 +198,8 @@ pub(crate) fn emit_exit_report<E: PortableAsm>(
 /// `V0 = runtime[offset]`.
 fn load_field<E: PortableAsm>(a: &mut E, cell: E::DataLabel, offset: i32) {
     a.mov_data_addr(R::V0, cell);
-    a.load_ptr_disp32(R::V0, R::V0, 0);
-    a.load_ptr_disp32(R::V0, R::V0, offset);
+    a.load_ptr(R::V0, R::V0, 0);
+    a.load_ptr(R::V0, R::V0, offset);
 }
 
 fn emit_fields<E: PortableAsm>(
@@ -236,8 +240,8 @@ fn emit_samples<E: PortableAsm, const N: usize>(
     // V6 = the current sample, V3 = samples left; the stack keeps both over
     // the report calls.
     a.mov_data_addr(R::V6, cell);
-    a.load_ptr_disp32(R::V6, R::V6, 0);
-    a.load_ptr_disp32(R::V3, R::V6, len);
+    a.load_ptr(R::V6, R::V6, 0);
+    a.load_ptr(R::V3, R::V6, len);
     a.add_reg_imm32(R::V6, samples);
     a.bind_text_label(next);
     a.test_reg_reg(R::V3, R::V3);
@@ -248,7 +252,7 @@ fn emit_samples<E: PortableAsm, const N: usize>(
         a.plat_report_text(prefix);
         a.pop_reg(R::V6);
         a.push_reg(R::V6);
-        a.load_ptr_disp32(R::V0, R::V6, (index * 8) as i32);
+        a.load_ptr(R::V0, R::V6, (index * 8) as i32);
         a.plat_report_number();
         a.pop_reg(R::V6);
         a.pop_reg(R::V3);

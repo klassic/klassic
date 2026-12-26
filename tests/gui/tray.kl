@@ -1,0 +1,69 @@
+import std.gui
+import std.result
+
+// An icon beside the clock, and a window that goes away and comes back.
+
+def steps(): Unit = { step(false); step(false) }
+
+val win = window("Player", 320, 200)
+label(win, "Playing")
+val tray = trayIcon(win, "play", "3 songs")
+val choices = contextMenu(tray)
+menuItem(choices, "Show", () => show(win))
+val pause = menuItem(choices, "Pause", () => {
+  setIcon(tray, "pause")
+  setText(tray, "paused")
+})
+onClick(tray, () => {
+  println("pressed")
+  show(win)
+})
+onClose(win, () => {
+  println("closing")
+  hide(win)
+})
+
+show(win)
+steps()
+println(text(tray))
+click(tray)
+click(pause)
+steps()
+println(text(tray))
+
+hide(win)
+hide(win)
+steps()
+println("#{isOpen(win)}, #{openWindows()} open")
+click(tray)
+steps()
+setIcon(tray, "tests/gui/checks.png")
+setIcon(tray, "")
+
+println(attempt(() => setIcon(tray, "no such")))
+println(attempt(() => trayIcon(win, "missing.png")))
+println(attempt(() => hide(tray)))
+println(attempt(() => hide(dialog(win, "Asks"))))
+println(attempt(() => trayShown(win)))
+
+// One of its own that has only a name, and one that begins hidden.
+val other = window("Other", 200, 100)
+val second = trayIcon(other)
+println(text(second))
+remove(second)
+println(attempt(() => text(second)))
+hide(other)
+after(win, 50, () => {
+  println("still there")
+  hide(win)
+})
+after(win, 150, () => {
+  println("goes on without a window")
+  quit()
+})
+run()
+steps()
+close(other)
+close(win)
+println(attempt(() => text(tray)))
+println(openWindows())

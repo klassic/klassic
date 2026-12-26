@@ -71,7 +71,7 @@ pub(super) fn remap<E: PortableAsm>(
     a.mov_reg_reg(R::V2, R::V8);
     a.shl_reg_imm8(R::V2, 3);
     a.add_reg_reg(R::V2, R::V3);
-    a.load_ptr_disp32(R::V2, R::V2, g.layout.reloc_starts as i32);
+    a.load_ptr(R::V2, R::V2, g.layout.reloc_starts as i32);
     a.shl_reg_count(R::V2);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::NotEqual, found);
@@ -102,22 +102,22 @@ pub(super) fn remap<E: PortableAsm>(
     // V7 = the slot's offset in the holder; it must lie in the payload.
     a.mov_reg_reg(R::V7, R::V6);
     a.sub_reg_reg(R::V7, R::V0);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V0);
     // A forwarding claim rewrites the descriptor word, never the size.
-    a.load_ptr_disp32(R::V2, R::V2, PAYLOAD);
+    a.load_ptr(R::V2, R::V2, PAYLOAD);
     a.cmp_reg_reg(R::V7, R::V2);
     a.jcc_label(C::AboveOrEqual, dropped);
-    a.store_ptr_disp32(R::V3, d(scratch), R::V7);
+    a.store_ptr(R::V3, d(scratch), R::V7);
     // Forward the holder (V0 = its heap payload offset).
     a.shl_reg_imm8(R::V0, 16);
     forward_field(a, fwd);
     a.shr_reg_imm8(R::V0, 16);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V0, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(scratch));
+    a.load_ptr(R::V1, R::V3, d(scratch));
     a.add_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V3, d(slot), R::V0);
+    a.store_ptr(R::V3, d(slot), R::V0);
     // The primary scanner and the helper both count: a CAS loop.
     let retry = a.create_text_label();
     lea_rt(a, R::V1, REMAPPED);

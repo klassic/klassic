@@ -100,7 +100,7 @@ fn probe(g: &mut X64Runtime, pin_timing: u64) {
         });
         h.report(&format!("value{i}"), |h| {
             h.load_barriered(Src::Root(HOLDER), i);
-            h.g.load_ptr_disp32(R::V0, R::V0, 8);
+            h.g.load_ptr(R::V0, R::V0, 8);
         });
     }
     if pin_timing != 0 {
@@ -136,7 +136,7 @@ fn probe(g: &mut X64Runtime, pin_timing: u64) {
     for i in 0..SOURCES {
         h.report(&format!("kept{i}"), |h| {
             h.load_barriered(Src::Root(HOLDER), i);
-            h.g.load_ptr_disp32(R::V0, R::V0, 8);
+            h.g.load_ptr(R::V0, R::V0, 8);
         });
     }
     h.report_counter("full", Counter::FullCollections);
@@ -239,7 +239,7 @@ fn thirty_two_old_pages_can_move_in_one_phase() {
         for i in 0..PAGES {
             h.report(&format!("value{i}"), |h| {
                 h.load_barriered(Src::Root(HOLDER), 2 * i);
-                h.g.load_ptr_disp32(R::V0, R::V0, 8);
+                h.g.load_ptr(R::V0, R::V0, 8);
             });
         }
     }

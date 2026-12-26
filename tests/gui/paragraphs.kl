@@ -1,0 +1,123 @@
+// Paragraphs, lists and links of a rich text area, driven by the program in place
+// of the user.
+import std.gui
+import std.list.{zip}
+import std.result.{attempt}
+
+def steps(): Unit = { step(false); step(false) }
+def mark(p: ParagraphStyle): String = (if(p.list == "bullet") "*" else if(p.list == "number") "#" else "") + (if(p.level > 0) "#{p.level}" else "") + (if(p.align == "center") "c" else if(p.align == "right") "r" else "")
+def shown(area: Widget): String = {
+  mutable all = ""
+  foreach((style, line) in zip(paragraphStyles(area), split(text(area), "\n"))) {
+    all = all + "[" + mark(style) + "]" + line + " "
+  }
+  all
+}
+
+val win = window("Paragraphs", 460, 420)
+val area = richText(win, "title\nintro\nbread\nbutter\nlast").grow()
+show(win)
+steps()
+println(shown(area))
+
+// ---- what a program sets
+
+setParagraphs(area, 0, 5, align = "center")
+setParagraphs(area, 12, 24, list = "bullet")
+setParagraphs(area, 20, 20, level = 2)
+steps()
+println(shown(area))
+println(undo(area))
+println(attempt(() => setParagraphs(area, 0, 1, align = "middle")))
+println(attempt(() => setParagraphs(area, 0, 1, list = "dots")))
+setParagraphs(area, 20, 20, level = 99)
+println(mark(paragraphStyles(area).tail().tail().tail().head()))
+setParagraphs(area, 20, 20, level = 0)
+
+// ---- a text that changes: new lines are like the one they come from
+
+setSelection(area, 17)
+insertText(area, "\nmilk\nhoney")
+steps()
+println(shown(area))
+setSelection(area, 0)
+insertText(area, "the ")
+steps()
+println(shown(area))
+// Lines that become one look like the first.
+setSelection(area, 13, 18)
+insertText(area, "")
+steps()
+println(shown(area))
+println(undo(area))
+steps()
+println(shown(area))
+println(redo(area))
+steps()
+println(shown(area))
+undo(area)
+// Unless the first is gone as a whole.
+setSelection(area, 0, 16)
+insertText(area, "")
+steps()
+println(shown(area))
+undo(area)
+steps()
+println(shown(area))
+
+// ---- what the buttons of an editor do
+
+setSelection(area, 10, 25)
+styleParagraphs(area, list = "number")
+styleParagraphs(area, level = selectedParagraph(area).level + 1)
+steps()
+println(shown(area))
+println(mark(selectedParagraph(area)))
+undo(area)
+undo(area)
+steps()
+println(shown(area))
+while(redo(area)) {}
+steps()
+println(shown(area))
+
+// ---- an empty line at the end, and another text
+
+appendText(area, "\n")
+val end = length(text(area))
+setSelection(area, end)
+styleParagraphs(area, list = "bullet", align = "right")
+steps()
+println(shown(area))
+insertText(area, "more\nand more")
+steps()
+println(shown(area))
+val kept = paragraphStyles(area)
+setText(area, "a\nb\nc")
+steps()
+println(shown(area))
+setParagraphStyles(area, kept)
+steps()
+println(shown(area))
+setParagraphStyles(area, [#ParagraphStyle("right", "", 0)])
+steps()
+println(shown(area))
+setText(area, "")
+steps()
+println(shown(area))
+
+// ---- links
+
+setText(area, "see here now")
+setStyle(area, 4, 8, link = "https://example.com/")
+setSelection(area, 8)
+insertText(area, "abouts")
+setSelection(area, 6)
+insertText(area, "--")
+steps()
+foreach(part in styledParts(area)) {
+  println("#{part.text}<#{part.style.link}>")
+}
+setSelection(area, 5)
+println(selectedStyle(area).link)
+close(win)

@@ -22,7 +22,7 @@ pub(super) fn generator() -> X64Runtime {
 fn gc_atomic_x86_cas_encodes_lock_and_extended_registers() {
     let mut g = generator();
     g.atomic_compare_exchange(P::V10, P::V9);
-    assert_eq!(g.asm.text, [0xf0, 0x4d, 0x0f, 0xb1, 0x8a, 0, 0, 0, 0]);
+    assert_eq!(g.asm.text, [0xf0, 0x4d, 0x0f, 0xb1, 0x0a]);
 }
 
 #[test]
@@ -33,9 +33,7 @@ fn gc_atomic_x86_acquire_release_and_fence_encodings() {
     g.atomic_fence();
     assert_eq!(
         g.asm.text,
-        [
-            0x48, 0x8b, 0x87, 0, 0, 0, 0, 0x48, 0x89, 0x97, 0, 0, 0, 0, 0x0f, 0xae, 0xf0,
-        ]
+        [0x48, 0x8b, 0x07, 0x48, 0x89, 0x17, 0x0f, 0xae, 0xf0]
     );
 }
 
@@ -48,14 +46,12 @@ fn gc_atomic_u32_x86_encodings_preserve_width() {
     assert_eq!(
         g.asm.text,
         [
-            0x8b, 0x87, 0, 0, 0, 0, 0x89, 0x97, 0, 0, 0, 0, 0xf0, 0x45, 0x0f, 0xb1, 0x8a, 0, 0, 0,
-            0, 0x89, 0xc0,
+            0x8b, 0x07, 0x89, 0x17, 0xf0, 0x45, 0x0f, 0xb1, 0x0a, 0x89, 0xc0
         ]
     );
     let mut g = generator();
-    g.asm
-        .store_u32_ptr_disp32(crate::Reg::R12, 4, crate::Reg::R9);
-    assert_eq!(g.asm.text, [0x45, 0x89, 0x8c, 0x24, 4, 0, 0, 0]);
+    g.asm.store_u32_ptr(crate::Reg::R12, 4, crate::Reg::R9);
+    assert_eq!(g.asm.text, [0x45, 0x89, 0x4c, 0x24, 4]);
 }
 
 #[derive(Clone, Copy)]
@@ -644,7 +640,6 @@ fn gc_atomic_windows_nested_returns_restore_entry_registers() {
 fn finish_code(g: X64Runtime) -> Vec<u8> {
     let mut object = g.asm.finish();
     for relocation in &object.relocs {
-        assert_eq!(relocation.kind, crate::RelocKind::Rel32);
         let crate::RelocTarget::Text(target) = relocation.target else {
             panic!("leaf primitive has external relocation")
         };
@@ -662,7 +657,7 @@ mod linux_handshake;
 // Package the production Win64 entries with a local IAT. The C owner binds
 // kernel32 addresses before changing the mapping from writable to executable.
 pub(crate) fn append_windows_metadata_header(header: &mut String) {
-    use crate::{ImportSymbol as I, RelocKind, RelocTarget};
+    use crate::{ImportSymbol as I, RelocTarget};
     use std::fmt::Write;
     let mut g = generator();
     let map = g.asm.create_text_label();
@@ -688,7 +683,6 @@ pub(crate) fn append_windows_metadata_header(header: &mut String) {
     object.text.resize(iat + 16, 0);
     let mut imports = [false; 2];
     for relocation in &object.relocs {
-        assert_eq!(relocation.kind, RelocKind::Rel32);
         let target = match relocation.target {
             RelocTarget::Text(label) => object.text_labels[label.0],
             RelocTarget::Import(symbol) => {
@@ -813,19 +807,19 @@ fn linux_worker_code() -> Vec<(&'static str, Vec<u8>)> {
     }
     result.push(("handshake_worker", linux_handshake::worker_code()));
     let mut g = generator();
-    g.asm.store_ptr_disp32(Reg::Rdi, 48, Reg::Rsp);
+    g.asm.store_ptr(Reg::Rdi, 48, Reg::Rsp);
     g.asm.push_reg(Reg::Rbx);
     g.asm.mov_reg_reg(Reg::Rbx, Reg::Rdi);
     g.mov_reg_reg(P::V10, P::V7); // context survives the fetch-or CAS loop
     g.asm.load_fs_u64(Reg::Rax, 0);
-    g.asm.store_ptr_disp32(Reg::R10, 8, Reg::Rax);
+    g.asm.store_ptr(Reg::R10, 8, Reg::Rax);
     threads::emit_linux_thread_context(&mut g, Reg::Rax);
-    g.asm.store_ptr_disp32(Reg::R10, 16, Reg::Rax);
+    g.asm.store_ptr(Reg::R10, 16, Reg::Rax);
     let ready = g.asm.create_text_label();
     let released = g.asm.create_text_label();
     g.asm.bind_text_label(ready);
-    g.asm.load_ptr_disp32(Reg::Rdi, Reg::Rbx, 40);
-    g.asm.load_u32_ptr_disp32(Reg::Rax, Reg::Rdi, 0);
+    g.asm.load_ptr(Reg::Rdi, Reg::Rbx, 40);
+    g.asm.load_u32_ptr(Reg::Rax, Reg::Rdi, 0);
     g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
     g.asm.jcc_label(Condition::NotEqual, released);
     g.asm.mov_imm64(Reg::Rsi, 0);
@@ -833,10 +827,10 @@ fn linux_worker_code() -> Vec<(&'static str, Vec<u8>)> {
     g.asm.jmp_label(ready); // recheck the predicate after wake/EAGAIN/EINTR
     g.asm.bind_text_label(released);
     g.asm.mov_reg_reg(Reg::R10, Reg::Rbx);
-    g.asm.load_ptr_disp32(Reg::Rdi, Reg::R10, 0);
-    g.asm.load_ptr_disp32(Reg::Rsi, Reg::R10, 24);
+    g.asm.load_ptr(Reg::Rdi, Reg::R10, 0);
+    g.asm.load_ptr(Reg::Rsi, Reg::R10, 24);
     g.atomic_fetch_or(P::V7, P::V6);
-    g.asm.store_ptr_disp32(Reg::R10, 32, Reg::Rax);
+    g.asm.store_ptr(Reg::R10, 32, Reg::Rax);
     // Neither worker exits until both have modified the shared word.
     let both = g.asm.create_text_label();
     g.asm.bind_text_label(both);

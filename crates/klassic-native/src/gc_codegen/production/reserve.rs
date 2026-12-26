@@ -55,7 +55,7 @@ pub(super) fn startup<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 
 /// `dst = old_base + old_capacity`, the end of the accounted Old bytes.
 pub(super) fn load_capacity_end<E: PortableAsm>(a: &mut E, g: &HeapGeometry, dst: R) {
-    a.load_ptr_disp32(dst, R::V3, d(RT_OLD_BASE));
+    a.load_ptr(dst, R::V3, d(RT_OLD_BASE));
     a.add_reg_u64(dst, g.old_capacity);
 }
 
@@ -65,16 +65,16 @@ pub(super) fn load_capacity_end<E: PortableAsm>(a: &mut E, g: &HeapGeometry, dst
 pub(super) fn record_use<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     let keep = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_TOP));
+    a.load_ptr(R::V0, R::V3, d(RT_OLD_TOP));
     load_capacity_end(a, g, R::V1);
     a.sub_reg_reg(R::V0, R::V1);
     a.cmp_reg_imm32(R::V0, 0);
     a.jcc_label(C::LessEqual, done);
     super::copy::bump(a, PHASES, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(USED_MAX));
+    a.load_ptr(R::V1, R::V3, d(USED_MAX));
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::AboveOrEqual, keep);
-    a.store_ptr_disp32(R::V3, d(USED_MAX), R::V0);
+    a.store_ptr(R::V3, d(USED_MAX), R::V0);
     a.bind_text_label(keep);
     a.bind_text_label(done);
 }
