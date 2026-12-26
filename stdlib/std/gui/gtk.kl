@@ -47,6 +47,8 @@ extern "libgtk-3.so.0" def gtkWidgetGetVisible(widget: Long): Int = "gtk_widget_
 extern "libgtk-3.so.0" def gtkWidgetDestroy(widget: Long): Unit = "gtk_widget_destroy"
 extern "libgtk-3.so.0" def gtkWidgetRealize(widget: Long): Unit = "gtk_widget_realize"
 extern "libgtk-3.so.0" def gtkWidgetSetSensitive(widget: Long, sensitive: Int): Unit = "gtk_widget_set_sensitive"
+extern "libgtk-3.so.0" def gtkWidgetGetAccessible(widget: Long): Long = "gtk_widget_get_accessible"
+extern "libatk-1.0.so.0" def atkObjectSetName(object: Long, name: String): Unit = "atk_object_set_name"
 extern "libgtk-3.so.0" def gtkWidgetSetTooltipText(widget: Long, text: String?): Unit = "gtk_widget_set_tooltip_text"
 extern "libgtk-3.so.0" def gtkWidgetQueueDraw(widget: Long): Unit = "gtk_widget_queue_draw"
 extern "libgtk-3.so.0" def gtkWidgetGrabFocus(widget: Long): Unit = "gtk_widget_grab_focus"
@@ -1111,6 +1113,9 @@ private def backendTooltip(id: Int): Unit = {
   val text = guiTexts[id][tTip]
   gtkWidgetSetTooltipText(if(guiKind(id) == guiScrollKind) guiHandle(id) else guiLongs[id][hFrame], if(text == "") null else text)
 }
+
+// Tell a screen reader the name of a widget.
+private def backendSpeak(id: Int, name: String): Unit = atkObjectSetName(gtkWidgetGetAccessible(guiHandle(id)), name)
 
 private def backendHint(id: Int): Unit = gtkEntrySetPlaceholderText(guiHandle(id), guiTexts[id][tHint])
 

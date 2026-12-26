@@ -28881,12 +28881,12 @@
       "functions": {}
     },
     "crates/klassic-native/src/pe.rs": {
-      "sha256": "62b0ca02010481e4672f01da6442d20ba95deaa2d2790b20c4318212ad81bb5c",
+      "sha256": "9f0cbf6543d0a49c8fa6894a5bff71d9ea5576fc1997fefe27d9908fd1fe5160",
       "site_count": 1,
       "functions": {
         "write_executable": {
           "raw-instruction": [
-            415
+            417
           ]
         }
       }

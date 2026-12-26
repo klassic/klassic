@@ -31,6 +31,8 @@
 - `timePicker`; `setLimit` and `setAllowed` for what may be written in a field;
   `setColumnChoices` for tables whose cells take one of a few texts; Alt and a
   letter open menus on Windows and Linux.
+- Screen readers name fields by the labels in front of them and buttons with only
+  an icon by their tooltips; `setAccessibleName` names a canvas.
 - `dragRows` lets the user drag rows and nodes, to sort them or to take them to
   another list, table or tree; `moveRow`, `moveNode`, and a place for `addRow`.
 - `onFilesDropped` for files dragged onto a window, `notify` for messages in a
@@ -138,6 +140,8 @@ application on macOS.
   time: the threads of the collector no longer wake 1000 times a second, and
   `sleep` in a program without threads of its own sleeps instead of watching the
   clock.
+- Windows loads programs at another address each time (ASLR), which makes them
+  harder to attack.
 - `foreach` over an array whose body changes an array copies the elements in one
   piece, in a tenth of the time or less. It made a linked list of them.
 - `sortBy` calls the function for the key once for each element.

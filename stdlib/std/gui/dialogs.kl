@@ -323,6 +323,7 @@ private def guiPickDate(id: Int): Unit = {
         close(asked)
         guiTexts[id][tText] = guiDate(month[0], month[1], day)
         backendSetText(id)
+        guiSpeak(id)
         guiRaise(id, aEdit)
       } else {
         guiDrawMonth(page, month, chosen, day)
@@ -440,6 +441,7 @@ def setDate(picker: Widget, date: String): Unit = {
   val id = guiDateOf(picker)
   guiTexts[id][tText] = guiCheckDate(date)
   backendSetText(id)
+  guiSpeak(id)
 }
 
 extension (this: Widget) {

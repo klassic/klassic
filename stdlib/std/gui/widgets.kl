@@ -6,6 +6,7 @@ private def guiMake(id: Int): Widget = {
   backendMake(id)
   guiLeaveFiles(id)
   guiRefresh(id)
+  guiSpeak(id)
   guiMuted -= 1
   guiStain(id)
   #Widget(id)
@@ -326,7 +327,61 @@ def setTooltip(widget: Widget, text: String): Unit = {
   guiTexts[id][tTip] = text
   if(guiHandle(id) != 0L) {
     backendTooltip(id)
+    guiSpeak(id)
   }
+}
+
+// ---- names for those who hear a window instead of seeing it. The system reads
+// out the texts of buttons and labels by itself. A field has the name of the label
+// in front of it, and a button with only an icon that of its tooltip.
+
+private def guiNamedAfterLabel(id: Int): Boolean = {
+  val kind = guiKind(id)
+  guiEdits(id) || kind == guiSliderKind || kind == guiNumberKind || kind == guiDropKind || kind == guiListKind || kind == guiTableKind || kind == guiTreeKind || kind == guiProgressKind || (kind == guiButtonKind && guiInts[id][pStyle] == guiFieldStyle)
+}
+
+// The label in front of a widget that shares its row, column or grid, or -1.
+private def guiLabelOf(id: Int): Int = {
+  val parent = guiInts[id][pParent]
+  mutable found = -1
+  if(parent >= 0) {
+    val kids = guiKids[parent]
+    mutable at = kids.size() - 1
+    while(at > 0 && kids[at] != id) {
+      at -= 1
+    }
+    if(at > 0 && guiKind(kids[at - 1]) == guiLabelKind) {
+      found = kids[at - 1]
+    }
+  }
+  found
+}
+
+private def guiSpokenName(id: Int): String = {
+  val kind = guiKind(id)
+  val label = if(guiTexts[id][tSpoken] == "" && guiNamedAfterLabel(id)) guiLabelOf(id) else -1
+  val words = if(label >= 0) guiTexts[label][tText] else guiTexts[id][tSpoken]
+  val name = if(endsWith(words, ":") || endsWith(words, "：")) substring(words, 0, length(words) - 1) else words
+  if(kind == guiButtonKind && guiInts[id][pStyle] == guiFieldStyle) {
+    // Its text is what is chosen.
+    if(name == "") "" else if(guiTexts[id][tText] == "") name else name + ", " + guiTexts[id][tText]
+  } else if(name == "" && (kind == guiCanvasKind || kind == guiImageKind || kind == guiButtonKind && guiTexts[id][tText] == "")) guiTexts[id][tTip]
+  else name
+}
+
+private def guiSpeak(id: Int): Unit = if(guiKind(id) < guiMenuKind && guiHandle(id) != 0L) {
+  val name = guiSpokenName(id)
+  if(name != "") {
+    backendSpeak(id, name)
+  }
+}
+
+// What a screen reader calls a widget, for those that have neither a text nor a
+// label in front of them, such as a canvas.
+def setAccessibleName(widget: Widget, name: String): Unit = {
+  val id = guiStyled(widget)
+  guiTexts[id][tSpoken] = name
+  guiSpeak(id)
 }
 
 // What an empty text field says about itself.
@@ -363,6 +418,16 @@ def setText(widget: Widget, text: String): Unit = {
     backendSetText(id)
     if(guiIsRich(id)) {
       guiRichReset(id)
+    }
+    if(guiKind(id) == guiLabelKind) {
+      val kids = guiKids[guiInts[id][pParent]]
+      mutable at = 0
+      while(at < kids.size() - 1) {
+        if(kids[at] == id) {
+          guiSpeak(kids[at + 1])
+        }
+        at += 1
+      }
     }
   }
   guiMuted -= 1

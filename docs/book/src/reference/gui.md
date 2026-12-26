@@ -146,7 +146,7 @@ Reading and changing them:
 | `selection`, `setSelection`, `selectAll`, `insertText`, `undo`, `redo` | fields: what is marked, and changes |
 | `appendText` | text areas: words at the end, as for a log |
 | `setBusy` | a progress bar for work of unknown length |
-| `onFocus`, `setTooltip` | every widget; the handler of `onFocus` learns whether the focus came or went |
+| `onFocus`, `setTooltip`, `setAccessibleName` | every widget; the handler of `onFocus` learns whether the focus came or went |
 
 `selection(field)` is the places of the first marked character and of the one
 behind the last, `setSelection(field, from, to)` marks others, or moves the cursor
@@ -169,6 +169,12 @@ texts on the way to a finished one, such as `""` and `"-"` for a number:
 val amount = textField(form)
 setAllowed(amount, (text) => text.matches("-?[0-9]*"))
 ```
+
+People who hear a window instead of seeing it need a name for each widget. A
+screen reader reads out the texts of buttons and check boxes, for a field or a
+table the label in front of it in the same row, column or grid, and for a button
+with an icon only its tooltip. `setAccessibleName(widget, name)` names what has
+none of these, such as a canvas.
 
 `setError(field, reason)` marks a field as wrong, with the reason as its
 tooltip, until it is called with `""`:

@@ -11,8 +11,8 @@
 //! resulting `ObjectFile` (flat `text`/`data` byte buffers plus a
 //! label-based relocation list -- the exact same shape the ELF writer
 //! in `mod elf` consumes) as a valid, unsigned, import-only-from-
-//! `kernel32.dll` PE64 image: no linker, no CRT, no `.reloc` section
-//! (fixed `ImageBase`, `IMAGE_FILE_RELOCS_STRIPPED`).
+//! `kernel32.dll` PE64 image: no linker, no CRT. All addresses in it are
+//! relative, so Windows may load it anywhere.
 //!
 //! Layout follows the shape a real linker would produce (`.text` RX, `.rdata` R holding the import
 //! directory/ILT/IAT/hint-name table, `.data` RW holding the
@@ -41,17 +41,18 @@ const SECTION_HEADER_SIZE: u64 = 40;
 const NUMBER_OF_RVA_AND_SIZES: u32 = 16;
 
 const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
-const IMAGE_FILE_RELOCS_STRIPPED: u16 = 0x0001;
 const IMAGE_FILE_EXECUTABLE_IMAGE: u16 = 0x0002;
 const IMAGE_FILE_LARGE_ADDRESS_AWARE: u16 = 0x0020;
 
 const OPTIONAL_HEADER_MAGIC_PE32_PLUS: u16 = 0x020b;
 const IMAGE_SUBSYSTEM_WINDOWS_GUI: u16 = 2;
 const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3;
-/// `NX_COMPAT` only. Deliberately does *not* set `DYNAMIC_BASE` or
-/// `HIGH_ENTROPY_VA`: both require a real `.reloc` table, which this
-/// design omits (fixed `ImageBase`, `RELOCS_STRIPPED`).
-const IMAGE_DLLCHARACTERISTICS_NX_COMPAT: u16 = 0x0100;
+/// `HIGH_ENTROPY_VA`, `DYNAMIC_BASE` and `NX_COMPAT`: an attacker cannot know
+/// where the program is, nor run its data.
+const DLL_CHARACTERISTICS: u16 = 0x0020 | 0x0040 | 0x0100;
+/// The base relocations Windows asks for before it moves a program: one block, for
+/// the first page of code, whose two entries are only padding.
+const NO_RELOCATIONS: [u8; 12] = [0, 0x10, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0];
 
 const IMAGE_SCN_CNT_CODE: u32 = 0x0000_0020;
 const IMAGE_SCN_CNT_INITIALIZED_DATA: u32 = 0x0000_0040;
@@ -386,7 +387,8 @@ pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec
             at
         })
         .collect();
-    let rdata_virtual_size = cursor;
+    let relocations_offset = align_to(cursor, 4);
+    let rdata_virtual_size = relocations_offset + NO_RELOCATIONS.len() as u64;
     let rdata_raw_size = align_to(rdata_virtual_size, FILE_ALIGNMENT);
 
     // ---- .data: the generator's object.data verbatim (RW: mixes
@@ -491,6 +493,8 @@ pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec
         rdata.push_bytes(library.as_bytes());
         rdata.u8(0);
     }
+    rdata.pad_to(relocations_offset as usize);
+    rdata.push_bytes(&NO_RELOCATIONS);
     debug_assert_eq!(rdata.bytes.len() as u64, rdata_virtual_size);
     rdata.pad_to(rdata_raw_size as usize);
 
@@ -521,9 +525,7 @@ pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec
     }); // PointerToSymbolTable
     out.u32(debug.functions.len() as u32); // NumberOfSymbols
     out.u16(OPTIONAL_HEADER_SIZE as u16);
-    out.u16(
-        IMAGE_FILE_RELOCS_STRIPPED | IMAGE_FILE_EXECUTABLE_IMAGE | IMAGE_FILE_LARGE_ADDRESS_AWARE,
-    );
+    out.u16(IMAGE_FILE_EXECUTABLE_IMAGE | IMAGE_FILE_LARGE_ADDRESS_AWARE);
 
     // Optional header (IMAGE_OPTIONAL_HEADER64 / PE32+).
     out.u16(OPTIONAL_HEADER_MAGIC_PE32_PLUS);
@@ -548,14 +550,14 @@ pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec
     out.u32(size_of_headers as u32);
     out.u32(0); // CheckSum (not enforced for ordinary console EXEs)
     out.u16(IMAGE_SUBSYSTEM_WINDOWS_CUI);
-    out.u16(IMAGE_DLLCHARACTERISTICS_NX_COMPAT);
+    out.u16(DLL_CHARACTERISTICS);
     out.u64(SIZE_OF_STACK_RESERVE);
     out.u64(SIZE_OF_STACK_COMMIT);
     out.u64(SIZE_OF_HEAP_RESERVE);
     out.u64(SIZE_OF_HEAP_COMMIT);
     out.u32(0); // LoaderFlags (obsolete, must be zero)
     out.u32(NUMBER_OF_RVA_AND_SIZES);
-    // Data directories: only Import(1) and Resource(2) are ever populated
+    // Data directories: only Import(1), Resource(2) and Base relocation(5) are populated
     // (IAT(12) is deliberately left {0,0} -- the loader resolves
     // imports from the Import Directory Table, not this entry).
     out.u32(0);
@@ -564,9 +566,18 @@ pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec
     out.u32(import_dir_size as u32); // 1: Import
     out.u32(rsrc_rva as u32);
     out.u32(rsrc_virtual_size as u32); // 2: Resource
-    for _ in 3..16 {
-        out.u32(0);
-        out.u32(0);
+    for directory in 3..16 {
+        let relocations = directory == 5;
+        out.u32(if relocations {
+            (rdata_rva + relocations_offset) as u32
+        } else {
+            0
+        });
+        out.u32(if relocations {
+            NO_RELOCATIONS.len() as u32
+        } else {
+            0
+        });
     }
     debug_assert_eq!(
         out.bytes.len() as u64,

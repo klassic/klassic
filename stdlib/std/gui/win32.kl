@@ -189,6 +189,7 @@ extern "" def callPlain(function: Long): Unit
 extern "" def comCall(method: Long, object: Long): Int
 extern "" def comCall1(method: Long, object: Long, a: Long): Int
 extern "" def comCallInt(method: Long, object: Long, a: Int): Int
+extern "" def comCallName(method: Long, object: Long, window: Long, part: Int, child: Int, property: Long, name: Long): Int
 extern "" def comCall2(method: Long, object: Long, a: Int, b: Long): Int
 extern "" def comQuery(method: Long, object: Long, identifier: Long, out: Long): Int
 
@@ -3013,6 +3014,36 @@ private def backendEnable(id: Int): Unit = {
     enableWindow(guiHandle(id), on)
     backendStyle(id)
   }
+}
+
+// The IAccPropServices of the system, or 0 before it was asked for, or -1.
+private mutable guiNames = 0L
+
+// Tell a screen reader the name of a widget.
+private def backendSpeak(id: Int, name: String): Unit = {
+  val before = guiStackTop
+  if(guiNames == 0L) {
+    val kind = guiRoom(16L)
+    // CLSID_AccPropServices
+    __pokeWord(kind, 0x48B10548B5F8350BL)
+    __pokeWord(kind + 8L, guiBytes([0xA6, 0xEE, 0x88, 0xBD, 0x00, 0xB4, 0xA5, 0xE7]))
+    val wanted = guiRoom(16L)
+    __pokeWord(wanted, 0x495D04F06E26E776L)
+    __pokeWord(wanted + 8L, guiBytes([0x80, 0xE4, 0x33, 0x30, 0x35, 0x2E, 0x31, 0x69]))
+    val out = guiRoom(8L)
+    guiNames = if(coCreateInstance(kind, 0L, 1, wanted, out) < 0) -1L else __peekWord(out)
+  }
+  if(guiNames != -1L) {
+    // PROPID_ACC_NAME
+    val property = guiRoom(16L)
+    __pokeWord(property, 0x4AA78128608D3DF8L)
+    __pokeWord(property + 8L, guiBytes([0xA4, 0x28, 0xF5, 0x5E, 0x49, 0x26, 0x72, 0x91]))
+    val words = guiWide(name)
+    // SetHwndPropStr for OBJID_CLIENT and CHILDID_SELF
+    comCallName(guiMethod(guiNames, 7), guiNames, guiHandle(id), -4, 0, property, words)
+    guiFree(words)
+  }
+  guiStackTop = before
 }
 
 private def backendTooltip(id: Int): Unit = {

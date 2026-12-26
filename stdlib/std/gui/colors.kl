@@ -192,6 +192,7 @@ def colorPicker(parent: Widget, color: String = "", onChange: (String) => Unit =
     guiColorPanel(asked, guiTexts[id][tText], (picked) => {
       guiTexts[id][tText] = picked
       backendSetText(id)
+      guiSpeak(id)
       guiRaise(id, aEdit)
     })
     show(asked)
@@ -215,6 +216,7 @@ def setPickedColor(picker: Widget, color: String): Unit = {
   val id = guiColorField(picker)
   guiTexts[id][tText] = guiCheckColor(color)
   backendSetText(id)
+  guiSpeak(id)
 }
 
 // Ask for a color in a dialog, which begins with `color`.

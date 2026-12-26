@@ -1213,11 +1213,10 @@ private def backendEnable(id: Int): Unit = {
 private def backendTooltip(id: Int): Unit = {
   val text = guiTexts[id][tTip]
   guiSet(guiOuter(id), "setToolTip:", if(text == "") 0L else guiString(text))
-  if(guiKind(id) == guiButtonKind && guiTexts[id][tText] == "") {
-    // What a screen reader says of a button with an icon only.
-    guiSet(guiHandle(id), "setAccessibilityLabel:", guiString(text))
-  }
 }
+
+// Tell a screen reader the name of a widget.
+private def backendSpeak(id: Int, name: String): Unit = guiSet(guiHandle(id), "setAccessibilityLabel:", guiString(name))
 
 private def backendHint(id: Int): Unit = guiSet(guiHandle(id), "setPlaceholderString:", guiString(guiTexts[id][tHint]))
 
