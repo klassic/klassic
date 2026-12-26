@@ -5692,7 +5692,9 @@ private def guiPaintHint(id: Int, window: Long): Unit = {
   val rectangle = guiRoom(16L)
   getClientRect(window, rectangle)
   val dc = getDC(window)
-  guiWrite(dc, guiTexts[id][tHint], guiFontFor(id), guiToneOf(toneFaint), guiDots(1), 0, guiInt32(rectangle + 8L), guiInt32(rectangle + 12L), guiAtLeft)
+  // Where the letters begin: EM_GETMARGINS
+  val left = int(sendMessage(window, 212, 0L, 0L) % 65536L)
+  guiWrite(dc, guiTexts[id][tHint], guiFontFor(id), guiToneOf(toneFaint), left, 0, guiInt32(rectangle + 8L), guiInt32(rectangle + 12L), guiAtLeft)
   releaseDC(window, dc)
   guiStackTop = before
 }

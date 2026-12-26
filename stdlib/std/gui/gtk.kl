@@ -2579,8 +2579,11 @@ private def backendShow(id: Int): Unit = {
     gtkWidgetTranslateCoordinates(anchor, top, 0, gtkWidgetGetAllocatedHeight(anchor) + 2, guiScratch, guiScratch + 4L)
     val x = guiInt32(guiScratch)
     val y = guiInt32(guiScratch + 4L)
-    gdkWindowGetOrigin(gtkWidgetGetWindow(top), guiScratch, guiScratch + 4L)
-    gtkWindowMove(guiHandle(id), guiInt32(guiScratch) + x, guiInt32(guiScratch + 4L) + y)
+    // Without a place as long as the window of the widget is not shown.
+    if(gtkWidgetGetWindow(top) != 0L) {
+      gdkWindowGetOrigin(gtkWidgetGetWindow(top), guiScratch, guiScratch + 4L)
+      gtkWindowMove(guiHandle(id), guiInt32(guiScratch) + x, guiInt32(guiScratch + 4L) + y)
+    }
   }
   gtkWindowPresent(guiHandle(id))
   if(guiInts[id][pStyle] == 1) {
