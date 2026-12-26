@@ -2062,7 +2062,7 @@ msgstr "自带的标准库也用同样的语法引入，磁盘上不需要任何
 
 #: tour/modules.md
 msgid "`Option` (`Some` / `None`) and `Result` (`Ok` / `Err`) are declared in the prelude, so they need no import; `std.option` and `std.result` add their helpers and extension methods. `std.json` and `std.time` are written in pure Klassic on top of them."
-msgstr "`Option`（`Some` / `None`）和 `Result`（`Ok` / `Err`）在预导入模块中声明，因此无需导入；`std.option` 和 `std.result` 补充辅助函数和扩展方法。`std.json` 和 `std.time` 在它们的基础上完全用 Klassic 写成。"
+msgstr "`Option`（`Some` / `None`）和 `Result`（`Ok` / `Err`）在预导入中声明，因此无需导入；`std.option` 和 `std.result` 补充辅助函数和扩展方法。`std.json` 和 `std.time` 在它们的基础上完全用 Klassic 写成。"
 
 #: tour/type-classes.md
 msgid "Klassic supports type classes with method dispatch resolved by the type checker. Higher-kinded examples work too."
@@ -3146,7 +3146,7 @@ msgstr "它的辅助函数和方法以及 `attempt` 都在 `std.result` 中。"
 
 #: reference/stdlib-prelude.md
 msgid "A program may declare its own enum that reuses these names; its declaration shadows the prelude's."
-msgstr "程序可以声明自己的 enum 并重用这些名称；它的声明会遮蔽预导入模块中的声明。"
+msgstr "程序可以声明自己的 enum 并重用这些名称；它的声明会遮蔽预导入中的声明。"
 
 #: reference/stdlib-prelude.md
 msgid "Builtins"
@@ -3390,7 +3390,7 @@ msgstr "用于链式处理的函数有 `map(r, f)` / `flatMap(r, f)` / `andThen(
 
 #: reference/stdlib-modules.md
 msgid "The type itself is declared in the prelude, so `Ok` and `Err` need no import:"
-msgstr "类型本身在预导入模块中声明，因此 `Ok` 和 `Err` 无需导入："
+msgstr "类型本身在预导入中声明，因此 `Ok` 和 `Err` 无需导入："
 
 #: reference/stdlib-modules.md
 msgid "Direct pattern matching is also available:"
