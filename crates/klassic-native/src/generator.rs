@@ -10564,16 +10564,18 @@ impl<M: Machine> Emitter<M> {
                 self.asm.ldr_imm(Reg::X1, Reg::X1, 0); // deadline
                 self.asm.cmp_reg(Reg::X0, Reg::X1);
                 self.asm.branch(done, BranchKind::Conditional(Cond::Ge));
-                const LONGEST_NAP: u64 = 500; // milliseconds
+                const LONGEST_NAP: u64 = 500_000; // microseconds
                 let nap = self.asm.new_label();
                 self.asm.sub_reg(Reg::X0, Reg::X1, Reg::X0);
+                // In microseconds, rounded up.
+                self.asm.add_reg_imm(Reg::X0, Reg::X0, 999);
+                self.asm.mov_imm64(Reg::X1, 1000);
+                self.asm.udiv_reg(Reg::X0, Reg::X0, Reg::X1);
                 self.asm.mov_imm64(Reg::X1, LONGEST_NAP);
                 self.asm.cmp_reg(Reg::X0, Reg::X1);
                 self.asm.branch(nap, BranchKind::Conditional(Cond::Le));
                 self.asm.mov_reg(Reg::X0, Reg::X1);
                 self.asm.bind(nap);
-                self.asm.mov_imm64(Reg::X1, 1000);
-                self.asm.mul_reg(Reg::X0, Reg::X0, Reg::X1); // microseconds
                 self.emit_native_call(NativeCall::Sleep);
                 self.asm.branch(wait, BranchKind::Unconditional);
                 self.asm.bind(done);
