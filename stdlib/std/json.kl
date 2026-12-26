@@ -402,7 +402,7 @@ def jsonMismatch(json: Json, place: List<String>, needs: String): 'a = {
 
 // Where something is as people read it: `$.friends[2].age`, or `row 3: age` in a
 // table.
-private def jsonPlaceText(place: List<String>): String = {
+def jsonPlaceText(place: List<String>): String = {
   val parts = jsonReversed(place)
   if(!jsonIsCell(place)) return "$" + join(parts, "")
   val inside = join(tail(parts), "")
@@ -455,7 +455,7 @@ def jsonMember(members: Map<String, Json>, name: String, place: List<String>): J
   if(Map#containsKey(members, name)) members[name] else __fail("#{jsonPlaceText(jsonBelow(place, name))} is missing")
 def jsonOptionalMember(members: Map<String, Json>, name: String): Json = if(Map#containsKey(members, name)) members[name] else JNull
 
-private def jsonItemsOf(json: Json, place: List<String>): List<Json> = json match {
+def jsonItemsOf(json: Json, place: List<String>): List<Json> = json match {
   case JArr(items) => items
   case JStr(text) if jsonIsCell(place) => jsonInCell(text, place, "an array") match {
     case JArr(items) => items

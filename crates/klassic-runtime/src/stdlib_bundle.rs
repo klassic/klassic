@@ -55,6 +55,7 @@ const STD_ENV_SOURCE: &str = include_str!("../../../stdlib/std/env.kl");
 const STD_SORTED_SOURCE: &str = include_str!("../../../stdlib/std/sorted.kl");
 const STD_QUEUE_SOURCE: &str = include_str!("../../../stdlib/std/queue.kl");
 const STD_CACHE_SOURCE: &str = include_str!("../../../stdlib/std/cache.kl");
+const STD_PROTOBUF_SOURCE: &str = include_str!("../../../stdlib/std/protobuf.kl");
 const STD_URL_SOURCE: &str = include_str!("../../../stdlib/std/url.kl");
 const STD_WEB_SOURCE: &str = include_str!("../../../stdlib/std/web.kl");
 const STD_SQLITE_SOURCE: &str = include_str!("../../../stdlib/std/sqlite.kl");
@@ -472,6 +473,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.cache",
         diagnostic_name: "<stdlib std.cache>",
         source: STD_CACHE_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.protobuf",
+        diagnostic_name: "<stdlib std.protobuf>",
+        source: STD_PROTOBUF_SOURCE,
     },
     EmbeddedModule {
         path: "std.url",

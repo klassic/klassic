@@ -1,0 +1,25 @@
+0a044d696b6110fdffffffffffffffff011a076140622e6f72671a076d406b2e6f7267220d0a06e4baace983bd10809bee022a0c0a017811000000000000f83f2a0c0a017911000000000000000030053a0b08ff86b5c3031080e59a7742040201d8045007
+#Person(Mika, -3, [a@b.org, m@k.org], #Address(京都, 6000000), %[x: 1.5, y: 0.0], COLLEAGUE, 1999-12-31T23:59:59.250Z, [1, -1, 300], null, 7)
+true
+{"name":"","id":0,"emails":[],"scores":{},"kind":"UNKNOWN","steps":[]}
+0
+{"city":"Os","zip":0}
+{"name":"","id":0,"emails":[],"home":{"city":"Os","zip":7},"scores":{},"kind":"UNKNOWN","steps":[],"chat":9}
+demo.Book/Find: demo.Person (false) -> demo.Person (true)
+demo.Book/Tell: common.Address (true) -> common.Address (false)
+0880808080f8ffffffff01108080808080808080800118ffffffff0f20ffffffffffffffffff0128ffffffff0f30ffffffffffffffffff013dffffffff41ffffffffffffffff4d0000008051ffffffffffffff7f5d0100000061355800662deb41fe6801720300fffe7a0301ac028001018001ac029a0100
+{"a":-2147483648,"b":-9223372036854775808,"c":4294967295,"d":"18446744073709551615","e":-2147483648,"f":-9223372036854775808,"g":4294967295,"h":"18446744073709551615","i":-2147483648,"j":9223372036854775807,"k":1.401298464324817e-45,"l":-1.5e300,"m":true,"n":"AP/+","o":[1,300],"p":[1,300],"q":-16,"r":"a\nAA","s":""}
+{"time":"-1.000000007s","any":{"a":[1.0,null,{"b":true}]},"some":0,"mask":"userName,home.city","values":[null,"x",2.5]}
+$.id needs a whole number, not "many"
+$.home: `common.Address` has no field `street`
+$.kind needs a value of `demo.Kind`, not "ENEMY"
+$ can have only one of `phone` and `chat`
+$ needs a value for `s`
+the message `N` lacks `s`
+the message ends early
+the byte at position 0 is not UTF-8 text
+a number of the message is too long
+there is no message `Nobody`
+the file, line 1: `B` is not declared
+the file, line 3: expected `;`, found `}`
+`other.proto` is imported, but not given

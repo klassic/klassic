@@ -4410,6 +4410,7 @@ impl TypeChecker {
             ("__childEnded", vec![Type::Int64], Type::Int64),
             ("__childStop", vec![Type::Int64, Type::Int64], Type::Unit),
             ("__stopCell", vec![], Type::Int64),
+            ("__doubleBits", vec![Type::Double], Type::Int64),
             ("__doubleFromBits", vec![Type::Int64], Type::Double),
             ("__lasting", vec![Type::String, any.clone()], Type::Int64),
         ] {

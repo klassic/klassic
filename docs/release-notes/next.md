@@ -140,6 +140,8 @@ More for `std.gui`:
   the first two straight into records, like `std.json`.
 - `std.cache` keeps values that are costly to make, as many as fit and each for a
   while; threads that want the same one get it made once.
+- `std.protobuf` reads and writes the messages of Protocol Buffers. It reads the
+  `.proto` file itself, and turns messages into records of the program and back.
 
 ## Changed
 

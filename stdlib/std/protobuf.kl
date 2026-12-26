@@ -1,0 +1,1260 @@
+module std.protobuf
+
+import std.bytes
+import std.encoding.{fromBase64, toBase64}
+import std.json
+import std.list
+import std.path.{dirname}
+import std.result.{attempt}
+import std.string.{fromCodePoint}
+import std.time.{formatIso, parseIso, timeFloorDiv}
+
+// Protocol Buffers, the messages of gRPC and of many other services. What a message
+// consists of is read from a `.proto` file while the program runs; messages become values of
+// the program by the rules of `encode` and `decode` in std.json, with the names and
+// forms that the JSON of Protocol Buffers has.
+
+// ---------- what a .proto file declares ------------------------------------------------------
+
+// A field. `kind` is the number that descriptors use for its type, `typeName` the message or enum.
+// `label` says how often it occurs, `keyKind` what the keys of a map are.
+record ProtoField {
+  name: String
+  member: String
+  number: Int
+  kind: Int
+  typeName: String
+  label: Int
+  keyKind: Int
+  packed: Boolean
+  oneof: Int
+  start: Json
+}
+
+record ProtoMessage { name: String; fields: Array<#ProtoField>; byNumber: Map<Int, Int>; byName: Map<String, Int> }
+
+// `closed` if a number without a name is not a value of it.
+record ProtoEnum { name: String; numbers: Map<String, Int>; names: Map<Int, String>; closed: Boolean }
+
+// A call that a service offers, with the messages it takes and gives.
+record ProtoMethod { name: String; input: String; output: String; streamsIn: Boolean; streamsOut: Boolean }
+
+// All that some files declare, by the full names.
+record ProtoSchema {
+  messages: Map<String, #ProtoMessage>
+  enums: Map<String, #ProtoEnum>
+  services: Map<String, List<#ProtoMethod>>
+}
+
+private val protoDouble = 1
+private val protoFloat = 2
+private val protoInt64 = 3
+private val protoUInt64 = 4
+private val protoInt32 = 5
+private val protoFixed64 = 6
+private val protoFixed32 = 7
+private val protoBool = 8
+private val protoString = 9
+private val protoMessageKind = 11
+private val protoBytes = 12
+private val protoUInt32 = 13
+private val protoEnumKind = 14
+private val protoSFixed32 = 15
+private val protoSFixed64 = 16
+private val protoSInt32 = 17
+private val protoSInt64 = 18
+
+private val protoKinds: Map<String, Int> = %["double": 1, "float": 2, "int64": 3, "uint64": 4, "int32": 5, "fixed64": 6, "fixed32": 7, "bool": 8, "string": 9,
+  "bytes": 12, "uint32": 13, "sfixed32": 15, "sfixed64": 16, "sint32": 17, "sint64": 18]
+
+// How often a field occurs: once, where its first value stands for none; once or not at
+// all; any number of times; once at least; as a map.
+private val protoOnce = 0
+private val protoMaybe = 1
+private val protoMany = 2
+private val protoNeeded = 3
+private val protoMap = 4
+
+// ---------- the words of a file --------------------------------------------------------------
+
+// `kind` is 0 for a name, 1 for a number, 2 for a text, 3 for a sign and 4 for the end.
+record ProtoToken { kind: Int; text: String; line: Int }
+
+record ProtoWords { file: String; tokens: Array<#ProtoToken>; at: Array<Int> }
+
+private def protoIsName(c: Int): Boolean = c >= 97 && c <= 122 || c >= 65 && c <= 90 || c == 95 || c >= 48 && c <= 57
+
+private def protoWords(file: String, source: String): #ProtoWords = {
+  val text = bytesOf(source)
+  val n = text.size()
+  val tokens: Array<#ProtoToken> = Array#empty()
+  mutable line = 1
+  mutable i = 0
+  while(i < n) {
+    val c = int(text[i])
+    val next = if(i + 1 < n) int(text[i + 1]) else 0
+    if(c == 10) {
+      line += 1
+      i += 1
+    } else if(c <= 32) i += 1
+    else if(c == 47 && next == 47) while(i < n && int(text[i]) != 10) i += 1
+    else if(c == 47 && next == 42) {
+      i += 2
+      while(i + 1 < n && !(int(text[i]) == 42 && int(text[i + 1]) == 47)) {
+        if(int(text[i]) == 10) line += 1
+        i += 1
+      }
+      if(i + 1 >= n) __fail("#{file}, line #{line}: a comment does not end")
+      i += 2
+    } else if(c == 34 || c == 39) {
+      val out: Array<Byte> = Array#empty()
+      i = protoText(file, line, text, i + 1, c, out)
+      tokens.push(#ProtoToken(2, rawText(out), line))
+    } else if(protoIsName(c) || c == 46 && next >= 48 && next <= 57) {
+      val isNumber = c >= 48 && c <= 57 || c == 46
+      val start = i
+      while(i < n && (protoIsName(int(text[i])) || isNumber && (int(text[i]) == 46 || (int(text[i]) == 45 || int(text[i]) == 43) && protoIsExponent(text, start, i)))) i += 1
+      tokens.push(#ProtoToken(if(isNumber) 1 else 0, rawText(text.slice(start, i)), line))
+    } else {
+      tokens.push(#ProtoToken(3, rawText(text.slice(i, i + 1)), line))
+      i += 1
+    }
+  }
+  tokens.push(#ProtoToken(4, "", line))
+  #ProtoWords(file, tokens, Array#new(1, 0))
+}
+
+private def protoIsExponent(text: Array<Byte>, start: Int, i: Int): Boolean = {
+  val before = int(text[i - 1])
+  val isHex = start + 1 < i && (int(text[start + 1]) | 32) == 120
+  !isHex && (before | 32) == 101
+}
+
+// What stands behind a `\` in a text for one byte, and which it is.
+private val protoEscapes = "abfnrtv\\'\"?"
+private val protoEscaped: Array<Byte> = Array#fromList([7BY 8BY 12BY 10BY 13BY 9BY 11BY 92BY 39BY 34BY 63BY])
+
+// Read a text up to its end mark into `out`. The answer is where it goes on.
+private def protoText(file: String, line: Int, text: Array<Byte>, from: Int, mark: Int, out: Array<Byte>): Int = {
+  val n = text.size()
+  def number(at: Int, most: Int, base: Int): (Int, Int) = {
+    mutable value = 0
+    mutable i = at
+    while(i < n && i < at + most && protoDigit(int(text[i])) < base) {
+      value = value * base + protoDigit(int(text[i]))
+      i += 1
+    }
+    if(i == at) __fail("#{file}, line #{line}: a text has an escape without digits")
+    (value, i)
+  }
+  mutable i = from
+  while(i < n && int(text[i]) != mark) {
+    val c = int(text[i])
+    if(c == 10) __fail("#{file}, line #{line}: a text does not end")
+    if(c != 92) {
+      out.push(text[i])
+      i += 1
+    } else {
+      val e = if(i + 1 < n) int(text[i + 1]) else 0
+      val plain = String#byteIndexOf(protoEscapes, if(e < 128 && e > 0) rawText(Array#fromList([uint8(e)])) else " ")
+      if(plain >= 0) {
+        out.push(protoEscaped[plain])
+        i += 2
+      } else if(e == 120 || e == 88) {
+        val (value, next) = number(i + 2, 2, 16)
+        out.push(uint8(value))
+        i = next
+      } else if(e == 117 || e == 85) {
+        val (value, next) = number(i + 2, if(e == 117) 4 else 8, 16)
+        out.addAll(bytesOf(fromCodePoint(value)))
+        i = next
+      } else {
+        val (value, next) = number(i + 1, 3, 8)
+        out.push(uint8(value & 255))
+        i = next
+      }
+    }
+  }
+  if(i >= n) __fail("#{file}, line #{line}: a text does not end")
+  i + 1
+}
+
+private def protoDigit(c: Int): Int =
+  if(c >= 48 && c <= 57) c - 48
+  else if((c | 32) >= 97 && (c | 32) <= 102) (c | 32) - 87
+  else 99
+
+private def protoPeek(w: #ProtoWords): #ProtoToken = w.tokens[w.at[0]]
+
+private def protoFail(w: #ProtoWords, needs: String): 'a = {
+  val token = protoPeek(w)
+  val found = if(token.kind == 4) "the end" else if(token.kind == 2) "a text" else "`#{token.text}`"
+  __fail("#{w.file}, line #{token.line}: expected #{needs}, found #{found}")
+}
+
+private def protoNext(w: #ProtoWords): #ProtoToken = {
+  val token = protoPeek(w)
+  if(token.kind != 4) w.at[0] = w.at[0] + 1
+  token
+}
+
+private def protoIs(w: #ProtoWords, sign: String): Boolean = {
+  val token = protoPeek(w)
+  token.kind != 2 && token.text == sign
+}
+
+// Whether the next word is `sign`, which is then behind us.
+private def protoTake(w: #ProtoWords, sign: String): Boolean = {
+  val isThere = protoIs(w, sign)
+  if(isThere) protoNext(w)
+  isThere
+}
+
+private def protoNeed(w: #ProtoWords, sign: String): Unit = if(!protoTake(w, sign)) protoFail(w, "`#{sign}`")
+
+private def protoName(w: #ProtoWords): String = if(protoPeek(w).kind == 0) protoNext(w).text else protoFail(w, "a name")
+
+// A name with points. A point in front says that it is a full name.
+private def protoFullName(w: #ProtoWords): String = {
+  val parts: Array<String> = Array#empty()
+  if(protoTake(w, ".")) parts.push(".")
+  parts.push(protoName(w))
+  while(protoTake(w, ".")) {
+    parts.push(".")
+    parts.push(protoName(w))
+  }
+  join(parts.toList(), "")
+}
+
+private def protoWhole(w: #ProtoWords): Long = {
+  val isNegative = protoTake(w, "-")
+  val token = protoPeek(w)
+  val text = token.text
+  val base = if(startsWith(text, "0x") || startsWith(text, "0X")) 16 else if(startsWith(text, "0") && text != "0") 8 else 10
+  mutable value = 0L
+  mutable i = if(base == 16) 2 else 0
+  if(token.kind != 1 || i == String#byteLength(text)) protoFail(w, "a whole number")
+  while(i < String#byteLength(text)) {
+    val digit = protoDigit(String#byteAt(text, i))
+    if(digit >= base) protoFail(w, "a whole number")
+    value = value * long(base) + long(digit)
+    i += 1
+  }
+  protoNext(w)
+  if(isNegative) -value else value
+}
+
+private def protoTextOf(w: #ProtoWords): String = {
+  if(protoPeek(w).kind != 2) protoFail(w, "a text")
+  val parts: Array<String> = Array#empty()
+  while(protoPeek(w).kind == 2) parts.push(protoNext(w).text)
+  join(parts.toList(), "")
+}
+
+// ---------- the declarations of a file -------------------------------------------------------
+
+// A field whose type is still written as in the file, in the message `scope`.
+record ProtoDraft { field: #ProtoField; typeText: String; scope: String; packs: Int; line: Int; file: String }
+
+// What is collected while files are read. `defaults` holds the values for fields of a file: 1 if a
+// field that occurs once says whether it is there, 1 if numbers are packed, 1 if enums are closed.
+record ProtoDrafts {
+  fields: Array<#ProtoDraft>
+  messages: Array<String>
+  enums: Array<#ProtoEnum>
+  services: Array<(String, List<(#ProtoMethod, String)>)>
+  files: Array<String>
+  defaults: Array<Int>
+}
+
+private def protoJoin(scope: String, name: String): String = if(scope == "") name else scope + "." + name
+
+// The name in JSON: `first_name` is `firstName`.
+private def protoMember(name: String): String = {
+  val out: Array<String> = Array#empty()
+  mutable isRaised = false
+  foreach(c in split(name, "")) if(c == "_") isRaised = true else {
+    out.push(if(isRaised) toUpperCase(c) else c)
+    isRaised = false
+  }
+  join(out.toList(), "")
+}
+
+// What stands behind the `=` of an option: a word, a text, or something in braces, which is
+// of no use here.
+private def protoOptionValue(w: #ProtoWords): String =
+  if(protoIs(w, "{")) {
+    protoSkipBraces(w)
+    ""
+  } else if(protoPeek(w).kind == 2) protoTextOf(w)
+  else (if(protoTake(w, "-")) "-" else { protoTake(w, "+"); "" }) + (if(protoPeek(w).kind == 0) protoFullName(w) else if(protoPeek(w).kind == 1) protoNext(w).text else protoFail(w, "a value"))
+
+private def protoSkipBraces(w: #ProtoWords): Unit = {
+  protoNeed(w, "{")
+  mutable depth = 1
+  while(depth > 0) {
+    if(protoPeek(w).kind == 4) protoFail(w, "`}`")
+    if(protoIs(w, "{")) depth += 1
+    if(protoIs(w, "}")) depth -= 1
+    protoNext(w)
+  }
+}
+
+private def protoOptionName(w: #ProtoWords): String = {
+  val parts: Array<String> = Array#empty()
+  mutable goesOn = true
+  while(goesOn) {
+    if(protoTake(w, "(")) {
+      parts.push("(" + protoFullName(w) + ")")
+      protoNeed(w, ")")
+    } else parts.push(protoName(w))
+    goesOn = protoTake(w, ".")
+  }
+  join(parts.toList(), ".")
+}
+
+private def protoOption(w: #ProtoWords): (String, String) = {
+  val name = protoOptionName(w)
+  protoNeed(w, "=")
+  (name, protoOptionValue(w))
+}
+
+// The options in brackets behind a field.
+private def protoOptions(w: #ProtoWords): Map<String, String> = {
+  mutable options: Map<String, String> = %[]
+  if(protoTake(w, "[")) {
+    mutable goesOn = true
+    while(goesOn) {
+      val (name, value) = protoOption(w)
+      options = Map#put(options, name, value)
+      goesOn = protoTake(w, ",")
+    }
+    protoNeed(w, "]")
+  }
+  options
+}
+
+// An option of a file or a message that says what fields are like where nothing else is said.
+private def protoFeature(d: #ProtoDrafts, name: String, value: String): Unit = {
+  if(name == "features.field_presence") d.defaults[0] = if(value == "IMPLICIT") 0 else 1
+  if(name == "features.repeated_field_encoding") d.defaults[1] = if(value == "EXPANDED") 0 else 1
+  if(name == "features.enum_type") d.defaults[2] = if(value == "CLOSED") 1 else 0
+}
+
+private def protoReadFile(w: #ProtoWords, d: #ProtoDrafts, open: (String) => Unit): Unit = {
+  mutable scope = ""
+  foreach((i, value) in [(0, 1), (1, 0), (2, 1)]) d.defaults[i] = value
+  if(protoIs(w, "syntax") || protoIs(w, "edition")) {
+    val isEdition = protoNext(w).text == "edition"
+    protoNeed(w, "=")
+    val version = protoTextOf(w)
+    protoNeed(w, ";")
+    if(!isEdition && version != "proto2" && version != "proto3") __fail("#{w.file}: the syntax `#{version}` is not known")
+    if(version != "proto2") {
+      d.defaults[0] = if(isEdition) 1 else 0
+      d.defaults[1] = 1
+      d.defaults[2] = 0
+    }
+  }
+  while(protoPeek(w).kind != 4) {
+    if(protoTake(w, "import")) {
+      if(!protoTake(w, "public")) { if(!protoTake(w, "weak")) protoTake(w, "option") }
+      val name = protoTextOf(w)
+      protoNeed(w, ";")
+      val kept = d.defaults.toList()
+      open(name)
+      foreach(i in [0, 1, 2]) d.defaults[i] = kept[i]
+    } else if(protoTake(w, "package")) {
+      scope = protoFullName(w)
+      protoNeed(w, ";")
+    } else if(protoTake(w, "service")) protoService(w, d, scope)
+    else protoDeclaration(w, d, scope)
+  }
+}
+
+// What may stand in a file and in a message.
+private def protoDeclaration(w: #ProtoWords, d: #ProtoDrafts, scope: String): Unit = {
+  protoTake(w, "export")
+  protoTake(w, "local")
+  if(protoTake(w, ";")) ()
+  else if(protoTake(w, "message")) protoReadMessage(w, d, protoJoin(scope, protoName(w)))
+  else if(protoTake(w, "enum")) protoReadEnum(w, d, scope)
+  else if(protoTake(w, "option")) {
+    val (name, value) = protoOption(w)
+    protoNeed(w, ";")
+    protoFeature(d, name, value)
+  } else if(protoTake(w, "extend")) {
+    // Fields for messages of others: they count as unknown.
+    protoFullName(w)
+    protoSkipBraces(w)
+  } else protoFail(w, "a declaration")
+}
+
+private def protoReadEnum(w: #ProtoWords, d: #ProtoDrafts, scope: String): Unit = {
+  val name = protoName(w)
+  mutable numbers: Map<String, Int> = %[]
+  mutable names: Map<Int, String> = %[]
+  mutable closed = d.defaults[2] == 1
+  protoNeed(w, "{")
+  while(!protoTake(w, "}")) {
+    if(protoTake(w, ";")) ()
+    else if(protoTake(w, "option")) {
+      val (option, value) = protoOption(w)
+      if(option == "features.enum_type") closed = value == "CLOSED"
+      protoNeed(w, ";")
+    } else if(protoTake(w, "reserved")) protoSkipLine(w)
+    else {
+      val each = protoName(w)
+      protoNeed(w, "=")
+      val number = int(protoWhole(w))
+      protoOptions(w)
+      protoNeed(w, ";")
+      if(Map#containsKey(numbers, each)) __fail("#{w.file}: `#{name}` has two values `#{each}`")
+      numbers = Map#put(numbers, each, number)
+      if(!Map#containsKey(names, number)) names = Map#put(names, number, each)
+    }
+  }
+  if(Map#size(numbers) == 0) __fail("#{w.file}: `#{name}` has no values")
+  d.enums.push(#ProtoEnum(protoJoin(scope, name), numbers, names, closed))
+}
+
+private def protoSkipLine(w: #ProtoWords): Unit = {
+  while(!protoIs(w, ";")) {
+    if(protoPeek(w).kind == 4) protoFail(w, "`;`")
+    protoNext(w)
+  }
+  protoNeed(w, ";")
+}
+
+private def protoReadMessage(w: #ProtoWords, d: #ProtoDrafts, name: String): Unit = {
+  d.messages.push(name)
+  val kept = d.defaults.toList()
+  mutable oneofs = 0
+  protoNeed(w, "{")
+  while(!protoTake(w, "}")) {
+    if(protoIs(w, "reserved") && w.tokens[w.at[0] + 1].kind != 0 || protoIs(w, "extensions") && w.tokens[w.at[0] + 1].kind == 1) protoSkipLine(w)
+    else if(protoIs(w, "reserved") && (w.tokens[w.at[0] + 2].text == "," || w.tokens[w.at[0] + 2].text == ";")) protoSkipLine(w)
+    else if(protoIs(w, "oneof") && w.tokens[w.at[0] + 2].text == "{") {
+      protoNext(w)
+      protoName(w)
+      protoNeed(w, "{")
+      while(!protoTake(w, "}")) {
+        if(protoTake(w, "option")) {
+          protoOption(w)
+          protoNeed(w, ";")
+        } else if(!protoTake(w, ";")) protoReadField(w, d, name, oneofs)
+      }
+      oneofs += 1
+    } else if(protoIsField(w)) protoReadField(w, d, name, -1)
+    else protoDeclaration(w, d, name)
+  }
+  foreach(i in [0, 1, 2]) d.defaults[i] = kept[i]
+}
+
+// Whether a field comes next, whose type may have the name of a word like `message`.
+private def protoIsField(w: #ProtoWords): Boolean = {
+  val first = protoPeek(w)
+  if(first.kind == 3) return first.text == "."
+  if(first.text == "message" || first.text == "enum" || first.text == "extend") return w.tokens[w.at[0] + 2].text == "="
+  first.text != "option" && first.text != "export" && first.text != "local"
+}
+
+private def protoReadField(w: #ProtoWords, d: #ProtoDrafts, message: String, oneof: Int): Unit = {
+  val line = protoPeek(w).line
+  mutable label = if(oneof >= 0 || d.defaults[0] == 1) protoMaybe else protoOnce
+  if(protoTake(w, "repeated")) label = protoMany
+  else if(protoTake(w, "optional")) label = protoMaybe
+  else if(protoTake(w, "required")) label = protoNeeded
+  mutable keyKind = 0
+  if(protoIs(w, "group")) __fail("#{w.file}, line #{line}: groups are not supported")
+  val typeText = if(protoIs(w, "map") && w.tokens[w.at[0] + 1].text == "<") {
+    protoNext(w)
+    protoNeed(w, "<")
+    val key = protoName(w)
+    keyKind = protoKinds.getOrElse(key, 0)
+    if(keyKind < protoInt64 || keyKind == protoBytes) __fail("#{w.file}, line #{line}: `#{key}` cannot be the key of a map")
+    label = protoMap
+    protoNeed(w, ",")
+    val value = protoFullName(w)
+    protoNeed(w, ">")
+    value
+  } else protoFullName(w)
+  val name = protoName(w)
+  protoNeed(w, "=")
+  val number = protoWhole(w)
+  if(number < 1L || number > 536870911L) __fail("#{w.file}, line #{line}: the number of `#{name}` is not from 1 to 536870911")
+  val options = protoOptions(w)
+  protoNeed(w, ";")
+  val presence = options.getOrElse("features.field_presence", "")
+  if(label == protoMaybe || label == protoOnce) {
+    if(presence == "IMPLICIT") label = protoOnce
+    else if(presence == "EXPLICIT") label = protoMaybe
+    else if(presence == "LEGACY_REQUIRED") label = protoNeeded
+  }
+  val encoding = options.getOrElse("features.repeated_field_encoding", "")
+  val packs = if(Map#containsKey(options, "packed")) (if(options["packed"] == "true") 1 else 0)
+    else if(encoding == "PACKED") 1 else if(encoding == "EXPANDED") 0 else d.defaults[1]
+  val start = if(Map#containsKey(options, "default")) JStr(options["default"]) else JNull
+  val field = #ProtoField(name, options.getOrElse("json_name", protoMember(name)), int(number), 0, "", label, keyKind, false, oneof, start)
+  d.fields.push(#ProtoDraft(field, typeText, message, packs, line, w.file))
+}
+
+private def protoService(w: #ProtoWords, d: #ProtoDrafts, scope: String): Unit = {
+  val service = protoJoin(scope, protoName(w))
+  val methods: Array<(#ProtoMethod, String)> = Array#empty()
+  protoNeed(w, "{")
+  while(!protoTake(w, "}")) {
+    if(protoTake(w, "rpc")) {
+      val name = protoName(w)
+      def message(): (String, Boolean) = {
+        protoNeed(w, "(")
+        val streams = protoIs(w, "stream") && w.tokens[w.at[0] + 1].text != ")" && w.tokens[w.at[0] + 1].text != "."
+        if(streams) protoNext(w)
+        // `stream .a.B` with a full name.
+        val full = !streams && protoIs(w, "stream") && w.tokens[w.at[0] + 1].text == "."
+        if(full) protoNext(w)
+        val each = protoFullName(w)
+        protoNeed(w, ")")
+        (each, streams || full)
+      }
+      val (input, streamsIn) = message()
+      protoNeed(w, "returns")
+      val (output, streamsOut) = message()
+      if(protoIs(w, "{")) protoSkipBraces(w) else protoNeed(w, ";")
+      methods.push((#ProtoMethod(name, input, output, streamsIn, streamsOut), scope))
+    } else if(protoTake(w, "option")) {
+      protoOption(w)
+      protoNeed(w, ";")
+    } else protoNeed(w, ";")
+  }
+  d.services.push((service, methods.toList()))
+}
+
+// ---------- which type a name means ----------------------------------------------------------
+
+// The names of `known` that `text` may mean in `scope`, the innermost first.
+private def protoResolve(known: Map<String, Int>, text: String, scope: String): String? = {
+  if(startsWith(text, ".")) {
+    val full = String#byteSlice(text, 1, String#byteLength(text))
+    return if(Map#containsKey(known, full)) full else null
+  }
+  mutable around = scope
+  while(true) {
+    val full = protoJoin(around, text)
+    if(Map#containsKey(known, full)) return full
+    if(around == "") return null
+    val at = String#byteLastIndexOf(around, ".")
+    around = if(at < 0) "" else String#byteSlice(around, 0, at)
+  }
+  null
+}
+
+private def protoFinish(d: #ProtoDrafts): #ProtoSchema = {
+  mutable known: Map<String, Int> = %[]
+  mutable enums: Map<String, #ProtoEnum> = %[]
+  def declare(name: String, kind: Int): Unit = {
+    if(Map#containsKey(known, name)) __fail("`#{name}` is declared twice")
+    known = Map#put(known, name, kind)
+  }
+  foreach(name in d.messages) declare(name, protoMessageKind)
+  foreach(each in d.enums) {
+    declare(each.name, protoEnumKind)
+    enums = Map#put(enums, each.name, each)
+  }
+  mutable fields: Map<String, Array<#ProtoField>> = %[]
+  foreach(name in d.messages) fields = Map#put(fields, name, Array#empty())
+  foreach(draft in d.fields) {
+    val full = if(Map#containsKey(protoKinds, draft.typeText)) "" else protoResolve(known, draft.typeText, draft.scope)
+    if(full == null) return __fail("#{draft.file}, line #{draft.line}: `#{draft.typeText}` is not declared")
+    val kind = if(full == "") protoKinds[draft.typeText] else known[full]
+    val field = draft.field
+    val packs = field.label == protoMany && draft.packs == 1 && kind != protoString && kind != protoBytes && kind != protoMessageKind
+    // A message can always be missing.
+    val label = if(field.label == protoOnce && kind == protoMessageKind) protoMaybe else field.label
+    val start = if(label == protoMany || label == protoMap || kind == protoMessageKind) JNull
+      else if(field.start == JNull && label != protoOnce) JNull
+      else protoStart(kind, field.start, if(kind == protoEnumKind) enums[full] else null)
+    fields[draft.scope].push(#ProtoField(field.name, field.member, field.number, kind, full, label, field.keyKind, packs, field.oneof, start))
+  }
+  mutable messages: Map<String, #ProtoMessage> = %[]
+  foreach((name, all) in fields) {
+    mutable byNumber: Map<Int, Int> = %[]
+    mutable byName: Map<String, Int> = %[]
+    mutable i = 0
+    foreach(field in all) {
+      if(Map#containsKey(byNumber, field.number)) __fail("`#{name}` has two fields with the number #{field.number}")
+      byNumber = Map#put(byNumber, field.number, i)
+      byName = Map#put(Map#put(byName, field.name, i), field.member, i)
+      i += 1
+    }
+    messages = Map#put(messages, name, #ProtoMessage(name, all, byNumber, byName))
+  }
+  mutable services: Map<String, List<#ProtoMethod>> = %[]
+  foreach((name, methods) in d.services) {
+    def find(text: String, scope: String): String = {
+      val full = protoResolve(known, text, scope)
+      if(full == null) __fail("`#{name}`: the message `#{text}` is not declared") else full
+    }
+    val all: Array<#ProtoMethod> = Array#empty()
+    foreach((method, scope) in methods) all.push(#ProtoMethod(method.name, find(method.input, scope), find(method.output, scope), method.streamsIn, method.streamsOut))
+    services = Map#put(services, name, all.toList())
+  }
+  #ProtoSchema(messages, enums, services)
+}
+
+// The value that a field has where a message does not say it.
+private def protoStart(kind: Int, written: Json, of: #ProtoEnum?): Json = {
+  val text = written match {
+    case JStr(some) => some
+    case _ => null
+  }
+  if(of != null) {
+    mutable first = ""
+    foreach((name, _) in of.numbers) if(first == "") first = name
+    return JStr(if(text == null) first else text)
+  }
+  if(kind == protoString) JStr(if(text == null) "" else text)
+  else if(kind == protoBytes) JStr(if(text == null) "" else toBase64(bytesOf(text)))
+  else if(kind == protoBool) JBool(text != null && text == "true")
+  else if(kind == protoDouble || kind == protoFloat) JReal(if(text == null) 0.0 else protoRealOf(text))
+  else if(text == null) JNum(0L)
+  else if(String#isLong(text)) JNum(String#parseLong(text))
+  else {
+    val value = protoWhole(protoWords("a default", text))
+    JNum(value)
+  }
+}
+
+private def protoRealOf(text: String): Double = text match {
+  case "inf" | "Infinity" => 1.0 / 0.0
+  case "-inf" | "-Infinity" => -1.0 / 0.0
+  case "nan" | "NaN" => 0.0 / 0.0
+  case _ => String#parseDouble(text)
+}
+
+// ---------- the messages that every file may import ------------------------------------------
+
+private val protoWellKnown: Map<String, String> = %[
+  "timestamp": "message Timestamp { int64 seconds = 1; int32 nanos = 2; }",
+  "duration": "message Duration { int64 seconds = 1; int32 nanos = 2; }",
+  "empty": "message Empty {}",
+  "any": "message Any { string type_url = 1; bytes value = 2; }",
+  "field_mask": "message FieldMask { repeated string paths = 1; }",
+  "wrappers": "message DoubleValue { double value = 1; } message FloatValue { float value = 1; } message Int64Value { int64 value = 1; } message UInt64Value { uint64 value = 1; } message Int32Value { int32 value = 1; } message UInt32Value { uint32 value = 1; } message BoolValue { bool value = 1; } message StringValue { string value = 1; } message BytesValue { bytes value = 1; }",
+  "struct": "message Struct { map<string, Value> fields = 1; } message Value { oneof kind { NullValue null_value = 1; double number_value = 2; string string_value = 3; bool bool_value = 4; Struct struct_value = 5; ListValue list_value = 6; } } enum NullValue { NULL_VALUE = 0; } message ListValue { repeated Value values = 1; }"
+]
+
+private def protoSchema(file: String, text: String, read: (String) => String): #ProtoSchema = {
+  val d = #ProtoDrafts(Array#empty(), Array#empty(), Array#empty(), Array#empty(), Array#empty(), Array#new(3, 0))
+  def open(name: String): Unit = if(!contains(d.files.toList(), name)) {
+    d.files.push(name)
+    val inside = if(startsWith(name, "google/protobuf/") && endsWith(name, ".proto")) String#byteSlice(name, 16, String#byteLength(name) - 6) else ""
+    val source = if(inside == "descriptor") attempt(() => read(name)).getOrElse("") // Mostly for options, which are not looked at.
+      else if(Map#containsKey(protoWellKnown, inside)) "syntax = \"proto3\"; package google.protobuf; " + protoWellKnown[inside] else read(name)
+    protoReadFile(protoWords(name, source), d, open)
+  }
+  d.files.push(file)
+  protoReadFile(protoWords(file, text), d, open)
+  protoFinish(d)
+}
+
+// What the `.proto` file with the content `text` declares. `imports` has the contents of the files that
+// it imports, by the names it uses. The files `google/protobuf/...` need not be given.
+def parseProto(text: String, imports: Map<String, String> = %[]): #ProtoSchema =
+  protoSchema("the file", text, (name) => if(Map#containsKey(imports, name)) imports[name] else __fail("`#{name}` is imported, but not given"))
+
+// The same for a file on the disk. The files that it imports are looked for in the directories `roots`,
+// and without any where the file is.
+def readProto(path: String, roots: List<String> = []): #ProtoSchema = {
+  val places = if(!isEmpty(roots)) roots else if(dirname(path) == "") ["."] else [dirname(path)]
+  protoSchema(path, FileInput#all(path), (name) => {
+    mutable found = ""
+    foreach(place in places) if(found == "" && FileOutput#exists(place + "/" + name)) found = place + "/" + name
+    if(found == "") __fail("`#{name}` is imported by `#{path}`, but not in #{join(places, ", ")}")
+    FileInput#all(found)
+  })
+}
+
+// The message `name`, whose package may be left out if that leaves only one.
+private def protoFind(schema: #ProtoSchema, name: String): #ProtoMessage = {
+  if(Map#containsKey(schema.messages, name)) return schema.messages[name]
+  val fitting: Array<String> = Array#empty()
+  foreach((full, _) in schema.messages) if(endsWith(full, "." + name)) fitting.push(full)
+  if(fitting.size() == 0) __fail("there is no message `#{name}`")
+  if(fitting.size() > 1) __fail("`#{name}` may be #{join(fitting.toList(), " or ")}")
+  schema.messages[fitting[0]]
+}
+
+// ---------- writing messages -----------------------------------------------------------------
+
+private def protoPutVarint(out: Array<Byte>, value: Long): Unit = {
+  mutable left = value
+  while(left < 0L || left > 127L) {
+    out.push(uint8((left & 127L) | 128L))
+    left = (left >> 7) & 144115188075855871L
+  }
+  out.push(uint8(left))
+}
+
+private def protoPutFixed(out: Array<Byte>, value: Long, count: Int): Unit = {
+  mutable i = 0
+  while(i < count) {
+    out.push(uint8((value >> (8 * i)) & 255L))
+    i += 1
+  }
+}
+
+private def protoWire(kind: Int): Int =
+  if(kind == protoDouble || kind == protoFixed64 || kind == protoSFixed64) 1
+  else if(kind == protoFloat || kind == protoFixed32 || kind == protoSFixed32) 5
+  else if(kind == protoString || kind == protoBytes || kind == protoMessageKind) 2
+  else 0
+
+private def protoPutTag(out: Array<Byte>, number: Int, wire: Int): Unit = protoPutVarint(out, (long(number) << 3) | long(wire))
+
+// The bits of the `Float` nearest to `x`.
+private def protoFloatBits(x: Double): Long = {
+  val near = double(float32(x))
+  val bits = __doubleBits(near)
+  val sign = (bits >> 32) & 2147483648L
+  val exponent = int((bits >> 52) & 2047L)
+  val fraction = bits & 4503599627370495L
+  if(exponent == 2047) sign | 2139095040L | (if(fraction != 0L) 4194304L else 0L)
+  else if(exponent > 896) sign | (long(exponent - 896) << 23) | (fraction >> 29)
+  else if(near == 0.0) sign
+  // Too small for an exponent of its own.
+  else sign | ((fraction | 4503599627370496L) >> (29 + 897 - exponent))
+}
+
+private def protoFloatOf(bits: Long): Double = {
+  val sign = (bits & 2147483648L) << 32
+  val exponent = (bits >> 23) & 255L
+  val fraction = bits & 8388607L
+  if(exponent == 255L) __doubleFromBits(sign | 9218868437227405312L | (fraction << 29))
+  else if(exponent > 0L) __doubleFromBits(sign | ((exponent + 896L) << 52) | (fraction << 29))
+  else {
+    // 2 to the power of -149
+    val value = double(fraction) * __doubleFromBits(3936146074321813504L)
+    if(sign != 0L) -value else value
+  }
+}
+
+private def protoLongOf(json: Json, place: List<String>): Long = json match {
+  case JNum(n) => n
+  case JStr(text) if String#isLong(text) => String#parseLong(text)
+  case other => jsonMismatch(other, place, "a whole number")
+}
+
+private def protoRange(json: Json, place: List<String>, least: Long, most: Long): Long = {
+  val value = protoLongOf(json, place)
+  if(value < least || value > most) jsonMismatch(json, place, "a whole number from #{least} to #{most}") else value
+}
+
+// The bits of a number up to 2 to the power of 64. One that a `Long` cannot hold is a text.
+private def protoUnsignedBits(json: Json, place: List<String>): Long = json match {
+  case JStr(text) if !String#isLong(text) => {
+    mutable value = 0UL
+    val done = attempt(() => foreach(c in split(text, "")) {
+      if(c < "0" || c > "9") __fail("no digit")
+      value = value * 10UL + uint64(String#parseLong(c))
+    })
+    if(text == "" || done.isErr()) jsonMismatch(json, place, "a whole number that is not negative")
+    (long(value / 4294967296UL) << 32) | long(value % 4294967296UL)
+  }
+  case other => protoRange(other, place, 0L, 9223372036854775807L)
+}
+
+private def protoUnsigned(bits: Long): Json =
+  if(bits >= 0L) JNum(bits)
+  else JStr("#{uint64((bits >> 32) & 4294967295L) * 4294967296UL + uint64(bits & 4294967295L)}")
+
+private def protoReal(json: Json, place: List<String>): Double = json match {
+  case JNum(n) => double(n)
+  case JReal(x) => x
+  case JStr(text) if text == "NaN" || text == "Infinity" || text == "-Infinity" || String#isDouble(text) => protoRealOf(text)
+  case other => jsonMismatch(other, place, "a number")
+}
+
+// A value without its field number. A message, a text and bytes have their length in front.
+private def protoPutValue(schema: #ProtoSchema, out: Array<Byte>, kind: Int, typeName: String, json: Json, place: List<String>): Unit =
+  if(kind == protoMessageKind) {
+    val inside: Array<Byte> = Array#empty()
+    protoPutMessage(schema, inside, schema.messages[typeName], json, place)
+    protoPutVarint(out, long(inside.size()))
+    out.addAll(inside)
+  } else if(kind == protoString) json match {
+    case JStr(text) => {
+      protoPutVarint(out, long(String#byteLength(text)))
+      out.addAll(bytesOf(text))
+    }
+    case other => jsonMismatch(other, place, "a string")
+  } else if(kind == protoBytes) {
+    val bytes = json match {
+      case JStr(text) => attempt(() => fromBase64(replaceAll(replaceAll(text, "-", "+"), "_", "/"))) match {
+        case Ok(some) => some
+        case Err(_) => jsonMismatch(json, place, "bytes in base64")
+      }
+      case JArr(items) => {
+        val some: Array<Byte> = Array#empty()
+        foreach(item in items) some.push(uint8(protoRange(item, place, 0L, 255L)))
+        some
+      }
+      case other => jsonMismatch(other, place, "bytes in base64")
+    }
+    protoPutVarint(out, long(bytes.size()))
+    out.addAll(bytes)
+  } else if(kind == protoDouble) protoPutFixed(out, __doubleBits(protoReal(json, place)), 8)
+  else if(kind == protoFloat) protoPutFixed(out, protoFloatBits(protoReal(json, place)), 4)
+  else if(kind == protoBool) json match {
+    case JBool(b) => out.push(if(b) 1BY else 0BY)
+    case other => jsonMismatch(other, place, "`true` or `false`")
+  } else if(kind == protoEnumKind) {
+    val of = schema.enums[typeName]
+    json match {
+      case JStr(name) if Map#containsKey(of.numbers, name) => protoPutVarint(out, long(of.numbers[name]))
+      case JNum(n) if !of.closed || n >= -2147483648L && n <= 2147483647L && Map#containsKey(of.names, int(n)) =>
+        protoPutVarint(out, protoRange(json, place, -2147483648L, 2147483647L))
+      case other => jsonMismatch(other, place, "a value of `#{typeName}`")
+    }
+  } else if(kind == protoInt32) protoPutVarint(out, protoRange(json, place, -2147483648L, 2147483647L))
+  else if(kind == protoInt64) protoPutVarint(out, protoLongOf(json, place))
+  else if(kind == protoUInt32) protoPutVarint(out, protoRange(json, place, 0L, 4294967295L))
+  else if(kind == protoUInt64) protoPutVarint(out, protoUnsignedBits(json, place))
+  else if(kind == protoSInt32 || kind == protoSInt64) {
+    val value = if(kind == protoSInt32) protoRange(json, place, -2147483648L, 2147483647L) else protoLongOf(json, place)
+    protoPutVarint(out, (value << 1) ^ (value >> 63))
+  } else if(kind == protoFixed32) protoPutFixed(out, protoRange(json, place, 0L, 4294967295L), 4)
+  else if(kind == protoSFixed32) protoPutFixed(out, protoRange(json, place, -2147483648L, 2147483647L), 4)
+  else if(kind == protoFixed64) protoPutFixed(out, protoUnsignedBits(json, place), 8)
+  else protoPutFixed(out, protoLongOf(json, place), 8)
+
+private def protoPutMessage(schema: #ProtoSchema, out: Array<Byte>, message: #ProtoMessage, json: Json, place: List<String>): Unit = {
+  val members = jsonMembersOf(if(startsWith(message.name, "google.protobuf.")) protoSpread(message.name, json, place) else json, place)
+  val isThere = Array#new(message.fields.size(), JNull)
+  foreach((name, value) in members) {
+    val i = message.byName.get(name)
+    if(i == null) return __fail("#{jsonPlaceText(place)}: `#{message.name}` has no field `#{name}`")
+    if(value != JNull || message.fields[i].typeName == "google.protobuf.Value") isThere[i] = value
+  }
+  mutable chosen: Map<Int, String> = %[]
+  mutable i = 0
+  while(i < message.fields.size()) {
+    val field = message.fields[i]
+    val value = isThere[i]
+    val inside = cons("." + field.member)(place)
+    if(value == JNull && !(field.typeName == "google.protobuf.Value" && field.label == protoMaybe && protoHasMember(members, field))) {
+      if(field.label == protoNeeded) __fail("#{jsonPlaceText(place)} needs a value for `#{field.member}`")
+    } else if(field.label == protoMany) {
+      val items = jsonItemsOf(value, inside)
+      mutable at = 0
+      if(field.packed) {
+        val all: Array<Byte> = Array#empty()
+        foreach(item in items) {
+          protoPutValue(schema, all, field.kind, field.typeName, item, cons("[#{at}]")(inside))
+          at += 1
+        }
+        if(at > 0) {
+          protoPutTag(out, field.number, 2)
+          protoPutVarint(out, long(all.size()))
+          out.addAll(all)
+        }
+      } else foreach(item in items) {
+        protoPutTag(out, field.number, protoWire(field.kind))
+        protoPutValue(schema, out, field.kind, field.typeName, item, cons("[#{at}]")(inside))
+        at += 1
+      }
+    } else if(field.label == protoMap) {
+      foreach((key, item) in jsonMembersOf(value, inside)) {
+        val entry: Array<Byte> = Array#empty()
+        val below = cons("." + key)(inside)
+        protoPutTag(entry, 1, protoWire(field.keyKind))
+        protoPutValue(schema, entry, field.keyKind, "", if(field.keyKind == protoBool && (key == "true" || key == "false")) JBool(key == "true") else JStr(key), below)
+        protoPutTag(entry, 2, protoWire(field.kind))
+        protoPutValue(schema, entry, field.kind, field.typeName, item, below)
+        protoPutTag(out, field.number, 2)
+        protoPutVarint(out, long(entry.size()))
+        out.addAll(entry)
+      }
+    } else {
+      if(field.oneof >= 0) {
+        if(Map#containsKey(chosen, field.oneof)) __fail("#{jsonPlaceText(place)} can have only one of `#{chosen[field.oneof]}` and `#{field.member}`")
+        chosen = Map#put(chosen, field.oneof, field.member)
+      }
+      val from = out.size()
+      protoPutTag(out, field.number, protoWire(field.kind))
+      val behind = out.size()
+      protoPutValue(schema, out, field.kind, field.typeName, value, inside)
+      // What is as it is without being said need not be said.
+      if(field.label == protoOnce) {
+        mutable isNothing = true
+        mutable k = behind
+        while(k < out.size()) {
+          if(out[k] != 0BY) isNothing = false
+          k += 1
+        }
+        if(isNothing) while(out.size() > from) out.pop()
+      }
+    }
+    i += 1
+  }
+}
+
+private def protoHasMember(members: Map<String, Json>, field: #ProtoField): Boolean = Map#containsKey(members, field.member) || Map#containsKey(members, field.name)
+
+// ---------- reading messages -----------------------------------------------------------------
+
+record ProtoBytes { bytes: Array<Byte>; at: Array<Int>; end: Int }
+
+private def protoCut(): 'a = __fail("the message ends early")
+
+private def protoTakeVarint(r: #ProtoBytes): Long = {
+  mutable value = 0L
+  mutable shift = 0
+  mutable i = r.at[0]
+  while(true) {
+    if(i >= r.end) protoCut()
+    if(shift > 63) __fail("a number of the message is too long")
+    val byte = long(r.bytes[i])
+    i += 1
+    value = value | ((byte & 127L) << shift)
+    if(byte < 128L) {
+      r.at[0] = i
+      return value
+    }
+    shift += 7
+  }
+  value
+}
+
+private def protoTakeFixed(r: #ProtoBytes, count: Int): Long = {
+  val at = r.at[0]
+  if(count > r.end - at) protoCut()
+  mutable value = 0L
+  mutable i = count - 1
+  while(i >= 0) {
+    value = (value << 8) | long(r.bytes[at + i])
+    i -= 1
+  }
+  r.at[0] = at + count
+  value
+}
+
+private def protoTakeLength(r: #ProtoBytes): Int = {
+  val length = protoTakeVarint(r)
+  if(length < 0L || length > long(r.end - r.at[0])) protoCut()
+  int(length)
+}
+
+// What has a length, for reading of its own.
+private def protoTakePart(r: #ProtoBytes): #ProtoBytes = {
+  val length = protoTakeLength(r)
+  val at = r.at[0]
+  r.at[0] = at + length
+  #ProtoBytes(r.bytes, Array#new(1, at), at + length)
+}
+
+private def protoSkip(r: #ProtoBytes, number: Int, wire: Int, depth: Int): Unit =
+  if(wire == 0) {
+    protoTakeVarint(r)
+    ()
+  } else if(wire == 1) {
+    protoTakeFixed(r, 8)
+    ()
+  } else if(wire == 2) {
+    protoTakePart(r)
+    ()
+  } else if(wire == 5) {
+    protoTakeFixed(r, 4)
+    ()
+  } else if(wire == 3) {
+    if(depth > 100) __fail("the message is nested too deeply")
+    mutable goesOn = true
+    while(goesOn) {
+      val (inside, how) = protoTakeTag(r)
+      if(how == 4) {
+        if(inside != number) __fail("the message is damaged: a group ends that is not open")
+        goesOn = false
+      } else protoSkip(r, inside, how, depth + 1)
+    }
+  } else __fail("the message is damaged: no field begins like this")
+
+// The number of a field and how its value is written.
+private def protoTakeTag(r: #ProtoBytes): (Int, Int) = {
+  val tag = protoTakeVarint(r)
+  if(tag < 8L || tag > 4294967295L) __fail("the message is damaged: no field begins like this")
+  (int(tag >> 3), int(tag & 7L))
+}
+
+private def protoSigned32(value: Long): Long = ((value & 4294967295L) ^ 2147483648L) - 2147483648L
+
+// A value, or null for a number that a closed enum does not have.
+private def protoTakeValue(schema: #ProtoSchema, r: #ProtoBytes, kind: Int, typeName: String, depth: Int): Json? =
+  if(kind == protoMessageKind) protoTakeMessage(schema, protoTakePart(r), schema.messages[typeName], depth + 1)
+  else if(kind == protoString || kind == protoBytes) {
+    val part = protoTakePart(r)
+    val bytes = r.bytes.slice(part.at[0], part.end)
+    JStr(if(kind == protoString) textOf(bytes) else toBase64(bytes))
+  } else if(kind == protoDouble) JReal(__doubleFromBits(protoTakeFixed(r, 8)))
+  else if(kind == protoFloat) JReal(protoFloatOf(protoTakeFixed(r, 4)))
+  else if(kind == protoBool) JBool(protoTakeVarint(r) != 0L)
+  else if(kind == protoEnumKind) {
+    val of = schema.enums[typeName]
+    val number = protoSigned32(protoTakeVarint(r))
+    val name = of.names.get(int(number))
+    if(name != null) JStr(name) else if(of.closed) null else JNum(number)
+  } else if(kind == protoInt32) JNum(protoSigned32(protoTakeVarint(r)))
+  else if(kind == protoInt64) JNum(protoTakeVarint(r))
+  else if(kind == protoUInt32) JNum(protoTakeVarint(r) & 4294967295L)
+  else if(kind == protoUInt64) protoUnsigned(protoTakeVarint(r))
+  else if(kind == protoSInt32 || kind == protoSInt64) {
+    val value = if(kind == protoSInt32) protoTakeVarint(r) & 4294967295L else protoTakeVarint(r)
+    JNum(((value >> 1) & 9223372036854775807L) ^ -(value & 1L))
+  } else if(kind == protoFixed32) JNum(protoTakeFixed(r, 4))
+  else if(kind == protoSFixed32) JNum(protoSigned32(protoTakeFixed(r, 4)))
+  else if(kind == protoFixed64) protoUnsigned(protoTakeFixed(r, 8))
+  else JNum(protoTakeFixed(r, 8))
+
+private def protoTakeMessage(schema: #ProtoSchema, r: #ProtoBytes, message: #ProtoMessage, depth: Int): Json = {
+  if(depth > 100) __fail("the message is nested too deeply")
+  val n = message.fields.size()
+  val values: Array<Json?> = Array#new(n, null)
+  // The parts of a message inside of this one, which all count together.
+  val parts: Array<List<#ProtoBytes>> = Array#new(n, [])
+  mutable many: Map<Int, Array<Json>> = %[]
+  mutable maps: Map<Int, Map<String, Json>> = %[]
+  while(r.at[0] < r.end) {
+    val (number, wire) = protoTakeTag(r)
+    val i = message.byNumber.get(number)
+    val field = if(i == null) null else message.fields[i]
+    if(field == null || i == null) protoSkip(r, number, wire, depth)
+    else if(field.label == protoMany) {
+      val own = protoWire(field.kind)
+      if(wire != own && !(wire == 2 && own != 2)) protoSkip(r, number, wire, depth)
+      else {
+        if(!Map#containsKey(many, i)) many = Map#put(many, i, Array#empty())
+        val items = many[i]
+        if(wire == own) {
+          val value = protoTakeValue(schema, r, field.kind, field.typeName, depth)
+          if(value != null) items.push(value)
+        } else {
+          val part = protoTakePart(r)
+          while(part.at[0] < part.end) {
+            val value = protoTakeValue(schema, part, field.kind, field.typeName, depth)
+            if(value != null) items.push(value)
+          }
+        }
+      }
+    } else if(field.label == protoMap && wire == 2) {
+      val (key, value) = protoTakeEntry(schema, protoTakePart(r), field, depth)
+      if(value != null) maps = Map#put(maps, i, Map#put(if(Map#containsKey(maps, i)) maps[i] else %[], key, value))
+    } else if(field.label == protoMap || wire != protoWire(field.kind)) protoSkip(r, number, wire, depth)
+    else {
+      mutable isSaid = true
+      if(field.kind == protoMessageKind) parts[i] = cons(protoTakePart(r))(parts[i])
+      else {
+        val value = protoTakeValue(schema, r, field.kind, field.typeName, depth)
+        if(value == null) isSaid = false else values[i] = value
+      }
+      // The last one of several that exclude each other counts.
+      if(field.oneof >= 0 && isSaid) {
+        mutable k = 0
+        while(k < n) {
+          if(k != i && message.fields[k].oneof == field.oneof) {
+            values[k] = null
+            parts[k] = []
+          }
+          k += 1
+        }
+      }
+    }
+  }
+  mutable members: Map<String, Json> = %[]
+  mutable i = 0
+  while(i < n) {
+    val field = message.fields[i]
+    if(field.label == protoMany) members = Map#put(members, field.member, JArr(if(Map#containsKey(many, i)) many[i].toList() else []))
+    else if(field.label == protoMap) members = Map#put(members, field.member, JObj(if(Map#containsKey(maps, i)) maps[i] else %[]))
+    else {
+      val value = if(isEmpty(parts[i])) values[i] else protoTakeMessage(schema, protoTogether(parts[i]), schema.messages[field.typeName], depth + 1)
+      if(value != null) members = Map#put(members, field.member, value)
+      else if(field.label == protoNeeded) __fail("the message `#{message.name}` lacks `#{field.name}`")
+      else if(field.start != JNull && field.oneof < 0) members = Map#put(members, field.member, field.start)
+    }
+    i += 1
+  }
+  if(startsWith(message.name, "google.protobuf.")) protoGather(message.name, members) else JObj(members)
+}
+
+// Parts of a message in one, the last one first in `parts`.
+private def protoTogether(parts: List<#ProtoBytes>): #ProtoBytes = {
+  if(isEmpty(tail(parts))) return head(parts)
+  mutable inOrder: List<#ProtoBytes> = []
+  foreach(part in parts) inOrder = cons(part)(inOrder)
+  val all: Array<Byte> = Array#empty()
+  foreach(part in inOrder) all.addAll(part.bytes.slice(part.at[0], part.end))
+  #ProtoBytes(all, Array#new(1, 0), all.size())
+}
+
+private def protoTakeEntry(schema: #ProtoSchema, r: #ProtoBytes, field: #ProtoField, depth: Int): (String, Json?) = {
+  mutable key = protoStart(field.keyKind, JNull, null)
+  mutable value: Json? = null
+  mutable isKnown = true
+  while(r.at[0] < r.end) {
+    val (number, wire) = protoTakeTag(r)
+    if(number == 1 && wire == protoWire(field.keyKind)) {
+      val some = protoTakeValue(schema, r, field.keyKind, "", depth)
+      if(some != null) key = some
+    } else if(number == 2 && wire == protoWire(field.kind)) {
+      value = protoTakeValue(schema, r, field.kind, field.typeName, depth)
+      isKnown = value != null
+    } else protoSkip(r, number, wire, depth)
+  }
+  if(value == null && isKnown) value = if(field.kind == protoMessageKind)
+    protoTakeMessage(schema, #ProtoBytes(Array#empty(), Array#new(1, 0), 0), schema.messages[field.typeName], depth + 1)
+    else protoStart(field.kind, JNull, if(field.kind == protoEnumKind) schema.enums[field.typeName] else null)
+  val name = key match {
+    case JStr(text) => text
+    case other => stringify(other)
+  }
+  (name, value)
+}
+
+// ---------- messages with a form of their own ------------------------------------------------
+
+private def protoPad(nanos: Long): String = if(nanos == 0L) "" else {
+  val digits = "#{nanos + 1000000000L}"
+  val count = if(nanos % 1000000L == 0L) 3 else if(nanos % 1000L == 0L) 6 else 9
+  "." + String#byteSlice(digits, 1, 1 + count)
+}
+
+private def protoMemberLong(members: Map<String, Json>, name: String): Long = members[name] match {
+  case JNum(n) => n
+  case _ => 0L
+}
+
+// The short form of a message of `google.protobuf`: a time as text, a wrapped value as itself.
+private def protoGather(name: String, members: Map<String, Json>): Json = String#byteSlice(name, 16, String#byteLength(name)) match {
+  case "Timestamp" => {
+    val seconds = protoMemberLong(members, "seconds")
+    val nanos = protoMemberLong(members, "nanos")
+    if(seconds < -62135596800L || seconds > 253402300799L || nanos < 0L || nanos > 999999999L) __fail("a time of the message is not in the years 1 to 9999")
+    JStr(String#byteSlice(formatIso(seconds * 1000L), 0, 19) + protoPad(nanos) + "Z")
+  }
+  case "Duration" => {
+    val seconds = protoMemberLong(members, "seconds")
+    val nanos = protoMemberLong(members, "nanos")
+    if(seconds < -315576000000L || seconds > 315576000000L || nanos < -999999999L || nanos > 999999999L) __fail("a length of time of the message is out of range")
+    val isNegative = seconds < 0L || nanos < 0L
+    JStr((if(isNegative) "-" else "") + "#{if(seconds < 0L) -seconds else seconds}" + protoPad(if(nanos < 0L) -nanos else nanos) + "s")
+  }
+  case "Struct" => members["fields"]
+  case "ListValue" => members["values"]
+  case "Value" => {
+    mutable value = JNull
+    foreach((which, some) in members) if(which != "nullValue") value = some
+    value
+  }
+  case "FieldMask" => members["paths"] match {
+    case JArr(paths) => JStr(join(paths.map((path) => path match {
+      case JStr(text) => protoMember(text)
+      case _ => ""
+    }), ","))
+    case other => other
+  }
+  case "Empty" | "Any" => JObj(members)
+  case _ => if(Map#containsKey(members, "value")) members["value"] else JObj(members)
+}
+
+// The other way round.
+private def protoSpread(name: String, json: Json, place: List<String>): Json = String#byteSlice(name, 16, String#byteLength(name)) match {
+  case "Timestamp" => json match {
+    case JStr(text) => attempt(() => {
+      val millis = parseIso(text)
+      protoSeconds(timeFloorDiv(millis, 1000L), protoFraction(text))
+    }) match {
+      case Ok(members) => members
+      case Err(_) => jsonMismatch(json, place, "a time like 2026-01-31T12:00:00Z")
+    }
+    case other => jsonMismatch(other, place, "a time like 2026-01-31T12:00:00Z")
+  }
+  case "Duration" => json match {
+    case JStr(text) => attempt(() => {
+      if(!endsWith(text, "s")) __fail("no unit")
+      val isNegative = startsWith(text, "-")
+      val (whole, _) = protoSplit(String#byteSlice(text, if(isNegative) 1 else 0, String#byteLength(text) - 1), ".")
+      val sign = if(isNegative) -1L else 1L
+      protoSeconds(sign * String#parseLong(whole), sign * protoFraction(text))
+    }) match {
+      case Ok(members) => members
+      case Err(_) => jsonMismatch(json, place, "a length of time like 1.5s")
+    }
+    case other => jsonMismatch(other, place, "a length of time like 1.5s")
+  }
+  case "Struct" => JObj(%["fields": json])
+  case "ListValue" => JObj(%["values": json])
+  case "Value" => json match {
+    case JNull => JObj(%["nullValue": JStr("NULL_VALUE")])
+    case JBool(_) => JObj(%["boolValue": json])
+    case JNum(_) => JObj(%["numberValue": json])
+    case JReal(_) => JObj(%["numberValue": json])
+    case JStr(_) => JObj(%["stringValue": json])
+    case JArr(_) => JObj(%["listValue": json])
+    case JObj(_) => JObj(%["structValue": json])
+  }
+  case "FieldMask" => json match {
+    case JStr(text) => JObj(%["paths": JArr(split(text, ",").filter((path) => path != "").map((path) => JStr(protoWithBars(path))))])
+    case other => jsonMismatch(other, place, "names with commas between them")
+  }
+  case "Empty" | "Any" => json
+  case _ => JObj(%["value": json])
+}
+
+private def protoWithBars(text: String): String = {
+  val out: Array<String> = Array#empty()
+  foreach(c in split(text, "")) out.push(if(c >= "A" && c <= "Z") "_" + toLowerCase(c) else c)
+  join(out.toList(), "")
+}
+
+private def protoSplit(text: String, mark: String): (String, String) = {
+  val at = String#byteIndexOf(text, mark)
+  if(at < 0) (text, "") else (String#byteSlice(text, 0, at), String#byteSlice(text, at + 1, String#byteLength(text)))
+}
+
+private def protoSeconds(seconds: Long, nanos: Long): Json = JObj(%["seconds": JNum(seconds), "nanos": JNum(nanos)])
+
+// The digits behind the point, as billionths.
+private def protoFraction(text: String): Long = {
+  val (_, rest) = protoSplit(text, ".")
+  mutable value = 0L
+  mutable count = 0
+  while(count < String#byteLength(rest) && String#byteAt(rest, count) >= 48 && String#byteAt(rest, count) <= 57) {
+    if(count == 9) __fail("more than nine digits")
+    value = value * 10L + long(String#byteAt(rest, count) - 48)
+    count += 1
+  }
+  while(count < 9) {
+    value = value * 10L
+    count += 1
+  }
+  value
+}
+
+// ---------- for programs ---------------------------------------------------------------------
+
+// The bytes of a message `name` with the members of `json`.
+def jsonToProto(schema: #ProtoSchema, name: String, json: Json): Array<Byte> = {
+  val out: Array<Byte> = Array#empty()
+  protoPutMessage(schema, out, protoFind(schema, name), json, [])
+  out
+}
+
+// What a message `name` holds. A field that the message does not say has the value it then has; one that can
+// be missing is no member. Fields that the schema does not know are left out.
+def protoToJson(schema: #ProtoSchema, name: String, bytes: Array<Byte>): Json =
+  protoTakeMessage(schema, #ProtoBytes(bytes, Array#new(1, 0), bytes.size()), protoFind(schema, name), 0)
+
+// The bytes of a message `name` for a value, whose type is a record with the fields of the message.
+def encodeProto(schema: #ProtoSchema, name: String, value: 'a): Array<Byte> where JsonForm<'a> = jsonToProto(schema, name, toJson(value))
+
+// The value of a message, of the type that the place of the call asks for.
+def decodeProto(schema: #ProtoSchema, name: String, bytes: Array<Byte>): 'a where JsonForm<'a> = fromJson(protoToJson(schema, name, bytes))
