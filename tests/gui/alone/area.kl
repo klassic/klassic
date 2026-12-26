@@ -13,4 +13,6 @@ println(replaceAll(text(words), "\n", "|"))
 println(undo(words))
 step(false)
 println(replaceAll(text(words), "\n", "|"))
+// What is selected now differs: AppKit marks what came back.
+setSelection(words, 1, 5)
 println(selection(words))
