@@ -222,8 +222,10 @@ fn client_works_with_a_mysql_server() {
          grant all on *.* to app@'%', nat@'%', s256@'%', nopw@'%';\n",
     )
     .expect("a file");
+    // MySQL 8.4 signs nobody in by the old way unless asked to.
     let common = format!(
-        "{program} --no-defaults --user={user} --datadir={place}/data --log-error={place}/log.err"
+        "{program} --no-defaults --user={user} --datadir={place}/data --log-error={place}/log.err \
+           --loose-mysql-native-password=ON"
     );
     let made = shell(&format!(
         "openssl req -new -x509 -days 30 -nodes -newkey rsa:2048 -subj /CN=localhost \

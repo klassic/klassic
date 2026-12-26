@@ -11,6 +11,9 @@ mutable sum = 0
 foreach(i in [1 2 3 4 5 6 7 8 9]) sum += String#parseInt(said.receive().getOrElse("0"))
 println(sum)
 
+// How long somebody who has begun may take to go on.
+mutable patience = 60000
+
 // A server of texts that end with an empty line.
 def serveOne(c: #Connection): Unit = {
   while(!c.holdsBlankLine() && c.gather()) ()
@@ -21,7 +24,7 @@ def serveOne(c: #Connection): Unit = {
   } else if(c.ended()) {
     said.send("ended")
     c.close()
-  } else wait(c, if(c.holds()) 200 else 60000)
+  } else wait(c, if(c.holds()) patience else 60000)
 }
 
 def wait(c: #Connection, millis: Int): Unit = team.whenMore(c, () => serveOne(c), millis, () => {
@@ -43,6 +46,7 @@ println(clients.toList().map((c) => c.readLine().getOrElse("none")))
 clients[0].write("abc\n\n")
 println(clients[0].readLine())
 
+patience = 200
 clients[1].write("half")
 println(said.receive())
 println(clients[1].readLine())
