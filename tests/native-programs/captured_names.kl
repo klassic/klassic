@@ -29,10 +29,11 @@ def timed(f: () => Unit): Boolean = {
   val k = 60000
   stopwatch(f) < k
 }
+mutable finished = false
 def started(f: () => Unit): Unit = {
   val k = 1000
   thread(f)
-  sleep(k / 10)
+  while(!finished) { sleep(k / 1000) }
 }
 
 def handOver(k: Int): Unit = {
@@ -41,7 +42,10 @@ def handOver(k: Int): Unit = {
   println(through((x) => x + k))
   println(received(() => k))
   println(timed(() => println(k)))
-  started(() => println(k))
+  started(() => {
+    println(k)
+    finished = true
+  })
   val h = (x: Int) => x + k
   {
     val k = 77
