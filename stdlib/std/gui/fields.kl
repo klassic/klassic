@@ -63,6 +63,84 @@ def setReadOnly(field: Widget, readOnly: Boolean = true): Unit = {
   backendReadOnly(id)
 }
 
+// What may be written in a field: at most `most` characters if that is above 0,
+// and only what `allowed` answers true for.
+record GuiRule { field: Int; most: Int; allowed: (String) => Boolean }
+private val guiFieldRules: Array<GuiRule> = Array#empty()
+
+private def guiRuleOf(field: Int): Int = {
+  mutable at = 0
+  while(at < guiFieldRules.size() && guiFieldRules[at].field != field) {
+    at += 1
+  }
+  if(at < guiFieldRules.size()) at else -1
+}
+
+private def guiForgetRule(field: Int): Unit = {
+  val at = guiRuleOf(field)
+  if(at >= 0) {
+    guiFieldRules[at] = guiFieldRules[guiFieldRules.size() - 1]
+    guiFieldRules.pop()
+    ()
+  }
+}
+
+// The place of the rule for a field, which is made if there is none.
+private def guiRuled(field: Widget): Int = {
+  val id = guiCheckEdits(field)
+  if(guiIsRich(id)) {
+    __fail("gui: the text of a rich text area cannot be limited")
+  }
+  if(guiRuleOf(id) < 0) {
+    guiTexts[id][tText] = backendText(id)
+    guiFieldRules.push(#GuiRule(id, 0, (text) => true))
+  }
+  guiRuleOf(id)
+}
+
+// Let the user write at most `characters` characters in a field. What is too long
+// to be pasted is cut. 0 takes the limit away.
+def setLimit(field: Widget, characters: Int): Unit = {
+  val at = guiRuled(field)
+  guiFieldRules[at] = guiFieldRules[at].copy(most = characters)
+}
+
+// Let the user change a field only to texts that `allowed` answers true for;
+// after any other change the field shows what it did before. `allowed` also gets
+// the texts on the way: a rule for numbers has to let "" and "-" pass.
+def setAllowed(field: Widget, allowed: (String) => Boolean): Unit = {
+  val at = guiRuled(field)
+  guiFieldRules[at] = guiFieldRules[at].copy(allowed = allowed)
+}
+
+// The user has changed field `id`: put right what its rule does not allow. The
+// answer is whether that leaves a change to tell the program of.
+private def guiObeys(id: Int): Boolean = {
+  val at = guiRuleOf(id)
+  if(at < 0 || backendComposes(id)) true else {
+    val terms = guiFieldRules[at]
+    val before = guiTexts[id][tText]
+    val written = backendText(id)
+    val (_, cursor) = backendSelection(id)
+    // What is too long goes from behind the cursor backwards, which is where the
+    // user wrote.
+    val extra = if(terms.most > 0 && length(written) > guiMost(terms.most, length(before))) length(written) - guiMost(terms.most, length(before)) else 0
+    val from = guiMost(cursor - extra, 0)
+    val short = if(extra == 0) written else substring(written, 0, from) + substring(written, from + extra, length(written))
+    val allowed = terms.allowed(short)
+    val kept = if(allowed) short else before
+    guiTexts[id][tText] = kept
+    if(kept != written) {
+      guiMuted += 1
+      backendSetText(id)
+      val place = guiBetween(if(allowed) from else cursor - length(written) + length(before), 0, length(kept))
+      backendSelect(id, place, place)
+      guiMuted -= 1
+    }
+    kept != before
+  }
+}
+
 // Take back the last change the user made to a field, or make it again. The
 // answer is whether there was one.
 def undo(field: Widget): Boolean = backendUndo(guiCheckEdits(field), false)

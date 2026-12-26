@@ -67,10 +67,10 @@ struct P<'a, E: PortableAsm> {
 
 impl<E: PortableAsm> P<'_, E> {
     fn ld(&mut self, r: R, var: i32) {
-        self.a.load_ptr_disp32(r, R::V6, var);
+        self.a.load_ptr(r, R::V6, var);
     }
     fn st(&mut self, var: i32, r: R) {
-        self.a.store_ptr_disp32(R::V6, var, r);
+        self.a.store_ptr(R::V6, var, r);
     }
     /// Clobbers V0.
     fn set(&mut self, var: i32, value: u64) {
@@ -246,7 +246,7 @@ impl<E: PortableAsm> P<'_, E> {
         self.jump(consume);
         self.bind(store);
         self.digit_address(R::V8, R::V8);
-        self.a.store_ptr_disp32(R::V8, 0, R::V9);
+        self.a.store_ptr(R::V8, 0, R::V9);
         self.add(COUNT, 1);
         self.bind(consume);
         self.add(NEXT, 1);
@@ -407,7 +407,7 @@ impl<E: PortableAsm> P<'_, E> {
         self.a.cmp_reg_reg(R::V8, R::V11);
         self.a.jcc_label(C::GreaterEqual, padding);
         self.digit_address(R::V7, R::V8);
-        self.a.load_ptr_disp32(R::V0, R::V7, 0);
+        self.a.load_ptr(R::V0, R::V7, 0);
         self.a.add_reg_reg(R::V9, R::V0);
         self.bind(padding);
         self.a.add_reg_imm32(R::V8, 1);
@@ -421,7 +421,7 @@ impl<E: PortableAsm> P<'_, E> {
         self.a.cmp_reg_reg(R::V10, R::V11);
         self.a.jcc_label(C::GreaterEqual, rounded);
         self.digit_address(R::V7, R::V10);
-        self.a.load_ptr_disp32(R::V0, R::V7, 0);
+        self.a.load_ptr(R::V0, R::V7, 0);
         self.jump_if(R::V0, C::Less, 5, rounded);
         self.jump_if(R::V0, C::Greater, 5, round_up);
         self.a.add_reg_imm32(R::V10, 1);
@@ -461,7 +461,7 @@ impl<E: PortableAsm> P<'_, E> {
         self.a.mov_reg_reg(R::V1, R::V8);
         self.a.and_reg_imm32(R::V1, 7);
         self.a.sub_reg_reg(R::V8, R::V1);
-        self.a.load_ptr_disp32(R::V0, R::V8, 0);
+        self.a.load_ptr(R::V0, R::V8, 0);
         self.a.shl_reg_imm8(R::V1, 3);
         self.a.shr_reg_count(R::V0);
         self.a.and_reg_imm32(R::V0, 0xff);
@@ -494,7 +494,7 @@ impl<E: PortableAsm> P<'_, E> {
         self.bind(more);
         self.jump_if(R::V8, C::Equal, 0, empty);
         self.digit_address(R::V7, R::V8);
-        self.a.load_ptr_disp32(R::V0, R::V7, -8);
+        self.a.load_ptr(R::V0, R::V7, -8);
         self.jump_if(R::V0, C::NotEqual, 0, done);
         self.a.sub_reg_imm32(R::V8, 1);
         self.jump(more);
@@ -540,7 +540,7 @@ impl<E: PortableAsm> P<'_, E> {
         self.times_ten();
         self.a.cmp_reg_reg(R::V7, R::V11);
         self.a.jcc_label(C::AboveOrEqual, past_end);
-        self.a.load_ptr_disp32(R::V0, R::V7, 0);
+        self.a.load_ptr(R::V0, R::V7, 0);
         self.a.add_reg_reg(R::V9, R::V0);
         self.bind(past_end);
         self.a.add_reg_imm32(R::V7, 8);
@@ -561,10 +561,10 @@ impl<E: PortableAsm> P<'_, E> {
         self.a.cmp_reg_reg(R::V7, R::V11);
         self.a.jcc_label(C::AboveOrEqual, tail);
         self.split_high();
-        self.a.store_ptr_disp32(R::V8, 0, R::V0);
+        self.a.store_ptr(R::V8, 0, R::V0);
         self.a.add_reg_imm32(R::V8, 8);
         self.times_ten();
-        self.a.load_ptr_disp32(R::V0, R::V7, 0);
+        self.a.load_ptr(R::V0, R::V7, 0);
         self.a.add_reg_reg(R::V9, R::V0);
         self.a.add_reg_imm32(R::V7, 8);
         self.jump(digits);
@@ -578,7 +578,7 @@ impl<E: PortableAsm> P<'_, E> {
         self.split_high();
         self.a.cmp_reg_reg(R::V8, R::V2);
         self.a.jcc_label(C::AboveOrEqual, drop);
-        self.a.store_ptr_disp32(R::V8, 0, R::V0);
+        self.a.store_ptr(R::V8, 0, R::V0);
         self.a.add_reg_imm32(R::V8, 8);
         self.jump(next);
         self.bind(drop);
@@ -628,13 +628,13 @@ impl<E: PortableAsm> P<'_, E> {
         self.a.cmp_reg_reg(R::V11, R::V7);
         self.a.jcc_label(C::Equal, carry);
         self.a.sub_reg_imm32(R::V11, 8);
-        self.a.load_ptr_disp32(R::V0, R::V11, 0);
+        self.a.load_ptr(R::V0, R::V11, 0);
         self.a.shl_reg_count(R::V0);
         self.a.add_reg_reg(R::V0, R::V9);
         self.a.div_unsigned(R::V10);
         self.a.mov_reg_reg(R::V9, R::V0);
         self.a.sub_reg_imm32(R::V8, 8);
-        self.a.store_ptr_disp32(R::V8, 0, R::V2);
+        self.a.store_ptr(R::V8, 0, R::V2);
         self.jump(digits);
         self.bind(carry);
         self.jump_if(R::V9, C::Equal, 0, carried);
@@ -642,7 +642,7 @@ impl<E: PortableAsm> P<'_, E> {
         self.a.div_unsigned(R::V10);
         self.a.mov_reg_reg(R::V9, R::V0);
         self.a.sub_reg_imm32(R::V8, 8);
-        self.a.store_ptr_disp32(R::V8, 0, R::V2);
+        self.a.store_ptr(R::V8, 0, R::V2);
         self.jump(carry);
         self.bind(carried);
         // The product is at V8..V11.
@@ -662,11 +662,11 @@ impl<E: PortableAsm> P<'_, E> {
         self.bind(copy);
         self.a.cmp_reg_reg(R::V8, R::V11);
         self.a.jcc_label(C::AboveOrEqual, done);
-        self.a.load_ptr_disp32(R::V0, R::V8, 0);
+        self.a.load_ptr(R::V0, R::V8, 0);
         self.a.add_reg_imm32(R::V8, 8);
         self.a.cmp_reg_reg(R::V7, R::V2);
         self.a.jcc_label(C::AboveOrEqual, drop);
-        self.a.store_ptr_disp32(R::V7, 0, R::V0);
+        self.a.store_ptr(R::V7, 0, R::V0);
         self.a.add_reg_imm32(R::V7, 8);
         self.jump(next);
         self.bind(drop);

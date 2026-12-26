@@ -28,7 +28,7 @@ use crate::machine::{
 use crate::root_lifetimes::{Event, FlowLog};
 use crate::{
     Condition, DataLabel, GenerationalRuntime, NativeArchitecture, NativeTarget,
-    NativeTargetContext, Reg as R, Reloc, RelocKind, RelocTarget, X64Runtime,
+    NativeTargetContext, Reg as R, Reloc, RelocTarget, X64Runtime,
 };
 
 const SCRATCH: R = R::R12;
@@ -189,9 +189,9 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         for (at, reg) in KEPT[..if WINDOWS { 8 } else { 6 }].iter().enumerate() {
             let at = 8 * at as i32;
             if load {
-                self.asm().load_ptr_disp32(*reg, R::Rsp, at);
+                self.asm().load_ptr(*reg, R::Rsp, at);
             } else {
-                self.asm().store_ptr_disp32(R::Rsp, at, *reg);
+                self.asm().store_ptr(R::Rsp, at, *reg);
             }
         }
         if WINDOWS {
@@ -243,31 +243,13 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
                 self.asm().mov_reg_reg(dst, base);
             }
         } else {
-            self.asm().lea_disp32(dst, base, disp);
+            self.asm().lea(dst, base, disp);
         }
     }
 
     fn mov(&mut self, dst: R, src: R) {
         if dst != src {
             self.asm().mov_reg_reg(dst, src);
-        }
-    }
-
-    /// The shortest load of a constant that leaves the flags alone.
-    fn constant(&mut self, dst: R, value: u64) {
-        let d = dst as u8;
-        if let Ok(low) = u32::try_from(value) {
-            if d >= 8 {
-                self.asm().byte(0x41);
-            }
-            self.asm().byte(0xb8 | (d & 7));
-            self.asm().imm32(low as i32);
-        } else if let Ok(low) = i32::try_from(value as i64) {
-            self.asm().byte(0x48 | (d >> 3));
-            self.asm().bytes(&[0xc7, 0xc0 | (d & 7)]);
-            self.asm().imm32(low);
-        } else {
-            self.asm().mov_imm64(dst, value);
         }
     }
 
@@ -533,7 +515,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
     /// x0.
     fn system_call(&mut self, number: u64, arguments: usize) {
         self.with_system_arguments(arguments, |machine| {
-            machine.constant(R::Rax, number);
+            machine.asm().mov_imm64(R::Rax, number);
             machine.asm().syscall();
         });
     }
@@ -767,6 +749,9 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn bind(&mut self, label: Label) {
         self.asm().bind_text_label(label);
     }
+    fn align(&mut self, bytes: usize) {
+        self.asm().align(bytes);
+    }
     fn mul_checked(&mut self, dst: Reg, lhs: Reg, rhs: Reg, _scratch: Reg) -> Cond {
         self.mul_reg(dst, lhs, rhs);
         self.flags = Flags::Compared; // OF says that it does not fit
@@ -839,7 +824,6 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         asm.text[at..at + 5].copy_from_slice(&[0xe9, 0, 0, 0, 0]);
         asm.relocs.push(Reloc {
             pos: at + 1,
-            kind: RelocKind::Rel32,
             target: RelocTarget::Text(label),
         });
     }
@@ -848,7 +832,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     }
 
     fn mov_imm64(&mut self, reg: Reg, value: u64) {
-        self.constant(r(reg), value);
+        self.asm().mov_imm64(r(reg), value);
     }
     fn mov_reg(&mut self, dst: Reg, src: Reg) {
         self.mov(r(dst), r(src));
@@ -886,7 +870,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     }
     fn udiv_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
         self.wide(dst, lhs, rhs, R::Rax, |machine| {
-            machine.constant(R::Rdx, 0);
+            machine.asm().mov_imm64(R::Rdx, 0);
             machine.asm().div_reg(SCRATCH);
         });
     }
@@ -1019,7 +1003,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         // An answer of `i64::MIN` stands for every value out of range.
         let done = self.asm().create_text_label();
         let positive = self.asm().create_text_label();
-        self.constant(SCRATCH, i64::MIN as u64);
+        self.asm().mov_imm64(SCRATCH, i64::MIN as u64);
         self.asm().cmp_reg_reg(dst, SCRATCH);
         self.asm().jcc_label(Condition::NotEqual, done);
         self.sse(0x66, false, 0x2e, dn, dn); // ucomisd: unordered for a NaN
@@ -1028,7 +1012,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.asm().jcc_label(Condition::Parity, nan);
         self.asm().jmp_label(number);
         self.asm().bind_text_label(nan);
-        self.constant(dst, 0);
+        self.asm().mov_imm64(dst, 0);
         self.asm().jmp_label(done);
         self.asm().bind_text_label(number);
         self.sse(0x66, true, 0x7e, dn, SCRATCH as u32); // movq r12, dn
@@ -1036,7 +1020,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.asm().jcc_label(Condition::GreaterEqual, positive);
         self.asm().jmp_label(done);
         self.asm().bind_text_label(positive);
-        self.constant(dst, i64::MAX as u64);
+        self.asm().mov_imm64(dst, i64::MAX as u64);
         self.asm().bind_text_label(done);
     }
     fn frintp_d(&mut self, dd: u32, dn: u32) {
@@ -1049,7 +1033,8 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.asm().bytes(&[0x49, 0xc1, 0xec, 63]); // shr r12, 63
         self.asm().bytes(&[0x49, 0xc1, 0xe4, 63]); // shl r12, 63
         self.asm().push_reg(R::Rax);
-        self.constant(R::Rax, 0.499_999_999_999_999_94_f64.to_bits());
+        self.asm()
+            .mov_imm64(R::Rax, 0.499_999_999_999_999_94_f64.to_bits());
         self.asm().or_reg_reg(SCRATCH, R::Rax);
         self.asm().pop_reg(R::Rax);
         self.sse(0x66, true, 0x6e, SCRATCH_D, SCRATCH as u32);
@@ -1090,7 +1075,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.add_reg_imm(base, base, 8);
     }
     fn ldrb(&mut self, dst: Reg, base: Reg) {
-        self.asm().movzx_byte_disp32(r(dst), r(base), 0);
+        self.asm().movzx_byte(r(dst), r(base), 0);
     }
     fn ldrb_reg_offset(&mut self, dst: Reg, base: Reg, offset: Reg) {
         self.indexed(0x48, &[0x0f, 0xb6], r(dst) as u8, r(base), r(offset));
@@ -1157,7 +1142,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         if WINDOWS && imm >= 1024 {
             // The stack only grows when the page below the lowest one in use
             // is touched, so no step may skip one.
-            self.asm().store_ptr_disp32(R::Rsp, 0, SCRATCH);
+            self.asm().store_ptr(R::Rsp, 0, SCRATCH);
         }
     }
     fn add_sp_imm(&mut self, imm: u32) {
@@ -1167,7 +1152,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.lea(r(dst), R::Rsp, imm as i32);
     }
     fn sub_sp_placeholder(&mut self) -> usize {
-        self.asm().lea_disp32(R::Rsp, R::Rsp, 0);
+        self.asm().lea_rsp_placeholder();
         self.asm().text.len() - 4
     }
     fn patch_sub_sp(&mut self, at: usize, imm: u32) {
@@ -1211,6 +1196,9 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn restore_link(&mut self) {
         self.add_sp_imm(16);
     }
+    fn call_routine(&mut self, label: Label) {
+        self.branch(label, BranchKind::Link);
+    }
     fn load_local(&mut self, reg: Reg, offset: u32) {
         self.ldr_imm(reg, Reg::X29, offset);
     }
@@ -1249,7 +1237,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             self.with_system_arguments(arguments, |machine| machine.asm().call_label(routine));
             if matches!(call, OsCall::Stat) {
                 // The "stat buffer" holds the attributes.
-                self.asm().store_ptr_disp32(R::Rcx, 0, R::Rax);
+                self.asm().store_ptr(R::Rcx, 0, R::Rax);
             }
         } else {
             let (number, arguments) = self.os_number(call);
@@ -1375,7 +1363,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn return_from_signal(&mut self) {
         if !WINDOWS {
             const RT_SIGRETURN: u64 = 15;
-            self.constant(R::Rax, RT_SIGRETURN);
+            self.asm().mov_imm64(R::Rax, RT_SIGRETURN);
             self.asm().syscall();
         }
     }
@@ -1400,8 +1388,8 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.add_reg_sp_imm(Reg::X0, 0);
         self.mov_imm64(Reg::X1, O_CLOEXEC);
         self.system_call(293, 2); // pipe2
-        self.asm().load_u32_ptr_disp32(R::Rcx, R::Rsp, 4);
-        self.asm().load_u32_ptr_disp32(SCRATCH, R::Rsp, 0);
+        self.asm().load_u32_ptr(R::Rcx, R::Rsp, 4);
+        self.asm().load_u32_ptr(SCRATCH, R::Rsp, 0);
         self.add_sp_imm(16);
         self.compare_os_result();
         self.asm().jcc_label(Condition::AboveOrEqual, done);
@@ -1413,7 +1401,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     }
     fn os_fail_path_too_long(&mut self) {
         const ENAMETOOLONG: i64 = 36;
-        self.constant(R::Rax, -ENAMETOOLONG as u64);
+        self.asm().mov_imm64(R::Rax, -ENAMETOOLONG as u64);
         self.compare_os_result();
     }
     fn os_open_arguments(&mut self, purpose: OpenFor) {
@@ -1459,7 +1447,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             FileKind::Directory => 0o4, // S_IFDIR >> 12
             FileKind::Regular => 0o10,  // S_IFREG >> 12
         };
-        self.asm().load_u32_ptr_disp32(R::Rax, r(buffer), ST_MODE);
+        self.asm().load_u32_ptr(R::Rax, r(buffer), ST_MODE);
         self.asm().shr_reg_imm8(R::Rax, 12);
         self.cmp_imm(Reg::X0, bits);
     }
@@ -1474,8 +1462,8 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.mov_imm64(Reg::X1, 0); // time zone
         self.os_call(OsCall::TimeOfDay);
         self.emit_abort_if_syscall_failed(message);
-        self.asm().load_ptr_disp32(R::Rax, R::Rsp, 0); // tv_sec
-        self.asm().load_ptr_disp32(R::Rcx, R::Rsp, 8); // tv_usec
+        self.asm().load_ptr(R::Rax, R::Rsp, 0); // tv_sec
+        self.asm().load_ptr(R::Rcx, R::Rsp, 8); // tv_usec
         self.mov_imm64(Reg::X2, 1000);
         self.mul_reg(Reg::X0, Reg::X0, Reg::X2);
         self.udiv_reg(Reg::X1, Reg::X1, Reg::X2);
@@ -1511,7 +1499,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
                 self.mov(R::Rax, SCRATCH);
                 self.asm().jmp_label(done);
                 self.asm().bind_text_label(failed);
-                self.constant(R::Rax, 0);
+                self.asm().mov_imm64(R::Rax, 0);
                 self.asm().bind_text_label(done);
             }
             NativeCall::TemporaryDirectory => {
@@ -1524,7 +1512,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
                 self.asm().jcc_label(Condition::Less, done);
                 // The length leaves out a final separator; the text ends there.
                 self.asm().add_reg_reg(R::Rax, SCRATCH);
-                self.constant(R::Rcx, 0);
+                self.asm().mov_imm64(R::Rcx, 0);
                 self.strb_reg_offset(Reg::X1, Reg::X0, Reg::X1);
                 self.mov(R::Rax, SCRATCH);
                 self.asm().bind_text_label(done);
@@ -1538,13 +1526,13 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             }
             NativeCall::Sleep => {
                 // nanosleep(&{0, microseconds * 1000}, NULL)
-                self.constant(SCRATCH, 1000);
+                self.asm().mov_imm64(SCRATCH, 1000);
                 self.asm().imul_reg_reg(R::Rax, SCRATCH);
                 self.asm().push_reg(R::Rax);
-                self.constant(R::Rax, 0);
+                self.asm().mov_imm64(R::Rax, 0);
                 self.asm().push_reg(R::Rax);
                 self.lea(R::Rax, R::Rsp, 0);
-                self.constant(R::Rcx, 0);
+                self.asm().mov_imm64(R::Rcx, 0);
                 self.system_call(35, 2);
                 self.lea(R::Rsp, R::Rsp, 16);
             }
@@ -1611,16 +1599,16 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         }
         let load = |machine: &mut Self, to: R, step: &Move| {
             let from = 16 * (count - 1 - step.argument) as i32;
-            machine.asm().load_ptr_disp32(to, SCRATCH, from);
+            machine.asm().load_ptr(to, SCRATCH, from);
             if let Some(at) = step.within {
-                machine.asm().load_ptr_disp32(to, to, at as i32);
+                machine.asm().load_ptr(to, to, at as i32);
             }
         };
         for step in &plan.moves {
             match step.place {
                 Place::Stack(to) => {
                     load(self, R::Rax, step);
-                    self.asm().store_ptr_disp32(R::Rsp, to as i32, R::Rax);
+                    self.asm().store_ptr(R::Rsp, to as i32, R::Rax);
                 }
                 Place::Float(number) => {
                     load(self, R::Rax, step);
@@ -1630,11 +1618,11 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             }
         }
         // A variadic function reads here how many SSE registers it got.
-        self.constant(R::Rax, u64::from(plan.floats));
+        self.asm().mov_imm64(R::Rax, u64::from(plan.floats));
         match function.address {
             Some(slot) => {
                 // No ABI passes anything in r11.
-                self.asm().load_ptr_disp32(R::R11, R::Rbp, slot as i32);
+                self.asm().load_ptr(R::R11, R::Rbp, slot as i32);
                 self.asm().call_reg(R::R11);
             }
             None => self.asm().call_foreign(function.library, function.symbol),
@@ -1652,7 +1640,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
                     Place::Stack(_) => unreachable!("a result in registers"),
                 };
                 let to = (buffer + at) as i32;
-                self.asm().store_ptr_disp32(R::Rbp, to, from);
+                self.asm().store_ptr(R::Rbp, to, from);
             }
         }
     }
@@ -1671,7 +1659,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
                 Place::Stack(at) => {
                     // The return address is between.
                     let above = Self::LIBRARY_FRAME + 8 + 16 * pushed as i32 + at as i32;
-                    self.asm().load_ptr_disp32(R::Rax, R::Rsp, above);
+                    self.asm().load_ptr(R::Rax, R::Rsp, above);
                     R::Rax
                 }
             };
@@ -1813,7 +1801,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.asm().push_reg(R::Rbp);
         self.lea(R::Rbp, R::Rbp, copied as i32);
         self.asm().lea_text_addr(R::Rdi, entry);
-        self.constant(R::Rsi, u64::from(copied));
+        self.asm().mov_imm64(R::Rsi, u64::from(copied));
         self.asm().mov_data_addr(R::Rdx, table);
         self.asm().call_label(spawn);
         self.asm().pop_reg(R::Rbp);
@@ -1830,13 +1818,13 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         if WINDOWS {
             // The stack only grows from one page to the next.
             for below in (4096..=room).step_by(4096) {
-                self.asm().store_ptr_disp32(R::Rsi, -below, R::Rsi);
+                self.asm().store_ptr(R::Rsi, -below, R::Rsi);
             }
         }
         self.lea(R::Rbp, R::Rsi, -room);
         self.mov(R::Rsp, R::Rbp);
         self.mov(R::Rdi, R::Rbp);
-        self.constant(R::Rcx, u64::from(copied));
+        self.asm().mov_imm64(R::Rcx, u64::from(copied));
         self.asm().rep_movsb();
         self.asm().call_label(body);
         self.asm().jmp_label(exit);
@@ -1866,7 +1854,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         } else {
             let floor = self.generator.stack_floor;
             self.asm().mov_data_addr(SCRATCH, floor);
-            self.asm().load_ptr_disp32(SCRATCH, SCRATCH, 0);
+            self.asm().load_ptr(SCRATCH, SCRATCH, 0);
         }
         self.compare(R::Rsp, SCRATCH);
         self.asm().jcc_label(Condition::Below, abort);
@@ -1892,18 +1880,17 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             .load_local_mutator_word(r(dst), thread_offsets().self_ptr);
         self.add_reg_imm(dst, dst, offset);
     }
-    fn read_root_cell(&mut self, runtime: Address<Self>, closed: Label) {
-        // A phase opens and closes only while this thread waits, so the cell
-        // can be read behind the test.
+    fn load_root_cell(&mut self, runtime: Address<Self>, slow: Label) {
+        // This stands wherever a variable is read, hence the short jumps.
         self.asm().mov_data_addr(SCRATCH, runtime);
         self.asm().load_ptr(SCRATCH, SCRATCH, 0);
-        self.asm().bytes(&[0x49, 0x83, 0xbc, 0x24]); // cmp qword [r12 + disp32], imm8
-        self.asm().imm32(PHASE_OPEN as i32);
-        self.asm().byte(0);
-        self.asm().jcc_label(Condition::Equal, closed);
-    }
-    fn take_root_value(&mut self) {
+        self.asm().cmp_mem_imm8(SCRATCH, PHASE_OPEN as i32, 0);
+        let closed = self.asm().short_jump(0x74); // je
+        self.call_atomic_routine(slow, 1);
+        let done = self.asm().short_jump(0xeb); // jmp
+        self.asm().land_short_jump(closed);
         self.asm().load_ptr(R::Rax, R::Rax, 0);
+        self.asm().land_short_jump(done);
     }
     fn emit_heap_field_load(&mut self, slow: Label, check: Option<Label>) {
         let mut fast = self.generator.load_fast();
@@ -1943,7 +1930,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
                 machine.asm().call_label(write_heap_string);
                 // The outcome takes the place of the first of `ALL`.
                 let first = 8 * (ALL.len() as i32 - 1);
-                machine.asm().store_ptr_disp32(R::Rsp, first, R::Rax);
+                machine.asm().store_ptr(R::Rsp, first, R::Rax);
             });
             self.compare_os_result();
             self.ret();

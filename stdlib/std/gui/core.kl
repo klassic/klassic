@@ -316,7 +316,7 @@ private def guiDeliver(): Unit = {
       if(guiKind(id) == guiTimerKind && guiInts[id][pFlag] == 0) {
         guiForget(id)
       }
-      guiRunHandler(handler)
+      guiRunHandler(if(act == aMain && guiEdits(id)) (() => if(guiObeys(id)) handler()) else handler)
     } else if(act == aMouse) {
       guiNextMouse()
       ()

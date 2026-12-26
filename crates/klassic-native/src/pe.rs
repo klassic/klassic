@@ -22,7 +22,7 @@
 //! very first byte of `.text`, exactly like the ELF writer's
 //! `_start`.
 
-use super::{ImportSymbol, NativeArchitecture, ObjectFile, RelocKind, RelocTarget};
+use super::{ImportSymbol, NativeArchitecture, ObjectFile, RelocTarget};
 use crate::debug_info::{DWARF_SECTIONS, DebugInfo, Image, dwarf_sections};
 
 const IMAGE_BASE: u64 = 0x1_4000_0000;
@@ -684,28 +684,14 @@ fn patch_relocations(
     foreign_slots: &[u64],
 ) {
     for reloc in &object.relocs {
-        match reloc.kind {
-            RelocKind::Rel32 => {
-                let target = match reloc.target {
-                    RelocTarget::Text(label) => text_va + object.text_labels[label.0] as u64,
-                    RelocTarget::Data(label) => data_va + object.data_labels[label.0] as u64,
-                    RelocTarget::Import(symbol) => iat_va + (symbol.iat_index() as u64) * 8,
-                    RelocTarget::Foreign(index) => foreign_slots[index as usize],
-                };
-                let next = text_va + reloc.pos as u64 + 4;
-                let value = (target as i64 - next as i64) as i32;
-                object.text[reloc.pos..reloc.pos + 4].copy_from_slice(&value.to_le_bytes());
-            }
-            RelocKind::Abs64 => {
-                let target = match reloc.target {
-                    RelocTarget::Text(label) => text_va + object.text_labels[label.0] as u64,
-                    RelocTarget::Data(label) => data_va + object.data_labels[label.0] as u64,
-                    RelocTarget::Import(_) | RelocTarget::Foreign(_) => {
-                        unreachable!("no codegen path emits an Abs64 relocation against an import")
-                    }
-                };
-                object.text[reloc.pos..reloc.pos + 8].copy_from_slice(&target.to_le_bytes());
-            }
-        }
+        let target = match reloc.target {
+            RelocTarget::Text(label) => text_va + object.text_labels[label.0] as u64,
+            RelocTarget::Data(label) => data_va + object.data_labels[label.0] as u64,
+            RelocTarget::Import(symbol) => iat_va + (symbol.iat_index() as u64) * 8,
+            RelocTarget::Foreign(index) => foreign_slots[index as usize],
+        };
+        let next = text_va + reloc.pos as u64 + 4;
+        let value = (target as i64 - next as i64) as i32;
+        object.text[reloc.pos..reloc.pos + 4].copy_from_slice(&value.to_le_bytes());
     }
 }

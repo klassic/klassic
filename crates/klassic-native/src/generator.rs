@@ -1319,6 +1319,11 @@ struct Emitter<M: Machine> {
     member_scalar_label: Option<Label>,
     /// `emit_init_boxed_routine`, if used.
     init_boxed_label: Option<Label>,
+    /// `emit_string_copy_routine` and `emit_concat_routine`, if used.
+    string_copy_label: Option<Label>,
+    concat_label: Option<Label>,
+    /// `emit_fail_routine`, if used.
+    fail_label: Option<Label>,
     /// `emit_load_scalar_routine` for integers and for `Double`, if used.
     load_scalar_labels: [Option<Label>; 2],
     /// The shared run-time Double formatter's entry and the rodata offset
@@ -1405,6 +1410,8 @@ struct Emitter<M: Machine> {
     gc_barrier_trampoline_label: Option<Label>,
     gc_alloc_trampoline_label: Option<Label>,
     gc_store_trampoline_label: Option<Label>,
+    /// `emit_store_fast_routine`, also for a field of a new object.
+    gc_store_fast_labels: [Option<Label>; 2],
     /// `--gc-verify`: the same wrapper around `field_load_check`, called
     /// on every load fast-path hit.
     gc_check_trampoline_label: Option<Label>,
@@ -3725,7 +3732,7 @@ impl<M: Machine> Emitter<M> {
             self.check_trampoline_label(),
             self.store_trampoline_label(),
         ]);
-        quiet.extend(loads.into_iter().flatten());
+        quiet.extend(loads.into_iter().chain(self.gc_store_fast_labels).flatten());
         let roots = self.roots;
         Some(self.asm.flow().roots_needing_cells(roots, &quiet))
     }
@@ -3741,14 +3748,7 @@ impl<M: Machine> Emitter<M> {
     fn emit_root_load(&mut self) {
         let collector = &self.gc_gen.as_ref().expect("generational").collector;
         let (slow, runtime) = (collector.labels.root_load, collector.data.runtime);
-        let closed = self.asm.new_label();
-        let done = self.asm.new_label();
-        self.asm.read_root_cell(runtime, closed);
-        self.emit_root_cell_call(slow);
-        self.asm.branch(done, BranchKind::Unconditional);
-        self.asm.bind(closed);
-        self.asm.take_root_value();
-        self.asm.bind(done);
+        self.asm.load_root_cell(runtime, slow);
     }
 
     /// The portable root barrier preserves the other portable registers.
@@ -3757,11 +3757,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn emit_root_cell_calls(&mut self, label: Label, count: usize) {
-        self.asm.push_group(M::ATOMIC_TEMPORARIES);
-        for _ in 0..count {
-            self.asm.shared().call_label(label);
-        }
-        self.asm.pop_group(M::ATOMIC_TEMPORARIES);
+        self.asm.call_atomic_routine(label, count);
     }
 
     fn adopt_binding_root(&mut self, offset: u32) {
@@ -6309,18 +6305,32 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// The field store at a site (x5 = field address, x4 = value): under
-    /// `--gc=generational` the inline fast path, whose miss calls `slow`;
-    /// otherwise a plain call.
+    /// `--gc=generational` the routine of the fast path, whose miss calls
+    /// `slow`; otherwise a plain call of `slow`.
     fn emit_gc_store_call(&mut self, slow: Label, fresh: bool) {
         if self.gc_gen.is_none() {
             self.asm.branch(slow, BranchKind::Link);
             return;
         }
+        let label = self.store_fast_label(fresh);
+        self.asm.branch(label, BranchKind::Link);
+    }
+
+    fn store_fast_label(&mut self, fresh: bool) -> Label {
+        *self.gc_store_fast_labels[usize::from(fresh)].get_or_insert_with(|| self.asm.new_label())
+    }
+
+    /// The fast path of a field store. It is one routine since a program can
+    /// have thousands of stores, and the call is a small part of its time.
+    fn emit_store_fast_routine(&mut self, fresh: bool) {
+        let label = self.store_fast_label(fresh);
+        let slow = self.store_trampoline_label();
         let heap_pages = self.gc_options.geometry.payload_pages();
         let check = self
             .gen_labels()
             .verify_heap
             .then(|| self.store_check_trampoline_label());
+        self.asm.bind(label);
         self.asm
             .emit_heap_field_store(heap_pages, slow, check, fresh);
     }
@@ -6795,7 +6805,22 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(done);
     }
 
+    /// x0 = an object of its own for the string in x0, which is a literal.
     fn emit_heap_string_copy(&mut self) {
+        let label = *self
+            .string_copy_label
+            .get_or_insert_with(|| self.asm.new_label());
+        self.emit_routine_call(label);
+    }
+
+    /// Call a routine that comes at the end of the program.
+    fn emit_routine_call(&mut self, label: Label) {
+        self.asm.call_routine(label);
+    }
+
+    fn emit_string_copy_routine(&mut self, label: Label) {
+        self.asm.bind(label);
+        self.asm.push_frame_record();
         self.asm.ldr_imm(Reg::X2, Reg::X0, 0); // length
         self.asm.push(Reg::X0); // source: rodata never moves
         self.emit_alloc_raw_string(Reg::X2); // x5 = copy, x2 preserved
@@ -6805,6 +6830,8 @@ impl<M: Machine> Emitter<M> {
         self.asm.add_reg_imm(Reg::X6, Reg::X6, 8); // src payload
         self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
         self.asm.mov_reg(Reg::X0, Reg::X5);
+        self.asm.pop_frame_record();
+        self.asm.ret();
     }
 
     /// The routine itself, which the GC emission binds.
@@ -6920,6 +6947,10 @@ impl<M: Machine> Emitter<M> {
         self.asm.pop_frame_record();
         self.asm.ret();
 
+        if self.gc_gen.is_some() {
+            self.emit_store_fast_routine(false);
+            self.emit_store_fast_routine(true);
+        }
         if self.gc_gen.is_some() && self.gen_labels().verify_heap {
             let check = self.gen_labels().field_load_check;
             // x0 = the word, x1 = the inline result (saved and restored
@@ -7046,6 +7077,15 @@ impl<M: Machine> Emitter<M> {
     /// String concatenation: a in x0, b in x1 → fresh heap object in
     /// x0. Layout is `[len][a bytes][b bytes]`.
     fn emit_str_concat(&mut self) {
+        let label = *self
+            .concat_label
+            .get_or_insert_with(|| self.asm.new_label());
+        self.emit_routine_call(label);
+    }
+
+    fn emit_concat_routine(&mut self, label: Label) {
+        self.asm.bind(label);
+        self.asm.push_frame_record();
         self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
         self.asm.ldr_imm(Reg::X3, Reg::X1, 0);
         self.asm.add_reg(Reg::X2, Reg::X2, Reg::X3);
@@ -7065,6 +7105,8 @@ impl<M: Machine> Emitter<M> {
         self.asm.add_reg_imm(Reg::X6, Reg::X1, 8);
         self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
         self.asm.mov_reg(Reg::X0, Reg::X5);
+        self.asm.pop_frame_record();
+        self.asm.ret();
     }
 
     /// `startsWith(s, prefix)`: s in x0, prefix in x1 -> Bool in x0.
@@ -10587,13 +10629,9 @@ impl<M: Machine> Emitter<M> {
                 self.close_temp_roots(mark);
                 Ok(Some(lines))
             }
-            // `sleep(millis)` without a sleep syscall: this backend only issues
-            // syscalls whose numbers it can verify, and Darwin does not publish
-            // them in headers, so the wait is spun on the clock that is already
-            // verified here. That costs the CPU it holds for the duration --
-            // worth being explicit about -- but it is exact and it is honest,
-            // where a guessed syscall number would break only on the machine
-            // that runs the program.
+            // `sleep(millis)`: naps until the clock has reached the deadline,
+            // since a nap may end early. The thread counts as blocked
+            // meanwhile, so others can collect.
             ("sleep", 1) => {
                 if self.expression(&arguments[0])? != ValueType::Int {
                     return Err(unsupported(arguments[0].span(), "sleeping for a non-Int"));
@@ -10619,7 +10657,17 @@ impl<M: Machine> Emitter<M> {
                 self.asm.ldr_imm(Reg::X1, Reg::X1, 0); // deadline
                 self.asm.cmp_reg(Reg::X0, Reg::X1);
                 self.asm.branch(done, BranchKind::Conditional(Cond::Ge));
-                self.emit_gen_sleep_step();
+                const LONGEST_NAP: u64 = 500; // milliseconds
+                let nap = self.asm.new_label();
+                self.asm.sub_reg(Reg::X0, Reg::X1, Reg::X0);
+                self.asm.mov_imm64(Reg::X1, LONGEST_NAP);
+                self.asm.cmp_reg(Reg::X0, Reg::X1);
+                self.asm.branch(nap, BranchKind::Conditional(Cond::Le));
+                self.asm.mov_reg(Reg::X0, Reg::X1);
+                self.asm.bind(nap);
+                self.asm.mov_imm64(Reg::X1, 1000);
+                self.asm.mul_reg(Reg::X0, Reg::X0, Reg::X1); // microseconds
+                self.emit_native_call(NativeCall::Sleep);
                 self.asm.branch(wait, BranchKind::Unconditional);
                 self.asm.bind(done);
                 self.asm.pop(Reg::X1); // deadline, discarded
@@ -14647,6 +14695,7 @@ impl<M: Machine> Emitter<M> {
         let outer_function = self.begin_traced_function(name);
         let saved_captures = std::mem::take(&mut self.capture_slots);
         let saved_exits = std::mem::take(&mut self.exits);
+        self.asm.align(16);
         self.begin_flow(label);
         self.asm.bind(label);
         self.asm.push_frame_record();
@@ -15282,6 +15331,9 @@ impl<M: Machine> Emitter<M> {
                 }
                 let loop_label = self.asm.new_label();
                 let end_label = self.asm.new_label();
+                if self.computing.is_some() {
+                    self.asm.align(32);
+                }
                 self.asm.bind(loop_label);
                 self.emit_gen_mutator_poll();
                 // The condition reads what the last turn assigned, too.
@@ -16031,6 +16083,10 @@ fn emit_program_knowing<M: Machine + Default>(
     emitter.emit_function_text_routine();
     emitter.emit_foreign_callbacks();
     emitter.emit_stop_callbacks();
+    if let Some(label) = emitter.fail_label {
+        emitter.begin_flow(label);
+        emitter.emit_fail_routine(label);
+    }
     emitter.emit_recover_routines();
     emitter.emit_profile_clock();
     emitter.emit_profile_routine();
@@ -16041,6 +16097,14 @@ fn emit_program_knowing<M: Machine + Default>(
     }
     if let Some(label) = emitter.tree_get_label {
         emitter.emit_tree_get_routine(label);
+    }
+    if let Some(label) = emitter.string_copy_label {
+        emitter.begin_flow(label);
+        emitter.emit_string_copy_routine(label);
+    }
+    if let Some(label) = emitter.concat_label {
+        emitter.begin_flow(label);
+        emitter.emit_concat_routine(label);
     }
     if let Some(label) = emitter.init_boxed_label {
         emitter.begin_flow(label);

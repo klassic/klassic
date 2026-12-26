@@ -71,7 +71,7 @@ pub(super) fn emit_summary<E: PortableAsm>(
     super::lea_rt(a, R::V6, g.layout.old_mark_pages as usize);
     let heap_pages = g.pages + g.old_pages;
     a.mov_imm64(R::V1, heap_pages);
-    a.load_ptr_disp32(R::V7, R::V3, d(super::epoch_wrap::MARK_TAG));
+    a.load_ptr(R::V7, R::V3, d(super::epoch_wrap::MARK_TAG));
     a.mov_imm64(R::V8, 0);
     a.mov_imm64(R::V9, 0);
     a.mov_imm64(R::V10, 0); // number of physically covered pages
@@ -82,7 +82,7 @@ pub(super) fn emit_summary<E: PortableAsm>(
     a.test_reg_reg(R::V7, R::V7);
     a.jcc_label(C::Equal, done);
     a.bind_text_label(scan);
-    a.load_ptr_disp32(R::V0, R::V6, 0);
+    a.load_ptr(R::V0, R::V6, 0);
     a.mov_reg_reg(R::V2, R::V0);
     a.shr_reg_imm8(R::V2, 32);
     a.cmp_reg_reg(R::V2, R::V7);
@@ -95,11 +95,11 @@ pub(super) fn emit_summary<E: PortableAsm>(
     a.sub_reg_reg(R::V2, R::V1);
     let one_page = a.create_text_label();
     let end_ready = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V6, old_mark_span_disp(g));
+    a.load_ptr(R::V0, R::V6, old_mark_span_disp(g));
     a.shr_reg_imm8(R::V0, 32);
     a.cmp_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, one_page);
-    a.load_ptr_disp32(R::V0, R::V6, old_mark_span_disp(g));
+    a.load_ptr(R::V0, R::V6, old_mark_span_disp(g));
     a.shl_reg_imm8(R::V0, 32);
     a.shr_reg_imm8(R::V0, 32);
     a.add_reg_imm32(R::V0, super::HEAP_PAGE_BYTES as i32 - 1);
@@ -126,17 +126,17 @@ pub(super) fn emit_summary<E: PortableAsm>(
     a.sub_reg_imm8(R::V1, 1);
     a.jcc_label(C::NotEqual, scan);
     a.bind_text_label(done);
-    a.store_ptr_disp32(
+    a.store_ptr(
         R::V3,
         d(offset_of!(super::Runtime, old_mark_footprint_bytes)),
         R::V8,
     );
-    a.store_ptr_disp32(
+    a.store_ptr(
         R::V3,
         d(offset_of!(super::Runtime, old_mark_start_pages)),
         R::V9,
     );
-    a.store_ptr_disp32(
+    a.store_ptr(
         R::V3,
         d(offset_of!(super::Runtime, old_mark_covered_pages)),
         R::V10,
@@ -167,15 +167,15 @@ pub(super) fn alloc_black<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     super::scan::page_generation(a, g, R::V2, R::V1);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, old);
-    a.load_ptr_disp32(R::V2, R::V3, d(lane::YOUNG.active));
+    a.load_ptr(R::V2, R::V3, d(lane::YOUNG.active));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::NotEqual, mark);
     a.jmp_label(skip);
     a.bind_text_label(old);
-    a.load_ptr_disp32(R::V2, R::V3, d(lane::OLD.active));
+    a.load_ptr(R::V2, R::V3, d(lane::OLD.active));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::NotEqual, mark);
-    a.load_ptr_disp32(R::V2, R::V3, d(lane::OLD.cut));
+    a.load_ptr(R::V2, R::V3, d(lane::OLD.cut));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, skip);
     a.bind_text_label(mark);
@@ -197,11 +197,11 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     };
     let skip = a.create_text_label();
     let young = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+    a.load_ptr(R::V0, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, skip);
     super::young_lane::trigger(a, w);
-    a.load_ptr_disp32(R::V0, R::V3, d(lane::OLD.active));
+    a.load_ptr(R::V0, R::V3, d(lane::OLD.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, skip);
     // Keep an Old request pending even while a short-lived blocker owns
@@ -215,14 +215,14 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         super::RT_RC_STAGE,
         super::sparse_old::READY,
     ] {
-        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.load_ptr(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, skip);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(lane::OLD.cut));
+    a.load_ptr(R::V0, R::V3, d(lane::OLD.cut));
     a.cmp_reg_imm8(R::V0, CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, skip);
-    a.load_ptr_disp32(R::V0, R::V3, d(OLD_START_PENDING));
+    a.load_ptr(R::V0, R::V3, d(OLD_START_PENDING));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, young);
     a.call_label(w.mark_start);
@@ -230,7 +230,7 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 
     a.bind_text_label(young);
     // A Young trigger can reuse the previous snapshot at the next flip.
-    a.load_ptr_disp32(R::V0, R::V3, d(lane::OLD.cut));
+    a.load_ptr(R::V0, R::V3, d(lane::OLD.cut));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, skip);
     compare_trigger(a);
@@ -243,10 +243,10 @@ pub(super) fn trigger<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 pub(super) fn reset_old_trigger<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     super::store_rt_imm(a, OLD_TRIGGER_BYTES, g.old_trigger);
     super::store_rt_imm(a, OLD_START_PENDING, 0);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::old_window::PROMOTED));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::old_reuse::REUSED_BYTES));
+    a.load_ptr(R::V0, R::V3, d(super::old_window::PROMOTED));
+    a.load_ptr(R::V1, R::V3, d(super::old_reuse::REUSED_BYTES));
     a.add_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V3, d(REUSE_BASE), R::V0);
+    a.store_ptr(R::V3, d(REUSE_BASE), R::V0);
 }
 
 /// Latch Old pressure after publication or on an allocation slow path.
@@ -258,28 +258,28 @@ pub(super) fn latch_old_pressure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLa
     let done = a.create_text_label();
     let request = a.create_text_label();
     let check_interval = a.create_text_label();
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_WORKER_ALIVE));
+    a.load_ptr(R::V1, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V1, R::V3, d(lane::OLD.active));
+    a.load_ptr(R::V1, R::V3, d(lane::OLD.active));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, done);
     old_usage(a, R::V1, R::V2);
-    a.load_ptr_disp32(R::V2, R::V3, d(OLD_TRIGGER_BYTES));
+    a.load_ptr(R::V2, R::V3, d(OLD_TRIGGER_BYTES));
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::AboveOrEqual, request);
     if l.geo.soft_max != 0 {
         let normal_headroom = a.create_text_label();
         // When the two active generations share a soft footprint limit,
         // more Young pages leave less room for the Old frontier.
-        a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_TOP));
-        a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_BASE));
+        a.load_ptr(R::V1, R::V3, d(super::RT_OLD_TOP));
+        a.load_ptr(R::V2, R::V3, d(super::RT_OLD_BASE));
         a.sub_reg_reg(R::V1, R::V2);
         a.test_reg_reg(R::V1, R::V1);
         a.jcc_label(C::Equal, normal_headroom);
         a.push_reg(R::V0);
         super::copy::load_copy_low(a, R::V2);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
+        a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
         a.sub_reg_reg(R::V2, R::V0);
         a.mov_imm64(R::V0, l.geo.half);
         a.sub_reg_reg(R::V0, R::V2);
@@ -299,54 +299,54 @@ pub(super) fn latch_old_pressure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLa
         .old_capacity
         .saturating_sub(l.geo.young_semi_bytes)
         .max(l.geo.old_trigger);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_TOP));
-    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr(R::V1, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr(R::V2, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V1, R::V2);
     a.cmp_reg_u64(R::V1, headroom_watermark);
     a.jcc_label(C::Below, done);
     a.bind_text_label(check_interval);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_COLLECTIONS));
+    a.load_ptr(R::V1, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V1, 1);
-    a.load_ptr_disp32(R::V2, R::V3, d(START_COLLECTION));
+    a.load_ptr(R::V2, R::V3, d(START_COLLECTION));
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Equal, done);
     a.bind_text_label(request);
     a.mov_imm64(R::V1, 1);
-    a.store_ptr_disp32(R::V3, d(OLD_START_PENDING), R::V1);
+    a.store_ptr(R::V3, d(OLD_START_PENDING), R::V1);
     a.bind_text_label(done);
 }
 
 /// The frontier's distance from the Old base, plus traffic through reused
 /// extents and promotion windows below it since the last full collection.
 fn old_usage<E: PortableAsm>(a: &mut E, used: R, base: R) {
-    a.load_ptr_disp32(used, R::V3, d(super::RT_OLD_TOP));
-    a.load_ptr_disp32(base, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr(used, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr(base, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(used, base);
-    a.load_ptr_disp32(base, R::V3, d(super::old_window::PROMOTED));
+    a.load_ptr(base, R::V3, d(super::old_window::PROMOTED));
     a.add_reg_reg(used, base);
-    a.load_ptr_disp32(base, R::V3, d(super::old_reuse::REUSED_BYTES));
+    a.load_ptr(base, R::V3, d(super::old_reuse::REUSED_BYTES));
     a.add_reg_reg(used, base);
-    a.load_ptr_disp32(base, R::V3, d(REUSE_BASE));
+    a.load_ptr(base, R::V3, d(REUSE_BASE));
     a.sub_reg_reg(used, base);
 }
 
 fn record_start_pressure<E: PortableAsm>(a: &mut E, g: &HeapGeometry, timing: bool) {
     let watermark = a.create_text_label();
     let store = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(OLD_START_PENDING));
-    a.store_ptr_disp32(R::V3, d(STARTED_FOR_OLD), R::V0);
+    a.load_ptr(R::V0, R::V3, d(OLD_START_PENDING));
+    a.store_ptr(R::V3, d(STARTED_FOR_OLD), R::V0);
     if timing {
         // `--gc-log`: the Young occupancy a Young-triggered start saw.
         let old = a.create_text_label();
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, old);
         allocated_pages(a);
-        a.load_ptr_disp32(R::V1, R::V3, d(START_YOUNG_PAGES));
+        a.load_ptr(R::V1, R::V3, d(START_YOUNG_PAGES));
         a.add_reg_reg(R::V1, R::V0);
-        a.store_ptr_disp32(R::V3, d(START_YOUNG_PAGES), R::V1);
+        a.store_ptr(R::V3, d(START_YOUNG_PAGES), R::V1);
         bump(a, YOUNG_TRIGGER_STARTS, R::V0);
         a.bind_text_label(old);
-        a.load_ptr_disp32(R::V0, R::V3, d(STARTED_FOR_OLD));
+        a.load_ptr(R::V0, R::V3, d(STARTED_FOR_OLD));
     }
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, watermark);
@@ -356,8 +356,8 @@ fn record_start_pressure<E: PortableAsm>(a: &mut E, g: &HeapGeometry, timing: bo
     // The headroom is an eighth of the space in use, and at least the step:
     // a trace costs in proportion to what is live.
     let step = a.create_text_label();
-    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_TOP));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr(R::V2, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V2, R::V1);
     a.shr_reg_imm8(R::V2, 3);
     a.cmp_reg_u64(R::V2, g.old_trigger_step);
@@ -370,37 +370,37 @@ fn record_start_pressure<E: PortableAsm>(a: &mut E, g: &HeapGeometry, timing: bo
     a.jcc_label(C::AboveOrEqual, store);
     a.mov_imm64(R::V0, g.old_trigger);
     a.bind_text_label(store);
-    a.store_ptr_disp32(R::V3, d(OLD_TRIGGER_BYTES), R::V0);
+    a.store_ptr(R::V3, d(OLD_TRIGGER_BYTES), R::V0);
 }
 
 fn allocated_pages<E: PortableAsm>(a: &mut E) {
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_BASE));
+    a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
+    a.load_ptr(R::V1, R::V3, d(RT_SPACE_BASE));
     a.sub_reg_reg(R::V0, R::V1);
 }
 
 /// Compare allocated pages with the mark trigger. Clobbers V0 and V1.
 pub(super) fn compare_trigger<E: PortableAsm>(a: &mut E) {
     allocated_pages(a);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_MARK_TRIGGER_PAGES));
+    a.load_ptr(R::V1, R::V3, d(RT_MARK_TRIGGER_PAGES));
     a.cmp_reg_reg(R::V0, R::V1);
 }
 
 /// Limit mark starts to one per Young allocation interval. An early
 /// validation can leave the allocation trigger exceeded for a long time.
 pub(super) fn skip_if_already_started<E: PortableAsm>(a: &mut E, skip: E::TextLabel) {
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
+    a.load_ptr(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
-    a.load_ptr_disp32(R::V1, R::V3, d(START_COLLECTION));
+    a.load_ptr(R::V1, R::V3, d(START_COLLECTION));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, skip);
 }
 
 /// V0 = completed Young flips since starting the active trace. Clobbers V1.
 pub(super) fn young_flips_since_start<E: PortableAsm>(a: &mut E) {
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
+    a.load_ptr(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
-    a.load_ptr_disp32(R::V1, R::V3, d(START_COLLECTION));
+    a.load_ptr(R::V1, R::V3, d(START_COLLECTION));
     a.sub_reg_reg(R::V0, R::V1);
 }
 
@@ -413,14 +413,14 @@ pub(super) fn try_finish<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, la
     let skip = a.create_text_label();
     let finish = a.create_text_label();
     for field in [RT_PHASE_OPEN, super::RT_RC_STAGE] {
-        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.load_ptr(R::V0, R::V3, d(field));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, skip);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.cut));
+    a.load_ptr(R::V0, R::V3, d(lane.cut));
     a.cmp_reg_imm8(R::V0, CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, finish);
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.done));
+    a.load_ptr(R::V0, R::V3, d(lane.done));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, skip);
     a.bind_text_label(finish);
@@ -432,7 +432,7 @@ pub(super) fn try_finish<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, la
 /// closes. Objects allocated since its cutoff were born marked.
 pub(super) fn adopt_cut<E: PortableAsm>(a: &mut E, lane: &Lane) {
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.cut));
+    a.load_ptr(R::V0, R::V3, d(lane.cut));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     super::store_rt_imm(a, lane.cut, 0);
@@ -445,7 +445,7 @@ pub(super) fn adopt_cut<E: PortableAsm>(a: &mut E, lane: &Lane) {
 pub(super) fn complete<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane) {
     let same_cycle = a.create_text_label();
     let sampled = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_MARK_RELOC_CURSOR));
+    a.load_ptr(R::V0, R::V3, d(super::RT_MARK_RELOC_CURSOR));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, same_cycle);
     a.mov_imm64(R::V0, g.half);
@@ -453,7 +453,7 @@ pub(super) fn complete<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane)
     a.bind_text_label(same_cycle);
     allocated_pages(a);
     a.bind_text_label(sampled);
-    a.store_ptr_disp32(R::V3, d(RT_MARK_FINISHED_PAGES), R::V0);
+    a.store_ptr(R::V3, d(RT_MARK_FINISHED_PAGES), R::V0);
     super::store_rt_imm(a, lane.done, 1);
 }
 
@@ -465,12 +465,12 @@ fn tune_trigger<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let update = a.create_text_label();
     let done = a.create_text_label();
     // An Old-triggered trace did not start at the Young watermark.
-    a.load_ptr_disp32(R::V1, R::V3, d(STARTED_FOR_OLD));
+    a.load_ptr(R::V1, R::V3, d(STARTED_FOR_OLD));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, done);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_MARK_TRIGGER_PAGES));
+    a.load_ptr(R::V1, R::V3, d(RT_MARK_TRIGGER_PAGES));
     a.cmp_reg_imm32(R::V0, g.half as i32 / 2);
     a.jcc_label(C::Below, later);
     a.cmp_reg_imm32(R::V0, g.half as i32 * 7 / 8);
@@ -484,14 +484,14 @@ fn tune_trigger<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.jcc_label(C::AboveOrEqual, done);
     a.add_reg_imm32(R::V1, TRIGGER_STEP);
     a.bind_text_label(update);
-    a.store_ptr_disp32(R::V3, d(RT_MARK_TRIGGER_PAGES), R::V1);
+    a.store_ptr(R::V3, d(RT_MARK_TRIGGER_PAGES), R::V1);
     a.bind_text_label(done);
 }
 
 pub(super) fn after_young_flip<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane) {
     drain(a, g, lane, false);
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.active));
+    a.load_ptr(R::V0, R::V3, d(lane.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     super::store_rt_imm(a, super::RT_MARK_RELOC_CURSOR, 0);
@@ -499,10 +499,10 @@ pub(super) fn after_young_flip<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane
     // The allocation path increments the collection count after the flip.
     young_flips_since_start(a);
     a.add_reg_imm32(R::V0, 1);
-    a.load_ptr_disp32(R::V1, R::V3, d(MAX_YOUNG_OVERLAPS));
+    a.load_ptr(R::V1, R::V3, d(MAX_YOUNG_OVERLAPS));
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::AboveOrEqual, done);
-    a.store_ptr_disp32(R::V3, d(MAX_YOUNG_OVERLAPS), R::V0);
+    a.store_ptr(R::V3, d(MAX_YOUNG_OVERLAPS), R::V0);
     a.bind_text_label(done);
 }
 
@@ -512,7 +512,7 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, fu
     let none = a.create_text_label();
     let drained = a.create_text_label();
     let tune = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.active));
+    a.load_ptr(R::V0, R::V3, d(lane.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, none);
     let work = if full { a.create_text_label() } else { none };
@@ -523,11 +523,11 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, fu
         .chain(lane.boundary_pending)
         .chain(super::mark_help::slots(lane).map(|slot| slot.count))
     {
-        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.load_ptr(R::V0, R::V3, d(field));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, work);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.old_stack_len));
+    a.load_ptr(R::V0, R::V3, d(lane.old_stack_len));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, work);
     if full {
@@ -549,7 +549,7 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, fu
             .chain(lane.boundary_pending)
             .chain(super::mark_help::slots(lane).map(|slot| slot.count))
         {
-            a.store_ptr_disp32(R::V3, d(field), R::V0);
+            a.store_ptr(R::V3, d(field), R::V0);
         }
         lane::publish_roots_pending(a);
         a.mov_imm64(R::V0, g.half);
@@ -557,12 +557,12 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, fu
     }
     a.bind_text_label(drained);
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(lane.active), R::V0);
-    a.store_ptr_disp32(R::V3, d(lane.done), R::V0);
+    a.store_ptr(R::V3, d(lane.active), R::V0);
+    a.store_ptr(R::V3, d(lane.done), R::V0);
     a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(lane.valid), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
-    a.store_ptr_disp32(R::V3, d(offset_of!(super::Runtime, old_mark_limit)), R::V0);
+    a.store_ptr(R::V3, d(lane.valid), R::V0);
+    a.load_ptr(R::V0, R::V3, d(super::RT_OLD_TOP));
+    a.store_ptr(R::V3, d(offset_of!(super::Runtime, old_mark_limit)), R::V0);
     super::reclaim::reset_old_candidate(a, false);
     if lane.boundary_pending.is_some() {
         super::old_assist::record_validation(a);
@@ -571,11 +571,11 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, fu
     // Weak lookups must honor the completed mark before they can acquire
     // a strong reference. The relocation sweep retires its dead entries.
     if g.live_limit != 0 {
-        a.load_ptr_disp32(R::V0, R::V3, d(super::director::OLD_LIVE));
+        a.load_ptr(R::V0, R::V3, d(super::director::OLD_LIVE));
         super::director::check_assumption(a, g.live_limit, super::director::ASSUMPTION_LAST_LIVE);
     }
     super::weak::publish_mark(a);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_FINISHED_PAGES));
+    a.load_ptr(R::V0, R::V3, d(RT_MARK_FINISHED_PAGES));
     a.bind_text_label(tune);
     tune_trigger(a, g);
     a.bind_text_label(none);
@@ -612,8 +612,8 @@ pub(super) fn emit_mark<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, lan
         super::young_lane::account_age(a);
     }
     bump(a, lane.marked, R::V0);
-    a.load_ptr_disp32(R::V6, R::V3, d(lane.young_stack_len));
-    a.load_ptr_disp32(R::V7, R::V3, d(lane.old_stack_len));
+    a.load_ptr(R::V6, R::V3, d(lane.young_stack_len));
+    a.load_ptr(R::V7, R::V3, d(lane.old_stack_len));
     a.mov_reg_reg(R::V0, R::V6);
     a.add_reg_reg(R::V0, R::V7);
     a.cmp_reg_u64(R::V0, lane.stack_entries(g));
@@ -671,7 +671,7 @@ fn emit_mark_finish<E: PortableAsm>(
             R::V0,
         );
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.cut));
+    a.load_ptr(R::V0, R::V3, d(lane.cut));
     a.cmp_reg_imm8(R::V0, CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, sweep);
     // Parked mutators published their SATB buffers before they acknowledged
@@ -680,7 +680,7 @@ fn emit_mark_finish<E: PortableAsm>(
     drain(a, g, lane, false);
     // A validated lane no longer adds its stale parity to the store mask.
     super::masks::publish(a);
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.valid));
+    a.load_ptr(R::V0, R::V3, d(lane.valid));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, release);
     super::store_rt_imm(a, lane.valid, 0);
@@ -721,11 +721,11 @@ fn emit_mark_start<E: PortableAsm>(
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, busy);
     for flag in [RT_PHASE_OPEN, super::RT_RC_STAGE] {
-        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.load_ptr(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, release);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(lane.cut));
+    a.load_ptr(R::V0, R::V3, d(lane.cut));
     a.cmp_reg_imm8(R::V0, CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, release);
     // A swept cut has no outstanding weak readers. Change its epoch
@@ -747,16 +747,16 @@ fn emit_mark_start<E: PortableAsm>(
     .into_iter()
     .chain(super::mark_help::slots(lane).map(|slot| slot.count))
     {
-        a.store_ptr_disp32(R::V3, d(field), R::V0);
+        a.store_ptr(R::V3, d(field), R::V0);
     }
     a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(lane.active), R::V0);
+    a.store_ptr(R::V3, d(lane.active), R::V0);
     super::masks::publish(a);
     bump(a, RT_MARK_CYCLES, R::V0);
     bump(a, super::epoch_wrap::MARK_TAG, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_COLLECTIONS));
+    a.load_ptr(R::V0, R::V3, d(RT_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(START_COLLECTION), R::V0);
+    a.store_ptr(R::V3, d(START_COLLECTION), R::V0);
     super::old_assist::record_start(a);
     record_start_pressure(a, g, l.timing);
     // The root snapshot is not taken here: the cells live now, [1,

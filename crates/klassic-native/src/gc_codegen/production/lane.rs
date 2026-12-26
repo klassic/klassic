@@ -180,8 +180,8 @@ pub(super) fn set_roots_pending<E: PortableAsm>(a: &mut E, lane: &Lane, value: u
 
 /// Recompute the combined root flag. Clobbers V0 and V1.
 pub(super) fn publish_roots_pending<E: PortableAsm>(a: &mut E) {
-    a.load_ptr_disp32(R::V0, R::V3, d(OLD.roots_pending));
-    a.load_ptr_disp32(R::V1, R::V3, d(YOUNG.roots_pending));
+    a.load_ptr(R::V0, R::V3, d(OLD.roots_pending));
+    a.load_ptr(R::V1, R::V3, d(YOUNG.roots_pending));
     a.or_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V3, d(ROOTS_ANY_PENDING), R::V0);
+    a.store_ptr(R::V3, d(ROOTS_ANY_PENDING), R::V0);
 }

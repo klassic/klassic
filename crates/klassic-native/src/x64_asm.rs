@@ -6,12 +6,6 @@ use crate::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct DataLabel(pub(crate) usize);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RelocKind {
-    Rel32,
-    Abs64,
-}
-
 /// A `kernel32.dll` function imported by the PE64 backend's Win64
 /// shims. `ImportSymbol::ALL`'s order is the single source of truth
 /// for import-table layout: it fixes the ILT/IAT slot order the `pe`
@@ -229,10 +223,11 @@ pub(crate) enum RelocTarget {
     Foreign(u32),
 }
 
+/// A place that holds the distance to `target` from the byte behind it, in
+/// four bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Reloc {
     pub(crate) pos: usize,
-    pub(crate) kind: RelocKind,
     pub(crate) target: RelocTarget,
 }
 
@@ -515,6 +510,28 @@ impl Assembler {
         self.text.push(value);
     }
 
+    /// Fill up to a multiple of `bytes` with instructions that do nothing, as
+    /// few as possible.
+    pub(crate) fn align(&mut self, bytes: usize) {
+        const IDLE: [&[u8]; 9] = [
+            &[0x90],
+            &[0x66, 0x90],
+            &[0x0f, 0x1f, 0x00],
+            &[0x0f, 0x1f, 0x40, 0],
+            &[0x0f, 0x1f, 0x44, 0, 0],
+            &[0x66, 0x0f, 0x1f, 0x44, 0, 0],
+            &[0x0f, 0x1f, 0x80, 0, 0, 0, 0],
+            &[0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0],
+            &[0x66, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0],
+        ];
+        let mut missing = self.text.len().next_multiple_of(bytes) - self.text.len();
+        while missing > 0 {
+            let length = missing.min(IDLE.len());
+            self.bytes(IDLE[length - 1]);
+            missing -= length;
+        }
+    }
+
     pub(crate) fn bytes(&mut self, values: &[u8]) {
         self.text.extend_from_slice(values);
     }
@@ -537,24 +554,28 @@ impl Assembler {
         self.byte(0xc0 | ((reg & 7) << 3) | (rm & 7));
     }
 
+    /// The shortest load of a constant that leaves the flags alone.
     pub(crate) fn mov_imm64(&mut self, reg: Reg, value: u64) {
-        let reg_code = reg as u8;
-        self.byte(0x48 | ((reg_code >> 3) & 1));
-        self.byte(0xb8 + (reg_code & 7));
-        self.imm64(value);
+        let code = reg as u8;
+        if let Ok(low) = u32::try_from(value) {
+            if code >= 8 {
+                self.byte(0x41);
+            }
+            self.byte(0xb8 | (code & 7));
+            self.imm32(low as i32);
+        } else if let Ok(low) = i32::try_from(value as i64) {
+            self.byte(0x48 | (code >> 3));
+            self.bytes(&[0xc7, 0xc0 | (code & 7)]);
+            self.imm32(low);
+        } else {
+            self.byte(0x48 | (code >> 3));
+            self.byte(0xb8 | (code & 7));
+            self.imm64(value);
+        }
     }
 
     pub(crate) fn mov_data_addr(&mut self, reg: Reg, label: DataLabel) {
-        let reg_code = reg as u8;
-        self.byte(0x48 | ((reg_code >> 3) & 1));
-        self.byte(0xb8 + (reg_code & 7));
-        let pos = self.text.len();
-        self.imm64(0);
-        self.relocs.push(Reloc {
-            pos,
-            kind: RelocKind::Abs64,
-            target: RelocTarget::Data(label),
-        });
+        self.lea_address(reg, RelocTarget::Data(label));
     }
 
     /// `test [rip+data], rsp`
@@ -564,19 +585,19 @@ impl Assembler {
         self.imm32(0);
         self.relocs.push(Reloc {
             pos,
-            kind: RelocKind::Rel32,
             target: RelocTarget::Data(label),
         });
     }
 
-    pub(crate) fn lea_disp32(&mut self, dst: Reg, base: Reg, disp: i32) {
-        self.rex_w(dst, base);
-        self.byte(0x8d);
-        self.byte(0x80 | (((dst as u8) & 7) << 3) | ((base as u8) & 7));
-        if (base as u8) & 7 == 4 {
-            self.byte(0x24);
-        }
-        self.imm32(disp);
+    pub(crate) fn lea(&mut self, dst: Reg, base: Reg, disp: i32) {
+        self.memory_word(0x8d, dst, base, disp);
+    }
+
+    /// `lea rsp, [rsp + disp32]` with a displacement that is filled in later:
+    /// the last four bytes.
+    pub(crate) fn lea_rsp_placeholder(&mut self) {
+        self.bytes(&[0x48, 0x8d, 0xa4, 0x24]);
+        self.imm32(0);
     }
 
     pub(crate) fn mov_reg_reg(&mut self, dst: Reg, src: Reg) {
@@ -595,64 +616,59 @@ impl Assembler {
     }
 
     pub(crate) fn lea_text_addr(&mut self, dst: Reg, label: TextLabel) {
+        self.lea_address(dst, RelocTarget::Text(label));
+    }
+
+    /// `lea dst, [rip + target]`
+    fn lea_address(&mut self, dst: Reg, target: RelocTarget) {
         self.byte(0x48 | (((dst as u8) >> 3) << 2));
         self.byte(0x8d);
-        self.byte((((dst as u8) & 7) << 3) | 5); // RIP-relative disp32
+        self.byte((((dst as u8) & 7) << 3) | 5);
         let pos = self.text.len();
         self.imm32(0);
-        self.relocs.push(Reloc {
-            pos,
-            kind: RelocKind::Rel32,
-            target: RelocTarget::Text(label),
-        });
+        self.relocs.push(Reloc { pos, target });
     }
 
     pub(crate) fn load_rbp_slot(&mut self, dst: Reg, offset: i32) {
-        self.rex_w(dst, Reg::Rbp);
-        self.byte(0x8b);
-        self.byte(0x85 | (((dst as u8) & 7) << 3));
-        self.text.extend_from_slice(&(-offset).to_le_bytes());
+        self.memory_word(0x8b, dst, Reg::Rbp, -offset);
     }
 
-    pub(crate) fn load_ptr_disp32(&mut self, dst: Reg, base: Reg, disp: i32) {
-        self.rex_w(dst, base);
-        self.byte(0x8b);
-        self.byte(0x80 | (((dst as u8) & 7) << 3) | ((base as u8) & 7));
-        // ModRM.rm == 100b (rsp's low 3 bits) doesn't mean "register
-        // rsp" for a memory operand -- it's the escape code that
-        // requires a following SIB byte. `0x24` = scale 00, no index
-        // (100b), base = rsp (100b): plain `[rsp+disp]`, no index
-        // register. Every other `base` this codegen uses (rbp, r10,
-        // r8, ...) has rm != 100b and needs no SIB byte.
-        if (base as u8) & 7 == 4 {
-            self.byte(0x24);
-        }
-        self.text.extend_from_slice(&disp.to_le_bytes());
-    }
-
-    /// `load_ptr_disp32` in its shortest form.
     pub(crate) fn load_ptr(&mut self, dst: Reg, base: Reg, disp: i32) {
         self.memory_word(0x8b, dst, base, disp);
     }
 
-    /// `store_ptr_disp32` in its shortest form.
     pub(crate) fn store_ptr(&mut self, base: Reg, disp: i32, src: Reg) {
         self.memory_word(0x89, src, base, disp);
     }
 
+    /// `opcode reg, [base + disp]` for 64 bits, either way around.
     fn memory_word(&mut self, opcode: u8, reg: Reg, base: Reg, disp: i32) {
-        let short = i8::try_from(disp);
         self.rex_w(reg, base);
         self.byte(opcode);
-        let mode = if short.is_ok() { 0x40 } else { 0x80 };
-        self.byte(mode | (((reg as u8) & 7) << 3) | ((base as u8) & 7));
-        // See `load_ptr_disp32`: rsp and r12 require a SIB byte.
-        if (base as u8) & 7 == 4 {
+        self.memory(reg as u8, base, disp);
+    }
+
+    /// The operand `[base + disp]` beside the register or digit `reg`, in its
+    /// shortest form.
+    fn memory(&mut self, reg: u8, base: Reg, disp: i32) {
+        let low = base as u8 & 7;
+        let short = i8::try_from(disp);
+        // Without a displacement rbp and r13 would mean `[rip + disp32]`.
+        let mode = match short {
+            Ok(0) if low != 5 => 0x00,
+            Ok(_) => 0x40,
+            Err(_) => 0x80,
+        };
+        self.byte(mode | ((reg & 7) << 3) | low);
+        // ModRM.rm == 100b (rsp and r12) is the escape code that requires a
+        // SIB byte: `0x24` = scale 00, no index, that base.
+        if low == 4 {
             self.byte(0x24);
         }
-        match short {
-            Ok(short) => self.byte(short as u8),
-            Err(_) => self.imm32(disp),
+        match (mode, short) {
+            (0x00, _) => {}
+            (_, Ok(short)) => self.byte(short as u8),
+            (_, Err(_)) => self.imm32(disp),
         }
     }
 
@@ -662,11 +678,7 @@ impl Assembler {
         self.byte(0xf0); // LOCK must precede REX
         self.rex_w(desired, base);
         self.bytes(&[0x0f, 0xb1]);
-        self.byte(0x80 | (((desired as u8) & 7) << 3) | ((base as u8) & 7));
-        if (base as u8) & 7 == 4 {
-            self.byte(0x24);
-        }
-        self.imm32(0);
+        self.memory(desired as u8, base, 0);
     }
 
     /// Exchange `reg` and the word at `base` in one step, as this instruction
@@ -674,37 +686,25 @@ impl Assembler {
     pub(crate) fn xchg_mem_reg(&mut self, base: Reg, reg: Reg) {
         self.rex_w(reg, base);
         self.byte(0x87);
-        self.byte(0x80 | (((reg as u8) & 7) << 3) | ((base as u8) & 7));
-        if (base as u8) & 7 == 4 {
-            self.byte(0x24);
-        }
-        self.imm32(0);
+        self.memory(reg as u8, base, 0);
     }
 
-    pub(crate) fn load_u32_ptr_disp32(&mut self, dst: Reg, base: Reg, disp: i32) {
+    pub(crate) fn load_u32_ptr(&mut self, dst: Reg, base: Reg, disp: i32) {
         let rex = 0x40 | (((dst as u8) >> 3) << 2) | ((base as u8) >> 3);
         if rex != 0x40 {
             self.byte(rex);
         }
         self.byte(0x8b);
-        self.byte(0x80 | (((dst as u8) & 7) << 3) | ((base as u8) & 7));
-        if (base as u8) & 7 == 4 {
-            self.byte(0x24);
-        }
-        self.imm32(disp);
+        self.memory(dst as u8, base, disp);
     }
 
-    pub(crate) fn store_u32_ptr_disp32(&mut self, base: Reg, disp: i32, src: Reg) {
+    pub(crate) fn store_u32_ptr(&mut self, base: Reg, disp: i32, src: Reg) {
         let rex = 0x40 | (((src as u8) >> 3) << 2) | ((base as u8) >> 3);
         if rex != 0x40 {
             self.byte(rex);
         }
         self.byte(0x89);
-        self.byte(0x80 | (((src as u8) & 7) << 3) | ((base as u8) & 7));
-        if (base as u8) & 7 == 4 {
-            self.byte(0x24);
-        }
-        self.imm32(disp);
+        self.memory(src as u8, base, disp);
     }
 
     pub(crate) fn lock_cmpxchg_u32(&mut self, base: Reg, desired: Reg) {
@@ -715,11 +715,7 @@ impl Assembler {
             self.byte(rex);
         }
         self.bytes(&[0x0f, 0xb1]);
-        self.byte(0x80 | (((desired as u8) & 7) << 3) | ((base as u8) & 7));
-        if (base as u8) & 7 == 4 {
-            self.byte(0x24);
-        }
-        self.imm32(0);
+        self.memory(desired as u8, base, 0);
         // On successful CMPXCHG, EAX need not be written by the CPU. Normalize
         // the full return register even when the caller supplied dirty high bits.
         self.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
@@ -735,7 +731,7 @@ impl Assembler {
                 self.push_reg(Reg::Rax);
             }
             self.call_label(tls);
-            self.load_ptr_disp32(dst, Reg::Rax, offset);
+            self.load_ptr(dst, Reg::Rax, offset);
             if dst != Reg::Rax {
                 self.pop_reg(Reg::Rax);
             }
@@ -750,11 +746,11 @@ impl Assembler {
             self.call_label(tls);
             if src == Reg::Rax {
                 self.push_reg(Reg::Rcx);
-                self.load_ptr_disp32(Reg::Rcx, Reg::Rsp, 8);
-                self.store_ptr_disp32(Reg::Rax, offset, Reg::Rcx);
+                self.load_ptr(Reg::Rcx, Reg::Rsp, 8);
+                self.store_ptr(Reg::Rax, offset, Reg::Rcx);
                 self.pop_reg(Reg::Rcx);
             } else {
-                self.store_ptr_disp32(Reg::Rax, offset, src);
+                self.store_ptr(Reg::Rax, offset, src);
             }
             self.pop_reg(Reg::Rax);
         } else {
@@ -776,16 +772,10 @@ impl Assembler {
         self.imm32(offset);
     }
 
-    /// `op reg, qword [base + disp32]` for a two-operand ALU opcode whose
+    /// `op reg, qword [base + disp]` for a two-operand ALU opcode whose
     /// memory operand is the source (`0x85` test, `0x03` add).
-    fn alu_reg_mem_disp32(&mut self, opcode: u8, reg: Reg, base: Reg, disp: i32) {
-        self.rex_w(reg, base);
-        self.byte(opcode);
-        self.byte(0x80 | (((reg as u8) & 7) << 3) | ((base as u8) & 7));
-        if (base as u8) & 7 == 4 {
-            self.byte(0x24);
-        }
-        self.imm32(disp);
+    fn alu_reg_mem(&mut self, opcode: u8, reg: Reg, base: Reg, disp: i32) {
+        self.memory_word(opcode, reg, base, disp);
     }
 
     /// `reg` = the lowest address the running thread's stack can reach.
@@ -855,15 +845,15 @@ impl Assembler {
             LoadRecord::WindowsTeb(index) => {
                 self.push_reg(RECORD);
                 self.mov_data_addr(RECORD, index);
-                self.load_u32_ptr_disp32(RECORD, RECORD, 0);
+                self.load_u32_ptr(RECORD, RECORD, 0);
                 self.load_windows_tls_slot(RECORD);
-                self.alu_reg_mem_disp32(0x85, Reg::Rax, RECORD, load_bad);
+                self.alu_reg_mem(0x85, Reg::Rax, RECORD, load_bad);
             }
             LoadRecord::Runtime(runtime) => {
                 self.push_reg(RECORD);
                 self.mov_data_addr(RECORD, runtime);
-                self.load_ptr_disp32(RECORD, RECORD, 0);
-                self.alu_reg_mem_disp32(0x85, Reg::Rax, RECORD, load_bad);
+                self.load_ptr(RECORD, RECORD, 0);
+                self.alu_reg_mem(0x85, Reg::Rax, RECORD, load_bad);
             }
         }
         self.jcc_label(Condition::NotEqual, restore);
@@ -875,7 +865,7 @@ impl Assembler {
         self.shr_reg_imm8(Reg::Rax, 16);
         self.jcc_label(Condition::Equal, decoded);
         if in_register {
-            self.alu_reg_mem_disp32(0x03, Reg::Rax, RECORD, heap_base);
+            self.alu_reg_mem(0x03, Reg::Rax, RECORD, heap_base);
         } else {
             self.fs_u64(0x03, Reg::Rax, heap_base);
         }
@@ -911,13 +901,13 @@ impl Assembler {
         hit
     }
 
-    /// The generational heap-field store at an x86 site (completion plan
-    /// step 2.4): Rdi = the field address, Rsi = the payload address or
+    /// The routine of the generational heap-field store (completion plan step
+    /// 2.4), which the sites call: Rdi = the field address, Rsi = the payload address or
     /// null (the `field_store` ABI). Preserves every other register; Rsi
     /// is the stored value on a hit and `field_store`'s result on a miss.
     /// The old word is tested against this thread's `TH_STORE_BAD`; a hit
     /// (a non-null old word that tests zero, and a null or Young value)
-    /// stores inline, anything else calls `field_store`
+    /// stores here, anything else goes to `field_store`
     /// (`production/store_fast.rs` documents why a hit needs no slow
     /// path). On Linux the hit path is
     ///
@@ -942,11 +932,10 @@ impl Assembler {
     /// store:
     ///   mov  [rdi], rcx
     ///   pop  rdx ; pop rcx ; pop rax
-    ///   jmp  done
+    ///   ret
     /// miss:
     ///   pop  rdx ; pop rcx ; pop rax
-    ///   call field_store
-    /// done:
+    ///   jmp  field_store
     /// ```
     ///
     /// and on Windows the record pointer is loaded into R11 first, saved
@@ -958,7 +947,6 @@ impl Assembler {
         let miss = self.create_text_label();
         let hit = self.create_text_label();
         let store = self.create_text_label();
-        let done = self.create_text_label();
         let null_old = self.create_text_label();
         let (store_bad, heap_base, field_color, page_metadata) = match fast.record {
             LoadRecord::Runtime(_) => (
@@ -978,7 +966,7 @@ impl Assembler {
         let young = |asm: &mut Self, value: Reg| {
             let subtract_heap_base = |asm: &mut Self| {
                 if in_register {
-                    asm.alu_reg_mem_disp32(0x2b, Reg::Rcx, RECORD, heap_base);
+                    asm.alu_reg_mem(0x2b, Reg::Rcx, RECORD, heap_base);
                 } else {
                     asm.fs_u64(0x2b, Reg::Rcx, heap_base);
                 }
@@ -996,12 +984,12 @@ impl Assembler {
             asm.jcc_label(Condition::AboveOrEqual, miss);
             asm.shl_reg_imm8(Reg::Rcx, 3);
             if in_register {
-                asm.load_ptr_disp32(Reg::Rdx, RECORD, page_metadata);
+                asm.load_ptr(Reg::Rdx, RECORD, page_metadata);
             } else {
                 asm.fs_u64(0x8b, Reg::Rdx, page_metadata);
             }
             asm.add_reg_reg(Reg::Rdx, Reg::Rcx);
-            asm.load_ptr_disp32(Reg::Rcx, Reg::Rdx, 0);
+            asm.load_ptr(Reg::Rcx, Reg::Rdx, 0);
             asm.and_reg_imm32(Reg::Rcx, 1);
             asm.jcc_label(Condition::NotEqual, miss);
             asm.mov_reg_reg(Reg::Rcx, value);
@@ -1015,18 +1003,18 @@ impl Assembler {
             LoadRecord::WindowsTeb(index) => {
                 self.push_reg(RECORD);
                 self.mov_data_addr(RECORD, index);
-                self.load_u32_ptr_disp32(RECORD, RECORD, 0);
+                self.load_u32_ptr(RECORD, RECORD, 0);
                 self.load_windows_tls_slot(RECORD);
             }
             LoadRecord::Runtime(runtime) => {
                 self.push_reg(RECORD);
                 self.mov_data_addr(RECORD, runtime);
-                self.load_ptr_disp32(RECORD, RECORD, 0);
+                self.load_ptr(RECORD, RECORD, 0);
             }
         }
-        self.load_ptr_disp32(Reg::Rax, Reg::Rdi, 0);
+        self.load_ptr(Reg::Rax, Reg::Rdi, 0);
         if in_register {
-            self.alu_reg_mem_disp32(0x85, Reg::Rax, RECORD, store_bad);
+            self.alu_reg_mem(0x85, Reg::Rax, RECORD, store_bad);
         } else {
             self.fs_u64(0x85, Reg::Rax, store_bad);
         }
@@ -1051,14 +1039,14 @@ impl Assembler {
         self.bind_text_label(store);
         // A plain store, as `field_store` outside marking: a hit holds no
         // lock and needs none (`store_fast.rs`).
-        self.store_ptr_disp32(Reg::Rdi, 0, Reg::Rcx);
+        self.store_ptr(Reg::Rdi, 0, Reg::Rcx);
         if in_register {
             self.pop_reg(RECORD);
         }
         self.pop_reg(Reg::Rdx);
         self.pop_reg(Reg::Rcx);
         self.pop_reg(Reg::Rax);
-        self.jmp_label(done);
+        self.ret();
         let hit_range = start..self.text.len();
         self.bind_text_label(miss);
         if in_register {
@@ -1067,8 +1055,8 @@ impl Assembler {
         self.pop_reg(Reg::Rdx);
         self.pop_reg(Reg::Rcx);
         self.pop_reg(Reg::Rax);
-        self.call_label(fast.field_store);
-        self.jmp_label(done);
+        // It returns to where this routine was called.
+        self.jmp_label(fast.field_store);
         // A null slot of a Young holder (an initializing store, mostly):
         // no referent to record, no remembered set or Old edge to keep, so
         // a null or Young value is encoded with the record's field color
@@ -1092,13 +1080,13 @@ impl Assembler {
         young(self, Reg::Rsi);
         self.shl_reg_imm8(Reg::Rcx, 16);
         if in_register {
-            self.alu_reg_mem_disp32(0x0b, Reg::Rcx, RECORD, field_color);
+            self.alu_reg_mem(0x0b, Reg::Rcx, RECORD, field_color);
         } else {
             self.fs_u64(0x0b, Reg::Rcx, field_color);
         }
         self.bind_text_label(cas);
         if fast.fresh {
-            self.store_ptr_disp32(Reg::Rdi, 0, Reg::Rcx);
+            self.store_ptr(Reg::Rdi, 0, Reg::Rcx);
         } else {
             self.lock_cmpxchg(Reg::Rdi, Reg::Rcx);
             self.jcc_label(Condition::NotEqual, miss);
@@ -1109,7 +1097,7 @@ impl Assembler {
         self.pop_reg(Reg::Rdx);
         self.pop_reg(Reg::Rcx);
         self.pop_reg(Reg::Rax);
-        self.bind_text_label(done);
+        self.ret();
         hit_range
     }
 
@@ -1134,52 +1122,33 @@ impl Assembler {
         self.byte(((index_code & 7) << 3) | (base_code & 7));
     }
 
-    pub(crate) fn movzx_byte_disp32(&mut self, dst: Reg, base: Reg, disp: i32) {
+    pub(crate) fn movzx_byte(&mut self, dst: Reg, base: Reg, disp: i32) {
         let dst_code = dst as u8;
         let base_code = base as u8;
         let r = (dst_code >> 3) & 1;
         let b = (base_code >> 3) & 1;
         self.byte(0x40 | (r << 2) | b);
         self.bytes(&[0x0f, 0xb6]);
-        self.byte(0x80 | ((dst_code & 7) << 3) | (base_code & 7));
-        self.text.extend_from_slice(&disp.to_le_bytes());
+        self.memory(dst_code, base, disp);
     }
 
-    pub(crate) fn store_ptr_disp32(&mut self, base: Reg, disp: i32, src: Reg) {
-        self.rex_w(src, base);
-        self.byte(0x89);
-        self.byte(0x80 | (((src as u8) & 7) << 3) | ((base as u8) & 7));
-        // See `load_ptr_disp32`: rm == 100b (rsp) requires a SIB byte.
-        if (base as u8) & 7 == 4 {
-            self.byte(0x24);
-        }
-        self.text.extend_from_slice(&disp.to_le_bytes());
+    pub(crate) fn lock_add(&mut self, base: Reg, disp: i32, src: Reg) {
+        self.lock_word(0x01, base, disp, src);
     }
 
-    pub(crate) fn lock_add_disp32(&mut self, base: Reg, disp: i32, src: Reg) {
-        self.lock_word_disp32(0x01, base, disp, src);
+    pub(crate) fn lock_increment(&mut self, base: Reg, disp: i32) {
+        self.lock_word(0xff, base, disp, Reg::Rax); // /0
     }
 
-    pub(crate) fn lock_increment_disp32(&mut self, base: Reg, disp: i32) {
-        self.lock_word_disp32(0xff, base, disp, Reg::Rax); // /0
-    }
-
-    fn lock_word_disp32(&mut self, opcode: u8, base: Reg, disp: i32, field: Reg) {
+    fn lock_word(&mut self, opcode: u8, base: Reg, disp: i32, field: Reg) {
         self.byte(0xf0);
         self.rex_w(field, base);
         self.byte(opcode);
-        self.byte(0x80 | (((field as u8) & 7) << 3) | ((base as u8) & 7));
-        if (base as u8) & 7 == 4 {
-            self.byte(0x24);
-        }
-        self.imm32(disp);
+        self.memory(field as u8, base, disp);
     }
 
     pub(crate) fn store_rbp_slot(&mut self, offset: i32, src: Reg) {
-        self.rex_w(src, Reg::Rbp);
-        self.byte(0x89);
-        self.byte(0x85 | (((src as u8) & 7) << 3));
-        self.text.extend_from_slice(&(-offset).to_le_bytes());
+        self.memory_word(0x89, src, Reg::Rbp, -offset);
     }
 
     pub(crate) fn push_reg(&mut self, reg: Reg) {
@@ -1352,9 +1321,29 @@ impl Assembler {
         self.imm32(0);
         self.relocs.push(Reloc {
             pos,
-            kind: RelocKind::Rel32,
             target: RelocTarget::Text(label),
         });
+    }
+
+    /// A jump by its opcode to a place at most 127 bytes ahead, which
+    /// `land_short_jump` names. What is skipped must not matter to the search
+    /// for roots in `root_lifetimes.rs`, which does not learn of it.
+    pub(crate) fn short_jump(&mut self, opcode: u8) -> usize {
+        self.bytes(&[opcode, 0]);
+        self.text.len()
+    }
+
+    pub(crate) fn land_short_jump(&mut self, from: usize) {
+        self.text[from - 1] = i8::try_from(self.text.len() - from).expect("a short jump") as u8;
+        self.last_bound = self.text.len();
+    }
+
+    /// `cmp qword [base + disp], value`
+    pub(crate) fn cmp_mem_imm8(&mut self, base: Reg, disp: i32, value: i8) {
+        self.rex_w(Reg::Rax, base);
+        self.byte(0x83);
+        self.memory(7, base, disp);
+        self.byte(value as u8);
     }
 
     pub(crate) fn jmp_label(&mut self, label: TextLabel) {
@@ -1368,7 +1357,6 @@ impl Assembler {
         self.imm32(0);
         self.relocs.push(Reloc {
             pos,
-            kind: RelocKind::Rel32,
             target: RelocTarget::Text(label),
         });
     }
@@ -1380,7 +1368,6 @@ impl Assembler {
         self.imm32(0);
         self.relocs.push(Reloc {
             pos,
-            kind: RelocKind::Rel32,
             target: RelocTarget::Text(label),
         });
     }
@@ -1389,18 +1376,13 @@ impl Assembler {
     pub(crate) fn relocate_call(&mut self, pos: usize, label: TextLabel) {
         self.relocs.push(Reloc {
             pos,
-            kind: RelocKind::Rel32,
             target: RelocTarget::Text(label),
         });
     }
 
     /// `call qword ptr [rip+disp32]` (`FF 15 <disp32>`) through an
     /// import's IAT slot -- the idiomatic Win64 way to call a DLL
-    /// import. The patch arithmetic is identical to a normal
-    /// `Rel32`/`call rel32` (`target - (pos_after_instruction)`), only
-    /// the target resolves against the IAT instead of a `Text`/`Data`
-    /// label, so this reuses `RelocKind::Rel32` with a
-    /// `RelocTarget::Import` target.
+    /// import.
     pub(crate) fn call_import(&mut self, symbol: ImportSymbol) {
         self.flow.note(self.text.len(), Event::Stop);
         self.bytes(&[0xff, 0x15]);
@@ -1408,7 +1390,6 @@ impl Assembler {
         self.imm32(0);
         self.relocs.push(Reloc {
             pos,
-            kind: RelocKind::Rel32,
             target: RelocTarget::Import(symbol),
         });
     }
@@ -1429,7 +1410,6 @@ impl Assembler {
         self.imm32(0);
         self.relocs.push(Reloc {
             pos,
-            kind: RelocKind::Rel32,
             target: RelocTarget::Foreign(index as u32),
         });
     }

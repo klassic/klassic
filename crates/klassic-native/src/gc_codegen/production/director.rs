@@ -31,7 +31,7 @@ pub(super) const TOTAL_ALLOCATION_EWMA: usize = offset_of!(Runtime, allocation_r
 pub(super) fn start_allocation_sample<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     if g.allocation_rate_limit != 0 {
         pace::monotonic_ns(a);
-        a.store_ptr_disp32(R::V3, d(ALLOCATION_SAMPLE_NS), R::V0);
+        a.store_ptr(R::V3, d(ALLOCATION_SAMPLE_NS), R::V0);
     }
 }
 
@@ -47,17 +47,17 @@ pub(super) fn sample_allocation<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let wide_delta = a.create_text_label();
     let divide = a.create_text_label();
     pace::monotonic_ns(a);
-    a.load_ptr_disp32(R::V1, R::V3, d(ALLOCATION_SAMPLE_NS));
+    a.load_ptr(R::V1, R::V3, d(ALLOCATION_SAMPLE_NS));
     a.mov_reg_reg(R::V8, R::V0);
     a.sub_reg_reg(R::V8, R::V1);
     // Keep sub-millisecond samples for the next cycle.
     a.cmp_reg_imm32(R::V8, 1_000_000);
     a.jcc_label(C::Below, done);
-    a.store_ptr_disp32(R::V3, d(ALLOCATION_SAMPLE_NS), R::V0);
+    a.store_ptr(R::V3, d(ALLOCATION_SAMPLE_NS), R::V0);
     let total = super::RT_CTX + offset_of!(crate::gc_abi::MutatorContext, allocated_bytes);
-    a.load_ptr_disp32(R::V0, R::V3, d(total));
-    a.load_ptr_disp32(R::V1, R::V3, d(ALLOCATION_SAMPLE_BYTES));
-    a.store_ptr_disp32(R::V3, d(ALLOCATION_SAMPLE_BYTES), R::V0);
+    a.load_ptr(R::V0, R::V3, d(total));
+    a.load_ptr(R::V1, R::V3, d(ALLOCATION_SAMPLE_BYTES));
+    a.store_ptr(R::V3, d(ALLOCATION_SAMPLE_BYTES), R::V0);
     a.sub_reg_reg(R::V0, R::V1);
     a.mov_reg_reg(R::V9, R::V0);
     a.mov_imm64(R::V1, 1_000_000);
@@ -97,7 +97,7 @@ pub(super) fn check_assumption<E: PortableAsm>(a: &mut E, limit: u64, field: usi
     a.mov_imm64(R::V1, limit);
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::AboveOrEqual, within);
-    a.store_ptr_disp32(R::V3, d(field), R::V0);
+    a.store_ptr(R::V3, d(field), R::V0);
     super::copy::bump(a, ASSUMPTION_VIOLATIONS, R::V1);
     a.bind_text_label(within);
 }
@@ -109,40 +109,40 @@ pub(super) fn maybe_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
     let g = &l.geo;
     let done = a.create_text_label();
     for flag in [RT_PHASE_OPEN, RT_RC_STAGE, super::pins::YOUNG_SCOPES] {
-        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.load_ptr(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, done);
     }
     threads::COPY_TOP.load(a, R::V0);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, done);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+    a.load_ptr(R::V0, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     // Preserve the normal allocation interval for Old marking and
     // reclaiming extents when the frontier has less than a semispace
     // of promotion headroom.
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr(R::V0, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     if g.soft_max != 0 {
         update_soft_target(a, g);
     }
     a.cmp_reg_u64(R::V0, g.old_capacity - g.young_semi_bytes);
     a.jcc_label(C::AboveOrEqual, done);
-    a.load_ptr_disp32(R::V6, R::V3, d(CYCLE_NS));
+    a.load_ptr(R::V6, R::V3, d(CYCLE_NS));
     a.test_reg_reg(R::V6, R::V6);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V7, R::V3, d(ALLOCATION_BYTES_PER_MS));
+    a.load_ptr(R::V7, R::V3, d(ALLOCATION_BYTES_PER_MS));
     a.test_reg_reg(R::V7, R::V7);
     a.jcc_label(C::Equal, done);
 
     super::copy::load_copy_low(a, R::V8);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_NEXT_PAGE));
+    a.load_ptr(R::V1, R::V3, d(RT_NEXT_PAGE));
     a.sub_reg_reg(R::V8, R::V1);
     a.test_reg_reg(R::V8, R::V8);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
+    a.load_ptr(R::V0, R::V3, d(RT_SPACE_BASE));
     a.sub_reg_reg(R::V1, R::V0);
     // Keep an allocation interval for Old reclamation. An explicit
     // soft max can start Young sooner after at least half a semispace
@@ -160,7 +160,7 @@ pub(super) fn maybe_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
     if g.soft_max != 0 {
         let remaining = a.create_text_label();
         let positive = a.create_text_label();
-        a.load_ptr_disp32(R::V1, R::V3, d(YOUNG_SOFT_TARGET));
+        a.load_ptr(R::V1, R::V3, d(YOUNG_SOFT_TARGET));
         a.add_reg_reg(R::V0, R::V1);
         a.cmp_reg_u64(R::V0, g.young_semi_bytes);
         a.jcc_label(C::AboveOrEqual, positive);
@@ -193,7 +193,7 @@ pub(super) fn maybe_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
     a.jmp_label(pending);
     a.bind_text_label(ready);
     a.pop_reg(R::V8);
-    a.store_ptr_disp32(R::V3, d(EARLY_FREE_BYTES), R::V8);
+    a.store_ptr(R::V3, d(EARLY_FREE_BYTES), R::V8);
     super::copy::bump(a, EARLY_COLLECTIONS, R::V0);
     a.call_label(l.collect);
     a.jmp_label(done);
@@ -220,15 +220,15 @@ pub(super) fn update_soft_target<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.bind_text_label(floor);
     a.mov_imm64(R::V1, min);
     a.bind_text_label(save);
-    a.store_ptr_disp32(R::V3, d(YOUNG_SOFT_TARGET), R::V1);
+    a.store_ptr(R::V3, d(YOUNG_SOFT_TARGET), R::V1);
 }
 
 /// At a Young flip before the allocation frontier is reset.
 pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     pace::monotonic_ns(a);
-    a.load_ptr_disp32(R::V1, R::V3, d(STARTED));
-    a.store_ptr_disp32(R::V3, d(STARTED), R::V0);
+    a.load_ptr(R::V1, R::V3, d(STARTED));
+    a.store_ptr(R::V3, d(STARTED), R::V0);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, done);
     a.sub_reg_reg(R::V0, R::V1);
@@ -239,8 +239,8 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     // pages bound from the mutator frontier, including stranded TLAB
     // tails. Worker survivors are charged against remaining space by
     // copy_low and therefore excluded from the allocation rate.
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_BASE));
+    a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
+    a.load_ptr(R::V1, R::V3, d(RT_SPACE_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     a.shl_reg_imm8(R::V0, crate::gc_abi::HEAP_PAGE_SHIFT);
     a.mov_imm64(R::V1, 1_000_000);
@@ -255,10 +255,10 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 /// lock. Old-only work must not contribute to the Young duration.
 pub(super) fn close<E: PortableAsm>(a: &mut E) {
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::OLD_ONLY));
+    a.load_ptr(R::V0, R::V3, d(super::sparse_old::OLD_ONLY));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, done);
-    a.load_ptr_disp32(R::V8, R::V3, d(STARTED));
+    a.load_ptr(R::V8, R::V3, d(STARTED));
     a.test_reg_reg(R::V8, R::V8);
     a.jcc_label(C::Equal, done);
     pace::monotonic_ns(a);
@@ -270,7 +270,7 @@ pub(super) fn close<E: PortableAsm>(a: &mut E) {
 /// Incorporate V0 at 1/4 weight. Seed the first sample at full weight.
 fn ewma<E: PortableAsm>(a: &mut E, field: usize) {
     let save = a.create_text_label();
-    a.load_ptr_disp32(R::V1, R::V3, d(field));
+    a.load_ptr(R::V1, R::V3, d(field));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, save);
     a.mov_reg_reg(R::V2, R::V1);
@@ -279,5 +279,5 @@ fn ewma<E: PortableAsm>(a: &mut E, field: usize) {
     a.add_reg_reg(R::V0, R::V1);
     a.shr_reg_imm8(R::V0, 2);
     a.bind_text_label(save);
-    a.store_ptr_disp32(R::V3, d(field), R::V0);
+    a.store_ptr(R::V3, d(field), R::V0);
 }

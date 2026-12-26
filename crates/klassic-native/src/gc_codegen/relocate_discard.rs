@@ -267,7 +267,7 @@ pub(crate) fn emit_relocate_discard<A: PortableAsm>(a: &mut A) {
     b.a.load_rbp_slot(R::V1, PREV);
     b.a.mov_imm64(R::V2, 0);
     b.a.bind_text_label(clear);
-    b.a.store_ptr_disp32(R::V7, 0, R::V2);
+    b.a.store_ptr(R::V7, 0, R::V2);
     b.a.add_reg_imm32(R::V7, 8);
     b.a.sub_reg_imm8(R::V1, 8);
     b.a.test_reg_reg(R::V1, R::V1);

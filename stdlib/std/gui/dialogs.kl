@@ -343,6 +343,89 @@ def datePicker(parent: Widget, date: String = "", onChange: (String) => Unit = g
   guiMake(id)
 }
 
+// ---- times
+
+// Hours and minutes of what the user may mean by "9:30", "930" or "9"; or "".
+private def guiReadTime(text: String): String = {
+  val parts = split(text, ":")
+  val digits = join(parts, "")
+  if(digits == "" || !String#isInt(digits) || contains(digits, "-") || contains(digits, "+") || size(parts) > 2 || length(digits) > 4) "" else {
+    val behind = if(size(parts) == 2) length(tail(parts).head()) else if(length(digits) > 2) 2 else 0
+    val hour = substring(digits, 0, length(digits) - behind)
+    val minute = substring(digits, length(digits) - behind, length(digits))
+    if(hour == "" || length(hour) > 2 || behind > 2) "" else {
+      val h = String#parseInt(hour)
+      val m = if(minute == "") 0 else String#parseInt(minute)
+      if(h > 23 || m > 59) "" else guiTwo(h) + ":" + guiTwo(m)
+    }
+  }
+}
+
+private def guiCheckTime(time: String): String = if(time == "" || guiReadTime(time) == time) time else __fail("gui: a time is written \"09:30\", not \"#{time}\"")
+
+private def guiTimeSoFar(text: String): Boolean = {
+  mutable good = true
+  foreach(letter in text) {
+    if(!(letter >= "0" && letter <= "9") && letter != ":") {
+      good = false
+    }
+  }
+  good
+}
+
+// A field for a time of the day, with a list of times that are `minutes` apart. The
+// user can also write any other one. `onChange` gets it as "09:30", or "" for no
+// time.
+def timePicker(parent: Widget, time: String = "", onChange: (String) => Unit = guiIgnoreText, minutes: Int = 30): Widget = {
+  if(minutes < 1) {
+    __fail("gui: the times of a time picker are at least 1 minute apart")
+  }
+  val times: Array<String> = Array#empty()
+  mutable at = 0
+  while(at < 24 * 60) {
+    times.push(guiTwo(at / 60) + ":" + guiTwo(at % 60))
+    at += minutes
+  }
+  val field = comboBox(parent, Array#toList(times), guiCheckTime(time))
+  val id = field.id
+  // Its time, which is not what is written there until that is one.
+  guiTexts[id][tPath] = time
+  guiInts[id][pLeastWide] = 110
+  guiInts[id][pGrow] = 0
+  setLimit(field, 5)
+  setAllowed(field, guiTimeSoFar)
+  val note = (now: String) => if(now != guiTexts[id][tPath]) {
+    guiTexts[id][tPath] = now
+    onChange(now)
+  }
+  onEdit(field, (text) => if(text == "" || length(text) == 5 && guiReadTime(text) == text) note(text))
+  onFocus(field, (has) => if(!has) {
+    val written = backendText(id)
+    val now = guiReadTime(written)
+    if(now != "" || written == "") {
+      note(now)
+    }
+    if(written != guiTexts[id][tPath]) {
+      setText(field, guiTexts[id][tPath])
+    }
+  })
+  field
+}
+
+private def guiTimeOf(picker: Widget): Int = guiCheckKind(picker, guiTextFieldKind, "a time picker")
+
+def time(picker: Widget): String = {
+  val id = guiTimeOf(picker)
+  val written = backendText(id)
+  if(guiReadTime(written) == written) written else guiTexts[id][tPath]
+}
+
+def setTime(picker: Widget, time: String): Unit = {
+  val id = guiTimeOf(picker)
+  guiTexts[id][tPath] = guiCheckTime(time)
+  setText(picker, time)
+}
+
 private def guiDateOf(picker: Widget): Int = {
   val id = guiCheckKind(picker, guiButtonKind, "a date picker")
   if(guiInts[id][pStyle] != guiFieldStyle) {
@@ -362,4 +445,6 @@ def setDate(picker: Widget, date: String): Unit = {
 extension (this: Widget) {
   def date(): String = date(this)
   def setDate(date: String): Unit = setDate(this, date)
+  def time(): String = time(this)
+  def setTime(time: String): Unit = setTime(this, time)
 }

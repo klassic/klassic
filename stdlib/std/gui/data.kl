@@ -671,6 +671,59 @@ def setEditable(table: Widget, onEdit: (Int, Int, String) => Unit): Unit = {
   backendColumns(id)
 }
 
+// The texts that a cell can be changed to, for a column of a table.
+record GuiOptions { table: Int; column: Int; texts: List<String> }
+private val guiOptions: Array<GuiOptions> = Array#empty()
+// The menu of the last cell that offered them, or -1.
+private mutable guiCellMenu = -1
+
+private def guiOptionsOf(table: Int, column: Int): Int = {
+  mutable at = 0
+  while(at < guiOptions.size() && (guiOptions[at].table != table || guiOptions[at].column != column)) {
+    at += 1
+  }
+  if(at < guiOptions.size()) at else -1
+}
+
+// Let the user change the cells of a column to one of `choices` only, from a menu
+// that opens where another cell has a field. With an empty list any text can be
+// written again. The table has to be editable: see `setEditable`.
+def setColumnChoices(table: Widget, column: Int, choices: List<String>): Unit = {
+  val id = guiTableOf(table)
+  if(column < 0 || column >= guiHeads[id].size()) {
+    __fail("gui: the table has no column #{column}")
+  }
+  val at = guiOptionsOf(id, column)
+  if(at >= 0) {
+    guiOptions[at] = guiOptions[guiOptions.size() - 1]
+    guiOptions.pop()
+  }
+  if(!isEmpty(choices)) {
+    guiOptions.push(#GuiOptions(id, column, choices))
+  }
+  backendColumns(id)
+}
+
+// Offer what a cell can be changed to; false if any text can be written.
+private def guiOfferChoices(id: Int, line: Int, column: Int): Boolean = {
+  val at = guiOptionsOf(id, column)
+  if(at >= 0) {
+    if(guiCellMenu >= 0 && guiAlive(guiCellMenu)) {
+      remove(#Widget(guiCellMenu))
+    }
+    val menu = guiAdd(guiMenuKind, id)
+    guiCellMenu = menu
+    guiInts[menu][pFlag] = 2
+    backendMenu(menu)
+    val now = guiCell(id, line, column)
+    foreach(choice in guiOptions[at].texts) {
+      menuCheck(#Widget(menu), choice, choice == now, (on) => guiEdited(id, line, column, choice))
+    }
+    backendOpenMenu(menu, id, line, column)
+  }
+  at >= 0
+}
+
 // The cells the user has changed and whose handlers have not run: the table, the
 // row and the column.
 private val guiEditedCells: Array<(Int, Int, Int)> = Array#empty()

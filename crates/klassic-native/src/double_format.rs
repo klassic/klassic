@@ -169,10 +169,10 @@ struct F<'a, E: PortableAsm> {
 
 impl<E: PortableAsm> F<'_, E> {
     fn ld(&mut self, r: R, var: i32) {
-        self.a.load_ptr_disp32(r, R::V6, var);
+        self.a.load_ptr(r, R::V6, var);
     }
     fn st(&mut self, var: i32, r: R) {
-        self.a.store_ptr_disp32(R::V6, var, r);
+        self.a.store_ptr(R::V6, var, r);
     }
     fn set(&mut self, var: i32, value: u64) {
         self.a.mov_imm64(R::V0, value);
@@ -578,9 +578,9 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     f.a.shl_reg_imm8(R::V0, 4);
     f.ld(R::V1, TBL);
     f.a.add_reg_reg(R::V0, R::V1);
-    f.a.load_ptr_disp32(R::V1, R::V0, 0);
+    f.a.load_ptr(R::V1, R::V0, 0);
     f.st(MUL_LO, R::V1);
-    f.a.load_ptr_disp32(R::V1, R::V0, 8);
+    f.a.load_ptr(R::V1, R::V0, 8);
     f.st(MUL_HI, R::V1);
     // vr, vp, vm
     f.ld(R::V0, M2);
@@ -711,7 +711,7 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     f.st(NDIG, R::V0);
     f.a.shl_reg_imm8(R::V0, 3);
     f.a.add_reg_reg(R::V0, R::V6);
-    f.a.load_ptr_disp32(R::V1, R::V0, DIG);
+    f.a.load_ptr(R::V1, R::V0, DIG);
     f.a.add_reg_imm32(R::V1, b'0' as i32);
     f.a.call_label(f.put_byte);
     f.a.jmp_label(digit_loop);
@@ -763,7 +763,7 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     f.a.mov_reg_reg(R::V7, R::V9);
     f.a.shl_reg_imm8(R::V7, 3);
     f.a.add_reg_reg(R::V7, R::V6);
-    f.a.store_ptr_disp32(R::V7, DIG, R::V2);
+    f.a.store_ptr(R::V7, DIG, R::V2);
     f.a.add_reg_imm32(R::V9, 1);
     f.a.test_reg_reg(R::V0, R::V0);
     f.a.jcc_label(C::NotEqual, more);
@@ -786,7 +786,7 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     f.st(NDIG, R::V9);
     f.a.shl_reg_imm8(R::V9, 3);
     f.a.add_reg_reg(R::V9, R::V6);
-    f.a.load_ptr_disp32(R::V1, R::V9, DIG);
+    f.a.load_ptr(R::V1, R::V9, DIG);
     f.a.add_reg_imm32(R::V1, b'0' as i32);
     f.a.call_label(f.put_byte);
     f.a.jmp_label(emit_digit);

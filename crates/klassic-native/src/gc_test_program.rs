@@ -44,7 +44,13 @@ impl X64Runtime {
 
     pub(super) fn emit_gc_store_pointer_call(&mut self) {
         let fast = self.store_fast();
+        let routine = self.asm.create_text_label();
+        let behind = self.asm.create_text_label();
+        self.asm.call_label(routine);
+        self.asm.jmp_label(behind);
+        self.asm.bind_text_label(routine);
         self.asm.emit_field_store_fast(&fast);
+        self.asm.bind_text_label(behind);
     }
 
     pub(super) fn emit_mutator_poll(&mut self) {

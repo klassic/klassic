@@ -124,6 +124,7 @@ inch; they grow with the density of the screen.
 | `slider(parent, low, high, value, onChange)` | a whole number on a line |
 | `numberBox(parent, low, high, value, onChange)` | a whole number to type or step |
 | `datePicker(parent, date, onChange)` | a day, written `"2026-12-31"`, with a calendar |
+| `timePicker(parent, time, onChange, minutes)` | a time, written `"09:30"`, with a list of times that many minutes apart |
 | `colorPicker(parent, color, onChange)` | a color, written `"#2563EB"`, with a panel to pick another |
 | `progressBar(parent, value)` | how far something is, 0 to 100 |
 | `separator(parent)` | a line |
@@ -138,10 +139,10 @@ Reading and changing them:
 | `value`, `setValue` | sliders, number boxes, progress bars |
 | `isChecked`, `setChecked` | check boxes, switches, menu items with a mark, buttons that stay pressed |
 | `selected`, `select`, `setItems` | lists, drop-downs, radio groups, tabs, tables, trees: a place counted from 0, or -1 |
-| `date`, `setDate` | date pickers |
+| `date`, `setDate`, `time`, `setTime` | date pickers and time pickers |
 | `pickedColor`, `setPickedColor` | color pickers; `""` is no color |
 | `setEnabled`, `setVisible`, `focus`, `remove` | every widget |
-| `setPlaceholder`, `setReadOnly`, `onEnter` | fields |
+| `setPlaceholder`, `setReadOnly`, `setLimit`, `setAllowed`, `onEnter` | fields |
 | `selection`, `setSelection`, `selectAll`, `insertText`, `undo`, `redo` | fields: what is marked, and changes |
 | `appendText` | text areas: words at the end, as for a log |
 | `setBusy` | a progress bar for work of unknown length |
@@ -158,6 +159,16 @@ password cannot be taken back.
 `appendText(area, words)` adds to the end of a text area without a handler hearing
 of it. The end stays in view if it was, while a user who has scrolled up to read
 stays there.
+
+`setLimit(field, 20)` lets the user write 20 characters at most, and
+`setAllowed(field, allowed)` only texts that a function answers true for; after
+any other change the field shows what it did before. The function also gets the
+texts on the way to a finished one, such as `""` and `"-"` for a number:
+
+```klassic,norun
+val amount = textField(form)
+setAllowed(amount, (text) => text.matches("-?[0-9]*"))
+```
 
 `setError(field, reason)` marks a field as wrong, with the reason as its
 tooltip, until it is called with `""`:
@@ -225,7 +236,9 @@ onActivate(people, (row) => println("open #{row}"))
 - A press on a title sorts by that column, which `setSortable(table, false)`
   turns off; `sortRows(table, column, ascending)` does it from the program. A column
   of numbers is sorted as numbers.
-- `setEditable(table, (row, column, text) => ...)` lets the user change cells.
+- `setEditable(table, (row, column, text) => ...)` lets the user change cells,
+  after a double click or F2. `setColumnChoices(table, column, ["open", "done"])`
+  offers a menu of texts for the cells of one column instead of a field.
 - `setMultiSelect` allows several rows, which `selectedRows` lists.
 - `onActivate` hears of a double click and of Enter, on lists and trees too.
 - `setRowIcon(table, row, icon, color, column)` puts an icon before the text of a
@@ -280,7 +293,9 @@ shortcut(win, "Ctrl+F", () => focus(search))
 
 `Ctrl` is the Command key on macOS, where the bar at the top of the screen holds
 the menus, with those that every program has. Copy, cut, paste and undo work in
-fields without being asked for. Tab goes from widget to widget, Enter presses the
+fields without being asked for. On Windows and Linux, Alt and the underlined
+letter open a menu; the letters are chosen for you, and a title that ends with
+one, as `"ファイル (F)"`, gets that one. Tab goes from widget to widget, Enter presses the
 `primary` button and Escape closes a dialog.
 
 ## Dialogs

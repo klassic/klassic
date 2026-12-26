@@ -63,14 +63,14 @@ pub(super) const OBJECTS: usize = offset_of!(Runtime, old_boundary_objects);
 /// At the Old mark start, with mutators stopped and the lock held.
 /// Clobbers V0 and V1.
 pub(super) fn start<E: PortableAsm>(a: &mut E) {
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
-    a.store_ptr_disp32(R::V3, d(PAGE), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
-    a.store_ptr_disp32(R::V3, d(END), R::V0);
+    a.load_ptr(R::V0, R::V3, d(RT_SPACE_BASE));
+    a.store_ptr(R::V3, d(PAGE), R::V0);
+    a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
+    a.store_ptr(R::V3, d(END), R::V0);
     load_copy_low(a, R::V0);
-    a.store_ptr_disp32(R::V3, d(LOW), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_END));
-    a.store_ptr_disp32(R::V3, d(SPACE_END), R::V0);
+    a.store_ptr(R::V3, d(LOW), R::V0);
+    a.load_ptr(R::V0, R::V3, d(RT_SPACE_END));
+    a.store_ptr(R::V3, d(SPACE_END), R::V0);
     for field in [OFFSET, FIELD, COUNT] {
         store_rt_imm(a, field, 0);
     }
@@ -81,10 +81,10 @@ pub(super) fn start<E: PortableAsm>(a: &mut E) {
 /// Clobbers V0.
 pub(super) fn if_pending<E: PortableAsm>(a: &mut E, pending: E::TextLabel) {
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+    a.load_ptr(R::V0, R::V3, d(RT_MARK_ACTIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V0, R::V3, d(PENDING));
+    a.load_ptr(R::V0, R::V3, d(PENDING));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, pending);
     a.bind_text_label(done);
@@ -109,7 +109,7 @@ pub(super) fn step<E: PortableAsm>(
     a.jmp_label(done);
     a.bind_text_label(walk);
     a.mov_imm64(R::V0, budget);
-    a.store_ptr_disp32(R::V3, d(RT_BUDGET), R::V0);
+    a.store_ptr(R::V3, d(RT_BUDGET), R::V0);
     a.call_label(w.old_boundary);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, unfinished);
@@ -162,41 +162,41 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, w: &WorkerLabels
     let complete = a.create_text_label();
     let paused = a.create_text_label();
     a.bind_text_label(w.old_boundary);
-    a.load_ptr_disp32(R::V0, R::V3, d(PENDING));
+    a.load_ptr(R::V0, R::V3, d(PENDING));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, complete);
-    a.load_ptr_disp32(R::V7, R::V3, d(FIELD));
-    a.load_ptr_disp32(R::V6, R::V3, d(COUNT));
+    a.load_ptr(R::V7, R::V3, d(FIELD));
+    a.load_ptr(R::V6, R::V3, d(COUNT));
     a.cmp_reg_reg(R::V7, R::V6);
     a.jcc_label(C::Below, field_loop);
 
     // The next object of the current page, below its published top. Every
     // header below the top was written before the top was released.
     a.bind_text_label(object);
-    a.load_ptr_disp32(R::V1, R::V3, d(OFFSET));
+    a.load_ptr(R::V1, R::V3, d(OFFSET));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, enter_page);
-    a.load_ptr_disp32(R::V0, R::V3, d(PAGE));
+    a.load_ptr(R::V0, R::V3, d(PAGE));
     page_ptr(a, R::V8, R::V0, R::V2);
     a.add_reg_imm32(R::V8, d(offset_of!(AllocationPage, allocated_top)));
     a.atomic_load_acquire(R::V2, R::V8);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::AboveOrEqual, next_page);
     spend(a, paused);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V1);
-    a.load_ptr_disp32(R::V0, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
+    a.load_ptr(R::V0, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
     // After a flip an evacuated source keeps its payload but its
     // descriptor word forwards: read the descriptor from the copy, which
     // cannot move again before the walk completes.
     let plain = a.create_text_label();
     unless_forwarded(a, R::V0, R::V9, plain);
     a.shr_reg_imm8(R::V0, 16);
-    a.load_ptr_disp32(R::V9, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V9, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V0, R::V9);
-    a.load_ptr_disp32(R::V0, R::V0, DESCRIPTOR);
+    a.load_ptr(R::V0, R::V0, DESCRIPTOR);
     a.bind_text_label(plain);
-    a.load_ptr_disp32(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    a.load_ptr(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
     a.shr_reg_imm8(R::V6, 3);
     a.mov_imm64(R::V7, 0);
     // Reference-bearing descriptors: 2 and 4 (skip the list's length word).
@@ -206,22 +206,22 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, w: &WorkerLabels
     a.jcc_label(C::NotEqual, object_done);
     a.mov_imm64(R::V7, 1);
     a.bind_text_label(fields);
-    a.store_ptr_disp32(R::V3, d(COUNT), R::V6);
-    a.store_ptr_disp32(R::V3, d(FIELD), R::V7);
+    a.store_ptr(R::V3, d(COUNT), R::V6);
+    a.store_ptr(R::V3, d(FIELD), R::V7);
     bump(a, OBJECTS, R::V0);
 
     a.bind_text_label(field_loop);
-    a.load_ptr_disp32(R::V7, R::V3, d(FIELD));
-    a.load_ptr_disp32(R::V6, R::V3, d(COUNT));
+    a.load_ptr(R::V7, R::V3, d(FIELD));
+    a.load_ptr(R::V6, R::V3, d(COUNT));
     a.cmp_reg_reg(R::V7, R::V6);
     a.jcc_label(C::AboveOrEqual, object_done);
     spend_field_block(a, paused);
     a.shl_reg_imm8(R::V7, 3);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(OFFSET));
+    a.load_ptr(R::V1, R::V3, d(OFFSET));
     a.add_reg_reg(R::V7, R::V1);
-    a.load_ptr_disp32(R::V0, R::V7, HEADER);
+    a.load_ptr(R::V0, R::V7, HEADER);
     field_offset(a, g, R::V0, R::V2, next_field);
     // Only Old referents are boundary roots of the Old lane.
     super::scan::page_generation(a, g, R::V2, R::V0);
@@ -229,46 +229,46 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, w: &WorkerLabels
     a.jcc_label(C::Equal, next_field);
     a.call_label(w.mark_ref);
     a.bind_text_label(next_field);
-    a.load_ptr_disp32(R::V7, R::V3, d(FIELD));
+    a.load_ptr(R::V7, R::V3, d(FIELD));
     a.add_reg_imm32(R::V7, 1);
-    a.store_ptr_disp32(R::V3, d(FIELD), R::V7);
+    a.store_ptr(R::V3, d(FIELD), R::V7);
     a.jmp_label(field_loop);
 
     a.bind_text_label(object_done);
     store_rt_imm(a, FIELD, 0);
     store_rt_imm(a, COUNT, 0);
-    a.load_ptr_disp32(R::V1, R::V3, d(OFFSET));
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(OFFSET));
+    a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V1);
-    a.load_ptr_disp32(R::V0, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    a.load_ptr(R::V0, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
     footprint(a, R::V6, R::V0);
     a.add_reg_reg(R::V1, R::V6);
-    a.store_ptr_disp32(R::V3, d(OFFSET), R::V1);
+    a.store_ptr(R::V3, d(OFFSET), R::V1);
     a.jmp_label(object);
 
     a.bind_text_label(next_page);
-    a.load_ptr_disp32(R::V0, R::V3, d(PAGE));
+    a.load_ptr(R::V0, R::V3, d(PAGE));
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(PAGE), R::V0);
+    a.store_ptr(R::V3, d(PAGE), R::V0);
     // Pages bound after the start hold only objects born black.
     a.bind_text_label(enter_page);
-    a.load_ptr_disp32(R::V0, R::V3, d(PAGE));
-    a.load_ptr_disp32(R::V1, R::V3, d(END));
+    a.load_ptr(R::V0, R::V3, d(PAGE));
+    a.load_ptr(R::V1, R::V3, d(END));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, in_range);
-    a.load_ptr_disp32(R::V1, R::V3, d(LOW));
+    a.load_ptr(R::V1, R::V3, d(LOW));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, chain_b);
     a.mov_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V3, d(PAGE), R::V0);
+    a.store_ptr(R::V3, d(PAGE), R::V0);
     a.bind_text_label(chain_b);
-    a.load_ptr_disp32(R::V1, R::V3, d(SPACE_END));
+    a.load_ptr(R::V1, R::V3, d(SPACE_END));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, complete);
     a.bind_text_label(in_range);
     page_ptr(a, R::V8, R::V0, R::V2);
-    a.load_ptr_disp32(R::V1, R::V8, d(offset_of!(AllocationPage, start)));
-    a.store_ptr_disp32(R::V3, d(OFFSET), R::V1);
+    a.load_ptr(R::V1, R::V8, d(offset_of!(AllocationPage, start)));
+    a.store_ptr(R::V3, d(OFFSET), R::V1);
     a.jmp_label(object);
 
     a.bind_text_label(complete);

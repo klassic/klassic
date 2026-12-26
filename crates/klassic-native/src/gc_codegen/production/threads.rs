@@ -157,7 +157,7 @@ impl Word {
         if let Some(tls) = self.tls {
             a.load_mutator_word(dst, R::V3, d(self.runtime), d(tls));
         } else {
-            a.load_ptr_disp32(dst, R::V3, d(self.runtime));
+            a.load_ptr(dst, R::V3, d(self.runtime));
         }
     }
 
@@ -165,7 +165,7 @@ impl Word {
         if let Some(tls) = self.tls {
             a.store_mutator_word(R::V3, d(self.runtime), d(tls), src);
         } else {
-            a.store_ptr_disp32(R::V3, d(self.runtime), src);
+            a.store_ptr(R::V3, d(self.runtime), src);
         }
     }
 }
@@ -221,22 +221,22 @@ pub(super) fn tlab_context<E: PortableAsm>(a: &mut E) {
 /// mutators are stopped and no relocation is open.
 pub(super) fn young_mutator_footprint<E: PortableAsm>(a: &mut E) {
     let add_page = |a: &mut E| {
-        a.load_ptr_disp32(R::V7, R::V6, d(offset_of!(AllocationPage, allocated_top)));
-        a.load_ptr_disp32(R::V8, R::V6, d(offset_of!(AllocationPage, start)));
+        a.load_ptr(R::V7, R::V6, d(offset_of!(AllocationPage, allocated_top)));
+        a.load_ptr(R::V8, R::V6, d(offset_of!(AllocationPage, start)));
         a.sub_reg_reg(R::V7, R::V8);
         a.add_reg_reg(R::V0, R::V7);
     };
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_MUTATOR_CLOSED_BYTES));
+    a.load_ptr(R::V0, R::V3, d(super::RT_YOUNG_MUTATOR_CLOSED_BYTES));
     if a.mutator_uses_tls() {
         let each = a.create_text_label();
         let next = a.create_text_label();
         super::lea_rt(a, R::V1, RT_THREADS);
-        a.load_ptr_disp32(R::V2, R::V3, d(RT_THREAD_HIGH));
+        a.load_ptr(R::V2, R::V3, d(RT_THREAD_HIGH));
         a.bind_text_label(each);
         a.test_reg_reg(R::V2, R::V2);
         a.jcc_label(C::Equal, done);
-        a.load_ptr_disp32(R::V6, R::V1, TH_PAGE);
+        a.load_ptr(R::V6, R::V1, TH_PAGE);
         a.test_reg_reg(R::V6, R::V6);
         a.jcc_label(C::Equal, next);
         add_page(a);
@@ -263,11 +263,11 @@ pub(super) fn close_all_tlabs<E: PortableAsm>(a: &mut E, l: &super::Labels<E::Te
     let next = a.create_text_label();
     let done = a.create_text_label();
     super::lea_rt(a, R::V0, RT_THREADS);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_THREAD_HIGH));
+    a.load_ptr(R::V1, R::V3, d(RT_THREAD_HIGH));
     a.bind_text_label(each);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V6, R::V0, TH_PAGE);
+    a.load_ptr(R::V6, R::V0, TH_PAGE);
     a.test_reg_reg(R::V6, R::V6);
     a.jcc_label(C::Equal, next);
     a.push_reg(R::V0);
@@ -283,7 +283,7 @@ pub(super) fn close_all_tlabs<E: PortableAsm>(a: &mut E, l: &super::Labels<E::Te
     a.pop_reg(R::V1);
     a.pop_reg(R::V0);
     a.mov_imm64(R::V2, 0);
-    a.store_ptr_disp32(R::V0, TH_PAGE, R::V2);
+    a.store_ptr(R::V0, TH_PAGE, R::V2);
     a.bind_text_label(next);
     a.add_reg_imm32(R::V0, 1 << RECORD_SHIFT);
     a.sub_reg_imm8(R::V1, 1);
@@ -399,33 +399,33 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
 pub(super) fn init_main<E: PortableAsm>(a: &mut E) {
     a.mov_reg_reg(R::V1, R::V3);
     a.add_reg_imm32(R::V1, d(RT_THREADS));
-    a.store_ptr_disp32(R::V1, TH_SELF, R::V1);
+    a.store_ptr(R::V1, TH_SELF, R::V1);
     if a.mutator_uses_tls() {
         a.mov_imm64(R::V0, u64::from(ABI_VERSION));
-        a.store_ptr_disp32(
+        a.store_ptr(
             R::V1,
             d(TH_CONTEXT + offset_of!(MutatorContext, abi_version)),
             R::V0,
         );
-        a.store_ptr_disp32(
+        a.store_ptr(
             R::V1,
             d(TH_CONTEXT + offset_of!(MutatorContext, thread_id)),
             R::V1,
         );
     }
     a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V1, TH_STATE, R::V0);
-    a.store_ptr_disp32(R::V1, TH_RUNNING, R::V0);
-    a.store_ptr_disp32(R::V3, d(RT_THREAD_HIGH), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_CELLS));
-    a.store_ptr_disp32(R::V1, TH_CELLS, R::V0);
-    a.store_ptr_disp32(R::V1, TH_TOP, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_CELL_LIMIT));
-    a.store_ptr_disp32(R::V1, TH_LIMIT, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_HEAP_BASE));
-    a.store_ptr_disp32(R::V1, TH_HEAP_BASE, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(super::Runtime, page_metadata)));
-    a.store_ptr_disp32(R::V1, TH_PAGE_METADATA, R::V0);
+    a.store_ptr(R::V1, TH_STATE, R::V0);
+    a.store_ptr(R::V1, TH_RUNNING, R::V0);
+    a.store_ptr(R::V3, d(RT_THREAD_HIGH), R::V0);
+    a.load_ptr(R::V0, R::V3, d(RT_CELLS));
+    a.store_ptr(R::V1, TH_CELLS, R::V0);
+    a.store_ptr(R::V1, TH_TOP, R::V0);
+    a.load_ptr(R::V0, R::V3, d(RT_CELL_LIMIT));
+    a.store_ptr(R::V1, TH_LIMIT, R::V0);
+    a.load_ptr(R::V0, R::V3, d(super::RT_HEAP_BASE));
+    a.store_ptr(R::V1, TH_HEAP_BASE, R::V0);
+    a.load_ptr(R::V0, R::V3, d(offset_of!(super::Runtime, page_metadata)));
+    a.store_ptr(R::V1, TH_PAGE_METADATA, R::V0);
 }
 
 pub(super) fn stop<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
@@ -464,35 +464,35 @@ pub(super) fn snapshot<E: PortableAsm>(
     // The single-mutator backends keep the main thread's top in Runtime.
     if !a.mutator_uses_tls() {
         super::lea_rt(a, R::V0, RT_THREADS);
-        a.load_ptr_disp32(R::V1, R::V3, d(RT_CELL_TOP));
-        a.store_ptr_disp32(R::V0, TH_TOP, R::V1);
+        a.load_ptr(R::V1, R::V3, d(RT_CELL_TOP));
+        a.store_ptr(R::V0, TH_TOP, R::V1);
     }
     a.mov_reg_reg(R::V0, R::V3);
     a.add_reg_imm32(R::V0, d(RT_THREADS));
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_THREAD_HIGH));
+    a.load_ptr(R::V2, R::V3, d(RT_THREAD_HIGH));
     a.bind_text_label(records);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, done);
     a.mov_imm64(R::V1, 0);
     a.push_reg(R::V2);
-    a.load_ptr_disp32(R::V2, R::V0, TH_STATE);
+    a.load_ptr(R::V2, R::V0, TH_STATE);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, dead);
-    a.load_ptr_disp32(R::V1, R::V0, TH_TOP);
+    a.load_ptr(R::V1, R::V0, TH_TOP);
     a.bind_text_label(dead);
     a.pop_reg(R::V2);
-    a.store_ptr_disp32(R::V0, snap_field, R::V1);
+    a.store_ptr(R::V0, snap_field, R::V1);
     // Every snapshotted cell is unrecorded again (a dead record's top is
     // 0, so its watermark is below every cell).
     a.add_reg_imm32(R::V1, size_of::<RootCell>() as i32);
-    a.store_ptr_disp32(R::V0, TH_ROOT_WMARK, R::V1);
+    a.store_ptr(R::V0, TH_ROOT_WMARK, R::V1);
     a.add_reg_imm32(R::V0, 1 << RECORD_SHIFT);
     a.sub_reg_imm8(R::V2, 1);
     a.jmp_label(records);
     a.bind_text_label(done);
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(rec_field), R::V0);
-    a.store_ptr_disp32(R::V3, d(cell_field), R::V0);
+    a.store_ptr(R::V3, d(rec_field), R::V0);
+    a.store_ptr(R::V3, d(cell_field), R::V0);
     super::handles::snapshot(a, snap_field, rec_field, cell_field);
 }
 
@@ -511,31 +511,31 @@ pub(super) fn peek<E: PortableAsm>(
     let found = a.create_text_label();
     super::handles::peek(a, snap_field, rec_field, cell_field, found);
     a.bind_text_label(entry);
-    a.load_ptr_disp32(R::V0, R::V3, d(rec_field));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_THREAD_HIGH));
+    a.load_ptr(R::V0, R::V3, d(rec_field));
+    a.load_ptr(R::V1, R::V3, d(RT_THREAD_HIGH));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
     a.mov_reg_reg(R::V1, R::V0);
     a.shl_reg_imm8(R::V1, RECORD_SHIFT);
     a.add_reg_reg(R::V1, R::V3);
     a.add_reg_imm32(R::V1, d(RT_THREADS));
-    a.load_ptr_disp32(R::V2, R::V3, d(cell_field));
+    a.load_ptr(R::V2, R::V3, d(cell_field));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::NotEqual, have);
-    a.load_ptr_disp32(R::V2, R::V1, TH_CELLS);
+    a.load_ptr(R::V2, R::V1, TH_CELLS);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, next_record);
     a.add_reg_imm32(R::V2, size_of::<RootCell>() as i32);
     a.bind_text_label(have);
-    a.load_ptr_disp32(R::V0, R::V1, snap_field);
+    a.load_ptr(R::V0, R::V1, snap_field);
     a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::AboveOrEqual, found);
     a.bind_text_label(next_record);
-    a.load_ptr_disp32(R::V0, R::V3, d(rec_field));
+    a.load_ptr(R::V0, R::V3, d(rec_field));
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(rec_field), R::V0);
+    a.store_ptr(R::V3, d(rec_field), R::V0);
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(cell_field), R::V0);
+    a.store_ptr(R::V3, d(cell_field), R::V0);
     a.jmp_label(entry);
     a.bind_text_label(found);
 }
@@ -544,5 +544,5 @@ pub(super) fn peek<E: PortableAsm>(
 pub(super) fn advance<E: PortableAsm>(a: &mut E, cell_field: usize) {
     a.mov_reg_reg(R::V0, R::V2);
     a.add_reg_imm32(R::V0, size_of::<RootCell>() as i32);
-    a.store_ptr_disp32(R::V3, d(cell_field), R::V0);
+    a.store_ptr(R::V3, d(cell_field), R::V0);
 }

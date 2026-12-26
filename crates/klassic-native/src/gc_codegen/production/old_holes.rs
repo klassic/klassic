@@ -39,7 +39,7 @@ pub(super) fn reset<E: PortableAsm>(a: &mut E) {
 /// Branch to `full` when the list has no entry left for this phase.
 /// Worker copier only (the sole appender). Clobbers V0.
 pub(super) fn unless_room<E: PortableAsm>(a: &mut E, full: E::TextLabel) {
-    a.load_ptr_disp32(R::V0, R::V3, d(LEN));
+    a.load_ptr(R::V0, R::V3, d(LEN));
     a.cmp_reg_imm32(R::V0, CAPACITY as i32);
     a.jcc_label(C::AboveOrEqual, full);
 }
@@ -66,23 +66,23 @@ pub(super) fn enqueue<E: PortableAsm>(a: &mut E, desc: R) {
     a.mov_reg_reg(R::V1, R::V0);
     a.shr_reg_imm8(R::V1, 16);
     a.sub_reg_imm32(R::V1, copy::HEADER);
-    a.load_ptr_disp32(R::V7, R::V3, d(super::RT_OLD_SCAN));
+    a.load_ptr(R::V7, R::V3, d(super::RT_OLD_SCAN));
     a.cmp_reg_reg(R::V1, R::V7);
     a.jcc_label(C::AboveOrEqual, done);
     // The window has its own Cheney range (`old_window.rs`).
     let listed = a.create_text_label();
-    a.load_ptr_disp32(R::V7, R::V3, d(super::old_window::END));
+    a.load_ptr(R::V7, R::V3, d(super::old_window::END));
     a.cmp_reg_reg(R::V1, R::V7);
     a.jcc_label(C::AboveOrEqual, listed);
-    a.load_ptr_disp32(R::V7, R::V3, d(super::old_window::BASE));
+    a.load_ptr(R::V7, R::V3, d(super::old_window::BASE));
     a.cmp_reg_reg(R::V1, R::V7);
     a.jcc_label(C::AboveOrEqual, done);
     a.bind_text_label(listed);
-    a.load_ptr_disp32(R::V7, R::V3, d(LEN));
+    a.load_ptr(R::V7, R::V3, d(LEN));
     a.mov_reg_reg(R::V8, R::V7);
     a.shl_reg_imm8(R::V8, 3);
     a.add_reg_reg(R::V8, R::V3);
-    a.store_ptr_disp32(R::V8, LIST, R::V1);
+    a.store_ptr(R::V8, LIST, R::V1);
     a.add_reg_imm32(R::V7, 1);
     a.mov_reg_reg(R::V8, R::V3);
     a.add_reg_imm32(R::V8, d(LEN));
@@ -96,18 +96,18 @@ pub(super) fn next<E: PortableAsm>(a: &mut E, done: E::TextLabel) {
     a.mov_reg_reg(R::V1, R::V3);
     a.add_reg_imm32(R::V1, d(LEN));
     a.atomic_load_acquire(R::V1, R::V1);
-    a.load_ptr_disp32(R::V0, R::V3, d(INDEX));
+    a.load_ptr(R::V0, R::V3, d(INDEX));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, done);
     a.shl_reg_imm8(R::V0, 3);
     a.add_reg_reg(R::V0, R::V3);
-    a.load_ptr_disp32(R::V0, R::V0, LIST);
-    a.store_ptr_disp32(R::V3, d(CURSOR), R::V0);
+    a.load_ptr(R::V0, R::V0, LIST);
+    a.store_ptr(R::V3, d(CURSOR), R::V0);
 }
 
 /// The object at `CURSOR` is scanned. Clobbers V0.
 pub(super) fn advance<E: PortableAsm>(a: &mut E) {
-    a.load_ptr_disp32(R::V0, R::V3, d(INDEX));
+    a.load_ptr(R::V0, R::V3, d(INDEX));
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(INDEX), R::V0);
+    a.store_ptr(R::V3, d(INDEX), R::V0);
 }

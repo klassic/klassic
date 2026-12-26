@@ -2615,9 +2615,8 @@ private def guiHover(id: Int, line: Int): Unit = {
   }
 }
 
-// Put a field over a cell for the user to change it.
-private def guiOpenEditor(id: Int, line: Int, column: Int): Unit = if(guiKind(id) == guiTableKind && guiInts[id][pStyle] == 1 && line >= 0 && line < guiShownRows(id) && column >= 0 && column < guiHeads[id].size()) {
-  guiCloseEditor(id, true)
+// Where a cell is in its table: its place and its size.
+private def guiCellFrame(id: Int, line: Int, column: Int): (Int, Int, Int, Int) = {
   val view = guiHandle(id)
   guiSend(view, 4115, long(line), 0L)
   val before = guiStackTop
@@ -2633,6 +2632,36 @@ private def guiOpenEditor(id: Int, line: Int, column: Int): Unit = if(guiKind(id
   val height = guiInt32(rectangle + 12L) - top
   val width = int(sendMessage(view, 4125, long(column), 0L)) - room
   guiStackTop = before
+  (left, top, width, height)
+}
+
+// Open a menu below a cell.
+private def backendOpenMenu(menu: Int, id: Int, line: Int, column: Int): Unit = {
+  val (left, top, _, height) = guiCellFrame(id, line, column)
+  val before = guiStackTop
+  val point = guiRoom(8L)
+  guiSetInt32(point, left)
+  guiSetInt32(point + 4L, top + height)
+  mapWindowPoints(guiHandle(id), 0L, point, 1)
+  // TPM_RETURNCMD | TPM_NONOTIFY
+  val command = trackPopupMenu(guiHandle(menu), 256 + 128, guiInt32(point), guiInt32(point + 4L), 0, guiHandle(guiOwner(id)), 0L)
+  guiStackTop = before
+  if(command > 0) {
+    guiCommanded(command)
+  }
+}
+
+// Put a field over a cell for the user to change it, or offer the choices for it.
+private def guiOpenEditor(id: Int, line: Int, column: Int): Unit = if(guiKind(id) == guiTableKind && guiInts[id][pStyle] == 1 && line >= 0 && line < guiShownRows(id) && column >= 0 && column < guiHeads[id].size()) {
+  guiCloseEditor(id, true)
+  if(!guiOfferChoices(id, line, column)) {
+    guiOpenField(id, line, column)
+  }
+}
+
+private def guiOpenField(id: Int, line: Int, column: Int): Unit = {
+  val view = guiHandle(id)
+  val (left, top, width, height) = guiCellFrame(id, line, column)
   val name = guiWide("EDIT")
   val words = guiWide(guiCell(id, line, column))
   // WS_CHILD | ES_AUTOHSCROLL, ES_RIGHT
@@ -3825,6 +3854,9 @@ private def guiRichMenu(id: Int, both: Long): Unit = {
   }
 }
 
+// Whether an input method is at work in a field: it shows its text only itself.
+private def backendComposes(id: Int): Boolean = false
+
 private def backendReadOnly(id: Int): Unit = guiSend(guiHandle(id), 207, long(guiInts[id][pMany]), 0L)
 
 // ---- menus. A command is a widget's number, as far as it fits.
@@ -3848,7 +3880,7 @@ private def guiCommanded(command: Int): Unit = {
 // "&" stands before the letter that Alt goes with; text has none.
 private def guiMenuWords(id: Int): String = {
   val keys = if(guiTexts[id][tKey] == "") "" else "\t" + guiKeysText(id)
-  replaceAll(guiTexts[id][tText], "&", "&&") + keys
+  guiWithAccess(id, "&") + keys
 }
 
 private def backendMenu(id: Int): Unit = {

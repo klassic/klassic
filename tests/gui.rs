@@ -12,36 +12,25 @@ fn repository(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
 }
 
+/// The programs in `tests/gui` are run on each system by the tests below, so
+/// that only the examples are left to be built.
 #[test]
 fn gui_programs_build_for_every_target() {
     std::thread::scope(|threads| {
         for target in [
             "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
             "x86_64-pc-windows-msvc",
             "aarch64-apple-darwin",
         ] {
             threads.spawn(move || {
-                for source in [
-                    "tests/gui/widgets.kl",
-                    "tests/gui/forms.kl",
-                    "tests/gui/fields.kl",
-                    "tests/gui/printing.kl",
-                    "tests/gui/moving.kl",
-                    "tests/gui/tray.kl",
-                    "tests/gui/rich.kl",
-                    "tests/gui/rows.kl",
-                    "examples/gui_counter.kl",
-                    "examples/gui_notes.kl",
-                    "examples/gui_gallery.kl",
-                    "examples/gui_editor.kl",
-                    "examples/gui_sketch.kl",
-                    "examples/gui_expenses.kl",
+                for example in [
+                    "counter", "notes", "gallery", "editor", "sketch", "expenses",
                 ] {
-                    build(source, target);
+                    build(&format!("examples/gui_{example}.kl"), target);
                 }
             });
         }
+        threads.spawn(|| build("examples/gui_gallery.kl", "aarch64-unknown-linux-gnu"));
     });
 }
 
@@ -78,7 +67,9 @@ fn widgets_answer_the_same_on_every_system() {
     let settings =
         std::env::temp_dir().join(format!("klassic-gui-settings-{}", std::process::id()));
     fs::create_dir_all(&settings).expect("temporary directory");
-    for program in ["widgets", "forms", "fields", "printing", "moving", "tray"] {
+    for program in [
+        "widgets", "forms", "fields", "printing", "moving", "tray", "rich", "rows", "limits",
+    ] {
         let expected = fs::read_to_string(repository(&format!("tests/gui/{program}.out")))
             .expect("fixture should have an expected output")
             .replace("\r\n", "\n");

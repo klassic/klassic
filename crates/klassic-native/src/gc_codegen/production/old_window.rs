@@ -45,7 +45,7 @@ const SPARSE_INDEX_BASE: i32 = old_reuse::CAPACITY as i32;
 fn store_zero<E: PortableAsm>(a: &mut E, offsets: &[usize]) {
     a.mov_imm64(R::V0, 0);
     for &offset in offsets {
-        a.store_ptr_disp32(R::V3, d(offset), R::V0);
+        a.store_ptr(R::V3, d(offset), R::V0);
     }
 }
 
@@ -55,21 +55,21 @@ fn store_zero<E: PortableAsm>(a: &mut E, offsets: &[usize]) {
 /// `RT_FULL` still describes the previous one. Clobbers V0-V2, V7 and V8.
 fn find<E: PortableAsm>(a: &mut E, g: &HeapGeometry, full_checked: bool, done: E::TextLabel) {
     // A sparse relocation set keeps the layout its plan was made for.
-    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
+    a.load_ptr(R::V0, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, done);
     if !full_checked {
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_FULL));
+        a.load_ptr(R::V0, R::V3, d(RT_FULL));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, done);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
+    a.load_ptr(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, done);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.cut));
+    a.load_ptr(R::V0, R::V3, d(super::lane::OLD.cut));
     a.cmp_reg_imm8(R::V0, mark::CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V8, R::V3, d(old_reuse::LEN));
+    a.load_ptr(R::V8, R::V3, d(old_reuse::LEN));
     // Only runs and returned windows are eligible. Keep ordinary Young
     // flips on the last eligible run; at the capacity bound, look for the
     // largest one so a short run cannot force a Full flip.
@@ -91,7 +91,7 @@ fn find<E: PortableAsm>(a: &mut E, g: &HeapGeometry, full_checked: bool, done: E
     a.sub_reg_imm8(R::V9, 1);
     load_extent(a);
     old_reuse::directory_entry(a, g, R::V6, R::V7);
-    a.load_ptr_disp32(R::V0, R::V7, 0);
+    a.load_ptr(R::V0, R::V7, 0);
     a.mov_reg_reg(R::V2, R::V0);
     a.and_reg_imm32(R::V2, old_reuse::RUN_BIT);
     a.jcc_label(C::Equal, scan);
@@ -99,9 +99,9 @@ fn find<E: PortableAsm>(a: &mut E, g: &HeapGeometry, full_checked: bool, done: E
     a.cmp_reg_reg(R::V0, R::V6);
     a.jcc_label(C::NotEqual, scan);
     if full_checked {
-        a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
+        a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V7, R::V6);
-        a.load_ptr_disp32(
+        a.load_ptr(
             R::V0,
             R::V7,
             d(offset_of!(crate::gc_abi::ObjectHeader, payload_bytes)),
@@ -127,7 +127,7 @@ fn find<E: PortableAsm>(a: &mut E, g: &HeapGeometry, full_checked: bool, done: E
         a.sub_reg_imm32(R::V1, SPARSE_INDEX_BASE);
         a.shl_reg_imm8(R::V1, 3);
         a.add_reg_reg(R::V1, R::V3);
-        a.load_ptr_disp32(R::V6, R::V1, d(sparse_old::EXTENTS));
+        a.load_ptr(R::V6, R::V1, d(sparse_old::EXTENTS));
         a.jmp_label(found);
         a.bind_text_label(ordinary);
         load_extent(a);
@@ -139,7 +139,7 @@ fn find<E: PortableAsm>(a: &mut E, g: &HeapGeometry, full_checked: bool, done: E
 fn prefer_larger_sparse_run<E: PortableAsm>(a: &mut E) {
     let scan = a.create_text_label();
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V9, R::V3, d(sparse_old::FREE));
+    a.load_ptr(R::V9, R::V3, d(sparse_old::FREE));
     a.bind_text_label(scan);
     a.test_reg_reg(R::V9, R::V9);
     a.jcc_label(C::Equal, done);
@@ -147,10 +147,10 @@ fn prefer_larger_sparse_run<E: PortableAsm>(a: &mut E) {
     a.mov_reg_reg(R::V7, R::V9);
     a.shl_reg_imm8(R::V7, 3);
     a.add_reg_reg(R::V7, R::V3);
-    a.load_ptr_disp32(R::V6, R::V7, d(sparse_old::EXTENTS));
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V6, R::V7, d(sparse_old::EXTENTS));
+    a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
-    a.load_ptr_disp32(
+    a.load_ptr(
         R::V0,
         R::V7,
         d(offset_of!(crate::gc_abi::ObjectHeader, payload_bytes)),
@@ -169,7 +169,7 @@ fn load_extent<E: PortableAsm>(a: &mut E) {
     a.mov_reg_reg(R::V1, R::V9);
     a.shl_reg_imm8(R::V1, 3);
     a.add_reg_reg(R::V1, R::V3);
-    a.load_ptr_disp32(R::V6, R::V1, old_reuse::EXTENTS);
+    a.load_ptr(R::V6, R::V1, old_reuse::EXTENTS);
 }
 
 /// V0 = available promotion room in the window, or 0. Keep a page of
@@ -185,13 +185,13 @@ pub(super) fn room<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 pub(super) fn room_from_pool<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let none = a.create_text_label();
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(END));
+    a.load_ptr(R::V0, R::V3, d(END));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, none);
     find(a, g, true, none);
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
-    a.load_ptr_disp32(
+    a.load_ptr(
         R::V1,
         R::V7,
         d(offset_of!(crate::gc_abi::ObjectHeader, payload_bytes)),
@@ -215,7 +215,7 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, full_che
     }
     let g = &l.geo;
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(END));
+    a.load_ptr(R::V0, R::V3, d(END));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, done);
     store_zero(a, &[BASE, TOP, END, SCAN]);
@@ -236,34 +236,34 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, full_che
         old_reuse::remove_extent(a);
     }
     a.pop_reg(R::V6);
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
-    a.load_ptr_disp32(
+    a.load_ptr(
         R::V1,
         R::V7,
         d(offset_of!(crate::gc_abi::ObjectHeader, payload_bytes)),
     );
     copy::footprint(a, R::V2, R::V1);
     a.add_reg_reg(R::V2, R::V6);
-    a.store_ptr_disp32(R::V3, d(BASE), R::V6);
-    a.store_ptr_disp32(R::V3, d(TOP), R::V6);
-    a.store_ptr_disp32(R::V3, d(SCAN), R::V6);
-    a.store_ptr_disp32(R::V3, d(END), R::V2);
+    a.store_ptr(R::V3, d(BASE), R::V6);
+    a.store_ptr(R::V3, d(TOP), R::V6);
+    a.store_ptr(R::V3, d(SCAN), R::V6);
+    a.store_ptr(R::V3, d(END), R::V2);
     // Its directory entry, start and header go; the first copy republishes.
     old_reuse::directory_entry(a, g, R::V6, R::V9);
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V9, 0, R::V0);
-    a.store_ptr_disp32(R::V9, 8, R::V0);
+    a.store_ptr(R::V9, 0, R::V0);
+    a.store_ptr(R::V9, 8, R::V0);
     a.mov_reg_reg(R::V0, R::V6);
     a.add_reg_imm32(R::V0, copy::HEADER);
     a.shl_reg_imm8(R::V0, 16);
     super::starts::unpublish(a, g, true);
-    a.load_ptr_disp32(R::V6, R::V3, d(TOP));
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V6, R::V3, d(TOP));
+    a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
     a.mov_imm64(R::V0, 0);
     for qword in 0..(copy::HEADER / 8) {
-        a.store_ptr_disp32(R::V7, qword * 8, R::V0);
+        a.store_ptr(R::V7, qword * 8, R::V0);
     }
     super::reclaim::reset_old_candidate(a, true);
     copy::bump(a, OPENED, R::V0);
@@ -280,13 +280,13 @@ pub(super) fn alloc<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, reserve
     let miss = a.create_text_label();
     // Like the pool, the window takes no copy while a reclamation job
     // walks Old pages below the mark limit (`old_reuse::take_extent`).
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
+    a.load_ptr(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, miss);
     lea_rt(a, R::V8, TOP);
     a.bind_text_label(retry);
     a.atomic_load_acquire(R::V6, R::V8);
-    a.load_ptr_disp32(R::V9, R::V3, d(END));
+    a.load_ptr(R::V9, R::V3, d(END));
     a.mov_reg_reg(R::V7, R::V6);
     a.add_reg_reg(R::V7, R::V2);
     a.cmp_reg_reg(R::V7, R::V9);
@@ -315,10 +315,10 @@ pub(super) fn alloc<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, reserve
 /// page walk must not take its unwritten rest into a run. Clobbers V0.
 pub(super) fn covers_page<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
     let outside = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(END));
+    a.load_ptr(R::V0, R::V3, d(END));
     a.cmp_reg_reg(R::V8, R::V0);
     a.jcc_label(C::AboveOrEqual, outside);
-    a.load_ptr_disp32(R::V0, R::V3, d(BASE));
+    a.load_ptr(R::V0, R::V3, d(BASE));
     a.sub_reg_imm32(R::V0, crate::gc_abi::HEAP_PAGE_BYTES as i32);
     a.cmp_reg_reg(R::V8, R::V0);
     a.jcc_label(C::Above, target);
@@ -334,10 +334,10 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let g = &l.geo;
     let done = a.create_text_label();
     let clear = a.create_text_label();
-    a.load_ptr_disp32(R::V7, R::V3, d(END));
+    a.load_ptr(R::V7, R::V3, d(END));
     a.test_reg_reg(R::V7, R::V7);
     a.jcc_label(C::Equal, clear);
-    a.load_ptr_disp32(R::V6, R::V3, d(TOP));
+    a.load_ptr(R::V6, R::V3, d(TOP));
     a.cmp_reg_reg(R::V6, R::V7);
     a.jcc_label(C::Equal, clear);
     super::old_runs::filler(a, g);
@@ -346,8 +346,8 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
     // A rest wider than a page is a prepared extent again: its payload
     // was zeroed with the window and no copy wrote it.
-    a.load_ptr_disp32(R::V6, R::V3, d(TOP));
-    a.load_ptr_disp32(R::V7, R::V3, d(END));
+    a.load_ptr(R::V6, R::V3, d(TOP));
+    a.load_ptr(R::V7, R::V3, d(END));
     a.sub_reg_reg(R::V7, R::V6);
     a.cmp_reg_imm32(R::V7, old_reuse::MIN_EXTENT);
     a.jcc_label(C::Below, clear);
@@ -356,24 +356,24 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     old_reuse::directory_entry(a, g, R::V6, R::V9);
     a.mov_reg_reg(R::V0, R::V6);
     a.add_reg_imm32(R::V0, old_reuse::CLEAR_BIT | old_reuse::RUN_BIT);
-    a.store_ptr_disp32(R::V9, 0, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FULL_COLLECTIONS));
+    a.store_ptr(R::V9, 0, R::V0);
+    a.load_ptr(R::V0, R::V3, d(RT_FULL_COLLECTIONS));
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V9, 8, R::V0);
+    a.store_ptr(R::V9, 8, R::V0);
     // A job that is preparing the pool reaches the entry itself (or has
     // passed it): adding it here as well would list the extent twice.
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
+    a.load_ptr(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, clear);
-    a.load_ptr_disp32(R::V8, R::V3, d(old_reuse::LEN));
+    a.load_ptr(R::V8, R::V3, d(old_reuse::LEN));
     a.cmp_reg_imm32(R::V8, old_reuse::CAPACITY as i32);
     a.jcc_label(C::AboveOrEqual, clear);
     a.mov_reg_reg(R::V7, R::V8);
     a.shl_reg_imm8(R::V7, 3);
     a.add_reg_reg(R::V7, R::V3);
-    a.store_ptr_disp32(R::V7, old_reuse::EXTENTS, R::V6);
+    a.store_ptr(R::V7, old_reuse::EXTENTS, R::V6);
     a.add_reg_imm32(R::V8, 1);
-    a.store_ptr_disp32(R::V3, d(old_reuse::LEN), R::V8);
+    a.store_ptr(R::V3, d(old_reuse::LEN), R::V8);
     copy::bump(a, RETURNED, R::V0);
     a.bind_text_label(clear);
     store_zero(a, &[BASE, TOP, END, SCAN]);

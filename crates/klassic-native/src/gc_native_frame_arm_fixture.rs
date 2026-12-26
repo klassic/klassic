@@ -23,11 +23,11 @@ pub(crate) fn code(locals: u32, backward: bool) -> (Vec<u8>, usize, usize) {
     let entry_at = a.code.len();
     a.native_entry_begin(locals);
     a.mov_reg(Reg::X9, Reg::X5); // portable V7 contains the actual native arg
-    a.store_ptr_disp32(P::V11, 0, P::V7);
+    a.store_ptr(P::V11, 0, P::V7);
     a.word(0x9100_03e0); // mov x0,sp
-    a.store_ptr_disp32(P::V11, 8, P::V0);
+    a.store_ptr(P::V11, 8, P::V0);
     a.mov_text_addr(P::V0, leaf);
-    a.store_ptr_disp32(P::V11, 16, P::V0);
+    a.store_ptr(P::V11, 16, P::V0);
     if locals != 0 {
         a.store_rbp_slot(8, P::V7);
     }
@@ -43,7 +43,7 @@ pub(crate) fn code(locals: u32, backward: bool) -> (Vec<u8>, usize, usize) {
         a.load_rbp_slot(P::V11, 8);
     }
     a.mov_imm64(Reg::X0, 0x444f_4e45);
-    a.store_ptr_disp32(P::V11, 24, P::V0);
+    a.store_ptr(P::V11, 24, P::V0);
     a.mov_imm64(Reg::X0, 0x1234_5678_9abc_def0);
     a.native_entry_end();
     a.ret();

@@ -47,7 +47,7 @@ pub(super) fn publish<E: PortableAsm>(a: &mut E, g: &HeapGeometry, shared: bool)
     if shared {
         a.atomic_fetch_or(R::V6, R::V7);
     } else {
-        a.load_ptr_disp32(R::V1, R::V6, 0);
+        a.load_ptr(R::V1, R::V6, 0);
         a.or_reg_reg(R::V1, R::V7);
         a.atomic_store_release(R::V6, R::V1);
     }
@@ -61,7 +61,7 @@ pub(super) fn protect_old_header<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.mov_reg_reg(R::V6, R::V0);
     a.shr_reg_imm8(R::V6, 16);
     a.sub_reg_imm32(R::V6, super::copy::HEADER);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_FULL_COLLECTIONS));
+    a.load_ptr(R::V1, R::V3, d(super::RT_FULL_COLLECTIONS));
     a.add_reg_imm32(R::V1, 1);
     stamp_old_header_pages(a, g, R::V6, R::V1);
 }
@@ -105,7 +105,7 @@ pub(super) fn unpublish<E: PortableAsm>(a: &mut E, g: &HeapGeometry, shared: boo
         a.cmp_reg_reg(R::V0, R::V8);
         a.jcc_label(C::NotEqual, retry);
     } else {
-        a.load_ptr_disp32(R::V1, R::V6, 0);
+        a.load_ptr(R::V1, R::V6, 0);
         a.and_reg_reg(R::V1, R::V7);
         a.atomic_store_release(R::V6, R::V1);
     }

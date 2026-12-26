@@ -248,6 +248,10 @@ extern "libgtk-3.so.0" def gtkTreePathNewFromString(text: String): Long = "gtk_t
 extern "libgtk-3.so.0" def gtkTreePathGetIndices(path: Long): Long = "gtk_tree_path_get_indices"
 extern "libgtk-3.so.0" def gtkTreePathFree(path: Long): Unit = "gtk_tree_path_free"
 extern "libgtk-3.so.0" def gtkMenuBarNew(): Long = "gtk_menu_bar_new"
+extern "libgtk-3.so.0" def gtkMenuItemNewWithMnemonic(text: String): Long = "gtk_menu_item_new_with_mnemonic"
+extern "libgtk-3.so.0" def gtkLabelNewWithMnemonic(text: String): Long = "gtk_label_new_with_mnemonic"
+extern "libgtk-3.so.0" def gtkLabelSetTextWithMnemonic(label: Long, text: String): Unit = "gtk_label_set_text_with_mnemonic"
+extern "libgtk-3.so.0" def gtkLabelSetMnemonicWidget(label: Long, widget: Long): Unit = "gtk_label_set_mnemonic_widget"
 extern "libgtk-3.so.0" def gtkMenuNew(): Long = "gtk_menu_new"
 extern "libgtk-3.so.0" def gtkMenuItemNew(): Long = "gtk_menu_item_new"
 extern "libgtk-3.so.0" def gtkMenuItemNewWithLabel(text: String): Long = "gtk_menu_item_new_with_label"
@@ -277,6 +281,9 @@ extern "" def callSetNumber(function: Long, object: Long, value: Int): Unit
 extern "" def callSetObject(function: Long, object: Long, value: Long): Unit
 extern "" def callSetText(function: Long, object: Long, text: String): Unit
 extern "" def callSetIcon(function: Long, object: Long, icon: String, text: String): Unit
+extern "libgtk-3.so.0" def gtkMenuPopupAtRect(menu: Long, window: Long, rectangle: Long, at: Int, corner: Int, event: Long): Unit = "gtk_menu_popup_at_rect"
+extern "libgtk-3.so.0" def gtkTreeViewGetCellArea(view: Long, path: Long, column: Long, into: Long): Unit = "gtk_tree_view_get_cell_area"
+extern "libgtk-3.so.0" def gtkTreeViewGetBinWindow(view: Long): Long = "gtk_tree_view_get_bin_window"
 extern "libgtk-3.so.0" def gtkMenuPopupAtPointer(menu: Long, event: Long): Unit = "gtk_menu_popup_at_pointer"
 extern "libgtk-3.so.0" def gtkFileChooserNativeNew(title: String, parent: Long, action: Int, accept: Long, cancel: Long): Long = "gtk_file_chooser_native_new"
 extern "libgtk-3.so.0" def gtkPrintUnixDialogNew(title: String, owner: Long): Long = "gtk_print_unix_dialog_new"
@@ -1116,10 +1123,13 @@ private def backendSetText(id: Int): Unit = {
   else if(kind == guiTextFieldKind) gtkEntrySetText(handle, text)
   else if(kind == guiTextAreaKind) guiWithBytes(text, (bytes, size) => gtkTextBufferSetText(gtkTextViewGetBuffer(handle), bytes, size))
   else if(kind == guiButtonKind || kind == guiLinkKind) guiFace(id)
-  else if(kind == guiMenuItemKind) gtkLabelSetText(guiLongs[id][hMore], text)
+  else if(kind == guiMenuItemKind) gtkLabelSetTextWithMnemonic(guiLongs[id][hMore], guiWithAccess(id, "_"))
   else if(kind == guiGroupKind) gtkFrameSetLabel(handle, text)
   else if(kind == guiCheckboxKind || kind == guiSwitchKind || kind == guiRadioKind) gtkButtonSetLabel(handle, text)
 }
+
+// Whether an input method is at work in a field: it shows its text only itself.
+private def backendComposes(id: Int): Boolean = false
 
 private def backendText(id: Int): String = {
   val handle = guiHandle(id)
@@ -1435,7 +1445,7 @@ private def backendColumns(id: Int): Unit = {
         gObjectSetDouble(cell, "xalign", 1.0, 0L)
         gtkTreeViewColumnSetAlignment(column, 1.0F)
       }
-      gObjectSetInt(cell, "editable", guiInts[id][pStyle], 0L)
+      gObjectSetInt(cell, "editable", if(guiOptionsOf(id, at) < 0) guiInts[id][pStyle] else 0, 0L)
     }
     at += 1
   }
@@ -2079,7 +2089,7 @@ private def backendMenu(id: Int): Unit = {
   val menu = gtkMenuNew()
   guiLongs[id][hHandle] = menu
   if(guiInts[id][pFlag] == 0) {
-    val entry = gtkMenuItemNewWithLabel(guiTexts[id][tText])
+    val entry = gtkMenuItemNewWithMnemonic(guiWithAccess(id, "_"))
     guiLongs[id][hMain] = entry
     gtkMenuItemSetSubmenu(entry, menu)
     if(guiKind(parent) == guiWindowKind) {
@@ -2111,7 +2121,8 @@ private def backendMenuItem(id: Int): Unit = {
   } else {
     val item = if(guiInts[id][pFlag] == 1) gtkCheckMenuItemNew() else gtkMenuItemNew()
     val box = gtkBoxNew(0, 24)
-    val words = gtkLabelNew(guiTexts[id][tText])
+    val words = gtkLabelNewWithMnemonic(guiWithAccess(id, "_"))
+    gtkLabelSetMnemonicWidget(words, item)
     gtkLabelSetXalign(words, 0.0F)
     gtkBoxPackStart(box, words, 1, 1, 0)
     if(guiTexts[id][tKey] != "") {
@@ -2435,6 +2446,9 @@ private def guiKeyPressed(id: Int, event: Long): Int = {
   else if(kind == guiCanvasKind && guiHasKeys(focused) && key != "Tab") {
     guiTyped(focused, key, if(mods >= guiControlKey) "" else guiLetter(gdkKeyvalToUnicode(value)), mods)
     1
+  } else if(key == "F2" && mods == 0 && kind == guiTableKind && guiInts[focused][pStyle] == 1 && gtkWindowGetFocus(guiHandle(id)) == guiHandle(focused)) {
+    guiEditCursor(focused)
+    1
   } else if(key == "Enter" && mods == 0 && kind != guiTextAreaKind && kind != guiButtonKind && kind != guiLinkKind && kind != guiTableKind && kind != guiListKind && kind != guiTreeKind) guiOne(guiEntered(id, focused))
   else if(key == "Space" && mods == 0 && (kind == guiTableKind || kind == guiListKind || kind == guiTreeKind) && guiCheckable[focused] && gtkWindowGetFocus(guiHandle(id)) == guiHandle(focused)) {
     guiToggleChosen(focused)
@@ -2443,6 +2457,41 @@ private def guiKeyPressed(id: Int, event: Long): Int = {
     guiRaise(id, aMain)
     1
   } else 0
+}
+
+private def guiPlaceOfColumn(id: Int, column: Long): Int = {
+  mutable at = guiHeads[id].size() - 1
+  while(at >= 0 && gtkTreeViewGetColumn(guiHandle(id), at) != column) {
+    at -= 1
+  }
+  at
+}
+
+// Open the cell of a table that has the keyboard, for the user to change it.
+private def guiEditCursor(id: Int): Unit = {
+  __pokeWord(guiScratch, 0L)
+  __pokeWord(guiScratch + 8L, 0L)
+  gtkTreeViewGetCursor(guiHandle(id), guiScratch, guiScratch + 8L)
+  val path = __peekWord(guiScratch)
+  if(path != 0L) {
+    val at = guiPlaceOfColumn(id, __peekWord(guiScratch + 8L))
+    val column = guiMost(at, 0)
+    if(!guiOfferChoices(id, guiInt32(gtkTreePathGetIndices(path)), column)) {
+      gtkTreeViewSetCursor(guiHandle(id), path, gtkTreeViewGetColumn(guiHandle(id), column), 1)
+    }
+    gtkTreePathFree(path)
+  }
+}
+
+// Open a menu below a cell.
+private def backendOpenMenu(menu: Int, id: Int, line: Int, column: Int): Unit = {
+  val view = guiHandle(id)
+  val path = gtkTreePathNewFromString("#{line}")
+  // A GdkRectangle
+  gtkTreeViewGetCellArea(view, path, gtkTreeViewGetColumn(view, column), guiScratch)
+  gtkTreePathFree(path)
+  // GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST
+  gtkMenuPopupAtRect(guiHandle(menu), gtkTreeViewGetBinWindow(view), guiScratch, 7, 1, 0L)
 }
 
 // The right button on widget `id`: open its menu.
@@ -2608,7 +2657,8 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
     }
     0
   } else if(what == sActivate) {
-    if(kind == guiTreeKind) guiRaise(id, aActivate) else guiActivated(id, guiInt32(gtkTreePathGetIndices(a)))
+    if(kind == guiTreeKind) guiRaise(id, aActivate)
+    else if(kind != guiTableKind || guiInts[id][pStyle] != 1 || !guiOfferChoices(id, guiInt32(gtkTreePathGetIndices(a)), guiPlaceOfColumn(id, b))) guiActivated(id, guiInt32(gtkTreePathGetIndices(a)))
     0
   } else if(what == sOpened || what == sClosed) {
     guiUnfolded(id, guiNodeAt(id, a), what == sOpened)

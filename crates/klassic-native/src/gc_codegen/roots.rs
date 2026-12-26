@@ -53,7 +53,7 @@ fn emit_step_impl<E: PortableAsm>(a: &mut E, guarded_store: bool, cancel_empty: 
     a.atomic_load_acquire_u32(R::V0, R::V7);
     a.cmp_reg_imm32(R::V0, ABI_VERSION as i32);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V10, R::V7, offset_of!(M, thread_id) as i32);
+    a.load_ptr(R::V10, R::V7, offset_of!(M, thread_id) as i32);
     a.test_reg_reg(R::V10, R::V10);
     a.jcc_label(C::Equal, invalid);
     a.mov_reg_reg(R::V0, R::V7);
@@ -64,27 +64,27 @@ fn emit_step_impl<E: PortableAsm>(a: &mut E, guarded_store: bool, cancel_empty: 
     acquire(a, R::V0, R::V7, offset_of!(M, access_epoch));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(if guarded_store { C::Equal } else { C::NotEqual }, invalid);
-    a.load_ptr_disp32(R::V8, R::V6, offset_of!(Q, segment) as i32);
+    a.load_ptr(R::V8, R::V6, offset_of!(Q, segment) as i32);
     a.test_reg_reg(R::V8, R::V8);
     a.jcc_label(C::Equal, invalid);
     a.mov_reg_reg(R::V0, R::V8);
     a.and_reg_imm32(R::V0, 7);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V8, offset_of!(S, owner) as i32);
+    a.load_ptr(R::V0, R::V8, offset_of!(S, owner) as i32);
     a.cmp_reg_reg(R::V0, R::V10);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V8, offset_of!(S, scope) as i32);
+    a.load_ptr(R::V0, R::V8, offset_of!(S, scope) as i32);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, invalid);
-    a.load_ptr_disp32(R::V9, R::V8, offset_of!(S, cells) as i32);
+    a.load_ptr(R::V9, R::V8, offset_of!(S, cells) as i32);
     a.test_reg_reg(R::V9, R::V9);
     a.jcc_label(C::Equal, invalid);
     a.mov_reg_reg(R::V0, R::V9);
     a.and_reg_imm32(R::V0, 7);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V11, R::V8, offset_of!(S, capacity) as i32);
+    a.load_ptr(R::V11, R::V8, offset_of!(S, capacity) as i32);
     a.test_reg_reg(R::V11, R::V11);
     a.jcc_label(C::Equal, invalid);
     a.mov_imm64(R::V0, u32::MAX as u64);
@@ -105,15 +105,15 @@ fn emit_step_impl<E: PortableAsm>(a: &mut E, guarded_store: bool, cancel_empty: 
     a.jcc_label(C::Equal, retire);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, reserve);
-    a.load_ptr_disp32(
+    a.load_ptr(
         R::V0,
         R::V6,
         (offset_of!(Q, handle) + offset_of!(H, scope)) as i32,
     );
-    a.load_ptr_disp32(R::V1, R::V8, offset_of!(S, scope) as i32);
+    a.load_ptr(R::V1, R::V8, offset_of!(S, scope) as i32);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(
+    a.load_ptr(
         R::V11,
         R::V6,
         (offset_of!(Q, handle) + offset_of!(H, cell)) as i32,
@@ -129,38 +129,38 @@ fn emit_step_impl<E: PortableAsm>(a: &mut E, guarded_store: bool, cancel_empty: 
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
     a.mov_reg_reg(R::V9, R::V11);
-    a.load_ptr_disp32(R::V0, R::V9, offset_of!(Cell, active) as i32);
+    a.load_ptr(R::V0, R::V9, offset_of!(Cell, active) as i32);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, invalid);
-    a.load_ptr_disp32(
+    a.load_ptr(
         R::V0,
         R::V6,
         (offset_of!(Q, handle) + offset_of!(H, reuse_generation)) as i32,
     );
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, invalid);
-    a.load_ptr_disp32(R::V1, R::V9, offset_of!(Cell, reuse_generation) as i32);
+    a.load_ptr(R::V1, R::V9, offset_of!(Cell, reuse_generation) as i32);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, invalid);
     a.atomic_load_acquire(R::V0, R::V9); // cell.value at zero
     a.store_rbp_slot(16, R::V0);
     a.cmp_reg_imm32(R::V2, 3);
     a.jcc_label(C::Equal, read);
-    a.load_ptr_disp32(R::V11, R::V8, offset_of!(S, journal) as i32);
+    a.load_ptr(R::V11, R::V8, offset_of!(S, journal) as i32);
     a.test_reg_reg(R::V11, R::V11);
     a.jcc_label(C::Equal, invalid);
     a.mov_reg_reg(R::V0, R::V11);
     a.and_reg_imm32(R::V0, 7);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V7, R::V11, offset_of!(B, entries) as i32);
+    a.load_ptr(R::V7, R::V11, offset_of!(B, entries) as i32);
     a.test_reg_reg(R::V7, R::V7);
     a.jcc_label(C::Equal, invalid);
     a.mov_reg_reg(R::V0, R::V7);
     a.and_reg_imm32(R::V0, 7);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V1, R::V11, offset_of!(B, capacity) as i32);
+    a.load_ptr(R::V1, R::V11, offset_of!(B, capacity) as i32);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, invalid);
     a.mov_imm64(R::V0, u32::MAX as u64);
@@ -171,7 +171,7 @@ fn emit_step_impl<E: PortableAsm>(a: &mut E, guarded_store: bool, cancel_empty: 
     a.add_reg_reg(R::V0, R::V7);
     a.cmp_reg_reg(R::V0, R::V7);
     a.jcc_label(C::Below, invalid);
-    a.load_ptr_disp32(R::V10, R::V11, offset_of!(B, top) as i32);
+    a.load_ptr(R::V10, R::V11, offset_of!(B, top) as i32);
     acquire(a, R::V0, R::V11, offset_of!(B, published));
     a.cmp_reg_reg(R::V0, R::V10);
     a.jcc_label(C::NotEqual, invalid);
@@ -208,22 +208,22 @@ fn emit_step_impl<E: PortableAsm>(a: &mut E, guarded_store: bool, cancel_empty: 
     a.shl_reg_imm8(R::V2, 5);
     a.add_reg_reg(R::V7, R::V2); // ring entry
     a.load_rbp_slot(R::V0, 16);
-    a.store_ptr_disp32(R::V7, offset_of!(Change, previous) as i32, R::V0);
+    a.store_ptr(R::V7, offset_of!(Change, previous) as i32, R::V0);
     a.load_rbp_slot(R::V2, 8);
     a.mov_imm64(R::V1, 0);
     a.cmp_reg_imm32(R::V2, 2);
     a.jcc_label(C::Equal, have_next);
-    a.load_ptr_disp32(R::V1, R::V6, offset_of!(Q, value) as i32);
+    a.load_ptr(R::V1, R::V6, offset_of!(Q, value) as i32);
     a.bind_text_label(have_next);
-    a.store_ptr_disp32(R::V7, offset_of!(Change, next) as i32, R::V1);
-    a.load_ptr_disp32(R::V0, R::V8, offset_of!(S, scope) as i32);
-    a.store_ptr_disp32(R::V7, offset_of!(Change, scope) as i32, R::V0);
+    a.store_ptr(R::V7, offset_of!(Change, next) as i32, R::V1);
+    a.load_ptr(R::V0, R::V8, offset_of!(S, scope) as i32);
+    a.store_ptr(R::V7, offset_of!(Change, scope) as i32, R::V0);
     a.load_rbp_slot(R::V0, 24);
     a.add_reg_imm32(R::V0, offset_of!(M, adopted_phase) as i32);
     a.atomic_load_acquire(R::V0, R::V0);
-    a.store_ptr_disp32(R::V7, offset_of!(Change, phase) as i32, R::V0);
+    a.store_ptr(R::V7, offset_of!(Change, phase) as i32, R::V0);
     a.add_reg_imm32(R::V10, 1);
-    a.store_ptr_disp32(R::V11, offset_of!(B, top) as i32, R::V10);
+    a.store_ptr(R::V11, offset_of!(B, top) as i32, R::V10);
     a.mov_reg_reg(R::V0, R::V11);
     a.add_reg_imm32(R::V0, offset_of!(B, published) as i32);
     a.atomic_store_release(R::V0, R::V10);
@@ -231,7 +231,7 @@ fn emit_step_impl<E: PortableAsm>(a: &mut E, guarded_store: bool, cancel_empty: 
     a.cmp_reg_imm32(R::V2, 2);
     a.jcc_label(C::NotEqual, publish_revision);
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V9, offset_of!(Cell, active) as i32, R::V0);
+    a.store_ptr(R::V9, offset_of!(Cell, active) as i32, R::V0);
     a.bind_text_label(publish_revision);
     a.load_rbp_slot(R::V0, 24);
     a.add_reg_imm32(R::V0, offset_of!(M, root_revision) as i32);
@@ -242,13 +242,13 @@ fn emit_step_impl<E: PortableAsm>(a: &mut E, guarded_store: bool, cancel_empty: 
     if cancel_empty {
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, invalid);
-        a.store_ptr_disp32(R::V9, offset_of!(Cell, active) as i32, R::V0);
+        a.store_ptr(R::V9, offset_of!(Cell, active) as i32, R::V0);
     } else {
-        a.store_ptr_disp32(R::V6, offset_of!(Q, value) as i32, R::V0);
+        a.store_ptr(R::V6, offset_of!(Q, value) as i32, R::V0);
     }
     a.jmp_label(success);
     a.bind_text_label(retire);
-    a.load_ptr_disp32(R::V0, R::V8, offset_of!(S, registration) as i32);
+    a.load_ptr(R::V0, R::V8, offset_of!(S, registration) as i32);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
     a.mov_reg_reg(R::V0, R::V8);
@@ -262,32 +262,32 @@ fn emit_step_impl<E: PortableAsm>(a: &mut E, guarded_store: bool, cancel_empty: 
     a.mov_reg_reg(R::V0, R::V10);
     a.shl_reg_imm8(R::V0, 5);
     a.add_reg_reg(R::V9, R::V0);
-    a.load_ptr_disp32(R::V0, R::V9, offset_of!(Cell, active) as i32);
+    a.load_ptr(R::V0, R::V9, offset_of!(Cell, active) as i32);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
     a.atomic_load_acquire(R::V0, R::V9);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V1, R::V9, offset_of!(Cell, reuse_generation) as i32);
+    a.load_ptr(R::V1, R::V9, offset_of!(Cell, reuse_generation) as i32);
     a.mov_imm64(R::V0, u64::MAX);
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::Equal, exhausted);
     a.add_reg_imm32(R::V1, 1);
-    a.store_ptr_disp32(R::V9, offset_of!(Cell, reuse_generation) as i32, R::V1);
-    a.store_ptr_disp32(
+    a.store_ptr(R::V9, offset_of!(Cell, reuse_generation) as i32, R::V1);
+    a.store_ptr(
         R::V6,
         (offset_of!(Q, handle) + offset_of!(H, reuse_generation)) as i32,
         R::V1,
     );
     a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V9, offset_of!(Cell, active) as i32, R::V0);
-    a.store_ptr_disp32(
+    a.store_ptr(R::V9, offset_of!(Cell, active) as i32, R::V0);
+    a.store_ptr(
         R::V6,
         (offset_of!(Q, handle) + offset_of!(H, cell)) as i32,
         R::V9,
     );
-    a.load_ptr_disp32(R::V0, R::V8, offset_of!(S, scope) as i32);
-    a.store_ptr_disp32(
+    a.load_ptr(R::V0, R::V8, offset_of!(S, scope) as i32);
+    a.store_ptr(
         R::V6,
         (offset_of!(Q, handle) + offset_of!(H, scope)) as i32,
         R::V0,
@@ -339,27 +339,27 @@ pub(crate) fn emit_transfer<E: PortableAsm>(a: &mut E, drain: bool) {
     a.sub_reg_imm8(R::V4, 16);
     // Request and output storage must be disjoint from the source.
     for field in [0, output] {
-        a.load_ptr_disp32(R::V0, R::V7, field as i32);
+        a.load_ptr(R::V0, R::V7, field as i32);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, invalid);
         a.and_reg_imm32(R::V0, 7);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, invalid);
     }
-    a.load_ptr_disp32(R::V0, R::V7, capacity as i32);
+    a.load_ptr(R::V0, R::V7, capacity as i32);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, invalid);
     a.cmp_reg_imm32(R::V0, 256);
     a.jcc_label(C::Above, invalid);
     a.shl_reg_imm8(R::V0, if drain { 5 } else { 3 });
-    a.load_ptr_disp32(R::V1, R::V7, output as i32);
+    a.load_ptr(R::V1, R::V7, output as i32);
     a.add_reg_reg(R::V0, R::V1);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, invalid);
-    a.load_ptr_disp32(R::V6, R::V7, 0);
+    a.load_ptr(R::V6, R::V7, 0);
     if !drain {
         for field in [offset_of!(S, owner), offset_of!(S, scope)] {
-            a.load_ptr_disp32(R::V0, R::V6, field as i32);
+            a.load_ptr(R::V0, R::V6, field as i32);
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::Equal, invalid);
         }
@@ -368,7 +368,7 @@ pub(crate) fn emit_transfer<E: PortableAsm>(a: &mut E, drain: bool) {
         a.cmp_reg_imm32(R::V0, 1);
         a.jcc_label(C::Above, invalid);
     }
-    a.load_ptr_disp32(
+    a.load_ptr(
         R::V8,
         R::V6,
         if drain {
@@ -383,7 +383,7 @@ pub(crate) fn emit_transfer<E: PortableAsm>(a: &mut E, drain: bool) {
     a.and_reg_imm32(R::V0, 7);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(
+    a.load_ptr(
         R::V9,
         R::V6,
         if drain {
@@ -406,7 +406,7 @@ pub(crate) fn emit_transfer<E: PortableAsm>(a: &mut E, drain: bool) {
         acquire(a, R::V10, R::V6, offset_of!(B, consumed));
         acquire(a, R::V11, R::V6, offset_of!(B, published));
     } else {
-        a.load_ptr_disp32(R::V10, R::V7, offset_of!(Scan, cursor) as i32);
+        a.load_ptr(R::V10, R::V7, offset_of!(Scan, cursor) as i32);
         acquire(a, R::V11, R::V6, offset_of!(S, used));
         a.cmp_reg_reg(R::V11, R::V9);
         a.jcc_label(C::Above, invalid);
@@ -419,13 +419,13 @@ pub(crate) fn emit_transfer<E: PortableAsm>(a: &mut E, drain: bool) {
         a.cmp_reg_reg(R::V0, R::V9);
         a.jcc_label(C::Above, invalid);
     }
-    a.load_ptr_disp32(R::V1, R::V7, capacity as i32);
+    a.load_ptr(R::V1, R::V7, capacity as i32);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, count_ready);
     a.mov_reg_reg(R::V0, R::V1);
     a.bind_text_label(count_ready);
     a.store_rbp_slot(8, R::V0);
-    a.load_ptr_disp32(R::V6, R::V7, output as i32);
+    a.load_ptr(R::V6, R::V7, output as i32);
     a.mov_imm64(R::V1, 0);
     a.bind_text_label(copy);
     a.load_rbp_slot(R::V0, 8);
@@ -442,25 +442,25 @@ pub(crate) fn emit_transfer<E: PortableAsm>(a: &mut E, drain: bool) {
     a.add_reg_reg(R::V2, R::V8);
     if drain {
         for field in [0, 8, 16, 24] {
-            a.load_ptr_disp32(R::V0, R::V2, field);
-            a.store_ptr_disp32(R::V6, field, R::V0);
+            a.load_ptr(R::V0, R::V2, field);
+            a.store_ptr(R::V6, field, R::V0);
         }
     } else {
         a.atomic_load_acquire(R::V0, R::V2);
-        a.store_ptr_disp32(R::V6, 0, R::V0);
+        a.store_ptr(R::V6, 0, R::V0);
     }
     a.add_reg_imm32(R::V6, if drain { 32 } else { 8 });
     a.add_reg_imm32(R::V1, 1);
     a.jmp_label(copy);
     a.bind_text_label(finish);
-    a.store_ptr_disp32(R::V7, written as i32, R::V1);
+    a.store_ptr(R::V7, written as i32, R::V1);
     a.add_reg_reg(R::V10, R::V1);
     if drain {
-        a.load_ptr_disp32(R::V0, R::V7, 0);
+        a.load_ptr(R::V0, R::V7, 0);
         a.add_reg_imm32(R::V0, offset_of!(B, consumed) as i32);
         a.atomic_store_release(R::V0, R::V10);
     } else {
-        a.store_ptr_disp32(R::V7, offset_of!(Scan, cursor) as i32, R::V10);
+        a.store_ptr(R::V7, offset_of!(Scan, cursor) as i32, R::V10);
     }
     a.cmp_reg_reg(R::V10, R::V11);
     a.jcc_label(C::NotEqual, more);

@@ -127,9 +127,9 @@ pub(super) fn startup<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, pre_t
         (OLD, g.young_end + g.old_half),
     ] {
         a.mov_imm64(R::V0, base);
-        a.store_ptr_disp32(R::V3, region(index, BASE), R::V0);
+        a.store_ptr(R::V3, region(index, BASE), R::V0);
         a.mov_imm64(R::V0, 1);
-        a.store_ptr_disp32(R::V3, region(index, ARMED), R::V0);
+        a.store_ptr(R::V3, region(index, ARMED), R::V0);
     }
     super::store_rt_imm(a, DUE, 1);
 }
@@ -162,10 +162,10 @@ pub(super) fn at_young_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
     if l.geo.uncommit.is_none() {
         return;
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_SPACE_BASE));
+    a.load_ptr(R::V0, R::V3, d(super::RT_SPACE_BASE));
     a.add_reg_imm32(R::V0, 1);
     a.shl_reg_imm8(R::V0, PAGE_SHIFT);
-    a.store_ptr_disp32(R::V3, region(YOUNG, BASE), R::V0);
+    a.store_ptr(R::V3, region(YOUNG, BASE), R::V0);
     suspend_release(a, YOUNG);
 }
 
@@ -176,11 +176,11 @@ pub(super) fn at_old_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         return;
     }
     let u = l.uncommit.expect("an uncommit policy has its labels");
-    a.load_ptr_disp32(R::V0, R::V3, region(OLD, DONE));
+    a.load_ptr(R::V0, R::V3, region(OLD, DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, u.recommit_oom.unwrap_or(l.fail));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_FROM));
-    a.store_ptr_disp32(R::V3, region(OLD, BASE), R::V1);
+    a.load_ptr(R::V1, R::V3, d(super::RT_OLD_FROM));
+    a.store_ptr(R::V3, region(OLD, BASE), R::V1);
     suspend_release(a, OLD);
 }
 
@@ -191,7 +191,7 @@ pub(super) fn freeze<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         return;
     }
     a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(FROZEN), R::V0);
+    a.store_ptr(R::V3, d(FROZEN), R::V0);
     lea(a, R::V1, DUE);
     a.mov_imm64(R::V0, 0);
     a.atomic_store_release(R::V1, R::V0);
@@ -204,19 +204,19 @@ fn recommit<E: PortableAsm>(
     failed: E::TextLabel,
 ) {
     let committed = a.create_text_label();
-    a.load_ptr_disp32(R::V1, R::V3, region(index, DONE));
+    a.load_ptr(R::V1, R::V3, region(index, DONE));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, committed);
     let u = l.uncommit.expect("an uncommit policy has its labels");
     if let Some(recommit) = u.recommit {
-        a.load_ptr_disp32(R::V7, R::V3, region(index, BASE));
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
+        a.load_ptr(R::V7, R::V3, region(index, BASE));
+        a.load_ptr(R::V0, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V7, R::V0);
         a.shl_reg_imm8(R::V1, PAGE_SHIFT);
         a.call_label(recommit);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, failed);
-        a.load_ptr_disp32(R::V1, R::V3, region(index, DONE));
+        a.load_ptr(R::V1, R::V3, region(index, DONE));
     }
     let generation_pages = if index == YOUNG {
         YOUNG_RECOMMITTED_PAGES
@@ -224,23 +224,23 @@ fn recommit<E: PortableAsm>(
         OLD_RECOMMITTED_PAGES
     };
     for field in [RECOMMITTED_PAGES, generation_pages] {
-        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.load_ptr(R::V0, R::V3, d(field));
         a.add_reg_reg(R::V0, R::V1);
-        a.store_ptr_disp32(R::V3, d(field), R::V0);
+        a.store_ptr(R::V3, d(field), R::V0);
     }
     a.shl_reg_imm8(R::V1, PAGE_SHIFT);
-    a.load_ptr_disp32(R::V0, R::V3, d(COMMITTED));
+    a.load_ptr(R::V0, R::V3, d(COMMITTED));
     a.add_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V3, d(COMMITTED), R::V0);
+    a.store_ptr(R::V3, d(COMMITTED), R::V0);
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, region(index, DONE), R::V0);
+    a.store_ptr(R::V3, region(index, DONE), R::V0);
     a.bind_text_label(committed);
 }
 
 fn suspend_release<E: PortableAsm>(a: &mut E, index: usize) {
     a.mov_imm64(R::V0, 0);
     for field in [DEADLINE, ARMED] {
-        a.store_ptr_disp32(R::V3, region(index, field), R::V0);
+        a.store_ptr(R::V3, region(index, field), R::V0);
     }
 }
 
@@ -252,11 +252,11 @@ pub(super) fn arm<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
     for index in [YOUNG, OLD] {
         let idle = a.create_text_label();
-        a.load_ptr_disp32(R::V0, R::V3, region(index, DEADLINE));
+        a.load_ptr(R::V0, R::V3, region(index, DEADLINE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, idle);
         a.mov_imm64(R::V0, 1);
-        a.store_ptr_disp32(R::V3, region(index, ARMED), R::V0);
+        a.store_ptr(R::V3, region(index, ARMED), R::V0);
         a.bind_text_label(idle);
     }
     lea(a, R::V1, DUE);
@@ -304,27 +304,27 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.call_label(w.gc_lock);
     a.mov_reg_reg(R::V9, R::V0);
     // Nothing is released once the exit report has frozen the counters.
-    a.load_ptr_disp32(R::V0, R::V3, d(FROZEN));
+    a.load_ptr(R::V0, R::V3, d(FROZEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, unlock);
     // Nothing is released while a phase is open or the reclamation job
     // (which may still be zeroing a region) runs; `due` stays set.
     for flag in [RT_PHASE_OPEN, RT_RC_STAGE] {
-        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.load_ptr(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, unlock);
     }
     for index in [YOUNG, OLD] {
         let unarmed = a.create_text_label();
-        a.load_ptr_disp32(R::V0, R::V3, region(index, ARMED));
+        a.load_ptr(R::V0, R::V3, region(index, ARMED));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, unarmed);
         a.mov_reg_reg(R::V0, R::V9);
         a.mov_imm64(R::V1, policy.delay_ns.max(1));
         a.add_reg_reg(R::V0, R::V1);
-        a.store_ptr_disp32(R::V3, region(index, DEADLINE), R::V0);
+        a.store_ptr(R::V3, region(index, DEADLINE), R::V0);
         a.mov_imm64(R::V0, 0);
-        a.store_ptr_disp32(R::V3, region(index, ARMED), R::V0);
+        a.store_ptr(R::V3, region(index, ARMED), R::V0);
         a.bind_text_label(unarmed);
     }
     for index in [YOUNG, OLD] {
@@ -332,14 +332,14 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         let fits = a.create_text_label();
         let within = a.create_text_label();
         let failed = a.create_text_label();
-        a.load_ptr_disp32(R::V0, R::V3, region(index, DEADLINE));
+        a.load_ptr(R::V0, R::V3, region(index, DEADLINE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, next);
         a.cmp_reg_reg(R::V9, R::V0);
         a.jcc_label(C::Below, next);
         // V1 = min(CHUNK, pages left, pages above the min heap).
         a.mov_imm64(R::V1, pages(&l.geo, index));
-        a.load_ptr_disp32(R::V0, R::V3, region(index, DONE));
+        a.load_ptr(R::V0, R::V3, region(index, DONE));
         a.sub_reg_reg(R::V1, R::V0);
         a.test_reg_reg(R::V1, R::V1);
         a.jcc_label(C::Equal, next);
@@ -347,7 +347,7 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.jcc_label(C::Below, fits);
         a.mov_imm64(R::V1, CHUNK as u64);
         a.bind_text_label(fits);
-        a.load_ptr_disp32(R::V2, R::V3, d(COMMITTED));
+        a.load_ptr(R::V2, R::V3, d(COMMITTED));
         a.mov_imm64(R::V0, policy.min_heap);
         a.cmp_reg_reg(R::V0, R::V2);
         a.jcc_label(C::AboveOrEqual, next);
@@ -360,11 +360,11 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.mov_reg_reg(R::V1, R::V2);
         a.bind_text_label(within);
         // V7 = heap base + region base + done pages.
-        a.load_ptr_disp32(R::V7, R::V3, region(index, DONE));
+        a.load_ptr(R::V7, R::V3, region(index, DONE));
         a.shl_reg_imm8(R::V7, PAGE_SHIFT);
-        a.load_ptr_disp32(R::V0, R::V3, region(index, BASE));
+        a.load_ptr(R::V0, R::V3, region(index, BASE));
         a.add_reg_reg(R::V7, R::V0);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
+        a.load_ptr(R::V0, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V7, R::V0);
         a.push_reg(R::V1);
         a.shl_reg_imm8(R::V1, PAGE_SHIFT);
@@ -373,20 +373,20 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, failed);
         for field in [region(index, DONE), d(UNCOMMITTED_PAGES)] {
-            a.load_ptr_disp32(R::V0, R::V3, field);
+            a.load_ptr(R::V0, R::V3, field);
             a.add_reg_reg(R::V0, R::V1);
-            a.store_ptr_disp32(R::V3, field, R::V0);
+            a.store_ptr(R::V3, field, R::V0);
         }
         a.shl_reg_imm8(R::V1, PAGE_SHIFT);
-        a.load_ptr_disp32(R::V0, R::V3, d(COMMITTED));
+        a.load_ptr(R::V0, R::V3, d(COMMITTED));
         a.sub_reg_reg(R::V0, R::V1);
-        a.store_ptr_disp32(R::V3, d(COMMITTED), R::V0);
+        a.store_ptr(R::V3, d(COMMITTED), R::V0);
         a.jmp_label(released);
         // The OS kept the pages: stop until the region is idle again.
         a.bind_text_label(failed);
         bump(a, FAILURES, R::V0);
         a.mov_imm64(R::V0, 0);
-        a.store_ptr_disp32(R::V3, region(index, DEADLINE), R::V0);
+        a.store_ptr(R::V3, region(index, DEADLINE), R::V0);
         a.jmp_label(kept);
         a.bind_text_label(next);
     }
@@ -400,16 +400,16 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.bind_text_label(reschedule);
     let store = a.create_text_label();
     a.mov_imm64(R::V2, 0);
-    a.load_ptr_disp32(R::V0, R::V3, d(COMMITTED));
+    a.load_ptr(R::V0, R::V3, d(COMMITTED));
     a.mov_imm64(R::V1, policy.min_heap + HEAP_PAGE_BYTES);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, store);
     for index in [YOUNG, OLD] {
         let skip = a.create_text_label();
-        a.load_ptr_disp32(R::V0, R::V3, region(index, DONE));
+        a.load_ptr(R::V0, R::V3, region(index, DONE));
         a.cmp_reg_imm32(R::V0, imm(pages(&l.geo, index)));
         a.jcc_label(C::AboveOrEqual, skip);
-        a.load_ptr_disp32(R::V0, R::V3, region(index, DEADLINE));
+        a.load_ptr(R::V0, R::V3, region(index, DEADLINE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, skip);
         let take = a.create_text_label();

@@ -1291,6 +1291,12 @@ private def backendSelect(id: Int, first: Int, last: Int): Unit = {
   poolPop(pool)
 }
 
+// Whether an input method is at work in a field: its text is not written yet.
+private def backendComposes(id: Int): Boolean = {
+  val editor = guiEditorOf(id)
+  editor != 0L && guiIs(editor, "hasMarkedText")
+}
+
 private def backendInsert(id: Int, words: String): Unit = if(guiIsRich(id)) {
   val (first, last) = backendSelection(id)
   guiExchange(id, first, last - first, guiLinesOf(words))
@@ -1917,9 +1923,26 @@ private def guiViewLines(id: Int): Array<Int> = {
 
 // ---- a cell being edited: a text field over it
 
-private def guiEditCell(id: Int, line: Int, column: Int): Unit = if(line >= 0 && column >= 0 && line < guiShownRows(id)) {
+// Open a menu below a cell.
+private def backendOpenMenu(menu: Int, id: Int, line: Int, column: Int): Unit = {
   val pool = poolPush()
+  val view = guiHandle(id)
+  guiSet(view, "scrollRowToVisible:", long(line))
+  guiSet(view, "scrollColumnToVisible:", long(column))
+  val cell = sendAAForFrame(view, selector("frameOfCellAtColumn:row:"), long(column), long(line))
+  sendAPA(guiHandle(menu), selector("popUpMenuPositioningItem:atLocation:inView:"), 0L, #GuiSpot(cell.x, cell.y + cell.height), view)
+  poolPop(pool)
+}
+
+private def guiEditCell(id: Int, line: Int, column: Int): Unit = if(line >= 0 && column >= 0 && line < guiShownRows(id)) {
   guiCloseEditor(id, true)
+  if(!guiOfferChoices(id, line, column)) {
+    guiOpenField(id, line, column)
+  }
+}
+
+private def guiOpenField(id: Int, line: Int, column: Int): Unit = {
+  val pool = poolPush()
   val view = guiHandle(id)
   guiSet(view, "scrollRowToVisible:", long(line))
   guiSet(view, "scrollColumnToVisible:", long(column))

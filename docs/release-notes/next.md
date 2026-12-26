@@ -28,6 +28,9 @@
 - `comboBox` is a field with a list of answers, `colorPicker` and `askColor` let
   the user choose a color, and `flow` lays widgets out on as many lines as they
   need.
+- `timePicker`; `setLimit` and `setAllowed` for what may be written in a field;
+  `setColumnChoices` for tables whose cells take one of a few texts; Alt and a
+  letter open menus on Windows and Linux.
 - `dragRows` lets the user drag rows and nodes, to sort them or to take them to
   another list, table or tree; `moveRow`, `moveNode`, and a place for `addRow`.
 - `onFilesDropped` for files dragged onto a window, `notify` for messages in a
@@ -128,6 +131,13 @@ application on macOS.
 - Reading a long string by places, as `text[i]` and `substring` in a loop do,
   no longer starts from its beginning each time: 300,000 reads from 2 MB of text
   take 0.02 seconds instead of 46.
+- Executables are up to a third smaller on Linux and Windows, those with windows
+  above all (3.2 MB instead of 4.8, and 5.5 instead of 7.7), and are built in
+  less time.
+- A program that waits, for its user or the network, uses hardly any processor
+  time: the threads of the collector no longer wake 1000 times a second, and
+  `sleep` in a program without threads of its own sleeps instead of watching the
+  clock.
 - `foreach` over an array whose body changes an array copies the elements in one
   piece, in a tenth of the time or less. It made a linked list of them.
 - `sortBy` calls the function for the key once for each element.

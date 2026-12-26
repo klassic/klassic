@@ -43,15 +43,15 @@ pub(super) fn advance_trace_epochs<E: PortableAsm>(
 pub(super) fn retire_trace<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     for field in [RT_MARK_ACTIVE, RT_MARK_VALID, super::lane::OLD.cut] {
-        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.load_ptr(R::V0, R::V3, d(field));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, done);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_CYCLES));
-    a.load_ptr_disp32(R::V1, R::V3, RETIRED_CYCLE);
+    a.load_ptr(R::V0, R::V3, d(RT_MARK_CYCLES));
+    a.load_ptr(R::V1, R::V3, RETIRED_CYCLE);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, done);
-    a.store_ptr_disp32(R::V3, RETIRED_CYCLE, R::V0);
+    a.store_ptr(R::V3, RETIRED_CYCLE, R::V0);
     for space in 2..4 {
         lea_rt(a, R::V2, EPOCHS + space * 8);
         super::epoch_wrap::advance_mark_epoch(a, g);
@@ -70,7 +70,7 @@ pub(super) fn prepare_flip<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextL
     epoch_address(a, R::V2);
     super::epoch_wrap::prepare_bitmap_reuse(a, l);
 
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
+    a.load_ptr(R::V2, R::V3, d(RT_OLD_BASE));
     super::scan::page_mark_domain(a, g, R::V2, R::V2);
     a.mov_imm64(R::V0, 1);
     a.xor_reg_reg(R::V2, R::V0);
@@ -87,7 +87,7 @@ pub(super) fn reuse_young_half<E: PortableAsm>(a: &mut E, l: &super::Labels<E::T
 
 pub(super) fn reuse_old_half<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
     let g = &l.geo;
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_OLD_BASE));
+    a.load_ptr(R::V2, R::V3, d(RT_OLD_BASE));
     super::scan::page_mark_domain(a, g, R::V2, R::V2);
     epoch_address(a, R::V2);
     advance_prepared(a, l);
@@ -95,17 +95,17 @@ pub(super) fn reuse_old_half<E: PortableAsm>(a: &mut E, l: &super::Labels<E::Tex
 
 /// The rendezvous only publishes epochs prepared by its caller.
 fn advance_prepared<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
-    a.load_ptr_disp32(R::V0, R::V2, 0);
+    a.load_ptr(R::V0, R::V2, 0);
     a.mov_imm64(R::V1, u32::MAX as u64);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, l.fail);
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V2, 0, R::V0);
+    a.store_ptr(R::V2, 0, R::V0);
 }
 
 /// V2 = the current logical Young half's epoch domain.
 fn current_young_domain<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_SPACE_BASE));
+    a.load_ptr(R::V2, R::V3, d(RT_SPACE_BASE));
     a.shr_reg_imm8(R::V2, g.half.trailing_zeros() as u8);
 }
 
@@ -119,7 +119,7 @@ fn epoch_address<E: PortableAsm>(a: &mut E, dst: R) {
 fn tag<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, dst: R) {
     super::scan::page_mark_domain(a, g, off, dst);
     epoch_address(a, dst);
-    a.load_ptr_disp32(dst, dst, 0);
+    a.load_ptr(dst, dst, 0);
     a.shl_reg_imm8(dst, 32);
 }
 
@@ -224,7 +224,7 @@ pub(super) fn snapshot_old_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
         a.or_reg_reg(R::V2, R::V0);
         a.bind_text_label(stale);
     }
-    a.store_ptr_disp32(R::V8, 0, R::V2);
+    a.store_ptr(R::V8, 0, R::V2);
     a.add_reg_imm32(R::V8, 8);
     a.cmp_reg_reg(R::V8, R::V9);
     a.jcc_label(C::Below, next_pair);

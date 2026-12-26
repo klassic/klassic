@@ -385,8 +385,8 @@ private def guiMarkable(widget: Widget): Int = {
   id
 }
 
-// Show whether a check box, a switch or an item of a menu is marked, or that a
-// button stays pressed, as for "Bold" in an editor.
+// Set a check box, a switch or an item of a menu on or off, or keep a button
+// pressed, as for "Bold" in an editor.
 def setChecked(widget: Widget, checked: Boolean = true): Unit = {
   val id = guiMarkable(widget)
   guiInts[id][pValue] = guiOne(checked)
@@ -653,6 +653,64 @@ private def guiEntered(owner: Int, focused: Int): Boolean = {
 
 // ---- menus
 
+// Alt and a letter open a menu on Windows and Linux, and a letter alone chooses an
+// item of an open one. Programs do not name the letters: each title gets the first
+// letter of a word that none in front of it has, else any such letter. Between
+// parentheses at its end it is certain, as is usual where titles are not in Latin
+// letters: "ファイル (F)".
+
+private def guiIsLatin(letter: String): Boolean = letter >= "A" && letter <= "Z" || letter >= "a" && letter <= "z"
+
+// The place of the letter in the title of menu or item `id`, or -1, if those in
+// `taken` are taken.
+private def guiAccessIn(title: String, taken: String): Int = {
+  val size = length(title)
+  if(size > 2 && substring(title, size - 3, size - 2) == "(" && guiIsLatin(substring(title, size - 2, size - 1)) && endsWith(title, ")")) size - 2 else {
+    mutable first = -1
+    mutable begins = -1
+    mutable at = 0
+    while(at < size && begins < 0) {
+      val letter = substring(title, at, at + 1)
+      if(guiIsLatin(letter) && !contains(taken, toUpperCase(letter))) {
+        if(at == 0 || !guiIsLatin(substring(title, at - 1, at))) {
+          begins = at
+        } else if(first < 0) {
+          first = at
+        }
+      }
+      at += 1
+    }
+    if(begins >= 0) begins else first
+  }
+}
+
+private def guiAccess(id: Int): Int = {
+  val kids = guiKids[guiInts[id][pParent]]
+  mutable taken = ""
+  mutable place = -1
+  mutable at = 0
+  while(at < kids.size() && kids[at] <= id) {
+    val kid = kids[at]
+    if((guiKind(kid) == guiMenuKind && guiInts[kid][pFlag] == 0) || guiKind(kid) == guiMenuItemKind) {
+      val title = guiTexts[kid][tText]
+      place = guiAccessIn(title, taken)
+      if(place >= 0) {
+        taken += toUpperCase(substring(title, place, place + 1))
+      }
+    }
+    at += 1
+  }
+  place
+}
+
+// The title of a menu or an item for the system, with `mark` in front of its letter.
+private def guiWithAccess(id: Int, mark: String): String = {
+  val title = guiTexts[id][tText]
+  val place = guiAccess(id)
+  def plain(words: String): String = replaceAll(words, mark, mark + mark)
+  if(place < 0) plain(title) else plain(substring(title, 0, place)) + mark + plain(substring(title, place, length(title)))
+}
+
 // A menu in the bar of a window, or one inside a menu. On macOS the bar at the
 // top of the screen holds the menus of all windows.
 def menu(parent: Widget, title: String): Widget = {
@@ -878,6 +936,7 @@ private def guiForget(id: Int): Unit = {
   }
   guiForgetData(id)
   guiForgetMoves(id)
+  guiForgetRule(id)
 }
 
 // Take a widget, and all it holds, out of its window.

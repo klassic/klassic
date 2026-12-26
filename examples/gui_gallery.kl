@@ -25,7 +25,7 @@ val book = tabs(win).grow()
 
 // ---- buttons and choices
 
-val first = page(book, "Buttons")
+val first = scrollPane(page(book, "Buttons")).grow()
 heading(first, "Buttons")
 val buttons = row(first)
 button(buttons, "Plain", () => say("Plain"))
@@ -81,6 +81,8 @@ label(fields, "Country")
 comboBox(fields, ["Austria", "Brazil", "Canada", "Denmark", "Egypt", "France", "Ghana"], "Canada", (text) => say("Country: " + text))
 label(fields, "Birthday")
 datePicker(fields, "1990-12-10", (day) => say("Birthday: " + day))
+label(fields, "Lunch")
+timePicker(fields, "12:30", (time) => say("Lunch: " + time), 15)
 label(fields, "Comment")
 textArea(fields, "Several lines\nof text")
 
@@ -102,6 +104,7 @@ foreach(node in [2 3 4]) { setNodeIcon(files, node, "file") }
 def open(node: Int): Unit = say(nodeText(files, node))
 dragRows(files, files, (node, under) => moveNode(files, node, under))
 val planets = table(parts, ["Planet", "Moons", "Radius (km)"], (at) => say("Row #{at}"))
+setColumnChoices(planets, 0, ["Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto"])
 setRows(planets, [
   ["Mercury", "0", "2440"], ["Venus", "0", "6052"], ["Earth", "1", "6371"], ["Mars", "2", "3390"],
   ["Jupiter", "95", "69911"], ["Saturn", "146", "58232"], ["Uranus", "28", "25362"], ["Neptune", "16", "24622"]

@@ -14,10 +14,10 @@ const INC: i32 = 64;
 const LIMIT: i32 = 72;
 
 fn h<E: PortableAsm>(a: &mut E, dst: R, field: usize) {
-    a.load_ptr_disp32(dst, R::V7, field as i32);
+    a.load_ptr(dst, R::V7, field as i32);
 }
 fn l<E: PortableAsm>(a: &mut E, dst: R, field: usize) {
-    a.load_ptr_disp32(dst, R::V6, field as i32);
+    a.load_ptr(dst, R::V6, field as i32);
 }
 fn page<E: PortableAsm>(a: &mut E, index: R) {
     a.mov_reg_reg(R::V0, index);
@@ -39,7 +39,7 @@ fn adjust<E: PortableAsm>(a: &mut E, field: usize, slot: i32, subtract: bool) {
     } else {
         a.add_reg_reg(R::V0, R::V1);
     }
-    a.store_ptr_disp32(R::V7, field as i32, R::V0);
+    a.store_ptr(R::V7, field as i32, R::V0);
 }
 fn pressure<E: PortableAsm>(a: &mut E) {
     h(a, R::V0, offset_of!(H, committed));
@@ -55,7 +55,7 @@ fn pressure<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(high);
     a.mov_imm64(R::V0, 1);
     a.bind_text_label(store);
-    a.store_ptr_disp32(R::V7, offset_of!(H, pressure) as i32, R::V0);
+    a.store_ptr(R::V7, offset_of!(H, pressure) as i32, R::V0);
 }
 
 /// `(V7=pool, V6=unique lease, V2=reserve/commit/abort 0..2) -> status 0..5`.
@@ -218,7 +218,7 @@ pub(crate) fn emit_pool_step_locked<E: PortableAsm>(a: &mut E) {
     a.atomic_load_acquire(R::V0, R::V11);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, occupied);
-    a.load_ptr_disp32(R::V0, R::V8, offset_of!(P, metadata_leases) as i32);
+    a.load_ptr(R::V0, R::V8, offset_of!(P, metadata_leases) as i32);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, occupied);
     a.add_reg_imm32(R::V9, 1);
@@ -243,28 +243,28 @@ pub(crate) fn emit_pool_step_locked<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(initialize);
     page(a, R::V10);
     h(a, R::V0, offset_of!(H, heap_base));
-    a.store_ptr_disp32(R::V8, offset_of!(P, heap_base) as i32, R::V0);
+    a.store_ptr(R::V8, offset_of!(P, heap_base) as i32, R::V0);
     a.mov_reg_reg(R::V0, R::V10);
     a.add_reg_imm32(R::V0, 1);
     a.shl_reg_imm8(R::V0, 17);
-    a.store_ptr_disp32(R::V8, offset_of!(P, start) as i32, R::V0);
+    a.store_ptr(R::V8, offset_of!(P, start) as i32, R::V0);
     a.mov_reg_reg(R::V11, R::V8);
     a.add_reg_imm32(R::V11, offset_of!(P, allocated_top) as i32);
     a.atomic_store_release(R::V11, R::V0);
     a.load_rbp_slot(R::V0, END);
     a.add_reg_imm32(R::V0, 1);
     a.shl_reg_imm8(R::V0, 17);
-    a.store_ptr_disp32(R::V8, offset_of!(P, limit) as i32, R::V0);
+    a.store_ptr(R::V8, offset_of!(P, limit) as i32, R::V0);
     for (slot, field) in [
         (INC, offset_of!(P, incarnation)),
         (ID, offset_of!(P, identity_base)),
         (FIRST, offset_of!(P, run_head)),
     ] {
         a.load_rbp_slot(R::V0, slot);
-        a.store_ptr_disp32(R::V8, field as i32, R::V0);
+        a.store_ptr(R::V8, field as i32, R::V0);
     }
     l(a, R::V0, offset_of!(L, generation));
-    a.store_ptr_disp32(R::V8, offset_of!(P, generation) as i32, R::V0);
+    a.store_ptr(R::V8, offset_of!(P, generation) as i32, R::V0);
     a.mov_imm64(R::V0, 0);
     for field in [
         offset_of!(P, owner),
@@ -272,7 +272,7 @@ pub(crate) fn emit_pool_step_locked<E: PortableAsm>(a: &mut E) {
         offset_of!(P, starts_words),
         offset_of!(P, forward_table),
     ] {
-        a.store_ptr_disp32(R::V8, field as i32, R::V0);
+        a.store_ptr(R::V8, field as i32, R::V0);
     }
     let tail = a.create_text_label();
     let publish = a.create_text_label();
@@ -296,19 +296,19 @@ pub(crate) fn emit_pool_step_locked<E: PortableAsm>(a: &mut E) {
     a.load_rbp_slot(R::V1, BYTES);
     a.shr_reg_imm8(R::V1, 4);
     a.add_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V7, offset_of!(H, last_identity) as i32, R::V0);
+    a.store_ptr(R::V7, offset_of!(H, last_identity) as i32, R::V0);
     a.load_rbp_slot(R::V0, INC);
-    a.store_ptr_disp32(R::V7, offset_of!(H, last_incarnation) as i32, R::V0);
+    a.store_ptr(R::V7, offset_of!(H, last_incarnation) as i32, R::V0);
     for (slot, field) in [
         (FIRST, offset_of!(L, head_index)),
         (INC, offset_of!(L, incarnation)),
         (ID, offset_of!(L, identity_base)),
     ] {
         a.load_rbp_slot(R::V0, slot);
-        a.store_ptr_disp32(R::V6, field as i32, R::V0);
+        a.store_ptr(R::V6, field as i32, R::V0);
     }
     a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V6, offset_of!(L, stage) as i32, R::V0);
+    a.store_ptr(R::V6, offset_of!(L, stage) as i32, R::V0);
     a.jmp_label(success);
 
     a.bind_text_label(settle);
@@ -361,7 +361,7 @@ pub(crate) fn emit_pool_step_locked<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(verify_page);
     page(a, R::V10);
     h(a, R::V0, offset_of!(H, heap_base));
-    a.load_ptr_disp32(R::V1, R::V8, offset_of!(P, heap_base) as i32);
+    a.load_ptr(R::V1, R::V8, offset_of!(P, heap_base) as i32);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, invalid);
     for (field, lease_field) in [
@@ -370,7 +370,7 @@ pub(crate) fn emit_pool_step_locked<E: PortableAsm>(a: &mut E) {
         (offset_of!(P, identity_base), offset_of!(L, identity_base)),
         (offset_of!(P, generation), offset_of!(L, generation)),
     ] {
-        a.load_ptr_disp32(R::V0, R::V8, field as i32);
+        a.load_ptr(R::V0, R::V8, field as i32);
         l(a, R::V1, lease_field);
         a.cmp_reg_reg(R::V0, R::V1);
         a.jcc_label(C::NotEqual, invalid);
@@ -378,11 +378,11 @@ pub(crate) fn emit_pool_step_locked<E: PortableAsm>(a: &mut E) {
     a.mov_reg_reg(R::V0, R::V10);
     a.add_reg_imm32(R::V0, 1);
     a.shl_reg_imm8(R::V0, 17);
-    a.load_ptr_disp32(R::V1, R::V8, offset_of!(P, start) as i32);
+    a.load_ptr(R::V1, R::V8, offset_of!(P, start) as i32);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, invalid);
     a.load_rbp_slot(R::V0, LIMIT);
-    a.load_ptr_disp32(R::V1, R::V8, offset_of!(P, limit) as i32);
+    a.load_ptr(R::V1, R::V8, offset_of!(P, limit) as i32);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, invalid);
     let check_tail = a.create_text_label();
@@ -395,7 +395,7 @@ pub(crate) fn emit_pool_step_locked<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(check_tail);
     a.mov_imm64(R::V1, 4);
     a.bind_text_label(compare_state);
-    a.load_ptr_disp32(R::V0, R::V8, offset_of!(P, metadata_leases) as i32);
+    a.load_ptr(R::V0, R::V8, offset_of!(P, metadata_leases) as i32);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
     state_address(a);
@@ -416,20 +416,20 @@ pub(crate) fn emit_pool_step_locked<E: PortableAsm>(a: &mut E) {
     a.load_rbp_slot(R::V10, FIRST);
     page(a, R::V10);
     l(a, R::V0, offset_of!(L, starts));
-    a.store_ptr_disp32(R::V8, offset_of!(P, starts) as i32, R::V0);
+    a.store_ptr(R::V8, offset_of!(P, starts) as i32, R::V0);
     a.load_rbp_slot(R::V0, META);
     a.shr_reg_imm8(R::V0, 3);
-    a.store_ptr_disp32(R::V8, offset_of!(P, starts_words) as i32, R::V0);
+    a.store_ptr(R::V8, offset_of!(P, starts_words) as i32, R::V0);
     adjust(a, offset_of!(H, committed), BYTES, false);
     adjust(a, offset_of!(H, metadata_committed), META, false);
     state_address(a);
     a.mov_imm64(R::V0, 3);
     a.atomic_store_release(R::V11, R::V0);
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V6, offset_of!(L, starts) as i32, R::V0);
-    a.store_ptr_disp32(R::V6, offset_of!(L, committed_mapping) as i32, R::V0);
+    a.store_ptr(R::V6, offset_of!(L, starts) as i32, R::V0);
+    a.store_ptr(R::V6, offset_of!(L, committed_mapping) as i32, R::V0);
     a.mov_imm64(R::V0, 2);
-    a.store_ptr_disp32(R::V6, offset_of!(L, stage) as i32, R::V0);
+    a.store_ptr(R::V6, offset_of!(L, stage) as i32, R::V0);
     a.jmp_label(success);
     a.bind_text_label(abort);
     a.load_rbp_slot(R::V10, FIRST);
@@ -444,7 +444,7 @@ pub(crate) fn emit_pool_step_locked<E: PortableAsm>(a: &mut E) {
     a.cmp_reg_reg(R::V10, R::V0);
     a.jcc_label(C::Below, release_page);
     a.mov_imm64(R::V0, 3);
-    a.store_ptr_disp32(R::V6, offset_of!(L, stage) as i32, R::V0);
+    a.store_ptr(R::V6, offset_of!(L, stage) as i32, R::V0);
     a.bind_text_label(success);
     pressure(a);
     a.mov_imm64(R::V0, 0);

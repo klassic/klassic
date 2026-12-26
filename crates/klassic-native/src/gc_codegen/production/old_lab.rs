@@ -75,9 +75,9 @@ const TAIL_LIMIT: usize = offset_of!(Runtime, old_lab_tail_limit);
 /// chunk after every few objects; without a bound the tails could fill an
 /// Old half that has room for all live data. Clobbers V0.
 pub(super) fn at_full_flip<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
-    a.load_ptr_disp32(R::V0, R::V3, d(TAIL_BYTES));
+    a.load_ptr(R::V0, R::V3, d(TAIL_BYTES));
     a.add_reg_u64(R::V0, g.reserve_bytes);
-    a.store_ptr_disp32(R::V3, d(TAIL_LIMIT), R::V0);
+    a.store_ptr(R::V3, d(TAIL_LIMIT), R::V0);
 }
 
 /// In `copy::promote_copy`, owner only: V2 = footprint (preserved), V1 =
@@ -100,16 +100,16 @@ pub(super) fn alloc<E: PortableAsm>(
     // Only a full collection copies into buffers: a Young flip places
     // each promotion at the frontier, the layout the sparse page moves
     // and reused runs of the next Old mark are chosen from.
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FULL));
+    a.load_ptr(R::V0, R::V3, d(super::RT_FULL));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, shared);
     // An object of more than half a chunk takes the shared frontier.
     a.cmp_reg_imm32(R::V2, CHUNK / 2);
     a.jcc_label(C::Above, shared);
-    a.load_ptr_disp32(R::V7, R::V3, d(lab.end));
+    a.load_ptr(R::V7, R::V3, d(lab.end));
     a.test_reg_reg(R::V7, R::V7);
     a.jcc_label(C::Equal, refill);
-    a.load_ptr_disp32(R::V6, R::V3, d(lab.top));
+    a.load_ptr(R::V6, R::V3, d(lab.top));
     a.mov_reg_reg(R::V9, R::V6);
     a.add_reg_reg(R::V9, R::V2);
     a.cmp_reg_reg(R::V9, R::V7);
@@ -133,14 +133,14 @@ pub(super) fn alloc<E: PortableAsm>(
     a.bind_text_label(close_refill);
     close(a, g, lab, discard);
     a.bind_text_label(refill);
-    a.load_ptr_disp32(R::V7, R::V3, d(TAIL_BYTES));
-    a.load_ptr_disp32(R::V9, R::V3, d(TAIL_LIMIT));
+    a.load_ptr(R::V7, R::V3, d(TAIL_BYTES));
+    a.load_ptr(R::V9, R::V3, d(TAIL_LIMIT));
     a.cmp_reg_reg(R::V7, R::V9);
     a.jcc_label(C::AboveOrEqual, shared);
     a.mov_reg_reg(R::V8, R::V3);
     a.add_reg_imm32(R::V8, d(RT_OLD_TOP));
     a.bind_text_label(retry);
-    a.load_ptr_disp32(R::V6, R::V3, d(RT_OLD_TOP));
+    a.load_ptr(R::V6, R::V3, d(RT_OLD_TOP));
     a.mov_reg_reg(R::V7, R::V6);
     a.add_reg_imm32(R::V7, CHUNK);
     // A chunk ends at the next heap page boundary when the copy fits
@@ -162,7 +162,7 @@ pub(super) fn alloc<E: PortableAsm>(
     a.bind_text_label(cut);
     a.mov_reg_reg(R::V7, R::V9);
     a.bind_text_label(whole);
-    a.load_ptr_disp32(R::V9, R::V3, d(RT_OLD_BASE));
+    a.load_ptr(R::V9, R::V3, d(RT_OLD_BASE));
     a.add_reg_u64(R::V9, g.old_half);
     a.cmp_reg_reg(R::V7, R::V9);
     a.jcc_label(C::Above, shared);
@@ -175,7 +175,7 @@ pub(super) fn alloc<E: PortableAsm>(
     // closer that reads the new `end` also reads the new `top`.
     a.mov_reg_reg(R::V9, R::V6);
     a.add_reg_reg(R::V9, R::V2);
-    a.store_ptr_disp32(R::V3, d(lab.top), R::V9);
+    a.store_ptr(R::V3, d(lab.top), R::V9);
     a.mov_reg_reg(R::V8, R::V3);
     a.add_reg_imm32(R::V8, d(lab.end));
     a.atomic_store_release(R::V8, R::V7);
@@ -193,7 +193,7 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lab: Lab, disca
     a.atomic_load_acquire(R::V7, R::V8);
     a.test_reg_reg(R::V7, R::V7);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V6, R::V3, d(lab.top));
+    a.load_ptr(R::V6, R::V3, d(lab.top));
     a.cmp_reg_reg(R::V6, R::V7);
     a.jcc_label(C::AboveOrEqual, done);
     // Claim the tail: a bump by the owner or another close wins instead.
@@ -207,9 +207,9 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lab: Lab, disca
     a.sub_reg_reg(R::V0, R::V6);
     a.add_shared_word(R::V3, d(TAIL_BYTES), R::V0, R::V8);
     a.sub_reg_imm32(R::V0, HEADER);
-    a.load_ptr_disp32(R::V8, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
-    a.store_ptr_disp32(R::V8, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+    a.store_ptr(R::V8, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
     a.mov_imm64(R::V0, OBJECT_PUBLISHED);
     a.mov_reg_reg(R::V9, R::V8);
     a.add_reg_imm32(R::V9, super::identity::STATE);
@@ -265,8 +265,8 @@ pub(super) fn waiting_at<E: PortableAsm>(
         a.atomic_load_acquire(R::V0, R::V8);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, other);
-        a.load_ptr_disp32(R::V0, R::V3, d(lab.top));
-        a.load_ptr_disp32(R::V1, R::V3, d(cursor));
+        a.load_ptr(R::V0, R::V3, d(lab.top));
+        a.load_ptr(R::V1, R::V3, d(cursor));
         a.cmp_reg_reg(R::V0, R::V1);
         a.jcc_label(C::NotEqual, other);
         close(a, &l.geo, lab, l.discard_payload.is_some());
@@ -287,8 +287,8 @@ pub(super) fn if_open<E: PortableAsm>(
     let open = a.create_text_label();
     let closed = a.create_text_label();
     for lab in LABS {
-        a.load_ptr_disp32(R::V7, R::V3, d(lab.end));
-        a.load_ptr_disp32(R::V6, R::V3, d(lab.top));
+        a.load_ptr(R::V7, R::V3, d(lab.end));
+        a.load_ptr(R::V6, R::V3, d(lab.top));
         a.cmp_reg_reg(R::V6, R::V7);
         a.jcc_label(C::Below, open);
     }

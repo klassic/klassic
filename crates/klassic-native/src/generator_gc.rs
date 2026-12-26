@@ -81,13 +81,6 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
-    pub(super) fn emit_gen_sleep_step(&mut self) {
-        if self.gen_thread_spawn().is_some() {
-            self.asm.mov_imm64(Reg::X0, 1000);
-            self.emit_native_call(NativeCall::Sleep);
-        }
-    }
-
     pub(super) fn emit_gen_finish_ready(&mut self) {
         if self.gc_gen.is_some() {
             let finish = self.gen_labels().finish_ready;

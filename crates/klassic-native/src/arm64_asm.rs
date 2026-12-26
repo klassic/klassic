@@ -558,7 +558,7 @@ impl Assembler {
     // The logical-register and unscaled load/store primitives below are
     // added for the AArch64 GC port and stay inert (dead code) until the
     // PortableAsm impl (M4) lowers `and/or/xor/test_reg_reg`,
-    // `load/store_ptr_disp32`, and `bt_reg_imm8` onto them.
+    // `load/store_ptr`, and `bt_reg_imm8` onto them.
 
     /// `and xd, xn, xm` (logical AND, shifted register, shift 0).
     #[allow(dead_code)]
@@ -1248,15 +1248,13 @@ impl Assembler {
         self.bind(store);
         // A plain store, as `field_store` outside marking.
         self.str_imm(Reg::X17, Reg::X5, 0);
-        self.branch(done, BranchKind::Unconditional);
+        self.ret();
         let hit_range = start..self.code.len();
         self.bind(restore_miss);
         self.pop(Reg::X16);
         self.bind(miss);
-        self.push_frame_record();
-        self.branch(slow, BranchKind::Link);
-        self.pop_frame_record();
-        self.branch(done, BranchKind::Unconditional);
+        // It returns to where this routine was called.
+        self.branch(slow, BranchKind::Unconditional);
         // A null slot of a Young holder: a null or Young value is encoded
         // with the record's field color and installed by an exclusive
         // store against null (`production/store_fast.rs`); a lost race
@@ -1292,6 +1290,7 @@ impl Assembler {
             self.branch(miss, BranchKind::Unconditional);
             self.bind(lost);
             self.bind(done);
+            self.ret();
             return hit_range;
         }
         self.word(0xc85f_fc00 | (5 << 5) | 16); // ldaxr x16, [x5]
@@ -1303,6 +1302,7 @@ impl Assembler {
         self.word(0xd503_3f5f); // clrex
         self.branch(miss, BranchKind::Unconditional);
         self.bind(done);
+        self.ret();
         hit_range
     }
 }
@@ -1535,7 +1535,7 @@ impl portable_asm::PortableAsm for Assembler {
         self.load_port_address(port_reg(dst), label);
     }
 
-    fn load_ptr_disp32(&mut self, dst: portable_asm::Reg, base: portable_asm::Reg, disp: i32) {
+    fn load_ptr(&mut self, dst: portable_asm::Reg, base: portable_asm::Reg, disp: i32) {
         let (d, b) = (port_reg(dst), port_reg(base));
         if disp >= 0 && disp % 8 == 0 && disp / 8 < 4096 {
             self.ldr_imm(d, b, disp as u32);
@@ -1546,7 +1546,7 @@ impl portable_asm::PortableAsm for Assembler {
             self.ldr_reg_offset(d, b, PORT_SCRATCH);
         }
     }
-    fn store_ptr_disp32(&mut self, base: portable_asm::Reg, disp: i32, src: portable_asm::Reg) {
+    fn store_ptr(&mut self, base: portable_asm::Reg, disp: i32, src: portable_asm::Reg) {
         let (s, b) = (port_reg(src), port_reg(base));
         if disp >= 0 && disp % 8 == 0 && disp / 8 < 4096 {
             self.str_imm(s, b, disp as u32);
@@ -2387,15 +2387,19 @@ impl Machine for Assembler {
     fn mutator_field_address(&mut self, dst: Reg, offset: u32) {
         self.add_reg_imm(dst, Reg::X28, offset);
     }
-    fn read_root_cell(&mut self, runtime: PortDataAddr, closed: Label) {
+    fn load_root_cell(&mut self, runtime: PortDataAddr, slow: Label) {
+        let closed = self.new_label();
+        let done = self.new_label();
         self.word(0xc8df_fc00 | Reg::X16 as u32); // ldar x16, [x0]
         self.load_port_address(Reg::X17, runtime);
         self.ldr_imm(Reg::X17, Reg::X17, 0);
         self.ldr_imm(Reg::X17, Reg::X17, PHASE_OPEN as u32);
         self.branch(closed, BranchKind::CompareZero(Reg::X17));
-    }
-    fn take_root_value(&mut self) {
+        self.call_atomic_routine(slow, 1);
+        self.branch(done, BranchKind::Unconditional);
+        self.bind(closed);
         self.mov_reg(Reg::X0, Reg::X16);
+        self.bind(done);
     }
     fn emit_heap_field_load(&mut self, slow: Label, check: Option<Label>) {
         let o = thread_offsets();

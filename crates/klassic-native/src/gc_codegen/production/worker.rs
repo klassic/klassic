@@ -18,10 +18,11 @@
 //! reclamation.
 use super::{
     Labels, RT_LOCK_NEXT, RT_LOCK_SERVING, RT_LOCK_WAITERS, RT_MARK_ACTIVE, RT_MARK_DONE,
-    RT_PHASE_OPEN, RT_WORK_SEQ, RT_WORKER_ALIVE, RT_WORKER_DONE, RT_WORKER_SCANNED, d, lea_rt,
-    load_runtime,
+    RT_PHASE_OPEN, RT_WORK_SEQ, RT_WORKER_ALIVE, RT_WORKER_DONE, RT_WORKER_SCANNED, Runtime, d,
+    lea_rt, load_runtime,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
+use std::mem::{offset_of, size_of};
 
 /// Polls of `serving` before a lock waiter sleeps. A pause waits here for
 /// a collector quantum of a few microseconds; sleeping would add the
@@ -35,6 +36,13 @@ const GC_POLITE_SLEEPS: i32 = 4;
 /// times a second; a wake for each was half of what it did, and those woken
 /// mostly found the lock taken again.
 const POLITE_WAKE_MASK: i32 = 255;
+
+/// Parks in a row without new work after which a collector thread dozes.
+const QUIET_PARKS: u64 = 100;
+/// How long `WorkerHooks::doze` sleeps: about what the shortest sleep takes
+/// on Windows anyway, so a collection that begins after a quiet time finds
+/// its helpers as late there as elsewhere.
+pub(crate) const DOZE_MILLISECONDS: u64 = 16;
 
 /// Objects the worker scans per lock hold.
 const WORKER_QUANTUM: u64 = 64;
@@ -78,6 +86,9 @@ pub(crate) struct WorkerHooks<T> {
     /// Same contract as `park`, for the scanner.
     pub park_scanner: T,
     pub park_mark_extra: T,
+    /// Same contract as `park`, but for at most about `DOZE_MILLISECONDS`;
+    /// it may look at the word only at its beginning.
+    pub doze: T,
     /// `()`: give up the CPU (a lock waiter whose holder was preempted).
     /// Preserves every register.
     pub relax: T,
@@ -230,9 +241,9 @@ pub(super) fn try_lock<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 /// with a timeout instead and sees the new sequence number (at once if it
 /// has not gone to sleep yet, else within about a millisecond).
 pub(super) fn request_work<E: PortableAsm>(a: &mut E) {
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORK_SEQ));
+    a.load_ptr(R::V0, R::V3, d(RT_WORK_SEQ));
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_WORK_SEQ), R::V0);
+    a.store_ptr(R::V3, d(RT_WORK_SEQ), R::V0);
 }
 
 /// In `collect`, once the pause opened a phase: hand it to the worker.
@@ -241,7 +252,7 @@ pub(super) fn open_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         return;
     }
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(RT_WORKER_DONE), R::V0);
+    a.store_ptr(R::V3, d(RT_WORKER_DONE), R::V0);
     request_work(a);
 }
 
@@ -250,7 +261,7 @@ pub(super) fn open_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 /// Clobbers V0, V1.
 fn unless_short<E: PortableAsm>(a: &mut E, pages: u64, target: E::TextLabel) {
     super::copy::load_copy_low(a, R::V0);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_NEXT_PAGE));
+    a.load_ptr(R::V1, R::V3, d(super::RT_NEXT_PAGE));
     a.sub_reg_reg(R::V0, R::V1);
     a.mov_imm64(R::V1, pages);
     a.cmp_reg_reg(R::V0, R::V1);
@@ -265,22 +276,22 @@ fn unless_short<E: PortableAsm>(a: &mut E, pages: u64, target: E::TextLabel) {
 /// The words are read without the lock; a torn reading costs one assist
 /// too many or too few. Clobbers V0, V1, V2.
 fn unless_behind<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_NEXT_PAGE));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_CS_PAGE));
+    a.load_ptr(R::V0, R::V3, d(super::RT_NEXT_PAGE));
+    a.load_ptr(R::V1, R::V3, d(super::RT_CS_PAGE));
     a.sub_reg_reg(R::V0, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_CB_PAGE));
+    a.load_ptr(R::V1, R::V3, d(super::RT_CB_PAGE));
     a.add_reg_reg(R::V0, R::V1);
     super::copy::load_copy_low(a, R::V2);
     a.sub_reg_reg(R::V0, R::V2);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_TOP));
-    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_OLD_SCAN));
+    a.load_ptr(R::V1, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr(R::V2, R::V3, d(super::RT_OLD_SCAN));
     a.sub_reg_reg(R::V1, R::V2);
     a.shr_reg_imm8(R::V1, PAGE_SHIFT);
     a.add_reg_reg(R::V0, R::V1);
     a.add_reg_reg(R::V0, R::V0);
     a.add_reg_imm32(R::V0, ASSIST_MARGIN_PAGES);
     super::copy::load_copy_low(a, R::V1);
-    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_NEXT_PAGE));
+    a.load_ptr(R::V2, R::V3, d(super::RT_NEXT_PAGE));
     a.sub_reg_reg(R::V1, R::V2);
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::GreaterEqual, target);
@@ -302,13 +313,13 @@ pub(super) fn reclaim_handoff<E: PortableAsm>(
     }
     let mutator = a.create_text_label();
     let out = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+    a.load_ptr(R::V0, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, mutator);
     unless_short(a, l.geo.half / 4, done);
     super::pause::begin(a, l);
     lock(a, l);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RC_STAGE));
+    a.load_ptr(R::V0, R::V3, d(super::RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, out);
     super::reclaim::paced_quantum(a, l);
@@ -331,13 +342,13 @@ pub(super) fn mark_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     };
     let skip = a.create_text_label();
     let out = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+    a.load_ptr(R::V0, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, skip);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+    a.load_ptr(R::V0, R::V3, d(RT_MARK_ACTIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, skip);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
+    a.load_ptr(R::V0, R::V3, d(RT_MARK_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, skip);
     unless_short(a, g.half / 8, skip);
@@ -346,7 +357,7 @@ pub(super) fn mark_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     super::pace::arm(a);
     super::pace::assist_begin(a, l);
     // The worker had the lock in between.
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
+    a.load_ptr(R::V0, R::V3, d(RT_MARK_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, out);
     let drained = a.create_text_label();
@@ -382,10 +393,10 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     let mutator = a.create_text_label();
     let not_done = a.create_text_label();
     let defer_finish = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
+    a.load_ptr(R::V0, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, mutator);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
+    a.load_ptr(R::V0, R::V3, d(RT_WORKER_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, not_done);
     // The worker reported done and is going idle, so the lock is free; if
@@ -419,10 +430,10 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     super::pace::arm(a);
     super::pace::assist_begin(a, l);
     // The worker had the lock in between.
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, out);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
+    a.load_ptr(R::V0, R::V3, d(RT_WORKER_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, finish);
     super::old_boundary::paced_step(a, l, super::QUANTUM_OBJECTS, out);
@@ -471,7 +482,7 @@ pub(super) fn emit_ready_finish<E: PortableAsm>(
     a.push_reg(R::V0);
     a.push_reg(R::V3);
     load_runtime(a, runtime);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
+    a.load_ptr(R::V0, R::V3, d(RT_WORKER_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     let saved = [R::V1, R::V2, R::V6, R::V7, R::V8, R::V9, R::V10, R::V11];
@@ -486,10 +497,10 @@ pub(super) fn emit_ready_finish<E: PortableAsm>(
     // scan quantum instead of deferring if its lock is still held.
     let release = a.create_text_label();
     lock(a, l);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, release);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
+    a.load_ptr(R::V0, R::V3, d(RT_WORKER_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, release);
     super::pause::begin(a, l);
@@ -516,7 +527,7 @@ pub(super) fn emit_ready_finish<E: PortableAsm>(
 /// Keep the field word just read (V0) for `heal`'s CAS (worker builds).
 pub(super) fn remember_read<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.worker_entry().is_some() {
-        a.store_ptr_disp32(R::V3, d(super::RT_CS_OLD), R::V0);
+        a.store_ptr(R::V3, d(super::RT_CS_OLD), R::V0);
     }
 }
 
@@ -534,13 +545,13 @@ pub(super) fn heal_saved<E: PortableAsm>(
     lost: E::TextLabel,
 ) {
     if l.worker_entry().is_none() {
-        a.store_ptr_disp32(R::V2, 0, R::V0);
+        a.store_ptr(R::V2, 0, R::V0);
         return;
     }
     a.mov_reg_reg(R::V6, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(saved));
+    a.load_ptr(R::V0, R::V3, d(saved));
     a.atomic_compare_exchange(R::V2, R::V6);
-    a.load_ptr_disp32(R::V7, R::V3, d(saved));
+    a.load_ptr(R::V7, R::V3, d(saved));
     a.cmp_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, lost);
 }
@@ -551,20 +562,20 @@ pub(super) fn emit_spawn_call<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
         return;
     };
     a.call_label(w.hooks.spawn);
-    a.store_ptr_disp32(R::V3, d(RT_WORKER_ALIVE), R::V0);
+    a.store_ptr(R::V3, d(RT_WORKER_ALIVE), R::V0);
     let done = a.create_text_label();
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     a.call_label(w.hooks.spawn_reclaimer);
-    a.store_ptr_disp32(R::V3, d(super::reclaim::WORKER_ALIVE), R::V0);
+    a.store_ptr(R::V3, d(super::reclaim::WORKER_ALIVE), R::V0);
     if let Some(spawn) = w.hooks.spawn_scanner {
         a.call_label(spawn);
-        a.store_ptr_disp32(R::V3, d(super::scanner::ALIVE), R::V0);
+        a.store_ptr(R::V3, d(super::scanner::ALIVE), R::V0);
         if let Some(spawn_extra) = w.hooks.spawn_mark_extra {
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::Equal, done);
             a.call_label(spawn_extra);
-            a.store_ptr_disp32(R::V3, d(super::mark_help::EXTRA_ALIVE), R::V0);
+            a.store_ptr(R::V3, d(super::mark_help::EXTRA_ALIVE), R::V0);
         }
     }
     a.bind_text_label(done);
@@ -657,7 +668,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     for reg in [R::V0, R::V1, R::V2] {
         a.push_reg(reg);
     }
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_LOCK_SERVING));
+    a.load_ptr(R::V2, R::V3, d(RT_LOCK_SERVING));
     a.add_reg_imm32(R::V2, 1);
     lea_rt(a, R::V1, RT_LOCK_SERVING);
     a.atomic_store_release(R::V1, R::V2);
@@ -673,7 +684,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     // reads its count (with acquire) also sees `next` ahead of `serving`. If
     // `next` is not ahead, only collector threads sleep, waiting for a free
     // lock. They sleep for a limited time, and most releases let them.
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_LOCK_NEXT));
+    a.load_ptr(R::V0, R::V3, d(RT_LOCK_NEXT));
     a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::NotEqual, wake);
     a.and_reg_imm32(R::V2, POLITE_WAKE_MASK);
@@ -704,19 +715,19 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.jcc_label(C::NotEqual, top);
     a.call_label(w.gc_lock);
     // The primary scans relocation while the helper can trace the Old queue.
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, relocate);
     // Quanta alternate between the two mark lanes while both have work.
     super::young_lane::worker_turn(a, w, WORKER_QUANTUM, release);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+    a.load_ptr(R::V0, R::V3, d(RT_MARK_ACTIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, relocate);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
+    a.load_ptr(R::V0, R::V3, d(RT_MARK_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, relocate);
     a.mov_imm64(R::V0, WORKER_QUANTUM);
-    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    a.store_ptr(R::V3, d(super::RT_BUDGET), R::V0);
     // Walk the Young boundary first: mark validation waits for it.
     let walk = a.create_text_label();
     let walked = a.create_text_label();
@@ -738,28 +749,28 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.call_label(w.unlock);
     a.jmp_label(top);
     a.bind_text_label(relocate);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, idle);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_DONE));
+    a.load_ptr(R::V0, R::V3, d(RT_WORKER_DONE));
     a.test_reg_reg(R::V0, R::V0);
     let ready = a.create_text_label();
     a.jcc_label(C::NotEqual, ready);
     // The phase cannot close while the Old boundary walk reads from-space.
     super::old_boundary::step(a, l, WORKER_QUANTUM, scanned);
     a.mov_imm64(R::V0, WORKER_QUANTUM);
-    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    a.store_ptr(R::V3, d(super::RT_BUDGET), R::V0);
     a.call_label(w.wcheney);
     // worker_scanned += quantum - unspent budget.
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_WORKER_SCANNED));
+    a.load_ptr(R::V1, R::V3, d(RT_WORKER_SCANNED));
     a.add_reg_imm32(R::V1, WORKER_QUANTUM as i32);
-    a.load_ptr_disp32(R::V2, R::V3, d(super::RT_BUDGET));
+    a.load_ptr(R::V2, R::V3, d(super::RT_BUDGET));
     a.sub_reg_reg(R::V1, R::V2);
-    a.store_ptr_disp32(R::V3, d(RT_WORKER_SCANNED), R::V1);
+    a.store_ptr(R::V3, d(RT_WORKER_SCANNED), R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, scanned);
     a.mov_imm64(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_WORKER_DONE), R::V0);
+    a.store_ptr(R::V3, d(RT_WORKER_DONE), R::V0);
     a.bind_text_label(scanned);
     a.call_label(w.unlock);
     a.jmp_label(top);
@@ -769,7 +780,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     // bounded step per lock hold, so a pause never waits for more.
     let parked = a.create_text_label();
     a.bind_text_label(idle);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RC_STAGE));
+    a.load_ptr(R::V0, R::V3, d(super::RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, parked);
     super::reclaim::set_budget(a, super::reclaim::WORKER_CHUNK);
@@ -782,10 +793,10 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.bind_text_label(parked);
     // Close the Old buffer before parking: nothing fills it meanwhile.
     super::old_lab::close(a, g, super::old_lab::WORKER, l.discard_payload.is_some());
-    a.load_ptr_disp32(R::V6, R::V3, d(RT_WORK_SEQ));
+    a.load_ptr(R::V6, R::V3, d(RT_WORK_SEQ));
     a.call_label(w.unlock);
     lea_rt(a, R::V7, RT_WORK_SEQ);
-    a.call_label(w.hooks.park);
+    rest(a, Sleeper::Primary, w.hooks.park, w.hooks.doze);
     load_runtime(a, runtime);
     a.jmp_label(top);
     super::old_inbound::emit_helper(a, l);
@@ -794,6 +805,65 @@ pub(super) fn emit_worker<E: PortableAsm>(
     super::scanner::emit(a, l, w, runtime);
     super::scanner::emit_extra_marker(a, w, runtime);
     super::reclaim::emit_worker(a, l, w, runtime);
+}
+
+/// The collector threads that sleep when they find nothing to do.
+#[derive(Clone, Copy)]
+pub(super) enum Sleeper {
+    Primary,
+    Reclaimer,
+    Scanner,
+    MarkExtra,
+}
+
+pub(super) const SLEEPERS: usize = 4;
+
+/// What a collector thread notes about its sleep.
+#[repr(C)]
+pub(super) struct Rest {
+    /// The work sequence it saw last.
+    sequence: u64,
+    /// How often in a row it has slept without a new one.
+    quiet: u64,
+}
+
+/// Sleep until there may be work: `(V3 = runtime, V7 = address of the work
+/// sequence, V6 = its value before the thread looked for work)`. While work
+/// keeps coming that is a `park`, which notices more within a millisecond.
+/// A program that waits for its user or the network brings none for minutes;
+/// waking 1000 times a second would keep the processor from saving power, so
+/// after `QUIET_PARKS` in a row the thread dozes. Clobbers the caller-saved
+/// registers.
+pub(super) fn rest<E: PortableAsm>(
+    a: &mut E,
+    sleeper: Sleeper,
+    park: E::TextLabel,
+    doze: E::TextLabel,
+) {
+    let entry = offset_of!(Runtime, rests) + sleeper as usize * size_of::<Rest>();
+    let sequence = d(entry + offset_of!(Rest, sequence));
+    let quiet = d(entry + offset_of!(Rest, quiet));
+    let known = a.create_text_label();
+    let short = a.create_text_label();
+    let rested = a.create_text_label();
+    a.load_ptr(R::V0, R::V3, sequence);
+    a.cmp_reg_reg(R::V0, R::V6);
+    a.jcc_label(C::Equal, known);
+    a.store_ptr(R::V3, sequence, R::V6);
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr(R::V3, quiet, R::V0);
+    a.bind_text_label(known);
+    a.load_ptr(R::V0, R::V3, quiet);
+    a.mov_imm64(R::V1, QUIET_PARKS);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Below, short);
+    a.call_label(doze);
+    a.jmp_label(rested);
+    a.bind_text_label(short);
+    a.add_reg_imm32(R::V0, 1);
+    a.store_ptr(R::V3, quiet, R::V0);
+    a.call_label(park);
+    a.bind_text_label(rested);
 }
 
 /// The primary holds the collector lock. Claim the registry gate only
@@ -810,7 +880,7 @@ fn finish_while_blocked<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, idl
     let finish = a.create_text_label();
     // Avoid requesting a pause on the usual path where the main
     // mutator is still doing managed work. Recheck under the gate.
-    a.load_ptr_disp32(R::V0, R::V3, o.threads + o.running);
+    a.load_ptr(R::V0, R::V3, o.threads + o.running);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, idle);
     lea_rt(a, R::V1, super::RT_GATE_SERVING);
@@ -828,7 +898,7 @@ fn finish_while_blocked<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, idl
     a.atomic_store_release(R::V1, R::V0);
     a.atomic_fence();
     lea_rt(a, R::V1, super::RT_THREADS);
-    a.load_ptr_disp32(R::V2, R::V3, o.high);
+    a.load_ptr(R::V2, R::V3, o.high);
     a.bind_text_label(record);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, finish);
@@ -849,7 +919,7 @@ fn finish_while_blocked<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, idl
         l.discard_payload.is_some(),
     );
     a.call_label(l.worker_finish);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, resume);
     super::copy::bump(a, super::RT_WORKER_FINISHED_PHASES, R::V0);

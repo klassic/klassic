@@ -105,7 +105,7 @@ pub(crate) fn load_bad_mask<E: PortableAsm>(a: &mut E, dst: R, mask: BadMask) {
 fn compute<E: PortableAsm>(a: &mut E) {
     // A store certifies 0x10 << (epoch & 1); the other remembered bit is
     // bad: (2 - parity) << 4.
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_REMSET_EPOCH));
+    a.load_ptr(R::V2, R::V3, d(RT_REMSET_EPOCH));
     a.and_reg_imm32(R::V2, 1);
     a.sub_reg_imm8(R::V2, 2);
     a.mov_imm64(R::V1, 0);
@@ -113,7 +113,7 @@ fn compute<E: PortableAsm>(a: &mut E) {
     a.shl_reg_imm8(R::V1, REMEMBERED_MASK.trailing_zeros() as u8);
     for lane in [&lane::YOUNG, &lane::OLD] {
         let idle = a.create_text_label();
-        a.load_ptr_disp32(R::V2, R::V3, d(lane.active));
+        a.load_ptr(R::V2, R::V3, d(lane.active));
         a.test_reg_reg(R::V2, R::V2);
         a.jcc_label(C::Equal, idle);
         // The whole field, both parities: no store fast path while this
@@ -122,7 +122,7 @@ fn compute<E: PortableAsm>(a: &mut E) {
         a.or_reg_reg(R::V1, R::V2);
         a.bind_text_label(idle);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_FIELD_COLOR));
+    a.load_ptr(R::V0, R::V3, d(RT_FIELD_COLOR));
     a.and_reg_imm32(R::V0, i32::from(REMAP_MASK));
     // The remap color is one of the REMAP_MASK bits, and bit 0 is clear.
     a.mov_imm64(R::V2, u64::from(REMAP_MASK) | 1);
@@ -131,12 +131,12 @@ fn compute<E: PortableAsm>(a: &mut E) {
     // remap color, so every remap color is bad until the phase closes.
     let settled = a.create_text_label();
     let widen = a.create_text_label();
-    a.load_ptr_disp32(R::V2, R::V3, d(sparse_old::LIMIT));
+    a.load_ptr(R::V2, R::V3, d(sparse_old::LIMIT));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::NotEqual, widen);
     // Encoded offsets are already invalid as raw pointers. Poison mode
     // also exercises the load and store slow paths on settled references.
-    a.load_ptr_disp32(R::V2, R::V3, d(POISON));
+    a.load_ptr(R::V2, R::V3, d(POISON));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, settled);
     a.bind_text_label(widen);
@@ -151,24 +151,24 @@ fn compute<E: PortableAsm>(a: &mut E) {
 /// V2.
 pub(super) fn publish<E: PortableAsm>(a: &mut E) {
     compute(a);
-    a.store_ptr_disp32(R::V3, d(RT_LOAD_BAD), R::V0);
-    a.store_ptr_disp32(R::V3, d(RT_STORE_BAD), R::V1);
+    a.store_ptr(R::V3, d(RT_LOAD_BAD), R::V0);
+    a.store_ptr(R::V3, d(RT_STORE_BAD), R::V1);
     let each = a.create_text_label();
     let done = a.create_text_label();
     a.mov_reg_reg(R::V0, R::V3);
     a.add_reg_imm32(R::V0, d(RT_THREADS));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_THREAD_HIGH));
+    a.load_ptr(R::V1, R::V3, d(RT_THREAD_HIGH));
     a.bind_text_label(each);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, done);
     // Written while the record's mutator is parked, blocked, or not
     // started; the rendezvous release publishes them.
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_LOAD_BAD));
-    a.store_ptr_disp32(R::V0, threads::TH_LOAD_BAD, R::V2);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_STORE_BAD));
-    a.store_ptr_disp32(R::V0, threads::TH_STORE_BAD, R::V2);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_FIELD_COLOR));
-    a.store_ptr_disp32(R::V0, threads::TH_FIELD_COLOR, R::V2);
+    a.load_ptr(R::V2, R::V3, d(RT_LOAD_BAD));
+    a.store_ptr(R::V0, threads::TH_LOAD_BAD, R::V2);
+    a.load_ptr(R::V2, R::V3, d(RT_STORE_BAD));
+    a.store_ptr(R::V0, threads::TH_STORE_BAD, R::V2);
+    a.load_ptr(R::V2, R::V3, d(RT_FIELD_COLOR));
+    a.store_ptr(R::V0, threads::TH_FIELD_COLOR, R::V2);
     a.add_reg_imm32(R::V0, 1 << threads::RECORD_SHIFT);
     a.sub_reg_imm8(R::V1, 1);
     a.jmp_label(each);
@@ -193,7 +193,7 @@ pub(super) fn emit_verify<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.mov_reg_reg(R::V6, R::V0);
     a.mov_reg_reg(R::V7, R::V1);
     for (field, expected) in [(RT_LOAD_BAD, R::V6), (RT_STORE_BAD, R::V7)] {
-        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.load_ptr(R::V0, R::V3, d(field));
         a.cmp_reg_reg(R::V0, expected);
         a.jcc_label(C::NotEqual, l.fail);
     }
@@ -207,25 +207,25 @@ pub(super) fn emit_verify<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let done = a.create_text_label();
     a.mov_reg_reg(R::V0, R::V3);
     a.add_reg_imm32(R::V0, d(RT_THREADS));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_THREAD_HIGH));
+    a.load_ptr(R::V1, R::V3, d(RT_THREAD_HIGH));
     a.bind_text_label(each);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V2, R::V0, threads::TH_STATE);
+    a.load_ptr(R::V2, R::V0, threads::TH_STATE);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, next);
     for (field, expected) in [
         (threads::TH_LOAD_BAD, R::V6),
         (threads::TH_STORE_BAD, R::V7),
     ] {
-        a.load_ptr_disp32(R::V2, R::V0, field);
+        a.load_ptr(R::V2, R::V0, field);
         a.cmp_reg_reg(R::V2, expected);
         a.jcc_label(C::NotEqual, l.fail);
     }
     // The store fast path encodes with the record's field color.
-    a.load_ptr_disp32(R::V2, R::V0, threads::TH_FIELD_COLOR);
+    a.load_ptr(R::V2, R::V0, threads::TH_FIELD_COLOR);
     a.push_reg(R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_FIELD_COLOR));
+    a.load_ptr(R::V1, R::V3, d(RT_FIELD_COLOR));
     a.cmp_reg_reg(R::V2, R::V1);
     a.pop_reg(R::V1);
     a.jcc_label(C::NotEqual, l.fail);

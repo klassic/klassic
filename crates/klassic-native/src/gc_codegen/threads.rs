@@ -22,8 +22,8 @@ fn emit_start(out: &mut X64Runtime, flags: u64) {
     // The new stack contains the entry and rooted worker context. Parent and
     // child return from clone on different stacks; no Rust/C frame is copied.
     a.sub_reg_imm32(Reg::Rdi, 16);
-    a.store_ptr_disp32(Reg::Rdi, 0, Reg::Rdx);
-    a.store_ptr_disp32(Reg::Rdi, 8, Reg::Rcx);
+    a.store_ptr(Reg::Rdi, 0, Reg::Rdx);
+    a.store_ptr(Reg::Rdi, 8, Reg::Rcx);
     a.mov_reg_reg(Reg::R9, Reg::Rsi);
     a.mov_reg_reg(Reg::Rsi, Reg::Rdi);
     a.mov_reg_reg(Reg::Rdx, Reg::R8); // parent_tid
@@ -54,7 +54,7 @@ pub(crate) fn emit_linux_worker_join(out: &mut X64Runtime) {
     let retry = a.create_text_label();
     let done = a.create_text_label();
     a.bind_text_label(retry);
-    a.load_u32_ptr_disp32(Reg::Rdx, Reg::Rdi, 0); // acquire, exact kernel word width
+    a.load_u32_ptr(Reg::Rdx, Reg::Rdi, 0); // acquire, exact kernel word width
     a.test_reg_reg(Reg::Rdx, Reg::Rdx);
     a.jcc_label(Condition::Equal, done);
     a.mov_imm64(Reg::Rax, 202); // futex
@@ -237,7 +237,7 @@ fn emit_linux_word_signal(out: &mut X64Runtime, value: u64) {
     let a = &mut out.asm;
     let done = a.create_text_label();
     a.mov_imm64(Reg::Rax, value);
-    a.store_u32_ptr_disp32(Reg::Rdi, 0, Reg::Rax); // release on x86 TSO
+    a.store_u32_ptr(Reg::Rdi, 0, Reg::Rax); // release on x86 TSO
     a.mov_imm64(Reg::Rdx, 1);
     a.mov_imm64(Reg::Rsi, 129); // FUTEX_WAKE_PRIVATE
     a.mov_imm64(Reg::Rax, 202);
