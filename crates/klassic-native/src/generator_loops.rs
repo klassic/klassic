@@ -25,10 +25,13 @@ use klassic_span::collections::{HashMap, HashSet};
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{ArithOp, BinaryOp, ExitKind, Expr, IntLiteralKind, NarrowKind, UnaryOp};
 
-use super::generator_arrays::{ELEMENTS, SIZE, STORAGE};
+use super::generator_arrays::{SIZE, STORAGE};
 use super::generator_calls::global_name;
 use super::generator_inline::inlined_call;
-use super::{Emitter, ErrorSite, ValueType, is_boxed_scalar, unsupported};
+use super::generator_parts::RecordInParts;
+use super::{
+    Emitter, ErrorSite, ValueType, elem_value_type, is_boxed_scalar, unpacked, unsupported,
+};
 use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
 
 /// What a loop may keep its variables in.
@@ -173,9 +176,21 @@ impl Survey {
     }
 }
 
+/// The variables of `records` that do not have their values during the loop.
+fn stale_slots(records: &[RecordInParts]) -> Vec<u32> {
+    let changed = records.iter().filter(|record| record.changed);
+    changed.map(|record| record.slot).collect()
+}
+
 /// The name under which the end of `foreach(name in range(...))` is counted.
 fn end_of(counter: &str) -> String {
     format!("{counter} end")
+}
+
+/// The name under which the place in the list that `foreach` walks over is
+/// counted.
+fn cell_of(element: &str) -> String {
+    format!("{element} cell")
 }
 
 /// The bounds of `range(start, end)` and when a counter is behind them.
@@ -200,7 +215,7 @@ pub(super) fn counted_range(iterable: &Expr) -> Option<(&Expr, &Expr, Cond)> {
     Some((start, end, past_end))
 }
 
-fn zero(span: Span) -> Expr {
+pub(super) fn zero(span: Span) -> Expr {
     Expr::Int {
         value: 0,
         kind: IntLiteralKind::Int,
@@ -265,6 +280,35 @@ impl<M: Machine> Emitter<M> {
         }
         let with_calls_inlined = self.with_calls_inlined(expr);
         let expr = with_calls_inlined.as_ref().unwrap_or(expr);
+        if let Some((in_parts, records)) = self.with_records_in_parts(expr) {
+            return self.computing_loop_of(&in_parts, &records);
+        }
+        self.computing_loop_of(expr, &[])
+    }
+
+    /// The same for a loop with `records` in parts.
+    fn computing_loop_of(
+        &mut self,
+        expr: &Expr,
+        records: &[RecordInParts],
+    ) -> Result<Option<()>, Diagnostic> {
+        let slots = self.next_local_offset;
+        self.push_binding_scopes();
+        self.declare_parts(records);
+        let result = self.computing_loop_in_scope(expr, records);
+        self.pop_binding_scopes();
+        self.release_locals_to(slots);
+        if let Ok(Some(())) = result {
+            self.debug_show(&stale_slots(records));
+        }
+        result
+    }
+
+    fn computing_loop_in_scope(
+        &mut self,
+        expr: &Expr,
+        records: &[RecordInParts],
+    ) -> Result<Option<()>, Diagnostic> {
         let mut survey = Survey {
             turns: 1,
             ..Survey::default()
@@ -274,8 +318,16 @@ impl<M: Machine> Emitter<M> {
             return Ok(None);
         }
         survey.name_once(self);
+        if let Some(retreat) = self.retreat {
+            let mut changed = survey.changed.iter();
+            if !changed.all(|name| self.lookup(name).is_some_and(|it| it.0 == retreat.result)) {
+                return Ok(None);
+            }
+        }
+        self.emit_take_apart(records);
+        self.debug_line(Some(self.error_site.span));
+        self.debug_hide(&stale_slots(records));
 
-        let slots = self.next_local_offset;
         let mut candidates = Vec::new();
         for (name, uses) in &survey.outer {
             let (slot, ty) = self.lookup(name).expect("surveyed");
@@ -299,7 +351,7 @@ impl<M: Machine> Emitter<M> {
             for (name, uses) in names {
                 let (variable, _) = self.lookup(name).expect("surveyed");
                 let ty = self.expression(&crate::en_ident(name, expr.span()))?;
-                let element = self.array_element(ty).expect("surveyed");
+                let element = self.stored_element(ty).expect("surveyed");
                 let storage = self.reserve_locals(16);
                 let array = LoopArray {
                     storage,
@@ -374,6 +426,9 @@ impl<M: Machine> Emitter<M> {
             self.asm.branch(behind, BranchKind::Unconditional);
             for (label, index, length, site, span) in computing.out_of_range {
                 self.asm.bind(label);
+                if self.emit_retreat() {
+                    continue;
+                }
                 self.debug_line(Some(site.span));
                 let outer = std::mem::replace(&mut self.error_site, site);
                 self.asm.mov_reg(Reg::X4, index);
@@ -390,7 +445,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.bind(behind);
         }
         self.homes.clear();
-        self.release_locals_to(slots);
+        self.emit_put_together(records);
         Ok(Some(()))
     }
 
@@ -524,14 +579,8 @@ impl<M: Machine> Emitter<M> {
             self.emit_access(index, span);
             (element, Reg::X0, index)
         };
-        if is_boxed_scalar(element) {
-            self.asm.ldr_index(Reg::X0, storage, index, ELEMENTS);
-        } else {
-            self.asm.lsl_imm(Reg::X4, index, 3);
-            self.asm.add_reg(Reg::X0, storage, Reg::X4);
-            self.emit_gc_load_ptr(Reg::X0, ELEMENTS);
-        }
-        Ok(Some(element))
+        self.emit_load_element(element, storage, index);
+        Ok(Some(unpacked(element)))
     }
 
     /// `array[at] = value` in a loop that only computes.
@@ -556,7 +605,7 @@ impl<M: Machine> Emitter<M> {
         // Assigning to a variable in the value must not move the index.
         let quiet = self.is_quiet(value);
         let index = if quiet
-            && element == ValueType::Double
+            && unpacked(element) == ValueType::Double
             && self.has_doubles(1)
             && self.is_double(value)
             && self.is_quiet(at)
@@ -592,7 +641,7 @@ impl<M: Machine> Emitter<M> {
                 (Reg::X0, index)
             }
         };
-        self.asm.str_index(Reg::X2, storage, index, ELEMENTS);
+        self.emit_store_element(element, storage, index);
         self.asm.mov_imm64(Reg::X0, 0);
         Ok(true)
     }
@@ -1074,6 +1123,19 @@ impl<M: Machine> Emitter<M> {
                 span,
             } => {
                 let Some((start, end, _)) = counted_range(iterable) else {
+                    if let Some(element) = self.computing_list(iterable, survey) {
+                        let turns = survey.turns;
+                        survey.turns = turns.saturating_mul(TURNS).min(1 << 40);
+                        survey.scopes.push(HashSet::default());
+                        let known = survey.types.len();
+                        survey.declare(binding, Some(element));
+                        survey.declare(&cell_of(binding), Some(ValueType::Int));
+                        self.survey_statement(body, survey)?;
+                        survey.scopes.pop();
+                        survey.types.truncate(known);
+                        survey.turns = turns;
+                        return Some(());
+                    }
                     let by_index = foreach_by_index(binding, iterable, body, *span)?;
                     return self.survey_statement(&by_index, survey);
                 };
@@ -1117,6 +1179,7 @@ impl<M: Machine> Emitter<M> {
                 callee, arguments, ..
             } => match (callee.as_ref(), arguments.as_slice()) {
                 (Expr::Identifier { name, .. }, [array, at, value]) if name == "Array#set" => {
+                    self.retreat.is_none().then_some(())?;
                     let element = self.survey_array(array, survey)?;
                     self.survey_operands(at, value, survey)?;
                     survey.waiting += 1;
@@ -1126,6 +1189,63 @@ impl<M: Machine> Emitter<M> {
             },
             other => self.survey_value(other, survey),
         }
+    }
+
+    /// The type of the elements if `iterable` is a list from outside that a
+    /// loop can walk over without knowing the collector: its elements are no
+    /// references, and nothing polls.
+    fn computing_list(&mut self, iterable: &Expr, survey: &Survey) -> Option<ValueType> {
+        let Expr::Identifier { name, .. } = iterable else {
+            return None;
+        };
+        if survey.is_inner(name) || self.thread_routines().is_some() {
+            return None;
+        }
+        let (slot, ValueType::List(element)) = self.lookup(name)? else {
+            return None;
+        };
+        let element = elem_value_type(element);
+        let plain = is_boxed_scalar(element) && !self.boxed_mutable_slots.contains(&slot);
+        plain.then_some(element)
+    }
+
+    /// `foreach(binding in list) body` in a loop that only computes, if `list`
+    /// is a list.
+    pub(super) fn computing_list_loop(
+        &mut self,
+        binding: &str,
+        list: &Expr,
+        body: &Expr,
+    ) -> Result<bool, Diagnostic> {
+        let Some(ValueType::List(element)) = self.static_type_under(list, &mut Vec::new(), 0)
+        else {
+            return Ok(false);
+        };
+        let ty = elem_value_type(element);
+        // The cell is a reference that no root holds. Nothing moves it before
+        // the loop is over, and the list keeps it alive.
+        let mut slot = |name: &str, ty| {
+            self.slot_in_register(name, ty)
+                .unwrap_or_else(|| self.reserve_locals(8))
+        };
+        let cell = slot(&cell_of(binding), ValueType::Int);
+        let element = slot(binding, ty);
+        self.expression(list)?;
+        self.store_slot(Reg::X0, cell);
+        let loop_start = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.bind(loop_start);
+        self.load_slot(Reg::X0, cell);
+        self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
+        self.emit_load_field(Reg::X0, 0, ty);
+        self.store_slot(Reg::X0, element);
+        self.loop_turn(binding, element, ty, body)?;
+        self.load_slot(Reg::X0, cell);
+        self.emit_gc_load_ptr(Reg::X0, 8);
+        self.store_slot(Reg::X0, cell);
+        self.asm.branch(loop_start, BranchKind::Unconditional);
+        self.asm.bind(done);
+        Ok(true)
     }
 
     fn survey_variable(&mut self, name: &str, times: u64, survey: &mut Survey) -> Option<()> {

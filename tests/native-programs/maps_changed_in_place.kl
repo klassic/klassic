@@ -1,0 +1,120 @@
+// `m = m.put(k, v)` changes a map in place if nothing else can see it. What
+// has got hold of an earlier one must not notice.
+import std.map
+import std.list
+import std.result
+
+def same(m: Map<String, Int>): Map<String, Int> = m
+
+def sum(m: Map<String, Int>): Int = {
+  mutable total = 0
+  foreach((k, v) in m) { total += v }
+  total
+}
+
+def grow(n: Int): Map<String, Int> = {
+  mutable m: Map<String, Int> = %[]
+  mutable old: List<Map<String, Int>> = []
+  mutable i = 0
+  while(i < n) {
+    val key = "k" + i % 20
+    if(i % 7 == 3) old = cons(same(m))(old)
+    m = m.put(key, m.getOrElse(key, 0) + i)
+    if(i % 11 == 5) {
+      val before = m
+      m = m.put("z", i)
+      old = cons(before)(old)
+    }
+    if(i % 13 == 6) m = m.remove(key) else m = m.put("last", i)
+    i += 1
+  }
+  println(old.map((x) => sum(x)))
+  println(old[3])
+  m
+}
+println(grow(60))
+
+// The map walked through stays as it was at the start.
+def doubled(start: Map<Int, Int>): Map<Int, Int> = {
+  mutable m = start
+  foreach((k, v) in m) {
+    m = m.put(k + 100, v)
+    m = m.put(k, v * 2)
+  }
+  m
+}
+val start = %[1: 10, 2: 20, 3: 30]
+println(doubled(start))
+println(start)
+
+// A map among its own values, and one assigned in an argument.
+def nested(): Map<Int, Map<Int, Int>> = {
+  mutable all: Map<Int, Map<Int, Int>> = %[]
+  mutable one: Map<Int, Int> = %[]
+  mutable i = 0
+  while(i < 4) {
+    one = one.put(i, i * i)
+    all = all.put(i, one)
+    i += 1
+  }
+  one = one.put(4, { one = one.put(9, 9); Map#size(one) })
+  all.put(4, one)
+}
+println(nested())
+
+def upTo(n: Int): Set<Int> = {
+  mutable s: Set<Int> = %()
+  mutable first: Set<Int> = s
+  mutable i = 0
+  while(true) {
+    s = s.add(i * 7 % 30)
+    if(i == 4) first = s
+    if(i == n) {
+      println(first)
+      return s
+    }
+    i += 1
+  }
+  s
+}
+println(upTo(12))
+
+// A lambda sees what the variable holds when it is called.
+def through(): Int = {
+  mutable m: Map<Int, Int> = %[]
+  m = m.put(1, 1)
+  val now = () => m
+  m = m.put(1, 2)
+  val seen = now()
+  m = m.put(1, 3)
+  seen[1] * 10 + m[1]
+}
+println(through())
+
+// An error in between, and arguments that ask the map itself.
+def risky(m: Map<Int, Int>, n: Int): Map<Int, Int> = {
+  mutable r = m
+  mutable i = 0
+  while(i < n) { r = r.put(i, 100 / (5 - i)); i += 1 }
+  r
+}
+def viaAttempt(): Int = {
+  mutable m: Map<Int, Int> = %[7: 7]
+  m = m.put(1, 1)
+  val before = m
+  val got = attempt(() => { m = m.put(2, 2); m = m.put(3, 1 / (Map#size(m) - 3)); 1 })
+  m = m.put(4, 4)
+  println(got); println(before); println(m)
+  println(attempt(() => risky(m, 8)))
+  println(m)
+  Map#size(m)
+}
+println(viaAttempt())
+def args(): Map<Int, Int> = {
+  mutable m: Map<Int, Int> = %[]
+  mutable i = 0
+  while(i < 12) { m = m.put(Map#size(m), Map#size(m) * 10); m = m.put(i, m.getOrElse(i - 1, 5) + m[i]); i += 1 }
+  foreach((k, v) in m) { m = m.remove(k); m = m.put(k + 50, Map#size(m)) }
+  m
+}
+println(args())

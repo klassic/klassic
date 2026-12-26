@@ -81,6 +81,7 @@ mod weak;
 mod worker;
 mod young_lane;
 
+pub(crate) use alloc::emit_in_window;
 pub(crate) use geometry::HeapGeometry;
 pub(crate) use host::{Host, emit_exit_report, prepare};
 pub(crate) use on_demand::CommitLabels;

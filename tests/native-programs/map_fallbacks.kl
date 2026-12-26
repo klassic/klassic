@@ -1,0 +1,13 @@
+// The fallback of a lookup next to values that may be null, are collections or
+// numbers, and in a map with nothing in it.
+import std.map
+val m: Map<String, Int> = %["a": 1]
+println(m.getOrElse("a", 5)); println(m.getOrElse("b", 5))
+val e: Map<String, Int> = %[]
+println(e.getOrElse("a", 7))
+val n: Map<String, Int?> = %["x": null]
+println(n.getOrElse("x", 3)); println(n.getOrElse("y", null))
+val l: Map<Int, List<Int>> = %[1: [1 2]]
+println(l.getOrElse(1, [])); println(l.getOrElse(2, []))
+val d: Map<Int, Double> = %[1: 1.5]
+println(d.getOrElse(1, 0.0) + d.getOrElse(3, 2.0))

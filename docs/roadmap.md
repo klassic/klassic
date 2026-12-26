@@ -13,15 +13,18 @@ What someone who has to answer for a program needs from its language, most
 useful first.
 
 1. **Speed next to Go and Rust.** `python3 benchmarks/run.py` compares them.
-   Against Go, loops and calls take 1.2 to 1.8 times as long, recursion with
-   lists and arrays of `Boolean`s, which take 8 bytes each, 2 to 3 times, trees of small objects 6 times, lists
-   that lambdas go through 7 times, counting in a `Map` 16 times, and
-   replacing a record by a changed one 13 times.
+   Against Go, loops, calls and arrays take 1.1 to 1.9 times as long, also with
+   records of numbers and with `map`, `filter` and a fold of numbers in a row,
+   recursion with lists 2.5 times, trees of small objects 2.8 times (a node takes
+   64 bytes, half of it the header, and 16 in Go) and counting in a `Map` 4.5
+   times.
+   A record that a loop replaces by a changed one is an object each time if it
+   has a text or a list in it, or if the loop does more than compute.
 2. **Speed of plain loops.** Loops that only compute keep their variables in
    registers: integer loops take about 1.5 times, loops over arrays of `Double`
    about 3 times as long as C compiled with `-O1`. Small functions called
    in them are written out. A loop that calls a recursive function, a method, a
-   lambda or a function that changes a variable of the program, or stands
+   lambda kept in a data structure or a function that changes a variable of the program, or stands
    inside `attempt` or `cleanup`, still has every variable in memory.
 3. **What WinDbg and Visual Studio read**: programs carry debug information as
    DWARF on every system, which `gdb` and `lldb` understand.
@@ -32,8 +35,10 @@ useful first.
 ## Language and library
 
 - Adding to or removing from a map or a set of 100,000s of items takes several
-  microseconds, since every step makes a new version of the table. Tables that
-  are built as a whole are filled in place.
+  microseconds where every step makes a new version of the table: in a fold or a
+  recursion, or in a variable that a lambda uses. `m = m.put(k, v)` changes a
+  table in place that only `m` can reach, and tables that are built as a whole
+  are filled in place.
 
 ## Reach
 

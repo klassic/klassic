@@ -32,10 +32,12 @@ class Unreadable(Exception):
 
 class Shape:
     """A type: `kind` is one of `int`, `double`, `boolean`, `reference`. The
-    last leads to `target`, a number's Shape or an Object."""
+    last leads to `target`, a number's Shape or an Object. `form` is what
+    `struct` calls a number in memory; those in arrays can be short."""
 
-    def __init__(self, kind, name, target=None, native=None):
+    def __init__(self, kind, name, form=None, target=None, native=None):
         self.kind = kind
+        self.form = form
         self.name = name
         self.target = target
         self.native = native
@@ -103,7 +105,7 @@ def number_bytes(memory, shape, address):
     """The eight bytes of the number that a reference leads to, or is
     (`emit_box_scalar` in the generator makes such words)."""
     if not in_place(address):
-        return memory.read(address, 8)
+        return memory.read(address, struct.calcsize(shape.form))
     if shape.kind == "double":
         sign = (address >> 61 & 1) << 63
         return struct.pack("<Q", sign | (address & (1 << 61) - 1) + (0b011 << 60))
@@ -190,8 +192,9 @@ def array_parts(memory, shape, address):
         return
     _, first, element = storage_type[2].target.get("$first")
     capacity = memory.number(storage)
+    width = struct.calcsize(element.form) if element.form else 8
     for at in range(min(size, capacity)):
-        yield part_at(memory, "[%d]" % at, element, storage + first + 8 * at)
+        yield part_at(memory, "[%d]" % at, element, storage + first + width * at)
 
 
 def array_size(memory, shape, address):
@@ -242,13 +245,13 @@ def number_text(memory, shape, address):
     if shape.kind == "boolean":
         return "true" if found[0] else "false"
     if shape.kind == "double":
-        value = struct.unpack("<d", found)[0]
+        value = struct.unpack(shape.form, found)[0]
         if value != value:
             return "NaN"
         if value in (float("inf"), float("-inf")):
             return "Infinity" if value > 0 else "-Infinity"
         return repr(value)
-    return str(struct.unpack("<q", found)[0])
+    return str(struct.unpack(shape.form, found)[0])
 
 
 class Writer:
@@ -390,7 +393,8 @@ class Shapes:
             seen = self.look(native)
             if seen is None:
                 return None
-            names.append(seen[0] if seen[0] == "pointer" else seen[:2])
+            named = seen[:2] if seen[0] in ("name", "struct") else seen
+            names.append(seen[0] if seen[0] == "pointer" else named)
             if seen[0] not in ("name", "pointer"):
                 return tuple(names)
             native = seen[-1]
@@ -407,7 +411,7 @@ class Shapes:
         if seen is None:
             pass
         elif seen[0] in ("int", "double", "boolean"):
-            shape = Shape(seen[0], seen[1])
+            shape = Shape(*seen)
         elif seen[0] == "name":
             inner = self.look(seen[2])
             if inner is not None and inner[0] == "pointer":
@@ -415,16 +419,15 @@ class Shapes:
                 if target is None:
                     pass
                 elif target[0] in ("int", "double", "boolean"):
-                    shape = Shape("reference", seen[1], Shape(target[0], target[1]))
+                    shape = Shape("reference", seen[1], target=Shape(*target))
                 elif target[0] == "struct" and target[1].startswith(seen[1] + "#"):
-                    shape = Shape("reference", seen[1], Object(seen[1]))
+                    shape = Shape("reference", seen[1], target=Object(seen[1]))
                     self.known[key] = shape
                     self.fill(shape.target, target[2])
         elif seen[0] == "pointer":
             target = self.look(seen[1])
             if target is not None and target[0] in ("int", "double", "boolean"):
-                number = Shape(target[0], target[1])
-                shape = Shape("reference", target[1], number)
+                shape = Shape("reference", target[1], target=Shape(*target))
         if shape is not None:
             shape.native = native
         self.known[key] = shape
@@ -441,7 +444,28 @@ class Shapes:
             target.members.append((name, offset, inner))
 
 
-BASES = {"Int": "int", "Double": "double", "Boolean": "boolean"}
+BASES = {
+    "Int": "int",
+    "Int8": "int",
+    "Int16": "int",
+    "Long": "int",
+    "Byte": "unsigned",
+    "UInt16": "unsigned",
+    "UInt32": "unsigned",
+    "Double": "double",
+    "Float": "double",
+    "Boolean": "boolean",
+}
+
+
+def number_type(kind, name, size):
+    """What `look` answers for a number of `size` bytes."""
+    if kind == "boolean":
+        return (kind, name, "<B")
+    if kind == "double":
+        return (kind, name, "<f" if size == 4 else "<d")
+    form = "<" + {1: "b", 2: "h", 4: "i", 8: "q"}[size]
+    return ("int", name, form.upper() if kind == "unsigned" else form)
 
 
 def load_in_gdb(gdb):
@@ -454,7 +478,7 @@ def load_in_gdb(gdb):
             members = [(f.name or "", f.bitpos // 8, f.type) for f in native.fields()]
             return ("struct", native.name or "", members)
         kind = BASES.get(native.name)
-        return (kind, native.name) if kind else None
+        return number_type(kind, native.name, native.sizeof) if kind else None
 
     shapes = Shapes(look)
 
@@ -572,6 +596,14 @@ def load_in_lldb(lldb, debugger):
     kinds = {
         lldb.eBasicTypeLongLong: "int",
         lldb.eBasicTypeLong: "int",
+        lldb.eBasicTypeInt: "int",
+        lldb.eBasicTypeShort: "int",
+        lldb.eBasicTypeSignedChar: "int",
+        lldb.eBasicTypeChar: "int",
+        lldb.eBasicTypeUnsignedInt: "unsigned",
+        lldb.eBasicTypeUnsignedShort: "unsigned",
+        lldb.eBasicTypeUnsignedChar: "unsigned",
+        lldb.eBasicTypeFloat: "double",
         lldb.eBasicTypeDouble: "double",
         lldb.eBasicTypeBool: "boolean",
     }
@@ -588,7 +620,7 @@ def load_in_lldb(lldb, debugger):
             return ("struct", native.GetName() or "", members)
         if kind == lldb.eTypeClassBuiltin:
             number = kinds.get(native.GetBasicType())
-            return (number, native.GetName()) if number else None
+            return number_type(number, native.GetName(), native.GetByteSize()) if number else None
         return None
 
     shapes = {}

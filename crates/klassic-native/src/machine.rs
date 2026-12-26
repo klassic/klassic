@@ -435,6 +435,22 @@ impl<'a> ForeignFunction<'a> {
 
 pub(crate) const THREAD_REGISTER_CELLS: usize = 7;
 
+/// How much memory an item of an array takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Width {
+    /// It takes `1 << shift` bytes, at most 8.
+    pub(crate) shift: u32,
+    /// Whether loading one repeats its sign.
+    pub(crate) signed: bool,
+}
+
+impl Width {
+    pub(crate) const WORD: Self = Self {
+        shift: 3,
+        signed: false,
+    };
+}
+
 pub(crate) trait Machine: Sized {
     /// The interface run-time routines shared between the backends are
     /// written for.
@@ -592,11 +608,12 @@ pub(crate) trait Machine: Sized {
     /// What was stored before is seen by other threads before what is stored
     /// from here on.
     fn publish_stores(&mut self) {}
-    /// The word at `base + 8 * index + offset`, where the offset is below 128
-    /// and `dst` may be the index. May change no other register.
-    fn ldr_index(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32);
-    /// The same place, which is written.
-    fn str_index(&mut self, src: Reg, base: Reg, index: Reg, offset: u32);
+    /// Item `index` of those that begin at `base + offset`, extended to a word.
+    /// The offset is below 128 and a multiple of 8, and `dst` may be the index
+    /// or the base. May change no other register.
+    fn load_item(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32, width: Width);
+    /// Write the lowest bytes of `src` there, and nothing beside them.
+    fn store_item(&mut self, src: Reg, base: Reg, index: Reg, offset: u32, width: Width);
     fn ldr_post_increment(&mut self, dst: Reg, base: Reg);
     fn str_post_increment(&mut self, src: Reg, base: Reg);
     /// Byte loads zero-extend.

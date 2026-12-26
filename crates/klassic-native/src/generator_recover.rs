@@ -245,6 +245,9 @@ impl<M: Machine> Emitter<M> {
 
     /// `__fail(message)`, the message in x0.
     pub(super) fn emit_fail(&mut self, span: Span) {
+        if self.emit_retreat() {
+            return;
+        }
         let prefix = self.source.error_prefix(span);
         if self.error_site.inlined_at.is_empty() {
             // Most programs hold many places that fail, so that they only say

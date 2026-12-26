@@ -18,6 +18,7 @@ use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
 
 use super::generator_calls::global_key;
+use super::generator_fusion::{applied, apply_lambdas};
 use super::{Emitter, ValueType, is_closure_function};
 use crate::expr_walk::{children, free_names, make_names_unique};
 use crate::machine::Machine;
@@ -114,6 +115,7 @@ impl<M: Machine> Emitter<M> {
         let known = |name: &String| {
             self.functions.iter().any(|(known, _)| known == name)
                 || self.generic_functions.iter().any(|f| f.name == *name)
+                || self.lookup_lambda(name).is_some()
         };
         if !inliner.free.iter().any(known) {
             return None;
@@ -144,14 +146,29 @@ impl<M: Machine> Emitter<M> {
         let Expr::Identifier { name, .. } = callee.as_ref() else {
             return None;
         };
-        if inliner.around.contains(name) || !self.is_function_here(name, inliner) {
+        if inliner.around.contains(name) {
+            return None;
+        }
+        if self.lookup_lambda(name).is_some() {
+            return self.inline_lambda(callee, arguments, *span, inliner);
+        }
+        if !self.is_function_here(name, inliner) {
             return None;
         }
         let Callee {
-            params,
-            declared,
+            mut params,
+            mut declared,
             mut body,
         } = self.callee(name, arguments.len(), *span)?;
+        // A lambda among the arguments stands in the body where it is called.
+        let mut arguments = arguments.clone();
+        let mut functions = Vec::new();
+        for at in (0..arguments.len()).rev() {
+            if matches!(arguments[at], Expr::Lambda { .. }) {
+                functions.push((params.remove(at), arguments.remove(at)));
+                declared.parameters.remove(at);
+            }
+        }
         let size = size(&body);
         if size > LARGEST || size > inliner.room || has_loop(&body) {
             return None;
@@ -160,7 +177,7 @@ impl<M: Machine> Emitter<M> {
         let mut assigns = HashSet::default();
         assigned(&body, &mut assigns);
         for name in free_names(&body) {
-            if params.contains(&name) {
+            if params.contains(&name) || functions.iter().any(|(known, _)| *known == name) {
                 continue;
             }
             if self.global_uses.is_global(&name) {
@@ -179,13 +196,13 @@ impl<M: Machine> Emitter<M> {
         // An argument that is a variable or a literal can stand in the body
         // itself, unless another one changes the variable first.
         let mut changed = HashSet::default();
-        for argument in arguments {
+        for argument in &arguments {
             assigned(argument, &mut changed);
         }
         let mut literals = HashMap::default();
         let mut block = Vec::new();
         let mut values = Vec::new();
-        for (param, argument) in params.iter().zip(arguments) {
+        for (param, argument) in params.iter().zip(&arguments) {
             let mut unique = param.clone();
             let mut copy = 2;
             while !inliner.taken.insert(unique.clone()) {
@@ -209,9 +226,19 @@ impl<M: Machine> Emitter<M> {
             }
             names.insert(param.clone(), unique);
         }
+        for (param, function) in functions {
+            let unique = klassic_syntax::another_name(&param, inliner.taken.len());
+            literals.insert(unique.clone(), function);
+            names.insert(param, unique);
+        }
         make_names_unique(&mut body, &names, &mut inliner.taken);
         if !literals.is_empty() {
             replace(&mut body, &literals);
+            apply_lambdas(&mut body, &mut inliner.taken)?;
+            // A lambda may be called in many places.
+            if self::size(&body) > IN_ALL {
+                return None;
+            }
         }
         inliner.around.push(name.clone());
         self.inline_calls(&mut body, inliner);
@@ -227,6 +254,37 @@ impl<M: Machine> Emitter<M> {
         }
         block.push(inlined);
         Some(crate::en_block(block, *span))
+    }
+
+    /// The same for a call of `callee`, a variable that is always one lambda.
+    fn inline_lambda(
+        &mut self,
+        callee: &Expr,
+        arguments: &[Expr],
+        span: Span,
+        inliner: &mut Inliner,
+    ) -> Option<Expr> {
+        let is_outer = |name: &String| inliner.free.contains(name) || !inliner.taken.contains(name);
+        let Expr::Identifier { name, .. } = callee else {
+            return None;
+        };
+        let function = self.function_here(callee)?;
+        let free = free_names(&function);
+        if !is_outer(name) || !free.iter().all(is_outer) {
+            return None;
+        }
+        let size = size(&function);
+        if size > LARGEST || size > inliner.room || has_loop(&function) {
+            return None;
+        }
+        inliner.room -= size;
+        inliner.taken.extend(free.iter().cloned());
+        inliner.free.extend(free);
+        let mut body = applied(&function, arguments.to_vec(), span, &mut inliner.taken)?;
+        inliner.around.push(name.clone());
+        self.inline_calls(&mut body, inliner);
+        inliner.around.pop();
+        Some(body)
     }
 
     /// Whether `name` means the same here as at the top of the program, where
@@ -300,7 +358,7 @@ impl<M: Machine> Emitter<M> {
                 (Some(actual), Some(declared)) => {
                     actual == declared
                         || self.array_element(actual).is_some()
-                            && self.array_element(actual) == self.array_element(declared)
+                            && self.stored_element(actual) == self.stored_element(declared)
                 }
                 (actual, None) => actual.is_some(),
                 (None, _) => false,
@@ -318,6 +376,23 @@ impl<M: Machine> Emitter<M> {
             Some(declared) => self.static_type_under(body, types, 0) == Some(declared),
             None => true,
         }
+    }
+
+    /// A number for a call that was written out whose types are known to fit,
+    /// and what the function declares to answer.
+    pub(super) fn inlined_as_checked(&mut self, number: usize) -> (usize, Option<ValueType>) {
+        let result = self.inlined[number].result;
+        self.inlined.push(Declared {
+            parameters: Vec::new(),
+            result: None,
+        });
+        (self.inlined.len() - 1, result)
+    }
+
+    /// `body` in place of the call at `span`, which is written down under
+    /// `number`.
+    pub(super) fn inlined_body(number: usize, body: Expr, span: Span) -> Expr {
+        crate::en_call(&format!("{INLINED}{number}"), vec![body], span)
     }
 
     /// The body of a function in place of its call at `span`.

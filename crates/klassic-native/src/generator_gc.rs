@@ -326,6 +326,23 @@ impl<M: Machine> Emitter<M> {
             self.asm.bind(trampoline);
             let counted = self.profile.as_ref();
             let counted = counted.filter(|_| trampoline == allocates);
+            // The wrapper of `alloc`, which the call sites reach first.
+            let mut legacy = legacy;
+            if trampoline == allocates
+                && counted.is_none()
+                && !self.has_threads
+                && !self.gc_options.stress
+            {
+                let slow = self.asm.new_label();
+                self.asm.bind(legacy);
+                production::emit_in_window(
+                    self.asm.shared(),
+                    &runtime.collector.labels,
+                    runtime.collector.data.runtime,
+                    slow,
+                );
+                legacy = slow;
+            }
             emit_keep_registers(&mut self.asm, legacy, inner, |asm| {
                 if let Some(profile) = counted {
                     Self::emit_count_allocation(asm, profile);

@@ -146,7 +146,8 @@ The generator's parts:
   whose result is represented differently from the caller's, stays a call.
 - `generator_loops.rs`: loops that only compute. A loop without calls and
   allocations keeps the variables it uses most in registers, and looks up the
-  storage of an array it does not replace once, in front of the loop. Nothing in
+  storage of an array it does not replace once, in front of the loop. It can walk
+  over lists of numbers, too, in programs without threads. Nothing in
   such a loop can move an object except the wait for the collector in programs
   with threads, so those programs look the storage up at each access; the wait
   keeps the registers. A loop whose variables an `attempt` or `cleanup` around it
@@ -155,6 +156,18 @@ The generator's parts:
   function if that is small, has no loop and does not call itself. The body
   stands in a call of its own, `__inlined`, by which a run-time error in there
   still names the calls around it.
+- `generator_fusion.rs`: `xs.map(f).filter(p).foldLeft(z, g)`, also as `sum`,
+  `count` or another function that is a fold, becomes one loop without lists in
+  between if that loop only computes. The functions then take turns for each
+  element, which only shows in which of several run-time errors comes first. So
+  an error in such a loop is not reported: it leads to the fold compiled the
+  ordinary way, which begins again.
+- `generator_parts.rs`: records in such a loop are taken apart: each field is a
+  variable of its own, so that `p = #Point(p.y, p.x)` makes no object. A record
+  from outside is read once in front of the loop, and made anew once behind it
+  if the loop changes it. That goes for records whose fields are numbers,
+  Booleans or such records, as long as the loop only reads their fields, assigns
+  them to variables and passes them to functions that are written out.
 - `generator_exits.rs`: `break`, `continue` and `return`. The parser wraps what
   an exit leaves in an `ExitTarget`, which notes the stack pointer and the top
   of the roots in the frame; an exit goes back to both and jumps to the
@@ -172,6 +185,9 @@ The generator's parts:
   calls. `windows_system.rs` holds the Windows side of those primitives.
   `windows_console.rs` hands text to a Windows console as UTF-16.
 - `generator_gc.rs`: the generator's side of the generational collector.
+  In a program without threads a new object usually goes into the rest of a page
+  that `alloc` has opened (`emit_in_window` in `gc_codegen/production/alloc.rs`):
+  whether the collector needs something is asked once a page.
 
 Details worth knowing:
 
@@ -193,6 +209,8 @@ Details worth knowing:
   directly; there is no lowering to records before the generator.
 - An enum value is one object: the tag as a plain number, then the fields as
   references (`BuiltinShape::PointerList`). A record has only the fields.
+  A case without fields is one object for the whole program, made at its start
+  and rooted there (`emit_shared_cases`), except in programs with threads.
 - The parts of a new object wait on the machine stack, numbers as they are
   (`push_part`). They become words for reference slots only in the object
   (`emit_fill_object`), so that evaluating a field allocates nothing for them.
@@ -206,14 +224,25 @@ Details worth knowing:
   chosen at the start of each run, so that nobody can prepare keys that all end
   up in one place. Whatever needs all of a table (printing,
   iteration, equality) lists its items first.
+- `m = m.put(k, v)` changes nodes in place where only `m` can reach them.
+  `owned_tables.rs` puts a variable `m$owner` beside each `m` that is updated like
+  this, and sets it to 0 before any statement that may keep the map (`val old =
+  m`, `f(m)` unless `f` only asks it something). The update takes a new number if
+  it finds 0, copies nodes that have another owner, and writes its number into the
+  copies; nodes that have it already are its own.
+  When the new value asks the same map for the same key, that lookup leaves the
+  number of the key for the update (`note_find` in `generator_tables.rs`).
 - Values are compared by their types, not by what the heap looks like: two equal
   tables may differ in structure, and 0.0 has other bits than -0.0.
   `emit_values_same` serves `==` as well as the keys of tables, and compiles one
   function for each type with parts. Long lists and chains of records or enums
   need no stack.
 - A mutable array is an object of its size and a reference to its storage, which
-  is replaced by a larger one when it is full. Numbers and Booleans are stored
-  as they are, other elements as references. Its type is the prelude's
+  is replaced by a larger one when it is full. Numbers and Booleans take as many
+  bytes there as their type has, other elements are references. Outside of
+  arrays the generator knows only `Int` and `Double`; the lowering of the
+  numeric types (`numeric.rs`) writes the width into the types of arrays and
+  into the calls that make them (`ValueType::Packed`). Its type is the prelude's
   `enum Array<a>`, so the checker and the generator treat it like any generic
   enum; `generator_arrays.rs` has the operations. How an array is stored
   depends on the element type, so a function that makes one is copied for each

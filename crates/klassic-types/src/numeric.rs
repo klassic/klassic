@@ -956,6 +956,19 @@ fn type_words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
 }
 
+/// What the backends' names for numbers in an array begin with.
+pub const PACKED: &str = "__Packed";
+
+/// The backends' name for elements of an array of `ty`, which take as much
+/// memory as the type needs, where `Int` or `Double` does not say how much.
+/// The words of a `UInt64` and an `Int64` are kept alike.
+fn packed_name(ty: &Type) -> Option<String> {
+    is_sized(ty).then(|| match ty {
+        Type::UInt64 => format!("{PACKED}Int64"),
+        ty => format!("{PACKED}{ty:?}"),
+    })
+}
+
 /// `text` with each numeric type name replaced by the backend's name for it.
 fn erase_annotation(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -971,11 +984,20 @@ fn erase_annotation(text: &str) -> String {
             continue;
         }
         let name = &rest[..word];
-        out.push_str(match type_named(name) {
-            Some(ty) if ty.is_integral() => "Int",
-            Some(_) => "Double",
-            None => name,
-        });
+        let ty = type_named(name);
+        let in_array = rest[word..].trim_start().starts_with('>')
+            && out
+                .trim_end()
+                .strip_suffix('<')
+                .is_some_and(|before| type_words(before.trim_end()).last() == Some(crate::ARRAY));
+        match ty.as_ref().filter(|_| in_array).and_then(packed_name) {
+            Some(packed) => out.push_str(&packed),
+            None => out.push_str(match ty {
+                Some(ty) if ty.is_integral() => "Int",
+                Some(_) => "Double",
+                None => name,
+            }),
+        }
         rest = &rest[word..];
     }
     out
@@ -1420,6 +1442,7 @@ pub(super) fn lower(expr: &mut Expr, checker: &TypeChecker) {
     let mut lowering = Lowering {
         checker,
         next_name: 0,
+        callee: None,
     };
     lowering.visit(expr);
 }
@@ -1427,6 +1450,8 @@ pub(super) fn lower(expr: &mut Expr, checker: &TypeChecker) {
 struct Lowering<'a> {
     checker: &'a TypeChecker,
     next_name: usize,
+    /// The function of the call that was entered last.
+    callee: Option<usize>,
 }
 
 impl Lowering<'_> {
@@ -1467,6 +1492,9 @@ impl Lowering<'_> {
             );
             return;
         }
+        if let Expr::Call { callee, .. } = expr {
+            self.callee = Some(key(callee));
+        }
         expr.for_each_child_mut(&mut |child| self.visit(child));
         expr.for_each_annotation_mut(&mut |annotation| {
             annotation.text = erase_annotation(&annotation.text);
@@ -1480,6 +1508,7 @@ impl Lowering<'_> {
     }
 
     fn lowered(&mut self, expr: &mut Expr) -> Option<Expr> {
+        let at = key(expr);
         let span = expr.span();
         let ty = self.checker.node_type(expr);
         let builtin = self.checker.numeric.builtins.contains(&key(expr));
@@ -1529,6 +1558,31 @@ impl Lowering<'_> {
             } => self.lower_negation(expr, span),
             Expr::Binary { .. } => self.lower_binary(expr, span),
             Expr::Call { .. } => self.lower_call(expr, span),
+            // One that makes arrays, passed as a value.
+            Expr::Identifier { name, .. }
+                if builtin
+                    && self.callee != Some(at)
+                    && matches!(
+                        name.as_str(),
+                        "Array#new" | "Array#empty" | "Array#fromList"
+                    ) =>
+            {
+                let Type::Function(params, result) = ty? else {
+                    return None;
+                };
+                let packed = self.packed_elements(&self.checker.resolve(&result))?;
+                let name = name.clone();
+                let params: Vec<String> = params.iter().map(|_| self.fresh_name()).collect();
+                let mut arguments: Vec<Expr> =
+                    params.iter().map(|name| identifier(name, span)).collect();
+                arguments.push(string(packed, span));
+                Some(Expr::Lambda {
+                    param_annotations: vec![None; params.len()],
+                    params,
+                    body: Box::new(call(&name, arguments, span)),
+                    span,
+                })
+            }
             // A displaying builtin passed as a value: `map(xs)(toString)`.
             Expr::Identifier { name, .. }
                 if builtin
@@ -1557,6 +1611,17 @@ impl Lowering<'_> {
                     }),
                     span,
                 })
+            }
+            _ => None,
+        }
+    }
+
+    /// How the backends keep the elements of an array of this type, if they
+    /// have to be told.
+    fn packed_elements(&self, array: &Type) -> Option<String> {
+        match array {
+            Type::Enum(name, elements) if name == crate::ARRAY => {
+                packed_name(&self.checker.resolve(elements.first()?))
             }
             _ => None,
         }
@@ -1686,6 +1751,10 @@ impl Lowering<'_> {
             return None;
         };
         match name.as_str() {
+            "Array#new" | "Array#empty" | "Array#fromList" => {
+                arguments.push(string(self.packed_elements(&result)?, span));
+                None
+            }
             // It never returns, but the branch it stands in has a value.
             "ToDo" | "__fail" => {
                 let value = match result {

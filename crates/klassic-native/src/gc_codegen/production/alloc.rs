@@ -118,6 +118,124 @@ fn emit_bump<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, slow: E::TextL
     decode(a, R::V0, R::V1);
 }
 
+/// The shortest way to a new object, in a program without managed threads: V7
+/// payload bytes and V6 shape tag as in `alloc`, which gets them unchanged at
+/// `slow` if this cannot serve them. Keeps every register but V0, which has the
+/// payload address.
+///
+/// `alloc` asks on every call whether the collector needs something. Only the
+/// mutator's own call of `alloc` starts a relocation or a trace, though, and what
+/// the worker has finished can wait until the page is full. So `alloc` opens
+/// the rest of a page once it has asked, and closes it when it comes there again.
+pub(crate) fn emit_in_window<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    runtime: E::DataLabel,
+    slow: E::TextLabel,
+) {
+    const HEADER: i32 = size_of::<ObjectHeader>() as i32;
+    let saved = [R::V1, R::V2, R::V3, R::V8];
+    let full = a.create_text_label();
+    let raw = a.create_text_label();
+    for reg in saved {
+        a.push_reg(reg);
+    }
+    load_runtime(a, runtime);
+    // V2 = header address, V8 = new top.
+    a.cmp_reg_imm32(R::V7, imm(MAX_PAYLOAD));
+    a.jcc_label(C::Above, full);
+    a.test_reg_reg(R::V7, R::V7);
+    a.jcc_label(C::Equal, full);
+    threads::TLAB_TOP.load(a, R::V2);
+    a.mov_reg_reg(R::V8, R::V7);
+    a.add_reg_imm32(R::V8, HEADER + 15);
+    a.and_reg_imm32(R::V8, -16);
+    a.add_reg_reg(R::V8, R::V2);
+    threads::WINDOW.load(a, R::V1);
+    a.cmp_reg_reg(R::V8, R::V1);
+    a.jcc_label(C::Above, full);
+    threads::IDENTITY_NEXT.load(a, R::V0);
+    threads::IDENTITY_END.load(a, R::V1);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::AboveOrEqual, full);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.add_reg_imm32(R::V1, 1);
+    threads::IDENTITY_NEXT.store(a, R::V1);
+    a.shl_reg_imm8(R::V0, identity::STATE_SHIFT);
+    a.add_reg_imm32(R::V0, crate::gc_abi::OBJECT_PUBLISHED as i32);
+    a.store_ptr(R::V2, identity::STATE, R::V0);
+    // Reference-bearing shapes hold whole words.
+    a.mov_reg_reg(R::V0, R::V7);
+    a.cmp_reg_imm8(R::V6, 1);
+    a.jcc_label(C::Equal, raw);
+    a.and_reg_imm32(R::V0, -8);
+    a.bind_text_label(raw);
+    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, descriptor_id)), R::V6);
+    lea_rt(a, R::V0, RT_NURSERY);
+    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, mark_record)), R::V0);
+    threads::TLAB_TOP.store(a, R::V8);
+    threads::ALLOCATED.load(a, R::V0);
+    a.add_reg_reg(R::V0, R::V8);
+    a.sub_reg_reg(R::V0, R::V2);
+    threads::ALLOCATED.store(a, R::V0);
+    // The object is complete: move the page's published top past it.
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.sub_reg_reg(R::V8, R::V1);
+    threads::TLAB_PAGE.load(a, R::V0);
+    a.add_reg_imm32(R::V0, d(offset_of!(AllocationPage, allocated_top)));
+    a.atomic_store_release(R::V0, R::V8);
+    a.mov_reg_reg(R::V0, R::V2);
+    a.add_reg_imm32(R::V0, HEADER);
+    // Its start, as in `starts::publish`, at the offset V2.
+    a.mov_reg_reg(R::V2, R::V0);
+    a.sub_reg_reg(R::V2, R::V1);
+    starts::location(a, l.geo.layout.object_starts, R::V2, R::V2, R::V8);
+    a.load_ptr(R::V1, R::V2, 0);
+    a.or_reg_reg(R::V1, R::V8);
+    a.atomic_store_release(R::V2, R::V1);
+    let restored: Vec<R> = saved.into_iter().rev().collect();
+    for reg in &restored {
+        a.pop_reg(*reg);
+    }
+    a.ret();
+    a.bind_text_label(full);
+    for reg in &restored {
+        a.pop_reg(*reg);
+    }
+    a.jmp_label(slow);
+}
+
+/// Behind an allocation from the TLAB page that V0, the new object, does not
+/// need any more: open the rest of the page, unless a relocation is open or a
+/// Young trace wants the objects marked one by one.
+fn open_window<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    if l.mutators.is_some() || l.worker.is_none() {
+        return;
+    }
+    let closed = a.create_text_label();
+    let open = a.create_text_label();
+    a.push_reg(R::V0);
+    a.load_ptr(R::V1, R::V3, d(RT_PHASE_OPEN));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, closed);
+    a.load_ptr(R::V1, R::V3, d(RT_WORKER_ALIVE));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, closed);
+    a.load_ptr(R::V1, R::V3, d(super::lane::YOUNG.active));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::Equal, open);
+    threads::BLACK_PAGE.load(a, R::V1);
+    a.load_ptr(R::V0, R::V3, d(super::young_lane::STARTED));
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::NotEqual, closed);
+    a.bind_text_label(open);
+    threads::TLAB_END.load(a, R::V1);
+    threads::WINDOW.store(a, R::V1);
+    a.bind_text_label(closed);
+    a.pop_reg(R::V0);
+}
+
 pub(super) fn emit_alloc<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -129,6 +247,10 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.push_reg(R::V3);
     load_runtime(a, runtime);
     if !stress {
+        if l.mutators.is_none() {
+            a.mov_imm64(R::V0, 0);
+            threads::WINDOW.store(a, R::V0);
+        }
         {
             // An ordinary allocation from an owned page needs no registry
             // lock (nor, with one mutator, any collector work: the checks
@@ -207,6 +329,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
             a.bind_text_label(fits);
             let full = a.create_text_label();
             emit_bump(a, l, full);
+            open_window(a, l);
             a.pop_reg(R::V3);
             a.ret();
             a.bind_text_label(full);

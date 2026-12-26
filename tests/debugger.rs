@@ -139,6 +139,9 @@ fn assert_shows(shown: &str, expected: &[&str]) {
     }
 }
 
+/// All variables are read at the end. `klassic debug` keeps the others as well,
+/// but the test for lldb runs what `klassic build` makes, where the collector
+/// may take what no one reads any more.
 const VALUES: &str = r##"record Point { x: Int; y: Double }
 enum Shape { case Circle(r: Int); case Empty }
 enum Tree<a> { case Leaf; case Node(l: Tree<a>, v: a, r: Tree<a>) }
@@ -162,6 +165,12 @@ val nothing = Empty
 val tree = Node(Leaf, "mid", Node(Leaf, "right", Leaf))
 val numbers = Array#fromList([1.5 2.5])
 val words = Array#fromList(["p" "q"])
+val flags = Array#fromList([true false true])
+val bytes = Array#fromList([0BY 200BY 255BY])
+val shorts = Array#fromList([int16(-300) int16(7)])
+val ints = Array#fromList([-70000 70000 3])
+val longs = Array#fromList([-5000000000L 1L])
+val floats = Array#fromList([0.5F -2.0F])
 val found = ages.get("k")
 val lost = ages.get("zz")
 val flag = true
@@ -176,6 +185,8 @@ println(area(point, 4))
 println("#{made} #{empty} #{names} #{nested} #{pair} #{circle} #{nothing} #{tree}")
 println("#{wholes} #{reals} #{truths}")
 println("#{numbers.size()} #{words.size()} #{found} #{lost == null} #{flag}")
+println("#{flags.size()} #{bytes.size()} #{shorts.size()} #{ints.size()}")
+println("#{longs.size()} #{floats.size()}")
 "##;
 
 /// Whether or not the collector has moved what the variables refer to.
@@ -215,6 +226,12 @@ fn variables_are_shown_as_klassic_writes_them() {
                 r#"tree = Node(Leaf, "mid", Node(Leaf, "right", Leaf))"#,
                 "numbers = Array#fromList([1.5, 2.5])",
                 r#"words = Array#fromList(["p", "q"])"#,
+                "flags = Array#fromList([true, false, true])",
+                "bytes = Array#fromList([0, 200, 255])",
+                "shorts = Array#fromList([-300, 7])",
+                "ints = Array#fromList([-70000, 70000, 3])",
+                "longs = Array#fromList([-5000000000, 1])",
+                "floats = Array#fromList([0.5, -2.0])",
                 "found = 1",
                 "lost = null",
                 "flag = true",
@@ -260,6 +277,33 @@ fn an_error_in_a_loop_shows_its_variables() {
         &["i = 19", "sum = 2109000000", "square = 361", "x = 11"],
     );
     assert!(shown.contains("integer overflow"), "{shown}");
+}
+
+const RECORDS: &str = "record Point { x: Double; y: Double }
+def turn(n: Int): Double = {
+  mutable p = #Point(1.0, 2.0)
+  mutable i = 0
+  while(i < n) {
+    p = #Point(p.y + 1.0, p.x)
+    i += 1
+    val rest = 10 / (4 - i)
+  }
+  p.x
+}
+println(turn(9))
+";
+
+/// The fields of the record are variables of their own in the loop.
+#[test]
+fn a_record_in_a_loop_shows_its_fields() {
+    let directory = Directory::new("debug-records");
+    let program = directory.write("records.kl", RECORDS);
+    let shown = debug(&directory, &[], &program, &["run", LOCALS]);
+    assert_shows(&shown, &["i = 4", "p.x = 3", "p.y = 4"]);
+    // The debugger prints lines of the source as well.
+    let whole = ["p = ", "(Point) p = "];
+    let shows_whole = |line: &str| whole.iter().any(|start| line.starts_with(start));
+    assert!(!shown.lines().any(shows_whole), "{shown}");
 }
 
 /// An editor that talks to `klassic dap`. Messages are searched as text, whose

@@ -20,7 +20,7 @@
 use super::generator_trace::CallKind;
 use super::{Emitter, ValueType};
 use crate::gc_codegen::production::Clock;
-use crate::machine::{BranchKind, Cond, Label, Machine, OpenFor, OsCall, Reg};
+use crate::machine::{BranchKind, Cond, Label, Machine, OpenFor, OsCall, Reg, Width};
 use crate::portable_asm::{Condition, PortableAsm, Reg as P};
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
@@ -239,7 +239,8 @@ impl<M: Machine> Emitter<M> {
         self.load_cell_address(Reg::X1, cells);
         self.asm.add_reg_imm(Reg::X1, Reg::X1, NOTE + HEAD);
         self.asm.load_local(Reg::X0, COUNT);
-        self.asm.str_index(Reg::X3, Reg::X1, Reg::X0, 0);
+        self.asm
+            .store_item(Reg::X3, Reg::X1, Reg::X0, 0, Width::WORD);
         self.asm.add_reg_imm(Reg::X0, Reg::X0, 1);
         self.asm.store_local(Reg::X0, COUNT);
         self.asm.cmp_imm(Reg::X0, PROFILED_CALLS as u32);
@@ -256,7 +257,8 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(write, BranchKind::Conditional(Cond::Eq));
         self.asm.add_reg(Reg::X7, Reg::X1, Reg::X2);
         self.asm.lsr_imm(Reg::X7, Reg::X7, 1);
-        self.asm.ldr_index(Reg::X8, Reg::X5, Reg::X7, 0);
+        self.asm
+            .load_item(Reg::X8, Reg::X5, Reg::X7, 0, Width::WORD);
         self.asm.and_reg(Reg::X9, Reg::X8, Reg::X6);
         self.asm.cmp_reg(Reg::X9, Reg::X3);
         self.asm.branch(found, BranchKind::Conditional(Cond::Eq));

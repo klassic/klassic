@@ -139,7 +139,8 @@ const _: () = assert!(TH_CONTEXT + size_of::<MutatorContext>() <= 1 << RECORD_SH
 /// for objects and copies in their TLABs. A single counter for all threads
 /// made each allocation wait for the cache line.
 const TH_ALLOCATED: i32 = TH_PAGE_METADATA + 8;
-const _: () = assert!(TH_ALLOCATED + 8 <= 1 << RECORD_SHIFT);
+const TH_WINDOW: i32 = TH_ALLOCATED + 8;
+const _: () = assert!(TH_WINDOW + 8 <= 1 << RECORD_SHIFT);
 
 #[derive(Clone, Copy)]
 pub(super) struct Word {
@@ -199,6 +200,12 @@ pub(super) const IDENTITY_END: Word =
 /// marked (`mark::blacken_page`).
 pub(super) const BLACK_PAGE: Word =
     Word::local(super::RT_BLACK_PAGE, offset_of!(Scratch, black_page));
+/// The end of the TLAB page while objects can go there without asking how far
+/// the collector is, else 0 (`alloc::emit_in_window`).
+pub(super) const WINDOW: Word = Word {
+    runtime: super::RT_WINDOW,
+    tls: Some(TH_WINDOW as usize),
+};
 /// Bytes allocated by this mutator, see [`sum_allocated`].
 pub(super) const ALLOCATED: Word = Word {
     runtime: SHARED_ALLOCATED,
