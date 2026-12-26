@@ -1,25 +1,16 @@
 import std.gui
-import std.time.{nowMillis}
 import std.list.{range}
-val win = window("P", 500, 400)
-val area = richText(win).grow()
-val parts: Array<String> = Array#empty()
-foreach(i in range(1, 10001)) { parts.push("line number #{i}") }
-val t0 = nowMillis()
-setText(area, join(parts.toList(), "\n"))
-show(win); step(false); step(false)
-val t1 = nowMillis()
-println("text #{t1 - t0}")
-foreach(i in range(0, 5000)) { setParagraphs(area, i * 30 + 10, i * 30 + 10, list = if(i % 2 == 0) "number" else "bullet", level = i % 3) }
-val t2 = nowMillis()
-println("5000 paragraphs #{t2 - t1}")
-step(false); step(false); step(false)
-val t3 = nowMillis()
-println("shown #{t3 - t2}")
-setSelection(area, 100)
-foreach(i in range(1, 21)) { insertText(area, "x"); step(false); step(false) }
-val t4 = nowMillis()
-println("20 letters #{t4 - t3}")
-foreach(i in range(1, 21)) { insertText(area, "\n"); step(false); step(false) }
-println("20 lines #{nowMillis() - t4}")
-close(win)
+val w = window("Big", 500, 400)
+val t = table(w, ["Name", "N"])
+onSelect(t, (r) => println("chose #{r} of #{selectedRows(t).size()}"))
+setMultiSelect(t)
+setRows(t, map(range(0, 20000))((i) => ["row #{i * 7919 % 20000}", "#{i}"]))
+show(w)
+def timed(name: String, f: () => Unit): Unit = { val a = Time#nowMillis(); f(); step(false); step(false); println("#{name} #{Time#nowMillis() - a} ms") }
+timed("fit", () => fitColumns(t))
+timed("sort", () => sortRows(t, 0))
+timed("all", () => pressKey(t, "Ctrl+A"))
+timed("copy", () => pressKey(t, "Ctrl+C"))
+timed("seek", () => pressKey(t, "Z"))
+timed("unsort", () => sortRows(t, 1))
+close(w)

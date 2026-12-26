@@ -15,7 +15,7 @@ jobs:
           restore-keys: look-win-
       - run: cargo build
       - run: |
-          foreach ($n in 'paragraphs','rich','widgets') {
+          foreach ($n in 'rows','widgets','forms') {
             target\debug\klassic.exe tests/gui/$n.kl > "$n.log"
             "== $n"
             Compare-Object (Get-Content "$n.log") (Get-Content "tests/gui/$n.out") | Format-Table -AutoSize | Out-String -Width 200

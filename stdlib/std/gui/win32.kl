@@ -545,6 +545,11 @@ private def guiTextSize(text: String, font: Long, room: Int): (Int, Int) = {
   size
 }
 
+private def backendLineWidth(id: Int, words: String): Int = {
+  val (wide, _) = guiTextSize(words, guiFontFor(id), 0)
+  guiUndots(wide) + 1
+}
+
 private def backendTextWidth(words: String, size: Int, bold: Boolean): Int = {
   val (wide, _) = guiTextSize(words, guiFontOf(guiPoints(size), bold), 0)
   guiUndots(wide)
@@ -2239,6 +2244,9 @@ private def backendColumns(id: Int): Unit = {
   guiInvalidate(guiLongs[id][hMore])
 }
 
+// LVM_GETCOLUMNWIDTH
+private def backendColumnWidth(id: Int, column: Int): Int = guiUndots(int(sendMessage(guiHandle(id), 4125, long(column), 0L)))
+
 // Give the columns their widths; those without one share what is left.
 private def guiStretch(id: Int): Unit = {
   val view = guiHandle(id)
@@ -2325,10 +2333,14 @@ private def backendChoose(id: Int): Unit = {
     guiSetInt32(item + 16L, 3)
     guiSend(window, 4139, -1L, item)
     guiSetInt32(item + 12L, 3)
-    val marks = guiMarks[id]
+    val lines = guiMarkedLines(id)
+    val all = lines.size() > 1 && lines.size() == guiShownRows(id)
+    if(all) {
+      guiChooseAll(window)
+    }
     mutable at = 0
-    while(at < marks.size()) {
-      val line = guiLineOf(id, marks[at])
+    while(at < (if(all) 1 else lines.size())) {
+      val line = lines[at]
       guiSend(window, 4139, long(line), item)
       if(at == 0) {
         // LVM_ENSUREVISIBLE
@@ -2338,6 +2350,16 @@ private def backendChoose(id: Int): Unit = {
     }
     guiStackTop = before
   }
+}
+
+private def guiChooseAll(window: Long): Unit = {
+  val before = guiStackTop
+  // LVM_SETITEMSTATE with LVIS_SELECTED for all lines
+  val item = guiRoom(88L)
+  guiSetInt32(item + 12L, 2)
+  guiSetInt32(item + 16L, 2)
+  guiSend(window, 4139, -1L, item)
+  guiStackTop = before
 }
 
 // Look at which lines are chosen, after the messages about it have all come.
@@ -4575,6 +4597,13 @@ private def guiKeyDown(window: Long, code: Int, message: Long): Boolean = {
       if(guiHasList(id) && guiOfferKey(id, key, mods)) true
       else if(key != "" && guiKeyed(owner, mods, key)) true
       else if(guiIsRich(id) && guiRichKey(id, key, mods)) true
+      else if(guiLinesKey(id, key, mods)) true
+      else if(key == "A" && mods == guiControlKey && (kind == guiTableKind || kind == guiListKind)) {
+        if(guiInts[id][pMany] == 1) {
+          guiChooseAll(window)
+        }
+        true
+      }
       else if(kind == guiCanvasKind && guiHasKeys(id) && key != "Tab" && mods < guiAltKey) {
         guiCanvasKey(id, window, key, mods, message)
         true
@@ -4888,6 +4917,14 @@ private def guiPaintBelow(id: Int, dc: Long): Unit = {
   val end = head + shown * guiDots(guiLineTall)
   if(shown >= 0 && end < guiInt32(inner + 12L)) {
     guiFill(dc, 0, end, guiInt32(inner + 8L), guiInt32(inner + 12L), guiFieldColor(id))
+  }
+  if(guiTexts[id][tHint] != "" && guiShownRows(id) == 0) {
+    val edge = guiDots(16)
+    val room = guiMost(guiInt32(inner + 8L) - 2 * edge, 1)
+    val (_, high) = guiTextSize(guiTexts[id][tHint], guiFontFor(id), room)
+    val top = head + guiMost((guiInt32(inner + 12L) - head - high) / 2, 0)
+    // DT_CENTER | DT_WORDBREAK | DT_NOPREFIX
+    guiWriteAs(dc, guiTexts[id][tHint], guiFontFor(id), guiToneOf(toneMuted), edge, top, edge + room, top + high, 1 + 16 + 2048)
   }
   guiStackTop = before
 }
@@ -5691,6 +5728,14 @@ private def guiLinesSay(id: Int, kind: Int, window: Long, message: Int, first: L
       val item = __peekWord(second + 32L)
       guiWidths[id][guiInt32(second + 24L)] = guiUndots(guiInt32(item + 4L))
       guiStretch(id)
+      guiInvalidate(window)
+    }
+    // HDN_DIVIDERDBLCLICKW: Windows would measure texts that it does not have.
+    if(kind == guiTableKind && guiInt32(second + 16L) == -325) {
+      val column = guiInt32(second + 24L)
+      guiWidths[id][column] = guiFittingWidth(id, column)
+      guiStretch(id)
+      guiInvalidate(window)
     }
     answer
   } else if(message == 273 || message == 307) {

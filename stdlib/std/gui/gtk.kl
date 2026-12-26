@@ -243,6 +243,8 @@ extern "libgtk-3.so.0" def gtkEntryCompletionSetPopupSingleMatch(completion: Lon
 extern "libgtk-3.so.0" def gtkEntrySetCompletion(entry: Long, completion: Long): Unit = "gtk_entry_set_completion"
 extern "libgtk-3.so.0" def gtkCellRendererToggleNew(): Long = "gtk_cell_renderer_toggle_new"
 extern "libgtk-3.so.0" def gtkTreeSelectionIterIsSelected(selection: Long, row: Long): Int = "gtk_tree_selection_iter_is_selected"
+extern "libgtk-3.so.0" def gtkTreeViewColumnGetWidth(column: Long): Int = "gtk_tree_view_column_get_width"
+extern "libgdk-3.so.0" def gdkWindowGetPosition(window: Long, x: Long, y: Long): Unit = "gdk_window_get_position"
 extern "libgtk-3.so.0" def gtkTreeViewColumnQueueResize(column: Long): Unit = "gtk_tree_view_column_queue_resize"
 extern "libgtk-3.so.0" def gtkCellRendererTextNew(): Long = "gtk_cell_renderer_text_new"
 extern "libgtk-3.so.0" def gtkTreeSelectionSetMode(selection: Long, mode: Int): Unit = "gtk_tree_selection_set_mode"
@@ -396,6 +398,8 @@ extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufNewFromFile(path: String, error: Lo
 extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufGetWidth(picture: Long): Int = "gdk_pixbuf_get_width"
 extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufGetHeight(picture: Long): Int = "gdk_pixbuf_get_height"
 extern "libpango-1.0.so.0" def pangoLayoutGetPixelSize(layout: Long, width: Long, height: Long): Unit = "pango_layout_get_pixel_size"
+extern "libpango-1.0.so.0" def pangoLayoutSetWidth(layout: Long, width: Int): Unit = "pango_layout_set_width"
+extern "libpango-1.0.so.0" def pangoLayoutSetAlignment(layout: Long, place: Int): Unit = "pango_layout_set_alignment"
 extern "libpango-1.0.so.0" def pangoLayoutSetFontDescription(layout: Long, font: Long): Unit = "pango_layout_set_font_description"
 extern "libpango-1.0.so.0" def pangoFontDescriptionFromString(name: String): Long = "pango_font_description_from_string"
 extern "libpango-1.0.so.0" def pangoFontDescriptionFree(font: Long): Unit = "pango_font_description_free"
@@ -483,6 +487,9 @@ private val sComposed = 37
 // The pointer over a rich text, and a button that is let go there
 private val sLinkOver = 38
 private val sLinkPress = 39
+// The edge of a title, and a table or a list without rows
+private val sEdge = 40
+private val sNothing = 41
 private val sColumn = 50
 
 // Call `use` with the address and the size of a copy of `text`, which can be
@@ -1146,7 +1153,7 @@ private def backendTooltip(id: Int): Unit = {
 // Tell a screen reader the name of a widget.
 private def backendSpeak(id: Int, name: String): Unit = atkObjectSetName(gtkWidgetGetAccessible(guiHandle(id)), name)
 
-private def backendHint(id: Int): Unit = gtkEntrySetPlaceholderText(guiHandle(id), guiTexts[id][tHint])
+private def backendHint(id: Int): Unit = if(guiKind(id) != guiTextFieldKind) gtkWidgetQueueDraw(guiHandle(id)) else gtkEntrySetPlaceholderText(guiHandle(id), guiTexts[id][tHint])
 
 private def backendSetText(id: Int): Unit = {
   val kind = guiKind(id)
@@ -1569,6 +1576,77 @@ private def guiMakeTable(id: Int): Unit = {
   backendRows(id)
   guiConnect(gtkTreeViewGetSelection(view), "changed", id, sSelection)
   guiConnect(view, "row-activated", id, sActivate)
+  guiConnect(view, "button-press-event", id, sEdge)
+  gSignalConnect(view, "draw", guiNote, long(id * 100 + sNothing), 0L, 3)
+  ()
+}
+
+private def backendColumnWidth(id: Int, column: Int): Int = gtkTreeViewColumnGetWidth(gtkTreeViewGetColumn(guiHandle(id), column))
+
+private def backendLineWidth(id: Int, words: String): Int = {
+  val line = gtkWidgetCreatePangoLayout(guiHandle(id), words)
+  pangoLayoutGetPixelSize(line, guiScratch, guiScratch + 4L)
+  gObjectUnref(line)
+  // The view keeps some points around each cell for itself.
+  guiInt32(guiScratch) + 4
+}
+
+// The column whose edge was pressed last
+private mutable guiEdgeColumn = 0
+
+// A press in a table: whether it was the second of two quick ones on the edge of
+// a title, whose column then becomes as wide as what is in it.
+private def guiEdgePressed(id: Int, event: Long): Boolean = {
+  val view = guiHandle(id)
+  val window = __peekWord(event + 8L)
+  // A title is a button and gets its presses itself, so what
+  // is not among the rows is an edge.
+  if(guiKind(id) != guiTableKind || guiInt32(event + 52L) != 1 || window == gtkTreeViewGetBinWindow(view)) false
+  else if(guiInt32(event) == 5) {
+    // GDK_2BUTTON_PRESS
+    guiWidths[id][guiEdgeColumn] = guiFittingWidth(id, guiEdgeColumn)
+    val column = gtkTreeViewGetColumn(view, guiEdgeColumn)
+    gtkTreeViewColumnSetExpand(column, 0)
+    gtkTreeViewColumnSetFixedWidth(column, guiWidths[id][guiEdgeColumn])
+    true
+  } else {
+    // By the second press GTK has already forgotten how wide the column was.
+    gdkWindowGetPosition(window, guiScratch, guiScratch + 4L)
+    val x = guiInt32(guiScratch) + guiNearest(guiFloatAt(event + 24L))
+    mutable right = 0
+    mutable away = 100000
+    mutable at = 0
+    while(at < guiHeads[id].size()) {
+      right += backendColumnWidth(id, at)
+      val off = if(right > x) right - x else x - right
+      if(off < away) {
+        away = off
+        guiEdgeColumn = at
+      }
+      at += 1
+    }
+    false
+  }
+}
+
+// What a table or a list says that has no rows.
+private def guiPaintNothing(id: Int, cairo: Long): Unit = if(guiTexts[id][tHint] != "" && guiShownRows(id) == 0) {
+  val view = guiHandle(id)
+  val room = guiMost(gtkWidgetGetAllocatedWidth(view) - 32, 1)
+  val line = gtkWidgetCreatePangoLayout(view, guiTexts[id][tHint])
+  // In units of PANGO_SCALE; PANGO_ALIGN_CENTER
+  pangoLayoutSetWidth(line, room * 1024)
+  pangoLayoutSetAlignment(line, 1)
+  pangoLayoutGetPixelSize(line, guiScratch, guiScratch + 4L)
+  val high = guiInt32(guiScratch + 4L)
+  // The titles take what is above the window of the rows.
+  gdkWindowGetPosition(gtkTreeViewGetBinWindow(view), guiScratch, guiScratch + 4L)
+  val head = guiInt32(guiScratch + 4L)
+  val top = head + guiMost((gtkWidgetGetAllocatedHeight(view) - head - high) / 2, 0)
+  guiSource(cairo, guiToneOf(toneMuted))
+  cairoMoveTo(cairo, 16.0, double(top))
+  pangoCairoShowLayout(cairo, line)
+  gObjectUnref(line)
 }
 
 private def backendColumns(id: Int): Unit = {
@@ -1781,10 +1859,10 @@ private def backendChoose(id: Int): Unit = {
         gtkTreePathFree(path)
       }
     } else {
-      val marks = guiMarks[id]
+      val lines = guiMarkedLines(id)
       mutable at = 0
-      while(at < marks.size()) {
-        val path = gtkTreePathNewFromString("#{guiLineOf(id, marks[at])}")
+      while(at < lines.size()) {
+        val path = gtkTreePathNewFromString("#{lines[at]}")
         gtkTreeSelectionSelectPath(selection, path)
         if(at == 0) {
           gtkTreeViewScrollToCell(guiHandle(id), path, 0L, 0, 0.0F, 0.0F)
@@ -2583,6 +2661,7 @@ private def guiKeyPressed(id: Int, event: Long): Int = {
   val redoes = mods == guiControlKey + guiShiftKey && key == "Z" || mods == guiControlKey && key == "Y"
   if(guiKeyed(id, mods, key)) 1
   else if(mods <= guiShiftKey && focused >= 0 && guiIsRich(focused) && guiInts[focused][pComposing] == 0 && guiListKey(focused, key, mods == guiShiftKey)) 1
+  else if(focused >= 0 && gtkWindowGetFocus(guiHandle(id)) == guiHandle(focused) && guiLinesKey(focused, key, mods)) 1
   else if((redoes || mods == guiControlKey && key == "Z") && focused >= 0 && guiEdits(focused)) {
     guiReplay(focused, redoes)
     1
@@ -2594,7 +2673,10 @@ private def guiKeyPressed(id: Int, event: Long): Int = {
     guiEditCursor(focused)
     1
   } else if(key == "Enter" && mods == 0 && kind != guiTextAreaKind && kind != guiButtonKind && kind != guiLinkKind && kind != guiTableKind && kind != guiListKind && kind != guiTreeKind) guiOne(guiEntered(id, focused))
-  else if(key == "Space" && mods == 0 && (kind == guiTableKind || kind == guiListKind || kind == guiTreeKind) && guiCheckable[focused] && gtkWindowGetFocus(guiHandle(id)) == guiHandle(focused)) {
+  else if((kind == guiTableKind || kind == guiListKind) && mods <= guiShiftKey && (length(key) == 1 || key == "Space" && guiSeeks(focused)) && gtkWindowGetFocus(guiHandle(id)) == guiHandle(focused) && guiLetter(gdkKeyvalToUnicode(value)) != "") {
+    guiSeek(focused, guiLetter(gdkKeyvalToUnicode(value)))
+    1
+  } else if(key == "Space" && mods == 0 && (kind == guiTableKind || kind == guiListKind || kind == guiTreeKind) && guiCheckable[focused] && gtkWindowGetFocus(guiHandle(id)) == guiHandle(focused)) {
     guiToggleChosen(focused)
     1
   } else if(key == "Escape" && mods == 0 && guiInts[id][pValue] >= 0) {
@@ -2733,6 +2815,11 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
     0
   } else if(what == sMarks) {
     guiPaintMarks(id, a)
+    0
+  } else if(what == sEdge) {
+    guiOne(guiEdgePressed(id, a))
+  } else if(what == sNothing) {
+    guiPaintNothing(id, a)
     0
   } else if(what == sComposed) {
     guiInts[id][pComposing] = guiOne(__stringAt(a) != "")

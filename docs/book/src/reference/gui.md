@@ -142,7 +142,8 @@ Reading and changing them:
 | `date`, `setDate`, `time`, `setTime` | date pickers and time pickers |
 | `pickedColor`, `setPickedColor` | color pickers; `""` is no color |
 | `setEnabled`, `setVisible`, `focus`, `remove` | every widget |
-| `setPlaceholder`, `setReadOnly`, `setLimit`, `setAllowed`, `onEnter` | fields |
+| `setPlaceholder` | fields, tables and lists that are empty |
+| `setReadOnly`, `setLimit`, `setAllowed`, `onEnter` | fields |
 | `selection`, `setSelection`, `selectAll`, `insertText`, `undo`, `redo` | fields: what is marked, and changes |
 | `appendText` | text areas: words at the end, as for a log |
 | `setBusy` | a progress bar for work of unknown length |
@@ -265,6 +266,14 @@ onActivate(people, (row) => println("open #{row}"))
   after a double click or F2. `setColumnChoices(table, column, ["open", "done"])`
   offers a menu of texts for the cells of one column instead of a field.
 - `setMultiSelect` allows several rows, which `selectedRows` lists.
+- `fitColumns` makes the columns as wide as what is in them, as a double click on
+  the edge of a title does for one. `columnWidths` tells how wide they are, for
+  `setColumnWidths` when the program runs again.
+- `setPlaceholder(table, "No people yet")` is what a table or a list says without
+  rows.
+- Ctrl+C (Command+C on macOS) copies the chosen rows, with tabs between the cells,
+  so that they can be pasted into a spreadsheet; Ctrl+A chooses all rows, where
+  several can be chosen. Typing the beginning of a row's first cell goes to it.
 - `onActivate` hears of a double click and of Enter, on lists and trees too.
 - `setRowIcon(table, row, icon, color, column)` puts an icon before the text of a
   cell, or of a list box's line: one of `iconNames()` or the path of a picture.

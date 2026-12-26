@@ -1,1 +1,1 @@
-[{"program": "pa", "theme": "light", "title": "Paragraphs", "tag": "pa", "steps": ["none", "click 60 348", "none", "click 120 232", "key {ENTER}", "none", "none"]}, {"program": "gallery", "theme": "dark", "title": "Gallery", "tag": "ga", "steps": ["none"]}]
+[{"program": "tk", "theme": "light", "title": "Tables", "tag": "tk", "steps": ["none", "click 40 33", "none", "double 206 75", "none", "click 60 107", "key ^c", "click 60 107", "key ^a", "none", "click 164 33", "click 228 33", "none", "none"]}]

@@ -162,13 +162,38 @@ private def guiLineOf(id: Int, row: Int): Int = {
   if(at < order.size()) at else -1
 }
 
+// The lines the chosen rows are shown in, in the order they were chosen.
+private def guiMarkedLines(id: Int): Array<Int> = {
+  val lines: Array<Int> = Array#empty()
+  val marks = guiMarks[id]
+  if(marks.size() < 8) {
+    foreach(row in marks) {
+      lines.push(guiLineOf(id, row))
+    }
+  } else {
+    guiTidy()
+    val order = guiOrder[id]
+    val places = Array#new(guiRows[id].size(), -1)
+    mutable at = 0
+    while(at < order.size()) {
+      places[order[at]] = at
+      at += 1
+    }
+    foreach(row in marks) {
+      lines.push(places[row])
+    }
+  }
+  lines
+}
+
 // The user has chosen `lines` and no others.
 private def guiChosen(id: Int, lines: Array<Int>): Unit = if(guiMuted == 0) {
   val marks = guiMarks[id]
   mutable changed = marks.size() != lines.size()
   mutable at = 0
   while(at < lines.size() && !changed) {
-    changed = !guiContains(marks, guiOrder[id][lines[at]])
+    val row = guiOrder[id][lines[at]]
+    changed = marks[at] != row && !guiContains(marks, row)
     at += 1
   }
   if(changed) {
@@ -492,6 +517,55 @@ def setColumnWidths(table: Widget, widths: List<Int>): Unit = {
   backendColumns(id)
 }
 
+// The widths of the columns as they are now, also where the user has changed them:
+// what `setColumnWidths` takes the next time the program runs.
+def columnWidths(table: Widget): List<Int> = {
+  val id = guiTableOf(table)
+  val widths: Array<Int> = Array#empty()
+  while(widths.size() < guiHeads[id].size()) {
+    widths.push(backendColumnWidth(id, widths.size()))
+  }
+  Array#toList(widths)
+}
+
+// Make every column as wide as what stands in it. A double click on the edge of
+// a title does the same for one column.
+def fitColumns(table: Widget): Unit = {
+  val id = guiTableOf(table)
+  mutable at = 0
+  while(at < guiHeads[id].size()) {
+    guiWidths[id][at] = guiFittingWidth(id, at)
+    at += 1
+  }
+  backendColumns(id)
+}
+
+// The width that shows the title and the cells of a column whole, within reason.
+private def guiFittingWidth(id: Int, column: Int): Int = {
+  guiTidy()
+  val count = guiShownRows(id)
+  // Only texts that are about as long as the longest can be the widest.
+  mutable longest = 0
+  mutable line = 0
+  while(line < count) {
+    longest = guiMost(longest, String#byteLength(guiCell(id, line, column)))
+    line += 1
+  }
+  mutable widest = 0
+  mutable measured = 0
+  line = 0
+  while(line < count && measured < 500) {
+    val words = guiCell(id, line, column)
+    if(words != "" && String#byteLength(words) * 3 >= longest * 2) {
+      widest = guiMost(widest, backendLineWidth(id, words))
+      measured += 1
+    }
+    line += 1
+  }
+  val title = backendTextWidth(guiHeads[id][column], 10, true) + 18
+  guiFewest(guiMost(guiMost(widest + guiBefore(id, column), title) + 30, 48), 640)
+}
+
 // Put the text of a column at its right edge, as numbers are written.
 def alignRight(table: Widget, column: Int): Unit = {
   val id = guiTableOf(table)
@@ -509,18 +583,104 @@ def setMultiSelect(table: Widget, many: Boolean = true): Unit = {
   backendColumns(id)
 }
 
-def selectedRows(table: Widget): List<Int> = {
-  val marks = guiMarks[guiTableOf(table)]
-  // From the first row to the last.
-  val sorted: Array<Int> = Array#empty()
-  mutable row = 0
-  while(sorted.size() < marks.size()) {
-    if(guiContains(marks, row)) {
-      sorted.push(row)
-    }
-    row += 1
+def selectedRows(table: Widget): List<Int> = Array#toList(guiChosenPlaces(guiTableOf(table), false))
+
+// The chosen rows from the first to the last, or the lines they are shown in.
+private def guiChosenPlaces(id: Int, lines: Boolean): Array<Int> = {
+  val taken = Array#new(guiRows[id].size(), false)
+  foreach(row in guiMarks[id]) {
+    taken[row] = true
   }
-  Array#toList(sorted)
+  val places: Array<Int> = Array#empty()
+  mutable at = 0
+  while(at < taken.size()) {
+    val row = if(lines) guiOrder[id][at] else at
+    if(taken[row]) {
+      places.push(at)
+    }
+    at += 1
+  }
+  places
+}
+
+// What a program for tables takes from the clipboard: the chosen rows as lines of
+// cells with tabs between them.
+private def guiChosenText(id: Int): String = if(guiKind(id) == guiTreeKind) (if(guiInts[id][pValue] < 0) "" else guiTitles[id][guiInts[id][pValue]]) else {
+  guiTidy()
+  val written: Array<String> = Array#empty()
+  foreach(line in guiChosenPlaces(id, true)) {
+    val cells: Array<String> = Array#empty()
+    mutable column = 0
+    while(column < guiHeads[id].size()) {
+      // A tab or the end of a line within a cell would look like another cell.
+      cells.push(replaceAll(replaceAll(guiCell(id, line, column), "\t", " "), "\n", " "))
+      column += 1
+    }
+    written.push(join(cells.toList(), "\t"))
+  }
+  join(written.toList(), "\n")
+}
+
+private def guiHasLines(id: Int): Boolean = guiKind(id) == guiTableKind || guiKind(id) == guiListKind || guiKind(id) == guiTreeKind
+
+// What was typed into a table or a list without a pause, and when.
+private mutable guiSought = ""
+private mutable guiSoughtIn = -1
+private mutable guiSoughtAt = 0L
+
+// What Ctrl+A does, which the systems see to themselves when it is a real key.
+private def guiChooseRows(id: Int): Unit = if(guiInts[id][pMany] == 1) {
+  guiTidy()
+  val marks = guiMarks[id]
+  guiEmpty(marks)
+  foreach(row in guiOrder[id]) {
+    marks.push(row)
+  }
+  guiInts[id][pValue] = if(marks.size() == 0) -1 else marks[0]
+  guiMuted += 1
+  backendChoose(id)
+  guiMuted -= 1
+  guiRaise(id, aMain)
+}
+
+// The space bar is a letter while the user types the beginning of a line.
+private def guiSeeks(id: Int): Boolean = guiSoughtIn == id && guiSought != "" && Time#nowMillis() - guiSoughtAt <= 1000L
+
+// Keys that all tables, lists and trees know: whether this was one.
+private def guiLinesKey(id: Int, key: String, mods: Int): Boolean = if(!guiHasLines(id) || key != "C" || mods != guiControlKey) false else {
+  val words = guiChosenText(id)
+  if(words != "") {
+    backendSetClipboard(words)
+  }
+  true
+}
+
+// The user has typed `letter`: choose the next line that begins with what was
+// typed without a pause. The same letter again goes on to the next such line.
+private def guiSeek(id: Int, letter: String): Unit = {
+  guiTidy()
+  val now = Time#nowMillis()
+  val fresh = guiSoughtIn != id || now - guiSoughtAt > 1000L
+  val small = toLowerCase(letter)
+  guiSought = if(fresh) small else if(guiSought == small) small else guiSought + small
+  guiSoughtIn = id
+  guiSoughtAt = now
+  val count = guiShownRows(id)
+  val here = if(guiMarks[id].size() > 0) guiLineOf(id, guiMarks[id][0]) else -1
+  // A longer word may still fit the line that is chosen.
+  val from = if(length(guiSought) > 1) guiMost(here, 0) else here + 1
+  mutable tried = 0
+  mutable found = -1
+  while(tried < count && found < 0) {
+    val line = (from + tried) % count
+    if(startsWith(toLowerCase(guiCell(id, line, 0)), guiSought)) {
+      found = line
+    }
+    tried += 1
+  }
+  if(found >= 0 && found != here) {
+    choose(#Widget(id), guiOrder[id][found])
+  }
 }
 
 // ---- the order of a table

@@ -97,6 +97,7 @@ private val hTarget = hOwn
 private val hSteps = hOwn + 1
 // The field over an edited cell.
 private val hEditor = hOwn + 2
+private val hNothing = hOwn + 4
 // The text of a rich text area as it was after the last change.
 private val hKept = hOwn + 3
 
@@ -240,6 +241,7 @@ private def guiMakeTargetClass(): Unit = {
   }))
   guiMethodFor(cls, "tableView:viewForTableColumn:row:", "@@:@@q", __lasting("lllll>l", (self: Long, name: Long, table: Long, column: Long, row: Long) => guiCellView(guiMarkOf(self, guiMarkOffset), table, column, int(row))))
   guiMethodFor(cls, "tableView:didClickTableColumn:", "v@:@@", __lasting("llll>v", (self: Long, name: Long, table: Long, column: Long) => guiSorted(guiMarkOf(self, guiMarkOffset), int(sendA(guiGet(table, "tableColumns"), selector("indexOfObject:"), column)))))
+  guiMethodFor(cls, "tableView:sizeToFitWidthOfColumn:", "d@:@q", __lasting("llll>d", (self: Long, name: Long, table: Long, column: Long) => double(guiFittingWidth(guiMarkOf(self, guiMarkOffset), int(column)) - 8)))
   guiMethodFor(cls, "outlineView:numberOfChildrenOfItem:", "q@:@@", __lasting("llll>l", (self: Long, name: Long, view: Long, item: Long) => long(guiUnderNode(guiMarkOf(self, guiMarkOffset), guiNodeOf(item), -1))))
   guiMethodFor(cls, "outlineView:isItemExpandable:", "c@:@@", __lasting("llll>l", (self: Long, name: Long, view: Long, item: Long) => guiOneLong(guiUnderNode(guiMarkOf(self, guiMarkOffset), guiNodeOf(item), 0) >= 0)))
   guiMethodFor(cls, "outlineView:child:ofItem:", "@@:@q@", __lasting("lllll>l", (self: Long, name: Long, view: Long, place: Long, item: Long) => {
@@ -484,6 +486,13 @@ private def guiColoredText(text: String, font: Long, rgb: Int): Long = send(send
 private def guiUp(length: Double): Int = {
   val whole = int(length)
   if(double(whole) < length) whole + 1 else whole
+}
+
+private def backendLineWidth(id: Int, words: String): Int = {
+  val pool = poolPush()
+  val extent = sendAForExtent(guiString(words), selector("sizeWithAttributes:"), guiAttributes(guiFontFor(id), 0))
+  poolPop(pool)
+  guiUp(extent.width)
 }
 
 private def backendTextWidth(words: String, size: Int, bold: Boolean): Int = {
@@ -1248,7 +1257,36 @@ private def backendTooltip(id: Int): Unit = {
 // Tell a screen reader the name of a widget.
 private def backendSpeak(id: Int, name: String): Unit = guiSet(guiHandle(id), "setAccessibilityLabel:", guiString(name))
 
-private def backendHint(id: Int): Unit = guiSet(guiHandle(id), "setPlaceholderString:", guiString(guiTexts[id][tHint]))
+private def backendHint(id: Int): Unit = {
+  val pool = poolPush()
+  if(guiKind(id) == guiTextFieldKind) {
+    guiSet(guiHandle(id), "setPlaceholderString:", guiString(guiTexts[id][tHint]))
+  } else {
+    if(guiLongs[id][hNothing] == 0L) {
+      val label = guiLabelMade("")
+      // NSTextAlignmentCenter
+      guiSet(label, "setAlignment:", 1L)
+      guiSet(label, "setTextColor:", guiGet(objcClass("NSColor"), "secondaryLabelColor"))
+      // NSViewWidthSizable | NSViewMinYMargin | NSViewMaxYMargin
+      guiSet(label, "setAutoresizingMask:", 2L + 8L + 32L)
+      guiSet(guiHandle(id), "addSubview:", label)
+      guiSay0(label, "release")
+      guiLongs[id][hNothing] = label
+    }
+    guiSet(guiLongs[id][hNothing], "setStringValue:", guiString(guiTexts[id][tHint]))
+    guiPlaceNothing(id)
+  }
+  poolPop(pool)
+}
+
+// The label in a table or a list without rows
+private def guiPlaceNothing(id: Int): Unit = if(guiLongs[id][hNothing] != 0L) {
+  val label = guiLongs[id][hNothing]
+  val inner = sendForFrame(guiHandle(id), selector("bounds"))
+  val high = sendForExtent(label, selector("intrinsicContentSize")).height
+  guiSet(label, "setHidden:", guiOneLong(guiShownRows(id) > 0))
+  sendR(label, selector("setFrame:"), #GuiFrame(16.0, (inner.height - high) / 2.0, inner.width - 32.0, high))
+}
 
 private def backendSetText(id: Int): Unit = {
   val kind = guiKind(id)
@@ -1712,6 +1750,14 @@ private def backendColumns(id: Int): Unit = {
   poolPop(pool)
 }
 
+// A column takes 8 points less than it is wide, which lie between it and the next.
+private def backendColumnWidth(id: Int, column: Int): Int = {
+  val pool = poolPush()
+  val width = sendForDouble(sendA(guiGet(guiHandle(id), "tableColumns"), selector("objectAtIndex:"), long(column)), selector("width"))
+  poolPop(pool)
+  guiUp(width) + 8
+}
+
 private def backendRows(id: Int): Unit = {
   val pool = poolPush()
   val view = guiHandle(id)
@@ -1753,6 +1799,7 @@ private def backendRows(id: Int): Unit = {
         guiSet(view, "setHighlightedTableColumn:", 0L)
       }
     }
+    guiPlaceNothing(id)
   }
   guiMuted -= 1
   poolPop(pool)
@@ -2017,10 +2064,10 @@ private def backendChoose(id: Int): Unit = {
         }
       }
     } else {
-      val marks = guiMarks[id]
+      val shown = guiMarkedLines(id)
       mutable at = 0
-      while(at < marks.size()) {
-        val line = guiLineOf(id, marks[at])
+      while(at < shown.size()) {
+        val line = shown[at]
         if(at == 0) {
           first = line
         }
@@ -2808,6 +2855,7 @@ private def guiKeyDown(id: Int, event: Long): Boolean = {
     val editing = focused >= 0 && guiLongs[focused][hEditor] != 0L
     val lines = kind == guiTableKind || kind == guiListKind || kind == guiTreeKind
     if(guiKeyed(id, mods, key)) true
+    else if(focused >= 0 && !editing && guiLinesKey(focused, key, mods)) true
     else if(command != "" && (sendAAA(guiApplication, selector("sendAction:to:from:"), selector(command), 0L, 0L) & 255L) != 0L) true
     else if(kind == guiCanvasKind && guiHasKeys(focused) && key != "Tab" && mods < guiControlKey) {
       val text = guiUtf8(guiGet(event, "characters"))
@@ -2817,8 +2865,15 @@ private def guiKeyDown(id: Int, event: Long): Boolean = {
       guiTyped(focused, key, "", mods)
       true
     } else if(editing) false
+    else if(lines && key == "Space" && mods <= guiShiftKey && guiSeeks(focused)) {
+      guiSeek(focused, " ")
+      true
+    }
     else if(lines && key == "Space" && mods == 0 && guiCheckable[focused]) {
       guiToggleChosen(focused)
+      true
+    } else if(lines && kind != guiTreeKind && mods <= guiShiftKey && length(key) == 1) {
+      guiSeek(focused, guiUtf8(guiGet(event, "characters")))
       true
     } else if(lines && key == "Enter" && mods == 0) {
       if(guiInts[focused][pStyle] == 1 && kind == guiTableKind) {

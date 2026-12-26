@@ -511,7 +511,10 @@ def pressKey(widget: Widget, keys: String): Unit = {
   if(!guiKeyed(guiInts[id][pOwner], mods, key)) {
     if(guiKind(id) == guiCanvasKind && guiHasKeys(id)) {
       guiTyped(id, key, if(length(key) == 1 && mods < guiControlKey) (if(mods == 1) key else toLowerCase(key)) else "", mods)
-    } else if(key == "Enter" && mods == 0) {
+    } else if(guiLinesKey(id, key, mods)) ()
+    else if(guiHasLines(id) && key == "A" && mods == guiControlKey) guiChooseRows(id)
+    else if(guiHasLines(id) && guiKind(id) != guiTreeKind && mods <= guiShiftKey && length(key) == 1) guiSeek(id, key)
+    else if(key == "Enter" && mods == 0) {
       guiEntered(guiInts[id][pOwner], if(guiKind(id) == guiWindowKind) -1 else id)
       ()
     } else if(key == "Escape" && mods == 0 && guiInts[guiInts[id][pOwner]][pValue] >= 0) {

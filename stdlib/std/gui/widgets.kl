@@ -384,9 +384,12 @@ def setAccessibleName(widget: Widget, name: String): Unit = {
   guiSpeak(id)
 }
 
-// What an empty text field says about itself.
+// What an empty text field says about itself, or a table or a list without rows.
 def setPlaceholder(field: Widget, text: String): Unit = {
-  val id = guiCheckKind(field, guiTextFieldKind, "a text field")
+  val id = guiCheck(field)
+  if(guiKind(id) != guiTextFieldKind && guiKind(id) != guiTableKind && guiKind(id) != guiListKind) {
+    __fail("gui: this widget is not a text field, a list box or a table")
+  }
   guiTexts[id][tHint] = text
   backendHint(id)
 }

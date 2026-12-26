@@ -1,0 +1,16 @@
+import std.gui
+val w = window("Tables", 620, 460)
+val bar = row(w)
+val people = [["Grace Hopper" "12" "Wrote the first compiler and found the first bug"] ["Ada" "7" "Notes"] ["Alan Turing" "1200" "漢字のセルも幅に合わせて広がります"] ["New York" "3" "x"] ["Newton" "4" "y"]]
+mutable t: Widget = bar
+button(bar, "Fill", () => setRows(t, people))
+button(bar, "Empty", () => setRows(t, []))
+button(bar, "Fit", () => fitColumns(t))
+button(bar, "Dump", () => println("#{columnWidths(t)} #{selectedRows(t)} [#{clipboard()}]"))
+t = table(w, ["Name" "Amount" "A note about it"], (r) => println("chose #{r}"))
+setMultiSelect(t)
+alignRight(t, 1)
+setPlaceholder(t, "No people yet.\nPress Fill to put some here.")
+val l = listBox(w, [])
+setPlaceholder(l, "Nothing chosen")
+run()

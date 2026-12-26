@@ -28,6 +28,10 @@
 - `comboBox` is a field with a list of answers, `colorPicker` and `askColor` let
   the user choose a color, and `flow` lays widgets out on as many lines as they
   need.
+- Tables and lists copy the chosen rows with Ctrl+C, go to the row whose beginning
+  is typed, and say something when they are empty (`setPlaceholder`);
+  `fitColumns`, or a double click on the edge of a title, fits the columns to
+  their contents, and `columnWidths` tells their widths.
 - `timePicker`; `setLimit` and `setAllowed` for what may be written in a field;
   `setColumnChoices` for tables whose cells take one of a few texts; Alt and a
   letter open menus on Windows and Linux.
