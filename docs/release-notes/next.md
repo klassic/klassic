@@ -138,6 +138,8 @@ More for `std.gui`:
   Zones read dates by a pattern: `zone.parse(text, "%d.%m.%Y")`.
 - `std.toml`, `std.yaml` and `std.xml` read and write these formats,
   the first two straight into records, like `std.json`.
+- `std.cache` keeps values that are costly to make, as many as fit and each for a
+  while; threads that want the same one get it made once.
 
 ## Changed
 

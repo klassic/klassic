@@ -391,7 +391,7 @@ When adding syntax or semantics:
   under `stdlib/std/net/`), `std.dns` (likewise), `std.http`, `std.http2` (what `std.http` uses for servers), `std.websocket`, `std.web`, `std.url`, `std.tls` (likewise, under
   `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.uuid`,
   `std.password`, `std.jwt`, `std.postgres`, `std.mysql`,
-  `std.sqlite`, `std.redis`, `std.mail`, `std.sorted`, `std.queue`.
+  `std.sqlite`, `std.redis`, `std.mail`, `std.sorted`, `std.queue`, `std.cache`.
 - `a + b` on a record or an enum calls its extension method `plus` (`minus`, `times`,
   `dividedBy`, `remainder`, `negate`, `compare` for the orderings): `operators.rs`
   in `klassic-types`. An extension `toString` shows the values of its type

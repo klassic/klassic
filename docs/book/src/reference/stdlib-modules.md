@@ -608,6 +608,33 @@ there. `line.at(i)` reads any place of a `Deque` at once. `priorityQueue()`
 gives the smallest item first. For passing values between threads, use a
 channel of [`std.concurrent`](../native/concurrency.md).
 
+## std.cache
+
+Values that are kept so that they need not be made again: as many as fit, and
+each only for a while if you say so. When a cache is full, the entry that was
+used longest ago goes.
+
+```kl
+import std.cache.{cache}
+
+val squares: #Cache<Int, Int> = cache(1000, keepFor = 60000L)
+val slowSquare = (n: Int) => {
+  println("computing #{n}")
+  n * n
+}
+println(squares.getOrPut(12, () => slowSquare(12)))   // computing 12, then 144
+println(squares.getOrPut(12, () => slowSquare(12)))   // 144
+println(squares.get(13))                              // null
+```
+
+`keepFor` is in milliseconds, counted from when a value was put in; without it
+values stay until there is no room. `put(key, value)`, `remove(key)`, `clear()` and
+`size()` do what their names say; `hits()` and `misses()` tell how often a value was found.
+
+Several threads can use one cache. If they ask `getOrPut` for the same key at
+the same time, one of them makes the value and the others wait for it, while
+other keys go on. If making it fails, so does `getOrPut`, and nothing is kept.
+
 ## std.dir
 
 ```klassic
