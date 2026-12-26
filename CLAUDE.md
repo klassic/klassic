@@ -106,7 +106,7 @@ interpreter to fall back to. Tests pin expected output directly.
 - `crates/klassic-types` — static checking; `checked.rs`, a program with what its
   check found out, so that later passes need not check it again
 - `crates/klassic-native` — all native code generation (see below)
-- `crates/klassic-runtime` — shared runtime crate scaffold
+- `crates/klassic-runtime` — the sources of the standard library, embedded
 - `crates/klassic-macro-peg` — standalone macro PEG parser/evaluator
 
 ### Native code generation (`crates/klassic-native/src/`)

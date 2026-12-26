@@ -1543,7 +1543,7 @@ fn prelude_option_needs_no_import_in_eval_and_native() {
             .expect("binary should run");
         assert!(
             eval.status.success(),
-            "{name}: evaluator should accept prelude Option\nstderr:\n{}",
+            "{name}: the direct run should accept prelude Option\nstderr:\n{}",
             String::from_utf8_lossy(&eval.stderr)
         );
         assert_eq!(
@@ -1792,7 +1792,7 @@ fn native_string_interpolation_nesting_matches_eval() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(
         eval.status.success(),
         "eval failed:\n{}",
@@ -1850,7 +1850,7 @@ fn native_runtime_interpolation_does_not_accumulate_across_calls() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -1912,7 +1912,7 @@ fn native_bool_concat_does_not_accumulate_across_calls() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -1973,7 +1973,7 @@ fn native_print_with_nested_console_output_matches_eval() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(
         eval.status.success(),
         "eval failed:\n{}",
@@ -2021,7 +2021,7 @@ fn native_print_with_nested_console_output_matches_eval() {
 /// evaluator oracle.
 #[cfg(target_os = "linux")]
 #[test]
-fn native_enum_equality_matches_evaluator() {
+fn native_enum_equality_matches_direct_run() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time should be monotonic")
@@ -2052,7 +2052,7 @@ fn native_enum_equality_matches_evaluator() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
     assert_eq!(String::from_utf8_lossy(&eval.stdout), expected);
 
@@ -2079,7 +2079,7 @@ fn native_enum_equality_matches_evaluator() {
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
         expected,
-        "native enum equality must match the evaluator"
+        "native enum equality must match the direct run"
     );
 }
 
@@ -2249,7 +2249,7 @@ fn native_inner_binding_shadows_outer_static_value() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
     assert_eq!(String::from_utf8_lossy(&eval.stdout), expected);
 
@@ -2562,7 +2562,7 @@ fn evaluates_process_exit_via_cli() {
 /// can say what the answer should be.
 #[cfg(target_os = "linux")]
 #[test]
-fn native_standard_input_lines_matches_the_evaluator() {
+fn native_standard_input_lines_matches_the_direct_run() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time should be after epoch")
@@ -3985,7 +3985,7 @@ fn builds_native_executable_for_map_get_or_else() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -4046,7 +4046,7 @@ fn builds_native_executable_for_map_keys_and_values() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -4107,7 +4107,7 @@ fn builds_native_executable_for_map_put() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -4170,7 +4170,7 @@ fn builds_native_executable_for_map_set_remove_and_add() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -4232,7 +4232,7 @@ fn builds_native_executable_for_set_combine() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -4294,7 +4294,7 @@ fn builds_native_executable_for_static_string_comparison() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -4355,7 +4355,7 @@ fn builds_native_executable_for_transitive_stdlib_import() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -4413,7 +4413,7 @@ fn builds_native_executable_for_cross_enum_method_chain() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -4470,7 +4470,7 @@ fn builds_native_executable_for_set_to_list() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -5678,7 +5678,7 @@ fn builds_native_executable_for_annotated_nominal_record() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(
         eval.status.success(),
         "eval failed:\n{}",
@@ -5740,7 +5740,7 @@ fn builds_native_executable_for_record_width_subtyping() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(
         eval.status.success(),
         "eval failed:\n{}",
@@ -6230,7 +6230,7 @@ fn builds_native_executable_for_recursive_interpolation() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -6288,7 +6288,7 @@ fn builds_native_executable_for_side_effecting_interpolation_hole() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -6348,7 +6348,7 @@ fn builds_native_executable_for_transitively_captured_outer_variable() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -6664,7 +6664,7 @@ fn builds_native_executable_for_closure_called_within_same_loop_iteration() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -6729,7 +6729,7 @@ fn builds_native_executable_for_closure_capturing_pre_loop_val() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
     assert_eq!(String::from_utf8_lossy(&eval.stdout), "10\n10\n");
 
@@ -17836,7 +17836,7 @@ fn substring_clamps_negative_indices() {
         .expect("binary should run");
     assert!(
         eval_output.status.success(),
-        "evaluator should clamp\nstderr:\n{}",
+        "the direct run should clamp\nstderr:\n{}",
         String::from_utf8_lossy(&eval_output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&eval_output.stdout), expected);
@@ -18265,7 +18265,7 @@ fn builds_native_executable_for_runtime_dir_move() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn native_file_delete_and_mkdirs_keep_evaluator_success_cases() {
+fn native_file_delete_and_mkdirs_keep_direct_run_success_cases() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time should be monotonic")
@@ -18873,7 +18873,7 @@ fn repl_buffers_multiline_input_until_complete() {
 /// runtime errors. Before the fix, `assert(false)` on user line 2
 /// would surface as `:52:1:` (offset by the ~50-line prelude).
 #[test]
-fn evaluator_runtime_error_reports_user_line_numbers() {
+fn direct_run_runtime_error_reports_user_line_numbers() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time should be monotonic")
@@ -18960,7 +18960,7 @@ fn native_runtime_error_reports_user_line_numbers() {
 const TIME_NOW_MILLIS_SENTINEL: i64 = 1_700_000_000_000; // 2023-11-14T22:13:20Z
 
 #[test]
-fn evaluator_time_now_millis_is_recent() {
+fn direct_run_time_now_millis_is_recent() {
     let output = Command::new(klassic_bin())
         .args(["-e", "Time#nowMillis()"])
         .output()
@@ -19028,7 +19028,7 @@ fn native_time_now_millis_is_recent() {
 }
 
 #[test]
-fn evaluator_math_pow_int_handles_common_cases() {
+fn direct_run_math_pow_int_handles_common_cases() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
@@ -19102,7 +19102,7 @@ fn native_math_pow_int_handles_common_cases() {
 }
 
 #[test]
-fn evaluator_math_pow_int_rejects_negative_exponent() {
+fn direct_run_math_pow_int_rejects_negative_exponent() {
     let output = Command::new(klassic_bin())
         .args(["-e", "Math#powInt(2, -1)"])
         .output()
@@ -19124,7 +19124,7 @@ fn evaluator_math_pow_int_rejects_negative_exponent() {
 const RANDOM_SEED_42_OUTPUT: &str = "69\n53\n77\n7\n588\n";
 
 #[test]
-fn evaluator_random_seed_produces_deterministic_sequence() {
+fn direct_run_random_seed_produces_deterministic_sequence() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
@@ -19151,7 +19151,7 @@ fn evaluator_random_seed_produces_deterministic_sequence() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn native_random_seed_matches_evaluator_sequence() {
+fn native_random_seed_matches_direct_run_sequence() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time should be monotonic")
@@ -19199,7 +19199,7 @@ fn native_random_seed_matches_evaluator_sequence() {
 }
 
 #[test]
-fn evaluator_random_next_int_rejects_non_positive_bound() {
+fn direct_run_random_next_int_rejects_non_positive_bound() {
     for bad in ["0", "-1"] {
         let output = Command::new(klassic_bin())
             .args(["-e", &format!("Random#seed(1); Random#nextInt({bad})")])
@@ -19219,7 +19219,7 @@ fn evaluator_random_next_int_rejects_non_positive_bound() {
 }
 
 #[test]
-fn evaluator_string_parse_int_handles_typical_inputs() {
+fn direct_run_string_parse_int_handles_typical_inputs() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
@@ -19242,7 +19242,7 @@ fn evaluator_string_parse_int_handles_typical_inputs() {
 }
 
 #[test]
-fn evaluator_string_parse_int_rejects_garbage() {
+fn direct_run_string_parse_int_rejects_garbage() {
     // A leading "+" and space around the number are accepted, as they are by
     // `String#isInt` and `String#parseDouble`.
     for bad in ["", " ", "abc", "12abc", "1 2", "- 5"] {
@@ -19422,7 +19422,7 @@ fn native_string_parse_int_rejects_bad_runtime_strings() {
 }
 
 #[test]
-fn evaluator_math_sqrt_int_floors_towards_zero() {
+fn direct_run_math_sqrt_int_floors_towards_zero() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
@@ -19449,7 +19449,7 @@ fn evaluator_math_sqrt_int_floors_towards_zero() {
 }
 
 #[test]
-fn evaluator_math_sqrt_int_rejects_negative() {
+fn direct_run_math_sqrt_int_rejects_negative() {
     let output = Command::new(klassic_bin())
         .args(["-e", "Math#sqrtInt(-1)"])
         .output()
@@ -19514,7 +19514,7 @@ fn native_math_sqrt_int_floors_towards_zero() {
 }
 
 #[test]
-fn evaluator_math_gcd_handles_typical_cases() {
+fn direct_run_math_gcd_handles_typical_cases() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
@@ -19636,7 +19636,7 @@ fn recursive_user_def_coexists_with_thread_spawn() {
 /// PR 6: the evaluator can import a stdlib module by module-qualified
 /// name and use its exports just like a user-defined module.
 #[test]
-fn evaluator_imports_std_list_members() {
+fn direct_run_imports_std_list_members() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
@@ -19704,7 +19704,7 @@ fn run_subcommand_threads_script_args_through_command_line_args() {
 /// PR 8: std.string / std.math / std.path are all reachable via the
 /// embedded stdlib bundle from a single evaluator run.
 #[test]
-fn evaluator_imports_std_string_math_path_modules() {
+fn direct_run_imports_std_string_math_path_modules() {
     // `std.string` ships its members as extension methods on String:
     // `import std.string` makes them callable via dot syntax
     // (`"hi".nonEmpty()`). `std.math` and `std.path` expose ordinary
@@ -20759,7 +20759,7 @@ fn native_build_inlines_stdlib_module_imports() {
 /// the `M#member` bindings the import declares (issue #436: the dot
 /// form used to work only in native builds).
 #[test]
-fn evaluator_resolves_aliased_imports_in_both_forms() {
+fn direct_run_resolves_aliased_imports_in_both_forms() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
@@ -20936,7 +20936,7 @@ fn native_build_rejects_nonexistent_selective_import_member() {
     assert!(
         String::from_utf8_lossy(&bad_build.stderr)
             .contains("module `std.math` has no member `abs`"),
-        "expected the evaluator's member diagnostic, got:\n{}",
+        "expected the direct run's member diagnostic, got:\n{}",
         String::from_utf8_lossy(&bad_build.stderr)
     );
 
@@ -21317,7 +21317,7 @@ fn user_module_imports_resolve_from_neighboring_files() {
         .expect("binary should run");
     assert!(
         eval_output.status.success(),
-        "evaluator should resolve user modules\nstdout:\n{}\nstderr:\n{}",
+        "the direct run should resolve user modules\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&eval_output.stdout),
         String::from_utf8_lossy(&eval_output.stderr)
     );
@@ -21411,7 +21411,7 @@ fn native_isolates_same_named_module_defs() {
         .expect("binary should run");
     assert!(
         eval_output.status.success(),
-        "evaluator should namespace colliding module defs\nstderr:\n{}",
+        "the direct run should namespace colliding module defs\nstderr:\n{}",
         String::from_utf8_lossy(&eval_output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&eval_output.stdout), "3\nHI\nYO\n");
@@ -22689,7 +22689,7 @@ fn native_gc_stress_equality_repro_stays_correct() {
 /// allocation, so the write lands in the live record.
 #[cfg(target_os = "linux")]
 #[test]
-fn native_gc_write_field_value_allocates_matches_evaluator() {
+fn native_gc_write_field_value_allocates_matches_direct_run() {
     let program = "enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }\n\
          enum Box { case B(t: Tree) }\n\
          mutable i = 0\n\
@@ -23563,7 +23563,7 @@ fn native_build_compiles_comma_separated_generic_annotations() {
         .expect("binary should run");
     assert!(
         eval_output.status.success(),
-        "evaluator should accept comma-separated generic annotations\nstdout:\n{}\nstderr:\n{}",
+        "the direct run should accept comma-separated generic annotations\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&eval_output.stdout),
         String::from_utf8_lossy(&eval_output.stderr)
     );
@@ -24287,12 +24287,6 @@ fn build_target_aarch64_apple_darwin_recursive_list_build_runs() {
     );
     fs::write(&source_path, source).expect("temp source file should write");
 
-    let expected = Command::new(klassic_bin())
-        .arg(source_path.to_str().expect("path should be utf-8"))
-        .output()
-        .expect("evaluator should run");
-    assert!(expected.status.success());
-
     let build = Command::new(klassic_bin())
         .args([
             "--target",
@@ -24313,11 +24307,7 @@ fn build_target_aarch64_apple_darwin_recursive_list_build_runs() {
     let _ = fs::remove_file(&source_path);
     let _ = fs::remove_file(&bin_path);
     assert!(run.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&expected.stdout),
-        "a list built inside a recursive function should print what the evaluator prints"
-    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "[a, b, c]\n[a, b]\n");
 }
 
 /// A generic chain helper called with the *empty case of its own enum*, on
@@ -24352,16 +24342,6 @@ fn build_target_aarch64_apple_darwin_generic_chain_from_empty_runs() {
     );
     fs::write(&source_path, source).expect("temp source file should write");
 
-    let expected = Command::new(klassic_bin())
-        .arg(source_path.to_str().expect("path should be utf-8"))
-        .output()
-        .expect("evaluator should run");
-    assert!(
-        expected.status.success(),
-        "the evaluator should run this program\nstderr:\n{}",
-        String::from_utf8_lossy(&expected.stderr)
-    );
-
     let build = Command::new(klassic_bin())
         .args([
             "--target",
@@ -24382,19 +24362,13 @@ fn build_target_aarch64_apple_darwin_generic_chain_from_empty_runs() {
     let _ = fs::remove_file(&source_path);
     let _ = fs::remove_file(&bin_path);
     assert!(run.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&expected.stdout),
-        "a chain grown from the empty case should print what the evaluator prints"
-    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n1\n-1\n");
 }
 
 /// Maps built while the program runs, on Apple Silicon: `Map#empty` and
 /// `Map#put` are the shape every counting program has, and the arm64 backend
 /// stores a map as a chain of `[key][value]` entries it can grow. Asserted
-/// against the evaluator on the arm64 runner, since that is the only place a
-/// Mach-O runs -- and not as a cross-target fixture, because the x86-64
-/// backend's maps are still decided while compiling.
+/// on the arm64 runner, since that is the only place a Mach-O runs.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn build_target_aarch64_apple_darwin_runtime_maps_run() {
@@ -24421,16 +24395,6 @@ fn build_target_aarch64_apple_darwin_runtime_maps_run() {
     );
     fs::write(&source_path, source).expect("temp source file should write");
 
-    let expected = Command::new(klassic_bin())
-        .arg(source_path.to_str().expect("path should be utf-8"))
-        .output()
-        .expect("evaluator should run");
-    assert!(
-        expected.status.success(),
-        "the evaluator should run this program\nstderr:\n{}",
-        String::from_utf8_lossy(&expected.stderr)
-    );
-
     let build = Command::new(klassic_bin())
         .args([
             "--target",
@@ -24453,8 +24417,7 @@ fn build_target_aarch64_apple_darwin_runtime_maps_run() {
     assert!(run.status.success());
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&expected.stdout),
-        "a map built at run time should print what the evaluator prints"
+        "%[the: 3, fox: 1, dog: 1]\n[the, fox, dog]\n[3, 1, 1]\n3\n3\nfalse\nthe=3\nfox=1\ndog=1\n"
     );
 }
 
@@ -26259,7 +26222,7 @@ fn build_without_target_produces_runnable_host_binary() {
 /// evaluator and a native build (GitHub issue #423).
 #[cfg(target_os = "linux")]
 #[test]
-fn std_time_formats_iso_in_evaluator_and_native() {
+fn std_time_formats_iso_in_direct_run_and_native() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time should be after epoch")
@@ -26351,7 +26314,7 @@ fn to_string_works_on_inferred_receivers() {
 /// malformed input returns Err with a character position instead of
 /// aborting. Written in pure Klassic on top of the ADT/stdlib stack.
 #[test]
-fn evaluator_parses_and_stringifies_json() {
+fn direct_run_parses_and_stringifies_json() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
@@ -26436,7 +26399,7 @@ fn native_builds_and_runs_std_json() {
 /// pattern matching via `match` so callers stay decoupled from the
 /// underlying representation.
 #[test]
-fn evaluator_imports_std_option_and_result() {
+fn direct_run_imports_std_option_and_result() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
@@ -26463,7 +26426,7 @@ fn evaluator_imports_std_option_and_result() {
 /// Variants build values via constructor calls; `x match { case ... }`
 /// destructures them and binds positional pattern variables in scope.
 #[test]
-fn evaluator_supports_enum_declarations_and_postfix_match() {
+fn direct_run_supports_enum_declarations_and_postfix_match() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
@@ -26536,7 +26499,7 @@ fn stdlib_v0_2_demo_example_round_trips_end_to_end() {
 /// install their constructors, `match` arms bind fields with the
 /// right type, and recursive helpers terminate.
 #[test]
-fn evaluator_handles_recursive_enums() {
+fn direct_run_handles_recursive_enums() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
@@ -26564,7 +26527,7 @@ fn evaluator_handles_recursive_enums() {
 /// match an earlier arm. The arm reports the variant name via
 /// `toString` so callers can sanity-check the runtime tag.
 #[test]
-fn evaluator_match_wildcard_arm_catches_unmatched_variant() {
+fn direct_run_match_wildcard_arm_catches_unmatched_variant() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
@@ -26592,7 +26555,7 @@ fn evaluator_match_wildcard_arm_catches_unmatched_variant() {
 /// `Option<a>` and `Result<a, e>` work via either the function-style
 /// helpers or the extension-method form.
 #[test]
-fn evaluator_enum_extension_methods_round_trip() {
+fn direct_run_enum_extension_methods_round_trip() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
@@ -26622,7 +26585,7 @@ fn evaluator_enum_extension_methods_round_trip() {
 /// to stderr; passing ones go to stdout — and unlike the raw
 /// `assert` builtin, neither aborts the script.
 #[test]
-fn evaluator_uses_std_test_assertions() {
+fn direct_run_uses_std_test_assertions() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
@@ -26651,7 +26614,7 @@ fn evaluator_uses_std_test_assertions() {
 /// path: `flag`, `option`, and `positionals` operate on the list
 /// `CommandLine#args()` returns after the `--` separator.
 #[test]
-fn evaluator_uses_std_cli_helpers() {
+fn direct_run_uses_std_cli_helpers() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time should be after epoch")
@@ -29115,7 +29078,7 @@ fn build_target_windows_x86_64_file_io_runs() {
 /// exact stdout match against the evaluator.
 #[cfg(target_os = "linux")]
 #[test]
-fn native_double_enum_field_readme_example_matches_evaluator() {
+fn native_double_enum_field_readme_example_matches_direct_run() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time should be after epoch")
@@ -29131,10 +29094,10 @@ fn native_double_enum_field_readme_example_matches_evaluator() {
     let eval_output = Command::new(klassic_bin())
         .arg(source_path.to_str().expect("path should be utf-8"))
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(
         eval_output.status.success(),
-        "evaluator run should succeed\nstderr:\n{}",
+        "the direct run should succeed\nstderr:\n{}",
         String::from_utf8_lossy(&eval_output.stderr)
     );
     assert_eq!(
@@ -29172,7 +29135,7 @@ fn native_double_enum_field_readme_example_matches_evaluator() {
     assert_eq!(
         String::from_utf8_lossy(&run_output.stdout),
         String::from_utf8_lossy(&eval_output.stdout),
-        "native stdout should byte-for-byte match the evaluator"
+        "native stdout should byte-for-byte match the direct run"
     );
 }
 
@@ -29528,7 +29491,7 @@ fn native_double_enum_field_long_decimal_expansion_prints_shortest_form() {
 /// `RuntimeDouble` arithmetic (`3.0 * 2.5 == 7.5`).
 #[cfg(target_os = "linux")]
 #[test]
-fn native_double_enum_field_exact_fraction_matches_evaluator() {
+fn native_double_enum_field_exact_fraction_matches_direct_run() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time should be after epoch")
@@ -29552,10 +29515,10 @@ fn native_double_enum_field_exact_fraction_matches_evaluator() {
     let eval_output = Command::new(klassic_bin())
         .arg(source_path.to_str().expect("path should be utf-8"))
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(
         eval_output.status.success(),
-        "evaluator run should succeed\nstderr:\n{}",
+        "the direct run should succeed\nstderr:\n{}",
         String::from_utf8_lossy(&eval_output.stderr)
     );
     assert_eq!(
@@ -29593,7 +29556,7 @@ fn native_double_enum_field_exact_fraction_matches_evaluator() {
     assert_eq!(
         String::from_utf8_lossy(&run_output.stdout),
         String::from_utf8_lossy(&eval_output.stdout),
-        "native stdout should byte-for-byte match the evaluator"
+        "native stdout should byte-for-byte match the direct run"
     );
 }
 
@@ -29621,7 +29584,7 @@ fn native_double_enum_field_exact_fraction_interpolation() {
     let eval_output = Command::new(klassic_bin())
         .arg(source_path.to_str().expect("path should be utf-8"))
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval_output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&eval_output.stdout),
@@ -29658,7 +29621,7 @@ fn native_double_enum_field_exact_fraction_interpolation() {
     assert_eq!(
         String::from_utf8_lossy(&run_output.stdout),
         String::from_utf8_lossy(&eval_output.stdout),
-        "native stdout should byte-for-byte match the evaluator"
+        "native stdout should byte-for-byte match the direct run"
     );
 }
 
@@ -29812,7 +29775,7 @@ fn builds_native_executable_for_map_lambda_returning_plain_value() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -29874,7 +29837,7 @@ fn builds_native_executable_for_map_lambda_arithmetic_addition() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -29935,7 +29898,7 @@ fn builds_native_executable_for_fold_left_summing_values() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -30002,7 +29965,7 @@ fn builds_native_executable_for_map_closure_capturing_pre_loop_val() {
     let eval = Command::new(klassic_bin())
         .arg(&source_path)
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     assert!(eval.status.success());
 
     let build = Command::new(klassic_bin())
@@ -30092,7 +30055,7 @@ fn run_gc_corpus_program(tag: &str, flags: &[&str], source: &str, expected: &str
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
         expected,
-        "gc corpus ({tag}, {flags:?}) output diverged from the evaluator's"
+        "gc corpus ({tag}, {flags:?}) output diverged from the direct run's"
     );
 }
 
@@ -30259,7 +30222,7 @@ fn build_target_aarch64_apple_darwin_gc_log_reports_real_collections() {
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
         GC_CORPUS_EXPECTED,
-        "gc-log run's output diverged from the evaluator's"
+        "gc-log run's output diverged from the direct run's"
     );
     let stderr = String::from_utf8_lossy(&run.stderr);
     let collections = stderr
@@ -30441,7 +30404,7 @@ fn build_target_aarch64_apple_darwin_renders_runtime_doubles() {
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
         "0.375\nSm(-0.3125)\n#Pt(0.375, -0.3125)\n[#Pt(0.375, -0.3125)]\ndone\n",
-        "every renderer must agree with the evaluator"
+        "every renderer must agree with the direct run"
     );
 }
 
@@ -30582,18 +30545,18 @@ fn native_if_branches_pad_an_empty_list_on_either_side() {
 /// this pins both halves.
 #[cfg(target_os = "linux")]
 #[test]
-fn native_rejects_the_bare_map_builtins_the_evaluator_rejects() {
+fn native_rejects_the_bare_map_builtins_the_direct_run_rejects() {
     // Both hand-emitted backends had the divergence and both are asserted:
     // they resolve the name separately, so fixing one says nothing about the
     // other. The aarch64 build is only built here, never run, which is enough
     // -- the whole point is which programs it accepts.
     for target in [None, Some("aarch64-apple-darwin")] {
-        native_bare_map_builtins_match_the_evaluator(target);
+        native_bare_map_builtins_match_the_direct_run(target);
     }
 }
 
 #[cfg(target_os = "linux")]
-fn native_bare_map_builtins_match_the_evaluator(target: Option<&str>) {
+fn native_bare_map_builtins_match_the_direct_run(target: Option<&str>) {
     let cases = [
         ("get(m, \"a\")", None),
         ("containsKey(m, \"a\")", None),
@@ -30618,7 +30581,7 @@ fn native_bare_map_builtins_match_the_evaluator(target: Option<&str>) {
         let eval = Command::new(klassic_bin())
             .arg(&source_path)
             .output()
-            .expect("evaluator should run");
+            .expect("klassic should run");
         let mut command = Command::new(klassic_bin());
         if let Some(target) = target {
             command.args(["--target", target]);
@@ -30635,8 +30598,8 @@ fn native_bare_map_builtins_match_the_evaluator(target: Option<&str>) {
         assert_eq!(
             eval.status.success(),
             build.status.success(),
-            "`{call}`: the build must accept exactly what the evaluator accepts\n\
-             evaluator:\n{}\nbuild:\n{}",
+            "`{call}`: the build must accept exactly what the direct run accepts\n\
+             the direct run:\n{}\nbuild:\n{}",
             String::from_utf8_lossy(&eval.stderr),
             String::from_utf8_lossy(&build.stderr)
         );
@@ -30645,7 +30608,7 @@ fn native_bare_map_builtins_match_the_evaluator(target: Option<&str>) {
                 let stderr = String::from_utf8_lossy(&build.stderr);
                 assert!(
                     stderr.contains("undefined variable"),
-                    "`{call}`: the build should say what the evaluator says:\n{stderr}"
+                    "`{call}`: the build should say what the direct run says:\n{stderr}"
                 );
             }
             Some(_) if target.is_some() => {}
@@ -30656,7 +30619,7 @@ fn native_bare_map_builtins_match_the_evaluator(target: Option<&str>) {
                 assert_eq!(
                     String::from_utf8_lossy(&run.stdout),
                     *expected,
-                    "`{call}` should print what the evaluator prints"
+                    "`{call}` should print what the direct run prints"
                 );
             }
         }
@@ -30862,7 +30825,7 @@ println(n.values())
     let eval = Command::new(klassic_bin())
         .args(["-e", program])
         .output()
-        .expect("evaluator runs");
+        .expect("klassic should run");
     assert!(
         eval.status.success(),
         "{}",
@@ -30882,7 +30845,7 @@ println(n.values())
 /// The evaluator's output for `source`, and the native build's under the
 /// default and legacy collectors, each also with `--gc-stress`.
 #[cfg(target_os = "linux")]
-fn assert_recursive_program_matches_evaluator(tag: &str, source: &str) {
+fn assert_recursive_program_matches_direct_run(tag: &str, source: &str) {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time should be after epoch")
@@ -30892,7 +30855,7 @@ fn assert_recursive_program_matches_evaluator(tag: &str, source: &str) {
     let expected = Command::new(klassic_bin())
         .arg(source_path.to_str().expect("path should be utf-8"))
         .output()
-        .expect("evaluator should run");
+        .expect("klassic should run");
     let _ = fs::remove_file(&source_path);
     assert!(expected.status.success());
     let expected = String::from_utf8_lossy(&expected.stdout).into_owned();
@@ -30916,7 +30879,7 @@ fn assert_recursive_program_matches_evaluator(tag: &str, source: &str) {
 #[cfg(target_os = "linux")]
 #[test]
 fn native_recursive_function_keeps_its_static_locals_across_the_call() {
-    assert_recursive_program_matches_evaluator(
+    assert_recursive_program_matches_direct_run(
         "rec_static_locals",
         concat!(
             "def f(n: Int): Int = {\n",
@@ -30948,7 +30911,7 @@ fn native_recursive_function_keeps_its_static_locals_across_the_call() {
 #[cfg(target_os = "linux")]
 #[test]
 fn native_mutually_recursive_functions_keep_their_static_locals() {
-    assert_recursive_program_matches_evaluator(
+    assert_recursive_program_matches_direct_run(
         "rec_mutual_locals",
         concat!(
             "def even(n: Int): Int = {\n",
@@ -30972,7 +30935,7 @@ fn native_mutually_recursive_functions_keep_their_static_locals() {
 #[cfg(target_os = "linux")]
 #[test]
 fn native_recursive_function_keeps_enum_cells_and_loop_locals() {
-    assert_recursive_program_matches_evaluator(
+    assert_recursive_program_matches_direct_run(
         "rec_enum_loop_locals",
         concat!(
             "enum T { case L(v: Int); case N(l: T, r: T) }\n",

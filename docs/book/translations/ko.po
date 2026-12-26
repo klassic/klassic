@@ -4949,8 +4949,8 @@ msgid "x86_64/arm64 codegen and the ELF64, Mach-O arm64, and PE64 writers."
 msgstr "x86_64/arm64 코드 생성과 ELF64, Mach-O arm64, PE64 쓰기."
 
 #: reference/architecture.md
-msgid "Shared runtime crate scaffold (work in progress)."
-msgstr "공유 런타임 크레이트의 뼈대(작업 중)."
+msgid "The sources of the standard library, embedded in the compiler."
+msgstr "컴파일러에 포함되는 표준 라이브러리의 소스."
 
 #: reference/architecture.md
 msgid "Standalone Rust macro PEG implementation."

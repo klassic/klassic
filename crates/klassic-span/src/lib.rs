@@ -141,7 +141,6 @@ pub enum DiagnosticKind {
     Parse,
     Type,
     Compile,
-    Runtime,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,20 +156,11 @@ pub struct Diagnostic {
     pub span: Option<Span>,
     pub message: String,
     pub incomplete_input: bool,
-    /// The source file `span` actually indexes into, when known. A
-    /// runtime error raised inside a stdlib/imported module's
-    /// function body carries a span in that module's own byte space;
-    /// tagging it here lets rendering pick the right `SourceFile`
-    /// instead of misrendering against whichever file happens to be
-    /// evaluating when the error surfaces (issue #450).
+    /// The source file `span` actually indexes into, when known. An
+    /// error inside an imported module carries a span in that module's
+    /// own byte space; tagging it here lets rendering pick the right
+    /// `SourceFile` (issue #450).
     pub source: Option<Arc<SourceFile>>,
-    /// The name the user actually called to reach the def whose body
-    /// raised this error, when known — e.g. `last` for a `head`
-    /// failure raised deep inside `def last(xs) = ... head(xs) ...`.
-    /// Rendered as a `{name}: ` prefix on the message so the error
-    /// names what the user called instead of only the innermost
-    /// builtin (issue #450, second half).
-    pub call_name: Option<String>,
     /// Other errors found in the same run, in source order.
     pub further: Vec<Diagnostic>,
 }
@@ -184,20 +174,6 @@ impl Diagnostic {
             message: message.into(),
             incomplete_input: false,
             source: None,
-            call_name: None,
-            further: Vec::new(),
-        }
-    }
-
-    pub fn runtime(span: Span, message: impl Into<String>) -> Self {
-        Self {
-            kind: DiagnosticKind::Runtime,
-            severity: Severity::Error,
-            span: Some(span),
-            message: message.into(),
-            incomplete_input: false,
-            source: None,
-            call_name: None,
             further: Vec::new(),
         }
     }
@@ -210,7 +186,6 @@ impl Diagnostic {
             message: message.into(),
             incomplete_input: false,
             source: None,
-            call_name: None,
             further: Vec::new(),
         }
     }
@@ -223,7 +198,6 @@ impl Diagnostic {
             message: message.into(),
             incomplete_input: false,
             source: None,
-            call_name: None,
             further: Vec::new(),
         }
     }
@@ -237,15 +211,8 @@ impl Diagnostic {
         self.incomplete_input
     }
 
-    fn formatted_message(&self) -> String {
-        match &self.call_name {
-            Some(name) => format!("{name}: {}", self.message),
-            None => self.message.clone(),
-        }
-    }
-
     pub fn render(&self, source: &SourceFile) -> String {
-        let message = self.formatted_message();
+        let message = &self.message;
         match self.span {
             Some(span) => {
                 let (line, column) = source.line_col(span.start);

@@ -1238,7 +1238,6 @@ fn compile_new_program(
         ProofConfig {
             deny_trust: config.deny_trust,
             warn_trust: config.warn_trust,
-            build_error: &Diagnostic::compile,
         },
     )
     .map_err(|diagnostic| {
@@ -1265,8 +1264,8 @@ fn compile_new_program(
 /// plain top-level `Expr::DefDecl`s so the native code generator can
 /// emit them through the regular function path. Each contained
 /// method becomes `def __ext_<TypeName>_<methodName>(this, <orig
-/// params>) = <body>`, mirroring how the typechecker / evaluator
-/// already track extension methods internally.
+/// params>) = <body>`, mirroring how the typechecker
+/// tracks extension methods internally.
 ///
 /// Call sites of the form `target.method(args)` are also rewritten
 /// to `__ext_<TypeName>_method(target, args)` when `method` resolves
@@ -1305,7 +1304,7 @@ struct InlineImport {
     members: Option<Vec<String>>,
     excludes: Vec<String>,
     // Source span of the `import`, so a selective import of a name the
-    // module does not export can be rejected where the evaluator does.
+    // module does not export can be rejected there.
     span: Span,
 }
 
@@ -1553,7 +1552,7 @@ fn build_rename_scope(
         }));
         // Selected names: explicit members, or every free def minus
         // excludes for a bulk import. Aliased imports do not bind bare
-        // names (only `alias.name` access), matching the evaluator.
+        // names (only `alias.name` access).
         if import.alias.is_some() {
             continue;
         }
@@ -2136,9 +2135,8 @@ fn collect_pattern_bindings(pattern: &Pattern, out: &mut HashSet<String>) {
 
 /// Inline non-generic `std.*` module imports before type checking.
 ///
-/// Native builds compile a single translation unit, so unlike the
-/// evaluator (which loads each stdlib module into its own namespace)
-/// there is no module loader. Instead, for every import of an inlinable
+/// Native builds compile a single translation unit; there is no module
+/// loader. Instead, for every import of an inlinable
 /// stdlib module, this pass splices that module's top-level declarations
 /// into the program and drops the import node. Selective and bulk imports
 /// resolve directly (the stdlib modules use bare, collision-free
@@ -2328,10 +2326,8 @@ fn inline_module_imports(
     }
 
     // Reject a selective import of a name the target module does not export.
-    // Without this the rename scope silently drops the unknown member, so
-    // native accepted programs the evaluator rejects with `module `p` has no
-    // member `m``. The export set mirrors the evaluator's root value bindings
-    // (free defs, top-level vals, enum constructors), not just the free defs
+    // Without this the rename scope silently drops the unknown member.
+    // The export set is the module's root value bindings (free defs, top-level vals, enum constructors), not just the free defs
     // mangling keys off. Only inlined modules are checked.
     let module_members: HashMap<&str, Vec<String>> = parsed_by_path
         .iter()
