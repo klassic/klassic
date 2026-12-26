@@ -1,0 +1,49 @@
+name: gui-look
+on:
+  push:
+    branches: [claude/project-thread-9pakq2]
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: target
+          key: look-win-${{ github.sha }}
+          restore-keys: look-win-
+      - run: cargo build
+      - name: tests
+        shell: bash
+        run: |
+          set +e
+          for n in pictures rich paragraphs; do
+            target/debug/klassic.exe build tests/gui/$n.kl -o $n.exe; timeout 60 ./$n.exe > $n.log 2>&1; echo "== $n $?"; diff --strip-trailing-cr $n.log tests/gui/$n.out | cut -c1-300 | head -60
+          done
+      - run: ./tools-tmp/shot.ps1
+        shell: pwsh
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: target
+          key: look-mac-${{ github.sha }}
+          restore-keys: look-mac-
+      - run: cargo build
+      - name: tests
+        run: |
+          set +e
+          limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          for n in pictures rich paragraphs random; do
+            limit 120 target/debug/klassic tests/gui/$n.kl > $n.log 2>&1; echo "== $n $?"; diff $n.log tests/gui/$n.out | cut -c1-300 | head -60
+          done
+          for f in tests/gui/alone/*.kl; do
+            limit 60 target/debug/klassic $f > a.log 2>&1; echo "== $f $?"; diff a.log ${f%.kl}.out | cut -c1-300 | head -20
+          done
+          target/debug/klassic build tools-tmp/pi.kl -o pi
+          swiftc -O tools-tmp/shot.swift -o shot
+          ./shot tools-tmp/runs-mac.json
