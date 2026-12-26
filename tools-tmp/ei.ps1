@@ -26,13 +26,22 @@ public static class E {
     IntPtr h = CreateWindowEx(0, "RICHEDIT50W", "", 0x50000004, 0, 0, 400, 300, top, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
     SendMessage(h, 194, IntPtr.Zero, "ab\uF8FCc"); return h;
   }
-  public static string Try(string path, string alt, int ascent, int type, int sel) {
-    IntPtr h = Make();
-    SendMessage(h, 1079, IntPtr.Zero, new int[] { 2, 2 + sel });
-    byte[] b = System.IO.File.ReadAllBytes(path);
-    P p = new P(); p.w = 1000; p.h = 1000; p.a = ascent; p.t = type; p.alt = alt; p.s = SHCreateMemStream(b, b.Length);
+  [ComImport, Guid("8CC497C0-A1DF-11CE-8098-00AA0047BE5D"), InterfaceType(ComInterfaceType.InterfaceIsDual)] public interface TD {
+    void a1(); void a2(); void a3(); void a4(); void a5(); void a6(); void a7(); void a8(); void a9(); void a10(); void a11();
+    int Freeze(); int Unfreeze(); }
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr a, out IntPtr b);
+  public static string Go(IntPtr h, string path, bool file, bool freeze, bool still, bool nomask, int style) {
+    SendMessage(h, 1079, IntPtr.Zero, new int[] { 2, 3 });
+    IntPtr s; if (file) SHCreateStreamOnFileEx(path, 0x20, 0, false, IntPtr.Zero, out s); else { byte[] b = System.IO.File.ReadAllBytes(path); s = SHCreateMemStream(b, b.Length); }
+    P p = new P(); p.w = 1000; p.h = 1000; p.t = 24; p.s = s;
+    TD d = null; string f = "";
+    if (nomask) SendMessage(h, 1093, IntPtr.Zero, IntPtr.Zero);
+    if (still) SendMessage(h, 11, IntPtr.Zero, IntPtr.Zero);
+    if (freeze) { IntPtr o; SendMessage(h, 1084, IntPtr.Zero, out o); d = (TD)Marshal.GetObjectForIUnknown(o); f = "frozen " + d.Freeze() + " "; }
     long k = SendMessage(h, 1338, IntPtr.Zero, ref p).ToInt64();
-    return "insert " + (k & 0xffffffff).ToString("X") + " [" + Codes(h) + "]";
+    if (freeze) f += "thawed " + d.Unfreeze() + " ";
+    if (still) SendMessage(h, 11, new IntPtr(1), IntPtr.Zero);
+    return f + "insert " + (k & 0xffffffff).ToString("X") + " [" + Codes(h) + "]";
   }
   public static string Rtf(string path, string kind) {
     IntPtr h = Make(); SendMessage(h, 1079, IntPtr.Zero, new int[] { 2, 3 });
@@ -45,13 +54,15 @@ public static class E {
 }
 "@
 [E]::LoadLibrary("Msftedit.dll")
-(Get-Item C:\Windows\System32\msftedit.dll).VersionInfo.FileVersion
-"apartment " + [System.Threading.Thread]::CurrentThread.GetApartmentState()
-"ole " + [E]::OleInitialize([IntPtr]::Zero)
 $full = (Resolve-Path tests/gui/checks.png).Path
-$pic = (Resolve-Path tools-tmp/pic.png).Path
-foreach ($f in $full, $pic) { foreach ($alt in $null, "x") { foreach ($a in 0, 1000) { foreach ($t in 24, 0, 8) { foreach ($s in 0, 1) {
-  "alt '$alt' ascent $a type $t sel $s " + [E]::Try($f, $alt, $a, $t, $s)
-} } } } }
-"png " + [E]::Rtf($full, "pngblip")
-"png " + [E]::Rtf($pic, "pngblip")
+$h = [E]::Make()
+"no ole     " + [E]::Go($h, $full, $false, $false, $false, $false, 0)
+"ole " + [E]::OleInitialize([IntPtr]::Zero)
+"ole late   " + [E]::Go($h, $full, $false, $false, $false, $false, 0)
+"mem        " + [E]::Go([E]::Make(), $full, $false, $false, $false, $false, 0)
+"file       " + [E]::Go([E]::Make(), $full, $true, $false, $false, $false, 0)
+"relative   " + [E]::Go([E]::Make(), "tests/gui/checks.png", $true, $false, $false, $false, 0)
+"still      " + [E]::Go([E]::Make(), $full, $false, $false, $true, $false, 0)
+"nomask     " + [E]::Go([E]::Make(), $full, $false, $false, $false, $true, 0)
+"freeze     " + [E]::Go([E]::Make(), $full, $false, $true, $false, $false, 0)
+"all        " + [E]::Go([E]::Make(), $full, $true, $true, $true, $true, 0)

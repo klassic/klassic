@@ -7,19 +7,5 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v4
-        with:
-          path: target
-          key: look-win-${{ github.sha }}
-          restore-keys: look-win-
-      - run: cargo build
-      - name: tests
-        shell: bash
-        run: |
-          set +e
-          for n in pictures rich paragraphs; do
-            target/debug/klassic.exe build tests/gui/$n.kl -o $n.exe; timeout 60 ./$n.exe > $n.log 2>&1; echo "== $n $?"; diff --strip-trailing-cr $n.log tests/gui/$n.out | cut -c1-300 | head -60
-          done
-      - run: ./tools-tmp/shot.ps1
+      - run: ./tools-tmp/ei.ps1
         shell: pwsh
