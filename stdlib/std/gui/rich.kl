@@ -25,10 +25,16 @@ record GuiRuns { list: Array<GuiRun>; marks: Array<Int> }
 // Fields know nothing of styles when a character is typed, so the library keeps
 // them. `typing` is the style for what is typed next, or -1, the place where that
 // has to be, the moment it is good for, or -1 for any later one, and a place whose
-// line has to be mended, or -1. `shapes` are the paragraphs, see paragraphs.kl.
-record GuiRich { field: Int; wanted: GuiRuns; shown: GuiRuns; shapes: GuiRuns; shaped: GuiRuns; typing: Array<Int> }
+// line has to be mended, or -1. `shapes` and `shaped` are the paragraphs, as
+// wanted and as shown, and `counted` how their numbers are, see paragraphs.kl.
+record GuiRich { field: Int; wanted: GuiRuns; shown: GuiRuns; shapes: GuiRuns; shaped: GuiRuns; counted: GuiRuns; typing: Array<Int> }
 
 private val guiRiches: Array<GuiRich> = Array#empty()
+// The numbers of lists, for a system that counts by itself, in runs like the looks.
+// Lines that follow each other and look the same are counted from the number of the
+// first one, which is told as twice this number and 1, and for the others as twice
+// this number. What is not counted is 0.
+private val guiListCounts = #GuiRuns(Array#empty(), Array#new(3, 0))
 // Those whose looks have changed.
 private val guiUndressed: Array<Int> = Array#empty()
 // While the library itself changes a text or its looks.
@@ -286,10 +292,20 @@ private def guiDress(id: Int): Unit = {
     begin()
     backendShape(id, at, count, shape)
   })
+  if(backendCounts()) {
+    guiFindMarks(id)
+    guiCompare(guiListCounts, rich.counted, (at, count, code) => {
+      begin()
+      backendCount(id, at, count, code / 2, code % 2 == 1)
+    })
+  }
   if(begun) {
     backendDressEnd(id)
     guiCopyRuns(rich.wanted, rich.shown)
     guiCopyRuns(rich.shapes, rich.shaped)
+    if(backendCounts()) {
+      guiCopyRuns(guiListCounts, rich.counted)
+    }
   }
   if(rich.shapes.list.size() > 1 || rich.shapes.list[0].style != 0) {
     backendShapesMoved(id)
@@ -359,6 +375,7 @@ private def guiRichRestyle(id: Int): Unit = {
   val size = guiRunsSize(rich.shown)
   guiPutRuns(rich.shown, 0, size, guiOneRun(size, -1))
   guiPutRuns(rich.shaped, 0, size + 1, guiOneRun(size + 1, -1))
+  guiPutRuns(rich.counted, 0, size + 1, guiOneRun(size + 1, -1))
   guiUndress(id)
 }
 
@@ -368,7 +385,7 @@ private def guiRichRestyle(id: Int): Unit = {
 def richText(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
   val id = guiWritten(guiTextAreaKind, parent, guiLinesOf(text))
   guiInts[id][pFlag] = 1
-  guiRiches.push(#GuiRich(id, guiNoRuns(), guiNoRuns(), guiNoRuns(), guiNoRuns(), Array#new(4, -1)))
+  guiRiches.push(#GuiRich(id, guiNoRuns(), guiNoRuns(), guiNoRuns(), guiNoRuns(), guiNoRuns(), Array#new(4, -1)))
   guiOn(id, aMain, () => onChange(backendText(id)))
   guiHearLinks(id, (address) => {
     openLink(address)

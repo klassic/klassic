@@ -88,6 +88,7 @@ private def guiShapesReset(rich: GuiRich, size: Int): Unit = {
   val plain = !backendHearsFirst() && (before == 0 || rich.shaped.list.size() == 1 && rich.shaped.list[0].style == 0)
   guiPutRuns(rich.shapes, 0, before, guiOneRun(size + 1, 0))
   guiPutRuns(rich.shaped, 0, before, guiOneRun(size + 1, if(plain) 0 else -1))
+  guiPutRuns(rich.counted, 0, before, guiOneRun(size + 1, if(plain) 0 else -1))
   rich.typing[3] = -1
   guiShapesDirty()
 }
@@ -101,7 +102,9 @@ private def guiShapesChanged(id: Int, rich: GuiRich, at: Int, gone: Int, came: I
   val shape = here[0].style
   guiLostShapes = if(here.size() == 1) guiNoStyles else Array#fromList(Array#toList(rich.shapes.list))
   guiPutRuns(rich.shapes, at, gone, guiOneRun(came, shape))
-  guiPutRuns(rich.shaped, at, gone, guiOneRun(came, if(shape == 0 && !backendHearsFirst()) 0 else -1))
+  val known = if(shape == 0 && !backendHearsFirst()) 0 else -1
+  guiPutRuns(rich.shaped, at, gone, guiOneRun(came, known))
+  guiPutRuns(rich.counted, at, gone, guiOneRun(came, known))
   if(here.size() > 1) {
     rich.typing[3] = at + came
     if(!backendHearsFirst()) {
@@ -122,6 +125,7 @@ private def guiMend(id: Int, rich: GuiRich): Unit = if(rich.typing[3] >= 0) {
   val size = guiFewest(guiLineEnd(line) + 1, guiRunsSize(rich.shapes)) - from
   guiPutRuns(rich.shapes, from, size, guiOneRun(size, guiMost(guiStyleAt(rich.shapes, from), 0)))
   guiPutRuns(rich.shaped, from, size, guiOneRun(size, -1))
+  guiPutRuns(rich.counted, from, size, guiOneRun(size, -1))
 }
 
 // Change the paragraphs that have the characters from `from` up to `to`.
@@ -170,6 +174,10 @@ private def guiFindMarks(id: Int): Unit = if(guiMarksFor != id) {
   while(guiListMarks.size() > 0) {
     guiListMarks.pop()
   }
+  val codes = guiListCounts.list
+  while(codes.size() > 0) {
+    codes.pop()
+  }
   // The last number of each level
   val counts: Array<Int> = Array#new(guiMostLevels + 1, 0)
   mutable place = 0
@@ -180,6 +188,15 @@ private def guiFindMarks(id: Int): Unit = if(guiMarksFor != id) {
     while(level <= guiMostLevels) {
       counts[level] = 0
       level += 1
+    }
+    if(shape.list == "number") {
+      val first = counts[shape.level] + 1
+      guiFindLines(id)
+      val head = guiLineEnd(guiTextLineAt(place)) + 1 - place
+      guiPushRun(codes, #GuiRun(head, first * 2 + 1))
+      guiPushRun(codes, #GuiRun(run.size - head, first * 2))
+    } else {
+      guiPushRun(codes, #GuiRun(run.size, 0))
     }
     if(shape.list != "") {
       guiFindLines(id)
@@ -194,6 +211,9 @@ private def guiFindMarks(id: Int): Unit = if(guiMarksFor != id) {
     }
     place += run.size
   }
+  guiListCounts.marks[0] = place
+  guiListCounts.marks[1] = 0
+  guiListCounts.marks[2] = 0
   guiMarksFor = id
 }
 

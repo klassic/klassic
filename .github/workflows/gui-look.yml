@@ -13,8 +13,6 @@ jobs:
           path: target
           key: look-win-${{ github.sha }}
           restore-keys: look-win-
-      - run: ./tools-tmp/lists.ps1
-        shell: pwsh
       - run: cargo build
       - run: |
           foreach ($n in 'paragraphs','rich','widgets') {

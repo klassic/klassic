@@ -1588,6 +1588,9 @@ private def backendShape(id: Int, at: Int, count: Int, number: Int): Unit = {
   poolPop(pool)
 }
 
+private def backendCounts(): Boolean = false
+private def backendCount(id: Int, at: Int, count: Int, start: Int, begins: Boolean): Unit = ()
+
 private def backendShapesMoved(id: Int): Unit = {
   guiTypeInShape(id)
   guiSet(guiHandle(id), "setNeedsDisplay:", 1L)
