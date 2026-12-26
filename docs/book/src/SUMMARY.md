@@ -6,6 +6,7 @@
 
 - [Installing Klassic](./getting-started/install.md)
 - [Hello, World](./getting-started/hello-world.md)
+- [Desktop Programs](./getting-started/desktop-programs.md)
 - [The REPL](./getting-started/repl.md)
 - [Projects and Packages](./getting-started/projects.md)
 - [Checking, Testing and Laying Out](./getting-started/checking-and-testing.md)

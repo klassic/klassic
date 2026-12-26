@@ -1,44 +1,71 @@
 // Starts `klassic lsp` and `klassic dap`, and leaves the rest to them.
-const { execFile } = require("node:child_process");
+const os = require("node:os");
 const vscode = require("vscode");
 const { LanguageClient } = require("vscode-languageclient/node");
+const { find, installer } = require("./install");
 const tests = require("./tests");
 
 let client;
+// The compiler that was found when the server was started.
+let found;
 
-function program() {
+function setting() {
   return vscode.workspace.getConfiguration("klassic").get("path") || "klassic";
 }
 
-// The client reports a server that cannot be started in its own words, so look
-// before it does.
-function problemWith(command) {
-  return new Promise((resolve) => {
-    execFile(command, ["--version"], (error) => resolve(error));
-  });
+function program() {
+  return found ?? setting();
 }
 
-async function complain(command) {
+async function complain() {
+  const install = "Install Klassic";
   const settings = "Open Settings";
   const choice = await vscode.window.showErrorMessage(
-    `Cannot run \`${command}\`. Install Klassic, or set where it is.`,
+    `Cannot run \`${setting()}\`. Install Klassic, or set where it is.`,
+    install,
     settings,
   );
-  if (choice === settings) {
+  if (choice === install) {
+    await installKlassic();
+  } else if (choice === settings) {
     await vscode.commands.executeCommand("workbench.action.openSettings", "klassic.path");
   }
 }
 
+// In a terminal, where one sees what it does.
+async function installKlassic() {
+  const task = new vscode.Task(
+    { type: "process" },
+    vscode.TaskScope.Global,
+    "install",
+    "klassic",
+    new vscode.ProcessExecution(...installer(process.platform)),
+    [],
+  );
+  const ended = new Promise((resolve) => {
+    const listener = vscode.tasks.onDidEndTaskProcess((event) => {
+      if (event.execution.task.name === "install" && event.execution.task.source === "klassic") {
+        listener.dispose();
+        resolve(event.exitCode);
+      }
+    });
+  });
+  await vscode.tasks.executeTask(task);
+  if ((await ended) === 0) {
+    await restart();
+  }
+}
+
 async function start() {
-  const command = program();
-  if (await problemWith(command)) {
-    complain(command);
+  found = await find(setting(), process.platform, os.homedir());
+  if (!found) {
+    complain();
     return;
   }
   client = new LanguageClient(
     "klassic",
     "Klassic",
-    { command, args: ["lsp"] },
+    { command: found, args: ["lsp"] },
     { documentSelector: [{ language: "klassic" }] },
   );
   await client.start();
@@ -119,6 +146,7 @@ const debugAdapters = {
 exports.activate = (context) => {
   context.subscriptions.push(
     vscode.commands.registerCommand("klassic.restart", restart),
+    vscode.commands.registerCommand("klassic.install", installKlassic),
     vscode.commands.registerCommand("klassic.run", () => runInTerminal("run file", [])),
     vscode.commands.registerCommand("klassic.profile", () =>
       runInTerminal("profile file", ["profile"]),

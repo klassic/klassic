@@ -294,6 +294,11 @@ pub(crate) struct WindowsRuntime {
     /// Cached `GetStdHandle(STD_INPUT_HANDLE)` result, populated by
     /// `win_init`. Slice 3 addition.
     pub(crate) stdin_handle: DataLabel,
+    /// Nonzero where the handle above is a console: standard output, standard
+    /// error (`windows_console.rs`).
+    pub(crate) consoles: DataLabel,
+    /// Typed text no read has asked for yet: its bytes, then their number.
+    pub(crate) typed_ahead: DataLabel,
     /// `FindFirstFileA(lpFileName, lpFindFileData)`-shaped shim: rdi=
     /// pattern pointer, rsi=`WIN32_FIND_DATAA*` in, rax=handle or a
     /// normalized negative error out. Slice 3 addition.
@@ -525,6 +530,8 @@ impl X64Runtime {
                 win_get_temp_path: asm.create_text_label(),
                 win_get_file_attributes: asm.create_text_label(),
                 stdin_handle: asm.data_label_with_i64s(&[0]),
+                consoles: asm.data_label_with_i64s(&[0, 0]),
+                typed_ahead: asm.data_label_with_i64s(&[0, 0]),
                 win_find_first_file: asm.create_text_label(),
                 win_find_next_file: asm.create_text_label(),
                 win_find_close: asm.create_text_label(),
@@ -1299,6 +1306,7 @@ impl X64Runtime {
         self.asm.mov_data_addr(Reg::R10, windows.stdin_handle);
         self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
 
+        self.emit_find_consoles();
         self.emit_win_shim_epilogue();
     }
 
@@ -1315,6 +1323,7 @@ impl X64Runtime {
         self.emit_win_shim_save_registers();
 
         self.emit_win_output_handle();
+        self.emit_console_write();
 
         // r8 = len (original rdx) captured before rdx is overwritten
         // with the buffer pointer below.
@@ -2175,6 +2184,7 @@ impl X64Runtime {
         self.asm.jcc_label(Condition::NotEqual, file);
         self.asm.mov_data_addr(Reg::Rcx, windows.stdin_handle);
         self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rcx, 0);
+        self.emit_console_read();
         self.asm.bind_text_label(file);
         // r8 = cap (original rdx), captured before rdx is overwritten
         // with the buffer pointer below.
@@ -3734,6 +3744,12 @@ impl X64Runtime {
         self.asm.mov_reg_reg(Reg::Rdi, Reg::R12);
         if self.is_windows {
             self.asm.call_label(self.windows_runtime().win_write);
+            // A console leaves a character that ends in the next chunk.
+            self.asm.cmp_reg_imm8(Reg::Rax, 0);
+            self.asm.jcc_label(Condition::LessEqual, chunk);
+            self.asm.sub_reg_reg(Reg::Rdx, Reg::Rax);
+            self.asm.sub_reg_reg(Reg::Rbx, Reg::Rdx);
+            self.asm.add_reg_reg(Reg::R13, Reg::Rdx);
         } else {
             self.emit_syscall_number(PlatformSyscall::Write);
             self.asm.syscall();

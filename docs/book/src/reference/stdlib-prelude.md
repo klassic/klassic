@@ -10,7 +10,7 @@ The prelude is deliberately small. It holds only what nearly every
 program needs; everything else is in a `std.*` module that you import
 (see [Standard Library Modules](./stdlib-modules.md)).
 
-## Option
+## Option and Result
 
 `Option<a>` is declared in the prelude, so `Some` and `None` work
 without an import:
@@ -35,8 +35,20 @@ println(Some(2).fold(0, (x) => x * 10))   // 20
 println(None.getOrElse(5))                // 5
 ```
 
-A program may declare its own enum that reuses the names `Some` and
-`None`; its declaration shadows the prelude's.
+`Result<a, e>` is what a function that can fail answers, `Ok` or `Err`:
+
+```klassic
+def half(n: Int): Result<Int, String> =
+  if(n % 2 == 0) Ok(n / 2) else Err("#{n} is odd")
+
+println(half(4))   // Ok(2)
+println(half(3))   // Err(3 is odd)
+```
+
+Its helpers and methods, and `attempt`, are in `std.result`.
+
+A program may declare its own enum that reuses these names; its declaration
+shadows the prelude's.
 
 ## Builtins
 

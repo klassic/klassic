@@ -42,6 +42,15 @@ application on macOS.
 
 ## Added
 
+- The installers put Klassic on your `PATH`: `install.sh` in the file of your
+  shell, `install.ps1` in the `PATH` of the user. `KLASSIC_NO_MODIFY_PATH=1`
+  leaves both alone.
+- `klassic upgrade` replaces the compiler by the latest release, or by the one
+  that is named.
+- `klassic vscode` installs the extension of the release into Visual Studio
+  Code, VSCodium, Cursor, Windsurf and Antigravity.
+- The extension offers to install Klassic when it finds none, and also looks
+  where the installer puts it.
 - Klassic works with AI assistants: there are plugins for Claude Code, Codex and
   Antigravity, and `klassic mcp` serves every other assistant that speaks the Model
   Context Protocol. It checks, fixes, runs and tests programs, renames, and looks
@@ -50,6 +59,12 @@ application on macOS.
   unused imports. `klassic check --json` prints problems, and how to fix them, as
   data.
 - `klassic rename main.kl:3 old new` gives a name another one in the whole project.
+- `Result` with `Ok` and `Err` needs no import any more, as `Option` did not.
+  `std.result` still has `attempt` and the methods. An
+  `import std.result` only for `Ok` and `Err` now gets the warning of an unused
+  import, which `klassic check --fix` removes.
+- `xs.sliding(n)` and `xss.flatten()` in `std.list`; `filter`, `indexOf` and
+  `contains` for arrays in `std.array`.
 - `klassic guide` prints the language in one page. `klassic doc` lists the modules
   of the standard library, `doc --brief std.list` shows one with types, and
   `doc --search "sort by"` finds functions by words.
@@ -66,7 +81,9 @@ application on macOS.
 - Errors say what to write instead of what other languages have: `let x = 1`,
   `for x in xs`, `c ? a : b`, `x => x + 1`, `List[Int]`, `len(xs)` and many
   more. A mismatch of numeric types names the conversion.
-- New warnings: `"${x}"` where `x` is a variable, and a `main` that nothing calls.
+- New warnings: `"${x}"` where `x` is a variable, a `main` that nothing calls, and
+  patterns such as `"[^a-z]"` or `"\\s+"` given to `replaceAll` or `split`, which take
+  text as it stands.
 - Numbers, booleans and characters in lists, maps, sets, tuples, records and
   enums no longer take an object each: a list of 6 million `Int`s is built in
   0.8 seconds instead of 2, and a map of 1.2 million items in 1.5 instead of
@@ -91,6 +108,12 @@ application on macOS.
 
 ## Fixed
 
+- `return x` in a method of an `extension` or an `instance` that answers a `T?`, or
+  another type wider than that of `x`, was refused with a type mismatch.
+- `"12".isInteger()` and `"1.5".isDouble()` were refused unless `std.string` was
+  imported.
+- `klassic doc` gave the types in methods the names of the type parameters of the
+  receiver, as in `flatMap: ((a) => List<'a>) => List<'a>`.
 - The collector could overwrite the end of an object in old memory when a
   program freed and reused many scattered pages there. It was found by the check
   at exit (`--gc-verify`), in one of ten runs of a test; a program without the
@@ -107,3 +130,6 @@ application on macOS.
 - On Windows, a program read its arguments, paths and environment variables in
   the code page of the system, where other characters turned into `?`. They are
   UTF-8 now, from Windows 10 version 1903 on.
+- A Windows console shows text beyond ASCII as it is, and gives a program what is
+  typed there, whatever its code page: `println("日本語")` came out garbled. Files
+  and pipes hold UTF-8, as before.
