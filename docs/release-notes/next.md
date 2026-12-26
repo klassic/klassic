@@ -61,9 +61,10 @@ More for `std.gui`:
   threads than in one without.
 - Making small objects takes less time: a program that does little but make
   records is 14% faster.
-- Executables are up to a third smaller on Linux and Windows, those with windows
-  above all (3.2 MB instead of 4.8, and 5.5 instead of 7.7), and are built in
-  less time.
+- Executables without windows are 5 to 20% smaller on Linux and Windows for
+  x86-64. Those with windows are larger, since `std.gui` does more: a window with a
+  few buttons takes 4.6 MB instead of 3.2 on Linux, 6.9 instead of 5.1 on Windows
+  and 6.6 instead of 3.9 on macOS.
 - A program that waits, for its user or the network, uses hardly any processor
   time: the threads of the collector no longer wake 1000 times a second, and
   `sleep` in a program without threads of its own sleeps instead of watching the
