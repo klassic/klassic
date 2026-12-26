@@ -54,8 +54,7 @@ pub(super) fn sample_allocation<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.cmp_reg_imm32(R::V8, 1_000_000);
     a.jcc_label(C::Below, done);
     a.store_ptr_disp32(R::V3, d(ALLOCATION_SAMPLE_NS), R::V0);
-    let total = super::RT_CTX + offset_of!(crate::gc_abi::MutatorContext, allocated_bytes);
-    a.load_ptr_disp32(R::V0, R::V3, d(total));
+    threads::sum_allocated(a);
     a.load_ptr_disp32(R::V1, R::V3, d(ALLOCATION_SAMPLE_BYTES));
     a.store_ptr_disp32(R::V3, d(ALLOCATION_SAMPLE_BYTES), R::V0);
     a.sub_reg_reg(R::V0, R::V1);
@@ -102,6 +101,17 @@ pub(super) fn check_assumption<E: PortableAsm>(a: &mut E, limit: u64, field: usi
     a.bind_text_label(within);
 }
 
+/// Pages that mutators bind before `maybe_collect` can do anything. Keep an
+/// allocation interval for Old reclamation. An explicit soft max can start
+/// Young sooner after at least half a semispace has been bound by mutators.
+pub(super) fn earliest(g: &HeapGeometry) -> u64 {
+    if g.soft_max == 0 {
+        g.half - g.half / 8
+    } else {
+        g.half / 2
+    }
+}
+
 /// At a TLAB refill, under the registry gate. Start a Young flip when
 /// the predicted consumption during a cycle exceeds remaining space.
 /// Do not turn a speculative flip into a stall or a Full flip.
@@ -144,15 +154,7 @@ pub(super) fn maybe_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
     a.jcc_label(C::Equal, done);
     a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_BASE));
     a.sub_reg_reg(R::V1, R::V0);
-    // Keep an allocation interval for Old reclamation. An explicit
-    // soft max can start Young sooner after at least half a semispace
-    // has been bound by mutators.
-    let earliest = if g.soft_max == 0 {
-        g.half - g.half / 8
-    } else {
-        g.half / 2
-    };
-    a.cmp_reg_imm32(R::V1, imm(earliest));
+    a.cmp_reg_imm32(R::V1, imm(earliest(g)));
     a.jcc_label(C::Below, done);
 
     a.shl_reg_imm8(R::V8, crate::gc_abi::HEAP_PAGE_SHIFT);

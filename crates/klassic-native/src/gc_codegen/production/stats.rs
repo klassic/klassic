@@ -53,10 +53,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("slow_stores", store_fast::SLOW_STORES),
         ("root_satb", super::roots::ROOT_SATB),
         ("promoted_bytes", RT_PROMOTED),
-        (
-            "allocated_bytes",
-            RT_CTX + offset_of!(MutatorContext, allocated_bytes),
-        ),
+        ("allocated_bytes", super::threads::ALLOCATED_TOTAL),
         ("pages_used", RT_PAGES_USED),
         ("pretouched_bytes", RT_PRETOUCHED_BYTES),
         ("committed_bytes", uncommit::COMMITTED),

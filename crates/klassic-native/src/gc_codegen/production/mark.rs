@@ -20,6 +20,7 @@ use super::{
     d,
     lane::{self, Lane},
 };
+use crate::gc_abi::{AllocationPage, HEAP_PAGE_SHIFT};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
@@ -50,8 +51,11 @@ pub(super) const INDEPENDENT_FINISHES: usize =
     offset_of!(super::Runtime, old_marks_finished_independently);
 pub(super) const MAX_FINISH_NS: usize = offset_of!(super::Runtime, pause_max_mark_finish);
 
-/// Snapshot the latest mark's start-page charges for the exit report and
-/// freeze delayed uncommit so the commit counters stay consistent while
+/// What the exit report needs summed up. This is a routine of the collector,
+/// since the report itself is written by an assembler that does not know where
+/// a thread's words are.
+///
+/// Snapshot the latest mark's start-page charges and freeze delayed uncommit so the commit counters stay consistent while
 /// they are printed. Mutators have already joined and the worker lock
 /// excludes tracing.
 pub(super) fn emit_summary<E: PortableAsm>(
@@ -61,12 +65,14 @@ pub(super) fn emit_summary<E: PortableAsm>(
 ) {
     let g = &l.geo;
     a.bind_text_label(l.summarize_old_mark);
+    a.push_reg(R::V3);
+    super::load_runtime(a, runtime);
+    super::threads::sum_allocated(a);
     if !l.timing {
+        a.pop_reg(R::V3);
         a.ret();
         return;
     }
-    a.push_reg(R::V3);
-    super::load_runtime(a, runtime);
     super::worker::lock(a, l);
     super::lea_rt(a, R::V6, g.layout.old_mark_pages as usize);
     let heap_pages = g.pages + g.old_pages;
@@ -169,6 +175,10 @@ pub(super) fn alloc_black<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.jcc_label(C::NotEqual, old);
     a.load_ptr_disp32(R::V2, R::V3, d(lane::YOUNG.active));
     a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::Equal, skip);
+    super::threads::BLACK_PAGE.load(a, R::V1);
+    a.load_ptr_disp32(R::V2, R::V3, d(super::young_lane::STARTED));
+    a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::NotEqual, mark);
     a.jmp_label(skip);
     a.bind_text_label(old);
@@ -187,6 +197,42 @@ pub(super) fn alloc_black<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.pop_reg(R::V0);
     a.pop_reg(R::V0);
     a.bind_text_label(skip);
+}
+
+/// A mutator bound the empty Young page V6 (an `AllocationPage`): while the
+/// Young lane traces, mark every granule of it at once, so that `alloc_black`
+/// need not mark its objects one by one. Marks are only ever tested at
+/// objects, so granules without one do no harm. No poll separates the test
+/// of the lane from the marks, and a later start has another number.
+/// Clobbers V0, V1, V2 and V7.
+pub(super) fn blacken_page<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    const STEP: u64 = 8;
+    if l.worker.is_none() {
+        return;
+    }
+    let done = a.create_text_label();
+    let next = a.create_text_label();
+    a.load_ptr_disp32(R::V0, R::V3, d(lane::YOUNG.active));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    a.load_ptr_disp32(R::V2, R::V6, d(offset_of!(AllocationPage, start)));
+    super::mark_bits::full_word(a, &l.geo, R::V2, R::V0);
+    a.shr_reg_imm8(R::V2, HEAP_PAGE_SHIFT);
+    a.shl_reg_imm8(R::V2, HEAP_PAGE_SHIFT);
+    super::mark_bits::word_address(a, &l.geo, R::V2, R::V7);
+    a.mov_imm64(R::V1, super::mark_bits::WORDS_PER_PAGE / STEP);
+    a.bind_text_label(next);
+    for word in 0..STEP as i32 {
+        a.store_ptr_disp32(R::V7, word * 8, R::V0);
+    }
+    a.add_reg_imm32(R::V7, STEP as i32 * 8);
+    a.sub_reg_imm8(R::V1, 1);
+    a.jcc_label(C::NotEqual, next);
+    // The tracer must see the marks before a reference to an object here.
+    a.atomic_fence();
+    a.load_ptr_disp32(R::V0, R::V3, d(super::young_lane::STARTED));
+    super::threads::BLACK_PAGE.store(a, R::V0);
+    a.bind_text_label(done);
 }
 
 /// In `alloc` (V3 = runtime): start a mark cycle when either generation
