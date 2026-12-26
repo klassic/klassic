@@ -46,6 +46,23 @@ check("AES-128-GCM, more", aes, "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e
 println(aesOpen(aesKey, aesNonce, aesExtra, aes).map((bytes) => toHex(bytes) == plain))
 aesExtra[0] = 0BY
 println(aesOpen(aesKey, aesNonce, aesExtra, aes).isNone())
+// The instructions of the processor, if it has them, and the calculation without them.
+def aesDiffers(size: Int): Boolean = {
+  val key = randomBytes(16)
+  val nonce = randomBytes(12)
+  val extra = randomBytes(size % 37)
+  val text = randomBytes(size)
+  val sealed = aesSeal(key, nonce, extra, text)
+  val opened = aesOpen(key, nonce, extra, sealed)
+  val differs = toHex(sealed) != toHex(aesSealSlowly(key, nonce, extra, text)) ||
+    opened.map((bytes) => toHex(bytes) == toHex(text)) != Some(true) ||
+    aesOpenSlowly(key, nonce, extra, sealed).isNone()
+  sealed[size / 2] = uint8(int(sealed[size / 2]) ^ 4)
+  differs || aesOpen(key, nonce, extra, sealed).isSome()
+}
+mutable aesWrong = 0
+foreach(size in [0, 1, 15, 16, 17, 31, 63, 64, 65, 79, 80, 100, 1000]) if(aesDiffers(size)) aesWrong += 1
+println("#{aesWrong} wrong")
 
 // RFC 6979, appendix A.2.5, and two exchanges computed with OpenSSL
 val signer = fromHex("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721")

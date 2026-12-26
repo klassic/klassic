@@ -1,0 +1,125 @@
+## Incompatible changes
+
+- `std.http`: the record `Response` has a fourth field, `stream`. Make answers with
+  `respond`, which is as it was, instead of `#Response(...)`.
+- `'a` in the body of a function means the `'a` of its signature. Before,
+  `val y: 'a = 3` was accepted in `def f(x: 'a)` whatever `x` was; now that
+  makes `f` a function of `Int`s.
+- Several `Set-Cookie` headers of an answer are divided by line ends in
+  `Response.headers`, not by commas, which cookies can hold.
+- The server of `std.http` ends a connection after a minute without a request, not
+  after five seconds. `serveOn` has `idle` for another time.
+
+## Language
+
+- **JSON for the types of a program:** `encode(user)` and
+  `val user: #User = decode(text)` in `std.json` work for every record and enum
+  whose parts JSON can hold, without code for it. A document that does not fit is
+  an error that says where: `$.friends[2].age needs a whole number, not "x"`.
+  `decodeCsv` and `encodeCsv` in `std.csv` do the same for tables, and `decodeRows`
+  in `std.sqlite` and `std.postgres` for the rows of a database.
+- **Operators for the types of a program:** `a + b`, `a < b` and the like call the
+  extension methods `plus`, `compare` and so on of a record or an enum, so
+  `Decimal`s are calculated like other numbers. An extension method `toString`
+  decides how the values of a type are shown.
+- `println` and `#{...}` show a `Decimal` as `1.5`, not as `#Decimal(1.5)`.
+- `FileInput#embedded("page.html")` and `Dir#embedded("static")` make files part of the
+  executable, and `embedded` of a router of `std.web` serves them.
+- `Time#nanos()`, nanoseconds on a clock that only goes forward.
+
+## New in the library
+
+- `std.sorted`, maps and sets in order; `std.queue`, a queue with two ends and
+  one by priority. `std.file` reads and writes piece by piece, locks files and
+  knows their size, time and permissions; `std.dir` has `glob`, `walk` and
+  `deleteTree`; `std.cli` reads options, arguments and subcommands from a
+  description, with `--help`. `std.web` has routes, forms, cookies, files from a
+  directory and compressed answers for `std.http`; `std.url` takes addresses
+  apart.
+- `respondStream` of `std.http` writes the body of an answer piece by piece,
+  and `events` of `std.web` tells a page what happens. `files` no longer reads large
+  files into memory.
+- `serve` and `serveTls` of `std.http` speak HTTP/2 with clients that ask
+  for it, as browsers do; `secureAs` of `std.tls` takes the `protocols` that may be spoken.
+- `std.websocket`, for servers and clients; `takeOver` and `upgrade` in
+  `std.http` for other protocols that begin as a request; `sha1` and `md5` in
+  `std.hash` for protocols that ask for them.
+- The server of `std.http` keeps thousands of connections open on its 16
+  threads and answers several times as many requests in a second. With
+  `webSocketEvents` in `std.websocket` it has thousands of WebSockets, too.
+  `std.workers` is what both stand on: threads that take work and wait for
+  connections.
+- `std.property`, tests with values made at random that say what the
+  smallest example is for which they fail; `std.benchmark`, for measuring speed.
+- `zone("Europe/Berlin")` in `std.zone` gives a time zone by its name on
+  every system, Windows included, and `zoneNames()` says which there are.
+- `std.statistics`: mean, median, quantiles, deviation, correlation, a line
+  through points, histograms. `generator(seed)` in `std.random` makes whole numbers of
+  any range, values of a bell curve and other distributions, and shuffles and samples
+  lists.
+- `std.template` fills texts such as web pages and mails from records, in
+  the language of Mustache. `std.diff` says what changed between two texts or lists,
+  writes and applies the format of `diff -u`, and finds the name that somebody meant.
+- `std.unicode`: the normal forms of Unicode, capital and small letters of
+  all scripts, what readers take for one character, how wide text is in a terminal, and
+  breaking lines by it.
+- `std.terminal`: colors, tables, a line that shows progress, questions,
+  passwords that are not shown, and single keys.
+- `std.redis` speaks to Redis and Valkey: values, queues, rankings, several
+  commands at once, transactions and messages.
+- `udpSocket` of `std.net` sends and receives messages over UDP. `std.dns`
+  asks name servers for mail servers, texts, services and more.
+- `std.metrics` counts and measures for Prometheus, `std.trace` sends the
+  steps of requests to Jaeger and others by OpenTelemetry's protocol; `measured` and
+  `traced` of `std.web` do both for a server.
+- `std.image` reads and writes PNG and JPEG files, and changes the size of
+  images.
+- `std.parallel` works on the elements of a list on all processors:
+  `xs.parallelMap(f)`.
+- `std.zstd` packs and unpacks Zstandard, which is smaller than gzip.
+- `std.mysql`, a client for MySQL and MariaDB without a library to install.
+- `std.mail` writes messages, with HTML, pictures and attached files, and
+  hands them to a server by SMTP.
+- `std.uuid`; `std.password`, for storing passwords; `std.jwt`, for
+  signed tokens; `std.archive`, zip and tar files; `std.bigint`,
+  whole numbers of any size; `std.date`, days of the calendar and lengths of time.
+  Zones read dates by a pattern: `zone.parse(text, "%d.%m.%Y")`.
+- `std.toml`, `std.yaml` and `std.xml` read and write these formats,
+  the first two straight into records, like `std.json`.
+
+## Changed
+
+- The client of `std.http` asks for compressed answers and unpacks them, and a
+  `session()` keeps cookies and sends them back.
+- `startProcess` of `std.process` takes the `directory` to begin in and variables for
+  the `environment`.
+
+## Speed
+
+- `std.tls` encrypts with the AES instructions of the processor, which moves hundreds of
+  megabytes a second instead of a few.
+- `gunzip`, `unzlib` and `inflate` of `std.compress` take half the time.
+
+## Fixed
+
+- Lines that several threads write with `println` at once came out mixed, unless they
+  were text known while compiling or whole numbers. Lists and records are written at
+  once, too, which is much faster than an element at a time.
+- A list, map or set out of a `T?` that was checked for null could not be put into a
+  tuple or an `Option`: "a function body of a different type than its return
+  annotation".
+- `sleep` and `stopwatch` went by the time of day, so that setting the clock changed
+  them, and `sleep(n)` could end up to a millisecond early.
+- `sin`, `exp`, `log` and the like can be used in modules of the standard library.
+- A program could crash when a closure kept a function that had been made in the
+  program, and some `mutable` elsewhere had the same name as the variable of it.
+- An array that starts full of `null`, made in a function called from a method
+  with type parameters, could not be built.
+- `return` in a method or an instance of a type class can answer `null` for a
+  `T?`, and a value from a `foreach` over a map, an array or a text.
+- A `mutable` in a block that makes a value could be refused because of one of
+  the same name elsewhere.
+- A method that a type class chooses by its result can be used for a `val` inside
+  of an instance or a generic function: `val items: List<'a> = make(text)`.
+- In `(inside) => (r) => ...`, passed where such a function is expected, the type
+  of `r` is known.

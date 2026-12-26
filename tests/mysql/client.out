@@ -1,0 +1,68 @@
+0
+1
+1
+1
+2
+[id, name, price, at, ok, raw, x] 1 x'; drop table t; -- 猫 false
+12.50 2026-01-31 00:30:00.125 1769819400125 true [0, 255] 1.0e300
+[id, name, price, at, ok, raw, x] 2 null true
+[id, name, price, at, ok, raw, x] 1 x'; drop table t; -- 猫 false
+12.50 2026-01-31 00:30:00.125 1769819400125 true [0, 255] 1.0e300
+[id, name, price, at, ok, raw, x] 2 null true
+[-128, 0, -32768, 0, -8388608, 0, -2147483648, 0, -9223372036854775808, 0, -1.5, -2.2250738585072014e-308, 1000-01-01, 1000-01-01 00:00:00.000000, -838:59:59.00, 1901, false, x, , , , 1970-01-02 00:00:00]
+[127, 255, 32767, 65535, 8388607, 16777215, 2147483647, 4294967295, 9223372036854775807, 18446744073709551615, 0.1, 1.7976931348623157e308, 9999-12-31, 9999-12-31 23:59:59.999999, 838:59:58.25, 2155, true, y, p,q, é猫😀, abc, 2037-12-31 23:59:59]
+true
+true
+[-0.1, 0.1, 5.0e-324, 0.3333333333333333]
+true
+1062
+MySQL: the statement has 1 places for values, and 2 are given
+MySQL: the result has no column b, only a
+MySQL: the column a is null
+true
+1064
+true
+1064
+true
+1
+7
+stop
+MySQL: a transaction is open already
+2
+MySQL: the transaction was over before its end: a deadlock rolled it back, or a statement such as `create table` ended it
+13421690880
+MySQL: the connection is in use; another thread, or a statement inside `each`, needs one of its own
+enough
+true
+true
+true
+true
+true
+[5, 6]
+[5, 6]
+ok
+MySQL: the connection is closed
+[2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0]
+true
+5
+[1, 1, 1, 1]
+[#Event(1, 2026-01-31, 12.5, true, null, %[a: 1]), #Event(2, 2026-02-01, -1, false, , %[])]
+MySQL: the pool is closed
+[MySQL: the transaction was over before its end: a deadlock rolled it back, or a statement such as `create table` ended it, ok]
+[1, 1]
+MySQL: Access denied for user 'app'@'localhost' (using password: YES) (error 1045, SQLSTATE 28000)
+MySQL: Unknown database 'nowhere' (error 1049, SQLSTATE 42000)
+MySQL: the address has no user, as in mysql://user:password@host/database
+MySQL: an address starts with mysql://
+MySQL: this is not an address such as mysql://user:password@host/database
+MySQL: ssl-mode is disabled or verify_identity, not maybe
+MySQL: the address has the setting color, which is not known; there are ssl-mode, ssl-ca and connect-timeout
+1
+true
+1
+true
+1
+true
+1
+true
+nobody this system trusts vouches for the certificate of the server

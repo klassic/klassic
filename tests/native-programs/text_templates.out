@@ -1,0 +1,58 @@
+<h1>Tea &amp; more</h1>
+<ul>
+  <li>&lt;Sencha&gt; 4.5 on sale, Ann</li>
+  <li>Assam 3.0, Ann</li>
+</ul>
+no note Tea & more Tea & more
+<h1>Empty</h1>
+<ul>
+  <li>nothing</li>
+</ul>
+a &quot;note&quot; Empty Empty
+<title>Shop</title>
+<main>
+  <p>Tea &amp; more</p>
+  <hr>
+</main>
+- a
+  - b
+    - c
+  - d
+R&D {{name}} R&D
+Err(line 2 of the template: `b` is never closed)
+Err(line 1 of the template: nothing named `b` is open here)
+Err(line 2 of the template: `b` ends here, but `a` of line 1 is still open)
+Err(line 1 of the template: `{{` without `}}`)
+Err(line 1 of the template: a tag without a name)
+Err(line 2 of the template: there is no value `nmae`)
+Err(in `b`: line 2 of the template: `c` is never closed)
+[Same(1), Removed(2), Same(3), Added(5), Same(4)]
+--- a.txt
++++ b.txt
+@@ -1,5 +1,5 @@
+ one
+-two
++2
+ three
+ four
+ five
+@@ -9,4 +9,5 @@
+ nine
+ ten
+ eleven
+-twelve
+\ No newline at end of file
++and more
++twelve
+true
+true
+Err(line 3 of the diff: the text has no place with these lines)
+--- before
++++ after
+@@ -0,0 +1 @@
++x
+
+true
+[3, 3, 0]
+install
+null

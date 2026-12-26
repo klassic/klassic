@@ -1,0 +1,149 @@
+import std.file
+import std.result.{attempt}
+
+// Files piece by piece, what a system knows about them, locks, temporary files.
+val root = temporaryDirectory("klassic-files-")
+def at(name: String): String = root + "/" + name
+def failure(f: () => Unit): String = attempt(f) match {
+  case Ok(_) => "no error"
+  case Err(m) => replaceAll(m, root, "ROOT")
+}
+
+// Writing and reading lines.
+withFile(createFile(at("a.txt")), (f) => {
+  f.writeLine("one")
+  f.write("two\r\n\nthree")
+})
+val lines = openFile(at("a.txt"))
+mutable line = lines.readLine()
+while(line != null) {
+  println("<#{line}>")
+  line = lines.readLine()
+}
+println(lines.readLine() == null)
+println(lines.readAll() == "")
+lines.close()
+lines.close()
+println(failure(() => { lines.readLine(); () }))
+
+// Parts of it by different calls.
+withFile(openFile(at("a.txt")), (f) => {
+  println(f.readLine())
+  println(f.position())
+  println(length(f.readAll()))
+  f.seek(4L)
+  println(f.readLine())
+  println(f.size())
+  println(f.readSome() == "\nthree")
+  println(f.readSome() == "")
+})
+withFile(openFile(at("a.txt")), (f) => {
+  f.readLine()
+  f.size()
+  println(f.readLine())
+})
+
+// Reading and writing at any place.
+withFile(updateFile(at("b.txt")), (f) => {
+  f.write("0123456789\nabc\n")
+  f.seek(3L)
+  f.write("xyz")
+  f.seek(0L)
+  println(f.readLine())
+  f.write("ABC")
+  f.seek(0L)
+  println(f.readAll() == "012xyz6789\nABC\n")
+  f.truncate(4L)
+  println(f.size())
+  f.seek(0L)
+  println(f.readAll())
+  f.truncate(6L)
+  println(f.size())
+})
+withFile(appendFile(at("b.txt")), (f) => f.write("end"))
+def sizeOf(path: String): Long = {
+  val found = fileInfo(path)
+  if(found == null) -1L else found.size
+}
+println(sizeOf(at("b.txt")))
+println(sizeOf(at("none")))
+
+// More than fits in the memory of a file, with characters across its ends.
+val row = "日本語のテキスト, とても長い"
+withFile(createFile(at("long.txt")), (f) => {
+  mutable i = 0
+  while(i < 5000) {
+    f.writeLine("#{i} #{row}")
+    i += 1
+  }
+})
+mutable count = 0
+mutable right = true
+eachLine(at("long.txt"), (l) => {
+  if(l != "#{count} #{row}") right = false
+  count += 1
+})
+println("#{count} #{right}")
+val whole = readAll(at("long.txt"))
+withFile(createFile(at("copy.txt")), (f) => {
+  f.write("x")
+  f.write(whole)
+  f.write(whole)
+})
+println(readAll(at("copy.txt")) == "x" + whole + whole)
+println(sizeOf(at("copy.txt")) == 1L + 2L * sizeOf(at("long.txt")))
+
+// What is known about files.
+val about = fileInfo(at("a.txt"))
+if(about != null) {
+  println("#{about.isFile} #{about.isDirectory} #{about.isLink}")
+  println(about.modified > 1700000000000L && about.modified <= Time#nowMillis() + 5000L)
+}
+val directory = fileInfo(root)
+if(directory != null) println("#{directory.isFile} #{directory.isDirectory}")
+setModified(at("a.txt"), 1234567890123L)
+val changed = fileInfo(at("a.txt"))
+if(changed != null) println(changed.modified)
+setModified(at("a.txt"), -1500L)
+val old = fileInfo(at("a.txt"))
+if(old != null) println(old.modified)
+setPermissions(at("a.txt"), "r--r--r--")
+val locked = fileInfo(at("a.txt"))
+if(locked != null) println(locked.permissions)
+setPermissions(at("a.txt"), "rw-rw-rw-")
+val unlocked = fileInfo(at("a.txt"))
+if(unlocked != null) println(unlocked.permissions)
+println(failure(() => setPermissions(at("a.txt"), "rwz")))
+
+// Names.
+rename(at("a.txt"), at("copy.txt"))
+println("#{exists(at("a.txt"))} #{sizeOf(at("copy.txt"))}")
+replaceFile(at("copy.txt"), "new")
+println(readAll(at("copy.txt")))
+replaceFile(at("fresh.txt"), "fresh")
+println(readAll(at("fresh.txt")))
+val temporary = temporaryFile("t-", ".tmp", root)
+println("#{startsWith(temporary, at("t-"))} #{endsWith(temporary, ".tmp")} #{sizeOf(temporary)}")
+println(temporaryFile("t-", ".tmp", root) != temporary)
+
+// A lock keeps out who asks for it through another opening of the file.
+val first = updateFile(at("lock"))
+val second = updateFile(at("lock"))
+println("#{first.tryLock()} #{second.tryLock()}")
+first.unlock()
+println(second.tryLock())
+second.close()
+first.lock()
+first.writeLine("mine")
+first.close()
+println(readAll(at("lock")) == "mine\n")
+
+println(failure(() => { openFile(at("none")); () }))
+println(failure(() => rename(at("none"), at("some"))))
+println(failure(() => { withFile(createFile(at("c.txt")), (f) => { f.write("kept"); __fail("stop") }) }))
+println(readAll(at("c.txt")))
+println(startsWith(failure(() => { temporaryFile("t", "", at("none")); () }), "cannot create `ROOT/none/t"))
+
+foreach(name in Dir#list(root)) delete(at(name))
+Dir#delete(root)
+println(fileInfo(root) == null)

@@ -183,7 +183,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         }
     }
 
-    fn asm(&mut self) -> &mut crate::Assembler {
+    pub(crate) fn asm(&mut self) -> &mut crate::Assembler {
         &mut self.generator.asm
     }
 
@@ -421,8 +421,12 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             OsCall::Close | OsCall::CloseDirectory => (3, 1),
             OsCall::StatDescriptor => (5, 2),
             OsCall::Poll => (7, 3),
+            OsCall::Limit => (97, 2),
+            OsCall::SetLimit => (160, 2),
+            OsCall::Control => (16, 3),
             OsCall::Duplicate => (33, 2),
             OsCall::Execute => (59, 3),
+            OsCall::ChangeDirectory => (80, 1),
             OsCall::WaitProcess => (61, 4),
             OsCall::Kill => (62, 2),
             OsCall::SignalAction => (13, 4),
@@ -452,6 +456,14 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
                 unreachable!("{call:?} is made on Darwin")
             }
             OsCall::Random => (318, 3), // getrandom
+            OsCall::Seek => (8, 3),
+            OsCall::LockFile => (73, 2),
+            OsCall::Sync => (74, 1),
+            OsCall::Truncate => (77, 2),
+            OsCall::ChangeMode => (90, 2),
+            OsCall::SetTimesAt => (280, 4),
+            OsCall::StatExtended => (332, 5),
+            OsCall::SetTimes => unreachable!("{call:?} is made on Darwin"),
         }
     }
 
@@ -480,9 +492,13 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             OsCall::StatDescriptor
             | OsCall::Map
             | OsCall::Advise
+            | OsCall::Limit
+            | OsCall::SetLimit
+            | OsCall::Control
             | OsCall::TimeOfDay
             | OsCall::Duplicate
             | OsCall::Execute
+            | OsCall::ChangeDirectory
             | OsCall::Kill
             | OsCall::SignalAction
             | OsCall::Socket
@@ -498,7 +514,15 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             | OsCall::Futex
             | OsCall::UserLockWait
             | OsCall::UserLockWake
-            | OsCall::Random => {
+            | OsCall::Random
+            | OsCall::Seek
+            | OsCall::StatExtended
+            | OsCall::Truncate
+            | OsCall::Sync
+            | OsCall::LockFile
+            | OsCall::ChangeMode
+            | OsCall::SetTimesAt
+            | OsCall::SetTimes => {
                 unreachable!("{call:?} is not made on Windows")
             }
         }
@@ -564,6 +588,9 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             NetCall::Allocate | NetCall::Release => return self.windows_memory(call),
             NetCall::Random => return self.windows_random(),
             NetCall::Swap | NetCall::Park | NetCall::Wake => return self.windows_words(call),
+            NetCall::HasCiphers | NetCall::CounterBlocks | NetCall::HashBlocks => {
+                unreachable!("no system is asked for {call:?}")
+            }
             NetCall::OpenStore => "CertOpenStore",
             NetCall::AddCertificate => "CertAddEncodedCertificateToStore",
             NetCall::BuildChain => "CertGetCertificateChain",
@@ -579,6 +606,8 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             NetCall::Accept => "accept",
             NetCall::Send => "send",
             NetCall::Receive => "recv",
+            NetCall::SendTo => "sendto",
+            NetCall::ReceiveFrom => "recvfrom",
             NetCall::Wait => "WSAPoll",
             NetCall::Name => "getsockname",
             NetCall::Option => "setsockopt",
@@ -586,6 +615,8 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             NetCall::Close => "closesocket",
             NetCall::Lookup => "getaddrinfo",
             NetCall::Forget => "freeaddrinfo",
+            NetCall::Kernel(symbol) => return self.windows_kernel_call(symbol, count),
+            NetCall::File(call) => unreachable!("{call:?} is made on Unix systems"),
         };
         let certificates = symbol.starts_with("Cert");
         self.foreign_call(&ForeignFunction::of_words(
@@ -605,6 +636,25 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         self.cmp_imm(Reg::X0, 0);
         self.branch(ok, BranchKind::Conditional(Cond::Ge));
         self.foreign_call(&ForeignFunction::of_words(SOCKETS, "WSAGetLastError", 0));
+        self.sxtw_reg(Reg::X0, Reg::X0);
+        self.neg_x0();
+        self.bind(ok);
+    }
+
+    /// `NetCall::Kernel`.
+    fn windows_kernel_call(&mut self, symbol: &str, count: usize) {
+        const KERNEL: &str = "kernel32.dll";
+        self.foreign_call(&ForeignFunction::of_words(KERNEL, symbol, count));
+        // A `HANDLE`, which is -1 for none, or a `BOOL`, which is 0.
+        let ok = self.new_label();
+        if symbol == "CreateFileA" {
+            self.cmp_imm(Reg::X0, 0);
+            self.branch(ok, BranchKind::Conditional(Cond::Ge));
+        } else {
+            self.sxtw_reg(Reg::X0, Reg::X0);
+            self.branch(ok, BranchKind::CompareNonZero(Reg::X0));
+        }
+        self.foreign_call(&ForeignFunction::of_words(KERNEL, "GetLastError", 0));
         self.sxtw_reg(Reg::X0, Reg::X0);
         self.neg_x0();
         self.bind(ok);
@@ -1250,7 +1300,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             "elsewhere a copy of the process becomes the program"
         );
         let routine = self.generator.windows_runtime().system.start_program;
-        self.with_system_arguments(4, |machine| machine.asm().call_label(routine));
+        self.with_system_arguments(6, |machine| machine.asm().call_label(routine));
         self.compare_os_result();
     }
     fn os_process_ended(&mut self) {

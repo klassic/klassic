@@ -1,0 +1,2012 @@
+module std.image
+
+import std.bytes.{bytesOf, rawText}
+import std.compress.{huffmanLengths, unzlib, zlib}
+import std.hash.{crc32}
+
+// Pictures in memory: reading and writing PNG and JPEG files, and changing the size.
+//
+//   import std.image
+//
+//   val photo = readImage("photo.jpg")
+//   writeImage("small.jpg", photo.fit(800, 800))
+//
+// `pixels` has four bytes for each pixel: red, green, blue, and how opaque it is, 0 to 255.
+// The rows follow each other from top to bottom, each from left to right.
+record Image { width: Int; height: Int; pixels: Array<Byte> }
+
+// One pixel. `alpha` is how opaque it is: with 0 nothing of it is seen.
+record Pixel { red: Int; green: Int; blue: Int; alpha: Int }
+
+private def imageFail(what: String): 'a = __fail("the image " + what)
+
+private def imageRoom(width: Int, height: Int): Array<Byte> = {
+  if(width < 1 || height < 1) __fail("an image cannot be #{width} by #{height} pixels")
+  if(long(width) * long(height) > 500000000L) __fail("an image of #{width} by #{height} pixels is too large")
+  Array#new(width * height * 4, 0BY)
+}
+
+// An image with one color, by default transparent.
+def newImage(width: Int, height: Int, color: #Pixel = #Pixel(0, 0, 0, 0)): #Image = {
+  val image = #Image(width, height, imageRoom(width, height))
+  imageFill(image.pixels, color)
+  image
+}
+
+private def imageFill(pixels: Array<Byte>, color: #Pixel): Unit = {
+  val red = imageByte(color.red)
+  val green = imageByte(color.green)
+  val blue = imageByte(color.blue)
+  val alpha = imageByte(color.alpha)
+  mutable at = 0
+  while(at < pixels.size()) {
+    pixels[at] = red
+    pixels[at + 1] = green
+    pixels[at + 2] = blue
+    pixels[at + 3] = alpha
+    at += 4
+  }
+}
+
+private def imageByte(n: Int): Byte = uint8(if(n < 0) 0 else if(n > 255) 255 else n)
+
+// ---------- numbers in files -----------------------------------------------------------------
+
+private def imageShort(bytes: Array<Byte>, at: Int): Int = (int(bytes[at]) << 8) | int(bytes[at + 1])
+
+private def imageLong(bytes: Array<Byte>, at: Int): Long = (long(imageShort(bytes, at)) << 16) | long(imageShort(bytes, at + 2))
+
+private def imagePutShort(out: Array<Byte>, n: Int): Unit = {
+  out.push(uint8((n >> 8) & 255))
+  out.push(uint8(n & 255))
+}
+
+private def imagePutLong(out: Array<Byte>, n: Long): Unit = {
+  imagePutShort(out, int((n >> 16) & 65535L))
+  imagePutShort(out, int(n & 65535L))
+}
+
+// ---------- any format -----------------------------------------------------------------------
+
+// What the bytes of a file begin like: "png", "jpeg", or "" for anything else.
+def imageFormat(bytes: Array<Byte>): String =
+  if(bytes.size() > 7 && imageLong(bytes, 0) == 2303741511L && imageLong(bytes, 4) == 218765834L) "png"
+  else if(bytes.size() > 2 && bytes[0] == 255BY && bytes[1] == 216BY && bytes[2] == 255BY) "jpeg"
+  else ""
+
+// The width and height of the image in a file, found without reading all of it.
+def imageSize(bytes: Array<Byte>): (Int, Int) = {
+  val format = imageFormat(bytes)
+  if(format == "png") {
+    val head = pngHead(bytes)
+    (head[0], head[1])
+  } else if(format == "jpeg") jpegSize(bytes)
+  else imageFail("is neither a PNG nor a JPEG file")
+}
+
+// The image in a PNG or JPEG file. One with more than `most` pixels is refused, before any
+// memory is taken for it. A photo that a camera noted as turned comes out upright.
+def decodeImage(bytes: Array<Byte>, most: Int = 100000000): #Image = {
+  val format = imageFormat(bytes)
+  if(format == "png") pngDecode(bytes, most)
+  else if(format == "jpeg") jpegDecode(bytes, most)
+  else imageFail("is neither a PNG nor a JPEG file")
+}
+
+private def imageMost(width: Int, height: Int, most: Int): Unit =
+  if(long(width) * long(height) > long(most)) imageFail("has #{width} by #{height} pixels, more than the #{most} allowed")
+
+def readImage(path: String, most: Int = 100000000): #Image = decodeImage(bytesOf(FileInput#all(path)), most)
+
+// The ending of `path` chooses the format: .png, .jpg or .jpeg. `quality`, 1 to 100, is only
+// for JPEG.
+def writeImage(path: String, image: #Image, quality: Int = 85): Unit = {
+  val name = toLowerCase(path)
+  val bytes = if(endsWith(name, ".png")) encodePng(image)
+    else if(endsWith(name, ".jpg") || endsWith(name, ".jpeg")) encodeJpeg(image, quality)
+    else __fail("an image file ends in .png, .jpg or .jpeg, not like \"#{path}\"")
+  FileOutput#write(path, rawText(bytes))
+}
+
+// ---------- PNG ------------------------------------------------------------------------------
+
+// Width, height, bits of a sample, kind of color, and whether it is interlaced.
+private def pngHead(bytes: Array<Byte>): Array<Int> = {
+  if(bytes.size() < 33 || imageLong(bytes, 12) != 1229472850L) imageFail("is damaged: it has no header")
+  val width = imageLong(bytes, 16)
+  val height = imageLong(bytes, 20)
+  if(width < 1L || height < 1L || width > 2147483647L || height > 2147483647L) imageFail("is damaged: it has no size")
+  val bits = int(bytes[24])
+  val kind = int(bytes[25])
+  val isKnown = if(kind == 0) bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16
+    else if(kind == 3) bits == 1 || bits == 2 || bits == 4 || bits == 8
+    else (kind == 2 || kind == 4 || kind == 6) && (bits == 8 || bits == 16)
+  if(!isKnown || int(bytes[26]) != 0 || int(bytes[27]) != 0 || int(bytes[28]) > 1) imageFail("is damaged: its header has no meaning")
+  Array#fromList([int(width), int(height), bits, kind, int(bytes[28])])
+}
+
+private def pngSamples(kind: Int): Int = if(kind == 2) 3 else if(kind == 4) 2 else if(kind == 6) 4 else 1
+
+// How many bytes a row of `width` pixels has, without the one for its filter.
+private def pngRow(width: Int, bits: Int): Long = (long(width) * long(bits) + 7L) / 8L
+
+private def pngDecode(bytes: Array<Byte>, most: Int): #Image = {
+  val head = pngHead(bytes)
+  val width = head[0]
+  val height = head[1]
+  val kind = head[3]
+  imageMost(width, height, most)
+  // Where the compressed parts are: the first byte of each and the one behind it.
+  val places: Array<Int> = Array#empty()
+  mutable packedSize = 0
+  // Four bytes for each entry of the palette.
+  val palette: Array<Byte> = Array#empty()
+  // The color that is transparent, as its samples are written.
+  val clear: Array<Int> = Array#empty()
+  mutable at = 8
+  mutable isOver = false
+  while(!isOver) {
+    if(bytes.size() - at < 12) imageFail("is damaged: it ends too early")
+    val size = imageLong(bytes, at)
+    if(size > long(bytes.size() - at - 12)) imageFail("is damaged: it ends too early")
+    val from = at + 8
+    val end = from + int(size)
+    val name = imageLong(bytes, at + 4)
+    if(crc32(bytes.slice(at + 4, end)) != imageLong(bytes, end)) imageFail("is damaged: a checksum is wrong")
+    if(name == 1229209940L) { // IDAT
+      places.push(from)
+      places.push(end)
+      packedSize += end - from
+    } else if(name == 1229278788L) isOver = true // IEND
+    else if(name == 1347179589L) { // PLTE
+      if(size % 3L != 0L || size > 768L || palette.size() > 0) imageFail("is damaged: its palette has no meaning")
+      mutable i = from
+      while(i < end) {
+        palette.push(bytes[i])
+        palette.push(bytes[i + 1])
+        palette.push(bytes[i + 2])
+        palette.push(255BY)
+        i += 3
+      }
+    } else if(name == 1951551059L) { // tRNS
+      if(kind == 3) {
+        if(int(size) * 4 > palette.size()) imageFail("is damaged: its palette has no meaning")
+        mutable i = 0
+        while(i < int(size)) {
+          palette[i * 4 + 3] = bytes[from + i]
+          i += 1
+        }
+      } else if(kind == 0 || kind == 2) {
+        if(int(size) != pngSamples(kind) * 2) imageFail("is damaged: its transparent color has no meaning")
+        mutable i = from
+        while(i < end) {
+          clear.push(imageShort(bytes, i))
+          i += 2
+        }
+      }
+    } else if((int(bytes[at + 4]) & 32) == 0 && at != 8) imageFail("has a part that is not known")
+    at = end + 4
+  }
+  if(kind == 3 && palette.size() == 0) imageFail("is damaged: its palette is missing")
+  val bits = head[2] * pngSamples(kind)
+  val image = #Image(width, height, imageRoom(width, height))
+  // Where the pixels of each pass begin and how far apart they are; without interlacing
+  // there is one pass.
+  val passes = if(head[4] == 0) Array#fromList([0, 0, 1, 1])
+    else Array#fromList([0, 0, 8, 8, 4, 0, 8, 8, 0, 4, 4, 8, 2, 0, 4, 4, 0, 2, 2, 4, 1, 0, 2, 2, 0, 1, 1, 2])
+  mutable total = 0L
+  mutable pass = 0
+  while(pass < passes.size()) {
+    val columns = (width - passes[pass] + passes[pass + 2] - 1) / passes[pass + 2]
+    val rows = (height - passes[pass + 1] + passes[pass + 3] - 1) / passes[pass + 3]
+    if(columns > 0 && rows > 0) total += (pngRow(columns, bits) + 1L) * long(rows)
+    pass += 4
+  }
+  if(total > 2147483647L) imageFail("is too large")
+  val packed: Array<Byte> = Array#new(packedSize, 0BY)
+  mutable filled = 0
+  mutable k = 0
+  while(k < places.size()) {
+    mutable i = places[k]
+    while(i < places[k + 1]) {
+      packed[filled] = bytes[i]
+      filled += 1
+      i += 1
+    }
+    k += 2
+  }
+  val raw = unzlib(packed, int(total))
+  if(raw.size() != int(total)) imageFail("is damaged: it ends too early")
+  pass = 0
+  mutable place = 0
+  while(pass < passes.size()) {
+    val columns = (width - passes[pass] + passes[pass + 2] - 1) / passes[pass + 2]
+    val rows = (height - passes[pass + 1] + passes[pass + 3] - 1) / passes[pass + 3]
+    if(columns > 0 && rows > 0) {
+      val row = int(pngRow(columns, bits))
+      pngUnfilter(raw, place, row, rows, if(bits < 8) 1 else bits / 8)
+      mutable y = 0
+      while(y < rows) {
+        val to = ((passes[pass + 1] + y * passes[pass + 3]) * width + passes[pass]) * 4
+        pngSpread(raw, place + y * (row + 1) + 1, columns, head[2], kind, palette, clear, image.pixels, to, passes[pass + 2] * 4)
+        y += 1
+      }
+      place += (row + 1) * rows
+    }
+    pass += 4
+  }
+  image
+}
+
+// Each row says how its bytes were made smaller: by what is left of them, above them, or both.
+private def pngUnfilter(raw: Array<Byte>, place: Int, row: Int, rows: Int, step: Int): Unit = {
+  mutable y = 0
+  while(y < rows) {
+    val from = place + y * (row + 1)
+    val filter = int(raw[from])
+    val end = from + 1 + row
+    val above = row + 1
+    if(filter == 1) {
+      mutable i = from + 1 + step
+      while(i < end) {
+        raw[i] = uint8((int(raw[i]) + int(raw[i - step])) & 255)
+        i += 1
+      }
+    } else if(filter == 2) {
+      mutable i = if(y == 0) end else from + 1
+      while(i < end) {
+        raw[i] = uint8((int(raw[i]) + int(raw[i - above])) & 255)
+        i += 1
+      }
+    } else if(filter == 3 || filter == 4) {
+      mutable i = from + 1
+      while(i < end) {
+        val hasLeft = i > from + step
+        val a = if(hasLeft) int(raw[i - step]) else 0
+        val b = if(y > 0) int(raw[i - above]) else 0
+        if(filter == 3) raw[i] = uint8((int(raw[i]) + ((a + b) >> 1)) & 255)
+        else {
+          val c = if(hasLeft && y > 0) int(raw[i - above - step]) else 0
+          raw[i] = uint8((int(raw[i]) + pngNearest(a, b, c)) & 255)
+        }
+        i += 1
+      }
+    } else if(filter != 0) imageFail("is damaged: a row has no known filter")
+    y += 1
+  }
+}
+
+// Which of the bytes left, above, and left above is nearest to a + b - c.
+private def pngNearest(a: Int, b: Int, c: Int): Int = {
+  val fromA = if(b > c) b - c else c - b
+  val fromB = if(a > c) a - c else c - a
+  val both = a + b - c - c
+  val fromC = if(both < 0) -both else both
+  if(fromA <= fromB && fromA <= fromC) a else if(fromB <= fromC) b else c
+}
+
+// The samples of one row as pixels.
+private def pngSpread(raw: Array<Byte>, from: Int, columns: Int, depth: Int, kind: Int, palette: Array<Byte>, clear: Array<Int>, pixels: Array<Byte>, start: Int, step: Int): Unit = {
+  mutable to = start
+  mutable x = 0
+  if(kind == 0 || kind == 3) {
+    val largest = (1 << (if(depth == 16) 8 else depth)) - 1
+    val clearGray = if(kind == 0 && clear.size() > 0) clear[0] else -1
+    while(x < columns) {
+      val sample = if(depth == 8) int(raw[from + x])
+        else if(depth == 16) imageShort(raw, from + x * 2)
+        else (int(raw[from + x * depth / 8]) >> (8 - depth - x * depth % 8)) & largest
+      if(kind == 3) {
+        val entry = sample * 4
+        if(entry >= palette.size()) imageFail("is damaged: a color is not in its palette")
+        pixels[to] = palette[entry]
+        pixels[to + 1] = palette[entry + 1]
+        pixels[to + 2] = palette[entry + 2]
+        pixels[to + 3] = palette[entry + 3]
+      } else {
+        val gray = uint8(if(depth == 16) sample >> 8 else sample * (255 / largest))
+        pixels[to] = gray
+        pixels[to + 1] = gray
+        pixels[to + 2] = gray
+        pixels[to + 3] = if(sample == clearGray) 0BY else 255BY
+      }
+      to += step
+      x += 1
+    }
+  } else {
+    val wide = depth / 8
+    val size = pngSamples(kind) * wide
+    mutable at = from
+    while(x < columns) {
+      if(kind == 4) {
+        pixels[to] = raw[at]
+        pixels[to + 1] = raw[at]
+        pixels[to + 2] = raw[at]
+        pixels[to + 3] = raw[at + wide]
+      } else {
+        pixels[to] = raw[at]
+        pixels[to + 1] = raw[at + wide]
+        pixels[to + 2] = raw[at + 2 * wide]
+        pixels[to + 3] = if(kind == 6) raw[at + 3 * wide] else 255BY
+        if(clear.size() > 0) {
+          val same = if(depth == 8) int(raw[at]) == clear[0] && int(raw[at + 1]) == clear[1] && int(raw[at + 2]) == clear[2]
+            else imageShort(raw, at) == clear[0] && imageShort(raw, at + 2) == clear[1] && imageShort(raw, at + 4) == clear[2]
+          if(same) pixels[to + 3] = 0BY
+        }
+      }
+      at += size
+      to += step
+      x += 1
+    }
+  }
+}
+
+private def pngPart(out: Array<Byte>, name: String, body: Array<Byte>): Unit = {
+  imagePutLong(out, long(body.size()))
+  val part = bytesOf(name)
+  part.addAll(body)
+  out.addAll(part)
+  imagePutLong(out, crc32(part))
+}
+
+// Where to begin to look for a color among 1024 places.
+private def pngPlace(color: Long): Int = int((color * 1610612741L >> 32) & 1023L)
+
+// Find the colors of an image, and for each its number at one of the 1024 `places`. An image
+// with more than 256 has none of this.
+private def pngColors(pixels: Array<Byte>, places: Array<Int>, colors: Array<Long>): Boolean = {
+  mutable at = 0
+  mutable last = -1L
+  while(at < pixels.size()) {
+    val color = imageLong(pixels, at)
+    if(color != last) {
+      mutable place = pngPlace(color)
+      while(places[place] >= 0 && colors[places[place]] != color) place = (place + 1) & 1023
+      if(places[place] < 0) {
+        if(colors.size() == 256) return false
+        places[place] = colors.size()
+        colors.push(color)
+      }
+      last = color
+    }
+    at += 4
+  }
+  true
+}
+
+// The bytes of a PNG file. No detail is lost.
+def encodePng(image: #Image): Array<Byte> = {
+  val pixels = imageChecked(image)
+  val places: Array<Int> = Array#new(1024, -1)
+  val colors: Array<Long> = Array#empty()
+  val isSmall = pngColors(pixels, places, colors)
+  mutable isGray = true
+  mutable isOpaque = true
+  mutable at = 0
+  while(at < pixels.size() && (isGray || isOpaque)) {
+    if(pixels[at] != pixels[at + 1] || pixels[at] != pixels[at + 2]) isGray = false
+    if(pixels[at + 3] != 255BY) isOpaque = false
+    at += 4
+  }
+  val kind = if(isGray && isOpaque) 0 else if(isSmall) 3 else if(isGray) 4 else if(isOpaque) 2 else 6
+  val count = colors.size()
+  val depth = if(kind != 3) 8 else if(count <= 2) 1 else if(count <= 4) 2 else if(count <= 16) 4 else 8
+  val step = pngSamples(kind)
+  val row = int(pngRow(image.width, depth * step))
+  // A row as it is, and the one above, both with a pixel of zeros in front.
+  mutable plain: Array<Int> = Array#new(row + step, 0)
+  mutable before: Array<Int> = Array#new(row + step, 0)
+  val raw: Array<Byte> = Array#new((row + 1) * image.height, 0BY)
+  mutable y = 0
+  while(y < image.height) {
+    val from = y * image.width * 4
+    mutable x = 0
+    if(kind == 3) {
+      mutable i = 0
+      while(i < row) {
+        plain[step + i] = 0
+        i += 1
+      }
+    }
+    while(x < image.width) {
+      val i = from + x * 4
+      if(kind == 3) {
+        val color = imageLong(pixels, i)
+        mutable place = pngPlace(color)
+        while(colors[places[place]] != color) place = (place + 1) & 1023
+        val byte = step + x * depth / 8
+        plain[byte] = plain[byte] | (places[place] << (8 - depth - x * depth % 8))
+      } else {
+        val to = step + x * step
+        plain[to] = int(pixels[i])
+        if(kind == 4) plain[to + 1] = int(pixels[i + 3])
+        else if(kind != 0) {
+          plain[to + 1] = int(pixels[i + 1])
+          plain[to + 2] = int(pixels[i + 2])
+          if(kind == 6) plain[to + 3] = int(pixels[i + 3])
+        }
+      }
+      x += 1
+    }
+    pngFilter(plain, before, raw, y * (row + 1), step, kind == 3)
+    val above = before
+    before = plain
+    plain = above
+    y += 1
+  }
+  val out = Array#fromList([137BY, 80BY, 78BY, 71BY, 13BY, 10BY, 26BY, 10BY])
+  val head: Array<Byte> = Array#empty()
+  imagePutLong(head, long(image.width))
+  imagePutLong(head, long(image.height))
+  head.addAll(Array#fromList([uint8(depth), uint8(kind), 0BY, 0BY, 0BY]))
+  pngPart(out, "IHDR", head)
+  if(kind == 3) {
+    val palette: Array<Byte> = Array#empty()
+    val clear: Array<Byte> = Array#empty()
+    foreach(color in colors) {
+      palette.push(uint8((color >> 24) & 255L))
+      palette.push(uint8((color >> 16) & 255L))
+      palette.push(uint8((color >> 8) & 255L))
+      clear.push(uint8(color & 255L))
+    }
+    pngPart(out, "PLTE", palette)
+    if(!isOpaque) pngPart(out, "tRNS", clear)
+  }
+  pngPart(out, "IDAT", zlib(raw))
+  pngPart(out, "IEND", Array#empty())
+  out
+}
+
+private def imageChecked(image: #Image): Array<Byte> = {
+  if(image.width < 1 || image.height < 1 || long(image.width) * long(image.height) * 4L != long(image.pixels.size())) {
+    __fail("an image of #{image.width} by #{image.height} pixels cannot have #{image.pixels.size()} bytes")
+  }
+  image.pixels
+}
+
+// How large a filtered byte is, one above 127 standing for a negative number.
+private def pngLarge(n: Int): Int = {
+  val byte = n & 255
+  if(byte < 128) byte else 256 - byte
+}
+
+// Write a row, with the filter that leaves the smallest numbers.
+private def pngFilter(plain: Array<Int>, before: Array<Int>, raw: Array<Byte>, to: Int, step: Int, isPalette: Boolean): Unit = {
+  val end = plain.size()
+  mutable best = 0
+  if(!isPalette) {
+    mutable none = 0L
+    mutable left = 0L
+    mutable above = 0L
+    mutable middle = 0L
+    mutable near = 0L
+    mutable i = step
+    while(i < end) {
+      val value = plain[i]
+      val a = plain[i - step]
+      val b = before[i]
+      none += long(pngLarge(value))
+      left += long(pngLarge(value - a))
+      above += long(pngLarge(value - b))
+      middle += long(pngLarge(value - ((a + b) >> 1)))
+      near += long(pngLarge(value - pngNearest(a, b, before[i - step])))
+      i += 1
+    }
+    mutable least = none
+    if(left < least) {
+      least = left
+      best = 1
+    }
+    if(above < least) {
+      least = above
+      best = 2
+    }
+    if(middle < least) {
+      least = middle
+      best = 3
+    }
+    if(near < least) best = 4
+  }
+  raw[to] = uint8(best)
+  val start = to + 1 - step
+  mutable i = step
+  while(i < end) {
+    val a = plain[i - step]
+    val b = before[i]
+    val guess = if(best == 0) 0 else if(best == 1) a else if(best == 2) b else if(best == 3) (a + b) >> 1 else pngNearest(a, b, before[i - step])
+    raw[start + i] = uint8((plain[i] - guess) & 255)
+    i += 1
+  }
+}
+
+// ---------- reading JPEG ---------------------------------------------------------------------
+
+// Where the numbers of a block belong, in the order in which they are written.
+private val jpegOrder: Array<Int> = Array#fromList([
+  0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+  35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
+])
+
+// One of the colors an image is made of. `across` and `down` say how finely it is kept next to
+// the others, `wide` and `high` how many blocks of 8 by 8 there are, `numbers` has 64 for each
+// block of an image that comes in several rounds, and `samples` is what comes out.
+record JpegPart { id: Int; across: Int; down: Int; table: Int; wide: Int; high: Int; numbers: Array<Int16>; samples: Array<Byte>; last: Array<Int> }
+
+// The bits of a file. `state`: where the next byte is, the bits that were read, how many
+// they are, how many of them were made up behind the end, and how many blocks are empty.
+record JpegBits { bytes: Array<Byte>; state: Array<Long> }
+
+private def jpegDamaged(what: String): 'a = imageFail("is damaged: " + what)
+
+private def jpegFill(bits: #JpegBits): Unit = {
+  val bytes = bits.bytes
+  val state = bits.state
+  mutable at = int(state[0])
+  mutable buffer = state[1]
+  mutable count = int(state[2])
+  while(count <= 48) {
+    val byte = if(at < bytes.size()) int(bytes[at]) else 255
+    if(byte != 255) {
+      buffer = (buffer << 8) | long(byte)
+      at += 1
+    } else if(at + 1 < bytes.size() && bytes[at + 1] == 0BY) {
+      buffer = (buffer << 8) | 255L
+      at += 2
+    } else {
+      buffer = buffer << 8
+      state[3] = state[3] + 8L
+    }
+    count += 8
+  }
+  state[0] = long(at)
+  state[1] = buffer
+  state[2] = long(count)
+}
+
+// The next `count` bits, at most 16.
+private def jpegTake(bits: #JpegBits, count: Int): Int = {
+  if(count == 0) return 0
+  if(bits.state[2] < 16L) jpegFill(bits)
+  val rest = int(bits.state[2]) - count
+  val value = int(bits.state[1] >> rest)
+  bits.state[1] = bits.state[1] & ((1L << rest) - 1L)
+  bits.state[2] = long(rest)
+  value
+}
+
+// Numbers of `count` bits: the lower half of them stands for the negative ones.
+private def jpegSigned(value: Int, count: Int): Int = if(count == 0) 0 else if(value < (1 << (count - 1))) value - (1 << count) + 1 else value
+
+// A code as a table. At 0 stand 512 entries, for the next nine bits: 256 times the length of
+// the code they begin with, and what it means; 0 where it is longer. For the longer ones there
+// is at 512 + n the number behind the last code of n bits, as if it had 16, at 544 + n what
+// to add to a code of n bits to find its meaning, and from 576 on the meanings.
+private def jpegCode(counts: Array<Int>, meanings: Array<Int>): Array<Int> = {
+  val table: Array<Int> = Array#new(832, 0)
+  mutable i = 0
+  while(i < meanings.size()) {
+    table[576 + i] = meanings[i]
+    i += 1
+  }
+  mutable code = 0
+  mutable index = 0
+  mutable size = 1
+  while(size <= 16) {
+    table[544 + size] = 576 + index - code
+    if(code + counts[size - 1] > (1 << size)) jpegDamaged("a code has no meaning")
+    mutable k = 0
+    while(k < counts[size - 1]) {
+      if(size <= 9) {
+        val from = code << (9 - size)
+        mutable j = 0
+        while(j < (1 << (9 - size))) {
+          table[from + j] = size * 256 + meanings[index]
+          j += 1
+        }
+      }
+      code += 1
+      index += 1
+      k += 1
+    }
+    table[512 + size] = code << (16 - size)
+    code = code * 2
+    size += 1
+  }
+  table
+}
+
+// The entry for the next 16 bits: 256 times the length, and the meaning.
+private def jpegLonger(table: Array<Int>, next: Int): Int = {
+  mutable size = 10
+  while(size <= 16 && next >= table[512 + size]) size += 1
+  if(size > 16) jpegDamaged("a code has no meaning")
+  size * 256 + table[(next >> (16 - size)) + table[544 + size]]
+}
+
+private def jpegSymbol(bits: #JpegBits, table: Array<Int>): Int = {
+  if(bits.state[2] < 16L) jpegFill(bits)
+  val count = int(bits.state[2])
+  val next = int(bits.state[1] >> (count - 16))
+  val short = table[next >> 7]
+  val entry = if(short != 0) short else jpegLonger(table, next)
+  val rest = count - (entry >> 8)
+  bits.state[1] = bits.state[1] & ((1L << rest) - 1L)
+  bits.state[2] = long(rest)
+  entry & 255
+}
+
+// All 64 numbers of a block, times those of the table `scale`. The answer is the place of the
+// last one that is not 0.
+private def jpegBlock(bits: #JpegBits, dc: Array<Int>, ac: Array<Int>, last: Array<Int>, scale: Array<Int>, block: Array<Int>): Int = {
+  mutable i = 0
+  while(i < 64) {
+    block[i] = 0
+    i += 1
+  }
+  val size = jpegSymbol(bits, dc)
+  if(size > 11) jpegDamaged("a number is too large")
+  last[0] = jpegKept(last[0] + jpegSigned(jpegTake(bits, size), size))
+  block[0] = jpegKept(last[0] * scale[0])
+  val state = bits.state
+  mutable buffer = state[1]
+  mutable count = int(state[2])
+  mutable k = 1
+  mutable furthest = 0
+  while(k < 64) {
+    if(count < 32) {
+      state[1] = buffer
+      state[2] = long(count)
+      jpegFill(bits)
+      buffer = state[1]
+      count = int(state[2])
+    }
+    val next = int((buffer >> (count - 16)) & 65535L)
+    val short = ac[next >> 7]
+    val entry = if(short != 0) short else jpegLonger(ac, next)
+    count -= entry >> 8
+    val length = entry & 15
+    val zeros = (entry >> 4) & 15
+    if(length == 0) {
+      if(zeros < 15) k = 64 else k += 16
+    } else {
+      k += zeros
+      if(k > 63) jpegDamaged("a block has too many numbers")
+      count -= length
+      val value = int((buffer >> count) & ((1L << length) - 1L))
+      val signed = if(value < (1 << (length - 1))) value - (1 << length) + 1 else value
+      block[jpegOrder[k]] = jpegKept(signed * scale[k])
+      furthest = k
+      k += 1
+    }
+    buffer = buffer & ((1L << count) - 1L)
+  }
+  state[1] = buffer
+  state[2] = long(count)
+  furthest
+}
+
+// Numbers of a sound file are smaller. Those of a damaged one must not grow without end.
+private def jpegKept(n: Int): Int = if(n > 32767) 32767 else if(n < -32768) -32768 else n
+
+private def jpegSample(n: Long): Byte = {
+  val value = int((n + 131072L) >> 18) + 128
+  uint8(if(value < 0) 0 else if(value > 255) 255 else value)
+}
+
+// The samples that the numbers of a block stand for: the inverse of the cosine transform, in
+// whole numbers, as in the library of the Independent JPEG Group.
+private def jpegSamples(block: Array<Int>, furthest: Int, work: Array<Long>, out: Array<Byte>, place: Int, stride: Int): Unit = {
+  if(furthest == 0) {
+    val value = jpegSample((long(block[0]) << 15))
+    mutable y = 0
+    while(y < 8) {
+      mutable x = 0
+      while(x < 8) {
+        out[place + y * stride + x] = value
+        x += 1
+      }
+      y += 1
+    }
+    return ()
+  }
+  mutable i = 0
+  while(i < 8) {
+    val a1 = block[i + 8]
+    val a2 = block[i + 16]
+    val a3 = block[i + 24]
+    val a4 = block[i + 32]
+    val a5 = block[i + 40]
+    val a6 = block[i + 48]
+    val a7 = block[i + 56]
+    if((a1 | a2 | a3 | a4 | a5 | a6 | a7) == 0) {
+      val value = long(block[i]) * 4L
+      mutable k = 0
+      while(k < 64) {
+        work[i + k] = value
+        k += 8
+      }
+    } else {
+      val z = (long(a2) + long(a6)) * 4433L
+      val even2 = z - long(a6) * 15137L
+      val even3 = z + long(a2) * 6270L
+      val even0 = (long(block[i]) + long(a4)) * 8192L
+      val even1 = (long(block[i]) - long(a4)) * 8192L
+      val z5 = (long(a7) + long(a3) + long(a5) + long(a1)) * 9633L
+      val z1 = (long(a7) + long(a1)) * -7373L
+      val z2 = (long(a5) + long(a3)) * -20995L
+      val z3 = z5 - (long(a7) + long(a3)) * 16069L
+      val z4 = z5 - (long(a5) + long(a1)) * 3196L
+      val odd0 = long(a7) * 2446L + z1 + z3
+      val odd1 = long(a5) * 16819L + z2 + z4
+      val odd2 = long(a3) * 25172L + z2 + z3
+      val odd3 = long(a1) * 12299L + z1 + z4
+      work[i] = (even0 + even3 + odd3 + 1024L) >> 11
+      work[i + 56] = (even0 + even3 - odd3 + 1024L) >> 11
+      work[i + 8] = (even1 + even2 + odd2 + 1024L) >> 11
+      work[i + 48] = (even1 + even2 - odd2 + 1024L) >> 11
+      work[i + 16] = (even1 - even2 + odd1 + 1024L) >> 11
+      work[i + 40] = (even1 - even2 - odd1 + 1024L) >> 11
+      work[i + 24] = (even0 - even3 + odd0 + 1024L) >> 11
+      work[i + 32] = (even0 - even3 - odd0 + 1024L) >> 11
+    }
+    i += 1
+  }
+  i = 0
+  while(i < 8) {
+    val row = i * 8
+    val to = place + i * stride
+    val b0 = work[row]
+    val b1 = work[row + 1]
+    val b2 = work[row + 2]
+    val b3 = work[row + 3]
+    val b4 = work[row + 4]
+    val b5 = work[row + 5]
+    val b6 = work[row + 6]
+    val b7 = work[row + 7]
+    val z = (b2 + b6) * 4433L
+    val even2 = z - b6 * 15137L
+    val even3 = z + b2 * 6270L
+    val even0 = (b0 + b4) * 8192L
+    val even1 = (b0 - b4) * 8192L
+    val z5 = (b7 + b3 + b5 + b1) * 9633L
+    val z1 = (b7 + b1) * -7373L
+    val z2 = (b5 + b3) * -20995L
+    val z3 = z5 - (b7 + b3) * 16069L
+    val z4 = z5 - (b5 + b1) * 3196L
+    val odd0 = b7 * 2446L + z1 + z3
+    val odd1 = b5 * 16819L + z2 + z4
+    val odd2 = b3 * 25172L + z2 + z3
+    val odd3 = b1 * 12299L + z1 + z4
+    out[to] = jpegSample(even0 + even3 + odd3)
+    out[to + 7] = jpegSample(even0 + even3 - odd3)
+    out[to + 1] = jpegSample(even1 + even2 + odd2)
+    out[to + 6] = jpegSample(even1 + even2 - odd2)
+    out[to + 2] = jpegSample(even1 - even2 + odd1)
+    out[to + 5] = jpegSample(even1 - even2 - odd1)
+    out[to + 3] = jpegSample(even0 - even3 + odd0)
+    out[to + 4] = jpegSample(even0 - even3 - odd0)
+    i += 1
+  }
+}
+
+// One round over a block of an image that comes in several: the numbers from `first` to `end`,
+// all but their lowest `low` bits, or if `high` is not 0, one bit more of each.
+private def jpegRound(bits: #JpegBits, table: Array<Int>, last: Array<Int>, numbers: Array<Int16>, at: Int, first: Int, end: Int, high: Int, low: Int): Unit = {
+  val state = bits.state
+  if(first == 0) {
+    if(high == 0) {
+      val size = jpegSymbol(bits, table)
+      if(size > 11) jpegDamaged("a number is too large")
+      last[0] = jpegKept(last[0] + jpegSigned(jpegTake(bits, size), size))
+      numbers[at] = int16(jpegKept(last[0] * (1 << low)))
+    } else if(jpegTake(bits, 1) == 1) numbers[at] = int16(int(numbers[at]) | (1 << low))
+    return ()
+  }
+  if(high == 0) {
+    if(state[4] > 0L) {
+      state[4] = state[4] - 1L
+      return ()
+    }
+    mutable k = first
+    while(k <= end) {
+      val symbol = jpegSymbol(bits, table)
+      val size = symbol & 15
+      val zeros = symbol >> 4
+      if(size == 0) {
+        if(zeros < 15) {
+          state[4] = (1L << zeros) - 1L + long(jpegTake(bits, zeros))
+          k = 64
+        } else k += 16
+      } else {
+        k += zeros
+        if(k > end) jpegDamaged("a block has too many numbers")
+        numbers[at + jpegOrder[k]] = int16(jpegKept(jpegSigned(jpegTake(bits, size), size) * (1 << low)))
+        k += 1
+      }
+    }
+    return ()
+  }
+  mutable k = first
+  if(state[4] == 0L) {
+    while(k <= end) {
+      val symbol = jpegSymbol(bits, table)
+      mutable zeros = symbol >> 4
+      mutable value = 0
+      if((symbol & 15) == 0) {
+        if(zeros < 15) {
+          state[4] = (1L << zeros) + long(jpegTake(bits, zeros))
+          zeros = 64
+        }
+      } else value = if(jpegTake(bits, 1) == 1) 1 << low else -(1 << low)
+      if(zeros == 64) {
+        jpegFiner(bits, numbers, at, k, end, low)
+        k = 64
+      } else {
+        // The new number goes behind so many that are still 0; the others on the way get
+        // their next bit.
+        mutable isPlaced = false
+        while(!isPlaced && k <= end) {
+          val place = at + jpegOrder[k]
+          if(int(numbers[place]) != 0) jpegFinerOne(bits, numbers, place, low)
+          else if(zeros == 0) {
+            if(value != 0) numbers[place] = int16(value)
+            isPlaced = true
+          } else zeros -= 1
+          k += 1
+        }
+      }
+    }
+  } else jpegFiner(bits, numbers, at, k, end, low)
+  if(state[4] > 0L) state[4] = state[4] - 1L
+}
+
+private def jpegFinerOne(bits: #JpegBits, numbers: Array<Int16>, place: Int, low: Int): Unit = {
+  if(jpegTake(bits, 1) == 1) {
+    val n = int(numbers[place])
+    if(((if(n < 0) -n else n) & (1 << low)) == 0) numbers[place] = int16(jpegKept(if(n < 0) n - (1 << low) else n + (1 << low)))
+  }
+}
+
+private def jpegFiner(bits: #JpegBits, numbers: Array<Int16>, at: Int, from: Int, end: Int, low: Int): Unit = {
+  mutable k = from
+  while(k <= end) {
+    val place = at + jpegOrder[k]
+    if(int(numbers[place]) != 0) jpegFinerOne(bits, numbers, place, low)
+    k += 1
+  }
+}
+
+// The place of the next marker at or behind `from`, which is its second byte.
+private def jpegNext(bytes: Array<Byte>, from: Int): Int = {
+  mutable at = from
+  while(at + 1 < bytes.size() && (bytes[at] != 255BY || bytes[at + 1] == 0BY || bytes[at + 1] == 255BY)) at += 1
+  if(at + 1 >= bytes.size()) jpegDamaged("it ends too early")
+  at + 1
+}
+
+private def jpegIsFrame(marker: Int): Boolean = marker >= 192 && marker <= 207 && marker != 196 && marker != 200 && marker != 204
+
+// Where the part of a file ends whose length stands at `at`.
+private def jpegEnd(bytes: Array<Byte>, at: Int): Int = {
+  if(at + 1 >= bytes.size()) jpegDamaged("it ends too early")
+  val size = imageShort(bytes, at)
+  if(size < 2 || at + size > bytes.size()) jpegDamaged("it ends too early")
+  at + size
+}
+
+// How a camera noted that the image is to be turned, 1 to 8, 1 for not at all.
+private def jpegTurned(bytes: Array<Byte>, at: Int, end: Int): Int = {
+  if(end - at < 16 || imageLong(bytes, at + 2) != 1165519206L || imageShort(bytes, at + 6) != 0) return 1
+  val start = at + 8
+  val isLittle = bytes[start] == 73BY
+  def short(place: Int): Int = if(isLittle) int(bytes[place]) | (int(bytes[place + 1]) << 8) else imageShort(bytes, place)
+  val offset = if(isLittle) long(short(start + 4)) | (long(short(start + 6)) << 16) else imageLong(bytes, start + 4)
+  if(offset > long(end - start - 2)) return 1
+  mutable entry = start + int(offset) + 2
+  mutable left = short(entry - 2)
+  while(left > 0 && entry + 12 <= end) {
+    if(short(entry) == 274) {
+      val turned = short(entry + 8)
+      return (if(turned >= 1 && turned <= 8) turned else 1)
+    }
+    entry += 12
+    left -= 1
+  }
+  1
+}
+
+private def jpegSize(bytes: Array<Byte>): (Int, Int) = {
+  mutable at = 2
+  mutable turned = 1
+  while(true) {
+    at = jpegNext(bytes, at)
+    val marker = int(bytes[at])
+    if(marker == 218 || marker == 217) jpegDamaged("it has no size")
+    if(marker != 1 && (marker < 208 || marker > 216)) {
+      val end = jpegEnd(bytes, at + 1)
+      if(marker == 225) turned = jpegTurnedOr(turned, bytes, at + 1, end)
+      if(jpegIsFrame(marker)) {
+        if(end - at < 7) jpegDamaged("it has no size")
+        val width = imageShort(bytes, at + 6)
+        val height = imageShort(bytes, at + 4)
+        return (if(turned > 4) (height, width) else (width, height))
+      }
+      at = end
+    } else at += 1
+  }
+  (0, 0)
+}
+
+private def jpegTurnedOr(before: Int, bytes: Array<Byte>, at: Int, end: Int): Int = {
+  val turned = jpegTurned(bytes, at, end)
+  if(turned == 1) before else turned
+}
+
+private def jpegDecode(bytes: Array<Byte>, most: Int): #Image = {
+  val scales: Array<Array<Int>> = Array#new(4, Array#empty())
+  // The codes for the first numbers of blocks, then those for the others.
+  val codes: Array<Array<Int>> = Array#new(8, Array#empty())
+  val parts: Array<#JpegPart> = Array#empty()
+  val bits = #JpegBits(bytes, Array#new(5, 0L))
+  mutable width = 0
+  mutable height = 0
+  mutable inRounds = false
+  mutable restart = 0
+  mutable turned = 1
+  // How the colors are kept, if a program of Adobe wrote the file: 0 as they are, 1 as
+  // brightness and two differences, 2 the same with black.
+  mutable adobe = -1
+  mutable hasScan = false
+  mutable at = 2
+  mutable isOver = false
+  while(!isOver) {
+    at = jpegNext(bytes, at)
+    val marker = int(bytes[at])
+    at += 1
+    if(marker == 217) isOver = true
+    else if(marker != 1 && (marker < 208 || marker > 216)) {
+      val end = jpegEnd(bytes, at)
+      if(marker == 219) {
+        mutable i = at + 2
+        while(i < end) {
+          val isWide = int(bytes[i]) > 15
+          val which = int(bytes[i]) & 15
+          if(which > 3 || i + (if(isWide) 129 else 65) > end) jpegDamaged("a table has no meaning")
+          val scale: Array<Int> = Array#new(64, 0)
+          i += 1
+          mutable k = 0
+          while(k < 64) {
+            scale[k] = if(isWide) imageShort(bytes, i + k * 2) else int(bytes[i + k])
+            k += 1
+          }
+          i += if(isWide) 128 else 64
+          scales[which] = scale
+        }
+      } else if(marker == 196) {
+        mutable i = at + 2
+        while(i < end) {
+          val which = (int(bytes[i]) & 15) + (int(bytes[i]) >> 4) * 4
+          if((int(bytes[i]) & 15) > 3 || which > 7 || i + 17 > end) jpegDamaged("a table has no meaning")
+          val counts: Array<Int> = Array#new(16, 0)
+          mutable total = 0
+          mutable k = 0
+          while(k < 16) {
+            counts[k] = int(bytes[i + 1 + k])
+            total += counts[k]
+            k += 1
+          }
+          if(total > 256 || i + 17 + total > end) jpegDamaged("a table has no meaning")
+          val meanings: Array<Int> = Array#new(total, 0)
+          k = 0
+          while(k < total) {
+            meanings[k] = int(bytes[i + 17 + k])
+            k += 1
+          }
+          codes[which] = jpegCode(counts, meanings)
+          i += 17 + total
+        }
+      } else if(marker == 221) {
+        if(end - at < 4) jpegDamaged("a table has no meaning")
+        restart = imageShort(bytes, at + 2)
+      } else if(marker == 225) turned = jpegTurnedOr(turned, bytes, at, end)
+      else if(marker == 238) {
+        if(end - at >= 14 && imageLong(bytes, at + 2) == 1097101154L && bytes[at + 6] == 101BY) adobe = int(bytes[at + 13])
+      } else if(jpegIsFrame(marker)) {
+        if(marker > 194) imageFail("is a kind of JPEG that is not supported")
+        if(parts.size() > 0 || end - at < 8) jpegDamaged("it has several sizes")
+        inRounds = marker == 194
+        if(int(bytes[at + 2]) != 8) imageFail("has #{int(bytes[at + 2])} bits for each color, and only 8 are supported")
+        height = imageShort(bytes, at + 3)
+        width = imageShort(bytes, at + 5)
+        if(width == 0 || height == 0) jpegDamaged("it has no size")
+        imageMost(width, height, most)
+        jpegParts(bytes, at + 7, end, width, height, inRounds, parts)
+      } else if(marker == 218) {
+        if(parts.size() == 0) jpegDamaged("it has no size")
+        bits.state[0] = long(end)
+        jpegScan(bits, at + 2, end, parts, scales, codes, width, height, inRounds, restart)
+        hasScan = true
+      }
+      at = if(marker == 218) int(bits.state[0]) else end
+    }
+  }
+  if(!hasScan) jpegDamaged("it has no image")
+  if(inRounds) foreach(part in parts) jpegFinish(part, scales[part.table])
+  jpegUpright(jpegColors(parts, width, height, adobe), turned)
+}
+
+private def jpegMost(parts: Array<#JpegPart>, isAcross: Boolean): Int = {
+  mutable most = 1
+  foreach(part in parts) {
+    val n = if(isAcross) part.across else part.down
+    if(n > most) most = n
+  }
+  most
+}
+
+private def jpegParts(bytes: Array<Byte>, at: Int, end: Int, width: Int, height: Int, inRounds: Boolean, parts: Array<#JpegPart>): Unit = {
+  val count = int(bytes[at])
+  if(count != 1 && count != 3 && count != 4) imageFail("has #{count} colors, which is not supported")
+  if(at + 1 + count * 3 > end) jpegDamaged("it ends too early")
+  mutable across = 1
+  mutable down = 1
+  mutable i = 0
+  while(i < count) {
+    val way = int(bytes[at + 2 + i * 3])
+    if((way >> 4) < 1 || (way >> 4) > 4 || (way & 15) < 1 || (way & 15) > 4 || int(bytes[at + 3 + i * 3]) > 3) jpegDamaged("its colors have no meaning")
+    if((way >> 4) > across) across = way >> 4
+    if((way & 15) > down) down = way & 15
+    i += 1
+  }
+  val columns = (width + across * 8 - 1) / (across * 8)
+  val rows = (height + down * 8 - 1) / (down * 8)
+  i = 0
+  while(i < count) {
+    val way = int(bytes[at + 2 + i * 3])
+    val wide = columns * (way >> 4)
+    val high = rows * (way & 15)
+    if(long(wide) * long(high) * 64L > 2000000000L) imageFail("is too large")
+    val size = wide * high * 64
+    val numbers: Array<Int16> = Array#new(if(inRounds) size else 0, int16(0))
+    parts.push(#JpegPart(int(bytes[at + 1 + i * 3]), way >> 4, way & 15, int(bytes[at + 3 + i * 3]), wide, high, numbers, Array#new(size, 0BY), Array#new(1, 0)))
+    i += 1
+  }
+}
+
+// One pass over the image, for some of its parts.
+private def jpegScan(bits: #JpegBits, at: Int, end: Int, parts: Array<#JpegPart>, scales: Array<Array<Int>>, codes: Array<Array<Int>>, width: Int, height: Int, inRounds: Boolean, restart: Int): Unit = {
+  val bytes = bits.bytes
+  val state = bits.state
+  val count = int(bytes[at])
+  if(count < 1 || count > 4 || at + 1 + count * 2 + 3 > end) jpegDamaged("a pass has no meaning")
+  val chosen: Array<#JpegPart> = Array#empty()
+  val dc: Array<Array<Int>> = Array#empty()
+  val ac: Array<Array<Int>> = Array#empty()
+  val first = int(bytes[at + 1 + count * 2])
+  val stop = int(bytes[at + 2 + count * 2])
+  val high = int(bytes[at + 3 + count * 2]) >> 4
+  val low = int(bytes[at + 3 + count * 2]) & 15
+  if(inRounds && (first > stop || stop > 63 || low > 13 || (first == 0 && stop != 0) || (first > 0 && count > 1))) jpegDamaged("a pass has no meaning")
+  mutable i = 0
+  while(i < count) {
+    foreach(part in parts) if(part.id == int(bytes[at + 1 + i * 2]) && chosen.size() == i) chosen.push(part)
+    if(chosen.size() != i + 1) jpegDamaged("a pass is for a color that is not there")
+    val way = int(bytes[at + 2 + i * 2])
+    if((way >> 4) > 3 || (way & 15) > 3) jpegDamaged("a pass has no meaning")
+    dc.push(codes[way >> 4])
+    ac.push(codes[4 + (way & 15)])
+    val needsFirst = if(inRounds) first == 0 && high == 0 else true
+    val needsOthers = if(inRounds) first > 0 else true
+    if((needsFirst && dc[i].size() == 0) || (needsOthers && ac[i].size() == 0) || scales[chosen[i].table].size() == 0) jpegDamaged("a table is missing")
+    i += 1
+  }
+  val across = jpegMost(parts, true)
+  val down = jpegMost(parts, false)
+  val one = chosen[0]
+  // Alone, a color has only the blocks it needs; together, all have those of whole units.
+  val columns = if(count == 1) ((width * one.across + across - 1) / across + 7) / 8 else one.wide / one.across
+  val rows = if(count == 1) ((height * one.down + down - 1) / down + 7) / 8 else one.high / one.down
+  val block: Array<Int> = Array#new(64, 0)
+  val work: Array<Long> = Array#new(64, 0L)
+  jpegBegin(bits, chosen)
+  mutable left = restart
+  mutable row = 0
+  while(row < rows) {
+    mutable column = 0
+    while(column < columns) {
+      if(restart > 0 && left == 0) {
+        jpegEnded(bits)
+        val marker = jpegNext(bytes, int(state[0]))
+        if(int(bytes[marker]) < 208 || int(bytes[marker]) > 215) jpegDamaged("it ends too early")
+        state[0] = long(marker + 1)
+        jpegBegin(bits, chosen)
+        left = restart
+      }
+      left -= 1
+      mutable c = 0
+      while(c < count) {
+        val part = chosen[c]
+        val wide = if(count == 1) 1 else part.across
+        val tall = if(count == 1) 1 else part.down
+        mutable y = 0
+        while(y < tall) {
+          mutable x = 0
+          while(x < wide) {
+            val blockRow = row * tall + y
+            val blockColumn = column * wide + x
+            if(inRounds) {
+              jpegRound(bits, if(first == 0) dc[c] else ac[c], part.last, part.numbers, (blockRow * part.wide + blockColumn) * 64, first, stop, high, low)
+            } else {
+              val furthest = jpegBlock(bits, dc[c], ac[c], part.last, scales[part.table], block)
+              jpegSamples(block, furthest, work, part.samples, (blockRow * part.wide * 8 + blockColumn) * 8, part.wide * 8)
+            }
+            x += 1
+          }
+          y += 1
+        }
+        c += 1
+      }
+      column += 1
+    }
+    if(state[2] < state[3]) jpegDamaged("it ends too early")
+    row += 1
+  }
+  jpegEnded(bits)
+}
+
+private def jpegBegin(bits: #JpegBits, parts: Array<#JpegPart>): Unit = {
+  mutable i = 1
+  while(i < 5) {
+    bits.state[i] = 0L
+    i += 1
+  }
+  foreach(part in parts) part.last[0] = 0
+}
+
+// No more bits may have been used than there are.
+private def jpegEnded(bits: #JpegBits): Unit = if(bits.state[2] < bits.state[3]) jpegDamaged("it ends too early")
+
+private def jpegFinish(part: #JpegPart, scale: Array<Int>): Unit = {
+  if(scale.size() == 0) jpegDamaged("a table is missing")
+  val block: Array<Int> = Array#new(64, 0)
+  val work: Array<Long> = Array#new(64, 0L)
+  mutable row = 0
+  while(row < part.high) {
+    mutable column = 0
+    while(column < part.wide) {
+      val at = (row * part.wide + column) * 64
+      mutable furthest = 0
+      mutable k = 0
+      while(k < 64) {
+        val place = jpegOrder[k]
+        val n = int(part.numbers[at + place])
+        block[place] = jpegKept(n * scale[k])
+        if(n != 0) furthest = k
+        k += 1
+      }
+      jpegSamples(block, furthest, work, part.samples, (row * part.wide * 8 + column) * 8, part.wide * 8)
+      column += 1
+    }
+    row += 1
+  }
+}
+
+// One row of the image in one color, which may be kept at half the size; what is between two
+// samples is then a mixture of both.
+private def jpegRow(part: #JpegPart, y: Int, width: Int, height: Int, across: Int, down: Int, out: Array<Int>): Unit = {
+  val stride = part.wide * 8
+  val samples = part.samples
+  val high = (height * part.down + down - 1) / down
+  val wide = (width * part.across + across - 1) / across
+  if(part.across == across && part.down == down) {
+    mutable x = 0
+    while(x < width) {
+      out[x] = int(samples[y * stride + x])
+      x += 1
+    }
+  } else if((part.across == across || (part.across * 2 == across && wide > 2)) && (part.down == down || part.down * 2 == down)) {
+    val isHalfDown = part.down * 2 == down
+    val isHalfAcross = part.across * 2 == across
+    val row = if(isHalfDown) y / 2 else y
+    val other = if(!isHalfDown) row else if(y % 2 == 0) (if(row == 0) 0 else row - 1) else if(row + 1 >= high) row else row + 1
+    val near = row * stride
+    val far = other * stride
+    if(!isHalfAcross) {
+      val round = 1 + y % 2
+      mutable x = 0
+      while(x < width) {
+        out[x] = (int(samples[near + x]) * 3 + int(samples[far + x]) + round) >> 2
+        x += 1
+      }
+    } else {
+      // Four parts of a sample for each one between rows, or one if there is nothing between.
+      val nearWeight = if(isHalfDown) 3 else 1
+      val farWeight = if(isHalfDown) 1 else 0
+      val shift = if(isHalfDown) 4 else 2
+      val leftRound = if(isHalfDown) 8 else 1
+      val rightRound = if(isHalfDown) 7 else 2
+      mutable before = int(samples[near]) * nearWeight + int(samples[far]) * farWeight
+      mutable now = before
+      mutable column = 0
+      while(column < wide) {
+        val next = if(column + 1 < wide) int(samples[near + column + 1]) * nearWeight + int(samples[far + column + 1]) * farWeight else now
+        out[column * 2] = (now * 3 + before + (if(column == 0) (if(isHalfDown) 8 else 0) else leftRound)) >> shift
+        if(column * 2 + 1 < width) out[column * 2 + 1] = (now * 3 + next + (if(column + 1 == wide) (if(isHalfDown) 7 else 0) else rightRound)) >> shift
+        before = now
+        now = next
+        column += 1
+      }
+    }
+  } else {
+    val from = y * part.down / down * stride
+    mutable x = 0
+    while(x < width) {
+      out[x] = int(samples[from + x * part.across / across])
+      x += 1
+    }
+  }
+}
+
+private def jpegColors(parts: Array<#JpegPart>, width: Int, height: Int, adobe: Int): #Image = {
+  val image = #Image(width, height, imageRoom(width, height))
+  val pixels = image.pixels
+  val count = parts.size()
+  val across = jpegMost(parts, true)
+  val down = jpegMost(parts, false)
+  val rows: Array<Array<Int>> = Array#empty()
+  foreach(part in parts) rows.push(Array#new(width + 1, 0))
+  val isPlain = if(adobe >= 0) adobe == 0 else count == 4 || (count == 3 && parts[0].id == 82 && parts[1].id == 71 && parts[2].id == 66)
+  mutable y = 0
+  while(y < height) {
+    mutable c = 0
+    while(c < count) {
+      jpegRow(parts[c], y, width, height, across, down, rows[c])
+      c += 1
+    }
+    val a = rows[0]
+    val b = if(count > 1) rows[1] else a
+    val d = if(count > 1) rows[2] else a
+    val black = if(count == 4) rows[3] else a
+    if(count == 3 && !isPlain) jpegRowOut(a, b, d, width, pixels, y * width * 4)
+    else jpegOtherRow(a, b, d, black, width, count, isPlain, adobe >= 0, pixels, y * width * 4)
+    y += 1
+  }
+  image
+}
+
+// A row of brightness and two differences, as pixels.
+private def jpegRowOut(light: Array<Int>, blues: Array<Int>, reds: Array<Int>, width: Int, pixels: Array<Byte>, start: Int): Unit = {
+  mutable x = 0
+  while(x < width) {
+    val y = light[x]
+    val cb = blues[x] - 128
+    val cr = reds[x] - 128
+    val to = start + x * 4
+    pixels[to] = uint8(jpegWithin(y + ((91881 * cr + 32768) >> 16)))
+    pixels[to + 1] = uint8(jpegWithin(y + ((32768 - 22554 * cb - 46802 * cr) >> 16)))
+    pixels[to + 2] = uint8(jpegWithin(y + ((116130 * cb + 32768) >> 16)))
+    pixels[to + 3] = 255BY
+    x += 1
+  }
+}
+
+// A row in any other kind of colors: gray, red green and blue, or four inks.
+private def jpegOtherRow(a: Array<Int>, b: Array<Int>, d: Array<Int>, black: Array<Int>, width: Int, count: Int, isPlain: Boolean, isInverted: Boolean, pixels: Array<Byte>, start: Int): Unit = {
+  mutable to = start
+  mutable x = 0
+  while(x < width) {
+    mutable red = a[x]
+    mutable green = red
+    mutable blue = red
+    if(count > 1) {
+      if(isPlain) {
+        green = b[x]
+        blue = d[x]
+      } else {
+        val cb = b[x] - 128
+        val cr = d[x] - 128
+        green = jpegWithin(red + ((32768 - 22554 * cb - 46802 * cr) >> 16))
+        blue = jpegWithin(red + ((116130 * cb + 32768) >> 16))
+        red = jpegWithin(red + ((91881 * cr + 32768) >> 16))
+      }
+      if(count == 4) {
+        // Cyan, magenta, yellow and black. Programs of Adobe write how much ink is missing.
+        val ink = if(isInverted) black[x] else 255 - black[x]
+        red = (if(isInverted) red else 255 - red) * ink / 255
+        green = (if(isInverted) green else 255 - green) * ink / 255
+        blue = (if(isInverted) blue else 255 - blue) * ink / 255
+      }
+    }
+    pixels[to] = uint8(red)
+    pixels[to + 1] = uint8(green)
+    pixels[to + 2] = uint8(blue)
+    pixels[to + 3] = 255BY
+    to += 4
+    x += 1
+  }
+}
+
+private def jpegWithin(n: Int): Int = if(n < 0) 0 else if(n > 255) 255 else n
+
+private def jpegUpright(image: #Image, turned: Int): #Image =
+  if(turned == 1) image
+  else if(turned == 2) image.mirror()
+  else if(turned == 3) image.turn(180)
+  else if(turned == 4) image.flip()
+  else if(turned == 5) image.turn(90).mirror()
+  else if(turned == 6) image.turn(90)
+  else if(turned == 7) image.turn(270).mirror()
+  else image.turn(270)
+
+// ---------- writing JPEG ---------------------------------------------------------------------
+
+private val jpegLuminance: Array<Int> = Array#fromList([
+  16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
+  18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99
+])
+
+private val jpegChrominance: Array<Int> = Array#fromList([
+  17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99,
+  99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99
+])
+
+private def jpegScaled(table: Array<Int>, quality: Int): Array<Int> = {
+  val percent = if(quality < 50) 5000 / quality else 200 - quality * 2
+  val scaled: Array<Int> = Array#new(64, 0)
+  mutable i = 0
+  while(i < 64) {
+    val n = (table[i] * percent + 50) / 100
+    scaled[i] = if(n < 1) 1 else if(n > 255) 255 else n
+    i += 1
+  }
+  scaled
+}
+
+// The cosine transform of the samples in `block`, and its numbers divided by those of `scale`,
+// in the order in which they are written.
+private def jpegNumbers(block: Array<Int>, scale: Array<Int>, numbers: Array<Int16>, at: Int): Unit = {
+  mutable i = 0
+  // First the rows, then the columns, whose results are four times as large.
+  while(i < 16) {
+    val isRow = i < 8
+    val from = if(isRow) i * 8 else i - 8
+    val step = if(isRow) 1 else 8
+    val shift = if(isRow) 11 else 15
+    val half = 1 << (shift - 1)
+    val b0 = block[from]
+    val b1 = block[from + step]
+    val b2 = block[from + 2 * step]
+    val b3 = block[from + 3 * step]
+    val b4 = block[from + 4 * step]
+    val b5 = block[from + 5 * step]
+    val b6 = block[from + 6 * step]
+    val b7 = block[from + 7 * step]
+    val even0 = b0 + b7 + b3 + b4
+    val even3 = b0 + b7 - b3 - b4
+    val even1 = b1 + b6 + b2 + b5
+    val even2 = b1 + b6 - b2 - b5
+    block[from] = if(isRow) (even0 + even1) * 4 else (even0 + even1 + 2) >> 2
+    block[from + 4 * step] = if(isRow) (even0 - even1) * 4 else (even0 - even1 + 2) >> 2
+    val z = (even2 + even3) * 4433
+    block[from + 2 * step] = (z + even3 * 6270 + half) >> shift
+    block[from + 6 * step] = (z - even2 * 15137 + half) >> shift
+    val odd4 = b3 - b4
+    val odd5 = b2 - b5
+    val odd6 = b1 - b6
+    val odd7 = b0 - b7
+    val z5 = (odd4 + odd6 + odd5 + odd7) * 9633
+    val z1 = (odd4 + odd7) * -7373
+    val z2 = (odd5 + odd6) * -20995
+    val z3 = z5 - (odd4 + odd6) * 16069
+    val z4 = z5 - (odd5 + odd7) * 3196
+    block[from + 7 * step] = (odd4 * 2446 + z1 + z3 + half) >> shift
+    block[from + 5 * step] = (odd5 * 16819 + z2 + z4 + half) >> shift
+    block[from + 3 * step] = (odd6 * 25172 + z2 + z3 + half) >> shift
+    block[from + step] = (odd7 * 12299 + z1 + z4 + half) >> shift
+    i += 1
+  }
+  i = 0
+  while(i < 64) {
+    val place = jpegOrder[i]
+    val by = scale[place] * 8
+    val n = block[place]
+    numbers[at + i] = int16(if(n < 0) -((by / 2 - n) / by) else (n + by / 2) / by)
+    i += 1
+  }
+}
+
+private def jpegLength(n: Int): Int = {
+  mutable rest = if(n < 0) -n else n
+  mutable length = 0
+  while(rest > 0) {
+    rest = rest >> 1
+    length += 1
+  }
+  length
+}
+
+// The symbols of a block, given to `counts` or, with codes in `codes`, written: first for
+// the difference to the block before, then for each number with the zeros in front of it.
+private def jpegCount(numbers: Array<Int16>, at: Int, difference: Int, dc: Array<Int>, ac: Array<Int>): Unit = {
+  dc[jpegLength(difference)] = dc[jpegLength(difference)] + 1
+  mutable zeros = 0
+  mutable k = 1
+  while(k < 64) {
+    val n = int(numbers[at + k])
+    if(n == 0) zeros += 1
+    else {
+      while(zeros > 15) {
+        ac[240] = ac[240] + 1
+        zeros -= 16
+      }
+      val symbol = zeros * 16 + jpegLength(n)
+      ac[symbol] = ac[symbol] + 1
+      zeros = 0
+    }
+    k += 1
+  }
+  if(zeros > 0) ac[0] = ac[0] + 1
+}
+
+// The lengths of the codes for symbols that occur so often. The code of ones alone is not
+// allowed: a symbol that does not exist, 256, has it.
+private def jpegLengths(counts: Array<Int>): Array<Int> = {
+  counts[256] = 1
+  val lengths = huffmanLengths(counts, 16)
+  mutable longest = 256
+  mutable i = 0
+  while(i < 256) {
+    if(lengths[i] > lengths[longest]) longest = i
+    i += 1
+  }
+  val length = lengths[longest]
+  lengths[longest] = lengths[256]
+  lengths[256] = length
+  lengths
+}
+
+// Each symbol's code times 32, plus its length.
+private def jpegWritten(lengths: Array<Int>): Array<Int> = {
+  val codes: Array<Int> = Array#new(256, 0)
+  mutable code = 0
+  mutable length = 1
+  while(length <= 16) {
+    mutable symbol = 0
+    while(symbol < 256) {
+      if(lengths[symbol] == length) {
+        codes[symbol] = code * 32 + length
+        code += 1
+      }
+      symbol += 1
+    }
+    code = code * 2
+    length += 1
+  }
+  codes
+}
+
+private def jpegPutCode(out: Array<Byte>, which: Int, lengths: Array<Int>): Unit = {
+  val body: Array<Byte> = Array#empty()
+  val meanings: Array<Byte> = Array#empty()
+  body.push(uint8(which))
+  mutable length = 1
+  while(length <= 16) {
+    val before = meanings.size()
+    mutable symbol = 0
+    while(symbol < 256) {
+      if(lengths[symbol] == length) meanings.push(uint8(symbol))
+      symbol += 1
+    }
+    body.push(uint8(meanings.size() - before))
+    length += 1
+  }
+  body.addAll(meanings)
+  jpegPart(out, 196, body)
+}
+
+private def jpegPart(out: Array<Byte>, marker: Int, body: Array<Byte>): Unit = {
+  out.push(255BY)
+  out.push(uint8(marker))
+  imagePutShort(out, body.size() + 2)
+  out.addAll(body)
+}
+
+private def jpegPut(out: Array<Byte>, state: Array<Long>, value: Int, count: Int): Unit = {
+  mutable buffer = (state[0] << count) | long(value)
+  mutable held = int(state[1]) + count
+  while(held >= 8) {
+    held -= 8
+    val byte = uint8(int((buffer >> held) & 255L))
+    out.push(byte)
+    if(byte == 255BY) out.push(0BY)
+  }
+  state[0] = buffer & ((1L << held) - 1L)
+  state[1] = long(held)
+}
+
+private def jpegPutNumber(out: Array<Byte>, state: Array<Long>, code: Int, n: Int): Unit = {
+  if(code == 0) __fail("a symbol without a code")
+  jpegPut(out, state, code >> 5, code & 31)
+  val length = jpegLength(n)
+  if(length > 0) jpegPut(out, state, if(n < 0) n + (1 << length) - 1 else n, length)
+}
+
+private def jpegPutBlock(out: Array<Byte>, state: Array<Long>, numbers: Array<Int16>, at: Int, difference: Int, dc: Array<Int>, ac: Array<Int>): Unit = {
+  jpegPutNumber(out, state, dc[jpegLength(difference)], difference)
+  mutable zeros = 0
+  mutable k = 1
+  while(k < 64) {
+    val n = int(numbers[at + k])
+    if(n == 0) zeros += 1
+    else {
+      while(zeros > 15) {
+        jpegPutNumber(out, state, ac[240], 0)
+        zeros -= 16
+      }
+      jpegPutNumber(out, state, ac[zeros * 16 + jpegLength(n)], n)
+      zeros = 0
+    }
+    k += 1
+  }
+  if(zeros > 0) jpegPutNumber(out, state, ac[0], 0)
+}
+
+// The bytes of a JPEG file, small for photos. `quality` is 1 to 100; more keeps more detail and
+// makes the file larger. Where the image is transparent, white is behind it.
+def encodeJpeg(image: #Image, quality: Int = 85): Array<Byte> = {
+  if(quality < 1 || quality > 100) __fail("the quality of a JPEG image is 1 to 100, not #{quality}")
+  val width = image.width
+  val height = image.height
+  if(width > 65535 || height > 65535) __fail("a JPEG image cannot be #{width} by #{height} pixels")
+  val pixels = imageChecked(image)
+  mutable isGray = true
+  mutable at = 0
+  while(isGray && at < pixels.size()) {
+    if(pixels[at] != pixels[at + 1] || pixels[at] != pixels[at + 2]) isGray = false
+    at += 4
+  }
+  // Below a quality of 90, the color is kept at half the size.
+  val fine = if(isGray || quality >= 90) 1 else 2
+  val columns = (width + fine * 8 - 1) / (fine * 8)
+  val rows = (height + fine * 8 - 1) / (fine * 8)
+  val blocks = if(isGray) 1 else fine * fine + 2
+  val numbers: Array<Int16> = Array#new(columns * rows * blocks * 64, int16(0))
+  val scaleY = jpegScaled(jpegLuminance, quality)
+  val scaleC = jpegScaled(jpegChrominance, quality)
+  val block: Array<Int> = Array#new(64, 0)
+  val side = fine * 8
+  // Brightness and the two differences of the pixels in one unit.
+  val unit: Array<Int> = Array#new(side * side * 3, 0)
+  val dc: Array<Array<Int>> = Array#fromList([Array#new(257, 0), Array#new(257, 0)])
+  val ac: Array<Array<Int>> = Array#fromList([Array#new(257, 0), Array#new(257, 0)])
+  val last: Array<Int> = Array#new(3, 0)
+  mutable place = 0
+  mutable row = 0
+  while(row < rows) {
+    mutable column = 0
+    while(column < columns) {
+      jpegUnit(pixels, width, height, column * side, row * side, side, unit)
+      mutable b = 0
+      while(b < blocks) {
+        val color = if(isGray || b < blocks - 2) 0 else b - (blocks - 2) + 1
+        jpegGather(unit, side, fine, (height - row * side + 1) / 2, color, b, block)
+        jpegNumbers(block, if(color == 0) scaleY else scaleC, numbers, place)
+        val first = int(numbers[place])
+        val which = if(color == 0) 0 else 1
+        jpegCount(numbers, place, first - last[color], dc[which], ac[which])
+        last[color] = first
+        place += 64
+        b += 1
+      }
+      column += 1
+    }
+    row += 1
+  }
+  val out = Array#fromList([255BY, 216BY])
+  jpegPart(out, 224, Array#fromList([74BY, 70BY, 73BY, 70BY, 0BY, 1BY, 1BY, 0BY, 0BY, 1BY, 0BY, 1BY, 0BY, 0BY]))
+  val kinds = if(isGray) 1 else 2
+  mutable k = 0
+  while(k < kinds) {
+    val body = Array#fromList([uint8(k)])
+    mutable i = 0
+    while(i < 64) {
+      body.push(uint8((if(k == 0) scaleY else scaleC)[jpegOrder[i]]))
+      i += 1
+    }
+    jpegPart(out, 219, body)
+    k += 1
+  }
+  val frame = Array#fromList([8BY])
+  imagePutShort(frame, height)
+  imagePutShort(frame, width)
+  val colors = if(isGray) 1 else 3
+  val scan = Array#fromList([uint8(colors)])
+  frame.push(uint8(colors))
+  k = 0
+  while(k < colors) {
+    frame.push(uint8(k + 1))
+    frame.push(uint8(if(k == 0) fine * 17 else 17))
+    frame.push(uint8(if(k == 0) 0 else 1))
+    scan.push(uint8(k + 1))
+    scan.push(uint8(if(k == 0) 0 else 17))
+    k += 1
+  }
+  jpegPart(out, 192, frame)
+  val codes: Array<Array<Int>> = Array#empty()
+  k = 0
+  while(k < kinds) {
+    val first = jpegLengths(dc[k])
+    val others = jpegLengths(ac[k])
+    jpegPutCode(out, k, first)
+    jpegPutCode(out, 16 + k, others)
+    codes.push(jpegWritten(first))
+    codes.push(jpegWritten(others))
+    k += 1
+  }
+  scan.addAll(Array#fromList([0BY, 63BY, 0BY]))
+  jpegPart(out, 218, scan)
+  val state: Array<Long> = Array#new(2, 0L)
+  k = 0
+  while(k < 3) {
+    last[k] = 0
+    k += 1
+  }
+  place = 0
+  while(place < numbers.size()) {
+    val b = place / 64 % blocks
+    val color = if(isGray || b < blocks - 2) 0 else b - (blocks - 2) + 1
+    val which = if(color == 0) 0 else 2
+    val first = int(numbers[place])
+    jpegPutBlock(out, state, numbers, place, first - last[color], codes[which], codes[which + 1])
+    last[color] = first
+    place += 64
+  }
+  // Ones fill the last byte.
+  val held = int(state[1])
+  if(held > 0) jpegPut(out, state, (1 << (8 - held)) - 1, 8 - held)
+  out.push(255BY)
+  out.push(217BY)
+  out
+}
+
+// The pixels of the square at (`left`, `top`); what is outside of the image repeats its edge.
+private def jpegUnit(pixels: Array<Byte>, width: Int, height: Int, left: Int, top: Int, side: Int, unit: Array<Int>): Unit = {
+  mutable to = 0
+  mutable y = 0
+  while(y < side) {
+    val row = (if(top + y < height) top + y else height - 1) * width
+    mutable x = 0
+    while(x < side) {
+      val at = (row + (if(left + x < width) left + x else width - 1)) * 4
+      val alpha = int(pixels[at + 3])
+      mutable red = int(pixels[at])
+      mutable green = int(pixels[at + 1])
+      mutable blue = int(pixels[at + 2])
+      if(alpha != 255) {
+        red = (red * alpha + 255 * (255 - alpha) + 127) / 255
+        green = (green * alpha + 255 * (255 - alpha) + 127) / 255
+        blue = (blue * alpha + 255 * (255 - alpha) + 127) / 255
+      }
+      unit[to] = (19595 * red + 38470 * green + 7471 * blue + 32768) >> 16
+      unit[to + 1] = (8421375 - 11059 * red - 21709 * green + 32768 * blue) >> 16
+      unit[to + 2] = (8421375 + 32768 * red - 27439 * green - 5329 * blue) >> 16
+      to += 3
+      x += 1
+    }
+    y += 1
+  }
+}
+
+// The samples of block `which` of a unit, less 128. `pairs` is how many pairs of rows of the
+// image are left; the last of them is repeated.
+private def jpegGather(unit: Array<Int>, side: Int, fine: Int, pairs: Int, color: Int, which: Int, block: Array<Int>): Unit = {
+  val left = if(color == 0) which % fine * 8 else 0
+  val top = if(color == 0) which / fine * 8 else 0
+  mutable y = 0
+  while(y < 8) {
+    mutable x = 0
+    while(x < 8) {
+      if(color == 0 || fine == 1) block[y * 8 + x] = unit[((top + y) * side + left + x) * 3 + color] - 128
+      else {
+        val at = ((if(y < pairs) y else pairs - 1) * 2 * side + x * 2) * 3 + color
+        block[y * 8 + x] = ((unit[at] + unit[at + 3] + unit[at + side * 3] + unit[at + side * 3 + 3] + 1 + x % 2) >> 2) - 128
+      }
+      x += 1
+    }
+    y += 1
+  }
+}
+
+// ---------- changing images ------------------------------------------------------------------
+
+private def imagePlace(image: #Image, x: Int, y: Int): Int = {
+  if(x < 0 || y < 0 || x >= image.width || y >= image.height) __fail("there is no pixel at #{x}, #{y} in an image of #{image.width} by #{image.height}")
+  (y * image.width + x) * 4
+}
+
+// A new image whose pixel at `to` + x * `across` + y * `down` is the one at (x, y) of `image`,
+// counted in pixels.
+private def imageTurned(image: #Image, width: Int, height: Int, start: Int, across: Int, down: Int): #Image = {
+  val from = imageChecked(image)
+  val result = #Image(width, height, imageRoom(width, height))
+  val pixels = result.pixels
+  mutable at = 0
+  mutable y = 0
+  while(y < image.height) {
+    mutable to = (start + y * down) * 4
+    mutable x = 0
+    while(x < image.width) {
+      pixels[to] = from[at]
+      pixels[to + 1] = from[at + 1]
+      pixels[to + 2] = from[at + 2]
+      pixels[to + 3] = from[at + 3]
+      at += 4
+      // Behind the last pixel, this may be in front of the first.
+      to += across * 4
+      x += 1
+    }
+    y += 1
+  }
+  result
+}
+
+// How much a point at the distance `x` counts: a curve through the points themselves.
+private def imageCubic(x: Double): Double = {
+  val d = if(x < 0.0) -x else x
+  if(d < 1.0) (1.5 * d - 2.5) * d * d + 1.0
+  else if(d < 2.0) ((-0.5 * d + 2.5) * d - 4.0) * d + 2.0
+  else 0.0
+}
+
+// For each of `to` new points: the first old one that counts, how many do, and from
+// `2 * to` on, `span` places for each with how much, in parts of 4194304.
+private def imageWeights(from: Int, to: Int, span: Int): Array<Int> = {
+  val scale = double(from) / double(to)
+  val wide = if(scale < 1.0) 1.0 else scale
+  val reach = 2.0 * wide
+  val table: Array<Int> = Array#new(to * (span + 2), 0)
+  val shares: Array<Double> = Array#new(span, 0.0)
+  mutable i = 0
+  while(i < to) {
+    val middle = (double(i) + 0.5) * scale
+    val low = int(middle - reach + 0.5)
+    val first = if(low < 0) 0 else low
+    val high = int(middle + reach + 0.5)
+    val end = if(high > from) from else high
+    mutable sum = 0.0
+    mutable k = 0
+    while(k < end - first) {
+      shares[k] = imageCubic((double(first + k) - middle + 0.5) / wide)
+      sum += shares[k]
+      k += 1
+    }
+    table[i * 2] = first
+    table[i * 2 + 1] = end - first
+    k = 0
+    while(k < end - first) {
+      val share = shares[k] / sum * 4194304.0
+      table[to * 2 + i * span + k] = int(if(share < 0.0) share - 0.5 else share + 0.5)
+      k += 1
+    }
+    i += 1
+  }
+  table
+}
+
+private def imageSpan(from: Int, to: Int): Int = if(from <= to) 5 else int(double(from) / double(to) * 4.0) + 3
+
+// `count` lines of `from` pixels each, made to have `to` pixels. The pixels of a line are
+// `step` bytes apart, the lines `line` bytes.
+private def imageScaled(old: Array<Byte>, from: Int, step: Int, pixels: Array<Byte>, to: Int, newStep: Int, count: Int, line: Int, newLine: Int): Unit = {
+  val span = imageSpan(from, to)
+  val table = imageWeights(from, to, span)
+  mutable y = 0
+  while(y < count) {
+    mutable x = 0
+    while(x < to) {
+      val some = table[x * 2 + 1]
+      val weights = to * 2 + x * span
+      mutable at = y * line + table[x * 2] * step
+      mutable red = 2097152L
+      mutable green = 2097152L
+      mutable blue = 2097152L
+      mutable alpha = 2097152L
+      mutable k = 0
+      while(k < some) {
+        val weight = long(table[weights + k])
+        red += weight * long(old[at])
+        green += weight * long(old[at + 1])
+        blue += weight * long(old[at + 2])
+        alpha += weight * long(old[at + 3])
+        at += step
+        k += 1
+      }
+      val place = y * newLine + x * newStep
+      pixels[place] = uint8(jpegWithin(int(red >> 22)))
+      pixels[place + 1] = uint8(jpegWithin(int(green >> 22)))
+      pixels[place + 2] = uint8(jpegWithin(int(blue >> 22)))
+      pixels[place + 3] = uint8(jpegWithin(int(alpha >> 22)))
+      x += 1
+    }
+    y += 1
+  }
+}
+
+private def imageIsOpaque(pixels: Array<Byte>): Boolean = {
+  mutable at = 3
+  while(at < pixels.size()) {
+    if(pixels[at] != 255BY) return false
+    at += 4
+  }
+  true
+}
+
+extension (this: #Image) {
+  // The pixel in column `x` and row `y`, both from 0.
+  def at(x: Int, y: Int): #Pixel = {
+    val at = imagePlace(this, x, y)
+    #Pixel(int(this.pixels[at]), int(this.pixels[at + 1]), int(this.pixels[at + 2]), int(this.pixels[at + 3]))
+  }
+
+  // Change that pixel.
+  def put(x: Int, y: Int, color: #Pixel): Unit = {
+    val at = imagePlace(this, x, y)
+    this.pixels[at] = imageByte(color.red)
+    this.pixels[at + 1] = imageByte(color.green)
+    this.pixels[at + 2] = imageByte(color.blue)
+    this.pixels[at + 3] = imageByte(color.alpha)
+  }
+
+  // An image with `f` of each pixel.
+  def mapPixels(f: (#Pixel) => #Pixel): #Image = {
+    val from = imageChecked(this)
+    val result = #Image(this.width, this.height, imageRoom(this.width, this.height))
+    mutable at = 0
+    while(at < from.size()) {
+      val color = f(#Pixel(int(from[at]), int(from[at + 1]), int(from[at + 2]), int(from[at + 3])))
+      result.pixels[at] = imageByte(color.red)
+      result.pixels[at + 1] = imageByte(color.green)
+      result.pixels[at + 2] = imageByte(color.blue)
+      result.pixels[at + 3] = imageByte(color.alpha)
+      at += 4
+    }
+    result
+  }
+
+  // The part of `width` by `height` pixels whose corner is in column `x` and row `y`.
+  def crop(x: Int, y: Int, width: Int, height: Int): #Image = {
+    val from = imageChecked(this)
+    val result = #Image(width, height, imageRoom(width, height))
+    imagePlace(this, x, y)
+    if(long(x) + long(width) > long(this.width) || long(y) + long(height) > long(this.height)) __fail("#{width} by #{height} pixels at #{x}, #{y} are not all in an image of #{this.width} by #{this.height}")
+    mutable row = 0
+    while(row < height) {
+      mutable i = 0
+      val at = ((y + row) * this.width + x) * 4
+      val to = row * width * 4
+      while(i < width * 4) {
+        result.pixels[to + i] = from[at + i]
+        i += 1
+      }
+      row += 1
+    }
+    result
+  }
+
+  // The same image with another size.
+  def resize(width: Int, height: Int): #Image = {
+    val result = #Image(width, height, imageRoom(width, height))
+    val given = imageChecked(this)
+    val isOpaque = imageIsOpaque(given)
+    // The color of pixels that are hardly seen must count as little.
+    val from = if(isOpaque) given else imageSeen(given)
+    val between: Array<Byte> = if(this.width == width) from else Array#new(width * this.height * 4, 0BY)
+    if(this.width != width) imageScaled(from, this.width, 4, between, width, 4, this.height, this.width * 4, width * 4)
+    if(this.height != height) imageScaled(between, this.height, width * 4, result.pixels, height, width * 4, width, 4, 4)
+    else {
+      mutable i = 0
+      while(i < between.size()) {
+        result.pixels[i] = between[i]
+        i += 1
+      }
+    }
+    if(!isOpaque) imageUnseen(result.pixels)
+    result
+  }
+
+  // The image with its proportions, as large as it can be within `width` by `height`. One that
+  // is smaller stays as it is.
+  def fit(width: Int, height: Int): #Image = {
+    if(width < 1 || height < 1) __fail("an image cannot be #{width} by #{height} pixels")
+    if(this.width <= width && this.height <= height) this
+    else if(long(this.width) * long(height) >= long(this.height) * long(width)) {
+      val high = int((long(this.height) * long(width) + long(this.width) / 2L) / long(this.width))
+      this.resize(width, if(high < 1) 1 else high)
+    } else {
+      val wide = int((long(this.width) * long(height) + long(this.height) / 2L) / long(this.height))
+      this.resize(if(wide < 1) 1 else wide, height)
+    }
+  }
+
+  // Turned clockwise by 90, 180 or 270 degrees.
+  def turn(degrees: Int): #Image = {
+    val wide = this.width
+    val high = this.height
+    if(degrees == 0) this
+    else if(degrees == 90) imageTurned(this, high, wide, high - 1, high, -1)
+    else if(degrees == 180) imageTurned(this, wide, high, wide * high - 1, -1, -wide)
+    else if(degrees == 270) imageTurned(this, high, wide, (wide - 1) * high, -high, 1)
+    else __fail("an image is turned by 90, 180 or 270 degrees, not #{degrees}")
+  }
+
+  // Left and right exchanged.
+  def mirror(): #Image = imageTurned(this, this.width, this.height, this.width - 1, -1, this.width)
+
+  // Top and bottom exchanged.
+  def flip(): #Image = imageTurned(this, this.width, this.height, (this.height - 1) * this.width, 1, -this.width)
+
+  // Without color.
+  def gray(): #Image = this.mapPixels((p) => {
+    val light = (19595 * p.red + 38470 * p.green + 7471 * p.blue + 32768) >> 16
+    #Pixel(light, light, light, p.alpha)
+  })
+
+  // Put `other` on this image, with its corner in column `x` and row `y`. What is outside of
+  // this image is left out.
+  def draw(other: #Image, x: Int, y: Int): Unit = {
+    val over = imageChecked(other)
+    val under = imageChecked(this)
+    mutable row = if(y < 0) -y else 0
+    while(row < other.height && row + y < this.height) {
+      mutable column = if(x < 0) -x else 0
+      while(column < other.width && column + x < this.width) {
+        val from = (row * other.width + column) * 4
+        val to = ((row + y) * this.width + column + x) * 4
+        val alpha = int(over[from + 3])
+        if(alpha > 0) {
+          // What is seen of the pixel below, in parts of 255 * 255.
+          val rest = int(under[to + 3]) * (255 - alpha)
+          val all = alpha * 255 + rest
+          mutable c = 0
+          while(c < 3) {
+            under[to + c] = uint8((int(over[from + c]) * alpha * 255 + int(under[to + c]) * rest + all / 2) / all)
+            c += 1
+          }
+          under[to + 3] = uint8((all + 127) / 255)
+        }
+        column += 1
+      }
+      row += 1
+    }
+  }
+}
+
+// Each color times how opaque it is, and back.
+private def imageSeen(pixels: Array<Byte>): Array<Byte> = {
+  val seen: Array<Byte> = Array#new(pixels.size(), 0BY)
+  mutable at = 0
+  while(at < pixels.size()) {
+    val alpha = int(pixels[at + 3])
+    seen[at] = uint8((int(pixels[at]) * alpha + 127) / 255)
+    seen[at + 1] = uint8((int(pixels[at + 1]) * alpha + 127) / 255)
+    seen[at + 2] = uint8((int(pixels[at + 2]) * alpha + 127) / 255)
+    seen[at + 3] = pixels[at + 3]
+    at += 4
+  }
+  seen
+}
+
+private def imageUnseen(pixels: Array<Byte>): Unit = {
+  mutable at = 0
+  while(at < pixels.size()) {
+    val alpha = int(pixels[at + 3])
+    if(alpha > 0 && alpha < 255) {
+      mutable c = 0
+      while(c < 3) {
+        pixels[at + c] = uint8(jpegWithin(255 * int(pixels[at + c]) / alpha))
+        c += 1
+      }
+    }
+    at += 4
+  }
+}

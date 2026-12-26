@@ -1,13 +1,66 @@
-import std.time.{parseIso, formatIso, formatHuman, millisOf}
-import std.result
+import std.date
+import std.result.{attempt}
+import std.time.{formatIso}
+import std.zone
 
-println("-- dates")
-foreach(text in ["0986-03-04T05:06:07.008Z" "0000-01-01" "2024-02-29" "2023-02-29" "2026-13-01" "2026-1-1" "2026-01-01T24:00:00Z" "2026-01-01T12" "2026-12-31T23:59:60Z" "2026-01-01T12:00:00.1.2" "2026-01-01T12:00:00.12x" "2026-01-01T12:00:00.123456789+09:00" "2026-01-01T12:00+9" "2026-01-01T12:00Z12" "+026-01-01" ""]) {
-  println(attempt(() => formatIso(parseIso(text))) match {
-    case Ok(v) => v
-    case Err(message) => message
-  })
+def failure(action: () => String): Unit = attempt(action) match {
+  case Ok(text) => println("no error: #{text}")
+  case Err(message) => println(message)
 }
-println(formatIso(-70000000000000L))
-println(formatHuman(-31000000000000L))
-println([formatIso(millisOf(2026, 13, 1)) formatIso(millisOf(2026, 0, 1))])
+
+val start = date(2026, 1, 31)
+println(start)
+println(start + 1)
+println(start + -31)
+println(date(2026, 12, 25) - start)
+println([start < date(2026, 2, 1), start >= start, start == parseDate("2026-01-31")])
+println([1 2 3 13 -11].map((n) => start.plusMonths(n)))
+println(date(2024, 2, 29).plusYears(1))
+println([start.monthsUntil(date(2026, 3, 30)), start.monthsUntil(date(2026, 2, 28)), start.monthsUntil(date(2025, 12, 31)), date(2000, 5, 6).yearsUntil(date(2026, 5, 5))])
+println([start.weekday(), start.dayOfYear(), date(2024, 12, 31).dayOfYear()])
+println(start.isWeekend())
+println([date(2026, 1, 1) date(2027, 1, 3) date(2024, 12, 30) date(2020, 12, 31)].map((d) => d.week()))
+println([start.startOfWeek(), start.startOfWeek(Sunday), start.startOfMonth(), date(2028, 2, 3).endOfMonth()])
+println(date(2026, 2, 27).until(date(2026, 3, 2)))
+println([1900 2000 2024 2026].map((y) => isLeapYear(y)))
+println(start.format("%d.%m.%y %A, day %j"))
+
+val tokyo = fixedZone(32400)
+println(dateAt(0L, tokyo))
+println(formatIso(start.at(9, 30, zone = tokyo)))
+
+// Every day around the turns of two centuries, there and back.
+foreach(year in [1899, 1999]) {
+  mutable day = date(year, 1, 1)
+  mutable wrong = 0
+  mutable before = day.weekday()
+  while(day.year < year + 3) {
+    val next = day + 1
+    if(parseDate(next.toString()) != next || next - day != 1 || next.weekday() != (before + 1) % 7) wrong += 1
+    before = next.weekday()
+    day = next
+  }
+  println(wrong)
+}
+
+// Text in many ways.
+def shown(text: String, pattern: String): Unit = println(tokyo.formatIso(tokyo.parse(text, pattern)))
+shown("Sat, 31 Jan 2026 12:34:56 GMT", "%a, %d %b %Y %H:%M:%S %z")
+shown("january  5, 99 11:05 pm", "%B %e, %y %I:%M %p")
+shown("12 AM", "%I %p")
+shown("2026/2/3 4:05", "%Y/%m/%d %H:%M")
+shown("20260203T040506.123456-0330", "%Y%m%dT%H%M%S.%L%z")
+shown("100% 07", "100%% %d")
+println(utcZone().format(1700000000123L, "%s %j %y"))
+failure(() => toString(date(2026, 2, 29)))
+failure(() => toString(date(2026, 13, 1)))
+failure(() => toString(parseDate("2026-02-30")))
+failure(() => toString(parseDate("2026-2-3 x")))
+failure(() => toString(parseDate("2026-13-01")))
+failure(() => toString(parseDate("31.x", "%d.%m")))
+failure(() => toString(parseDate("Foo", "%b")))
+failure(() => toString(parseDate("1", "%q")))
+
+println([0L 5L 61000L 93784005L -90000L 86400000L].map((n) => formatDuration(n)))
+println(["1h 30m" "90s" "1.5h" "250ms" "2d3h" "-5m" "0s"].map((t) => parseDuration(t)))
+foreach(text in ["" "5" "1x" "h" "1h 30" "1..5s"]) failure(() => toString(parseDuration(text)))

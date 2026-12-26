@@ -1,0 +1,30 @@
+import std.decimal
+record V { x: Int; y: Int }
+record Box<a> { items: List<a> }
+enum Side { case L; case R }
+extension (this: V) {
+  def minus(o: #V): #V = this + -o
+  def plus(o: #V): #V = #V(this.x + o.x, this.y + o.y)
+  def times(k: Int): #V = #V(this.x * k, this.y * k)
+  def negate(): #V = this * -1
+  def compare(o: #V): Int = this.x - o.x
+}
+extension <a>(this: Box<a>) { def plus(o: #Box<a>): #Box<a> = #Box(this.items + o.items) }
+extension (this: Side) { def times(n: Double): String = "#{this}*#{n}" }
+mutable v = #V(1, 2) + #V(3, 4) * 2 - #V(1, 1)
+v += #V(100, 0)
+println(v)
+println(-v)
+println([#V(1, 2), #V(2, 1)].map((a) => a + #V(1, 1)))
+println([#V(1, 2), #V(2, 1)].foldLeft(#V(0, 0), (a, b) => a + b))
+println(#V(1, 2) < #V(2, 0) && #V(3, 0) >= #V(3, 1))
+println(#Box([1]) + #Box([2 3]))
+println(L * 3)
+println(v + " text")
+val t = "s"
+println(v + t)
+val a = decimal("0.1") + decimal("0.2") * decimal("3")
+println("sum: " + a + " " + (a > decimal("0.5")))
+def total(xs: List<#Decimal>): #Decimal = xs.foldLeft(decimal("0"), (s, x) => s + x)
+println(total([decimal("1.5"), decimal("2.5")]))
+println(a == decimal("0.7"))

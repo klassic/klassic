@@ -1,0 +1,26 @@
+[(Ada, 37), (Mia, 31), (Tom, 28)]
+3 [Ada, Mia, Tom] [37, 31, 28]
+37 null 0 true
+(Ada, 37) (Tom, 28) (Mia, 31) null null
+(Ada, 37) (Mia, 31) null null (Mia, 31)
+1 3 [(Ada, 37), (Mia, 31)] []
+[(Ada, 37), (Tom, 28)]
+[(Ada, 37 years), (Mia, 31 years), (Tom, 28 years)]
+[(Ada, 37), (Mia, 31)]
+Ada: 37
+Mia: 31
+Tom: 28
+[a, to, six, four] a four true
+[-1.0, 2.5, 9.75] 2.5 9.75 1 -1.0
+[-1.0, 2.5] [2.5, 9.75] 2
+true null null null [] 0
+3 a c b
+a c b null null true
+#Job(save, 1)
+save
+send
+tidy
+null
+maps agree
+queues agree
+600 in order

@@ -1,6 +1,8 @@
 // ---------- every system -------------------------------------------------------
 
 private val netBufferBytes: Int = 65536
+// What a layer passes on at most at once.
+private val netLayerBytes: Int = 20000
 
 // ---------- memory ------------------------------------------------------------
 
@@ -16,6 +18,37 @@ def netAllocate(bytes: Int): Long = {
 def netRelease(memory: Long, bytes: Int): Unit = {
   __net("release", memory, long(bytes))
   ()
+}
+
+// Blocks of `netBufferBytes` for what does not need zeros. Each request needs some for
+// a moment, and asking the system for them would hold up all threads of the program.
+// Up to 64 that nobody uses stay in the places at `netSpare`.
+private val netSpare: Long = netAllocate(512)
+
+def netBorrow(): Long = {
+  mutable place = netSpare
+  while(place < netSpare + 512L) {
+    if(__peekWord(place) != 0L) {
+      val block = __net("swap", place, 0L)
+      if(block != 0L) return block
+    }
+    place += 8L
+  }
+  netAllocate(netBufferBytes)
+}
+
+def netReturn(block: Long): Unit = {
+  mutable place = netSpare
+  mutable left = block
+  while(place < netSpare + 512L) {
+    if(__peekWord(place) == 0L) {
+      // Another thread can have been quicker; then its block needs a place.
+      left = __net("swap", place, left)
+      if(left == 0L) return ()
+    }
+    place += 8L
+  }
+  netRelease(left, netBufferBytes)
 }
 
 // The byte at `address`, and numbers of two and four bytes in the order of
@@ -168,6 +201,14 @@ private def netShow(address: #NetAddress): String = {
   text
 }
 
+// An address as text, and the bytes of one in text, none if it is not one. `std.dns`
+// uses them.
+def netAddressText(bytes: Array<Byte>): String = netShow(#NetAddress(bytes))
+def netAddressBytes(text: String): Array<Byte> = netParse(text) match {
+  case Some(address) => address.bytes
+  case None => Array#empty()
+}
+
 private def netAddresses(host: String): List<#NetAddress> = {
   netSystemStart()
   netParse(host) match {
@@ -199,7 +240,12 @@ private def netOption(handle: Long, level: Int, name: Int, value: Long, bytes: I
 
 private def netSocket(address: #NetAddress): Long = {
   val family = if(address.bytes.size() == 4) netFamily4 else netFamily6
-  val handle = __net("socket", long(family), long(netStream), 6L)
+  mutable handle = __net("socket", long(family), long(netStream), 6L)
+  // EMFILE: too many are open, as long as nobody asks for more.
+  if(handle == -24L) {
+    netRaiseLimit()
+    handle = __net("socket", long(family), long(netStream), 6L)
+  }
   if(handle < 0L) netFail("cannot open a socket", handle)
   handle
 }
@@ -208,7 +254,7 @@ private def netConnection(handle: Long): #Connection = {
   netSystemPrepare(handle)
   // Send at once: what is written here is whole, not single characters.
   netOption(handle, 6, 1, 1L, 4)
-  #Connection(handle, netAllocate(netBufferBytes), Array#fromList([0, 0, 0]), Array#new(0, ""), Array#new(0, __handler(() => ())))
+  #Connection(handle, Array#new(1, 0L), Array#new(5, 0), Array#new(0, ""), Array#new(0, __handler(() => ())))
 }
 
 private def netCheckPort(port: Int, least: Int): Unit =
@@ -241,7 +287,7 @@ def listen(port: Int, host: String = "127.0.0.1"): #Listener = {
   val memory = netAllocate(64)
   val length = netPokeAddress(memory, address, port)
   mutable result = __net("bind", handle, memory, long(length))
-  if(result >= 0L) { result = __net("listen", handle, 128L) }
+  if(result >= 0L) { result = __net("listen", handle, 4096L) }
   if(result >= 0L) {
     __pokeWord(memory + 32L, 32L)
     result = __net("name", handle, memory, memory + 32L)
@@ -269,52 +315,187 @@ private def netAccept(listener: #Listener): #Connection = {
 
 private def netCheckOpen(c: #Connection): Unit = if(c.state[2] == 1) __fail("the connection is closed")
 
-private def netFillByLayer(c: #Connection): Boolean = {
-  c.layer[0]()
-  val text = c.passed[0]
-  val size = String#byteLength(text)
-  if(size > netBufferBytes) __fail("a layer returned too much at once")
-  __pokeText(c.buffer, text, 0, size)
+// Take in more behind what is in the buffer, of which at least `netLayerBytes` are
+// free, waiting for it if need be; false at the end.
+private def netReceive(c: #Connection): Boolean = netReceiveWith(c, 0L)
+
+// The same with flags for the system. With `netAtOnce`, false is also the answer when
+// nothing is there.
+private def netReceiveWith(c: #Connection, flags: Long): Boolean = {
+  if(c.buffer[0] == 0L) c.buffer[0] = netBorrow()
+  val from = c.state[1]
+  mutable n = -4L
+  if(c.layer.size() > 0) {
+    c.layer[0]()
+    val text = c.passed[0]
+    val size = String#byteLength(text)
+    if(size > netBufferBytes - from) __fail("a layer returned too much at once")
+    __pokeText(c.buffer[0] + long(from), text, 0, size)
+    n = long(size)
+  } else while(n == -4L) n = __net("receive", c.handle, c.buffer[0] + long(from), long(netBufferBytes - from), flags)
+  if(flags != 0L && n == 0L - long(netAgain)) return false
+  if(n < 0L) netFail("cannot read from the connection", n)
+  c.state[1] = from + int(n)
+  if(n == 0L) c.state[3] = 1
+  n > 0L
+}
+
+// Wait until `count` bytes, at most 20,000, stand in the buffer behind each other; false if
+// the end comes first. The first one's address is `netPlace`, and `netSkip` drops some.
+def netHold(c: #Connection, count: Int): Boolean = {
+  netCheckOpen(c)
+  while(c.state[1] - c.state[0] < count && c.state[3] == 0) {
+    if(c.state[0] == c.state[1]) {
+      c.state[0] = 0
+      c.state[1] = 0
+    } else if(netBufferBytes - c.state[1] < netLayerBytes) netMoveUp(c)
+    netReceive(c)
+  }
+  c.state[1] - c.state[0] >= count
+}
+
+def netPlace(c: #Connection): Long = c.buffer[0] + long(c.state[0])
+
+def netSkip(c: #Connection, count: Int): Unit = { c.state[0] = c.state[0] + count }
+
+// Make room behind what is in the buffer.
+private def netMoveUp(c: #Connection): Unit = {
+  val rest = netTake(c, c.state[1] - c.state[0])
+  __pokeText(c.buffer[0], rest, 0, String#byteLength(rest))
   c.state[0] = 0
-  c.state[1] = size
-  size > 0
+  c.state[1] = String#byteLength(rest)
+}
+
+private def netFreeBuffer(c: #Connection): Unit = if(c.buffer[0] != 0L) {
+  netReturn(c.buffer[0])
+  c.buffer[0] = 0L
 }
 
 // Have something to read in the buffer; false at the end.
 private def netFill(c: #Connection): Boolean = {
   netCheckOpen(c)
   if(c.state[0] < c.state[1]) return true
-  if(c.layer.size() > 0) return netFillByLayer(c)
-  mutable n = -4L
-  while(n == -4L) { n = __net("receive", c.handle, c.buffer, long(netBufferBytes), 0L) }
-  if(n < 0L) netFail("cannot read from the connection", n)
+  if(c.state[3] == 1) return false
   c.state[0] = 0
-  c.state[1] = int(n)
-  n > 0L
+  c.state[1] = 0
+  netReceive(c)
 }
 
 // Whether `netFill` would return at once, after at most `millis`.
 private def netReady(c: #Connection, millis: Int): Boolean = {
   netCheckOpen(c)
-  if(c.state[0] < c.state[1]) return true
+  c.state[0] < c.state[1] || netArrives(c, millis)
+}
+
+// Whether there is more than the buffer holds, be it the end, within `millis`.
+private def netArrives(c: #Connection, millis: Int): Boolean = {
+  if(c.state[3] == 1) return true
   if(c.layer.size() > 0) {
     c.layer[4]()
     if(c.passed[0] != "") return true
   }
-  val memory = netAllocate(32)
-  netSystemWaitFor(memory, c.handle)
-  __pokeWord(memory + 16L, long(millis / 1000))
-  __pokeWord(memory + 24L, long(millis % 1000) * 1000000L)
+  val table = netBorrow()
+  netTablePut(table, 0, c.handle)
   mutable n = -4L
-  while(n == -4L) { n = __net("wait", memory, 1L, long(millis)) }
-  netRelease(memory, 32)
+  while(n == -4L) { n = netTableWait(table, 1, millis) }
+  netReturn(table)
   if(n < 0L) netFail("cannot wait for the connection", n)
   n > 0L
 }
 
+private def netIsFull(c: #Connection): Boolean = netBufferBytes - c.state[1] < netLayerBytes && c.state[0] < netLayerBytes
+
+// Take in what has arrived, without waiting and behind what the buffer holds; false
+// if there was nothing or is no room.
+private def netGather(c: #Connection): Boolean = {
+  netCheckOpen(c)
+  if(c.state[3] == 1) return false
+  if(c.state[0] == c.state[1]) {
+    c.state[0] = 0
+    c.state[1] = 0
+  }
+  if(netBufferBytes - c.state[1] < netLayerBytes) {
+    if(netIsFull(c)) return false
+    netMoveUp(c)
+  }
+  if(netAtOnce != 0L && c.layer.size() == 0) netReceiveWith(c, netAtOnce)
+  else netArrives(c, 0) && netReceive(c)
+}
+
+// ---------- many sockets at once ----------------------------------------------------
+
+// A table of sockets that are waited for together, in memory of `netTableBytes`: the
+// time to wait, and a `struct pollfd` for each of them. `std.workers` uses it.
+
+def netTableBytes(sockets: Int): Int = 16 + sockets * netSystemEntry
+
+private def netTablePlace(table: Long, at: Int): Long = table + 16L + long(at * netSystemEntry)
+
+def netTablePut(table: Long, at: Int, handle: Long): Unit = netSystemWaitFor(netTablePlace(table, at), handle)
+
+def netTableMove(table: Long, from: Int, other: Long, to: Int): Unit = {
+  mutable i = 0
+  while(i < netSystemEntry) {
+    __pokeWord(netTablePlace(other, to) + long(i), __peekWord(netTablePlace(table, from) + long(i)))
+    i += 8
+  }
+}
+
+// Whether something has arrived at the socket at `at`, or it has ended.
+def netTableHas(table: Long, at: Int): Boolean = {
+  val place = netTablePlace(table, at) + long(netSystemEvents)
+  __peekByte(place) != 0 || __peekByte(place + 1L) != 0
+}
+
+// Wait until one of the first `count` sockets has something, at most `millis`: how
+// many do, or a negated error number. -4 is a signal.
+def netTableWait(table: Long, count: Int, millis: Int): Long = {
+  __pokeWord(table, long(millis / 1000))
+  __pokeWord(table + 8L, long(millis % 1000) * 1000000L)
+  __net("wait", table + 16L, long(count), long(millis))
+}
+
+// A socket that is connected to itself. `netRing` makes a thread that waits for it
+// and others look up, `netHush` takes one ring back.
+def netBell(): Long = {
+  netSystemStart()
+  val handle = __net("socket", long(netFamily4), long(netDatagram), 17L)
+  if(handle < 0L) netFail("cannot open a socket", handle)
+  val memory = netAllocate(64)
+  val length = netPokeAddress(memory, #NetAddress(Array#fromList([127BY, 0BY, 0BY, 1BY])), 0)
+  mutable result = __net("bind", handle, memory, long(length))
+  __pokeWord(memory + 32L, 32L)
+  if(result >= 0L) result = __net("name", handle, memory, memory + 32L)
+  if(result >= 0L) result = __net("connect", handle, memory, long(length))
+  netRelease(memory, 64)
+  if(result < 0L) {
+    __net("close", handle)
+    netFail("cannot connect a socket to itself", result)
+  }
+  handle
+}
+
+def netRing(bell: Long): Unit = netWithByte((memory) => __net("send", bell, memory, 1L, long(netSendFlags)))
+def netHush(bell: Long): Unit = netWithByte((memory) => __net("receive", bell, memory, 1L, 0L))
+
+private def netWithByte(call: (Long) => Long): Unit = {
+  val memory = netAllocate(8)
+  while(call(memory) == -4L) ()
+  netRelease(memory, 8)
+}
+
+def netSilence(bell: Long): Unit = {
+  __net("close", bell)
+  ()
+}
+
+// Let the program have as many open files and sockets as the system allows: often it
+// is 1,024 until a program asks for more.
+def netRaiseLimit(): Unit = netSystemRaiseLimit()
+
 // The next `count` bytes of the buffer.
 private def netTake(c: #Connection, count: Int): String = {
-  val text = __bytesAt(c.buffer + long(c.state[0]), count)
+  val text = __bytesAt(c.buffer[0] + long(c.state[0]), count)
   c.state[0] = c.state[0] + count
   text
 }
@@ -340,7 +521,7 @@ private def netReadLine(c: #Connection, most: Int): Option<String> = {
     val from = c.state[0]
     val to = c.state[1]
     mutable at = from
-    while(at < to && netByte(c.buffer + long(at)) != 10) { at += 1 }
+    while(at < to && netByte(c.buffer[0] + long(at)) != 10) { at += 1 }
     taken += at - from
     if(taken > most) return None
     parts.push(netTake(c, at - from))
@@ -379,21 +560,38 @@ private def netSend(c: #Connection, text: String): Unit = {
   val total = String#byteLength(text)
   val room = if(total < netBufferBytes) total else netBufferBytes
   if(total > 0) {
-    val memory = netAllocate(room)
+    val memory = netBorrow()
     mutable from = 0
     mutable result = 0L
     while(from < total && result >= 0L) {
       val count = if(total - from < room) total - from else room
       __pokeText(memory, text, from, from + count)
-      mutable sent = 0
-      while(sent < count && result >= 0L) {
-        result = __net("send", c.handle, memory + long(sent), long(count - sent), long(netSendFlags))
-        if(result == -4L) { result = 0L }
-        if(result > 0L) { sent += int(result) }
-      }
+      result = netSendAll(c, memory, count)
       from += count
     }
-    netRelease(memory, room)
+    netReturn(memory)
+    if(result < 0L) netFail("cannot write to the connection", result)
+  }
+}
+
+// Send the `count` bytes at `memory`: a negative number is why that failed.
+private def netSendAll(c: #Connection, memory: Long, count: Int): Long = {
+  mutable result = 0L
+  mutable sent = 0
+  while(sent < count && result >= 0L) {
+    result = __net("send", c.handle, memory + long(sent), long(count - sent), long(netSendFlags))
+    if(result == -4L) { result = 0L }
+    if(result > 0L) { sent += int(result) }
+  }
+  result
+}
+
+// Write the `count` bytes at `memory`.
+def netWriteFrom(c: #Connection, memory: Long, count: Int): Unit = {
+  netCheckOpen(c)
+  if(c.layer.size() > 0) netWrite(c, __bytesAt(memory, count))
+  else {
+    val result = netSendAll(c, memory, count)
     if(result < 0L) netFail("cannot write to the connection", result)
   }
 }
@@ -439,6 +637,49 @@ extension (this: Connection) {
   // Whether there are bytes that have arrived here already.
   def holds(): Boolean = this.state[0] < this.state[1]
 
+  // How many bytes those are, and the one behind the first `i` of them, which stays there.
+  def held(): Int = this.state[1] - this.state[0]
+  def peek(i: Int): Int = {
+    if(i < 0 || i >= this.state[1] - this.state[0]) __fail("there is no byte #{i} yet")
+    netByte(this.buffer[0] + long(this.state[0] + i))
+  }
+
+  // Take in what has arrived, without waiting for more, and behind what has not been
+  // read yet; false if that is nothing. It holds up to about 40,000 bytes.
+  def gather(): Boolean = netGather(this)
+
+  // Whether `gather` has no room for more until something is read.
+  def isFull(): Boolean = netIsFull(this)
+
+  // Whether everything has arrived that will.
+  def ended(): Boolean = this.state[3] == 1
+
+  // Whether a line without anything in it has arrived behind another line. Texts of
+  // the kind of HTTP mark the end of their headers so.
+  def holdsBlankLine(): Boolean = {
+    if(this.state[0] == this.state[1]) return false
+    val memory = this.buffer[0]
+    val end = memory + long(this.state[1])
+    mutable at = memory + long(this.state[0])
+    while(at < end) {
+      if(__peekByte(at) == 10 && at + 1L < end) {
+        val next = __peekByte(at + 1L)
+        if(next == 10 || next == 13 && at + 2L < end && __peekByte(at + 2L) == 10) return true
+      }
+      at += 1L
+    }
+    false
+  }
+
+  // Give back the memory for what arrives until more does.
+  def rest(): Unit = if(this.state[0] == this.state[1]) netFreeBuffer(this)
+
+  // Whether more than what is held here arrives within `millis`, be it the end.
+  def hasMore(millis: Int = 0): Boolean = {
+    netCheckOpen(this)
+    netArrives(this, if(millis < 0) 0 else millis)
+  }
+
   def write(text: String): Unit = netWrite(this, text)
   def writeBytes(bytes: Array<Byte>): Unit = netWrite(this, rawText(bytes))
 
@@ -455,23 +696,173 @@ extension (this: Connection) {
   // Give up reading and writing after `millis` without progress; 0 is never.
   def timeout(millis: Int): Unit = {
     netCheckOpen(this)
-    netSystemTimeout(this.handle, millis)
+    if(millis != this.state[4]) {
+      netSystemTimeout(this.handle, millis)
+      this.state[4] = millis
+    }
   }
 
   // The same connection, read and written by `layer`, whose functions do so
   // by this one. Closing the new one closes both.
   def withLayer(passed: Array<String>, layer: Array<() => Unit>): #Connection =
-    #Connection(this.handle, netAllocate(netBufferBytes), Array#fromList([0, 0, 0]), passed, layer)
+    #Connection(this.handle, Array#new(1, 0L), Array#new(5, 0), passed, layer)
 
   def close(): Unit =
     if(this.state[2] == 0) {
       if(this.layer.size() > 0) this.layer[2]()
       this.state[2] = 1
-      netRelease(this.buffer, netBufferBytes)
+      netFreeBuffer(this)
       if(this.layer.size() > 0) this.layer[3]()
       else {
         __net("close", this.handle)
         ()
       }
     }
+}
+
+// ---------- UDP ---------------------------------------------------------------------
+
+// A socket that sends messages and receives them at `port`, or at a free one when it is
+// 0. Only programs on this machine reach it, and it reaches only those; with
+// `host = "0.0.0.0"`, or "::" for IPv6, any others too.
+def udpSocket(port: Int = 0, host: String = "127.0.0.1"): #UdpSocket = {
+  netCheckPort(port, 0)
+  val address = head(netAddresses(host))
+  val short = address.bytes.size() == 4
+  val handle = __net("socket", long(if(short) netFamily4 else netFamily6), long(netDatagram), 17L)
+  if(handle < 0L) netFail("cannot open a socket", handle)
+  val memory = netAllocate(64)
+  mutable result = __net("bind", handle, memory, long(netPokeAddress(memory, address, port)))
+  if(result >= 0L) {
+    __pokeWord(memory + 32L, 32L)
+    result = __net("name", handle, memory, memory + 32L)
+  }
+  val bound = netPeek16(memory + 2L)
+  netRelease(memory, 64)
+  if(result < 0L) {
+    __net("close", handle)
+    netFail("cannot use port #{port} of #{host}", result)
+  }
+  #UdpSocket(handle, bound, Array#fromList([0, address.bytes.size()]))
+}
+
+private def netCheckUdp(socket: #UdpSocket): Unit = if(socket.state[0] == 1) __fail("the socket is closed")
+
+// The address of `host` that `socket` can send to.
+private def netUdpAddress(socket: #UdpSocket, host: String): #NetAddress = {
+  foreach(address in netAddresses(host)) {
+    if(address.bytes.size() == socket.state[1]) return address
+  }
+  __fail("`#{host}` has no address for IPv#{if(socket.state[1] == 4) 4 else 6}, which the socket is for")
+}
+
+private def netSendTo(socket: #UdpSocket, host: String, port: Int, text: String): Unit = {
+  netCheckUdp(socket)
+  netCheckPort(port, 1)
+  val address = netUdpAddress(socket, host)
+  val size = String#byteLength(text)
+  if(size > 65507) __fail("a message over UDP has at most 65507 bytes, not #{size}")
+  val place = netAllocate(32)
+  val length = netPokeAddress(place, address, port)
+  val memory = netBorrow()
+  __pokeText(memory, text, 0, size)
+  mutable result = -4L
+  while(result == -4L || result == 0L - long(netNobody)) {
+    result = __net("sendTo", socket.handle, memory, long(size), long(netSendFlags), place, long(length))
+  }
+  netReturn(memory)
+  netRelease(place, 32)
+  if(result < 0L) netFail("cannot send to #{host} at port #{port}", result)
+}
+
+// The next message, if it arrives within `millis`; less than 0 is without a limit.
+private def netReceiveFrom(socket: #UdpSocket, millis: Int): Option<#Datagram> = {
+  val end = Time#nowMillis() + long(millis)
+  // For what is waited for, the length of the address, and the address.
+  val place = netAllocate(128)
+  mutable received: Option<#Datagram> = None
+  mutable error = 0L
+  mutable waiting = true
+  while(waiting) {
+    // Not longer at once, so that a socket another thread closes is noticed on every system.
+    val left = if(millis < 0) 1000L else end - Time#nowMillis()
+    netTablePut(place, 0, socket.handle)
+    val ready = if(socket.state[0] == 1) 0L else netTableWait(place, 1, int(if(left > 1000L) 1000L else if(left < 0L) 0L else left))
+    if(socket.state[0] == 1) { waiting = false }
+    else if(ready > 0L) {
+      val memory = netBorrow()
+      __pokeWord(place + 64L, 32L)
+      val n = __net("receiveFrom", socket.handle, memory, long(netBufferBytes), netAtOnce, place + 80L, place + 64L)
+      if(n >= 0L) {
+        val bytes = netPeekBytes(place + (if(socket.state[1] == 4) 84L else 88L), socket.state[1])
+        received = Some(#Datagram(netShow(#NetAddress(bytes)), netPeek16(place + 82L), __bytesAt(memory, int(n))))
+        waiting = false
+      } else if(n != -4L && n != 0L - long(netAgain) && n != 0L - long(netNobody)) {
+        error = n
+        waiting = false
+      }
+      netReturn(memory)
+    } else if(ready < 0L && ready != -4L) {
+      error = ready
+      waiting = false
+    } else if(millis >= 0 && left <= 0L) { waiting = false }
+  }
+  netRelease(place, 128)
+  netCheckUdp(socket)
+  if(error < 0L) netFail("cannot receive messages", error)
+  received
+}
+
+private def netJoinGroup(socket: #UdpSocket, group: String): Unit = {
+  netCheckUdp(socket)
+  val address = netUdpAddress(socket, group)
+  val short = socket.state[1] == 4
+  // The group, and 0 for whichever network the system chooses.
+  val memory = netAllocate(32)
+  netPokeBytes(memory, address.bytes)
+  val result = __net("option", socket.handle, if(short) 0L else 41L, long(if(short) netJoin4 else netJoin6), memory, if(short) 8L else 20L)
+  netRelease(memory, 32)
+  if(result < 0L) netFail("cannot join the group #{group}", result)
+}
+
+extension (this: UdpSocket) {
+  // Send one message, of at most 65507 bytes. Nothing tells whether it arrives.
+  def send(host: String, port: Int, text: String): Unit = netSendTo(this, host, port, text)
+  def sendBytes(host: String, port: Int, bytes: Array<Byte>): Unit = netSendTo(this, host, port, rawText(bytes))
+
+  // Send `text` to where `message` came from.
+  def answer(message: #Datagram, text: String): Unit = netSendTo(this, message.host, message.port, text)
+
+  // Wait for the next message.
+  def receive(): #Datagram = netReceiveFrom(this, -1) match {
+    case Some(message) => message
+    case None => __fail("the socket is closed")
+  }
+
+  // The next message, or `None` if none arrives for `millis`.
+  def receiveWithin(millis: Int): Option<#Datagram> = netReceiveFrom(this, if(millis < 0) 0 else millis)
+
+  // Allow messages to everyone in a network, such as to 255.255.255.255.
+  def allowBroadcast(): Unit = {
+    netCheckUdp(this)
+    val result = netOption(this.handle, netSocketLevel, netBroadcast, 1L, 4)
+    if(result < 0L) netFail("cannot send to everyone", result)
+  }
+
+  // Receive what is sent to `group` too, an address such as 224.0.0.251.
+  def joinGroup(group: String): Unit = netJoinGroup(this, group)
+
+  // A `receive` that is waiting fails.
+  def close(): Unit =
+    if(this.state[0] == 0) {
+      this.state[0] = 1
+      __net("shutdown", this.handle, 2L)
+      __net("close", this.handle)
+      ()
+    }
+}
+
+extension (this: Datagram) {
+  // The message, if it is not text.
+  def bytes(): Array<Byte> = bytesOf(this.text)
 }

@@ -1,0 +1,82 @@
+import std.bytes
+import std.encoding.{fromBase64}
+import std.hash.{crc32}
+import std.image
+import std.result.{attempt}
+
+// std.image: files that other programs wrote, both formats and back, errors, changes.
+
+val interlaced = "iVBORw0KGgoAAAANSUhEUgAAABEAAAANCAIAAAG3HCLbAAACJElEQVR4nA3PIau1MBgA4Dfe5oWVk+SkcYpwogODUXDBKJYZtcnSomVoNMmiRRBWDIaTxgHLiXemGz9hP8Cf8N34xAcAQEB8QQugYqHaS70hgvsGJUSq3NQEQO8RjQUtN9pe9M+ujFwr3LS59+X+gQ/fBTxHyA5owKfPgmYjbQ46gK+yQjWjGg61gu+awg2jWw/3A4C/fXyP8LPAscDZiMsNNwduLzwA8KfP44hnBS8Fb0bebnw4+HTxFcBkvikj0xSmFWYYzbSZ9TDvy/yAB18B3FJ41BB2kMyQ71CdfzsP3wL8SHFY46TD+YyrHYsT9+DRR0DDlCY1zTtazVTstD+pAo+HAU9Snte86riYeb9zdfIFPJUEKk9VVSvRqX5WalfLqV7gmTwwVWpEbfrOqNksu3md5gOeqwInUtfXTnVumd1rd5/T/QKgLw99++gWoHuEHil6FiisUSxQ0qFsRPmMyg1VO2oOJE7UXqgHIDeP3H3yCMgzImFK4oIkNckEyTtSjqSaSbMRsZP2IP1JhosoAPbw2NNnYcDiiCUpywqW16wUrOpYMzIxs3Zj/c6Gg6mTTRdbAGToydiXSSCzSOapLAtZ1bIRUnSyHWU/y2GTapfTIZdTrpd8AejE05mv80CXka5S3RRa1LoVuu/0MGo162nTy67XQ79O/b70B8Dmni19WwW2iaxIbVvYvraDsKqz02iX2a6bfe32fdjPaX8u+/sfbJEqwm+l06gAAAAASUVORK5CYII="
+val inRounds = "/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wgARCAANABEDASIAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAABAUA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAgMF/9oADAMBAAIQAxAAAAGU1zSJmt6mj//EABkQAAMBAQEAAAAAAAAAAAAAAAABAgMSE//aAAgBAQABBQKcicjyJhEwjhH/xAAXEQADAQAAAAAAAAAAAAAAAAAAAQQU/9oACAEDAQE/AZqmamf/xAAWEQEBAQAAAAAAAAAAAAAAAAAAAhL/2gAIAQIBAT8Bmmn/xAAUEAEAAAAAAAAAAAAAAAAAAAAg/9oACAEBAAY/Al//xAAXEAADAQAAAAAAAAAAAAAAAAAAIGFx/9oACAEBAAE/IZkzKSH/2gAMAwEAAgADAAAAEPgP/8QAFREBAQAAAAAAAAAAAAAAAAAAECH/2gAIAQMBAT8QgD//xAAUEQEAAAAAAAAAAAAAAAAAAAAQ/9oACAECAQE/EB//xAAXEAADAQAAAAAAAAAAAAAAAAAAECEx/9oACAEBAAE/EMhkhOTr/9k="
+val inks = "/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwANCQoLCggNCwoLDg4NDxMgFRMSEhMnHB4XIC4pMTAuKS0sMzpKPjM2RjcsLUBXQUZMTlJTUjI+WmFaUGBKUVJP/8AAFAgADQARBEMRAE0RAFkRAEsRAP/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/aAA4EQwBNAFkASwAAPwDkdB/hrmf+Ec/2P0rk9PsOnFenV6ToP8NH/COf7H6V0+n2HTiiuqo/4Rz/AGP0rW+we1FeGaD/AA16r/ZVv6fpWLp9snFFek6D/DR/ZVv6fpXUafbJxRXVUf2Vb+n6VrfZkor/2Q=="
+
+def show(name: String, image: #Image): Unit = println("#{name}: #{image.width}x#{image.height} #{crc32(image.pixels)}")
+
+show("interlaced", decodeImage(fromBase64(interlaced)))
+println(imageSize(fromBase64(inRounds)))
+show("in rounds, turned", decodeImage(fromBase64(inRounds)))
+show("inks", decodeImage(fromBase64(inks)))
+
+// Every kind of PNG comes back as it was.
+def picture(width: Int, height: Int, f: (Int, Int) => #Pixel): #Image = {
+  val image = newImage(width, height)
+  mutable y = 0
+  while(y < height) {
+    mutable x = 0
+    while(x < width) {
+      image.put(x, y, f(x, y))
+      x += 1
+    }
+    y += 1
+  }
+  image
+}
+val color = picture(23, 17, (x, y) => #Pixel(x * 11, y * 15, (x * y) % 256, 255))
+val glass = picture(23, 17, (x, y) => #Pixel(x * 11, y * 15, (x * y) % 256, x * y % 256))
+val grays = picture(23, 17, (x, y) => #Pixel(x * y % 256, x * y % 256, x * y % 256, 255))
+val softGrays = picture(23, 17, (x, y) => #Pixel(x * y % 256, x * y % 256, x * y % 256, 255 - y))
+val few = picture(23, 17, (x, y) => #Pixel(x % 3 * 100, 0, y % 2 * 50, if(x == y) 0 else 255))
+val two = picture(23, 17, (x, y) => #Pixel(if(x > y) 200 else 0, 0, 0, 255))
+foreach(image in [color, glass, grays, softGrays, few, two]) {
+  val bytes = encodePng(image)
+  println("#{imageFormat(bytes)} #{int(bytes[24])} #{int(bytes[25])} #{decodeImage(bytes).pixels == image.pixels}")
+}
+
+// JPEG keeps nearly all of it.
+def difference(a: #Image, b: #Image): Int = {
+  mutable most = 0
+  mutable i = 0
+  while(i < a.pixels.size()) {
+    val d = int(a.pixels[i]) - int(b.pixels[i])
+    if(abs(d) > most) most = abs(d)
+    i += 1
+  }
+  most
+}
+val smooth = picture(45, 30, (x, y) => #Pixel(x * 5, y * 8, 100 + x, 255))
+foreach(quality in [100, 90, 85]) println(difference(smooth, decodeImage(encodeJpeg(smooth, quality))) < 16)
+println(encodeJpeg(smooth, 20).size() < encodeJpeg(smooth, 90).size())
+println(difference(grays.gray(), decodeImage(encodeJpeg(grays, 100))) < 4)
+
+// Changes.
+show("smaller", smooth.resize(10, 7))
+show("larger", few.resize(40, 40))
+show("fit", smooth.fit(20, 20))
+show("crop", smooth.crop(5, 6, 10, 11))
+println(smooth.turn(90).turn(270).pixels == smooth.pixels && smooth.turn(180).pixels == smooth.mirror().flip().pixels)
+println(smooth.turn(90).at(0, 0) == smooth.at(0, 29))
+val below = newImage(4, 4, #Pixel(0, 0, 255, 255))
+below.draw(newImage(3, 3, #Pixel(255, 0, 0, 128)), 2, -1)
+println([below.at(1, 0), below.at(2, 1), below.at(2, 2)])
+
+// What is not right.
+println(attempt(() => decodeImage(fromBase64("AAAA")).width))
+println(attempt(() => decodeImage(encodePng(color), most = 100).width))
+val cut = encodeJpeg(smooth)
+println(attempt(() => decodeImage(cut.slice(0, cut.size() / 2)).width))
+val spoiled = encodePng(color)
+spoiled[60] = uint8(int(spoiled[60]) ^ 1)
+println(attempt(() => decodeImage(spoiled).width))
+println(attempt(() => { writeImage("a.gif", color); 0 }))
+println(attempt(() => color.at(23, 0).red))
+println(attempt(() => color.crop(20, 0, 10, 1).width))

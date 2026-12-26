@@ -277,6 +277,15 @@ impl TypeChecker {
         }
     }
 
+    /// The same for a place that is read, which is noted for the lowering.
+    pub(super) fn present_here(&mut self, expr: &Expr, ty: Type) -> Type {
+        let present = self.present_type(expr, ty.clone());
+        if present != ty {
+            self.numeric.mark_present(expr);
+        }
+        present
+    }
+
     /// The type of what is one of two values, like the branches of an `if`.
     pub(super) fn join(&mut self, left: Type, right: Type, span: Span) -> Result<Type, Diagnostic> {
         let (left, right) = (self.resolve(&left), self.resolve(&right));

@@ -1,0 +1,895 @@
+module std.mysql
+
+import std.bytes.{addAll, bytesOf, firstInvalid, rawText}
+import std.concurrent
+import std.crypto.{rsaEncrypt}
+import std.decimal.{decimal}
+import std.hash.{sha1, sha256}
+import std.json.{Json, JsonForm, JNull, JStr, fromRows}
+import std.net.{connect, netTextOf}
+import std.result.{attempt}
+import std.time.{parseIso}
+import std.tls.{secure}
+import std.url.{decodePart, parseUrl}
+import std.x509.{derExpect, derInside, pemBlocks}
+
+// MySQL and MariaDB, spoken to over the network in their own protocol. No library has to
+// be installed.
+//
+//   val db = connectMysql("mysql://user:password@localhost/shop")
+//   foreach(row in db.query("select id, name from customers where city = ?", ["Kyoto"])) {
+//     println("#{row.long("id")} #{row.text("name")}")
+//   }
+//
+// Values travel apart from the statement, never inside it, so that no value can become a
+// part of the statement.
+
+// A statement that the server keeps ready.
+record MysqlStatement { id: Long; places: Int }
+
+// `state` holds, in this order: 1 while something is going on, 1 once the connection is
+// closed, 1 while a transaction is open, and the number of the next packet. `numbers`
+// holds the id of the last row that got one, and the number of the last error.
+record MysqlConnection { net: #Connection; state: Array<Int>; numbers: Array<Long>; ready: Array<Map<String, #MysqlStatement>>; lock: #Lock }
+
+// One line of a result. `names` is shared by all of them.
+record MysqlRow { names: Array<String>; values: Array<String?> }
+
+// `idle` holds what nobody uses: a connection, or `None` for one that has yet to be made.
+record MysqlPool { make: Array<() => #MysqlConnection>; idle: Channel<Option<#MysqlConnection>>; size: Int }
+
+record MysqlAddress { user: String; password: String; host: String; port: Int; database: String; secure: Boolean; roots: String; timeout: Int }
+
+// A column of a result: `kind` is the type on the wire, `digits` those behind the point.
+record MysqlColumn { name: String; kind: Int; unsigned: Boolean; digits: Int }
+
+// The end of a result: how many rows changed, the last id, and what the server says about
+// the connection.
+record MysqlEnd { changed: Long; id: Long; status: Int }
+
+// A packet holds less than this; what is longer goes on in the next one.
+private val mysqlPacket: Int = 16777215
+// Statements that are kept ready for each connection.
+private val mysqlKept: Int = 100
+
+private def mysqlFail(what: String): 'a = __fail("MySQL: " + what)
+private def mysqlSenseless(): 'a = mysqlFail("the server sent something that makes no sense")
+
+// ---------- addresses ----------------------------------------------------------
+
+private def mysqlIsHere(host: String): Boolean =
+  host == "localhost" || host == "::1" || startsWith(host, "127.") && String#isInt(replaceAll(host, ".", ""))
+
+// The messages leave the address out, since it holds the password.
+private def mysqlAddress(url: String): #MysqlAddress = {
+  val to = attempt(() => parseUrl(url)) match {
+    case Ok(to) => to
+    case Err(_) => mysqlFail("this is not an address such as mysql://user:password@host/database")
+  }
+  if(to.scheme != "mysql" && to.scheme != "mariadb") mysqlFail("an address starts with mysql://")
+  if(to.host == "") mysqlFail("the address has no host")
+  val colon = String#byteIndexOf(to.user, ":")
+  val user = if(colon < 0) to.user else String#byteSlice(to.user, 0, colon)
+  if(user == "") mysqlFail("the address has no user, as in mysql://user:password@host/database")
+  val password = if(colon < 0) "" else String#byteSlice(to.user, colon + 1, String#byteLength(to.user))
+  val database = if(startsWith(to.path, "/")) String#byteSlice(to.path, 1, String#byteLength(to.path)) else ""
+  // What passes no network needs no encryption.
+  mutable encrypted = !mysqlIsHere(to.host)
+  mutable roots = ""
+  mutable timeout = 30
+  foreach((name, value) in to.parameters()) {
+    if(name == "ssl-mode") {
+      encrypted = toLowerCase(value) match {
+        case "disabled" => false
+        case "required" | "verify_ca" | "verify_identity" => true
+        case _ => mysqlFail("ssl-mode is disabled or verify_identity, not #{value}")
+      }
+    } else if(name == "ssl-ca") { roots = FileInput#all(value) }
+    else if(name == "connect-timeout") {
+      if(!String#isInt(value)) mysqlFail("connect-timeout is a number of seconds")
+      timeout = String#parseInt(value)
+    } else mysqlFail("the address has the setting #{name}, which is not known; there are ssl-mode, ssl-ca and connect-timeout")
+  }
+  #MysqlAddress(decodePart(user), decodePart(password), to.host, if(to.port > 0) to.port else 3306, decodePart(database), encrypted, roots, timeout)
+}
+
+// ---------- packets ------------------------------------------------------------
+
+// `count` bytes of a number, the lowest first.
+private def mysqlInt(n: Long, count: Int): String = __stringOfBytes(n, count)
+
+private val mysqlZero: String = __stringOfBytes(0L, 1)
+
+// A text or a number of bytes with its length in front.
+private def mysqlSized(text: String): String = {
+  val size = String#byteLength(text)
+  val front =
+    if(size < 251) mysqlInt(long(size), 1)
+    else if(size < 65536) mysqlInt(252L, 1) + mysqlInt(long(size), 2)
+    else if(size < 16777216) mysqlInt(253L, 1) + mysqlInt(long(size), 3)
+    else mysqlInt(254L, 1) + mysqlInt(long(size), 8)
+  front + text
+}
+
+private def mysqlText(text: String): String = {
+  if(String#byteIndexOf(text, mysqlZero) >= 0) mysqlFail("a name or a password holds a zero byte")
+  text + mysqlZero
+}
+
+private def mysqlWrite(net: #Connection, state: Array<Int>, body: String): Unit = {
+  val size = String#byteLength(body)
+  mutable from = 0
+  mutable go = true
+  while(go) {
+    val part = if(size - from < mysqlPacket) size - from else mysqlPacket
+    val head = mysqlInt(long(part), 3) + mysqlInt(long(state[3]), 1)
+    net.write(if(part == size) head + body else head + mysqlSlice(body, from, from + part))
+    state[3] = (state[3] + 1) % 256
+    from += part
+    // One that is full is followed by another, if only an empty one.
+    go = part == mysqlPacket
+  }
+}
+
+private def mysqlRead(net: #Connection, state: Array<Int>): String = {
+  val parts: Array<String> = Array#empty()
+  mutable go = true
+  while(go) {
+    val head = net.readText(4)
+    if(String#byteLength(head) < 4) mysqlFail("the server closed the connection")
+    val size = String#byteAt(head, 0) + 256 * String#byteAt(head, 1) + 65536 * String#byteAt(head, 2)
+    if(String#byteAt(head, 3) != state[3]) mysqlSenseless()
+    state[3] = (state[3] + 1) % 256
+    val body = if(size == 0) "" else net.readText(size)
+    if(String#byteLength(body) < size) mysqlFail("the server closed the connection")
+    parts.push(body)
+    go = size == mysqlPacket
+  }
+  if(parts.size() == 1) parts[0] else join(parts.toList(), "")
+}
+
+// The bytes from `from` up to `to`, whatever they are: `String#byteSlice` takes whole
+// characters only.
+private def mysqlSlice(text: String, from: Int, to: Int): String = {
+  def inside(at: Int): Boolean = at < String#byteLength(text) && (String#byteAt(text, at) & 192) == 128
+  if(inside(from) || inside(to)) netTextOf(text, from, to) else String#byteSlice(text, from, to)
+}
+
+// Reads the parts of `body` from `at[0]` on.
+record MysqlReader { body: String; at: Array<Int> }
+
+private def mysqlReader(body: String): #MysqlReader = #MysqlReader(body, Array#fromList([0]))
+private def mysqlLeft(r: #MysqlReader): Int = String#byteLength(r.body) - r.at[0]
+
+private def mysqlByte(r: #MysqlReader): Int = {
+  if(mysqlLeft(r) < 1) mysqlSenseless()
+  val byte = String#byteAt(r.body, r.at[0])
+  r.at[0] = r.at[0] + 1
+  byte
+}
+
+// A number of up to seven bytes, or one of eight with its sign.
+private def mysqlNumber(r: #MysqlReader, count: Int): Long = {
+  mutable value = 0L
+  mutable i = 0
+  while(i < count) {
+    val byte = long(mysqlByte(r))
+    value += (if(i == 7 && byte > 127L) byte - 256L else byte) << (8 * i)
+    i += 1
+  }
+  value
+}
+
+private def mysqlTake(r: #MysqlReader, count: Int): String = {
+  if(count < 0 || mysqlLeft(r) < count) mysqlSenseless()
+  val from = r.at[0]
+  r.at[0] = from + count
+  mysqlSlice(r.body, from, from + count)
+}
+
+// A number that says itself how long it is; -1 stands for null.
+private def mysqlSize(r: #MysqlReader): Long = {
+  val first = mysqlByte(r)
+  if(first < 251) long(first)
+  else if(first == 251) -1L
+  else if(first == 252) mysqlNumber(r, 2)
+  else if(first == 253) mysqlNumber(r, 3)
+  else if(first == 254) mysqlNumber(r, 8)
+  else mysqlSenseless()
+}
+
+private def mysqlValue(r: #MysqlReader): String? = {
+  val size = mysqlSize(r)
+  if(size == -1L) null
+  else {
+    if(size < 0L || size > long(mysqlLeft(r))) mysqlSenseless()
+    mysqlTake(r, int(size))
+  }
+}
+
+private def mysqlName(r: #MysqlReader): String = {
+  val name = mysqlValue(r)
+  if(name == null) mysqlSenseless() else name
+}
+
+// The text up to the next zero byte, or to the end.
+private def mysqlUntilZero(r: #MysqlReader): String = {
+  mutable end = r.at[0]
+  while(end < String#byteLength(r.body) && String#byteAt(r.body, end) != 0) { end += 1 }
+  val text = mysqlTake(r, end - r.at[0])
+  if(mysqlLeft(r) > 0) mysqlByte(r)
+  text
+}
+
+private def mysqlFirst(body: String): Int = if(body == "") mysqlSenseless() else String#byteAt(body, 0)
+
+// The number of an error, and what is wrong.
+private def mysqlError(body: String): (Long, String) = {
+  val r = mysqlReader(body)
+  mysqlByte(r)
+  val number = mysqlNumber(r, 2)
+  val hasState = mysqlLeft(r) > 5 && String#byteAt(body, 3) == 35
+  val state = if(hasState) String#byteSlice(mysqlTake(r, 6), 1, 6) else ""
+  (number, mysqlTake(r, mysqlLeft(r)) + " (error #{number}#{if(state == "") "" else ", SQLSTATE " + state})")
+}
+
+private def mysqlRefused(body: String): 'a = {
+  val (_, message) = mysqlError(body)
+  mysqlFail(message)
+}
+
+// ---------- signing in ---------------------------------------------------------
+
+private def mysqlMixed(a: Array<Byte>, b: Array<Byte>): Array<Byte> = {
+  val mixed: Array<Byte> = Array#empty()
+  mutable i = 0
+  while(i < a.size()) {
+    mixed.push(uint8(int(a[i]) ^ int(b[i % b.size()])))
+    i += 1
+  }
+  mixed
+}
+
+private def mysqlBoth(a: Array<Byte>, b: Array<Byte>): Array<Byte> = {
+  val both: Array<Byte> = Array#empty()
+  addAll(both, a)
+  addAll(both, b)
+  both
+}
+
+// What shows that the password is known, without saying it, for each way of signing in
+// whose first answer does that.
+private def mysqlProof(plugin: String, password: String, nonce: Array<Byte>): String = {
+  val key = bytesOf(password)
+  if(password == "") ""
+  else if(plugin == "mysql_native_password") {
+    val once = sha1(key)
+    rawText(mysqlMixed(once, sha1(mysqlBoth(nonce, sha1(once)))))
+  } else {
+    val once = sha256(key)
+    rawText(mysqlMixed(once, sha256(mysqlBoth(sha256(once), nonce))))
+  }
+}
+
+// The first answer to a server that asks for `plugin`.
+private def mysqlAnswer(plugin: String, password: String, nonce: Array<Byte>, encrypted: Boolean): String =
+  if(plugin == "mysql_native_password" || plugin == "caching_sha2_password") mysqlProof(plugin, password, nonce)
+  else if(plugin == "sha256_password") (if(password == "") mysqlZero else if(encrypted) mysqlText(password) else mysqlInt(1L, 1))
+  else if(plugin == "mysql_clear_password") {
+    if(!encrypted) mysqlFail("the server asks for the password in plain text, which only an encrypted connection may carry")
+    mysqlText(password)
+  } else mysqlFail("the server signs this user in by #{plugin}, which is not supported")
+
+// The password for the key that the server has sent, so that only the server reads it.
+private def mysqlSealed(pem: String, password: String, nonce: Array<Byte>): String = {
+  val blocks = pemBlocks(pem, "PUBLIC KEY")
+  if(blocks.size() == 0) mysqlSenseless()
+  val der = blocks[0]
+  val parts = derInside(der, derExpect(der, 0, der.size(), 48))
+  // A BIT STRING begins with how many bits are left over.
+  val numbers = derInside(der, derExpect(der, parts[1].from + 1, parts[1].to, 48))
+  def bytes(at: Int): Array<Byte> = bytesOf(mysqlSlice(rawText(der), numbers[at].from, numbers[at].to))
+  rawText(rsaEncrypt(bytes(0), bytes(1), mysqlMixed(bytesOf(mysqlText(password)), nonce)))
+}
+
+private def mysqlSignIn(net: #Connection, state: Array<Int>, to: #MysqlAddress, first: String, firstNonce: Array<Byte>): Unit = {
+  mutable plugin = first
+  mutable nonce = firstNonce
+  while(true) {
+    val body = mysqlRead(net, state)
+    val kind = mysqlFirst(body)
+    val r = mysqlReader(body)
+    mysqlByte(r)
+    if(kind == 0) return ()
+    else if(kind == 255) mysqlRefused(body)
+    else if(kind == 254) {
+      if(mysqlLeft(r) == 0) mysqlFail("the server signs in by the method of before 2005, which is not safe")
+      plugin = mysqlUntilZero(r)
+      nonce = mysqlNonce(mysqlTake(r, mysqlLeft(r)))
+      mysqlWrite(net, state, mysqlAnswer(plugin, to.password, nonce, to.secure))
+    } else if(kind == 1) {
+      val more = mysqlTake(r, mysqlLeft(r))
+      if(startsWith(more, "-----BEGIN")) mysqlWrite(net, state, mysqlSealed(more, to.password, nonce))
+      else if(plugin == "caching_sha2_password" && String#byteLength(more) == 1) {
+        // 3: the proof was enough. 4: the server has to see the password itself.
+        val asked = String#byteAt(more, 0)
+        if(asked == 4) mysqlWrite(net, state, if(to.secure) mysqlText(to.password) else mysqlInt(2L, 1))
+        else if(asked != 3) mysqlSenseless()
+      } else mysqlSenseless()
+    } else mysqlSenseless()
+  }
+}
+
+// A zero byte ends it.
+private def mysqlNonce(text: String): Array<Byte> = {
+  if(String#byteLength(text) < 20) mysqlSenseless()
+  bytesOf(mysqlSlice(text, 0, 20))
+}
+
+// From the greeting of the server on; the connection to go on with.
+private def mysqlGreet(plain: #Connection, state: Array<Int>, to: #MysqlAddress): #Connection = {
+  val body = mysqlRead(plain, state)
+  if(mysqlFirst(body) == 255) mysqlRefused(body)
+  if(mysqlFirst(body) != 10) mysqlFail("this is not a MySQL server, or one from before 1998")
+  val r = mysqlReader(body)
+  mysqlByte(r)
+  mysqlUntilZero(r)
+  mysqlNumber(r, 4)
+  val start = mysqlTake(r, 8)
+  mysqlByte(r)
+  val low = mysqlNumber(r, 2)
+  mysqlTake(r, 3)
+  val abilities = low + (mysqlNumber(r, 2) << 16)
+  val length = mysqlByte(r)
+  mysqlTake(r, 10)
+  // Names of ways to sign in, and answers of the protocol of 4.1.
+  if((abilities & 557568L) != 557568L) mysqlFail("the server is too old")
+  val nonce = mysqlNonce(start + mysqlTake(r, if(length < 21) 13 else length - 8))
+  val asked = mysqlUntilZero(r)
+  // Long passwords and flags, transactions, results of procedures, names of ways to sign in
+  // with answers of any length; a database.
+  val wanted = 3056133L + (if(to.database == "") 0L else 8L) + (if(to.secure) 2048L else 0L)
+  // The most that a packet of the server may hold, and utf8mb4.
+  val hello = mysqlInt(wanted, 4) + mysqlInt(1073741824L, 4) + mysqlInt(45L, 1) + mysqlZero.repeat(23)
+  val net = if(!to.secure) plain else {
+    if((abilities & 2048L) == 0L) mysqlFail("the server has no encryption; ssl-mode=disabled in the address goes without")
+    mysqlWrite(plain, state, hello)
+    // Bytes from before the encryption could come from anybody.
+    if(plain.holds()) mysqlFail("the server sent something before the encryption")
+    secure(plain, to.host, to.roots)
+  }
+  // Another way than these two is something the server asks for afterwards.
+  val plugin = if(asked == "mysql_native_password") asked else "caching_sha2_password"
+  mysqlWrite(net, state, hello + mysqlText(to.user) + mysqlSized(mysqlProof(plugin, to.password, nonce)) + (if(to.database == "") "" else mysqlText(to.database)) + mysqlText(plugin))
+  mysqlSignIn(net, state, to, plugin, nonce)
+  net
+}
+
+// After an error on the way nobody knows what the next byte means, so the connection
+// cannot be used again.
+private def mysqlBroken(net: #Connection, state: Array<Int>, f: () => 'a): 'a =
+  attempt(f) match {
+    case Ok(value) => value
+    case Err(message) => {
+      state[1] = 1
+      attempt(() => net.close())
+      __fail(message)
+    }
+  }
+
+// Connect to the server and the database that `url` names:
+// `mysql://user:password@host:port/database`. The connection is encrypted and the server's
+// certificate checked, unless the host is this machine or the address ends in
+// `?ssl-mode=disabled`. Times are in UTC.
+def connectMysql(url: String): #MysqlConnection = {
+  val to = mysqlAddress(url)
+  val plain = connect(to.host, to.port)
+  val state = Array#fromList([0, 0, 0, 0])
+  plain.timeout(to.timeout * 1000)
+  val net = mysqlBroken(plain, state, () => mysqlGreet(plain, state, to))
+  val db = #MysqlConnection(net, state, Array#fromList([0L, 0L]), Array#fromList([%[]]), lock())
+  mysqlRun(db, "set names utf8mb4, time_zone = '+00:00'", [], (_row) => ())
+  // A statement may take as long as it needs.
+  plain.timeout(0)
+  db
+}
+
+// ---------- values -------------------------------------------------------------
+
+private def mysqlPadded(n: Int, width: Int): String = toString(n).padStart(width, "0")
+
+// The digits of a second that a column has.
+private def mysqlFraction(micros: Int, digits: Int): String = {
+  val shown = if(digits <= 6) digits else if(micros == 0) 0 else 6
+  if(shown == 0) "" else "." + String#byteSlice(mysqlPadded(micros, 6), 0, shown)
+}
+
+// A point in time as the server writes it in text.
+private def mysqlDate(r: #MysqlReader, column: #MysqlColumn): String = {
+  val size = mysqlByte(r)
+  if(size != 0 && size != 4 && size != 7 && size != 11) mysqlSenseless()
+  val year = if(size == 0) 0 else int(mysqlNumber(r, 2))
+  val month = if(size == 0) 0 else mysqlByte(r)
+  val day = if(size == 0) 0 else mysqlByte(r)
+  val date = "#{mysqlPadded(year, 4)}-#{mysqlPadded(month, 2)}-#{mysqlPadded(day, 2)}"
+  // DATE
+  if(column.kind == 10) return date
+  val hour = if(size < 7) 0 else mysqlByte(r)
+  val minute = if(size < 7) 0 else mysqlByte(r)
+  val second = if(size < 7) 0 else mysqlByte(r)
+  val micros = if(size < 11) 0 else int(mysqlNumber(r, 4))
+  "#{date} #{mysqlPadded(hour, 2)}:#{mysqlPadded(minute, 2)}:#{mysqlPadded(second, 2)}#{mysqlFraction(micros, column.digits)}"
+}
+
+// A length of time, or a time of day.
+private def mysqlTime(r: #MysqlReader, column: #MysqlColumn): String = {
+  val size = mysqlByte(r)
+  if(size != 0 && size != 8 && size != 12) mysqlSenseless()
+  val sign = if(size == 0 || mysqlByte(r) == 0) "" else "-"
+  val days = if(size == 0) 0 else int(mysqlNumber(r, 4))
+  val hour = (if(size == 0) 0 else mysqlByte(r)) + 24 * days
+  val minute = if(size == 0) 0 else mysqlByte(r)
+  val second = if(size == 0) 0 else mysqlByte(r)
+  val micros = if(size < 12) 0 else int(mysqlNumber(r, 4))
+  "#{sign}#{mysqlPadded(hour, 2)}:#{mysqlPadded(minute, 2)}:#{mysqlPadded(second, 2)}#{mysqlFraction(micros, column.digits)}"
+}
+
+// The number whose bits these are, `fraction` of which stand behind the point.
+private def mysqlDouble(bits: Long, fraction: Int, most: Int): Double = {
+  val one = 1L << fraction
+  val exponent = int((bits >> fraction) & long(2 * most + 1))
+  val rest = bits & (one - 1L)
+  mutable value = double(if(exponent == 0) rest else rest + one)
+  mutable power = (if(exponent == 0) 1 else exponent) - most - fraction
+  while(power >= 32) {
+    value *= 4294967296.0
+    power -= 32
+  }
+  while(power <= -32) {
+    value /= 4294967296.0
+    power += 32
+  }
+  while(power > 0) {
+    value *= 2.0
+    power -= 1
+  }
+  while(power < 0) {
+    value /= 2.0
+    power += 1
+  }
+  value
+}
+
+// A value of a statement with values, as the text that one without them would have.
+private def mysqlBinary(r: #MysqlReader, column: #MysqlColumn): String? = {
+  val kind = column.kind
+  // TINY, SHORT and YEAR, LONG and INT24, LONGLONG
+  val bytes = if(kind == 1) 1 else if(kind == 2 || kind == 13) 2 else if(kind == 3 || kind == 9) 4 else if(kind == 8) 8 else 0
+  if(bytes == 8 && column.unsigned) {
+    val low = mysqlNumber(r, 4)
+    toString(uint64(low) + uint64(mysqlNumber(r, 4)) * 4294967296UL)
+  } else if(bytes == 8) toString(mysqlNumber(r, 8))
+  else if(bytes > 0) {
+    val value = mysqlNumber(r, bytes)
+    val half = 1L << (8 * bytes - 1)
+    toString(if(!column.unsigned && kind != 13 && value >= half) value - 2L * half else value)
+  } else if(kind == 4) {
+    val bits = mysqlNumber(r, 4)
+    val value = float(mysqlDouble(bits & 2147483647L, 23, 127))
+    toString(if(bits > 2147483647L) 0.0F - value else value)
+  } else if(kind == 5) {
+    val bits = mysqlNumber(r, 8)
+    val value = mysqlDouble(bits & 9223372036854775807L, 52, 1023)
+    toString(if(bits < 0L) 0.0 - value else value)
+  } else if(kind == 7 || kind == 10 || kind == 12) mysqlDate(r, column)
+  else if(kind == 11) mysqlTime(r, column)
+  else mysqlValue(r)
+}
+
+// ---------- statements ---------------------------------------------------------
+
+// Do `f` while nobody else uses the connection. A second user is an error rather than
+// somebody who waits: inside `each`, that would be forever.
+private def mysqlUse(db: #MysqlConnection, f: () => 'a): 'a = {
+  val problem = db.lock.hold(() => {
+    if(db.state[1] == 1) "the connection is closed"
+    else if(db.state[0] == 1) "the connection is in use; another thread, or a statement inside `each`, needs one of its own"
+    else {
+      db.state[0] = 1
+      ""
+    }
+  })
+  if(problem != "") mysqlFail(problem)
+  val result = attempt(f)
+  db.state[0] = 0
+  result match {
+    case Ok(value) => value
+    case Err(message) => __fail(message)
+  }
+}
+
+// Send a command and read the first packet of the answer.
+private def mysqlAsk(db: #MysqlConnection, command: Int, body: String): String = mysqlBroken(db.net, db.state, () => {
+  db.state[3] = 0
+  mysqlWrite(db.net, db.state, mysqlInt(long(command), 1) + body)
+  mysqlRead(db.net, db.state)
+})
+
+private def mysqlNext(db: #MysqlConnection): String = mysqlBroken(db.net, db.state, () => mysqlRead(db.net, db.state))
+
+// What an error of the server says, which is noted.
+private def mysqlProblem(db: #MysqlConnection, body: String): String = {
+  val (number, message) = mysqlBroken(db.net, db.state, () => mysqlError(body))
+  db.numbers[1] = number
+  // After a deadlock the server has ended the transaction.
+  if(number == 1213L) { db.state[2] = 0 }
+  "MySQL: " + message
+}
+
+private def mysqlIsEnd(body: String): Boolean = body != "" && String#byteAt(body, 0) == 254 && String#byteLength(body) < 9
+
+private def mysqlNote(db: #MysqlConnection, status: Int): Int = {
+  db.state[2] = status & 1
+  status
+}
+
+// `count` descriptions, and the packet behind them.
+private def mysqlColumns(db: #MysqlConnection, count: Int): Array<#MysqlColumn> = mysqlBroken(db.net, db.state, () => {
+  val columns: Array<#MysqlColumn> = Array#empty()
+  while(columns.size() < count) {
+    val r = mysqlReader(mysqlRead(db.net, db.state))
+    // Where it comes from: catalog, schema, table and its real name.
+    foreach(_part in [1, 2, 3, 4]) mysqlName(r)
+    val name = mysqlName(r)
+    mysqlName(r)
+    mysqlSize(r)
+    mysqlNumber(r, 6)
+    val kind = mysqlByte(r)
+    val flags = mysqlNumber(r, 2)
+    columns.push(#MysqlColumn(name, kind, (flags & 32L) != 0L, mysqlByte(r)))
+  }
+  if(!mysqlIsEnd(mysqlRead(db.net, db.state))) mysqlSenseless()
+  columns
+})
+
+private def mysqlRow(body: String, columns: Array<#MysqlColumn>, names: Array<String>, binary: Boolean): #MysqlRow = {
+  val count = columns.size()
+  val values: Array<String?> = Array#new(count, null)
+  val r = mysqlReader(body)
+  // Which ones are null stands in front, from the third bit on.
+  val nulls = if(binary) 1 + (count + 9) / 8 else 0
+  mysqlTake(r, nulls)
+  mutable i = 0
+  while(i < count) {
+    if(!binary) { values[i] = mysqlValue(r) }
+    else if(((String#byteAt(body, 1 + (i + 2) / 8) >> ((i + 2) % 8)) & 1) == 0) { values[i] = mysqlBinary(r, columns[i]) }
+    i += 1
+  }
+  #MysqlRow(names, values)
+}
+
+private def mysqlDone(body: String): #MysqlEnd = {
+  val r = mysqlReader(body)
+  mysqlByte(r)
+  val changed = mysqlSize(r)
+  val id = mysqlSize(r)
+  #MysqlEnd(changed, id, int(mysqlNumber(r, 2)))
+}
+
+// Give each row of the answer that begins with `first` to `f`, and tell how many rows
+// changed.
+private def mysqlResults(db: #MysqlConnection, first: String, binary: Boolean, f: (#MysqlRow) => Unit): Long = {
+  mutable body = first
+  mutable problem = ""
+  mutable changed = 0L
+  mutable go = true
+  // To the end in any case, so that the next statement starts afresh. A procedure can
+  // have several results.
+  while(go) {
+    val kind = mysqlBroken(db.net, db.state, () => mysqlFirst(body))
+    mutable status = 0
+    if(kind == 255) {
+      val message = mysqlProblem(db, body)
+      if(problem == "") { problem = message }
+    } else if(kind == 0) {
+      val end = mysqlBroken(db.net, db.state, () => mysqlDone(body))
+      changed += end.changed
+      if(end.id != 0L) { db.numbers[0] = end.id }
+      status = mysqlNote(db, end.status)
+    } else if(kind == 251) {
+      // The server asks for a file of this machine. It gets nothing.
+      mysqlBroken(db.net, db.state, () => mysqlWrite(db.net, db.state, ""))
+      if(problem == "") { problem = "MySQL: `load data local` is not supported" }
+      // An answer follows.
+      status = 8
+    } else {
+      val columns = mysqlColumns(db, int(mysqlBroken(db.net, db.state, () => mysqlSize(mysqlReader(body)))))
+      val names: Array<String> = Array#empty()
+      foreach(column in columns) names.push(column.name)
+      mutable more = true
+      while(more) {
+        val line = mysqlNext(db)
+        if(mysqlIsEnd(line)) {
+          status = mysqlNote(db, mysqlBroken(db.net, db.state, () => {
+            val r = mysqlReader(line)
+            mysqlTake(r, 3)
+            int(mysqlNumber(r, 2))
+          }))
+          more = false
+        } else if(line != "" && String#byteAt(line, 0) == 255) {
+          val message = mysqlProblem(db, line)
+          if(problem == "") { problem = message }
+          more = false
+        } else if(problem == "") {
+          val row = mysqlBroken(db.net, db.state, () => mysqlRow(line, columns, names, binary))
+          attempt(() => f(row)) match {
+            case Ok(_) => ()
+            case Err(message) => { problem = message }
+          }
+        }
+      }
+    }
+    // More results follow.
+    go = (status & 8) != 0
+    if(go) { body = mysqlNext(db) }
+  }
+  if(problem != "") __fail(problem)
+  changed
+}
+
+// Have the server keep `sql` ready.
+private def mysqlPrepare(db: #MysqlConnection, sql: String): #MysqlStatement = {
+  val known = db.ready[0].get(sql)
+  if(known != null) return known
+  if(db.ready[0].size() >= mysqlKept) {
+    // Closing a statement has no answer.
+    foreach((_text, old) in db.ready[0]) mysqlBroken(db.net, db.state, () => {
+      db.state[3] = 0
+      mysqlWrite(db.net, db.state, mysqlInt(25L, 1) + mysqlInt(old.id, 4))
+    })
+    db.ready[0] = %[]
+  }
+  val body = mysqlAsk(db, 22, sql)
+  if(mysqlBroken(db.net, db.state, () => mysqlFirst(body)) == 255) __fail(mysqlProblem(db, body))
+  val r = mysqlReader(body)
+  val (id, columns, places) = mysqlBroken(db.net, db.state, () => {
+    if(mysqlByte(r) != 0) mysqlSenseless()
+    val id = mysqlNumber(r, 4)
+    val columns = int(mysqlNumber(r, 2))
+    (id, columns, int(mysqlNumber(r, 2)))
+  })
+  if(places > 0) mysqlColumns(db, places)
+  if(columns > 0) mysqlColumns(db, columns)
+  val made = #MysqlStatement(id, places)
+  db.ready[0] = db.ready[0].put(sql, made)
+  made
+}
+
+private def mysqlExecuteBody(statement: #MysqlStatement, values: List<String?>): String = {
+  // No cursor, and once.
+  val parts: Array<String> = Array#fromList([mysqlInt(statement.id, 4) + mysqlZero + mysqlInt(1L, 4)])
+  val nulls: Array<Int> = Array#new((statement.places + 7) / 8, 0)
+  val kinds: Array<String> = Array#empty()
+  val texts: Array<String> = Array#empty()
+  mutable i = 0
+  foreach(value in values) {
+    if(value == null) {
+      nulls[i / 8] = nulls[i / 8] | (1 << (i % 8))
+      kinds.push(mysqlInt(6L, 2))
+    } else {
+      // Text, or bytes that are no text and must stay as they are.
+      kinds.push(mysqlInt(if(firstInvalid(bytesOf(value)) < 0) 253L else 252L, 2))
+      texts.push(mysqlSized(value))
+    }
+    i += 1
+  }
+  foreach(byte in nulls) parts.push(mysqlInt(long(byte), 1))
+  parts.push(mysqlInt(1L, 1))
+  addTexts(parts, kinds)
+  addTexts(parts, texts)
+  join(parts.toList(), "")
+}
+
+private def addTexts(parts: Array<String>, more: Array<String>): Unit = foreach(text in more) parts.push(text)
+
+// Send a statement and give each row to `f`. The answer is how many rows it changed.
+private def mysqlRun(db: #MysqlConnection, sql: String, values: List<String?>, f: (#MysqlRow) => Unit): Long = mysqlUse(db, () => {
+  db.numbers[1] = 0L
+  if(isEmpty(values)) mysqlResults(db, mysqlAsk(db, 3, sql), false, f)
+  else {
+    val statement = mysqlPrepare(db, sql)
+    if(statement.places != size(values)) mysqlFail("the statement has #{statement.places} places for values, and #{size(values)} are given")
+    mysqlResults(db, mysqlAsk(db, 23, mysqlExecuteBody(statement, values)), true, f)
+  }
+})
+
+private def mysqlTransaction(db: #MysqlConnection, f: () => 'a): 'a = {
+  if(db.state[2] == 1) mysqlFail("a transaction is open already")
+  def none(_row: #MysqlRow): Unit = ()
+  mysqlRun(db, "start transaction", [], none)
+  attempt(f) match {
+    case Ok(value) => {
+      if(db.state[1] == 0 && db.state[2] == 0) mysqlFail("the transaction was over before its end: a deadlock rolled it back, or a statement such as `create table` ended it")
+      mysqlRun(db, "commit", [], none)
+      value
+    }
+    case Err(message) => {
+      val number = db.numbers[1]
+      // Without a connection the server rolls back by itself.
+      if(db.state[1] == 0) attempt(() => mysqlRun(db, "rollback", [], none))
+      db.numbers[1] = number
+      __fail(message)
+    }
+  }
+}
+
+extension (this: MysqlConnection) {
+  // The rows that a statement answers with. The first `?` in it stands for the first of
+  // `values`, and so on; the server reads each as the type it needs.
+  def query(sql: String, values: List<String?> = []): List<#MysqlRow> = {
+    val rows: Array<#MysqlRow> = Array#empty()
+    mysqlRun(this, sql, values, (row) => rows.push(row))
+    rows.toList()
+  }
+
+  // Give the rows to `f` one after the other, without keeping them.
+  def each(sql: String, values: List<String?>, f: (#MysqlRow) => Unit): Unit = {
+    mysqlRun(this, sql, values, f)
+    ()
+  }
+
+  // Run a statement for what it does. The answer is how many rows it changed; one that
+  // had the new values already does not count.
+  def execute(sql: String, values: List<String?> = []): Long = mysqlRun(this, sql, values, (_row) => ())
+
+  // The value of `f()`, whose statements all count or, if it fails, none does.
+  def transaction(f) = mysqlTransaction(this, f)
+
+  // The `auto_increment` that the last row to get one has.
+  def lastId(): Long = this.numbers[0]
+
+  // The number of the error of the last statement, such as 1062 where a value was there
+  // already, or 0 if it did not fail.
+  def errorCode(): Int = int(this.numbers[1])
+
+  def isClosed(): Boolean = this.state[1] == 1
+
+  def close(): Unit =
+    if(this.state[1] == 0) {
+      this.state[1] = 1
+      this.state[3] = 0
+      attempt(() => mysqlWrite(this.net, this.state, mysqlInt(1L, 1)))
+      attempt(() => this.net.close())
+      ()
+    }
+}
+
+// ---------- rows ---------------------------------------------------------------
+
+private def mysqlColumn(row: #MysqlRow, name: String): Int = {
+  mutable i = 0
+  while(i < row.names.size()) {
+    if(row.names[i] == name) return i
+    i += 1
+  }
+  mysqlFail("the result has no column #{name}, only #{join(row.names.toList(), ", ")}")
+}
+
+private def mysqlPresent(row: #MysqlRow, name: String): String = {
+  val value = row.values[mysqlColumn(row, name)]
+  if(value == null) mysqlFail("the column #{name} is null") else value
+}
+
+extension (this: MysqlRow) {
+  // The names of the columns.
+  def columns(): List<String> = this.names.toList()
+
+  // The value in the column `name` as text, or null.
+  def get(name: String): String? = this.values[mysqlColumn(this, name)]
+  def isNull(name: String): Boolean = this.values[mysqlColumn(this, name)] == null
+
+  // The value as what it is. These fail for null.
+  def text(name: String): String = mysqlPresent(this, name)
+  def int(name: String): Int = String#parseInt(mysqlPresent(this, name))
+  def long(name: String): Long = String#parseLong(mysqlPresent(this, name))
+  def double(name: String): Double = String#parseDouble(mysqlPresent(this, name))
+  def decimal(name: String): #Decimal = decimal(mysqlPresent(this, name))
+  // For a `boolean`, which is a `tinyint` here, or a `bit`.
+  def boolean(name: String): Boolean = {
+    val text = mysqlPresent(this, name)
+    if(text == "1" || text == mysqlInt(1L, 1)) true
+    else if(text == "0" || text == mysqlZero) false
+    else mysqlFail("the column #{name} is not a boolean")
+  }
+  // Milliseconds since the epoch, for a `timestamp`, or a `datetime` or `date` in UTC.
+  def time(name: String): Long = {
+    val text = mysqlPresent(this, name)
+    if(startsWith(text, "0000")) mysqlFail("the column #{name} has the date 0000-00-00, which is none")
+    parseIso(text)
+  }
+  // For a `blob` or a `binary`.
+  def bytes(name: String): Array<Byte> = bytesOf(mysqlPresent(this, name))
+}
+
+// `bytes` as a value for a `blob` or a `binary`.
+def mysqlBytes(bytes: Array<Byte>): String = rawText(bytes)
+
+// ---------- pools --------------------------------------------------------------
+
+// Up to `size` connections for the threads of a program. Each is made when it is
+// needed for the first time.
+def mysqlPool(url: String, size: Int = 10): #MysqlPool = {
+  if(size < 1) mysqlFail("a pool has at least one connection")
+  // What is wrong with the address shows here.
+  mysqlAddress(url)
+  val idle: Channel<Option<#MysqlConnection>> = channel()
+  mutable i = 0
+  while(i < size) {
+    idle.send(None)
+    i += 1
+  }
+  #MysqlPool(Array#fromList([() => connectMysql(url)]), idle, size)
+}
+
+// Whether nothing came on an idle connection. A server that is going away says so
+// and closes it.
+private def mysqlIsAlive(db: #MysqlConnection): Boolean = db.state[1] == 0 && !db.net.ready(0)
+
+private def mysqlWith(pool: #MysqlPool, f: (#MysqlConnection) => 'a): 'a =
+  pool.idle.receive() match {
+    case None => mysqlFail("the pool is closed")
+    case Some(kept) => {
+      val made = attempt(() => kept match {
+        case Some(db) => if(mysqlIsAlive(db)) db else {
+          db.close()
+          pool.make[0]()
+        }
+        case None => pool.make[0]()
+      })
+      made match {
+        case Err(message) => {
+          attempt(() => pool.idle.send(None))
+          __fail(message)
+        }
+        case Ok(db) => {
+          val result = attempt(() => f(db))
+          // A transaction somebody left open must not reach the next user.
+          if(db.state[1] == 0 && db.state[2] == 1) db.close()
+          if(attempt(() => pool.idle.send(if(db.state[1] == 1) None else Some(db))).isErr()) db.close()
+          result match {
+            case Ok(value) => value
+            case Err(message) => __fail(message)
+          }
+        }
+      }
+    }
+  }
+
+extension (this: MysqlPool) {
+  // The value of `f(db)` for a connection that nobody else uses meanwhile. Waits
+  // while all are in use, so a `use` inside another can wait forever.
+  def use(f) = mysqlWith(this, f)
+
+  // Close the connections that nobody uses, and the others when they are given
+  // back.
+  def close(): Unit = {
+    this.idle.close()
+    mutable more = true
+    while(more) {
+      this.idle.receive() match {
+        case Some(Some(db)) => db.close()
+        case Some(None) => ()
+        case None => { more = false }
+      }
+    }
+  }
+}
+
+private def mysqlCell(value: String?): Json = if(value == null) JNull else JStr(value)
+
+// The records that the rows stand for, of the type that the place of the call asks
+// for: `val users: List<#User> = decodeRows(db.query("select * from users"))`. The
+// column `first_name` fills `first_name` or `firstName`.
+def decodeRows(rows: List<#MysqlRow>): List<'a> where JsonForm<'a> =
+  if(isEmpty(rows)) []
+  else fromRows(head(rows).names.toList(), map(rows)((row) => map(row.values.toList())((value) => mysqlCell(value))), false)

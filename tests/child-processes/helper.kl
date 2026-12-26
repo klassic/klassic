@@ -7,6 +7,10 @@ if(mode == "talk") {
   printError("noise")
   Process#exit(7)
 }
+if(mode == "where") {
+  println(FileInput#all("mark.txt"))
+  foreach(name in ["KLASSIC_A", "KLASSIC_b", "KLASSIC_OUTER"]) println(if(Environment#exists(name)) Environment#get(name) else "none")
+}
 if(mode == "early") {
   println("hi")
 }

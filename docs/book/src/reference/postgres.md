@@ -1,7 +1,9 @@
 # Databases
 
-There are two modules: `std.postgres` for a PostgreSQL server, and
-[`std.sqlite`](#sqlite) for a database in a file.
+There are four modules: `std.postgres` for a PostgreSQL server,
+[`std.mysql`](#mysql-and-mariadb) for one of MySQL or MariaDB,
+[`std.sqlite`](#sqlite) for a database in a file, and [`std.redis`](#redis) for a
+Redis or Valkey server.
 
 ## PostgreSQL
 
@@ -39,6 +41,24 @@ for `null`; `isNull(name)` asks for it, and `get(name)` is the text or `null`.
 `numeric` columns go with `decimal`, whose numbers
 [`std.decimal`](stdlib-modules.md#stddecimal) calculates with exactly. A value
 for a `bytea` is made by `pgBytes(bytes)`.
+
+### Rows as records
+
+`decodeRows` makes values of a record of them, whose parts are found by the names of
+the columns; `first_name` fills `firstName` as well. `T?` takes null.
+
+```kl,norun
+import std.postgres
+
+record Customer { id: Long; firstName: String; age: Int? }
+
+val db = connectPostgres("postgres://shop:secret@localhost/shop")
+val customers: List<#Customer> = decodeRows(db.query("select id, first_name, age from customers"))
+```
+
+A row that does not fit is an error: `row 3: age needs a whole number, not "x"`.
+The parts can be what [`std.json`](stdlib-modules.md#stdjson) can read, `Date` and
+`Decimal` included, and a text with JSON in it fills a list, a map or a record.
 
 ### Errors
 
@@ -94,6 +114,45 @@ Certificates of clients, `COPY` and `LISTEN` are not supported. A password with
 characters that are not ASCII is sent as it is, without the normal form that
 SCRAM asks for.
 
+## MySQL and MariaDB
+
+`std.mysql` speaks the protocol of these servers itself, and nothing has to be installed
+beside the program. It is used like `std.postgres`:
+
+```kl,norun
+import std.mysql
+
+val db = connectMysql("mysql://shop:secret@localhost:3306/shop")
+db.execute("insert into customers(name, city) values (?, ?)", ["Aoi", "Kyoto"])
+println(db.lastId())
+foreach(row in db.query("select id, name from customers where city = ?", ["Kyoto"])) {
+  println("#{row.long("id")} #{row.text("name")}")
+}
+db.close()
+```
+
+`query`, `each`, `execute`, `transaction`, `close`, `isClosed`, the rows, `decodeRows`,
+and `mysqlPool(url, size)` with `use` are as described above. What differs:
+
+- Each value has a `?` in the statement. A statement with values is kept ready by the
+  server and quicker the next time, so leave its text the same.
+- `db.errorCode()` is the number of the error, such as 1062 for a value that was there
+  already, or 0. `db.lastId()` is the last `auto_increment`.
+- `execute` counts the rows that changed; one that had the new values already does not.
+- Times are in UTC: `now()` gives it, and `row.time(name)` takes a `datetime` for it.
+- `mysqlBytes(bytes)` makes a value for a `blob`. `row.boolean(name)` reads a `tinyint`
+  or a `bit`.
+- `create table` and other statements that change tables end a transaction in MySQL.
+  `transaction` then fails, as it does when the server has ended one after a deadlock,
+  even if the function went on.
+
+In the address, `ssl-mode` is `verify_identity` or `disabled`; without it, connections to
+this machine are not encrypted and all others are. `ssl-ca` is a PEM file with the
+authorities to trust instead of the system's, and `connect-timeout` a number of seconds.
+A server can ask for the password by `caching_sha2_password`, `sha256_password` or
+`mysql_native_password`, which are the usual ways, and over an encrypted connection in
+plain text. `load data local` and `client_ed25519` are not supported.
+
 ## SQLite
 
 `std.sqlite` keeps a database in a file, for a program that has its data to
@@ -138,9 +197,47 @@ the name of a column. These fail for null and for a value of another kind;
 `isNull(name)` asks for null, and `get(name)` answers the `SqliteValue`, whatever it
 is.
 
+`val customers: List<#Customer> = decodeRows(db.query("select * from customers"))`
+makes records of the rows, as [above](#rows-as-records).
+
 Each statement outside a transaction waits until it is safely on the disk, so
 many changes in one `transaction` take a fraction of the time. References between
 tables are checked, which SQLite by itself leaves out.
 
 As with every [library of the system](../native/foreign-functions.md#threads),
 only the main thread can use it, and a program for Linux is dynamically linked.
+
+## Redis
+
+`std.redis` speaks the protocol of Redis itself, for values that many programs share,
+queues, rankings and messages:
+
+```kl,norun
+import std.redis
+
+val redis = connectRedis("redis://localhost")
+redis.set("greeting", "hello", seconds = 60L)
+println(redis.get("greeting"))               // hello
+println(redis.increment("visits"))           // 1
+redis.append("jobs", "resize image 7")       // for another program that calls
+println(redis.awaitFirst("jobs"))            // redis.awaitFirst("jobs")
+```
+
+An address is `redis://user:password@host:port/0`; `rediss://` encrypts the connection
+and checks the certificate of the server. Several threads can use one connection. When
+the server or the network has cut it, the next command makes a new one; a command that
+was under way is a run-time error, since it may have been done or not.
+
+| | |
+|---|---|
+| `get(key)`, `getAll(keys)`, `has(key)` | A value or `null`. |
+| `set(key, value, seconds = 0L, onlyIfNew = false)` | Keep a value, if asked only for some time or only if there is none. |
+| `remove(key)`, `expire(key, seconds)`, `secondsLeft(key)`, `keys(pattern)` | |
+| `increment(key, by = 1L)` | Count, without losing the counts of others. |
+| `setField(key, field, value)`, `getField`, `removeField`, `fields(key)` | Several values under one key. |
+| `append(key, value)`, `takeFirst(key)`, `awaitFirst(key, seconds)`, `items(key)`, `itemCount(key)` | A list or a queue. |
+| `addMember(key, member)`, `removeMember`, `hasMember`, `members(key)` | A set. |
+| `setScore(key, member, score)`, `addScore`, `score`, `ranking(key, from, to, highest)` | Members in the order of a number. |
+| `publish(channel, message)`, `subscribe(channels, (channel, text) => ...)` | Messages for all who listen at that time. `subscribe` goes on until the function answers false and needs a connection of its own. |
+| `command(["OBJECT", "ENCODING", key])` | Any other command; it answers a `RedisValue`. |
+| `pipeline(commands)`, `transaction(commands)` | Several commands at once, the second without those of others in between. |

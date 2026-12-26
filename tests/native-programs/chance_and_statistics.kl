@@ -1,0 +1,77 @@
+// std.statistics, and the generator of std.random.
+import std.list.{contains, filter}
+import std.random.{Generator, generator, newGenerator}
+import std.result.{attempt}
+import std.statistics
+
+val xs = [2.5, 3.25, 5.5, 11.25, 11.75, 5.5]
+val ys = [1.0, 2.0, 3.0, 5.0, 5.5, 2.5]
+println(total([1.0e16, 1.0, -1.0e16, 1.0]))
+println([mean(xs), median(xs), quantile(xs, 0.9), quantile(xs, 0.0), quantile(xs, 1.0)])
+println([variance(xs), populationVariance(xs), standardDeviation(xs)])
+println(modes([3, 1, 2, 1, 3, 4]))
+println(modes(["b", "a", "b"]))
+println(summary(xs))
+println([covariance(xs, ys), correlation(xs, ys)])
+val line = linearFit([1.0, 2.0, 3.0], [5.0, 7.0, 9.0])
+println(line)
+println(line.at(10.0))
+println(histogram([1.0, 2.0, 2.5, 4.0, 5.0], bins = 2))
+val r = running()
+foreach(x in xs) r.note(x)
+println(r.count())
+println(abs(r.mean() - mean(xs)) < 1.0e-12 && abs(r.variance() - variance(xs)) < 1.0e-12 && r.least() == 2.5 && r.most() == 11.75)
+println(attempt(() => mean([])))
+println(attempt(() => variance([1.0])))
+println(attempt(() => quantile(xs, 1.5)))
+println(attempt(() => correlation(xs, [1.0])))
+
+// The values that the authors of the generator give for this state.
+val known = #Generator(Array#fromList([1UL, 2UL, 3UL, 4UL]), Array#new(2, 0.0))
+println([known.bits(), known.bits(), known.bits(), known.bits(), known.bits()])
+
+val g = generator(42L)
+println(g.bits() == generator(42L).bits())
+println(g.bits() == generator(-42L).bits())
+println(newGenerator().bits() == newGenerator().bits())
+
+// All of a range come up, and nothing else.
+val seen = Array#new(6, 0)
+mutable i = 0
+while(i < 6000) {
+  val n = g.int(1, 6)
+  seen[n - 1] = seen[n - 1] + 1
+  i += 1
+}
+println(seen.toList().filter((n) => n > 850 && n < 1150).size())
+println(g.long(5L, 5L))
+println(g.int(-2147483648, 2147483647) != g.int(-2147483648, 2147483647))
+println(g.long(0L, 9223372036854775807L) >= 0L)
+
+// About the mean and the deviation that were asked for.
+def check(name: String, value: () => Double, center: Double, deviation: Double): Unit = {
+  val all = running()
+  mutable i = 0
+  while(i < 20000) {
+    all.note(value())
+    i += 1
+  }
+  val near = abs(all.mean() - center) < deviation * 0.05 && abs(all.standardDeviation() - deviation) < deviation * 0.05
+  println("#{name} #{near}")
+}
+check("double", () => g.double(2.0, 4.0), 3.0, 0.5773502691896257)
+check("boolean", () => if(g.boolean(0.2)) 1.0 else 0.0, 0.2, 0.4)
+check("normal", () => g.normal(10.0, 2.0), 10.0, 2.0)
+check("exponential", () => g.exponential(3.0), 3.0, 3.0)
+check("poisson 4", () => double(g.poisson(4.0)), 4.0, 2.0)
+check("poisson 400", () => double(g.poisson(400.0)), 400.0, 20.0)
+check("weighted", () => g.weighted([(1.0, 3.0), (100.0, 0.0), (5.0, 1.0)]), 2.0, 1.7320508075688772)
+
+val cards = [1, 2, 3, 4, 5, 6, 7, 8]
+val mixed = g.shuffle(cards)
+println(mixed != cards && size(cards.filter((c) => mixed.contains(c))) == 8 && size(mixed) == 8)
+println(size(g.sample(cards, 3)))
+println(cards.contains(g.oneOf(cards)))
+println(attempt(() => g.sample(cards, 9)))
+println(attempt(() => g.int(2, 1)))
+println(g.fork().bits() == g.fork().bits())

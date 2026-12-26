@@ -1,0 +1,281 @@
+module std.trace
+
+import std.concurrent
+import std.crypto.{randomBytes}
+import std.encoding.{toHex}
+import std.http.{request}
+import std.json
+
+// Which steps a request goes through and how long each takes, also across programs,
+// for Jaeger, Grafana Tempo and everything else that takes OpenTelemetry's protocol:
+//
+//   val steps = tracer("shop", "http://localhost:4318")
+//   steps.span("order", (span) => {
+//     span.set("order.id", 1042)
+//     span.child("pay", (inner) => request("POST", url, inner.headers(), body))
+//   })
+//   steps.close()
+//
+// A span is sent when it has ended, together with others, by a thread of its own.
+// A program goes on if nobody takes them.
+
+// `share` of the traces are kept. `state` holds 1 while a thread sends, 1 when closed, and
+// 1 after a failure was reported; `dropped` how many spans found no place.
+record Tracer {
+  service: String
+  send: (String) => Unit
+  share: Double
+  millis: Int
+  waiting: Array<Json>
+  state: Array<Int>
+  dropped: Array<Long>
+  wake: Channel<Int>
+  lock: #Lock
+}
+
+// `parent` is "" for the first one of a trace. `offset` leads from the clock that only
+// goes forward to the time of day; all spans below one share it. `status` holds the
+// message of an error, if there was one.
+record Span {
+  tracer: #Tracer
+  traceId: String
+  id: String
+  parent: String
+  name: String
+  kind: Int
+  isKept: Boolean
+  offset: Long
+  start: Long
+  attributes: Array<(String, Json)>
+  events: Array<Json>
+  status: Array<String>
+}
+
+private val traceMostWaiting = 8192
+private val traceMostAtOnce = 512
+
+// Send what `service` does to the collector at `url`, such as "http://localhost:4318".
+// `share` says how many of the traces are kept, 0.1 for each tenth one; traces that
+// another program began are kept if it keeps them. Spans wait for others for `millis`.
+def tracer(service: String, url: String, headers: Map<String, String> = %[], share: Double = 1.0, millis: Int = 2000): #Tracer = {
+  val to = (if(endsWith(url, "/")) substring(url, 0, length(url) - 1) else url) + "/v1/traces"
+  val all = Map#put(headers, "Content-Type", "application/json")
+  tracerTo(service, (text) => {
+    val status = request("POST", to, all, text, 10000).status
+    if(status / 100 != 2) __fail("#{to} answers with status #{status}")
+  }, share, millis)
+}
+
+// Give the spans to `send` instead, as JSON in OpenTelemetry's form (OTLP).
+def tracerTo(service: String, send: (String) => Unit, share: Double = 1.0, millis: Int = 2000): #Tracer = {
+  if(!(share >= 0.0 && share <= 1.0)) __fail("the share of the traces that are kept is from 0.0 to 1.0")
+  #Tracer(service, send, share, millis, Array#empty(), Array#new(3, 0), Array#new(1, 0L), channel(1), lock())
+}
+
+// ---------- headers ----------------------------------------------------------------------
+
+private def traceIsHex(text: String, from: Int, to: Int): Boolean = {
+  mutable i = from
+  mutable isZero = true
+  while(i < to) {
+    val c = String#byteAt(text, i)
+    if(!(48 <= c && c <= 57 || 97 <= c && c <= 102)) return false
+    if(c != 48) isZero = false
+    i += 1
+  }
+  !isZero || to - from == 2
+}
+
+// The trace, the span and whether it is kept, from a header `traceparent` as the W3C
+// describes it, such as "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"; null if
+// it is not one.
+private def traceParent(header: String): (String, String, Boolean)? = {
+  val n = String#byteLength(header)
+  if(n < 55 || String#byteAt(header, 2) != 45 || String#byteAt(header, 35) != 45 || String#byteAt(header, 52) != 45) return null
+  if(!traceIsHex(header, 0, 2) || !traceIsHex(header, 3, 35) || !traceIsHex(header, 36, 52) || !traceIsHex(header, 53, 55)) return null
+  // A later version may have more behind it, this one has not.
+  if(startsWith(header, "ff") || n > 55 && (startsWith(header, "00") || String#byteAt(header, 55) != 45)) return null
+  val last = String#byteAt(header, 54)
+  val flags = if(last <= 57) last - 48 else last - 87
+  (String#byteSlice(header, 3, 35), String#byteSlice(header, 36, 52), (flags & 1) == 1)
+}
+
+// ---------- spans ------------------------------------------------------------------------
+
+private def traceBegin(t: #Tracer, name: String, kind: Int, header: String): #Span = {
+  val start = Time#nanos()
+  val offset = Time#nowMillis() * 1000000L - start
+  val from = traceParent(header)
+  val random = randomBytes(24)
+  val hex = toHex(random)
+  val id = String#byteSlice(hex, 32, 48)
+  if(from != null) {
+    val (traceId, parent, isKept) = from
+    traceSpan(t, traceId, id, parent, name, kind, isKept, offset, start)
+  } else {
+    val lot = (long(random[0]) << 24) | (long(random[1]) << 16) | (long(random[2]) << 8) | long(random[3])
+    traceSpan(t, String#byteSlice(hex, 0, 32), id, "", name, kind, double(lot) < t.share * 4294967296.0, offset, start)
+  }
+}
+
+private def traceSpan(t: #Tracer, traceId: String, id: String, parent: String, name: String, kind: Int, isKept: Boolean, offset: Long, start: Long): #Span =
+  #Span(t, traceId, id, parent, name, kind, isKept, offset, start, Array#empty(), Array#empty(), Array#empty())
+
+private def traceRun(span: #Span, f) = {
+  mutable isDone = false
+  {
+    val value = f(span)
+    isDone = true
+    value
+  } cleanup {
+    if(!isDone && span.status.size() == 0) span.status.push("a run-time error ended it")
+    traceEnd(span)
+  }
+}
+
+private def traceValue(value: Json): Json = value match {
+  case JStr(text) => JObj(%["stringValue": value])
+  case JBool(b) => JObj(%["boolValue": value])
+  // Numbers of 64 bits are texts in this format.
+  case JNum(n) => JObj(%["intValue": JStr(toString(n))])
+  case JReal(x) => JObj(%["doubleValue": value])
+  case JArr(items) => JObj(%["arrayValue": JObj(%["values": JArr(map(items)((each) => traceValue(each)))])])
+  case _ => JObj(%["stringValue": JStr(stringify(value))])
+}
+
+private def traceAttributes(all: List<(String, Json)>): Json =
+  JArr(map(all)((each) => JObj(%["key": JStr(each._1) "value": traceValue(each._2)])))
+
+private def traceTime(span: #Span, at: Long): Json = JStr(toString(span.offset + at))
+
+private def traceEnd(span: #Span): Unit = if(span.isKept) {
+  val end = Time#nanos()
+  mutable members: Map<String, Json> = %[
+    "traceId": JStr(span.traceId)
+    "spanId": JStr(span.id)
+    "name": JStr(span.name)
+    "kind": JNum(long(span.kind))
+    "startTimeUnixNano": traceTime(span, span.start)
+    "endTimeUnixNano": traceTime(span, end)
+  ]
+  if(span.parent != "") members = Map#put(members, "parentSpanId", JStr(span.parent))
+  if(span.attributes.size() > 0) members = Map#put(members, "attributes", traceAttributes(span.attributes.toList()))
+  if(span.events.size() > 0) members = Map#put(members, "events", JArr(span.events.toList()))
+  if(span.status.size() > 0) members = Map#put(members, "status", JObj(%["code": JNum(2L) "message": JStr(span.status[0])]))
+  traceKeep(span.tracer, JObj(members))
+}
+
+// ---------- sending ------------------------------------------------------------------------
+
+private def traceKeep(t: #Tracer, span: Json): Unit = {
+  val begins = t.lock.hold(() => {
+    if(t.waiting.size() >= traceMostWaiting) {
+      t.dropped[0] = t.dropped[0] + 1L
+      false
+    } else {
+      t.waiting.push(span)
+      val isFirst = t.state[0] == 0
+      t.state[0] = 1
+      isFirst
+    }
+  })
+  if(begins) {
+    // Without a thread to spare they wait for the next span.
+    val started = __attempt(() => thread(() => traceSending(t)))
+    if(started != "") t.lock.hold(() => { t.state[0] = 0 })
+  }
+}
+
+// Send what is there until nothing is.
+private def traceSending(t: #Tracer): Unit = {
+  mutable isMore = true
+  while(isMore) {
+    if(t.state[1] == 0 && t.waiting.size() < traceMostAtOnce) t.wake.receiveWithin(t.millis)
+    val some = t.lock.hold(() => {
+      val taken: Array<Json> = Array#empty()
+      val all = t.waiting.size()
+      mutable i = 0
+      while(i < all && i < traceMostAtOnce) {
+        taken.push(t.waiting[i])
+        i += 1
+      }
+      while(i < all) {
+        t.waiting[i - taken.size()] = t.waiting[i]
+        i += 1
+      }
+      i = 0
+      while(i < taken.size()) {
+        t.waiting.pop()
+        i += 1
+      }
+      if(taken.size() == 0) t.state[0] = 0
+      taken.toList()
+    })
+    isMore = !isEmpty(some)
+    if(isMore) traceDeliver(t, some)
+  }
+}
+
+private def traceDeliver(t: #Tracer, spans: List<Json>): Unit = {
+  val scope = JObj(%["scope": JObj(%["name": JStr("std.trace")]) "spans": JArr(spans)])
+  val resource = JObj(%["attributes": traceAttributes([("service.name", JStr(t.service))])])
+  val text = stringify(JObj(%["resourceSpans": JArr([JObj(%["resource": resource "scopeSpans": JArr([scope])])])]))
+  val send = t.send
+  val problem = __attempt(() => send(text))
+  if(problem == "") t.state[2] = 0
+  else {
+    t.lock.hold(() => { t.dropped[0] = t.dropped[0] + long(size(spans)) })
+    // Once, not for each batch while the collector is away.
+    if(t.state[2] == 0) printlnError("spans of `#{t.service}` are lost: #{problem}")
+    t.state[2] = 1
+  }
+}
+
+extension (this: Tracer) {
+  // Call `f` with a new span, which ends with it, and answer its value. `parent` is the
+  // header `traceparent` of the request that led here, or that of another span; without
+  // one a trace begins. `kind` is 1 for a step inside the program, 2 for an answer to
+  // another program, 3 for a question to one.
+  def span(name: String, f, parent: String = "", kind: Int = 1) = traceRun(traceBegin(this, name, kind, parent), f)
+
+  // How many spans were lost, because nobody took them or too many waited.
+  def lost(): Long = this.dropped[0]
+
+  // Send what waits. A program calls this before it ends.
+  def close(): Unit = {
+    this.state[1] = 1
+    this.wake.close()
+    while(this.state[0] == 1) sleep(2)
+    // Those for which no thread could be started.
+    if(this.waiting.size() > 0) traceSending(this)
+  }
+}
+
+extension (this: Span) {
+  // Say something about the span: a text, a number, a boolean or a list of them. The
+  // names in use are at https://opentelemetry.io/docs/specs/semconv/.
+  def set(key: String, value: 'a): Unit where JsonForm<'a> = if(this.isKept) this.setJson(key, toJson(value))
+  def setJson(key: String, value: Json): Unit = if(this.isKept) this.tracer.lock.hold(() => { this.attributes.push((key, value)) })
+
+  // Something that happened at this moment.
+  def event(name: String, details: List<(String, String)> = []): Unit = if(this.isKept) {
+    val told = map(details)((each) => (each._1, JStr(each._2)))
+    val event = JObj(%["name": JStr(name) "timeUnixNano": traceTime(this, Time#nanos()) "attributes": traceAttributes(told)])
+    this.tracer.lock.hold(() => { this.events.push(event) })
+  }
+
+  // The step went wrong. A run-time error that leaves the span says so by itself.
+  def fail(message: String): Unit = this.tracer.lock.hold(() => { if(this.status.size() == 0) this.status.push(message) })
+
+  // A step inside this one. It may run on another thread.
+  def child(name: String, f, kind: Int = 1) = {
+    val id = String#byteSlice(toHex(randomBytes(8)), 0, 16)
+    traceRun(traceSpan(this.tracer, this.traceId, id, this.id, name, kind, this.isKept, this.offset, Time#nanos()), f)
+  }
+
+  // The value of `traceparent`, by which another program goes on with the trace.
+  def header(): String = "00-#{this.traceId}-#{this.id}-#{if(this.isKept) "01" else "00"}"
+
+  // It as headers of a request.
+  def headers(): Map<String, String> = %["traceparent": this.header()]
+}

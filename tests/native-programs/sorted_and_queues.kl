@@ -1,0 +1,141 @@
+import std.queue
+import std.random.{seed, next, below}
+import std.sorted
+
+// ---------- small ones ------------------------------------------------------------
+
+val ages: #SortedMap<String, Int> = sortedMap().putAll([("Mia", 31), ("Ada", 36), ("Tom", 28), ("Ada", 37)])
+println(ages.pairs())
+println("#{ages.size()} #{ages.keys()} #{ages.values()}")
+println("#{ages.get("Ada")} #{ages.get("Zoe")} #{ages.getOrElse("Zoe", 0)} #{ages.containsKey("Tom")}")
+println("#{ages.first()} #{ages.last()} #{ages.at(1)} #{ages.at(3)} #{ages.at(-1)}")
+println("#{ages.floor("Bob")} #{ages.ceiling("Bob")} #{ages.floor("Aa")} #{ages.ceiling("Zz")} #{ages.floor("Mia")}")
+println("#{ages.rank("Mia")} #{ages.rank("Zz")} #{ages.between("Ada", "Tom")} #{ages.between("Tom", "Ada")}")
+println(ages.remove("Mia").remove("Nobody").pairs())
+println(ages.mapValues((n) => "#{n} years").pairs())
+println(ages.filter((name, n) => n > 30).pairs())
+ages.foreach((name, n) => println("#{name}: #{n}"))
+
+val byLength = sortedSetBy((x: String, y: String) => length(x) < length(y)).addAll(["four" "a" "to" "six" "b"])
+println("#{byLength.toList()} #{byLength.first()} #{byLength.last()} #{byLength.contains("xyz")}")
+val numbers: #SortedSet<Double> = sortedSet().addAll([2.5 -1.0 9.75 2.5])
+println("#{numbers.toList()} #{numbers.floor(3.0)} #{numbers.ceiling(3.0)} #{numbers.rank(2.5)} #{numbers.at(0)}")
+println("#{numbers.between(-1.0, 9.75)} #{numbers.filter((x) => x > 0.0).toList()} #{numbers.remove(2.5).size()}")
+val nothing: #SortedMap<Int, Int> = sortedMap()
+println("#{nothing.isEmpty()} #{nothing.first()} #{nothing.last()} #{nothing.floor(1)} #{nothing.pairs()} #{nothing.remove(1).size()}")
+
+val line: #Deque<String> = deque()
+line.pushLast("b")
+line.pushLast("c")
+line.pushFirst("a")
+println("#{line.size()} #{line.first()} #{line.last()} #{line.at(1)}")
+println("#{line.popFirst()} #{line.popLast()} #{line.popFirst()} #{line.popFirst()} #{line.popLast()} #{line.isEmpty()}")
+
+record Job { name: String; rank: Int }
+val jobs = priorityQueueBy((x: #Job, y: #Job) => x.rank < y.rank)
+jobs.push(#Job("tidy", 3))
+jobs.push(#Job("save", 1))
+jobs.push(#Job("send", 2))
+println(jobs.first())
+while(!jobs.isEmpty()) {
+  val job = jobs.pop()
+  if(job != null) println(job.name)
+}
+println(jobs.pop())
+
+// ---------- against simpler ones --------------------------------------------------
+
+// The number of items, or a run-time error where the tree is out of balance.
+def checked(t: SortedTree<Int, Int>): Int = t match {
+  case SortedTip => 0
+  case SortedNode(n, _, _, l, r) => {
+    val a = checked(l)
+    val b = checked(r)
+    assert(n == a + b + 1)
+    assert(a + b < 2 || (a + 1 <= 3 * (b + 1) && b + 1 <= 3 * (a + 1)))
+    n
+  }
+}
+
+mutable r = seed(7)
+def draw(bound: Int): Int = {
+  r = next(r)
+  below(r, bound)
+}
+
+mutable tree: #SortedMap<Int, Int> = sortedMap()
+val present: Array<Int> = Array#new(300, -1)
+mutable step = 0
+while(step < 2400) {
+  val key = draw(300)
+  // Phases that mostly add and phases that mostly remove.
+  if(draw(10) < (if(step / 600 % 2 == 0) 7 else 2)) {
+    tree = tree.put(key, step)
+    present[key] = step
+  } else {
+    tree = tree.remove(key)
+    present[key] = -1
+  }
+  if(step % 50 == 0) {
+    checked(tree.tree)
+    mutable expected: List<(Int, Int)> = []
+    mutable k = 299
+    while(k >= 0) {
+      if(present[k] >= 0) expected = cons((k, present[k]))(expected)
+      k -= 1
+    }
+    assert(tree.pairs() == expected)
+    val from = draw(300)
+    val to = draw(300)
+    mutable before = 0
+    mutable inside = 0
+    foreach((key, _) in expected) {
+      if(key < from) before += 1
+      if(key >= from && key < to) inside += 1
+    }
+    assert(tree.rank(from) == before)
+    assert(size(tree.between(from, to)) == inside)
+  }
+  step += 1
+}
+println("maps agree")
+
+val ring: #Deque<Int> = deque()
+mutable model: List<Int> = []
+step = 0
+while(step < 1200) {
+  val what = draw(if(step / 300 % 2 == 0) 5 else 7)
+  if(what < 2) {
+    ring.pushFirst(step)
+    model = cons(step)(model)
+  } else if(what < 3) {
+    ring.pushLast(step)
+    model = model + [step]
+  } else if(!isEmpty(model)) {
+    assert(ring.at(ring.size() - 1) == ring.last())
+    assert(ring.popFirst() == head(model))
+    model = tail(model)
+  }
+  assert(ring.size() == size(model))
+  step += 1
+}
+println("queues agree")
+
+val heap: #PriorityQueue<Int> = priorityQueue()
+mutable i = 0
+while(i < 900) {
+  heap.push(draw(500))
+  if(i % 3 == 0) heap.pop()
+  i += 1
+}
+mutable last = -1
+mutable count = 0
+while(!heap.isEmpty()) {
+  val x = heap.pop()
+  if(x != null) {
+    assert(x >= last)
+    last = x
+    count += 1
+  }
+}
+println("#{count} in order")

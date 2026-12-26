@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -24,6 +24,7 @@ fn source_file(source: &str) -> PathBuf {
 /// A program that is stopped when the test is done with it.
 struct Running {
     program: Child,
+    output: Option<BufReader<ChildStdout>>,
     files: [PathBuf; 2],
 }
 
@@ -69,11 +70,13 @@ fn start_server(source: &str) -> (Running, u16) {
         .spawn()
         .expect("the server should start");
     let mut line = String::new();
-    BufReader::new(program.stdout.take().expect("a pipe"))
+    let mut output = BufReader::new(program.stdout.take().expect("a pipe"));
+    output
         .read_line(&mut line)
         .expect("the server should print its port");
     let running = Running {
         program,
+        output: Some(output),
         files: [path, executable],
     };
     (running, line.trim().parse().expect("a port"))
@@ -102,7 +105,7 @@ const SERVER: &str = "import std.net.{listen}\n\
     import std.http\n\
     val listener = listen(0)\n\
     println(listener.port)\n\
-    serveOn(listener, (r) => respond(200, \"#{r.method} #{r.path} #{r.query} #{r.body}\"), maxBody = 10)\n";
+    serveOn(listener, (r) => respond(200, \"#{r.method} #{r.path} #{r.query} #{r.body}\"), maxBody = 10, idle = 1500)\n";
 
 #[test]
 fn http_server_reads_requests_however_they_arrive() {
@@ -190,6 +193,31 @@ fn http_server_answers_several_requests_on_a_connection() {
             .read_to_end(&mut Vec::new())
             .expect("the connection should end");
     }
+}
+
+#[test]
+fn http_server_writes_a_header_for_each_cookie() {
+    let (_running, port) = start_server(
+        "import std.http\n\
+         import std.net\n\
+         import std.web\n\
+         val listener = listen(0)\n\
+         println(listener.port)\n\
+         val app = router().get(\"/{name}\", (r) =>\n  \
+           text(r.place(\"name\") + r.cookie(\"b\")).withCookie(\"x\", \"1\", secure = false).withoutCookie(\"y\"))\n\
+         serveOn(listener, app.handler())\n",
+    );
+    let answer = exchange(
+        port,
+        &[b"GET /a%20b HTTP/1.1\r\nHost: x\r\nCookie: a=1; b=2\r\nConnection: close\r\n\r\n"],
+    );
+    assert_eq!(
+        answer,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\
+         Set-Cookie: x=1; Path=/; HttpOnly; SameSite=Lax\r\n\
+         Set-Cookie: y=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax\r\n\
+         Content-Length: 4\r\nConnection: close\r\n\r\na b2"
+    );
 }
 
 #[test]
@@ -432,6 +460,7 @@ fn start_openssl(name: &str, key: &[&str], options: &[&str]) -> (Running, u16) {
     thread::spawn(move || lines.for_each(drop));
     let running = Running {
         program,
+        output: None,
         files: [certificate, secret],
     };
     (running, port)
@@ -548,8 +577,302 @@ fn https_server_answers_openssl() {
         assert!(answer.contains("hello /1"), "{answer}");
         assert!(answer.contains("hello /2"), "{answer}");
         assert!(!client(&["-tls1_2"]).contains("hello"));
+        // What is spoken is chosen while the encryption is agreed on.
+        for (offer, chosen) in [
+            ("x,http/1.1,h2", "ALPN protocol: h2"),
+            ("http/1.1", "ALPN protocol: http/1.1"),
+            ("x", "No ALPN negotiated"),
+        ] {
+            let mut offering = options.to_vec();
+            offering.extend(["-alpn", offer]);
+            let answer = client(&offering);
+            assert!(answer.contains(chosen), "{offer}: {answer}");
+        }
         for file in [certificate, secret] {
             let _ = fs::remove_file(file);
         }
     }
+}
+
+/// One frame of a WebSocket client.
+fn client_frame(first: u8, data: &[u8]) -> Vec<u8> {
+    let mask = [1, 2, 3, 4];
+    let mut frame = vec![first, 128 | data.len() as u8];
+    frame.extend(mask);
+    frame.extend(data.iter().zip(mask.iter().cycle()).map(|(a, b)| a ^ b));
+    frame
+}
+
+const ECHO: &str = "import std.net.{listen}\n\
+    import std.http\n\
+    import std.websocket\n\
+    val listener = listen(0)\n\
+    println(listener.port)\n\
+    def echo(s: #WebSocket): Unit = {\n\
+      mutable more = true\n\
+      while(more) {\n\
+        val message = s.receive()\n\
+        if(message == null) more = false\n\
+        else message match {\n\
+          case TextMessage(text) => s.send(text)\n\
+          case BinaryMessage(bytes) => s.sendBytes(bytes)\n\
+        }\n\
+      }\n\
+    }\n\
+    serveOn(listener, (r) => webSocket(r, (s) => echo(s), protocols = [\"two\"], maxMessage = 100000), threads = 2)\n";
+
+/// The same without a thread for each socket.
+const ECHO_BY_EVENTS: &str = "import std.net.{listen}\n\
+    import std.http\n\
+    import std.websocket\n\
+    val listener = listen(0)\n\
+    println(listener.port)\n\
+    def answer(s: #WebSocket, message: Message): Unit = message match {\n\
+      case TextMessage(\"fail\") => __fail(\"asked to\")\n\
+      case TextMessage(\"leave\") => { s.close(4001, \"asked to\"); s.close() }\n\
+      case TextMessage(text) => s.send(text)\n\
+      case BinaryMessage(bytes) => s.sendBytes(bytes)\n\
+    }\n\
+    serveOn(listener, (r) => webSocketEvents(r, (s, message) => answer(s, message),\n  \
+      opened = (s) => if(r.path == \"/greet\") s.send(\"welcome\"), ended = (s) => println(\"ended #{s.closeCode()}\"),\n  \
+      protocols = [\"two\"], maxMessage = 100000), threads = 2)\n";
+
+#[test]
+fn web_sockets_follow_the_protocol() {
+    for server in [ECHO, ECHO_BY_EVENTS] {
+        check_web_socket_protocol(server);
+    }
+}
+
+#[test]
+fn many_web_sockets_share_a_few_threads() {
+    let (mut running, port) = start_server(ECHO_BY_EVENTS);
+    let path = source_file(&format!(
+        "import std.websocket\n\
+         val url = \"ws://127.0.0.1:{port}/greet\"\n\
+         val many: Array<#WebSocket> = Array#empty()\n\
+         while(many.size() < 400) many.push(connectWebSocket(url))\n\
+         mutable greeted = 0\n\
+         foreach(s in many) if(s.receiveText() == \"welcome\") greeted += 1\n\
+         foreach(s in many) s.send(\"a\")\n\
+         foreach(s in many) s.send(\"b\")\n\
+         mutable answered = 0\n\
+         foreach(s in many) if(s.receiveText() == \"a\" && s.receiveText() == \"b\") answered += 1\n\
+         println(\"#{{greeted}} #{{answered}}\")\n\
+         foreach(word in [\"fail\", \"leave\"]) {{\n\
+           val s = many.pop()\n\
+           s.send(word)\n\
+           println(\"#{{s.receive()}} #{{s.closeCode()}}\")\n\
+         }}\n\
+         foreach(s in many) s.close()\n"
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+        .arg(&path)
+        .output()
+        .expect("klassic should run");
+    let _ = fs::remove_file(&path);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).replace('\r', ""),
+        "400 400\nnull 1011\nnull 4001\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Each of them ends once.
+    let mut ends = Vec::new();
+    let lines = running.output.take().expect("the output of the server");
+    for line in lines.lines().take(400) {
+        ends.push(line.expect("a line").trim().to_owned());
+    }
+    ends.sort();
+    assert_eq!(ends[0], "ended 1000");
+    assert_eq!(ends[397], "ended 1000");
+    assert_eq!(ends[398..], ["ended 1011", "ended 4001"]);
+}
+
+fn check_web_socket_protocol(server: &str) {
+    let (_running, port) = start_server(server);
+    let open = "GET / HTTP/1.1\r\nHost: here\r\nUpgrade: WebSocket\r\n\
+        Connection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+        Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+    let talk = |frames: &[Vec<u8>]| {
+        let mut parts = vec![format!("{open}\r\n").into_bytes()];
+        parts.extend(frames.iter().cloned());
+        let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        let answer = exchange(port, &parts);
+        let (head, rest) = answer.split_once("\r\n\r\n").expect("a head");
+        assert!(head.starts_with("HTTP/1.1 101 "), "{head}");
+        // The example of RFC 6455.
+        assert!(head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "{head}");
+        rest.to_owned()
+    };
+    // A ping between the parts of a message, then the end.
+    let answer = talk(&[
+        client_frame(0x01, b"Hel"),
+        client_frame(0x89, b"p"),
+        client_frame(0x80, b"lo"),
+        client_frame(0x88, &[3, 232]),
+    ]);
+    assert!(answer.contains("\u{1}p"), "{answer:?}");
+    assert!(answer.contains("\u{5}Hello"), "{answer:?}");
+    for (frame, reason) in [
+        (vec![0x81, 1, b'a'], "not masked"),
+        (client_frame(0xc1, b"a"), "flags"),
+        (client_frame(0x83, b""), "unknown kind"),
+        (client_frame(0x80, b"a"), "out of order"),
+        (client_frame(0x81, &[0xff]), "not UTF-8"),
+        (client_frame(0x09, b""), "divided"),
+        (client_frame(0x88, &[3, 237]), "impossible code"),
+    ] {
+        let answer = talk(&[frame]);
+        assert!(answer.contains(reason), "{reason}: {answer:?}");
+    }
+    let foreign = format!("{open}Origin: http://elsewhere\r\n\r\n");
+    let refused = exchange(port, &[foreign.replace("keep-alive", "close").as_bytes()]);
+    assert!(refused.starts_with("HTTP/1.1 403 "), "{refused}");
+    let plain = exchange(
+        port,
+        &[b"GET / HTTP/1.1\r\nHost: here\r\nConnection: close\r\n\r\n"],
+    );
+    assert!(plain.starts_with("HTTP/1.1 426 "), "{plain}");
+}
+
+#[test]
+fn web_socket_clients_and_servers_understand_each_other() {
+    let (_running, port) = start_server(ECHO);
+    let path = source_file(&format!(
+        "import std.websocket\n\
+         import std.result.{{attempt}}\n\
+         def lengthOf(text: String?): Int = if(text == null) -1 else length(text)\n\
+         val s = connectWebSocket(\"ws://127.0.0.1:{port}/\", protocols = [\"one\", \"two\"])\n\
+         println(s.protocol)\n\
+         foreach(n in [0, 125, 126, 65535, 65536]) {{\n\
+           s.send(repeat(\"x\", n))\n\
+           println(lengthOf(s.receiveText()))\n\
+         }}\n\
+         s.sendBytes(Array#fromList([0BY, 255BY]))\n\
+         println(s.receive())\n\
+         s.send(repeat(\"x\", 100001))\n\
+         println(s.receive())\n\
+         println(s.closeCode())\n\
+         println(attempt(() => s.send(\"late\")))\n\
+         // More at once than the server has threads.\n\
+         val many = map([1, 2, 3, 4, 5, 6, 7, 8])((n) => connectWebSocket(\"ws://127.0.0.1:{port}/\"))\n\
+         foreach(each in many) each.send(\"hi\")\n\
+         foreach(each in many) print(each.receiveText())\n\
+         foreach(each in many) each.close()\n\
+         println(\"\")\n"
+    ));
+    let executable = build(&path);
+    let output = Command::new(&executable).output().expect("it should run");
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(&executable);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).replace('\r', ""),
+        "two\n0\n125\n126\n65535\n65536\nBinaryMessage([0, 255])\nnull\n1009\n\
+         Err(the WebSocket is closed)\nhihihihihihihihi\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn tokens_are_signed_with_keys_of_openssl() {
+    for (name, key, algorithm) in [
+        ("token-rsa", &["rsa:2048"][..], "RS256"),
+        (
+            "token-p256",
+            &["ec", "-pkeyopt", "ec_paramgen_curve:P-256"][..],
+            "ES256",
+        ),
+    ] {
+        let [certificate, secret] = make_certificate(name, key);
+        let path = source_file(&format!(
+            "import std.jwt\n\
+             import std.result.{{attempt}}\n\
+             record Claims {{ sub: String }}\n\
+             def read(token: String, key: #TokenKey): #Claims = readToken(token, key)\n\
+             val signing = signingKey(FileInput#all({secret:?}))\n\
+             val checking = verifyingKey(FileInput#all({certificate:?}))\n\
+             println(signing.algorithm)\n\
+             val token = signToken(#Claims(\"ann\"), signing, 60L)\n\
+             println(read(token, checking))\n\
+             println(read(token, signing))\n\
+             println(attempt(() => read(substring(token, 0, length(token) - 8) + \"AAAAAAAA\", checking)))\n\
+             println(attempt(() => signToken(#Claims(\"ann\"), checking)))\n"
+        ));
+        let executable = build(&path);
+        let output = Command::new(&executable).output().expect("it should run");
+        for file in [&path, &executable, &certificate, &secret] {
+            let _ = fs::remove_file(file);
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).replace('\r', ""),
+            format!(
+                "{algorithm}\n#Claims(ann)\n#Claims(ann)\n\
+                 Err(the token is not signed with this key)\nErr(this key can only check tokens)\n"
+            ),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn http_sessions_keep_cookies_and_unpack_answers() {
+    let (_running, port) = start_server(
+        "import std.http\n\
+         import std.net\n\
+         import std.web\n\
+         val listener = listen(0)\n\
+         println(listener.port)\n\
+         val app = (r: #Request) => {\n\
+           val said = \"#{r.path} \" + r.cookies() + repeat(\" more\", 300)\n\
+           if(r.path == \"/login\") respond(302, \"\").withHeader(\"Location\", \"/a/home\")\n\
+             .withCookie(\"id\", \"1\", secure = false).withCookie(\"deep\", \"2\", path = \"/a\", secure = false)\n\
+             .withCookie(\"hidden\", \"3\").withCookie(\"far\", \"4\", domain = \"example.org\", secure = false)\n\
+           else if(r.path == \"/logout\") respond(200, said).withoutCookie(\"id\")\n\
+           else respond(200, said)\n\
+         }\n\
+         serveOn(listener, compressed(app))\n",
+    );
+    let path = source_file(&format!(
+        "import std.http\n\
+         val base = \"http://127.0.0.1:{port}\"\n\
+         val s = session()\n\
+         def show(r: #Response): Unit = println(\"#{{length(r.body)}} #{{substring(r.body, 0, 40)}} #{{Map#containsKey(r.headers, \"content-encoding\")}}\")\n\
+         show(s.get(base + \"/login\"))\n\
+         show(s.get(base + \"/ab\"))\n\
+         show(s.get(base + \"/logout\"))\n\
+         show(s.get(base + \"/a\"))\n\
+         show(get(base + \"/a\"))\n\
+         val raw = get(base + \"/a\", %[\"Accept-Encoding\": \"gzip\"])\n\
+         println(\"#{{raw.headers[\"content-encoding\"]}} #{{raw.bytes().size() < 200}}\")\n\
+         s.keepCookie(\"https://a.example.org/x/y\", \"l=ja; Domain=.Example.org; Expires=Wed, 21-Oct-99 07:28:00 GMT\")\n\
+         s.keepCookie(\"https://a.example.org/x/y\", \"l=ja; Domain=.Example.org; Expires=Wed, 21 Oct 2099 07:28:00 GMT\")\n\
+         s.keepCookie(\"https://a.example.org/\", \"one=1; Domain=org\")\n\
+         s.keepCookie(\"https://a.example.org/\", \"two=2; Domain=b.example.org\")\n\
+         s.keepCookie(\"https://a.example.org/\", \"three=3; Secure\")\n\
+         println([s.cookies(\"http://example.org/x/z\"), s.cookies(\"http://example.org/xy\"), s.cookies(\"https://a.example.org/x\"), s.cookies(\"http://a.example.org/x\")])\n\
+         s.forgetCookies()\n\
+         println(s.cookies(\"https://a.example.org/x\"))\n\
+         s.close()\n"
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+        .arg(&path)
+        .output()
+        .expect("klassic should run");
+    let _ = fs::remove_file(&path);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).replace('\r', ""),
+        "1528 /a/home [(deep, 2), (id, 1)] more more m false\n\
+         1513 /ab [(id, 1)] more more more more more m false\n\
+         1517 /logout [(id, 1)] more more more more mo false\n\
+         1523 /a [(deep, 2), (id, 1)] more more more m false\n\
+         1505 /a [] more more more more more more more false\n\
+         gzip true\n\
+         [[(l, ja)], [], [(l, ja), (three, 3)], [(l, ja)]]\n\
+         []\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

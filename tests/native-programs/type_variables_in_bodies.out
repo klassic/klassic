@@ -1,0 +1,7 @@
+[a, b, null]
+[1, 2, null]
+[[1], [2, 3], null]
+[[null, w, null]]
+[[null, 1.5, null]]
+[3, 2, 1]
+[y, x]

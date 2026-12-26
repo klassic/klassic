@@ -1,0 +1,58 @@
+import std.cli
+
+val clone = command("clone", "Copy a repository.\nWith all of its history.")
+  .argument("url", "Where it is")
+  .argument("directory", "Where to put it", required = false)
+  .option("depth", "", "Only so many commits", value = "N", kind = "integer")
+  .does((given) => println("clone #{given.text("url")} to #{given.find("directory")} verbose #{given.count("verbose")}"))
+val remote = command("remote", "Manage other places")
+  .subcommand(command("add", "Add one").argument("name").does((given) => println("#{given.command}: #{given.text("name")}")))
+val app = command("vcs", "Keeps versions.", "1.2.3")
+  .flag("verbose", "v", "Say more")
+  .option("color", "", "Whether to use colors", default = "auto", choices = ["auto", "always", "never"])
+  .subcommand(clone)
+  .subcommand(remote)
+
+def shown(outcome: CliOutcome): String = outcome match {
+  case CliAccepted(given, _) => "#{given.command} #{given.counts} #{given.values}"
+  case CliAnswer(text) => text
+  case CliMistake(message) => "WRONG " + message
+}
+
+print(app.helpText())
+println("----")
+println(shown(app.read(["clone", "--help"])))
+println(shown(app.read(["--version"])))
+app.run(["clone", "-vv", "http://x", "--depth=3", "-v"])
+app.run(["-v", "clone", "http://x", "there"])
+app.run(["remote", "add", "origin"])
+println(shown(app.read([])))
+println(shown(app.read(["remote"])))
+println(shown(app.read(["clnoe"])))
+println(shown(app.read(["clone"])))
+println(shown(app.read(["clone", "a", "b", "c"])))
+println(shown(app.read(["clone", "a", "--dept", "3"])))
+println(shown(app.read(["clone", "a", "--depth", "many"])))
+println(shown(app.read(["clone", "a", "--depth"])))
+println(shown(app.read(["clone", "a", "--color=red"])))
+println(shown(app.read(["clone", "a", "--verbose=1"])))
+println(shown(app.read(["clone", "a", "-x"])))
+
+val copy = command("copy")
+  .option("jobs", "j", "How many at once", value = "N", default = "4", kind = "integer")
+  .option("limit", "l", kind = "number", required = true)
+  .option("skip", "s", "What to leave out", value = "PATTERN")
+  .flag("force", "f")
+  .flag("a-long-name-of-an-option-for-the-help", "", "Something\non two lines")
+  .arguments("from", "What to copy", atLeast = 1)
+  .argument("to", "Where to")
+print(copy.helpText())
+val given = copy.parse(["-fj8", "-l", "-2.5", "a", "-s", "x", "b", "-s=y", "--", "-c", "d"])
+println("#{given.integer("jobs") + 1L} #{given.number("limit")} #{given.has("force")} #{given.all("skip")} #{given.all("from")} #{given.text("to")}")
+println(shown(copy.read(["a", "b"])))
+println(shown(copy.read(["-l1", "-5"])))
+println(shown(copy.read(["-l1", "-5", "-"])))
+
+// The plain functions stand beside it.
+println(option(["--out", "f"], "--out"))
+println(flag(["-x"], "-x"))

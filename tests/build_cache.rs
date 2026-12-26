@@ -92,6 +92,49 @@ fn uses_the_entry(project: &Project, run: impl FnOnce()) -> bool {
 }
 
 #[test]
+fn a_program_is_built_again_when_a_file_in_it_changes() {
+    let project = Project::new("embedded");
+    project.write(
+        "main.kl",
+        "import lib.words\nprintln(note() + Map#keys(Dir#embedded(\"files\")))\n",
+    );
+    project.write(
+        "lib/words.kl",
+        "module lib.words\ndef note(): String = FileInput#embedded(\"note.txt\")\n",
+    );
+    project.write("lib/note.txt", "one");
+    project.write("files/a", "");
+    assert_eq!(project.run(&["main.kl"]), printed("one[a]\n"));
+    assert!(uses_the_entry(&project, || {
+        assert_eq!(project.run(&["main.kl"]), printed("one[a]\n"));
+    }));
+    project.write("lib/note.txt", "two");
+    assert_eq!(project.run(&["main.kl"]), printed("two[a]\n"));
+    project.write("files/b/c", "");
+    assert_eq!(project.run(&["main.kl"]), printed("two[a, b/c]\n"));
+    // What cannot be part of the program.
+    for (path, problem) in [
+        ("none", "lib/none` cannot be embedded: "),
+        (
+            "../main.kl",
+            "name something in the directory of this source",
+        ),
+    ] {
+        project.write(
+            "lib/words.kl",
+            &format!("module lib.words\ndef note() = FileInput#embedded(\"{path}\")\n"),
+        );
+        let (code, _, errors) = project.run(&["check", "main.kl"]);
+        assert_eq!(code, Some(1));
+        assert!(errors.contains("lib.words:2:14: "), "{errors}");
+        assert!(errors.contains(problem), "{errors}");
+    }
+    project.write("main.kl", "val name = \"a\"\nDir#embedded(name)\n");
+    let (_, _, errors) = project.run(&["main.kl"]);
+    assert!(errors.contains("main.kl:2:1: `Dir#embedded` needs the path as a literal"));
+}
+
+#[test]
 fn a_program_is_built_again_only_after_a_change() {
     let project = Project::new("change");
     project.write("main.kl", "import a.b\nprintln(answer())\n");

@@ -1,0 +1,263 @@
+module std.sorted
+
+// Maps and sets that keep their items in order. Like the maps and sets of the
+// language they never change: `put` and `remove` answer a new one, which shares
+// most of its parts with the old. Finding, adding and removing an item takes a
+// number of steps that grows with the logarithm of the size.
+//
+// The items are in a balanced tree: neither side of a node has more than three
+// times as many places as the other.
+
+enum SortedTree<k, v> {
+  case SortedTip
+  case SortedNode(size: Int, key: k, value: v, left: SortedTree<k, v>, right: SortedTree<k, v>)
+}
+
+record SortedMap<k, v> { tree: SortedTree<k, v>; before: (k, k) => Boolean }
+record SortedSet<k> { tree: SortedTree<k, Boolean>; before: (k, k) => Boolean }
+
+private def treeSize(t: SortedTree<'k, 'v>): Int = t match {
+  case SortedTip => 0
+  case SortedNode(n, _, _, _, _) => n
+}
+
+private def treeNode(key: 'k, value: 'v, left: SortedTree<'k, 'v>, right: SortedTree<'k, 'v>): SortedTree<'k, 'v> =
+  SortedNode(treeSize(left) + treeSize(right) + 1, key, value, left, right)
+
+// A node whose sides may have got out of balance by one item.
+private def treeBalanced(key: 'k, value: 'v, left: SortedTree<'k, 'v>, right: SortedTree<'k, 'v>): SortedTree<'k, 'v> = {
+  val l = treeSize(left) + 1
+  val r = treeSize(right) + 1
+  if(l + r <= 3) treeNode(key, value, left, right)
+  else if(r > 3 * l) right match {
+    case SortedTip => treeNode(key, value, left, right)
+    case SortedNode(_, rk, rv, rl, rr) =>
+      if(treeSize(rl) + 1 < 2 * (treeSize(rr) + 1)) treeNode(rk, rv, treeNode(key, value, left, rl), rr)
+      else rl match {
+        case SortedTip => treeNode(rk, rv, treeNode(key, value, left, rl), rr)
+        case SortedNode(_, mk, mv, ml, mr) => treeNode(mk, mv, treeNode(key, value, left, ml), treeNode(rk, rv, mr, rr))
+      }
+  }
+  else if(l > 3 * r) left match {
+    case SortedTip => treeNode(key, value, left, right)
+    case SortedNode(_, lk, lv, ll, lr) =>
+      if(treeSize(lr) + 1 < 2 * (treeSize(ll) + 1)) treeNode(lk, lv, ll, treeNode(key, value, lr, right))
+      else lr match {
+        case SortedTip => treeNode(lk, lv, ll, treeNode(key, value, lr, right))
+        case SortedNode(_, mk, mv, ml, mr) => treeNode(mk, mv, treeNode(lk, lv, ll, ml), treeNode(key, value, mr, right))
+      }
+  }
+  else treeNode(key, value, left, right)
+}
+
+private def treePut(t: SortedTree<'k, 'v>, key: 'k, value: 'v, before: ('k, 'k) => Boolean): SortedTree<'k, 'v> = t match {
+  case SortedTip => SortedNode(1, key, value, SortedTip, SortedTip)
+  case SortedNode(n, k, v, l, r) =>
+    if(before(key, k)) treeBalanced(k, v, treePut(l, key, value, before), r)
+    else if(before(k, key)) treeBalanced(k, v, l, treePut(r, key, value, before))
+    else SortedNode(n, k, value, l, r)
+}
+
+// The node of the item `i` places after the first, or a tip.
+private def treeAt(t: SortedTree<'k, 'v>, i: Int): SortedTree<'k, 'v> = t match {
+  case SortedTip => t
+  case SortedNode(_, _, _, l, r) => {
+    val n = treeSize(l)
+    if(i < n) treeAt(l, i) else if(i == n) t else treeAt(r, i - n - 1)
+  }
+}
+
+private def treeWithoutFirst(t: SortedTree<'k, 'v>): SortedTree<'k, 'v> = t match {
+  case SortedTip => t
+  case SortedNode(_, k, v, l, r) => if(treeSize(l) == 0) r else treeBalanced(k, v, treeWithoutFirst(l), r)
+}
+
+private def treeWithoutLast(t: SortedTree<'k, 'v>): SortedTree<'k, 'v> = t match {
+  case SortedTip => t
+  case SortedNode(_, k, v, l, r) => if(treeSize(r) == 0) l else treeBalanced(k, v, l, treeWithoutLast(r))
+}
+
+// One tree of two that differ by one item at most, all of `left` before `right`.
+private def treeJoined(left: SortedTree<'k, 'v>, right: SortedTree<'k, 'v>): SortedTree<'k, 'v> =
+  if(treeSize(left) > treeSize(right)) treeAt(left, treeSize(left) - 1) match {
+    case SortedTip => right
+    case SortedNode(_, k, v, _, _) => treeBalanced(k, v, treeWithoutLast(left), right)
+  }
+  else treeAt(right, 0) match {
+    case SortedTip => left
+    case SortedNode(_, k, v, _, _) => treeBalanced(k, v, left, treeWithoutFirst(right))
+  }
+
+private def treeRemove(t: SortedTree<'k, 'v>, key: 'k, before: ('k, 'k) => Boolean): SortedTree<'k, 'v> = t match {
+  case SortedTip => t
+  case SortedNode(_, k, v, l, r) =>
+    if(before(key, k)) treeBalanced(k, v, treeRemove(l, key, before), r)
+    else if(before(k, key)) treeBalanced(k, v, l, treeRemove(r, key, before))
+    else treeJoined(l, r)
+}
+
+private def treeFind(t: SortedTree<'k, 'v>, key: 'k, before: ('k, 'k) => Boolean): SortedTree<'k, 'v> = t match {
+  case SortedTip => t
+  case SortedNode(_, k, _, l, r) =>
+    if(before(key, k)) treeFind(l, key, before) else if(before(k, key)) treeFind(r, key, before) else t
+}
+
+// How many items are before `key`; with `through`, `key` itself counts too.
+private def treeRank(t: SortedTree<'k, 'v>, key: 'k, before: ('k, 'k) => Boolean, through: Boolean): Int = {
+  mutable at = t
+  mutable count = 0
+  mutable more = true
+  while(more) {
+    at match {
+      case SortedTip => more = false
+      case SortedNode(_, k, _, l, r) =>
+        if(if(through) !before(key, k) else before(k, key)) {
+          count += treeSize(l) + 1
+          at = r
+        } else at = l
+    }
+  }
+  count
+}
+
+// The items from place `from` up to, not including, place `to`, added in front
+// of `rest`: those of the right side come first, so that no list is copied.
+private def treeItems(t: SortedTree<'k, 'v>, from: Int, to: Int, item: ('k, 'v) => 'a, rest: List<'a>): List<'a> = t match {
+  case SortedTip => rest
+  case SortedNode(size, k, v, l, r) =>
+    if(from >= to || to <= 0 || from >= size) rest
+    else {
+      val n = treeSize(l)
+      val behind = if(to > n + 1) treeItems(r, from - n - 1, to - n - 1, item, rest) else rest
+      val here = if(from <= n && n < to) cons(item(k, v))(behind) else behind
+      if(from < n) treeItems(l, from, to, item, here) else here
+    }
+}
+
+private def treeForeach(t: SortedTree<'k, 'v>, f: ('k, 'v) => 'a): Unit = t match {
+  case SortedTip => ()
+  case SortedNode(_, k, v, l, r) => {
+    treeForeach(l, f)
+    f(k, v)
+    treeForeach(r, f)
+    ()
+  }
+}
+
+private def treeMap(t: SortedTree<'k, 'v>, f: ('v) => 'w): SortedTree<'k, 'w> = t match {
+  case SortedTip => SortedTip
+  case SortedNode(n, k, v, l, r) => SortedNode(n, k, f(v), treeMap(l, f), treeMap(r, f))
+}
+
+// The tree of the items `from` up to `to`, which are in order.
+private def treeOf(keys: Array<'k>, values: Array<'v>, from: Int, to: Int): SortedTree<'k, 'v> =
+  if(from >= to) SortedTip
+  else {
+    val middle = from + (to - from) / 2
+    SortedNode(to - from, keys[middle], values[middle], treeOf(keys, values, from, middle), treeOf(keys, values, middle + 1, to))
+  }
+
+private def treePair(t: SortedTree<'k, 'v>): ('k, 'v)? = t match {
+  case SortedTip => null
+  case SortedNode(_, k, v, _, _) => (k, v)
+}
+
+// An empty map with the smallest key first.
+def sortedMap() = #SortedMap(SortedTip, (x, y) => x < y)
+
+// An empty map in an order of your own: `before(x, y)` says whether the key `x`
+// comes before `y`. Two keys of which neither comes first are the same key.
+def sortedMapBy(before: ('k, 'k) => Boolean): #SortedMap<'k, 'v> = #SortedMap(SortedTip, before)
+
+// An empty set with the smallest element first.
+def sortedSet() = #SortedSet(SortedTip, (x, y) => x < y)
+
+// An empty set in an order of your own.
+def sortedSetBy(before: ('k, 'k) => Boolean): #SortedSet<'k> = #SortedSet(SortedTip, before)
+
+private def mapKept(m: #SortedMap<'k, 'v>, p: ('k, 'v) => Boolean): #SortedMap<'k, 'v> = {
+  val keys: Array<'k> = Array#empty()
+  val values: Array<'v> = Array#empty()
+  treeForeach(m.tree, (k, v) => {
+    if(p(k, v)) {
+      keys.push(k)
+      values.push(v)
+    }
+  })
+  #SortedMap(treeOf(keys, values, 0, Array#size(keys)), m.before)
+}
+
+private def setKept(s: #SortedSet<'k>, p: ('k) => Boolean): #SortedSet<'k> =
+  #SortedSet(mapKept(#SortedMap(s.tree, s.before), (k, v) => p(k)).tree, s.before)
+
+extension <k, v>(this: SortedMap<k, v>) {
+  // The map with `value` for `key`, instead of an earlier value if there is one.
+  def put(key: k, value: v): #SortedMap<k, v> = #SortedMap(treePut(this.tree, key, value, this.before), this.before)
+  // The map with all of `pairs`; of two values for one key the last one stays.
+  def putAll(pairs: List<(k, v)>): #SortedMap<k, v> =
+    #SortedMap(foldLeft(pairs)(this.tree)((t, p) => treePut(t, p._1, p._2, this.before)), this.before)
+  def remove(key: k): #SortedMap<k, v> = #SortedMap(treeRemove(this.tree, key, this.before), this.before)
+  def get(key: k): v? = treeFind(this.tree, key, this.before) match {
+    case SortedTip => null
+    case SortedNode(_, _, value, _, _) => value
+  }
+  def getOrElse(key: k, other: v): v = treeFind(this.tree, key, this.before) match {
+    case SortedTip => other
+    case SortedNode(_, _, value, _, _) => value
+  }
+  def containsKey(key: k): Boolean = treeSize(treeFind(this.tree, key, this.before)) > 0
+  def size(): Int = treeSize(this.tree)
+  def isEmpty(): Boolean = treeSize(this.tree) == 0
+  def keys(): List<k> = treeItems(this.tree, 0, treeSize(this.tree), (k, v) => k, [])
+  def values(): List<v> = treeItems(this.tree, 0, treeSize(this.tree), (k, v) => v, [])
+  def pairs(): List<(k, v)> = treeItems(this.tree, 0, treeSize(this.tree), (k, v) => (k, v), [])
+  def foreach(f) = treeForeach(this.tree, f)
+  def mapValues(f) = #SortedMap(treeMap(this.tree, f), this.before)
+  def filter(p) = mapKept(this, p)
+  // The first and the last pair, null in an empty map.
+  def first(): (k, v)? = treePair(treeAt(this.tree, 0))
+  def last(): (k, v)? = treePair(treeAt(this.tree, treeSize(this.tree) - 1))
+  // The pair `i` places after the first, null if there is none.
+  def at(i: Int): (k, v)? = if(i < 0) null else treePair(treeAt(this.tree, i))
+  // How many keys come before `key`, which need not be in the map.
+  def rank(key: k): Int = treeRank(this.tree, key, this.before, false)
+  // The last pair whose key is `key` or comes before it, and the first whose key
+  // is `key` or comes after it.
+  def floor(key: k): (k, v)? = {
+    val i = treeRank(this.tree, key, this.before, true) - 1
+    if(i < 0) null else treePair(treeAt(this.tree, i))
+  }
+  def ceiling(key: k): (k, v)? = treePair(treeAt(this.tree, treeRank(this.tree, key, this.before, false)))
+  // The pairs from the key `from` up to, not including, the key `to`.
+  def between(from: k, to: k): List<(k, v)> =
+    treeItems(this.tree, treeRank(this.tree, from, this.before, false), treeRank(this.tree, to, this.before, false), (k, v) => (k, v), [])
+}
+
+extension <k>(this: SortedSet<k>) {
+  def add(item: k): #SortedSet<k> = #SortedSet(treePut(this.tree, item, true, this.before), this.before)
+  def addAll(items: List<k>): #SortedSet<k> =
+    #SortedSet(foldLeft(items)(this.tree)((t, x) => treePut(t, x, true, this.before)), this.before)
+  def remove(item: k): #SortedSet<k> = #SortedSet(treeRemove(this.tree, item, this.before), this.before)
+  def contains(item: k): Boolean = treeSize(treeFind(this.tree, item, this.before)) > 0
+  def size(): Int = treeSize(this.tree)
+  def isEmpty(): Boolean = treeSize(this.tree) == 0
+  def toList(): List<k> = treeItems(this.tree, 0, treeSize(this.tree), (k, v) => k, [])
+  def foreach(f) = treeForeach(this.tree, (k, v) => f(k))
+  def filter(p) = setKept(this, p)
+  def first(): k? = setItem(treeAt(this.tree, 0))
+  def last(): k? = setItem(treeAt(this.tree, treeSize(this.tree) - 1))
+  def at(i: Int): k? = if(i < 0) null else setItem(treeAt(this.tree, i))
+  def rank(item: k): Int = treeRank(this.tree, item, this.before, false)
+  def floor(item: k): k? = {
+    val i = treeRank(this.tree, item, this.before, true) - 1
+    if(i < 0) null else setItem(treeAt(this.tree, i))
+  }
+  def ceiling(item: k): k? = setItem(treeAt(this.tree, treeRank(this.tree, item, this.before, false)))
+  def between(from: k, to: k): List<k> =
+    treeItems(this.tree, treeRank(this.tree, from, this.before, false), treeRank(this.tree, to, this.before, false), (k, v) => k, [])
+}
+
+private def setItem(t: SortedTree<'k, Boolean>): 'k? = t match {
+  case SortedTip => null
+  case SortedNode(_, k, _, _, _) => k
+}

@@ -1,0 +1,396 @@
+// ---------- the protocol --------------------------------------------------------------
+
+private def dnsKindNumber(kind: String): Int = kind match {
+  case "A" => 1
+  case "NS" => 2
+  case "CNAME" => 5
+  case "SOA" => 6
+  case "PTR" => 12
+  case "MX" => 15
+  case "TXT" => 16
+  case "AAAA" => 28
+  case "SRV" => 33
+  case "CAA" => 257
+  case _ => dnsFail("records of the kind `#{kind}` are not supported")
+}
+
+private def dnsPush16(bytes: Array<Byte>, value: Int): Unit = {
+  bytes.push(uint8(value >> 8 & 255))
+  bytes.push(uint8(value & 255))
+}
+
+// The question for `name`, which has no dot at its end.
+private def dnsQuestion(id: Int, name: String, kind: Int): Array<Byte> = {
+  val bytes: Array<Byte> = Array#empty()
+  dnsPush16(bytes, id)
+  // The server is to ask others if it does not know.
+  dnsPush16(bytes, 256)
+  dnsPush16(bytes, 1)
+  foreach(_none in [1, 2, 3]) dnsPush16(bytes, 0)
+  if(String#byteLength(name) > 253) dnsFail("`#{name}` is too long for a name")
+  if(name != "") {
+    foreach(label in split(name, ".")) {
+      val text = bytesOf(label)
+      if(text.size() == 0 || text.size() > 63) dnsFail("`#{name}` cannot be a name")
+      bytes.push(uint8(text.size()))
+      foreach(byte in text) {
+        if(int(byte) > 126) dnsFail("`#{name}` has letters outside of ASCII; `asciiName` writes such names as servers know them")
+        if(int(byte) < 33) dnsFail("`#{name}` cannot be a name")
+        bytes.push(byte)
+      }
+    }
+  }
+  bytes.push(0BY)
+  dnsPush16(bytes, kind)
+  dnsPush16(bytes, 1)
+  bytes
+}
+
+// Reads numbers and names of `bytes` from `at[0]` on.
+record DnsReader { bytes: Array<Byte>; at: Array<Int> }
+
+private def dnsCut(): 'a = dnsFail("the answer of the server ends too early")
+
+private def dnsByte(r: #DnsReader): Int = {
+  val at = r.at[0]
+  if(at >= r.bytes.size()) dnsCut()
+  r.at[0] = at + 1
+  int(r.bytes[at])
+}
+
+private def dnsNumber(r: #DnsReader, count: Int): Long = {
+  mutable value = 0L
+  mutable left = count
+  while(left > 0) {
+    value = value * 256L + long(dnsByte(r))
+    left -= 1
+  }
+  value
+}
+
+private def dnsShort(r: #DnsReader): Int = int(dnsNumber(r, 2))
+
+private def dnsText(r: #DnsReader, count: Int): String = {
+  val bytes: Array<Byte> = Array#empty()
+  mutable left = count
+  while(left > 0) {
+    bytes.push(uint8(dnsByte(r)))
+    left -= 1
+  }
+  rawText(bytes)
+}
+
+// A name, whose rest may stand further up in the message.
+private def dnsName(r: #DnsReader): String = {
+  val labels: Array<String> = Array#empty()
+  mutable behind = -1
+  mutable jumps = 0
+  mutable bytes = 0
+  mutable go = true
+  while(go) {
+    val n = dnsByte(r)
+    if(n == 0) { go = false }
+    else if(n >= 192) {
+      val to = (n & 63) * 256 + dnsByte(r)
+      if(behind < 0) { behind = r.at[0] }
+      jumps += 1
+      if(jumps > 100) dnsFail("the answer of the server has a name without an end")
+      r.at[0] = to
+    } else if(n >= 64) { dnsFail("the answer of the server has a name of an unknown form") }
+    else {
+      bytes += n + 1
+      if(bytes > 255) dnsFail("the answer of the server has a name that is too long")
+      // A dot within a part, as in the address of a person in SOA.
+      labels.push(replaceAll(dnsText(r, n), ".", "\\."))
+    }
+  }
+  if(behind >= 0) { r.at[0] = behind }
+  join(labels.toList(), ".")
+}
+
+private def dnsKindName(kind: Int): String = {
+  foreach(name in ["A", "NS", "CNAME", "SOA", "PTR", "MX", "TXT", "AAAA", "SRV", "CAA"]) {
+    if(dnsKindNumber(name) == kind) return name
+  }
+  "TYPE#{kind}"
+}
+
+private def dnsFields(r: #DnsReader, kind: Int, size: Int): List<String> = {
+  val end = r.at[0] + size
+  if(end > r.bytes.size()) dnsCut()
+  val fields: Array<String> = Array#empty()
+  def number(count: Int): Unit = fields.push(toString(dnsNumber(r, count)))
+  if(kind == 1 || kind == 28) {
+    if(size != (if(kind == 1) 4 else 16)) dnsCut()
+    val bytes: Array<Byte> = Array#empty()
+    while(r.at[0] < end) bytes.push(uint8(dnsByte(r)))
+    fields.push(netAddressText(bytes))
+  } else if(kind == 2 || kind == 5 || kind == 12) fields.push(dnsName(r))
+  else if(kind == 15) {
+    number(2)
+    fields.push(dnsName(r))
+  } else if(kind == 33) {
+    foreach(_part in [1, 2, 3]) number(2)
+    fields.push(dnsName(r))
+  } else if(kind == 6) {
+    fields.push(dnsName(r))
+    fields.push(dnsName(r))
+    foreach(_part in [1, 2, 3, 4, 5]) number(4)
+  } else if(kind == 16) {
+    while(r.at[0] < end) fields.push(dnsText(r, dnsByte(r)))
+  } else if(kind == 257) {
+    number(1)
+    fields.push(dnsText(r, dnsByte(r)))
+    fields.push(dnsText(r, if(end < r.at[0]) 0 else end - r.at[0]))
+  }
+  if(r.at[0] > end) dnsCut()
+  r.at[0] = end
+  fields.toList()
+}
+
+// Whether `answer` is one to `question`: the same number, name and kind.
+private def dnsFits(question: Array<Byte>, answer: Array<Byte>): Boolean = {
+  if(answer.size() < question.size() || int(answer[2]) < 128) return false
+  mutable i = 0
+  while(i < question.size()) {
+    // The numbers from 2 to 11 say how the asking went.
+    if((i < 2 || i > 11) && dnsSmall(answer[i]) != dnsSmall(question[i])) return false
+    i += 1
+  }
+  true
+}
+
+private def dnsSmall(byte: Byte): Int = {
+  val value = int(byte)
+  if(value > 64 && value < 91) value + 32 else value
+}
+
+private def dnsAnswers(question: Array<Byte>, answer: Array<Byte>, kind: Int): List<#DnsRecord> = {
+  val r = #DnsReader(answer, Array#fromList([6]))
+  mutable left = dnsShort(r)
+  r.at[0] = question.size()
+  val found: Array<#DnsRecord> = Array#empty()
+  while(left > 0) {
+    left -= 1
+    val name = dnsName(r)
+    val type = dnsShort(r)
+    val group = dnsShort(r)
+    val seconds = dnsNumber(r, 4)
+    val fields = dnsFields(r, type, dnsShort(r))
+    // Others can be there, such as the other names on the way to this one.
+    if(type == kind && group == 1) { found.push(#DnsRecord(name, dnsKindName(type), seconds, fields)) }
+  }
+  found.toList()
+}
+
+// ---------- asking ----------------------------------------------------------------------
+
+// `None` if no answer arrives in time.
+private def dnsByMessage(server: String, port: Int, question: Array<Byte>, millis: Int): Option<Array<Byte>> = {
+  val socket = udpSocket(host = if(contains(server, ":")) "::" else "0.0.0.0")
+  dnsWait(socket, server, port, question, millis) cleanup { socket.close() }
+}
+
+private def dnsWait(socket: #UdpSocket, server: String, port: Int, question: Array<Byte>, millis: Int): Option<Array<Byte>> = {
+  socket.sendBytes(server, port, question)
+  val end = Time#nowMillis() + long(millis)
+  while(true) {
+    val left = end - Time#nowMillis()
+    if(left <= 0L) return None
+    socket.receiveWithin(int(left)) match {
+      case Some(message) => {
+        val answer = message.bytes()
+        // Anyone can send something here.
+        if(message.port == port && message.host == server && dnsFits(question, answer)) return Some(answer)
+      }
+      case None => return None
+    }
+  }
+  None
+}
+
+// For an answer that is too long for one message.
+private def dnsByConnection(server: String, port: Int, question: Array<Byte>, millis: Int): Option<Array<Byte>> = {
+  val net = connect(server, port)
+  dnsOver(net, question, millis) cleanup { net.close() }
+}
+
+private def dnsOver(net: #Connection, question: Array<Byte>, millis: Int): Option<Array<Byte>> = {
+  net.timeout(millis)
+  val whole: Array<Byte> = Array#empty()
+  dnsPush16(whole, question.size())
+  foreach(byte in question) whole.push(byte)
+  net.writeBytes(whole)
+  val size = net.readBytes(2)
+  if(size.size() < 2) return None
+  val answer = net.readBytes(int(size[0]) * 256 + int(size[1]))
+  if(dnsFits(question, answer)) Some(answer) else None
+}
+
+private def dnsAsk(server: String, port: Int, question: Array<Byte>, millis: Int): Option<Array<Byte>> =
+  dnsByMessage(server, port, question, millis) match {
+    case Some(answer) => if((int(answer[2]) & 2) == 0) Some(answer) else dnsByConnection(server, port, question, millis)
+    case None => None
+  }
+
+// The address and the port of what `server` names.
+private def dnsPlace(server: String): (String, Int) = {
+  val at = String#byteLastIndexOf(server, ":")
+  val size = String#byteLength(server)
+  // `[::1]:53`, and an address with colons but without a port.
+  if(startsWith(server, "[") && at > 1 && String#byteSlice(server, at - 1, at) == "]") {
+    (head(resolve(String#byteSlice(server, 1, at - 1))), dnsPort(server, String#byteSlice(server, at + 1, size)))
+  } else if(at < 0 || netAddressBytes(server).size() == 16) (head(resolve(server)), 53)
+  else (head(resolve(String#byteSlice(server, 0, at))), dnsPort(server, String#byteSlice(server, at + 1, size)))
+}
+
+private def dnsPort(server: String, text: String): Int =
+  if(String#isInt(text)) String#parseInt(text) else dnsFail("`#{server}` is not the address of a server")
+
+private def dnsReason(code: Int): String =
+  if(code == 1) "it does not understand the question"
+  else if(code == 2) "it could not find out"
+  else if(code == 4) "it does not know this kind of question"
+  else if(code == 5) "it refuses to answer"
+  else "error #{code}"
+
+// What is known about `name`. `kind` is "A", "AAAA", "CAA", "CNAME", "MX", "NS", "PTR",
+// "SOA", "SRV" or "TXT". The name servers of this machine are asked unless `server`
+// names another one, such as "192.0.2.1" or "192.0.2.1:5353"; each may take `timeout`
+// milliseconds, twice.
+def dnsRecords(name: String, kind: String, server: String = "", timeout: Int = 3000): List<#DnsRecord> = {
+  val number = dnsKindNumber(kind)
+  val id = randomBytes(2)
+  val plain = if(name.endsWith(".")) substring(name, 0, length(name) - 1) else name
+  val question = dnsQuestion(int(id[0]) * 256 + int(id[1]), plain, number)
+  val servers = if(server == "") dnsServers() else [server]
+  mutable reason = "no server answers"
+  foreach(_round in [1, 2]) {
+    foreach(asked in servers) {
+      attempt(() => {
+        val (address, port) = dnsPlace(asked)
+        dnsAsk(address, port, question, timeout)
+      }) match {
+        case Ok(Some(answer)) => {
+          val code = int(answer[3]) & 15
+          if(code == 0) return dnsAnswers(question, answer, number)
+          // There is no such name.
+          if(code == 3) return []
+          reason = "#{asked} says that #{dnsReason(code)}"
+        }
+        case Ok(None) => ()
+        case Err(message) => { reason = if(startsWith(message, "DNS: ")) String#byteSlice(message, 5, String#byteLength(message)) else message }
+      }
+    }
+  }
+  dnsFail("cannot ask for `#{name}`: #{reason}")
+}
+
+// ---------- by what is wanted -------------------------------------------------------------
+
+private def dnsAt(entry: #DnsRecord, at: Int): String = entry.fields[at]
+private def dnsNumberAt(entry: #DnsRecord, at: Int): Int = String#parseInt(entry.fields[at])
+
+// The servers that take mail for `domain`, the ones to try first in front. A domain
+// without any takes it at its own address; one whose only server is "" takes none.
+def mailServers(domain: String, server: String = ""): List<#MailServer> =
+  sortWith(map(dnsRecords(domain, "MX", server))((r) => #MailServer(dnsAt(r, 1), dnsNumberAt(r, 0))), (a, b) => a.priority < b.priority)
+
+// Where a service such as `_ldap._tcp.example.com` runs, the ones to try first in front.
+def servicePlaces(name: String, server: String = ""): List<#ServicePlace> =
+  sortWith(map(dnsRecords(name, "SRV", server))((r) => #ServicePlace(dnsAt(r, 3), dnsNumberAt(r, 2), dnsNumberAt(r, 0), dnsNumberAt(r, 1))), (a, b) => a.priority < b.priority)
+
+// The texts that the owner of `name` has put there.
+def dnsTexts(name: String, server: String = ""): List<String> = map(dnsRecords(name, "TXT", server))((r) => join(r.fields, ""))
+
+// The servers that know everything about `domain`.
+def nameServers(domain: String, server: String = ""): List<String> = map(dnsRecords(domain, "NS", server))((r) => dnsAt(r, 0))
+
+// The name that `name` is only another one for, or `None`.
+def realName(name: String, server: String = ""): Option<String> = {
+  val found = dnsRecords(name, "CNAME", server)
+  if(isEmpty(found)) None else Some(dnsAt(head(found), 0))
+}
+
+// The names of an address such as 192.0.2.1 or 2001:db8::1. Whoever has the address
+// chooses them, so they prove nothing.
+def namesOf(address: String, server: String = ""): List<String> = {
+  val bytes = netAddressBytes(address)
+  if(bytes.size() == 0) dnsFail("`#{address}` is not an address")
+  val digits = "0123456789abcdef"
+  val parts: Array<String> = Array#empty()
+  mutable i = bytes.size() - 1
+  while(i >= 0) {
+    val value = int(bytes[i])
+    if(bytes.size() == 4) parts.push(toString(value))
+    else {
+      parts.push(at(digits, value & 15))
+      parts.push(at(digits, value >> 4))
+    }
+    i -= 1
+  }
+  val name = join(parts.toList(), ".") + (if(bytes.size() == 4) ".in-addr.arpa" else ".ip6.arpa")
+  map(dnsRecords(name, "PTR", server))((r) => dnsAt(r, 0))
+}
+
+// ---------- names in other scripts -----------------------------------------------------------
+
+private def punycodeDigit(value: Int): Byte = uint8(if(value < 26) 97 + value else 22 + value)
+
+// RFC 3492
+private def punycode(label: String): String = {
+  val points = codePoints(label)
+  val out: Array<Byte> = Array#empty()
+  foreach(point in points) if(point < 128) out.push(uint8(point))
+  val basic = out.size()
+  if(basic > 0) out.push(45BY)
+  mutable next = 128
+  mutable delta = 0L
+  mutable bias = 72
+  mutable done = basic
+  val total = points.size()
+  while(done < total) {
+    mutable least = 1114112
+    foreach(point in points) if(point >= next && point < least) { least = point }
+    delta += long(least - next) * long(done + 1)
+    next = least
+    foreach(point in points) {
+      if(point < next) { delta += 1L }
+      if(point == next) {
+        mutable rest = int(delta)
+        mutable k = 36
+        mutable go = true
+        while(go) {
+          val limit = if(k <= bias) 1 else if(k >= bias + 26) 26 else k - bias
+          if(rest < limit) { go = false }
+          else {
+            out.push(punycodeDigit(limit + (rest - limit) % (36 - limit)))
+            rest = (rest - limit) / (36 - limit)
+            k += 36
+          }
+        }
+        out.push(punycodeDigit(rest))
+        mutable d = int(delta) / (if(done == basic) 700 else 2)
+        d += d / (done + 1)
+        mutable steps = 0
+        while(d > 455) {
+          d /= 35
+          steps += 36
+        }
+        bias = steps + 36 * d / (d + 38)
+        delta = 0L
+        done += 1
+      }
+    }
+    delta += 1L
+    next += 1
+  }
+  rawText(out)
+}
+
+// `name` as name servers and certificates know it: `例え.jp` is `xn--r8jz45g.jp`.
+def asciiName(name: String): String =
+  join(map(split(replaceAll(replaceAll(nfkc(lowerCase(nfkc(name))), "。", "."), "｡", "."), "."))((label) => {
+    val plain = String#byteLength(label) == length(label)
+    if(plain) label else "xn--" + punycode(label)
+  }), ".")

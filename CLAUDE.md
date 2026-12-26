@@ -125,7 +125,8 @@ external toolchain. One generator serves all targets
   `generator_exits.rs` (`break`, `continue`, `return`),
   `generator_loops.rs` (loops that only compute, with variables in registers),
   `generator_inline.rs` (small functions written out in such loops),
-  `generator_net.rs` (the socket calls under `std.net`),
+  `generator_net.rs` (the socket calls under `std.net`), `cipher_instructions.rs` (AES-GCM
+  by the processor, for `std.crypto`),
   `generator_ffi.rs` + `foreign_abi.rs` (`extern`, and where C expects
   arguments),
   `generator_gc.rs` (its side of the generational collector),
@@ -137,6 +138,8 @@ external toolchain. One generator serves all targets
   is compiled twice for it.
 - `reachable.rs` — drops functions that nothing reaches, right after the check.
 - `late_bindings.rs` — variables that a function value reads before they are made.
+- `embedded.rs` — `FileInput#embedded` and `Dir#embedded`: files that become part of
+  the executable, read right after parsing.
 - `divide_by_constant.rs` — reciprocals for divisions by a constant.
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.
@@ -200,6 +203,11 @@ program.
     in `tests/child-processes/`.
   - `tests/postgres.rs` — `std.postgres` against a script of the protocol; with
     `--include-ignored` also against a PostgreSQL server that it starts.
+  - `tests/mysql.rs` — the same for `std.mysql` and a MySQL server.
+  - `tests/redis.rs` — `std.redis` against a script, and with `--include-ignored`
+    against `redis-server`.
+  - `tests/mail.rs` — `std.mail` against a script of SMTP.
+  - `tests/terminal.rs` — `std.terminal` in a terminal that `script` makes.
   - `tests/sqlite.rs` — `std.sqlite`, with the SQLite of the system.
   - `tests/language_server.rs` — `klassic lsp`, driven like an editor would.
   - `tests/ai_assistants.rs` — `klassic mcp`, driven like a client would; the
@@ -358,6 +366,8 @@ When adding syntax or semantics:
 - Structural records (`record { x: 1; y: 2 }`) and nominal record declarations
   (`record Point { x: Int; y: Int }`), constructed positionally as `#Point(1, 2)`.
   `p.copy(y = 3)` changes some fields (`record_copies.rs` in `klassic-native`).
+- `encode` / `decode` of `std.json` use the type class `JsonForm`; its instances
+  for the records and enums of a program are made by `json_forms.rs`.
 - Algebraic data types: `enum Option<a> { case Some(value: a); case None }` and
   Scala-style postfix pattern matching (`o match { case Some(v) => v; case None
   => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`; `case 1 | 2` has
@@ -368,14 +378,21 @@ When adding syntax or semantics:
 - Extension methods: `extension <a>(this: List<a>) { def headOr(d) = ... }` adds
   dot-callable methods. The stdlib (written in Klassic) leans on this for
   `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
-  `std.set`, `std.time`, `std.json`, `std.path`, `std.cli`, `std.dir`, `std.env`,
-  `std.file`, `std.process`, `std.signal`, `std.test`, `std.bytes`, `std.encoding`, `std.hash`,
-  `std.zone`, `std.format`, `std.decimal`, `std.log`, `std.compress`, `std.concurrent` (tasks, locks, channels), `std.regex` (the builtin
+  `std.set`, `std.time`, `std.json`, `std.toml`, `std.yaml`,
+  `std.xml`, `std.path`, `std.cli`, `std.dir`, `std.env`,
+  `std.file`, `std.process`, `std.signal`, `std.test`, `std.property`, `std.benchmark`, `std.random`, `std.statistics`, `std.template`, `std.diff`, `std.unicode`, `std.terminal`
+  (one source per operating system under `stdlib/std/terminal/`), `std.bytes`, `std.encoding`, `std.hash`,
+  `std.zone`, `std.date`, `std.format`, `std.decimal`, `std.bigint`, `std.log`, `std.metrics`, `std.trace`, `std.compress`, `std.zstd`, `std.archive`, `std.image`, `std.concurrent` (tasks, locks, channels), `std.workers`, `std.parallel` (one part per operating system under `stdlib/std/parallel/`), `std.regex` (the builtin
   `matches` uses it as well), `std.gui`
   (shared parts and one backend per operating system under `stdlib/std/gui/`), `std.net` (likewise,
-  under `stdlib/std/net/`), `std.http`, `std.tls` (likewise, under
-  `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.postgres`,
-  `std.sqlite`.
+  under `stdlib/std/net/`), `std.dns` (likewise), `std.http`, `std.http2` (what `std.http` uses for servers), `std.websocket`, `std.web`, `std.url`, `std.tls` (likewise, under
+  `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.uuid`,
+  `std.password`, `std.jwt`, `std.postgres`, `std.mysql`,
+  `std.sqlite`, `std.redis`, `std.mail`, `std.sorted`, `std.queue`.
+- `a + b` on a record or an enum calls its extension method `plus` (`minus`, `times`,
+  `dividedBy`, `remainder`, `negate`, `compare` for the orderings): `operators.rs`
+  in `klassic-types`. An extension `toString` shows the values of its type
+  (`emit_own_text` in the generator).
 - `extern "library" def f(...): T = "symbol"` calls a shared library of the
   system. Records go by value, lambdas as function pointers.
 - Type classes with constraints, including higher-kinded ones. The type of a method

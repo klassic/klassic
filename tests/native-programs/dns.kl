@@ -1,0 +1,130 @@
+import std.bytes.{addAll, bytesOf, slice}
+import std.dns
+import std.net
+import std.result.{attempt}
+
+// A name server that knows one answer for each kind of question, and misbehaves for some
+// names.
+
+def two(value: Int): Array<Byte> = Array#fromList([uint8(value >> 8), uint8(value & 255)])
+
+def bytes(parts: List<Array<Byte>>): Array<Byte> = {
+  val all: Array<Byte> = Array#empty()
+  foreach(part in parts) addAll(all, part)
+  all
+}
+
+def label(text: String): Array<Byte> = bytes([Array#fromList([uint8(String#byteLength(text))]), bytesOf(text)])
+
+// The name that was asked for, which starts at 12.
+val asked = Array#fromList([192BY, 12BY])
+
+def data(kind: Int): List<Array<Byte>> = kind match {
+  case 1 => [Array#fromList([192BY, 0BY, 2BY, 7BY])]
+  case 28 => [Array#fromList([32BY, 1BY, 13BY, 184BY, 0BY, 0BY, 0BY, 0BY, 0BY, 0BY, 0BY, 0BY, 0BY, 0BY, 0BY, 1BY])]
+  case 5 | 2 | 12 => [bytes([label("host"), asked])]
+  case 15 => [bytes([two(20), label("second"), asked]), bytes([two(10), label("first"), asked])]
+  case 16 => [bytes([label("two "), label("pieces")]), label("ü")]
+  case 33 => [bytes([two(1), two(60), two(389), label("host"), asked])]
+  case 6 => [bytes([label("ns1"), asked, label("ann.lee"), asked, two(65535), two(65535), two(0), two(7200), two(0), two(3600), two(18), two(20), two(0), two(300)])]
+  case 257 => [bytes([Array#fromList([0BY]), label("issue"), bytesOf("ca.example")])]
+  case _ => []
+}
+
+def answer(question: Array<Byte>, flags: Int, records: List<Array<Byte>>): Array<Byte> = {
+  val kind = slice(question, question.size() - 4, question.size() - 2)
+  val all = bytes([slice(question, 0, 2), two(flags), two(1), two(size(records)), two(0), two(0), slice(question, 12, question.size())])
+  foreach(one in records) addAll(all, bytes([asked, kind, two(1), two(0), two(300), two(one.size()), one]))
+  all
+}
+
+// Answers over UDP, and for a long one over TCP.
+def reply(server: #UdpSocket, message: #Datagram): Unit = {
+  val question = message.bytes()
+  val kind = int(question[question.size() - 3]) + 256 * int(question[question.size() - 4])
+  def tell(bytes: Array<Byte>): Unit = server.sendBytes(message.host, message.port, bytes)
+  val name = message.text
+  if(contains(name, "missing")) tell(answer(question, 33155, []))
+  else if(contains(name, "refused")) tell(answer(question, 33157, []))
+  else if(contains(name, "long")) tell(answer(question, 33664, []))
+  else if(contains(name, "loop")) {
+    // Its name points to itself.
+    val whole = answer(question, 33152, data(1))
+    whole[question.size() + 1] = uint8(question.size())
+    tell(whole)
+  } else if(contains(name, "cut")) {
+    val whole = answer(question, 33152, data(1))
+    tell(slice(whole, 0, whole.size() - 1))
+  } else {
+    // What somebody else could send is passed over.
+    val wrong = answer(question, 33152, [])
+    wrong[0] = uint8(int(wrong[0]) ^ 1)
+    tell(wrong)
+    tell(bytesOf("x"))
+    tell(answer(question, 33152, data(kind)))
+  }
+}
+
+// One port for messages and for connections: another program can have taken it for the
+// latter, so there may have to be another try.
+def openBoth(tries: Int): (#UdpSocket, #Listener) = {
+  val messages = udpSocket()
+  attempt(() => listen(messages.port)) match {
+    case Ok(connections) => (messages, connections)
+    case Err(problem) => {
+      messages.close()
+      if(tries == 0) __fail(problem)
+      openBoth(tries - 1)
+    }
+  }
+}
+val (server, connections) = openBoth(20)
+thread(() => {
+  while(true) reply(server, server.receive())
+})
+thread(() => {
+  while(true) {
+    val c = connections.accept()
+    val question = c.readBytes(int(c.readBytes(2)[1]))
+    val texts: Array<Array<Byte>> = Array#empty()
+    mutable left = 300
+    while(left > 0) {
+      texts.push(label("0123456789".repeat(20)))
+      left -= 1
+    }
+    val whole = answer(question, 33152, texts.toList())
+    c.writeBytes(two(whole.size()))
+    c.writeBytes(whole)
+    c.close()
+  }
+})
+
+val at = "127.0.0.1:#{server.port}"
+foreach(kind in ["A", "AAAA", "CNAME", "NS", "PTR", "MX", "TXT", "SRV", "SOA", "CAA"]) {
+  println(dnsRecords("example.test", kind, at))
+}
+println(mailServers("example.test.", at))
+println(servicePlaces("_ldap._tcp.example.test", at))
+println(dnsTexts("example.test", at))
+println(nameServers("example.test", at))
+println(realName("example.test", at))
+println(namesOf("192.0.2.7", at))
+println(namesOf("2001:db8::1", at))
+println(size(dnsTexts("long.test", at)))
+println(dnsTexts("missing.test", at))
+println(asciiName("例え。Example.テスト"))
+println(asciiName("straße.de"))
+println(asciiName("3年B組金八先生"))
+def failure(f: () => Unit): Unit = attempt(f) match {
+  case Ok(_none) => println("no error")
+  case Err(message) => println(replaceAll(message, at, "the server"))
+}
+failure(() => println(dnsTexts("refused.test", at)))
+failure(() => println(dnsRecords("loop.test", "A", at)))
+failure(() => println(dnsRecords("cut.test", "A", at)))
+failure(() => println(dnsTexts("例え.test", at)))
+failure(() => println(dnsTexts("a..test", at)))
+failure(() => println(dnsRecords("a.test", "WKS", at)))
+failure(() => println(namesOf("host", at)))
+failure(() => println(dnsTexts("a.test", "127.0.0.1:x")))
+exit(0)

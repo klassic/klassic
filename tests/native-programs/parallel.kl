@@ -1,0 +1,34 @@
+import std.parallel
+import std.result.{attempt}
+
+// std.parallel: the order of results, errors, few and many threads.
+
+def upTo(n: Int): List<Int> = {
+  mutable xs: List<Int> = []
+  mutable i = n
+  while(i > 0) {
+    xs = cons(i)(xs)
+    i -= 1
+  }
+  xs
+}
+
+println(processors() >= 1)
+val xs = upTo(500)
+println(xs.parallelMap((x) => "<#{x}>") == map(xs)((x) => "<#{x}>"))
+println(xs.parallelMap((x) => x * 2, 1) == map(xs)((x) => x * 2))
+println(upTo(3).parallelMap((x) => [x x], 20))
+println(upTo(20).parallelFilter((x) => x % 3 == 0))
+val none: List<Int> = []
+println(none.parallelMap((x) => x + 1))
+
+val seen: Array<Int> = Array#new(100, 0)
+upTo(100).parallelForeach((x) => { seen[x - 1] = x })
+println(foldLeft(Array#toList(seen))(0)((a, b) => a + b))
+
+// The first element that fails gives the error.
+println(attempt(() => upTo(50).parallelMap((x) => if(x == 7) __fail("bad #{x}") else x)))
+println(attempt(() => upTo(2).parallelMap((x) => x, -1)))
+
+// Work that is itself done in parallel.
+println(upTo(4).parallelMap((n) => size(upTo(n * 10).parallelMap((x) => x + n))))

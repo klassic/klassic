@@ -1,0 +1,55 @@
+#Settings(Müller "& Co", Info, #Owner(Tom, 1979-05-27T07:32:00.5-07:00), [#Address(a.example, 8080), #Address(b.example, 81)], %[cpu: 0.5, max memory: 1024.0], 0.65)
+title = "Müller \"& Co\""
+level = "Info"
+ratio = 0.65
+
+[owner]
+name = "Tom"
+born = "1979-05-27T07:32:00.5-07:00"
+
+[[servers]]
+host = "a.example"
+port = 8080
+
+[[servers]]
+host = "b.example"
+port = 81
+
+[limits]
+cpu = 0.5
+"max memory" = 1024.0
+
+true
+{"a":{"b":{"c d":[1,[true,"1979-05-27","07:32:00"],{"x":null,"y":{"z":[]}},"two"]},"e":5}}
+[a]
+e = 5
+
+[a.b]
+"c d" = [1, [true, "1979-05-27", "07:32:00"], { x = -inf, y = { z = [] } }, "two"]
+
+{"text":"one \\n\n  two","joined":"three four é","a":{"b":{"c":1},"d":9223372036854775807}}
+text = "one \\n\n  two"
+joined = "three four é"
+
+[a]
+d = 9223372036854775807
+
+[a.b]
+c = 1
+
+{}
+
+line 2, column 1: `a` is there already
+line 3, column 5: expected `=`
+line 2, column 1: the table `a` is there already
+line 1, column 10: expected `,` or `]`
+line 1, column 7: the text does not end
+line 1, column 5: `1979-02-30` is not a value
+line 1, column 5: `012` is not a value
+line 1, column 7: expected the end of the line
+line 2, column 1: `a` has a value already
+line 3, column 1: the table `b` is there already
+line 1, column 6: unknown escape
+line 1, column 5: `9223372036854775808` is not a value
+Err($.level needs one of Debug, Info, not "Loud")
+Err(a TOML document is a table, not [])

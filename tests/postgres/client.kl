@@ -1,5 +1,7 @@
 // Against the server that tests/postgres.rs starts: its port and the file with
 // its certificate are the arguments.
+import std.date
+import std.decimal
 import std.postgres
 import std.result
 import std.decimal
@@ -51,6 +53,17 @@ println(msg(() => pool.use((c) => c.execute("select pg_terminate_backend(pg_back
 println(pool.use((c) => c.query("select 5 as a")[0].int("a")))
 pool.use((c) => c.execute("begin"))
 println([1 2 3 4].map((i) => pool.use((c) => { c.transaction(() => 1) })))
+record Event {
+  id: Long
+  happenedOn: #Date
+  price: #Decimal
+  open: Boolean
+  note: String?
+  data: Map<String, Int>
+}
+val events: List<#Event> = pool.use((c) => decodeRows(c.query("select 1::bigint as id, date '2026-01-31' as happened_on, 12.50::numeric as price, true as open, null::text as note, '{\"a\": 1}'::jsonb as data union all select 2, '2026-02-01', -1, false, '', '{}' order by id")))
+println(events)
+println(events[1].note == "")
 pool.close()
 println(msg(() => pool.use((c) => 1)))
 println(connectPostgres("postgres://app:secret@#{place}?sslmode=verify-full&sslrootcert=#{CommandLine#args()[1]}").query("select ssl::text as s from pg_stat_ssl where pid=pg_backend_pid()")[0].text("s"))

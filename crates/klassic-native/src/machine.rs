@@ -15,6 +15,7 @@
 //! - No operation changes a register it was not given, except as documented.
 
 use crate::NativeTarget;
+use crate::cipher_instructions::CipherInstructions;
 use crate::debug_info::DebugInfo;
 use crate::foreign_abi::{Convention, ForeignArg, StructResult};
 use crate::gc_codegen::production::{Data, Labels, MutatorHooks};
@@ -216,8 +217,17 @@ pub(crate) enum OsCall {
     Duplicate,
     /// (path, argument vector, environment)
     Execute,
-    /// (poll records, their number, milliseconds) -> records with an event
+    /// (path)
+    ChangeDirectory,
+    /// (poll records, their number, milliseconds) -> records with an event.
+    /// Where there is a limit, a `struct timespec` of it stands before them.
     Poll,
+    /// (resource, `struct rlimit` to fill in)
+    Limit,
+    /// (resource, `struct rlimit`)
+    SetLimit,
+    /// `ioctl`: (fd, request, structure)
+    Control,
     /// Linux only: (address, operation, value, `struct timespec` or null)
     Futex,
     /// Darwin only, `ulock_wait`: (operation, address, value, microseconds)
@@ -268,6 +278,23 @@ pub(crate) enum OsCall {
     Shutdown,
     /// (buffer, bytes, flags)
     Random,
+    // What `std.file` needs besides; see `NetCall::File`.
+    /// (fd, offset, from where) -> the new place
+    Seek,
+    /// Linux only, `statx`: (directory, path, flags, mask, buffer)
+    StatExtended,
+    /// (fd, length)
+    Truncate,
+    /// (fd)
+    Sync,
+    /// (fd, operation), `flock`
+    LockFile,
+    /// (path, mode)
+    ChangeMode,
+    /// Linux only, `utimensat`: (directory, path, two `struct timespec`, flags)
+    SetTimesAt,
+    /// Darwin only, `utimes`: (path, two `struct timeval`)
+    SetTimes,
 }
 
 /// What `std.net` asks of the system. The arguments are the C functions'.
@@ -286,8 +313,11 @@ pub(crate) enum NetCall {
     Accept,
     Send,
     Receive,
+    /// The same with the address of the other side.
+    SendTo,
+    ReceiveFrom,
     /// (list of `struct pollfd`, its length, milliseconds): `poll`. The same
-    /// time is a `struct timespec` 16 bytes behind the start of the list.
+    /// time is a `struct timespec` in the 16 bytes before the list.
     Wait,
     Name,
     Option,
@@ -308,6 +338,11 @@ pub(crate) enum NetCall {
     Park,
     /// (address, how many): wake one thread, or all if it is more than one.
     Wake,
+    /// Whether the processor has the instructions of `cipher_instructions.rs`, which
+    /// says what the two others do.
+    HasCiphers,
+    CounterBlocks,
+    HashBlocks,
     /// (buffer, bytes): fill it with numbers nobody can guess, 256 at most
     Random,
     // How `std.tls` has Windows judge a server's certificate: functions of
@@ -319,6 +354,11 @@ pub(crate) enum NetCall {
     FreeChain,
     FreeCertificate,
     CloseStore,
+    /// A call of a Unix system for `std.file`.
+    File(OsCall),
+    /// A function of `kernel32.dll` for `std.file`. A failure is a negated
+    /// error number, anything else is the function's answer.
+    Kernel(&'static str),
 }
 
 /// `PROT_READ | PROT_WRITE`.
@@ -431,7 +471,7 @@ impl<'a> ForeignFunction<'a> {
 
 pub(crate) const THREAD_REGISTER_CELLS: usize = 7;
 
-pub(crate) trait Machine: Sized {
+pub(crate) trait Machine: Sized + CipherInstructions {
     /// The interface run-time routines shared between the backends are
     /// written for.
     type Shared: PortableAsm<TextLabel = Label>;
@@ -669,8 +709,9 @@ pub(crate) trait Machine: Sized {
     /// names, with the writing ends of the pipes x1 and x2 as its output and
     /// error streams and the reading end of x3 as its input, and close them.
     /// 0 in the place of x2 or x3 leaves it the stream of this program, and x2
-    /// may be x1. The pipes have the form of `__openPipe`. x0 = the process,
-    /// or fails like a system call.
+    /// may be x1. The pipes have the form of `__openPipe`. It begins in the
+    /// directory x4 with the environment block x5; 0 stands for those of this
+    /// program. x0 = the process, or fails like a system call.
     fn os_start_program(&mut self) {
         unreachable!("a copy of the process becomes the program")
     }
@@ -753,6 +794,9 @@ pub(crate) trait Machine: Sized {
     fn unix_net_call(&mut self, call: NetCall, count: usize) {
         const ARGUMENTS: [Reg; 6] = [Reg::X0, Reg::X1, Reg::X2, Reg::X3, Reg::X4, Reg::X5];
         let system = match call {
+            NetCall::HasCiphers | NetCall::CounterBlocks | NetCall::HashBlocks => {
+                unreachable!("no system is asked for {call:?}")
+            }
             NetCall::Swap | NetCall::Park | NetCall::Wake => OsCall::Futex,
             NetCall::Start => return self.mov_imm64(Reg::X0, 0),
             NetCall::Lookup
@@ -772,13 +816,15 @@ pub(crate) trait Machine: Sized {
             NetCall::Bind => OsCall::Bind,
             NetCall::Listen => OsCall::Listen,
             NetCall::Accept => OsCall::Accept,
-            NetCall::Send => OsCall::SendTo,
-            NetCall::Receive => OsCall::ReceiveFrom,
+            NetCall::Send | NetCall::SendTo => OsCall::SendTo,
+            NetCall::Receive | NetCall::ReceiveFrom => OsCall::ReceiveFrom,
             NetCall::Wait => OsCall::Poll,
             NetCall::Name => OsCall::SocketName,
             NetCall::Option => OsCall::SocketOption,
             NetCall::Shutdown => OsCall::Shutdown,
             NetCall::Close => OsCall::Close,
+            NetCall::File(call) => call,
+            NetCall::Kernel(name) => unreachable!("Windows has `{name}`"),
         };
         self.add_reg_sp_imm(Reg::X9, 0);
         for (at, &reg) in ARGUMENTS.iter().enumerate().take(count) {
@@ -984,13 +1030,18 @@ pub(crate) trait Machine: Sized {
     /// byte-identical to what the bump allocator produces, so every
     /// string value is one pointer regardless of where it lives.
     fn intern_string_object(&mut self, text: &str) -> usize {
+        self.intern_bytes_object(text.as_bytes())
+    }
+
+    /// The same for bytes that need not be text.
+    fn intern_bytes_object(&mut self, bytes: &[u8]) -> usize {
         while !self.rodata().len().is_multiple_of(8) {
             self.rodata().push(0);
         }
         let offset = self.rodata().len();
         self.rodata()
-            .extend_from_slice(&(text.len() as u64).to_le_bytes());
-        self.rodata().extend_from_slice(text.as_bytes());
+            .extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        self.rodata().extend_from_slice(bytes);
         offset
     }
 

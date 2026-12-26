@@ -73,7 +73,7 @@ private def characterSize(bytes: Array<Byte>, i: Int): Int = {
 }
 
 // The position of the first byte that is not part of UTF-8 text, or -1.
-private def firstInvalid(bytes: Array<Byte>): Int = {
+def firstInvalid(bytes: Array<Byte>): Int = {
   val n = Array#size(bytes)
   mutable i = 0
   while(i < n) {
@@ -95,10 +95,13 @@ def textOf(bytes: Array<Byte>): String = {
 
 // The bytes from `start` up to `end`.
 def slice(bytes: Array<Byte>, start: Int, end: Int): Array<Byte> = {
-  val part: Array<Byte> = Array#empty()
-  mutable i = start
-  while(i < end) {
-    part.push(bytes[i])
+  if(start >= end) return Array#empty()
+  if(start < 0 || end > bytes.size()) __fail("there are no bytes from #{start} to #{end} in #{bytes.size()}")
+  val n = end - start
+  val part: Array<Byte> = Array#new(n, 0BY)
+  mutable i = 0
+  while(i < n) {
+    part[i] = bytes[start + i]
     i += 1
   }
   part

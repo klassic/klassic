@@ -12,6 +12,7 @@ AES-128-GCM: ok
 AES-128-GCM, more: ok
 Some(true)
 true
+0 wrong
 P-256 key: ok
 ECDSA r: ok
 ECDSA s: ok

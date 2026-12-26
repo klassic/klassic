@@ -145,6 +145,10 @@ pub enum UnaryOp {
     /// with `integer overflow` otherwise. Never parsed: the type checker's
     /// numeric lowering inserts it (see `klassic_types::numeric`).
     Narrow(NarrowKind),
+    /// The operand, which may be null by its declaration and is not here. The
+    /// lowering inserts it for collections, which are kept in another way when
+    /// they may be null.
+    Present,
 }
 
 /// The value set a [`UnaryOp::Narrow`] checks for.

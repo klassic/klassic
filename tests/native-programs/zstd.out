@@ -1,0 +1,15 @@
+[7345, 6745]
+true
+jumps quick over die over fox quick while over quick strong 猫と犬 brown potions quick a while Königin the wizards over the strong strong over für lazy die dog seven seven over dog over 猫と犬 seven over a a brown over lazy strong quick strong 猫と犬 die dog lazy quick fox dog strong dog quick potions die für lazy lazy quick quick Königin 猫と犬 mix strong fox over wizards a wizards a für potions dog 猫と犬 die a dog over die jumps jumps mix strong jumps quick jumps 猫と犬 dog a dog a a quick quick die fox seven die für strong lazy lazy für strong lazy quick seven wiza
+nothing: 0 -> 13, true
+one byte: 1 -> 14, true
+one letter: 3000 -> 22, true
+text: 6745 -> 1520, true
+few letters: 3000 -> 1158, true
+high bytes: 3000 -> 2190, true
+no order: 3000 -> 3014, true
+Err(the data is more than 100 bytes)
+Err(the compressed data is damaged: it ends too early)
+Err(the compressed data is damaged: the checksum is another one)
+Err(this is not Zstandard data)
+false

@@ -1,0 +1,27 @@
+import std.bytes.{bytesOf, rawText}
+import std.crypto.{randomBytes}
+import std.list.{filter, sortWith}
+import std.net
+import std.result.{attempt}
+import std.unicode.{codePoints, lowerCase, nfkc}
+
+// What the domain name system knows about a name besides its addresses, which `resolve`
+// of std.net finds.
+//
+//   foreach(server in mailServers("example.com")) println(server.host)
+//
+// A name that does not exist, or has nothing of that kind, has an empty list. That no
+// server answers, or that it refuses to, is a run-time error.
+
+// One entry. `kind` is what it is, such as "MX", `seconds` how long it may be kept, and
+// `fields` what it says: for "MX" a number and a name, for "TXT" the pieces of the text.
+record DnsRecord { name: String; kind: String; seconds: Long; fields: List<String> }
+
+// Where a domain takes its mail; the lowest `priority` comes first.
+record MailServer { host: String; priority: Int }
+
+// Where a service runs. Of those with the lowest `priority`, one is chosen as often as
+// its `weight` says.
+record ServicePlace { host: String; port: Int; priority: Int; weight: Int }
+
+private def dnsFail(what: String): 'a = __fail("DNS: " + what)

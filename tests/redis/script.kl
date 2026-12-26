@@ -1,0 +1,19 @@
+// Driven by tests/redis.rs, with the address of a server that follows a script.
+import std.redis
+import std.result.{attempt}
+
+val url = head(CommandLine#args())
+val redis = connectRedis(url, timeout = 5000)
+println(redis.set("a key", "two\r\nlines \u00e9", seconds = 9L))
+println(redis.get("a key"))
+println(redis.pipeline([["INCR", "n"], ["LPOP", "n"], ["LRANGE", "l", "0", "-1"]]))
+println(attempt(() => redis.get("cut")))
+// On a new connection, after the one that was cut.
+println(redis.get("again"))
+println(attempt(() => redis.get("nonsense")))
+redis.subscribe(["news"], (channel, text) => {
+  println("#{channel}: #{text}")
+  false
+})
+redis.close()
+println(attempt(() => connectRedis("redis://user:wrong@" + String#byteSlice(url, 8, String#byteLength(url)))))

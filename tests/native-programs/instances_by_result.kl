@@ -1,0 +1,33 @@
+// The result chooses the instance, also inside of instances and generic
+// functions, for values that `val` or a helper names.
+typeclass Form<'a> where { make: (String) => 'a }
+instance Form<Int> where { def make(j: String): Int = length(j) }
+instance Form<String> where { def make(j: String): String = j }
+def present(x: 'b): 'b? = x
+instance Form<'a?> where Form<'a> { def make(j: String): 'a? = if(j == "") null else present(make(j)) }
+instance Form<List<'a>> where Form<'a> {
+  def make(j: String): List<'a> = {
+    val item = make(j)
+    [item]
+  }
+}
+record Page<a> { items: List<a>; total: Int }
+instance Form<#Page<'a>> where Form<'a> {
+  def make(j: String): #Page<'a> = {
+    val items: List<'a> = make(j)
+    #Page(items, 1)
+  }
+}
+def decode(text: String): 'a where Form<'a> = make(text)
+def nested(j: String): List<List<'a>> where Form<'a> = {
+  val items: List<'a> = make(j)
+  [items]
+}
+val a: List<String?> = decode("abc")
+println(a)
+val b: List<List<Int>> = nested("abc")
+println(b)
+val c: #Page<List<Int?>> = decode("abcd")
+println(c)
+val d: Int? = decode("")
+println(d)

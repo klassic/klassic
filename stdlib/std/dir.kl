@@ -1,6 +1,10 @@
 module std.dir
 
-// Directory helpers wrapping the existing `Dir#*` builtins.
+import std.file.{fileInfo}
+import std.list.{sort}
+import std.result.{attempt}
+
+// Directories, and what is in them.
 
 def current(): String = Dir#current()
 
@@ -27,3 +31,207 @@ def delete(path: String): Unit = Dir#delete(path)
 def copy(src: String, dst: String): Unit = Dir#copy(src, dst)
 
 def move(src: String, dst: String): Unit = Dir#move(src, dst)
+
+// ---------- whole trees ---------------------------------------------------------
+
+private def dirJoin(directory: String, name: String): String =
+  if(directory == "") name else if(directory.endsWith("/")) directory + name else directory + "/" + name
+
+// Whether to look into `path`: links are not followed, since they can lead back
+// up.
+private def dirIsReal(path: String): Boolean = {
+  val found = fileInfo(path, false)
+  if(found == null) false else found.isDirectory
+}
+
+private def dirWalkInto(directory: String, enter: (String) => Boolean, found: Array<String>): Unit =
+  foreach(name in sort(Dir#list(directory))) {
+    val path = dirJoin(directory, name)
+    found.push(path)
+    if(dirIsReal(path) && enter(path)) dirWalkInto(path, enter, found)
+  }
+
+// The paths of all files and directories below `path`, a directory before what
+// is in it, in the order of their names. `enter` can keep it out of some:
+// `walk(".", (d) => !d.endsWith("/.git"))`. It does not follow symbolic links.
+def walk(path: String, enter: (String) => Boolean = (directory) => true): List<String> = {
+  val found: Array<String> = Array#empty()
+  dirWalkInto(path, enter, found)
+  found.toList()
+}
+
+// A link to a directory: Windows deletes it as one, the others as a file.
+private def dirDeleteLink(path: String): Unit = attempt(() => FileOutput#delete(path)) match {
+  case Ok(_) => ()
+  case Err(_) => Dir#delete(path)
+}
+
+// Delete a file, or a directory with all that is in it. Symbolic links are
+// deleted, not what they lead to. Nothing happens if there is none.
+def deleteTree(path: String): Unit = {
+  val found = fileInfo(path, false)
+  if(found != null) {
+    if(found.isDirectory) {
+      foreach(name in Dir#list(path)) deleteTree(dirJoin(path, name))
+      Dir#delete(path)
+    }
+    else if(found.isLink) dirDeleteLink(path)
+    else FileOutput#delete(path)
+  }
+}
+
+// ---------- patterns --------------------------------------------------------------
+
+// Where the `[...]` that begins at `at` ends, or -1.
+private def dirClassEnd(pattern: Array<String>, at: Int): Int = {
+  mutable i = at + 1
+  if(i < pattern.size() && pattern[i] == "!") i += 1
+  // A `]` that comes first stands for itself.
+  i += 1
+  while(i < pattern.size() && pattern[i] != "]") i += 1
+  if(i < pattern.size()) i else -1
+}
+
+private def dirClassHas(pattern: Array<String>, at: Int, end: Int, letter: String): Boolean = {
+  val negated = pattern[at + 1] == "!"
+  mutable i = if(negated) at + 2 else at + 1
+  mutable has = false
+  while(i < end) {
+    if(i + 2 < end && pattern[i + 1] == "-") {
+      if(pattern[i] <= letter && letter <= pattern[i + 2]) has = true
+      i += 3
+    }
+    else {
+      if(pattern[i] == letter) has = true
+      i += 1
+    }
+  }
+  has != negated
+}
+
+private def dirLetters(text: String): Array<String> = if(text == "") Array#empty() else Array#fromList(split(text, ""))
+
+// Whether one name fits one part of a pattern. After a mismatch the last `*`
+// takes one more character.
+private def dirNameFits(pattern: Array<String>, name: Array<String>): Boolean = {
+  mutable p = 0
+  mutable n = 0
+  mutable star = -1
+  mutable starName = 0
+  while(n < name.size()) {
+    mutable next = -1
+    if(p < pattern.size()) {
+      val letter = pattern[p]
+      if(letter == "*") {
+        star = p
+        starName = n
+        p += 1
+        continue
+      }
+      val end = if(letter == "[") dirClassEnd(pattern, p) else -1
+      if(end >= 0) {
+        if(dirClassHas(pattern, p, end, name[n])) next = end + 1
+      }
+      else if(letter == "?" || letter == name[n]) next = p + 1
+    }
+    if(next >= 0) {
+      p = next
+      n += 1
+    }
+    else if(star >= 0) {
+      starName += 1
+      n = starName
+      p = star + 1
+    }
+    else return false
+  }
+  while(p < pattern.size() && pattern[p] == "*") p += 1
+  p == pattern.size()
+}
+
+private def dirHasMarks(part: String): Boolean = contains(part, "*") || contains(part, "?") || contains(part, "[")
+
+// The parts of a pattern; several `**` in a row are one.
+private def dirPatternParts(pattern: String): Array<String> = {
+  val parts: Array<String> = Array#empty()
+  foreach(part in split(pattern, "/")) {
+    val again = part == "**" && parts.size() > 0 && parts[parts.size() - 1] == "**"
+    if(part != "" && part != "." && !again) parts.push(part)
+  }
+  parts
+}
+
+private def dirPartsFit(parts: Array<String>, names: Array<String>): Boolean = {
+  // Which of `parts` can come next, name by name.
+  mutable open: Array<Boolean> = Array#new(parts.size() + 1, false)
+  open[0] = true
+  if(parts.size() > 0 && parts[0] == "**") open[1] = true
+  foreach(name in names) {
+    val letters = dirLetters(name)
+    val after: Array<Boolean> = Array#new(parts.size() + 1, false)
+    mutable i = 0
+    while(i < parts.size()) {
+      if(open[i]) {
+        if(parts[i] == "**") after[i] = true
+        else if(dirNameFits(dirLetters(parts[i]), letters)) after[i + 1] = true
+      }
+      if(after[i] && parts[i] == "**") after[i + 1] = true
+      i += 1
+    }
+    open = after
+  }
+  open[parts.size()]
+}
+
+// Whether a path fits a pattern: `*` stands for any characters of one name, `?`
+// for one, `[a-z]` for one of these and `[!a-z]` for one of the others, and a
+// part `**` for any number of directories, none included.
+def fitsPattern(path: String, pattern: String): Boolean =
+  startsWith(path, "/") == startsWith(pattern, "/") && dirPartsFit(dirPatternParts(pattern), dirPatternParts(path))
+
+private def dirFind(directory: String, parts: Array<String>, at: Int, found: Array<String>): Unit = {
+  val part = parts[at]
+  val isLast = at + 1 == parts.size()
+  if(part == "**") {
+    // None, or one more directory.
+    if(!isLast) dirFind(directory, parts, at + 1, found)
+    foreach(name in Dir#list(if(directory == "") "." else directory)) {
+      val path = dirJoin(directory, name)
+      if(isLast) found.push(path)
+      if(dirIsReal(path)) dirFind(path, parts, at, found)
+    }
+  }
+  else if(!dirHasMarks(part)) {
+    val path = dirJoin(directory, part)
+    if(isLast) {
+      if(fileInfo(path, false) != null) found.push(path)
+    }
+    else if(Dir#isDirectory(path)) dirFind(path, parts, at + 1, found)
+  }
+  else {
+    val letters = dirLetters(part)
+    foreach(name in Dir#list(if(directory == "") "." else directory)) {
+      if(dirNameFits(letters, dirLetters(name))) {
+        val path = dirJoin(directory, name)
+        if(isLast) found.push(path)
+        else if(Dir#isDirectory(path)) dirFind(path, parts, at + 1, found)
+      }
+    }
+  }
+}
+
+// The files and directories whose paths fit a pattern, as `fitsPattern` reads
+// it, in order: `glob("src/**/*.kl")`.
+def glob(pattern: String): List<String> = {
+  val parts = dirPatternParts(pattern)
+  val found: Array<String> = Array#empty()
+  if(parts.size() > 0) dirFind(if(startsWith(pattern, "/")) "/" else "", parts, 0, found)
+  // Several `**` can find a path in several ways.
+  mutable before = ""
+  val once: Array<String> = Array#empty()
+  foreach(path in sort(found.toList())) {
+    if(path != before) once.push(path)
+    before = path
+  }
+  once.toList()
+}

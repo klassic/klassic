@@ -253,6 +253,9 @@ struct TypeChecker {
     overloaded_methods: HashMap<String, Binding>,
     /// What the `where` clauses of the functions around promise.
     promised: Vec<Constraint>,
+    /// The type variables written in the signatures around this place, `'a` in
+    /// `def f(x: 'a)`. An annotation in the body means the same ones.
+    signature_variables: HashMap<String, Type>,
     /// The numbers of the bindings that are methods of type classes.
     class_methods: HashSet<u32>,
     instances: Vec<InstanceInfo>,
@@ -470,6 +473,15 @@ pub fn receiver_type_name(receiver: &TypeAnnotation) -> String {
     normalise_receiver_annotation(receiver)
 }
 
+/// Whether the compiler itself knows how to show the type named `receiver`,
+/// so that a program cannot declare a `toString` for it.
+pub fn is_basic_type(receiver: &str) -> bool {
+    matches!(
+        receiver,
+        "String" | "List" | "Set" | "Map" | "Boolean" | "Unit" | ARRAY
+    ) || numeric::type_named(receiver).is_some()
+}
+
 /// Whether values of the type named `receiver` have a method `method` without
 /// any extension.
 pub fn has_builtin_method(receiver: &str, method: &str) -> bool {
@@ -530,6 +542,7 @@ mod notes;
 mod nullable;
 use nullable::{mismatch, nullable, without_null};
 mod open_methods;
+mod operators;
 pub use method_calls::{arrange_calls_up_to_error, arrange_method_calls};
 pub use notes::{Member, ProgramNotes, Receiver, TypeNote, program_notes};
 pub use numeric::read_tuple_part;
@@ -1357,6 +1370,10 @@ impl TypeChecker {
             for binding in scope.values() {
                 named.extend(binding.open.iter().cloned());
             }
+        }
+        // `'a` in a function is one type, whether a parameter has it or not.
+        for ty in self.signature_variables.values() {
+            named.extend(free_vars(ty));
         }
         let mut vars = HashSet::default();
         for var in named {
@@ -2396,9 +2413,7 @@ impl TypeChecker {
             .collect();
         for constraint in found {
             let found = self.resolve_constraint(constraint);
-            if written.iter().any(|written| {
-                written.class_name == found.class_name && written.arguments == found.arguments
-            }) {
+            if self.follows_from(&found, &written, &mut Vec::new()) {
                 continue;
             }
             if found.is_method() || found.class_name.is_empty() {
@@ -2480,21 +2495,34 @@ impl TypeChecker {
     }
 
     /// Check the body of a function, which runs at any later time.
-    /// The type of the body of a `def` that returns `returned`. A `return` in it
-    /// has to fit that, not the values beside it.
-    fn infer_def_body(&mut self, body: &Expr, returned: &Type) -> Result<Type, Diagnostic> {
-        if matches!(body, Expr::ExitTarget { .. }) {
-            self.return_type = Some(returned.clone());
-        }
-        self.infer_function_body(body)
-    }
-
     fn infer_function_body(&mut self, body: &Expr) -> Result<Type, Diagnostic> {
         let inside = Self::inside_function(&self.flow);
         let outside = std::mem::replace(&mut self.flow, inside);
         let result = self.infer_expr(body);
         self.flow = outside;
         result
+    }
+
+    /// The same for a function whose result is known: a `return` in it answers
+    /// a value of that type.
+    ///
+    /// `named` are the type variables of its signature, which mean the same
+    /// inside.
+    fn infer_returning_body(
+        &mut self,
+        body: &Expr,
+        result: &Type,
+        named: &HashMap<String, Type>,
+    ) -> Result<Type, Diagnostic> {
+        if matches!(body, Expr::ExitTarget { .. }) {
+            self.return_type = Some(result.clone());
+        }
+        let mut inside = self.signature_variables.clone();
+        inside.extend(named.iter().map(|(name, ty)| (name.clone(), ty.clone())));
+        let around = std::mem::replace(&mut self.signature_variables, inside);
+        let ty = self.infer_function_body(body);
+        self.signature_variables = around;
+        ty
     }
 
     fn infer_expr(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
@@ -2562,7 +2590,7 @@ impl TypeChecker {
                 if self.is_class_method(name) {
                     self.numeric.mark_class_method(expr);
                 }
-                Ok(self.present_type(expr, ty))
+                Ok(self.present_here(expr, ty))
             }
             Expr::ModuleHeader { name, .. } => {
                 self.current_module = Some(name.clone());
@@ -2685,7 +2713,7 @@ impl TypeChecker {
                         }
 
                         // (1) body vs declared return type.
-                        let body_type = self.infer_def_body(body, &return_type)?;
+                        let body_type = self.infer_returning_body(body, &return_type, &named)?;
                         let body_type = self.fit(body, body_type, &return_type)?;
                         self.enforce_assignable(return_type, body_type, body.span())?;
                         self.parse_annotation_with_named_vars(for_type_annotation, &mut named);
@@ -2919,7 +2947,7 @@ impl TypeChecker {
                 let constraints_before = self.inferred_constraints.len();
                 let value_type = self.infer_expr(value)?;
                 let final_type = if let Some(annotation) = annotation {
-                    let mut named = HashMap::default();
+                    let mut named = self.signature_variables.clone();
                     let declared = self.parse_annotation_with_named_vars(annotation, &mut named);
                     let value_type = self.fit(value, value_type, &declared)?;
                     // Point a declared-vs-value mismatch at the value, not at
@@ -2932,10 +2960,16 @@ impl TypeChecker {
                 let (final_type, generalized_vars, constraints) = if *mutable
                     || (!matches!(value.as_ref(), Expr::Lambda { .. })
                         && self.holds_array(&final_type))
+                    || (matches!(value.as_ref(), Expr::Call { .. })
+                        && self.inferred_constraints[constraints_before..]
+                            .iter()
+                            .any(|needed| self.typeclasses.contains_key(&needed.class_name)))
                 {
                     // Mutable bindings don't generalize, and neither does an
                     // array, which every use can change; any operator
-                    // constraints they introduced settle at program end.
+                    // constraints they introduced settle at program end. The
+                    // result of `zero()` is one value of one type, too, which
+                    // some use of it says.
                     (final_type, Vec::new(), Vec::new())
                 } else {
                     self.generalize_with_operator_constraints(
@@ -3003,20 +3037,18 @@ impl TypeChecker {
                 let predeclared = self.predeclared_defs.remove(name);
                 let was_predeclared = predeclared.is_some();
                 let (mut param_types, return_type) = if let Some((params, ret)) = predeclared {
-                    // The type variables of the `where` clause are those of
-                    // the signature.
-                    if !constraints.is_empty() {
-                        let written = param_annotations
-                            .iter()
-                            .map(Option::as_ref)
-                            .zip(params.iter())
-                            .chain(std::iter::once((return_annotation.as_ref(), &ret)));
-                        for (annotation, ty) in written {
-                            if let Some(annotation) = annotation {
-                                let named =
-                                    self.parse_annotation_with_named_vars(annotation, &mut named);
-                                self.unify(ty.clone(), named, annotation.span)?;
-                            }
+                    // The type variables of the `where` clause and of the body
+                    // are those of the signature.
+                    let written = param_annotations
+                        .iter()
+                        .map(Option::as_ref)
+                        .zip(params.iter())
+                        .chain(std::iter::once((return_annotation.as_ref(), &ret)));
+                    for (annotation, ty) in written {
+                        if let Some(annotation) = annotation {
+                            let named =
+                                self.parse_annotation_with_named_vars(annotation, &mut named);
+                            self.unify(ty.clone(), named, annotation.span)?;
                         }
                     }
                     (params, ret)
@@ -3061,7 +3093,7 @@ impl TypeChecker {
                 let constraints_before = self.inferred_constraints.len();
                 let outside = self.promised.len();
                 self.promised.extend(resolved_constraints.iter().cloned());
-                let body_type = self.infer_def_body(body, &return_type);
+                let body_type = self.infer_returning_body(body, &return_type, &named);
                 self.promised.truncate(outside);
                 let body_type = body_type?;
                 self.pop_scope();
@@ -3130,7 +3162,7 @@ impl TypeChecker {
                 span,
             } => {
                 reject_duplicate_params(params, *span)?;
-                let mut named = HashMap::default();
+                let mut named = self.signature_variables.clone();
                 let mut param_types = param_annotations
                     .iter()
                     .map(|annotation| {
@@ -3186,15 +3218,26 @@ impl TypeChecker {
                 // effect.
                 Ok(Type::Unit)
             }
-            Expr::Unary { op, expr, span } => {
-                let inner = self.infer_expr(expr)?;
+            Expr::Unary {
+                op,
+                expr: operand,
+                span,
+            } => {
+                let inner = self.infer_expr(operand)?;
                 match op {
                     klassic_syntax::UnaryOp::Not => {
                         self.unify(Type::Bool, inner, *span)?;
                         Ok(Type::Bool)
                     }
-                    klassic_syntax::UnaryOp::Narrow(_) => Ok(inner),
+                    klassic_syntax::UnaryOp::Narrow(_) | klassic_syntax::UnaryOp::Present => {
+                        Ok(inner)
+                    }
                     klassic_syntax::UnaryOp::Plus | klassic_syntax::UnaryOp::Minus => {
+                        if matches!(op, klassic_syntax::UnaryOp::Minus)
+                            && let Some(result) = self.infer_own_negation(&inner, expr)?
+                        {
+                            return Ok(result);
+                        }
                         match self.resolve(&inner) {
                             Type::Var(id) => {
                                 let constraint = Constraint::of_class("Num", vec![Type::Var(id)]);
@@ -3215,12 +3258,12 @@ impl TypeChecker {
                             }
                             other if other.is_numeric() || other.is_dynamic_like() => {
                                 if matches!(op, klassic_syntax::UnaryOp::Minus) {
-                                    self.numeric.negate_literal(expr);
+                                    self.numeric.negate_literal(operand);
                                 }
                                 Ok(other)
                             }
                             other => {
-                                self.reject_null(&other, expr.span())?;
+                                self.reject_null(&other, operand.span())?;
                                 Err(type_error(*span, "unary numeric operator expects a number"))
                             }
                         }
@@ -3246,6 +3289,11 @@ impl TypeChecker {
                 if !matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) && !is_text {
                     self.reject_null(&left, lhs.span())?;
                     self.reject_null(&right, rhs.span())?;
+                }
+                if !is_text
+                    && let Some(result) = self.infer_own_operator(&left, *op, rhs, &right, expr)?
+                {
+                    return Ok(result);
                 }
                 // How far to shift is an `Int`, whatever is shifted.
                 let (left, right) = if op.is_shift() {
@@ -3298,22 +3346,14 @@ impl TypeChecker {
                                 Ok(Type::Var(id))
                             }
                             other if other.is_numeric() || other.is_dynamic_like() => Ok(other),
-                            other => {
-                                let methods = extension_methods_of(&other);
-                                let instead = if methods.iter().any(|name| name == "plus") {
-                                    "; it has methods for that, such as `a.plus(b)`"
-                                } else {
-                                    ""
-                                };
-                                Err(type_error(
-                                    *span,
-                                    format!(
-                                        "arithmetic operator requires a numeric type, but got \
-                                         {}{instead}",
-                                        display_type(&other)
-                                    ),
-                                ))
-                            }
+                            other => Err(type_error(
+                                *span,
+                                format!(
+                                    "arithmetic operator requires a numeric type, but got {}{}",
+                                    display_type(&other),
+                                    operators::hint(&other, *op)
+                                ),
+                            )),
                         }
                     }
                     BinaryOp::Shift(_) => Ok(left),
@@ -3514,7 +3554,7 @@ impl TypeChecker {
                     return Ok(part);
                 }
                 let ty = self.member_type(&target_type, field, *span, true)?;
-                Ok(self.present_type(expr, ty))
+                Ok(self.present_here(expr, ty))
             }
             Expr::ExitTarget { kind, body, .. } => {
                 let target = match kind {
@@ -4121,7 +4161,7 @@ impl TypeChecker {
             } = argument
             && params.len() == expected_params.len()
         {
-            let mut named = HashMap::default();
+            let mut named = self.signature_variables.clone();
             let mut param_types = Vec::with_capacity(params.len());
             for ((param, expected), annotation) in params
                 .iter()
@@ -4141,6 +4181,19 @@ impl TypeChecker {
             self.push_scope();
             for (param, param_type) in param_types {
                 self.declare(param, false, param_type, Vec::new(), Vec::new());
+            }
+            // A function that answers a function: what it is to answer says
+            // what the inner one is called with.
+            if matches!(body.as_ref(), Expr::Lambda { .. })
+                && matches!(self.resolve(&expected_result), Type::Function(..))
+            {
+                let result = self.check_call_argument((*expected_result).clone(), body);
+                self.pop_scope();
+                result?;
+                let ty = self.resolve(&expected_result);
+                self.numeric.record(body, &ty);
+                self.note(body, &ty);
+                return Ok(());
             }
             let result = match self
                 .infer_function_body(body)
@@ -4288,6 +4341,11 @@ impl TypeChecker {
             ),
         );
         self.declare_poly(
+            "__embedded".to_string(),
+            false,
+            Type::Function(vec![Type::String], Box::new(Type::String)),
+        );
+        self.declare_poly(
             "__stringOfBytes".to_string(),
             false,
             Type::Function(vec![Type::Int64, Type::Int], Box::new(Type::String)),
@@ -4319,7 +4377,14 @@ impl TypeChecker {
             // one, and a word that is 1 once this one is asked to end.
             (
                 "__startChild",
-                vec![Type::String, Type::List(Box::new(Type::String)), Type::Bool],
+                vec![
+                    Type::String,
+                    Type::List(Box::new(Type::String)),
+                    Type::Bool,
+                    Type::String,
+                    Type::Bool,
+                    Type::List(Box::new(Type::String)),
+                ],
                 Type::List(Box::new(Type::Int64)),
             ),
             ("__childRead", vec![Type::Int64], Type::String),
@@ -4355,6 +4420,11 @@ impl TypeChecker {
             "__zoneOffset".to_string(),
             false,
             Type::Function(vec![Type::Int64], Box::new(Type::Int64)),
+        );
+        self.declare_poly(
+            "Time#nanos".to_string(),
+            false,
+            Type::Function(vec![], Box::new(Type::Int64)),
         );
         self.declare_poly(
             "Time#nowMillis".to_string(),
@@ -4739,6 +4809,10 @@ impl TypeChecker {
             "Set" => &set_types,
             "FileInput" => &[
                 (
+                    "embedded",
+                    Type::Function(vec![Type::String], Box::new(Type::String)),
+                ),
+                (
                     "open",
                     Type::Function(
                         vec![
@@ -4835,6 +4909,13 @@ impl TypeChecker {
                 ),
             ],
             "Dir" => &[
+                (
+                    "embedded",
+                    Type::Function(
+                        vec![Type::String],
+                        Box::new(Type::Map(Box::new(Type::String), Box::new(Type::String))),
+                    ),
+                ),
                 ("current", Type::Function(vec![], Box::new(Type::String))),
                 ("home", Type::Function(vec![], Box::new(Type::String))),
                 ("temp", Type::Function(vec![], Box::new(Type::String))),
@@ -5524,6 +5605,19 @@ impl TypeChecker {
         if stack.contains(required) {
             return true;
         }
+        let Some(requirements) = self.instance_requirements(required) else {
+            return false;
+        };
+        let mut next_stack = stack.to_owned();
+        next_stack.push(required.clone());
+        requirements
+            .iter()
+            .all(|constraint| self.constraint_is_satisfied(constraint, &mut next_stack))
+    }
+
+    /// What the instance that `required` means asks for in turn: `Show<'a>` for
+    /// `Show<List<'a>>`.
+    fn instance_requirements(&self, required: &Constraint) -> Option<Vec<Constraint>> {
         let matching: Vec<(Vec<Type>, &InstanceInfo)> = self
             .instances
             .iter()
@@ -5536,16 +5630,44 @@ impl TypeChecker {
             })
             .filter(|(provided, _)| match_types(provided, &required.arguments).is_some())
             .collect();
-        let Some((provided, instance)) = most_specific(&matching) else {
+        let (provided, instance) = most_specific(&matching)?;
+        let replacements = match_types(provided, &required.arguments).unwrap_or_default();
+        let requirements = instance.requirements.iter();
+        Some(
+            requirements
+                .map(|constraint| replace_constraint_generics(constraint, &replacements))
+                .collect(),
+        )
+    }
+
+    /// Whether `required` holds wherever all of `written` do.
+    fn follows_from(
+        &self,
+        required: &Constraint,
+        written: &[Constraint],
+        stack: &mut Vec<Constraint>,
+    ) -> bool {
+        let same = |known: &Constraint| {
+            known.class_name == required.class_name && known.arguments == required.arguments
+        };
+        if written.iter().any(same) || stack.iter().any(same) {
+            return true;
+        }
+        if required.is_method()
+            || required
+                .arguments
+                .iter()
+                .any(|argument| matches!(argument, Type::Var(_)))
+        {
+            return false;
+        }
+        let Some(requirements) = self.instance_requirements(required) else {
             return false;
         };
-        let replacements = match_types(provided, &required.arguments).unwrap_or_default();
-        let mut next_stack = stack.to_owned();
-        next_stack.push(required.clone());
-        instance.requirements.iter().all(|constraint| {
-            let constraint = replace_constraint_generics(constraint, &replacements);
-            self.constraint_is_satisfied(&constraint, &mut next_stack)
-        })
+        stack.push(required.clone());
+        requirements
+            .iter()
+            .all(|constraint| self.follows_from(constraint, written, stack))
     }
 
     fn parse_annotation_with_named_vars(
@@ -6087,6 +6209,48 @@ impl TypeChecker {
         self.enum_variant_schema_in(self.enum_schemas.latest_with(variant)?, variant)
     }
 
+    /// Make the methods of an extension known to those above them, where what
+    /// is written says all about their types.
+    fn announce_methods(&mut self, receiver_type: &TypeAnnotation, methods: &[Expr]) {
+        for method in methods {
+            let Expr::DefDecl {
+                name,
+                type_params,
+                params,
+                param_annotations,
+                return_annotation: Some(result),
+                ..
+            } = method
+            else {
+                continue;
+            };
+            let written: Vec<&TypeAnnotation> = param_annotations.iter().flatten().collect();
+            if !type_params.is_empty() || written.len() != params.len() {
+                continue;
+            }
+            let mut named = HashMap::default();
+            let mut types: Vec<Type> = std::iter::once(receiver_type)
+                .chain(written)
+                .chain([result])
+                .map(|annotation| self.parse_annotation_with_named_vars(annotation, &mut named))
+                .collect();
+            let Some(result) = types.pop() else { continue };
+            if named.is_empty()
+                && types
+                    .iter()
+                    .chain([&result])
+                    .all(|ty| free_vars(ty).is_empty())
+            {
+                let method = StoredType {
+                    ty: Type::Function(types, Box::new(result)),
+                    generalized_vars: Vec::new(),
+                    constraints: Vec::new(),
+                };
+                register_user_extension_method(receiver_type, name.clone(), method);
+            }
+        }
+    }
+
     fn infer_extension_declaration(
         &mut self,
         type_params: &[String],
@@ -6095,6 +6259,7 @@ impl TypeChecker {
         methods: &[Expr],
         _span: Span,
     ) -> Result<Type, Diagnostic> {
+        self.announce_methods(receiver_type, methods);
         for method in methods {
             let Expr::DefDecl {
                 name,
@@ -6134,6 +6299,9 @@ impl TypeChecker {
                 .as_ref()
                 .map(|annotation| self.parse_annotation_with_named_vars(annotation, &mut named))
                 .unwrap_or_else(|| self.open_return_type(body));
+            if name == "toString" {
+                self.unify(Type::String, return_type.clone(), *span)?;
+            }
             let resolved_constraints = self.build_constraints(constraints, &mut named, *span)?;
             let function_type = Type::Function(param_types.clone(), Box::new(return_type.clone()));
 
@@ -6158,7 +6326,7 @@ impl TypeChecker {
                 self.declare(param.clone(), false, ty.clone(), Vec::new(), Vec::new());
             }
             let constraints_before = self.inferred_constraints.len();
-            let body_type = self.infer_def_body(body, &return_type)?;
+            let body_type = self.infer_returning_body(body, &return_type, &named)?;
             self.pop_scope();
 
             let body_type = self.fit(body, body_type, &return_type)?;
@@ -6932,6 +7100,10 @@ fn builtin_module_type_exports(path: &str) -> Option<ModuleTypeExports> {
         ],
         "FileInput" => &[
             (
+                "embedded",
+                Type::Function(vec![Type::String], Box::new(Type::String)),
+            ),
+            (
                 "open",
                 Type::Function(
                     vec![
@@ -7028,6 +7200,13 @@ fn builtin_module_type_exports(path: &str) -> Option<ModuleTypeExports> {
             ),
         ],
         "Dir" => &[
+            (
+                "embedded",
+                Type::Function(
+                    vec![Type::String],
+                    Box::new(Type::Map(Box::new(Type::String), Box::new(Type::String))),
+                ),
+            ),
             ("current", Type::Function(vec![], Box::new(Type::String))),
             ("home", Type::Function(vec![], Box::new(Type::String))),
             ("temp", Type::Function(vec![], Box::new(Type::String))),

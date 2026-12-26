@@ -11,7 +11,7 @@ use klassic_span::{Diagnostic, Severity, SourceFile, Span};
 use klassic_syntax::{BinaryOp, ExitKind, Expr, StringPart, is_default_name};
 
 use crate::deprecation::{parsed_module, top_level};
-use crate::{ParsedModule, REPL_SOURCE, UserSourceView};
+use crate::{ParsedModule, REPL_SOURCE, STDLIB_MODULES, UserSourceView};
 
 /// Methods of lists, maps, sets and strings that answer with a new one and
 /// leave theirs alone, which is easily taken for a change.
@@ -63,6 +63,11 @@ pub(crate) fn warnings(
             collect_functions(parsed, &mut declared);
         }
     }
+    for item in &items {
+        if let Expr::Import { path, .. } = item {
+            declared.extend(methods_with_effects(path));
+        }
+    }
     let mut lints = Lints {
         source,
         start,
@@ -87,6 +92,17 @@ fn collect_functions(expr: &Expr, into: &mut HashSet<String>) {
         into.insert(name.clone());
     }
     expr.for_each_child(&mut |child| collect_functions(child, into));
+}
+
+/// The methods of a module of the standard library that change something and
+/// have a name that elsewhere belongs to one that does not.
+fn methods_with_effects(path: &str) -> impl Iterator<Item = String> {
+    let module = STDLIB_MODULES.iter().find(|module| module.path == path);
+    let lines = module.map_or("", |module| module.source).lines();
+    lines.filter_map(|line| {
+        let (name, rest) = line.strip_prefix("  def ")?.split_once('(')?;
+        (rest.contains("): Unit =") && WITHOUT_EFFECT.contains(&name)).then(|| name.to_string())
+    })
 }
 
 /// The names of variables and parameters anywhere in `expr`.

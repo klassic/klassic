@@ -102,8 +102,15 @@ const RUN: &str = r#"
       }
     }
   }
-  mutable words = command + "\0" + program + "\0"
+  // A name with a directory in it means the same wherever the program begins.
+  if (directory != "" && contains(command, "/") && !startsWith(command, "/")) {
+    command = Dir#current() + "/" + command
+  }
+  mutable words = directory + "\0" + command + "\0" + program + "\0"
   foreach (word in arguments) {
+    words = words + word + "\0"
+  }
+  foreach (word in environment) {
     words = words + word + "\0"
   }
   val status = __openPipe()
@@ -114,7 +121,7 @@ const RUN: &str = r#"
     __closePipe(status)
     __giveUp("failed to create a pipe")
   }
-  val child = __startProcess(out, err, status, input, size(arguments) + 1, words)
+  val child = __startProcess(if (changed) size(environment) else 0 - 1, out, err, status, input, size(arguments) + 1, words)
   if (child < 0) {
     if (input != 0) __closeDescriptor(__writeEnd(input))
     __closeDescriptor(__readEnd(out))
@@ -168,7 +175,15 @@ const RUN_COMMAND_LINE: &str = r#"
       line = line + "\""
     }
   }
-  val child = __startProgram(out, err, input, (if (refused) "\"\"" else line) + "\0")
+  val folder = if (directory == "") "" else directory + "\0"
+  mutable block = ""
+  if (changed) {
+    foreach (word in environment) {
+      block = block + word + "\0"
+    }
+    block = block + "\0\0"
+  }
+  val child = __startProgram(out, err, input, (if (refused) "\"\"" else line) + "\0", folder, block)
   val failure = if (child < 0) 0 - child else 0
   val failureText = if (failure == 0) ""
     else if (batch && refused) "a batch file cannot be given arguments safely"
@@ -184,6 +199,9 @@ const RUN_PIPES: &str = r#"{
   val out = __openPipe()
   val err = __openPipe()
   val input = 0
+  val directory = ""
+  val changed = false
+  val environment = arguments
 "#;
 
 /// The pipes of `__startChild`.
@@ -293,7 +311,7 @@ impl<M: Machine> Emitter<M> {
                     span,
                 )?
             }
-            ("__startChild", [program, words, joined]) => {
+            ("__startChild", [program, words, joined, directory, changed, environment]) => {
                 let start = if M::COPIES_PROCESSES {
                     // Writing to a child that has ended is an error, not the
                     // end of this program.
@@ -308,6 +326,9 @@ impl<M: Machine> Emitter<M> {
                         ("program", program, str_ty),
                         ("arguments", words, list_ty),
                         ("joined", joined, ValueType::Bool),
+                        ("directory", directory, str_ty),
+                        ("changed", changed, ValueType::Bool),
+                        ("environment", environment, list_ty),
                     ],
                     span,
                 )?
@@ -515,8 +536,8 @@ impl<M: Machine> Emitter<M> {
                 self.asm.lsr_imm(Reg::X0, Reg::X0, 32);
                 ValueType::Int
             }
-            ("__startProcess", [out, err, status, input, count, words]) => {
-                for number in [out, err, status, input, count] {
+            ("__startProcess", [own, out, err, status, input, count, words]) => {
+                for number in [own, out, err, status, input, count] {
                     self.expression(number)?;
                     self.asm.push(Reg::X0);
                 }
@@ -526,13 +547,29 @@ impl<M: Machine> Emitter<M> {
             }
             // The process, or a negative error number. The text stays where
             // it is: nothing here lets the collector run.
-            ("__startProgram", [out, err, input, line]) => {
+            ("__startProgram", [out, err, input, line, folder, block]) => {
                 for pipe in [out, err, input] {
                     self.expression(pipe)?;
                     self.asm.push(Reg::X0);
                 }
+                for text in [block, folder] {
+                    // 0 for an empty one.
+                    let there = self.asm.new_label();
+                    let done = self.asm.new_label();
+                    self.expression(text)?;
+                    self.asm.ldr_imm(Reg::X1, Reg::X0, 0);
+                    self.asm.branch(there, BranchKind::CompareNonZero(Reg::X1));
+                    self.asm.mov_imm64(Reg::X0, 0);
+                    self.asm.branch(done, BranchKind::Unconditional);
+                    self.asm.bind(there);
+                    self.asm.add_reg_imm(Reg::X0, Reg::X0, 8);
+                    self.asm.bind(done);
+                    self.asm.push(Reg::X0);
+                }
                 self.expression(line)?;
                 self.asm.add_reg_imm(Reg::X0, Reg::X0, 8);
+                self.asm.pop(Reg::X4);
+                self.asm.pop(Reg::X5);
                 self.asm.pop(Reg::X3);
                 self.asm.pop(Reg::X2);
                 self.asm.pop(Reg::X1);
@@ -779,9 +816,11 @@ impl<M: Machine> Emitter<M> {
         self.asm.add_sp_imm(SLOT);
     }
 
-    /// Start a child process: x0 = the file to run and the words of its
-    /// command line, each ended by a zero byte. The stack holds, last pushed
-    /// first, the number of words and the input, status, error and output pipes.
+    /// Start a child process: x0 = the directory to begin in, which may be
+    /// empty, the file to run, the words of its command line and those of its
+    /// environment, each ended by a zero byte. The stack holds, last pushed
+    /// first, the number of words, the input, status, error and output pipes, and
+    /// the length of the environment, or -1 for that of this program.
     /// Without an input or error pipe, which 0 stands for, the child has the
     /// stream of this program, and the error pipe may be the output pipe. Leaves
     /// the child's number, or -1, in x0 and closes the ends of the pipes it uses.
@@ -789,7 +828,8 @@ impl<M: Machine> Emitter<M> {
     /// The child is a copy of this thread alone. It makes system calls and
     /// nothing else: the collector's threads do not exist there.
     fn emit_start_process(&mut self) {
-        let [count, input, status, err, out] = [0, SLOT, 2 * SLOT, 3 * SLOT, 4 * SLOT];
+        let [count, input, status, err, out, own] =
+            [0, SLOT, 2 * SLOT, 3 * SLOT, 4 * SLOT, 5 * SLOT];
         self.asm.add_reg_imm(Reg::X4, Reg::X0, 8); // bytes of the words
         self.asm.os_fork();
         let parent = self.asm.new_label();
@@ -816,45 +856,54 @@ impl<M: Machine> Emitter<M> {
         // A program inherits which signals are ignored.
         self.asm.os_set_signal(SIGPIPE, false);
         self.load_write_end(Reg::X12, status);
-        self.asm.add_reg_sp_imm(Reg::X6, count);
-        self.asm.ldr_imm(Reg::X7, Reg::X6, 0); // words left
+        let failed = self.asm.new_label();
+        let there = self.asm.new_label();
+        self.asm.mov_reg(Reg::X5, Reg::X4);
+        self.skip_word();
+        self.asm.sub_reg(Reg::X6, Reg::X4, Reg::X5);
+        self.asm.cmp_imm(Reg::X6, 1);
+        self.asm.branch(there, BranchKind::Conditional(Cond::Eq));
+        self.asm.mov_reg(Reg::X0, Reg::X5);
+        self.asm.os_call(OsCall::ChangeDirectory);
+        self.asm.os_branch_if_ok(there);
+        self.asm.branch(failed, BranchKind::Unconditional);
+        self.asm.bind(there);
+        self.load_pipe(Reg::X7, count); // words left
+        self.load_pipe(Reg::X3, own);
 
-        // Room for the word addresses and the null after them.
+        // Room for the word addresses and the nulls after them.
         const AT_ONCE: u32 = 32;
         let reserve = self.asm.new_label();
-        self.asm.add_reg_imm(Reg::X6, Reg::X7, AT_ONCE);
+        self.asm.add_reg(Reg::X6, Reg::X7, Reg::X3);
+        self.asm.add_reg_imm(Reg::X6, Reg::X6, AT_ONCE + 1);
         self.asm.bind(reserve);
         self.asm.sub_sp_imm(8 * AT_ONCE);
         self.asm.sub_reg_imm(Reg::X6, Reg::X6, AT_ONCE);
         self.asm.cmp_imm(Reg::X6, 0);
         self.asm.branch(reserve, BranchKind::Conditional(Cond::Ge));
 
-        let word = self.asm.new_label();
-        let skip = self.asm.new_label();
-        let first_skip = self.asm.new_label();
-        let run = self.asm.new_label();
         self.asm.mov_reg(Reg::X5, Reg::X4); // the file to run
         self.asm.add_reg_sp_imm(Reg::X6, 0);
-        self.asm.bind(first_skip);
-        self.asm.ldrb_post_increment(Reg::X9, Reg::X4);
+        self.skip_word();
+        self.emit_word_addresses(Reg::X7);
+        let inherited = self.asm.new_label();
+        let run = self.asm.new_label();
+        self.asm.cmp_imm(Reg::X3, 0);
         self.asm
-            .branch(first_skip, BranchKind::CompareNonZero(Reg::X9));
-        self.asm.bind(word);
-        self.asm.branch(run, BranchKind::CompareZero(Reg::X7));
-        self.asm.str_post_increment(Reg::X4, Reg::X6);
-        self.asm.bind(skip);
-        self.asm.ldrb_post_increment(Reg::X9, Reg::X4);
-        self.asm.branch(skip, BranchKind::CompareNonZero(Reg::X9));
-        self.asm.sub_reg_imm(Reg::X7, Reg::X7, 1);
-        self.asm.branch(word, BranchKind::Unconditional);
-        self.asm.bind(run);
-        self.asm.str_imm(Reg::X7, Reg::X6, 0); // zero
+            .branch(inherited, BranchKind::Conditional(Cond::Lt));
+        self.asm.mov_reg(Reg::X7, Reg::X6);
+        self.emit_word_addresses(Reg::X3);
+        self.asm.mov_reg(Reg::X2, Reg::X7);
+        self.asm.branch(run, BranchKind::Unconditional);
+        self.asm.bind(inherited);
         let environment = self.asm.environment(Reg::X2);
         self.asm.mov_reg(Reg::X2, environment);
+        self.asm.bind(run);
         self.asm.mov_reg(Reg::X0, Reg::X5);
         self.asm.add_reg_sp_imm(Reg::X1, 0);
         self.asm.os_call(OsCall::Execute);
 
+        self.asm.bind(failed);
         self.asm.os_error_number();
         self.asm.push(Reg::X0);
         self.asm.mov_reg(Reg::X0, Reg::X12);
@@ -883,7 +932,30 @@ impl<M: Machine> Emitter<M> {
             self.asm.bind(next);
         }
         self.asm.pop(Reg::X0);
-        self.asm.add_sp_imm(5 * SLOT);
+        self.asm.add_sp_imm(6 * SLOT);
+    }
+
+    /// Move x4 behind the zero byte that ends a word. Changes x9.
+    fn skip_word(&mut self) {
+        let next = self.asm.new_label();
+        self.asm.bind(next);
+        self.asm.ldrb_post_increment(Reg::X9, Reg::X4);
+        self.asm.branch(next, BranchKind::CompareNonZero(Reg::X9));
+    }
+
+    /// Store the addresses of as many words from x4 on as `left` says, which
+    /// ends as 0, and a null, at x6. Moves x4 and x6 behind them.
+    fn emit_word_addresses(&mut self, left: Reg) {
+        let word = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.bind(word);
+        self.asm.branch(done, BranchKind::CompareZero(left));
+        self.asm.str_post_increment(Reg::X4, Reg::X6);
+        self.skip_word();
+        self.asm.sub_reg_imm(left, left, 1);
+        self.asm.branch(word, BranchKind::Unconditional);
+        self.asm.bind(done);
+        self.asm.str_post_increment(left, Reg::X6);
     }
 
     /// The writing end of the pipe kept `offset` bytes up the stack.

@@ -1,0 +1,51 @@
+// ---------- Linux and macOS --------------------------------------------------------
+
+// A signal that the program receives ends a call that waits. It is made again.
+private def fileAgain(call: () => Long): Long = {
+  mutable answer = call()
+  while(answer == -4L) answer = call()
+  answer
+}
+
+private def fileSystemRead(handle: Long, memory: Long, count: Long, scratch: Long): Long = fileAgain(() => __net("fileRead", handle, memory, count))
+private def fileSystemWrite(handle: Long, memory: Long, count: Long, scratch: Long): Long = fileAgain(() => __net("fileWrite", handle, memory, count))
+private def fileSystemSeek(handle: Long, offset: Long, from: Long, scratch: Long): Long = __net("fileSeek", handle, offset, from)
+private def fileSystemTruncate(handle: Long, size: Long, scratch: Long): Long = fileAgain(() => __net("fileTruncate", handle, size))
+private def fileSystemSync(handle: Long): Long = fileAgain(() => __net("fileSync", handle))
+private def fileSystemClose(handle: Long): Unit = {
+  __net("fileClose", handle)
+  ()
+}
+
+// LOCK_EX, LOCK_NB and LOCK_UN of `flock`.
+private def fileSystemLock(handle: Long, wait: Boolean, scratch: Long): Long = fileAgain(() => __net("fileLock", handle, if(wait) 2L else 6L))
+private def fileSystemUnlock(handle: Long, scratch: Long): Long = __net("fileLock", handle, 8L)
+
+private def fileSystemSetMode(name: Long, mode: Long, memory: Long): Long = __net("fileMode", name, mode)
+private def fileSystemMove(from: Long, to: Long): Long = __net("fileMove", from, to)
+private def fileSystemMakeDirectory(name: Long): Long = __net("directoryMake", name, 448L)
+
+private def fileSystemIsAbsent(error: Int): Boolean = error == 2 || error == 20
+private def fileSystemIsPresent(error: Int): Boolean = error == 17
+
+private def fileInfoOf(path: String, mode: Int, size: Long, seconds: Long, nanos: Long): #FileInfo = {
+  val kind = mode & 61440
+  #FileInfo(path, size, seconds * 1000L + nanos / 1000000L, kind == 32768, kind == 16384, kind == 40960, filePermissionText(mode & 511))
+}
+
+private def fileUnixReason(error: Int): String =
+  if(error == 1) "the operation is not permitted"
+  else if(error == 2) "no such file or directory"
+  else if(error == 5) "the disk reports an error"
+  else if(error == 9) "it is not open for this"
+  else if(error == 13) "permission denied"
+  else if(error == 17) "it exists already"
+  else if(error == 18) "it is on another disk"
+  else if(error == 20) "a part of the path is not a directory"
+  else if(error == 21) "it is a directory"
+  else if(error == 24) "too many open files"
+  else if(error == 27) "the file is too large"
+  else if(error == 28) "the disk is full"
+  else if(error == 29) "it has no places to go to"
+  else if(error == 30) "the disk is read-only"
+  else ""

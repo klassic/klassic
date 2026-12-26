@@ -1,0 +1,199 @@
+module std.workers
+
+import std.concurrent.{channel, lock}
+import std.net
+import std.result.{attempt}
+import std.time.{nowMillis}
+
+// A fixed number of threads for any number of things to do. Work is given to `run`,
+// and what is to happen once something arrives over a connection to `whenMore`, so
+// that thousands of connections that are silent most of the time need no thread.
+
+// Somebody waits for `connection` until the time `until`.
+record Waiting { connection: #Connection; until: Long; job: () => Unit; late: () => Unit }
+
+// `busy[i]` is 1 while thread `i` works. `coming` holds what the thread that waits has
+// not looked at yet. `state` holds 1 once it is there, 1 while it has been rung for,
+// and 1 once all is closed; `bell[0]` is what rings.
+record Workers { jobs: Channel<() => Unit>; busy: Array<Int>; guard: #Lock; coming: Array<#Waiting>; state: Array<Int>; bell: Array<Long> }
+
+// Start `threads` threads. They end when `close` is called, and a program ends after
+// them.
+def workers(threads: Int = 16): #Workers = {
+  if(threads < 1) __fail("#{threads} threads cannot do anything")
+  val jobs: Channel<() => Unit> = channel()
+  val w = #Workers(jobs, Array#new(threads, 0), lock(), Array#empty(), Array#new(3, 0), Array#new(1, 0L))
+  mutable i = 0
+  while(i < threads) {
+    val me = i
+    thread(() => workersWork(w, me))
+    i += 1
+  }
+  w
+}
+
+private def workersWork(w: #Workers, me: Int): Unit =
+  while(true) {
+    w.busy[me] = 0
+    w.jobs.receive() match {
+      case None => return ()
+      case Some(job) => {
+        w.busy[me] = 1
+        attempt(job) match {
+          case Ok(_) => ()
+          case Err(message) => printlnError(message)
+        }
+      }
+    }
+  }
+
+private val workersLongest: Long = 9223372036854775807L
+
+// The thread that waits for all connections. The bell is number 0 of its table, and
+// `there[i]` number `i + 1`.
+private def workersWatch(w: #Workers): Unit = {
+  val bell = w.bell[0]
+  val there: Array<#Waiting> = Array#empty()
+  mutable room = 64
+  mutable table = netAllocate(netTableBytes(room))
+  netTablePut(table, 0, bell)
+  // Nobody's time is over before this one.
+  mutable next = workersLongest
+  while(true) {
+    val left = if(next == workersLongest) 60000L else next - nowMillis()
+    val found = netTableWait(table, there.size() + 1, if(left < 0L) 0 else if(left > 60000L) 60000 else int(left))
+    if(found < 0L && found != -4L) sleep(20)
+    mutable more = if(found < 0L) 0L else found
+    val rung = more > 0L && netTableHas(table, 0)
+    if(rung) more -= 1L
+    // From the end, since the last one takes the place of one that leaves.
+    mutable i = there.size() - 1
+    while(more > 0L && i >= 0) {
+      if(netTableHas(table, i + 1)) {
+        more -= 1L
+        w.jobs.send(workersTake(there, table, i).job)
+      }
+      i -= 1
+    }
+    if(rung) {
+      netHush(bell)
+      val (added, closed) = w.guard.hold(() => {
+        val added = w.coming.toList()
+        while(w.coming.size() > 0) w.coming.pop()
+        w.state[1] = 0
+        (added, w.state[2] == 1)
+      })
+      foreach(one in added) {
+        if(there.size() + 1 == room) {
+          val larger = netAllocate(netTableBytes(room * 2))
+          mutable at = 0
+          while(at < room) {
+            netTableMove(table, at, larger, at)
+            at += 1
+          }
+          netRelease(table, netTableBytes(room))
+          table = larger
+          room = room * 2
+        }
+        there.push(one)
+        netTablePut(table, there.size(), one.connection.handle)
+        if(one.until < next) next = one.until
+      }
+      if(closed) {
+        foreach(one in there) w.jobs.send(one.late)
+        w.jobs.close()
+        netRelease(table, netTableBytes(room))
+        netSilence(bell)
+        return ()
+      }
+    }
+    val now = nowMillis()
+    if(now >= next) {
+      next = workersLongest
+      mutable at = there.size() - 1
+      while(at >= 0) {
+        val until = there[at].until
+        if(until <= now) w.jobs.send(workersTake(there, table, at).late)
+        else if(until < next) next = until
+        at -= 1
+      }
+      // Not for each of a thousand alone.
+      if(next < now + 50L) next = now + 50L
+    }
+  }
+}
+
+private def workersTake(there: Array<#Waiting>, table: Long, i: Int): #Waiting = {
+  val one = there[i]
+  val last = there.pop()
+  if(i < there.size()) {
+    there[i] = last
+    netTableMove(table, there.size() + 1, table, i + 1)
+  }
+  one
+}
+
+extension (this: Workers) {
+  // Have one of the threads do `job` as soon as one is free. What it fails with is
+  // written to the standard error output.
+  def run(job: () => Unit): Unit = {
+    this.jobs.send(job)
+    ()
+  }
+
+  // Have one of the threads do `job` once more has arrived over `c` than `c` holds
+  // already, or the other side has ended it. When that takes more than `millis`, or
+  // the workers are closed before, `late` is done instead. Until then nobody else may
+  // read from `c`.
+  def whenMore(c: #Connection, job: () => Unit, millis: Int, late: () => Unit): Unit = {
+    // A layer can hold something that the system does not know of.
+    if(c.layer.size() > 0 && c.hasMore()) this.run(job)
+    else {
+      c.rest()
+      val waits = this.guard.hold(() => {
+        if(this.state[2] == 1) false
+        else {
+          if(this.state[0] == 0) {
+            netRaiseLimit()
+            this.bell[0] = netBell()
+            this.state[0] = 1
+            thread(() => workersWatch(this))
+          }
+          this.coming.push(#Waiting(c, nowMillis() + long(millis), job, late))
+          workersRing(this)
+          true
+        }
+      })
+      if(!waits) late()
+    }
+  }
+
+  // How many threads have nothing to do.
+  def idle(): Int = {
+    mutable n = this.busy.size()
+    foreach(one in this.busy) n -= one
+    n
+  }
+
+  // How much waits for a thread.
+  def queued(): Int = this.jobs.size()
+
+  def isClosed(): Boolean = this.state[2] == 1
+
+  // Do what has been given to `run`, and `late` of all that waits, and end the threads.
+  def close(): Unit = {
+    val alone = this.guard.hold(() => {
+      val first = this.state[2] == 0
+      this.state[2] = 1
+      if(first && this.state[0] == 1) workersRing(this)
+      first && this.state[0] == 0
+    })
+    if(alone) this.jobs.close()
+  }
+}
+
+// Under the guard: wake the thread that waits, once until it has looked.
+private def workersRing(w: #Workers): Unit = if(w.state[1] == 0) {
+  w.state[1] = 1
+  netRing(w.bell[0])
+}

@@ -1,0 +1,65 @@
+// std.property and std.benchmark. What failed is said on the standard error output,
+// so the values are noted here.
+import std.benchmark
+import std.list.{flatMap, reverse}
+import std.property
+import std.result.{attempt}
+
+record User { name: String; age: Int; tags: List<String> }
+
+val last: Array<String> = Array#new(1, "")
+
+// The last values with which `holds` was false: those of the report.
+def simplest(name: String, make: (#Values) => 'a, holds: ('a) => Boolean, seed: Long, runs: Int = 300): Unit = {
+  last[0] = "nothing"
+  val outcome = attempt(() => forAll((v) => {
+    val value = make(v)
+    if(!holds(value)) {
+      last[0] = "#{value}"
+      __fail("no")
+    }
+  }, runs = runs, seed = seed))
+  println("#{name}: #{outcome} #{last[0]}")
+}
+
+simplest("reverse", (v) => v.list(() => v.int()), (xs) => xs == reverse(reverse(xs)), 1L)
+simplest("order", (v) => v.list(() => v.int()), (xs) => xs == reverse(xs), 2L)
+simplest("limit", (v) => v.int(), (n) => n < 12345, 3L)
+simplest("negative", (v) => v.long(), (n) => n > -777L, 4L)
+simplest("range", (v) => v.int(100, 200), (n) => n < 150, 5L)
+simplest("below 0", (v) => v.int(-9, -3), (n) => n > -5, 6L)
+simplest("line", (v) => v.text(), (t) => !contains(t, "\n"), 7L)
+simplest("bytes", (v) => v.text(), (t) => String#byteLength(t) == length(t), 8L)
+simplest("alphabet", (v) => v.textOf("xyz", least = 2), (t) => !contains(t, "zz"), 9L)
+simplest("sum", (v) => (v.int(0, 1000), v.int(0, 1000)), (t) => t._1 + t._2 < 1200, 10L)
+simplest("nested", (v) => v.list(() => v.list(() => v.int(0, 9))), (xs) => size(flatMap(xs, (x) => x)) < 5, 11L)
+simplest("double", (v) => v.double(), (d) => d < 10.5, 12L)
+simplest("odd", (v) => {
+  val n = v.int()
+  v.require(n % 2 == 1)
+  n
+}, (n) => n < 100, 13L)
+simplest("user", (v) => v.made(() => #User(v.text(), v.int(0, 150), v.list(() => v.oneOf(["a", "b", "admin"])))),
+  (u) => u.age < 18 || !contains("#{u.tags}", "admin"), 14L, runs = 2000)
+println(attempt(() => forAll((v) => v.require(false), runs = 5)))
+
+// All values are in their limits, and the limits come up.
+val seen: Array<Int> = Array#new(5, 0)
+forAll((v) => {
+  val n = v.int(-3, 2)
+  val d = v.double(1.5, 2.5)
+  val xs = v.list(() => v.byte(), least = 1, most = 4)
+  assert(-3 <= n && n <= 2 && 1.5 <= d && d <= 2.5 && size(xs) >= 1 && size(xs) <= 4)
+  if(n == -3) seen[0] = 1
+  if(n == 2) seen[1] = 1
+  if(size(xs) == 4) seen[2] = 1
+  if(v.boolean()) seen[3] = 1
+  if(d == 2.5) seen[4] = 1
+}, runs = 500, seed = 15L)
+println(seen)
+
+val timing = measure("sleep", () => sleep(5), samples = 3, millis = 20)
+println(timing.least >= 4000000.0 && timing.middle <= timing.most && timing.calls >= 6L)
+println(#Timing("quick", 12.34, 12.0, 12.5, 1L).line())
+println(#Timing("slow", 2050000000.0, 2000000000.0, 3075000000.0, 1L).line())
+println(#Timing("a", 10.0, 9.0, 11.0, 1L).timesAsLong(#Timing("b", 4.0, 4.0, 4.0, 1L)))

@@ -1,0 +1,24 @@
+import std.bytes
+import std.hash.{crc32}
+import std.http
+import std.web
+
+// Files that become part of the program.
+
+println(FileInput#embedded("embedded/pages/index.html"))
+val bytes = FileInput#embedded("embedded/pages/bytes.bin")
+println("#{String#byteLength(bytes)} #{crc32(bytes.toBytes())}")
+val pages = Dir#embedded("embedded/pages")
+foreach((name, content) in pages) println("#{name} #{String#byteLength(content)}")
+
+def pieces(): List<String> = [FileInput#embedded("embedded/pages/a.css"), "x"]
+println(pieces())
+
+val app = router().embedded("/", pages).embedded("/s", pages).handler()
+def ask(path: String, headers: Map<String, String> = %[]): #Response = app(#Request("GET", path, "", headers, ""))
+def shown(r: #Response): String = "#{r.status} #{r.header("Content-Type")} #{r.header("Location")} #{r.header("Content-Range")} #{r.body}"
+foreach(path in ["/", "/a.css", "/s/sub/", "/s/sub", "/sub/none", "/../pages/a.css", "/.hidden"]) println(shown(ask(path)))
+val tag = ask("/a.css").header("ETag").getOrElse("")
+println(shown(ask("/a.css", %["if-none-match": tag])))
+println(shown(ask("/a.css", %["range": "bytes=0-1"])))
+println(shown(ask("/a.css", %["range": "bytes=99-"])))

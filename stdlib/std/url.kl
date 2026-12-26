@@ -1,0 +1,225 @@
+module std.url
+
+import std.bytes.{bytesOf, rawText}
+
+// Addresses as RFC 3986 writes them:
+// scheme://user@host:port/path?query#fragment
+
+// The parts as they are written, so that nothing is lost: `path`, `query` and
+// `fragment` can hold `%XX`. `host` is without the brackets of an IPv6 address,
+// `port` is -1 if none is written. `hasHost` tells `file:///x` from `mailto:x`.
+record Url {
+  scheme: String
+  user: String
+  host: String
+  port: Int
+  path: String
+  query: String
+  fragment: String
+  hasHost: Boolean
+}
+
+private def urlSlice(text: String, from: Int, to: Int): String = String#byteSlice(text, from, to)
+
+private def urlHexDigit(c: Int): Int =
+  if(c >= 48 && c <= 57) c - 48 else if(c >= 97 && c <= 102) c - 87 else if(c >= 65 && c <= 70) c - 55 else -1
+
+private def urlIsPlain(c: Int): Boolean =
+  c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 45 || c == 46 || c == 95 || c == 126
+
+// `text` with every byte written as `%XX` but letters, digits, `-._~` and what
+// is in `kept`.
+private def urlEncode(text: String, kept: String): String = {
+  val digits = "0123456789ABCDEF"
+  val parts: Array<String> = Array#empty()
+  foreach(byte in bytesOf(text)) {
+    val c = int(byte)
+    val letter = if(c < 128) __stringOfBytes(long(c), 1) else ""
+    if(urlIsPlain(c) || letter != "" && contains(kept, letter)) parts.push(letter)
+    else {
+      parts.push("%")
+      parts.push(urlSlice(digits, c >> 4, (c >> 4) + 1))
+      parts.push(urlSlice(digits, c & 15, (c & 15) + 1))
+    }
+  }
+  join(parts.toList(), "")
+}
+
+private def urlDecode(text: String, plusIsSpace: Boolean): String =
+  if(!contains(text, "%") && !(plusIsSpace && contains(text, "+"))) text
+  else {
+    val bytes: Array<Byte> = Array#empty()
+    val n = String#byteLength(text)
+    mutable i = 0
+    while(i < n) {
+      val c = String#byteAt(text, i)
+      val high = if(c == 37 && i + 2 < n) urlHexDigit(String#byteAt(text, i + 1)) else -1
+      val low = if(high >= 0) urlHexDigit(String#byteAt(text, i + 2)) else -1
+      if(low >= 0) {
+        bytes.push(uint8(high * 16 + low))
+        i += 3
+      }
+      else {
+        bytes.push(uint8(if(c == 43 && plusIsSpace) 32 else c))
+        i += 1
+      }
+    }
+    rawText(bytes)
+  }
+
+// One part of a path, or a name or value of a query, so that nothing in it is
+// taken for a sign of the address: "a b/c" becomes "a%20b%2Fc".
+def encodePart(text: String): String = urlEncode(text, "")
+
+// What `encodePart` was given. A `%` without two digits behind it stays.
+def decodePart(text: String): String = urlDecode(text, false)
+
+// ---------- queries ------------------------------------------------------------------
+
+// The names and values of a query or of a form, in their order. `+` is a space.
+def parseQuery(query: String): List<(String, String)> = {
+  val pairs: Array<(String, String)> = Array#empty()
+  foreach(pair in split(query, "&")) {
+    if(pair != "") {
+      val at = String#byteIndexOf(pair, "=")
+      val end = String#byteLength(pair)
+      val name = if(at < 0) pair else urlSlice(pair, 0, at)
+      val value = if(at < 0) "" else urlSlice(pair, at + 1, end)
+      pairs.push((urlDecode(name, true), urlDecode(value, true)))
+    }
+  }
+  pairs.toList()
+}
+
+def formatQuery(pairs: List<(String, String)>): String = join(map(pairs)((pair) => encodePart(pair._1) + "=" + encodePart(pair._2)), "&")
+
+// ---------- whole addresses -------------------------------------------------------------
+
+private def urlHasScheme(text: String, end: Int): Boolean = {
+  mutable i = 0
+  while(i < end) {
+    val c = String#byteAt(text, i)
+    val letter = c >= 97 && c <= 122 || c >= 65 && c <= 90
+    if(!letter && (i == 0 || !(c >= 48 && c <= 57 || c == 43 || c == 45 || c == 46))) return false
+    i += 1
+  }
+  end > 0
+}
+
+private def urlPort(text: String, url: String): Int = {
+  val isShort = String#byteLength(text) <= 5
+  mutable value = 0
+  if(isShort) foreach(byte in bytesOf(text)) {
+    val c = int(byte)
+    if(c < 48 || c > 57) __fail("`#{url}` has a port that is not a number")
+    value = value * 10 + c - 48
+  }
+  if(!isShort || value > 65535) __fail("`#{url}` has a port that is not a number up to 65535")
+  value
+}
+
+// Take an address apart; a relative one such as "../a?b=1" too, whose `scheme` is
+// "". What cannot be an address is a run-time error.
+def parseUrl(text: String): #Url = {
+  foreach(byte in bytesOf(text)) if(byte <= 32BY || byte == 127BY) __fail("`#{text}` has a character that must be written with `%`; see `encodePart`")
+  mutable rest = text
+  // Off the end first: the fragment, then the query.
+  val hash = String#byteIndexOf(rest, "#")
+  val fragment = if(hash < 0) "" else urlSlice(rest, hash + 1, String#byteLength(rest))
+  if(hash >= 0) rest = urlSlice(rest, 0, hash)
+  val mark = String#byteIndexOf(rest, "?")
+  val query = if(mark < 0) "" else urlSlice(rest, mark + 1, String#byteLength(rest))
+  if(mark >= 0) rest = urlSlice(rest, 0, mark)
+  val colon = String#byteIndexOf(rest, ":")
+  val hasScheme = colon > 0 && urlHasScheme(rest, colon)
+  val scheme = if(hasScheme) toLowerCase(urlSlice(rest, 0, colon)) else ""
+  if(hasScheme) rest = urlSlice(rest, colon + 1, String#byteLength(rest))
+  if(!startsWith(rest, "//")) #Url(scheme, "", "", -1, rest, query, fragment, false)
+  else {
+    rest = urlSlice(rest, 2, String#byteLength(rest))
+    val slash = String#byteIndexOf(rest, "/")
+    mutable authority = if(slash < 0) rest else urlSlice(rest, 0, slash)
+    val path = if(slash < 0) "" else urlSlice(rest, slash, String#byteLength(rest))
+    val at = String#byteLastIndexOf(authority, "@")
+    val user = if(at < 0) "" else urlSlice(authority, 0, at)
+    if(at >= 0) authority = urlSlice(authority, at + 1, String#byteLength(authority))
+    val end = String#byteLength(authority)
+    // The colon of the port is behind the `]` of an IPv6 address.
+    val close = String#byteLastIndexOf(authority, "]")
+    val isBracketed = startsWith(authority, "[")
+    if(isBracketed != (close >= 0)) __fail("`#{text}` has a host with one bracket")
+    val behind = if(close < 0) authority else urlSlice(authority, close + 1, end)
+    val portAt = String#byteLastIndexOf(behind, ":")
+    if(isBracketed && behind != "" && portAt != 0) __fail("`#{text}` has something between host and port")
+    val from = end - String#byteLength(behind)
+    val host = if(isBracketed) urlSlice(authority, 1, close) else if(portAt < 0) authority else urlSlice(authority, 0, portAt)
+    if(!isBracketed && contains(host, ":")) __fail("`#{text}` has a host with a colon; an IPv6 address needs brackets")
+    val port = if(portAt < 0 || from + portAt + 1 == end) -1 else urlPort(urlSlice(authority, from + portAt + 1, end), text)
+    #Url(scheme, user, toLowerCase(host), port, path, query, fragment, true)
+  }
+}
+
+// `path` with its `.` and `..` carried out.
+private def urlTidy(path: String): String = {
+  val kept: Array<String> = Array#empty()
+  val parts = Array#fromList(split(path, "/"))
+  val fromRoot = startsWith(path, "/")
+  mutable i = if(fromRoot) 1 else 0
+  while(i < parts.size()) {
+    val part = parts[i]
+    if(part == "..") { if(kept.size() > 0) kept.pop() }
+    else if(part != ".") kept.push(part)
+    if(i == parts.size() - 1 && (part == "." || part == "..")) kept.push("")
+    i += 1
+  }
+  (if(fromRoot) "/" else "") + join(kept.toList(), "/")
+}
+
+private def urlText(u: #Url): String = {
+  val host = if(contains(u.host, ":")) "[#{u.host}]" else u.host
+  val authority = if(!u.hasHost) "" else "//" + (if(u.user == "") "" else u.user + "@") + host + (if(u.port < 0) "" else ":#{u.port}")
+  (if(u.scheme == "") "" else u.scheme + ":") + authority + u.path + (if(u.query == "") "" else "?" + u.query) + (if(u.fragment == "") "" else "#" + u.fragment)
+}
+
+private def urlResolve(base: #Url, reference: String): #Url = {
+  val r = parseUrl(reference)
+  if(r.scheme != "") r.copy(path = if(r.hasHost) urlTidy(r.path) else r.path)
+  else if(r.hasHost) r.copy(scheme = base.scheme, path = urlTidy(r.path))
+  else if(r.path == "") base.copy(query = if(contains(reference, "?")) r.query else base.query, fragment = r.fragment)
+  else {
+    val slash = String#byteLastIndexOf(base.path, "/")
+    val directory = if(slash < 0) (if(base.hasHost) "/" else "") else urlSlice(base.path, 0, slash + 1)
+    base.copy(path = urlTidy(if(startsWith(r.path, "/")) r.path else directory + r.path), query = r.query, fragment = r.fragment)
+  }
+}
+
+extension (this: Url) {
+  // The address as one text.
+  def text(): String = urlText(this)
+
+  // The port that is written, or the usual one of `http`, `https`, `ws`, `wss` and
+  // `ftp`; -1 for others.
+  def portOrUsual(): Int =
+    if(this.port >= 0) this.port
+    else if(this.scheme == "http" || this.scheme == "ws") 80
+    else if(this.scheme == "https" || this.scheme == "wss") 443
+    else if(this.scheme == "ftp") 21
+    else -1
+
+  // The address that `reference` means in a document at this one:
+  // `parseUrl("http://a/b/c").resolve("../d")` is http://a/d.
+  def resolve(reference: String): #Url = urlResolve(this, reference)
+
+  // The names and values of the query.
+  def parameters(): List<(String, String)> = parseQuery(this.query)
+  def parameter(name: String): String? = {
+    foreach((each, value) in parseQuery(this.query)) if(each == name) return value
+    null
+  }
+
+  // The same address with one more value in the query.
+  def withParameter(name: String, value: String): #Url = {
+    val pair = encodePart(name) + "=" + encodePart(value)
+    this.copy(query = if(this.query == "") pair else this.query + "&" + pair)
+  }
+}

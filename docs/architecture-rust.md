@@ -38,7 +38,8 @@ takes the same path:
 3. `own_names.rs` renames the program's functions and variables that are named
    like a builtin. `arguments.rs` puts named arguments in order and fills in
    default values; for methods, `arrange_method_calls` in `klassic-types` does
-   it by the type of the receiver.
+   it by the type of the receiver, and turns operators that stand for extension
+   methods into calls of them (`operators.rs`).
    For `klassic test --coverage`, `coverage.rs` then puts a probe in front of
    every statement and body a user wrote, as ordinary code.
 4. The checker runs on the whole program. `check_order.rs` has it check a
@@ -319,6 +320,11 @@ or a negated error number, and other threads collect while it waits. Structures
 and data are in memory outside the managed heap (`__net("allocate", n)`,
 `__pokeText`, `__bytesAt`).
 
+`__net` also stands for AES-GCM by the instructions that processors have for it
+(`cipher_instructions.rs`), which work on that memory: `std.crypto` asks
+`__net("hasCiphers")` whether they are there, and calculates otherwise. `std.tls`
+encrypts data in the memory it is sent from and decrypts it where it has arrived.
+
 The rest is Klassic: `stdlib/std/net/base.kl` and `common.kl` for every system,
 and one file per system for its constants, structures and error numbers.
 Windows and macOS look names up with `getaddrinfo`; on Linux `linux.kl` reads
@@ -341,6 +347,12 @@ value, and waking those that sleep there. The latter two are `futex` on Linux,
 `ulock_wait` and `ulock_wake` on macOS, and `WaitOnAddress` on Windows. A
 sleeping thread is outside managed execution, so the collector does not wait
 for it.
+
+`std.workers` has one thread that waits for all connections nobody is reading from,
+by `poll` over a table of their sockets, and gives what is to be done to the others.
+A UDP socket that is connected to itself stands first in the table; one byte through
+it makes that thread look at what was added. `std.http` keeps a connection there from
+one request to the next, and until the headers of a request are complete.
 
 ## What AI assistants use
 

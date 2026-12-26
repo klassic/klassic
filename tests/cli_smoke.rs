@@ -5190,10 +5190,16 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
                 | "recover_threads"
                 | "thread_captures"
                 | "concurrent"
+                | "worker_threads"
                 | "computing_loops_threads"
                 | "stack_overflow_threads"
                 | "net"
+                | "trace"
+                | "udp"
+                | "dns"
+                | "parallel"
                 | "http"
+                | "http2"
                 | "tls"
                 | "log"
         ) && flags.contains(&"--gc=legacy")
@@ -5215,7 +5221,13 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
         // allocation, take minutes: these go without the stress. The
         // generational collector sees them under stress.
         let flags = match name {
-            "compress" | "equal_values" | "map_pairs" | "ordering" | "practical_statistics"
+            "compress"
+            | "equal_values"
+            | "map_pairs"
+            | "ordering"
+            | "practical_statistics"
+            | "zone_names"
+            | "unicode_text"
                 if flags.contains(&"--gc=legacy") =>
             {
                 &["--gc=legacy"][..]
@@ -19633,6 +19645,56 @@ fn recursive_user_def_coexists_with_thread_spawn() {
     );
 }
 
+/// Threads that print at the same time do not mix their lines, whatever the
+/// lines are made of.
+#[test]
+fn lines_of_several_threads_do_not_mix() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            "import std.concurrent\n\
+             record Point { x: Int; y: Double }\n\
+             def work(n: Int): Int = {\n\
+               mutable i = 0\n\
+               while(i < 500) {\n\
+                 println(\"text #{n}\")\n\
+                 println([n, n])\n\
+                 println(#Point(n, 0.5))\n\
+                 println(double(n) / 2.0)\n\
+                 printlnError(\"error #{n}\")\n\
+                 i += 1\n\
+               }\n\
+               i\n\
+             }\n\
+             val tasks = [1, 2, 3, 4].map((n) => task(() => work(n)))\n\
+             foreach(t in tasks) t.await()\n\
+             null",
+        ])
+        .output()
+        .expect("binary should run");
+    let count = |text: &[u8]| {
+        let mut lines = std::collections::BTreeMap::new();
+        for line in String::from_utf8_lossy(text).lines() {
+            *lines.entry(line.to_owned()).or_insert(0) += 1;
+        }
+        lines
+    };
+    let mut expected = std::collections::BTreeMap::from([("null".to_owned(), 1)]);
+    for n in 1..=4 {
+        for line in [
+            format!("text {n}"),
+            format!("[{n}, {n}]"),
+            format!("#Point({n}, 0.5)"),
+            format!("{:?}", f64::from(n) / 2.0),
+        ] {
+            expected.insert(line, 500);
+        }
+    }
+    assert_eq!(count(&output.stdout), expected);
+    let errors = (1..=4).map(|n| (format!("error {n}"), 500)).collect();
+    assert_eq!(count(&output.stderr), errors);
+}
+
 /// PR 6: the evaluator can import a stdlib module by module-qualified
 /// name and use its exports just like a user-defined module.
 #[test]
@@ -26608,6 +26670,49 @@ fn direct_run_uses_std_test_assertions() {
     assert!(stdout.contains("[ OK ] math"), "stdout: {stdout}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("[FAIL] fails"), "stderr: {stderr}");
+}
+
+/// `parse` of `std.cli` answers `--help` with exit code 0 and a mistake with 2.
+#[test]
+fn a_described_command_line_ends_the_program() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let source_path = std::env::temp_dir().join(format!("klassic_cli_command_{stamp}.kl"));
+    fs::write(
+        &source_path,
+        "import std.cli.{command}\n\
+         val app = command(\"tool\", version = \"2.0\").option(\"width\", \"w\")\n\
+         println(app.parse().find(\"width\"))\n",
+    )
+    .expect("temp source file should write");
+    let run = |argument: &str| {
+        let output = Command::new(klassic_bin())
+            .args(["run", source_path.to_str().unwrap(), "--", argument])
+            .output()
+            .expect("binary should run");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let given = run("--width=3");
+    let version = run("--version");
+    let mistake = run("--widht=3");
+    let _ = fs::remove_file(&source_path);
+    assert_eq!(given, (Some(0), "3\n".into(), String::new()));
+    assert_eq!(version, (Some(0), "tool 2.0\n".into(), String::new()));
+    assert_eq!(
+        mistake,
+        (
+            Some(2),
+            String::new(),
+            "tool: there is no option `--widht`. Did you mean `--width`?\nTry `tool --help`.\n"
+                .into()
+        )
+    );
 }
 
 /// `std.cli` cooperates with the new `klassic run file.kl -- args`

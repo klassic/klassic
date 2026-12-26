@@ -11,4 +11,7 @@ true
 3000000
 40000
 80200 hello moved true
+abc01234567890123456789 12345 500 1
+true
+Some(5)
 end

@@ -1,0 +1,26 @@
+// A function that a closure keeps, where a `mutable` of the same name is somewhere
+// else in the program.
+val waiting: Array<() => Unit> = Array#empty()
+
+def later(f: () => Unit): Unit = waiting.push(f)
+
+def countDown(n: Int, end: () => Unit): Unit =
+  if(n == 0) end() else later(() => countDown(n - 1, end))
+
+def start(name: String, ended: (String) => Unit): Unit = {
+  val end = () => ended(name)
+  countDown(3, end)
+}
+
+def next(n: Int): Int = {
+  mutable end = n
+  end += 1
+  end
+}
+
+start("one", (name) => println("ended #{name}"))
+start("two", (name) => println("ended #{name} #{next(1)}"))
+while(waiting.size() > 0) {
+  val f = waiting.pop()
+  f()
+}

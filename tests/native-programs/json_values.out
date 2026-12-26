@@ -1,0 +1,30 @@
+{"name":"Ann \"A\"","id":5000000000,"tags":["x","y"],"friends":[{"name":"Bob","age":7},{"name":"Cy","age":null}],"best":null,"shape":{"type":"Box","width":1.0,"height":2.5,"color":"Green"},"scores":{"a":[1.0,2.0]},"nick":"an","at":[1,2],"extra":[null]}
+true
+#User(Ann "A", 5000000000, [x, y], [#Friend(Bob, 7), #Friend(Cy, null)], null, Box(1.0, 2.5, Green), %[a: [1.0, 2.0]], Some(an), (1, 2), JArr([JNull]))
+#Page([#Friend(D, null)], 2)
+{"items":[{"name":"D","age":null}],"next":2}
+{"items":[1,2],"next":null}
+{"value":1,"below":[{"value":2,"below":[]}]}
+[Nothing, Circle(1.0), Box(1.0, 2.0, null)]
+[{"type":"Nothing"},{"type":"Circle","radius":1.0},{"type":"Box","width":1.0,"height":2.0,"color":null}]
+%[b: true, a: false]
+%(Red)
+{
+  "name": "E",
+  "age": 1
+}
+$.a[1].name needs a text, not 3
+$.a[0].name is missing
+$.a[0].age needs a whole number from -2147483648 to 2147483647, not 3000000000
+$.a[0].age needs a whole number, not "3"
+$.a needs an array, not {"name":"a text that is too long to b...
+unexpected end of input at position 7
+$ needs an object, not []
+$ needs one of Red, Green, not "Blue"
+$ needs one of Red, Green, not 1
+$ needs a `type` of Circle, Box, Nothing, not {"radius":1}
+$.radius needs a number, not null
+$ needs an array of 2, not [1]
+(1, b)
+{"high":"21.5 C","low":null}
+$.high needs a temperature, not "warm"

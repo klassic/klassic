@@ -1,0 +1,35 @@
+zip
+1279 bytes, true
+  docs: directory, 1000000000000, rwxr-xr-x
+  docs/read me.txt: 500 bytes, 1000000001000, rw-r--r--
+  docs/名前.txt: 9 bytes, 981173106000, rw-------
+  run.sh: 10 bytes, 981173106000, rwxr-xr-x
+  empty: 0 bytes, 0, rw-r--r--
+  a directory with a name of some length/a directory with a name of some length/a directory with a name of some length/a directory with a name of some length/end.txt: 1 bytes, 1234567890000, rw-r--r--
+  raw: 3 bytes, 1234567890000, rw-r--r--
+  newest: link to docs/read me.txt, 1000000000000, rwxrwxrwx
+true
+tar
+9728 bytes, false
+true
+true
+[0, 255, 128]
+0
+sub true  0
+sub/deeper true  0
+sub/deeper/two.txt false two 1000000000000
+sub/one.txt false one 1000000000000
+the archive has the name `../outside`, which leads out of the directory
+the archive has the name `/etc/x`, which leads out of the directory
+the archive has the name `a/../../x`, which leads out of the directory
+the archive has the name `C:x`, which leads out of the directory
+the archive has the name `a\b`, which leads out of the directory
+the archive has the name ``, which leads out of the directory
+the archive has a symbolic link, `newest`; leave it out first
+false
+the archive holds more than 400 bytes
+this is not a zip file
+the archive is damaged
+`a` in the archive is damaged
+the archive is damaged
+the archive is damaged

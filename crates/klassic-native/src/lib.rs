@@ -21,13 +21,17 @@ use klassic_span::collections::{HashMap, HashSet};
 use std::cell::RefCell;
 use std::fmt;
 
+pub use embedded::embedded_files;
 use type_names::{TypeNames, Unit, unclear_message};
 
 use klassic_rewrite::rewrite_expression;
 use klassic_runtime::{
-    STD_GUI_APPKIT_SOURCE, STD_GUI_GTK_SOURCE, STD_GUI_WIN32_SOURCE, STD_NET_LINUX_SOURCE,
-    STD_NET_MACOS_SOURCE, STD_NET_WINDOWS_SOURCE, STD_TLS_UNIX_SOURCE, STD_TLS_WINDOWS_SOURCE,
-    STDLIB_MODULES,
+    STD_DNS_UNIX_SOURCE, STD_DNS_WINDOWS_SOURCE, STD_FILE_LINUX_SOURCE, STD_FILE_MACOS_SOURCE,
+    STD_FILE_WINDOWS_SOURCE, STD_GUI_APPKIT_SOURCE, STD_GUI_GTK_SOURCE, STD_GUI_WIN32_SOURCE,
+    STD_NET_LINUX_SOURCE, STD_NET_MACOS_SOURCE, STD_NET_WINDOWS_SOURCE, STD_PARALLEL_LINUX_SOURCE,
+    STD_PARALLEL_MACOS_SOURCE, STD_PARALLEL_WINDOWS_SOURCE, STD_TERMINAL_LINUX_SOURCE,
+    STD_TERMINAL_MACOS_SOURCE, STD_TERMINAL_WINDOWS_SOURCE, STD_TLS_UNIX_SOURCE,
+    STD_TLS_WINDOWS_SOURCE, STDLIB_MODULES,
 };
 use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{
@@ -614,6 +618,7 @@ pub fn compile_source_to_elf(
 
 mod arguments;
 mod builtin_helpers;
+mod cipher_instructions;
 mod coverage;
 mod debug_info;
 mod deprecation;
@@ -621,6 +626,7 @@ mod divide_by_constant;
 mod double_format;
 mod double_parse;
 mod duplicates;
+mod embedded;
 mod expr_walk;
 mod extension_clashes;
 mod foreign_abi;
@@ -629,6 +635,7 @@ mod gc_layout;
 mod gc_options;
 mod gc_shape;
 mod inspect;
+mod json_forms;
 mod late_bindings;
 mod legacy_gc;
 mod lints;
@@ -650,6 +657,7 @@ mod record_copies;
 mod root_lifetimes;
 mod source_view;
 mod type_names;
+mod type_variables;
 mod windows_console;
 mod windows_system;
 pub use coverage::{COVERAGE_VARIABLE, Probe};
@@ -728,6 +736,40 @@ pub fn compile_source_with_prelude_for_target(
     compile_source_with_prelude_and_modules_for_target(name, prelude_text, user_text, &[], config)
 }
 
+/// The program, its modules, and what they import from the standard library.
+/// The imports are read from the lines, since nothing is parsed yet: one found
+/// in a comment only adds functions that nothing reaches.
+fn texts_of_program<'a>(user_text: &'a str, user_modules: &'a [UserModuleSource]) -> Vec<&'a str> {
+    let mut texts = vec![user_text];
+    texts.extend(user_modules.iter().map(|module| module.source.as_str()));
+    let mut seen = HashSet::default();
+    let mut next = 0;
+    while next < texts.len() {
+        for line in texts[next].lines() {
+            let Some(imported) = line.trim_start().strip_prefix("import ") else {
+                continue;
+            };
+            let path = imported
+                .trim_start()
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+                .next()
+                .unwrap_or_default();
+            // `std.math.sin` names a member of `std.math`.
+            let module = path.trim_end_matches('.');
+            let outer = module.rsplit_once('.').map_or("", |(outer, _)| outer);
+            for path in [module, outer] {
+                if let Some(source) = stdlib_module_source(path)
+                    && seen.insert(path)
+                {
+                    texts.push(source);
+                }
+            }
+        }
+        next += 1;
+    }
+    texts
+}
+
 /// The text the compiler works on, and where the user's program is in it.
 fn bundle(
     name: &str,
@@ -742,16 +784,11 @@ fn bundle(
     }
     // Builtins with no hand-emitted lowering, written in Klassic instead.
     bundled.push_str(builtin_helpers::HELPERS);
-    let needs_math =
-        |text: &str| builtin_helpers::uses_math(text) || builtin_helpers::imports_math(text);
-    if needs_math(user_text) || user_modules.iter().any(|module| needs_math(&module.source)) {
+    let texts = texts_of_program(user_text, user_modules);
+    if texts.iter().any(|text| builtin_helpers::uses_math(text)) {
         bundled.push_str(builtin_helpers::MATH_HELPERS);
     }
-    if builtin_helpers::uses_matches(user_text)
-        || user_modules
-            .iter()
-            .any(|module| builtin_helpers::uses_matches(&module.source))
-    {
+    if texts.iter().any(|text| builtin_helpers::uses_matches(text)) {
         bundled.push_str(builtin_helpers::MATCHES_HELPER);
     }
     if !prelude_text.ends_with('\n') {
@@ -770,6 +807,8 @@ fn bundle(
 pub struct UserModuleSource {
     pub path: String,
     pub source: String,
+    /// Where the file is: what it embeds is looked for there.
+    pub directory: std::path::PathBuf,
 }
 
 #[allow(clippy::result_large_err)]
@@ -1086,19 +1125,35 @@ fn resolve_names(
     warnings: &mut Vec<Diagnostic>,
 ) -> Result<Expr, Diagnostic> {
     let prelude_offset = view.prelude_byte_offset;
-    let expr = parse_source(source)?;
+    let mut expr = parse_source(source)?;
     require_module_header(&expr)?;
     // An entry of the REPL may declare a name again.
     if view.source.name() != REPL_SOURCE {
         duplicates::reject_duplicates(&expr, prelude_offset)?;
     }
-    let modules = parse_modules(user_modules, view);
+    let mut modules = parse_modules(user_modules, view);
     warnings.extend(deprecation::deprecation_warnings(
         &expr,
         prelude_offset,
         &modules,
     ));
     warnings.extend(lints::warnings(&expr, source, view, &modules));
+    // A look at a program is of use also when a file is missing.
+    let refuses = clashes == Clashes::Refused;
+    let directory = embedded::directory_of(view.source.name());
+    if let Err(error) = embedded::embed_files(&mut expr, &directory)
+        && refuses
+    {
+        return Err(error);
+    }
+    for (module, source) in modules.iter_mut().zip(user_modules) {
+        if let Ok(parsed) = &mut module.parsed
+            && let Err(error) = embedded::embed_files(parsed, &source.directory)
+            && refuses
+        {
+            module.parsed = Err(error);
+        }
+    }
     let expr = rewrite_expression(expr);
     view.note_functions(&expr);
     let expr = inline_module_imports(expr, prelude_offset, modules, view, target)?;
@@ -1106,7 +1161,15 @@ fn resolve_names(
         extension_clashes::reject_clashes(&expr, view)?;
     }
     let expr = own_names::rename_own_builtins(expr, prelude_offset..source.text().len());
-    Ok(record_copies::declare_copies(expr, view.end()))
+    let expr = record_copies::declare_copies(expr, view.end());
+    Ok(json_forms::declare_json_forms(expr, view))
+}
+
+/// Whether what is at `span` comes from the prelude or the standard library, or
+/// was made up.
+fn is_library_place(view: &UserSourceView, span: Span) -> bool {
+    view.origin(span.start)
+        .is_none_or(|(source, _)| source.name().starts_with("<stdlib"))
 }
 
 #[allow(clippy::result_large_err)]
@@ -2271,18 +2334,32 @@ fn inline_module_imports(
         /// The library that `std.sqlite` names. Windows and macOS have the same
         /// one by names of their own.
         const SQLITE_ON_LINUX: &str = "libsqlite3.so.0";
-        // `std.gui`, `std.net` and `std.tls` are written per system.
+        // `std.dns`, `std.file`, `std.gui`, `std.net`, `std.parallel`, `std.terminal`
+        // and `std.tls` are written per system.
         let source = match (path.as_str(), target) {
             ("std.gui", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
                 STD_GUI_GTK_SOURCE
             }
             ("std.gui", NativeTarget::WindowsX86_64) => STD_GUI_WIN32_SOURCE,
             ("std.gui", NativeTarget::MacosAarch64) => STD_GUI_APPKIT_SOURCE,
+            ("std.dns", NativeTarget::WindowsX86_64) => STD_DNS_WINDOWS_SOURCE,
+            ("std.dns", _) => STD_DNS_UNIX_SOURCE,
+            ("std.parallel", NativeTarget::WindowsX86_64) => STD_PARALLEL_WINDOWS_SOURCE,
+            ("std.parallel", NativeTarget::MacosAarch64) => STD_PARALLEL_MACOS_SOURCE,
+            ("std.parallel", _) => STD_PARALLEL_LINUX_SOURCE,
+            ("std.file", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
+                STD_FILE_LINUX_SOURCE
+            }
+            ("std.file", NativeTarget::WindowsX86_64) => STD_FILE_WINDOWS_SOURCE,
+            ("std.file", NativeTarget::MacosAarch64) => STD_FILE_MACOS_SOURCE,
             ("std.net", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
                 STD_NET_LINUX_SOURCE
             }
             ("std.net", NativeTarget::WindowsX86_64) => STD_NET_WINDOWS_SOURCE,
             ("std.net", NativeTarget::MacosAarch64) => STD_NET_MACOS_SOURCE,
+            ("std.terminal", NativeTarget::WindowsX86_64) => STD_TERMINAL_WINDOWS_SOURCE,
+            ("std.terminal", NativeTarget::MacosAarch64) => STD_TERMINAL_MACOS_SOURCE,
+            ("std.terminal", _) => STD_TERMINAL_LINUX_SOURCE,
             ("std.tls", NativeTarget::WindowsX86_64) => STD_TLS_WINDOWS_SOURCE,
             ("std.tls", _) => STD_TLS_UNIX_SOURCE,
             _ => stdlib_module_source(&path).expect("inlinable module has a source"),
@@ -3217,6 +3294,7 @@ fn builtin_callable_arity(name: &str) -> Option<usize> {
         | "Dir#home"
         | "Dir#temp"
         | "Time#nowMillis"
+        | "Time#nanos"
         | "Map#empty"
         | "Set#empty"
         | "Array#empty" => Some(0),

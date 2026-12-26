@@ -38,7 +38,7 @@ private def jsonFail(text: String, message: String, i: Int) =
 
 // A text from outside must not use up the stack, neither here nor where its
 // values are walked through.
-private val jsonDeepest = 1000
+def jsonDepthLimit(): Int = 1000
 
 // The byte at `i`, or -1 at the end.
 private def jsonByte(text: String, i: Int): Int = if(i < String#byteLength(text)) String#byteAt(text, i) else -1
@@ -187,7 +187,7 @@ private def jsonMembers(text: String, i: Int, depth: Int, members: Map<String, J
 
 private def jsonValue(text: String, i: Int, depth: Int): JsonStep = {
   val c = jsonByte(text, i)
-  if(depth > jsonDeepest) jsonFail(text, "nested more than #{jsonDeepest} levels deep", i)
+  if(depth > jsonDepthLimit()) jsonFail(text, "nested more than #{jsonDepthLimit()} levels deep", i)
   if(c == 34) {
     jsonString(text, i + 1, i + 1, []) match {
       case Text(s, next) => Step(JStr(s), next)
@@ -336,4 +336,288 @@ extension (this: Json) {
   def asBoolean() = asBoolean(this)
   def stringify() = stringify(this)
   def pretty() = pretty(this)
+}
+
+// ---------- values of a program ----------------------------------------------
+
+// Types that JSON can hold: numbers, texts, booleans, lists, arrays, sets, maps
+// from texts, tuples, `T?`, `Option` and `Json` itself. Records and enums made of
+// these have an instance too, which the compiler writes when a program uses one
+// of the functions below, unless there is one in the program.
+//
+// `place` says where in the document `json` is, the innermost part first, for the
+// message of a mistake.
+typeclass JsonForm<'a> where {
+  toJson: ('a) => Json
+  readJson: (Json, List<String>) => 'a
+}
+
+// The JSON text for a value.
+def encode(value: 'a): String where JsonForm<'a> = stringify(toJson(value))
+
+// The value in a JSON text, of the type that the place of the call asks for:
+// `val user: #User = decode(text)`. A text that does not fit is a run-time error
+// that says where, "$.friends[2].age needs a whole number, not null".
+def decode(text: String): 'a where JsonForm<'a> = readJson(jsonDocument(text), [])
+
+// The same for JSON that is parsed already.
+def fromJson(json: Json): 'a where JsonForm<'a> = readJson(json, [])
+
+// The values that the rows of a table stand for. `names` are those of its columns,
+// and a column `first_name` is also `firstName`. Text in a cell can stand for a
+// number, true or false, or JSON; `emptyIsNull` says whether an empty one is null
+// where a value may be missing.
+def fromRows(names: List<String>, rows: List<List<Json>>, emptyIsNull: Boolean): List<'a> where JsonForm<'a> = {
+  val columns: Array<String> = Array#fromList(names)
+  val others: Array<String> = Array#fromList(map(names)((name) => jsonJoined(name)))
+  val values: Array<'a> = Array#empty()
+  foreach(row in rows) {
+    mutable members: Map<String, Json> = %[]
+    mutable i = 0
+    foreach(cell in row) {
+      if(i < columns.size()) {
+        members = Map#put(members, columns[i], cell)
+        if(others[i] != columns[i] && !contains(names, others[i])) members = Map#put(members, others[i], cell)
+      }
+      i += 1
+    }
+    values.push(readJson(JObj(members), [(if(emptyIsNull) "csv:" else "row:") + (values.size() + 1)]))
+  }
+  values.toList()
+}
+
+// `firstName` for `first_name`.
+private def jsonJoined(name: String): String = {
+  mutable joined = ""
+  foreach(part in split(name, "_")) joined += if(joined == "" || part == "") part else toUpperCase(substring(part, 0, 1)) + substring(part, 1, length(part))
+  joined
+}
+
+// Refuse what is at `place`: `needs` is what should be there, "a color".
+def jsonMismatch(json: Json, place: List<String>, needs: String): 'a = {
+  val text = stringify(json)
+  val shown = if(length(text) > 40) substring(text, 0, 37) + "..." else text
+  __fail("#{jsonPlaceText(place)} needs #{needs}, not #{shown}")
+}
+
+// Where something is as people read it: `$.friends[2].age`, or `row 3: age` in a
+// table.
+private def jsonPlaceText(place: List<String>): String = {
+  val parts = jsonReversed(place)
+  if(!jsonIsCell(place)) return "$" + join(parts, "")
+  val inside = join(tail(parts), "")
+  "row " + substring(head(parts), 4, length(head(parts))) + (if(inside == "") "" else ": " + (if(startsWith(inside, ".")) substring(inside, 1, length(inside)) else inside))
+}
+
+// The cells of a table are often text whatever they hold. The outermost part of a
+// place in one is `row:3`, or `csv:3` where an empty cell has no value.
+private def jsonIsCell(place: List<String>): Boolean = !isEmpty(place) && {
+  val outermost = head(jsonReversed(place))
+  startsWith(outermost, "row:") || startsWith(outermost, "csv:")
+}
+
+private def jsonIsNothing(json: Json, place: List<String>): Boolean = json match {
+  case JNull => true
+  case JStr("") => jsonIsCell(place) && startsWith(head(jsonReversed(place)), "csv:")
+  case _ => false
+}
+
+// What a cell with JSON in it holds.
+private def jsonInCell(text: String, place: List<String>, needs: String): Json =
+  attempt(() => jsonDocument(text)) match {
+    case Ok(json) => json
+    case Err(_) => jsonMismatch(JStr(text), place, needs)
+  }
+
+private def jsonWhole(json: Json, place: List<String>, least: Long, most: Long): Long = json match {
+  case JStr(text) if jsonIsCell(place) && String#isLong(text) => jsonWhole(JNum(String#parseLong(text)), place, least, most)
+  case JNum(n) => if(n < least || n > most) jsonMismatch(json, place, "a whole number from #{least} to #{most}") else n
+  case other => jsonMismatch(other, place, "a whole number")
+}
+
+private def jsonNumberOf(json: Json, place: List<String>): Double = json match {
+  case JNum(n) => double(n)
+  case JReal(x) => x
+  case JStr(text) if jsonIsCell(place) && String#isDouble(text) => String#parseDouble(text)
+  case other => jsonMismatch(other, place, "a number")
+}
+
+// The members of an object, and one of them; one that may be missing is null then.
+def jsonMembersOf(json: Json, place: List<String>): Map<String, Json> = json match {
+  case JObj(members) => members
+  case JStr(text) if jsonIsCell(place) => jsonInCell(text, place, "an object") match {
+    case JObj(members) => members
+    case other => jsonMismatch(other, place, "an object")
+  }
+  case other => jsonMismatch(other, place, "an object")
+}
+def jsonMember(members: Map<String, Json>, name: String, place: List<String>): Json =
+  if(Map#containsKey(members, name)) members[name] else __fail("#{jsonPlaceText(jsonBelow(place, name))} is missing")
+def jsonOptionalMember(members: Map<String, Json>, name: String): Json = if(Map#containsKey(members, name)) members[name] else JNull
+
+private def jsonItemsOf(json: Json, place: List<String>): List<Json> = json match {
+  case JArr(items) => items
+  case JStr(text) if jsonIsCell(place) => jsonInCell(text, place, "an array") match {
+    case JArr(items) => items
+    case other => jsonMismatch(other, place, "an array")
+  }
+  case other => jsonMismatch(other, place, "an array")
+}
+
+private def jsonParts(json: Json, place: List<String>, count: Int): List<Json> = {
+  val items = jsonItemsOf(json, place)
+  if(size(items) != count) jsonMismatch(json, place, "an array of #{count}") else items
+}
+
+def jsonBelow(place: List<String>, name: String): List<String> = cons("." + name)(place)
+private def jsonAt(place: List<String>, i: Int): List<String> = cons("[#{i}]")(place)
+
+private def jsonIsThere(value: 'b): 'b? = value
+
+instance JsonForm<Json> where {
+  def toJson(value: Json): Json = value
+  def readJson(json: Json, place: List<String>): Json = json
+}
+
+instance JsonForm<String> where {
+  def toJson(value: String): Json = JStr(value)
+  def readJson(json: Json, place: List<String>): String = json match {
+    case JStr(s) => s
+    case other => jsonMismatch(other, place, "a text")
+  }
+}
+
+instance JsonForm<Boolean> where {
+  def toJson(value: Boolean): Json = JBool(value)
+  def readJson(json: Json, place: List<String>): Boolean = json match {
+    case JBool(b) => b
+    case JNum(n) if(n == 0L || n == 1L) && jsonIsCell(place) => n == 1L
+    case JStr(text) if jsonIsCell(place) => {
+      val word = toLowerCase(trim(text))
+      if(word == "true" || word == "t" || word == "yes" || word == "1") true
+      else if(word == "false" || word == "f" || word == "no" || word == "0") false
+      else jsonMismatch(json, place, "true or false")
+    }
+    case other => jsonMismatch(other, place, "true or false")
+  }
+}
+
+instance JsonForm<Int8> where {
+  def toJson(value: Int8): Json = JNum(long(value))
+  def readJson(json: Json, place: List<String>): Int8 = int8(jsonWhole(json, place, -128L, 127L))
+}
+
+instance JsonForm<Int16> where {
+  def toJson(value: Int16): Json = JNum(long(value))
+  def readJson(json: Json, place: List<String>): Int16 = int16(jsonWhole(json, place, -32768L, 32767L))
+}
+
+instance JsonForm<Int> where {
+  def toJson(value: Int): Json = JNum(long(value))
+  def readJson(json: Json, place: List<String>): Int = int(jsonWhole(json, place, -2147483648L, 2147483647L))
+}
+
+instance JsonForm<Long> where {
+  def toJson(value: Long): Json = JNum(value)
+  def readJson(json: Json, place: List<String>): Long = json match {
+    case JNum(n) => n
+    case other => jsonWhole(other, place, -9223372036854775807L, 9223372036854775807L)
+  }
+}
+
+instance JsonForm<UInt8> where {
+  def toJson(value: UInt8): Json = JNum(long(value))
+  def readJson(json: Json, place: List<String>): UInt8 = uint8(jsonWhole(json, place, 0L, 255L))
+}
+
+instance JsonForm<UInt16> where {
+  def toJson(value: UInt16): Json = JNum(long(value))
+  def readJson(json: Json, place: List<String>): UInt16 = uint16(jsonWhole(json, place, 0L, 65535L))
+}
+
+instance JsonForm<UInt32> where {
+  def toJson(value: UInt32): Json = JNum(long(value))
+  def readJson(json: Json, place: List<String>): UInt32 = uint32(jsonWhole(json, place, 0L, 4294967295L))
+}
+
+instance JsonForm<Float> where {
+  def toJson(value: Float): Json = JReal(double(value))
+  def readJson(json: Json, place: List<String>): Float = float32(jsonNumberOf(json, place))
+}
+
+instance JsonForm<Double> where {
+  def toJson(value: Double): Json = JReal(value)
+  def readJson(json: Json, place: List<String>): Double = jsonNumberOf(json, place)
+}
+
+instance JsonForm<'a?> where JsonForm<'a> {
+  def toJson(value: 'a?): Json = if(value == null) JNull else toJson(value)
+  def readJson(json: Json, place: List<String>): 'a? = if(jsonIsNothing(json, place)) null else jsonIsThere(readJson(json, place))
+}
+
+instance JsonForm<Option<'a>> where JsonForm<'a> {
+  def toJson(value: Option<'a>): Json = value match {
+    case Some(there) => toJson(there)
+    case None => JNull
+  }
+  def readJson(json: Json, place: List<String>): Option<'a> = if(jsonIsNothing(json, place)) None else Some(readJson(json, place))
+}
+
+instance JsonForm<List<'a>> where JsonForm<'a> {
+  def toJson(value: List<'a>): Json = {
+    val items: Array<Json> = Array#empty()
+    foreach(item in value) items.push(toJson(item))
+    JArr(items.toList())
+  }
+  def readJson(json: Json, place: List<String>): List<'a> = {
+    val items: Array<'a> = Array#empty()
+    foreach(item in jsonItemsOf(json, place)) items.push(readJson(item, jsonAt(place, items.size())))
+    items.toList()
+  }
+}
+
+instance JsonForm<Array<'a>> where JsonForm<'a> {
+  def toJson(value: Array<'a>): Json = toJson(value.toList())
+  def readJson(json: Json, place: List<String>): Array<'a> = {
+    val items: Array<'a> = Array#empty()
+    foreach(item in jsonItemsOf(json, place)) items.push(readJson(item, jsonAt(place, items.size())))
+    items
+  }
+}
+
+instance JsonForm<Set<'a>> where JsonForm<'a> {
+  def toJson(value: Set<'a>): Json = toJson(Set#toList(value))
+  def readJson(json: Json, place: List<String>): Set<'a> = {
+    val items: List<'a> = readJson(json, place)
+    Set#fromList(items)
+  }
+}
+
+instance JsonForm<Map<String, 'a>> where JsonForm<'a> {
+  def toJson(value: Map<String, 'a>): Json = {
+    mutable members: Map<String, Json> = %[]
+    foreach((name, each) in value) members = Map#put(members, name, toJson(each))
+    JObj(members)
+  }
+  def readJson(json: Json, place: List<String>): Map<String, 'a> = {
+    mutable values: Map<String, 'a> = %[]
+    foreach((name, each) in jsonMembersOf(json, place)) values = Map#put(values, name, readJson(each, jsonBelow(place, name)))
+    values
+  }
+}
+
+instance JsonForm<('a, 'b)> where JsonForm<'a>, JsonForm<'b> {
+  def toJson(value: ('a, 'b)): Json = JArr([toJson(value._1), toJson(value._2)])
+  def readJson(json: Json, place: List<String>): ('a, 'b) = {
+    val parts = jsonParts(json, place, 2)
+    (readJson(parts[0], jsonAt(place, 0)), readJson(parts[1], jsonAt(place, 1)))
+  }
+}
+
+instance JsonForm<('a, 'b, 'c)> where JsonForm<'a>, JsonForm<'b>, JsonForm<'c> {
+  def toJson(value: ('a, 'b, 'c)): Json = JArr([toJson(value._1), toJson(value._2), toJson(value._3)])
+  def readJson(json: Json, place: List<String>): ('a, 'b, 'c) = {
+    val parts = jsonParts(json, place, 3)
+    (readJson(parts[0], jsonAt(place, 0)), readJson(parts[1], jsonAt(place, 1)), readJson(parts[2], jsonAt(place, 2)))
+  }
 }

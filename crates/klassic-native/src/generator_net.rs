@@ -1,5 +1,5 @@
-//! What `std.net` is written with: the system's socket calls, and memory
-//! outside the managed heap for their structures and data.
+//! What `std.net` and `std.file` are written with: calls of the system, and
+//! memory outside the managed heap for their structures and data.
 //!
 //! `__net("connect", socket, address, length)` makes one call. Its arguments
 //! are numbers and its answer is the call's, or a negated error number. Other
@@ -11,7 +11,36 @@ use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
 
 use super::{Emitter, ValueType, unsupported};
-use crate::machine::{BranchKind, Machine, NetCall, Reg};
+use crate::cipher_instructions::emit_cipher_call;
+use crate::machine::{BranchKind, Machine, NetCall, OsCall, Reg};
+
+/// The functions of `kernel32.dll` that `std.file` and `std.terminal` use, with how many
+/// arguments they take.
+const KERNEL_FUNCTIONS: [(&str, usize); 23] = [
+    ("CloseHandle", 1),
+    ("CreateDirectoryA", 2),
+    ("CreateFileA", 7),
+    ("DeleteFileA", 1),
+    ("FlushFileBuffers", 1),
+    ("GetConsoleMode", 2),
+    ("GetConsoleScreenBufferInfo", 2),
+    ("GetFileAttributesExA", 3),
+    ("GetFileInformationByHandle", 2),
+    ("GetFileInformationByHandleEx", 4),
+    ("GetStdHandle", 1),
+    ("LockFileEx", 6),
+    ("MoveFileExA", 3),
+    ("ReadConsoleInputW", 4),
+    ("ReadConsoleW", 5),
+    ("ReadFile", 5),
+    ("SetConsoleMode", 2),
+    ("SetEndOfFile", 1),
+    ("SetFileAttributesA", 2),
+    ("SetFilePointerEx", 4),
+    ("SetFileTime", 4),
+    ("UnlockFileEx", 5),
+    ("WriteFile", 5),
+];
 
 impl NetCall {
     /// The call `__net` names, and how many arguments it takes.
@@ -27,7 +56,12 @@ impl NetCall {
             "accept" => (NetCall::Accept, 3),
             "send" => (NetCall::Send, 4),
             "receive" => (NetCall::Receive, 4),
+            "sendTo" => (NetCall::SendTo, 6),
+            "receiveFrom" => (NetCall::ReceiveFrom, 6),
             "wait" => (NetCall::Wait, 3),
+            "limit" => (NetCall::File(OsCall::Limit), 2),
+            "control" => (NetCall::File(OsCall::Control), 3),
+            "setLimit" => (NetCall::File(OsCall::SetLimit), 2),
             "name" => (NetCall::Name, 3),
             "option" => (NetCall::Option, 5),
             "shutdown" => (NetCall::Shutdown, 2),
@@ -37,6 +71,9 @@ impl NetCall {
             "swap" => (NetCall::Swap, 2),
             "park" => (NetCall::Park, 6),
             "wake" => (NetCall::Wake, 2),
+            "hasCiphers" => (NetCall::HasCiphers, 0),
+            "counterBlocks" => (NetCall::CounterBlocks, 3),
+            "hashBlocks" => (NetCall::HashBlocks, 3),
             "random" => (NetCall::Random, 2),
             "openStore" => (NetCall::OpenStore, 5),
             "addCertificate" => (NetCall::AddCertificate, 6),
@@ -45,7 +82,26 @@ impl NetCall {
             "freeChain" => (NetCall::FreeChain, 1),
             "freeCertificate" => (NetCall::FreeCertificate, 1),
             "closeStore" => (NetCall::CloseStore, 2),
-            _ => return None,
+            "fileOpen" => (NetCall::File(OsCall::Open), 3),
+            "fileRead" => (NetCall::File(OsCall::Read), 3),
+            "fileWrite" => (NetCall::File(OsCall::Write), 3),
+            "fileClose" => (NetCall::File(OsCall::Close), 1),
+            "fileSeek" => (NetCall::File(OsCall::Seek), 3),
+            "fileStatus" => (NetCall::File(OsCall::Stat), 4),
+            "fileStatusExtended" => (NetCall::File(OsCall::StatExtended), 5),
+            "fileTruncate" => (NetCall::File(OsCall::Truncate), 2),
+            "fileSync" => (NetCall::File(OsCall::Sync), 1),
+            "fileLock" => (NetCall::File(OsCall::LockFile), 2),
+            "fileMode" => (NetCall::File(OsCall::ChangeMode), 2),
+            "fileTimes" => (NetCall::File(OsCall::SetTimes), 2),
+            "fileTimesAt" => (NetCall::File(OsCall::SetTimesAt), 4),
+            "fileMove" => (NetCall::File(OsCall::Rename), 2),
+            "fileRemove" => (NetCall::File(OsCall::Unlink), 1),
+            "directoryMake" => (NetCall::File(OsCall::Mkdir), 2),
+            _ => {
+                let &(name, count) = KERNEL_FUNCTIONS.iter().find(|(known, _)| *known == name)?;
+                (NetCall::Kernel(name), count)
+            }
         })
     }
 }
@@ -111,12 +167,23 @@ impl<M: Machine> Emitter<M> {
     /// Make `call` with the `count` arguments on the stack, and drop them and
     /// the link saved below them.
     pub(super) fn emit_net_call(&mut self, call: NetCall, count: usize) {
-        // An exchange takes no longer than any other instruction.
-        let threads = self.thread_routines().filter(|_| call != NetCall::Swap);
+        let is_cipher = matches!(
+            call,
+            NetCall::HasCiphers | NetCall::CounterBlocks | NetCall::HashBlocks
+        );
+        // An exchange takes no longer than any other instruction, and a few thousand
+        // blocks some microseconds.
+        let threads = self
+            .thread_routines()
+            .filter(|_| call != NetCall::Swap && !is_cipher);
         if let Some(threads) = threads {
             self.asm.branch(threads.block, BranchKind::Link);
         }
-        self.asm.net_call(call, count);
+        if is_cipher {
+            emit_cipher_call(&mut self.asm, call);
+        } else {
+            self.asm.net_call(call, count);
+        }
         for _ in 0..count {
             self.asm.add_sp_imm(16);
         }

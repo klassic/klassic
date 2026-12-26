@@ -1,0 +1,101 @@
+import std.bytes.{bytesOf}
+import std.compress.{gunzip}
+import std.dir.{deleteTree, mkdirs}
+import std.file.{setModified, temporaryDirectory}
+import std.http
+import std.url
+import std.web
+
+// Addresses.
+def shownParts(address: String): Unit = {
+  val u = parseUrl(address)
+  println("#{address} | #{u.scheme} | #{u.user} | #{u.host} | #{u.port} #{u.portOrUsual()} | #{u.path} | #{u.query} | #{u.fragment} | #{u.text() == address}")
+}
+shownParts("https://me:pw@example.com:8443/a/b?x=1&y=2#top")
+shownParts("http://[::1]:80/")
+shownParts("http://example.com?q")
+shownParts("mailto:someone@example.com")
+shownParts("file:///etc/hosts")
+shownParts("../a:b?c")
+shownParts("//host/x")
+// The examples of RFC 3986.
+val base = parseUrl("http://a/b/c/d;p?q")
+foreach(r in ["g:h", "g", "./g", "g/", "/g", "//g", "?y", "g?y", "#s", "g#s", ";x", "", ".", "./", "..", "../g", "../..", "../../g", "../../../g", "/./g", "/../g", "g.", "..g", "./../g", "g/./h", "g/../h", "g?y/../x"]) print("#{r}=#{base.resolve(r).text()} ")
+println("")
+val search = parseUrl("http://a/").withParameter("q", "a b&c=ü").withParameter("n", "1")
+println(search.text())
+println("#{search.parameter("q")} #{search.parameter("none")} #{search.parameters()}")
+println(parseQuery("a=1&&b&c=x+y%21&a=%zz"))
+println(formatQuery([("a", "1 2"), ("b/", "")]))
+println(decodePart("a+b%2Fc"))
+
+// Routes.
+def ask(handler: (#Request) => #Response, method: String, path: String, headers: Map<String, String> = %[], body: String = ""): #Response =
+  handler(#Request(method, path, "", headers, body))
+def shown(r: #Response): String = "#{r.status} #{r.headers} #{replaceAll(replaceAll(r.body, "\n", "|"), "\r", "")}"
+val admin = router()
+  .get("/", (r) => text("admin"))
+  .get("/logs/{day}", (r) => text("logs of #{r.place("day")} for #{r.place("team")}"))
+  .around((inside) => (r) => if(r.cookie("who") == "root") inside(r) else text("no", 403))
+val app = router()
+  .get("/users/{id}", (r) => text("user #{r.place("id")}"))
+  .get("/users/me", (r) => text("me"))
+  .delete("/users/{id}", (r) => text("gone"))
+  .get("/tree/{path...}", (r) => text("tree <#{r.place("path")}>"))
+  .get("/tree", (r) => text("top"))
+  .post("/form", (r) => text("#{r.form()} #{r.formValue("b")} #{map(r.formParts())((p) => p.fileName + ":" + p.contentType + ":" + p.body)}"))
+  .mount("/{team}/admin/", admin)
+  .around((inside) => (r) => inside(r).withHeader("X-Outer", "1"))
+  .handler()
+println(shown(ask(app, "GET", "/users/7")))
+println(shown(ask(app, "GET", "/users/a%2Fb%20c")))
+println(shown(ask(app, "GET", "/users/me")))
+println(shown(ask(app, "HEAD", "/users/me")))
+println(shown(ask(app, "DELETE", "/users/me")))
+println(shown(ask(app, "PUT", "/users/me")))
+println(shown(ask(app, "OPTIONS", "/users/me")))
+println(shown(ask(app, "GET", "/users/")))
+println(shown(ask(app, "GET", "/users")))
+println(shown(ask(app, "GET", "/tree")))
+println(shown(ask(app, "GET", "/tree/a/b")))
+println(shown(ask(app, "GET", "/red/admin/logs/monday", %["cookie": "a=b; who=root"])))
+println(shown(ask(app, "GET", "/red/admin/", %["cookie": "who=me"])))
+
+// Forms and cookies.
+println(shown(ask(app, "POST", "/form", %["content-type": "application/x-www-form-urlencoded"], "a=1&b=x+y")))
+val sent = "--XX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\none\r\ntwo\r\n--XX\r\nContent-Disposition: form-data; name=\"b\"; filename=\"q\\\"; name=x.txt\"\r\nContent-Type: text/csv\r\n\r\n1,2\r\n--XX\r\ncontent-disposition: form-data; name=b\r\n\r\n\r\n--XX--\r\n"
+println(shown(ask(app, "POST", "/form", %["content-type": "multipart/form-data; boundary=XX"], sent)))
+println(shown(text("x").withCookie("id", "a b;c", 60).withCookie("t", "1", secure = false, httpOnly = false, sameSite = "Strict").withoutCookie("old")))
+println(shown(redirect("/next")))
+println(escapeHtml("<a href=\"x\">'&'</a>"))
+
+// Files.
+val root = temporaryDirectory("klassic-web-")
+mkdirs(root + "/pub/sub")
+FileOutput#write(root + "/secret", "secret")
+FileOutput#write(root + "/pub/a.txt", "0123456789")
+FileOutput#write(root + "/pub/sub/index.html", "<p>")
+setModified(root + "/pub/a.txt", 784111777000L)
+val files = router().files("/s", root + "/pub").handler()
+println(shown(ask(files, "GET", "/s/a.txt")))
+foreach(range in ["bytes=2-4", "bytes=7-", "bytes=-3", "bytes=5-99", "bytes=10-", "bytes=4-2", "bytes=x", "bytes=0-1,3-4"]) {
+  val answer = ask(files, "GET", "/s/a.txt", %["range": range])
+  println("#{range} #{answer.status} #{answer.header("Content-Range")} #{answer.body}")
+}
+println(ask(files, "GET", "/s/a.txt", %["if-none-match": "\"784111777000-10\""]).status)
+println(ask(files, "GET", "/s/a.txt", %["if-modified-since": "Sun, 06 Nov 1994 08:49:37 GMT"]).status)
+println(ask(files, "GET", "/s/a.txt", %["range": "bytes=0-1" "if-range": "\"other\""]).body)
+println(shown(ask(files, "GET", "/s/sub")))
+println(ask(files, "GET", "/s/sub/").body)
+foreach(path in ["/s/", "/s/none", "/s/../secret", "/s/%2e%2e/secret", "/s/..%2Fsecret", "/s/..%5Csecret", "/s/%00", "/s//etc/passwd", "/s/sub/../../secret"]) print("#{ask(files, "GET", path).status} ")
+println("")
+
+// Around handlers.
+val long = "".padStart(3000, "long text ")
+val packing = compressed((r) => json(long).withHeader("ETag", "\"1\""))
+val packed = ask(packing, "GET", "/", %["accept-encoding": "br, gzip;q=0.5"])
+println("#{packed.headers} #{gunzip(bytesOf(packed.body)).size() == length(long)}")
+println(ask(packing, "GET", "/", %["accept-encoding": "gzip;q=0"]).headers)
+println(ask(compressed((r) => text("short")), "GET", "/", %["accept-encoding": "gzip"]).headers)
+ask(logged((r) => text("x", 201), (line) => println(substring(line, 0, 10))), "GET", "/a")
+deleteTree(root)

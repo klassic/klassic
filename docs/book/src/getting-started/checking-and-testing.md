@@ -100,6 +100,9 @@ go on, so one test can show several. What a failed test printed is shown
 below its name. The exit status is 1 if a test failed, a file did not
 compile, or there were no tests.
 
+[`std.property`](../reference/stdlib-modules.md#stdproperty) tries a function with values
+made at random and finds the smallest example that fails.
+
 To test that something fails, use
 [`attempt`](../reference/stdlib-modules.md#recovering-from-errors).
 

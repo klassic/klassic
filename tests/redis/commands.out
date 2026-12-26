@@ -1,0 +1,43 @@
+true
+null
+[true, false]
+a "value"
+of two lines, 日本
+true
+true
+3
+[true, true, false, false]
+[1, 42, 40]
+true
+true
+[null, null]
+[true, false]
+[empty, short]
+[Ann, null]
+true
+[true, false]
+[1, 2, 3]
+[a, b, c]
+[b]
+[a, b, c, null]
+null
+0
+[true, false, true, false]
+[true, false]
+4.5
+[10.0, null]
+[(Ann, 4.5), (Bob, 10.0)]
+[(Bob, 10.0)]
+[RedisText(OK), RedisError(WRONGTYPE Operation against a key holding the wrong kind of value), RedisText(1), RedisList([])]
+[RedisInt(1), RedisInt(2)]
+true
+2
+Err(Redis: WRONGTYPE Operation against a key holding the wrong kind of value)
+[]
+RedisText(still fine)
+400
+true
+[Some(news: hello), Some(other: end)]
+2
+Err(Redis: the connection is closed)
+true
