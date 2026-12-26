@@ -1,6 +1,0 @@
-import std.gui
-val w = window("Backup", 300, 160)
-label(w, "working")
-button(w, "Again", () => notify(w, "Again", "Second one"))
-notify(w, "Backup finished", "1,204 files & <no> failures")
-run()

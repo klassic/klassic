@@ -1,9 +1,0 @@
-import std.gui
-val win = window("Moving", 320, 420)
-val nodes = tree(win).grow()
-foreach(name in ["Ideas" "Work" "Home"]) { setNodeIcon(nodes, addNode(nodes, -1, name), "folder", "accent") }
-foreach(name in ["alpha" "beta" "gamma"]) { setNodeIcon(nodes, addNode(nodes, 0, name), "file") }
-addNode(nodes, 4, "deep 1")
-addNode(nodes, 4, "deep 2")
-dragRows(nodes, nodes, (node, under) => { println("#{node} -> #{under}"); moveNode(nodes, node, under) })
-run()
