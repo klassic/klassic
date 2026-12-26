@@ -22,6 +22,10 @@ use crate::gc_options::GcOptions;
 use crate::portable_asm::PortableAsm;
 use crate::root_lifetimes::FlowLog;
 
+/// The most a function's frame holds. All of it can be reached with one
+/// instruction, and it stays well within the room that `check_stack` leaves.
+pub(crate) const FRAME_LIMIT: u32 = 32 * 1024;
+
 pub(crate) const STDOUT_FD: u64 = 1;
 pub(crate) const STDERR_FD: u64 = 2;
 /// AArch64 general-purpose registers used by the subset. The numeric
@@ -470,6 +474,10 @@ pub(crate) trait Machine: Sized {
 
     fn new_label(&mut self) -> Label;
     fn bind(&mut self, label: Label);
+    /// Put what follows at a multiple of `bytes`, where the processor fetches
+    /// that much at once: otherwise the speed of a loop changes with the
+    /// length of unrelated code in front of it.
+    fn align(&mut self, _bytes: usize) {}
     /// Where a bound label is, in bytes from the start of the code.
     fn label_offset(&self, label: Label) -> usize;
     fn branch(&mut self, label: Label, kind: BranchKind);
@@ -618,7 +626,8 @@ pub(crate) trait Machine: Sized {
     fn add_sp_imm(&mut self, imm: u32);
     /// `dst = sp + imm`
     fn add_reg_sp_imm(&mut self, dst: Reg, imm: u32);
-    /// A `sub_sp_imm` whose size `patch_sub_sp` fills in.
+    /// A `sub_sp_imm` whose size `patch_sub_sp` fills in: one that
+    /// `frame_bytes` has answered.
     fn sub_sp_placeholder(&mut self) -> usize;
     fn patch_sub_sp(&mut self, at: usize, imm: u32);
     /// Point the frame register (`Reg::X29`) at the stack top.
@@ -635,6 +644,20 @@ pub(crate) trait Machine: Sized {
     /// a function. The frame register is unchanged.
     fn save_link(&mut self);
     fn restore_link(&mut self);
+    /// Call a routine that begins with `push_frame_record`.
+    fn call_routine(&mut self, label: Label) {
+        self.save_link();
+        self.branch(label, BranchKind::Link);
+        self.restore_link();
+    }
+    /// Call a routine that uses atomic operations, `count` times.
+    fn call_atomic_routine(&mut self, label: Label, count: usize) {
+        self.push_group(Self::ATOMIC_TEMPORARIES);
+        for _ in 0..count {
+            self.shared().call_label(label);
+        }
+        self.pop_group(Self::ATOMIC_TEMPORARIES);
+    }
     fn load_local(&mut self, reg: Reg, offset: u32);
     fn store_local(&mut self, reg: Reg, offset: u32);
     /// Push the condition flags. May use x10, whose value is kept.
@@ -942,18 +965,16 @@ pub(crate) trait Machine: Sized {
     fn set_overflow_receiver(&mut self, receiver: Label) -> Label;
     /// `dst` = the address `offset` bytes into the current thread's record.
     fn mutator_field_address(&mut self, dst: Reg, offset: u32);
-    /// x0 = address of a RootCell. Go to `closed`, where `take_root_value`
-    /// gets the value, when no relocation phase is open: only then is the cell
-    /// sure to be current. A phase opens only while the threads are stopped, so
-    /// the cell may be read before or after the test. `runtime` holds the
-    /// address of the collector's runtime block.
-    fn read_root_cell(&mut self, runtime: Address<Self>, closed: Label);
-    /// x0 = the value of the cell that `read_root_cell` was given.
-    fn take_root_value(&mut self);
+    /// x0 = the value of the RootCell at the address x0. The other registers
+    /// are kept. Only when no relocation phase is open is the cell sure to be
+    /// current, otherwise `slow` reads it. A phase opens only while the
+    /// threads are stopped, so the cell may be read before or after the test.
+    /// `runtime` holds the address of the collector's runtime block.
+    fn load_root_cell(&mut self, runtime: Address<Self>, slow: Label);
     /// The generational heap-field load: x8 = field address, x0 = payload
     /// address or null on return. `slow` is the wrapper around `field_load`.
     fn emit_heap_field_load(&mut self, slow: Label, check: Option<Label>);
-    /// The generational heap-field store: x5 = field address, x4 = payload
+    /// The routine for a store to a heap field, which returns: x5 = field address, x4 = payload
     /// address or null. `heap_pages` is the heap size less one page; `slow`
     /// is the wrapper around `field_store`. `fresh` says that the field is an
     /// empty one of an object no other thread has seen; the object must still

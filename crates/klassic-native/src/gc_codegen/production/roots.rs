@@ -73,7 +73,7 @@ fn satb_root<E: PortableAsm>(
     };
     let skip = a.create_text_label();
     let done = a.create_text_label();
-    a.load_ptr_disp32(scratch, R::V3, d(super::lane::ROOTS_ANY_PENDING));
+    a.load_ptr(scratch, R::V3, d(super::lane::ROOTS_ANY_PENDING));
     a.test_reg_reg(scratch, scratch);
     a.jcc_label(C::Equal, skip);
     if a.mutator_uses_tls() {
@@ -139,10 +139,10 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.jcc_label(C::AboveOrEqual, reserve);
     a.bind_text_label(have);
     // A popped (or fresh) cell is null, so nothing is overwritten.
-    a.load_ptr_disp32(R::V2, R::V0, 0);
+    a.load_ptr(R::V2, R::V0, 0);
     a.atomic_store_release(R::V1, R::V2);
     a.store_mutator_word(R::V3, d(RT_CELL_TOP), TH_TOP, R::V1);
-    a.store_ptr_disp32(R::V0, 0, R::V1);
+    a.store_ptr(R::V0, 0, R::V1);
     pop_all(a, &saved);
     a.ret();
     a.bind_text_label(reserve);
@@ -178,7 +178,7 @@ pub(super) fn emit_roots<E: PortableAsm>(
     root_step(a, l, RT_FRAME_ROOT, ROOT_RESERVE);
     pop_all(a, &others);
     super::threads::ADOPT_SLOT.load(a, R::V0);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_FRAME_ROOT + HANDLE_CELL));
+    a.load_ptr(R::V1, R::V3, d(RT_FRAME_ROOT + HANDLE_CELL));
     a.mov_reg_reg(R::V2, R::V1);
     a.add_reg_imm32(R::V2, d(size_of::<RootCell>()));
     a.store_mutator_word(R::V3, d(RT_CELL_LIMIT), TH_LIMIT, R::V2);
@@ -206,7 +206,7 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.bind_text_label(l.root_store);
     push_all(a, &saved);
     load_runtime(a, runtime);
-    a.load_ptr_disp32(R::V1, R::V1, 0);
+    a.load_ptr(R::V1, R::V1, 0);
     // The slow path must also keep the value about to be stored (V0).
     let mut live = rest(&saved);
     live.push(R::V0);
@@ -229,7 +229,7 @@ pub(super) fn emit_roots<E: PortableAsm>(
     load_runtime(a, runtime);
     a.mov_reg_reg(R::V1, R::V0);
     a.atomic_load_acquire(R::V0, R::V1);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V2, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, decoded);
     push_all(a, &others);
@@ -253,7 +253,7 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.or_reg_reg(R::V0, R::V1);
     a.call_label(l.forward);
     a.shr_reg_imm8(R::V0, 16);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V0, R::V1);
     a.increment_shared_word(R::V3, d(RT_HEALED), R::V1);
     a.pop_reg(R::V10);
@@ -264,7 +264,7 @@ pub(super) fn emit_roots<E: PortableAsm>(
         // the same copy, so a failed CAS changes nothing.
         a.atomic_compare_exchange(R::V10, R::V1);
     } else {
-        a.store_ptr_disp32(R::V10, 0, R::V1);
+        a.store_ptr(R::V10, 0, R::V1);
     }
     a.mov_reg_reg(R::V0, R::V1);
     a.bind_text_label(settled);
@@ -301,7 +301,7 @@ pub(super) fn scan_cells<E: PortableAsm>(
     );
     super::scan::spend(a, paused);
     super::threads::advance(a, RT_ROOT_SCAN);
-    a.store_ptr_disp32(R::V3, d(RT_ROOT_CELL), R::V2);
+    a.store_ptr(R::V3, d(RT_ROOT_CELL), R::V2);
     a.atomic_load_acquire(R::V0, R::V2);
     super::worker::remember_read(a, l);
     heap_offset(a, g, R::V0, R::V1, next);
@@ -311,9 +311,9 @@ pub(super) fn scan_cells<E: PortableAsm>(
     a.or_reg_reg(R::V0, R::V1);
     a.call_label(fwd);
     a.shr_reg_imm8(R::V0, 16);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V0, R::V1);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_ROOT_CELL));
+    a.load_ptr(R::V2, R::V3, d(RT_ROOT_CELL));
     super::worker::heal(a, l, next);
     a.bind_text_label(next);
     a.jmp_label(entry);
@@ -338,7 +338,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
     let settled = a.create_text_label();
     a.bind_text_label(finish);
     super::worker::lock(a, l);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, settled);
     if l.worker.is_some() {
@@ -372,7 +372,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
         a.call_label(walk_heap);
         verify_remembered(a, l);
         super::reclaim::verify_old_candidate(a, g, l.fail);
-        a.load_ptr_disp32(R::V0, R::V3, d(super::RT_UNMARKED));
+        a.load_ptr(R::V0, R::V3, d(super::RT_UNMARKED));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, l.fail);
     }
@@ -386,22 +386,22 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.bind_text_label(walk_heap);
     // Walk the current semispace: the TLAB's pages [space_base, next_page)
     // and the worker's pages [copy_low, space_end).
-    a.load_ptr_disp32(R::V9, R::V3, d(RT_SPACE_BASE)); // page index
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
+    a.load_ptr(R::V9, R::V3, d(RT_SPACE_BASE)); // page index
+    a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
     a.sub_reg_reg(R::V0, R::V9);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_SPACE_END));
+    a.load_ptr(R::V1, R::V3, d(RT_SPACE_END));
     a.add_reg_reg(R::V0, R::V1);
     super::copy::load_copy_low(a, R::V1);
     a.sub_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V3, d(RT_PAGES_USED), R::V0);
+    a.store_ptr(R::V3, d(RT_PAGES_USED), R::V0);
     a.mov_imm64(R::V10, 0); // objects
     a.mov_imm64(R::V11, 0); // published
     let walk = a.create_text_label();
     a.bind_text_label(pages);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SPACE_END));
+    a.load_ptr(R::V0, R::V3, d(RT_SPACE_END));
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::AboveOrEqual, done);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_NEXT_PAGE));
+    a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::Below, walk);
     super::copy::load_copy_low(a, R::V0);
@@ -411,23 +411,23 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.jmp_label(pages);
     a.bind_text_label(walk);
     super::scan::page_ptr(a, R::V8, R::V9, R::V0);
-    a.load_ptr_disp32(R::V6, R::V8, d(offset_of!(AllocationPage, start)));
-    a.load_ptr_disp32(R::V7, R::V8, d(offset_of!(AllocationPage, allocated_top)));
+    a.load_ptr(R::V6, R::V8, d(offset_of!(AllocationPage, start)));
+    a.load_ptr(R::V7, R::V8, d(offset_of!(AllocationPage, allocated_top)));
     a.call_label(verify_range);
     a.add_reg_imm32(R::V9, 1);
     a.jmp_label(pages);
     a.bind_text_label(done);
-    a.store_ptr_disp32(R::V3, d(RT_OBJECTS), R::V10);
-    a.store_ptr_disp32(R::V3, d(RT_VERIFIED), R::V11);
+    a.store_ptr(R::V3, d(RT_OBJECTS), R::V10);
+    a.store_ptr(R::V3, d(RT_VERIFIED), R::V11);
     // Old has a contiguous allocation range. The joined mutators and the
     // closed relocation phase leave no unfinished reservations in it.
-    a.load_ptr_disp32(R::V6, R::V3, d(super::RT_OLD_BASE));
-    a.load_ptr_disp32(R::V7, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr(R::V6, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr(R::V7, R::V3, d(super::RT_OLD_TOP));
     a.mov_imm64(R::V10, 0);
     a.mov_imm64(R::V11, 0);
     a.call_label(verify_range);
-    a.store_ptr_disp32(R::V3, d(offset_of!(super::Runtime, old_objects)), R::V10);
-    a.store_ptr_disp32(R::V3, d(offset_of!(super::Runtime, old_verified)), R::V11);
+    a.store_ptr(R::V3, d(offset_of!(super::Runtime, old_objects)), R::V10);
+    a.store_ptr(R::V3, d(offset_of!(super::Runtime, old_verified)), R::V11);
     a.ret();
 
     // V6..V7 = occupied extent in heap offsets, V10/V11 = running counts.
@@ -443,17 +443,17 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.sub_reg_reg(R::V0, R::V6);
     a.cmp_reg_imm32(R::V0, d(size_of::<ObjectHeader>() + 16));
     a.jcc_label(C::Below, l.fail);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V1, R::V6);
     a.add_reg_imm32(R::V10, 1);
-    a.load_ptr_disp32(R::V2, R::V1, d(offset_of!(ObjectHeader, descriptor_id)));
+    a.load_ptr(R::V2, R::V1, d(offset_of!(ObjectHeader, descriptor_id)));
     for tag in [1, 2, 4] {
         a.cmp_reg_imm8(R::V2, tag);
         a.jcc_label(C::Equal, descriptor_ok);
     }
     a.jmp_label(invalid_header);
     a.bind_text_label(descriptor_ok);
-    a.load_ptr_disp32(R::V2, R::V1, d(offset_of!(ObjectHeader, state)));
+    a.load_ptr(R::V2, R::V1, d(offset_of!(ObjectHeader, state)));
     a.and_reg_imm32(R::V2, super::identity::STATE_MASK);
     a.cmp_reg_imm8(R::V2, OBJECT_PUBLISHED as i8);
     a.jcc_label(C::NotEqual, invalid_header);
@@ -461,7 +461,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.bind_text_label(unpublished);
     // Next object: header + max(16, round_up(payload, 16)).
     let sized = a.create_text_label();
-    a.load_ptr_disp32(R::V2, R::V1, d(offset_of!(ObjectHeader, payload_bytes)));
+    a.load_ptr(R::V2, R::V1, d(offset_of!(ObjectHeader, payload_bytes)));
     a.sub_reg_imm8(R::V0, size_of::<ObjectHeader>() as i8);
     a.cmp_reg_reg(R::V2, R::V0);
     a.jcc_label(C::Above, l.fail);
@@ -501,11 +501,11 @@ fn verify_object<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let done = a.create_text_label();
     a.push_reg(R::V1);
     a.push_reg(R::V2);
-    a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(super::Runtime, verify_fields)));
+    a.load_ptr(R::V0, R::V3, d(offset_of!(super::Runtime, verify_fields)));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, scan);
     // A lost relocation attempt leaves a published filler with identity zero.
-    a.load_ptr_disp32(R::V0, R::V1, d(offset_of!(ObjectHeader, state)));
+    a.load_ptr(R::V0, R::V1, d(offset_of!(ObjectHeader, state)));
     a.shr_reg_imm8(R::V0, super::identity::STATE_SHIFT);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
@@ -515,13 +515,13 @@ fn verify_object<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.mov_reg_reg(R::V0, R::V6);
     a.add_reg_imm32(R::V0, HEADER);
     verify_start_bit(a, g, R::V0, R::V0, R::V2);
-    a.load_ptr_disp32(R::V1, R::V0, 0);
+    a.load_ptr(R::V1, R::V0, 0);
     a.or_reg_reg(R::V1, R::V2);
-    a.store_ptr_disp32(R::V0, 0, R::V1);
+    a.store_ptr(R::V0, 0, R::V1);
     a.jmp_label(done);
 
     a.bind_text_label(scan);
-    a.load_ptr_disp32(R::V0, R::V1, d(offset_of!(ObjectHeader, descriptor_id)));
+    a.load_ptr(R::V0, R::V1, d(offset_of!(ObjectHeader, descriptor_id)));
     a.cmp_reg_imm8(R::V0, 1);
     a.jcc_label(C::Equal, done);
     for reg in [R::V8, R::V9, R::V10] {
@@ -529,7 +529,7 @@ fn verify_object<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
     a.mov_reg_reg(R::V8, R::V1);
     a.add_reg_imm32(R::V8, HEADER);
-    a.load_ptr_disp32(R::V9, R::V8, PAYLOAD);
+    a.load_ptr(R::V9, R::V8, PAYLOAD);
     a.and_reg_imm32(R::V9, -8);
     a.add_reg_reg(R::V9, R::V8);
     a.cmp_reg_imm8(R::V0, 4);
@@ -538,7 +538,7 @@ fn verify_object<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.bind_text_label(field);
     a.cmp_reg_reg(R::V8, R::V9);
     a.jcc_label(C::AboveOrEqual, restore);
-    a.load_ptr_disp32(R::V0, R::V8, 0);
+    a.load_ptr(R::V0, R::V8, 0);
     verify_reference(a, l, next, false);
     a.bind_text_label(next);
     a.add_reg_imm32(R::V8, 8);
@@ -558,27 +558,27 @@ fn verify_remembered<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let entry = a.create_text_label();
     let next = a.create_text_label();
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V8, R::V3, d(super::RT_REMSET_BASE));
+    a.load_ptr(R::V8, R::V3, d(super::RT_REMSET_BASE));
     a.add_reg_reg(R::V8, R::V3);
-    a.load_ptr_disp32(R::V9, R::V3, d(super::RT_REMSET_LEN));
+    a.load_ptr(R::V9, R::V3, d(super::RT_REMSET_LEN));
     a.cmp_reg_u64(R::V9, l.geo.remset_entries);
     a.jcc_label(C::Above, l.fail);
     a.bind_text_label(entry);
     a.test_reg_reg(R::V9, R::V9);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V0, R::V8, 0);
+    a.load_ptr(R::V0, R::V8, 0);
     super::remset::checked_entry(a, l, false);
     a.mov_reg_reg(R::V2, R::V0);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.add_reg_imm32(R::V1, super::copy::HEADER);
     a.cmp_reg_reg(R::V2, R::V1);
     a.jcc_label(C::Below, l.fail);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr(R::V1, R::V3, d(super::RT_OLD_TOP));
     a.cmp_reg_reg(R::V2, R::V1);
     a.jcc_label(C::AboveOrEqual, l.fail);
-    a.load_ptr_disp32(R::V0, R::V0, 0);
+    a.load_ptr(R::V0, R::V0, 0);
     verify_reference(a, l, next, true);
     a.bind_text_label(next);
     a.add_reg_imm32(R::V8, 8);
@@ -614,7 +614,7 @@ fn verify_reference<E: PortableAsm>(
         a.bind_text_label(check);
     }
     verify_start_bit(a, g, R::V2, R::V0, R::V10);
-    a.load_ptr_disp32(R::V1, R::V0, 0);
+    a.load_ptr(R::V1, R::V0, 0);
     a.test_reg_reg(R::V1, R::V10);
     a.jcc_label(C::Equal, l.missing_heap_target);
     if !remembered {

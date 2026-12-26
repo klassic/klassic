@@ -1,0 +1,116 @@
+// Windows, menus, dialogs and popups that are opened, changed and closed at
+// random: only what makes no sense may be refused. SEED, STEPS and TRACE=1 are
+// those of random.kl.
+import std.array
+import std.gui
+import std.list.{range}
+import std.result.{attempt}
+import std.string.{parseInt}
+
+def setting(name: String, other: Int): Int = if(hasEnv(name)) parseInt(getEnv(name)) else other
+
+mutable seed = long(setting("SEED", 1))
+// A number from 0 to one below `count`
+def any(count: Int): Int = {
+  seed = (seed * 1103515245L + 12345L) % 2147483648L
+  int(seed / 65536L % long(count))
+}
+def coin(): Boolean = any(2) == 0
+
+val words = ["", "a", "Hello", "漢字とかな", "File", "File", "Edit (E)", "tab\there", "a rather long text for a menu"]
+val shortcuts = ["", "Ctrl+S", "F5", "Alt+X", "Ctrl+Shift+K"]
+val keys = ["Ctrl+S", "F5", "Escape", "Enter", "Alt+X"]
+val states = ["normal", "maximized", "minimized"]
+def word(): String = words[any(words.size())]
+
+val windows: Array<Widget> = Array#empty()
+val menus: Array<Widget> = Array#empty()
+val items: Array<Widget> = Array#empty()
+val others: Array<Widget> = Array#empty()
+def one(from: Array<Widget>): Widget = if(from.size() == 0) __fail("gui: there is none") else from[any(from.size())]
+def shut(window: Widget): Unit = if(isOpen(window)) close(window)
+
+def fresh(): Unit = {
+  val made = window(word(), 200 + any(500), 150 + any(400))
+  windows.push(made)
+  textField(made, word())
+  others.push(button(made, word(), () => act()))
+  if(any(5) > 0) {
+    show(made)
+  }
+}
+
+def ask(): Unit = {
+  val made = dialog(one(windows), word(), 200)
+  windows.push(made)
+  others.push(button(made, word(), () => shut(made)))
+  after(made, 30, () => {
+    act()
+    shut(made)
+  })
+  showDialog(made)
+}
+
+def open(): Unit = {
+  val made = popup(one(others))
+  windows.push(made)
+  label(made, word())
+  others.push(button(made, word(), () => shut(made)))
+  show(made)
+}
+
+def system(window: Widget): Unit = {
+  scriptDialogs(if(coin()) Some("x") else None)
+  alert(window, word())
+  confirm(window, word())
+  prompt(window, word())
+  openFile(window)
+  ()
+}
+
+def change(item: Widget): Unit = {
+  setText(item, word())
+  setEnabled(item, coin())
+  setIcon(item, "star")
+}
+
+val deeds: List<() => Unit> = [
+  () => fresh()
+  () => close(one(windows))
+  () => menus.push(menu(one(windows), word()))
+  () => menus.push(menu(one(windows), word()))
+  () => menus.push(menu(one(menus), word()))
+  () => items.push(menuItem(one(menus), word(), () => act(), shortcuts[any(5)]))
+  () => items.push(menuItem(one(menus), word(), () => act(), shortcuts[any(5)]))
+  () => items.push(menuCheck(one(menus), word(), coin(), (on) => act()))
+  () => click(one(items))
+  () => remove(one(items))
+  () => remove(one(menus))
+  () => change(one(items))
+  () => menus.push(contextMenu(one(if(coin()) windows else others)))
+  () => open()
+  () => ask()
+  () => system(one(windows))
+  () => menus.push(trayIcon(one(windows), "star", word()))
+  () => if(coin()) hide(one(windows)) else show(one(windows))
+  () => setWindowState(one(windows), states[any(3)])
+  () => pressKey(one(windows), keys[any(5)])
+  () => click(one(others))
+  () => setTheme(if(coin()) "dark" else "light")
+  () => others.push(datePicker(one(windows), "2026-01-01"))
+]
+
+def act(): Unit = {
+  val what = if(windows.size() == 0) 0 else any(deeds.size())
+  if(setting("TRACE", 0) == 1) { println("#{what}, seed #{seed}") }
+  val answer = "#{attempt(() => deeds[what]())}"
+  if(!startsWith(answer, "Ok") && !startsWith(answer, "Err(gui: ")) { println(answer) }
+}
+
+foreach(at in range(0, setting("STEPS", 250))) {
+  act()
+  step(false)
+}
+foreach(window in windows) { shut(window) }
+step(false)
+println("done")

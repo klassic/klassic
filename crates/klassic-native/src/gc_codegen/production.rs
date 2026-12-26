@@ -90,7 +90,7 @@ use offsets::*;
 
 use runtime::Runtime;
 pub(crate) use threads::{GATE_SLOTS, MAX_THREADS, ThreadOffsets, thread_offsets};
-pub(crate) use worker::{Clock, WorkerHooks};
+pub(crate) use worker::{Clock, DOZE_MILLISECONDS, WorkerHooks};
 
 /// Where the state that `Data::runtime` leads to has the start of the heap.
 pub(crate) const HEAP_BASE: usize = RT_HEAP_BASE;
@@ -541,7 +541,7 @@ pub(crate) const PHASE_OPEN: usize = RT_PHASE_OPEN;
 
 fn load_runtime<E: PortableAsm>(a: &mut E, runtime: E::DataLabel) {
     a.mov_data_addr(R::V3, runtime);
-    a.load_ptr_disp32(R::V3, R::V3, 0);
+    a.load_ptr(R::V3, R::V3, 0);
 }
 
 fn lea_rt<E: PortableAsm>(a: &mut E, dst: R, offset: usize) {
@@ -551,13 +551,13 @@ fn lea_rt<E: PortableAsm>(a: &mut E, dst: R, offset: usize) {
 
 fn store_rt_imm<E: PortableAsm>(a: &mut E, offset: usize, value: u64) {
     a.mov_imm64(R::V0, value);
-    a.store_ptr_disp32(R::V3, d(offset), R::V0);
+    a.store_ptr(R::V3, d(offset), R::V0);
 }
 
 /// Store `V3 + field` into the runtime block at `offset`.
 fn store_rt_addr<E: PortableAsm>(a: &mut E, offset: usize, field: usize) {
     lea_rt(a, R::V0, field);
-    a.store_ptr_disp32(R::V3, d(offset), R::V0);
+    a.store_ptr(R::V3, d(offset), R::V0);
 }
 
 /// `status = step(ctx, request, op)`, draining the journal and retrying on
@@ -588,7 +588,7 @@ fn decode<E: PortableAsm>(a: &mut E, value: R, scratch: R) {
     a.bt_reg_imm8(value, 0);
     a.jcc_label(C::Below, external);
     a.shr_reg_imm8(value, 16);
-    a.load_ptr_disp32(scratch, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(scratch, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(value, scratch);
     a.jmp_label(null);
     a.bind_text_label(external);
@@ -637,13 +637,13 @@ pub(crate) fn emit<E: PortableAsm>(
     masks::emit_verify(a, l);
     // drain: consumed = published (the journal has no consumer in M-G1).
     a.bind_text_label(l.drain);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_JOURNAL));
-    a.load_ptr_disp32(
+    a.load_ptr(R::V0, R::V3, d(RT_JOURNAL));
+    a.load_ptr(
         R::V1,
         R::V0,
         d(offset_of!(crate::gc_abi::BufferCursor, published)),
     );
-    a.store_ptr_disp32(
+    a.store_ptr(
         R::V0,
         d(offset_of!(crate::gc_abi::BufferCursor, consumed)),
         R::V1,

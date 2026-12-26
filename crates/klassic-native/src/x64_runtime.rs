@@ -632,7 +632,7 @@ impl X64Runtime {
                 let o = gc_codegen::production::thread_offsets();
                 let windows_tls = runtime.windows_tls;
                 self.asm.mov_data_addr(Reg::Rsi, runtime.data.runtime);
-                self.asm.load_ptr_disp32(Reg::Rsi, Reg::Rsi, 0);
+                self.asm.load_ptr(Reg::Rsi, Reg::Rsi, 0);
                 self.asm.add_reg_imm32(Reg::Rsi, o.threads);
                 if let Some(tls) = windows_tls {
                     self.emit_windows_mutator_tls_startup(tls);
@@ -677,21 +677,21 @@ impl X64Runtime {
             return;
         }
         self.asm.mov_data_addr(Reg::R10, self.command_line_argc);
-        self.asm.load_ptr_disp32(Reg::R8, Reg::Rbp, 8);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::R8);
+        self.asm.load_ptr(Reg::R8, Reg::Rbp, 8);
+        self.asm.store_ptr(Reg::R10, 0, Reg::R8);
 
         self.asm
             .mov_data_addr(Reg::R10, self.command_line_argv1_base);
         self.asm.lea_reg_rbp_disp8(Reg::R8, 24);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::R8);
+        self.asm.store_ptr(Reg::R10, 0, Reg::R8);
 
         self.asm.mov_data_addr(Reg::R10, self.environment_base);
-        self.asm.load_ptr_disp32(Reg::R8, Reg::Rbp, 8);
+        self.asm.load_ptr(Reg::R8, Reg::Rbp, 8);
         self.asm.mov_imm64(Reg::R9, 8);
         self.asm.imul_reg_reg(Reg::R8, Reg::R9);
         self.asm.add_reg_imm32(Reg::R8, 24);
         self.asm.add_reg_reg(Reg::R8, Reg::Rbp);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::R8);
+        self.asm.store_ptr(Reg::R10, 0, Reg::R8);
     }
 
     /// Windows implementation of `emit_store_command_line_state`.
@@ -735,7 +735,7 @@ impl X64Runtime {
         self.asm.cmp_reg_imm32(Reg::R9, ENV_ARRAY_CAP);
         self.asm.jcc_label(Condition::GreaterEqual, env_cap_reached);
 
-        self.asm.store_ptr_disp32(Reg::Rbx, 0, Reg::Rsi);
+        self.asm.store_ptr(Reg::Rbx, 0, Reg::Rsi);
         self.asm.add_reg_imm32(Reg::Rbx, 8);
         self.asm.inc_reg(Reg::R9);
 
@@ -760,11 +760,11 @@ impl X64Runtime {
         self.asm.bind_text_label(env_cap_reached);
         self.asm.bind_text_label(env_write_terminator);
         self.asm.mov_imm64(Reg::Rax, 0);
-        self.asm.store_ptr_disp32(Reg::Rbx, 0, Reg::Rax);
+        self.asm.store_ptr(Reg::Rbx, 0, Reg::Rax);
 
         self.asm.mov_data_addr(Reg::R10, self.environment_base);
         self.asm.mov_data_addr(Reg::R8, windows.env_pointer_array);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::R8);
+        self.asm.store_ptr(Reg::R10, 0, Reg::R8);
 
         // ---- Command line: GetCommandLineA -> hand tokenizer (A.4) ----
         self.asm.call_label(windows.win_get_command_line);
@@ -912,11 +912,11 @@ impl X64Runtime {
         self.asm.cmp_reg_imm32(Reg::R10, ARGV_ARRAY_CAP);
         self.asm.jcc_label(Condition::GreaterEqual, no_term);
         self.asm.mov_imm64(Reg::Rax, 0);
-        self.asm.store_ptr_disp32(Reg::Rbx, 0, Reg::Rax);
+        self.asm.store_ptr(Reg::Rbx, 0, Reg::Rax);
         self.asm.bind_text_label(no_term);
 
         self.asm.mov_data_addr(Reg::R11, self.command_line_argc);
-        self.asm.store_ptr_disp32(Reg::R11, 0, Reg::R10);
+        self.asm.store_ptr(Reg::R11, 0, Reg::R10);
 
         // command_line_argv1_base = &argv_pointer_array[1], a fixed
         // address independent of how many tokens were actually parsed
@@ -925,7 +925,7 @@ impl X64Runtime {
         self.asm.add_reg_imm32(Reg::R11, 8);
         self.asm
             .mov_data_addr(Reg::R10, self.command_line_argv1_base);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::R11);
+        self.asm.store_ptr(Reg::R10, 0, Reg::R11);
     }
 
     /// Starts a new argv token at the tokenizer's current output
@@ -942,7 +942,7 @@ impl X64Runtime {
         self.asm.jcc_label(Condition::GreaterEqual, skip);
         self.asm.mov_reg_reg(Reg::R11, Reg::Rdi);
         self.asm.add_reg_reg(Reg::R11, Reg::R9);
-        self.asm.store_ptr_disp32(Reg::Rbx, 0, Reg::R11);
+        self.asm.store_ptr(Reg::Rbx, 0, Reg::R11);
         self.asm.add_reg_imm32(Reg::Rbx, 8);
         self.asm.inc_reg(Reg::R10);
         self.asm.bind_text_label(skip);
@@ -1064,7 +1064,7 @@ impl X64Runtime {
         self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
         self.asm.sub_reg_imm8(Reg::Rsp, 48);
         if self.can_spawn_mutators {
-            self.asm.store_ptr_disp32(Reg::Rbp, -48, Reg::Rdx);
+            self.asm.store_ptr(Reg::Rbp, -48, Reg::Rdx);
         }
         self.asm.mov_reg_reg(Reg::R10, Reg::Rsi);
         self.asm.mov_reg_reg(Reg::Rax, Reg::Rdi);
@@ -1123,7 +1123,7 @@ impl X64Runtime {
         let written = self.asm.create_text_label();
         if self.can_spawn_mutators {
             let fragment = self.asm.create_text_label();
-            self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rbp, -48);
+            self.asm.load_ptr(Reg::Rcx, Reg::Rbp, -48);
             self.asm.test_reg_reg(Reg::Rcx, Reg::Rcx);
             self.asm.jcc_label(Condition::Equal, fragment);
             // Program output refers only to the native stack buffer while
@@ -1176,7 +1176,7 @@ impl X64Runtime {
         // r10 = rlim_cur; RLIM_INFINITY (= -1) keeps the floor at zero.
         // (rsp cannot be a memory base for these helpers — hop via r11.)
         self.asm.mov_reg_reg(Reg::R11, Reg::Rsp);
-        self.asm.load_ptr_disp32(Reg::R10, Reg::R11, 0);
+        self.asm.load_ptr(Reg::R10, Reg::R11, 0);
         self.asm.cmp_reg_imm8(Reg::R10, -1);
         self.asm.jcc_label(Condition::Equal, done);
         // floor = rsp + 16 (undo the buffer) - rlim_cur + margin.
@@ -1193,7 +1193,7 @@ impl X64Runtime {
             self.asm.store_local_mutator_word(o.floor, Reg::R8);
         } else {
             self.asm.mov_data_addr(Reg::R10, self.stack_floor);
-            self.asm.store_ptr_disp32(Reg::R10, 0, Reg::R8);
+            self.asm.store_ptr(Reg::R10, 0, Reg::R8);
         }
         self.asm.bind_text_label(done);
         self.asm.add_reg_imm32(Reg::Rsp, 16);
@@ -1292,19 +1292,19 @@ impl X64Runtime {
         self.asm.mov_imm64(Reg::Rcx, STD_OUTPUT_HANDLE);
         self.asm.call_import(ImportSymbol::GetStdHandle);
         self.asm.mov_data_addr(Reg::R10, windows.stdout_handle);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
+        self.asm.store_ptr(Reg::R10, 0, Reg::Rax);
 
         self.asm.mov_imm64(Reg::Rcx, STD_ERROR_HANDLE);
         self.asm.call_import(ImportSymbol::GetStdHandle);
         self.asm.mov_data_addr(Reg::R10, windows.stderr_handle);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
+        self.asm.store_ptr(Reg::R10, 0, Reg::Rax);
 
         // Slice 3 addition: cache stdin too, so `win_read` never
         // has to call `GetStdHandle` itself.
         self.asm.mov_imm64(Reg::Rcx, STD_INPUT_HANDLE);
         self.asm.call_import(ImportSymbol::GetStdHandle);
         self.asm.mov_data_addr(Reg::R10, windows.stdin_handle);
-        self.asm.store_ptr_disp32(Reg::R10, 0, Reg::Rax);
+        self.asm.store_ptr(Reg::R10, 0, Reg::Rax);
 
         self.emit_find_consoles();
         self.emit_win_shim_epilogue();
@@ -1355,11 +1355,11 @@ impl X64Runtime {
         self.asm.jcc_label(Condition::Equal, use_stderr);
         self.asm.jcc_label(Condition::Above, handle_loaded);
         self.asm.mov_data_addr(Reg::R10, windows.stdout_handle);
-        self.asm.load_ptr_disp32(Reg::Rcx, Reg::R10, 0);
+        self.asm.load_ptr(Reg::Rcx, Reg::R10, 0);
         self.asm.jmp_label(handle_loaded);
         self.asm.bind_text_label(use_stderr);
         self.asm.mov_data_addr(Reg::R10, windows.stderr_handle);
-        self.asm.load_ptr_disp32(Reg::Rcx, Reg::R10, 0);
+        self.asm.load_ptr(Reg::Rcx, Reg::R10, 0);
         self.asm.bind_text_label(handle_loaded);
     }
 
@@ -1370,14 +1370,14 @@ impl X64Runtime {
         let failed = self.asm.create_text_label();
         let done = self.asm.create_text_label();
         self.emit_win_shim_align_stack(48);
-        self.asm.lea_disp32(Reg::R9, Reg::Rsp, RESULT);
+        self.asm.lea(Reg::R9, Reg::Rsp, RESULT);
         self.asm.mov_imm64(Reg::Rax, 0);
-        self.asm.store_ptr_disp32(Reg::Rsp, 32, Reg::Rax);
+        self.asm.store_ptr(Reg::Rsp, 32, Reg::Rax);
         self.asm.call_import(api);
         self.asm.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, failed);
-        self.asm.load_u32_ptr_disp32(Reg::Rax, Reg::Rsp, RESULT);
+        self.asm.load_u32_ptr(Reg::Rax, Reg::Rsp, RESULT);
         self.asm.jmp_label(done);
         self.asm.bind_text_label(failed);
         self.asm.mov_imm64(Reg::Rax, u64::MAX);
@@ -1502,41 +1502,41 @@ impl X64Runtime {
         self.asm.imul_reg_reg(Reg::Rdi, Reg::Rax);
         self.asm.mov_imm64(Reg::Rax, FILETIME_UNIX_EPOCH_DIFF_100NS);
         self.asm.add_reg_reg(Reg::Rdi, Reg::Rax);
-        self.asm.store_ptr_disp32(Reg::Rsp, TICKS, Reg::Rdi);
+        self.asm.store_ptr(Reg::Rsp, TICKS, Reg::Rdi);
 
-        self.asm.lea_disp32(Reg::Rcx, Reg::Rsp, TICKS);
-        self.asm.lea_disp32(Reg::Rdx, Reg::Rsp, SYSTEM_TIME);
+        self.asm.lea(Reg::Rcx, Reg::Rsp, TICKS);
+        self.asm.lea(Reg::Rdx, Reg::Rsp, SYSTEM_TIME);
         self.asm.call_import(ImportSymbol::FileTimeToSystemTime);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, failed);
 
         // The rules differ from year to year. The year comes first in a
         // SYSTEMTIME, in 16 bits.
-        self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, SYSTEM_TIME);
+        self.asm.load_ptr(Reg::Rcx, Reg::Rsp, SYSTEM_TIME);
         self.asm.and_reg_imm32(Reg::Rcx, 0xffff);
         self.asm.xor_reg_reg(Reg::Rdx, Reg::Rdx); // the current zone
-        self.asm.lea_disp32(Reg::R8, Reg::Rsp, ZONE);
+        self.asm.lea(Reg::R8, Reg::Rsp, ZONE);
         self.asm
             .call_import(ImportSymbol::GetTimeZoneInformationForYear);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, failed);
 
-        self.asm.lea_disp32(Reg::Rcx, Reg::Rsp, ZONE);
-        self.asm.lea_disp32(Reg::Rdx, Reg::Rsp, SYSTEM_TIME);
-        self.asm.lea_disp32(Reg::R8, Reg::Rsp, LOCAL_TIME);
+        self.asm.lea(Reg::Rcx, Reg::Rsp, ZONE);
+        self.asm.lea(Reg::Rdx, Reg::Rsp, SYSTEM_TIME);
+        self.asm.lea(Reg::R8, Reg::Rsp, LOCAL_TIME);
         self.asm
             .call_import(ImportSymbol::SystemTimeToTzSpecificLocalTime);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, failed);
 
-        self.asm.lea_disp32(Reg::Rcx, Reg::Rsp, LOCAL_TIME);
-        self.asm.lea_disp32(Reg::Rdx, Reg::Rsp, LOCAL_TICKS);
+        self.asm.lea(Reg::Rcx, Reg::Rsp, LOCAL_TIME);
+        self.asm.lea(Reg::Rdx, Reg::Rsp, LOCAL_TICKS);
         self.asm.call_import(ImportSymbol::SystemTimeToFileTime);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, failed);
 
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, LOCAL_TICKS);
-        self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, TICKS);
+        self.asm.load_ptr(Reg::Rax, Reg::Rsp, LOCAL_TICKS);
+        self.asm.load_ptr(Reg::Rcx, Reg::Rsp, TICKS);
         self.asm.sub_reg_reg(Reg::Rax, Reg::Rcx);
         self.asm.cqo();
         self.asm.mov_imm64(Reg::Rbx, 10_000);
@@ -1567,14 +1567,14 @@ impl X64Runtime {
         self.emit_win_shim_save_registers();
         self.emit_win_shim_align_stack(0x30); // shadow + private output
 
-        self.asm.lea_disp32(Reg::Rcx, Reg::Rsp, 32);
+        self.asm.lea(Reg::Rcx, Reg::Rsp, 32);
         self.asm.call_import(ImportSymbol::GetSystemTimeAsFileTime);
 
         // The FILETIME struct's two DWORDs (dwLowDateTime then
         // dwHighDateTime) sit contiguously on the stack,
         // which on this little-endian target is exactly the bytes of
         // the 64-bit tick count -- one plain qword load.
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 32);
+        self.asm.load_ptr(Reg::Rax, Reg::Rsp, 32);
         self.asm.mov_imm64(Reg::Rcx, FILETIME_UNIX_EPOCH_DIFF_100NS);
         self.asm.sub_reg_reg(Reg::Rax, Reg::Rcx);
         self.asm.cqo();
@@ -1599,10 +1599,10 @@ impl X64Runtime {
         self.emit_win_shim_save_registers();
         self.emit_win_shim_align_stack(0x30); // shadow + private output
 
-        self.asm.lea_disp32(Reg::Rcx, Reg::Rsp, 32);
+        self.asm.lea(Reg::Rcx, Reg::Rsp, 32);
         self.asm.call_import(ImportSymbol::QueryPerformanceCounter);
 
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 32);
+        self.asm.load_ptr(Reg::Rax, Reg::Rsp, 32);
 
         self.emit_win_shim_epilogue();
     }
@@ -1620,11 +1620,11 @@ impl X64Runtime {
         self.emit_win_shim_save_registers();
         self.emit_win_shim_align_stack(0x30); // shadow + private output
 
-        self.asm.lea_disp32(Reg::Rcx, Reg::Rsp, 32);
+        self.asm.lea(Reg::Rcx, Reg::Rsp, 32);
         self.asm
             .call_import(ImportSymbol::QueryPerformanceFrequency);
 
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 32);
+        self.asm.load_ptr(Reg::Rax, Reg::Rsp, 32);
 
         self.emit_win_shim_epilogue();
     }
@@ -1651,7 +1651,7 @@ impl X64Runtime {
         self.emit_write_data_raw(self.platform.stderr_fd(), label, text.len());
         self.emit_exit_code(1);
         self.asm.bind_text_label(ok);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 32);
+        self.asm.load_ptr(Reg::Rax, Reg::Rsp, 32);
         self.emit_win_shim_epilogue();
         self.asm.bind_text_label(leaf);
         gc_codegen::windows::emit_monotonic_ns(self);
@@ -2156,11 +2156,11 @@ impl X64Runtime {
         // dwFlagsAndAttributes, hTemplateFile; 0x18) rounded up to a
         // 16-byte multiple.
         self.emit_win_shim_align_stack(0x40);
-        self.asm.store_ptr_disp32(Reg::Rsp, 0x20, Reg::R10); // dwCreationDisposition
+        self.asm.store_ptr(Reg::Rsp, 0x20, Reg::R10); // dwCreationDisposition
         self.asm.mov_imm64(Reg::Rax, 0x80); // FILE_ATTRIBUTE_NORMAL
-        self.asm.store_ptr_disp32(Reg::Rsp, 0x28, Reg::Rax); // dwFlagsAndAttributes
+        self.asm.store_ptr(Reg::Rsp, 0x28, Reg::Rax); // dwFlagsAndAttributes
         self.asm.mov_imm64(Reg::Rax, 0);
-        self.asm.store_ptr_disp32(Reg::Rsp, 0x30, Reg::Rax); // hTemplateFile = NULL
+        self.asm.store_ptr(Reg::Rsp, 0x30, Reg::Rax); // hTemplateFile = NULL
         self.asm.call_import(ImportSymbol::CreateFileA);
 
         self.emit_win_shim_epilogue();
@@ -2181,7 +2181,7 @@ impl X64Runtime {
         self.asm.test_reg_reg(Reg::Rdi, Reg::Rdi);
         self.asm.jcc_label(Condition::NotEqual, file);
         self.asm.mov_data_addr(Reg::Rcx, windows.stdin_handle);
-        self.asm.load_ptr_disp32(Reg::Rcx, Reg::Rcx, 0);
+        self.asm.load_ptr(Reg::Rcx, Reg::Rcx, 0);
         self.emit_console_read();
         self.asm.bind_text_label(file);
         // r8 = cap (original rdx), captured before rdx is overwritten
@@ -2388,10 +2388,10 @@ impl X64Runtime {
         self.emit_write_data_raw(self.platform.stderr_fd(), diagnostic, message.len());
         self.emit_exit_code(1);
         self.asm.bind_text_label(available);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0); // tv_sec
+        self.asm.load_ptr(Reg::Rax, Reg::Rsp, 0); // tv_sec
         self.asm.mov_imm64(Reg::R8, 1_000_000_000);
         self.asm.imul_reg_reg(Reg::Rax, Reg::R8);
-        self.asm.load_ptr_disp32(Reg::R8, Reg::Rsp, 8); // tv_nsec
+        self.asm.load_ptr(Reg::R8, Reg::Rsp, 8); // tv_nsec
         self.asm.add_reg_reg(Reg::Rax, Reg::R8);
         self.asm.add_reg_imm32(Reg::Rsp, 16);
     }
@@ -2513,6 +2513,7 @@ impl X64Runtime {
                 self.emit_generational_windows_worker_park(hooks.park_reclaimer);
                 self.emit_generational_windows_worker_park(hooks.park_scanner);
                 self.emit_generational_windows_worker_park(hooks.park_mark_extra);
+                self.emit_generational_windows_worker_doze(hooks.doze);
                 // Lock waiters yield on Windows (no address wait yet).
                 self.asm.bind_text_label(hooks.lock_wait);
                 self.emit_generational_windows_worker_relax(hooks.relax);
@@ -2532,7 +2533,9 @@ impl X64Runtime {
                         runtime.labels.map,
                     );
                 }
-                self.emit_generational_linux_worker_park(hooks.park);
+                let doze = gc_codegen::production::DOZE_MILLISECONDS;
+                self.emit_generational_linux_worker_park(hooks.park, 1);
+                self.emit_generational_linux_worker_park(hooks.doze, doze);
                 self.emit_generational_linux_lock_wait(hooks.lock_wait, hooks.lock_wake);
                 // relax: sched_yield, keeping every register.
                 self.asm.bind_text_label(hooks.relax);
@@ -2598,7 +2601,7 @@ impl X64Runtime {
         self.asm.bind_text_label(success);
         self.asm.mov_imm64(Reg::Rdx, mapped_bytes);
         self.asm
-            .store_ptr_disp32(Reg::Rbx, hugetlb_bytes_offset(), Reg::Rdx);
+            .store_ptr(Reg::Rbx, hugetlb_bytes_offset(), Reg::Rdx);
         self.asm.ret();
         self.asm.bind_text_label(large);
         gc_codegen::native_metadata::emit_linux_hugetlb_map(self);
@@ -2624,17 +2627,17 @@ impl X64Runtime {
         if minimum_cpus != 0 {
             self.asm.call_import(ImportSymbol::GetCurrentProcess);
             self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax);
-            self.asm.lea_disp32(Reg::Rdx, Reg::Rsp, 0x20);
-            self.asm.lea_disp32(Reg::R8, Reg::Rsp, 0x28);
+            self.asm.lea(Reg::Rdx, Reg::Rsp, 0x20);
+            self.asm.lea(Reg::R8, Reg::Rsp, 0x28);
             self.asm.call_import(ImportSymbol::GetProcessAffinityMask);
             self.asm.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, failed);
-            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0x20);
+            self.asm.load_ptr(Reg::Rax, Reg::Rsp, 0x20);
             // Remove all but one of the required CPU bits, then test
             // whether a bit remains.
             for _ in 1..minimum_cpus {
-                self.asm.lea_disp32(Reg::Rcx, Reg::Rax, -1);
+                self.asm.lea(Reg::Rcx, Reg::Rax, -1);
                 self.asm.and_reg_reg(Reg::Rax, Reg::Rcx);
             }
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
@@ -2645,8 +2648,8 @@ impl X64Runtime {
         self.asm.lea_text_addr(Reg::R8, entry); // lpStartAddress
         self.asm.mov_imm64(Reg::R9, 0); // lpParameter
         self.asm.mov_imm64(Reg::R10, 0);
-        self.asm.store_ptr_disp32(Reg::Rsp, 0x20, Reg::R10); // dwCreationFlags
-        self.asm.store_ptr_disp32(Reg::Rsp, 0x28, Reg::R10); // lpThreadId
+        self.asm.store_ptr(Reg::Rsp, 0x20, Reg::R10); // dwCreationFlags
+        self.asm.store_ptr(Reg::Rsp, 0x28, Reg::R10); // lpThreadId
         self.asm.call_import(ImportSymbol::CreateThread);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, failed);
@@ -2681,13 +2684,13 @@ impl X64Runtime {
         };
         self.asm.bind_text_label(park);
         self.asm.mov_data_addr(Reg::Rcx, idle);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rcx, 0);
+        self.asm.load_ptr(Reg::Rax, Reg::Rcx, 0);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::NotEqual, sleep);
         read_tsc(&mut self.asm);
         self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax);
         self.asm.bind_text_label(spin);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rdi, 0);
+        self.asm.load_ptr(Reg::Rax, Reg::Rdi, 0);
         self.asm.cmp_reg_reg(Reg::Rax, Reg::Rsi);
         self.asm.jcc_label(Condition::NotEqual, changed);
         self.asm.bytes(&[0xf3, 0x90]); // pause
@@ -2698,10 +2701,10 @@ impl X64Runtime {
         self.asm.jcc_label(Condition::Below, spin);
         self.asm.mov_data_addr(Reg::Rcx, idle);
         self.asm.mov_imm64(Reg::Rax, 1);
-        self.asm.store_ptr_disp32(Reg::Rcx, 0, Reg::Rax);
+        self.asm.store_ptr(Reg::Rcx, 0, Reg::Rax);
         self.asm.ret();
         self.asm.bind_text_label(sleep);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rdi, 0);
+        self.asm.load_ptr(Reg::Rax, Reg::Rdi, 0);
         self.asm.cmp_reg_reg(Reg::Rax, Reg::Rsi);
         self.asm.jcc_label(Condition::NotEqual, changed);
         self.asm.mov_imm64(Reg::Rdi, 1);
@@ -2710,7 +2713,20 @@ impl X64Runtime {
         self.asm.bind_text_label(changed);
         self.asm.mov_data_addr(Reg::Rcx, idle);
         self.asm.mov_imm64(Reg::Rax, 0);
-        self.asm.store_ptr_disp32(Reg::Rcx, 0, Reg::Rax);
+        self.asm.store_ptr(Reg::Rcx, 0, Reg::Rax);
+        self.asm.ret();
+    }
+
+    fn emit_generational_windows_worker_doze(&mut self, doze: TextLabel) {
+        let changed = self.asm.create_text_label();
+        self.asm.bind_text_label(doze);
+        self.asm.load_ptr(Reg::Rax, Reg::Rdi, 0);
+        self.asm.cmp_reg_reg(Reg::Rax, Reg::Rsi);
+        self.asm.jcc_label(Condition::NotEqual, changed);
+        self.asm
+            .mov_imm64(Reg::Rdi, gc_codegen::production::DOZE_MILLISECONDS);
+        self.asm.call_label(self.windows_runtime().win_sleep);
+        self.asm.bind_text_label(changed);
         self.asm.ret();
     }
 
@@ -2767,7 +2783,7 @@ impl X64Runtime {
         // rbx = the runtime block.
         fn load_runtime(asm: &mut Assembler, runtime: DataLabel) {
             asm.mov_data_addr(Reg::Rbx, runtime);
-            asm.load_ptr_disp32(Reg::Rbx, Reg::Rbx, 0);
+            asm.load_ptr(Reg::Rbx, Reg::Rbx, 0);
         }
         // Linux parks on the exact word. Windows yields and rechecks the
         // same predicate.
@@ -2792,7 +2808,7 @@ impl X64Runtime {
             asm.mov_reg_reg(Reg::Rcx, Reg::Rbx);
             asm.add_reg_imm32(Reg::Rcx, gate_next);
             asm.bind_text_label(retry);
-            asm.load_ptr_disp32(Reg::Rax, Reg::Rcx, 0);
+            asm.load_ptr(Reg::Rax, Reg::Rcx, 0);
             asm.mov_reg_reg(Reg::Rdx, Reg::Rax);
             asm.add_reg_imm32(Reg::Rdx, 1);
             asm.lock_cmpxchg(Reg::Rcx, Reg::Rdx);
@@ -2823,9 +2839,9 @@ impl X64Runtime {
             }
             asm.bind_text_label(wait);
             if windows_sleep.is_none() {
-                asm.load_u32_ptr_disp32(Reg::Rdx, Reg::Rdi, 0);
+                asm.load_u32_ptr(Reg::Rdx, Reg::Rdi, 0);
             }
-            asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, o.gate_serving);
+            asm.load_ptr(Reg::Rax, Reg::Rbx, o.gate_serving);
             asm.cmp_reg_reg(Reg::Rax, ticket);
             asm.jcc_label(Condition::Equal, turn);
             if let Some(sleep) = windows_sleep {
@@ -2850,14 +2866,14 @@ impl X64Runtime {
             o: &gc_codegen::production::ThreadOffsets,
         ) {
             let done = asm.create_text_label();
-            asm.lock_increment_disp32(Reg::Rbx, o.gate_serving);
-            asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, o.gate_serving);
-            asm.load_ptr_disp32(Reg::Rdx, Reg::Rbx, o.gate_next);
+            asm.lock_increment(Reg::Rbx, o.gate_serving);
+            asm.load_ptr(Reg::Rax, Reg::Rbx, o.gate_serving);
+            asm.load_ptr(Reg::Rdx, Reg::Rbx, o.gate_next);
             asm.cmp_reg_reg(Reg::Rax, Reg::Rdx);
             asm.jcc_label(Condition::Equal, done);
             if windows_sleep.is_none() {
                 gate_slot(asm, o.gate_slots);
-                asm.lock_increment_disp32(Reg::Rdi, 0);
+                asm.lock_increment(Reg::Rdi, 0);
                 asm.mov_imm64(Reg::Rdx, i32::MAX as u64);
                 asm.mov_imm64(Reg::Rsi, WAKE);
                 asm.mov_imm64(Reg::R10, 0);
@@ -2888,22 +2904,20 @@ impl X64Runtime {
             for reg in [Reg::Rax, Reg::Rcx, Reg::Rdx, Reg::Rsi, Reg::R8, Reg::R11] {
                 self.asm.push_reg(reg);
             }
-            self.asm
-                .load_ptr_disp32(Reg::Rax, Reg::Rbx, o.pause_requested);
+            self.asm.load_ptr(Reg::Rax, Reg::Rbx, o.pause_requested);
             self.asm.add_reg_imm32(Reg::Rax, 1);
-            self.asm
-                .store_ptr_disp32(Reg::Rbx, o.pause_requested, Reg::Rax);
+            self.asm.store_ptr(Reg::Rbx, o.pause_requested, Reg::Rax);
             self.asm.cmp_reg_imm8(Reg::Rax, 1);
             self.asm.jcc_label(Condition::NotEqual, done);
             self.asm.bytes(&[0x0f, 0xae, 0xf0]); // mfence
             self.asm.load_local_mutator_word(Reg::Rsi, o.self_ptr);
             self.asm.mov_reg_reg(Reg::R8, Reg::Rbx);
             self.asm.add_reg_imm32(Reg::R8, o.threads);
-            self.asm.load_ptr_disp32(Reg::Rdx, Reg::Rbx, o.high);
+            self.asm.load_ptr(Reg::Rdx, Reg::Rbx, o.high);
             self.asm.bind_text_label(wait);
             self.asm.cmp_reg_reg(Reg::R8, Reg::Rsi);
             self.asm.jcc_label(Condition::Equal, next);
-            self.asm.load_ptr_disp32(Reg::Rax, Reg::R8, o.running);
+            self.asm.load_ptr(Reg::Rax, Reg::R8, o.running);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, next);
             if let Some(sleep) = windows_sleep {
@@ -2929,14 +2943,12 @@ impl X64Runtime {
             let resumed = self.asm.create_text_label();
             self.asm.bind_text_label(h.start);
             self.asm.push_reg(Reg::Rax);
-            self.asm
-                .load_ptr_disp32(Reg::Rax, Reg::Rbx, o.pause_requested);
+            self.asm.load_ptr(Reg::Rax, Reg::Rbx, o.pause_requested);
             self.asm.sub_reg_imm8(Reg::Rax, 1);
-            self.asm
-                .store_ptr_disp32(Reg::Rbx, o.pause_requested, Reg::Rax);
+            self.asm.store_ptr(Reg::Rbx, o.pause_requested, Reg::Rax);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::NotEqual, resumed);
-            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, o.live);
+            self.asm.load_ptr(Reg::Rax, Reg::Rbx, o.live);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, resumed);
             let wake = self.asm.create_text_label();
@@ -2947,8 +2959,7 @@ impl X64Runtime {
             self.asm.bind_text_label(h.start_from_worker);
             self.asm.push_reg(Reg::Rax);
             self.asm.mov_imm64(Reg::Rax, 0);
-            self.asm
-                .store_ptr_disp32(Reg::Rbx, o.pause_requested, Reg::Rax);
+            self.asm.store_ptr(Reg::Rbx, o.pause_requested, Reg::Rax);
             self.asm.bind_text_label(wake);
             let args = [Reg::Rcx, Reg::Rdx, Reg::Rsi, Reg::Rdi, Reg::R10, Reg::R11];
             for reg in args {
@@ -2967,9 +2978,8 @@ impl X64Runtime {
             self.asm.bind_text_label(h.poll);
             self.asm.push_reg(Reg::Rax);
             self.asm.mov_data_addr(Reg::Rax, runtime);
-            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
-            self.asm
-                .load_ptr_disp32(Reg::Rax, Reg::Rax, o.pause_requested);
+            self.asm.load_ptr(Reg::Rax, Reg::Rax, 0);
+            self.asm.load_ptr(Reg::Rax, Reg::Rax, o.pause_requested);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, done);
             if labels.pause_samples {
@@ -3037,7 +3047,7 @@ impl X64Runtime {
             asm.add_reg_imm32(Reg::R15, o.threads + o.record_bytes);
             asm.mov_imm64(Reg::Rcx, gc_codegen::production::MAX_THREADS - 1);
             asm.bind_text_label(find);
-            asm.load_ptr_disp32(Reg::Rax, Reg::R15, o.state);
+            asm.load_ptr(Reg::Rax, Reg::R15, o.state);
             asm.test_reg_reg(Reg::Rax, Reg::Rax);
             asm.jcc_label(Condition::Equal, found);
             asm.add_reg_imm32(Reg::R15, o.record_bytes);
@@ -3053,14 +3063,14 @@ impl X64Runtime {
             asm.sub_reg_imm32(Reg::Rax, o.threads);
             asm.shr_reg_imm8(Reg::Rax, o.record_bytes.trailing_zeros() as u8);
             asm.add_reg_imm32(Reg::Rax, 1);
-            asm.load_ptr_disp32(Reg::Rcx, Reg::Rbx, o.high);
+            asm.load_ptr(Reg::Rcx, Reg::Rbx, o.high);
             asm.cmp_reg_reg(Reg::Rcx, Reg::Rax);
             asm.jcc_label(Condition::AboveOrEqual, seen);
-            asm.store_ptr_disp32(Reg::Rbx, o.high, Reg::Rax);
+            asm.store_ptr(Reg::Rbx, o.high, Reg::Rax);
             asm.bind_text_label(seen);
             asm.mov_imm64(Reg::Rax, 0);
             for field in [o.snap, o.mark_snap, o.young_mark_snap, o.running, o.random] {
-                asm.store_ptr_disp32(Reg::R15, field, Reg::Rax);
+                asm.store_ptr(Reg::R15, field, Reg::Rax);
             }
             for (field, current) in [
                 (o.load_bad, o.runtime_load_bad),
@@ -3069,18 +3079,18 @@ impl X64Runtime {
                 (o.heap_base, o.runtime_heap_base),
                 (o.page_metadata, o.runtime_page_metadata),
             ] {
-                asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, current);
-                asm.store_ptr_disp32(Reg::R15, field, Reg::Rax);
+                asm.load_ptr(Reg::Rax, Reg::Rbx, current);
+                asm.store_ptr(Reg::R15, field, Reg::Rax);
             }
-            asm.store_ptr_disp32(Reg::R15, o.self_ptr, Reg::R15);
-            asm.store_ptr_disp32(Reg::R15, o.context_id, Reg::R15);
+            asm.store_ptr(Reg::R15, o.self_ptr, Reg::R15);
+            asm.store_ptr(Reg::R15, o.context_id, Reg::R15);
             asm.mov_imm64(Reg::Rax, u64::from(gc_abi::ABI_VERSION));
-            asm.store_ptr_disp32(Reg::R15, o.context_abi, Reg::Rax);
-            asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, o.live);
+            asm.store_ptr(Reg::R15, o.context_abi, Reg::Rax);
+            asm.load_ptr(Reg::Rax, Reg::Rbx, o.live);
             asm.add_reg_imm32(Reg::Rax, 1);
-            asm.store_ptr_disp32(Reg::Rbx, o.live, Reg::Rax);
+            asm.store_ptr(Reg::Rbx, o.live, Reg::Rax);
             asm.mov_imm64(Reg::Rax, 1);
-            asm.store_ptr_disp32(Reg::R15, o.state, Reg::Rax);
+            asm.store_ptr(Reg::R15, o.state, Reg::Rax);
         };
 
         // ---- the cells of a thread ----
@@ -3137,27 +3147,27 @@ impl X64Runtime {
         claim_record(&mut self.asm, too_many);
         // Leave the sentinel at index zero and reject captures that would
         // extend past the fixed child RootCell array.
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::R14, 0);
+        self.asm.load_ptr(Reg::Rax, Reg::R14, 0);
         self.asm.cmp_reg_imm32(Reg::Rax, usable / o.cell_bytes);
         self.asm.jcc_label(Condition::AboveOrEqual, too_many_roots);
         for (field, map, have) in [(o.cells, map_cells, have_cells), (o.stack, map, have_stack)] {
-            self.asm.load_ptr_disp32(Reg::Rax, Reg::R15, field);
+            self.asm.load_ptr(Reg::Rax, Reg::R15, field);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::NotEqual, have);
             self.asm.mov_imm64(Reg::Rdi, STACK_BYTES as u64);
             self.asm.call_label(map);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, failed);
-            self.asm.store_ptr_disp32(Reg::R15, field, Reg::Rax);
+            self.asm.store_ptr(Reg::R15, field, Reg::Rax);
             self.asm.bind_text_label(have);
         }
         // Deep recursion on this stack stops at its floor, like the main
         // thread's.
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::R15, o.stack);
+        self.asm.load_ptr(Reg::Rax, Reg::R15, o.stack);
         self.asm.add_reg_imm32(Reg::Rax, STACK_FLOOR_MARGIN);
-        self.asm.store_ptr_disp32(Reg::R15, o.floor, Reg::Rax);
+        self.asm.store_ptr(Reg::R15, o.floor, Reg::Rax);
         // r8 = the child's rbp; copy the frame below it.
-        self.asm.load_ptr_disp32(Reg::R8, Reg::R15, o.stack);
+        self.asm.load_ptr(Reg::R8, Reg::R15, o.stack);
         self.asm.add_reg_imm32(Reg::R8, STACK_BYTES - 16);
         self.asm.mov_reg_reg(Reg::Rsi, Reg::Rbp);
         self.asm.sub_reg_reg(Reg::Rsi, Reg::R13);
@@ -3169,40 +3179,40 @@ impl X64Runtime {
         // child's frame slot the cell.
         self.asm.mov_imm64(Reg::R9, 0);
         self.asm.bind_text_label(capture);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::R14, 0);
+        self.asm.load_ptr(Reg::Rax, Reg::R14, 0);
         self.asm.cmp_reg_reg(Reg::R9, Reg::Rax);
         self.asm.jcc_label(Condition::AboveOrEqual, captured);
         self.asm.mov_reg_reg(Reg::R10, Reg::R9);
         self.asm.shl_reg_imm8(Reg::R10, 3);
         self.asm.add_reg_reg(Reg::R10, Reg::R14);
-        self.asm.load_ptr_disp32(Reg::R10, Reg::R10, 8);
+        self.asm.load_ptr(Reg::R10, Reg::R10, 8);
         self.asm.mov_reg_reg(Reg::Rax, Reg::Rbp);
         self.asm.sub_reg_reg(Reg::Rax, Reg::R10);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
+        self.asm.load_ptr(Reg::Rax, Reg::Rax, 0);
         self.asm.call_label(root_load);
         self.asm.mov_reg_reg(Reg::R11, Reg::R9);
         self.asm.add_reg_imm32(Reg::R11, 1);
         self.asm.shl_reg_imm8(Reg::R11, 5);
-        self.asm.load_ptr_disp32(Reg::Rcx, Reg::R15, o.cells);
+        self.asm.load_ptr(Reg::Rcx, Reg::R15, o.cells);
         self.asm.add_reg_reg(Reg::R11, Reg::Rcx);
-        self.asm.store_ptr_disp32(Reg::R11, 0, Reg::Rax);
+        self.asm.store_ptr(Reg::R11, 0, Reg::Rax);
         self.asm.mov_reg_reg(Reg::Rax, Reg::R8);
         self.asm.sub_reg_reg(Reg::Rax, Reg::R10);
-        self.asm.store_ptr_disp32(Reg::Rax, 0, Reg::R11);
+        self.asm.store_ptr(Reg::Rax, 0, Reg::R11);
         self.asm.add_reg_imm32(Reg::R9, 1);
         self.asm.jmp_label(capture);
         self.asm.bind_text_label(captured);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::R14, 0);
+        self.asm.load_ptr(Reg::Rax, Reg::R14, 0);
         self.asm.shl_reg_imm8(Reg::Rax, 5);
-        self.asm.load_ptr_disp32(Reg::Rcx, Reg::R15, o.cells);
+        self.asm.load_ptr(Reg::Rcx, Reg::R15, o.cells);
         self.asm.add_reg_reg(Reg::Rax, Reg::Rcx);
-        self.asm.store_ptr_disp32(Reg::R15, o.top, Reg::Rax);
+        self.asm.store_ptr(Reg::R15, o.top, Reg::Rax);
         self.asm.add_reg_imm32(Reg::Rcx, usable);
-        self.asm.store_ptr_disp32(Reg::R15, o.limit, Reg::Rcx);
+        self.asm.store_ptr(Reg::R15, o.limit, Reg::Rcx);
         publish_record(&mut self.asm);
         if let Some(start) = win_start {
-            self.asm.store_ptr_disp32(Reg::R8, 0, Reg::R12);
-            self.asm.store_ptr_disp32(Reg::R8, 8, Reg::R13);
+            self.asm.store_ptr(Reg::R8, 0, Reg::R12);
+            self.asm.store_ptr(Reg::R8, 8, Reg::R13);
             self.asm.call_label(start);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, failed);
@@ -3240,23 +3250,23 @@ impl X64Runtime {
             self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
             self.asm.call_label(tls.bind);
             load_runtime(&mut self.asm, runtime);
-            self.asm.load_ptr_disp32(Reg::Rsi, Reg::R15, o.stack);
+            self.asm.load_ptr(Reg::Rsi, Reg::R15, o.stack);
             self.asm.add_reg_imm32(Reg::Rsi, STACK_BYTES - 16);
-            self.asm.load_ptr_disp32(Reg::R12, Reg::Rsi, 0);
-            self.asm.load_ptr_disp32(Reg::R13, Reg::Rsi, 8);
+            self.asm.load_ptr(Reg::R12, Reg::Rsi, 0);
+            self.asm.load_ptr(Reg::R13, Reg::Rsi, 8);
             self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
             self.asm.mov_reg_reg(Reg::Rax, Reg::Rbp);
             self.asm
                 .sub_reg_imm32(Reg::Rax, STACK_BYTES - STACK_FLOOR_MARGIN);
-            self.asm.store_ptr_disp32(Reg::R15, o.floor, Reg::Rax);
+            self.asm.store_ptr(Reg::R15, o.floor, Reg::Rax);
             // Touch each intervening guard page before copying into the
             // Windows-owned stack, then enter the copied Klassic frame.
             self.asm.mov_reg_reg(Reg::Rdi, Reg::Rbp);
             self.asm.sub_reg_reg(Reg::Rdi, Reg::R13);
-            self.asm.lea_disp32(Reg::Rdx, Reg::Rdi, -256);
+            self.asm.lea(Reg::Rdx, Reg::Rdi, -256);
             self.asm.bind_text_label(probe);
             self.asm.sub_reg_imm32(Reg::Rsp, 4096);
-            self.asm.store_ptr_disp32(Reg::Rsp, 0, Reg::Rax);
+            self.asm.store_ptr(Reg::Rsp, 0, Reg::Rax);
             self.asm.cmp_reg_reg(Reg::Rsp, Reg::Rdx);
             self.asm.jcc_label(Condition::Above, probe);
             self.asm.sub_reg_reg(Reg::Rsi, Reg::R13);
@@ -3288,9 +3298,9 @@ impl X64Runtime {
             self.asm.lea_text_addr(Reg::R8, child);
             self.asm.mov_reg_reg(Reg::R9, Reg::R15);
             self.asm.mov_imm64(Reg::Rax, 0x10000); // reserve the stack
-            self.asm.store_ptr_disp32(Reg::Rsp, 32, Reg::Rax);
+            self.asm.store_ptr(Reg::Rsp, 32, Reg::Rax);
             self.asm.mov_imm64(Reg::Rax, 0);
-            self.asm.store_ptr_disp32(Reg::Rsp, 40, Reg::Rax);
+            self.asm.store_ptr(Reg::Rsp, 40, Reg::Rax);
             self.asm.call_import(ImportSymbol::CreateThread);
             let done = self.asm.create_text_label();
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
@@ -3347,9 +3357,9 @@ impl X64Runtime {
         self.asm.bind_text_label(retire_record);
         self.asm.call_label(labels.close_tlab);
         self.asm.load_local_mutator_word(Reg::R15, o.self_ptr);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::R15, o.cells);
+        self.asm.load_ptr(Reg::Rax, Reg::R15, o.cells);
         self.asm.bind_text_label(clear);
-        self.asm.load_ptr_disp32(Reg::Rcx, Reg::R15, o.top);
+        self.asm.load_ptr(Reg::Rcx, Reg::R15, o.top);
         self.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
         self.asm.jcc_label(Condition::AboveOrEqual, cleared);
         self.asm.call_label(labels.root_pop);
@@ -3359,11 +3369,11 @@ impl X64Runtime {
             flush_mutator_buffers(&mut self.asm);
         }
         self.asm.mov_imm64(Reg::Rdx, 0);
-        self.asm.store_ptr_disp32(Reg::R15, o.state, Reg::Rdx);
-        self.asm.store_ptr_disp32(Reg::R15, o.running, Reg::Rdx);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, o.live);
+        self.asm.store_ptr(Reg::R15, o.state, Reg::Rdx);
+        self.asm.store_ptr(Reg::R15, o.running, Reg::Rdx);
+        self.asm.load_ptr(Reg::Rax, Reg::Rbx, o.live);
         self.asm.sub_reg_imm8(Reg::Rax, 1);
-        self.asm.store_ptr_disp32(Reg::Rbx, o.live, Reg::Rax);
+        self.asm.store_ptr(Reg::Rbx, o.live, Reg::Rax);
         self.asm.ret();
 
         if let (Some((attach, detach)), Some(h)) = (t.foreign, hooks) {
@@ -3388,24 +3398,24 @@ impl X64Runtime {
             self.asm.mov_reg_reg(Reg::R12, Reg::Rax);
             wait_turn(&mut self.asm, windows_sleep, &o, Reg::R12);
             claim_record(&mut self.asm, unavailable);
-            self.asm.load_ptr_disp32(Reg::Rax, Reg::R15, o.cells);
+            self.asm.load_ptr(Reg::Rax, Reg::R15, o.cells);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::NotEqual, cells_ready);
             self.asm.call_label(map_cells);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::Equal, unavailable);
-            self.asm.store_ptr_disp32(Reg::R15, o.cells, Reg::Rax);
+            self.asm.store_ptr(Reg::R15, o.cells, Reg::Rax);
             self.asm.bind_text_label(cells_ready);
-            self.asm.store_ptr_disp32(Reg::R15, o.top, Reg::Rax);
+            self.asm.store_ptr(Reg::R15, o.top, Reg::Rax);
             self.asm.add_reg_imm32(Reg::Rax, usable);
-            self.asm.store_ptr_disp32(Reg::R15, o.limit, Reg::Rax);
-            self.asm.store_ptr_disp32(Reg::R15, o.floor, Reg::R13);
+            self.asm.store_ptr(Reg::R15, o.limit, Reg::Rax);
+            self.asm.store_ptr(Reg::R15, o.floor, Reg::R13);
             if let Some(tls) = windows_tls {
                 self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
                 self.asm.call_label(tls.bind);
             } else {
                 self.asm.mov_imm64(Reg::Rdi, arch_get);
-                self.asm.lea_disp32(Reg::Rsi, Reg::R15, o.native_fs);
+                self.asm.lea(Reg::Rsi, Reg::R15, o.native_fs);
                 self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
                 self.asm.syscall();
                 self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
@@ -3442,7 +3452,7 @@ impl X64Runtime {
                 self.asm.mov_imm64(Reg::Rsi, 0);
                 self.asm.call_label(tls.bind);
             } else {
-                self.asm.load_ptr_disp32(Reg::Rsi, Reg::R15, o.native_fs);
+                self.asm.load_ptr(Reg::Rsi, Reg::R15, o.native_fs);
                 self.asm.mov_imm64(Reg::Rdi, arch_set);
                 self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
                 self.asm.syscall();
@@ -3479,8 +3489,7 @@ impl X64Runtime {
         self.asm.mov_imm64(Reg::Rax, 1);
         self.asm.store_local_mutator_word(o.running, Reg::Rax);
         self.asm.bytes(&[0x0f, 0xae, 0xf0]); // publish before reading request
-        self.asm
-            .load_ptr_disp32(Reg::Rax, Reg::Rbx, o.pause_requested);
+        self.asm.load_ptr(Reg::Rax, Reg::Rbx, o.pause_requested);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, enter);
         let args = [Reg::Rdx, Reg::Rsi, Reg::Rdi, Reg::R10];
@@ -3494,8 +3503,7 @@ impl X64Runtime {
         // that already ended cannot lose its wakeup.
         self.asm.bind_text_label(wait_pause);
         park_word(&mut self.asm, windows_sleep, o.pause_requested, WAIT);
-        self.asm
-            .load_ptr_disp32(Reg::Rdx, Reg::Rbx, o.pause_requested);
+        self.asm.load_ptr(Reg::Rdx, Reg::Rbx, o.pause_requested);
         self.asm.test_reg_reg(Reg::Rdx, Reg::Rdx);
         self.asm.jcc_label(Condition::NotEqual, wait_pause);
         for reg in args.into_iter().rev() {
@@ -3515,12 +3523,12 @@ impl X64Runtime {
         self.asm.bind_text_label(t.join);
         self.asm.push_reg(Reg::Rbx);
         load_runtime(&mut self.asm, runtime);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, o.live);
+        self.asm.load_ptr(Reg::Rax, Reg::Rbx, o.live);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, none);
         self.asm.call_label(t.block);
         self.asm.bind_text_label(wait);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rbx, o.live);
+        self.asm.load_ptr(Reg::Rax, Reg::Rbx, o.live);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, joined);
         self.asm.mov_reg_reg(Reg::Rdx, Reg::Rax);
@@ -3672,12 +3680,11 @@ impl X64Runtime {
 
     /// `futex(FUTEX_WAIT_PRIVATE)` on (rdi = u32 address, rsi = expected),
     /// bounded by a timeout.
-    fn emit_generational_linux_worker_park(&mut self, park: TextLabel) {
+    fn emit_generational_linux_worker_park(&mut self, park: TextLabel, milliseconds: u64) {
         // park: futex(FUTEX_WAIT_PRIVATE) with a relative timeout, so the
         // mutator never has to issue a wake-up system call.
-        const PARK_NANOSECONDS: u64 = 1_000_000;
         self.asm.bind_text_label(park);
-        self.asm.mov_imm64(Reg::Rax, PARK_NANOSECONDS);
+        self.asm.mov_imm64(Reg::Rax, milliseconds * 1_000_000);
         self.asm.push_reg(Reg::Rax); // tv_nsec
         self.asm.mov_imm64(Reg::Rax, 0);
         self.asm.push_reg(Reg::Rax); // tv_sec
@@ -3717,7 +3724,7 @@ impl X64Runtime {
         });
         self.asm.mov_data_addr(Reg::Rax, null_text);
         self.asm.bind_text_label(non_null);
-        self.asm.load_ptr_disp32(Reg::R13, Reg::Rax, 0);
+        self.asm.load_ptr(Reg::R13, Reg::Rax, 0);
         self.asm.mov_reg_reg(Reg::Rbx, Reg::Rax);
         self.asm.add_reg_imm32(Reg::Rbx, 8);
         self.asm.bind_text_label(chunk);
@@ -3730,14 +3737,14 @@ impl X64Runtime {
         self.asm.bind_text_label(sized);
         self.asm.mov_reg_reg(Reg::Rsi, Reg::Rbx);
         self.asm.mov_data_addr(Reg::Rdi, runtime);
-        self.asm.load_ptr_disp32(Reg::Rdi, Reg::Rdi, 0);
+        self.asm.load_ptr(Reg::Rdi, Reg::Rdi, 0);
         self.asm.add_reg_imm32(Reg::Rdi, copy_out_offset());
         self.asm.mov_reg_reg(Reg::Rdx, Reg::Rcx);
         self.asm.add_reg_reg(Reg::Rbx, Reg::Rcx);
         self.asm.sub_reg_reg(Reg::R13, Reg::Rcx);
         self.asm.rep_movsb();
         self.asm.mov_data_addr(Reg::Rsi, runtime);
-        self.asm.load_ptr_disp32(Reg::Rsi, Reg::Rsi, 0);
+        self.asm.load_ptr(Reg::Rsi, Reg::Rsi, 0);
         self.asm.add_reg_imm32(Reg::Rsi, copy_out_offset());
         self.asm.mov_reg_reg(Reg::Rdi, Reg::R12);
         if self.is_windows {
@@ -3779,7 +3786,7 @@ impl X64Runtime {
             self.asm.push_reg(reg);
         }
         self.asm.mov_reg_reg(Reg::R12, Reg::Rdi);
-        self.asm.load_ptr_disp32(Reg::R13, Reg::Rax, 0);
+        self.asm.load_ptr(Reg::R13, Reg::Rax, 0);
         self.asm.push_reg(Reg::Rax);
         self.asm.mov_reg_reg(Reg::Rax, Reg::Rsp);
         self.asm.call_label(labels.root_adopt);
@@ -3791,7 +3798,7 @@ impl X64Runtime {
         self.asm.bind_text_label(chunk);
         self.asm.test_reg_reg(Reg::R13, Reg::R13);
         self.asm.jcc_label(Condition::Equal, done);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, bytes);
+        self.asm.load_ptr(Reg::Rax, Reg::Rsp, bytes);
         self.asm.call_label(labels.root_load);
         self.asm.mov_reg_reg(Reg::Rsi, Reg::Rax);
         self.asm.add_reg_reg(Reg::Rsi, Reg::Rbx);
@@ -3874,7 +3881,7 @@ impl X64Runtime {
             Self::emit_blocking_syscall_with(&mut self.asm, Some(threads));
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             self.asm.jcc_label(Condition::NotEqual, fallback);
-            self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, STAT_MODE);
+            self.asm.load_ptr(Reg::Rax, Reg::Rsp, STAT_MODE);
             self.asm
                 .and_reg_imm32(Reg::Rax, self.platform.stat_file_type_mask() as i32);
             self.asm
@@ -3883,7 +3890,7 @@ impl X64Runtime {
         self.asm.jcc_label(Condition::NotEqual, fallback);
 
         self.asm.bind_text_label(next);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, bytes);
+        self.asm.load_ptr(Reg::Rax, Reg::Rsp, bytes);
         self.asm.call_label(labels.pin_begin);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, fallback);
@@ -3904,7 +3911,7 @@ impl X64Runtime {
             Self::emit_blocking_syscall_with(&mut self.asm, Some(threads));
         }
         self.asm.push_reg(Reg::Rax);
-        self.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 8);
+        self.asm.load_ptr(Reg::Rax, Reg::Rsp, 8);
         self.asm.call_label(labels.pin_end);
         self.asm.pop_reg(Reg::Rax);
         self.asm.add_reg_imm32(Reg::Rsp, 8);

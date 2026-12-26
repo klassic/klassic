@@ -1,6 +1,6 @@
 // A program as people use one at work: a table to search and sort, a form that
-// checks what is typed, a page of charts, files, and a question before anything
-// is lost.
+// checks what is typed, a page of charts, files, a way to take back what was
+// deleted, and a question before anything is lost.
 import std.gui
 import std.array
 import std.csv
@@ -11,7 +11,6 @@ import std.list.{range}
 record Expense { date: String; what: String; kind: String; amount: Int }
 
 val kinds = ["Travel", "Meals", "Office", "Software", "Other"]
-val kindColors = ["#2563eb", "#d97706", "#18794e", "#9333ea", "#64748b"]
 val csvFiles = ["CSV files: csv"]
 
 val expenses: Array<#Expense> = Array#fromList([
@@ -35,24 +34,26 @@ mutable changed = false
 val win = window("Expenses", 860, 600)
 
 val file = menu(win, "File")
-menuItem(file, "Open...", () => open(), "Ctrl+O")
-menuItem(file, "Save", () => { save(); () }, "Ctrl+S")
+menuItem(file, "Open...", () => open(), "Ctrl+O").icon("open")
+menuItem(file, "Save", () => { save(); () }, "Ctrl+S").icon("save")
 menuItem(file, "Save as...", () => { saveAs(); () }, "Ctrl+Shift+S")
+menuSeparator(file)
+menuItem(file, "Print...", () => print(), "Ctrl+P").icon("print")
 menuSeparator(file)
 menuItem(file, "Close", () => leave(), "Ctrl+W")
 val edit = menu(win, "Edit")
-menuItem(edit, "Add...", () => add(), "Ctrl+N")
-val changeItem = menuItem(edit, "Change...", () => change(), "Ctrl+E")
-val deleteItem = menuItem(edit, "Delete", () => remove(), "Ctrl+Backspace")
+menuItem(edit, "Add...", () => add(), "Ctrl+N").icon("add")
+val changeItem = menuItem(edit, "Change...", () => change(), "Ctrl+E").icon("edit")
+val deleteItem = menuItem(edit, "Delete", () => remove(), "Ctrl+Backspace").icon("delete")
 val view = menu(win, "View")
-menuCheck(view, "Dark", isDark(), (on) => { setTheme(if(on) "dark" else "light"); draw() }, "Ctrl+D")
+menuCheck(view, "Dark", isDark(), (on) => setTheme(if(on) "dark" else "light"), "Ctrl+D")
 
 val bar = toolbar(win)
 button(bar, "Add", () => add()).icon("add").tooltip("Add an expense")
 val changeButton = button(bar, "Change", () => change()).icon("edit")
 val deleteButton = button(bar, "Delete", () => remove()).icon("delete")
 spacer(bar)
-val search = textField(bar, "", (words) => refresh()).placeholder("Search").width(220)
+val search = searchField(bar, "", (words) => refresh()).placeholder("Search").width(220)
 shortcut(win, "Ctrl+F", () => focus(search))
 
 val status = statusBar(win)
@@ -61,10 +62,11 @@ val listPage = page(book, "List")
 val list = table(listPage, ["Date", "Description", "Kind", "Amount"], (row) => enable())
 setColumnWidths(list, [110, 0, 120, 120])
 alignRight(list, 3)
+setPlaceholder(list, "No expenses to show")
 onActivate(list, (row) => change())
 val more = contextMenu(list)
-menuItem(more, "Change...", () => change())
-menuItem(more, "Delete", () => remove())
+menuItem(more, "Change...", () => change()).icon("edit")
+menuItem(more, "Delete", () => remove()).icon("delete")
 
 val chartPage = page(book, "Charts")
 val figures = row(chartPage)
@@ -74,9 +76,14 @@ val totalShown = heading(totalCard, "")
 val largestCard = card(figures).grow()
 label(largestCard, "Largest").color("muted")
 val largestShown = heading(largestCard, "")
-val charts = card(chartPage).grow()
-val chart = canvas(charts, 460, 260).grow()
-onResize(chart, (width, height) => draw())
+val charts = row(chartPage).grow()
+val shares = pieChart(card(charts).grow(), []).grow()
+setChartTitle(shares, "By kind")
+setChartFormat(shares, (amount) => yen(int(amount)))
+onChartPress(shares, (at) => { setText(search, kinds[at]); refresh(); select(book, 0) })
+val history = columnChart(card(charts).grow(), [], [], stacked = true).grow()
+setChartTitle(history, "By month")
+setChartFormat(history, (amount) => yen(int(amount)))
 
 // ---- what it shows
 
@@ -123,6 +130,12 @@ def sumOfKind(kind: String): Int = {
   sum
 }
 
+def sumIn(kind: String, month: String): Int = {
+  mutable sum = 0
+  foreach(e in expenses) { if(e.kind == kind && startsWith(e.date, month)) { sum += e.amount } }
+  sum
+}
+
 def draw(): Unit = {
   val sums = kinds.map((kind) => sumOfKind(kind))
   val total = sums.foldLeft(0, (a, b) => a + b)
@@ -135,18 +148,9 @@ def draw(): Unit = {
   val most = largest
   setText(largestShown, if(most == null) "none" else yen(most.amount) + "  " + most.what)
 
-  clear(chart, "card")
-  mutable from = 0.0
-  foreach(at in range(0, kinds.size())) {
-    val y = 40 + at * 30
-    val share = if(total == 0) 0.0 else double(sums[at]) / double(total)
-    fillSlice(chart, 130, 130, 100, from, from + share * 360.0, kindColors[at], 60)
-    from += share * 360.0
-    fillOval(chart, 280, y + 3, 12, 12, kindColors[at])
-    drawText(chart, 302, y, kinds[at], 10, "text")
-    val percent = "#{int(share * 100.0 + 0.5)} %"
-    drawText(chart, 440 - textWidth(percent, 10), y, percent, 10, "muted")
-  }
+  setSlices(shares, kinds.map((kind) => (kind, double(sumOfKind(kind)))))
+  val months = expenses.toList().map((e) => substring(e.date, 0, 7)).distinct().sort()
+  setSeries(history, months, kinds.map((kind) => (kind, months.map((month) => double(sumIn(kind, month))))))
 }
 
 // ---- what the user does
@@ -211,13 +215,59 @@ def change(): Unit = {
 def remove(): Unit = {
   val row = selected(list)
   if(row >= 0) {
-    val gone = shown[row]
-    if(confirmDanger(win, "Delete \"#{expenses[gone].what}\"?", "This cannot be undone.", "Delete")) {
-      expenses.removeAt(gone)
+    val place = shown[row]
+    val gone = expenses[place]
+    expenses.removeAt(place)
+    touched()
+    messageBar(win, "Deleted \"#{gone.what}\".", action = "Undo", onAction = () => {
+      expenses.insertAt(if(place < expenses.size()) place else expenses.size(), gone)
       touched()
-    }
+    }, seconds = 8)
+    ()
   }
 }
+
+// ---- on paper
+
+// The rows that the table shows, as many on each page as fit.
+def print(): Unit = {
+  val rowHeight = 26
+  printPages(win, fileName(), (paper, page) => {
+    val (wide, tall) = canvasSize(paper)
+    val columns = [0, 100, wide - 230]
+    drawText(paper, 0, 0, "Expenses", 18, "text", true)
+    drawTextTo(paper, wide, 8, "Page #{page}", "muted")
+    val top = 60
+    foreach((x, title) in columns.zip(["Date", "Description", "Kind"])) { drawText(paper, x, top, title, 10, "muted") }
+    drawTextTo(paper, wide, top, "Amount", "muted")
+    val fit = (tall - top - 3 * rowHeight) / rowHeight
+    mutable row = (page - 1) * fit
+    mutable y = top + rowHeight
+    while(row < shown.size() && row < page * fit) {
+      val e = expenses[shown[row]]
+      fillRect(paper, 0, y - 4, wide, 1, "border")
+      drawText(paper, columns[0], y, e.date, 10, "text")
+      drawText(paper, columns[1], y, e.what, 10, "text")
+      drawText(paper, columns[2], y, e.kind, 10, "text")
+      drawTextTo(paper, wide, y, yen(e.amount), "text")
+      row += 1
+      y += rowHeight
+    }
+    val more = row < shown.size()
+    if(!more) {
+      fillRect(paper, 0, y - 4, wide, 2, "text")
+      val total = shown.toList().foldLeft(0, (sum, place) => sum + expenses[place].amount)
+      drawTextTo(paper, wide, y + 2, yen(total), "text")
+      if(y + 260 < tall) { drawChart(paper, shares, 0, y + 50, 400, 200) }
+    }
+    more
+  })
+  ()
+}
+
+// Words that end at `right`.
+def drawTextTo(paper: Widget, right: Int, y: Int, words: String, color: String): Unit =
+  drawText(paper, right - textWidth(words, 10), y, words, 10, color)
 
 // ---- files
 

@@ -1,0 +1,130 @@
+// Fields: what is selected in them, taking changes back, and windows that are
+// found again, driven by the program in place of the user.
+import std.gui
+import std.result.{attempt}
+
+def steps(): Unit = { step(false); step(false) }
+def oneLine(text: String): String = replaceAll(text, "\n", "|")
+
+val win = window("Fields", 460, 420)
+val name = textField(win, "hello world", (now) => println("name: #{now}"))
+val area = textArea(win, "first\nsecond\nthird", (now) => println("area: #{oneLine(now)}")).grow()
+val secret = passwordField(win, "secret")
+show(win)
+steps()
+
+// ---- one line
+
+focus(name)
+setSelection(name, 6, 11)
+println(selection(name))
+insertText(name, "there")
+steps()
+println(text(name))
+println("#{undo(name)} #{undo(name)}")
+steps()
+println("#{redo(name)} #{redo(name)}")
+steps()
+setSelection(name, 100)
+println(selection(name))
+setSelection(name, -5)
+println(selection(name))
+setReadOnly(name)
+println(attempt(() => selection(win)))
+setReadOnly(name, false)
+
+// ---- several lines, with characters of more than one unit
+
+setSelection(area, 6, 12)
+println(selection(area))
+insertText(area, "2nd\nand \u{1F44D}")
+steps()
+println(selection(area))
+insertText(area, "!")
+steps()
+setSelection(area, 0, 5)
+insertText(area, "")
+steps()
+mutable count = 0
+while(undo(area)) {
+  count += 1
+}
+steps()
+println("#{count} taken back: #{oneLine(text(area))}")
+while(redo(area)) {
+  count -= 1
+}
+steps()
+println("#{count} left: #{oneLine(text(area))}")
+
+// A change after some that were taken back takes their place, and a text that
+// the program sets is a beginning.
+undo(area)
+insertText(area, "?")
+steps()
+println(redo(area))
+setText(area, "new")
+println("#{undo(area)} #{text(area)}")
+
+// ---- a bar for work of unknown length
+
+val bar = progressBar(win, 30)
+setBusy(bar)
+setBusy(bar)
+steps()
+setBusy(bar, false)
+println(value(bar))
+setBusy(bar)
+remove(bar)
+steps()
+
+// ---- a field to search with, and a message with a button
+
+val search = searchField(win, "", (now) => println("search: #{now}"))
+steps()
+insertText(search, "abc")
+steps()
+pressKey(search, "Escape")
+steps()
+println("empty: #{text(search) == ""}")
+setText(search, "def")
+setReadOnly(search)
+pressKey(search, "Escape")
+steps()
+println(text(search))
+remove(search)
+
+val said = messageBar(win, "Deleted 3 rows.", "warning", "Undo", () => println("undone"))
+steps()
+remove(said)
+println(attempt(() => remove(said)))
+println(attempt(() => messageBar(win, "What?", "loud")))
+steps()
+
+// ---- windows
+
+println(windowSize(win))
+setWindowSize(win, 500, 300)
+steps()
+println(windowSize(win))
+println(attempt(() => setWindowSize(win, 0, 10)))
+println(attempt(() => rememberWindow(win, "../elsewhere")))
+close(win)
+
+val before = window("Before", 300, 200)
+rememberWindow(before, "klassic-test-of-gui/fields")
+show(before)
+steps()
+setWindowSize(before, 420, 310)
+steps()
+close(before)
+val again = window("Again", 300, 200)
+rememberWindow(again, "klassic-test-of-gui/fields")
+println(windowSize(again))
+show(again)
+steps()
+println(windowSize(again))
+close(again)
+
+println(attempt(() => openLink("calculator.exe")))
+println(attempt(() => openDocument("no/such/file.txt")))

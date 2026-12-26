@@ -134,13 +134,15 @@ impl<M: Machine> Emitter<M> {
                 self.emit_native_output(STDERR_FD, format!("  at {place}\n").as_bytes());
             }
         }
-        let entry = match self.trace.entry {
-            Some(entry) => entry,
-            None => *self.trace.entry.insert(self.asm.new_label()),
-        };
+        let entry = self.trace_entry();
         self.asm.branch(entry, BranchKind::Link);
         self.note_call_site();
         self.note_end();
+    }
+
+    /// The routine that lists the calls and ends the program.
+    pub(super) fn trace_entry(&mut self) -> Label {
+        *self.trace.entry.get_or_insert_with(|| self.asm.new_label())
     }
 
     pub(super) fn emit_trace_routine(&mut self) {

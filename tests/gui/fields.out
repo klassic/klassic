@@ -1,0 +1,37 @@
+(6, 11)
+name: hello there
+hello there
+true false
+name: hello world
+true false
+name: hello there
+(11, 11)
+(0, 0)
+Err(gui: this widget is not a text field or a text area)
+(6, 12)
+area: first|2nd|and 👍|third
+(15, 15)
+area: first|2nd|and 👍!|third
+area: |2nd|and 👍!|third
+area: first|second|third
+3 taken back: first|second|third
+area: |2nd|and 👍!|third
+0 left: |2nd|and 👍!|third
+area: first?|2nd|and 👍!|third
+false
+false new
+30
+search: abc
+search: 
+empty: true
+def
+Err(gui: the widget has been removed)
+Err(gui: a message is "info", "success", "warning" or "danger", not "loud")
+(460, 420)
+(500, 300)
+Err(gui: a window needs a width and a height above 0)
+Err(gui: "../elsewhere" cannot be the name of a window to remember)
+(420, 310)
+(420, 310)
+Err(gui: "calculator.exe" is no address that begins with https:, http: or mailto:)
+Err(gui: there is no file "no/such/file.txt")

@@ -1,0 +1,14 @@
+import std.gui
+import std.list
+import std.string
+val names = ["Austria" "Brazil" "Canada" "Denmark" "Egypt" "France"]
+val w = window("Search", 420, 320)
+val say = label(w, "")
+val box = listBox(w, names, (i) => ())
+val f = searchField(w, "", (t) => { println("[#{t}]"); setItems(box, names.filter((n) => n.contains(t))) })
+setPlaceholder(f, "Search countries")
+val g = searchField(w, "given", (t) => println("g [#{t}]"))
+val h = searchField(w, "off", (t) => ())
+setEnabled(h, false)
+if(hasEnv("THEME")) setTheme(getEnv("THEME"))
+run()

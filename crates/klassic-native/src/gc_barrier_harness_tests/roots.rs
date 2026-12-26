@@ -308,7 +308,7 @@ fn a_foreign_linux_thread_attaches_allocates_and_restores_native_tls() {
         h.g.call_label(h.l.alloc);
         h.g.asm.mov_reg_reg(Reg::R14, Reg::Rax);
         h.g.mov_imm64(R::V1, MAGIC_A);
-        h.g.store_ptr_disp32(R::V0, 0, R::V1);
+        h.g.store_ptr(R::V0, 0, R::V1);
         h.g.push_reg(R::V0);
         h.g.asm.mov_reg_reg(Reg::Rax, Reg::Rsp);
         h.g.call_label(h.l.root_adopt);
@@ -321,11 +321,11 @@ fn a_foreign_linux_thread_attaches_allocates_and_restores_native_tls() {
         h.g.atomic_load_acquire(R::V0, R::V1);
         h.g.cmp_reg_imm8(R::V0, 2);
         h.g.jcc_label(Cc::NotEqual, wait_collection);
-        h.g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        h.g.asm.load_ptr(Reg::Rax, Reg::Rsp, 0);
         h.g.call_label(h.l.root_load);
         h.g.asm.cmp_reg_reg(Reg::Rax, Reg::R14);
         h.g.jcc_label(Cc::Equal, failed);
-        h.g.load_ptr_disp32(R::V0, R::V0, 0);
+        h.g.load_ptr(R::V0, R::V0, 0);
         h.g.mov_imm64(R::V1, MAGIC_A);
         h.g.cmp_reg_reg(R::V0, R::V1);
         h.g.jcc_label(Cc::NotEqual, failed);
@@ -336,7 +336,7 @@ fn a_foreign_linux_thread_attaches_allocates_and_restores_native_tls() {
         h.g.asm.syscall();
         h.g.test_reg_reg(R::V0, R::V0);
         h.g.jcc_label(Cc::NotEqual, failed);
-        h.g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        h.g.asm.load_ptr(Reg::Rax, Reg::Rsp, 0);
         h.g.asm.cmp_reg_reg(Reg::Rax, Reg::R12);
         h.g.jcc_label(Cc::NotEqual, failed);
         h.g.mov_data_addr(R::V1, stage);
@@ -427,7 +427,7 @@ fn a_pinned_semispace_waits_before_stopping_mutators() {
         }
         h.g.call_label(hooks.leave_gate);
         h.value(Src::Raw(B));
-        h.g.load_ptr_disp32(R::V0, R::V0, 0);
+        h.g.load_ptr(R::V0, R::V0, 0);
         h.g.mov_imm64(R::V1, MAGIC_A);
         h.g.cmp_reg_reg(R::V0, R::V1);
         h.g.jcc_label(Cc::NotEqual, failed);
@@ -460,7 +460,7 @@ fn native_wait_completion_can_close_relocation_without_allocating() {
         emit_collection(h.g, &h.l);
         let scanned = h.g.create_text_label();
         h.repeat(100_000, |h| {
-            h.g.load_ptr_disp32(R::V0, R::V3, counter_offset(Counter::WorkerDone));
+            h.g.load_ptr(R::V0, R::V3, counter_offset(Counter::WorkerDone));
             h.g.test_reg_reg(R::V0, R::V0);
             h.g.jcc_label(Cc::NotEqual, scanned);
             h.g.asm.mov_imm64(Reg::Rax, 24); // sched_yield
@@ -490,14 +490,14 @@ fn worker_finishes_relocation_while_the_mutator_is_blocked() {
         h.g.call_label(threads.block);
         let closed = h.g.create_text_label();
         h.repeat(100_000, |h| {
-            h.g.load_ptr_disp32(R::V0, R::V3, counter_offset(Counter::PhaseOpen));
+            h.g.load_ptr(R::V0, R::V3, counter_offset(Counter::PhaseOpen));
             h.g.test_reg_reg(R::V0, R::V0);
             h.g.jcc_label(Cc::Equal, closed);
             h.g.asm.mov_imm64(Reg::Rax, 24); // sched_yield
             h.g.asm.syscall();
         });
         h.g.bind_text_label(closed);
-        h.g.load_ptr_disp32(R::V0, R::V3, counter_offset(Counter::PhaseOpen));
+        h.g.load_ptr(R::V0, R::V3, counter_offset(Counter::PhaseOpen));
         h.g.push_reg(R::V0);
         h.g.call_label(threads.unblock);
         h.report("blocked_phase_open", |h| h.g.pop_reg(R::V0));
@@ -664,10 +664,10 @@ fn frame_roots_use_the_main_mutators_tls_record() {
             h.g.asm.syscall();
             h.g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
             h.g.asm.jcc_label(crate::Condition::NotEqual, done);
-            h.g.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, 0);
+            h.g.asm.load_ptr(Reg::Rcx, Reg::Rsp, 0);
             h.g.asm.test_reg_reg(Reg::Rcx, Reg::Rcx);
             h.g.asm.jcc_label(crate::Condition::Equal, done);
-            h.g.asm.load_ptr_disp32(Reg::Rcx, Reg::Rcx, o.top);
+            h.g.asm.load_ptr(Reg::Rcx, Reg::Rcx, o.top);
             h.g.asm.load_rbp_slot(Reg::Rdx, 8);
             h.g.asm.cmp_reg_reg(Reg::Rcx, Reg::Rdx);
             h.g.asm.jcc_label(crate::Condition::NotEqual, done);
@@ -1082,7 +1082,7 @@ fn heap_verification_rejects_corrupt_young_and_old_headers() {
             (offset_of!(ObjectHeader, descriptor_id), 99)
         };
         h.g.mov_imm64(R::V1, bad_value);
-        h.g.store_ptr_disp32(
+        h.g.store_ptr(
             R::V0,
             field as i32 - size_of::<ObjectHeader>() as i32,
             R::V1,

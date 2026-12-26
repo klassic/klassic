@@ -113,7 +113,7 @@ fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_
         ] {
             h.report(name, |h| {
                 h.value(object);
-                h.g.load_ptr_disp32(R::V0, R::V0, word * 8);
+                h.g.load_ptr(R::V0, R::V0, word * 8);
             });
         }
         h.report("dead_weak", |h| {
@@ -761,7 +761,7 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
         h.weak_value(B);
         h.g.test_reg_reg(R::V0, R::V0);
         h.g.jcc_label(Cc::Equal, stale);
-        h.g.load_ptr_disp32(R::V0, R::V0, 0);
+        h.g.load_ptr(R::V0, R::V0, 0);
         h.g.cmp_reg_imm32(R::V0, MAGIC_B as i32);
         h.g.jcc_label(Cc::NotEqual, fail);
         h.g.jmp_label(retry);
@@ -782,7 +782,7 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
         h.value(Src::Root(C));
         h.g.cmp_reg_reg(R::V0, R::V1);
         h.g.jcc_label(Cc::Equal, fail);
-        h.g.load_ptr_disp32(R::V0, R::V0, 0);
+        h.g.load_ptr(R::V0, R::V0, 0);
         h.g.cmp_reg_imm32(R::V0, MAGIC_B as i32);
         h.g.jcc_label(Cc::NotEqual, fail);
         h.pop_root();
@@ -1461,7 +1461,7 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         });
         h.report("child_value", |h| {
             h.load_address(Src::Root(SOURCE), 0);
-            h.g.load_ptr_disp32(R::V0, R::V0, 0);
+            h.g.load_ptr(R::V0, R::V0, 0);
         });
         if mode == 4 {
             h.report("young_after", |h| h.value(Src::Root(YOUNG_HOLDER)));
@@ -1471,7 +1471,7 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
             collect(&mut h);
             h.report("child_after_young", |h| {
                 h.load_address(Src::Root(SOURCE), 0);
-                h.g.load_ptr_disp32(R::V0, R::V0, 0);
+                h.g.load_ptr(R::V0, R::V0, 0);
             });
         }
 
@@ -1503,7 +1503,7 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
                 h.value(Src::Raw(RAW_WORD));
                 // This address used to be SOURCE.field[1]. It now belongs
                 // to a RawBytes object and happens to contain pointer bits.
-                h.g.store_ptr_disp32(R::V7, 8, R::V0);
+                h.g.store_ptr(R::V7, 8, R::V0);
             }
             h.store(Src::Root(SECOND), 0, Src::Null, true);
             h.mark_start();
@@ -2358,7 +2358,7 @@ fn an_old_object_reachable_only_from_young_survives_the_old_mark() {
         if mode == 3 {
             h.report("referent_magic", |h| {
                 h.value(Src::Root(holder));
-                h.g.load_ptr_disp32(R::V0, R::V0, 8);
+                h.g.load_ptr(R::V0, R::V0, 8);
             });
         } else {
             h.report("referent_magic", |h| h.deref_field(Src::Root(holder), 0, 1));

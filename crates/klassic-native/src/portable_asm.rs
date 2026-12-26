@@ -136,35 +136,35 @@ pub trait PortableAsm {
     fn mov_data_addr(&mut self, dst: Reg, label: Self::DataLabel);
 
     /// `dst = [base + disp]` (64-bit load).
-    fn load_ptr_disp32(&mut self, dst: Reg, base: Reg, disp: i32);
+    fn load_ptr(&mut self, dst: Reg, base: Reg, disp: i32);
     /// `[base + disp] = src` (64-bit store).
-    fn store_ptr_disp32(&mut self, base: Reg, disp: i32, src: Reg);
+    fn store_ptr(&mut self, base: Reg, disp: i32, src: Reg);
     /// Store the low byte of `src` at `[base + disp]`, `0 <= disp < 4096`.
     fn store_byte(&mut self, base: Reg, disp: i32, src: Reg);
     /// Write an exclusively owned qword. The caller publishes the completed
     /// range through the collector lock or another release operation.
     fn store_private_word(&mut self, base: Reg, disp: i32, src: Reg) {
-        self.store_ptr_disp32(base, disp, src);
+        self.store_ptr(base, disp, src);
     }
     /// The direct Linux runtime uses FS to address the mutator's record.
     fn mutator_uses_tls(&self) -> bool {
         false
     }
     fn load_mutator_word(&mut self, dst: Reg, runtime: Reg, shared: i32, _local: i32) {
-        self.load_ptr_disp32(dst, runtime, shared);
+        self.load_ptr(dst, runtime, shared);
     }
     fn store_mutator_word(&mut self, runtime: Reg, shared: i32, _local: i32, src: Reg) {
-        self.store_ptr_disp32(runtime, shared, src);
+        self.store_ptr(runtime, shared, src);
     }
     fn add_shared_word(&mut self, base: Reg, disp: i32, value: Reg, scratch: Reg) {
-        self.load_ptr_disp32(scratch, base, disp);
+        self.load_ptr(scratch, base, disp);
         self.add_reg_reg(scratch, value);
-        self.store_ptr_disp32(base, disp, scratch);
+        self.store_ptr(base, disp, scratch);
     }
     fn increment_shared_word(&mut self, base: Reg, disp: i32, scratch: Reg) {
-        self.load_ptr_disp32(scratch, base, disp);
+        self.load_ptr(scratch, base, disp);
         self.add_reg_imm32(scratch, 1);
-        self.store_ptr_disp32(base, disp, scratch);
+        self.store_ptr(base, disp, scratch);
     }
     // Generational concurrency primitives. The u64 operations need 8-byte
     // alignment; the explicitly suffixed u32 operations need 4-byte alignment.
@@ -524,11 +524,11 @@ impl PortableAsm for crate::X64Runtime {
     fn mov_data_addr(&mut self, dst: Reg, label: Self::DataLabel) {
         self.asm.mov_data_addr(dst.into(), label);
     }
-    fn load_ptr_disp32(&mut self, dst: Reg, base: Reg, disp: i32) {
-        self.asm.load_ptr_disp32(dst.into(), base.into(), disp);
+    fn load_ptr(&mut self, dst: Reg, base: Reg, disp: i32) {
+        self.asm.load_ptr(dst.into(), base.into(), disp);
     }
-    fn store_ptr_disp32(&mut self, base: Reg, disp: i32, src: Reg) {
-        self.asm.store_ptr_disp32(base.into(), disp, src.into());
+    fn store_ptr(&mut self, base: Reg, disp: i32, src: Reg) {
+        self.asm.store_ptr(base.into(), disp, src.into());
     }
     fn store_byte(&mut self, base: Reg, disp: i32, src: Reg) {
         assert!((0..4096).contains(&disp));
@@ -549,42 +549,42 @@ impl PortableAsm for crate::X64Runtime {
         if self.mutator_uses_tls() {
             self.asm.load_local_mutator_word(dst.into(), local);
         } else {
-            self.load_ptr_disp32(dst, runtime, shared);
+            self.load_ptr(dst, runtime, shared);
         }
     }
     fn store_mutator_word(&mut self, runtime: Reg, shared: i32, local: i32, src: Reg) {
         if self.mutator_uses_tls() {
             self.asm.store_local_mutator_word(local, src.into());
         } else {
-            self.store_ptr_disp32(runtime, shared, src);
+            self.store_ptr(runtime, shared, src);
         }
     }
     fn add_shared_word(&mut self, base: Reg, disp: i32, value: Reg, scratch: Reg) {
         if self.can_spawn_mutators {
-            self.asm.lock_add_disp32(base.into(), disp, value.into());
+            self.asm.lock_add(base.into(), disp, value.into());
         } else {
-            self.load_ptr_disp32(scratch, base, disp);
+            self.load_ptr(scratch, base, disp);
             self.add_reg_reg(scratch, value);
-            self.store_ptr_disp32(base, disp, scratch);
+            self.store_ptr(base, disp, scratch);
         }
     }
     fn increment_shared_word(&mut self, base: Reg, disp: i32, scratch: Reg) {
         if self.can_spawn_mutators {
-            self.asm.lock_increment_disp32(base.into(), disp);
+            self.asm.lock_increment(base.into(), disp);
         } else {
-            self.load_ptr_disp32(scratch, base, disp);
+            self.load_ptr(scratch, base, disp);
             self.add_reg_imm32(scratch, 1);
-            self.store_ptr_disp32(base, disp, scratch);
+            self.store_ptr(base, disp, scratch);
         }
     }
     fn atomic_load_acquire(&mut self, dst: Reg, address: Reg) {
         check_atomic_registers(&[dst, address]);
         // Aligned ordinary MOV implements Acquire for x86 normal WB memory.
-        self.asm.load_ptr_disp32(dst.into(), address.into(), 0);
+        self.asm.load_ptr(dst.into(), address.into(), 0);
     }
     fn atomic_store_release(&mut self, address: Reg, value: Reg) {
         check_atomic_registers(&[address, value]);
-        self.asm.store_ptr_disp32(address.into(), 0, value.into());
+        self.asm.store_ptr(address.into(), 0, value.into());
     }
     fn atomic_compare_exchange(&mut self, address: Reg, desired: Reg) {
         check_atomic_registers(&[address, desired]);
@@ -596,12 +596,11 @@ impl PortableAsm for crate::X64Runtime {
     }
     fn atomic_load_acquire_u32(&mut self, dst: Reg, address: Reg) {
         check_atomic_registers(&[dst, address]);
-        self.asm.load_u32_ptr_disp32(dst.into(), address.into(), 0);
+        self.asm.load_u32_ptr(dst.into(), address.into(), 0);
     }
     fn atomic_store_release_u32(&mut self, address: Reg, value: Reg) {
         check_atomic_registers(&[address, value]);
-        self.asm
-            .store_u32_ptr_disp32(address.into(), 0, value.into());
+        self.asm.store_u32_ptr(address.into(), 0, value.into());
     }
     fn atomic_compare_exchange_u32(&mut self, address: Reg, desired: Reg) {
         check_atomic_registers(&[address, desired]);
@@ -772,7 +771,7 @@ pub fn emit_gc_pause_start<E: PortableAsm>(
     if timing {
         out.plat_read_monotonic_ns();
         out.mov_data_addr(Reg::V10, cells.start_ns);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
     }
 }
 
@@ -788,18 +787,18 @@ pub fn emit_gc_pause_end<E: PortableAsm>(
     if timing {
         out.plat_read_monotonic_ns();
         out.mov_data_addr(Reg::V10, cells.start_ns);
-        out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+        out.load_ptr(Reg::V11, Reg::V10, 0);
         out.sub_reg_reg(Reg::V0, Reg::V11); // rax = delta ns
         out.mov_data_addr(Reg::V10, cells.total_ns);
-        out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+        out.load_ptr(Reg::V11, Reg::V10, 0);
         out.add_reg_reg(Reg::V11, Reg::V0);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V11);
+        out.store_ptr(Reg::V10, 0, Reg::V11);
         out.mov_data_addr(Reg::V10, cells.max_ns);
-        out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+        out.load_ptr(Reg::V11, Reg::V10, 0);
         out.cmp_reg_reg(Reg::V0, Reg::V11);
         let keep_max = out.create_text_label();
         out.jcc_label(Condition::LessEqual, keep_max);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
         out.bind_text_label(keep_max);
     }
 }
@@ -829,11 +828,11 @@ pub fn emit_gc_grow_budget<E: PortableAsm>(
     out.shr_reg_imm8(Reg::V1, GC_REGION_SHIFT);
     // r8 = committed + N (the minimum budget the request needs).
     out.mov_data_addr(Reg::V10, committed_count);
-    out.load_ptr_disp32(Reg::V8, Reg::V10, 0);
+    out.load_ptr(Reg::V8, Reg::V10, 0);
     out.add_reg_reg(Reg::V8, Reg::V1);
     // rax = budget * 2.
     out.mov_data_addr(Reg::V10, budget_regions);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.shl_reg_imm8(Reg::V0, 1);
     // rax = max(2*budget, committed+N).
     out.cmp_reg_reg(Reg::V0, Reg::V8);
@@ -852,7 +851,7 @@ pub fn emit_gc_grow_budget<E: PortableAsm>(
     out.mov_imm64(Reg::V0, GC_RESERVE_REGIONS);
     out.bind_text_label(set);
     out.mov_data_addr(Reg::V10, budget_regions);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.mov_imm64(Reg::V0, 1);
     out.ret();
 
@@ -909,7 +908,7 @@ pub fn emit_gc_box_scalar<E: PortableAsm>(out: &mut E, entry: E::TextLabel) {
     out.push_reg(Reg::V0); // the scalar, across the allocation
     emit_gc_alloc_object(out, entry, 8, crate::gc_shape::BuiltinShape::RawBytes);
     out.pop_reg(Reg::V1);
-    out.store_ptr_disp32(Reg::V0, 0, Reg::V1);
+    out.store_ptr(Reg::V0, 0, Reg::V1);
 }
 
 /// The load barrier's fast path, around the shared slow routine.
@@ -975,14 +974,14 @@ pub fn emit_gc_store_pointer<E: PortableAsm>(
     let retry = out.create_text_label();
     let done = out.create_text_label();
     out.mov_data_addr(Reg::V10, phase);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.cmp_reg_imm8(Reg::V0, GC_PHASE_MARK as i8);
     out.jcc_label(Condition::NotEqual, simple);
     out.mov_reg_reg(Reg::V7, Reg::V6);
     out.and_reg_reg(Reg::V7, Reg::ColorStrip);
     out.test_reg_reg(Reg::V7, Reg::V7);
     out.jcc_label(Condition::Equal, color);
-    out.load_ptr_disp32(Reg::V0, Reg::V7, -16);
+    out.load_ptr(Reg::V0, Reg::V7, -16);
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.and_reg_imm32(Reg::V1, GC_FWD as i32);
     out.test_reg_reg(Reg::V1, Reg::V1);
@@ -1044,7 +1043,7 @@ pub fn emit_gc_shadow_push_runtime<E: PortableAsm>(
     out.push_reg(Reg::V2);
     out.push_reg(Reg::V3);
     out.mov_data_addr(Reg::V2, shadow_stack_top);
-    out.load_ptr_disp32(Reg::V3, Reg::V2, 0);
+    out.load_ptr(Reg::V3, Reg::V2, 0);
     let ok = out.create_text_label();
     out.mov_imm64(Reg::V1, GC_SHADOW_STACK_LEN as u64);
     out.cmp_reg_reg(Reg::V3, Reg::V1);
@@ -1053,13 +1052,13 @@ pub fn emit_gc_shadow_push_runtime<E: PortableAsm>(
     out.plat_exit(1);
     out.bind_text_label(ok);
     out.mov_data_addr(Reg::V1, shadow_stack);
-    out.load_ptr_disp32(Reg::V1, Reg::V1, 0);
+    out.load_ptr(Reg::V1, Reg::V1, 0);
     out.shl_reg_imm8(Reg::V3, 3);
     out.add_reg_reg(Reg::V1, Reg::V3);
-    out.store_ptr_disp32(Reg::V1, 0, Reg::V0);
-    out.load_ptr_disp32(Reg::V3, Reg::V2, 0);
+    out.store_ptr(Reg::V1, 0, Reg::V0);
+    out.load_ptr(Reg::V3, Reg::V2, 0);
     out.add_reg_imm32(Reg::V3, 1);
-    out.store_ptr_disp32(Reg::V2, 0, Reg::V3);
+    out.store_ptr(Reg::V2, 0, Reg::V3);
     out.pop_reg(Reg::V3);
     out.pop_reg(Reg::V2);
     out.pop_reg(Reg::V1);
@@ -1085,7 +1084,7 @@ pub fn emit_gc_shadow_pop_runtime<E: PortableAsm>(
     out.push_reg(Reg::V0);
     out.push_reg(Reg::V1);
     out.mov_data_addr(Reg::V0, shadow_stack_top);
-    out.load_ptr_disp32(Reg::V1, Reg::V0, 0);
+    out.load_ptr(Reg::V1, Reg::V0, 0);
     // Compared against an immediate rather than through a scratch register:
     // this routine promises to preserve every register the caller can see,
     // and it has only saved the two it uses.
@@ -1096,7 +1095,7 @@ pub fn emit_gc_shadow_pop_runtime<E: PortableAsm>(
     out.plat_exit(1);
     out.bind_text_label(ok);
     out.sub_reg_imm32(Reg::V1, 1);
-    out.store_ptr_disp32(Reg::V0, 0, Reg::V1);
+    out.store_ptr(Reg::V0, 0, Reg::V1);
     out.pop_reg(Reg::V1);
     out.pop_reg(Reg::V0);
     out.ret();
@@ -1115,7 +1114,7 @@ fn emit_gc_reset_scan<E: PortableAsm>(out: &mut E, scan: MarkScanCells<E::DataLa
     out.mov_imm64(Reg::V0, 0);
     for cell in [scan.top, scan.cursor, scan.end] {
         out.mov_data_addr(Reg::V10, cell);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
     }
 }
 
@@ -1126,7 +1125,7 @@ fn emit_gc_branch_scan_pending<E: PortableAsm>(
 ) {
     for cell in [scan.top, scan.cursor] {
         out.mov_data_addr(Reg::V10, cell);
-        out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+        out.load_ptr(Reg::V0, Reg::V10, 0);
         out.test_reg_reg(Reg::V0, Reg::V0);
         out.jcc_label(Condition::NotEqual, pending);
     }
@@ -1189,20 +1188,20 @@ pub fn emit_gc_clear_all_marks<E: PortableAsm>(
     out.sub_reg_imm8(Reg::V4, 16);
     // Flush the current region's watermark so its blocks are covered.
     out.mov_data_addr(Reg::V10, t.heap_base);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.mov_data_addr(Reg::V10, t.region_base);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.sub_reg_reg(Reg::V11, Reg::V10);
     out.shr_reg_imm8(Reg::V11, GC_REGION_SHIFT);
     out.shl_reg_imm8(Reg::V11, 3);
     out.mov_data_addr(Reg::V10, t.region_top);
     out.add_reg_reg(Reg::V10, Reg::V11);
     out.mov_data_addr(Reg::V8, t.heap_top);
-    out.load_ptr_disp32(Reg::V0, Reg::V8, 0);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.load_ptr(Reg::V0, Reg::V8, 0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     // bound = committed_count; idx = 0.
     out.mov_data_addr(Reg::V10, t.committed_count);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.store_rbp_slot(16, Reg::V0);
     out.mov_imm64(Reg::V0, 0);
     out.store_rbp_slot(8, Reg::V0);
@@ -1220,14 +1219,14 @@ pub fn emit_gc_clear_all_marks<E: PortableAsm>(
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.shl_reg_imm8(Reg::V1, GC_REGION_SHIFT);
     out.mov_data_addr(Reg::V10, t.region_base);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.add_reg_reg(Reg::V10, Reg::V1);
     out.mov_reg_reg(Reg::V6, Reg::V10);
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.shl_reg_imm8(Reg::V1, 3);
     out.mov_data_addr(Reg::V10, t.region_top);
     out.add_reg_reg(Reg::V10, Reg::V1);
-    out.load_ptr_disp32(Reg::V8, Reg::V10, 0);
+    out.load_ptr(Reg::V8, Reg::V10, 0);
     out.cmp_reg_reg(Reg::V8, Reg::V6);
     out.jcc_label(Condition::Equal, next_region);
     // M7: skip from-space (ghost) regions (inert while evac is off).
@@ -1237,7 +1236,7 @@ pub fn emit_gc_clear_all_marks<E: PortableAsm>(
     out.shl_reg_imm8(Reg::V0, 3);
     out.mov_data_addr(Reg::V10, t.region_fromspace);
     out.add_reg_reg(Reg::V10, Reg::V0);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.test_reg_reg(Reg::V0, Reg::V0);
     out.jcc_label(Condition::NotEqual, next_region);
     // Walk blocks base..top, clearing both mark bits on each header
@@ -1247,9 +1246,9 @@ pub fn emit_gc_clear_all_marks<E: PortableAsm>(
     out.bind_text_label(block_loop);
     out.cmp_reg_reg(Reg::V11, Reg::V8);
     out.jcc_label(Condition::AboveOrEqual, next_region);
-    out.load_ptr_disp32(Reg::V0, Reg::V11, 0);
+    out.load_ptr(Reg::V0, Reg::V11, 0);
     out.and_reg_imm32(Reg::V0, -16); // size, marks cleared
-    out.store_ptr_disp32(Reg::V11, 0, Reg::V0);
+    out.store_ptr(Reg::V11, 0, Reg::V0);
     out.add_reg_reg(Reg::V11, Reg::V0);
     out.jmp_label(block_loop);
     out.bind_text_label(next_region);
@@ -1302,17 +1301,17 @@ pub fn emit_gc_trace<E: PortableAsm>(
     out.test_reg_reg(Reg::V0, Reg::V0);
     out.jcc_label(Condition::Equal, trace_done);
     out.mov_data_addr(Reg::V10, scan.cursor);
-    out.load_ptr_disp32(Reg::V1, Reg::V10, 0);
+    out.load_ptr(Reg::V1, Reg::V10, 0);
     out.test_reg_reg(Reg::V1, Reg::V1);
     out.jcc_label(Condition::Equal, trace_pop);
     out.store_rbp_slot(24, Reg::V1);
     out.mov_data_addr(Reg::V10, scan.end);
-    out.load_ptr_disp32(Reg::V1, Reg::V10, 0);
+    out.load_ptr(Reg::V1, Reg::V10, 0);
     out.store_rbp_slot(32, Reg::V1);
     out.jmp_label(trace_field_loop);
     out.bind_text_label(trace_pop);
     out.mov_data_addr(Reg::V10, scan.top);
-    out.load_ptr_disp32(Reg::V1, Reg::V10, 0);
+    out.load_ptr(Reg::V1, Reg::V10, 0);
     out.test_reg_reg(Reg::V1, Reg::V1);
     out.jcc_label(Condition::Equal, trace_done);
     // We have work: spend one budget unit (rax still holds it).
@@ -1320,15 +1319,15 @@ pub fn emit_gc_trace<E: PortableAsm>(
     out.store_rbp_slot(8, Reg::V0);
     // top--, fetch worklist[top]
     out.sub_reg_imm8(Reg::V1, 1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V1);
+    out.store_ptr(Reg::V10, 0, Reg::V1);
     out.mov_data_addr(Reg::V8, mark_worklist);
-    out.load_ptr_disp32(Reg::V8, Reg::V8, 0);
+    out.load_ptr(Reg::V8, Reg::V8, 0);
     out.mov_reg_reg(Reg::V9, Reg::V1);
     out.shl_reg_imm8(Reg::V9, 3);
     out.add_reg_reg(Reg::V8, Reg::V9);
-    out.load_ptr_disp32(Reg::V0, Reg::V8, 0);
+    out.load_ptr(Reg::V0, Reg::V8, 0);
     // type at [rax - 8]
-    out.load_ptr_disp32(Reg::V1, Reg::V0, -8);
+    out.load_ptr(Reg::V1, Reg::V0, -8);
     // Save the type tag because the upcoming size load reuses rcx.
     out.mov_reg_reg(Reg::V8, Reg::V1);
     // Tags below GC_TYPE_POINTER_RECORD (free / raw bytes) carry no
@@ -1337,7 +1336,7 @@ pub fn emit_gc_trace<E: PortableAsm>(
     out.cmp_reg_imm8(Reg::V1, GC_TYPE_POINTER_RECORD as i8);
     out.jcc_label(Condition::Below, trace_loop);
     // Pointer record / array / list: payload_size = (size & -16) - 16.
-    out.load_ptr_disp32(Reg::V1, Reg::V0, -16);
+    out.load_ptr(Reg::V1, Reg::V0, -16);
     out.and_reg_imm32(Reg::V1, -16);
     out.sub_reg_imm8(Reg::V1, 16);
     // GC_TYPE_POINTER_LIST stores an integer length at payload offset 0 --
@@ -1376,11 +1375,11 @@ pub fn emit_gc_trace<E: PortableAsm>(
     // (a later fast-path load would deref it as a forwarding word ->
     // use-after-free). Inert while evac is off. r11 is scratch here.
     let trace_child_not_fwd = out.create_text_label();
-    out.load_ptr_disp32(Reg::V11, Reg::V7, -16);
+    out.load_ptr(Reg::V11, Reg::V7, -16);
     out.and_reg_imm32(Reg::V11, GC_FWD as i32);
     out.test_reg_reg(Reg::V11, Reg::V11);
     out.jcc_label(Condition::Equal, trace_child_not_fwd);
-    out.load_ptr_disp32(Reg::V11, Reg::V7, -16);
+    out.load_ptr(Reg::V11, Reg::V7, -16);
     out.and_reg_imm32(Reg::V11, -16); // to-space user ptr
     out.mov_reg_reg(Reg::V7, Reg::V11);
     out.bind_text_label(trace_child_not_fwd);
@@ -1406,16 +1405,16 @@ pub fn emit_gc_trace<E: PortableAsm>(
     out.mov_imm64(Reg::V0, 0);
     for cell in [scan.cursor, scan.end] {
         out.mov_data_addr(Reg::V10, cell);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
     }
     out.jmp_label(trace_loop);
     out.bind_text_label(trace_suspend);
     out.load_rbp_slot(Reg::V0, 24);
     out.mov_data_addr(Reg::V10, scan.cursor);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.load_rbp_slot(Reg::V0, 32);
     out.mov_data_addr(Reg::V10, scan.end);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.bind_text_label(trace_done);
     out.leave();
     out.ret();
@@ -1449,36 +1448,36 @@ pub fn emit_gc_sweep<E: PortableAsm>(
     // One completed collection cycle per sweep: bump the counter here so
     // both the synchronous and incremental paths count once.
     out.mov_data_addr(Reg::V10, collect_counter);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.add_reg_imm32(Reg::V0, 1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     // Flush the current region's watermark (the bump path only updates the
     // global gc_heap_top) so its objects are covered.
     out.mov_data_addr(Reg::V10, t.heap_base);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.mov_data_addr(Reg::V10, t.region_base);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.sub_reg_reg(Reg::V11, Reg::V10); // offset = heap_base - region_base
     out.shr_reg_imm8(Reg::V11, GC_REGION_SHIFT); // cur region index
     out.shl_reg_imm8(Reg::V11, 3); // * 8
     out.mov_data_addr(Reg::V10, t.region_top);
     out.add_reg_reg(Reg::V10, Reg::V11);
     out.mov_data_addr(Reg::V8, t.heap_top);
-    out.load_ptr_disp32(Reg::V0, Reg::V8, 0);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0); // region_top[cur] = heap_top
+    out.load_ptr(Reg::V0, Reg::V8, 0);
+    out.store_ptr(Reg::V10, 0, Reg::V0); // region_top[cur] = heap_top
     // Cache committed bound (48), reset region index (40), seed the
     // free-region accumulator (r9) with the EXISTING pool head, not zero,
     // so already-free regions stay linked.
     out.mov_data_addr(Reg::V10, t.committed_count);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.store_rbp_slot(48, Reg::V0);
     out.mov_imm64(Reg::V0, 0);
     out.store_rbp_slot(40, Reg::V0);
     out.mov_data_addr(Reg::V10, free_region_head);
-    out.load_ptr_disp32(Reg::V9, Reg::V10, 0);
+    out.load_ptr(Reg::V9, Reg::V10, 0);
     // Cache the current-parity header mark bit in slot 8.
     out.mov_data_addr(Reg::V10, header_mark);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.store_rbp_slot(8, Reg::V0);
 
     let region_loop = out.create_text_label();
@@ -1499,7 +1498,7 @@ pub fn emit_gc_sweep<E: PortableAsm>(
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.shl_reg_imm8(Reg::V1, GC_REGION_SHIFT);
     out.mov_data_addr(Reg::V10, t.region_base);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.add_reg_reg(Reg::V10, Reg::V1);
     out.mov_reg_reg(Reg::V6, Reg::V10);
     out.store_rbp_slot(56, Reg::V6);
@@ -1508,7 +1507,7 @@ pub fn emit_gc_sweep<E: PortableAsm>(
     out.shl_reg_imm8(Reg::V1, 3);
     out.mov_data_addr(Reg::V10, t.region_top);
     out.add_reg_reg(Reg::V10, Reg::V1);
-    out.load_ptr_disp32(Reg::V8, Reg::V10, 0);
+    out.load_ptr(Reg::V8, Reg::V10, 0);
     // Empty region (top == base): skip; it is already free.
     out.cmp_reg_reg(Reg::V8, Reg::V6);
     out.jcc_label(Condition::Equal, next_region);
@@ -1517,7 +1516,7 @@ pub fn emit_gc_sweep<E: PortableAsm>(
     out.shl_reg_imm8(Reg::V0, 3);
     out.mov_data_addr(Reg::V10, t.region_fromspace);
     out.add_reg_reg(Reg::V10, Reg::V0);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.test_reg_reg(Reg::V0, Reg::V0);
     out.jcc_label(Condition::NotEqual, next_region);
 
@@ -1530,7 +1529,7 @@ pub fn emit_gc_sweep<E: PortableAsm>(
     out.bind_text_label(inner_loop);
     out.cmp_reg_reg(Reg::V11, Reg::V8);
     out.jcc_label(Condition::AboveOrEqual, inner_done);
-    out.load_ptr_disp32(Reg::V0, Reg::V11, 0); // header word0
+    out.load_ptr(Reg::V0, Reg::V11, 0); // header word0
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.and_reg_imm32(Reg::V1, -16); // size (clears FWD + mark bits)
     // Live iff the current-parity mark bit is set (slot 8).
@@ -1542,7 +1541,7 @@ pub fn emit_gc_sweep<E: PortableAsm>(
     // and clears the stale (previous-cycle) mark and the FWD bit.
     out.mov_reg_reg(Reg::V0, Reg::V1);
     out.or_reg_reg(Reg::V0, Reg::V7);
-    out.store_ptr_disp32(Reg::V11, 0, Reg::V0);
+    out.store_ptr(Reg::V11, 0, Reg::V0);
     out.mov_imm64(Reg::V2, 1);
     out.load_rbp_slot(Reg::V0, 16);
     out.add_reg_reg(Reg::V0, Reg::V1);
@@ -1561,33 +1560,33 @@ pub fn emit_gc_sweep<E: PortableAsm>(
     out.mov_data_addr(Reg::V10, region_live);
     out.add_reg_reg(Reg::V10, Reg::V0);
     out.load_rbp_slot(Reg::V0, 16);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.test_reg_reg(Reg::V2, Reg::V2);
     out.jcc_label(Condition::NotEqual, next_region); // any live: keep
     out.load_rbp_slot(Reg::V6, 56);
     // Never reclaim the current bump region.
     out.mov_data_addr(Reg::V10, t.heap_base);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.cmp_reg_reg(Reg::V6, Reg::V10);
     out.jcc_label(Condition::Equal, next_region);
     // Fully dead: reclaim the run. rax = first block size (== the object
     // size; a large run spans multiple regions, a normal region is one).
-    out.load_ptr_disp32(Reg::V0, Reg::V6, 0);
+    out.load_ptr(Reg::V0, Reg::V6, 0);
     out.and_reg_imm32(Reg::V0, -16); // size (clears FWD + marks)
     out.mov_reg_reg(Reg::V7, Reg::V6); // rdi = m = run base
     out.bind_text_label(reclaim_step);
     // Link this region into the free pool and mark it empty.
-    out.store_ptr_disp32(Reg::V7, 0, Reg::V9);
+    out.store_ptr(Reg::V7, 0, Reg::V9);
     out.mov_reg_reg(Reg::V9, Reg::V7);
     out.mov_reg_reg(Reg::V1, Reg::V7);
     out.mov_data_addr(Reg::V10, t.region_base);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.sub_reg_reg(Reg::V1, Reg::V10);
     out.shr_reg_imm8(Reg::V1, GC_REGION_SHIFT);
     out.shl_reg_imm8(Reg::V1, 3);
     out.mov_data_addr(Reg::V10, t.region_top);
     out.add_reg_reg(Reg::V10, Reg::V1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V7); // region_top[idx] = base
+    out.store_ptr(Reg::V10, 0, Reg::V7); // region_top[idx] = base
     out.sub_reg_imm32(Reg::V0, GC_REGION_SIZE as i32);
     out.add_reg_imm32(Reg::V7, GC_REGION_SIZE as i32);
     out.cmp_reg_imm8(Reg::V0, 0);
@@ -1601,7 +1600,7 @@ pub fn emit_gc_sweep<E: PortableAsm>(
 
     out.bind_text_label(region_done);
     out.mov_data_addr(Reg::V10, free_region_head);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V9);
+    out.store_ptr(Reg::V10, 0, Reg::V9);
     out.leave();
     out.ret();
 }
@@ -1640,7 +1639,7 @@ pub fn emit_gc_load_barrier_slow<E: PortableAsm>(
     // `bt` so the FWD test needs no scratch register -- the slow path must
     // preserve every caller-saved register in the Idle path (its M5/M6
     // clobber set was rax/r10/r11 only).
-    out.load_ptr_disp32(Reg::V11, Reg::V0, -16);
+    out.load_ptr(Reg::V11, Reg::V0, -16);
     out.bt_reg_imm8(Reg::V11, 0); // CF = FWD bit
     out.jcc_label(Condition::AboveOrEqual, not_fwd); // CF clear
     out.and_reg_imm32(Reg::V11, -16); // to-space user ptr
@@ -1650,19 +1649,19 @@ pub fn emit_gc_load_barrier_slow<E: PortableAsm>(
     // Relocate: evacuate-on-demand. r10 (the field address) must be
     // preserved through the self-heal, so the phase is read via r11.
     out.mov_data_addr(Reg::V11, phase);
-    out.load_ptr_disp32(Reg::V11, Reg::V11, 0);
+    out.load_ptr(Reg::V11, Reg::V11, 0);
     out.cmp_reg_imm8(Reg::V11, GC_PHASE_RELOCATE as i8);
     out.jcc_label(Condition::NotEqual, healed);
     // idx = (P - region_base) >> SHIFT ; from-space?
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.mov_data_addr(Reg::V11, region_base);
-    out.load_ptr_disp32(Reg::V11, Reg::V11, 0);
+    out.load_ptr(Reg::V11, Reg::V11, 0);
     out.sub_reg_reg(Reg::V1, Reg::V11);
     out.shr_reg_imm8(Reg::V1, GC_REGION_SHIFT);
     out.shl_reg_imm8(Reg::V1, 3);
     out.mov_data_addr(Reg::V11, region_fromspace);
     out.add_reg_reg(Reg::V11, Reg::V1);
-    out.load_ptr_disp32(Reg::V11, Reg::V11, 0);
+    out.load_ptr(Reg::V11, Reg::V11, 0);
     out.test_reg_reg(Reg::V11, Reg::V11);
     out.jcc_label(Condition::Equal, healed);
     // Preserve across the evacuation call the registers the Idle/Mark slow
@@ -1698,7 +1697,7 @@ pub fn emit_gc_load_barrier_slow<E: PortableAsm>(
     // (load-barrier-driven incremental update). rax (the raw result) is
     // preserved across the mark call.
     out.mov_data_addr(Reg::V10, phase);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.cmp_reg_imm8(Reg::V11, GC_PHASE_MARK as i8);
     out.jcc_label(Condition::NotEqual, done);
     out.push_reg(Reg::V0);
@@ -1725,11 +1724,11 @@ pub fn emit_gc_mark_roots<E: PortableAsm>(
     out.mov_reg_reg(Reg::V5, Reg::V4); // rbp = rsp
     out.sub_reg_imm8(Reg::V4, 16);
     out.mov_data_addr(Reg::V10, shadow_stack);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.store_rbp_slot(8, Reg::V10);
     // end = base + top * 8
     out.mov_data_addr(Reg::V8, shadow_stack_top);
-    out.load_ptr_disp32(Reg::V1, Reg::V8, 0);
+    out.load_ptr(Reg::V1, Reg::V8, 0);
     out.shl_reg_imm8(Reg::V1, 3);
     out.add_reg_reg(Reg::V10, Reg::V1);
     out.store_rbp_slot(16, Reg::V10);
@@ -1743,8 +1742,8 @@ pub fn emit_gc_mark_roots<E: PortableAsm>(
     out.cmp_reg_reg(Reg::V10, Reg::V11);
     out.jcc_label(Condition::AboveOrEqual, shadow_done);
     // entry = [r10] is the address of a slot; deref to read the pointer.
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
-    out.load_ptr_disp32(Reg::V7, Reg::V0, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V7, Reg::V0, 0);
     out.test_reg_reg(Reg::V7, Reg::V7);
     out.jcc_label(Condition::Equal, shadow_skip);
     out.call_label(mark_visit);
@@ -1789,7 +1788,7 @@ pub fn emit_gc_stw_mark_complete<E: PortableAsm>(
     // live frontier genuinely exceeds capacity and we abort.
     out.mov_data_addr(Reg::V10, stw_fallback_pending);
     out.mov_imm64(Reg::V0, 0);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.call_label(targets.clear_all_marks);
     // A from-scratch traversal must also discard the old partial cursor.
     emit_gc_reset_scan(out, scan);
@@ -1798,7 +1797,7 @@ pub fn emit_gc_stw_mark_complete<E: PortableAsm>(
     // If the flag is set again, the worklist overflowed even on the
     // from-scratch mark: genuine over-capacity, abort as before.
     out.mov_data_addr(Reg::V10, stw_fallback_pending);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     let ok = out.create_text_label();
     out.test_reg_reg(Reg::V0, Reg::V0);
     out.jcc_label(Condition::Equal, ok);
@@ -1832,7 +1831,7 @@ pub fn emit_gc_free_ghost_regions<E: PortableAsm>(
     out.mov_reg_reg(Reg::V5, Reg::V4); // rbp = rsp
     out.sub_reg_imm8(Reg::V4, 16);
     out.mov_data_addr(Reg::V10, t.committed_count);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.store_rbp_slot(16, Reg::V0); // bound
     out.mov_imm64(Reg::V0, 0);
     out.store_rbp_slot(8, Reg::V0); // idx
@@ -1849,35 +1848,35 @@ pub fn emit_gc_free_ghost_regions<E: PortableAsm>(
     out.shl_reg_imm8(Reg::V1, 3);
     out.mov_data_addr(Reg::V10, t.region_fromspace);
     out.add_reg_reg(Reg::V10, Reg::V1);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.test_reg_reg(Reg::V11, Reg::V11);
     out.jcc_label(Condition::Equal, next_l);
     // base = region_base + (idx << SHIFT)
     out.load_rbp_slot(Reg::V0, 8);
     out.shl_reg_imm8(Reg::V0, GC_REGION_SHIFT);
     out.mov_data_addr(Reg::V10, t.region_base);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.add_reg_reg(Reg::V0, Reg::V10); // rax = base
     // push onto free pool: [base] = free_head; free_head = base
     out.mov_data_addr(Reg::V10, free_region_head);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
-    out.store_ptr_disp32(Reg::V0, 0, Reg::V11);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
+    out.store_ptr(Reg::V0, 0, Reg::V11);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     // idx*8 in rcx for the three arrays.
     out.load_rbp_slot(Reg::V1, 8);
     out.shl_reg_imm8(Reg::V1, 3);
     // region_top[idx] = base (empty)
     out.mov_data_addr(Reg::V10, t.region_top);
     out.add_reg_reg(Reg::V10, Reg::V1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     // fromspace[idx] = 0 ; live[idx] = 0
     out.mov_imm64(Reg::V11, 0);
     out.mov_data_addr(Reg::V10, t.region_fromspace);
     out.add_reg_reg(Reg::V10, Reg::V1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V11);
+    out.store_ptr(Reg::V10, 0, Reg::V11);
     out.mov_data_addr(Reg::V10, region_live);
     out.add_reg_reg(Reg::V10, Reg::V1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V11);
+    out.store_ptr(Reg::V10, 0, Reg::V11);
     out.bind_text_label(next_l);
     out.load_rbp_slot(Reg::V0, 8);
     out.add_reg_imm32(Reg::V0, 1);
@@ -1928,7 +1927,7 @@ pub fn emit_gc_mark_visit<E: PortableAsm>(
     // we mark (and later trace) the live object, not the ghost. ORing a
     // mark into a ghost's forwarding word would corrupt the address.
     // Inert while evac is off (FWD never set).
-    out.load_ptr_disp32(Reg::V0, Reg::V7, -16);
+    out.load_ptr(Reg::V0, Reg::V7, -16);
     let not_fwd = out.create_text_label();
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.and_reg_imm32(Reg::V1, GC_FWD as i32);
@@ -1936,30 +1935,30 @@ pub fn emit_gc_mark_visit<E: PortableAsm>(
     out.jcc_label(Condition::Equal, not_fwd);
     out.and_reg_imm32(Reg::V0, -16); // new user ptr
     out.mov_reg_reg(Reg::V7, Reg::V0);
-    out.load_ptr_disp32(Reg::V0, Reg::V7, -16); // to-space header
+    out.load_ptr(Reg::V0, Reg::V7, -16); // to-space header
     out.bind_text_label(not_fwd);
     // Already marked this cycle? (current-parity mark bit set)
     out.mov_data_addr(Reg::V10, w.header_mark);
-    out.load_ptr_disp32(Reg::V1, Reg::V10, 0);
+    out.load_ptr(Reg::V1, Reg::V10, 0);
     out.test_reg_reg(Reg::V0, Reg::V1);
     out.jcc_label(Condition::NotEqual, bail);
     // Set the current mark bit.
     out.or_reg_reg(Reg::V0, Reg::V1);
-    out.store_ptr_disp32(Reg::V7, -16, Reg::V0);
+    out.store_ptr(Reg::V7, -16, Reg::V0);
     // Push onto worklist: worklist[top++] = rdi
     out.mov_data_addr(Reg::V10, w.worklist_top);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.cmp_reg_imm32(Reg::V0, GC_MARK_WORKLIST_LEN as i32);
     out.jcc_label(Condition::AboveOrEqual, overflow);
     out.mov_data_addr(Reg::V8, w.worklist);
-    out.load_ptr_disp32(Reg::V8, Reg::V8, 0);
+    out.load_ptr(Reg::V8, Reg::V8, 0);
     // r9 = base + rax*8
     out.mov_reg_reg(Reg::V9, Reg::V0);
     out.shl_reg_imm8(Reg::V9, 3);
     out.add_reg_reg(Reg::V8, Reg::V9);
-    out.store_ptr_disp32(Reg::V8, 0, Reg::V7);
+    out.store_ptr(Reg::V8, 0, Reg::V7);
     out.add_reg_imm32(Reg::V0, 1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
 
     out.bind_text_label(bail);
     out.leave();
@@ -1975,7 +1974,7 @@ pub fn emit_gc_mark_visit<E: PortableAsm>(
     // over-capacity).
     out.mov_data_addr(Reg::V10, w.stw_fallback_pending);
     out.mov_imm64(Reg::V0, 1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.leave();
     out.ret();
 }
@@ -2014,7 +2013,7 @@ pub fn emit_gc_collect<E: PortableAsm>(
     let collect_reloc = out.create_text_label();
     let collect_done = out.create_text_label();
     out.mov_data_addr(Reg::V10, phase);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.cmp_reg_imm8(Reg::V0, GC_PHASE_MARK as i8);
     out.jcc_label(Condition::Equal, collect_mark);
     out.cmp_reg_imm8(Reg::V0, GC_PHASE_RELOCATE as i8);
@@ -2036,7 +2035,7 @@ pub fn emit_gc_collect<E: PortableAsm>(
     out.mov_imm64(Reg::V7, i64::MAX as u64);
     out.call_label(targets.relocate_quantum);
     out.mov_data_addr(Reg::V10, phase);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.cmp_reg_imm8(Reg::V0, GC_PHASE_RELOCATE as i8);
     out.jcc_label(Condition::Equal, reloc_loop);
     out.jmp_label(collect_done);
@@ -2080,19 +2079,19 @@ pub fn emit_gc_mark_end<E: PortableAsm>(
     let do_degrade = out.create_text_label();
     let after_mark = out.create_text_label();
     out.mov_data_addr(Reg::V10, stw_fallback_pending);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.test_reg_reg(Reg::V0, Reg::V0);
     out.jcc_label(Condition::NotEqual, do_degrade);
     out.call_label(targets.drain);
     out.mov_data_addr(Reg::V10, stw_fallback_pending);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.test_reg_reg(Reg::V0, Reg::V0);
     out.jcc_label(Condition::Equal, after_mark);
     out.bind_text_label(do_degrade);
     out.mov_data_addr(Reg::V10, stw_fallbacks);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.add_reg_imm32(Reg::V0, 1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.call_label(targets.stw_mark_complete);
     out.bind_text_label(after_mark);
     // Free the previous cycle's ghost (from-space) regions: the mark just
@@ -2131,30 +2130,30 @@ pub fn emit_gc_relocate_finish<E: PortableAsm>(
     out.mov_reg_reg(Reg::V5, Reg::V4); // rbp = rsp
     // Flush the final to-space region's watermark.
     out.mov_data_addr(Reg::V10, evac_region_base);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     let no_flush = out.create_text_label();
     out.test_reg_reg(Reg::V0, Reg::V0);
     out.jcc_label(Condition::Equal, no_flush);
     out.mov_data_addr(Reg::V10, t.region_base);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.sub_reg_reg(Reg::V0, Reg::V11);
     out.shr_reg_imm8(Reg::V0, GC_REGION_SHIFT);
     out.shl_reg_imm8(Reg::V0, 3);
     out.mov_data_addr(Reg::V10, t.region_top);
     out.add_reg_reg(Reg::V10, Reg::V0);
     out.mov_data_addr(Reg::V8, evac_top);
-    out.load_ptr_disp32(Reg::V2, Reg::V8, 0);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V2);
+    out.load_ptr(Reg::V2, Reg::V8, 0);
+    out.store_ptr(Reg::V10, 0, Reg::V2);
     out.mov_imm64(Reg::V0, 0);
     out.mov_data_addr(Reg::V10, evac_region_base);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.bind_text_label(no_flush);
     out.mov_data_addr(Reg::V10, phase);
     out.mov_imm64(Reg::V0, GC_PHASE_IDLE);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.mov_data_addr(Reg::V10, bytes_since_cycle);
     out.mov_imm64(Reg::V0, 0);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.leave();
     out.ret();
 }
@@ -2227,18 +2226,18 @@ pub fn emit_gc_alloc_attempt<E: PortableAsm>(
     // ---- Bump within the current region ----
     out.bind_text_label(do_bump);
     out.mov_data_addr(Reg::V10, heap_top);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.load_rbp_slot(Reg::V7, 16);
     out.mov_reg_reg(Reg::V1, Reg::V11);
     out.add_reg_reg(Reg::V1, Reg::V7);
     out.mov_data_addr(Reg::V8, heap_end);
-    out.load_ptr_disp32(Reg::V8, Reg::V8, 0);
+    out.load_ptr(Reg::V8, Reg::V8, 0);
     out.cmp_reg_reg(Reg::V1, Reg::V8);
     out.jcc_label(Condition::Above, need_region);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V1);
-    out.store_ptr_disp32(Reg::V11, 0, Reg::V7);
+    out.store_ptr(Reg::V10, 0, Reg::V1);
+    out.store_ptr(Reg::V11, 0, Reg::V7);
     out.load_rbp_slot(Reg::V6, 24);
-    out.store_ptr_disp32(Reg::V11, 8, Reg::V6);
+    out.store_ptr(Reg::V11, 8, Reg::V6);
     out.mov_reg_reg(Reg::V0, Reg::V11);
     out.add_reg_imm32(Reg::V0, 16);
     out.jmp_label(success);
@@ -2306,7 +2305,7 @@ pub fn emit_gc_alloc<E: PortableAsm>(
     let driver_reloc = out.create_text_label();
     let driver_done = out.create_text_label();
     out.mov_data_addr(Reg::V10, c.phase);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.cmp_reg_imm8(Reg::V11, GC_PHASE_MARK as i8);
     out.jcc_label(Condition::Equal, driver_mark);
     out.cmp_reg_imm8(Reg::V11, GC_PHASE_RELOCATE as i8);
@@ -2314,13 +2313,13 @@ pub fn emit_gc_alloc<E: PortableAsm>(
     // Idle: accumulate allocation pressure and start a cycle proactively
     // once it crosses half the soft budget.
     out.mov_data_addr(Reg::V10, c.bytes_since_cycle);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.load_rbp_slot(Reg::V11, 16); // total block bytes
     out.add_reg_reg(Reg::V0, Reg::V11);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     // threshold = budget_regions * REGION_SIZE / 2 = budget << (SHIFT-1).
     out.mov_data_addr(Reg::V10, c.budget_regions);
-    out.load_ptr_disp32(Reg::V1, Reg::V10, 0);
+    out.load_ptr(Reg::V1, Reg::V10, 0);
     out.shl_reg_imm8(Reg::V1, GC_REGION_SHIFT - 1);
     out.cmp_reg_reg(Reg::V0, Reg::V1);
     out.jcc_label(Condition::Below, driver_done);
@@ -2330,14 +2329,14 @@ pub fn emit_gc_alloc<E: PortableAsm>(
     // the worklist empties finish the cycle via MarkEnd.
     out.bind_text_label(driver_mark);
     out.mov_data_addr(Reg::V10, c.bytes_since_quantum);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.load_rbp_slot(Reg::V11, 16);
     out.add_reg_reg(Reg::V0, Reg::V11);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.cmp_reg_imm32(Reg::V0, GC_QUANTUM_BYTES as i32);
     out.jcc_label(Condition::Below, driver_done);
     out.mov_imm64(Reg::V0, 0);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0); // reset counter
+    out.store_ptr(Reg::V10, 0, Reg::V0); // reset counter
     out.mov_imm64(Reg::V7, GC_MARK_QUANTUM);
     out.call_label(t.trace);
     emit_gc_branch_scan_pending(out, c.mark_scan, driver_done);
@@ -2346,14 +2345,14 @@ pub fn emit_gc_alloc<E: PortableAsm>(
     // Relocate: run one bounded evacuation quantum per GC_QUANTUM_BYTES.
     out.bind_text_label(driver_reloc);
     out.mov_data_addr(Reg::V10, c.bytes_since_quantum);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.load_rbp_slot(Reg::V11, 16);
     out.add_reg_reg(Reg::V0, Reg::V11);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.cmp_reg_imm32(Reg::V0, GC_QUANTUM_BYTES as i32);
     out.jcc_label(Condition::Below, driver_done);
     out.mov_imm64(Reg::V0, 0);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.mov_imm64(Reg::V7, GC_QUANTUM_BYTES);
     out.call_label(t.relocate_quantum);
     out.bind_text_label(driver_done);
@@ -2414,27 +2413,27 @@ pub fn emit_gc_alloc<E: PortableAsm>(
     // pointer must survive, so this uses r10/r11 only. Only during Mark.
     let skip_black = out.create_text_label();
     out.mov_data_addr(Reg::V10, c.phase);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.cmp_reg_imm8(Reg::V11, GC_PHASE_MARK as i8);
     out.jcc_label(Condition::NotEqual, skip_black);
-    out.load_ptr_disp32(Reg::V11, Reg::V0, -16);
+    out.load_ptr(Reg::V11, Reg::V0, -16);
     out.mov_data_addr(Reg::V10, c.header_mark);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.or_reg_reg(Reg::V11, Reg::V10);
-    out.store_ptr_disp32(Reg::V0, -16, Reg::V11);
+    out.store_ptr(Reg::V0, -16, Reg::V11);
     out.bind_text_label(skip_black);
     // --gc-log: count this allocation and its byte size. rax holds the
     // user pointer and must survive, so the counter bumps use r10/r11/rbx.
     if flags.log {
         out.mov_data_addr(Reg::V10, c.alloc_count);
-        out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+        out.load_ptr(Reg::V11, Reg::V10, 0);
         out.add_reg_imm32(Reg::V11, 1);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V11);
+        out.store_ptr(Reg::V10, 0, Reg::V11);
         out.load_rbp_slot(Reg::V11, 16); // total block bytes
         out.mov_data_addr(Reg::V10, c.bytes_allocated);
-        out.load_ptr_disp32(Reg::V3, Reg::V10, 0);
+        out.load_ptr(Reg::V3, Reg::V10, 0);
         out.add_reg_reg(Reg::V3, Reg::V11);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V3);
+        out.store_ptr(Reg::V10, 0, Reg::V3);
     }
     // Tear down locals and return.
     out.add_reg_imm32(Reg::V4, 16);
@@ -2477,25 +2476,25 @@ pub fn emit_gc_alloc_large<E: PortableAsm>(
     emit_gc_reuse_free_run(out, t, free_region_head);
     // r8 = committed, r9 = committed + N (new committed). Check budget.
     out.mov_data_addr(Reg::V10, t.committed_count);
-    out.load_ptr_disp32(Reg::V8, Reg::V10, 0);
+    out.load_ptr(Reg::V8, Reg::V10, 0);
     out.mov_reg_reg(Reg::V9, Reg::V8);
     out.add_reg_reg(Reg::V9, Reg::V1);
     out.mov_data_addr(Reg::V11, budget_regions);
-    out.load_ptr_disp32(Reg::V11, Reg::V11, 0);
+    out.load_ptr(Reg::V11, Reg::V11, 0);
     out.cmp_reg_reg(Reg::V9, Reg::V11);
     out.jcc_label(Condition::Above, fail);
     // base_f = region_base + (committed << REGION_SHIFT).
     out.mov_reg_reg(Reg::V0, Reg::V8);
     out.shl_reg_imm8(Reg::V0, GC_REGION_SHIFT);
     out.mov_data_addr(Reg::V10, t.region_base);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.add_reg_reg(Reg::V0, Reg::V10); // rax = base_f
     // committed_count = committed + N.
     out.mov_data_addr(Reg::V10, t.committed_count);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V9);
+    out.store_ptr(Reg::V10, 0, Reg::V9);
     // Header at base_f: [base_f] = total, [base_f+8] = tag.
-    out.store_ptr_disp32(Reg::V0, 0, Reg::V7);
-    out.store_ptr_disp32(Reg::V0, 8, Reg::V6);
+    out.store_ptr(Reg::V0, 0, Reg::V7);
+    out.store_ptr(Reg::V0, 8, Reg::V6);
     // region_top[f] = base_f + total (spans the whole run's object).
     out.mov_reg_reg(Reg::V11, Reg::V8);
     out.shl_reg_imm8(Reg::V11, 3);
@@ -2503,7 +2502,7 @@ pub fn emit_gc_alloc_large<E: PortableAsm>(
     out.add_reg_reg(Reg::V10, Reg::V11);
     out.mov_reg_reg(Reg::V11, Reg::V0);
     out.add_reg_reg(Reg::V11, Reg::V7);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V11);
+    out.store_ptr(Reg::V10, 0, Reg::V11);
     // Member regions f+1 .. f+N-1: region_top[m] = its base (empty).
     // r8 = m index (start f+1), r9 = f+N bound.
     out.add_reg_imm32(Reg::V8, 1);
@@ -2514,14 +2513,14 @@ pub fn emit_gc_alloc_large<E: PortableAsm>(
     out.mov_reg_reg(Reg::V11, Reg::V8);
     out.shl_reg_imm8(Reg::V11, GC_REGION_SHIFT);
     out.mov_data_addr(Reg::V10, t.region_base);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.add_reg_reg(Reg::V11, Reg::V10); // r11 = member base
     // region_top[m] = member base.
     out.mov_reg_reg(Reg::V1, Reg::V8);
     out.shl_reg_imm8(Reg::V1, 3);
     out.mov_data_addr(Reg::V10, t.region_top);
     out.add_reg_reg(Reg::V10, Reg::V1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V11);
+    out.store_ptr(Reg::V10, 0, Reg::V11);
     out.add_reg_imm32(Reg::V8, 1);
     out.jmp_label(member_loop);
     out.bind_text_label(member_done);
@@ -2593,20 +2592,20 @@ fn emit_gc_reuse_free_run<E: PortableAsm>(
     }
     // One bit per pool member.
     out.mov_data_addr(Reg::V10, free_region_head);
-    out.load_ptr_disp32(Reg::V8, Reg::V10, 0);
+    out.load_ptr(Reg::V8, Reg::V10, 0);
     out.bind_text_label(members);
     out.test_reg_reg(Reg::V8, Reg::V8);
     out.jcc_label(Condition::Equal, mapped);
     out.mov_reg_reg(Reg::V11, Reg::V8);
     out.mov_data_addr(Reg::V10, t.region_base);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.sub_reg_reg(Reg::V11, Reg::V10);
     out.shr_reg_imm8(Reg::V11, GC_REGION_SHIFT);
     map_bit(out, Reg::V11, Reg::V9, Reg::V10);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.or_reg_reg(Reg::V11, Reg::V9);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V11);
-    out.load_ptr_disp32(Reg::V8, Reg::V8, 0);
+    out.store_ptr(Reg::V10, 0, Reg::V11);
+    out.load_ptr(Reg::V8, Reg::V8, 0);
     out.jmp_label(members);
     out.bind_text_label(mapped);
     // N consecutive members below the committed bound: V8 = index, V11 =
@@ -2615,11 +2614,11 @@ fn emit_gc_reuse_free_run<E: PortableAsm>(
     out.mov_imm64(Reg::V11, 0);
     out.bind_text_label(search);
     out.mov_data_addr(Reg::V10, t.committed_count);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.cmp_reg_reg(Reg::V8, Reg::V0);
     out.jcc_label(Condition::AboveOrEqual, none);
     map_bit(out, Reg::V8, Reg::V9, Reg::V10);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.test_reg_reg(Reg::V10, Reg::V9);
     out.jcc_label(Condition::Equal, broken);
     out.test_reg_reg(Reg::V11, Reg::V11);
@@ -2642,7 +2641,7 @@ fn emit_gc_reuse_free_run<E: PortableAsm>(
     out.load_rbp_slot(Reg::V9, 80);
     out.shl_reg_imm8(Reg::V9, GC_REGION_SHIFT);
     out.mov_data_addr(Reg::V10, t.region_base);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.add_reg_reg(Reg::V9, Reg::V10);
     out.load_rbp_slot(Reg::V10, 72);
     out.shl_reg_imm8(Reg::V10, GC_REGION_SHIFT);
@@ -2650,15 +2649,15 @@ fn emit_gc_reuse_free_run<E: PortableAsm>(
     // Unlink every pool member inside the run: V8 = the link being read.
     out.mov_data_addr(Reg::V8, free_region_head);
     out.bind_text_label(unlink);
-    out.load_ptr_disp32(Reg::V0, Reg::V8, 0);
+    out.load_ptr(Reg::V0, Reg::V8, 0);
     out.test_reg_reg(Reg::V0, Reg::V0);
     out.jcc_label(Condition::Equal, unlinked);
     out.cmp_reg_reg(Reg::V0, Reg::V9);
     out.jcc_label(Condition::Below, keep);
     out.cmp_reg_reg(Reg::V0, Reg::V10);
     out.jcc_label(Condition::AboveOrEqual, keep);
-    out.load_ptr_disp32(Reg::V11, Reg::V0, 0);
-    out.store_ptr_disp32(Reg::V8, 0, Reg::V11);
+    out.load_ptr(Reg::V11, Reg::V0, 0);
+    out.store_ptr(Reg::V8, 0, Reg::V11);
     out.jmp_label(unlink);
     out.bind_text_label(keep);
     out.mov_reg_reg(Reg::V8, Reg::V0);
@@ -2670,22 +2669,22 @@ fn emit_gc_reuse_free_run<E: PortableAsm>(
     out.bind_text_label(zero);
     out.cmp_reg_reg(Reg::V8, Reg::V10);
     out.jcc_label(Condition::AboveOrEqual, zeroed);
-    out.store_ptr_disp32(Reg::V8, 0, Reg::V0);
+    out.store_ptr(Reg::V8, 0, Reg::V0);
     out.add_reg_imm32(Reg::V8, 8);
     out.jmp_label(zero);
     out.bind_text_label(zeroed);
     // Header, and the first region's watermark spanning the object.
     out.load_rbp_slot(Reg::V7, 88);
     out.load_rbp_slot(Reg::V6, 96);
-    out.store_ptr_disp32(Reg::V9, 0, Reg::V7);
-    out.store_ptr_disp32(Reg::V9, 8, Reg::V6);
+    out.store_ptr(Reg::V9, 0, Reg::V7);
+    out.store_ptr(Reg::V9, 8, Reg::V6);
     out.load_rbp_slot(Reg::V11, 80);
     out.shl_reg_imm8(Reg::V11, 3);
     out.mov_data_addr(Reg::V10, t.region_top);
     out.add_reg_reg(Reg::V10, Reg::V11);
     out.mov_reg_reg(Reg::V11, Reg::V9);
     out.add_reg_reg(Reg::V11, Reg::V7);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V11);
+    out.store_ptr(Reg::V10, 0, Reg::V11);
     out.mov_reg_reg(Reg::V0, Reg::V9);
     out.add_reg_imm32(Reg::V0, 16);
     out.leave();
@@ -2726,26 +2725,26 @@ pub fn emit_gc_acquire_region<E: PortableAsm>(
     // region_top[cur] = gc_heap_top, where cur = (heap_base -
     // region_base) >> REGION_SHIFT.
     out.mov_data_addr(Reg::V10, t.heap_base);
-    out.load_ptr_disp32(Reg::V1, Reg::V10, 0);
+    out.load_ptr(Reg::V1, Reg::V10, 0);
     out.mov_data_addr(Reg::V10, t.region_base);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.sub_reg_reg(Reg::V1, Reg::V11);
     out.shr_reg_imm8(Reg::V1, GC_REGION_SHIFT);
     out.shl_reg_imm8(Reg::V1, 3);
     out.mov_data_addr(Reg::V10, t.region_top);
     out.add_reg_reg(Reg::V10, Reg::V1);
     out.mov_data_addr(Reg::V8, t.heap_top);
-    out.load_ptr_disp32(Reg::V0, Reg::V8, 0);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.load_ptr(Reg::V0, Reg::V8, 0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
 
     // (1) Free-region pool: rax = free_region_head; if non-null pop it.
     out.mov_data_addr(Reg::V10, free_region_head);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.test_reg_reg(Reg::V0, Reg::V0);
     out.jcc_label(Condition::Equal, from_tail);
     // free_region_head = [rax] (link stored at the region base).
-    out.load_ptr_disp32(Reg::V1, Reg::V0, 0);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V1);
+    out.load_ptr(Reg::V1, Reg::V0, 0);
+    out.store_ptr(Reg::V10, 0, Reg::V1);
     // Zero the reused region: unlike a fresh mmap'd tail region, a
     // reclaimed region still holds its previous objects' bytes. The bump
     // path does not clear an object's padding qwords (those within the
@@ -2763,7 +2762,7 @@ pub fn emit_gc_acquire_region<E: PortableAsm>(
     out.bind_text_label(zero_loop);
     out.cmp_reg_reg(Reg::V8, Reg::V11);
     out.jcc_label(Condition::AboveOrEqual, zero_done);
-    out.store_ptr_disp32(Reg::V8, 0, Reg::V9);
+    out.store_ptr(Reg::V8, 0, Reg::V9);
     out.add_reg_imm32(Reg::V8, 8);
     out.jmp_label(zero_loop);
     out.bind_text_label(zero_done);
@@ -2772,32 +2771,32 @@ pub fn emit_gc_acquire_region<E: PortableAsm>(
     // (2) Commit the next tail region if within budget.
     out.bind_text_label(from_tail);
     out.mov_data_addr(Reg::V10, t.committed_count);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.mov_data_addr(Reg::V8, budget_regions);
-    out.load_ptr_disp32(Reg::V11, Reg::V8, 0);
+    out.load_ptr(Reg::V11, Reg::V8, 0);
     out.cmp_reg_reg(Reg::V0, Reg::V11);
     out.jcc_label(Condition::AboveOrEqual, fail);
     // new_base = region_base + (committed << REGION_SHIFT).
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.shl_reg_imm8(Reg::V1, GC_REGION_SHIFT);
     out.mov_data_addr(Reg::V8, t.region_base);
-    out.load_ptr_disp32(Reg::V8, Reg::V8, 0);
+    out.load_ptr(Reg::V8, Reg::V8, 0);
     out.add_reg_reg(Reg::V8, Reg::V1);
     // committed_count = committed + 1.
     out.add_reg_imm32(Reg::V0, 1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.mov_reg_reg(Reg::V0, Reg::V8);
 
     // install: rax = new region base. Set the bump globals.
     out.bind_text_label(install);
     out.mov_data_addr(Reg::V10, t.heap_base);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.mov_data_addr(Reg::V10, t.heap_top);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.add_reg_imm32(Reg::V1, GC_REGION_SIZE as i32);
     out.mov_data_addr(Reg::V10, heap_end);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V1);
+    out.store_ptr(Reg::V10, 0, Reg::V1);
     out.mov_imm64(Reg::V0, 1);
     out.ret();
 
@@ -2867,35 +2866,35 @@ pub fn emit_gc_relocate_start<E: PortableAsm>(
         // mark-only fallback (both end at good = R).
         out.mov_imm64(Reg::V0, GC_COLOR_R);
         out.mov_data_addr(Reg::V10, c.good_color);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
         if poison {
             out.mov_imm64(Reg::V0, GC_COLOR_MASK);
         } else {
             out.mov_imm64(Reg::V0, GC_COLOR_M0 | GC_COLOR_M1);
         }
         out.mov_data_addr(Reg::V10, c.bad_mask);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
         out.mov_data_addr(Reg::GoodColor, c.good_color);
-        out.load_ptr_disp32(Reg::GoodColor, Reg::GoodColor, 0);
+        out.load_ptr(Reg::GoodColor, Reg::GoodColor, 0);
         out.mov_data_addr(Reg::BadMask, c.bad_mask);
-        out.load_ptr_disp32(Reg::BadMask, Reg::BadMask, 0);
+        out.load_ptr(Reg::BadMask, Reg::BadMask, 0);
         // free_regions = (budget - committed) + free-pool count.
         out.mov_imm64(Reg::V1, 0);
         out.mov_data_addr(Reg::V10, c.free_region_head);
-        out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+        out.load_ptr(Reg::V0, Reg::V10, 0);
         let fp_loop = out.create_text_label();
         let fp_done = out.create_text_label();
         out.bind_text_label(fp_loop);
         out.test_reg_reg(Reg::V0, Reg::V0);
         out.jcc_label(Condition::Equal, fp_done);
         out.add_reg_imm32(Reg::V1, 1);
-        out.load_ptr_disp32(Reg::V0, Reg::V0, 0);
+        out.load_ptr(Reg::V0, Reg::V0, 0);
         out.jmp_label(fp_loop);
         out.bind_text_label(fp_done);
         out.mov_data_addr(Reg::V10, c.budget_regions);
-        out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+        out.load_ptr(Reg::V0, Reg::V10, 0);
         out.mov_data_addr(Reg::V10, c.committed_count);
-        out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+        out.load_ptr(Reg::V11, Reg::V10, 0);
         out.sub_reg_reg(Reg::V0, Reg::V11);
         out.add_reg_reg(Reg::V0, Reg::V1); // rax = free_regions
         // cap_bytes = (free_regions >= 2) ? (free_regions-2)<<(SHIFT-1) : 0.
@@ -2915,14 +2914,14 @@ pub fn emit_gc_relocate_start<E: PortableAsm>(
         out.store_rbp_slot(24, Reg::V0); // cap_bytes
         // cur_bump_idx = (heap_base - region_base) >> SHIFT.
         out.mov_data_addr(Reg::V10, c.heap_base);
-        out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+        out.load_ptr(Reg::V0, Reg::V10, 0);
         out.mov_data_addr(Reg::V10, c.region_base);
-        out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+        out.load_ptr(Reg::V11, Reg::V10, 0);
         out.sub_reg_reg(Reg::V0, Reg::V11);
         out.shr_reg_imm8(Reg::V0, GC_REGION_SHIFT);
         out.store_rbp_slot(40, Reg::V0);
         out.mov_data_addr(Reg::V10, c.committed_count);
-        out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+        out.load_ptr(Reg::V0, Reg::V10, 0);
         out.store_rbp_slot(16, Reg::V0); // committed bound
         out.mov_imm64(Reg::V0, 0);
         out.store_rbp_slot(8, Reg::V0); // idx
@@ -2943,13 +2942,13 @@ pub fn emit_gc_relocate_start<E: PortableAsm>(
         out.mov_reg_reg(Reg::V1, Reg::V0);
         out.shl_reg_imm8(Reg::V1, GC_REGION_SHIFT);
         out.mov_data_addr(Reg::V10, c.region_base);
-        out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+        out.load_ptr(Reg::V10, Reg::V10, 0);
         out.add_reg_reg(Reg::V1, Reg::V10); // base (rcx)
         out.load_rbp_slot(Reg::V8, 8);
         out.shl_reg_imm8(Reg::V8, 3);
         out.mov_data_addr(Reg::V10, c.region_top);
         out.add_reg_reg(Reg::V10, Reg::V8);
-        out.load_ptr_disp32(Reg::V8, Reg::V10, 0); // top (r8)
+        out.load_ptr(Reg::V8, Reg::V10, 0); // top (r8)
         // empty (top == base)?
         out.cmp_reg_reg(Reg::V8, Reg::V1);
         out.jcc_label(Condition::Equal, sel_next);
@@ -2962,7 +2961,7 @@ pub fn emit_gc_relocate_start<E: PortableAsm>(
         out.shl_reg_imm8(Reg::V8, 3);
         out.mov_data_addr(Reg::V10, c.region_live);
         out.add_reg_reg(Reg::V10, Reg::V8);
-        out.load_ptr_disp32(Reg::V11, Reg::V10, 0); // live (r11)
+        out.load_ptr(Reg::V11, Reg::V10, 0); // live (r11)
         // not sparse (live >= REGION_SIZE/2)?
         out.cmp_reg_imm32(Reg::V11, (GC_REGION_SIZE / 2) as i32);
         out.jcc_label(Condition::AboveOrEqual, sel_next);
@@ -2979,7 +2978,7 @@ pub fn emit_gc_relocate_start<E: PortableAsm>(
         out.mov_data_addr(Reg::V10, c.region_fromspace);
         out.add_reg_reg(Reg::V10, Reg::V8);
         out.mov_imm64(Reg::V0, 1);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
         out.bind_text_label(sel_next);
         out.load_rbp_slot(Reg::V0, 8);
         out.add_reg_imm32(Reg::V0, 1);
@@ -2994,24 +2993,24 @@ pub fn emit_gc_relocate_start<E: PortableAsm>(
         // to-space region (relocate_finish only clears evac_region_base).
         out.mov_imm64(Reg::V0, 0);
         out.mov_data_addr(Reg::V10, c.evac_region_base);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
         out.mov_data_addr(Reg::V10, c.evac_top);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
         out.mov_data_addr(Reg::V10, c.evac_end);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
         // Fix roots, reset the relocate cursor + quantum pacer, enter the
         // Relocate phase.
         out.call_label(fix_roots);
         out.mov_imm64(Reg::V0, 0);
         out.mov_data_addr(Reg::V10, c.reloc_scan_idx);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
         out.mov_data_addr(Reg::V10, c.reloc_block);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
         out.mov_data_addr(Reg::V10, c.bytes_since_quantum);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
         out.mov_data_addr(Reg::V10, c.phase);
         out.mov_imm64(Reg::V0, GC_PHASE_RELOCATE);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
         out.leave();
         out.ret();
     }
@@ -3020,10 +3019,10 @@ pub fn emit_gc_relocate_start<E: PortableAsm>(
     out.bind_text_label(mark_only);
     out.mov_data_addr(Reg::V10, c.phase);
     out.mov_imm64(Reg::V0, GC_PHASE_IDLE);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.mov_data_addr(Reg::V10, c.bytes_since_cycle);
     out.mov_imm64(Reg::V0, 0);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.leave();
     out.ret();
 }
@@ -3067,9 +3066,9 @@ pub fn emit_gc_relocate_quantum<E: PortableAsm>(
     out.bind_text_label(region_scan);
     // idx = gc_reloc_scan_idx; if idx >= committed -> finish.
     out.mov_data_addr(Reg::V10, c.reloc_scan_idx);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.mov_data_addr(Reg::V10, t.committed_count);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.cmp_reg_reg(Reg::V0, Reg::V11);
     out.jcc_label(Condition::AboveOrEqual, saved_cur);
     // fromspace[idx]? if not, advance to next region.
@@ -3077,24 +3076,24 @@ pub fn emit_gc_relocate_quantum<E: PortableAsm>(
     out.shl_reg_imm8(Reg::V1, 3);
     out.mov_data_addr(Reg::V10, t.region_fromspace);
     out.add_reg_reg(Reg::V10, Reg::V1);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.test_reg_reg(Reg::V11, Reg::V11);
     out.jcc_label(Condition::Equal, advance_region);
     // base = region_base + (idx << SHIFT) ; top = region_top[idx].
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.shl_reg_imm8(Reg::V1, GC_REGION_SHIFT);
     out.mov_data_addr(Reg::V10, t.region_base);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.add_reg_reg(Reg::V1, Reg::V10); // base
     out.mov_reg_reg(Reg::V8, Reg::V0);
     out.shl_reg_imm8(Reg::V8, 3);
     out.mov_data_addr(Reg::V10, t.region_top);
     out.add_reg_reg(Reg::V10, Reg::V8);
-    out.load_ptr_disp32(Reg::V8, Reg::V10, 0); // top
+    out.load_ptr(Reg::V8, Reg::V10, 0); // top
     out.store_rbp_slot(24, Reg::V8);
     // cur = gc_reloc_block; if 0 use base.
     out.mov_data_addr(Reg::V10, c.reloc_block);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.test_reg_reg(Reg::V0, Reg::V0);
     let have_cur = out.create_text_label();
     out.jcc_label(Condition::NotEqual, have_cur);
@@ -3113,13 +3112,13 @@ pub fn emit_gc_relocate_quantum<E: PortableAsm>(
     out.cmp_reg_imm8(Reg::V1, 0);
     out.jcc_label(Condition::Less, saved_cur);
     // word0 = [cur].
-    out.load_ptr_disp32(Reg::V11, Reg::V0, 0);
+    out.load_ptr(Reg::V11, Reg::V0, 0);
     out.mov_reg_reg(Reg::V1, Reg::V11);
     out.and_reg_imm32(Reg::V1, GC_FWD as i32);
     out.test_reg_reg(Reg::V1, Reg::V1);
     out.jcc_label(Condition::Equal, not_fwd);
     // Forwarded: size from word1 = [cur+8].
-    out.load_ptr_disp32(Reg::V1, Reg::V0, 8);
+    out.load_ptr(Reg::V1, Reg::V0, 8);
     out.jmp_label(after_block);
     out.bind_text_label(not_fwd);
     // size = word0 & -16.
@@ -3127,7 +3126,7 @@ pub fn emit_gc_relocate_quantum<E: PortableAsm>(
     out.and_reg_imm32(Reg::V1, -16);
     // live? (word0 & current mark bit)
     out.mov_data_addr(Reg::V10, c.header_mark);
-    out.load_ptr_disp32(Reg::V8, Reg::V10, 0);
+    out.load_ptr(Reg::V8, Reg::V10, 0);
     out.test_reg_reg(Reg::V11, Reg::V8);
     out.jcc_label(Condition::Equal, after_block);
     // Live: evacuate(cur+16). Preserve cur/size in slots; the call
@@ -3154,20 +3153,20 @@ pub fn emit_gc_relocate_quantum<E: PortableAsm>(
     out.bind_text_label(advance_region);
     // gc_reloc_scan_idx++ ; gc_reloc_block = 0 ; rescan.
     out.mov_data_addr(Reg::V10, c.reloc_scan_idx);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.add_reg_imm32(Reg::V0, 1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.mov_data_addr(Reg::V10, c.reloc_block);
     out.mov_imm64(Reg::V0, 0);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.jmp_label(region_scan);
     out.bind_text_label(saved_cur);
     // Save the block cursor for resumption. gc_relocate_finish is called
     // only when idx >= committed.
     out.mov_data_addr(Reg::V10, c.reloc_scan_idx);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.mov_data_addr(Reg::V10, t.committed_count);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.cmp_reg_reg(Reg::V0, Reg::V11);
     let just_save = out.create_text_label();
     out.jcc_label(Condition::Below, just_save);
@@ -3177,7 +3176,7 @@ pub fn emit_gc_relocate_quantum<E: PortableAsm>(
     out.bind_text_label(just_save);
     out.load_rbp_slot(Reg::V0, 16);
     out.mov_data_addr(Reg::V10, c.reloc_block);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.leave();
     out.ret();
 }
@@ -3217,7 +3216,7 @@ pub fn emit_gc_evacuate<E: PortableAsm>(
     let epilogue = out.create_text_label();
     let retry = out.create_text_label();
     let fits = out.create_text_label();
-    out.load_ptr_disp32(Reg::V0, Reg::V7, -16);
+    out.load_ptr(Reg::V0, Reg::V7, -16);
     // Already forwarded? rax & FWD.
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.and_reg_imm32(Reg::V1, GC_FWD as i32);
@@ -3244,12 +3243,12 @@ pub fn emit_gc_evacuate<E: PortableAsm>(
     let need_refill = out.create_text_label();
     out.bind_text_label(retry);
     out.mov_data_addr(Reg::V10, c.evac_top);
-    out.load_ptr_disp32(Reg::V8, Reg::V10, 0); // dst = evac_top
+    out.load_ptr(Reg::V8, Reg::V10, 0); // dst = evac_top
     out.load_rbp_slot(Reg::V2, 16); // S
     out.mov_reg_reg(Reg::V9, Reg::V8);
     out.add_reg_reg(Reg::V9, Reg::V2); // new_top = dst + S
     out.mov_data_addr(Reg::V10, c.evac_end);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.cmp_reg_reg(Reg::V9, Reg::V11);
     out.jcc_label(Condition::Above, need_refill); // new_top > end
     out.jmp_label(fits);
@@ -3260,7 +3259,7 @@ pub fn emit_gc_evacuate<E: PortableAsm>(
     out.jmp_label(retry);
     out.bind_text_label(fits);
     out.mov_data_addr(Reg::V10, c.evac_top);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V9); // bump
+    out.store_ptr(Reg::V10, 0, Reg::V9); // bump
     // memcpy S bytes: rsi = oldP-16, rdi = dst (r8), rcx = S.
     out.load_rbp_slot(Reg::V6, 8);
     out.sub_reg_imm8(Reg::V6, 16);
@@ -3275,15 +3274,15 @@ pub fn emit_gc_evacuate<E: PortableAsm>(
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.mov_imm64(Reg::V2, GC_FWD);
     out.or_reg_reg(Reg::V1, Reg::V2);
-    out.store_ptr_disp32(Reg::V11, -16, Reg::V1);
+    out.store_ptr(Reg::V11, -16, Reg::V1);
     // [oldP-8] = S (word1, size for the relocate walk).
     out.load_rbp_slot(Reg::V1, 16);
-    out.store_ptr_disp32(Reg::V11, -8, Reg::V1);
+    out.store_ptr(Reg::V11, -8, Reg::V1);
     // Count this evacuation (--gc-log). rax = n_user must survive.
     out.mov_data_addr(Reg::V10, c.relocated_count);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.add_reg_imm32(Reg::V11, 1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V11);
+    out.store_ptr(Reg::V10, 0, Reg::V11);
     out.bind_text_label(epilogue);
     out.leave();
     out.ret();
@@ -3328,27 +3327,27 @@ pub fn emit_gc_acquire_evac_region<E: PortableAsm>(
     let install = out.create_text_label();
     // Flush the previous evac region's watermark, if any.
     out.mov_data_addr(Reg::V10, c.evac_region_base);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.test_reg_reg(Reg::V0, Reg::V0);
     out.jcc_label(Condition::Equal, no_flush);
     out.mov_data_addr(Reg::V10, c.region_base);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.sub_reg_reg(Reg::V0, Reg::V11);
     out.shr_reg_imm8(Reg::V0, GC_REGION_SHIFT);
     out.shl_reg_imm8(Reg::V0, 3);
     out.mov_data_addr(Reg::V10, c.region_top);
     out.add_reg_reg(Reg::V10, Reg::V0);
     out.mov_data_addr(Reg::V8, c.evac_top);
-    out.load_ptr_disp32(Reg::V2, Reg::V8, 0);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V2);
+    out.load_ptr(Reg::V2, Reg::V8, 0);
+    out.store_ptr(Reg::V10, 0, Reg::V2);
     out.bind_text_label(no_flush);
     // (1) Free-region pool.
     out.mov_data_addr(Reg::V10, c.free_region_head);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.test_reg_reg(Reg::V0, Reg::V0);
     out.jcc_label(Condition::Equal, from_tail);
-    out.load_ptr_disp32(Reg::V1, Reg::V0, 0);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V1); // pop
+    out.load_ptr(Reg::V1, Reg::V0, 0);
+    out.store_ptr(Reg::V10, 0, Reg::V1); // pop
     // Zero the reused region.
     let zero_loop = out.create_text_label();
     let zero_done = out.create_text_label();
@@ -3359,7 +3358,7 @@ pub fn emit_gc_acquire_evac_region<E: PortableAsm>(
     out.bind_text_label(zero_loop);
     out.cmp_reg_reg(Reg::V8, Reg::V11);
     out.jcc_label(Condition::AboveOrEqual, zero_done);
-    out.store_ptr_disp32(Reg::V8, 0, Reg::V9);
+    out.store_ptr(Reg::V8, 0, Reg::V9);
     out.add_reg_imm32(Reg::V8, 8);
     out.jmp_label(zero_loop);
     out.bind_text_label(zero_done);
@@ -3370,7 +3369,7 @@ pub fn emit_gc_acquire_evac_region<E: PortableAsm>(
     // corruption, so abort cleanly if the accounting is ever wrong.
     out.bind_text_label(from_tail);
     out.mov_data_addr(Reg::V10, c.committed_count);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     let evac_ok = out.create_text_label();
     out.cmp_reg_imm32(Reg::V0, GC_RESERVE_REGIONS as i32);
     out.jcc_label(Condition::Below, evac_ok);
@@ -3380,31 +3379,31 @@ pub fn emit_gc_acquire_evac_region<E: PortableAsm>(
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.shl_reg_imm8(Reg::V1, GC_REGION_SHIFT);
     out.mov_data_addr(Reg::V8, c.region_base);
-    out.load_ptr_disp32(Reg::V8, Reg::V8, 0);
+    out.load_ptr(Reg::V8, Reg::V8, 0);
     out.add_reg_reg(Reg::V8, Reg::V1);
     out.add_reg_imm32(Reg::V0, 1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.mov_reg_reg(Reg::V0, Reg::V8); // rax = new base
     // install: set the evac bump globals (NOT the mutator's).
     out.bind_text_label(install);
     out.mov_data_addr(Reg::V10, c.evac_region_base);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.mov_data_addr(Reg::V10, c.evac_top);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.add_reg_imm32(Reg::V1, GC_REGION_SIZE as i32);
     out.mov_data_addr(Reg::V10, c.evac_end);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V1);
+    out.store_ptr(Reg::V10, 0, Reg::V1);
     // region_top[newidx] = base (empty until the watermark is flushed).
     out.mov_reg_reg(Reg::V1, Reg::V0);
     out.mov_data_addr(Reg::V10, c.region_base);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.sub_reg_reg(Reg::V1, Reg::V10);
     out.shr_reg_imm8(Reg::V1, GC_REGION_SHIFT);
     out.shl_reg_imm8(Reg::V1, 3);
     out.mov_data_addr(Reg::V10, c.region_top);
     out.add_reg_reg(Reg::V10, Reg::V1);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.ret();
 }
 
@@ -3430,10 +3429,10 @@ pub fn emit_gc_relocate_fix_roots<E: PortableAsm>(
     out.mov_reg_reg(Reg::V5, Reg::V4); // rbp = rsp
     out.sub_reg_imm8(Reg::V4, 16); // [rbp-8]=cursor, [rbp-16]=end
     out.mov_data_addr(Reg::V10, shadow_stack);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.store_rbp_slot(8, Reg::V10);
     out.mov_data_addr(Reg::V8, shadow_stack_top);
-    out.load_ptr_disp32(Reg::V1, Reg::V8, 0);
+    out.load_ptr(Reg::V1, Reg::V8, 0);
     out.shl_reg_imm8(Reg::V1, 3);
     out.add_reg_reg(Reg::V10, Reg::V1);
     out.store_rbp_slot(16, Reg::V10);
@@ -3448,24 +3447,24 @@ pub fn emit_gc_relocate_fix_roots<E: PortableAsm>(
     out.cmp_reg_reg(Reg::V10, Reg::V11);
     out.jcc_label(Condition::AboveOrEqual, done_l);
     // slotaddr = [cursor]; val = [slotaddr].
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
-    out.load_ptr_disp32(Reg::V7, Reg::V0, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V7, Reg::V0, 0);
     out.test_reg_reg(Reg::V7, Reg::V7);
     out.jcc_label(Condition::Equal, next_l);
     // idx = (val - region_base) >> SHIFT ; from-space?
     out.mov_reg_reg(Reg::V1, Reg::V7);
     out.mov_data_addr(Reg::V10, region_base);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0);
+    out.load_ptr(Reg::V10, Reg::V10, 0);
     out.sub_reg_reg(Reg::V1, Reg::V10);
     out.shr_reg_imm8(Reg::V1, GC_REGION_SHIFT);
     out.shl_reg_imm8(Reg::V1, 3);
     out.mov_data_addr(Reg::V10, region_fromspace);
     out.add_reg_reg(Reg::V10, Reg::V1);
-    out.load_ptr_disp32(Reg::V11, Reg::V10, 0);
+    out.load_ptr(Reg::V11, Reg::V10, 0);
     out.test_reg_reg(Reg::V11, Reg::V11);
     out.jcc_label(Condition::Equal, next_l);
     // val in from-space: new = (word0 & FWD) ? word0 & -16 : evacuate(val)
-    out.load_ptr_disp32(Reg::V11, Reg::V7, -16);
+    out.load_ptr(Reg::V11, Reg::V7, -16);
     out.mov_reg_reg(Reg::V1, Reg::V11);
     out.and_reg_imm32(Reg::V1, GC_FWD as i32);
     out.test_reg_reg(Reg::V1, Reg::V1);
@@ -3478,8 +3477,8 @@ pub fn emit_gc_relocate_fix_roots<E: PortableAsm>(
     out.bind_text_label(store_root);
     // [slotaddr] = new. slotaddr was clobbered by the call; reload it.
     out.load_rbp_slot(Reg::V10, 8);
-    out.load_ptr_disp32(Reg::V10, Reg::V10, 0); // slotaddr
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.load_ptr(Reg::V10, Reg::V10, 0); // slotaddr
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     out.bind_text_label(next_l);
     out.load_rbp_slot(Reg::V10, 8);
     out.add_reg_imm32(Reg::V10, 8);
@@ -3548,10 +3547,10 @@ pub fn emit_gc_mark_start<E: PortableAsm>(
     // the now-stale parity. Must precede gc_mark_roots (which sets the
     // current mark bit on roots).
     out.mov_data_addr(Reg::V10, cells.header_mark);
-    out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+    out.load_ptr(Reg::V0, Reg::V10, 0);
     out.mov_imm64(Reg::V11, GC_HMARK_BOTH);
     out.xor_reg_reg(Reg::V0, Reg::V11);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     // Enter the Mark phase's color config. The mark color toggles M0<->M1
     // each cycle. Good becomes the new mark color; bad catches the other
     // two colors so any pointer NOT at the new mark color (an R-colored
@@ -3560,7 +3559,7 @@ pub fn emit_gc_mark_start<E: PortableAsm>(
     if evac_off {
         // M6 scheme: good flips M0<->M1 directly via gc_good_color.
         out.mov_data_addr(Reg::V10, cells.good_color);
-        out.load_ptr_disp32(Reg::V0, Reg::V10, 0); // old good
+        out.load_ptr(Reg::V0, Reg::V10, 0); // old good
         if poison {
             out.mov_imm64(Reg::V1, GC_COLOR_MASK);
         } else {
@@ -3569,20 +3568,20 @@ pub fn emit_gc_mark_start<E: PortableAsm>(
             out.or_reg_reg(Reg::V1, Reg::V11); // old_good | R
         }
         out.mov_data_addr(Reg::V11, cells.bad_mask);
-        out.store_ptr_disp32(Reg::V11, 0, Reg::V1);
+        out.store_ptr(Reg::V11, 0, Reg::V1);
         out.mov_imm64(Reg::V1, GC_COLOR_M0 | GC_COLOR_M1);
         out.xor_reg_reg(Reg::V0, Reg::V1);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
     } else {
         // R scheme: toggle the persistent mark color, then good = mark
         // color, bad = (M0|M1|R) ^ mark color.
         out.mov_data_addr(Reg::V10, cells.mark_color);
-        out.load_ptr_disp32(Reg::V0, Reg::V10, 0);
+        out.load_ptr(Reg::V0, Reg::V10, 0);
         out.mov_imm64(Reg::V1, GC_COLOR_M0 | GC_COLOR_M1);
         out.xor_reg_reg(Reg::V0, Reg::V1); // new mark color
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+        out.store_ptr(Reg::V10, 0, Reg::V0);
         out.mov_data_addr(Reg::V10, cells.good_color);
-        out.store_ptr_disp32(Reg::V10, 0, Reg::V0); // good = mark color
+        out.store_ptr(Reg::V10, 0, Reg::V0); // good = mark color
         if poison {
             out.mov_imm64(Reg::V1, GC_COLOR_MASK);
         } else {
@@ -3590,20 +3589,20 @@ pub fn emit_gc_mark_start<E: PortableAsm>(
             out.xor_reg_reg(Reg::V1, Reg::V0); // (M0|M1|R) ^ mark
         }
         out.mov_data_addr(Reg::V11, cells.bad_mask);
-        out.store_ptr_disp32(Reg::V11, 0, Reg::V1);
+        out.store_ptr(Reg::V11, 0, Reg::V1);
     }
     // Reload the caches from the cells.
     out.mov_data_addr(Reg::GoodColor, cells.good_color);
-    out.load_ptr_disp32(Reg::GoodColor, Reg::GoodColor, 0);
+    out.load_ptr(Reg::GoodColor, Reg::GoodColor, 0);
     out.mov_data_addr(Reg::BadMask, cells.bad_mask);
-    out.load_ptr_disp32(Reg::BadMask, Reg::BadMask, 0);
+    out.load_ptr(Reg::BadMask, Reg::BadMask, 0);
     // Reset the worklist and scan roots into it (marked new-color).
     emit_gc_reset_scan(out, cells.scan);
     out.call_label(mark_roots);
     // Enter the Mark phase.
     out.mov_data_addr(Reg::V10, cells.phase);
     out.mov_imm64(Reg::V0, GC_PHASE_MARK);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
     emit_gc_pause_end(out, timing, pause);
     out.leave();
     out.ret();

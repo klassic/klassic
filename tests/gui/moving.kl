@@ -1,0 +1,131 @@
+import std.gui
+import std.result
+
+// Rows and nodes that are dragged to another place. `dragRow` does what the user
+// does with the mouse.
+
+def steps(): Unit = { step(false); step(false) }
+
+def shown(list: Widget): String = {
+  val parts: Array<String> = Array#empty()
+  mutable row = 0
+  while(row < rowCount(list)) {
+    parts.push(cell(list, row, 0))
+    row += 1
+  }
+  join(parts.toList(), " ")
+}
+
+val win = window("Moving", 640, 400)
+val sides = row(win).grow()
+val plans = listBox(sides, ["one", "two", "three", "four", "five"])
+val done = table(sides, ["Task", "Who"])
+val places = tree(sides)
+setRows(done, [["write", "Ann"] ["test", "Bob"]])
+val home = addNode(places, -1, "home")
+val garden = addNode(places, home, "garden")
+val work = addNode(places, -1, "work")
+
+dragRows(plans, plans, (row, place) => {
+  println("#{row} to #{place}")
+  moveRow(plans, row, place)
+})
+dragRows(plans, done, (row, place) => {
+  addRow(done, [cell(plans, row, 0), "me"], place)
+  removeRow(plans, row)
+})
+dragRows(done, places, (row, node) => println("#{cell(done, row, 0)} on #{node}"))
+dragRows(places, places, (node, under) => {
+  println("node #{node} under #{under}")
+  moveNode(places, node, under)
+})
+onSelect(plans, (at) => println("chosen #{at}"))
+show(win)
+
+// What is chosen and the icons go along.
+plans.select(1)
+setRowIcon(plans, 1, "star")
+dragRow(plans, 1, plans, 5)
+steps()
+println("#{shown(plans)}, #{plans.selected()}")
+dragRow(plans, 4, plans, 0)
+steps()
+println("#{shown(plans)}, #{plans.selected()}")
+// Where it is already
+dragRow(plans, 2, plans, 2)
+dragRow(plans, 2, plans, 3)
+steps()
+
+dragRow(plans, 0, done, 1)
+steps()
+dragRow(plans, 0, done, 3)
+steps()
+println("#{shown(plans)} | #{shown(done)}, #{plans.selected()}")
+
+// A sorted table is sorted again.
+sortRows(done, 0)
+dragRow(plans, 0, done, 0)
+steps()
+println("#{shown(plans)} | #{shown(done)}")
+dragRow(done, 0, places, garden)
+dragRow(done, 1, places, -1)
+
+// Nodes do not go onto themselves, onto what is under them, or where they are.
+dragRow(places, home, places, garden)
+dragRow(places, home, places, home)
+dragRow(places, garden, places, home)
+dragRow(places, garden, places, work)
+dragRow(places, garden, places, -1)
+steps()
+
+// A node takes along what is under it, and stays chosen.
+val shed = addNode(places, garden, "shed")
+val rake = addNode(places, shed, "rake")
+addNode(places, shed, "spade")
+places.select(rake)
+moveNode(places, shed, home)
+moveNode(places, home, work)
+steps()
+println(places.selected())
+println([garden shed rake home work].map((node) => nodeParent(places, node)))
+println(attempt(() => moveNode(places, home, rake)))
+println(attempt(() => moveNode(places, home, 99)))
+moveNode(places, garden, shed)
+removeNode(places, home)
+println(places.selected())
+println(attempt(() => nodeText(places, garden)))
+addNode(places, work, "desk")
+moveNode(places, work, -1)
+steps()
+
+// The last handler counts.
+dragRows(plans, plans, (row, place) => println("now #{row} to #{place}"))
+dragRow(plans, 1, plans, 0)
+steps()
+
+moveRow(done, 0, rowCount(done))
+moveRow(done, 2, 2)
+steps()
+println(rowCount(done))
+println(attempt(() => moveRow(done, 9, 0)))
+println(attempt(() => moveRow(done, 0, 9)))
+println(attempt(() => dragRow(done, 0, plans, 0)))
+println(attempt(() => dragRow(plans, 7, plans, 0)))
+println(attempt(() => dragRow(plans, 0, done, 9)))
+println(attempt(() => dragRows(plans, sides, (row, place) => ())))
+val other = window("Other", 200, 200)
+println(attempt(() => dragRows(plans, listBox(other, []), (row, place) => ())))
+
+// Without a target there is nothing to do.
+dragRow(plans, 1, done, 0)
+remove(done)
+steps()
+println(shown(plans))
+println(attempt(() => dragRow(plans, 0, done, 0)))
+val again = listBox(sides, ["x"])
+dragRows(again, plans, (row, place) => println("again #{row} to #{place}"))
+dragRow(again, 0, plans, 0)
+steps()
+close(other)
+close(win)
+println(openWindows())

@@ -40,10 +40,8 @@ useful first.
 
 ## Reach
 
-- `std.gui`: dragging between widgets and from other programs; pictures in
-  tables, trees and lists; printing; notifications and an icon in the
-  notification area; rich text; right-to-left layouts; a Wayland build without
-  XWayland has not been tried.
+- `std.gui`: pictures in rich text; right-to-left layouts. A Wayland build without XWayland has not been
+  tried.
 - The planned targets in
   [native-coverage.md](native-coverage.md#target-matrix).
 

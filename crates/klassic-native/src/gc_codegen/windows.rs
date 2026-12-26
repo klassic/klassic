@@ -27,9 +27,9 @@ pub(crate) fn emit_worker_start(out: &mut X64Runtime, thunk: TextLabel) {
     a.lea_text_addr(Reg::R8, thunk);
     a.mov_imm64(Reg::Rcx, 0);
     a.mov_imm64(Reg::Rax, 0x10000); // STACK_SIZE_PARAM_IS_A_RESERVATION
-    a.store_ptr_disp32(Reg::Rsp, 32, Reg::Rax);
+    a.store_ptr(Reg::Rsp, 32, Reg::Rax);
     a.mov_imm64(Reg::Rax, 0);
-    a.store_ptr_disp32(Reg::Rsp, 40, Reg::Rax);
+    a.store_ptr(Reg::Rsp, 40, Reg::Rax);
     a.call_import(I::CreateThread);
     a.add_reg_imm32(Reg::Rsp, 56);
     a.ret();
@@ -46,23 +46,23 @@ pub(crate) fn emit_worker_thunk(out: &mut X64Runtime) {
     a.push_reg(Reg::Rbx);
     a.sub_reg_imm32(Reg::Rsp, 48); // shadow + saved entry result
     a.mov_reg_reg(Reg::Rbx, Reg::Rcx);
-    a.load_u32_ptr_disp32(Reg::Rcx, Reg::Rbx, 16);
-    a.load_ptr_disp32(Reg::Rdx, Reg::Rbx, 8);
+    a.load_u32_ptr(Reg::Rcx, Reg::Rbx, 16);
+    a.load_ptr(Reg::Rdx, Reg::Rbx, 8);
     a.call_import(I::TlsSetValue);
     a.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
     a.test_reg_reg(Reg::Rax, Reg::Rax);
     a.jcc_label(Condition::Equal, error);
-    a.load_ptr_disp32(Reg::Rax, Reg::Rbx, 0);
-    a.load_ptr_disp32(Reg::Rcx, Reg::Rbx, 8);
+    a.load_ptr(Reg::Rax, Reg::Rbx, 0);
+    a.load_ptr(Reg::Rcx, Reg::Rbx, 8);
     a.call_reg(Reg::Rax);
-    a.store_ptr_disp32(Reg::Rsp, 32, Reg::Rax);
-    a.load_u32_ptr_disp32(Reg::Rcx, Reg::Rbx, 16);
+    a.store_ptr(Reg::Rsp, 32, Reg::Rax);
+    a.load_u32_ptr(Reg::Rcx, Reg::Rbx, 16);
     a.mov_imm64(Reg::Rdx, 0);
     a.call_import(I::TlsSetValue);
     a.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
     a.test_reg_reg(Reg::Rax, Reg::Rax);
     a.jcc_label(Condition::Equal, error);
-    a.load_u32_ptr_disp32(Reg::Rax, Reg::Rsp, 32);
+    a.load_u32_ptr(Reg::Rax, Reg::Rsp, 32);
     a.jmp_label(done);
     a.bind_text_label(error);
     a.call_import(I::GetLastError);
@@ -182,10 +182,10 @@ pub(crate) fn emit_monotonic_ns(out: &mut X64Runtime) {
     a.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
     a.test_reg_reg(Reg::Rax, Reg::Rax);
     a.jcc_label(Condition::Equal, unsupported);
-    a.load_ptr_disp32(Reg::Rax, Reg::Rsp, 32);
+    a.load_ptr(Reg::Rax, Reg::Rsp, 32);
     a.cmp_reg_imm8(Reg::Rax, 0);
     a.jcc_label(Condition::Less, invalid);
-    a.load_ptr_disp32(Reg::Rcx, Reg::Rsp, 40);
+    a.load_ptr(Reg::Rcx, Reg::Rsp, 40);
     a.cmp_reg_imm8(Reg::Rcx, 0);
     a.jcc_label(Condition::LessEqual, invalid);
     a.mov_imm64(Reg::R8, 1_000_000_000);
@@ -193,7 +193,7 @@ pub(crate) fn emit_monotonic_ns(out: &mut X64Runtime) {
     a.cmp_reg_reg(Reg::Rdx, Reg::Rcx);
     a.jcc_label(Condition::AboveOrEqual, overflow);
     a.div_reg(Reg::Rcx);
-    a.store_ptr_disp32(Reg::Rbx, 0, Reg::Rax);
+    a.store_ptr(Reg::Rbx, 0, Reg::Rax);
     a.mov_imm64(Reg::Rax, 0);
     a.jmp_label(done);
     a.bind_text_label(unsupported);
@@ -230,7 +230,7 @@ impl X64Runtime {
         self.emit_exit_code(1);
         self.asm.bind_text_label(allocated);
         self.asm.mov_data_addr(Reg::Rcx, tls.index);
-        self.asm.store_ptr_disp32(Reg::Rcx, 0, Reg::Rax);
+        self.asm.store_ptr(Reg::Rcx, 0, Reg::Rax);
         self.asm.load_rbp_slot(Reg::Rsi, 8);
         self.asm.leave();
         self.asm.call_label(tls.bind);
@@ -250,7 +250,7 @@ impl X64Runtime {
         }
         self.emit_win_shim_align_stack(32);
         self.asm.mov_data_addr(Reg::Rcx, tls.index);
-        self.asm.load_u32_ptr_disp32(Reg::Rcx, Reg::Rcx, 0);
+        self.asm.load_u32_ptr(Reg::Rcx, Reg::Rcx, 0);
         self.asm.call_import(I::TlsGetValue);
         // A null context cannot be used for managed execution.
         let attached = self.asm.create_text_label();
@@ -273,7 +273,7 @@ impl X64Runtime {
         self.emit_win_shim_save_registers();
         self.emit_win_shim_align_stack(32);
         self.asm.mov_data_addr(Reg::Rcx, tls.index);
-        self.asm.load_u32_ptr_disp32(Reg::Rcx, Reg::Rcx, 0);
+        self.asm.load_u32_ptr(Reg::Rcx, Reg::Rcx, 0);
         self.asm.mov_reg_reg(Reg::Rdx, Reg::Rsi);
         self.asm.call_import(I::TlsSetValue);
         self.asm.mov_u32_reg_reg(Reg::Rax, Reg::Rax);

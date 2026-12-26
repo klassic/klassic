@@ -56,7 +56,7 @@ impl<A: PortableAsm> Emit<'_, A> {
                         self.a.atomic_load_acquire(R::V0, R::V0);
                     }
                 } else {
-                    self.a.load_ptr_disp32(R::V0, R::V0, off);
+                    self.a.load_ptr(R::V0, R::V0, off);
                 }
             }
             E::Bin(left, right, op) => {
@@ -96,7 +96,7 @@ impl<A: PortableAsm> Emit<'_, A> {
                     self.a.add_reg_imm32(R::V0, off);
                     self.a.atomic_store_release(R::V0, R::V1);
                 } else {
-                    self.a.store_ptr_disp32(R::V0, off, R::V1);
+                    self.a.store_ptr(R::V0, off, R::V1);
                 }
             }
             _ => unreachable!(),
@@ -718,12 +718,12 @@ pub(crate) fn emit_scan_leased<A: PortableAsm>(a: &mut A) {
     crate::gc_codegen::roots::emit_transfer(b.a, false);
     b.a.cmp_reg_imm32(R::V0, 1);
     b.a.jcc_label(C::Equal, done);
-    b.a.load_ptr_disp32(R::V8, R::V7, offset_of!(RootScanJob, lease) as i32);
-    b.a.load_ptr_disp32(R::V9, R::V8, offset_of!(RootLease, kind) as i32);
+    b.a.load_ptr(R::V8, R::V7, offset_of!(RootScanJob, lease) as i32);
+    b.a.load_ptr(R::V9, R::V8, offset_of!(RootLease, kind) as i32);
     b.a.cmp_reg_imm32(R::V9, 2);
     b.a.jcc_label(C::NotEqual, done);
-    b.a.load_ptr_disp32(R::V9, R::V7, offset_of!(RootScan, cursor) as i32);
-    b.a.store_ptr_disp32(R::V8, offset_of!(RootLease, cursor) as i32, R::V9);
+    b.a.load_ptr(R::V9, R::V7, offset_of!(RootScan, cursor) as i32);
+    b.a.store_ptr(R::V8, offset_of!(RootLease, cursor) as i32, R::V9);
     b.a.jmp_label(done);
     b.a.bind_text_label(invalid);
     b.a.mov_imm64(R::V0, 1);

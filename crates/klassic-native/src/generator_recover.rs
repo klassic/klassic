@@ -14,7 +14,7 @@ use klassic_syntax::Expr;
 
 use super::{Emitter, ValueType, unsupported};
 use crate::gc_codegen::production::thread_offsets;
-use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
+use crate::machine::{BranchKind, Cond, Label, Machine, OsCall, Reg};
 use crate::portable_asm::{self, PortableAsm};
 
 // The record: the stack pointer inside `emit_enter_routine`, the two words of
@@ -245,6 +245,18 @@ impl<M: Machine> Emitter<M> {
 
     /// `__fail(message)`, the message in x0.
     pub(super) fn emit_fail(&mut self, span: Span) {
+        let prefix = self.source.error_prefix(span);
+        if self.error_site.inlined_at.is_empty() {
+            // Most programs hold many places that fail, so that they only say
+            // where they are.
+            let label = *self.fail_label.get_or_insert_with(|| self.asm.new_label());
+            let prefix = self.asm.intern_string_object(&prefix);
+            self.asm.load_rodata_address(Reg::X9, prefix);
+            self.asm.branch(label, BranchKind::Link);
+            self.note_call_site();
+            self.note_end();
+            return;
+        }
         self.push_rooted(Reg::X0);
         if self.uses_attempt {
             let uncaught = self.asm.new_label();
@@ -257,12 +269,42 @@ impl<M: Machine> Emitter<M> {
             self.asm.branch(raise, BranchKind::Unconditional);
             self.asm.bind(uncaught);
         }
-        let prefix = self.source.error_prefix(span);
         self.emit_native_output(super::STDERR_FD, prefix.as_bytes());
         self.pop_rooted(Reg::X0);
         self.emit_print_str_to(super::STDERR_FD);
         self.emit_native_output(super::STDERR_FD, b"\n");
         self.emit_trace_and_exit();
+    }
+
+    /// `emit_fail` with the message in x0 and the string in x9 that says where
+    /// it is. The place that called this is the first one of the trace.
+    pub(super) fn emit_fail_routine(&mut self, label: Label) {
+        self.asm.bind(label);
+        self.asm.push_frame_record();
+        if self.uses_attempt {
+            let uncaught = self.asm.new_label();
+            self.asm.push(Reg::X0);
+            self.asm.push(Reg::X9);
+            self.emit_unless_received(uncaught);
+            self.asm.pop(Reg::X9);
+            self.asm.pop(Reg::X0);
+            let raise = self.recover_routines().raise;
+            self.asm.branch(raise, BranchKind::Unconditional);
+            self.asm.bind(uncaught);
+            self.asm.pop(Reg::X9);
+            self.asm.pop(Reg::X0);
+        }
+        self.push_rooted(Reg::X0);
+        self.asm.ldr_imm(Reg::X2, Reg::X9, 0);
+        self.asm.add_reg_imm(Reg::X1, Reg::X9, 8);
+        self.asm.mov_imm64(Reg::X0, super::STDERR_FD);
+        self.emit_os_call(OsCall::Write);
+        self.pop_rooted(Reg::X0);
+        self.emit_print_str_to(super::STDERR_FD);
+        self.emit_native_output(super::STDERR_FD, b"\n");
+        self.asm.pop_frame_record();
+        let entry = self.trace_entry();
+        self.asm.branch(entry, BranchKind::Unconditional);
     }
 
     pub(super) fn emit_recover_routines(&mut self) {

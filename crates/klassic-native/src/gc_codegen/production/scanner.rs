@@ -53,7 +53,12 @@ pub(super) fn emit<E: PortableAsm>(
     );
     a.pop_reg(R::V6);
     lea_rt(a, R::V7, RT_WORK_SEQ);
-    a.call_label(w.hooks.park_scanner);
+    super::worker::rest(
+        a,
+        super::worker::Sleeper::Scanner,
+        w.hooks.park_scanner,
+        w.hooks.doze,
+    );
     load_runtime(a, runtime);
     a.jmp_label(top);
 }
@@ -76,7 +81,12 @@ pub(super) fn emit_extra_marker<E: PortableAsm>(
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, top);
     lea_rt(a, R::V7, super::mark_help::EXTRA_SEQUENCE);
-    a.call_label(w.hooks.park_mark_extra);
+    super::worker::rest(
+        a,
+        super::worker::Sleeper::MarkExtra,
+        w.hooks.park_mark_extra,
+        w.hooks.doze,
+    );
     load_runtime(a, runtime);
     a.jmp_label(top);
 }

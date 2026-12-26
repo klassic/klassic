@@ -1,0 +1,92 @@
+// ---- printing: pages are drawn like canvases
+
+// The edge that stays white around a page, 0.6 inches in the unit of drawing.
+private val guiPaperEdge = 58
+
+// The size of a canvas or a chart as it is on the screen, or of a page that is
+// printed.
+def canvasSize(canvas: Widget): (Int, Int) = {
+  val id = guiCheckKind(canvas, guiCanvasKind, "a canvas")
+  (guiInts[id][pW], guiInts[id][pH])
+}
+
+// Let the user choose a printer, then draw page after page: `draw` gets the
+// paper, on which everything is drawn as on a canvas, and the number of the
+// page, from 1 on. It answers whether another page follows. The unit is 1/96
+// inch, and `canvasSize(paper)` tells how much room a page has. The answer of
+// `printPages` is false if the user cancels. `title` is what the list of the
+// printer's jobs shows.
+def printPages(window: Widget, title: String, draw: (Widget, Int) => Boolean): Boolean = {
+  val owner = guiCheckKind(window, guiWindowKind, "a window")
+  guiPaint()
+  guiSettle()
+  // For tests, a file that `scriptDialogs` names is written instead.
+  val file = if(guiScripted()) guiScript[0] match { case Some(path) => path; case None => "" } else ""
+  val (wide, tall) = if(guiScripted() && file == "") (0, 0) else backendPrintBegin(owner, title, file)
+  if(wide <= 0) false else {
+    val paper = guiAdd(guiCanvasKind, owner)
+    // It is no part of the window.
+    guiTakeOut(guiKids[owner], paper)
+    guiShapesOf(paper)
+    guiInts[paper][pW] = wide
+    guiInts[paper][pH] = tall
+    // Paper is white, whatever the windows are.
+    val dark = guiDark
+    guiDark = false
+    mutable page = 1
+    mutable more = true
+    mutable printed = true
+    val message = __attempt(() => {
+      while(more && printed) {
+        clear(#Widget(paper), "#ffffff")
+        more = draw(#Widget(paper), page)
+        guiInkPaper(paper)
+        printed = backendPrintPage(paper, page)
+        page += 1
+      }
+    })
+    guiTakeOut(guiUnpainted, paper)
+    guiShapes[paper] = Array#empty()
+    guiInts[paper][pAlive] = 0
+    val sent = backendPrintEnd(message == "" && printed)
+    guiDark = dark
+    if(!sent && file != "" && FileOutput#exists(file)) {
+      FileOutput#delete(file)
+    }
+    if(message != "") {
+      __fail(message)
+    }
+    sent
+  }
+}
+
+// What `clear` left behind, as a shape: paper is white by itself.
+private def guiInkPaper(id: Int): Unit = if(guiInts[id][pFill] != 0xFFFFFF) {
+  val shapes = guiShapesOf(id)
+  guiShapes[id] = Array#empty()
+  guiShapes[id].push(GuiPath(guiBox(0.0, 0.0, double(guiInts[id][pW]), double(guiInts[id][pH])), 0.0, guiInts[id][pFill]))
+  foreach(shape in shapes) {
+    guiShapes[id].push(shape)
+  }
+}
+
+// A shape somewhere else, for a page whose corner is not where a printer begins.
+private def guiShifted(shape: guiShape, x: Double, y: Double): guiShape = shape match {
+  case GuiPath(steps, thickness, color) => {
+    val moved = Array#fromList(Array#toList(steps))
+    mutable at = 0
+    while(at < moved.size()) {
+      val count = guiStepSize(moved[at])
+      mutable place = 1
+      while(place < count) {
+        moved[at + place] = moved[at + place] + x
+        moved[at + place + 1] = moved[at + place + 1] + y
+        place += 2
+      }
+      at += count + 1
+    }
+    GuiPath(moved, thickness, color)
+  }
+  case GuiWords(left, top, words, size, bold, color) => GuiWords(left + x, top + y, words, size, bold, color)
+  case GuiPicture(left, top, width, height, path) => GuiPicture(left + x, top + y, width, height, path)
+}

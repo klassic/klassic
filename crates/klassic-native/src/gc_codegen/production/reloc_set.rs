@@ -39,7 +39,7 @@ fn load_entry<E: PortableAsm>(a: &mut E, dst: R, index: R, table: usize) {
     a.mov_reg_reg(dst, index);
     a.shl_reg_imm8(dst, 3);
     a.add_reg_reg(dst, R::V3);
-    a.load_ptr_disp32(dst, dst, d(table));
+    a.load_ptr(dst, dst, d(table));
 }
 
 /// `[V3 + index * 8 + table] = value`. Clobbers `scratch`.
@@ -47,7 +47,7 @@ fn store_entry<E: PortableAsm>(a: &mut E, index: R, table: usize, value: R, scra
     a.mov_reg_reg(scratch, index);
     a.shl_reg_imm8(scratch, 3);
     a.add_reg_reg(scratch, R::V3);
-    a.store_ptr_disp32(scratch, d(table), value);
+    a.store_ptr(scratch, d(table), value);
 }
 
 /// Heap offset in `reg` -> the address of its page's set entry.
@@ -76,7 +76,7 @@ pub(super) fn member<E: PortableAsm>(
     a.shr_reg_imm8(entry, HEAP_PAGE_SHIFT);
     a.shl_reg_imm8(entry, 3);
     a.add_reg_reg(entry, R::V3);
-    a.load_ptr_disp32(entry, entry, g.layout.reloc_members as i32);
+    a.load_ptr(entry, entry, g.layout.reloc_members as i32);
     a.test_reg_reg(entry, entry);
     a.jcc_label(C::Equal, outside);
 }
@@ -89,7 +89,7 @@ pub(super) fn each_set_page<E: PortableAsm>(a: &mut E, mut body: impl FnMut(&mut
     let done = a.create_text_label();
     a.mov_imm64(R::V9, 0);
     a.bind_text_label(top);
-    a.load_ptr_disp32(R::V0, R::V3, d(SET_COUNT));
+    a.load_ptr(R::V0, R::V3, d(SET_COUNT));
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::AboveOrEqual, done);
     load_entry(a, R::V8, R::V9, SET);
@@ -121,7 +121,7 @@ pub(super) fn consider<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::Tex
     a.atomic_load_acquire(R::V0, R::V7);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, recyclable);
-    a.load_ptr_disp32(R::V0, R::V3, d(ready));
+    a.load_ptr(R::V0, R::V3, d(ready));
     a.cmp_reg_imm8(R::V0, 1);
     a.jcc_label(C::Equal, next);
     a.cmp_reg_imm8(R::V0, 2);
@@ -131,23 +131,23 @@ pub(super) fn consider<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::Tex
     a.jmp_label(insert_page);
 
     a.bind_text_label(unopenable);
-    a.load_ptr_disp32(R::V0, R::V3, d(ready));
+    a.load_ptr(R::V0, R::V3, d(ready));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, next);
-    a.load_ptr_disp32(R::V0, R::V3, d(COUNT));
+    a.load_ptr(R::V0, R::V3, d(COUNT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, keep);
-    a.load_ptr_disp32(R::V0, R::V3, d(LIVE));
+    a.load_ptr(R::V0, R::V3, d(LIVE));
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::AboveOrEqual, next);
     a.bind_text_label(keep);
-    a.store_ptr_disp32(R::V3, d(PAGES), R::V8);
-    a.store_ptr_disp32(R::V3, d(LIVE), R::V1);
+    a.store_ptr(R::V3, d(PAGES), R::V8);
+    a.store_ptr(R::V3, d(LIVE), R::V1);
     store_rt_imm(a, COUNT, 1);
     a.jmp_label(next);
     a.bind_text_label(recyclable);
     // The first indexed page replaces any fallback candidates.
-    a.load_ptr_disp32(R::V0, R::V3, d(ready));
+    a.load_ptr(R::V0, R::V3, d(ready));
     a.cmp_reg_imm8(R::V0, 1);
     a.jcc_label(C::Equal, insert_page);
     store_rt_imm(a, COUNT, 0);
@@ -163,11 +163,11 @@ fn insert<E: PortableAsm>(a: &mut E, next: E::TextLabel) {
     let shift = a.create_text_label();
     let place = a.create_text_label();
     let full = a.create_text_label();
-    a.load_ptr_disp32(R::V9, R::V3, d(COUNT));
+    a.load_ptr(R::V9, R::V3, d(COUNT));
     a.cmp_reg_imm32(R::V9, RELOC_PAGES as i32);
     a.jcc_label(C::Below, shift);
     a.mov_imm64(R::V9, RELOC_PAGES as u64 - 1);
-    a.load_ptr_disp32(R::V0, R::V3, d(LIVE + 8 * (RELOC_PAGES - 1)));
+    a.load_ptr(R::V0, R::V3, d(LIVE + 8 * (RELOC_PAGES - 1)));
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::AboveOrEqual, next);
     a.bind_text_label(shift);
@@ -176,22 +176,22 @@ fn insert<E: PortableAsm>(a: &mut E, next: E::TextLabel) {
     a.mov_reg_reg(R::V7, R::V9);
     a.shl_reg_imm8(R::V7, 3);
     a.add_reg_reg(R::V7, R::V3);
-    a.load_ptr_disp32(R::V0, R::V7, d(LIVE) - 8);
+    a.load_ptr(R::V0, R::V7, d(LIVE) - 8);
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::AboveOrEqual, place);
-    a.store_ptr_disp32(R::V7, d(LIVE), R::V0);
-    a.load_ptr_disp32(R::V0, R::V7, d(PAGES) - 8);
-    a.store_ptr_disp32(R::V7, d(PAGES), R::V0);
+    a.store_ptr(R::V7, d(LIVE), R::V0);
+    a.load_ptr(R::V0, R::V7, d(PAGES) - 8);
+    a.store_ptr(R::V7, d(PAGES), R::V0);
     a.sub_reg_imm8(R::V9, 1);
     a.jmp_label(shift);
     a.bind_text_label(place);
     store_entry(a, R::V9, LIVE, R::V1, R::V7);
     store_entry(a, R::V9, PAGES, R::V8, R::V7);
-    a.load_ptr_disp32(R::V0, R::V3, d(COUNT));
+    a.load_ptr(R::V0, R::V3, d(COUNT));
     a.cmp_reg_imm32(R::V0, RELOC_PAGES as i32);
     a.jcc_label(C::AboveOrEqual, full);
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(COUNT), R::V0);
+    a.store_ptr(R::V3, d(COUNT), R::V0);
     a.bind_text_label(full);
 }
 
@@ -206,7 +206,7 @@ pub(super) fn save<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.mov_imm64(R::V9, 0);
     a.mov_imm64(R::V10, 0);
     a.bind_text_label(sum);
-    a.load_ptr_disp32(R::V0, R::V3, d(COUNT));
+    a.load_ptr(R::V0, R::V3, d(COUNT));
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::AboveOrEqual, snap);
     load_entry(a, R::V0, R::V9, LIVE);
@@ -216,11 +216,11 @@ pub(super) fn save<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.add_reg_imm32(R::V9, 1);
     a.jmp_label(sum);
     a.bind_text_label(cut);
-    a.store_ptr_disp32(R::V3, d(COUNT), R::V9);
+    a.store_ptr(R::V3, d(COUNT), R::V9);
     a.bind_text_label(snap);
     a.mov_imm64(R::V10, 0);
     a.bind_text_label(each);
-    a.load_ptr_disp32(R::V0, R::V3, d(COUNT));
+    a.load_ptr(R::V0, R::V3, d(COUNT));
     a.cmp_reg_reg(R::V10, R::V0);
     a.jcc_label(C::AboveOrEqual, done);
     load_entry(a, R::V0, R::V10, PAGES);
@@ -243,7 +243,7 @@ pub(super) fn verify<E: PortableAsm>(a: &mut E, g: &HeapGeometry, fail: E::TextL
     let done = a.create_text_label();
     a.mov_imm64(R::V10, 0);
     a.bind_text_label(each);
-    a.load_ptr_disp32(R::V0, R::V3, d(COUNT));
+    a.load_ptr(R::V0, R::V3, d(COUNT));
     a.cmp_reg_reg(R::V10, R::V0);
     a.jcc_label(C::AboveOrEqual, done);
     load_entry(a, R::V7, R::V10, PAGES);
@@ -255,9 +255,9 @@ pub(super) fn verify<E: PortableAsm>(a: &mut E, g: &HeapGeometry, fail: E::TextL
     a.mov_imm64(R::V2, STARTS_WORDS);
     a.mov_imm64(R::V9, 0);
     a.bind_text_label(check);
-    a.load_ptr_disp32(R::V0, R::V8, 0);
+    a.load_ptr(R::V0, R::V8, 0);
     a.or_reg_reg(R::V9, R::V0);
-    a.load_ptr_disp32(R::V1, R::V7, 0);
+    a.load_ptr(R::V1, R::V7, 0);
     a.and_reg_reg(R::V1, R::V0);
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::NotEqual, fail);
@@ -288,10 +288,10 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry, empty: E::TextLa
     a.mov_imm64(R::V9, 0);
     a.mov_imm64(R::V10, 0);
     a.mov_imm64(R::V11, 0);
-    a.load_ptr_disp32(R::V0, R::V3, d(COUNT));
-    a.store_ptr_disp32(R::V3, d(SET_COUNT), R::V0);
+    a.load_ptr(R::V0, R::V3, d(COUNT));
+    a.store_ptr(R::V3, d(SET_COUNT), R::V0);
     a.bind_text_label(include);
-    a.load_ptr_disp32(R::V0, R::V3, d(SET_COUNT));
+    a.load_ptr(R::V0, R::V3, d(SET_COUNT));
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::AboveOrEqual, fit);
     load_entry(a, R::V8, R::V9, PAGES);
@@ -316,7 +316,7 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry, empty: E::TextLa
     a.add_reg_reg(R::V0, R::V10);
     a.cmp_reg_u64(R::V0, g.old_half);
     a.jcc_label(C::Above, drop);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::FREE));
+    a.load_ptr(R::V0, R::V3, d(super::sparse_old::FREE));
     a.add_reg_reg(R::V0, R::V11);
     a.cmp_reg_imm32(R::V0, super::sparse_old::EXTENT_CAPACITY as i32);
     a.jcc_label(C::Above, drop);
@@ -341,7 +341,7 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry, empty: E::TextLa
         a.mov_imm64(R::V0, 1);
         a.mov_reg_reg(R::V7, R::V8);
         index_address(a, g, R::V7);
-        a.store_ptr_disp32(R::V7, 0, R::V0);
+        a.store_ptr(R::V7, 0, R::V0);
     });
     let opened = a.create_text_label();
     a.jmp_label(opened);
@@ -374,6 +374,6 @@ pub(super) fn leave<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     index_address(a, g, R::V7);
     a.push_reg(R::V0);
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V7, 0, R::V0);
+    a.store_ptr(R::V7, 0, R::V0);
     a.pop_reg(R::V0);
 }

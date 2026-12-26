@@ -298,9 +298,9 @@ fn young_lane_marks_through_remembered_slots() {
             // A.f0 = Y, then Y.f0 = Z, both through the load barrier.
             h.load_barriered(Src::Root(A), 0);
             h.g.mov_reg_reg(R::V10, R::V0);
-            h.g.load_ptr_disp32(R::V0, R::V10, 0);
+            h.g.load_ptr(R::V0, R::V10, 0);
             h.g.call_label(h.l.field_load);
-            h.g.load_ptr_disp32(R::V0, R::V0, 8);
+            h.g.load_ptr(R::V0, R::V0, 8);
         });
         h.young_mark_start();
         h.drain_young();

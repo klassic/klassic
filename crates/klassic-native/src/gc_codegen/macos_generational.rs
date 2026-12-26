@@ -142,17 +142,19 @@ fn emit_worker_spawn(asm: &mut Assembler, spawn: Label, entry: Label, minimum_cp
 fn emit_worker_wait(asm: &mut Assembler, hooks: &WorkerHooks<Label>) {
     // park(sequence, expected): return promptly if the work sequence has
     // already changed. No wake syscall is needed on the mutator path.
-    asm.bind(hooks.park);
-    asm.atomic_load_acquire(P::V0, P::V7);
-    asm.cmp_reg(Reg::X0, Reg::X4);
-    let ready = asm.new_label();
-    asm.branch(ready, BranchKind::Conditional(Cond::Ne));
-    asm.push_frame_record();
-    asm.mov_imm64(Reg::X0, 1000);
-    asm.call_import(ImportSymbol::Usleep);
-    asm.pop_frame_record();
-    asm.bind(ready);
-    asm.ret();
+    for (entry, milliseconds) in [(hooks.park, 1), (hooks.doze, production::DOZE_MILLISECONDS)] {
+        asm.bind(entry);
+        asm.atomic_load_acquire(P::V0, P::V7);
+        asm.cmp_reg(Reg::X0, Reg::X4);
+        let ready = asm.new_label();
+        asm.branch(ready, BranchKind::Conditional(Cond::Ne));
+        asm.push_frame_record();
+        asm.mov_imm64(Reg::X0, milliseconds * 1000);
+        asm.call_import(ImportSymbol::Usleep);
+        asm.pop_frame_record();
+        asm.bind(ready);
+        asm.ret();
+    }
 
     // relax is called from ticket-lock and copy loops with live registers.
     let caller_saved = [
@@ -330,23 +332,23 @@ impl PortableAsm for FlagAsm<'_> {
     fn mov_data_addr(&mut self, dst: P, label: PortDataAddr) {
         self.0.mov_data_addr(dst, label);
     }
-    fn load_ptr_disp32(&mut self, dst: P, base: P, disp: i32) {
-        self.0.load_ptr_disp32(dst, base, disp);
+    fn load_ptr(&mut self, dst: P, base: P, disp: i32) {
+        self.0.load_ptr(dst, base, disp);
         // The shared collector originally relied on x86 load/store ordering.
         // Order its ordinary qword reads too, including forwarding words and
         // worker control fields. Stronger fences also keep plain accesses to
         // interior fields valid when their addresses are unaligned.
         self.0.atomic_fence();
     }
-    fn store_ptr_disp32(&mut self, base: P, disp: i32, src: P) {
+    fn store_ptr(&mut self, base: P, disp: i32, src: P) {
         self.0.atomic_fence();
-        self.0.store_ptr_disp32(base, disp, src);
+        self.0.store_ptr(base, disp, src);
     }
     fn store_byte(&mut self, base: P, disp: i32, src: P) {
         self.0.store_byte(base, disp, src);
     }
     fn store_private_word(&mut self, base: P, disp: i32, src: P) {
-        self.0.store_ptr_disp32(base, disp, src);
+        self.0.store_ptr(base, disp, src);
     }
     fn mutator_uses_tls(&self) -> bool {
         true

@@ -11,10 +11,6 @@ int main(void) {
     unsigned char *memory=mmap(NULL,sizeof(code),PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
     assert(memory!=MAP_FAILED);
     memcpy(memory,code,sizeof(code));
-    for(unsigned i=0;i<sizeof(fixups)/sizeof(fixups[0]);i++) {
-        uint64_t offset;memcpy(&offset,memory+fixups[i],8);
-        offset+=(uintptr_t)memory;memcpy(memory+fixups[i],&offset,8);
-    }
     assert(mprotect(memory,DATA_START,PROT_READ|PROT_EXEC)==0);
     uint64_t (*slow)(uint64_t *,uint64_t)=(void *)(memory+SLOW_ENTRY);
     void (*trace)(uint64_t)=(void *)(memory+TRACE_ENTRY);

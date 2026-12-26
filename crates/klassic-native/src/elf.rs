@@ -2,7 +2,7 @@
 
 use super::debug_info::{DebugInfo, Image, append_to_elf, writable_part};
 use super::macho::{DataFixup, FixupSection, patch_data_fixup};
-use super::{NativeArchitecture, NativeTargetSpec, ObjectFile, RelocKind, RelocTarget};
+use super::{NativeArchitecture, NativeTargetSpec, ObjectFile, RelocTarget};
 
 const PAGE_SIZE: u64 = 0x1000;
 const ELF_HEADER_SIZE: u64 = 64;
@@ -283,16 +283,9 @@ fn patch_relocations(object: &mut ObjectFile, data_vaddr: u64, slots_vaddr: u64)
             }
             RelocTarget::Foreign(index) => slots_vaddr + 8 * u64::from(index),
         };
-        match reloc.kind {
-            RelocKind::Rel32 => {
-                let next = TEXT_VADDR + reloc.pos as u64 + 4;
-                let value = (target as i64 - next as i64) as i32;
-                object.text[reloc.pos..reloc.pos + 4].copy_from_slice(&value.to_le_bytes());
-            }
-            RelocKind::Abs64 => {
-                object.text[reloc.pos..reloc.pos + 8].copy_from_slice(&target.to_le_bytes());
-            }
-        }
+        let next = TEXT_VADDR + reloc.pos as u64 + 4;
+        let value = (target as i64 - next as i64) as i32;
+        object.text[reloc.pos..reloc.pos + 4].copy_from_slice(&value.to_le_bytes());
     }
 }
 

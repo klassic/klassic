@@ -80,9 +80,9 @@ pub(super) fn emit_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, restore);
         a.mov_reg_reg(R::V6, R::V2);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
+        a.load_ptr(R::V0, R::V3, d(RT_HEAP_BASE));
         a.sub_reg_reg(R::V6, R::V0);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_BASE));
+        a.load_ptr(R::V0, R::V3, d(RT_OLD_BASE));
         a.mov_reg_reg(R::V7, R::V6);
         a.sub_reg_reg(R::V7, R::V0);
         a.cmp_reg_u64(R::V7, g.old_half);
@@ -165,14 +165,14 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     });
     store_rt_imm(a, ROW, 1);
     store_rt_imm(a, CURSOR, 0);
-    a.load_ptr_disp32(R::V0, R::V3, d(reloc_set::SET_COUNT));
+    a.load_ptr(R::V0, R::V3, d(reloc_set::SET_COUNT));
     a.shl_reg_imm8(R::V0, ENTRIES_SHIFT);
-    a.store_ptr_disp32(R::V3, d(END), R::V0);
+    a.store_ptr(R::V3, d(END), R::V0);
     bump(a, INDEXED, R::V0);
     a.jmp_label(done);
     a.bind_text_label(walk);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_BASE));
-    a.store_ptr_disp32(R::V3, d(WALK), R::V0);
+    a.load_ptr(R::V0, R::V3, d(RT_OLD_BASE));
+    a.store_ptr(R::V3, d(WALK), R::V0);
     a.bind_text_label(done);
 }
 
@@ -182,7 +182,7 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 pub(super) fn retire<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.mov_reg_reg(R::V1, R::V8);
     epoch_address(a, g, R::V1);
-    a.load_ptr_disp32(R::V2, R::V1, 0);
+    a.load_ptr(R::V2, R::V1, 0);
     let publish = a.create_text_label();
     let done = a.create_text_label();
     a.mov_imm64(R::V0, UNINDEXABLE_HOLDER);
@@ -217,18 +217,18 @@ pub(super) fn scan<E: PortableAsm>(
     let g = &l.geo;
     let done = a.create_text_label();
     let next = a.create_text_label();
-    a.load_ptr_disp32(R::V7, R::V3, d(ROW));
+    a.load_ptr(R::V7, R::V3, d(ROW));
     a.test_reg_reg(R::V7, R::V7);
     a.jcc_label(C::Equal, done);
     a.bind_text_label(next);
-    a.load_ptr_disp32(R::V0, R::V3, d(CURSOR));
-    a.load_ptr_disp32(R::V8, R::V3, d(END));
+    a.load_ptr(R::V0, R::V3, d(CURSOR));
+    a.load_ptr(R::V8, R::V3, d(END));
     a.cmp_reg_reg(R::V0, R::V8);
     a.jcc_label(C::AboveOrEqual, done);
     super::scan::spend(a, paused);
     a.mov_reg_reg(R::V8, R::V0);
     a.add_reg_imm32(R::V8, 1);
-    a.store_ptr_disp32(R::V3, d(CURSOR), R::V8);
+    a.store_ptr(R::V3, d(CURSOR), R::V8);
     load_entry(a, g, next);
     super::worker::remember_read(a, l);
     repair(a, l, fwd, next);
@@ -243,21 +243,21 @@ fn load_entry<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::TextLabel) {
     a.shr_reg_imm8(R::V7, ENTRIES_SHIFT);
     a.shl_reg_imm8(R::V7, 3);
     a.add_reg_reg(R::V7, R::V3);
-    a.load_ptr_disp32(R::V7, R::V7, d(reloc_set::SET));
+    a.load_ptr(R::V7, R::V7, d(reloc_set::SET));
     a.test_reg_reg(R::V7, R::V7);
     a.jcc_label(C::Equal, next);
     row_address(a, g, R::V7);
     a.and_reg_imm32(R::V0, ENTRIES - 1);
     a.shl_reg_imm8(R::V0, 3);
     a.add_reg_reg(R::V7, R::V0);
-    a.load_ptr_disp32(R::V0, R::V7, ENTRY_BASE);
+    a.load_ptr(R::V0, R::V7, ENTRY_BASE);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, next);
     a.mov_reg_reg(R::V1, R::V0);
     a.shl_reg_imm8(R::V1, 32);
     a.shr_reg_imm8(R::V1, 32 - SLOT_SHIFT);
     a.mov_reg_reg(R::V2, R::V1);
-    a.load_ptr_disp32(R::V7, R::V3, d(RT_OLD_BASE));
+    a.load_ptr(R::V7, R::V3, d(RT_OLD_BASE));
     a.sub_reg_reg(R::V2, R::V7);
     a.cmp_reg_u64(R::V2, g.old_half);
     a.jcc_label(C::AboveOrEqual, next);
@@ -273,7 +273,7 @@ fn load_entry<E: PortableAsm>(a: &mut E, g: &HeapGeometry, next: E::TextLabel) {
     a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::NotEqual, next);
     bump(a, SLOTS, R::V0);
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V1);
     a.atomic_load_acquire(R::V0, R::V2);
     fields::field_offset(a, g, R::V0, R::V1, next);
@@ -301,7 +301,7 @@ pub(super) fn emit_helper<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // V0 is the exclusive upper bound. Once decremented, neither scan
     // can claim this slot again.
     a.sub_reg_imm8(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(END), R::V0);
+    a.store_ptr(R::V3, d(END), R::V0);
     load_entry(a, g, next);
     reloc_set::member(a, g, R::V1, R::V7, next);
     a.push_reg(R::V2);
@@ -342,12 +342,12 @@ pub(super) fn emit_helper<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 
 fn check_work<E: PortableAsm>(a: &mut E, idle: E::TextLabel) {
     for flag in [RT_PHASE_OPEN, ROW] {
-        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.load_ptr(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, idle);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(END));
-    a.load_ptr_disp32(R::V1, R::V3, d(CURSOR));
+    a.load_ptr(R::V0, R::V3, d(END));
+    a.load_ptr(R::V1, R::V3, d(CURSOR));
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::AboveOrEqual, idle);
 }
@@ -365,15 +365,15 @@ pub(super) fn join_helper<E: PortableAsm>(
         return;
     }
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(ROW));
+    a.load_ptr(R::V0, R::V3, d(ROW));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     lea_rt(a, R::V1, INFLIGHT);
     a.atomic_load_acquire(R::V0, R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, paused);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_OLD_SCAN));
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_OLD_TOP));
+    a.load_ptr(R::V0, R::V3, d(RT_OLD_SCAN));
+    a.load_ptr(R::V1, R::V3, d(RT_OLD_TOP));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, scan_old);
     a.bind_text_label(done);
@@ -390,7 +390,7 @@ pub(super) fn repair<E: PortableAsm>(
     let dead = a.create_text_label();
     let heal = a.create_text_label();
     reloc_set::member(a, &l.geo, R::V1, R::V7, next);
-    a.store_ptr_disp32(R::V3, d(SLOT), R::V2);
+    a.store_ptr(R::V3, d(SLOT), R::V2);
     sparse_old::require_source(a, &l.geo, dead);
     fields::forward_field(a, fwd);
     a.jmp_label(heal);
@@ -399,7 +399,7 @@ pub(super) fn repair<E: PortableAsm>(
     a.mov_imm64(R::V0, 0);
     a.bind_text_label(heal);
     a.mov_reg_reg(R::V1, R::V0);
-    a.load_ptr_disp32(R::V2, R::V3, d(SLOT));
+    a.load_ptr(R::V2, R::V3, d(SLOT));
     super::worker::heal(a, l, next);
     a.shr_reg_imm8(R::V1, 16);
     a.call_label(l.record_old_edge);

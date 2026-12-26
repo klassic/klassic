@@ -61,8 +61,8 @@ fn decode_x86_in(text: &[u8], at: usize, locked: bool) -> (usize, X86) {
         }
     };
     let kind = match opcode {
-        // test, add, sub, mov load, mov store, or (both directions)
-        0x85 | 0x03 | 0x2b | 0x8b | 0x89 | 0x09 | 0x0b => {
+        // test, add, sub, mov load, mov store, or (both directions), lea
+        0x85 | 0x03 | 0x2b | 0x8b | 0x89 | 0x09 | 0x0b | 0x8d => {
             i += modrm(i);
             X86::Plain
         }
@@ -92,7 +92,7 @@ fn decode_x86_in(text: &[u8], at: usize, locked: bool) -> (usize, X86) {
             i += modrm(i) + 1;
             X86::Plain
         }
-        0x50..=0x5f => X86::Plain,
+        0x50..=0x5f | 0xc3 => X86::Plain,
         0xb8..=0xbf => {
             i += if rex_w { 8 } else { 4 };
             X86::Plain
@@ -196,15 +196,15 @@ pub(crate) fn check_x86_hit(
         Some(check) => assert_eq!(calls, [check], "{record}: only the verify hook"),
         None => assert!(calls.is_empty(), "{record}: a call on the hit path"),
     }
-    // The miss path calls the slow path.
+    // The miss path goes to the slow path.
     let mut at = end;
     let mut slow = false;
     while at < sequence_end {
         let (len, kind) = decode_x86_in(&asm.text, at, true);
         if kind == X86::Call {
             assert_eq!(target(at + len - 4), slow_label);
-            slow = true;
         }
+        slow |= kind != X86::Plain && target(at + len - 4) == slow_label;
         at += len;
     }
     assert!(slow, "{record}: the miss path calls the slow path");
@@ -306,15 +306,11 @@ pub(crate) fn check_arm_hit(
     } else {
         assert!(calls.is_empty(), "a call on the hit path");
     }
-    // Only the miss calls the slow path.
-    let misses: Vec<_> = (hit.end..sequence_end)
-        .step_by(4)
-        .filter(|&at| word(at) & 0xfc00_0000 == 0x9400_0000)
-        .collect();
-    assert_eq!(misses.len(), 1);
-    let at = misses[0];
-    let raw = word(at) & 0x03ff_ffff;
-    let signed = ((raw << 6) as i32) >> 6;
-    assert_eq!((at as i64 + i64::from(signed) * 4) as usize, slow_at);
+    // Only the miss goes to the slow path, by a call or a jump.
+    let misses = (hit.end..sequence_end).step_by(4).filter(|&at| {
+        let signed = ((word(at) << 6) as i32) >> 6;
+        word(at) & 0x7c00_0000 == 0x1400_0000 && at as i64 + i64::from(signed) * 4 == slow_at as i64
+    });
+    assert_eq!(misses.count(), 1);
     (loads, stores)
 }

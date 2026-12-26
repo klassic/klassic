@@ -27597,8 +27597,8 @@ fn build_target_windows_x86_64_emits_pe() {
     let number_of_sections = u16_at(coff + 2) as usize;
     let size_of_optional_header = u16_at(coff + 16);
     let characteristics = u16_at(coff + 18);
-    // RELOCS_STRIPPED | EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE.
-    assert_eq!(characteristics, 0x0023);
+    // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE.
+    assert_eq!(characteristics, 0x0022);
 
     let opt = coff + 20;
     // 4: PE32+ optional header magic (not PE32's 0x010b).
@@ -27838,11 +27838,14 @@ fn build_target_windows_x86_64_emits_pe() {
         ]
     );
 
-    // 19: RELOCS_STRIPPED implies no .reloc / DYNAMIC_BASE.
-    assert_eq!(u32_at(data_dir + 5 * 8), 0);
-    assert_eq!(u32_at(data_dir + 5 * 8 + 4), 0);
-    let dll_characteristics = u16_at(opt + 70);
-    assert_eq!(dll_characteristics & 0x0040, 0);
+    // 19: Windows may load it anywhere (HIGH_ENTROPY_VA | DYNAMIC_BASE |
+    // NX_COMPAT), for which it wants a block of relocations, though empty.
+    let relocations =
+        rva_to_file_offset(u32_at(data_dir + 5 * 8) as u64).expect("relocations should be mapped");
+    assert_eq!(u32_at(data_dir + 5 * 8 + 4), 12);
+    assert_eq!(u32_at(relocations + 4), 12);
+    assert_eq!(u32_at(relocations + 8), 0);
+    assert_eq!(u16_at(opt + 70), 0x0160);
 
     // 21: the file is not truncated.
     let last_end = last.raw_ptr + last.raw_size;

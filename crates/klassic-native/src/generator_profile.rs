@@ -345,7 +345,7 @@ impl<M: Machine> Emitter<M> {
         }
         asm.mov_data_addr(P::V1, cells);
         asm.mov_imm64(P::V0, u64::MAX);
-        asm.store_ptr_disp32(P::V1, DUE as i32, P::V0);
+        asm.store_ptr(P::V1, DUE as i32, P::V0);
         asm.jmp_label(clock.entry);
     }
 }

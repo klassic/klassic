@@ -154,7 +154,7 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
             (Reg::BadMask, self.cells.bad_mask),
         ] {
             out.mov_data_addr(register, cell);
-            out.load_ptr_disp32(register, register, 0);
+            out.load_ptr(register, register, 0);
         }
     }
 
@@ -166,7 +166,7 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
     {
         let ok = out.create_text_label();
         out.mov_data_addr(scratch, self.cells.bad_mask);
-        out.load_ptr_disp32(scratch, scratch, 0);
+        out.load_ptr(scratch, scratch, 0);
         out.test_reg_reg(Reg::V0, scratch);
         out.jcc_label(pa::Condition::Equal, ok);
         out.call_label(slow);
@@ -565,7 +565,7 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
         ] {
             out.plat_report_text(name);
             out.mov_data_addr(Reg::V0, cell);
-            out.load_ptr_disp32(Reg::V0, Reg::V0, 0);
+            out.load_ptr(Reg::V0, Reg::V0, 0);
             out.plat_report_number();
         }
         out.plat_report_text(b"\n");
@@ -575,7 +575,7 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
 /// `cell = V0`, through V10.
 fn store_cell<E: PortableAsm>(out: &mut E, cell: E::DataLabel) {
     out.mov_data_addr(Reg::V10, cell);
-    out.store_ptr_disp32(Reg::V10, 0, Reg::V0);
+    out.store_ptr(Reg::V10, 0, Reg::V0);
 }
 
 fn set_cell<E: PortableAsm>(out: &mut E, cell: E::DataLabel, value: u64) {

@@ -71,7 +71,7 @@ impl<'a> H<'a> {
 
     fn reload(&mut self) {
         self.g.mov_data_addr(R::V3, self.runtime);
-        self.g.load_ptr_disp32(R::V3, R::V3, 0);
+        self.g.load_ptr(R::V3, R::V3, 0);
     }
 
     /// V0 = the operand's payload address (or immediate).
@@ -142,7 +142,7 @@ impl<'a> H<'a> {
     pub(super) fn set_scalar(&mut self, obj: Src, index: u32, scalar: u64) {
         self.value(obj);
         self.g.mov_imm64(R::V1, scalar);
-        self.g.store_ptr_disp32(R::V0, (index * 8) as i32, R::V1);
+        self.g.store_ptr(R::V0, (index * 8) as i32, R::V1);
     }
 
     /// `obj.field[index] = val`: through the real `field_store` barrier, or
@@ -157,7 +157,7 @@ impl<'a> H<'a> {
             self.g.call_label(self.l.field_store);
         } else {
             emit_field_bits(self.g);
-            self.g.store_ptr_disp32(R::V7, 0, R::V6);
+            self.g.store_ptr(R::V7, 0, R::V6);
         }
     }
 
@@ -184,7 +184,7 @@ impl<'a> H<'a> {
     /// V0 = `obj.field[index]`, read raw (no phase may be open).
     pub(super) fn load(&mut self, obj: Src, index: u32) {
         self.value(obj);
-        self.g.load_ptr_disp32(R::V0, R::V0, (index * 8) as i32);
+        self.g.load_ptr(R::V0, R::V0, (index * 8) as i32);
     }
 
     /// Decode an address without healing the field or forwarding the referent.
@@ -198,14 +198,13 @@ impl<'a> H<'a> {
         self.value(obj);
         self.g.add_reg_imm32(R::V0, (index * 8) as i32);
         self.g.mov_reg_reg(R::V10, R::V0);
-        self.g.load_ptr_disp32(R::V0, R::V10, 0);
+        self.g.load_ptr(R::V0, R::V10, 0);
         self.g.call_label(self.l.field_load);
     }
 
     /// V0 = a counter or flag.
     pub(super) fn counter(&mut self, counter: Counter) {
-        self.g
-            .load_ptr_disp32(R::V0, R::V3, counter_offset(counter));
+        self.g.load_ptr(R::V0, R::V3, counter_offset(counter));
     }
 
     pub(super) fn mark_start(&mut self) {
@@ -406,7 +405,7 @@ impl<'a> H<'a> {
     /// V0 = word `word` of the object `obj.field[index]` refers to.
     pub(super) fn deref_field(&mut self, obj: Src, index: u32, word: u32) {
         self.load_barriered(obj, index);
-        self.g.load_ptr_disp32(R::V0, R::V0, (word * 8) as i32);
+        self.g.load_ptr(R::V0, R::V0, (word * 8) as i32);
     }
 
     /// `name=value` on stdout, `value` computed into V0 by `compute`.

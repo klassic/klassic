@@ -47,6 +47,8 @@ extern "libgtk-3.so.0" def gtkWidgetGetVisible(widget: Long): Int = "gtk_widget_
 extern "libgtk-3.so.0" def gtkWidgetDestroy(widget: Long): Unit = "gtk_widget_destroy"
 extern "libgtk-3.so.0" def gtkWidgetRealize(widget: Long): Unit = "gtk_widget_realize"
 extern "libgtk-3.so.0" def gtkWidgetSetSensitive(widget: Long, sensitive: Int): Unit = "gtk_widget_set_sensitive"
+extern "libgtk-3.so.0" def gtkWidgetGetAccessible(widget: Long): Long = "gtk_widget_get_accessible"
+extern "libatk-1.0.so.0" def atkObjectSetName(object: Long, name: String): Unit = "atk_object_set_name"
 extern "libgtk-3.so.0" def gtkWidgetSetTooltipText(widget: Long, text: String?): Unit = "gtk_widget_set_tooltip_text"
 extern "libgtk-3.so.0" def gtkWidgetQueueDraw(widget: Long): Unit = "gtk_widget_queue_draw"
 extern "libgtk-3.so.0" def gtkWidgetGrabFocus(widget: Long): Unit = "gtk_widget_grab_focus"
@@ -85,12 +87,19 @@ extern "libgtk-3.so.0" def gtkButtonSetLabel(button: Long, text: String): Unit =
 extern "libgtk-3.so.0" def gtkToggleButtonSetActive(button: Long, active: Int): Unit = "gtk_toggle_button_set_active"
 extern "libgtk-3.so.0" def gtkToggleButtonGetActive(button: Long): Int = "gtk_toggle_button_get_active"
 extern "libgtk-3.so.0" def gtkEntryNew(): Long = "gtk_entry_new"
+extern "libgtk-3.so.0" def gtkSearchEntryNew(): Long = "gtk_search_entry_new"
 extern "libgtk-3.so.0" def gtkEntrySetText(entry: Long, text: String): Unit = "gtk_entry_set_text"
 extern "libgtk-3.so.0" def gtkEntryGetText(entry: Long): String = "gtk_entry_get_text"
 extern "libgtk-3.so.0" def gtkEntrySetVisibility(entry: Long, seen: Int): Unit = "gtk_entry_set_visibility"
 extern "libgtk-3.so.0" def gtkEntrySetPlaceholderText(entry: Long, text: String): Unit = "gtk_entry_set_placeholder_text"
 extern "libgtk-3.so.0" def gtkEntrySetWidthChars(entry: Long, count: Int): Unit = "gtk_entry_set_width_chars"
 extern "libgtk-3.so.0" def gtkEditableSelectRegion(entry: Long, from: Int, to: Int): Unit = "gtk_editable_select_region"
+extern "libgtk-3.so.0" def gtkEditableGetSelectionBounds(entry: Long, from: Long, to: Long): Int = "gtk_editable_get_selection_bounds"
+extern "libgtk-3.so.0" def gtkEditableGetPosition(entry: Long): Int = "gtk_editable_get_position"
+extern "libgtk-3.so.0" def gtkEditableSetPosition(entry: Long, place: Int): Unit = "gtk_editable_set_position"
+extern "libgtk-3.so.0" def gtkEditableGetChars(entry: Long, from: Int, to: Int): Long = "gtk_editable_get_chars"
+extern "libgtk-3.so.0" def gtkEditableDeleteText(entry: Long, from: Int, to: Int): Unit = "gtk_editable_delete_text"
+extern "libgtk-3.so.0" def gtkEditableInsertText(entry: Long, text: Long, length: Int, place: Long): Unit = "gtk_editable_insert_text"
 extern "libgtk-3.so.0" def gtkEditableSetEditable(entry: Long, editable: Int): Unit = "gtk_editable_set_editable"
 extern "libgtk-3.so.0" def gtkScaleNewWithRange(orientation: Int, low: Double, high: Double, step: Double): Long = "gtk_scale_new_with_range"
 extern "libgtk-3.so.0" def gtkScaleSetDrawValue(scale: Long, draw: Int): Unit = "gtk_scale_set_draw_value"
@@ -116,6 +125,46 @@ extern "libgtk-3.so.0" def gtkTextViewSetEditable(view: Long, editable: Int): Un
 extern "libgtk-3.so.0" def gtkTextBufferSetText(buffer: Long, text: Long, length: Int): Unit = "gtk_text_buffer_set_text"
 extern "libgtk-3.so.0" def gtkTextBufferGetBounds(buffer: Long, from: Long, to: Long): Unit = "gtk_text_buffer_get_bounds"
 extern "libgtk-3.so.0" def gtkTextBufferGetText(buffer: Long, from: Long, to: Long, hidden: Int): Long = "gtk_text_buffer_get_text"
+extern "libgtk-3.so.0" def gtkTextBufferGetSelectionBounds(buffer: Long, from: Long, to: Long): Int = "gtk_text_buffer_get_selection_bounds"
+extern "libgtk-3.so.0" def gtkTextBufferGetIterAtOffset(buffer: Long, place: Long, offset: Int): Unit = "gtk_text_buffer_get_iter_at_offset"
+extern "libgtk-3.so.0" def gtkTextIterGetOffset(place: Long): Int = "gtk_text_iter_get_offset"
+extern "libgtk-3.so.0" def gtkTextBufferDelete(buffer: Long, from: Long, to: Long): Unit = "gtk_text_buffer_delete"
+extern "libgtk-3.so.0" def gtkTextBufferInsert(buffer: Long, place: Long, text: Long, length: Int): Unit = "gtk_text_buffer_insert"
+extern "libgtk-3.so.0" def gtkTextBufferPlaceCursor(buffer: Long, place: Long): Unit = "gtk_text_buffer_place_cursor"
+extern "libgtk-3.so.0" def gtkTextBufferGetInsert(buffer: Long): Long = "gtk_text_buffer_get_insert"
+extern "libgtk-3.so.0" def gtkTextViewScrollMarkOnscreen(view: Long, mark: Long): Unit = "gtk_text_view_scroll_mark_onscreen"
+extern "libgtk-3.so.0" def gtkTextViewScrollToMark(view: Long, mark: Long, margin: Double, align: Int, x: Double, y: Double): Unit = "gtk_text_view_scroll_to_mark"
+extern "libgtk-3.so.0" def gtkScrolledWindowGetVadjustment(scroll: Long): Long = "gtk_scrolled_window_get_vadjustment"
+extern "libgtk-3.so.0" def gtkAdjustmentGetValue(bar: Long): Double = "gtk_adjustment_get_value"
+extern "libgtk-3.so.0" def gtkAdjustmentGetUpper(bar: Long): Double = "gtk_adjustment_get_upper"
+extern "libgtk-3.so.0" def gtkAdjustmentGetPageSize(bar: Long): Double = "gtk_adjustment_get_page_size"
+extern "libgtk-3.so.0" def gtkTextBufferGetEndIter(buffer: Long, place: Long): Unit = "gtk_text_buffer_get_end_iter"
+extern "libgtk-3.so.0" def gtkTextBufferGetMark(buffer: Long, name: String): Long = "gtk_text_buffer_get_mark"
+extern "libgtk-3.so.0" def gtkTextBufferCreateMark(buffer: Long, name: String, place: Long, stays: Int): Long = "gtk_text_buffer_create_mark"
+extern "libgtk-3.so.0" def gtkTextViewGetIterLocation(view: Long, place: Long, box: Long): Unit = "gtk_text_view_get_iter_location"
+extern "libgtk-3.so.0" def gtkTextViewGetIterAtLocation(view: Long, place: Long, x: Int, y: Int): Int = "gtk_text_view_get_iter_at_location"
+extern "libgtk-3.so.0" def gtkTextViewWindowToBufferCoords(view: Long, window: Int, x: Int, y: Int, toX: Long, toY: Long): Unit = "gtk_text_view_window_to_buffer_coords"
+extern "libgtk-3.so.0" def gtkTextViewGetWindow(view: Long, window: Int): Long = "gtk_text_view_get_window"
+extern "libgtk-3.so.0" def gtkTextViewGetVisibleRect(view: Long, box: Long): Unit = "gtk_text_view_get_visible_rect"
+extern "libgtk-3.so.0" def gtkTextViewGetLineAtY(view: Long, place: Long, y: Int, top: Long): Unit = "gtk_text_view_get_line_at_y"
+extern "libgtk-3.so.0" def gtkTextViewBufferToWindowCoords(view: Long, window: Int, x: Int, y: Int, toX: Long, toY: Long): Unit = "gtk_text_view_buffer_to_window_coords"
+extern "libgtk-3.so.0" def gtkTextBufferGetTagTable(buffer: Long): Long = "gtk_text_buffer_get_tag_table"
+extern "libgtk-3.so.0" def gtkTextTagTableLookup(table: Long, name: String): Long = "gtk_text_tag_table_lookup"
+extern "libgtk-3.so.0" def gtkTextBufferCreateTag(buffer: Long, name: String,..., end: Long): Long = "gtk_text_buffer_create_tag"
+extern "libgtk-3.so.0" def gtkTextBufferApplyTag(buffer: Long, tag: Long, from: Long, to: Long): Unit = "gtk_text_buffer_apply_tag"
+extern "libgtk-3.so.0" def gtkTextBufferRemoveTag(buffer: Long, tag: Long, from: Long, to: Long): Unit = "gtk_text_buffer_remove_tag"
+extern "libgtk-3.so.0" def gtkTextBufferRemoveAllTags(buffer: Long, from: Long, to: Long): Unit = "gtk_text_buffer_remove_all_tags"
+extern "libgtk-3.so.0" def gtkProgressBarPulse(bar: Long): Unit = "gtk_progress_bar_pulse"
+extern "libgtk-3.so.0" def gtkProgressBarSetPulseStep(bar: Long, step: Double): Unit = "gtk_progress_bar_set_pulse_step"
+extern "libgtk-3.so.0" def gtkShowUri(window: Long, address: String, time: Int, error: Long): Int = "gtk_show_uri_on_window"
+extern "libglib-2.0.so.0" def gFilenameToUri(path: String, host: Long, error: Long): Long = "g_filename_to_uri"
+extern "libglib-2.0.so.0" def gErrorFree(error: Long): Unit = "g_error_free"
+extern "libglib-2.0.so.0" def gStrndup(text: Long, bytes: Long): Long = "g_strndup"
+extern "libglib-2.0.so.0" def gUtf8Strlen(text: Long, bytes: Long): Long = "g_utf8_strlen"
+extern "libgtk-3.so.0" def gtkWindowGetPosition(window: Long, x: Long, y: Long): Unit = "gtk_window_get_position"
+extern "libgdk-3.so.0" def gdkWindowGetState(window: Long): Int = "gdk_window_get_state"
+extern "libgdk-3.so.0" def gdkDisplayGetMonitorAtPoint(display: Long, x: Int, y: Int): Long = "gdk_display_get_monitor_at_point"
+extern "libgdk-3.so.0" def gdkMonitorGetWorkarea(monitor: Long, area: Long): Unit = "gdk_monitor_get_workarea"
 extern "libgtk-3.so.0" def gtkTextBufferSelectRange(buffer: Long, from: Long, to: Long): Unit = "gtk_text_buffer_select_range"
 extern "libgtk-3.so.0" def gtkComboBoxTextNew(): Long = "gtk_combo_box_text_new"
 extern "libgtk-3.so.0" def gtkComboBoxTextAppendText(box: Long, text: String): Unit = "gtk_combo_box_text_append_text"
@@ -148,6 +197,9 @@ extern "libgtk-3.so.0" def gtkTreeViewGetSelection(view: Long): Long = "gtk_tree
 extern "libgtk-3.so.0" def gtkTreeViewExpandRow(view: Long, path: Long, all: Int): Int = "gtk_tree_view_expand_row"
 extern "libgtk-3.so.0" def gtkTreeViewCollapseRow(view: Long, path: Long): Int = "gtk_tree_view_collapse_row"
 extern "libgtk-3.so.0" def gtkTreeViewGetPathAtPos(view: Long, x: Int, y: Int, path: Long, column: Long, cellX: Long, cellY: Long): Int = "gtk_tree_view_get_path_at_pos"
+extern "libgtk-3.so.0" def gtkTreeViewGetCursor(view: Long, path: Long, column: Long): Unit = "gtk_tree_view_get_cursor"
+extern "libgtk-3.so.0" def gtkTreeViewSetCursor(view: Long, path: Long, column: Long, edit: Int): Unit = "gtk_tree_view_set_cursor"
+extern "libgtk-3.so.0" def gtkTreePathCompare(a: Long, b: Long): Int = "gtk_tree_path_compare"
 extern "libgtk-3.so.0" def gtkTreeViewScrollToCell(view: Long, path: Long, column: Long, align: Int, row: Float, across: Float): Unit = "gtk_tree_view_scroll_to_cell"
 extern "libgtk-3.so.0" def gtkTreeViewColumnNew(): Long = "gtk_tree_view_column_new"
 extern "libgtk-3.so.0" def gtkTreeViewColumnSetTitle(column: Long, title: String): Unit = "gtk_tree_view_column_set_title"
@@ -163,6 +215,38 @@ extern "libgtk-3.so.0" def gtkTreeViewColumnSetSortOrder(column: Long, order: In
 extern "libgtk-3.so.0" def gtkTreeViewColumnPackStart(column: Long, cell: Long, expand: Int): Unit = "gtk_tree_view_column_pack_start"
 extern "libgtk-3.so.0" def gtkTreeViewColumnAddAttribute(column: Long, cell: Long, name: String, place: Int): Unit = "gtk_tree_view_column_add_attribute"
 extern "libgtk-3.so.0" def gtkTreeViewColumnSetCellDataFunc(column: Long, cell: Long, call: Long, data: Long, destroy: Long): Unit = "gtk_tree_view_column_set_cell_data_func"
+extern "libgtk-3.so.0" def gtkDragDestSet(widget: Long, defaults: Int, targets: Long, count: Int, actions: Int): Unit = "gtk_drag_dest_set"
+extern "libgtk-3.so.0" def gtkDragDestUnset(widget: Long): Unit = "gtk_drag_dest_unset"
+extern "libgtk-3.so.0" def gtkDragDestAddUriTargets(widget: Long): Unit = "gtk_drag_dest_add_uri_targets"
+extern "libgtk-3.so.0" def gtkDragSourceSet(widget: Long, buttons: Int, targets: Long, count: Int, actions: Int): Unit = "gtk_drag_source_set"
+extern "libgtk-3.so.0" def gtkDragSetIconSurface(context: Long, surface: Long): Unit = "gtk_drag_set_icon_surface"
+extern "libgtk-3.so.0" def gtkDragGetSourceWidget(context: Long): Long = "gtk_drag_get_source_widget"
+extern "libgtk-3.so.0" def gtkDragFinish(context: Long, good: Int, remove: Int, time: Int): Unit = "gtk_drag_finish"
+extern "libgtk-3.so.0" def gtkGetCurrentEventTime(): Int = "gtk_get_current_event_time"
+extern "libgdk-3.so.0" def gdkDragStatus(context: Long, action: Int, time: Int): Unit = "gdk_drag_status"
+extern "libgtk-3.so.0" def gtkTreeViewGetDestRowAtPos(view: Long, x: Int, y: Int, path: Long, place: Long): Int = "gtk_tree_view_get_dest_row_at_pos"
+extern "libgtk-3.so.0" def gtkTreeViewSetDragDestRow(view: Long, path: Long, place: Int): Unit = "gtk_tree_view_set_drag_dest_row"
+extern "libgtk-3.so.0" def gtkSelectionDataGetUris(data: Long): Long = "gtk_selection_data_get_uris"
+extern "libglib-2.0.so.0" def gFilenameFromUri(uri: Long, host: Long, error: Long): Long = "g_filename_from_uri"
+extern "libgio-2.0.so.0" def gBusGetSync(kind: Int, cancel: Long, error: Long): Long = "g_bus_get_sync"
+extern "libgio-2.0.so.0" def gDbusConnectionCall(bus: Long, name: String, path: String, interface: String, method: String, values: Long, answer: Long, flags: Int, wait: Int, cancel: Long, done: Long, data: Long): Unit = "g_dbus_connection_call"
+extern "libglib-2.0.so.0" def gVariantNewName(form: String,..., name: String): Long = "g_variant_new_parsed"
+extern "libglib-2.0.so.0" def gVariantNewParsed(form: String,..., program: String, icon: String, title: String, detail: String): Long = "g_variant_new_parsed"
+extern "libglib-2.0.so.0" def gStrfreev(texts: Long): Unit = "g_strfreev"
+extern "libgtk-3.so.0" def gtkCellRendererPixbufNew(): Long = "gtk_cell_renderer_pixbuf_new"
+extern "libgtk-3.so.0" def gtkComboBoxTextNewWithEntry(): Long = "gtk_combo_box_text_new_with_entry"
+extern "libgtk-3.so.0" def gtkComboBoxGetModel(box: Long): Long = "gtk_combo_box_get_model"
+extern "libgtk-3.so.0" def gtkBinGetChild(bin: Long): Long = "gtk_bin_get_child"
+extern "libgtk-3.so.0" def gtkEntryCompletionNew(): Long = "gtk_entry_completion_new"
+extern "libgtk-3.so.0" def gtkEntryCompletionSetModel(completion: Long, model: Long): Unit = "gtk_entry_completion_set_model"
+extern "libgtk-3.so.0" def gtkEntryCompletionSetTextColumn(completion: Long, column: Int): Unit = "gtk_entry_completion_set_text_column"
+extern "libgtk-3.so.0" def gtkEntryCompletionSetPopupSingleMatch(completion: Long, single: Int): Unit = "gtk_entry_completion_set_popup_single_match"
+extern "libgtk-3.so.0" def gtkEntrySetCompletion(entry: Long, completion: Long): Unit = "gtk_entry_set_completion"
+extern "libgtk-3.so.0" def gtkCellRendererToggleNew(): Long = "gtk_cell_renderer_toggle_new"
+extern "libgtk-3.so.0" def gtkTreeSelectionIterIsSelected(selection: Long, row: Long): Int = "gtk_tree_selection_iter_is_selected"
+extern "libgtk-3.so.0" def gtkTreeViewColumnGetWidth(column: Long): Int = "gtk_tree_view_column_get_width"
+extern "libgdk-3.so.0" def gdkWindowGetPosition(window: Long, x: Long, y: Long): Unit = "gdk_window_get_position"
+extern "libgtk-3.so.0" def gtkTreeViewColumnQueueResize(column: Long): Unit = "gtk_tree_view_column_queue_resize"
 extern "libgtk-3.so.0" def gtkCellRendererTextNew(): Long = "gtk_cell_renderer_text_new"
 extern "libgtk-3.so.0" def gtkTreeSelectionSetMode(selection: Long, mode: Int): Unit = "gtk_tree_selection_set_mode"
 extern "libgtk-3.so.0" def gtkTreeSelectionGetSelectedRows(selection: Long, model: Long): Long = "gtk_tree_selection_get_selected_rows"
@@ -170,12 +254,17 @@ extern "libgtk-3.so.0" def gtkTreeSelectionSelectPath(selection: Long, path: Lon
 extern "libgtk-3.so.0" def gtkTreeSelectionPathIsSelected(selection: Long, path: Long): Int = "gtk_tree_selection_path_is_selected"
 extern "libgtk-3.so.0" def gtkTreeSelectionUnselectAll(selection: Long): Unit = "gtk_tree_selection_unselect_all"
 extern "libgtk-3.so.0" def gtkTreeModelGetPath(model: Long, row: Long): Long = "gtk_tree_model_get_path"
+extern "libgtk-3.so.0" def gtkTreeModelIterNChildren(model: Long, row: Long): Int = "gtk_tree_model_iter_n_children"
 extern "libgtk-3.so.0" def gtkTreeModelGetIter(model: Long, row: Long, path: Long): Int = "gtk_tree_model_get_iter"
 extern "libgtk-3.so.0" def gtkTreeModelRowChanged(model: Long, path: Long, row: Long): Unit = "gtk_tree_model_row_changed"
 extern "libgtk-3.so.0" def gtkTreePathNewFromString(text: String): Long = "gtk_tree_path_new_from_string"
 extern "libgtk-3.so.0" def gtkTreePathGetIndices(path: Long): Long = "gtk_tree_path_get_indices"
 extern "libgtk-3.so.0" def gtkTreePathFree(path: Long): Unit = "gtk_tree_path_free"
 extern "libgtk-3.so.0" def gtkMenuBarNew(): Long = "gtk_menu_bar_new"
+extern "libgtk-3.so.0" def gtkMenuItemNewWithMnemonic(text: String): Long = "gtk_menu_item_new_with_mnemonic"
+extern "libgtk-3.so.0" def gtkLabelNewWithMnemonic(text: String): Long = "gtk_label_new_with_mnemonic"
+extern "libgtk-3.so.0" def gtkLabelSetTextWithMnemonic(label: Long, text: String): Unit = "gtk_label_set_text_with_mnemonic"
+extern "libgtk-3.so.0" def gtkLabelSetMnemonicWidget(label: Long, widget: Long): Unit = "gtk_label_set_mnemonic_widget"
 extern "libgtk-3.so.0" def gtkMenuNew(): Long = "gtk_menu_new"
 extern "libgtk-3.so.0" def gtkMenuItemNew(): Long = "gtk_menu_item_new"
 extern "libgtk-3.so.0" def gtkMenuItemNewWithLabel(text: String): Long = "gtk_menu_item_new_with_label"
@@ -185,8 +274,56 @@ extern "libgtk-3.so.0" def gtkCheckMenuItemGetActive(item: Long): Int = "gtk_che
 extern "libgtk-3.so.0" def gtkSeparatorMenuItemNew(): Long = "gtk_separator_menu_item_new"
 extern "libgtk-3.so.0" def gtkMenuItemSetSubmenu(item: Long, menu: Long): Unit = "gtk_menu_item_set_submenu"
 extern "libgtk-3.so.0" def gtkMenuShellAppend(menu: Long, item: Long): Unit = "gtk_menu_shell_append"
+extern "libgtk-3.so.0" def gtkMenuShellPrepend(menu: Long, item: Long): Unit = "gtk_menu_shell_prepend"
+extern "libgtk-3.so.0" def gtkMenuShellInsert(menu: Long, item: Long, place: Int): Unit = "gtk_menu_shell_insert"
+extern "libgtk-3.so.0" def gtkStatusIconNew(): Long = "gtk_status_icon_new"
+extern "libgtk-3.so.0" def gtkStatusIconSetFromPixbuf(icon: Long, picture: Long): Unit = "gtk_status_icon_set_from_pixbuf"
+extern "libgtk-3.so.0" def gtkStatusIconSetTooltipText(icon: Long, text: String): Unit = "gtk_status_icon_set_tooltip_text"
+extern "libgtk-3.so.0" def gtkStatusIconSetVisible(icon: Long, on: Int): Unit = "gtk_status_icon_set_visible"
+extern "libgtk-3.so.0" def gtkStatusIconIsEmbedded(icon: Long): Int = "gtk_status_icon_is_embedded"
+extern "libgdk-3.so.0" def gdkPixbufGetFromSurface(surface: Long, x: Int, y: Int, width: Int, height: Int): Long = "gdk_pixbuf_get_from_surface"
+extern "libcairo.so.2" def cairoSurfaceWriteToPng(surface: Long, path: String): Int = "cairo_surface_write_to_png"
+extern "libgmodule-2.0.so.0" def gModuleOpen(name: String, flags: Int): Long = "g_module_open"
+extern "libgmodule-2.0.so.0" def gModuleSymbol(library: Long, name: String, into: Long): Int = "g_module_symbol"
+extern "libglib-2.0.so.0" def gGetUserRuntimeDir(): String = "g_get_user_runtime_dir"
+extern "libglib-2.0.so.0" def gUuidStringRandom(): Long = "g_uuid_string_random"
+extern "libgio-2.0.so.0" def gDbusConnectionCallSync(bus: Long, name: String, path: String, interface: String, method: String, values: Long, answer: Long, flags: Int, wait: Int, cancel: Long, error: Long): Long = "g_dbus_connection_call_sync"
+extern "libglib-2.0.so.0" def gVariantUnref(value: Long): Unit = "g_variant_unref"
+extern "" def callNewIndicator(function: Long, name: String, icon: String, category: Int): Long
+extern "" def callSetNumber(function: Long, object: Long, value: Int): Unit
+extern "" def callSetObject(function: Long, object: Long, value: Long): Unit
+extern "" def callSetText(function: Long, object: Long, text: String): Unit
+extern "" def callSetIcon(function: Long, object: Long, icon: String, text: String): Unit
+extern "libgtk-3.so.0" def gtkMenuPopupAtRect(menu: Long, window: Long, rectangle: Long, at: Int, corner: Int, event: Long): Unit = "gtk_menu_popup_at_rect"
+extern "libgtk-3.so.0" def gtkTreeViewGetCellArea(view: Long, path: Long, column: Long, into: Long): Unit = "gtk_tree_view_get_cell_area"
+extern "libgtk-3.so.0" def gtkTreeViewGetBinWindow(view: Long): Long = "gtk_tree_view_get_bin_window"
 extern "libgtk-3.so.0" def gtkMenuPopupAtPointer(menu: Long, event: Long): Unit = "gtk_menu_popup_at_pointer"
 extern "libgtk-3.so.0" def gtkFileChooserNativeNew(title: String, parent: Long, action: Int, accept: Long, cancel: Long): Long = "gtk_file_chooser_native_new"
+extern "libgtk-3.so.0" def gtkPrintUnixDialogNew(title: String, owner: Long): Long = "gtk_print_unix_dialog_new"
+extern "libgtk-3.so.0" def gtkPrintUnixDialogSetManualCapabilities(dialog: Long, can: Int): Unit = "gtk_print_unix_dialog_set_manual_capabilities"
+extern "libgtk-3.so.0" def gtkPrintUnixDialogSetEmbedPageSetup(dialog: Long, on: Int): Unit = "gtk_print_unix_dialog_set_embed_page_setup"
+extern "libgtk-3.so.0" def gtkPrintUnixDialogGetSelectedPrinter(dialog: Long): Long = "gtk_print_unix_dialog_get_selected_printer"
+extern "libgtk-3.so.0" def gtkPrintUnixDialogGetSettings(dialog: Long): Long = "gtk_print_unix_dialog_get_settings"
+extern "libgtk-3.so.0" def gtkPrintUnixDialogGetPageSetup(dialog: Long): Long = "gtk_print_unix_dialog_get_page_setup"
+extern "libgtk-3.so.0" def gtkDialogRun(dialog: Long): Int = "gtk_dialog_run"
+extern "libgtk-3.so.0" def gtkPageSetupGetPaperWidth(setup: Long, unit: Int): Double = "gtk_page_setup_get_paper_width"
+extern "libgtk-3.so.0" def gtkPageSetupGetPaperHeight(setup: Long, unit: Int): Double = "gtk_page_setup_get_paper_height"
+extern "libgtk-3.so.0" def gtkPageSetupGetOrientation(setup: Long): Int = "gtk_page_setup_get_orientation"
+extern "libgtk-3.so.0" def gtkPrintJobNew(title: String, printer: Long, settings: Long, setup: Long): Long = "gtk_print_job_new"
+extern "libgtk-3.so.0" def gtkPrintJobGetSurface(job: Long, error: Long): Long = "gtk_print_job_get_surface"
+extern "libgtk-3.so.0" def gtkPrintJobGetPages(job: Long): Int = "gtk_print_job_get_pages"
+extern "libgtk-3.so.0" def gtkPrintJobGetPageRanges(job: Long, count: Long): Long = "gtk_print_job_get_page_ranges"
+extern "libgtk-3.so.0" def gtkPrintJobGetRotate(job: Long): Int = "gtk_print_job_get_rotate"
+extern "libgtk-3.so.0" def gtkPrintJobGetStatus(job: Long): Int = "gtk_print_job_get_status"
+extern "libgtk-3.so.0" def gtkPrintJobSend(job: Long, done: Long, data: Long, free: Long): Unit = "gtk_print_job_send"
+extern "libcairo.so.2" def cairoPdfSurfaceCreate(path: String, width: Double, height: Double): Long = "cairo_pdf_surface_create"
+extern "libcairo.so.2" def cairoPdfSurfaceSetSize(surface: Long, width: Double, height: Double): Unit = "cairo_pdf_surface_set_size"
+extern "libcairo.so.2" def cairoSurfaceGetType(surface: Long): Int = "cairo_surface_get_type"
+extern "libcairo.so.2" def cairoSurfaceDestroy(surface: Long): Unit = "cairo_surface_destroy"
+extern "libcairo.so.2" def cairoSurfaceFinish(surface: Long): Unit = "cairo_surface_finish"
+extern "libcairo.so.2" def cairoStatus(c: Long): Int = "cairo_status"
+extern "libcairo.so.2" def cairoShowPage(c: Long): Unit = "cairo_show_page"
+extern "libcairo.so.2" def cairoRotate(c: Long, angle: Double): Unit = "cairo_rotate"
 extern "libgtk-3.so.0" def gtkNativeDialogRun(dialog: Long): Int = "gtk_native_dialog_run"
 extern "libgtk-3.so.0" def gtkFileChooserGetFilenames(chooser: Long): Long = "gtk_file_chooser_get_filenames"
 extern "libgtk-3.so.0" def gtkFileChooserSetSelectMultiple(chooser: Long, many: Int): Unit = "gtk_file_chooser_set_select_multiple"
@@ -227,11 +364,19 @@ extern "libgobject-2.0.so.0" def gObjectUnref(object: Long): Unit = "g_object_un
 extern "libgobject-2.0.so.0" def gObjectRefSink(object: Long): Long = "g_object_ref_sink"
 extern "libgobject-2.0.so.0" def gObjectSetData(object: Long, key: String, value: Long): Unit = "g_object_set_data"
 extern "libgobject-2.0.so.0" def gObjectGetData(object: Long, key: String): Long = "g_object_get_data"
+extern "libgobject-2.0.so.0" def gSignalStopEmissionByName(object: Long, signal: String): Unit = "g_signal_stop_emission_by_name"
 extern "libgobject-2.0.so.0" def gObjectSetText(object: Long, name: String,..., text: String, end: Long): Unit = "g_object_set"
+extern "libgobject-2.0.so.0" def gObjectSetLong(object: Long, name: String,..., value: Long, end: Long): Unit = "g_object_set"
 extern "libgobject-2.0.so.0" def gObjectSetInt(object: Long, name: String,..., value: Int, end: Long): Unit = "g_object_set"
 extern "libgobject-2.0.so.0" def gObjectSetDouble(object: Long, name: String,..., value: Double, end: Long): Unit = "g_object_set"
 extern "libgobject-2.0.so.0" def gObjectGet(object: Long, name: String,..., into: Long, end: Long): Unit = "g_object_get"
 extern "libgobject-2.0.so.0" def gSignalConnect(object: Long, signal: String, handler: Long, data: Long, destroy: Long, flags: Int): Long = "g_signal_connect_data"
+extern "libcairo.so.2" def cairoImageSurfaceCreate(format: Int, width: Int, height: Int): Long = "cairo_image_surface_create"
+extern "libcairo.so.2" def cairoSurfaceSetDeviceScale(surface: Long, x: Double, y: Double): Unit = "cairo_surface_set_device_scale"
+extern "libcairo.so.2" def cairoSurfaceSetDeviceOffset(surface: Long, x: Double, y: Double): Unit = "cairo_surface_set_device_offset"
+extern "libcairo.so.2" def cairoSetSourceSurface(c: Long, surface: Long, x: Double, y: Double): Unit = "cairo_set_source_surface"
+extern "libcairo.so.2" def cairoCreate(surface: Long): Long = "cairo_create"
+extern "libcairo.so.2" def cairoDestroy(c: Long): Unit = "cairo_destroy"
 extern "libcairo.so.2" def cairoMoveTo(c: Long, x: Double, y: Double): Unit = "cairo_move_to"
 extern "libcairo.so.2" def cairoLineTo(c: Long, x: Double, y: Double): Unit = "cairo_line_to"
 extern "libcairo.so.2" def cairoCurveTo(c: Long, a: Double, b: Double, x: Double, y: Double, toX: Double, toY: Double): Unit = "cairo_curve_to"
@@ -240,6 +385,7 @@ extern "libcairo.so.2" def cairoNewPath(c: Long): Unit = "cairo_new_path"
 extern "libcairo.so.2" def cairoFill(c: Long): Unit = "cairo_fill"
 extern "libcairo.so.2" def cairoStroke(c: Long): Unit = "cairo_stroke"
 extern "libcairo.so.2" def cairoPaint(c: Long): Unit = "cairo_paint"
+extern "libcairo.so.2" def cairoClip(c: Long): Unit = "cairo_clip"
 extern "libcairo.so.2" def cairoSave(c: Long): Unit = "cairo_save"
 extern "libcairo.so.2" def cairoRestore(c: Long): Unit = "cairo_restore"
 extern "libcairo.so.2" def cairoScale(c: Long, x: Double, y: Double): Unit = "cairo_scale"
@@ -253,6 +399,8 @@ extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufNewFromFile(path: String, error: Lo
 extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufGetWidth(picture: Long): Int = "gdk_pixbuf_get_width"
 extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufGetHeight(picture: Long): Int = "gdk_pixbuf_get_height"
 extern "libpango-1.0.so.0" def pangoLayoutGetPixelSize(layout: Long, width: Long, height: Long): Unit = "pango_layout_get_pixel_size"
+extern "libpango-1.0.so.0" def pangoLayoutSetWidth(layout: Long, width: Int): Unit = "pango_layout_set_width"
+extern "libpango-1.0.so.0" def pangoLayoutSetAlignment(layout: Long, place: Int): Unit = "pango_layout_set_alignment"
 extern "libpango-1.0.so.0" def pangoLayoutSetFontDescription(layout: Long, font: Long): Unit = "pango_layout_set_font_description"
 extern "libpango-1.0.so.0" def pangoFontDescriptionFromString(name: String): Long = "pango_font_description_from_string"
 extern "libpango-1.0.so.0" def pangoFontDescriptionFree(font: Long): Unit = "pango_font_description_free"
@@ -264,6 +412,12 @@ private val pInnerWide = pOwn
 private val pInnerTall = pOwn + 1
 private val pLoaded = pOwn + 2
 private val pDragging = pOwn + 3
+// 1 for a widget whose rows can be dragged away, and 2 for one that takes some.
+private val pDrags = pOwn + 4
+// An input method has unfinished letters in a text.
+private val pComposing = pOwn + 5
+// The pointer is on a link in a text.
+private val pOnLink = pOwn + 6
 private val hSheet = hOwn
 private val hMain = hOwn + 1
 
@@ -271,6 +425,14 @@ private val hMain = hOwn + 1
 // number the signal was connected with first, and one for the cells of tables.
 private mutable guiNote = 0L
 private mutable guiCellNote = 0L
+private mutable guiSignNote = 0L
+// Stands for the cell of the check boxes where others have a column.
+private val guiTickColumn = 999
+private mutable guiBus = 0L
+private mutable guiFilesNote = 0L
+// The icons of rows as surfaces, by name, color and density.
+private val guiSignKeys: Array<String> = Array#empty()
+private val guiSignSurfaces: Array<Long> = Array#empty()
 private mutable guiTheme = 0L
 // Room for what a call answers through a pointer.
 private mutable guiScratch = 0L
@@ -301,6 +463,37 @@ private val sEntered = 17
 private val sIcon = 18
 private val sMenuPress = 19
 private val sSurface = 20
+// Text that comes into a field and text that goes.
+private val sPut = 21
+private val sTaken = 22
+private val sMoved = 32
+private val sCopies = 33
+private val sPastes = 34
+// The menu of a field opens, and what this library adds to it.
+private val sFieldMenu = 23
+private val sUndo = 24
+private val sRedo = 25
+// A row is dragged away, over a widget, out of it, and dropped.
+private val sDrag = 26
+private val sOver = 27
+private val sOut = 28
+private val sDrop = 29
+private val sDragEnd = 30
+private val sPopup = 31
+// A check box in a row
+private val sTick = 35
+// The marks of lists in a text, and letters an input method has not finished
+private val sMarks = 36
+private val sComposed = 37
+// The pointer over a rich text, and a button that is let go there
+private val sLinkOver = 38
+private val sLinkPress = 39
+// The edge of a title, and a table or a list without rows
+private val sEdge = 40
+private val sNothing = 41
+// The pointer over a table or a list, and out of it
+private val sCellOver = 42
+private val sCellOut = 43
 private val sColumn = 50
 
 // Call `use` with the address and the size of a copy of `text`, which can be
@@ -333,6 +526,8 @@ private def backendStart(): Unit = {
   guiScratch = gMalloc0(256L)
   guiNote = __lasting("llll>i", (data: Long, a: Long, b: Long, c: Long) => guiSignal(int(data / 100L), int(data % 100L), a, b, c))
   guiCellNote = __lasting("lllll>v", (column: Long, cell: Long, model: Long, row: Long, data: Long) => guiShowCell(cell, model, row, int(data / 1000L), int(data % 1000L)))
+  guiSignNote = __lasting("lllll>v", (column: Long, cell: Long, model: Long, row: Long, data: Long) => guiShowSign(cell, model, row, int(data / 1000L), int(data % 1000L)))
+  guiFilesNote = __lasting("lliill>v", (id: Long, context: Long, x: Int, y: Int, data: Long, kind: Long) => guiFilesFell(int(id), guiFilesIn(data)))
   guiTheme = gtkCssProviderNew()
   gtkStyleContextAddProviderForScreen(gdkScreenGetDefault(), guiTheme, 700)
   // What the theme of the system is, before this library sets it.
@@ -341,6 +536,22 @@ private def backendStart(): Unit = {
   __pokeWord(guiScratch, 0L)
   gObjectGet(gtkSettingsGetDefault(), "gtk-application-prefer-dark-theme", guiScratch, 0L)
   guiSystemDark = __peekWord(guiScratch) % 4294967296L != 0L || endsWith(toLowerCase(name), "-dark")
+  if(!guiHasTheme(name)) {
+    // GTK would draw the dialogs of the system light, whatever is asked for.
+    gObjectSetText(gtkSettingsGetDefault(), "gtk-theme-name", "Adwaita", 0L)
+  }
+}
+
+private def guiHasTheme(name: String): Boolean = {
+  // GTK brings these itself.
+  mutable found = foldLeft(["Adwaita", "HighContrast", "HighContrastInverse"])(false)((known, own) => known || own == name)
+  val home = if(hasEnv("HOME")) getEnv("HOME") else ""
+  val own = if(hasEnv("XDG_DATA_HOME")) getEnv("XDG_DATA_HOME") else home + "/.local/share"
+  val shared = if(hasEnv("XDG_DATA_DIRS")) getEnv("XDG_DATA_DIRS") else "/usr/local/share:/usr/share"
+  foreach(place in split(own + ":" + shared, ":")) {
+    found = found || Dir#exists(place + "/themes/" + name)
+  }
+  found || Dir#exists(home + "/.themes/" + name)
 }
 
 private mutable guiSystemDark = false
@@ -386,7 +597,7 @@ private def backendTheme(): Unit = {
 // The style sheet of every window. "$7" is tone 7 of the theme.
 private def guiThemeRules(): String = join([
   "window, .k-surface { background-color: $0; color: $7; }",
-  "box.k-popup { background-color: $1; border: 1px solid $5; }",
+  "box.k-popup { background-color: $1; border: 1px solid $5; } box.k-popup .k-surface { background-color: $1; }",
   "layout.k-inside { background-color: $1; }",
   "label { color: inherit; }",
   "button.k { background-image: none; background-color: $2; color: $7; border: 1px solid $5; border-radius: 6px; padding: 4px 12px; min-height: 22px; box-shadow: 0 1px 1px rgba(0,0,0,0.05); text-shadow: none; outline: 2px solid alpha($10 , 0.55); outline-offset: -4px; -gtk-outline-radius: 4px; -gtk-icon-shadow: none; transition: background-color 120ms; }",
@@ -403,6 +614,8 @@ private def guiThemeRules(): String = join([
   "button.k.flat { background-color: transparent; border-color: transparent; box-shadow: none; padding: 4px 8px; }",
   "button.k.flat:hover { background-color: alpha($8 , 0.14); }",
   "button.k.flat:active { background-color: alpha($8 , 0.24); }",
+  "button.k.held, button.k.held:hover { background-color: $14; color: $21; }",
+  "button.k.held:disabled { color: $9; }",
   "button.k-link { background: none; border: none; box-shadow: none; padding: 0; color: $21; min-height: 0; text-shadow: none; }",
   "button.k-link:hover label { text-decoration: underline; }",
   "button.k-link:disabled { color: $9; }",
@@ -412,17 +625,24 @@ private def guiThemeRules(): String = join([
   "entry:focus, spinbutton:focus { border-color: $10; box-shadow: inset 0 0 0 1px $10; }",
   "spinbutton entry:focus { box-shadow: none; }",
   "entry:disabled, spinbutton:disabled { color: $9; background-color: $0; }",
-  "entry.wrong { border-color: $18; } entry.wrong:focus { border-color: $18; box-shadow: inset 0 0 0 1px $18; }",
-  "entry selection, textview text selection { background-color: $10; color: $13; }",
+  "entry.wrong, button.k.wrong, combobox.wrong button, combobox.wrong entry, spinbutton.wrong, scrolledwindow.k-framed.wrong { border-color: $18; }",
+  "entry.wrong:focus, combobox.wrong entry:focus, spinbutton.wrong:focus, scrolledwindow.k-framed.wrong.focused { border-color: $18; box-shadow: inset 0 0 0 1px $18; }",
+  "entry selection { background-color: $10; color: $13; }",
+  // The letters of a text may have colors of their own, which are to be seen.
+  "textview text selection { background-color: alpha($10 , 0.28); color: $7; }",
   "entry:not(:focus) selection { background-color: transparent; color: $7; }",
   "entry placeholder { color: $9; }",
   "combobox button { background-image: none; background-color: $2; color: $7; border: 1px solid $5; border-radius: 6px; padding: 4px 10px; min-height: 22px; box-shadow: 0 1px 1px rgba(0,0,0,0.05); text-shadow: none; }",
+  "window.popup > frame > border { border-color: $5; } window.popup treeview.view { background-color: $1; -GtkTreeView-vertical-separator: 6; } window.popup treeview.view:selected, window.popup treeview.view:hover { background-color: $14; }",
+  "combobox entry { margin-right: -34px; padding-right: 40px; }",
   "combobox button:hover { background-color: $3; } combobox button:disabled { color: $9; background-color: $0; }",
+  "combobox entry ~ button, combobox entry ~ button:disabled { background: none; border: none; box-shadow: none; min-width: 18px; padding: 4px 8px; }",
   "checkbutton, radiobutton { color: $7; outline: 2px solid alpha($10 , 0.55); outline-offset: 0; -gtk-outline-radius: 4px; } checkbutton:disabled, radiobutton:disabled { color: $9; }",
   "checkbutton check, radiobutton radio { background-image: none; background-color: $17; border: 1px solid $6; box-shadow: none; min-width: 16px; min-height: 16px; margin-right: 4px; -gtk-icon-shadow: none; }",
   "checkbutton check { border-radius: 4px; }",
   "checkbutton check:hover, radiobutton radio:hover { border-color: $10; }",
   "checkbutton check:checked, radiobutton radio:checked { background-color: $10; border-color: $10; color: $13; }",
+  "treeview check { background-image: none; background-color: $17; border: 1px solid $6; border-radius: 4px; box-shadow: none; -gtk-icon-shadow: none; } treeview check:checked { background-color: $10; border-color: $10; color: $13; }",
   "checkbutton check:disabled, radiobutton radio:disabled { background-color: $4; border-color: $5; color: $9; }",
   "checkbutton.k-switch check { min-width: 34px; min-height: 18px; border-radius: 10px; -gtk-icon-source: none; color: transparent; background-color: $19; border-color: $19; background-image: radial-gradient(circle, #ffffff 6.5px, rgba(255,255,255,0) 7px); background-size: 18px 18px; background-position: 0px 0px; background-repeat: no-repeat; transition: background-position 120ms; }",
   "checkbutton.k-switch check:checked { background-color: $10; border-color: $10; background-image: radial-gradient(circle, #ffffff 6.5px, rgba(255,255,255,0) 7px); background-position: 16px 0px; }",
@@ -438,9 +658,10 @@ private def guiThemeRules(): String = join([
   "scrolledwindow.k-framed > textview, scrolledwindow.k-framed > textview text { border-radius: 5px; background-color: transparent; }",
   "scrolledwindow.k-framed undershoot, scrolledwindow undershoot, scrolledwindow overshoot { background: none; }",
   "textview, textview text { background-color: $17; color: $7; caret-color: $7; } textview text:disabled { color: $9; }",
-  "treeview.view { background-color: $17; color: $7; border-color: $16; -GtkTreeView-vertical-separator: 8; -GtkTreeView-horizontal-separator: 12; }",
+  "treeview.view { background-color: transparent; color: $7; border-color: $16; -GtkTreeView-vertical-separator: 8; -GtkTreeView-horizontal-separator: 12; }",
   "treeview.view:hover { background-color: $15; }",
   "treeview.view:selected, treeview.view:selected:focus { background-color: $14; color: $7; }",
+  "treeview.view:drop(active) { border-color: $10; border-width: 2px; box-shadow: none; }",
   "treeview.view:disabled { color: $9; }",
   "treeview.view header button { background-image: none; background-color: $20; color: $8; border: none; border-bottom: 1px solid $16; border-right: 1px solid $16; box-shadow: none; padding: 5px 14px; font-weight: 600; text-shadow: none; }",
   "treeview.view header button:hover { background-color: $3; color: $7; }",
@@ -448,7 +669,7 @@ private def guiThemeRules(): String = join([
   "notebook > header { background-color: $0; background-image: none; border-bottom: 1px solid $5; border-radius: 8px 8px 0 0; padding: 0 4px; }",
   "notebook > header tab { background: none; border: none; box-shadow: none; color: $8; padding: 6px 14px; min-height: 26px; margin: 0; }",
   "notebook > header tab:hover { color: $7; } notebook > header tab:checked { color: $7; font-weight: 600; box-shadow: inset 0 -2px $10; }",
-  "notebook > stack { background-color: $1; }",
+  "notebook > stack { background-color: $1; border-radius: 0 0 7px 7px; }",
   "frame.k-card > border { background-color: $1; border: 1px solid $5; border-radius: 10px; }",
   "frame.k-card { background-color: $1; border-radius: 10px; }",
   "frame.k-bar { background-color: $1; } frame.k-bar > border { border: none; border-bottom: 1px solid $16; }",
@@ -476,16 +697,23 @@ private def backendStyle(id: Int): Unit = {
   val numbers = guiInts[id]
   val kind = numbers[pKind]
   val handle = guiHandle(id)
-  if(handle != 0L) {
+  if(kind == guiMenuItemKind) gtkWidgetQueueDraw(handle) else if(handle != 0L) {
     if(kind == guiButtonKind) {
       guiClassIf(handle, "primary", numbers[pStyle] == guiPrimaryStyle)
       guiClassIf(handle, "danger", numbers[pStyle] == guiDangerStyle)
       guiClassIf(handle, "flat", numbers[pStyle] == guiFlatStyle)
+      guiClassIf(handle, "held", numbers[pValue] == 1 && numbers[pStyle] != guiPrimaryStyle && numbers[pStyle] != guiDangerStyle)
       guiFace(id)
-    } else if(kind == guiTextFieldKind) {
-      guiClassIf(handle, "wrong", numbers[pStyle] == guiDangerStyle)
     }
+    // The frame of a text area is around it, the button of a drop-down in it.
+    guiClassIf(if(kind == guiTextAreaKind) guiLongs[id][hFrame] else handle, "wrong", numbers[pWrong] == 1)
     val plain = numbers[pColor] < 0 && numbers[pFill] < 0 && numbers[pSize] == 0 && numbers[pBold] == 0
+    if(guiIsRich(id)) {
+      guiRichColors(id)
+    }
+    if(kind == guiListKind || kind == guiTableKind || kind == guiTreeKind) {
+      gtkWidgetQueueDraw(handle)
+    }
     if(kind == guiCanvasKind || kind == guiImageKind) {
       gtkWidgetQueueDraw(handle)
     } else if(!plain || guiLongs[id][hSheet] != 0L) {
@@ -620,12 +848,27 @@ private def backendMake(id: Int): Unit = {
     }
     guiConnect(button, "clicked", id, sMain)
   } else if(kind == guiTextFieldKind) {
-    val entry = gtkEntryNew()
+    val box = if(guiHasList(id)) gtkComboBoxTextNewWithEntry() else 0L
+    val entry = if(box != 0L) gtkBinGetChild(box) else if(guiSearches(id)) gtkSearchEntryNew() else gtkEntryNew()
     gtkEntrySetText(entry, text)
     gtkEntrySetWidthChars(entry, 1)
     gtkEntrySetVisibility(entry, 1 - numbers[pFlag])
-    guiInsert(id, entry, entry)
+    guiInsert(id, if(box != 0L) box else entry, entry)
+    if(box != 0L) {
+      backendRows(id)
+      val completion = gtkEntryCompletionNew()
+      gtkEntryCompletionSetModel(completion, gtkComboBoxGetModel(box))
+      gtkEntryCompletionSetTextColumn(completion, 0)
+      gtkEntrySetCompletion(entry, completion)
+      gObjectUnref(completion)
+    }
     guiConnect(entry, "changed", id, sMain)
+    if(numbers[pFlag] == 0) {
+      // What was typed for a password is kept nowhere else.
+      guiConnect(entry, "populate-popup", id, sFieldMenu)
+      guiConnect(entry, "insert-text", id, sPut)
+      guiConnect(entry, "delete-text", id, sTaken)
+    }
   } else if(kind == guiCheckboxKind || kind == guiSwitchKind || kind == guiRadioKind) {
     val box = if(kind == guiRadioKind) {
       val first = guiKids[numbers[pParent]][0]
@@ -656,6 +899,23 @@ private def backendMake(id: Int): Unit = {
     guiWithBytes(text, (bytes, size) => gtkTextBufferSetText(gtkTextViewGetBuffer(view), bytes, size))
     guiInsert(id, guiFramed(view), view)
     guiConnect(gtkTextViewGetBuffer(view), "changed", id, sMain)
+    guiConnect(view, "populate-popup", id, sFieldMenu)
+    guiConnect(gtkTextViewGetBuffer(view), "insert-text", id, sPut)
+    guiConnect(gtkTextViewGetBuffer(view), "delete-range", id, sTaken)
+    if(guiIsRich(id)) {
+      guiConnect(gtkTextViewGetBuffer(view), "mark-set", id, sMoved)
+      guiConnect(view, "copy-clipboard", id, sCopies)
+      guiConnect(view, "cut-clipboard", id, sCopies)
+      guiConnect(view, "paste-clipboard", id, sPastes)
+      guiConnect(view, "preedit-changed", id, sComposed)
+      // GDK_POINTER_MOTION_MASK
+      gtkWidgetAddEvents(view, 4)
+      guiConnect(view, "motion-notify-event", id, sLinkOver)
+      guiConnect(view, "button-release-event", id, sLinkPress)
+      // Behind the text view itself: G_CONNECT_AFTER
+      gSignalConnect(view, "draw", guiNote, long(id * 100 + sMarks), 0L, 3)
+      ()
+    }
   } else if(kind == guiProgressKind) {
     val bar = gtkProgressBarNew()
     guiInsert(id, bar, bar)
@@ -847,6 +1107,12 @@ private def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit
     val surface = guiSurface(id)
     gtkWidgetSetSizeRequest(outer, guiMost(width, 1), guiMost(height, 1))
     gtkLayoutMove(surface, outer, x, y)
+    if(kind == guiScrollKind || kind == guiListKind || kind == guiTableKind || kind == guiTreeKind || kind == guiTextAreaKind) {
+      // GTK complains about scroll bars that are too short for their knob; in a
+      // table they begin below the titles.
+      // GTK_POLICY_NEVER, GTK_POLICY_EXTERNAL, GTK_POLICY_AUTOMATIC
+      gtkScrolledWindowSetPolicy(outer, if(kind == guiScrollKind) 2 else if(width < 44) 3 else 1, if(height < (if(kind == guiTableKind) 88 else 44)) 3 else 1)
+    }
     if((kind == guiCanvasKind || kind == guiImageKind) && (guiInts[id][pInnerWide] != width || guiInts[id][pInnerTall] != height)) {
       guiInts[id][pInnerWide] = width
       guiInts[id][pInnerTall] = height
@@ -890,12 +1156,16 @@ private def backendVisible(id: Int, seen: Boolean): Unit = if(guiKind(id) != gui
 
 private def backendEnable(id: Int): Unit = gtkWidgetSetSensitive(guiHandle(id), guiInts[id][pEnabled])
 
-private def backendTooltip(id: Int): Unit = {
-  val text = guiTexts[id][tTip]
+private def backendTooltip(id: Int): Unit = backendTip(id, guiTexts[id][tTip])
+
+private def backendTip(id: Int, text: String): Unit = {
   gtkWidgetSetTooltipText(if(guiKind(id) == guiScrollKind) guiHandle(id) else guiLongs[id][hFrame], if(text == "") null else text)
 }
 
-private def backendHint(id: Int): Unit = gtkEntrySetPlaceholderText(guiHandle(id), guiTexts[id][tHint])
+// Tell a screen reader the name of a widget.
+private def backendSpeak(id: Int, name: String): Unit = atkObjectSetName(gtkWidgetGetAccessible(guiHandle(id)), name)
+
+private def backendHint(id: Int): Unit = if(guiKind(id) != guiTextFieldKind) gtkWidgetQueueDraw(guiHandle(id)) else gtkEntrySetPlaceholderText(guiHandle(id), guiTexts[id][tHint])
 
 private def backendSetText(id: Int): Unit = {
   val kind = guiKind(id)
@@ -906,10 +1176,13 @@ private def backendSetText(id: Int): Unit = {
   else if(kind == guiTextFieldKind) gtkEntrySetText(handle, text)
   else if(kind == guiTextAreaKind) guiWithBytes(text, (bytes, size) => gtkTextBufferSetText(gtkTextViewGetBuffer(handle), bytes, size))
   else if(kind == guiButtonKind || kind == guiLinkKind) guiFace(id)
-  else if(kind == guiMenuItemKind) gtkLabelSetText(guiLongs[id][hMore], text)
+  else if(kind == guiMenuItemKind) gtkLabelSetTextWithMnemonic(guiLongs[id][hMore], guiWithAccess(id, "_"))
   else if(kind == guiGroupKind) gtkFrameSetLabel(handle, text)
   else if(kind == guiCheckboxKind || kind == guiSwitchKind || kind == guiRadioKind) gtkButtonSetLabel(handle, text)
 }
+
+// Whether an input method is at work in a field: it shows its text only itself.
+private def backendComposes(id: Int): Boolean = false
 
 private def backendText(id: Int): String = {
   val handle = guiHandle(id)
@@ -949,6 +1222,321 @@ private def backendSelectAll(id: Int): Unit = if(guiKind(id) == guiTextFieldKind
   gFree(from)
 }
 
+// Call `use` with room for two GtkTextIter, which the program only hands back.
+private def guiWithPlaces(use: (Long, Long) => Unit): Unit = {
+  val from = gMalloc0(256L)
+  use(from, from + 128L)
+  gFree(from)
+}
+
+private def backendSelection(id: Int): (Int, Int) = {
+  val handle = guiHandle(id)
+  mutable first = 0
+  mutable last = 0
+  if(guiKind(id) == guiTextFieldKind) {
+    __pokeWord(guiScratch, 0L)
+    if(gtkEditableGetSelectionBounds(handle, guiScratch, guiScratch + 4L) != 0) {
+      first = guiInt32(guiScratch)
+      last = guiInt32(guiScratch + 4L)
+    } else {
+      first = gtkEditableGetPosition(handle)
+      last = first
+    }
+  } else {
+    guiWithPlaces((from, to) => {
+      gtkTextBufferGetSelectionBounds(gtkTextViewGetBuffer(handle), from, to)
+      first = gtkTextIterGetOffset(from)
+      last = gtkTextIterGetOffset(to)
+    })
+  }
+  (first, last)
+}
+
+private def guiShowCursor(id: Int): Unit = if(guiKind(id) == guiTextAreaKind) {
+  gtkTextViewScrollMarkOnscreen(guiHandle(id), gtkTextBufferGetInsert(gtkTextViewGetBuffer(guiHandle(id))))
+}
+
+private def backendSelect(id: Int, first: Int, last: Int): Unit = {
+  val handle = guiHandle(id)
+  if(guiKind(id) == guiTextFieldKind) gtkEditableSelectRegion(handle, first, last) else {
+    val buffer = gtkTextViewGetBuffer(handle)
+    guiWithPlaces((from, to) => {
+      gtkTextBufferGetIterAtOffset(buffer, from, first)
+      gtkTextBufferGetIterAtOffset(buffer, to, last)
+      // The cursor is at the end of what is marked.
+      gtkTextBufferSelectRange(buffer, to, from)
+    })
+    guiShowCursor(id)
+  }
+}
+
+private def backendInsert(id: Int, words: String): Unit = {
+  val (first, last) = backendSelection(id)
+  backendReplace(id, first, last - first, words)
+}
+
+// Put `words` in the place of `count` characters from `at` on.
+private def backendReplace(id: Int, at: Int, count: Int, words: String): Unit = {
+  val handle = guiHandle(id)
+  if(guiKind(id) == guiTextFieldKind) {
+    if(count > 0) {
+      gtkEditableDeleteText(handle, at, at + count)
+    }
+    if(words != "") {
+      guiWithBytes(words, (bytes, size) => {
+        __pokeWord(guiScratch + 128L, long(at))
+        gtkEditableInsertText(handle, bytes, size, guiScratch + 128L)
+      })
+    }
+    gtkEditableSetPosition(handle, at + length(words))
+  } else {
+    val buffer = gtkTextViewGetBuffer(handle)
+    guiWithPlaces((from, to) => {
+      gtkTextBufferGetIterAtOffset(buffer, from, at)
+      if(count > 0) {
+        gtkTextBufferGetIterAtOffset(buffer, to, at + count)
+        gtkTextBufferDelete(buffer, from, to)
+      }
+      if(words != "") {
+        guiWithBytes(words, (bytes, size) => gtkTextBufferInsert(buffer, from, bytes, size))
+      }
+      gtkTextBufferPlaceCursor(buffer, from)
+    })
+    guiShowCursor(id)
+  }
+}
+
+private def backendUndo(id: Int, again: Boolean): Boolean = guiReplay(id, again)
+
+// Text comes into a field or goes: what GTK tells before it happens.
+private def guiHearText(id: Int, what: Int, a: Long, b: Long, c: Long): Unit = {
+  val field = guiKind(id) == guiTextFieldKind
+  if(what == sPut) {
+    val at = if(field) guiInt32(c) else gtkTextIterGetOffset(a)
+    val text = if(field) a else b
+    val bytes = long(guiSigned(if(field) b else c))
+    val copy = if(bytes < 0L) gStrndup(text, 9223372036854775807L) else gStrndup(text, bytes)
+    val words = __stringAt(copy)
+    gFree(copy)
+    guiTextChanged(id, at, "", words)
+  } else {
+    val from = if(field) guiSigned(a) else gtkTextIterGetOffset(a)
+    val held = if(field) gtkEditableGetChars(guiHandle(id), from, guiSigned(b)) else gtkTextBufferGetText(gtkTextViewGetBuffer(guiHandle(id)), a, b, 1)
+    val words = __stringAt(held)
+    gFree(held)
+    guiTextChanged(id, from, words, "")
+  }
+}
+
+private def guiTextChanged(id: Int, at: Int, gone: String, came: String): Unit = if(!guiAppending) {
+  val styles = if(guiIsRich(id) && guiMuted == 0) guiRichChanged(id, at, length(gone), length(came)) else guiNoStyles
+  guiNoteChange(id, at, gone, length(gone), came, length(came), styles)
+  if(guiIsRich(id)) {
+    guiRaise(id, aSelect)
+  }
+}
+
+private def backendAppend(id: Int, words: String): Unit = {
+  val view = guiHandle(id)
+  val buffer = gtkTextViewGetBuffer(view)
+  val bar = gtkScrolledWindowGetVadjustment(guiLongs[id][hFrame])
+  val follows = gtkAdjustmentGetValue(bar) + gtkAdjustmentGetPageSize(bar) >= gtkAdjustmentGetUpper(bar) - 2.0
+  val (first, last) = backendSelection(id)
+  guiMuted += 1
+  guiWithPlaces((from, to) => {
+    gtkTextBufferGetEndIter(buffer, from)
+    val end = gtkTextIterGetOffset(from)
+    if(gtkTextBufferGetMark(buffer, "end") == 0L) {
+      gtkTextBufferCreateMark(buffer, "end", from, 0)
+      ()
+    }
+    guiWithBytes(words, (bytes, size) => gtkTextBufferInsert(buffer, from, bytes, size))
+    if(last == end) {
+      // It went along with the end.
+      gtkTextBufferGetIterAtOffset(buffer, from, first)
+      gtkTextBufferGetIterAtOffset(buffer, to, last)
+      gtkTextBufferSelectRange(buffer, to, from)
+    }
+  })
+  guiMuted -= 1
+  if(follows) {
+    gtkTextViewScrollToMark(view, gtkTextBufferGetMark(buffer, "end"), 0.0, 1, 0.0, 1.0)
+  }
+}
+
+// ---- rich text: a tag of GTK for each style
+
+private def backendCanDress(id: Int): Boolean = true
+private def backendHearsFirst(): Boolean = true
+private def backendWears(id: Int, style: Int): Boolean = false
+private def backendTyping(id: Int, style: Int): Unit = ()
+private def backendDressBegin(id: Int): Unit = ()
+private def backendDressEnd(id: Int): Unit = ()
+
+private def guiTagColors(id: Int, tag: Long, look: TextStyle): Unit = {
+  if(look.color != "" || look.link != "") {
+    gObjectSetText(tag, "foreground", guiCss(guiLookInk(id, look)), 0L)
+  }
+  if(look.background != "") {
+    gObjectSetText(tag, "background", guiCss(guiShade(guiRgb(look.background), 0)), 0L)
+  }
+}
+
+private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
+  val buffer = gtkTextViewGetBuffer(guiHandle(id))
+  guiWithPlaces((from, to) => {
+    gtkTextBufferGetIterAtOffset(buffer, from, at)
+    gtkTextBufferGetIterAtOffset(buffer, to, at + count)
+    gtkTextBufferRemoveAllTags(buffer, from, to)
+    if(style > 0) {
+      val name = "look#{style}"
+      mutable tag = gtkTextTagTableLookup(gtkTextBufferGetTagTable(buffer), name)
+      if(tag == 0L) {
+        val look = guiLooks[style]
+        tag = gtkTextBufferCreateTag(buffer, name, 0L)
+        guiTagColors(id, tag, look)
+        if(look.bold) {
+          gObjectSetInt(tag, "weight", 700, 0L)
+        }
+        if(look.italic) {
+          gObjectSetInt(tag, "style", 2, 0L)
+        }
+        if(look.underline || look.link != "") {
+          gObjectSetInt(tag, "underline", 1, 0L)
+        }
+        if(look.strikeout) {
+          gObjectSetInt(tag, "strikethrough", 1, 0L)
+        }
+        if(look.size > 0) {
+          gObjectSetDouble(tag, "size-points", double(look.size), 0L)
+        }
+      }
+      gtkTextBufferApplyTag(buffer, tag, from, to)
+    }
+    mutable place = at
+    foreach(run in guiRunsFrom(guiRichOf(id).shapes, at, count)) {
+      guiTagShape(buffer, place, run.size, run.style)
+      place += run.size
+    }
+  })
+}
+
+private def guiJustify(shape: ParagraphStyle): Int = if(shape.align == "right") 1 else if(shape.align == "center") 2 else 0
+
+private def guiTagShape(buffer: Long, at: Int, count: Int, number: Int): Unit = guiWithPlaces((from, to) => {
+  val name = "shape#{number}"
+  mutable tag = gtkTextTagTableLookup(gtkTextBufferGetTagTable(buffer), name)
+  if(tag == 0L) {
+    val shape = guiParagraphs[number]
+    tag = gtkTextBufferCreateTag(buffer, name, 0L)
+    gObjectSetInt(tag, "left-margin", guiShapeIndent(shape), 0L)
+    gObjectSetInt(tag, "justification", guiJustify(shape), 0L)
+  }
+  gtkTextBufferGetIterAtOffset(buffer, from, at)
+  gtkTextBufferGetIterAtOffset(buffer, to, at + count)
+  gtkTextBufferApplyTag(buffer, tag, from, to)
+})
+
+private def backendShape(id: Int, at: Int, count: Int, number: Int): Unit = {
+  val buffer = gtkTextViewGetBuffer(guiHandle(id))
+  guiWithPlaces((from, to) => {
+    gtkTextBufferGetIterAtOffset(buffer, from, at)
+    gtkTextBufferGetIterAtOffset(buffer, to, at + count)
+    mutable other = 0
+    while(other < guiParagraphs.size()) {
+      val tag = gtkTextTagTableLookup(gtkTextBufferGetTagTable(buffer), "shape#{other}")
+      if(tag != 0L && other != number) {
+        gtkTextBufferRemoveTag(buffer, tag, from, to)
+      }
+      other += 1
+    }
+  })
+  guiTagShape(buffer, at, count, number)
+  if(at + count == guiRunsSize(guiRichOf(id).shapes)) {
+    // An empty line at the end has no character that a tag could be on. It looks
+    // as the view does, and all other lines have a tag.
+    val shape = guiParagraphs[number]
+    gObjectSetInt(guiHandle(id), "left-margin", guiShapeIndent(shape), 0L)
+    gObjectSetInt(guiHandle(id), "justification", guiJustify(shape), 0L)
+  }
+}
+
+private def backendCounts(): Boolean = false
+private def backendCount(id: Int, at: Int, count: Int, start: Int, begins: Boolean): Unit = ()
+
+private def backendShapesMoved(id: Int): Unit = gtkWidgetQueueDraw(guiHandle(id))
+
+// The link under the pointer
+private def guiLinkUnder(id: Int, event: Long): String = {
+  val view = guiHandle(id)
+  mutable found = ""
+  guiWithPlaces((place, room) => {
+    // GTK_TEXT_WINDOW_TEXT, whose events these are
+    gtkTextViewWindowToBufferCoords(view, 2, int(guiFloatAt(event + 24L)), int(guiFloatAt(event + 32L)), room, room + 4L)
+    if(__peekWord(event + 8L) == gtkTextViewGetWindow(view, 2) && gtkTextViewGetIterAtLocation(view, place, guiInt32(room), guiInt32(room + 4L)) != 0) {
+      found = guiLinkAt(id, gtkTextIterGetOffset(place))
+    }
+  })
+  found
+}
+
+// GTK has no lists: paint the marks beside the lines that are in view.
+private def guiPaintMarks(id: Int, cairo: Long): Unit = {
+  guiFindMarks(id)
+  if(guiListMarks.size() > 0) {
+    val view = guiHandle(id)
+    val rich = guiRichOf(id)
+    guiWithPlaces((place, box) => {
+      gtkTextViewGetVisibleRect(view, box)
+      val top = guiInt32(box + 4L)
+      val wide = guiInt32(box + 8L)
+      val tall = guiInt32(box + 12L)
+      gtkTextViewGetLineAtY(view, place, top, box + 32L)
+      // GTK_TEXT_WINDOW_WIDGET
+      gtkTextViewBufferToWindowCoords(view, 1, 0, top, box + 16L, box + 20L)
+      cairoSave(cairo)
+      cairoRectangle(cairo, 0.0, double(guiInt32(box + 20L)), double(wide + 100), double(tall))
+      cairoClip(cairo)
+      mutable at = guiMarkFrom(gtkTextIterGetOffset(place))
+      while(at < guiListMarks.size()) {
+        val mark = guiListMarks[at]
+        gtkTextBufferGetIterAtOffset(gtkTextViewGetBuffer(view), place, mark.at)
+        gtkTextViewGetIterLocation(view, place, box)
+        val x = guiInt32(box)
+        val y = guiInt32(box + 4L)
+        val high = guiInt32(box + 12L)
+        if(y > top + tall) {
+          at = guiListMarks.size()
+        } else {
+          gtkTextViewBufferToWindowCoords(view, 1, x, y, box + 16L, box + 20L)
+          val look = guiLooks[guiMost(guiStyleAt(rich.wanted, mark.at), 0)]
+          val line = if(look.size > 0) guiWordsLine(view, mark.text, look.size, look.bold) else gtkWidgetCreatePangoLayout(view, mark.text)
+          pangoLayoutGetPixelSize(line, box + 24L, box + 28L)
+          guiSource(cairo, if(look.link == "") guiLookInk(id, look) else guiInk(id))
+          cairoMoveTo(cairo, double(guiInt32(box + 16L) - guiInt32(box + 24L) - 7), double(guiInt32(box + 20L) + (high - guiInt32(box + 28L)) / 2))
+          pangoCairoShowLayout(cairo, line)
+          gObjectUnref(line)
+          at += 1
+        }
+      }
+      cairoRestore(cairo)
+    })
+  }
+}
+
+// The theme may be another one.
+private def guiRichColors(id: Int): Unit = {
+  val table = gtkTextBufferGetTagTable(gtkTextViewGetBuffer(guiHandle(id)))
+  mutable at = 1
+  while(at < guiLooks.size()) {
+    val tag = gtkTextTagTableLookup(table, "look#{at}")
+    if(tag != 0L) {
+      guiTagColors(id, tag, guiLooks[at])
+    }
+    at += 1
+  }
+}
+
 private def backendReadOnly(id: Int): Unit = if(guiKind(id) == guiTextFieldKind) gtkEditableSetEditable(guiHandle(id), 1 - guiInts[id][pMany])
   else gtkTextViewSetEditable(guiHandle(id), 1 - guiInts[id][pMany])
 
@@ -982,6 +1570,10 @@ private def guiMakeTable(id: Int): Unit = {
     gObjectSetInt(cell, "ellipsize", 3, 0L)
     gObjectSetInt(cell, "ypad", 5, 0L)
     gObjectSetInt(cell, "xpad", 8, 0L)
+    if(at == 0) {
+      guiAddTickCell(column, id)
+    }
+    guiAddSignCell(column, id, at, guiSignRoom + 2)
     gtkTreeViewColumnPackStart(column, cell, 1)
     gtkTreeViewColumnSetCellDataFunc(column, cell, guiCellNote, long(id * 1000 + at), 0L)
     guiConnect(column, "clicked", id, sColumn + at)
@@ -996,6 +1588,94 @@ private def guiMakeTable(id: Int): Unit = {
   backendRows(id)
   guiConnect(gtkTreeViewGetSelection(view), "changed", id, sSelection)
   guiConnect(view, "row-activated", id, sActivate)
+  guiConnect(view, "button-press-event", id, sEdge)
+  guiConnect(view, "motion-notify-event", id, sCellOver)
+  guiConnect(view, "leave-notify-event", id, sCellOut)
+  gSignalConnect(view, "draw", guiNote, long(id * 100 + sNothing), 0L, 3)
+  ()
+}
+
+private def backendColumnWidth(id: Int, column: Int): Int = gtkTreeViewColumnGetWidth(gtkTreeViewGetColumn(guiHandle(id), column))
+
+private def backendLineWidth(id: Int, words: String): Int = {
+  val line = gtkWidgetCreatePangoLayout(guiHandle(id), words)
+  pangoLayoutGetPixelSize(line, guiScratch, guiScratch + 4L)
+  gObjectUnref(line)
+  // The view keeps some points around each cell for itself.
+  guiInt32(guiScratch) + 4
+}
+
+// The column whose edge was pressed last
+private mutable guiEdgeColumn = 0
+
+// A press in a table: whether it was the second of two quick ones on the edge of
+// a title, whose column then becomes as wide as what is in it.
+private def guiEdgePressed(id: Int, event: Long): Boolean = {
+  val view = guiHandle(id)
+  val window = __peekWord(event + 8L)
+  // A title is a button and gets its presses itself, so what
+  // is not among the rows is an edge.
+  if(guiKind(id) != guiTableKind || guiInt32(event + 52L) != 1 || window == gtkTreeViewGetBinWindow(view)) false
+  else if(guiInt32(event) == 5) {
+    // GDK_2BUTTON_PRESS
+    guiWidths[id][guiEdgeColumn] = guiFittingWidth(id, guiEdgeColumn)
+    val column = gtkTreeViewGetColumn(view, guiEdgeColumn)
+    gtkTreeViewColumnSetExpand(column, 0)
+    gtkTreeViewColumnSetFixedWidth(column, guiWidths[id][guiEdgeColumn])
+    true
+  } else {
+    // By the second press GTK has already forgotten how wide the column was.
+    gdkWindowGetPosition(window, guiScratch, guiScratch + 4L)
+    val x = guiInt32(guiScratch) + guiNearest(guiFloatAt(event + 24L))
+    mutable right = 0
+    mutable away = 100000
+    mutable at = 0
+    while(at < guiHeads[id].size()) {
+      right += backendColumnWidth(id, at)
+      val off = if(right > x) right - x else x - right
+      if(off < away) {
+        away = off
+        guiEdgeColumn = at
+      }
+      at += 1
+    }
+    false
+  }
+}
+
+private def guiFindCell(id: Int, event: Long): Unit = {
+  val view = guiHandle(id)
+  // The window at 8, the place at 24 and 32 of a GdkEventMotion
+  val inside = __peekWord(event + 8L) == gtkTreeViewGetBinWindow(view)
+  if(!inside || gtkTreeViewGetPathAtPos(view, int(guiFloatAt(event + 24L)), int(guiFloatAt(event + 32L)), guiScratch, guiScratch + 8L, 0L, 0L) == 0) {
+    guiOverCell(id, -1, -1)
+  } else {
+    val path = __peekWord(guiScratch)
+    val column = guiPlaceOfColumn(id, __peekWord(guiScratch + 8L))
+    val line = guiInt32(gtkTreePathGetIndices(path))
+    gtkTreePathFree(path)
+    guiOverCell(id, line, column)
+  }
+}
+
+// What a table or a list says that has no rows.
+private def guiPaintNothing(id: Int, cairo: Long): Unit = if(guiTexts[id][tHint] != "" && guiShownRows(id) == 0) {
+  val view = guiHandle(id)
+  val room = guiMost(gtkWidgetGetAllocatedWidth(view) - 32, 1)
+  val line = gtkWidgetCreatePangoLayout(view, guiTexts[id][tHint])
+  // In units of PANGO_SCALE; PANGO_ALIGN_CENTER
+  pangoLayoutSetWidth(line, room * 1024)
+  pangoLayoutSetAlignment(line, 1)
+  pangoLayoutGetPixelSize(line, guiScratch, guiScratch + 4L)
+  val high = guiInt32(guiScratch + 4L)
+  // The titles take what is above the window of the rows.
+  gdkWindowGetPosition(gtkTreeViewGetBinWindow(view), guiScratch, guiScratch + 4L)
+  val head = guiInt32(guiScratch + 4L)
+  val top = head + guiMost((gtkWidgetGetAllocatedHeight(view) - head - high) / 2, 0)
+  guiSource(cairo, guiToneOf(toneMuted))
+  cairoMoveTo(cairo, 16.0, double(top))
+  pangoCairoShowLayout(cairo, line)
+  gObjectUnref(line)
 }
 
 private def backendColumns(id: Int): Unit = {
@@ -1005,6 +1685,8 @@ private def backendColumns(id: Int): Unit = {
   while(at < guiHeads[id].size()) {
     val column = gtkTreeViewGetColumn(view, at)
     val width = if(table) guiWidths[id][at] else -1
+    // The space around the words of a title is 28 wide.
+    gtkTreeViewColumnSetMinWidth(column, 30)
     gtkTreeViewColumnSetFixedWidth(column, if(width < 0) 60 else width)
     gtkTreeViewColumnSetExpand(column, guiOne(width < 0))
     gtkTreeViewColumnSetResizable(column, guiOne(table))
@@ -1015,7 +1697,7 @@ private def backendColumns(id: Int): Unit = {
         gObjectSetDouble(cell, "xalign", 1.0, 0L)
         gtkTreeViewColumnSetAlignment(column, 1.0F)
       }
-      gObjectSetInt(cell, "editable", guiInts[id][pStyle], 0L)
+      gObjectSetInt(cell, "editable", if(guiOptionsOf(id, at) < 0) guiInts[id][pStyle] else 0, 0L)
     }
     at += 1
   }
@@ -1023,11 +1705,12 @@ private def backendColumns(id: Int): Unit = {
   gtkTreeSelectionSetMode(gtkTreeViewGetSelection(view), if(guiInts[id][pMany] == 1) 3 else 1)
 }
 
-private def backendRows(id: Int): Unit = if(guiKind(id) == guiDropKind) {
-  gtkComboBoxTextRemoveAll(guiHandle(id))
+private def backendRows(id: Int): Unit = if(guiKind(id) == guiDropKind || guiHasList(id)) {
+  val box = if(guiHasList(id)) guiLongs[id][hFrame] else guiHandle(id)
+  gtkComboBoxTextRemoveAll(box)
   mutable at = 0
   while(at < guiShownRows(id)) {
-    gtkComboBoxTextAppendText(guiHandle(id), guiCell(id, at, 0))
+    gtkComboBoxTextAppendText(box, guiCell(id, at, 0))
     at += 1
   }
 } else {
@@ -1063,14 +1746,131 @@ private def backendRows(id: Int): Unit = if(guiKind(id) == guiDropKind) {
     }
   }
   gtkWidgetQueueDraw(guiHandle(id))
+  guiPlaceCursor(id)
 }
 
 private def backendRow(id: Int, line: Int): Unit = gtkWidgetQueueDraw(guiHandle(id))
 
 private def guiShowCell(cell: Long, model: Long, row: Long, id: Int, column: Int): Unit = {
+  val line = guiLineIn(id, model, row)
+  gObjectSetText(cell, "text", if(guiKind(id) == guiTreeKind) guiTitles[id][line] else guiCell(id, line, column), 0L)
+  if(guiDyed[id]) {
+    val (ink, _, bold) = guiCellLook(id, guiRowAt(id, line), column, false)
+    gObjectSetText(cell, "foreground", guiCss(ink), 0L)
+    gObjectSetInt(cell, "weight", if(bold) 700 else 400, 0L)
+    guiDyeCell(cell, id, line, column, row)
+  }
+}
+
+// The line or the node that the store has at `row`.
+private def guiLineIn(id: Int, model: Long, row: Long): Int = {
   val at = guiScratch + 128L
-  gtkTreeModelGetInt(model, row, 0, at, -1)
-  gObjectSetText(cell, "text", guiCell(id, guiInt32(at), column), 0L)
+  gtkTreeModelGetInt(model, row, guiOne(guiKind(id) == guiTreeKind), at, -1)
+  guiInt32(at)
+}
+
+// Give a cell the ground of its row, which would hide that of a chosen one.
+private def guiDyeCell(cell: Long, id: Int, line: Int, column: Int, row: Long): Unit = if(guiDyed[id]) {
+  val chosen = gtkTreeSelectionIterIsSelected(gtkTreeViewGetSelection(guiHandle(id)), row) != 0
+  val (_, ground, _) = guiCellLook(id, guiRowAt(id, line), column, chosen)
+  if(ground >= 0) {
+    gObjectSetText(cell, "cell-background", guiCss(ground), 0L)
+  } else {
+    gObjectSetInt(cell, "cell-background-set", 0, 0L)
+  }
+}
+
+// The check boxes in the first column.
+private def guiAddTickCell(column: Long, id: Int): Unit = {
+  val cell = gtkCellRendererToggleNew()
+  gObjectSetInt(cell, "visible", 0, 0L)
+  gObjectSetInt(cell, "xpad", if(guiKind(id) == guiTreeKind) 4 else 6, 0L)
+  gtkTreeViewColumnPackStart(column, cell, 0)
+  gtkTreeViewColumnSetCellDataFunc(column, cell, guiSignNote, long(id * 1000 + guiTickColumn), 0L)
+  guiConnect(cell, "toggled", id, sTick)
+}
+
+private def backendCheckable(id: Int): Unit = {
+  gtkTreeViewColumnQueueResize(gtkTreeViewGetColumn(guiHandle(id), 0))
+  gtkWidgetQueueDraw(guiHandle(id))
+}
+
+// The part of a column that shows icons, `width` wide.
+private def guiAddSignCell(column: Long, id: Int, at: Int, width: Int): Unit = {
+  val cell = gtkCellRendererPixbufNew()
+  gObjectSetInt(cell, "width", width, 0L)
+  gObjectSetInt(cell, "visible", 0, 0L)
+  gObjectSetDouble(cell, "xalign", if(guiKind(id) == guiTreeKind) 0.0 else 1.0, 0L)
+  gtkTreeViewColumnPackStart(column, cell, 0)
+  gtkTreeViewColumnSetCellDataFunc(column, cell, guiSignNote, long(id * 1000 + at), 0L)
+}
+
+private def guiShowSign(cell: Long, model: Long, row: Long, id: Int, column: Int): Unit = {
+  val ticks = column == guiTickColumn
+  val seen = if(ticks) guiCheckable[id] else guiHasSigns(id, column)
+  gObjectSetInt(cell, "visible", guiOne(seen), 0L)
+  if(seen) {
+    val line = guiLineIn(id, model, row)
+    if(ticks) {
+      gObjectSetInt(cell, "active", guiOne(guiIsTicked(id, guiRowAt(id, line))), 0L)
+    } else {
+      val (sign, color) = if(guiKind(id) == guiTreeKind) guiSignOf(id, line, 0) else guiCellSign(id, line, column)
+      gObjectSetLong(cell, "surface", if(sign == "") 0L else guiSignSurface(sign, guiSignInk(id, color), gtkWidgetGetScaleFactor(guiHandle(id))), 0L)
+    }
+    guiDyeCell(cell, id, line, if(ticks) 0 else column, row)
+  }
+}
+
+private def guiSignSurface(sign: String, rgb: Int, density: Int): Long = {
+  val key = "#{sign} #{if(guiIsFile(sign)) 0 else rgb} #{density}"
+  mutable at = 0
+  while(at < guiSignKeys.size() && guiSignKeys[at] != key) {
+    at += 1
+  }
+  if(at == guiSignKeys.size()) {
+    val size = guiSignSize * density
+    // CAIRO_FORMAT_ARGB32
+    val surface = cairoImageSurfaceCreate(0, size, size)
+    cairoSurfaceSetDeviceScale(surface, double(density), double(density))
+    val cairo = cairoCreate(surface)
+    if(guiIsFile(sign)) {
+      val (x, y, width, height) = guiSignFrame(sign, double(guiSignSize))
+      guiPaintShape(0L, cairo, GuiPicture(x, y, width, height, sign))
+    } else {
+      guiSource(cairo, rgb)
+      guiInkPath(cairo, guiScaled(guiIcon(sign), 0.0, 0.0, double(guiSignSize) / 24.0), double(guiSignSize) / 12.0)
+    }
+    cairoDestroy(cairo)
+    guiSignKeys.push(key)
+    guiSignSurfaces.push(surface)
+  }
+  guiSignSurfaces[at]
+}
+
+// The keys go on from the line that is chosen. Without a line of its own the view
+// would choose the first one as soon as it gets the keyboard.
+private def guiPlaceCursor(id: Int): Unit = {
+  val view = guiHandle(id)
+  val node = guiInts[id][pValue]
+  val wanted = if(guiKind(id) != guiTreeKind) (if(guiShownRows(id) == 0) 0L else gtkTreePathNewFromString("#{if(guiMarks[id].size() > 0) guiLineOf(id, guiMarks[id][0]) else 0}"))
+    else if(node >= 0) gtkTreeModelGetPath(gtkTreeViewGetModel(view), guiNodes[id][node])
+    else if(gtkTreeModelIterNChildren(gtkTreeViewGetModel(view), 0L) == 0) 0L else gtkTreePathNewFromString("0")
+  if(wanted != 0L) {
+    gtkTreeViewGetCursor(view, guiScratch, 0L)
+    val now = __peekWord(guiScratch)
+    val chosen = if(guiKind(id) == guiTreeKind) node >= 0 else guiMarks[id].size() > 0
+    // It ends the editing of a cell, so only where it matters.
+    if(now == 0L || (chosen && gtkTreePathCompare(now, wanted) != 0)) {
+      gtkTreeViewSetCursor(view, wanted, 0L, 0)
+      if(!chosen) {
+        gtkTreeSelectionUnselectAll(gtkTreeViewGetSelection(view))
+      }
+    }
+    if(now != 0L) {
+      gtkTreePathFree(now)
+    }
+    gtkTreePathFree(wanted)
+  }
 }
 
 private def backendChoose(id: Int): Unit = {
@@ -1079,6 +1879,7 @@ private def backendChoose(id: Int): Unit = {
     gtkComboBoxSetActive(guiHandle(id), guiInts[id][pValue])
   } else {
     val selection = gtkTreeViewGetSelection(guiHandle(id))
+    guiPlaceCursor(id)
     gtkTreeSelectionUnselectAll(selection)
     if(kind == guiTreeKind) {
       val node = guiInts[id][pValue]
@@ -1089,10 +1890,10 @@ private def backendChoose(id: Int): Unit = {
         gtkTreePathFree(path)
       }
     } else {
-      val marks = guiMarks[id]
+      val lines = guiMarkedLines(id)
       mutable at = 0
-      while(at < marks.size()) {
-        val path = gtkTreePathNewFromString("#{guiLineOf(id, marks[at])}")
+      while(at < lines.size()) {
+        val path = gtkTreePathNewFromString("#{lines[at]}")
         gtkTreeSelectionSelectPath(selection, path)
         if(at == 0) {
           gtkTreeViewScrollToCell(guiHandle(id), path, 0L, 0, 0.0F, 0.0F)
@@ -1119,6 +1920,167 @@ private def guiViewLines(id: Int): Array<Int> = {
   lines
 }
 
+// ---- files from other programs
+
+private def backendTakeFiles(id: Int): Unit = {
+  // GTK_DEST_DEFAULT_ALL, GDK_ACTION_COPY
+  gtkDragDestSet(guiHandle(id), 7, 0L, 0, 2)
+  gtkDragDestAddUriTargets(guiHandle(id))
+  // G_CONNECT_SWAPPED: the number of the window comes first.
+  gSignalConnect(guiHandle(id), "drag-data-received", guiFilesNote, long(id), 0L, 2)
+  ()
+}
+
+private def backendLeaveFiles(id: Int): Unit = gtkDragDestUnset(guiHandle(id))
+
+private def guiFilesIn(data: Long): List<String> = {
+  val paths: Array<String> = Array#empty()
+  val uris = gtkSelectionDataGetUris(data)
+  if(uris != 0L) {
+    mutable at = uris
+    while(__peekWord(at) != 0L) {
+      // 0 for what is no file of this computer
+      val path = gFilenameFromUri(__peekWord(at), 0L, 0L)
+      if(path != 0L) {
+        paths.push(__stringAt(path))
+        gFree(path)
+      }
+      at += 8L
+    }
+    gStrfreev(uris)
+  }
+  Array#toList(paths)
+}
+
+// ---- rows that the user drags
+
+private def backendDrags(from: Int, into: Int): Unit = {
+  // A GtkTargetEntry with GTK_TARGET_SAME_APP
+  val target = gMalloc0(32L)
+  __pokeText(target + 16L, "klassic-row", 0, 11)
+  __pokeWord(target, target + 16L)
+  __pokeWord(target + 8L, 1L)
+  // GDK_BUTTON1_MASK, GDK_ACTION_MOVE
+  if(guiInts[from][pDrags] % 2 == 0) {
+    guiInts[from][pDrags] = guiInts[from][pDrags] + 1
+    gtkDragSourceSet(guiHandle(from), 256, target, 1, 4)
+    guiConnect(guiHandle(from), "drag-begin", from, sDrag)
+    guiConnect(guiHandle(from), "drag-end", from, sDragEnd)
+  }
+  if(guiInts[into][pDrags] < 2) {
+    guiInts[into][pDrags] = guiInts[into][pDrags] + 2
+    gtkDragDestSet(guiHandle(into), 0, target, 1, 4)
+    guiConnect(guiHandle(into), "drag-motion", into, sOver)
+    guiConnect(guiHandle(into), "drag-leave", into, sOut)
+    guiConnect(guiHandle(into), "drag-drop", into, sDrop)
+  }
+  gFree(target)
+}
+
+// What follows the pointer while row `line` is dragged.
+private def guiRowPicture(id: Int, line: Int): Long = {
+  val tree = guiKind(id) == guiTreeKind
+  val words = gtkWidgetCreatePangoLayout(guiHandle(id), if(tree) guiTitles[id][line] else guiCell(id, line, 0))
+  val (sign, color) = if(tree) guiSignOf(id, line, 0) else guiCellSign(id, line, 0)
+  val room = if(sign == "") 0 else guiSignSize + 8
+  pangoLayoutGetPixelSize(words, guiScratch + 128L, guiScratch + 132L)
+  val width = room + 24 + (if(guiInt32(guiScratch + 128L) > 280) 280 else guiInt32(guiScratch + 128L))
+  val tall = guiInt32(guiScratch + 132L)
+  val height = tall + 14
+  val density = gtkWidgetGetScaleFactor(guiHandle(id))
+  val surface = cairoImageSurfaceCreate(0, width * density, height * density)
+  cairoSurfaceSetDeviceScale(surface, double(density), double(density))
+  val cairo = cairoCreate(surface)
+  guiSource(cairo, guiToneOf(toneAccent))
+  cairoPaint(cairo)
+  guiSource(cairo, guiToneOf(toneChosen))
+  cairoRectangle(cairo, 1.0, 1.0, double(width - 2), double(height - 2))
+  cairoFill(cairo)
+  if(sign != "") {
+    cairoSetSourceSurface(cairo, guiSignSurface(sign, guiSignInk(id, color), density), 12.0, double((height - guiSignSize) / 2))
+    cairoPaint(cairo)
+  }
+  guiSource(cairo, guiToneOf(toneText))
+  cairoMoveTo(cairo, double(12 + room), 7.0)
+  pangoCairoShowLayout(cairo, words)
+  cairoDestroy(cairo)
+  gObjectUnref(words)
+  // Below and to the right of the pointer
+  cairoSurfaceSetDeviceOffset(surface, double(12 * density), double(8 * density))
+  surface
+}
+
+private def guiRowDragged(id: Int, context: Long): Unit = {
+  // The press before has chosen the row.
+  val rows = gtkTreeSelectionGetSelectedRows(gtkTreeViewGetSelection(guiHandle(id)), 0L)
+  if(rows != 0L) {
+    val path = __peekWord(rows)
+    val line = if(guiKind(id) == guiTreeKind) guiViewNode(id) else guiInt32(gtkTreePathGetIndices(path))
+    if(guiDragBegins(id, line)) {
+      val picture = guiRowPicture(id, line)
+      gtkDragSetIconSurface(context, picture)
+      cairoSurfaceDestroy(picture)
+    }
+    mutable at = rows
+    while(at != 0L) {
+      gtkTreePathFree(__peekWord(at))
+      at = __peekWord(at + 8L)
+    }
+    gListFree(rows)
+  }
+}
+
+// The row being dragged is over widget `id`. Answers whether it can be dropped.
+private def guiRowOver(id: Int, context: Long, x: Int, y: Int): Boolean = {
+  val view = guiHandle(id)
+  __pokeWord(guiScratch, 0L)
+  val tree = guiKind(id) == guiTreeKind
+  val found = gtkTreeViewGetDestRowAtPos(view, x, y, guiScratch, guiScratch + 8L) != 0
+  val path = __peekWord(guiScratch)
+  // GTK_TREE_VIEW_DROP_BEFORE, _AFTER, _INTO_OR_BEFORE, _INTO_OR_AFTER
+  val behind = guiInt32(guiScratch + 8L) % 2 == 1
+  val line = if(!found) (if(tree) -1 else guiShownRows(id))
+    else if(tree) {
+      gtkTreeModelGetIter(gtkTreeViewGetModel(view), guiScratch, path)
+      guiNodeAt(id, guiScratch)
+    } else guiInt32(gtkTreePathGetIndices(path)) + guiOne(behind)
+  // Rows of another program have no widget here.
+  val good = gtkDragGetSourceWidget(context) != 0L && guiDragOver(id, line)
+  if(good && !found && !tree && guiShownRows(id) > 0) {
+    val last = gtkTreePathNewFromString("#{guiShownRows(id) - 1}")
+    gtkTreeViewSetDragDestRow(view, last, 1)
+    gtkTreePathFree(last)
+  } else {
+    gtkTreeViewSetDragDestRow(view, if(good && found) path else 0L, if(tree) 2 else guiOne(behind))
+  }
+  if(path != 0L) {
+    gtkTreePathFree(path)
+  }
+  gdkDragStatus(context, if(good) 4 else 0, gtkGetCurrentEventTime())
+  good
+}
+
+// ---- notifications
+
+// G_BUS_TYPE_SESSION. It is kept, since messages still go out after a call.
+private def guiSessionBus(): Long = {
+  if(guiBus == 0L) {
+    guiBus = gBusGetSync(2, 0L, 0L)
+  }
+  guiBus
+}
+
+private def backendNotify(id: Int, title: String, detail: String): Unit = {
+  // Without a bus there is nobody to show it.
+  if(guiSessionBus() != 0L) {
+    // The text may hold marks such as <b>, which this one does not mean.
+    val plain = replaceAll(replaceAll(detail, "&", "&amp;"), "<", "&lt;")
+    val values = gVariantNewParsed("(%s, uint32 0, %s, %s, %s, @as [], @a{sv} {}, -1)", guiTexts[id][tText], "", title, plain)
+    val name = "org.freedesktop.Notifications"
+    gDbusConnectionCall(guiBus, name, "/org/freedesktop/Notifications", name, "Notify", values, 0L, 0, -1, 0L, 0L, 0L)
+  }
+}
+
 // ---- trees: a store of titles and numbers
 
 private def guiMakeTree(id: Int): Unit = {
@@ -1132,8 +2094,11 @@ private def guiMakeTree(id: Int): Unit = {
   val column = gtkTreeViewColumnNew()
   val cell = gtkCellRendererTextNew()
   gObjectSetInt(cell, "ypad", 4, 0L)
+  guiAddTickCell(column, id)
+  guiAddSignCell(column, id, 0, guiSignRoom - 2)
   gtkTreeViewColumnPackStart(column, cell, 1)
   gtkTreeViewColumnAddAttribute(column, cell, "text", 0)
+  gtkTreeViewColumnSetCellDataFunc(column, cell, guiCellNote, long(id * 1000), 0L)
   gtkTreeViewAppendColumn(view, column)
   while(guiNodes.size() <= id) {
     guiNodes.push(Array#empty())
@@ -1146,18 +2111,34 @@ private def guiMakeTree(id: Int): Unit = {
 }
 
 private def backendAddNode(id: Int, node: Int): Unit = {
-  val store = gtkTreeViewGetModel(guiHandle(id))
   val under = guiUnder[id][node]
-  val row = gMalloc0(64L)
-  gtkTreeStoreAppend(store, row, if(under < 0) 0L else guiNodes[id][under])
-  gtkTreeStoreSetNode(store, row, 0, guiTitles[id][node], 1, node, -1)
-  guiNodes[id].push(row)
+  guiNodes[id].push(gMalloc0(64L))
+  guiFillNode(id, node)
+  if(under < 0) {
+    guiPlaceCursor(id)
+  }
   if(under >= 0 && guiOpened[id][under] == 1) {
     backendExpand(id, under)
   }
 }
 
+private def guiFillNode(id: Int, node: Int): Unit = {
+  val under = guiUnder[id][node]
+  gtkTreeStoreAppend(gtkTreeViewGetModel(guiHandle(id)), guiNodes[id][node], if(under < 0) 0L else guiNodes[id][under])
+  backendNodeText(id, node)
+  foreach(below in guiBranches[id][node + 1]) { guiFillNode(id, below) }
+}
+
+private def backendMoveNode(id: Int, node: Int): Unit = {
+  backendRemoveNode(id, node)
+  guiFillNode(id, node)
+  guiPlaceCursor(id)
+  guiOpenAgain(id, if(guiUnder[id][node] >= 0) guiUnder[id][node] else node)
+}
+
 private def backendNodeText(id: Int, node: Int): Unit = gtkTreeStoreSetNode(gtkTreeViewGetModel(guiHandle(id)), guiNodes[id][node], 0, guiTitles[id][node], 1, node, -1)
+
+private def backendNodeSign(id: Int, node: Int, first: Boolean): Unit = backendNodeText(id, node)
 
 private def backendRemoveNode(id: Int, node: Int): Unit = {
   gtkTreeStoreRemove(gtkTreeViewGetModel(guiHandle(id)), guiNodes[id][node])
@@ -1234,6 +2215,9 @@ private def guiWordsLine(widget: Long, words: String, size: Int, bold: Boolean):
 
 private mutable guiRuler = 0L
 
+// How far a small square beside a line of nine points is below its top
+private def guiSwatchDrop(): Double = 3.0
+
 private def backendTextWidth(words: String, size: Int, bold: Boolean): Int = {
   if(guiRuler == 0L) {
     guiRuler = gObjectRefSink(gtkDrawingAreaNew())
@@ -1258,7 +2242,8 @@ private def guiPaintShape(widget: Long, cairo: Long, shape: guiShape): Unit = sh
   }
   case GuiPicture(x, y, width, height, path) => {
     val picture = guiLoad(path)
-    if(picture != 0L) {
+    // Nothing of a picture is seen at no size, which cairo does not take.
+    if(picture != 0L && width > 0.0 && height > 0.0) {
       cairoSave(cairo)
       cairoTranslate(cairo, x, y)
       cairoScale(cairo, width / double(gdkPixbufGetWidth(picture)), height / double(gdkPixbufGetHeight(picture)))
@@ -1338,10 +2323,18 @@ private def guiPaintSurface(cairo: Long, layout: Long): Unit = {
 }
 
 // The icon of a button, in the color of its text.
-private def guiPaintIcon(id: Int, cairo: Long, widget: Long): Unit = {
+private def guiPaintIcon(id: Int, cairo: Long, widget: Long): Unit = if(guiTexts[id][tIcon] != "") {
+  if(guiKind(id) == guiMenuItemKind) {
+    // In the place for a mark
+    cairoTranslate(cairo, 12.0, double((gtkWidgetGetAllocatedHeight(widget) - 18) / 2))
+  }
   val color = guiScratch + 64L
   gtkStyleContextGetColor(gtkWidgetGetStyleContext(widget), gtkWidgetGetStateFlags(widget), color)
   cairoSetSourceRgb(cairo, guiFloatAt(color), guiFloatAt(color + 8L), guiFloatAt(color + 16L))
+  val ink = guiFaceInk(id, -1)
+  if(ink >= 0) {
+    guiSource(cairo, ink)
+  }
   guiInkPath(cairo, guiScaled(guiIcon(guiTexts[id][tIcon]), 0.0, 0.0, 0.75), 1.5)
 }
 
@@ -1352,7 +2345,7 @@ private def backendMenu(id: Int): Unit = {
   val menu = gtkMenuNew()
   guiLongs[id][hHandle] = menu
   if(guiInts[id][pFlag] == 0) {
-    val entry = gtkMenuItemNewWithLabel(guiTexts[id][tText])
+    val entry = gtkMenuItemNewWithMnemonic(guiWithAccess(id, "_"))
     guiLongs[id][hMain] = entry
     gtkMenuItemSetSubmenu(entry, menu)
     if(guiKind(parent) == guiWindowKind) {
@@ -1384,7 +2377,8 @@ private def backendMenuItem(id: Int): Unit = {
   } else {
     val item = if(guiInts[id][pFlag] == 1) gtkCheckMenuItemNew() else gtkMenuItemNew()
     val box = gtkBoxNew(0, 24)
-    val words = gtkLabelNew(guiTexts[id][tText])
+    val words = gtkLabelNewWithMnemonic(guiWithAccess(id, "_"))
+    gtkLabelSetMnemonicWidget(words, item)
     gtkLabelSetXalign(words, 0.0F)
     gtkBoxPackStart(box, words, 1, 1, 0)
     if(guiTexts[id][tKey] != "") {
@@ -1401,6 +2395,9 @@ private def backendMenuItem(id: Int): Unit = {
       gtkCheckMenuItemSetActive(item, guiInts[id][pValue])
     }
     guiConnect(item, if(guiInts[id][pFlag] == 1) "toggled" else "activate", id, sMain)
+    // G_CONNECT_AFTER | G_CONNECT_SWAPPED: the icon lies on what GTK has painted.
+    gSignalConnect(item, "draw", guiNote, long(id * 100 + sIcon), 0L, 3)
+    ()
   }
 }
 
@@ -1417,7 +2414,8 @@ private def backendForget(id: Int): Unit = {
       gSourceRemove(int(handle))
       ()
     }
-  } else if(kind == guiMenuKind) {
+  } else if(kind == guiTrayKind) guiForgetTray(id)
+  else if(kind == guiMenuKind) {
     if(guiLongs[id][hMain] != 0L) gtkWidgetDestroy(guiLongs[id][hMain]) else gtkWidgetDestroy(handle)
   } else if(kind == guiMenuItemKind || kind == guiMenuLineKind || kind == guiWindowKind) {
     gtkWidgetDestroy(handle)
@@ -1439,6 +2437,140 @@ private def backendForget(id: Int): Unit = {
 
 private def backendClosing(id: Int): Unit = ()
 
+private def backendHide(id: Int): Unit = gtkWidgetHide(guiHandle(id))
+
+// ---- icons in the tray. Desktops of today take them over D-Bus, for which there
+// is a library that not every system has; the others embed a small window.
+
+private mutable guiIndicators = 0L
+private mutable guiIndicatorsKnown = false
+
+private def guiIndicator(name: String): Long = if(gModuleSymbol(guiIndicators, "app_indicator_" + name, guiScratch) != 0) __peekWord(guiScratch) else 0L
+
+private def guiHasIndicators(): Boolean = {
+  if(!guiIndicatorsKnown) {
+    guiIndicatorsKnown = true
+    if(guiSessionBus() != 0L) {
+      val name = "org.freedesktop.DBus"
+      val owner = gDbusConnectionCallSync(guiBus, name, "/org/freedesktop/DBus", name, "GetNameOwner", gVariantNewName("(%s,)", "org.kde.StatusNotifierWatcher"), 0L, 0, 1000, 0L, 0L)
+      if(owner != 0L) {
+        gVariantUnref(owner)
+        foreach(library in ["libayatana-appindicator3.so.1" "libappindicator3.so.1"]) {
+          if(guiIndicators == 0L) {
+            guiIndicators = gModuleOpen(library, 0)
+          }
+        }
+      }
+    }
+  }
+  guiIndicators != 0L
+}
+
+private def backendTray(id: Int): Unit = if(guiHasIndicators()) guiIndicate(id) else {
+  if(guiHandle(id) == 0L) {
+    val icon = gtkStatusIconNew()
+    guiLongs[id][hHandle] = icon
+    guiConnect(icon, "activate", id, sMain)
+    guiConnect(icon, "popup-menu", id, sPopup)
+  }
+  val surface = guiTraySurface(id, 32)
+  val picture = gdkPixbufGetFromSurface(surface, 0, 0, 32, 32)
+  gtkStatusIconSetFromPixbuf(guiHandle(id), picture)
+  gObjectUnref(picture)
+  cairoSurfaceDestroy(surface)
+  gtkStatusIconSetTooltipText(guiHandle(id), guiTexts[id][tText])
+  gtkStatusIconSetVisible(guiHandle(id), 1)
+}
+
+private def backendTrayEnd(id: Int): Unit = if(guiIndicators == 0L) gtkStatusIconSetVisible(guiHandle(id), 0) else {
+  // APP_INDICATOR_STATUS_PASSIVE
+  callSetNumber(guiIndicator("set_status"), guiHandle(id), 0)
+  if(guiTexts[id][tPath] != "") {
+    FileOutput#delete(guiTexts[id][tPath])
+    guiTexts[id][tPath] = ""
+  }
+}
+
+private def backendTrayShown(id: Int): Boolean = guiIndicators != 0L || gtkStatusIconIsEmbedded(guiHandle(id)) != 0
+
+// The icon on a clear ground. GNOME's bar is dark, others follow the theme.
+private def guiTraySurface(id: Int, size: Int): Long = {
+  val sign = guiTexts[id][tIcon]
+  val surface = cairoImageSurfaceCreate(0, size, size)
+  val cairo = cairoCreate(surface)
+  if(guiIsFile(sign)) {
+    val (x, y, width, height) = guiSignFrame(sign, double(size))
+    guiPaintShape(0L, cairo, GuiPicture(x, y, width, height, sign))
+  } else {
+    guiSource(cairo, if(guiDark || (hasEnv("XDG_CURRENT_DESKTOP") && contains(getEnv("XDG_CURRENT_DESKTOP"), "GNOME"))) 0xF2F2F2 else 0x2E3436)
+    guiInkPath(cairo, guiScaled(guiIcon(if(sign == "") "file" else sign), 0.0, 0.0, double(size) / 24.0), double(size) / 12.0)
+  }
+  cairoDestroy(cairo)
+  surface
+}
+
+// The desktop gets the picture as a file and paints the menu itself. It opens
+// the menu at every press: what a press does is the first entry of it.
+private def guiIndicate(id: Int): Unit = {
+  val made = guiHandle(id) != 0L
+  val old = guiTexts[id][tPath]
+  val path = guiTrayFile(id)
+  val text = guiTexts[id][tText]
+  if(!made) {
+    // APP_INDICATOR_CATEGORY_APPLICATION_STATUS
+    guiLongs[id][hHandle] = callNewIndicator(guiIndicator("new"), "klassic-#{guiUuid()}", path, 0)
+  } else {
+    callSetIcon(guiIndicator("set_icon_full"), guiHandle(id), path, text)
+  }
+  if(old != "") {
+    FileOutput#delete(old)
+  }
+  // APP_INDICATOR_STATUS_ACTIVE
+  callSetNumber(guiIndicator("set_status"), guiHandle(id), 1)
+  callSetText(guiIndicator("set_title"), guiHandle(id), text)
+  val own = guiContextOf(id)
+  if(own < 0 && guiLongs[id][hMain] == 0L) {
+    guiLongs[id][hMain] = gObjectRefSink(gtkMenuNew())
+  }
+  val menu = if(own < 0) guiLongs[id][hMain] else guiHandle(own)
+  if(guiInts[id][pFlag] == 1) {
+    if(guiLongs[id][hMore] != 0L) {
+      gtkWidgetDestroy(guiLongs[id][hMore])
+    }
+    val item = gtkMenuItemNewWithLabel(text)
+    guiLongs[id][hMore] = item
+    gtkMenuShellInsert(menu, item, 0)
+    gtkWidgetShow(item)
+    guiConnect(item, "activate", id, sMain)
+  }
+  callSetObject(guiIndicator("set_menu"), guiHandle(id), menu)
+}
+
+private def guiUuid(): String = {
+  val text = gUuidStringRandom()
+  val uuid = __stringAt(text)
+  gFree(text)
+  uuid
+}
+
+// A new name each time, since desktops keep the picture of a known one.
+private def guiTrayFile(id: Int): String = {
+  val path = "#{gGetUserRuntimeDir()}/klassic-#{guiUuid()}.png"
+  val surface = guiTraySurface(id, 48)
+  cairoSurfaceWriteToPng(surface, path)
+  cairoSurfaceDestroy(surface)
+  guiTexts[id][tPath] = path
+  path
+}
+
+private def guiForgetTray(id: Int): Unit = {
+  backendTrayEnd(id)
+  if(guiLongs[id][hMain] != 0L) {
+    gtkWidgetDestroy(guiLongs[id][hMain])
+  }
+  gObjectUnref(guiHandle(id))
+}
+
 private def backendShow(id: Int): Unit = {
   if(guiInts[id][pStyle] == 1) {
     // Below the widget it belongs to.
@@ -1447,8 +2579,11 @@ private def backendShow(id: Int): Unit = {
     gtkWidgetTranslateCoordinates(anchor, top, 0, gtkWidgetGetAllocatedHeight(anchor) + 2, guiScratch, guiScratch + 4L)
     val x = guiInt32(guiScratch)
     val y = guiInt32(guiScratch + 4L)
-    gdkWindowGetOrigin(gtkWidgetGetWindow(top), guiScratch, guiScratch + 4L)
-    gtkWindowMove(guiHandle(id), guiInt32(guiScratch) + x, guiInt32(guiScratch + 4L) + y)
+    // Without a place as long as the window of the widget is not shown.
+    if(gtkWidgetGetWindow(top) != 0L) {
+      gdkWindowGetOrigin(gtkWidgetGetWindow(top), guiScratch, guiScratch + 4L)
+      gtkWindowMove(guiHandle(id), guiInt32(guiScratch) + x, guiInt32(guiScratch + 4L) + y)
+    }
   }
   gtkWindowPresent(guiHandle(id))
   if(guiInts[id][pStyle] == 1) {
@@ -1473,11 +2608,54 @@ private def backendState(id: Int, state: String): Unit = {
   }
 }
 
+// The place of window `id`, and how it fills the screen.
+private def backendWhere(id: Int): (Int, Int, Int) = {
+  gtkWindowGetPosition(guiHandle(id), guiScratch, guiScratch + 4L)
+  // GDK_WINDOW_STATE_WITHDRAWN, _ICONIFIED, _MAXIMIZED, _FULLSCREEN
+  val state = gdkWindowGetState(gtkWidgetGetWindow(guiHandle(id)))
+  (guiInt32(guiScratch), guiInt32(guiScratch + 4L), if((state & 19) != 0) guiOtherPlace else if((state & 4) != 0) guiLargestPlace else guiNormalPlace)
+}
+
+// Have window `id` appear at a place, or as near to it as there is a screen.
+private def backendPut(id: Int, x: Int, y: Int): Unit = {
+  gdkMonitorGetWorkarea(gdkDisplayGetMonitorAtPoint(gdkDisplayGetDefault(), x, y), guiScratch)
+  val left = guiInt32(guiScratch)
+  val top = guiInt32(guiScratch + 4L)
+  val right = left + guiInt32(guiScratch + 8L)
+  val bottom = top + guiInt32(guiScratch + 12L)
+  gtkWindowMove(guiHandle(id), guiBetween(x, left, guiMost(right - guiInts[id][pLow], left)), guiBetween(y, top, guiMost(bottom - guiInts[id][pHigh], top)))
+}
+
+// Where programs keep what they remember about their user.
+private def backendSettings(): String = {
+  val own = if(hasEnv("XDG_CONFIG_HOME")) getEnv("XDG_CONFIG_HOME") else ""
+  if(startsWith(own, "/")) own else if(hasEnv("HOME")) getEnv("HOME") + "/.config" else ""
+}
+
+private def backendOpen(target: String, file: Boolean): Boolean = {
+  __pokeWord(guiScratch, 0L)
+  val held = if(file) gFilenameToUri(if(startsWith(target, "/")) target else "#{Dir#current()}/#{target}", 0L, 0L) else 0L
+  val opened = gtkShowUri(0L, if(held == 0L) target else __stringAt(held), 0, guiScratch) != 0
+  gFree(held)
+  if(__peekWord(guiScratch) != 0L) {
+    gErrorFree(__peekWord(guiScratch))
+  }
+  opened
+}
+
+private def backendBusy(id: Int): Unit = {
+  gtkProgressBarSetPulseStep(guiHandle(id), 0.02)
+  guiMoveBar(id)
+}
+private def backendBusyStep(id: Int): Unit = gtkProgressBarPulse(guiHandle(id))
+
 private def backendStep(wait: Boolean): Unit = {
   if(wait) {
+    guiMoment += 1
     gtkMainIterationDo(1)
   }
   while(gtkEventsPending() != 0) {
+    guiMoment += 1
     gtkMainIterationDo(0)
     // A window that is being resized shows its widgets in their new places.
     if(guiStale.size() > 0) {
@@ -1518,15 +2696,67 @@ private def guiKeyPressed(id: Int, event: Long): Int = {
   val key = guiKeyName(value)
   val focused = guiWidgetOf(gtkWindowGetFocus(guiHandle(id)))
   val kind = if(focused < 0) -1 else guiKind(focused)
+  val redoes = mods == guiControlKey + guiShiftKey && key == "Z" || mods == guiControlKey && key == "Y"
   if(guiKeyed(id, mods, key)) 1
+  else if(mods <= guiShiftKey && focused >= 0 && guiIsRich(focused) && guiInts[focused][pComposing] == 0 && guiListKey(focused, key, mods == guiShiftKey)) 1
+  else if(focused >= 0 && gtkWindowGetFocus(guiHandle(id)) == guiHandle(focused) && guiLinesKey(focused, key, mods)) 1
+  else if((redoes || mods == guiControlKey && key == "Z") && focused >= 0 && guiEdits(focused)) {
+    guiReplay(focused, redoes)
+    1
+  }
   else if(kind == guiCanvasKind && guiHasKeys(focused) && key != "Tab") {
     guiTyped(focused, key, if(mods >= guiControlKey) "" else guiLetter(gdkKeyvalToUnicode(value)), mods)
     1
+  } else if(key == "F2" && mods == 0 && kind == guiTableKind && guiInts[focused][pStyle] == 1 && gtkWindowGetFocus(guiHandle(id)) == guiHandle(focused)) {
+    guiEditCursor(focused)
+    1
   } else if(key == "Enter" && mods == 0 && kind != guiTextAreaKind && kind != guiButtonKind && kind != guiLinkKind && kind != guiTableKind && kind != guiListKind && kind != guiTreeKind) guiOne(guiEntered(id, focused))
+  else if((kind == guiTableKind || kind == guiListKind) && mods <= guiShiftKey && (length(key) == 1 || key == "Space" && guiSeeks(focused)) && gtkWindowGetFocus(guiHandle(id)) == guiHandle(focused) && guiLetter(gdkKeyvalToUnicode(value)) != "") {
+    guiSeek(focused, guiLetter(gdkKeyvalToUnicode(value)))
+    1
+  } else if(key == "Space" && mods == 0 && (kind == guiTableKind || kind == guiListKind || kind == guiTreeKind) && guiCheckable[focused] && gtkWindowGetFocus(guiHandle(id)) == guiHandle(focused)) {
+    guiToggleChosen(focused)
+    1
+  } else if(key == "Escape" && mods == 0 && guiEmptySearch(focused)) 1
   else if(key == "Escape" && mods == 0 && guiInts[id][pValue] >= 0) {
     guiRaise(id, aMain)
     1
   } else 0
+}
+
+private def guiPlaceOfColumn(id: Int, column: Long): Int = {
+  mutable at = guiHeads[id].size() - 1
+  while(at >= 0 && gtkTreeViewGetColumn(guiHandle(id), at) != column) {
+    at -= 1
+  }
+  at
+}
+
+// Open the cell of a table that has the keyboard, for the user to change it.
+private def guiEditCursor(id: Int): Unit = {
+  __pokeWord(guiScratch, 0L)
+  __pokeWord(guiScratch + 8L, 0L)
+  gtkTreeViewGetCursor(guiHandle(id), guiScratch, guiScratch + 8L)
+  val path = __peekWord(guiScratch)
+  if(path != 0L) {
+    val at = guiPlaceOfColumn(id, __peekWord(guiScratch + 8L))
+    val column = guiMost(at, 0)
+    if(!guiOfferChoices(id, guiInt32(gtkTreePathGetIndices(path)), column)) {
+      gtkTreeViewSetCursor(guiHandle(id), path, gtkTreeViewGetColumn(guiHandle(id), column), 1)
+    }
+    gtkTreePathFree(path)
+  }
+}
+
+// Open a menu below a cell.
+private def backendOpenMenu(menu: Int, id: Int, line: Int, column: Int): Unit = {
+  val view = guiHandle(id)
+  val path = gtkTreePathNewFromString("#{line}")
+  // A GdkRectangle
+  gtkTreeViewGetCellArea(view, path, gtkTreeViewGetColumn(view, column), guiScratch)
+  gtkTreePathFree(path)
+  // GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST
+  gtkMenuPopupAtRect(guiHandle(menu), gtkTreeViewGetBinWindow(view), guiScratch, 7, 1, 0L)
 }
 
 // The right button on widget `id`: open its menu.
@@ -1584,10 +2814,86 @@ private def guiDeepest(id: Int, x: Int, y: Int): Int = {
   found
 }
 
+// Put an item at the top of the menu that GTK has made for field `id`.
+private def guiAddToMenu(id: Int, menu: Long, item: Long, what: Int, on: Boolean): Unit = {
+  if(what >= 0) {
+    guiConnect(item, "activate", id, what)
+    gtkWidgetSetSensitive(item, guiOne(on && guiInts[id][pMany] == 0))
+  }
+  gtkMenuShellPrepend(menu, item)
+  gtkWidgetShow(item)
+}
+
 private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!guiAlive(id)) 0 else {
   val kind = guiKind(id)
-  if(what == sMain) {
+  if(kind == guiTrayKind) {
+    if(guiIndicators != 0L) guiRaise(id, aMain) else {
+      val menu = guiTrayPressed(id, what == sPopup)
+      if(menu >= 0) {
+        gtkMenuPopupAtPointer(guiHandle(menu), 0L)
+      }
+    }
+    0
+  } else if(what == sMain) {
     guiChanged(id, kind, b)
+    0
+  } else if(what == sFieldMenu) {
+    val history = guiHistoryOf(id)
+    guiAddToMenu(id, a, gtkSeparatorMenuItemNew(), -1, true)
+    guiAddToMenu(id, a, gtkMenuItemNewWithLabel(guiSay("Redo", "やり直す")), sRedo, history.undone.size() > 0)
+    guiAddToMenu(id, a, gtkMenuItemNewWithLabel(guiSay("Undo", "元に戻す")), sUndo, history.done.size() > 0)
+    0
+  } else if(what == sUndo || what == sRedo) {
+    guiReplay(id, what == sRedo)
+    0
+  } else if(what == sPut || what == sTaken) {
+    guiHearText(id, what, a, b, c)
+    0
+  } else if(what == sMoved) {
+    guiRaise(id, aSelect)
+    0
+  } else if(what == sMarks) {
+    guiPaintMarks(id, a)
+    0
+  } else if(what == sEdge) {
+    guiOne(guiEdgePressed(id, a))
+  } else if(what == sCellOver) {
+    guiFindCell(id, a)
+    0
+  } else if(what == sCellOut) {
+    guiOverCell(id, -1, -1)
+    0
+  } else if(what == sNothing) {
+    guiPaintNothing(id, a)
+    0
+  } else if(what == sComposed) {
+    guiInts[id][pComposing] = guiOne(__stringAt(a) != "")
+    0
+  } else if(what == sLinkOver) {
+    val link = guiLinkUnder(id, a) != ""
+    if(link != (guiInts[id][pOnLink] == 1)) {
+      guiInts[id][pOnLink] = guiOne(link)
+      gdkWindowSetCursor(gtkTextViewGetWindow(guiHandle(id), 2), gdkCursorNewFromName(gdkDisplayGetDefault(), if(link) "pointer" else "text"))
+    }
+    0
+  } else if(what == sLinkPress) {
+    // Not when the user has marked a part of it
+    val (first, last) = backendSelection(id)
+    if(first == last && guiInt32(a + 52L) == 1) {
+      guiFollow(id, guiLinkUnder(id, a))
+    }
+    0
+  } else if(what == sCopies) {
+    guiNoteCopied(id)
+    0
+  } else if(what == sPastes) {
+    // Text only: GTK would put it there in pieces, with the looks of other texts.
+    gSignalStopEmissionByName(guiHandle(id), "paste-clipboard")
+    val words = guiLinesOf(backendClipboard())
+    if(words != "" && guiInts[id][pMany] == 0) {
+      backendInsert(id, words)
+      guiPasted(id, words)
+    }
     0
   } else if(what == sSize) {
     // A GtkAllocation: x, y, width and height
@@ -1624,13 +2930,31 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
       guiPaintIcon(id, a, b)
     }
     0
+  } else if(what == sDrag) {
+    guiRowDragged(id, a)
+    0
+  } else if(what == sDragEnd) {
+    guiDragEnds(false)
+    0
+  } else if(what == sOver) {
+    if(guiRowOver(id, a, guiSigned(b % 4294967296L), guiSigned(c % 4294967296L))) 1 else 0
+  } else if(what == sOut) {
+    gtkTreeViewSetDragDestRow(guiHandle(id), 0L, 0)
+    0
+  } else if(what == sDrop) {
+    val good = guiRowOver(id, a, guiSigned(b % 4294967296L), guiSigned(c % 4294967296L))
+    gtkTreeViewSetDragDestRow(guiHandle(id), 0L, 0)
+    guiDragEnds(good)
+    gtkDragFinish(a, guiOne(good), 0, gtkGetCurrentEventTime())
+    1
   } else if(what == sSelection) {
     if(guiMuted == 0) {
       if(kind == guiTreeKind) guiChosenNode(id, guiViewNode(id)) else guiChosen(id, guiViewLines(id))
     }
     0
   } else if(what == sActivate) {
-    if(kind == guiTreeKind) guiRaise(id, aActivate) else guiActivated(id, guiInt32(gtkTreePathGetIndices(a)))
+    if(kind == guiTreeKind) guiRaise(id, aActivate)
+    else if(kind != guiTableKind || guiInts[id][pStyle] != 1 || !guiOfferChoices(id, guiInt32(gtkTreePathGetIndices(a)), guiPlaceOfColumn(id, b))) guiActivated(id, guiInt32(gtkTreePathGetIndices(a)))
     0
   } else if(what == sOpened || what == sClosed) {
     guiUnfolded(id, guiNodeAt(id, a), what == sOpened)
@@ -1644,6 +2968,14 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
       }
       guiRaise(id, aFocus)
     }
+    0
+  } else if(what == sTick) {
+    // `a` is the path of the row.
+    val path = gtkTreePathNewFromString(__stringAt(a))
+    val view = guiHandle(id)
+    gtkTreeModelGetIter(gtkTreeViewGetModel(view), guiScratch, path)
+    gtkTreePathFree(path)
+    guiToggled(id, guiRowAt(id, guiLineIn(id, gtkTreeViewGetModel(view), guiScratch)))
     0
   } else if(what >= sColumn) {
     // The title of a column was pressed, or a cell of it edited: then `a` is
@@ -1730,6 +3062,141 @@ private def guiMouseSignal(id: Int, kind: Int, what: Int, event: Long): Int = {
         1
       } else 0
     }
+  }
+}
+
+// ---- printing
+
+// The job that is being drawn, or 0 for a file; the surface and the context for
+// it; how its pages lie, 0 to 3; and the widget whose fonts it uses.
+private mutable guiJob = 0L
+private mutable guiJobSurface = 0L
+private mutable guiJobCairo = 0L
+private mutable guiJobTurn = 0
+private mutable guiJobWindow = 0L
+// The paper in points.
+private mutable guiJobWide = 0.0
+private mutable guiJobTall = 0.0
+
+private def guiPaperRoom(points: Double): Int = guiNearest(points * 96.0 / 72.0) - 2 * guiPaperEdge
+
+private def backendPrintBegin(owner: Int, title: String, file: String): (Int, Int) = {
+  guiJobWindow = guiHandle(owner)
+  guiJob = 0L
+  guiJobTurn = 0
+  if(file != "") {
+    // A4
+    guiJobWide = 595.0
+    guiJobTall = 842.0
+    guiJobSurface = cairoPdfSurfaceCreate(file, guiJobWide, guiJobTall)
+  } else {
+    guiJobSurface = 0L
+    val dialog = gtkPrintUnixDialogNew(guiSay("Print", "印刷"), guiJobWindow)
+    gtkPrintUnixDialogSetEmbedPageSetup(dialog, 1)
+    // GTK_PRINT_CAPABILITY_PAGE_SET, _GENERATE_PDF and _GENERATE_PS
+    gtkPrintUnixDialogSetManualCapabilities(dialog, 32 + 64)
+    // GTK_RESPONSE_OK
+    if(gtkDialogRun(dialog) == -5) {
+      val setup = gtkPrintUnixDialogGetPageSetup(dialog)
+      val settings = gtkPrintUnixDialogGetSettings(dialog)
+      val job = gtkPrintJobNew(title, gtkPrintUnixDialogGetSelectedPrinter(dialog), settings, setup)
+      // GTK_UNIT_POINTS
+      guiJobWide = gtkPageSetupGetPaperWidth(setup, 1)
+      guiJobTall = gtkPageSetupGetPaperHeight(setup, 1)
+      guiJobTurn = gtkPageSetupGetOrientation(setup)
+      __pokeWord(guiScratch, 0L)
+      guiJobSurface = gtkPrintJobGetSurface(job, guiScratch)
+      gObjectUnref(settings)
+      if(guiJobSurface == 0L) {
+        gErrorFree(__peekWord(guiScratch))
+        gObjectUnref(job)
+      } else {
+        guiJob = job
+        // CAIRO_SURFACE_TYPE_PDF: its pages can lie on their side.
+        if(cairoSurfaceGetType(guiJobSurface) == 1 && gtkPrintJobGetRotate(job) == 0) {
+          cairoPdfSurfaceSetSize(guiJobSurface, guiJobWide, guiJobTall)
+          guiJobTurn = 0
+        }
+      }
+    }
+    gtkWidgetDestroy(dialog)
+    // The dialog disappears before the pages are drawn.
+    while(gtkEventsPending() != 0) {
+      gtkMainIterationDo(0)
+    }
+  }
+  if(guiJobSurface == 0L) (0, 0) else {
+    guiJobCairo = cairoCreate(guiJobSurface)
+    (guiPaperRoom(guiJobWide), guiPaperRoom(guiJobTall))
+  }
+}
+
+// Whether the user wants page `page`.
+private def guiJobWants(page: Int): Boolean = if(guiJob == 0L || gtkPrintJobGetPages(guiJob) != 2) true else {
+  // GTK_PRINT_PAGES_RANGES: pairs of the first and the last page, from 0 on
+  __pokeWord(guiScratch, 0L)
+  val ranges = gtkPrintJobGetPageRanges(guiJob, guiScratch)
+  val count = guiInt32(guiScratch)
+  mutable wanted = false
+  mutable at = 0
+  while(at < count) {
+    val first = guiInt32(ranges + long(at) * 8L)
+    val last = guiInt32(ranges + long(at) * 8L + 4L)
+    if(page - 1 >= first && (page - 1 <= last || last < 0)) {
+      wanted = true
+    }
+    at += 1
+  }
+  wanted
+}
+
+private def backendPrintPage(id: Int, page: Int): Boolean = {
+  if(guiJobWants(page)) {
+    val cairo = guiJobCairo
+    cairoSave(cairo)
+    // GTK_PAGE_ORIENTATION_LANDSCAPE, _REVERSE_PORTRAIT, _REVERSE_LANDSCAPE
+    if(guiJobTurn == 1) {
+      cairoTranslate(cairo, 0.0, guiJobWide)
+      cairoRotate(cairo, -1.5707963267948966)
+    } else if(guiJobTurn == 2) {
+      cairoTranslate(cairo, guiJobWide, guiJobTall)
+      cairoRotate(cairo, 3.141592653589793)
+    } else if(guiJobTurn == 3) {
+      cairoTranslate(cairo, guiJobTall, 0.0)
+      cairoRotate(cairo, 1.5707963267948966)
+    }
+    cairoScale(cairo, 0.75, 0.75)
+    cairoTranslate(cairo, double(guiPaperEdge), double(guiPaperEdge))
+    val shapes = guiShapesOf(id)
+    mutable at = 0
+    while(at < shapes.size()) {
+      guiPaintShape(guiJobWindow, cairo, shapes[at])
+      at += 1
+    }
+    cairoRestore(cairo)
+    cairoShowPage(cairo)
+  }
+  cairoStatus(guiJobCairo) == 0
+}
+
+private def backendPrintEnd(good: Boolean): Boolean = {
+  cairoDestroy(guiJobCairo)
+  cairoSurfaceFinish(guiJobSurface)
+  if(guiJob == 0L) {
+    cairoSurfaceDestroy(guiJobSurface)
+    good
+  } else {
+    if(good) {
+      gtkPrintJobSend(guiJob, 0L, 0L, 0L)
+      // Up to GTK_PRINT_STATUS_SENDING_DATA it is this program that sends.
+      while(gtkPrintJobGetStatus(guiJob) <= 3) {
+        gtkMainIterationDo(1)
+      }
+    }
+    // GTK_PRINT_STATUS_FINISHED_ABORTED
+    val sent = good && gtkPrintJobGetStatus(guiJob) != 8
+    gObjectUnref(guiJob)
+    sent
   }
 }
 

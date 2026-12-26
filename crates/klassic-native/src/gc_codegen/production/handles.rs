@@ -35,14 +35,14 @@ pub(super) fn snapshot<E: PortableAsm>(
     cell_field: usize,
 ) {
     let empty = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(LEN));
+    a.load_ptr(R::V0, R::V3, d(LEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, empty);
     a.shl_reg_imm8(R::V0, SHIFT);
     super::lea_rt(a, R::V1, TABLE);
     a.add_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V3, d(snapshot_end(snap_field)), R::V0);
-    a.store_ptr_disp32(R::V3, d(cell_field), R::V1);
+    a.store_ptr(R::V3, d(snapshot_end(snap_field)), R::V0);
+    a.store_ptr(R::V3, d(cell_field), R::V1);
     super::store_rt_imm(a, rec_field, SHARED_RECORD);
     a.bind_text_label(empty);
 }
@@ -56,11 +56,11 @@ pub(super) fn peek<E: PortableAsm>(
     found: E::TextLabel,
 ) {
     let frames = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(rec_field));
+    a.load_ptr(R::V0, R::V3, d(rec_field));
     a.cmp_reg_imm8(R::V0, -1);
     a.jcc_label(C::NotEqual, frames);
-    a.load_ptr_disp32(R::V2, R::V3, d(cell_field));
-    a.load_ptr_disp32(R::V1, R::V3, d(snapshot_end(snap_field)));
+    a.load_ptr(R::V2, R::V3, d(cell_field));
+    a.load_ptr(R::V1, R::V3, d(snapshot_end(snap_field)));
     a.cmp_reg_reg(R::V2, R::V1);
     a.jcc_label(C::Below, found);
     super::store_rt_imm(a, rec_field, 0);
@@ -81,12 +81,12 @@ fn lookup<E: PortableAsm>(a: &mut E, stale: E::TextLabel) {
     a.mov_reg_reg(R::V7, R::V0);
     a.shl_reg_imm8(R::V7, 32);
     a.shr_reg_imm8(R::V7, 32);
-    a.load_ptr_disp32(R::V1, R::V3, d(LEN));
+    a.load_ptr(R::V1, R::V3, d(LEN));
     a.cmp_reg_reg(R::V7, R::V1);
     a.jcc_label(C::AboveOrEqual, stale);
     cell_at(a);
     a.shr_reg_imm8(R::V0, 32);
-    a.load_ptr_disp32(R::V1, R::V6, GENERATION);
+    a.load_ptr(R::V1, R::V6, GENERATION);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, stale);
     a.atomic_load_acquire(R::V0, R::V6);
@@ -128,25 +128,25 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, runtime:
     a.call_label(l.root_load);
     a.mov_reg_reg(R::V1, R::V0);
     super::fields::heap_offset(a, &l.geo, R::V1, R::V2, full);
-    a.load_ptr_disp32(R::V7, R::V3, d(FREE));
+    a.load_ptr(R::V7, R::V3, d(FREE));
     a.test_reg_reg(R::V7, R::V7);
     a.jcc_label(C::Equal, append);
     a.sub_reg_imm8(R::V7, 1);
     cell_at(a);
-    a.load_ptr_disp32(R::V1, R::V6, NEXT_FREE);
-    a.store_ptr_disp32(R::V3, d(FREE), R::V1);
+    a.load_ptr(R::V1, R::V6, NEXT_FREE);
+    a.store_ptr(R::V3, d(FREE), R::V1);
     a.jmp_label(publish);
     a.bind_text_label(append);
-    a.load_ptr_disp32(R::V7, R::V3, d(LEN));
+    a.load_ptr(R::V7, R::V3, d(LEN));
     a.cmp_reg_imm32(R::V7, CAPACITY as i32);
     a.jcc_label(C::AboveOrEqual, full);
     cell_at(a);
     a.mov_reg_reg(R::V1, R::V7);
     a.add_reg_imm32(R::V1, 1);
-    a.store_ptr_disp32(R::V3, d(LEN), R::V1);
+    a.store_ptr(R::V3, d(LEN), R::V1);
     a.bind_text_label(publish);
     a.atomic_store_release(R::V6, R::V0);
-    a.load_ptr_disp32(R::V0, R::V6, GENERATION);
+    a.load_ptr(R::V0, R::V6, GENERATION);
     a.shl_reg_imm8(R::V0, 32);
     a.or_reg_reg(R::V0, R::V7);
     a.jmp_label(exit);
@@ -183,16 +183,16 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, runtime:
     }
     a.mov_imm64(R::V0, 0);
     a.atomic_store_release(R::V6, R::V0);
-    a.load_ptr_disp32(R::V0, R::V6, GENERATION);
+    a.load_ptr(R::V0, R::V6, GENERATION);
     a.mov_imm64(R::V1, u32::MAX.into());
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, retired);
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V6, GENERATION, R::V0);
-    a.load_ptr_disp32(R::V1, R::V3, d(FREE));
-    a.store_ptr_disp32(R::V6, NEXT_FREE, R::V1);
+    a.store_ptr(R::V6, GENERATION, R::V0);
+    a.load_ptr(R::V1, R::V3, d(FREE));
+    a.store_ptr(R::V6, NEXT_FREE, R::V1);
     a.add_reg_imm32(R::V7, 1);
-    a.store_ptr_disp32(R::V3, d(FREE), R::V7);
+    a.store_ptr(R::V3, d(FREE), R::V7);
     a.bind_text_label(retired);
     a.mov_imm64(R::V0, 1);
     a.jmp_label(exit);

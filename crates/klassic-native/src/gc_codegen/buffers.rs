@@ -168,8 +168,8 @@ pub(crate) fn emit_buffer_drain<A: PortableAsm>(a: &mut A) {
     b.a.load_rbp_slot(R::V8, G);
     b.a.load_rbp_slot(R::V9, CTX);
     for offset in (0..48).step_by(8) {
-        b.a.load_ptr_disp32(R::V0, R::V8, offset);
-        b.a.store_ptr_disp32(R::V9, offset, R::V0);
+        b.a.load_ptr(R::V0, R::V8, offset);
+        b.a.store_ptr(R::V9, offset, R::V0);
     }
     b.a.add_reg_imm32(R::V8, 48);
     b.a.add_reg_imm32(R::V9, 48);

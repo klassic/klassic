@@ -290,12 +290,21 @@ COM objects and messages to Objective-C objects of any signature are called.
 
 `stdlib/std/gui/` is one module: `core.kl` (every widget is a row of numbers and
 texts), `layout.kl`, `looks.kl` (themes and tones), `widgets.kl`, `data.kl`
-(lists, tables, trees), `drawing.kl` and `dialogs.kl`, followed by the backend of
-the target, `gtk.kl`, `win32.kl` or `appkit.kl`, which defines the `backend...`
+(lists, tables, trees), `rows.kl` (their check boxes and colors), `drawing.kl`, `charts.kl`,
+`dialogs.kl` and smaller ones, followed by
+the backend of the target, `gtk.kl`, `win32.kl` or `appkit.kl`, which defines the `backend...`
 functions that the others call. Sizes and places are computed in Klassic, the
 same way for all; a backend only measures and moves. What the system reports is
 queued and given to the handlers by `step`, so a handler never runs inside a call
 of the system.
+
+The systems differ in what their fields know about styles and changes, so
+`fields.kl` keeps the changes that can be taken back and `rich.kl` the styles of a
+rich text area, as runs of characters. A backend tells of each change and is told
+which parts to show in which style, only where that is another one than it shows.
+`paragraphs.kl` does the same for paragraphs, whose looks are runs of characters
+too, each line with its end. GTK and AppKit have no lists, so the marks beside the
+lines are painted there.
 
 `icon.rs` reads and scales the PNG picture of `--icon`, and `application.rs` puts
 it into the resources of a PE file (`pe.rs`) or into the bundle of a macOS

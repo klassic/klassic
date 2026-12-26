@@ -6,24 +6,24 @@ use crate::{Condition, ImportSymbol as I, ObjectFile, Reg, RelocTarget, TextLabe
 
 fn emit_fixture_entry(g: &mut X64Runtime) {
     let a = &mut g.asm;
-    a.store_ptr_disp32(Reg::Rcx, 48, Reg::Rsp);
+    a.store_ptr(Reg::Rcx, 48, Reg::Rsp);
     for reg in [Reg::Rbx, Reg::Rsi, Reg::Rdi] {
         a.push_reg(reg);
     }
     a.sub_reg_imm32(Reg::Rsp, 32);
     a.mov_reg_reg(Reg::Rbx, Reg::Rcx);
-    a.load_u32_ptr_disp32(Reg::Rcx, Reg::Rbx, 8);
+    a.load_u32_ptr(Reg::Rcx, Reg::Rbx, 8);
     a.call_import(I::TlsGetValue);
-    a.store_ptr_disp32(Reg::Rbx, 16, Reg::Rax);
+    a.store_ptr(Reg::Rbx, 16, Reg::Rax);
     let wait = a.create_text_label();
     let ready = a.create_text_label();
     let done = a.create_text_label();
     a.bind_text_label(wait);
-    a.load_ptr_disp32(Reg::Rax, Reg::Rbx, 56);
-    a.load_ptr_disp32(Reg::Rax, Reg::Rax, 0); // acquire on x86
+    a.load_ptr(Reg::Rax, Reg::Rbx, 56);
+    a.load_ptr(Reg::Rax, Reg::Rax, 0); // acquire on x86
     a.test_reg_reg(Reg::Rax, Reg::Rax);
     a.jcc_label(Condition::NotEqual, ready);
-    a.load_ptr_disp32(Reg::Rcx, Reg::Rbx, 0);
+    a.load_ptr(Reg::Rcx, Reg::Rbx, 0);
     a.mov_imm64(Reg::Rdx, u32::MAX as u64);
     a.call_import(I::WaitForSingleObject);
     a.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
@@ -31,11 +31,11 @@ fn emit_fixture_entry(g: &mut X64Runtime) {
     a.jcc_label(Condition::NotEqual, done);
     a.jmp_label(wait);
     a.bind_text_label(ready);
-    a.load_ptr_disp32(Reg::Rdi, Reg::Rbx, 24);
-    a.load_ptr_disp32(Reg::Rsi, Reg::Rbx, 32);
+    a.load_ptr(Reg::Rdi, Reg::Rbx, 24);
+    a.load_ptr(Reg::Rsi, Reg::Rbx, 32);
     g.atomic_fetch_or(P::V7, P::V6);
     let a = &mut g.asm;
-    a.store_ptr_disp32(Reg::Rbx, 40, Reg::Rax);
+    a.store_ptr(Reg::Rbx, 40, Reg::Rax);
     a.mov_imm64(Reg::Rax, 0);
     a.bind_text_label(done);
     a.add_reg_imm32(Reg::Rsp, 32);
@@ -204,13 +204,11 @@ fn gc_windows_worker_pe_imports_and_relocations() {
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn gc_windows_worker_emitted_code() {
-    use crate::RelocKind;
     use std::fmt::Write;
     let (mut object, functions) = object();
     let iat = object.text.len().next_multiple_of(8);
     object.text.resize(iat + I::ALL.len() * 8, 0);
     for r in &object.relocs {
-        assert_eq!(r.kind, RelocKind::Rel32);
         let target = match r.target {
             RelocTarget::Text(t) => object.text_labels[t.0],
             RelocTarget::Import(i) => iat + i.iat_index() * 8,
@@ -321,8 +319,8 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         for reg in [Reg::Rax, Reg::Rcx, Reg::Rdx, Reg::R9] {
             g.asm.mov_imm64(reg, 0);
         }
-        g.asm.store_ptr_disp32(Reg::Rsp, 32, Reg::Rax);
-        g.asm.store_ptr_disp32(Reg::Rsp, 40, Reg::Rax);
+        g.asm.store_ptr(Reg::Rsp, 32, Reg::Rax);
+        g.asm.store_ptr(Reg::Rsp, 40, Reg::Rax);
         g.asm.lea_text_addr(Reg::R8, child);
         g.asm.call_import(I::CreateThread);
         g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
@@ -335,11 +333,11 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         g.asm.jcc_label(Condition::NotEqual, failed);
         g.asm.mov_reg_reg(Reg::Rcx, Reg::R13);
-        g.asm.lea_disp32(Reg::Rdx, Reg::Rsp, 40);
+        g.asm.lea(Reg::Rdx, Reg::Rsp, 40);
         g.asm.call_import(I::GetExitCodeThread);
         g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         g.asm.jcc_label(Condition::Equal, failed);
-        g.asm.load_u32_ptr_disp32(Reg::Rax, Reg::Rsp, 40);
+        g.asm.load_u32_ptr(Reg::Rax, Reg::Rsp, 40);
         g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         g.asm.jcc_label(Condition::NotEqual, failed);
         g.asm.mov_reg_reg(Reg::Rcx, Reg::R13);
@@ -356,13 +354,13 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         g.asm.jcc_label(Condition::NotEqual, failed);
         // Runtime leaves expect the shared runtime pointer in RBX.
         g.asm.mov_data_addr(Reg::Rbx, runtime_cell);
-        g.asm.load_ptr_disp32(Reg::Rbx, Reg::Rbx, 0);
+        g.asm.load_ptr(Reg::Rbx, Reg::Rbx, 0);
         g.asm.mov_imm64(Reg::Rdi, 16);
         g.asm.mov_imm64(Reg::Rsi, 1);
         g.asm.call_label(l.alloc);
         g.asm.mov_reg_reg(Reg::R14, Reg::Rax);
         g.asm.mov_imm64(Reg::Rcx, payload);
-        g.asm.store_ptr_disp32(Reg::Rax, 0, Reg::Rcx);
+        g.asm.store_ptr(Reg::Rax, 0, Reg::Rcx);
         emit_object_identity(g);
         g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         g.asm.jcc_label(Condition::Equal, failed);
@@ -371,7 +369,7 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         g.asm.push_reg(Reg::Rax);
         g.asm.mov_reg_reg(Reg::Rax, Reg::Rsp);
         g.asm.call_label(l.root_adopt);
-        g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        g.asm.load_ptr(Reg::Rax, Reg::Rsp, 0);
         emit_weak_chunk_boundary(g, &l);
         g.asm.cmp_reg_imm32(Reg::Rax, 4096);
         g.asm.jcc_label(Condition::NotEqual, failed);
@@ -382,17 +380,17 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         g.asm.call_label(l.weak_alive);
         g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         g.asm.jcc_label(Condition::Equal, failed);
-        g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        g.asm.load_ptr(Reg::Rax, Reg::Rsp, 0);
         g.asm.call_label(l.root_load);
         g.asm.cmp_reg_reg(Reg::Rax, Reg::R14);
         g.asm.jcc_label(Condition::Equal, failed);
         g.asm.push_reg(Reg::Rax);
         emit_object_identity(g);
-        g.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, 16);
+        g.asm.load_ptr(Reg::Rcx, Reg::Rsp, 16);
         g.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
         g.asm.jcc_label(Condition::NotEqual, failed);
         g.asm.pop_reg(Reg::Rax);
-        g.asm.load_ptr_disp32(Reg::Rax, Reg::Rax, 0);
+        g.asm.load_ptr(Reg::Rax, Reg::Rax, 0);
         g.asm.cmp_reg_imm32(Reg::Rax, payload as i32);
         g.asm.jcc_label(Condition::NotEqual, failed);
         emit_settle(g, &l);
@@ -402,7 +400,7 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
             g.asm.call_label(hooks.leave_gate);
             emit_settle(g, &l);
         }
-        g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        g.asm.load_ptr(Reg::Rax, Reg::Rsp, 0);
         g.asm.call_label(l.root_load);
         g.asm.mov_reg_reg(Reg::R14, Reg::Rax);
         emit_is_old(g);
@@ -412,12 +410,12 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         emit_full_collection(g, &l);
         g.asm.call_label(hooks.leave_gate);
         emit_settle(g, &l);
-        g.asm.load_ptr_disp32(Reg::Rax, Reg::Rsp, 0);
+        g.asm.load_ptr(Reg::Rax, Reg::Rsp, 0);
         g.asm.call_label(l.root_load);
         g.asm.cmp_reg_reg(Reg::Rax, Reg::R14);
         g.asm.jcc_label(Condition::Equal, failed);
         emit_object_identity(g);
-        g.asm.load_ptr_disp32(Reg::Rcx, Reg::Rsp, 8);
+        g.asm.load_ptr(Reg::Rcx, Reg::Rsp, 8);
         g.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
         g.asm.jcc_label(Condition::NotEqual, failed);
         g.asm.mov_imm64(Reg::Rax, 4096);
@@ -438,7 +436,7 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         g.asm.call_label(detach);
         g.emit_win_shim_align_stack(32);
         g.asm.mov_data_addr(Reg::Rcx, tls.index);
-        g.asm.load_u32_ptr_disp32(Reg::Rcx, Reg::Rcx, 0);
+        g.asm.load_u32_ptr(Reg::Rcx, Reg::Rcx, 0);
         g.asm.call_import(I::TlsGetValue);
         g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         g.asm.jcc_label(Condition::NotEqual, failed);

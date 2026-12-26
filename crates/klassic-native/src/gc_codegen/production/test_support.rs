@@ -208,7 +208,7 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
 /// V0 = the mark epoch of space `space` (0, 1 Young; 2, 3 Old).
 pub(crate) fn emit_mark_epoch<E: PortableAsm>(a: &mut E, space: usize) {
     let offset = std::mem::offset_of!(super::Runtime, mark_epochs) + space * 8;
-    a.load_ptr_disp32(R::V0, R::V3, d(offset));
+    a.load_ptr(R::V0, R::V3, d(offset));
 }
 
 /// Return 1 if wrapping Old's epoch clears its reassigned page and its
@@ -231,11 +231,11 @@ pub(crate) fn emit_reassigned_mark_page_wrap<E: PortableAsm>(a: &mut E) {
     let restore = a.create_text_label();
     a.mov_imm64(R::V2, 0);
     for offset in [moved, old] {
-        a.load_ptr_disp32(R::V0, R::V3, d(offset));
+        a.load_ptr(R::V0, R::V3, d(offset));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, restore);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(neighbor));
+    a.load_ptr(R::V0, R::V3, d(neighbor));
     a.mov_imm64(R::V1, (1 << 32) | 1);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, restore);
@@ -336,11 +336,11 @@ pub(crate) fn harness_labels<T: Copy>(l: &Labels<T>) -> HarnessLabels<T> {
 /// Claim the next Young slot and let the primary scan run before the
 /// helper resumes it. The immutable slot index is returned in V0.
 pub(crate) fn emit_delayed_young_claim<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLabel>) {
-    a.load_ptr_disp32(R::V0, R::V3, d(super::remset::SCAN_END));
+    a.load_ptr(R::V0, R::V3, d(super::remset::SCAN_END));
     super::remset::claim_helper(a);
     a.push_reg(R::V0);
     a.mov_imm64(R::V0, u64::MAX);
-    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    a.store_ptr(R::V3, d(super::RT_BUDGET), R::V0);
     a.call_label(l.worker_cheney);
     a.call_label(l.finish);
     a.pop_reg(R::V0);
@@ -355,13 +355,13 @@ pub(crate) fn emit_old_copy_lease_probe<E: PortableAsm>(
     let lease = super::old_inbound::INFLIGHT;
     super::store_rt_imm(a, lease, 1);
     a.mov_imm64(R::V0, u64::MAX);
-    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    a.store_ptr(R::V3, d(super::RT_BUDGET), R::V0);
     a.call_label(l.worker_cheney);
     a.push_reg(R::V0);
     a.call_label(l.finish);
     a.pop_reg(R::V0);
     a.mov_imm64(R::V1, 0);
-    a.store_ptr_disp32(R::V3, d(lease), R::V1);
+    a.store_ptr(R::V3, d(lease), R::V1);
 }
 
 /// Model a concurrent promotion before its forwarding claim has
@@ -372,33 +372,33 @@ pub(crate) fn emit_unpublished_promotion_probe<E: PortableAsm>(
     descriptor_written: bool,
 ) {
     let top = d(super::RT_OLD_TOP);
-    a.load_ptr_disp32(R::V1, R::V3, top);
+    a.load_ptr(R::V1, R::V3, top);
     a.push_reg(R::V1);
     if descriptor_written {
         use crate::gc_abi::{OBJECT_INITIALIZING, ObjectHeader};
         use std::mem::offset_of;
 
-        a.load_ptr_disp32(R::V6, R::V3, d(RT_HEAP_BASE));
+        a.load_ptr(R::V6, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V6, R::V1);
         a.mov_imm64(R::V0, 64);
-        a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+        a.store_ptr(R::V6, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
         a.mov_imm64(R::V0, OBJECT_INITIALIZING);
-        a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, state)), R::V0);
+        a.store_ptr(R::V6, d(offset_of!(ObjectHeader, state)), R::V0);
         a.mov_imm64(R::V0, 2);
-        a.store_ptr_disp32(R::V6, d(offset_of!(ObjectHeader, descriptor_id)), R::V0);
+        a.store_ptr(R::V6, d(offset_of!(ObjectHeader, descriptor_id)), R::V0);
     }
     a.add_reg_imm32(R::V1, super::copy::HEADER + 64);
-    a.store_ptr_disp32(R::V3, top, R::V1);
+    a.store_ptr(R::V3, top, R::V1);
     a.mov_imm64(R::V1, u64::MAX);
-    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V1);
+    a.store_ptr(R::V3, d(super::RT_BUDGET), R::V1);
     a.call_label(l.cheney);
     a.pop_reg(R::V1);
-    a.store_ptr_disp32(R::V3, top, R::V1);
+    a.store_ptr(R::V3, top, R::V1);
 }
 
 /// V0 = object payload address -> V0 = its allocation identity.
 pub(crate) fn emit_object_identity<E: PortableAsm>(a: &mut E) {
-    a.load_ptr_disp32(R::V0, R::V0, super::identity::PAYLOAD_STATE);
+    a.load_ptr(R::V0, R::V0, super::identity::PAYLOAD_STATE);
     a.shr_reg_imm8(R::V0, super::identity::STATE_SHIFT);
 }
 
@@ -408,7 +408,7 @@ pub(crate) fn emit_has_object_start<E: PortableAsm>(a: &mut E) {
     let g = &HeapGeometry::default();
     let absent = a.create_text_label();
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     super::starts::require(a, g, R::V0, R::V6, R::V2, absent);
     a.mov_imm64(R::V0, 1);
@@ -447,19 +447,19 @@ pub(crate) fn emit_old_header_tag<E: PortableAsm>(a: &mut E, page: usize) {
     // The barrier harness builds at the default geometry.
     let g = &HeapGeometry::default();
     let page = g.pages as usize + page;
-    a.load_ptr_disp32(R::V0, R::V3, d(g.layout.old_headers as usize + page * 8));
+    a.load_ptr(R::V0, R::V3, d(g.layout.old_headers as usize + page * 8));
 }
 
 fn emit_old_mark_page_word<E: PortableAsm>(a: &mut E, g: &HeapGeometry, displacement: i32) {
     let current = a.create_text_label();
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     mark::old_mark_page_address(a, g, R::V1, R::V0);
-    a.load_ptr_disp32(R::V0, R::V1, displacement);
+    a.load_ptr(R::V0, R::V1, displacement);
     a.mov_reg_reg(R::V1, R::V0);
     a.shr_reg_imm8(R::V1, 32);
-    a.load_ptr_disp32(R::V2, R::V3, d(super::epoch_wrap::MARK_TAG));
+    a.load_ptr(R::V2, R::V3, d(super::epoch_wrap::MARK_TAG));
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Equal, current);
     a.mov_imm64(R::V0, 0);
@@ -485,7 +485,7 @@ pub(crate) fn emit_young_source_membership<E: PortableAsm>(a: &mut E) {
     let g = HeapGeometry::default();
     let outside = a.create_text_label();
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     super::scan::young_from_member(a, &g, R::V0, R::V1, R::V2, outside);
     a.mov_imm64(R::V0, 1);
@@ -508,10 +508,10 @@ pub(crate) fn emit_permute_young_slots<E: PortableAsm>(a: &mut E, cross_halves: 
     for (left, right) in pairs {
         let left = (g.layout.young_slots + left * 8) as i32;
         let right = (g.layout.young_slots + right * 8) as i32;
-        a.load_ptr_disp32(R::V0, R::V3, left);
-        a.load_ptr_disp32(R::V1, R::V3, right);
-        a.store_ptr_disp32(R::V3, left, R::V1);
-        a.store_ptr_disp32(R::V3, right, R::V0);
+        a.load_ptr(R::V0, R::V3, left);
+        a.load_ptr(R::V1, R::V3, right);
+        a.store_ptr(R::V3, left, R::V1);
+        a.store_ptr(R::V3, right, R::V0);
     }
 }
 
@@ -527,7 +527,7 @@ pub(crate) fn emit_settle<E: PortableAsm>(a: &mut E, l: &HarnessLabels<E::TextLa
     a.mov_imm64(R::V7, 16);
     a.mov_imm64(R::V6, 1);
     a.call_label(l.alloc);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
+    a.load_ptr(R::V0, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, again);
 }
@@ -555,9 +555,9 @@ pub(crate) fn emit_old_pressure<E: PortableAsm>(a: &mut E, percent: u64) {
     // The barrier harness builds at the default geometry.
     let g = &HeapGeometry::default();
     let promotion_limit = g.old_capacity - g.young_semi_bytes;
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr(R::V0, R::V3, d(super::RT_OLD_BASE));
     a.add_reg_imm32(R::V0, (promotion_limit * percent / 100) as i32);
-    a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
+    a.store_ptr(R::V3, d(super::RT_OLD_TOP), R::V0);
 }
 
 pub(crate) fn emit_young_prediction<E: PortableAsm>(a: &mut E, cycle_ns: u64) {
@@ -577,7 +577,7 @@ pub(crate) fn emit_young_prediction<E: PortableAsm>(a: &mut E, cycle_ns: u64) {
 /// Simulate a pin count on the Old page holding the payload in V0.
 pub(crate) fn emit_old_pin_count<E: PortableAsm>(a: &mut E, count: u64) {
     let g = &HeapGeometry::default();
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(super::RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     super::pins::count_address(a, g, R::V0);
     a.mov_imm64(R::V1, count);
@@ -594,14 +594,14 @@ pub(crate) fn emit_promotion_headroom<E: PortableAsm>(a: &mut E, live_children: 
         super::RT_OLD_TOP,
     ];
     for field in fields {
-        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.load_ptr(R::V0, R::V3, d(field));
         a.push_reg(R::V0);
     }
     super::store_rt_imm(a, super::RT_THREAD_HIGH, 9);
     super::store_rt_imm(a, super::RT_LIVE_THREADS, live_children);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr(R::V0, R::V3, d(super::RT_OLD_BASE));
     a.add_reg_imm32(R::V0, (g.old_capacity - 4 * super::HEAP_PAGE_BYTES) as i32);
-    a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
+    a.store_ptr(R::V3, d(super::RT_OLD_TOP), R::V0);
     let fits = a.create_text_label();
     let done = a.create_text_label();
     super::stall::unless_full(a, g, fits);
@@ -612,7 +612,7 @@ pub(crate) fn emit_promotion_headroom<E: PortableAsm>(a: &mut E, live_children: 
     a.bind_text_label(done);
     for field in fields.into_iter().rev() {
         a.pop_reg(R::V1);
-        a.store_ptr_disp32(R::V3, d(field), R::V1);
+        a.store_ptr(R::V3, d(field), R::V1);
     }
 }
 
@@ -620,7 +620,7 @@ pub(crate) fn emit_promotion_headroom<E: PortableAsm>(a: &mut E, live_children: 
 /// the prepared run pool at the given index.
 pub(crate) fn emit_add_promotion_run<E: PortableAsm>(a: &mut E, index: i32) {
     let g = &HeapGeometry::default();
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.mov_reg_reg(R::V6, R::V0);
     a.sub_reg_reg(R::V6, R::V1);
     a.sub_reg_imm32(R::V6, super::copy::HEADER);
@@ -630,8 +630,8 @@ pub(crate) fn emit_add_promotion_run<E: PortableAsm>(a: &mut E, index: i32) {
         R::V0,
         super::old_reuse::RUN_BIT | super::old_reuse::CLEAR_BIT,
     );
-    a.store_ptr_disp32(R::V7, 0, R::V0);
-    a.store_ptr_disp32(R::V3, super::old_reuse::EXTENTS + index * 8, R::V6);
+    a.store_ptr(R::V7, 0, R::V0);
+    a.store_ptr(R::V3, super::old_reuse::EXTENTS + index * 8, R::V6);
     super::store_rt_imm(a, super::old_reuse::LEN, (index + 1) as u64);
 }
 
@@ -642,11 +642,11 @@ pub(crate) fn emit_promotion_window_room<E: PortableAsm>(a: &mut E) {
 /// Arm an Old allocation watermark just beyond the frontier and let the
 /// harness drive the ordinary allocator trigger without a racing worker.
 pub(crate) fn emit_arm_old_pressure_probe<E: PortableAsm>(a: &mut E, headroom: u32) {
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr(R::V0, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     a.add_reg_imm32(R::V0, headroom as i32);
-    a.store_ptr_disp32(R::V3, d(mark::OLD_TRIGGER_BYTES), R::V0);
+    a.store_ptr(R::V3, d(mark::OLD_TRIGGER_BYTES), R::V0);
     super::store_rt_imm(a, super::RT_WORKER_ALIVE, 1);
 }
 
@@ -659,24 +659,24 @@ pub(crate) fn emit_sample_old_pressure<E: PortableAsm>(
     super::store_rt_imm(a, super::RT_WORKER_ALIVE, 1);
     super::store_rt_imm(a, mark::OLD_TRIGGER_BYTES, u64::MAX);
     super::store_rt_imm(a, super::RT_NEXT_PAGE, young_pages);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr(R::V0, R::V3, d(super::RT_OLD_BASE));
     a.add_reg_imm32(R::V0, 8 << 20);
-    a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
+    a.store_ptr(R::V3, d(super::RT_OLD_TOP), R::V0);
     super::mark::latch_old_pressure(a, l);
     super::store_rt_imm(a, super::RT_WORKER_ALIVE, 0);
     super::store_rt_imm(a, super::RT_NEXT_PAGE, 0);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
-    a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(mark::OLD_START_PENDING));
+    a.load_ptr(R::V0, R::V3, d(super::RT_OLD_BASE));
+    a.store_ptr(R::V3, d(super::RT_OLD_TOP), R::V0);
+    a.load_ptr(R::V0, R::V3, d(mark::OLD_START_PENDING));
 }
 
 /// Set a near-full frontier below the regular allocation watermark. The
 /// probe runs without a real worker and observes mark start, not scanning.
 pub(crate) fn emit_low_headroom_pressure_probe<E: PortableAsm>(a: &mut E, started: u64) {
     let g = &HeapGeometry::default();
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr(R::V0, R::V3, d(super::RT_OLD_BASE));
     a.add_reg_imm32(R::V0, super::imm(g.old_capacity - g.young_semi_bytes));
-    a.store_ptr_disp32(R::V3, d(super::RT_OLD_TOP), R::V0);
+    a.store_ptr(R::V3, d(super::RT_OLD_TOP), R::V0);
     super::store_rt_imm(a, mark::OLD_TRIGGER_BYTES, u64::MAX);
     super::store_rt_imm(
         a,
@@ -694,7 +694,7 @@ pub(crate) fn emit_marked<E: PortableAsm>(a: &mut E) {
     let unset = a.create_text_label();
     let end = a.create_text_label();
     a.mov_reg_reg(R::V2, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V0, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V2, R::V0);
     mark::test_mark(a, g, R::V2, R::V6, R::V8);
     a.jcc_label(C::Equal, unset);
@@ -708,7 +708,7 @@ pub(crate) fn emit_marked<E: PortableAsm>(a: &mut E) {
 /// V0 = RootCell pointer -> V0 = the payload address it holds, read raw (no
 /// barrier).
 pub(crate) fn emit_cell_referent<E: PortableAsm>(a: &mut E) {
-    a.load_ptr_disp32(R::V0, R::V0, 0);
+    a.load_ptr(R::V0, R::V0, 0);
 }
 
 /// V0 = payload address -> V0 = 1 if it lies in the Old generation.
@@ -717,7 +717,7 @@ pub(crate) fn emit_is_old<E: PortableAsm>(a: &mut E) {
     let g = &HeapGeometry::default();
     let no = a.create_text_label();
     let end = a.create_text_label();
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, no);
     a.mov_imm64(R::V1, g.young_end);
@@ -736,9 +736,9 @@ pub(crate) fn emit_is_old<E: PortableAsm>(a: &mut E) {
 /// V0 = entry `index` of the current remembered set (V3 = runtime;
 /// clobbers V1).
 pub(crate) fn emit_current_entry<E: PortableAsm>(a: &mut E, index: u32) {
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_REMSET_BASE));
     a.add_reg_reg(R::V1, R::V3);
-    a.load_ptr_disp32(R::V0, R::V1, (index * 8) as i32);
+    a.load_ptr(R::V0, R::V1, (index * 8) as i32);
     super::remset::decode_entry(a);
 }
 
@@ -759,18 +759,18 @@ pub(crate) fn emit_resume_remembered_batch<E: PortableAsm>(a: &mut E) {
 
 /// Flip the low epoch bit of the first current entry without moving its slot.
 pub(crate) fn emit_corrupt_current_entry_epoch<E: PortableAsm>(a: &mut E) {
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_REMSET_BASE));
     a.add_reg_reg(R::V1, R::V3);
-    a.load_ptr_disp32(R::V0, R::V1, 0);
+    a.load_ptr(R::V0, R::V1, 0);
     a.mov_imm64(R::V2, 1 << super::remset::ENTRY_OFFSET_BITS);
     a.xor_reg_reg(R::V0, R::V2);
-    a.store_ptr_disp32(R::V1, 0, R::V0);
+    a.store_ptr(R::V1, 0, R::V0);
 }
 
 /// Set a scan quantum (V3 = runtime; clobbers V0).
 pub(crate) fn emit_scan_budget<E: PortableAsm>(a: &mut E, budget: u64) {
     a.mov_imm64(R::V0, budget);
-    a.store_ptr_disp32(R::V3, d(super::RT_BUDGET), R::V0);
+    a.store_ptr(R::V3, d(super::RT_BUDGET), R::V0);
 }
 
 pub(crate) fn emit_mark_validation<E: PortableAsm>(a: &mut E) {
@@ -784,15 +784,15 @@ pub(crate) fn emit_old_candidate_start<E: PortableAsm>(a: &mut E) {
     let g = HeapGeometry::default();
     let absent = a.create_text_label();
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::reclaim::OLD_CANDIDATE_PAGE));
+    a.load_ptr(R::V1, R::V3, d(super::reclaim::OLD_CANDIDATE_PAGE));
     a.sub_reg_reg(R::V0, R::V1);
     a.cmp_reg_imm32(R::V0, super::HEAP_PAGE_BYTES as i32);
     a.jcc_label(C::AboveOrEqual, absent);
     a.add_reg_reg(R::V0, R::V1);
     super::starts::location(a, g.layout.reloc_starts, R::V0, R::V6, R::V2);
-    a.load_ptr_disp32(R::V0, R::V6, 0);
+    a.load_ptr(R::V0, R::V6, 0);
     a.test_reg_reg(R::V0, R::V2);
     a.jcc_label(C::Equal, absent);
     a.mov_imm64(R::V0, 1);
@@ -804,13 +804,13 @@ pub(crate) fn emit_old_candidate_start<E: PortableAsm>(a: &mut E) {
 
 pub(crate) fn emit_corrupt_old_candidate_start<E: PortableAsm>(a: &mut E) {
     let g = HeapGeometry::default();
-    a.load_ptr_disp32(R::V6, R::V3, d(super::reclaim::OLD_CANDIDATE_PAGE));
+    a.load_ptr(R::V6, R::V3, d(super::reclaim::OLD_CANDIDATE_PAGE));
     a.shr_reg_imm8(R::V6, 7);
     a.add_reg_reg(R::V6, R::V3);
-    a.load_ptr_disp32(R::V0, R::V6, g.layout.reloc_starts as i32);
+    a.load_ptr(R::V0, R::V6, g.layout.reloc_starts as i32);
     a.mov_imm64(R::V1, 1); // Page boundary, before its first possible payload.
     a.or_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V6, g.layout.reloc_starts as i32, R::V0);
+    a.store_ptr(R::V6, g.layout.reloc_starts as i32, R::V0);
 }
 
 /// Inject the page count observed when a mark completed.
@@ -833,8 +833,8 @@ pub(crate) fn emit_mark_slot<E: PortableAsm>(a: &mut E, index: usize, inflight: 
         .nth(index)
         .unwrap();
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, d(slot.object), R::V0);
-    a.store_ptr_disp32(R::V3, d(slot.field), R::V0);
+    a.store_ptr(R::V3, d(slot.object), R::V0);
+    a.store_ptr(R::V3, d(slot.field), R::V0);
     super::store_rt_imm(a, slot.count, count);
     super::store_rt_imm(a, slot.inflight, inflight);
 }
@@ -852,11 +852,11 @@ pub(crate) fn emit_scanner_backlog<E: PortableAsm>(
     super::store_rt_imm(a, super::RT_MARK_CYCLES, cycle);
     super::store_rt_imm(a, lane.old_stack_len, depth);
     if depth != 0 {
-        a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+        a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
         a.sub_reg_reg(R::V6, R::V1);
         a.mov_imm64(R::V0, depth - 1);
         super::mark_trace::stack_slot(a, &l.geo, lane, lane.old_stack_len);
-        a.store_ptr_disp32(R::V1, 0, R::V6);
+        a.store_ptr(R::V1, 0, R::V6);
     }
     super::mark_help::observe_test_backlog(a);
 }
@@ -893,8 +893,8 @@ pub(crate) fn emit_pace_probe<E: PortableAsm>(a: &mut E, what: PaceProbe) {
     const CAP: u64 = 1 << 40;
     let budget = super::RT_BUDGET;
     match what {
-        PaceProbe::Counter => a.load_ptr_disp32(R::V0, R::V3, d(super::pace::COUNTER)),
-        PaceProbe::BudgetTicks => a.load_ptr_disp32(R::V0, R::V3, d(super::pace::BUDGET_TICKS)),
+        PaceProbe::Counter => a.load_ptr(R::V0, R::V3, d(super::pace::COUNTER)),
+        PaceProbe::BudgetTicks => a.load_ptr(R::V0, R::V3, d(super::pace::BUDGET_TICKS)),
         PaceProbe::SpinningUnits | PaceProbe::SpinningNs => {
             let never = a.create_text_label();
             super::pace::monotonic_ns(a);
@@ -903,7 +903,7 @@ pub(crate) fn emit_pace_probe<E: PortableAsm>(a: &mut E, what: PaceProbe) {
             // Spend the whole chunk, never finish.
             let spend = |a: &mut E| {
                 a.mov_imm64(R::V0, 0);
-                a.store_ptr_disp32(R::V3, d(budget), R::V0);
+                a.store_ptr(R::V3, d(budget), R::V0);
             };
             super::pace::run(a, budget, Some(CAP), 1, spend, never);
             a.bind_text_label(never);
