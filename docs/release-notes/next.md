@@ -180,6 +180,8 @@ More for `std.gui`:
   trees takes 40% less time.
 - `std.tls` encrypts with the AES instructions of the processor, which moves hundreds of
   megabytes a second instead of a few.
+- `bytesOf`, `rawText`, `textOf` and `slice` of `std.bytes` copy memory instead of one
+  byte after the other: a string from 32 MB takes 15 ms instead of 2.9 s.
 - `gunzip`, `unzlib` and `inflate` of `std.compress` take half the time.
 - Executables without windows are 5 to 20% smaller on Linux and Windows for
   x86-64. Those with windows are larger, since `std.gui` does more: a window with a

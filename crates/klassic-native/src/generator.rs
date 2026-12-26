@@ -12506,7 +12506,7 @@ impl<M: Machine> Emitter<M> {
                     "__peekByte" | "__peekWord" | "__lasting" => return Some(ValueType::Int),
                     "__net" => return Some(ValueType::Int),
                     "__firstTime" => return Some(ValueType::Bool),
-                    "__profileTo" | "__pokeByte" | "__pokeWord" | "__pokeText" => {
+                    "__profileTo" | "__putText" | "__pokeByte" | "__pokeWord" | "__pokeText" => {
                         return Some(ValueType::Unit);
                     }
                     "__stringAt" | "__bytesAt" => return Some(ValueType::Str),
@@ -12514,7 +12514,7 @@ impl<M: Machine> Emitter<M> {
                     "__closure_id" => return Some(ValueType::Int),
                     "__closure_call_handler" => return Some(ValueType::Unit),
                     "__float32ToString" | "__attempt" | "String#byteSlice" | "__stringOfBytes"
-                    | EMBEDDED => {
+                    | "__textOfBytes" | EMBEDDED => {
                         return Some(ValueType::Str);
                     }
                     // The set builders, so `std.set`'s extension methods can
