@@ -30,6 +30,9 @@
   corner of the screen.
 - Fields take back as many changes as were made, on every system; `undo`, `redo`,
   `selection`, `setSelection` and `insertText` for menus and buttons.
+- `richText` is a text area whose words can have colors, sizes and other looks, for
+  logs, colored sources and editors: `setStyle`, `styleSelection`, `styledParts`.
+  `appendText` adds to any text area, `setChecked` keeps a button pressed.
 - `trayIcon` puts an icon beside the clock, with a menu, and `hide` takes a window
   away, so that a program can go on in the background.
 - `rememberWindow` lets a window appear where the user left it, `setBusy` shows

@@ -32,6 +32,7 @@ programs:
 | `gui_gallery.kl` | every kind of widget, in the theme and the color you choose |
 | `gui_expenses.kl` | an application: a table with search and sorting, a dialog that checks what is typed, a chart, files, unsaved changes |
 | `gui_notes.kl` | a list and an editor that saves by itself |
+| `gui_editor.kl` | text with colors and sizes, buttons that follow the cursor |
 | `gui_sketch.kl` | drawing with the mouse, undo and redo |
 
 On Linux the program needs GTK 3 (`libgtk-3-0`) when it runs. Windows and macOS
@@ -110,6 +111,7 @@ inch; they grow with the density of the screen.
 | `textField(parent, text, onChange)` | a line to type in |
 | `passwordField(parent, text, onChange)` | the same, showing dots |
 | `textArea(parent, text, onChange)` | several lines, separated by `\n` |
+| `richText(parent, text, onChange)` | the same, in which [parts of the text](#rich-text) have looks of their own |
 | `checkbox(parent, text, checked, onToggle)` | a mark |
 | `toggle(parent, text, on, onToggle)` | a switch |
 | `radioGroup(parent, items, chosen, onSelect)` | choices of which one is taken |
@@ -131,12 +133,13 @@ Reading and changing them:
 | --- | --- |
 | `text`, `setText` | whatever has a text; `setTitle` for a window |
 | `value`, `setValue` | sliders, number boxes, progress bars |
-| `isChecked`, `setChecked` | check boxes, switches, menu items with a mark |
+| `isChecked`, `setChecked` | check boxes, switches, menu items with a mark, buttons that stay pressed |
 | `selected`, `select`, `setItems` | lists, drop-downs, radio groups, tabs, tables, trees: a place counted from 0, or -1 |
 | `date`, `setDate` | date pickers |
 | `setEnabled`, `setVisible`, `focus`, `remove` | every widget |
 | `setPlaceholder`, `setReadOnly`, `onEnter` | fields |
 | `selection`, `setSelection`, `selectAll`, `insertText`, `undo`, `redo` | fields: what is marked, and changes |
+| `appendText` | text areas: words at the end, as for a log |
 | `setBusy` | a progress bar for work of unknown length |
 | `onFocus`, `setTooltip` | every widget; the handler of `onFocus` learns whether the focus came or went |
 
@@ -148,6 +151,10 @@ user takes back changes with Ctrl+Z, or Command+Z on macOS, as many as there are
 whether there was something to do. `setText` begins anew. What was typed for a
 password cannot be taken back.
 
+`appendText(area, words)` adds to the end of a text area without a handler hearing
+of it. The end stays in view if it was, while a user who has scrolled up to read
+stays there.
+
 `setError(field, reason)` marks a field as wrong, with the reason as its
 tooltip, until it is called with `""`:
 
@@ -155,6 +162,49 @@ tooltip, until it is called with `""`:
 val mail = textField(form)
 onEdit(mail, (text) => setError(mail, if(text.contains("@")) "" else "This is not an address"))
 ```
+
+## Rich text
+
+`richText` makes a text area whose characters can have a color, something behind
+them, a size, and be bold, italic, underlined or struck out. What is not named
+stays as it is:
+
+```klassic,norun
+val log = richText(win).grow()
+appendText(log, "12:00 ", color = "muted")
+appendText(log, "The disk is full\n", color = "danger", bold = true)
+setStyle(log, 0, 5, underline = true)
+```
+
+| Function | Does |
+| --- | --- |
+| `setStyle(area, from, to, ...)` | changes looks of the characters from one place up to another |
+| `clearStyles(area, from, to)` | gives them the looks of the area again; all without places |
+| `styleSelection(area, ...)` | changes what is selected, or what is typed next |
+| `selectedStyle(area)` | the looks of what is selected, or of what is typed next, as a `TextStyle` |
+| `onSelection(area, handler)` | runs `handler` when the cursor moves or something else is selected |
+| `appendText(area, words, ...)` | adds words with looks at the end |
+| `styledParts(area)`, `setStyledParts(area, parts)` | the whole text as a list of `StyledText`, to keep it and to show it again |
+
+The looks are the arguments `color`, `background`, `bold`, `italic`, `underline`,
+`strikeout` and `size`, in points. Colors are written as everywhere in this
+library, and tones follow the theme; `""` and a size of 0 are those of the area.
+
+`setStyle` is for programs that color what they show, such as the words of a
+programming language after each change: no handler runs, and the user cannot take
+it back. `styleSelection` is for the buttons of an editor, and is taken back like
+what was typed. Whatever is typed looks like the character before it. Styles go
+along with copies inside the program; a text from elsewhere comes without any.
+
+A button shows that it is "on" with `setChecked`:
+
+```klassic,norun
+val bold = button(bar, "", () => styleSelection(area, bold = !selectedStyle(area).bold)).icon("bold")
+onSelection(area, () => setChecked(bold, selectedStyle(area).bold))
+```
+
+[gui_editor.kl](https://github.com/klassic/klassic/blob/main/examples/gui_editor.kl)
+is an editor with such buttons, which keeps its texts in files.
 
 ## Tables and trees
 

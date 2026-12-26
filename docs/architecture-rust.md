@@ -292,6 +292,11 @@ same way for all; a backend only measures and moves. What the system reports is
 queued and given to the handlers by `step`, so a handler never runs inside a call
 of the system.
 
+The systems differ in what their fields know about styles and changes, so
+`fields.kl` keeps the changes that can be taken back and `rich.kl` the styles of a
+rich text area, as runs of characters. A backend tells of each change and is told
+which parts to show in which style, only where that is another one than it shows.
+
 `icon.rs` reads and scales the PNG picture of `--icon`, and `application.rs` puts
 it into the resources of a PE file (`pe.rs`) or into the bundle of a macOS
 application.

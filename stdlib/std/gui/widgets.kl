@@ -375,18 +375,24 @@ def text(widget: Widget): String = {
 private def guiMarkable(widget: Widget): Int = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
-  if(kind != guiCheckboxKind && kind != guiSwitchKind && kind != guiMenuItemKind) {
+  if(kind != guiCheckboxKind && kind != guiSwitchKind && kind != guiMenuItemKind && kind != guiButtonKind) {
     __fail("gui: this widget cannot be checked")
   }
   id
 }
 
+// Show whether a check box, a switch or an item of a menu is marked, or that a
+// button stays pressed, as for "Bold" in an editor.
 def setChecked(widget: Widget, checked: Boolean = true): Unit = {
   val id = guiMarkable(widget)
   guiInts[id][pValue] = guiOne(checked)
-  guiMuted += 1
-  backendSetValue(id)
-  guiMuted -= 1
+  if(guiKind(id) == guiButtonKind) {
+    backendStyle(id)
+  } else {
+    guiMuted += 1
+    backendSetValue(id)
+    guiMuted -= 1
+  }
 }
 
 def isChecked(widget: Widget): Boolean = guiInts[guiMarkable(widget)][pValue] == 1

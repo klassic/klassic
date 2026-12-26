@@ -95,6 +95,14 @@ steps()
 println(shown(area))
 println(moves > 3)
 
+val bold = button(win, "Bold", () => println("pressed"))
+setChecked(bold)
+click(bold)
+steps()
+println(isChecked(bold))
+setChecked(bold, false)
+println(isChecked(bold))
+
 // ---- the end of a log
 
 setText(area, "")

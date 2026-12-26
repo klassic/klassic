@@ -560,6 +560,8 @@ private def guiThemeRules(): String = join([
   "button.k.flat { background-color: transparent; border-color: transparent; box-shadow: none; padding: 4px 8px; }",
   "button.k.flat:hover { background-color: alpha($8 , 0.14); }",
   "button.k.flat:active { background-color: alpha($8 , 0.24); }",
+  "button.k.held, button.k.held:hover { background-color: $14; color: $21; }",
+  "button.k.held:disabled { color: $9; }",
   "button.k-link { background: none; border: none; box-shadow: none; padding: 0; color: $21; min-height: 0; text-shadow: none; }",
   "button.k-link:hover label { text-decoration: underline; }",
   "button.k-link:disabled { color: $9; }",
@@ -639,6 +641,7 @@ private def backendStyle(id: Int): Unit = {
       guiClassIf(handle, "primary", numbers[pStyle] == guiPrimaryStyle)
       guiClassIf(handle, "danger", numbers[pStyle] == guiDangerStyle)
       guiClassIf(handle, "flat", numbers[pStyle] == guiFlatStyle)
+      guiClassIf(handle, "held", numbers[pValue] == 1 && numbers[pStyle] != guiPrimaryStyle && numbers[pStyle] != guiDangerStyle)
       guiFace(id)
     } else if(kind == guiTextFieldKind) {
       guiClassIf(handle, "wrong", numbers[pStyle] == guiDangerStyle)

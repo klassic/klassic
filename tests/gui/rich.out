@@ -37,6 +37,9 @@ u
 area: x👍 onenew three
 [u:x👍 one][b:new] [b:t][accent:hree]
 true
+pressed
+true
+false
 [success:ok|][bdanger:failed]: 3|
 (0, 0)
 log|more

@@ -995,12 +995,13 @@ private def guiFace(id: Int): Unit = {
     guiTitle(id, button, guiInk(id), true, 0L)
   } else {
     val filled = style == guiPrimaryStyle || style == guiDangerStyle || numbers[pFill] >= 0
+    val held = numbers[pValue] == 1 && !filled
     // NSBezelStyleTexturedRounded for the buttons of bars, NSBezelStyleRounded
     guiSet(button, "setBezelStyle:", if(style == guiFlatStyle || (style == guiPlainStyle && guiKind(numbers[pParent]) == guiToolbarKind)) 11L else 1L)
-    guiSet(button, "setShowsBorderOnlyWhileMouseInside:", guiOneLong(style == guiFlatStyle || (style == guiPlainStyle && guiKind(numbers[pParent]) == guiToolbarKind)))
-    guiSet(button, "setBezelColor:", if(!filled || numbers[pEnabled] == 0) 0L else guiColorOf(if(numbers[pFill] >= 0) guiShade(numbers[pFill], 0) else guiToneOf(if(style == guiDangerStyle) toneDanger else toneAccent)))
-    val colored = numbers[pEnabled] == 1 && (filled || numbers[pColor] >= 0)
-    val rgb = if(numbers[pColor] >= 0) guiShade(numbers[pColor], 0) else if(numbers[pFill] >= 0) guiInkOn(guiShade(numbers[pFill], 0)) else if(filled) guiToneOf(toneOnAccent) else guiToneOf(toneText)
+    guiSet(button, "setShowsBorderOnlyWhileMouseInside:", guiOneLong(!held && (style == guiFlatStyle || (style == guiPlainStyle && guiKind(numbers[pParent]) == guiToolbarKind))))
+    guiSet(button, "setBezelColor:", if(held && numbers[pEnabled] == 1) guiColorOf(guiToneOf(toneChosen)) else if(!filled || numbers[pEnabled] == 0) 0L else guiColorOf(if(numbers[pFill] >= 0) guiShade(numbers[pFill], 0) else guiToneOf(if(style == guiDangerStyle) toneDanger else toneAccent)))
+    val colored = numbers[pEnabled] == 1 && (filled || held || numbers[pColor] >= 0)
+    val rgb = if(numbers[pColor] >= 0) guiShade(numbers[pColor], 0) else if(numbers[pFill] >= 0) guiInkOn(guiShade(numbers[pFill], 0)) else if(filled) guiToneOf(toneOnAccent) else if(held) guiToneOf(toneLink) else guiToneOf(toneText)
     // NSTextAlignmentLeft, NSTextAlignmentCenter
     guiTitle(id, button, rgb, colored, if(style == guiFieldStyle) 0L else 1L)
     guiSet(button, "setAlignment:", if(style == guiFieldStyle) 0L else 1L)

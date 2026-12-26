@@ -1445,12 +1445,14 @@ private def guiPaintButton(id: Int, dc: Long, graphics: Long, width: Int, height
   val hot = numbers[pHot] == 1
   val behind = guiBehind(id)
   val own = numbers[pFill] >= 0
+  val held = on && numbers[pValue] == 1 && !own && style != guiPrimaryStyle && style != guiDangerStyle
   val inside = if(!on && style != guiFlatStyle) guiToneOf(if(style == guiPlainStyle || style == guiFieldStyle) toneWindow else toneHover)
     else if(own) {
       val fill = guiShade(numbers[pFill], 0)
       if(pressed) guiMix(fill, 0, 86) else if(hot) guiMix(fill, 0xFFFFFF, 90) else fill
     } else if(style == guiPrimaryStyle) guiToneOf(if(pressed) toneAccentPressed else if(hot) toneAccentHover else toneAccent)
     else if(style == guiDangerStyle) (if(pressed) guiMix(guiToneOf(toneDanger), 0, 86) else if(hot) guiMix(guiToneOf(toneDanger), 0xFFFFFF, 90) else guiToneOf(toneDanger))
+    else if(held) (if(pressed) guiMix(guiToneOf(toneChosen), guiToneOf(toneAccent), 80) else guiToneOf(toneChosen))
     else if(style == guiFlatStyle) (if(pressed && on) guiMix(guiToneOf(toneMuted), behind, 24) else if(hot && on) guiMix(guiToneOf(toneMuted), behind, 14) else -1)
     else guiToneOf(if(pressed) tonePressed else if(hot) toneHover else toneControl)
   val edge = if(style == guiFlatStyle) -1
@@ -1464,6 +1466,7 @@ private def guiPaintButton(id: Int, dc: Long, graphics: Long, width: Int, height
   val ink = if(!on) guiToneOf(toneFaint)
     else if(numbers[pColor] >= 0) guiShade(numbers[pColor], 0)
     else if(own) guiInkOn(guiShade(numbers[pFill], 0))
+    else if(held) guiToneOf(toneLink)
     else if(style == guiPrimaryStyle) guiToneOf(toneOnAccent)
     else if(style == guiDangerStyle) 0xFFFFFF
     else guiToneOf(toneText)
@@ -3352,7 +3355,7 @@ private def backendCanDress(id: Int): Boolean = guiInts[id][pComposing] == 0
 private val guiDressed: Array<Int> = Array#new(6, 0)
 
 // Whether what is typed at the cursor looks like style `style`: EM_GETCHARFORMAT
-private def backendWears(id: Int, style: Int): Boolean = {
+private def backendWears(id: Int, style: Int): Boolean = if(guiRichPlace(id, guiInts[id][pKept]) != guiInts[id][pKept]) false else {
   guiUseScreen(id)
   val before = guiStackTop
   val wanted = guiFormat(id, style, false)
@@ -3405,8 +3408,48 @@ private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
   guiDressed[5] = last
   guiSetRange(window, first, last)
   val before = guiStackTop
-  guiSend(window, 1092, 1L, guiFormat(id, style, true))
+  val format = guiFormat(id, style, true)
+  guiSend(window, 1092, 1L, format)
+  if(guiInts[id][pKept] != guiRunsSize(guiRichOf(id).wanted)) {
+    guiOtherFonts(id, format, first, last)
+  }
   guiStackTop = before
+}
+
+// The font of the texts has no pictures and not all the rare characters, and this
+// control does not look for them elsewhere if they take two units.
+private def guiOtherFonts(id: Int, format: Long, first: Int, last: Int): Unit = {
+  val wide = guiLongs[id][hKept]
+  mutable at = first
+  while(at < last) {
+    val from = at
+    // The high half of a character says which plane it is in; ZERO WIDTH JOINER
+    // and VARIATION SELECTOR-16 belong to the picture before them.
+    mutable high = guiUnitAt(wide, at)
+    val face = guiFaceFor(high)
+    while(at < last && face != "" && (guiFaceFor(high) == face || at > from && (high == 0x200D || high == 0xFE0F))) {
+      at += if(high / 1024 == 54) 2 else 1
+      high = guiUnitAt(wide, at)
+    }
+    if(at == from) {
+      at += 1
+    } else {
+      guiSetFace(format, face)
+      guiSetRange(guiHandle(id), from, at)
+      guiSend(guiHandle(id), 1092, 1L, format)
+    }
+  }
+}
+
+private def guiFaceFor(high: Int): String = if(high / 1024 != 54) ""
+  else if(high >= 0xD840) "Yu Gothic UI"
+  else if(high >= 0xD83C) "Segoe UI Emoji"
+  else "Segoe UI Symbol"
+
+private def guiSetFace(format: Long, face: String): Unit = {
+  val name = guiWide(face)
+  copyMemory(format + 26L, name, long(wideLength(name)) * 2L + 2L)
+  guiFree(name)
 }
 
 private def backendDressEnd(id: Int): Unit = {
