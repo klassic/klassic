@@ -139,6 +139,9 @@ fn assert_shows(shown: &str, expected: &[&str]) {
     }
 }
 
+/// All variables are read at the end. `klassic debug` keeps the others as well,
+/// but the test for lldb runs what `klassic build` makes, where the collector
+/// may take what no one reads any more.
 const VALUES: &str = r##"record Point { x: Int; y: Double }
 enum Shape { case Circle(r: Int); case Empty }
 enum Tree<a> { case Leaf; case Node(l: Tree<a>, v: a, r: Tree<a>) }
@@ -182,6 +185,8 @@ println(area(point, 4))
 println("#{made} #{empty} #{names} #{nested} #{pair} #{circle} #{nothing} #{tree}")
 println("#{wholes} #{reals} #{truths}")
 println("#{numbers.size()} #{words.size()} #{found} #{lost == null} #{flag}")
+println("#{flags.size()} #{bytes.size()} #{shorts.size()} #{ints.size()}")
+println("#{longs.size()} #{floats.size()}")
 "##;
 
 /// Whether or not the collector has moved what the variables refer to.
@@ -295,7 +300,10 @@ fn a_record_in_a_loop_shows_its_fields() {
     let program = directory.write("records.kl", RECORDS);
     let shown = debug(&directory, &[], &program, &["run", LOCALS]);
     assert_shows(&shown, &["i = 4", "p.x = 3", "p.y = 4"]);
-    assert!(!shown.contains("p = #Point"), "{shown}");
+    // The debugger prints lines of the source as well.
+    let whole = ["p = ", "(Point) p = "];
+    let shows_whole = |line: &str| whole.iter().any(|start| line.starts_with(start));
+    assert!(!shown.lines().any(shows_whole), "{shown}");
 }
 
 /// An editor that talks to `klassic dap`. Messages are searched as text, whose
