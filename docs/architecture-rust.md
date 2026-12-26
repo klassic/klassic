@@ -238,8 +238,11 @@ Details worth knowing:
   function for each type with parts. Long lists and chains of records or enums
   need no stack.
 - A mutable array is an object of its size and a reference to its storage, which
-  is replaced by a larger one when it is full. Numbers and Booleans are stored
-  as they are, other elements as references. Its type is the prelude's
+  is replaced by a larger one when it is full. Numbers and Booleans take as many
+  bytes there as their type has, other elements are references. Outside of
+  arrays the generator knows only `Int` and `Double`; the lowering of the
+  numeric types (`numeric.rs`) writes the width into the types of arrays and
+  into the calls that make them (`ValueType::Packed`). Its type is the prelude's
   `enum Array<a>`, so the checker and the generator treat it like any generic
   enum; `generator_arrays.rs` has the operations. How an array is stored
   depends on the element type, so a function that makes one is copied for each

@@ -942,33 +942,35 @@ impl Assembler {
         self.word(0xf900_0000 | ((imm / 8) << 10) | ((base as u32) << 5) | src as u32);
     }
 
-    /// `x16 = base + 8 * index`, which nothing else uses between two system
-    /// calls.
-    fn add_index(&mut self, base: Reg, index: Reg) {
-        let (n, m) = (base as u32, index as u32);
-        self.word(0x8b00_0000 | (m << 16) | (3 << 10) | (n << 5) | Reg::X16 as u32);
+    pub(super) fn load_item(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32, width: Width) {
+        // The word loads need no sign.
+        let kind = if width.signed && width.shift < 3 {
+            2
+        } else {
+            1
+        };
+        self.item(kind, dst, base, index, offset, width.shift);
     }
 
-    pub(super) fn ldr_index(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32) {
-        self.add_index(base, index);
-        self.ldr_imm(dst, Reg::X16, offset);
+    pub(super) fn store_item(
+        &mut self,
+        src: Reg,
+        base: Reg,
+        index: Reg,
+        offset: u32,
+        width: Width,
+    ) {
+        self.item(0, src, base, index, offset, width.shift);
     }
 
-    pub(super) fn str_index(&mut self, src: Reg, base: Reg, index: Reg, offset: u32) {
-        self.add_index(base, index);
-        self.str_imm(src, Reg::X16, offset);
-    }
-
-    pub(super) fn ldrb_index(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32) {
-        assert!(offset < 4096);
-        self.add_reg(Reg::X16, base, index);
-        self.word(0x3940_0000 | (offset << 10) | ((Reg::X16 as u32) << 5) | dst as u32);
-    }
-
-    pub(super) fn strb_index(&mut self, src: Reg, base: Reg, index: Reg, offset: u32) {
-        assert!(offset < 4096);
-        self.add_reg(Reg::X16, base, index);
-        self.word(0x3900_0000 | (offset << 10) | ((Reg::X16 as u32) << 5) | src as u32);
+    /// Kind 0 stores, 1 loads and 2 loads with the sign. Changes x16, which
+    /// nothing else uses between two system calls.
+    fn item(&mut self, kind: u32, reg: Reg, base: Reg, index: Reg, offset: u32, shift: u32) {
+        assert!(offset.is_multiple_of(8) && offset < 4096);
+        let (m, n, scratch) = (index as u32, base as u32, Reg::X16 as u32);
+        self.word(0x8b00_0000 | (m << 16) | (shift << 10) | (n << 5) | scratch);
+        let place = ((offset >> shift) << 10) | (scratch << 5) | reg as u32;
+        self.word(0x3900_0000 | (shift << 30) | (kind << 22) | place);
     }
 
     /// `ldrb wt, [xn]` — peek without advancing.
@@ -1892,10 +1894,8 @@ impl Machine for Assembler {
         fn fcmp_d(dn: u32, dm: u32);
         fn ldr_imm(dst: Reg, base: Reg, imm: u32);
         fn str_imm(src: Reg, base: Reg, imm: u32);
-        fn ldr_index(dst: Reg, base: Reg, index: Reg, offset: u32);
-        fn str_index(src: Reg, base: Reg, index: Reg, offset: u32);
-        fn ldrb_index(dst: Reg, base: Reg, index: Reg, offset: u32);
-        fn strb_index(src: Reg, base: Reg, index: Reg, offset: u32);
+        fn load_item(dst: Reg, base: Reg, index: Reg, offset: u32, width: Width);
+        fn store_item(src: Reg, base: Reg, index: Reg, offset: u32, width: Width);
         fn ldr_post_increment(dst: Reg, base: Reg);
         fn str_post_increment(src: Reg, base: Reg);
         fn ldrb(dst: Reg, base: Reg);

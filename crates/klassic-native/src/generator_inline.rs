@@ -358,7 +358,7 @@ impl<M: Machine> Emitter<M> {
                 (Some(actual), Some(declared)) => {
                     actual == declared
                         || self.array_element(actual).is_some()
-                            && self.array_element(actual) == self.array_element(declared)
+                            && self.stored_element(actual) == self.stored_element(declared)
                 }
                 (actual, None) => actual.is_some(),
                 (None, _) => false,

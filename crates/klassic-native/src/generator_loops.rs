@@ -25,11 +25,13 @@ use klassic_span::collections::{HashMap, HashSet};
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{ArithOp, BinaryOp, ExitKind, Expr, IntLiteralKind, NarrowKind, UnaryOp};
 
-use super::generator_arrays::{ELEMENTS, SIZE, STORAGE};
+use super::generator_arrays::{SIZE, STORAGE};
 use super::generator_calls::global_name;
 use super::generator_inline::inlined_call;
 use super::generator_parts::RecordInParts;
-use super::{Emitter, ErrorSite, ValueType, elem_value_type, is_boxed_scalar, unsupported};
+use super::{
+    Emitter, ErrorSite, ValueType, elem_value_type, is_boxed_scalar, unpacked, unsupported,
+};
 use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
 
 /// What a loop may keep its variables in.
@@ -349,7 +351,7 @@ impl<M: Machine> Emitter<M> {
             for (name, uses) in names {
                 let (variable, _) = self.lookup(name).expect("surveyed");
                 let ty = self.expression(&crate::en_ident(name, expr.span()))?;
-                let element = self.array_element(ty).expect("surveyed");
+                let element = self.stored_element(ty).expect("surveyed");
                 let storage = self.reserve_locals(16);
                 let array = LoopArray {
                     storage,
@@ -577,16 +579,8 @@ impl<M: Machine> Emitter<M> {
             self.emit_access(index, span);
             (element, Reg::X0, index)
         };
-        if element == ValueType::Bool {
-            self.asm.ldrb_index(Reg::X0, storage, index, ELEMENTS);
-        } else if is_boxed_scalar(element) {
-            self.asm.ldr_index(Reg::X0, storage, index, ELEMENTS);
-        } else {
-            self.asm.lsl_imm(Reg::X4, index, 3);
-            self.asm.add_reg(Reg::X0, storage, Reg::X4);
-            self.emit_gc_load_ptr(Reg::X0, ELEMENTS);
-        }
-        Ok(Some(element))
+        self.emit_load_element(element, storage, index);
+        Ok(Some(unpacked(element)))
     }
 
     /// `array[at] = value` in a loop that only computes.
@@ -611,7 +605,7 @@ impl<M: Machine> Emitter<M> {
         // Assigning to a variable in the value must not move the index.
         let quiet = self.is_quiet(value);
         let index = if quiet
-            && element == ValueType::Double
+            && unpacked(element) == ValueType::Double
             && self.has_doubles(1)
             && self.is_double(value)
             && self.is_quiet(at)
@@ -647,11 +641,7 @@ impl<M: Machine> Emitter<M> {
                 (Reg::X0, index)
             }
         };
-        if element == ValueType::Bool {
-            self.asm.strb_index(Reg::X2, storage, index, ELEMENTS);
-        } else {
-            self.asm.str_index(Reg::X2, storage, index, ELEMENTS);
-        }
+        self.emit_store_element(element, storage, index);
         self.asm.mov_imm64(Reg::X0, 0);
         Ok(true)
     }

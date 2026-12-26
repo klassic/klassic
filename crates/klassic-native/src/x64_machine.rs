@@ -23,7 +23,7 @@ use crate::gc_codegen::production::{PHASE_OPEN, thread_offsets};
 use crate::gc_options::GcOptions;
 use crate::machine::{
     Address, BranchKind, Collector, CollectorEntries, Cond, FileKind, ForeignFunction, Label,
-    Machine, NativeCall, NetCall, OpenFor, OsCall, OsError, Reg, ThreadRoutines,
+    Machine, NativeCall, NetCall, OpenFor, OsCall, OsError, Reg, ThreadRoutines, Width,
 };
 use crate::root_lifetimes::{Event, FlowLog};
 use crate::{
@@ -187,29 +187,18 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         &mut self.generator.asm
     }
 
-    /// `[base + index + offset]` operand of a one-byte or `0f`-prefixed opcode.
-    fn indexed(&mut self, rex: u8, opcode: &[u8], reg: u8, base: R, index: R, offset: u32) {
+    /// `[base + (index << shift) + offset]` operand of a one-byte or
+    /// `0f`-prefixed opcode.
+    fn indexed(&mut self, rex: u8, opcode: &[u8], reg: u8, place: (R, R, u32, u32)) {
+        let (base, index, shift, offset) = place;
         let (b, x) = (base as u8, index as u8);
-        assert!(index != R::Rsp && offset < 128);
+        assert!(index != R::Rsp && offset < 128 && shift < 4);
         let asm = self.asm();
         asm.byte(rex | ((reg >> 3) << 2) | ((x >> 3) << 1) | (b >> 3));
         asm.bytes(opcode);
         asm.byte(0x44 | ((reg & 7) << 3)); // disp8, SIB
-        asm.byte(((x & 7) << 3) | (b & 7));
+        asm.byte(((shift as u8) << 6) | ((x & 7) << 3) | (b & 7));
         asm.byte(offset as u8);
-    }
-
-    /// The same for the word at `[base + 8 * index + offset]`.
-    fn indexed_word(&mut self, opcode: u8, reg: u8, base: R, index: R, offset: u32) {
-        let (b, x) = (base as u8, index as u8);
-        assert!(index != R::Rsp && offset < 128);
-        self.asm().bytes(&[
-            0x48 | ((reg >> 3) << 2) | ((x >> 3) << 1) | (b >> 3),
-            opcode,
-            0x44 | ((reg & 7) << 3),
-            0xc0 | ((x & 7) << 3) | (b & 7),
-            offset as u8,
-        ]);
     }
 
     fn lea(&mut self, dst: R, base: R, disp: i32) {
@@ -829,7 +818,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.mov(r(dst), r(src));
     }
     fn add_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
-        self.indexed(0x48, &[0x8d], r(dst) as u8, r(lhs), r(rhs), 0); // lea
+        self.indexed(0x48, &[0x8d], r(dst) as u8, (r(lhs), r(rhs), 0, 0)); // lea
     }
     fn add_reg_imm(&mut self, dst: Reg, src: Reg, imm: u32) {
         self.lea(r(dst), r(src), imm as i32);
@@ -869,7 +858,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.mov(SCRATCH, r(lhs));
         self.asm().imul_reg_reg(SCRATCH, r(rhs));
         self.asm().neg_reg(SCRATCH);
-        self.indexed(0x48, &[0x8d], r(dst) as u8, r(acc), SCRATCH, 0);
+        self.indexed(0x48, &[0x8d], r(dst) as u8, (r(acc), SCRATCH, 0, 0));
     }
     fn adds_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg) {
         self.commutative(dst, lhs, rhs, crate::Assembler::add_reg_reg);
@@ -1050,17 +1039,28 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn str_imm(&mut self, src: Reg, base: Reg, imm: u32) {
         self.asm().store_ptr(r(base), imm as i32, r(src));
     }
-    fn ldr_index(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32) {
-        self.indexed_word(0x8b, r(dst) as u8, r(base), r(index), offset);
+    fn load_item(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32, width: Width) {
+        // Writing the lower half of a register clears the upper one.
+        let (rex, opcode): (u8, &[u8]) = match (width.shift, width.signed) {
+            (0, false) => (0x48, &[0x0f, 0xb6]),
+            (0, true) => (0x48, &[0x0f, 0xbe]),
+            (1, false) => (0x48, &[0x0f, 0xb7]),
+            (1, true) => (0x48, &[0x0f, 0xbf]),
+            (2, false) => (0x40, &[0x8b]),
+            (2, true) => (0x48, &[0x63]),
+            _ => (0x48, &[0x8b]),
+        };
+        let place = (r(base), r(index), width.shift, offset);
+        self.indexed(rex, opcode, r(dst) as u8, place);
     }
-    fn str_index(&mut self, src: Reg, base: Reg, index: Reg, offset: u32) {
-        self.indexed_word(0x89, r(src) as u8, r(base), r(index), offset);
-    }
-    fn ldrb_index(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32) {
-        self.indexed(0x48, &[0x0f, 0xb6], r(dst) as u8, r(base), r(index), offset);
-    }
-    fn strb_index(&mut self, src: Reg, base: Reg, index: Reg, offset: u32) {
-        self.indexed(0x40, &[0x88], r(src) as u8, r(base), r(index), offset);
+    fn store_item(&mut self, src: Reg, base: Reg, index: Reg, offset: u32, width: Width) {
+        if width.shift == 1 {
+            self.asm().byte(0x66);
+        }
+        let rex = if width.shift == 3 { 0x48 } else { 0x40 };
+        let opcode = if width.shift == 0 { 0x88 } else { 0x89 };
+        let place = (r(base), r(index), width.shift, offset);
+        self.indexed(rex, &[opcode], r(src) as u8, place);
     }
     fn ldr_post_increment(&mut self, dst: Reg, base: Reg) {
         self.ldr_imm(dst, base, 0);
@@ -1074,10 +1074,15 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.asm().movzx_byte_disp32(r(dst), r(base), 0);
     }
     fn ldrb_reg_offset(&mut self, dst: Reg, base: Reg, offset: Reg) {
-        self.ldrb_index(dst, base, offset, 0);
+        self.indexed(
+            0x48,
+            &[0x0f, 0xb6],
+            r(dst) as u8,
+            (r(base), r(offset), 0, 0),
+        );
     }
     fn strb_reg_offset(&mut self, src: Reg, base: Reg, offset: Reg) {
-        self.strb_index(src, base, offset, 0);
+        self.indexed(0x40, &[0x88], r(src) as u8, (r(base), r(offset), 0, 0));
     }
     fn ldrb_post_increment(&mut self, dst: Reg, base: Reg) {
         self.ldrb(dst, base);

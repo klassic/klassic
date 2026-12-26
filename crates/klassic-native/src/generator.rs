@@ -405,9 +405,64 @@ enum ValueType {
     Nullable(ListElem),
     /// A function kept in a run-time value: one of these lambdas.
     Closure(ClosureSet),
+    /// The elements of an array that are neither `Int` nor `Double` to the
+    /// checker. Only the type of an array says this; an element taken out of
+    /// it is an `Int` or a `Double`, see [`unpacked`].
+    Packed(Packed),
     /// The "type" of diverging expressions (`Process#exit(1)`): merges
     /// with anything in an if join.
     Never,
+}
+
+/// How an array keeps numbers that take less than a word, or a whole one for
+/// a `Long`. An `Int` takes four bytes there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Packed {
+    Int8,
+    Int16,
+    Int64,
+    UInt8,
+    UInt16,
+    UInt32,
+    Float32,
+}
+
+impl Packed {
+    /// `klassic_types::numeric` writes these names into the types of arrays.
+    fn named(name: &str) -> Option<Self> {
+        Some(match name.strip_prefix(klassic_types::numeric::PACKED)? {
+            "Int8" => Self::Int8,
+            "Int16" => Self::Int16,
+            "Int64" => Self::Int64,
+            "UInt8" => Self::UInt8,
+            "UInt16" => Self::UInt16,
+            "UInt32" => Self::UInt32,
+            "Float32" => Self::Float32,
+            _ => return None,
+        })
+    }
+
+    /// The usual name of the type.
+    fn written(self) -> &'static str {
+        match self {
+            Self::Int8 => "Int8",
+            Self::Int16 => "Int16",
+            Self::Int64 => "Long",
+            Self::UInt8 => "Byte",
+            Self::UInt16 => "UInt16",
+            Self::UInt32 => "UInt32",
+            Self::Float32 => "Float",
+        }
+    }
+}
+
+/// The type of an element once it is out of its array.
+fn unpacked(element: ValueType) -> ValueType {
+    match element {
+        ValueType::Packed(Packed::Float32) => ValueType::Double,
+        ValueType::Packed(_) => ValueType::Int,
+        _ => element,
+    }
 }
 
 /// Merge the types of two branches of an `if` expression: a diverging
@@ -586,7 +641,11 @@ struct RecordInfo {
 fn is_boxed_scalar(ty: ValueType) -> bool {
     matches!(
         ty,
-        ValueType::Int | ValueType::Double | ValueType::Bool | ValueType::Unit
+        ValueType::Int
+            | ValueType::Double
+            | ValueType::Bool
+            | ValueType::Unit
+            | ValueType::Packed(_)
     )
 }
 
@@ -638,6 +697,7 @@ fn type_display_name(ty: ValueType) -> String {
     match ty {
         ValueType::Int => "Int".to_string(),
         ValueType::Double => "Double".to_string(),
+        ValueType::Packed(packed) => packed.written().to_string(),
         ValueType::Bool => "Boolean".to_string(),
         ValueType::Str => "String".to_string(),
         ValueType::Unit => "Unit".to_string(),
@@ -1887,6 +1947,7 @@ impl<M: Machine> Emitter<M> {
             "Set<Bool>" => Ok(ValueType::Set(ListElem::Bool)),
             "Set<String>" => Ok(ValueType::Set(ListElem::Str)),
             "Unit" => Ok(ValueType::Unit),
+            other if let Some(packed) = Packed::named(other) => Ok(ValueType::Packed(packed)),
             other => match self.open_annotations {
                 true => self.open_functions_type(other, span),
                 false => None,
@@ -2165,6 +2226,9 @@ impl<M: Machine> Emitter<M> {
         Some(match ty {
             ValueType::Int => "Int".to_string(),
             ValueType::Double => "Double".to_string(),
+            ValueType::Packed(packed) => {
+                format!("{}{packed:?}", klassic_types::numeric::PACKED)
+            }
             ValueType::Bool => "Boolean".to_string(),
             ValueType::Str => "String".to_string(),
             ValueType::List(elem) => {
@@ -3211,7 +3275,7 @@ impl<M: Machine> Emitter<M> {
         let iterable = walked.as_ref().unwrap_or(iterable);
         let mark = self.open_temp_roots();
         let iterated = self.present_expression(iterable)?;
-        if let Some(element) = self.array_element(iterated) {
+        if let Some(element) = self.stored_element(iterated) {
             if element != ValueType::Never {
                 self.emit_array_loop(element, binding, body)?;
             }
@@ -8164,7 +8228,7 @@ impl<M: Machine> Emitter<M> {
                 self.emit_interned_string("null");
                 self.asm.bind(end);
             }
-            ValueType::Ptr => {
+            ValueType::Ptr | ValueType::Packed(_) => {
                 return Err(unsupported(
                     span,
                     &format!("{context} {}", type_display_name(ty)),

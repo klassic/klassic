@@ -6,13 +6,16 @@ use klassic_span::Span;
 use klassic_span::collections::HashMap;
 use klassic_syntax::{MODULE_PREFIX, with_written_names};
 
+use super::generator_arrays::width;
 use super::generator_loops::Home;
 use super::{
     Emitter, ListElem, ValueType, elem_value_type, is_boxed_scalar, is_collection, is_heap_pointer,
-    shown_variant,
+    shown_variant, unpacked,
 };
-use crate::debug_info::{DebugInfo, Frame, Function, Holds, Member, Place, Type, Variable};
-use crate::machine::{Machine, Reg};
+use crate::debug_info::{
+    DebugInfo, Frame, Function, Holds, Member, Number, NumberKind, Place, Type, Variable,
+};
+use crate::machine::{Machine, Reg, Width};
 
 /// How many variables, the innermost ones, are described again for the code
 /// that stands apart from its function.
@@ -469,6 +472,8 @@ enum Kept {
     Shared,
     /// In an object of its own, so that it can be null.
     Nullable,
+    /// As an element of an array.
+    Element,
 }
 
 impl<M: Machine> Types<'_, M> {
@@ -546,12 +551,30 @@ impl<M: Machine> Types<'_, M> {
                     vec![Member::new("$function", 0, Holds::Value(number))]
                 }
                 ValueType::Unit
+                | ValueType::Packed(_)
                 | ValueType::Ptr
                 | ValueType::Null
                 | ValueType::Never
                 | ValueType::Nullable(_) => Vec::new(),
             };
             Type::Object { name, members }
+        })
+    }
+
+    /// The elements of an array that keeps them as `kept`.
+    fn element(&mut self, kept: ValueType) -> usize {
+        let Some(width) = width(kept).filter(|_| unpacked(kept) != kept || kept == ValueType::Int)
+        else {
+            return self.of(kept);
+        };
+        self.add((kept, Kept::Element), |types| {
+            let kind = match unpacked(kept) {
+                ValueType::Double => NumberKind::Float,
+                _ if width.signed || width == Width::WORD => NumberKind::Signed,
+                _ => NumberKind::Unsigned,
+            };
+            let bytes = 1 << width.shift;
+            Type::Packed(types.name(kept, 0), Number { kind, bytes })
         })
     }
 
@@ -593,7 +616,8 @@ impl<M: Machine> Types<'_, M> {
     fn variants(&mut self, ty: ValueType, shape: u32) -> Vec<Member> {
         if let Some(element) = self.emitter.array_element(ty) {
             let size = self.of(ValueType::Int);
-            let inner = self.of(element);
+            let kept = self.emitter.stored_element(ty).expect("an array");
+            let inner = self.element(kept);
             let first = if is_boxed_scalar(element) {
                 Holds::Value(inner)
             } else {
@@ -639,6 +663,7 @@ impl<M: Machine> Types<'_, M> {
             ValueType::Double => "Double".to_owned(),
             ValueType::Bool => "Boolean".to_owned(),
             ValueType::Str => "String".to_owned(),
+            ValueType::Packed(packed) => packed.written().to_owned(),
             ValueType::Unit => "Unit".to_owned(),
             ValueType::EmptyList => "List".to_owned(),
             ValueType::EmptySet => "Set".to_owned(),
@@ -660,7 +685,7 @@ impl<M: Machine> Types<'_, M> {
                 with_written_names(&record.name)
             }
             ValueType::Enum(shape) => {
-                if let Some(element) = self.emitter.array_element(ty) {
+                if let Some(element) = self.emitter.stored_element(ty) {
                     return format!("Array<{}>", self.name(element, depth + 1));
                 }
                 let (index, payloads) = &self.emitter.enum_shapes[shape as usize];

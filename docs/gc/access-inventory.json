@@ -13,8 +13,8 @@
       "functions": {}
     },
     "crates/klassic-native/src/arm64_asm.rs": {
-      "sha256": "3d06bff09cf78970408e85a1936a61791ae914ebe958005a1e3a453e163940a4",
-      "site_count": 303,
+      "sha256": "b13b004090062bdcf844c769130827e8e28d5d289879dc6c6f1f7855de9e55dc",
+      "site_count": 300,
       "functions": {
         "<module>": {
           "root": [
@@ -457,401 +457,382 @@
             942
           ]
         },
-        "add_index": {
+        "item": {
           "raw-instruction": [
-            949
-          ]
-        },
-        "ldr_index": {
-          "load": [
-            954
-          ]
-        },
-        "str_index": {
-          "store": [
-            959
-          ]
-        },
-        "ldrb_index": {
-          "raw-instruction": [
-            965
-          ]
-        },
-        "strb_index": {
-          "raw-instruction": [
-            971
+            971,
+            973
           ]
         },
         "ldrb": {
           "raw-instruction": [
-            976
+            978
           ]
         },
         "ldrh_imm": {
           "raw-instruction": [
-            983
+            985
           ]
         },
         "ldr_reg_offset": {
           "raw-instruction": [
-            988
+            990
           ]
         },
         "str_reg_offset": {
           "raw-instruction": [
-            993
+            995
           ]
         },
         "ldrb_reg_offset": {
           "raw-instruction": [
-            1000
+            1002
           ]
         },
         "strb_reg_offset": {
           "raw-instruction": [
-            1005
+            1007
           ]
         },
         "ldrb_post_increment": {
           "raw-instruction": [
-            1010
+            1012
           ]
         },
         "strb_post_increment": {
           "raw-instruction": [
-            1015
+            1017
           ]
         },
         "ldr_post_increment": {
           "raw-instruction": [
-            1020
+            1022
           ]
         },
         "str_post_increment": {
           "raw-instruction": [
-            1025
+            1027
           ]
         },
         "push_frame_record": {
           "root": [
-            1029,
+            1031,
             1916
           ],
           "raw-instruction": [
-            1030
+            1032
           ]
         },
         "pop_frame_record": {
           "root": [
-            1034,
+            1036,
             1917
           ],
           "raw-instruction": [
-            1035
+            1037
           ]
         },
         "ret": {
           "raw-instruction": [
-            1041
+            1043
           ]
         },
         "emit_field_load_fast": {
           "load": [
-            1090,
-            1094,
-            1103
+            1092,
+            1096,
+            1105
           ],
           "raw-instruction": [
-            1093
+            1095
           ],
           "call": [
-            1096,
-            1102,
-            1111,
-            1115,
-            1122,
+            1098,
+            1104,
+            1113,
+            1117,
             1124,
-            1127
+            1126,
+            1129
           ],
           "root": [
-            1110,
             1112,
-            1126,
-            1128
+            1114,
+            1128,
+            1130
           ]
         },
         "emit_field_store_fast": {
           "load": [
-            1201,
-            1208,
+            1203,
             1210,
-            1214,
-            1215,
-            1224,
-            1277,
-            1280
+            1212,
+            1216,
+            1217,
+            1226,
+            1279,
+            1282
           ],
           "call": [
-            1207,
-            1212,
-            1217,
-            1218,
+            1209,
+            1214,
+            1219,
             1220,
-            1235,
-            1241,
-            1249,
-            1255,
+            1222,
+            1237,
+            1243,
+            1251,
             1257,
-            1267,
-            1271,
-            1274,
-            1289,
-            1290,
-            1296,
+            1259,
+            1269,
+            1273,
+            1276,
+            1291,
+            1292,
             1298,
-            1299,
-            1302
+            1300,
+            1301,
+            1304
           ],
           "root": [
-            1234,
             1236,
-            1254,
-            1256
+            1238,
+            1256,
+            1258
           ],
           "store": [
-            1248
+            1250
           ],
           "raw-instruction": [
-            1288,
-            1295,
+            1290,
             1297,
-            1301
+            1299,
+            1303
           ]
         },
         "jmp_label": {
           "call": [
-            1394
+            1396
           ]
         },
         "jcc_label": {
           "call": [
-            1411
+            1413
           ]
         },
         "call_label": {
           "root": [
-            1430,
-            1432
+            1432,
+            1434
           ],
           "call": [
-            1431
+            1433
           ]
         },
         "call_native_unary": {
           "root": [
-            1437,
-            1439
+            1439,
+            1441
           ],
           "raw-instruction": [
-            1438
+            1440
           ]
         },
         "call_native_binary": {
           "root": [
-            1445,
-            1447
+            1447,
+            1449
           ],
           "raw-instruction": [
-            1446
+            1448
           ]
         },
         "native_entry_begin": {
           "root": [
-            1451
+            1453
           ],
           "raw-instruction": [
-            1454,
-            1463,
-            1471
+            1456,
+            1465,
+            1473
           ]
         },
         "native_entry_end": {
           "raw-instruction": [
-            1476,
             1478,
-            1487
+            1480,
+            1489
           ],
           "root": [
-            1496
+            1498
           ]
         },
         "mov_text_addr": {
           "call": [
-            1499
+            1501
           ]
         },
         "leave": {
           "raw-instruction": [
-            1505
+            1507
           ],
           "root": [
-            1506
+            1508
           ]
         },
         "push_reg": {
           "root": [
-            1511
+            1513
           ]
         },
         "pop_reg": {
           "root": [
-            1517
+            1519
           ]
         },
         "mov_data_addr": {
           "load": [
-            1533
+            1535
           ]
         },
         "load_ptr_disp32": {
           "load": [
-            1539,
             1541,
-            1544
+            1543,
+            1546
           ]
         },
         "store_ptr_disp32": {
           "store": [
-            1550,
             1552,
-            1555
+            1554,
+            1557
           ]
         },
         "store_byte": {
           "raw-instruction": [
-            1561
+            1563
           ]
         },
         "atomic_load_acquire": {
           "raw-instruction": [
-            1565
+            1567
           ]
         },
         "atomic_store_release": {
           "raw-instruction": [
-            1569
+            1571
           ]
         },
         "atomic_compare_exchange": {
           "raw-instruction": [
-            1581,
-            1584,
-            1588
+            1583,
+            1586,
+            1590
           ],
           "call": [
-            1583,
             1585,
-            1586
+            1587,
+            1588
           ]
         },
         "atomic_fence": {
           "raw-instruction": [
-            1593
+            1595
           ]
         },
         "atomic_load_acquire_u32": {
           "raw-instruction": [
-            1597
+            1599
           ]
         },
         "atomic_store_release_u32": {
           "raw-instruction": [
-            1601
+            1603
           ]
         },
         "atomic_compare_exchange_u32": {
           "raw-instruction": [
-            1615,
             1617,
-            1618,
+            1619,
             1620,
-            1624
+            1622,
+            1626
           ],
           "call": [
-            1619,
             1621,
-            1622
+            1623,
+            1624
           ]
         },
         "load_rbp_slot": {
           "load": [
-            1630
+            1632
           ]
         },
         "store_rbp_slot": {
           "store": [
-            1633
+            1635
           ]
         },
         "shl_reg_count": {
           "raw-instruction": [
-            1732
+            1734
           ]
         },
         "mul_unsigned_wide": {
           "raw-instruction": [
-            1739
+            1741
           ]
         },
         "shr_reg_count": {
           "raw-instruction": [
-            1745
+            1747
           ]
         },
         "div_unsigned": {
           "raw-instruction": [
-            1753
+            1755
           ]
         },
         "rep_movsb": {
           "call": [
-            1769,
-            1773
+            1771,
+            1775
           ],
           "load": [
-            1770
+            1772
           ],
           "store": [
-            1771
+            1773
           ]
         },
         "plat_write_data": {
           "blocking-boundary": [
-            1777
+            1779
           ],
           "load": [
-            1780,
-            1781
+            1782,
+            1783
           ]
         },
         "plat_exit": {
           "blocking-boundary": [
-            1787
+            1789
           ]
         },
         "const_bytes": {
           "static-data": [
-            1792
+            1794
           ]
         },
         "read_cycle_counter": {
           "raw-instruction": [
-            1822
+            1824
           ]
         },
         "cycle_counter_rate": {
           "raw-instruction": [
-            1825
+            1827
           ]
         },
         "branch_if_clear": {
@@ -1026,17 +1007,17 @@
       "functions": {}
     },
     "crates/klassic-native/src/debug_info.rs": {
-      "sha256": "f8959d436c920776691e3f280e99eca0a06c6fdbf9a040eef6d8b272968e3eb6",
+      "sha256": "9cac3b5df9ba1516ec568b634ac44f7820e085a3500046133d2d90d27c381ed1",
       "site_count": 2,
       "functions": {
         "text": {
           "raw-instruction": [
-            206
+            221
           ]
         },
         "with_length": {
           "blocking-boundary": [
-            218
+            233
           ]
         }
       }
@@ -24134,7 +24115,7 @@
       }
     },
     "crates/klassic-native/src/generator.rs": {
-      "sha256": "428af05ca6fb6a1dcf5e2cac83508d5c93cdda6ba4f36b7a04683cf283befc1d",
+      "sha256": "d0d24e606d1ee56ff19d6b8614c6dc381758fa13b15f58dfb1b86df5235ec26e",
       "site_count": 1256,
       "functions": {
         "<module>": {
@@ -24144,804 +24125,776 @@
         },
         "other_elem": {
           "allocation": [
-            1070
+            1130
           ]
         },
         "has_cleanup": {
           "barrier": [
-            1409,
-            1414
+            1469,
+            1474
           ],
           "allocation": [
-            1415,
-            1433
+            1475,
+            1493
           ],
           "root": [
-            1424,
-            1425,
-            1442,
-            1570
+            1484,
+            1485,
+            1502,
+            1630
           ]
         },
         "intern_enum_shape": {
           "static-data": [
-            2338
+            2402
           ]
         },
         "emit_enum_value": {
           "load": [
-            2373,
-            2374
+            2437,
+            2438
           ],
           "root": [
-            2375
+            2439
           ],
           "static-data": [
-            2398
+            2462
           ]
         },
         "emit_enum_object": {
           "allocation": [
-            2406
+            2470
           ],
           "store": [
-            2409
+            2473
           ]
         },
         "emit_shared_cases": {
           "store": [
-            2430,
-            2437
+            2494,
+            2501
           ],
           "root": [
-            2431
+            2495
           ],
           "load": [
-            2435,
-            2436
+            2499,
+            2500
           ]
         },
         "narrow_record": {
           "store": [
-            2705
+            2769
           ],
           "root": [
-            2706,
-            2710
+            2770,
+            2774
           ],
           "load": [
-            2708
+            2772
           ],
           "barrier": [
-            2709
+            2773
           ]
         },
         "merge_types": {
           "static-data": [
-            2820
+            2884
           ]
         },
         "emit_pattern": {
           "load": [
-            3014,
-            3028,
-            3032,
-            3044,
-            3066,
-            3082,
-            3095,
-            3137,
-            3147
+            3078,
+            3092,
+            3096,
+            3108,
+            3130,
+            3146,
+            3159,
+            3201,
+            3211
           ],
           "call": [
-            3015,
-            3029,
-            3054,
-            3060,
-            3068,
-            3084,
-            3087,
-            3141
+            3079,
+            3093,
+            3118,
+            3124,
+            3132,
+            3148,
+            3151,
+            3205
           ],
           "store": [
-            3035,
-            3101,
-            3153
+            3099,
+            3165,
+            3217
           ],
           "allocation": [
-            3046
+            3110
           ],
           "static-data": [
-            3065
+            3129
           ],
           "barrier": [
-            3096,
-            3148
+            3160,
+            3212
           ]
         },
         "emit_enum_tag": {
           "load": [
-            3174,
-            3175
+            3238,
+            3239
           ]
         },
         "emit_foreach": {
           "store": [
-            3243,
-            3253,
-            3257
+            3307,
+            3317,
+            3321
           ],
           "root": [
-            3244
+            3308
           ],
           "safepoint": [
-            3249
+            3313
           ],
           "load": [
-            3250,
-            3255
+            3314,
+            3319
           ],
           "call": [
-            3251,
-            3258
+            3315,
+            3322
           ],
           "barrier": [
-            3256
+            3320
           ]
         },
         "loop_turn": {
           "root": [
-            3273,
-            3276,
-            3283
+            3337,
+            3340,
+            3347
           ]
         },
         "emit_character_loop": {
           "store": [
-            3295,
-            3298,
-            3321,
-            3331,
-            3336
+            3359,
+            3362,
+            3385,
+            3395,
+            3400
           ],
           "root": [
-            3296
+            3360
           ],
           "safepoint": [
-            3304
+            3368
           ],
           "load": [
-            3305,
-            3306,
-            3307,
-            3316,
-            3327
+            3369,
+            3370,
+            3371,
+            3380,
+            3391
           ],
           "call": [
-            3309,
-            3315,
-            3319,
-            3338
+            3373,
+            3379,
+            3383,
+            3402
           ],
           "allocation": [
-            3325
+            3389
           ]
         },
         "emit_counting_loop": {
           "store": [
-            3363,
-            3377,
-            3379,
-            3391
+            3427,
+            3441,
+            3443,
+            3455
           ],
           "safepoint": [
-            3371
+            3435
           ],
           "load": [
-            3372,
-            3373,
-            3389
+            3436,
+            3437,
+            3453
           ],
           "call": [
-            3375,
-            3393
+            3439,
+            3457
           ],
           "root": [
-            3382,
-            3386
+            3446,
+            3450
           ]
         },
         "emit_match": {
           "store": [
-            3433,
-            3444,
-            3462,
-            3536
+            3497,
+            3508,
+            3526,
+            3600
           ],
           "root": [
-            3435,
-            3445,
-            3498,
-            3503,
-            3512,
-            3519
+            3499,
+            3509,
+            3562,
+            3567,
+            3576,
+            3583
           ],
           "call": [
-            3511,
-            3514,
-            3528
+            3575,
+            3578,
+            3592
           ],
           "load": [
-            3534
+            3598
           ]
         },
         "emit_join": {
           "call": [
-            3568
+            3632
           ]
         },
         "store_scoped_value": {
           "root": [
-            3671,
-            3672,
-            3698
+            3735,
+            3736,
+            3762
           ],
           "store": [
-            3695,
-            3697
+            3759,
+            3761
           ]
         },
         "load_binding": {
           "load": [
-            3706
+            3770
           ]
         },
         "root_at": {
           "root": [
-            3710
+            3774
           ]
         },
         "is_in_cell": {
           "root": [
-            3720
+            3784
           ]
         },
         "keep_slot_in_cell": {
           "root": [
-            3746
+            3810
           ]
         },
         "find_roots_in_cells": {
           "root": [
-            3785,
-            3786,
-            3787,
-            3788
+            3849,
+            3850,
+            3851,
+            3852
           ],
           "barrier": [
-            3789
+            3853
           ],
           "store": [
-            3791
+            3855
           ]
         },
         "emit_root_load": {
           "root": [
-            3808,
-            3810,
-            3813,
-            3814,
-            3817
+            3872,
+            3874,
+            3877,
+            3878,
+            3881
           ],
           "call": [
-            3815
+            3879
           ]
         },
         "emit_root_cell_call": {
           "root": [
-            3822,
-            3823
+            3886,
+            3887
           ]
         },
         "emit_root_cell_calls": {
           "root": [
-            3826
+            3890
           ],
           "call": [
-            3829
+            3893
           ]
         },
         "adopt_binding_root": {
           "root": [
-            3836,
-            3841
+            3900,
+            3905
           ]
         },
         "emit_adopt_cell": {
           "root": [
-            3856
+            3920
           ]
         },
         "emit_store_cell": {
           "root": [
-            3863
+            3927
           ]
         },
         "emit_pop_cells": {
           "root": [
-            3869
+            3933
           ]
         },
         "expression_inner": {
           "root": [
-            3940,
-            3941,
-            3942,
-            3947,
-            3948,
-            4079,
-            4097,
-            4104,
-            4105,
-            4108,
-            4109,
-            4666,
-            4686
+            4004,
+            4005,
+            4006,
+            4011,
+            4012,
+            4143,
+            4161,
+            4168,
+            4169,
+            4172,
+            4173,
+            4730,
+            4750
           ],
           "static-data": [
-            3964,
-            4244,
-            4569
+            4028,
+            4308,
+            4633
           ],
           "load": [
-            3965,
-            3997,
-            4004
+            4029,
+            4061,
+            4068
           ],
           "barrier": [
-            4000
+            4064
           ],
           "atomic-memory": [
-            4004
+            4068
           ],
           "call": [
-            4037,
-            4648
+            4101,
+            4712
           ],
           "allocation": [
-            4095
+            4159
           ]
         },
         "emit_joined_text": {
           "static-data": [
-            4742
+            4806
           ],
           "store": [
-            4753,
-            4759,
-            4785,
-            4802
+            4817,
+            4823,
+            4849,
+            4866
           ],
           "root": [
-            4760
+            4824
           ],
           "load": [
-            4769,
-            4772,
-            4781,
-            4794,
-            4795,
-            4797,
-            4808,
-            4813,
-            4814,
-            4818
+            4833,
+            4836,
+            4845,
+            4858,
+            4859,
+            4861,
+            4872,
+            4877,
+            4878,
+            4882
           ],
           "allocation": [
-            4801
+            4865
           ]
         },
         "emit_file_write": {
           "root": [
-            4852
+            4916
           ]
         },
         "emit_string_write": {
           "load": [
-            4870
+            4934
           ]
         },
         "emit_read_fd_to_string": {
           "allocation": [
-            4909,
-            4945,
-            4966
+            4973,
+            5009,
+            5030
           ],
           "root": [
-            4910,
-            4946,
-            4952,
-            4967
+            4974,
+            5010,
+            5016,
+            5031
           ],
           "load": [
-            4917,
-            4918,
-            4921,
-            4924,
-            4929,
-            4935,
-            4942,
-            4948,
-            4958,
-            4965
+            4981,
+            4982,
+            4985,
+            4988,
+            4993,
+            4999,
+            5006,
+            5012,
+            5022,
+            5029
           ],
           "call": [
-            4920,
-            4933,
-            4938,
-            4953
+            4984,
+            4997,
+            5002,
+            5017
           ],
           "store": [
-            4937,
-            4944,
-            4970
+            5001,
+            5008,
+            5034
           ]
         },
         "emit_dir_stat_kind_is": {
           "call": [
-            5051
+            5115
           ]
         },
         "emit_environment_lookup": {
           "load": [
-            5097,
-            5106,
-            5107,
-            5120
+            5161,
+            5170,
+            5171,
+            5184
           ],
           "call": [
-            5098,
-            5105,
-            5115,
-            5117,
-            5122,
-            5126,
-            5131
+            5162,
+            5169,
+            5179,
+            5181,
+            5186,
+            5190,
+            5195
           ]
         },
         "emit_ascii_lowercase": {
           "call": [
-            5141,
-            5143
+            5205,
+            5207
           ]
         },
         "emit_environment_key": {
           "static-data": [
-            5152
+            5216
           ],
           "load": [
-            5153,
-            5163
+            5217,
+            5227
           ]
         },
         "binary": {
           "call": [
-            5270,
-            5274
+            5334,
+            5338
           ],
           "load": [
-            5318,
-            5355
+            5382,
+            5419
           ],
           "root": [
-            5324,
-            5325,
-            5326,
-            5328,
-            5359,
-            5364,
-            5366
+            5388,
+            5389,
+            5390,
+            5392,
+            5423,
+            5428,
+            5430
           ],
           "allocation": [
-            5381
+            5445
           ]
         },
         "plain_operand": {
           "root": [
-            5500
+            5564
           ]
         },
         "load_plain_operand": {
           "load": [
-            5515
+            5579
           ]
         },
         "branch_if_false": {
           "call": [
-            5593
+            5657
           ]
         },
         "emit_unbox_operand": {
           "allocation": [
-            5627
+            5691
           ],
           "root": [
-            5629,
-            5631,
-            5633,
-            5637
+            5693,
+            5695,
+            5697,
+            5701
           ]
         },
         "nullable_equality": {
           "call": [
-            5683,
-            5691
+            5747,
+            5755
           ]
         },
         "emit_int_arithmetic": {
           "call": [
-            5895,
-            5930
+            5959,
+            5994
           ]
         },
         "emit_shift": {
           "call": [
-            5975
+            6039
           ]
         },
         "gc_alloc_entry_label": {
           "allocation": [
-            6124,
-            6125,
-            6129
+            6188,
+            6189,
+            6193
           ]
         },
         "emit_gc_alloc_call": {
           "allocation": [
-            6148,
-            6151
+            6212,
+            6215
           ]
         },
         "emit_gc_alloc_object": {
           "allocation": [
-            6162,
-            6166
+            6226,
+            6230
           ]
         },
         "emit_box_scalar": {
           "allocation": [
-            6189
+            6253
           ],
           "call": [
-            6203,
-            6209,
-            6211,
-            6219,
-            6224
+            6267,
+            6273,
+            6275,
+            6283,
+            6288
           ],
           "static-data": [
-            6213
+            6277
           ],
           "load": [
-            6214
+            6278
           ]
         },
         "emit_scalar_object": {
           "allocation": [
-            6234
+            6298
           ]
         },
         "emit_box_binding": {
           "root": [
-            6245,
-            6247
+            6309,
+            6311
           ],
           "allocation": [
-            6246
+            6310
           ]
         },
         "emit_box_nullable": {
           "allocation": [
-            6287
+            6351
           ],
           "root": [
-            6289
+            6353
           ]
         },
         "emit_unbox_nullable": {
           "allocation": [
-            6298
+            6362
           ],
           "barrier": [
-            6300
+            6364
           ]
         },
         "emit_unbox_present": {
           "allocation": [
-            6307
+            6371
           ]
         },
         "emit_unbox_scalar": {
           "allocation": [
-            6310,
-            6311
+            6374,
+            6375
           ]
         },
         "emit_unbox_scalar_in": {
           "allocation": [
-            6316
+            6380
           ],
           "load": [
-            6318,
-            6326
+            6382,
+            6390
           ],
           "call": [
-            6325,
-            6327
+            6389,
+            6391
           ]
         },
         "emit_gc_store_field_in": {
           "store": [
-            6368
+            6432
           ]
         },
         "emit_gc_store_call": {
           "call": [
-            6386
+            6450
           ],
           "store": [
-            6393
+            6457
           ]
         },
         "shadow_push_routine_label": {
           "root": [
-            6398,
-            6399,
-            6403
+            6462,
+            6463,
+            6467
           ]
         },
         "shadow_pop_routine_label": {
           "root": [
-            6409,
-            6410,
-            6414
+            6473,
+            6474,
+            6478
           ]
         },
         "open_temp_roots": {
           "root": [
-            6437
+            6501
           ]
         },
         "close_temp_roots": {
           "root": [
-            6447
+            6511
           ]
         },
         "emit_root_frame_slot": {
           "root": [
-            6452,
-            6460,
-            6465,
-            6473
+            6516,
+            6524,
+            6529,
+            6537
           ],
           "call": [
-            6469
+            6533
           ]
         },
         "emit_root_address": {
           "root": [
-            6492,
-            6494,
-            6497,
-            6501
+            6556,
+            6558,
+            6561,
+            6565
           ],
           "call": [
-            6505
+            6569
           ]
         },
         "push_rooted": {
           "root": [
-            6519,
-            6521,
-            6522
+            6583,
+            6585,
+            6586
           ]
         },
         "emit_push_rooted": {
           "root": [
-            6525,
-            6530,
-            6537,
-            6541
+            6589,
+            6594,
+            6601,
+            6605
           ],
           "call": [
-            6546
+            6610
           ]
         },
         "pop_rooted": {
           "root": [
-            6552,
-            6557,
-            6580
+            6616,
+            6621,
+            6644
           ]
         },
         "emit_cell_value": {
           "root": [
-            6588,
-            6592
+            6652,
+            6656
           ]
         },
         "load_rooted_field": {
           "root": [
-            6601
+            6665
           ],
           "load": [
-            6602
+            6666
           ]
         },
         "adopt_temp_cell": {
           "root": [
-            6611
+            6675
           ]
         },
         "emit_drop_temp_roots": {
           "root": [
-            6638
+            6702
           ]
         },
         "load_slot": {
           "root": [
-            6644
+            6708
           ],
           "load": [
-            6653
+            6717
           ]
         },
         "store_slot": {
           "root": [
-            6667
+            6731
           ],
           "store": [
-            6672
+            6736
           ]
         },
         "emit_shadow_pop": {
           "root": [
-            6686,
-            6694
+            6750,
+            6758
           ],
           "call": [
-            6697
+            6761
           ]
         },
         "emit_heap_string_from_bytes": {
-          "allocation": [
-            6724
-          ],
-          "store": [
-            6727
-          ]
-        },
-        "emit_environment_static_key": {
-          "static-data": [
-            6736
-          ],
-          "load": [
-            6737
-          ]
-        },
-        "emit_directory_name": {
-          "call": [
-            6758
-          ]
-        },
-        "emit_heap_string_from_cstring": {
-          "load": [
-            6779
-          ],
-          "call": [
-            6780,
-            6782
-          ],
           "allocation": [
             6788
           ],
@@ -24949,1999 +24902,2029 @@
             6791
           ]
         },
-        "emit_cstring_copy": {
-          "load": [
-            6802
+        "emit_environment_static_key": {
+          "static-data": [
+            6800
           ],
-          "root": [
-            6803,
-            6806
+          "load": [
+            6801
+          ]
+        },
+        "emit_directory_name": {
+          "call": [
+            6822
+          ]
+        },
+        "emit_heap_string_from_cstring": {
+          "load": [
+            6843
+          ],
+          "call": [
+            6844,
+            6846
           ],
           "allocation": [
-            6805
+            6852
           ],
           "store": [
-            6807,
-            6815
+            6855
+          ]
+        },
+        "emit_cstring_copy": {
+          "load": [
+            6866
+          ],
+          "root": [
+            6867,
+            6870
+          ],
+          "allocation": [
+            6869
+          ],
+          "store": [
+            6871,
+            6879
           ]
         },
         "emit_path_cstring": {
           "static-data": [
-            6822
+            6886
           ],
           "load": [
-            6823,
-            6829
+            6887,
+            6893
           ],
           "store": [
-            6829
+            6893
           ]
         },
         "emit_null_string_as_text": {
           "call": [
-            6840
+            6904
           ],
           "static-data": [
-            6841
+            6905
           ],
           "load": [
-            6842
+            6906
           ]
         },
         "emit_nullable_str_eq": {
           "call": [
-            6857,
-            6859,
-            6861
+            6921,
+            6923,
+            6925
           ]
         },
         "emit_heap_string_copy": {
           "load": [
-            6869
+            6933
           ],
           "allocation": [
-            6871
+            6935
           ],
           "store": [
-            6873
+            6937
           ]
         },
         "load_barrier_label": {
           "barrier": [
-            6881,
-            6882,
-            6886
+            6945,
+            6946,
+            6950
           ]
         },
         "barrier_trampoline_label": {
           "barrier": [
-            6894,
-            6895,
-            6899
+            6958,
+            6959,
+            6963
           ]
         },
         "alloc_trampoline_label": {
           "allocation": [
-            6930,
-            6934
+            6994,
+            6998
           ]
         },
         "emit_gc_call_trampolines": {
           "store": [
-            6957,
-            7009
+            7021,
+            7073
           ],
           "root": [
-            6960,
-            6966,
-            6972,
-            6976,
-            6986,
-            6990,
-            6999,
-            7003,
-            7011,
-            7015
+            7024,
+            7030,
+            7036,
+            7040,
+            7050,
+            7054,
+            7063,
+            7067,
+            7075,
+            7079
           ],
           "call": [
-            6963,
-            6974,
-            6988,
-            7001,
-            7013
+            7027,
+            7038,
+            7052,
+            7065,
+            7077
           ],
           "allocation": [
-            6970
+            7034
           ],
           "barrier": [
-            6980,
-            6983,
-            6985
+            7044,
+            7047,
+            7049
           ],
           "load": [
-            6983
+            7047
           ]
         },
         "emit_gc_load_ptr": {
           "barrier": [
-            7049,
-            7051
+            7113,
+            7115
           ]
         },
         "emit_gc_load_barriered": {
           "barrier": [
-            7059,
-            7065,
-            7068,
-            7070
+            7123,
+            7129,
+            7132,
+            7134
           ],
           "load": [
-            7064
+            7128
           ]
         },
         "emit_alloc_raw_string": {
           "allocation": [
-            7084,
-            7089
+            7148,
+            7153
           ]
         },
         "emit_copy_bytes": {
           "call": [
-            7102,
-            7106,
-            7108,
-            7112
+            7166,
+            7170,
+            7172,
+            7176
           ],
           "load": [
-            7103,
-            7109
+            7167,
+            7173
           ],
           "store": [
-            7104,
-            7110
+            7168,
+            7174
           ]
         },
         "emit_str_concat": {
           "load": [
-            7119,
-            7120,
-            7131,
-            7134
+            7183,
+            7184,
+            7195,
+            7198
           ],
           "root": [
-            7124,
-            7125,
-            7127,
-            7128
+            7188,
+            7189,
+            7191,
+            7192
           ],
           "allocation": [
-            7126
+            7190
           ],
           "store": [
-            7129
+            7193
           ]
         },
         "emit_str_starts_with": {
           "load": [
-            7142,
-            7143,
-            7154,
-            7155
+            7206,
+            7207,
+            7218,
+            7219
           ],
           "call": [
-            7148,
-            7153,
-            7157,
-            7159,
-            7162
+            7212,
+            7217,
+            7221,
+            7223,
+            7226
           ]
         },
         "emit_str_index_of": {
           "load": [
-            7176,
-            7177,
-            7199,
-            7200
+            7240,
+            7241,
+            7263,
+            7264
           ],
           "call": [
-            7182,
-            7193,
-            7198,
-            7202,
-            7204,
-            7210,
-            7214,
-            7217
+            7246,
+            7257,
+            7262,
+            7266,
+            7268,
+            7274,
+            7278,
+            7281
           ]
         },
         "emit_str_ends_with": {
           "load": [
-            7225,
-            7226,
-            7239,
-            7240
+            7289,
+            7290,
+            7303,
+            7304
           ],
           "call": [
-            7231,
-            7238,
-            7242,
-            7244,
-            7247
+            7295,
+            7302,
+            7306,
+            7308,
+            7311
           ]
         },
         "emit_str_order": {
           "load": [
-            7261,
-            7262,
-            7274,
-            7275,
-            7287,
-            7288
+            7325,
+            7326,
+            7338,
+            7339,
+            7351,
+            7352
           ],
           "call": [
-            7272,
-            7278,
-            7283,
-            7285,
-            7286,
-            7290,
-            7291,
-            7294,
-            7296,
-            7298,
-            7301
+            7336,
+            7342,
+            7347,
+            7349,
+            7350,
+            7354,
+            7355,
+            7358,
+            7360,
+            7362,
+            7365
           ]
         },
         "emit_str_eq": {
           "call": [
-            7313,
-            7317,
-            7325,
-            7329,
-            7333,
-            7342,
-            7345
+            7377,
+            7381,
+            7389,
+            7393,
+            7397,
+            7406,
+            7409
           ],
           "load": [
-            7314,
-            7315,
-            7326,
-            7327,
-            7339,
-            7340
+            7378,
+            7379,
+            7390,
+            7391,
+            7403,
+            7404
           ]
         },
         "emit_str_ascii_case": {
           "load": [
-            7355,
-            7371
+            7419,
+            7435
           ],
           "root": [
-            7359,
-            7361
+            7423,
+            7425
           ],
           "allocation": [
-            7360
+            7424
           ],
           "store": [
-            7363,
-            7383
+            7427,
+            7447
           ],
           "call": [
-            7370,
-            7374,
-            7376,
-            7385
+            7434,
+            7438,
+            7440,
+            7449
           ]
         },
         "emit_str_reverse": {
           "load": [
-            7398,
-            7421,
-            7435
+            7462,
+            7485,
+            7499
           ],
           "root": [
-            7399,
-            7401
+            7463,
+            7465
           ],
           "allocation": [
-            7400
+            7464
           ],
           "store": [
-            7403,
-            7436
+            7467,
+            7500
           ],
           "call": [
-            7416,
-            7425,
-            7427,
-            7434,
-            7439,
-            7443
+            7480,
+            7489,
+            7491,
+            7498,
+            7503,
+            7507
           ]
         },
         "emit_str_trim": {
           "load": [
-            7454,
-            7465,
-            7482
+            7518,
+            7529,
+            7546
           ],
           "call": [
-            7464,
-            7467,
-            7469,
-            7480,
-            7485
+            7528,
+            7531,
+            7533,
+            7544,
+            7549
           ],
           "root": [
-            7498,
-            7500
+            7562,
+            7564
           ],
           "allocation": [
-            7499
+            7563
           ],
           "store": [
-            7504
+            7568
           ]
         },
         "emit_str_join": {
           "root": [
-            7523,
-            7540,
-            7556,
-            7557,
-            7559,
-            7560
+            7587,
+            7604,
+            7620,
+            7621,
+            7623,
+            7624
           ],
           "call": [
-            7530,
-            7538,
-            7544,
-            7573,
-            7575,
-            7588
+            7594,
+            7602,
+            7608,
+            7637,
+            7639,
+            7652
           ],
           "barrier": [
-            7531,
-            7536,
-            7580,
-            7586
+            7595,
+            7600,
+            7644,
+            7650
           ],
           "load": [
-            7533,
-            7545,
-            7576,
-            7582
+            7597,
+            7609,
+            7640,
+            7646
           ],
           "allocation": [
-            7558
+            7622
           ],
           "store": [
-            7563
+            7627
           ]
         },
         "emit_str_replace_all": {
           "load": [
-            7619,
-            7637,
-            7640,
-            7643,
-            7649,
-            7655,
-            7668,
-            7670,
-            7678,
-            7696,
-            7697,
+            7683,
+            7701,
+            7704,
+            7707,
+            7713,
             7719,
-            7723,
-            7725,
-            7729,
-            7737,
-            7740,
-            7746,
-            7748,
-            7750
+            7732,
+            7734,
+            7742,
+            7760,
+            7761,
+            7783,
+            7787,
+            7789,
+            7793,
+            7801,
+            7804,
+            7810,
+            7812,
+            7814
           ],
           "store": [
-            7638,
-            7639,
-            7641,
-            7642,
-            7644,
-            7645,
-            7648,
-            7660,
-            7661,
+            7702,
+            7703,
+            7705,
+            7706,
             7708,
-            7741
+            7709,
+            7712,
+            7724,
+            7725,
+            7772,
+            7805
           ],
           "root": [
-            7639,
-            7642,
-            7645,
-            7663,
-            7664,
-            7665,
-            7668,
-            7669,
+            7703,
+            7706,
+            7709,
+            7727,
+            7728,
             7729,
-            7730,
-            7737,
-            7738,
-            7746,
-            7747,
-            7756
+            7732,
+            7733,
+            7793,
+            7794,
+            7801,
+            7802,
+            7810,
+            7811,
+            7820
           ],
           "call": [
-            7652,
-            7659,
-            7682,
-            7686,
-            7688,
-            7692,
-            7722,
-            7728,
-            7734,
-            7743,
-            7752
+            7716,
+            7723,
+            7746,
+            7750,
+            7752,
+            7756,
+            7786,
+            7792,
+            7798,
+            7807,
+            7816
           ],
           "static-data": [
-            7653
+            7717
           ],
           "allocation": [
-            7704
+            7768
           ]
         },
         "emit_replace_pattern_test": {
           "load": [
-            7766,
-            7768,
-            7774
+            7830,
+            7832,
+            7838
           ],
           "call": [
-            7767,
-            7772
+            7831,
+            7836
           ],
           "root": [
-            7774
+            7838
           ]
         },
         "emit_split_segment": {
           "allocation": [
-            7794
+            7858
           ],
           "load": [
-            7798,
-            7801,
-            7811
+            7862,
+            7865,
+            7875
           ],
           "store": [
-            7800
+            7864
           ],
           "root": [
-            7801,
-            7806,
-            7811
+            7865,
+            7870,
+            7875
           ]
         },
         "emit_str_split_nonempty_delimiter": {
           "load": [
-            7831,
-            7834,
-            7840,
-            7842,
-            7850,
-            7856,
-            7858,
-            7868
+            7895,
+            7898,
+            7904,
+            7906,
+            7914,
+            7920,
+            7922,
+            7932
           ],
           "store": [
-            7832,
-            7833,
-            7835,
-            7836
+            7896,
+            7897,
+            7899,
+            7900
           ],
           "root": [
-            7833,
-            7836,
-            7837,
-            7838,
-            7840,
-            7856,
-            7875
+            7897,
+            7900,
+            7901,
+            7902,
+            7904,
+            7920,
+            7939
           ],
           "call": [
-            7854,
-            7862,
-            7864,
-            7871
+            7918,
+            7926,
+            7928,
+            7935
           ]
         },
         "emit_str_split_chars": {
           "store": [
-            7888
+            7952
           ],
           "root": [
-            7889,
-            7923
+            7953,
+            7987
           ],
           "load": [
-            7890,
-            7910
+            7954,
+            7974
           ],
           "call": [
-            7901,
-            7908,
-            7914,
-            7917,
-            7921
+            7965,
+            7972,
+            7978,
+            7981,
+            7985
           ]
         },
         "emit_str_split": {
           "load": [
-            7933
+            7997
           ],
           "call": [
-            7937,
-            7941
+            8001,
+            8005
           ]
         },
         "emit_char_index_from_byte_offset": {
           "call": [
-            7953
+            8017
           ]
         },
         "emit_substring": {
           "call": [
-            7970,
-            7991
+            8034,
+            8055
           ],
           "load": [
-            7979
+            8043
           ]
         },
         "emit_copy_slice": {
           "root": [
-            8008,
-            8010
+            8072,
+            8074
           ],
           "allocation": [
-            8009
+            8073
           ],
           "store": [
-            8013
+            8077
           ]
         },
         "emit_int_to_str": {
           "allocation": [
-            8025
+            8089
           ],
           "store": [
-            8026
+            8090
           ]
         },
         "emit_number_to_str": {
           "allocation": [
-            8057
+            8121
           ],
           "store": [
-            8058
+            8122
           ]
         },
         "emit_runtime_double_ascii": {
           "static-data": [
-            8077
+            8141
           ],
           "call": [
-            8098
+            8162
           ]
         },
         "emit_value_to_str": {
           "call": [
-            8145,
-            8149
+            8209,
+            8213
           ]
         },
         "emit_text_unless_null": {
           "call": [
-            8174,
-            8176
+            8238,
+            8240
           ]
         },
         "emit_append_field": {
           "load": [
-            8195
+            8259
           ],
           "store": [
-            8197
+            8261
           ]
         },
         "open_text": {
           "store": [
-            8206,
-            8209
+            8270,
+            8273
           ],
           "root": [
-            8207,
-            8210
+            8271,
+            8274
           ]
         },
         "emit_map_to_str": {
           "load": [
-            8228,
-            8232,
-            8236,
-            8239,
-            8242
+            8292,
+            8296,
+            8300,
+            8303,
+            8306
           ],
           "call": [
-            8229,
-            8245
+            8293,
+            8309
           ],
           "store": [
-            8231,
-            8244
+            8295,
+            8308
           ],
           "barrier": [
-            8233,
-            8237,
-            8243
+            8297,
+            8301,
+            8307
           ],
           "root": [
-            8240
+            8304
           ]
         },
         "emit_text_by_call": {
           "store": [
-            8279
+            8343
           ]
         },
         "emit_record_to_str": {
           "load": [
-            8300,
-            8304
+            8364,
+            8368
           ]
         },
         "emit_interned_string": {
           "static-data": [
-            8312
+            8376
           ],
           "load": [
-            8313
+            8377
           ]
         },
         "emit_bool_to_str": {
           "static-data": [
-            8321,
-            8322
+            8385,
+            8386
           ],
           "call": [
-            8324,
-            8326
+            8388,
+            8390
           ],
           "load": [
-            8325,
-            8328
+            8389,
+            8392
           ]
         },
         "push_part": {
           "root": [
-            8340,
-            8347
+            8404,
+            8411
           ],
           "allocation": [
-            8346
+            8410
           ]
         },
         "emit_object_of": {
           "allocation": [
-            8355
+            8419
           ]
         },
         "emit_fill_object": {
           "root": [
-            8368
+            8432
           ]
         },
         "emit_init_scalar": {
           "call": [
-            8399,
-            8404,
-            8406,
-            8416,
-            8427,
-            8439
+            8463,
+            8468,
+            8470,
+            8480,
+            8491,
+            8503
           ],
           "static-data": [
-            8407
+            8471
           ],
           "load": [
-            8408
+            8472
           ],
           "store": [
-            8422,
-            8425
+            8486,
+            8489
           ]
         },
         "emit_init_boxed_routine": {
           "root": [
-            8449,
-            8451,
-            8455,
-            8459
+            8513,
+            8515,
+            8519,
+            8523
           ]
         },
         "emit_load_field": {
           "barrier": [
-            8467
+            8531
           ],
           "allocation": [
-            8469
+            8533
           ],
           "load": [
-            8477,
-            8479,
-            8502
+            8541,
+            8543,
+            8566
           ],
           "call": [
-            8484,
-            8497,
-            8504
+            8548,
+            8561,
+            8568
           ]
         },
         "emit_load_scalar_routine": {
           "root": [
-            8525,
-            8528
+            8589,
+            8592
           ],
           "barrier": [
-            8526
+            8590
           ],
           "allocation": [
-            8527
+            8591
           ]
         },
         "emit_record_object": {
           "allocation": [
-            8540
+            8604
           ],
           "root": [
-            8543
+            8607
           ]
         },
         "emit_cons_cell": {
           "root": [
-            8563,
-            8565,
-            8567
+            8627,
+            8629,
+            8631
           ],
           "allocation": [
-            8564
+            8628
           ]
         },
         "emit_cons_of": {
           "root": [
-            8573,
-            8575
+            8637,
+            8639
           ],
           "allocation": [
-            8574
+            8638
           ]
         },
         "open_chain": {
           "store": [
-            8607
+            8671
           ],
           "root": [
-            8608
+            8672
           ]
         },
         "emit_chain_append_part": {
           "allocation": [
-            8617
+            8681
           ],
           "store": [
-            8625
+            8689
           ]
         },
         "emit_chain_append": {
           "store": [
-            8634
+            8698
           ]
         },
         "emit_chain_link": {
           "load": [
-            8642
+            8706
           ],
           "call": [
-            8643,
-            8646
+            8707,
+            8710
           ],
           "store": [
-            8648
+            8712
           ]
         },
         "set_literal": {
           "load": [
-            8669
+            8733
           ]
         },
         "map_literal": {
           "load": [
-            8692
+            8756
           ]
         },
         "open_table": {
           "store": [
-            8701
+            8765
           ],
           "root": [
-            8702
+            8766
           ]
         },
         "emit_put": {
           "root": [
-            8731,
-            8732,
-            8764
+            8795,
+            8796,
+            8828
           ],
           "allocation": [
-            8760
+            8824
           ],
           "store": [
-            8763,
-            8765
+            8827,
+            8829
           ]
         },
         "emit_list_contains": {
           "call": [
-            8798,
-            8821,
-            8823
+            8862,
+            8885,
+            8887
           ],
           "root": [
-            8804,
-            8808
+            8868,
+            8872
           ],
           "store": [
-            8814,
-            8815
+            8878,
+            8879
           ]
         },
         "emit_chain_length": {
           "call": [
-            8839,
-            8843
+            8903,
+            8907
           ],
           "barrier": [
-            8840
+            8904
           ]
         },
         "emit_print_map": {
           "root": [
-            8871,
-            8873,
-            8874,
-            8877,
-            8878,
-            8880,
-            8884,
-            8887,
-            8890,
-            8895
+            8935,
+            8937,
+            8938,
+            8941,
+            8942,
+            8944,
+            8948,
+            8951,
+            8954,
+            8959
           ],
           "call": [
-            8875,
-            8891,
-            8893
+            8939,
+            8955,
+            8957
           ],
           "barrier": [
-            8879,
-            8888
+            8943,
+            8952
           ]
         },
         "emit_println_set": {
           "root": [
-            8905,
-            8907,
-            8908,
-            8911,
-            8912,
-            8915,
-            8918,
-            8923
+            8969,
+            8971,
+            8972,
+            8975,
+            8976,
+            8979,
+            8982,
+            8987
           ],
           "call": [
-            8909,
-            8919,
-            8921
+            8973,
+            8983,
+            8985
           ],
           "barrier": [
-            8916
+            8980
           ]
         },
         "emit_member_scalar_routine": {
           "call": [
-            8937,
-            8943,
-            8946
+            9001,
+            9007,
+            9010
           ],
           "barrier": [
-            8940,
-            8944
+            9004,
+            9008
           ],
           "allocation": [
-            8941
+            9005
           ]
         },
         "emit_member_string_routine": {
           "store": [
-            8963,
-            8970
+            9027,
+            9034
           ],
           "call": [
-            8969,
-            8974,
-            8978
+            9033,
+            9038,
+            9042
           ],
           "barrier": [
-            8971,
-            8976
+            9035,
+            9040
           ],
           "load": [
-            8972,
-            8975
+            9036,
+            9039
           ]
         },
         "emit_print_elem": {
           "call": [
-            8999,
-            9005,
-            9049,
-            9051
+            9063,
+            9069,
+            9113,
+            9115
           ]
         },
         "emit_print_record_fields": {
           "root": [
-            9094,
-            9100,
-            9101,
-            9126
+            9158,
+            9164,
+            9165,
+            9190
           ],
           "barrier": [
-            9102
+            9166
           ],
           "call": [
-            9110,
-            9113
+            9174,
+            9177
           ],
           "allocation": [
-            9122
+            9186
           ]
         },
         "emit_print_enum_variants": {
           "root": [
-            9156,
-            9164,
-            9165,
-            9177,
-            9178,
-            9207
+            9220,
+            9228,
+            9229,
+            9241,
+            9242,
+            9271
           ],
           "load": [
-            9166
+            9230
           ],
           "call": [
-            9168,
-            9203
+            9232,
+            9267
           ],
           "barrier": [
-            9179
+            9243
           ]
         },
         "emit_println_list": {
           "store": [
-            9222,
-            9233
+            9286,
+            9297
           ],
           "root": [
-            9223
+            9287
           ],
           "load": [
-            9225,
-            9228,
-            9231
+            9289,
+            9292,
+            9295
           ],
           "call": [
-            9226,
-            9234,
-            9236,
-            9246,
-            9256,
-            9258
+            9290,
+            9298,
+            9300,
+            9310,
+            9320,
+            9322
           ],
           "barrier": [
-            9232,
-            9253
+            9296,
+            9317
           ]
         },
         "emit_native_output": {
           "static-data": [
-            9273
+            9337
           ],
           "load": [
-            9275
+            9339
           ]
         },
         "emit_exit_if_unread": {
           "call": [
-            9293
+            9357
           ]
         },
         "emit_unread_text": {
           "store": [
-            9331,
-            9336
+            9395,
+            9400
           ],
           "root": [
-            9332,
-            9337
+            9396,
+            9401
           ]
         },
         "emit_call_error_unless": {
           "call": [
-            9355
+            9419
           ]
         },
         "emit_null_left_operand_as_text": {
           "call": [
-            9390
+            9454
           ],
           "root": [
-            9391,
-            9393
+            9455,
+            9457
           ]
         },
         "emit_print_str_to": {
           "call": [
-            9402
+            9466
           ],
           "static-data": [
-            9403
+            9467
           ],
           "load": [
-            9404,
-            9409
+            9468,
+            9473
           ]
         },
         "builtin_call": {
           "load": [
-            9578,
-            9679,
-            9690,
-            9701,
-            9706,
-            9722,
-            9732,
-            9865,
-            9881,
-            9888,
-            9889,
-            9893,
-            9898,
-            9899,
-            9904,
-            9941,
-            9942,
-            9950,
+            9642,
+            9743,
+            9754,
+            9765,
+            9770,
+            9786,
+            9796,
+            9929,
+            9945,
             9952,
-            9956,
+            9953,
             9957,
-            9961,
             9962,
             9963,
-            9965,
-            9966,
-            9971,
-            9975,
-            10002,
-            10245,
-            10301,
-            10387,
-            10501,
-            10502,
-            10507,
-            10512,
-            10525,
-            10533,
-            10537,
-            10542,
-            10568,
+            9968,
+            10005,
+            10006,
+            10014,
+            10016,
+            10020,
+            10021,
+            10025,
+            10026,
+            10027,
+            10029,
+            10030,
+            10035,
+            10039,
+            10066,
+            10309,
+            10365,
+            10451,
+            10565,
+            10566,
+            10571,
             10576,
-            10594,
-            10735,
-            10963,
-            11031,
-            11340
+            10589,
+            10597,
+            10601,
+            10606,
+            10632,
+            10640,
+            10658,
+            10799,
+            11027,
+            11095,
+            11404
           ],
           "allocation": [
-            9595,
-            9749
+            9659,
+            9813
           ],
           "root": [
-            9648,
-            9658,
-            9666,
-            9671,
-            9697,
-            9700,
-            9714,
-            9720,
-            9840,
-            9845,
-            9863,
-            9868,
-            9921,
-            9926,
-            9929,
+            9712,
+            9722,
+            9730,
+            9735,
+            9761,
+            9764,
+            9778,
+            9784,
+            9904,
+            9909,
+            9927,
             9932,
-            10130,
-            10135,
-            10143,
-            10148,
-            10187,
-            10192,
-            10215,
-            10219,
-            10227,
-            10228,
-            10238,
-            10243,
-            10294,
-            10316,
-            10319,
-            10340,
-            10344,
-            10466,
-            10505,
-            10535,
-            10651,
-            10677,
-            10847,
-            10886,
-            10891,
-            10902,
-            10905,
-            10951,
-            11147,
-            11173,
-            11188,
-            11214,
-            11302,
-            11305
+            9985,
+            9990,
+            9993,
+            9996,
+            10194,
+            10199,
+            10207,
+            10212,
+            10251,
+            10256,
+            10279,
+            10283,
+            10291,
+            10292,
+            10302,
+            10307,
+            10358,
+            10380,
+            10383,
+            10404,
+            10408,
+            10530,
+            10569,
+            10599,
+            10715,
+            10741,
+            10911,
+            10950,
+            10955,
+            10966,
+            10969,
+            11015,
+            11211,
+            11237,
+            11252,
+            11278,
+            11366,
+            11369
           ],
           "call": [
-            9676,
-            9680,
-            9731,
-            9756,
-            9760,
-            9800,
-            9874,
-            9883,
-            9887,
-            9897,
-            9902,
-            9948,
-            9973,
-            9998,
-            10030,
-            10038,
-            10043,
+            9740,
+            9744,
+            9795,
+            9820,
+            9824,
+            9864,
+            9938,
+            9947,
+            9951,
+            9961,
+            9966,
+            10012,
+            10037,
             10062,
-            10071,
-            10074,
-            10079,
-            10086,
-            10100,
-            10104,
-            10106,
-            10116,
-            10122,
-            10260,
-            10273,
-            10471,
-            10473,
-            10503,
-            10510,
-            10528,
-            10540,
+            10094,
+            10102,
+            10107,
+            10126,
+            10135,
+            10138,
+            10143,
+            10150,
+            10164,
+            10168,
+            10170,
+            10180,
+            10186,
+            10324,
+            10337,
+            10535,
+            10537,
+            10567,
             10574,
-            10578,
-            10580,
-            10581,
-            10588,
-            10593,
-            10596,
-            10598,
-            10603,
-            10609,
-            10615,
-            10618,
-            10621,
-            10724,
-            10737,
-            10739,
-            10856,
-            10869,
-            10875,
-            11030,
-            11091,
-            11319,
-            11338,
-            11343,
-            11363
+            10592,
+            10604,
+            10638,
+            10642,
+            10644,
+            10645,
+            10652,
+            10657,
+            10660,
+            10662,
+            10667,
+            10673,
+            10679,
+            10682,
+            10685,
+            10788,
+            10801,
+            10803,
+            10920,
+            10933,
+            10939,
+            11094,
+            11155,
+            11383,
+            11402,
+            11407,
+            11427
           ],
           "store": [
-            9751,
-            9757,
-            9862,
-            9867,
-            9877,
-            9891,
-            9895,
-            9901,
-            9920,
-            9925,
-            9928,
+            9815,
+            9821,
+            9926,
             9931,
-            9936,
-            9940,
-            9944,
-            9954,
+            9941,
+            9955,
             9959,
-            9988,
-            10007,
-            10293,
-            10343,
-            10345,
-            10347,
-            10497,
-            10509,
-            10521,
-            10539,
-            10650,
-            10676,
-            10950,
-            10974,
-            10976,
-            11027,
-            11187,
-            11213
+            9965,
+            9984,
+            9989,
+            9992,
+            9995,
+            10000,
+            10004,
+            10008,
+            10018,
+            10023,
+            10052,
+            10071,
+            10357,
+            10407,
+            10409,
+            10411,
+            10561,
+            10573,
+            10585,
+            10603,
+            10714,
+            10740,
+            11014,
+            11038,
+            11040,
+            11091,
+            11251,
+            11277
           ],
           "static-data": [
-            9864,
-            10756,
-            10815,
-            11260,
-            11339
+            9928,
+            10820,
+            10879,
+            11324,
+            11403
           ],
           "barrier": [
-            10274,
-            10870
+            10338,
+            10934
           ],
           "safepoint": [
-            10732
+            10796
           ]
         },
         "emit_list_to_str": {
           "store": [
-            11467,
-            11482
+            11531,
+            11546
           ],
           "root": [
-            11468,
-            11478
+            11532,
+            11542
           ],
           "load": [
-            11473,
-            11480
+            11537,
+            11544
           ],
           "call": [
-            11474,
-            11483
+            11538,
+            11547
           ],
           "barrier": [
-            11481
+            11545
           ]
         },
         "emit_joined_texts": {
           "store": [
-            11502,
-            11506
+            11566,
+            11570
           ],
           "root": [
-            11503
+            11567
           ],
           "load": [
-            11505
+            11569
           ]
         },
         "emit_append_literal": {
           "static-data": [
-            11520
+            11584
           ],
           "load": [
-            11521,
-            11524
+            11585,
+            11588
           ],
           "store": [
-            11526
+            11590
           ]
         },
         "emit_enum_to_str_variants": {
           "store": [
-            11553,
-            11560,
-            11589
+            11617,
+            11624,
+            11653
           ],
           "root": [
-            11554,
-            11561
+            11618,
+            11625
           ],
           "static-data": [
-            11557
+            11621
           ],
           "load": [
-            11558,
-            11568,
-            11569,
-            11580,
-            11587,
-            11597
+            11622,
+            11632,
+            11633,
+            11644,
+            11651,
+            11661
           ],
           "call": [
-            11571,
-            11593
+            11635,
+            11657
           ],
           "barrier": [
-            11581
+            11645
           ]
         },
         "emit_trim_window": {
           "load": [
-            11606,
-            11615,
-            11627
+            11670,
+            11679,
+            11691
           ],
           "call": [
-            11614,
-            11618,
-            11625,
-            11630
+            11678,
+            11682,
+            11689,
+            11694
           ]
         },
         "emit_branch_unless_ascii_space": {
           "call": [
-            11639,
-            11641
+            11703,
+            11705
           ]
         },
         "emit_str_is_int": {
           "static-data": [
-            11651,
-            11652
+            11715,
+            11716
           ],
           "call": [
-            11658,
-            11665,
-            11668,
-            11674,
-            11682,
-            11686,
-            11688,
-            11697,
-            11700,
-            11702,
-            11704,
-            11708,
-            11709,
-            11714,
-            11716,
-            11724,
-            11728,
+            11722,
             11729,
             11732,
-            11735
+            11738,
+            11746,
+            11750,
+            11752,
+            11761,
+            11764,
+            11766,
+            11768,
+            11772,
+            11773,
+            11778,
+            11780,
+            11788,
+            11792,
+            11793,
+            11796,
+            11799
           ],
           "load": [
-            11663,
-            11683,
-            11698,
-            11715,
-            11718,
-            11725,
-            11726
+            11727,
+            11747,
+            11762,
+            11779,
+            11782,
+            11789,
+            11790
           ]
         },
         "emit_str_to_double": {
           "load": [
-            11758
+            11822
           ],
           "call": [
-            11761
+            11825
           ]
         },
         "emit_list_eq": {
           "call": [
-            11779,
-            11794,
-            11795,
-            11796,
-            11798,
-            11816,
-            11819,
-            11834,
-            11838
+            11843,
+            11858,
+            11859,
+            11860,
+            11862,
+            11880,
+            11883,
+            11898,
+            11902
           ],
           "load": [
-            11805,
-            11809
+            11869,
+            11873
           ],
           "barrier": [
-            11827,
-            11831
+            11891,
+            11895
           ]
         },
         "emit_list_filter": {
           "load": [
-            11881
+            11945
           ]
         },
         "emit_list_from": {
           "store": [
-            11917,
-            11930,
-            11944
+            11981,
+            11994,
+            12008
           ],
           "root": [
-            11918,
-            11932,
-            11935,
-            11939
+            11982,
+            11996,
+            11999,
+            12003
           ],
           "safepoint": [
-            11925
+            11989
           ],
           "load": [
-            11926,
-            11942,
-            11948
+            11990,
+            12006,
+            12012
           ],
           "call": [
-            11927,
-            11945
+            11991,
+            12009
           ],
           "barrier": [
-            11943
+            12007
           ]
         },
         "static_type_under": {
           "static-data": [
-            11997,
-            12253,
-            12427,
-            12865,
-            12951
+            12061,
+            12317,
+            12491,
+            12929,
+            13015
           ]
         },
         "emit_generic_function_call": {
           "root": [
-            13032,
-            13100,
-            13123,
-            13149,
-            13386,
-            13390
+            13096,
+            13164,
+            13187,
+            13213,
+            13450,
+            13454
           ],
           "static-data": [
-            13047,
-            13068
+            13111,
+            13132
           ]
         },
         "emit_list_fold_in_steps": {
           "store": [
-            13440,
-            13443,
-            13480,
-            13482,
-            13501,
-            13507
+            13504,
+            13507,
+            13544,
+            13546,
+            13565,
+            13571
           ],
           "root": [
-            13441,
-            13445,
-            13484,
-            13488,
-            13491,
-            13503
+            13505,
+            13509,
+            13548,
+            13552,
+            13555,
+            13567
           ],
           "load": [
-            13477,
-            13481,
-            13505,
-            13510
+            13541,
+            13545,
+            13569,
+            13574
           ],
           "call": [
-            13478,
-            13508
+            13542,
+            13572
           ],
           "barrier": [
-            13506
+            13570
           ]
         },
         "returned_lambda_binding": {
           "store": [
-            13788,
-            13832
+            13852,
+            13896
           ],
           "static-data": [
-            13791,
-            13835
+            13855,
+            13899
           ]
         },
         "intern_lambda_capturing": {
           "static-data": [
-            13886
+            13950
           ]
         },
         "dict_value_of": {
           "static-data": [
-            13918
+            13982
           ]
         },
         "emit_inline_lambda_call": {
           "store": [
-            14462
+            14526
           ],
           "root": [
-            14486,
-            14492,
-            14497
+            14550,
+            14556,
+            14561
           ]
         },
         "function_call": {
           "root": [
-            14791,
-            14799,
-            14803,
-            14805,
-            14809
+            14855,
+            14863,
+            14867,
+            14869,
+            14873
           ]
         },
         "emit_function": {
           "root": [
-            14879,
-            14891,
-            14892,
-            14941,
-            14984
+            14943,
+            14955,
+            14956,
+            15005,
+            15048
           ],
           "safepoint": [
-            14921
+            14985
           ]
         },
         "println_call": {
           "call": [
-            15065,
-            15067,
-            15092,
-            15102,
-            15104,
-            15120,
-            15127
+            15129,
+            15131,
+            15156,
+            15166,
+            15168,
+            15184,
+            15191
           ]
         },
         "with_deferred_cells": {
           "call": [
-            15218,
-            15227
+            15282,
+            15291
           ],
           "store": [
-            15223
+            15287
           ]
         },
         "statement_inner": {
           "root": [
-            15237,
-            15243
+            15301,
+            15307
           ],
           "static-data": [
-            15319
+            15383
           ],
           "store": [
-            15427,
-            15430,
-            15493,
-            15499
+            15491,
+            15494,
+            15557,
+            15563
           ],
           "load": [
-            15487
+            15551
           ],
           "atomic-memory": [
-            15493
+            15557
           ],
           "safepoint": [
-            15512
+            15576
           ],
           "call": [
-            15517,
-            15540
+            15581,
+            15604
           ]
         },
         "prepare_legacy_gc": {
           "allocation": [
-            15839
+            15903
           ],
           "barrier": [
-            15841,
-            15849
+            15905,
+            15913
           ],
           "load": [
-            15841
+            15905
           ],
           "root": [
-            15842,
-            15843
+            15906,
+            15907
           ]
         },
         "emit_program_knowing": {
           "root": [
-            16088,
-            16189,
-            16206,
-            16302
+            16152,
+            16253,
+            16270,
+            16366
           ]
         },
         "gc_clock_test_image": {
           "call": [
-            16350,
-            16353,
-            16359,
-            16361
+            16414,
+            16417,
+            16423,
+            16425
           ]
         },
         "gc_load_fast_test_code": {
           "barrier": [
-            16449
+            16513
           ]
         },
         "gc_atomic_arm_acquire_release_and_fence_encodings": {
           "atomic-memory": [
-            16525,
-            16526,
-            16527
+            16589,
+            16590,
+            16591
           ],
           "load": [
-            16525
+            16589
           ],
           "store": [
-            16526
+            16590
           ]
         },
         "gc_atomic_arm_strong_cas_exclusive_retry_and_mismatch": {
           "atomic-memory": [
-            16535
+            16599
           ],
           "load": [
-            16535
+            16599
           ],
           "store": [
-            16535
+            16599
           ]
         },
         "gc_atomic_u32_arm_encodings_preserve_width": {
           "atomic-memory": [
-            16557,
-            16558,
-            16559
+            16621,
+            16622,
+            16623
           ],
           "load": [
-            16557,
-            16559
+            16621,
+            16623
           ],
           "store": [
-            16558,
-            16559
+            16622,
+            16623
           ]
         },
         "encodes_reference_instructions": {
           "blocking-boundary": [
-            16584
+            16648
           ],
           "store": [
-            16595
+            16659
           ],
           "load": [
-            16596
+            16660
           ]
         },
         "encodes_gc_port_instructions": {
           "load": [
-            16645,
-            16646,
-            16648
+            16709,
+            16710,
+            16712
           ],
           "store": [
-            16647
+            16711
           ]
         },
         "encodes_unsigned_conditional_branches": {
           "call": [
-            16669,
-            16670
+            16733,
+            16734
           ]
         },
         "portable_gc_routines_emit_valid_aarch64": {
           "static-data": [
-            16686,
-            16687,
-            16693,
-            16702,
-            16709,
-            16710,
-            16715,
-            16716,
-            16727,
-            16728,
-            16729
+            16750,
+            16751,
+            16757,
+            16766,
+            16773,
+            16774,
+            16779,
+            16780,
+            16791,
+            16792,
+            16793
           ],
           "root": [
-            16694,
-            16716,
-            16722
+            16758,
+            16780,
+            16786
           ],
           "barrier": [
-            16734
+            16798
           ],
           "blocking-boundary": [
-            16748
+            16812
           ]
         },
         "branches_resolve_forward_and_backward": {
           "call": [
-            16759,
-            16760
+            16823,
+            16824
           ]
         }
       }
     },
     "crates/klassic-native/src/generator_arrays.rs": {
-      "sha256": "856b1a3abe7690d365ebe4ca37212ff0d0ee01a0937b08cb07d0dab4a070d16a",
+      "sha256": "da6df46f78b099c9c31b63865ea4effca760a17c6d08d30bd18ceb2f850224df",
       "site_count": 115,
       "functions": {
         "array_of": {
           "static-data": [
-            62
+            92
           ]
         },
         "emit_array_list": {
           "store": [
-            88,
-            90,
-            92
+            117,
+            119,
+            121
           ],
           "load": [
-            89
+            118
           ]
         },
-        "emit_array_element": {
+        "emit_array_access": {
           "load": [
-            180,
-            184
+            211,
+            215
           ],
           "call": [
-            182,
-            186
+            213,
+            217
           ],
           "barrier": [
-            183
+            214
           ]
         },
         "emit_array_range_error": {
           "store": [
-            198,
-            199
+            227,
+            228
           ]
         },
         "array_operation": {
           "store": [
-            225,
-            232,
             254,
-            256,
-            360,
-            361,
-            399
-          ],
-          "call": [
-            228,
-            352,
-            355,
-            357,
-            379,
-            413,
+            261,
+            285,
+            287,
+            391,
+            392,
             436
           ],
+          "call": [
+            257,
+            383,
+            386,
+            388,
+            410,
+            450,
+            473
+          ],
           "root": [
-            251,
-            255,
-            347
+            282,
+            286,
+            378
           ],
           "load": [
-            258,
-            277,
-            284,
-            297,
-            327,
-            350,
-            353,
-            378,
-            410,
-            414,
-            432,
-            434
+            289,
+            308,
+            315,
+            328,
+            358,
+            381,
+            384,
+            409,
+            447,
+            451,
+            469,
+            471
           ],
           "barrier": [
-            351,
-            411,
-            433
+            382,
+            448,
+            470
           ]
         },
         "emit_append": {
           "store": [
-            465
+            498
           ]
         },
         "emit_load_element": {
-          "load": [
-            508,
-            510
-          ],
           "barrier": [
-            512
+            543
+          ],
+          "load": [
+            546
           ]
         },
         "emit_store_element": {
           "store": [
-            522,
-            524
+            565
           ]
         },
         "emit_empty_array": {
           "allocation": [
-            532
+            580
           ],
           "store": [
-            534,
-            535
+            582,
+            583
           ]
         },
         "emit_array_storage": {
           "load": [
-            540,
-            546
+            588,
+            594
           ],
           "allocation": [
-            545
+            593
           ],
           "store": [
-            547
+            595
           ]
         },
         "new_array": {
           "store": [
-            556,
-            558,
-            563,
-            570,
-            596
+            604,
+            606,
+            611,
+            618,
+            638,
+            651
           ],
           "root": [
-            560,
-            564
+            608,
+            612
           ],
           "load": [
-            567,
-            571,
-            572,
-            573,
-            593,
-            595
+            615,
+            619,
+            620,
+            621,
+            648,
+            650
           ],
           "call": [
-            568,
-            589
+            616,
+            644
           ]
         },
         "grow_array": {
           "load": [
-            610,
-            618,
-            623,
-            624,
-            629
+            663,
+            671,
+            676,
+            677,
+            682
           ],
           "store": [
-            613,
-            615
+            666,
+            668
           ],
           "barrier": [
-            619
+            672
           ],
           "call": [
-            621
+            674
           ]
         },
         "emit_copy_elements": {
           "call": [
-            642,
-            645,
-            663
+            695,
+            698,
+            717
           ],
           "load": [
-            647
+            700
+          ],
+          "barrier": [
+            710
           ]
         },
         "emit_array_loop": {
           "store": [
-            678,
-            681,
-            683,
-            685,
-            690,
-            700,
-            715,
-            717
+            732,
+            735,
+            737,
+            739,
+            744,
+            754,
+            768,
+            770
           ],
           "root": [
-            679,
-            684
+            733,
+            738
           ],
           "load": [
-            680,
-            692,
-            693,
-            696,
-            702,
-            703,
-            707,
-            708,
-            711
+            734,
+            746,
+            747,
+            750,
+            756,
+            757,
+            761,
+            762,
+            765
           ],
           "call": [
-            688,
-            695,
-            699,
-            710,
-            719
+            742,
+            749,
+            753,
+            764,
+            772
           ],
           "barrier": [
-            694
+            748
           ],
           "safepoint": [
-            706
+            760
           ]
         },
         "indexed": {
           "blocking-boundary": [
-            747,
-            749,
-            752
+            800,
+            802,
+            805
           ],
           "call": [
-            754
+            807
           ]
         }
       }
@@ -27074,19 +27057,19 @@
       }
     },
     "crates/klassic-native/src/generator_debug.rs": {
-      "sha256": "a0ce3e4cdb8a66023e2682ce8cf00d3a868ac78581d8b2e1cb98ada33dd6ab71",
+      "sha256": "39e26a430c56182468d52de1f3b73b159d9954c5d7d8b4b85952791c4e551027",
       "site_count": 4,
       "functions": {
         "emit_store_homes": {
           "store": [
-            327,
-            330
+            330,
+            333
           ]
         },
         "with_stored_homes": {
           "blocking-boundary": [
-            339,
-            344
+            342,
+            347
           ]
         }
       }
@@ -27471,115 +27454,100 @@
       }
     },
     "crates/klassic-native/src/generator_inline.rs": {
-      "sha256": "3f3c00b7ca81fc478d10a02e313c763ce2664f97947c42f36c3a1af59222deca",
+      "sha256": "c2e2370ef55c944bf053dd7167654d6e11b45a0793faa9ee108da80f5c2e6eb2",
       "site_count": 0,
       "functions": {}
     },
     "crates/klassic-native/src/generator_loops.rs": {
-      "sha256": "3d5759dc1956d094c2011f44eb6cb4455d7546700619d975e9427f5bb64794e7",
-      "site_count": 37,
+      "sha256": "45d789dae691dd0895063fad5517dbceaae72274ee04887f1c47a8ec481e6c2b",
+      "site_count": 32,
       "functions": {
         "computing_loop_in_scope": {
           "root": [
-            333
+            335
           ],
           "load": [
-            393,
             395,
-            434
+            397,
+            436
           ],
           "call": [
-            424
+            426
           ]
         },
         "emit_leave_homes": {
           "store": [
-            458,
-            461
+            460,
+            463
           ]
         },
         "emit_find_storage": {
           "load": [
-            472,
-            476,
-            477
-          ],
-          "call": [
             474,
+            478,
             479
           ],
+          "call": [
+            476,
+            481
+          ],
           "barrier": [
-            475
+            477
           ],
           "store": [
-            483,
-            484
+            485,
+            486
           ]
         },
         "slot_register": {
           "load": [
-            492
+            494
           ]
         },
         "loop_index": {
           "load": [
-            516
+            518
           ]
         },
         "emit_access": {
           "load": [
-            543,
-            546
+            545,
+            548
           ],
           "barrier": [
-            545
-          ]
-        },
-        "loop_array_get": {
-          "load": [
-            581,
-            583
-          ],
-          "barrier": [
-            587
-          ]
-        },
-        "loop_array_set": {
-          "store": [
-            651,
-            653
+            547
           ]
         },
         "binary_of_words": {
           "raw-instruction": [
-            984,
-            986
+            974,
+            976
           ]
         },
         "word_operand": {
           "raw-instruction": [
-            1044
+            1034
           ],
           "load": [
-            1053
+            1043
           ]
         },
         "computing_list_loop": {
           "store": [
-            1244,
-            1251,
-            1255
+            1234,
+            1241,
+            1245
           ],
           "load": [
-            1248,
-            1253
+            1238,
+            1243
           ],
           "call": [
-            1249,
-            1256
+            1239,
+            1246
           ],
           "barrier": [
-            1254
+            1244
           ]
         }
       }
@@ -27620,7 +27588,7 @@
       }
     },
     "crates/klassic-native/src/generator_profile.rs": {
-      "sha256": "2a367d55af4d60ddf77e15abb8e89b71e633498db744ad117663c65189555ee5",
+      "sha256": "01324b58a4276d073100f33da20296c59c256fde2c71b7030ef44ff9aa38c9d1",
       "site_count": 59,
       "functions": {
         "emit_look": {
@@ -27656,7 +27624,7 @@
         "emit_profile_routine": {
           "root": [
             186,
-            308
+            310
           ],
           "store": [
             196,
@@ -27665,11 +27633,11 @@
             225,
             228,
             233,
-            242,
-            244,
-            283,
-            292,
-            296
+            243,
+            245,
+            285,
+            294,
+            298
           ],
           "load": [
             198,
@@ -27683,14 +27651,14 @@
             234,
             239,
             241,
-            251,
-            259,
-            273,
-            280,
-            281,
+            252,
+            261,
+            275,
             282,
-            291,
-            294
+            283,
+            284,
+            293,
+            296
           ],
           "call": [
             202,
@@ -27698,26 +27666,26 @@
             207,
             221,
             235,
-            246,
-            256,
-            262,
-            263,
+            247,
+            257,
+            264,
             265,
-            268,
-            272,
-            275
+            267,
+            270,
+            274,
+            277
           ],
           "static-data": [
-            250
+            251
           ]
         },
         "emit_profile_clock": {
           "call": [
-            335,
-            341
+            337,
+            343
           ],
           "store": [
-            348
+            350
           ]
         }
       }
@@ -28743,7 +28711,7 @@
       }
     },
     "crates/klassic-native/src/machine.rs": {
-      "sha256": "832d261751e0e97ba4ee7b79a77a2acde8b4cc2aebf2e1a258b78af5a5e046ae",
+      "sha256": "59db2e31b6580c9dd1ce25625c9a85aa1cffa7d3b722313e04da41db6f20a7bd",
       "site_count": 29,
       "functions": {
         "<module>": {
@@ -28753,86 +28721,86 @@
         },
         "leave_unless": {
           "call": [
-            490,
-            491
+            506,
+            507
           ]
         },
         "push_frame_record": {
           "root": [
-            632
+            646
           ]
         },
         "pop_frame_record": {
           "root": [
-            636
+            650
           ]
         },
         "os_set_signal": {
           "store": [
-            699,
-            702
+            713,
+            716
           ]
         },
         "unix_net_call": {
           "load": [
-            788
+            802
           ]
         },
         "linux_park": {
           "store": [
-            838,
-            839
+            852,
+            853
           ],
           "call": [
-            843
+            857
           ]
         },
         "read_root_cell": {
           "root": [
-            953
+            967
           ]
         },
         "take_root_value": {
           "root": [
-            955
+            969
           ]
         },
         "emit_int_digits": {
           "store": [
-            1019,
-            1036,
-            1042
+            1033,
+            1050,
+            1056
           ],
           "call": [
-            1025,
-            1038,
-            1040
+            1039,
+            1052,
+            1054
           ]
         },
         "is_ascii_whitespace_into": {
           "call": [
-            1065,
-            1068
+            1079,
+            1082
           ]
         },
         "bytes_equal": {
           "call": [
-            1094,
-            1098,
-            1100,
-            1103
+            1108,
+            1112,
+            1114,
+            1117
           ],
           "load": [
-            1095,
-            1096
+            1109,
+            1110
           ]
         },
         "emit_write_rodata": {
           "static-data": [
-            1111
+            1125
           ],
           "load": [
-            1113
+            1127
           ]
         }
       }
@@ -30941,8 +30909,8 @@
       }
     },
     "crates/klassic-native/src/x64_machine.rs": {
-      "sha256": "5e74436bb23d2ac74b00e29ea337e9941530011e85639d6f6919bb3311b4f6db",
-      "site_count": 131,
+      "sha256": "0dd7f6b56516b1fe838963ce169c634508009d82c944a3bfea798cd4a94ee357",
+      "site_count": 129,
       "functions": {
         "<module>": {
           "root": [
@@ -30965,146 +30933,146 @@
         },
         "indexed": {
           "raw-instruction": [
-            195,
-            196,
             197,
             198,
-            199
-          ]
-        },
-        "indexed_word": {
-          "raw-instruction": [
-            206
+            199,
+            200,
+            201
           ]
         },
         "constant": {
           "raw-instruction": [
-            236,
-            238,
-            241,
-            242
+            225,
+            227,
+            230,
+            231
           ]
         },
         "sse": {
           "raw-instruction": [
-            293,
-            295,
-            297
+            282,
+            284,
+            286
           ]
         },
         "move_double": {
           "raw-instruction": [
-            306,
-            308
+            295,
+            297
           ]
         },
         "sign_op": {
           "raw-instruction": [
-            329
+            318
           ]
         },
         "round_double": {
           "raw-instruction": [
-            337,
-            339,
-            341,
-            343
+            326,
+            328,
+            330,
+            332
           ]
         },
         "set_byte": {
           "raw-instruction": [
-            390,
-            392
+            379,
+            381
           ]
         },
         "windows_routine": {
           "safepoint": [
-            478
+            467
           ]
         },
         "system_call": {
           "blocking-boundary": [
-            512
+            501
           ]
         },
         "emit_keeping_call": {
           "call": [
-            543
+            532
           ]
         },
         "windows_net_call": {
           "call": [
-            606
+            595
           ]
         },
         "windows_words": {
           "load": [
-            619,
-            620,
-            626,
-            629,
-            639,
-            640
+            608,
+            609,
+            615,
+            618,
+            628,
+            629
           ],
           "call": [
-            643,
-            649
+            632,
+            638
           ]
         },
         "windows_random": {
           "load": [
-            664,
-            665
+            653,
+            654
           ]
         },
         "windows_memory": {
           "load": [
-            692,
-            698
+            681,
+            687
           ],
           "call": [
-            710
+            699
           ]
         },
         "branch": {
           "call": [
-            775
+            764
           ]
         },
         "jump_placeholder": {
           "raw-instruction": [
-            808
+            797
           ]
         },
         "smulh_reg": {
           "raw-instruction": [
-            884
+            873
           ]
         },
         "cmp_reg_sign_of": {
           "raw-instruction": [
-            934
+            923
           ]
         },
         "cset": {
           "raw-instruction": [
-            954
+            943
           ]
         },
         "frinta_d": {
           "raw-instruction": [
-            1024,
-            1025
+            1013,
+            1014
           ]
         },
         "ldr_imm": {
           "load": [
-            1048
+            1037
           ]
         },
         "str_imm": {
           "store": [
-            1051
+            1040
+          ]
+        },
+        "store_item": {
+          "raw-instruction": [
+            1058
           ]
         },
         "ldr_post_increment": {
@@ -31122,272 +31090,262 @@
             1074
           ]
         },
-        "ldrb_reg_offset": {
-          "load": [
-            1077
-          ]
-        },
-        "strb_reg_offset": {
-          "store": [
-            1080
-          ]
-        },
         "ldrb_post_increment": {
           "load": [
-            1083
+            1088
           ]
         },
         "strb_post_increment": {
           "raw-instruction": [
-            1088,
-            1089,
-            1090
+            1093,
+            1094,
+            1095
           ]
         },
         "store_byte_pre_decrement": {
           "store": [
-            1095
+            1100
           ]
         },
         "sub_sp_imm": {
           "store": [
-            1141
+            1146
           ]
         },
         "push_frame_record": {
           "root": [
-            1164
+            1169
           ]
         },
         "mark_function": {
           "raw-instruction": [
-            1173
+            1178
           ]
         },
         "pop_frame_record": {
           "root": [
-            1176
+            1181
           ]
         },
         "load_local": {
           "load": [
-            1187
+            1192
           ]
         },
         "store_local": {
           "store": [
-            1190
+            1195
           ]
         },
         "push_flags": {
           "raw-instruction": [
-            1194
+            1199
           ]
         },
         "pop_flags": {
           "raw-instruction": [
-            1197
+            1202
           ]
         },
         "rodata_address": {
           "static-data": [
-            1206
+            1211
           ]
         },
         "reserve_cells": {
           "static-data": [
-            1211
+            1216
           ]
         },
         "os_trap": {
           "call": [
-            1221
+            1226
           ],
           "store": [
-            1224
+            1229
           ]
         },
         "os_start_program": {
           "call": [
-            1259
+            1264
           ]
         },
         "os_catch_stop": {
           "call": [
-            1294,
-            1314
+            1299,
+            1319
           ],
           "store": [
-            1315,
-            1318,
-            1320
+            1320,
+            1323,
+            1325
           ]
         },
         "stop_callback_waits": {
           "load": [
-            1337
+            1342
           ],
           "call": [
-            1340
+            1345
           ]
         },
         "return_from_signal": {
           "blocking-boundary": [
-            1351
+            1356
           ]
         },
         "os_pipe": {
           "call": [
-            1357
+            1362
           ],
           "load": [
-            1375,
-            1376
+            1380,
+            1381
           ]
         },
         "os_compare_stat_kind": {
           "load": [
-            1423,
-            1434
+            1428,
+            1439
           ]
         },
         "os_wall_clock_millis": {
           "call": [
-            1441
+            1446
           ],
           "load": [
-            1449,
-            1450
+            1454,
+            1455
           ]
         },
         "os_zone_offset": {
           "call": [
-            1461
+            1466
           ]
         },
         "native_call": {
           "call": [
-            1475,
-            1493,
-            1509
+            1480,
+            1498,
+            1514
           ],
           "store": [
-            1500
+            1505
           ]
         },
         "capture_entry_arguments": {
           "call": [
-            1534
+            1539
           ]
         },
         "foreign_call": {
           "load": [
-            1586,
-            1588,
-            1609
+            1591,
+            1593,
+            1614
           ],
           "store": [
-            1595,
-            1627
+            1600,
+            1632
           ],
           "call": [
-            1610
+            1615
           ]
         },
         "enter_from_library": {
           "load": [
-            1646
+            1651
           ]
         },
         "argument_count": {
           "load": [
-            1668
+            1673
           ]
         },
         "arguments": {
           "load": [
-            1675
+            1680
           ]
         },
         "environment": {
           "load": [
-            1682
+            1687
           ]
         },
         "prepare_collector": {
           "allocation": [
-            1747
+            1752
           ]
         },
         "spawn_thread": {
           "static-data": [
-            1783
+            1788
           ],
           "call": [
-            1789
+            1794
           ]
         },
         "begin_thread": {
           "load": [
-            1805
+            1810
           ],
           "store": [
-            1805
+            1810
           ],
           "call": [
-            1806
+            1811
           ]
         },
         "check_stack": {
           "load": [
-            1826,
-            1830,
-            1834
+            1831,
+            1835,
+            1839
           ]
         },
         "mutator_field_address": {
           "load": [
-            1845,
-            1857
+            1850,
+            1862
           ]
         },
         "read_root_cell": {
           "root": [
-            1860
+            1865
           ],
           "load": [
-            1864
+            1869
           ],
           "raw-instruction": [
-            1865,
-            1867
+            1870,
+            1872
           ]
         },
         "take_root_value": {
           "root": [
-            1870
+            1875
           ],
           "load": [
-            1871
+            1876
           ]
         },
         "emit_heap_field_load": {
           "load": [
-            1874,
-            1877
+            1879,
+            1882
           ]
         },
         "emit_heap_field_store": {
           "store": [
-            1887
+            1892
           ]
         },
         "emit_collector": {
           "call": [
-            1908
+            1913
           ],
           "store": [
-            1911
+            1916
           ]
         }
       }

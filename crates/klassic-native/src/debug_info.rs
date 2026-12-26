@@ -47,6 +47,19 @@ pub(crate) struct Variable {
     pub(crate) registers: Vec<(usize, usize, u8)>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum NumberKind {
+    Signed,
+    Unsigned,
+    Float,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Number {
+    pub(crate) kind: NumberKind,
+    pub(crate) bytes: u8,
+}
+
 /// A type of variables. All values take eight bytes. What is not one of the
 /// first three is a reference: the address of an object.
 #[derive(Clone, Debug)]
@@ -54,6 +67,8 @@ pub(crate) enum Type {
     Whole,
     Double,
     Boolean,
+    /// A number in an array, which can take less than a word.
+    Packed(String, Number),
     /// A reference to an object that holds one of the three.
     Boxed {
         name: String,
@@ -369,6 +384,7 @@ impl Units {
 
     fn types(&mut self, types: &[Type]) -> Vec<TypePlaces> {
         const SIGNED: u8 = 5;
+        const UNSIGNED: u8 = 7;
         const FLOAT: u8 = 4;
         const BOOLEAN: u8 = 2;
         let mut places = vec![TypePlaces::default(); types.len()];
@@ -378,6 +394,14 @@ impl Units {
                 Type::Double => self.base("Double", 8, FLOAT),
                 // All but the lowest byte is zero.
                 Type::Boolean => self.base("Boolean", 1, BOOLEAN),
+                Type::Packed(name, number) => {
+                    let encoding = match number.kind {
+                        NumberKind::Signed => SIGNED,
+                        NumberKind::Unsigned => UNSIGNED,
+                        NumberKind::Float => FLOAT,
+                    };
+                    self.base(name, number.bytes, encoding)
+                }
                 _ => continue,
             };
             let referred = self.pointer(itself);
@@ -387,7 +411,7 @@ impl Units {
         let mut open = Vec::new();
         for (at, ty) in types.iter().enumerate() {
             let place = match ty {
-                Type::Whole | Type::Double | Type::Boolean => continue,
+                Type::Whole | Type::Double | Type::Boolean | Type::Packed(..) => continue,
                 Type::Boxed { name, of } => {
                     let referred = places[*of].referred;
                     self.named(name, referred)
