@@ -6541,11 +6541,9 @@ impl TypeChecker {
             other => Err(type_error(
                 span,
                 match stdlib_module_defining(field) {
-                    // The evaluator loads every stdlib module, so a
-                    // program that runs can still fail to compile with
-                    // the same source: the native path only sees the
-                    // modules it was told to import. Saying where the
-                    // name lives covers that and the plain typo.
+                    // A program only sees the modules it imports. Saying
+                    // where the name lives covers a forgotten import and
+                    // the plain typo.
                     Some((module, true)) => format!(
                         "no method or field `{}` on {} -- `{module}` defines a function \
                          `{}`, not a method; call it as `{}(value, ...)` after \
@@ -9317,7 +9315,6 @@ fn type_error(span: Span, message: impl Into<String>) -> Diagnostic {
         message: message.into(),
         incomplete_input: false,
         source: None,
-        call_name: None,
         further: Vec::new(),
     }
 }

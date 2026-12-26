@@ -1,15 +1,9 @@
 // A short tour of the v0.2 stdlib modules and extension-method
 // syntax. Run with: `klassic examples/stdlib-v0.2-demo.kl`
-//
-// Note: this script uses the new module-qualified imports and
-// extension methods, which are evaluator-only today. Native build
-// (`klassic build`) emits a "not yet supported" diagnostic.
 
 import std.list.{range, sum, filter}
 // The methods this demo calls on String and Map come from these modules'
-// extensions. The evaluator has every stdlib module loaded, so it resolves
-// them without being told; a compiled program only sees the modules it
-// imports, so the imports have to be written down for the demo to build.
+// extensions. A program only sees the modules it imports.
 import std.string
 import std.map
 import std.math.{mod}

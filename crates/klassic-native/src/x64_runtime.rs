@@ -1550,10 +1550,8 @@ impl X64Runtime {
 
     /// Wall-clock shim wrapping `GetSystemTimeAsFileTime`, converting
     /// its FILETIME (100ns ticks since 1601-01-01 UTC) output to the
-    /// same "milliseconds since the UNIX epoch" value both the
-    /// evaluator's `Time#nowMillis`
-    /// (`SystemTime::now().duration_since(UNIX_EPOCH)`) and the Linux
-    /// native path (`clock_gettime(CLOCK_REALTIME, ..)`) produce.
+    /// same "milliseconds since the UNIX epoch" value the Linux
+    /// path (`clock_gettime(CLOCK_REALTIME, ..)`) produces.
     /// `116_444_736_000_000_000` is the fixed, well-known number of
     /// 100ns ticks between 1601-01-01 and 1970-01-01 (the FILETIME /
     /// UNIX epoch offset). Output: rax = unix epoch millis

@@ -4949,8 +4949,8 @@ msgid "x86_64/arm64 codegen and the ELF64, Mach-O arm64, and PE64 writers."
 msgstr "Génération de code x86_64/arm64 et écriture d'ELF64, Mach-O arm64 et PE64."
 
 #: reference/architecture.md
-msgid "Shared runtime crate scaffold (work in progress)."
-msgstr "Ébauche du crate de runtime partagé (en cours)."
+msgid "The sources of the standard library, embedded in the compiler."
+msgstr "Les sources de la bibliothèque standard, intégrées au compilateur."
 
 #: reference/architecture.md
 msgid "Standalone Rust macro PEG implementation."

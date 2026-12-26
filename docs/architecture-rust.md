@@ -20,8 +20,8 @@ documents, starting at [gc/README.md](gc/README.md).
    executable for `klassic file.kl`, `-e` and the REPL (`src/main.rs`), and what
    earlier runs built (`src/cache.rs`).
 
-There is no interpreter. `klassic-runtime` holds the standard library's sources
-and the builtin manifest; `klassic-macro-peg` is a separate library.
+There is no interpreter. `klassic-runtime` holds the standard library's sources;
+`klassic-macro-peg` is a separate library.
 
 ## From a checked program to an executable
 

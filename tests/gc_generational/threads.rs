@@ -16,7 +16,7 @@ const MODES: [&[&str]; 3] = [
 ];
 
 /// The evaluator's output, which every generational mode must reproduce.
-fn matches_evaluator(tag: &str, source: &str) -> String {
+fn matches_direct_run(tag: &str, source: &str) -> String {
     let expected = evaluate(tag, source);
     for flags in MODES {
         let run = build_and_run(tag, flags, source);
@@ -25,7 +25,7 @@ fn matches_evaluator(tag: &str, source: &str) -> String {
         assert_eq!(
             String::from_utf8_lossy(&run.stdout),
             expected,
-            "{flags:?} differs from the evaluator"
+            "{flags:?} differs from the direct run"
         );
     }
     expected
@@ -39,7 +39,7 @@ fn a_thread_runs_while_the_main_program_sleeps() {
                   })\n\
                   sleep(300)\n\
                   println(\"main\")\n";
-    assert_eq!(matches_evaluator("thr_runs", source), "thread\nmain\n");
+    assert_eq!(matches_direct_run("thr_runs", source), "thread\nmain\n");
 }
 
 #[test]
@@ -63,7 +63,7 @@ fn captured_mutable_variables_are_shared_both_ways() {
                   sleep(400)\n\
                   println(\"main end #{c} \" + label)\n";
     assert_eq!(
-        matches_evaluator("thr_shared", source),
+        matches_direct_run("thr_shared", source),
         "thread 11 m+t\nmain sees 11 m+t\nthread again 111 m+t+m\nmain end 111 m+t+m\n"
     );
 }
@@ -101,7 +101,7 @@ fn nested_threads_share_along_the_chain_of_spawners() {
                   sleep(1600)\n\
                   println(\"main end #{a} \" + s)\n";
     assert_eq!(
-        matches_evaluator("thr_nested", source),
+        matches_direct_run("thr_nested", source),
         "inner 103 1010 m+outer+inner\n\
          outer 103 1010 m+outer+inner\n\
          main 106 m+outer+inner\n\
@@ -134,7 +134,7 @@ fn a_thread_outlives_the_function_frame_that_started_it() {
                   sleep(1200)\n\
                   println(\"end\")\n";
     assert_eq!(
-        matches_evaluator("thr_frame", source),
+        matches_direct_run("thr_frame", source),
         "filler 45150\na! thread 51\nb! thread 51\nc! thread 51\nend\n"
     );
 }
@@ -150,7 +150,7 @@ def start(): Unit = {
 start()
 sleep(500)
 "#;
-    assert_eq!(matches_evaluator("thr_siblings", source), "42\n");
+    assert_eq!(matches_direct_run("thr_siblings", source), "42\n");
 }
 
 #[test]
@@ -167,7 +167,7 @@ thread(() => {
 while (!done) { () }
 println(Random#nextInt(10000))
 "#;
-    matches_evaluator("thr_random", source);
+    matches_direct_run("thr_random", source);
 }
 
 #[test]
@@ -183,7 +183,7 @@ start(3)
 sleep(1200)
 "#;
     assert_eq!(
-        matches_evaluator("thr_recursive_spawns", source),
+        matches_direct_run("thr_recursive_spawns", source),
         "31\n21\n11\n"
     );
 }
@@ -202,7 +202,7 @@ fn a_thread_started_in_a_block_keeps_the_block_variables() {
                   sleep(500)\n\
                   println(\"#{other} \" + name + \" #{total}\")\n";
     assert_eq!(
-        matches_evaluator("thr_block", source),
+        matches_direct_run("thr_block", source),
         "blk! 16\n99 other? 16\n"
     );
 }
@@ -259,8 +259,8 @@ fn allocating_threads(scale: u64) -> String {
 }
 
 #[test]
-fn allocating_threads_agree_with_the_evaluator() {
-    matches_evaluator("thr_alloc", &allocating_threads(2));
+fn allocating_threads_agree_with_the_direct_run() {
+    matches_direct_run("thr_alloc", &allocating_threads(2));
 }
 
 #[test]
@@ -560,7 +560,7 @@ fn static_storage_is_private_to_each_thread() {
                   sleep(1500)\n\
                   println(\"done\")\n";
     assert_eq!(
-        matches_evaluator("thr_static", source),
+        matches_direct_run("thr_static", source),
         "n=1 sq=1\n3\n[1, 3]\n[a, b, 1]\nn=12\n\
          n=2 sq=4\n6\n[2, 6]\n[a, b, 2]\nn=22\n\
          n=3 sq=9\n9\n[3, 9]\n[a, b, 3]\nn=32\n\
@@ -587,7 +587,7 @@ fn a_string_variable_of_the_main_program_stays_shared() {
                   println(\"main \" + label)\n\
                   sleep(1600)\n";
     assert_eq!(
-        matches_evaluator("thr_shared_string", source),
+        matches_direct_run("thr_shared_string", source),
         "thread m+t\n[1, 2]\nmain m+t+m\nthread again m+t+m\n"
     );
 
@@ -598,7 +598,7 @@ fn a_string_variable_of_the_main_program_stays_shared() {
                   sleep(1600)\n\
                   println(xs)\n";
     assert_eq!(
-        matches_evaluator("thr_shared_list", source),
+        matches_direct_run("thr_shared_list", source),
         "[3]\n[4, 3]\n"
     );
 
@@ -609,7 +609,7 @@ fn a_string_variable_of_the_main_program_stays_shared() {
                   sleep(1600)\n\
                   println(m)\n";
     assert_eq!(
-        matches_evaluator("thr_shared_map", source),
+        matches_direct_run("thr_shared_map", source),
         "%[b: 2]\n%[b: 2, c: 3]\n"
     );
 
@@ -620,7 +620,7 @@ fn a_string_variable_of_the_main_program_stays_shared() {
                   m = #P(2)\n\
                   sleep(1600)\n\
                   println(m.x)\n";
-    assert_eq!(matches_evaluator("thr_shared_record", source), "2\n3\n");
+    assert_eq!(matches_direct_run("thr_shared_record", source), "2\n3\n");
 }
 
 #[test]
@@ -640,7 +640,7 @@ fn a_thread_reaches_loop_locals_through_a_callable() {
         }
         sleep(400)
     ";
-    assert_eq!(matches_evaluator("thr_indirect_capture", source), "0\n1\n");
+    assert_eq!(matches_direct_run("thr_indirect_capture", source), "0\n1\n");
 }
 
 #[test]
@@ -658,7 +658,7 @@ fn guarded_foreach_drops_the_parent_roots_after_native_spawn() {
         while (result == 0) { sleep(1) }
         println(result + value(later))
     ";
-    assert_eq!(matches_evaluator("thr_foreach_guarded", source), "17\n");
+    assert_eq!(matches_direct_run("thr_foreach_guarded", source), "17\n");
 }
 
 #[test]
@@ -682,7 +682,7 @@ fn nested_threads_inherit_private_literal_roots() {
         while (!done) { sleep(1) }
     ";
     assert_eq!(
-        matches_evaluator("thr_inherit_literals", source),
+        matches_direct_run("thr_inherit_literals", source),
         "[1, 3]\n826\n"
     );
 }
@@ -747,7 +747,7 @@ fn literal_cells_of_parked_threads_follow_their_referents() {
         assert_eq!(
             String::from_utf8_lossy(&run.stdout),
             expected,
-            "{flags:?} differs from the evaluator"
+            "{flags:?} differs from the direct run"
         );
         if rounds > 1000 {
             let stats = gc_stats(&stderr);

@@ -9,12 +9,24 @@ def build(depth: Int, seed: Int): Tree =
   if (depth <= 0) Leaf(seed, seed, seed, seed, seed, seed, seed, seed, seed, seed, seed, seed)
   else Branch(build(depth - 1, seed + 1), build(depth - 1, seed + 2))
 
+// Computes without allocating, so that the collector's worker keeps up.
+def compute(turns: Int): Int = {
+  mutable i = 0
+  mutable sum = 0
+  while (i < turns) {
+    sum = (sum * 31 + i) % 1000003
+    i += 1
+  }
+  sum
+}
+
 def churn(input: String, count: Int): Int = {
   mutable i = 0
   mutable bytes = 0
   while (i < count) {
     val chunk = input + input
     bytes += length(chunk)
+    if (compute(6000) < 0) bytes = 0
     i += 1
   }
   bytes

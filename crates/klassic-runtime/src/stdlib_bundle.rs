@@ -1,5 +1,7 @@
-//! The sources of the standard library, which every `klassic` carries. The
-//! compiler takes the modules that a program imports from here.
+//! Embedded sources for the stdlib module namespace.
+//!
+//! `klassic-native` puts the modules a program imports into the program
+//! before it is checked.
 
 /// One embedded stdlib module.
 pub struct EmbeddedModule {

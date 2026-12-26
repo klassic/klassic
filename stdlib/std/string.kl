@@ -186,10 +186,7 @@ def parseLong(s: String): Long = String#parseLong(s)
 
 def parseDouble(s: String): Double = String#parseDouble(s)
 
-// Written over `isInt` / `parseInt` rather than delegating to
-// `String#parseIntOr`, which no native backend implements. The two it is
-// built from are on every target, and the meaning is the evaluator's: the
-// parsed value when the text is a number, the fallback when it is not.
+// The parsed value when the text is a number, the fallback when it is not.
 def parseIntOr(s: String, d: Int): Int = if(String#isInt(s)) String#parseInt(trim(s)) else d
 
 def parseLongOr(s: String, d: Long): Long = if(String#isLong(s)) String#parseLong(trim(s)) else d

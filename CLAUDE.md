@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project Overview
 
 Klassic is a statically typed object-functional programming language implemented
-as a Rust 2024 Cargo workspace (crate version 0.11.1). The `klassic` executable is
+as a Rust 2024 Cargo workspace (crate version 0.12.0). The `klassic` executable is
 a native compiler that writes executables **byte by
 byte** — ELF64 on Linux x86_64 and arm64, ad-hoc-signed Mach-O on Apple Silicon, PE64 on
 Windows x86_64 — with no `cc`/`as`/`ld`/`codesign`/`link.exe` in the loop. The
@@ -106,7 +106,7 @@ interpreter to fall back to. Tests pin expected output directly.
 - `crates/klassic-types` — static checking; `checked.rs`, a program with what its
   check found out, so that later passes need not check it again
 - `crates/klassic-native` — all native code generation (see below)
-- `crates/klassic-runtime` — shared runtime crate scaffold
+- `crates/klassic-runtime` — the sources of the standard library, embedded
 - `crates/klassic-macro-peg` — standalone macro PEG parser/evaluator
 
 ### Native code generation (`crates/klassic-native/src/`)
