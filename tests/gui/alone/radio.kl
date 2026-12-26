@@ -1,0 +1,10 @@
+// Only radio buttons.
+import std.gui
+
+val win = window("Radio", 300, 200)
+val sizes = radioGroup(win, ["small" "large"], 0, (place) => println("size #{place}"))
+show(win)
+step(false)
+choose(sizes, 1)
+step(false)
+println(selected(sizes))

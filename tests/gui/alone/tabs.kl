@@ -1,0 +1,12 @@
+// Only tabs.
+import std.gui
+
+val win = window("Tabs", 300, 200)
+val pages = tabs(win, (place) => println("page #{place}"))
+label(page(pages, "First"), "1")
+label(page(pages, "Second"), "2")
+show(win)
+step(false)
+choose(pages, 1)
+step(false)
+println(selected(pages))

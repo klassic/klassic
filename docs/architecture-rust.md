@@ -45,6 +45,10 @@ takes the same path:
    function when something first needs its type. Then `reachable.rs` drops the
    functions and methods that nothing reaches, most of the standard library in
    a usual program, so the steps below see only what is used.
+   A `mutable` of a module that begins as `true` or `false` and that nothing
+   reached assigns is a constant there, and what only runs otherwise is dropped
+   too. `std.gui` has one such switch for each kind of widget (`guiMakesTree`),
+   set by the function that makes it (`guiATree`).
 5. `monomorphize.rs` makes a copy of each recursive generic function per
    concrete use and expresses the sized numeric types through `Int` and
    `Double`; `local_functions.rs` moves nested functions to the top level;

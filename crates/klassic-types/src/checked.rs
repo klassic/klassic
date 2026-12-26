@@ -4,8 +4,8 @@
 //! while it rewrites it. One check answers all of them as long as the program
 //! stays the same, and a large program takes long to check.
 
-use klassic_span::Diagnostic;
 use klassic_span::collections::HashSet;
+use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
 
 use super::isolated::UserTypesGuard;
@@ -16,6 +16,8 @@ use super::{ProgramUses, TypeChecker, VariableType, concrete_annotation, numeric
 pub struct CheckedProgram {
     expr: Expr,
     checker: TypeChecker,
+    /// What `leave_out` took from functions that stay.
+    removed: Vec<Expr>,
 }
 
 /// A program before and after `CheckedProgram::resolve_dispatch` changed it.
@@ -37,7 +39,11 @@ impl CheckedProgram {
         checker.push_scope();
         checker.install_builtins();
         match checker.infer_program(&expr) {
-            Ok(_) => Ok(Self { expr, checker }),
+            Ok(_) => Ok(Self {
+                expr,
+                checker,
+                removed: Vec::new(),
+            }),
             Err(error) => Err(Box::new((expr, error))),
         }
     }
@@ -61,10 +67,23 @@ impl CheckedProgram {
             .collect()
     }
 
-    /// Take the functions `names` out. `remove` must do so without moving an
-    /// expression outside of functions, and nothing left may use them.
-    pub fn leave_out(&mut self, names: &HashSet<String>, remove: impl FnOnce(&mut Expr)) {
-        remove(&mut self.expr);
+    /// Take the functions `names` out, and parts of others, which `remove`
+    /// answers. It must do so without moving an expression outside of functions,
+    /// and nothing left may use them.
+    pub fn leave_out(
+        &mut self,
+        names: &HashSet<String>,
+        remove: impl FnOnce(&mut Expr) -> Vec<Expr>,
+    ) {
+        let removed = remove(&mut self.expr);
+        let mut places: Vec<Span> = removed.iter().map(Expr::span).collect();
+        places.sort_unstable_by_key(|place| place.start);
+        let is_removed = |span: Span| {
+            let after = places.partition_point(|place| place.start <= span.start);
+            after > 0 && span.end <= places[after - 1].end
+        };
+        // No new expression may get the address of one that had another type.
+        self.removed.extend(removed);
         let functions = self.checker.function_uses.iter_mut();
         let variables = self.checker.variable_types.iter_mut();
         for uses in functions
@@ -74,6 +93,7 @@ impl CheckedProgram {
             uses.retain(|used| {
                 let enclosing = used.enclosing_def.as_ref();
                 enclosing.is_none_or(|enclosing| !names.contains(enclosing))
+                    && !is_removed(used.span)
             });
         }
     }

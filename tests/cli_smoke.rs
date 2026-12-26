@@ -21428,6 +21428,131 @@ fn user_module_imports_resolve_from_neighboring_files() {
     );
 }
 
+/// A variable of a module that is `true` or `false` and that nothing in use
+/// assigns decides what of the module gets into the program.
+#[test]
+fn unset_switches_of_modules_leave_their_parts_out() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time should be after epoch")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("klassic_switches_{stamp}"));
+    fs::create_dir_all(&dir).expect("temp module dir should create");
+    fs::write(
+        dir.join("shapes.kl"),
+        r#"module shapes
+
+private mutable hasCircles = false
+private mutable hasSquares = false
+private mutable plain = true
+private mutable asked = 0
+
+private def circles() = "part-circles"
+private def squares() = "part-squares"
+private def both() = "part-both"
+private def fancy() = "part-fancy"
+private def either() = "part-either"
+
+// One switch by way of a function, and one that is only set where another is.
+private def anyShape(): Boolean = hasCircles || hasSquares
+private def ask(): Boolean = {
+  asked += 1
+  true
+}
+
+def useCircles(): Unit = {
+  hasCircles = true
+}
+def useSquares(): Unit = {
+  hasSquares = true
+  if(hasCircles) {
+    plain = false
+  }
+}
+def drawAll(): String = {
+  mutable drawn = "drawn"
+  if(hasCircles) {
+    drawn = drawn + " " + circles()
+  }
+  drawn = drawn + " " + (if(!hasSquares) "none" else squares())
+  if(ask() && hasCircles && hasSquares) {
+    drawn = drawn + " " + both()
+  }
+  if(anyShape() && either().length() > 0) {
+    drawn = drawn + " some"
+  }
+  if(!plain) {
+    drawn = drawn + " " + fancy()
+  }
+  drawn + " #{asked}"
+}
+"#,
+    )
+    .expect("module should write");
+    let run = |name: &str, uses: &str| {
+        let source = dir.join(format!("{name}.kl"));
+        fs::write(
+            &source,
+            format!(
+                "import shapes.{{useCircles, useSquares, drawAll}}\n{uses}println(drawAll())\n"
+            ),
+        )
+        .expect("main should write");
+        let executable = dir.join(format!("{name}.bin"));
+        let build = Command::new(klassic_bin())
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .expect("binary should run");
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let output = Command::new(&executable)
+            .output()
+            .expect("compiled binary should run");
+        assert!(output.status.success());
+        let bytes = fs::read(&executable).expect("the executable should be there");
+        let parts: Vec<&str> = ["circles", "squares", "both", "fancy", "either"]
+            .into_iter()
+            .filter(|part| {
+                let text = format!("part-{part}");
+                bytes.windows(text.len()).any(|at| at == text.as_bytes())
+            })
+            .collect();
+        let printed = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+        (printed, parts.join(" "))
+    };
+    let answers = [
+        run("none", ""),
+        run("circles", "useCircles()\n"),
+        run("squares", "useSquares()\n"),
+        run("both", "useCircles()\nuseSquares()\n"),
+        // Set in a function that is only called under a condition.
+        run(
+            "perhaps",
+            "def later(n: Int): Unit = if(n > 9) useCircles()\nlater(1)\n",
+        ),
+    ];
+    let _ = fs::remove_dir_all(&dir);
+    let expected = [
+        ("drawn none 1\n", ""),
+        ("drawn part-circles none some 1\n", "circles either"),
+        ("drawn part-squares some 1\n", "squares either"),
+        (
+            "drawn part-circles part-squares part-both some part-fancy 1\n",
+            "circles squares both fancy either",
+        ),
+        ("drawn none 1\n", "circles either"),
+    ];
+    for ((printed, parts), (text, kept)) in answers.iter().zip(expected) {
+        assert_eq!((printed.as_str(), parts.as_str()), (text, kept));
+    }
+}
+
 /// Two modules that each define a free `def` of the same name but a
 /// different type — `alpha.filter`/`alpha.count` (list-typed, recursive)
 /// vs `beta.filter`/`beta.count` (string-typed) — used to collide in

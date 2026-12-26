@@ -1,0 +1,14 @@
+// Only a tree.
+import std.gui
+
+val win = window("Tree", 300, 200)
+val places = tree(win, (node) => println("chose #{node}"))
+val top = addNode(places, -1, "Japan")
+val town = addNode(places, top, "Kyoto")
+onExpand(places, (node) => println("opened #{nodeText(places, node)}"))
+show(win)
+step(false)
+setExpanded(places, top)
+choose(places, town)
+step(false)
+println("#{nodeText(places, selected(places))} in #{nodeText(places, nodeParent(places, town))}")

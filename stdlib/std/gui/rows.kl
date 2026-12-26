@@ -3,14 +3,14 @@
 // The number of a list box, a table or a tree; its rows are nodes in a tree.
 private def guiLinedOf(list: Widget): Int = {
   val id = guiCheck(list)
-  if(guiKind(id) != guiListKind && guiKind(id) != guiTableKind && guiKind(id) != guiTreeKind) {
+  if(!guiIsList(guiKind(id)) && !guiIsTable(guiKind(id)) && !guiIsTree(guiKind(id))) {
     __fail("gui: this widget is not a list box, a table or a tree")
   }
   id
 }
 
 private def guiCheckRow(id: Int, row: Int): Unit = {
-  if(guiKind(id) == guiTreeKind) {
+  if(guiIsTree(guiKind(id))) {
     guiNode(id, row)
     ()
   } else {
@@ -20,7 +20,7 @@ private def guiCheckRow(id: Int, row: Int): Unit = {
 }
 
 // Show a row again that looks different now.
-private def guiShowRow(id: Int, row: Int): Unit = if(guiKind(id) == guiTreeKind) {
+private def guiShowRow(id: Int, row: Int): Unit = if(guiIsTree(guiKind(id))) {
   backendNodeText(id, row)
 } else if(!guiContains(guiUntidy, id)) {
   backendRow(id, guiLineOf(id, row))
@@ -75,7 +75,7 @@ def checkedRows(list: Widget): List<Int> = {
   val rows: Array<Int> = Array#empty()
   mutable row = 0
   while(row < guiTicks[id].size()) {
-    if(guiTicks[id][row] && (guiKind(id) != guiTreeKind || guiOpened[id][row] >= 0)) {
+    if(guiTicks[id][row] && (!guiIsTree(guiKind(id)) || guiOpened[id][row] >= 0)) {
       rows.push(row)
     }
     row += 1
@@ -89,14 +89,14 @@ def toggleRow(list: Widget, row: Int): Unit = guiToggled(guiCheckableOf(list, gu
 
 private def guiToggled(id: Int, row: Int): Unit = guiTickByUser(id, row, !guiIsTicked(id, row))
 
-private def guiTickByUser(id: Int, row: Int, checked: Boolean): Unit = if(guiInts[id][pEnabled] == 1 && guiIsTicked(id, row) != checked) {
+private def guiTickByUser(id: Int, row: Int, checked: Boolean): Unit = if(guiMakesRows() && guiInts[id][pEnabled] == 1 && guiIsTicked(id, row) != checked) {
   guiTick(id, row, checked)
   guiTickedRows.push((id, row, checked))
   guiRaise(id, aCheck)
 }
 
 // The space bar: all chosen rows become what the first of them was not.
-private def guiToggleChosen(id: Int): Unit = if(guiKind(id) == guiTreeKind) {
+private def guiToggleChosen(id: Int): Unit = if(guiIsTree(guiKind(id))) {
   if(guiInts[id][pValue] >= 0) {
     guiToggled(id, guiInts[id][pValue])
   }
@@ -157,7 +157,7 @@ private def guiCellLook(id: Int, row: Int, column: Int, chosen: Boolean): (Int, 
   (if(guiInts[id][pEnabled] == 0) guiInk(id) else guiShade(color, plain), ground, bold || cellBold)
 }
 
-private def guiRowAt(id: Int, line: Int): Int = if(guiKind(id) == guiTreeKind) line else if(line >= 0 && line < guiOrder[id].size()) guiOrder[id][line] else -1
+private def guiRowAt(id: Int, line: Int): Int = if(guiIsTree(guiKind(id))) line else if(line >= 0 && line < guiOrder[id].size()) guiOrder[id][line] else -1
 
 // The room for the box and its distance to what follows.
 private val guiTickRoom = 26

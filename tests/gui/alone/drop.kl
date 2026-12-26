@@ -1,0 +1,14 @@
+// Only a drop-down list.
+import std.gui
+
+val win = window("Drop", 300, 200)
+val sizes = dropDown(win, ["small" "large"], (place) => println("size #{place}"))
+show(win)
+step(false)
+choose(sizes, 1)
+step(false)
+println(selected(sizes))
+setItems(sizes, ["a" "b" "c"])
+select(sizes, 2)
+step(false)
+println(selected(sizes))

@@ -183,7 +183,7 @@ def messageBar(window: Widget, text: String, look: String = "info", action: Stri
     else if(look == "warning") toneWarning
     else if(look == "danger") toneDanger
     else __fail("gui: a message is \"info\", \"success\", \"warning\" or \"danger\", not \"#{look}\"")
-  val id = guiAdd(guiToolbarKind, owner)
+  val id = guiAdd(guiAToolbar(), owner)
   guiInts[id][pFill] = guiTone + toneSoft + tone
   guiInts[id][pGap] = 8
   val bar = guiMake(id)

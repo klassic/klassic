@@ -41,7 +41,7 @@ private val guiUndressed: Array<Int> = Array#empty()
 private mutable guiDressing = false
 private mutable guiAppending = false
 
-private def guiIsRich(id: Int): Boolean = guiKind(id) == guiTextAreaKind && guiInts[id][pFlag] == 1
+private def guiIsRich(id: Int): Boolean = guiMakesRich && guiIsTextArea(guiKind(id)) && guiInts[id][pFlag] == 1
 
 private def guiRichOf(id: Int): GuiRich = {
   mutable at = 0
@@ -275,7 +275,7 @@ private def guiDressAll(): Unit = while(guiUndressed.size() > 0) {
   }
 }
 
-private def guiDress(id: Int): Unit = {
+private def guiDress(id: Int): Unit = if(guiMakesRich) {
   val rich = guiRichOf(id)
   guiMend(id, rich)
   mutable begun = false
@@ -383,7 +383,8 @@ private def guiRichRestyle(id: Int): Unit = {
 
 // A text area whose parts can have colors, sizes and other looks of their own.
 def richText(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
-  val id = guiWritten(guiTextAreaKind, parent, guiLinesOf(text))
+  guiMakesRich = true
+  val id = guiWritten(guiATextArea(), parent, guiLinesOf(text))
   guiInts[id][pFlag] = 1
   guiRiches.push(#GuiRich(id, guiNoRuns(), guiNoRuns(), guiNoRuns(), guiNoRuns(), guiNoRuns(), Array#new(4, -1)))
   guiOn(id, aMain, () => onChange(backendText(id)))

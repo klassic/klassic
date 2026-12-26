@@ -1,0 +1,13 @@
+// Only the fields for a date, a time and a color.
+import std.gui
+
+val win = window("Pickers", 300, 200)
+val day = datePicker(win, "2026-12-24")
+val hour = timePicker(win, "09:30")
+val paint = colorPicker(win, "#2563EB")
+show(win)
+step(false)
+setDate(day, "2027-01-01")
+setTime(hour, "18:00")
+step(false)
+println("#{date(day)} #{time(hour)} #{pickedColor(paint)}")

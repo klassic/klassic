@@ -82,15 +82,27 @@ fn widgets_answer_the_same_on_every_system() {
         "random",
         "random_windows",
     ];
-    let runs: Vec<(&str, &[&str], PathBuf)> = programs
+    let mut runs: Vec<(String, &[&str], PathBuf)> = programs
         .iter()
         .flat_map(|program| {
             [&[][..], &["--gc-stress", "--gc-verify"]].map(|flags: &[&str]| {
                 let name = format!("{program}-{}.exe", flags.len());
-                (*program, flags, settings.join(name))
+                (program.to_string(), flags, settings.join(name))
             })
         })
         .collect();
+    // Programs with one kind of widget each: `std.gui` leaves out what a program
+    // does not make, and must not leave out more than that.
+    let mut alone: Vec<String> = fs::read_dir(repository("tests/gui/alone"))
+        .expect("the directory should be there")
+        .map(|entry| entry.expect("an entry").file_name())
+        .filter_map(|name| Some(name.to_str()?.strip_suffix(".kl")?.to_owned()))
+        .collect();
+    alone.sort();
+    runs.extend(alone.into_iter().map(|name| {
+        let executable = settings.join(format!("alone-{name}.exe"));
+        (format!("alone/{name}"), &[][..], executable)
+    }));
     // Built at once, but run one after the other: only one window has the
     // keyboard.
     let next = std::sync::atomic::AtomicUsize::new(0);
