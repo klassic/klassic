@@ -135,8 +135,11 @@ private def tlsAccept(t: #TlsState, who: #TlsIdentity, protocols: List<String>):
   mutable messages: Array<Byte> = Array#empty()
   mutable offer = tlsReadOffer(tlsExpect(t, 1, messages))
   if(!contains(offer.versions, 772)) tlsRefuse(t, 70, "the client does not speak TLS 1.3")
-  // The first is the faster one here.
-  val cipher = if(contains(offer.ciphers, 4867)) 4867 else 4865
+  // AES if both sides are fast with it: a client that is not names the other one first.
+  val liked = offer.ciphers.filter((n) => n >= 4865 && n <= 4867)
+  val prefersAes = aesIsFast() && !isEmpty(liked) && head(liked) != 4867
+  val (best, other) = if(prefersAes) (4865, 4867) else (4867, 4865)
+  val cipher = if(contains(offer.ciphers, best)) best else other
   val scheme = if(who.rsa.size() > 0) 2052 else 1027
   if(!contains(offer.ciphers, cipher) || !contains(offer.schemes, scheme)) {
     tlsRefuse(t, 40, "the client and std.tls have no cipher or signature in common")
@@ -170,7 +173,7 @@ private def tlsAccept(t: #TlsState, who: #TlsIdentity, protocols: List<String>):
   parts.push(rawText(tlsRecord(22, answer)))
   if(!retry) { parts.push(rawText(tlsRecord(20, Array#fromList([1BY])))) }
 
-  val state = #TlsState(c, cipher == 4865, t.keys, t.state, t.waiting)
+  val state = #TlsState(c, cipher == 4865, t.keys, t.state, t.waiting, t.prepared)
   val secrets = tlsSchedule(shared, messages)
   tlsUse(state, 0, secrets[0])
   tlsUse(state, 1, secrets[1])

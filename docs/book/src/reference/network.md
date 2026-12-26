@@ -354,6 +354,8 @@ c.close()
   ChaCha20-Poly1305 and AES-128-GCM. In TLS 1.2, nothing else is accepted
   either: no key exchange without forward secrecy, no CBC. Certificates signed
   with SHA-1 are refused, and RSA keys below 2048 bits.
+- AES is used where the processor has instructions for it, as nearly all have, and
+  ChaCha20-Poly1305 elsewhere, unless the other side knows only one of them.
 - `secureAs(connection, who)` is the other side: it encrypts a connection that a
   listener accepted, with an `identity` as above. `protocols = ["h2", "http/1.1"]`
   names what may be spoken over it, the best first.

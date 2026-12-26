@@ -315,6 +315,11 @@ or a negated error number, and other threads collect while it waits. Structures
 and data are in memory outside the managed heap (`__net("allocate", n)`,
 `__pokeText`, `__bytesAt`).
 
+`__net` also stands for AES-GCM by the instructions that processors have for it
+(`cipher_instructions.rs`), which work on that memory: `std.crypto` asks
+`__net("hasCiphers")` whether they are there, and calculates otherwise. `std.tls`
+encrypts data in the memory it is sent from and decrypts it where it has arrived.
+
 The rest is Klassic: `stdlib/std/net/base.kl` and `common.kl` for every system,
 and one file per system for its constants, structures and error numbers.
 Windows and macOS look names up with `getaddrinfo`; on Linux `linux.kl` reads

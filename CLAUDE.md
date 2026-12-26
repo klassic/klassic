@@ -123,7 +123,8 @@ external toolchain. One generator serves all targets
   `generator_exits.rs` (`break`, `continue`, `return`),
   `generator_loops.rs` (loops that only compute, with variables in registers),
   `generator_inline.rs` (small functions written out in such loops),
-  `generator_net.rs` (the socket calls under `std.net`),
+  `generator_net.rs` (the socket calls under `std.net`), `cipher_instructions.rs` (AES-GCM
+  by the processor, for `std.crypto`),
   `generator_ffi.rs` + `foreign_abi.rs` (`extern`, and where C expects
   arguments),
   `generator_gc.rs` (its side of the generational collector),

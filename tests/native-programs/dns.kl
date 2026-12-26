@@ -65,8 +65,20 @@ def reply(server: #UdpSocket, message: #Datagram): Unit = {
   }
 }
 
-val server = udpSocket()
-val connections = listen(server.port)
+// One port for messages and for connections: another program can have taken it for the
+// latter, so there may have to be another try.
+def openBoth(tries: Int): (#UdpSocket, #Listener) = {
+  val messages = udpSocket()
+  attempt(() => listen(messages.port)) match {
+    case Ok(connections) => (messages, connections)
+    case Err(problem) => {
+      messages.close()
+      if(tries == 0) __fail(problem)
+      openBoth(tries - 1)
+    }
+  }
+}
+val (server, connections) = openBoth(20)
 thread(() => {
   while(true) reply(server, server.receive())
 })

@@ -25,7 +25,7 @@ def netRelease(memory: Long, bytes: Int): Unit = {
 // Up to 64 that nobody uses stay in the places at `netSpare`.
 private val netSpare: Long = netAllocate(512)
 
-private def netBorrow(): Long = {
+def netBorrow(): Long = {
   mutable place = netSpare
   while(place < netSpare + 512L) {
     if(__peekWord(place) != 0L) {
@@ -37,7 +37,7 @@ private def netBorrow(): Long = {
   netAllocate(netBufferBytes)
 }
 
-private def netReturn(block: Long): Unit = {
+def netReturn(block: Long): Unit = {
   mutable place = netSpare
   mutable left = block
   while(place < netSpare + 512L) {
@@ -340,6 +340,32 @@ private def netReceiveWith(c: #Connection, flags: Long): Boolean = {
   n > 0L
 }
 
+// Wait until `count` bytes, at most 20,000, stand in the buffer behind each other; false if
+// the end comes first. The first one's address is `netPlace`, and `netSkip` drops some.
+def netHold(c: #Connection, count: Int): Boolean = {
+  netCheckOpen(c)
+  while(c.state[1] - c.state[0] < count && c.state[3] == 0) {
+    if(c.state[0] == c.state[1]) {
+      c.state[0] = 0
+      c.state[1] = 0
+    } else if(netBufferBytes - c.state[1] < netLayerBytes) netMoveUp(c)
+    netReceive(c)
+  }
+  c.state[1] - c.state[0] >= count
+}
+
+def netPlace(c: #Connection): Long = c.buffer[0] + long(c.state[0])
+
+def netSkip(c: #Connection, count: Int): Unit = { c.state[0] = c.state[0] + count }
+
+// Make room behind what is in the buffer.
+private def netMoveUp(c: #Connection): Unit = {
+  val rest = netTake(c, c.state[1] - c.state[0])
+  __pokeText(c.buffer[0], rest, 0, String#byteLength(rest))
+  c.state[0] = 0
+  c.state[1] = String#byteLength(rest)
+}
+
 private def netFreeBuffer(c: #Connection): Unit = if(c.buffer[0] != 0L) {
   netReturn(c.buffer[0])
   c.buffer[0] = 0L
@@ -390,10 +416,7 @@ private def netGather(c: #Connection): Boolean = {
   }
   if(netBufferBytes - c.state[1] < netLayerBytes) {
     if(netIsFull(c)) return false
-    val rest = netTake(c, c.state[1] - c.state[0])
-    __pokeText(c.buffer[0], rest, 0, String#byteLength(rest))
-    c.state[0] = 0
-    c.state[1] = String#byteLength(rest)
+    netMoveUp(c)
   }
   if(netAtOnce != 0L && c.layer.size() == 0) netReceiveWith(c, netAtOnce)
   else netArrives(c, 0) && netReceive(c)
@@ -543,15 +566,32 @@ private def netSend(c: #Connection, text: String): Unit = {
     while(from < total && result >= 0L) {
       val count = if(total - from < room) total - from else room
       __pokeText(memory, text, from, from + count)
-      mutable sent = 0
-      while(sent < count && result >= 0L) {
-        result = __net("send", c.handle, memory + long(sent), long(count - sent), long(netSendFlags))
-        if(result == -4L) { result = 0L }
-        if(result > 0L) { sent += int(result) }
-      }
+      result = netSendAll(c, memory, count)
       from += count
     }
     netReturn(memory)
+    if(result < 0L) netFail("cannot write to the connection", result)
+  }
+}
+
+// Send the `count` bytes at `memory`: a negative number is why that failed.
+private def netSendAll(c: #Connection, memory: Long, count: Int): Long = {
+  mutable result = 0L
+  mutable sent = 0
+  while(sent < count && result >= 0L) {
+    result = __net("send", c.handle, memory + long(sent), long(count - sent), long(netSendFlags))
+    if(result == -4L) { result = 0L }
+    if(result > 0L) { sent += int(result) }
+  }
+  result
+}
+
+// Write the `count` bytes at `memory`.
+def netWriteFrom(c: #Connection, memory: Long, count: Int): Unit = {
+  netCheckOpen(c)
+  if(c.layer.size() > 0) netWrite(c, __bytesAt(memory, count))
+  else {
+    val result = netSendAll(c, memory, count)
     if(result < 0L) netFail("cannot write to the connection", result)
   }
 }

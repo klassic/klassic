@@ -183,7 +183,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         }
     }
 
-    fn asm(&mut self) -> &mut crate::Assembler {
+    pub(crate) fn asm(&mut self) -> &mut crate::Assembler {
         &mut self.generator.asm
     }
 
@@ -588,6 +588,9 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             NetCall::Allocate | NetCall::Release => return self.windows_memory(call),
             NetCall::Random => return self.windows_random(),
             NetCall::Swap | NetCall::Park | NetCall::Wake => return self.windows_words(call),
+            NetCall::HasCiphers | NetCall::CounterBlocks | NetCall::HashBlocks => {
+                unreachable!("no system is asked for {call:?}")
+            }
             NetCall::OpenStore => "CertOpenStore",
             NetCall::AddCertificate => "CertAddEncodedCertificateToStore",
             NetCall::BuildChain => "CertGetCertificateChain",

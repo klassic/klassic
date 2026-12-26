@@ -11,6 +11,7 @@ use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
 
 use super::{Emitter, ValueType, unsupported};
+use crate::cipher_instructions::emit_cipher_call;
 use crate::machine::{BranchKind, Machine, NetCall, OsCall, Reg};
 
 /// The functions of `kernel32.dll` that `std.file` and `std.terminal` use, with how many
@@ -70,6 +71,9 @@ impl NetCall {
             "swap" => (NetCall::Swap, 2),
             "park" => (NetCall::Park, 6),
             "wake" => (NetCall::Wake, 2),
+            "hasCiphers" => (NetCall::HasCiphers, 0),
+            "counterBlocks" => (NetCall::CounterBlocks, 3),
+            "hashBlocks" => (NetCall::HashBlocks, 3),
             "random" => (NetCall::Random, 2),
             "openStore" => (NetCall::OpenStore, 5),
             "addCertificate" => (NetCall::AddCertificate, 6),
@@ -163,12 +167,23 @@ impl<M: Machine> Emitter<M> {
     /// Make `call` with the `count` arguments on the stack, and drop them and
     /// the link saved below them.
     pub(super) fn emit_net_call(&mut self, call: NetCall, count: usize) {
-        // An exchange takes no longer than any other instruction.
-        let threads = self.thread_routines().filter(|_| call != NetCall::Swap);
+        let is_cipher = matches!(
+            call,
+            NetCall::HasCiphers | NetCall::CounterBlocks | NetCall::HashBlocks
+        );
+        // An exchange takes no longer than any other instruction, and a few thousand
+        // blocks some microseconds.
+        let threads = self
+            .thread_routines()
+            .filter(|_| call != NetCall::Swap && !is_cipher);
         if let Some(threads) = threads {
             self.asm.branch(threads.block, BranchKind::Link);
         }
-        self.asm.net_call(call, count);
+        if is_cipher {
+            emit_cipher_call(&mut self.asm, call);
+        } else {
+            self.asm.net_call(call, count);
+        }
         for _ in 0..count {
             self.asm.add_sp_imm(16);
         }

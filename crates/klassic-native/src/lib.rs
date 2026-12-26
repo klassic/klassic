@@ -618,6 +618,7 @@ pub fn compile_source_to_elf(
 
 mod arguments;
 mod builtin_helpers;
+mod cipher_instructions;
 mod coverage;
 mod debug_info;
 mod deprecation;

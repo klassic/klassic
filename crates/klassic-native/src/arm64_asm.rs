@@ -89,7 +89,7 @@ pub(crate) struct Assembler {
     /// each thread's record has its own.
     pub(super) stack_floor: Option<DataLabel>,
     /// Whether the program is for Linux rather than macOS.
-    pub(super) linux: bool,
+    pub(crate) linux: bool,
     /// What a Linux program has instead of libSystem.
     pub(super) linux_library: os_linux::Library,
 }
@@ -299,7 +299,7 @@ impl Assembler {
         self.word(0xd63f_0200); // blr x16
         self.bt_pending = false;
     }
-    pub(super) fn word(&mut self, instruction: u32) {
+    pub(crate) fn word(&mut self, instruction: u32) {
         self.code.extend_from_slice(&instruction.to_le_bytes());
     }
 

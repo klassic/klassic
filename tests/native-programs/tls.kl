@@ -1,4 +1,4 @@
-import std.bytes.{bytesOf, rawText}
+import std.bytes.{bytesOf}
 import std.crypto
 import std.encoding.{fromBase64, fromHex, toHex}
 import std.hash.{hmacSha256, sha256}
@@ -70,7 +70,7 @@ def serve(c: #Connection, flaw: String): Unit = {
   tlsGet(hello, 2)
   // The first is the one for TLS 1.3.
   val cipher = tlsGet(hello, 2)
-  if(flaw == "refuses" || flaw == "other cipher" && cipher == 4867) {
+  if(flaw == "refuses" || flaw == "no cipher") {
     c.writeBytes(tlsRecord(21, Array#fromList([2BY, if(flaw == "refuses") 112BY else 40BY])))
     return ()
   }
@@ -99,7 +99,7 @@ def serve(c: #Connection, flaw: String): Unit = {
   c.writeBytes(tlsRecord(22, answer))
   c.writeBytes(tlsRecord(20, Array#fromList([1BY])))
 
-  val state = #TlsState(c, cipher == 4865, t.keys, t.state, t.waiting)
+  val state = #TlsState(c, cipher == 4865, t.keys, t.state, t.waiting, t.prepared)
   val zeros = Array#new(32, 0BY)
   val shared = if(flaw == "share without a secret") zeros else x25519(secret, share)
   val handshake = hkdfExtract(tlsDerive(hkdfExtract(zeros, zeros), "derived", none()), shared)
@@ -152,6 +152,7 @@ def serve(c: #Connection, flaw: String): Unit = {
     tlsUpdate(state, 1)
   }
   tlsSend(state, 23, "[" + asked + "]")
+  if(flaw == "changed data") c.writeBytes(changed(bytesOf(tlsSeal(state, 23, bytesOf(asked)))))
   if(flaw == "new keys") tlsSend(state, 23, "<" + tlsReceive(state) + ">")
   if(flaw == "end in the open") c.writeBytes(tlsRecord(21, Array#fromList([1BY, 0BY])))
   else if(flaw != "cut") tlsFinish(state)
@@ -159,11 +160,15 @@ def serve(c: #Connection, flaw: String): Unit = {
 
 // The same with TLS 1.2.
 def serveOlder(c: #Connection, flaw: String): Unit = {
-  val t = tlsNew(c, false)
   val messages = none()
-  val hello = tlsExpect(t, 1, messages)
+  val hello = tlsExpect(tlsNew(c, false), 1, messages)
   tlsGet(hello, 2)
   val theirRandom = tlsTake(hello, 32)
+  tlsTake(hello, tlsGet(hello, 1))
+  tlsGet(hello, 2)
+  // The client wants the cipher that is fast on this processor.
+  val aes = tlsGet(hello, 2) == 4865
+  val t = tlsNew(c, aes)
   val random = randomBytes(32)
   if(flaw == "made older") {
     mutable i = 24
@@ -176,7 +181,7 @@ def serveOlder(c: #Connection, flaw: String): Unit = {
   tlsPut(body, 771, 2)
   cryptoAppend(body, random)
   tlsPut(body, 0, 1)
-  tlsPut(body, if(flaw == "certificate of another kind") 52392 else 52393, 2)
+  tlsPut(body, (if(aes) 49195 else 52393) + (if(flaw != "certificate of another kind") 0 else if(aes) 4 else -1), 2)
   tlsPut(body, 0, 1)
   if(flaw != "older keys") {
     val extensions = none()
@@ -210,14 +215,21 @@ def serveOlder(c: #Connection, flaw: String): Unit = {
     else tlsStretch(shared, "extended master secret", sha256(messages), 48)
   val turned = cryptoSlice(random, 0, 32)
   cryptoAppend(turned, theirRandom)
-  val block = tlsStretch(master, "key expansion", turned, 88)
+  val size = if(aes) 16 else 32
+  val nonce = if(aes) 4 else 12
+  val block = tlsStretch(master, "key expansion", turned, 2 * size + 2 * nonce)
+  def nonceAt(at: Int): Array<Byte> = {
+    val bytes = cryptoSlice(block, at, at + nonce)
+    while(bytes.size() < 12) bytes.push(0BY)
+    bytes
+  }
   t.state[5] = 2L
   tlsRead(t)
   t.state[5] = 1L
-  t.keys[1] = cryptoSlice(block, 0, 32)
-  t.keys[2] = cryptoSlice(block, 64, 76)
-  t.keys[4] = cryptoSlice(block, 32, 64)
-  t.keys[5] = cryptoSlice(block, 76, 88)
+  t.keys[1] = cryptoSlice(block, 0, size)
+  t.keys[2] = nonceAt(2 * size)
+  t.keys[4] = cryptoSlice(block, size, 2 * size)
+  t.keys[5] = nonceAt(2 * size + nonce)
   val expected = tlsStretch(master, "client finished", sha256(messages), 12)
   if(!cryptoEqual(tlsExpect(t, 20, messages).bytes, expected)) __fail("the client is wrong")
   val end = tlsStretch(master, "server finished", sha256(messages), 12)
@@ -238,7 +250,7 @@ val good = ["none", "small records", "wants a certificate", "new keys"]
 val bad = [
   "cut", "end in the open", "refuses", "wants another share", "TLS 1.2", "other session", "cipher not offered", "group not offered",
   "share without a secret", "message in the open", "changed record", "no certificate", "empty certificate", "no proof",
-  "proof for others", "old kind of proof", "proof of another key", "wrong end"
+  "proof for others", "old kind of proof", "proof of another key", "wrong end", "changed data"
 ]
 val older = [
   "older", "older keys", "another handshake", "made older", "certificate of another kind", "older group not offered",
@@ -258,7 +270,7 @@ thread(() => {
     attempt(() => serveOlder(c, flaw))
     c.close()
   }
-  foreach(flaw in ["other cipher", "other cipher"]) {
+  foreach(flaw in ["no cipher", "other cipher"]) {
     val c = listener.accept()
     c.timeout(20000)
     attempt(() => serve(c, flaw))

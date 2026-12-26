@@ -15,6 +15,7 @@
 //! - No operation changes a register it was not given, except as documented.
 
 use crate::NativeTarget;
+use crate::cipher_instructions::CipherInstructions;
 use crate::debug_info::DebugInfo;
 use crate::foreign_abi::{Convention, ForeignArg, StructResult};
 use crate::gc_codegen::production::{Data, Labels, MutatorHooks};
@@ -337,6 +338,11 @@ pub(crate) enum NetCall {
     Park,
     /// (address, how many): wake one thread, or all if it is more than one.
     Wake,
+    /// Whether the processor has the instructions of `cipher_instructions.rs`, which
+    /// says what the two others do.
+    HasCiphers,
+    CounterBlocks,
+    HashBlocks,
     /// (buffer, bytes): fill it with numbers nobody can guess, 256 at most
     Random,
     // How `std.tls` has Windows judge a server's certificate: functions of
@@ -465,7 +471,7 @@ impl<'a> ForeignFunction<'a> {
 
 pub(crate) const THREAD_REGISTER_CELLS: usize = 7;
 
-pub(crate) trait Machine: Sized {
+pub(crate) trait Machine: Sized + CipherInstructions {
     /// The interface run-time routines shared between the backends are
     /// written for.
     type Shared: PortableAsm<TextLabel = Label>;
@@ -785,6 +791,9 @@ pub(crate) trait Machine: Sized {
     fn unix_net_call(&mut self, call: NetCall, count: usize) {
         const ARGUMENTS: [Reg; 6] = [Reg::X0, Reg::X1, Reg::X2, Reg::X3, Reg::X4, Reg::X5];
         let system = match call {
+            NetCall::HasCiphers | NetCall::CounterBlocks | NetCall::HashBlocks => {
+                unreachable!("no system is asked for {call:?}")
+            }
             NetCall::Swap | NetCall::Park | NetCall::Wake => OsCall::Futex,
             NetCall::Start => return self.mov_imm64(Reg::X0, 0),
             NetCall::Lookup

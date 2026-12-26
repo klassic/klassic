@@ -570,8 +570,8 @@ private def aesUnpack(s: Array<Long>, bytes: Array<Byte>): Unit = {
   }
 }
 
-// The eleven round keys, eight words each.
-private def aesKeys(key: Array<Byte>): Array<Long> = {
+// The eleven round keys, one after the other.
+private def aesRoundKeys(key: Array<Byte>): Array<Byte> = {
   val bytes: Array<Byte> = Array#empty()
   cryptoAppend(bytes, key)
   val s: Array<Long> = Array#new(8, 0L)
@@ -595,6 +595,14 @@ private def aesKeys(key: Array<Byte>): Array<Long> = {
     }
     constant = if(constant == 128) 27 else constant * 2
   }
+  bytes
+}
+
+// The same for `aesBlocks`, eight words each.
+private def aesKeys(key: Array<Byte>): Array<Long> = {
+  val bytes = aesRoundKeys(key)
+  val s: Array<Long> = Array#new(8, 0L)
+  val part: Array<Byte> = Array#new(64, 0BY)
   val keys: Array<Long> = Array#empty()
   mutable round = 0
   while(round < 11) {
@@ -744,8 +752,180 @@ private def gcmTag(keys: Array<Long>, nonce: Array<Byte>, extra: Array<Byte>, te
   aesApply(keys, nonce, 1, hash, 0, 16)
 }
 
+// ---------- AES-GCM by the instructions of the processor ----------------------------------
+
+// Whether the processor has them. Those made since about 2012 do.
+private val aesHasInstructions: Boolean = __net("hasCiphers") == 1L
+def aesIsFast(): Boolean = aesHasInstructions
+
+// What `aesMemorySeal` and `aesMemoryOpen` need of a key: the round keys in 22 words, and
+// the key of the sum in two, turned around and multiplied by x.
+def aesPrepare(key: Array<Byte>): Array<Long> = {
+  val rounds = aesRoundKeys(key)
+  val words: Array<Long> = Array#empty()
+  mutable i = 0
+  while(i < 176) {
+    words.push(crypto32(rounds, i) | (crypto32(rounds, i + 4) << 32))
+    i += 8
+  }
+  val zeros: Array<Byte> = Array#new(64, 0BY)
+  aesBlocks(aesKeys(key), zeros)
+  val high = ghashWord(zeros, 0, 8)
+  val low = ghashWord(zeros, 8, 16)
+  val out = high >> 63
+  words.push((low << 1) ^ (out & 1L))
+  words.push(((high << 1) | ((low >> 63) & 1L)) ^ (out & -4467570830351532032L))
+  words
+}
+
+// How much memory they need at `state`, whose address is a multiple of 16. What stands
+// where is said in cipher_instructions.rs; the last 16 bytes are for blocks made here.
+val aesStateBytes: Int = 272
+
+private def aesCounter(state: Long, nonce: Array<Byte>, counter: Int): Unit = {
+  mutable i = 0
+  while(i < 12) {
+    __pokeByte(state + 176L + long(i), int(nonce[i]))
+    i += 1
+  }
+  __pokeByte(state + 188L, 0)
+  __pokeByte(state + 189L, 0)
+  __pokeByte(state + 190L, 0)
+  __pokeByte(state + 191L, counter)
+}
+
+private def aesBegin(state: Long, key: Array<Long>, nonce: Array<Byte>, extra: Array<Byte>): Unit = {
+  mutable i = 0
+  while(i < 22) {
+    __pokeWord(state + long(8 * i), key[i])
+    i += 1
+  }
+  aesCounter(state, nonce, 2)
+  __pokeWord(state + 192L, key[22])
+  __pokeWord(state + 200L, key[23])
+  __pokeWord(state + 208L, 0L)
+  __pokeWord(state + 216L, 0L)
+  __pokeWord(state + 224L, 1L)
+  __pokeWord(state + 232L, -4467570830351532032L)
+  __pokeWord(state + 240L, 579005069656919567L)
+  __pokeWord(state + 248L, 283686952306183L)
+  i = 0
+  while(i < extra.size()) {
+    __pokeByte(state + 256L + long(i % 16), int(extra[i]))
+    i += 1
+    if(i % 16 == 0 || i == extra.size()) aesSum(state, state + 256L, (i - 1) % 16 + 1)
+  }
+}
+
+// Take `count` bytes into the sum. Up to 15 bytes behind them become zeros.
+private def aesSum(state: Long, at: Long, count: Int): Unit = {
+  mutable i = count
+  while(i % 16 != 0) {
+    __pokeByte(at + long(i), 0)
+    i += 1
+  }
+  __net("hashBlocks", state, at, long(i / 16))
+  ()
+}
+
+// What proves the bytes that were taken in, at `state + 256`.
+private def aesEnd(state: Long, nonce: Array<Byte>, extra: Int, count: Int): Unit = {
+  val at = state + 256L
+  mutable i = 0
+  while(i < 8) {
+    __pokeByte(at + long(7 - i), int(((long(extra) * 8L) >> (8 * i)) & 255L))
+    __pokeByte(at + long(15 - i), int(((long(count) * 8L) >> (8 * i)) & 255L))
+    i += 1
+  }
+  aesSum(state, at, 16)
+  i = 0
+  while(i < 16) {
+    __pokeByte(at + long(i), __peekByte(state + 223L - long(i)) & 255)
+    i += 1
+  }
+  aesCounter(state, nonce, 1)
+  __net("counterBlocks", state, at, 1L)
+  aesForget(state)
+}
+
+// Nobody is to find the key there later.
+private def aesForget(state: Long): Unit = {
+  mutable i = 0
+  while(i < 32) {
+    __pokeWord(state + long(8 * i), 0L)
+    i += 1
+  }
+}
+
+private def aesInPlace(state: Long, at: Long, count: Int): Unit = {
+  __net("counterBlocks", state, at, long((count + 15) / 16))
+  ()
+}
+
+// Like `aesSeal` for the `count` bytes at the address `at`, where they are, with their 16
+// further bytes behind them.
+def aesMemorySeal(state: Long, key: Array<Long>, nonce: Array<Byte>, extra: Array<Byte>, at: Long, count: Int): Unit = {
+  aesBegin(state, key, nonce, extra)
+  aesInPlace(state, at, count)
+  aesSum(state, at, count)
+  aesEnd(state, nonce, extra.size(), count)
+  __pokeWord(at + long(count), __peekWord(state + 256L))
+  __pokeWord(at + long(count) + 8L, __peekWord(state + 264L))
+}
+
+// The other way around; false if somebody changed them. What is behind them is lost.
+def aesMemoryOpen(state: Long, key: Array<Long>, nonce: Array<Byte>, extra: Array<Byte>, at: Long, count: Int): Boolean = {
+  val first = __peekWord(at + long(count))
+  val second = __peekWord(at + long(count) + 8L)
+  aesBegin(state, key, nonce, extra)
+  aesSum(state, at, count)
+  aesEnd(state, nonce, extra.size(), count)
+  if(((first ^ __peekWord(state + 256L)) | (second ^ __peekWord(state + 264L))) != 0L) return false
+  aesBegin(state, key, nonce, Array#empty())
+  aesInPlace(state, at, count)
+  aesForget(state)
+  true
+}
+
+// `aesMemorySeal` or `aesMemoryOpen` for arrays; null if the latter fails.
+private def aesByMemory(key: Array<Byte>, nonce: Array<Byte>, extra: Array<Byte>, text: Array<Byte>, seals: Boolean): Array<Byte>? = {
+  val size = long(text.size() + aesStateBytes + 16)
+  val state = __net("allocate", size)
+  if(state <= 0L) __fail("no memory left")
+  val at = state + long(aesStateBytes)
+  mutable i = 0
+  while(i < text.size()) {
+    __pokeByte(at + long(i), int(text[i]))
+    i += 1
+  }
+  val words = aesPrepare(key)
+  val fits = if(seals) {
+    aesMemorySeal(state, words, nonce, extra, at, text.size())
+    true
+  } else aesMemoryOpen(state, words, nonce, extra, at, text.size() - 16)
+  val count = if(seals) text.size() + 16 else text.size() - 16
+  val result: Array<Byte> = Array#new(count, 0BY)
+  if(fits) {
+    i = 0
+    while(i < count) {
+      result[i] = uint8(__peekByte(at + long(i)) & 255)
+      i += 1
+    }
+  }
+  __net("release", state, size)
+  if(fits) result else null
+}
+
 // Like `chachaSeal`, with a key of 16 bytes.
 def aesSeal(key: Array<Byte>, nonce: Array<Byte>, extra: Array<Byte>, text: Array<Byte>): Array<Byte> = {
+  if(aesHasInstructions) {
+    val sealed = aesByMemory(key, nonce, extra, text, true)
+    if(sealed != null) return sealed
+  }
+  aesSealSlowly(key, nonce, extra, text)
+}
+
+def aesSealSlowly(key: Array<Byte>, nonce: Array<Byte>, extra: Array<Byte>, text: Array<Byte>): Array<Byte> = {
   val keys = aesKeys(key)
   val sealed = aesApply(keys, nonce, 2, text, 0, text.size())
   cryptoAppend(sealed, gcmTag(keys, nonce, extra, sealed, 0, sealed.size()))
@@ -753,6 +933,15 @@ def aesSeal(key: Array<Byte>, nonce: Array<Byte>, extra: Array<Byte>, text: Arra
 }
 
 def aesOpen(key: Array<Byte>, nonce: Array<Byte>, extra: Array<Byte>, sealed: Array<Byte>): Option<Array<Byte>> = {
+  if(sealed.size() < 16) return None
+  if(aesHasInstructions) {
+    val opened = aesByMemory(key, nonce, extra, sealed, false)
+    return if(opened == null) None else Some(opened)
+  }
+  aesOpenSlowly(key, nonce, extra, sealed)
+}
+
+def aesOpenSlowly(key: Array<Byte>, nonce: Array<Byte>, extra: Array<Byte>, sealed: Array<Byte>): Option<Array<Byte>> = {
   val count = sealed.size() - 16
   if(count < 0) return None
   val keys = aesKeys(key)
