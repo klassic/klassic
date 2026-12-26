@@ -67,6 +67,8 @@ fn widgets_answer_the_same_on_every_system() {
     let settings =
         std::env::temp_dir().join(format!("klassic-gui-settings-{}", std::process::id()));
     fs::create_dir_all(&settings).expect("temporary directory");
+    // All of them are run, since some systems are hard to get at.
+    let mut failures = Vec::new();
     for program in [
         "widgets",
         "forms",
@@ -94,13 +96,15 @@ fn widgets_answer_the_same_on_every_system() {
                 .output()
                 .expect("klassic should run");
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(
-                String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-                expected,
-                "{program} {flags:?}\n{stderr}"
-            );
-            assert!(output.status.success(), "{program} {flags:?}\n{stderr}");
+            let printed = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+            if printed != expected || !output.status.success() {
+                failures.push(format!(
+                    "{program} {flags:?}: {}\n{printed}\n-- expected:\n{expected}\n-- errors:\n{stderr}",
+                    output.status
+                ));
+            }
         }
     }
     let _ = fs::remove_dir_all(&settings);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
