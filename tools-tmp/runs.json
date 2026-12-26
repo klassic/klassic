@@ -1,2 +1,1 @@
-[{"program":"look","theme":"light","title":"Look","tag":"mli","steps":["click 40 72","key {ESC}","none","right 300 300"]},
- {"program":"look","theme":"dark","title":"Look","tag":"mda","steps":["click 40 72","key {ESC}","none","right 300 300"]}]
+[{"program":"expenses","theme":"light","title":"Untitled - Expenses","tag":"pr","steps":["none","key ^p","key {ESC}"]}]

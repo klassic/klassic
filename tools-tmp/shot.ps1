@@ -51,6 +51,19 @@ function Take($name, $r) {
     Write-Host "SHOT $name $($b.Substring($i, [Math]::Min(4000, $b.Length - $i)))"
   }
 }
+Copy-Item examples/gui_expenses.kl tools-tmp/expenses.kl
+Get-Printer | Format-Table Name, DriverName | Out-String
+(New-Object -ComObject WScript.Network).SetDefaultPrinter("Microsoft Print to PDF")
+Copy-Item tools-tmp/paper.kl paper.kl
+& target\debug\klassic.exe build tools-tmp\paper.kl -o paper.exe
+& .\paper.exe "$env:TEMP\paper.pdf"
+Start-Sleep 5
+if (Test-Path "$env:TEMP\paper.pdf") {
+  $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:TEMP\paper.pdf"))
+  for ($i = 0; $i -lt $b.Length; $i += 4000) {
+    Write-Host "SHOT paper $($b.Substring($i, [Math]::Min(4000, $b.Length - $i)))"
+  }
+}
 $runs = Get-Content -Raw tools-tmp/runs.json | ConvertFrom-Json
 foreach ($run in $runs) {
   $name = $run.program
