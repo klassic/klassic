@@ -94,7 +94,7 @@ use generator_exits::{ExitFrame, RETURNED};
 use generator_fusion::Fold;
 use generator_gc::GenRuntime;
 use generator_inline::inlined_call;
-use generator_loops::{ComputingLoop, Home, counted_range, foreach_by_index};
+use generator_loops::{ComputingLoop, Home, counted_range, foreach_by_index, is_step};
 use generator_profile::ProfiledPlace;
 use generator_recover::RecoverRoutines;
 use generator_tables::{ITEMS, KEYS, NotedFind, VALUES};
@@ -5713,7 +5713,7 @@ impl<M: Machine> Emitter<M> {
 
     /// Evaluate `condition`, and go to `label` when it is `value`. The parts of
     /// `&&`, `||` and `!` branch themselves, without a value in between.
-    fn emit_branch_on(
+    pub(super) fn emit_branch_on(
         &mut self,
         condition: &Expr,
         value: bool,
@@ -15253,6 +15253,11 @@ impl<M: Machine> Emitter<M> {
                 {
                     return self.double_into(value, home);
                 }
+                if self.is_below_bound(offset) && is_step(expr, name) {
+                    let home = self.slot_register(offset, Reg::X0);
+                    self.asm.add_reg_imm(home, home, 1);
+                    return Ok(());
+                }
                 let ty = self.expression(value)?;
                 let ty = self.unbox_nullable_for(ty, expected);
                 // A slot typed for everything assigned to it accepts a value
@@ -15311,6 +15316,9 @@ impl<M: Machine> Emitter<M> {
             } => {
                 if self.static_condition(condition, &mut Vec::new(), 0) == Some(false) {
                     return Ok(());
+                }
+                if self.computing.is_some() {
+                    return self.computing_while(condition, body);
                 }
                 let loop_label = self.asm.new_label();
                 let end_label = self.asm.new_label();

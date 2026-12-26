@@ -153,6 +153,8 @@ The generator's parts:
   with threads, so those programs look the storage up at each access; the wait
   keeps the registers. A loop whose variables an `attempt` or `cleanup` around it
   could see after a run-time error is compiled the ordinary way.
+  The condition stands behind the body, and a variable that it says is below
+  something is counted up by one without a check for an overflow.
 - `generator_inline.rs`: a call in such a loop is replaced by the body of its
   function if that is small, has no loop and does not call itself. The body
   stands in a call of its own, `__inlined`, by which a run-time error in there

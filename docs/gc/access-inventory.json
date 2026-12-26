@@ -24337,7 +24337,7 @@
       }
     },
     "crates/klassic-native/src/generator.rs": {
-      "sha256": "ebbed6b8e1f3be534db1ff6516e873aec58887acd5f7e4b66c540912b7c503ba",
+      "sha256": "265082b4d755dfc9245bc2cead8fbc56d7e65320c1464a086ac5976e8e5f8c7e",
       "site_count": 1206,
       "functions": {
         "<module>": {
@@ -26681,156 +26681,156 @@
           "store": [
             15233,
             15236,
-            15299,
-            15305
+            15304,
+            15310
           ],
           "load": [
-            15293
+            15298
           ],
           "atomic-memory": [
-            15299
+            15304
           ],
           "safepoint": [
-            15321
+            15329
           ],
           "call": [
-            15326,
-            15349
+            15334,
+            15357
           ]
         },
         "prepare_legacy_gc": {
           "allocation": [
-            15648
+            15656
           ],
           "barrier": [
-            15650,
-            15659
+            15658,
+            15667
           ],
           "load": [
-            15650
+            15658
           ],
           "root": [
-            15651,
-            15652
+            15659,
+            15660
           ]
         },
         "emit_program_knowing": {
           "root": [
-            15900,
-            16001,
-            16018,
-            16126
+            15908,
+            16009,
+            16026,
+            16134
           ]
         },
         "gc_clock_test_image": {
           "call": [
-            16174,
-            16177,
-            16183,
-            16185
+            16182,
+            16185,
+            16191,
+            16193
           ]
         },
         "gc_load_fast_test_code": {
           "barrier": [
-            16273
+            16281
           ]
         },
         "gc_atomic_arm_acquire_release_and_fence_encodings": {
           "atomic-memory": [
-            16349,
-            16350,
-            16351
+            16357,
+            16358,
+            16359
           ],
           "load": [
-            16349
+            16357
           ],
           "store": [
-            16350
+            16358
           ]
         },
         "gc_atomic_arm_strong_cas_exclusive_retry_and_mismatch": {
           "atomic-memory": [
-            16359
+            16367
           ],
           "load": [
-            16359
+            16367
           ],
           "store": [
-            16359
+            16367
           ]
         },
         "gc_atomic_u32_arm_encodings_preserve_width": {
           "atomic-memory": [
-            16381,
-            16382,
-            16383
+            16389,
+            16390,
+            16391
           ],
           "load": [
-            16381,
-            16383
+            16389,
+            16391
           ],
           "store": [
-            16382,
-            16383
+            16390,
+            16391
           ]
         },
         "encodes_reference_instructions": {
           "blocking-boundary": [
-            16408
+            16416
           ],
           "store": [
-            16419
+            16427
           ],
           "load": [
-            16420
+            16428
           ]
         },
         "encodes_gc_port_instructions": {
           "load": [
-            16469,
-            16470,
-            16472
+            16477,
+            16478,
+            16480
           ],
           "store": [
-            16471
+            16479
           ]
         },
         "encodes_unsigned_conditional_branches": {
           "call": [
-            16493,
-            16494
+            16501,
+            16502
           ]
         },
         "portable_gc_routines_emit_valid_aarch64": {
           "static-data": [
-            16510,
-            16511,
-            16517,
-            16526,
-            16533,
+            16518,
+            16519,
+            16525,
             16534,
-            16539,
-            16540,
-            16551,
-            16552,
-            16553
+            16541,
+            16542,
+            16547,
+            16548,
+            16559,
+            16560,
+            16561
           ],
           "root": [
-            16518,
-            16540,
-            16546
+            16526,
+            16548,
+            16554
           ],
           "barrier": [
-            16558
+            16566
           ],
           "blocking-boundary": [
-            16572
+            16580
           ]
         },
         "branches_resolve_forward_and_backward": {
           "call": [
-            16583,
-            16584
+            16591,
+            16592
           ]
         }
       }
@@ -27596,95 +27596,103 @@
       "functions": {}
     },
     "crates/klassic-native/src/generator_loops.rs": {
-      "sha256": "45d789dae691dd0895063fad5517dbceaae72274ee04887f1c47a8ec481e6c2b",
-      "site_count": 32,
+      "sha256": "1a8158e4fb37aa7ead9a9d6dd83d3f1b52c6617594e9d2a0e0fc15a527ca7563",
+      "site_count": 34,
       "functions": {
         "computing_loop_in_scope": {
           "root": [
-            335
+            406
           ],
           "load": [
-            395,
-            397,
-            436
+            466,
+            468,
+            508
           ],
           "call": [
-            426
+            498
+          ]
+        },
+        "computing_while": {
+          "call": [
+            540
+          ],
+          "safepoint": [
+            556
           ]
         },
         "emit_leave_homes": {
           "store": [
-            460,
-            463
+            568,
+            571
           ]
         },
         "emit_find_storage": {
           "load": [
-            474,
-            478,
-            479
+            582,
+            586,
+            587
           ],
           "call": [
-            476,
-            481
+            584,
+            589
           ],
           "barrier": [
-            477
+            585
           ],
           "store": [
-            485,
-            486
+            593,
+            594
           ]
         },
         "slot_register": {
           "load": [
-            494
+            602
           ]
         },
         "loop_index": {
           "load": [
-            518
+            626
           ]
         },
         "emit_access": {
           "load": [
-            545,
-            548
+            653,
+            656
           ],
           "barrier": [
-            547
+            655
           ]
         },
         "binary_of_words": {
           "raw-instruction": [
-            974,
-            976
+            1082,
+            1084
           ]
         },
         "word_operand": {
           "raw-instruction": [
-            1034
+            1142
           ],
           "load": [
-            1043
+            1151
           ]
         },
         "computing_list_loop": {
           "store": [
-            1234,
-            1241,
-            1245
+            1342,
+            1349,
+            1353
           ],
           "load": [
-            1238,
-            1243
+            1346,
+            1351
           ],
           "call": [
-            1239,
-            1246
+            1347,
+            1354
           ],
           "barrier": [
-            1244
+            1352
           ]
         }
       }
@@ -29347,7 +29355,7 @@
       "functions": {}
     },
     "crates/klassic-native/src/owned_tables.rs": {
-      "sha256": "f20a8d100bc390b5b926ac6cc77d1b84f3bc85a4f0b5cfe2762a2a0f788f1f10",
+      "sha256": "d63e2ab82db73604fd095b3b3a500f5f60727473cb237d774887e5648d8e0137",
       "site_count": 0,
       "functions": {}
     },
