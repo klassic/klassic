@@ -10377,30 +10377,27 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/production/host.rs": {
-      "sha256": "a19cd461317b20510c325fdf64bfdef8f580aacbaf47a17a99b0e91b36ae2216",
-      "site_count": 9,
+      "sha256": "1b52935bdcc1d405bf7f2c0f195cd63892caeb70124d5f5de77cbcca84a094e5",
+      "site_count": 8,
       "functions": {
         "emit_exit_report": {
           "call": [
             149,
             156,
             158
-          ],
-          "load": [
-            161
           ]
         },
         "load_field": {
           "load": [
-            202,
-            203
+            197,
+            198
           ]
         },
         "emit_samples": {
           "load": [
-            244,
-            245,
-            256
+            239,
+            240,
+            251
           ]
         }
       }
@@ -10454,7 +10451,7 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/production/mark.rs": {
-      "sha256": "04526f2ec5d67b073f697c2618c6789a81bb34ff73cf02b19195b01bc1215321",
+      "sha256": "3c219e81b81ca7614fab3f598561db4fea2c62c13fbebe1988fa302e34692848",
       "site_count": 95,
       "functions": {
         "<module>": {
@@ -10464,210 +10461,210 @@
         },
         "emit_summary": {
           "load": [
-            75,
-            86,
-            99,
-            103
+            80,
+            91,
+            104,
+            108
           ],
           "store": [
-            130,
             135,
-            140
+            140,
+            145
           ]
         },
         "alloc_black": {
           "load": [
-            171,
-            175,
+            176,
             180,
-            183
+            185,
+            188
           ]
         },
         "blacken_page": {
           "load": [
-            210,
-            213,
-            228
+            215,
+            218,
+            233
           ],
           "store": [
-            221
+            226
           ],
           "atomic-memory": [
-            227
+            232
           ]
         },
         "trigger": {
           "load": [
-            241,
-            245,
-            259,
-            263,
-            266,
-            274
+            246,
+            250,
+            264,
+            268,
+            271,
+            279
           ],
           "call": [
-            269,
-            280
+            274,
+            285
           ]
         },
         "reset_old_trigger": {
           "load": [
-            287,
-            288
+            292,
+            293
           ],
           "store": [
-            290
+            295
           ]
         },
         "latch_old_pressure": {
           "load": [
-            302,
-            305,
-            309,
-            316,
-            317,
-            323,
-            343,
-            344,
+            307,
+            310,
+            314,
+            321,
+            322,
+            328,
+            348,
             349,
-            351
+            354,
+            356
           ],
           "store": [
-            356
+            361
           ]
         },
         "old_usage": {
           "load": [
-            363,
-            364,
-            366,
             368,
-            370
+            369,
+            371,
+            373,
+            375
           ]
         },
         "record_start_pressure": {
           "load": [
-            377,
-            385,
+            382,
             390,
-            400,
-            401
+            395,
+            405,
+            406
           ],
           "store": [
-            378,
-            387,
-            414
+            383,
+            392,
+            419
           ]
         },
         "allocated_pages": {
           "load": [
-            418,
-            419
+            423,
+            424
           ]
         },
         "compare_trigger": {
           "load": [
-            426
+            431
           ]
         },
         "skip_if_already_started": {
           "load": [
-            433,
-            435
+            438,
+            440
           ]
         },
         "young_flips_since_start": {
           "load": [
-            442,
-            444
+            447,
+            449
           ]
         },
         "try_finish": {
           "load": [
-            457,
-            461,
-            464
+            462,
+            466,
+            469
           ],
           "call": [
-            468
+            473
           ]
         },
         "adopt_cut": {
           "load": [
-            476
+            481
           ]
         },
         "complete": {
           "load": [
-            489
+            494
           ],
           "store": [
-            497
+            502
           ]
         },
         "tune_trigger": {
           "load": [
-            509,
-            514
+            514,
+            519
           ],
           "store": [
-            528
+            533
           ]
         },
         "after_young_flip": {
           "load": [
-            535,
-            543
+            540,
+            548
           ],
           "store": [
-            546
+            551
           ]
         },
         "drain": {
           "load": [
-            556,
-            567,
-            571,
-            605,
-            615,
-            619
+            561,
+            572,
+            576,
+            610,
+            620,
+            624
           ],
           "store": [
-            593,
-            601,
-            602,
-            604,
-            606
+            598,
+            606,
+            607,
+            609,
+            611
           ]
         },
         "emit_mark": {
           "load": [
-            656,
-            657
+            661,
+            662
           ]
         },
         "emit_mark_finish": {
           "load": [
-            715,
-            724
+            720,
+            729
           ],
           "call": [
-            720
+            725
           ]
         },
         "emit_mark_start": {
           "load": [
-            765,
-            769,
-            798
+            770,
+            774,
+            803
           ],
           "store": [
-            791,
-            794,
-            800
+            796,
+            799,
+            805
           ],
           "root": [
-            809
+            814
           ]
         }
       }

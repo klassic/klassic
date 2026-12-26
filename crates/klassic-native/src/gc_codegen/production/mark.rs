@@ -51,8 +51,11 @@ pub(super) const INDEPENDENT_FINISHES: usize =
     offset_of!(super::Runtime, old_marks_finished_independently);
 pub(super) const MAX_FINISH_NS: usize = offset_of!(super::Runtime, pause_max_mark_finish);
 
-/// Snapshot the latest mark's start-page charges for the exit report and
-/// freeze delayed uncommit so the commit counters stay consistent while
+/// What the exit report needs summed up. This is a routine of the collector,
+/// since the report itself is written by an assembler that does not know where
+/// a thread's words are.
+///
+/// Snapshot the latest mark's start-page charges and freeze delayed uncommit so the commit counters stay consistent while
 /// they are printed. Mutators have already joined and the worker lock
 /// excludes tracing.
 pub(super) fn emit_summary<E: PortableAsm>(
@@ -62,12 +65,14 @@ pub(super) fn emit_summary<E: PortableAsm>(
 ) {
     let g = &l.geo;
     a.bind_text_label(l.summarize_old_mark);
+    a.push_reg(R::V3);
+    super::load_runtime(a, runtime);
+    super::threads::sum_allocated(a);
     if !l.timing {
+        a.pop_reg(R::V3);
         a.ret();
         return;
     }
-    a.push_reg(R::V3);
-    super::load_runtime(a, runtime);
     super::worker::lock(a, l);
     super::lea_rt(a, R::V6, g.layout.old_mark_pages as usize);
     let heap_pages = g.pages + g.old_pages;
