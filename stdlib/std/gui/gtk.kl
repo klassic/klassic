@@ -206,6 +206,7 @@ extern "libgtk-3.so.0" def gtkSelectionDataGetUris(data: Long): Long = "gtk_sele
 extern "libglib-2.0.so.0" def gFilenameFromUri(uri: Long, host: Long, error: Long): Long = "g_filename_from_uri"
 extern "libgio-2.0.so.0" def gBusGetSync(kind: Int, cancel: Long, error: Long): Long = "g_bus_get_sync"
 extern "libgio-2.0.so.0" def gDbusConnectionCall(bus: Long, name: String, path: String, interface: String, method: String, values: Long, answer: Long, flags: Int, wait: Int, cancel: Long, done: Long, data: Long): Unit = "g_dbus_connection_call"
+extern "libglib-2.0.so.0" def gVariantNewName(form: String,..., name: String): Long = "g_variant_new_parsed"
 extern "libglib-2.0.so.0" def gVariantNewParsed(form: String,..., program: String, icon: String, title: String, detail: String): Long = "g_variant_new_parsed"
 extern "libglib-2.0.so.0" def gStrfreev(texts: Long): Unit = "g_strfreev"
 extern "libgtk-3.so.0" def gtkCellRendererPixbufNew(): Long = "gtk_cell_renderer_pixbuf_new"
@@ -233,6 +234,25 @@ extern "libgtk-3.so.0" def gtkSeparatorMenuItemNew(): Long = "gtk_separator_menu
 extern "libgtk-3.so.0" def gtkMenuItemSetSubmenu(item: Long, menu: Long): Unit = "gtk_menu_item_set_submenu"
 extern "libgtk-3.so.0" def gtkMenuShellAppend(menu: Long, item: Long): Unit = "gtk_menu_shell_append"
 extern "libgtk-3.so.0" def gtkMenuShellPrepend(menu: Long, item: Long): Unit = "gtk_menu_shell_prepend"
+extern "libgtk-3.so.0" def gtkMenuShellInsert(menu: Long, item: Long, place: Int): Unit = "gtk_menu_shell_insert"
+extern "libgtk-3.so.0" def gtkStatusIconNew(): Long = "gtk_status_icon_new"
+extern "libgtk-3.so.0" def gtkStatusIconSetFromPixbuf(icon: Long, picture: Long): Unit = "gtk_status_icon_set_from_pixbuf"
+extern "libgtk-3.so.0" def gtkStatusIconSetTooltipText(icon: Long, text: String): Unit = "gtk_status_icon_set_tooltip_text"
+extern "libgtk-3.so.0" def gtkStatusIconSetVisible(icon: Long, on: Int): Unit = "gtk_status_icon_set_visible"
+extern "libgtk-3.so.0" def gtkStatusIconIsEmbedded(icon: Long): Int = "gtk_status_icon_is_embedded"
+extern "libgdk-3.so.0" def gdkPixbufGetFromSurface(surface: Long, x: Int, y: Int, width: Int, height: Int): Long = "gdk_pixbuf_get_from_surface"
+extern "libcairo.so.2" def cairoSurfaceWriteToPng(surface: Long, path: String): Int = "cairo_surface_write_to_png"
+extern "libgmodule-2.0.so.0" def gModuleOpen(name: String, flags: Int): Long = "g_module_open"
+extern "libgmodule-2.0.so.0" def gModuleSymbol(library: Long, name: String, into: Long): Int = "g_module_symbol"
+extern "libglib-2.0.so.0" def gGetUserRuntimeDir(): String = "g_get_user_runtime_dir"
+extern "libglib-2.0.so.0" def gUuidStringRandom(): Long = "g_uuid_string_random"
+extern "libgio-2.0.so.0" def gDbusConnectionCallSync(bus: Long, name: String, path: String, interface: String, method: String, values: Long, answer: Long, flags: Int, wait: Int, cancel: Long, error: Long): Long = "g_dbus_connection_call_sync"
+extern "libglib-2.0.so.0" def gVariantUnref(value: Long): Unit = "g_variant_unref"
+extern "" def callNewIndicator(function: Long, name: String, icon: String, category: Int): Long
+extern "" def callSetNumber(function: Long, object: Long, value: Int): Unit
+extern "" def callSetObject(function: Long, object: Long, value: Long): Unit
+extern "" def callSetText(function: Long, object: Long, text: String): Unit
+extern "" def callSetIcon(function: Long, object: Long, icon: String, text: String): Unit
 extern "libgtk-3.so.0" def gtkMenuPopupAtPointer(menu: Long, event: Long): Unit = "gtk_menu_popup_at_pointer"
 extern "libgtk-3.so.0" def gtkFileChooserNativeNew(title: String, parent: Long, action: Int, accept: Long, cancel: Long): Long = "gtk_file_chooser_native_new"
 extern "libgtk-3.so.0" def gtkPrintUnixDialogNew(title: String, owner: Long): Long = "gtk_print_unix_dialog_new"
@@ -402,6 +422,7 @@ private val sOver = 27
 private val sOut = 28
 private val sDrop = 29
 private val sDragEnd = 30
+private val sPopup = 31
 private val sColumn = 50
 
 // Call `use` with the address and the size of a copy of `text`, which can be
@@ -1573,13 +1594,17 @@ private def guiRowOver(id: Int, context: Long, x: Int, y: Int): Boolean = {
 
 // ---- notifications
 
-private def backendNotify(id: Int, title: String, detail: String): Unit = {
-  // G_BUS_TYPE_SESSION; without a bus there is nobody to show it. It is kept,
-  // since messages still go out after the call.
+// G_BUS_TYPE_SESSION. It is kept, since messages still go out after a call.
+private def guiSessionBus(): Long = {
   if(guiBus == 0L) {
     guiBus = gBusGetSync(2, 0L, 0L)
   }
-  if(guiBus != 0L) {
+  guiBus
+}
+
+private def backendNotify(id: Int, title: String, detail: String): Unit = {
+  // Without a bus there is nobody to show it.
+  if(guiSessionBus() != 0L) {
     // The text may hold marks such as <b>, which this one does not mean.
     val plain = replaceAll(replaceAll(detail, "&", "&amp;"), "<", "&lt;")
     val values = gVariantNewParsed("(%s, uint32 0, %s, %s, %s, @as [], @a{sv} {}, -1)", guiTexts[id][tText], "", title, plain)
@@ -1910,7 +1935,8 @@ private def backendForget(id: Int): Unit = {
       gSourceRemove(int(handle))
       ()
     }
-  } else if(kind == guiMenuKind) {
+  } else if(kind == guiTrayKind) guiForgetTray(id)
+  else if(kind == guiMenuKind) {
     if(guiLongs[id][hMain] != 0L) gtkWidgetDestroy(guiLongs[id][hMain]) else gtkWidgetDestroy(handle)
   } else if(kind == guiMenuItemKind || kind == guiMenuLineKind || kind == guiWindowKind) {
     gtkWidgetDestroy(handle)
@@ -1931,6 +1957,140 @@ private def backendForget(id: Int): Unit = {
 // ---- windows
 
 private def backendClosing(id: Int): Unit = ()
+
+private def backendHide(id: Int): Unit = gtkWidgetHide(guiHandle(id))
+
+// ---- icons in the tray. Desktops of today take them over D-Bus, for which there
+// is a library that not every system has; the others embed a small window.
+
+private mutable guiIndicators = 0L
+private mutable guiIndicatorsKnown = false
+
+private def guiIndicator(name: String): Long = if(gModuleSymbol(guiIndicators, "app_indicator_" + name, guiScratch) != 0) __peekWord(guiScratch) else 0L
+
+private def guiHasIndicators(): Boolean = {
+  if(!guiIndicatorsKnown) {
+    guiIndicatorsKnown = true
+    if(guiSessionBus() != 0L) {
+      val name = "org.freedesktop.DBus"
+      val owner = gDbusConnectionCallSync(guiBus, name, "/org/freedesktop/DBus", name, "GetNameOwner", gVariantNewName("(%s,)", "org.kde.StatusNotifierWatcher"), 0L, 0, 1000, 0L, 0L)
+      if(owner != 0L) {
+        gVariantUnref(owner)
+        foreach(library in ["libayatana-appindicator3.so.1" "libappindicator3.so.1"]) {
+          if(guiIndicators == 0L) {
+            guiIndicators = gModuleOpen(library, 0)
+          }
+        }
+      }
+    }
+  }
+  guiIndicators != 0L
+}
+
+private def backendTray(id: Int): Unit = if(guiHasIndicators()) guiIndicate(id) else {
+  if(guiHandle(id) == 0L) {
+    val icon = gtkStatusIconNew()
+    guiLongs[id][hHandle] = icon
+    guiConnect(icon, "activate", id, sMain)
+    guiConnect(icon, "popup-menu", id, sPopup)
+  }
+  val surface = guiTraySurface(id, 32)
+  val picture = gdkPixbufGetFromSurface(surface, 0, 0, 32, 32)
+  gtkStatusIconSetFromPixbuf(guiHandle(id), picture)
+  gObjectUnref(picture)
+  cairoSurfaceDestroy(surface)
+  gtkStatusIconSetTooltipText(guiHandle(id), guiTexts[id][tText])
+  gtkStatusIconSetVisible(guiHandle(id), 1)
+}
+
+private def backendTrayEnd(id: Int): Unit = if(guiIndicators == 0L) gtkStatusIconSetVisible(guiHandle(id), 0) else {
+  // APP_INDICATOR_STATUS_PASSIVE
+  callSetNumber(guiIndicator("set_status"), guiHandle(id), 0)
+  if(guiTexts[id][tPath] != "") {
+    FileOutput#delete(guiTexts[id][tPath])
+    guiTexts[id][tPath] = ""
+  }
+}
+
+private def backendTrayShown(id: Int): Boolean = guiIndicators != 0L || gtkStatusIconIsEmbedded(guiHandle(id)) != 0
+
+// The icon on a clear ground. GNOME's bar is dark, others follow the theme.
+private def guiTraySurface(id: Int, size: Int): Long = {
+  val sign = guiTexts[id][tIcon]
+  val surface = cairoImageSurfaceCreate(0, size, size)
+  val cairo = cairoCreate(surface)
+  if(guiIsFile(sign)) {
+    val (x, y, width, height) = guiSignFrame(sign, double(size))
+    guiPaintShape(0L, cairo, GuiPicture(x, y, width, height, sign))
+  } else {
+    guiSource(cairo, if(guiDark || (hasEnv("XDG_CURRENT_DESKTOP") && contains(getEnv("XDG_CURRENT_DESKTOP"), "GNOME"))) 0xF2F2F2 else 0x2E3436)
+    guiInkPath(cairo, guiScaled(guiIcon(if(sign == "") "file" else sign), 0.0, 0.0, double(size) / 24.0), double(size) / 12.0)
+  }
+  cairoDestroy(cairo)
+  surface
+}
+
+// The desktop gets the picture as a file and paints the menu itself. It opens
+// the menu at every press: what a press does is the first entry of it.
+private def guiIndicate(id: Int): Unit = {
+  val made = guiHandle(id) != 0L
+  val old = guiTexts[id][tPath]
+  val path = guiTrayFile(id)
+  val text = guiTexts[id][tText]
+  if(!made) {
+    // APP_INDICATOR_CATEGORY_APPLICATION_STATUS
+    guiLongs[id][hHandle] = callNewIndicator(guiIndicator("new"), "klassic-#{guiUuid()}", path, 0)
+  } else {
+    callSetIcon(guiIndicator("set_icon_full"), guiHandle(id), path, text)
+  }
+  if(old != "") {
+    FileOutput#delete(old)
+  }
+  // APP_INDICATOR_STATUS_ACTIVE
+  callSetNumber(guiIndicator("set_status"), guiHandle(id), 1)
+  callSetText(guiIndicator("set_title"), guiHandle(id), text)
+  val own = guiContextOf(id)
+  if(own < 0 && guiLongs[id][hMain] == 0L) {
+    guiLongs[id][hMain] = gObjectRefSink(gtkMenuNew())
+  }
+  val menu = if(own < 0) guiLongs[id][hMain] else guiHandle(own)
+  if(guiInts[id][pFlag] == 1) {
+    if(guiLongs[id][hMore] != 0L) {
+      gtkWidgetDestroy(guiLongs[id][hMore])
+    }
+    val item = gtkMenuItemNewWithLabel(text)
+    guiLongs[id][hMore] = item
+    gtkMenuShellInsert(menu, item, 0)
+    gtkWidgetShow(item)
+    guiConnect(item, "activate", id, sMain)
+  }
+  callSetObject(guiIndicator("set_menu"), guiHandle(id), menu)
+}
+
+private def guiUuid(): String = {
+  val text = gUuidStringRandom()
+  val uuid = __stringAt(text)
+  gFree(text)
+  uuid
+}
+
+// A new name each time, since desktops keep the picture of a known one.
+private def guiTrayFile(id: Int): String = {
+  val path = "#{gGetUserRuntimeDir()}/klassic-#{guiUuid()}.png"
+  val surface = guiTraySurface(id, 48)
+  cairoSurfaceWriteToPng(surface, path)
+  cairoSurfaceDestroy(surface)
+  guiTexts[id][tPath] = path
+  path
+}
+
+private def guiForgetTray(id: Int): Unit = {
+  backendTrayEnd(id)
+  if(guiLongs[id][hMain] != 0L) {
+    gtkWidgetDestroy(guiLongs[id][hMain])
+  }
+  gObjectUnref(guiHandle(id))
+}
 
 private def backendShow(id: Int): Unit = {
   if(guiInts[id][pStyle] == 1) {
@@ -2137,7 +2297,15 @@ private def guiAddToMenu(id: Int, menu: Long, item: Long, what: Int, on: Boolean
 
 private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!guiAlive(id)) 0 else {
   val kind = guiKind(id)
-  if(what == sMain) {
+  if(kind == guiTrayKind) {
+    if(guiIndicators != 0L) guiRaise(id, aMain) else {
+      val menu = guiTrayPressed(id, what == sPopup)
+      if(menu >= 0) {
+        gtkMenuPopupAtPointer(guiHandle(menu), 0L)
+      }
+    }
+    0
+  } else if(what == sMain) {
     guiChanged(id, kind, b)
     0
   } else if(what == sFieldMenu) {

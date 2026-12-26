@@ -96,7 +96,7 @@ private def guiNotePlaces(last: Boolean): Unit = {
   while(at < guiPlaced.size()) {
     val id = guiPlaced[at].window
     val known = guiPlaced[at].known
-    if(guiAlive(id) && guiInts[id][pFlag] == 1) {
+    if(guiAlive(id) && guiInts[id][pFlag] == 1 && guiInts[id][pShown] == 1) {
       val (x, y, state) = backendWhere(id)
       if(state == guiNormalPlace) {
         val seen = guiPlaced[at].seen

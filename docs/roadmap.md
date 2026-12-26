@@ -40,8 +40,8 @@ useful first.
 
 ## Reach
 
-- `std.gui`: an icon in the notification area; rich text; right-to-left
-  layouts. A Wayland build without XWayland has not been tried.
+- `std.gui`: rich text; right-to-left layouts. A Wayland build without XWayland
+  has not been tried.
 - The planned targets in
   [native-coverage.md](native-coverage.md#target-matrix).
 

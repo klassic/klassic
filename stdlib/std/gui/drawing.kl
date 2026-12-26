@@ -375,20 +375,25 @@ def drawIcon(canvas: Widget, name: String, x: Int, y: Int, size: Int, color: Str
 def iconNames(): List<String> = Array#toList(guiIconNames)
 
 // Give a button or an item of a menu an icon before its text; a button without a
-// text shows the icon only.
+// text shows the icon only. The one made with `trayIcon` is replaced.
 def setIcon(widget: Widget, name: String): Unit = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
-  if(kind != guiButtonKind && kind != guiImageKind && (kind != guiMenuItemKind || guiInts[id][pFlag] == 1)) {
+  if(kind == guiTrayKind) {
+    guiCheckTray(name)
+    guiTexts[id][tIcon] = name
+    backendTray(id)
+  } else if(kind != guiButtonKind && kind != guiImageKind && (kind != guiMenuItemKind || guiInts[id][pFlag] == 1)) {
     __fail("gui: only a button, an icon or an item of a menu without a mark has an icon")
-  }
-  if(name != "") {
-    guiIconPlace(name)
-  }
-  guiTexts[id][tIcon] = name
-  backendStyle(id)
-  if(kind == guiButtonKind) {
-    guiResized(id)
+  } else {
+    if(name != "") {
+      guiIconPlace(name)
+    }
+    guiTexts[id][tIcon] = name
+    backendStyle(id)
+    if(kind == guiButtonKind) {
+      guiResized(id)
+    }
   }
 }
 

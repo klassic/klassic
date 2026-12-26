@@ -57,6 +57,7 @@ private val guiMenuItemKind = 41
 private val guiMenuLineKind = 42
 private val guiTimerKind = 43
 private val guiShortcutKind = 44
+private val guiTrayKind = 45
 
 // ---- the state of a widget: numbers, handles, texts and handlers, each at
 // the widget's id and then at one of these places
@@ -80,7 +81,7 @@ private val pSize = 10
 private val pBold = 11
 private val pStyle = 12
 private val pEnabled = 13
-// 0 once the program has hidden it, and whether it is on screen for the
+// 0 once the program has hidden it, also a window, and whether it is on screen for the
 // system.
 private val pShown = 14
 private val pSeen = 15

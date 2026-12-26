@@ -353,6 +353,8 @@ def setText(widget: Widget, text: String): Unit = {
   guiTexts[id][tText] = text
   if(guiKind(id) == guiPageKind) {
     backendPage(guiInts[id][pParent])
+  } else if(guiKind(id) == guiTrayKind) {
+    backendTray(id)
   } else {
     backendSetText(id)
   }
@@ -479,7 +481,7 @@ def click(widget: Widget): Unit = {
       backendSetValue(id)
       guiMuted -= 1
       guiRaise(id, aMain)
-    } else if(kind == guiButtonKind || kind == guiMenuItemKind || kind == guiLinkKind || kind == guiImageKind) {
+    } else if(kind == guiButtonKind || kind == guiMenuItemKind || kind == guiLinkKind || kind == guiImageKind || kind == guiTrayKind) {
       guiRaise(id, aMain)
     } else {
       __fail("gui: this widget cannot be clicked")
@@ -487,14 +489,19 @@ def click(widget: Widget): Unit = {
   }
 }
 
-// Replace the handler of a button, a link, an image or a menu item.
+// Replace the handler of a button, a link, an image, a menu item or an icon made
+// with `trayIcon`.
 def onClick(widget: Widget, handler: () => Unit): Unit = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
-  if(kind != guiButtonKind && kind != guiMenuItemKind && kind != guiLinkKind && kind != guiImageKind) {
+  if(kind != guiButtonKind && kind != guiMenuItemKind && kind != guiLinkKind && kind != guiImageKind && kind != guiTrayKind) {
     __fail("gui: this widget is not a button, a link, an image or a menu item")
   }
   guiOn(id, aMain, handler)
+  if(kind == guiTrayKind) {
+    guiInts[id][pFlag] = 1
+    backendTray(id)
+  }
   if(kind == guiImageKind) {
     guiInts[id][pFlag] = 1
   }
@@ -654,6 +661,9 @@ def contextMenu(widget: Widget): Widget = {
   val id = guiAdd(guiMenuKind, into)
   guiInts[id][pFlag] = 1
   backendMenu(id)
+  if(guiKind(into) == guiTrayKind) {
+    backendTray(into)
+  }
   #Widget(id)
 }
 
@@ -671,7 +681,7 @@ private def guiContextOf(id: Int): Int = {
       }
       kid += 1
     }
-    at = if(guiEdits(at) || guiKind(at) == guiNumberKind) -1 else guiInts[at][pParent]
+    at = if(guiEdits(at) || guiKind(at) == guiNumberKind || guiKind(at) == guiTrayKind) -1 else guiInts[at][pParent]
   }
   found
 }
@@ -920,6 +930,7 @@ private def guiFirstSize(id: Int): Unit = {
 
 private def guiShowWindow(id: Int): Unit = if(guiInts[id][pFlag] == 0) {
   guiInts[id][pFlag] = 1
+  guiInts[id][pShown] = 1
   guiPaint()
   val placed = guiHasPlace(id)
   if(placed) {
@@ -934,7 +945,10 @@ private def guiShowWindow(id: Int): Unit = if(guiInts[id][pFlag] == 0) {
   if(placed && guiPlaced[guiPlaceOf(id)].known[4] == 1) {
     backendState(id, "maximized")
   }
-} else backendShow(id)
+} else {
+  guiInts[id][pShown] = 1
+  backendShow(id)
+}
 
 def show(window: Widget): Unit = guiShowWindow(guiCheckKind(window, guiWindowKind, "a window"))
 
@@ -994,13 +1008,14 @@ def onFailure(handler: (String) => Unit): Unit = {
   guiFailed.push(handler)
 }
 
-// Show every window and deliver events until all windows are closed or
+// Show every window that is not hidden and deliver events until all windows are closed or
 // `quit` is called. A dialog is left to `showDialog`.
 def run(): Unit = {
   guiQuitting = false
+  guiShowTrays(true)
   mutable id = 0
   while(id < guiInts.size()) {
-    if(guiKind(id) == guiWindowKind && guiAlive(id) && guiInts[id][pValue] < 0) {
+    if(guiKind(id) == guiWindowKind && guiAlive(id) && guiInts[id][pValue] < 0 && guiInts[id][pShown] == 1) {
       guiShowWindow(id)
     }
     id += 1
@@ -1009,6 +1024,7 @@ def run(): Unit = {
     step(true)
   }
   guiKeepPlaces()
+  guiShowTrays(false)
 }
 
 extension (this: Widget) {

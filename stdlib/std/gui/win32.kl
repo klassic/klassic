@@ -37,6 +37,8 @@ extern "user32.dll" def getWindowRect(window: Long, rectangle: Long): Int = "Get
 extern "user32.dll" def mapWindowPoints(from: Long, to: Long, points: Long, count: Int): Int = "MapWindowPoints"
 extern "user32.dll" def loadCursor(program: Long, name: Long): Long = "LoadCursorW"
 extern "kernel32.dll" def getStdHandle(which: Int): Long = "GetStdHandle"
+extern "user32.dll" def destroyIcon(icon: Long): Int = "DestroyIcon"
+extern "user32.dll" def registerWindowMessage(name: Long): Int = "RegisterWindowMessageW"
 extern "user32.dll" def loadIcon(program: Long, name: Long): Long = "LoadIconW"
 extern "user32.dll" def setCursor(cursor: Long): Long = "SetCursor"
 extern "user32.dll" def showWindow(window: Long, how: Int): Int = "ShowWindow"
@@ -142,6 +144,7 @@ extern "gdiplus.dll" def gdiplusStartup(token: Long, input: Long, output: Long):
 extern "gdiplus.dll" def gdipCreateFromHDC(dc: Long, graphics: Long): Int = "GdipCreateFromHDC"
 extern "gdiplus.dll" def gdipCreateBitmap(width: Int, height: Int, stride: Int, format: Int, dots: Long, picture: Long): Int = "GdipCreateBitmapFromScan0"
 extern "gdiplus.dll" def gdipGetImageGraphics(picture: Long, graphics: Long): Int = "GdipGetImageGraphicsContext"
+extern "gdiplus.dll" def gdipCreateIcon(picture: Long, icon: Long): Int = "GdipCreateHICONFromBitmap"
 extern "gdiplus.dll" def gdipCreateHandle(picture: Long, handle: Long, behind: Int): Int = "GdipCreateHBITMAPFromBitmap"
 extern "gdiplus.dll" def gdipDisposeImage(picture: Long): Int = "GdipDisposeImage"
 extern "gdiplus.dll" def gdipDeleteGraphics(graphics: Long): Int = "GdipDeleteGraphics"
@@ -2456,10 +2459,12 @@ private val guiNoticeMessage = 32769
 // icon goes the notification goes as well, also from the list of those that the
 // user has missed: so it stays until the user comes to the window.
 private def backendNotify(id: Int, title: String, detail: String): Unit = {
-  val shown = guiInts[id][pNotice] == 1
+  // The icon of the program does for its messages as well.
+  val tray = guiTrayOf(id)
+  val shown = tray >= 0 || guiInts[id][pNotice] == 1
   val before = guiStackTop
   // NOTIFYICONDATAW with NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO
-  val settings = guiNotice(id, 1 + 2 + 4 + 16)
+  val settings = guiNotice(id, if(tray >= 0) tray + 1 else 1, if(tray >= 0) 16 else 1 + 2 + 4 + 16)
   guiSetInt32(settings + 24L, guiNoticeMessage)
   val icon = loadIcon(guiProgram, 1L)
   __pokeWord(settings + 32L, if(icon == 0L) loadIcon(0L, 32512L) else icon)
@@ -2469,15 +2474,19 @@ private def backendNotify(id: Int, title: String, detail: String): Unit = {
   guiCopyWide(title, settings + 820L, 64)
   // NIM_MODIFY, NIM_ADD
   shellNotifyIcon(if(shown) 1 else 0, settings)
-  guiInts[id][pNotice] = 1
+  if(tray < 0) {
+    guiInts[id][pNotice] = 1
+  }
   guiStackTop = before
 }
 
-private def guiNotice(id: Int, flags: Int): Long = {
+// Icon number `number` of window `id`; that for notifications is number 1, and
+// others have the number of their widget and one more.
+private def guiNotice(id: Int, number: Int, flags: Int): Long = {
   val settings = guiRoom(976L)
   guiSetInt32(settings, 976)
   __pokeWord(settings + 8L, guiHandle(id))
-  guiSetInt32(settings + 16L, 1)
+  guiSetInt32(settings + 16L, number)
   guiSetInt32(settings + 20L, flags)
   settings
 }
@@ -2486,8 +2495,82 @@ private def guiEndNotice(id: Int): Unit = if(guiInts[id][pNotice] == 1) {
   guiInts[id][pNotice] = 0
   val before = guiStackTop
   // NIM_DELETE
-  shellNotifyIcon(2, guiNotice(id, 0))
+  shellNotifyIcon(2, guiNotice(id, 1, 0))
   guiStackTop = before
+}
+
+// ---- icons beside the clock
+
+// Sent to every window when the bar with the clock has begun anew, without the
+// icons it had.
+private mutable guiBarBegins = 0
+
+private def backendTray(id: Int): Unit = {
+  if(guiBarBegins == 0) {
+    val name = guiWide("TaskbarCreated")
+    guiBarBegins = registerWindowMessage(name)
+    guiFree(name)
+  }
+  val before = guiStackTop
+  guiUseScreen(id)
+  val old = guiLongs[id][hMore]
+  val sign = guiTexts[id][tIcon]
+  // The bar has a color of its own.
+  val light = guiSetting(-2147483647L, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "SystemUsesLightTheme", false) == "1"
+  guiLongs[id][hMore] = if(sign == "") 0L else guiSignIcon(sign, guiDots(16), if(light) 0x1F1F1F else 0xFFFFFF)
+  // NIF_MESSAGE | NIF_ICON | NIF_TIP
+  val settings = guiNotice(guiOwner(id), id + 1, 1 + 2 + 4)
+  guiSetInt32(settings + 24L, guiNoticeMessage)
+  val own = loadIcon(guiProgram, 1L)
+  __pokeWord(settings + 32L, if(sign != "") guiLongs[id][hMore] else if(own == 0L) loadIcon(0L, 32512L) else own)
+  guiCopyWide(guiTexts[id][tText], settings + 40L, 128)
+  // NIM_MODIFY, NIM_ADD
+  val done = shellNotifyIcon(if(guiInts[id][pNotice] == 1) 1 else 0, settings) != 0
+  guiInts[id][pNotice] = guiOne(done)
+  if(old != 0L) {
+    destroyIcon(old)
+    ()
+  }
+  guiStackTop = before
+}
+
+private def backendTrayEnd(id: Int): Unit = if(guiInts[id][pNotice] == 1) {
+  guiInts[id][pNotice] = 0
+  val before = guiStackTop
+  // NIM_DELETE
+  shellNotifyIcon(2, guiNotice(guiOwner(id), id + 1, 0))
+  guiStackTop = before
+}
+
+private def backendTrayShown(id: Int): Boolean = guiInts[id][pNotice] == 1
+
+private def guiSignIcon(sign: String, size: Int, rgb: Int): Long = {
+  val before = guiStackTop
+  val out = guiRoom(8L)
+  val picture = guiSignBitmap(sign, size, rgb)
+  gdipCreateIcon(picture, out)
+  val icon = __peekWord(out)
+  gdipDisposeImage(picture)
+  guiStackTop = before
+  icon
+}
+
+// What the user does with icon `number` of window `id`.
+private def guiTrayMouse(id: Int, tray: Int, message: Int): Unit = if(guiAlive(tray) && (message == 514 || message == 517)) {
+  // WM_LBUTTONUP, WM_RBUTTONUP
+  if(guiTrayPressed(tray, message == 517) >= 0) {
+    val before = guiStackTop
+    val point = guiRoom(8L)
+    getCursorPos(point)
+    // Else the menu would stay when the user presses somewhere else.
+    setForegroundWindow(guiHandle(id))
+    guiOpenContext(tray, guiInt32(point), guiInt32(point + 4L))
+    if(guiAlive(id)) {
+      postMessage(guiHandle(id), 0, 0L, 0L)
+      ()
+    }
+    guiStackTop = before
+  }
 }
 
 // ---- trees
@@ -3022,6 +3105,17 @@ private def guiDressItem(id: Int): Unit = {
 private def guiIconBitmap(name: String, size: Int, rgb: Int): Long = {
   val before = guiStackTop
   val out = guiRoom(8L)
+  val picture = guiSignBitmap(name, size, rgb)
+  gdipCreateHandle(picture, out, 0)
+  val handle = __peekWord(out)
+  gdipDisposeImage(picture)
+  guiStackTop = before
+  handle
+}
+
+private def guiSignBitmap(sign: String, size: Int, rgb: Int): Long = {
+  val before = guiStackTop
+  val out = guiRoom(8L)
   // PixelFormat32bppPARGB
   gdipCreateBitmap(size, size, 0, 0xE200B, 0L, out)
   val picture = __peekWord(out)
@@ -3029,13 +3123,14 @@ private def guiIconBitmap(name: String, size: Int, rgb: Int): Long = {
   val graphics = __peekWord(out)
   gdipSetSmoothing(graphics, 4)
   gdipSetPixelOffset(graphics, 4)
-  guiDrawIcon(graphics, name, 0, 0, size, rgb)
+  if(guiIsFile(sign)) {
+    gdipSetInterpolation(graphics, 7)
+    val (x, y, width, height) = guiSignFrame(sign, double(size))
+    guiPaintShape(0L, graphics, GuiPicture(x, y, width, height, sign))
+  } else guiDrawIcon(graphics, sign, 0, 0, size, rgb)
   gdipDeleteGraphics(graphics)
-  gdipCreateHandle(picture, out, 0)
-  val handle = __peekWord(out)
-  gdipDisposeImage(picture)
   guiStackTop = before
-  handle
+  picture
 }
 
 private def backendMenuItem(id: Int): Unit = {
@@ -3141,6 +3236,12 @@ private def backendForget(id: Int): Unit = {
   if(kind == guiTimerKind) {
     killTimer(guiHandle(owner), long(id + 16))
     ()
+  } else if(kind == guiTrayKind) {
+    backendTrayEnd(id)
+    if(guiLongs[id][hMore] != 0L) {
+      destroyIcon(guiLongs[id][hMore])
+      ()
+    }
   } else if(kind == guiMenuKind) {
     if(guiInts[id][pFlag] == 1) {
       destroyMenu(handle)
@@ -3203,6 +3304,12 @@ private def backendClosing(id: Int): Unit = {
     }
   }
   showWindow(window, 0)
+  ()
+}
+
+private def backendHide(id: Int): Unit = {
+  // SW_HIDE
+  showWindow(guiHandle(id), 0)
   ()
 }
 
@@ -3908,7 +4015,17 @@ private def guiWindowSays(id: Int, window: Long, message: Int, first: Long, seco
     // NIN_BALLOONUSERCLICK
     if(guiLow(second) == 1029) {
       guiEndNotice(id)
-      setForegroundWindow(window)
+      guiShowWindow(id)
+    } else if(first > 1L) {
+      guiTrayMouse(id, int(first) - 1, guiLow(second))
+    }
+    0L
+  } else if(message == guiBarBegins && message != 0) {
+    foreach(kid in guiKids[id]) {
+      if(guiKind(kid) == guiTrayKind) {
+        guiInts[kid][pNotice] = 0
+        backendTray(kid)
+      }
     }
     0L
   } else if(message == 563) {

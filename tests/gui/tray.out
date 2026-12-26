@@ -1,0 +1,16 @@
+3 songs
+pressed
+paused
+true, 1 open
+pressed
+Err(gui: there is no icon "no such")
+Err(gui: cannot read a picture from missing.png)
+Err(gui: this widget is not a window)
+Err(gui: a dialog is not hidden but closed, with `close`)
+Err(gui: this widget is not an icon made with `trayIcon`)
+Other
+Err(gui: the widget has been removed)
+still there
+goes on without a window
+Err(gui: the widget's window has been closed)
+0

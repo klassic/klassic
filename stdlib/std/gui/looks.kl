@@ -169,7 +169,7 @@ def setBackground(widget: Widget, color: String): Unit = {
   guiRestyleAll(id)
 }
 
-private def guiRestyleAll(id: Int): Unit = if(guiKind(id) == guiMenuItemKind) backendStyle(id) else if(guiKind(id) <= guiMenuKind) {
+private def guiRestyleAll(id: Int): Unit = if(guiKind(id) == guiMenuItemKind) backendStyle(id) else if(guiKind(id) == guiTrayKind) backendTray(id) else if(guiKind(id) <= guiMenuKind) {
   if(guiKind(id) < guiMenuKind) {
     guiRestyle(id)
   }

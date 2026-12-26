@@ -285,8 +285,8 @@ COM objects and messages to Objective-C objects of any signature are called.
 
 `stdlib/std/gui/` is one module: `core.kl` (every widget is a row of numbers and
 texts), `layout.kl`, `looks.kl` (themes and tones), `widgets.kl`, `data.kl`
-(lists, tables, trees), `drawing.kl` and `dialogs.kl`, followed by the backend of
-the target, `gtk.kl`, `win32.kl` or `appkit.kl`, which defines the `backend...`
+(lists, tables, trees), `drawing.kl`, `dialogs.kl` and smaller ones, followed by
+the backend of the target, `gtk.kl`, `win32.kl` or `appkit.kl`, which defines the `backend...`
 functions that the others call. Sizes and places are computed in Klassic, the
 same way for all; a backend only measures and moves. What the system reports is
 queued and given to the handlers by `step`, so a handler never runs inside a call

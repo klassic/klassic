@@ -116,6 +116,7 @@ private mutable guiDelivering = 0
 private mutable guiThemeStale = false
 // The widget with the keyboard, or -1, as far as the program knows.
 private mutable guiFocusKnown = -1
+private mutable guiLeaving = false
 private val guiUnsettled: Array<Int> = Array#empty()
 // The private characters that AppKit has for the keys without one, and the
 // names of the keys, in the same order.
@@ -216,6 +217,7 @@ private def guiMakeTargetClass(): Unit = {
   // The answer NO keeps the window, or the program: the handler ends it.
   guiMethodFor(cls, "windowShouldClose:", "c@:@", asked)
   guiMethodFor(cls, "applicationShouldTerminate:", "Q@:@", asked)
+  guiMethodFor(cls, "applicationShouldHandleReopen:hasVisibleWindows:", "c@:@c", asked)
   guiMethodFor(cls, "numberOfRowsInTableView:", "q@:@", asked)
   guiMethodFor(cls, "validateMenuItem:", "c@:@", asked)
   // A notification is shown also while the program is in front.
@@ -1911,7 +1913,11 @@ private def backendForget(id: Int): Unit = {
   val pool = poolPush()
   val kind = guiKind(id)
   val handle = guiHandle(id)
-  if(kind == guiTimerKind) {
+  if(kind == guiTrayKind) {
+    guiSet(guiGet(handle, "button"), "setTarget:", 0L)
+    guiSet(guiGet(objcClass("NSStatusBar"), "systemStatusBar"), "removeStatusItem:", handle)
+    guiSay0(handle, "autorelease")
+  } else if(kind == guiTimerKind) {
     guiSay0(handle, "invalidate")
     guiSay0(handle, "autorelease")
   } else if(kind == guiMenuKind) {
@@ -2009,6 +2015,50 @@ private def guiTop(id: Int): Int = {
 }
 
 private def backendClosing(id: Int): Unit = ()
+
+// ---- icons in the bar of menus
+
+private def backendTray(id: Int): Unit = {
+  val pool = poolPush()
+  if(guiHandle(id) == 0L) {
+    // NSSquareStatusItemLength
+    val item = send(sendD(guiGet(objcClass("NSStatusBar"), "systemStatusBar"), selector("statusItemWithLength:"), -2.0), selector("retain"))
+    guiLongs[id][hHandle] = item
+    guiAim(id, guiGet(item, "button"), "act:")
+    // NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp
+    guiSet(guiGet(item, "button"), "sendActionOn:", 4L + 16L)
+  }
+  val button = guiGet(guiHandle(id), "button")
+  val sign = guiTexts[id][tIcon]
+  val image = if(sign != "" && !guiIsFile(sign)) guiIconImage(sign, 18) else {
+    val picture = guiGet(guiGet(if(sign == "") guiGet(guiApplication, "applicationIconImage") else guiLoad(sign), "copy"), "autorelease")
+    val (x, y, width, height) = if(sign == "") (0.0, 0.0, 18.0, 18.0) else guiSignFrame(sign, 18.0)
+    sendE(picture, selector("setSize:"), #GuiExtent(width, height))
+    picture
+  }
+  guiSet(guiHandle(id), "setVisible:", 1L)
+  guiSet(button, "setImage:", image)
+  guiSet(button, "setToolTip:", guiString(guiTexts[id][tText]))
+  poolPop(pool)
+}
+
+private def backendTrayEnd(id: Int): Unit = guiSet(guiHandle(id), "setVisible:", 0L)
+
+private def backendTrayShown(id: Int): Boolean = true
+
+private def backendHide(id: Int): Unit = guiSet(guiHandle(id), "orderOut:", 0L)
+
+// The user has opened the program again, from the Dock: windows that it has
+// hidden come back if there is no other.
+private def guiReopened(): Unit = if(guiAllHidden()) {
+  mutable id = 0
+  while(id < guiInts.size()) {
+    if(guiKind(id) == guiWindowKind && guiAlive(id) && guiInts[id][pValue] < 0) {
+      guiShowWindow(id)
+    }
+    id += 1
+  }
+}
 
 private def backendShow(id: Int): Unit = {
   val pool = poolPush()
@@ -2135,7 +2185,14 @@ private def backendStep(wait: Boolean): Unit = {
   val pool = poolPush()
   guiFreshTrees()
   guiStepping += 1
-  mutable more = guiNextEvent(wait)
+  // The windows have been asked by now.
+  if(guiLeaving && !guiWaiting()) {
+    guiLeaving = false
+    if(guiAllHidden()) {
+      guiQuitting = true
+    }
+  }
+  mutable more = guiNextEvent(wait && !guiQuitting)
   while(more) {
     more = guiNextEvent(false)
   }
@@ -2410,13 +2467,18 @@ private def guiAsked(id: Int, name: Long, sender: Long): Long = if(name == selec
   else if(name == selector("windowShouldClose:")) {
     guiRaise(id, aMain)
     0L
+  } else if(name == selector("applicationShouldHandleReopen:hasVisibleWindows:")) {
+    guiReopened()
+    1L
   } else {
     guiLeave()
     0L
   }
 
-// The user ends the program: every window is asked to close.
+// The user ends the program: every window is asked to close. One that hides
+// instead does not keep the program.
 private def guiLeave(): Unit = {
+  guiLeaving = true
   mutable id = 0
   while(id < guiInts.size()) {
     if(guiKind(id) == guiWindowKind && guiAlive(id) && guiInts[id][pValue] < 0 && guiInts[id][pFlag] == 1) {
@@ -2499,7 +2561,16 @@ private def guiActed(id: Int, kind: Int): Unit = {
       guiChosen(id, Array#new(1, place))
     }
   } else if(kind == guiMenuItemKind) click(#Widget(id))
-  else guiRaise(id, aMain)
+  else if(kind == guiTrayKind) {
+    val event = guiGet(guiApplication, "currentEvent")
+    // NSEventTypeRightMouseUp, NSEventModifierFlagControl
+    val menu = guiTrayPressed(id, event != 0L && (guiGet(event, "type") == 4L || (guiGet(event, "modifierFlags") & 262144L) != 0L))
+    if(menu >= 0) {
+      val button = guiGet(handle, "button")
+      sendAPA(guiHandle(menu), selector("popUpMenuPositioningItem:atLocation:inView:"), 0L, #GuiSpot(0.0, sendForFrame(button, selector("bounds")).height + 4.0), button)
+      ()
+    }
+  } else guiRaise(id, aMain)
 }
 
 private def guiButtonName(number: Long): String = if(number == 0L) "left" else if(number == 2L) "middle" else if(number == 1L) "right" else ""

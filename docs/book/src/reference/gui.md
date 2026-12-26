@@ -359,6 +359,25 @@ which program that is, and for a further window which one: `"my-notes/search"`. 
 is kept in a small file of the user's settings. `windowSize(window)` and
 `setWindowSize(window, width, height)` read and change the size.
 
+`hide(window)` takes a window off the screen without closing it, and `show` brings
+it back. With an icon in the notification area of Windows, the menu bar of macOS
+or the tray of a Linux desktop a program can go on without a window:
+
+```klassic,norun
+val tray = trayIcon(win, "play", "Player")
+onClick(tray, () => show(win))
+val choices = contextMenu(tray)
+menuItem(choices, "Quit", () => quit())
+onClose(win, () => hide(win))
+```
+
+The icon is one of `iconNames()`, the path of a picture, or `""` for that of the
+program; `setIcon` and `setText` change the icon and its tip. Some desktops of
+Linux have no tray, as GNOME without an extension: `trayShown(tray)` answers
+whether the user can see the icon, and a program should keep its window where that
+is false. Where the desktop itself opens the menu, what a press does is its first
+entry.
+
 All of `std.gui` must be used from the main thread.
 
 ## Giving the program away
