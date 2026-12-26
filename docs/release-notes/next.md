@@ -98,6 +98,9 @@ application on macOS.
 - **Library:** `std.metrics` counts and measures for Prometheus, `std.trace` sends the
   steps of requests to Jaeger and others by OpenTelemetry's protocol; `measured` and
   `traced` of `std.web` do both for a server.
+- **Library:** `std.image` reads and writes PNG and JPEG files, and changes the size of
+  images.
+- `gunzip`, `unzlib` and `inflate` of `std.compress` take half the time.
 - **Library:** `std.parallel` works on the elements of a list on all processors:
   `xs.parallelMap(f)`.
 - `startProcess` of `std.process` takes the `directory` to begin in and variables for

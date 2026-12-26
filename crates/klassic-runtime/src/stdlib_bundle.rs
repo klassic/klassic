@@ -186,6 +186,7 @@ const STD_DNS_SOURCE: &str = if cfg!(target_os = "windows") {
 } else {
     STD_DNS_UNIX_SOURCE
 };
+const STD_IMAGE_SOURCE: &str = include_str!("../../../stdlib/std/image.kl");
 /// `std.parallel`, whose systems count their processors in different ways.
 macro_rules! parallel_source {
     ($part:literal) => {
@@ -337,6 +338,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.parallel",
         diagnostic_name: "<stdlib std.parallel>",
         source: STD_PARALLEL_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.image",
+        diagnostic_name: "<stdlib std.image>",
+        source: STD_IMAGE_SOURCE,
     },
     EmbeddedModule {
         path: "std.mysql",

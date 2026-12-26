@@ -1983,6 +1983,35 @@ them as an array.
 entries, and methods other than Deflate, are errors. An archive has to fit in
 memory and is smaller than 2 GB.
 
+## std.image
+
+Pictures in memory: PNG and JPEG files, read, changed and written.
+
+```kl
+import std.image
+
+val photo = newImage(1200, 800, #Pixel(40, 90, 160, 255))
+val small = photo.fit(300, 300)                      // keeps the proportions
+println("#{small.width} x #{small.height}")          // 300 x 200
+val bytes = encodeJpeg(small, quality = 80)
+println(imageSize(bytes))                            // (300, 200)
+println(decodeImage(encodePng(small)).at(0, 0))      // #Pixel(40, 90, 160, 255)
+```
+
+- `readImage(path)` and `writeImage(path, image)` work with files, `decodeImage`,
+  `encodePng` and `encodeJpeg` with bytes. PNG keeps everything; JPEG is smaller for
+  photos, and `quality`, 1 to 100, says how small.
+- `most` limits how many pixels an image may have, 100 million unless you say otherwise.
+  Set it lower for files from outside: a small file can claim to be a very large image.
+  `imageSize(bytes)` finds the size without reading the image.
+- `resize`, `fit`, `crop`, `turn` (by 90, 180 or 270 degrees), `mirror`, `flip` and `gray`
+  answer a new image; `put` and `draw`, which puts one image on another, change the image.
+- `image.pixels` has four bytes for each pixel, red, green, blue and how opaque it is, row
+  by row. `mapPixels(f)` computes each pixel anew.
+
+A photo that a camera noted as turned comes out upright. Color profiles, comments and
+animations are left out, and colors of 16 bits become 8.
+
 ## std.zone
 
 Dates in local time. A point in time stays a `Long` count of milliseconds; a
