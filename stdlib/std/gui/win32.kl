@@ -3478,7 +3478,7 @@ private def guiMove(window: Long, seen: Boolean): Unit = if(seen) {
 private def guiMakeRich(id: Int): Unit = {
   if(guiRichLibrary == 0L) {
     // No control ever takes pictures if the first one is made before this.
-    oleInitialize(0L)
+    printlnError("ole #{oleInitialize(0L)}")
     guiRichLibrary = loadLibrary("Msftedit.dll")
   }
   // WS_VSCROLL | ES_MULTILINE | ES_NOOLEDRAGDROP | ES_AUTOVSCROLL | ES_NOHIDESEL
@@ -3902,7 +3902,6 @@ private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
   guiStackTop = before
 }
 
-
 // Put a picture in the place of each of the units from `first` up to `last`.
 private def guiPutPictures(id: Int, first: Int, last: Int, look: TextStyle): Unit = {
   val window = guiHandle(id)
@@ -3917,10 +3916,12 @@ private def guiPutPictures(id: Int, first: Int, last: Int, look: TextStyle): Uni
   mutable at = first
   while(at < last) {
     // STGM_READ | STGM_SHARE_DENY_WRITE
-    if(openStream(path, 32, 0, 0, 0L, what + 24L) >= 0) {
+    val opened = openStream(path, 32, 0, 0, 0L, what + 24L)
+    printlnError("open #{opened} stream #{__peekWord(what + 24L)} words #{__peekWord(what)} #{__peekWord(what + 8L)} #{__peekWord(what + 16L)} at #{at}")
+    if(opened >= 0) {
       guiSetRange(window, at, at + 1)
       // EM_INSERTIMAGE
-      guiSend(window, 1338, 0L, what)
+      printlnError("insert #{sendMessage(window, 1338, 0L, what)}")
       guiRelease(__peekWord(what + 24L))
     }
     at += 1
