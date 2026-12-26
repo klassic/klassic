@@ -1,1 +1,1 @@
-[{"program":"pi","theme":"light","title":"Pictures","tag":"pi","steps":["none","click 300 60","key ^z"]}]
+[{"program":"pi","theme":"light","title":"Pictures","tag":"pi","steps":["none","click 300 60","key ^z"]},{"program":"pi","theme":"dark","title":"Pictures","tag":"pd","steps":["none"]},{"program":"pc","theme":"light","title":"Copies","tag":"pc","steps":["key ^c","key {END}","key ^v","key ^v","key ^a","key ^x","key ^v","key ^z","key ^z","key ^y","key +{LEFT}"]}]

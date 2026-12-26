@@ -474,6 +474,8 @@ private val sTaken = 22
 private val sMoved = 32
 private val sCopies = 33
 private val sPastes = 34
+private val sCuts = 60
+private val sPutsPicture = 61
 // The menu of a field opens, and what this library adds to it.
 private val sFieldMenu = 23
 private val sUndo = 24
@@ -910,7 +912,8 @@ private def backendMake(id: Int): Unit = {
     if(guiIsRich(id)) {
       guiConnect(gtkTextViewGetBuffer(view), "mark-set", id, sMoved)
       guiConnect(view, "copy-clipboard", id, sCopies)
-      guiConnect(view, "cut-clipboard", id, sCopies)
+      guiConnect(view, "cut-clipboard", id, sCuts)
+      guiConnect(gtkTextViewGetBuffer(view), "insert-pixbuf", id, sPutsPicture)
       guiConnect(view, "paste-clipboard", id, sPastes)
       guiConnect(view, "preedit-changed", id, sComposed)
       // GDK_POINTER_MOTION_MASK
@@ -1392,13 +1395,40 @@ private def guiTagColors(id: Int, tag: Long, look: TextStyle): Unit = {
   }
 }
 
-// Put a picture in the place of each of `count` characters from `at` on.
-private def guiPutPictures(id: Int, at: Int, count: Int, look: TextStyle): Unit = {
-  val buffer = gtkTextViewGetBuffer(guiHandle(id))
-  val picture = guiLoad(look.picture)
-  if(picture != 0L) {
+// The pictures of styles in their sizes
+private val guiFitted: Array<(Int, Long)> = Array#empty()
+
+private def guiPictureOf(style: Int): Long = {
+  mutable found = 0L
+  foreach((known, picture) in guiFitted) {
+    if(known == style) {
+      found = picture
+    }
+  }
+  val look = guiLooks[style]
+  if(found == 0L && guiLoad(look.picture) != 0L) {
     // GDK_INTERP_BILINEAR
-    val scaled = gdkPixbufScaleSimple(picture, look.width, look.height, 2)
+    found = gdkPixbufScaleSimple(guiLoad(look.picture), look.width, look.height, 2)
+    guiFitted.push((style, found))
+  }
+  found
+}
+
+private def guiStyleOfPicture(picture: Long): Int = {
+  mutable found = 0
+  foreach((style, known) in guiFitted) {
+    if(known == picture) {
+      found = style
+    }
+  }
+  found
+}
+
+// Put a picture in the place of each of `count` characters from `at` on.
+private def guiPutPictures(id: Int, at: Int, count: Int, style: Int): Unit = {
+  val buffer = gtkTextViewGetBuffer(guiHandle(id))
+  val picture = guiPictureOf(style)
+  if(picture != 0L) {
     val (first, last) = backendSelection(id)
     guiAppending = true
     guiMuted += 1
@@ -1408,7 +1438,7 @@ private def guiPutPictures(id: Int, at: Int, count: Int, look: TextStyle): Unit 
         gtkTextBufferGetIterAtOffset(buffer, from, place)
         gtkTextBufferGetIterAtOffset(buffer, to, place + 1)
         gtkTextBufferDelete(buffer, from, to)
-        gtkTextBufferInsertPixbuf(buffer, from, scaled)
+        gtkTextBufferInsertPixbuf(buffer, from, picture)
         place += 1
       }
       // The cursor and what is selected have not moved for the user.
@@ -1418,14 +1448,13 @@ private def guiPutPictures(id: Int, at: Int, count: Int, look: TextStyle): Unit 
     })
     guiMuted -= 1
     guiAppending = false
-    gObjectUnref(scaled)
   }
 }
 
 private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
   val buffer = gtkTextViewGetBuffer(guiHandle(id))
   if(guiIsPicture(style)) {
-    guiPutPictures(id, at, count, guiLooks[style])
+    guiPutPictures(id, at, count, style)
   }
   guiWithPlaces((from, to) => {
     gtkTextBufferGetIterAtOffset(buffer, from, at)
@@ -2940,8 +2969,18 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
       guiFollow(id, guiLinkUnder(id, a))
     }
     0
-  } else if(what == sCopies) {
-    guiNoteCopied(id)
+  } else if(what == sCopies || what == sCuts) {
+    if(guiCopyPictures(id, what == sCuts)) {
+      gSignalStopEmissionByName(guiHandle(id), if(what == sCuts) "cut-clipboard" else "copy-clipboard")
+    }
+    0
+  } else if(what == sPutsPicture) {
+    // The user has dragged it here.
+    if(!guiAppending) {
+      guiPutting = guiStyleOfPicture(b)
+      guiTextChanged(id, gtkTextIterGetOffset(a), "", guiPictureSign)
+      guiPutting = -1
+    }
     0
   } else if(what == sPastes) {
     // Text only: GTK would put it there in pieces, with the looks of other texts.

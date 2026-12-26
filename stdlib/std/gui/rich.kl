@@ -271,6 +271,20 @@ private def guiNoteCopied(id: Int): Unit = {
   }
 }
 
+// Copy or cut what is selected if there are pictures in it, which systems copy in
+// ways of their own. The answer is whether that is done.
+private def guiCopyPictures(id: Int, cut: Boolean): Boolean = {
+  guiNoteCopied(id)
+  val (first, last) = backendSelection(id)
+  if(guiMakesPictures && first < last && indexOf(guiCopiedText, guiPictureSign) >= 0) {
+    backendSetClipboard(guiCopiedText)
+    if(cut && guiInts[id][pMany] == 0 && guiInts[id][pEnabled] == 1) {
+      insertText(#Widget(id), "")
+    }
+    true
+  } else false
+}
+
 // `words` were pasted, and the cursor is behind them.
 private def guiPasted(id: Int, words: String): Unit = if(words == guiCopiedText && words != "") {
   val size = length(words)

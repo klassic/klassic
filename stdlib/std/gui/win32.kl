@@ -177,6 +177,7 @@ extern "gdiplus.dll" def gdipDrawImage(graphics: Long, picture: Long, x: Float, 
 extern "ole32.dll" def coInitialize(reserved: Long, how: Int): Int = "CoInitializeEx"
 extern "ole32.dll" def coCreateInstance(kind: Long, outer: Long, context: Int, wanted: Long, object: Long): Int = "CoCreateInstance"
 extern "shlwapi.dll" def openStream(path: Long, how: Int, attributes: Int, make: Int, like: Long, out: Long): Int = "SHCreateStreamOnFileEx"
+extern "ole32.dll" def oleInitialize(reserved: Long): Int = "OleInitialize"
 extern "ole32.dll" def coTaskMemFree(block: Long): Unit = "CoTaskMemFree"
 
 // Functions that not every Windows has, or that have no name: found when the
@@ -3545,8 +3546,12 @@ private def guiExchange(id: Int, words: String): Unit = {
   }
 }
 
+// The control makes a space of U+FFFC unless it comes with a picture. Until that is
+// put there, a character stands for it that means nothing.
+private val guiPictureWaits = "\u{F8FC}"
+
 private def guiPutPart(window: Long, words: String): Unit = {
-  val wide = guiWide(replaceAll(words, "\n", "\r"))
+  val wide = guiWide(replaceAll(if(guiMakesPictures) replaceAll(words, guiPictureSign, guiPictureWaits) else words, "\n", "\r"))
   // EM_REPLACESEL
   guiSend(window, 194, 0L, wide)
   guiFree(wide)
@@ -3573,6 +3578,14 @@ private def guiReadRich(window: Long, wide: Long, space: Int): Int = {
   guiSetInt32(how + 8L, 1200)
   val size = int(sendMessage(window, 1118, how, wide))
   guiStackTop = before
+  mutable at = if(guiMakesPictures) 0 else size
+  while(at < size) {
+    if(guiUnitAt(wide, at) == 0xF8FC) {
+      __pokeByte(wide + long(at) * 2L, 0xFC)
+      __pokeByte(wide + long(at) * 2L + 1L, 0xFF)
+    }
+    at += 1
+  }
   size
 }
 
@@ -3887,6 +3900,8 @@ private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
   guiStackTop = before
 }
 
+private mutable guiHasOle = false
+
 // Put a picture in the place of each of the units from `first` up to `last`.
 private def guiPutPictures(id: Int, first: Int, last: Int, look: TextStyle): Unit = {
   val window = guiHandle(id)
@@ -3898,6 +3913,12 @@ private def guiPutPictures(id: Int, first: Int, last: Int, look: TextStyle): Uni
   guiSetInt32(what + 4L, guiDots(look.height) * 2540 / guiLetterDpi)
   guiSetInt32(what + 12L, 24)
   val path = guiWide(look.picture)
+  // The control asks for OLE itself before it takes pictures.
+  if(!guiHasOle) {
+    guiHasOle = true
+    oleInitialize(0L)
+    ()
+  }
   mutable at = first
   while(at < last) {
     // STGM_READ | STGM_SHARE_DENY_WRITE
@@ -3976,10 +3997,9 @@ private def guiPasteRich(id: Int): Unit = if(guiInts[id][pMany] == 0 && guiInts[
 // uses for many of them that a program knows nothing about.
 private def guiRichKey(id: Int, key: String, mods: Int): Boolean = {
   val shift = mods % 2 == 1
-  if(mods == guiControlKey && (key == "C" || key == "X" || key == "Insert") || mods == guiShiftKey && key == "Delete") {
-    guiNoteCopied(id)
-  }
-  if(mods <= guiShiftKey && guiInts[id][pComposing] == 0 && guiListKey(id, key, shift)) true
+  if(mods == guiControlKey && (key == "C" || key == "X" || key == "Insert") && guiCopyPictures(id, key == "X")) true
+  else if(mods == guiShiftKey && key == "Delete" && guiCopyPictures(id, true)) true
+  else if(mods <= guiShiftKey && guiInts[id][pComposing] == 0 && guiListKey(id, key, shift)) true
   else if(mods == guiControlKey && key == "V" || mods == guiShiftKey && key == "Insert") {
     guiPasteRich(id)
     true
@@ -4044,8 +4064,9 @@ private def guiRichMenu(id: Int, both: Long): Unit = {
     ()
   } else if(chosen == 3 || chosen == 4) {
     // WM_CUT, WM_COPY
-    guiNoteCopied(id)
-    guiSend(window, 765 + chosen, 0L, 0L)
+    if(!guiCopyPictures(id, chosen == 3)) {
+      guiSend(window, 765 + chosen, 0L, 0L)
+    }
   } else if(chosen == 5) {
     guiPasteRich(id)
   } else if(chosen == 6) {
