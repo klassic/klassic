@@ -2413,7 +2413,7 @@ impl<M: Machine> Emitter<M> {
     /// one thread.
     fn emit_shared_cases(&mut self, program: &Expr) {
         const SHARED: usize = 8;
-        if self.gc_gen.is_none() || self.box_mutable_captures {
+        if self.gc_gen.is_none() || self.has_threads {
             return;
         }
         for tag in 0..SHARED {

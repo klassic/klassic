@@ -588,7 +588,7 @@ impl<M: Machine> Splitter<'_, M> {
                         // One that functions share is an object, and so is one
                         // that may be null.
                         let emitter = &mut *self.emitter;
-                        if emitter.box_mutable_captures || emitter.must_box.contains(name) {
+                        if emitter.has_threads || emitter.must_box.contains(name) {
                             return None;
                         }
                         if let Some(annotation) = annotation
