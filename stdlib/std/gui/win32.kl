@@ -550,6 +550,9 @@ private def backendLineWidth(id: Int, words: String): Int = {
   guiUndots(wide) + 1
 }
 
+// How far a small square beside a line of nine points is below its top
+private def guiSwatchDrop(): Double = 4.0
+
 private def backendTextWidth(words: String, size: Int, bold: Boolean): Int = {
   val (wide, _) = guiTextSize(words, guiFontOf(guiPoints(size), bold), 0)
   guiUndots(wide)
@@ -1482,7 +1485,7 @@ private def guiPaintButton(id: Int, dc: Long, graphics: Long, width: Int, height
     else if(own) guiMix(guiShade(numbers[pFill], 0), 0, 88)
     else if(style == guiPrimaryStyle) guiToneOf(toneAccentPressed)
     else if(style == guiDangerStyle) guiMix(guiToneOf(toneDanger), 0, 86)
-    else guiToneOf(toneBorder)
+    else guiToneOf(if(numbers[pWrong] == 1) toneDanger else toneBorder)
   guiFill(dc, 0, 0, width, height, behind)
   guiBoxed(graphics, 0, 0, width, height, 6, inside, edge)
   val ink = if(!on) guiToneOf(toneFaint)
@@ -1635,7 +1638,7 @@ private def guiPaintDrop(id: Int, dc: Long, graphics: Long, width: Int, height: 
   // CB_GETDROPPEDSTATE
   val open = sendMessage(guiHandle(id), 343, 0L, 0L) != 0L
   guiFill(dc, 0, 0, width, height, guiBehind(id))
-  guiBoxed(graphics, 0, 0, width, height, 6, guiToneOf(if(!on) toneWindow else if(open) tonePressed else if(numbers[pHot] == 1) toneHover else toneControl), guiToneOf(toneBorder))
+  guiBoxed(graphics, 0, 0, width, height, 6, guiToneOf(if(!on) toneWindow else if(open) tonePressed else if(numbers[pHot] == 1) toneHover else toneControl), guiToneOf(if(numbers[pWrong] == 1) toneDanger else toneBorder))
   guiWrite(dc, guiCell(id, numbers[pValue], 0), guiFontFor(id), guiInk(id), guiDots(12), 0, width - guiDots(32), height, guiAtLeft)
   guiChevron(graphics, "down", width - guiDots(18), height / 2, guiDots(9), guiToneOf(if(on) toneMuted else toneFaint))
   if(guiShowsFocus(id) || open) {
@@ -1819,7 +1822,7 @@ private def guiPaintFrame(id: Int, kind: Int, window: Long): Unit = {
   guiBuffered(dc, width, height, (page, graphics) => {
     val on = numbers[pEnabled] == 1
     val focused = getFocus() == window && on
-    val wrong = numbers[pStyle] == guiDangerStyle && kind != guiTableKind
+    val wrong = numbers[pWrong] == 1
     guiFill(page, 0, 0, width, height, guiBehind(id))
     guiBoxed(graphics, 0, 0, width, height, 6, guiFieldColor(id), guiToneOf(if(wrong) toneDanger else if(focused) toneAccent else if(numbers[pHot] > 0 && on && guiEdits(id)) toneEdge else toneBorder))
     if(focused && (guiEdits(id) || kind == guiNumberKind || guiKeysSeen)) {
@@ -3074,7 +3077,9 @@ private def backendSpeak(id: Int, name: String): Unit = {
   guiStackTop = before
 }
 
-private def backendTooltip(id: Int): Unit = {
+private def backendTooltip(id: Int): Unit = backendTip(id, guiTexts[id][tTip])
+
+private def backendTip(id: Int, text: String): Unit = {
   val owner = guiOwner(id)
   val before = guiStackTop
   if(guiLongs[owner][hTips] == 0L) {
@@ -3090,14 +3095,14 @@ private def backendTooltip(id: Int): Unit = {
   val tips = guiLongs[owner][hTips]
   // TOOLINFOW with TTF_IDISHWND | TTF_SUBCLASS
   val tool = guiRoom(72L)
-  val words = guiWide(guiWindowsLines(guiTexts[id][tTip]))
+  val words = guiWide(guiWindowsLines(text))
   __pokeWord(tool, 64L + 17L * 4294967296L)
   __pokeWord(tool + 8L, guiHandle(owner))
   __pokeWord(tool + 16L, guiHandle(id))
   __pokeWord(tool + 48L, words)
   // TTM_DELTOOLW, TTM_ADDTOOLW
   guiSend(tips, 1075, 0L, tool)
-  if(guiTexts[id][tTip] != "") {
+  if(text != "") {
     guiSend(tips, 1074, 0L, tool)
   }
   guiFree(words)
@@ -5682,12 +5687,14 @@ private def guiLinesSay(id: Int, kind: Int, window: Long, message: Int, first: L
     if(guiInts[id][pHot] == 0) {
       guiWatchLeave(window, false)
     }
-    val (line, _) = guiLineAt(id, guiLow(second), guiHigh(second))
+    val (line, column) = guiLineAt(id, guiLow(second), guiHigh(second))
     guiHover(id, line)
+    guiOverCell(id, line, column)
     guiPass(id, window, message, first, second)
   } else if(message == 675) {
     if(kind != guiTreeKind) {
       guiHover(id, -1)
+      guiOverCell(id, -1, -1)
     }
     guiPass(id, window, message, first, second)
   } else if(message == 7 || message == 8) {

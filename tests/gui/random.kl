@@ -1,0 +1,152 @@
+// Changes picked at random: none of them may stop the program, and what makes no
+// sense for a widget is refused with a message of the library. SEED and STEPS try
+// others, and TRACE=1 tells what is done.
+import std.array
+import std.gui
+import std.list.{range}
+import std.result.{attempt}
+import std.string.{parseInt}
+
+def setting(name: String, other: Int): Int = if(hasEnv(name)) parseInt(getEnv(name)) else other
+
+mutable seed = 0L
+// A number from 0 to one below `count`
+def any(count: Int): Int = {
+  seed = (seed * 1103515245L + 12345L) % 2147483648L
+  int(seed / 65536L % long(count))
+}
+def coin(): Boolean = any(2) == 0
+
+val words = ["", "a", "Hello", "漢字とかな", "a rather long text that will not fit into its place", "two\nlines", "🙂 emoji", "tab\there"]
+def word(): String = words[any(words.size())]
+def several(most: Int): List<Int> = range(0, any(most))
+def labels(): List<String> = several(9).map((i) => word())
+def numbers(): List<Double> = several(9).map((i) => double(any(200) - 60) / 3.0)
+def rows(): List<List<String>> = several(30).map((i) => [word(), word(), word()])
+
+// What every handler does
+def hear(): Unit = ()
+
+val holders: List<(Widget) => Widget> = [
+  (into) => row(into)
+  (into) => column(into)
+  (into) => card(into)
+  (into) => grid(into, 1 + any(3))
+  (into) => flow(into)
+  (into) => scrollPane(into)
+  (into) => group(into, word())
+  (into) => page(tabs(into), word())
+  (into) => splitPane(into, 30)
+]
+val widgets: List<(Widget) => Widget> = [
+  (into) => label(into, word())
+  (into) => button(into, word(), () => hear())
+  (into) => checkbox(into, word(), coin(), (on) => hear())
+  (into) => toggle(into, word(), coin(), (on) => hear())
+  (into) => textField(into, word(), (text) => hear())
+  (into) => textArea(into, word(), (text) => hear())
+  (into) => richText(into, word())
+  (into) => dropDown(into, labels(), (place) => hear())
+  (into) => comboBox(into, labels(), "x", (text) => hear())
+  (into) => listBox(into, labels(), (place) => hear())
+  (into) => table(into, ["A", "B", "C"], (row) => hear())
+  (into) => tree(into, (node) => hear())
+  (into) => radioGroup(into, ["one", "two"], 0, (place) => hear())
+  (into) => slider(into, 0, 100, 5, (value) => hear())
+  (into) => numberBox(into, 0, 100, 5, (value) => hear())
+  (into) => datePicker(into, "2026-12-26", (date) => hear())
+  (into) => timePicker(into, "10:30", (time) => hear())
+  (into) => colorPicker(into, "#2563eb", (color) => hear())
+  (into) => progressBar(into, any(100))
+  (into) => columnChart(into, labels(), [("x", numbers()), ("y", numbers())], stacked = coin())
+  (into) => lineChart(into, labels(), [("x", numbers())])
+  (into) => image(into, "tests/gui/checks.png", 40, 40)
+  (into) => canvas(into, 60, 40)
+  (into) => link(into, word(), () => hear())
+]
+val changes: List<(Widget) => Unit> = [
+  (w) => setText(w, word())
+  (w) => setEnabled(w, coin())
+  (w) => setVisible(w, any(3) > 0)
+  (w) => select(w, any(6) - 1)
+  (w) => choose(w, any(6) - 1)
+  (w) => setRows(w, rows())
+  (w) => { addRow(w, [word(), word(), word()], any(8) - 1); () }
+  (w) => removeRow(w, any(8))
+  (w) => moveRow(w, any(8), any(8))
+  (w) => setCell(w, any(8), any(3), word())
+  (w) => sortRows(w, any(3), coin())
+  (w) => { addNode(w, any(4) - 1, word()); () }
+  (w) => removeNode(w, any(4))
+  (w) => setExpanded(w, any(4), coin())
+  (w) => click(w)
+  (w) => focus(w)
+  (w) => setTooltip(w, word())
+  (w) => setItems(w, labels())
+  (w) => setCheckable(w, (row, on) => hear())
+  (w) => toggleRow(w, any(8))
+  (w) => setMultiSelect(w, coin())
+  (w) => setEditable(w, (row, column, text) => hear())
+  (w) => pressKey(w, "Ctrl+A")
+  (w) => pressKey(w, "Ctrl+C")
+  (w) => pressKey(w, "A")
+  (w) => fitColumns(w)
+  (w) => setColumnWidths(w, [any(200), any(200), 0])
+  (w) => setPlaceholder(w, word())
+  (w) => setRowStyle(w, any(8), "danger", "", true)
+  (w) => setRowIcon(w, any(8), "star")
+  (w) => setSeries(w, labels(), [("x", numbers())])
+  (w) => pressAt(w, any(300), any(200))
+  (w) => fillOval(w, any(50), any(50), any(50), any(50), "accent")
+  (w) => insertText(w, word())
+  (w) => appendText(w, word())
+  (w) => setSelection(w, any(4), any(9))
+  (w) => { undo(w); () }
+  (w) => { redo(w); () }
+  (w) => styleSelection(w, bold = true, color = "danger")
+  (w) => styleParagraphs(w, list = "number", level = any(3))
+  (w) => setValue(w, any(120))
+  (w) => setError(w, word())
+  (w) => setBusy(w, coin())
+  (w) => setFont(w, any(30), coin())
+  (w) => setColor(w, "danger")
+  (w) => setBackground(w, "#ffeecc")
+]
+
+def round(steps: Int): Unit = {
+  val win = window("Random", 700, 500)
+  val inside: Array<Widget> = Array#fromList([win])
+  val made: Array<Widget> = Array#empty()
+  show(win)
+  foreach(at in range(0, steps)) {
+    val what = any(20)
+    if(setting("TRACE", 0) == 1) { println("#{at}: #{what}, seed #{seed}") }
+    val answer = "#{attempt(() => {
+      if(what == 0) { inside.push(holders[any(holders.size())](inside[any(inside.size())])) }
+      else if(what < 5) { made.push(widgets[any(widgets.size())](inside[any(inside.size())])) }
+      else if(what == 5) setWindowSize(win, 300 + any(700), 300 + any(500))
+      else if(what == 6) setTheme(if(coin()) "dark" else "light")
+      else if(what == 7 && inside.size() > 1 && coin()) {
+        val gone = 1 + any(inside.size() - 1)
+        remove(inside[gone])
+        inside.removeAt(gone)
+        ()
+      } else if(what == 8 && made.size() > 0) {
+        val gone = any(made.size())
+        remove(made[gone])
+        made.removeAt(gone)
+        ()
+      } else if(made.size() > 0) { changes[any(changes.size())](made[any(made.size())]) }
+    })}"
+    if(!startsWith(answer, "Ok") && !startsWith(answer, "Err(gui: ")) { println(answer) }
+    step(false)
+  }
+  close(win)
+  step(false)
+}
+
+foreach(first in range(setting("SEED", 1), setting("SEED", 1) + setting("ROUNDS", 4))) {
+  seed = long(first)
+  round(setting("STEPS", 100))
+}
+println("done")

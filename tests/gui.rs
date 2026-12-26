@@ -79,6 +79,7 @@ fn widgets_answer_the_same_on_every_system() {
         "limits",
         "paragraphs",
         "charts",
+        "random",
     ] {
         let expected = fs::read_to_string(repository(&format!("tests/gui/{program}.out")))
             .expect("fixture should have an expected output")

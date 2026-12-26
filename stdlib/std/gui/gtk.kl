@@ -490,6 +490,9 @@ private val sLinkPress = 39
 // The edge of a title, and a table or a list without rows
 private val sEdge = 40
 private val sNothing = 41
+// The pointer over a table or a list, and out of it
+private val sCellOver = 42
+private val sCellOut = 43
 private val sColumn = 50
 
 // Call `use` with the address and the size of a copy of `text`, which can be
@@ -621,7 +624,8 @@ private def guiThemeRules(): String = join([
   "entry:focus, spinbutton:focus { border-color: $10; box-shadow: inset 0 0 0 1px $10; }",
   "spinbutton entry:focus { box-shadow: none; }",
   "entry:disabled, spinbutton:disabled { color: $9; background-color: $0; }",
-  "entry.wrong { border-color: $18; } entry.wrong:focus { border-color: $18; box-shadow: inset 0 0 0 1px $18; }",
+  "entry.wrong, button.k.wrong, combobox.wrong button, combobox.wrong entry, spinbutton.wrong, scrolledwindow.k-framed.wrong { border-color: $18; }",
+  "entry.wrong:focus, combobox.wrong entry:focus, spinbutton.wrong:focus, scrolledwindow.k-framed.wrong.focused { border-color: $18; box-shadow: inset 0 0 0 1px $18; }",
   "entry selection { background-color: $10; color: $13; }",
   // The letters of a text may have colors of their own, which are to be seen.
   "textview text selection { background-color: alpha($10 , 0.28); color: $7; }",
@@ -699,9 +703,9 @@ private def backendStyle(id: Int): Unit = {
       guiClassIf(handle, "flat", numbers[pStyle] == guiFlatStyle)
       guiClassIf(handle, "held", numbers[pValue] == 1 && numbers[pStyle] != guiPrimaryStyle && numbers[pStyle] != guiDangerStyle)
       guiFace(id)
-    } else if(kind == guiTextFieldKind) {
-      guiClassIf(handle, "wrong", numbers[pStyle] == guiDangerStyle)
     }
+    // The frame of a text area is around it, the button of a drop-down in it.
+    guiClassIf(if(kind == guiTextAreaKind) guiLongs[id][hFrame] else handle, "wrong", numbers[pWrong] == 1)
     val plain = numbers[pColor] < 0 && numbers[pFill] < 0 && numbers[pSize] == 0 && numbers[pBold] == 0
     if(guiIsRich(id)) {
       guiRichColors(id)
@@ -1145,8 +1149,9 @@ private def backendVisible(id: Int, seen: Boolean): Unit = if(guiKind(id) != gui
 
 private def backendEnable(id: Int): Unit = gtkWidgetSetSensitive(guiHandle(id), guiInts[id][pEnabled])
 
-private def backendTooltip(id: Int): Unit = {
-  val text = guiTexts[id][tTip]
+private def backendTooltip(id: Int): Unit = backendTip(id, guiTexts[id][tTip])
+
+private def backendTip(id: Int, text: String): Unit = {
   gtkWidgetSetTooltipText(if(guiKind(id) == guiScrollKind) guiHandle(id) else guiLongs[id][hFrame], if(text == "") null else text)
 }
 
@@ -1577,6 +1582,8 @@ private def guiMakeTable(id: Int): Unit = {
   guiConnect(gtkTreeViewGetSelection(view), "changed", id, sSelection)
   guiConnect(view, "row-activated", id, sActivate)
   guiConnect(view, "button-press-event", id, sEdge)
+  guiConnect(view, "motion-notify-event", id, sCellOver)
+  guiConnect(view, "leave-notify-event", id, sCellOut)
   gSignalConnect(view, "draw", guiNote, long(id * 100 + sNothing), 0L, 3)
   ()
 }
@@ -1629,6 +1636,21 @@ private def guiEdgePressed(id: Int, event: Long): Boolean = {
   }
 }
 
+private def guiFindCell(id: Int, event: Long): Unit = {
+  val view = guiHandle(id)
+  // The window at 8, the place at 24 and 32 of a GdkEventMotion
+  val inside = __peekWord(event + 8L) == gtkTreeViewGetBinWindow(view)
+  if(!inside || gtkTreeViewGetPathAtPos(view, int(guiFloatAt(event + 24L)), int(guiFloatAt(event + 32L)), guiScratch, guiScratch + 8L, 0L, 0L) == 0) {
+    guiOverCell(id, -1, -1)
+  } else {
+    val path = __peekWord(guiScratch)
+    val column = guiPlaceOfColumn(id, __peekWord(guiScratch + 8L))
+    val line = guiInt32(gtkTreePathGetIndices(path))
+    gtkTreePathFree(path)
+    guiOverCell(id, line, column)
+  }
+}
+
 // What a table or a list says that has no rows.
 private def guiPaintNothing(id: Int, cairo: Long): Unit = if(guiTexts[id][tHint] != "" && guiShownRows(id) == 0) {
   val view = guiHandle(id)
@@ -1656,6 +1678,8 @@ private def backendColumns(id: Int): Unit = {
   while(at < guiHeads[id].size()) {
     val column = gtkTreeViewGetColumn(view, at)
     val width = if(table) guiWidths[id][at] else -1
+    // The space around the words of a title is 28 wide.
+    gtkTreeViewColumnSetMinWidth(column, 30)
     gtkTreeViewColumnSetFixedWidth(column, if(width < 0) 60 else width)
     gtkTreeViewColumnSetExpand(column, guiOne(width < 0))
     gtkTreeViewColumnSetResizable(column, guiOne(table))
@@ -2184,6 +2208,9 @@ private def guiWordsLine(widget: Long, words: String, size: Int, bold: Boolean):
 
 private mutable guiRuler = 0L
 
+// How far a small square beside a line of nine points is below its top
+private def guiSwatchDrop(): Double = 3.0
+
 private def backendTextWidth(words: String, size: Int, bold: Boolean): Int = {
   if(guiRuler == 0L) {
     guiRuler = gObjectRefSink(gtkDrawingAreaNew())
@@ -2208,7 +2235,8 @@ private def guiPaintShape(widget: Long, cairo: Long, shape: guiShape): Unit = sh
   }
   case GuiPicture(x, y, width, height, path) => {
     val picture = guiLoad(path)
-    if(picture != 0L) {
+    // Nothing of a picture is seen at no size, which cairo does not take.
+    if(picture != 0L && width > 0.0 && height > 0.0) {
       cairoSave(cairo)
       cairoTranslate(cairo, x, y)
       cairoScale(cairo, width / double(gdkPixbufGetWidth(picture)), height / double(gdkPixbufGetHeight(picture)))
@@ -2818,6 +2846,12 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
     0
   } else if(what == sEdge) {
     guiOne(guiEdgePressed(id, a))
+  } else if(what == sCellOver) {
+    guiFindCell(id, a)
+    0
+  } else if(what == sCellOut) {
+    guiOverCell(id, -1, -1)
+    0
   } else if(what == sNothing) {
     guiPaintNothing(id, a)
     0

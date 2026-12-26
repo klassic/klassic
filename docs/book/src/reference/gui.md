@@ -269,7 +269,8 @@ onActivate(people, (row) => println("open #{row}"))
 - `setMultiSelect` allows several rows, which `selectedRows` lists.
 - `fitColumns` makes the columns as wide as what is in them, as a double click on
   the edge of a title does for one. `columnWidths` tells how wide they are, for
-  `setColumnWidths` when the program runs again.
+  `setColumnWidths` when the program runs again. A cell whose text does not fit
+  shows the whole of it under the pointer.
 - `setPlaceholder(table, "No people yet")` is what a table or a list says without
   rows.
 - Ctrl+C (Command+C on macOS) copies the chosen rows, with tabs between the cells,

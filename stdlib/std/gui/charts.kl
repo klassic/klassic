@@ -387,7 +387,7 @@ private def guiDrawNames(chart: #GuiChart, top: Double, width: Double): Double =
       x = 0.0
       y += 20.0
     }
-    guiPutPath(chart.id, guiRound(x, y + 3.0, 10.0, 10.0, 3.0), 0.0, guiChartColor(chart, of))
+    guiPutPath(chart.id, guiRound(x, y + guiSwatchDrop(), 10.0, 10.0, 3.0), 0.0, guiChartColor(chart, of))
     guiPutWords(chart.id, x + 16.0, y, shown, toneMuted, false)
     x += wide + 18.0
     of += 1
@@ -672,7 +672,7 @@ private def guiDrawNote(chart: #GuiChart, plot: #GuiPlot, band: Double, width: D
   mutable at = 0
   while(at < names.size()) {
     val line = y + 8.0 + guiChartRows(at + 1)
-    guiPutPath(id, guiRound(x + 12.0, line + 3.0, 10.0, 10.0, 3.0), 0.0, colors[at])
+    guiPutPath(id, guiRound(x + 12.0, line + guiSwatchDrop(), 10.0, 10.0, 3.0), 0.0, colors[at])
     guiPutWords(id, x + 28.0, line, names[at], toneMuted, false)
     guiPutWords(id, x + 12.0 + wide - guiChartWide(numbers[at], true), line, numbers[at], toneText, true)
     at += 1
@@ -756,7 +756,7 @@ private def guiDrawRing(place: Int, width: Double, height: Double): Unit = {
       }
       val share = if(total > 0.0) guiPercent(values[at] / total) else ""
       val wide = guiChartWide(share, true)
-      guiPutPath(id, guiRound(left, row + line / 2.0 - 5.0, 10.0, 10.0, 3.0), 0.0, guiChartColor(chart, at))
+      guiPutPath(id, guiRound(left, row + line / 2.0 - 8.0 + guiSwatchDrop(), 10.0, 10.0, 3.0), 0.0, guiChartColor(chart, at))
       guiPutWords(id, left + 18.0, row + line / 2.0 - 8.0, guiChartCut(label, room - 26.0 - wide), toneText, false)
       guiPutWords(id, left + room - wide, row + line / 2.0 - 8.0, share, toneMuted, true)
       at += 1

@@ -495,6 +495,9 @@ private def backendLineWidth(id: Int, words: String): Int = {
   guiUp(extent.width)
 }
 
+// How far a small square beside a line of nine points is below its top
+private def guiSwatchDrop(): Double = 3.0
+
 private def backendTextWidth(words: String, size: Int, bold: Boolean): Int = {
   val pool = poolPush()
   val extent = sendAForExtent(guiString(words), selector("sizeWithAttributes:"), guiAttributes(guiFontOf(guiPoints(size), bold), 0))
@@ -633,7 +636,7 @@ private def guiPaintHolders(id: Int, surface: Int): Unit = {
       } else if(numbers[pFill] >= 0 && kind != guiSplitKind) guiFill(x, y, width, height, guiShade(numbers[pFill], 0))
       guiPaintHolders(kid, surface)
     } else if(guiIsFramed(kind) && numbers[pSeen] == 1 && numbers[pSurface] == surface) {
-      val edge = if(kind == guiTextAreaKind && numbers[pStyle] == guiDangerStyle) toneDanger else toneBorder
+      val edge = if(numbers[pWrong] == 1) toneDanger else toneBorder
       guiBoxed(numbers[pX], numbers[pY], numbers[pW], numbers[pH], 7, guiShade(numbers[pFill], guiToneOf(toneField)), guiToneOf(edge))
     }
     at += 1
@@ -936,6 +939,16 @@ private def backendPage(tabs: Int): Unit = {
 
 // ---- looks
 
+// A red edge around a field with something wrong in it
+private def guiMarkWrong(id: Int): Unit = {
+  val view = guiHandle(id)
+  val wrong = guiInts[id][pWrong] == 1
+  if(wrong || guiGet(view, "layer") != 0L) {
+    guiSet(view, "setWantsLayer:", 1L)
+    guiEdge(guiGet(view, "layer"), if(wrong) 1.0 else 0.0, 6.0, toneDanger)
+  }
+}
+
 private def backendStyle(id: Int): Unit = {
   val pool = poolPush()
   val numbers = guiInts[id]
@@ -958,17 +971,16 @@ private def backendStyle(id: Int): Unit = {
     guiSet(view, "setBackgroundColor:", guiColorOf(guiShade(numbers[pFill], 0)))
   } else if(kind == guiButtonKind || kind == guiLinkKind) {
     guiFace(id)
+    guiMarkWrong(id)
+  } else if(kind == guiDropKind) {
+    guiMarkWrong(id)
   } else if(kind == guiTextFieldKind || kind == guiNumberKind) {
     guiSet(view, "setFont:", guiFontFor(id))
     guiSet(view, "setTextColor:", if(numbers[pColor] >= 0) guiColorOf(guiInk(id)) else guiGet(objcClass("NSColor"), "controlTextColor"))
     if(numbers[pFill] >= 0) {
       guiSet(view, "setBackgroundColor:", guiColorOf(guiShade(numbers[pFill], 0)))
     }
-    val wrong = numbers[pStyle] == guiDangerStyle
-    if(wrong || guiGet(view, "layer") != 0L) {
-      guiSet(view, "setWantsLayer:", 1L)
-      guiEdge(guiGet(view, "layer"), if(wrong) 1.0 else 0.0, 6.0, toneDanger)
-    }
+    guiMarkWrong(id)
   } else if(kind == guiCheckboxKind || kind == guiRadioKind) {
     guiTitle(id, view, guiInk(id), numbers[pColor] >= 0 || numbers[pSize] > 0 || numbers[pBold] == 1, 0L)
   } else if(kind == guiSwitchKind) {
@@ -1249,8 +1261,9 @@ private def backendEnable(id: Int): Unit = {
   }
 }
 
-private def backendTooltip(id: Int): Unit = {
-  val text = guiTexts[id][tTip]
+private def backendTooltip(id: Int): Unit = backendTip(id, guiTexts[id][tTip])
+
+private def backendTip(id: Int, text: String): Unit = {
   guiSet(guiOuter(id), "setToolTip:", if(text == "") 0L else guiString(text))
 }
 
@@ -1961,6 +1974,8 @@ private def guiLabelView(id: Int, view: Long, name: String, text: String, right:
     val fresh = send(sendR(guiGet(objcClass("NSTableCellView"), "alloc"), selector("initWithFrame:"), guiBox4(0, 0, 100, 26)), selector("autorelease"))
     val words = sendA(objcClass("NSTextField"), selector("labelWithString:"), identifier)
     guiSet(words, "setLineBreakMode:", 4L)
+    // A text that is cut off is shown whole under the pointer.
+    guiSet(words, "setAllowsExpansionToolTips:", 1L)
     guiSet(fresh, "addSubview:", words)
     guiSet(fresh, "setTextField:", words)
     guiSet(fresh, "setIdentifier:", identifier)

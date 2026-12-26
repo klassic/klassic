@@ -398,7 +398,11 @@ def setPlaceholder(field: Widget, text: String): Unit = {
 // away.
 def setError(field: Widget, reason: String): Unit = {
   val id = guiStyled(field)
-  guiInts[id][pStyle] = if(reason == "") guiPlainStyle else guiDangerStyle
+  val kind = guiKind(id)
+  if(!guiEdits(id) && kind != guiDropKind && kind != guiNumberKind && !(kind == guiButtonKind && guiInts[id][pStyle] == guiFieldStyle)) {
+    __fail("gui: this widget is not a field")
+  }
+  guiInts[id][pWrong] = if(reason == "") 0 else 1
   setTooltip(field, reason)
   backendStyle(id)
 }
@@ -411,6 +415,9 @@ private def guiEdits(id: Int): Boolean = guiKind(id) == guiTextFieldKind || guiK
 // or a window's title.
 def setText(widget: Widget, text: String): Unit = {
   val id = guiCheck(widget)
+  if(guiKind(id) == guiButtonKind && guiInts[id][pStyle] == guiFieldStyle) {
+    __fail("gui: the text of this widget is its value, see setDate and setPickedColor")
+  }
   guiMuted += 1
   guiTexts[id][tText] = if(guiIsRich(id)) guiLinesOf(text) else text
   if(guiKind(id) == guiPageKind) {

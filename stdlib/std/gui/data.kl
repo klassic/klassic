@@ -566,6 +566,29 @@ private def guiFittingWidth(id: Int, column: Int): Int = {
   guiFewest(guiMost(guiMost(widest + guiBefore(id, column), title) + 30, 48), 640)
 }
 
+// The cell under the mouse, and what is shown beside the pointer about it
+private mutable guiToldIn = -1
+private mutable guiToldLine = -1
+private mutable guiToldColumn = -1
+private mutable guiToldText = ""
+
+// The pointer is over a cell, or nowhere with -1: a text that does not fit its
+// column is shown whole, in place of the tooltip of the table.
+private def guiOverCell(id: Int, line: Int, column: Int): Unit = if(id != guiToldIn || line != guiToldLine || column != guiToldColumn) {
+  guiTidy()
+  val here = line >= 0 && line < guiShownRows(id) && column >= 0 && column < guiHeads[id].size()
+  val words = if(here) guiCell(id, line, column) else ""
+  val cut = words != "" && backendLineWidth(id, words) + guiBefore(id, column) + 26 > backendColumnWidth(id, column)
+  val text = if(cut) words else guiTexts[id][tTip]
+  if(text != (if(id == guiToldIn) guiToldText else guiTexts[id][tTip])) {
+    backendTip(id, text)
+  }
+  guiToldIn = id
+  guiToldLine = line
+  guiToldColumn = column
+  guiToldText = text
+}
+
 // Put the text of a column at its right edge, as numbers are written.
 def alignRight(table: Widget, column: Int): Unit = {
   val id = guiTableOf(table)

@@ -1,1 +1,1 @@
-[{"program": "ch", "theme": "light", "title": "Charts", "tag": "ch", "steps": ["none", "click 640 170", "click 100 470", "click 700 460"]}, {"program": "ch", "theme": "dark", "title": "Charts", "tag": "cd", "steps": ["none"]}]
+[{"program":"wr","theme":"light","title":"Wrong","tag":"wr","steps":["none"]},{"program":"wr","theme":"dark","title":"Wrong","tag":"wd","steps":["none"]},{"program":"tk","theme":"light","title":"Tables","tag":"tk","steps":["click 40 33","click 500 107","none","none"]}]
