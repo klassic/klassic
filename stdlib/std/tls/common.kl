@@ -1,8 +1,8 @@
 import std.bytes.{bytesOf, rawText}
-import std.crypto.{aesOpen, aesSeal, chachaOpen, chachaSeal, cryptoAppend, cryptoBits, cryptoEqual, cryptoSlice, cryptoStrip, curveP256, curveP384, ecIsScalar, ecPublic, ecSecret, ecShared, ecdsaSign, hkdfExpand, hkdfExtract, randomBytes, rsaPssSign, rsaPssVerify, rsaVerify, x25519, x25519Public}
+import std.crypto.{aesIsFast, aesMemoryOpen, aesMemorySeal, aesOpen, aesPrepare, aesSeal, aesStateBytes, chachaOpen, chachaSeal, cryptoAppend, cryptoBits, cryptoEqual, cryptoSlice, cryptoStrip, curveP256, curveP384, ecIsScalar, ecPublic, ecSecret, ecShared, ecdsaSign, hkdfExpand, hkdfExtract, randomBytes, rsaPssSign, rsaPssVerify, rsaVerify, x25519, x25519Public}
 import std.encoding.{fromHex, toHex}
 import std.hash.{hmacSha256, sha256}
-import std.net.{connect, netParse, netTextOf}
+import std.net.{connect, netBorrow, netHold, netParse, netPlace, netReturn, netSkip, netTextOf, netWriteFrom}
 import std.result.{attempt}
 import std.x509.{checkCertificates, derExpect, derHex, derInside, ecdsaCheck, parseCertificate, pemBlocks, pemCertificates}
 
@@ -18,7 +18,9 @@ import std.x509.{checkCertificates, derExpect, derHex, derInside, ecdsaCheck, pa
 // whether the other side wants new keys for writing, whether it has said that
 // nothing follows, whether this side has, 1 for TLS 1.2 and 2 for the moment
 // in which its server changes to encryption, and 1 on the side of the server.
-record TlsState { inner: #Connection; aes: Boolean; keys: Array<Array<Byte>>; state: Array<Long>; waiting: Array<Byte> }
+// `prepared` holds the key for reading and that for writing as the instructions of the
+// processor want them, or nothing if data does not go that way.
+record TlsState { inner: #Connection; aes: Boolean; keys: Array<Array<Byte>>; state: Array<Long>; waiting: Array<Byte>; prepared: Array<Array<Long>> }
 
 // What a server answers to a hello: `version` is 771 for TLS 1.2 and 772 for
 // 1.3, `retry` whether it wants another hello, with a share for `group`.
@@ -158,6 +160,7 @@ def tlsUse(t: #TlsState, side: Int, secret: Array<Byte>): Unit = {
   t.keys[3 * side] = secret
   t.keys[3 * side + 1] = tlsExpand(secret, "key", none, if(t.aes) 16 else 32)
   t.keys[3 * side + 2] = tlsExpand(secret, "iv", none, 12)
+  if(t.aes && aesIsFast()) { t.prepared[side] = aesPrepare(t.keys[3 * side + 1]) }
   t.state[side] = 0L
 }
 
@@ -316,6 +319,67 @@ def tlsRead(t: #TlsState): (Int, Array<Byte>) = {
     }
   }
   (0, Array#empty())
+}
+
+// The same with the content as a text. Data for an AES of the processor is decrypted where
+// it has arrived.
+private def tlsReadText(t: #TlsState): (Int, String) = {
+  val c = t.inner
+  val isPlain = t.prepared[0].size() > 0 && netHold(c, 5) && c.peek(0) == 23 && c.peek(1) == 3
+  val size = if(isPlain) c.peek(3) * 256 + c.peek(4) else 0
+  if(size < 17 || size > 16640) {
+    val (kind, content) = tlsRead(t)
+    return (kind, rawText(content))
+  }
+  if(!netHold(c, 5 + size)) tlsFail("the connection ends early")
+  val header = Array#fromList([uint8(c.peek(0)), uint8(c.peek(1)), uint8(c.peek(2)), uint8(c.peek(3)), uint8(c.peek(4))])
+  val at = netPlace(c) + 5L
+  val state = netBorrow()
+  val fits = aesMemoryOpen(state, t.prepared[0], tlsNonce(t, 0), header, at, size - 16)
+  netReturn(state)
+  if(!fits) tlsFail("a message was damaged or changed on the way")
+  mutable end = size - 16
+  while(end > 0 && c.peek(4 + end) == 0) { end -= 1 }
+  if(end == 0 || end > 16385) tlsFail("the other side sent a damaged message")
+  val kind = c.peek(4 + end)
+  if(kind != 21 && kind != 22 && kind != 23) tlsFail("the other side sent a damaged message")
+  val text = __bytesAt(at, end - 1)
+  netSkip(c, 5 + size)
+  (kind, text)
+}
+
+// Send `text` as records of data, encrypted by the processor where they are put together.
+private def tlsSendText(t: #TlsState, text: String): Unit = {
+  val total = String#byteLength(text)
+  val memory = netBorrow()
+  val records = memory + long(aesStateBytes)
+  val problem = __attempt(() => {
+    mutable from = 0
+    while(from < total) {
+      mutable used = 0
+      mutable count = 0
+      // As many as fit into the memory.
+      while(count < 3 && from < total) {
+        val size = if(total - from > 16384) 16384 else total - from
+        val at = records + long(used)
+        val header = tlsHeader(23, size + 17)
+        mutable i = 0
+        while(i < 5) {
+          __pokeByte(at + long(i), int(header[i]))
+          i += 1
+        }
+        __pokeText(at + 5L, text, from, from + size)
+        __pokeByte(at + 5L + long(size), 23)
+        aesMemorySeal(memory, t.prepared[1], tlsNonce(t, 1), header, at + 5L, size + 1)
+        used += size + 22
+        from += size
+        count += 1
+      }
+      netWriteFrom(t.inner, records, used)
+    }
+  })
+  netReturn(memory)
+  if(problem != "") __fail(problem)
 }
 
 private def tlsAlertOf(t: #TlsState, content: Array<Byte>): String =
@@ -491,7 +555,7 @@ private def tlsRetold(messages: Array<Byte>, helloBytes: Int): Array<Byte> = {
 
 def tlsNew(c: #Connection, aes: Boolean): #TlsState = {
   val none: Array<Byte> = Array#empty()
-  #TlsState(c, aes, Array#fromList([none, none, none, none, none, none]), Array#new(7, 0L), Array#new(0, 0BY))
+  #TlsState(c, aes, Array#fromList([none, none, none, none, none, none]), Array#new(7, 0L), Array#new(0, 0BY), Array#fromList([Array#empty(), Array#empty()]))
 }
 
 private def tlsStart(t: #TlsState, host: String, roots: String): Unit = {
@@ -700,14 +764,14 @@ private def tlsTrust(chain: Array<Array<Byte>>, name: String, address: String, r
 // The next data of the server, "" at the end.
 def tlsReceive(t: #TlsState): String = {
   while(t.state[3] == 0L) {
-    val (kind, content) = tlsRead(t)
+    val (kind, text) = tlsReadText(t)
     // Whoever cuts the connection cannot make a part look like the whole.
     if(kind == 0) tlsFail("the connection ends early")
     if(kind != 22 && t.waiting.size() > 0) tlsFail("the other side sent something out of turn")
-    if(kind == 23) { if(content.size() > 0) return rawText(content) }
-    else if(kind == 21) tlsAlert(t, content)
+    if(kind == 23) { if(text != "") return text }
+    else if(kind == 21) tlsAlert(t, bytesOf(text))
     else {
-      cryptoAppend(t.waiting, content)
+      cryptoAppend(t.waiting, bytesOf(text))
       while(tlsHasMessage(t)) {
         val message = tlsHandshake(t)
         if(t.state[5] != 0L) {
@@ -740,6 +804,10 @@ def tlsSend(t: #TlsState, kind: Int, text: String): Unit = {
     tlsUpdate(t, 1)
     t.inner.write(update)
   }
+  if(kind == 23 && t.prepared[1].size() > 0) {
+    tlsSendText(t, text)
+    return ()
+  }
   mutable from = 0
   val total = String#byteLength(text)
   while(from < total) {
@@ -761,7 +829,7 @@ def tlsFinish(t: #TlsState): Unit =
 // the certificate of the server must have. `roots`, the text of a PEM file,
 // replaces the authorities that the system trusts. If this fails, `c` is closed.
 def secure(c: #Connection, host: String, roots: String = ""): #Connection = {
-  val t = tlsNew(c, false)
+  val t = tlsNew(c, aesIsFast())
   val problem = tlsTry(t, host, roots)
   if(problem != "") __fail(problem)
   tlsLayer(t)
@@ -781,11 +849,11 @@ private def tlsLayer(t: #TlsState): #Connection = {
 // Connect to `port` of `host` with TLS. `timeout` is as for a connection.
 def connectTls(host: String, port: Int, roots: String = "", timeout: Int = 30000): #Connection = {
   // Most servers know both ciphers. The first is the faster one here.
-  val first = tlsConnect(host, port, false, timeout)
+  val first = tlsConnect(host, port, aesIsFast(), timeout)
   val problem = tlsTry(first, host, roots)
   if(problem == "") return tlsLayer(first)
   if(problem != "TLS: " + tlsAlertName(40)) __fail(problem)
-  val second = tlsConnect(host, port, true, timeout)
+  val second = tlsConnect(host, port, !aesIsFast(), timeout)
   val other = tlsTry(second, host, roots)
   if(other != "") __fail(other)
   tlsLayer(second)

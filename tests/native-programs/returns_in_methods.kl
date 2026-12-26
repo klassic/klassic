@@ -1,0 +1,26 @@
+// `return` in a method answers what the method declares, null included.
+record Names { all: List<String> }
+extension (this: Names) {
+  def longer(than: Int): String? = {
+    foreach(name in this.all) if(length(name) > than) return name
+    null
+  }
+  def wide(than: Int): Long = {
+    foreach(name in this.all) if(length(name) > than) return 1
+    0L
+  }
+}
+typeclass Finder<a> where { search: (a, Int) => String? }
+instance Finder<#Names> where {
+  def search(names: #Names, than: Int): String? = {
+    if(than < 0) return null
+    foreach(name in names.all) if(length(name) > than) return name
+    null
+  }
+}
+val names = #Names(["a", "bcd"])
+println(names.longer(2))
+println(names.longer(3))
+println(names.wide(1))
+println(search(names, 1))
+println(search(names, -1))

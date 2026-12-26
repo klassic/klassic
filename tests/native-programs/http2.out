@@ -1,0 +1,34 @@
+ping 1 12345678
+1: [(:status, 200), (content-type, text/plain; charset=utf-8), (content-length, 4)] slow 4
+3: [(:status, 200), (content-type, text/plain; charset=utf-8), (content-length, 23)] hello Some(example.com) 23
+5: [(:status, 200), (content-type, text/plain; charset=utf-8), (set-cookie, a=1; Path=/; Secure; HttpOnly; SameSite=Lax), (set-cookie, b=2; Path=/; Secure; HttpOnly; SameSite=Lax), (content-length, 20)] [(x, 1), (y, 2)] q=a 20
+7: [(:status, 500), (content-type, text/plain; charset=utf-8), (content-length, 22)] internal server error
+ 22
+9: [(:status, 404), (content-type, text/plain; charset=utf-8), (content-length, 10)] not found
+ 10
+11: [(:status, 200), (content-type, text/plain; charset=utf-8), (content-length, 23)] 0
+13: [(:status, 200), (content-type, text/plain; charset=utf-8), (content-length, 10)] 1234567890 10
+15:  reset 1 0
+17: [(:status, 413), (content-type, text/plain; charset=utf-8), (content-length, 25)] the request is too large
+ 25
+19:  reset 1 0
+21: [(:status, 200), (content-type, text/plain; charset=utf-8), (content-length, 120000)] 120000
+23: [(:status, 200), (content-type, text/event-stream), (cache-control, no-cache)] :
+
+ event: tick
+id: 7
+data: one
+data: two
+
+ :
+
+  45
+25: [(:status, 200), (content-type, text/plain)] some reset 2 4
+27: [(:status, 200), (content-type, text/plain)] a bc 90003
+the end: 5
+253: [(:status, 200), (content-type, text/plain; charset=utf-8), (content-length, 23)] hello Some(example.com) 23
+255: [(:status, 200), (content-type, text/plain; charset=utf-8), (content-length, 23)] hello Some(example.com) 23
+257:  reset 7 0
+259:  reset 7 0
+206 bytes 0-1/4 [97, 195]
+end

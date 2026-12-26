@@ -1,0 +1,47 @@
+<one>
+<two>
+<>
+<three>
+true
+true
+the file `ROOT/a.txt` is closed
+one
+4
+11
+two
+15
+true
+true
+two
+012xyz6789
+true
+4
+012x
+6
+9
+-1
+5000 true
+true
+true
+true false false
+true
+false true
+1234567890123
+-1500
+r--r--r--
+rw-rw-rw-
+`rwz` does not say who may do what, as "rw-r--r--" does
+false 15
+new
+fresh
+true true 0
+true
+true false
+true
+true
+cannot open `ROOT/none`: no such file or directory
+cannot rename `ROOT/none` to `ROOT/some`: no such file or directory
+stop
+kept
+true
+true

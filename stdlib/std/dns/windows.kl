@@ -1,0 +1,26 @@
+// ---------- Windows ------------------------------------------------------------------
+
+extern "iphlpapi.dll" def dnsNetworkParameters(place: Long, size: Long): Int = "GetNetworkParams"
+
+// The addresses of the name servers that this machine asks.
+private def dnsServers(): List<String> = {
+  // The size, then a FIXED_INFO: two names of 132 bytes, a pointer, and the first
+  // IP_ADDR_STRING, which is the next one, an address as text of up to 16 bytes, its
+  // mask and a number.
+  val bytes = 65536
+  val memory = netAllocate(bytes)
+  __pokeWord(memory, long(bytes - 16))
+  val found: Array<String> = Array#empty()
+  if(dnsNetworkParameters(memory + 16L, memory) == 0) {
+    mutable entry = memory + 16L + 272L
+    while(entry != 0L) {
+      mutable size = 0
+      while(size < 16 && __peekByte(entry + 8L + long(size)) != 0) { size += 1 }
+      if(size > 0) { found.push(__bytesAt(entry + 8L, size)) }
+      entry = __peekWord(entry)
+    }
+  }
+  netRelease(memory, bytes)
+  if(found.size() == 0) dnsFail("this machine has no name server")
+  found.toList()
+}

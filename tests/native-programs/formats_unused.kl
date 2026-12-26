@@ -1,0 +1,7 @@
+import std.json
+import std.toml
+
+// Importing them asks for no form of anything.
+record Held { f: (Int) => Int }
+println(#Held((x) => x + 1).f(1))
+println(parse("[1]"))

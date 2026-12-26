@@ -119,8 +119,50 @@ println(worker.await())                // 6
 - `channel(capacity = 10)` makes `send` wait while ten values are waiting.
 - `receiveWithin(millis)` returns `None` when nothing comes in that time.
 
+## Workers
+
+`workers(n)` in `std.workers` starts `n` threads that do whatever they are given,
+one thing after another:
+
+```kl
+import std.concurrent
+import std.workers
+
+val team = workers(4)
+val sizes: Channel<Int> = channel()
+foreach(word in ["one" "three" "seventeen"]) { team.run(() => sizes.send(length(word))) }
+team.close()                           // when all is done, the threads end
+println(sizes.receive().getOrElse(0) + sizes.receive().getOrElse(0) + sizes.receive().getOrElse(0))  // 17
+```
+
+They can also wait for [connections](../reference/network.md), for thousands at
+once: `team.whenMore(c, job, millis, late)` has one of them do `job` as soon as
+something arrives over `c`, or `late` when nothing does for so long. A connection
+that waits takes no thread. Both functions often end with calling `whenMore` again.
+The HTTP server of the library works like this.
+
 With `--gc=legacy`, whose threads run after the main program, waiting for one
 never ends.
+
+## A list on all processors
+
+`std.parallel` spreads the work on the elements of a list over the processors:
+
+```kl
+import std.parallel
+
+val words = ["one" "three" "seventeen"]
+println(words.parallelMap((word) => length(word)))   // [3, 5, 9]
+println(words.parallelFilter((word) => length(word) > 3))
+words.parallelForeach((word) => { sleep(length(word)) })
+```
+
+The results are in the order of the elements, and when elements fail, the error is
+that of one of them, as if the loop had met it. It is worth it where the
+work on all elements takes some milliseconds. A second argument,
+`words.parallelMap(f, 16)`, says how many threads to use: more than there are
+processors when the work is mostly waiting, such as for a server. `processors()` is
+how many can compute at once, fewer in a container that is limited.
 
 ## Sleep
 
@@ -157,9 +199,13 @@ println("epoch ms: #{nowMs}")
 epoch as a `Long`. The native code lowers to
 `clock_gettime(CLOCK_REALTIME)` (Windows target:
 `GetSystemTimeAsFileTime`, converted from its 100ns-tick FILETIME
-epoch to unix millis). Use `stopwatch` for "how long did this take",
-and `Time#nowMillis` for "what time is it right now" (timestamps, log
-lines, deadlines).
+epoch to unix millis). That clock jumps when somebody sets it, so
+use `stopwatch` for "how long did this take", and `Time#nowMillis` for
+"what time is it right now" (timestamps, log lines).
+
+`Time#nanos()` reads the clock of `stopwatch` in nanoseconds. It counts from
+some moment in the past, so only the difference of two answers means
+something.
 
 ## Integer exponentiation
 

@@ -1,0 +1,43 @@
+import std.xml
+import std.result
+
+val feed = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE rss [ <!ENTITY x "y"> ]>
+<!-- a feed -->
+<rss version="2.0" xmlns:dc='http://purl.org/dc'>
+  <channel>
+    <title>News &amp; &#x65E5;&#26412;</title>
+    <item id="1"><title>One</title><dc:date>2024-05-01</dc:date></item>
+    <item id="2"><title><![CDATA[<Two> & more]]></title><empty/></item>
+  </channel>
+</rss>
+"""
+def show(text: String): Unit = parseXml(text) match {
+  case Ok(root) => println(formatXml(root))
+  case Err(message) => println(message)
+}
+val rss = parseXml(feed).unwrapOr(element("none"))
+println(rss.name)
+println(rss.attribute("version"))
+println(rss.attribute("missing"))
+foreach(item in rss.select("channel/item")) {
+  println("#{item.attribute("id")}: #{item.textOfFirst("title")}, #{item.textOfFirst("dc:date")}, #{size(item.elements())}")
+}
+print(prettyXml(rss))
+val made = element("note", %["to": "A \"B\" & C\n"], [XmlText("x < y "), XmlInner(textElement("b", "bold")), XmlText("!")])
+println(formatXml(made))
+println(parseXml(formatXml(made)) == Ok(made))
+
+show("<a b='1'  c = \"2\" ><b/>t<!-- - --> u<?php x ?></a >")
+show("<a><b></a></b>")
+show("<a>")
+show("<a b='1' b='2'/>")
+show("<a b='<'/>")
+show("<a>&nope;</a>")
+show("<a>&#0;</a>")
+show("<a>\n  <b>x & y</b></a>")
+show("<a/><b/>")
+show("text")
+show("<a>]]></a>")
+show("<?xml version='1.0' encoding='Shift_JIS'?><a/>")
+println(attempt(() => formatXml(element("a b"))))

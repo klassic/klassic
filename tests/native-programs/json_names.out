@@ -1,0 +1,3 @@
+mine
+{"j":{"type":"JStr","a":1},"k":[{"type":"Empty"}],"none":{}}
+#R(JStr(4), [], #Nil())

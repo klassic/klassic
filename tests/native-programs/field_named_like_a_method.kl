@@ -1,0 +1,9 @@
+// A field that `toString` reads has the name of a method of another type, which reads a
+// variable. That is not a call of it.
+val unit = "kg"
+record Weight { text: String }
+record Name { value: Int }
+extension (this: Name) { def text(): String = "#{this.value}#{unit}" }
+extension (this: Weight) { def toString(): String = "<" + this.text + ">" }
+println(#Weight("heavy"))
+println(#Name(5).text())

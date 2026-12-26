@@ -1,0 +1,70 @@
+import std.toml
+import std.json
+import std.result.{attempt}
+
+enum Level { case Debug
+  case Info }
+record Address { host: String; port: Int }
+record Owner { name: String; born: String? }
+record Settings {
+  title: String
+  level: Level
+  owner: #Owner?
+  servers: List<#Address>
+  limits: Map<String, Double>
+  ratio: Double
+}
+
+val text = """# A service
+title = "Müller \"& Co\""
+level = 'Info'
+ratio = 6.5e-1
+
+[limits]
+cpu = 0.5
+"max memory" = 1_024
+
+[[servers]]
+host = "a.example"
+port = 0x1F90
+
+[[servers]]
+host = "b.example"  # the second one
+port = 81
+
+[owner]
+name = "Tom"
+born = 1979-05-27 07:32:00.5-07:00
+"""
+val settings: #Settings = decodeToml(text)
+println(settings)
+println(encodeToml(settings))
+println(settings == (decodeToml(encodeToml(settings))))
+
+def show(text: String): Unit = parseToml(text) match {
+  case Ok(value) => {
+    println(stringify(value))
+    println(formatToml(value))
+  }
+  case Err(message) => println(message)
+}
+show("a.b.\"c d\" = [1, [true, 1979-05-27, 07:32:00], {x = -inf, y.z = []}, # one\n 'two', ]\na.e = 0b101\n")
+show("text = '''\none \\n\n  two'''\njoined = \"\"\"\\\n  three \\\n  four \\u00e9\"\"\"\n[a.b]\nc = 1\n[a]\nd = 9223372036854775807\n")
+show("")
+
+// Mistakes
+show("a = 1\na = 2")
+show("a = 1\n\n  b 2")
+show("[a]\n[a]")
+show("a = [1, 2")
+show("a = \"x")
+show("a = 1979-02-30")
+show("a = 012")
+show("a = 1 b = 2")
+show("a = {b = 1}\n[a.c]")
+show("[[a]]\n[a.b]\n[[a.b]]")
+show("a = \"\\q\"")
+show("a = 9223372036854775808")
+def load(text: String): #Settings = decodeToml(text)
+println(attempt(() => load("title = \"x\"\nlevel = \"Loud\"")))
+println(attempt(() => formatToml(JArr([]))))

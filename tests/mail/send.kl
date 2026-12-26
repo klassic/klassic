@@ -1,0 +1,19 @@
+// Driven by tests/mail.rs, with the address of a server that follows a script.
+import std.bytes.{bytesOf}
+import std.mail
+import std.result.{attempt}
+
+val first = mail("Shop <shop@example.com>", ["Zoë <zoe@example.com>"], "Grüße", "Price = 5 €\n.dot\nThank you for ordering at our shop.\n")
+  .withHiddenCopies(["hidden@example.com"])
+  .withFile("note.txt", bytesOf("a note"))
+val mailer = connectMail(head(CommandLine#args()))
+mailer.send(first)
+println(attempt(() => mailer.send(mail("a@example.com", ["nobody@example.com"], "x", "x"))))
+mailer.send(mail("a@example.com", ["b@example.com"], "plain", "just text"))
+mailer.close()
+println(attempt(() => mailer.send(first)))
+
+val m = mail("a@b.c", ["d@e.f"], "s", "t")
+foreach(bad in [mail("a@b.c\r\nBcc: x@y.z", ["d@e.f"], "s", "t"), mail("a@b.c", ["nobody"], "s", "t"), mail("a@b.c", ["x@y.z>,<q@r.s"], "s", "t"), mail("a@b.c", ["d@e.f"], "s\nBcc: q@r.s", "t"), m.withHeader("X: y", "z"), m.withHeader("X", "z\r\n"), mail("a@b.c", [], "s", "t"), m.withFile("a\"b", Array#empty())]) println(attempt(() => bad.encoded()))
+println(attempt(() => connectMail("http://x")))
+println(attempt(() => connectMail("smtp://user:secret word@x")))

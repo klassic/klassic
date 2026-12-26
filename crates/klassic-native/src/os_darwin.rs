@@ -27,8 +27,12 @@ impl OsCall {
             OsCall::Access => 33,
             OsCall::WaitProcess => 7, // `wait4`
             OsCall::Execute => 59,
+            OsCall::ChangeDirectory => 12,
             OsCall::Duplicate => 90,
             OsCall::Poll => 230,
+            OsCall::Limit => 194,
+            OsCall::SetLimit => 195,
+            OsCall::Control => 54,
             OsCall::Kill => 37,
             OsCall::SignalAction => 46,
             OsCall::DirectoryEntries => 344, // `getdirentries64`
@@ -56,6 +60,13 @@ impl OsCall {
             OsCall::UserLockWake => 516,
             OsCall::Futex => unreachable!("Linux has futexes"),
             OsCall::Random => 500, // `getentropy`
+            OsCall::ChangeMode => 15,
+            OsCall::Sync => 95,
+            OsCall::LockFile => 131,
+            OsCall::SetTimes => 138,
+            OsCall::Seek => 199,
+            OsCall::Truncate => 201,
+            OsCall::StatExtended | OsCall::SetTimesAt => unreachable!("made on Linux"),
         }
     }
 }

@@ -1,0 +1,10 @@
+true
+true
+true
+[[1, 1], [2, 2], [3, 3]]
+[3, 6, 9, 12, 15, 18]
+[]
+5050
+Err(bad 7)
+Err(there cannot be -1 threads)
+[10, 20, 30, 40]

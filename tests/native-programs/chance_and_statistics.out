@@ -1,0 +1,37 @@
+2.0
+[6.625, 5.5, 11.5, 2.5, 11.75]
+[15.71875, 13.098958333333334, 3.9646878817884263]
+[3, 1]
+[b]
+#Summary(6, 6.625, 3.9646878817884263, 2.5, 3.8125, 5.5, 9.8125, 11.75)
+[6.85, 0.9866162899987502]
+#Line(2.0, 3.0, 1.0)
+23.0
+[#Bin(1.0, 3.0, 3), #Bin(3.0, 5.0, 2)]
+6
+true
+Err(a mean needs at least 1 value, not 0)
+Err(a variance needs at least 2 values, not 1)
+Err(1.5 is not between 0.0 and 1.0)
+Err(there are 6 values on one side and 1 on the other)
+[41943041, 58720359, 3588806011781223, 3591011842654386, 9228616714210784205]
+true
+false
+false
+6
+5
+true
+true
+double true
+boolean true
+normal true
+exponential true
+poisson 4 true
+poisson 400 true
+weighted true
+true
+3
+true
+Err(9 of 8 values cannot be chosen)
+Err(no number is between 2 and 1)
+false

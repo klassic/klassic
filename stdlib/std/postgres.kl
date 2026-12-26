@@ -6,6 +6,7 @@ import std.crypto.{cryptoEqual, randomBytes}
 import std.decimal.{decimal}
 import std.encoding.{fromBase64, fromHex, toBase64, toHex}
 import std.hash.{hmacSha256, sha256}
+import std.json.{Json, JsonForm, JNull, JStr, fromRows}
 import std.net.{connect}
 import std.result.{attempt}
 import std.time.{parseIso}
@@ -676,3 +677,12 @@ extension (this: PgPool) {
     }
   }
 }
+
+private def pgCell(value: String?): Json = if(value == null) JNull else JStr(value)
+
+// The records that the rows stand for, of the type that the place of the call asks
+// for: `val users: List<#User> = decodeRows(db.query("select * from users"))`. The
+// column `first_name` fills `first_name` or `firstName`.
+def decodeRows(rows: List<#PgRow>): List<'a> where JsonForm<'a> =
+  if(isEmpty(rows)) []
+  else fromRows(head(rows).names.toList(), map(rows)((row) => map(row.values.toList())((value) => pgCell(value))), false)

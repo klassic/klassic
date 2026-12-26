@@ -1,0 +1,139 @@
+// ---------- Windows ------------------------------------------------------------------
+
+private def fileSystemOpen(name: Long, kind: Int): Long = {
+  // GENERIC_READ and GENERIC_WRITE. Appending has every right of writing but the
+  // one to change what is there, so that each write goes to the end; a lock asks for
+  // the one to read.
+  val access =
+    if(kind == 0) 2147483648L
+    else if(kind == 2) 1179925L
+    else if(kind == 3) 3221225472L
+    else 1073741824L
+  // OPEN_EXISTING, CREATE_ALWAYS, OPEN_ALWAYS, CREATE_NEW
+  val how = if(kind == 0) 3L else if(kind == 1) 2L else if(kind == 4) 1L else 4L
+  // Others can open, rename and delete the file meanwhile, as elsewhere.
+  __net("CreateFileA", name, access, 7L, 0L, how, 128L, 0L)
+}
+
+private def fileSystemRead(handle: Long, memory: Long, count: Long, scratch: Long): Long = {
+  val answer = __net("ReadFile", handle, memory, count, scratch, 0L)
+  // The end of a pipe is an error here.
+  if(answer == -109L) 0L else if(answer < 0L) answer else __peekWord(scratch) & 4294967295L
+}
+
+private def fileSystemWrite(handle: Long, memory: Long, count: Long, scratch: Long): Long = {
+  val answer = __net("WriteFile", handle, memory, count, scratch, 0L)
+  if(answer < 0L) answer else __peekWord(scratch) & 4294967295L
+}
+
+private def fileSystemSeek(handle: Long, offset: Long, from: Long, scratch: Long): Long = {
+  val answer = __net("SetFilePointerEx", handle, offset, scratch, from)
+  if(answer < 0L) answer else __peekWord(scratch)
+}
+
+private def fileSystemTruncate(handle: Long, size: Long, scratch: Long): Long = {
+  val here = fileSystemSeek(handle, 0L, 1L, scratch)
+  val there = fileSystemSeek(handle, size, 0L, scratch)
+  if(there < 0L) there
+  else {
+    val answer = __net("SetEndOfFile", handle)
+    fileSystemSeek(handle, here, 0L, scratch)
+    answer
+  }
+}
+
+private def fileSystemSync(handle: Long): Long = __net("FlushFileBuffers", handle)
+private def fileSystemClose(handle: Long): Unit = {
+  __net("CloseHandle", handle)
+  ()
+}
+
+// A lock here keeps others from the bytes themselves. One far behind the end of
+// every file only says that somebody has it. `scratch` holds an `OVERLAPPED`
+// with that place.
+private def fileLockPlace(scratch: Long): Unit = {
+  __pokeWord(scratch, 0L)
+  __pokeWord(scratch + 8L, 0L)
+  __pokeWord(scratch + 16L, 2147483647L << 32)
+  __pokeWord(scratch + 24L, 0L)
+}
+private def fileSystemLock(handle: Long, wait: Boolean, scratch: Long): Long = {
+  fileLockPlace(scratch)
+  __net("LockFileEx", handle, if(wait) 2L else 3L, 0L, 1L, 0L, scratch)
+}
+private def fileSystemUnlock(handle: Long, scratch: Long): Long = {
+  fileLockPlace(scratch)
+  __net("UnlockFileEx", handle, 0L, 1L, 0L, scratch)
+}
+private def fileSystemIsLocked(error: Int): Boolean = error == 33 || error == 997
+
+// A `BY_HANDLE_FILE_INFORMATION`, and 64 bytes on the attributes with the kind
+// of link. The handle is one that also directories have.
+private def fileSystemStatus(name: Long, memory: Long, followLinks: Boolean): Long = {
+  val handle = __net("CreateFileA", name, 128L, 7L, 0L, 3L, if(followLinks) 33554432L else 35651584L, 0L)
+  if(handle < 0L) handle
+  else {
+    val answer = __net("GetFileInformationByHandle", handle, memory)
+    __pokeWord(memory + 64L, 0L)
+    if(!followLinks) __net("GetFileInformationByHandleEx", handle, 9L, memory + 64L, 8L)
+    fileSystemClose(handle)
+    answer
+  }
+}
+
+private def fileSystemInfo(path: String, memory: Long): #FileInfo = {
+  val attributes = __peekWord(memory)
+  // IO_REPARSE_TAG_SYMLINK and IO_REPARSE_TAG_MOUNT_POINT
+  val tag = __peekWord(memory + 64L) >> 32 & 4294967295L
+  val isLink = tag == 2684354572L || tag == 2684354563L
+  val isDirectory = (attributes & 16L) != 0L
+  val size = (__peekWord(memory + 32L) & 4294967295L) * 4294967296L + (__peekWord(memory + 36L) & 4294967295L)
+  // From tenths of microseconds since 1601.
+  val modified = __peekWord(memory + 20L) / 10000L - 11644473600000L
+  val permissions = (if((attributes & 1L) != 0L) "r-" else "rw") + (if(isDirectory) "x" else "-")
+  #FileInfo(path, size, modified, !isDirectory && !isLink, isDirectory && !isLink, isLink, permissions + permissions + permissions)
+}
+
+private def fileSystemSetMode(name: Long, mode: Long, memory: Long): Long = {
+  val answer = __net("GetFileAttributesExA", name, 0L, memory)
+  if(answer < 0L) answer
+  else {
+    val others = (__peekWord(memory) & 4294967295L) >> 1 << 1
+    val attributes = others + (if((mode & 128L) == 0L) 1L else 0L)
+    __net("SetFileAttributesA", name, if(attributes == 0L) 128L else attributes)
+  }
+}
+
+private def fileSystemSetTimes(name: Long, millis: Long, memory: Long): Long = {
+  val handle = __net("CreateFileA", name, 256L, 7L, 0L, 3L, 33554432L, 0L)
+  if(handle < 0L) handle
+  else {
+    __pokeWord(memory, (millis + 11644473600000L) * 10000L)
+    val answer = __net("SetFileTime", handle, 0L, 0L, memory)
+    fileSystemClose(handle)
+    answer
+  }
+}
+
+private def fileSystemMove(from: Long, to: Long): Long = __net("MoveFileExA", from, to, 9L)
+private def fileSystemMakeDirectory(name: Long): Long = __net("CreateDirectoryA", name, 0L)
+
+private def fileSystemIsAbsent(error: Int): Boolean = error == 2 || error == 3
+private def fileSystemIsPresent(error: Int): Boolean = error == 80 || error == 183
+
+private def fileSystemReason(error: Int): String =
+  if(error == 2) "no such file or directory"
+  else if(error == 3) "a part of the path does not exist"
+  else if(error == 4) "too many open files"
+  else if(error == 5) "permission denied"
+  else if(error == 6) "it is not open for this"
+  else if(error == 17) "it is on another disk"
+  else if(error == 19) "the disk is read-only"
+  else if(error == 32) "another program is using it"
+  else if(error == 33) "another program has locked it"
+  else if(error == 80 || error == 183) "it exists already"
+  else if(error == 112) "the disk is full"
+  else if(error == 123) "this cannot be a name"
+  else if(error == 145) "the directory is not empty"
+  else if(error == 206) "the name is too long"
+  else ""

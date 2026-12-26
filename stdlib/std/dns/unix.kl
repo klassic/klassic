@@ -1,0 +1,14 @@
+// ---------- Linux and macOS ---------------------------------------------------------
+
+// The addresses of the name servers that this machine asks.
+private def dnsServers(): List<String> = {
+  val found: Array<String> = Array#empty()
+  if(FileOutput#exists("/etc/resolv.conf")) {
+    foreach(line in split(FileInput#all("/etc/resolv.conf"), "\n")) {
+      val words = filter(split(replaceAll(line, "\t", " "), " "), (word) => word != "")
+      if(size(words) > 1 && head(words) == "nameserver") { found.push(replaceAll(head(tail(words)), "\r", "")) }
+    }
+  }
+  // What the C library takes without that file.
+  if(found.size() == 0) ["127.0.0.1"] else found.toList()
+}

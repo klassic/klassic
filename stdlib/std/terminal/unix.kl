@@ -1,0 +1,75 @@
+// ---------- Linux and macOS -----------------------------------------------------------------------
+
+// `memory` holds the settings of the terminal in its first 128 bytes and what was read
+// behind them.
+
+private def terminalIs(fd: Int): Boolean = {
+  val memory = terminalMemory()
+  val answer = __net("control", long(fd), terminalGet, memory)
+  terminalRelease(memory)
+  answer >= 0L
+}
+
+private def terminalUnderstandsColors(): Boolean = true
+
+private def terminalSize(fd: Int): Array<Int> = {
+  val memory = terminalMemory()
+  val answer = __net("control", long(fd), terminalGetSize, memory)
+  val size = if(answer < 0L) 0L else __peekWord(memory)
+  terminalRelease(memory)
+  Array#fromList([int((size >> 16) & 65535L), int(size & 65535L)])
+}
+
+// The next byte of the input, or -1.
+private def terminalRead(memory: Long): Int = {
+  mutable count = -4L
+  while(count == -4L) count = __net("fileRead", 0L, memory + 1024L, 1L)
+  if(count <= 0L) -1 else int(__peekWord(memory + 1024L) & 255L)
+}
+
+private def terminalSetMode(memory: Long, lines: Boolean): Array<Long> = {
+  val before: Array<Long> = Array#empty()
+  if(__net("control", 0L, terminalGet, memory) >= 0L) {
+    mutable at = 0L
+    while(at < 128L) {
+      before.push(__peekWord(memory + at))
+      at += 8L
+    }
+    terminalSilence(memory, lines)
+    if(!lines) terminalWaitFor(memory, 1, 0)
+    __net("control", 0L, terminalSet, memory)
+  }
+  before
+}
+
+private def terminalReset(memory: Long, before: Array<Long>): Unit = {
+  mutable at = 0L
+  foreach(word in before) {
+    __pokeWord(memory + at, word)
+    at += 8L
+  }
+  if(before.size() > 0) { __net("control", 0L, terminalSet, memory) }
+}
+
+// How many bytes a read waits for, and for how many tenths of a second.
+private def terminalWaitFor(memory: Long, least: Int, tenths: Int): Unit = {
+  __pokeByte(memory + terminalLeast, least)
+  __pokeByte(memory + terminalTenths, tenths)
+}
+
+// Whether to look for more behind `ESC`: from here on a read answers after a tenth of a
+// second that there is nothing. What a key sends comes all at once.
+private def terminalHasMore(memory: Long): Boolean = {
+  terminalWaitFor(memory, 0, 1)
+  __net("control", 0L, terminalSet, memory)
+  true
+}
+
+// Have a read wait for the next key again.
+private def terminalAwaitKey(memory: Long): Unit = {
+  terminalWaitFor(memory, 1, 0)
+  __net("control", 0L, terminalSet, memory)
+  ()
+}
+
+private def terminalPressedKey(memory: Long): String? = terminalKey(memory, true)

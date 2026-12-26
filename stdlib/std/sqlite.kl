@@ -1,6 +1,7 @@
 module std.sqlite
 
 import std.bytes.{bytesOf, rawText}
+import std.json.{Json, JsonForm, JArr, JNull, JNum, JReal, JStr, fromRows}
 import std.result.{attempt}
 
 // Databases in a file, by the SQLite of the system.
@@ -381,3 +382,18 @@ extension (this: SqliteRow) {
       case other => sqliteWrong(name, other, "a blob")
     }
 }
+
+private def sqliteCell(value: SqliteValue): Json = value match {
+  case SqlNull => JNull
+  case SqlInt(number) => JNum(number)
+  case SqlDouble(double) => JReal(double)
+  case SqlText(text) => JStr(text)
+  case SqlBytes(bytes) => JArr(map(bytes.toList())((byte) => JNum(long(byte))))
+}
+
+// The records that the rows stand for, of the type that the place of the call asks
+// for: `val users: List<#User> = decodeRows(db.query("select * from users"))`. The
+// column `first_name` fills `first_name` or `firstName`.
+def decodeRows(rows: List<#SqliteRow>): List<'a> where JsonForm<'a> =
+  if(isEmpty(rows)) []
+  else fromRows(head(rows).names.toList(), map(rows)((row) => map(row.values.toList())((value) => sqliteCell(value))), false)

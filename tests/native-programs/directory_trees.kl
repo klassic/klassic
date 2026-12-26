@@ -1,0 +1,43 @@
+import std.dir
+import std.file.{temporaryDirectory}
+
+val root = temporaryDirectory("klassic-trees-")
+def at(name: String): String = root + "/" + name
+mkdirs(at("src/deep/er"))
+mkdirs(at("doc"))
+foreach(name in ["a.kl", "b.txt", "src/c.kl", "src/deep/d.kl", "src/deep/er/e.kl", "src/deep/er/f1.md", "doc/f2.md", "doc/日本.md"]) FileOutput#write(at(name), name)
+def shown(paths: List<String>): String = replaceAll(join(paths, " "), root + "/", "")
+
+println(shown(walk(root)))
+println(shown(walk(root, (d) => !d.endsWith("/deep"))))
+println(shown(glob(at("*.kl"))))
+println(shown(glob(at("**/*.kl"))))
+println(shown(glob(at("src/**"))))
+println(shown(glob(at("**/deep/**/*.kl"))))
+println(shown(glob(at("**/**/er"))))
+println(shown(glob(at("*/f[0-9].??"))))
+println(shown(glob(at("doc/[!f]*"))))
+println(shown(glob(at("doc/f2.md"))))
+println(shown(glob(at("none/*"))) == "")
+
+def fits(path: String, pattern: String): Unit = println("#{path} #{pattern} #{fitsPattern(path, pattern)}")
+fits("a/b/c.kl", "a/**/c.kl")
+fits("a/c.kl", "a/**/c.kl")
+fits("a/b/c.kl", "a/*/c.kl")
+fits("a/b/c.kl", "a/*.kl")
+fits("a/b/c.kl", "**")
+fits("/a/b", "a/b")
+fits("./a", "a")
+fits("aXbXc", "a*b*c")
+fits("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab", "a*a*a*a*a*a*a*a*a*c")
+fits("a]b", "a[]]b")
+fits("a-b", "a[x-]b")
+fits("a[b", "a[b")
+fits("x/a/y/a/z", "**/a/z")
+
+deleteTree(at("src/deep"))
+deleteTree(at("a.kl"))
+deleteTree(at("none"))
+println(shown(walk(root)))
+deleteTree(root)
+println(exists(root))

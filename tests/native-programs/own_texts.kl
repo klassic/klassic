@@ -1,0 +1,42 @@
+import std.decimal
+import std.list
+
+// A `toString` that a program declares shows its values everywhere.
+record V { x: Int }
+record W { v: #V; d: #Decimal; n: #V? }
+record Tree { label: String; parts: List<#Tree> }
+enum C { case Red; case Mix(v: #V, n: UInt64) }
+
+def prefix(): String = "v"
+extension (this: V) { def toString(): String = prefix() + this.x }
+extension (this: C) {
+  def toString(): String = this match {
+    case Red => "red"
+    case Mix(v, n) => "mix of #{v} and #{n}"
+  }
+}
+extension (this: Tree) {
+  def toString(): String = if(isEmpty(this.parts)) this.label else "#{this.label}#{this.parts}"
+}
+def f<a>(x: a): String = "<" + x + ">"
+val missing: #V? = null
+
+println(#V(1).toString())
+println(#V(1))
+print(#V(2))
+println(" " + #V(3) + " #{#V(4)} " + toString(#V(5)))
+println(#W(#V(1), decimal("1.50"), null))
+println(#W(#V(1), decimal("1.50"), #V(4)))
+println([Red, Mix(#V(7), 18446744073709551615UL)])
+println(%["a": #V(1)])
+println(%(#V(1)))
+println((#V(1), 5UL, 1.5F))
+println([#V(1) #V(2)].map((v) => "#{v}!"))
+println([#V(1) #V(2)].map(toString))
+println(mkString([#V(1) #V(2)], "; "))
+println(f(#V(9)) + f([#V(8)]) + f(Mix(#V(1), 2UL)))
+println(missing)
+println("#{missing}")
+println(#Tree("a", [#Tree("b", []), #Tree("c", [#Tree("d", [])])]))
+val threads = [1 2 3].map((i) => "#{#V(i)}")
+println(threads)

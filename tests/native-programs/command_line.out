@@ -1,0 +1,83 @@
+Keeps versions.
+
+Usage: vcs [options] <command>
+
+Commands:
+  clone   Copy a repository.
+  remote  Manage other places
+
+Options:
+  -v, --verbose  Say more
+      --color <auto|always|never>
+                 Whether to use colors (default: auto)
+  -h, --help     Show this text
+      --version  Show the version
+
+`vcs <command> --help` says more about a command.
+----
+Copy a repository.
+With all of its history.
+
+Usage: vcs clone [options] <url> [<directory>]
+
+Arguments:
+  <url>          Where it is
+  [<directory>]  Where to put it
+
+Options:
+      --depth <N>  Only so many commits
+  -v, --verbose    Say more
+      --color <auto|always|never>
+                   Whether to use colors (default: auto)
+  -h, --help       Show this text
+
+vcs 1.2.3
+
+clone http://x to null verbose 3
+clone http://x to there verbose 1
+remote add: origin
+WRONG a command is missing.
+Try `vcs --help`.
+WRONG a command is missing.
+Try `vcs remote --help`.
+WRONG there is no command `clnoe`. Did you mean `clone`?
+Try `vcs --help`.
+WRONG `<url>` is missing.
+Try `vcs clone --help`.
+WRONG `c` is one argument too many.
+Try `vcs clone --help`.
+WRONG there is no option `--dept`. Did you mean `--depth`?
+Try `vcs clone --help`.
+WRONG `--depth` needs a whole number, not `many`.
+Try `vcs clone --help`.
+WRONG `--depth` needs a value.
+Try `vcs clone --help`.
+WRONG `--color` needs one of auto, always, never, not `red`.
+Try `vcs clone --help`.
+WRONG `--verbose` takes no value.
+Try `vcs clone --help`.
+WRONG there is no option `-x`.
+Try `vcs clone --help`.
+Usage: copy [options] <from>... <to>
+
+Arguments:
+  <from>...  What to copy
+  <to>       Where to
+
+Options:
+  -j, --jobs <N>        How many at once (default: 4)
+  -l, --limit <VALUE>   (required)
+  -s, --skip <PATTERN>  What to leave out
+  -f, --force
+      --a-long-name-of-an-option-for-the-help
+                        Something
+                        on two lines
+  -h, --help            Show this text
+9 -2.5 true [x, y] [a, b, -c] d
+WRONG `--limit` is missing.
+Try `copy --help`.
+WRONG `<from>` is missing.
+Try `copy --help`.
+ %[] %[limit: [1], jobs: [4], from: [-5], to: [-]]
+f
+true

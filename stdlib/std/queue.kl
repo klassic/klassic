@@ -1,0 +1,164 @@
+module std.queue
+
+// Two containers that change in place: a queue with two ends, and one that
+// always hands out what comes first in an order.
+//
+// For handing values from one thread to another there are the channels of
+// `std.concurrent`.
+
+// ---------- a queue with two ends -----------------------------------------------
+
+// The items stand in a ring: `state[0]` is the place of the first one,
+// `state[1]` says how many there are. A free place holds null, so that what was
+// taken out does not stay in memory.
+record Deque<a> { ring: Array<Array<a?>>; state: Array<Int> }
+
+// An empty queue. Adding and removing at either end, and reading by place, take
+// the same short time however long it is.
+def deque(): #Deque<'a> = #Deque(Array#new(1, Array#new(8, null)), Array#new(2, 0))
+
+private def dequeSlot(d: #Deque<'a>, i: Int): Int = {
+  val room = Array#size(d.ring[0])
+  val at = d.state[0] + i
+  if(at >= room) at - room else at
+}
+
+private def dequeGrow(d: #Deque<'a>): Unit = {
+  val n = d.state[1]
+  if(n == Array#size(d.ring[0])) {
+    val old = d.ring[0]
+    val larger: Array<'a?> = Array#new(n * 2, null)
+    mutable i = 0
+    while(i < n) {
+      larger[i] = old[dequeSlot(d, i)]
+      i += 1
+    }
+    d.ring[0] = larger
+    d.state[0] = 0
+  }
+}
+
+private def dequeCheck(d: #Deque<'a>, i: Int): Unit =
+  if(i < 0 || i >= d.state[1]) __fail("the queue has #{d.state[1]} items, there is none at #{i}")
+
+private def dequeAt(d: #Deque<'a>, i: Int): 'a? = {
+  val items = d.ring[0]
+  items[dequeSlot(d, i)]
+}
+
+private def dequeTake(d: #Deque<'a>, i: Int): 'a? = {
+  val items = d.ring[0]
+  val slot = dequeSlot(d, i)
+  val item = items[slot]
+  items[slot] = null
+  d.state[1] = d.state[1] - 1
+  item
+}
+
+extension <a>(this: Deque<a>) {
+  def size(): Int = this.state[1]
+  def isEmpty(): Boolean = this.state[1] == 0
+  def pushLast(item: a): Unit = {
+    dequeGrow(this)
+    val items = this.ring[0]
+    items[dequeSlot(this, this.state[1])] = item
+    this.state[1] = this.state[1] + 1
+  }
+  def pushFirst(item: a): Unit = {
+    dequeGrow(this)
+    val items = this.ring[0]
+    this.state[0] = if(this.state[0] == 0) Array#size(items) - 1 else this.state[0] - 1
+    items[this.state[0]] = item
+    this.state[1] = this.state[1] + 1
+  }
+  // Take out the first or the last item; null if there is none.
+  def popFirst(): a? =
+    if(this.state[1] == 0) null
+    else {
+      val item = dequeTake(this, 0)
+      this.state[0] = if(this.state[0] + 1 == Array#size(this.ring[0])) 0 else this.state[0] + 1
+      item
+    }
+  def popLast(): a? = if(this.state[1] == 0) null else dequeTake(this, this.state[1] - 1)
+  // The first and the last item, which stay; null if there is none.
+  def first(): a? = if(this.state[1] == 0) null else dequeAt(this, 0)
+  def last(): a? = if(this.state[1] == 0) null else dequeAt(this, this.state[1] - 1)
+  // The item `i` places behind the first.
+  def at(i: Int): a? = {
+    dequeCheck(this, i)
+    dequeAt(this, i)
+  }
+  def clear(): Unit = {
+    this.ring[0] = Array#new(8, null)
+    this.state[0] = 0
+    this.state[1] = 0
+  }
+}
+
+// ---------- by priority ---------------------------------------------------------
+
+// A binary heap: `items[i]` never comes after `items[2 * i + 1]` and
+// `items[2 * i + 2]`.
+record PriorityQueue<a> { items: Array<a>; before: (a, a) => Boolean }
+
+// An empty queue that hands out the smallest item first.
+def priorityQueue() = #PriorityQueue(Array#empty(), (x, y) => x < y)
+
+// An empty queue in an order of your own: `before(x, y)` says whether `x` is to
+// come out before `y`. Of items that are level, any may come first.
+def priorityQueueBy(before: ('a, 'a) => Boolean): #PriorityQueue<'a> = #PriorityQueue(Array#empty(), before)
+
+private def heapUp(items: Array<'a>, before: ('a, 'a) => Boolean, from: Int): Unit = {
+  val item = items[from]
+  mutable i = from
+  while(i > 0) {
+    val above = (i - 1) / 2
+    if(!before(item, items[above])) break
+    items[i] = items[above]
+    i = above
+  }
+  items[i] = item
+}
+
+private def heapDown(items: Array<'a>, before: ('a, 'a) => Boolean, from: Int): Unit = {
+  val n = Array#size(items)
+  val item = items[from]
+  mutable i = from
+  while(i * 2 + 1 < n) {
+    mutable below = i * 2 + 1
+    if(below + 1 < n && before(items[below + 1], items[below])) below += 1
+    if(!before(items[below], item)) break
+    items[i] = items[below]
+    i = below
+  }
+  items[i] = item
+}
+
+extension <a>(this: PriorityQueue<a>) {
+  def size(): Int = Array#size(this.items)
+  def isEmpty(): Boolean = Array#size(this.items) == 0
+  def push(item: a): Unit = {
+    Array#push(this.items, item)
+    heapUp(this.items, this.before, Array#size(this.items) - 1)
+  }
+  def pushAll(items: List<a>): Unit = {
+    foreach(item in items) {
+      Array#push(this.items, item)
+      heapUp(this.items, this.before, Array#size(this.items) - 1)
+    }
+  }
+  // Take out the item that comes first; null if there is none.
+  def pop(): a? =
+    if(Array#size(this.items) == 0) null
+    else {
+      val first = this.items[0]
+      val last = Array#pop(this.items)
+      if(Array#size(this.items) > 0) {
+        this.items[0] = last
+        heapDown(this.items, this.before, 0)
+      }
+      first
+    }
+  // The item that comes first, which stays; null if there is none.
+  def first(): a? = if(Array#size(this.items) == 0) null else this.items[0]
+}

@@ -74,6 +74,42 @@ println(ok.press(2))   // pressed 2
 When the function's first parameter is declared to be the record itself, as in
 `width: (#Button) => Int`, the call passes the record: `ok.width()`.
 
+## Operators and text of your own types
+
+An operator between records or enums calls an extension method of the type on
+its left, if there is one of the right name:
+
+```klassic
+record Vec { x: Int; y: Int }
+
+extension (this: Vec) {
+  def plus(other: #Vec): #Vec = #Vec(this.x + other.x, this.y + other.y)
+  def times(factor: Int): #Vec = #Vec(this.x * factor, this.y * factor)
+  def compare(other: #Vec): Int = this.x - other.x
+  def toString(): String = "<#{this.x} #{this.y}>"
+}
+
+println(#Vec(1, 2) + #Vec(3, 4) * 2)   // <7 10>
+println(#Vec(1, 2) < #Vec(3, 4))       // true
+println([#Vec(1, 2)])                  // [<1 2>]
+```
+
+| Written | Called |
+|---|---|
+| `a + b`, `a - b`, `a * b` | `a.plus(b)`, `a.minus(b)`, `a.times(b)` |
+| `a / b`, `a % b` | `a.dividedBy(b)`, `a.remainder(b)` |
+| `-a` | `a.negate()` |
+| `a < b`, `a <= b`, `a > b`, `a >= b` | `a.compare(b)`, an `Int` below, equal to or above 0 |
+
+The other operand and the result can be of any type. `==` always compares
+contents, and `+` with a `String` always makes text. A function whose parameters
+have no types, like `def add(x, y) = x + y`, works for numbers, text and lists
+only.
+
+`toString` decides how a value is shown: by `println`, in `#{...}`, within lists
+and other values. A type with type parameters cannot have one of its own, and it
+cannot read variables outside of functions.
+
 ## Method-style record fields
 
 Records can carry lambda values that are called with the receiver:

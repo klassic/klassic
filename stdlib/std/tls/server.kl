@@ -56,7 +56,7 @@ private def tlsEllipticKey(chain: Array<Array<Byte>>, der: Array<Byte>): #TlsIde
 }
 
 // What a client offers.
-record TlsOffer { session: Array<Byte>; ciphers: List<Int>; versions: List<Int>; groups: List<Int>; schemes: List<Int>; shares: Array<Byte> }
+record TlsOffer { session: Array<Byte>; ciphers: List<Int>; versions: List<Int>; groups: List<Int>; schemes: List<Int>; shares: Array<Byte>; protocols: List<String> }
 
 // The numbers of two bytes that `bytes` consists of.
 private def tlsListed(bytes: Array<Byte>): List<Int> = {
@@ -76,6 +76,7 @@ private def tlsReadOffer(r: #TlsReader): #TlsOffer = {
   mutable groups: List<Int> = []
   mutable schemes: List<Int> = []
   mutable shares: Array<Byte> = Array#empty()
+  mutable protocols: List<String> = []
   if(tlsLeft(r) > 0) {
     val extensions = tlsReader(tlsTake(r, tlsGet(r, 2)))
     while(tlsLeft(extensions) > 0) {
@@ -84,10 +85,14 @@ private def tlsReadOffer(r: #TlsReader): #TlsOffer = {
       if(kind == 43) { versions = tlsListed(tlsTake(content, tlsGet(content, 1))) }
       else if(kind == 10) { groups = tlsListed(tlsTake(content, tlsGet(content, 2))) }
       else if(kind == 13) { schemes = tlsListed(tlsTake(content, tlsGet(content, 2))) }
+      else if(kind == 16) {
+        val names = tlsReader(tlsTake(content, tlsGet(content, 2)))
+        while(tlsLeft(names) > 0) protocols = cons(rawText(tlsTake(names, tlsGet(names, 1))))(protocols)
+      }
       else if(kind == 51) { shares = tlsTake(content, tlsGet(content, 2)) }
     }
   }
-  #TlsOffer(session, ciphers, versions, groups, schemes, shares)
+  #TlsOffer(session, ciphers, versions, groups, schemes, shares, protocols)
 }
 
 // The share for `group` among those of a client, or nothing.
@@ -124,14 +129,17 @@ private def tlsAnswerHello(offer: #TlsOffer, random: Array<Byte>, cipher: Int, s
 }
 
 // The handshake with a client. Returns the state with the cipher it chose.
-private def tlsAccept(t: #TlsState, who: #TlsIdentity): #TlsState = {
+private def tlsAccept(t: #TlsState, who: #TlsIdentity, protocols: List<String>): #TlsState = {
   val c = t.inner
   t.state[6] = 1L
   mutable messages: Array<Byte> = Array#empty()
   mutable offer = tlsReadOffer(tlsExpect(t, 1, messages))
   if(!contains(offer.versions, 772)) tlsRefuse(t, 70, "the client does not speak TLS 1.3")
-  // The first is the faster one here.
-  val cipher = if(contains(offer.ciphers, 4867)) 4867 else 4865
+  // AES if both sides are fast with it: a client that is not names the other one first.
+  val liked = offer.ciphers.filter((n) => n >= 4865 && n <= 4867)
+  val prefersAes = aesIsFast() && !isEmpty(liked) && head(liked) != 4867
+  val (best, other) = if(prefersAes) (4865, 4867) else (4867, 4865)
+  val cipher = if(contains(offer.ciphers, best)) best else other
   val scheme = if(who.rsa.size() > 0) 2052 else 1027
   if(!contains(offer.ciphers, cipher) || !contains(offer.schemes, scheme)) {
     tlsRefuse(t, 40, "the client and std.tls have no cipher or signature in common")
@@ -165,12 +173,23 @@ private def tlsAccept(t: #TlsState, who: #TlsIdentity): #TlsState = {
   parts.push(rawText(tlsRecord(22, answer)))
   if(!retry) { parts.push(rawText(tlsRecord(20, Array#fromList([1BY])))) }
 
-  val state = #TlsState(c, cipher == 4865, t.keys, t.state, t.waiting)
+  val state = #TlsState(c, cipher == 4865, t.keys, t.state, t.waiting, t.prepared)
   val secrets = tlsSchedule(shared, messages)
   tlsUse(state, 0, secrets[0])
   tlsUse(state, 1, secrets[1])
   val from = messages.size()
-  cryptoAppend(messages, tlsMessage(8, Array#fromList([0BY, 0BY])))
+  // What is to be spoken: the first of ours that the client knows.
+  val chosen: Array<Byte> = Array#empty()
+  foreach(protocol in protocols) if(chosen.size() == 0 && contains(offer.protocols, protocol)) tlsBlock(chosen, bytesOf(protocol), 1)
+  val answers: Array<Byte> = Array#empty()
+  if(chosen.size() > 0) {
+    val named: Array<Byte> = Array#empty()
+    tlsBlock(named, chosen, 2)
+    tlsExtension(answers, 16, named)
+  }
+  val told: Array<Byte> = Array#empty()
+  tlsBlock(told, answers, 2)
+  cryptoAppend(messages, tlsMessage(8, told))
   val list: Array<Byte> = Array#empty()
   mutable i = 0
   while(i < who.chain.size()) {
@@ -220,10 +239,11 @@ private def tlsSign(who: #TlsIdentity, message: Array<Byte>): Array<Byte> = {
 }
 
 // `c`, a connection that a listener accepted, with encryption, for a client
-// that speaks TLS 1.3. If this fails, `c` is closed.
-def secureAs(c: #Connection, who: #TlsIdentity): #Connection = {
+// that speaks TLS 1.3. If this fails, `c` is closed. `protocols` are what may be spoken over it,
+// the best first, such as "http/1.1"; the client is told the first that it knows too.
+def secureAs(c: #Connection, who: #TlsIdentity, protocols: List<String> = []): #Connection = {
   val t = tlsNew(c, false)
-  attempt(() => tlsLayer(tlsAccept(t, who))) match {
+  attempt(() => tlsLayer(tlsAccept(t, who, protocols))) match {
     case Ok(made) => made
     case Err(message) => {
       c.close()

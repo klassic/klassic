@@ -1,0 +1,107 @@
+// ---------- on every system ----------------------------------------------------------------
+
+private val parallelCount: Array<Int> = Array#new(1, 0)
+
+// How many threads can compute at the same time on this machine, at least 1.
+def processors(): Int = {
+  if(parallelCount[0] == 0) {
+    val count = parallelProcessors()
+    parallelCount[0] = if(count < 1) 1 else count
+  }
+  parallelCount[0]
+}
+
+// Call `work` for the parts 0 to `parts` - 1, on `threads` threads, of which this one is one.
+// The error of the first part that fails is that of the whole; parts that nobody has begun by
+// then are left out.
+private def parallelRun(parts: Int, threads: Int, work: (Int) => Unit): Unit = {
+  val guard = lock()
+  // The next part, how many threads are at work, and the part that failed.
+  val state: Array<Int> = Array#fromList([0, 0, -1])
+  val problem: Array<String> = Array#new(1, "")
+  val done: Channel<Int> = channel()
+  def next(): Int = guard.hold(() => {
+    val part = state[0]
+    if(part < parts && state[2] < 0) {
+      state[0] = part + 1
+      part
+    } else -1
+  })
+  def run(): Unit = {
+    mutable part = next()
+    while(part >= 0) {
+      val at = part
+      val message = __attempt(() => work(at))
+      if(message != "") guard.hold(() => {
+        if(state[2] < 0 || at < state[2]) {
+          state[2] = at
+          problem[0] = message
+        }
+      })
+      part = next()
+    }
+  }
+  mutable started = 0
+  mutable isFull = false
+  while(started + 1 < threads && started + 1 < parts && !isFull) {
+    // With as many threads as there can be, those at work do it all.
+    if(__attempt(() => thread(() => { run(); done.send(1) })) == "") started += 1 else isFull = true
+  }
+  run()
+  while(started > 0) {
+    done.receive()
+    started -= 1
+  }
+  if(state[2] >= 0) __fail(problem[0])
+}
+
+private def parallelThreads(threads: Int): Int =
+  if(threads < 0) __fail("there cannot be #{threads} threads") else if(threads == 0) processors() else threads
+
+extension <a>(this: List<a>) {
+  // The value of `f` for each element, computed on all processors, or on `threads` threads.
+  def parallelMap(f: (a) => 'b, threads: Int = 0): List<'b> = {
+    val items = Array#fromList(this)
+    val count = items.size()
+    val team = parallelThreads(threads)
+    // Several parts for each thread, since some take longer than others.
+    val parts = if(count < team * 8) count else team * 8
+    val results: Array<List<'b>> = Array#new(parts, [])
+    parallelRun(parts, team, (part) => {
+      val from = int(long(count) * long(part) / long(parts))
+      mutable at = int(long(count) * long(part + 1) / long(parts)) - 1
+      mutable some: List<'b> = []
+      while(at >= from) {
+        some = cons(f(items[at]))(some)
+        at -= 1
+      }
+      results[part] = some
+    })
+    mutable all: List<'b> = []
+    mutable part = parts - 1
+    while(part >= 0) {
+      all = results[part] + all
+      part -= 1
+    }
+    all
+  }
+
+  // Call `f` for each element.
+  def parallelForeach(f: (a) => Unit, threads: Int = 0): Unit = {
+    this.parallelMap(f, threads)
+    ()
+  }
+
+  // The elements for which `f` holds, in their order.
+  def parallelFilter(f: (a) => Boolean, threads: Int = 0): List<a> = {
+    val items = Array#fromList(this)
+    val kept = Array#fromList(this.parallelMap(f, threads))
+    mutable all: List<a> = []
+    mutable at = items.size() - 1
+    while(at >= 0) {
+      if(kept[at]) all = cons(items[at])(all)
+      at -= 1
+    }
+    all
+  }
+}

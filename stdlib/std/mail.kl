@@ -1,0 +1,376 @@
+module std.mail
+
+import std.bytes.{bytesOf}
+import std.crypto.{randomBytes}
+import std.encoding.{toBase64, toHex}
+import std.net.{connect}
+import std.result.{attempt}
+import std.tls.{secure}
+import std.unicode.{codePoints, textOfCodePoints}
+import std.url.{decodePart, encodePart, parseUrl}
+import std.web.{contentTypeOf}
+import std.zone.{utcZone}
+
+// Mail: what a message looks like, and handing it to a server by SMTP.
+//
+//   val message = mail("Shop <shop@example.com>", ["ann@example.com"], "Your order", "It is on its way.")
+//   sendMail("smtps://shop:secret@smtp.example.com", message)
+
+// `kind` is the type of the content, such as "image/png". With an `id`, the HTML can show
+// it by `<img src="cid:logo">`.
+record MailFile { name: String; kind: String; content: Array<Byte>; id: String }
+
+// Addresses are written as `ann@example.com` or `Ann Lee <ann@example.com>`. Those of
+// `hidden` get the mail and are not named in it.
+record Mail {
+  from: String
+  to: List<String>
+  copies: List<String>
+  hidden: List<String>
+  replyTo: String
+  subject: String
+  text: String
+  html: String
+  files: List<#MailFile>
+  headers: List<(String, String)>
+}
+
+// `offers` holds what the server can do, in capital letters.
+record Mailer { net: Array<#Connection>; host: String; offers: Array<String> }
+
+private def mailFail(what: String): 'a = __fail("mail: " + what)
+
+private def mailSlice(text: String, from: Int, to: Int): String = String#byteSlice(text, from, to)
+
+private def mailIsAscii(text: String): Boolean = {
+  mutable i = 0
+  while(i < String#byteLength(text)) {
+    if(String#byteAt(text, i) >= 128) return false
+    i += 1
+  }
+  true
+}
+
+// ---------- addresses ---------------------------------------------------------------
+
+// The name, or "", and the address itself. Nothing in them can start another line, which
+// would be a header of its own.
+private def mailAddress(written: String): (String, String) = {
+  mutable i = 0
+  while(i < String#byteLength(written)) {
+    if(String#byteAt(written, i) < 32 || String#byteAt(written, i) == 127) mailFail("an address has a line end or another control character")
+    i += 1
+  }
+  val open = String#byteLastIndexOf(written, "<")
+  val named = open >= 0 && endsWith(trim(written), ">")
+  val address = trim(if(named) mailSlice(trim(written), String#byteLastIndexOf(trim(written), "<") + 1, String#byteLength(trim(written)) - 1) else written)
+  val name = if(named) trim(mailSlice(written, 0, open)) else ""
+  val at = String#byteLastIndexOf(address, "@")
+  mutable good = at > 0 && at < String#byteLength(address) - 1
+  foreach(sign in [" ", "<", ">", ",", ";", "\"", "(", ")"]) if(contains(address, sign)) good = false
+  if(!good) mailFail("`#{written}` is not an address such as ann@example.com or Ann Lee <ann@example.com>")
+  val bare = if(String#byteLength(name) >= 2 && startsWith(name, "\"") && endsWith(name, "\"")) mailSlice(name, 1, String#byteLength(name) - 1) else name
+  (bare, address)
+}
+
+private def mailShownAddress(written: String): String = {
+  val (name, address) = mailAddress(written)
+  if(name == "") address
+  else if(mailIsAscii(name)) "\"" + replaceAll(replaceAll(name, "\\", "\\\\"), "\"", "\\\"") + "\" <#{address}>"
+  else mailWords(name, "\r\n ") + " <#{address}>"
+}
+
+// ---------- texts ----------------------------------------------------------------------
+
+// Text of any script for a header: `=?UTF-8?B?...?=`, in pieces of at most 75 characters.
+private def mailWords(text: String, between: String): String = {
+  val words: Array<String> = Array#empty()
+  mutable piece: Array<Int> = Array#empty()
+  mutable bytes = 0
+  def end(): Unit = if(piece.size() > 0) {
+    words.push("=?UTF-8?B?" + toBase64(bytesOf(textOfCodePoints(piece))) + "?=")
+    piece = Array#empty()
+    bytes = 0
+  }
+  foreach(code in codePoints(text)) {
+    val size = if(code < 128) 1 else if(code < 2048) 2 else if(code < 65536) 3 else 4
+    if(bytes + size > 39) end()
+    piece.push(code)
+    bytes += size
+  }
+  end()
+  join(words.toList(), between)
+}
+
+private def mailHeader(name: String, value: String): String = {
+  if(name == "" || !mailIsAscii(name) || contains(name, ":") || contains(name, " ") || contains(name, "\n") || contains(name, "\r")) mailFail("`#{name}` cannot be the name of a header")
+  if(contains(value, "\n") || contains(value, "\r")) mailFail("the header #{name} has a line end")
+  if(!mailIsAscii(value)) return "#{name}: " + mailWords(value, "\r\n ") + "\r\n"
+  // Long lines go on behind a space.
+  val lines: Array<String> = Array#empty()
+  mutable line = "#{name}:"
+  foreach(word in split(value, " ")) {
+    if(String#byteLength(line) + String#byteLength(word) + 1 > 76 && line != "#{name}:" && word != "") {
+      lines.push(line)
+      line = ""
+    }
+    line = line + " " + word
+  }
+  lines.push(line)
+  join(lines.toList(), "\r\n") + "\r\n"
+}
+
+private def mailAddresses(name: String, addresses: List<String>): String =
+  if(isEmpty(addresses)) "" else "#{name}: " + join(map(addresses)((address) => mailShownAddress(address)), ",\r\n ") + "\r\n"
+
+// Lines end in `\r\n`, whatever they ended in.
+private def mailLines(text: String): String = replaceAll(replaceAll(text, "\r\n", "\n"), "\n", "\r\n")
+
+private def mailBase64(bytes: Array<Byte>): String = {
+  val whole = toBase64(bytes)
+  val lines: Array<String> = Array#empty()
+  mutable i = 0
+  while(i < String#byteLength(whole)) {
+    val end = if(i + 76 < String#byteLength(whole)) i + 76 else String#byteLength(whole)
+    lines.push(mailSlice(whole, i, end))
+    i = end
+  }
+  join(lines.toList(), "\r\n") + "\r\n"
+}
+
+private val mailHex: String = "0123456789ABCDEF"
+
+// Quoted-printable: what is not ASCII as `=C3=A9`, and lines of at most 76 characters.
+private def mailQuoted(text: String): String = {
+  val out: Array<String> = Array#empty()
+  mutable first = true
+  foreach(line in split(mailLines(text), "\r\n")) {
+    if(!first) out.push("\r\n")
+    first = false
+    mutable used = 0
+    mutable i = 0
+    val n = String#byteLength(line)
+    while(i < n) {
+      val c = String#byteAt(line, i)
+      val plain = 33 <= c && c <= 126 && c != 61 || (c == 32 || c == 9) && i + 1 < n
+      val piece = if(plain) mailSlice(line, i, i + 1) else "=" + mailSlice(mailHex, c / 16, c / 16 + 1) + mailSlice(mailHex, c % 16, c % 16 + 1)
+      if(used + String#byteLength(piece) > 75) {
+        out.push("=\r\n")
+        used = 0
+      }
+      out.push(piece)
+      used += String#byteLength(piece)
+      i += 1
+    }
+  }
+  join(out.toList(), "")
+}
+
+// A text as a part, in the way that takes less room.
+private def mailText(kind: String, text: String): String = {
+  mutable others = 0
+  mutable i = 0
+  while(i < String#byteLength(text)) {
+    val c = String#byteAt(text, i)
+    if(c >= 127 || c < 32 && c != 10 && c != 13 && c != 9 || c == 61) others += 1
+    i += 1
+  }
+  val quoted = others * 6 <= String#byteLength(text)
+  "Content-Type: #{kind}; charset=utf-8\r\nContent-Transfer-Encoding: #{if(quoted) "quoted-printable" else "base64"}\r\n\r\n" +
+    (if(quoted) mailQuoted(text) else mailBase64(bytesOf(mailLines(text))))
+}
+
+private def mailFilePart(file: #MailFile): String = {
+  foreach(text in [file.name, file.kind, file.id]) if(contains(text, "\n") || contains(text, "\r") || contains(text, "\"")) mailFail("the name of a file has a line end or a quotation mark")
+  if(!mailIsAscii(file.kind + file.id)) mailFail("the type and the id of a file are ASCII")
+  val name = if(mailIsAscii(file.name)) "filename=\"#{replaceAll(file.name, "\\", "_")}\"" else "filename*=UTF-8''" + encodePart(file.name)
+  "Content-Type: #{file.kind}\r\nContent-Disposition: #{if(file.id == "") "attachment" else "inline"};\r\n #{name}\r\n" +
+    (if(file.id == "") "" else "Content-ID: <#{file.id}>\r\n") + "Content-Transfer-Encoding: base64\r\n\r\n" + mailBase64(file.content)
+}
+
+// Several parts as one. The mark between them is random, so that no part holds it.
+private def mailParts(kind: String, parts: List<String>): String =
+  if(size(parts) == 1) head(parts) else {
+    val mark = "=_" + toHex(randomBytes(16))
+    "Content-Type: multipart/#{kind};\r\n boundary=\"#{mark}\"\r\n\r\n" + join(map(parts)((part) => "--#{mark}\r\n#{part}"), "\r\n") + "\r\n--#{mark}--\r\n"
+  }
+
+// ---------- messages ----------------------------------------------------------------------
+
+// A message with a text; the methods below add to it.
+def mail(from: String, to: List<String>, subject: String, text: String): #Mail = #Mail(from, to, [], [], "", subject, text, "", [], [])
+
+extension (this: Mail) {
+  // The same as HTML, which most programs show instead of the text.
+  def withHtml(html: String): #Mail = this.copy(html = html)
+  def withCopies(addresses: List<String>): #Mail = this.copy(copies = this.copies + addresses)
+  def withHiddenCopies(addresses: List<String>): #Mail = this.copy(hidden = this.hidden + addresses)
+  // Where answers go, if not to the sender.
+  def withReplyTo(address: String): #Mail = this.copy(replyTo = address)
+  def withHeader(name: String, value: String): #Mail = this.copy(headers = this.headers + [(name, value)])
+
+  // Attach a file. Its type is taken from the name unless `kind` says it.
+  def withFile(name: String, content: Array<Byte>, kind: String = ""): #Mail =
+    this.copy(files = this.files + [#MailFile(name, if(kind == "") contentTypeOf(name) else kind, content, "")])
+
+  // Attach a picture that the HTML shows by `<img src="cid:ID">`.
+  def withPicture(id: String, name: String, content: Array<Byte>): #Mail =
+    this.copy(files = this.files + [#MailFile(name, contentTypeOf(name), content, id)])
+
+  // The message as it is sent, with the time and a number of its own.
+  def encoded(): String = {
+    val (_, sender) = mailAddress(this.from)
+    if(isEmpty(this.to) && isEmpty(this.copies) && isEmpty(this.hidden)) mailFail("nobody is to get this message")
+    val domain = mailSlice(sender, String#byteLastIndexOf(sender, "@") + 1, String#byteLength(sender))
+    val texts = (if(this.text == "" && this.html != "") [] else [mailText("text/plain", this.text)]) + (if(this.html == "") [] else [mailText("text/html", this.html)])
+    val pictures = map(this.files.filter((file) => file.id != ""))((file) => mailFilePart(file))
+    val attached = map(this.files.filter((file) => file.id == ""))((file) => mailFilePart(file))
+    mutable others = ""
+    foreach((name, value) in this.headers) others = others + mailHeader(name, value)
+    val whole = mailAddresses("From", [this.from]) + mailAddresses("To", this.to) + mailAddresses("Cc", this.copies) +
+      (if(this.replyTo == "") "" else mailAddresses("Reply-To", [this.replyTo])) + mailHeader("Subject", this.subject) +
+      "Date: " + utcZone().format(Time#nowMillis(), "%a, %d %b %Y %H:%M:%S") + " +0000\r\n" +
+      "Message-ID: <#{toHex(randomBytes(16))}@#{domain}>\r\n" + others + "MIME-Version: 1.0\r\n" +
+      mailParts("mixed", [mailParts("related", [mailParts("alternative", texts)] + pictures)] + attached)
+    if(endsWith(whole, "\r\n")) whole else whole + "\r\n"
+  }
+}
+
+// ---------- SMTP ------------------------------------------------------------------------------
+
+// The number of an answer and its lines, without the numbers.
+private def mailAnswer(net: #Connection): (Int, List<String>) = {
+  val lines: Array<String> = Array#empty()
+  mutable code = -1
+  while(code < 0) net.readLineUpTo(100000) match {
+    case None => mailFail("the server closed the connection")
+    case Some(line) => {
+      val whole = String#byteLength(line)
+      if(whole < 3 || !String#isInt(mailSlice(line, 0, 3))) mailFail("the server does not speak SMTP")
+      lines.push(if(whole > 4) mailSlice(line, 4, whole) else "")
+      if(whole == 3 || mailSlice(line, 3, 4) != "-") code = String#parseInt(mailSlice(line, 0, 3))
+    }
+  }
+  (code, lines.toList())
+}
+
+// Wait for an answer, which must start with the digit `wanted`.
+private def mailExpect(net: #Connection, wanted: Int, what: String): List<String> = {
+  val (code, lines) = mailAnswer(net)
+  if(code / 100 != wanted) mailFail("the server refuses #{what}: #{code} #{join(lines, " ")}")
+  lines
+}
+
+private def mailSay(net: #Connection, line: String, wanted: Int, what: String): List<String> = {
+  net.write(line + "\r\n")
+  mailExpect(net, wanted, what)
+}
+
+private def mailHello(net: #Connection): Array<String> = {
+  val offers: Array<String> = Array#empty()
+  foreach(line in mailSay(net, "EHLO [127.0.0.1]", 2, "the greeting")) offers.push(toUpperCase(line))
+  offers
+}
+
+private def mailOffers(offers: Array<String>, word: String): Boolean = {
+  foreach(offer in offers) if(offer == word || startsWith(offer, word + " ")) return true
+  false
+}
+
+private def mailSignIn(net: #Connection, offers: Array<String>, user: String, password: String): Unit = {
+  mutable ways = ""
+  foreach(offer in offers) if(startsWith(offer, "AUTH ")) ways = offer + " "
+  if(contains(ways, " PLAIN ")) { mailSay(net, "AUTH PLAIN " + toBase64(bytesOf("\u0000#{user}\u0000#{password}")), 2, "the user or the password") }
+  else if(contains(ways, " LOGIN ")) {
+    mailSay(net, "AUTH LOGIN", 3, "signing in")
+    mailSay(net, toBase64(bytesOf(user)), 3, "the user")
+    mailSay(net, toBase64(bytesOf(password)), 2, "the user or the password")
+  } else mailFail("the server offers no way of signing in that is known here: PLAIN or LOGIN")
+  ()
+}
+
+// Connect to the server that `url` names, `smtp://user:password@host:port`, which starts
+// to encrypt with the first commands (STARTTLS, usually at port 587), or `smtps://`, which
+// does so from the beginning (port 465). User and password may be left out. Except to this
+// machine, nothing is sent that is not encrypted, unless the address ends in
+// `?encrypted=no`. `roots` are the certificates to trust instead of those of the system.
+def connectMail(url: String, roots: String = "", timeout: Int = 60000): #Mailer = {
+  val to = attempt(() => parseUrl(url)) match {
+    case Ok(to) => to
+    // The message would show the password.
+    case Err(_) => mailFail("this is not an address such as smtp://user:password@smtp.example.com")
+  }
+  if(to.scheme != "smtp" && to.scheme != "smtps" || to.host == "") mailFail("an address starts with smtp:// or smtps:// and has a host")
+  val here = to.host == "localhost" || to.host == "::1" || startsWith(to.host, "127.") && String#isInt(replaceAll(to.host, ".", ""))
+  val plainAllowed = here || to.query == "encrypted=no"
+  val first = connect(to.host, if(to.port > 0) to.port else if(to.scheme == "smtps") 465 else 587)
+  attempt(() => {
+    first.timeout(timeout)
+    mutable net = if(to.scheme == "smtps") secure(first, to.host, roots) else first
+    mailExpect(net, 2, "the connection")
+    mutable offers = mailHello(net)
+    if(to.scheme == "smtp" && to.query != "encrypted=no") {
+      if(mailOffers(offers, "STARTTLS")) {
+        mailSay(net, "STARTTLS", 2, "to encrypt")
+        // Somebody in between may have added commands to answer behind this one.
+        if(net.holds()) mailFail("the server said something before the encryption began")
+        net = secure(first, to.host, roots)
+        offers = mailHello(net)
+      } else if(!plainAllowed) mailFail("the server does not encrypt; `?encrypted=no` behind the address allows that")
+    }
+    if(to.user != "") {
+      val colon = String#byteIndexOf(to.user, ":")
+      mailSignIn(net, offers, decodePart(if(colon < 0) to.user else mailSlice(to.user, 0, colon)), if(colon < 0) "" else decodePart(mailSlice(to.user, colon + 1, String#byteLength(to.user))))
+    }
+    #Mailer(Array#new(1, net), to.host, offers)
+  }) match {
+    case Ok(mailer) => mailer
+    case Err(message) => {
+      first.close()
+      __fail(message)
+    }
+  }
+}
+
+extension (this: Mailer) {
+  // Hand over a message. If the server refuses one of the addresses, nobody gets it, and
+  // that is a run-time error; the next message can be sent all the same.
+  def send(message: #Mail): Unit = {
+    val text = message.encoded()
+    if(this.net.size() == 0) mailFail("the connection is closed")
+    val net = this.net[0]
+    val receivers = map(message.to + message.copies + message.hidden)((written) => mailAddress(written)._2)
+    val (_, sender) = mailAddress(message.from)
+    val foreign = !mailIsAscii(sender + join(receivers, ""))
+    if(foreign && !mailOffers(this.offers, "SMTPUTF8")) mailFail("the server takes only addresses in ASCII")
+    val done = attempt(() => {
+      mailSay(net, "MAIL FROM:<#{sender}>" + (if(foreign) " SMTPUTF8" else ""), 2, "the sender #{sender}")
+      foreach(receiver in receivers) mailSay(net, "RCPT TO:<#{receiver}>", 2, "the address #{receiver}")
+      mailSay(net, "DATA", 3, "the message")
+      // A line with only a dot would be the end.
+      val body = replaceAll("\r\n" + text, "\r\n.", "\r\n..")
+      net.write(mailSlice(body, 2, String#byteLength(body)))
+      mailSay(net, ".", 2, "the message")
+    })
+    done match {
+      case Ok(_) => ()
+      case Err(problem) => {
+        if(attempt(() => mailSay(net, "RSET", 2, "to begin again")).isErr()) this.close()
+        __fail(problem)
+      }
+    }
+  }
+
+  def close(): Unit = if(this.net.size() > 0) {
+    val net = this.net.pop()
+    attempt(() => net.write("QUIT\r\n"))
+    attempt(() => net.close())
+    ()
+  }
+}
+
+// Connect, send one message, and close the connection.
+def sendMail(url: String, message: #Mail, roots: String = ""): Unit = {
+  val mailer = connectMail(url, roots)
+  mailer.send(message) cleanup mailer.close()
+}

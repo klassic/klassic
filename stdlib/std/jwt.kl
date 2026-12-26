@@ -1,0 +1,193 @@
+module std.jwt
+
+import std.bytes.{bytesOf, textOf}
+import std.crypto.{cryptoAppend, cryptoBits, cryptoEqual, cryptoSlice, cryptoStrip, curveP256, ecIsScalar, ecPublic, ecdsaSign, ecdsaVerify, rsaSign, rsaVerify}
+import std.encoding.{fromBase64, toBase64Url}
+import std.hash.{hmacSha256, sha256}
+import std.json
+import std.result.{attempt}
+import std.x509.{derExpect, derHex, derInside, pemBlocks, pemCertificates}
+
+// JSON Web Tokens (RFC 7519): claims that a service signs and hands out, and
+// recognizes when they come back. Everybody can read them; nobody without the key
+// can make or change one.
+
+// `algorithm` is HS256, ES256 or RS256; a token that says another one is refused.
+// `secret` is empty for a key that can only check.
+record TokenKey { algorithm: String; secret: Array<Byte>; public: Array<Byte>; exponent: Array<Byte>; rsa: List<#RsaKey> }
+
+private def jwtKey(algorithm: String, secret: Array<Byte>, public: Array<Byte>, exponent: Array<Byte>, rsa: List<#RsaKey>): #TokenKey =
+  #TokenKey(algorithm, secret, public, exponent, rsa)
+
+private def jwtNone(): Array<Byte> = Array#empty()
+
+// A secret that signs and checks (HS256), for a service that reads only its own
+// tokens. It has to be random and at least 32 bytes long.
+def sharedKey(secret: String): #TokenKey =
+  if(String#byteLength(secret) < 32) __fail("the secret of a token has at least 32 bytes, not #{String#byteLength(secret)}")
+  else jwtKey("HS256", bytesOf(secret), jwtNone(), jwtNone(), [])
+
+// The secret key in a PEM text, of RSA (RS256) or the curve P-256 (ES256). It signs
+// and checks.
+def signingKey(pem: String): #TokenKey = {
+  val plain = pemBlocks(pem, "PRIVATE KEY")
+  val rsa = pemBlocks(pem, "RSA PRIVATE KEY")
+  val elliptic = pemBlocks(pem, "EC PRIVATE KEY")
+  if(plain.size() + rsa.size() + elliptic.size() == 0) __fail("there is no secret key in this text, or one with a password")
+  attempt(() =>
+    if(plain.size() > 0) jwtPlainKey(plain[0])
+    else if(rsa.size() > 0) jwtRsaKey(rsa[0])
+    else jwtEllipticKey(elliptic[0])
+  ) match {
+    case Ok(key) => key
+    case Err(_) => __fail("the secret key is damaged or of another kind than RSA and P-256")
+  }
+}
+
+// The public key or certificate in a PEM text, which only checks.
+def verifyingKey(pem: String): #TokenKey = {
+  val plain = pemBlocks(pem, "PUBLIC KEY")
+  val made = attempt(() =>
+    if(plain.size() > 0) jwtPublicKey(plain[0])
+    else {
+      val certificate = pemCertificates(pem)[0]
+      if(certificate.keyKind == 1) jwtPublicRsa(certificate.key, certificate.exponent)
+      else if(certificate.keyKind == 256) jwtKey("ES256", jwtNone(), certificate.key, jwtNone(), [])
+      else __fail("another curve")
+    }
+  )
+  made match {
+    case Ok(key) => key
+    case Err(_) => __fail("there is no public key in this text, or one of another kind than RSA and P-256")
+  }
+}
+
+private def jwtPublicRsa(modulus: Array<Byte>, exponent: Array<Byte>): #TokenKey = {
+  val n = cryptoStrip(modulus)
+  if(cryptoBits(n) < 2048) __fail("a short key")
+  jwtKey("RS256", jwtNone(), n, cryptoStrip(exponent), [])
+}
+
+private def jwtPublicKey(der: Array<Byte>): #TokenKey = {
+  val parts = derInside(der, derExpect(der, 0, der.size(), 48))
+  val kind = derInside(der, parts[0])
+  // A BIT STRING begins with how many bits are left over.
+  val key = cryptoSlice(der, parts[1].from + 1, parts[1].to)
+  val oid = derHex(der, kind[0])
+  if(oid == "2a864886f70d010101") {
+    val numbers = derInside(key, derExpect(key, 0, key.size(), 48))
+    jwtPublicRsa(cryptoSlice(key, numbers[0].from, numbers[0].to), cryptoSlice(key, numbers[1].from, numbers[1].to))
+  } else if(oid == "2a8648ce3d0201" && derHex(der, kind[1]) == "2a8648ce3d030107" && key.size() == 65) {
+    jwtKey("ES256", jwtNone(), key, jwtNone(), [])
+  } else __fail("another kind")
+}
+
+private def jwtPlainKey(der: Array<Byte>): #TokenKey = {
+  val parts = derInside(der, derExpect(der, 0, der.size(), 48))
+  val kind = derHex(der, derInside(der, parts[1])[0])
+  val inner = cryptoSlice(der, parts[2].from, parts[2].to)
+  if(kind == "2a864886f70d010101") jwtRsaKey(inner)
+  else if(kind == "2a8648ce3d0201") jwtEllipticKey(inner)
+  else __fail("another kind")
+}
+
+private def jwtRsaKey(der: Array<Byte>): #TokenKey = {
+  val parts = derInside(der, derExpect(der, 0, der.size(), 48))
+  def number(i: Int): Array<Byte> = cryptoStrip(cryptoSlice(der, parts[i].from, parts[i].to))
+  val key = #RsaKey(number(1), number(2), number(4), number(5), number(6), number(7), number(8))
+  if(cryptoBits(key.n) < 2048 || cryptoBits(key.p) != cryptoBits(key.q)) __fail("unusual key")
+  jwtKey("RS256", jwtNone(), key.n, key.e, [key])
+}
+
+private def jwtEllipticKey(der: Array<Byte>): #TokenKey = {
+  val parts = derInside(der, derExpect(der, 0, der.size(), 48))
+  val secret = cryptoSlice(der, parts[1].from, parts[1].to)
+  if(!ecIsScalar(curveP256(), secret)) __fail("another curve")
+  jwtKey("ES256", secret, ecPublic(curveP256(), secret), jwtNone(), [])
+}
+
+private def jwtSign(key: #TokenKey, text: String): Array<Byte> = {
+  val message = bytesOf(text)
+  if(key.algorithm == "HS256") hmacSha256(key.secret, message)
+  else if(key.algorithm == "ES256" && key.secret.size() > 0) {
+    val numbers = ecdsaSign(key.secret, message)
+    val signature: Array<Byte> = Array#empty()
+    cryptoAppend(signature, numbers[0])
+    cryptoAppend(signature, numbers[1])
+    signature
+  } else key.rsa match {
+    case [rsa] => rsaSign(rsa, message)
+    case _ => __fail("this key can only check tokens")
+  }
+}
+
+private def jwtFits(key: #TokenKey, text: String, signature: Array<Byte>): Boolean = {
+  val message = bytesOf(text)
+  if(key.algorithm == "HS256") cryptoEqual(hmacSha256(key.secret, message), signature)
+  else if(key.algorithm == "ES256") {
+    signature.size() == 64 && ecdsaVerify(curveP256(), key.public, sha256(message), cryptoSlice(signature, 0, 32), cryptoSlice(signature, 32, 64))
+  } else rsaVerify(key.public, key.exponent, 256, message, signature)
+}
+
+// A token with `claims`, a record or a map, without those that are null. With `seconds` it says when it was made
+// (`iat`) and ends (`exp`) so many seconds later.
+def signToken(claims: 'a, key: #TokenKey, seconds: Long = 0L): String where JsonForm<'a> = toJson(claims) match {
+  case JObj(members) => {
+    val now = Time#nowMillis() / 1000L
+    mutable all: Map<String, Json> = %[]
+    foreach((name, member) in members) if(member != JNull) all = Map#put(all, name, member)
+    if(seconds != 0L) all = Map#put(Map#put(all, "iat", JNum(now)), "exp", JNum(now + seconds))
+    val head = toBase64Url(bytesOf(stringify(JObj(%["alg": JStr(key.algorithm) "typ": JStr("JWT")]))))
+    val text = head + "." + toBase64Url(bytesOf(stringify(JObj(all))))
+    text + "." + toBase64Url(jwtSign(key, text))
+  }
+  case other => __fail("the claims of a token have names, unlike #{stringify(other)}")
+}
+
+// The claims of a token, of the type that the place of the call asks for. It is a
+// run-time error, which `attempt` receives, if the token was not signed with `key`,
+// if it has ended or not begun by more than a minute, or if it is not from `issuer`
+// or not for `audience`, where these are given.
+def readToken(token: String, key: #TokenKey, issuer: String = "", audience: String = ""): 'a where JsonForm<'a> =
+  fromJson(jwtClaims(token, key, issuer, audience))
+
+private def jwtPart(text: String): Json = attempt(() => textOf(fromBase64(text))) match {
+  case Ok(json) => parse(json).getOrElse(JNull)
+  case Err(_) => JNull
+}
+
+private def jwtClaims(token: String, key: #TokenKey, issuer: String, audience: String): Json = {
+  val parts = split(token, ".")
+  if(size(parts) != 3) __fail("this is not a token")
+  val head = jwtPart(parts[0])
+  if(head.field("alg") != Some(JStr(key.algorithm)) || head.field("crit").isSome()) __fail("the token is not signed with #{key.algorithm}")
+  val signature = attempt(() => fromBase64(parts[2])) match {
+    case Ok(bytes) => bytes
+    case Err(_) => jwtNone()
+  }
+  if(!jwtFits(key, parts[0] + "." + parts[1], signature)) __fail("the token is not signed with this key")
+  val claims = jwtPart(parts[1])
+  val now = double(Time#nowMillis()) / 1000.0
+  claims match {
+    case JObj(members) => {
+      if(Map#containsKey(members, "exp") && now > jwtTime(members["exp"]) + 60.0) __fail("the token has ended")
+      if(Map#containsKey(members, "nbf") && now < jwtTime(members["nbf"]) - 60.0) __fail("the token has not begun")
+      if(issuer != "" && claims.field("iss") != Some(JStr(issuer))) __fail("the token is not from #{issuer}")
+      if(audience != "" && !jwtIsFor(claims, audience)) __fail("the token is not for #{audience}")
+    }
+    case _ => __fail("the token has no claims")
+  }
+  claims
+}
+
+private def jwtTime(json: Json): Double = json match {
+  case JNum(n) => double(n)
+  case JReal(x) => x
+  case _ => __fail("the token has a time that is not a number")
+}
+
+private def jwtIsFor(claims: Json, audience: String): Boolean = claims.field("aud") match {
+  case Some(JStr(one)) => one == audience
+  case Some(JArr(all)) => contains(all, JStr(audience))
+  case _ => false
+}

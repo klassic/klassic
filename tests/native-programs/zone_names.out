@@ -1,0 +1,17 @@
+Asia/Tokyo 21:00 +09:00, 21:00 +09:00, 22:00 +10:00
+Europe/Berlin 13:00 +01:00, 14:00 +02:00, 13:00 +01:00
+America/New_York 07:00 -05:00, 08:00 -04:00, 08:00 -04:00
+Asia/Kathmandu 17:45 +05:45, 17:45 +05:45, 17:30 +05:30
+Australia/Lord_Howe 23:00 +11:00, 22:30 +10:30, 22:00 +10:00
+US/Pacific 04:00 -08:00, 05:00 -07:00, 05:00 -07:00
+Etc/GMT+5 07:00 -05:00, 07:00 -05:00, 07:00 -05:00
+UTC 12:00 +00:00, 12:00 +00:00, 12:00 +00:00
+2050-07-15 14:00
+true
+true
+Africa/Abidjan
+Err(there is no time zone `Europe/Atlantis`)
+Err(`` is not the name of a time zone)
+Err(`../passwd` is not the name of a time zone)
+Err(`/etc/passwd` is not the name of a time zone)
+Err(there is no time zone `Europe`)

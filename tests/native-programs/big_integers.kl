@@ -1,0 +1,68 @@
+import std.bigint
+import std.list
+import std.result.{attempt}
+
+def failure(action: () => #BigInt): Unit = attempt(action) match {
+  case Ok(n) => println("no error: #{n}")
+  case Err(message) => println(message)
+}
+
+val a = big(2L).power(200)
+val b = parseBigInt("-123456789012345678901234567890")
+println(a)
+println(a + b)
+println(b - a)
+println(a * b)
+println(a / b)
+println(a % b)
+println(b % big(1000L))
+println(b.modulo(big(1000L)))
+println(-b)
+println([b < a, a < b, a <= a, b > a, b >= b, a == big(4L).power(100)])
+println([a.sign(), b.sign(), big(0L).sign(), (-big(0L)).sign()])
+val names = %[a: "a", b: "b"]
+println(names[parseBigInt("-123456789012345678901234567890")])
+
+// What is near the ends of a `Long`.
+foreach(n in [9223372036854775807L, -9223372036854775807L - 1L, 0L, -1L, 1073741824L]) {
+  val x = big(n)
+  println("#{x} #{x.fitsLong()} #{x.toLong() == n} #{x + big(1L)} #{(x - big(1L)).fitsLong()}")
+}
+
+println(a.toRadix(16) + " " + b.toRadix(36) + " " + big(-5L).toRadix(2))
+println(parseBigInt("-Zz", 36))
+println(parseBigInt("+00012"))
+println(["" "-" "12a" "1 2" "0x1" "-7"].map((text) => isBigInt(text)))
+println(a.toBytes().size())
+println(big(258L).toBytes(4).toList())
+println(bigOfBytes(b.toBytes()) == b.abs())
+println("#{a.toDouble()} #{big(9007199254740993L).toDouble()} #{big(10L).power(400).toDouble()}")
+
+println(big(48L).gcd(big(-36L)))
+println(a.squareRoot() == big(2L).power(100))
+println((a - big(1L)).squareRoot())
+println(big(3L).powerModulo(a, big(1000007L)))
+println(big(3L).inverseModulo(big(11L)))
+println(big(3L).powerModulo(big(-1L), big(11L)))
+println([1L 2L 91L 97L 561L 3215031751L].map((n) => big(n).isPrime()))
+println((big(2L).power(127) - big(1L)).isPrime())
+println("#{a.bitLength()} #{a.bit(200)} #{a.bit(199)} #{big(-5L).shiftRight(1)} #{big(-5L).shiftLeft(40)}")
+
+// Long enough for the faster ways to multiply, divide and read.
+mutable factorial = big(1L)
+foreach(i in range(1, 1200)) factorial = factorial * big(long(i))
+val text = factorial.toString()
+println("#{length(text)} #{substring(text, 0, 20)}")
+println(parseBigInt(text) == factorial)
+val square = factorial * factorial
+println(square / factorial == factorial && square % factorial == big(0L))
+println(square.squareRoot() == factorial)
+println((factorial * a) / a == factorial)
+
+failure(() => a / big(0L))
+failure(() => parseBigInt("12a"))
+failure(() => parseBigInt("1", 37))
+failure(() => big(2L).power(-1))
+failure(() => big(a.toLong()))
+failure(() => b.squareRoot())
+failure(() => big(2L).inverseModulo(big(4L)))

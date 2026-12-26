@@ -1,0 +1,251 @@
+module std.metrics
+
+import std.concurrent
+
+// Numbers about a running program, in the format that Prometheus and the collectors of
+// other systems read:
+//
+//   val all = metrics()
+//   val orders = all.counter("shop_orders_total", "Orders accepted.", ["country"])
+//   orders.add(labels = ["JP"])
+//   println(all.text())
+//
+// Any thread may count.
+
+// The numbers for one choice of labels. Of a histogram: how many values each bucket got,
+// the last one all above the bounds, and then the sum of the values.
+record MetricSeries { labels: List<String>; numbers: Array<Double> }
+
+// `read` has a function if a metric asks for its value when it is written.
+record Metric {
+  name: String
+  help: String
+  kind: String
+  labels: List<String>
+  bounds: Array<Double>
+  series: Array<#MetricSeries>
+  places: Array<Map<List<String>, Int>>
+  read: Array<() => Double>
+  lock: #Lock
+}
+
+record Metrics { families: Array<#Metric>; lock: #Lock }
+
+// A number that only grows, such as that of the requests answered.
+record Counter { metric: #Metric }
+
+// A number that goes up and down, such as that of the connections open now.
+record Gauge { metric: #Metric }
+
+// How values are distributed, such as the times that requests take.
+record Histogram { metric: #Metric }
+
+def metrics(): #Metrics = #Metrics(Array#empty(), lock())
+
+// The bounds that suit the seconds a request takes.
+val secondsBounds: List<Double> = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
+
+private def metricIsName(text: String, colons: Boolean): Boolean = {
+  val n = String#byteLength(text)
+  mutable i = 0
+  while(i < n) {
+    val c = String#byteAt(text, i)
+    val isLetter = 65 <= c && c <= 90 || 97 <= c && c <= 122 || c == 95 || c == 58 && colons
+    if(!isLetter && !(i > 0 && 48 <= c && c <= 57)) return false
+    i += 1
+  }
+  n > 0
+}
+
+private def metricFail(metric: #Metric, what: String): 'a = __fail("the metric `#{metric.name}` #{what}")
+
+private def metricAdd(all: #Metrics, name: String, help: String, kind: String, labels: List<String>, bounds: Array<Double>, read: Array<() => Double>): #Metric = {
+  if(!metricIsName(name, true)) __fail("`#{name}` is no name for a metric: it has letters, digits, `_` and `:`")
+  mutable known: Set<String> = %()
+  foreach(label in labels) {
+    if(!metricIsName(label, false) || startsWith(label, "__")) __fail("`#{label}` is no name for a label: it has letters, digits and `_`")
+    if(label == "le" && kind == "histogram") __fail("a histogram has a label `le` of its own")
+    if(Set#contains(known, label)) __fail("the metric `#{name}` has the label `#{label}` twice")
+    known = Set#add(known, label)
+  }
+  all.lock.hold(() => {
+    mutable found: Int = -1
+    mutable i = 0
+    while(i < all.families.size()) {
+      if(all.families[i].name == name) found = i
+      i += 1
+    }
+    if(found >= 0) {
+      // Two places in a program may ask for the same one.
+      val metric = all.families[found]
+      val isSame = metric.kind == kind && metric.labels == labels && metric.bounds.toList() == bounds.toList() && metric.read.size() == 0 && read.size() == 0
+      if(isSame) metric else metricFail(metric, "exists already, as something else")
+    } else {
+      val metric = #Metric(name, help, kind, labels, bounds, Array#empty(), Array#new(1, %[]), read, lock())
+      all.families.push(metric)
+      // A number without labels is there from the beginning.
+      if(isEmpty(labels) && read.size() == 0) metricSeries(metric, [])
+      metric
+    }
+  })
+}
+
+// The numbers for `labels`; the lock is held.
+private def metricSeries(metric: #Metric, labels: List<String>): Array<Double> = {
+  if(isEmpty(labels) && metric.series.size() == 1 && isEmpty(metric.labels)) return metric.series[0].numbers
+  val at = Map#get(metric.places[0], labels)
+  if(at != null) return metric.series[at].numbers
+  if(size(labels) != size(metric.labels)) metricFail(metric, "has #{size(metric.labels)} labels, not #{size(labels)}")
+  val numbers = Array#new(if(metric.kind == "histogram") metric.bounds.size() + 2 else 1, 0.0)
+  metric.places[0] = Map#put(metric.places[0], labels, metric.series.size())
+  metric.series.push(#MetricSeries(labels, numbers))
+  numbers
+}
+
+// The number at `index`, which is 0 for labels that nothing was counted for.
+private def metricRead(metric: #Metric, labels: List<String>, read: (Array<Double>) => Double): Double = metric.lock.hold(() => {
+  if(size(labels) != size(metric.labels)) metricFail(metric, "has #{size(metric.labels)} labels, not #{size(labels)}")
+  val at = Map#get(metric.places[0], labels)
+  if(at != null) read(metric.series[at].numbers) else if(isEmpty(labels)) read(metric.series[0].numbers) else 0.0
+})
+
+private def metricChange(metric: #Metric, labels: List<String>, change: (Array<Double>) => Unit): Unit =
+  metric.lock.hold(() => change(metricSeries(metric, labels)))
+
+private def metricValue(metric: #Metric, labels: List<String>): Double = metricRead(metric, labels, (numbers) => numbers[0])
+
+extension (this: Metrics) {
+  // By custom the name of a counter ends in `_total`. The same name, asked for again,
+  // is the same metric.
+  def counter(name: String, help: String, labels: List<String> = []): #Counter =
+    #Counter(metricAdd(this, name, help, "counter", labels, Array#empty(), Array#empty()))
+
+  def gauge(name: String, help: String, labels: List<String> = []): #Gauge =
+    #Gauge(metricAdd(this, name, help, "gauge", labels, Array#empty(), Array#empty()))
+
+  // A gauge that calls `read` whenever the metrics are written.
+  def gaugeOf(name: String, help: String, read: () => Double): Unit = {
+    metricAdd(this, name, help, "gauge", [], Array#empty(), Array#fromList([read]))
+    ()
+  }
+
+  // Values are counted in the first bucket whose bound is not below them.
+  def histogram(name: String, help: String, labels: List<String> = [], bounds: List<Double> = secondsBounds): #Histogram = {
+    val limits = Array#fromList(bounds)
+    mutable i = 1
+    while(i < limits.size()) {
+      if(!(limits[i - 1] < limits[i])) __fail("the bounds of the histogram `#{name}` do not grow")
+      i += 1
+    }
+    #Histogram(metricAdd(this, name, help, "histogram", labels, limits, Array#empty()))
+  }
+
+  // Everything counted so far, as Prometheus asks for it (text format 0.0.4).
+  def text(): String = {
+    val families = this.lock.hold(() => this.families.toList())
+    val out: Array<String> = Array#empty()
+    foreach(metric in families) metricWrite(out, metric)
+    join(out.toList(), "")
+  }
+}
+
+extension (this: Counter) {
+  def add(count: Double = 1.0, labels: List<String> = []): Unit = {
+    if(!(count >= 0.0)) metricFail(this.metric, "is a counter, which never gets smaller")
+    metricChange(this.metric, labels, (numbers) => { numbers[0] = numbers[0] + count })
+  }
+
+  def value(labels: List<String> = []): Double = metricValue(this.metric, labels)
+}
+
+extension (this: Gauge) {
+  def set(value: Double, labels: List<String> = []): Unit = metricChange(this.metric, labels, (numbers) => { numbers[0] = value })
+  def add(count: Double = 1.0, labels: List<String> = []): Unit = metricChange(this.metric, labels, (numbers) => { numbers[0] = numbers[0] + count })
+  def subtract(count: Double = 1.0, labels: List<String> = []): Unit = this.add(0.0 - count, labels)
+  def value(labels: List<String> = []): Double = metricValue(this.metric, labels)
+}
+
+extension (this: Histogram) {
+  def observe(value: Double, labels: List<String> = []): Unit = {
+    val bounds = this.metric.bounds
+    mutable bucket = 0
+    while(bucket < bounds.size() && !(value <= bounds[bucket])) bucket += 1
+    val at = bucket
+    metricChange(this.metric, labels, (numbers) => {
+      numbers[at] = numbers[at] + 1.0
+      numbers[bounds.size() + 1] = numbers[bounds.size() + 1] + value
+    })
+  }
+
+  // Observe how many seconds `f()` takes, and answer its value.
+  def time(f, labels: List<String> = []) = {
+    val start = Time#nanos()
+    { f() } cleanup { this.observe(double(Time#nanos() - start) / 1000000000.0, labels) }
+  }
+
+  // How many values there were, and their sum.
+  def count(labels: List<String> = []): Long = long(metricRead(this.metric, labels, (numbers) => {
+    mutable all = 0.0
+    mutable i = 0
+    while(i <= this.metric.bounds.size()) {
+      all += numbers[i]
+      i += 1
+    }
+    all
+  }))
+  def sum(labels: List<String> = []): Double = metricRead(this.metric, labels, (numbers) => numbers[this.metric.bounds.size() + 1])
+}
+
+// ---------- the text ---------------------------------------------------------------------
+
+private def metricNumber(x: Double): String =
+  if(x != x) "NaN"
+  else if(x - x != 0.0) { if(x > 0.0) "+Inf" else "-Inf" }
+  else if(x > -1000000000000000.0 && x < 1000000000000000.0 && double(long(x)) == x) toString(long(x))
+  else toString(x)
+
+private def metricEscape(text: String): String = replaceAll(replaceAll(text, "\\", "\\\\"), "\n", "\\n")
+
+private def metricLabels(names: List<String>, values: List<String>, le: String): String = {
+  val parts: Array<String> = Array#empty()
+  mutable left = values
+  foreach(name in names) {
+    parts.push(name + "=\"" + replaceAll(metricEscape(head(left)), "\"", "\\\"") + "\"")
+    left = tail(left)
+  }
+  if(le != "") parts.push("le=\"" + le + "\"")
+  if(parts.size() == 0) "" else "{" + join(parts.toList(), ",") + "}"
+}
+
+private def metricWrite(out: Array<String>, metric: #Metric): Unit = {
+  val name = metric.name
+  if(metric.help != "") out.push("# HELP #{name} #{metricEscape(metric.help)}\n")
+  out.push("# TYPE #{name} #{metric.kind}\n")
+  if(metric.read.size() > 0) {
+    val read = metric.read[0]
+    out.push("#{name} #{metricNumber(read())}\n")
+  }
+  // What is written belongs to one moment, and the threads that count go on.
+  val seen: List<(List<String>, List<Double>)> = metric.lock.hold(() => {
+    val copies: Array<(List<String>, List<Double>)> = Array#empty()
+    foreach(one in metric.series) copies.push((one.labels, one.numbers.toList()))
+    copies.toList()
+  })
+  foreach((labels, numbers) in seen) {
+    if(metric.kind == "histogram") {
+      mutable left = numbers
+      mutable all = 0.0
+      foreach(bound in metric.bounds) {
+        all += head(left)
+        left = tail(left)
+        out.push("#{name}_bucket#{metricLabels(metric.labels, labels, metricNumber(bound))} #{metricNumber(all)}\n")
+      }
+      all += head(left)
+      val plain = metricLabels(metric.labels, labels, "")
+      out.push("#{name}_bucket#{metricLabels(metric.labels, labels, "+Inf")} #{metricNumber(all)}\n")
+      out.push("#{name}_sum#{plain} #{metricNumber(head(tail(left)))}\n")
+      out.push("#{name}_count#{plain} #{metricNumber(all)}\n")
+    }
+    else out.push("#{name}#{metricLabels(metric.labels, labels, "")} #{metricNumber(head(numbers))}\n")
+  }
+}
