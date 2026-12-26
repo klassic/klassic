@@ -1948,7 +1948,7 @@ mod linux {
     }
 
     #[test]
-    fn generational_windows_build_matches_the_evaluator_when_runnable() {
+    fn generational_windows_build_matches_the_direct_run_when_runnable() {
         // PE shares the x86-64 emission; only the mapping leaf (VirtualAlloc)
         // and the write path (the Win64 shim) differ. The .exe runs where WSL
         // interop is available; elsewhere the build itself is the check.
@@ -2142,7 +2142,7 @@ mod linux {
          println(\"#{describe(\"i\", 2)}-#{length(ident(\"four\"))}\")\n";
 
     #[test]
-    fn generational_heap_strings_match_the_evaluator_across_pages() {
+    fn generational_heap_strings_match_the_direct_run_across_pages() {
         let expected = evaluate("heap_eval", HEAP_STRING_PROGRAM);
         let run = build_and_run(
             "heap",
@@ -2458,7 +2458,7 @@ mod linux {
     /// not skipped silently); the file-I/O pair is left to
     /// `sample_programs.rs`, which serializes its side effects.
     #[test]
-    fn generational_corpus_matches_the_evaluator() {
+    fn generational_corpus_matches_the_direct_run() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-programs");
         let mut programs = fs::read_dir(&root)
             .expect("test-programs should exist")
@@ -2476,7 +2476,7 @@ mod linux {
                 .arg(program)
                 .current_dir(&root)
                 .output()
-                .expect("evaluator should run");
+                .expect("klassic should run");
             let output_path = temp_path("corpus", "bin");
             let built = build(&["--gc=generational"], program, &output_path);
             if !built.status.success() {

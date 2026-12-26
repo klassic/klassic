@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "klassic"
-version = "0.11.1"
+version = "0.12.0"
 dependencies = [
  "klassic-native",
  "klassic-runtime",
@@ -39,9 +39,6 @@ dependencies = [
 [[package]]
 name = "klassic-runtime"
 version = "0.1.0"
-dependencies = [
- "klassic-span",
-]
 
 [[package]]
 name = "klassic-span"

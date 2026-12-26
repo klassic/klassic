@@ -4,8 +4,5 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
-[dependencies]
-klassic-span = { path = "../klassic-span" }
-
 [lib]
 path = "src/lib.rs"

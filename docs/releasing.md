@@ -36,8 +36,8 @@ Releases are fully automated by `.github/workflows/release.yml`.
    request:
 
    ```bash
-   curl -fsSLO https://github.com/klassic/klassic/releases/download/v0.11.1/SHA256SUMS
-   python3 tools/package_managers.py v0.11.1 SHA256SUMS
+   curl -fsSLO https://github.com/klassic/klassic/releases/download/v0.12.0/SHA256SUMS
+   python3 tools/package_managers.py v0.12.0 SHA256SUMS
    ```
 
    It writes `Formula/klassic.rb` and `bucket/klassic.json`. The workflow

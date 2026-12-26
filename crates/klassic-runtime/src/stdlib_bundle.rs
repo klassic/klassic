@@ -1,16 +1,7 @@
 //! Embedded sources for the stdlib module namespace.
 //!
-//! All stdlib modules (`std.list`, `std.string`, `std.math`, `std.path`,
-//! `std.option`, `std.result`, `std.json`, `std.time`, `std.test`,
-//! `std.cli`, `std.env`, `std.file`, `std.process`, `std.dir`,
-//! `std.map`, `std.set`) ship in this bundle.
-//!
-//! The evaluator loads each module here as its own translation unit so
-//! the `module std.X` header at the top of every file ends up
-//! populating that module's exports cleanly. The native backends
-//! support `import std.<X>` for all bundled modules; `std.json` is
-//! the only current exception (its `List<Json>` payload fields are
-//! not yet lowerable by the native enum path).
+//! `klassic-native` puts the modules a program imports into the program
+//! before it is checked.
 
 /// One embedded stdlib module.
 pub struct EmbeddedModule {

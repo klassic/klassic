@@ -1,14 +1,8 @@
 //! Proof / trust analysis used by `klassic-native`.
 //!
-//! The analysis itself (collecting `theorem` and `axiom` declarations,
-//! computing transitive trust levels, and either warning or denying when
-//! trusted proofs appear) is identical for both consumers. The only thing
-//! that differs is the kind of [`Diagnostic`] each caller wants to emit on
-//! failure — evaluator-side errors are `DiagnosticKind::Type`, native-side
-//! errors are `DiagnosticKind::Compile`. The caller passes the constructor
-//! it needs through [`ProofConfig::build_error`] so the rendered stderr
-//! output for `--warn-trust` and `--deny-trust` stays exactly the same as
-//! before this code was unified.
+//! Collects `theorem` and `axiom` declarations, computes how far each proof
+//! rests on trusted ones, and warns about trusted proofs (`--warn-trust`) or
+//! rejects them (`--deny-trust`).
 
 use klassic_span::collections::{HashMap, HashSet};
 
@@ -34,32 +28,25 @@ pub struct ProofMetadata {
     pub dependencies: HashSet<String>,
 }
 
-/// Flags and error constructor that drive [`analyze_proofs`].
-///
-/// `build_error` lets the caller choose the [`Diagnostic`] kind it expects
-/// (`DiagnosticKind::Type` for the evaluator, `DiagnosticKind::Compile`
-/// for the native compiler). The function is shared between the
-/// `--deny-trust` failure path and the cyclic-dependency error path, so
-/// both errors land with consistent kinds for each consumer.
-pub struct ProofConfig<'f> {
+/// Flags that drive [`analyze_proofs`].
+pub struct ProofConfig {
     pub deny_trust: bool,
     pub warn_trust: bool,
-    pub build_error: &'f dyn Fn(Span, String) -> Diagnostic,
 }
 
-pub fn analyze_proofs(expr: &Expr, config: ProofConfig<'_>) -> Result<(), Diagnostic> {
+pub fn analyze_proofs(expr: &Expr, config: ProofConfig) -> Result<(), Diagnostic> {
     let definitions = collect_proof_definitions(expr);
     if definitions.is_empty() {
         return Ok(());
     }
-    let metadata = compute_proof_metadata(&definitions, config.build_error)?;
+    let metadata = compute_proof_metadata(&definitions)?;
     if config.deny_trust
         && let Some(proof) = definitions
             .iter()
             .filter_map(|definition| metadata.get(&definition.name))
             .find(|proof| proof.trusted)
     {
-        return Err((config.build_error)(
+        return Err(Diagnostic::compile(
             proof.span,
             format!(
                 "trusted proof '{}' is not allowed (level {})",
@@ -131,7 +118,6 @@ pub fn collect_proof_definitions(expr: &Expr) -> Vec<ProofDefinition> {
 
 pub fn compute_proof_metadata(
     definitions: &[ProofDefinition],
-    build_error: &dyn Fn(Span, String) -> Diagnostic,
 ) -> Result<HashMap<String, ProofMetadata>, Diagnostic> {
     let by_name = definitions
         .iter()
@@ -154,7 +140,6 @@ pub fn compute_proof_metadata(
         deps: &HashMap<String, HashSet<String>>,
         memo: &mut HashMap<String, usize>,
         visiting: &mut HashSet<String>,
-        build_error: &dyn Fn(Span, String) -> Diagnostic,
     ) -> Result<usize, Diagnostic> {
         if let Some(level) = memo.get(name) {
             return Ok(*level);
@@ -164,7 +149,7 @@ pub fn compute_proof_metadata(
                 .get(name)
                 .map(|definition| definition.span)
                 .unwrap_or(Span::new(0, 0));
-            return Err(build_error(
+            return Err(Diagnostic::compile(
                 span,
                 format!("cyclic proof dependency detected for '{name}'"),
             ));
@@ -180,8 +165,7 @@ pub fn compute_proof_metadata(
         let mut level = base;
         if let Some(children) = deps.get(name) {
             for dependency in children {
-                let dep_level =
-                    compute_level(dependency, by_name, deps, memo, visiting, build_error)?;
+                let dep_level = compute_level(dependency, by_name, deps, memo, visiting)?;
                 if dep_level > 0 {
                     level = level.max(dep_level + 1);
                 }
@@ -195,14 +179,7 @@ pub fn compute_proof_metadata(
     let mut memo = HashMap::default();
     let mut visiting = HashSet::default();
     for definition in definitions {
-        compute_level(
-            &definition.name,
-            &by_name,
-            &deps,
-            &mut memo,
-            &mut visiting,
-            build_error,
-        )?;
+        compute_level(&definition.name, &by_name, &deps, &mut memo, &mut visiting)?;
     }
 
     Ok(definitions
