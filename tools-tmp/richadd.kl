@@ -1,0 +1,17 @@
+import std.gui
+import std.time
+import std.list
+val win = window("Log", 640, 420)
+val area = richText(win, "").grow()
+val plain = textArea(win, "").grow()
+show(win)
+step(false)
+foreach(round in [1 2 3]) {
+  val a = nowMillis()
+  foreach(i in range(0, 300)) appendText(area, "line #{i} of the log is here\n")
+  val b = nowMillis()
+  foreach(i in range(0, 300)) appendText(plain, "line #{i} of the log is here\n")
+  val c = nowMillis()
+  step(false)
+  println("rich #{b - a} plain #{c - b} step #{nowMillis() - c}")
+}

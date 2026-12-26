@@ -15,11 +15,16 @@ jobs:
           restore-keys: look-win-
       - run: cargo build
       - run: |
-          foreach ($n in 'tray','moving','forms','widgets') {
+          foreach ($n in 'rich','tray','moving','fields','forms','widgets') {
             target\debug\klassic.exe tests/gui/$n.kl > "$n.log"
             "== $n"
             Compare-Object (Get-Content "$n.log") (Get-Content "tests/gui/$n.out") | Format-Table -AutoSize | Out-String -Width 200
           }
+        shell: pwsh
+      - run: |
+          $env:BRIEF = '1'
+          target\debug\klassic.exe tools-tmp/richadd.kl
+          target\debug\klassic.exe tools-tmp/richlog.kl
         shell: pwsh
       - run: ./tools-tmp/shot.ps1
         shell: pwsh
