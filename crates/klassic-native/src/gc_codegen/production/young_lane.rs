@@ -65,6 +65,7 @@ const MARK_AGE_BYTES: usize = offset_of!(Runtime, young_mark_age_bytes);
 pub(super) const CUT_AGE_BYTES: usize = offset_of!(Runtime, young_cut_age_bytes);
 const MARK_START_BYTES: usize = offset_of!(Runtime, young_mark_start_bytes);
 pub(super) const CUT_ALLOCATED_BYTES: usize = offset_of!(Runtime, young_cut_allocated_bytes);
+pub(super) const PROMOTION_BOUND: usize = offset_of!(Runtime, young_promotion_bound);
 const TURN: usize = offset_of!(Runtime, mark_lane_turn);
 
 /// In `mark::trigger` (allocation slow path, worker alive): start the
@@ -287,6 +288,80 @@ pub(super) fn account_post_snapshot<E: PortableAsm>(a: &mut E) {
     a.sub_reg_reg(R::V0, R::V1);
     a.store_ptr(R::V3, d(CUT_ALLOCATED_BYTES), R::V0);
     a.bind_text_label(done);
+}
+
+/// V1 = the bytes in closed Young pages, or what the drained lane found
+/// alive plus what was allocated since its snapshot, if that is less.
+/// Before the flip, while other mutators may still allocate, this is an
+/// estimate; `bound_promotions` decides. Clobbers V0 and V2.
+pub(super) fn estimate_survivors<E: PortableAsm>(a: &mut E) {
+    let done = a.create_text_label();
+    a.mov_imm64(R::V1, 0);
+    for field in [
+        super::RT_YOUNG_MUTATOR_CLOSED_BYTES,
+        super::RT_YOUNG_WORKER_CLOSED_BYTES,
+        super::copy::HELPER_CLOSED_BYTES,
+        super::copy::SCANNER_CLOSED_BYTES,
+    ] {
+        a.load_ptr(R::V0, R::V3, d(field));
+        a.add_reg_reg(R::V1, R::V0);
+    }
+    for flag in [YOUNG.active, YOUNG.done] {
+        a.load_ptr(R::V0, R::V3, d(flag));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, done);
+    }
+    let saved = [R::V1, R::V6, R::V7, R::V8];
+    for reg in saved {
+        a.push_reg(reg);
+    }
+    super::threads::young_mutator_footprint(a);
+    for reg in saved.into_iter().rev() {
+        a.pop_reg(reg);
+    }
+    a.load_ptr(R::V2, R::V3, d(MARK_START_BYTES));
+    a.sub_reg_reg(R::V0, R::V2);
+    take_less(a, MARK_AGE_BYTES);
+    a.bind_text_label(done);
+}
+
+/// In the flip's stop, after `account_post_snapshot`: Old needs room for
+/// every byte that can survive. With a valid cut that is what the lane
+/// marked and what was allocated since its snapshot; the relocation copies
+/// nothing else, and a promotion is copied once (`copy::emit_promotion`).
+/// Without one it is the whole footprint. Clobbers V0..V2.
+pub(super) fn bound_promotions<E: PortableAsm>(a: &mut E) {
+    let save = a.create_text_label();
+    a.load_ptr(R::V1, R::V3, d(super::RT_YOUNG_FROM_BYTES));
+    a.load_ptr(R::V0, R::V3, d(YOUNG.valid));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, save);
+    a.load_ptr(R::V0, R::V3, d(CUT_ALLOCATED_BYTES));
+    take_less(a, CUT_AGE_BYTES);
+    a.bind_text_label(save);
+    a.store_ptr(R::V3, d(PROMOTION_BOUND), R::V1);
+}
+
+/// `dst` = the bytes the valid cut found alive at its snapshot.
+pub(super) fn marked_bytes<E: PortableAsm>(a: &mut E, dst: R, scratch: R) {
+    a.mov_imm64(dst, 0);
+    for age in 0..=super::MAX_YOUNG_AGE {
+        a.load_ptr(scratch, R::V3, d(CUT_AGE_BYTES + 8 * age));
+        a.add_reg_reg(dst, scratch);
+    }
+}
+
+/// V1 = min(V1, V0 + the bytes of all ages at `ages`). Clobbers V0 and V2.
+fn take_less<E: PortableAsm>(a: &mut E, ages: usize) {
+    let kept = a.create_text_label();
+    for age in 0..=super::MAX_YOUNG_AGE {
+        a.load_ptr(R::V2, R::V3, d(ages + 8 * age));
+        a.add_reg_reg(R::V0, R::V2);
+    }
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::AboveOrEqual, kept);
+    a.mov_reg_reg(R::V1, R::V0);
+    a.bind_text_label(kept);
 }
 
 /// Give up an active lane (lock held, mutators stopped): its marks are

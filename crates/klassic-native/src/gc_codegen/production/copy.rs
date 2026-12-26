@@ -333,7 +333,8 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     load_copy_low(a, R::V2);
     a.load_ptr(R::V1, R::V3, d(super::RT_NEXT_PAGE));
     a.sub_reg_reg(R::V2, R::V1);
-    a.cmp_reg_imm32(R::V2, (g.half / 2) as i32);
+    super::young_size::load_fraction(a, R::V1, 1);
+    a.cmp_reg_reg(R::V2, R::V1);
     a.jcc_label(C::Less, overflow);
     a.bind_text_label(copy_young);
     match c.kind {

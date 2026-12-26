@@ -14,7 +14,7 @@
 //! or under the exclusion `old_reuse::take_extent` already holds.
 use super::{
     HeapGeometry, Labels, MAX_PAYLOAD, RT_FULL, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_MARK_VALID,
-    RT_OLD_BASE, RT_OLD_TOP, RT_YOUNG_FROM_BYTES, Runtime,
+    RT_OLD_BASE, RT_OLD_TOP, Runtime,
     copy::{self, HEADER},
     d, lea_rt, reclaim, reloc_set, starts, store_rt_imm,
 };
@@ -164,7 +164,7 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, young_fl
     a.mov_reg_reg(R::V2, R::V0);
     a.sub_reg_reg(R::V2, R::V1);
     if young_flip {
-        a.load_ptr(R::V1, R::V3, d(RT_YOUNG_FROM_BYTES));
+        a.load_ptr(R::V1, R::V3, d(super::young_lane::PROMOTION_BOUND));
         a.add_reg_reg(R::V2, R::V1);
     }
     reloc_set::open(a, g, done);

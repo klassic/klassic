@@ -25,7 +25,8 @@ fn refill_ungated<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, slow: E::
     a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
     a.load_ptr(R::V1, R::V3, d(RT_SPACE_BASE));
     a.sub_reg_reg(R::V0, R::V1);
-    a.cmp_reg_imm32(R::V0, imm(super::director::earliest(&l.geo)));
+    super::director::earliest(a, &l.geo, R::V1, R::V2);
+    a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, slow);
     a.push_reg(R::V7);
     a.push_reg(R::V6);
@@ -294,7 +295,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
             a.load_ptr(R::V0, R::V3, d(RT_WORKER_ALIVE));
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::Equal, slow);
-            super::worker::unless_reclaim_short(a, l, watermark);
+            super::worker::unless_reclaim_short(a, watermark);
             a.jmp_label(slow);
             a.bind_text_label(no_job);
             for field in [RT_MARK_DONE, sparse_old::READY, mark::OLD_START_PENDING] {

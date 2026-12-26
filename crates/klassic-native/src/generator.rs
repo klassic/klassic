@@ -1118,10 +1118,20 @@ fn nullable_elem(ty: ValueType) -> Option<ListElem> {
 /// the point at least, and an exponent when it is very large or very small.
 /// Programs do the same at run time (`double_format.rs`).
 fn format_double(value: f64) -> String {
-    let scientific = format!("{value:e}");
-    let Some((digits, exponent)) = scientific.split_once('e') else {
-        return scientific; // `NaN`, `inf`
+    let shortest = format!("{value:e}");
+    let Some((digits, _)) = shortest.split_once('e') else {
+        return shortest; // `NaN`, `inf`
     };
+    // Of two texts that are equally near Rust takes the greater one here, and
+    // the even one when it is told how many digits to write.
+    let decimals = digits.split_once('.').map_or(0, |(_, after)| after.len());
+    let rounded = format!("{value:.decimals$e}");
+    let scientific = if rounded.parse() == Ok(value) {
+        rounded
+    } else {
+        shortest
+    };
+    let (digits, exponent) = scientific.split_once('e').expect("it has an exponent");
     let exponent: i32 = exponent.parse().expect("Rust writes a number there");
     if value != 0.0 && !(-4..16).contains(&exponent) {
         let point = if digits.contains('.') { "" } else { ".0" };
@@ -1129,7 +1139,9 @@ fn format_double(value: f64) -> String {
     } else if value.fract() == 0.0 {
         format!("{value:.1}")
     } else {
-        value.to_string()
+        // As many digits as before, now counted from the point.
+        let decimals = usize::try_from(decimals as i32 - exponent).unwrap_or(0);
+        format!("{value:.decimals$}")
     }
 }
 
@@ -13131,11 +13143,12 @@ impl<M: Machine> Emitter<M> {
                 // `def pairWithNext<'m>(xs: 'm<Int>): 'm<Int>` both say so
                 // without naming a type this backend knows.
                 let matched_return = return_annotation.as_ref().and_then(|wanted| {
-                    param_annotations
+                    // Those of functions passed along are not among them: they
+                    // are no values here.
+                    value_annotations
                         .iter()
-                        .zip(arguments.iter())
-                        .position(|(annotation, _)| annotation.as_deref() == Some(wanted.as_str()))
-                        .and_then(|position| argument_types.get(position).copied())
+                        .position(|annotation| annotation.as_deref() == Some(wanted.as_str()))
+                        .map(|position| argument_types[position])
                 });
                 let mut locals = signature.clone();
                 // The lambda parameters must be visible while the body's type

@@ -104,11 +104,14 @@ pub(super) fn check_assumption<E: PortableAsm>(a: &mut E, limit: u64, field: usi
 /// Pages that mutators bind before `maybe_collect` can do anything. Keep an
 /// allocation interval for Old reclamation. An explicit soft max can start
 /// Young sooner after at least half a semispace has been bound by mutators.
-pub(super) fn earliest(g: &HeapGeometry) -> u64 {
+/// `dst` = that many pages. Clobbers `scratch`.
+pub(super) fn earliest<E: PortableAsm>(a: &mut E, g: &HeapGeometry, dst: R, scratch: R) {
     if g.soft_max == 0 {
-        g.half - g.half / 8
+        super::young_size::load_fraction(a, dst, 0);
+        super::young_size::load_fraction(a, scratch, 3);
+        a.sub_reg_reg(dst, scratch);
     } else {
-        g.half / 2
+        super::young_size::load_fraction(a, dst, 1);
     }
 }
 
@@ -154,7 +157,8 @@ pub(super) fn maybe_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>)
     a.jcc_label(C::Equal, done);
     a.load_ptr(R::V0, R::V3, d(RT_SPACE_BASE));
     a.sub_reg_reg(R::V1, R::V0);
-    a.cmp_reg_imm32(R::V1, imm(earliest(g)));
+    earliest(a, g, R::V0, R::V2);
+    a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::Below, done);
 
     a.shl_reg_imm8(R::V8, crate::gc_abi::HEAP_PAGE_SHIFT);

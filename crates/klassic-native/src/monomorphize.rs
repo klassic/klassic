@@ -23,10 +23,11 @@ use klassic_span::collections::{HashMap, HashSet};
 
 use crate::expr_walk::assigned_by_functions;
 use crate::generator::function_type_parts;
-use crate::type_variables;
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, MatchArm, Pattern, StringPart, TypeAnnotation};
-use klassic_types::{CheckedProgram, FunctionUse, ProgramUses, numeric};
+use klassic_types::{CheckedProgram, FunctionUse, ProgramUses, WrittenInstances, numeric};
+
+use crate::generic_lambdas::copy_for_sized_types;
 
 /// A round reaches one call deeper into generic functions that call generic
 /// functions, so this bounds that nesting, not the size of the program.
@@ -435,7 +436,8 @@ fn specialize_with(program: Program, defaults: bool, next_id: &mut usize) -> Pro
             return Program::Checked(checked);
         }
         let uses = checked.uses(defaults);
-        let specialized = specialize_round(checked.expr(), &uses, &mut copies, next_id);
+        let specialized = copy_for_sized_types(checked.expr(), &uses, next_id)
+            .or_else(|| specialize_round(checked.expr(), &uses, &mut copies, next_id));
         let copied = specialized.is_some();
         let checked = match specialized {
             Some(specialized) => {
@@ -677,8 +679,8 @@ fn specialize_round(
 
     // (enclosing def, span) -> specialized name. A use inside the
     // candidate's own body is its recursion and follows the copy instead.
-    let mut renames: HashMap<(Option<String>, (usize, usize)), String> = HashMap::default();
-    let mut conflicting: HashSet<(Option<String>, (usize, usize))> = HashSet::default();
+    let mut renames = Renames::default();
+    let mut order = UseOrder::of(expressions, uses);
     let mut new_defs: HashMap<String, Vec<Expr>> = HashMap::default();
     for usage in uses.functions.iter().filter(|usage| !usage.local) {
         let candidate = candidates.get(usage.name.as_str()).or_else(|| {
@@ -691,6 +693,7 @@ fn specialize_round(
                         .filter(|_| builds_function(usage))
                 })
         });
+        let index = order.next(usage);
         let Some(original) = candidate else {
             continue;
         };
@@ -729,22 +732,11 @@ fn specialize_round(
                 fresh
             }
         };
-        let site = (
-            usage.enclosing_def.clone(),
-            (usage.span.start, usage.span.end),
-        );
-        match renames.get(&site) {
-            Some(existing) if *existing != specialized_name => {
-                conflicting.insert(site);
-            }
-            Some(_) => {}
-            None => {
-                renames.insert(site, specialized_name);
-            }
-        }
+        renames.add(usage, index, specialized_name);
     }
     let mut method_copies = Vec::new();
     for usage in &uses.methods {
+        let index = order.next(usage);
         let folds = builds_function(usage) && folding_methods.contains(usage.name.as_str());
         if (!methods.contains(usage.name.as_str()) && !folds)
             || (usage.constrained
@@ -776,20 +768,9 @@ fn specialize_round(
                 fresh
             }
         };
-        let site = (
-            usage.enclosing_def.clone(),
-            (usage.span.start, usage.span.end),
-        );
-        if renames
-            .insert(site.clone(), copy_name.clone())
-            .is_some_and(|existing| existing != copy_name)
-        {
-            conflicting.insert(site);
-        }
+        renames.add(usage, index, copy_name);
     }
-    for site in conflicting {
-        renames.remove(&site);
-    }
+    renames.drop_conflicting();
     if renames.is_empty() {
         return None;
     }
@@ -809,7 +790,7 @@ fn specialize_round(
             _ => None,
         };
         let mut rewritten = expression.clone();
-        rename_sites(&mut rewritten, &enclosing, &renames);
+        rename_sites(&mut rewritten, &enclosing, &mut renames);
         out.push(rewritten);
         if let Some(name) = &enclosing
             && let Some(copies) = new_defs.remove(name)
@@ -821,7 +802,7 @@ fn specialize_round(
                     Expr::DefDecl { name, .. } => Some(name.clone()),
                     _ => None,
                 };
-                rename_sites(&mut copy, &copy_name, &renames);
+                rename_sites(&mut copy, &copy_name, &mut renames);
                 out.push(copy);
             }
         }
@@ -833,6 +814,148 @@ fn specialize_round(
         expressions: out,
         span: *span,
     })
+}
+
+/// Where a function or method is used: the top-level `def` around it and the
+/// span of its name.
+type UseSite = (Option<String>, (usize, usize));
+
+/// Which of the uses at one place comes next. A lambda copied for several types
+/// uses the same functions at the same places as its other copies do, at types
+/// of its own. The check records them in the order of the program.
+#[derive(Default)]
+struct UseOrder {
+    /// The number of uses met, for the places where the order tells them apart.
+    met: HashMap<(UseSite, String), usize>,
+}
+
+impl UseOrder {
+    fn of(expressions: &[Expr], uses: &ProgramUses) -> Self {
+        let mut found: HashMap<(UseSite, &str), (usize, bool, &FunctionUse)> = HashMap::default();
+        for usage in uses.functions.iter().chain(&uses.methods) {
+            let site = (
+                usage.enclosing_def.clone(),
+                (usage.span.start, usage.span.end),
+            );
+            let (count, differ, first) = found
+                .entry((site, usage.name.as_str()))
+                .or_insert((0, false, usage));
+            *count += 1;
+            *differ |= first.params != usage.params || first.result != usage.result;
+        }
+        found.retain(|_, (_, differ, _)| *differ);
+        if found.is_empty() {
+            return Self::default();
+        }
+        // The check looks at some expressions more than once: then the number of
+        // uses is not that of the places in the program.
+        let mut written: HashMap<(UseSite, String), usize> = HashMap::default();
+        for expression in expressions {
+            let enclosing = match expression {
+                Expr::DefDecl { name, .. } => Some(name.clone()),
+                Expr::ExtensionDeclaration { .. } | Expr::InstanceDeclaration { .. } => continue,
+                _ => None,
+            };
+            let mut note = |name: &str, span: Span| {
+                let site = (enclosing.clone(), (span.start, span.end));
+                if found.contains_key(&(site.clone(), name)) {
+                    *written.entry((site, name.to_owned())).or_default() += 1;
+                }
+            };
+            walk(
+                &mut expression.clone(),
+                &HashSet::default(),
+                &mut |site, _| match site {
+                    Site::Reference { name, span } => note(name, span),
+                    Site::MethodCall { call } => {
+                        if let Expr::Call { callee, .. } = call
+                            && let Expr::FieldAccess { field, span, .. } = callee.as_ref()
+                        {
+                            note(field, *span);
+                        }
+                    }
+                    Site::Declaration { .. } | Site::Call { .. } => {}
+                },
+            );
+        }
+        let met = written
+            .into_iter()
+            .filter(|((site, name), count)| found[&(site.clone(), name.as_str())].0 == *count)
+            .map(|(place, _)| (place, 0))
+            .collect();
+        Self { met }
+    }
+
+    /// Which one at its place `usage` is, if that matters. To be called with
+    /// every use in turn.
+    fn next(&mut self, usage: &FunctionUse) -> Option<usize> {
+        if self.met.is_empty() {
+            return None;
+        }
+        let site = (
+            usage.enclosing_def.clone(),
+            (usage.span.start, usage.span.end),
+        );
+        let met = self.met.get_mut(&(site, usage.name.clone()))?;
+        *met += 1;
+        Some(*met - 1)
+    }
+}
+
+/// The copies that take the place of functions and methods, by the place and
+/// name of the use: a call and the default value of an argument it leaves out
+/// are at one place.
+#[derive(Default)]
+struct Renames {
+    everywhere: HashMap<(UseSite, String), String>,
+    conflicting: HashSet<(UseSite, String)>,
+    /// The copies for single uses at a place, see `UseOrder`.
+    ordered: HashMap<(UseSite, String), HashMap<usize, String>>,
+    met: HashMap<(UseSite, String), usize>,
+}
+
+impl Renames {
+    fn add(&mut self, usage: &FunctionUse, index: Option<usize>, copy: String) {
+        let site = (
+            usage.enclosing_def.clone(),
+            (usage.span.start, usage.span.end),
+        );
+        let used = (site, usage.name.clone());
+        if let Some(index) = index {
+            self.ordered.entry(used).or_default().insert(index, copy);
+            return;
+        }
+        match self.everywhere.get(&used) {
+            Some(existing) if *existing != copy => {
+                self.conflicting.insert(used);
+            }
+            Some(_) => {}
+            None => {
+                self.everywhere.insert(used, copy);
+            }
+        }
+    }
+
+    fn drop_conflicting(&mut self) {
+        for used in self.conflicting.drain() {
+            self.everywhere.remove(&used);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.everywhere.is_empty() && self.ordered.is_empty()
+    }
+
+    /// What the next use of `name` at `site` is to be called.
+    fn next(&mut self, site: UseSite, name: &str) -> Option<String> {
+        let used = (site, name.to_owned());
+        if let Some(copies) = self.ordered.get(&used) {
+            let met = self.met.entry(used).or_default();
+            *met += 1;
+            return copies.get(&(*met - 1)).cloned();
+        }
+        self.everywhere.get(&used).cloned()
+    }
 }
 
 /// One method of an `extension` declaration.
@@ -1244,19 +1367,16 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str
     let mut body = body.as_ref().clone();
     let locals: HashSet<String> = param_names.iter().cloned().collect();
     rename_free(&mut body, original, name, &locals);
-    let mut known = HashMap::default();
-    let written = param_annotations.iter().chain([return_annotation]);
-    for (written, used) in written.zip(
-        params
-            .iter()
-            .map(Some)
-            .chain([result.map(str::to_owned).as_ref()]),
-    ) {
-        if let (Some(written), Some(used)) = (written, used) {
-            type_variables::bind(&written.text, used, type_params, &mut known);
+    let mut instances = WrittenInstances::new(type_params);
+    for (written, used) in param_annotations.iter().zip(params) {
+        if let Some(written) = written {
+            instances.add(&written.text, used);
         }
     }
-    settle_annotations(&mut body, type_params, &known);
+    if let (Some(written), Some(used)) = (return_annotation, result) {
+        instances.add(&written.text, used);
+    }
+    instantiate_annotations(&mut body, type_params, &instances);
     Some(Expr::DefDecl {
         deprecated: None,
         test: false,
@@ -1267,7 +1387,11 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str
         param_annotations: params
             .iter()
             .zip(param_annotations)
-            .map(|(text, at)| Some(annotation(text, at.as_ref())))
+            .map(|(text, at)| {
+                // An argument may be a `T` where the variable is a `T?`.
+                let whole = at.as_ref().and_then(|at| instances.instantiate(&at.text));
+                Some(annotation(whole.as_deref().unwrap_or(text), at.as_ref()))
+            })
             .collect(),
         return_annotation: result.map(|text| annotation(text, return_annotation.as_ref())),
         body: Box::new(body),
@@ -1275,35 +1399,34 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str
     })
 }
 
-/// Write what `known` says for the type variables in the annotations of a copied
-/// body, which the copy no longer has. One with another variable is left to
-/// inference.
-fn settle_annotations(expr: &mut Expr, type_params: &[String], known: &HashMap<String, String>) {
-    let settle = |annotation: &mut Option<TypeAnnotation>| {
+/// Write the types of the copy into the annotations inside its body that name
+/// type variables. One that is not known is left to inference.
+pub(crate) fn instantiate_annotations(
+    expr: &mut Expr,
+    type_params: &[String],
+    instances: &WrittenInstances,
+) {
+    let instantiate = |annotation: &mut Option<TypeAnnotation>| {
         if let Some(written) = annotation
             && has_type_variable(&written.text, type_params)
         {
-            match type_variables::replace(&written.text, type_params, known) {
+            match instances.instantiate(&written.text) {
                 Some(text) => written.text = text,
                 None => *annotation = None,
             }
         }
     };
     match expr {
-        Expr::VarDecl { annotation, .. } => settle(annotation),
+        Expr::VarDecl { annotation, .. } => instantiate(annotation),
         Expr::Lambda {
             param_annotations, ..
-        } => param_annotations.iter_mut().for_each(settle),
+        } => param_annotations.iter_mut().for_each(instantiate),
         _ => {}
     }
-    expr.for_each_child_mut(&mut |child| settle_annotations(child, type_params, known));
+    expr.for_each_child_mut(&mut |child| instantiate_annotations(child, type_params, instances));
 }
 
-fn rename_sites(
-    expr: &mut Expr,
-    enclosing: &Option<String>,
-    renames: &HashMap<(Option<String>, (usize, usize)), String>,
-) {
+fn rename_sites(expr: &mut Expr, enclosing: &Option<String>, renames: &mut Renames) {
     // A use in an extension or an instance has no enclosing name to tell it by,
     // and its type variables may have been taken for some type. The functions
     // that are made out of the methods used have a name.
@@ -1313,11 +1436,12 @@ fn rename_sites(
     ) {
         return;
     }
-    let renamed = |span: Span| renames.get(&(enclosing.clone(), (span.start, span.end)));
+    let mut renamed =
+        |name: &str, span: Span| renames.next((enclosing.clone(), (span.start, span.end)), name);
     walk(expr, &HashSet::default(), &mut |site, _locals| match site {
         Site::Reference { name, span } => {
-            if let Some(new_name) = renamed(span)
-                && strip_suffix(new_name) == strip_suffix(name)
+            if let Some(new_name) = renamed(name, span)
+                && strip_suffix(&new_name) == strip_suffix(name)
             {
                 *name = new_name.clone();
             }
@@ -1337,8 +1461,8 @@ fn rename_sites(
             else {
                 return;
             };
-            if let Some(new_name) = renamed(*span)
-                && strip_suffix(new_name) == format!("__method_{field}")
+            if let Some(new_name) = renamed(field, *span)
+                && strip_suffix(&new_name) == format!("__method_{field}")
             {
                 let span = *span;
                 let placeholder = Expr::Unit { span };
@@ -1387,7 +1511,7 @@ fn refers_to(expr: &Expr, target: &str, locals: &HashSet<String>) -> bool {
 type DeclarationSite = (Option<String>, String, (usize, usize));
 
 /// What `walk` stops at.
-enum Site<'a> {
+pub(crate) enum Site<'a> {
     /// A name being read.
     Reference { name: &'a mut String, span: Span },
     /// Any call, before what it is made of.
@@ -1404,7 +1528,11 @@ enum Site<'a> {
 
 /// Visit every identifier reference and variable declaration in `expr` with
 /// the names bound locally at that point.
-fn walk(expr: &mut Expr, locals: &HashSet<String>, f: &mut dyn FnMut(Site<'_>, &HashSet<String>)) {
+pub(crate) fn walk(
+    expr: &mut Expr,
+    locals: &HashSet<String>,
+    f: &mut dyn FnMut(Site<'_>, &HashSet<String>),
+) {
     if matches!(expr, Expr::Call { .. }) {
         f(Site::Call { call: expr }, locals);
     }

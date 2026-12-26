@@ -1004,7 +1004,11 @@ impl<M: Machine> Emitter<M> {
         let computed = |argument: &Expr| {
             matches!(
                 super::peel_block(argument),
-                Expr::If { .. } | Expr::Block { .. } | Expr::Call { .. } | Expr::FieldAccess { .. }
+                Expr::If { .. }
+                    | Expr::Match { .. }
+                    | Expr::Block { .. }
+                    | Expr::Call { .. }
+                    | Expr::FieldAccess { .. }
             )
         };
         if !arguments.iter().any(computed) || !takes_function(callee) {

@@ -1,0 +1,148 @@
+//! How much of its reserved range a Young semispace uses.
+//!
+//! The first write to a page of fresh memory costs a page fault, and memory
+//! that was not used for long has left the caches. A program that leaves few
+//! survivors is served best by a small semispace that it uses again and
+//! again; one with many survivors needs a large one, or it copies them too
+//! often. So the first semispace has `START_BYTES`, and each Young flip
+//! chooses the size of the next one:
+//!
+//! - `SURVIVOR_FACTOR` times what the Young lane found alive, so that copying
+//!   stays a small part of the allocation that causes it;
+//! - `CYCLE_FACTOR` times what the program allocates while a collection
+//!   runs, so that it does not catch up with the collector;
+//! - no less than half of the current size, so that a single quiet interval
+//!   does not undo what was learned.
+//!
+//! Slots are bound to the lowest free pages (`collect::plan_young_destination`),
+//! so what a smaller semispace leaves alone is the upper part of the range.
+//! With a soft max or an uncommit policy (`bounds.rs`) the size is fixed:
+//! those have rules of their own for the memory in use.
+use super::{HeapGeometry, RT_MARK_TRIGGER_PAGES, Runtime, d, director, store_rt_imm, young_lane};
+use crate::gc_abi::{HEAP_PAGE_BYTES, HEAP_PAGE_SHIFT};
+use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
+use std::mem::offset_of;
+
+/// Pages of the semispace that is allocated from.
+pub(super) const PAGES: usize = offset_of!(Runtime, young_pages);
+/// Pages of the semispace that is evacuated.
+pub(super) const FROM_PAGES: usize = offset_of!(Runtime, young_from_pages);
+
+const START_BYTES: u64 = 32 << 20;
+/// log2 of the factor.
+const SURVIVOR_FACTOR_SHIFT: u8 = 3;
+const CYCLE_FACTOR: u64 = 4;
+
+/// Whether semispaces of this heap change their size.
+pub(super) fn varies(g: &HeapGeometry) -> bool {
+    start_pages(g) < g.half
+}
+
+fn start_pages(g: &HeapGeometry) -> u64 {
+    if g.soft_max != 0 || g.uncommit.is_some() {
+        g.half
+    } else {
+        g.half.min(START_BYTES / HEAP_PAGE_BYTES)
+    }
+}
+
+/// Give the first semispace its size. Clobbers V0.
+pub(super) fn startup<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    let pages = start_pages(g);
+    store_rt_imm(a, PAGES, pages);
+    store_rt_imm(a, super::RT_SPACE_END, pages);
+    store_rt_imm(a, super::RT_BOUNDS, pages << 32);
+    let trigger = if pages == g.half {
+        g.mark_trigger_pages
+    } else {
+        pages / 4
+    };
+    store_rt_imm(a, RT_MARK_TRIGGER_PAGES, trigger);
+}
+
+/// `dst` = the pages of the current semispace, divided by `1 << shift`.
+pub(super) fn load_fraction<E: PortableAsm>(a: &mut E, dst: R, shift: u8) {
+    a.load_ptr(dst, R::V3, d(PAGES));
+    if shift != 0 {
+        a.shr_reg_imm8(dst, shift);
+    }
+}
+
+/// In the flip's stop, after `young_lane::bound_promotions` and
+/// `director::open`: choose the size of the semispace to flip to.
+/// Clobbers V0..V2, V6 and V7.
+pub(super) fn choose<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    a.load_ptr(R::V6, R::V3, d(PAGES));
+    a.store_ptr(R::V3, d(FROM_PAGES), R::V6);
+    if !varies(g) {
+        return;
+    }
+    let whole = a.create_text_label();
+    let cycles = a.create_text_label();
+    let save = a.create_text_label();
+    let done = a.create_text_label();
+    // V7 = the size wanted. Survivors that filled Young get all of it.
+    a.load_ptr(R::V0, R::V3, d(super::collect::TENURE_YOUNG));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, whole);
+    // Without a cut the survivors are unknown: keep the size at least.
+    a.mov_reg_reg(R::V7, R::V6);
+    a.load_ptr(R::V0, R::V3, d(super::lane::YOUNG.valid));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, cycles);
+    a.shr_reg_imm8(R::V7, 1);
+    young_lane::marked_bytes(a, R::V0, R::V1);
+    a.shr_reg_imm8(R::V0, HEAP_PAGE_SHIFT - SURVIVOR_FACTOR_SHIFT);
+    a.cmp_reg_reg(R::V0, R::V7);
+    a.jcc_label(C::Below, cycles);
+    a.mov_reg_reg(R::V7, R::V0);
+    a.bind_text_label(cycles);
+    a.load_ptr(R::V0, R::V3, d(director::ALLOCATION_BYTES_PER_MS));
+    a.load_ptr(R::V1, R::V3, d(director::CYCLE_NS));
+    a.mul_unsigned_wide(R::V1);
+    a.test_reg_reg(R::V2, R::V2);
+    a.jcc_label(C::NotEqual, whole);
+    a.mov_imm64(R::V1, HEAP_PAGE_BYTES * 1_000_000 / CYCLE_FACTOR);
+    a.div_unsigned(R::V1);
+    for least in [None, Some(start_pages(g))] {
+        let enough = a.create_text_label();
+        if let Some(pages) = least {
+            a.mov_imm64(R::V0, pages);
+        }
+        a.cmp_reg_reg(R::V0, R::V7);
+        a.jcc_label(C::Below, enough);
+        a.mov_reg_reg(R::V7, R::V0);
+        a.bind_text_label(enough);
+    }
+    a.cmp_reg_u64(R::V7, g.half);
+    a.jcc_label(C::Below, save);
+    a.bind_text_label(whole);
+    a.mov_imm64(R::V7, g.half);
+    a.bind_text_label(save);
+    a.cmp_reg_reg(R::V7, R::V6);
+    a.jcc_label(C::Equal, done);
+    a.store_ptr(R::V3, d(PAGES), R::V7);
+    // The watermark of the marks keeps its place in the new size.
+    a.shr_reg_imm8(R::V7, 2);
+    a.store_ptr(R::V3, d(RT_MARK_TRIGGER_PAGES), R::V7);
+    a.bind_text_label(done);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_large_heaps_without_bounds_start_small() {
+        let small = HeapGeometry::new(192 << 20).unwrap();
+        assert!(!varies(&small));
+        let large = HeapGeometry::new(4 << 30).unwrap();
+        assert!(varies(&large));
+        assert_eq!(start_pages(&large) * HEAP_PAGE_BYTES, START_BYTES);
+        let bounds = super::super::bounds::HeapBounds {
+            soft_max: 1 << 30,
+            ..Default::default()
+        };
+        assert!(!varies(&large.with_bounds(bounds).unwrap()));
+    }
+}

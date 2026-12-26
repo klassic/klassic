@@ -30937,7 +30937,7 @@ fn native_equality_on_heap_values_compares_contents() {
          println(Map#containsValue(%[1: Sm(1)], Sm(1)))\n\
          println(%[1: 2] == %[1: 2])\n\
          println(%[1: 2 3: 4] == %[3: 4 1: 2])\n";
-    let expected = "true\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\nfalse\n";
+    let expected = "true\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\n";
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time should be after epoch")
@@ -31640,7 +31640,9 @@ fn deprecated_module_export_warns_through_imports() {
 /// values with every digit and a `.0` -- on both backends, through the one
 /// formatter they share (`double_format.rs`). Twenty thousand values from a
 /// generator cover ordinary fractions, tiny and huge magnitudes and
-/// integral values past 2^63; the expected text is computed here in Rust.
+/// integral values past 2^63, and values like 900719925474099.25, which lies in
+/// the middle between two texts of equal length: the even digit is the one to
+/// take. The expected text is computed here in Rust.
 #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
 #[test]
 fn runtime_doubles_print_their_shortest_digits() {
@@ -31653,15 +31655,23 @@ fn runtime_doubles_print_their_shortest_digits() {
         s = (s * 1103515245 + 12345) % 2147483648;
         let b = s % 9973 + 1;
         let x = a as f64 / b as f64;
-        let value = match n % 6 {
+        let value = match n % 7 {
             0 => x,
             1 => x * 1.0e-12,
             2 => x * 1.0e15,
             3 => x / 3.0e100,
             4 => x * 7.0e200,
+            5 => (a + (1_i64 << 52)) as f64 * 0.125,
             _ => a as f64 * 0.001,
         };
-        expected.push_str(&display_double(value));
+        // Rust takes the greater of two texts that are equally near, but not when
+        // it is told how many digits to write. Here one is enough.
+        let text = if n % 7 == 5 {
+            format!("{value:.1}")
+        } else {
+            display_double(value)
+        };
+        expected.push_str(&text);
         expected.push('\n');
     }
     let source = format!(
@@ -31675,13 +31685,14 @@ fn runtime_doubles_print_their_shortest_digits() {
             "  val a = rem(s, 1000000007)\n",
             "  s = rem(s * 1103515245 + 12345, 2147483648)\n",
             "  val b = rem(s, 9973) + 1\n",
-            "  val k = mod(n, 6)\n",
+            "  val k = mod(n, 7)\n",
             "  val x = double(a) / double(b)\n",
             "  if (k == 0) println(x)\n",
             "  else if (k == 1) println(x * 1.0e-12)\n",
             "  else if (k == 2) println(x * 1.0e15)\n",
             "  else if (k == 3) println(x / 3.0e100)\n",
             "  else if (k == 4) println(x * 7.0e200)\n",
+            "  else if (k == 5) println(double(a + 4503599627370496) * 0.125)\n",
             "  else println(double(a) * 0.001)\n",
             "  n = n + 1\n",
             "}}\n",
@@ -31730,6 +31741,33 @@ fn runtime_doubles_print_their_shortest_digits() {
         panic!("line {}: got {got}, want {want}", line + 1);
     }
     assert_eq!(stdout.lines().count(), expected.lines().count());
+}
+
+/// A value in the middle between two texts of equal length has the same text
+/// whether the compiler or the program writes it.
+#[test]
+fn constant_and_computed_doubles_print_alike() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            concat!(
+                "def same(x: Double): Double = x\n",
+                "def sameFloat(x: Float): Float = x\n",
+                "println(900719925474099.25)\n",
+                "println(same(900719925474099.25))\n",
+                "println(\"#{562949981583021.75}\")\n",
+                "println(\"#{same(562949981583021.75)}\")\n",
+                "println(-22347.3125F)\n",
+                "println(sameFloat(-22347.3125F))\n",
+            ),
+        ])
+        .output()
+        .expect("binary should run");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "900719925474099.2\n900719925474099.2\n562949981583021.8\n562949981583021.8\n\
+         -22347.312\n-22347.312\n()\n"
+    );
 }
 
 /// The run-time Double formatter's special cases: the infinities, NaN and

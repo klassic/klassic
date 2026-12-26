@@ -336,9 +336,50 @@ def klassicListsSame(left, right): Boolean =
   else if(__same(head(left), __ref(head(right)))) klassicListsSame(tail(left), tail(right))
   else false
 
-// The text by which a value with a Double inside is hashed: 0.0 and -0.0 are
-// one key.
-def klassicHashText(text: String): Ref = __ref(__replaceLiteral(text, "-0.0", "0.0"))
+// Whether each of `keys`, those of another table of the same size, is in
+// `table`, whose own keys are `others`. Tables filled in the same order need no
+// look at the index.
+def klassicKeysSame(keys, others, table: Ref): Boolean =
+  if(isEmpty(keys)) true
+  else if(__same(head(keys), __ref(head(others)))) klassicKeysSame(tail(keys), tail(others), table)
+  else if(klassicTableNumber(table, head(keys), __hash(head(keys))) == -1) false
+  else klassicKeysSame(tail(keys), tail(others), table)
+
+// The same for the items of two maps.
+def klassicItemsSame(keys, values, others, otherValues, table: Ref): Boolean =
+  if(isEmpty(keys)) true
+  else {
+    val same = if(__same(head(keys), __ref(head(others)))) __same(head(values), __ref(head(otherValues)))
+      else klassicItemSame(head(values), klassicTableFind(table, head(keys)))
+    if(same) klassicItemsSame(tail(keys), tail(values), tail(others), tail(otherValues), table) else false
+  }
+
+def klassicItemSame(value, item: Ref): Boolean =
+  if(__absent(item)) false else __same(value, __field(item, 1))
+
+// Hashes of values with parts. `sum` stands for what was hashed before, and the
+// answer, of 30 bits, for that and the value. Equal values must get the same
+// hash whatever their types say: `[]` can be a list of any type.
+def klassicHashParts(value, sum: Int): Int = __hashParts(value, sum)
+
+def klassicHashNext(sum: Int, hash: Int): Int = {
+  val product = (sum + 715827883) * (2 * hash + 1)
+  (product ^ (product >> 27)) & 1073741823
+}
+
+def klassicHashList(elements, sum: Int): Int =
+  if(isEmpty(elements)) klassicHashNext(sum, 0)
+  else klassicHashList(tail(elements), __hashInto(head(elements), sum))
+
+// Two sets or maps are equal whatever the order of their items.
+def klassicHashElements(elements, total: Int): Int =
+  if(isEmpty(elements)) total
+  else klassicHashElements(tail(elements), (total + __hashInto(head(elements), 0)) & 1073741823)
+
+def klassicHashItems(keys, values, total: Int): Int =
+  if(isEmpty(keys)) total
+  else klassicHashItems(
+    tail(keys), tail(values), (total + __hashInto(head(values), __hashInto(head(keys), 0))) & 1073741823)
 
 def klassicValuesSame(left, right): Boolean = __samePart(left, right)
 

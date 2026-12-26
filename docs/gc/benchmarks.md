@@ -167,6 +167,14 @@ commits the heap and most metadata at startup, so a large hard max needs
 that much commit charge there, and the sets and the stack as they grow
 (`production/on_demand.rs`).
 
+A program starts with 32 MiB of a Young semispace, or with all of it if that is
+less. Each Young flip chooses how much of the next one to use, from the bytes the
+mark found alive and from what is allocated while a collection runs
+(`production/young_size.rs`): few survivors keep the size small, so that the same
+memory is used again, and many let it grow to the whole semispace. With
+`--gc-soft-max` or `--gc-uncommit-delay-ms` the whole semispace is used from the
+start.
+
 Direct builds on every target also take the other heap bounds
 (`production/bounds.rs`, `production/uncommit.rs`):
 

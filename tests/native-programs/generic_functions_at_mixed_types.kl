@@ -1,0 +1,60 @@
+// Generic functions, local ones and lambdas used at several types, among them
+// sized numbers, nullable values and functions.
+import std.list
+
+record Box<a> { v: a; n: Int }
+enum Opt<a> { case Has(value: a); case Non }
+
+def maybe(x: 'a): 'a? = x
+def first(x: 'a, y: 'a): 'a = { val z: 'a = x; if(1 == 2) y else z }
+
+// A lambda with a name, at several types.
+val id = (x) => x
+def outer(a: Long): Long = {
+  val f = (y) => { val h = (z) => [z, id(z)]; h(y) }
+  println(f(uint8(1)))
+  println(f(a))
+  println(f("t"))
+  id(a)
+}
+println(outer(7000000000L))
+mutable n = 0
+val count = (x) => { n += 1; [x] }
+println(count(uint8(9)))
+println(count(1.5F))
+println(count("s"))
+println(n)
+val text = (x) => "first #{x}"
+println(text(uint8(1)))
+{ val text = (x) => "inner #{x}"; println(text(uint8(2))); println(text(int16(3))) }
+
+// Types written inside a generic function.
+def nested(x: 'a): String = { val f = (y: 'a) => "v #{y}"; f(x) }
+println(nested(uint8(200)))
+println(nested(5000000000L))
+def boxed(x: 'a): Box<List<'a>> = { val e = [x]; #Box(e, 1).copy(v = [x, x]) }
+println(boxed(uint8(3)))
+println(boxed(1.5F))
+def two(a: 'a, b: 'a): List<'a> = { val f = (v: List<'a>) => b; f([b, a]); [a, b] }
+println(two(maybe(1.5F), 2.5F))
+
+// Functions that are given and answer functions.
+def again(x: 'a, k: Int): 'a = if(k == 0) x else again(x, k - 1)
+def handOn(x: 'a, k: Int): 'a = again(x, k)
+println(handOn((v: Int) => v + 1, 3)(2))
+println([1 2].map(first((x: Int) => x + 1, (x: Int) => x)))
+println([1 2].filter(handOn((v: Int) => v > 1, 1)))
+def keep(a: (Int) => Boolean, b: Int): (Int) => Boolean = a
+def ask(k: Int, p: (Int) => Boolean): Int = if(p(k)) 1 else 0
+println(ask(3, keep((v: Int) => true, 1)))
+
+// A function chosen by a `match`.
+println([1 2].map(1 match { case 1 => ((x: Int) => x + 1); case _ => ((x: Int) => x * 2) }))
+
+// A field that holds a function on records of the same kind takes its argument.
+val b = #Box((x: Box<Int>) => x.v + 1, 2)
+println((b.v)(#Box(4, 1)))
+
+// One `copy` in the arguments of another.
+println(#Box(uint8(1), 2).copy(v = uint8(4)))
+println(#Box(Has(int16(1)), 2).copy(n = #Box(uint8(5), 6).copy(n = 9).n))
