@@ -7926,18 +7926,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.add_sp_imm(32);
     }
 
-    /// Write the Double whose bits are in x0 to stdout, no newline.
-    /// The scratch buffer lives on the machine stack, so nothing about it
-    /// needs the collector's attention.
-    fn emit_print_double(&mut self) {
-        self.asm.sub_sp_imm(DOUBLE_BUFFER_BYTES);
-        self.asm.add_reg_sp_imm(Reg::X12, 0);
-        self.emit_runtime_double_ascii(Reg::X12, Precision::Double);
-        self.asm.mov_imm64(Reg::X0, STDOUT_FD);
-        self.emit_os_call(OsCall::Write);
-        self.asm.add_sp_imm(DOUBLE_BUFFER_BYTES);
-    }
-
     /// `toString` of the Double in x0 -> fresh string object in x0. The
     /// Double sibling of `emit_int_to_str`, and copied out of the stack
     /// buffer the same way, so the allocation that follows cannot disturb
@@ -8763,86 +8751,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.mov_reg(Reg::X0, Reg::X2);
     }
 
-    /// println of the map in x0: `%[k: v, k2: v2]`.
-    fn emit_println_map(
-        &mut self,
-        key: ListElem,
-        value: ListElem,
-        span: Span,
-    ) -> Result<(), Diagnostic> {
-        self.emit_print_map(key, value, span)?;
-        self.emit_native_output(STDOUT_FD, b"\n");
-        Ok(())
-    }
-
-    /// The same rendering without the trailing newline, so a map can be an
-    /// element of something else -- a list of maps is what grouping produces.
-    fn emit_print_map(
-        &mut self,
-        key: ListElem,
-        value: ListElem,
-        span: Span,
-    ) -> Result<(), Diagnostic> {
-        let loop_start = self.asm.new_label();
-        let close = self.asm.new_label();
-        self.emit_table_list(ITEMS, span)?;
-        self.push_rooted(Reg::X0); // cursor
-        self.emit_native_output(STDOUT_FD, b"%[");
-        self.pop_rooted(Reg::X3);
-        self.push_rooted(Reg::X3);
-        self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
-        self.asm.bind(loop_start);
-        self.pop_rooted(Reg::X3);
-        self.push_rooted(Reg::X3);
-        self.emit_gc_load_ptr(Reg::X3, 0); // x0 = entry (barriered)
-        self.push_rooted(Reg::X0); // the entry survives printing the key
-        self.emit_load_field(Reg::X0, 0, elem_value_type(key));
-        self.emit_print_elem(key, span)?;
-        self.emit_native_output(STDOUT_FD, b": ");
-        self.pop_rooted(Reg::X3); // the entry
-        self.emit_load_field(Reg::X3, 8, elem_value_type(value));
-        self.emit_print_elem(value, span)?;
-        self.pop_rooted(Reg::X3); // the cursor
-        self.emit_gc_load_ptr(Reg::X3, 8); // x0 = next (barriered)
-        self.asm.mov_reg(Reg::X3, Reg::X0);
-        self.push_rooted(Reg::X3);
-        self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
-        self.emit_native_output(STDOUT_FD, b", ");
-        self.asm.branch(loop_start, BranchKind::Unconditional);
-        self.asm.bind(close);
-        self.pop_rooted(Reg::X3); // discard the cursor
-        self.emit_native_output(STDOUT_FD, b"]");
-        Ok(())
-    }
-
-    /// println of the set in x0: `%(e1, e2)`.
-    fn emit_println_set(&mut self, elem: ListElem, span: Span) -> Result<(), Diagnostic> {
-        let loop_start = self.asm.new_label();
-        let close = self.asm.new_label();
-        self.emit_table_list(KEYS, span)?;
-        self.push_rooted(Reg::X0);
-        self.emit_native_output(STDOUT_FD, b"%(");
-        self.pop_rooted(Reg::X3);
-        self.push_rooted(Reg::X3);
-        self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
-        self.asm.bind(loop_start);
-        self.pop_rooted(Reg::X3);
-        self.push_rooted(Reg::X3);
-        self.emit_load_field(Reg::X3, 0, elem_value_type(elem));
-        self.emit_print_elem(elem, span)?;
-        self.pop_rooted(Reg::X3);
-        self.emit_gc_load_ptr(Reg::X3, 8); // x0 = next (barriered)
-        self.asm.mov_reg(Reg::X3, Reg::X0);
-        self.push_rooted(Reg::X3);
-        self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
-        self.emit_native_output(STDOUT_FD, b", ");
-        self.asm.branch(loop_start, BranchKind::Unconditional);
-        self.asm.bind(close);
-        self.pop_rooted(Reg::X3);
-        self.emit_native_output(STDOUT_FD, b")\n");
-        Ok(())
-    }
-
     /// `bl`-called scalar membership scan: x0 = list, x1 = candidate
     /// (a raw Int/Bool qword) → x0 = Bool. No frame: it calls nothing.
     fn emit_member_scalar_routine(&mut self, label: Label) {
@@ -8904,295 +8812,35 @@ impl<M: Machine> Emitter<M> {
         self.asm.ret();
     }
 
-    /// Print one element value in x0 without a newline; clobbers
-    /// x0-x5/x16.
-    fn emit_print_elem(&mut self, elem: ListElem, span: Span) -> Result<(), Diagnostic> {
-        match elem {
-            ListElem::Double => {
-                self.emit_print_double();
-            }
-            ListElem::Enum(_) | ListElem::Record(_) if self.mentions_null => {
-                let null = self.asm.new_label();
-                let end = self.asm.new_label();
-                self.asm.branch(null, BranchKind::CompareZero(Reg::X0));
-                match elem {
-                    ListElem::Enum(shape) => self.emit_print_enum_inline(shape, span)?,
-                    ListElem::Record(index) => self.emit_print_record_inline(index, span)?,
-                    _ => unreachable!("matched above"),
-                }
-                self.asm.branch(end, BranchKind::Unconditional);
-                self.asm.bind(null);
-                self.emit_native_output(STDOUT_FD, b"null");
-                self.asm.bind(end);
-            }
-            ListElem::Enum(shape) => {
-                self.emit_print_enum_inline(shape, span)?;
-            }
-            ListElem::Map(key, value) => {
-                self.emit_print_map(key.as_elem(), value.as_elem(), span)?;
-            }
-            ListElem::Record(index) => {
-                self.emit_print_record_inline(index, span)?;
-            }
-            ListElem::Other(ty) => {
-                self.emit_value_to_str(*ty, "printing", span)?;
-                self.emit_print_str_fragment();
-            }
-            // A nested element is a list: build its text with the same
-            // renderer and write that. The recursion is at codegen time and
-            // terminates because the depth decreases.
-            ListElem::Nested { .. } => {
-                let inner = elem
-                    .nested_inner()
-                    .expect("a nested element is a list of its inner element");
-                self.emit_list_to_str(inner, "[", "]", span)?;
-                self.emit_print_str_fragment();
-            }
-            ListElem::Int => {
-                self.asm.sub_sp_imm(32);
-                self.asm.emit_int_digits(false);
-                self.asm.add_reg_sp_imm(Reg::X2, 32);
-                self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X1);
-                self.asm.mov_imm64(Reg::X0, STDOUT_FD);
-                self.emit_os_call(OsCall::Write);
-                self.asm.add_sp_imm(32);
-            }
-            ListElem::Str => {
-                self.emit_print_str_fragment();
-            }
-            ListElem::Bool => {
-                let false_label = self.asm.new_label();
-                let end_label = self.asm.new_label();
-                self.asm
-                    .branch(false_label, BranchKind::CompareZero(Reg::X0));
-                self.emit_native_output(STDOUT_FD, b"true");
-                self.asm.branch(end_label, BranchKind::Unconditional);
-                self.asm.bind(false_label);
-                self.emit_native_output(STDOUT_FD, b"false");
-                self.asm.bind(end_label);
-            }
-        }
-        Ok(())
-    }
-
-    /// println of the record object in x0:
-    /// `#Name(v1, v2)` for nominal records, `#(v1, v2)` for
-    /// structural shapes. Scalar and string fields only for now.
-    fn emit_println_record(&mut self, index: u32, span: Span) -> Result<(), Diagnostic> {
-        self.emit_print_elem(ListElem::Record(index), span)?;
-        self.emit_native_output(STDOUT_FD, b"\n");
-        Ok(())
-    }
-
-    /// The same rendering without the newline, which is what a record nested
-    /// inside a list or another record needs. A record that (transitively)
-    /// holds itself would print forever, so the stack of records being
-    /// rendered is checked rather than recursed into.
-    fn emit_print_record_inline(&mut self, index: u32, span: Span) -> Result<(), Diagnostic> {
-        if self.emit_own_text(ValueType::Record(index), span)? {
-            self.emit_print_str_fragment();
-            return Ok(());
-        }
-        if self.printing_records.contains(&index) {
-            self.emit_text_by_call(ValueType::Record(index), span)?;
-            self.emit_print_str_fragment();
-            return Ok(());
-        }
-        self.printing_records.push(index);
-        let result = self.emit_print_record_fields(index, span);
-        self.printing_records.pop();
-        result
-    }
-
-    fn emit_print_record_fields(&mut self, index: u32, span: Span) -> Result<(), Diagnostic> {
-        let info = &self.records[index as usize];
-        let opener = format!("#{}(", written_name(&info.name));
-        let fields = info.fields.clone();
-        for (_, ty) in &fields {
-            if list_elem_of(*ty).is_none() && !matches!(ty, ValueType::Nullable(_)) {
-                return Err(unsupported(span, "printing a record with this field type"));
-            }
-        }
-        self.push_rooted(Reg::X0); // the object survives the writes
-        self.emit_native_output(STDOUT_FD, opener.as_bytes());
-        for (position, (_, ty)) in fields.iter().enumerate() {
-            if position > 0 {
-                self.emit_native_output(STDOUT_FD, b", ");
-            }
-            self.pop_rooted(Reg::X0);
-            self.push_rooted(Reg::X0);
-            self.emit_gc_load_ptr(Reg::X0, (position * 8) as u32); // barriered
-            // A field that may not be there -- `Map#get`'s answer is the one
-            // every map entry carries -- prints the word `null` when it is
-            // not.
-            if let ValueType::Nullable(elem) = *ty {
-                let null_label = self.asm.new_label();
-                let end_label = self.asm.new_label();
-                self.asm
-                    .branch(null_label, BranchKind::CompareZero(Reg::X0));
-                self.emit_unbox_nullable(elem_value_type(elem));
-                self.emit_print_elem(elem, span)?;
-                self.asm.branch(end_label, BranchKind::Unconditional);
-                self.asm.bind(null_label);
-                self.emit_native_output(STDOUT_FD, b"null");
-                self.asm.bind(end_label);
-                continue;
-            }
-            // Scalar fields are boxed in the POINTER_RECORD; unbox before
-            // printing (string fields are already the pointer).
-            if is_boxed_scalar(*ty) {
-                self.emit_unbox_scalar(*ty);
-            }
-            self.emit_print_elem(list_elem_of(*ty).expect("checked above"), span)?;
-        }
-        self.pop_rooted(Reg::X0); // discard the saved object
-        self.emit_native_output(STDOUT_FD, b")");
-        Ok(())
-    }
-
-    /// The text of an enum value in x0 -- `Some(3)`, `None`,
-    /// `Ok(1)` -- without a newline, so it reads the same alone, inside a list,
-    /// or inside a record. The value is `[tag][payload...]`, so this is a
-    /// comparison per variant against the tag the constructor stored.
-    fn emit_print_enum_inline(&mut self, shape: u32, span: Span) -> Result<(), Diagnostic> {
-        if self.emit_own_text(ValueType::Enum(shape), span)? {
-            self.emit_print_str_fragment();
-            return Ok(());
-        }
-        if self.array_element(ValueType::Enum(shape)).is_some() {
-            self.emit_enum_to_str(shape, span)?;
-            self.emit_print_str_fragment();
-            return Ok(());
-        }
-        if self.printing_enums.contains(&shape) {
-            self.emit_text_by_call(ValueType::Enum(shape), span)?;
-            self.emit_print_str_fragment();
-            return Ok(());
-        }
-        self.printing_enums.push(shape);
-        let result = self.emit_print_enum_variants(shape, span);
-        self.printing_enums.pop();
-        result
-    }
-
-    fn emit_print_enum_variants(&mut self, shape: u32, span: Span) -> Result<(), Diagnostic> {
-        let (enum_index, payloads) = self.enum_shapes[shape as usize].clone();
-        let variants = self.generic_enums[enum_index].1.clone();
+    /// Write the string in x0 and the end of the line at once, so that lines of
+    /// several threads do not mix. Only long lines take two writes: they would
+    /// take several anyway, and another copy of them is not worth it.
+    fn emit_print_line(&mut self, fd: u64) {
+        const LONG: u64 = 4096;
+        let long = self.asm.new_label();
         let end = self.asm.new_label();
-        self.push_rooted(Reg::X0); // the value survives the writes below
-        for (tag, (variant, arity)) in variants.iter().enumerate() {
-            // A payload this shape never carries means no value of it is this
-            // variant, which is the same reading `match` takes of `Never`.
-            if payloads[tag].contains(&ValueType::Never) {
-                continue;
-            }
-            let next = self.asm.new_label();
-            self.pop_rooted(Reg::X0);
-            self.push_rooted(Reg::X0);
-            self.asm.ldr_imm(Reg::X0, Reg::X0, 0); // the tag
-            self.asm.cmp_imm(Reg::X0, tag as u32);
-            self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
-            self.emit_native_output(STDOUT_FD, shown_variant(variant).as_bytes());
-            if *arity > 0 {
-                self.emit_native_output(STDOUT_FD, b"(");
-                let fields = payloads[tag].clone();
-                for (position, field_ty) in fields.iter().copied().take(*arity).enumerate() {
-                    if position > 0 {
-                        self.emit_native_output(STDOUT_FD, b", ");
-                    }
-                    self.pop_rooted(Reg::X0);
-                    self.push_rooted(Reg::X0);
-                    self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
-                    if is_boxed_scalar(field_ty) {
-                        self.emit_unbox_present(field_ty);
-                    }
-                    match field_ty {
-                        ValueType::Enum(inner) => {
-                            self.emit_print_elem(ListElem::Enum(inner), span)?;
-                        }
-                        ValueType::Record(inner) => {
-                            self.emit_print_elem(ListElem::Record(inner), span)?;
-                        }
-                        other => {
-                            let Some(elem) = list_elem_of(other) else {
-                                return Err(unsupported(
-                                    span,
-                                    "printing an enum payload of this type",
-                                ));
-                            };
-                            self.emit_print_elem(elem, span)?;
-                        }
-                    }
-                }
-                self.emit_native_output(STDOUT_FD, b")");
-            }
-            self.asm.branch(end, BranchKind::Unconditional);
-            self.asm.bind(next);
-        }
+        self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
+        self.asm.mov_imm64(Reg::X3, LONG);
+        self.asm.cmp_reg(Reg::X2, Reg::X3);
+        self.asm.branch(long, BranchKind::Conditional(Cond::Ge));
+        self.asm.add_reg_imm(Reg::X2, Reg::X2, 1);
+        self.push_rooted(Reg::X0);
+        self.emit_alloc_raw_string(Reg::X2);
+        self.pop_rooted(Reg::X0);
+        self.asm.str_imm(Reg::X2, Reg::X5, 0);
+        self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
+        self.asm.add_reg_imm(Reg::X6, Reg::X0, 8);
+        self.asm.add_reg_imm(Reg::X7, Reg::X5, 8);
+        self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
+        self.asm.mov_imm64(Reg::X3, u64::from(b'\n'));
+        self.asm.strb_post_increment(Reg::X3, Reg::X7);
+        self.asm.mov_reg(Reg::X0, Reg::X5);
+        self.emit_print_str_to(fd);
+        self.asm.branch(end, BranchKind::Unconditional);
+        self.asm.bind(long);
+        self.emit_print_str_to(fd);
+        self.emit_native_output(fd, b"\n");
         self.asm.bind(end);
-        self.pop_rooted(Reg::X0); // discard the saved value
-        Ok(())
-    }
-
-    /// println of the list in x0:
-    /// `[e1, e2, ...]` (strings unquoted).
-    fn emit_println_list(&mut self, elem: ListElem, span: Span) -> Result<(), Diagnostic> {
-        let loop_start = self.asm.new_label();
-        let close = self.asm.new_label();
-        // Under --gc=generational every collection moves every object, so
-        // the cursor slot is a root: printing a nested element allocates.
-        // It is a frame slot in a RootCell, read and advanced through it.
-        if self.gc_gen.is_some() {
-            let mark = self.open_temp_roots();
-            let cursor = self.reserve_locals(8);
-            self.store_slot(Reg::X0, cursor);
-            self.emit_root_frame_slot(cursor);
-            self.emit_native_output(STDOUT_FD, b"[");
-            self.load_slot(Reg::X3, cursor);
-            self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
-            self.asm.bind(loop_start);
-            self.load_slot(Reg::X3, cursor);
-            self.emit_load_field(Reg::X3, 0, elem_value_type(elem));
-            self.emit_print_elem(elem, span)?;
-            self.load_slot(Reg::X3, cursor);
-            self.emit_gc_load_ptr(Reg::X3, 8); // x0 = next (barriered)
-            self.store_slot(Reg::X0, cursor);
-            self.asm.branch(close, BranchKind::CompareZero(Reg::X0));
-            self.emit_native_output(STDOUT_FD, b", ");
-            self.asm.branch(loop_start, BranchKind::Unconditional);
-            self.asm.bind(close);
-            self.close_temp_roots(mark);
-            self.emit_native_output(STDOUT_FD, b"]\n");
-            return Ok(());
-        }
-        self.asm.push(Reg::X0); // cursor survives the writes below
-        self.emit_native_output(STDOUT_FD, b"[");
-        self.asm.pop(Reg::X3);
-        self.asm.push(Reg::X3);
-        self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
-        self.asm.bind(loop_start);
-        self.asm.pop(Reg::X3);
-        self.asm.push(Reg::X3);
-        self.emit_load_field(Reg::X3, 0, elem_value_type(elem));
-        self.emit_print_elem(elem, span)?;
-        self.asm.pop(Reg::X3);
-        self.emit_gc_load_ptr(Reg::X3, 8); // x0 = next (barriered)
-        self.asm.mov_reg(Reg::X3, Reg::X0);
-        self.asm.push(Reg::X3);
-        self.asm.branch(close, BranchKind::CompareZero(Reg::X3));
-        self.emit_native_output(STDOUT_FD, b", ");
-        self.asm.branch(loop_start, BranchKind::Unconditional);
-        self.asm.bind(close);
-        self.asm.pop(Reg::X3); // discard the cursor slot
-        self.emit_native_output(STDOUT_FD, b"]\n");
-        Ok(())
-    }
-
-    /// println of the string object in x0: one write for the payload,
-    /// one for the newline.
-    fn emit_println_str(&mut self) {
-        self.emit_print_str_to(STDOUT_FD);
-        self.emit_native_output(STDOUT_FD, b"\n");
     }
 
     fn emit_native_output(&mut self, fd: u64, bytes: &[u8]) {
@@ -9296,10 +8944,6 @@ impl<M: Machine> Emitter<M> {
         tidy(self);
         self.emit_call_error(what);
         self.asm.bind(ok);
-    }
-
-    fn emit_print_str_fragment(&mut self) {
-        self.emit_print_str_to(STDOUT_FD);
     }
 
     /// The same for the left operand of a concatenation, in x0, keeping the
@@ -9717,9 +9361,10 @@ impl<M: Machine> Emitter<M> {
                 } else {
                     let ty = self.expression(&arguments[0])?;
                     self.emit_value_to_str(ty, "printing", arguments[0].span())?;
-                    self.emit_print_str_to(fd);
-                    if !end.is_empty() {
-                        self.emit_native_output(fd, end.as_bytes());
+                    if end.is_empty() {
+                        self.emit_print_str_to(fd);
+                    } else {
+                        self.emit_print_line(fd);
                     }
                 }
                 self.asm.mov_imm64(Reg::X0, 0);
@@ -11459,9 +11104,8 @@ impl<M: Machine> Emitter<M> {
         self.store_slot(Reg::X0, acc);
     }
 
-    /// The rendering `emit_print_enum_inline` writes to stdout, built as a heap
-    /// string instead -- which is what `"#{result}"` and a list of enums need.
-    /// The value is in x0 and the string replaces it.
+    /// The text of the enum value in x0, such as `Some(3)` or `None`, which
+    /// replaces it.
     fn emit_enum_to_str(&mut self, shape: u32, span: Span) -> Result<(), Diagnostic> {
         if self.emit_own_text(ValueType::Enum(shape), span)? {
             return Ok(());
@@ -14855,130 +14499,14 @@ impl<M: Machine> Emitter<M> {
             return Ok(());
         }
         match self.expression(argument)? {
-            ValueType::Never => Ok(()), // the program has stopped
-            ValueType::Int => {
-                self.emit_print_int_line();
-                Ok(())
+            ValueType::Never => {} // the program has stopped
+            ValueType::Int => self.emit_print_int_line(),
+            ty => {
+                self.emit_value_to_str(ty, "printing", argument.span())?;
+                self.emit_print_line(STDOUT_FD);
             }
-            ValueType::Double => {
-                self.emit_print_double();
-                self.emit_native_output(STDOUT_FD, b"\n");
-                Ok(())
-            }
-            ValueType::Str => {
-                self.emit_println_str();
-                Ok(())
-            }
-            ValueType::List(elem) => {
-                self.emit_println_list(elem, span)?;
-                Ok(())
-            }
-            ValueType::EmptyList => {
-                self.emit_native_output(STDOUT_FD, b"[]\n");
-                Ok(())
-            }
-            ValueType::Set(elem) => {
-                self.emit_println_set(elem, span)?;
-                Ok(())
-            }
-            ValueType::EmptySet => {
-                self.emit_native_output(STDOUT_FD, b"%()\n");
-                Ok(())
-            }
-            ValueType::Map(key, value) => {
-                self.emit_println_map(key, value, span)?;
-                Ok(())
-            }
-            ValueType::EmptyMap => {
-                self.emit_native_output(STDOUT_FD, b"%[]\n");
-                Ok(())
-            }
-            ValueType::Record(index) => {
-                self.emit_println_record(index, argument.span())?;
-                Ok(())
-            }
-            ValueType::Bool => {
-                let false_label = self.asm.new_label();
-                let end_label = self.asm.new_label();
-                self.asm
-                    .branch(false_label, BranchKind::CompareZero(Reg::X0));
-                self.emit_native_output(STDOUT_FD, b"true\n");
-                self.asm.branch(end_label, BranchKind::Unconditional);
-                self.asm.bind(false_label);
-                self.emit_native_output(STDOUT_FD, b"false\n");
-                self.asm.bind(end_label);
-                Ok(())
-            }
-            ValueType::Null => {
-                self.emit_native_output(STDOUT_FD, b"null\n");
-                Ok(())
-            }
-            ValueType::Closure(set) => {
-                self.emit_closure_to_str(set);
-                self.emit_println_str();
-                Ok(())
-            }
-            // Unit prints as `()`, and an assignment is a unit, so a program can reach here by printing one.
-            ValueType::Unit => {
-                self.emit_native_output(STDOUT_FD, b"()\n");
-                Ok(())
-            }
-            // `null` or a value: the word `null` for the empty case, and the value itself otherwise.
-            ValueType::Nullable(elem) => {
-                let null_label = self.asm.new_label();
-                let end_label = self.asm.new_label();
-                self.asm
-                    .branch(null_label, BranchKind::CompareZero(Reg::X0));
-                let inner = elem_value_type(elem);
-                self.emit_unbox_nullable(inner);
-                match elem {
-                    ListElem::Int => self.emit_print_int_line(),
-                    ListElem::Str => self.emit_println_str(),
-                    ListElem::Bool => {
-                        let false_label = self.asm.new_label();
-                        let bool_end = self.asm.new_label();
-                        self.asm
-                            .branch(false_label, BranchKind::CompareZero(Reg::X0));
-                        self.emit_native_output(STDOUT_FD, b"true\n");
-                        self.asm.branch(bool_end, BranchKind::Unconditional);
-                        self.asm.bind(false_label);
-                        self.emit_native_output(STDOUT_FD, b"false\n");
-                        self.asm.bind(bool_end);
-                    }
-                    // Everything `emit_print_elem` can already render: a
-                    // lookup answers a value or nothing, and the value half is
-                    // an ordinary element.
-                    ListElem::Double
-                    | ListElem::Map(..)
-                    | ListElem::Enum(_)
-                    | ListElem::Record(_)
-                    | ListElem::Other(_)
-                    | ListElem::Nested { .. } => {
-                        self.emit_print_elem(elem, argument.span())?;
-                        self.emit_native_output(STDOUT_FD, b"\n");
-                        self.asm.branch(end_label, BranchKind::Unconditional);
-                        self.asm.bind(null_label);
-                        self.emit_native_output(STDOUT_FD, b"null\n");
-                        self.asm.bind(end_label);
-                        return Ok(());
-                    }
-                }
-                self.asm.branch(end_label, BranchKind::Unconditional);
-                self.asm.bind(null_label);
-                self.emit_native_output(STDOUT_FD, b"null\n");
-                self.asm.bind(end_label);
-                Ok(())
-            }
-            ValueType::Enum(shape) => {
-                self.emit_print_elem(ListElem::Enum(shape), argument.span())?;
-                self.emit_native_output(STDOUT_FD, b"\n");
-                Ok(())
-            }
-            other => Err(unsupported(
-                argument.span(),
-                &format!("printing {}", type_display_name(other)),
-            )),
         }
+        Ok(())
     }
 
     fn statement(&mut self, expr: &Expr) -> Result<(), Diagnostic> {

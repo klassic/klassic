@@ -19645,6 +19645,56 @@ fn recursive_user_def_coexists_with_thread_spawn() {
     );
 }
 
+/// Threads that print at the same time do not mix their lines, whatever the
+/// lines are made of.
+#[test]
+fn lines_of_several_threads_do_not_mix() {
+    let output = Command::new(klassic_bin())
+        .args([
+            "-e",
+            "import std.concurrent\n\
+             record Point { x: Int; y: Double }\n\
+             def work(n: Int): Int = {\n\
+               mutable i = 0\n\
+               while(i < 500) {\n\
+                 println(\"text #{n}\")\n\
+                 println([n, n])\n\
+                 println(#Point(n, 0.5))\n\
+                 println(double(n) / 2.0)\n\
+                 printlnError(\"error #{n}\")\n\
+                 i += 1\n\
+               }\n\
+               i\n\
+             }\n\
+             val tasks = [1, 2, 3, 4].map((n) => task(() => work(n)))\n\
+             foreach(t in tasks) t.await()\n\
+             null",
+        ])
+        .output()
+        .expect("binary should run");
+    let count = |text: &[u8]| {
+        let mut lines = std::collections::BTreeMap::new();
+        for line in String::from_utf8_lossy(text).lines() {
+            *lines.entry(line.to_owned()).or_insert(0) += 1;
+        }
+        lines
+    };
+    let mut expected = std::collections::BTreeMap::from([("null".to_owned(), 1)]);
+    for n in 1..=4 {
+        for line in [
+            format!("text {n}"),
+            format!("[{n}, {n}]"),
+            format!("#Point({n}, 0.5)"),
+            format!("{:?}", f64::from(n) / 2.0),
+        ] {
+            expected.insert(line, 500);
+        }
+    }
+    assert_eq!(count(&output.stdout), expected);
+    let errors = (1..=4).map(|n| (format!("error {n}"), 500)).collect();
+    assert_eq!(count(&output.stderr), errors);
+}
+
 /// PR 6: the evaluator can import a stdlib module by module-qualified
 /// name and use its exports just like a user-defined module.
 #[test]

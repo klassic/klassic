@@ -102,6 +102,9 @@
 
 ## Fixed
 
+- Lines that several threads write with `println` at once came out mixed, unless they
+  were text known while compiling or whole numbers. Lists and records are written at
+  once, too, which is much faster than an element at a time.
 - A list, map or set out of a `T?` that was checked for null could not be put into a
   tuple or an `Option`: "a function body of a different type than its return
   annotation".
