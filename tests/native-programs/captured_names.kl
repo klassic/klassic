@@ -1,0 +1,100 @@
+// Functions handed to others read the variables of the place where they were
+// written, also where the names mean something else.
+import std.list
+import std.result.{attempt}
+
+def mapped(f: (Int) => Int): List<Int> = {
+  val k = 1000
+  val r = [1 2].map(f)
+  if(k > 0) r else []
+}
+def folded(f: (Int, Int) => Int): Int = {
+  val k = 1000
+  val r = foldLeft([1 2])(0)(f)
+  if(k > 0) r else 0
+}
+def through(g: (Int) => Int): List<Int> = {
+  val k = 500
+  val r = mapped(g)
+  if(k > 0) r else []
+}
+def received(f: () => Int): Int = {
+  val k = 1000
+  attempt(f) match {
+    case Ok(v) => v
+    case Err(_) => k
+  }
+}
+def timed(f: () => Unit): Boolean = {
+  val k = 60000
+  stopwatch(f) < k
+}
+mutable finished = false
+def started(f: () => Unit): Unit = {
+  val k = 1000
+  thread(f)
+  while(!finished) { sleep(k / 1000) }
+}
+
+def handOver(k: Int): Unit = {
+  println(mapped((x) => x + k))
+  println(folded((s, x) => s + x + k))
+  println(through((x) => x + k))
+  println(received(() => k))
+  println(timed(() => println(k)))
+  started(() => {
+    println(k)
+    finished = true
+  })
+  val h = (x: Int) => x + k
+  {
+    val k = 77
+    println([1 2].map(h))
+    println(k)
+  }
+}
+handOver(1)
+
+// A variable further in hides a function further out, and the other way round.
+def low(c: () => Unit): Unit = c()
+def result(f: () => Int): Int = {
+  mutable r = 0
+  low(() => { r = f() })
+  r
+}
+def matching(xs: List<Int>, p: (Int) => Boolean): Int =
+  foldLeft(xs)(0)((n, x) => if(p(x)) n + 1 else n)
+def inner(g: (Int) => Int): Int = {
+  val f: (Int) => Int = g
+  result(() => matching([3], (q) => f(q) > 1))
+}
+println(inner((k) => k + 1))
+
+// Another name for a function.
+def next(x: Int): Int = x + 1
+def renamed(): Int = {
+  val f = next
+  result(() => f(3))
+}
+println(renamed())
+
+// The same in the program's own statements.
+def shifted(x: Int): Int = x + 129
+println({
+  val f = shifted
+  {
+    val shifted: (Int) => Int = (x) => 62
+    f(14) + shifted(1)
+  }
+})
+val outside = {
+  val f = shifted
+  val shifted = 5
+  [1, 2].map(f).size() + f(shifted)
+}
+println(outside)
+foreach(next in [10]) {
+  val f = shifted
+  val shifted = next
+  println(f(shifted))
+}

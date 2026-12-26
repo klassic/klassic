@@ -143,6 +143,7 @@ pub(super) const RT_LAST_REF: usize = offset_of!(Runtime, last_ref);
 pub(super) const RT_IDENTITY_HIGH: usize = offset_of!(Runtime, identity_high);
 pub(super) const RT_IDENTITY_NEXT: usize = offset_of!(Runtime, identity_next);
 pub(super) const RT_IDENTITY_END: usize = offset_of!(Runtime, identity_end);
+pub(super) const RT_BLACK_PAGE: usize = offset_of!(Runtime, black_page);
 pub(super) const RT_FORCE_FULL: usize = offset_of!(Runtime, force_full);
 pub(super) const RT_LARGE_RETRY: usize = offset_of!(Runtime, large_retry);
 pub(super) const RT_ROOT_REC: usize = offset_of!(Runtime, root_rec);

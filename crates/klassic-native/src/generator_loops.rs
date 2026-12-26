@@ -1027,11 +1027,7 @@ impl<M: Machine> Emitter<M> {
                     return None;
                 }
                 // One that functions share is an object.
-                if *mutable
-                    && (self.box_mutable_captures
-                        || self.must_box.contains(name)
-                        || self.shared_globals.contains(name))
-                {
+                if *mutable && (self.shares_mutable(name) || self.shared_globals.contains(name)) {
                     return None;
                 }
                 survey.declare(name, ty);

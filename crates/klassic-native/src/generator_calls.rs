@@ -29,6 +29,8 @@ pub(super) struct Hidden {
 pub(crate) struct GlobalUses {
     names: HashSet<String>,
     uses: HashMap<String, HashSet<String>>,
+    /// Those of `names` that are declared `mutable`.
+    mutable: HashSet<String>,
 }
 
 /// The scope entry that finds a program binding whatever shadows its name.
@@ -64,6 +66,7 @@ impl GlobalUses {
             return Self::default();
         };
         let mut globals = HashSet::default();
+        let mut changing = HashSet::default();
         let mut uses: HashMap<String, HashSet<String>> = HashMap::default();
         let mut add = |name: &str, params: &[String], body: &Expr, function: bool| {
             let mut mentioned = mentioned_names(body);
@@ -91,8 +94,16 @@ impl GlobalUses {
         };
         for expression in expressions {
             match expression {
-                Expr::VarDecl { name, value, .. } => {
+                Expr::VarDecl {
+                    name,
+                    value,
+                    mutable,
+                    ..
+                } => {
                     globals.insert(name.clone());
+                    if *mutable {
+                        changing.insert(name.clone());
+                    }
                     // A name bound to a function needs what the function does.
                     // What any other value mentions was read when it was made.
                     let mut rest = vec![value.as_ref()];
@@ -126,6 +137,7 @@ impl GlobalUses {
         }
         let mut uses = Self {
             names: globals,
+            mutable: changing,
             uses,
         };
         uses.close();
@@ -134,6 +146,10 @@ impl GlobalUses {
 
     pub(super) fn is_global(&self, name: &str) -> bool {
         self.names.contains(name)
+    }
+
+    pub(super) fn is_mutable_global(&self, name: &str) -> bool {
+        self.mutable.contains(name)
     }
 
     /// What calling the function a mention stands for reads.

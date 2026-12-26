@@ -93,7 +93,7 @@ enum Argument {
 impl<M: Machine> Emitter<M> {
     /// Remember which thread may call foreign functions.
     pub(super) fn emit_note_main_thread(&mut self) {
-        if !self.box_mutable_captures {
+        if !self.has_threads {
             return; // no `thread` anywhere
         }
         let cell = self.asm.reserve_cells(1);

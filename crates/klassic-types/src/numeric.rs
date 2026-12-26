@@ -1099,19 +1099,23 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
                         ..
                     } = &mut function
                     {
-                        let method = name.clone();
-                        *name = format!("{METHOD_FUNCTION}{receiver}__{method}");
+                        let key = (receiver.clone(), name.clone());
+                        let known: &mut Vec<Candidate> = methods.entry(key).or_default();
+                        // `List<Int>` and `List<Long>` can both have it.
+                        let number = match known.len() {
+                            0 => String::new(),
+                            others => format!("__{others}"),
+                        };
+                        *name = format!("{METHOD_FUNCTION}{receiver}{number}__{name}");
                         own_type_params.splice(0..0, type_params.iter().cloned());
                         params.insert(0, this_name.clone());
                         param_annotations.insert(0, Some(receiver_type.clone()));
-                        methods.insert(
-                            (receiver.clone(), method),
-                            vec![Candidate {
-                                index,
-                                instance: None,
-                                function,
-                            }],
-                        );
+                        known.push(Candidate {
+                            index,
+                            receiver: receiver_type.text.trim().to_owned(),
+                            instance: None,
+                            function,
+                        });
                     }
                 }
             }
@@ -1154,6 +1158,7 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
                             .or_insert_with(Vec::new)
                             .push(Candidate {
                                 index,
+                                receiver: String::new(),
                                 instance: Some((class_name.clone(), instance)),
                                 function,
                             });
@@ -1217,8 +1222,10 @@ pub(super) fn resolve_dispatch(expr: &mut Expr, checker: &mut TypeChecker) {
 struct Candidate {
     /// Position of the declaration the method comes from.
     index: usize,
+    /// What an extension method is declared for, as written.
+    receiver: String,
     /// The class of an instance and the types it is for; `None` for an
-    /// extension method, whose receiver was already matched by name.
+    /// extension method.
     instance: Option<(String, Vec<Type>)>,
     function: Expr,
 }
@@ -1293,7 +1300,13 @@ impl Dispatch<'_> {
             return None;
         }
         let key = dispatch_key_for_type(receiver)?;
-        let candidate = self.methods.get(&(key, method.to_string()))?.last()?;
+        let candidates = self.methods.get(&(key, method.to_string()))?;
+        // As `resolve_user_extension_method_type` chooses.
+        let written = concrete_annotation(receiver);
+        let candidate = candidates
+            .iter()
+            .find(|candidate| Some(&candidate.receiver) == written.as_ref())
+            .or_else(|| candidates.last())?;
         Some((candidate.index, candidate.function.clone()))
     }
 
