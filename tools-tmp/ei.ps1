@@ -17,27 +17,41 @@ public static class E {
     var sb = new StringBuilder(200); long n = SendMessage(h, 1118, g, sb).ToInt64();
     var o = new StringBuilder(n + ":"); foreach (char c in sb.ToString()) o.Append(" " + ((int)c).ToString("X4")); return o.ToString();
   }
-  public static string Try(string path, bool mem, int style, bool parent, int type) {
-    int[] pw = new int[1];
-    IntPtr top = parent ? CreateWindowEx(0, "STATIC", "top", 0x00CF0000, 0, 0, 500, 400, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) : IntPtr.Zero;
-    IntPtr h = CreateWindowEx(0, "RICHEDIT50W", "", style | (parent ? 0x50000000 : 0), 0, 0, 400, 300, top, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-    SendMessage(h, 194, IntPtr.Zero, "a\uFFFCb\uF8FCc");
-    string r = "win " + h + " [" + Codes(h) + "] ";
-    SendMessage(h, 1079, IntPtr.Zero, new int[] { 3, 4 });
-    IntPtr s; int hr = 0;
-    if (mem) { byte[] b = System.IO.File.ReadAllBytes(path); s = SHCreateMemStream(b, b.Length); } else hr = SHCreateStreamOnFileEx(path, 0x20, 0, false, IntPtr.Zero, out s);
-    byte[] q = new byte[32]; BitConverter.GetBytes(1000).CopyTo(q, 0); BitConverter.GetBytes(1000).CopyTo(q, 4); BitConverter.GetBytes(type).CopyTo(q, 12); BitConverter.GetBytes(s.ToInt64()).CopyTo(q, 24);
-    long k = SendMessage(h, 1338, IntPtr.Zero, q).ToInt64();
-    return r + "stream " + hr.ToString("X") + " insert " + k.ToString("X") + " [" + Codes(h) + "]";
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public struct P { public int w, h, a, t; [MarshalAs(UnmanagedType.LPWStr)] public string alt; public IntPtr s; }
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr a, ref P b);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int m, byte[] a, byte[] b);
+  [DllImport("ole32.dll")] public static extern int OleInitialize(IntPtr z);
+  public static IntPtr Make() {
+    IntPtr top = CreateWindowEx(0, "STATIC", "top", 0x00CF0000, 0, 0, 500, 400, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    IntPtr h = CreateWindowEx(0, "RICHEDIT50W", "", 0x50000004, 0, 0, 400, 300, top, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    SendMessage(h, 194, IntPtr.Zero, "ab\uF8FCc"); return h;
+  }
+  public static string Try(string path, string alt, int ascent, int type, int sel) {
+    IntPtr h = Make();
+    SendMessage(h, 1079, IntPtr.Zero, new int[] { 2, 2 + sel });
+    byte[] b = System.IO.File.ReadAllBytes(path);
+    P p = new P(); p.w = 1000; p.h = 1000; p.a = ascent; p.t = type; p.alt = alt; p.s = SHCreateMemStream(b, b.Length);
+    long k = SendMessage(h, 1338, IntPtr.Zero, ref p).ToInt64();
+    return "insert " + (k & 0xffffffff).ToString("X") + " [" + Codes(h) + "]";
+  }
+  public static string Rtf(string path, string kind) {
+    IntPtr h = Make(); SendMessage(h, 1079, IntPtr.Zero, new int[] { 2, 3 });
+    string hex = BitConverter.ToString(System.IO.File.ReadAllBytes(path)).Replace("-", "");
+    byte[] rtf = Encoding.ASCII.GetBytes("{\\rtf1{\\pict\\" + kind + "\\picw1000\\pich1000\\picwgoal600\\pichgoal600 " + hex + "}}\0");
+    byte[] st = new byte[8]; BitConverter.GetBytes(2).CopyTo(st, 0); BitConverter.GetBytes(0).CopyTo(st, 4);
+    long k = SendMessage(h, 1121, st, rtf).ToInt64();
+    return "rtf " + k + " [" + Codes(h) + "]";
   }
 }
 "@
 [E]::LoadLibrary("Msftedit.dll")
+(Get-Item C:\Windows\System32\msftedit.dll).VersionInfo.FileVersion
+"apartment " + [System.Threading.Thread]::CurrentThread.GetApartmentState()
+"ole " + [E]::OleInitialize([IntPtr]::Zero)
 $full = (Resolve-Path tests/gui/checks.png).Path
-foreach ($t in 24, 0, 8) {
-  "type $t rel  " + [E]::Try("tests\gui\checks.png", $false, 4, $true, $t)
-  "type $t full " + [E]::Try($full, $false, 4, $true, $t)
-  "type $t mem  " + [E]::Try($full, $true, 4, $true, $t)
-}
-"mine full " + [E]::Try($full, $false, 0x2111C4 -bor 0x1000, $true, 24)
-"slash     " + [E]::Try("tests/gui/checks.png", $false, 4, $true, 24)
+$pic = (Resolve-Path tools-tmp/pic.png).Path
+foreach ($f in $full, $pic) { foreach ($alt in $null, "x") { foreach ($a in 0, 1000) { foreach ($t in 24, 0, 8) { foreach ($s in 0, 1) {
+  "alt '$alt' ascent $a type $t sel $s " + [E]::Try($f, $alt, $a, $t, $s)
+} } } } }
+"png " + [E]::Rtf($full, "pngblip")
+"png " + [E]::Rtf($pic, "pngblip")
