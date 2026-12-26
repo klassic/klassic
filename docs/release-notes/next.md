@@ -39,6 +39,8 @@
 - `respondStream` of `std.http` writes the body of an answer piece by piece,
   and `events` of `std.web` tells a page what happens. `files` no longer reads large
   files into memory.
+- `getStream` and `requestStream` of `std.http` read an answer while it arrives, and
+  `download(url, path)` puts one into a file, whatever its size.
 - `serve` and `serveTls` of `std.http` speak HTTP/2 with clients that ask
   for it, as browsers do; `secureAs` of `std.tls` takes the `protocols` that may be spoken.
 - `std.websocket`, for servers and clients; `takeOver` and `upgrade` in

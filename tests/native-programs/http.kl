@@ -1,3 +1,5 @@
+import std.dir.{deleteTree}
+import std.file.{temporaryDirectory}
 import std.net.{listen}
 import std.http
 import std.result
@@ -10,6 +12,7 @@ def handle(r: #Request): #Response =
   else if(r.path == "/move") respond(302, "").withHeader("Location", "hello?name=moved")
   else if(r.path == "/pieces") respondStream(200, "text/plain", (out) => foreach(piece in ["a", "", "bc", "0123456789".repeat(2)]) out.write(piece))
   else if(r.path == "/counted") respondStream(200, "text/plain", (out) => out.write("12345")).withHeader("Content-Length", "5")
+  else if(r.path == "/lines") respondStream(200, "text/plain", (out) => foreach(piece in ["first\r", "\nsec", "ond\n\nlast"]) out.write(piece))
   else if(r.path == "/breaks") respondStream(200, "text/plain", (out) => { out.write("some"); __fail("on purpose") })
   else if(r.path == "/never") respondStream(200, "text/plain", (out) => __fail("on purpose"))
   else if(r.path == "/fail") respond(200, "" + String#parseInt("x"))
@@ -38,6 +41,26 @@ println("#{t} #{s.get(base + "/move").body} #{s.open.size() <= 1}")
 println("#{s.get(base + "/pieces").body} #{s.get(base + "/counted").body} #{s.get(base + "/never").status} #{s.open.size()}")
 println(attempt(() => s.get(base + "/breaks")).isErr())
 println(s.request("HEAD", base + "/counted").header("Content-Length"))
+// Answers and requests piece by piece.
+val said = s.getStream(base + "/pieces", (answer, body) => "#{answer.status} #{answer.body.length()} #{body.readAll()} #{body.readSome().length()}")
+println("#{said} #{s.open.size()}")
+println(s.getStream(base + "/lines", (answer, body) => (body.readLine(), body.readLine(), body.readLine(), body.readLine(), body.readLine())))
+println(s.getStream(base + "/lines", (answer, body) => body.readLine()))
+println(s.open.size())
+println(getStream(base + "/move", (answer, body) => body.readAll()))
+println(getStream(base + "/x", (answer, body) => answer.status))
+println(attempt(() => getStream(base + "/breaks", (answer, body) => body.readAll())).isErr())
+println(attempt(() => getStream(base + "/hello", (answer, body) => __fail("enough"))) == Err("GET #{base}/hello: enough"))
+println(s.requestStream("POST", base + "/echo", (answer, body) => "#{answer.status} #{body.readAll()}", write = (out) => foreach(piece in ["one ", "", "two ", "three"]) out.write(piece)))
+println(requestStream("PUT", base + "/echo", (answer, body) => body.readAll(), %["Content-Length": "3"], write = (out) => out.write("abc")))
+println(requestStream("HEAD", base + "/counted", (answer, body) => (answer.header("Content-Length"), body.readLine())))
+val directory = temporaryDirectory()
+println(download(base + "/pieces", directory + "/a").status)
+println(FileInput#all(directory + "/a"))
+println(download(base + "/x", directory + "/b").status)
+println(attempt(() => download(base + "/breaks", directory + "/c")).isErr())
+println(Dir#list(directory))
+deleteTree(directory)
 s.close()
 listener.close()
 println("end")

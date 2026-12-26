@@ -3,6 +3,7 @@ module std.http
 import std.bytes.{bytesOf, rawText}
 import std.compress.{gunzip, isGzip}
 import std.concurrent.{lock}
+import std.file.{createFile, rename, withFile}
 import std.http2
 import std.net.{connect, listen, netRaiseLimit}
 import std.result.{attempt}
@@ -22,6 +23,10 @@ record Request { method: String; path: String; query: String; headers: Map<Strin
 record Response { status: Int; headers: Map<String, String>; body: String; stream: ((#BodyWriter) => Unit)? }
 // What such a body is written to.
 record BodyWriter { send: (String) => Unit }
+
+// The body of an answer while it arrives. `next` gives what comes next, "" at the end, and
+// `held` holds what `readLine` has taken in too much.
+record BodyReader { next: () => String; held: Array<String> }
 
 // Connections that are open for further requests: `servers[i]` names what
 // `open[i]` is connected to. `kept` holds the cookies of the servers. For one thread
@@ -112,6 +117,12 @@ private def httpReadHeaders(c: #Connection): Map<String, String> = {
 
 // The number written in `text` with digits of `base`, or a failure.
 private def httpNumber(text: String, base: Int): Int = {
+  val value = httpLong(text, base)
+  if(value > 2147483647L) __fail("the body is too large")
+  int(value)
+}
+
+private def httpLong(text: String, base: Int): Long = {
   mutable value = 0L
   mutable i = 0
   val n = String#byteLength(text)
@@ -123,8 +134,7 @@ private def httpNumber(text: String, base: Int): Int = {
     value = value * long(base) + long(digit)
     i += 1
   }
-  if(value > 2147483647L) __fail("the body is too large")
-  int(value)
+  value
 }
 
 private def httpExactly(c: #Connection, count: Int): String = {
@@ -199,6 +209,16 @@ private def httpUrl(url: String): #HttpUrl = {
 // one is to follow, and becomes 0 if none can. `state[1]` becomes 1 once the
 // answer has begun.
 private def httpExchange(c: #Connection, state: Array<Int>, method: String, url: #HttpUrl, headers: Map<String, String>, body: String): #Response = {
+  httpWriteRequest(c, state, method, url, headers, body, null)
+  val answer = httpReadAnswer(c, state, method)
+  answer.copy(body = if(httpIsBare(method, answer.status)) "" else httpReadBody(c, answer.headers, true, 2147483647))
+}
+
+// Whether an answer has no body whatever its headers say.
+private def httpIsBare(method: String, status: Int): Boolean = method == "HEAD" || status == 101 || status == 204 || status == 304
+
+// Send a request, with `body` or what `write` writes.
+private def httpWriteRequest(c: #Connection, state: Array<Int>, method: String, url: #HttpUrl, headers: Map<String, String>, body: String, write: ((#BodyWriter) => Unit)?): Unit = {
   val parts: Array<String> = Array#empty()
   parts.push("#{method} #{url.target} HTTP/1.1\r\n")
   if(!httpHas(headers, "host")) {
@@ -210,13 +230,24 @@ private def httpExchange(c: #Connection, state: Array<Int>, method: String, url:
     given = Set#add(given, toLowerCase(name))
     parts.push(httpHeader(name, value))
   }
-  if(!Set#contains(given, "content-length") && (body != "" || method == "POST" || method == "PUT")) {
+  val counted = Set#contains(given, "content-length")
+  if(write != null) {
+    if(!counted) parts.push("Transfer-Encoding: chunked\r\n")
+  } else if(!counted && (body != "" || method == "POST" || method == "PUT")) {
     parts.push("Content-Length: #{String#byteLength(body)}\r\n")
   }
   if(state[0] == 0 && !Set#contains(given, "connection")) { parts.push("Connection: close\r\n") }
   parts.push("\r\n")
   parts.push(body)
   c.write(join(parts.toList(), ""))
+  if(write != null) {
+    write(#BodyWriter((text) => c.write(if(counted) text else httpHex(String#byteLength(text)) + "\r\n" + text + "\r\n")))
+    if(!counted) c.write("0\r\n\r\n")
+  }
+}
+
+// The status and the headers of an answer, which `httpWriteRequest` asked for.
+private def httpReadAnswer(c: #Connection, state: Array<Int>, method: String): #Response = {
   mutable status = 100
   mutable answer: Map<String, String> = %[]
   // 1xx only announces the answer, but for 101, behind which there is no more HTTP.
@@ -231,12 +262,98 @@ private def httpExchange(c: #Connection, state: Array<Int>, method: String, url:
     if(status < 100 || status > 999) __fail("the answer is not HTTP")
     answer = httpReadHeaders(c)
   }
-  val empty = method == "HEAD" || status == 101 || status == 204 || status == 304
-  val ends = empty || Map#containsKey(answer, "transfer-encoding") || Map#containsKey(answer, "content-length")
+  val ends = httpIsBare(method, status) || Map#containsKey(answer, "transfer-encoding") || Map#containsKey(answer, "content-length")
   // With both, another program on the way may have seen another end.
   val both = Map#containsKey(answer, "transfer-encoding") && Map#containsKey(answer, "content-length")
   if(!ends || both || status == 101 || httpCloses(answer)) { state[0] = 0 }
-  #Response(status, answer, if(empty) "" else httpReadBody(c, answer, true, 2147483647), null)
+  #Response(status, answer, "", null)
+}
+
+// The body of `answer`, to be read piece by piece. `over[0]` becomes 1 at its end.
+private def httpBodyReader(c: #Connection, method: String, answer: #Response, over: Array<Int>): #BodyReader = {
+  val headers = answer.headers
+  val chunked = Map#containsKey(headers, "transfer-encoding")
+  if(chunked && toLowerCase(headers["transfer-encoding"]) != "chunked") __fail("the message has an unknown encoding")
+  val counted = !chunked && Map#containsKey(headers, "content-length")
+  // How much is left of the body, or of this part of it.
+  val left = Array#new(1, if(counted) httpLong(headers["content-length"], 10) else 0L)
+  if(httpIsBare(method, answer.status) || counted && left[0] == 0L) over[0] = 1
+  val nextPart = () => {
+    val (size, _) = httpSplit(httpLine(c), ";")
+    left[0] = httpLong(trim(size), 16)
+    if(left[0] == 0L) {
+      httpReadHeaders(c)
+      over[0] = 1
+    }
+  }
+  #BodyReader(() => {
+    if(over[0] == 0 && chunked && left[0] == 0L) nextPart()
+    if(over[0] == 1) ""
+    else if(!chunked && !counted) {
+      val text = c.readSome()
+      if(text == "") over[0] = 1
+      text
+    } else {
+      val text = c.readSomeUpTo(if(left[0] > 65536L) 65536 else int(left[0]))
+      if(text == "") __fail("the message ends early")
+      left[0] = left[0] - long(String#byteLength(text))
+      if(left[0] == 0L) {
+        if(chunked) {
+          if(httpLine(c) != "") __fail("the message has a part of a wrong length")
+        } else over[0] = 1
+      }
+      text
+    }
+  }, Array#empty())
+}
+
+extension (this: BodyReader) {
+  // Wait until more of the body arrives and return it, "" at the end. It may stop in the
+  // middle of a character.
+  def readSome(): String = if(this.held.size() > 0) this.held.pop() else {
+    val next = this.next
+    next()
+  }
+
+  // The next line without its end, or `null` behind the last one.
+  def readLine(): String? = {
+    val parts: Array<String> = Array#empty()
+    while(true) {
+      val text = this.readSome()
+      if(text == "") return if(parts.isEmpty()) null else join(parts.toList(), "")
+      val at = String#byteIndexOf(text, "\n")
+      if(at >= 0) {
+        if(at + 1 < String#byteLength(text)) this.held.push(httpSlice(text, at + 1, String#byteLength(text)))
+        parts.push(httpSlice(text, 0, at))
+        val line = join(parts.toList(), "")
+        return if(endsWith(line, "\r")) httpSlice(line, 0, String#byteLength(line) - 1) else line
+      }
+      parts.push(text)
+    }
+    null
+  }
+
+  // All that is left.
+  def readAll(): String = {
+    val parts: Array<String> = Array#empty()
+    mutable text = this.readSome()
+    while(text != "") {
+      parts.push(text)
+      text = this.readSome()
+    }
+    join(parts.toList(), "")
+  }
+}
+
+// Send a request and have `use` read the answer.
+private def httpExchangeStream(c: #Connection, state: Array<Int>, method: String, url: #HttpUrl, headers: Map<String, String>, body: String, write: ((#BodyWriter) => Unit)?, use: (#Response, #BodyReader) => 'a): 'a = {
+  httpWriteRequest(c, state, method, url, headers, body, write)
+  val answer = httpReadAnswer(c, state, method)
+  val over = Array#new(1, 0)
+  val result = use(answer, httpBodyReader(c, method, answer, over))
+  // What nobody has read would be taken for the next answer.
+  if(over[0] == 0) state[0] = 0
+  result
 }
 
 private def httpHas(headers: Map<String, String>, name: String): Boolean = {
@@ -276,6 +393,23 @@ def request(method: String, url: String, headers: Map<String, String> = %[], bod
   c.close()
   answer match {
     case Ok(response) => response
+    case Err(message) => __fail("#{method} #{url}: #{message}")
+  }
+}
+
+// Send a request and have `use` read the answer while it arrives: its first argument has
+// the status and the headers, but an empty `body`, the second gives the body piece by
+// piece. The connection is closed when `use` is done, whether it has read all or not. `write`
+// writes the body of the request in the same way.
+def requestStream(method: String, url: String, use: (#Response, #BodyReader) => 'a, headers: Map<String, String> = %[], body: String = "", timeout: Int = 30000, write: ((#BodyWriter) => Unit)? = null): 'a = {
+  if(!httpIsToken(method)) __fail("`#{method}` is not a method")
+  val target = httpUrl(url)
+  val c = httpConnect(target, timeout)
+  c.timeout(timeout)
+  val result = attempt(() => httpExchangeStream(c, Array#new(2, 0), method, target, headers, body, write, use))
+  c.close()
+  result match {
+    case Ok(value) => value
     case Err(message) => __fail("#{method} #{url}: #{message}")
   }
 }
@@ -362,6 +496,58 @@ private def httpGet(url: String, headers: Map<String, String>, send: (String, Ma
     answer = send(at, sent)
   }
   answer
+}
+
+// The same for an answer that `use` reads while it arrives.
+def getStream(url: String, use: (#Response, #BodyReader) => 'a, headers: Map<String, String> = %[], timeout: Int = 30000): 'a =
+  httpGetStream(url, use, headers, (at, given, sent) => requestStream("GET", at, given, sent, timeout = timeout))
+
+private def httpGetStream(url: String, use: (#Response, #BodyReader) => 'a, headers: Map<String, String>, send: (String, (#Response, #BodyReader) => Result<'a, String>, Map<String, String>) => Result<'a, String>): 'a = {
+  mutable at = url
+  mutable left = 10
+  mutable sent = headers
+  while(true) {
+    val follow = left > 0
+    val result = send(at, (answer, body) =>
+      if(follow && httpRedirects(answer)) Err(answer.headers["location"]) else Ok(use(answer, body)), sent)
+    result match {
+      case Ok(value) => return value
+      case Err(location) => {
+        val next = httpFollow(at, location)
+        if(!httpSameServer(at, next)) sent = httpPublic(sent)
+        at = next
+        left -= 1
+      }
+    }
+  }
+  __fail("unreachable")
+}
+
+// GET `url` into the file `path`, whatever its size, and return the answer without its
+// body. Nothing is written unless the status says that all is well, and nothing half is left
+// behind.
+def download(url: String, path: String, headers: Map<String, String> = %[], timeout: Int = 30000): #Response = {
+  val part = path + ".part"
+  val result = attempt(() => getStream(url, (answer, body) => {
+    if(answer.isOk()) {
+      withFile(createFile(part), (file) => {
+        mutable text = body.readSome()
+        while(text != "") {
+          file.write(text)
+          text = body.readSome()
+        }
+      })
+      rename(part, path)
+    }
+    answer
+  }, headers, timeout))
+  result match {
+    case Ok(answer) => answer
+    case Err(message) => {
+      if(FileOutput#exists(part)) FileOutput#delete(part)
+      __fail(message)
+    }
+  }
 }
 
 private def httpRedirects(r: #Response): Boolean =
@@ -519,7 +705,15 @@ private def httpCookies(s: #Session, url: #HttpUrl): String = {
 private def httpRepeats(method: String): Boolean =
   method == "GET" || method == "HEAD" || method == "PUT" || method == "DELETE" || method == "OPTIONS"
 
-private def httpSend(s: #Session, method: String, url: String, given: Map<String, String>, body: String, timeout: Int): #Response = {
+private def httpSend(s: #Session, method: String, url: String, given: Map<String, String>, body: String, timeout: Int): #Response =
+  httpSendBy(s, method, url, given, timeout, (c, state, target, headers) => {
+    val answer = httpAsk(c, state, method, target, headers, body)
+    httpKeep(s, target, answer.headers)
+    answer
+  })
+
+// Have `exchange` send a request and read the answer over a connection of the session.
+private def httpSendBy(s: #Session, method: String, url: String, given: Map<String, String>, timeout: Int, exchange: (#Connection, Array<Int>, #HttpUrl, Map<String, String>) => 'a): 'a = {
   if(!httpIsToken(method)) __fail("`#{method}` is not a method")
   val target = httpUrl(url)
   val cookies = if(httpHas(given, "cookie")) "" else httpCookies(s, target)
@@ -533,9 +727,8 @@ private def httpSend(s: #Session, method: String, url: String, given: Map<String
     }
     val state = Array#fromList([1, 0])
     c.timeout(timeout)
-    attempt(() => httpAsk(c, state, method, target, headers, body)) match {
+    attempt(() => exchange(c, state, target, headers)) match {
       case Ok(answer) => {
-        httpKeep(s, target, answer.headers)
         if(state[0] == 1) {
           s.servers.push(server)
           s.open.push(c)
@@ -563,6 +756,16 @@ extension (this: Session) {
 
   def post(url: String, body: String, contentType: String = "application/json"): #Response =
     httpSend(this, "POST", url, %["Content-Type": contentType], body, 30000)
+
+  def requestStream(method: String, url: String, use: (#Response, #BodyReader) => 'a, headers: Map<String, String> = %[], body: String = "", timeout: Int = 30000, write: ((#BodyWriter) => Unit)? = null): 'a =
+    httpSendBy(this, method, url, headers, timeout, (c, state, target, sent) =>
+      httpExchangeStream(c, state, method, target, sent, body, write, (answer, reader) => {
+        httpKeep(this, target, answer.headers)
+        use(answer, reader)
+    }))
+
+  def getStream(url: String, use: (#Response, #BodyReader) => 'a, headers: Map<String, String> = %[], timeout: Int = 30000): 'a =
+    httpGetStream(url, use, headers, (at, given, sent) => this.requestStream("GET", at, given, sent, timeout = timeout))
 
   // The cookies that a request for `url` would take along.
   def cookies(url: String): List<(String, String)> =

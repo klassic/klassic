@@ -629,7 +629,11 @@ extension (this: Connection) {
 
   // Wait until something arrives and return what is there, "" at the end. It
   // may stop in the middle of a character.
-  def readSome(): String = if(netFill(this)) netTake(this, this.state[1] - this.state[0]) else ""
+  def readSome(): String = this.readSomeUpTo(2147483647)
+
+  // The same, but no more than `most` bytes.
+  def readSomeUpTo(most: Int): String =
+    if(netFill(this)) netTake(this, if(most < this.held()) most else this.held()) else ""
 
   // Whether something can be read, be it the end, within `millis`.
   def ready(millis: Int): Boolean = netReady(this, if(millis < 0) 0 else millis)

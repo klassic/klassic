@@ -14,4 +14,20 @@ true
 abc01234567890123456789 12345 500 1
 true
 Some(5)
+200 0 abc01234567890123456789 0 1
+(first, second, , last, null)
+first
+0
+hello moved
+404
+true
+true
+201 one two three
+abc
+(Some(5), null)
+200
+abc01234567890123456789
+404
+true
+[a]
 end

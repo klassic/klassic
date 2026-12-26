@@ -60,6 +60,35 @@ addresses they are for, as a browser does. `s.cookies(url)` lists them,
 `s.keepCookie(url, "language=en; Path=/")` adds one, `s.forgetCookies()` drops all.
 A request with a `Cookie` header of its own is sent with that one.
 
+### Large files, and answers without an end
+
+`download(url, path)` puts what a server sends into a file, whatever its size, and returns
+the answer without its body. If the status is not that of a success or something fails on the
+way, the file stays as it was.
+
+`getStream` lets a function read an answer while it arrives:
+
+```klassic,norun
+import std.http
+
+val lines = getStream("https://example.com/large.csv", (answer, body) => {
+  mutable count = 0
+  while(body.readLine() != null) count += 1
+  count
+})
+println(lines)
+```
+
+- `answer` has the status and the headers. `body.readLine()` is the next line, or `null` at
+  the end; `body.readSome()` waits until something arrives and returns it, `""` at the end;
+  `body.readAll()` returns the rest.
+- `getStream` returns what the function does. The connection is closed then, so a function
+  need not read all.
+- `requestStream(method, url, use, headers, body)` does the same for any request. With
+  `write = (out) => ...` it sends a long body piece by piece, as
+  [`respondStream`](#answers-in-pieces) does for a server.
+- Sessions have both, too. These answers come as they are, not compressed.
+
 ### Compressed answers
 
 Every request says that the answer may be compressed with gzip, and `body` holds it
