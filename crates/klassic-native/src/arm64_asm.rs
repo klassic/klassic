@@ -1940,6 +1940,9 @@ impl Machine for Assembler {
         self.ldr_imm(Reg::X16, Reg::X16, 0);
         Machine::branch(self, label, BranchKind::CompareZero(Reg::X16));
     }
+    fn publish_stores(&mut self) {
+        self.word(0xd503_3abf); // dmb ishst
+    }
     fn jump_placeholder(&mut self) -> usize {
         let at = self.code.len();
         self.flow.note(at, Event::Gap);

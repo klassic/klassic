@@ -659,6 +659,27 @@ impl<M: Machine> Emitter<M> {
         Some(slot)
     }
 
+    /// `name = value` for a `Double` declared in the loop that has a register:
+    /// its slot, or None, having done nothing, for anything else.
+    pub(super) fn declare_double(
+        &mut self,
+        name: &str,
+        value: &Expr,
+    ) -> Result<Option<u32>, Diagnostic> {
+        let Some(Home::Double(home)) = self
+            .computing
+            .as_ref()
+            .and_then(|computing| computing.inner.get(name).copied())
+        else {
+            return Ok(None);
+        };
+        if !self.is_double(value) {
+            return Ok(None);
+        }
+        self.double_into(value, home)?;
+        Ok(self.slot_in_register(name, ValueType::Double))
+    }
+
     /// The slots of a loop that counts: the counter's and its end's.
     pub(super) fn counter_slots(&mut self, counter: &str) -> (u32, u32) {
         let mut slot = |name: &str| {
@@ -726,6 +747,16 @@ impl<M: Machine> Emitter<M> {
     /// `register` = the value of `expr`, a number that counts as a `Double`.
     /// The register changes last, so `expr` may read what is in it.
     pub(super) fn double_into(&mut self, expr: &Expr, register: u32) -> Result<(), Diagnostic> {
+        if let Expr::Identifier { name, .. } = expr
+            && let Some((slot, _)) = self.lookup(name)
+            && let Some(Home::Double(home)) = self.homes.get(&slot).copied()
+        {
+            // Not by way of x0, which takes several cycles.
+            if home != register {
+                self.asm.fmov_d(register, home);
+            }
+            return Ok(());
+        }
         match expr {
             Expr::Binary { lhs, op, rhs, .. }
                 if matches!(

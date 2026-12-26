@@ -93,6 +93,12 @@ application on macOS.
   time.
 - `push` and `pop` of arrays take a third of the time, and with them `gunzip`
   less than half.
+- `map` and `filter` of `std.list` make each element of the result once instead
+  of twice, and take about a third less time.
+- Loops that pass `Double`s from one variable to another take up to 45% less
+  time.
+- Making records and enum values that hold numbers, and reading the numbers,
+  takes a third less time.
 - Reading a long string by places, as `text[i]` and `substring` in a loop do,
   no longer starts from its beginning each time: 300,000 reads from 2 MB of text
   take 0.02 seconds instead of 46.
