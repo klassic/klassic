@@ -5644,7 +5644,7 @@ fn a_large_stack_overflows_as_a_small_one() {
     let source_path = base.join("deep.kl");
     let program = base.join("deep");
     fs::write(&source_path, source).expect("source should be writable");
-    for flags in [&[][..], &["--gc-verify"]] {
+    for flags in [&[][..], &["--gc-verify"], &["--gc=legacy"]] {
         let build = Command::new(klassic_bin())
             .args(flags)
             .arg("build")

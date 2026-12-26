@@ -1024,8 +1024,8 @@ pub fn emit_gc_store_pointer<E: PortableAsm>(
 ///
 /// The protocol is the whole point of sharing it: a root is the *address* of
 /// a slot, so the collector can rewrite what the slot holds when it moves an
-/// object; the table has a fixed length and overflowing it is fatal rather
-/// than silent. Written once here, the two backends cannot drift on either.
+/// object; the table has a fixed length and using it up counts as using up
+/// the stack. Written once here, the two backends cannot drift on either.
 ///
 /// Called with the slot's address in the first argument register. Preserves
 /// every register the caller can see.
@@ -1034,8 +1034,7 @@ pub fn emit_gc_shadow_push_runtime<E: PortableAsm>(
     entry: E::TextLabel,
     shadow_stack: E::DataLabel,
     shadow_stack_top: E::DataLabel,
-    overflow_text: E::DataLabel,
-    overflow_text_len: usize,
+    stack_overflow: E::TextLabel,
 ) {
     use crate::gc_layout::GC_SHADOW_STACK_LEN;
     out.bind_text_label(entry);
@@ -1048,8 +1047,13 @@ pub fn emit_gc_shadow_push_runtime<E: PortableAsm>(
     out.mov_imm64(Reg::V1, GC_SHADOW_STACK_LEN as u64);
     out.cmp_reg_reg(Reg::V3, Reg::V1);
     out.jcc_label(Condition::Below, ok);
-    out.plat_write_data(2, overflow_text, overflow_text_len);
-    out.plat_exit(1);
+    // The stack is larger than the table lasts. Leave as from a function that
+    // finds no room at its beginning: with a frame record on top.
+    out.pop_reg(Reg::V3);
+    out.pop_reg(Reg::V2);
+    out.pop_reg(Reg::V1);
+    out.push_reg(Reg::V5);
+    out.jmp_label(stack_overflow);
     out.bind_text_label(ok);
     out.mov_data_addr(Reg::V1, shadow_stack);
     out.load_ptr(Reg::V1, Reg::V1, 0);

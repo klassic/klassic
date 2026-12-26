@@ -1841,6 +1841,9 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.generator.stack_overflow_receiver = Some((receiver, report));
         report
     }
+    fn stack_overflow_label(&mut self) -> Label {
+        self.generator.stack_overflow_abort
+    }
     fn check_stack(&mut self) {
         let abort = self.generator.stack_overflow_abort;
         if WINDOWS {

@@ -26,6 +26,8 @@ pub(crate) struct MutatorEntries<T: Copy> {
     pub load_barrier_slow: T,
     pub shadow_push: T,
     pub shadow_pop: T,
+    /// Where a program goes that has used up its stack.
+    pub stack_overflow: T,
 }
 
 macro_rules! cells {
@@ -523,15 +525,12 @@ impl<T: Copy, D: Copy> LegacyGc<T, D> {
         );
         pa::emit_gc_grow_budget(out, grow_budget, c.committed_count, c.budget_regions);
 
-        let overflow = b"klassic gc: shadow stack overflow\n";
-        let overflow_text = out.const_bytes(overflow);
         pa::emit_gc_shadow_push_runtime(
             out,
             e.shadow_push,
             c.shadow_stack,
             c.shadow_stack_top,
-            overflow_text,
-            overflow.len(),
+            e.stack_overflow,
         );
         let underflow = b"klassic gc: shadow stack underflow\n";
         let underflow_text = out.const_bytes(underflow);

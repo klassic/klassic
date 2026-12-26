@@ -15728,6 +15728,7 @@ impl<M: Machine> Emitter<M> {
             load_barrier_slow: self.load_barrier_label(),
             shadow_push: self.shadow_push_routine_label(),
             shadow_pop: self.shadow_pop_routine_label(),
+            stack_overflow: self.asm.stack_overflow_label(),
         };
         if !M::HAS_COLOR_REGISTERS {
             for entry in [

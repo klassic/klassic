@@ -488,6 +488,7 @@ fn gc_windows_gc_clock_uses_native_shim() {
         load_barrier_slow: g.asm.create_text_label(),
         shadow_push: g.asm.create_text_label(),
         shadow_pop: g.asm.create_text_label(),
+        stack_overflow: g.asm.create_text_label(),
     };
     let gc = crate::legacy_gc::LegacyGc::new(entries, g.gc_options, |words| {
         g.asm.data_label_with_i64s(&vec![0; words])

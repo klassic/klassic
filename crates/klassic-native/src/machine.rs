@@ -957,6 +957,8 @@ pub(crate) trait Machine: Sized {
     /// At a function's entry: abort when the stack is nearly used up. A
     /// machine without a known stack limit does nothing.
     fn check_stack(&mut self) {}
+    /// Where a program goes that has used up its stack.
+    fn stack_overflow_label(&mut self) -> Label;
     /// Go to `label` once the message about the stack is written, with the
     /// stack and the frame register as they were at the check.
     fn set_overflow_trace(&mut self, label: Label);

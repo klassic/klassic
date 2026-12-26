@@ -169,18 +169,6 @@ impl Assembler {
         self.add_sp_imm(16);
     }
 
-    /// Where a program goes that has used up its stack.
-    pub(super) fn stack_overflow_label(&mut self) -> Label {
-        match self.stack_overflow {
-            Some(label) => label,
-            None => {
-                let label = self.new_label();
-                self.stack_overflow = Some(label);
-                label
-            }
-        }
-    }
-
     fn emit_stack_overflow_abort(&mut self) {
         if self.stack_overflow.is_some() || self.overflow_receiver.is_some() {
             if let Some(entry) = self.stack_overflow {
@@ -2352,6 +2340,16 @@ impl Machine for Assembler {
         let report = self.new_label();
         self.overflow_receiver = Some((receiver, report));
         report
+    }
+    fn stack_overflow_label(&mut self) -> Label {
+        match self.stack_overflow {
+            Some(label) => label,
+            None => {
+                let label = self.new_label();
+                self.stack_overflow = Some(label);
+                label
+            }
+        }
     }
     fn check_stack(&mut self) {
         let overflow = self.stack_overflow_label();
