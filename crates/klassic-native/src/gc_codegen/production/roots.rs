@@ -7,9 +7,9 @@
 //! while a mark cycle is taking its root snapshot) and the scope entry and
 //! exit. The collector recognises a reference by the heap range.
 use super::{
-    HANDLE_CELL, HeapGeometry, Labels, ROOT_RESERVE, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS,
-    RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED, RT_PHASE_OPEN,
-    RT_ROOT_CELL, RT_ROOT_SCAN, RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED, d,
+    HANDLE_CELL, HeapGeometry, Labels, ROOT_CELLS, ROOT_RESERVE, RT_CELL_LIMIT, RT_CELL_TOP,
+    RT_CELLS, RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED,
+    RT_PHASE_OPEN, RT_ROOT_CELL, RT_ROOT_SCAN, RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED, d,
     enums::heap_offset,
     load_runtime, root_step,
     threads::{TH_CELLS, TH_LIMIT, TH_ROOT_WMARK, TH_SELF, TH_TOP},
@@ -171,6 +171,24 @@ pub(super) fn emit_roots<E: PortableAsm>(
         } else {
             a.jcc_label(C::NotEqual, l.fail);
         }
+    }
+    // The main thread's stack can be larger than its cells last: 8 MiB of
+    // references.
+    if let Some(overflow) = l.stack_overflow {
+        a.load_mutator_word(R::V1, R::V3, d(RT_CELL_TOP), TH_TOP);
+        a.add_reg_imm32(R::V1, d(size_of::<RootCell>()));
+        a.load_mutator_word(R::V2, R::V3, d(RT_CELLS), TH_CELLS);
+        a.add_reg_imm32(R::V2, (ROOT_CELLS * size_of::<RootCell>() as u64) as i32);
+        a.cmp_reg_reg(R::V1, R::V2);
+        let last = a.create_text_label();
+        a.jcc_label(C::Below, last);
+        // With a frame record on top, as from a function that finds no room at
+        // its beginning. The calls are not listed: this is none of the places
+        // that the list knows.
+        pop_all(a, &saved);
+        a.push_reg(R::V5);
+        a.jmp_label(overflow);
+        a.bind_text_label(last);
     }
     super::threads::ADOPT_SLOT.store(a, R::V0);
     let others = [R::V6, R::V7, R::V8, R::V9, R::V10, R::V11];

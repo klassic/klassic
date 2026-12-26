@@ -26,7 +26,9 @@ pub(super) fn prepare(
     options: &GcOptions,
 ) -> Collector<Assembler> {
     let mutators = can_spawn.then(|| Mutators::new(asm));
+    let stack_overflow = asm.stack_overflow_label();
     let host = production::Host {
+        stack_overflow,
         alloc: entries.alloc,
         field_store: entries.field_store,
         mutators: mutators.map(|threads| threads.hooks),

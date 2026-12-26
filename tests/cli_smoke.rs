@@ -5617,6 +5617,62 @@ def failing(): Unit = {
     let _ = fs::remove_file(&path);
 }
 
+/// A stack of more than 8 MB lasts longer than the cells that the collector has
+/// for the references of the main thread.
+#[cfg(unix)]
+#[test]
+fn a_large_stack_overflows_as_a_small_one() {
+    let names = ["a", "b", "c", "d", "e", "g", "h", "i"];
+    let texts: String = names
+        .iter()
+        .map(|name| format!("  val {name} = \"{name}#{{n}}\"\n"))
+        .collect();
+    let sum: String = names
+        .iter()
+        .map(|name| format!(" + {name}.length()"))
+        .collect();
+    let source = format!(
+        "import std.result\n\
+         def f(n: Int): Int = {{\n{texts}  val rest = f(n + 1)\n  rest{sum}\n}}\n\
+         def tried(): String = attempt(() => f(0)) match {{ case Ok(_) => \"ended\" case Err(message) => message }}\n\
+         println(tried())\nprintln(tried())\nf(0)\n"
+    );
+    let base = std::env::temp_dir().join(format!("klassic-large-stack-{}", std::process::id()));
+    fs::create_dir_all(&base).expect("temporary directory");
+    let source_path = base.join("deep.kl");
+    let program = base.join("deep");
+    fs::write(&source_path, source).expect("source should be writable");
+    for flags in [&[][..], &["--gc-verify"]] {
+        let build = Command::new(klassic_bin())
+            .args(flags)
+            .arg("build")
+            .arg(&source_path)
+            .arg("-o")
+            .arg(&program)
+            .output()
+            .expect("klassic build should run");
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new("sh")
+            .args(["-c", "ulimit -s 32768 && exec \"$0\""])
+            .arg(&program)
+            .output()
+            .expect("program should run");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "stack overflow\nstack overflow\n",
+            "{flags:?}\n{stderr}"
+        );
+        assert!(stderr.starts_with("klassic: stack overflow\n"), "{stderr}");
+        assert_eq!(run.status.code(), Some(1), "{stderr}");
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
 /// Recursion without an end stops with a message, on the main thread and on
 /// one the program started.
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]

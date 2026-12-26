@@ -67,9 +67,7 @@ fn widgets_answer_the_same_on_every_system() {
     let settings =
         std::env::temp_dir().join(format!("klassic-gui-settings-{}", std::process::id()));
     fs::create_dir_all(&settings).expect("temporary directory");
-    // All of them are run, since some systems are hard to get at.
-    let mut failures = Vec::new();
-    for program in [
+    let programs = [
         "widgets",
         "forms",
         "fields",
@@ -83,26 +81,61 @@ fn widgets_answer_the_same_on_every_system() {
         "charts",
         "random",
         "random_windows",
-    ] {
+    ];
+    let runs: Vec<(&str, &[&str], PathBuf)> = programs
+        .iter()
+        .flat_map(|program| {
+            [&[][..], &["--gc-stress", "--gc-verify"]].map(|flags: &[&str]| {
+                let name = format!("{program}-{}.exe", flags.len());
+                (*program, flags, settings.join(name))
+            })
+        })
+        .collect();
+    // Built at once, but run one after the other: only one window has the
+    // keyboard.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(2, |count| count.get());
+    std::thread::scope(|threads| {
+        for _ in 0..workers {
+            threads.spawn(|| {
+                while let Some((program, flags, executable)) =
+                    runs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+                        .args(*flags)
+                        .arg("build")
+                        .arg(repository(&format!("tests/gui/{program}.kl")))
+                        .arg("-o")
+                        .arg(executable)
+                        .output()
+                        .expect("klassic should run");
+                    assert!(
+                        output.status.success(),
+                        "{program} {flags:?}\n{}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                }
+            });
+        }
+    });
+    // All of them are run, since some systems are hard to get at.
+    let mut failures = Vec::new();
+    for (program, flags, executable) in &runs {
         let expected = fs::read_to_string(repository(&format!("tests/gui/{program}.out")))
             .expect("fixture should have an expected output")
             .replace("\r\n", "\n");
-        for flags in [&[][..], &["--gc-stress", "--gc-verify"]] {
-            let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
-                .args(flags)
-                .arg(repository(&format!("tests/gui/{program}.kl")))
-                .env("XDG_CONFIG_HOME", &settings)
-                .env("APPDATA", &settings)
-                .output()
-                .expect("klassic should run");
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let printed = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
-            if printed != expected || !output.status.success() {
-                failures.push(format!(
-                    "{program} {flags:?}: {}\n{printed}\n-- expected:\n{expected}\n-- errors:\n{stderr}",
-                    output.status
-                ));
-            }
+        let output = Command::new(executable)
+            .env("XDG_CONFIG_HOME", &settings)
+            .env("APPDATA", &settings)
+            .output()
+            .expect("the program should run");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let printed = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+        if printed != expected || !output.status.success() {
+            failures.push(format!(
+                "{program} {flags:?}: {}\n{printed}\n-- expected:\n{expected}\n-- errors:\n{stderr}",
+                output.status
+            ));
         }
     }
     let _ = fs::remove_dir_all(&settings);

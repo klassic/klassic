@@ -349,6 +349,9 @@ extern "libgdk-3.so.0" def gdkWindowGetOrigin(window: Long, x: Long, y: Long): I
 extern "libgdk-3.so.0" def gdkWindowSetCursor(window: Long, cursor: Long): Unit = "gdk_window_set_cursor"
 extern "libgdk-3.so.0" def gdkCursorNewFromName(display: Long, name: String): Long = "gdk_cursor_new_from_name"
 extern "libgdk-3.so.0" def gdkDisplayGetDefault(): Long = "gdk_display_get_default"
+extern "libgdk-3.so.0" def gdkScreenGetRootWindow(screen: Long): Long = "gdk_screen_get_root_window"
+extern "libgdk-3.so.0" def gdkAtomIntern(name: String, known: Int): Long = "gdk_atom_intern"
+extern "libgdk-3.so.0" def gdkPropertyGet(window: Long, name: Long, kind: Long, offset: Long, length: Long, remove: Int, found: Long, bits: Long, bytes: Long, data: Long): Int = "gdk_property_get"
 extern "libgdk-3.so.0" def gdkKeyvalName(key: Int): String = "gdk_keyval_name"
 extern "libgdk-3.so.0" def gdkKeyvalToUnicode(key: Int): Int = "gdk_keyval_to_unicode"
 extern "libgdk-3.so.0" def gdkKeyvalToUpper(key: Int): Int = "gdk_keyval_to_upper"
@@ -2419,6 +2422,10 @@ private def backendForget(id: Int): Unit = {
     if(guiLongs[id][hMain] != 0L) gtkWidgetDestroy(guiLongs[id][hMain]) else gtkWidgetDestroy(handle)
   } else if(kind == guiMenuItemKind || kind == guiMenuLineKind || kind == guiWindowKind) {
     gtkWidgetDestroy(handle)
+    val owner = guiInts[id][pValue]
+    if(kind == guiWindowKind && owner >= 0 && guiAlive(owner) && guiInts[owner][pFlag] == 1) {
+      guiTakeKeyboard(owner)
+    }
   } else if(handle != 0L) {
     gtkWidgetDestroy(if(kind == guiScrollKind) handle else guiLongs[id][hFrame])
     if(kind == guiTreeKind) {
@@ -2571,6 +2578,15 @@ private def guiForgetTray(id: Int): Unit = {
   gObjectUnref(guiHandle(id))
 }
 
+// Without a program that manages windows, as on a machine that shows only one,
+// nobody gives the keyboard to a window. GTK does it for one that is asked for
+// again when it is there.
+private def guiTakeKeyboard(id: Int): Unit = {
+  val name = gdkAtomIntern("_NET_SUPPORTING_WM_CHECK", 0)
+  if(gdkPropertyGet(gdkScreenGetRootWindow(gdkScreenGetDefault()), name, 0L, 0L, 4L, 0, guiScratch, guiScratch + 8L, guiScratch + 16L, guiScratch + 24L) != 0) gFree(__peekWord(guiScratch + 24L))
+  else gtkWindowPresent(guiHandle(id))
+}
+
 private def backendShow(id: Int): Unit = {
   if(guiInts[id][pStyle] == 1) {
     // Below the widget it belongs to.
@@ -2586,6 +2602,7 @@ private def backendShow(id: Int): Unit = {
     }
   }
   gtkWindowPresent(guiHandle(id))
+  guiTakeKeyboard(id)
   if(guiInts[id][pStyle] == 1) {
     // Every press and key comes to it until it closes: GDK_SEAT_CAPABILITY_ALL.
     gtkGrabAdd(guiHandle(id))

@@ -46,6 +46,10 @@ More for `std.gui`:
   function as many. It was 500, which a window with 200 widgets reached.
 - On arm64, a function that read more than 250 variables of the program could
   crash it.
+- Where the system allows a stack of more than 8 MB, a recursion without end over
+  functions with many texts, lists or records ended the program with "runtime
+  invariant violated". It is a "stack overflow" as elsewhere, which `attempt`
+  receives.
 
 ## Speed and size
 

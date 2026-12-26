@@ -13,7 +13,7 @@
       "functions": {}
     },
     "crates/klassic-native/src/arm64_asm.rs": {
-      "sha256": "228ea4955eca884d802b1de37e0aa72833157c3f15455d7dc8b63a3b4b02fc9a",
+      "sha256": "b97f5e366f40472c7379b161a7b53666e9c0dd2262ba65392de199cb8e237f9e",
       "site_count": 299,
       "functions": {
         "<module>": {
@@ -38,965 +38,965 @@
         },
         "emit_stack_overflow_abort": {
           "call": [
-            178,
-            183
+            190,
+            195
           ]
         },
         "emit_gc_monotonic_ns": {
           "root": [
-            195,
-            243
-          ],
-          "raw-instruction": [
-            200,
-            203,
-            214,
-            226,
-            229,
-            240,
+            207,
             255
           ],
+          "raw-instruction": [
+            212,
+            215,
+            226,
+            238,
+            241,
+            252,
+            267
+          ],
           "blocking-boundary": [
-            213
+            225
           ],
           "call": [
-            213,
-            215,
-            221,
-            224,
+            225,
             227,
-            244
+            233,
+            236,
+            239,
+            256
           ],
           "load": [
-            217,
-            218,
-            250
+            229,
+            230,
+            262
           ]
         },
         "call_import": {
           "blocking-boundary": [
-            259
+            271
           ]
         },
         "library_frame": {
           "raw-instruction": [
-            272,
-            275
+            284,
+            287
           ]
         },
         "call_slot": {
           "raw-instruction": [
-            289,
-            291,
-            299
+            301,
+            303,
+            311
           ],
           "load": [
-            298
+            310
           ]
         },
         "branch": {
           "raw-instruction": [
-            343,
-            345,
-            348,
-            350,
-            351,
-            352,
-            353,
-            354
+            355,
+            357,
+            360,
+            362,
+            363,
+            364,
+            365,
+            366
           ]
         },
         "bridge_far_branches": {
           "call": [
-            388
+            400
           ]
         },
         "extend_branches": {
           "call": [
-            407
+            419
           ]
         },
         "movz": {
           "raw-instruction": [
-            465
+            477
           ]
         },
         "movk": {
           "raw-instruction": [
-            470
+            482
           ]
         },
         "mov_reg": {
           "raw-instruction": [
-            487
+            499
           ]
         },
         "add_reg": {
           "raw-instruction": [
-            491
+            503
           ]
         },
         "sub_reg": {
           "raw-instruction": [
-            495
+            507
           ]
         },
         "mul_reg": {
           "raw-instruction": [
-            500
+            512
           ]
         },
         "sdiv_reg": {
           "raw-instruction": [
-            504
+            516
           ]
         },
         "udiv_reg": {
           "raw-instruction": [
-            509
+            521
           ]
         },
         "msub_reg": {
           "raw-instruction": [
-            514
+            526
           ]
         },
         "adds_reg": {
           "raw-instruction": [
-            525
+            537
           ]
         },
         "subs_reg": {
           "raw-instruction": [
-            530
+            542
           ]
         },
         "smulh_reg": {
           "raw-instruction": [
-            535
+            547
           ]
         },
         "umulh_reg": {
           "raw-instruction": [
-            540
+            552
           ]
         },
         "sxtw_reg": {
           "raw-instruction": [
-            545
+            557
           ]
         },
         "cmp_reg_sign_of": {
           "raw-instruction": [
-            550
+            562
           ]
         },
         "cmp_reg": {
           "raw-instruction": [
-            555
+            567
           ]
         },
         "and_reg": {
           "raw-instruction": [
-            566
+            578
           ]
         },
         "orr_reg": {
           "raw-instruction": [
-            572
+            584
           ]
         },
         "eor_reg": {
           "raw-instruction": [
-            578
+            590
           ]
         },
         "tst_reg": {
           "raw-instruction": [
-            588
+            600
           ]
         },
         "cset": {
           "raw-instruction": [
-            593
+            605
           ]
         },
         "sub_sp_imm": {
           "raw-instruction": [
-            599
+            611
           ]
         },
         "add_sp_imm": {
           "raw-instruction": [
-            629,
-            632
+            641,
+            644
           ]
         },
         "add_reg_sp_imm": {
           "raw-instruction": [
-            639
+            651
           ]
         },
         "add_reg_imm": {
           "raw-instruction": [
-            650,
-            655
+            662,
+            667
           ]
         },
         "mov_fp_sp": {
           "raw-instruction": [
-            660
+            672
           ]
         },
         "mov_sp_reg": {
           "raw-instruction": [
-            665
+            677
           ]
         },
         "push": {
           "raw-instruction": [
-            671
+            683
           ]
         },
         "pop": {
           "raw-instruction": [
-            676
+            688
           ]
         },
         "store_local": {
           "store": [
-            683,
-            688
+            695,
+            700
           ]
         },
         "load_local": {
           "load": [
-            697,
-            701
+            709,
+            713
           ]
         },
         "ldur": {
           "raw-instruction": [
-            713
+            725
           ]
         },
         "stur": {
           "raw-instruction": [
-            721
+            733
           ]
         },
         "store_byte_pre_decrement": {
           "raw-instruction": [
-            726
+            738
           ]
         },
         "load_rodata_address": {
           "raw-instruction": [
-            734,
-            737
+            746,
+            749
           ]
         },
         "load_port_address": {
           "load": [
-            761,
-            762
+            773,
+            774
           ]
         },
         "load_data_address": {
           "raw-instruction": [
-            772,
-            775
+            784,
+            787
           ]
         },
         "svc_0x80": {
           "raw-instruction": [
-            786
+            798
           ]
         },
         "cmp_x0_zero": {
           "raw-instruction": [
-            791
+            803
           ]
         },
         "neg_x0": {
           "raw-instruction": [
-            796
+            808
           ]
         },
         "fmov_d_from_x": {
           "raw-instruction": [
-            804
+            816
           ]
         },
         "fmov_d": {
           "raw-instruction": [
-            810
+            822
           ]
         },
         "fmov_x_from_d": {
           "raw-instruction": [
-            816
+            828
           ]
         },
         "fadd_d": {
           "raw-instruction": [
-            820
+            832
           ]
         },
         "fsub_d": {
           "raw-instruction": [
-            824
+            836
           ]
         },
         "fmul_d": {
           "raw-instruction": [
-            828
+            840
           ]
         },
         "fdiv_d": {
           "raw-instruction": [
-            832
+            844
           ]
         },
         "fsqrt_d": {
           "raw-instruction": [
-            837
+            849
           ]
         },
         "fneg_d": {
           "raw-instruction": [
-            842
+            854
           ]
         },
         "fabs_d": {
           "raw-instruction": [
-            847
+            859
           ]
         },
         "scvtf_d_from_x": {
           "raw-instruction": [
-            852
+            864
           ]
         },
         "fcvtzs_x_from_d": {
           "raw-instruction": [
-            857
+            869
           ]
         },
         "frintm_d": {
           "raw-instruction": [
-            866
+            878
           ]
         },
         "frintp_d": {
           "raw-instruction": [
-            871
+            883
           ]
         },
         "frinta_d": {
           "raw-instruction": [
-            877
+            889
           ]
         },
         "frintz_d": {
           "raw-instruction": [
-            882
+            894
           ]
         },
         "fcvt_s_from_d": {
           "raw-instruction": [
-            887
+            899
           ]
         },
         "fcvt_d_from_s": {
           "raw-instruction": [
-            892
+            904
           ]
         },
         "fcmp_d": {
           "raw-instruction": [
-            897
+            909
           ]
         },
         "sub_reg_imm": {
           "raw-instruction": [
-            903
+            915
           ]
         },
         "cmp_imm": {
           "raw-instruction": [
-            909
+            921
           ]
         },
         "lsr_imm": {
           "raw-instruction": [
-            915
+            927
           ]
         },
         "asr_imm": {
           "raw-instruction": [
-            921
+            933
           ]
         },
         "lsl_imm": {
           "raw-instruction": [
-            929
+            941
           ]
         },
         "ldr_imm": {
           "load": [
-            937
+            949
           ],
           "raw-instruction": [
-            939
+            951
           ]
         },
         "ldr_imm32": {
           "raw-instruction": [
-            950
+            962
           ]
         },
         "str_imm": {
           "raw-instruction": [
-            956
+            968
           ]
         },
         "add_index": {
           "raw-instruction": [
-            963
+            975
           ]
         },
         "ldr_index": {
           "load": [
-            968
+            980
           ]
         },
         "str_index": {
           "store": [
-            973
+            985
           ]
         },
         "ldrb": {
           "raw-instruction": [
-            978
+            990
           ]
         },
         "ldrh_imm": {
           "raw-instruction": [
-            985
+            997
           ]
         },
         "ldr_reg_offset": {
           "raw-instruction": [
-            990
+            1002
           ]
         },
         "str_reg_offset": {
           "raw-instruction": [
-            995
+            1007
           ]
         },
         "ldrb_reg_offset": {
           "raw-instruction": [
-            1002
+            1014
           ]
         },
         "strb_reg_offset": {
           "raw-instruction": [
-            1007
+            1019
           ]
         },
         "ldrb_post_increment": {
           "raw-instruction": [
-            1012
+            1024
           ]
         },
         "strb_post_increment": {
           "raw-instruction": [
-            1017
+            1029
           ]
         },
         "ldr_post_increment": {
           "raw-instruction": [
-            1022
+            1034
           ]
         },
         "str_post_increment": {
           "raw-instruction": [
-            1027
+            1039
           ]
         },
         "push_frame_record": {
           "root": [
-            1031,
-            1916
+            1043,
+            1928
           ],
           "raw-instruction": [
-            1032
+            1044
           ]
         },
         "pop_frame_record": {
           "root": [
-            1036,
-            1917
+            1048,
+            1929
           ],
           "raw-instruction": [
-            1037
+            1049
           ]
         },
         "ret": {
           "raw-instruction": [
-            1043
+            1055
           ]
         },
         "emit_field_load_fast": {
           "load": [
-            1092,
-            1096,
-            1105
+            1104,
+            1108,
+            1117
           ],
           "raw-instruction": [
-            1095
+            1107
           ],
           "call": [
-            1098,
-            1104,
-            1113,
-            1117,
-            1124,
-            1126,
-            1129
+            1110,
+            1116,
+            1125,
+            1129,
+            1136,
+            1138,
+            1141
           ],
           "root": [
-            1112,
-            1114,
-            1128,
-            1130
+            1124,
+            1126,
+            1140,
+            1142
           ]
         },
         "emit_field_store_fast": {
           "load": [
-            1203,
-            1210,
-            1212,
-            1216,
-            1217,
-            1226,
-            1277,
-            1280
+            1215,
+            1222,
+            1224,
+            1228,
+            1229,
+            1238,
+            1289,
+            1292
           ],
           "call": [
-            1209,
-            1214,
-            1219,
-            1220,
-            1222,
-            1237,
-            1243,
-            1257,
-            1267,
-            1271,
-            1274,
-            1289,
-            1290,
-            1297,
-            1299,
-            1300,
-            1303
+            1221,
+            1226,
+            1231,
+            1232,
+            1234,
+            1249,
+            1255,
+            1269,
+            1279,
+            1283,
+            1286,
+            1301,
+            1302,
+            1309,
+            1311,
+            1312,
+            1315
           ],
           "root": [
-            1236,
-            1238
-          ],
-          "store": [
+            1248,
             1250
           ],
+          "store": [
+            1262
+          ],
           "raw-instruction": [
-            1288,
-            1296,
-            1298,
-            1302
+            1300,
+            1308,
+            1310,
+            1314
           ]
         },
         "jmp_label": {
           "call": [
-            1396
+            1408
           ]
         },
         "jcc_label": {
           "call": [
-            1413
+            1425
           ]
         },
         "call_label": {
           "root": [
-            1432,
-            1434
+            1444,
+            1446
           ],
           "call": [
-            1433
+            1445
           ]
         },
         "call_native_unary": {
           "root": [
-            1439,
-            1441
+            1451,
+            1453
           ],
           "raw-instruction": [
-            1440
+            1452
           ]
         },
         "call_native_binary": {
           "root": [
-            1447,
-            1449
+            1459,
+            1461
           ],
           "raw-instruction": [
-            1448
+            1460
           ]
         },
         "native_entry_begin": {
           "root": [
-            1453
+            1465
           ],
           "raw-instruction": [
-            1456,
-            1465,
-            1473
+            1468,
+            1477,
+            1485
           ]
         },
         "native_entry_end": {
           "raw-instruction": [
-            1478,
-            1480,
-            1489
+            1490,
+            1492,
+            1501
           ],
           "root": [
-            1498
+            1510
           ]
         },
         "mov_text_addr": {
           "call": [
-            1501
+            1513
           ]
         },
         "leave": {
           "raw-instruction": [
-            1507
+            1519
           ],
           "root": [
-            1508
+            1520
           ]
         },
         "push_reg": {
           "root": [
-            1513
+            1525
           ]
         },
         "pop_reg": {
           "root": [
-            1519
+            1531
           ]
         },
         "mov_data_addr": {
           "load": [
-            1535
+            1547
           ]
         },
         "load_ptr": {
           "load": [
-            1541,
-            1543,
-            1546
+            1553,
+            1555,
+            1558
           ]
         },
         "store_ptr": {
           "store": [
-            1552,
-            1554,
-            1557
+            1564,
+            1566,
+            1569
           ]
         },
         "store_byte": {
           "raw-instruction": [
-            1563
+            1575
           ]
         },
         "atomic_load_acquire": {
           "raw-instruction": [
-            1567
+            1579
           ]
         },
         "atomic_store_release": {
           "raw-instruction": [
-            1571
+            1583
           ]
         },
         "atomic_compare_exchange": {
           "raw-instruction": [
-            1583,
-            1586,
-            1590
+            1595,
+            1598,
+            1602
           ],
           "call": [
-            1585,
-            1587,
-            1588
+            1597,
+            1599,
+            1600
           ]
         },
         "atomic_fence": {
           "raw-instruction": [
-            1595
+            1607
           ]
         },
         "atomic_load_acquire_u32": {
           "raw-instruction": [
-            1599
+            1611
           ]
         },
         "atomic_store_release_u32": {
           "raw-instruction": [
-            1603
+            1615
           ]
         },
         "atomic_compare_exchange_u32": {
           "raw-instruction": [
-            1617,
-            1619,
-            1620,
-            1622,
-            1626
+            1629,
+            1631,
+            1632,
+            1634,
+            1638
           ],
           "call": [
-            1621,
-            1623,
-            1624
+            1633,
+            1635,
+            1636
           ]
         },
         "load_rbp_slot": {
           "load": [
-            1632
+            1644
           ]
         },
         "store_rbp_slot": {
           "store": [
-            1635
+            1647
           ]
         },
         "shl_reg_count": {
           "raw-instruction": [
-            1734
+            1746
           ]
         },
         "mul_unsigned_wide": {
           "raw-instruction": [
-            1741
+            1753
           ]
         },
         "shr_reg_count": {
           "raw-instruction": [
-            1747
+            1759
           ]
         },
         "div_unsigned": {
           "raw-instruction": [
-            1755
+            1767
           ]
         },
         "rep_movsb": {
           "call": [
-            1771,
-            1775
+            1783,
+            1787
           ],
           "load": [
-            1772
+            1784
           ],
           "store": [
-            1773
+            1785
           ]
         },
         "plat_write_data": {
           "blocking-boundary": [
-            1779
+            1791
           ],
           "load": [
-            1782,
-            1783
+            1794,
+            1795
           ]
         },
         "plat_exit": {
           "blocking-boundary": [
-            1789
+            1801
           ]
         },
         "const_bytes": {
           "static-data": [
-            1794
+            1806
           ]
         },
         "read_cycle_counter": {
           "raw-instruction": [
-            1824
+            1836
           ]
         },
         "cycle_counter_rate": {
           "raw-instruction": [
-            1827
+            1839
           ]
         },
         "branch_if_clear": {
           "load": [
-            1953,
-            1954
+            1965,
+            1966
           ]
         },
         "publish_stores": {
           "raw-instruction": [
-            1958
+            1970
           ]
         },
         "jump_placeholder": {
           "raw-instruction": [
-            1963
+            1975
           ]
         },
         "push_group": {
           "raw-instruction": [
-            1992
+            2004
           ]
         },
         "pop_group": {
           "raw-instruction": [
-            2003
+            2015
           ]
         },
         "rotate_left": {
           "raw-instruction": [
-            2014
+            2026
           ]
         },
         "save_link": {
           "root": [
-            2017
+            2029
           ]
         },
         "restore_link": {
           "root": [
-            2020
+            2032
           ]
         },
         "push_flags": {
           "raw-instruction": [
-            2025
+            2037
           ]
         },
         "pop_flags": {
           "raw-instruction": [
-            2030
+            2042
           ]
         },
         "native_call": {
           "blocking-boundary": [
-            2035
+            2047
           ],
           "call": [
-            2035
+            2047
           ]
         },
         "swap": {
           "raw-instruction": [
-            2048,
-            2049
+            2060,
+            2061
           ]
         },
         "foreign_call": {
           "load": [
-            2121,
-            2124,
-            2148
+            2133,
+            2136,
+            2160
           ],
           "store": [
-            2132,
-            2174
+            2144,
+            2186
           ],
           "raw-instruction": [
-            2149
+            2161
           ]
         },
         "keep_thread_registers": {
           "store": [
-            2182
+            2194
           ]
         },
         "reload_thread_registers": {
           "load": [
-            2189
+            2201
           ]
         },
         "enter_from_library": {
           "load": [
-            2208
+            2220
           ]
         },
         "reserve_cells": {
           "static-data": [
-            2252
+            2264
           ]
         },
         "branch_unless": {
           "call": [
-            2263
+            2275
           ]
         },
         "start_legacy": {
           "static-data": [
-            2326
+            2338
           ]
         },
         "check_stack": {
           "load": [
-            2354,
-            2355,
-            2357
+            2359,
+            2360,
+            2362
           ],
           "raw-instruction": [
-            2359
+            2364
           ],
           "call": [
-            2361,
-            2362
+            2366,
+            2367
           ]
         },
         "spawn_thread": {
           "call": [
-            2368,
-            2382
+            2373,
+            2387
           ],
           "load": [
-            2379
+            2384
           ]
         },
         "load_root_cell": {
           "root": [
-            2390
+            2395
           ],
           "raw-instruction": [
-            2393
+            2398
           ],
           "load": [
-            2394,
-            2395,
-            2396
+            2399,
+            2400,
+            2401
           ],
           "call": [
-            2397,
-            2399
+            2402,
+            2404
           ]
         },
         "conditional_branches_reach_targets_that_are_far_away": {
           "call": [
-            2444,
-            2446
+            2449,
+            2451
           ]
         }
       }
@@ -5578,297 +5578,297 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/macos_generational.rs": {
-      "sha256": "988b06b0ac42524fd767721ff06c14355c21abc15aaaded0179db054f745a54a",
+      "sha256": "75d2279731b30d3d619f9ae83f30be1f37484b115539715676b8fb1dde043d92",
       "site_count": 113,
       "functions": {
         "start": {
           "call": [
-            50
+            52
           ],
           "load": [
-            57,
-            58
+            59,
+            60
           ]
         },
         "emit_worker_spawn": {
           "root": [
-            99,
-            138
+            101,
+            140
           ],
           "static-data": [
-            104
+            106
           ],
           "load": [
-            105,
-            115,
-            119
+            107,
+            117,
+            121
           ],
           "store": [
-            109
+            111
           ],
           "call": [
-            113,
-            117,
-            121,
-            125,
+            115,
+            119,
+            123,
             127,
             129,
-            132
+            131,
+            134
           ],
           "blocking-boundary": [
-            123,
-            127
+            125,
+            129
           ],
           "raw-instruction": [
-            128
+            130
           ]
         },
         "emit_worker_wait": {
           "atomic-memory": [
-            147
+            149
           ],
           "load": [
-            147
+            149
           ],
           "call": [
-            150,
-            153,
-            183
+            152,
+            155,
+            185
           ],
           "root": [
-            151,
-            154,
-            179,
-            187
+            153,
+            156,
+            181,
+            189
           ],
           "blocking-boundary": [
-            153,
-            183
+            155,
+            185
           ]
         },
         "emit_map": {
           "call": [
-            207
+            209
           ]
         },
         "emit_madvise": {
           "call": [
-            235,
-            237
+            237,
+            239
           ]
         },
         "update_shared": {
           "raw-instruction": [
-            269,
-            275
+            271,
+            277
           ],
           "call": [
-            276
+            278
           ]
         },
         "call_label": {
           "call": [
-            297
+            299
           ]
         },
         "load_ptr": {
           "load": [
-            336
+            338
           ],
           "atomic-memory": [
-            341
+            343
           ]
         },
         "store_ptr": {
           "atomic-memory": [
-            344
+            346
           ],
           "store": [
-            345
+            347
           ]
         },
         "store_byte": {
           "store": [
-            348
+            350
           ]
         },
         "store_private_word": {
           "store": [
-            351
+            353
           ]
         },
         "load_mutator_word": {
           "load": [
-            357
+            359
           ]
         },
         "store_mutator_word": {
           "store": [
-            360
+            362
           ]
         },
         "atomic_load_acquire": {
           "atomic-memory": [
-            370
+            372
           ],
           "load": [
-            370
+            372
           ]
         },
         "atomic_store_release": {
           "atomic-memory": [
-            373
+            375
           ],
           "store": [
-            373
+            375
           ]
         },
         "atomic_compare_exchange": {
           "atomic-memory": [
-            376
+            378
           ],
           "load": [
-            376
+            378
           ],
           "store": [
-            376
+            378
           ]
         },
         "atomic_load_acquire_u32": {
           "atomic-memory": [
-            379
+            381
           ],
           "load": [
-            379
+            381
           ]
         },
         "atomic_store_release_u32": {
           "atomic-memory": [
-            382
+            384
           ],
           "store": [
-            382
+            384
           ]
         },
         "atomic_compare_exchange_u32": {
           "atomic-memory": [
-            385
+            387
           ],
           "load": [
-            385
+            387
           ],
           "store": [
-            385
+            387
           ]
         },
         "atomic_fence": {
           "atomic-memory": [
-            388
+            390
           ]
         },
         "load_rbp_slot": {
           "load": [
-            391
+            393
           ]
         },
         "store_rbp_slot": {
           "store": [
-            394
+            396
           ]
         },
         "rep_movsb": {
           "load": [
-            474
+            476
           ],
           "store": [
-            474
+            476
           ]
         },
         "plat_write_data": {
           "blocking-boundary": [
-            476,
-            477
+            478,
+            479
           ]
         },
         "plat_exit": {
           "blocking-boundary": [
-            479,
-            480
+            481,
+            482
           ]
         },
         "native_pthread_attaches_relocates_a_root_and_detaches": {
           "blocking-boundary": [
-            507,
-            665
+            509,
+            667
           ],
           "root": [
-            507,
-            550,
-            572,
-            589,
-            613,
-            624,
-            639,
-            651
+            509,
+            552,
+            574,
+            591,
+            615,
+            626,
+            641,
+            653
           ],
           "call": [
-            532,
-            535,
-            536,
-            541,
-            542,
-            543,
-            546,
-            555,
-            556,
-            560,
-            565,
-            572,
-            578,
-            579,
-            583,
-            585,
-            586,
-            589,
-            593,
-            599,
-            603,
-            606,
-            608,
-            613,
-            617,
-            618,
-            620,
-            624,
-            628,
-            633,
-            635,
-            636,
-            639,
-            640,
-            642,
-            645,
-            647,
-            648
-          ],
-          "load": [
+            534,
+            537,
             538,
+            543,
+            544,
             545,
+            548,
+            557,
+            558,
+            562,
+            567,
             574,
             580,
             581,
+            585,
+            587,
             588,
             591,
-            597,
+            595,
             601,
-            612,
-            623,
+            605,
+            608,
+            610,
+            615,
+            619,
+            620,
+            622,
             626,
-            631
+            630,
+            635,
+            637,
+            638,
+            641,
+            642,
+            644,
+            647,
+            649,
+            650
+          ],
+          "load": [
+            540,
+            547,
+            576,
+            582,
+            583,
+            590,
+            593,
+            599,
+            603,
+            614,
+            625,
+            628,
+            633
           ],
           "store": [
-            562,
-            615
+            564,
+            617
           ]
         }
       }
@@ -9327,7 +9327,7 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/production.rs": {
-      "sha256": "06b4a550c0d63d2b87b60f74179696df561ef992eb43b8c507c0ba8a276a4c99",
+      "sha256": "f9d92b6d9d66c51db70ac40359b5d823f2777a72b87850c7c2620b6243a7a25c",
       "site_count": 32,
       "functions": {
         "park_sample_offsets": {
@@ -9346,68 +9346,68 @@
         },
         "new": {
           "safepoint": [
-            367,
-            383
+            370,
+            386
           ],
           "root": [
-            406,
-            407,
-            408,
             409,
-            421
+            410,
+            411,
+            412,
+            424
           ]
         },
         "load_runtime": {
           "load": [
-            544
+            548
           ]
         },
         "store_rt_imm": {
           "store": [
-            554
+            558
           ]
         },
         "store_rt_addr": {
           "store": [
-            560
+            564
           ]
         },
         "root_step": {
           "root": [
-            565
+            569
           ],
           "call": [
-            572,
-            577
+            576,
+            581
           ]
         },
         "decode": {
           "load": [
-            591
+            595
           ]
         },
         "emit": {
           "load": [
-            640,
-            641
+            644,
+            645
           ],
           "store": [
-            646
+            650
           ],
           "blocking-boundary": [
-            669,
-            670,
-            675,
-            676
+            673,
+            674,
+            679,
+            680
           ]
         },
         "emit_leaves": {
           "root": [
-            681,
-            689,
-            692,
-            697,
-            698
+            685,
+            693,
+            696,
+            701,
+            702
           ]
         }
       }
@@ -10328,27 +10328,27 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/production/host.rs": {
-      "sha256": "d3e87551f7118f3bf2645335d1db3bddbba2de0bd981587c9a45fd21cc788df9",
+      "sha256": "badb6d948a778ce5181f82e9d5ded114698ce16ae675a4755a42f0e735bcdc85",
       "site_count": 8,
       "functions": {
         "emit_exit_report": {
           "call": [
-            150,
-            157,
-            159
+            153,
+            160,
+            162
           ]
         },
         "load_field": {
           "load": [
-            198,
-            199
+            201,
+            202
           ]
         },
         "emit_samples": {
           "load": [
-            240,
-            241,
-            252
+            243,
+            244,
+            255
           ]
         }
       }
@@ -12964,8 +12964,8 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/production/roots.rs": {
-      "sha256": "a8c5344ff8b87452bc8b8981971f3ff2071e7d58d2798721f764c1c55db472f9",
-      "site_count": 88,
+      "sha256": "1f69a6220c4bfc9b2fded1223964d885e779203f8d01d504c90abefa586c57f6",
+      "site_count": 90,
       "functions": {
         "<module>": {
           "root": [
@@ -12993,10 +12993,10 @@
         "emit_roots": {
           "root": [
             132,
-            178,
-            189,
-            206,
-            227
+            196,
+            207,
+            224,
+            245
           ],
           "load": [
             135,
@@ -13005,122 +13005,124 @@
             153,
             159,
             167,
-            181,
-            192,
-            193,
-            209,
-            231,
-            232,
-            256,
-            265
+            178,
+            180,
+            199,
+            210,
+            211,
+            227,
+            249,
+            250,
+            274,
+            283
           ],
           "atomic-memory": [
             143,
-            198,
-            214,
-            231,
-            265
+            216,
+            232,
+            249,
+            283
           ],
           "store": [
             143,
             144,
             145,
             165,
-            184,
-            198,
-            200,
-            214,
-            265,
-            267
+            202,
+            216,
+            218,
+            232,
+            283,
+            285
           ],
           "call": [
             161,
-            254
+            272
           ]
         },
         "scan_cells": {
           "store": [
-            304
+            322
           ],
           "atomic-memory": [
-            305
+            323
           ],
           "load": [
-            305,
-            314,
-            316
+            323,
+            332,
+            334
           ],
           "call": [
-            312
+            330
           ]
         },
         "emit_verify": {
           "call": [
-            334,
-            335,
-            357,
-            363,
-            367,
-            369,
-            372,
-            416,
-            428
+            352,
+            353,
+            375,
+            381,
+            385,
+            387,
+            390,
+            434,
+            446
           ],
           "load": [
-            341,
-            375,
-            389,
-            390,
-            392,
-            401,
-            404,
-            414,
-            415,
-            424,
-            425,
-            446,
-            449,
-            456,
-            464
+            359,
+            393,
+            407,
+            408,
+            410,
+            419,
+            422,
+            432,
+            433,
+            442,
+            443,
+            464,
+            467,
+            474,
+            482
           ],
           "store": [
-            396,
-            420,
-            421,
-            429,
-            430
+            414,
+            438,
+            439,
+            447,
+            448
           ]
         },
         "verify_object": {
           "load": [
-            504,
-            508,
-            518,
-            524,
-            532,
-            541
+            522,
+            526,
+            536,
+            542,
+            550,
+            559
           ],
           "store": [
-            520
+            538
           ]
         },
         "verify_remembered": {
           "load": [
-            561,
-            563,
-            569,
-            572,
-            574,
-            578,
-            581
+            579,
+            581,
+            587,
+            590,
+            592,
+            596,
+            599
           ]
         },
         "verify_reference": {
           "load": [
-            617
+            635
           ],
           "call": [
-            623
+            641
           ]
         }
       }
@@ -31124,7 +31126,7 @@
       }
     },
     "crates/klassic-native/src/x64_runtime.rs": {
-      "sha256": "d5b4e94d1c88bbdaf22aba456578c498000b033b542af2489235df0ebf8b58d8",
+      "sha256": "2ed556d04ec5ebb3e72af5c3b91c0371bedf0860cb4ce2a79942c7e143cdc4b4",
       "site_count": 328,
       "functions": {
         "for_target": {
@@ -31638,345 +31640,345 @@
             2403
           ],
           "static-data": [
-            2414,
-            2428,
-            2445
+            2415,
+            2429,
+            2446
           ]
         },
         "emit_generational_runtime": {
           "call": [
-            2470
+            2471
           ],
           "blocking-boundary": [
-            2546
+            2547
           ]
         },
         "emit_generational_linux_heap_map": {
           "call": [
-            2589
+            2590
           ],
           "static-data": [
-            2594
+            2595
           ],
           "store": [
-            2604
+            2605
           ]
         },
         "emit_generational_windows_worker_spawn": {
           "blocking-boundary": [
-            2628,
-            2632,
-            2653,
-            2657
+            2629,
+            2633,
+            2654,
+            2658
           ],
           "call": [
-            2628,
-            2632,
-            2653,
-            2657
+            2629,
+            2633,
+            2654,
+            2658
           ],
           "load": [
-            2636
+            2637
           ],
           "store": [
-            2651,
-            2652
+            2652,
+            2653
           ]
         },
         "emit_generational_windows_worker_park": {
           "static-data": [
-            2676
+            2677
           ],
           "raw-instruction": [
-            2681,
-            2696
+            2682,
+            2697
           ],
           "load": [
-            2687,
-            2693,
-            2707
+            2688,
+            2694,
+            2708
           ],
           "store": [
-            2704,
-            2716
+            2705,
+            2717
           ],
           "call": [
-            2711
+            2712
           ]
         },
         "emit_generational_windows_worker_doze": {
           "load": [
-            2723
+            2724
           ],
           "call": [
-            2728
+            2729
           ]
         },
         "emit_generational_windows_worker_relax": {
           "call": [
-            2739
+            2740
           ]
         },
         "emit_generational_thread_leaves": {
           "root": [
-            2761
+            2762
           ]
         },
         "load_runtime": {
           "load": [
-            2786
+            2787
           ]
         },
         "park_word": {
           "call": [
-            2794
+            2795
           ],
           "blocking-boundary": [
-            2803
+            2804
           ]
         },
         "take_ticket": {
           "load": [
-            2811,
-            2814
+            2812,
+            2815
           ],
           "atomic-memory": [
-            2814
+            2815
           ],
           "store": [
-            2814
+            2815
           ]
         },
         "wait_turn": {
           "load": [
-            2842,
-            2844
+            2843,
+            2845
           ],
           "call": [
-            2849
+            2850
           ],
           "blocking-boundary": [
-            2855
+            2856
           ]
         },
         "release": {
           "load": [
-            2870,
             2871,
-            2892,
-            2907,
-            2913,
-            2916,
-            2920,
-            2946,
-            2951,
-            2981,
+            2872,
+            2893,
+            2908,
+            2914,
+            2917,
+            2921,
+            2947,
+            2952,
             2982,
-            3050,
-            3066,
-            3082,
-            3089,
-            3150,
-            3154,
-            3166,
-            3170,
-            3177,
-            3182,
-            3188,
-            3191,
-            3196,
-            3205,
-            3207,
-            3253,
-            3255,
+            2983,
+            3051,
+            3067,
+            3083,
+            3090,
+            3151,
+            3155,
+            3167,
+            3171,
+            3178,
+            3183,
+            3189,
+            3192,
+            3197,
+            3206,
+            3208,
+            3254,
             3256,
-            3274,
-            3359,
+            3257,
+            3275,
             3360,
-            3362,
-            3374,
-            3401,
-            3455,
-            3492,
-            3506,
-            3526,
-            3531
+            3361,
+            3363,
+            3375,
+            3402,
+            3456,
+            3493,
+            3507,
+            3527,
+            3532
           ],
           "blocking-boundary": [
-            2881,
-            2930,
-            3234,
-            3280,
-            3304,
-            3310,
-            3349,
-            3353,
-            3420,
-            3426,
-            3458
+            2882,
+            2931,
+            3235,
+            3281,
+            3305,
+            3311,
+            3350,
+            3354,
+            3421,
+            3427,
+            3459
           ],
           "call": [
-            2895,
-            2926,
-            2987,
-            2992,
-            2994,
-            2997,
-            3018,
-            3023,
-            3103,
-            3108,
-            3138,
-            3158,
-            3192,
-            3216,
-            3240,
-            3251,
-            3287,
-            3304,
-            3310,
-            3337,
-            3340,
-            3349,
-            3358,
-            3365,
-            3404,
-            3415,
-            3431,
-            3448,
-            3450,
-            3453,
-            3529,
-            3538
+            2896,
+            2927,
+            2988,
+            2993,
+            2995,
+            2998,
+            3019,
+            3024,
+            3104,
+            3109,
+            3139,
+            3159,
+            3193,
+            3217,
+            3241,
+            3252,
+            3288,
+            3305,
+            3311,
+            3338,
+            3341,
+            3350,
+            3359,
+            3366,
+            3405,
+            3416,
+            3432,
+            3449,
+            3451,
+            3454,
+            3530,
+            3539
           ],
           "store": [
-            2909,
-            2948,
-            2962,
-            2990,
-            3069,
-            3073,
-            3083,
-            3085,
+            2910,
+            2949,
+            2963,
+            2991,
+            3070,
+            3074,
+            3084,
             3086,
-            3088,
-            3091,
-            3093,
-            3161,
-            3168,
-            3177,
-            3198,
-            3201,
-            3209,
-            3211,
-            3214,
+            3087,
+            3089,
+            3092,
+            3094,
+            3162,
+            3169,
+            3178,
+            3199,
+            3202,
+            3210,
+            3212,
             3215,
-            3261,
-            3269,
-            3274,
-            3301,
-            3303,
-            3372,
+            3216,
+            3262,
+            3270,
+            3275,
+            3302,
+            3304,
             3373,
-            3376,
-            3407,
-            3409,
-            3411,
+            3374,
+            3377,
+            3408,
+            3410,
             3412,
-            3477,
-            3490,
-            3501
+            3413,
+            3478,
+            3491,
+            3502
           ],
           "raw-instruction": [
-            2912,
-            3491
+            2913,
+            3492
           ],
           "safepoint": [
-            2978
+            2979
           ],
           "root": [
-            3192,
-            3365
+            3193,
+            3366
           ],
           "static-data": [
-            3324
+            3325
           ]
         },
         "emit_generational_linux_cpu_gate": {
           "blocking-boundary": [
-            3564
+            3565
           ]
         },
         "emit_generational_linux_worker_spawn": {
           "call": [
-            3609
+            3610
           ],
           "blocking-boundary": [
-            3619
+            3620
           ]
         },
         "emit_generational_linux_lock_wait": {
           "blocking-boundary": [
-            3669
+            3670
           ]
         },
         "emit_generational_linux_worker_park": {
           "blocking-boundary": [
-            3695
+            3696
           ]
         },
         "emit_generational_write_heap_string": {
           "static-data": [
-            3720
+            3721
           ],
           "load": [
-            3727,
-            3740,
-            3745,
-            3747
+            3728,
+            3741,
+            3746,
+            3748
           ],
           "store": [
-            3745
+            3746
           ],
           "call": [
-            3751
+            3752
           ],
           "blocking-boundary": [
-            3760
+            3761
           ]
         },
         "emit_parallel_heap_write": {
           "load": [
-            3789,
-            3801,
-            3812
+            3790,
+            3802,
+            3813
           ],
           "call": [
-            3792,
-            3802,
-            3832
+            3793,
+            3803,
+            3833
           ],
           "root": [
-            3792,
-            3802,
-            3832
+            3793,
+            3803,
+            3833
           ],
           "store": [
-            3812
+            3813
           ]
         },
         "emit_pinned_regular_heap_write": {
           "static-data": [
-            3876
+            3877
           ],
           "load": [
-            3884,
-            3893,
-            3914
-          ],
-          "call": [
+            3885,
             3894,
             3915
+          ],
+          "call": [
+            3895,
+            3916
           ]
         }
       }

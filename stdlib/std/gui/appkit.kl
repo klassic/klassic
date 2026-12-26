@@ -613,6 +613,10 @@ private def guiPaintShape(shape: guiShape): Unit = shape match {
 // behind it: AppKit takes away one that the layer of a scroll view gets.
 private def guiIsFramed(kind: Int): Boolean = kind == guiTextAreaKind || kind == guiListKind || kind == guiTableKind || kind == guiTreeKind
 
+// Whether AppKit draws a widget of this kind smaller than its view, so that an
+// edge is painted behind it as well.
+private def guiIsBezel(kind: Int): Boolean = kind == guiButtonKind || kind == guiDropKind
+
 // The parts of a surface that are no views: grounds, cards, groups, bars, the
 // pages of tabs and the edges of what scrolls.
 private def guiPaintHolders(id: Int, surface: Int): Unit = {
@@ -643,6 +647,8 @@ private def guiPaintHolders(id: Int, surface: Int): Unit = {
     } else if(guiIsFramed(kind) && numbers[pSeen] == 1 && numbers[pSurface] == surface) {
       val edge = if(numbers[pWrong] == 1) toneDanger else toneBorder
       guiBoxed(numbers[pX], numbers[pY], numbers[pW], numbers[pH], 7, guiShade(numbers[pFill], guiToneOf(toneField)), guiToneOf(edge))
+    } else if(guiIsBezel(kind) && numbers[pWrong] == 1 && numbers[pSeen] == 1 && numbers[pSurface] == surface) {
+      guiBoxed(numbers[pX] - 1, numbers[pY] - 1, numbers[pW] + 2, numbers[pH] + 2, 7, -1, guiToneOf(toneDanger))
     }
     at += 1
   }
@@ -679,13 +685,14 @@ private def backendPictureSize(path: String): (Int, Int) = {
   }
 }
 
-// An icon as a picture that takes the color of what shows it.
-private def guiIconImage(name: String, size: Int): Long = {
+// An icon as a picture that takes the color of what shows it, or one in the
+// color `rgb` if that is given.
+private def guiIconImage(name: String, size: Int, rgb: Int = -1): Long = {
   val image = send(sendE(guiGet(objcClass("NSImage"), "alloc"), selector("initWithSize:"), #GuiExtent(double(size), double(size))), selector("autorelease"))
   guiSet(image, "lockFocusFlipped:", 1L)
-  guiInkPath(guiScaled(guiIcon(name), 0.0, 0.0, double(size) / 24.0), double(size) / 12.0, 0)
+  guiInkPath(guiScaled(guiIcon(name), 0.0, 0.0, double(size) / 24.0), double(size) / 12.0, guiMost(rgb, 0))
   guiSay0(image, "unlockFocus")
-  guiSet(image, "setTemplate:", 1L)
+  guiSet(image, "setTemplate:", guiOneLong(rgb < 0))
   image
 }
 
@@ -926,6 +933,9 @@ private def guiMakeArea(id: Int, text: String): Unit = {
   guiSet(view, "setDelegate:", guiTargetOf(id))
   guiFramed(id, scroll, view)
   if(guiIsRich(id)) {
+    // Asked for this, the view goes on without the newer way to lay text out,
+    // which has no background to paint the marks of lists on.
+    guiGet(view, "layoutManager")
     guiSet(view, "setUsesFontPanel:", 0L)
     // Links look as this library wants them.
     guiSet(view, "setLinkTextAttributes:", sendAA(objcClass("NSDictionary"), selector("dictionaryWithObject:forKey:"), guiGet(objcClass("NSCursor"), "pointingHandCursor"), guiString("NSCursor")))
@@ -950,7 +960,7 @@ private def backendPage(tabs: Int): Unit = {
 // ---- looks
 
 // A red edge around a field with something wrong in it
-private def guiMarkWrong(id: Int): Unit = {
+private def guiMarkWrong(id: Int): Unit = if(guiIsBezel(guiKind(id))) guiSet(guiSurface(id), "setNeedsDisplay:", 1L) else {
   val view = guiHandle(id)
   val wrong = guiInts[id][pWrong] == 1
   if(wrong || guiGet(view, "layer") != 0L) {
@@ -1074,9 +1084,8 @@ private def guiFace(id: Int): Unit = {
     guiTitle(id, button, rgb, colored, if(style == guiFieldStyle) 0L else 1L)
     guiSet(button, "setAlignment:", if(style == guiFieldStyle) 0L else 1L)
     if(icon != "") {
-      guiSet(button, "setImage:", guiIconImage(icon, 16))
-      val ink = guiFaceInk(id, if(colored) rgb else -1)
-      guiSet(button, "setContentTintColor:", if(ink >= 0) guiColorOf(ink) else 0L)
+      // A button with a border would not take a tint.
+      guiSet(button, "setImage:", guiIconImage(icon, 16, guiFaceInk(id, if(colored) rgb else -1)))
       // NSImageOnly, NSImageRight, NSImageLeft
       guiSet(button, "setImagePosition:", if(guiTexts[id][tText] == "") 1L else if(style == guiFieldStyle) 3L else 2L)
       guiSet(button, "setImageHugsTitle:", guiOneLong(style != guiFieldStyle))

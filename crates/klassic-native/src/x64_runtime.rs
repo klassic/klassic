@@ -2402,6 +2402,7 @@ impl X64Runtime {
         let host = Host {
             alloc: self.gc_alloc,
             field_store: self.gc_store_pointer,
+            stack_overflow: self.stack_overflow_abort,
             mutators: self.can_spawn_mutators.then(|| {
                 let mut hooks = MutatorHooks::new(|| self.asm.create_text_label());
                 hooks.commit_cells = self.is_windows.then(|| self.asm.create_text_label());

@@ -294,6 +294,9 @@ pub(crate) struct Labels<T> {
     oom: T,
     too_large: T,
     old_full: T,
+    /// Entered from anywhere in a frame that is given up, with the program's
+    /// thread registers intact; does not return.
+    stack_overflow: Option<T>,
     /// A remembered set is full (`remset::remember`).
     /// One bounded step of the open reclamation job: V0 = 1 when none is
     /// left. The caller holds the collector lock.
@@ -458,6 +461,7 @@ impl<T: Copy> Labels<T> {
             oom: create(),
             too_large: create(),
             old_full: create(),
+            stack_overflow: None,
             reclaim_step: create(),
             reclaim_all: create(),
             clean_young_page: create(),

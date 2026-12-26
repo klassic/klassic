@@ -14,6 +14,8 @@ pub(crate) struct Host<T> {
     /// Entry points its call sites already use.
     pub alloc: T,
     pub field_store: T,
+    /// Where a program goes that has used up its stack.
+    pub stack_overflow: T,
     /// Rendezvous leaves, when the program can start threads.
     pub mutators: Option<MutatorHooks<T>>,
     /// Each collector thread needs a park routine of its own (Windows).
@@ -74,6 +76,7 @@ pub(crate) fn prepare<E: PortableAsm>(
     labels.cycle_events = options.log_json;
     labels.geo = options.geometry;
     labels.mutators = host.mutators;
+    labels.stack_overflow = Some(host.stack_overflow);
     if options.geometry.uncommit.is_some() {
         labels.uncommit = Some(UncommitLabels::new(|| a.create_text_label(), host.recommit));
     }
