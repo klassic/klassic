@@ -154,7 +154,7 @@ private def guiWish(id: Int, least: Boolean): Int = {
   if(numbers[pWide] >= 0) {
     numbers[pWide]
   } else {
-    val inside = if(guiIsRow(kind)) {
+    val inside = if(guiIsRow(kind) || (kind == guiFlowKind && !least)) {
       val kids = guiPlaced(id)
       mutable total = guiGapOf(id) * guiMost(kids.size() - 1, 0)
       mutable at = 0
@@ -385,6 +385,12 @@ private def guiHeight(id: Int, width: Int, least: Boolean): Int = {
         total = guiMost(total, guiHeight(kids[at], widths[at], least))
         at += 1
       }
+    } else if(kind == guiFlowKind) {
+      val lines = guiFlowLines(id, kids, inner)
+      while(at < lines.size()) {
+        total += guiFlowHeight(lines[at], inner) + (if(at > 0) guiGapOf(id) else 0)
+        at += 1
+      }
     } else if(kind == guiGridKind) {
       val heights = guiGridHeights(id, kids, guiGridWidths(id, kids, inner), least)
       while(at < heights.size()) {
@@ -488,6 +494,7 @@ private def guiPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
   } else {
     guiPut(id, x, y, width, height)
     if(guiIsRow(kind)) guiLine(id, x, y, width, height)
+    else if(kind == guiFlowKind) guiPlaceFlow(id, x, y, width)
     else if(kind == guiGridKind) guiPlaceGrid(id, x, y, width, height)
     else guiStack(id, x, y, width, height)
   }
@@ -559,6 +566,49 @@ private def guiLine(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
     guiBeside(kids[at], left, y + guiAbove(id), widths[at], room, middle)
     left += widths[at] + gap
     at += 1
+  }
+}
+
+// The width of `kid` in a line of a flow that is `room` wide.
+private def guiFlowWide(kid: Int, room: Int): Int = guiFewest(guiWish(kid, false), guiMost(room, 0))
+
+// The widgets of each line.
+private def guiFlowLines(id: Int, kids: Array<Int>, room: Int): Array<Array<Int>> = {
+  val gap = guiGapOf(id)
+  val lines: Array<Array<Int>> = Array#empty()
+  mutable left = -1
+  foreach(kid in kids) {
+    val wide = guiFlowWide(kid, room)
+    if(left < wide) {
+      lines.push(Array#empty())
+      left = room
+    }
+    lines[lines.size() - 1].push(kid)
+    left -= wide + gap
+  }
+  lines
+}
+
+private def guiFlowHeight(line: Array<Int>, room: Int): Int = {
+  mutable tallest = 0
+  foreach(kid in line) {
+    tallest = guiMost(tallest, guiHeight(kid, guiFlowWide(kid, room), false))
+  }
+  tallest
+}
+
+private def guiPlaceFlow(id: Int, x: Int, y: Int, width: Int): Unit = {
+  val room = width - 2 * guiSides(id)
+  mutable top = y + guiAbove(id)
+  foreach(line in guiFlowLines(id, guiPlaced(id), room)) {
+    val high = guiFlowHeight(line, room)
+    mutable left = x + guiSides(id)
+    foreach(kid in line) {
+      val wide = guiFlowWide(kid, room)
+      guiBeside(kid, left, top, wide, high, true)
+      left += wide + guiGapOf(id)
+    }
+    top += high + guiGapOf(id)
   }
 }
 

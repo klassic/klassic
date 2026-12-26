@@ -30,6 +30,7 @@ private val guiToolbarKind = 9
 private val guiPanelKind = 10
 private val guiSplitKind = 11
 private val guiTabsKind = 12
+private val guiFlowKind = 13
 // From here on, widgets that hold no others.
 private val guiLabelKind = 20
 private val guiButtonKind = 21
@@ -157,7 +158,8 @@ private val aExpand = 8
 private val aFiles = 9
 private val aDrop = 10
 private val aSelect = 11
-private val guiActCount = 12
+private val aCheck = 12
+private val guiActCount = 13
 
 private def guiNothing(): Unit = ()
 private def guiIgnore(place: Int): Unit = ()
@@ -238,7 +240,7 @@ private def guiCheckKind(widget: Widget, kind: Int, name: String): Int = {
 private def guiChild(kind: Int, parent: Widget): Int = {
   val into = guiCheck(parent)
   val holder = guiKind(into)
-  if(holder >= guiTabsKind || (holder == guiRadioGroupKind && kind != guiRadioKind)) {
+  if(holder >= guiTabsKind && holder != guiFlowKind || (holder == guiRadioGroupKind && kind != guiRadioKind)) {
     __fail("gui: this widget cannot hold others")
   }
   if(holder == guiSplitKind && guiKids[into].size() == 2) {

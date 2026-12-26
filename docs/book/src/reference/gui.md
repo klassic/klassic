@@ -77,6 +77,7 @@ measured in pixels.
 | `window(title, width, height)` | from top to bottom; without sizes it is as large as its widgets need |
 | `column(parent)` | from top to bottom |
 | `row(parent)` | side by side |
+| `flow(parent)` | side by side, on as many lines as the width asks for |
 | `grid(parent, columns)` | in columns that line up, such as labels and fields |
 | `card(parent)` | from top to bottom on a surface of its own |
 | `group(parent, title)` | from top to bottom in a frame with a title |
@@ -116,12 +117,14 @@ inch; they grow with the density of the screen.
 | `toggle(parent, text, on, onToggle)` | a switch |
 | `radioGroup(parent, items, chosen, onSelect)` | choices of which one is taken |
 | `dropDown(parent, items, onSelect)` | one line to choose, shown closed |
+| `comboBox(parent, items, text, onChange)` | a line to type in, with a list of answers to take |
 | `listBox(parent, items, onSelect)` | lines to choose from |
 | `table(parent, columns, onSelect)` | rows of text in columns |
 | `tree(parent, onSelect)` | nodes with nodes under them |
 | `slider(parent, low, high, value, onChange)` | a whole number on a line |
 | `numberBox(parent, low, high, value, onChange)` | a whole number to type or step |
 | `datePicker(parent, date, onChange)` | a day, written `"2026-12-31"`, with a calendar |
+| `colorPicker(parent, color, onChange)` | a color, written `"#2563EB"`, with a panel to pick another |
 | `progressBar(parent, value)` | how far something is, 0 to 100 |
 | `separator(parent)` | a line |
 | `icon(parent, name, size)`, `image(parent, path, width, height)` | a picture |
@@ -136,6 +139,7 @@ Reading and changing them:
 | `isChecked`, `setChecked` | check boxes, switches, menu items with a mark, buttons that stay pressed |
 | `selected`, `select`, `setItems` | lists, drop-downs, radio groups, tabs, tables, trees: a place counted from 0, or -1 |
 | `date`, `setDate` | date pickers |
+| `pickedColor`, `setPickedColor` | color pickers; `""` is no color |
 | `setEnabled`, `setVisible`, `focus`, `remove` | every widget |
 | `setPlaceholder`, `setReadOnly`, `onEnter` | fields |
 | `selection`, `setSelection`, `selectAll`, `insertText`, `undo`, `redo` | fields: what is marked, and changes |
@@ -227,11 +231,17 @@ onActivate(people, (row) => println("open #{row}"))
 - `setRowIcon(table, row, icon, color, column)` puts an icon before the text of a
   cell, or of a list box's line: one of `iconNames()` or the path of a picture.
   The color and the column can be left out.
+- `setRowStyle(table, row, color, background, bold, column)` gives a row, or one
+  cell of it, looks of its own; `setRowStyle(table, row)` takes them away.
+- `setCheckable(table, (row, on) => ...)` puts a check box before each row, which
+  the user presses, or marks with the space bar. `isRowChecked`,
+  `checkRow(table, row, on)` and `checkedRows` work on them.
 
 `addNode(tree, under, title)` adds a node under another, or at the top with
 `-1`, and answers its number. `removeNode` takes it out with what is under it,
 `moveNode(tree, node, under)` takes it to another place with what is under it,
-`setNodeIcon(tree, node, icon, color)` gives it an icon, `setExpanded` opens or
+`setNodeIcon(tree, node, icon, color)` gives it an icon, `setCheckable` and
+`setRowStyle` work on nodes too, `setExpanded` opens or
 closes it, and `onExpand` hears when the user opens it,
 which is the time to fill it in. `nodeText`, `setNodeText` and `nodeParent` tell
 about one.
@@ -251,7 +261,7 @@ dragRows(folders, folders, (node, under) => moveNode(folders, node, under))
 The handler decides what happens. It gets the row and the place where it was
 dropped: the row it comes before, the number of all rows if it was dropped behind
 the last one, and on a tree the node it was dropped on, or `-1` beside all of
-them. `moveRow` keeps what is chosen, and the icons go along.
+them. `moveRow` keeps what is chosen, and icons, check marks and looks go along.
 
 ## Menus and keys
 
@@ -281,6 +291,7 @@ fields without being asked for. Tab goes from widget to widget, Enter presses th
 | `confirm(window, message, detail, yes, no)` | whether the user agrees |
 | `confirmDanger(...)` | the same, for what cannot be undone |
 | `prompt(window, question, text)` | `Some` text or `None` |
+| `askColor(window, color)` | `Some` color, written `"#2563EB"`, or `None` |
 | `openFile(window, kinds)`, `openFiles`, `saveFile(window, kinds, name)`, `openFolder` | paths, from the dialog of the system |
 
 `yes` and `no` are the words on the buttons; better than OK is what will happen,
@@ -445,7 +456,7 @@ in [`klassic.toml`](../getting-started/projects.md) say the same. See
 ## Testing
 
 A program can do what its user would: `click(widget)`, `choose(list, place)`,
-`pressKey(window, "Ctrl+S")`, `pressAt(canvas, x, y)`,
+`toggleRow(list, row)`, `pressKey(window, "Ctrl+S")`, `pressAt(canvas, x, y)`,
 `dragRow(source, row, target, place)`. The handlers run at the next
 `step(false)`, which handles what has happened and returns.
 `scriptDialogs(Some(answer))` answers every dialog from then on without showing

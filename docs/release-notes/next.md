@@ -23,7 +23,11 @@
 - Dialogs with details and words of your own on the buttons, dialogs you build
   yourself, `popup`, the clipboard, kinds of files, folders.
 - Icons and small pictures in tables, lists and trees: `setRowIcon`,
-  `setNodeIcon`.
+  `setNodeIcon`; check boxes before their rows with `setCheckable`, and colors for
+  rows and cells with `setRowStyle`.
+- `comboBox` is a field with a list of answers, `colorPicker` and `askColor` let
+  the user choose a color, and `flow` lays widgets out on as many lines as they
+  need.
 - `dragRows` lets the user drag rows and nodes, to sort them or to take them to
   another list, table or tree; `moveRow`, `moveNode`, and a place for `addRow`.
 - `onFilesDropped` for files dragged onto a window, `notify` for messages in a

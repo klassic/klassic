@@ -223,6 +223,17 @@ extern "libglib-2.0.so.0" def gVariantNewName(form: String,..., name: String): L
 extern "libglib-2.0.so.0" def gVariantNewParsed(form: String,..., program: String, icon: String, title: String, detail: String): Long = "g_variant_new_parsed"
 extern "libglib-2.0.so.0" def gStrfreev(texts: Long): Unit = "g_strfreev"
 extern "libgtk-3.so.0" def gtkCellRendererPixbufNew(): Long = "gtk_cell_renderer_pixbuf_new"
+extern "libgtk-3.so.0" def gtkComboBoxTextNewWithEntry(): Long = "gtk_combo_box_text_new_with_entry"
+extern "libgtk-3.so.0" def gtkComboBoxGetModel(box: Long): Long = "gtk_combo_box_get_model"
+extern "libgtk-3.so.0" def gtkBinGetChild(bin: Long): Long = "gtk_bin_get_child"
+extern "libgtk-3.so.0" def gtkEntryCompletionNew(): Long = "gtk_entry_completion_new"
+extern "libgtk-3.so.0" def gtkEntryCompletionSetModel(completion: Long, model: Long): Unit = "gtk_entry_completion_set_model"
+extern "libgtk-3.so.0" def gtkEntryCompletionSetTextColumn(completion: Long, column: Int): Unit = "gtk_entry_completion_set_text_column"
+extern "libgtk-3.so.0" def gtkEntryCompletionSetPopupSingleMatch(completion: Long, single: Int): Unit = "gtk_entry_completion_set_popup_single_match"
+extern "libgtk-3.so.0" def gtkEntrySetCompletion(entry: Long, completion: Long): Unit = "gtk_entry_set_completion"
+extern "libgtk-3.so.0" def gtkCellRendererToggleNew(): Long = "gtk_cell_renderer_toggle_new"
+extern "libgtk-3.so.0" def gtkTreeSelectionIterIsSelected(selection: Long, row: Long): Int = "gtk_tree_selection_iter_is_selected"
+extern "libgtk-3.so.0" def gtkTreeViewColumnQueueResize(column: Long): Unit = "gtk_tree_view_column_queue_resize"
 extern "libgtk-3.so.0" def gtkCellRendererTextNew(): Long = "gtk_cell_renderer_text_new"
 extern "libgtk-3.so.0" def gtkTreeSelectionSetMode(selection: Long, mode: Int): Unit = "gtk_tree_selection_set_mode"
 extern "libgtk-3.so.0" def gtkTreeSelectionGetSelectedRows(selection: Long, model: Long): Long = "gtk_tree_selection_get_selected_rows"
@@ -388,6 +399,8 @@ private val hMain = hOwn + 1
 private mutable guiNote = 0L
 private mutable guiCellNote = 0L
 private mutable guiSignNote = 0L
+// Stands for the cell of the check boxes where others have a column.
+private val guiTickColumn = 999
 private mutable guiBus = 0L
 private mutable guiFilesNote = 0L
 // The icons of rows as surfaces, by name, color and density.
@@ -440,6 +453,8 @@ private val sOut = 28
 private val sDrop = 29
 private val sDragEnd = 30
 private val sPopup = 31
+// A check box in a row
+private val sTick = 35
 private val sColumn = 50
 
 // Call `use` with the address and the size of a copy of `text`, which can be
@@ -543,7 +558,7 @@ private def backendTheme(): Unit = {
 // The style sheet of every window. "$7" is tone 7 of the theme.
 private def guiThemeRules(): String = join([
   "window, .k-surface { background-color: $0; color: $7; }",
-  "box.k-popup { background-color: $1; border: 1px solid $5; }",
+  "box.k-popup { background-color: $1; border: 1px solid $5; } box.k-popup .k-surface { background-color: $1; }",
   "layout.k-inside { background-color: $1; }",
   "label { color: inherit; }",
   "button.k { background-image: none; background-color: $2; color: $7; border: 1px solid $5; border-radius: 6px; padding: 4px 12px; min-height: 22px; box-shadow: 0 1px 1px rgba(0,0,0,0.05); text-shadow: none; outline: 2px solid alpha($10 , 0.55); outline-offset: -4px; -gtk-outline-radius: 4px; -gtk-icon-shadow: none; transition: background-color 120ms; }",
@@ -576,12 +591,16 @@ private def guiThemeRules(): String = join([
   "entry:not(:focus) selection { background-color: transparent; color: $7; }",
   "entry placeholder { color: $9; }",
   "combobox button { background-image: none; background-color: $2; color: $7; border: 1px solid $5; border-radius: 6px; padding: 4px 10px; min-height: 22px; box-shadow: 0 1px 1px rgba(0,0,0,0.05); text-shadow: none; }",
+  "window.popup > frame > border { border-color: $5; } window.popup treeview.view { background-color: $1; -GtkTreeView-vertical-separator: 6; } window.popup treeview.view:selected, window.popup treeview.view:hover { background-color: $14; }",
+  "combobox entry { margin-right: -34px; padding-right: 40px; }",
   "combobox button:hover { background-color: $3; } combobox button:disabled { color: $9; background-color: $0; }",
+  "combobox entry ~ button, combobox entry ~ button:disabled { background: none; border: none; box-shadow: none; min-width: 18px; padding: 4px 8px; }",
   "checkbutton, radiobutton { color: $7; outline: 2px solid alpha($10 , 0.55); outline-offset: 0; -gtk-outline-radius: 4px; } checkbutton:disabled, radiobutton:disabled { color: $9; }",
   "checkbutton check, radiobutton radio { background-image: none; background-color: $17; border: 1px solid $6; box-shadow: none; min-width: 16px; min-height: 16px; margin-right: 4px; -gtk-icon-shadow: none; }",
   "checkbutton check { border-radius: 4px; }",
   "checkbutton check:hover, radiobutton radio:hover { border-color: $10; }",
   "checkbutton check:checked, radiobutton radio:checked { background-color: $10; border-color: $10; color: $13; }",
+  "treeview check { background-image: none; background-color: $17; border: 1px solid $6; border-radius: 4px; box-shadow: none; -gtk-icon-shadow: none; } treeview check:checked { background-color: $10; border-color: $10; color: $13; }",
   "checkbutton check:disabled, radiobutton radio:disabled { background-color: $4; border-color: $5; color: $9; }",
   "checkbutton.k-switch check { min-width: 34px; min-height: 18px; border-radius: 10px; -gtk-icon-source: none; color: transparent; background-color: $19; border-color: $19; background-image: radial-gradient(circle, #ffffff 6.5px, rgba(255,255,255,0) 7px); background-size: 18px 18px; background-position: 0px 0px; background-repeat: no-repeat; transition: background-position 120ms; }",
   "checkbutton.k-switch check:checked { background-color: $10; border-color: $10; background-image: radial-gradient(circle, #ffffff 6.5px, rgba(255,255,255,0) 7px); background-position: 16px 0px; }",
@@ -649,6 +668,9 @@ private def backendStyle(id: Int): Unit = {
     val plain = numbers[pColor] < 0 && numbers[pFill] < 0 && numbers[pSize] == 0 && numbers[pBold] == 0
     if(guiIsRich(id)) {
       guiRichColors(id)
+    }
+    if(kind == guiListKind || kind == guiTableKind || kind == guiTreeKind) {
+      gtkWidgetQueueDraw(handle)
     }
     if(kind == guiCanvasKind || kind == guiImageKind) {
       gtkWidgetQueueDraw(handle)
@@ -784,11 +806,20 @@ private def backendMake(id: Int): Unit = {
     }
     guiConnect(button, "clicked", id, sMain)
   } else if(kind == guiTextFieldKind) {
-    val entry = gtkEntryNew()
+    val box = if(guiHasList(id)) gtkComboBoxTextNewWithEntry() else 0L
+    val entry = if(box != 0L) gtkBinGetChild(box) else gtkEntryNew()
     gtkEntrySetText(entry, text)
     gtkEntrySetWidthChars(entry, 1)
     gtkEntrySetVisibility(entry, 1 - numbers[pFlag])
-    guiInsert(id, entry, entry)
+    guiInsert(id, if(box != 0L) box else entry, entry)
+    if(box != 0L) {
+      backendRows(id)
+      val completion = gtkEntryCompletionNew()
+      gtkEntryCompletionSetModel(completion, gtkComboBoxGetModel(box))
+      gtkEntryCompletionSetTextColumn(completion, 0)
+      gtkEntrySetCompletion(entry, completion)
+      gObjectUnref(completion)
+    }
     guiConnect(entry, "changed", id, sMain)
     if(numbers[pFlag] == 0) {
       // What was typed for a password is kept nowhere else.
@@ -1367,6 +1398,9 @@ private def guiMakeTable(id: Int): Unit = {
     gObjectSetInt(cell, "ellipsize", 3, 0L)
     gObjectSetInt(cell, "ypad", 5, 0L)
     gObjectSetInt(cell, "xpad", 8, 0L)
+    if(at == 0) {
+      guiAddTickCell(column, id)
+    }
     guiAddSignCell(column, id, at, guiSignRoom + 2)
     gtkTreeViewColumnPackStart(column, cell, 1)
     gtkTreeViewColumnSetCellDataFunc(column, cell, guiCellNote, long(id * 1000 + at), 0L)
@@ -1409,11 +1443,12 @@ private def backendColumns(id: Int): Unit = {
   gtkTreeSelectionSetMode(gtkTreeViewGetSelection(view), if(guiInts[id][pMany] == 1) 3 else 1)
 }
 
-private def backendRows(id: Int): Unit = if(guiKind(id) == guiDropKind) {
-  gtkComboBoxTextRemoveAll(guiHandle(id))
+private def backendRows(id: Int): Unit = if(guiKind(id) == guiDropKind || guiHasList(id)) {
+  val box = if(guiHasList(id)) guiLongs[id][hFrame] else guiHandle(id)
+  gtkComboBoxTextRemoveAll(box)
   mutable at = 0
   while(at < guiShownRows(id)) {
-    gtkComboBoxTextAppendText(guiHandle(id), guiCell(id, at, 0))
+    gtkComboBoxTextAppendText(box, guiCell(id, at, 0))
     at += 1
   }
 } else {
@@ -1455,9 +1490,47 @@ private def backendRows(id: Int): Unit = if(guiKind(id) == guiDropKind) {
 private def backendRow(id: Int, line: Int): Unit = gtkWidgetQueueDraw(guiHandle(id))
 
 private def guiShowCell(cell: Long, model: Long, row: Long, id: Int, column: Int): Unit = {
+  val line = guiLineIn(id, model, row)
+  gObjectSetText(cell, "text", if(guiKind(id) == guiTreeKind) guiTitles[id][line] else guiCell(id, line, column), 0L)
+  if(guiDyed[id]) {
+    val (ink, _, bold) = guiCellLook(id, guiRowAt(id, line), column, false)
+    gObjectSetText(cell, "foreground", guiCss(ink), 0L)
+    gObjectSetInt(cell, "weight", if(bold) 700 else 400, 0L)
+    guiDyeCell(cell, id, line, column, row)
+  }
+}
+
+// The line or the node that the store has at `row`.
+private def guiLineIn(id: Int, model: Long, row: Long): Int = {
   val at = guiScratch + 128L
-  gtkTreeModelGetInt(model, row, 0, at, -1)
-  gObjectSetText(cell, "text", guiCell(id, guiInt32(at), column), 0L)
+  gtkTreeModelGetInt(model, row, guiOne(guiKind(id) == guiTreeKind), at, -1)
+  guiInt32(at)
+}
+
+// Give a cell the ground of its row, which would hide that of a chosen one.
+private def guiDyeCell(cell: Long, id: Int, line: Int, column: Int, row: Long): Unit = if(guiDyed[id]) {
+  val chosen = gtkTreeSelectionIterIsSelected(gtkTreeViewGetSelection(guiHandle(id)), row) != 0
+  val (_, ground, _) = guiCellLook(id, guiRowAt(id, line), column, chosen)
+  if(ground >= 0) {
+    gObjectSetText(cell, "cell-background", guiCss(ground), 0L)
+  } else {
+    gObjectSetInt(cell, "cell-background-set", 0, 0L)
+  }
+}
+
+// The check boxes in the first column.
+private def guiAddTickCell(column: Long, id: Int): Unit = {
+  val cell = gtkCellRendererToggleNew()
+  gObjectSetInt(cell, "visible", 0, 0L)
+  gObjectSetInt(cell, "xpad", if(guiKind(id) == guiTreeKind) 4 else 6, 0L)
+  gtkTreeViewColumnPackStart(column, cell, 0)
+  gtkTreeViewColumnSetCellDataFunc(column, cell, guiSignNote, long(id * 1000 + guiTickColumn), 0L)
+  guiConnect(cell, "toggled", id, sTick)
+}
+
+private def backendCheckable(id: Int): Unit = {
+  gtkTreeViewColumnQueueResize(gtkTreeViewGetColumn(guiHandle(id), 0))
+  gtkWidgetQueueDraw(guiHandle(id))
 }
 
 // The part of a column that shows icons, `width` wide.
@@ -1471,14 +1544,18 @@ private def guiAddSignCell(column: Long, id: Int, at: Int, width: Int): Unit = {
 }
 
 private def guiShowSign(cell: Long, model: Long, row: Long, id: Int, column: Int): Unit = {
-  val seen = guiHasSigns(id, column)
+  val ticks = column == guiTickColumn
+  val seen = if(ticks) guiCheckable[id] else guiHasSigns(id, column)
   gObjectSetInt(cell, "visible", guiOne(seen), 0L)
   if(seen) {
-    val at = guiScratch + 128L
-    val tree = guiKind(id) == guiTreeKind
-    gtkTreeModelGetInt(model, row, if(tree) 1 else 0, at, -1)
-    val (sign, color) = if(tree) guiSignOf(id, guiInt32(at), 0) else guiCellSign(id, guiInt32(at), column)
-    gObjectSetLong(cell, "surface", if(sign == "") 0L else guiSignSurface(sign, guiSignInk(id, color), gtkWidgetGetScaleFactor(guiHandle(id))), 0L)
+    val line = guiLineIn(id, model, row)
+    if(ticks) {
+      gObjectSetInt(cell, "active", guiOne(guiIsTicked(id, guiRowAt(id, line))), 0L)
+    } else {
+      val (sign, color) = if(guiKind(id) == guiTreeKind) guiSignOf(id, line, 0) else guiCellSign(id, line, column)
+      gObjectSetLong(cell, "surface", if(sign == "") 0L else guiSignSurface(sign, guiSignInk(id, color), gtkWidgetGetScaleFactor(guiHandle(id))), 0L)
+    }
+    guiDyeCell(cell, id, line, if(ticks) 0 else column, row)
   }
 }
 
@@ -1755,9 +1832,11 @@ private def guiMakeTree(id: Int): Unit = {
   val column = gtkTreeViewColumnNew()
   val cell = gtkCellRendererTextNew()
   gObjectSetInt(cell, "ypad", 4, 0L)
+  guiAddTickCell(column, id)
   guiAddSignCell(column, id, 0, guiSignRoom - 2)
   gtkTreeViewColumnPackStart(column, cell, 1)
   gtkTreeViewColumnAddAttribute(column, cell, "text", 0)
+  gtkTreeViewColumnSetCellDataFunc(column, cell, guiCellNote, long(id * 1000), 0L)
   gtkTreeViewAppendColumn(view, column)
   while(guiNodes.size() <= id) {
     guiNodes.push(Array#empty())
@@ -1986,6 +2065,10 @@ private def guiPaintIcon(id: Int, cairo: Long, widget: Long): Unit = if(guiTexts
   val color = guiScratch + 64L
   gtkStyleContextGetColor(gtkWidgetGetStyleContext(widget), gtkWidgetGetStateFlags(widget), color)
   cairoSetSourceRgb(cairo, guiFloatAt(color), guiFloatAt(color + 8L), guiFloatAt(color + 16L))
+  val ink = guiFaceInk(id, -1)
+  if(ink >= 0) {
+    guiSource(cairo, ink)
+  }
   guiInkPath(cairo, guiScaled(guiIcon(guiTexts[id][tIcon]), 0.0, 0.0, 0.75), 1.5)
 }
 
@@ -2353,7 +2436,10 @@ private def guiKeyPressed(id: Int, event: Long): Int = {
     guiTyped(focused, key, if(mods >= guiControlKey) "" else guiLetter(gdkKeyvalToUnicode(value)), mods)
     1
   } else if(key == "Enter" && mods == 0 && kind != guiTextAreaKind && kind != guiButtonKind && kind != guiLinkKind && kind != guiTableKind && kind != guiListKind && kind != guiTreeKind) guiOne(guiEntered(id, focused))
-  else if(key == "Escape" && mods == 0 && guiInts[id][pValue] >= 0) {
+  else if(key == "Space" && mods == 0 && (kind == guiTableKind || kind == guiListKind || kind == guiTreeKind) && guiCheckable[focused] && gtkWindowGetFocus(guiHandle(id)) == guiHandle(focused)) {
+    guiToggleChosen(focused)
+    1
+  } else if(key == "Escape" && mods == 0 && guiInts[id][pValue] >= 0) {
     guiRaise(id, aMain)
     1
   } else 0
@@ -2536,6 +2622,14 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
       }
       guiRaise(id, aFocus)
     }
+    0
+  } else if(what == sTick) {
+    // `a` is the path of the row.
+    val path = gtkTreePathNewFromString(__stringAt(a))
+    val view = guiHandle(id)
+    gtkTreeModelGetIter(gtkTreeViewGetModel(view), guiScratch, path)
+    gtkTreePathFree(path)
+    guiToggled(id, guiRowAt(id, guiLineIn(id, gtkTreeViewGetModel(view), guiScratch)))
     0
   } else if(what >= sColumn) {
     // The title of a column was pressed, or a cell of it edited: then `a` is

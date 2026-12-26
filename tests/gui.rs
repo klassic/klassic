@@ -30,6 +30,7 @@ fn gui_programs_build_for_every_target() {
                     "tests/gui/moving.kl",
                     "tests/gui/tray.kl",
                     "tests/gui/rich.kl",
+                    "tests/gui/rows.kl",
                     "examples/gui_counter.kl",
                     "examples/gui_notes.kl",
                     "examples/gui_gallery.kl",

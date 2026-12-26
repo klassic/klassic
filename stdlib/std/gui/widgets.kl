@@ -43,6 +43,10 @@ private def guiHolder(kind: Int, parent: Widget): Widget = guiMake(guiChild(kind
 def column(parent: Widget): Widget = guiHolder(guiColumnKind, parent)
 def row(parent: Widget): Widget = guiHolder(guiRowKind, parent)
 
+// Widgets side by side that go on in the next line where they have no room, as
+// words do: for tags, for tiles, or for a bar in a narrow window.
+def flow(parent: Widget): Widget = guiHolder(guiFlowKind, parent)
+
 // Widgets in lines of `columns`, each column as wide as it needs. A form has
 // its labels in one column and its fields in the next.
 def grid(parent: Widget, columns: Int): Widget = {

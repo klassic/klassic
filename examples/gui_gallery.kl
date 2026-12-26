@@ -1,8 +1,6 @@
 // Every kind of widget, page by page, in the theme and the color you choose.
 import std.gui
 
-val accents = [("Blue", "#2563eb"), ("Violet", "#7c3aed"), ("Green", "#18794e"), ("Orange", "#c2570c")]
-
 val win = window("Gallery", 820, 600)
 val state = statusBar(win, "Try the widgets: what they say appears here")
 def say(text: String): Unit = setText(state, text)
@@ -20,7 +18,7 @@ button(bar, "New", () => say("New")).icon("new")
 button(bar, "", () => say("Star")).icon("star").tooltip("A button that is only an icon")
 spacer(bar)
 label(bar, "Accent")
-dropDown(bar, accents.map((a) => a._1), (at) => { setAccent(accents[at]._2); draw() }).width(120).select(0)
+colorPicker(bar, "#2563eb", (color) => { setAccent(color); draw() })
 toggle(bar, "Dark", isDark(), (on) => { setTheme(if(on) "dark" else "light"); draw() })
 
 val book = tabs(win).grow()
@@ -79,6 +77,8 @@ label(fields, "E-mail")
 val mail = textField(fields, "ada@", (text) => check(text)).placeholder("name@example.com")
 label(fields, "Password")
 passwordField(fields, "secret")
+label(fields, "Country")
+comboBox(fields, ["Austria", "Brazil", "Canada", "Denmark", "Egypt", "France", "Ghana"], "Canada", (text) => say("Country: " + text))
 label(fields, "Birthday")
 datePicker(fields, "1990-12-10", (day) => say("Birthday: " + day))
 label(fields, "Comment")
@@ -111,6 +111,9 @@ foreach(row in [0 1 3 4 5 6 7]) { setRowIcon(planets, row, "star") }
 alignRight(planets, 1)
 alignRight(planets, 2)
 setSortable(planets)
+setCheckable(planets, (row, on) => say("#{cell(planets, row, 0)} is #{if(on) "marked" else "not marked"}"))
+checkRow(planets, 2)
+setRowStyle(planets, 2, "success", bold = true)
 setEditable(planets, (row, column, text) => say("#{cell(planets, row, 0)} has #{text} now"))
 dragRows(planets, planets, (row, place) => moveRow(planets, row, place))
 val beside = contextMenu(planets)
@@ -131,6 +134,11 @@ button(asks, "Name", () => prompt(win, "What is your name?", "Ada") match {
   case None => say("No name")
 }).align("fill")
 label(asks, "asks for a text")
+button(asks, "Color", () => askColor(win) match {
+  case Some(color) => say(color)
+  case None => say("No color")
+}).align("fill")
+label(asks, "asks for a color")
 button(asks, "File", () => openFile(win) match {
   case Some(path) => say(path)
   case None => say("No file")

@@ -192,6 +192,18 @@ def moveRow(list: Widget, row: Int, place: Int): Unit = {
     }
     guiMoveOne(guiSigns[id], row, into)
   }
+  if(guiTicks[id].size() > 0) {
+    while(guiTicks[id].size() < guiRows[id].size()) {
+      guiTicks[id].push(false)
+    }
+    guiMoveOne(guiTicks[id], row, into)
+  }
+  if(guiDyes[id].size() > 0) {
+    while(guiDyes[id].size() < guiRows[id].size()) {
+      guiDyes[id].push(Array#empty())
+    }
+    guiMoveOne(guiDyes[id], row, into)
+  }
   val marks = guiMarks[id]
   mutable at = 0
   while(at < marks.size()) {
