@@ -51,7 +51,7 @@ function Take($name, $r) {
     Write-Host "SHOT $name $($b.Substring($i, [Math]::Min(4000, $b.Length - $i)))"
   }
 }
-$runs = Get-Content tools-tmp/runs.json | ConvertFrom-Json
+$runs = Get-Content -Raw tools-tmp/runs.json | ConvertFrom-Json
 foreach ($run in $runs) {
   $name = $run.program
   if (-not (Test-Path "$name.exe")) { & target\debug\klassic.exe build "tools-tmp\$name.kl" -o "$name.exe" }

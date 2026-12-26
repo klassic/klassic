@@ -1,3 +1,2 @@
-[{"program":"look","theme":"light","title":"Look","tag":"lig","steps":["none","click 300 260","key abc","right 300 300"]},
- {"program":"look","theme":"dark","title":"Look","tag":"dar","steps":["none","click 300 260","key abc^z","right 300 300"]},
- {"program":"look","theme":"light","title":"Look","tag":"pas","steps":["click 300 110","key xy","right 300 110"]}]
+[{"program":"look","theme":"light","title":"Look","tag":"mli","steps":["click 40 72","key {ESC}","none","right 300 300"]},
+ {"program":"look","theme":"dark","title":"Look","tag":"mda","steps":["click 40 72","key {ESC}","none","right 300 300"]}]

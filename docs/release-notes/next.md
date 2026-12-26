@@ -19,7 +19,7 @@
   `image`; `setError` marks a field.
 - Tables that the user sorts and edits, with several chosen rows; trees that lose
   single nodes and are filled in when opened.
-- Menus in menus, context menus, marks and keys for menu items, `shortcut`.
+- Menus in menus, context menus, icons, marks and keys for menu items, `shortcut`.
 - Dialogs with details and words of your own on the buttons, dialogs you build
   yourself, `popup`, the clipboard, kinds of files, folders.
 - Icons and small pictures in tables, lists and trees: `setRowIcon`,

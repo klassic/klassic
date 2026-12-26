@@ -374,13 +374,13 @@ def drawIcon(canvas: Widget, name: String, x: Int, y: Int, size: Int, color: Str
 // The names that `setIcon`, `icon` and `drawIcon` know.
 def iconNames(): List<String> = Array#toList(guiIconNames)
 
-// Give a button an icon before its text; one without a text shows the icon
-// only.
+// Give a button or an item of a menu an icon before its text; a button without a
+// text shows the icon only.
 def setIcon(widget: Widget, name: String): Unit = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
-  if(kind != guiButtonKind && kind != guiImageKind) {
-    __fail("gui: only a button or an icon has an icon")
+  if(kind != guiButtonKind && kind != guiImageKind && (kind != guiMenuItemKind || guiInts[id][pFlag] == 1)) {
+    __fail("gui: only a button, an icon or an item of a menu without a mark has an icon")
   }
   if(name != "") {
     guiIconPlace(name)

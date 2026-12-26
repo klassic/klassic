@@ -169,8 +169,10 @@ def setBackground(widget: Widget, color: String): Unit = {
   guiRestyleAll(id)
 }
 
-private def guiRestyleAll(id: Int): Unit = if(guiKind(id) < guiMenuKind) {
-  guiRestyle(id)
+private def guiRestyleAll(id: Int): Unit = if(guiKind(id) == guiMenuItemKind) backendStyle(id) else if(guiKind(id) <= guiMenuKind) {
+  if(guiKind(id) < guiMenuKind) {
+    guiRestyle(id)
+  }
   val kids = guiKids[id]
   mutable at = 0
   while(at < kids.size()) {

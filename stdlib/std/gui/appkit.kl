@@ -844,6 +844,8 @@ private def backendStyle(id: Int): Unit = {
       guiSet(view, "setBackgroundColor:", guiColorOf(guiTop(id)))
     }
     guiSet(guiLongs[id][hFrame], "setNeedsDisplay:", 1L)
+  } else if(kind == guiMenuItemKind) {
+    guiSet(view, "setImage:", if(guiTexts[id][tIcon] == "") 0L else guiIconImage(guiTexts[id][tIcon], 16))
   } else if(view == 0L) {
     // Painted with what holds it.
     guiSet(guiSurface(id), "setNeedsDisplay:", 1L)

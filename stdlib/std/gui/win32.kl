@@ -97,6 +97,7 @@ extern "user32.dll" def createMenu(): Long = "CreateMenu"
 extern "user32.dll" def createPopupMenu(): Long = "CreatePopupMenu"
 extern "user32.dll" def appendMenu(menu: Long, flags: Int, id: Long, text: Long): Int = "AppendMenuW"
 extern "user32.dll" def modifyMenu(menu: Long, place: Int, flags: Int, id: Long, text: Long): Int = "ModifyMenuW"
+extern "user32.dll" def setMenuItemInfo(menu: Long, item: Int, byPlace: Int, information: Long): Int = "SetMenuItemInfoW"
 extern "user32.dll" def enableMenuItem(menu: Long, item: Int, flags: Int): Int = "EnableMenuItem"
 extern "user32.dll" def checkMenuItem(menu: Long, item: Int, flags: Int): Int = "CheckMenuItem"
 extern "user32.dll" def deleteMenu(menu: Long, item: Int, flags: Int): Int = "DeleteMenu"
@@ -128,6 +129,10 @@ extern "gdi32.dll" def setBkColor(dc: Long, color: Int): Int = "SetBkColor"
 extern "gdi32.dll" def setBkMode(dc: Long, mode: Int): Int = "SetBkMode"
 extern "gdiplus.dll" def gdiplusStartup(token: Long, input: Long, output: Long): Int = "GdiplusStartup"
 extern "gdiplus.dll" def gdipCreateFromHDC(dc: Long, graphics: Long): Int = "GdipCreateFromHDC"
+extern "gdiplus.dll" def gdipCreateBitmap(width: Int, height: Int, stride: Int, format: Int, dots: Long, picture: Long): Int = "GdipCreateBitmapFromScan0"
+extern "gdiplus.dll" def gdipGetImageGraphics(picture: Long, graphics: Long): Int = "GdipGetImageGraphicsContext"
+extern "gdiplus.dll" def gdipCreateHandle(picture: Long, handle: Long, behind: Int): Int = "GdipCreateHBITMAPFromBitmap"
+extern "gdiplus.dll" def gdipDisposeImage(picture: Long): Int = "GdipDisposeImage"
 extern "gdiplus.dll" def gdipDeleteGraphics(graphics: Long): Int = "GdipDeleteGraphics"
 extern "gdiplus.dll" def gdipSetSmoothing(graphics: Long, mode: Int): Int = "GdipSetSmoothingMode"
 extern "gdiplus.dll" def gdipSetPixelOffset(graphics: Long, mode: Int): Int = "GdipSetPixelOffsetMode"
@@ -1233,7 +1238,7 @@ private def backendStyle(id: Int): Unit = {
   guiUseScreen(id)
   val kind = guiKind(id)
   val window = guiHandle(id)
-  if(window != 0L) {
+  if(kind == guiMenuItemKind) guiDressItem(id) else if(window != 0L) {
     if(kind == guiWindowKind) {
       guiDressWindow(id)
     } else if(kind == guiTextFieldKind || kind == guiTextAreaKind || kind == guiNumberKind || kind == guiTabsKind || kind == guiListKind || kind == guiTableKind || kind == guiTreeKind || kind == guiDropKind || kind == guiScrollKind) {
@@ -2746,7 +2751,6 @@ private def guiHearText(id: Int): Unit = {
     if(end > 0 && guiUnitAt(old, oldSize - end) / 1024 == 55) {
       end -= 1
     }
-    guiMoment += 1
     guiNoteChange(id, head, guiNarrowPart(old, head, oldSize - head - end), oldSize - head - end, guiNarrowPart(now, head, size - head - end), size - head - end)
   }
   if(old != 0L) {
@@ -2830,6 +2834,47 @@ private def guiRenameItem(id: Int): Unit = {
   val words = guiWide(guiMenuWords(id))
   modifyMenu(guiHandle(id), guiCommand(id), 8 * guiInts[id][pValue] + 1 - guiInts[id][pEnabled], long(guiCommand(id)), words)
   guiFree(words)
+  guiDressItem(id)
+}
+
+// Give an item of a menu its icon, in the color and the size of now.
+private def guiDressItem(id: Int): Unit = {
+  val old = guiLongs[id][hMore]
+  if(guiTexts[id][tIcon] != "" || old != 0L) {
+    val picture = if(guiTexts[id][tIcon] == "") 0L else guiIconBitmap(guiTexts[id][tIcon], guiDots(16), guiToneOf(toneText))
+    val before = guiStackTop
+    // MENUITEMINFOW with MIIM_BITMAP
+    val information = guiRoom(80L)
+    __pokeWord(information, 80L + 128L * 4294967296L)
+    __pokeWord(information + 72L, picture)
+    setMenuItemInfo(guiHandle(id), guiCommand(id), 0, information)
+    guiStackTop = before
+    if(old != 0L) {
+      deleteObject(old)
+      ()
+    }
+    guiLongs[id][hMore] = picture
+  }
+}
+
+// A picture that is clear around the icon.
+private def guiIconBitmap(name: String, size: Int, rgb: Int): Long = {
+  val before = guiStackTop
+  val out = guiRoom(8L)
+  // PixelFormat32bppPARGB
+  gdipCreateBitmap(size, size, 0, 0xE200B, 0L, out)
+  val picture = __peekWord(out)
+  gdipGetImageGraphics(picture, out)
+  val graphics = __peekWord(out)
+  gdipSetSmoothing(graphics, 4)
+  gdipSetPixelOffset(graphics, 4)
+  guiDrawIcon(graphics, name, 0, 0, size, rgb)
+  gdipDeleteGraphics(graphics)
+  gdipCreateHandle(picture, out, 0)
+  val handle = __peekWord(out)
+  gdipDisposeImage(picture)
+  guiStackTop = before
+  handle
 }
 
 private def backendMenuItem(id: Int): Unit = {
@@ -2947,7 +2992,10 @@ private def backendForget(id: Int): Unit = {
     }
   } else if(kind == guiMenuItemKind || kind == guiMenuLineKind) {
     deleteMenu(handle, guiCommand(id), 0)
-    ()
+    if(guiLongs[id][hMore] != 0L) {
+      deleteObject(guiLongs[id][hMore])
+      ()
+    }
   } else if(handle != 0L) {
     if(guiLongs[id][hKept] != 0L) {
       guiFree(guiLongs[id][hKept])
@@ -3175,6 +3223,8 @@ private def backendStep(wait: Boolean): Unit = {
 }
 
 private def guiHand(message: Long): Unit = {
+  // Windows tells about a text in the place of another as two changes.
+  guiMoment += 1
   val window = __peekWord(message)
   val what = guiInt32(message + 8L)
   // WM_KEYDOWN, WM_SYSKEYDOWN

@@ -41,6 +41,7 @@ failed: index out of range for the list
 9 rows, true
 7 item 1
 Err(gui: there is no icon "no such")
+Err(gui: only a button, an icon or an item of a menu without a mark has an icon)
 Err(gui: there is no column 2)
 Err(gui: cannot read a picture from missing.png)
 dropped [a.txt, b c.txt]

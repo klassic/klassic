@@ -189,7 +189,7 @@ about one.
 
 ```klassic,norun
 val file = menu(win, "File")
-menuItem(file, "Save", () => save(), "Ctrl+S")
+menuItem(file, "Save", () => save(), "Ctrl+S").icon("save")
 menuCheck(file, "Save by itself", true, (on) => println(on))
 menuSeparator(file)
 val recent = menu(file, "Recent")      // a menu in a menu
@@ -260,8 +260,8 @@ and `.flat()` shows no frame until the pointer is there. `.color(c)`,
 `"text"`, `"muted"`, `"accent"`, `"danger"`, `"success"`, `"warning"`,
 `"window"`, `"card"`, `"border"`, `"selection"`, `"fill"`.
 
-`.icon(name)` puts one of the built-in icons on a button; `iconNames()` lists
-them and the gallery shows them.
+`.icon(name)` puts one of the built-in icons on a button or an item of a menu;
+`iconNames()` lists them and the gallery shows them.
 
 ## Drawing
 

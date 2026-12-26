@@ -532,7 +532,7 @@ private def backendStyle(id: Int): Unit = {
   val numbers = guiInts[id]
   val kind = numbers[pKind]
   val handle = guiHandle(id)
-  if(handle != 0L) {
+  if(kind == guiMenuItemKind) gtkWidgetQueueDraw(handle) else if(handle != 0L) {
     if(kind == guiButtonKind) {
       guiClassIf(handle, "primary", numbers[pStyle] == guiPrimaryStyle)
       guiClassIf(handle, "danger", numbers[pStyle] == guiDangerStyle)
@@ -1610,7 +1610,11 @@ private def guiPaintSurface(cairo: Long, layout: Long): Unit = {
 }
 
 // The icon of a button, in the color of its text.
-private def guiPaintIcon(id: Int, cairo: Long, widget: Long): Unit = {
+private def guiPaintIcon(id: Int, cairo: Long, widget: Long): Unit = if(guiTexts[id][tIcon] != "") {
+  if(guiKind(id) == guiMenuItemKind) {
+    // In the place for a mark
+    cairoTranslate(cairo, 12.0, double((gtkWidgetGetAllocatedHeight(widget) - 18) / 2))
+  }
   val color = guiScratch + 64L
   gtkStyleContextGetColor(gtkWidgetGetStyleContext(widget), gtkWidgetGetStateFlags(widget), color)
   cairoSetSourceRgb(cairo, guiFloatAt(color), guiFloatAt(color + 8L), guiFloatAt(color + 16L))
@@ -1673,6 +1677,9 @@ private def backendMenuItem(id: Int): Unit = {
       gtkCheckMenuItemSetActive(item, guiInts[id][pValue])
     }
     guiConnect(item, if(guiInts[id][pFlag] == 1) "toggled" else "activate", id, sMain)
+    // G_CONNECT_AFTER | G_CONNECT_SWAPPED: the icon lies on what GTK has painted.
+    gSignalConnect(item, "draw", guiNote, long(id * 100 + sIcon), 0L, 3)
+    ()
   }
 }
 
