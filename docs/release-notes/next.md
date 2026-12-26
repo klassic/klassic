@@ -126,3 +126,6 @@ application on macOS.
   more only when the program needs it. The default heap is as large there as on
   the other systems, so a program can keep about 1.9 GB of data alive instead of
   380 MB.
+- A Windows console shows text beyond ASCII as it is, and gives a program what is
+  typed there, whatever its code page: `println("日本語")` came out garbled. Files
+  and pipes hold UTF-8, as before.

@@ -46,6 +46,11 @@ pub(crate) enum ImportSymbol {
     GetFileAttributesA,
     GetLastError,
     ReadFile,
+    GetConsoleMode,
+    ReadConsoleW,
+    WriteConsoleW,
+    MultiByteToWideChar,
+    WideCharToMultiByte,
     FindFirstFileA,
     FindNextFileA,
     FindClose,
@@ -78,7 +83,7 @@ pub(crate) enum ImportSymbol {
 }
 
 impl ImportSymbol {
-    pub(crate) const ALL: [ImportSymbol; 51] = [
+    pub(crate) const ALL: [ImportSymbol; 56] = [
         ImportSymbol::GetStdHandle,
         ImportSymbol::WriteFile,
         ImportSymbol::ExitProcess,
@@ -101,6 +106,11 @@ impl ImportSymbol {
         ImportSymbol::GetFileAttributesA,
         ImportSymbol::GetLastError,
         ImportSymbol::ReadFile,
+        ImportSymbol::GetConsoleMode,
+        ImportSymbol::ReadConsoleW,
+        ImportSymbol::WriteConsoleW,
+        ImportSymbol::MultiByteToWideChar,
+        ImportSymbol::WideCharToMultiByte,
         ImportSymbol::FindFirstFileA,
         ImportSymbol::FindNextFileA,
         ImportSymbol::FindClose,
@@ -160,6 +170,11 @@ impl ImportSymbol {
             ImportSymbol::GetFileAttributesA => "GetFileAttributesA",
             ImportSymbol::GetLastError => "GetLastError",
             ImportSymbol::ReadFile => "ReadFile",
+            ImportSymbol::GetConsoleMode => "GetConsoleMode",
+            ImportSymbol::ReadConsoleW => "ReadConsoleW",
+            ImportSymbol::WriteConsoleW => "WriteConsoleW",
+            ImportSymbol::MultiByteToWideChar => "MultiByteToWideChar",
+            ImportSymbol::WideCharToMultiByte => "WideCharToMultiByte",
             ImportSymbol::FindFirstFileA => "FindFirstFileA",
             ImportSymbol::FindNextFileA => "FindNextFileA",
             ImportSymbol::FindClose => "FindClose",

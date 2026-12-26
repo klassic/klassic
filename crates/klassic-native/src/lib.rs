@@ -650,6 +650,7 @@ mod record_copies;
 mod root_lifetimes;
 mod source_view;
 mod type_names;
+mod windows_console;
 mod windows_system;
 pub use coverage::{COVERAGE_VARIABLE, Probe};
 pub use generator::generator_profile::{PROFILE_VARIABLE, PROFILED_CALLS, ProfiledPlace};
