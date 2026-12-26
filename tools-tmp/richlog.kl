@@ -1,11 +1,11 @@
-import std.gui
+import kgui
 import std.time
 val win = window("Log", 640, 420)
 val area = richText(win, "").grow()
 val plain = textArea(win, "").grow()
 val start = nowMillis()
 mutable i = 0
-while(i < 3000) {
+while(i < 1000) {
   appendText(area, "12:00 ", color = "muted")
   appendText(area, "line #{i} of the log is here\n", color = if(i % 7 == 0) "danger" else null)
   appendText(plain, "line #{i} of the log is here\n")
@@ -23,7 +23,7 @@ foreach(round in [1 2 3]) {
   insertText(area, "x")
   clearStyles(area)
   mutable at = 0
-  while(at < 100000) {
+  while(at < 40000) {
     setStyle(area, at, at + 4, color = "accent", bold = at % 100 == 0)
     at += 20
   }

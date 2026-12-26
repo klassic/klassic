@@ -99,7 +99,9 @@ foreach ($run in $runs) {
       }
     }
     elseif ($a[0] -ne 'none') {
-      [Shot]::SetCursorPos($r.L + [int]$a[1], $r.T + [int]$a[2]) | Out-Null
+      # Places in the window at 96 dpi
+      $k = [Shot]::GetDpiForWindow($h) / 96
+      [Shot]::SetCursorPos($r.L + 8 * $k + [int]$a[1] * $k, $r.T + 31 * $k + [int]$a[2] * $k) | Out-Null
       Start-Sleep -Milliseconds 100
       if ($a[0] -eq 'click') { [Shot]::mouse_event(2,0,0,0,0); [Shot]::mouse_event(4,0,0,0,0) }
       if ($a[0] -eq 'double') { [Shot]::mouse_event(2,0,0,0,0); [Shot]::mouse_event(4,0,0,0,0); [Shot]::mouse_event(2,0,0,0,0); [Shot]::mouse_event(4,0,0,0,0) }

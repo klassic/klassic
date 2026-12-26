@@ -23,8 +23,14 @@ jobs:
         shell: pwsh
       - run: |
           $env:BRIEF = '1'
-          target\debug\klassic.exe tools-tmp/richadd.kl
-          target\debug\klassic.exe tools-tmp/richlog.kl
+          target\debug\klassic.exe build tools-tmp/richlog.kl -o richlog.exe
+          ./richlog.exe | Out-String
+          $env:HIDE = '1'
+          ./richlog.exe | Out-String
+          $env:FREEZE = '1'
+          ./richlog.exe | Out-String
+          $env:HIDE = $null
+          ./richlog.exe | Out-String
         shell: pwsh
       - run: ./tools-tmp/shot.ps1
         shell: pwsh
