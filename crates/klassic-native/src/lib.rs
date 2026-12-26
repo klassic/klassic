@@ -637,6 +637,7 @@ mod local_functions;
 mod monomorphize;
 mod numeric_fold;
 mod own_names;
+mod owned_tables;
 
 #[allow(clippy::result_large_err)]
 mod generator;

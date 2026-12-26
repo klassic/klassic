@@ -1,0 +1,40 @@
+import std.list
+import std.result
+// A case without fields is one object for the whole program. It has to stay
+// what it is while the collector moves everything around it.
+enum Tree { case Leaf; case Node(left: Tree, right: Tree) }
+enum Day { case Mon; case Tue; case Wed; case Thu; case Fri; case Sat; case Sun; case Eighth; case Ninth; case Tenth }
+enum Chain<a> { case Link(head: a, rest: Chain<a>); case End }
+def make(depth: Int): Tree = if(depth == 0) Leaf else Node(make(depth - 1), make(depth - 1))
+def count(tree: Tree): Int = tree match { case Leaf => 1; case Node(l, r) => count(l) + count(r) }
+def chain(n: Int): Chain<String> = if(n == 0) End else Link("n" + n, chain(n - 1))
+def length(c: Chain<String>): Int = c match { case End => 0; case Link(_, rest) => 1 + length(rest) }
+def next(day: Day): Day = day match {
+  case Mon => Tue; case Tue => Wed; case Wed => Thu; case Thu => Fri; case Fri => Sat
+  case Sat => Sun; case Sun => Eighth; case Eighth => Ninth; case Ninth => Tenth; case Tenth => Mon
+}
+def even(n: Int): Option<Int> = if(n % 2 == 0) Some(n) else None
+val kept = make(8)
+mutable day = Mon
+mutable total = 0
+mutable odd = 0
+foreach(i in range(0, 40)) {
+  total += count(make(7)) + length(chain(20))
+  day = next(day)
+  even(i) match { case None => { odd += 1 }; case Some(v) => { total += v } }
+}
+println(total + count(kept))
+println(odd)
+println(day)
+println([Mon, Eighth, Ninth, Tenth, next(Ninth)])
+println(Leaf == Leaf)
+println(make(3) == make(3))
+println(make(3) == make(2))
+val none: Option<String> = None
+println(none)
+val absent: Day? = null
+println(absent == null)
+def failing(n: Int): Tree = if(1 / n == 0) Leaf else Node(Leaf, Leaf)
+println(attempt(() => failing(0)))
+println(attempt(() => failing(2)))
+println(count(failing(1)))

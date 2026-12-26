@@ -1,0 +1,73 @@
+// A Boolean in an array takes a byte, one that may be null a word.
+import std.array
+import std.list
+import std.result
+
+record Row { cells: Array<Boolean>; name: String }
+enum Held { case Bits(all: Array<Boolean>); case Nothing }
+
+def first<a>(xs: Array<a>): a = xs[0]
+def swap<a>(xs: Array<a>, i: Int, j: Int): Unit = {
+  val kept = xs[i]
+  xs[i] = xs[j]
+  xs[j] = kept
+}
+def fill<a>(xs: Array<a>, value: a, n: Int): Array<a> = {
+  mutable i = 0
+  while(i < n) { xs.push(value); i += 1 }
+  xs
+}
+def count(xs: Array<Boolean>): Int = {
+  mutable n = 0
+  foreach(x in xs) { if(x) n += 1 }
+  n
+}
+
+foreach(size in [0 1 7 8 9 15 16 17 31]) {
+  val all = Array#new(size, true)
+  println("#{size} #{all.size()} #{count(all)} #{count(Array#new(size, false))}")
+}
+
+val grown: Array<Boolean> = Array#empty()
+mutable i = 0
+while(i < 40) { grown.push(i % 3 == 0); i += 1 }
+println(grown)
+swap(grown, 0, 1)
+println(first(grown))
+println(count(grown))
+while(grown.size() > 9) { grown.pop() }
+println(grown)
+println(count(fill(grown, true, 20)))
+
+val listed = Array#fromList([true false true true])
+println(listed.toList())
+println(listed == Array#fromList([true false true true]))
+println(listed == Array#fromList([true false true false]))
+println(listed.toList().map((x) => !x))
+val flip = (at: Int) => { listed[at] = !listed[at] }
+flip(1)
+flip(3)
+println(listed)
+
+val maybe: Array<Boolean?> = Array#new(3, null)
+maybe[1] = true
+maybe.push(false)
+println(maybe)
+
+val row = #Row(Array#new(5, false), "row")
+row.cells[4] = true
+println(row)
+val held = Bits(row.cells)
+row.cells[0] = true
+println(held match { case Bits(all) => count(all); case Nothing => 0 })
+
+val grid = Array#fromList([Array#new(3, false), Array#new(3, true)])
+grid[0][2] = true
+grid[1][0] = false
+println(grid)
+
+// While a loop adds to the array, it goes over what was there.
+val more = Array#fromList([true false])
+foreach(x in more) { more.push(!x) }
+println(more)
+println(attempt(() => more[4]))

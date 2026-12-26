@@ -90,7 +90,7 @@ extension <k, v>(this: Map<k, v>) {
   def get(key) = Map#get(this, key)
   def isEmptyMap() = Map#isEmpty(this)
   def sizeOf() = Map#size(this)
-  def getOrElse(key, fallback) = if(Map#containsKey(this, key)) this[key] else fallback
+  def getOrElse(key, fallback) = Map#getOrElse(this, key, fallback)
   def mapValues(f) = mapValues(this, f)
   def filterValues(p) = filterValues(this, p)
   def filterKeys(p) = filterKeys(this, p)
