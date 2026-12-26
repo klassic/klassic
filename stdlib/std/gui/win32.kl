@@ -3477,6 +3477,8 @@ private def guiMove(window: Long, seen: Boolean): Unit = if(seen) {
 
 private def guiMakeRich(id: Int): Unit = {
   if(guiRichLibrary == 0L) {
+    // No control ever takes pictures if the first one is made before this.
+    oleInitialize(0L)
     guiRichLibrary = loadLibrary("Msftedit.dll")
   }
   // WS_VSCROLL | ES_MULTILINE | ES_NOOLEDRAGDROP | ES_AUTOVSCROLL | ES_NOHIDESEL
@@ -3900,7 +3902,6 @@ private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
   guiStackTop = before
 }
 
-private mutable guiHasOle = false
 
 // Put a picture in the place of each of the units from `first` up to `last`.
 private def guiPutPictures(id: Int, first: Int, last: Int, look: TextStyle): Unit = {
@@ -3913,12 +3914,6 @@ private def guiPutPictures(id: Int, first: Int, last: Int, look: TextStyle): Uni
   guiSetInt32(what + 4L, guiDots(look.height) * 2540 / guiLetterDpi)
   guiSetInt32(what + 12L, 24)
   val path = guiWide(look.picture)
-  // The control asks for OLE itself before it takes pictures.
-  if(!guiHasOle) {
-    guiHasOle = true
-    oleInitialize(0L)
-    ()
-  }
   mutable at = first
   while(at < last) {
     // STGM_READ | STGM_SHARE_DENY_WRITE
