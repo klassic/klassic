@@ -36,7 +36,7 @@ println(redis.awaitFirst("list", 1))
 println(redis.itemCount("list"))
 
 println([redis.addMember("set", "x"), redis.addMember("set", "x"), redis.addMember("set", "y"), redis.removeMember("set", "z")])
-println([redis.hasMember("set", "y"), redis.members("set") == %("x", "y")])
+println([redis.hasMember("set", "y"), sort(Set#toList(redis.members("set"))) == ["x", "y"]])
 
 redis.setScore("points", "Ann", 3.5)
 redis.setScore("points", "Bob", 10.0)

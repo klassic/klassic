@@ -23,7 +23,7 @@ true
 null
 0
 [true, false, true, false]
-[true, false]
+[true, true]
 4.5
 [10.0, null]
 [(Ann, 4.5), (Bob, 10.0)]
