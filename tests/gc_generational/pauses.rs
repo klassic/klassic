@@ -345,10 +345,11 @@ fn dead_old_runs_take_promotions_that_would_have_forced_full_collections() {
     // while the tree is rooted can retain it through that mark.
     let source = include_str!("old_run_promotions.kl.in");
     let expected = include_str!("../../docs/gc/repro/latency-stall-burst.expected");
-    // On a machine that gives the worker no time, every promotion that does
-    // not fit has forced its full collection before a window has room for it.
-    // About one run in ten is like that with a worker that is held up all the
-    // time, so one of several has to avert some.
+    // The program races the worker: where it is ahead, every promotion that
+    // does not fit has forced its full collection before a window has room for
+    // it. So the program computes between its allocations. Of runs with a
+    // worker that is held up on purpose, 1 in 36 averts none then, instead of
+    // 18, so one of several has to avert some.
     let mut seen = Vec::new();
     for _ in 0..5 {
         let (stdout, stats) = run_logged(
