@@ -15,22 +15,20 @@ jobs:
           restore-keys: look-win-
       - run: cargo build
       - run: |
-          foreach ($n in 'rows','rich','tray','moving','fields','forms','widgets') {
+          foreach ($n in 'limits','rows','rich','tray','moving','fields','forms','widgets') {
             target\debug\klassic.exe tests/gui/$n.kl > "$n.log"
             "== $n"
             Compare-Object (Get-Content "$n.log") (Get-Content "tests/gui/$n.out") | Format-Table -AutoSize | Out-String -Width 200
           }
         shell: pwsh
       - run: |
-          $env:BRIEF = '1'
-          target\debug\klassic.exe build tools-tmp/richlog.kl -o richlog.exe
-          ./richlog.exe | Out-String
-          $env:HIDE = '1'
-          ./richlog.exe | Out-String
-          $env:FREEZE = '1'
-          ./richlog.exe | Out-String
-          $env:HIDE = $null
-          ./richlog.exe | Out-String
+          target\debug\klassic.exe build examples/gui_counter.kl -o counter.exe
+          $p = Start-Process ./counter.exe -PassThru
+          Start-Sleep 5
+          $p.Refresh(); $a = $p.TotalProcessorTime.TotalMilliseconds
+          Start-Sleep 20
+          $p.Refresh(); "idle: $($p.TotalProcessorTime.TotalMilliseconds - $a) ms in 20 s"
+          Stop-Process -Id $p.Id
         shell: pwsh
       - run: ./tools-tmp/shot.ps1
         shell: pwsh
