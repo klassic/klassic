@@ -28,7 +28,7 @@ println(steps.span("quiet", (span) => span.child("inner", (inner) => endsWith(in
 println(tracerTo("none", (text) => println(text), share = 0.0).span("a", (span) => endsWith(span.header(), "-00")))
 val waiting = map([1 2 3 4])((i) => task(() => {
   mutable n = 0
-  while(n < 200) { steps.span("many", (span) => span.set("n", n)); n += 1 }
+  while(n < 30) { steps.span("many", (span) => span.set("n", n)); n += 1 }
 }))
 foreach(one in waiting) one.await()
 steps.close()

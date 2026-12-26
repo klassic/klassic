@@ -5234,7 +5234,13 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
             }
             _ => flags,
         };
+        let start = std::time::Instant::now();
         let run = build_and_run(&source_path, flags, &["first", "second one"], "typed");
+        let seconds = start.elapsed().as_secs();
+        if seconds >= 60 {
+            // Not `eprintln`, which is shown only when the test fails.
+            let _ = writeln!(std::io::stderr(), "{name} {flags:?} took {seconds} s");
+        }
         assert_eq!(
             String::from_utf8_lossy(&run.stdout),
             expected,

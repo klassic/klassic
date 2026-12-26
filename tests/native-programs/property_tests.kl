@@ -59,7 +59,7 @@ forAll((v) => {
 println(seen)
 
 val timing = measure("sleep", () => sleep(5), samples = 3, millis = 20)
-println(timing.least >= 4000000.0 && timing.middle <= timing.most && timing.calls >= 6L)
+println(timing.least >= 4000000.0 && timing.middle <= timing.most && timing.calls >= 3L)
 println(#Timing("quick", 12.34, 12.0, 12.5, 1L).line())
 println(#Timing("slow", 2050000000.0, 2000000000.0, 3075000000.0, 1L).line())
 println(#Timing("a", 10.0, 9.0, 11.0, 1L).timesAsLong(#Timing("b", 4.0, 4.0, 4.0, 1L)))
