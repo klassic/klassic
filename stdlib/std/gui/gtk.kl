@@ -140,10 +140,15 @@ extern "libgtk-3.so.0" def gtkAdjustmentGetPageSize(bar: Long): Double = "gtk_ad
 extern "libgtk-3.so.0" def gtkTextBufferGetEndIter(buffer: Long, place: Long): Unit = "gtk_text_buffer_get_end_iter"
 extern "libgtk-3.so.0" def gtkTextBufferGetMark(buffer: Long, name: String): Long = "gtk_text_buffer_get_mark"
 extern "libgtk-3.so.0" def gtkTextBufferCreateMark(buffer: Long, name: String, place: Long, stays: Int): Long = "gtk_text_buffer_create_mark"
+extern "libgtk-3.so.0" def gtkTextViewGetIterLocation(view: Long, place: Long, box: Long): Unit = "gtk_text_view_get_iter_location"
+extern "libgtk-3.so.0" def gtkTextViewGetVisibleRect(view: Long, box: Long): Unit = "gtk_text_view_get_visible_rect"
+extern "libgtk-3.so.0" def gtkTextViewGetLineAtY(view: Long, place: Long, y: Int, top: Long): Unit = "gtk_text_view_get_line_at_y"
+extern "libgtk-3.so.0" def gtkTextViewBufferToWindowCoords(view: Long, window: Int, x: Int, y: Int, toX: Long, toY: Long): Unit = "gtk_text_view_buffer_to_window_coords"
 extern "libgtk-3.so.0" def gtkTextBufferGetTagTable(buffer: Long): Long = "gtk_text_buffer_get_tag_table"
 extern "libgtk-3.so.0" def gtkTextTagTableLookup(table: Long, name: String): Long = "gtk_text_tag_table_lookup"
 extern "libgtk-3.so.0" def gtkTextBufferCreateTag(buffer: Long, name: String,..., end: Long): Long = "gtk_text_buffer_create_tag"
 extern "libgtk-3.so.0" def gtkTextBufferApplyTag(buffer: Long, tag: Long, from: Long, to: Long): Unit = "gtk_text_buffer_apply_tag"
+extern "libgtk-3.so.0" def gtkTextBufferRemoveTag(buffer: Long, tag: Long, from: Long, to: Long): Unit = "gtk_text_buffer_remove_tag"
 extern "libgtk-3.so.0" def gtkTextBufferRemoveAllTags(buffer: Long, from: Long, to: Long): Unit = "gtk_text_buffer_remove_all_tags"
 extern "libgtk-3.so.0" def gtkProgressBarPulse(bar: Long): Unit = "gtk_progress_bar_pulse"
 extern "libgtk-3.so.0" def gtkProgressBarSetPulseStep(bar: Long, step: Double): Unit = "gtk_progress_bar_set_pulse_step"
@@ -374,6 +379,7 @@ extern "libcairo.so.2" def cairoNewPath(c: Long): Unit = "cairo_new_path"
 extern "libcairo.so.2" def cairoFill(c: Long): Unit = "cairo_fill"
 extern "libcairo.so.2" def cairoStroke(c: Long): Unit = "cairo_stroke"
 extern "libcairo.so.2" def cairoPaint(c: Long): Unit = "cairo_paint"
+extern "libcairo.so.2" def cairoClip(c: Long): Unit = "cairo_clip"
 extern "libcairo.so.2" def cairoSave(c: Long): Unit = "cairo_save"
 extern "libcairo.so.2" def cairoRestore(c: Long): Unit = "cairo_restore"
 extern "libcairo.so.2" def cairoScale(c: Long, x: Double, y: Double): Unit = "cairo_scale"
@@ -400,6 +406,8 @@ private val pLoaded = pOwn + 2
 private val pDragging = pOwn + 3
 // 1 for a widget whose rows can be dragged away, and 2 for one that takes some.
 private val pDrags = pOwn + 4
+// An input method has unfinished letters in a text.
+private val pComposing = pOwn + 5
 private val hSheet = hOwn
 private val hMain = hOwn + 1
 
@@ -464,6 +472,9 @@ private val sDragEnd = 30
 private val sPopup = 31
 // A check box in a row
 private val sTick = 35
+// The marks of lists in a text, and letters an input method has not finished
+private val sMarks = 36
+private val sComposed = 37
 private val sColumn = 50
 
 // Call `use` with the address and the size of a copy of `text`, which can be
@@ -874,6 +885,10 @@ private def backendMake(id: Int): Unit = {
       guiConnect(view, "copy-clipboard", id, sCopies)
       guiConnect(view, "cut-clipboard", id, sCopies)
       guiConnect(view, "paste-clipboard", id, sPastes)
+      guiConnect(view, "preedit-changed", id, sComposed)
+      // Behind the text view itself: G_CONNECT_AFTER
+      gSignalConnect(view, "draw", guiNote, long(id * 100 + sMarks), 0L, 3)
+      ()
     }
   } else if(kind == guiProgressKind) {
     val bar = gtkProgressBarNew()
@@ -1319,6 +1334,7 @@ private def backendAppend(id: Int, words: String): Unit = {
 // ---- rich text: a tag of GTK for each style
 
 private def backendCanDress(id: Int): Boolean = true
+private def backendHearsFirst(): Boolean = true
 private def backendWears(id: Int, style: Int): Boolean = false
 private def backendTyping(id: Int, style: Int): Unit = ()
 private def backendDressBegin(id: Int): Unit = ()
@@ -1364,7 +1380,98 @@ private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
       }
       gtkTextBufferApplyTag(buffer, tag, from, to)
     }
+    mutable place = at
+    foreach(run in guiRunsFrom(guiRichOf(id).shapes, at, count)) {
+      guiTagShape(buffer, place, run.size, run.style)
+      place += run.size
+    }
   })
+}
+
+private def guiJustify(shape: ParagraphStyle): Int = if(shape.align == "right") 1 else if(shape.align == "center") 2 else 0
+
+private def guiTagShape(buffer: Long, at: Int, count: Int, number: Int): Unit = guiWithPlaces((from, to) => {
+  val name = "shape#{number}"
+  mutable tag = gtkTextTagTableLookup(gtkTextBufferGetTagTable(buffer), name)
+  if(tag == 0L) {
+    val shape = guiParagraphs[number]
+    tag = gtkTextBufferCreateTag(buffer, name, 0L)
+    gObjectSetInt(tag, "left-margin", guiShapeIndent(shape), 0L)
+    gObjectSetInt(tag, "justification", guiJustify(shape), 0L)
+  }
+  gtkTextBufferGetIterAtOffset(buffer, from, at)
+  gtkTextBufferGetIterAtOffset(buffer, to, at + count)
+  gtkTextBufferApplyTag(buffer, tag, from, to)
+})
+
+private def backendShape(id: Int, at: Int, count: Int, number: Int): Unit = {
+  val buffer = gtkTextViewGetBuffer(guiHandle(id))
+  guiWithPlaces((from, to) => {
+    gtkTextBufferGetIterAtOffset(buffer, from, at)
+    gtkTextBufferGetIterAtOffset(buffer, to, at + count)
+    mutable other = 0
+    while(other < guiParagraphs.size()) {
+      val tag = gtkTextTagTableLookup(gtkTextBufferGetTagTable(buffer), "shape#{other}")
+      if(tag != 0L && other != number) {
+        gtkTextBufferRemoveTag(buffer, tag, from, to)
+      }
+      other += 1
+    }
+  })
+  guiTagShape(buffer, at, count, number)
+  if(at + count == guiRunsSize(guiRichOf(id).shapes)) {
+    // An empty line at the end has no character that a tag could be on. It looks
+    // as the view does, and all other lines have a tag.
+    val shape = guiParagraphs[number]
+    gObjectSetInt(guiHandle(id), "left-margin", guiShapeIndent(shape), 0L)
+    gObjectSetInt(guiHandle(id), "justification", guiJustify(shape), 0L)
+  }
+}
+
+private def backendShapesMoved(id: Int): Unit = gtkWidgetQueueDraw(guiHandle(id))
+
+// GTK has no lists: paint the marks beside the lines that are in view.
+private def guiPaintMarks(id: Int, cairo: Long): Unit = {
+  guiFindMarks(id)
+  if(guiListMarks.size() > 0) {
+    val view = guiHandle(id)
+    val rich = guiRichOf(id)
+    guiWithPlaces((place, box) => {
+      gtkTextViewGetVisibleRect(view, box)
+      val top = guiInt32(box + 4L)
+      val wide = guiInt32(box + 8L)
+      val tall = guiInt32(box + 12L)
+      gtkTextViewGetLineAtY(view, place, top, box + 32L)
+      // GTK_TEXT_WINDOW_WIDGET
+      gtkTextViewBufferToWindowCoords(view, 1, 0, top, box + 16L, box + 20L)
+      cairoSave(cairo)
+      cairoRectangle(cairo, 0.0, double(guiInt32(box + 20L)), double(wide + 100), double(tall))
+      cairoClip(cairo)
+      mutable at = guiMarkFrom(gtkTextIterGetOffset(place))
+      while(at < guiListMarks.size()) {
+        val mark = guiListMarks[at]
+        gtkTextBufferGetIterAtOffset(gtkTextViewGetBuffer(view), place, mark.at)
+        gtkTextViewGetIterLocation(view, place, box)
+        val x = guiInt32(box)
+        val y = guiInt32(box + 4L)
+        val high = guiInt32(box + 12L)
+        if(y > top + tall) {
+          at = guiListMarks.size()
+        } else {
+          gtkTextViewBufferToWindowCoords(view, 1, x, y, box + 16L, box + 20L)
+          val look = guiLooks[guiMost(guiStyleAt(rich.wanted, mark.at), 0)]
+          val line = if(look.size > 0) guiWordsLine(view, mark.text, look.size, look.bold) else gtkWidgetCreatePangoLayout(view, mark.text)
+          pangoLayoutGetPixelSize(line, box + 24L, box + 28L)
+          guiSource(cairo, if(look.color == "") guiInk(id) else guiShade(guiRgb(look.color), 0))
+          cairoMoveTo(cairo, double(guiInt32(box + 16L) - guiInt32(box + 24L) - 7), double(guiInt32(box + 20L) + (high - guiInt32(box + 28L)) / 2))
+          pangoCairoShowLayout(cairo, line)
+          gObjectUnref(line)
+          at += 1
+        }
+      }
+      cairoRestore(cairo)
+    })
+  }
 }
 
 // The theme may be another one.
@@ -2444,6 +2551,7 @@ private def guiKeyPressed(id: Int, event: Long): Int = {
   val kind = if(focused < 0) -1 else guiKind(focused)
   val redoes = mods == guiControlKey + guiShiftKey && key == "Z" || mods == guiControlKey && key == "Y"
   if(guiKeyed(id, mods, key)) 1
+  else if(mods <= guiShiftKey && focused >= 0 && guiIsRich(focused) && guiInts[focused][pComposing] == 0 && guiListKey(focused, key, mods == guiShiftKey)) 1
   else if((redoes || mods == guiControlKey && key == "Z") && focused >= 0 && guiEdits(focused)) {
     guiReplay(focused, redoes)
     1
@@ -2591,6 +2699,12 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
     0
   } else if(what == sMoved) {
     guiRaise(id, aSelect)
+    0
+  } else if(what == sMarks) {
+    guiPaintMarks(id, a)
+    0
+  } else if(what == sComposed) {
+    guiInts[id][pComposing] = guiOne(__stringAt(a) != "")
     0
   } else if(what == sCopies) {
     guiNoteCopied(id)

@@ -3728,12 +3728,58 @@ private def guiLetRich(): Unit = if(guiHeld != 0L) {
   guiHeld = 0L
 }
 
-private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
-  val window = guiHandle(id)
+// The units of the part that is dressed next, which mostly begins where the last
+// one ended.
+private def guiDressedUnits(id: Int, at: Int, count: Int): (Int, Int) = {
+  if(at < guiDressed[4]) {
+    guiDressed[4] = 0
+    guiDressed[5] = 0
+  }
   val first = guiUnitsFrom(id, guiDressed[5], at - guiDressed[4])
   val last = guiUnitsFrom(id, first, count)
   guiDressed[4] = at + count
   guiDressed[5] = last
+  (first, last)
+}
+
+private def backendHearsFirst(): Boolean = false
+
+// The marks of lists are the business of the control.
+private def backendShapesMoved(id: Int): Unit = ()
+
+private def backendShape(id: Int, at: Int, count: Int, number: Int): Unit = {
+  // The end of the last line belongs to it, but what is behind that does not.
+  val (first, last) = guiDressedUnits(id, at, count - 1)
+  guiSetRange(guiHandle(id), first, last)
+  val shape = guiParagraphs[number]
+  val before = guiStackTop
+  // PARAFORMAT2
+  val format = guiRoom(188L)
+  guiSetInt32(format, 188)
+  // PFM_STARTINDENT | PFM_OFFSET | PFM_ALIGNMENT | PFM_NUMBERING |
+  // PFM_NUMBERINGSTYLE | PFM_NUMBERINGTAB | PFM_NUMBERINGSTART
+  guiSetInt32(format + 4L, 1 + 4 + 8 + 32 + 8192 + 16384 + 32768)
+  // PFN_BULLET, PFN_ARABIC
+  __pokeByte(format + 8L, if(shape.list == "bullet") 1 else if(shape.list == "number") 2 else 0)
+  // In twentieths of a point
+  val step = guiDots(guiLevelWide) * 1440 / guiLetterDpi
+  guiSetInt32(format + 12L, step * shape.level)
+  guiSetInt32(format + 20L, if(shape.list == "") 0 else step)
+  // PFA_LEFT, PFA_RIGHT, PFA_CENTER
+  __pokeByte(format + 24L, if(shape.align == "right") 2 else if(shape.align == "center") 3 else 1)
+  if(shape.list != "") {
+    __pokeByte(format + 176L, 1)
+    // PFNS_PERIOD
+    guiSetInt32(format + 178L, 512 + step * 65536)
+  }
+  // EM_SETPARAFORMAT
+  guiSend(guiHandle(id), 1095, 0L, format)
+  guiStackTop = before
+}
+
+private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
+  val window = guiHandle(id)
+  val (first, last) = guiDressedUnits(id, at, count)
   guiSetRange(window, first, last)
   val before = guiStackTop
   val format = guiFormat(id, style, true)
@@ -3810,7 +3856,8 @@ private def guiRichKey(id: Int, key: String, mods: Int): Boolean = {
   if(mods == guiControlKey && (key == "C" || key == "X" || key == "Insert") || mods == guiShiftKey && key == "Delete") {
     guiNoteCopied(id)
   }
-  if(mods == guiControlKey && key == "V" || mods == guiShiftKey && key == "Insert") {
+  if(mods <= guiShiftKey && guiInts[id][pComposing] == 0 && guiListKey(id, key, shift)) true
+  else if(mods == guiControlKey && key == "V" || mods == guiShiftKey && key == "Insert") {
     guiPasteRich(id)
     true
   } else if(mods == guiShiftKey && key == "Enter") {

@@ -10,6 +10,7 @@ extern "/usr/lib/libSystem.B.dylib" def dlopen(path: String, mode: Int): Long = 
 extern "/usr/lib/libSystem.B.dylib" def dlsym(library: Long, name: String): Long = "dlsym"
 extern "/usr/lib/libSystem.B.dylib" def blockCreate(flags: Long, block: Long): Long = "dispatch_block_create"
 extern "/usr/lib/libSystem.B.dylib" def blockWait(block: Long, until: Long): Long = "dispatch_block_wait"
+extern "" def callDraw(function: Long, object: Long, name: Long, x: Double, y: Double, width: Double, height: Double): Unit
 extern "" def callBlock(function: Long, block: Long, value: Long): Unit
 extern "/usr/lib/libobjc.A.dylib" def objcClass(name: String): Long = "objc_getClass"
 extern "/usr/lib/libobjc.A.dylib" def selector(name: String): Long = "sel_registerName"
@@ -61,12 +62,15 @@ extern "/usr/lib/libobjc.A.dylib" def sendPAForSpot(object: Long, name: Long, p:
 extern "/usr/lib/libobjc.A.dylib" def sendForSpan(object: Long, name: Long): GuiSpan = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendS(object: Long, name: Long, s: GuiSpan): Long = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendAS(object: Long, name: Long, a: Long, s: GuiSpan): Long = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendAAS(object: Long, name: Long, a: Long, b: Long, s: GuiSpan): Long = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendSA(object: Long, name: Long, s: GuiSpan, a: Long): Long = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def setClass(object: Long, cls: Long): Long = "object_setClass"
 extern "/usr/lib/libobjc.A.dylib" def sendForExtent(object: Long, name: Long): GuiExtent = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendAForExtent(object: Long, name: Long, a: Long): GuiExtent = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendRForExtent(object: Long, name: Long, r: GuiFrame): GuiExtent = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendForFrame(object: Long, name: Long): GuiFrame = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendSAForFrame(object: Long, name: Long, span: GuiSpan, actual: Long): GuiFrame = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def methodBody(cls: Long, name: Long): Long = "class_getMethodImplementation"
 extern "/usr/lib/libobjc.A.dylib" def sendRForFrame(object: Long, name: Long, r: GuiFrame): GuiFrame = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendRAForFrame(object: Long, name: Long, r: GuiFrame, view: Long): GuiFrame = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendAAForFrame(object: Long, name: Long, a: Long, b: Long): GuiFrame = "objc_msgSend"
@@ -248,6 +252,15 @@ private def guiMakeTargetClass(): Unit = {
     guiLabelView(id, view, "node", guiTitles[id][node], false, node, 0, guiSignOf(id, node, 0))
   }))
   guiMethodFor(cls, "control:textView:doCommandBySelector:", "c@:@@:", __lasting("lllll>l", (self: Long, name: Long, control: Long, view: Long, command: Long) => guiEditorKey(guiMarkOf(self, guiMarkOffset), command)))
+  guiMethodFor(cls, "textView:doCommandBySelector:", "c@:@:", __lasting("llll>l", (self: Long, name: Long, view: Long, command: Long) => {
+    val id = guiMarkOf(self, guiMarkOffset)
+    val key = if(command == selector("insertNewline:")) "Enter" else if(command == selector("deleteBackward:")) "Backspace" else if(command == selector("insertTab:") || command == selector("insertBacktab:")) "Tab" else ""
+    val taken = key != "" && guiIsRich(id) && guiListKey(id, key, command == selector("insertBacktab:"))
+    if(taken && guiWaiting()) {
+      guiWake()
+    }
+    guiOneLong(taken)
+  }))
   // Rows and nodes that the user drags; a table and an outline ask alike. NSDragOperationMove
   val writes = __lasting("llll>l", (self: Long, name: Long, view: Long, item: Long) => {
     val id = guiMarkOf(self, guiMarkOffset)
@@ -349,6 +362,14 @@ private def guiMakeOtherClasses(): Unit = {
   foreach(name in ["undo:", "redo:", "cut:", "copy:", "paste:"]) {
     guiMethodFor(guiRichClass, name, "v@:@", commanded)
   }
+  val ground = methodBody(objcClass("NSTextView"), selector("drawViewBackgroundInRect:"))
+  guiMethodFor(guiRichClass, "drawViewBackgroundInRect:", "v@:{CGRect={CGPoint=dd}{CGSize=dd}}", __lasting("lldddd>v", (self: Long, name: Long, x: Double, y: Double, width: Double, height: Double) => {
+    callDraw(ground, self, name, x, y, width, height)
+    val id = guiMarkOf(guiGet(self, "delegate"), guiMarkOffset)
+    if(id >= 0 && guiAlive(id)) {
+      guiPaintMarks(id, y, y + height)
+    }
+  }))
   registerClass(guiRichClass)
 }
 
@@ -1503,12 +1524,107 @@ private def backendDressBegin(id: Int): Unit = {
 
 private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
   val pool = poolPush()
+  sendAS(guiGet(guiHandle(id), "textStorage"), selector("setAttributes:range:"), guiLookAttributes(id, style), guiDressedSpan(id, at, count))
+  mutable place = at
+  foreach(run in guiRunsFrom(guiRichOf(id).shapes, at, count)) {
+    guiPutShape(id, place, run.size, run.style)
+    place += run.size
+  }
+  poolPop(pool)
+}
+
+// The units of the part that is dressed next, which mostly begins where the last
+// one ended.
+private def guiDressedSpan(id: Int, at: Int, count: Int): GuiSpan = {
+  if(at < guiDressedTo) {
+    guiDressedTo = 0
+    guiDressedAt = 0L
+  }
   val from = guiUnitsFrom(guiLongs[id][hKept], guiDressedAt, at - guiDressedTo)
   val end = guiUnitsFrom(guiLongs[id][hKept], from, count)
-  guiDressedTo = at + count
-  guiDressedAt = end
-  sendAS(guiGet(guiHandle(id), "textStorage"), selector("setAttributes:range:"), guiLookAttributes(id, style), #GuiSpan(from, end - from))
+  guiDressedTo = at
+  guiDressedAt = from
+  #GuiSpan(from, end - from)
+}
+
+private def backendHearsFirst(): Boolean = false
+
+private def guiShapeAttribute(shape: ParagraphStyle): Long = {
+  val style = guiGet(guiNew("NSMutableParagraphStyle"), "autorelease")
+  // NSTextAlignmentLeft, NSTextAlignmentCenter, NSTextAlignmentRight
+  guiSet(style, "setAlignment:", if(shape.align == "right") 2L else if(shape.align == "center") 1L else 0L)
+  val indent = double(guiShapeIndent(shape))
+  guiSetDouble(style, "setFirstLineHeadIndent:", indent)
+  guiSetDouble(style, "setHeadIndent:", indent)
+  style
+}
+
+private def guiPutShape(id: Int, at: Int, count: Int, number: Int): Unit = {
+  val span = guiDressedSpan(id, at, count)
+  if(span.size > 0L) {
+    sendAAS(guiGet(guiHandle(id), "textStorage"), selector("addAttribute:value:range:"), guiString("NSParagraphStyle"), guiShapeAttribute(guiParagraphs[number]), span)
+  }
+}
+
+private def backendShape(id: Int, at: Int, count: Int, number: Int): Unit = {
+  val pool = poolPush()
+  guiPutShape(id, at, count, number)
+  if(at + count == guiRunsSize(guiRichOf(id).shapes)) {
+    // An empty line at the end looks as what is typed next does.
+    guiSet(guiHandle(id), "setDefaultParagraphStyle:", guiShapeAttribute(guiParagraphs[number]))
+  }
   poolPop(pool)
+}
+
+private def backendShapesMoved(id: Int): Unit = {
+  guiTypeInShape(id)
+  guiSet(guiHandle(id), "setNeedsDisplay:", 1L)
+}
+
+// What is typed next belongs to the paragraph with the cursor.
+private def guiTypeInShape(id: Int): Unit = {
+  val pool = poolPush()
+  val attributes = guiGet(guiGet(guiGet(guiHandle(id), "typingAttributes"), "mutableCopy"), "autorelease")
+  val (first, _) = backendSelection(id)
+  sendAA(attributes, selector("setObject:forKey:"), guiShapeAttribute(guiParagraphs[guiMost(guiStyleAt(guiRichOf(id).shapes, first), 0)]), guiString("NSParagraphStyle"))
+  guiSet(guiHandle(id), "setTypingAttributes:", attributes)
+  poolPop(pool)
+}
+
+// The marks beside the lines of lists between heights `top` and `low`. AppKit has
+// lists only as characters of the text.
+private def guiPaintMarks(id: Int, top: Double, low: Double): Unit = {
+  guiFindMarks(id)
+  if(guiListMarks.size() > 0) {
+    val pool = poolPush()
+    val view = guiHandle(id)
+    val rich = guiRichOf(id)
+    // The first character in view, of which the line may begin before it
+    val seen = sendP(view, selector("characterIndexForInsertionAtPoint:"), #GuiSpot(0.0, top))
+    guiFindLines(id)
+    mutable at = guiMarkFrom(guiLineStarts[guiTextLineAt(length(guiPartOfText(guiLongs[id][hKept], 0L, seen)))])
+    mutable place = 0
+    mutable unit = 0L
+    while(at < guiListMarks.size()) {
+      val mark = guiListMarks[at]
+      unit = guiUnitsFrom(guiLongs[id][hKept], unit, mark.at - place)
+      place = mark.at
+      val screen = sendSAForFrame(view, selector("firstRectForCharacterRange:actualRange:"), #GuiSpan(unit, 0L), 0L)
+      val inWindow = sendRForFrame(guiGet(view, "window"), selector("convertRectFromScreen:"), screen)
+      val box = sendRAForFrame(view, selector("convertRect:fromView:"), inWindow, 0L)
+      if(box.y > low) {
+        at = guiListMarks.size()
+      } else {
+        val look = guiLooks[guiMost(guiStyleAt(rich.wanted, mark.at), 0)]
+        val attributes = guiLookAttributes(id, guiLookOf(#TextStyle(look.color, "", look.bold, false, false, false, look.size)))
+        val words = guiString(mark.text)
+        val size = sendAForExtent(words, selector("sizeWithAttributes:"), attributes)
+        sendPA(words, selector("drawAtPoint:withAttributes:"), #GuiSpot(box.x - size.width - 7.0, box.y + (box.height - size.height) / 2.0), attributes)
+        at += 1
+      }
+    }
+    poolPop(pool)
+  }
 }
 
 private def backendDressEnd(id: Int): Unit = guiSay0(guiGet(guiHandle(id), "textStorage"), "endEditing")

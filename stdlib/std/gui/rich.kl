@@ -23,8 +23,9 @@ record GuiRuns { list: Array<GuiRun>; marks: Array<Int> }
 // What a rich text area should look like, and what the system shows by now.
 // Fields know nothing of styles when a character is typed, so the library keeps
 // them. `typing` is the style for what is typed next, or -1, the place where that
-// has to be, and the moment it is good for, or -1 for any later one.
-record GuiRich { field: Int; wanted: GuiRuns; shown: GuiRuns; typing: Array<Int> }
+// has to be, the moment it is good for, or -1 for any later one, and a place whose
+// line has to be mended, or -1. `shapes` are the paragraphs, see paragraphs.kl.
+record GuiRich { field: Int; wanted: GuiRuns; shown: GuiRuns; shapes: GuiRuns; shaped: GuiRuns; typing: Array<Int> }
 
 private val guiRiches: Array<GuiRich> = Array#empty()
 // Those whose looks have changed.
@@ -208,6 +209,7 @@ private def guiRichReset(id: Int): Unit = {
   guiPutRuns(rich.wanted, 0, guiRunsSize(rich.wanted), guiOneRun(size, 0))
   guiPutRuns(rich.shown, 0, guiRunsSize(rich.shown), guiOneRun(size, -1))
   rich.typing[0] = -1
+  guiShapesReset(rich, size)
   guiUndress(id)
 }
 
@@ -223,6 +225,7 @@ private def guiStyleFor(rich: GuiRich, at: Int): Int = if(rich.typing[0] >= 0 &&
 // new ones is taken from the text as it was before.
 private def guiRichChanged(id: Int, at: Int, gone: Int, came: Int): Array<GuiRun> = {
   val rich = guiRichOf(id)
+  guiShapesChanged(id, rich, at, gone, came)
   val lost = guiRunsFrom(rich.wanted, at, gone)
   val style = if(came == 0) 0 else if(gone > 0) lost[0].style else guiStyleFor(rich, at)
   guiPutRuns(rich.wanted, at, gone, guiOneRun(came, style))
@@ -266,9 +269,37 @@ private def guiDressAll(): Unit = while(guiUndressed.size() > 0) {
 
 private def guiDress(id: Int): Unit = {
   val rich = guiRichOf(id)
-  val wanted = rich.wanted.list
-  val shown = rich.shown.list
+  guiMend(id, rich)
   mutable begun = false
+  guiDressing = true
+  val begin = () => if(!begun) {
+    begun = true
+    backendDressBegin(id)
+  }
+  guiCompare(rich.wanted, rich.shown, (at, count, style) => {
+    begin()
+    backendDress(id, at, count, style)
+  })
+  guiCompare(rich.shapes, rich.shaped, (at, count, shape) => {
+    begin()
+    backendShape(id, at, count, shape)
+  })
+  if(begun) {
+    backendDressEnd(id)
+    guiCopyRuns(rich.wanted, rich.shown)
+    guiCopyRuns(rich.shapes, rich.shaped)
+  }
+  if(rich.shapes.list.size() > 1 || rich.shapes.list[0].style != 0) {
+    backendShapesMoved(id)
+  }
+  guiDressing = false
+}
+
+// Tell `change` which parts of what is shown are not as they are wanted: where one
+// begins, how many characters it has, and the number that is wanted there.
+private def guiCompare(wantedRuns: GuiRuns, shownRuns: GuiRuns, change: (Int, Int, Int) => Unit): Unit = {
+  val wanted = wantedRuns.list
+  val shown = shownRuns.list
   mutable place = 0
   mutable a = 0
   mutable b = 0
@@ -277,17 +308,12 @@ private def guiDress(id: Int): Unit = {
   // A part that needs another style, from `from` up to `place`
   mutable from = 0
   mutable style = -1
-  guiDressing = true
   while(a < wanted.size() && b < shown.size()) {
     val size = guiFewest(leftA, leftB)
     val needed = if(wanted[a].style == shown[b].style) -1 else wanted[a].style
     if(needed != style) {
       if(style >= 0) {
-        backendDress(id, from, place - from, style)
-      }
-      if(needed >= 0 && !begun) {
-        begun = true
-        backendDressBegin(id)
+        change(from, place - from, style)
       }
       from = place
       style = needed
@@ -309,21 +335,20 @@ private def guiDress(id: Int): Unit = {
     }
   }
   if(style >= 0) {
-    backendDress(id, from, place - from, style)
+    change(from, place - from, style)
   }
-  if(begun) {
-    backendDressEnd(id)
-    while(shown.size() > 0) {
-      shown.pop()
-    }
-    foreach(run in wanted) {
-      shown.push(run)
-    }
-    foreach(at in [0 1 2]) {
-      rich.shown.marks[at] = rich.wanted.marks[at]
-    }
+}
+
+private def guiCopyRuns(from: GuiRuns, onto: GuiRuns): Unit = {
+  while(onto.list.size() > 0) {
+    onto.list.pop()
   }
-  guiDressing = false
+  foreach(run in from.list) {
+    onto.list.push(run)
+  }
+  foreach(at in [0 1 2]) {
+    onto.marks[at] = from.marks[at]
+  }
 }
 
 // The looks of the area itself or the theme are others.
@@ -331,6 +356,7 @@ private def guiRichRestyle(id: Int): Unit = {
   val rich = guiRichOf(id)
   val size = guiRunsSize(rich.shown)
   guiPutRuns(rich.shown, 0, size, guiOneRun(size, -1))
+  guiPutRuns(rich.shaped, 0, size + 1, guiOneRun(size + 1, -1))
   guiUndress(id)
 }
 
@@ -340,7 +366,7 @@ private def guiRichRestyle(id: Int): Unit = {
 def richText(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
   val id = guiWritten(guiTextAreaKind, parent, guiLinesOf(text))
   guiInts[id][pFlag] = 1
-  guiRiches.push(#GuiRich(id, guiNoRuns(), guiNoRuns(), Array#new(3, -1)))
+  guiRiches.push(#GuiRich(id, guiNoRuns(), guiNoRuns(), guiNoRuns(), guiNoRuns(), Array#new(4, -1)))
   guiOn(id, aMain, () => onChange(backendText(id)))
   val area = guiMake(id)
   guiRichReset(id)
@@ -445,6 +471,7 @@ def appendText(area: Widget, words: String, color: String? = null, background: S
       val rich = guiRichOf(id)
       guiPutRuns(rich.wanted, guiRunsSize(rich.wanted), 0, guiOneRun(length(more), style))
       guiPutRuns(rich.shown, guiRunsSize(rich.shown), 0, guiOneRun(length(more), -1))
+      guiShapesChanged(id, rich, guiRunsSize(rich.shapes) - 1, 0, length(more))
       guiUndress(id)
     }
   }

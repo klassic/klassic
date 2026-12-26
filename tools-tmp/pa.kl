@@ -1,0 +1,25 @@
+import std.gui
+val win = window("Paragraphs", 460, 420)
+val bar = row(win)
+val area = richText(win, "A title\nSome words that come first.\nBread\nButter\nsalted\nsweet\nMilk\nStep one\nStep two\ninner a\ninner b\nStep three\non the right\n").grow()
+def tell(): Unit = { val p = selectedParagraph(area); println("#{p.align} #{p.list} #{p.level}") }
+button(bar, "List", () => styleParagraphs(area, list = "bullet"))
+button(bar, "Numbers", () => styleParagraphs(area, list = "number"))
+button(bar, "Plain", () => styleParagraphs(area, list = "", level = 0, align = "left"))
+button(bar, "Center", () => styleParagraphs(area, align = "center"))
+button(bar, "Dump", () => {
+  foreach((p, line) in zipped()) { println("#{p.align} #{p.list} #{p.level} |#{line}") }
+})
+def zipped(): List<(ParagraphStyle, String)> = zip(paragraphStyles(area), split(text(area), "\n"))
+import std.list.{zip}
+setStyle(area, 0, 7, size = 18, bold = true)
+setParagraphs(area, 0, 1, align = "center")
+setParagraphs(area, 36, 66, list = "bullet")
+setParagraphs(area, 49, 61, level = 1)
+setParagraphs(area, 66, 110, list = "number")
+setParagraphs(area, 84, 99, level = 1)
+setParagraphs(area, 112, 113, align = "right")
+foreach((p, line) in zipped()) { println("#{p.align} #{p.list} #{p.level} |#{line}") }
+onSelection(area, () => tell())
+show(win)
+run()
