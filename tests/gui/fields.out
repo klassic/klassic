@@ -20,6 +20,12 @@ area: |2nd|and 👍!|third
 area: first?|2nd|and 👍!|third
 false
 false new
+name: !hello there
+area: newer
+true false
+area: new
+new, !hello there
+false short
 30
 search: abc
 search: 

@@ -66,6 +66,21 @@ println(redo(area))
 setText(area, "new")
 println("#{undo(area)} #{text(area)}")
 
+// Each field takes back its own changes only.
+setSelection(name, 0)
+insertText(name, "!")
+steps()
+focus(area)
+setSelection(area, 3)
+insertText(area, "er")
+steps()
+println("#{undo(area)} #{undo(area)}")
+steps()
+println("#{text(area)}, #{text(name)}")
+focus(name)
+setText(name, "short")
+println("#{undo(name)} #{text(name)}")
+
 // ---- a bar for work of unknown length
 
 val bar = progressBar(win, 30)

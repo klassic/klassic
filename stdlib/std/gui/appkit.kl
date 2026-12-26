@@ -100,6 +100,9 @@ private val hEditor = hOwn + 2
 private val hNothing = hOwn + 4
 // The text of a rich text area as it was after the last change.
 private val hKept = hOwn + 3
+// What takes back the changes of a field, an area or an edited cell. AppKit has
+// one for a whole window, where the changes of all fields would mix.
+private val hUndo = hOwn + 5
 
 private mutable guiApplication = 0L
 private mutable guiProgramName = ""
@@ -233,6 +236,8 @@ private def guiMakeTargetClass(): Unit = {
   guiMethodFor(cls, "applicationShouldHandleReopen:hasVisibleWindows:", "c@:@c", asked)
   guiMethodFor(cls, "numberOfRowsInTableView:", "q@:@", asked)
   guiMethodFor(cls, "validateMenuItem:", "c@:@", asked)
+  guiMethodFor(cls, "undoManagerForTextView:", "@@:@", asked)
+  guiMethodFor(cls, "windowWillReturnUndoManager:", "@@:@", asked)
   // A notification is shown also while the program is in front.
   guiMethodFor(cls, "userNotificationCenter:willPresentNotification:withCompletionHandler:", "v@:@@@?", __lasting("lllll>v", (self: Long, name: Long, center: Long, notice: Long, answer: Long) => {
     // The function of a block is at 16. UNNotificationPresentationOptionList |
@@ -1313,6 +1318,9 @@ private def backendSetText(id: Int): Unit = {
   if(kind == guiWindowKind || kind == guiMenuItemKind) guiSet(handle, "setTitle:", guiString(text))
   else if(kind == guiLabelKind || kind == guiTextFieldKind) {
     guiSet(handle, "setStringValue:", guiString(text))
+    if(kind == guiTextFieldKind) {
+      guiForgetChanges(id)
+    }
     if(guiSearches(id)) {
       guiInts[id][pLow] = guiOne(text == "")
     }
@@ -1322,6 +1330,8 @@ private def backendSetText(id: Int): Unit = {
     if(guiIsRich(id)) {
       guiKeepText(id)
       guiForgetHistory(id)
+    } else {
+      guiForgetChanges(id)
     }
   }
   else if(kind == guiButtonKind || kind == guiLinkKind || kind == guiCheckboxKind || kind == guiRadioKind) backendStyle(id)
@@ -1340,6 +1350,7 @@ private def backendSetValue(id: Int): Unit = {
   else if(kind == guiSliderKind || kind == guiProgressKind) guiSetDouble(handle, "setDoubleValue:", double(value))
   else if(kind == guiNumberKind) {
     guiSet(handle, "setStringValue:", guiString("#{value}"))
+    guiForgetChanges(id)
     guiSetDouble(guiLongs[id][hSteps], "setDoubleValue:", double(value))
   } else if(kind == guiTabsKind) guiSet(handle, "setSelectedSegment:", long(value))
 }
@@ -1410,6 +1421,25 @@ private def backendInsert(id: Int, words: String): Unit = if(guiIsRich(id)) {
 // AppKit's own fields remember all changes.
 private def backendReplace(id: Int, at: Int, count: Int, words: String): Unit = if(guiIsRich(id)) {
   guiExchange(id, at, count, words)
+}
+
+private def guiUndoOf(id: Int): Long = if(id < 0 || !guiAlive(id)) 0L else {
+  if(guiLongs[id][hUndo] == 0L) {
+    guiLongs[id][hUndo] = guiNew("NSUndoManager")
+  }
+  guiLongs[id][hUndo]
+}
+
+// A text that the program sets is a beginning: the changes before it are of
+// another text, and AppKit fails if it takes them back in this one.
+private def guiForgetChanges(id: Int): Unit = {
+  val editor = guiEditorOf(id)
+  if(editor != 0L) {
+    guiSay0(editor, "breakUndoCoalescing")
+  }
+  if(guiLongs[id][hUndo] != 0L) {
+    guiSay0(guiLongs[id][hUndo], "removeAllActions")
+  }
 }
 
 private def backendUndo(id: Int, again: Boolean): Boolean = if(guiIsRich(id)) guiReplay(id, again) else {
@@ -2473,6 +2503,11 @@ private def backendForget(id: Int): Unit = {
       }
     }
   }
+  if(guiLongs[id][hUndo] != 0L) {
+    guiSay0(guiLongs[id][hUndo], "removeAllActions")
+    guiSay0(guiLongs[id][hUndo], "autorelease")
+    guiLongs[id][hUndo] = 0L
+  }
   if(guiLongs[id][hTarget] != 0L) {
     // It may be the one that is just being told something.
     guiSay0(guiLongs[id][hTarget], "autorelease")
@@ -2992,6 +3027,11 @@ private def guiAsked(id: Int, name: Long, sender: Long): Long = if(name == selec
   } else if(name == selector("applicationShouldHandleReopen:hasVisibleWindows:")) {
     guiReopened()
     1L
+  } else if(name == selector("undoManagerForTextView:")) guiUndoOf(id)
+  else if(name == selector("windowWillReturnUndoManager:")) {
+    val first = guiGet(guiHandle(id), "firstResponder")
+    val field = if(first != 0L && guiIsA(first, "NSView")) guiWidgetOf(first) else -1
+    guiUndoOf(if(field >= 0) field else id)
   } else {
     guiLeave()
     0L
@@ -3032,6 +3072,7 @@ private def guiTold(id: Int, name: Long, sender: Long): Unit = if(name == select
       val chosen = guiGet(guiHandle(id), "indexOfSelectedItem")
       if(guiMuted == 0 && chosen >= 0L && chosen < long(guiShownRows(id))) {
         guiSet(guiHandle(id), "setStringValue:", guiString(guiCell(id, int(chosen), 0)))
+        guiForgetChanges(id)
         guiRaise(id, aMain)
       }
     }
