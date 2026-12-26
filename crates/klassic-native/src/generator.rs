@@ -1182,6 +1182,7 @@ struct GenericRecord {
 struct CapturedEnv {
     lambdas: Vec<(String, usize)>,
     dicts: Vec<(String, Vec<(String, usize)>)>,
+    aliases: Vec<(String, String)>,
     /// Frame slots the lambda closed over, as (name, slot, type). A lambda
     /// has no runtime representation here -- its body is compiled where it is
     /// called -- so a value it captured has to be reachable from there. It is,
@@ -1630,10 +1631,7 @@ fn does_something(statement: &Expr) -> bool {
 
 impl<M: Machine> Emitter<M> {
     fn lookup(&self, name: &str) -> Option<(u32, ValueType)> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name).copied())
+        self.innermost(&self.scopes, name).copied()
     }
 
     /// Whether this condition is decided while compiling, and how. Narrow on
@@ -3581,16 +3579,31 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn bind_local(&mut self, name: &str, ty: ValueType, offset: u32) {
+        self.bind_slot(name, ty, offset);
+    }
+
+    /// Forget what the innermost scope has under `name`, which is about to
+    /// mean something else there.
+    fn unbind(&mut self, name: &str) {
+        self.scopes.last_mut().expect("emitter scope").remove(name);
         self.lambda_bindings
             .last_mut()
             .expect("emitter lambda scope")
             .remove(name);
-        self.bind_slot(name, ty, offset);
+        self.dict_bindings
+            .last_mut()
+            .expect("emitter dict scope")
+            .remove(name);
+        self.alias_bindings
+            .last_mut()
+            .expect("emitter alias scope")
+            .remove(name);
     }
 
     /// Make `name` mean the value in the slot at `offset` until the current
     /// scope ends.
     fn bind_slot(&mut self, name: &str, ty: ValueType, offset: u32) {
+        self.unbind(name);
         self.scopes
             .last_mut()
             .expect("emitter scope")
@@ -12286,7 +12299,7 @@ impl<M: Machine> Emitter<M> {
                                 (generic.params.clone(), generic.body.clone())
                             };
                             let mark = locals.len();
-                            self.lambda_bindings.push(HashMap::default());
+                            self.push_binding_scopes();
                             for (param, argument) in params.iter().zip(flattened.iter()) {
                                 // A function argument is bound as one; anything
                                 // else contributes its type.
@@ -12294,10 +12307,7 @@ impl<M: Machine> Emitter<M> {
                                     self.lambda_argument(argument)
                                 {
                                     let lambda = self.intern_lambda(lambda_params, lambda_body);
-                                    self.lambda_bindings
-                                        .last_mut()
-                                        .expect("emitter lambda scope")
-                                        .insert(param.clone(), lambda);
+                                    self.bind_scoped_lambda(param, lambda);
                                     continue;
                                 }
                                 if let Some(ty) =
@@ -12307,7 +12317,7 @@ impl<M: Machine> Emitter<M> {
                                 }
                             }
                             let predicted = self.static_type_under(&body, locals, depth + 1);
-                            self.lambda_bindings.pop();
+                            self.pop_binding_scopes();
                             locals.truncate(mark);
                             return predicted;
                         }
@@ -12843,10 +12853,7 @@ impl<M: Machine> Emitter<M> {
                     self.typed_calls.push(call);
                     self.push_binding_scopes();
                     for (param, lambda) in &callee_lambdas {
-                        self.lambda_bindings
-                            .last_mut()
-                            .expect("emitter lambda scope")
-                            .insert(param.clone(), *lambda);
+                        self.bind_scoped_lambda(param, *lambda);
                     }
                     let predicted = self.static_type_under(body, &mut callee_locals, depth + 1);
                     self.pop_binding_scopes();
@@ -13138,22 +13145,17 @@ impl<M: Machine> Emitter<M> {
                 // The lambda parameters must be visible while the body's type
                 // is worked out, or a higher-order def's result could not be
                 // typed at all.
-                // Both kinds of compile-time parameter have to be visible
-                // while the body's type is worked out, and both scopes are
-                // pushed so the pops below stay symmetric -- an unmatched pop
-                // here silently discarded the *enclosing* scope, which is how
-                // a second dictionary at top level stopped being found.
-                self.lambda_bindings
-                    .push(lambda_params.iter().cloned().collect());
-                self.dict_bindings
-                    .push(dict_params.iter().cloned().collect());
-                self.alias_bindings.push(HashMap::default());
+                self.push_binding_scopes();
+                for (param, lambda) in &lambda_params {
+                    self.bind_scoped_lambda(param, *lambda);
+                }
+                for (param, fields) in &dict_params {
+                    self.bind_scoped_dict(param, fields.clone());
+                }
                 let inferred = declared_return
                     .or(matched_return)
                     .or_else(|| self.static_type_under(&body, &mut locals, 0));
-                self.lambda_bindings.pop();
-                self.dict_bindings.pop();
-                self.alias_bindings.pop();
+                self.pop_binding_scopes();
                 // No answer yet is not the same as no answer: a body that calls
                 // *another* function which calls back into this one cannot be
                 // typed until this specialisation exists to be found. So it is
@@ -13207,16 +13209,10 @@ impl<M: Machine> Emitter<M> {
                     .collect();
                 self.push_binding_scopes();
                 for (param, lambda) in &lambda_params {
-                    self.lambda_bindings
-                        .last_mut()
-                        .expect("emitter lambda scope")
-                        .insert(param.clone(), *lambda);
+                    self.bind_scoped_lambda(param, *lambda);
                 }
                 for (param, fields) in &dict_params {
-                    self.dict_bindings
-                        .last_mut()
-                        .expect("emitter dict scope")
-                        .insert(param.clone(), fields.clone());
+                    self.bind_scoped_dict(param, fields.clone());
                 }
                 let predicted = self.static_type_under(&body, &mut locals, 0);
                 self.pop_binding_scopes();
@@ -13469,10 +13465,7 @@ impl<M: Machine> Emitter<M> {
         if self.at_top_level() {
             self.alias_bindings[0].insert(name.to_owned(), target.clone());
         }
-        self.alias_bindings
-            .last_mut()
-            .expect("emitter alias scope")
-            .insert(name.to_owned(), target);
+        self.bind_scoped_alias(name, target);
     }
 
     /// The same for a name bound to a lambda.
@@ -13480,10 +13473,34 @@ impl<M: Machine> Emitter<M> {
         if self.at_top_level() {
             self.lambda_bindings[0].insert(name.to_owned(), index);
         }
+        self.bind_scoped_lambda(name, index);
+    }
+
+    /// Bind `name` to a lambda in the innermost scope alone, as a parameter.
+    fn bind_scoped_lambda(&mut self, name: &str, index: usize) {
+        self.unbind(name);
         self.lambda_bindings
             .last_mut()
             .expect("emitter lambda scope")
             .insert(name.to_owned(), index);
+    }
+
+    /// The same for a dictionary of lambdas.
+    fn bind_scoped_dict(&mut self, name: &str, fields: Vec<(String, usize)>) {
+        self.unbind(name);
+        self.dict_bindings
+            .last_mut()
+            .expect("emitter dict scope")
+            .insert(name.to_owned(), fields);
+    }
+
+    /// The same for another name.
+    fn bind_scoped_alias(&mut self, name: &str, target: String) {
+        self.unbind(name);
+        self.alias_bindings
+            .last_mut()
+            .expect("emitter alias scope")
+            .insert(name.to_owned(), target);
     }
 
     /// Whether the code being compiled is the program's own block.
@@ -13547,31 +13564,53 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn lookup_alias(&self, name: &str) -> Option<String> {
-        self.alias_bindings
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name).cloned())
+        self.innermost(&self.alias_bindings, name).cloned()
     }
 
-    /// A name bound to a dictionary of lambdas, innermost scope first.
+    /// What `name` is bound to among `bindings`, which are of one kind, unless
+    /// a binding of another kind further in hides it.
+    fn innermost<'s, T>(&self, bindings: &'s [HashMap<String, T>], name: &str) -> Option<&'s T> {
+        let depth = bindings
+            .iter()
+            .rposition(|scope| scope.contains_key(name))?;
+        (!self.is_bound_within(depth, name)).then(|| &bindings[depth][name])
+    }
+
+    /// Whether a scope further in than the one at `depth` binds `name`.
+    fn is_bound_within(&self, depth: usize, name: &str) -> bool {
+        fn within<T>(bindings: &[HashMap<String, T>], depth: usize, name: &str) -> bool {
+            bindings
+                .iter()
+                .skip(depth + 1)
+                .any(|scope| scope.contains_key(name))
+        }
+        within(&self.scopes, depth, name)
+            || within(&self.lambda_bindings, depth, name)
+            || within(&self.dict_bindings, depth, name)
+            || within(&self.alias_bindings, depth, name)
+    }
+
+    /// Those of `bindings` that nothing hides, outer scopes first.
+    fn visible<T: Clone>(&self, bindings: &[HashMap<String, T>]) -> Vec<(String, T)> {
+        bindings
+            .iter()
+            .enumerate()
+            .flat_map(|(depth, scope)| scope.iter().map(move |binding| (depth, binding)))
+            .filter(|(depth, (name, _))| !self.is_bound_within(*depth, name))
+            .map(|(_, (name, value))| (name.clone(), value.clone()))
+            .collect()
+    }
+
     /// Intern a lambda together with the compile-time environment it was
     /// written under, and answer with its index.
     fn intern_lambda(&mut self, params: Vec<String>, body: Expr) -> usize {
         // Outer scopes first, so an inner binding of the same name wins when
-        // the environment is installed in order.
+        // the environment is installed in order. All of it goes into one
+        // scope then, so what a binding of another kind hides stays out.
         let env = CapturedEnv {
-            lambdas: self
-                .lambda_bindings
-                .iter()
-                .flatten()
-                .map(|(name, index)| (name.clone(), *index))
-                .collect(),
-            dicts: self
-                .dict_bindings
-                .iter()
-                .flatten()
-                .map(|(name, fields)| (name.clone(), fields.clone()))
-                .collect(),
+            lambdas: self.visible(&self.lambda_bindings),
+            dicts: self.visible(&self.dict_bindings),
+            aliases: self.visible(&self.alias_bindings),
             // The frame slots in scope, so a lambda that closes over one can
             // read it where it is finally compiled. A lambda has no runtime
             // representation here -- its body is compiled at the call site --
@@ -13583,10 +13622,9 @@ impl<M: Machine> Emitter<M> {
             // when the environment is installed in order, matching the two
             // above.
             values: self
-                .scopes
-                .iter()
-                .flatten()
-                .map(|(name, (offset, ty))| (name.clone(), *offset, *ty))
+                .visible(&self.scopes)
+                .into_iter()
+                .map(|(name, (offset, ty))| (name, offset, ty))
                 .collect(),
             frame: self.frame_id,
         };
@@ -13791,19 +13829,13 @@ impl<M: Machine> Emitter<M> {
                 let mut bound = true;
                 for (param, argument) in params.iter().zip(arguments.iter()) {
                     if let Some(dict) = self.dict_value_of(argument) {
-                        self.dict_bindings
-                            .last_mut()
-                            .expect("emitter dict scope")
-                            .insert(param.clone(), dict);
+                        self.bind_scoped_dict(param, dict);
                         continue;
                     }
                     if let Expr::Identifier { name, .. } = argument
                         && let Some(lambda) = self.lookup_lambda(name)
                     {
-                        self.lambda_bindings
-                            .last_mut()
-                            .expect("emitter lambda scope")
-                            .insert(param.clone(), lambda);
+                        self.bind_scoped_lambda(param, lambda);
                         continue;
                     }
                     // A value argument cannot be bound without emitting code,
@@ -13829,16 +13861,13 @@ impl<M: Machine> Emitter<M> {
     fn install_captured_env(&mut self, index: usize) {
         let env = self.lambda_envs[index].clone();
         for (name, lambda) in env.lambdas {
-            self.lambda_bindings
-                .last_mut()
-                .expect("emitter lambda scope")
-                .insert(name, lambda);
+            self.bind_scoped_lambda(&name, lambda);
         }
         for (name, fields) in env.dicts {
-            self.dict_bindings
-                .last_mut()
-                .expect("emitter dict scope")
-                .insert(name, fields);
+            self.bind_scoped_dict(&name, fields);
+        }
+        for (name, target) in env.aliases {
+            self.bind_scoped_alias(&name, target);
         }
         for (name, slot, ty) in env.values {
             let found = match global_name(&name) {
@@ -13921,20 +13950,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn lookup_dict(&self, name: &str) -> Option<Vec<(String, usize)>> {
-        let depth = self
-            .dict_bindings
-            .iter()
-            .rposition(|scope| scope.contains_key(name))?;
-        // A value bound further in hides it.
-        if self
-            .scopes
-            .iter()
-            .skip(depth + 1)
-            .any(|scope| scope.contains_key(name))
-        {
-            return None;
-        }
-        self.dict_bindings[depth].get(name).cloned()
+        self.innermost(&self.dict_bindings, name).cloned()
     }
 
     /// A name bound to a lambda, innermost scope first.
@@ -13955,20 +13971,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn lookup_lambda(&self, name: &str) -> Option<usize> {
-        let depth = self
-            .lambda_bindings
-            .iter()
-            .rposition(|scope| scope.contains_key(name))?;
-        // A value bound further in hides it.
-        if self
-            .scopes
-            .iter()
-            .skip(depth + 1)
-            .any(|scope| scope.contains_key(name))
-        {
-            return None;
-        }
-        self.lambda_bindings[depth].get(name).copied()
+        self.innermost(&self.lambda_bindings, name).copied()
     }
 
     /// `call` as a call of the builtin, when it is spelled like an instance
@@ -14076,14 +14079,15 @@ impl<M: Machine> Emitter<M> {
         match expr {
             Expr::Lambda { params, body, .. } => Some((params.clone(), (**body).clone())),
             Expr::Identifier { name, span } => {
-                if let Some(index) = self.lookup_lambda(name) {
-                    let (params, body) = &self.lambdas[index];
-                    return Some((params.clone(), body.clone()));
-                }
-                if let Some((_, ty)) = self.lookup(name) {
+                let known = self.lookup_lambda(name);
+                if known.is_none()
+                    && let Some((_, ty)) = self.lookup(name)
+                {
                     return self.closure_as_lambda(name, ty, *span);
                 }
-                if let Some(target) = self.lookup_alias(name) {
+                if known.is_none()
+                    && let Some(target) = self.lookup_alias(name)
+                {
                     return self.lambda_argument(&crate::en_ident(&target, *span));
                 }
                 // A *definition* passed where a function is expected --
@@ -14091,11 +14095,18 @@ impl<M: Machine> Emitter<M> {
                 // sort is written. Wrapping it in a lambda that forwards its
                 // arguments is what makes it a value here, since this backend
                 // has no way to pass one.
-                let arity = self
-                    .functions
-                    .iter()
-                    .find(|(n, _)| n == name)
-                    .map(|(_, info)| info.params.len())
+                //
+                // A lambda bound to the name is called by it as well. Its body
+                // means the variables of the place where it was written, and
+                // the caller may have others of the same names here.
+                let arity = known
+                    .map(|index| self.lambdas[index].0.len())
+                    .or_else(|| {
+                        self.functions
+                            .iter()
+                            .find(|(n, _)| n == name)
+                            .map(|(_, info)| info.params.len())
+                    })
                     .or_else(|| {
                         self.generic_functions
                             .iter()
@@ -14705,16 +14716,10 @@ impl<M: Machine> Emitter<M> {
         let roots_below = self.scope_root_counts.iter().sum();
         self.scope_root_counts.push(0);
         for (param, lambda) in &lambda_params {
-            self.lambda_bindings
-                .last_mut()
-                .expect("emitter lambda scope")
-                .insert(param.clone(), *lambda);
+            self.bind_scoped_lambda(param, *lambda);
         }
         for (param, fields) in &dict_params {
-            self.dict_bindings
-                .last_mut()
-                .expect("emitter dict scope")
-                .insert(param.clone(), fields.clone());
+            self.bind_scoped_dict(param, fields.clone());
         }
         let saved_offset = self.next_local_offset;
         let saved_max = self.max_local_offset;
@@ -15160,6 +15165,23 @@ impl<M: Machine> Emitter<M> {
                     && self.enum_variant(target).is_none()
                 {
                     let target = self.lookup_alias(target).unwrap_or_else(|| target.clone());
+                    // One for a function of the program is a function that
+                    // calls it: what that reads is known by the function's
+                    // name, and a lambda with this name in it can go anywhere.
+                    let is_defined = self.functions.iter().any(|(known, _)| *known == target)
+                        || self
+                            .generic_functions
+                            .iter()
+                            .any(|known| known.name == target);
+                    if !self.at_top_level()
+                        && is_defined
+                        && let Some((params, body)) =
+                            self.lambda_argument(&crate::en_ident(&target, value.span()))
+                    {
+                        let index = self.intern_lambda(params, body);
+                        self.bind_lambda(name, index);
+                        return Ok(());
+                    }
                     self.bind_alias(name, target);
                     return Ok(());
                 }
@@ -15172,10 +15194,7 @@ impl<M: Machine> Emitter<M> {
                     let mapping = self
                         .dict_value_of(value)
                         .expect("a record of lambdas is a dictionary");
-                    self.dict_bindings
-                        .last_mut()
-                        .expect("emitter dict scope")
-                        .insert(name.clone(), mapping);
+                    self.bind_scoped_dict(name, mapping);
                     return Ok(());
                 }
                 // ...and so is a call that answers with one, which is how a
@@ -15183,10 +15202,7 @@ impl<M: Machine> Emitter<M> {
                 if matches!(value.as_ref(), Expr::Call { .. })
                     && let Some(mapping) = self.dict_value_of(value)
                 {
-                    self.dict_bindings
-                        .last_mut()
-                        .expect("emitter dict scope")
-                        .insert(name.clone(), mapping);
+                    self.bind_scoped_dict(name, mapping);
                     return Ok(());
                 }
                 // A unit-typed binding holds nothing worth storing, but the
@@ -15799,10 +15815,11 @@ fn rename_instance_methods(mut program: Expr) -> Expr {
     program
 }
 
-/// Give the variables of functions that have the name of a function or variable
-/// of the program another one. A lambda is compiled inside the function it is
+/// Give the variables of functions, and those in the program's own statements,
+/// that have the name of a function or variable of the program another one. A lambda is compiled inside the function it is
 /// passed to, where `attempt(() => f())` would otherwise call the parameter `f`
 /// of `attempt`, and in `attempt(() => f + 1)` the program's `f` would hide it.
+/// `val g = f; { val f = 1; g() }` calls the program's `f` by its name as well.
 fn rename_parameters(mut program: Expr) -> Expr {
     fn binds_any(expr: &Expr, names: &HashSet<String>) -> bool {
         let here = match expr {
@@ -15835,8 +15852,9 @@ fn rename_parameters(mut program: Expr) -> Expr {
         .iter_mut()
         .flat_map(|expression| match expression {
             Expr::InstanceDeclaration { methods, .. } => methods.iter_mut().collect(),
-            Expr::DefDecl { .. } => vec![expression],
-            _ => Vec::new(),
+            // The variable itself is one of the program's.
+            Expr::VarDecl { value, .. } => vec![value.as_mut()],
+            _ => vec![expression],
         });
     for function in bodies {
         if binds_any(function, &names) {

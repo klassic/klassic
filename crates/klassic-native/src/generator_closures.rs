@@ -18,7 +18,7 @@ use klassic_span::collections::{HashMap, HashSet};
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, IntLiteralKind};
 
-use super::generator_calls::global_key;
+use super::generator_calls::{global_key, global_name};
 use super::{
     Emitter, FunctionInfo, GenericFunction, ListElem, ValueType, is_boxed_scalar, is_heap_pointer,
     list_elem_of, unsupported,
@@ -501,6 +501,9 @@ impl<M: Machine> Emitter<M> {
     /// Whether a closure holds a box for this name. Decided by the name alone,
     /// because the body can be compiled before the closure is.
     fn is_shared_capture(&self, name: &str) -> bool {
+        if let Some(global) = global_name(name) {
+            return self.global_uses.is_mutable_global(global);
+        }
         self.mutable_names.contains(plain_name(name))
     }
 
