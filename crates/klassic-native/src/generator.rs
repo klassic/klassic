@@ -1550,7 +1550,10 @@ struct Emitter<M: Machine> {
     /// Where the code of the latest `push_rooted` starts and ends, and the
     /// register it pushed.
     last_rooted_push: Option<(usize, usize, Reg)>,
-    box_mutable_captures: bool,
+    has_threads: bool,
+    /// What functions use of their surroundings, in a program with threads. A
+    /// thread starts on a copy of the frame, so such a `mutable` is an object.
+    used_by_functions: HashSet<String>,
     boxed_mutable_slots: HashSet<u32>,
     /// Slots of this function that hold the box of another one's variable.
     borrowed_slots: HashSet<u32>,
@@ -10621,6 +10624,7 @@ impl<M: Machine> Emitter<M> {
                 }
                 let index = self.intern_lambda(params, body);
                 if let Some(spawn) = self.gen_thread_spawn() {
+                    self.want_boxes_for_thread(index);
                     let entry = self.asm.new_label();
                     let frame_bytes = self.next_local_offset;
                     // A rooted temporary can be a name the body reads (a
@@ -12144,6 +12148,9 @@ impl<M: Machine> Emitter<M> {
                 {
                     return Some(ValueType::Unit);
                 }
+                if let Some(applied) = self.dictionary_call(callee, arguments, locals) {
+                    return self.static_type_under(&applied, locals, depth + 1);
+                }
                 if let Some(ty) = self.type_of_call_chain(expr, locals, depth) {
                     return Some(ty);
                 }
@@ -12924,7 +12931,11 @@ impl<M: Machine> Emitter<M> {
             }
             // Likewise a dictionary of lambdas: `showValue(Show_Int_dict, 42)`
             // hands over the record's field-to-lambda mapping, not a value.
-            if let Some(dict) = self.dict_value_of(argument) {
+            // One whose lambdas read variables of this function goes as the
+            // record it is, since they are out of reach in the callee.
+            if let Some(dict) = self.dict_value_of(argument)
+                && !self.reads_locals(&dict)
+            {
                 dict_params.push((param.clone(), dict));
                 continue;
             }
@@ -13680,6 +13691,41 @@ impl<M: Machine> Emitter<M> {
         )))
     }
 
+    /// Whether the `mutable` binding `name` is an object because functions, and
+    /// with them other threads, may use it as well.
+    pub(super) fn shares_mutable(&self, name: &str) -> bool {
+        self.used_by_functions.contains(name) || self.must_box.contains(name)
+    }
+
+    /// Ask for boxes for the `mutable` bindings that the thread running
+    /// `lambda` would otherwise get copies of. `used_by_functions` knows them
+    /// by the names in the program; code that was moved can have others.
+    fn want_boxes_for_thread(&mut self, lambda: usize) {
+        let mut seen = HashSet::from_iter([lambda]);
+        let mut rest = vec![lambda];
+        while let Some(index) = rest.pop() {
+            let (params, body) = &self.lambdas[index];
+            let mut names = crate::expr_walk::free_names(body);
+            names.retain(|name| !params.contains(name));
+            let captured = self.lambda_envs[index].values.clone();
+            for name in names {
+                let slot = captured
+                    .iter()
+                    .rev()
+                    .find(|(known, _, _)| *known == name)
+                    .map(|(_, slot, _)| *slot)
+                    .or_else(|| self.lookup(&name).map(|(slot, _)| slot));
+                if slot.is_some_and(|slot| self.mutable_slots.contains(&slot)) {
+                    self.wants_box.insert(name);
+                } else if let Some(called) = self.lookup_lambda(&name)
+                    && seen.insert(called)
+                {
+                    rest.push(called);
+                }
+            }
+        }
+    }
+
     /// Intern a lambda that also closed over frame slots -- what a function
     /// returning a lambda leaves behind once its arguments are materialised
     /// into the caller's frame.
@@ -13866,11 +13912,29 @@ impl<M: Machine> Emitter<M> {
         lambdas
     }
 
-    fn lookup_dict(&self, name: &str) -> Option<Vec<(String, usize)>> {
-        self.dict_bindings
+    /// Whether a lambda of this dictionary, or one that it calls, reads a
+    /// variable of the function it was written in.
+    fn reads_locals(&self, dict: &[(String, usize)]) -> bool {
+        self.lambdas_reached(dict.iter().map(|(_, index)| *index).collect())
             .iter()
-            .rev()
-            .find_map(|scope| scope.get(name).cloned())
+            .any(|index| !self.lambda_captures_used(*index).is_empty())
+    }
+
+    fn lookup_dict(&self, name: &str) -> Option<Vec<(String, usize)>> {
+        let depth = self
+            .dict_bindings
+            .iter()
+            .rposition(|scope| scope.contains_key(name))?;
+        // A value bound further in hides it.
+        if self
+            .scopes
+            .iter()
+            .skip(depth + 1)
+            .any(|scope| scope.contains_key(name))
+        {
+            return None;
+        }
+        self.dict_bindings[depth].get(name).cloned()
     }
 
     /// A name bound to a lambda, innermost scope first.
@@ -15132,8 +15196,7 @@ impl<M: Machine> Emitter<M> {
                 // reach one. The slot is written like any other -- the value
                 // in x0 is zero -- so nothing downstream needs a special case.
                 let boxed = *mutable
-                    && (self.box_mutable_captures
-                        || self.must_box.contains(name)
+                    && (self.shares_mutable(name)
                         || (self.at_top_level() && self.shared_globals.contains(name)));
                 if annotation.is_none()
                     && !boxed
@@ -15797,12 +15860,18 @@ fn emit_program_knowing<M: Machine + Default>(
 ) -> Result<Option<Vec<u8>>, Diagnostic> {
     let uses_attempt =
         crate::expr_references_any_name(expr, &HashSet::from_iter(["__attempt".to_owned()]));
+    let has_threads = config.gc_generational
+        && crate::expr_references_any_name(expr, &HashSet::from_iter(["thread".to_owned()]));
     let mut emitter = Emitter::<M> {
         source,
         gc_options: GcOptions::from_config(&config)
             .map_err(|message| Diagnostic::compile(Span::new(0, 0), message))?,
-        box_mutable_captures: config.gc_generational
-            && crate::expr_references_any_name(expr, &HashSet::from_iter(["thread".to_owned()])),
+        has_threads,
+        used_by_functions: if has_threads {
+            crate::expr_walk::used_by_functions(expr)
+        } else {
+            HashSet::default()
+        },
         mentions_null: mentions_null(expr),
         starts_children: M::COPIES_PROCESSES && starts_children(expr),
         uses_attempt,

@@ -257,6 +257,16 @@ fn unless_short<E: PortableAsm>(a: &mut E, pages: u64, target: E::TextLabel) {
     a.jcc_label(C::GreaterEqual, target);
 }
 
+/// Jump to `target` unless a reclamation job needs the mutators' help
+/// (`reclaim_handoff`). Clobbers V0, V1.
+pub(super) fn unless_reclaim_short<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    target: E::TextLabel,
+) {
+    unless_short(a, l.geo.half / 4, target);
+}
+
 /// Jump to `target` unless the open relocation phase is falling behind:
 /// the free pages between the two copy chains are fewer than twice the
 /// backlog still to scan (unscanned mutator-chain pages, unscanned worker
@@ -264,7 +274,7 @@ fn unless_short<E: PortableAsm>(a: &mut E, pages: u64, target: E::TextLabel) {
 /// to one page with copies while the mutator fills another, hence twice.
 /// The words are read without the lock; a torn reading costs one assist
 /// too many or too few. Clobbers V0, V1, V2.
-fn unless_behind<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
+pub(super) fn unless_behind<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_NEXT_PAGE));
     a.load_ptr_disp32(R::V1, R::V3, d(super::RT_CS_PAGE));
     a.sub_reg_reg(R::V0, R::V1);
@@ -305,7 +315,7 @@ pub(super) fn reclaim_handoff<E: PortableAsm>(
     a.load_ptr_disp32(R::V0, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, mutator);
-    unless_short(a, l.geo.half / 4, done);
+    unless_reclaim_short(a, l, done);
     super::pause::begin(a, l);
     lock(a, l);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_RC_STAGE));

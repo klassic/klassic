@@ -34,9 +34,6 @@ useful first.
 - Adding to or removing from a map or a set of 100,000s of items takes several
   microseconds, since every step makes a new version of the table. Tables that
   are built as a whole are filled in place.
-- A function in a field of a record without a declared type, `record { act: (n)
-  => n * 2 }`, cannot be called through a parameter of a function whose result
-  type is not written.
 
 ## Reach
 

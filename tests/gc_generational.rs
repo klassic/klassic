@@ -1115,12 +1115,12 @@ fn sparse_old_holder() -> String {
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[test]
 fn native_moves_sparse_old_objects_while_two_mutators_churn() {
-    // The seed, live string, filler and temporary boxes age into an
-    // integral Old page before the filler scope ends.
+    // The seed, live string and filler age into one Old page before the
+    // filler scope ends, and leave no room there for another object.
     let source = include_str!("gc_generational/sparse_old_move.kl.in")
         .replace("@HOLDER@", &sparse_old_holder())
         .replace("@SEED@", &"s".repeat(8192))
-        .replace("@FILLER@", &"f".repeat(122644));
+        .replace("@FILLER@", &"f".repeat(122740));
     let input = write_source("sparse_old_move", &source);
     let executable = temp_path("sparse_old_move", if cfg!(windows) { "exe" } else { "bin" });
     let built = build(
@@ -1138,7 +1138,7 @@ fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     let _ = fs::remove_file(executable);
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{stderr}");
-    assert_eq!(run.stdout, b"196608000\n122644\n442368004\nkeep\n16384\n");
+    assert_eq!(run.stdout, b"196608000\n122740\n442368004\nkeep\n16384\n");
     let gc = json_gc_summary(&stderr);
     assert_eq!(gc["full_collections"], 0, "{gc:?}");
     assert!(gc["old_sparse_cycles"] > 0, "{gc:?}");
@@ -1179,16 +1179,16 @@ fn native_moves_several_sparse_old_pages_while_two_mutators_churn() {
         .unwrap();
     }
 
-    // Each stage repeats the single-page layout: seed, live string, filler
-    // and temporary boxes fill one integral Old page.
+    // Each stage repeats the single-page layout: seed, live string and filler
+    // fill one integral Old page.
     let source = include_str!("gc_generational/sparse_old_pages.kl.in")
         .replace("@HOLDER@", &holder)
         .replace("@SEED@", &"s".repeat(8192))
         .replace("@SEED_MORE@", &"t".repeat(8192))
         .replace("@SEED_LAST@", &"u".repeat(8192))
-        .replace("@FILLER@", &"f".repeat(122644))
-        .replace("@FILLER_MORE@", &"g".repeat(122644))
-        .replace("@FILLER_LAST@", &"h".repeat(122644));
+        .replace("@FILLER@", &"f".repeat(122740))
+        .replace("@FILLER_MORE@", &"g".repeat(122740))
+        .replace("@FILLER_LAST@", &"h".repeat(122740));
     let expected = evaluate("sparse_old_pages_eval", &source);
     let input = write_source("sparse_old_pages", &source);
     let executable = temp_path(
@@ -1213,7 +1213,7 @@ fn native_moves_several_sparse_old_pages_while_two_mutators_churn() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{stderr}");
     assert_eq!(
         expected,
-        "196608000\n196608000\n196608000\n367932\n442368012\nkeepmorelast\n32768\n"
+        "196608000\n196608000\n196608000\n368220\n442368012\nkeepmorelast\n32768\n"
     );
     let gc = json_gc_summary(&stderr);
     assert_eq!(gc["full_collections"], 0, "{gc:?}");

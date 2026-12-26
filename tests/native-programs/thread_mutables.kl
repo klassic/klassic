@@ -1,0 +1,114 @@
+// A `mutable` that a function or a thread uses is one variable for all of
+// them; one that nothing else uses stays in the frame.
+def until(done: () => Boolean): Unit = while(!done()) { sleep(1) }
+
+def counted(times: Int): Int = {
+  mutable total = 0
+  mutable own = 0
+  mutable finished = false
+  thread(() => {
+    mutable i = 0
+    while(i < times) {
+      total += 1
+      i += 1
+    }
+    finished = true
+  })
+  until(() => finished)
+  while(own < 5) { own += 1 }
+  total + own
+}
+
+// Through a lambda with a name, which the thread calls.
+def named(): Int = {
+  mutable count = 0
+  val step = () => { count += 1 }
+  mutable finished = false
+  thread(() => {
+    step()
+    step()
+    finished = true
+  })
+  until(() => finished)
+  count
+}
+
+// One variable of the same name in the thread, and one outside of it.
+def hidden(): String = {
+  mutable x = 1
+  mutable seen = 0
+  thread(() => {
+    mutable x = 40
+    x += 2
+    seen = x
+  })
+  until(() => seen != 0)
+  "#{x} #{seen}"
+}
+
+// The thread reads a variable that changes after it began.
+def told(): Int = {
+  mutable word = "wait"
+  mutable answer = 0
+  thread(() => {
+    while(word == "wait") { sleep(1) }
+    answer = word.length()
+  })
+  word = "go" + "!"
+  until(() => answer != 0)
+  answer
+}
+
+// A thread that starts another one.
+def nested(): Int = {
+  mutable sum = 0
+  mutable finished = false
+  thread(() => {
+    mutable inner = false
+    thread(() => {
+      sum += 10
+      inner = true
+    })
+    until(() => inner)
+    sum += 1
+    finished = true
+  })
+  until(() => finished)
+  sum
+}
+
+def twice(f: () => Unit): Unit = {
+  mutable round = 0
+  while(round < 2) {
+    f()
+    round += 1
+  }
+}
+
+def handed(): Int = {
+  mutable round = 100
+  mutable finished = false
+  thread(() => {
+    twice(() => { round += 1 })
+    finished = true
+  })
+  until(() => finished)
+  round
+}
+
+mutable global = 0
+mutable ready = false
+def raise(): Unit = { global += 7 }
+thread(() => {
+  raise()
+  ready = true
+})
+until(() => ready)
+
+println(counted(1000))
+println(named())
+println(hidden())
+println(told())
+println(nested())
+println(handed())
+println(global)

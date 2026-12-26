@@ -5189,6 +5189,7 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
                 | "redefined_names"
                 | "recover_threads"
                 | "thread_captures"
+                | "thread_mutables"
                 | "concurrent"
                 | "computing_loops_threads"
                 | "stack_overflow_threads"
