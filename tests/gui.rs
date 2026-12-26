@@ -78,6 +78,7 @@ fn widgets_answer_the_same_on_every_system() {
         "rows",
         "limits",
         "paragraphs",
+        "pictures",
         "charts",
         "random",
         "random_windows",

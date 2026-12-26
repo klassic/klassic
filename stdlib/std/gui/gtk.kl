@@ -124,12 +124,13 @@ extern "libgtk-3.so.0" def gtkTextViewSetWrapMode(view: Long, mode: Int): Unit =
 extern "libgtk-3.so.0" def gtkTextViewSetEditable(view: Long, editable: Int): Unit = "gtk_text_view_set_editable"
 extern "libgtk-3.so.0" def gtkTextBufferSetText(buffer: Long, text: Long, length: Int): Unit = "gtk_text_buffer_set_text"
 extern "libgtk-3.so.0" def gtkTextBufferGetBounds(buffer: Long, from: Long, to: Long): Unit = "gtk_text_buffer_get_bounds"
-extern "libgtk-3.so.0" def gtkTextBufferGetText(buffer: Long, from: Long, to: Long, hidden: Int): Long = "gtk_text_buffer_get_text"
 extern "libgtk-3.so.0" def gtkTextBufferGetSelectionBounds(buffer: Long, from: Long, to: Long): Int = "gtk_text_buffer_get_selection_bounds"
 extern "libgtk-3.so.0" def gtkTextBufferGetIterAtOffset(buffer: Long, place: Long, offset: Int): Unit = "gtk_text_buffer_get_iter_at_offset"
 extern "libgtk-3.so.0" def gtkTextIterGetOffset(place: Long): Int = "gtk_text_iter_get_offset"
 extern "libgtk-3.so.0" def gtkTextBufferDelete(buffer: Long, from: Long, to: Long): Unit = "gtk_text_buffer_delete"
 extern "libgtk-3.so.0" def gtkTextBufferInsert(buffer: Long, place: Long, text: Long, length: Int): Unit = "gtk_text_buffer_insert"
+extern "libgtk-3.so.0" def gtkTextBufferInsertPixbuf(buffer: Long, place: Long, picture: Long): Unit = "gtk_text_buffer_insert_pixbuf"
+extern "libgtk-3.so.0" def gtkTextBufferGetSlice(buffer: Long, from: Long, to: Long, hidden: Int): Long = "gtk_text_buffer_get_slice"
 extern "libgtk-3.so.0" def gtkTextBufferPlaceCursor(buffer: Long, place: Long): Unit = "gtk_text_buffer_place_cursor"
 extern "libgtk-3.so.0" def gtkTextBufferGetInsert(buffer: Long): Long = "gtk_text_buffer_get_insert"
 extern "libgtk-3.so.0" def gtkTextViewScrollMarkOnscreen(view: Long, mark: Long): Unit = "gtk_text_view_scroll_mark_onscreen"
@@ -399,6 +400,7 @@ extern "libcairo.so.2" def cairoSetLineJoin(c: Long, join: Int): Unit = "cairo_s
 extern "libcairo.so.2" def cairoSetSourceRgb(c: Long, red: Double, green: Double, blue: Double): Unit = "cairo_set_source_rgb"
 extern "libcairo.so.2" def cairoRectangle(c: Long, x: Double, y: Double, width: Double, height: Double): Unit = "cairo_rectangle"
 extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufNewFromFile(path: String, error: Long): Long = "gdk_pixbuf_new_from_file"
+extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufScaleSimple(picture: Long, width: Int, height: Int, how: Int): Long = "gdk_pixbuf_scale_simple"
 extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufGetWidth(picture: Long): Int = "gdk_pixbuf_get_width"
 extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufGetHeight(picture: Long): Int = "gdk_pixbuf_get_height"
 extern "libpango-1.0.so.0" def pangoLayoutGetPixelSize(layout: Long, width: Long, height: Long): Unit = "pango_layout_get_pixel_size"
@@ -1198,7 +1200,8 @@ private def backendText(id: Int): String = {
     // Room for two GtkTextIter, which the program only hands back.
     val from = gMalloc0(256L)
     gtkTextBufferGetBounds(buffer, from, from + 128L)
-    val held = gtkTextBufferGetText(buffer, from, from + 128L, 0)
+    // As a slice, pictures are characters of it.
+    val held = gtkTextBufferGetSlice(buffer, from, from + 128L, 0)
     val text = __stringAt(held)
     gFree(held)
     gFree(from)
@@ -1328,7 +1331,7 @@ private def guiHearText(id: Int, what: Int, a: Long, b: Long, c: Long): Unit = {
     guiTextChanged(id, at, "", words)
   } else {
     val from = if(field) guiSigned(a) else gtkTextIterGetOffset(a)
-    val held = if(field) gtkEditableGetChars(guiHandle(id), from, guiSigned(b)) else gtkTextBufferGetText(gtkTextViewGetBuffer(guiHandle(id)), a, b, 1)
+    val held = if(field) gtkEditableGetChars(guiHandle(id), from, guiSigned(b)) else gtkTextBufferGetSlice(gtkTextViewGetBuffer(guiHandle(id)), a, b, 1)
     val words = __stringAt(held)
     gFree(held)
     guiTextChanged(id, from, words, "")
@@ -1389,8 +1392,41 @@ private def guiTagColors(id: Int, tag: Long, look: TextStyle): Unit = {
   }
 }
 
+// Put a picture in the place of each of `count` characters from `at` on.
+private def guiPutPictures(id: Int, at: Int, count: Int, look: TextStyle): Unit = {
+  val buffer = gtkTextViewGetBuffer(guiHandle(id))
+  val picture = guiLoad(look.picture)
+  if(picture != 0L) {
+    // GDK_INTERP_BILINEAR
+    val scaled = gdkPixbufScaleSimple(picture, look.width, look.height, 2)
+    val (first, last) = backendSelection(id)
+    guiAppending = true
+    guiMuted += 1
+    guiWithPlaces((from, to) => {
+      mutable place = at
+      while(place < at + count) {
+        gtkTextBufferGetIterAtOffset(buffer, from, place)
+        gtkTextBufferGetIterAtOffset(buffer, to, place + 1)
+        gtkTextBufferDelete(buffer, from, to)
+        gtkTextBufferInsertPixbuf(buffer, from, scaled)
+        place += 1
+      }
+      // The cursor and what is selected have not moved for the user.
+      gtkTextBufferGetIterAtOffset(buffer, from, first)
+      gtkTextBufferGetIterAtOffset(buffer, to, last)
+      gtkTextBufferSelectRange(buffer, to, from)
+    })
+    guiMuted -= 1
+    guiAppending = false
+    gObjectUnref(scaled)
+  }
+}
+
 private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
   val buffer = gtkTextViewGetBuffer(guiHandle(id))
+  if(guiIsPicture(style)) {
+    guiPutPictures(id, at, count, guiLooks[style])
+  }
   guiWithPlaces((from, to) => {
     gtkTextBufferGetIterAtOffset(buffer, from, at)
     gtkTextBufferGetIterAtOffset(buffer, to, at + count)

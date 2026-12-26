@@ -1,0 +1,34 @@
+now before [picture]after
+(8, 8)
+'before '  0x0 false
+'[picture]' tests/gui/checks.png 60x60 false
+'after'  0x0 false
+''
+now before [picture]xafter
+'before '  0x0 false
+'[picture]' tests/gui/checks.png 60x60 false
+'xafter'  0x0 false
+true true
+now before after
+true true
+now before [picture]xafter
+'before '  0x0 false
+'[picture]' tests/gui/checks.png 60x60 false
+'xafter'  0x0 false
+tests/gui/checks.png
+now before [picture]after
+now before gone after
+'before '  0x0 false
+'gone '  0x0 true
+'after'  0x0 false
+now before [picture]after
+'before '  0x0 false
+'[picture]' tests/gui/checks.png 60x60 true
+'after'  0x0 false
+'before '  0x0 false
+'[picture]' tests/gui/checks.png 60x60 false
+'after'  0x0 false
+'before '  0x0 false
+'[picture]' tests/gui/checks.png 60x60 false
+'after|end'  0x0 false
+Err(gui: cannot read a picture from tests/gui/missing.png)

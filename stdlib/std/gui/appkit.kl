@@ -1622,6 +1622,14 @@ private def guiLookAttributes(id: Int, style: Int): Long = {
   if(look.strikeout) {
     sendAA(attributes, selector("setObject:forKey:"), one, guiString("NSStrikethrough"))
   }
+  if(guiIsPicture(style) && guiLoad(look.picture) != 0L) {
+    val image = guiGet(guiGet(guiLoad(look.picture), "copy"), "autorelease")
+    sendE(image, selector("setSize:"), #GuiExtent(double(look.width), double(look.height)))
+    val held = guiGet(guiNew("NSTextAttachment"), "autorelease")
+    guiSet(held, "setImage:", image)
+    sendR(held, selector("setBounds:"), #GuiFrame(0.0, 0.0, double(look.width), double(look.height)))
+    sendAA(attributes, selector("setObject:forKey:"), held, guiString("NSAttachment"))
+  }
   attributes
 }
 
@@ -1736,7 +1744,7 @@ private def guiPaintMarks(id: Int, top: Double, low: Double): Unit = if(guiMakes
         at = guiListMarks.size()
       } else {
         val look = guiLooks[guiMost(guiStyleAt(rich.wanted, mark.at), 0)]
-        val attributes = guiLookAttributes(id, guiLookOf(#TextStyle(look.color, "", look.bold, false, false, false, look.size, "")))
+        val attributes = guiLookAttributes(id, guiLookOf(#TextStyle(look.color, "", look.bold, false, false, false, look.size, "", "", 0, 0)))
         val words = guiString(mark.text)
         val size = sendAForExtent(words, selector("sizeWithAttributes:"), attributes)
         sendPA(words, selector("drawAtPoint:withAttributes:"), #GuiSpot(box.x - size.width - 7.0, box.y + (box.height - size.height) / 2.0), attributes)

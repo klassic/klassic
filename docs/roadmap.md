@@ -42,7 +42,7 @@ useful first.
 
 ## Reach
 
-- `std.gui`: pictures in rich text; right-to-left layouts. A Wayland build without XWayland has not been
+- `std.gui`: right-to-left layouts. A Wayland build without XWayland has not been
   tried.
 - The planned targets in
   [native-coverage.md](native-coverage.md#target-matrix).

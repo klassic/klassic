@@ -18,10 +18,7 @@ area: 👍 one two2|three
 👍 one [b:two2]|[accent:three]
 true true false
 area: one two|three
-area: one two|three
 one [b:two]|[accent:three]
-area: 👍 one three
-area: 👍 one three
 area: 👍 one three
 👍 one [b:t][accent:hree]
 u

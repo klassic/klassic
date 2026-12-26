@@ -485,9 +485,16 @@ private mutable guiMuted = 0
 
 private def guiRaise(id: Int, act: Int): Unit = if(guiMuted == 0 && guiInts[id][pAlive] == 1) {
   // Two changes of a text at once, as when a text takes the place of another,
-  // are one for the program.
-  val last = guiRaisedIds.size() - 1
-  if(last < guiRaisedAt || (act != aMain && act != aSelect) || !guiEdits(id) || guiRaisedIds[last] != id || guiRaisedActs[last] != act) {
+  // are one for the program, and so is what is selected after them.
+  mutable at = guiRaisedIds.size() - 1
+  mutable told = false
+  if((act == aMain || act == aSelect) && guiEdits(id)) {
+    while(at >= guiRaisedAt && !told && guiRaisedIds[at] == id && (guiRaisedActs[at] == aMain || guiRaisedActs[at] == aSelect)) {
+      told = guiRaisedActs[at] == act
+      at -= 1
+    }
+  }
+  if(!told) {
     guiRaisedIds.push(id)
     guiRaisedActs.push(act)
   }
