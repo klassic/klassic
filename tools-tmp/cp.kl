@@ -1,0 +1,11 @@
+import std.gui
+val win = window("Colors", 420, 460)
+val form = grid(win, 2)
+label(form, "Color")
+val c = colorPicker(form, "#2563EB", (t) => println("color #{t}"))
+label(form, "Name")
+val name = textField(form, "")
+button(win, "Ask", () => println("asked #{askColor(win)}"))
+if(hasEnv("DARK")) { setTheme("dark") }
+show(win)
+run()

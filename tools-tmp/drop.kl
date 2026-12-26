@@ -1,0 +1,11 @@
+import std.gui
+val w = window("Drop", 400, 300)
+val area = textArea(w, "drop here").grow()
+val field = textField(w, "")
+onFilesDropped(w, (paths) => {
+  println("got #{paths}")
+  setText(area, join(paths, "\n"))
+})
+dropFiles(w, ["/a/b.txt"])
+step(false)
+run()
