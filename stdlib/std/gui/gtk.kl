@@ -87,6 +87,7 @@ extern "libgtk-3.so.0" def gtkButtonSetLabel(button: Long, text: String): Unit =
 extern "libgtk-3.so.0" def gtkToggleButtonSetActive(button: Long, active: Int): Unit = "gtk_toggle_button_set_active"
 extern "libgtk-3.so.0" def gtkToggleButtonGetActive(button: Long): Int = "gtk_toggle_button_get_active"
 extern "libgtk-3.so.0" def gtkEntryNew(): Long = "gtk_entry_new"
+extern "libgtk-3.so.0" def gtkSearchEntryNew(): Long = "gtk_search_entry_new"
 extern "libgtk-3.so.0" def gtkEntrySetText(entry: Long, text: String): Unit = "gtk_entry_set_text"
 extern "libgtk-3.so.0" def gtkEntryGetText(entry: Long): String = "gtk_entry_get_text"
 extern "libgtk-3.so.0" def gtkEntrySetVisibility(entry: Long, seen: Int): Unit = "gtk_entry_set_visibility"
@@ -848,7 +849,7 @@ private def backendMake(id: Int): Unit = {
     guiConnect(button, "clicked", id, sMain)
   } else if(kind == guiTextFieldKind) {
     val box = if(guiHasList(id)) gtkComboBoxTextNewWithEntry() else 0L
-    val entry = if(box != 0L) gtkBinGetChild(box) else gtkEntryNew()
+    val entry = if(box != 0L) gtkBinGetChild(box) else if(guiSearches(id)) gtkSearchEntryNew() else gtkEntryNew()
     gtkEntrySetText(entry, text)
     gtkEntrySetWidthChars(entry, 1)
     gtkEntrySetVisibility(entry, 1 - numbers[pFlag])
@@ -1106,6 +1107,12 @@ private def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit
     val surface = guiSurface(id)
     gtkWidgetSetSizeRequest(outer, guiMost(width, 1), guiMost(height, 1))
     gtkLayoutMove(surface, outer, x, y)
+    if(kind == guiScrollKind || kind == guiListKind || kind == guiTableKind || kind == guiTreeKind || kind == guiTextAreaKind) {
+      // GTK complains about scroll bars that are too short for their knob; in a
+      // table they begin below the titles.
+      // GTK_POLICY_NEVER, GTK_POLICY_EXTERNAL, GTK_POLICY_AUTOMATIC
+      gtkScrolledWindowSetPolicy(outer, if(kind == guiScrollKind) 2 else if(width < 44) 3 else 1, if(height < (if(kind == guiTableKind) 88 else 44)) 3 else 1)
+    }
     if((kind == guiCanvasKind || kind == guiImageKind) && (guiInts[id][pInnerWide] != width || guiInts[id][pInnerTall] != height)) {
       guiInts[id][pInnerWide] = width
       guiInts[id][pInnerTall] = height
@@ -2707,7 +2714,8 @@ private def guiKeyPressed(id: Int, event: Long): Int = {
   } else if(key == "Space" && mods == 0 && (kind == guiTableKind || kind == guiListKind || kind == guiTreeKind) && guiCheckable[focused] && gtkWindowGetFocus(guiHandle(id)) == guiHandle(focused)) {
     guiToggleChosen(focused)
     1
-  } else if(key == "Escape" && mods == 0 && guiInts[id][pValue] >= 0) {
+  } else if(key == "Escape" && mods == 0 && guiEmptySearch(focused)) 1
+  else if(key == "Escape" && mods == 0 && guiInts[id][pValue] >= 0) {
     guiRaise(id, aMain)
     1
   } else 0

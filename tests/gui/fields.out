@@ -21,6 +21,12 @@ area: first?|2nd|and 👍!|third
 false
 false new
 30
+search: abc
+search: 
+empty: true
+def
+Err(gui: the widget has been removed)
+Err(gui: a message is "info", "success", "warning" or "danger", not "loud")
 (460, 420)
 (500, 300)
 Err(gui: a window needs a width and a height above 0)

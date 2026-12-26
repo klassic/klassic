@@ -170,6 +170,45 @@ def saveFile(window: Widget, kinds: List<String> = [], name: String = ""): Optio
 
 def openFolder(window: Widget): Option<String> = guiFirst(guiChooseFiles(window, guiOpenFolder, [], ""))
 
+// ---- messages that leave the user at work
+
+// A message in a bar along the top of `window`, where the user reads it when they
+// like. `look` is "info", "success", "warning" or "danger". `action` is a word for
+// a button, as "Undo"; pressing it runs `onAction`, and the bar goes. It goes as
+// well when the user closes it, after `seconds` unless that is 0, or with `remove`.
+def messageBar(window: Widget, text: String, look: String = "info", action: String = "", onAction: () => Unit = guiNothing, seconds: Int = 0): Widget = {
+  val owner = guiCheckKind(window, guiWindowKind, "a window")
+  val tone = if(look == "info") toneLink
+    else if(look == "success") toneSuccess
+    else if(look == "warning") toneWarning
+    else if(look == "danger") toneDanger
+    else __fail("gui: a message is \"info\", \"success\", \"warning\" or \"danger\", not \"#{look}\"")
+  val id = guiAdd(guiToolbarKind, owner)
+  guiInts[id][pFill] = guiTone + toneSoft + tone
+  guiInts[id][pGap] = 8
+  val bar = guiMake(id)
+  val end = () => if(guiAlive(id)) remove(bar)
+  val sign = icon(bar, if(look == "info") "info" else if(look == "success") "check" else "warning", 20).align("center")
+  guiInts[sign.id][pColor] = guiTone + tone
+  guiRestyle(sign.id)
+  paragraph(bar, text).grow().align("center")
+  if(action != "") {
+    val answer = button(bar, action, () => {
+      end()
+      onAction()
+    }).align("center")
+    guiInts[answer.id][pColor] = guiTone + tone
+    guiRestyle(answer.id)
+  }
+  val cross = button(bar, "", end).icon("close").align("center")
+  setTooltip(cross, if(backendLanguage() == "ja") "閉じる" else "Close")
+  if(seconds > 0) {
+    after(window, seconds * 1000, end)
+    ()
+  }
+  bar
+}
+
 // ---- the clipboard
 
 // The text on the clipboard, or "".

@@ -32,6 +32,8 @@
   is typed, and say something when they are empty (`setPlaceholder`);
   `fitColumns`, or a double click on the edge of a title, fits the columns to
   their contents, and `columnWidths` tells their widths.
+- `searchField` has a cross that empties it; `messageBar` tells something along
+  the top of a window, with a button such as "Undo" if you like.
 - `timePicker`; `setLimit` and `setAllowed` for what may be written in a field;
   `setColumnChoices` for tables whose cells take one of a few texts; Alt and a
   letter open menus on Windows and Linux.

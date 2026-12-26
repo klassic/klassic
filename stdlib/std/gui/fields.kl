@@ -59,6 +59,13 @@ def insertText(field: Widget, words: String): Unit = {
   guiInserted = guiMoment
 }
 
+// Empty a field to search with, as Escape does. False if there is nothing to do.
+private def guiEmptySearch(id: Int): Boolean = if(id < 0 || !guiSearches(id) || guiInts[id][pMany] == 1 || guiInts[id][pEnabled] == 0 || backendText(id) == "") false else {
+  selectAll(#Widget(id))
+  insertText(#Widget(id), "")
+  true
+}
+
 // Whether the text of a field or an area can only be read and copied.
 def setReadOnly(field: Widget, readOnly: Boolean = true): Unit = {
   val id = guiCheckEdits(field)

@@ -19,6 +19,7 @@ def coin(): Boolean = any(2) == 0
 
 val words = ["", "a", "Hello", "漢字とかな", "a rather long text that will not fit into its place", "two\nlines", "🙂 emoji", "tab\there"]
 def word(): String = words[any(words.size())]
+val looks = ["info", "success", "warning", "danger"]
 def several(most: Int): List<Int> = range(0, any(most))
 def labels(): List<String> = several(9).map((i) => word())
 def numbers(): List<Double> = several(9).map((i) => double(any(200) - 60) / 3.0)
@@ -44,6 +45,7 @@ val widgets: List<(Widget) => Widget> = [
   (into) => checkbox(into, word(), coin(), (on) => hear())
   (into) => toggle(into, word(), coin(), (on) => hear())
   (into) => textField(into, word(), (text) => hear())
+  (into) => searchField(into, word(), (text) => hear())
   (into) => textArea(into, word(), (text) => hear())
   (into) => richText(into, word())
   (into) => dropDown(into, labels(), (place) => hear())
@@ -90,6 +92,7 @@ val changes: List<(Widget) => Unit> = [
   (w) => pressKey(w, "Ctrl+A")
   (w) => pressKey(w, "Ctrl+C")
   (w) => pressKey(w, "A")
+  (w) => pressKey(w, "Escape")
   (w) => fitColumns(w)
   (w) => setColumnWidths(w, [any(200), any(200), 0])
   (w) => setPlaceholder(w, word())
@@ -125,7 +128,8 @@ def round(steps: Int): Unit = {
       if(what == 0) { inside.push(holders[any(holders.size())](inside[any(inside.size())])) }
       else if(what < 5) { made.push(widgets[any(widgets.size())](inside[any(inside.size())])) }
       else if(what == 5) setWindowSize(win, 300 + any(700), 300 + any(500))
-      else if(what == 6) setTheme(if(coin()) "dark" else "light")
+      else if(what == 6 && coin()) setTheme(if(coin()) "dark" else "light")
+      else if(what == 6) { made.push(messageBar(win, word(), looks[any(4)], word(), () => hear(), any(2))) }
       else if(what == 7 && inside.size() > 1 && coin()) {
         val gone = 1 + any(inside.size() - 1)
         remove(inside[gone])

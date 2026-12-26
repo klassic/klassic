@@ -812,6 +812,8 @@ else guiTexts[id][tText]
 
 // The room for the arrow in the field of a combo box
 private val guiArrowWide = 32
+// The room for the magnifying glass
+private val guiGlassWide = 34
 // The combo box whose list is open, or -1, and the numbers of the lines in it.
 private mutable guiOfferedBy = -1
 private val guiOffered: Array<Int> = Array#empty()
@@ -1785,8 +1787,9 @@ private def guiInset(id: Int, kind: Int, rectangle: Long): Unit = {
   if(kind == guiTextFieldKind || kind == guiNumberKind) {
     val (_, high) = guiTextSize("Ag", guiFontFor(id), 0)
     val above = guiMost((bottom - top - high) / 2, 1)
-    val end = guiDots(if(kind == guiNumberKind) 2 * guiStepWide + 2 else if(guiHasList(id)) guiArrowWide else 10)
-    guiSetRect(rectangle, left + guiDots(10), top + above, guiMost(right - end, left + guiDots(10)), guiMost(bottom - above, top + above))
+    val end = guiDots(if(kind == guiNumberKind) 2 * guiStepWide + 2 else if(guiHasList(id) || guiSearches(id)) guiArrowWide else 10)
+    val inside = left + guiDots(if(guiSearches(id)) guiGlassWide else 10)
+    guiSetRect(rectangle, inside, top + above, guiMost(right - end, inside), guiMost(bottom - above, top + above))
   } else {
     val edge = guiDots(2)
     val area = kind == guiTextAreaKind
@@ -1832,6 +1835,16 @@ private def guiPaintFrame(id: Int, kind: Int, window: Long): Unit = {
       guiPaintSteps(id, graphics, width, height)
     } else if(guiHasList(id)) {
       guiChevron(graphics, "down", width - guiDots(18), height / 2, guiDots(9), guiToneOf(if(on) toneMuted else toneFaint))
+    } else if(guiSearches(id)) {
+      val size = guiDots(16)
+      guiDrawIcon(graphics, "search", guiDots(11), (height - size) / 2, size, guiToneOf(if(on) toneMuted else toneFaint))
+      if(guiCrossed(id)) {
+        val wide = guiDots(24)
+        if(numbers[pHot] == 2) {
+          guiBoxed(graphics, width - guiDots(4) - wide, (height - wide) / 2, wide, wide, 4, guiToneOf(toneHover), -1)
+        }
+        guiDrawIcon(graphics, "close", width - guiDots(4) - wide + (wide - guiDots(14)) / 2, (height - guiDots(14)) / 2, guiDots(14), guiToneOf(toneMuted))
+      }
     }
   }, (page) => {
     // SRCCOPY, around the inside
@@ -1844,6 +1857,9 @@ private def guiPaintFrame(id: Int, kind: Int, window: Long): Unit = {
   releaseDC(window, dc)
   guiStackTop = before
 }
+
+// Whether a field to search with shows the cross that empties it.
+private def guiCrossed(id: Int): Boolean = guiSearches(id) && guiInts[id][pEnabled] == 1 && guiInts[id][pMany] == 0 && getWindowTextLength(guiHandle(id)) > 0
 
 // The signs that step a number box down and up, parts 1 and 2 of it.
 private def guiPaintSteps(id: Int, graphics: Long, width: Int, height: Int): Unit = {
@@ -4639,7 +4655,8 @@ private def guiKeyDown(window: Long, code: Int, message: Long): Boolean = {
           }
           true
         }
-      } else if(key == "Escape" && mods == 0 && !(kind == guiDropKind && sendMessage(window, 343, 0L, 0L) != 0L)) {
+      } else if(key == "Escape" && mods == 0 && guiEmptySearch(id)) true
+      else if(key == "Escape" && mods == 0 && !(kind == guiDropKind && sendMessage(window, 343, 0L, 0L) != 0L)) {
         if(guiInts[owner][pValue] >= 0) {
           guiRaise(owner, aMain)
         }
@@ -4889,6 +4906,8 @@ private def guiControlSays(id: Int, what: Int): Unit = if(id >= 0) {
       val other = !guiRemembers(id) || guiHearText(id)
       if(kind == guiTextAreaKind && !rich) {
         guiAreaBar(id)
+      } else if(guiSearches(id)) {
+        guiInvalidateAll(guiHandle(id))
       }
       if(other) {
         guiRaise(id, aMain)
@@ -5514,7 +5533,7 @@ private def guiFieldSays(id: Int, kind: Int, window: Long, message: Int, first: 
   } else if(message == 132) {
     // WM_NCHITTEST: HTOBJECT, HTVSCROLL and HTHSCROLL, or HTCLIENT
     val place = guiPass(id, window, message, first, second)
-    if(kind == guiNumberKind && guiStepAt(id, window, second) > 0 || guiHasList(id) && guiOnArrow(window, second)) 19L else if(place == 7L || place == 6L) place else 1L
+    if(kind == guiNumberKind && guiStepAt(id, window, second) > 0 || (guiHasList(id) || guiCrossed(id)) && guiOnArrow(window, second)) 19L else if(place == 7L || place == 6L) place else 1L
   } else if(message == 15) {
     val answer = guiPass(id, window, message, first, second)
     if(kind == guiTextFieldKind && guiTexts[id][tHint] != "" && getWindowTextLength(window) == 0 && numbers[pComposing] == 0) {
@@ -5588,6 +5607,17 @@ private def guiFieldSays(id: Int, kind: Int, window: Long, message: Int, first: 
     guiStepBy(id, 2 * part - 3)
     guiInvalidateAll(window)
     setTimer(window, 2L, 400, 0L)
+    0L
+  } else if(message == 160 && guiSearches(id)) {
+    if(numbers[pHot] != 2) {
+      numbers[pHot] = 2
+      guiWatchLeave(window, true)
+      guiInvalidateAll(window)
+    }
+    0L
+  } else if((message == 161 || message == 163) && first == 19L && guiSearches(id)) {
+    setFocus(window)
+    guiEmptySearch(id)
     0L
   } else if((message == 161 || message == 163) && first == 19L && guiHasList(id)) {
     val open = guiOfferedBy == id

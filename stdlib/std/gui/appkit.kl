@@ -786,10 +786,15 @@ private def backendMake(id: Int): Unit = {
     guiAim(id, button, "act:")
     guiInsert(id, button, button)
   } else if(kind == guiTextFieldKind) {
-    val field = guiNew(if(guiHasList(id)) "NSComboBox" else if(numbers[pFlag] == 1) "NSSecureTextField" else "NSTextField")
+    val field = guiNew(if(guiHasList(id)) "NSComboBox" else if(numbers[pFlag] == 1) "NSSecureTextField" else if(guiSearches(id)) "NSSearchField" else "NSTextField")
     guiFieldLooks(field)
     guiSet(field, "setStringValue:", guiString(text))
     guiSet(field, "setDelegate:", guiTargetOf(id))
+    if(guiSearches(id)) {
+      // The cross tells its action only.
+      guiAim(id, field, "act:")
+      numbers[pLow] = guiOne(text == "")
+    }
     if(guiHasList(id)) {
       guiSet(field, "setCompletes:", 1L)
       guiSet(field, "setNumberOfVisibleItems:", 12L)
@@ -1306,7 +1311,12 @@ private def backendSetText(id: Int): Unit = {
   val handle = guiHandle(id)
   val text = guiTexts[id][tText]
   if(kind == guiWindowKind || kind == guiMenuItemKind) guiSet(handle, "setTitle:", guiString(text))
-  else if(kind == guiLabelKind || kind == guiTextFieldKind) guiSet(handle, "setStringValue:", guiString(text))
+  else if(kind == guiLabelKind || kind == guiTextFieldKind) {
+    guiSet(handle, "setStringValue:", guiString(text))
+    if(guiSearches(id)) {
+      guiInts[id][pLow] = guiOne(text == "")
+    }
+  }
   else if(kind == guiTextAreaKind) {
     guiSet(handle, "setString:", guiString(text))
     if(guiIsRich(id)) {
@@ -2903,7 +2913,8 @@ private def guiKeyDown(id: Int, event: Long): Boolean = {
         guiTakeNumber(focused, true)
       }
       guiEntered(id, focused)
-    } else if(key == "Escape" && mods == 0 && guiInts[id][pValue] >= 0) {
+    } else if(key == "Escape" && mods == 0 && guiEmptySearch(focused)) true
+    else if(key == "Escape" && mods == 0 && guiInts[id][pValue] >= 0) {
       guiRaise(id, aMain)
       true
     } else if(key == "W" && mods == guiControlKey) {
@@ -3036,6 +3047,9 @@ private def guiTold(id: Int, name: Long, sender: Long): Unit = if(name == select
       }
     } else if(name == selector("textDidChange:") && guiIsRich(id)) guiRichHeard(id)
     else if(name == selector("controlTextDidChange:") || name == selector("textDidChange:")) {
+      if(guiSearches(id)) {
+        guiInts[id][pLow] = guiOne(backendText(id) == "")
+      }
       if(kind == guiNumberKind) guiTakeNumber(id, false) else if(guiLongs[id][hEditor] == 0L) guiRaise(id, aMain)
     } else if(name == selector("controlTextDidEndEditing:")) {
       if(guiLongs[id][hEditor] != 0L) guiCloseEditor(id, true) else if(kind == guiNumberKind) guiTakeNumber(id, true)
@@ -3080,7 +3094,13 @@ private def guiDoubled(id: Int, kind: Int): Unit = {
 // A control has been used, or an item of a menu chosen.
 private def guiActed(id: Int, kind: Int): Unit = {
   val handle = guiHandle(id)
-  if(kind == guiCheckboxKind || kind == guiSwitchKind) guiMarked(id, guiGet(handle, "state") == 1L)
+  if(guiSearches(id)) {
+    // Not told yet that it is empty
+    if(guiInts[id][pLow] == 0 && backendText(id) == "") {
+      guiInts[id][pLow] = 1
+      guiRaise(id, aMain)
+    }
+  } else if(kind == guiCheckboxKind || kind == guiSwitchKind) guiMarked(id, guiGet(handle, "state") == 1L)
   else if(kind == guiRadioKind) guiPicked(id)
   else if(kind == guiSliderKind) guiMoved(id, guiNearest(sendForDouble(handle, selector("doubleValue"))))
   else if(kind == guiNumberKind) guiStepNumber(id, guiNearest(sendForDouble(guiLongs[id][hSteps], selector("doubleValue"))))

@@ -111,6 +111,7 @@ inch; they grow with the density of the screen.
 | `link(parent, text, onClick)` | text to press |
 | `textField(parent, text, onChange)` | a line to type in |
 | `passwordField(parent, text, onChange)` | the same, showing dots |
+| `searchField(parent, text, onChange)` | the same for a search, with a cross that empties it, as Escape does |
 | `textArea(parent, text, onChange)` | several lines, separated by `\n` |
 | `richText(parent, text, onChange)` | the same, in which [parts of the text](#rich-text) have looks of their own |
 | `checkbox(parent, text, checked, onToggle)` | a mark |
@@ -360,6 +361,16 @@ showDialog(form)
 
 `popup(anchor)` is a small window at a widget, which goes away when the user
 presses elsewhere.
+
+`messageBar(window, text, look, action, onAction, seconds)` tells something without
+stopping the user: a bar along the top of the window, which goes when the user
+closes it or after `seconds`. `look` is `"info"`, `"success"`, `"warning"` or
+`"danger"`. A button in it can take back what was just done, which is quicker than
+a question before each time:
+
+```klassic,norun
+messageBar(win, "Deleted 3 rows.", action = "Undo", onAction = () => bringBack(), seconds = 8)
+```
 
 `notify(window, title, detail)` shows a message in a corner of the screen, for work
 that has ended while the user does something else. macOS shows it only for an

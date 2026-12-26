@@ -24,7 +24,7 @@ val state = statusBar(win)
 
 val parts = splitPane(win, 32)
 val left = column(parts)
-val search = textField(left, "", (text) => refresh(current())).placeholder("Search")
+val search = searchField(left, "", (text) => refresh(current())).placeholder("Search")
 val list = listBox(left, [], (row) => edit()).grow().placeholder("No such note")
 val editor = textArea(parts, "", (text) => keep(text))
 

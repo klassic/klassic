@@ -78,6 +78,29 @@ setBusy(bar)
 remove(bar)
 steps()
 
+// ---- a field to search with, and a message with a button
+
+val search = searchField(win, "", (now) => println("search: #{now}"))
+steps()
+insertText(search, "abc")
+steps()
+pressKey(search, "Escape")
+steps()
+println("empty: #{text(search) == ""}")
+setText(search, "def")
+setReadOnly(search)
+pressKey(search, "Escape")
+steps()
+println(text(search))
+remove(search)
+
+val said = messageBar(win, "Deleted 3 rows.", "warning", "Undo", () => println("undone"))
+steps()
+remove(said)
+println(attempt(() => remove(said)))
+println(attempt(() => messageBar(win, "What?", "loud")))
+steps()
+
 // ---- windows
 
 println(windowSize(win))

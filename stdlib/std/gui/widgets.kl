@@ -169,6 +169,15 @@ def textField(parent: Widget, text: String = "", onChange: (String) => Unit = gu
 // A text field that shows dots in place of what is typed.
 def passwordField(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = guiField(parent, text, true, onChange)
 
+// A text field to search with: it shows a magnifying glass, and a cross or Escape
+// empties it. `onChange` gets the text after each edit.
+def searchField(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
+  val id = guiWritten(guiTextFieldKind, parent, text)
+  guiInts[id][pStyle] = guiSearchStyle
+  guiOn(id, aMain, () => onChange(backendText(id)))
+  guiMake(id)
+}
+
 // Lines of text the user can edit, separated by "\n". `onChange` gets all of
 // it after each edit.
 def textArea(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
