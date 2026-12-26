@@ -350,13 +350,16 @@ private def guiEdits(id: Int): Boolean = guiKind(id) == guiTextFieldKind || guiK
 def setText(widget: Widget, text: String): Unit = {
   val id = guiCheck(widget)
   guiMuted += 1
-  guiTexts[id][tText] = text
+  guiTexts[id][tText] = if(guiIsRich(id)) guiLinesOf(text) else text
   if(guiKind(id) == guiPageKind) {
     backendPage(guiInts[id][pParent])
   } else if(guiKind(id) == guiTrayKind) {
     backendTray(id)
   } else {
     backendSetText(id)
+    if(guiIsRich(id)) {
+      guiRichReset(id)
+    }
   }
   guiMuted -= 1
   if(!guiEdits(id) && guiKind(id) != guiStatusKind && guiKind(id) != guiWindowKind && guiKind(id) < guiMenuKind) {
@@ -852,6 +855,7 @@ private def guiForget(id: Int): Unit = {
   }
   backendForget(id)
   guiForgetHistory(id)
+  guiForgetRich(id)
   guiInts[id][pAlive] = 0
   at = 0
   while(at < guiActCount) {

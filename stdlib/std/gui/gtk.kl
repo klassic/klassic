@@ -130,6 +130,19 @@ extern "libgtk-3.so.0" def gtkTextBufferInsert(buffer: Long, place: Long, text: 
 extern "libgtk-3.so.0" def gtkTextBufferPlaceCursor(buffer: Long, place: Long): Unit = "gtk_text_buffer_place_cursor"
 extern "libgtk-3.so.0" def gtkTextBufferGetInsert(buffer: Long): Long = "gtk_text_buffer_get_insert"
 extern "libgtk-3.so.0" def gtkTextViewScrollMarkOnscreen(view: Long, mark: Long): Unit = "gtk_text_view_scroll_mark_onscreen"
+extern "libgtk-3.so.0" def gtkTextViewScrollToMark(view: Long, mark: Long, margin: Double, align: Int, x: Double, y: Double): Unit = "gtk_text_view_scroll_to_mark"
+extern "libgtk-3.so.0" def gtkScrolledWindowGetVadjustment(scroll: Long): Long = "gtk_scrolled_window_get_vadjustment"
+extern "libgtk-3.so.0" def gtkAdjustmentGetValue(bar: Long): Double = "gtk_adjustment_get_value"
+extern "libgtk-3.so.0" def gtkAdjustmentGetUpper(bar: Long): Double = "gtk_adjustment_get_upper"
+extern "libgtk-3.so.0" def gtkAdjustmentGetPageSize(bar: Long): Double = "gtk_adjustment_get_page_size"
+extern "libgtk-3.so.0" def gtkTextBufferGetEndIter(buffer: Long, place: Long): Unit = "gtk_text_buffer_get_end_iter"
+extern "libgtk-3.so.0" def gtkTextBufferGetMark(buffer: Long, name: String): Long = "gtk_text_buffer_get_mark"
+extern "libgtk-3.so.0" def gtkTextBufferCreateMark(buffer: Long, name: String, place: Long, stays: Int): Long = "gtk_text_buffer_create_mark"
+extern "libgtk-3.so.0" def gtkTextBufferGetTagTable(buffer: Long): Long = "gtk_text_buffer_get_tag_table"
+extern "libgtk-3.so.0" def gtkTextTagTableLookup(table: Long, name: String): Long = "gtk_text_tag_table_lookup"
+extern "libgtk-3.so.0" def gtkTextBufferCreateTag(buffer: Long, name: String,..., end: Long): Long = "gtk_text_buffer_create_tag"
+extern "libgtk-3.so.0" def gtkTextBufferApplyTag(buffer: Long, tag: Long, from: Long, to: Long): Unit = "gtk_text_buffer_apply_tag"
+extern "libgtk-3.so.0" def gtkTextBufferRemoveAllTags(buffer: Long, from: Long, to: Long): Unit = "gtk_text_buffer_remove_all_tags"
 extern "libgtk-3.so.0" def gtkProgressBarPulse(bar: Long): Unit = "gtk_progress_bar_pulse"
 extern "libgtk-3.so.0" def gtkProgressBarSetPulseStep(bar: Long, step: Double): Unit = "gtk_progress_bar_set_pulse_step"
 extern "libgtk-3.so.0" def gtkShowUri(window: Long, address: String, time: Int, error: Long): Int = "gtk_show_uri_on_window"
@@ -320,6 +333,7 @@ extern "libgobject-2.0.so.0" def gObjectUnref(object: Long): Unit = "g_object_un
 extern "libgobject-2.0.so.0" def gObjectRefSink(object: Long): Long = "g_object_ref_sink"
 extern "libgobject-2.0.so.0" def gObjectSetData(object: Long, key: String, value: Long): Unit = "g_object_set_data"
 extern "libgobject-2.0.so.0" def gObjectGetData(object: Long, key: String): Long = "g_object_get_data"
+extern "libgobject-2.0.so.0" def gSignalStopEmissionByName(object: Long, signal: String): Unit = "g_signal_stop_emission_by_name"
 extern "libgobject-2.0.so.0" def gObjectSetText(object: Long, name: String,..., text: String, end: Long): Unit = "g_object_set"
 extern "libgobject-2.0.so.0" def gObjectSetLong(object: Long, name: String,..., value: Long, end: Long): Unit = "g_object_set"
 extern "libgobject-2.0.so.0" def gObjectSetInt(object: Long, name: String,..., value: Int, end: Long): Unit = "g_object_set"
@@ -412,6 +426,9 @@ private val sSurface = 20
 // Text that comes into a field and text that goes.
 private val sPut = 21
 private val sTaken = 22
+private val sMoved = 32
+private val sCopies = 33
+private val sPastes = 34
 // The menu of a field opens, and what this library adds to it.
 private val sFieldMenu = 23
 private val sUndo = 24
@@ -627,6 +644,9 @@ private def backendStyle(id: Int): Unit = {
       guiClassIf(handle, "wrong", numbers[pStyle] == guiDangerStyle)
     }
     val plain = numbers[pColor] < 0 && numbers[pFill] < 0 && numbers[pSize] == 0 && numbers[pBold] == 0
+    if(guiIsRich(id)) {
+      guiRichColors(id)
+    }
     if(kind == guiCanvasKind || kind == guiImageKind) {
       gtkWidgetQueueDraw(handle)
     } else if(!plain || guiLongs[id][hSheet] != 0L) {
@@ -806,6 +826,12 @@ private def backendMake(id: Int): Unit = {
     guiConnect(view, "populate-popup", id, sFieldMenu)
     guiConnect(gtkTextViewGetBuffer(view), "insert-text", id, sPut)
     guiConnect(gtkTextViewGetBuffer(view), "delete-range", id, sTaken)
+    if(guiIsRich(id)) {
+      guiConnect(gtkTextViewGetBuffer(view), "mark-set", id, sMoved)
+      guiConnect(view, "copy-clipboard", id, sCopies)
+      guiConnect(view, "cut-clipboard", id, sCopies)
+      guiConnect(view, "paste-clipboard", id, sPastes)
+    }
   } else if(kind == guiProgressKind) {
     val bar = gtkProgressBarNew()
     guiInsert(id, bar, bar)
@@ -1195,13 +1221,113 @@ private def guiHearText(id: Int, what: Int, a: Long, b: Long, c: Long): Unit = {
     val copy = if(bytes < 0L) gStrndup(text, 9223372036854775807L) else gStrndup(text, bytes)
     val words = __stringAt(copy)
     gFree(copy)
-    guiNoteChange(id, at, "", 0, words, length(words))
+    guiTextChanged(id, at, "", words)
   } else {
     val from = if(field) guiSigned(a) else gtkTextIterGetOffset(a)
     val held = if(field) gtkEditableGetChars(guiHandle(id), from, guiSigned(b)) else gtkTextBufferGetText(gtkTextViewGetBuffer(guiHandle(id)), a, b, 1)
     val words = __stringAt(held)
     gFree(held)
-    guiNoteChange(id, from, words, length(words), "", 0)
+    guiTextChanged(id, from, words, "")
+  }
+}
+
+private def guiTextChanged(id: Int, at: Int, gone: String, came: String): Unit = if(!guiAppending) {
+  val styles = if(guiIsRich(id) && guiMuted == 0) guiRichChanged(id, at, length(gone), length(came)) else guiNoStyles
+  guiNoteChange(id, at, gone, length(gone), came, length(came), styles)
+  if(guiIsRich(id)) {
+    guiRaise(id, aSelect)
+  }
+}
+
+private def backendAppend(id: Int, words: String): Unit = {
+  val view = guiHandle(id)
+  val buffer = gtkTextViewGetBuffer(view)
+  val bar = gtkScrolledWindowGetVadjustment(guiLongs[id][hFrame])
+  val follows = gtkAdjustmentGetValue(bar) + gtkAdjustmentGetPageSize(bar) >= gtkAdjustmentGetUpper(bar) - 2.0
+  val (first, last) = backendSelection(id)
+  guiMuted += 1
+  guiWithPlaces((from, to) => {
+    gtkTextBufferGetEndIter(buffer, from)
+    val end = gtkTextIterGetOffset(from)
+    if(gtkTextBufferGetMark(buffer, "end") == 0L) {
+      gtkTextBufferCreateMark(buffer, "end", from, 0)
+      ()
+    }
+    guiWithBytes(words, (bytes, size) => gtkTextBufferInsert(buffer, from, bytes, size))
+    if(last == end) {
+      // It went along with the end.
+      gtkTextBufferGetIterAtOffset(buffer, from, first)
+      gtkTextBufferGetIterAtOffset(buffer, to, last)
+      gtkTextBufferSelectRange(buffer, to, from)
+    }
+  })
+  guiMuted -= 1
+  if(follows) {
+    gtkTextViewScrollToMark(view, gtkTextBufferGetMark(buffer, "end"), 0.0, 1, 0.0, 1.0)
+  }
+}
+
+// ---- rich text: a tag of GTK for each style
+
+private def backendCanDress(id: Int): Boolean = true
+private def backendWears(id: Int, style: Int): Boolean = false
+private def backendTyping(id: Int, style: Int): Unit = ()
+private def backendDressBegin(id: Int): Unit = ()
+private def backendDressEnd(id: Int): Unit = ()
+
+private def guiTagColors(tag: Long, look: TextStyle): Unit = {
+  if(look.color != "") {
+    gObjectSetText(tag, "foreground", guiCss(guiShade(guiRgb(look.color), 0)), 0L)
+  }
+  if(look.background != "") {
+    gObjectSetText(tag, "background", guiCss(guiShade(guiRgb(look.background), 0)), 0L)
+  }
+}
+
+private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
+  val buffer = gtkTextViewGetBuffer(guiHandle(id))
+  guiWithPlaces((from, to) => {
+    gtkTextBufferGetIterAtOffset(buffer, from, at)
+    gtkTextBufferGetIterAtOffset(buffer, to, at + count)
+    gtkTextBufferRemoveAllTags(buffer, from, to)
+    if(style > 0) {
+      val name = "look#{style}"
+      mutable tag = gtkTextTagTableLookup(gtkTextBufferGetTagTable(buffer), name)
+      if(tag == 0L) {
+        val look = guiLooks[style]
+        tag = gtkTextBufferCreateTag(buffer, name, 0L)
+        guiTagColors(tag, look)
+        if(look.bold) {
+          gObjectSetInt(tag, "weight", 700, 0L)
+        }
+        if(look.italic) {
+          gObjectSetInt(tag, "style", 2, 0L)
+        }
+        if(look.underline) {
+          gObjectSetInt(tag, "underline", 1, 0L)
+        }
+        if(look.strikeout) {
+          gObjectSetInt(tag, "strikethrough", 1, 0L)
+        }
+        if(look.size > 0) {
+          gObjectSetDouble(tag, "size-points", double(look.size), 0L)
+        }
+      }
+      gtkTextBufferApplyTag(buffer, tag, from, to)
+    }
+  })
+}
+
+// The theme may be another one.
+private def guiRichColors(id: Int): Unit = {
+  val table = gtkTextBufferGetTagTable(gtkTextViewGetBuffer(guiHandle(id)))
+  mutable at = 1
+  while(at < guiLooks.size()) {
+    val tag = gtkTextTagTableLookup(table, "look#{at}")
+    if(tag != 0L) {
+      guiTagColors(tag, guiLooks[at])
+    }
+    at += 1
   }
 }
 
@@ -2319,6 +2445,21 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
     0
   } else if(what == sPut || what == sTaken) {
     guiHearText(id, what, a, b, c)
+    0
+  } else if(what == sMoved) {
+    guiRaise(id, aSelect)
+    0
+  } else if(what == sCopies) {
+    guiNoteCopied(id)
+    0
+  } else if(what == sPastes) {
+    // Text only: GTK would put it there in pieces, with the looks of other texts.
+    gSignalStopEmissionByName(guiHandle(id), "paste-clipboard")
+    val words = guiLinesOf(backendClipboard())
+    if(words != "" && guiInts[id][pMany] == 0) {
+      backendInsert(id, words)
+      guiPasted(id, words)
+    }
     0
   } else if(what == sSize) {
     // A GtkAllocation: x, y, width and height

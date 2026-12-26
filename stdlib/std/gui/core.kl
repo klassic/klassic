@@ -123,7 +123,7 @@ private val pTop = 41
 private val pLength = 42
 // The places from here on are the system's.
 private val pOwn = 43
-private val guiNumberCount = 64
+private val guiNumberCount = 65
 
 private val hHandle = 0
 // What lies in the window for it, if that is not the handle.
@@ -143,8 +143,8 @@ private val guiTextCount = 6
 
 // Handlers: for what the widget is there for, for a double click or Enter,
 // for the head of a column, for an edited cell, for a key, for the mouse, for
-// a new size, for gaining and losing the keyboard, for a node that opens, and
-// for files that are dropped.
+// a new size, for gaining and losing the keyboard, for a node that opens, for
+// files that are dropped, and for another selection.
 private val aMain = 0
 private val aActivate = 1
 private val aSort = 2
@@ -156,7 +156,8 @@ private val aFocus = 7
 private val aExpand = 8
 private val aFiles = 9
 private val aDrop = 10
-private val guiActCount = 11
+private val aSelect = 11
+private val guiActCount = 12
 
 private def guiNothing(): Unit = ()
 private def guiIgnore(place: Int): Unit = ()
@@ -263,7 +264,7 @@ private def guiRaise(id: Int, act: Int): Unit = if(guiMuted == 0 && guiInts[id][
   // Two changes of a text at once, as when a text takes the place of another,
   // are one for the program.
   val last = guiRaisedIds.size() - 1
-  if(last < guiRaisedAt || act != aMain || !guiEdits(id) || guiRaisedIds[last] != id || guiRaisedActs[last] != aMain) {
+  if(last < guiRaisedAt || (act != aMain && act != aSelect) || !guiEdits(id) || guiRaisedIds[last] != id || guiRaisedActs[last] != act) {
     guiRaisedIds.push(id)
     guiRaisedActs.push(act)
   }

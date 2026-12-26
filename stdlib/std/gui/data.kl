@@ -70,12 +70,15 @@ private def guiRowsChanged(id: Int): Unit = if(!guiContains(guiUntidy, id)) {
   guiUntidy.push(id)
 }
 
-private def guiTidy(): Unit = while(guiUntidy.size() > 0) {
-  val id = guiUntidy.pop()
-  if(guiAlive(id)) {
-    guiArrange(id)
-    guiShowRows(id)
+private def guiTidy(): Unit = {
+  while(guiUntidy.size() > 0) {
+    val id = guiUntidy.pop()
+    if(guiAlive(id)) {
+      guiArrange(id)
+      guiShowRows(id)
+    }
   }
+  guiDressAll()
 }
 
 private def guiCell(id: Int, line: Int, column: Int): String = if(line < 0 || line >= guiOrder[id].size()) "" else {

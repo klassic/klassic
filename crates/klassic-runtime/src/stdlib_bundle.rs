@@ -50,6 +50,7 @@ macro_rules! gui_source {
             include_str!("../../../stdlib/std/gui/looks.kl"),
             include_str!("../../../stdlib/std/gui/windows.kl"),
             include_str!("../../../stdlib/std/gui/fields.kl"),
+            include_str!("../../../stdlib/std/gui/rich.kl"),
             include_str!("../../../stdlib/std/gui/widgets.kl"),
             include_str!("../../../stdlib/std/gui/data.kl"),
             include_str!("../../../stdlib/std/gui/moving.kl"),

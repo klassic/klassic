@@ -2,8 +2,10 @@
 
 // Systems whose fields remember one change or none leave that to the library. At
 // place `at` the text `gone` was replaced by `came`. Places and sizes are in the
-// units of the system. Changes of one turn belong together.
-record GuiChange { at: Int; gone: String; goneSize: Int; came: String; cameSize: Int; turn: Int }
+// units of the system, but in characters for rich text. `styles` are those of the
+// text that this change took away; if no text changed, those that other ones took
+// the place of. Changes of one turn belong together.
+record GuiChange { at: Int; gone: String; goneSize: Int; came: String; cameSize: Int; styles: Array<GuiRun>; turn: Int }
 record GuiHistory { field: Int; done: Array<GuiChange>; undone: Array<GuiChange> }
 
 private val guiHistories: Array<GuiHistory> = Array#empty()
@@ -16,6 +18,7 @@ private mutable guiInserting = false
 private mutable guiInserted = -1
 // While changes are taken back or made again.
 private mutable guiReplaying = false
+private val guiNoStyles: Array<GuiRun> = Array#empty()
 
 private def guiCheckEdits(field: Widget): Int = {
   val id = guiCheck(field)
@@ -65,6 +68,14 @@ def setReadOnly(field: Widget, readOnly: Boolean = true): Unit = {
 def undo(field: Widget): Boolean = backendUndo(guiCheckEdits(field), false)
 def redo(field: Widget): Boolean = backendUndo(guiCheckEdits(field), true)
 
+private def guiBothRuns(first: Array<GuiRun>, second: Array<GuiRun>): Array<GuiRun> = if(second.size() == 0) first else {
+  val both = Array#fromList(Array#toList(first))
+  foreach(run in second) {
+    guiPushRun(both, run)
+  }
+  both
+}
+
 private def guiHistoryOf(id: Int): GuiHistory = {
   mutable at = 0
   while(at < guiHistories.size() && guiHistories[at].field != id) {
@@ -87,27 +98,27 @@ private def guiForgetHistory(id: Int): Unit = {
   }
 }
 
-private def guiNoteChange(id: Int, at: Int, gone: String, goneSize: Int, came: String, cameSize: Int): Unit = if(guiMuted > 0) {
+private def guiNoteChange(id: Int, at: Int, gone: String, goneSize: Int, came: String, cameSize: Int, styles: Array<GuiRun>): Unit = if(guiMuted > 0) {
   // The program has set another text.
   guiForgetHistory(id)
-} else if(!guiReplaying && goneSize + cameSize > 0) {
+} else if(!guiReplaying && goneSize + cameSize + styles.size() > 0) {
   val history = guiHistoryOf(id)
   while(history.undone.size() > 0) {
     history.undone.pop()
   }
   val done = history.done
-  val joined = if(done.size() == 0 || guiInserting || done[done.size() - 1].turn == guiInserted) false else {
+  val joined = if(done.size() == 0 || goneSize + cameSize != 1 || guiInserting || done[done.size() - 1].turn == guiInserted) false else {
     // Letters typed or deleted one after the other are one change, up to the
     // beginning of the next word.
     val last = done[done.size() - 1]
     if(goneSize == 0 && cameSize == 1 && last.cameSize > 0 && at == last.at + last.cameSize && last.came != "\n" && last.came != "\r\n" && came != "\n" && (came == " " || !endsWith(last.came, " "))) {
-      done[done.size() - 1] = #GuiChange(last.at, last.gone, last.goneSize, last.came + came, last.cameSize + 1, last.turn)
+      done[done.size() - 1] = #GuiChange(last.at, last.gone, last.goneSize, last.came + came, last.cameSize + 1, last.styles, last.turn)
       true
     } else if(cameSize == 0 && goneSize == 1 && last.cameSize == 0 && at + 1 == last.at) {
-      done[done.size() - 1] = #GuiChange(at, gone + last.gone, last.goneSize + 1, "", 0, last.turn)
+      done[done.size() - 1] = #GuiChange(at, gone + last.gone, last.goneSize + 1, "", 0, guiBothRuns(styles, last.styles), last.turn)
       true
     } else if(cameSize == 0 && goneSize == 1 && last.cameSize == 0 && at == last.at) {
-      done[done.size() - 1] = #GuiChange(at, last.gone + gone, last.goneSize + 1, "", 0, last.turn)
+      done[done.size() - 1] = #GuiChange(at, last.gone + gone, last.goneSize + 1, "", 0, guiBothRuns(last.styles, styles), last.turn)
       true
     } else false
   }
@@ -121,7 +132,7 @@ private def guiNoteChange(id: Int, at: Int, gone: String, goneSize: Int, came: S
       }
       done.pop()
     }
-    done.push(#GuiChange(at, gone, goneSize, came, cameSize, guiMoment))
+    done.push(#GuiChange(at, gone, goneSize, came, cameSize, styles, guiMoment))
   }
 }
 
@@ -135,8 +146,26 @@ private def guiReplay(id: Int, again: Boolean): Boolean = {
     guiReplaying = true
     while(from.size() > 0 && from[from.size() - 1].turn == turn) {
       val change = from.pop()
-      if(again) backendReplace(id, change.at, change.goneSize, change.came) else backendReplace(id, change.at, change.cameSize, change.gone)
-      onto.push(change)
+      if(guiIsRich(id)) {
+        val away = if(again) change.goneSize else change.cameSize
+        val back = if(again) change.cameSize else change.goneSize
+        val size = if(away + back == 0) guiSizeOf(change.styles) else away
+        val wanted = guiRichOf(id).wanted
+        val now = guiRunsFrom(wanted, change.at, size)
+        if(away + back > 0) {
+          backendReplace(id, change.at, away, if(again) change.came else change.gone)
+        }
+        guiPutRuns(wanted, change.at, if(away + back > 0) back else size, change.styles)
+        guiUndress(id)
+        if(away + back == 0) {
+          backendSelect(id, change.at, change.at + size)
+          guiRaise(id, aMain)
+        }
+        onto.push(#GuiChange(change.at, change.gone, change.goneSize, change.came, change.cameSize, now, change.turn))
+      } else {
+        if(again) backendReplace(id, change.at, change.goneSize, change.came) else backendReplace(id, change.at, change.cameSize, change.gone)
+        onto.push(change)
+      }
     }
     guiReplaying = false
     true
