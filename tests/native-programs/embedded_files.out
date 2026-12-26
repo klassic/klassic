@@ -1,0 +1,20 @@
+<h1>Start</h1>
+768 2965430058
+a.css 17
+bytes.bin 768
+index.html 14
+sub/index.html 10
+[h1 { color: red }, x]
+200 Some(text/html; charset=utf-8) None None <h1>Start</h1>
+200 Some(text/css; charset=utf-8) None None h1 { color: red }
+200 Some(text/html; charset=utf-8) None None <p>sub</p>
+301 None Some(sub/) None 
+404 Some(text/plain; charset=utf-8) None None not found
+
+404 Some(text/plain; charset=utf-8) None None not found
+
+404 Some(text/plain; charset=utf-8) None None not found
+
+304 Some(text/css; charset=utf-8) None None 
+206 Some(text/css; charset=utf-8) None Some(bytes 0-1/17) h1
+416 Some(text/css; charset=utf-8) None Some(bytes */17) 

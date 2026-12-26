@@ -21,6 +21,7 @@ use klassic_span::collections::{HashMap, HashSet};
 use std::cell::RefCell;
 use std::fmt;
 
+pub use embedded::embedded_files;
 use type_names::{TypeNames, Unit, unclear_message};
 
 use klassic_rewrite::rewrite_expression;
@@ -624,6 +625,7 @@ mod divide_by_constant;
 mod double_format;
 mod double_parse;
 mod duplicates;
+mod embedded;
 mod expr_walk;
 mod extension_clashes;
 mod foreign_abi;
@@ -802,6 +804,8 @@ fn bundle(
 pub struct UserModuleSource {
     pub path: String,
     pub source: String,
+    /// Where the file is: what it embeds is looked for there.
+    pub directory: std::path::PathBuf,
 }
 
 #[allow(clippy::result_large_err)]
@@ -1118,19 +1122,35 @@ fn resolve_names(
     warnings: &mut Vec<Diagnostic>,
 ) -> Result<Expr, Diagnostic> {
     let prelude_offset = view.prelude_byte_offset;
-    let expr = parse_source(source)?;
+    let mut expr = parse_source(source)?;
     require_module_header(&expr)?;
     // An entry of the REPL may declare a name again.
     if view.source.name() != REPL_SOURCE {
         duplicates::reject_duplicates(&expr, prelude_offset)?;
     }
-    let modules = parse_modules(user_modules, view);
+    let mut modules = parse_modules(user_modules, view);
     warnings.extend(deprecation::deprecation_warnings(
         &expr,
         prelude_offset,
         &modules,
     ));
     warnings.extend(lints::warnings(&expr, source, view, &modules));
+    // A look at a program is of use also when a file is missing.
+    let refuses = clashes == Clashes::Refused;
+    let directory = embedded::directory_of(view.source.name());
+    if let Err(error) = embedded::embed_files(&mut expr, &directory)
+        && refuses
+    {
+        return Err(error);
+    }
+    for (module, source) in modules.iter_mut().zip(user_modules) {
+        if let Ok(parsed) = &mut module.parsed
+            && let Err(error) = embedded::embed_files(parsed, &source.directory)
+            && refuses
+        {
+            module.parsed = Err(error);
+        }
+    }
     let expr = rewrite_expression(expr);
     view.note_functions(&expr);
     let expr = inline_module_imports(expr, prelude_offset, modules, view, target)?;

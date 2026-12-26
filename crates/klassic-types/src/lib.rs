@@ -4341,6 +4341,11 @@ impl TypeChecker {
             ),
         );
         self.declare_poly(
+            "__embedded".to_string(),
+            false,
+            Type::Function(vec![Type::String], Box::new(Type::String)),
+        );
+        self.declare_poly(
             "__stringOfBytes".to_string(),
             false,
             Type::Function(vec![Type::Int64, Type::Int], Box::new(Type::String)),
@@ -4790,6 +4795,10 @@ impl TypeChecker {
             "Set" => &set_types,
             "FileInput" => &[
                 (
+                    "embedded",
+                    Type::Function(vec![Type::String], Box::new(Type::String)),
+                ),
+                (
                     "open",
                     Type::Function(
                         vec![
@@ -4886,6 +4895,13 @@ impl TypeChecker {
                 ),
             ],
             "Dir" => &[
+                (
+                    "embedded",
+                    Type::Function(
+                        vec![Type::String],
+                        Box::new(Type::Map(Box::new(Type::String), Box::new(Type::String))),
+                    ),
+                ),
                 ("current", Type::Function(vec![], Box::new(Type::String))),
                 ("home", Type::Function(vec![], Box::new(Type::String))),
                 ("temp", Type::Function(vec![], Box::new(Type::String))),
@@ -7072,6 +7088,10 @@ fn builtin_module_type_exports(path: &str) -> Option<ModuleTypeExports> {
         ],
         "FileInput" => &[
             (
+                "embedded",
+                Type::Function(vec![Type::String], Box::new(Type::String)),
+            ),
+            (
                 "open",
                 Type::Function(
                     vec![
@@ -7168,6 +7188,13 @@ fn builtin_module_type_exports(path: &str) -> Option<ModuleTypeExports> {
             ),
         ],
         "Dir" => &[
+            (
+                "embedded",
+                Type::Function(
+                    vec![Type::String],
+                    Box::new(Type::Map(Box::new(Type::String), Box::new(Type::String))),
+                ),
+            ),
             ("current", Type::Function(vec![], Box::new(Type::String))),
             ("home", Type::Function(vec![], Box::new(Type::String))),
             ("temp", Type::Function(vec![], Box::new(Type::String))),

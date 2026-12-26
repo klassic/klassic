@@ -1018,13 +1018,18 @@ pub(crate) trait Machine: Sized {
     /// byte-identical to what the bump allocator produces, so every
     /// string value is one pointer regardless of where it lives.
     fn intern_string_object(&mut self, text: &str) -> usize {
+        self.intern_bytes_object(text.as_bytes())
+    }
+
+    /// The same for bytes that need not be text.
+    fn intern_bytes_object(&mut self, bytes: &[u8]) -> usize {
         while !self.rodata().len().is_multiple_of(8) {
             self.rodata().push(0);
         }
         let offset = self.rodata().len();
         self.rodata()
-            .extend_from_slice(&(text.len() as u64).to_le_bytes());
-        self.rodata().extend_from_slice(text.as_bytes());
+            .extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        self.rodata().extend_from_slice(bytes);
         offset
     }
 

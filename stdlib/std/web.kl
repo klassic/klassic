@@ -3,6 +3,7 @@ module std.web
 import std.bytes.{bytesOf, rawText}
 import std.compress.{gzip}
 import std.file.{fileInfo, openFile, withFile}
+import std.hash.{crc32}
 import std.http
 import std.json.{JNum, JStr}
 import std.metrics
@@ -448,6 +449,29 @@ private def webFile(directory: String, name: String, r: #Request): #Response = {
   else #Response(206, Map#put(headers, "Content-Range", "bytes #{from}-#{to}/#{file.size}"), webRead(path, from, to - from + 1L))
 }
 
+// The same for files that are part of the program, by their names. `tags` tells whether a client
+// has the same content already.
+private def webEmbedded(all: Map<String, String>, tags: Map<String, String>, name: String, r: #Request): #Response = {
+  val isDirectory = name == "" || endsWith(name, "/")
+  val path = if(isDirectory) name + "index.html" else name
+  val content = all.get(path)
+  if(content == null) {
+    if(isDirectory || !Map#containsKey(all, name + "/index.html")) return notFound()
+    return redirect(webSlice(r.path, String#byteLastIndexOf(r.path, "/") + 1, String#byteLength(r.path)) + "/", 301)
+  }
+  val tag = tags.getOrElse(path, "")
+  val size = long(String#byteLength(content))
+  val headers = %["Content-Type": contentTypeOf(path) "ETag": tag "Accept-Ranges": "bytes" "X-Content-Type-Options": "nosniff"]
+  val known = webHeader(r.headers, "if-none-match")
+  if(known == "*" || contains(known, tag)) return #Response(304, headers, "")
+  val ifRange = webHeader(r.headers, "if-range")
+  val range = if(ifRange != "" && ifRange != tag) null else webRange(webHeader(r.headers, "range"), size)
+  if(range == null) return #Response(200, headers, content)
+  val (from, to) = range
+  if(from < 0L) #Response(416, Map#put(headers, "Content-Range", "bytes */#{size}"), "")
+  else #Response(206, Map#put(headers, "Content-Range", "bytes #{from}-#{to}/#{size}"), webSlice(content, int(from), int(to) + 1))
+}
+
 // ---------- around handlers -------------------------------------------------------------------------
 
 private def webIsText(contentType: String): Boolean = {
@@ -575,6 +599,16 @@ extension (this: Router) {
   def files(path: String, directory: String): #Router = {
     val below = if(endsWith(path, "/")) path else path + "/"
     this.route("GET", below + "{file...}", (r) => webFile(directory, r.place("file"), r))
+  }
+
+  // Answer requests below `path` with files that are part of the program:
+  // `router().embedded("/", Dir#embedded("static"))`.
+  def embedded(path: String, files: Map<String, String>): #Router = {
+    val below = if(endsWith(path, "/")) path else path + "/"
+    mutable tags: Map<String, String> = %[]
+    foreach((name, content) in files) tags = Map#put(tags, name, "\"#{String#byteLength(content)}-#{crc32(bytesOf(content))}\"")
+    val all = tags
+    this.route("GET", below + "{file...}", (r) => webEmbedded(files, all, r.place("file"), r))
   }
 
   // Have another router answer what is below `path`. Its routes see the whole

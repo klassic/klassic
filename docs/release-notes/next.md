@@ -98,6 +98,8 @@ application on macOS.
 - **Library:** `std.metrics` counts and measures for Prometheus, `std.trace` sends the
   steps of requests to Jaeger and others by OpenTelemetry's protocol; `measured` and
   `traced` of `std.web` do both for a server.
+- `FileInput#embedded("page.html")` and `Dir#embedded("static")` make files part of the
+  executable, and `embedded` of a router of `std.web` serves them.
 - **Library:** `std.image` reads and writes PNG and JPEG files, and changes the size of
   images.
 - `gunzip`, `unzlib` and `inflate` of `std.compress` take half the time.

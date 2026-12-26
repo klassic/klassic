@@ -135,6 +135,8 @@ external toolchain. One generator serves all targets
   is compiled twice for it.
 - `reachable.rs` — drops functions that nothing reaches, right after the check.
 - `late_bindings.rs` — variables that a function value reads before they are made.
+- `embedded.rs` — `FileInput#embedded` and `Dir#embedded`: files that become part of
+  the executable, read right after parsing.
 - `divide_by_constant.rs` — reciprocals for divisions by a constant.
 - `machine.rs` — the `Machine` trait: each instruction, stack, operating-system
   and collector operation the generator uses.

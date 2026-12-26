@@ -24,6 +24,7 @@ use klassic_syntax::{
 use klassic_types::numeric::UNSUPPORTED_PREFIX;
 
 use crate::double_format::Precision;
+use crate::embedded::{EMBEDDED, bytes_of};
 use crate::gc_options::GcOptions;
 use crate::legacy_gc::{LegacyGc, MutatorEntries};
 use crate::machine::*;
@@ -9471,6 +9472,16 @@ impl<M: Machine> Emitter<M> {
                 self.emit_copy_slice();
                 Ok(Some(ValueType::Str))
             }
+            // The text of a file that is part of the executable.
+            (EMBEDDED, 1) => {
+                let Expr::String { value, .. } = &arguments[0] else {
+                    return Err(unsupported(span, EMBEDDED));
+                };
+                let offset = self.asm.intern_bytes_object(&bytes_of(value));
+                self.asm.load_rodata_address(Reg::X0, offset);
+                self.emit_heap_string_copy();
+                Ok(Some(ValueType::Str))
+            }
             // A string of the `count` lowest bytes of `bytes`, lowest first.
             ("__stringOfBytes", 2) => {
                 self.expression(&arguments[0])?;
@@ -12392,7 +12403,8 @@ impl<M: Machine> Emitter<M> {
                     "__handler" => return Some(self.handler_type()),
                     "__closure_id" => return Some(ValueType::Int),
                     "__closure_call_handler" => return Some(ValueType::Unit),
-                    "__float32ToString" | "__attempt" | "String#byteSlice" | "__stringOfBytes" => {
+                    "__float32ToString" | "__attempt" | "String#byteSlice" | "__stringOfBytes"
+                    | EMBEDDED => {
                         return Some(ValueType::Str);
                     }
                     // The set builders, so `std.set`'s extension methods can

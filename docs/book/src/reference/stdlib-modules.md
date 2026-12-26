@@ -811,6 +811,21 @@ Windows the only permission that can be missing is the one to write.
 only the present user can read, and answer its path:
 `temporaryFile("report-", ".csv")`. They stay until the program deletes them.
 
+### Files in the program
+
+A file can become part of the executable, so that only that has to be copied:
+
+```klassic,norun
+val page = FileInput#embedded("page.html")          // the content, as `FileInput#all` gives it
+val pictures = Dir#embedded("pictures")             // a map: "logo.png", "icons/left.png", ...
+```
+
+The files are read when the program is built. Their path is written as a literal and
+leads from the directory of the source, also of a module or a package, to something in it
+or below it. `Dir#embedded` takes all files of the directory and those below, except what begins with
+a dot. Keep the result in a `val`: each use of `FileInput#embedded` makes a new string.
+`embedded` of a [router](./network.md) serves such a map.
+
 ## std.bytes
 
 Files, streams and network formats that are not text. Bytes are an

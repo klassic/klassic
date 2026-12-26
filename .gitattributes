@@ -1,0 +1,2 @@
+# Their bytes are compared.
+tests/native-programs/embedded/** -text

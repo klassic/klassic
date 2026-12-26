@@ -220,6 +220,8 @@ println(handler(#Request("GET", "/users/7", "", %[], "")).body)   // user 7
   inside to the one outside. It can answer itself, or change the request or the
   answer. The first one is the outermost. `compressed` and `logged` are of this
   kind.
+- `embedded(path, Dir#embedded("public"))` serves files that are part of the program, like
+  `files` those of a directory.
 - `files(path, directory)` serves the files of a directory, `index.html` for the
   directory itself. It answers requests for parts of a file, and says when the
   client has the present version already. Names that lead out of the directory are
