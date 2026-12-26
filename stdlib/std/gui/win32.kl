@@ -116,6 +116,15 @@ extern "user32.dll" def emptyClipboard(): Int = "EmptyClipboard"
 extern "user32.dll" def getClipboardData(format: Int): Long = "GetClipboardData"
 extern "user32.dll" def setClipboardData(format: Int, block: Long): Long = "SetClipboardData"
 extern "gdi32.dll" def createFont(height: Int, width: Int, escapement: Int, orientation: Int, weight: Int, italic: Int, underline: Int, strikeOut: Int, charSet: Int, output: Int, clip: Int, quality: Int, pitch: Int, face: Long): Long = "CreateFontW"
+extern "comdlg32.dll" def printDialog(settings: Long): Int = "PrintDlgW"
+extern "kernel32.dll" def globalRelease(block: Long): Long = "GlobalFree"
+extern "gdi32.dll" def createDC(driver: Long, device: Long, port: Long, mode: Long): Long = "CreateDCW"
+extern "gdi32.dll" def startDocument(dc: Long, document: Long): Int = "StartDocW"
+extern "gdi32.dll" def startPage(dc: Long): Int = "StartPage"
+extern "gdi32.dll" def endPage(dc: Long): Int = "EndPage"
+extern "gdi32.dll" def endDocument(dc: Long): Int = "EndDoc"
+extern "gdi32.dll" def abortDocument(dc: Long): Int = "AbortDoc"
+extern "gdiplus.dll" def gdipSetPageUnit(graphics: Long, unit: Int): Int = "GdipSetPageUnit"
 extern "gdi32.dll" def getDeviceCaps(dc: Long, which: Int): Int = "GetDeviceCaps"
 extern "gdi32.dll" def createCompatibleDC(dc: Long): Long = "CreateCompatibleDC"
 extern "gdi32.dll" def createCompatibleBitmap(dc: Long, width: Int, height: Int): Long = "CreateCompatibleBitmap"
@@ -4532,6 +4541,109 @@ private def guiRelease(object: Long): Unit = {
 }
 
 // The dialog of the system for files, an IFileDialog.
+// ---- printing
+
+// The printer, the first and the last page the user wants, and where the page
+// begins for the printer, from the corner of the paper, in the unit of drawing.
+private mutable guiPrinter = 0L
+private mutable guiPrintFrom = 1
+private mutable guiPrintTo = 0
+private mutable guiPrintLeft = 0.0
+private mutable guiPrintTop = 0.0
+
+private def backendPrintBegin(owner: Int, title: String, file: String): (Int, Int) = {
+  val before = guiStackTop
+  guiPrinter = 0L
+  guiPrintFrom = 1
+  guiPrintTo = 1000000
+  if(file != "") {
+    val name = guiWide("Microsoft Print to PDF")
+    val driver = guiWide("WINSPOOL")
+    guiPrinter = createDC(driver, name, 0L, 0L)
+    guiFree(name)
+    guiFree(driver)
+  } else {
+    // PRINTDLGW with PD_RETURNDC, PD_NOSELECTION and PD_USEDEVMODECOPIESANDCOLLATE
+    val settings = guiRoom(120L)
+    __pokeWord(settings, 120L)
+    __pokeWord(settings + 8L, guiHandle(owner))
+    // The flags, then the pages offered and those that can be asked for
+    __pokeWord(settings + 40L, 256L + 4L + 262144L + (1L + 65536L) * 4294967296L)
+    __pokeWord(settings + 48L, 1L + 9999L * 65536L + 4294967296L)
+    if(printDialog(settings) != 0) {
+      guiPrinter = __peekWord(settings + 32L)
+      if((guiInt32(settings + 40L) & 2) != 0) {
+        // PD_PAGENUMS
+        guiPrintFrom = __peekByte(settings + 44L) + __peekByte(settings + 45L) * 256
+        guiPrintTo = __peekByte(settings + 46L) + __peekByte(settings + 47L) * 256
+      }
+    }
+    foreach(at in [16L, 24L]) {
+      if(__peekWord(settings + at) != 0L) {
+        globalRelease(__peekWord(settings + at))
+        ()
+      }
+    }
+  }
+  if(guiPrinter != 0L) {
+    // DOCINFOW
+    val document = guiRoom(40L)
+    val name = guiWide(title)
+    val output = if(file == "") 0L else guiWide(replaceAll(file, "/", "\\"))
+    __pokeWord(document, 40L)
+    __pokeWord(document + 8L, name)
+    __pokeWord(document + 16L, output)
+    if(startDocument(guiPrinter, document) <= 0) {
+      deleteDC(guiPrinter)
+      guiPrinter = 0L
+    }
+    guiFree(name)
+    if(output != 0L) {
+      guiFree(output)
+    }
+  }
+  guiStackTop = before
+  if(guiPrinter == 0L) (0, 0) else {
+    // LOGPIXELSX and PHYSICALWIDTH, _HEIGHT, _OFFSETX, _OFFSETY
+    val dots = getDeviceCaps(guiPrinter, 88)
+    guiPrintLeft = double(guiPaperEdge) - double(getDeviceCaps(guiPrinter, 112)) * 96.0 / double(dots)
+    guiPrintTop = double(guiPaperEdge) - double(getDeviceCaps(guiPrinter, 113)) * 96.0 / double(dots)
+    (getDeviceCaps(guiPrinter, 110) * 96 / dots - 2 * guiPaperEdge, getDeviceCaps(guiPrinter, 111) * 96 / dots - 2 * guiPaperEdge)
+  }
+}
+
+private def backendPrintPage(id: Int, page: Int): Boolean = if(page < guiPrintFrom || page > guiPrintTo) true else {
+  val dpi = guiDpi
+  guiDpi = getDeviceCaps(guiPrinter, 88)
+  val begun = startPage(guiPrinter) > 0
+  if(begun) {
+    guiWithGraphics(guiPrinter, (graphics) => {
+      // UnitPixel: a printer would count in 1/100 inch.
+      gdipSetPageUnit(graphics, 2)
+      val by = float(double(guiDpi) / 96.0)
+      gdipScale(graphics, by, by, 0)
+      val shapes = guiShapesOf(id)
+      mutable at = 0
+      while(at < shapes.size()) {
+        guiPaintShape(guiPrinter, graphics, guiShifted(shapes[at], guiPrintLeft, guiPrintTop))
+        at += 1
+      }
+    })
+  }
+  guiDpi = dpi
+  begun && endPage(guiPrinter) > 0
+}
+
+private def backendPrintEnd(good: Boolean): Boolean = {
+  val sent = if(good) endDocument(guiPrinter) > 0 else {
+    abortDocument(guiPrinter)
+    false
+  }
+  deleteDC(guiPrinter)
+  guiPrinter = 0L
+  sent
+}
+
 private def backendChooseFile(owner: Int, what: Int, kinds: Array<(String, Array<String>)>, name: String): List<String> = {
   val before = guiStackTop
   val saving = what == guiSaveFile

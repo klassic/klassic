@@ -1,4 +1,4 @@
-// ---- fields: what is marked in them, and taking changes back
+// ---- fields: what is selected in them, and taking changes back
 
 // Systems whose fields remember one change or none leave that to the library. At
 // place `at` the text `gone` was replaced by `came`. Places and sizes are in the
@@ -28,9 +28,9 @@ private def guiCheckEdits(field: Widget): Int = {
 // Mark the text of a field, so that typing replaces it.
 def selectAll(field: Widget): Unit = backendSelectAll(guiCheckEdits(field))
 
-// The marked characters of a field: the place of the first one, counted from 0,
+// The selected characters of a field: the place of the first one, counted from 0,
 // and the place behind the last one. Both are where the cursor is if nothing is
-// marked.
+// selected.
 def selection(field: Widget): (Int, Int) = backendSelection(guiCheckEdits(field))
 
 // Mark the characters from place `from` up to `to`, or put the cursor at `from`,
@@ -42,7 +42,7 @@ def setSelection(field: Widget, from: Int, to: Int = -1): Unit = {
   backendSelect(id, start, if(to < 0) start else guiBetween(to, start, length))
 }
 
-// Put `words` in the place of what is marked, or at the cursor, as if the user
+// Put `words` in the place of what is selected, or at the cursor, as if the user
 // had typed them: the handler for changes hears of it, and it can be undone.
 def insertText(field: Widget, words: String): Unit = {
   val id = guiCheckEdits(field)

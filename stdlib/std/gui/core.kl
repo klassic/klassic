@@ -6,8 +6,8 @@
 // on the main thread, one at a time, from `run` or `step`. Using a widget of a
 // closed window is an error.
 //
-// The files core, layout, looks, windows, fields, widgets, data, drawing, dialogs
-// and the one for the target system, in this order, are one module. What a system has to provide
+// The files core, layout, looks, windows, fields, widgets, data, drawing, dialogs,
+// printing and the one for the target system, in this order, are one module. What a system has to provide
 // is named `backend...`; everything else is the same on all of them.
 
 import std.concurrent.{task}

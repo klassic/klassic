@@ -94,6 +94,8 @@ private val hEditor = hOwn + 2
 
 private mutable guiApplication = 0L
 private mutable guiProgramName = ""
+// The view with all pages below each other, while they are being printed.
+private mutable guiPaper = 0L
 private mutable guiTargetClass = 0L
 private mutable guiViewClass = 0L
 private mutable guiWindowClass = 0L
@@ -259,6 +261,8 @@ private def guiMakeViewClass(): Unit = {
     val id = guiMarkOf(self, guiViewOffset)
     if(id >= 0 && guiAlive(id)) {
       guiPaintView(id, self)
+    } else if(self == guiPaper) {
+      guiPaintPages()
     }
   }))
   val mouse = __lasting("lll>v", (self: Long, name: Long, event: Long) => {
@@ -2514,6 +2518,105 @@ private def guiWheel(id: Int, view: Long, event: Long, x: Int, y: Int, mods: Int
 
 // The library's own dialogs ask.
 private def backendAsk(owner: Int, message: String, detail: String, wrong: Boolean, yes: String, no: String): Int = -1
+
+// ---- printing
+
+// How to print; what is drawn on the pages; the size of the paper in points;
+// and what the system calls them.
+private mutable guiPrintInfo = 0L
+private mutable guiPages: Array<Array<guiShape>> = Array#empty()
+private mutable guiPaperWide = 0.0
+private mutable guiPaperTall = 0.0
+private mutable guiPrintTitle = ""
+
+private def guiConstant(name: String): Long = __peekWord(dlsym(-2L, name))
+
+private def backendPrintBegin(owner: Int, title: String, file: String): (Int, Int) = {
+  val pool = poolPush()
+  // `copy` leaves an object that has to be released.
+  guiPrintInfo = guiGet(guiGet(objcClass("NSPrintInfo"), "sharedPrintInfo"), "copy")
+  guiPrintTitle = title
+  guiPages = Array#empty()
+  val chosen = if(file != "") {
+    val url = sendA(objcClass("NSURL"), selector("fileURLWithPath:"), guiString(file))
+    guiSet(guiPrintInfo, "setJobDisposition:", guiConstant("NSPrintSaveJob"))
+    sendAA(guiGet(guiPrintInfo, "dictionary"), selector("setObject:forKey:"), url, guiConstant("NSPrintJobSavingURL"))
+    // A4
+    sendE(guiPrintInfo, selector("setPaperSize:"), #GuiExtent(595.0, 842.0))
+    true
+  } else {
+    val panel = guiGet(objcClass("NSPrintPanel"), "printPanel")
+    // Copies, the range of pages, the size of the paper and how it lies
+    guiSet(panel, "setOptions:", 15L)
+    val good = sendA(panel, selector("runModalWithPrintInfo:"), guiPrintInfo) == 1L
+    guiSet(guiHandle(owner), "makeKeyAndOrderFront:", 0L)
+    good
+  }
+  val size = sendForExtent(guiPrintInfo, selector("paperSize"))
+  guiPaperWide = size.width
+  guiPaperTall = size.height
+  poolPop(pool)
+  if(chosen) (guiNearest(guiPaperWide * 96.0 / 72.0) - 2 * guiPaperEdge, guiNearest(guiPaperTall * 96.0 / 72.0) - 2 * guiPaperEdge) else {
+    guiSay0(guiPrintInfo, "release")
+    (0, 0)
+  }
+}
+
+// The system asks for the pages it wants once all of them are known.
+private def backendPrintPage(id: Int, page: Int): Boolean = {
+  guiPages.push(guiShapesOf(id))
+  true
+}
+
+private def guiPaintPages(): Unit = {
+  val pool = poolPush()
+  mutable page = 0
+  while(page < guiPages.size()) {
+    guiSay0(objcClass("NSGraphicsContext"), "saveGraphicsState")
+    val place = guiGet(objcClass("NSAffineTransform"), "transform")
+    sendDD(place, selector("translateXBy:yBy:"), double(guiPaperEdge) * 0.75, double(page) * guiPaperTall + double(guiPaperEdge) * 0.75)
+    guiSetDouble(place, "scaleBy:", 0.75)
+    guiSay0(place, "concat")
+    val shapes = guiPages[page]
+    mutable at = 0
+    while(at < shapes.size()) {
+      guiPaintShape(shapes[at])
+      at += 1
+    }
+    guiSay0(objcClass("NSGraphicsContext"), "restoreGraphicsState")
+    page += 1
+  }
+  poolPop(pool)
+}
+
+private def backendPrintEnd(good: Boolean): Boolean = {
+  val pool = poolPush()
+  mutable sent = false
+  if(good && guiPages.size() > 0) {
+    foreach(name in ["setTopMargin:", "setBottomMargin:", "setLeftMargin:", "setRightMargin:"]) {
+      guiSetDouble(guiPrintInfo, name, 0.0)
+    }
+    // NSPrintingPaginationModeClip, and NSPrintingPaginationModeAutomatic
+    guiSet(guiPrintInfo, "setHorizontalPagination:", 2L)
+    guiSet(guiPrintInfo, "setVerticalPagination:", 0L)
+    guiSet(guiPrintInfo, "setHorizontallyCentered:", 0L)
+    guiSet(guiPrintInfo, "setVerticallyCentered:", 0L)
+    guiPaper = guiMade(guiViewClass, guiViewOffset, -1)
+    // A little less, so that no rounding begins one more page.
+    sendE(guiPaper, selector("setFrameSize:"), #GuiExtent(guiPaperWide, double(guiPages.size()) * guiPaperTall - 1.0))
+    val work = sendAA(objcClass("NSPrintOperation"), selector("printOperationWithView:printInfo:"), guiPaper, guiPrintInfo)
+    guiSet(work, "setShowsPrintPanel:", 0L)
+    guiSet(work, "setShowsProgressPanel:", guiOneLong(!guiScripted()))
+    guiSet(work, "setJobTitle:", guiString(guiPrintTitle))
+    sent = guiIs(work, "runOperation")
+    guiSay0(guiPaper, "release")
+    guiPaper = 0L
+  }
+  guiSay0(guiPrintInfo, "release")
+  guiPages = Array#empty()
+  poolPop(pool)
+  sent
+}
 
 private def backendChooseFile(owner: Int, what: Int, kinds: Array<(String, Array<String>)>, name: String): List<String> = {
   val pool = poolPush()

@@ -286,6 +286,26 @@ begins anew. `textWidth(words, size, bold)` helps to place text.
 and the same three. `onResize(canvas, (width, height) => ...)` is the time to
 draw for a new size.
 
+## Printing
+
+`printPages` lets the user choose a printer, then asks for page after page. The
+paper is drawn on like a canvas, and the answer tells whether another page
+follows:
+
+```klassic,norun
+printPages(win, "Letter", (paper, page) => {
+  val (width, height) = canvasSize(paper)
+  drawText(paper, 0, 0, "Page #{page}", 18, "text", true)
+  drawRect(paper, 0, 60, width, height - 60, 1, "border")
+  page < 3
+})
+```
+
+The unit is 1/96 inch, the edge of the paper is left out of the size, and tones
+like `"text"` are those of the light theme. `printPages` answers `false` if the
+user cancels. Only the pages that the user asked for get to the printer, but the
+function is called for all of them.
+
 ## Time, long work and errors
 
 `every(window, millis, handler)` runs the handler again and again,
@@ -341,4 +361,5 @@ A program can do what its user would: `click(widget)`, `choose(list, place)`,
 `pressKey(window, "Ctrl+S")`, `pressAt(canvas, x, y)`. The handlers run at the
 next `step(false)`, which handles what has happened and returns.
 `scriptDialogs(Some(answer))` answers every dialog from then on without showing
-it, and `scriptDialogs(None)` cancels them.
+it, and `scriptDialogs(None)` cancels them. `printPages` writes the file that is
+the answer, a PDF.

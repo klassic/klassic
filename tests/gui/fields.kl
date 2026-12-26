@@ -1,4 +1,4 @@
-// Fields: what is marked in them, taking changes back, and windows that are
+// Fields: what is selected in them, taking changes back, and windows that are
 // found again, driven by the program in place of the user.
 import std.gui
 import std.result.{attempt}

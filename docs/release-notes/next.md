@@ -31,6 +31,7 @@
 - `rememberWindow` lets a window appear where the user left it, `setBusy` shows
   work of unknown length, `openLink` and `openDocument` open what other programs
   show.
+- `printPages` prints: pages are drawn like canvases.
 - Dark and light themes, an accent color, tones that follow the theme.
 - Canvases: the mouse with dragging and the wheel, keys, round corners, polygons,
   parts of rings, smooth edges on every system.
@@ -46,6 +47,10 @@ application on macOS.
 - A function value can use top-level variables that are made after it, through a
   function: a button can be told to call a function that uses widgets further
   down. This was refused.
+- A program can have about 4,000 variables outside of its functions, and a
+  function as many. It was 500, which a window with 200 widgets reached.
+- On arm64, a function that read more than 250 variables of the program could
+  crash it.
 - `std.array`: `insertAt`, `removeAt`, `clear`.
 - `extern` functions without a library call the address they are given.
 

@@ -223,6 +223,31 @@ extern "libgtk-3.so.0" def gtkMenuShellAppend(menu: Long, item: Long): Unit = "g
 extern "libgtk-3.so.0" def gtkMenuShellPrepend(menu: Long, item: Long): Unit = "gtk_menu_shell_prepend"
 extern "libgtk-3.so.0" def gtkMenuPopupAtPointer(menu: Long, event: Long): Unit = "gtk_menu_popup_at_pointer"
 extern "libgtk-3.so.0" def gtkFileChooserNativeNew(title: String, parent: Long, action: Int, accept: Long, cancel: Long): Long = "gtk_file_chooser_native_new"
+extern "libgtk-3.so.0" def gtkPrintUnixDialogNew(title: String, owner: Long): Long = "gtk_print_unix_dialog_new"
+extern "libgtk-3.so.0" def gtkPrintUnixDialogSetManualCapabilities(dialog: Long, can: Int): Unit = "gtk_print_unix_dialog_set_manual_capabilities"
+extern "libgtk-3.so.0" def gtkPrintUnixDialogSetEmbedPageSetup(dialog: Long, on: Int): Unit = "gtk_print_unix_dialog_set_embed_page_setup"
+extern "libgtk-3.so.0" def gtkPrintUnixDialogGetSelectedPrinter(dialog: Long): Long = "gtk_print_unix_dialog_get_selected_printer"
+extern "libgtk-3.so.0" def gtkPrintUnixDialogGetSettings(dialog: Long): Long = "gtk_print_unix_dialog_get_settings"
+extern "libgtk-3.so.0" def gtkPrintUnixDialogGetPageSetup(dialog: Long): Long = "gtk_print_unix_dialog_get_page_setup"
+extern "libgtk-3.so.0" def gtkDialogRun(dialog: Long): Int = "gtk_dialog_run"
+extern "libgtk-3.so.0" def gtkPageSetupGetPaperWidth(setup: Long, unit: Int): Double = "gtk_page_setup_get_paper_width"
+extern "libgtk-3.so.0" def gtkPageSetupGetPaperHeight(setup: Long, unit: Int): Double = "gtk_page_setup_get_paper_height"
+extern "libgtk-3.so.0" def gtkPageSetupGetOrientation(setup: Long): Int = "gtk_page_setup_get_orientation"
+extern "libgtk-3.so.0" def gtkPrintJobNew(title: String, printer: Long, settings: Long, setup: Long): Long = "gtk_print_job_new"
+extern "libgtk-3.so.0" def gtkPrintJobGetSurface(job: Long, error: Long): Long = "gtk_print_job_get_surface"
+extern "libgtk-3.so.0" def gtkPrintJobGetPages(job: Long): Int = "gtk_print_job_get_pages"
+extern "libgtk-3.so.0" def gtkPrintJobGetPageRanges(job: Long, count: Long): Long = "gtk_print_job_get_page_ranges"
+extern "libgtk-3.so.0" def gtkPrintJobGetRotate(job: Long): Int = "gtk_print_job_get_rotate"
+extern "libgtk-3.so.0" def gtkPrintJobGetStatus(job: Long): Int = "gtk_print_job_get_status"
+extern "libgtk-3.so.0" def gtkPrintJobSend(job: Long, done: Long, data: Long, free: Long): Unit = "gtk_print_job_send"
+extern "libcairo.so.2" def cairoPdfSurfaceCreate(path: String, width: Double, height: Double): Long = "cairo_pdf_surface_create"
+extern "libcairo.so.2" def cairoPdfSurfaceSetSize(surface: Long, width: Double, height: Double): Unit = "cairo_pdf_surface_set_size"
+extern "libcairo.so.2" def cairoSurfaceGetType(surface: Long): Int = "cairo_surface_get_type"
+extern "libcairo.so.2" def cairoSurfaceDestroy(surface: Long): Unit = "cairo_surface_destroy"
+extern "libcairo.so.2" def cairoSurfaceFinish(surface: Long): Unit = "cairo_surface_finish"
+extern "libcairo.so.2" def cairoStatus(c: Long): Int = "cairo_status"
+extern "libcairo.so.2" def cairoShowPage(c: Long): Unit = "cairo_show_page"
+extern "libcairo.so.2" def cairoRotate(c: Long, angle: Double): Unit = "cairo_rotate"
 extern "libgtk-3.so.0" def gtkNativeDialogRun(dialog: Long): Int = "gtk_native_dialog_run"
 extern "libgtk-3.so.0" def gtkFileChooserGetFilenames(chooser: Long): Long = "gtk_file_chooser_get_filenames"
 extern "libgtk-3.so.0" def gtkFileChooserSetSelectMultiple(chooser: Long, many: Int): Unit = "gtk_file_chooser_set_select_multiple"
@@ -397,6 +422,22 @@ private def backendStart(): Unit = {
   __pokeWord(guiScratch, 0L)
   gObjectGet(gtkSettingsGetDefault(), "gtk-application-prefer-dark-theme", guiScratch, 0L)
   guiSystemDark = __peekWord(guiScratch) % 4294967296L != 0L || endsWith(toLowerCase(name), "-dark")
+  if(!guiHasTheme(name)) {
+    // GTK would draw the dialogs of the system light, whatever is asked for.
+    gObjectSetText(gtkSettingsGetDefault(), "gtk-theme-name", "Adwaita", 0L)
+  }
+}
+
+private def guiHasTheme(name: String): Boolean = {
+  // GTK brings these itself.
+  mutable found = foldLeft(["Adwaita", "HighContrast", "HighContrastInverse"])(false)((known, own) => known || own == name)
+  val home = if(hasEnv("HOME")) getEnv("HOME") else ""
+  val own = if(hasEnv("XDG_DATA_HOME")) getEnv("XDG_DATA_HOME") else home + "/.local/share"
+  val shared = if(hasEnv("XDG_DATA_DIRS")) getEnv("XDG_DATA_DIRS") else "/usr/local/share:/usr/share"
+  foreach(place in split(own + ":" + shared, ":")) {
+    found = found || Dir#exists(place + "/themes/" + name)
+  }
+  found || Dir#exists(home + "/.themes/" + name)
 }
 
 private mutable guiSystemDark = false
@@ -2079,6 +2120,141 @@ private def guiMouseSignal(id: Int, kind: Int, what: Int, event: Long): Int = {
         1
       } else 0
     }
+  }
+}
+
+// ---- printing
+
+// The job that is being drawn, or 0 for a file; the surface and the context for
+// it; how its pages lie, 0 to 3; and the widget whose fonts it uses.
+private mutable guiJob = 0L
+private mutable guiJobSurface = 0L
+private mutable guiJobCairo = 0L
+private mutable guiJobTurn = 0
+private mutable guiJobWindow = 0L
+// The paper in points.
+private mutable guiJobWide = 0.0
+private mutable guiJobTall = 0.0
+
+private def guiPaperRoom(points: Double): Int = guiNearest(points * 96.0 / 72.0) - 2 * guiPaperEdge
+
+private def backendPrintBegin(owner: Int, title: String, file: String): (Int, Int) = {
+  guiJobWindow = guiHandle(owner)
+  guiJob = 0L
+  guiJobTurn = 0
+  if(file != "") {
+    // A4
+    guiJobWide = 595.0
+    guiJobTall = 842.0
+    guiJobSurface = cairoPdfSurfaceCreate(file, guiJobWide, guiJobTall)
+  } else {
+    guiJobSurface = 0L
+    val dialog = gtkPrintUnixDialogNew(guiSay("Print", "印刷"), guiJobWindow)
+    gtkPrintUnixDialogSetEmbedPageSetup(dialog, 1)
+    // GTK_PRINT_CAPABILITY_PAGE_SET, _GENERATE_PDF and _GENERATE_PS
+    gtkPrintUnixDialogSetManualCapabilities(dialog, 32 + 64)
+    // GTK_RESPONSE_OK
+    if(gtkDialogRun(dialog) == -5) {
+      val setup = gtkPrintUnixDialogGetPageSetup(dialog)
+      val settings = gtkPrintUnixDialogGetSettings(dialog)
+      val job = gtkPrintJobNew(title, gtkPrintUnixDialogGetSelectedPrinter(dialog), settings, setup)
+      // GTK_UNIT_POINTS
+      guiJobWide = gtkPageSetupGetPaperWidth(setup, 1)
+      guiJobTall = gtkPageSetupGetPaperHeight(setup, 1)
+      guiJobTurn = gtkPageSetupGetOrientation(setup)
+      __pokeWord(guiScratch, 0L)
+      guiJobSurface = gtkPrintJobGetSurface(job, guiScratch)
+      gObjectUnref(settings)
+      if(guiJobSurface == 0L) {
+        gErrorFree(__peekWord(guiScratch))
+        gObjectUnref(job)
+      } else {
+        guiJob = job
+        // CAIRO_SURFACE_TYPE_PDF: its pages can lie on their side.
+        if(cairoSurfaceGetType(guiJobSurface) == 1 && gtkPrintJobGetRotate(job) == 0) {
+          cairoPdfSurfaceSetSize(guiJobSurface, guiJobWide, guiJobTall)
+          guiJobTurn = 0
+        }
+      }
+    }
+    gtkWidgetDestroy(dialog)
+    // The dialog disappears before the pages are drawn.
+    while(gtkEventsPending() != 0) {
+      gtkMainIterationDo(0)
+    }
+  }
+  if(guiJobSurface == 0L) (0, 0) else {
+    guiJobCairo = cairoCreate(guiJobSurface)
+    (guiPaperRoom(guiJobWide), guiPaperRoom(guiJobTall))
+  }
+}
+
+// Whether the user wants page `page`.
+private def guiJobWants(page: Int): Boolean = if(guiJob == 0L || gtkPrintJobGetPages(guiJob) != 2) true else {
+  // GTK_PRINT_PAGES_RANGES: pairs of the first and the last page, from 0 on
+  __pokeWord(guiScratch, 0L)
+  val ranges = gtkPrintJobGetPageRanges(guiJob, guiScratch)
+  val count = guiInt32(guiScratch)
+  mutable wanted = false
+  mutable at = 0
+  while(at < count) {
+    val first = guiInt32(ranges + long(at) * 8L)
+    val last = guiInt32(ranges + long(at) * 8L + 4L)
+    if(page - 1 >= first && (page - 1 <= last || last < 0)) {
+      wanted = true
+    }
+    at += 1
+  }
+  wanted
+}
+
+private def backendPrintPage(id: Int, page: Int): Boolean = {
+  if(guiJobWants(page)) {
+    val cairo = guiJobCairo
+    cairoSave(cairo)
+    // GTK_PAGE_ORIENTATION_LANDSCAPE, _REVERSE_PORTRAIT, _REVERSE_LANDSCAPE
+    if(guiJobTurn == 1) {
+      cairoTranslate(cairo, 0.0, guiJobWide)
+      cairoRotate(cairo, -1.5707963267948966)
+    } else if(guiJobTurn == 2) {
+      cairoTranslate(cairo, guiJobWide, guiJobTall)
+      cairoRotate(cairo, 3.141592653589793)
+    } else if(guiJobTurn == 3) {
+      cairoTranslate(cairo, guiJobTall, 0.0)
+      cairoRotate(cairo, 1.5707963267948966)
+    }
+    cairoScale(cairo, 0.75, 0.75)
+    cairoTranslate(cairo, double(guiPaperEdge), double(guiPaperEdge))
+    val shapes = guiShapesOf(id)
+    mutable at = 0
+    while(at < shapes.size()) {
+      guiPaintShape(guiJobWindow, cairo, shapes[at])
+      at += 1
+    }
+    cairoRestore(cairo)
+    cairoShowPage(cairo)
+  }
+  cairoStatus(guiJobCairo) == 0
+}
+
+private def backendPrintEnd(good: Boolean): Boolean = {
+  cairoDestroy(guiJobCairo)
+  cairoSurfaceFinish(guiJobSurface)
+  if(guiJob == 0L) {
+    cairoSurfaceDestroy(guiJobSurface)
+    good
+  } else {
+    if(good) {
+      gtkPrintJobSend(guiJob, 0L, 0L, 0L)
+      // Up to GTK_PRINT_STATUS_SENDING_DATA it is this program that sends.
+      while(gtkPrintJobGetStatus(guiJob) <= 3) {
+        gtkMainIterationDo(1)
+      }
+    }
+    // GTK_PRINT_STATUS_FINISHED_ABORTED
+    val sent = good && gtkPrintJobGetStatus(guiJob) != 8
+    gObjectUnref(guiJob)
+    sent
   }
 }
 

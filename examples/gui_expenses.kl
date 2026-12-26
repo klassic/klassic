@@ -39,6 +39,8 @@ menuItem(file, "Open...", () => open(), "Ctrl+O").icon("open")
 menuItem(file, "Save", () => { save(); () }, "Ctrl+S").icon("save")
 menuItem(file, "Save as...", () => { saveAs(); () }, "Ctrl+Shift+S")
 menuSeparator(file)
+menuItem(file, "Print...", () => print(), "Ctrl+P").icon("print")
+menuSeparator(file)
 menuItem(file, "Close", () => leave(), "Ctrl+W")
 val edit = menu(win, "Edit")
 menuItem(edit, "Add...", () => add(), "Ctrl+N").icon("add")
@@ -218,6 +220,47 @@ def remove(): Unit = {
     }
   }
 }
+
+// ---- on paper
+
+// The rows that the table shows, as many on each page as fit.
+def print(): Unit = {
+  val rowHeight = 26
+  printPages(win, fileName(), (paper, page) => {
+    val (wide, tall) = canvasSize(paper)
+    val columns = [0, 100, wide - 230]
+    drawText(paper, 0, 0, "Expenses", 18, "text", true)
+    drawTextTo(paper, wide, 8, "Page #{page}", "muted")
+    val top = 60
+    foreach((x, title) in columns.zip(["Date", "Description", "Kind"])) { drawText(paper, x, top, title, 10, "muted") }
+    drawTextTo(paper, wide, top, "Amount", "muted")
+    val fit = (tall - top - 3 * rowHeight) / rowHeight
+    mutable row = (page - 1) * fit
+    mutable y = top + rowHeight
+    while(row < shown.size() && row < page * fit) {
+      val e = expenses[shown[row]]
+      fillRect(paper, 0, y - 4, wide, 1, "border")
+      drawText(paper, columns[0], y, e.date, 10, "text")
+      drawText(paper, columns[1], y, e.what, 10, "text")
+      drawText(paper, columns[2], y, e.kind, 10, "text")
+      drawTextTo(paper, wide, y, yen(e.amount), "text")
+      row += 1
+      y += rowHeight
+    }
+    val more = row < shown.size()
+    if(!more) {
+      fillRect(paper, 0, y - 4, wide, 2, "text")
+      val total = shown.toList().foldLeft(0, (sum, place) => sum + expenses[place].amount)
+      drawTextTo(paper, wide, y + 2, yen(total), "text")
+    }
+    more
+  })
+  ()
+}
+
+// Words that end at `right`.
+def drawTextTo(paper: Widget, right: Int, y: Int, words: String, color: String): Unit =
+  drawText(paper, right - textWidth(words, 10), y, words, 10, color)
 
 // ---- files
 
