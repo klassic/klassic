@@ -8,6 +8,10 @@ module std.time
 
 def nowMillis(): Long = Time#nowMillis()
 
+// Nanoseconds on a clock that only goes forward, for measuring how long something takes:
+// the difference of two of them. The one of `nowMillis` jumps when somebody sets it.
+def nanos(): Long = Time#nanos()
+
 def durationMillis(startMillis: Long, endMillis: Long): Long = endMillis - startMillis
 
 // Floor division (b > 0): rounds toward negative infinity, unlike Klassic's

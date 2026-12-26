@@ -12,7 +12,7 @@ use klassic_types::builtin_names;
 
 use crate::STDLIB_PRELUDE;
 use crate::doc::{
-    Entry, Page, Section, first_sentence, library_introduction, library_page, pages_of,
+    Entry, Page, Section, apart_from, first_sentence, library_introduction, library_page, pages_of,
 };
 use crate::in_order::{all_processors, in_order};
 
@@ -88,7 +88,7 @@ pub fn builtins() -> Page {
                     .replace("Int16", "k")
                     .replace("Int8", "a")
             });
-            let code = format!("{}: {shown}", member.name);
+            let code = format!("{}: {}", member.name, apart_from(ty, &shown));
             add(Section::Methods(ty.to_owned()), &member.name, code);
         }
     }

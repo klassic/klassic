@@ -12,6 +12,12 @@ enum Option<a> {
   case None
 }
 
+// What can fail answers one of these; `std.result` has the helpers for it.
+enum Result<a, e> {
+  case Ok(value: a)
+  case Err(message: e)
+}
+
 // Mutable arrays. The compiler makes their values and gives them a
 // representation of their own; `a[i]` is `Array#get(a, i)`, and `a[i] = v`
 // is `Array#set(a, i, v)`.

@@ -1,0 +1,43 @@
+// A collection that may be null, used where it is known to be there: it is kept in
+// another way, and what takes it does not know that it came from such a place.
+
+def words(n: Int): List<String>? = if(n > 0) ["a", "b"] else if(n == 0) [] else null
+def table(n: Int): Map<String, Int>? = if(n > 0) %["a": 1] else if(n == 0) %[] else null
+def some(n: Int): Set<Int>? = if(n > 0) %(1 2) else if(n == 0) %() else null
+record Page { lines: List<String>?; name: String }
+
+def pair(n: Int): (Int, List<String>) = {
+  val found = words(n)
+  if(found != null) (1, found) else (2, [])
+}
+def option(n: Int): Option<Map<String, Int>> = {
+  val found = table(n)
+  if(found != null) Some(found) else None
+}
+def kept(n: Int): (Int, Set<Int>) = {
+  mutable last: Set<Int> = %(9)
+  val found = some(n)
+  if(found != null) last = found
+  (0, last)
+}
+def field(p: #Page): List<List<String>> = if(p.lines != null) [p.lines, p.lines + ["c"]] else []
+def again(n: Int): String = {
+  val found = words(n)
+  if(found != null) {
+    // Asked twice, an empty list is still no null.
+    if(found != null) "there " + toString(found match { case null => "null"; case xs => "#{size(xs)}" }) else "gone"
+  } else "null"
+}
+def early(n: Int): Result<List<String>, String> = {
+  val found = words(n)
+  if(found == null) return Err("null")
+  val f = () => found
+  Ok(f() + found)
+}
+def passed(xs: List<String>?): Boolean = xs == null
+foreach(n in [1, 0, -1]) {
+  println((pair(n), option(n), kept(n)))
+  println((again(n), early(n), field(#Page(words(n), "p"))))
+  val found = words(n)
+  if(found != null) println((passed(found), found.isEmpty(), foldLeft(found)("")((a, b) => a + b)))
+}

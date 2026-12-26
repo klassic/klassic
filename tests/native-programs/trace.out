@@ -1,0 +1,26 @@
+(true, false, true)
+(55, true, true)
+Err(oh)
+(, false)
+(, false)
+(, false)
+(, false)
+(, false)
+(, false)
+true
+true
+{"attributes":[{"key":"service.name","value":{"stringValue":"shop"}}]}
+"pay"3nullnull
+true
+(32, 16)
+"order"2null[{"key":"order.id","value":{"intValue":"1042"}},{"key":"fast","value":{"boolValue":true}},{"key":"rate","value":{"doubleValue":1.5}},{"key":"names","value":{"arrayValue":{"values":[{"stringValue":"a"},{"stringValue":"b"}]}}}]
+true
+(32, 16)
+"bad"1{"code":2,"message":"a run-time error ended it"}null
+true
+(32, 16)
+"worse"1{"code":2,"message":"no money"}null
+true
+(32, 16)
+800
+0

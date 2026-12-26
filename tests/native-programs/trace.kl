@@ -1,0 +1,55 @@
+import std.concurrent
+import std.json
+import std.metrics
+import std.result.{attempt}
+import std.trace
+
+val sent: Array<String> = Array#empty()
+val steps = tracerTo("shop", (text) => { sent.push(text) }, millis = 50)
+val from = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+val header = steps.span("order", (span) => {
+  span.set("order.id", 1042)
+  span.set("fast", true)
+  span.set("rate", 1.5)
+  span.set("names", ["a", "b"])
+  span.event("paid", [("by", "card")])
+  val inside = span.child("pay", (inner) => { sleep(5); inner.header() }, 3)
+  println((startsWith(inside, substring(from, 0, 36)), inside == span.header(), span.headers()["traceparent"] == span.header()))
+  span.header()
+}, from, 2)
+println((length(header), startsWith(header, substring(from, 0, 36)), endsWith(header, "-01")))
+println(attempt(() => steps.span("bad", (span) => __fail("oh"))))
+steps.span("worse", (span) => { span.fail("no money"); span.fail("later") })
+// What is no header of a trace begins a new one.
+foreach(wrong in ["", "00-4bf92f", "00-00000000000000000000000000000000-00f067aa0ba902b7-01", "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01", from + "-x"])
+  steps.span("new", (span) => println((span.parent, contains(from, span.traceId))), wrong)
+// One that is not kept is not sent, but known to others.
+println(steps.span("quiet", (span) => span.child("inner", (inner) => endsWith(inner.header(), "-00")), substring(from, 0, 53) + "00"))
+println(tracerTo("none", (text) => println(text), share = 0.0).span("a", (span) => endsWith(span.header(), "-00")))
+val waiting = map([1 2 3 4])((i) => task(() => {
+  mutable n = 0
+  while(n < 200) { steps.span("many", (span) => span.set("n", n)); n += 1 }
+}))
+foreach(one in waiting) one.await()
+steps.close()
+
+def member(json: Json, name: String): Json = field(json, name) match { case Some(found) => found; case None => JNull }
+def first(json: Json): Json = item(json, 0) match { case Some(found) => found; case None => JNull }
+mutable spans: List<Json> = []
+foreach(text in sent) {
+  val whole = first(member(parse(text) match { case Ok(json) => json; case Err(message) => JStr(message) }, "resourceSpans"))
+  if(isEmpty(spans)) println(stringify(member(whole, "resource")))
+  member(first(member(whole, "scopeSpans")), "spans") match { case JArr(items) => { spans = spans + items }; case _ => () }
+}
+def text(json: Json): String = json match { case JStr(s) => s; case _ => "" }
+mutable many = 0
+foreach(span in spans) {
+  if(text(member(span, "name")) == "many") many += 1
+  else if(text(member(span, "name")) != "new") {
+    println(stringify(member(span, "name")) + stringify(member(span, "kind")) + stringify(member(span, "status")) + stringify(member(span, "attributes")))
+    println(String#parseLong(text(member(span, "endTimeUnixNano"))) >= String#parseLong(text(member(span, "startTimeUnixNano"))))
+    println((length(text(member(span, "traceId"))), length(text(member(span, "spanId")))))
+  }
+}
+println(many)
+println(steps.lost())

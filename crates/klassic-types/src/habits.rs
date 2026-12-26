@@ -19,6 +19,18 @@ pub(super) fn variable(name: &str) -> Option<&'static str> {
             "`stdin()` is all of the input, `stdinLines()` a list of its lines"
         }
         "args" | "argv" | "sys" | "os" => "the arguments of the program are `CommandLine#args()`",
+        "spawn" | "launch" | "thread" | "Thread" | "async" => {
+            "`task(() => ...)` of `std.concurrent` starts work on another thread, \
+             `t.await()` waits for its value"
+        }
+        "parseJson" | "parseJSON" | "JSON" | "json" | "fromJson" => {
+            "`parse(text)` of `std.json` answers `Ok(value)` or `Err(message)`"
+        }
+        "toJson" | "toJSON" => "`stringify(value)` of `std.json` writes a `Json`",
+        "getenv" => "it is `getEnv(name)`",
+        "date" | "Date" | "DateTime" | "datetime" | "LocalDate" => {
+            "`std.time` has times and dates in UTC, `std.zone` those of a time zone"
+        }
         "nil" | "undefined" | "NULL" | "nullptr" => "the missing value is `null`",
         "self" => "in an `extension (this: T)` it is `this`",
         "str" => "`toString(x)` makes a string of any value",
@@ -42,6 +54,58 @@ pub(super) fn member(target: &Type, field: &str) -> Option<&'static str> {
         }
         "append" | "add" | "push_back" if is_array => "it is `push(x)`",
         "forEach" | "each" if is_collection => "write `foreach(x in xs) { ... }`",
+        _ => return None,
+    })
+}
+
+/// The method that does for `target` what `field` does elsewhere.
+pub(super) fn method(target: &Type, field: &str) -> Option<&'static str> {
+    Some(match target {
+        Type::List(_) => match field {
+            "forall" | "every" | "allMatch" => "all",
+            "exists" | "some" | "anyMatch" => "any",
+            "includes" => "contains",
+            "joinToString" => "mkString",
+            "chunked" | "grouped" => "chunk",
+            "windowed" | "windows" => "sliding",
+            "first" => "head",
+            "enumerate" | "withIndex" => "zipWithIndex",
+            "foldl" | "inject" => "foldLeft",
+            "foldr" => "foldRight",
+            "findIndex" => "indexOf",
+            "sortedBy" => "sortBy",
+            "sortedWith" => "sortWith",
+            "flat" | "concat" => "flatten",
+            _ => return None,
+        },
+        Type::String => match field {
+            "substr" | "slice" => "substring",
+            "charAt" => "at",
+            "strip" => "trim",
+            "ljust" => "padEnd",
+            "rjust" => "padStart",
+            "includes" => "contains",
+            "find" => "indexOf",
+            _ => return None,
+        },
+        Type::Map(..) => match field {
+            "has" | "contains" | "hasKey" => "containsKey",
+            "set" | "insert" | "updated" | "add" => "put",
+            "delete" | "removed" => "remove",
+            "getOrDefault" => "getOrElse",
+            "items" | "toList" => "pairs",
+            _ => return None,
+        },
+        Type::Set(_) => match field {
+            "has" | "includes" => "contains",
+            "insert" | "put" => "add",
+            "delete" => "remove",
+            _ => return None,
+        },
+        Type::Enum(name, _) if name == "Option" => match field {
+            "unwrapOr" | "orElseGet" => "getOrElse",
+            _ => return None,
+        },
         _ => return None,
     })
 }
@@ -73,6 +137,12 @@ pub(super) fn conversion(expected: &Type, found: &Type) -> Option<String> {
                 && matches!(found, Type::List(_)) =>
         {
             Some("a list never changes; `Array#fromList(xs)` makes an array, which can".to_string())
+        }
+        (None, None)
+            if matches!(expected, Type::StructuralRecord(_) | Type::Record(..))
+                && matches!(found, Type::Enum(name, _) if name.starts_with("__Tuple")) =>
+        {
+            Some("a record is no tuple, read its fields by name".to_string())
         }
         _ => None,
     }

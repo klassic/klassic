@@ -1,0 +1,8 @@
+((1, [a, b]), Some(%[a: 1]), (0, %(1, 2)))
+(there 2, Ok([a, b, a, b]), [[a, b], [a, b, c]])
+(false, false, ab)
+((1, []), Some(%[]), (0, %()))
+(there 0, Ok([]), [[], [c]])
+(false, true, )
+((2, []), None, (0, %(9)))
+(null, Err(null), [])

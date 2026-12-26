@@ -11,7 +11,7 @@ use klassic_span::{Diagnostic, Severity, SourceFile, Span};
 use klassic_syntax::{BinaryOp, ExitKind, Expr, StringPart, is_default_name};
 
 use crate::deprecation::{parsed_module, top_level};
-use crate::{ParsedModule, REPL_SOURCE, UserSourceView};
+use crate::{ParsedModule, REPL_SOURCE, STDLIB_MODULES, UserSourceView};
 
 /// Methods of lists, maps, sets and strings that answer with a new one and
 /// leave theirs alone, which is easily taken for a change.
@@ -63,6 +63,11 @@ pub(crate) fn warnings(
             collect_functions(parsed, &mut declared);
         }
     }
+    for item in &items {
+        if let Expr::Import { path, .. } = item {
+            declared.extend(methods_with_effects(path));
+        }
+    }
     let mut lints = Lints {
         source,
         start,
@@ -87,6 +92,17 @@ fn collect_functions(expr: &Expr, into: &mut HashSet<String>) {
         into.insert(name.clone());
     }
     expr.for_each_child(&mut |child| collect_functions(child, into));
+}
+
+/// The methods of a module of the standard library that change something and
+/// have a name that elsewhere belongs to one that does not.
+fn methods_with_effects(path: &str) -> impl Iterator<Item = String> {
+    let module = STDLIB_MODULES.iter().find(|module| module.path == path);
+    let lines = module.map_or("", |module| module.source).lines();
+    lines.filter_map(|line| {
+        let (name, rest) = line.strip_prefix("  def ")?.split_once('(')?;
+        (rest.contains("): Unit =") && WITHOUT_EFFECT.contains(&name)).then(|| name.to_string())
+    })
 }
 
 /// The names of variables and parameters anywhere in `expr`.
@@ -229,6 +245,7 @@ impl Lints<'_> {
         }
         for item in items {
             self.dollar_signs(item, &variables);
+            self.patterns(item);
         }
         let only_declares = |item: &&Expr| {
             matches!(
@@ -274,6 +291,35 @@ impl Lints<'_> {
                 );
             }
         }
+    }
+
+    /// `text.replaceAll("[^a-z]", "")`, which looks for just these characters.
+    fn patterns(&mut self, expr: &Expr) {
+        if let Expr::Call {
+            callee, arguments, ..
+        } = expr
+            && let Expr::FieldAccess { field, .. } = callee.as_ref()
+            && ["replace", "replaceAll", "split"].contains(&field.as_str())
+            && !self.declared.contains(field)
+            && let Some(Expr::String { value, span }) = arguments.first()
+            && is_pattern(value)
+            // `replaceAll` knows this one.
+            && !(field == "replaceAll" && value == "[0-9]")
+        {
+            let instead = if field == "split" {
+                "`regex(...).split(text)`"
+            } else {
+                "`regex(...).replace(text, (m) => ...)`"
+            };
+            self.warn(
+                *span,
+                format!(
+                    "`{field}` looks for this text as it stands; for a pattern there is {instead} \
+                     of `std.regex`"
+                ),
+            );
+        }
+        expr.for_each_child(&mut |child| self.patterns(child));
     }
 
     /// `"${x}"`, where `x` is a variable of the program.
@@ -464,6 +510,18 @@ impl Lints<'_> {
             other => self.discard(other),
         }
     }
+}
+
+/// Whether `text` is hardly meant as it stands: `\s+`, `[^a-z]`, `.*`.
+fn is_pattern(text: &str) -> bool {
+    let has_class = text.contains("[^")
+        || ["a-z]", "A-Z]", "0-9]"]
+            .iter()
+            .any(|end| text.contains(end) && text.contains('['));
+    let has_escape = ["\\s", "\\d", "\\w", "\\W", "\\D", "\\b"]
+        .iter()
+        .any(|escape| text.contains(escape));
+    has_class || has_escape || text.contains(".*") || text.contains(".+")
 }
 
 /// Put the names a declaration of a module brings into `names`; false if the

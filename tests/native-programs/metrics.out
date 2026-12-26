@@ -1,0 +1,39 @@
+3.5
+(5, 101.750001)
+Err(oh)
+1
+true
+Err(the metric `shop_orders_total` exists already, as something else)
+Err(`a-b` is no name for a metric: it has letters, digits, `_` and `:`)
+Err(the metric `a` has the label `b` twice)
+Err(a histogram has a label `le` of its own)
+Err(the bounds of the histogram `a` do not grow)
+Err(the metric `shop_orders_total` is a counter, which never gets smaller)
+Err(the metric `shop_orders_total` has 2 labels, not 1)
+true
+# TYPE h histogram
+h_bucket{le="1.5"} 0
+h_bucket{le="+Inf"} 1
+h_sum +Inf
+h_count 1
+# TYPE big gauge
+big 1.2345678901234568e20
+
+# HELP shop_orders_total Orders\nof \\ a day.
+# TYPE shop_orders_total counter
+shop_orders_total{country="JP",kind="a\"b\\c\nd"} 1
+shop_orders_total{country="DE",kind="x"} 13.5
+# TYPE open gauge
+open -2
+# HELP nan Read.
+# TYPE nan gauge
+nan NaN
+# HELP t_seconds Times.
+# TYPE t_seconds histogram
+t_seconds_bucket{m="g",le="0.1"} 2
+t_seconds_bucket{m="g",le="1"} 3
+t_seconds_bucket{m="g",le="2.5"} 4
+t_seconds_bucket{m="g",le="+Inf"} 5
+t_seconds_sum{m="g"} 101.750001
+t_seconds_count{m="g"} 5
+

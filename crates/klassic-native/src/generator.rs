@@ -3937,7 +3937,9 @@ impl<M: Machine> Emitter<M> {
             Expr::Unary { op, expr, span } => {
                 let ty = self.present_expression(expr)?;
                 match (op, ty) {
-                    (UnaryOp::Plus, ValueType::Int | ValueType::Double) => Ok(ty),
+                    (UnaryOp::Plus, ValueType::Int | ValueType::Double) | (UnaryOp::Present, _) => {
+                        Ok(ty)
+                    }
                     (UnaryOp::Minus, ValueType::Double) => {
                         self.asm.fmov_d_from_x(0, Reg::X0);
                         self.asm.fneg_d(0, 0);
@@ -5101,6 +5103,11 @@ impl<M: Machine> Emitter<M> {
     fn emit_time_now_millis(&mut self) {
         self.asm
             .os_wall_clock_millis(b"klassic: Time#nowMillis failed\n");
+    }
+
+    /// `Time#nanos`(): nanoseconds on a clock that only goes forward.
+    fn emit_time_nanos(&mut self) {
+        self.asm.shared().plat_read_monotonic_ns();
     }
 
     /// Whether `lhs + rhs` makes one list of two.
@@ -10444,7 +10451,7 @@ impl<M: Machine> Emitter<M> {
                     return Err(unsupported(arguments[0].span(), "sleeping for a non-Int"));
                 }
                 self.asm.push(Reg::X0); // millis
-                self.emit_time_now_millis(); // x0 = now
+                self.emit_time_nanos(); // x0 = now
                 self.asm.pop(Reg::X1); // millis
                 // The evaluator rejects a negative duration at run time.
                 let non_negative = self.asm.new_label();
@@ -10453,13 +10460,15 @@ impl<M: Machine> Emitter<M> {
                     .branch(non_negative, BranchKind::Conditional(Cond::Ge));
                 self.emit_runtime_error("sleep expects a non-negative integer index");
                 self.asm.bind(non_negative);
+                self.asm.mov_imm64(Reg::X2, 1_000_000);
+                self.asm.mul_reg(Reg::X1, Reg::X1, Reg::X2);
                 self.asm.add_reg(Reg::X1, Reg::X0, Reg::X1); // deadline
                 self.asm.push(Reg::X1);
                 let wait = self.asm.new_label();
                 let done = self.asm.new_label();
                 self.asm.bind(wait);
                 self.emit_gen_mutator_poll();
-                self.emit_time_now_millis(); // x0 = now
+                self.emit_time_nanos(); // x0 = now
                 self.asm.add_reg_sp_imm(Reg::X1, 0);
                 self.asm.ldr_imm(Reg::X1, Reg::X1, 0); // deadline
                 self.asm.cmp_reg(Reg::X0, Reg::X1);
@@ -10538,13 +10547,15 @@ impl<M: Machine> Emitter<M> {
                         "timing a block that takes arguments",
                     ));
                 }
-                self.emit_time_now_millis(); // x0 = start
+                self.emit_time_nanos(); // x0 = start
                 self.asm.push(Reg::X0);
                 let index = self.intern_lambda(params, body);
                 self.emit_inline_lambda_call(index, &[], span)?;
-                self.emit_time_now_millis(); // x0 = end
+                self.emit_time_nanos(); // x0 = end
                 self.asm.pop(Reg::X1); // start
                 self.asm.sub_reg(Reg::X0, Reg::X0, Reg::X1);
+                self.asm.mov_imm64(Reg::X1, 1_000_000);
+                self.asm.udiv_reg(Reg::X0, Reg::X0, Reg::X1);
                 Ok(Some(ValueType::Int))
             }
             ("Map#containsKey", 2)
@@ -11102,6 +11113,10 @@ impl<M: Machine> Emitter<M> {
             }
             ("Time#nowMillis", 0) => {
                 self.emit_time_now_millis();
+                Ok(Some(ValueType::Int))
+            }
+            ("Time#nanos", 0) => {
+                self.emit_time_nanos();
                 Ok(Some(ValueType::Int))
             }
             ("__zoneOffset", 1) => {
@@ -11918,6 +11933,9 @@ impl<M: Machine> Emitter<M> {
             }
             Expr::Unary { op, expr, .. } => match op {
                 UnaryOp::Not => Some(ValueType::Bool),
+                UnaryOp::Present => self
+                    .static_type_under(expr, locals, depth + 1)
+                    .map(without_null),
                 _ => self.static_type_under(expr, locals, depth + 1),
             },
             Expr::Binary { lhs, op, rhs, .. } => match op {
@@ -12297,7 +12315,8 @@ impl<M: Machine> Emitter<M> {
                     | "Dir#delete"
                     | "Dir#move" => return Some(ValueType::Unit),
                     "Process#exit" | "__assert_failed" | "__fail" => return Some(ValueType::Never),
-                    "Random#nextInt" | "stopwatch" | "Time#nowMillis" | "__zoneOffset" => {
+                    "Random#nextInt" | "stopwatch" | "Time#nowMillis" | "Time#nanos"
+                    | "__zoneOffset" => {
                         return Some(ValueType::Int);
                     }
                     "FileOutput#exists" | "Dir#exists" | "Dir#isDirectory" | "Dir#isFile"

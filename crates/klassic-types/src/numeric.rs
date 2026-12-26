@@ -136,6 +136,8 @@ pub(super) struct NodeInfo {
     builtins: HashSet<usize>,
     /// Identifiers that name a method of a type class.
     class_methods: HashSet<usize>,
+    /// What may be null by its declaration and is not at this place.
+    present: HashSet<usize>,
     /// Unsuffixed integer literals: value (negated under a unary minus) and
     /// where to report one no context gave a wider type.
     literals: HashMap<usize, (i128, Span)>,
@@ -164,6 +166,10 @@ impl NodeInfo {
 
     pub(super) fn mark_class_method(&mut self, expr: &Expr) {
         self.class_methods.insert(key(expr));
+    }
+
+    pub(super) fn mark_present(&mut self, expr: &Expr) {
+        self.present.insert(key(expr));
     }
 
     pub(super) fn negate_literal(&mut self, expr: &Expr) {
@@ -1412,6 +1418,17 @@ pub(super) fn lower(expr: &mut Expr, checker: &TypeChecker) {
     lowering.visit(expr);
 }
 
+fn without_present(expr: &mut Expr) {
+    if let Expr::Unary {
+        op: UnaryOp::Present,
+        expr: inner,
+        span,
+    } = expr
+    {
+        *expr = std::mem::replace(inner.as_mut(), Expr::Unit { span: *span });
+    }
+}
+
 struct Lowering<'a> {
     checker: &'a TypeChecker,
     next_name: usize,
@@ -1483,8 +1500,39 @@ impl Lowering<'_> {
         if let Expr::InstanceDeclaration { for_type, .. } = expr {
             *for_type = erase_annotation(for_type);
         }
+        // Whether it is null is asked of the whole.
+        match expr {
+            Expr::Binary {
+                lhs,
+                op: BinaryOp::Equal | BinaryOp::NotEqual,
+                rhs,
+                ..
+            } => {
+                if matches!(rhs.as_ref(), Expr::Null { .. }) {
+                    without_present(lhs);
+                } else if matches!(lhs.as_ref(), Expr::Null { .. }) {
+                    without_present(rhs);
+                }
+            }
+            Expr::Match { scrutinee, .. } => without_present(scrutinee),
+            _ => {}
+        }
+        let present = self.checker.numeric.present.contains(&key(expr))
+            && matches!(
+                self.checker.node_type(expr),
+                Some(Type::List(_) | Type::Map(..) | Type::Set(_))
+            );
         if let Some(lowered) = self.lowered(expr) {
             *expr = lowered;
+        }
+        if present {
+            let span = expr.span();
+            let whole = std::mem::replace(expr, Expr::Unit { span });
+            *expr = Expr::Unary {
+                op: UnaryOp::Present,
+                expr: Box::new(whole),
+                span,
+            };
         }
     }
 

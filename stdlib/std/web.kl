@@ -4,8 +4,11 @@ import std.bytes.{bytesOf, rawText}
 import std.compress.{gzip}
 import std.file.{fileInfo, openFile, withFile}
 import std.http
+import std.json.{JNum, JStr}
+import std.metrics
 import std.path.{fileExtension}
 import std.time
+import std.trace
 import std.url.{decodePart, encodePart, parseQuery}
 
 // What web applications need on top of std.http. A handler is a function that
@@ -148,8 +151,8 @@ private def webPlaced(r: #Request, places: List<(String, String)>): #Request = {
   r.copy(headers = headers)
 }
 
-private def webAnswer(routes: List<#Route>, otherwise: (#Request) => #Response, r: #Request): #Response = {
-  val path = webPathParts(r.path)
+// The route that is meant, and what stands in its places.
+private def webChoose(routes: List<#Route>, r: #Request, path: List<String>): (#Route?, List<(String, String)>) = {
   mutable best: #Route? = null
   mutable places: List<(String, String)> = []
   foreach(route in routes) {
@@ -166,6 +169,12 @@ private def webAnswer(routes: List<#Route>, otherwise: (#Request) => #Response, 
     }
   }
   val chosen = best
+  (chosen, places)
+}
+
+private def webAnswer(routes: List<#Route>, otherwise: (#Request) => #Response, r: #Request): #Response = {
+  val path = webPathParts(r.path)
+  val (chosen, places) = webChoose(routes, r, path)
   if(chosen != null) {
     val handler = chosen.handler
     handler(webPlaced(r, places))
@@ -291,6 +300,13 @@ extension (this: Request) {
     val value = this.headers.get("{" + name + "}")
     if(value == null) __fail("the route has no `{#{name}}`") else value
   }
+
+  // The path of the route that answers, such as "/users/{id}", for what stands around the
+  // handlers of a router; "" if there is none.
+  def route(): String = this.headers.getOrElse("{}", "")
+
+  // The header by which a trace goes on, for `span` of std.trace.
+  def traceParent(): String = this.headers.getOrElse("traceparent", "")
 
   // The cookies that came with the request.
   def cookies(): List<(String, String)> = webCookies(this)
@@ -479,15 +495,59 @@ private def webRetagged(r: #Response, tag: String): #Response = {
 // Tell `log` about each answer: `router().around((h) => logged(h, (line) => println(line)))`
 // prints lines like `GET /users/7 200 3 ms`.
 def logged(handler: (#Request) => #Response, log: (String) => Unit): (#Request) => #Response = (r) => {
-  val before = Time#nowMillis()
+  val before = Time#nanos()
   mutable status = 500
   {
     val answer = handler(r)
     status = answer.status
     answer
   } cleanup {
-    log("#{r.method} #{replaceAll(replaceAll(r.path, "\r", " "), "\n", " ")} #{status} #{Time#nowMillis() - before} ms")
+    log("#{r.method} #{replaceAll(replaceAll(r.path, "\r", " "), "\n", " ")} #{status} #{(Time#nanos() - before) / 1000000L} ms")
   }
+}
+
+// The methods there are; a client can send any text for one.
+private def webMethod(method: String): String =
+  if(Set#contains(%("GET" "HEAD" "POST" "PUT" "PATCH" "DELETE" "OPTIONS"), method)) method else "_OTHER"
+
+// Count the answers in `all` and how long they take, by method, route and status:
+// `router().around((h) => measured(h, all))`.
+def measured(handler: (#Request) => #Response, all: #Metrics): (#Request) => #Response = {
+  val times = all.histogram("http_server_request_duration_seconds", "Time to answer requests.", ["http_request_method", "http_route", "http_response_status_code"])
+  val active = all.gauge("http_server_active_requests", "Requests being answered.")
+  (r) => {
+    val before = Time#nanos()
+    mutable status = 500
+    active.add()
+    {
+      val answer = handler(r)
+      status = answer.status
+      answer
+    } cleanup {
+      active.subtract()
+      times.observe(double(Time#nanos() - before) / 1000000000.0, [webMethod(r.method), r.route(), "#{status}"])
+    }
+  }
+}
+
+// What Prometheus reads: `app.get("/metrics", (r) => metricsPage(all))`.
+def metricsPage(all: #Metrics): #Response = respond(200, all.text(), "text/plain; version=0.0.4; charset=utf-8")
+
+// Have a span for each answer: `router().around((h) => traced(h, steps))`. It goes on with
+// the trace of whoever asks. The handler finds it in the header `traceparent`:
+// `steps.span("look up", (span) => ..., r.traceParent())`.
+def traced(handler: (#Request) => #Response, steps: #Tracer): (#Request) => #Response = (r: #Request) => {
+  val method = webMethod(r.method)
+  val route = r.route()
+  steps.span(if(route == "") method else method + " " + route, (span: #Span) => {
+    span.setJson("http.request.method", JStr(method))
+    span.setJson("url.path", JStr(r.path))
+    if(route != "") span.setJson("http.route", JStr(route))
+    val answer = handler(r.copy(headers = Map#put(r.headers, "traceparent", span.header())))
+    span.setJson("http.response.status_code", JNum(long(answer.status)))
+    if(answer.status >= 500) span.fail("status #{answer.status}")
+    answer
+  }, r.traceParent(), 2)
 }
 
 // ---------- putting routes together ---------------------------------------------------------------------
@@ -537,5 +597,15 @@ extension (this: Router) {
   def fallback(handler: (#Request) => #Response): #Router = this.copy(otherwise = handler)
 
   // The handler for `serve` of std.http.
-  def handler(): (#Request) => #Response = webLayered(this.layers, (r) => webAnswer(this.routes, this.otherwise, r))
+  def handler(): (#Request) => #Response = {
+    val inside: (#Request) => #Response = (r) => webAnswer(this.routes, this.otherwise, r)
+    if(isEmpty(this.layers)) inside
+    else {
+      val outside = webLayered(this.layers, inside)
+      (r) => {
+        val (chosen, _places) = webChoose(this.routes, r, webPathParts(r.path))
+        outside(webPlaced(r, [("", if(chosen == null) "" else chosen.pattern)]))
+      }
+    }
+  }
 }

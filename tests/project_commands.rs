@@ -1283,6 +1283,17 @@ fn check_can_fix() {
     );
 }
 
+/// `getOrElse` exists in several modules, but only one has it for an `Option`.
+#[test]
+fn a_method_is_imported_for_its_type() {
+    let program = "println(Some(1).getOrElse(0))\n";
+    let project = Project::new("fix-method", &[("a.kl", program)]);
+    let (status, stdout, stderr) = project.run(&["check", "--fix", "a.kl"]);
+    assert_eq!((status, stderr.as_str()), (Some(0), ""), "{stdout}");
+    let text = fs::read_to_string(project.path().join("a.kl")).expect("file");
+    assert_eq!(text, format!("import std.option\n{program}"));
+}
+
 #[test]
 fn names_change_in_every_file() {
     let project = Project::new(
@@ -1347,6 +1358,44 @@ fn names_of_other_languages_are_answered() {
             "`#{a}` stands for the value",
         ),
         ("def main() = println(1)", "end it with `main()`"),
+        ("println(\"ab\" * 3)", "`text.repeat(n)`"),
+        (
+            "println(base64(1))",
+            "there is `toBase64` of `std.encoding`",
+        ),
+        (
+            "println(JNum(1L))",
+            "undefined variable `JNum` -- `import std.json` brings one",
+        ),
+        ("println([1].first())", "did you mean `head`?"),
+        (
+            "println(%[\"a\": 1].has(\"a\"))",
+            "did you mean `containsKey`?",
+        ),
+        (
+            "println(Array#fromList([1]).take(1))",
+            "a list has it, `xs.toList().take(...)` with `import std.list`",
+        ),
+        (
+            "println(spawn(() => 1))",
+            "`task(() => ...)` of `std.concurrent`",
+        ),
+        (
+            "println(\"a b\".split(\"\\\\s+\"))",
+            "`regex(...).split(text)`",
+        ),
+        (
+            "println(\"ab\".replaceAll(\"[^a]\", \"\"))",
+            "for a pattern there is",
+        ),
+        (
+            "import std.list\n[1].zipWithIndex().map(((x, i)) => x)",
+            "a record is no tuple",
+        ),
+        (
+            "record P { x: Int }\nprintln(#P(1) * #P(2))",
+            "an extension method `times`",
+        ),
     ];
     let texts = cases.map(|(program, _)| format!("{record}{program}\n"));
     let names: Vec<String> = (0..cases.len())
@@ -1363,7 +1412,8 @@ fn names_of_other_languages_are_answered() {
         assert!(stderr.contains(part), "{program}: {stderr}");
     }
     // Shell variables are text, and a type parameter may have such a name.
-    let quiet = "def f<text>(x: text): text = x\nprintln(f(\"${HOME}\"))\n";
+    let quiet = "def f<text>(x: text): text = x\nprintln(f(\"${HOME}\"))\n\
+                 println(\"a.b[0]\".split(\".\"))\n";
     let project = Project::new("no-habits", &[("a.kl", quiet)]);
     let (status, _, stderr) = project.run(&["--deny-warnings", "check", "a.kl"]);
     assert_eq!((status, stderr.as_str()), (Some(0), ""));

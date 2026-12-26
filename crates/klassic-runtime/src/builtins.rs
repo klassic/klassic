@@ -740,6 +740,11 @@ pub const BUILTINS: &[BuiltinDescriptor] = &[
         arity: 0,
     },
     BuiltinDescriptor {
+        canonical: "Time#nanos",
+        aliases: &[],
+        arity: 0,
+    },
+    BuiltinDescriptor {
         canonical: "Math#powInt",
         aliases: &[],
         arity: 2,

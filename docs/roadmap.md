@@ -43,8 +43,7 @@ useful first.
 What programs in Go and Rust take from the standard library or from a package
 that nearly everyone uses, most useful first.
 
-1. **Watching programs**: metrics and traces in the usual formats.
-2. **Web services**: HTTP/2. Until then, a proxy in front of a server speaks it.
+1. **Web services**: HTTP/2. Until then, a proxy in front of a server speaks it.
 
 ## Reach
 

@@ -34,6 +34,8 @@ const STD_TEMPLATE_SOURCE: &str = include_str!("../../../stdlib/std/template.kl"
 const STD_UNICODE_SOURCE: &str = include_str!("../../../stdlib/std/unicode.kl");
 const STD_UNICODE_DATA_SOURCE: &str = include_str!("../../../stdlib/std/unicode_data.kl");
 const STD_MYSQL_SOURCE: &str = include_str!("../../../stdlib/std/mysql.kl");
+const STD_METRICS_SOURCE: &str = include_str!("../../../stdlib/std/metrics.kl");
+const STD_TRACE_SOURCE: &str = include_str!("../../../stdlib/std/trace.kl");
 const STD_ZSTD_SOURCE: &str = include_str!("../../../stdlib/std/zstd.kl");
 const STD_REDIS_SOURCE: &str = include_str!("../../../stdlib/std/redis.kl");
 const STD_MAIL_SOURCE: &str = include_str!("../../../stdlib/std/mail.kl");
@@ -320,6 +322,16 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.redis",
         diagnostic_name: "<stdlib std.redis>",
         source: STD_REDIS_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.metrics",
+        diagnostic_name: "<stdlib std.metrics>",
+        source: STD_METRICS_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.trace",
+        diagnostic_name: "<stdlib std.trace>",
+        source: STD_TRACE_SOURCE,
     },
     EmbeddedModule {
         path: "std.zstd",

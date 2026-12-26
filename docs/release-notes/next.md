@@ -50,6 +50,12 @@ application on macOS.
   unused imports. `klassic check --json` prints problems, and how to fix them, as
   data.
 - `klassic rename main.kl:3 old new` gives a name another one in the whole project.
+- `Result` with `Ok` and `Err` needs no import any more, as `Option` did not.
+  `std.result` still has `attempt` and the methods. An
+  `import std.result` only for `Ok` and `Err` now gets the warning of an unused
+  import, which `klassic check --fix` removes.
+- `xs.sliding(n)` and `xss.flatten()` in `std.list`; `filter`, `indexOf` and
+  `contains` for arrays in `std.array`.
 - `klassic guide` prints the language in one page. `klassic doc` lists the modules
   of the standard library, `doc --brief std.list` shows one with types, and
   `doc --search "sort by"` finds functions by words.
@@ -89,6 +95,10 @@ application on macOS.
   commands at once, transactions and messages.
 - **Library:** `udpSocket` of `std.net` sends and receives messages over UDP. `std.dns`
   asks name servers for mail servers, texts, services and more.
+- **Library:** `std.metrics` counts and measures for Prometheus, `std.trace` sends the
+  steps of requests to Jaeger and others by OpenTelemetry's protocol; `measured` and
+  `traced` of `std.web` do both for a server.
+- `Time#nanos()`, nanoseconds on a clock that only goes forward.
 - **Library:** `std.zstd` packs and unpacks Zstandard, which is smaller than gzip.
 - **Library:** `std.mysql`, a client for MySQL and MariaDB without a library to install.
 - **Library:** `std.mail` writes messages, with HTML, pictures and attached files, and
@@ -125,13 +135,15 @@ application on macOS.
 - Errors say what to write instead of what other languages have: `let x = 1`,
   `for x in xs`, `c ? a : b`, `x => x + 1`, `List[Int]`, `len(xs)` and many
   more. A mismatch of numeric types names the conversion.
-- New warnings: `"${x}"` where `x` is a variable, and a `main` that nothing calls.
 - `println` and `#{...}` show a `Decimal` as `1.5`, not as `#Decimal(1.5)`.
 - `'a` in the body of a function means the `'a` of its signature. Before,
   `val y: 'a = 3` was accepted in `def f(x: 'a)` whatever `x` was; now that
   makes `f` a function of `Int`s.
 - Several `Set-Cookie` headers of an answer are divided by line ends in
   `Response.headers`, not by commas, which cookies can hold.
+- New warnings: `"${x}"` where `x` is a variable, a `main` that nothing calls, and
+  patterns such as `"[^a-z]"` or `"\\s+"` given to `replaceAll` or `split`, which take
+  text as it stands.
 - Numbers, booleans and characters in lists, maps, sets, tuples, records and
   enums no longer take an object each: a list of 6 million `Int`s is built in
   0.8 seconds instead of 2, and a map of 1.2 million items in 1.5 instead of
@@ -156,9 +168,20 @@ application on macOS.
 
 ## Fixed
 
+- A list, map or set out of a `T?` that was checked for null could not be put into a
+  tuple or an `Option`: "a function body of a different type than its return
+  annotation".
+- `sleep` and `stopwatch` went by the time of day, so that setting the clock changed
+  them, and `sleep(n)` could end up to a millisecond early.
 - `sin`, `exp`, `log` and the like can be used in modules of the standard library.
 - A program could crash when a closure kept a function that had been made in the
   program, and some `mutable` elsewhere had the same name as the variable of it.
+- `return x` in a method of an `extension` or an `instance` that answers a `T?`, or
+  another type wider than that of `x`, was refused with a type mismatch.
+- `"12".isInteger()` and `"1.5".isDouble()` were refused unless `std.string` was
+  imported.
+- `klassic doc` gave the types in methods the names of the type parameters of the
+  receiver, as in `flatMap: ((a) => List<'a>) => List<'a>`.
 - The collector could overwrite the end of an object in old memory when a
   program freed and reused many scattered pages there. It was found by the check
   at exit (`--gc-verify`), in one of ten runs of a test; a program without the

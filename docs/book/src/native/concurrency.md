@@ -179,9 +179,13 @@ println("epoch ms: #{nowMs}")
 epoch as a `Long`. The native code lowers to
 `clock_gettime(CLOCK_REALTIME)` (Windows target:
 `GetSystemTimeAsFileTime`, converted from its 100ns-tick FILETIME
-epoch to unix millis). Use `stopwatch` for "how long did this take",
-and `Time#nowMillis` for "what time is it right now" (timestamps, log
-lines, deadlines).
+epoch to unix millis). That clock jumps when somebody sets it, so
+use `stopwatch` for "how long did this take", and `Time#nowMillis` for
+"what time is it right now" (timestamps, log lines).
+
+`Time#nanos()` reads the clock of `stopwatch` in nanoseconds. It counts from
+some moment in the past, so only the difference of two answers means
+something.
 
 ## Integer exponentiation
 

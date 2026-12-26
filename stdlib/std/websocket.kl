@@ -1,6 +1,6 @@
 module std.websocket
 
-import std.bytes.{bytesOf, rawText, textOf}
+import std.bytes.{bytesOf, textOf}
 import std.concurrent.{lock}
 import std.crypto.{randomBytes}
 import std.encoding.{toBase64}
@@ -26,9 +26,6 @@ enum Message {
 // and 1 if the workers of a server receive, so that nobody else may. `most` is how many bytes a message may have, and `idle` after
 // how many milliseconds of silence the other side is asked whether it is there.
 record WebSocket { connection: #Connection; isClient: Boolean; protocol: String; state: Array<Int>; parts: Array<Array<Byte>>; sending: #Lock; most: Int; idle: Int }
-
-private val wsMostBytes: Int = 16777216
-private val wsIdleMillis: Int = 30000
 
 private val wsText = 1
 private val wsBinary = 2

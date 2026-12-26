@@ -402,7 +402,8 @@ println(err("e").orElse((m) => ok(7)).unwrapOr(0))        // 7
 println(ok(3).toOption().getOrElse(0))                    // 3
 ```
 
-The underlying ADT:
+The type itself is declared in the prelude, so `Ok` and `Err` need no
+import:
 
 ```klassic
 enum Result<a, e> {
@@ -414,9 +415,8 @@ enum Result<a, e> {
 Direct pattern matching is also available:
 
 ```klassic
-import std.result
-
-val message = ok(42) match {
+val answer: Result<Int, String> = Ok(42)
+val message = answer match {
   case Ok(v)  => "got " + toString(v)
   case Err(m) => "error: " + m
 }
@@ -1482,6 +1482,9 @@ println(durationMillis(100, 350))  // 250
 println(nowIso())                  // the current instant
 ```
 
+The time of day jumps when somebody sets the clock. How long something takes is the
+difference of two `nanos()`, nanoseconds on a clock that only goes forward.
+
 The same civil-date conversion powers the component accessors
 `year` / `month` / `day` / `hour` / `minute` / `second`, the
 `toDate(millis)` record (with `year`, `month`, `day`, `hour`,
@@ -1817,6 +1820,81 @@ can be used by several threads. Two programs can share a file only without
 A message is always one line. A line break in it or in a field is written as
 `\n`, so what comes from outside cannot pass for a line of its own.
 `log.writes(Debug)` says whether a message is worth making.
+
+## std.metrics
+
+Numbers about a running program, in the format that Prometheus and other systems for
+watching programs read:
+
+```kl
+import std.metrics
+
+val all = metrics()
+val orders = all.counter("shop_orders_total", "Orders accepted.", ["country"])
+val waiting = all.gauge("shop_waiting", "Orders not sent yet.")
+val times = all.histogram("shop_packing_seconds", "Time to pack an order.")
+
+orders.add(labels = ["JP"])
+orders.add(2.0, ["DE"])
+waiting.set(3.0)
+val parcel = times.time(() => "a parcel")
+
+println(all.text())
+// # HELP shop_orders_total Orders accepted.
+// # TYPE shop_orders_total counter
+// shop_orders_total{country="JP"} 1
+// shop_orders_total{country="DE"} 2
+// ...
+```
+
+| | |
+| --- | --- |
+| `counter(name, help, labels)` | Only grows: `add(count, labels)`. By custom its name ends in `_total`. |
+| `gauge(name, help, labels)` | Goes up and down: `set`, `add`, `subtract`. |
+| `gaugeOf(name, help, read)` | Calls `read()` whenever the text is made. |
+| `histogram(name, help, labels, bounds)` | How values are distributed: `observe(value, labels)`; `time(f, labels)` observes the seconds that `f()` takes. The bounds are those for the seconds of a request unless given. |
+
+`value(labels)`, and `count` and `sum` of a histogram, read a number back. Any thread
+may count. Each choice of labels is kept for ever, so a label is for things of which
+there are few: a country, not a customer. In a web application, `measured` and
+`metricsPage` of [std.web](network.md#watching-a-server) do the usual.
+
+## std.trace
+
+Which steps a request goes through and how long each takes, also across programs. The
+spans go to Jaeger, Grafana Tempo or anything else that takes OpenTelemetry's
+protocol (OTLP) over HTTP:
+
+```klassic
+import std.http.{request}
+import std.trace
+
+def order(steps: #Tracer, number: Int): Int = steps.span("order", (span) => {
+  span.set("order.id", number)
+  span.child("pay", (inner) => request("POST", "http://pay.example/", inner.headers(), "").status)
+})
+
+// val steps = tracer("shop", "http://localhost:4318")
+val steps = tracerTo("shop", (json) => println(json))
+println(steps.span("add", (span) => 1 + 2))
+steps.close()
+```
+
+`span(name, f)` calls `f` with a new span and answers its value; the span ends with
+`f`. `span.child(name, f)` is a step inside, which may run on another thread.
+`span.set(key, value)` tells a detail, `span.event(name)` that something happened
+now, `span.fail(message)` that the step went wrong, which a run-time error does by
+itself.
+
+`span.headers()` has the header `traceparent`, by which another program goes on with
+the trace. This one goes on with that of a request by
+`steps.span(name, f, r.traceParent())`.
+
+A thread sends the spans, some together, `millis` after the first. If the collector
+is away, they are lost, the program goes on, and one line on standard error says so;
+`steps.lost()` counts them. With `share = 0.1` a tenth of the traces is kept.
+`steps.close()` sends what waits, before a program ends. `tracerTo(service, send)`
+gives the JSON to a function instead.
 
 ## std.compress
 

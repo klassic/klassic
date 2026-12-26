@@ -245,6 +245,34 @@ println(answer.headers["Set-Cookie"])
 Browsers send it back only over `https` and hide it from scripts, unless it was
 made with `secure = false` or `httpOnly = false`. `withoutCookie(name)` deletes it.
 
+### Watching a server
+
+`measured` counts the answers and the time they take, by method, route and status, in
+the [metrics](stdlib-modules.md#stdmetrics) of the program, and `metricsPage` shows
+them to Prometheus. `traced` makes a [span](stdlib-modules.md#stdtrace) of each answer,
+which belongs to the trace of whoever asks:
+
+```klassic
+import std.http
+import std.metrics
+import std.trace
+import std.web
+
+val all = metrics()
+val steps = tracerTo("shop", (json) => ())   // tracer("shop", "http://localhost:4318")
+val app = router()
+  .get("/users/{id}", (r) => steps.span("look up", (span) => text("user " + r.place("id")), r.traceParent()))
+  .get("/metrics", (r) => metricsPage(all))
+  .around((inside) => measured(inside, all))
+  .around((inside) => traced(inside, steps))
+
+val handler = app.handler()   // serve(8080, app.handler())
+println(handler(#Request("GET", "/users/7", "", %[], "")).body)   // user 7
+println(all.text().contains("http_route=\"/users/{id}\""))        // true
+```
+
+A layer of your own learns the route that answers from `r.route()`.
+
 ### Addresses
 
 `std.url` takes addresses apart and puts them together:
