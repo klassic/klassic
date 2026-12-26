@@ -97,7 +97,9 @@ println(line.indexOf("z"))          // -1
 ```
 
 `"""` holds text over several lines without escapes. `import std.string` adds more,
-such as `"42".toIntOr(0)`; `std.format` has `toFixed`.
+such as `"42".toInt()` and `"42".toIntOr(0)`; `std.format` has `toFixed`. `replaceAll`
+and `split` take text, not patterns: for those `regex("[^a-z]+")` of `std.regex` has
+`find`, `findAll`, `split` and `replace(text, (m) => "")`.
 
 ## Collections
 
@@ -128,6 +130,9 @@ println(squares)                                // [100, 1, 4, 9]
 
 foreach((who, age) in ages) { if(age > 30) println(who) }  // ann
 ```
+
+`xs.zip(ys)` and `m.pairs()` answer tuples, but `xs.zipWithIndex()` records with `item`
+and `index`, and `xs.groupBy(f)` records with `key` and `items`.
 
 To build a long text in a loop, push the parts to an `Array<String>` and `join("")`.
 
@@ -167,8 +172,9 @@ case. Patterns: constructors, literals, `A | B`, `[]`, `[first, ...rest]`, `(a, 
 ## Missing values and errors
 
 Only `T?` can hold `null`, and it has to be tested before use. `Option` (`Some`,
-`None`) exists too. Functions that can fail answer a `Result`; a run-time error
-stops the program unless `attempt` receives it.
+`None`) exists too. Functions that can fail answer a `Result`; `Ok` and `Err` need no
+import, its methods and `attempt` do. A run-time error stops the program unless
+`attempt` receives it.
 
 ```klassic
 import std.result
@@ -194,8 +200,16 @@ val args = CommandLine#args()       // without the name of the program
 exit(1)
 ```
 
-`std.file`, `std.dir`, `std.path`, `std.process`, `std.json`, `std.http`, `std.regex`,
-`std.time`, `std.cli` and others build on these.
+`std.file`, `std.dir`, `std.path`, `std.process`, `std.http`, `std.regex`, `std.cli`
+and others build on these. Where names may differ from what you expect:
+
+- `std.json`: `parse(text)` answers a `Result` with a `Json`, which has `j.field("a")`,
+  `j.item(0)`, `j.asString()` and so on, each an `Option`; `stringify(j)` writes it.
+- `std.concurrent`: `val t = task(() => work())`, then `t.await()`; `lock()`, `channel()`.
+- `std.time`: `nowMillis()`, `millisOf(2024, 2, 28)`, `toDate(millis)`; time zones are in
+  `std.zone`.
+- `std.decimal`: `decimal("1.10").plus(d)`, `times`, `toFixed(2)`; it has no operators.
+- `getEnv("HOME")` reads the environment and stops if there is none; ask `hasEnv` first.
 
 ## Modules and tests
 

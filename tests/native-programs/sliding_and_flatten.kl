@@ -1,0 +1,15 @@
+import std.list
+import std.array
+
+println([[1], [2, 3], []].flatten())
+println([["a"], ["b"]].flatten().join("-"))
+println([1, 2, 3].sliding(2))
+println([1, 2, 3].sliding(3))
+println([1, 2, 3].sliding(4))
+println([1, 2].sliding(0))
+val a = Array#fromList([3, 1, 4, 1])
+println(a.filter((x) => x > 1))
+println(a.indexOf(4))
+println(a.indexOf(7))
+println(a.contains(1))
+println(Array#fromList(["x", "y"]).contains("z"))

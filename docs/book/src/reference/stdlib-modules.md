@@ -402,7 +402,8 @@ println(err("e").orElse((m) => ok(7)).unwrapOr(0))        // 7
 println(ok(3).toOption().getOrElse(0))                    // 3
 ```
 
-The underlying ADT:
+The type itself is declared in the prelude, so `Ok` and `Err` need no
+import:
 
 ```klassic
 enum Result<a, e> {
@@ -414,9 +415,8 @@ enum Result<a, e> {
 Direct pattern matching is also available:
 
 ```klassic
-import std.result
-
-val message = ok(42) match {
+val answer: Result<Int, String> = Ok(42)
+val message = answer match {
   case Ok(v)  => "got " + toString(v)
   case Err(m) => "error: " + m
 }
