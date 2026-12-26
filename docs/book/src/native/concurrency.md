@@ -232,7 +232,7 @@ println(Random#nextInt(100))    // 53
 ```
 
 `Random#seed(s)` and `Random#nextInt(bound)` share a single LCG state
-(Knuth's MMIX constants). The same seed produces the same sequence in
-both eval and native modes — the cli_smoke suite pins this. The
+(Knuth's MMIX constants). The same seed produces the same sequence on
+every target. The
 generator is fine for shuffling and toy randomness; it is **not**
 cryptographically secure.

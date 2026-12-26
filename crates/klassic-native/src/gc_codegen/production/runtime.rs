@@ -196,6 +196,10 @@ pub(super) struct Runtime {
     /// A page start the next run must end at, or 0 (`old_runs::close`).
     pub(super) old_run_clip: u64,
     pub(super) old_runs_formed: u64,
+    /// Tails of closed promotion buffers (`old_lab.rs`), and the total at
+    /// which the running full collection stops taking new ones.
+    pub(super) old_lab_tail_bytes: u64,
+    pub(super) old_lab_tail_limit: u64,
     pub(super) old_run_bytes: u64,
     pub(super) old_runs_rejected: u64,
     pub(super) old_neutralized: u64,

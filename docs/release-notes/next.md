@@ -1,3 +1,45 @@
+## Incompatible changes
+
+- `std.gui`: a `row` gives its widgets the width they need instead of equal
+  widths; `.grow()` shares what is left. Windows are laid out anew and have a look
+  of their own, light or dark like the system; `setTheme("light")` keeps them
+  light. *Changes how programs look.*
+- `std.gui`: a run-time error in a handler of a program that was not started from
+  a terminal shows a dialog, in which the user can go on.
+
+## Windows and widgets
+
+`std.gui` is written anew on all three systems, for
+[programs that people use](https://github.com/klassic/klassic/blob/main/docs/book/src/reference/gui.md):
+
+- Layouts that follow the text and the window: `grid`, `card`, `splitPane`,
+  `scrollPane`, `toolbar`, and `.grow()`, `.align()`, `.minWidth()` and more behind
+  any widget.
+- `toggle`, `datePicker`, `link`, `paragraph`, `icon` with fifty built-in icons,
+  `image`; `setError` marks a field.
+- Tables that the user sorts and edits, with several chosen rows; trees that lose
+  single nodes and are filled in when opened.
+- Menus in menus, context menus, marks and keys for menu items, `shortcut`.
+- Dialogs with details and words of your own on the buttons, dialogs you build
+  yourself, `popup`, the clipboard, kinds of files, folders.
+- Dark and light themes, an accent color, tones that follow the theme.
+- Canvases: the mouse with dragging and the wheel, keys, round corners, polygons,
+  parts of rings, smooth edges on every system.
+- `inBackground` for work that takes long, `onFailure` for errors.
+- Sharp on Windows screens of any density, also when a window moves between them.
+
+`klassic build --windowed` and `--icon picture.png`, or `windowed` and `icon` in
+`klassic.toml`, make a program without a console window on Windows and an
+application on macOS.
+
+## Language and library
+
+- A function value can use top-level variables that are made after it, through a
+  function: a button can be told to call a function that uses widgets further
+  down. This was refused.
+- `std.array`: `insertAt`, `removeAt`, `clear`.
+- `extern` functions without a library call the address they are given.
+
 ## Added
 
 - Klassic works with AI assistants: there are plugins for Claude Code, Codex and
@@ -47,6 +89,7 @@
   commands at once, transactions and messages.
 - **Library:** `udpSocket` of `std.net` sends and receives messages over UDP. `std.dns`
   asks name servers for mail servers, texts, services and more.
+- **Library:** `std.zstd` packs and unpacks Zstandard, which is smaller than gzip.
 - **Library:** `std.mysql`, a client for MySQL and MariaDB without a library to install.
 - **Library:** `std.mail` writes messages, with HTML, pictures and attached files, and
   hands them to a server by SMTP.
@@ -73,6 +116,8 @@
   `session()` keeps cookies and sends them back.
 - The server of `std.http` ends a connection after a minute without a request, not
   after five seconds. `serveOn` has `idle` for another time.
+- **Can break a program:** a server of `std.http` answers a request of HTTP/1.1
+  that names no host, or two, with 400, as the standard demands. It took them.
 - **Can break a program:** `string`, `int`, `bool` and other names that types have in
   other languages are errors in annotations. They were taken for type parameters,
   so `def f(x: string)` accepted everything. Declared, as in `def f<text>(x: text)`,
@@ -97,6 +142,14 @@
   time.
 - `push` and `pop` of arrays take a third of the time, and with them `gunzip`
   less than half.
+- Reading a long string by places, as `text[i]` and `substring` in a loop do,
+  no longer starts from its beginning each time: 300,000 reads from 2 MB of text
+  take 0.02 seconds instead of 46.
+- `foreach` over an array whose body changes an array copies the elements in one
+  piece, in a tenth of the time or less. It made a linked list of them.
+- `sortBy` calls the function for the key once for each element.
+- `String#parseInt` and its like name the text that is not a number, and an
+  unknown type the import that brings it.
 - Programs that work with records, trees and strings take 15 to 30% less time:
   a reference is made known to the collector only if the collector may run
   before it is used again.
@@ -106,6 +159,14 @@
 - `sin`, `exp`, `log` and the like can be used in modules of the standard library.
 - A program could crash when a closure kept a function that had been made in the
   program, and some `mutable` elsewhere had the same name as the variable of it.
+- The collector could overwrite the end of an object in old memory when a
+  program freed and reused many scattered pages there. It was found by the check
+  at exit (`--gc-verify`), in one of ten runs of a test; a program without the
+  check could have read wrong data or crashed. v0.10.0 and v0.11.0 have the
+  defect.
+- A program whose live data came near half of its heap limit could end with "out
+  of memory" although the data fitted: a full collection could leave tens of
+  megabytes unused between the objects.
 - On Windows every program took 2.2 GB from the system at its start, however
   small it was, so that a few of them at once could fail. It is 0.6 GB now, and
   more only when the program needs it. The default heap is as large there as on

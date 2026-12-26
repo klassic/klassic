@@ -626,6 +626,9 @@ private def httpReadRequest(c: #Connection, keep: Array<Int>, most: Int): #Reque
     __fail("this is not an HTTP request")
   }
   val headers = httpReadHeaders(c)
+  // What stands in front of a server may go by another host than the server.
+  if(version != "HTTP/1.0" && !Map#containsKey(headers, "host")) __fail("the request names no host")
+  if(Map#containsKey(headers, "host") && contains(headers["host"], ",")) __fail("the request names two hosts")
   if(Map#containsKey(headers, "expect") && toLowerCase(headers["expect"]) == "100-continue") {
     c.write("HTTP/1.1 100 Continue\r\n\r\n")
   }

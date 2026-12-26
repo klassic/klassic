@@ -267,7 +267,7 @@ private def bitsEnd(w: #BitWriter): Unit = if(w.state[1] > 0) bitsPut(w, 0, 8 - 
 
 // How many bits each symbol gets, at most `limit`, so that frequent ones have
 // few. Two symbols at least get a code, as some readers want it.
-private def huffmanLengths(counts: Array<Int>, limit: Int): Array<Int> = {
+def huffmanLengths(counts: Array<Int>, limit: Int): Array<Int> = {
   val n = counts.size()
   val weights: Array<Int> = Array#empty()
   mutable used = 0

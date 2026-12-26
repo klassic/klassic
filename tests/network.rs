@@ -129,7 +129,7 @@ fn http_server_reads_requests_however_they_arrive() {
             port,
             &[
                 b"PO",
-                b"ST / HTTP/1.1\r\nConnection: x, Close\r\nTransfer-Enc",
+                b"ST / HTTP/1.1\r\nHost: x\r\nConnection: x, Close\r\nTransfer-Enc",
                 b"oding: chunked\r\n\r\n3\r",
                 b"\nab",
                 b"c\r\n2;x=y\r\nde\r\n0\r\n",
@@ -152,8 +152,8 @@ fn http_server_answers_several_requests_on_a_connection() {
     let answers = exchange(
         port,
         &[
-            b"POST /1 HTTP/1.1\r\nContent-Length: 2\r\n\r\nab\r\nGET /2 HTTP/1.1\r\n\r\n",
-            b"GET /3 HTTP/1.1\r\nConnection: close\r\n\r\nGET /4 HTTP/1.1\r\n\r\n",
+            b"POST /1 HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nab\r\nGET /2 HTTP/1.1\r\nHost: x\r\n\r\n",
+            b"GET /3 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\nGET /4 HTTP/1.1\r\nHost: x\r\n\r\n",
         ],
     );
     let bodies = ["POST /1  ab", "GET /2  ", "GET /3  "];
@@ -174,7 +174,7 @@ fn http_server_answers_several_requests_on_a_connection() {
     for _ in 0..40 {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("a connection");
         stream
-            .write_all(b"GET /idle HTTP/1.1\r\n\r\n")
+            .write_all(b"GET /idle HTTP/1.1\r\nHost: x\r\n\r\n")
             .expect("the request should be sent");
         stream
             .set_read_timeout(Some(Duration::from_secs(4)))
@@ -209,7 +209,7 @@ fn http_server_writes_a_header_for_each_cookie() {
     );
     let answer = exchange(
         port,
-        &[b"GET /a%20b HTTP/1.1\r\nCookie: a=1; b=2\r\nConnection: close\r\n\r\n"],
+        &[b"GET /a%20b HTTP/1.1\r\nHost: x\r\nCookie: a=1; b=2\r\nConnection: close\r\n\r\n"],
     );
     assert_eq!(
         answer,
@@ -223,29 +223,34 @@ fn http_server_writes_a_header_for_each_cookie() {
 #[test]
 fn http_server_refuses_what_it_cannot_read_and_goes_on() {
     let (_running, port) = start_server(SERVER);
-    let refused: [(&[u8], &str); 7] = [
+    let refused: [(&[u8], &str); 9] = [
         (b"nonsense\r\n\r\n", "not an HTTP request"),
         (
-            b"POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n",
+            b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: -1\r\n\r\n",
             "not a number",
         ),
         (
-            b"POST / HTTP/1.1\r\nContent-Length: 11\r\n\r\n",
+            b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 11\r\n\r\n",
             "too large",
         ),
         (
-            b"POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
+            b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
             "two lengths",
         ),
         (
-            b"POST / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
+            b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
             "two lengths",
         ),
         (
-            b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFF\r\n",
+            b"POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFF\r\n",
             "not a number",
         ),
-        (b"GET / HTTP/1.1\r\nbad header: 1\r\n\r\n", "without a name"),
+        (b"GET / HTTP/1.1\r\nHost: x\r\nbad header: 1\r\n\r\n", "without a name"),
+        (b"GET / HTTP/1.1\r\nAccept: */*\r\n\r\n", "names no host"),
+        (
+            b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n",
+            "names two hosts",
+        ),
     ];
     for (request, reason) in refused {
         let answer = exchange(port, &[request]);
@@ -563,7 +568,7 @@ fn https_server_answers_openssl() {
             let mut input = program.stdin.take().expect("a pipe");
             // It may have given up already.
             let _ = input
-                .write_all(b"GET /1 HTTP/1.1\r\n\r\nGET /2 HTTP/1.1\r\nConnection: close\r\n\r\n");
+                .write_all(b"GET /1 HTTP/1.1\r\nHost: x\r\n\r\nGET /2 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
             let output = program.wait_with_output().expect("openssl should end");
             String::from_utf8_lossy(&output.stdout).into_owned()
         };

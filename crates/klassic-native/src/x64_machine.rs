@@ -22,9 +22,8 @@ use crate::foreign_abi::{Convention, ForeignArg, Move, Place, StructResult};
 use crate::gc_codegen::production::{PHASE_OPEN, thread_offsets};
 use crate::gc_options::GcOptions;
 use crate::machine::{
-    Address, BranchKind, Collector, CollectorEntries, Cond, EVENT_CAPACITY, FileKind,
-    ForeignFunction, Label, Machine, NativeCall, NetCall, OpenFor, OsCall, OsError, Reg,
-    ThreadRoutines,
+    Address, BranchKind, Collector, CollectorEntries, Cond, FileKind, ForeignFunction, Label,
+    Machine, NativeCall, NetCall, OpenFor, OsCall, OsError, Reg, ThreadRoutines,
 };
 use crate::root_lifetimes::{Event, FlowLog};
 use crate::{
@@ -186,185 +185,6 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
 
     fn asm(&mut self) -> &mut crate::Assembler {
         &mut self.generator.asm
-    }
-
-    /// Add the four arguments of a C callback to the queue, using only
-    /// registers that neither calling convention asks a function to keep or
-    /// passes arguments in.
-    /// The part of a window procedure that colors: a window or control whose
-    /// user data is the address of a record (made by `std.gui`) is painted as
-    /// the record says, and every other message goes on below.
-    ///
-    /// The record holds, in words of 8 bytes: the text color, the background
-    /// color, the brush of the background, and the device contexts holding the
-    /// pictures of an owner-drawn button (as it is, pressed, disabled, with
-    /// the keyboard on it).
-    fn emit_window_colors(&mut self) {
-        const USER32: &str = "user32.dll";
-        const GDI32: &str = "gdi32.dll";
-        const WM_ERASEBKGND: i32 = 0x14;
-        const WM_DRAWITEM: i32 = 0x2b;
-        const WM_CTLCOLOREDIT: i32 = 0x133;
-        const WM_CTLCOLORLISTBOX: i32 = 0x134;
-        const WM_CTLCOLORBTN: i32 = 0x135;
-        const WM_CTLCOLORSTATIC: i32 = 0x138;
-        const GWLP_USERDATA: u64 = -21_i64 as u64;
-        // Below the saved registers: the callee's shadow space, the fifth to
-        // ninth arguments of `BitBlt` and a rectangle.
-        const FRAME: i32 = 112;
-        const RECTANGLE: i32 = 80;
-        const ARGUMENTS: [R; 4] = [R::Rcx, R::Rdx, R::R8, R::R9];
-
-        let colors = self.new_label();
-        let erase = self.new_label();
-        let draw = self.new_label();
-        let others = self.new_label();
-        // The arguments go where the caller left room for them.
-        for (at, register) in ARGUMENTS.into_iter().enumerate() {
-            self.asm()
-                .store_ptr_disp32(R::Rsp, 8 * (at as i32 + 1), register);
-        }
-        for (message, label) in [
-            (WM_ERASEBKGND, erase),
-            (WM_DRAWITEM, draw),
-            (WM_CTLCOLOREDIT, colors),
-            (WM_CTLCOLORLISTBOX, colors),
-            (WM_CTLCOLORBTN, colors),
-            (WM_CTLCOLORSTATIC, colors),
-        ] {
-            self.asm().mov_reg_reg32(R::Rax, R::Rdx);
-            self.asm().cmp_reg_imm32(R::Rax, message);
-            self.asm().jcc_label(Condition::Equal, label);
-        }
-        self.asm().jmp_label(others);
-
-        // Both `rbx`, `rsi` and `rdi` are kept, which also aligns the stack.
-        let enter = |machine: &mut Self| {
-            for register in [R::Rbx, R::Rsi, R::Rdi] {
-                machine.asm().push_reg(register);
-            }
-            machine.asm().sub_reg_imm32(R::Rsp, FRAME);
-        };
-        let leave = |machine: &mut Self| {
-            machine.asm().add_reg_imm32(R::Rsp, FRAME);
-            for register in [R::Rdi, R::Rsi, R::Rbx] {
-                machine.asm().pop_reg(register);
-            }
-        };
-        // rdi = the record of the window in `window`, or go to `without`.
-        let record = |machine: &mut Self, window: R, without: Label| {
-            machine.asm().mov_reg_reg(R::Rcx, window);
-            machine.constant(R::Rdx, GWLP_USERDATA);
-            machine.asm().call_foreign(USER32, "GetWindowLongPtrW");
-            machine.asm().mov_reg_reg(R::Rdi, R::Rax);
-            machine.asm().test_reg_reg(R::Rax, R::Rax);
-            machine.asm().jcc_label(Condition::Equal, without);
-        };
-        let none = self.new_label();
-
-        // wParam is the device context, lParam the control.
-        self.bind(colors);
-        enter(self);
-        self.asm().mov_reg_reg(R::Rbx, R::R8);
-        self.asm().mov_reg_reg(R::Rsi, R::R9);
-        record(self, R::Rsi, none);
-        for (function, at) in [("SetTextColor", 0), ("SetBkColor", 8)] {
-            self.asm().mov_reg_reg(R::Rcx, R::Rbx);
-            self.asm().load_ptr_disp32(R::Rdx, R::Rdi, at);
-            self.asm().call_foreign(GDI32, function);
-        }
-        self.asm().load_ptr_disp32(R::Rax, R::Rdi, 16);
-        leave(self);
-        self.ret();
-
-        // wParam is the device context.
-        self.bind(erase);
-        enter(self);
-        self.asm().mov_reg_reg(R::Rbx, R::R8);
-        self.asm().mov_reg_reg(R::Rsi, R::Rcx);
-        record(self, R::Rsi, none);
-        self.asm().mov_reg_reg(R::Rcx, R::Rsi);
-        self.asm().lea_disp32(R::Rdx, R::Rsp, RECTANGLE);
-        self.asm().call_foreign(USER32, "GetClientRect");
-        self.asm().mov_reg_reg(R::Rcx, R::Rbx);
-        self.asm().lea_disp32(R::Rdx, R::Rsp, RECTANGLE);
-        self.asm().load_ptr_disp32(R::R8, R::Rdi, 16);
-        self.asm().call_foreign(USER32, "FillRect");
-        self.constant(R::Rax, 1);
-        leave(self);
-        self.ret();
-
-        // lParam is a DRAWITEMSTRUCT: the state at 16, the control at 24, the
-        // device context at 32 and the rectangle from 40.
-        self.bind(draw);
-        enter(self);
-        self.asm().mov_reg_reg(R::Rsi, R::R9);
-        self.asm().load_ptr_disp32(R::Rbx, R::Rsi, 24);
-        record(self, R::Rbx, none);
-        let chosen = self.new_label();
-        // ODS_SELECTED, ODS_DISABLED, ODS_FOCUS
-        for (bit, at) in [(1, 32), (4, 40), (0x10, 48)] {
-            let next = self.new_label();
-            self.asm().load_u32_ptr_disp32(R::Rax, R::Rsi, 16);
-            self.asm().and_reg_imm32(R::Rax, bit);
-            self.asm().jcc_label(Condition::Equal, next);
-            self.asm().load_ptr_disp32(R::Rbx, R::Rdi, at);
-            self.asm().jmp_label(chosen);
-            self.bind(next);
-        }
-        self.asm().load_ptr_disp32(R::Rbx, R::Rdi, 24);
-        self.bind(chosen);
-        // BitBlt(to, left, top, width, height, from, 0, 0, SRCCOPY)
-        self.asm().load_ptr_disp32(R::Rcx, R::Rsi, 32);
-        self.asm().load_u32_ptr_disp32(R::Rdx, R::Rsi, 40);
-        self.asm().load_u32_ptr_disp32(R::R8, R::Rsi, 44);
-        self.asm().load_u32_ptr_disp32(R::R9, R::Rsi, 48);
-        self.asm().sub_reg_reg(R::R9, R::Rdx);
-        self.asm().load_u32_ptr_disp32(R::Rax, R::Rsi, 52);
-        self.asm().sub_reg_reg(R::Rax, R::R8);
-        self.asm().store_ptr_disp32(R::Rsp, 32, R::Rax);
-        self.asm().store_ptr_disp32(R::Rsp, 40, R::Rbx);
-        for (at, value) in [(48, 0), (56, 0), (64, 0x00cc_0020)] {
-            self.constant(R::Rax, value);
-            self.asm().store_ptr_disp32(R::Rsp, at, R::Rax);
-        }
-        self.asm().call_foreign(GDI32, "BitBlt");
-        self.constant(R::Rax, 1);
-        leave(self);
-        self.ret();
-
-        // No record: on to the rest with the arguments as they came.
-        self.bind(none);
-        leave(self);
-        for (at, register) in ARGUMENTS.into_iter().enumerate() {
-            self.asm()
-                .load_ptr_disp32(register, R::Rsp, 8 * (at as i32 + 1));
-        }
-        self.bind(others);
-    }
-
-    fn emit_queue_event(&mut self, queue: Address<Self>) {
-        let arguments = if WINDOWS {
-            [R::Rcx, R::Rdx, R::R8, R::R9]
-        } else {
-            [R::Rdi, R::Rsi, R::Rdx, R::Rcx]
-        };
-        let full = self.new_label();
-        self.asm().mov_data_addr(R::R10, queue);
-        self.asm().load_ptr_disp32(R::Rax, R::R10, 0);
-        self.constant(R::R11, u64::from(EVENT_CAPACITY));
-        self.compare(R::Rax, R::R11);
-        self.asm().jcc_label(Condition::AboveOrEqual, full);
-        self.asm().shl_reg_imm8(R::Rax, 5);
-        self.asm().add_reg_reg(R::Rax, R::R10);
-        for (at, &argument) in arguments.iter().enumerate() {
-            self.asm()
-                .store_ptr_disp32(R::Rax, 8 + 8 * at as i32, argument);
-        }
-        self.asm().load_ptr_disp32(R::Rax, R::R10, 0);
-        self.asm().inc_reg(R::Rax);
-        self.asm().store_ptr_disp32(R::R10, 0, R::Rax);
-        self.bind(full);
     }
 
     /// `[base + index + disp]` operand of a one-byte or `0f`-prefixed opcode.
@@ -1822,7 +1642,14 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         }
         // A variadic function reads here how many SSE registers it got.
         self.constant(R::Rax, u64::from(plan.floats));
-        self.asm().call_foreign(function.library, function.symbol);
+        match function.address {
+            Some(slot) => {
+                // No ABI passes anything in r11.
+                self.asm().load_ptr_disp32(R::R11, R::Rbp, slot as i32);
+                self.asm().call_reg(R::R11);
+            }
+            None => self.asm().call_foreign(function.library, function.symbol),
+        }
         self.mov(R::Rsp, SCRATCH);
         if let Some((StructResult::Registers(registers), buffer)) = &function.returns {
             for &(at, place) in registers {
@@ -1871,42 +1698,6 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         }
         self.library_frame(true);
         self.lea(R::Rsp, R::Rsp, Self::LIBRARY_FRAME);
-        self.ret();
-    }
-
-    fn emit_event_callback(&mut self, entry: Label, queue: Address<Self>, result: u64) {
-        self.bind(entry);
-        self.emit_queue_event(queue);
-        self.constant(R::Rax, result);
-        self.ret();
-    }
-
-    fn emit_message_callback(
-        &mut self,
-        entry: Label,
-        queue: Address<Self>,
-        fallback: Address<Self>,
-        messages: &[u32],
-    ) {
-        self.bind(entry);
-        if WINDOWS {
-            self.emit_window_colors();
-        }
-        let note = self.new_label();
-        // The message is the second argument.
-        let message = if WINDOWS { R::Rdx } else { R::Rsi };
-        for &number in messages {
-            self.asm().mov_reg_reg32(R::Rax, message);
-            self.constant(R::R10, u64::from(number));
-            self.compare(R::Rax, R::R10);
-            self.asm().jcc_label(Condition::Equal, note);
-        }
-        self.asm().mov_data_addr(R::Rax, fallback);
-        self.asm().load_ptr_disp32(R::Rax, R::Rax, 0);
-        self.asm().jmp_reg(R::Rax);
-        self.bind(note);
-        self.emit_queue_event(queue);
-        self.constant(R::Rax, 0);
         self.ret();
     }
 

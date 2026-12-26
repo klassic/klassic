@@ -5194,6 +5194,8 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
                 | "computing_loops_threads"
                 | "stack_overflow_threads"
                 | "net"
+                | "udp"
+                | "dns"
                 | "http"
                 | "tls"
                 | "log"

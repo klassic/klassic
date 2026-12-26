@@ -871,12 +871,15 @@ pub(super) fn reject_unknown_types<'a>(
                 "unknown type `{name}`; a type parameter is declared behind the name, `<{name}>`"
             )
         } else {
-            let names = found.declared.iter().map(String::as_str);
-            let names = names.chain(BUILTIN_TYPES.iter().copied());
-            let hint = crate::similar::hint(
-                name,
-                names.chain(["Int", "Long", "Byte", "Float", "Double"]),
-            );
+            let mut hint = crate::type_import_hint(name);
+            if hint.is_empty() {
+                let names = found.declared.iter().map(String::as_str);
+                let names = names.chain(BUILTIN_TYPES.iter().copied());
+                hint = crate::similar::hint(
+                    name,
+                    names.chain(["Int", "Long", "Byte", "Float", "Double"]),
+                );
+            }
             format!("unknown type `{name}`{hint}")
         };
         errors.push(type_error(*span, message));

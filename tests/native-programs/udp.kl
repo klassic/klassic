@@ -1,4 +1,3 @@
-import std.concurrent.{task}
 import std.net
 import std.result.{attempt}
 
@@ -45,10 +44,12 @@ println(attempt(() => socket.send("127.0.0.1", 0, "x")))
 println(attempt(() => socket.send("127.0.0.1", 9, "x".repeat(65508))))
 println(attempt(() => { udpSocket(socket.port).close() }).isErr())
 socket.allowBroadcast()
-val waiting = task(() => attempt(() => socket.receive()).isOk())
+val told: Array<Boolean> = Array#empty()
+thread(() => { told.push(attempt(() => socket.receive()).isOk()) })
 sleep(50)
 socket.close()
 socket.close()
-println(waiting.await())
+while(told.size() == 0) sleep(5)
+println(told[0])
 println(attempt(() => socket.send("127.0.0.1", 9, "x")))
 println(attempt(() => { val other = udpSocket(host = "0.0.0.0"); other.joinGroup("224.0.0.251"); other.close() }))

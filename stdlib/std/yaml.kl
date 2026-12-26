@@ -747,7 +747,6 @@ private def yamlBlockText(input: #YamlInput, parent: Int): String = {
     else yamlFail(input, "expected `+`, `-` or a digit from 1 to 9")
     yamlSkip(input, 1)
   }
-  val header = input.marks[1]
   yamlSpaces(input)
   if(yamlPeek(input, 0) == 35 && yamlIsBlank(yamlPeek(input, -1))) {
     while(yamlPeek(input, 0) != 10 && yamlPeek(input, 0) != -1) yamlSkip(input, 1)

@@ -34,6 +34,7 @@ const STD_TEMPLATE_SOURCE: &str = include_str!("../../../stdlib/std/template.kl"
 const STD_UNICODE_SOURCE: &str = include_str!("../../../stdlib/std/unicode.kl");
 const STD_UNICODE_DATA_SOURCE: &str = include_str!("../../../stdlib/std/unicode_data.kl");
 const STD_MYSQL_SOURCE: &str = include_str!("../../../stdlib/std/mysql.kl");
+const STD_ZSTD_SOURCE: &str = include_str!("../../../stdlib/std/zstd.kl");
 const STD_REDIS_SOURCE: &str = include_str!("../../../stdlib/std/redis.kl");
 const STD_MAIL_SOURCE: &str = include_str!("../../../stdlib/std/mail.kl");
 const STD_WORKERS_SOURCE: &str = include_str!("../../../stdlib/std/workers.kl");
@@ -60,7 +61,13 @@ macro_rules! gui_source {
     ($backend:literal) => {
         concat!(
             "module std.gui\n",
-            include_str!("../../../stdlib/std/gui/common.kl"),
+            include_str!("../../../stdlib/std/gui/core.kl"),
+            include_str!("../../../stdlib/std/gui/layout.kl"),
+            include_str!("../../../stdlib/std/gui/looks.kl"),
+            include_str!("../../../stdlib/std/gui/widgets.kl"),
+            include_str!("../../../stdlib/std/gui/data.kl"),
+            include_str!("../../../stdlib/std/gui/drawing.kl"),
+            include_str!("../../../stdlib/std/gui/dialogs.kl"),
             include_str!(concat!("../../../stdlib/std/gui/", $backend))
         )
     };
@@ -313,6 +320,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.redis",
         diagnostic_name: "<stdlib std.redis>",
         source: STD_REDIS_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.zstd",
+        diagnostic_name: "<stdlib std.zstd>",
+        source: STD_ZSTD_SOURCE,
     },
     EmbeddedModule {
         path: "std.mail",

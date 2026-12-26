@@ -1410,19 +1410,6 @@ impl Assembler {
         });
     }
 
-    /// `mov dst32, src32`, which clears the upper half. Low registers only.
-    pub(crate) fn mov_reg_reg32(&mut self, dst: Reg, src: Reg) {
-        assert!((dst as u8) < 8 && (src as u8) < 8);
-        self.byte(0x89);
-        self.modrm(src as u8, dst as u8);
-    }
-
-    /// `jmp reg`, for a low register.
-    pub(crate) fn jmp_reg(&mut self, reg: Reg) {
-        assert!((reg as u8) < 8);
-        self.bytes(&[0xff, 0xe0 | reg as u8]);
-    }
-
     pub(crate) fn inc_reg(&mut self, reg: Reg) {
         self.rex_w(Reg::Rax, reg);
         self.byte(0xff);

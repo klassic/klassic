@@ -1,0 +1,44 @@
+// What the program holds while C calls it back, and the collector moves it
+// meanwhile. Nothing else in these functions could run the collector.
+extern "@LIBRARY@" def addressOf(which: Int): Long = "address_of"
+extern "@LIBRARY@" def keep(f: Long): Unit
+extern "@LIBRARY@" def call_kept(x: Int): Int
+extern "@LIBRARY@" def with_text(text: String, f: (Int) => Int, more: String): Int
+extern "" def call(f: Long, x: Int): Int
+
+def waste(n: Int): Int = {
+  mutable kept = [0]
+  mutable i = 0
+  while(i < n) {
+    kept = [i i + 1 i + 2]
+    i = i + 1
+  }
+  head(kept)
+}
+
+def named(text: String): Int = {
+  call_kept(1)
+  text.length()
+}
+
+def addressed(address: Long, text: String): Int = {
+  call(address, 1)
+  text.length()
+}
+
+def given(text: String): Int = {
+  with_text("1", (x: Int) => waste(300) + x, "2")
+  text.length()
+}
+
+def inExpression(xs: List<Int>): Int = size(xs) + call_kept(1) + size(xs)
+
+keep(__lasting("i>i", (x: Int) => waste(300)))
+val address = addressOf(3)
+mutable total = 0
+mutable i = 0
+while(i < 300) {
+  total = total + named("text #{i}") + addressed(address, "more #{i}") + given("last #{i}") + inExpression([i 2 3])
+  i = i + 1
+}
+println(total)

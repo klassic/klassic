@@ -43,17 +43,15 @@ useful first.
 What programs in Go and Rust take from the standard library or from a package
 that nearly everyone uses, most useful first.
 
-1. **Compression**: Zstandard and Brotli.
-2. **Watching programs**: metrics and traces in the usual formats.
-3. **Web services**: HTTP/2. Until then, a proxy in front of a server speaks it.
+1. **Watching programs**: metrics and traces in the usual formats.
+2. **Web services**: HTTP/2. Until then, a proxy in front of a server speaks it.
 
 ## Reach
 
-- `std.gui`: date pickers, toolbars; dragging and keys on a canvas; editing
-  and sorting in tables; removing single nodes of a tree;
-  menus within menus and keys for menu items; dark themes; moving a window to a screen of another density on
-  Windows; a Windows program without a console window; a macOS application
-  bundle.
+- `std.gui`: dragging between widgets and from other programs; pictures in
+  tables, trees and lists; printing; notifications and an icon in the
+  notification area; rich text; right-to-left layouts; a Wayland build without
+  XWayland has not been tried.
 - The planned targets in
   [native-coverage.md](native-coverage.md#target-matrix).
 

@@ -1,5 +1,4 @@
 import std.bytes.{addAll, bytesOf, slice}
-import std.concurrent.{task}
 import std.dns
 import std.net
 import std.result.{attempt}
@@ -68,10 +67,10 @@ def reply(server: #UdpSocket, message: #Datagram): Unit = {
 
 val server = udpSocket()
 val connections = listen(server.port)
-task(() => {
+thread(() => {
   while(true) reply(server, server.receive())
 })
-task(() => {
+thread(() => {
   while(true) {
     val c = connections.accept()
     val question = c.readBytes(int(c.readBytes(2)[1]))

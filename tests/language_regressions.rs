@@ -2537,8 +2537,16 @@ fn errors_name_what_is_wrong_and_propose_what_was_meant() {
             ":1:24: unknown type `Missing`",
         ),
         (
+            "def f(x: Result<Int, String>): Int = 1",
+            ":1:10: unknown type `Result` -- `import std.result` brings one",
+        ),
+        (
             "val total = 1\ntotla",
             ":2:1: undefined variable `totla`; did you mean `total`?",
+        ),
+        (
+            "def f() = later\nval later = 1\nf()",
+            ":1:11: undefined variable `later` -- it is made further down; a function can use it if it is written below it",
         ),
         (
             "\"abc\".lenght()",

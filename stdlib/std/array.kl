@@ -1,6 +1,6 @@
 module std.array
 
-import std.sorting.{sortArray}
+import std.sorting.{sortArray, sortArrayBy}
 
 // More to do with mutable arrays. The prelude has the basics: `a[i]`,
 // `a[i] = v`, `push`, `pop`, `size`, `isEmpty` and `toList`.
@@ -34,6 +34,35 @@ def fill(a: Array<'a>, value: 'a): Unit = {
   }
 }
 
+private def insertInto(a: Array<'a>, place: Int, value: 'a): Unit = {
+  val size = Array#size(a)
+  if(place < 0 || place > size) {
+    __fail("array: there is no place #{place} to insert at in an array of #{size}")
+  }
+  a.push(value)
+  mutable i = size
+  while(i > place) {
+    a[i] = a[i - 1]
+    i -= 1
+  }
+  a[place] = value
+}
+
+private def removeFrom(a: Array<'a>, place: Int): 'a = {
+  val gone = a[place]
+  mutable i = place + 1
+  while(i < Array#size(a)) {
+    a[i - 1] = a[i]
+    i += 1
+  }
+  a.pop()
+  gone
+}
+
+private def clearArray(a: Array<'a>): Unit = while(Array#size(a) > 0) {
+  a.pop()
+}
+
 private def reverseArray(a: Array<'a>): Unit = {
   mutable i = 0
   mutable j = Array#size(a) - 1
@@ -53,13 +82,19 @@ extension <a>(this: Array<a>) {
   def copy() = copyArray(this)
   def swap(i: Int, j: Int) = swap(this, i, j)
   def fill(value: a) = fill(this, value)
+  // Put `value` before the element at `place`; the size is the place at the end.
+  def insertAt(place: Int, value: a) = insertInto(this, place, value)
+  // Take the element at `place` out, which is the result.
+  def removeAt(place: Int) = removeFrom(this, place)
+  def clear() = clearArray(this)
   // Turn the array around, in place.
   def reverse() = reverseArray(this)
   def map(f) = tabulate(Array#size(this), (i) => f(Array#get(this, i)))
   def foldLeft(init, f) = foldArray(this, init, f)
-  // Sort in place by `before(x, y)`, or by the value `key(x)`, ascending.
+  // Sort in place by `before(x, y)`, or by the value `key(x)`, ascending. The
+  // key of each element is computed once.
   def sortWith(before) = sortArray(this, before)
-  def sortBy(key) = sortArray(this, (x, y) => key(x) < key(y))
+  def sortBy(key) = sortArrayBy(this, tabulate(Array#size(this), (i) => key(Array#get(this, i))), (x, y) => x < y)
 }
 
 extension (this: Array<Int>) {
