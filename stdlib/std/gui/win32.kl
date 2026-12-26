@@ -177,7 +177,6 @@ extern "gdiplus.dll" def gdipDrawImage(graphics: Long, picture: Long, x: Float, 
 extern "ole32.dll" def coInitialize(reserved: Long, how: Int): Int = "CoInitializeEx"
 extern "ole32.dll" def coCreateInstance(kind: Long, outer: Long, context: Int, wanted: Long, object: Long): Int = "CoCreateInstance"
 extern "shlwapi.dll" def openStream(path: Long, how: Int, attributes: Int, make: Int, like: Long, out: Long): Int = "SHCreateStreamOnFileEx"
-extern "ole32.dll" def oleInitialize(reserved: Long): Int = "OleInitialize"
 extern "ole32.dll" def coTaskMemFree(block: Long): Unit = "CoTaskMemFree"
 
 // Functions that not every Windows has, or that have no name: found when the
@@ -3477,8 +3476,6 @@ private def guiMove(window: Long, seen: Boolean): Unit = if(seen) {
 
 private def guiMakeRich(id: Int): Unit = {
   if(guiRichLibrary == 0L) {
-    // No control ever takes pictures if the first one is made before this.
-    printlnError("ole #{oleInitialize(0L)}")
     guiRichLibrary = loadLibrary("Msftedit.dll")
   }
   // WS_VSCROLL | ES_MULTILINE | ES_NOOLEDRAGDROP | ES_AUTOVSCROLL | ES_NOHIDESEL
@@ -3906,27 +3903,29 @@ private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
 private def guiPutPictures(id: Int, first: Int, last: Int, look: TextStyle): Unit = {
   val window = guiHandle(id)
   val before = guiStackTop
-  // RICHEDIT_IMAGE_PARAMETERS: the size in hundredths of a millimeter, and
-  // TA_BASELINE
+  // RICHEDIT_IMAGE_PARAMETERS: the size in hundredths of a millimeter,
+  // TA_BASELINE, and a text for who cannot see the picture. Windows refuses
+  // pictures without one, though it may be empty.
   val what = guiRoom(32L)
   guiSetInt32(what, guiDots(look.width) * 2540 / guiLetterDpi)
   guiSetInt32(what + 4L, guiDots(look.height) * 2540 / guiLetterDpi)
   guiSetInt32(what + 12L, 24)
   val path = guiWide(look.picture)
+  val instead = guiWide("")
+  __pokeWord(what + 16L, instead)
   mutable at = first
   while(at < last) {
     // STGM_READ | STGM_SHARE_DENY_WRITE
-    val opened = openStream(path, 32, 0, 0, 0L, what + 24L)
-    printlnError("open #{opened} stream #{__peekWord(what + 24L)} words #{__peekWord(what)} #{__peekWord(what + 8L)} #{__peekWord(what + 16L)} at #{at}")
-    if(opened >= 0) {
+    if(openStream(path, 32, 0, 0, 0L, what + 24L) >= 0) {
       guiSetRange(window, at, at + 1)
       // EM_INSERTIMAGE
-      printlnError("insert #{sendMessage(window, 1338, 0L, what)}")
+      guiSend(window, 1338, 0L, what)
       guiRelease(__peekWord(what + 24L))
     }
     at += 1
   }
   guiFree(path)
+  guiFree(instead)
   guiStackTop = before
 }
 
