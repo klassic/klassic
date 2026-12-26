@@ -22,8 +22,8 @@ use crate::foreign_abi::{Convention, ForeignArg, Move, Place, StructResult};
 use crate::gc_codegen::production::{PHASE_OPEN, thread_offsets};
 use crate::gc_options::GcOptions;
 use crate::machine::{
-    Address, BranchKind, Collector, CollectorEntries, Cond, FileKind, ForeignFunction, Label,
-    Machine, NativeCall, NetCall, OpenFor, OsCall, OsError, Reg, ThreadRoutines,
+    Address, BranchKind, Collector, CollectorEntries, Cond, FRAME_LIMIT, FileKind, ForeignFunction,
+    Label, Machine, NativeCall, NetCall, OpenFor, OsCall, OsError, Reg, ThreadRoutines,
 };
 use crate::root_lifetimes::{Event, FlowLog};
 use crate::{
@@ -80,6 +80,8 @@ pub(crate) struct X64<const WINDOWS: bool> {
     foreign: bool,
     /// Register-keeping wrappers: (block, unblock, heap write).
     wrappers: Option<[Label; 3]>,
+    /// Routines that take a frame of so many bytes on Windows.
+    large_frames: Vec<(u32, Label)>,
 }
 
 impl<const WINDOWS: bool> X64<WINDOWS> {
@@ -105,6 +107,7 @@ impl<const WINDOWS: bool> Default for X64<WINDOWS> {
             rodata_labels: Vec::new(),
             foreign: false,
             wrappers: None,
+            large_frames: Vec::new(),
         }
     }
 }
@@ -130,6 +133,28 @@ fn r(reg: Reg) -> R {
 }
 
 impl<const WINDOWS: bool> X64<WINDOWS> {
+    /// The routine that moves the stack pointer down by `bytes`.
+    fn large_frame(&mut self, bytes: u32) -> Label {
+        if let Some((_, routine)) = self.large_frames.iter().find(|(size, _)| *size == bytes) {
+            return *routine;
+        }
+        let routine = self.new_label();
+        self.large_frames.push((bytes, routine));
+        routine
+    }
+
+    fn emit_large_frames(&mut self) {
+        for (bytes, routine) in std::mem::take(&mut self.large_frames) {
+            self.bind(routine);
+            self.asm().pop_reg(SCRATCH);
+            for step in std::iter::repeat_n(4096, bytes as usize / 4096) {
+                self.sub_sp_imm(step);
+            }
+            self.asm().push_reg(SCRATCH);
+            self.asm().ret();
+        }
+    }
+
     /// What `enter_from_library` saves, and what makes the stack pointer a
     /// multiple of 16 again after a return address.
     const LIBRARY_FRAME: i32 = if WINDOWS {
@@ -1146,6 +1171,15 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.asm().text.len() - 4
     }
     fn patch_sub_sp(&mut self, at: usize, imm: u32) {
+        if WINDOWS && imm >= 4096 {
+            // No step may skip a page, as in `sub_sp_imm`: a call takes the
+            // place of the instruction, whose first four bytes are at `at - 4`.
+            let routine = self.large_frame(imm);
+            self.asm().text[at - 4] = 0xe8;
+            self.asm().text[at + 1..at + 4].copy_from_slice(&[0x0f, 0x1f, 0x00]); // nop
+            self.asm().relocate_call(at - 3, routine);
+            return;
+        }
         let bytes = (-(imm as i32)).to_le_bytes();
         self.asm().text[at..at + 4].copy_from_slice(&bytes);
     }
@@ -1701,6 +1735,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         17 + register as u8
     }
     fn into_executable(mut self, mut debug: DebugInfo) -> Vec<u8> {
+        self.emit_large_frames();
         self.generator.emit_stack_overflow_abort_runtime();
         self.generator.emit_print_i64_runtime();
         self.generator.emit_windows_runtime();
@@ -1786,13 +1821,19 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     /// The leaf leaves the copy at the very top of the new stack. Frames grow
     /// upwards here, so move it down to make room for the body's own slots.
     fn begin_thread(&mut self, frame_bytes: u32) {
-        const FRAME_LIMIT: i32 = 4096;
         let copied = frame_bytes.next_multiple_of(16);
         let exit = self.generator.gc_gen.as_ref().expect("prepared").threads;
         let exit = exit.expect("thread leaves").exit;
         let body = self.new_label();
         self.lea(R::Rsi, R::Rbp, -(copied as i32));
-        self.lea(R::Rbp, R::Rsi, -FRAME_LIMIT);
+        let room = FRAME_LIMIT as i32;
+        if WINDOWS {
+            // The stack only grows from one page to the next.
+            for below in (4096..=room).step_by(4096) {
+                self.asm().store_ptr_disp32(R::Rsi, -below, R::Rsi);
+            }
+        }
+        self.lea(R::Rbp, R::Rsi, -room);
         self.mov(R::Rsp, R::Rbp);
         self.mov(R::Rdi, R::Rbp);
         self.constant(R::Rcx, u64::from(copied));

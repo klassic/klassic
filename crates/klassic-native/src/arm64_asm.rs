@@ -595,7 +595,7 @@ impl Assembler {
 
     /// `sub sp, sp, #imm12`
     pub(super) fn sub_sp_imm(&mut self, imm: u32) {
-        debug_assert!(imm < 4096);
+        assert!(imm < 4096);
         self.word(0xd100_03ff | (imm << 10));
     }
 
@@ -612,20 +612,30 @@ impl Assembler {
     }
 
     pub(super) fn patch_sub_sp(&mut self, at: usize, imm: u32) {
-        debug_assert!(imm < 4096);
-        let instruction: u32 = 0xd100_03ff | (imm << 10);
+        // From 4096 on it is a multiple of that, and the shifted form fits.
+        let instruction: u32 = if imm < 4096 {
+            0xd100_03ff | (imm << 10)
+        } else {
+            assert!(imm.is_multiple_of(4096) && imm / 4096 < 4096);
+            0xd140_03ff | ((imm / 4096) << 10)
+        };
         self.code[at..at + 4].copy_from_slice(&instruction.to_le_bytes());
     }
 
-    /// `add sp, sp, #imm12`
+    /// `add sp, sp, #imm`
     pub(super) fn add_sp_imm(&mut self, imm: u32) {
-        debug_assert!(imm < 4096);
-        self.word(0x9100_03ff | (imm << 10));
+        assert!(imm / 4096 < 4096);
+        if imm >= 4096 {
+            self.word(0x9140_03ff | ((imm / 4096) << 10));
+        }
+        if imm < 4096 || !imm.is_multiple_of(4096) {
+            self.word(0x9100_03ff | ((imm % 4096) << 10));
+        }
     }
 
     /// `add xd, sp, #imm12`
     pub(super) fn add_reg_sp_imm(&mut self, dst: Reg, imm: u32) {
-        debug_assert!(imm < 4096);
+        assert!(imm < 4096);
         self.word(0x9100_0000 | (imm << 10) | (31 << 5) | dst as u32);
     }
 
@@ -889,13 +899,13 @@ impl Assembler {
 
     /// `sub xd, xn, #imm12`
     pub(super) fn sub_reg_imm(&mut self, dst: Reg, src: Reg, imm: u32) {
-        debug_assert!(imm < 4096);
+        assert!(imm < 4096);
         self.word(0xd100_0000 | (imm << 10) | ((src as u32) << 5) | dst as u32);
     }
 
     /// `cmp xn, #imm12` (subs xzr, xn, #imm)
     pub(super) fn cmp_imm(&mut self, reg: Reg, imm: u32) {
-        debug_assert!(imm < 4096);
+        assert!(imm < 4096);
         self.word(0xf100_001f | (imm << 10) | ((reg as u32) << 5));
     }
 
@@ -921,7 +931,11 @@ impl Assembler {
 
     /// `ldr xt, [xn, #imm]` (unsigned, 8-byte scaled)
     pub(super) fn ldr_imm(&mut self, dst: Reg, base: Reg, imm: u32) {
-        debug_assert!(imm.is_multiple_of(8) && imm / 8 < 4096);
+        assert!(imm.is_multiple_of(8));
+        if imm / 8 >= 4096 {
+            self.add_reg_imm(dst, base, imm & !4095);
+            return self.ldr_imm(dst, dst, imm & 4095);
+        }
         self.word(0xf940_0000 | ((imm / 8) << 10) | ((base as u32) << 5) | dst as u32);
     }
 
@@ -938,7 +952,7 @@ impl Assembler {
 
     /// `str xt, [xn, #imm]` (unsigned, 8-byte scaled)
     pub(super) fn str_imm(&mut self, src: Reg, base: Reg, imm: u32) {
-        debug_assert!(imm.is_multiple_of(8) && imm / 8 < 4096);
+        assert!(imm.is_multiple_of(8) && imm / 8 < 4096);
         self.word(0xf900_0000 | ((imm / 8) << 10) | ((base as u32) << 5) | src as u32);
     }
 

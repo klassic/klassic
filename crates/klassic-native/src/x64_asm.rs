@@ -1370,6 +1370,15 @@ impl Assembler {
         });
     }
 
+    /// Have the call whose distance is at `pos` go to `label`.
+    pub(crate) fn relocate_call(&mut self, pos: usize, label: TextLabel) {
+        self.relocs.push(Reloc {
+            pos,
+            kind: RelocKind::Rel32,
+            target: RelocTarget::Text(label),
+        });
+    }
+
     /// `call qword ptr [rip+disp32]` (`FF 15 <disp32>`) through an
     /// import's IAT slot -- the idiomatic Win64 way to call a DLL
     /// import. The patch arithmetic is identical to a normal

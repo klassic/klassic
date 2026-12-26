@@ -22,6 +22,10 @@ use crate::gc_options::GcOptions;
 use crate::portable_asm::PortableAsm;
 use crate::root_lifetimes::FlowLog;
 
+/// The most a function's frame holds. All of it can be reached with one
+/// instruction, and it stays well within the room that `check_stack` leaves.
+pub(crate) const FRAME_LIMIT: u32 = 32 * 1024;
+
 pub(crate) const STDOUT_FD: u64 = 1;
 pub(crate) const STDERR_FD: u64 = 2;
 /// AArch64 general-purpose registers used by the subset. The numeric
@@ -615,7 +619,8 @@ pub(crate) trait Machine: Sized {
     fn add_sp_imm(&mut self, imm: u32);
     /// `dst = sp + imm`
     fn add_reg_sp_imm(&mut self, dst: Reg, imm: u32);
-    /// A `sub_sp_imm` whose size `patch_sub_sp` fills in.
+    /// A `sub_sp_imm` whose size `patch_sub_sp` fills in: one that
+    /// `frame_bytes` has answered.
     fn sub_sp_placeholder(&mut self) -> usize;
     fn patch_sub_sp(&mut self, at: usize, imm: u32);
     /// Point the frame register (`Reg::X29`) at the stack top.

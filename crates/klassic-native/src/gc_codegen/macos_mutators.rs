@@ -551,7 +551,7 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     call(a, t.hooks.enter_gate);
     call(a, claim);
     a.branch(not_started, BranchKind::CompareZero(Reg::X0));
-    mapped(a, o.stack, 4096, l.map, failed);
+    mapped(a, o.stack, u64::from(FRAME_LIMIT), l.map, failed);
 
     // The child uses this private mapping for its copied frame. Its
     // machine stack is still the one owned by pthreads.

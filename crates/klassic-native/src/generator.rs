@@ -596,6 +596,13 @@ fn nullable(elem: ListElem) -> ValueType {
     }
 }
 
+/// What a frame with `slots` bytes of slots takes. The stack pointer has to be
+/// a multiple of 16, and from 4096 on arm64 can only subtract multiples of that
+/// in one instruction.
+fn frame_bytes(slots: u32) -> u32 {
+    slots.next_multiple_of(if slots < 4096 { 16 } else { 4096 })
+}
+
 fn is_heap_pointer(ty: ValueType) -> bool {
     matches!(
         ty,
@@ -14497,8 +14504,8 @@ impl<M: Machine> Emitter<M> {
         self.drop_frame_roots(roots);
         // The body is compiled, so the frame's real size is known: fill in the
         // reservation and take it back down the same amount.
-        let frame_size = self.max_local_offset.div_ceil(16) * 16;
-        if frame_size >= 4096 {
+        let frame_size = frame_bytes(self.max_local_offset);
+        if frame_size >= FRAME_LIMIT {
             return Err(unsupported(body.span(), "this many local variables"));
         }
         self.asm.patch_sub_sp(frame_patch, frame_size);
@@ -15676,8 +15683,8 @@ fn emit_program_knowing<M: Machine + Default>(
         emitter.emit_inline_lambda_call(index, &[], span)?;
     }
     emitter.emit_gen_thread_join();
-    let frame_size = emitter.max_local_offset.div_ceil(16) * 16;
-    if frame_size >= 4096 {
+    let frame_size = frame_bytes(emitter.max_local_offset);
+    if frame_size >= FRAME_LIMIT {
         // The program begins with the prelude and its modules; what it says
         // itself comes last.
         let span = match expr {
@@ -15741,7 +15748,7 @@ fn emit_program_knowing<M: Machine + Default>(
             emitter.emit_pop_cells(cells_among(&emitter.cell_slots));
             emitter.asm.pop_frame_record();
             emitter.asm.ret();
-            if emitter.max_local_offset >= 4096 {
+            if emitter.max_local_offset >= FRAME_LIMIT {
                 return Err(unsupported(thread.span, "this many thread-frame locals"));
             }
             emitter.next_local_offset = saved_offset;
