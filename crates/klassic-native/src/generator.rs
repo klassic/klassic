@@ -5679,21 +5679,27 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// x0 = whether `cond` holds after a comparison. A branch on it right
-    /// behind (`branch_if_false`) takes the comparison's flags instead.
+    /// behind (`branch_if`) takes the comparison's flags instead.
     fn emit_condition(&mut self, cond: Cond) {
         let start = self.asm.code_end();
         self.asm.cset(Reg::X0, cond);
         self.condition = Some((start, self.asm.code_end(), cond));
     }
 
-    /// Go to `label` when the condition just evaluated into x0 is false. x0 is
+    /// Go to `label` when the condition just evaluated into x0 is `value`. x0 is
     /// lost.
-    fn branch_if_false(&mut self, label: Label) {
+    fn branch_if(&mut self, value: bool, label: Label) {
         if let Some((start, end, cond)) = self.condition.take()
             && self.asm.code_end() == end
             && self.asm.undo_to(start)
         {
-            self.asm.branch_unless(label, cond);
+            if value {
+                self.asm.branch(label, BranchKind::Conditional(cond));
+            } else {
+                self.asm.branch_unless(label, cond);
+            }
+        } else if value {
+            self.asm.branch(label, BranchKind::CompareNonZero(Reg::X0));
         } else {
             self.asm.branch(label, BranchKind::CompareZero(Reg::X0));
         }
@@ -5702,18 +5708,47 @@ impl<M: Machine> Emitter<M> {
     /// Evaluate the condition of an `if` or a loop, and go to `label` when it
     /// is false.
     fn emit_branch_unless(&mut self, condition: &Expr, label: Label) -> Result<(), Diagnostic> {
-        if let Expr::Binary {
-            lhs,
-            op: BinaryOp::LogicalAnd,
-            rhs,
-            ..
-        } = condition
-        {
-            self.emit_branch_unless(lhs, label)?;
-            if self.static_condition(lhs, &mut Vec::new(), 0) == Some(false) {
-                return Ok(());
+        self.emit_branch_on(condition, false, label)
+    }
+
+    /// Evaluate `condition`, and go to `label` when it is `value`. The parts of
+    /// `&&`, `||` and `!` branch themselves, without a value in between.
+    fn emit_branch_on(
+        &mut self,
+        condition: &Expr,
+        value: bool,
+        label: Label,
+    ) -> Result<(), Diagnostic> {
+        match condition {
+            Expr::Unary {
+                op: UnaryOp::Not,
+                expr,
+                ..
+            } => return self.emit_branch_on(expr, !value, label),
+            Expr::Binary {
+                lhs,
+                op: op @ (BinaryOp::LogicalAnd | BinaryOp::LogicalOr),
+                rhs,
+                ..
+            } => {
+                // What the left side alone decides the condition with.
+                let settling = *op == BinaryOp::LogicalOr;
+                if self.static_condition(lhs, &mut Vec::new(), 0) == Some(settling) {
+                    return self.emit_branch_on(lhs, value, label);
+                }
+                return self.with_deferred_cells(|emitter| {
+                    if settling == value {
+                        emitter.emit_branch_on(lhs, value, label)?;
+                        return emitter.emit_branch_on(rhs, value, label);
+                    }
+                    let settled = emitter.asm.new_label();
+                    emitter.emit_branch_on(lhs, settling, settled)?;
+                    emitter.emit_branch_on(rhs, value, label)?;
+                    emitter.asm.bind(settled);
+                    Ok(())
+                });
             }
-            return self.emit_branch_unless(rhs, label);
+            _ => {}
         }
         match self.present_expression(condition)? {
             ValueType::Bool => {}
@@ -5721,7 +5756,7 @@ impl<M: Machine> Emitter<M> {
             ValueType::Never => return Ok(()),
             _ => return Err(unsupported(condition.span(), "a non-Bool condition")),
         }
-        self.branch_if_false(label);
+        self.branch_if(value, label);
         Ok(())
     }
 
