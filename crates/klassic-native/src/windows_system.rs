@@ -324,6 +324,8 @@ impl X64Runtime {
         self.asm.store_ptr_disp32(Reg::Rsp, ERRORS, Reg::Rdx);
         self.asm.mov_u32_reg_reg(Reg::R10, Reg::R10);
         self.asm.store_ptr_disp32(Reg::Rsp, INPUT, Reg::R10);
+        self.asm.store_ptr_disp32(Reg::Rsp, DIRECTORY, Reg::R8);
+        self.asm.store_ptr_disp32(Reg::Rsp, ENVIRONMENT, Reg::R9);
         self.asm.mov_data_addr(Reg::Rcx, lock);
         self.asm.call_import(ImportSymbol::AcquireSRWLockExclusive);
 
@@ -354,9 +356,7 @@ impl X64Runtime {
             self.asm.bind_text_label(next);
         }
 
-        for offset in [CREATION_FLAGS, ENVIRONMENT, DIRECTORY] {
-            self.store_frame_imm(offset, 0);
-        }
+        self.store_frame_imm(CREATION_FLAGS, 0);
         self.store_frame_imm(INHERIT_HANDLES, 1);
         for (argument, structure) in [(STARTUP, STARTUP_INFO), (PROCESS, PROCESS_INFORMATION)] {
             self.asm.lea_disp32(Reg::Rax, Reg::Rsp, structure);

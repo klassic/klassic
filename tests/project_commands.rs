@@ -1392,10 +1392,7 @@ fn names_of_other_languages_are_answered() {
             "import std.list\n[1].zipWithIndex().map(((x, i)) => x)",
             "a record is no tuple",
         ),
-        (
-            "record P { x: Int }\nprintln(#P(1) * #P(2))",
-            "an extension method `times`",
-        ),
+        ("println(#P(1) * #P(2))", "an extension method `times`"),
     ];
     let texts = cases.map(|(program, _)| format!("{record}{program}\n"));
     let names: Vec<String> = (0..cases.len())

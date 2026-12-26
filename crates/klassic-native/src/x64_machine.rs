@@ -426,6 +426,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             OsCall::Control => (16, 3),
             OsCall::Duplicate => (33, 2),
             OsCall::Execute => (59, 3),
+            OsCall::ChangeDirectory => (80, 1),
             OsCall::WaitProcess => (61, 4),
             OsCall::Kill => (62, 2),
             OsCall::SignalAction => (13, 4),
@@ -497,6 +498,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             | OsCall::TimeOfDay
             | OsCall::Duplicate
             | OsCall::Execute
+            | OsCall::ChangeDirectory
             | OsCall::Kill
             | OsCall::SignalAction
             | OsCall::Socket
@@ -1295,7 +1297,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             "elsewhere a copy of the process becomes the program"
         );
         let routine = self.generator.windows_runtime().system.start_program;
-        self.with_system_arguments(4, |machine| machine.asm().call_label(routine));
+        self.with_system_arguments(6, |machine| machine.asm().call_label(routine));
         self.compare_os_result();
     }
     fn os_process_ended(&mut self) {

@@ -27,6 +27,7 @@ impl OsCall {
             OsCall::Access => 33,
             OsCall::WaitProcess => 7, // `wait4`
             OsCall::Execute => 59,
+            OsCall::ChangeDirectory => 12,
             OsCall::Duplicate => 90,
             OsCall::Poll => 230,
             OsCall::Limit => 194,

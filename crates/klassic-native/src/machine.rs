@@ -216,6 +216,8 @@ pub(crate) enum OsCall {
     Duplicate,
     /// (path, argument vector, environment)
     Execute,
+    /// (path)
+    ChangeDirectory,
     /// (poll records, their number, milliseconds) -> records with an event.
     /// Where there is a limit, a `struct timespec` of it stands before them.
     Poll,
@@ -698,8 +700,9 @@ pub(crate) trait Machine: Sized {
     /// names, with the writing ends of the pipes x1 and x2 as its output and
     /// error streams and the reading end of x3 as its input, and close them.
     /// 0 in the place of x2 or x3 leaves it the stream of this program, and x2
-    /// may be x1. The pipes have the form of `__openPipe`. x0 = the process,
-    /// or fails like a system call.
+    /// may be x1. The pipes have the form of `__openPipe`. It begins in the
+    /// directory x4 with the environment block x5; 0 stands for those of this
+    /// program. x0 = the process, or fails like a system call.
     fn os_start_program(&mut self) {
         unreachable!("a copy of the process becomes the program")
     }

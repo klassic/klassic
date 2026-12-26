@@ -373,7 +373,7 @@ When adding syntax or semantics:
   `std.xml`, `std.path`, `std.cli`, `std.dir`, `std.env`,
   `std.file`, `std.process`, `std.signal`, `std.test`, `std.property`, `std.benchmark`, `std.random`, `std.statistics`, `std.template`, `std.diff`, `std.unicode`, `std.terminal`
   (one source per operating system under `stdlib/std/terminal/`), `std.bytes`, `std.encoding`, `std.hash`,
-  `std.zone`, `std.date`, `std.format`, `std.decimal`, `std.bigint`, `std.log`, `std.metrics`, `std.trace`, `std.compress`, `std.zstd`, `std.archive`, `std.concurrent` (tasks, locks, channels), `std.workers`, `std.regex` (the builtin
+  `std.zone`, `std.date`, `std.format`, `std.decimal`, `std.bigint`, `std.log`, `std.metrics`, `std.trace`, `std.compress`, `std.zstd`, `std.archive`, `std.concurrent` (tasks, locks, channels), `std.workers`, `std.parallel` (one part per operating system under `stdlib/std/parallel/`), `std.regex` (the builtin
   `matches` uses it as well), `std.gui`
   (shared parts and one backend per operating system under `stdlib/std/gui/`), `std.net` (likewise,
   under `stdlib/std/net/`), `std.dns` (likewise), `std.http`, `std.websocket`, `std.web`, `std.url`, `std.tls` (likewise, under

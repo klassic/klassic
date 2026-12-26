@@ -4372,7 +4372,14 @@ impl TypeChecker {
             // one, and a word that is 1 once this one is asked to end.
             (
                 "__startChild",
-                vec![Type::String, Type::List(Box::new(Type::String)), Type::Bool],
+                vec![
+                    Type::String,
+                    Type::List(Box::new(Type::String)),
+                    Type::Bool,
+                    Type::String,
+                    Type::Bool,
+                    Type::List(Box::new(Type::String)),
+                ],
                 Type::List(Box::new(Type::Int64)),
             ),
             ("__childRead", vec![Type::Int64], Type::String),

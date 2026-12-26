@@ -186,6 +186,26 @@ const STD_DNS_SOURCE: &str = if cfg!(target_os = "windows") {
 } else {
     STD_DNS_UNIX_SOURCE
 };
+/// `std.parallel`, whose systems count their processors in different ways.
+macro_rules! parallel_source {
+    ($part:literal) => {
+        concat!(
+            include_str!("../../../stdlib/std/parallel/base.kl"),
+            include_str!(concat!("../../../stdlib/std/parallel/", $part)),
+            include_str!("../../../stdlib/std/parallel/common.kl")
+        )
+    };
+}
+pub const STD_PARALLEL_LINUX_SOURCE: &str = parallel_source!("linux.kl");
+pub const STD_PARALLEL_MACOS_SOURCE: &str = parallel_source!("macos.kl");
+pub const STD_PARALLEL_WINDOWS_SOURCE: &str = parallel_source!("windows.kl");
+const STD_PARALLEL_SOURCE: &str = if cfg!(target_os = "windows") {
+    STD_PARALLEL_WINDOWS_SOURCE
+} else if cfg!(target_os = "macos") {
+    STD_PARALLEL_MACOS_SOURCE
+} else {
+    STD_PARALLEL_LINUX_SOURCE
+};
 const STD_CRYPTO_SOURCE: &str = include_str!("../../../stdlib/std/crypto.kl");
 const STD_X509_SOURCE: &str = include_str!("../../../stdlib/std/x509.kl");
 const STD_HTTP_SOURCE: &str = include_str!("../../../stdlib/std/http.kl");
@@ -312,6 +332,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.dns",
         diagnostic_name: "<stdlib std.dns>",
         source: STD_DNS_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.parallel",
+        diagnostic_name: "<stdlib std.parallel>",
+        source: STD_PARALLEL_SOURCE,
     },
     EmbeddedModule {
         path: "std.mysql",

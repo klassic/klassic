@@ -61,6 +61,7 @@ fn number_of(call: OsCall) -> u64 {
         OsCall::TimeOfDay => 169,
         OsCall::Unmap => number::MUNMAP,
         OsCall::Execute => 221,
+        OsCall::ChangeDirectory => 49,
         OsCall::Kill => 129,
         OsCall::SignalAction => 134,
         OsCall::Map => number::MMAP,

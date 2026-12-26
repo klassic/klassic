@@ -98,6 +98,10 @@ application on macOS.
 - **Library:** `std.metrics` counts and measures for Prometheus, `std.trace` sends the
   steps of requests to Jaeger and others by OpenTelemetry's protocol; `measured` and
   `traced` of `std.web` do both for a server.
+- **Library:** `std.parallel` works on the elements of a list on all processors:
+  `xs.parallelMap(f)`.
+- `startProcess` of `std.process` takes the `directory` to begin in and variables for
+  the `environment`.
 - `Time#nanos()`, nanoseconds on a clock that only goes forward.
 - **Library:** `std.zstd` packs and unpacks Zstandard, which is smaller than gzip.
 - **Library:** `std.mysql`, a client for MySQL and MariaDB without a library to install.

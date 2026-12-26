@@ -34,11 +34,43 @@ private val childRunning: Long = -2L
 
 // Start `program`, looked up as by `Process#run`, and go on without waiting for
 // it. What it writes to its error stream appears where this program's own does,
-// or with `joinErrors` among its output. Fails if it cannot be started.
-def startProcess(program: String, arguments: List<String> = [], joinErrors: Boolean = false): ChildProcess = {
-  val started = __startChild(program, arguments, joinErrors)
+// or with `joinErrors` among its output. It begins in `directory` and finds the
+// variables of `environment` beside those of this program, or with
+// `inheritEnvironment = false` no others. Fails if it cannot be started.
+def startProcess(program: String, arguments: List<String> = [], joinErrors: Boolean = false, directory: String = "", environment: Map<String, String> = %[], inheritEnvironment: Boolean = true): ChildProcess = {
+  if(contains(directory, "\u0000") || directory != "" && !Dir#isDirectory(directory)) __fail("cannot start `#{program}`: there is no directory `#{directory}`")
+  val changed = !inheritEnvironment || !Map#isEmpty(environment)
+  val variables = if(changed) childEnvironment(environment, inheritEnvironment) else []
+  val started = __startChild(program, arguments, joinErrors, directory, changed, variables)
   val state: Array<Long> = Array#fromList([childUnknown, 1L, 1L, 0L])
   #ChildProcess(started[0], started[1], started[2], state, Array#empty(), Array#empty())
+}
+
+private def childVariable(line: String): String = {
+  // Windows keeps some whose names begin with `=`.
+  val at = String#byteIndexOf(String#byteSlice(line, 1, String#byteLength(line)), "=")
+  if(at < 0) line else String#byteSlice(line, 0, at + 1)
+}
+
+private def childEnvironment(given: Map<String, String>, inherits: Boolean): List<String> = {
+  val lines = if(inherits) Environment#vars() else []
+  mutable present: Set<String> = %()
+  foreach(line in lines) if(line != "") present = Set#add(present, childVariable(line))
+  // On Windows `PATH` means the variable that is there as `Path`.
+  mutable replaced: Set<String> = %()
+  val all: Array<String> = Array#empty()
+  foreach((name, value) in given) {
+    if(name == "" || contains(name, "=") || contains(name, "\u0000") || contains(value, "\u0000")) __fail("`#{name}` cannot be a variable of the environment")
+    if(!Set#contains(present, name) && Environment#exists(name)) replaced = Set#add(replaced, toLowerCase(name))
+    all.push(name + "=" + value)
+  }
+  foreach(line in lines) {
+    if(line != "") {
+      val name = childVariable(line)
+      if(!Map#containsKey(given, name) && !Set#contains(replaced, toLowerCase(name))) all.push(line)
+    }
+  }
+  all.toList()
 }
 
 // Read once more; false at the end.

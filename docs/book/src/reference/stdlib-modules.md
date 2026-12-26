@@ -669,6 +669,15 @@ println(bc.readLine())        // Some(1267650600228229401496703205376)
 println(bc.wait())            // 0
 ```
 
+It begins in `directory`, if one is given, and has the variables of `environment`
+beside those of this program, or no others with `inheritEnvironment = false`:
+
+```klassic,norun
+import std.process.{startProcess}
+
+println(startProcess("git", ["log", "-1"], directory = "/srv/shop", environment = %["TZ": "UTC"]).readAll())
+```
+
 | Method | |
 | --- | --- |
 | `write(text)`, `writeLine(text)` | Send text to its input. Fails if the program no longer reads. |

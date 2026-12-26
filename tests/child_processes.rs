@@ -36,6 +36,7 @@ fn talk(variant: &str, flags: &[&str]) {
     let parent = build("parent", variant, flags);
     let mut child = Command::new(&parent)
         .arg(&helper)
+        .env("KLASSIC_OUTER", "outer")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

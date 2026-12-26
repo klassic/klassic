@@ -144,6 +144,26 @@ The HTTP server of the library works like this.
 With `--gc=legacy`, whose threads run after the main program, waiting for one
 never ends.
 
+## A list on all processors
+
+`std.parallel` spreads the work on the elements of a list over the processors:
+
+```kl
+import std.parallel
+
+val words = ["one" "three" "seventeen"]
+println(words.parallelMap((word) => length(word)))   // [3, 5, 9]
+println(words.parallelFilter((word) => length(word) > 3))
+words.parallelForeach((word) => { sleep(length(word)) })
+```
+
+The results are in the order of the elements, and when elements fail, the error is
+that of one of them, as if the loop had met it. It is worth it where the
+work on all elements takes some milliseconds. A second argument,
+`words.parallelMap(f, 16)`, says how many threads to use: more than there are
+processors when the work is mostly waiting, such as for a server. `processors()` is
+how many can compute at once, fewer in a container that is limited.
+
 ## Sleep
 
 ```kl

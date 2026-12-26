@@ -1,0 +1,13 @@
+module std.parallel
+
+import std.concurrent
+import std.result.{attempt}
+
+// Work on the elements of a list on all processors at once:
+//
+//   import std.parallel
+//
+//   val sizes = files.parallelMap((file) => length(FileInput#all(file)))
+//
+// The order of the results is that of the elements. It is worth it where the function takes
+// longer than some millionths of a second; what it does must not depend on the order.

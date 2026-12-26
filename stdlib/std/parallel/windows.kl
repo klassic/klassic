@@ -1,0 +1,5 @@
+// ---------- Windows -------------------------------------------------------------------------
+
+extern "kernel32.dll" def parallelActive(group: Int): Int = "GetActiveProcessorCount"
+
+private def parallelProcessors(): Int = parallelActive(65535) // of all groups

@@ -1,0 +1,5 @@
+// ---------- macOS ---------------------------------------------------------------------------
+
+extern "/usr/lib/libSystem.B.dylib" def parallelSystem(name: Int): Long = "sysconf"
+
+private def parallelProcessors(): Int = int(parallelSystem(58)) // _SC_NPROCESSORS_ONLN
