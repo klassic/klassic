@@ -1,0 +1,35 @@
+// `return` in methods has to fit the type that is declared, and not the value
+// beside it.
+record Cache { entries: List<(String, Int)> }
+
+extension (this: #Cache) {
+  def find(key: String): Int? = {
+    foreach((k, v) in this.entries) { if(k == key) return v }
+    null
+  }
+  def first(): String? = {
+    if(this.entries.isEmpty()) return null
+    this.entries.head()._1
+  }
+}
+
+typeclass Lookup<a> where { look: (a, Int) => Int? }
+
+instance Lookup<String> where {
+  def look(text: String, at: Int): Int? = {
+    if(at < text.length()) return at
+    null
+  }
+}
+
+val cache = #Cache([("a", 1), ("b", 2)])
+println(cache.find("b"))
+println(cache.find("c"))
+println(cache.first())
+println(#Cache([]).first())
+println(look("abc", 1))
+println(look("abc", 3))
+println("12".isInteger())
+println("1.5".isInteger())
+println("1.5".isDouble())
+println("x".isDouble())

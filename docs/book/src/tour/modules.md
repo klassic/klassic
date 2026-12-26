@@ -121,8 +121,7 @@ println(clamp(99, 0, 10)) // 10
 println(range(0, 4))     // [0, 1, 2, 3]
 ```
 
-`Option` (`Some` / `None`) is declared in the prelude, so it needs
-no import; `std.option` adds its helpers and extension methods.
-`std.result` ships the `Result` enum (`Ok` / `Err`) plus its
-helpers; `std.json` and `std.time` are written in pure Klassic on top
+`Option` (`Some` / `None`) and `Result` (`Ok` / `Err`) are declared in
+the prelude, so they need no import; `std.option` and `std.result` add
+their helpers and extension methods. `std.json` and `std.time` are written in pure Klassic on top
 of them.
