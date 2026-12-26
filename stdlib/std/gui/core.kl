@@ -6,8 +6,8 @@
 // on the main thread, one at a time, from `run` or `step`. Using a widget of a
 // closed window is an error.
 //
-// The files core, layout, looks, widgets, data, drawing, dialogs and the one for the
-// target system, in this order, are one module. What a system has to provide
+// The files core, layout, looks, windows, fields, widgets, data, drawing, dialogs
+// and the one for the target system, in this order, are one module. What a system has to provide
 // is named `backend...`; everything else is the same on all of them.
 
 import std.concurrent.{task}
@@ -257,8 +257,13 @@ private mutable guiRaisedAt = 0
 private mutable guiMuted = 0
 
 private def guiRaise(id: Int, act: Int): Unit = if(guiMuted == 0 && guiInts[id][pAlive] == 1) {
-  guiRaisedIds.push(id)
-  guiRaisedActs.push(act)
+  // Two changes of a text at once, as when a text takes the place of another,
+  // are one for the program.
+  val last = guiRaisedIds.size() - 1
+  if(last < guiRaisedAt || act != aMain || !guiEdits(id) || guiRaisedIds[last] != id || guiRaisedActs[last] != aMain) {
+    guiRaisedIds.push(id)
+    guiRaisedActs.push(act)
+  }
 }
 
 // What the program does about errors in its handlers: nothing, or one function.

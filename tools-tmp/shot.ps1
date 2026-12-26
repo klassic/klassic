@@ -84,17 +84,3 @@ foreach ($run in $runs) {
   Get-Content "$name.log", "$name.err"
 }
 
-function Press($x,$y) { [Shot]::SetCursorPos($x,$y) | Out-Null; Start-Sleep -Milliseconds 100; [Shot]::mouse_event(2,0,0,0,0); [Shot]::mouse_event(4,0,0,0,0); Start-Sleep 1 }
-function Center { [Shot]::keybd_event(0x5B,0,0,0); [Shot]::keybd_event(0x4E,0,0,0); [Shot]::keybd_event(0x4E,0,2,0); [Shot]::keybd_event(0x5B,0,2,0); Start-Sleep -Seconds 3 }
-$r = New-Object Shot+R; $r.L = 960; $r.T = 0; $r.Rt = 1920; $r.B = 1080
-Center
-Press 1848 414
-Center
-$p = Start-Process ".\note2.exe" -PassThru -RedirectStandardOutput note2.log
-Start-Sleep -Seconds 2
-Take "banner" $r
-Start-Sleep -Seconds 8
-Center
-Take "center" $r
-Stop-Process $p
-Get-Content note2.log

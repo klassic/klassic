@@ -26,6 +26,8 @@ extern "/usr/lib/libobjc.A.dylib" def poolPop(pool: Long): Unit = "objc_autorele
 // lower left corner, but those of this library from the upper left one.
 record GuiSpot { x: Double; y: Double }
 record GuiExtent { width: Double; height: Double }
+// A part of a text, in units of 16 bits.
+record GuiSpan { at: Long; size: Long }
 record GuiFrame { x: Double; y: Double; width: Double; height: Double }
 
 // One symbol, a declaration for each signature it is called with. `send` and a
@@ -56,6 +58,9 @@ extern "/usr/lib/libobjc.A.dylib" def sendForText(object: Long, name: Long): Str
 extern "/usr/lib/libobjc.A.dylib" def sendForDouble(object: Long, name: Long): Double = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendForSpot(object: Long, name: Long): GuiSpot = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendPAForSpot(object: Long, name: Long, p: GuiSpot, view: Long): GuiSpot = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendForSpan(object: Long, name: Long): GuiSpan = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendS(object: Long, name: Long, s: GuiSpan): Long = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendAS(object: Long, name: Long, a: Long, s: GuiSpan): Long = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendForExtent(object: Long, name: Long): GuiExtent = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendAForExtent(object: Long, name: Long, a: Long): GuiExtent = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendRForExtent(object: Long, name: Long, r: GuiFrame): GuiExtent = "objc_msgSend"
@@ -1175,6 +1180,67 @@ private def backendFocused(id: Int): Boolean = guiFocusNow() == id
 
 private def backendSelectAll(id: Int): Unit = guiSet(guiHandle(id), if(guiKind(id) == guiTextFieldKind) "selectText:" else "selectAll:", 0L)
 
+// What edits the text of a field: a text area itself, and for a line the one
+// editor of its window, which comes with the keyboard. 0 while that is
+// elsewhere.
+private def guiEditorOf(id: Int): Long = if(guiKind(id) == guiTextAreaKind) guiHandle(id) else guiGet(guiHandle(id), "currentEditor")
+
+private def backendSelection(id: Int): (Int, Int) = {
+  val editor = guiEditorOf(id)
+  if(editor == 0L) (0, 0) else {
+    val span = sendForSpan(editor, selector("selectedRange"))
+    val text = guiGet(editor, "string")
+    val first = length(guiUtf8(sendA(text, selector("substringToIndex:"), span.at)))
+    (first, first + length(guiUtf8(sendS(text, selector("substringWithRange:"), span))))
+  }
+}
+
+private def guiUnitsOf(text: String): Long = guiGet(guiString(text), "length")
+
+private def backendSelect(id: Int, first: Int, last: Int): Unit = {
+  val pool = poolPush()
+  if(guiEditorOf(id) == 0L) {
+    guiSet(guiHandle(id), "selectText:", 0L)
+  }
+  val editor = guiEditorOf(id)
+  if(editor != 0L) {
+    val text = backendText(id)
+    val span = #GuiSpan(guiUnitsOf(substring(text, 0, first)), guiUnitsOf(substring(text, first, last)))
+    sendS(editor, selector("setSelectedRange:"), span)
+    sendS(editor, selector("scrollRangeToVisible:"), span)
+  }
+  poolPop(pool)
+}
+
+private def backendInsert(id: Int, words: String): Unit = {
+  val pool = poolPush()
+  if(guiEditorOf(id) == 0L) {
+    // The keyboard comes with all of the text marked; the words go to its end.
+    val end = length(backendText(id))
+    backendSelect(id, end, end)
+  }
+  val editor = guiEditorOf(id)
+  if(editor != 0L) {
+    // Each call is a change of its own to take back.
+    guiSay0(editor, "breakUndoCoalescing")
+    sendAS(editor, selector("insertText:replacementRange:"), guiString(words), sendForSpan(editor, selector("selectedRange")))
+    guiSay0(editor, "breakUndoCoalescing")
+  }
+  poolPop(pool)
+}
+
+// AppKit's own fields remember all changes.
+private def backendReplace(id: Int, at: Int, count: Int, words: String): Unit = ()
+
+private def backendUndo(id: Int, again: Boolean): Boolean = {
+  val editor = guiEditorOf(id)
+  val manager = if(editor == 0L) 0L else guiGet(editor, "undoManager")
+  if(manager == 0L || !guiIs(manager, if(again) "canRedo" else "canUndo")) false else {
+    guiSay0(manager, if(again) "redo" else "undo")
+    true
+  }
+}
+
 private def backendReadOnly(id: Int): Unit = guiSet(guiHandle(id), "setEditable:", guiOneLong(guiInts[id][pMany] == 0))
 
 // ---- lists and tables: AppKit asks for the cells that it shows
@@ -1900,8 +1966,11 @@ private def backendShow(id: Int): Unit = {
         val own = sendForFrame(window, selector("frame"))
         // A little above the middle
         sendP(window, selector("setFrameOrigin:"), #GuiSpot(double(guiNearest(over.x + (over.width - own.width) / 2.0)), double(guiNearest(over.y + (over.height - own.height) * 0.6))))
+        ()
+      } else if(guiHasPlace(id)) {
+        guiShowAgain(id)
       } else {
-        send(window, selector("center"))
+        guiSay0(window, "center")
       }
     }
     guiSet(guiApplication, "activateIgnoringOtherApps:", 1L)
@@ -1938,6 +2007,59 @@ private def guiBlockedBy(id: Int): Int = {
   }
   if(at > id) at else -1
 }
+
+// The place of window `id`, from the upper left corner of it to the lower left
+// one of the first screen, and how it fills the screen.
+private def backendWhere(id: Int): (Int, Int, Int) = {
+  val window = guiHandle(id)
+  val frame = sendForFrame(window, selector("frame"))
+  val hidden = !guiIs(window, "isVisible") || guiIs(window, "isMiniaturized") || (guiGet(window, "styleMask") & 16384L) != 0L
+  (guiNearest(frame.x), guiNearest(frame.y + frame.height), if(hidden) guiOtherPlace else if(guiIs(window, "isZoomed")) guiLargestPlace else guiNormalPlace)
+}
+
+// `backendShow` puts it there.
+private def backendPut(id: Int, x: Int, y: Int): Unit = {
+  guiInts[id][pLeft] = x
+  guiInts[id][pTop] = y
+}
+
+// Put a window back where it was, if a screen is there.
+private def guiShowAgain(id: Int): Unit = {
+  val window = guiHandle(id)
+  sendP(window, selector("setFrameTopLeftPoint:"), #GuiSpot(double(guiInts[id][pLeft]), double(guiInts[id][pTop])))
+  if(guiGet(window, "screen") == 0L) {
+    guiSay0(window, "center")
+  } else {
+    val screen = guiScreenOf(window)
+    val own = sendForFrame(window, selector("frame"))
+    val x = guiMost(guiFewest(guiNearest(own.x), guiNearest(screen.x + screen.width - own.width)), guiNearest(screen.x))
+    val y = guiFewest(guiMost(guiNearest(own.y), guiNearest(screen.y)), guiNearest(screen.y + screen.height - own.height))
+    sendP(window, selector("setFrameOrigin:"), #GuiSpot(double(x), double(y)))
+    ()
+  }
+}
+
+// Where programs keep what they remember about their user.
+private def backendSettings(): String = if(hasEnv("HOME")) getEnv("HOME") + "/Library/Application Support" else ""
+
+private def backendOpen(target: String, file: Boolean): Boolean = {
+  val pool = poolPush()
+  val url = sendA(objcClass("NSURL"), selector(if(file) "fileURLWithPath:" else "URLWithString:"), guiString(target))
+  val opened = url != 0L && (sendA(guiGet(objcClass("NSWorkspace"), "sharedWorkspace"), selector("openURL:"), url) & 255L) != 0L
+  poolPop(pool)
+  opened
+}
+
+private def backendBusy(id: Int): Unit = {
+  val busy = guiInts[id][pFlag] == 1
+  guiSet(guiHandle(id), "setIndeterminate:", guiOneLong(busy))
+  guiSet(guiHandle(id), if(busy) "startAnimation:" else "stopAnimation:", 0L)
+  if(!busy) {
+    backendSetValue(id)
+  }
+}
+// The bar moves by itself.
+private def backendBusyStep(id: Int): Unit = ()
 
 private def backendState(id: Int, state: String): Unit = {
   val window = guiHandle(id)

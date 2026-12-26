@@ -1,0 +1,144 @@
+// ---- fields: what is marked in them, and taking changes back
+
+// Systems whose fields remember one change or none leave that to the library. At
+// place `at` the text `gone` was replaced by `came`. Places and sizes are in the
+// units of the system. Changes of one turn belong together.
+record GuiChange { at: Int; gone: String; goneSize: Int; came: String; cameSize: Int; turn: Int }
+record GuiHistory { field: Int; done: Array<GuiChange>; undone: Array<GuiChange> }
+
+private val guiHistories: Array<GuiHistory> = Array#empty()
+private val guiMostChanges = 1000
+// Grows with everything the user does.
+private mutable guiMoment = 0
+// While the program inserts a text, and when it last did: that is a change of its
+// own, whatever is typed before and after it.
+private mutable guiInserting = false
+private mutable guiInserted = -1
+// While changes are taken back or made again.
+private mutable guiReplaying = false
+
+private def guiCheckEdits(field: Widget): Int = {
+  val id = guiCheck(field)
+  if(!guiEdits(id)) {
+    __fail("gui: this widget is not a text field or a text area")
+  }
+  id
+}
+
+// Mark the text of a field, so that typing replaces it.
+def selectAll(field: Widget): Unit = backendSelectAll(guiCheckEdits(field))
+
+// The marked characters of a field: the place of the first one, counted from 0,
+// and the place behind the last one. Both are where the cursor is if nothing is
+// marked.
+def selection(field: Widget): (Int, Int) = backendSelection(guiCheckEdits(field))
+
+// Mark the characters from place `from` up to `to`, or put the cursor at `from`,
+// and bring that into view. Places outside the text are its ends.
+def setSelection(field: Widget, from: Int, to: Int = -1): Unit = {
+  val id = guiCheckEdits(field)
+  val length = length(backendText(id))
+  val start = guiBetween(from, 0, length)
+  backendSelect(id, start, if(to < 0) start else guiBetween(to, start, length))
+}
+
+// Put `words` in the place of what is marked, or at the cursor, as if the user
+// had typed them: the handler for changes hears of it, and it can be undone.
+def insertText(field: Widget, words: String): Unit = {
+  val id = guiCheckEdits(field)
+  guiMoment += 1
+  guiInserting = true
+  backendInsert(id, words)
+  guiInserting = false
+  guiInserted = guiMoment
+}
+
+// Whether the text of a field or an area can only be read and copied.
+def setReadOnly(field: Widget, readOnly: Boolean = true): Unit = {
+  val id = guiCheckEdits(field)
+  guiInts[id][pMany] = guiOne(readOnly)
+  backendReadOnly(id)
+}
+
+// Take back the last change the user made to a field, or make it again. The
+// answer is whether there was one.
+def undo(field: Widget): Boolean = backendUndo(guiCheckEdits(field), false)
+def redo(field: Widget): Boolean = backendUndo(guiCheckEdits(field), true)
+
+private def guiHistoryOf(id: Int): GuiHistory = {
+  mutable at = 0
+  while(at < guiHistories.size() && guiHistories[at].field != id) {
+    at += 1
+  }
+  if(at == guiHistories.size()) {
+    guiHistories.push(#GuiHistory(id, Array#empty(), Array#empty()))
+  }
+  guiHistories[at]
+}
+
+private def guiForgetHistory(id: Int): Unit = {
+  mutable at = guiHistories.size() - 1
+  while(at >= 0) {
+    if(guiHistories[at].field == id) {
+      guiHistories[at] = guiHistories[guiHistories.size() - 1]
+      guiHistories.pop()
+    }
+    at -= 1
+  }
+}
+
+private def guiNoteChange(id: Int, at: Int, gone: String, goneSize: Int, came: String, cameSize: Int): Unit = if(guiMuted > 0) {
+  // The program has set another text.
+  guiForgetHistory(id)
+} else if(!guiReplaying && goneSize + cameSize > 0) {
+  val history = guiHistoryOf(id)
+  while(history.undone.size() > 0) {
+    history.undone.pop()
+  }
+  val done = history.done
+  val joined = if(done.size() == 0 || guiInserting || done[done.size() - 1].turn == guiInserted) false else {
+    // Letters typed or deleted one after the other are one change, up to the
+    // beginning of the next word.
+    val last = done[done.size() - 1]
+    if(goneSize == 0 && cameSize == 1 && last.cameSize > 0 && at == last.at + last.cameSize && last.came != "\n" && last.came != "\r\n" && came != "\n" && (came == " " || !endsWith(last.came, " "))) {
+      done[done.size() - 1] = #GuiChange(last.at, last.gone, last.goneSize, last.came + came, last.cameSize + 1, last.turn)
+      true
+    } else if(cameSize == 0 && goneSize == 1 && last.cameSize == 0 && at + 1 == last.at) {
+      done[done.size() - 1] = #GuiChange(at, gone + last.gone, last.goneSize + 1, "", 0, last.turn)
+      true
+    } else if(cameSize == 0 && goneSize == 1 && last.cameSize == 0 && at == last.at) {
+      done[done.size() - 1] = #GuiChange(at, last.gone + gone, last.goneSize + 1, "", 0, last.turn)
+      true
+    } else false
+  }
+  if(!joined) {
+    if(done.size() == guiMostChanges) {
+      // The oldest one goes.
+      mutable at = 1
+      while(at < done.size()) {
+        done[at - 1] = done[at]
+        at += 1
+      }
+      done.pop()
+    }
+    done.push(#GuiChange(at, gone, goneSize, came, cameSize, guiMoment))
+  }
+}
+
+// Undo, or with `again` redo, by `backendReplace`.
+private def guiReplay(id: Int, again: Boolean): Boolean = {
+  val history = guiHistoryOf(id)
+  val from = if(again) history.undone else history.done
+  val onto = if(again) history.done else history.undone
+  if(from.size() == 0 || guiInts[id][pMany] == 1 || guiInts[id][pEnabled] == 0) false else {
+    val turn = from[from.size() - 1].turn
+    guiReplaying = true
+    while(from.size() > 0 && from[from.size() - 1].turn == turn) {
+      val change = from.pop()
+      if(again) backendReplace(id, change.at, change.goneSize, change.came) else backendReplace(id, change.at, change.cameSize, change.gone)
+      onto.push(change)
+    }
+    guiReplaying = false
+    true
+  }
+}

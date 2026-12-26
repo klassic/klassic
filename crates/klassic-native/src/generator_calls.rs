@@ -65,7 +65,7 @@ impl GlobalUses {
         };
         let mut globals = HashSet::default();
         let mut uses: HashMap<String, HashSet<String>> = HashMap::default();
-        let mut add = |name: &str, params: &[String], body: &Expr| {
+        let mut add = |name: &str, params: &[String], body: &Expr, function: bool| {
             let mut mentioned = mentioned_names(body);
             for param in params {
                 mentioned.remove(param);
@@ -75,8 +75,16 @@ impl GlobalUses {
                 .strip_prefix("__ext_")
                 .and_then(|rest| rest.split_once('_'))
                 .map(|(_, method)| method);
-            for key in [Some(name), method].into_iter().flatten() {
-                uses.entry(key.to_owned())
+            // The field of a record may have the name of a variable, which has
+            // nothing to do with it: only functions are called with a dot.
+            let dotted = [Some(name), method]
+                .into_iter()
+                .flatten()
+                .filter(|_| function)
+                .map(|name| format!(".{name}"));
+            let plain = [Some(name), method].into_iter().flatten();
+            for key in plain.map(str::to_owned).chain(dotted) {
+                uses.entry(key)
                     .or_default()
                     .extend(mentioned.iter().cloned());
             }
@@ -89,11 +97,11 @@ impl GlobalUses {
                     // What any other value mentions was read when it was made.
                     let mut rest = vec![value.as_ref()];
                     if matches!(value.as_ref(), Expr::Identifier { .. }) {
-                        add(name, &[], value);
+                        add(name, &[], value, false);
                     }
                     while let Some(part) = rest.pop() {
                         if matches!(part, Expr::Lambda { .. }) {
-                            add(name, &[], part);
+                            add(name, &[], part, false);
                         } else {
                             rest.extend(crate::expr_walk::children(part));
                         }
@@ -101,7 +109,7 @@ impl GlobalUses {
                 }
                 Expr::DefDecl {
                     name, params, body, ..
-                } => add(name, params, body),
+                } => add(name, params, body, true),
                 Expr::InstanceDeclaration { methods, .. }
                 | Expr::ExtensionDeclaration { methods, .. } => {
                     for method in methods {
@@ -109,7 +117,7 @@ impl GlobalUses {
                             name, params, body, ..
                         } = method
                         {
-                            add(name, params, body);
+                            add(name, params, body, true);
                         }
                     }
                 }
@@ -130,7 +138,7 @@ impl GlobalUses {
 
     /// What calling the function a mention stands for reads.
     fn used_through(&self, mention: &str) -> Option<&HashSet<String>> {
-        self.uses.get(mention.strip_prefix('.').unwrap_or(mention))
+        self.uses.get(mention)
     }
 
     /// Follow the calls until nothing new turns up, then keep only globals.

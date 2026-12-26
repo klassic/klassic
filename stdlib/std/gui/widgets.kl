@@ -405,6 +405,26 @@ def setValue(widget: Widget, value: Int): Unit = {
 
 def value(widget: Widget): Int = guiInts[guiCounts(widget)][pValue]
 
+// Let a progress bar show that something goes on, for work of which nobody knows
+// how much is left, or let it show its value again.
+def setBusy(bar: Widget, busy: Boolean = true): Unit = {
+  val id = guiCheckKind(bar, guiProgressKind, "a progress bar")
+  if(guiInts[id][pFlag] != guiOne(busy)) {
+    guiInts[id][pFlag] = guiOne(busy)
+    backendBusy(id)
+  }
+}
+
+// For systems whose bars do not move by themselves: `backendBusyStep` moves one
+// on. `pLength` has its timer.
+private def guiMoveBar(id: Int): Unit = if(guiInts[id][pFlag] == 1) {
+  val timer = every(#Widget(guiOwner(id)), 30, () => if(guiAlive(id) && guiInts[id][pFlag] == 1) backendBusyStep(id) else stop(#Widget(guiInts[id][pLength])))
+  guiInts[id][pLength] = timer.id
+} else {
+  stop(#Widget(guiInts[id][pLength]))
+  backendSetValue(id)
+}
+
 def setEnabled(widget: Widget, enabled: Boolean): Unit = {
   val id = guiCheck(widget)
   if(guiKind(id) < guiLabelKind) {
@@ -443,25 +463,6 @@ def focus(widget: Widget): Unit = {
   if(guiHandle(id) != 0L) {
     backendFocus(id)
   }
-}
-
-// Mark the text of a field, so that typing replaces it.
-def selectAll(field: Widget): Unit = {
-  val id = guiCheck(field)
-  if(!guiEdits(id)) {
-    __fail("gui: this widget is not a text field or a text area")
-  }
-  backendSelectAll(id)
-}
-
-// Whether the text of a field or an area can only be read and copied.
-def setReadOnly(field: Widget, readOnly: Boolean = true): Unit = {
-  val id = guiCheck(field)
-  if(!guiEdits(id)) {
-    __fail("gui: this widget is not a text field or a text area")
-  }
-  guiInts[id][pMany] = guiOne(readOnly)
-  backendReadOnly(id)
 }
 
 // ---- handlers
@@ -656,7 +657,8 @@ def contextMenu(widget: Widget): Widget = {
   #Widget(id)
 }
 
-// The context menu of widget `id`, or of what holds it; or -1.
+// The context menu of widget `id`, or of what holds it; or -1. A field has one of
+// the system, to copy and paste, which only a menu of its own replaces.
 private def guiContextOf(id: Int): Int = {
   mutable found = -1
   mutable at = id
@@ -669,7 +671,7 @@ private def guiContextOf(id: Int): Int = {
       }
       kid += 1
     }
-    at = guiInts[at][pParent]
+    at = if(guiEdits(at) || guiKind(at) == guiNumberKind) -1 else guiInts[at][pParent]
   }
   found
 }
@@ -839,6 +841,7 @@ private def guiForget(id: Int): Unit = {
     at += 1
   }
   backendForget(id)
+  guiForgetHistory(id)
   guiInts[id][pAlive] = 0
   at = 0
   while(at < guiActCount) {
@@ -883,6 +886,8 @@ def close(window: Widget): Unit = {
       }
       other -= 1
     }
+    guiNotePlaces(true)
+    guiKeepPlace(id)
     backendClosing(id)
     guiForget(id)
     guiMuted -= 1
@@ -915,10 +920,18 @@ private def guiFirstSize(id: Int): Unit = {
 private def guiShowWindow(id: Int): Unit = if(guiInts[id][pFlag] == 0) {
   guiInts[id][pFlag] = 1
   guiPaint()
+  val placed = guiHasPlace(id)
+  if(placed) {
+    val known = guiPlaced[guiPlaceOf(id)].known
+    backendPut(id, known[0], known[1])
+  }
   guiFirstSize(id)
   guiLayoutWindow(id)
   guiTakeOut(guiStale, id)
   backendShow(id)
+  if(placed && guiPlaced[guiPlaceOf(id)].known[4] == 1) {
+    backendState(id, "maximized")
+  }
 } else backendShow(id)
 
 def show(window: Widget): Unit = guiShowWindow(guiCheckKind(window, guiWindowKind, "a window"))
@@ -959,6 +972,9 @@ def step(wait: Boolean): Unit = {
   guiDeliver()
   guiPaint()
   guiSettle()
+  if(guiPlaced.size() > 0) {
+    guiNotePlaces(false)
+  }
 }
 
 // Make `run` return once the handler that calls this is done.
@@ -990,6 +1006,7 @@ def run(): Unit = {
   while(!guiQuitting && openWindows() > 0) {
     step(true)
   }
+  guiKeepPlaces()
 }
 
 extension (this: Widget) {

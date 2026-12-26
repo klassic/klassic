@@ -91,6 +91,12 @@ extern "libgtk-3.so.0" def gtkEntrySetVisibility(entry: Long, seen: Int): Unit =
 extern "libgtk-3.so.0" def gtkEntrySetPlaceholderText(entry: Long, text: String): Unit = "gtk_entry_set_placeholder_text"
 extern "libgtk-3.so.0" def gtkEntrySetWidthChars(entry: Long, count: Int): Unit = "gtk_entry_set_width_chars"
 extern "libgtk-3.so.0" def gtkEditableSelectRegion(entry: Long, from: Int, to: Int): Unit = "gtk_editable_select_region"
+extern "libgtk-3.so.0" def gtkEditableGetSelectionBounds(entry: Long, from: Long, to: Long): Int = "gtk_editable_get_selection_bounds"
+extern "libgtk-3.so.0" def gtkEditableGetPosition(entry: Long): Int = "gtk_editable_get_position"
+extern "libgtk-3.so.0" def gtkEditableSetPosition(entry: Long, place: Int): Unit = "gtk_editable_set_position"
+extern "libgtk-3.so.0" def gtkEditableGetChars(entry: Long, from: Int, to: Int): Long = "gtk_editable_get_chars"
+extern "libgtk-3.so.0" def gtkEditableDeleteText(entry: Long, from: Int, to: Int): Unit = "gtk_editable_delete_text"
+extern "libgtk-3.so.0" def gtkEditableInsertText(entry: Long, text: Long, length: Int, place: Long): Unit = "gtk_editable_insert_text"
 extern "libgtk-3.so.0" def gtkEditableSetEditable(entry: Long, editable: Int): Unit = "gtk_editable_set_editable"
 extern "libgtk-3.so.0" def gtkScaleNewWithRange(orientation: Int, low: Double, high: Double, step: Double): Long = "gtk_scale_new_with_range"
 extern "libgtk-3.so.0" def gtkScaleSetDrawValue(scale: Long, draw: Int): Unit = "gtk_scale_set_draw_value"
@@ -116,6 +122,25 @@ extern "libgtk-3.so.0" def gtkTextViewSetEditable(view: Long, editable: Int): Un
 extern "libgtk-3.so.0" def gtkTextBufferSetText(buffer: Long, text: Long, length: Int): Unit = "gtk_text_buffer_set_text"
 extern "libgtk-3.so.0" def gtkTextBufferGetBounds(buffer: Long, from: Long, to: Long): Unit = "gtk_text_buffer_get_bounds"
 extern "libgtk-3.so.0" def gtkTextBufferGetText(buffer: Long, from: Long, to: Long, hidden: Int): Long = "gtk_text_buffer_get_text"
+extern "libgtk-3.so.0" def gtkTextBufferGetSelectionBounds(buffer: Long, from: Long, to: Long): Int = "gtk_text_buffer_get_selection_bounds"
+extern "libgtk-3.so.0" def gtkTextBufferGetIterAtOffset(buffer: Long, place: Long, offset: Int): Unit = "gtk_text_buffer_get_iter_at_offset"
+extern "libgtk-3.so.0" def gtkTextIterGetOffset(place: Long): Int = "gtk_text_iter_get_offset"
+extern "libgtk-3.so.0" def gtkTextBufferDelete(buffer: Long, from: Long, to: Long): Unit = "gtk_text_buffer_delete"
+extern "libgtk-3.so.0" def gtkTextBufferInsert(buffer: Long, place: Long, text: Long, length: Int): Unit = "gtk_text_buffer_insert"
+extern "libgtk-3.so.0" def gtkTextBufferPlaceCursor(buffer: Long, place: Long): Unit = "gtk_text_buffer_place_cursor"
+extern "libgtk-3.so.0" def gtkTextBufferGetInsert(buffer: Long): Long = "gtk_text_buffer_get_insert"
+extern "libgtk-3.so.0" def gtkTextViewScrollMarkOnscreen(view: Long, mark: Long): Unit = "gtk_text_view_scroll_mark_onscreen"
+extern "libgtk-3.so.0" def gtkProgressBarPulse(bar: Long): Unit = "gtk_progress_bar_pulse"
+extern "libgtk-3.so.0" def gtkProgressBarSetPulseStep(bar: Long, step: Double): Unit = "gtk_progress_bar_set_pulse_step"
+extern "libgtk-3.so.0" def gtkShowUri(window: Long, address: String, time: Int, error: Long): Int = "gtk_show_uri_on_window"
+extern "libglib-2.0.so.0" def gFilenameToUri(path: String, host: Long, error: Long): Long = "g_filename_to_uri"
+extern "libglib-2.0.so.0" def gErrorFree(error: Long): Unit = "g_error_free"
+extern "libglib-2.0.so.0" def gStrndup(text: Long, bytes: Long): Long = "g_strndup"
+extern "libglib-2.0.so.0" def gUtf8Strlen(text: Long, bytes: Long): Long = "g_utf8_strlen"
+extern "libgtk-3.so.0" def gtkWindowGetPosition(window: Long, x: Long, y: Long): Unit = "gtk_window_get_position"
+extern "libgdk-3.so.0" def gdkWindowGetState(window: Long): Int = "gdk_window_get_state"
+extern "libgdk-3.so.0" def gdkDisplayGetMonitorAtPoint(display: Long, x: Int, y: Int): Long = "gdk_display_get_monitor_at_point"
+extern "libgdk-3.so.0" def gdkMonitorGetWorkarea(monitor: Long, area: Long): Unit = "gdk_monitor_get_workarea"
 extern "libgtk-3.so.0" def gtkTextBufferSelectRange(buffer: Long, from: Long, to: Long): Unit = "gtk_text_buffer_select_range"
 extern "libgtk-3.so.0" def gtkComboBoxTextNew(): Long = "gtk_combo_box_text_new"
 extern "libgtk-3.so.0" def gtkComboBoxTextAppendText(box: Long, text: String): Unit = "gtk_combo_box_text_append_text"
@@ -195,6 +220,7 @@ extern "libgtk-3.so.0" def gtkCheckMenuItemGetActive(item: Long): Int = "gtk_che
 extern "libgtk-3.so.0" def gtkSeparatorMenuItemNew(): Long = "gtk_separator_menu_item_new"
 extern "libgtk-3.so.0" def gtkMenuItemSetSubmenu(item: Long, menu: Long): Unit = "gtk_menu_item_set_submenu"
 extern "libgtk-3.so.0" def gtkMenuShellAppend(menu: Long, item: Long): Unit = "gtk_menu_shell_append"
+extern "libgtk-3.so.0" def gtkMenuShellPrepend(menu: Long, item: Long): Unit = "gtk_menu_shell_prepend"
 extern "libgtk-3.so.0" def gtkMenuPopupAtPointer(menu: Long, event: Long): Unit = "gtk_menu_popup_at_pointer"
 extern "libgtk-3.so.0" def gtkFileChooserNativeNew(title: String, parent: Long, action: Int, accept: Long, cancel: Long): Long = "gtk_file_chooser_native_new"
 extern "libgtk-3.so.0" def gtkNativeDialogRun(dialog: Long): Int = "gtk_native_dialog_run"
@@ -322,6 +348,13 @@ private val sEntered = 17
 private val sIcon = 18
 private val sMenuPress = 19
 private val sSurface = 20
+// Text that comes into a field and text that goes.
+private val sPut = 21
+private val sTaken = 22
+// The menu of a field opens, and what this library adds to it.
+private val sFieldMenu = 23
+private val sUndo = 24
+private val sRedo = 25
 private val sColumn = 50
 
 // Call `use` with the address and the size of a copy of `text`, which can be
@@ -649,6 +682,12 @@ private def backendMake(id: Int): Unit = {
     gtkEntrySetVisibility(entry, 1 - numbers[pFlag])
     guiInsert(id, entry, entry)
     guiConnect(entry, "changed", id, sMain)
+    if(numbers[pFlag] == 0) {
+      // What was typed for a password is kept nowhere else.
+      guiConnect(entry, "populate-popup", id, sFieldMenu)
+      guiConnect(entry, "insert-text", id, sPut)
+      guiConnect(entry, "delete-text", id, sTaken)
+    }
   } else if(kind == guiCheckboxKind || kind == guiSwitchKind || kind == guiRadioKind) {
     val box = if(kind == guiRadioKind) {
       val first = guiKids[numbers[pParent]][0]
@@ -679,6 +718,9 @@ private def backendMake(id: Int): Unit = {
     guiWithBytes(text, (bytes, size) => gtkTextBufferSetText(gtkTextViewGetBuffer(view), bytes, size))
     guiInsert(id, guiFramed(view), view)
     guiConnect(gtkTextViewGetBuffer(view), "changed", id, sMain)
+    guiConnect(view, "populate-popup", id, sFieldMenu)
+    guiConnect(gtkTextViewGetBuffer(view), "insert-text", id, sPut)
+    guiConnect(gtkTextViewGetBuffer(view), "delete-range", id, sTaken)
   } else if(kind == guiProgressKind) {
     val bar = gtkProgressBarNew()
     guiInsert(id, bar, bar)
@@ -970,6 +1012,112 @@ private def backendSelectAll(id: Int): Unit = if(guiKind(id) == guiTextFieldKind
   gtkTextBufferGetBounds(buffer, from, from + 128L)
   gtkTextBufferSelectRange(buffer, from, from + 128L)
   gFree(from)
+}
+
+// Call `use` with room for two GtkTextIter, which the program only hands back.
+private def guiWithPlaces(use: (Long, Long) => Unit): Unit = {
+  val from = gMalloc0(256L)
+  use(from, from + 128L)
+  gFree(from)
+}
+
+private def backendSelection(id: Int): (Int, Int) = {
+  val handle = guiHandle(id)
+  mutable first = 0
+  mutable last = 0
+  if(guiKind(id) == guiTextFieldKind) {
+    __pokeWord(guiScratch, 0L)
+    if(gtkEditableGetSelectionBounds(handle, guiScratch, guiScratch + 4L) != 0) {
+      first = guiInt32(guiScratch)
+      last = guiInt32(guiScratch + 4L)
+    } else {
+      first = gtkEditableGetPosition(handle)
+      last = first
+    }
+  } else {
+    guiWithPlaces((from, to) => {
+      gtkTextBufferGetSelectionBounds(gtkTextViewGetBuffer(handle), from, to)
+      first = gtkTextIterGetOffset(from)
+      last = gtkTextIterGetOffset(to)
+    })
+  }
+  (first, last)
+}
+
+private def guiShowCursor(id: Int): Unit = if(guiKind(id) == guiTextAreaKind) {
+  gtkTextViewScrollMarkOnscreen(guiHandle(id), gtkTextBufferGetInsert(gtkTextViewGetBuffer(guiHandle(id))))
+}
+
+private def backendSelect(id: Int, first: Int, last: Int): Unit = {
+  val handle = guiHandle(id)
+  if(guiKind(id) == guiTextFieldKind) gtkEditableSelectRegion(handle, first, last) else {
+    val buffer = gtkTextViewGetBuffer(handle)
+    guiWithPlaces((from, to) => {
+      gtkTextBufferGetIterAtOffset(buffer, from, first)
+      gtkTextBufferGetIterAtOffset(buffer, to, last)
+      // The cursor is at the end of what is marked.
+      gtkTextBufferSelectRange(buffer, to, from)
+    })
+    guiShowCursor(id)
+  }
+}
+
+private def backendInsert(id: Int, words: String): Unit = {
+  val (first, last) = backendSelection(id)
+  backendReplace(id, first, last - first, words)
+}
+
+// Put `words` in the place of `count` characters from `at` on.
+private def backendReplace(id: Int, at: Int, count: Int, words: String): Unit = {
+  val handle = guiHandle(id)
+  if(guiKind(id) == guiTextFieldKind) {
+    if(count > 0) {
+      gtkEditableDeleteText(handle, at, at + count)
+    }
+    if(words != "") {
+      guiWithBytes(words, (bytes, size) => {
+        __pokeWord(guiScratch + 128L, long(at))
+        gtkEditableInsertText(handle, bytes, size, guiScratch + 128L)
+      })
+    }
+    gtkEditableSetPosition(handle, at + length(words))
+  } else {
+    val buffer = gtkTextViewGetBuffer(handle)
+    guiWithPlaces((from, to) => {
+      gtkTextBufferGetIterAtOffset(buffer, from, at)
+      if(count > 0) {
+        gtkTextBufferGetIterAtOffset(buffer, to, at + count)
+        gtkTextBufferDelete(buffer, from, to)
+      }
+      if(words != "") {
+        guiWithBytes(words, (bytes, size) => gtkTextBufferInsert(buffer, from, bytes, size))
+      }
+      gtkTextBufferPlaceCursor(buffer, from)
+    })
+    guiShowCursor(id)
+  }
+}
+
+private def backendUndo(id: Int, again: Boolean): Boolean = guiReplay(id, again)
+
+// Text comes into a field or goes: what GTK tells before it happens.
+private def guiHearText(id: Int, what: Int, a: Long, b: Long, c: Long): Unit = {
+  val field = guiKind(id) == guiTextFieldKind
+  if(what == sPut) {
+    val at = if(field) guiInt32(c) else gtkTextIterGetOffset(a)
+    val text = if(field) a else b
+    val bytes = long(guiSigned(if(field) b else c))
+    val copy = if(bytes < 0L) gStrndup(text, 9223372036854775807L) else gStrndup(text, bytes)
+    val words = __stringAt(copy)
+    gFree(copy)
+    guiNoteChange(id, at, "", 0, words, length(words))
+  } else {
+    val from = if(field) guiSigned(a) else gtkTextIterGetOffset(a)
+    val held = if(field) gtkEditableGetChars(guiHandle(id), from, guiSigned(b)) else gtkTextBufferGetText(gtkTextViewGetBuffer(guiHandle(id)), a, b, 1)
+    val words = __stringAt(held)
+    gFree(held)
+    guiNoteChange(id, from, words, length(words), "", 0)
+  }
 }
 
 private def backendReadOnly(id: Int): Unit = if(guiKind(id) == guiTextFieldKind) gtkEditableSetEditable(guiHandle(id), 1 - guiInts[id][pMany])
@@ -1597,11 +1745,54 @@ private def backendState(id: Int, state: String): Unit = {
   }
 }
 
+// The place of window `id`, and how it fills the screen.
+private def backendWhere(id: Int): (Int, Int, Int) = {
+  gtkWindowGetPosition(guiHandle(id), guiScratch, guiScratch + 4L)
+  // GDK_WINDOW_STATE_WITHDRAWN, _ICONIFIED, _MAXIMIZED, _FULLSCREEN
+  val state = gdkWindowGetState(gtkWidgetGetWindow(guiHandle(id)))
+  (guiInt32(guiScratch), guiInt32(guiScratch + 4L), if((state & 19) != 0) guiOtherPlace else if((state & 4) != 0) guiLargestPlace else guiNormalPlace)
+}
+
+// Have window `id` appear at a place, or as near to it as there is a screen.
+private def backendPut(id: Int, x: Int, y: Int): Unit = {
+  gdkMonitorGetWorkarea(gdkDisplayGetMonitorAtPoint(gdkDisplayGetDefault(), x, y), guiScratch)
+  val left = guiInt32(guiScratch)
+  val top = guiInt32(guiScratch + 4L)
+  val right = left + guiInt32(guiScratch + 8L)
+  val bottom = top + guiInt32(guiScratch + 12L)
+  gtkWindowMove(guiHandle(id), guiBetween(x, left, guiMost(right - guiInts[id][pLow], left)), guiBetween(y, top, guiMost(bottom - guiInts[id][pHigh], top)))
+}
+
+// Where programs keep what they remember about their user.
+private def backendSettings(): String = {
+  val own = if(hasEnv("XDG_CONFIG_HOME")) getEnv("XDG_CONFIG_HOME") else ""
+  if(startsWith(own, "/")) own else if(hasEnv("HOME")) getEnv("HOME") + "/.config" else ""
+}
+
+private def backendOpen(target: String, file: Boolean): Boolean = {
+  __pokeWord(guiScratch, 0L)
+  val held = if(file) gFilenameToUri(if(startsWith(target, "/")) target else "#{Dir#current()}/#{target}", 0L, 0L) else 0L
+  val opened = gtkShowUri(0L, if(held == 0L) target else __stringAt(held), 0, guiScratch) != 0
+  gFree(held)
+  if(__peekWord(guiScratch) != 0L) {
+    gErrorFree(__peekWord(guiScratch))
+  }
+  opened
+}
+
+private def backendBusy(id: Int): Unit = {
+  gtkProgressBarSetPulseStep(guiHandle(id), 0.02)
+  guiMoveBar(id)
+}
+private def backendBusyStep(id: Int): Unit = gtkProgressBarPulse(guiHandle(id))
+
 private def backendStep(wait: Boolean): Unit = {
   if(wait) {
+    guiMoment += 1
     gtkMainIterationDo(1)
   }
   while(gtkEventsPending() != 0) {
+    guiMoment += 1
     gtkMainIterationDo(0)
     // A window that is being resized shows its widgets in their new places.
     if(guiStale.size() > 0) {
@@ -1642,7 +1833,12 @@ private def guiKeyPressed(id: Int, event: Long): Int = {
   val key = guiKeyName(value)
   val focused = guiWidgetOf(gtkWindowGetFocus(guiHandle(id)))
   val kind = if(focused < 0) -1 else guiKind(focused)
+  val redoes = mods == guiControlKey + guiShiftKey && key == "Z" || mods == guiControlKey && key == "Y"
   if(guiKeyed(id, mods, key)) 1
+  else if((redoes || mods == guiControlKey && key == "Z") && focused >= 0 && guiEdits(focused)) {
+    guiReplay(focused, redoes)
+    1
+  }
   else if(kind == guiCanvasKind && guiHasKeys(focused) && key != "Tab") {
     guiTyped(focused, key, if(mods >= guiControlKey) "" else guiLetter(gdkKeyvalToUnicode(value)), mods)
     1
@@ -1708,10 +1904,32 @@ private def guiDeepest(id: Int, x: Int, y: Int): Int = {
   found
 }
 
+// Put an item at the top of the menu that GTK has made for field `id`.
+private def guiAddToMenu(id: Int, menu: Long, item: Long, what: Int, on: Boolean): Unit = {
+  if(what >= 0) {
+    guiConnect(item, "activate", id, what)
+    gtkWidgetSetSensitive(item, guiOne(on && guiInts[id][pMany] == 0))
+  }
+  gtkMenuShellPrepend(menu, item)
+  gtkWidgetShow(item)
+}
+
 private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!guiAlive(id)) 0 else {
   val kind = guiKind(id)
   if(what == sMain) {
     guiChanged(id, kind, b)
+    0
+  } else if(what == sFieldMenu) {
+    val history = guiHistoryOf(id)
+    guiAddToMenu(id, a, gtkSeparatorMenuItemNew(), -1, true)
+    guiAddToMenu(id, a, gtkMenuItemNewWithLabel(guiSay("Redo", "やり直す")), sRedo, history.undone.size() > 0)
+    guiAddToMenu(id, a, gtkMenuItemNewWithLabel(guiSay("Undo", "元に戻す")), sUndo, history.done.size() > 0)
+    0
+  } else if(what == sUndo || what == sRedo) {
+    guiReplay(id, what == sRedo)
+    0
+  } else if(what == sPut || what == sTaken) {
+    guiHearText(id, what, a, b, c)
     0
   } else if(what == sSize) {
     // A GtkAllocation: x, y, width and height

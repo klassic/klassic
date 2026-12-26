@@ -10,6 +10,7 @@ extern "kernel32.dll" def getProcByNumber(library: Long, number: Long): Long = "
 extern "kernel32.dll" def getProcessHeap(): Long = "GetProcessHeap"
 extern "kernel32.dll" def heapAlloc(heap: Long, flags: Int, bytes: Long): Long = "HeapAlloc"
 extern "kernel32.dll" def heapFree(heap: Long, flags: Int, block: Long): Int = "HeapFree"
+extern "kernel32.dll" def wideLength(text: Long): Int = "lstrlenW"
 extern "kernel32.dll" def multiByteToWideChar(codePage: Int, flags: Int, text: Long, length: Int, wide: Long, space: Int): Int = "MultiByteToWideChar"
 extern "kernel32.dll" def wideCharToMultiByte(codePage: Int, flags: Int, wide: Long, length: Int, text: Long, space: Int, fallback: Long, used: Long): Int = "WideCharToMultiByte"
 extern "kernel32.dll" def getUserDefaultUILanguage(): UInt16 = "GetUserDefaultUILanguage"
@@ -19,6 +20,8 @@ extern "kernel32.dll" def globalUnlock(block: Long): Int = "GlobalUnlock"
 extern "advapi32.dll" def regGetValue(root: Long, path: Long, name: Long, flags: Int, kind: Long, data: Long, size: Long): Int = "RegGetValueW"
 extern "comctl32.dll" def initCommonControls(settings: Long): Int = "InitCommonControlsEx"
 extern "shell32.dll" def shellNotifyIcon(what: Int, settings: Long): Int = "Shell_NotifyIconW"
+extern "shell32.dll" def shellExecute(window: Long, what: Long, target: Long, arguments: Long, folder: Long, show: Int): Long = "ShellExecuteW"
+extern "ntdll.dll" def compareMemory(one: Long, other: Long, bytes: Long): Long = "RtlCompareMemory"
 extern "shell32.dll" def dragAcceptFiles(window: Long, accept: Int): Unit = "DragAcceptFiles"
 extern "shell32.dll" def dragQueryFile(drop: Long, place: Int, name: Long, size: Int): Int = "DragQueryFileW"
 extern "shell32.dll" def dragFinish(drop: Long): Unit = "DragFinish"
@@ -198,6 +201,10 @@ private val pCellLine = pOwn + 16
 private val pCellColumn = pOwn + 17
 // The icon of a notification is there for the window.
 private val pNotice = pOwn + 18
+// How many units of text `hKept` has.
+private val pKept = pOwn + 19
+// How far a bar without a value has moved.
+private val pPhase = pOwn + 20
 
 // What the procedure of a control was before this library took it over, and
 // the same for the part of it that is a window of its own.
@@ -210,6 +217,8 @@ private val hLast = hOwn + 2
 private val hTips = hOwn + 3
 private val hEditor = hOwn + 4
 private val hLines = hOwn + 5
+// The text of a field before the change that Windows tells about next.
+private val hKept = hOwn + 6
 
 private mutable guiHeap = 0L
 private mutable guiProgram = 0L
@@ -825,6 +834,9 @@ private def backendMake(id: Int): Unit = {
     guiMakeTree(id)
   }
   if(guiHandle(id) != 0L) {
+    if(guiRemembers(id)) {
+      guiKeepText(id)
+    }
     backendStyle(id)
     if(guiTexts[id][tTip] != "") {
       backendTooltip(id)
@@ -1532,9 +1544,13 @@ private def guiPaintSlider(id: Int, dc: Long, graphics: Long, width: Int, height
 private def guiPaintProgress(id: Int, dc: Long, graphics: Long, width: Int, height: Int): Unit = {
   guiFill(dc, 0, 0, width, height, guiBehind(id))
   guiBoxed(graphics, 0, 0, width, height, 3, guiToneOf(toneTrack), -1)
-  val done = width * guiInts[id][pValue] / 100
+  // A part that moves through, or the part that is done.
+  val moving = guiInts[id][pFlag] == 1
+  val part = width * 3 / 10
+  val left = if(moving) (width + part) * guiInts[id][pPhase] / 100 - part else 0
+  val done = if(moving) guiFewest(left + part, width) - guiMost(left, 0) else width * guiInts[id][pValue] / 100
   if(done > 0) {
-    guiBoxed(graphics, 0, 0, guiMost(done, guiFewest(height, width)), height, 3, guiShade(guiInts[id][pColor], guiToneOf(toneAccent)), -1)
+    guiBoxed(graphics, guiMost(left, 0), 0, guiMost(done, guiFewest(height, width)), height, 3, guiShade(guiInts[id][pColor], guiToneOf(toneAccent)), -1)
   }
 }
 
@@ -2524,6 +2540,11 @@ private def backendSetText(id: Int): Unit = {
     guiInvalidate(guiSurface(id))
   } else {
     guiSetWindowText(guiHandle(id), guiWindowsText(id))
+    if(guiRemembers(id)) {
+      // A text area does not tell about this change.
+      guiKeepText(id)
+      guiForgetHistory(id)
+    }
     if(kind == guiTextAreaKind) {
       guiAreaBar(id)
     }
@@ -2608,6 +2629,131 @@ private def backendFocused(id: Int): Boolean = getFocus() == guiHandle(id)
 
 // EM_SETSEL, EM_SETREADONLY
 private def backendSelectAll(id: Int): Unit = guiSend(guiHandle(id), 177, 0L, -1L)
+
+// Texts of Windows are counted in units of 16 bits, and a line ends with two
+// characters. `guiPlaceBefore` is how many characters lie before a unit, and
+// `guiUnitsBefore` the other way round.
+private def guiPlaceBefore(id: Int, unit: Int): Int = {
+  val window = guiHandle(id)
+  val space = getWindowTextLength(window) + 1
+  val wide = guiAllocate(long(space) * 2L)
+  getWindowText(window, wide, space)
+  val before = length(replaceAll(guiNarrowPart(wide, 0, guiFewest(unit, space - 1)), "\r\n", "\n"))
+  guiFree(wide)
+  before
+}
+
+private def guiUnitsBefore(text: String, place: Int): Int = {
+  val wide = guiWide(replaceAll(substring(text, 0, place), "\n", "\r\n"))
+  val units = wideLength(wide)
+  guiFree(wide)
+  units
+}
+
+private def backendSelection(id: Int): (Int, Int) = {
+  val before = guiStackTop
+  val from = guiRoom(8L)
+  val to = guiRoom(8L)
+  // EM_GETSEL
+  guiSend(guiHandle(id), 176, from, to)
+  val first = guiInt32(from)
+  val last = guiInt32(to)
+  guiStackTop = before
+  val place = guiPlaceBefore(id, first)
+  (place, if(first == last) place else guiPlaceBefore(id, last))
+}
+
+private def backendSelect(id: Int, first: Int, last: Int): Unit = {
+  val text = backendText(id)
+  val from = guiUnitsBefore(text, first)
+  guiSend(guiHandle(id), 177, long(from), long(if(first == last) from else guiUnitsBefore(text, last)))
+  // EM_SCROLLCARET
+  guiSend(guiHandle(id), 183, 0L, 0L)
+}
+
+private def backendInsert(id: Int, words: String): Unit = {
+  val wide = guiWide(if(guiKind(id) == guiTextAreaKind) replaceAll(replaceAll(words, "\r\n", "\n"), "\n", "\r\n") else words)
+  // EM_REPLACESEL
+  guiSend(guiHandle(id), 194, 1L, wide)
+  guiFree(wide)
+}
+
+// Put `words` in the place of `count` units from `at` on.
+private def backendReplace(id: Int, at: Int, count: Int, words: String): Unit = {
+  val wide = guiWide(words)
+  guiSend(guiHandle(id), 177, long(at), long(at + count))
+  guiSend(guiHandle(id), 194, 1L, wide)
+  guiSend(guiHandle(id), 183, 0L, 0L)
+  guiFree(wide)
+}
+
+private def backendUndo(id: Int, again: Boolean): Boolean = guiReplay(id, again)
+
+// Whether changes of widget `id` can be taken back. What was typed for a
+// password is kept nowhere else.
+private def guiRemembers(id: Int): Boolean = guiKind(id) == guiTextAreaKind || guiKind(id) == guiTextFieldKind && guiInts[id][pFlag] == 0
+
+private def guiKeepText(id: Int): Unit = {
+  val window = guiHandle(id)
+  val size = getWindowTextLength(window)
+  val wide = guiAllocate(long(size) * 2L + 2L)
+  if(guiLongs[id][hKept] != 0L) {
+    guiFree(guiLongs[id][hKept])
+  }
+  guiLongs[id][hKept] = wide
+  guiInts[id][pKept] = getWindowText(window, wide, size + 1)
+}
+
+private def guiUnitAt(wide: Long, at: Int): Int = __peekByte(wide + long(at) * 2L) + __peekByte(wide + long(at) * 2L + 1L) * 256
+
+private def guiNarrowPart(wide: Long, from: Int, count: Int): String = {
+  val end = wide + long(from + count) * 2L
+  val low = __peekByte(end)
+  val high = __peekByte(end + 1L)
+  __pokeByte(end, 0)
+  __pokeByte(end + 1L, 0)
+  val text = guiNarrow(wide + long(from) * 2L)
+  __pokeByte(end, low)
+  __pokeByte(end + 1L, high)
+  text
+}
+
+// Windows tells that a text is another one, but not what has changed. That is
+// between the part both begin with and the part both end with.
+private def guiHearText(id: Int): Unit = {
+  val old = guiLongs[id][hKept]
+  val oldSize = guiInts[id][pKept]
+  guiLongs[id][hKept] = 0L
+  guiKeepText(id)
+  if(guiMuted > 0) guiForgetHistory(id) else if(!guiReplaying) {
+    val now = guiLongs[id][hKept]
+    val size = guiInts[id][pKept]
+    val shorter = guiFewest(oldSize, size)
+    mutable head = int(compareMemory(old, now, long(shorter) * 2L) / 2L)
+    if(head > 0 && guiUnitAt(old, head - 1) / 1024 == 54) {
+      // Not between the halves of a character
+      head -= 1
+    }
+    val rest = shorter - head
+    mutable end = 0
+    if(compareMemory(old + long(oldSize - rest) * 2L, now + long(size - rest) * 2L, long(rest) * 2L) == long(rest) * 2L) {
+      end = rest
+    } else {
+      while(end < rest && guiUnitAt(old, oldSize - end - 1) == guiUnitAt(now, size - end - 1)) {
+        end += 1
+      }
+    }
+    if(end > 0 && guiUnitAt(old, oldSize - end) / 1024 == 55) {
+      end -= 1
+    }
+    guiMoment += 1
+    guiNoteChange(id, head, guiNarrowPart(old, head, oldSize - head - end), oldSize - head - end, guiNarrowPart(now, head, size - head - end), size - head - end)
+  }
+  if(old != 0L) {
+    guiFree(old)
+  }
+}
+
 private def backendReadOnly(id: Int): Unit = guiSend(guiHandle(id), 207, long(guiInts[id][pMany]), 0L)
 
 // ---- menus. A command is a widget's number, as far as it fits.
@@ -2803,6 +2949,10 @@ private def backendForget(id: Int): Unit = {
     deleteMenu(handle, guiCommand(id), 0)
     ()
   } else if(handle != 0L) {
+    if(guiLongs[id][hKept] != 0L) {
+      guiFree(guiLongs[id][hKept])
+      guiLongs[id][hKept] = 0L
+    }
     if(kind == guiTableKind) {
       guiCloseEditor(id, false)
     }
@@ -2912,6 +3062,47 @@ private def guiShowOver(id: Int, owner: Long): Unit = {
 private def backendModal(id: Int, owner: Int, on: Boolean): Unit = {
   enableWindow(guiHandle(owner), guiOne(!on))
   ()
+}
+
+// The place of window `id`, and how it fills the screen.
+private def backendWhere(id: Int): (Int, Int, Int) = {
+  val window = guiHandle(id)
+  val before = guiStackTop
+  val rectangle = guiRoom(16L)
+  getWindowRect(window, rectangle)
+  val x = guiInt32(rectangle)
+  val y = guiInt32(rectangle + 4L)
+  guiStackTop = before
+  val style = getWindowLong(window, -16)
+  // WS_VISIBLE, WS_MINIMIZE, WS_MAXIMIZE
+  (x, y, if((style & 268435456L) == 0L || (style & 536870912L) != 0L || guiInts[id][pState] == 1) guiOtherPlace else if((style & 16777216L) != 0L) guiLargestPlace else guiNormalPlace)
+}
+
+// Have window `id` appear at a place. `backendResize` brings it onto a screen.
+private def backendPut(id: Int, x: Int, y: Int): Unit = {
+  // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+  setWindowPos(guiHandle(id), 0L, x, y, 0, 0, 1 + 4 + 16)
+  ()
+}
+
+// Where programs keep what they remember about their user.
+private def backendSettings(): String = if(hasEnv("APPDATA")) replaceAll(getEnv("APPDATA"), "\\", "/") else ""
+
+private def backendOpen(target: String, file: Boolean): Boolean = {
+  val words = guiWide(if(file) replaceAll(target, "/", "\\") else target)
+  // SW_SHOWNORMAL; up to 32 is an error.
+  val answer = shellExecute(0L, 0L, words, 0L, 0L, 1)
+  guiFree(words)
+  answer > 32L
+}
+
+private def backendBusy(id: Int): Unit = {
+  guiInts[id][pPhase] = 0
+  guiMoveBar(id)
+}
+private def backendBusyStep(id: Int): Unit = {
+  guiInts[id][pPhase] = (guiInts[id][pPhase] + 2) % 100
+  guiInvalidate(guiHandle(id))
 }
 
 private def backendState(id: Int, state: String): Unit = {
@@ -3348,6 +3539,9 @@ private def guiControlSays(id: Int, what: Int): Unit = if(id >= 0) {
   val kind = guiKind(id)
   if(guiEdits(id) && what == 768) {
     // EN_CHANGE
+    if(guiRemembers(id)) {
+      guiHearText(id)
+    }
     if(kind == guiTextAreaKind) {
       guiAreaBar(id)
     }
@@ -3999,6 +4193,13 @@ private def guiFieldSays(id: Int, kind: Int, window: Long, message: Int, first: 
     }
     guiKeysMoved(id, window, message == 7)
     answer
+  } else if(guiRemembers(id) && (message == 199 || message == 772 || message == 258 && (first == 26L || first == 25L))) {
+    // EM_UNDO, WM_UNDO, and WM_CHAR of Ctrl+Z and Ctrl+Y: Windows itself
+    // remembers one change only.
+    guiOneLong(guiReplay(id, first == 25L || first == 26L && guiHeld(16)))
+  } else if(message == 198 && guiRemembers(id)) {
+    // EM_CANUNDO
+    guiOneLong(guiHistoryOf(id).done.size() > 0)
   } else if(message == 258 && kind == guiNumberKind && first >= 32L && !(first >= 48L && first <= 57L) && !(first == 45L && numbers[pLow] < 0)) {
     // WM_CHAR of what is in no number
     0L

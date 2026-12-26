@@ -135,8 +135,18 @@ Reading and changing them:
 | `selected`, `select`, `setItems` | lists, drop-downs, radio groups, tabs, tables, trees: a place counted from 0, or -1 |
 | `date`, `setDate` | date pickers |
 | `setEnabled`, `setVisible`, `focus`, `remove` | every widget |
-| `setPlaceholder`, `setReadOnly`, `selectAll`, `onEnter` | fields |
+| `setPlaceholder`, `setReadOnly`, `onEnter` | fields |
+| `selection`, `setSelection`, `selectAll`, `insertText`, `undo`, `redo` | fields: what is marked, and changes |
+| `setBusy` | a progress bar for work of unknown length |
 | `onFocus`, `setTooltip` | every widget; the handler of `onFocus` learns whether the focus came or went |
+
+`selection(field)` is the places of the first marked character and of the one
+behind the last, `setSelection(field, from, to)` marks others, or moves the cursor
+when `to` is left out, and `insertText(field, words)` writes at the cursor. The
+user takes back changes with Ctrl+Z, or Command+Z on macOS, as many as there are;
+`undo(field)` and `redo(field)` do the same for a menu or a button and answer
+whether there was something to do. `setText` begins anew. What was typed for a
+password cannot be taken back.
 
 `setError(field, reason)` marks a field as wrong, with the reason as its
 tooltip, until it is called with `""`:
@@ -231,6 +241,12 @@ that has ended while the user does something else. macOS shows it only for an
 the desktop or another program onto a window. `clipboard()` and
 `setClipboard(text)` read and write what is copied.
 
+`openLink("https://...")` shows a page in the user's browser, or begins a mail for
+a `mailto:` address. `openDocument(path)` opens a file or a folder in the program
+the user has for it, as a double click does; that starts a file that is a
+program, so be sure of where the path comes from. Both answer whether there is a
+program for it.
+
 ## Looks
 
 The look follows the system, dark or light. `setTheme("dark")`, `"light"` or
@@ -298,6 +314,12 @@ widgets afterwards is a run-time error. `onClose(window, handler)` replaces what
 the user's close does, so the window stays open unless the handler calls
 `close`: the place to ask about unsaved changes. `setWindowState` makes a window
 `"maximized"`, `"minimized"`, `"fullscreen"` or `"normal"`. `quit()` ends `run`.
+
+`rememberWindow(window, "my-notes")` lets a window appear where the user left it
+and as large as it was, also when the screens have changed since. The name says
+which program that is, and for a further window which one: `"my-notes/search"`. It
+is kept in a small file of the user's settings. `windowSize(window)` and
+`setWindowSize(window, width, height)` read and change the size.
 
 All of `std.gui` must be used from the main thread.
 

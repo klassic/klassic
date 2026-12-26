@@ -1,0 +1,17 @@
+// A field has nothing to do with a variable of its name, even if that holds
+// functions that use other variables of the program.
+record Machine { state: Int; label: String }
+record Holder { run: (Int) => Int }
+
+def told(machine: Machine): String = "#{machine.label} #{machine.state}"
+def ran(holder: Holder): Int = holder.run(20)
+
+println(told(#Machine(1, "one")))
+println(ran(#Holder((n) => n + 1)))
+val first = 5
+val state = [() => println("first is #{first}")]
+val run = (n: Int) => n * first
+println(told(#Machine(2, "two")))
+println(ran(#Holder((n) => n + 2)))
+head(state)()
+println(run(3))

@@ -14,6 +14,12 @@ jobs:
           key: look-win-${{ github.sha }}
           restore-keys: look-win-
       - run: cargo build
-      - run: foreach ($n in 'expenses','gallery') { cp examples/gui_$n.kl tools-tmp/$n.kl }; target\debug\klassic.exe build tools-tmp\note2.kl -o note2.exe
+      - run: |
+          foreach ($n in 'fields','forms','widgets') {
+            target\debug\klassic.exe tests/gui/$n.kl > "$n.log"
+            "== $n"
+            Compare-Object (Get-Content "$n.log") (Get-Content "tests/gui/$n.out") | Format-Table -AutoSize | Out-String -Width 200
+          }
+        shell: pwsh
       - run: ./tools-tmp/shot.ps1
         shell: pwsh

@@ -1,0 +1,13 @@
+import std.gui
+if(hasEnv("THEME")) setTheme(getEnv("THEME"))
+val win = window("Look", 520, 420)
+val one = textField(win, "hello world", (t) => println("one: #{t}"))
+val area = textArea(win, "first\nsecond", (t) => println("area: #{t}")).grow()
+val busy = progressBar(win)
+setBusy(busy)
+progressBar(win, 40)
+passwordField(win, "secret")
+val menu = contextMenu(win)
+menuItem(menu, "Own item", () => println("own"))
+menuItem(menu, "Undo", () => { undo(area); () })
+run()

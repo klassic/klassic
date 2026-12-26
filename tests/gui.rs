@@ -25,6 +25,7 @@ fn gui_programs_build_for_every_target() {
                 for source in [
                     "tests/gui/widgets.kl",
                     "tests/gui/forms.kl",
+                    "tests/gui/fields.kl",
                     "examples/gui_counter.kl",
                     "examples/gui_notes.kl",
                     "examples/gui_gallery.kl",
@@ -67,7 +68,11 @@ fn build(source: &str, target: &str) {
 #[test]
 #[cfg_attr(target_os = "linux", ignore = "needs GTK 3 and a display")]
 fn widgets_answer_the_same_on_every_system() {
-    for program in ["widgets", "forms"] {
+    // Where the programs remember their windows.
+    let settings =
+        std::env::temp_dir().join(format!("klassic-gui-settings-{}", std::process::id()));
+    fs::create_dir_all(&settings).expect("temporary directory");
+    for program in ["widgets", "forms", "fields"] {
         let expected = fs::read_to_string(repository(&format!("tests/gui/{program}.out")))
             .expect("fixture should have an expected output")
             .replace("\r\n", "\n");
@@ -75,6 +80,8 @@ fn widgets_answer_the_same_on_every_system() {
             let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
                 .args(flags)
                 .arg(repository(&format!("tests/gui/{program}.kl")))
+                .env("XDG_CONFIG_HOME", &settings)
+                .env("APPDATA", &settings)
                 .output()
                 .expect("klassic should run");
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -86,4 +93,5 @@ fn widgets_answer_the_same_on_every_system() {
             assert!(output.status.success(), "{program} {flags:?}\n{stderr}");
         }
     }
+    let _ = fs::remove_dir_all(&settings);
 }

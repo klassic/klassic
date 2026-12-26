@@ -1001,7 +1001,7 @@
       }
     },
     "crates/klassic-native/src/builtin_helpers.rs": {
-      "sha256": "9eade0ef1b5d4e65d4f49dbdabf40b3eb475509f7fe2e9b4a3fce20bb40f8000",
+      "sha256": "03cf7b2f3c5dacad309a3c2e4ffa31c5bc79d79b821fda0a7035bb4dc837fc0d",
       "site_count": 0,
       "functions": {}
     },
@@ -26777,58 +26777,58 @@
       }
     },
     "crates/klassic-native/src/generator_calls.rs": {
-      "sha256": "cde421113ee2f03e772147976c9dcd9ee1d4f1bf7e5f1edf36b1ccbb109ddb2a",
+      "sha256": "3d985827d7c5b3418beed9cece7bca5005b4c03a39365394632ac612f1d7b43b",
       "site_count": 22,
       "functions": {
         "push_hidden": {
           "root": [
-            289,
-            298
+            297,
+            306
           ],
           "load": [
-            297
+            305
           ]
         },
         "push_argument": {
           "root": [
-            308,
-            310,
-            314
+            316,
+            318,
+            322
           ]
         },
         "push_globals": {
           "root": [
-            322,
-            335
+            330,
+            343
           ]
         },
         "emit_call_with_pushed": {
           "root": [
-            372,
-            373,
-            374,
-            375,
-            376,
-            389,
-            392,
-            393
+            380,
+            381,
+            382,
+            383,
+            384,
+            397,
+            400,
+            401
           ],
           "call": [
-            381,
-            386
+            389,
+            394
           ]
         },
         "emit_receive_argument": {
           "store": [
-            400,
-            409
+            408,
+            417
           ],
           "load": [
-            405,
-            407
+            413,
+            415
           ],
           "root": [
-            405
+            413
           ]
         }
       }
@@ -28419,7 +28419,7 @@
       }
     },
     "crates/klassic-native/src/lib.rs": {
-      "sha256": "6526be99911e45204091df85041913f3cd075d613ad2df95b61bce688347e2fc",
+      "sha256": "1dafaa8bd2f8062b14ca1273e0ff025db4fb421ffb836ea8e3dad8c55f694f3c",
       "site_count": 5,
       "functions": {
         "<module>": {
@@ -28444,7 +28444,7 @@
       }
     },
     "crates/klassic-native/src/lints.rs": {
-      "sha256": "68d07b949989d10e74b875e92f4e1fb56c13dcf50ffbf743e5711fe78969a18c",
+      "sha256": "82b731548ab7b238328d69b6b1fd762c3658ccc67b33acfa9e44cf4bd8f67ab9",
       "site_count": 0,
       "functions": {}
     },
@@ -56026,7 +56026,7 @@
       "functions": {}
     },
     "crates/klassic-runtime/src/stdlib_bundle.rs": {
-      "sha256": "e4110f6e02f075f3a9c85f0949ada2b9c83bc44830f3bf83c9aacf3fc9e29e3c",
+      "sha256": "f43cd97931f138dac6ef5ad04d46a591d52ad4bb0d8e295e7558206e3150c060",
       "site_count": 0,
       "functions": {}
     },

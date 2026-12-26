@@ -26,6 +26,11 @@
   `setNodeIcon`.
 - `onFilesDropped` for files dragged onto a window, `notify` for messages in a
   corner of the screen.
+- Fields take back as many changes as were made, on every system; `undo`, `redo`,
+  `selection`, `setSelection` and `insertText` for menus and buttons.
+- `rememberWindow` lets a window appear where the user left it, `setBusy` shows
+  work of unknown length, `openLink` and `openDocument` open what other programs
+  show.
 - Dark and light themes, an accent color, tones that follow the theme.
 - Canvases: the mouse with dragging and the wheel, keys, round corners, polygons,
   parts of rings, smooth edges on every system.

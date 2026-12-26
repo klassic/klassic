@@ -1,6 +1,7 @@
 // Notes, which are saved by themselves while they are written: a list that can
-// be searched, an editor, and a file of JSON. Dropped files become notes. `klassic gui_notes.kl FILE` says
-// which file; without it, it is notes.json in the current directory.
+// be searched, an editor, and a file of JSON. Dropped files become notes, and
+// the window is found again where it was. `klassic gui_notes.kl FILE` says which
+// file; without it, it is notes.json in the current directory.
 import std.gui
 import std.array
 import std.list
@@ -14,6 +15,7 @@ mutable shown: List<Int> = []
 mutable saved = true
 
 val win = window("Notes", 760, 520)
+rememberWindow(win, "klassic-notes")
 val bar = toolbar(win)
 button(bar, "New", () => add()).icon("new").tooltip("Begin a note (Ctrl+N)")
 val gone = button(bar, "Delete", () => remove()).icon("delete")
