@@ -601,6 +601,10 @@ pub(super) struct Runtime {
     pub(super) identity_high: u64,
     pub(super) identity_next: u64,
     pub(super) identity_end: u64,
+    /// `young_marks_started` when this mutator marked its whole TLAB page.
+    pub(super) black_page: u64,
+    /// `threads::sum_allocated`, as of its last call.
+    pub(super) allocated_total: u64,
     /// The next collection must be Full because a large allocation did
     /// not fit Old.
     pub(super) force_full: u64,

@@ -123,6 +123,14 @@ fn tag<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, dst: R) {
     a.shl_reg_imm8(dst, 32);
 }
 
+/// The current bitmap word with every mark set, for the page of an offset in
+/// the heap. Clobbers V1.
+pub(super) fn full_word<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, dst: R) {
+    tag(a, g, off, dst);
+    a.mov_imm64(R::V1, u32::MAX as u64);
+    a.or_reg_reg(dst, R::V1);
+}
+
 pub(super) fn word_address<E: PortableAsm>(a: &mut E, g: &HeapGeometry, off: R, dst: R) {
     a.mov_reg_reg(dst, off);
     a.shr_reg_imm8(dst, WORD_SHIFT);

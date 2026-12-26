@@ -25,7 +25,7 @@ fn old_lane_source() -> String {
     include_str!("old_lane.kl.in")
         .replace("@HOLDER@", &holder)
         .replace("@SEED@", &"s".repeat(8192))
-        .replace("@FILLER@", &"f".repeat(122548))
+        .replace("@FILLER@", &"f".repeat(122644))
 }
 
 #[test]

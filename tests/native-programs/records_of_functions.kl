@@ -1,0 +1,67 @@
+// Records that hold nothing but functions, handed to functions that call them.
+def call(r, x) = r.act(x)
+println(call(record { act: (n) => n * 2 }, 4))
+println(call(record { act: (n) => n + "b" }, "a"))
+
+def declared(r: record { act: (Int) => Int }, x: Int) = r.act(x)
+val triple: record { act: (Int) => Int } = record { act: (n) => n * 3 }
+println(declared(triple, 4))
+
+def taken(r: record { act: (Int) => Int }, x: Int) = {
+  val f = r.act
+  f(x) + r.act(x)
+}
+println(taken(triple, 5))
+
+def itself(r: record { act: (Int) => Int }) = r.act
+println(itself(triple)(6))
+
+def both(r, x) = [r.f(x) r.g(r.f(x))]
+val k = 10
+println(both(record { f: (n) => n * k; g: (n) => n - 1 }, 4))
+
+def shadowed(r, x: Int) = {
+  val r = record { act: (n: Int) => "inner #{n}" }
+  r.act(x)
+}
+println(shadowed(triple, 1))
+
+// Functions that read variables of the function they were written in.
+def outer(r, x) = call(r, x) + 1
+def made(a: Int) = {
+  val b = a * 2
+  val name = "n" + toString(a)
+  val r = record { act: (n) => n + b; show: (n: Int) => "#{name}:#{n}" }
+  println(r.show(outer(r, a)))
+  outer(record { act: (n) => n + b }, a)
+}
+println(made(4))
+
+def count(r, n: Int): Int = if(n == 0) r.end() else r.step(count(r, n - 1))
+def counted(by: Int) = count(record { end: () => by; step: (x: Int) => x + by }, 3)
+println(counted(5))
+
+def adders(xs: List<Int>) = xs.map((x) => record { act: (n: Int) => n + x })
+foreach(r in adders([1 2])) println(call(r, 10))
+
+// A record of functions that another one of them, or a function value, uses.
+val one = record { show: (x: Int) => "Int(#{x})" }
+val many = (each: record { show: ('a) => String }) => record {
+  show: (xs: List<'a>) => xs.map((x) => each.show(x)).toString()
+}
+def display(r, x) = println(r.show(x))
+display(many(one), [1 2])
+println(many(one).show([3]))
+def marker(by: Int) = {
+  val ops = record { up: (n: Int) => n + by; name: (n: Int) => "<#{n}>" }
+  (x: Int) => ops.name(ops.up(x))
+}
+foreach(mark in [marker(1) marker(10)]) println(mark(5))
+
+// A value of the same name further in.
+record Plain { act: Int }
+def hidden(): Int = {
+  val triple = #Plain(5)
+  triple.act
+}
+println(hidden() + triple.act(1))

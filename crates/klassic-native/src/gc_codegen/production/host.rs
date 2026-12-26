@@ -156,6 +156,11 @@ pub(crate) fn emit_exit_report<E: PortableAsm>(
         a.call_label(l.seal_cycle_events);
     }
     a.call_label(l.summarize_old_mark);
+    a.push_reg(R::V3);
+    a.mov_data_addr(R::V3, cell);
+    a.load_ptr_disp32(R::V3, R::V3, 0);
+    super::threads::sum_allocated(a);
+    a.pop_reg(R::V3);
     let (start, end) = log_delimiters(options.log_json);
     emit_fields(a, cell, start, end, log_fields(options.log_json));
     if options.log_json && geometry.has_assumptions() {

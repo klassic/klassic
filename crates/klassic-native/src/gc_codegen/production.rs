@@ -243,6 +243,8 @@ pub(crate) struct Labels<T> {
     publish_pending: T,
     alloc_raw: T,
     alloc_copy: T,
+    /// Bind another Young page without the registry gate; V0 = 0 if none is left.
+    refill_tlab: T,
     fresh_identity: T,
     trim_old_tail: T,
     record_old_edge: T,
@@ -422,6 +424,7 @@ impl<T: Copy> Labels<T> {
             publish_pending: create(),
             alloc_raw: create(),
             alloc_copy: create(),
+            refill_tlab: create(),
             fresh_identity: create(),
             trim_old_tail: create(),
             record_old_edge: create(),

@@ -69,11 +69,29 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     super::epoch_wrap::prepare_scan_epoch(a, l);
     super::uncommit::prepare_flip(a, l);
     super::mark_bits::prepare_flip(a, l);
+    // Mutators can bind pages until they stop (`alloc::refill_ungated`). The
+    // plan holds if none claimed one since before it was made.
+    let binds_go_on = l.uncommit.is_none() && l.mutators.is_some() && l.worker.is_some();
+    if binds_go_on {
+        lea_rt(a, R::V0, super::RT_BOUNDS);
+        a.atomic_load_acquire(R::V0, R::V0);
+        a.push_reg(R::V0);
+        note_claimed_pages(a, g);
+    }
     if l.uncommit.is_none() {
         plan_young_destination(a, l);
     }
     super::pause::begin(a, l);
     super::threads::stop(a, l);
+    if binds_go_on {
+        let planned = a.create_text_label();
+        a.pop_reg(R::V0);
+        a.load_ptr_disp32(R::V1, R::V3, d(super::RT_BOUNDS));
+        a.cmp_reg_reg(R::V0, R::V1);
+        a.jcc_label(C::Equal, planned);
+        plan_young_destination(a, l);
+        a.bind_text_label(planned);
+    }
     a.call_label(l.flush_remembered);
     // Stop the worker for the whole pause.
     super::worker::lock(a, l);
@@ -327,8 +345,32 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     emit_old_only(a, l);
 }
 
+/// V0 = `RT_BOUNDS`. Give every page mutators have claimed in this half the
+/// epoch that says so. A mutator claims a page first and writes the same epoch
+/// there a little later (`reclaim::emit_clean_young_page`).
+fn note_claimed_pages<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    let next = a.create_text_label();
+    let done = a.create_text_label();
+    a.mov_reg_reg(R::V9, R::V0);
+    a.shl_reg_imm8(R::V9, 32);
+    a.shr_reg_imm8(R::V9, 32);
+    a.load_ptr_disp32(R::V8, R::V3, d(RT_SPACE_BASE));
+    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_YOUNG_ALLOCATION_EPOCH));
+    a.bind_text_label(next);
+    a.cmp_reg_reg(R::V8, R::V9);
+    a.jcc_label(C::AboveOrEqual, done);
+    super::scan::page_ptr(a, R::V6, R::V8, R::V1);
+    super::scan::physical_page_word(a, R::V6, R::V2);
+    a.add_reg_imm32(R::V2, g.layout.young_page_epochs as i32);
+    a.atomic_store_release(R::V2, R::V0);
+    a.add_reg_imm32(R::V8, 1);
+    a.jmp_label(next);
+    a.bind_text_label(done);
+}
+
 /// Fill the inactive logical slots with free physical Young pages.
-/// The registry gate and the drained relocation exclude new bindings.
+/// The drained relocation excludes new copies, and the caller sees whether a
+/// mutator has bound another page since. Planning again changes nothing else.
 /// Current bound slots stay valid until their pages are reclaimed.
 fn plan_young_destination<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let g = &l.geo;

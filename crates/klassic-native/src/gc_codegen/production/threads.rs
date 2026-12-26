@@ -87,6 +87,7 @@ struct Scratch {
     tlab_page: u64,
     identity_next: u64,
     identity_end: u64,
+    black_page: u64,
 }
 
 const SCRATCH_BASE: usize = TH_RANDOM as usize + size_of::<u64>();
@@ -106,6 +107,7 @@ pub(super) const SATB_CAPACITY: i32 = 32;
 pub(super) const TH_SATB_TOP: i32 =
     (TH_CONTEXT + offset_of!(MutatorContext, satb) + offset_of!(BufferCursor, top)) as i32;
 pub(super) const TH_SATB_SLOTS: i32 = TH_REMEMBERED_SLOTS + REMEMBERED_CAPACITY * 8;
+pub(super) const ALLOCATED_TOTAL: usize = offset_of!(super::Runtime, allocated_total);
 /// The top live cell at the last Young lane start (0: none).
 pub(super) const TH_YSNAP: i32 = TH_SATB_SLOTS + SATB_CAPACITY * 8;
 /// The thread's load and store bad masks (`masks.rs`). Written by the
@@ -133,7 +135,11 @@ const _: () = assert!(SCRATCH_BASE + size_of::<Scratch>() <= TH_REMEMBERED_EPOCH
 const _: () = assert!(TH_REMEMBERED_EPOCH as usize + size_of::<u64>() <= TH_RECOVER as usize);
 const _: () = assert!(TH_RECOVER as usize + size_of::<u64>() <= TH_CONTEXT);
 const _: () = assert!(TH_CONTEXT + size_of::<MutatorContext>() <= 1 << RECORD_SHIFT);
-const _: () = assert!(TH_PAGE_METADATA + 8 <= 1 << RECORD_SHIFT);
+/// The bytes that the thread, and those that had the record before it, took
+/// for objects and copies in their TLABs. A single counter for all threads
+/// made each allocation wait for the cache line.
+const TH_ALLOCATED: i32 = TH_PAGE_METADATA + 8;
+const _: () = assert!(TH_ALLOCATED + 8 <= 1 << RECORD_SHIFT);
 
 #[derive(Clone, Copy)]
 pub(super) struct Word {
@@ -189,6 +195,17 @@ pub(super) const IDENTITY_NEXT: Word =
     Word::local(super::RT_IDENTITY_NEXT, offset_of!(Scratch, identity_next));
 pub(super) const IDENTITY_END: Word =
     Word::local(super::RT_IDENTITY_END, offset_of!(Scratch, identity_end));
+/// The Young trace (`young_marks_started`) for which the whole TLAB page is
+/// marked (`mark::blacken_page`).
+pub(super) const BLACK_PAGE: Word =
+    Word::local(super::RT_BLACK_PAGE, offset_of!(Scratch, black_page));
+/// Bytes allocated by this mutator, see [`sum_allocated`].
+pub(super) const ALLOCATED: Word = Word {
+    runtime: SHARED_ALLOCATED,
+    tls: Some(TH_ALLOCATED as usize),
+};
+/// Bytes of large objects, and all others without mutator records.
+const SHARED_ALLOCATED: usize = RT_CTX + offset_of!(MutatorContext, allocated_bytes);
 /// The bad masks: a single-mutator build reads thread record 0's.
 pub(super) const LOAD_BAD: Word = record_word(TH_LOAD_BAD);
 pub(super) const STORE_BAD: Word = record_word(TH_STORE_BAD);
@@ -251,6 +268,29 @@ pub(super) fn young_mutator_footprint<E: PortableAsm>(a: &mut E) {
         add_page(a);
     }
     a.bind_text_label(done);
+}
+
+/// V0 = the bytes allocated so far, as `Runtime::allocated_total` keeps them
+/// for the statistics. Exact while the mutators are stopped. Clobbers V1, V2
+/// and V7.
+pub(super) fn sum_allocated<E: PortableAsm>(a: &mut E) {
+    a.load_ptr_disp32(R::V0, R::V3, d(SHARED_ALLOCATED));
+    if a.mutator_uses_tls() {
+        let each = a.create_text_label();
+        let done = a.create_text_label();
+        super::lea_rt(a, R::V1, RT_THREADS);
+        a.load_ptr_disp32(R::V2, R::V3, d(RT_THREAD_HIGH));
+        a.bind_text_label(each);
+        a.test_reg_reg(R::V2, R::V2);
+        a.jcc_label(C::Equal, done);
+        a.load_ptr_disp32(R::V7, R::V1, TH_ALLOCATED);
+        a.add_reg_reg(R::V0, R::V7);
+        a.add_reg_imm32(R::V1, 1 << RECORD_SHIFT);
+        a.sub_reg_imm32(R::V2, 1);
+        a.jmp_label(each);
+        a.bind_text_label(done);
+    }
+    a.store_ptr_disp32(R::V3, d(ALLOCATED_TOTAL), R::V0);
 }
 
 /// Close every mutator's TLAB while all mutators are stopped.

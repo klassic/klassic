@@ -189,7 +189,11 @@ impl<M: Machine> Emitter<M> {
                     continue;
                 }
                 (None, Some(_)) => self.lookup(&name).is_none(),
-                (None, None) => false,
+                // A record of functions that is known while compiling.
+                (None, None) => match self.lookup_dict(&name) {
+                    Some(fields) if self.dict_bindings[0].get(&name) == Some(&fields) => continue,
+                    fields => fields.is_some(),
+                },
             };
             if function {
                 let value = crate::en_ident(&name, body.span());
@@ -349,7 +353,10 @@ impl<M: Machine> Emitter<M> {
             Expr::Lambda { params, body, .. } => {
                 self.closure_type(params, body, FUNCTION_TEXT, locals, depth)
             }
-            Expr::Identifier { name, .. } => {
+            Expr::Identifier { name, span } => {
+                if let Some(record) = self.dictionary_as_record(name, *span) {
+                    return self.static_type_under(&record, &mut locals.to_vec(), depth + 1);
+                }
                 if let Some(index) = self.lookup_lambda(name) {
                     let (params, body) = self.lambdas[index].clone();
                     let carried = super::carried_locals(locals);
@@ -376,6 +383,40 @@ impl<M: Machine> Emitter<M> {
             fields.push((field, crate::en_ident(&bound, span)));
         }
         Some(Expr::RecordLiteral { fields, span })
+    }
+
+    /// `dict.f(x)` as a call of the lambda that `dict` has for `f`, when `dict`
+    /// stands for such a record.
+    pub(super) fn dictionary_call(
+        &mut self,
+        callee: &Expr,
+        arguments: &[Expr],
+        locals: &[(String, ValueType)],
+    ) -> Option<Expr> {
+        let Expr::FieldAccess {
+            target,
+            field,
+            span,
+        } = callee
+        else {
+            return None;
+        };
+        let Expr::Identifier { name, .. } = target.as_ref() else {
+            return None;
+        };
+        if locals.iter().any(|(local, _)| local == name) {
+            return None;
+        }
+        let fields = self.lookup_dict(name)?;
+        let (_, lambda) = fields.into_iter().find(|(known, _)| known == field)?;
+        let mut passed = arguments.to_vec();
+        if self.lambdas[lambda].0.len() == arguments.len() + 1 {
+            passed.insert(0, target.as_ref().clone());
+        }
+        let bound = format!("{name}.{field}");
+        let scope = self.lambda_bindings.last_mut().expect("a lambda scope");
+        scope.insert(bound.clone(), lambda);
+        Some(crate::en_call(&bound, passed, *span))
     }
 
     /// Build the value of a lambda, or of a name that stands for a function.

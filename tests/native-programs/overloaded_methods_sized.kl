@@ -1,0 +1,39 @@
+// Methods declared for lists of several numeric types, called from generic
+// functions and methods. The one for the type at hand is meant.
+import std.list
+
+extension (this: List<Int>) {
+  def kind() = "Int"
+}
+extension (this: List<Long>) {
+  def kind() = "Long"
+}
+extension (this: List<Double>) {
+  def kind() = "Double"
+}
+extension <a>(this: List<a>) {
+  def kindAfter(f) = this.map(f).kind()
+}
+// A type whose name looks like a numbered list.
+record List1 {
+  size: Int
+}
+extension (this: List1) {
+  def kind() = "List1"
+}
+
+def total(xs) = xs.sum()
+def kindOf(xs) = xs.kind()
+
+println([1 2].sumBy((x) => long(x)))
+println([3000000000L 2L].sumBy((x) => x))
+println([3L 2L].sumBy((x) => int(x)))
+println(["a" "bcd"].sumBy((s) => long(s.length()) * 3000000000L))
+println([1 2].sumBy((x) => double(x) / 2.0))
+println(total([1L 3000000000L]))
+println(total([1 2]))
+println(total([0.5 1.0]))
+println([1 2].filter((x) => x > 1).sum())
+println([1L].kind() + " " + [1].kind() + " " + [1.0].kind() + " " + #List1(1).kind())
+println([1].kindAfter((x) => long(x)) + " " + [1L].kindAfter((x) => int(x)) + " " + [1L].kindAfter((x) => double(x)))
+println(kindOf([1L]) + " " + kindOf([1]) + " " + kindOf([1.0]))

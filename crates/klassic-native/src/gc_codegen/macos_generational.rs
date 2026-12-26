@@ -510,7 +510,7 @@ fn native_pthread_attaches_relocates_a_root_and_detaches() {
     };
 
     let mut emitter = super::Emitter::<Assembler> {
-        box_mutable_captures: true,
+        has_threads: true,
         ..super::Emitter::default()
     };
     emitter.prepare_generational();
