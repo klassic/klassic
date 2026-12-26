@@ -1,0 +1,84 @@
+import std.list
+import std.map
+import std.set
+
+// `m = m.put(k, v)` changes the table in place while only `m` has it. Whatever
+// else got the table keeps what it had.
+def same(x) = x
+def squares(n: Int): Map<Int, Int> = {
+  mutable m: Map<Int, Int> = %[]
+  foreach(i in range(0, n)) { m = m.put(i, i * i) }
+  m
+}
+
+mutable m = squares(20)
+val first = m
+m = m.put(3, -1)
+m = m.remove(4)
+println(first[3] + first[4])
+println(m.getOrElse(4, 0) + m[3])
+
+val listed = [m m]
+val paired = (m, 1)
+val passed = same(m)
+m = m.put(3, -2)
+println("#{listed[1][3]} #{paired._1[3]} #{passed[3]} #{m[3]}")
+
+// The new value reads the table that is to change.
+def withOther(t: Map<Int, Int>): Int = t.put(3, 50)[3] + t[3]
+m = m.put(5, m.size())
+m = m.put(6, withOther(m))
+println("#{m[5]} #{m[6]} #{m[3]}")
+
+// Assigned from another variable, and back.
+mutable other = m
+other = other.put(3, 9)
+m = m.put(3, 8)
+println("#{other[3]} #{m[3]}")
+m = other
+m = m.put(3, 7)
+println("#{other[3]} #{m[3]}")
+
+// The key assigns to the variable; the table read before that is what changes.
+m = m.put({ m = m.put(500, 1); 501 }, 2)
+println("#{m.containsKey(500)} #{m.containsKey(501)}")
+
+// Versions of a table that grows, and shrinks again.
+mutable seen: Set<String> = %()
+mutable versions: List<Set<String>> = []
+foreach(i in range(0, 1200)) {
+  if(i % 300 == 0) { versions = seen #cons versions }
+  seen = seen.add("k#{i}")
+}
+versions = seen #cons versions
+foreach(i in range(0, 1199)) { seen = seen.remove("k#{i}") }
+println(versions.map((s) => s.size()))
+println(seen)
+
+mutable counts: Map<String, Int> = %[]
+foreach(w in ["a" "b" "a" "c" "a"]) { counts = counts.put(w, counts.getOrElse(w, 0) + 1) }
+println(counts)
+
+// A version made from a map that is then changed further.
+def olderMap(): Unit = {
+  mutable m: Map<Int, Int> = %[]
+  m = m.put(0, 1)
+  m = m.put(5, 6)
+  val p = m.put(5, 7)
+  m = m.remove(0)
+  println(p.containsKey(0))
+  println(p)
+}
+def olderSet(): Unit = {
+  mutable m: Set<Int> = %()
+  m = m.add(1)
+  m = m.add(2)
+  val p = m.add(2)
+  m = m.add(3)
+  println(p)
+  val q = m.remove(9)
+  m = m.remove(1)
+  println(q)
+}
+olderMap()
+olderSet()

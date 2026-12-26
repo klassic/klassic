@@ -155,6 +155,14 @@ fn only_asks(function: &str) -> bool {
     )
 }
 
+/// The builtins that answer a changed version of their first argument.
+fn changes(function: &str) -> bool {
+    matches!(
+        function,
+        "put" | "add" | "remove" | "Map#put" | "Set#add" | "Map#remove" | "Set#remove"
+    )
+}
+
 /// The types whose extension methods no map or set has.
 const OTHER_TYPES: [&str; 3] = ["List", "String", "Array"];
 
@@ -400,7 +408,10 @@ impl Finder {
                 .into_iter()
                 .chain((method..).zip(arguments))
                 .any(|(at, argument)| match is_variable(argument) {
-                    true => is_assigned || self.may_keep(function, at),
+                    // The new version shares nodes with the map.
+                    true => {
+                        is_assigned || at == 0 && changes(function) || self.may_keep(function, at)
+                    }
                     false => self.keeps(argument, name),
                 });
         }
@@ -435,12 +446,7 @@ impl Finder {
             .flat_map(|(_, functions)| functions.iter().cloned())
             .collect();
         // An update of the variable lets the old map go.
-        let is_known = at == 0
-            && (only_asks(function)
-                || matches!(
-                    function,
-                    "put" | "add" | "remove" | "Map#put" | "Set#add" | "Map#remove" | "Set#remove"
-                ));
+        let is_known = at == 0 && (only_asks(function) || changes(function));
         let keeps = (candidates.is_empty() && !is_known)
             || candidates
                 .iter()
