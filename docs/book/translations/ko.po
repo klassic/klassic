@@ -32,6 +32,10 @@ msgstr "Klassic 설치"
 msgid "Hello, World"
 msgstr "Hello, World"
 
+#: SUMMARY.md getting-started/desktop-programs.md
+msgid "Desktop Programs"
+msgstr "데스크톱 프로그램"
+
 #: SUMMARY.md getting-started/repl.md
 msgid "The REPL"
 msgstr "REPL"
@@ -243,6 +247,18 @@ msgstr "외부 도구 불필요"
 #: introduction.md
 msgid "The same `build` command targets the detected host — a direct ELF64 writer on Linux, a direct Mach-O arm64 writer (including the embedded ad-hoc code signature Apple Silicon requires) on macOS, a direct PE64 writer on Windows x86_64 — and `--target` cross-builds any of them from any machine, as the transcript above shows, with no C compiler, assembler, or linker involved. `klassic file.kl`, `klassic -e`, and the REPL use the same compiler and run the result right away."
 msgstr "같은 `build` 명령이 현재 컴퓨터에 맞는 형식을 만듭니다. Linux에서는 ELF64를, macOS에서는 arm64 Mach-O(Apple Silicon이 요구하는 애드혹 코드 서명 포함)를, Windows x86_64에서는 PE64를 직접 씁니다. 위의 실행 예처럼 `--target`을 쓰면 어느 컴퓨터에서든 다른 환경용으로 빌드할 수 있습니다. C 컴파일러도 어셈블러도 링커도 필요 없습니다. `klassic file.kl`, `klassic -e`, REPL도 같은 컴파일러를 쓰고 결과를 바로 실행합니다."
+
+#: introduction.md
+msgid "Desktop programs from one source"
+msgstr "하나의 소스로 만드는 데스크톱 프로그램"
+
+#: introduction.md
+msgid "This is [one program](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) of 266 lines, recorded on each system. `std.gui` uses the widgets of Windows, macOS and Linux, and one machine can build the program for all three."
+msgstr "266줄짜리 [프로그램 하나](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl)를 각 운영 체제에서 녹화한 것입니다. `std.gui`는 Windows, macOS, Linux가 제공하는 위젯을 사용하며, 컴퓨터 한 대로 세 운영 체제용 프로그램을 모두 빌드할 수 있습니다."
+
+#: introduction.md
+msgid "[Desktop Programs](./getting-started/desktop-programs.md) starts with a window of 15 lines and shows more of them."
+msgstr "[데스크톱 프로그램](./getting-started/desktop-programs.md)에서는 15줄짜리 창에서 시작해 더 많은 프로그램을 보여 줍니다."
 
 #: introduction.md
 msgid "Why Klassic?"
@@ -563,6 +579,62 @@ msgstr "아직 컴파일러가 처리하지 못하는 것"
 #: getting-started/hello-world.md
 msgid "The native compiler does not support every construct yet — see [Native Compiler Coverage](../reference/native-coverage.md) for the known gaps. If you reach for a feature it doesn't handle, the build emits a source-located diagnostic and exits non-zero, whichever command you used."
 msgstr "네이티브 컴파일러가 아직 모든 구문을 지원하지는 않습니다. 알려진 빈틈은 [네이티브 컴파일러 지원 범위](../reference/native-coverage.md)에 있습니다. 지원하지 않는 기능을 쓰면 어떤 명령을 썼든 소스 위치를 표시한 진단을 내고 0이 아닌 상태로 끝납니다."
+
+#: getting-started/desktop-programs.md
+msgid "A program with windows is as short as one for the terminal. This one counts:"
+msgstr "창이 있는 프로그램도 터미널용 프로그램만큼 짧습니다. 다음은 수를 세는 프로그램입니다."
+
+#: getting-started/desktop-programs.md
+msgid "Save it as `counter.kl` and run it:"
+msgstr "`counter.kl`로 저장하고 실행합니다."
+
+#: getting-started/desktop-programs.md
+msgid "Windows and macOS need nothing else. Linux needs GTK 3, which most desktops have (`libgtk-3-0` on Debian and Ubuntu)."
+msgstr "Windows와 macOS에는 더 필요한 것이 없습니다. Linux에는 GTK 3이 필요하며, 대부분의 데스크톱에 들어 있습니다(Debian과 Ubuntu에서는 `libgtk-3-0`)."
+
+#: getting-started/desktop-programs.md
+msgid "Building it for others"
+msgstr "배포용으로 빌드하기"
+
+#: getting-started/desktop-programs.md
+msgid "`--windowed` leaves out the console window on Windows and makes an application, `Counter.app`, on macOS. Any system can build for the others:"
+msgstr "`--windowed`를 붙이면 Windows에서는 콘솔 창이 열리지 않고, macOS에서는 애플리케이션 `Counter.app`이 만들어집니다. 어느 운영 체제에서든 다른 운영 체제용으로 빌드할 수 있습니다."
+
+#: getting-started/desktop-programs.md
+msgid "Drawing"
+msgstr "그리기"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_sketch.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_sketch.kl) follows the mouse on a canvas, with colors, undo and redo, in 68 lines."
+msgstr "[`gui_sketch.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_sketch.kl)은 캔버스 위에서 마우스를 따라 그립니다. 색 선택, 실행 취소, 다시 실행까지 68줄입니다."
+
+#: getting-started/desktop-programs.md
+msgid "Every widget, light and dark"
+msgstr "모든 위젯을 밝게, 어둡게"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_gallery.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_gallery.kl) has a page for each kind of widget. The theme and the accent color change while it runs."
+msgstr "[`gui_gallery.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_gallery.kl)에는 위젯 종류마다 페이지가 있습니다. 테마와 강조 색은 실행 중에 바뀝니다."
+
+#: getting-started/desktop-programs.md
+msgid "Text in any language"
+msgstr "어떤 언어의 글자든"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_notes.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_notes.kl) keeps notes in a file and saves them while they are written. The fields are those of the system, so its input methods work in them."
+msgstr "[`gui_notes.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_notes.kl)은 메모를 파일에 보관하고 쓰는 동안 저장합니다. 입력란은 운영 체제의 것이므로 운영 체제의 입력기를 그대로 쓸 수 있습니다."
+
+#: getting-started/desktop-programs.md
+msgid "A whole application"
+msgstr "완전한 애플리케이션"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_expenses.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) is the program on the [first page](../introduction.md#desktop): a table to search and sort, a form that checks what is typed, charts, files, and a question before anything is lost."
+msgstr "[`gui_expenses.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl)은 [첫 페이지](../introduction.md#desktop)에 나온 프로그램입니다. 검색하고 정렬하는 표, 입력을 확인하는 양식, 차트, 파일이 있고, 무언가를 잃기 전에 먼저 묻습니다."
+
+#: getting-started/desktop-programs.md
+msgid "[Windows and Widgets](../reference/gui.md) describes all of `std.gui`."
+msgstr "`std.gui` 전체는 [창과 위젯](../reference/gui.md)에서 설명합니다."
 
 #: getting-started/repl.md
 msgid "Run `klassic` with no arguments to enter the read-eval-print loop. Each entry is compiled to a native executable together with the definitions you made earlier, run, and its value and type are printed:"
