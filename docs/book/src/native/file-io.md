@@ -5,9 +5,8 @@ Native binaries talk directly to the OS: raw syscalls (`open`, `read`,
 macOS, or the equivalent Win64 `kernel32.dll` calls (`CreateFileA`,
 `ReadFile`, `WriteFile`, `DeleteFileA`, `CreateDirectoryA`,
 `FindFirstFileA`, and friends) on the Windows target. The language
-surface below is identical on every target; the one Windows-specific
-caveat is that those calls are ANSI-only, so non-ASCII paths are
-unsupported.
+surface below is identical on every target. Paths are UTF-8 on all of
+them; on Windows this takes version 1903 or later.
 
 ## Reading
 

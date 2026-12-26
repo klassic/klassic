@@ -34,7 +34,7 @@ Apple Silicon, PE64 on Windows — with no `cc`, `as`, `ld`, `codesign`, or
     <em class="kl-terminal-title">klassic — 80×14</em>
   </div>
   <pre><code><span class="kl-prompt">$</span> curl -fsSL https://raw.githubusercontent.com/klassic/klassic/main/install.sh | sh
-<span class="kl-dim">installed: klassic 0.11.0 -&gt; ~/.klassic/bin</span>
+<span class="kl-dim">installed: klassic 0.11.1 -&gt; ~/.klassic/bin</span>
 <span class="kl-prompt">$</span> cat fib.kl
 <span class="kl-out">def fib(n: Int): Int = if (n &lt; 2) n else fib(n - 1) + fib(n - 2)
 println(fib(25))</span>
@@ -54,6 +54,28 @@ of them from any machine, as the transcript above shows, with no
 C compiler, assembler, or linker involved. `klassic file.kl`,
 `klassic -e`, and the REPL use the same compiler and run the result
 right away.
+
+## Desktop programs from one source {#desktop}
+
+This is [one program](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl)
+of 266 lines, recorded on each system. `std.gui` uses the widgets of
+Windows, macOS and Linux, and one machine can build the program for all
+three.
+
+<div class="kl-demo" data-by-system>
+  <input type="radio" name="kl-system" id="kl-windows" checked>
+  <label for="kl-windows">Windows</label>
+  <input type="radio" name="kl-system" id="kl-macos">
+  <label for="kl-macos">macOS</label>
+  <input type="radio" name="kl-system" id="kl-linux">
+  <label for="kl-linux">Linux</label>
+  <video src="media/expenses-windows.mp4" poster="media/expenses-windows.webp" width="1290" height="972" aria-label="Expenses, Windows" muted loop playsinline controls preload="none"></video>
+  <video src="media/expenses-macos.mp4" poster="media/expenses-macos.webp" width="1720" height="1256" aria-label="Expenses, macOS" muted loop playsinline controls preload="none"></video>
+  <video src="media/expenses-linux.mp4" poster="media/expenses-linux.webp" width="1720" height="1316" aria-label="Expenses, Linux" muted loop playsinline controls preload="none"></video>
+</div>
+
+[Desktop Programs](./getting-started/desktop-programs.md) starts with a window
+of 15 lines and shows more of them.
 
 ## Why Klassic?
 

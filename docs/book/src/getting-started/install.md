@@ -12,13 +12,21 @@ The installer detects your platform, downloads the latest
 [release](https://github.com/klassic/klassic/releases) into
 `~/.klassic/bin`. It compares the download with the checksum of the release (from
 v0.11.0 on) and compiles and runs a Klassic program with it. Only then does it
-replace the version that was there. Running it again is how to upgrade.
+replace the version that was there.
 
-Then put it on your `PATH`:
+It also adds a line to the file in which your shell sets its `PATH`: `.zshrc`,
+`.bashrc` and `.profile` or `.bash_profile`, `conf.d/klassic.fish`, or `.profile`
+for other shells. Open a new terminal, and you are done:
 
 ```bash
-export PATH="$HOME/.klassic/bin:$PATH"
-klassic --version
+klassic -e '"Hello, " + "world"'
+```
+
+For Visual Studio Code and editors made from it, one more command installs the
+[extension](editors.md):
+
+```bash
+klassic vscode
 ```
 
 Environment variables tune the installer:
@@ -28,9 +36,21 @@ Environment variables tune the installer:
 | `KLASSIC_VERSION=v0.11.0` | Pin a specific release instead of the latest |
 | `KLASSIC_HOME=/opt/klassic` | Change the install root (binaries go to `$KLASSIC_HOME/bin`) |
 | `KLASSIC_DOWNLOAD_URL=https://mirror.example.com/klassic` | Download from a mirror with files like `v0.11.0/SHA256SUMS`; needs `KLASSIC_VERSION` |
+| `KLASSIC_NO_MODIFY_PATH=1` | Leave `PATH` to you |
 
 The Linux build is statically linked (musl) and runs on any Linux
 of the same architecture. The macOS builds run on macOS 11+.
+
+## Upgrading
+
+```bash
+klassic upgrade
+```
+
+It replaces itself by the latest release, checked in the same way, or by the
+one that is named, as in `klassic upgrade 0.11.0`. A Klassic from Homebrew, Scoop or
+`cargo` is upgraded by them; `klassic upgrade` then says how. v0.11.1 and older
+do not have this command: run the installer again.
 
 ## Homebrew
 
@@ -48,10 +68,9 @@ irm https://raw.githubusercontent.com/klassic/klassic/main/install.ps1 | iex
 ```
 
 The installer downloads the latest release into `%USERPROFILE%\.klassic\bin`,
-verifies it by running a Klassic program, and prints the one-liner that
-adds it to your user `PATH`. Set `KLASSIC_VERSION` to pin a tag,
-`KLASSIC_HOME` to change the install root — the same knobs as the Unix
-installer.
+verifies it by running a Klassic program, and adds the directory to your user
+`PATH`. `klassic` works in the same terminal at once. The installer takes the
+same settings as the one for Unix, such as `$env:KLASSIC_VERSION = "v0.11.0"`.
 
 With [Scoop](https://scoop.sh):
 
@@ -78,7 +97,8 @@ alone.
 
 ## Uninstalling
 
-Delete `~/.klassic`, or what `KLASSIC_HOME` was, and the directory in which
+Delete `~/.klassic`, or what `KLASSIC_HOME` was, the lines below `# Klassic` in the
+file of your shell or the entry in the `PATH` of Windows, and the directory in which
 Klassic keeps what it has built: `~/.cache/klassic` on Linux,
 `~/Library/Caches/klassic` on macOS and `%LOCALAPPDATA%\klassic` on Windows.
 
@@ -103,7 +123,7 @@ run the result, so they work wherever a host backend exists.
 | Linux arm64 | ✅ | ✅ direct ELF64 |
 | macOS arm64 (Apple Silicon) | ✅ | ✅ direct signed Mach-O |
 | macOS x86_64 | — | cross-build only (`--target`; no Intel Mach-O backend) |
-| Windows x86_64 | ✅ | ✅ direct PE64 (core language plus full OS-builtin coverage; ANSI-only paths/env) |
+| Windows x86_64 | ✅ | ✅ direct PE64 (core language plus full OS-builtin coverage) |
 
 ## Build from source
 

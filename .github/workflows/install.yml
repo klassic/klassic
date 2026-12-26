@@ -38,7 +38,13 @@ jobs:
         shell: powershell
         run: |
           .\install.ps1
-          & "$env:USERPROFILE\.klassic\bin\klassic.exe" --version
+          klassic --version
+          $bin = "$env:USERPROFILE\.klassic\bin"
+          $path = [Environment]::GetEnvironmentVariable("Path", "User")
+          if (($path -split ";") -notcontains $bin) { throw "not in the PATH of the user: $path" }
+          .\install.ps1
+          $again = [Environment]::GetEnvironmentVariable("Path", "User")
+          if ($again -ne $path) { throw "the second time changed the PATH: $again" }
 
   homebrew:
     runs-on: macos-latest

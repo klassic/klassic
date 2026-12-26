@@ -42,6 +42,15 @@ application on macOS.
 
 ## Added
 
+- The installers put Klassic on your `PATH`: `install.sh` in the file of your
+  shell, `install.ps1` in the `PATH` of the user. `KLASSIC_NO_MODIFY_PATH=1`
+  leaves both alone.
+- `klassic upgrade` replaces the compiler by the latest release, or by the one
+  that is named.
+- `klassic vscode` installs the extension of the release into Visual Studio
+  Code, VSCodium, Cursor, Windsurf and Antigravity.
+- The extension offers to install Klassic when it finds none, and also looks
+  where the installer puts it.
 - Klassic works with AI assistants: there are plugins for Claude Code, Codex and
   Antigravity, and `klassic mcp` serves every other assistant that speaks the Model
   Context Protocol. It checks, fixes, runs and tests programs, renames, and looks
@@ -59,6 +68,7 @@ application on macOS.
 - `klassic guide` prints the language in one page. `klassic doc` lists the modules
   of the standard library, `doc --brief std.list` shows one with types, and
   `doc --search "sort by"` finds functions by words.
+- **Library:** `std.sqlite`, databases in a file, by the SQLite of the system.
 
 ## Changed
 
@@ -84,6 +94,12 @@ application on macOS.
   time.
 - `push` and `pop` of arrays take a third of the time, and with them `gunzip`
   less than half.
+- `map` and `filter` of `std.list` make each element of the result once instead
+  of twice, and take about a third less time.
+- Loops that pass `Double`s from one variable to another take up to 45% less
+  time.
+- Making records and enum values that hold numbers, and reading the numbers,
+  takes a third less time.
 - Reading a long string by places, as `text[i]` and `substring` in a loop do,
   no longer starts from its beginning each time: 300,000 reads from 2 MB of text
   take 0.02 seconds instead of 46.
@@ -117,3 +133,9 @@ application on macOS.
   more only when the program needs it. The default heap is as large there as on
   the other systems, so a program can keep about 1.9 GB of data alive instead of
   380 MB.
+- On Windows, a program read its arguments, paths and environment variables in
+  the code page of the system, where other characters turned into `?`. They are
+  UTF-8 now, from Windows 10 version 1903 on.
+- A Windows console shows text beyond ASCII as it is, and gives a program what is
+  typed there, whatever its code page: `println("日本語")` came out garbled. Files
+  and pipes hold UTF-8, as before.

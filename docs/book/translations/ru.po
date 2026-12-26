@@ -32,6 +32,10 @@ msgstr "Установка Klassic"
 msgid "Hello, World"
 msgstr "Hello, World"
 
+#: SUMMARY.md getting-started/desktop-programs.md
+msgid "Desktop Programs"
+msgstr "Настольные программы"
+
 #: SUMMARY.md getting-started/repl.md
 msgid "The REPL"
 msgstr "REPL"
@@ -48,6 +52,10 @@ msgstr "Проверка, тесты и форматирование"
 msgid "Editors"
 msgstr "Редакторы"
 
+#: SUMMARY.md getting-started/ai-assistants.md
+msgid "AI Assistants"
+msgstr "ИИ-ассистенты"
+
 #: SUMMARY.md
 msgid "Language Tour"
 msgstr "Обзор языка"
@@ -56,7 +64,7 @@ msgstr "Обзор языка"
 msgid "Variables and Values"
 msgstr "Переменные и значения"
 
-#: SUMMARY.md tour/functions.md
+#: SUMMARY.md reference/gui.md tour/functions.md
 msgid "Functions"
 msgstr "Функции"
 
@@ -245,6 +253,18 @@ msgid "The same `build` command targets the detected host — a direct ELF64 wri
 msgstr "Одна и та же команда `build` компилирует для обнаруженной машины: напрямую записывает ELF64 в Linux, Mach-O arm64 в macOS (вместе со встроенной ad-hoc-подписью, которой требует Apple Silicon) и PE64 в Windows x86_64. С `--target` любой из этих форматов получается на любой машине, как показано выше, без компилятора C, ассемблера и компоновщика. `klassic file.kl`, `klassic -e` и REPL используют тот же компилятор и сразу запускают результат."
 
 #: introduction.md
+msgid "Desktop programs from one source"
+msgstr "Настольные программы из одного исходного кода"
+
+#: introduction.md
+msgid "This is [one program](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) of 266 lines, recorded on each system. `std.gui` uses the widgets of Windows, macOS and Linux, and one machine can build the program for all three."
+msgstr "Это [одна программа](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) из 266 строк, записанная в каждой системе. `std.gui` использует элементы управления Windows, macOS и Linux, а собрать программу для всех трёх можно на одной машине."
+
+#: introduction.md
+msgid "[Desktop Programs](./getting-started/desktop-programs.md) starts with a window of 15 lines and shows more of them."
+msgstr "[Настольные программы](./getting-started/desktop-programs.md): глава начинается с окна из 15 строк и показывает другие примеры."
+
+#: introduction.md
 msgid "Why Klassic?"
 msgstr "Почему Klassic?"
 
@@ -365,12 +385,16 @@ msgid "On Linux (x86_64 or arm64) or macOS (Apple Silicon / Intel):"
 msgstr "В Linux (x86_64 или arm64) или macOS (Apple Silicon / Intel):"
 
 #: getting-started/install.md
-msgid "The installer detects your platform, downloads the latest [release](https://github.com/klassic/klassic/releases) into `~/.klassic/bin`. It compares the download with the checksum of the release (from v0.11.0 on) and compiles and runs a Klassic program with it. Only then does it replace the version that was there. Running it again is how to upgrade."
-msgstr "Установщик определяет вашу платформу и загружает последний [выпуск](https://github.com/klassic/klassic/releases) в `~/.klassic/bin`. Он сверяет загруженное с контрольной суммой выпуска (начиная с v0.11.0), компилирует им программу на Klassic и запускает её. Только после этого он заменяет прежнюю версию. Чтобы обновиться, запустите его ещё раз."
+msgid "The installer detects your platform, downloads the latest [release](https://github.com/klassic/klassic/releases) into `~/.klassic/bin`. It compares the download with the checksum of the release (from v0.11.0 on) and compiles and runs a Klassic program with it. Only then does it replace the version that was there."
+msgstr "Установщик определяет вашу платформу и скачивает последний [выпуск](https://github.com/klassic/klassic/releases) в `~/.klassic/bin`. Он сверяет скачанное с контрольной суммой выпуска (начиная с v0.11.0), а затем компилирует и запускает с его помощью программу на Klassic. Только после этого он заменяет прежнюю версию."
 
 #: getting-started/install.md
-msgid "Then put it on your `PATH`:"
-msgstr "Затем добавьте его в `PATH`:"
+msgid "It also adds a line to the file in which your shell sets its `PATH`: `.zshrc`, `.bashrc` and `.profile` or `.bash_profile`, `conf.d/klassic.fish`, or `.profile` for other shells. Open a new terminal, and you are done:"
+msgstr "Кроме того, он добавляет строку в файл, в котором ваша оболочка задаёт `PATH`: `.zshrc`, `.bashrc` и `.profile` или `.bash_profile`, `conf.d/klassic.fish` либо `.profile` для других оболочек. Откройте новый терминал, и всё готово:"
+
+#: getting-started/install.md
+msgid "For Visual Studio Code and editors made from it, one more command installs the [extension](editors.md):"
+msgstr "Для Visual Studio Code и созданных на его основе редакторов ещё одна команда устанавливает [расширение](editors.md):"
 
 #: getting-started/install.md
 msgid "Environment variables tune the installer:"
@@ -397,14 +421,26 @@ msgid "Download from a mirror with files like `v0.11.0/SHA256SUMS`; needs `KLASS
 msgstr "Загружать с зеркала с файлами вида `v0.11.0/SHA256SUMS`; требует `KLASSIC_VERSION`"
 
 #: getting-started/install.md
+msgid "Leave `PATH` to you"
+msgstr "Оставить `PATH` на ваше усмотрение"
+
+#: getting-started/install.md
 msgid "The Linux build is statically linked (musl) and runs on any Linux of the same architecture. The macOS builds run on macOS 11+."
 msgstr "Сборка для Linux скомпонована статически (musl) и работает в любом Linux той же архитектуры. Сборки для macOS работают начиная с macOS 11."
+
+#: getting-started/install.md
+msgid "Upgrading"
+msgstr "Обновление"
+
+#: getting-started/install.md
+msgid "It replaces itself by the latest release, checked in the same way, or by the one that is named, as in `klassic upgrade 0.11.0`. A Klassic from Homebrew, Scoop or `cargo` is upgraded by them; `klassic upgrade` then says how. v0.11.1 and older do not have this command: run the installer again."
+msgstr "Команда заменяет саму себя последним выпуском, проверенным таким же образом, или названным, как в `klassic upgrade 0.11.0`. Klassic, установленный через Homebrew, Scoop или `cargo`, обновляют они сами; тогда `klassic upgrade` подскажет, как это сделать. В v0.11.1 и более ранних версиях этой команды нет: запустите установщик ещё раз."
 
 #: getting-started/install.md
 msgid "Homebrew"
 msgstr "Homebrew"
 
-#: getting-started/install.md
+#: getting-started/install.md reference/gui.md
 msgid "Windows"
 msgstr "Windows"
 
@@ -413,8 +449,8 @@ msgid "One line, in PowerShell:"
 msgstr "Одна строка в PowerShell:"
 
 #: getting-started/install.md
-msgid "The installer downloads the latest release into `%USERPROFILE%\\.klassic\\bin`, verifies it by running a Klassic program, and prints the one-liner that adds it to your user `PATH`. Set `KLASSIC_VERSION` to pin a tag, `KLASSIC_HOME` to change the install root — the same knobs as the Unix installer."
-msgstr "Установщик загружает последний выпуск в `%USERPROFILE%\\.klassic\\bin`, проверяет его, запуская программу на Klassic, и печатает строку, которая добавит его в `PATH` вашего пользователя. `KLASSIC_VERSION` закрепляет тег, `KLASSIC_HOME` меняет каталог установки, как и у установщика для Unix."
+msgid "The installer downloads the latest release into `%USERPROFILE%\\.klassic\\bin`, verifies it by running a Klassic program, and adds the directory to your user `PATH`. `klassic` works in the same terminal at once. The installer takes the same settings as the one for Unix, such as `$env:KLASSIC_VERSION = \"v0.11.0\"`."
+msgstr "Установщик скачивает последний выпуск в `%USERPROFILE%\\.klassic\\bin`, проверяет его, запуская программу на Klassic, и добавляет этот каталог в `PATH` пользователя. `klassic` сразу работает в том же терминале. Установщик принимает те же настройки, что и установщик для Unix, например `$env:KLASSIC_VERSION = \"v0.11.0\"`."
 
 #: getting-started/install.md
 msgid "With [Scoop](https://scoop.sh):"
@@ -433,8 +469,8 @@ msgid "Uninstalling"
 msgstr "Удаление"
 
 #: getting-started/install.md
-msgid "Delete `~/.klassic`, or what `KLASSIC_HOME` was, and the directory in which Klassic keeps what it has built: `~/.cache/klassic` on Linux, `~/Library/Caches/klassic` on macOS and `%LOCALAPPDATA%\\klassic` on Windows."
-msgstr "Удалите `~/.klassic` или то, на что указывала `KLASSIC_HOME`, и каталог, где Klassic хранит собранное: `~/.cache/klassic` в Linux, `~/Library/Caches/klassic` в macOS и `%LOCALAPPDATA%\\klassic` в Windows."
+msgid "Delete `~/.klassic`, or what `KLASSIC_HOME` was, the lines below `# Klassic` in the file of your shell or the entry in the `PATH` of Windows, and the directory in which Klassic keeps what it has built: `~/.cache/klassic` on Linux, `~/Library/Caches/klassic` on macOS and `%LOCALAPPDATA%\\klassic` on Windows."
+msgstr "Удалите `~/.klassic` или то, на что указывал `KLASSIC_HOME`, строки под `# Klassic` в файле вашей оболочки или запись в `PATH` Windows, а также каталог, в котором Klassic хранит собранное: `~/.cache/klassic` в Linux, `~/Library/Caches/klassic` в macOS и `%LOCALAPPDATA%\\klassic` в Windows."
 
 #: getting-started/install.md
 msgid "Checking a download by hand"
@@ -564,6 +600,62 @@ msgstr "Чего компилятор ещё не умеет"
 msgid "The native compiler does not support every construct yet — see [Native Compiler Coverage](../reference/native-coverage.md) for the known gaps. If you reach for a feature it doesn't handle, the build emits a source-located diagnostic and exits non-zero, whichever command you used."
 msgstr "Компилятор пока поддерживает не все конструкции; известные пробелы перечислены в главе [Что поддерживает компилятор](../reference/native-coverage.md). Если вы используете то, чего он не умеет, сборка сообщит об этом с указанием места в исходном тексте и завершится с ненулевым кодом, какую бы команду вы ни использовали."
 
+#: getting-started/desktop-programs.md
+msgid "A program with windows is as short as one for the terminal. This one counts:"
+msgstr "Программа с окнами может быть такой же короткой, как программа для терминала. Эта считает:"
+
+#: getting-started/desktop-programs.md
+msgid "Save it as `counter.kl` and run it:"
+msgstr "Сохраните её как `counter.kl` и запустите:"
+
+#: getting-started/desktop-programs.md
+msgid "Windows and macOS need nothing else. Linux needs GTK 3, which most desktops have (`libgtk-3-0` on Debian and Ubuntu)."
+msgstr "Для Windows и macOS больше ничего не нужно. В Linux нужна библиотека GTK 3, которая есть в большинстве окружений рабочего стола (`libgtk-3-0` в Debian и Ubuntu)."
+
+#: getting-started/desktop-programs.md
+msgid "Building it for others"
+msgstr "Сборка для других"
+
+#: getting-started/desktop-programs.md
+msgid "`--windowed` leaves out the console window on Windows and makes an application, `Counter.app`, on macOS. Any system can build for the others:"
+msgstr "`--windowed` убирает окно консоли в Windows и создаёт приложение `Counter.app` в macOS. Из любой системы можно собирать для остальных:"
+
+#: getting-started/desktop-programs.md reference/gui.md
+msgid "Drawing"
+msgstr "Рисование"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_sketch.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_sketch.kl) follows the mouse on a canvas, with colors, undo and redo, in 68 lines."
+msgstr "[`gui_sketch.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_sketch.kl) рисует на холсте вслед за мышью, с выбором цвета, отменой и повтором, в 68 строках."
+
+#: getting-started/desktop-programs.md
+msgid "Every widget, light and dark"
+msgstr "Все элементы, в светлой и тёмной теме"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_gallery.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_gallery.kl) has a page for each kind of widget. The theme and the accent color change while it runs."
+msgstr "В [`gui_gallery.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_gallery.kl) есть страница для каждого вида элементов управления. Тема и акцентный цвет меняются во время работы."
+
+#: getting-started/desktop-programs.md
+msgid "Text in any language"
+msgstr "Текст на любом языке"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_notes.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_notes.kl) keeps notes in a file and saves them while they are written. The fields are those of the system, so its input methods work in them."
+msgstr "[`gui_notes.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_notes.kl) хранит заметки в файле и сохраняет их прямо во время набора. Поля ввода системные, поэтому в них работают системные методы ввода."
+
+#: getting-started/desktop-programs.md
+msgid "A whole application"
+msgstr "Целое приложение"
+
+#: getting-started/desktop-programs.md
+msgid "[`gui_expenses.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) is the program on the [first page](../introduction.md#desktop): a table to search and sort, a form that checks what is typed, charts, files, and a question before anything is lost."
+msgstr "[`gui_expenses.kl`](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) — это программа с [первой страницы](../introduction.md#desktop): таблица с поиском и сортировкой, форма, проверяющая ввод, диаграммы, файлы и вопрос, прежде чем что-либо будет потеряно."
+
+#: getting-started/desktop-programs.md
+msgid "[Windows and Widgets](../reference/gui.md) describes all of `std.gui`."
+msgstr "Весь `std.gui` описан в главе [Окна и виджеты](../reference/gui.md)."
+
 #: getting-started/repl.md
 msgid "Run `klassic` with no arguments to enter the read-eval-print loop. Each entry is compiled to a native executable together with the definitions you made earlier, run, and its value and type are printed:"
 msgstr "Запустите `klassic` без аргументов, чтобы попасть в интерактивный режим (REPL). Каждый ввод компилируется в машинный код вместе с вашими прежними определениями, выполняется, и печатаются его значение и тип:"
@@ -576,7 +668,7 @@ msgstr "Ввод со значением `()` (`val`, `def`, `record`, `enum`, .
 msgid "Commands"
 msgstr "Команды"
 
-#: getting-started/projects.md getting-started/repl.md
+#: getting-started/ai-assistants.md getting-started/projects.md getting-started/repl.md
 msgid "Command"
 msgstr "Команда"
 
@@ -628,7 +720,7 @@ msgstr "Одиночному файлу ничего вокруг не нужн�
 msgid "`klassic new` writes these files, and leaves alone what is there already:"
 msgstr "`klassic new` создаёт эти файлы и не трогает то, что уже есть:"
 
-#: getting-started/projects.md
+#: getting-started/ai-assistants.md getting-started/projects.md
 msgid "What it does"
 msgstr "Что она делает"
 
@@ -671,6 +763,10 @@ msgstr "`main` — программа, к которой относятся `kla
 #: getting-started/projects.md
 msgid "`directory` holds the modules. Programs elsewhere in the project, as in `examples/`, find them there, and so do projects that use this one as a package."
 msgstr "`directory` содержит модули. Программы в других местах проекта, например в `examples/`, находят их там, как и проекты, использующие этот как пакет."
+
+#: getting-started/projects.md
+msgid "`windowed = true` is for programs with windows, and `icon = \"icon.png\"` gives them an icon. They do what [`--windowed` and `--icon`](../native/building.md#programs-with-windows) do."
+msgstr "`windowed = true` предназначено для программ с окнами, а `icon = \"icon.png\"` даёт им значок. Действие то же, что у [`--windowed` и `--icon`](../native/building.md#programs-with-windows)."
 
 #: getting-started/projects.md tour/modules.md
 msgid "Packages"
@@ -761,6 +857,10 @@ msgid "Type errors are reported for the whole file at once, also by `klassic bui
 msgstr "Об ошибках типов сообщается сразу по всему файлу, в том числе в `klassic build` и `klassic program.kl`. Синтаксическая ошибка прекращает чтение своего файла."
 
 #: getting-started/checking-and-testing.md
+msgid "`klassic check --fix src` also changes the files where there is no doubt how: it adds missing imports, corrects misspelled names and removes unused imports. It names each change and reports what is left. `klassic check --json src` prints the problems as [data for other programs](./ai-assistants.md#the-commands-behind-it)."
+msgstr "`klassic check --fix src` ещё и меняет файлы там, где нет сомнений, как это сделать: добавляет недостающие импорты, исправляет имена с опечатками и убирает неиспользуемые импорты. Команда называет каждое изменение и сообщает, что осталось. `klassic check --json src` выводит проблемы как [данные для других программ](./ai-assistants.md#the-commands-behind-it)."
+
+#: getting-started/checking-and-testing.md
 msgid "Warnings"
 msgstr "Предупреждения"
 
@@ -833,6 +933,10 @@ msgid "A comment is Markdown itself, so names of types belong between backquotes
 msgstr "Комментарий сам является текстом Markdown, поэтому имена типов пишут между обратными апострофами. То, что стоит над первым объявлением и отделено от него пустой строкой, относится к модулю. Для функции, где типы опущены, ниже показан тип, найденный компилятором."
 
 #: getting-started/checking-and-testing.md
+msgid "`klassic doc` also knows the standard library. Alone it lists the modules, `klassic doc --brief std.list` shows a module with one line for each declaration, and `klassic doc --search \"sort by\"` finds declarations by words."
+msgstr "`klassic doc` знает и стандартную библиотеку. Без аргументов команда перечисляет модули, `klassic doc --brief std.list` показывает модуль по одной строке на объявление, а `klassic doc --search \"sort by\"` находит объявления по словам."
+
+#: getting-started/checking-and-testing.md reference/gui.md
 msgid "Laying out"
 msgstr "Форматирование"
 
@@ -897,12 +1001,20 @@ msgid "Helix, in `languages.toml`:"
 msgstr "Helix, в `languages.toml`:"
 
 #: getting-started/editors.md
-msgid "For Visual Studio Code there is an extension, which also colors the source, has buttons that run, debug and profile the file, and shows the `@test` functions of open files in the view of tests. Each [release](https://github.com/klassic/klassic/releases) from v0.11.0 on has it as `klassic-vscode.vsix`:"
-msgstr "Для Visual Studio Code есть расширение, которое также подсвечивает исходный текст, добавляет кнопки запуска, отладки и профилирования файла и показывает функции `@test` открытых файлов в панели тестов. Начиная с v0.11.0 оно есть в каждом [выпуске](https://github.com/klassic/klassic/releases) под именем `klassic-vscode.vsix`:"
+msgid "Visual Studio Code"
+msgstr "Visual Studio Code"
 
 #: getting-started/editors.md
-msgid "To make it from the source, run `npm ci && npm run package` in `editors/vscode`. If `klassic` is not in your `PATH`, set `klassic.path`."
-msgstr "Чтобы собрать его из исходного кода, выполните `npm ci && npm run package` в `editors/vscode`. Если `klassic` нет в вашем `PATH`, задайте `klassic.path`."
+msgid "installs the extension of the same release into Visual Studio Code, VSCodium, Cursor, Windsurf and Antigravity, whichever are there. For another editor made from Visual Studio Code, name its command: `klassic vscode /opt/editor/bin/code`. Run it again after `klassic upgrade`. v0.11.1 does not have this command yet; its [release](https://github.com/klassic/klassic/releases) has the extension as `klassic-vscode.vsix`, for `code --install-extension klassic-vscode.vsix`."
+msgstr "устанавливает расширение того же выпуска в те из редакторов Visual Studio Code, VSCodium, Cursor, Windsurf и Antigravity, которые есть на компьютере. Для другого редактора на основе Visual Studio Code укажите его команду: `klassic vscode /opt/editor/bin/code`. После `klassic upgrade` запустите её снова. В v0.11.1 этой команды ещё нет; в её [выпуске](https://github.com/klassic/klassic/releases) расширение лежит как `klassic-vscode.vsix`, для `code --install-extension klassic-vscode.vsix`."
+
+#: getting-started/editors.md
+msgid "Besides what the server offers, the extension colors the source, has buttons that run, debug and profile the file, and shows the `@test` functions of open files in the view of tests. If it finds no compiler, it offers to install one. It looks for `klassic` in your `PATH` and then in `~/.klassic/bin`; the setting `klassic.path` names another place."
+msgstr "Кроме того, что даёт сервер, расширение раскрашивает исходный текст, добавляет кнопки для запуска, отладки и профилирования файла и показывает функции `@test` открытых файлов в панели тестов. Если компилятор не найден, оно предлагает его установить. Оно ищет `klassic` в вашем `PATH`, а затем в `~/.klassic/bin`; настройка `klassic.path` указывает другое место."
+
+#: getting-started/editors.md
+msgid "To make it from the source, run `npm ci && npm run package` in `editors/vscode`."
+msgstr "Чтобы собрать его из исходников, выполните `npm ci && npm run package` в `editors/vscode`."
 
 #: getting-started/editors.md native/building.md
 msgid "Debugging"
@@ -939,6 +1051,126 @@ msgstr "Прежде чем что-либо записать, сервер ко�
 #: getting-started/editors.md
 msgid "Constructors and records print their names, so a program that prints one shows the new name."
 msgstr "Конструкторы и записи печатают свои имена, поэтому программа, которая их выводит, покажет новое имя."
+
+#: getting-started/ai-assistants.md
+msgid "An assistant that writes Klassic needs to know the language as it is now, and to find its own mistakes. The `klassic` command gives it both. There are plugins for Claude Code, Codex and Antigravity; every other assistant can use the commands below, or the server `klassic mcp`."
+msgstr "Ассистенту, который пишет на Klassic, нужно знать язык таким, какой он сейчас, и находить собственные ошибки. Команда `klassic` даёт ему и то и другое. Есть плагины для Claude Code, Codex и Antigravity; любой другой ассистент может пользоваться командами, описанными ниже, или сервером `klassic mcp`."
+
+#: getting-started/ai-assistants.md
+msgid "[Install Klassic](./install.md) first: the plugins run the `klassic` of your `PATH`."
+msgstr "Сначала [установите Klassic](./install.md): плагины запускают тот `klassic`, который находится в вашем `PATH`."
+
+#: getting-started/ai-assistants.md
+msgid "Claude Code"
+msgstr "Claude Code"
+
+#: getting-started/ai-assistants.md
+msgid "Besides the tools, Claude Code sees the mistakes in a `.kl` file right after each edit, from the [language server](./editors.md)."
+msgstr "Кроме инструментов, Claude Code видит ошибки в файле `.kl` сразу после каждой правки благодаря [языковому серверу](./editors.md)."
+
+#: getting-started/ai-assistants.md
+msgid "Codex"
+msgstr "Codex"
+
+#: getting-started/ai-assistants.md
+msgid "Antigravity"
+msgstr "Antigravity"
+
+#: getting-started/ai-assistants.md
+msgid "Other assistants"
+msgstr "Другие ассистенты"
+
+#: getting-started/ai-assistants.md
+msgid "`klassic mcp` is a server for the Model Context Protocol, over standard input and output. Most assistants take it in this form:"
+msgstr "`klassic mcp` — это сервер Model Context Protocol, работающий через стандартный ввод и вывод. Большинство ассистентов принимают его в таком виде:"
+
+#: getting-started/ai-assistants.md
+msgid "Tool"
+msgstr "Инструмент"
+
+#: getting-started/ai-assistants.md
+msgid "shows the guide or a module, or searches the library"
+msgstr "показывает руководство или модуль либо ищет в библиотеке"
+
+#: getting-started/ai-assistants.md
+msgid "reports mistakes in files or in a piece of source, and how to fix them"
+msgstr "сообщает об ошибках в файлах или во фрагменте кода и о том, как их исправить"
+
+#: getting-started/ai-assistants.md
+msgid "makes the changes that leave no doubt, lays the files out, reports the rest"
+msgstr "вносит изменения, не вызывающие сомнений, форматирует файлы, сообщает об остальном"
+
+#: getting-started/ai-assistants.md
+msgid "builds and runs a file or a piece of source, with a limit of time"
+msgstr "собирает и запускает файл или фрагмент кода с ограничением по времени"
+
+#: getting-started/ai-assistants.md
+msgid "runs `@test` functions"
+msgstr "выполняет функции `@test`"
+
+#: getting-started/ai-assistants.md
+msgid "changes a name in the whole project"
+msgstr "меняет имя во всём проекте"
+
+#: getting-started/ai-assistants.md
+msgid "`run` and `test` execute programs with your rights, like a command in the terminal does. An assistant that asks before it uses a tool should ask before these."
+msgstr "`run` и `test` выполняют программы с вашими правами, как и команда в терминале. Ассистент, который спрашивает перед использованием инструмента, должен спрашивать и перед этими двумя."
+
+#: getting-started/ai-assistants.md
+msgid "Without a server, a few lines in the file that your assistant reads, such as `AGENTS.md`, do as well:"
+msgstr "Можно обойтись и без сервера: достаточно нескольких строк в файле, который читает ваш ассистент, например в `AGENTS.md`:"
+
+#: getting-started/ai-assistants.md
+msgid "The commands behind it"
+msgstr "Команды, на которых всё основано"
+
+#: getting-started/ai-assistants.md
+msgid "They are of use to people and scripts as well."
+msgstr "Они полезны и людям, и скриптам."
+
+#: getting-started/ai-assistants.md
+msgid "the language in one page, for those who know others"
+msgstr "язык на одной странице, для тех, кто знает другие"
+
+#: getting-started/ai-assistants.md
+msgid "the modules of the standard library"
+msgstr "модули стандартной библиотеки"
+
+#: getting-started/ai-assistants.md
+msgid "the declarations of a module with their types, one on a line"
+msgstr "объявления модуля с их типами, по одному в строке"
+
+#: getting-started/ai-assistants.md
+msgid "what needs no import"
+msgstr "то, что не требует импорта"
+
+#: getting-started/ai-assistants.md
+msgid "the declarations that have all of the words"
+msgstr "объявления, в которых есть все эти слова"
+
+#: getting-started/ai-assistants.md
+msgid "adds missing imports, corrects misspelled names, reports the rest"
+msgstr "добавляет недостающие импорты, исправляет имена с опечатками, сообщает об остальном"
+
+#: getting-started/ai-assistants.md
+msgid "problems as data"
+msgstr "проблемы в виде данных"
+
+#: getting-started/ai-assistants.md
+msgid "gives what `old` means in line 3 another name everywhere"
+msgstr "везде даёт другое имя тому, что означает `old` в строке 3"
+
+#: getting-started/ai-assistants.md
+msgid "They come out of the compiler itself, so they describe the version that is installed."
+msgstr "Всё это выдаёт сам компилятор, поэтому описывается именно установленная версия."
+
+#: getting-started/ai-assistants.md
+msgid "`check --json` prints one object. Lines and columns count from 1:"
+msgstr "`check --json` выводит один объект. Строки и столбцы считаются с 1:"
+
+#: getting-started/ai-assistants.md
+msgid "A fix is `sure` if `--fix` would make it. Its edits belong together."
+msgstr "У исправления стоит `sure`, если `--fix` его выполнил бы. Его правки применяются вместе."
 
 #: tour/variables.md
 msgid "Klassic has two kinds of bindings:"
@@ -1488,7 +1720,7 @@ msgstr "Словари"
 msgid "Map helpers"
 msgstr "Функции для словарей"
 
-#: reference/stdlib-modules.md tour/collections.md
+#: reference/gui.md reference/stdlib-modules.md tour/collections.md
 msgid "Method"
 msgstr "Метод"
 
@@ -1829,8 +2061,8 @@ msgid "The same syntax brings in the bundled standard library — no files neede
 msgstr "Тот же синтаксис подключает входящую в комплект стандартную библиотеку, без единого файла на диске:"
 
 #: tour/modules.md
-msgid "`Option` (`Some` / `None`) is declared in the prelude, so it needs no import; `std.option` adds its helpers and extension methods. `std.result` ships the `Result` enum (`Ok` / `Err`) plus its helpers; `std.json` and `std.time` are written in pure Klassic on top of them."
-msgstr "`Option` (`Some` / `None`) объявлен в прелюдии и импорта не требует; `std.option` добавляет к нему вспомогательные функции и методы расширения. `std.result` содержит перечисление `Result` (`Ok` / `Err`) и функции для него; `std.json` и `std.time` написаны поверх них на чистом Klassic."
+msgid "`Option` (`Some` / `None`) and `Result` (`Ok` / `Err`) are declared in the prelude, so they need no import; `std.option` and `std.result` add their helpers and extension methods. `std.json` and `std.time` are written in pure Klassic on top of them."
+msgstr "`Option` (`Some` / `None`) и `Result` (`Ok` / `Err`) объявлены в прелюдии, поэтому импорт им не нужен; `std.option` и `std.result` добавляют вспомогательные функции и методы расширения. `std.json` и `std.time` написаны поверх них на чистом Klassic."
 
 #: tour/type-classes.md
 msgid "Klassic supports type classes with method dispatch resolved by the type checker. Higher-kinded examples work too."
@@ -2267,6 +2499,34 @@ msgstr "У Klassic нет бэкенда на C или LLVM: каждый исп
 #: native/building.md
 msgid "That's the whole flow. The compiler runs the same parse → rewrite → type-check → proof-check pipeline for every command, then lowers a supported subset to machine code and writes the executable. `klassic file.kl` and `klassic -e` do the same for the host and run the result immediately."
 msgstr "Вот и весь порядок. Для каждой команды компилятор проходит одни и те же этапы (разбор → переписывание → проверка типов → проверка доказательств), затем переводит поддерживаемое в машинный код и записывает исполняемый файл. `klassic file.kl` и `klassic -e` делают то же для вашей машины и сразу запускают результат."
+
+#: native/building.md
+msgid "Programs with windows"
+msgstr "Программы с окнами"
+
+#: native/building.md
+msgid "A program that uses [`std.gui`](../reference/gui.md) is better off without a console:"
+msgstr "Программе, которая использует [`std.gui`](../reference/gui.md), лучше обходиться без консоли:"
+
+#: native/building.md
+msgid "On Windows, `--windowed` makes a `.exe` that opens no console window when it is started from the desktop. `println` goes nowhere then."
+msgstr "В Windows `--windowed` создаёт `.exe`, который не открывает окно консоли при запуске с рабочего стола. Вывод `println` тогда никуда не попадает."
+
+#: native/building.md
+msgid "On macOS it makes the application `Notes.app` around the executable."
+msgstr "В macOS создаётся приложение `Notes.app`, внутри которого лежит исполняемый файл."
+
+#: native/building.md
+msgid "On Linux it changes nothing."
+msgstr "В Linux ничего не меняется."
+
+#: native/building.md
+msgid "`--icon` implies `--windowed` and takes a square PNG picture, best of 256 by 256 pixels or more, which Windows and macOS show as the icon of the program. What is written depends on `--target`, not on where it is built."
+msgstr "`--icon` включает в себя `--windowed` и принимает квадратное изображение PNG, лучше всего 256 на 256 пикселей или больше, которое Windows и macOS показывают как значок программы. Что именно будет записано, зависит от `--target`, а не от того, где идёт сборка."
+
+#: native/building.md
+msgid "A macOS application is signed ad hoc, which is enough for the Mac it was built on. One that others download needs a signature with a Developer ID and notarization by Apple, or they have to allow it in the system settings. On Linux, a menu entry is a `.desktop` file, which the package of the program brings along."
+msgstr "Приложение для macOS получает ad-hoc-подпись, которой достаточно для того Mac, где его собрали. Приложению, которое будут скачивать другие, нужны подпись с Developer ID и нотаризация Apple, иначе им придётся разрешить его в настройках системы. В Linux пункт меню — это файл `.desktop`, который поставляется в пакете программы."
 
 #: native/building.md
 msgid "Building again"
@@ -2809,8 +3069,24 @@ msgid "A parameter with a function type takes a lambda or a function, which the 
 msgstr "Параметр с функциональным типом принимает лямбду или функцию, которую библиотека может вызывать, пока внешний вызов не вернулся:"
 
 #: native/foreign-functions.md
-msgid "Its parameters are numbers and strings, its result is a number or `Unit`. The library must call it on the thread that made the call. A run-time error in it ends the program, unless an `attempt` inside the function receives it: one around the foreign call does not. A function that a library calls after the foreign call returned, such as one registered for later, is a run-time error."
-msgstr "Её параметры — числа и строки, результат — число или `Unit`. Библиотека должна вызывать её в том потоке, который сделал вызов. Ошибка времени выполнения в ней завершает программу, если только её не примет `attempt` внутри самой функции: `attempt` вокруг внешнего вызова этого не делает. Если библиотека вызывает функцию уже после возврата внешнего вызова, например зарегистрированную на потом, это ошибка времени выполнения."
+msgid "Its parameters are numbers and strings, its result is a number or `Unit`. The library must call it on the thread that made the call. A run-time error in it ends the program, unless an `attempt` inside the function receives it: one around the foreign call does not. Calling it after the foreign call returned is a run-time error too."
+msgstr "Её параметры — числа и строки, результат — число или `Unit`. Библиотека должна вызывать её в том потоке, который сделал вызов. Ошибка времени выполнения в ней завершает программу, если только её не примет `attempt` внутри самой функции: `attempt` вокруг внешнего вызова её не примет. Вызов этой функции после возврата из внешнего вызова — тоже ошибка времени выполнения."
+
+#: native/foreign-functions.md
+msgid "A library that keeps a function and calls it later gets its address from `__lasting(signature, f)`. The signature has a letter for each parameter and, after a `>`, one for the result: `i` for `Int`, `l` for `Long`, `d` for `Double`, `v` for nothing."
+msgstr "Библиотека, которая сохраняет функцию и вызывает её позже, получает её адрес от `__lasting(signature, f)`. В сигнатуре по одной букве на каждый параметр и, после `>`, одна для результата: `i` для `Int`, `l` для `Long`, `d` для `Double`, `v` — ничего."
+
+#: native/foreign-functions.md
+msgid "The function lasts as long as the program, or until the same place in the program is reached again, whose new function then takes over. At most 32 places can call `__lasting`. It must be called on the main thread, during another foreign call, such as the one that waits for events."
+msgstr "Функция действует до конца программы или до тех пор, пока выполнение снова не дойдёт до того же места программы: тогда её сменяет новая функция. Вызывать `__lasting` могут не более 32 мест. Сама функция должна вызываться в главном потоке, во время другого внешнего вызова, например того, который ждёт событий."
+
+#: native/foreign-functions.md
+msgid "Functions found at run time"
+msgstr "Функции, найденные во время выполнения"
+
+#: native/foreign-functions.md
+msgid "An `extern` without a library calls the function whose address is its first argument, such as one that the loader looked up or an entry of a table of functions. The function itself gets the others:"
+msgstr "`extern` без библиотеки вызывает функцию, адрес которой передан первым аргументом: например, найденную загрузчиком или взятую из таблицы функций. Сама функция получает остальные аргументы:"
 
 #: native/foreign-functions.md
 msgid "Memory"
@@ -2849,8 +3125,8 @@ msgid "The prelude is deliberately small. It holds only what nearly every progra
 msgstr "Прелюдия намеренно мала. В ней только то, что нужно почти каждой программе; всё остальное — в модулях `std.*`, которые вы импортируете (см. [Модули стандартной библиотеки](./stdlib-modules.md))."
 
 #: reference/stdlib-prelude.md
-msgid "Option"
-msgstr "Option"
+msgid "Option and Result"
+msgstr "Option и Result"
 
 #: reference/stdlib-prelude.md
 msgid "`Option<a>` is declared in the prelude, so `Some` and `None` work without an import:"
@@ -2861,8 +3137,16 @@ msgid "The helpers and extension methods on `Option` (`getOrElse`, `map`, `flatM
 msgstr "Вспомогательные функции и методы расширения для `Option` (`getOrElse`, `map`, `flatMap`, `filter`, `fold`, ...) находятся в `std.option`:"
 
 #: reference/stdlib-prelude.md
-msgid "A program may declare its own enum that reuses the names `Some` and `None`; its declaration shadows the prelude's."
-msgstr "Программа может объявить собственное перечисление с именами `Some` и `None`; её объявление заслоняет то, что в прелюдии."
+msgid "`Result<a, e>` is what a function that can fail answers, `Ok` or `Err`:"
+msgstr "`Result<a, e>` — то, что возвращает функция, которая может завершиться неудачей: `Ok` или `Err`:"
+
+#: reference/stdlib-prelude.md
+msgid "Its helpers and methods, and `attempt`, are in `std.result`."
+msgstr "Его вспомогательные функции и методы, а также `attempt` находятся в `std.result`."
+
+#: reference/stdlib-prelude.md
+msgid "A program may declare its own enum that reuses these names; its declaration shadows the prelude's."
+msgstr "Программа может объявить собственный enum с этими именами; её объявление заслоняет объявление из прелюдии."
 
 #: reference/stdlib-prelude.md
 msgid "Builtins"
@@ -2961,8 +3245,8 @@ msgid "std.array"
 msgstr "std.array"
 
 #: reference/stdlib-modules.md
-msgid "More for [mutable arrays](../tour/collections.md#arrays). What changes an array changes it in place and returns nothing."
-msgstr "Дополнительно для [изменяемых массивов](../tour/collections.md#arrays). Всё, что меняет массив, меняет его на месте и ничего не возвращает."
+msgid "More for [mutable arrays](../tour/collections.md#arrays). What changes an array changes it in place and returns nothing, except for `removeAt`."
+msgstr "Дополнительные функции для [изменяемых массивов](../tour/collections.md#arrays). То, что меняет массив, меняет его на месте и ничего не возвращает, кроме `removeAt`."
 
 #: reference/stdlib-modules.md
 msgid "A new array of `f(0)`, `f(1)`, ..., `f(n - 1)`"
@@ -2985,6 +3269,14 @@ msgid "Sort by `key(x)`, or by `before(x, y)`; equal elements keep their order"
 msgstr "Сортирует по `key(x)` или по `before(x, y)`; равные элементы сохраняют порядок"
 
 #: reference/stdlib-modules.md
+msgid "Put a value in front of the one at `i`, or take that one out, which is the result"
+msgstr "Поставить значение перед тем, что стоит на месте `i`, или вынуть его — оно и будет результатом"
+
+#: reference/stdlib-modules.md
+msgid "Take everything out"
+msgstr "Вынуть всё"
+
+#: reference/stdlib-modules.md
 msgid "The strings of an `Array<String>` in one"
 msgstr "Строки из `Array<String>`, соединённые в одну"
 
@@ -2997,8 +3289,8 @@ msgid "String helpers ship exclusively as extension methods on `String` so they 
 msgstr "Функции для строк существуют только как методы расширения `String`, чтобы уживаться со встроенными `length` / `trim` / ...:"
 
 #: reference/stdlib-modules.md
-msgid "`substring` and `at` count characters from the start of the text, so their cost grows with the position. Code that scans a long text should go by its UTF-8 bytes, which cost the same anywhere: `byteLength()`, `byteAt(i)`, `byteSlice(start, end)`, `byteIndexOf(needle)` and `byteLastIndexOf(needle)`. `byteSlice` refuses to cut a character in two. `codePoint()` is the Unicode code point of the first character, `chars()` a list of all, and `fromCodePoint(n)` the character with a Unicode number."
-msgstr "`substring` и `at` считают символы с начала текста, поэтому их стоимость растёт с позицией. Код, просматривающий длинный текст, должен опираться на его байты UTF-8, которые везде стоят одинаково: `byteLength()`, `byteAt(i)`, `byteSlice(start, end)`, `byteIndexOf(needle)` и `byteLastIndexOf(needle)`. `byteSlice` отказывается разрезать символ пополам. `codePoint()` — кодовая точка Unicode первого символа, `chars()` — список всех символов, а `fromCodePoint(n)` — символ с данным номером Unicode."
+msgid "`substring`, `at` and `text[i]` count characters from the start of the text or from the place that was last read, whichever is nearer, so that going through a text by places is cheap, but jumping about in a long one is not (and neither is any of it in a program with threads or with `--gc=legacy`). The UTF-8 bytes of a text cost the same anywhere: `byteLength()`, `byteAt(i)`, `byteSlice(start, end)`, `byteIndexOf(needle)` and `byteLastIndexOf(needle)`. `byteSlice` refuses to cut a character in two. `codePoint()` is the Unicode code point of the first character, `chars()` a list of all, and `fromCodePoint(n)` the character with a Unicode number."
+msgstr "`substring`, `at` и `text[i]` отсчитывают символы от начала текста или от последнего прочитанного места, смотря что ближе. Поэтому идти по тексту место за местом дёшево, а прыгать по длинному тексту — нет (в программе с потоками или с `--gc=legacy` дорого и то и другое). Байты UTF-8 стоят одинаково в любом месте текста: `byteLength()`, `byteAt(i)`, `byteSlice(start, end)`, `byteIndexOf(needle)` и `byteLastIndexOf(needle)`. `byteSlice` отказывается разрезать символ надвое. `codePoint()` — кодовая точка Unicode первого символа, `chars()` — список всех символов, а `fromCodePoint(n)` — символ с данным номером Unicode."
 
 #: reference/stdlib-modules.md
 msgid "std.math"
@@ -3097,8 +3389,8 @@ msgid "The chaining surface is `map(r, f)` / `flatMap(r, f)` / `andThen(r, f)`, 
 msgstr "Для цепочек есть `map(r, f)` / `flatMap(r, f)` / `andThen(r, f)`, `mapErr(r, g)`, `orElse(r, h)`, `filter(r, p, errVal)`, `fold(r, onOk, onErr)` и `toOption(r)` с методами `.map`, `.flatMap`, `.andThen`, `.mapErr`, `.orElse`, `.filter`, `.fold` и `.toOption`. `map` / `filter` / `fold` / `flatMap` / `orElse` — те же имена, что в `std.option` и `std.list`; при совместном импорте лучше форма метода, которая выбирается по типу получателя:"
 
 #: reference/stdlib-modules.md
-msgid "The underlying ADT:"
-msgstr "Лежащий в основе алгебраический тип:"
+msgid "The type itself is declared in the prelude, so `Ok` and `Err` need no import:"
+msgstr "Сам тип объявлен в прелюдии, поэтому `Ok` и `Err` не требуют импорта:"
 
 #: reference/stdlib-modules.md
 msgid "Direct pattern matching is also available:"
@@ -3877,16 +4169,144 @@ msgid "Windows and Widgets (`std.gui`)"
 msgstr "Окна и виджеты (`std.gui`)"
 
 #: reference/gui.md
-msgid "`std.gui` opens windows with the operating system's own widgets: GTK 3 on Linux, Win32 on Windows and AppKit on macOS. The same program builds for all three."
-msgstr "`std.gui` открывает окна с виджетами самой операционной системы: GTK 3 в Linux, Win32 в Windows и AppKit в macOS. Одна и та же программа собирается для всех трёх."
+msgid "`std.gui` makes desktop programs for Windows, macOS and Linux from one source. It uses the widgets of the system (Win32, AppKit and GTK 3), so typing, selecting, screen readers and input methods work as they do in other programs, and gives them one modern look, light and dark."
+msgstr "`std.gui` позволяет из одного исходного текста делать настольные программы для Windows, macOS и Linux. Он использует виджеты системы (Win32, AppKit и GTK 3), поэтому набор текста, выделение, программы чтения с экрана и методы ввода работают как в других программах, и придаёт им единый современный вид, светлый и тёмный."
 
 #: reference/gui.md
-msgid "`examples/gui_counter.kl` and `examples/gui_notes.kl` in the repository show the widgets, menus and dialogs."
-msgstr "`examples/gui_counter.kl` и `examples/gui_notes.kl` в репозитории показывают виджеты, меню и диалоги."
+msgid "The [examples](https://github.com/klassic/klassic/tree/main/examples) are whole programs:"
+msgstr "[Примеры](https://github.com/klassic/klassic/tree/main/examples) — это законченные программы:"
+
+#: reference/gui.md
+msgid "Program"
+msgstr "Программа"
+
+#: reference/gui.md
+msgid "Shows"
+msgstr "Показывает"
+
+#: reference/gui.md
+msgid "the one above"
+msgstr "программа, приведённая выше"
+
+#: reference/gui.md
+msgid "every kind of widget, in the theme and the color you choose"
+msgstr "все виды виджетов в выбранных вами теме и цвете"
+
+#: reference/gui.md
+msgid "an application: a table with search and sorting, a dialog that checks what is typed, a chart, files, unsaved changes"
+msgstr "приложение: таблица с поиском и сортировкой, диалог с проверкой ввода, диаграмма, файлы, несохранённые изменения"
+
+#: reference/gui.md
+msgid "a list and an editor that saves by itself"
+msgstr "список и редактор, который сохраняет сам"
+
+#: reference/gui.md
+msgid "drawing with the mouse, undo and redo"
+msgstr "рисование мышью, отмена и повтор"
 
 #: reference/gui.md
 msgid "On Linux the program needs GTK 3 (`libgtk-3-0`) when it runs. Windows and macOS need nothing installed."
 msgstr "В Linux программе при запуске нужна GTK 3 (`libgtk-3-0`). В Windows и macOS ничего устанавливать не нужно."
+
+#: reference/gui.md
+msgid "How a program is put together"
+msgstr "Как устроена программа"
+
+#: reference/gui.md
+msgid "Make a window, put widgets into it, and call `run()`, which shows the windows and returns when all of them are closed. The first argument of a widget is what it is in, the last one a function that is called when the user does something:"
+msgstr "Создайте окно, поместите в него виджеты и вызовите `run()`: он показывает окна и возвращается, когда все они закрыты. Первый аргумент виджета — то, в чём он находится, последний — функция, которая вызывается, когда пользователь что-то делает:"
+
+#: reference/gui.md
+msgid "That handler can be left out and set later: `onClick(button, handler)`, `onEdit(field, handler)`, `onChange` for amounts, `onToggle` for marks, `onSelect` for lists. Only what the user does calls it, not what the program changes."
+msgstr "Этот обработчик можно опустить и задать позже: `onClick(button, handler)`, `onEdit(field, handler)`, `onChange` для величин, `onToggle` для отметок, `onSelect` для списков. Его вызывают только действия пользователя, а не изменения, сделанные программой."
+
+#: reference/gui.md
+msgid "A function can use widgets that are made after the one that calls it, but it is written below them:"
+msgstr "Функция может использовать виджеты, созданные после того, который её вызывает, но пишется она ниже них:"
+
+#: reference/gui.md
+msgid "What describes a widget can follow it as methods, which return the widget: `button(bar, \"Save\").icon(\"save\").tooltip(\"Save the file\").primary()`. The functions `setText`, `setEnabled` and so on change a widget later."
+msgstr "То, что описывает виджет, можно дописать за ним методами, которые возвращают этот виджет: `button(bar, \"Save\").icon(\"save\").tooltip(\"Save the file\").primary()`. Функции `setText`, `setEnabled` и другие меняют виджет позже."
+
+#: reference/gui.md
+msgid "Widgets take the size that they need, for their text in the font of the system, and are placed again when a text or the window changes. Nothing has to be measured in pixels."
+msgstr "Виджеты принимают размер, нужный для их текста в системном шрифте, и размещаются заново, когда меняется текст или окно. Ничего не нужно отмерять в пикселях."
+
+#: reference/gui.md
+msgid "Holds its widgets"
+msgstr "Размещает свои виджеты"
+
+#: reference/gui.md
+msgid "from top to bottom; without sizes it is as large as its widgets need"
+msgstr "сверху вниз; если размеры не заданы, оно такое, какое нужно его виджетам"
+
+#: reference/gui.md
+msgid "from top to bottom"
+msgstr "сверху вниз"
+
+#: reference/gui.md
+msgid "side by side"
+msgstr "рядом друг с другом"
+
+#: reference/gui.md
+msgid "in columns that line up, such as labels and fields"
+msgstr "в выровненных столбцах, например подписи и поля"
+
+#: reference/gui.md
+msgid "from top to bottom on a surface of its own"
+msgstr "сверху вниз на отдельной поверхности"
+
+#: reference/gui.md
+msgid "from top to bottom in a frame with a title"
+msgstr "сверху вниз в рамке с заголовком"
+
+#: reference/gui.md
+msgid "on pages, one of which is seen"
+msgstr "на страницах, из которых видна одна"
+
+#: reference/gui.md
+msgid "two parts with a divider that the user moves; `share` is the percentage of the first"
+msgstr "в двух частях с разделителем, который двигает пользователь; `share` — доля первой в процентах"
+
+#: reference/gui.md
+msgid "in a part that scrolls"
+msgstr "в прокручиваемой части"
+
+#: reference/gui.md
+msgid "along the top and the bottom of the window"
+msgstr "вдоль верхнего и нижнего края окна"
+
+#: reference/gui.md
+msgid "where `place(widget, x, y, width, height)` puts them"
+msgstr "там, куда их помещает `place(widget, x, y, width, height)`"
+
+#: reference/gui.md
+msgid "Means"
+msgstr "Значение"
+
+#: reference/gui.md
+msgid "takes the room that is left over; several share it by weight"
+msgstr "занимает оставшееся место; несколько виджетов делят его по весу"
+
+#: reference/gui.md
+msgid "where it lies in more room than it needs: `\"start\"`, `\"center\"`, `\"end\"`, or `\"fill\"` to take it all"
+msgstr "где он располагается, если места больше, чем нужно: `\"start\"`, `\"center\"`, `\"end\"` или `\"fill\"`, чтобы занять всё"
+
+#: reference/gui.md
+msgid "a size of its own"
+msgstr "собственный размер"
+
+#: reference/gui.md
+msgid "the room around and between what it holds"
+msgstr "отступы вокруг содержимого и между его частями"
+
+#: reference/gui.md
+msgid "takes several columns of a grid"
+msgstr "занимает несколько столбцов сетки"
+
+#: reference/gui.md
+msgid "`spacer(row)` pushes what follows to the end. Text areas, lists, tables and trees grow without being told. A window cannot be made smaller than its widgets need. Lengths are in units of which a screen of normal density has 96 to the inch; they grow with the density of the screen."
+msgstr "`spacer(row)` сдвигает всё следующее к концу. Текстовые области, списки, таблицы и деревья растут сами. Окно нельзя сделать меньше, чем нужно его виджетам. Длины измеряются в единицах, которых на экране обычной плотности 96 на дюйм; они растут вместе с плотностью экрана."
 
 #: reference/gui.md
 msgid "Widgets"
@@ -3897,252 +4317,280 @@ msgid "Makes"
 msgstr "Создаёт"
 
 #: reference/gui.md
-msgid "a window"
-msgstr "окно"
-
-#: reference/gui.md
-msgid "widgets stacked from top to bottom"
-msgstr "виджеты друг под другом"
-
-#: reference/gui.md
-msgid "widgets side by side, in equal widths"
-msgstr "виджеты рядом, одинаковой ширины"
-
-#: reference/gui.md
 msgid "a line of text"
 msgstr "строку текста"
+
+#: reference/gui.md
+msgid "a title"
+msgstr "заголовок"
+
+#: reference/gui.md
+msgid "text that is broken into lines"
+msgstr "текст, который переносится по строкам"
 
 #: reference/gui.md
 msgid "a button"
 msgstr "кнопку"
 
 #: reference/gui.md
-msgid "an editable line; `onChange` gets the text"
-msgstr "редактируемую строку; `onChange` получает текст"
+msgid "text to press"
+msgstr "текст, на который нажимают"
 
 #: reference/gui.md
-msgid "a checkbox; `onToggle` gets the new state"
-msgstr "флажок; `onToggle` получает новое состояние"
+msgid "a line to type in"
+msgstr "строка для ввода"
 
 #: reference/gui.md
-msgid "a slider over whole numbers"
-msgstr "ползунок по целым числам"
+msgid "the same, showing dots"
+msgstr "то же, но показывает точки"
 
 #: reference/gui.md
-msgid "editable lines, separated by `\\n`"
-msgstr "редактируемые строки, разделённые `\\n`"
+msgid "several lines, separated by `\\n`"
+msgstr "несколько строк, разделённых `\\n`"
 
 #: reference/gui.md
-msgid "lines to choose one from"
-msgstr "строки, из которых выбирают одну"
+msgid "a mark"
+msgstr "отметка"
 
 #: reference/gui.md
-msgid "one line to choose, shown closed"
-msgstr "одну строку на выбор, показанную свёрнутой"
-
-#: reference/gui.md
-msgid "a title in large bold type"
-msgstr "заголовок крупным жирным шрифтом"
-
-#: reference/gui.md
-msgid "how far something is, 0 to 100"
-msgstr "насколько что-то продвинулось, от 0 до 100"
-
-#: reference/gui.md
-msgid "a line across"
-msgstr "горизонтальную линию"
-
-#: reference/gui.md
-msgid "a column in a frame with a title"
-msgstr "столбец в рамке с заголовком"
-
-#: reference/gui.md
-msgid "a text field that shows dots"
-msgstr "текстовое поле, где видны точки"
+msgid "a switch"
+msgstr "переключатель"
 
 #: reference/gui.md
 msgid "choices of which one is taken"
 msgstr "варианты, из которых выбран один"
 
 #: reference/gui.md
-msgid "pages, one seen at a time"
-msgstr "страницы, из которых видна одна"
+msgid "one line to choose, shown closed"
+msgstr "одну строку на выбор, показанную свёрнутой"
 
 #: reference/gui.md
-msgid "rows of text under column titles"
-msgstr "строки текста под заголовками столбцов"
+msgid "lines to choose from"
+msgstr "строки, из которых выбирают"
 
 #: reference/gui.md
-msgid "a line along the bottom of a window"
-msgstr "строку внизу окна"
-
-#: reference/gui.md
-msgid "a whole number with arrows"
-msgstr "целое число со стрелками"
-
-#: reference/gui.md
-msgid "a part whose widgets lie where `place` puts them"
-msgstr "часть, виджеты которой лежат там, куда их ставит `place`"
-
-#: reference/gui.md
-msgid "a surface to draw on"
-msgstr "поверхность для рисования"
+msgid "rows of text in columns"
+msgstr "строки текста в столбцах"
 
 #: reference/gui.md
 msgid "nodes with nodes under them"
 msgstr "узлы с узлами под ними"
 
 #: reference/gui.md
-msgid "A window stacks what is put directly in it, like a column. Text areas and list boxes take the height the other widgets leave, so they grow with the window."
-msgstr "Окно складывает то, что помещено прямо в него, как столбец. Текстовые области и списки занимают высоту, которую оставляют прочие виджеты, поэтому растут вместе с окном."
+msgid "a whole number on a line"
+msgstr "целое число на линии"
 
 #: reference/gui.md
-msgid "Reading and changing"
-msgstr "Чтение и изменение"
+msgid "a whole number to type or step"
+msgstr "целое число, которое вводят или меняют по шагам"
 
 #: reference/gui.md
-msgid "A list box or a drop-down has `selected(list)` (a place counted from 0, or -1), `select(list, place)` and `setItems(list, items)`."
-msgstr "У списка и раскрывающегося списка есть `selected(list)` (место, считая от 0, или -1), `select(list, place)` и `setItems(list, items)`."
+msgid "a day, written `\"2026-12-31\"`, with a calendar"
+msgstr "день в виде `\"2026-12-31\"`, с календарём"
 
 #: reference/gui.md
-msgid "`setText`, `text`, `setChecked`, `isChecked`, `setValue`, `value` and `setEnabled` take the widget. A change the program makes does not call the widget's handler; only what the user does."
-msgstr "`setText`, `text`, `setChecked`, `isChecked`, `setValue`, `value` и `setEnabled` принимают виджет. Изменение, сделанное программой, не вызывает обработчик виджета; его вызывают только действия пользователя."
+msgid "how far something is, 0 to 100"
+msgstr "насколько что-то продвинулось, от 0 до 100"
 
 #: reference/gui.md
-msgid "`click(widget)` does what the user's click would, which is how a program can test itself. The handler runs at the next `step` or in `run`."
-msgstr "`click(widget)` делает то же, что щелчок пользователя; так программа может проверять себя сама. Обработчик выполняется при следующем `step` или в `run`."
+msgid "a line"
+msgstr "линия"
 
 #: reference/gui.md
-msgid "A handler can only read what is bound where it is written. When two widgets need each other, set the handler after both are made, with `onSelect(list, handler)` or `onEdit(field, handler)`."
-msgstr "Обработчик может читать только то, что определено в месте, где он написан. Если два виджета нужны друг другу, задайте обработчик после создания обоих, через `onSelect(list, handler)` или `onEdit(field, handler)`."
+msgid "a picture"
+msgstr "изображение"
 
 #: reference/gui.md
-msgid "`choose(list, place)` chooses a line as the user would, and `click` also works on a menu item."
-msgstr "`choose(list, place)` выбирает строку, как это сделал бы пользователь, а `click` работает и для пункта меню."
+msgid "a surface to draw on"
+msgstr "поверхность для рисования"
 
 #: reference/gui.md
-msgid "Forms"
-msgstr "Формы"
+msgid "Reading and changing them:"
+msgstr "Как их читать и менять:"
 
 #: reference/gui.md
-msgid "A page is a column. A radio group, tabs and a table answer `selected`, `select`, `choose` and `onSelect` as a list box does. A radio group always has one choice taken. `setRows` replaces the rows of a table."
-msgstr "Страница — это столбец. Группа переключателей, вкладки и таблица отвечают на `selected`, `select`, `choose` и `onSelect` так же, как список. В группе переключателей всегда выбран один вариант. `setRows` заменяет строки таблицы."
+msgid "For"
+msgstr "Для чего"
 
 #: reference/gui.md
-msgid "`setTooltip(widget, text)` shows a few words while the pointer rests on a widget. `onClick(button, handler)` replaces the handler of a button or menu item."
-msgstr "`setTooltip(widget, text)` показывает несколько слов, пока указатель стоит на виджете. `onClick(button, handler)` заменяет обработчик кнопки или пункта меню."
+msgid "whatever has a text; `setTitle` for a window"
+msgstr "всё, у чего есть текст; для окна — `setTitle`"
 
 #: reference/gui.md
-msgid "`examples/gui_forms.kl` shows these together."
-msgstr "`examples/gui_forms.kl` показывает всё это вместе."
+msgid "sliders, number boxes, progress bars"
+msgstr "ползунки, числовые поля, индикаторы выполнения"
 
 #: reference/gui.md
-msgid "Places and drawing"
-msgstr "Размещение и рисование"
+msgid "check boxes, switches, menu items with a mark"
+msgstr "флажки, переключатели, пункты меню с отметкой"
 
 #: reference/gui.md
-msgid "`place(widget, x, y, width, height)` puts a widget of a panel at `x`, `y` from its upper left corner."
-msgstr "`place(widget, x, y, width, height)` помещает виджет панели в точку `x`, `y` от её левого верхнего угла."
+msgid "lists, drop-downs, radio groups, tabs, tables, trees: a place counted from 0, or -1"
+msgstr "списки, раскрывающиеся списки, группы переключателей, вкладки, таблицы, деревья: место, считая с 0, или -1"
 
 #: reference/gui.md
-msgid "A canvas keeps what is drawn on it: `fillRect`, `fillOval`, `drawLine`, `drawText` and `drawImage` (a PNG or JPEG file) add to it, and `clear(canvas, color)` takes everything off. Colors are written `\"#RRGGBB\"`. It is painted at the next `step`. `onPress` hears of presses of the mouse, and `pressAt` does what a user's press would."
-msgstr "Холст хранит то, что на нём нарисовано: `fillRect`, `fillOval`, `drawLine`, `drawText` и `drawImage` (файл PNG или JPEG) добавляют к нему, а `clear(canvas, color)` убирает всё. Цвета пишутся как `\"#RRGGBB\"`. Отрисовка происходит при следующем `step`. `onPress` узнаёт о нажатиях мыши, а `pressAt` делает то же, что нажатие пользователя."
+msgid "date pickers"
+msgstr "выбор даты"
 
 #: reference/gui.md
-msgid "`examples/gui_canvas.kl` shows these together."
-msgstr "`examples/gui_canvas.kl` показывает всё это вместе."
+msgid "every widget"
+msgstr "любой виджет"
 
 #: reference/gui.md
-msgid "Trees"
-msgstr "Деревья"
+msgid "fields"
+msgstr "поля"
 
 #: reference/gui.md
-msgid "`addNode(tree, under, title)` adds a node under another, or at the top with `-1`, and answers its number: nodes are numbered from 0 as they are added. `selected`, `select`, `choose` and `onSelect` speak of those numbers. `clearNodes` takes every node out."
-msgstr "`addNode(tree, under, title)` добавляет узел под другим, а с `-1` — на верхний уровень, и отвечает его номером: узлы нумеруются от 0 в порядке добавления. Эти номера используют `selected`, `select`, `choose` и `onSelect`. `clearNodes` убирает все узлы."
+msgid "every widget; the handler of `onFocus` learns whether the focus came or went"
+msgstr "любой виджет; обработчик `onFocus` узнаёт, пришёл фокус или ушёл"
 
 #: reference/gui.md
-msgid "Looks"
-msgstr "Внешний вид"
+msgid "`setError(field, reason)` marks a field as wrong, with the reason as its tooltip, until it is called with `\"\"`:"
+msgstr "`setError(field, reason)` помечает поле как ошибочное и показывает причину во всплывающей подсказке, пока функцию не вызовут с `\"\"`:"
 
 #: reference/gui.md
-msgid "`setColor` is the color of the text of a label, button, field, text area or list; `setBackground` the color behind a window or one of those. Colors are written `\"#RRGGBB\"`. Where nothing is set, the system's looks stay. Some systems keep their own colors for a part of a widget: check boxes and sliders follow the window, and on macOS a button that is not colored keeps the color of its title."
-msgstr "`setColor` — цвет текста надписи, кнопки, поля, текстовой области или списка; `setBackground` — цвет позади окна или одного из них. Цвета пишутся как `\"#RRGGBB\"`. Там, где ничего не задано, остаётся вид системы. Некоторые системы сохраняют для части виджета свои цвета: флажки и ползунки следуют за окном, а в macOS неокрашенная кнопка сохраняет цвет своей надписи."
+msgid "Tables and trees"
+msgstr "Таблицы и деревья"
 
 #: reference/gui.md
-msgid "On Windows the program scales itself to the screen, so it stays sharp on a high-density display. Sizes given to the library are in the same units on every screen."
-msgstr "В Windows программа сама подстраивается под масштаб экрана, поэтому остаётся чёткой на дисплее высокой плотности. Размеры, передаваемые библиотеке, на всех экранах в одних единицах."
+msgid "`addRow`, `removeRow`, `setCell`, `cell` and `rowCount` work on single rows. A row keeps its number however the table is sorted."
+msgstr "`addRow`, `removeRow`, `setCell`, `cell` и `rowCount` работают с отдельными строками. Строка сохраняет свой номер, как бы ни была отсортирована таблица."
 
 #: reference/gui.md
-msgid "`examples/gui_gallery.kl` shows these together."
-msgstr "`examples/gui_gallery.kl` показывает всё это вместе."
+msgid "A press on a title sorts by that column, which `setSortable(table, false)` turns off; `sortRows(table, column, ascending)` does it from the program. A column of numbers is sorted as numbers."
+msgstr "Нажатие на заголовок сортирует по этому столбцу, что отключается вызовом `setSortable(table, false)`; `sortRows(table, column, ascending)` делает это из программы. Столбец чисел сортируется как числа."
 
 #: reference/gui.md
-msgid "Menus"
-msgstr "Меню"
+msgid "`setEditable(table, (row, column, text) => ...)` lets the user change cells."
+msgstr "`setEditable(table, (row, column, text) => ...)` позволяет пользователю менять ячейки."
 
 #: reference/gui.md
-msgid "On macOS the bar at the top of the screen holds the menus of all windows, with Quit and Edit menus in front."
-msgstr "В macOS полоса вверху экрана содержит меню всех окон, а перед ними меню завершения и правки."
+msgid "`setMultiSelect` allows several rows, which `selectedRows` lists."
+msgstr "`setMultiSelect` позволяет выбирать несколько строк, которые перечисляет `selectedRows`."
 
 #: reference/gui.md
-msgid "Timers"
-msgstr "Таймеры"
+msgid "`onActivate` hears of a double click and of Enter, on lists and trees too."
+msgstr "`onActivate` узнаёт о двойном щелчке и о клавише Enter, в том числе в списках и деревьях."
 
 #: reference/gui.md
-msgid "`every(window, millis, handler)` runs the handler again and again, `after(window, millis, handler)` once. Both return the timer, which `stop(timer)` ends; closing the window ends it too. A handler runs when the program is waiting for events, so a timer can be late but never interrupts."
-msgstr "`every(window, millis, handler)` выполняет обработчик снова и снова, `after(window, millis, handler)` — один раз. Оба возвращают таймер, который останавливает `stop(timer)`; закрытие окна тоже его останавливает. Обработчик выполняется, когда программа ждёт событий, поэтому таймер может опоздать, но никогда не прерывает."
+msgid "`addNode(tree, under, title)` adds a node under another, or at the top with `-1`, and answers its number. `removeNode` takes it out with what is under it, `setExpanded` opens or closes it, and `onExpand` hears when the user opens it, which is the time to fill it in. `nodeText`, `setNodeText` and `nodeParent` tell about one."
+msgstr "`addNode(tree, under, title)` добавляет узел под другим, а с `-1` — на верхний уровень, и возвращает его номер. `removeNode` убирает узел вместе со всем, что под ним, `setExpanded` раскрывает или сворачивает его, а `onExpand` узнаёт, что пользователь его раскрыл: тогда его и пора заполнять. `nodeText`, `setNodeText` и `nodeParent` относятся к одному узлу."
+
+#: reference/gui.md
+msgid "Menus and keys"
+msgstr "Меню и клавиши"
+
+#: reference/gui.md
+msgid "`Ctrl` is the Command key on macOS, where the bar at the top of the screen holds the menus, with those that every program has. Copy, cut, paste and undo work in fields without being asked for. Tab goes from widget to widget, Enter presses the `primary` button and Escape closes a dialog."
+msgstr "`Ctrl` в macOS — это клавиша Command; там меню находятся в строке вверху экрана вместе с теми, что есть у каждой программы. Копирование, вырезание, вставка и отмена работают в полях сами по себе. Tab переходит от виджета к виджету, Enter нажимает кнопку с `primary`, а Escape закрывает диалог."
 
 #: reference/gui.md
 msgid "Dialogs"
 msgstr "Диалоги"
 
 #: reference/gui.md
-msgid "`alert(window, message)` shows a message. `confirm(window, message)` is true when the user answers OK. `openFile(window)` and `saveFile(window)` give the chosen path as `Some(path)`, or `None`. Each waits for the user, and no handler runs meanwhile."
-msgstr "`alert(window, message)` показывает сообщение. `confirm(window, message)` истинно, если пользователь ответил OK. `openFile(window)` и `saveFile(window)` дают выбранный путь как `Some(path)` или `None`. Каждый ждёт пользователя, и обработчики в это время не выполняются."
+msgid "Answers"
+msgstr "Ответ"
 
 #: reference/gui.md
-msgid "`scriptDialogs(Some(path))` and `scriptDialogs(None)` are for tests: no dialog is shown from then on, and each is answered as said."
-msgstr "`scriptDialogs(Some(path))` и `scriptDialogs(None)` предназначены для тестов: с этого момента диалоги не показываются, а каждый получает указанный ответ."
+msgid "nothing"
+msgstr "ничего"
 
 #: reference/gui.md
-msgid "Running"
-msgstr "Выполнение"
+msgid "whether the user agrees"
+msgstr "согласен ли пользователь"
 
 #: reference/gui.md
-msgid "`run()` shows every window and handles events until all of them are closed or `quit()` is called."
-msgstr "`run()` показывает все окна и обрабатывает события, пока все они не закрыты или не вызван `quit()`."
+msgid "the same, for what cannot be undone"
+msgstr "то же, для того, что нельзя отменить"
 
 #: reference/gui.md
-msgid "`step(wait)` handles what has happened, after sleeping for the next event if `wait` is true. Use it for a loop of your own."
-msgstr "`step(wait)` обрабатывает то, что произошло, а если `wait` истинно, сначала спит до следующего события. Используйте его для собственного цикла."
+msgid "`Some` text or `None`"
+msgstr "`Some` с текстом или `None`"
 
 #: reference/gui.md
-msgid "`show(window)` puts one window on screen."
-msgstr "`show(window)` выводит одно окно на экран."
+msgid "paths, from the dialog of the system"
+msgstr "пути из системного диалога"
 
 #: reference/gui.md
-msgid "Handlers run on the main thread, one at a time. All of `std.gui` must be used from the main thread. A long computation in a handler freezes the window."
-msgstr "Обработчики выполняются в основном потоке, по одному. Всем `std.gui` нужно пользоваться из основного потока. Долгое вычисление в обработчике замораживает окно."
+msgid "`yes` and `no` are the words on the buttons; better than OK is what will happen, such as `\"Delete\"`. A kind of file is written `\"Pictures: png, jpg\"`."
+msgstr "`yes` и `no` — слова на кнопках; лучше, чем OK, сказать, что произойдёт, например `\"Delete\"`. Вид файлов записывается как `\"Pictures: png, jpg\"`."
 
 #: reference/gui.md
-msgid "Closing"
-msgstr "Закрытие"
+msgid "A dialog of your own is a window that belongs to another. `showDialog` returns when it is closed:"
+msgstr "Собственный диалог — это окно, принадлежащее другому. `showDialog` возвращается, когда оно закрыто:"
 
 #: reference/gui.md
-msgid "A widget belongs to its window. Closing the window destroys everything in it, and there is nothing else to free. Using one of its widgets afterwards is a run-time error, which `attempt` can receive. `close(window)` closes it from the program. `onClose(window, handler)` replaces what the user's close does: the window stays open unless the handler calls `close`."
-msgstr "Виджет принадлежит своему окну. Закрытие окна уничтожает всё в нём, и освобождать больше ничего не нужно. Использовать его виджет после этого — ошибка времени выполнения, которую может принять `attempt`. `close(window)` закрывает его из программы. `onClose(window, handler)` заменяет то, что происходит при закрытии пользователем: окно остаётся открытым, если обработчик не вызовет `close`."
+msgid "`popup(anchor)` is a small window at a widget, which goes away when the user presses elsewhere."
+msgstr "`popup(anchor)` — небольшое окно возле виджета, которое исчезает, когда пользователь нажимает в другом месте."
 
 #: reference/gui.md
-msgid "`isOpen(window)` and `openWindows()` tell what is left."
-msgstr "`isOpen(window)` и `openWindows()` сообщают, что осталось."
+msgid "`clipboard()` and `setClipboard(text)` read and write what is copied."
+msgstr "`clipboard()` и `setClipboard(text)` читают и записывают скопированное."
 
 #: reference/gui.md
-msgid "Differences between the systems"
-msgstr "Различия между системами"
+msgid "Looks"
+msgstr "Внешний вид"
 
 #: reference/gui.md
-msgid "Windows: a program also gets a console window when it is started outside a terminal."
-msgstr "Windows: программа, запущенная не из терминала, получает ещё и окно консоли."
+msgid "The look follows the system, dark or light. `setTheme(\"dark\")`, `\"light\"` or `\"system\"` chooses, `isDark()` tells, and `setAccent(\"#7c3aed\")` changes the color of what stands out."
+msgstr "Внешний вид следует системе, тёмной или светлой. `setTheme(\"dark\")`, `\"light\"` или `\"system\"` выбирает его, `isDark()` сообщает, какой он, а `setAccent(\"#7c3aed\")` меняет цвет того, что выделяется."
+
+#: reference/gui.md
+msgid "`.primary()` marks the button to press, `.danger()` one that destroys something, and `.flat()` shows no frame until the pointer is there. `.color(c)`, `.background(c)` and `.font(size, bold)` change single widgets. A color is `\"#RRGGBB\"`, which stays, or the name of a tone, which follows the theme: `\"text\"`, `\"muted\"`, `\"accent\"`, `\"danger\"`, `\"success\"`, `\"warning\"`, `\"window\"`, `\"card\"`, `\"border\"`, `\"selection\"`, `\"fill\"`."
+msgstr "`.primary()` отмечает главную кнопку, `.danger()` — кнопку, которая что-то уничтожает, а `.flat()` не показывает рамку, пока на кнопке нет указателя. `.color(c)`, `.background(c)` и `.font(size, bold)` меняют отдельные виджеты. Цвет — это `\"#RRGGBB\"`, который не меняется, или имя тона, который следует теме: `\"text\"`, `\"muted\"`, `\"accent\"`, `\"danger\"`, `\"success\"`, `\"warning\"`, `\"window\"`, `\"card\"`, `\"border\"`, `\"selection\"`, `\"fill\"`."
+
+#: reference/gui.md
+msgid "`.icon(name)` puts one of the built-in icons on a button; `iconNames()` lists them and the gallery shows them."
+msgstr "`.icon(name)` помещает на кнопку один из встроенных значков; `iconNames()` перечисляет их, а пример gallery показывает."
+
+#: reference/gui.md
+msgid "There are `fillRect`, `drawRect`, `fillRoundRect`, `drawRoundRect`, `fillOval`, `drawOval`, `drawLine`, `drawLines`, `fillPolygon`, `fillSlice`, `drawText`, `drawImage` (PNG or JPEG) and `drawIcon`. A canvas keeps what is drawn, so nothing has to be drawn again when the window was covered; `clear(canvas, color)` begins anew. `textWidth(words, size, bold)` helps to place text."
+msgstr "Есть `fillRect`, `drawRect`, `fillRoundRect`, `drawRoundRect`, `fillOval`, `drawOval`, `drawLine`, `drawLines`, `fillPolygon`, `fillSlice`, `drawText`, `drawImage` (PNG или JPEG) и `drawIcon`. Холст хранит нарисованное, поэтому после того, как окно было закрыто другим, ничего не нужно рисовать заново; `clear(canvas, color)` начинает с чистого листа. `textWidth(words, size, bold)` помогает разместить текст."
+
+#: reference/gui.md
+msgid "`onMouse` gives a `MouseEvent` with `action` (`\"press\"`, `\"release\"`, `\"move\"`, `\"drag\"`, `\"wheel\"`, `\"leave\"`), `x`, `y`, `button`, `clicks`, `wheel`, `shift`, `ctrl` and `alt`. `onKey` gives a `KeyEvent` with `key`, the `text` it types, and the same three. `onResize(canvas, (width, height) => ...)` is the time to draw for a new size."
+msgstr "`onMouse` передаёт `MouseEvent` с полями `action` (`\"press\"`, `\"release\"`, `\"move\"`, `\"drag\"`, `\"wheel\"`, `\"leave\"`), `x`, `y`, `button`, `clicks`, `wheel`, `shift`, `ctrl` и `alt`. `onKey` передаёт `KeyEvent` с полями `key`, `text` (набранный текст) и теми же тремя модификаторами. `onResize(canvas, (width, height) => ...)` — время рисовать для нового размера."
+
+#: reference/gui.md
+msgid "Time, long work and errors"
+msgstr "Время, долгая работа и ошибки"
+
+#: reference/gui.md
+msgid "`every(window, millis, handler)` runs the handler again and again, `after(window, millis, handler)` once; `stop(timer)` ends either."
+msgstr "`every(window, millis, handler)` выполняет обработчик снова и снова, `after(window, millis, handler)` — один раз; `stop(timer)` останавливает и то и другое."
+
+#: reference/gui.md
+msgid "Handlers run on the main thread, one at a time, and the window stands still meanwhile. What takes long belongs into the background. `work` runs in a thread of its own and must not touch widgets; `done` gets its result on the main thread:"
+msgstr "Обработчики выполняются в главном потоке, по одному, и окно в это время стоит. Всё долгое следует делать в фоне. `work` выполняется в отдельном потоке и не должен трогать виджеты; `done` получает его результат в главном потоке:"
+
+#: reference/gui.md
+msgid "An uncaught run-time error in a handler ends the program with a message on standard error, as elsewhere. Where nobody would see that, because the program was not started from a terminal, a dialog shows it and lets the user go on or quit. `onFailure((message) => ...)` handles such errors in another way, and the program goes on."
+msgstr "Непринятая ошибка времени выполнения в обработчике завершает программу с сообщением в стандартном потоке ошибок, как и везде. Если этого никто не увидит, потому что программа запущена не из терминала, ошибку показывает диалог, и пользователь может продолжить или выйти. `onFailure((message) => ...)` обрабатывает такие ошибки иначе, и программа продолжает работу."
+
+#: reference/gui.md
+msgid "`run()` shows every window that is there. Later ones appear with `show(window)`. `close(window)` closes one, and everything in it is freed; using one of its widgets afterwards is a run-time error. `onClose(window, handler)` replaces what the user's close does, so the window stays open unless the handler calls `close`: the place to ask about unsaved changes. `setWindowState` makes a window `\"maximized\"`, `\"minimized\"`, `\"fullscreen\"` or `\"normal\"`. `quit()` ends `run`."
+msgstr "`run()` показывает все окна, которые уже есть. Более поздние появляются после `show(window)`. `close(window)` закрывает окно и освобождает всё, что в нём было; использовать после этого его виджеты — ошибка времени выполнения. `onClose(window, handler)` заменяет то, что происходит при закрытии пользователем, поэтому окно остаётся открытым, если обработчик не вызовет `close`: здесь удобно спросить о несохранённых изменениях. `setWindowState` делает окно `\"maximized\"`, `\"minimized\"`, `\"fullscreen\"` или `\"normal\"`. `quit()` завершает `run`."
+
+#: reference/gui.md
+msgid "All of `std.gui` must be used from the main thread."
+msgstr "Всё в `std.gui` нужно использовать из главного потока."
+
+#: reference/gui.md
+msgid "Giving the program away"
+msgstr "Распространение программы"
+
+#: reference/gui.md
+msgid "`--windowed` makes a program that opens no console window on Windows, and an application, `Notes.app`, on macOS. `--icon` does that and gives it a square PNG picture as its icon. In a project, `windowed = true` and `icon = \"notes.png\"` in [`klassic.toml`](../getting-started/projects.md) say the same. See [Building Executables](../native/building.md#programs-with-windows)."
+msgstr "`--windowed` создаёт в Windows программу, которая не открывает окно консоли, а в macOS — приложение `Notes.app`. `--icon` делает то же и даёт программе значок из квадратного изображения PNG. В проекте то же самое задают `windowed = true` и `icon = \"notes.png\"` в [`klassic.toml`](../getting-started/projects.md). См. [Создание исполняемых файлов](../native/building.md#programs-with-windows)."
+
+#: reference/gui.md
+msgid "Testing"
+msgstr "Тестирование"
+
+#: reference/gui.md
+msgid "A program can do what its user would: `click(widget)`, `choose(list, place)`, `pressKey(window, \"Ctrl+S\")`, `pressAt(canvas, x, y)`. The handlers run at the next `step(false)`, which handles what has happened and returns. `scriptDialogs(Some(answer))` answers every dialog from then on without showing it, and `scriptDialogs(None)` cancels them."
+msgstr "Программа может делать то, что сделал бы пользователь: `click(widget)`, `choose(list, place)`, `pressKey(window, \"Ctrl+S\")`, `pressAt(canvas, x, y)`. Обработчики выполняются при следующем `step(false)`, который обрабатывает произошедшее и возвращается. `scriptDialogs(Some(answer))` с этого момента отвечает на все диалоги, не показывая их, а `scriptDialogs(None)` отменяет их."
 
 #: reference/extension-methods.md
 msgid "Klassic lets user code add new methods to existing types with the `extension (this: T) { def name(args) = ... }` block. The receiver is bound implicitly via the `this:` identifier in the header, so method bodies can reference it without naming it as an extra parameter:"

@@ -21,8 +21,8 @@ example in the book is built and run by Klassic's own tests.
 
 - A list whose elements mix `Int` and `Double`.
 - With `--gc=legacy`, a `thread` inside another construct.
-- On Windows, paths and environment variables outside ASCII, and arguments for
-  a batch file started through `Process#run`.
+- On Windows, arguments for a batch file started through `Process#run`, and before
+  version 1903 paths, arguments and environment variables outside ASCII.
 
 The list is kept in
 [`docs/native-coverage.md`](https://github.com/klassic/klassic/blob/main/docs/native-coverage.md).
