@@ -27699,8 +27699,8 @@ fn build_target_windows_x86_64_emits_pe() {
             characteristics: u32_at(off + 36),
         });
     }
-    // .text, .rdata, .data and five with DWARF.
-    assert_eq!(sections.len(), 8);
+    // .text, .rdata, .data, .rsrc and five with DWARF.
+    assert_eq!(sections.len(), 9);
 
     // 8, 9: every section's VA/PointerToRawData aligned, sections
     // ascending and non-overlapping.

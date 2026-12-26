@@ -68,6 +68,7 @@ application on macOS.
 - `klassic guide` prints the language in one page. `klassic doc` lists the modules
   of the standard library, `doc --brief std.list` shows one with types, and
   `doc --search "sort by"` finds functions by words.
+- **Library:** `std.sqlite`, databases in a file, by the SQLite of the system.
 
 ## Changed
 
@@ -132,6 +133,9 @@ application on macOS.
   more only when the program needs it. The default heap is as large there as on
   the other systems, so a program can keep about 1.9 GB of data alive instead of
   380 MB.
+- On Windows, a program read its arguments, paths and environment variables in
+  the code page of the system, where other characters turned into `?`. They are
+  UTF-8 now, from Windows 10 version 1903 on.
 - A Windows console shows text beyond ASCII as it is, and gives a program what is
   typed there, whatever its code page: `println("日本語")` came out garbled. Files
   and pipes hold UTF-8, as before.

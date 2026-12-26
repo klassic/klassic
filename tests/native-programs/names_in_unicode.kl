@@ -1,0 +1,17 @@
+// Names outside ASCII, as the system keeps them.
+val directory = Dir#temp() + "/klassic-名前-" + Time#nowMillis()
+Dir#mkdirs(directory + "/資料")
+val file = directory + "/資料/データ é.txt"
+FileOutput#write(file, "内容")
+println(FileInput#all(file))
+println(Dir#list(directory))
+println(Dir#list(directory + "/資料"))
+println(FileOutput#exists(file))
+Dir#copy(file, directory + "/写し.txt")
+Dir#move(directory + "/写し.txt", directory + "/移動.txt")
+println(Dir#isFile(directory + "/移動.txt"))
+FileOutput#delete(directory + "/移動.txt")
+FileOutput#delete(file)
+Dir#delete(directory + "/資料")
+Dir#delete(directory)
+println(Dir#exists(directory))
