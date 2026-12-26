@@ -423,9 +423,11 @@ private def fileUnusedName(): String = {
 }
 
 private def fileMadeNew(directory: String, prefix: String, suffix: String, make: (Long) => Long): String = {
+  // On macOS, the directory for temporary files ends with a slash.
+  val before = if(endsWith(directory, "/")) directory else directory + "/"
   mutable tries = 0
   while(true) {
-    val path = directory + "/" + prefix + fileUnusedName() + suffix
+    val path = before + prefix + fileUnusedName() + suffix
     val answer = fileWithPath(path, make)
     if(answer >= 0L) return path
     tries += 1
