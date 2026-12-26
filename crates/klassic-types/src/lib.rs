@@ -3503,7 +3503,9 @@ impl TypeChecker {
                         self.numeric.mark_class_method(callee);
                         ty
                     }
-                    None => self.infer_expr(callee)?,
+                    None => self
+                        .infer_expr(callee)
+                        .map_err(|error| habits::curried_call(error, callee, arguments))?,
                 };
                 if let (Expr::Identifier { name, .. }, [indexed, at]) =
                     (callee.as_ref(), arguments.as_slice())

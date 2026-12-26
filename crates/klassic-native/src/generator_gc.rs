@@ -37,7 +37,7 @@ impl<M: Machine> Emitter<M> {
             alloc: inner[0],
             field_store: inner[1],
         };
-        let collector = asm.prepare_collector(entries, self.box_mutable_captures, &options);
+        let collector = asm.prepare_collector(entries, self.has_threads, &options);
         let wrapped = [0, 1].map(|i| (legacy[i], inner[i]));
         self.gc_gen = Some(GenRuntime { collector, wrapped });
     }

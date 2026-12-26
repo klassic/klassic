@@ -1,5 +1,8 @@
 //! What to write instead of a name that other languages have.
 
+use klassic_span::Diagnostic;
+use klassic_syntax::Expr;
+
 use crate::{ARRAY, Type, numeric};
 
 /// For an undefined variable.
@@ -39,6 +42,32 @@ pub(super) fn variable(name: &str) -> Option<&'static str> {
         "Math" => "the functions have no prefix: `sqrt(x)`, `max(a, b)` of `std.math`",
         _ => return None,
     })
+}
+
+/// For `xs.foldLeft(0)(f)`, where `callee` is `xs.foldLeft(0)`: some languages
+/// want the arguments in groups.
+pub(super) fn curried_call(mut error: Diagnostic, callee: &Expr, rest: &[Expr]) -> Diagnostic {
+    if let Expr::Call {
+        callee: function,
+        arguments: first,
+        span,
+    } = callee
+        && error.span == Some(*span)
+        && error.message.ends_with(&format!(
+            " expects {} arguments but got {}",
+            first.len() + rest.len(),
+            first.len()
+        ))
+    {
+        let name = match function.as_ref() {
+            // A function with the name of a builtin has an ending behind `$`.
+            Expr::Identifier { name, .. } => name.split('$').next().unwrap_or(name),
+            Expr::FieldAccess { field, .. } => field,
+            _ => "f",
+        };
+        error.message += &format!("; they go into one pair of parentheses: `{name}(a, b)`");
+    }
+    error
 }
 
 /// For a method or field that `target` does not have.

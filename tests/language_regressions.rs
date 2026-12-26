@@ -1700,6 +1700,22 @@ fn typechecker_specs_are_covered_more_directly() {
             ..Case::DEFAULT
         },
         Case {
+            source: "def add(x, y) = x + y\nadd(10)(20)",
+            expect: Expect::Error(
+                ":2:1: function expects 2 arguments but got 1; \
+                 they go into one pair of parentheses: `add(a, b)`",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "[1 2 3].foldLeft(0)((sum, x) => sum + x)",
+            expect: Expect::Error(
+                ":1:1: function expects 2 arguments but got 1; \
+                 they go into one pair of parentheses: `foldLeft(a, b)`",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
             source: "def id<a>(x: a): a = x\nid(5)",
             expect: Expect::Value("5"),
             ..Case::DEFAULT
