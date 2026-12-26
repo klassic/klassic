@@ -10,6 +10,7 @@ extern "kernel32.dll" def getProcByNumber(library: Long, number: Long): Long = "
 extern "kernel32.dll" def getProcessHeap(): Long = "GetProcessHeap"
 extern "kernel32.dll" def heapAlloc(heap: Long, flags: Int, bytes: Long): Long = "HeapAlloc"
 extern "kernel32.dll" def heapFree(heap: Long, flags: Int, block: Long): Int = "HeapFree"
+extern "kernel32.dll" def wideLength(text: Long): Int = "lstrlenW"
 extern "kernel32.dll" def multiByteToWideChar(codePage: Int, flags: Int, text: Long, length: Int, wide: Long, space: Int): Int = "MultiByteToWideChar"
 extern "kernel32.dll" def wideCharToMultiByte(codePage: Int, flags: Int, wide: Long, length: Int, text: Long, space: Int, fallback: Long, used: Long): Int = "WideCharToMultiByte"
 extern "kernel32.dll" def getUserDefaultUILanguage(): UInt16 = "GetUserDefaultUILanguage"
@@ -18,6 +19,13 @@ extern "kernel32.dll" def globalLock(block: Long): Long = "GlobalLock"
 extern "kernel32.dll" def globalUnlock(block: Long): Int = "GlobalUnlock"
 extern "advapi32.dll" def regGetValue(root: Long, path: Long, name: Long, flags: Int, kind: Long, data: Long, size: Long): Int = "RegGetValueW"
 extern "comctl32.dll" def initCommonControls(settings: Long): Int = "InitCommonControlsEx"
+extern "shell32.dll" def shellNotifyIcon(what: Int, settings: Long): Int = "Shell_NotifyIconW"
+extern "shell32.dll" def shellExecute(window: Long, what: Long, target: Long, arguments: Long, folder: Long, show: Int): Long = "ShellExecuteW"
+extern "ntdll.dll" def copyMemory(to: Long, from: Long, bytes: Long): Unit = "RtlMoveMemory"
+extern "ntdll.dll" def compareMemory(one: Long, other: Long, bytes: Long): Long = "RtlCompareMemory"
+extern "shell32.dll" def dragAcceptFiles(window: Long, accept: Int): Unit = "DragAcceptFiles"
+extern "shell32.dll" def dragQueryFile(drop: Long, place: Int, name: Long, size: Int): Int = "DragQueryFileW"
+extern "shell32.dll" def dragFinish(drop: Long): Unit = "DragFinish"
 extern "comctl32.dll" def imageListCreate(width: Int, height: Int, flags: Int, count: Int, more: Int): Long = "ImageList_Create"
 extern "comctl32.dll" def imageListDestroy(images: Long): Int = "ImageList_Destroy"
 extern "uxtheme.dll" def setWindowTheme(window: Long, name: Long, parts: Long): Int = "SetWindowTheme"
@@ -30,6 +38,8 @@ extern "user32.dll" def getWindowRect(window: Long, rectangle: Long): Int = "Get
 extern "user32.dll" def mapWindowPoints(from: Long, to: Long, points: Long, count: Int): Int = "MapWindowPoints"
 extern "user32.dll" def loadCursor(program: Long, name: Long): Long = "LoadCursorW"
 extern "kernel32.dll" def getStdHandle(which: Int): Long = "GetStdHandle"
+extern "user32.dll" def destroyIcon(icon: Long): Int = "DestroyIcon"
+extern "user32.dll" def registerWindowMessage(name: Long): Int = "RegisterWindowMessageW"
 extern "user32.dll" def loadIcon(program: Long, name: Long): Long = "LoadIconW"
 extern "user32.dll" def setCursor(cursor: Long): Long = "SetCursor"
 extern "user32.dll" def showWindow(window: Long, how: Int): Int = "ShowWindow"
@@ -64,6 +74,8 @@ extern "user32.dll" def releaseCapture(): Int = "ReleaseCapture"
 extern "user32.dll" def trackMouseEvent(wish: Long): Int = "TrackMouseEvent"
 extern "user32.dll" def getKeyState(key: Int): Int16 = "GetKeyState"
 extern "user32.dll" def mapVirtualKey(key: Int, how: Int): Int = "MapVirtualKeyW"
+extern "user32.dll" def screenToClient(window: Long, point: Long): Int = "ScreenToClient"
+extern "user32.dll" def setLayeredWindow(window: Long, key: Int, alpha: Int, how: Int): Int = "SetLayeredWindowAttributes"
 extern "user32.dll" def getCursorPos(point: Long): Int = "GetCursorPos"
 extern "user32.dll" def getSystemMetrics(which: Int): Int = "GetSystemMetrics"
 extern "user32.dll" def systemParameters(which: Int, first: Int, data: Long, flags: Int): Int = "SystemParametersInfoW"
@@ -90,6 +102,7 @@ extern "user32.dll" def createMenu(): Long = "CreateMenu"
 extern "user32.dll" def createPopupMenu(): Long = "CreatePopupMenu"
 extern "user32.dll" def appendMenu(menu: Long, flags: Int, id: Long, text: Long): Int = "AppendMenuW"
 extern "user32.dll" def modifyMenu(menu: Long, place: Int, flags: Int, id: Long, text: Long): Int = "ModifyMenuW"
+extern "user32.dll" def setMenuItemInfo(menu: Long, item: Int, byPlace: Int, information: Long): Int = "SetMenuItemInfoW"
 extern "user32.dll" def enableMenuItem(menu: Long, item: Int, flags: Int): Int = "EnableMenuItem"
 extern "user32.dll" def checkMenuItem(menu: Long, item: Int, flags: Int): Int = "CheckMenuItem"
 extern "user32.dll" def deleteMenu(menu: Long, item: Int, flags: Int): Int = "DeleteMenu"
@@ -103,11 +116,21 @@ extern "user32.dll" def setMenu(window: Long, menu: Long): Int = "SetMenu"
 extern "user32.dll" def drawMenuBar(window: Long): Int = "DrawMenuBar"
 extern "user32.dll" def trackPopupMenu(menu: Long, flags: Int, x: Int, y: Int, reserved: Int, window: Long, rectangle: Long): Int = "TrackPopupMenu"
 extern "user32.dll" def openClipboard(window: Long): Int = "OpenClipboard"
+extern "user32.dll" def isClipboardFormatAvailable(format: Int): Int = "IsClipboardFormatAvailable"
 extern "user32.dll" def closeClipboard(): Int = "CloseClipboard"
 extern "user32.dll" def emptyClipboard(): Int = "EmptyClipboard"
 extern "user32.dll" def getClipboardData(format: Int): Long = "GetClipboardData"
 extern "user32.dll" def setClipboardData(format: Int, block: Long): Long = "SetClipboardData"
 extern "gdi32.dll" def createFont(height: Int, width: Int, escapement: Int, orientation: Int, weight: Int, italic: Int, underline: Int, strikeOut: Int, charSet: Int, output: Int, clip: Int, quality: Int, pitch: Int, face: Long): Long = "CreateFontW"
+extern "comdlg32.dll" def printDialog(settings: Long): Int = "PrintDlgW"
+extern "kernel32.dll" def globalRelease(block: Long): Long = "GlobalFree"
+extern "gdi32.dll" def createDC(driver: Long, device: Long, port: Long, mode: Long): Long = "CreateDCW"
+extern "gdi32.dll" def startDocument(dc: Long, document: Long): Int = "StartDocW"
+extern "gdi32.dll" def startPage(dc: Long): Int = "StartPage"
+extern "gdi32.dll" def endPage(dc: Long): Int = "EndPage"
+extern "gdi32.dll" def endDocument(dc: Long): Int = "EndDoc"
+extern "gdi32.dll" def abortDocument(dc: Long): Int = "AbortDoc"
+extern "gdiplus.dll" def gdipSetPageUnit(graphics: Long, unit: Int): Int = "GdipSetPageUnit"
 extern "gdi32.dll" def getDeviceCaps(dc: Long, which: Int): Int = "GetDeviceCaps"
 extern "gdi32.dll" def createCompatibleDC(dc: Long): Long = "CreateCompatibleDC"
 extern "gdi32.dll" def createCompatibleBitmap(dc: Long, width: Int, height: Int): Long = "CreateCompatibleBitmap"
@@ -121,6 +144,11 @@ extern "gdi32.dll" def setBkColor(dc: Long, color: Int): Int = "SetBkColor"
 extern "gdi32.dll" def setBkMode(dc: Long, mode: Int): Int = "SetBkMode"
 extern "gdiplus.dll" def gdiplusStartup(token: Long, input: Long, output: Long): Int = "GdiplusStartup"
 extern "gdiplus.dll" def gdipCreateFromHDC(dc: Long, graphics: Long): Int = "GdipCreateFromHDC"
+extern "gdiplus.dll" def gdipCreateBitmap(width: Int, height: Int, stride: Int, format: Int, dots: Long, picture: Long): Int = "GdipCreateBitmapFromScan0"
+extern "gdiplus.dll" def gdipGetImageGraphics(picture: Long, graphics: Long): Int = "GdipGetImageGraphicsContext"
+extern "gdiplus.dll" def gdipCreateIcon(picture: Long, icon: Long): Int = "GdipCreateHICONFromBitmap"
+extern "gdiplus.dll" def gdipCreateHandle(picture: Long, handle: Long, behind: Int): Int = "GdipCreateHBITMAPFromBitmap"
+extern "gdiplus.dll" def gdipDisposeImage(picture: Long): Int = "GdipDisposeImage"
 extern "gdiplus.dll" def gdipDeleteGraphics(graphics: Long): Int = "GdipDeleteGraphics"
 extern "gdiplus.dll" def gdipSetSmoothing(graphics: Long, mode: Int): Int = "GdipSetSmoothingMode"
 extern "gdiplus.dll" def gdipSetPixelOffset(graphics: Long, mode: Int): Int = "GdipSetPixelOffsetMode"
@@ -161,7 +189,9 @@ extern "" def callPlain(function: Long): Unit
 extern "" def comCall(method: Long, object: Long): Int
 extern "" def comCall1(method: Long, object: Long, a: Long): Int
 extern "" def comCallInt(method: Long, object: Long, a: Int): Int
+extern "" def comCallName(method: Long, object: Long, window: Long, part: Int, child: Int, property: Long, name: Long): Int
 extern "" def comCall2(method: Long, object: Long, a: Int, b: Long): Int
+extern "" def comQuery(method: Long, object: Long, identifier: Long, out: Long): Int
 
 // ---- what this system keeps for a widget
 
@@ -192,6 +222,14 @@ private val pDpi = pOwn + 15
 // The line and the column of the cell that is open.
 private val pCellLine = pOwn + 16
 private val pCellColumn = pOwn + 17
+// The icon of a notification is there for the window.
+private val pNotice = pOwn + 18
+// How many units of text `hKept` has.
+private val pKept = pOwn + 19
+// How far a bar without a value has moved.
+private val pPhase = pOwn + 20
+// How many units there is room for in `hKept`.
+private val pKeptRoom = pOwn + 21
 
 // What the procedure of a control was before this library took it over, and
 // the same for the part of it that is a window of its own.
@@ -204,8 +242,14 @@ private val hLast = hOwn + 2
 private val hTips = hOwn + 3
 private val hEditor = hOwn + 4
 private val hLines = hOwn + 5
+// The text of a field before the change that Windows tells about next.
+private val hKept = hOwn + 6
 
 private mutable guiHeap = 0L
+// The density by which rich text areas turn points into dots.
+private mutable guiLetterDpi = 96
+// The library with those, once there is one.
+private mutable guiRichLibrary = 0L
 private mutable guiProgram = 0L
 private mutable guiProcedure = 0L
 private mutable guiWindowClass = 0L
@@ -351,6 +395,7 @@ private def backendStart(): Unit = {
   val screen = getDC(0L)
   // LOGPIXELSY
   guiDpi = getDeviceCaps(screen, 90)
+  guiLetterDpi = guiDpi
   guiRuler = createCompatibleDC(screen)
   releaseDC(0L, screen)
   // The type of the system: NONCLIENTMETRICSW, whose message font is at 408 and
@@ -499,6 +544,14 @@ private def guiTextSize(text: String, font: Long, room: Int): (Int, Int) = {
   guiStackTop = before
   size
 }
+
+private def backendLineWidth(id: Int, words: String): Int = {
+  val (wide, _) = guiTextSize(words, guiFontFor(id), 0)
+  guiUndots(wide) + 1
+}
+
+// How far a small square beside a line of nine points is below its top
+private def guiSwatchDrop(): Double = 4.0
 
 private def backendTextWidth(words: String, size: Int, bold: Boolean): Int = {
   val (wide, _) = guiTextSize(words, guiFontOf(guiPoints(size), bold), 0)
@@ -651,6 +704,20 @@ private def guiBuffered(like: Long, width: Int, height: Int, draw: (Long, Long) 
   guiStackTop = before
 }
 
+// Draw with GDI+ on `dc`.
+private def guiWithGraphics(dc: Long, draw: (Long) => Unit): Unit = {
+  val before = guiStackTop
+  val out = guiRoom(8L)
+  gdipCreateFromHDC(dc, out)
+  val graphics = __peekWord(out)
+  gdipSetSmoothing(graphics, 4)
+  gdipSetPixelOffset(graphics, 4)
+  gdipSetInterpolation(graphics, 7)
+  draw(graphics)
+  gdipDeleteGraphics(graphics)
+  guiStackTop = before
+}
+
 // Answer WM_PAINT for `window`. `draw` also gets the size of the window's
 // inside.
 private def guiPaintInside(window: Long, draw: (Long, Long, Int, Int) => Unit): Long = {
@@ -739,11 +806,21 @@ private def guiArea(id: Int, style: Int, extended: Int): Unit = {
 
 // Text areas end their lines with a carriage return and a line feed.
 private def guiWindowsLines(text: String): String = replaceAll(replaceAll(text, "\r", ""), "\n", "\r\n")
-private def guiWindowsText(id: Int): String = if(guiKind(id) == guiTextAreaKind) guiWindowsLines(guiTexts[id][tText])
-  else if(guiKind(id) == guiNumberKind) "#{guiInts[id][pValue]}"
-  else guiTexts[id][tText]
+private def guiWindowsText(id: Int): String = if(guiIsRich(id)) "" else if(guiKind(id) == guiTextAreaKind) guiWindowsLines(guiTexts[id][tText])
+else if(guiKind(id) == guiNumberKind) "#{guiInts[id][pValue]}"
+else guiTexts[id][tText]
 
+// The room for the arrow in the field of a combo box
+private val guiArrowWide = 32
+// The room for the magnifying glass
+private val guiGlassWide = 34
+// The combo box whose list is open, or -1, and the numbers of the lines in it.
+private mutable guiOfferedBy = -1
+private val guiOffered: Array<Int> = Array#empty()
 private val guiTabStop = 65536
+private mutable guiWasSeen = false
+// The window that does not paint for now, not even its frame.
+private mutable guiFrozen = 0L
 
 private def backendMake(id: Int): Unit = {
   guiUseScreen(id)
@@ -761,9 +838,10 @@ private def backendMake(id: Int): Unit = {
     guiArea(id, guiTabStop, 0)
   } else if(kind == guiTabsKind) {
     guiControl(id, "SysTabControl32", guiTabStop)
-    // TCM_SETPADDING, TCM_SETITEMSIZE
-    guiSend(guiHandle(id), 4907, 0L, guiBoth(guiDots(14), 0))
-    guiSend(guiHandle(id), 4905, 0L, guiBoth(guiDots(60), guiDots(guiStripHeight - 4)))
+    // Wide while the tabs are put in: it makes arrows to scroll with as soon as
+    // they have no room. SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+    setWindowPos(guiHandle(id), 0L, 0, 0, guiDots(4000), guiDots(guiStripHeight), 2 + 4 + 16)
+    ()
   } else if(kind == guiLabelKind || kind == guiStatusKind || kind == guiSeparatorKind) {
     // SS_NOTIFY, without which no tooltip shows
     guiControl(id, "STATIC", 256)
@@ -782,8 +860,10 @@ private def backendMake(id: Int): Unit = {
     guiControl(id, "EDIT", guiTabStop + 128 + 32 * numbers[pFlag])
   } else if(kind == guiNumberKind) {
     guiControl(id, "EDIT", guiTabStop + 128)
+  } else if(guiIsRich(id)) {
+    guiMakeRich(id)
   } else if(kind == guiTextAreaKind) {
-    // WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | ES_NOHIDESEL
+    // WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN
     guiControl(id, "EDIT", guiTabStop + 2097152 + 4 + 64 + 4096)
     // EM_SETLIMITTEXT: as much as there is memory for
     guiSend(guiHandle(id), 197, 0L, 0L)
@@ -804,6 +884,9 @@ private def backendMake(id: Int): Unit = {
     guiMakeTree(id)
   }
   if(guiHandle(id) != 0L) {
+    if(guiRemembers(id)) {
+      guiKeepText(id)
+    }
     backendStyle(id)
     if(guiTexts[id][tTip] != "") {
       backendTooltip(id)
@@ -855,10 +938,55 @@ private def backendPage(tabs: Int): Unit = {
     val known = long(at) < sendMessage(book, 4868, 0L, 0L)
     guiSend(book, if(known) 4925 else 4926, long(at), entry)
     guiFree(words)
+    guiWidenTab(tabs, book, at, entry)
     at += 1
   }
   guiStackTop = before
   guiInvalidate(book)
+}
+
+// Windows scrolls tabs that it takes for too many, and may do so when there is
+// room for all of them. Those go back to where they were.
+private def guiUnscrollTabs(id: Int): Unit = {
+  val book = guiHandle(id)
+  val last = guiKids[id].size() - 1
+  if(last > 0) {
+    val before = guiStackTop
+    val rectangle = guiRoom(16L)
+    // TCM_GETITEMRECT
+    guiSend(book, 4874, 0L, rectangle)
+    val left = guiInt32(rectangle)
+    guiSend(book, 4874, long(last), rectangle)
+    if(left < 0 && guiInt32(rectangle + 8L) - left < guiInts[id][pDotW]) {
+      // WM_HSCROLL with SB_THUMBPOSITION and 0
+      guiSend(book, 276, 4L, 0L)
+    }
+    guiStackTop = before
+  }
+}
+
+// Not every version heeds the padding it is given: a tab that came out too
+// narrow gets spaces behind its text, which this file paints itself.
+private def guiWidenTab(tabs: Int, book: Long, at: Int, entry: Long): Unit = {
+  val rectangle = guiRoom(16L)
+  val font = guiFontFor(tabs)
+  val text = guiTexts[guiKids[tabs][at]][tText]
+  val (wide, _) = guiTextSize(text, font, 0)
+  val (ten, _) = guiTextSize("          ", font, 0)
+  mutable spaces = 0
+  mutable tries = 0
+  while(tries < 4) {
+    // TCM_GETITEMRECT
+    guiSend(book, 4874, long(at), rectangle)
+    val lacking = wide + guiDots(28) - (guiInt32(rectangle + 8L) - guiInt32(rectangle))
+    if(lacking <= 0) break
+    spaces += lacking * 10 / guiMost(ten, 10) + 1
+    val words = guiWide(text + repeat(" ", spaces))
+    __pokeWord(entry + 16L, words)
+    guiSend(book, 4925, long(at), entry)
+    guiFree(words)
+    tries += 1
+  }
 }
 
 // ---- sizes
@@ -1151,17 +1279,33 @@ private def guiThemeFor(window: Long, name: String): Unit = {
   guiFree(theme)
 }
 
+// EM_SETMARGINS with EC_RIGHTMARGIN: lines do not reach up to the frame.
+private def guiLeaveRoom(window: Long): Unit = guiSend(window, 211, 2L, guiBoth(0, guiDots(8)))
+
 private def backendStyle(id: Int): Unit = {
   guiUseScreen(id)
   val kind = guiKind(id)
   val window = guiHandle(id)
-  if(window != 0L) {
+  if(kind == guiMenuItemKind) guiDressItem(id) else if(window != 0L) {
     if(kind == guiWindowKind) {
       guiDressWindow(id)
+    } else if(guiIsRich(id)) {
+      guiStyleRich(id)
     } else if(kind == guiTextFieldKind || kind == guiTextAreaKind || kind == guiNumberKind || kind == guiTabsKind || kind == guiListKind || kind == guiTableKind || kind == guiTreeKind || kind == guiDropKind || kind == guiScrollKind) {
+      if(kind == guiTabsKind) {
+        // TCM_SETPADDING, TCM_SETITEMSIZE: again whenever the density changes
+        guiSend(window, 4907, 0L, guiBoth(guiDots(14), 0))
+        guiSend(window, 4905, 0L, guiBoth(guiDots(60), guiDots(guiStripHeight - 4)))
+      }
       if(kind != guiScrollKind) {
         // WM_SETFONT
         guiSend(window, 48, guiFontFor(id), 0L)
+      }
+      if(kind == guiTextAreaKind) {
+        guiLeaveRoom(window)
+      }
+      if(kind == guiTabsKind) {
+        backendPage(id)
       }
       if(kind == guiDropKind && guiInts[id][pDotH] > 0) {
         // Its height follows the font.
@@ -1180,6 +1324,10 @@ private def backendStyle(id: Int): Unit = {
         guiSend(window, 4381, 0L, long(guiColorRef(guiFieldColor(id))))
         guiSend(window, 4382, 0L, long(guiColorRef(guiInk(id))))
       } else if(kind == guiTextFieldKind || kind == guiNumberKind) {
+        if(kind == guiTextFieldKind && guiLongs[id][hMore] != 0L) {
+          guiEndOffer()
+          guiThemeFor(guiLongs[id][hMore], if(guiDark) "DarkMode_Explorer" else "Explorer")
+        }
         guiReframe(window)
       }
     }
@@ -1324,12 +1472,14 @@ private def guiPaintButton(id: Int, dc: Long, graphics: Long, width: Int, height
   val hot = numbers[pHot] == 1
   val behind = guiBehind(id)
   val own = numbers[pFill] >= 0
+  val held = on && numbers[pValue] == 1 && !own && style != guiPrimaryStyle && style != guiDangerStyle
   val inside = if(!on && style != guiFlatStyle) guiToneOf(if(style == guiPlainStyle || style == guiFieldStyle) toneWindow else toneHover)
     else if(own) {
       val fill = guiShade(numbers[pFill], 0)
       if(pressed) guiMix(fill, 0, 86) else if(hot) guiMix(fill, 0xFFFFFF, 90) else fill
     } else if(style == guiPrimaryStyle) guiToneOf(if(pressed) toneAccentPressed else if(hot) toneAccentHover else toneAccent)
     else if(style == guiDangerStyle) (if(pressed) guiMix(guiToneOf(toneDanger), 0, 86) else if(hot) guiMix(guiToneOf(toneDanger), 0xFFFFFF, 90) else guiToneOf(toneDanger))
+    else if(held) (if(pressed) guiMix(guiToneOf(toneChosen), guiToneOf(toneAccent), 80) else guiToneOf(toneChosen))
     else if(style == guiFlatStyle) (if(pressed && on) guiMix(guiToneOf(toneMuted), behind, 24) else if(hot && on) guiMix(guiToneOf(toneMuted), behind, 14) else -1)
     else guiToneOf(if(pressed) tonePressed else if(hot) toneHover else toneControl)
   val edge = if(style == guiFlatStyle) -1
@@ -1337,12 +1487,13 @@ private def guiPaintButton(id: Int, dc: Long, graphics: Long, width: Int, height
     else if(own) guiMix(guiShade(numbers[pFill], 0), 0, 88)
     else if(style == guiPrimaryStyle) guiToneOf(toneAccentPressed)
     else if(style == guiDangerStyle) guiMix(guiToneOf(toneDanger), 0, 86)
-    else guiToneOf(toneBorder)
+    else guiToneOf(if(numbers[pWrong] == 1) toneDanger else toneBorder)
   guiFill(dc, 0, 0, width, height, behind)
   guiBoxed(graphics, 0, 0, width, height, 6, inside, edge)
   val ink = if(!on) guiToneOf(toneFaint)
     else if(numbers[pColor] >= 0) guiShade(numbers[pColor], 0)
     else if(own) guiInkOn(guiShade(numbers[pFill], 0))
+    else if(held) guiToneOf(toneLink)
     else if(style == guiPrimaryStyle) guiToneOf(toneOnAccent)
     else if(style == guiDangerStyle) 0xFFFFFF
     else guiToneOf(toneText)
@@ -1353,7 +1504,7 @@ private def guiPaintButton(id: Int, dc: Long, graphics: Long, width: Int, height
   if(style == guiFieldStyle) {
     // Like a field, with its icon at the end.
     val end = width - guiDots(12) - size
-    guiDrawIcon(graphics, name, end, (height - size) / 2, size, ink)
+    guiDrawIcon(graphics, name, end, (height - size) / 2, size, guiFaceInk(id, ink))
     guiWrite(dc, text, font, ink, guiDots(12), 0, end - guiDots(4), height, guiAtLeft)
   } else {
     val (wide, _) = guiTextSize(text, font, 0)
@@ -1413,12 +1564,7 @@ private def guiPaintMark(id: Int, dc: Long, graphics: Long, width: Int, height: 
       guiInkPath(graphics, guiOval(double(size - dot) / 2.0, double(top) + double(size - dot) / 2.0, double(dot), double(dot)), 0.0, guiToneOf(toneOnAccent))
     }
   } else {
-    guiBoxed(graphics, 0, top, size, size, 4, if(marked) accent else field, if(marked) -1 else edge)
-    if(marked) {
-      val by = double(size) / 18.0
-      val y = double(top)
-      guiInkPath(graphics, Array#fromList([0.0, 4.5 * by, y + 9.5 * by, 1.0, 7.5 * by, y + 12.5 * by, 1.0, 13.5 * by, y + 5.5 * by]), 2.0 * by, guiToneOf(toneOnAccent))
-    }
+    guiDrawBox(graphics, 0, top, size, marked, accent, field, edge)
   }
   guiWrite(dc, guiTexts[id][tText], guiFontFor(id), guiInk(id), wide + guiDots(8), 0, width, height, guiAtLeft)
   if(guiShowsFocus(id)) {
@@ -1426,6 +1572,26 @@ private def guiPaintMark(id: Int, dc: Long, graphics: Long, width: Int, height: 
     guiRing(graphics, wide + guiDots(3), 0, width - wide - guiDots(3), height, 4)
   }
 }
+
+// A check box with its upper left corner at (x, y).
+private def guiDrawBox(graphics: Long, x: Int, y: Int, size: Int, marked: Boolean, accent: Int, field: Int, edge: Int): Unit = {
+  guiBoxed(graphics, x, y, size, size, 4, if(marked) accent else field, if(marked) -1 else edge)
+  if(marked) {
+    val by = double(size) / 18.0
+    val left = double(x)
+    val top = double(y)
+    guiInkPath(graphics, Array#fromList([0.0, left + 4.5 * by, top + 9.5 * by, 1.0, left + 7.5 * by, top + 12.5 * by, 1.0, left + 13.5 * by, top + 5.5 * by]), 2.0 * by, guiToneOf(toneOnAccent))
+  }
+}
+
+// The check box of a row
+private def guiDrawTick(graphics: Long, id: Int, row: Int, x: Int, y: Int): Unit = {
+  val on = guiInts[id][pEnabled] == 1
+  guiDrawBox(graphics, x, y, guiDots(18), guiIsTicked(id, row), guiToneOf(if(on) toneAccent else toneFaint), guiToneOf(toneField), guiToneOf(if(on) toneEdge else toneBorder))
+}
+
+// The font of a cell in a row, which can be bold.
+private def guiCellFont(id: Int, bold: Boolean): Long = if(bold) guiFontOf(if(guiInts[id][pSize] > 0) guiPoints(guiInts[id][pSize]) else guiDots(14), true) else guiFontFor(id)
 
 // Where the knob of a slider is, by its middle.
 private def guiKnobAt(id: Int, width: Int): Int = {
@@ -1458,9 +1624,13 @@ private def guiPaintSlider(id: Int, dc: Long, graphics: Long, width: Int, height
 private def guiPaintProgress(id: Int, dc: Long, graphics: Long, width: Int, height: Int): Unit = {
   guiFill(dc, 0, 0, width, height, guiBehind(id))
   guiBoxed(graphics, 0, 0, width, height, 3, guiToneOf(toneTrack), -1)
-  val done = width * guiInts[id][pValue] / 100
+  // A part that moves through, or the part that is done.
+  val moving = guiInts[id][pFlag] == 1
+  val part = width * 3 / 10
+  val left = if(moving) (width + part) * guiInts[id][pPhase] / 100 - part else 0
+  val done = if(moving) guiFewest(left + part, width) - guiMost(left, 0) else width * guiInts[id][pValue] / 100
   if(done > 0) {
-    guiBoxed(graphics, 0, 0, guiMost(done, guiFewest(height, width)), height, 3, guiShade(guiInts[id][pColor], guiToneOf(toneAccent)), -1)
+    guiBoxed(graphics, guiMost(left, 0), 0, guiMost(done, guiFewest(height, width)), height, 3, guiShade(guiInts[id][pColor], guiToneOf(toneAccent)), -1)
   }
 }
 
@@ -1470,7 +1640,7 @@ private def guiPaintDrop(id: Int, dc: Long, graphics: Long, width: Int, height: 
   // CB_GETDROPPEDSTATE
   val open = sendMessage(guiHandle(id), 343, 0L, 0L) != 0L
   guiFill(dc, 0, 0, width, height, guiBehind(id))
-  guiBoxed(graphics, 0, 0, width, height, 6, guiToneOf(if(!on) toneWindow else if(open) tonePressed else if(numbers[pHot] == 1) toneHover else toneControl), guiToneOf(toneBorder))
+  guiBoxed(graphics, 0, 0, width, height, 6, guiToneOf(if(!on) toneWindow else if(open) tonePressed else if(numbers[pHot] == 1) toneHover else toneControl), guiToneOf(if(numbers[pWrong] == 1) toneDanger else toneBorder))
   guiWrite(dc, guiCell(id, numbers[pValue], 0), guiFontFor(id), guiInk(id), guiDots(12), 0, width - guiDots(32), height, guiAtLeft)
   guiChevron(graphics, "down", width - guiDots(18), height / 2, guiDots(9), guiToneOf(if(on) toneMuted else toneFaint))
   if(guiShowsFocus(id) || open) {
@@ -1617,8 +1787,9 @@ private def guiInset(id: Int, kind: Int, rectangle: Long): Unit = {
   if(kind == guiTextFieldKind || kind == guiNumberKind) {
     val (_, high) = guiTextSize("Ag", guiFontFor(id), 0)
     val above = guiMost((bottom - top - high) / 2, 1)
-    val end = if(kind == guiNumberKind) guiDots(2 * guiStepWide + 2) else guiDots(10)
-    guiSetRect(rectangle, left + guiDots(10), top + above, guiMost(right - end, left + guiDots(10)), guiMost(bottom - above, top + above))
+    val end = guiDots(if(kind == guiNumberKind) 2 * guiStepWide + 2 else if(guiHasList(id) || guiSearches(id)) guiArrowWide else 10)
+    val inside = left + guiDots(if(guiSearches(id)) guiGlassWide else 10)
+    guiSetRect(rectangle, inside, top + above, guiMost(right - end, inside), guiMost(bottom - above, top + above))
   } else {
     val edge = guiDots(2)
     val area = kind == guiTextAreaKind
@@ -1654,7 +1825,7 @@ private def guiPaintFrame(id: Int, kind: Int, window: Long): Unit = {
   guiBuffered(dc, width, height, (page, graphics) => {
     val on = numbers[pEnabled] == 1
     val focused = getFocus() == window && on
-    val wrong = numbers[pStyle] == guiDangerStyle && kind != guiTableKind
+    val wrong = numbers[pWrong] == 1
     guiFill(page, 0, 0, width, height, guiBehind(id))
     guiBoxed(graphics, 0, 0, width, height, 6, guiFieldColor(id), guiToneOf(if(wrong) toneDanger else if(focused) toneAccent else if(numbers[pHot] > 0 && on && guiEdits(id)) toneEdge else toneBorder))
     if(focused && (guiEdits(id) || kind == guiNumberKind || guiKeysSeen)) {
@@ -1662,6 +1833,18 @@ private def guiPaintFrame(id: Int, kind: Int, window: Long): Unit = {
     }
     if(kind == guiNumberKind) {
       guiPaintSteps(id, graphics, width, height)
+    } else if(guiHasList(id)) {
+      guiChevron(graphics, "down", width - guiDots(18), height / 2, guiDots(9), guiToneOf(if(on) toneMuted else toneFaint))
+    } else if(guiSearches(id)) {
+      val size = guiDots(16)
+      guiDrawIcon(graphics, "search", guiDots(11), (height - size) / 2, size, guiToneOf(if(on) toneMuted else toneFaint))
+      if(guiCrossed(id)) {
+        val wide = guiDots(24)
+        if(numbers[pHot] == 2) {
+          guiBoxed(graphics, width - guiDots(4) - wide, (height - wide) / 2, wide, wide, 4, guiToneOf(toneHover), -1)
+        }
+        guiDrawIcon(graphics, "close", width - guiDots(4) - wide + (wide - guiDots(14)) / 2, (height - guiDots(14)) / 2, guiDots(14), guiToneOf(toneMuted))
+      }
     }
   }, (page) => {
     // SRCCOPY, around the inside
@@ -1674,6 +1857,9 @@ private def guiPaintFrame(id: Int, kind: Int, window: Long): Unit = {
   releaseDC(window, dc)
   guiStackTop = before
 }
+
+// Whether a field to search with shows the cross that empties it.
+private def guiCrossed(id: Int): Boolean = guiSearches(id) && guiInts[id][pEnabled] == 1 && guiInts[id][pMany] == 0 && getWindowTextLength(guiHandle(id)) > 0
 
 // The signs that step a number box down and up, parts 1 and 2 of it.
 private def guiPaintSteps(id: Int, graphics: Long, width: Int, height: Int): Unit = {
@@ -1827,6 +2013,163 @@ private def guiDropTall(id: Int, tall: Int): Unit = {
   guiSend(window, 5889, 12L, 0L)
 }
 
+// ---- the list of a combo box: a window of its own, which never gets the
+// keyboard. The field below it has the letters and the keys.
+
+private def guiOnArrow(window: Long, both: Long): Boolean = {
+  val before = guiStackTop
+  val whole = guiRoom(16L)
+  getWindowRect(window, whole)
+  val x = guiInt32(whole + 8L) - guiLow(both)
+  val y = guiHigh(both) - guiInt32(whole + 4L)
+  val tall = guiInt32(whole + 12L) - guiInt32(whole + 4L)
+  guiStackTop = before
+  x >= 0 && x < guiDots(guiArrowWide) && y >= 0 && y < tall
+}
+
+// Open the list with all lines, or with those that begin like what the user has
+// written.
+private def guiOffer(id: Int, all: Boolean): Unit = {
+  val written = toLowerCase(guiWindowText(guiHandle(id)))
+  guiEmpty(guiOffered)
+  mutable chosen = -1
+  mutable at = 0
+  while(at < guiShownRows(id)) {
+    val line = toLowerCase(guiCell(id, at, 0))
+    if(line == written) {
+      chosen = guiOffered.size()
+    }
+    if(all || (written != "" && startsWith(line, written))) {
+      guiOffered.push(at)
+    }
+    at += 1
+  }
+  if(guiOffered.size() == 0 || (!all && chosen >= 0 && guiOffered.size() == 1) || guiInts[id][pMany] == 1) guiEndOffer() else {
+    if(guiLongs[id][hMore] == 0L) {
+      guiMakeOffer(id)
+    }
+    val list = guiLongs[id][hMore]
+    // WM_SETREDRAW, LB_RESETCONTENT, LB_ADDSTRING
+    guiSend(list, 11, 0L, 0L)
+    guiSend(list, 388, 0L, 0L)
+    foreach(line in guiOffered) {
+      val words = guiWide(guiCell(id, line, 0))
+      guiSend(list, 384, 0L, words)
+      guiFree(words)
+    }
+    // LB_SETITEMHEIGHT, LB_SETCURSEL
+    guiSend(list, 416, 0L, long(guiDots(guiLineTall)))
+    guiSend(list, 390, long(if(all) chosen else -1), 0L)
+    guiSend(list, 11, 1L, 0L)
+    guiPlaceOffer(id, list)
+    guiOfferedBy = id
+  }
+}
+
+private def guiMakeOffer(id: Int): Unit = {
+  val name = guiWide("LISTBOX")
+  // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST; WS_POPUP | WS_BORDER |
+  // WS_VSCROLL | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT
+  val list = createWindow(134217728 + 128 + 8, name, 0L, -2147483648 + 8388608 + 2097152 + 16 + 64 + 256, 0, 0, 0, 0, guiHandle(guiOwner(id)), 0L, guiProgram, 0L)
+  guiFree(name)
+  guiLongs[id][hMore] = list
+  guiLongs[id][hOldMore] = guiTakeOver(list, id, guiSidePart)
+  guiThemeFor(list, if(guiDark) "DarkMode_Explorer" else "Explorer")
+}
+
+// Below the field, or above it where there is more room.
+private def guiPlaceOffer(id: Int, list: Long): Unit = {
+  val before = guiStackTop
+  val whole = guiRoom(16L)
+  getWindowRect(guiHandle(id), whole)
+  val left = guiInt32(whole)
+  val top = guiInt32(whole + 4L)
+  val width = guiInt32(whole + 8L) - left
+  val bottom = guiInt32(whole + 12L)
+  val tall = guiFewest(guiOffered.size(), 10) * guiDots(guiLineTall) + 2
+  val area = guiWorkArea(guiHandle(id))
+  val gap = guiDots(2)
+  val below = bottom + gap + tall <= guiInt32(area + 12L) || guiInt32(area + 12L) - bottom >= top - guiInt32(area + 4L)
+  // HWND_TOPMOST; SWP_NOACTIVATE | SWP_SHOWWINDOW
+  setWindowPos(list, -1L, left, if(below) bottom + gap else top - gap - tall, width, tall, 16 + 64)
+  guiInvalidateAll(list)
+  guiStackTop = before
+}
+
+private def guiEndOffer(): Unit = if(guiOfferedBy >= 0) {
+  val id = guiOfferedBy
+  guiOfferedBy = -1
+  // SW_HIDE
+  showWindow(guiLongs[id][hMore], 0)
+  ()
+}
+
+// Put a line of the open list into the field.
+private def guiTakeOffer(id: Int, line: Int): Unit = {
+  val words = if(line >= 0 && line < guiOffered.size()) guiCell(id, guiOffered[line], 0) else ""
+  guiEndOffer()
+  if(line >= 0 && words != guiWindowText(guiHandle(id))) {
+    val window = guiHandle(id)
+    val wide = guiWide(words)
+    // EM_SETSEL, EM_REPLACESEL: a change like one of the user
+    guiSend(window, 177, 0L, -1L)
+    guiSend(window, 194, 1L, wide)
+    guiFree(wide)
+    guiEndOffer()
+    guiSend(window, 177, 0L, -1L)
+  }
+}
+
+private def guiOfferKey(id: Int, key: String, mods: Int): Boolean = {
+  val list = guiLongs[id][hMore]
+  if(guiOfferedBy != id) {
+    if(key == "Down" && (mods == 0 || mods == guiAltKey) || key == "F4" && mods == 0) {
+      guiOffer(id, true)
+      true
+    } else false
+  } else {
+    // LB_GETCURSEL
+    val line = int(sendMessage(list, 392, 0L, 0L))
+    val last = guiOffered.size() - 1
+    val to = if(key == "Down") line + 1 else if(key == "Up") line - 1 else if(key == "PageDown") line + 9 else if(key == "PageUp") line - 9 else -99
+    if(to != -99 && mods == 0) {
+      guiSend(list, 390, long(guiBetween(to, 0, last)), 0L)
+      true
+    } else if(key == "Escape" || key == "F4" || mods == guiAltKey && (key == "Up" || key == "Down")) {
+      guiEndOffer()
+      true
+    } else if((key == "Enter" || key == "Tab") && line >= 0) {
+      guiTakeOffer(id, line)
+      // Tab goes on to the next widget.
+      key == "Enter"
+    } else {
+      if(key == "Enter" || key == "Tab") {
+        guiEndOffer()
+      }
+      false
+    }
+  }
+}
+
+private def guiOfferSays(id: Int, window: Long, message: Int, first: Long, second: Long): Long = {
+  // LB_ITEMFROMPOINT, whose upper half says that no line is there
+  val line = if(message == 512 || message == 514) sendMessage(window, 425, 0L, second) else -1L
+  if(message == 33) 3L // WM_MOUSEACTIVATE: MA_NOACTIVATE
+  else if(message == 512) {
+    if(line >= 0L && line < 65536L && sendMessage(window, 392, 0L, 0L) != line) {
+      guiSend(window, 390, line, 0L)
+    }
+    0L
+  } else if(message == 513 || message == 515) 0L
+  else if(message == 514) {
+    if(line >= 0L && line < 65536L) {
+      guiTakeOffer(id, int(line))
+    }
+    0L
+  } else if(message == 20) 1L
+  else guiDropListSays(id, window, message, first, second)
+}
+
 // WM_DRAWITEM for a line of the open list
 private def guiPaintChoice(id: Int, item: Long): Unit = {
   // DRAWITEMSTRUCT: the line at 8, its state at 16, the context at 32 and the
@@ -1847,7 +2190,7 @@ private def guiPaintChoice(id: Int, item: Long): Unit = {
       if((state & 1) != 0) {
         guiBoxed(graphics, guiDots(3), guiDots(1), width - guiDots(6), height - guiDots(2), 5, guiToneOf(toneChosen), -1)
       }
-      guiWrite(page, guiCell(id, line, 0), guiFontFor(id), guiToneOf(toneText), guiDots(12), 0, width - guiDots(12), height, guiAtLeft)
+      guiWrite(page, guiCell(id, if(guiHasList(id)) guiOffered[line] else line, 0), guiFontFor(id), guiToneOf(toneText), guiDots(12), 0, width - guiDots(12), height, guiAtLeft)
     }, (page) => {
       bitBlt(dc, left, top, width, height, page, 0, 0, 13369376)
       ()
@@ -1919,6 +2262,9 @@ private def backendColumns(id: Int): Unit = {
   guiInvalidate(guiHandle(id))
   guiInvalidate(guiLongs[id][hMore])
 }
+
+// LVM_GETCOLUMNWIDTH
+private def backendColumnWidth(id: Int, column: Int): Int = guiUndots(int(sendMessage(guiHandle(id), 4125, long(column), 0L)))
 
 // Give the columns their widths; those without one share what is left.
 private def guiStretch(id: Int): Unit = {
@@ -2006,10 +2352,14 @@ private def backendChoose(id: Int): Unit = {
     guiSetInt32(item + 16L, 3)
     guiSend(window, 4139, -1L, item)
     guiSetInt32(item + 12L, 3)
-    val marks = guiMarks[id]
+    val lines = guiMarkedLines(id)
+    val all = lines.size() > 1 && lines.size() == guiShownRows(id)
+    if(all) {
+      guiChooseAll(window)
+    }
     mutable at = 0
-    while(at < marks.size()) {
-      val line = guiLineOf(id, marks[at])
+    while(at < (if(all) 1 else lines.size())) {
+      val line = lines[at]
       guiSend(window, 4139, long(line), item)
       if(at == 0) {
         // LVM_ENSUREVISIBLE
@@ -2019,6 +2369,16 @@ private def backendChoose(id: Int): Unit = {
     }
     guiStackTop = before
   }
+}
+
+private def guiChooseAll(window: Long): Unit = {
+  val before = guiStackTop
+  // LVM_SETITEMSTATE with LVIS_SELECTED for all lines
+  val item = guiRoom(88L)
+  guiSetInt32(item + 12L, 2)
+  guiSetInt32(item + 16L, 2)
+  guiSend(window, 4139, -1L, item)
+  guiStackTop = before
 }
 
 // Look at which lines are chosen, after the messages about it have all come.
@@ -2033,6 +2393,17 @@ private def guiSettleChoices(): Unit = while(guiUnsettled.size() > 0) {
       line = sendMessage(guiHandle(id), 4108, line, 2L)
     }
     guiChosen(id, lines)
+  }
+}
+
+// An icon of a row or a node, with its upper left corner at (x, y).
+private def guiDrawSign(graphics: Long, id: Int, sign: String, color: Int, x: Int, y: Int): Unit = {
+  val size = guiDots(guiSignSize)
+  if(guiIsFile(sign)) {
+    val (left, top, width, height) = guiSignFrame(sign, double(size))
+    guiPaintShape(0L, graphics, GuiPicture(double(x) + left, double(y) + top, width, height, sign))
+  } else {
+    guiDrawIcon(graphics, sign, x, y, size, guiSignInk(id, color))
   }
 }
 
@@ -2053,14 +2424,31 @@ private def guiPaintLine(id: Int, line: Int, dc: Long): Unit = {
   val hot = guiInts[id][pHot] == line + 1 && guiInts[id][pEnabled] == 1
   guiFill(dc, left, top, right, top + height, if(chosen) guiToneOf(toneChosen) else if(hot) guiToneOf(toneOver) else guiFieldColor(id))
   val table = guiKind(id) == guiTableKind
+  val row = guiRowAt(id, line)
   mutable x = left
   mutable column = 0
   while(column < guiHeads[id].size()) {
     val width = int(sendMessage(view, 4125, long(column), 0L))
     val end = table && guiEnds[id][column]
-    guiWrite(dc, guiCell(id, line, column), guiFontFor(id), guiInk(id), x + guiDots(12), top, x + width - guiDots(12), top + height, if(end) guiAtRight else guiAtLeft)
+    val (sign, color) = guiCellSign(id, line, column)
+    val (ink, ground, bold) = guiCellLook(id, row, column, chosen)
+    if(ground >= 0) {
+      guiFill(dc, x, top, if(column == guiHeads[id].size() - 1) right else x + width, top + height, if(hot) guiMix(ground, guiInk(id), 94) else ground)
+    }
+    if(column == 0 && guiCheckable[id]) {
+      guiWithGraphics(dc, (graphics) => guiDrawTick(graphics, id, row, x + guiDots(12), top + (height - guiDots(18)) / 2))
+    }
+    if(sign != "") {
+      guiWithGraphics(dc, (graphics) => guiDrawSign(graphics, id, sign, color, x + guiDots(12 + guiBefore(id, column) - guiSignRoom), top + (height - guiDots(guiSignSize)) / 2))
+    }
+    guiWrite(dc, guiCell(id, line, column), guiCellFont(id, bold), ink, x + guiDots(12 + guiBefore(id, column)), top, x + width - guiDots(12), top + height, if(end) guiAtRight else guiAtLeft)
     x += width
     column += 1
+  }
+  // Where a row would come that the user is dragging
+  if(guiDropInto == id && (guiDropLine == line || (guiDropLine == line + 1 && guiDropLine == guiShownRows(id)))) {
+    val edge = if(guiDropLine == line) top else top + height - guiDots(2)
+    guiFill(dc, left + guiDots(4), edge, right - guiDots(4), edge + guiDots(2), guiToneOf(toneAccent))
   }
   guiStackTop = before
 }
@@ -2093,6 +2481,131 @@ private def guiPaintHead(id: Int, dc: Long, graphics: Long, width: Int, height: 
   guiStackTop = before
 }
 
+// ---- rows that the user drags. The widget gets the messages of the mouse
+// meanwhile, and a small window with the row follows the pointer.
+
+private mutable guiDragWindow = 0L
+
+private def backendDrags(from: Int, into: Int): Unit = ()
+
+private def guiRowDragged(id: Int, line: Int): Unit = if(guiDragBegins(id, line)) {
+  setCapture(guiHandle(id))
+  guiInts[id][pHot] = 0
+  guiInvalidate(guiHandle(id))
+  // WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW |
+  // WS_EX_NOACTIVATE, WS_POPUP
+  val name = guiWide("STATIC")
+  guiDragWindow = createWindow(524288 + 32 + 8 + 128 + 134217728, name, 0L, -2147483648, 0, 0, 0, 0, guiHandle(guiOwner(id)), 0L, guiProgram, 0L)
+  guiFree(name)
+  val tree = guiKind(id) == guiTreeKind
+  val words = if(tree) guiTitles[id][line] else guiCell(id, line, 0)
+  val (sign, color) = if(tree) guiSignOf(id, line, 0) else guiCellSign(id, line, 0)
+  val room = if(sign == "") 0 else guiDots(guiSignRoom)
+  val (wide, _) = guiTextSize(words, guiFontFor(id), 0)
+  val width = guiFewest(wide + room + guiDots(24), guiDots(320))
+  val height = guiDots(guiLineTall)
+  val screen = getDC(0L)
+  guiBuffered(screen, width, height, (page, graphics) => {
+    guiFill(page, 0, 0, width, height, guiToneOf(toneAccent))
+    guiFill(page, 1, 1, width - 1, height - 1, guiToneOf(toneChosen))
+    if(sign != "") {
+      guiDrawSign(graphics, id, sign, color, guiDots(12), (height - guiDots(guiSignSize)) / 2)
+    }
+    guiWrite(page, words, guiFontFor(id), guiInk(id), guiDots(12) + room, 0, width - guiDots(12), height, guiAtLeft)
+  }, (page) => {
+    // LWA_ALPHA: some of what is below shines through. What is painted stays.
+    setLayeredWindow(guiDragWindow, 0, 215, 2)
+    // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+    setWindowPos(guiDragWindow, 0L, 0, 0, width, height, 2 + 4 + 16)
+    guiRowOver()
+    // SW_SHOWNOACTIVATE
+    showWindow(guiDragWindow, 4)
+    updateWindow(guiDragWindow)
+    val own = getDC(guiDragWindow)
+    // SRCCOPY
+    bitBlt(own, 0, 0, width, height, page, 0, 0, 13369376)
+    releaseDC(guiDragWindow, own)
+    ()
+  })
+  releaseDC(0L, screen)
+  ()
+}
+
+// Find out what is under the pointer.
+private def guiRowOver(): Unit = {
+  val before = guiStackTop
+  val point = guiRoom(8L)
+  getCursorPos(point)
+  // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+  setWindowPos(guiDragWindow, 0L, guiInt32(point) + guiDots(12), guiInt32(point + 4L) + guiDots(8), 0, 0, 1 + 4 + 16)
+  val window = windowFromPoint(__peekWord(point))
+  // Another program can have numbers of its own at its windows.
+  val under = if(getAncestor(window, 2) == getAncestor(guiHandle(guiDragFrom), 2)) guiWidgetOf(window) else -1
+  val into = if(under >= 0 && guiAlive(under) && guiMoveOf(guiDragFrom, under) >= 0) under else -1
+  val old = (guiDropInto, guiDropLine)
+  val line = if(into < 0) -1 else {
+    screenToClient(guiHandle(into), point)
+    if(guiKind(into) == guiTreeKind) guiNodeUnder(into, guiInt32(point), guiInt32(point + 4L)) else {
+      val tall = guiDots(guiLineTall)
+      val y = guiInt32(point + 4L) - (if(guiKind(into) == guiTableKind) tall else 0)
+      guiScrollNear(into, y, tall)
+      guiBetween(int(sendMessage(guiHandle(into), 4135, 0L, 0L)) + (y + tall / 2) / tall, 0, guiShownRows(into))
+    }
+  }
+  val good = guiDragOver(into, line)
+  // IDC_ARROW, IDC_NO
+  setCursor(loadCursor(0L, if(good) 32512L else 32648L))
+  if(old != (guiDropInto, guiDropLine)) {
+    foreach(widget in [old._1, guiDropInto]) {
+      if(widget >= 0) {
+        guiInvalidate(guiHandle(widget))
+      }
+    }
+  }
+  guiStackTop = before
+}
+
+// Scroll a list a line further if the pointer is near its first or last one.
+private def guiScrollNear(id: Int, y: Int, tall: Int): Unit = {
+  // LVM_GETCOUNTPERPAGE, LVM_SCROLL
+  val page = int(sendMessage(guiHandle(id), 4136, 0L, 0L))
+  if(y < tall / 2) {
+    guiSend(guiHandle(id), 4116, 0L, long(0 - tall))
+  } else if(y > page * tall - tall / 2) {
+    guiSend(guiHandle(id), 4116, 0L, long(tall))
+  }
+}
+
+private def guiNodeUnder(id: Int, x: Int, y: Int): Int = {
+  val before = guiStackTop
+  // TVHITTESTINFO for TVM_HITTEST
+  val test = guiRoom(24L)
+  guiSetInt32(test, x)
+  guiSetInt32(test + 4L, y)
+  val item = sendMessage(guiHandle(id), 4369, 0L, test)
+  guiStackTop = before
+  mutable at = if(item == 0L) -1 else guiNodes[id].size() - 1
+  while(at >= 0 && (guiNodes[id][at] != item || guiOpened[id][at] < 0)) {
+    at -= 1
+  }
+  at
+}
+
+private def guiRowLeft(good: Boolean): Unit = if(guiDragFrom >= 0) {
+  val from = guiDragFrom
+  val into = guiDropInto
+  guiDragEnds(good)
+  if(getCapture() == guiHandle(from)) {
+    releaseCapture()
+    ()
+  }
+  destroyWindow(guiDragWindow)
+  guiDragWindow = 0L
+  if(into >= 0) {
+    guiInvalidate(guiHandle(into))
+  }
+}
+
 // Which line of a list view is under a place in it, or -1; and the column.
 private def guiLineAt(id: Int, x: Int, y: Int): (Int, Int) = {
   val before = guiStackTop
@@ -2104,6 +2617,37 @@ private def guiLineAt(id: Int, x: Int, y: Int): (Int, Int) = {
   val column = guiInt32(test + 16L)
   guiStackTop = before
   (line, column)
+}
+
+// The row whose check box is at (x, y), or -1.
+private def guiBoxAt(id: Int, x: Int, y: Int): Int = if(!guiCheckable[id]) -1 else {
+  val before = guiStackTop
+  val rectangle = guiRoom(16L)
+  val tree = guiKind(id) == guiTreeKind
+  val line = if(tree) guiNodeUnder(id, x, y) else guiLineAt(id, x, y)._1
+  if(line >= 0) {
+    if(tree) {
+      // TVM_GETITEMRECT
+      __pokeWord(rectangle, guiNodes[id][line])
+      guiSend(guiHandle(id), 4356, 1L, rectangle)
+    } else {
+      // LVM_GETITEMRECT with LVIR_BOUNDS
+      guiSend(guiHandle(id), 4110, long(line), rectangle)
+    }
+  }
+  val left = guiInt32(rectangle) + guiDots(if(tree) 4 else 12)
+  guiStackTop = before
+  if(line >= 0 && x >= left - guiDots(3) && x < left + guiDots(guiTickRoom - 4)) guiRowAt(id, line) else -1
+}
+
+private def backendCheckable(id: Int): Unit = {
+  if(guiKind(id) != guiTreeKind) {
+    // For screen readers: LVS_EX_CHECKBOXES, and with LVM_SETCALLBACKMASK the
+    // control asks which rows are checked (LVIS_STATEIMAGEMASK).
+    guiSend(guiHandle(id), 4150, 4L, 4L)
+    guiSend(guiHandle(id), 4107, 61440L, 0L)
+  }
+  guiInvalidate(guiHandle(id))
 }
 
 private def guiHover(id: Int, line: Int): Unit = {
@@ -2119,9 +2663,8 @@ private def guiHover(id: Int, line: Int): Unit = {
   }
 }
 
-// Put a field over a cell for the user to change it.
-private def guiOpenEditor(id: Int, line: Int, column: Int): Unit = if(guiKind(id) == guiTableKind && guiInts[id][pStyle] == 1 && line >= 0 && line < guiShownRows(id) && column >= 0 && column < guiHeads[id].size()) {
-  guiCloseEditor(id, true)
+// Where a cell is in its table: its place and its size.
+private def guiCellFrame(id: Int, line: Int, column: Int): (Int, Int, Int, Int) = {
   val view = guiHandle(id)
   guiSend(view, 4115, long(line), 0L)
   val before = guiStackTop
@@ -2130,11 +2673,43 @@ private def guiOpenEditor(id: Int, line: Int, column: Int): Unit = if(guiKind(id
   val rectangle = guiRoom(16L)
   guiSetInt32(rectangle + 4L, column)
   guiSend(view, 4152, long(line), rectangle)
-  val left = guiInt32(rectangle)
+  // Beside the check box
+  val room = if(column == 0 && guiCheckable[id]) guiDots(guiTickRoom + 6) else 0
+  val left = guiInt32(rectangle) + room
   val top = guiInt32(rectangle + 4L)
   val height = guiInt32(rectangle + 12L) - top
-  val width = int(sendMessage(view, 4125, long(column), 0L))
+  val width = int(sendMessage(view, 4125, long(column), 0L)) - room
   guiStackTop = before
+  (left, top, width, height)
+}
+
+// Open a menu below a cell.
+private def backendOpenMenu(menu: Int, id: Int, line: Int, column: Int): Unit = {
+  val (left, top, _, height) = guiCellFrame(id, line, column)
+  val before = guiStackTop
+  val point = guiRoom(8L)
+  guiSetInt32(point, left)
+  guiSetInt32(point + 4L, top + height)
+  mapWindowPoints(guiHandle(id), 0L, point, 1)
+  // TPM_RETURNCMD | TPM_NONOTIFY
+  val command = trackPopupMenu(guiHandle(menu), 256 + 128, guiInt32(point), guiInt32(point + 4L), 0, guiHandle(guiOwner(id)), 0L)
+  guiStackTop = before
+  if(command > 0) {
+    guiCommanded(command)
+  }
+}
+
+// Put a field over a cell for the user to change it, or offer the choices for it.
+private def guiOpenEditor(id: Int, line: Int, column: Int): Unit = if(guiKind(id) == guiTableKind && guiInts[id][pStyle] == 1 && line >= 0 && line < guiShownRows(id) && column >= 0 && column < guiHeads[id].size()) {
+  guiCloseEditor(id, true)
+  if(!guiOfferChoices(id, line, column)) {
+    guiOpenField(id, line, column)
+  }
+}
+
+private def guiOpenField(id: Int, line: Int, column: Int): Unit = {
+  val view = guiHandle(id)
+  val (left, top, width, height) = guiCellFrame(id, line, column)
   val name = guiWide("EDIT")
   val words = guiWide(guiCell(id, line, column))
   // WS_CHILD | ES_AUTOHSCROLL, ES_RIGHT
@@ -2174,6 +2749,151 @@ private def guiCloseEditor(id: Int, keep: Boolean): Unit = {
   }
 }
 
+// ---- files from other programs
+
+private def backendTakeFiles(id: Int): Unit = dragAcceptFiles(guiHandle(id), 1)
+
+// The fields of Windows take no files.
+private def backendLeaveFiles(id: Int): Unit = ()
+
+private def guiFilesIn(drop: Long): List<String> = {
+  val paths: Array<String> = Array#empty()
+  val count = dragQueryFile(drop, -1, 0L, 0)
+  mutable at = 0
+  while(at < count) {
+    val length = dragQueryFile(drop, at, 0L, 0) + 1
+    val wide = guiAllocate(long(length) * 2L)
+    dragQueryFile(drop, at, wide, length)
+    paths.push(guiNarrow(wide))
+    guiFree(wide)
+    at += 1
+  }
+  Array#toList(paths)
+}
+
+// ---- notifications
+
+// WM_APP and one more: what the icon of a notification tells its window.
+private val guiNoticeMessage = 32769
+
+// Windows shows a notification for an icon in the notification area. When the
+// icon goes the notification goes as well, also from the list of those that the
+// user has missed: so it stays until the user comes to the window.
+private def backendNotify(id: Int, title: String, detail: String): Unit = {
+  // The icon of the program does for its messages as well.
+  val tray = guiTrayOf(id)
+  val shown = tray >= 0 || guiInts[id][pNotice] == 1
+  val before = guiStackTop
+  // NOTIFYICONDATAW with NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO
+  val settings = guiNotice(id, if(tray >= 0) tray + 1 else 1, if(tray >= 0) 16 else 1 + 2 + 4 + 16)
+  guiSetInt32(settings + 24L, guiNoticeMessage)
+  val icon = loadIcon(guiProgram, 1L)
+  __pokeWord(settings + 32L, if(icon == 0L) loadIcon(0L, 32512L) else icon)
+  guiCopyWide(guiTexts[id][tText], settings + 40L, 128)
+  // Without a text there is no message at all.
+  guiCopyWide(if(detail == "") " " else detail, settings + 304L, 256)
+  guiCopyWide(title, settings + 820L, 64)
+  // NIM_MODIFY, NIM_ADD
+  shellNotifyIcon(if(shown) 1 else 0, settings)
+  if(tray < 0) {
+    guiInts[id][pNotice] = 1
+  }
+  guiStackTop = before
+}
+
+// Icon number `number` of window `id`; that for notifications is number 1, and
+// others have the number of their widget and one more.
+private def guiNotice(id: Int, number: Int, flags: Int): Long = {
+  val settings = guiRoom(976L)
+  guiSetInt32(settings, 976)
+  __pokeWord(settings + 8L, guiHandle(id))
+  guiSetInt32(settings + 16L, number)
+  guiSetInt32(settings + 20L, flags)
+  settings
+}
+
+private def guiEndNotice(id: Int): Unit = if(guiInts[id][pNotice] == 1) {
+  guiInts[id][pNotice] = 0
+  val before = guiStackTop
+  // NIM_DELETE
+  shellNotifyIcon(2, guiNotice(id, 1, 0))
+  guiStackTop = before
+}
+
+// ---- icons beside the clock
+
+// Sent to every window when the bar with the clock has begun anew, without the
+// icons it had.
+private mutable guiBarBegins = 0
+
+private def backendTray(id: Int): Unit = {
+  if(guiBarBegins == 0) {
+    val name = guiWide("TaskbarCreated")
+    guiBarBegins = registerWindowMessage(name)
+    guiFree(name)
+  }
+  val before = guiStackTop
+  guiUseScreen(id)
+  val old = guiLongs[id][hMore]
+  val sign = guiTexts[id][tIcon]
+  // The bar has a color of its own.
+  val light = guiSetting(-2147483647L, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "SystemUsesLightTheme", false) == "1"
+  guiLongs[id][hMore] = if(sign == "") 0L else guiSignIcon(sign, guiDots(16), if(light) 0x1F1F1F else 0xFFFFFF)
+  // NIF_MESSAGE | NIF_ICON | NIF_TIP
+  val settings = guiNotice(guiOwner(id), id + 1, 1 + 2 + 4)
+  guiSetInt32(settings + 24L, guiNoticeMessage)
+  val own = loadIcon(guiProgram, 1L)
+  __pokeWord(settings + 32L, if(sign != "") guiLongs[id][hMore] else if(own == 0L) loadIcon(0L, 32512L) else own)
+  guiCopyWide(guiTexts[id][tText], settings + 40L, 128)
+  // NIM_MODIFY, NIM_ADD
+  val done = shellNotifyIcon(if(guiInts[id][pNotice] == 1) 1 else 0, settings) != 0
+  guiInts[id][pNotice] = guiOne(done)
+  if(old != 0L) {
+    destroyIcon(old)
+    ()
+  }
+  guiStackTop = before
+}
+
+private def backendTrayEnd(id: Int): Unit = if(guiInts[id][pNotice] == 1) {
+  guiInts[id][pNotice] = 0
+  val before = guiStackTop
+  // NIM_DELETE
+  shellNotifyIcon(2, guiNotice(guiOwner(id), id + 1, 0))
+  guiStackTop = before
+}
+
+private def backendTrayShown(id: Int): Boolean = guiInts[id][pNotice] == 1
+
+private def guiSignIcon(sign: String, size: Int, rgb: Int): Long = {
+  val before = guiStackTop
+  val out = guiRoom(8L)
+  val picture = guiSignBitmap(sign, size, rgb)
+  gdipCreateIcon(picture, out)
+  val icon = __peekWord(out)
+  gdipDisposeImage(picture)
+  guiStackTop = before
+  icon
+}
+
+// What the user does with icon `number` of window `id`.
+private def guiTrayMouse(id: Int, tray: Int, message: Int): Unit = if(guiAlive(tray) && (message == 514 || message == 517)) {
+  // WM_LBUTTONUP, WM_RBUTTONUP
+  if(guiTrayPressed(tray, message == 517) >= 0) {
+    val before = guiStackTop
+    val point = guiRoom(8L)
+    getCursorPos(point)
+    // Else the menu would stay when the user presses somewhere else.
+    setForegroundWindow(guiHandle(id))
+    guiOpenContext(tray, guiInt32(point), guiInt32(point + 4L))
+    if(guiAlive(id)) {
+      postMessage(guiHandle(id), 0, 0L, 0L)
+      ()
+    }
+    guiStackTop = before
+  }
+}
+
 // ---- trees
 
 private def guiMakeTree(id: Int): Unit = {
@@ -2192,6 +2912,14 @@ private def guiMakeTree(id: Int): Unit = {
 }
 
 private def backendAddNode(id: Int, node: Int): Unit = {
+  val under = guiUnder[id][node]
+  guiNodes[id].push(guiNewItem(id, node))
+  if(under >= 0 && guiOpened[id][under] == 1) {
+    backendExpand(id, under)
+  }
+}
+
+private def guiNewItem(id: Int, node: Int): Long = {
   val before = guiStackTop
   val under = guiUnder[id][node]
   // TVINSERTSTRUCTW: TVI_ROOT, TVI_LAST, and a TVITEMW with TVIF_TEXT |
@@ -2204,12 +2932,21 @@ private def backendAddNode(id: Int, node: Int): Unit = {
   __pokeWord(insert + 40L, words)
   __pokeWord(insert + 64L, long(node))
   // TVM_INSERTITEMW
-  guiNodes[id].push(sendMessage(guiHandle(id), 4402, 0L, insert))
+  val item = sendMessage(guiHandle(id), 4402, 0L, insert)
   guiFree(words)
   guiStackTop = before
-  if(under >= 0 && guiOpened[id][under] == 1) {
-    backendExpand(id, under)
-  }
+  item
+}
+
+private def backendMoveNode(id: Int, node: Int): Unit = {
+  backendRemoveNode(id, node)
+  guiMakeAgain(id, node)
+  guiOpenAgain(id, if(guiUnder[id][node] >= 0) guiUnder[id][node] else node)
+}
+
+private def guiMakeAgain(id: Int, node: Int): Unit = {
+  guiNodes[id][node] = guiNewItem(id, node)
+  foreach(below in guiBranches[id][node + 1]) { guiMakeAgain(id, below) }
 }
 
 private def backendNodeText(id: Int, node: Int): Unit = {
@@ -2224,6 +2961,8 @@ private def backendNodeText(id: Int, node: Int): Unit = {
   guiFree(words)
   guiStackTop = before
 }
+
+private def backendNodeSign(id: Int, node: Int, first: Boolean): Unit = guiInvalidate(guiHandle(id))
 
 // TVM_DELETEITEM
 private def backendRemoveNode(id: Int, node: Int): Unit = guiSend(guiHandle(id), 4353, 0L, guiNodes[id][node])
@@ -2254,14 +2993,26 @@ private def guiPaintNode(id: Int, node: Int, item: Long, state: Int, dc: Long): 
     val height = guiInt32(rectangle + 12L) - top
     // CDIS_HOT
     val hot = (state & 64) != 0 && guiInts[id][pEnabled] == 1
-    val ground = if(guiInts[id][pValue] == node) guiToneOf(toneChosen) else if(hot) guiToneOf(toneOver) else guiFieldColor(id)
+    val chosen = guiInts[id][pValue] == node
+    val (ink, own, bold) = guiCellLook(id, node, 0, chosen)
+    val ground = if(chosen) guiToneOf(toneChosen) else if(own >= 0) (if(hot) guiMix(own, guiInk(id), 94) else own) else if(hot) guiToneOf(toneOver) else guiFieldColor(id)
     guiBuffered(dc, width, height, (page, graphics) => {
-      guiFill(page, 0, 0, width, height, ground)
+      if(guiDropInto == id && guiDropLine == node) {
+        guiFill(page, 0, 0, width, height, guiToneOf(toneAccent))
+        guiFill(page, guiDots(2), guiDots(2), width - guiDots(2), height - guiDots(2), ground)
+      } else guiFill(page, 0, 0, width, height, ground)
       // TVM_GETNEXTITEM with TVGN_CHILD
       if(sendMessage(view, 4362, 4L, item) != 0L) {
         guiChevron(graphics, if(guiOpened[id][node] == 1) "down" else "right", left - guiDots(10), height / 2, guiDots(8), guiToneOf(toneMuted))
       }
-      guiWrite(page, guiTitles[id][node], guiFontFor(id), guiInk(id), left + guiDots(4), 0, width - guiDots(4), height, guiAtLeft)
+      val (sign, color) = guiSignOf(id, node, 0)
+      if(guiCheckable[id]) {
+        guiDrawTick(graphics, id, node, left + guiDots(4), (height - guiDots(18)) / 2)
+      }
+      if(sign != "") {
+        guiDrawSign(graphics, id, sign, color, left + guiDots(4 + guiBefore(id, 0) - guiSignRoom), (height - guiDots(guiSignSize)) / 2)
+      }
+      guiWrite(page, guiTitles[id][node], guiCellFont(id, bold), ink, left + guiDots(4 + guiBefore(id, 0)), 0, width - guiDots(4), height, guiAtLeft)
     }, (page) => {
       bitBlt(dc, 0, top, width, height, page, 0, 0, 13369376)
       ()
@@ -2312,7 +3063,39 @@ private def backendEnable(id: Int): Unit = {
   }
 }
 
-private def backendTooltip(id: Int): Unit = {
+// The IAccPropServices of the system, or 0 before it was asked for, or -1.
+private mutable guiNames = 0L
+
+// Tell a screen reader the name of a widget.
+private def backendSpeak(id: Int, name: String): Unit = {
+  val before = guiStackTop
+  if(guiNames == 0L) {
+    val kind = guiRoom(16L)
+    // CLSID_AccPropServices
+    __pokeWord(kind, 0x48B10548B5F8350BL)
+    __pokeWord(kind + 8L, guiBytes([0xA6, 0xEE, 0x88, 0xBD, 0x00, 0xB4, 0xA5, 0xE7]))
+    val wanted = guiRoom(16L)
+    __pokeWord(wanted, 0x495D04F06E26E776L)
+    __pokeWord(wanted + 8L, guiBytes([0x80, 0xE4, 0x33, 0x30, 0x35, 0x2E, 0x31, 0x69]))
+    val out = guiRoom(8L)
+    guiNames = if(coCreateInstance(kind, 0L, 1, wanted, out) < 0) -1L else __peekWord(out)
+  }
+  if(guiNames != -1L) {
+    // PROPID_ACC_NAME
+    val property = guiRoom(16L)
+    __pokeWord(property, 0x4AA78128608D3DF8L)
+    __pokeWord(property + 8L, guiBytes([0xA4, 0x28, 0xF5, 0x5E, 0x49, 0x26, 0x72, 0x91]))
+    val words = guiWide(name)
+    // SetHwndPropStr for OBJID_CLIENT and CHILDID_SELF
+    comCallName(guiMethod(guiNames, 7), guiNames, guiHandle(id), -4, 0, property, words)
+    guiFree(words)
+  }
+  guiStackTop = before
+}
+
+private def backendTooltip(id: Int): Unit = backendTip(id, guiTexts[id][tTip])
+
+private def backendTip(id: Int, text: String): Unit = {
   val owner = guiOwner(id)
   val before = guiStackTop
   if(guiLongs[owner][hTips] == 0L) {
@@ -2328,14 +3111,14 @@ private def backendTooltip(id: Int): Unit = {
   val tips = guiLongs[owner][hTips]
   // TOOLINFOW with TTF_IDISHWND | TTF_SUBCLASS
   val tool = guiRoom(72L)
-  val words = guiWide(guiWindowsLines(guiTexts[id][tTip]))
+  val words = guiWide(guiWindowsLines(text))
   __pokeWord(tool, 64L + 17L * 4294967296L)
   __pokeWord(tool + 8L, guiHandle(owner))
   __pokeWord(tool + 16L, guiHandle(id))
   __pokeWord(tool + 48L, words)
   // TTM_DELTOOLW, TTM_ADDTOOLW
   guiSend(tips, 1075, 0L, tool)
-  if(guiTexts[id][tTip] != "") {
+  if(text != "") {
     guiSend(tips, 1074, 0L, tool)
   }
   guiFree(words)
@@ -2362,8 +3145,15 @@ private def backendSetText(id: Int): Unit = {
     guiRenameItem(id)
   } else if(guiHandle(id) == 0L) {
     guiInvalidate(guiSurface(id))
+  } else if(guiIsRich(id)) {
+    guiSetRich(id)
   } else {
     guiSetWindowText(guiHandle(id), guiWindowsText(id))
+    if(guiRemembers(id)) {
+      // A text area does not tell about this change.
+      guiKeepText(id)
+      guiForgetHistory(id)
+    }
     if(kind == guiTextAreaKind) {
       guiAreaBar(id)
     }
@@ -2373,7 +3163,7 @@ private def backendSetText(id: Int): Unit = {
   }
 }
 
-private def backendText(id: Int): String = if(guiEdits(id)) replaceAll(guiWindowText(guiHandle(id)), "\r\n", "\n") else guiTexts[id][tText]
+private def backendText(id: Int): String = if(guiIsRich(id)) guiRichText(id) else if(guiEdits(id)) replaceAll(guiWindowText(guiHandle(id)), "\r\n", "\n") else guiTexts[id][tText]
 
 // Tell a control its value for those who ask it, such as a screen reader,
 // without its painting anything: WM_SETREDRAW, only while it is seen.
@@ -2426,6 +3216,7 @@ private def backendSetValue(id: Int): Unit = {
     } else if(kind == guiTabsKind) {
       // TCM_SETCURSEL
       guiSend(window, 4876, long(value), 0L)
+      guiUnscrollTabs(id)
       guiInvalidate(window)
       guiInvalidate(guiSurface(id))
     }
@@ -2447,6 +3238,795 @@ private def backendFocused(id: Int): Boolean = getFocus() == guiHandle(id)
 
 // EM_SETSEL, EM_SETREADONLY
 private def backendSelectAll(id: Int): Unit = guiSend(guiHandle(id), 177, 0L, -1L)
+
+// Texts of Windows are counted in units of 16 bits, and a line ends with two
+// characters. `guiPlaceBefore` is how many characters lie before a unit, and
+// `guiUnitsBefore` the other way round.
+private def guiPlaceBefore(id: Int, unit: Int): Int = {
+  val window = guiHandle(id)
+  val space = getWindowTextLength(window) + 1
+  val wide = guiAllocate(long(space) * 2L)
+  getWindowText(window, wide, space)
+  val before = length(replaceAll(guiNarrowPart(wide, 0, guiFewest(unit, space - 1)), "\r\n", "\n"))
+  guiFree(wide)
+  before
+}
+
+private def guiUnitsBefore(text: String, place: Int): Int = {
+  val wide = guiWide(replaceAll(substring(text, 0, place), "\n", "\r\n"))
+  val units = wideLength(wide)
+  guiFree(wide)
+  units
+}
+
+private def backendSelection(id: Int): (Int, Int) = if(guiIsRich(id)) guiRichSelection(id) else {
+  val before = guiStackTop
+  val from = guiRoom(8L)
+  val to = guiRoom(8L)
+  // EM_GETSEL
+  guiSend(guiHandle(id), 176, from, to)
+  val first = guiInt32(from)
+  val last = guiInt32(to)
+  guiStackTop = before
+  val place = guiPlaceBefore(id, first)
+  (place, if(first == last) place else guiPlaceBefore(id, last))
+}
+
+private def backendSelect(id: Int, first: Int, last: Int): Unit = if(guiIsRich(id)) guiSelectRich(id, first, last) else {
+  val text = backendText(id)
+  val from = guiUnitsBefore(text, first)
+  guiSend(guiHandle(id), 177, long(from), long(if(first == last) from else guiUnitsBefore(text, last)))
+  // EM_SCROLLCARET
+  guiSend(guiHandle(id), 183, 0L, 0L)
+}
+
+private def backendInsert(id: Int, words: String): Unit = if(guiIsRich(id)) guiExchange(id, guiLinesOf(words)) else {
+  val wide = guiWide(if(guiKind(id) == guiTextAreaKind) replaceAll(replaceAll(words, "\r\n", "\n"), "\n", "\r\n") else words)
+  // EM_REPLACESEL
+  guiSend(guiHandle(id), 194, 1L, wide)
+  guiFree(wide)
+}
+
+// Put `words` in the place of `count` units from `at` on.
+private def backendReplace(id: Int, at: Int, count: Int, words: String): Unit = if(guiIsRich(id)) {
+  guiSelectRich(id, at, at + count)
+  guiExchange(id, words)
+} else {
+  val wide = guiWide(words)
+  guiSend(guiHandle(id), 177, long(at), long(at + count))
+  guiSend(guiHandle(id), 194, 1L, wide)
+  guiSend(guiHandle(id), 183, 0L, 0L)
+  guiFree(wide)
+}
+
+private def backendUndo(id: Int, again: Boolean): Boolean = guiReplay(id, again)
+
+// Whether changes of widget `id` can be taken back. What was typed for a
+// password is kept nowhere else.
+private def guiRemembers(id: Int): Boolean = guiKind(id) == guiTextAreaKind || guiKind(id) == guiTextFieldKind && guiInts[id][pFlag] == 0
+
+private def guiKeepText(id: Int): Unit = {
+  val window = guiHandle(id)
+  val size = if(guiIsRich(id)) guiRichSize(window) else getWindowTextLength(window)
+  val wide = guiAllocate(long(size) * 2L + 2L)
+  if(guiLongs[id][hKept] != 0L) {
+    guiFree(guiLongs[id][hKept])
+  }
+  guiLongs[id][hKept] = wide
+  guiInts[id][pKept] = if(guiIsRich(id)) guiReadRich(window, wide, size + 1) else getWindowText(window, wide, size + 1)
+  guiInts[id][pKeptRoom] = size
+}
+
+// Units that were added at the end belong to the kept text too. It grows by more
+// than that, so that adding goes on being quick.
+private def guiKeepMore(id: Int, wide: Long, count: Int): Unit = {
+  val size = guiInts[id][pKept]
+  if(size + count > guiInts[id][pKeptRoom]) {
+    val room = guiMost(2 * size, size + count + 1000)
+    val larger = guiAllocate(long(room) * 2L + 2L)
+    copyMemory(larger, guiLongs[id][hKept], long(size) * 2L)
+    guiFree(guiLongs[id][hKept])
+    guiLongs[id][hKept] = larger
+    guiInts[id][pKeptRoom] = room
+  }
+  copyMemory(guiLongs[id][hKept] + long(size) * 2L, wide, long(count) * 2L + 2L)
+  guiInts[id][pKept] = size + count
+}
+
+private def guiUnitAt(wide: Long, at: Int): Int = __peekByte(wide + long(at) * 2L) + __peekByte(wide + long(at) * 2L + 1L) * 256
+
+private def guiNarrowPart(wide: Long, from: Int, count: Int): String = {
+  val end = wide + long(from + count) * 2L
+  val low = __peekByte(end)
+  val high = __peekByte(end + 1L)
+  __pokeByte(end, 0)
+  __pokeByte(end + 1L, 0)
+  val text = guiNarrow(wide + long(from) * 2L)
+  __pokeByte(end, low)
+  __pokeByte(end + 1L, high)
+  text
+}
+
+// Windows tells that a text is another one, but not what has changed. That is
+// between the part both begin with and the part both end with.
+private def guiHearText(id: Int): Boolean = {
+  val old = guiLongs[id][hKept]
+  val oldSize = guiInts[id][pKept]
+  guiLongs[id][hKept] = 0L
+  guiKeepText(id)
+  val rich = guiIsRich(id)
+  mutable other = true
+  if(guiMuted > 0) guiForgetHistory(id) else if(!guiReplaying || rich) {
+    val now = guiLongs[id][hKept]
+    val size = guiInts[id][pKept]
+    val shorter = guiFewest(oldSize, size)
+    mutable head = int(compareMemory(old, now, long(shorter) * 2L) / 2L)
+    if(head > 0 && guiUnitAt(old, head - 1) / 1024 == 54) {
+      // Not between the halves of a character
+      head -= 1
+    }
+    val rest = shorter - head
+    mutable end = 0
+    if(compareMemory(old + long(oldSize - rest) * 2L, now + long(size - rest) * 2L, long(rest) * 2L) == long(rest) * 2L) {
+      end = rest
+    } else {
+      while(end < rest && guiUnitAt(old, oldSize - end - 1) == guiUnitAt(now, size - end - 1)) {
+        end += 1
+      }
+    }
+    if(end > 0 && guiUnitAt(old, oldSize - end) / 1024 == 55) {
+      end -= 1
+    }
+    val gone = oldSize - head - end
+    val came = size - head - end
+    if(!rich) {
+      guiNoteChange(id, head, guiNarrowPart(old, head, gone), gone, guiNarrowPart(now, head, came), came, guiNoStyles)
+    } else if(gone + came == 0) {
+      other = false
+    } else {
+      // Among equal characters it was the one at the cursor.
+      if(gone == 0 || came == 0) {
+        val (_, cursor) = guiRichRange(id)
+        val from = cursor - came
+        if(from >= 0 && from < head && compareMemory(old + long(from + gone) * 2L, now + long(from + came) * 2L, long(oldSize - from - gone) * 2L) == long(oldSize - from - gone) * 2L) {
+          head = from
+        }
+      }
+      val lost = guiLinesOf(guiNarrowPart(old, head, gone))
+      val found = guiLinesOf(guiNarrowPart(now, head, came))
+      val at = guiRichPlace(id, head)
+      val styles = guiRichChanged(id, at, length(lost), length(found))
+      guiNoteChange(id, at, lost, length(lost), found, length(found), styles)
+    }
+  }
+  if(old != 0L) {
+    guiFree(old)
+  }
+  other
+}
+
+private def backendAppend(id: Int, words: String): Unit = {
+  val window = guiHandle(id)
+  val rich = guiIsRich(id)
+  val before = guiStackTop
+  // SCROLLINFO with SIF_ALL of SB_VERT. The end is in view if there is no bar.
+  val bar = guiRoom(32L)
+  guiSetInt32(bar, 28)
+  guiSetInt32(bar + 4L, 23)
+  getScrollInfo(window, 1, bar)
+  val follows = (getWindowLong(window, -16) & 2097152L) == 0L || guiInt32(bar + 20L) + guiInt32(bar + 16L) >= guiInt32(bar + 12L) - (if(rich) 1 else 0)
+  val seen = guiStill(window)
+  val wide = guiWide(if(rich) replaceAll(words, "\n", "\r") else guiWindowsLines(words))
+  if(rich) {
+    val range = guiRoom(8L)
+    val place = guiRoom(8L)
+    // EM_EXGETSEL, EM_GETSCROLLPOS, EM_EXSETSEL to the end, and back again
+    guiSend(window, 1076, 0L, range)
+    guiSend(window, 1245, 0L, place)
+    val end = guiRoom(8L)
+    guiSetInt32(end, guiInts[id][pKept])
+    guiSetInt32(end + 4L, guiInts[id][pKept])
+    guiSend(window, 1079, 0L, end)
+    guiPutRich(window, words)
+    guiSend(window, 1079, 0L, range)
+    guiSend(window, 1246, 0L, place)
+  } else {
+    val from = guiRoom(8L)
+    val to = guiRoom(8L)
+    guiSend(window, 176, from, to)
+    // EM_GETFIRSTVISIBLELINE, EM_LINESCROLL
+    val line = sendMessage(window, 206, 0L, 0L)
+    val end = long(guiInts[id][pKept])
+    guiSend(window, 177, end, end)
+    guiSend(window, 194, 0L, wide)
+    guiSend(window, 177, long(guiInt32(from)), long(guiInt32(to)))
+    guiSend(window, 182, 0L, line - sendMessage(window, 206, 0L, 0L))
+  }
+  guiKeepMore(id, wide, wideLength(wide))
+  guiFree(wide)
+  if(!rich) {
+    guiAreaBar(id)
+  }
+  if(follows) {
+    // WM_VSCROLL, SB_BOTTOM
+    guiSend(window, 277, 7L, 0L)
+  }
+  guiMove(window, seen)
+  guiStackTop = before
+}
+
+// Keep a window from painting for a while, if it is seen at all: WM_SETREDRAW.
+private def guiStill(window: Long): Boolean = {
+  val seen = (getWindowLong(window, -16) & 268435456L) != 0L
+  if(seen) {
+    guiFrozen = window
+    guiSend(window, 11, 0L, 0L)
+  }
+  seen
+}
+
+private def guiMove(window: Long, seen: Boolean): Unit = if(seen) {
+  guiFrozen = 0L
+  guiSend(window, 11, 1L, 0L)
+  guiInvalidateAll(window)
+}
+
+// ---- rich text: a control of its own, which counts the end of a line as one unit
+
+private def guiMakeRich(id: Int): Unit = {
+  if(guiRichLibrary == 0L) {
+    guiRichLibrary = loadLibrary("Msftedit.dll")
+  }
+  // WS_VSCROLL | ES_MULTILINE | ES_NOOLEDRAGDROP | ES_AUTOVSCROLL | ES_NOHIDESEL
+  // | ES_WANTRETURN
+  guiControl(id, "RICHEDIT50W", guiTabStop + 2097152 + 4 + 8 + 64 + 256 + 4096)
+  val window = guiHandle(id)
+  // EM_EXLIMITTEXT; EM_SETUNDOLIMIT, since the library remembers changes
+  guiSend(window, 1077, 0L, 2147483646L)
+  guiSend(window, 1106, 0L, 0L)
+  // EM_SETLANGOPTIONS without IMF_AUTOFONT, IMF_AUTOFONTSIZEADJUST and
+  // IMF_DUALFONT: it is to keep the one font for all languages.
+  val options = sendMessage(window, 1145, 0L, 0L)
+  guiSend(window, 1144, 0L, options - (options & 146L))
+  guiStyleRich(id)
+  guiAppending = true
+  guiPutRich(window, guiTexts[id][tText])
+  guiAppending = false
+  guiSelectNone(window)
+  guiHearRich(window)
+}
+
+// EM_SETEVENTMASK: ENM_CHANGE and ENM_SELCHANGE
+private def guiHearRich(window: Long): Unit = guiSend(window, 1093, 0L, 524289L)
+
+private def guiSelectNone(window: Long): Unit = guiSend(window, 177, 0L, 0L)
+
+private def guiSetRich(id: Int): Unit = {
+  val window = guiHandle(id)
+  val seen = guiStill(window)
+  guiAppending = true
+  guiSend(window, 177, 0L, -1L)
+  guiPutRich(window, guiTexts[id][tText])
+  guiSelectNone(window)
+  guiSend(window, 183, 0L, 0L)
+  guiAppending = false
+  guiKeepText(id)
+  guiForgetHistory(id)
+  guiMove(window, seen)
+}
+
+// Put `words` in the place of what is selected. What looks like the beginning of a
+// document in RTF would be read as one, so that is taken apart.
+private def guiPutRich(window: Long, words: String): Unit = {
+  val apart = startsWith(words, "{\\rtf") || startsWith(words, "{\\urtf") || startsWith(words, "{urtf")
+  if(apart) {
+    guiPutPart(window, "{")
+  }
+  guiPutPart(window, if(apart) substring(words, 1, length(words)) else words)
+}
+
+// The same as a change by the user. What it replaces is known here, while the text
+// alone would not tell which of equal characters are new.
+private def guiExchange(id: Int, words: String): Unit = {
+  val (first, last) = guiRichRange(id)
+  val at = guiRichPlace(id, first)
+  val lost = guiLinesOf(guiNarrowPart(guiLongs[id][hKept], first, last - first))
+  guiAppending = true
+  guiPutRich(guiHandle(id), words)
+  // EM_SCROLLCARET
+  guiSend(guiHandle(id), 183, 0L, 0L)
+  guiAppending = false
+  guiKeepText(id)
+  if(lost != "" || words != "") {
+    val styles = guiRichChanged(id, at, length(lost), length(words))
+    guiNoteChange(id, at, lost, length(lost), words, length(words), styles)
+    guiRaise(id, aMain)
+  }
+}
+
+private def guiPutPart(window: Long, words: String): Unit = {
+  val wide = guiWide(replaceAll(words, "\n", "\r"))
+  // EM_REPLACESEL
+  guiSend(window, 194, 0L, wide)
+  guiFree(wide)
+}
+
+// EM_GETTEXTLENGTHEX with GTL_NUMCHARS, in UTF-16
+private def guiRichSize(window: Long): Int = {
+  val before = guiStackTop
+  val how = guiRoom(8L)
+  guiSetInt32(how, 8)
+  guiSetInt32(how + 4L, 1200)
+  val size = int(sendMessage(window, 1119, how, 0L))
+  guiStackTop = before
+  size
+}
+
+// EM_GETTEXTEX, with room for `space` units
+private def guiReadRich(window: Long, wide: Long, space: Int): Int = {
+  val before = guiStackTop
+  val how = guiRoom(32L)
+  guiSetInt32(how, space * 2)
+  guiSetInt32(how + 8L, 1200)
+  val size = int(sendMessage(window, 1118, how, wide))
+  guiStackTop = before
+  size
+}
+
+private def guiRichText(id: Int): String = {
+  val window = guiHandle(id)
+  val size = guiRichSize(window)
+  val wide = guiAllocate(long(size) * 2L + 2L)
+  guiReadRich(window, wide, size + 1)
+  val text = guiLinesOf(guiNarrow(wide))
+  guiFree(wide)
+  text
+}
+
+// How many characters lie before unit `unit` of the kept text, and the other way
+// round. Nearly always these are the same.
+private def guiRichPlace(id: Int, unit: Int): Int = {
+  val wide = guiLongs[id][hKept]
+  mutable place = unit
+  mutable at = 0
+  while(at < unit) {
+    if(guiUnitAt(wide, at) / 1024 == 55) {
+      place -= 1
+    }
+    at += 1
+  }
+  place
+}
+
+private def guiRichUnit(id: Int, place: Int): Int = guiUnitsFrom(id, 0, place)
+
+// The unit `count` characters behind unit `from`
+private def guiUnitsFrom(id: Int, from: Int, count: Int): Int = {
+  val wide = guiLongs[id][hKept]
+  val size = guiInts[id][pKept]
+  mutable left = count
+  mutable at = from
+  while(left > 0 && at < size) {
+    at += if(guiUnitAt(wide, at) / 1024 == 54) 2 else 1
+    left -= 1
+  }
+  at
+}
+
+// EM_EXGETSEL
+private def guiRichRange(id: Int): (Int, Int) = {
+  val before = guiStackTop
+  val range = guiRoom(8L)
+  guiSend(guiHandle(id), 1076, 0L, range)
+  val first = guiInt32(range)
+  val last = guiInt32(range + 4L)
+  guiStackTop = before
+  // What is selected may go beyond the end.
+  (guiFewest(first, guiInts[id][pKept]), guiFewest(last, guiInts[id][pKept]))
+}
+
+private def guiRichSelection(id: Int): (Int, Int) = {
+  val (first, last) = guiRichRange(id)
+  val place = guiRichPlace(id, first)
+  (place, if(first == last) place else guiRichPlace(id, last))
+}
+
+private def guiSetRange(window: Long, first: Int, last: Int): Unit = {
+  val before = guiStackTop
+  val range = guiRoom(8L)
+  guiSetInt32(range, first)
+  guiSetInt32(range + 4L, last)
+  // EM_EXSETSEL
+  guiSend(window, 1079, 0L, range)
+  guiStackTop = before
+}
+
+private def guiSelectRich(id: Int, first: Int, last: Int): Unit = {
+  val from = guiRichUnit(id, first)
+  guiSetRange(guiHandle(id), from, guiUnitsFrom(id, from, last - first))
+  guiSend(guiHandle(id), 183, 0L, 0L)
+}
+
+// CHARFORMAT2W for a style. With `whole` it names the font as well.
+private def guiFormat(id: Int, style: Int, whole: Boolean): Long = {
+  val look = guiLooks[style]
+  val at = guiRoom(116L)
+  guiSetInt32(at, 116)
+  // CFM_SIZE | CFM_COLOR | CFM_BACKCOLOR | CFM_STRIKEOUT | CFM_UNDERLINE |
+  // CFM_ITALIC | CFM_BOLD, and CFM_FACE | CFM_CHARSET
+  guiSetInt32(at + 4L, if(whole) -335544305 else -1006632945)
+  val bold = look.bold || guiInts[id][pBold] == 1
+  // CFE_AUTOBACKCOLOR for nothing behind the letters
+  guiSetInt32(at + 8L, guiOne(bold) + (if(look.italic) 2 else 0) + (if(look.underline || look.link != "") 4 else 0) + (if(look.strikeout) 8 else 0) + (if(look.background == "") 67108864 else 0))
+  // In twentieths of a point
+  guiSetInt32(at + 12L, guiLetterDots(id, look) * 1440 / guiLetterDpi)
+  guiSetInt32(at + 20L, guiColorRef(if(guiInts[id][pEnabled] == 0) guiInk(id) else guiLookInk(id, look)))
+  // DEFAULT_CHARSET
+  __pokeByte(at + 24L, 1)
+  if(whole) {
+    copyMemory(at + 26L, guiFace, long(guiFewest(wideLength(guiFace), 31)) * 2L)
+  }
+  if(look.background != "") {
+    guiSetInt32(at + 96L, guiColorRef(guiShade(guiRgb(look.background), 0)))
+  }
+  at
+}
+
+private def guiLetterDots(id: Int, look: TextStyle): Int = if(look.size > 0) guiPoints(look.size) else if(guiInts[id][pSize] > 0) guiPoints(guiInts[id][pSize]) else guiDots(14)
+
+private def guiStyleRich(id: Int): Unit = {
+  val window = guiHandle(id)
+  val before = guiStackTop
+  guiThemeFor(window, if(guiDark) "DarkMode_Explorer" else "Explorer")
+  guiLeaveRoom(window)
+  // EM_SETBKGNDCOLOR
+  guiSend(window, 1091, 0L, long(guiColorRef(guiFieldColor(id))))
+  // EM_SETCHARFORMAT with SCF_DEFAULT, for what is typed into an empty text
+  guiSend(window, 1092, 0L, guiFormat(id, 0, true))
+  guiStackTop = before
+  guiRichRestyle(id)
+  guiReframe(window)
+  guiInvalidateAll(window)
+}
+
+// Not while an input method has unfinished letters in the text
+private def backendCanDress(id: Int): Boolean = guiInts[id][pComposing] == 0
+
+private val guiDressed: Array<Int> = Array#new(6, 0)
+
+// Whether what is typed at the cursor looks like style `style`: EM_GETCHARFORMAT
+private def backendWears(id: Int, style: Int): Boolean = if(guiRichPlace(id, guiInts[id][pKept]) != guiInts[id][pKept]) false else {
+  guiUseScreen(id)
+  val before = guiStackTop
+  val wanted = guiFormat(id, style, false)
+  val now = guiRoom(116L)
+  guiSetInt32(now, 116)
+  guiSend(guiHandle(id), 1082, 1L, now)
+  // The masks say what is the same in all of the selection.
+  val same = guiAllOf(guiInt32(now + 4L), 15 + 1073741824 + 67108864) && guiInt32(now + 8L) % 16 == guiInt32(wanted + 8L) % 16 && guiAllOf(guiInt32(now + 8L), 67108864) == guiAllOf(guiInt32(wanted + 8L), 67108864) && guiInt32(now + 12L) == guiInt32(wanted + 12L) && guiInt32(now + 20L) == guiInt32(wanted + 20L) && (guiAllOf(guiInt32(wanted + 8L), 67108864) || guiInt32(now + 96L) == guiInt32(wanted + 96L))
+  guiStackTop = before
+  same
+}
+
+private def guiAllOf(value: Int, bits: Int): Boolean = (value & bits) == bits
+
+private def backendTyping(id: Int, style: Int): Unit = {
+  guiUseScreen(id)
+  val before = guiStackTop
+  guiDressing = true
+  // SCF_SELECTION, which is the place of the cursor
+  guiSend(guiHandle(id), 1092, 1L, guiFormat(id, style, true))
+  guiDressing = false
+  guiStackTop = before
+}
+
+private def backendDressBegin(id: Int): Unit = {
+  guiUseScreen(id)
+  val window = guiHandle(id)
+  val before = guiStackTop
+  val room = guiRoom(16L)
+  guiSend(window, 1076, 0L, room)
+  guiSend(window, 1245, 0L, room + 8L)
+  mutable at = 0
+  while(at < 4) {
+    guiDressed[at] = guiInt32(room + long(at) * 4L)
+    at += 1
+  }
+  guiStackTop = before
+  // The character and the unit where the last part ended
+  guiDressed[4] = 0
+  guiDressed[5] = 0
+  guiSend(window, 1093, 0L, 0L)
+  guiWasSeen = guiStill(window)
+  guiHoldRich(window)
+}
+
+// The document of the control that is held, or 0L.
+private mutable guiHeld = 0L
+
+// Have the control put its lines in order once, at the end, and not after every
+// part: that makes thousands of parts ten times as fast.
+private def guiHoldRich(window: Long): Unit = {
+  val before = guiStackTop
+  val out = guiRoom(8L)
+  // EM_GETOLEINTERFACE
+  if(sendMessage(window, 1084, 0L, out) != 0L) {
+    val object = __peekWord(out)
+    // IID_ITextDocument
+    val identifier = guiRoom(16L)
+    guiSetInt32(identifier, -1933273152)
+    guiSetInt32(identifier + 4L, 298754527)
+    guiSetInt32(identifier + 8L, -1442801536)
+    guiSetInt32(identifier + 12L, 1572751104)
+    if(comQuery(guiMethod(object, 0), object, identifier, out) >= 0) {
+      guiHeld = __peekWord(out)
+      // Freeze
+      comCall1(guiMethod(guiHeld, 18), guiHeld, out)
+      ()
+    }
+    guiRelease(object)
+  }
+  guiStackTop = before
+}
+
+private def guiLetRich(): Unit = if(guiHeld != 0L) {
+  val before = guiStackTop
+  // Unfreeze
+  comCall1(guiMethod(guiHeld, 19), guiHeld, guiRoom(8L))
+  guiStackTop = before
+  guiRelease(guiHeld)
+  guiHeld = 0L
+}
+
+// The units of the part that is dressed next, which mostly begins where the last
+// one ended.
+private def guiDressedUnits(id: Int, at: Int, count: Int): (Int, Int) = {
+  if(at < guiDressed[4]) {
+    guiDressed[4] = 0
+    guiDressed[5] = 0
+  }
+  val first = guiUnitsFrom(id, guiDressed[5], at - guiDressed[4])
+  val last = guiUnitsFrom(id, first, count)
+  guiDressed[4] = at + count
+  guiDressed[5] = last
+  (first, last)
+}
+
+private def backendHearsFirst(): Boolean = false
+
+// The link under the pointer
+private def guiLinkUnder(id: Int, window: Long): String = if(guiRichOf(id).wanted.list.size() < 2 && guiLinkAt(id, 0) == "") "" else {
+  val before = guiStackTop
+  val spot = guiRoom(8L)
+  val seen = guiRoom(8L)
+  getCursorPos(spot)
+  screenToClient(window, spot)
+  val x = guiInt32(spot)
+  val y = guiInt32(spot + 4L)
+  // EM_CHARFROMPOS, EM_POSFROMCHAR: the pointer is on the nearest character, or
+  // beside or below it.
+  val near = int(sendMessage(window, 215, 0L, spot))
+  mutable unit = near
+  guiSend(window, 214, seen, long(near))
+  if(guiInt32(seen) > x && near > 0) {
+    unit = near - 1
+    guiSend(window, 214, seen, long(unit))
+  }
+  val left = guiInt32(seen)
+  val top = guiInt32(seen + 4L)
+  guiSend(window, 214, seen, long(unit + 1))
+  val right = guiInt32(seen)
+  val sameLine = guiInt32(seen + 4L) == top
+  guiStackTop = before
+  val place = guiRichPlace(id, unit)
+  if(x < left || sameLine && x >= right || y < top || y > top + guiLetterDots(id, guiLooks[guiMost(guiStyleAt(guiRichOf(id).wanted, place), 0)]) * 3 / 2) "" else guiLinkAt(id, place)
+}
+
+// The marks of lists are the business of the control.
+private def backendShapesMoved(id: Int): Unit = ()
+
+private def backendShape(id: Int, at: Int, count: Int, number: Int): Unit = {
+  // The end of the last line belongs to it, but what is behind that does not.
+  val (first, last) = guiDressedUnits(id, at, count - 1)
+  guiSetRange(guiHandle(id), first, last)
+  val shape = guiParagraphs[number]
+  val before = guiStackTop
+  // PARAFORMAT2
+  val format = guiRoom(188L)
+  guiSetInt32(format, 188)
+  // PFM_STARTINDENT | PFM_OFFSET | PFM_ALIGNMENT | PFM_NUMBERING |
+  // PFM_NUMBERINGTAB
+  guiSetInt32(format + 4L, 1 + 4 + 8 + 32 + 16384)
+  // PFN_BULLET, PFN_ARABIC
+  __pokeByte(format + 8L, if(shape.list == "bullet") 1 else if(shape.list == "number") 2 else 0)
+  // In twentieths of a point
+  val step = guiDots(guiLevelWide) * 1440 / guiLetterDpi
+  guiSetInt32(format + 12L, step * shape.level)
+  guiSetInt32(format + 20L, if(shape.list == "") 0 else step)
+  // PFA_LEFT, PFA_RIGHT, PFA_CENTER
+  __pokeByte(format + 24L, if(shape.align == "right") 2 else if(shape.align == "center") 3 else 1)
+  if(shape.list != "") {
+    guiSetInt32(format + 180L, step)
+  }
+  // EM_SETPARAFORMAT
+  guiSend(guiHandle(id), 1095, 0L, format)
+  guiStackTop = before
+}
+
+// The control would go on counting through lines that are farther in.
+private def backendCounts(): Boolean = true
+private def backendCount(id: Int, at: Int, count: Int, start: Int, begins: Boolean): Unit = if(start > 0) {
+  val (first, last) = guiDressedUnits(id, at, count - 1)
+  guiSetRange(guiHandle(id), first, last)
+  val before = guiStackTop
+  val format = guiRoom(188L)
+  guiSetInt32(format, 188)
+  // PFM_NUMBERINGSTYLE | PFM_NUMBERINGSTART
+  guiSetInt32(format + 4L, 8192 + 32768)
+  // PFNS_PERIOD, and PFNS_NEWNUMBER for the first line
+  guiSetInt32(format + 176L, start + 512 * 65536 + (if(begins) -2147483648 else 0))
+  guiSend(guiHandle(id), 1095, 0L, format)
+  guiStackTop = before
+}
+
+private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
+  val window = guiHandle(id)
+  val (first, last) = guiDressedUnits(id, at, count)
+  guiSetRange(window, first, last)
+  val before = guiStackTop
+  val format = guiFormat(id, style, true)
+  guiSend(window, 1092, 1L, format)
+  if(guiInts[id][pKept] != guiRunsSize(guiRichOf(id).wanted)) {
+    guiOtherFonts(id, format, first, last)
+  }
+  guiStackTop = before
+}
+
+// The font of the texts has no pictures and not all the rare characters, and this
+// control does not look for them elsewhere if they take two units.
+private def guiOtherFonts(id: Int, format: Long, first: Int, last: Int): Unit = {
+  val wide = guiLongs[id][hKept]
+  mutable at = first
+  while(at < last) {
+    val from = at
+    // The high half of a character says which plane it is in; ZERO WIDTH JOINER
+    // and VARIATION SELECTOR-16 belong to the picture before them.
+    mutable high = guiUnitAt(wide, at)
+    val face = guiFaceFor(high)
+    while(at < last && face != "" && (guiFaceFor(high) == face || at > from && (high == 0x200D || high == 0xFE0F))) {
+      at += if(high / 1024 == 54) 2 else 1
+      high = guiUnitAt(wide, at)
+    }
+    if(at == from) {
+      at += 1
+    } else {
+      guiSetFace(format, face)
+      guiSetRange(guiHandle(id), from, at)
+      guiSend(guiHandle(id), 1092, 1L, format)
+    }
+  }
+}
+
+private def guiFaceFor(high: Int): String = if(high / 1024 != 54) ""
+  else if(high >= 0xD840) "Yu Gothic UI"
+  else if(high >= 0xD83C) "Segoe UI Emoji"
+  else "Segoe UI Symbol"
+
+private def guiSetFace(format: Long, face: String): Unit = {
+  val name = guiWide(face)
+  copyMemory(format + 26L, name, long(wideLength(name)) * 2L + 2L)
+  guiFree(name)
+}
+
+private def backendDressEnd(id: Int): Unit = {
+  val window = guiHandle(id)
+  guiLetRich()
+  guiSetRange(window, guiDressed[0], guiDressed[1])
+  val before = guiStackTop
+  val place = guiRoom(8L)
+  guiSetInt32(place, guiDressed[2])
+  guiSetInt32(place + 4L, guiDressed[3])
+  guiSend(window, 1246, 0L, place)
+  guiStackTop = before
+  guiHearRich(window)
+  guiMove(window, guiWasSeen)
+}
+
+// Text only: what comes from other programs would bring its own looks along.
+private def guiPasteRich(id: Int): Unit = if(guiInts[id][pMany] == 0 && guiInts[id][pEnabled] == 1) {
+  val words = guiLinesOf(backendClipboard())
+  if(words != "") {
+    guiExchange(id, words)
+    guiPasted(id, words)
+  }
+}
+
+// A key with Ctrl in a rich text area: whether it is dealt with. The control has
+// uses for many of them that a program knows nothing about.
+private def guiRichKey(id: Int, key: String, mods: Int): Boolean = {
+  val shift = mods % 2 == 1
+  if(mods == guiControlKey && (key == "C" || key == "X" || key == "Insert") || mods == guiShiftKey && key == "Delete") {
+    guiNoteCopied(id)
+  }
+  if(mods <= guiShiftKey && guiInts[id][pComposing] == 0 && guiListKey(id, key, shift)) true
+  else if(mods == guiControlKey && key == "V" || mods == guiShiftKey && key == "Insert") {
+    guiPasteRich(id)
+    true
+  } else if(mods == guiShiftKey && key == "Enter") {
+    // It would be a line that is not the end of a paragraph.
+    if(guiInts[id][pMany] == 0) {
+      guiExchange(id, "\n")
+    }
+    true
+  } else if(mods != guiControlKey && mods != guiControlKey + guiShiftKey) false
+  else if(key == "Z" || key == "Y") {
+    guiReplay(id, key == "Y" || shift)
+    true
+  } else !(key == "C" || key == "X" || key == "A" || key == "Insert" || key == "Delete" || key == "Backspace" || key == "Home" || key == "End" || key == "Left" || key == "Right" || key == "Up" || key == "Down" || key == "PageUp" || key == "PageDown" || key == "")
+}
+
+// The menu that other fields have by themselves; places on the screen
+private def guiRichMenu(id: Int, both: Long): Unit = {
+  val window = guiHandle(id)
+  val before = guiStackTop
+  val point = guiRoom(8L)
+  if(both == -1L) {
+    // From the keyboard: at the cursor, EM_POSFROMCHAR
+    val (_, cursor) = guiRichRange(id)
+    guiSend(window, 1062, point, long(cursor))
+    mapWindowPoints(window, 0L, point, 1)
+    ()
+  } else {
+    guiSetInt32(point, guiLow(both))
+    guiSetInt32(point + 4L, guiHigh(both))
+  }
+  val menu = createPopupMenu()
+  val (first, last) = guiRichRange(id)
+  val open = guiInts[id][pMany] == 0
+  val history = guiHistoryOf(id)
+  def entry(number: Int, english: String, japanese: String, on: Boolean): Unit = {
+    val words = guiWide(guiSay(english, japanese))
+    // MF_GRAYED
+    appendMenu(menu, if(on) 0 else 1, long(number), words)
+    guiFree(words)
+  }
+  // MF_SEPARATOR
+  def line(): Unit = {
+    appendMenu(menu, 2048, 0L, 0L)
+    ()
+  }
+  entry(1, "Undo", "元に戻す", open && history.done.size() > 0)
+  entry(2, "Redo", "やり直す", open && history.undone.size() > 0)
+  line()
+  entry(3, "Cut", "切り取り", open && first < last)
+  entry(4, "Copy", "コピー", first < last)
+  entry(5, "Paste", "貼り付け", open && isClipboardFormatAvailable(13) != 0)
+  entry(6, "Delete", "削除", open && first < last)
+  line()
+  entry(7, "Select all", "すべて選択", guiInts[id][pKept] > 0)
+  // TPM_RETURNCMD | TPM_RIGHTBUTTON
+  val chosen = trackPopupMenu(menu, 258, guiInt32(point), guiInt32(point + 4L), 0, window, 0L)
+  destroyMenu(menu)
+  guiStackTop = before
+  if(chosen == 1 || chosen == 2) {
+    guiReplay(id, chosen == 2)
+    ()
+  } else if(chosen == 3 || chosen == 4) {
+    // WM_CUT, WM_COPY
+    guiNoteCopied(id)
+    guiSend(window, 765 + chosen, 0L, 0L)
+  } else if(chosen == 5) {
+    guiPasteRich(id)
+  } else if(chosen == 6) {
+    guiExchange(id, "")
+  } else if(chosen == 7) {
+    guiSend(window, 177, 0L, -1L)
+  }
+}
+
+// Whether an input method is at work in a field: it shows its text only itself.
+private def backendComposes(id: Int): Boolean = false
+
 private def backendReadOnly(id: Int): Unit = guiSend(guiHandle(id), 207, long(guiInts[id][pMany]), 0L)
 
 // ---- menus. A command is a widget's number, as far as it fits.
@@ -2470,7 +4050,7 @@ private def guiCommanded(command: Int): Unit = {
 // "&" stands before the letter that Alt goes with; text has none.
 private def guiMenuWords(id: Int): String = {
   val keys = if(guiTexts[id][tKey] == "") "" else "\t" + guiKeysText(id)
-  replaceAll(guiTexts[id][tText], "&", "&&") + keys
+  guiWithAccess(id, "&") + keys
 }
 
 private def backendMenu(id: Int): Unit = {
@@ -2523,6 +4103,59 @@ private def guiRenameItem(id: Int): Unit = {
   val words = guiWide(guiMenuWords(id))
   modifyMenu(guiHandle(id), guiCommand(id), 8 * guiInts[id][pValue] + 1 - guiInts[id][pEnabled], long(guiCommand(id)), words)
   guiFree(words)
+  guiDressItem(id)
+}
+
+// Give an item of a menu its icon, in the color and the size of now.
+private def guiDressItem(id: Int): Unit = {
+  val old = guiLongs[id][hMore]
+  if(guiTexts[id][tIcon] != "" || old != 0L) {
+    val picture = if(guiTexts[id][tIcon] == "") 0L else guiIconBitmap(guiTexts[id][tIcon], guiDots(16), guiToneOf(toneText))
+    val before = guiStackTop
+    // MENUITEMINFOW with MIIM_BITMAP
+    val information = guiRoom(80L)
+    __pokeWord(information, 80L + 128L * 4294967296L)
+    __pokeWord(information + 72L, picture)
+    setMenuItemInfo(guiHandle(id), guiCommand(id), 0, information)
+    guiStackTop = before
+    if(old != 0L) {
+      deleteObject(old)
+      ()
+    }
+    guiLongs[id][hMore] = picture
+  }
+}
+
+// A picture that is clear around the icon.
+private def guiIconBitmap(name: String, size: Int, rgb: Int): Long = {
+  val before = guiStackTop
+  val out = guiRoom(8L)
+  val picture = guiSignBitmap(name, size, rgb)
+  gdipCreateHandle(picture, out, 0)
+  val handle = __peekWord(out)
+  gdipDisposeImage(picture)
+  guiStackTop = before
+  handle
+}
+
+private def guiSignBitmap(sign: String, size: Int, rgb: Int): Long = {
+  val before = guiStackTop
+  val out = guiRoom(8L)
+  // PixelFormat32bppPARGB
+  gdipCreateBitmap(size, size, 0, 0xE200B, 0L, out)
+  val picture = __peekWord(out)
+  gdipGetImageGraphics(picture, out)
+  val graphics = __peekWord(out)
+  gdipSetSmoothing(graphics, 4)
+  gdipSetPixelOffset(graphics, 4)
+  if(guiIsFile(sign)) {
+    gdipSetInterpolation(graphics, 7)
+    val (x, y, width, height) = guiSignFrame(sign, double(size))
+    guiPaintShape(0L, graphics, GuiPicture(x, y, width, height, sign))
+  } else guiDrawIcon(graphics, sign, 0, 0, size, rgb)
+  gdipDeleteGraphics(graphics)
+  guiStackTop = before
+  picture
 }
 
 private def backendMenuItem(id: Int): Unit = {
@@ -2628,6 +4261,12 @@ private def backendForget(id: Int): Unit = {
   if(kind == guiTimerKind) {
     killTimer(guiHandle(owner), long(id + 16))
     ()
+  } else if(kind == guiTrayKind) {
+    backendTrayEnd(id)
+    if(guiLongs[id][hMore] != 0L) {
+      destroyIcon(guiLongs[id][hMore])
+      ()
+    }
   } else if(kind == guiMenuKind) {
     if(guiInts[id][pFlag] == 1) {
       destroyMenu(handle)
@@ -2640,10 +4279,21 @@ private def backendForget(id: Int): Unit = {
     }
   } else if(kind == guiMenuItemKind || kind == guiMenuLineKind) {
     deleteMenu(handle, guiCommand(id), 0)
-    ()
+    if(guiLongs[id][hMore] != 0L) {
+      deleteObject(guiLongs[id][hMore])
+      ()
+    }
   } else if(handle != 0L) {
+    if(guiLongs[id][hKept] != 0L) {
+      guiFree(guiLongs[id][hKept])
+      guiLongs[id][hKept] = 0L
+    }
     if(kind == guiTableKind) {
       guiCloseEditor(id, false)
+    } else if(kind == guiTextFieldKind && guiLongs[id][hMore] != 0L) {
+      guiEndOffer()
+      destroyWindow(guiLongs[id][hMore])
+      guiLongs[id][hMore] = 0L
     }
     if(kind != guiWindowKind) {
       guiLoseKeys(id)
@@ -2652,6 +4302,7 @@ private def backendForget(id: Int): Unit = {
         backendTooltip(id)
       }
     }
+    guiEndNotice(id)
     destroyWindow(handle)
     if(guiLongs[id][hLines] != 0L) {
       imageListDestroy(guiLongs[id][hLines])
@@ -2682,6 +4333,12 @@ private def backendClosing(id: Int): Unit = {
     }
   }
   showWindow(window, 0)
+  ()
+}
+
+private def backendHide(id: Int): Unit = {
+  // SW_HIDE
+  showWindow(guiHandle(id), 0)
   ()
 }
 
@@ -2750,6 +4407,47 @@ private def guiShowOver(id: Int, owner: Long): Unit = {
 private def backendModal(id: Int, owner: Int, on: Boolean): Unit = {
   enableWindow(guiHandle(owner), guiOne(!on))
   ()
+}
+
+// The place of window `id`, and how it fills the screen.
+private def backendWhere(id: Int): (Int, Int, Int) = {
+  val window = guiHandle(id)
+  val before = guiStackTop
+  val rectangle = guiRoom(16L)
+  getWindowRect(window, rectangle)
+  val x = guiInt32(rectangle)
+  val y = guiInt32(rectangle + 4L)
+  guiStackTop = before
+  val style = getWindowLong(window, -16)
+  // WS_VISIBLE, WS_MINIMIZE, WS_MAXIMIZE
+  (x, y, if((style & 268435456L) == 0L || (style & 536870912L) != 0L || guiInts[id][pState] == 1) guiOtherPlace else if((style & 16777216L) != 0L) guiLargestPlace else guiNormalPlace)
+}
+
+// Have window `id` appear at a place. `backendResize` brings it onto a screen.
+private def backendPut(id: Int, x: Int, y: Int): Unit = {
+  // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+  setWindowPos(guiHandle(id), 0L, x, y, 0, 0, 1 + 4 + 16)
+  ()
+}
+
+// Where programs keep what they remember about their user.
+private def backendSettings(): String = if(hasEnv("APPDATA")) replaceAll(getEnv("APPDATA"), "\\", "/") else ""
+
+private def backendOpen(target: String, file: Boolean): Boolean = {
+  val words = guiWide(if(file) replaceAll(target, "/", "\\") else target)
+  // SW_SHOWNORMAL; up to 32 is an error.
+  val answer = shellExecute(0L, 0L, words, 0L, 0L, 1)
+  guiFree(words)
+  answer > 32L
+}
+
+private def backendBusy(id: Int): Unit = {
+  guiInts[id][pPhase] = 0
+  guiMoveBar(id)
+}
+private def backendBusyStep(id: Int): Unit = {
+  guiInts[id][pPhase] = (guiInts[id][pPhase] + 2) % 100
+  guiInvalidate(guiHandle(id))
 }
 
 private def backendState(id: Int, state: String): Unit = {
@@ -2822,6 +4520,8 @@ private def backendStep(wait: Boolean): Unit = {
 }
 
 private def guiHand(message: Long): Unit = {
+  // Windows tells about a text in the place of another as two changes.
+  guiMoment += 1
   val window = __peekWord(message)
   val what = guiInt32(message + 8L)
   // WM_KEYDOWN, WM_SYSKEYDOWN
@@ -2831,8 +4531,13 @@ private def guiHand(message: Long): Unit = {
     if(what == 522) {
       // The wheel turns what is under the pointer, not what has the keyboard.
       val under = windowFromPoint(guiPointAt(__peekWord(message + 24L)))
-      if(under != 0L && getWindowLong(under, -21) != 0L && getAncestor(under, 2) == getAncestor(window, 2)) {
+      if(guiOfferedBy >= 0 && under == guiLongs[guiOfferedBy][hMore]) {
         __pokeWord(message, under)
+      } else {
+        guiEndOffer()
+        if(under != 0L && getWindowLong(under, -21) != 0L && getAncestor(under, 2) == getAncestor(window, 2)) {
+          __pokeWord(message, under)
+        }
       }
     }
     translateMessage(message)
@@ -2910,7 +4615,16 @@ private def guiKeyDown(window: Long, code: Int, message: Long): Boolean = {
       if(kind == guiNumberKind && (key == "Enter" || mods >= guiControlKey)) {
         guiReadNumber(id)
       }
-      if(key != "" && guiKeyed(owner, mods, key)) true
+      if(guiHasList(id) && guiOfferKey(id, key, mods)) true
+      else if(key != "" && guiKeyed(owner, mods, key)) true
+      else if(guiIsRich(id) && guiRichKey(id, key, mods)) true
+      else if(guiLinesKey(id, key, mods)) true
+      else if(key == "A" && mods == guiControlKey && (kind == guiTableKind || kind == guiListKind)) {
+        if(guiInts[id][pMany] == 1) {
+          guiChooseAll(window)
+        }
+        true
+      }
       else if(kind == guiCanvasKind && guiHasKeys(id) && key != "Tab" && mods < guiAltKey) {
         guiCanvasKey(id, window, key, mods, message)
         true
@@ -2941,7 +4655,8 @@ private def guiKeyDown(window: Long, code: Int, message: Long): Boolean = {
           }
           true
         }
-      } else if(key == "Escape" && mods == 0 && !(kind == guiDropKind && sendMessage(window, 343, 0L, 0L) != 0L)) {
+      } else if(key == "Escape" && mods == 0 && guiEmptySearch(id)) true
+      else if(key == "Escape" && mods == 0 && !(kind == guiDropKind && sendMessage(window, 343, 0L, 0L) != 0L)) {
         if(guiInts[owner][pValue] >= 0) {
           guiRaise(owner, aMain)
         }
@@ -2950,7 +4665,7 @@ private def guiKeyDown(window: Long, code: Int, message: Long): Boolean = {
       } else if(key == "F2" && kind == guiTableKind && guiInts[id][pStyle] == 1) {
         guiOpenEditor(id, guiFocusedLine(id), 0)
         true
-      } else if((guiEdits(id) || kind == guiNumberKind) && mods == guiControlKey && (key == "A" || key == "Backspace")) {
+      } else if((guiEdits(id) || kind == guiNumberKind) && !guiIsRich(id) && mods == guiControlKey && (key == "A" || key == "Backspace")) {
         if(key == "A") {
           guiSend(window, 177, 0L, -1L)
         } else if(guiInts[id][pMany] == 0) {
@@ -3059,7 +4774,7 @@ private def guiReceive(window: Long, message: Int, first: Long, second: Long): L
     val part = guiPartOf(window)
     val kind = guiKind(id)
     val answer = if(part == guiEditPart) guiEditorSays(id, window, message, first, second)
-      else if(part == guiSidePart) (if(kind == guiDropKind) guiDropListSays(id, window, message, first, second) else guiHeadSays(id, window, message, first, second))
+      else if(part == guiSidePart) (if(kind == guiDropKind) guiDropListSays(id, window, message, first, second) else if(kind == guiTextFieldKind) guiOfferSays(id, window, message, first, second) else guiHeadSays(id, window, message, first, second))
       else if(kind == guiWindowKind) guiWindowSays(id, window, message, first, second)
       else if(kind == guiScrollKind) guiScrollSays(id, window, message, first, second)
       else if(kind == guiCanvasKind || kind == guiImageKind) guiCanvasSays(id, kind, window, message, first, second)
@@ -3185,11 +4900,22 @@ private def guiDeepest(id: Int, x: Int, y: Int): Int = {
 private def guiControlSays(id: Int, what: Int): Unit = if(id >= 0) {
   val kind = guiKind(id)
   if(guiEdits(id) && what == 768) {
-    // EN_CHANGE
-    if(kind == guiTextAreaKind) {
-      guiAreaBar(id)
+    // EN_CHANGE, which a rich text area also says of its looks
+    val rich = guiIsRich(id)
+    if(!guiAppending && !(rich && (guiDressing || guiInts[id][pComposing] == 1))) {
+      val other = !guiRemembers(id) || guiHearText(id)
+      if(kind == guiTextAreaKind && !rich) {
+        guiAreaBar(id)
+      } else if(guiSearches(id)) {
+        guiInvalidateAll(guiHandle(id))
+      }
+      if(other) {
+        guiRaise(id, aMain)
+      }
+      if(guiHasList(id) && guiMuted == 0 && getFocus() == guiHandle(id)) {
+        guiOffer(id, false)
+      }
     }
-    guiRaise(id, aMain)
   } else if(kind == guiDropKind) {
     if(what == 1 && guiMuted == 0) {
       // CBN_SELCHANGE, CB_GETCURSEL
@@ -3216,11 +4942,25 @@ private def guiPaintBelow(id: Int, dc: Long): Unit = {
   if(shown >= 0 && end < guiInt32(inner + 12L)) {
     guiFill(dc, 0, end, guiInt32(inner + 8L), guiInt32(inner + 12L), guiFieldColor(id))
   }
+  if(guiTexts[id][tHint] != "" && guiShownRows(id) == 0) {
+    val edge = guiDots(16)
+    val room = guiMost(guiInt32(inner + 8L) - 2 * edge, 1)
+    val (_, high) = guiTextSize(guiTexts[id][tHint], guiFontFor(id), room)
+    val top = head + guiMost((guiInt32(inner + 12L) - head - high) / 2, 0)
+    // DT_CENTER | DT_WORDBREAK | DT_NOPREFIX
+    guiWriteAs(dc, guiTexts[id][tHint], guiFontFor(id), guiToneOf(toneMuted), edge, top, edge + room, top + high, 1 + 16 + 2048)
+  }
   guiStackTop = before
 }
 
 // WM_NOTIFY from widget `id` with `code`; `at` is its structure.
-private def guiNotified(id: Int, code: Int, at: Long): Long = {
+private def guiNotified(id: Int, code: Int, at: Long): Long = if(guiIsRich(id)) {
+  if(code == 1794) {
+    // EN_SELCHANGE
+    guiRaise(id, aSelect)
+  }
+  0L
+} else {
   val kind = guiKind(id)
   if(kind == guiListKind || kind == guiTableKind) {
     if(code == -12) {
@@ -3245,6 +4985,15 @@ private def guiNotified(id: Int, code: Int, at: Long): Long = {
       if((guiInt32(at + 24L) & 1) != 0) {
         guiCopyWide(guiCell(id, guiInt32(at + 28L), guiInt32(at + 32L)), __peekWord(at + 48L), guiInt32(at + 56L))
       }
+      if((guiInt32(at + 24L) & 8) != 0 && guiCheckable[id]) {
+        // LVIF_STATE: 2 in the state image means checked, 1 not.
+        guiSetInt32(at + 36L, if(guiIsTicked(id, guiRowAt(id, guiInt32(at + 28L)))) 8192 else 4096)
+      }
+      0L
+    } else if(code == -109) {
+      // LVN_BEGINDRAG
+      guiSettleChoices()
+      guiRowDragged(id, guiInt32(at + 24L))
       0L
     } else if(code == -108) {
       // LVN_COLUMNCLICK
@@ -3271,6 +5020,10 @@ private def guiNotified(id: Int, code: Int, at: Long): Long = {
       guiChosenNode(id, if(__peekWord(at + 96L) == 0L) -1 else int(__peekWord(at + 136L)))
       guiInvalidate(guiHandle(id))
       0L
+    } else if(code == -456) {
+      // TVN_BEGINDRAGW
+      guiRowDragged(id, int(__peekWord(at + 136L)))
+      0L
     } else if(code == -455) {
       // TVN_ITEMEXPANDEDW, with TVE_EXPAND
       guiUnfolded(id, int(__peekWord(at + 136L)), guiInt32(at + 24L) == 2)
@@ -3281,6 +5034,7 @@ private def guiNotified(id: Int, code: Int, at: Long): Long = {
     } else 0L
   } else if(kind == guiTabsKind && code == -551) {
     // TCN_SELCHANGE, TCM_GETCURSEL
+    guiUnscrollTabs(id)
     guiTurned(id, int(sendMessage(guiHandle(id), 4875, 0L, 0L)))
     guiInvalidate(guiHandle(id))
     0L
@@ -3323,11 +5077,37 @@ private def guiFindLine(id: Int, from: Int, flags: Int, wanted: Long): Int = if(
 
 private def guiWindowSays(id: Int, window: Long, message: Int, first: Long, second: Long): Long = {
   val numbers = guiInts[id]
+  if(message == 3 || message == 5) {
+    // WM_MOVE: an open list would stay behind.
+    guiEndOffer()
+  }
   if(message == 15) {
     // WM_PAINT
     guiPaintInside(window, (dc, graphics, width, height) => guiPaintSurface(id, dc, graphics, width, height))
   } else if(message == 20) 1L
-  else if(message == 5) {
+  else if(message == guiNoticeMessage) {
+    // NIN_BALLOONUSERCLICK
+    if(guiLow(second) == 1029) {
+      guiEndNotice(id)
+      guiShowWindow(id)
+    } else if(first > 1L) {
+      guiTrayMouse(id, int(first) - 1, guiLow(second))
+    }
+    0L
+  } else if(message == guiBarBegins && message != 0) {
+    foreach(kid in guiKids[id]) {
+      if(guiKind(kid) == guiTrayKind) {
+        guiInts[kid][pNotice] = 0
+        backendTray(kid)
+      }
+    }
+    0L
+  } else if(message == 563) {
+    // WM_DROPFILES
+    guiFilesFell(id, guiFilesIn(first))
+    dragFinish(first)
+    0L
+  } else if(message == 5) {
     // WM_SIZE, but not when it is minimized
     if(first != 1L) {
       val wide = guiLow(second)
@@ -3360,6 +5140,8 @@ private def guiWindowSays(id: Int, window: Long, message: Int, first: Long, seco
         guiRaise(id, aMain)
       }
     } else if((first >> 16) == 0L) {
+      // The user is here and needs no notification any more.
+      guiEndNotice(id)
       val last = guiLongs[id][hLast]
       setFocus(if(last == 0L) window else last)
       ()
@@ -3743,13 +5525,15 @@ private def guiFieldSays(id: Int, kind: Int, window: Long, message: Int, first: 
     guiInset(id, kind, second)
     guiPass(id, window, message, first, second)
   } else if(message == 133) {
-    guiPass(id, window, message, first, second)
-    guiPaintFrame(id, kind, window)
+    if(guiFrozen != window) {
+      guiPass(id, window, message, first, second)
+      guiPaintFrame(id, kind, window)
+    }
     0L
   } else if(message == 132) {
     // WM_NCHITTEST: HTOBJECT, HTVSCROLL and HTHSCROLL, or HTCLIENT
     val place = guiPass(id, window, message, first, second)
-    if(kind == guiNumberKind && guiStepAt(id, window, second) > 0) 19L else if(place == 7L || place == 6L) place else 1L
+    if(kind == guiNumberKind && guiStepAt(id, window, second) > 0 || (guiHasList(id) || guiCrossed(id)) && guiOnArrow(window, second)) 19L else if(place == 7L || place == 6L) place else 1L
   } else if(message == 15) {
     val answer = guiPass(id, window, message, first, second)
     if(kind == guiTextFieldKind && guiTexts[id][tHint] != "" && getWindowTextLength(window) == 0 && numbers[pComposing] == 0) {
@@ -3762,7 +5546,37 @@ private def guiFieldSays(id: Int, kind: Int, window: Long, message: Int, first: 
     if(guiTexts[id][tHint] != "") {
       guiInvalidate(window)
     }
+    val answer = guiPass(id, window, message, first, second)
+    if(message == 270 && guiIsRich(id)) {
+      // Now the letters are finished.
+      guiUndress(id)
+      guiControlSays(id, 768)
+    }
+    answer
+  } else if(guiIsRich(id) && message == 770) {
+    // WM_PASTE
+    guiPasteRich(id)
+    0L
+  } else if(guiIsRich(id) && message == 32 && second % 65536L == 1L && guiLinkUnder(id, window) != "") {
+    // WM_SETCURSOR over the text: IDC_HAND
+    setCursor(loadCursor(0L, 32649L))
+    1L
+  } else if(guiIsRich(id) && message == 514) {
+    val link = guiLinkUnder(id, window)
+    val answer = guiPass(id, window, message, first, second)
+    val (begin, end) = guiRichRange(id)
+    // Not when the user has marked a part of it
+    if(begin == end) {
+      guiFollow(id, link)
+    }
+    answer
+  } else if(guiIsRich(id) && message == 517) {
+    // WM_RBUTTONUP: it does not ask for the menu itself.
     guiPass(id, window, message, first, second)
+    defWindowProc(window, message, first, second)
+  } else if(guiIsRich(id) && message == 123 && guiContextOf(id) < 0) {
+    guiRichMenu(id, second)
+    0L
   } else if(message == 512) {
     if(numbers[pHot] != 1) {
       numbers[pHot] = 1
@@ -3794,6 +5608,28 @@ private def guiFieldSays(id: Int, kind: Int, window: Long, message: Int, first: 
     guiInvalidateAll(window)
     setTimer(window, 2L, 400, 0L)
     0L
+  } else if(message == 160 && guiSearches(id)) {
+    if(numbers[pHot] != 2) {
+      numbers[pHot] = 2
+      guiWatchLeave(window, true)
+      guiInvalidateAll(window)
+    }
+    0L
+  } else if((message == 161 || message == 163) && first == 19L && guiSearches(id)) {
+    setFocus(window)
+    guiEmptySearch(id)
+    0L
+  } else if((message == 161 || message == 163) && first == 19L && guiHasList(id)) {
+    val open = guiOfferedBy == id
+    guiEndOffer()
+    if(getFocus() != window) {
+      setFocus(window)
+      guiSend(window, 177, 0L, -1L)
+    }
+    if(!open) {
+      guiOffer(id, true)
+    }
+    0L
   } else if(message == 275 && first == 2L) {
     if(numbers[pDown] > 0) {
       setTimer(window, 2L, 60, 0L)
@@ -3814,6 +5650,9 @@ private def guiFieldSays(id: Int, kind: Int, window: Long, message: Int, first: 
     0L
   } else if(message == 7 || message == 8) {
     val answer = guiPass(id, window, message, first, second)
+    if(message == 8 && guiOfferedBy == id) {
+      guiEndOffer()
+    }
     if(message == 8 && kind == guiNumberKind) {
       guiReadNumber(id)
       guiMuted += 1
@@ -3822,6 +5661,13 @@ private def guiFieldSays(id: Int, kind: Int, window: Long, message: Int, first: 
     }
     guiKeysMoved(id, window, message == 7)
     answer
+  } else if(guiRemembers(id) && (message == 199 || message == 772 || message == 258 && (first == 26L || first == 25L))) {
+    // EM_UNDO, WM_UNDO, and WM_CHAR of Ctrl+Z and Ctrl+Y: Windows itself
+    // remembers one change only.
+    guiOneLong(guiReplay(id, first == 25L || first == 26L && guiHeld(16)))
+  } else if(message == 198 && guiRemembers(id)) {
+    // EM_CANUNDO
+    guiOneLong(guiHistoryOf(id).done.size() > 0)
   } else if(message == 258 && kind == guiNumberKind && first >= 32L && !(first >= 48L && first <= 57L) && !(first == 45L && numbers[pLow] < 0)) {
     // WM_CHAR of what is in no number
     0L
@@ -3846,7 +5692,9 @@ private def guiPaintHint(id: Int, window: Long): Unit = {
   val rectangle = guiRoom(16L)
   getClientRect(window, rectangle)
   val dc = getDC(window)
-  guiWrite(dc, guiTexts[id][tHint], guiFontFor(id), guiToneOf(toneFaint), guiDots(1), 0, guiInt32(rectangle + 8L), guiInt32(rectangle + 12L), guiAtLeft)
+  // Where the letters begin: EM_GETMARGINS
+  val left = int(sendMessage(window, 212, 0L, 0L) % 65536L)
+  guiWrite(dc, guiTexts[id][tHint], guiFontFor(id), guiToneOf(toneFaint), left, 0, guiInt32(rectangle + 8L), guiInt32(rectangle + 12L), guiAtLeft)
   releaseDC(window, dc)
   guiStackTop = before
 }
@@ -3863,22 +5711,43 @@ private def guiLinesSay(id: Int, kind: Int, window: Long, message: Int, first: L
   } else if(message == 132) {
     val place = guiPass(id, window, message, first, second)
     if(place == 7L || place == 6L) place else 1L
+  } else if(guiDragFrom == id && (message == 512 || message == 514 || message == 533 || (message == 256 && first == 27L))) {
+    // WM_MOUSEMOVE, WM_LBUTTONUP, WM_CAPTURECHANGED, Escape
+    if(message == 512) guiRowOver() else guiRowLeft(message == 514)
+    0L
   } else if(message == 512 && kind != guiTreeKind) {
     if(guiInts[id][pHot] == 0) {
       guiWatchLeave(window, false)
     }
-    val (line, _) = guiLineAt(id, guiLow(second), guiHigh(second))
+    val (line, column) = guiLineAt(id, guiLow(second), guiHigh(second))
     guiHover(id, line)
+    guiOverCell(id, line, column)
     guiPass(id, window, message, first, second)
   } else if(message == 675) {
     if(kind != guiTreeKind) {
       guiHover(id, -1)
+      guiOverCell(id, -1, -1)
     }
     guiPass(id, window, message, first, second)
   } else if(message == 7 || message == 8) {
     val answer = guiPass(id, window, message, first, second)
     guiKeysMoved(id, window, message == 7)
     answer
+  } else if((message == 513 || message == 515) && guiBoxAt(id, guiLow(second), guiHigh(second)) >= 0) {
+    // A press on a check box, or the second one of two quick ones
+    guiKeysSeen = false
+    guiCloseEditor(id, true)
+    setFocus(window)
+    guiToggled(id, guiBoxAt(id, guiLow(second), guiHigh(second)))
+    0L
+  } else if((message == 256 || message == 258) && first == 32L && guiCheckable[id]) {
+    // The space bar; without this the control would look for a line with it.
+    if(message == 256) {
+      guiKeysSeen = true
+      guiSettleChoices()
+      guiToggleChosen(id)
+    }
+    0L
   } else if(message == 513 || message == 516) {
     guiKeysSeen = false
     if(message == 516 && kind == guiTreeKind) {
@@ -3898,6 +5767,14 @@ private def guiLinesSay(id: Int, kind: Int, window: Long, message: Int, first: L
       val item = __peekWord(second + 32L)
       guiWidths[id][guiInt32(second + 24L)] = guiUndots(guiInt32(item + 4L))
       guiStretch(id)
+      guiInvalidate(window)
+    }
+    // HDN_DIVIDERDBLCLICKW: Windows would measure texts that it does not have.
+    if(kind == guiTableKind && guiInt32(second + 16L) == -325) {
+      val column = guiInt32(second + 24L)
+      guiWidths[id][column] = guiFittingWidth(id, column)
+      guiStretch(id)
+      guiInvalidate(window)
     }
     answer
   } else if(message == 273 || message == 307) {
@@ -4104,6 +5981,109 @@ private def guiRelease(object: Long): Unit = {
 }
 
 // The dialog of the system for files, an IFileDialog.
+// ---- printing
+
+// The printer, the first and the last page the user wants, and where the page
+// begins for the printer, from the corner of the paper, in the unit of drawing.
+private mutable guiPrinter = 0L
+private mutable guiPrintFrom = 1
+private mutable guiPrintTo = 0
+private mutable guiPrintLeft = 0.0
+private mutable guiPrintTop = 0.0
+
+private def backendPrintBegin(owner: Int, title: String, file: String): (Int, Int) = {
+  val before = guiStackTop
+  guiPrinter = 0L
+  guiPrintFrom = 1
+  guiPrintTo = 1000000
+  if(file != "") {
+    val name = guiWide("Microsoft Print to PDF")
+    val driver = guiWide("WINSPOOL")
+    guiPrinter = createDC(driver, name, 0L, 0L)
+    guiFree(name)
+    guiFree(driver)
+  } else {
+    // PRINTDLGW with PD_RETURNDC, PD_NOSELECTION and PD_USEDEVMODECOPIESANDCOLLATE
+    val settings = guiRoom(120L)
+    __pokeWord(settings, 120L)
+    __pokeWord(settings + 8L, guiHandle(owner))
+    // The flags, then the pages offered and those that can be asked for
+    __pokeWord(settings + 40L, 256L + 4L + 262144L + (1L + 65536L) * 4294967296L)
+    __pokeWord(settings + 48L, 1L + 9999L * 65536L + 4294967296L)
+    if(printDialog(settings) != 0) {
+      guiPrinter = __peekWord(settings + 32L)
+      if((guiInt32(settings + 40L) & 2) != 0) {
+        // PD_PAGENUMS
+        guiPrintFrom = __peekByte(settings + 44L) + __peekByte(settings + 45L) * 256
+        guiPrintTo = __peekByte(settings + 46L) + __peekByte(settings + 47L) * 256
+      }
+    }
+    foreach(at in [16L, 24L]) {
+      if(__peekWord(settings + at) != 0L) {
+        globalRelease(__peekWord(settings + at))
+        ()
+      }
+    }
+  }
+  if(guiPrinter != 0L) {
+    // DOCINFOW
+    val document = guiRoom(40L)
+    val name = guiWide(title)
+    val output = if(file == "") 0L else guiWide(replaceAll(file, "/", "\\"))
+    __pokeWord(document, 40L)
+    __pokeWord(document + 8L, name)
+    __pokeWord(document + 16L, output)
+    if(startDocument(guiPrinter, document) <= 0) {
+      deleteDC(guiPrinter)
+      guiPrinter = 0L
+    }
+    guiFree(name)
+    if(output != 0L) {
+      guiFree(output)
+    }
+  }
+  guiStackTop = before
+  if(guiPrinter == 0L) (0, 0) else {
+    // LOGPIXELSX and PHYSICALWIDTH, _HEIGHT, _OFFSETX, _OFFSETY
+    val dots = getDeviceCaps(guiPrinter, 88)
+    guiPrintLeft = double(guiPaperEdge) - double(getDeviceCaps(guiPrinter, 112)) * 96.0 / double(dots)
+    guiPrintTop = double(guiPaperEdge) - double(getDeviceCaps(guiPrinter, 113)) * 96.0 / double(dots)
+    (getDeviceCaps(guiPrinter, 110) * 96 / dots - 2 * guiPaperEdge, getDeviceCaps(guiPrinter, 111) * 96 / dots - 2 * guiPaperEdge)
+  }
+}
+
+private def backendPrintPage(id: Int, page: Int): Boolean = if(page < guiPrintFrom || page > guiPrintTo) true else {
+  val dpi = guiDpi
+  guiDpi = getDeviceCaps(guiPrinter, 88)
+  val begun = startPage(guiPrinter) > 0
+  if(begun) {
+    guiWithGraphics(guiPrinter, (graphics) => {
+      // UnitPixel: a printer would count in 1/100 inch.
+      gdipSetPageUnit(graphics, 2)
+      val by = float(double(guiDpi) / 96.0)
+      gdipScale(graphics, by, by, 0)
+      val shapes = guiShapesOf(id)
+      mutable at = 0
+      while(at < shapes.size()) {
+        guiPaintShape(guiPrinter, graphics, guiShifted(shapes[at], guiPrintLeft, guiPrintTop))
+        at += 1
+      }
+    })
+  }
+  guiDpi = dpi
+  begun && endPage(guiPrinter) > 0
+}
+
+private def backendPrintEnd(good: Boolean): Boolean = {
+  val sent = if(good) endDocument(guiPrinter) > 0 else {
+    abortDocument(guiPrinter)
+    false
+  }
+  deleteDC(guiPrinter)
+  guiPrinter = 0L
+  sent
+}
+
 private def backendChooseFile(owner: Int, what: Int, kinds: Array<(String, Array<String>)>, name: String): List<String> = {
   val before = guiStackTop
   val saving = what == guiSaveFile

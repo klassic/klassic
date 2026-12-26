@@ -1,0 +1,79 @@
+// Charts, whose places are pressed by the program in place of the user.
+import std.gui
+import std.result.{attempt}
+
+def steps(): Unit = { step(false); step(false) }
+
+val win = window("Charts", 900, 700)
+val months = ["Jan", "Feb", "Mar", "Apr"]
+val cups = [("Tea", [1.0, 4.0, 2.0, 3.0]), ("Coffee", [2.0, 3.0, 5.0, -1.0])]
+val columns = columnChart(win, months, cups)
+val stacked = columnChart(win, months, cups, stacked = true)
+val bars = barChart(win, months, cups)
+val lines = lineChart(win, months, cups)
+val ring = pieChart(win, [("Rent", 50.0), ("Food", 25.0), ("Rest", 25.0)])
+foreach((name, chart) in [("columns", columns), ("stacked", stacked), ("bars", bars), ("lines", lines), ("ring", ring)]) {
+  onChartPress(chart, (at) => println("#{name} #{at}"))
+}
+show(win)
+steps()
+
+def pressAll(chart: Widget, wide: Int, tall: Int): Unit = {
+  pressAt(chart, wide, tall)
+  steps()
+}
+
+// The first and the last place, and one that is outside
+foreach(chart in [columns, stacked, lines]) {
+  pressAll(chart, 60, 80)
+  pressAll(chart, 420, 80)
+  pressAll(chart, 2, 80)
+}
+pressAll(bars, 200, 40)
+pressAll(bars, 200, 90)
+// The right side of the ring is its first half, the left side has the others.
+val (wide, tall) = canvasSize(ring)
+val radius = 86
+pressAll(ring, radius + 80, tall / 2)
+pressAll(ring, 20, tall / 2 + 20)
+pressAll(ring, 20, tall / 2 - 20)
+pressAll(ring, radius, tall / 2)
+
+// ---- what changes
+
+setSeries(columns, ["A", "B"], [("Only", [1500.0, 0.25])])
+setChartTitle(columns, "Sales")
+setChartFormat(columns, (value) => "$#{int(value)}")
+setChartColors(columns, ["accent"])
+steps()
+pressAll(columns, 420, 120)
+setSeries(columns, [], [])
+steps()
+pressAll(columns, 420, 120)
+setSlices(ring, [("a", 1.0), ("b", 1.0), ("c", 1.0), ("d", 1.0), ("e", 1.0), ("f", 1.0), ("g", 1.0), ("h", 1.0), ("i", 1.0), ("j", 1.0)])
+steps()
+setSlices(ring, [("a", 0.0)])
+steps()
+setTheme("dark")
+steps()
+setSeries(lines, ["one"], [("x", [3.0]), ("y", []), ("z", [1.0, 2.0])])
+steps()
+
+val paper = canvas(win, 300, 200)
+drawChart(paper, stacked, 10, 10, 280, 180)
+drawChart(paper, ring, 10, 10, 200, 100)
+steps()
+
+// ---- what is refused
+
+println(attempt(() => pieChart(win, [("less", -1.0)])))
+println(attempt(() => setSlices(lines, [])))
+println(attempt(() => setSeries(ring, [], [])))
+println(attempt(() => clear(lines, "card")))
+println(attempt(() => setChartTitle(win, "x")))
+println(attempt(() => setChartColors(lines, ["blue"])))
+println(attempt(() => lineChart(win, [], [("1", []), ("2", []), ("3", []), ("4", []), ("5", []), ("6", []), ("7", []), ("8", []), ("9", [])])))
+remove(columns)
+steps()
+close(win)
+println("done")

@@ -57,20 +57,20 @@ fn estimate_young_flip<E: PortableAsm>(
     target: E::TextLabel,
 ) {
     let full = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_FORCE_FULL));
+    a.load_ptr(R::V0, R::V3, d(super::RT_FORCE_FULL));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, full);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr(R::V0, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     // Closed pages have exact sizes. An exiting child closes its TLAB
     // before decrementing LIVE_THREADS, under the same registry gate.
     // Add one open page each for the main mutator and primary worker.
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_LIVE_THREADS));
+    a.load_ptr(R::V1, R::V3, d(super::RT_LIVE_THREADS));
     a.add_reg_imm32(R::V1, 2);
     for page in [super::copy::HELPER_PAGE, super::copy::SCANNER_PAGE] {
         let unbound = a.create_text_label();
-        a.load_ptr_disp32(R::V2, R::V3, d(page));
+        a.load_ptr(R::V2, R::V3, d(page));
         a.test_reg_reg(R::V2, R::V2);
         a.jcc_label(C::Equal, unbound);
         a.add_reg_imm32(R::V1, 1);
@@ -83,7 +83,7 @@ fn estimate_young_flip<E: PortableAsm>(
         super::copy::HELPER_CLOSED_BYTES,
         super::copy::SCANNER_CLOSED_BYTES,
     ] {
-        a.load_ptr_disp32(R::V2, R::V3, d(field));
+        a.load_ptr(R::V2, R::V3, d(field));
         a.add_reg_reg(R::V1, R::V2);
     }
     let sized = a.create_text_label();
@@ -124,7 +124,7 @@ pub(super) fn unless_pending<E: PortableAsm>(
         super::mark_help::if_inflight(a, pending);
     }
     for flag in [RT_PHASE_OPEN, RT_RC_STAGE] {
-        a.load_ptr_disp32(R::V0, R::V3, d(flag));
+        a.load_ptr(R::V0, R::V3, d(flag));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, pending);
     }
@@ -133,10 +133,10 @@ pub(super) fn unless_pending<E: PortableAsm>(
         // including what this mutator's SATB buffer still holds.
         super::young_lane::flush_own_satb(a, l);
         super::young_lane::if_unfinished(a, pending);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+        a.load_ptr(R::V0, R::V3, d(RT_MARK_ACTIVE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, target);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
+        a.load_ptr(R::V0, R::V3, d(RT_MARK_DONE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, target);
         if cause == Cause::YoungExhausted {
@@ -168,7 +168,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     unless_pending(a, l, cause, done);
     if l.timing {
         a.plat_read_monotonic_ns();
-        a.store_ptr_disp32(R::V3, d(RT_STALL_START), R::V0);
+        a.store_ptr(R::V3, d(RT_STALL_START), R::V0);
     }
     if cause != Cause::LargeAllocation {
         super::mark_help::wait_for_batch(a, l);
@@ -191,7 +191,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     let released = a.create_text_label();
     let scanned = a.create_text_label();
     // The open relocation phase first: its end opens the reclamation job.
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V0, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, reclaim);
     // The phase stays open while the Old boundary walk reads from-space.
@@ -221,7 +221,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     super::worker::request_work(a);
     a.jmp_label(released);
     a.bind_text_label(reclaim);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_RC_STAGE));
+    a.load_ptr(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, mark);
     let reclaim_step = l.reclaim_step;
@@ -239,10 +239,10 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     super::young_lane::stall_step(a, l, super::pace::STALL_CAP, next);
     if let Some(w) = &l.worker {
         let complete = a.create_text_label();
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_ACTIVE));
+        a.load_ptr(R::V0, R::V3, d(RT_MARK_ACTIVE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, finished);
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_MARK_DONE));
+        a.load_ptr(R::V0, R::V3, d(RT_MARK_DONE));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, finished);
         // A Full flip needs the completed trace. A Young flip gives an
@@ -280,30 +280,30 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     super::worker::unlock(a, l);
     if l.timing {
         a.plat_read_monotonic_ns();
-        a.load_ptr_disp32(R::V1, R::V3, d(RT_STALL_START));
+        a.load_ptr(R::V1, R::V3, d(RT_STALL_START));
         a.sub_reg_reg(R::V0, R::V1);
-        a.load_ptr_disp32(R::V1, R::V3, d(RT_STALL_TOTAL));
+        a.load_ptr(R::V1, R::V3, d(RT_STALL_TOTAL));
         a.add_reg_reg(R::V1, R::V0);
-        a.store_ptr_disp32(R::V3, d(RT_STALL_TOTAL), R::V1);
+        a.store_ptr(R::V3, d(RT_STALL_TOTAL), R::V1);
         let keep = a.create_text_label();
-        a.load_ptr_disp32(R::V1, R::V3, d(RT_STALL_MAX));
+        a.load_ptr(R::V1, R::V3, d(RT_STALL_MAX));
         a.cmp_reg_reg(R::V1, R::V0);
         a.jcc_label(C::AboveOrEqual, keep);
-        a.store_ptr_disp32(R::V3, d(RT_STALL_MAX), R::V0);
+        a.store_ptr(R::V3, d(RT_STALL_MAX), R::V0);
         a.bind_text_label(keep);
         if cause == Cause::YoungExhausted {
             let keep = a.create_text_label();
             let young_max = d(std::mem::offset_of!(super::Runtime, young_stall_max));
-            a.load_ptr_disp32(R::V1, R::V3, young_max);
+            a.load_ptr(R::V1, R::V3, young_max);
             a.cmp_reg_reg(R::V1, R::V0);
             a.jcc_label(C::AboveOrEqual, keep);
-            a.store_ptr_disp32(R::V3, young_max, R::V0);
+            a.store_ptr(R::V3, young_max, R::V0);
             a.bind_text_label(keep);
         }
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_STALL_COUNT));
+    a.load_ptr(R::V0, R::V3, d(RT_STALL_COUNT));
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(RT_STALL_COUNT), R::V0);
+    a.store_ptr(R::V3, d(RT_STALL_COUNT), R::V0);
     a.bind_text_label(done);
 }
 
@@ -332,7 +332,7 @@ fn exclude_from_stall<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if !l.timing {
         return;
     }
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_STALL_START));
+    a.load_ptr(R::V1, R::V3, d(RT_STALL_START));
     a.add_reg_reg(R::V1, R::V0);
-    a.store_ptr_disp32(R::V3, d(RT_STALL_START), R::V1);
+    a.store_ptr(R::V3, d(RT_STALL_START), R::V1);
 }

@@ -1,0 +1,100 @@
+// What may be written in fields, times, and choices in the cells of a table, driven
+// by the program in place of the user.
+import std.gui
+import std.result.{attempt}
+
+def steps(): Unit = { step(false); step(false) }
+
+val win = window("Limits", 460, 420)
+val name = textField(win, "abc", (now) => println("name: #{now}"))
+val number = textField(win, "", (now) => println("number: #{now}"))
+val area = textArea(win, "one", (now) => println("area: #{now}"))
+val lunch = timePicker(win, "12:30", (now) => println("lunch: #{now}"), 15)
+val tasks = table(win, ["Task", "State"]).grow()
+setRows(tasks, [["Draw", "open"], ["Test", "done"]])
+show(win)
+steps()
+
+def write(field: Widget, words: String): Unit = {
+  insertText(field, words)
+  steps()
+  println("[#{text(field)}] #{selection(field)}")
+}
+
+// ---- a limit
+
+focus(name)
+setLimit(name, 5)
+setSelection(name, 3)
+write(name, "de")
+write(name, "f")
+setSelection(name, 1, 2)
+write(name, "BCDEF")
+setText(name, "longer than that")
+setSelection(name, 100)
+write(name, "!")
+setSelection(name, 6, 100)
+write(name, "")
+setLimit(name, 0)
+write(name, " and longer")
+focus(area)
+setLimit(area, 4)
+setSelection(area, 3)
+write(area, "234")
+
+// ---- only some texts
+
+focus(number)
+setAllowed(number, (text) => text.matches("-?[0-9]*"))
+write(number, "-")
+write(number, "12")
+write(number, "x")
+setSelection(number, 1)
+write(number, "a7")
+write(number, "7")
+println(attempt(() => setLimit(tasks, 3)))
+println(attempt(() => setLimit(richText(win), 3)))
+
+// ---- times
+
+println(lunch.time())
+focus(lunch)
+selectAll(lunch)
+write(lunch, "9")
+println(lunch.time())
+focus(name)
+steps()
+println("#{text(lunch)} #{lunch.time()}")
+focus(lunch)
+selectAll(lunch)
+write(lunch, "noon")
+selectAll(lunch)
+write(lunch, "17:45")
+selectAll(lunch)
+write(lunch, "2561")
+focus(name)
+steps()
+println("#{text(lunch)} #{lunch.time()}")
+setTime(lunch, "08:00")
+println("#{text(lunch)} #{lunch.time()} #{selected(lunch)}")
+select(lunch, 1)
+steps()
+println(lunch.time())
+selectAll(lunch)
+write(lunch, "")
+println("[#{lunch.time()}]")
+println(attempt(() => setTime(lunch, "8:00")))
+println(attempt(() => setTime(lunch, "24:00")))
+
+// ---- cells
+
+setEditable(tasks, (row, column, words) => println("#{row} #{column} #{words}"))
+setColumnChoices(tasks, 1, ["open", "in progress", "done"])
+setColumnChoices(tasks, 1, [])
+setColumnChoices(tasks, 1, ["open", "done"])
+println(attempt(() => setColumnChoices(tasks, 2, ["open"])))
+steps()
+remove(name)
+remove(tasks)
+close(win)
+println("done")

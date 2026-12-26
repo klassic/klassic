@@ -1,0 +1,91 @@
+// ---- an icon beside the clock, and programs that go on without a window
+
+// Take a window off the screen without closing it. `show` brings it back, and
+// `run` goes on meanwhile. `onClose(window, () => hide(window))` makes a
+// program that stays when its window is closed; it ends with `quit`.
+def hide(window: Widget): Unit = {
+  val id = guiCheckKind(window, guiWindowKind, "a window")
+  if(guiInts[id][pValue] >= 0) {
+    __fail("gui: a dialog is not hidden but closed, with `close`")
+  }
+  if(guiInts[id][pShown] == 1) {
+    if(guiInts[id][pFlag] == 1) {
+      guiNotePlaces(true)
+      backendHide(id)
+    }
+    guiInts[id][pShown] = 0
+  }
+}
+
+// An icon in the notification area of Windows, the menu bar of macOS or the tray
+// of a Linux desktop, for as long as the window is there. `icon` is one of
+// `iconNames()`, the path of a picture, or "" for the icon of the program; `text`
+// is shown at the pointer. `onClick` says what a press does, and
+// `contextMenu` gives it a menu, which a press opens if there is no handler.
+def trayIcon(window: Widget, icon: String = "", text: String = ""): Widget = {
+  val owner = guiCheckKind(window, guiWindowKind, "a window")
+  guiCheckTray(icon)
+  guiStart()
+  val id = guiAdd(guiTrayKind, owner)
+  guiTexts[id][tText] = if(text == "") guiTexts[owner][tText] else text
+  guiTexts[id][tIcon] = icon
+  backendTray(id)
+  #Widget(id)
+}
+
+private def guiCheckTray(icon: String): Unit = if(guiIsFile(icon)) {
+  guiPictureSize(icon, 0, 0)
+  ()
+} else if(icon != "") {
+  guiIconPlace(icon)
+  ()
+}
+
+// Whether the user can see the icon. Some desktops of Linux have no place for
+// it: a program should not hide its last window there.
+def trayShown(tray: Widget): Boolean = backendTrayShown(guiCheckKind(tray, guiTrayKind, "an icon made with `trayIcon`"))
+
+// Icons are there while the program runs. Those that it left behind would stay
+// for a while.
+private def guiShowTrays(on: Boolean): Unit = {
+  mutable id = 0
+  while(id < guiInts.size()) {
+    if(guiKind(id) == guiTrayKind && guiAlive(id)) {
+      if(on) backendTray(id) else backendTrayEnd(id)
+    }
+    id += 1
+  }
+}
+
+private def guiTrayOf(window: Int): Int = {
+  mutable found = -1
+  foreach(kid in guiKids[window]) {
+    if(guiKind(kid) == guiTrayKind) {
+      found = kid
+    }
+  }
+  found
+}
+
+// The user has pressed the icon, or asked for its menu. Answers the menu that is
+// to be opened, or -1.
+private def guiTrayPressed(id: Int, other: Boolean): Int = {
+  val menu = guiContextOf(id)
+  if(guiInts[id][pFlag] == 1 && !other) {
+    guiRaise(id, aMain)
+    -1
+  } else menu
+}
+
+// Whether the program has no window left that the user could close.
+private def guiAllHidden(): Boolean = {
+  mutable hidden = true
+  mutable id = 0
+  while(id < guiInts.size()) {
+    if(guiKind(id) == guiWindowKind && guiAlive(id) && guiInts[id][pShown] == 1 && guiInts[id][pFlag] == 1) {
+      hidden = false
+    }
+    id += 1
+  }
+  hidden
+}

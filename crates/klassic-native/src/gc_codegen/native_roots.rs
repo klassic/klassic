@@ -25,29 +25,29 @@ pub(crate) fn emit_prepare<E: PortableAsm>(a: &mut E, quantum: u32, map: E::Text
     }
     a.store_rbp_slot(8, Reg::V7);
     a.store_rbp_slot(16, Reg::V6);
-    a.load_ptr_disp32(Reg::V0, Reg::V7, offset_of!(Q, stage) as i32);
+    a.load_ptr(Reg::V0, Reg::V7, offset_of!(Q, stage) as i32);
     a.cmp_reg_imm8(Reg::V0, 1);
     a.jcc_label(Condition::NotEqual, invalid);
-    a.load_ptr_disp32(Reg::V0, Reg::V7, offset_of!(Q, allocation) as i32);
+    a.load_ptr(Reg::V0, Reg::V7, offset_of!(Q, allocation) as i32);
     a.test_reg_reg(Reg::V0, Reg::V0);
     a.jcc_label(Condition::NotEqual, invalid);
-    a.load_ptr_disp32(Reg::V0, Reg::V7, offset_of!(Q, owner) as i32);
+    a.load_ptr(Reg::V0, Reg::V7, offset_of!(Q, owner) as i32);
     a.test_reg_reg(Reg::V0, Reg::V0);
     a.jcc_label(Condition::Equal, invalid);
     a.and_reg_imm32(Reg::V0, 7);
     a.test_reg_reg(Reg::V0, Reg::V0);
     a.jcc_label(Condition::NotEqual, invalid);
-    a.load_ptr_disp32(Reg::V8, Reg::V7, offset_of!(Q, bytes) as i32);
+    a.load_ptr(Reg::V8, Reg::V7, offset_of!(Q, bytes) as i32);
     a.test_reg_reg(Reg::V8, Reg::V8);
     a.jcc_label(Condition::Equal, invalid);
     a.mov_reg_reg(Reg::V0, Reg::V8);
     a.and_reg_imm32(Reg::V0, (quantum - 1) as i32);
     a.test_reg_reg(Reg::V0, Reg::V0);
     a.jcc_label(Condition::NotEqual, invalid);
-    a.load_ptr_disp32(Reg::V0, Reg::V6, offset_of!(S, bytes) as i32);
+    a.load_ptr(Reg::V0, Reg::V6, offset_of!(S, bytes) as i32);
     a.cmp_reg_reg(Reg::V0, Reg::V8);
     a.jcc_label(Condition::NotEqual, invalid);
-    a.load_ptr_disp32(Reg::V0, Reg::V6, offset_of!(S, owner) as i32);
+    a.load_ptr(Reg::V0, Reg::V6, offset_of!(S, owner) as i32);
     a.test_reg_reg(Reg::V0, Reg::V0);
     a.jcc_label(Condition::Equal, invalid);
     a.mov_imm64(Reg::V0, u32::MAX as u64);
@@ -55,7 +55,7 @@ pub(crate) fn emit_prepare<E: PortableAsm>(a: &mut E, quantum: u32, map: E::Text
         (Reg::V9, offset_of!(S, cells)),
         (Reg::V10, offset_of!(S, entries)),
     ] {
-        a.load_ptr_disp32(reg, Reg::V6, offset as i32);
+        a.load_ptr(reg, Reg::V6, offset as i32);
         a.test_reg_reg(reg, reg);
         a.jcc_label(Condition::Equal, invalid);
         a.cmp_reg_reg(reg, Reg::V0);
@@ -71,7 +71,7 @@ pub(crate) fn emit_prepare<E: PortableAsm>(a: &mut E, quantum: u32, map: E::Text
     a.test_reg_reg(Reg::V0, Reg::V0);
     a.jcc_label(Condition::Equal, os_error);
     a.load_rbp_slot(Reg::V7, 8);
-    a.store_ptr_disp32(Reg::V7, offset_of!(Q, allocation) as i32, Reg::V0);
+    a.store_ptr(Reg::V7, offset_of!(Q, allocation) as i32, Reg::V0);
     a.mov_reg_reg(Reg::V7, Reg::V0);
     a.load_rbp_slot(Reg::V6, 16);
     a.call_label(initialize);
@@ -110,7 +110,7 @@ pub(crate) fn emit_dispose<E: PortableAsm>(a: &mut E, quantum: u32, unmap: E::Te
     a.test_reg_reg(Reg::V0, Reg::V0);
     a.jcc_label(Condition::NotEqual, invalid);
     a.store_rbp_slot(8, Reg::V7);
-    a.load_ptr_disp32(Reg::V0, Reg::V7, offset_of!(Q, stage) as i32);
+    a.load_ptr(Reg::V0, Reg::V7, offset_of!(Q, stage) as i32);
     a.cmp_reg_imm8(Reg::V0, 1);
     a.jcc_label(Condition::Below, invalid);
     a.cmp_reg_imm8(Reg::V0, 2);
@@ -120,29 +120,29 @@ pub(crate) fn emit_dispose<E: PortableAsm>(a: &mut E, quantum: u32, unmap: E::Te
         (offset_of!(Q, bytes), (quantum - 1) as i32),
         (offset_of!(Q, allocation), (quantum - 1) as i32),
     ] {
-        a.load_ptr_disp32(Reg::V0, Reg::V7, offset as i32);
+        a.load_ptr(Reg::V0, Reg::V7, offset as i32);
         a.test_reg_reg(Reg::V0, Reg::V0);
         a.jcc_label(Condition::Equal, invalid);
         a.and_reg_imm32(Reg::V0, mask);
         a.test_reg_reg(Reg::V0, Reg::V0);
         a.jcc_label(Condition::NotEqual, invalid);
     }
-    a.load_ptr_disp32(Reg::V0, Reg::V7, offset_of!(Q, bytes) as i32);
+    a.load_ptr(Reg::V0, Reg::V7, offset_of!(Q, bytes) as i32);
     a.cmp_reg_imm32(Reg::V0, size_of::<RootStorage>() as i32);
     a.jcc_label(Condition::Below, invalid);
-    a.load_ptr_disp32(Reg::V7, Reg::V7, offset_of!(Q, allocation) as i32);
+    a.load_ptr(Reg::V7, Reg::V7, offset_of!(Q, allocation) as i32);
     a.call_label(check);
     a.test_reg_reg(Reg::V0, Reg::V0);
     a.jcc_label(Condition::NotEqual, invalid);
     a.load_rbp_slot(Reg::V9, 8);
-    a.load_ptr_disp32(Reg::V6, Reg::V9, offset_of!(Q, bytes) as i32);
-    a.load_ptr_disp32(Reg::V7, Reg::V9, offset_of!(Q, allocation) as i32);
+    a.load_ptr(Reg::V6, Reg::V9, offset_of!(Q, bytes) as i32);
+    a.load_ptr(Reg::V7, Reg::V9, offset_of!(Q, allocation) as i32);
     a.call_label(unmap);
     a.test_reg_reg(Reg::V0, Reg::V0);
     a.jcc_label(Condition::Equal, os_error);
     a.load_rbp_slot(Reg::V7, 8);
     a.mov_imm64(Reg::V0, 0);
-    a.store_ptr_disp32(Reg::V7, offset_of!(Q, allocation) as i32, Reg::V0);
+    a.store_ptr(Reg::V7, offset_of!(Q, allocation) as i32, Reg::V0);
     a.jmp_label(done);
     a.bind_text_label(invalid);
     a.mov_imm64(Reg::V0, 1);

@@ -254,7 +254,7 @@ fn expect(h: &mut H, magic: u64) {
 fn old_holder(h: &mut H, hold_marks: u64) {
     if hold_marks != 0 {
         h.g.mov_imm64(R::V0, u64::from(u32::MAX));
-        h.g.store_ptr_disp32(R::V3, counter_offset(Counter::MarkTriggerPages), R::V0);
+        h.g.store_ptr(R::V3, counter_offset(Counter::MarkTriggerPages), R::V0);
     }
     h.g.mov_imm64(R::V0, 0);
     h.keep(BAD);

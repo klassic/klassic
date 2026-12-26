@@ -187,7 +187,7 @@ jobs:
 
       - name: Run std.gui on a virtual display
         if: ${{ !cancelled() }}
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-0t64 xvfb
@@ -295,7 +295,7 @@ jobs:
 
       - name: Run std.gui on a virtual display
         if: ${{ !cancelled() }}
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-0t64 xvfb

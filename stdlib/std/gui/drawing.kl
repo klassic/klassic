@@ -47,7 +47,13 @@ def canvas(parent: Widget, width: Int, height: Int): Widget = {
   guiMake(id)
 }
 
-private def guiCanvasOf(canvas: Widget): Int = guiCheckKind(canvas, guiCanvasKind, "a canvas")
+private def guiCanvasOf(canvas: Widget): Int = {
+  val id = guiCheckKind(canvas, guiCanvasKind, "a canvas")
+  if(guiIsChart(id)) {
+    __fail("gui: a chart draws itself and has the mouse for itself")
+  }
+  id
+}
 
 private def guiDraw(widget: Widget, shape: guiShape): Unit = {
   val id = guiCanvasOf(widget)
@@ -70,6 +76,9 @@ private def guiRedrawCanvases(): Unit = {
 private def guiPaint(): Unit = while(guiUnpainted.size() > 0) {
   val id = guiUnpainted.pop()
   if(guiAlive(id)) {
+    if(guiIsChart(id)) {
+      guiDrawChart(id)
+    }
     backendRedraw(id)
   }
 }
@@ -242,6 +251,15 @@ private def guiPictureSize(path: String, width: Int, height: Int): (Int, Int) = 
   else (wide, tall)
 }
 
+// Where a picture lies in a square of `size`, whole and in the middle.
+private def guiSignFrame(path: String, size: Double): (Double, Double, Double, Double) = {
+  val (wide, tall) = backendPictureSize(path)
+  val by = size / double(guiMost(guiMost(wide, tall), 1))
+  val width = double(wide) * by
+  val height = double(tall) * by
+  ((size - width) / 2.0, (size - height) / 2.0, width, height)
+}
+
 // ---- icons, drawn in a square of 24 by 24 with lines 2 thick
 
 private val guiIconNames = Array#fromList([
@@ -249,7 +267,8 @@ private val guiIconNames = Array#fromList([
   "open", "file", "folder", "new", "copy", "cut", "paste", "undo", "redo", "refresh",
   "back", "forward", "up", "down", "left", "right", "home", "settings", "info", "warning",
   "user", "calendar", "clock", "star", "mail", "print", "download", "upload", "play", "pause",
-  "stop", "filter", "list", "chart", "lock", "link", "image", "bell", "bold", "italic"
+  "stop", "filter", "list", "chart", "lock", "link", "image", "bell", "bold", "italic",
+  "underline", "strikeout", "color", "numbers", "align-left", "align-center", "align-right"
 ])
 // m begins, l draws lines, z closes, o is a circle by its middle and radius,
 // and r a rectangle with round corners.
@@ -263,7 +282,11 @@ private val guiIconPaths = Array#fromList([
   "o12 8 4m4 20l5.5 16l9 14.5l15 14.5l18.5 16l20 20", "r4 5 16 16 2m4 10l20 10m8 3l8 7m16 3l16 7", "o12 12 9m12 7l12 12l15.5 14", "m12 3l14.7 9l21 9.6l16.2 13.8l17.7 20.2l12 16.8l6.3 20.2l7.8 13.8l3 9.6l9.3 9z", "r3 5 18 14 2m3.5 7l12 13l20.5 7",
   "m7 9l7 3l17 3l17 9m7 18l4 18l4 9l20 9l20 18l17 18m7 14l17 14l17 21l7 21z", "m12 4l12 15m7 10l12 15l17 10m4 20l20 20", "m12 15l12 4m7 9l12 4l17 9m4 20l20 20", "m7 4l20 12l7 20z", "m8 5l8 19m16 5l16 19",
   "r6 6 12 12 2", "m3 5l21 5l14 13l14 19l10 21l10 13z", "m9 6l20 6m9 12l20 12m9 18l20 18m4.5 6l5 6m4.5 12l5 12m4.5 18l5 18", "m4 4l4 20l20 20m8 20l8 13m12 20l12 8m16 20l16 11", "r5 11 14 10 2m8 11l8 7l9.5 4.5l12 3.5l14.5 4.5l16 7l16 11",
-  "m10 14l14 10m11 7l13.5 4.5l16.5 4l19.5 6.5l19.8 10l17 13m13 17l10.5 19.5l7.5 20l4.5 17.5l4.2 14l7 11", "r3 4 18 16 2o8.5 9.5 1.5m4 18l10 13l13 15.5l16.5 11.5l21 16", "m6 17l6 10l8 6l12 4.5l16 6l18 10l18 17zm4 17l20 17m10 20.5l14 20.5", "m7 4l13 4l16 5.5l16.3 9l13 12l7 12zm7 12l14 12l17.3 13.5l17.3 18l14 20l7 20z", "m10 4l18 4m6 20l14 20m14 4l10 20"
+  "m10 14l14 10m11 7l13.5 4.5l16.5 4l19.5 6.5l19.8 10l17 13m13 17l10.5 19.5l7.5 20l4.5 17.5l4.2 14l7 11", "r3 4 18 16 2o8.5 9.5 1.5m4 18l10 13l13 15.5l16.5 11.5l21 16", "m6 17l6 10l8 6l12 4.5l16 6l18 10l18 17zm4 17l20 17m10 20.5l14 20.5", "m7 4l13 4l16 5.5l16.3 9l13 12l7 12zm7 12l14 12l17.3 13.5l17.3 18l14 20l7 20z", "m10 4l18 4m6 20l14 20m14 4l10 20",
+  "m7 4l7 11l8.5 15l12 16.5l15.5 15l17 11l17 4m5 20l19 20", "m16.5 7.5l14.5 5l11.5 4.2l8.5 5.2l7.5 8l9 10.5l12 12l15.5 13.7l16.5 16.3l15 19l12 20l8.7 19.2l7 16.5m4 12l20 12",
+  // A square full of color: a frame, and lines that overlap
+  "r3 3 18 18 3m4.5 4.5l19.5 4.5m4.5 6l19.5 6m4.5 7.5l19.5 7.5m4.5 9l19.5 9m4.5 10.5l19.5 10.5m4.5 12l19.5 12m4.5 13.5l19.5 13.5m4.5 15l19.5 15m4.5 16.5l19.5 16.5m4.5 18l19.5 18m4.5 19.5l19.5 19.5",
+  "m11 6l20 6m11 12l20 12m11 18l20 18m4 4l5.5 4l5.5 9.5m4 9.5l7 9.5m4 15l5 14.2l6.3 14.6l6.5 16l4 19.5l7 19.5", "m4 6l20 6m4 12l14 12m4 18l17 18", "m4 6l20 6m7 12l17 12m5.5 18l18.5 18", "m4 6l20 6m10 12l20 12m7 18l20 18"
 ])
 private val guiIconSteps: Array<Array<Double>> = Array#empty()
 
@@ -365,21 +388,26 @@ def drawIcon(canvas: Widget, name: String, x: Int, y: Int, size: Int, color: Str
 // The names that `setIcon`, `icon` and `drawIcon` know.
 def iconNames(): List<String> = Array#toList(guiIconNames)
 
-// Give a button an icon before its text; one without a text shows the icon
-// only.
+// Give a button or an item of a menu an icon before its text; a button without a
+// text shows the icon only. The one made with `trayIcon` is replaced.
 def setIcon(widget: Widget, name: String): Unit = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
-  if(kind != guiButtonKind && kind != guiImageKind) {
-    __fail("gui: only a button or an icon has an icon")
-  }
-  if(name != "") {
-    guiIconPlace(name)
-  }
-  guiTexts[id][tIcon] = name
-  backendStyle(id)
-  if(kind == guiButtonKind) {
-    guiResized(id)
+  if(kind == guiTrayKind) {
+    guiCheckTray(name)
+    guiTexts[id][tIcon] = name
+    backendTray(id)
+  } else if(kind != guiButtonKind && kind != guiImageKind && (kind != guiMenuItemKind || guiInts[id][pFlag] == 1)) {
+    __fail("gui: only a button, an icon or an item of a menu without a mark has an icon")
+  } else {
+    if(name != "") {
+      guiIconPlace(name)
+    }
+    guiTexts[id][tIcon] = name
+    backendStyle(id)
+    if(kind == guiButtonKind) {
+      guiResized(id)
+    }
   }
 }
 
@@ -470,9 +498,9 @@ def onKey(canvas: Widget, handler: (#KeyEvent) => Unit): Unit = {
 // Call `handler` with the place of each press of the mouse on a canvas.
 def onPress(canvas: Widget, handler: (Int, Int) => Unit): Unit = onMouse(canvas, (event) => if(event.action == "press") handler(event.x, event.y))
 
-// What the user would do: press the mouse on a canvas.
+// What the user would do: press the mouse on a canvas or a chart.
 def pressAt(canvas: Widget, x: Int, y: Int): Unit = {
-  val id = guiCanvasOf(canvas)
+  val id = guiCheckKind(canvas, guiCanvasKind, "a canvas")
   if(guiHasMouse(id)) {
     guiMouse(id, "press", x, y, "left", 1, 0, 0)
     guiMouse(id, "release", x, y, "left", 1, 0, 0)
@@ -492,10 +520,14 @@ def pressKey(widget: Widget, keys: String): Unit = {
   if(!guiKeyed(guiInts[id][pOwner], mods, key)) {
     if(guiKind(id) == guiCanvasKind && guiHasKeys(id)) {
       guiTyped(id, key, if(length(key) == 1 && mods < guiControlKey) (if(mods == 1) key else toLowerCase(key)) else "", mods)
-    } else if(key == "Enter" && mods == 0) {
+    } else if(guiLinesKey(id, key, mods)) ()
+    else if(guiHasLines(id) && key == "A" && mods == guiControlKey) guiChooseRows(id)
+    else if(guiHasLines(id) && guiKind(id) != guiTreeKind && mods <= guiShiftKey && length(key) == 1) guiSeek(id, key)
+    else if(key == "Enter" && mods == 0) {
       guiEntered(guiInts[id][pOwner], if(guiKind(id) == guiWindowKind) -1 else id)
       ()
-    } else if(key == "Escape" && mods == 0 && guiInts[guiInts[id][pOwner]][pValue] >= 0) {
+    } else if(key == "Escape" && mods == 0 && guiEmptySearch(id)) ()
+    else if(key == "Escape" && mods == 0 && guiInts[guiInts[id][pOwner]][pValue] >= 0) {
       guiRaise(guiInts[id][pOwner], aMain)
     }
   }

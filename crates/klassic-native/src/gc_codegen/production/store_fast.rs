@@ -148,19 +148,19 @@ pub(super) fn emit_check<E: PortableAsm>(
     a.mov_reg_reg(R::V9, R::V0);
     load_runtime(a, runtime);
     for flag in [lane::YOUNG.active, lane::OLD.active, sparse_old::LIMIT] {
-        a.load_ptr_disp32(R::V1, R::V3, d(flag));
+        a.load_ptr(R::V1, R::V3, d(flag));
         a.test_reg_reg(R::V1, R::V1);
         a.jcc_label(C::NotEqual, l.fail);
     }
     // A managed old word (null fails) with the current remap color.
     fields::field_offset(a, g, R::V9, R::V1, l.fail);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_FIELD_COLOR));
+    a.load_ptr(R::V1, R::V3, d(RT_FIELD_COLOR));
     a.xor_reg_reg(R::V1, R::V9);
     a.and_reg_imm32(R::V1, i32::from(REMAP_MASK));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, l.fail);
     // Certified for the current parity alone.
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_EPOCH));
+    a.load_ptr(R::V1, R::V3, d(RT_REMSET_EPOCH));
     a.and_reg_imm32(R::V1, 1);
     a.mov_imm64(R::V2, 1 << REMEMBERED_MASK.trailing_zeros());
     a.shl_reg_count(R::V2);
@@ -169,7 +169,7 @@ pub(super) fn emit_check<E: PortableAsm>(
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::NotEqual, l.fail);
     // An Old holder.
-    a.load_ptr_disp32(R::V2, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.mov_reg_reg(R::V1, R::V7);
     a.sub_reg_reg(R::V1, R::V2);
     a.cmp_reg_imm32(R::V1, fields::YOUNG_LOW);
@@ -194,7 +194,7 @@ pub(super) fn emit_check<E: PortableAsm>(
     a.jcc_label(C::NotEqual, l.fail);
 
     a.bind_text_label(remembered);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_PHASE_OPEN));
+    a.load_ptr(R::V1, R::V3, d(RT_PHASE_OPEN));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, done);
     slot_bit_set(a, g, done);
@@ -207,17 +207,17 @@ pub(super) fn emit_check<E: PortableAsm>(
     let recheck = a.create_text_label();
     a.mov_reg_reg(R::V8, R::V3);
     a.add_reg_imm32(R::V8, d(RT_THREADS));
-    a.load_ptr_disp32(R::V9, R::V3, d(RT_THREAD_HIGH));
+    a.load_ptr(R::V9, R::V3, d(RT_THREAD_HIGH));
     a.bind_text_label(each);
     a.test_reg_reg(R::V9, R::V9);
     a.jcc_label(C::Equal, recheck);
-    a.load_ptr_disp32(R::V1, R::V8, threads::TH_REMEMBERED_TOP);
+    a.load_ptr(R::V1, R::V8, threads::TH_REMEMBERED_TOP);
     a.mov_reg_reg(R::V2, R::V8);
     a.add_reg_imm32(R::V2, threads::TH_REMEMBERED_SLOTS);
     a.bind_text_label(entry);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, next);
-    a.load_ptr_disp32(R::V0, R::V2, 0);
+    a.load_ptr(R::V0, R::V2, 0);
     a.cmp_reg_reg(R::V0, R::V7);
     a.jcc_label(C::Equal, done);
     a.add_reg_imm32(R::V2, 8);

@@ -24,11 +24,11 @@ fn x86_code(windows: bool, locals: u32, backward: bool) -> (Vec<u8>, usize, usiz
     let entry_at = g.asm.text.len();
     g.native_entry_begin(locals);
     g.mov_reg_reg(P::V11, P::V7);
-    g.store_ptr_disp32(P::V11, 0, P::V7);
+    g.store_ptr(P::V11, 0, P::V7);
     g.asm.mov_reg_reg(R::Rax, R::Rsp);
-    g.store_ptr_disp32(P::V11, 8, P::V0);
+    g.store_ptr(P::V11, 8, P::V0);
     g.mov_text_addr(P::V0, leaf);
-    g.store_ptr_disp32(P::V11, 16, P::V0);
+    g.store_ptr(P::V11, 16, P::V0);
     if locals != 0 {
         g.store_rbp_slot(8, P::V7);
     }
@@ -55,7 +55,7 @@ fn x86_code(windows: bool, locals: u32, backward: bool) -> (Vec<u8>, usize, usiz
         g.load_rbp_slot(P::V11, 8);
     }
     g.mov_imm64(P::V0, 0x444f_4e45);
-    g.store_ptr_disp32(P::V11, 24, P::V0);
+    g.store_ptr(P::V11, 24, P::V0);
     g.mov_imm64(P::V0, 0x1234_5678_9abc_def0);
     g.native_entry_end();
     g.ret();

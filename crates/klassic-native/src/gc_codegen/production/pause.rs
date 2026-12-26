@@ -37,7 +37,7 @@ pub(super) fn begin<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         return;
     }
     a.plat_read_monotonic_ns();
-    a.store_ptr_disp32(R::V3, d(RT_PAUSE_START), R::V0);
+    a.store_ptr(R::V3, d(RT_PAUSE_START), R::V0);
 }
 
 /// Fold the pause that `begin` opened into the totals, the per-kind maximum
@@ -48,30 +48,30 @@ pub(super) fn end<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, kind_max:
         return;
     }
     a.plat_read_monotonic_ns();
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_PAUSE_START));
+    a.load_ptr(R::V1, R::V3, d(RT_PAUSE_START));
     a.sub_reg_reg(R::V0, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_PAUSE_TOTAL));
+    a.load_ptr(R::V1, R::V3, d(RT_PAUSE_TOTAL));
     a.add_reg_reg(R::V1, R::V0);
-    a.store_ptr_disp32(R::V3, d(RT_PAUSE_TOTAL), R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_PAUSE_COUNT));
+    a.store_ptr(R::V3, d(RT_PAUSE_TOTAL), R::V1);
+    a.load_ptr(R::V1, R::V3, d(RT_PAUSE_COUNT));
     a.add_reg_imm32(R::V1, 1);
-    a.store_ptr_disp32(R::V3, d(RT_PAUSE_COUNT), R::V1);
+    a.store_ptr(R::V3, d(RT_PAUSE_COUNT), R::V1);
     for max in [RT_PAUSE_MAX, kind_max] {
         let keep = a.create_text_label();
-        a.load_ptr_disp32(R::V1, R::V3, d(max));
+        a.load_ptr(R::V1, R::V3, d(max));
         a.cmp_reg_reg(R::V1, R::V0);
         a.jcc_label(C::AboveOrEqual, keep);
-        a.store_ptr_disp32(R::V3, d(max), R::V0);
+        a.store_ptr(R::V3, d(max), R::V0);
         a.bind_text_label(keep);
     }
     // The minimum is kept inverted: the block starts zeroed.
     let longer = a.create_text_label();
     a.mov_imm64(R::V2, u64::MAX);
     a.sub_reg_reg(R::V2, R::V0);
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_PAUSE_MIN_INVERSE));
+    a.load_ptr(R::V1, R::V3, d(super::RT_PAUSE_MIN_INVERSE));
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::AboveOrEqual, longer);
-    a.store_ptr_disp32(R::V3, d(super::RT_PAUSE_MIN_INVERSE), R::V2);
+    a.store_ptr(R::V3, d(super::RT_PAUSE_MIN_INVERSE), R::V2);
     a.bind_text_label(longer);
     let counted = a.create_text_label();
     for (limit, bucket) in [
@@ -83,15 +83,15 @@ pub(super) fn end<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, kind_max:
         let above = a.create_text_label();
         a.cmp_reg_imm32(R::V0, limit);
         a.jcc_label(C::Above, above);
-        a.load_ptr_disp32(R::V1, R::V3, d(bucket));
+        a.load_ptr(R::V1, R::V3, d(bucket));
         a.add_reg_imm32(R::V1, 1);
-        a.store_ptr_disp32(R::V3, d(bucket), R::V1);
+        a.store_ptr(R::V3, d(bucket), R::V1);
         a.jmp_label(counted);
         a.bind_text_label(above);
     }
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_PAUSE_OVER_1MS));
+    a.load_ptr(R::V1, R::V3, d(RT_PAUSE_OVER_1MS));
     a.add_reg_imm32(R::V1, 1);
-    a.store_ptr_disp32(R::V3, d(RT_PAUSE_OVER_1MS), R::V1);
+    a.store_ptr(R::V3, d(RT_PAUSE_OVER_1MS), R::V1);
     a.bind_text_label(counted);
 }
 
@@ -112,13 +112,13 @@ const STOPPED_START: i32 = offset_of!(Runtime, stopped_started_ns) as i32;
 
 fn record<E: PortableAsm>(a: &mut E, total: usize, max: usize) {
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V1, R::V3, d(total));
+    a.load_ptr(R::V1, R::V3, d(total));
     a.add_reg_reg(R::V1, R::V0);
-    a.store_ptr_disp32(R::V3, d(total), R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(max));
+    a.store_ptr(R::V3, d(total), R::V1);
+    a.load_ptr(R::V1, R::V3, d(max));
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::AboveOrEqual, done);
-    a.store_ptr_disp32(R::V3, d(max), R::V0);
+    a.store_ptr(R::V3, d(max), R::V0);
     a.bind_text_label(done);
 }
 
@@ -138,28 +138,28 @@ pub(super) fn emit_rendezvous<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     for reg in SAVED {
         a.push_reg(reg);
     }
-    a.load_ptr_disp32(R::V1, R::V3, DEPTH);
+    a.load_ptr(R::V1, R::V3, DEPTH);
     a.add_reg_imm32(R::V1, 1);
-    a.store_ptr_disp32(R::V3, DEPTH, R::V1);
+    a.store_ptr(R::V3, DEPTH, R::V1);
     if let Some(hooks) = l.mutators {
         let rendezvous = a.create_text_label();
         a.cmp_reg_imm8(R::V1, 1);
         a.jcc_label(C::NotEqual, rendezvous);
         a.plat_read_monotonic_ns();
-        a.store_ptr_disp32(R::V3, SAFEPOINT_START, R::V0);
+        a.store_ptr(R::V3, SAFEPOINT_START, R::V0);
         a.bind_text_label(rendezvous);
         a.call_label(hooks.stop);
     }
-    a.load_ptr_disp32(R::V1, R::V3, DEPTH);
+    a.load_ptr(R::V1, R::V3, DEPTH);
     a.cmp_reg_imm8(R::V1, 1);
     a.jcc_label(C::NotEqual, safe);
     a.plat_read_monotonic_ns();
-    a.store_ptr_disp32(R::V3, STOPPED_START, R::V0);
+    a.store_ptr(R::V3, STOPPED_START, R::V0);
     if l.mutators.is_some() {
-        a.load_ptr_disp32(R::V1, R::V3, SAFEPOINT_START);
+        a.load_ptr(R::V1, R::V3, SAFEPOINT_START);
         a.sub_reg_reg(R::V0, R::V1);
         if l.pause_samples {
-            a.store_ptr_disp32(R::V3, d(offset_of!(Runtime, safepoint_last_ns)), R::V0);
+            a.store_ptr(R::V3, d(offset_of!(Runtime, safepoint_last_ns)), R::V0);
         }
         record(
             a,
@@ -178,13 +178,13 @@ pub(super) fn emit_rendezvous<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     for reg in SAVED {
         a.push_reg(reg);
     }
-    a.load_ptr_disp32(R::V1, R::V3, DEPTH);
+    a.load_ptr(R::V1, R::V3, DEPTH);
     a.sub_reg_imm8(R::V1, 1);
-    a.store_ptr_disp32(R::V3, DEPTH, R::V1);
+    a.store_ptr(R::V3, DEPTH, R::V1);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, release);
     a.plat_read_monotonic_ns();
-    a.load_ptr_disp32(R::V1, R::V3, STOPPED_START);
+    a.load_ptr(R::V1, R::V3, STOPPED_START);
     a.sub_reg_reg(R::V0, R::V1);
     record(
         a,
@@ -211,18 +211,18 @@ fn record_sample<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let full = a.create_text_label();
     let done = a.create_text_label();
     let (samples, len) = super::pause_sample_offsets(g);
-    a.load_ptr_disp32(R::V1, R::V3, len);
+    a.load_ptr(R::V1, R::V3, len);
     a.cmp_reg_imm32(R::V1, super::PAUSE_SAMPLE_CAPACITY as i32);
     a.jcc_label(C::AboveOrEqual, full);
     a.mov_reg_reg(R::V2, R::V1);
     a.shl_reg_imm8(R::V2, super::PAUSE_SAMPLE_BYTES.trailing_zeros() as u8);
     a.add_reg_reg(R::V2, R::V3);
     a.add_reg_imm32(R::V2, samples);
-    a.store_ptr_disp32(R::V2, 8, R::V0);
-    a.load_ptr_disp32(R::V0, R::V3, d(offset_of!(Runtime, safepoint_last_ns)));
-    a.store_ptr_disp32(R::V2, 0, R::V0);
+    a.store_ptr(R::V2, 8, R::V0);
+    a.load_ptr(R::V0, R::V3, d(offset_of!(Runtime, safepoint_last_ns)));
+    a.store_ptr(R::V2, 0, R::V0);
     a.add_reg_imm32(R::V1, 1);
-    a.store_ptr_disp32(R::V3, len, R::V1);
+    a.store_ptr(R::V3, len, R::V1);
     a.jmp_label(done);
     a.bind_text_label(full);
     super::copy::bump(a, offset_of!(Runtime, pause_samples_dropped), R::V1);
@@ -288,8 +288,8 @@ pub(super) fn emit_mutator_park<E: PortableAsm>(
     a.sub_reg_reg(R::V2, R::V3);
     a.sub_reg_imm32(R::V2, d(super::RT_THREADS));
     a.shr_reg_imm8(R::V2, super::threads::RECORD_SHIFT);
-    a.store_ptr_disp32(R::V7, 0, R::V2);
-    a.store_ptr_disp32(R::V7, 8, R::V6);
+    a.store_ptr(R::V7, 0, R::V2);
+    a.store_ptr(R::V7, 8, R::V6);
     a.jmp_label(done);
     a.bind_text_label(full);
     a.increment_shared_word(R::V3, d(offset_of!(Runtime, park_samples_dropped)), R::V1);

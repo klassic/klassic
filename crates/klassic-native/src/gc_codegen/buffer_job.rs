@@ -174,7 +174,7 @@ pub(crate) fn emit_buffer_job<A: PortableAsm>(a: &mut A) {
     b.branch(local(STATE), local(USED), C::Equal, copied);
     b.value(add(local(PREV), local(STATE)));
     b.a.load_rbp_slot(R::V11, SEG);
-    b.a.load_ptr_disp32(R::V1, R::V11, offset_of!(BufferCursor, capacity) as i32);
+    b.a.load_ptr(R::V1, R::V11, offset_of!(BufferCursor, capacity) as i32);
     b.a.div_unsigned(R::V1);
     // Keep the two record addresses in volatile registers through the copy.
     // Re-evaluating six field expressions needlessly multiplies stack traffic
@@ -184,7 +184,7 @@ pub(crate) fn emit_buffer_job<A: PortableAsm>(a: &mut A) {
     b.a.shl_reg_imm8(R::V2, 4);
     b.a.add_reg_reg(R::V8, R::V2);
     b.a.load_rbp_slot(R::V9, SEG);
-    b.a.load_ptr_disp32(R::V9, R::V9, offset_of!(BufferCursor, entries) as i32);
+    b.a.load_ptr(R::V9, R::V9, offset_of!(BufferCursor, entries) as i32);
     b.a.add_reg_reg(R::V9, R::V8);
     b.a.load_rbp_slot(R::V10, STATE);
     b.a.mov_reg_reg(R::V8, R::V10);
@@ -192,11 +192,11 @@ pub(crate) fn emit_buffer_job<A: PortableAsm>(a: &mut A) {
     b.a.shl_reg_imm8(R::V10, 4);
     b.a.add_reg_reg(R::V8, R::V10);
     b.a.load_rbp_slot(R::V11, Q);
-    b.a.load_ptr_disp32(R::V11, R::V11, offset_of!(BarrierJob, output) as i32);
+    b.a.load_ptr(R::V11, R::V11, offset_of!(BarrierJob, output) as i32);
     b.a.add_reg_reg(R::V11, R::V8);
     for off in (0..48).step_by(8) {
-        b.a.load_ptr_disp32(R::V0, R::V9, off);
-        b.a.store_ptr_disp32(R::V11, off, R::V0);
+        b.a.load_ptr(R::V0, R::V9, off);
+        b.a.store_ptr(R::V11, off, R::V0);
     }
     b.set(local(STATE), add(local(STATE), n(1)));
     b.a.jmp_label(loop_top);

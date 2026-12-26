@@ -11,8 +11,8 @@ val undone: Array<#Stroke> = Array#empty()
 
 val win = window("Sketch", 760, 560)
 val edit = menu(win, "Edit")
-menuItem(edit, "Undo", () => move(strokes, undone), "Ctrl+Z")
-menuItem(edit, "Redo", () => move(undone, strokes), "Ctrl+Shift+Z")
+menuItem(edit, "Undo", () => move(strokes, undone), "Ctrl+Z").icon("undo")
+menuItem(edit, "Redo", () => move(undone, strokes), "Ctrl+Shift+Z").icon("redo")
 menuSeparator(edit)
 menuItem(edit, "Clear", () => { strokes.clear(); undone.clear(); draw() })
 

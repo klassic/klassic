@@ -27,15 +27,15 @@ pub(crate) fn emit_start<E: PortableAsm>(a: &mut E) {
     }
     a.store_rbp_slot(8, R::V7);
     a.store_rbp_slot(16, R::V6);
-    a.load_ptr_disp32(R::V0, R::V6, offset_of!(AllocationStart, root) as i32);
+    a.load_ptr(R::V0, R::V6, offset_of!(AllocationStart, root) as i32);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, invalid);
     a.store_rbp_slot(24, R::V0);
     a.and_reg_imm32(R::V0, 7);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V7, R::V6, offset_of!(AllocationStart, registry) as i32);
-    a.load_ptr_disp32(R::V6, R::V6, offset_of!(AllocationStart, shape) as i32);
+    a.load_ptr(R::V7, R::V6, offset_of!(AllocationStart, registry) as i32);
+    a.load_ptr(R::V6, R::V6, offset_of!(AllocationStart, shape) as i32);
     a.store_rbp_slot(32, R::V6);
     a.call_label(shape);
     a.test_reg_reg(R::V0, R::V0);
@@ -51,7 +51,7 @@ pub(crate) fn emit_start<E: PortableAsm>(a: &mut E) {
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
     a.load_rbp_slot(R::V0, 32);
-    a.load_ptr_disp32(R::V0, R::V0, offset_of!(AllocationShape, allocation) as i32);
+    a.load_ptr(R::V0, R::V0, offset_of!(AllocationShape, allocation) as i32);
     a.store_rbp_slot(48, R::V0);
     a.load_rbp_slot(R::V0, 24);
     a.store_rbp_slot(40, R::V0);
@@ -63,13 +63,13 @@ pub(crate) fn emit_start<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::Equal, done);
     // Failed allocation cannot have published a value to the reserved cell.
     a.load_rbp_slot(R::V7, 24);
-    a.load_ptr_disp32(
+    a.load_ptr(
         R::V7,
         R::V7,
         (offset_of!(RootRequest, handle) + offset_of!(RootHandle, cell)) as i32,
     );
     a.mov_imm64(R::V1, 0);
-    a.store_ptr_disp32(R::V7, offset_of!(RootCell, active) as i32, R::V1);
+    a.store_ptr(R::V7, offset_of!(RootCell, active) as i32, R::V1);
     a.jmp_label(done);
     a.bind_text_label(full);
     a.mov_imm64(R::V0, 7);

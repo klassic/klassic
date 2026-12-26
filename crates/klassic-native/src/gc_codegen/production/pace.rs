@@ -152,24 +152,24 @@ pub(super) fn calibrate<E: PortableAsm>(a: &mut E) {
     // Invariant TSC: count its ticks over CALIBRATE_NS of the monotonic
     // clock. DEADLINE and LEFT hold the two starting points meanwhile.
     monotonic_ns(a);
-    a.store_ptr_disp32(R::V3, d(DEADLINE), R::V0);
+    a.store_ptr(R::V3, d(DEADLINE), R::V0);
     a.read_cycle_counter();
-    a.store_ptr_disp32(R::V3, d(LEFT), R::V0);
+    a.store_ptr(R::V3, d(LEFT), R::V0);
     let spin = a.create_text_label();
     a.bind_text_label(spin);
     monotonic_ns(a);
-    a.load_ptr_disp32(R::V1, R::V3, d(DEADLINE));
+    a.load_ptr(R::V1, R::V3, d(DEADLINE));
     a.sub_reg_reg(R::V0, R::V1);
     a.cmp_reg_imm32(R::V0, imm(CALIBRATE_NS));
     a.jcc_label(C::Below, spin);
-    a.store_ptr_disp32(R::V3, d(DEADLINE), R::V0);
+    a.store_ptr(R::V3, d(DEADLINE), R::V0);
     a.read_cycle_counter();
-    a.load_ptr_disp32(R::V1, R::V3, d(LEFT));
+    a.load_ptr(R::V1, R::V3, d(LEFT));
     a.sub_reg_reg(R::V0, R::V1);
     // budget_ticks = ticks * BUDGET_NS / elapsed ns.
     a.mov_imm64(R::V1, BUDGET_NS);
     a.mul_unsigned_wide(R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(DEADLINE));
+    a.load_ptr(R::V1, R::V3, d(DEADLINE));
     a.jmp_label(scaled);
     // A stated rate: budget_ticks = Hz * BUDGET_NS / 1e9.
     a.bind_text_label(rated);
@@ -182,7 +182,7 @@ pub(super) fn calibrate<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::NotEqual, store);
     a.mov_imm64(R::V0, 1);
     a.bind_text_label(store);
-    a.store_ptr_disp32(R::V3, d(BUDGET_TICKS), R::V0);
+    a.store_ptr(R::V3, d(BUDGET_TICKS), R::V0);
     super::store_rt_imm(a, COUNTER, 1);
     a.jmp_label(done);
     a.bind_text_label(monotonic);
@@ -197,7 +197,7 @@ pub(super) fn calibrate<E: PortableAsm>(a: &mut E) {
 fn now<E: PortableAsm>(a: &mut E) {
     let counter = a.create_text_label();
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(COUNTER));
+    a.load_ptr(R::V0, R::V3, d(COUNTER));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, counter);
     monotonic_ns(a);
@@ -211,14 +211,14 @@ fn now<E: PortableAsm>(a: &mut E) {
 /// lock is taken. Clobbers V0 and V2.
 pub(super) fn arm<E: PortableAsm>(a: &mut E) {
     now(a);
-    a.load_ptr_disp32(R::V2, R::V3, d(BUDGET_TICKS));
+    a.load_ptr(R::V2, R::V3, d(BUDGET_TICKS));
     a.add_reg_reg(R::V0, R::V2);
-    a.store_ptr_disp32(R::V3, d(DEADLINE), R::V0);
+    a.store_ptr(R::V3, d(DEADLINE), R::V0);
 }
 
 /// Give the next `run` a cap held in `src`. Preserves every register.
 pub(super) fn set_left<E: PortableAsm>(a: &mut E, src: R) {
-    a.store_ptr_disp32(R::V3, d(LEFT), src);
+    a.store_ptr(R::V3, d(LEFT), src);
 }
 
 /// Call `body` with up to `chunk` units in the runtime word `budget` until
@@ -242,26 +242,26 @@ pub(super) fn run<E: PortableAsm>(
     let sized = a.create_text_label();
     let out = a.create_text_label();
     a.bind_text_label(top);
-    a.load_ptr_disp32(R::V0, R::V3, d(LEFT));
+    a.load_ptr(R::V0, R::V3, d(LEFT));
     a.mov_reg_reg(R::V1, R::V0);
     a.cmp_reg_imm32(R::V1, imm(chunk));
     a.jcc_label(C::Below, sized);
     a.mov_imm64(R::V1, chunk);
     a.bind_text_label(sized);
     a.sub_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V3, d(LEFT), R::V0);
-    a.store_ptr_disp32(R::V3, d(budget), R::V1);
+    a.store_ptr(R::V3, d(LEFT), R::V0);
+    a.store_ptr(R::V3, d(budget), R::V1);
     body(a);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, complete);
-    a.load_ptr_disp32(R::V0, R::V3, d(budget));
+    a.load_ptr(R::V0, R::V3, d(budget));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, out);
-    a.load_ptr_disp32(R::V0, R::V3, d(LEFT));
+    a.load_ptr(R::V0, R::V3, d(LEFT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, out);
     now(a);
-    a.load_ptr_disp32(R::V2, R::V3, d(DEADLINE));
+    a.load_ptr(R::V2, R::V3, d(DEADLINE));
     a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::Below, top);
     a.bind_text_label(out);
@@ -269,8 +269,8 @@ pub(super) fn run<E: PortableAsm>(
 
 /// After a `run` that fell through: `dst` = the units it did not spend.
 pub(super) fn unspent<E: PortableAsm>(a: &mut E, budget: usize, dst: R, scratch: R) {
-    a.load_ptr_disp32(dst, R::V3, d(LEFT));
-    a.load_ptr_disp32(scratch, R::V3, d(budget));
+    a.load_ptr(dst, R::V3, d(LEFT));
+    a.load_ptr(scratch, R::V3, d(budget));
     a.add_reg_reg(dst, scratch);
 }
 
@@ -281,7 +281,7 @@ pub(super) fn assist_begin<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
         return;
     }
     monotonic_ns(a);
-    a.store_ptr_disp32(R::V3, d(ASSIST_START), R::V0);
+    a.store_ptr(R::V3, d(ASSIST_START), R::V0);
 }
 
 /// `--gc-log`: the quantum `assist_begin` opened ends; a second call is a
@@ -305,7 +305,7 @@ pub(super) fn retire_open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         return;
     }
     monotonic_ns(a);
-    a.store_ptr_disp32(R::V3, d(RETIRE_START), R::V0);
+    a.store_ptr(R::V3, d(RETIRE_START), R::V0);
 }
 
 /// `--gc-log`: the reclamation job ended (collector lock held); a job
@@ -327,17 +327,17 @@ fn close<E: PortableAsm>(
 ) {
     let done = a.create_text_label();
     let keep = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(start));
+    a.load_ptr(R::V0, R::V3, d(start));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     monotonic_ns(a);
-    a.load_ptr_disp32(R::V1, R::V3, d(start));
+    a.load_ptr(R::V1, R::V3, d(start));
     a.sub_reg_reg(R::V0, R::V1);
     a.mov_imm64(R::V1, 0);
-    a.store_ptr_disp32(R::V3, d(start), R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(total));
+    a.store_ptr(R::V3, d(start), R::V1);
+    a.load_ptr(R::V1, R::V3, d(total));
     a.add_reg_reg(R::V1, R::V0);
-    a.store_ptr_disp32(R::V3, d(total), R::V1);
+    a.store_ptr(R::V3, d(total), R::V1);
     super::copy::bump(a, count, R::V1);
     if let Some(overruns) = overruns {
         let within = a.create_text_label();
@@ -346,10 +346,10 @@ fn close<E: PortableAsm>(
         super::copy::bump(a, overruns, R::V1);
         a.bind_text_label(within);
     }
-    a.load_ptr_disp32(R::V1, R::V3, d(max));
+    a.load_ptr(R::V1, R::V3, d(max));
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::AboveOrEqual, keep);
-    a.store_ptr_disp32(R::V3, d(max), R::V0);
+    a.store_ptr(R::V3, d(max), R::V0);
     a.bind_text_label(keep);
     a.bind_text_label(done);
 }

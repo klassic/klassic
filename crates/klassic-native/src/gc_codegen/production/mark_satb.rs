@@ -17,10 +17,10 @@ fn unless_lane_active<E: PortableAsm>(a: &mut E, g: &HeapGeometry, skip: E::Text
     super::scan::page_generation(a, g, R::V2, R::V0);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, old);
-    a.load_ptr_disp32(R::V0, R::V3, d(lane::YOUNG.active));
+    a.load_ptr(R::V0, R::V3, d(lane::YOUNG.active));
     a.jmp_label(gated);
     a.bind_text_label(old);
-    a.load_ptr_disp32(R::V0, R::V3, d(lane::OLD.active));
+    a.load_ptr(R::V0, R::V3, d(lane::OLD.active));
     a.bind_text_label(gated);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, skip);
@@ -44,7 +44,7 @@ pub(super) fn enqueue_barrier<E: PortableAsm>(
         (&lane::YOUNG, w.young_mark_ref, Some(old)),
         (&lane::OLD, w.mark_ref, None),
     ] {
-        a.load_ptr_disp32(R::V0, R::V3, d(lane.active));
+        a.load_ptr(R::V0, R::V3, d(lane.active));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, known);
         a.call_label(mark_ref);
@@ -113,7 +113,7 @@ fn record_previous_in<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, locke
     a.mov_reg_reg(R::V0, R::V1);
     a.shl_reg_imm8(R::V0, 3);
     a.add_reg_reg(R::V9, R::V0);
-    a.store_ptr_disp32(R::V9, TH_SATB_SLOTS, R::V2);
+    a.store_ptr(R::V9, TH_SATB_SLOTS, R::V2);
     a.add_reg_imm32(R::V1, 1);
     a.store_mutator_word(R::V3, 0, TH_SATB_TOP, R::V1);
     a.bind_text_label(done);
@@ -160,10 +160,10 @@ pub(super) fn emit_satb_flush<E: PortableAsm>(
         a.increment_shared_word(R::V3, d(waits), R::V1);
         a.add_shared_word(R::V3, d(total), R::V0, R::V1);
         let keep = a.create_text_label();
-        a.load_ptr_disp32(R::V1, R::V3, d(max));
+        a.load_ptr(R::V1, R::V3, d(max));
         a.cmp_reg_reg(R::V1, R::V0);
         a.jcc_label(C::AboveOrEqual, keep);
-        a.store_ptr_disp32(R::V3, d(max), R::V0);
+        a.store_ptr(R::V3, d(max), R::V0);
         a.bind_text_label(keep);
         for reg in regs.into_iter().rev() {
             a.pop_reg(reg);
@@ -201,7 +201,7 @@ pub(super) fn emit_satb_flush<E: PortableAsm>(
     a.bind_text_label(next);
     a.test_reg_reg(R::V11, R::V11);
     a.jcc_label(C::Equal, done);
-    a.load_ptr_disp32(R::V2, R::V10, 0);
+    a.load_ptr(R::V2, R::V10, 0);
     enqueue_barrier(a, g, worker);
     a.add_reg_imm32(R::V10, 8);
     a.sub_reg_imm8(R::V11, 1);

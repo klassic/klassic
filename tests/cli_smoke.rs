@@ -5637,6 +5637,62 @@ def failing(): Unit = {
     let _ = fs::remove_file(&path);
 }
 
+/// A stack of more than 8 MB lasts longer than the cells that the collector has
+/// for the references of the main thread.
+#[cfg(unix)]
+#[test]
+fn a_large_stack_overflows_as_a_small_one() {
+    let names = ["a", "b", "c", "d", "e", "g", "h", "i"];
+    let texts: String = names
+        .iter()
+        .map(|name| format!("  val {name} = \"{name}#{{n}}\"\n"))
+        .collect();
+    let sum: String = names
+        .iter()
+        .map(|name| format!(" + {name}.length()"))
+        .collect();
+    let source = format!(
+        "import std.result\n\
+         def f(n: Int): Int = {{\n{texts}  val rest = f(n + 1)\n  rest{sum}\n}}\n\
+         def tried(): String = attempt(() => f(0)) match {{ case Ok(_) => \"ended\" case Err(message) => message }}\n\
+         println(tried())\nprintln(tried())\nf(0)\n"
+    );
+    let base = std::env::temp_dir().join(format!("klassic-large-stack-{}", std::process::id()));
+    fs::create_dir_all(&base).expect("temporary directory");
+    let source_path = base.join("deep.kl");
+    let program = base.join("deep");
+    fs::write(&source_path, source).expect("source should be writable");
+    for flags in [&[][..], &["--gc-verify"], &["--gc=legacy"]] {
+        let build = Command::new(klassic_bin())
+            .args(flags)
+            .arg("build")
+            .arg(&source_path)
+            .arg("-o")
+            .arg(&program)
+            .output()
+            .expect("klassic build should run");
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new("sh")
+            .args(["-c", "ulimit -s 32768 && exec \"$0\""])
+            .arg(&program)
+            .output()
+            .expect("program should run");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "stack overflow\nstack overflow\n",
+            "{flags:?}\n{stderr}"
+        );
+        assert!(stderr.starts_with("klassic: stack overflow\n"), "{stderr}");
+        assert_eq!(run.status.code(), Some(1), "{stderr}");
+    }
+    let _ = fs::remove_dir_all(&base);
+}
+
 /// Recursion without an end stops with a message, on the main thread and on
 /// one the program started.
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
@@ -27710,8 +27766,8 @@ fn build_target_windows_x86_64_emits_pe() {
     let number_of_sections = u16_at(coff + 2) as usize;
     let size_of_optional_header = u16_at(coff + 16);
     let characteristics = u16_at(coff + 18);
-    // RELOCS_STRIPPED | EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE.
-    assert_eq!(characteristics, 0x0023);
+    // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE.
+    assert_eq!(characteristics, 0x0022);
 
     let opt = coff + 20;
     // 4: PE32+ optional header magic (not PE32's 0x010b).
@@ -27951,11 +28007,14 @@ fn build_target_windows_x86_64_emits_pe() {
         ]
     );
 
-    // 19: RELOCS_STRIPPED implies no .reloc / DYNAMIC_BASE.
-    assert_eq!(u32_at(data_dir + 5 * 8), 0);
-    assert_eq!(u32_at(data_dir + 5 * 8 + 4), 0);
-    let dll_characteristics = u16_at(opt + 70);
-    assert_eq!(dll_characteristics & 0x0040, 0);
+    // 19: Windows may load it anywhere (HIGH_ENTROPY_VA | DYNAMIC_BASE |
+    // NX_COMPAT), for which it wants a block of relocations, though empty.
+    let relocations =
+        rva_to_file_offset(u32_at(data_dir + 5 * 8) as u64).expect("relocations should be mapped");
+    assert_eq!(u32_at(data_dir + 5 * 8 + 4), 12);
+    assert_eq!(u32_at(relocations + 4), 12);
+    assert_eq!(u32_at(relocations + 8), 0);
+    assert_eq!(u16_at(opt + 70), 0x0160);
 
     // 21: the file is not truncated.
     let last_end = last.raw_ptr + last.raw_size;

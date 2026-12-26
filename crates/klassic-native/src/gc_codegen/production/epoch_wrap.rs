@@ -84,7 +84,7 @@ pub(super) fn stress<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     );
     a.mov_imm64(R::V0, STRESS_INBOUND);
     a.bind_text_label(each);
-    a.store_ptr_disp32(R::V1, 0, R::V0);
+    a.store_ptr(R::V1, 0, R::V0);
     a.add_reg_imm32(R::V1, 8);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, each);
@@ -98,12 +98,12 @@ pub(super) fn prepare_scan_epoch<E: PortableAsm>(a: &mut E, l: &super::Labels<E:
     let done = a.create_text_label();
     let unlock = a.create_text_label();
     let each = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_YOUNG_SCAN_EPOCH));
+    a.load_ptr(R::V0, R::V3, d(RT_YOUNG_SCAN_EPOCH));
     a.mov_imm64(R::V1, U32_MAX << 32);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, done);
     super::worker::lock(a, l);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_PHASE_OPEN));
+    a.load_ptr(R::V0, R::V3, d(super::RT_PHASE_OPEN));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, unlock);
     lea_rt(a, R::V1, g.layout.young_scan_top);
@@ -114,7 +114,7 @@ pub(super) fn prepare_scan_epoch<E: PortableAsm>(a: &mut E, l: &super::Labels<E:
     );
     a.bind_text_label(each);
     // Under the collector lock with no scanner: a plain store.
-    a.store_ptr_disp32(R::V1, 0, R::V0);
+    a.store_ptr(R::V1, 0, R::V0);
     a.add_reg_imm32(R::V1, 8);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, each);
@@ -130,7 +130,7 @@ pub(super) fn prepare_scan_epoch<E: PortableAsm>(a: &mut E, l: &super::Labels<E:
 /// addresses its epoch, and remains live across the collector lock.
 pub(super) fn prepare_bitmap_reuse<E: PortableAsm>(a: &mut E, l: &super::Labels<E::TextLabel>) {
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V2, 0);
+    a.load_ptr(R::V0, R::V2, 0);
     a.mov_imm64(R::V1, U32_MAX);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, done);
@@ -155,7 +155,7 @@ pub(super) fn prepare_trace_bitmaps<E: PortableAsm>(
     let done = a.create_text_label();
     a.mov_imm64(R::V1, U32_MAX);
     for space in first..first + 2 {
-        a.load_ptr_disp32(R::V0, R::V3, d(MARK_EPOCHS + space * 8));
+        a.load_ptr(R::V0, R::V3, d(MARK_EPOCHS + space * 8));
         a.cmp_reg_reg(R::V0, R::V1);
         a.jcc_label(C::AboveOrEqual, prepare);
     }
@@ -163,17 +163,17 @@ pub(super) fn prepare_trace_bitmaps<E: PortableAsm>(
     a.bind_text_label(prepare);
     super::worker::lock(a, l);
     for field in [super::RT_PHASE_OPEN, lane.active, lane.valid] {
-        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.load_ptr(R::V0, R::V3, d(field));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, busy);
     }
     if lane.ignores_young {
         for field in [super::RT_RC_STAGE, super::sparse_old::READY] {
-            a.load_ptr_disp32(R::V0, R::V3, d(field));
+            a.load_ptr(R::V0, R::V3, d(field));
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::NotEqual, busy);
         }
-        a.load_ptr_disp32(R::V0, R::V3, d(lane.cut));
+        a.load_ptr(R::V0, R::V3, d(lane.cut));
         a.cmp_reg_imm8(R::V0, super::mark::CUT_SWEEP_PENDING);
         a.jcc_label(C::Equal, busy);
     }
@@ -186,7 +186,7 @@ pub(super) fn prepare_trace_bitmaps<E: PortableAsm>(
     for space in first..first + 2 {
         let skip = a.create_text_label();
         lea_rt(a, R::V2, MARK_EPOCHS + space * 8);
-        a.load_ptr_disp32(R::V0, R::V2, 0);
+        a.load_ptr(R::V0, R::V2, 0);
         a.mov_imm64(R::V1, U32_MAX);
         a.cmp_reg_reg(R::V0, R::V1);
         a.jcc_label(C::Below, skip);
@@ -215,7 +215,7 @@ fn reset_bitmap<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 pub(super) fn advance_mark_epoch<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let normal = a.create_text_label();
     let done = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V2, 0);
+    a.load_ptr(R::V0, R::V2, 0);
     a.mov_imm64(R::V1, U32_MAX);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, normal);
@@ -227,7 +227,7 @@ pub(super) fn advance_mark_epoch<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.jmp_label(done);
     a.bind_text_label(normal);
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V2, 0, R::V0);
+    a.store_ptr(R::V2, 0, R::V0);
     a.bind_text_label(done);
 }
 
@@ -258,7 +258,7 @@ fn clear_space_bitmap<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
         (g.layout.mbits + mark_bits::WORDS_PER_PAGE * 8) as usize,
     );
     a.bind_text_label(page);
-    a.load_ptr_disp32(R::V0, R::V8, 0);
+    a.load_ptr(R::V0, R::V8, 0);
     a.shr_reg_imm8(R::V0, 1);
     a.cmp_reg_reg(R::V0, R::V6);
     a.jcc_label(C::NotEqual, skip);
@@ -293,7 +293,7 @@ pub(super) fn prepare_mark_tag<E: PortableAsm>(
     let done = a.create_text_label();
     let busy = a.create_text_label();
     let each = a.create_text_label();
-    a.load_ptr_disp32(R::V1, R::V3, d(MARK_TAG));
+    a.load_ptr(R::V1, R::V3, d(MARK_TAG));
     a.mov_imm64(R::V2, U32_MAX);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, done);
@@ -305,11 +305,11 @@ pub(super) fn prepare_mark_tag<E: PortableAsm>(
         super::lane::OLD.valid,
         super::sparse_old::READY,
     ] {
-        a.load_ptr_disp32(R::V0, R::V3, d(field));
+        a.load_ptr(R::V0, R::V3, d(field));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, busy);
     }
-    a.load_ptr_disp32(R::V0, R::V3, d(super::lane::OLD.cut));
+    a.load_ptr(R::V0, R::V3, d(super::lane::OLD.cut));
     a.cmp_reg_imm8(R::V0, super::mark::CUT_SWEEP_PENDING);
     a.jcc_label(C::Equal, busy);
     super::mark_help::if_inflight(a, busy);
@@ -318,7 +318,7 @@ pub(super) fn prepare_mark_tag<E: PortableAsm>(
     lea_rt(a, R::V2, g.layout.old_discards as usize);
     a.mov_imm64(R::V0, 0);
     a.bind_text_label(each);
-    a.store_ptr_disp32(R::V1, 0, R::V0);
+    a.store_ptr(R::V1, 0, R::V0);
     a.add_reg_imm32(R::V1, 8);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, each);

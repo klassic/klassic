@@ -33,8 +33,8 @@ run by the tests.
 - A `List<List<Int>>` where a `List<List<Int>?>` is expected, and the like: a
   collection that may be null is kept in an object of its own. Give the list
   its type where it is made.
-- About 500 variables in one function, or outside of functions: a frame holds
-  4 KiB. Bigger ones need the stack to be probed on Windows.
+- About 4,000 variables in one function, or outside of functions: a frame holds
+  32 KiB.
 - Expressions nested more than 1,000 levels deep, types more than 100.
 - With `--gc=legacy`, a `thread` inside another construct. That collector knows
   one thread, so a thread's body runs after the main program.

@@ -62,20 +62,20 @@ pub(super) const COMPLETED: usize = offset_of!(Runtime, old_marks_completed);
 
 /// At the Old mark start (lock held). Clobbers V0.
 pub(super) fn record_start<E: PortableAsm>(a: &mut E) {
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_MARKED));
-    a.store_ptr_disp32(R::V3, d(MARKED_BASE), R::V0);
+    a.load_ptr(R::V0, R::V3, d(RT_MARKED));
+    a.store_ptr(R::V3, d(MARKED_BASE), R::V0);
 }
 
 /// When the Old mark validates (lock held). Clobbers V0 and V1.
 pub(super) fn record_validation<E: PortableAsm>(a: &mut E) {
     bump(a, COMPLETED, R::V0);
     marked_so_far(a, R::V0, R::V1);
-    a.store_ptr_disp32(R::V3, d(PREVIOUS_WORK), R::V0);
+    a.store_ptr(R::V3, d(PREVIOUS_WORK), R::V0);
 }
 
 fn marked_so_far<E: PortableAsm>(a: &mut E, dst: R, scratch: R) {
-    a.load_ptr_disp32(dst, R::V3, d(RT_MARKED));
-    a.load_ptr_disp32(scratch, R::V3, d(MARKED_BASE));
+    a.load_ptr(dst, R::V3, d(RT_MARKED));
+    a.load_ptr(scratch, R::V3, d(MARKED_BASE));
     a.sub_reg_reg(dst, scratch);
 }
 
@@ -98,13 +98,13 @@ pub(super) fn unless_due<E: PortableAsm>(a: &mut E, skip: E::TextLabel) {
 /// held, an active, unfinished Old mark. Clobbers V0, V1, V2 and V6.
 pub(super) fn take_chunk<E: PortableAsm>(a: &mut E, step: u64, spent: E::TextLabel) {
     let sized = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V3, d(LEFT));
+    a.load_ptr(R::V0, R::V3, d(LEFT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, sized);
     bump(a, super::mark::FLIP_ASSISTS, R::V0);
     size_quantum(a);
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(LEFT), R::V0);
+    a.store_ptr(R::V3, d(LEFT), R::V0);
     a.bind_text_label(sized);
     a.sub_reg_imm8(R::V0, 1);
     a.test_reg_reg(R::V0, R::V0);
@@ -118,16 +118,16 @@ pub(super) fn take_chunk<E: PortableAsm>(a: &mut E, step: u64, spent: E::TextLab
     super::pace::set_left(a, R::V1);
     a.sub_reg_reg(R::V0, R::V1);
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V3, d(LEFT), R::V0);
+    a.store_ptr(R::V3, d(LEFT), R::V0);
 }
 
 /// After a chunk's `pace::run` ended early: return the units it did not
 /// spend to the quantum. Clobbers V0 and V1.
 pub(super) fn refund<E: PortableAsm>(a: &mut E) {
     super::pace::unspent(a, RT_BUDGET, R::V0, R::V1);
-    a.load_ptr_disp32(R::V1, R::V3, d(LEFT));
+    a.load_ptr(R::V1, R::V3, d(LEFT));
     a.add_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V3, d(LEFT), R::V0);
+    a.store_ptr(R::V3, d(LEFT), R::V0);
 }
 
 /// V0 = this stall's Old quantum. Clobbers V1, V2 and V6.
@@ -144,11 +144,11 @@ fn size_quantum<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::Below, done);
     bump(a, OVERDUE_ASSISTS, R::V0);
     // V0 = the estimated remaining objects.
-    a.load_ptr_disp32(R::V0, R::V3, d(PREVIOUS_WORK));
+    a.load_ptr(R::V0, R::V3, d(PREVIOUS_WORK));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, estimated);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_TOP));
-    a.load_ptr_disp32(R::V1, R::V3, d(super::RT_OLD_BASE));
+    a.load_ptr(R::V0, R::V3, d(super::RT_OLD_TOP));
+    a.load_ptr(R::V1, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     a.shr_reg_imm8(R::V0, 5);
     a.bind_text_label(estimated);
@@ -166,7 +166,7 @@ fn size_quantum<E: PortableAsm>(a: &mut E) {
     // Plus the discovered and the uncounted pending work.
     let old = &lane::OLD;
     for field in [old.young_stack_len, old.old_stack_len] {
-        a.load_ptr_disp32(R::V1, R::V3, d(field));
+        a.load_ptr(R::V1, R::V3, d(field));
         a.add_reg_reg(R::V0, R::V1);
     }
     for pending in [Some(old.roots_pending), old.boundary_pending]
@@ -174,7 +174,7 @@ fn size_quantum<E: PortableAsm>(a: &mut E) {
         .flatten()
     {
         let idle = a.create_text_label();
-        a.load_ptr_disp32(R::V1, R::V3, d(pending));
+        a.load_ptr(R::V1, R::V3, d(pending));
         a.test_reg_reg(R::V1, R::V1);
         a.jcc_label(C::Equal, idle);
         a.add_reg_imm32(R::V0, PENDING_SHARE);

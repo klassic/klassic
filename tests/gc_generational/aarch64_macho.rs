@@ -11,10 +11,10 @@ fn aarch64_oversized_frame_with_a_root_reports_a_diagnostic() {
     use std::fmt::Write;
 
     let mut source = String::from("def wide(x: Int): String = {\n");
-    for index in 0..540 {
+    for index in 0..4100 {
         writeln!(source, "val a{index} = x + {index}").unwrap();
     }
-    source.push_str("val text = \"root #{a539}\"\ntext\n}\nprintln(wide(1))\n");
+    source.push_str("val text = \"root #{a4099}\"\ntext\n}\nprintln(wide(1))\n");
     let stderr = build_failure_stderr(
         "arm_gc_frame_limit",
         &["--target", "aarch64-apple-darwin", "--gc-verify"],

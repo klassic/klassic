@@ -89,23 +89,23 @@ pub(super) fn note_old_moves<E: PortableAsm>(a: &mut E, g: &HeapGeometry, full_f
     let sparse = a.create_text_label();
     let done = a.create_text_label();
     if full_flip {
-        a.load_ptr_disp32(R::V0, R::V3, d(RT_FULL));
+        a.load_ptr(R::V0, R::V3, d(RT_FULL));
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, sparse);
-        a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_EPOCH));
-        a.store_ptr_disp32(R::V3, d(FULL_MOVED), R::V1);
+        a.load_ptr(R::V1, R::V3, d(RT_REMSET_EPOCH));
+        a.store_ptr(R::V3, d(FULL_MOVED), R::V1);
         // A full flip never opens a sparse move.
         a.jmp_label(done);
     }
     a.bind_text_label(sparse);
-    a.load_ptr_disp32(R::V0, R::V3, d(super::sparse_old::LIMIT));
+    a.load_ptr(R::V0, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     super::reloc_set::each_set_page(a, |a| {
         a.mov_reg_reg(R::V7, R::V8);
         page_stamp(a, R::V7);
-        a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_EPOCH));
-        a.store_ptr_disp32(R::V7, d(g.layout.remset_page_moved), R::V1);
+        a.load_ptr(R::V1, R::V3, d(RT_REMSET_EPOCH));
+        a.store_ptr(R::V7, d(g.layout.remset_page_moved), R::V1);
     });
     a.bind_text_label(done);
 }
@@ -123,18 +123,18 @@ pub(super) fn rerecord<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_mutator_word(R::V9, R::V3, 0, TH_SELF);
     a.add_reg_imm32(R::V9, TH_REMEMBERED_SLOTS);
     a.bind_text_label(each);
-    a.load_ptr_disp32(R::V7, R::V9, 0);
+    a.load_ptr(R::V7, R::V9, 0);
     // 1. A holder moved since the stamp: do not read the stale address.
-    a.load_ptr_disp32(R::V0, R::V3, d(FULL_MOVED));
+    a.load_ptr(R::V0, R::V3, d(FULL_MOVED));
     a.cmp_reg_reg(R::V6, R::V0);
     a.jcc_label(C::Below, dropped);
     a.mov_reg_reg(R::V0, R::V7);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V0, R::V1);
     // The field store recorded a validated heap slot. Its page stamp
     // remains meaningful even after the holder moves.
     page_stamp(a, R::V0);
-    a.load_ptr_disp32(R::V0, R::V0, d(g.layout.remset_page_moved));
+    a.load_ptr(R::V0, R::V0, d(g.layout.remset_page_moved));
     a.cmp_reg_reg(R::V6, R::V0);
     a.jcc_label(C::Below, dropped);
     // 2. Re-read: only a slot that still holds a Young word matters.
@@ -149,12 +149,12 @@ pub(super) fn rerecord<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.mov_reg_reg(R::V11, R::V0);
     remember(a, l, R::V7, R::V1, R::V2);
     bump(a, RERECORDED, R::V0);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_FIELD_COLOR));
+    a.load_ptr(R::V1, R::V3, d(RT_FIELD_COLOR));
     a.xor_reg_reg(R::V1, R::V11);
     a.and_reg_imm32(R::V1, i32::from(REMAP_MASK));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, next);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_REMSET_EPOCH));
+    a.load_ptr(R::V1, R::V3, d(RT_REMSET_EPOCH));
     a.and_reg_imm32(R::V1, 1);
     a.mov_imm64(R::V2, 1 << REMEMBERED_MASK.trailing_zeros());
     a.shl_reg_count(R::V2);

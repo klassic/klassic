@@ -26,7 +26,7 @@ const NEXT: i32 = offset_of!(T, next) as i32;
 
 fn store_constant<E: PortableAsm>(a: &mut E, base: R, offset: i32, value: u64) {
     a.mov_imm64(R::V0, value);
-    a.store_ptr_disp32(base, offset, R::V0);
+    a.store_ptr(base, offset, R::V0);
 }
 fn publish_state<E: PortableAsm>(a: &mut E, state: u64) {
     a.mov_reg_reg(R::V11, R::V8);
@@ -53,13 +53,13 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     let ops: [_; 8] = std::array::from_fn(|_| a.create_text_label());
     a.cmp_reg_imm32(R::V2, 7);
     a.jcc_label(C::Above, invalid);
-    a.load_ptr_disp32(R::V0, R::V7, NATIVE);
-    a.load_ptr_disp32(R::V10, R::V7, MEMBERS);
+    a.load_ptr(R::V0, R::V7, NATIVE);
+    a.load_ptr(R::V10, R::V7, MEMBERS);
     a.cmp_reg_reg(R::V0, R::V10);
     a.jcc_label(C::Above, invalid);
     let empty = a.create_text_label();
     let head_checked = a.create_text_label();
-    a.load_ptr_disp32(R::V1, R::V7, HEAD);
+    a.load_ptr(R::V1, R::V7, HEAD);
     a.test_reg_reg(R::V10, R::V10);
     a.jcc_label(C::Equal, empty);
     a.test_reg_reg(R::V1, R::V1);
@@ -69,25 +69,25 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::NotEqual, invalid);
     a.bind_text_label(head_checked);
-    a.load_ptr_disp32(R::V1, R::V7, ACTIVE);
+    a.load_ptr(R::V1, R::V7, ACTIVE);
     a.cmp_reg_imm32(R::V1, 1);
     a.jcc_label(C::Above, invalid);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, inactive);
-    a.load_ptr_disp32(R::V1, R::V7, GENERATION);
+    a.load_ptr(R::V1, R::V7, GENERATION);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, invalid);
     a.sub_reg_reg(R::V10, R::V0);
-    a.load_ptr_disp32(R::V0, R::V7, EXPECTED);
+    a.load_ptr(R::V0, R::V7, EXPECTED);
     a.cmp_reg_reg(R::V0, R::V10);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V1, R::V7, ACKNOWLEDGED);
+    a.load_ptr(R::V1, R::V7, ACKNOWLEDGED);
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::Above, invalid);
     a.jmp_label(validated);
     a.bind_text_label(inactive);
-    a.load_ptr_disp32(R::V0, R::V7, EXPECTED);
-    a.load_ptr_disp32(R::V1, R::V7, ACKNOWLEDGED);
+    a.load_ptr(R::V0, R::V7, EXPECTED);
+    a.load_ptr(R::V1, R::V7, ACKNOWLEDGED);
     a.or_reg_reg(R::V0, R::V1);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
@@ -98,7 +98,7 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     }
     let need_request = a.create_text_label();
     let participant = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V7, ACTIVE);
+    a.load_ptr(R::V0, R::V7, ACTIVE);
     a.cmp_reg_imm32(R::V2, 1);
     a.jcc_label(C::Equal, need_request);
     a.test_reg_reg(R::V0, R::V0);
@@ -113,11 +113,11 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     let have_registration = a.create_text_label();
     a.cmp_reg_imm32(R::V2, 0);
     a.jcc_label(C::Equal, have_registration);
-    a.load_ptr_disp32(R::V0, R::V6, REGISTERED);
+    a.load_ptr(R::V0, R::V6, REGISTERED);
     a.cmp_reg_imm32(R::V0, 1);
     a.jcc_label(C::NotEqual, invalid);
     a.bind_text_label(have_registration);
-    a.load_ptr_disp32(R::V8, R::V6, CONTEXT);
+    a.load_ptr(R::V8, R::V6, CONTEXT);
     a.test_reg_reg(R::V8, R::V8);
     a.jcc_label(C::Equal, invalid);
     a.atomic_load_acquire_u32(R::V0, R::V8);
@@ -143,17 +143,17 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     a.atomic_load_acquire_u32(R::V9, R::V11);
     a.cmp_reg_imm32(R::V2, 0);
     a.jcc_label(C::Equal, ops[0]);
-    a.load_ptr_disp32(R::V0, R::V6, REGISTRY);
+    a.load_ptr(R::V0, R::V6, REGISTRY);
     a.cmp_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V6, IDENTITY);
+    a.load_ptr(R::V0, R::V6, IDENTITY);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, invalid);
-    a.load_ptr_disp32(R::V1, R::V8, offset_of!(M, thread_id) as i32);
+    a.load_ptr(R::V1, R::V8, offset_of!(M, thread_id) as i32);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V10, R::V7, GENERATION);
-    a.load_ptr_disp32(R::V0, R::V6, ACK_GEN);
+    a.load_ptr(R::V10, R::V7, GENERATION);
+    a.load_ptr(R::V0, R::V6, ACK_GEN);
     a.cmp_reg_reg(R::V0, R::V10);
     a.jcc_label(C::Above, invalid);
     for (operation, label) in ops.iter().enumerate().take(5).skip(1) {
@@ -164,8 +164,8 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(ops[5]);
     a.cmp_reg_imm32(R::V9, 3);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V7, MEMBERS);
-    a.load_ptr_disp32(R::V1, R::V7, NATIVE);
+    a.load_ptr(R::V0, R::V7, MEMBERS);
+    a.load_ptr(R::V1, R::V7, NATIVE);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, invalid);
     for offset in [
@@ -177,7 +177,7 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
         offset_of!(M, satb_consumer) + offset_of!(BufferConsumer, serial),
         offset_of!(M, remembered_consumer) + offset_of!(BufferConsumer, serial),
     ] {
-        a.load_ptr_disp32(R::V1, R::V8, offset as i32);
+        a.load_ptr(R::V1, R::V8, offset as i32);
         a.test_reg_reg(R::V1, R::V1);
         a.jcc_label(C::NotEqual, wait);
     }
@@ -188,7 +188,7 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
         a.mov_reg_reg(R::V11, R::V8);
         a.add_reg_imm32(R::V11, (base + offset_of!(BufferCursor, consumed)) as i32);
         a.atomic_load_acquire(R::V10, R::V11);
-        a.load_ptr_disp32(R::V1, R::V8, (base + offset_of!(BufferCursor, top)) as i32);
+        a.load_ptr(R::V1, R::V8, (base + offset_of!(BufferCursor, top)) as i32);
         a.cmp_reg_reg(R::V9, R::V1);
         a.jcc_label(C::Above, invalid);
         a.cmp_reg_reg(R::V10, R::V9);
@@ -198,11 +198,11 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
         a.cmp_reg_reg(R::V10, R::V9);
         a.jcc_label(C::NotEqual, wait);
     }
-    a.load_ptr_disp32(R::V9, R::V6, PREVIOUS);
-    a.load_ptr_disp32(R::V10, R::V6, NEXT);
+    a.load_ptr(R::V9, R::V6, PREVIOUS);
+    a.load_ptr(R::V10, R::V6, NEXT);
     let single = a.create_text_label();
     let count_ok = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V7, MEMBERS);
+    a.load_ptr(R::V0, R::V7, MEMBERS);
     a.cmp_reg_imm32(R::V0, 1);
     a.jcc_label(C::Equal, single);
     a.mov_reg_reg(R::V1, R::V9);
@@ -225,23 +225,23 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     a.and_reg_imm32(R::V0, 7);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V9, REGISTRY);
+    a.load_ptr(R::V0, R::V9, REGISTRY);
     a.cmp_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V9, REGISTERED);
+    a.load_ptr(R::V0, R::V9, REGISTERED);
     a.cmp_reg_imm32(R::V0, 1);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V9, NEXT);
+    a.load_ptr(R::V0, R::V9, NEXT);
     a.cmp_reg_reg(R::V0, R::V6);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V9, IDENTITY);
-    a.load_ptr_disp32(R::V1, R::V6, IDENTITY);
+    a.load_ptr(R::V0, R::V9, IDENTITY);
+    a.load_ptr(R::V1, R::V6, IDENTITY);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, invalid);
     a.jcc_label(C::Equal, invalid);
     a.jmp_label(prev_ok);
     a.bind_text_label(is_head);
-    a.load_ptr_disp32(R::V0, R::V7, HEAD);
+    a.load_ptr(R::V0, R::V7, HEAD);
     a.cmp_reg_reg(R::V0, R::V6);
     a.jcc_label(C::NotEqual, invalid);
     a.bind_text_label(prev_ok);
@@ -251,19 +251,19 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     a.and_reg_imm32(R::V0, 7);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V10, REGISTRY);
+    a.load_ptr(R::V0, R::V10, REGISTRY);
     a.cmp_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V10, REGISTERED);
+    a.load_ptr(R::V0, R::V10, REGISTERED);
     a.cmp_reg_imm32(R::V0, 1);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V10, PREVIOUS);
+    a.load_ptr(R::V0, R::V10, PREVIOUS);
     a.cmp_reg_reg(R::V0, R::V6);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V10, IDENTITY);
+    a.load_ptr(R::V0, R::V10, IDENTITY);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, invalid);
-    a.load_ptr_disp32(R::V1, R::V6, IDENTITY);
+    a.load_ptr(R::V1, R::V6, IDENTITY);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, invalid);
     a.bind_text_label(links_ok);
@@ -272,18 +272,18 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     let unlinked = a.create_text_label();
     a.test_reg_reg(R::V9, R::V9);
     a.jcc_label(C::Equal, unlink_head);
-    a.store_ptr_disp32(R::V9, NEXT, R::V10);
+    a.store_ptr(R::V9, NEXT, R::V10);
     a.jmp_label(unlink_next);
     a.bind_text_label(unlink_head);
-    a.store_ptr_disp32(R::V7, HEAD, R::V10);
+    a.store_ptr(R::V7, HEAD, R::V10);
     a.bind_text_label(unlink_next);
     a.test_reg_reg(R::V10, R::V10);
     a.jcc_label(C::Equal, unlinked);
-    a.store_ptr_disp32(R::V10, PREVIOUS, R::V9);
+    a.store_ptr(R::V10, PREVIOUS, R::V9);
     a.bind_text_label(unlinked);
-    a.load_ptr_disp32(R::V0, R::V7, MEMBERS);
+    a.load_ptr(R::V0, R::V7, MEMBERS);
     a.sub_reg_imm8(R::V0, 1);
-    a.store_ptr_disp32(R::V7, MEMBERS, R::V0);
+    a.store_ptr(R::V7, MEMBERS, R::V0);
     publish_state(a, 4);
     for offset in [
         CONTEXT, IDENTITY, ACK_GEN, REGISTERED, REGISTRY, PREVIOUS, NEXT,
@@ -301,31 +301,31 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
             offset_of!(BufferConsumer, serial),
             offset_of!(BufferConsumer, end),
         ] {
-            a.load_ptr_disp32(R::V0, R::V8, (base + off) as i32);
+            a.load_ptr(R::V0, R::V8, (base + off) as i32);
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::NotEqual, invalid);
         }
     }
-    a.load_ptr_disp32(R::V0, R::V6, REGISTERED);
+    a.load_ptr(R::V0, R::V6, REGISTERED);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
     for off in [REGISTRY, PREVIOUS, NEXT] {
-        a.load_ptr_disp32(R::V0, R::V6, off);
+        a.load_ptr(R::V0, R::V6, off);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::NotEqual, invalid);
     }
     a.test_reg_reg(R::V9, R::V9);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V8, offset_of!(M, thread_id) as i32);
+    a.load_ptr(R::V0, R::V8, offset_of!(M, thread_id) as i32);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V1, R::V7, MEMBERS);
+    a.load_ptr(R::V1, R::V7, MEMBERS);
     a.cmp_reg_imm32(R::V1, -1);
     a.jcc_label(C::Equal, exhausted);
-    a.load_ptr_disp32(R::V0, R::V7, LAST_ID);
+    a.load_ptr(R::V0, R::V7, LAST_ID);
     a.cmp_reg_imm32(R::V0, -1);
     a.jcc_label(C::Equal, exhausted);
-    a.load_ptr_disp32(R::V10, R::V7, HEAD);
+    a.load_ptr(R::V10, R::V7, HEAD);
     let register_head_ok = a.create_text_label();
     a.test_reg_reg(R::V10, R::V10);
     a.jcc_label(C::Equal, register_head_ok);
@@ -335,42 +335,42 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::NotEqual, invalid);
     a.cmp_reg_reg(R::V10, R::V6);
     a.jcc_label(C::Equal, invalid);
-    a.load_ptr_disp32(R::V0, R::V10, REGISTRY);
+    a.load_ptr(R::V0, R::V10, REGISTRY);
     a.cmp_reg_reg(R::V0, R::V7);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V10, REGISTERED);
+    a.load_ptr(R::V0, R::V10, REGISTERED);
     a.cmp_reg_imm32(R::V0, 1);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V10, PREVIOUS);
+    a.load_ptr(R::V0, R::V10, PREVIOUS);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V10, IDENTITY);
+    a.load_ptr(R::V0, R::V10, IDENTITY);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, invalid);
-    a.load_ptr_disp32(R::V1, R::V7, LAST_ID);
+    a.load_ptr(R::V1, R::V7, LAST_ID);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Above, invalid);
     a.bind_text_label(register_head_ok);
-    a.load_ptr_disp32(R::V0, R::V7, LAST_ID);
+    a.load_ptr(R::V0, R::V7, LAST_ID);
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V7, LAST_ID, R::V0);
-    a.store_ptr_disp32(R::V8, offset_of!(M, thread_id) as i32, R::V0);
-    a.store_ptr_disp32(R::V6, IDENTITY, R::V0);
-    a.load_ptr_disp32(R::V0, R::V7, GENERATION);
-    a.store_ptr_disp32(R::V6, ACK_GEN, R::V0);
+    a.store_ptr(R::V7, LAST_ID, R::V0);
+    a.store_ptr(R::V8, offset_of!(M, thread_id) as i32, R::V0);
+    a.store_ptr(R::V6, IDENTITY, R::V0);
+    a.load_ptr(R::V0, R::V7, GENERATION);
+    a.store_ptr(R::V6, ACK_GEN, R::V0);
     store_constant(a, R::V6, REGISTERED, 1);
-    a.store_ptr_disp32(R::V6, REGISTRY, R::V7);
+    a.store_ptr(R::V6, REGISTRY, R::V7);
     store_constant(a, R::V6, PREVIOUS, 0);
-    a.store_ptr_disp32(R::V6, NEXT, R::V10);
+    a.store_ptr(R::V6, NEXT, R::V10);
     let linked = a.create_text_label();
     a.test_reg_reg(R::V10, R::V10);
     a.jcc_label(C::Equal, linked);
-    a.store_ptr_disp32(R::V10, PREVIOUS, R::V6);
+    a.store_ptr(R::V10, PREVIOUS, R::V6);
     a.bind_text_label(linked);
-    a.store_ptr_disp32(R::V7, HEAD, R::V6);
-    a.load_ptr_disp32(R::V1, R::V7, MEMBERS);
+    a.store_ptr(R::V7, HEAD, R::V6);
+    a.load_ptr(R::V1, R::V7, MEMBERS);
     a.add_reg_imm32(R::V1, 1);
-    a.store_ptr_disp32(R::V7, MEMBERS, R::V1);
+    a.store_ptr(R::V7, MEMBERS, R::V1);
     a.jmp_label(success);
 
     a.bind_text_label(ops[1]); // acknowledge at most once per registration/round
@@ -381,7 +381,7 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::AboveOrEqual, invalid);
     a.bind_text_label(ack_state_ok);
     let first_ack = a.create_text_label();
-    a.load_ptr_disp32(R::V0, R::V6, ACK_GEN);
+    a.load_ptr(R::V0, R::V6, ACK_GEN);
     a.cmp_reg_reg(R::V0, R::V10);
     a.jcc_label(C::NotEqual, first_ack);
     a.cmp_reg_imm32(R::V9, 1);
@@ -390,8 +390,8 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::Equal, duplicate);
     a.jmp_label(invalid);
     a.bind_text_label(first_ack);
-    a.load_ptr_disp32(R::V1, R::V7, ACKNOWLEDGED);
-    a.load_ptr_disp32(R::V0, R::V7, EXPECTED);
+    a.load_ptr(R::V1, R::V7, ACKNOWLEDGED);
+    a.load_ptr(R::V0, R::V7, EXPECTED);
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::AboveOrEqual, invalid);
     let keep_detaching = a.create_text_label();
@@ -399,9 +399,9 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::Equal, keep_detaching);
     publish_state(a, 1);
     a.bind_text_label(keep_detaching);
-    a.store_ptr_disp32(R::V6, ACK_GEN, R::V10);
+    a.store_ptr(R::V6, ACK_GEN, R::V10);
     a.add_reg_imm32(R::V1, 1);
-    a.store_ptr_disp32(R::V7, ACKNOWLEDGED, R::V1);
+    a.store_ptr(R::V7, ACKNOWLEDGED, R::V1);
     a.jmp_label(success);
 
     a.bind_text_label(ops[2]); // resume / empty poll
@@ -411,7 +411,7 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     a.cmp_reg_imm32(R::V9, 2);
     a.jcc_label(C::AboveOrEqual, invalid);
     a.bind_text_label(resume_state_ok);
-    a.load_ptr_disp32(R::V0, R::V6, ACK_GEN);
+    a.load_ptr(R::V0, R::V6, ACK_GEN);
     a.cmp_reg_reg(R::V0, R::V10);
     a.jcc_label(C::NotEqual, invalid);
     a.cmp_reg_imm32(R::V9, 3);
@@ -422,51 +422,51 @@ pub(crate) fn emit_step_locked<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(ops[3]); // enter native
     a.test_reg_reg(R::V9, R::V9);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V6, ACK_GEN);
+    a.load_ptr(R::V0, R::V6, ACK_GEN);
     a.cmp_reg_reg(R::V0, R::V10);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V1, R::V7, NATIVE);
-    a.load_ptr_disp32(R::V0, R::V7, MEMBERS);
+    a.load_ptr(R::V1, R::V7, NATIVE);
+    a.load_ptr(R::V0, R::V7, MEMBERS);
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::Equal, invalid);
     publish_state(a, 2);
     a.add_reg_imm32(R::V1, 1);
-    a.store_ptr_disp32(R::V7, NATIVE, R::V1);
+    a.store_ptr(R::V7, NATIVE, R::V1);
     a.jmp_label(success);
 
     a.bind_text_label(ops[4]); // leave native
     a.cmp_reg_imm32(R::V9, 2);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V1, R::V7, NATIVE);
+    a.load_ptr(R::V1, R::V7, NATIVE);
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, invalid);
     publish_state(a, 0);
-    a.store_ptr_disp32(R::V6, ACK_GEN, R::V10);
+    a.store_ptr(R::V6, ACK_GEN, R::V10);
     a.sub_reg_imm8(R::V1, 1);
-    a.store_ptr_disp32(R::V7, NATIVE, R::V1);
+    a.store_ptr(R::V7, NATIVE, R::V1);
     a.jmp_label(success);
 
     a.bind_text_label(ops[6]); // begin
-    a.load_ptr_disp32(R::V0, R::V7, ACTIVE);
+    a.load_ptr(R::V0, R::V7, ACTIVE);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, wait);
-    a.load_ptr_disp32(R::V0, R::V7, GENERATION);
+    a.load_ptr(R::V0, R::V7, GENERATION);
     a.cmp_reg_imm32(R::V0, -1);
     a.jcc_label(C::Equal, exhausted);
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V7, GENERATION, R::V0);
-    a.load_ptr_disp32(R::V0, R::V7, MEMBERS);
-    a.load_ptr_disp32(R::V1, R::V7, NATIVE);
+    a.store_ptr(R::V7, GENERATION, R::V0);
+    a.load_ptr(R::V0, R::V7, MEMBERS);
+    a.load_ptr(R::V1, R::V7, NATIVE);
     a.sub_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(R::V7, EXPECTED, R::V0);
+    a.store_ptr(R::V7, EXPECTED, R::V0);
     store_constant(a, R::V7, ACTIVE, 1);
     a.jmp_label(success);
     a.bind_text_label(ops[7]); // end only after every counted owner acknowledged
-    a.load_ptr_disp32(R::V0, R::V7, ACTIVE);
+    a.load_ptr(R::V0, R::V7, ACTIVE);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, invalid);
-    a.load_ptr_disp32(R::V0, R::V7, ACKNOWLEDGED);
-    a.load_ptr_disp32(R::V1, R::V7, EXPECTED);
+    a.load_ptr(R::V0, R::V7, ACKNOWLEDGED);
+    a.load_ptr(R::V1, R::V7, EXPECTED);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, incomplete);
     for offset in [ACTIVE, EXPECTED, ACKNOWLEDGED] {

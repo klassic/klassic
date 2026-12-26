@@ -105,15 +105,15 @@ fn gc_legacy_heal_preserves_replacement_and_observed_result() {
     );
     g.bind_text_label(end_mark);
     g.mov_data_addr(P::V10, end_calls);
-    g.load_ptr_disp32(P::V0, P::V10, 0);
+    g.load_ptr(P::V0, P::V10, 0);
     g.add_reg_imm32(P::V0, 1);
-    g.store_ptr_disp32(P::V10, 0, P::V0);
+    g.store_ptr(P::V10, 0, P::V0);
     g.ret();
     g.bind_text_label(evacuate);
     g.ret(); // test covers existing forwarding, not relocation allocation
     g.bind_text_label(mark);
     g.mov_data_addr(P::V10, marked);
-    g.store_ptr_disp32(P::V10, 0, P::V7);
+    g.store_ptr(P::V10, 0, P::V7);
     g.ret();
     portable_asm::emit_gc_store_pointer(&mut g, store, phase, store_mark);
     portable_asm::emit_gc_mark_visit(
@@ -129,40 +129,29 @@ fn gc_legacy_heal_preserves_replacement_and_observed_result() {
     portable_asm::emit_gc_store_pointer(&mut g, store_race, phase, racing_mark);
     g.bind_text_label(racing_mark);
     g.mov_data_addr(P::V10, race_count);
-    g.load_ptr_disp32(P::V0, P::V10, 0);
+    g.load_ptr(P::V0, P::V10, 0);
     g.add_reg_imm32(P::V0, 1);
-    g.store_ptr_disp32(P::V10, 0, P::V0);
+    g.store_ptr(P::V10, 0, P::V0);
     let unchanged = g.create_text_label();
     g.cmp_reg_imm8(P::V0, 2); // new target, then first observed old target
     g.jcc_label(crate::portable_asm::Condition::NotEqual, unchanged);
     g.mov_data_addr(P::V10, race_slot);
-    g.load_ptr_disp32(P::V10, P::V10, 0);
+    g.load_ptr(P::V10, P::V10, 0);
     g.mov_data_addr(P::V11, race_value);
-    g.load_ptr_disp32(P::V11, P::V11, 0);
+    g.load_ptr(P::V11, P::V11, 0);
     g.atomic_store_release(P::V10, P::V11); // deterministic competing store
     g.bind_text_label(unchanged);
     g.jmp_label(store_mark); // still execute the real mark visitor
     let mut object = g.asm.finish();
     let data_start = object.text.len().next_multiple_of(4096);
-    let mut absolute = Vec::new();
     for relocation in &object.relocs {
         let target = match relocation.target {
             crate::RelocTarget::Text(label) => object.text_labels[label.0],
             crate::RelocTarget::Data(label) => data_start + object.data_labels[label.0],
             _ => panic!("unexpected external relocation"),
         };
-        match relocation.kind {
-            crate::RelocKind::Rel32 => {
-                let delta = i32::try_from(target as i64 - (relocation.pos + 4) as i64).unwrap();
-                object.text[relocation.pos..relocation.pos + 4]
-                    .copy_from_slice(&delta.to_le_bytes());
-            }
-            crate::RelocKind::Abs64 => {
-                absolute.push(relocation.pos.to_string());
-                object.text[relocation.pos..relocation.pos + 8]
-                    .copy_from_slice(&(target as u64).to_le_bytes());
-            }
-        }
+        let delta = i32::try_from(target as i64 - (relocation.pos + 4) as i64).unwrap();
+        object.text[relocation.pos..relocation.pos + 4].copy_from_slice(&delta.to_le_bytes());
     }
     object.text.resize(data_start, 0);
     object.text.extend_from_slice(&object.data);
@@ -173,10 +162,6 @@ fn gc_legacy_heal_preserves_replacement_and_observed_result() {
         .collect::<Vec<_>>()
         .join(",");
     let mut header = format!("static const unsigned char code[] = {{{bytes}}};\n");
-    header.push_str(&format!(
-        "static const unsigned long fixups[] = {{{}}};\n",
-        absolute.join(",")
-    ));
     for (name, offset) in [
         ("DATA_START", data_start),
         ("SLOW_ENTRY", offsets[0]),

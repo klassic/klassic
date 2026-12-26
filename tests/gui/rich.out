@@ -1,0 +1,52 @@
+one two|three
+[b:on][bdanger:e][danger: tw]o|[18/#FFEE88:three]
+[bi:o]ne [idanger:tw][i:o|][i18/#FFEE88:three]
+[bi:o]ne two|t[i18/#FFEE88:hree]
+one two|three
+false
+Err(gui: a color is written "#RRGGBB" or is the name of a tone, not "reddish")
+Err(gui: this widget is not a rich text area)
+area: 👍 one two|three
+👍 one [b:two]|[accent:three]
+area: 👍 one two2|three
+👍 one [b:two2]|[accent:three]
+b
+area: 👍 one three
+👍 one [b:t][accent:hree]
+true
+area: 👍 one two2|three
+👍 one [b:two2]|[accent:three]
+true true false
+area: one two|three
+area: one two|three
+one [b:two]|[accent:three]
+area: 👍 one three
+area: 👍 one three
+area: 👍 one three
+👍 one [b:t][accent:hree]
+u
+[u:👍 one] [b:t][accent:hree]
+area: 👍 one three
+👍 one [b:t][accent:hree]
+area: 👍 one three
+[u:👍 one] [b:t][accent:hree]
+b
+area: 👍 onenew three
+[u:👍 one][b:new] [b:t][accent:hree]
+u
+area: x👍 onenew three
+[u:x👍 one][b:new] [b:t][accent:hree]
+true
+pressed
+true
+false
+[success:ok|][bdanger:failed]: 3|
+(0, 0)
+log|more
+false false
+Err(gui: this widget is not a rich text area)
+[ssuccess:ok][success:|][bdanger:failed]: 3|[i:end]
+plain
+true
+.
+done

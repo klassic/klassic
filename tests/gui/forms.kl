@@ -173,6 +173,28 @@ long.select(8)
 removeRow(long, 0)
 println("#{long.selected()} #{cell(long, 7, 1)}")
 
+// ---- icons before texts, and files from other programs
+
+setRowIcon(long, 0, "star")
+setRowIcon(long, 1, "check", "success", 1)
+setRowIcon(long, 2, "tests/gui/checks.png")
+removeRow(long, 0)
+setRowIcon(long, 0, "")
+println(attempt(() => setRowIcon(long, 0, "no such")))
+println(attempt(() => auto.icon("star")))
+setIcon(menuItem(file, "Shine", () => ()), "star")
+println(attempt(() => setRowIcon(long, 0, "star", "", 2)))
+println(attempt(() => setRowIcon(long, 0, "missing.png")))
+val woods = tree(win)
+setNodeIcon(woods, addNode(woods, -1, "oak"), "folder", "accent")
+setNodeIcon(woods, addNode(woods, 0, "leaf"), "file")
+steps()
+onFilesDropped(win, (paths) => println("dropped #{paths}"))
+dropFiles(win, ["a.txt", "b c.txt"])
+dropFiles(win, [])
+dropFiles(win, ["d.txt"])
+steps()
+
 setClipboard("copied ✓")
 println(clipboard())
 

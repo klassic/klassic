@@ -32,13 +32,13 @@ pub(crate) fn emit_prepare<E: PortableAsm>(a: &mut E, quantum: u32, map: E::Text
     a.jcc_label(C::NotEqual, invalid);
     a.store_rbp_slot(8, R::V7);
     a.store_rbp_slot(16, R::V6);
-    a.load_ptr_disp32(R::V0, R::V7, offset_of!(MetadataCharge, stage) as i32);
+    a.load_ptr(R::V0, R::V7, offset_of!(MetadataCharge, stage) as i32);
     a.cmp_reg_imm8(R::V0, 1);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V7, offset_of!(MetadataCharge, allocation) as i32);
+    a.load_ptr(R::V0, R::V7, offset_of!(MetadataCharge, allocation) as i32);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, invalid);
-    a.load_ptr_disp32(R::V0, R::V7, offset_of!(MetadataCharge, owner) as i32);
+    a.load_ptr(R::V0, R::V7, offset_of!(MetadataCharge, owner) as i32);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, invalid);
     a.and_reg_imm32(R::V0, 7);
@@ -49,7 +49,7 @@ pub(crate) fn emit_prepare<E: PortableAsm>(a: &mut E, quantum: u32, map: E::Text
     a.mov_imm64(R::V0, 0x1_0000_0000);
     a.cmp_reg_reg(R::V6, R::V0);
     a.jcc_label(C::Above, invalid);
-    a.load_ptr_disp32(R::V8, R::V7, offset_of!(MetadataCharge, bytes) as i32);
+    a.load_ptr(R::V8, R::V7, offset_of!(MetadataCharge, bytes) as i32);
     a.mov_reg_reg(R::V0, R::V8);
     a.and_reg_imm32(R::V0, (quantum - 1) as i32);
     a.test_reg_reg(R::V0, R::V0);
@@ -65,12 +65,12 @@ pub(crate) fn emit_prepare<E: PortableAsm>(a: &mut E, quantum: u32, map: E::Text
     a.jcc_label(C::Equal, os_error);
     a.store_rbp_slot(24, R::V0);
     a.load_rbp_slot(R::V7, 8);
-    a.store_ptr_disp32(R::V7, offset_of!(MetadataCharge, allocation) as i32, R::V0);
+    a.store_ptr(R::V7, offset_of!(MetadataCharge, allocation) as i32, R::V0);
     a.mov_reg_reg(R::V7, R::V0);
     a.add_reg_imm32(R::V0, size_of::<Storage>() as i32);
-    a.store_ptr_disp32(R::V7, offset_of!(DescriptorRegistry, slots) as i32, R::V0);
+    a.store_ptr(R::V7, offset_of!(DescriptorRegistry, slots) as i32, R::V0);
     a.load_rbp_slot(R::V0, 16);
-    a.store_ptr_disp32(
+    a.store_ptr(
         R::V7,
         offset_of!(DescriptorRegistry, capacity) as i32,
         R::V0,

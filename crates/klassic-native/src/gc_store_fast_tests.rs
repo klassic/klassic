@@ -86,7 +86,7 @@ fn store_fast_path_has_no_call_or_lock_on_hit() {
         fresh: false,
     });
     // Save scratch registers, read the old word, then test its mask.
-    let mut expected = vec![0x50, 0x51, 0x52, 0x48, 0x8b, 0x87, 0, 0, 0, 0];
+    let mut expected = vec![0x50, 0x51, 0x52, 0x48, 0x8b, 0x07];
     expected.extend_from_slice(&[0x64, 0x48, 0x85, 0x04, 0x25]);
     expected.extend_from_slice(&o.store_bad.to_le_bytes());
     assert_eq!(asm.text[..expected.len()], expected[..]);

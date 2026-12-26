@@ -1,0 +1,43 @@
+// Pages on paper: a PDF file, which needs no printer.
+import std.gui
+import std.result.{attempt}
+
+val win = window("Printing", 300, 200)
+val area = canvas(win, 120, 90)
+setTheme("dark")
+show(win)
+step(false)
+println(canvasSize(area))
+
+val target = Dir#temp() + "/klassic-printing-#{Time#nowMillis()}.pdf"
+val sizes: Array<(Int, Int)> = Array#empty()
+scriptDialogs(Some(target))
+println(printPages(win, "Test", (paper, page) => {
+  val (width, height) = canvasSize(paper)
+  sizes.push((width, height))
+  if(page == 2) clear(paper, "#fef3c7")
+  drawText(paper, 0, 0, "Page #{page}: 印刷", 18, "text", true)
+  drawRoundRect(paper, 0, 50, width, 100, 12, 1, "border")
+  fillSlice(paper, 100, 300, 80, 0.0, 200.0, "accent", 40)
+  drawIcon(paper, "print", 300, 250, 48, "text")
+  println("page #{page}")
+  page < 3
+}))
+val (wide, tall) = sizes[0]
+println(wide > 500 && tall > 700 && sizes[2] == sizes[0])
+println(startsWith(FileInput#readAll(target), "%PDF"))
+FileOutput#delete(target)
+
+// An error in the function comes out, and nothing is printed.
+println(attempt(() => printPages(win, "Test", (paper, page) => {
+  println(sizes[page + 1]._1 == wide)
+  true
+})))
+println(isDark())
+scriptDialogs(None)
+println(printPages(win, "Test", (paper, page) => {
+  println("never")
+  false
+}))
+println(attempt(() => canvasSize(win)))
+close(win)

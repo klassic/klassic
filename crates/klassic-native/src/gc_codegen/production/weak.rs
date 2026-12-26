@@ -56,15 +56,15 @@ pub(super) fn begin_relocation<E: PortableAsm>(a: &mut E) {
 /// Publish the weak liveness cutoff at mark validation, with the mutators
 /// stopped. The bitmap stays available through the weak sweep.
 pub(super) fn publish_mark<E: PortableAsm>(a: &mut E) {
-    a.load_ptr_disp32(R::V0, R::V3, d(super::epoch_wrap::MARK_TAG));
-    a.store_ptr_disp32(R::V3, MARK_EPOCH, R::V0);
+    a.load_ptr(R::V0, R::V3, d(super::epoch_wrap::MARK_TAG));
+    a.store_ptr(R::V3, MARK_EPOCH, R::V0);
     super::store_rt_imm(a, SWEEP_CURSOR, 0);
 }
 
 /// `entry = address of entry `index`` (`index` is clobbered).
 fn entry_at<E: PortableAsm>(a: &mut E, entry: R, index: R) {
     chunk_slot(a, entry, index);
-    a.load_ptr_disp32(entry, entry, 0);
+    a.load_ptr(entry, entry, 0);
     a.and_reg_imm32(index, (CHUNK_ENTRIES - 1) as i32);
     a.shl_reg_imm8(index, 4);
     a.add_reg_reg(entry, index);
@@ -82,21 +82,21 @@ fn chunk_slot<E: PortableAsm>(a: &mut E, dst: R, index: R) {
 fn clear<E: PortableAsm>(a: &mut E, entry: R) {
     let retired = a.create_text_label();
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(entry, 0, R::V0);
-    a.load_ptr_disp32(R::V0, entry, GENERATION);
+    a.store_ptr(entry, 0, R::V0);
+    a.load_ptr(R::V0, entry, GENERATION);
     a.shl_reg_imm8(R::V0, 32);
     a.shr_reg_imm8(R::V0, 32);
     a.mov_imm64(R::V1, u32::MAX.into());
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Equal, retired);
     a.add_reg_imm32(R::V0, 1);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_WEAK_FREE));
+    a.load_ptr(R::V1, R::V3, d(RT_WEAK_FREE));
     a.shl_reg_imm8(R::V1, 32);
     a.or_reg_reg(R::V0, R::V1);
-    a.store_ptr_disp32(entry, GENERATION, R::V0);
+    a.store_ptr(entry, GENERATION, R::V0);
     a.mov_reg_reg(R::V1, R::V10);
     a.add_reg_imm32(R::V1, 1);
-    a.store_ptr_disp32(R::V3, d(RT_WEAK_FREE), R::V1);
+    a.store_ptr(R::V3, d(RT_WEAK_FREE), R::V1);
     a.bind_text_label(retired);
 }
 
@@ -111,28 +111,28 @@ fn each<E: PortableAsm>(
     let next = a.create_text_label();
     let done = a.create_text_label();
     if resume.is_some() {
-        a.load_ptr_disp32(R::V10, R::V3, d(SWEEP_CURSOR));
+        a.load_ptr(R::V10, R::V3, d(SWEEP_CURSOR));
     } else {
         a.mov_imm64(R::V10, 0);
     }
     a.bind_text_label(entries);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WEAK_LEN));
+    a.load_ptr(R::V0, R::V3, d(RT_WEAK_LEN));
     a.cmp_reg_reg(R::V10, R::V0);
     a.jcc_label(C::AboveOrEqual, done);
     if let Some((resume, yields)) = resume {
         let visit = a.create_text_label();
-        a.load_ptr_disp32(R::V1, R::V3, d(SWEEP_CURSOR));
+        a.load_ptr(R::V1, R::V3, d(SWEEP_CURSOR));
         a.add_reg_imm32(R::V1, SWEEP_QUANTUM);
         a.cmp_reg_reg(R::V10, R::V1);
         a.jcc_label(C::Below, visit);
-        a.store_ptr_disp32(R::V3, d(SWEEP_CURSOR), R::V10);
+        a.store_ptr(R::V3, d(SWEEP_CURSOR), R::V10);
         bump(a, yields, R::V0);
         a.jmp_label(resume);
         a.bind_text_label(visit);
     }
     a.mov_reg_reg(R::V0, R::V10);
     entry_at(a, R::V11, R::V0);
-    a.load_ptr_disp32(R::V0, R::V11, 0);
+    a.load_ptr(R::V0, R::V11, 0);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, next);
     body(a, next);
@@ -149,7 +149,7 @@ fn admit_young<E: PortableAsm>(a: &mut E, g: &HeapGeometry, dead: E::TextLabel) 
     let keep = a.create_text_label();
     let unmarked = a.create_text_label();
     let scratch = [R::V0, R::V1, R::V2, R::V6, R::V7, R::V8];
-    a.load_ptr_disp32(R::V2, R::V3, d(super::lane::YOUNG.valid));
+    a.load_ptr(R::V2, R::V3, d(super::lane::YOUNG.valid));
     a.test_reg_reg(R::V2, R::V2);
     let done = a.create_text_label();
     a.jcc_label(C::Equal, done);
@@ -181,12 +181,12 @@ fn admit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, entry: R, dead: E::TextLab
     let unmarked = a.create_text_label();
     let restore = a.create_text_label();
     let scratch = [R::V0, R::V1, R::V6, R::V7, R::V8, R::V9];
-    a.load_ptr_disp32(R::V2, R::V3, MARK_EPOCH);
+    a.load_ptr(R::V2, R::V3, MARK_EPOCH);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, done);
     push_all(a, &scratch);
     a.mov_reg_reg(R::V9, entry);
-    a.load_ptr_disp32(R::V6, R::V9, GENERATION);
+    a.load_ptr(R::V6, R::V9, GENERATION);
     a.shr_reg_imm8(R::V6, 32);
     a.cmp_reg_reg(R::V6, R::V2);
     a.jcc_label(C::Equal, live);
@@ -197,7 +197,7 @@ fn admit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, entry: R, dead: E::TextLab
     a.jcc_label(C::Equal, live);
     super::mark::test_mark(a, g, R::V8, R::V6, R::V7);
     a.jcc_label(C::Equal, unmarked);
-    a.load_ptr_disp32(R::V8, R::V9, GENERATION);
+    a.load_ptr(R::V8, R::V9, GENERATION);
     a.shl_reg_imm8(R::V8, 32);
     a.shr_reg_imm8(R::V8, 32);
     a.shl_reg_imm8(R::V2, 32);
@@ -236,20 +236,20 @@ pub(super) fn relocated<E: PortableAsm>(a: &mut E, g: &HeapGeometry, resume: Opt
         super::reloc_set::member(a, g, R::V2, R::V7, next);
         a.jmp_label(moving);
         a.bind_text_label(moving);
-        a.load_ptr_disp32(R::V0, R::V6, DESCRIPTOR);
+        a.load_ptr(R::V0, R::V6, DESCRIPTOR);
         unless_forwarded(a, R::V0, R::V1, dead);
         forward_target(a, R::V0, R::V1);
         a.shr_reg_imm8(R::V0, 16);
-        a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+        a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V0, R::V1);
-        a.store_ptr_disp32(R::V11, 0, R::V0);
+        a.store_ptr(R::V11, 0, R::V0);
         a.jmp_label(next);
         a.bind_text_label(dead);
         clear(a, R::V11);
         bump(a, RT_WEAK_CLEARED, R::V0);
     });
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, MARK_EPOCH, R::V0);
+    a.store_ptr(R::V3, MARK_EPOCH, R::V0);
 }
 
 /// Retire weak handles rejected by a standalone mark. Every slice runs
@@ -265,7 +265,7 @@ pub(super) fn sweep_mark<E: PortableAsm>(a: &mut E, g: &HeapGeometry, resume: E:
         bump(a, RT_WEAK_CLEARED, R::V0);
     });
     a.mov_imm64(R::V0, 0);
-    a.store_ptr_disp32(R::V3, MARK_EPOCH, R::V0);
+    a.store_ptr(R::V3, MARK_EPOCH, R::V0);
 }
 
 /// V0 = handle -> V1 = its entry, V0 = the referent; jumps to `dead` for a
@@ -276,12 +276,12 @@ fn lookup<E: PortableAsm>(a: &mut E, dead: E::TextLabel) {
     a.shr_reg_imm8(R::V1, 32);
     a.mov_reg_reg(R::V2, R::V0);
     a.shr_reg_imm8(R::V2, 32);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_WEAK_LEN));
+    a.load_ptr(R::V0, R::V3, d(RT_WEAK_LEN));
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::AboveOrEqual, dead);
     a.mov_reg_reg(R::V0, R::V1);
     entry_at(a, R::V1, R::V0);
-    a.load_ptr_disp32(R::V0, R::V1, GENERATION);
+    a.load_ptr(R::V0, R::V1, GENERATION);
     a.shl_reg_imm8(R::V0, 32);
     a.shr_reg_imm8(R::V0, 32);
     a.cmp_reg_reg(R::V0, R::V2);
@@ -353,18 +353,18 @@ pub(super) fn emit_weak<E: PortableAsm>(
     a.call_label(l.root_load);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, full);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_WEAK_FREE));
+    a.load_ptr(R::V1, R::V3, d(RT_WEAK_FREE));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, append);
     a.sub_reg_imm32(R::V1, 1);
     a.mov_reg_reg(R::V2, R::V1);
     entry_at(a, R::V6, R::V2);
-    a.load_ptr_disp32(R::V2, R::V6, GENERATION);
+    a.load_ptr(R::V2, R::V6, GENERATION);
     a.shr_reg_imm8(R::V2, 32);
-    a.store_ptr_disp32(R::V3, d(RT_WEAK_FREE), R::V2);
+    a.store_ptr(R::V3, d(RT_WEAK_FREE), R::V2);
     a.jmp_label(take);
     a.bind_text_label(append);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_WEAK_LEN));
+    a.load_ptr(R::V1, R::V3, d(RT_WEAK_LEN));
     a.cmp_reg_imm32(R::V1, MAX_ENTRIES as i32);
     a.jcc_label(C::AboveOrEqual, full);
     a.mov_reg_reg(R::V2, R::V1);
@@ -381,22 +381,22 @@ pub(super) fn emit_weak<E: PortableAsm>(
     a.test_reg_reg(R::V6, R::V6);
     a.jcc_label(C::Equal, full);
     chunk_slot(a, R::V2, R::V1);
-    a.store_ptr_disp32(R::V2, 0, R::V6);
+    a.store_ptr(R::V2, 0, R::V6);
     a.bind_text_label(capacity);
     a.mov_reg_reg(R::V2, R::V1);
     a.add_reg_imm32(R::V2, 1);
-    a.store_ptr_disp32(R::V3, d(RT_WEAK_LEN), R::V2);
+    a.store_ptr(R::V3, d(RT_WEAK_LEN), R::V2);
     a.mov_reg_reg(R::V2, R::V1);
     entry_at(a, R::V6, R::V2);
     a.bind_text_label(take);
-    a.load_ptr_disp32(R::V2, R::V6, GENERATION);
+    a.load_ptr(R::V2, R::V6, GENERATION);
     a.shl_reg_imm8(R::V2, 32);
     a.shr_reg_imm8(R::V2, 32);
-    a.load_ptr_disp32(R::V7, R::V3, MARK_EPOCH);
+    a.load_ptr(R::V7, R::V3, MARK_EPOCH);
     a.shl_reg_imm8(R::V7, 32);
     a.or_reg_reg(R::V7, R::V2);
-    a.store_ptr_disp32(R::V6, GENERATION, R::V7);
-    a.store_ptr_disp32(R::V6, 0, R::V0);
+    a.store_ptr(R::V6, GENERATION, R::V7);
+    a.store_ptr(R::V6, 0, R::V0);
     a.mov_reg_reg(R::V0, R::V2);
     a.shl_reg_imm8(R::V0, 32);
     a.or_reg_reg(R::V0, R::V1);
@@ -450,8 +450,8 @@ pub(super) fn emit_weak<E: PortableAsm>(
     if let Some(w) = &l.worker {
         let marked = a.create_text_label();
         let others = [R::V0, R::V6, R::V7, R::V8, R::V9];
-        a.load_ptr_disp32(R::V2, R::V3, d(super::lane::OLD.active));
-        a.load_ptr_disp32(R::V1, R::V3, d(super::lane::YOUNG.active));
+        a.load_ptr(R::V2, R::V3, d(super::lane::OLD.active));
+        a.load_ptr(R::V1, R::V3, d(super::lane::YOUNG.active));
         a.or_reg_reg(R::V2, R::V1);
         a.test_reg_reg(R::V2, R::V2);
         a.jcc_label(C::Equal, success);

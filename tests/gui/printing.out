@@ -1,0 +1,12 @@
+(120, 90)
+page 1
+page 2
+page 3
+true
+true
+true
+true
+Err(index 3 is out of range for an array of size 3)
+true
+false
+Err(gui: this widget is not a canvas)

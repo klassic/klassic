@@ -1,0 +1,29 @@
+[]title []intro []bread []butter []last 
+[c]title []intro [*]bread [*2]butter []last 
+false
+Err(gui: a paragraph is aligned "left", "center" or "right", not "middle")
+Err(gui: a list is "bullet", "number" or "", not "dots")
+*8
+[c]title []intro [*]bread [*]milk [*]honey [*]butter []last 
+[c]the title []intro [*]bread [*]milk [*]honey [*]butter []last 
+[c]the title []intead [*]milk [*]honey [*]butter []last 
+true
+[c]the title []intro [*]bread [*]milk [*]honey [*]butter []last 
+true
+[c]the title []intead [*]milk [*]honey [*]butter []last 
+[*]bread [*]milk [*]honey [*]butter []last 
+[c]the title []intro [*]bread [*]milk [*]honey [*]butter []last 
+[c]the title [#1]intro [#1]bread [#1]milk [*]honey [*]butter []last 
+#1
+[c]the title []intro [*]bread [*]milk [*]honey [*]butter []last 
+[c]the title [#1]intro [#1]bread [#1]milk [*]honey [*]butter []last 
+[c]the title [#1]intro [#1]bread [#1]milk [*]honey [*]butter []last [*r] 
+[c]the title [#1]intro [#1]bread [#1]milk [*]honey [*]butter []last [*r]more [*r]and more 
+[]a []b []c 
+[c]a [#1]b [#1]c 
+[r]a []b []c 
+[] 
+see <>
+he--re<https://example.com/>
+abouts now<>
+https://example.com/

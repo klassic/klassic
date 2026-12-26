@@ -1,0 +1,49 @@
+Err(gui: the rows of this widget have no check boxes, see setCheckable)
+[1]
+task 1 false
+task 3 true
+task 0 true
+[0, 3]
+[0, 2]
+[0, 1]
+-1
+false
+[]
+Err(gui: there is no row 1)
+Err(gui: a color is written "#RRGGBB" or is the name of a tone, not "pink")
+[]
+part 2 true
+[2]
+Err(gui: there is no column 2)
+node 0 true
+[0, 1, 2]
+[0, 2]
+[]
+-1
+city Bern
+Bern
+1
+-1
+Oslo
+0
+Rome
+Err(gui: there is no line 5)
+#2563EB
+true
+#FFFFFF
+Err(gui: a color to pick is written "#RRGGBB", not "red")
+Err(gui: this widget is not a color picker)
+Some(#102030)
+None
+row 0 [0]
+row 2 [2]
+New York	200
+row 0 [0, 1, 2, 3]
+Ada	10
+New York	200
+Newton	3
+Tab bed	4 5
+2
+Err(gui: this widget is not a text field, a list box or a table)
+Top
+done

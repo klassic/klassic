@@ -18,12 +18,12 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.jcc_label(C::Equal, l.oom);
     a.mov_reg_reg(R::V3, R::V0);
     a.mov_data_addr(R::V1, runtime);
-    a.store_ptr_disp32(R::V1, 0, R::V3);
+    a.store_ptr(R::V1, 0, R::V3);
     // Heap mapping: offset 0 is never a page, so page i starts at (i+1) pages.
     super::on_demand::map_heap(a, l, pre_touch);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, l.oom);
-    a.store_ptr_disp32(R::V3, d(RT_HEAP_BASE), R::V0);
+    a.store_ptr(R::V3, d(RT_HEAP_BASE), R::V0);
     if pre_touch {
         emit_pre_touch(a, g);
     }
@@ -33,7 +33,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     store_rt_imm(a, RT_IDENTITY_HIGH, 1);
     // Physical descriptors cover the heap. Only Young slots get copy metadata.
     let page = |field: usize| d(field);
-    a.load_ptr_disp32(R::V1, R::V3, d(RT_HEAP_BASE));
+    a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     lea_rt(a, R::V8, g.layout.pages as usize);
     a.mov_imm64(R::V6, HEAP_PAGE_BYTES);
     a.mov_imm64(R::V7, 1);
@@ -41,33 +41,33 @@ pub(super) fn emit_startup<E: PortableAsm>(
     let fill = a.create_text_label();
     let next = a.create_text_label();
     a.bind_text_label(fill);
-    a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, heap_base)), R::V1);
-    a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, start)), R::V6);
-    a.store_ptr_disp32(
+    a.store_ptr(R::V8, page(offset_of!(AllocationPage, heap_base)), R::V1);
+    a.store_ptr(R::V8, page(offset_of!(AllocationPage, start)), R::V6);
+    a.store_ptr(
         R::V8,
         page(offset_of!(AllocationPage, allocated_top)),
         R::V6,
     );
     a.mov_reg_reg(R::V0, R::V6);
     a.add_reg_imm32(R::V0, imm(HEAP_PAGE_BYTES));
-    a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, limit)), R::V0);
+    a.store_ptr(R::V8, page(offset_of!(AllocationPage, limit)), R::V0);
     a.mov_reg_reg(R::V0, R::V9);
     a.add_reg_imm32(R::V0, 1);
-    a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, incarnation)), R::V0);
-    a.store_ptr_disp32(
+    a.store_ptr(R::V8, page(offset_of!(AllocationPage, incarnation)), R::V0);
+    a.store_ptr(
         R::V8,
         page(offset_of!(AllocationPage, identity_base)),
         R::V7,
     );
-    a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, run_head)), R::V9);
+    a.store_ptr(R::V8, page(offset_of!(AllocationPage, run_head)), R::V9);
     a.cmp_reg_imm32(R::V9, imm(g.pages));
     a.jcc_label(C::AboveOrEqual, next);
     a.mov_reg_reg(R::V0, R::V9);
     a.shl_reg_imm8(R::V0, 3);
     a.add_reg_reg(R::V0, R::V3);
-    a.store_ptr_disp32(R::V0, g.layout.young_slots as i32, R::V8);
+    a.store_ptr(R::V0, g.layout.young_slots as i32, R::V8);
     a.mov_imm64(R::V0, PAGE_READY);
-    a.store_ptr_disp32(R::V8, page(offset_of!(AllocationPage, state)), R::V0);
+    a.store_ptr(R::V8, page(offset_of!(AllocationPage, state)), R::V0);
     a.bind_text_label(next);
     a.add_reg_imm32(R::V8, d(size_of::<AllocationPage>()));
     a.add_reg_imm32(R::V6, imm(HEAP_PAGE_BYTES));
@@ -94,7 +94,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
         a.mov_imm64(R::V9, count);
         a.mov_imm64(R::V0, (domain << 1) | generation as u64);
         a.bind_text_label(next);
-        a.store_ptr_disp32(R::V8, 0, R::V0);
+        a.store_ptr(R::V8, 0, R::V0);
         a.add_reg_imm32(R::V8, 8);
         a.sub_reg_imm8(R::V9, 1);
         a.test_reg_reg(R::V9, R::V9);
@@ -150,17 +150,17 @@ pub(super) fn emit_startup<E: PortableAsm>(
         R::V1,
         g.layout.roots as usize + offset_of!(RootStorage, segment),
     );
-    a.store_ptr_disp32(R::V3, d(RT_SEGMENT), R::V1);
+    a.store_ptr(R::V3, d(RT_SEGMENT), R::V1);
     a.mov_imm64(R::V0, SEGMENT_SCOPE);
-    a.store_ptr_disp32(R::V1, d(offset_of!(RootSegment, scope)), R::V0);
+    a.store_ptr(R::V1, d(offset_of!(RootSegment, scope)), R::V0);
     a.mov_imm64(R::V0, ROOT_SEGMENT_ACTIVE);
-    a.store_ptr_disp32(R::V1, d(offset_of!(RootSegment, state)), R::V0);
-    a.store_ptr_disp32(
+    a.store_ptr(R::V1, d(offset_of!(RootSegment, state)), R::V0);
+    a.store_ptr(
         R::V3,
         d(RT_ALLOC_ROOT + offset_of!(RootRequest, segment)),
         R::V1,
     );
-    a.store_ptr_disp32(
+    a.store_ptr(
         R::V3,
         d(RT_FRAME_ROOT + offset_of!(RootRequest, segment)),
         R::V1,
@@ -183,12 +183,12 @@ pub(super) fn emit_startup<E: PortableAsm>(
     );
     // Cell 0 is the allocation scratch root; frame roots use cells 1...
     root_step(a, l, RT_ALLOC_ROOT, ROOT_RESERVE);
-    a.load_ptr_disp32(R::V0, R::V3, d(RT_SEGMENT));
-    a.load_ptr_disp32(R::V1, R::V0, d(offset_of!(RootSegment, cells)));
-    a.store_ptr_disp32(R::V3, d(RT_CELLS), R::V1);
-    a.store_ptr_disp32(R::V3, d(RT_CELL_TOP), R::V1);
+    a.load_ptr(R::V0, R::V3, d(RT_SEGMENT));
+    a.load_ptr(R::V1, R::V0, d(offset_of!(RootSegment, cells)));
+    a.store_ptr(R::V3, d(RT_CELLS), R::V1);
+    a.store_ptr(R::V3, d(RT_CELL_TOP), R::V1);
     a.add_reg_imm32(R::V1, d(size_of::<RootCell>()));
-    a.store_ptr_disp32(R::V3, d(RT_CELL_LIMIT), R::V1);
+    a.store_ptr(R::V3, d(RT_CELL_LIMIT), R::V1);
     threads::init_main(a);
     if l.poison {
         store_rt_imm(a, super::masks::POISON, 1);
@@ -214,7 +214,7 @@ fn emit_pre_touch<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.add_reg_imm32(R::V0, imm(HEAP_PAGE_BYTES));
     a.mov_imm64(R::V2, 0);
     a.bind_text_label(touch);
-    a.store_ptr_disp32(R::V0, 0, R::V2);
+    a.store_ptr(R::V0, 0, R::V2);
     a.add_reg_imm32(R::V0, STRIDE);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, touch);
