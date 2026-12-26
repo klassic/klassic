@@ -171,6 +171,7 @@ The generator's parts:
   `std.process`, catching requests to end and the like,
   written as short Klassic programs over primitives that wrap one or two system
   calls. `windows_system.rs` holds the Windows side of those primitives.
+  `windows_console.rs` hands text to a Windows console as UTF-16.
 - `generator_gc.rs`: the generator's side of the generational collector.
 
 Details worth knowing:

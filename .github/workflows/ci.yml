@@ -1,9 +1,16 @@
 name: CI
 
+# No test reads the Book; docs.yml checks and builds it.
 on:
   pull_request:
+    paths-ignore:
+      - 'docs/book/**'
+      - 'tools/book.py'
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/book/**'
+      - 'tools/book.py'
   workflow_dispatch:
     inputs:
       gc_performance:
@@ -220,6 +227,9 @@ jobs:
         working-directory: editors/vscode
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: npm ci
       - run: npm test
       - run: npm run package

@@ -13,7 +13,7 @@ default-theme = "light"
 preferred-dark-theme = "ayu"
 no-section-label = true
 additional-css = ["theme/custom.css"]
-additional-js = ["theme/search.js", "theme/klassic.js"]
+additional-js = ["theme/search.js", "theme/klassic.js", "theme/demo.js"]
 fold = { enable = true, level = 1 }
 
 [output.html.search]
