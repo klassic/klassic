@@ -929,10 +929,15 @@ def onResize(widget: Widget, handler: (Int, Int) => Unit): Unit = {
   val id = guiCheck(widget)
   val window = guiKind(id) == guiWindowKind
   guiInts[id][pSpan] = 2
-  guiOn(id, aSize, () => handler(
-    if(window) backendInner(id, true) else guiInts[id][pW],
-    if(window) backendInner(id, false) else guiInts[id][pH]
-  ))
+  guiOn(id, aSize, () => {
+    if(guiIsChart(id)) {
+      guiChartStale(id)
+    }
+    handler(
+      if(window) backendInner(id, true) else guiInts[id][pW],
+      if(window) backendInner(id, false) else guiInts[id][pH]
+    )
+  })
 }
 
 // What was dropped and whose handlers have not run.

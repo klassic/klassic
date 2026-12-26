@@ -3,9 +3,10 @@
 // The edge that stays white around a page, 0.6 inches in the unit of drawing.
 private val guiPaperEdge = 58
 
-// The size of a canvas as it is on the screen, or of a page that is printed.
+// The size of a canvas or a chart as it is on the screen, or of a page that is
+// printed.
 def canvasSize(canvas: Widget): (Int, Int) = {
-  val id = guiCanvasOf(canvas)
+  val id = guiCheckKind(canvas, guiCanvasKind, "a canvas")
   (guiInts[id][pW], guiInts[id][pH])
 }
 

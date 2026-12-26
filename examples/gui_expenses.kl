@@ -11,7 +11,6 @@ import std.list.{range}
 record Expense { date: String; what: String; kind: String; amount: Int }
 
 val kinds = ["Travel", "Meals", "Office", "Software", "Other"]
-val kindColors = ["#2563eb", "#d97706", "#18794e", "#9333ea", "#64748b"]
 val csvFiles = ["CSV files: csv"]
 
 val expenses: Array<#Expense> = Array#fromList([
@@ -47,7 +46,7 @@ menuItem(edit, "Add...", () => add(), "Ctrl+N").icon("add")
 val changeItem = menuItem(edit, "Change...", () => change(), "Ctrl+E").icon("edit")
 val deleteItem = menuItem(edit, "Delete", () => remove(), "Ctrl+Backspace").icon("delete")
 val view = menu(win, "View")
-menuCheck(view, "Dark", isDark(), (on) => { setTheme(if(on) "dark" else "light"); draw() }, "Ctrl+D")
+menuCheck(view, "Dark", isDark(), (on) => setTheme(if(on) "dark" else "light"), "Ctrl+D")
 
 val bar = toolbar(win)
 button(bar, "Add", () => add()).icon("add").tooltip("Add an expense")
@@ -77,9 +76,14 @@ val totalShown = heading(totalCard, "")
 val largestCard = card(figures).grow()
 label(largestCard, "Largest").color("muted")
 val largestShown = heading(largestCard, "")
-val charts = card(chartPage).grow()
-val chart = canvas(charts, 460, 260).grow()
-onResize(chart, (width, height) => draw())
+val charts = row(chartPage).grow()
+val shares = pieChart(card(charts).grow(), []).grow()
+setChartTitle(shares, "By kind")
+setChartFormat(shares, (amount) => yen(int(amount)))
+onChartPress(shares, (at) => { setText(search, kinds[at]); refresh(); select(book, 0) })
+val history = columnChart(card(charts).grow(), [], [], stacked = true).grow()
+setChartTitle(history, "By month")
+setChartFormat(history, (amount) => yen(int(amount)))
 
 // ---- what it shows
 
@@ -126,6 +130,12 @@ def sumOfKind(kind: String): Int = {
   sum
 }
 
+def sumIn(kind: String, month: String): Int = {
+  mutable sum = 0
+  foreach(e in expenses) { if(e.kind == kind && startsWith(e.date, month)) { sum += e.amount } }
+  sum
+}
+
 def draw(): Unit = {
   val sums = kinds.map((kind) => sumOfKind(kind))
   val total = sums.foldLeft(0, (a, b) => a + b)
@@ -138,18 +148,9 @@ def draw(): Unit = {
   val most = largest
   setText(largestShown, if(most == null) "none" else yen(most.amount) + "  " + most.what)
 
-  clear(chart, "card")
-  mutable from = 0.0
-  foreach(at in range(0, kinds.size())) {
-    val y = 40 + at * 30
-    val share = if(total == 0) 0.0 else double(sums[at]) / double(total)
-    fillSlice(chart, 130, 130, 100, from, from + share * 360.0, kindColors[at], 60)
-    from += share * 360.0
-    fillOval(chart, 280, y + 3, 12, 12, kindColors[at])
-    drawText(chart, 302, y, kinds[at], 10, "text")
-    val percent = "#{int(share * 100.0 + 0.5)} %"
-    drawText(chart, 440 - textWidth(percent, 10), y, percent, 10, "muted")
-  }
+  setSlices(shares, kinds.map((kind) => (kind, double(sumOfKind(kind)))))
+  val months = expenses.toList().map((e) => substring(e.date, 0, 7)).distinct().sort()
+  setSeries(history, months, kinds.map((kind) => (kind, months.map((month) => double(sumIn(kind, month))))))
 }
 
 // ---- what the user does
@@ -253,6 +254,7 @@ def print(): Unit = {
       fillRect(paper, 0, y - 4, wide, 2, "text")
       val total = shown.toList().foldLeft(0, (sum, place) => sum + expenses[place].amount)
       drawTextTo(paper, wide, y + 2, yen(total), "text")
+      if(y + 260 < tall) { drawChart(paper, shares, 0, y + 50, 400, 200) }
     }
     more
   })

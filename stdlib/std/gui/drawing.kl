@@ -47,7 +47,13 @@ def canvas(parent: Widget, width: Int, height: Int): Widget = {
   guiMake(id)
 }
 
-private def guiCanvasOf(canvas: Widget): Int = guiCheckKind(canvas, guiCanvasKind, "a canvas")
+private def guiCanvasOf(canvas: Widget): Int = {
+  val id = guiCheckKind(canvas, guiCanvasKind, "a canvas")
+  if(guiIsChart(id)) {
+    __fail("gui: a chart draws itself and has the mouse for itself")
+  }
+  id
+}
 
 private def guiDraw(widget: Widget, shape: guiShape): Unit = {
   val id = guiCanvasOf(widget)
@@ -70,6 +76,9 @@ private def guiRedrawCanvases(): Unit = {
 private def guiPaint(): Unit = while(guiUnpainted.size() > 0) {
   val id = guiUnpainted.pop()
   if(guiAlive(id)) {
+    if(guiIsChart(id)) {
+      guiDrawChart(id)
+    }
     backendRedraw(id)
   }
 }
@@ -489,9 +498,9 @@ def onKey(canvas: Widget, handler: (#KeyEvent) => Unit): Unit = {
 // Call `handler` with the place of each press of the mouse on a canvas.
 def onPress(canvas: Widget, handler: (Int, Int) => Unit): Unit = onMouse(canvas, (event) => if(event.action == "press") handler(event.x, event.y))
 
-// What the user would do: press the mouse on a canvas.
+// What the user would do: press the mouse on a canvas or a chart.
 def pressAt(canvas: Widget, x: Int, y: Int): Unit = {
-  val id = guiCanvasOf(canvas)
+  val id = guiCheckKind(canvas, guiCanvasKind, "a canvas")
   if(guiHasMouse(id)) {
     guiMouse(id, "press", x, y, "left", 1, 0, 0)
     guiMouse(id, "release", x, y, "left", 1, 0, 0)

@@ -129,6 +129,7 @@ inch; they grow with the density of the screen.
 | `progressBar(parent, value)` | how far something is, 0 to 100 |
 | `separator(parent)` | a line |
 | `icon(parent, name, size)`, `image(parent, path, width, height)` | a picture |
+| `columnChart(parent, labels, series, stacked)`, `barChart`, `lineChart`, `pieChart` | [charts](#charts) |
 | `canvas(parent, width, height)` | a surface to draw on |
 
 Reading and changing them:
@@ -413,6 +414,32 @@ begins anew. `textWidth(words, size, bold)` helps to place text.
 `ctrl` and `alt`. `onKey` gives a `KeyEvent` with `key`, the `text` it types,
 and the same three. `onResize(canvas, (width, height) => ...)` is the time to
 draw for a new size.
+
+## Charts
+
+```klassic,norun
+val months = ["Jan", "Feb", "Mar"]
+val sales = columnChart(win, months, [("Tea", [12.0, 19.0, 15.0]), ("Coffee", [22.0, 29.0, 13.0])])
+setChartTitle(sales, "Cups sold")
+val visitors = lineChart(win, months, [("Visitors", [1200.0, 1900.0, 3100.0])])
+val costs = pieChart(win, [("Rent", 820.0), ("Food", 410.0), ("Travel", 150.0)]).grow()
+setChartFormat(costs, (value) => "$#{int(value)}")
+onChartPress(costs, (place) => println("slice #{place}"))
+```
+
+- `columnChart` compares numbers side by side, or on top of each other with
+  `stacked = true`; `barChart` lays the bars down, for labels that are long;
+  `lineChart` shows what changes with time; `pieChart` shows the parts of a whole.
+- They follow the size of their place and the theme, and show the numbers of what
+  is under the mouse. Screen readers read the numbers out.
+- `setSeries(chart, labels, series)` and `setSlices(chart, parts)` show other
+  numbers.
+- `setChartTitle`, `setChartFormat`, and `setChartColors(chart, ["#2563eb"])`
+  change how they look. Without colors of your own, series get eight colors that
+  people who are color-blind can tell apart as well. A chart takes eight series at
+  most, and a pie chart puts what is beyond into one slice.
+- `drawChart(canvas, chart, x, y, width, height)` draws a chart on a canvas, or on
+  a page that is [printed](#printing).
 
 ## Printing
 

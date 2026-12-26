@@ -53,6 +53,8 @@
 - `rememberWindow` lets a window appear where the user left it, `setBusy` shows
   work of unknown length, `openLink` and `openDocument` open what other programs
   show.
+- Charts: `columnChart`, `barChart`, `lineChart` and `pieChart` draw themselves in
+  the colors of the theme and show the numbers under the mouse.
 - `printPages` prints: pages are drawn like canvases.
 - Dark and light themes, an accent color, tones that follow the theme.
 - Canvases: the mouse with dragging and the wheel, keys, round corners, polygons,
