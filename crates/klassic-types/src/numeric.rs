@@ -372,9 +372,20 @@ impl TypeChecker {
         actual: Type,
         expected: &Type,
     ) -> Result<Type, Diagnostic> {
+        self.reject_null_elements(expr, &self.resolve(expected))?;
+        self.fit_undeclared(expr, actual, expected)
+    }
+
+    /// The same where nothing says that `expected` is the type: null can still
+    /// make it that of a value that may be null.
+    fn fit_undeclared(
+        &mut self,
+        expr: &Expr,
+        actual: Type,
+        expected: &Type,
+    ) -> Result<Type, Diagnostic> {
         let expected = self.resolve(expected);
         let actual = self.resolve(&actual);
-        self.reject_null_elements(expr, &expected)?;
         // What an operator answers is never null, whatever its type will be.
         if let (Type::Var(_), Type::Nullable(present), Expr::Binary { .. } | Expr::Unary { .. }) =
             (&actual, &expected, expr)
@@ -401,7 +412,7 @@ impl TypeChecker {
         other: &Type,
     ) -> Result<Type, Diagnostic> {
         if self.mentions_sized_type(other) {
-            self.fit(expr, actual, other)
+            self.fit_undeclared(expr, actual, other)
         } else {
             Ok(actual)
         }
@@ -431,7 +442,7 @@ impl TypeChecker {
         };
         siblings
             .into_iter()
-            .map(|(expr, ty)| Ok((expr, self.fit(expr, ty, &target)?)))
+            .map(|(expr, ty)| Ok((expr, self.fit_undeclared(expr, ty, &target)?)))
             .collect()
     }
 
