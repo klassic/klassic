@@ -265,3 +265,6 @@ More for `std.gui`:
   `mutable` that was declared with a text in quotes went by that text, whatever had
   been assigned since: after `mutable s = "1.5"` and `s = "2.5"`,
   `String#parseDouble(s)` was 1.5. This is so in v0.11.0, v0.11.1 and v0.12.0.
+- A text or a `Double` that stands in the program as it is could be read in place
+  of a variable of the same name further in: `val x = 1.5` and then
+  `foreach(x in [2.5]) println(x)` printed 1.5. This is so in the same versions.

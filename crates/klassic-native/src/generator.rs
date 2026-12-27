@@ -13425,12 +13425,7 @@ impl<M: Machine> Emitter<M> {
     fn static_double_of(&self, expr: &Expr) -> Option<f64> {
         match expr {
             Expr::Double { value, .. } => Some(*value),
-            Expr::Identifier { name, .. } => self
-                .literal_doubles
-                .iter()
-                .rev()
-                .find_map(|scope| scope.get(name))
-                .copied(),
+            Expr::Identifier { name, .. } => self.innermost(&self.literal_doubles, name).copied(),
             Expr::Unary { op, expr, .. } => match op {
                 UnaryOp::Minus => Some(-self.static_double_of(expr)?),
                 UnaryOp::Plus => self.static_double_of(expr),
@@ -13977,12 +13972,7 @@ impl<M: Machine> Emitter<M> {
     fn literal_string(&self, expr: &Expr) -> Option<String> {
         match expr {
             Expr::String { value, .. } => Some(value.clone()),
-            Expr::Identifier { name, .. } => self
-                .literal_strings
-                .iter()
-                .rev()
-                .find_map(|scope| scope.get(name))
-                .cloned(),
+            Expr::Identifier { name, .. } => self.innermost(&self.literal_strings, name).cloned(),
             _ => None,
         }
     }
