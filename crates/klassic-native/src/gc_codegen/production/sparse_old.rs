@@ -12,13 +12,14 @@
 //! coalesced extents retained across moves. Both lists change
 //! in the closing rendezvous, under the reclamation job's collector lock,
 //! or under the exclusion `old_reuse::take_extent` already holds.
+use super::header::ObjectHeader;
 use super::{
     HeapGeometry, Labels, MAX_PAYLOAD, RT_FULL, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_MARK_VALID,
     RT_OLD_BASE, RT_OLD_TOP, Runtime,
     copy::{self, HEADER},
     d, lea_rt, reclaim, reloc_set, starts, store_rt_imm,
 };
-use crate::gc_abi::{HEAP_PAGE_BYTES, OBJECT_PUBLISHED, ObjectHeader};
+use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
@@ -249,13 +250,9 @@ pub(super) fn retire<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
         a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V2, R::V8);
         a.mov_imm64(R::V0, MAX_PAYLOAD);
-        super::header::store_size(a, R::V2, super::header::AT_HEADER, R::V0);
+        super::header::store_filler(a, R::V2, R::V0);
         a.mov_imm64(R::V0, u64::from(super::old_reuse::RAW_BYTES as u8));
         a.store_ptr(R::V2, DESC, R::V0);
-        a.mov_imm64(R::V0, 0);
-        a.store_ptr(R::V2, offset_of!(ObjectHeader, mark_record) as i32, R::V0);
-        a.mov_imm64(R::V0, OBJECT_PUBLISHED);
-        a.store_ptr(R::V2, super::identity::STATE, R::V0);
         reloc_set::leave(a, g);
         a.load_ptr(R::V0, R::V3, d(LEN));
         a.mov_reg_reg(R::V7, R::V0);
@@ -367,7 +364,7 @@ pub(super) fn publish_free_extents<E: PortableAsm>(a: &mut E) {
     a.add_reg_imm32(R::V1, HEADER);
     super::header::load_size(a, R::V2, R::V7, super::header::AT_HEADER);
     a.add_reg_reg(R::V1, R::V2);
-    super::header::store_size(a, R::V7, super::header::AT_HEADER, R::V1);
+    super::header::store_filler(a, R::V7, R::V1);
     // The absorbed header is now part of the cleared payload.
     a.mov_imm64(R::V1, 0);
     for offset in (0..size_of::<ObjectHeader>()).step_by(8) {
@@ -416,7 +413,7 @@ pub(super) fn take<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, found: E
     a.jcc_label(C::Below, next);
     a.add_reg_reg(R::V6, R::V0);
     a.sub_reg_imm8(R::V0, HEADER as i8);
-    super::header::store_size(a, R::V7, super::header::AT_HEADER, R::V0);
+    super::header::store_filler(a, R::V7, R::V0);
     a.jmp_label(reused);
     a.bind_text_label(next);
     a.add_reg_imm32(R::V8, 8);

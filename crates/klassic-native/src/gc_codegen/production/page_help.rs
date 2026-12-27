@@ -39,12 +39,13 @@
 //! on the shared frontier and on neighbouring metadata words. A sparse Old move and an
 //! Old-only phase are not helped: they select sources by page and repair
 //! inbound edges (`old_inbound.rs`), which only the primary does.
+use super::header::ObjectHeader;
 use super::{
     Labels, RT_CB_PAGE, RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN,
     RT_OLD_TOP, RT_PHASE_OPEN, RT_RO_HI, RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_FROM_EPOCH,
     RT_YOUNG_SCAN_EPOCH, Runtime, d, lea_rt, store_rt_imm,
 };
-use crate::gc_abi::{OBJECT_INITIALIZING, ObjectHeader};
+use crate::gc_abi::OBJECT_INITIALIZING;
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
@@ -390,7 +391,7 @@ fn claim_old<E: PortableAsm>(a: &mut E, s: &Slot, none: E::TextLabel) {
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, end);
     a.mov_reg_reg(R::V6, R::V2);
-    a.add_reg_imm32(R::V6, d(offset_of!(ObjectHeader, state)));
+    a.add_reg_imm32(R::V6, d(offset_of!(ObjectHeader, about)));
     a.atomic_load_acquire(R::V1, R::V6);
     a.and_reg_imm32(R::V1, OBJECT_INITIALIZING as i32);
     a.jcc_label(C::NotEqual, end);

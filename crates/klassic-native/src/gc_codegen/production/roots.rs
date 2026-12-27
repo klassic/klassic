@@ -6,6 +6,7 @@
 //! slow paths (`root_load` while a relocation phase is open, `root_store`
 //! while a mark cycle is taking its root snapshot) and the scope entry and
 //! exit. The collector recognises a reference by the heap range.
+use super::header::ObjectHeader;
 use super::{
     HANDLE_CELL, HeapGeometry, Labels, ROOT_CELLS, ROOT_RESERVE, RT_CELL_LIMIT, RT_CELL_TOP,
     RT_CELLS, RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED,
@@ -14,7 +15,7 @@ use super::{
     load_runtime, root_step,
     threads::{TH_CELLS, TH_LIMIT, TH_ROOT_WMARK, TH_SELF, TH_TOP},
 };
-use crate::gc_abi::{AllocationPage, OBJECT_PUBLISHED, ObjectHeader, RootCell};
+use crate::gc_abi::{AllocationPage, OBJECT_PUBLISHED, RootCell};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
@@ -471,8 +472,8 @@ pub(super) fn emit_verify<E: PortableAsm>(
     }
     a.jmp_label(invalid_header);
     a.bind_text_label(descriptor_ok);
-    a.load_ptr(R::V2, R::V1, d(offset_of!(ObjectHeader, state)));
-    a.and_reg_imm32(R::V2, super::identity::STATE_MASK);
+    a.load_ptr(R::V2, R::V1, d(offset_of!(ObjectHeader, about)));
+    a.and_reg_imm32(R::V2, super::header::STATE_MASK);
     a.cmp_reg_imm8(R::V2, OBJECT_PUBLISHED as i8);
     a.jcc_label(C::NotEqual, invalid_header);
     a.add_reg_imm32(R::V11, 1);
@@ -522,11 +523,9 @@ fn verify_object<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr(R::V0, R::V3, d(offset_of!(super::Runtime, verify_fields)));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, scan);
-    // A lost relocation attempt leaves a published filler with identity zero.
-    a.load_ptr(R::V0, R::V1, d(offset_of!(ObjectHeader, state)));
-    a.shr_reg_imm8(R::V0, super::identity::STATE_SHIFT);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, done);
+    // A lost relocation attempt leaves a published filler.
+    a.load_ptr(R::V0, R::V1, d(offset_of!(ObjectHeader, about)));
+    super::header::unless_object(a, R::V0, done);
     a.mov_reg_reg(R::V0, R::V6);
     a.add_reg_imm32(R::V0, HEADER);
     super::starts::require(a, g, R::V0, R::V0, R::V2, l.fail);

@@ -27,8 +27,8 @@
 //! would take an entry of the bounded holes list (`old_holes.rs`). Only the owner writes `end`; a refill writes `top` before
 //! `end` (release) and `close` reads `end` (acquire) before `top`, so a
 //! closer never pairs the old chunk's end with the new chunk's top.
+use super::header::ObjectHeader;
 use super::{HeapGeometry, Labels, RT_HEAP_BASE, RT_OLD_BASE, RT_OLD_TOP, Runtime, d};
-use crate::gc_abi::{OBJECT_PUBLISHED, ObjectHeader};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
@@ -209,10 +209,9 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lab: Lab, disca
     a.sub_reg_imm32(R::V0, HEADER);
     a.load_ptr(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
-    super::header::store_size(a, R::V8, super::header::AT_HEADER, R::V0);
-    a.mov_imm64(R::V0, OBJECT_PUBLISHED);
+    super::header::filler_word(a, R::V0);
     a.mov_reg_reg(R::V9, R::V8);
-    a.add_reg_imm32(R::V9, super::identity::STATE);
+    a.add_reg_imm32(R::V9, super::header::ABOUT);
     a.atomic_store_release(R::V9, R::V0);
     if discard {
         // The filler's header stays readable, as a losing copy's does.

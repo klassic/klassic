@@ -296,7 +296,7 @@ fn gc_windows_worker_launch_layout() {
 #[test]
 fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
     use crate::gc_codegen::production::test_support::{
-        emit_collection, emit_full_collection, emit_is_old, emit_object_identity, emit_settle,
+        emit_collection, emit_full_collection, emit_is_old, emit_object_size, emit_settle,
         emit_weak_chunk_boundary, harness_labels,
     };
     use crate::{GcTestProgram, NativeTarget, NativeTargetContext};
@@ -361,7 +361,7 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         g.asm.mov_reg_reg(Reg::R14, Reg::Rax);
         g.asm.mov_imm64(Reg::Rcx, payload);
         g.asm.store_ptr(Reg::Rax, 0, Reg::Rcx);
-        emit_object_identity(g);
+        emit_object_size(g);
         g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         g.asm.jcc_label(Condition::Equal, failed);
         g.asm.push_reg(Reg::Rax);
@@ -385,7 +385,7 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         g.asm.cmp_reg_reg(Reg::Rax, Reg::R14);
         g.asm.jcc_label(Condition::Equal, failed);
         g.asm.push_reg(Reg::Rax);
-        emit_object_identity(g);
+        emit_object_size(g);
         g.asm.load_ptr(Reg::Rcx, Reg::Rsp, 16);
         g.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
         g.asm.jcc_label(Condition::NotEqual, failed);
@@ -414,7 +414,7 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         g.asm.call_label(l.root_load);
         g.asm.cmp_reg_reg(Reg::Rax, Reg::R14);
         g.asm.jcc_label(Condition::Equal, failed);
-        emit_object_identity(g);
+        emit_object_size(g);
         g.asm.load_ptr(Reg::Rcx, Reg::Rsp, 8);
         g.asm.cmp_reg_reg(Reg::Rax, Reg::Rcx);
         g.asm.jcc_label(Condition::NotEqual, failed);

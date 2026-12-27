@@ -1120,7 +1120,7 @@ fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     let source = include_str!("gc_generational/sparse_old_move.kl.in")
         .replace("@HOLDER@", &sparse_old_holder())
         .replace("@SEED@", &"s".repeat(8192))
-        .replace("@FILLER@", &"f".repeat(122740));
+        .replace("@FILLER@", &"f".repeat(122788));
     let input = write_source("sparse_old_move", &source);
     let executable = temp_path("sparse_old_move", if cfg!(windows) { "exe" } else { "bin" });
     let built = build(
@@ -1138,7 +1138,7 @@ fn native_moves_sparse_old_objects_while_two_mutators_churn() {
     let _ = fs::remove_file(executable);
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{stderr}");
-    assert_eq!(run.stdout, b"196608000\n122740\n442368004\nkeep\n16384\n");
+    assert_eq!(run.stdout, b"196608000\n122788\n442368004\nkeep\n16384\n");
     let gc = json_gc_summary(&stderr);
     assert_eq!(gc["full_collections"], 0, "{gc:?}");
     assert!(gc["old_sparse_cycles"] > 0, "{gc:?}");
@@ -1186,9 +1186,9 @@ fn native_moves_several_sparse_old_pages_while_two_mutators_churn() {
         .replace("@SEED@", &"s".repeat(8192))
         .replace("@SEED_MORE@", &"t".repeat(8192))
         .replace("@SEED_LAST@", &"u".repeat(8192))
-        .replace("@FILLER@", &"f".repeat(122740))
-        .replace("@FILLER_MORE@", &"g".repeat(122740))
-        .replace("@FILLER_LAST@", &"h".repeat(122740));
+        .replace("@FILLER@", &"f".repeat(122788))
+        .replace("@FILLER_MORE@", &"g".repeat(122788))
+        .replace("@FILLER_LAST@", &"h".repeat(122788));
     let expected = evaluate("sparse_old_pages_eval", &source);
     let input = write_source("sparse_old_pages", &source);
     let executable = temp_path(
@@ -1213,7 +1213,7 @@ fn native_moves_several_sparse_old_pages_while_two_mutators_churn() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{stderr}");
     assert_eq!(
         expected,
-        "196608000\n196608000\n196608000\n368220\n442368012\nkeepmorelast\n32768\n"
+        "196608000\n196608000\n196608000\n368364\n442368012\nkeepmorelast\n32768\n"
     );
     let gc = json_gc_summary(&stderr);
     assert_eq!(gc["full_collections"], 0, "{gc:?}");
@@ -1315,7 +1315,7 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
         "{}\n{source}",
         include_str!("gc_generational/sparse_old_acceptance.kl.in")
             .replace("@SEED@", &"s".repeat(8192))
-            .replace("@FILLER@", &"f".repeat(122644))
+            .replace("@FILLER@", &"f".repeat(122724))
     );
     let input = write_source("native_mutators", &source);
     let output = temp_path("native_mutators", if cfg!(windows) { "exe" } else { "bin" });
@@ -1345,7 +1345,7 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
     for (mutators, run) in [1, 2, 8].into_iter().zip(runs) {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{mutators} mutators: {stderr}");
-        let expected = b"196608000\n122644\n442368004\nkeep\n1048576000\n167772160\n3342337\n";
+        let expected = b"196608000\n122724\n442368004\nkeep\n1048576000\n167772160\n3342337\n";
         assert_eq!(run.stdout, expected);
         let stats = json_gc_summary(stderr.lines().next().expect("summary record"));
         assert_cycle_events(&stderr);
@@ -2191,21 +2191,21 @@ mod linux {
 
     #[test]
     fn generational_collects_garbage_across_semispace_flips() {
-        // Every iteration drops ~1.3 KB of heap strings, ~80 MB in total:
+        // Every iteration drops ~1 KB of heap strings, ~100 MB in total:
         // more than the 64 MiB heap, so this only finishes by evacuating
         // the live strings and recycling the dead pages.
         let source = "def describe(s: String, n: Int): String = if (n <= 0) s else describe(s + \"x\", n - 1)\n\
                       mutable i = 0\n\
                       mutable total = 0\n\
-                      while(i < 60000) {\n\
-                        total += length(describe(\"abcdefghij\", i / 60000 + 20))\n\
+                      while(i < 100000) {\n\
+                        total += length(describe(\"abcdefghij\", i / 100000 + 20))\n\
                         i += 1\n\
                       }\n\
                       println(total)\n";
         let run = build_and_run("collect", &["--gc=generational", "--gc-log"], source);
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "stderr:\n{stderr}");
-        assert_eq!(String::from_utf8_lossy(&run.stdout), "1800000\n");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "3000000\n");
         let stats = gc_stats(&stderr);
         assert!(stats["collections"] >= 2, "stats: {stats:?}");
         assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");

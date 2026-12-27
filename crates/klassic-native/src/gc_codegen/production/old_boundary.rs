@@ -32,6 +32,7 @@
 //! that owns the phase state when no worker is alive). Every state word is
 //! written there. Field reads race only with null-replacing stores; any
 //! other overwrite takes the same lock for its SATB record.
+use super::header::ObjectHeader;
 use super::{
     HeapGeometry, Labels, RT_BUDGET, RT_HEAP_BASE, RT_MARK_ACTIVE, RT_NEXT_PAGE, RT_SPACE_BASE,
     RT_SPACE_END, Runtime,
@@ -42,7 +43,7 @@ use super::{
     store_rt_imm,
     worker::WorkerLabels,
 };
-use crate::gc_abi::{AllocationPage, ObjectHeader};
+use crate::gc_abi::AllocationPage;
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 

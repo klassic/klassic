@@ -12,25 +12,22 @@
 //! Old promotions reserve from a common frontier and publish their state
 //! after the forwarding claim resolves.
 use super::HeapGeometry;
-use super::identity;
+use super::header::{self, ObjectHeader};
 use super::threads::{self, Word};
 use super::{
     Labels, RT_BOUNDS, RT_FULL, RT_HEAP_BASE, RT_MUTATOR_COPIES, RT_MUTATOR_LOST, RT_OLD_BASE,
-    RT_OLD_TOP, RT_PROMOTED, RT_SURVIVOR, RT_UNMARKED, RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE,
+    RT_OLD_TOP, RT_PROMOTED, RT_UNMARKED, RT_W_DESC, RT_W_LIMIT, RT_W_NEW, RT_W_PAGE,
     RT_W_PROMOTED, RT_W_SRC, RT_W_TOP, RT_W_UNMARKED, RT_WORKER_COPIES, RT_WORKER_LOST, d, ref_tag,
 };
-use crate::gc_abi::{
-    AllocationPage, MarkRecord, OBJECT_INITIALIZING, OBJECT_PUBLISHED, ObjectHeader,
-};
+use crate::gc_abi::AllocationPage;
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
 /// Color bits of a forwarding descriptor word; never a descriptor id.
 pub(super) const FWD16: i32 = 0xf0f0;
 pub(super) const HEADER: i32 = size_of::<ObjectHeader>() as i32;
+const ABOUT: i32 = header::AT_PAYLOAD + header::ABOUT;
 pub(super) const DESCRIPTOR: i32 = offset_of!(ObjectHeader, descriptor_id) as i32 - HEADER;
-pub(super) const MARK_RECORD: i32 = offset_of!(ObjectHeader, mark_record) as i32 - HEADER;
-pub(super) const AGE: i32 = offset_of!(MarkRecord, age) as i32;
 const HEAP_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES;
 
 /// Jump to `not` unless the descriptor word in `reg` is a forwarding word.
@@ -313,8 +310,7 @@ fn emit_forward<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, c: &Copier<
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::NotEqual, promote);
     a.bind_text_label(age);
-    a.load_ptr(R::V2, R::V0, MARK_RECORD);
-    a.load_ptr(R::V2, R::V2, AGE);
+    super::header::load_age(a, R::V2, R::V0, super::header::AT_PAYLOAD);
     a.load_ptr(R::V1, R::V3, d(super::RT_PROMOTION_AGE));
     a.cmp_reg_reg(R::V2, R::V1);
     a.jcc_label(C::AboveOrEqual, promote);
@@ -458,11 +454,10 @@ fn mutator_young_copy<E: PortableAsm>(
     copy_payload(a, c);
     a.pop_reg(R::V1);
     a.pop_reg(R::V1);
-    young_copy_age(a, c);
-    a.store_ptr(R::V1, MARK_RECORD, R::V2);
     c.src.load(a, R::V2);
-    a.load_ptr(R::V2, R::V2, identity::PAYLOAD_STATE);
-    a.store_ptr(R::V1, identity::PAYLOAD_STATE, R::V2);
+    a.load_ptr(R::V2, R::V2, ABOUT);
+    header::survived(a, R::V2, R::V0);
+    a.store_ptr(R::V1, ABOUT, R::V2);
     super::threads::LAST_REF.load(a, R::V0);
     c.new.store(a, R::V0);
 }
@@ -544,12 +539,10 @@ fn worker_young_copy<E: PortableAsm>(
     c.new.store(a, R::V6);
     a.load_ptr(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
-    super::header::store_size(a, R::V8, super::header::AT_HEADER, R::V1);
-    young_copy_age(a, c);
-    a.store_ptr(R::V8, d(offset_of!(ObjectHeader, mark_record)), R::V2);
     c.src.load(a, R::V2);
-    a.load_ptr(R::V2, R::V2, identity::PAYLOAD_STATE);
-    a.store_ptr(R::V8, identity::STATE, R::V2);
+    a.load_ptr(R::V2, R::V2, ABOUT);
+    header::survived(a, R::V2, R::V6);
+    a.store_ptr(R::V8, header::ABOUT, R::V2);
     a.mov_reg_reg(R::V7, R::V8);
     a.add_reg_imm32(R::V7, HEADER);
     c.src.load(a, R::V6);
@@ -646,15 +639,12 @@ fn promote_copy<E: PortableAsm>(
     // V8 = header address, V6 = header offset.
     a.load_ptr(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
-    super::header::store_size(a, R::V8, super::header::AT_HEADER, R::V1);
     c.src.load(a, R::V2);
-    a.load_ptr(R::V2, R::V2, identity::PAYLOAD_STATE);
+    a.load_ptr(R::V2, R::V2, ABOUT);
     if concurrent {
-        a.and_reg_imm32(R::V2, !identity::STATE_MASK);
-        a.mov_imm64(R::V7, OBJECT_INITIALIZING);
-        a.or_reg_reg(R::V2, R::V7);
+        header::initializing(a, R::V2);
     }
-    a.store_ptr(R::V8, identity::STATE, R::V2);
+    a.store_ptr(R::V8, header::ABOUT, R::V2);
     a.add_reg_imm32(R::V6, HEADER);
     a.shl_reg_imm8(R::V6, 16);
     a.mov_imm64(R::V2, ref_tag());
@@ -706,25 +696,6 @@ fn copy_payload<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
     a.jmp_label(words);
     a.bind_text_label(tail);
     a.rep_movsb();
-}
-
-/// Return the source's next shared age record in V2.
-fn young_copy_age<E: PortableAsm>(a: &mut E, c: &Copier<E::TextLabel>) {
-    let done = a.create_text_label();
-    c.src.load(a, R::V2);
-    a.load_ptr(R::V2, R::V2, MARK_RECORD);
-    a.load_ptr(R::V2, R::V2, AGE);
-    for source_age in 0..super::MAX_YOUNG_AGE - 1 {
-        let older = a.create_text_label();
-        a.cmp_reg_imm8(R::V2, source_age as i8);
-        a.jcc_label(C::NotEqual, older);
-        super::lea_rt(a, R::V2, RT_SURVIVOR + source_age * size_of::<MarkRecord>());
-        a.jmp_label(done);
-        a.bind_text_label(older);
-    }
-    let oldest = super::MAX_YOUNG_AGE - 1;
-    super::lea_rt(a, R::V2, RT_SURVIVOR + oldest * size_of::<MarkRecord>());
-    a.bind_text_label(done);
 }
 
 /// Claim the source for the copy in `new` (CAS with a worker, a plain
@@ -802,11 +773,9 @@ fn emit_claim<E: PortableAsm>(
         a.shr_reg_imm8(R::V7, 16);
         a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V7, R::V1);
-        a.add_reg_imm32(R::V7, identity::PAYLOAD_STATE);
+        a.add_reg_imm32(R::V7, ABOUT);
         a.load_ptr(R::V6, R::V7, 0);
-        a.and_reg_imm32(R::V6, !identity::STATE_MASK);
-        a.mov_imm64(R::V1, OBJECT_PUBLISHED);
-        a.or_reg_reg(R::V6, R::V1);
+        header::published(a, R::V6);
         a.atomic_store_release(R::V7, R::V6);
     }
     a.ret();
@@ -824,8 +793,9 @@ fn emit_claim<E: PortableAsm>(
         a.add_reg_reg(R::V1, R::V6);
         a.mov_imm64(R::V6, 1);
         a.store_ptr(R::V1, DESCRIPTOR, R::V6);
-        a.add_reg_imm32(R::V1, identity::PAYLOAD_STATE);
-        a.mov_imm64(R::V6, OBJECT_PUBLISHED);
+        a.add_reg_imm32(R::V1, ABOUT);
+        a.load_ptr(R::V6, R::V1, 0);
+        header::abandoned(a, R::V6);
         a.atomic_store_release(R::V1, R::V6);
         bump(a, c.lost, R::V1);
         copy_done(a, c, promoted);

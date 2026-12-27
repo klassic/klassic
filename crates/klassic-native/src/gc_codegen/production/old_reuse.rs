@@ -4,7 +4,7 @@
 //! extents. Reclamation clears their payload and merges adjacent extents
 //! before advertising them. A split allocates from the tail, leaving the
 //! cleared prefix in the pool. The allocator publishes the tail's start
-//! with a fresh object identity.
+//! with a fresh header.
 //!
 //! Only dead RawBytes become extents: a dead pointer object may still own
 //! remembered slots, which must not come to name the bytes of a later
@@ -12,12 +12,13 @@
 //! direct large allocation finds a zeroed payload and registers its fields
 //! through the store barrier; a worker copy of a pointer object is scanned
 //! from the phase's list (`old_holes.rs`).
+use super::header::ObjectHeader;
 use super::{
     HeapGeometry, Labels, MAX_PAYLOAD, RT_FULL, RT_FULL_COLLECTIONS, RT_HEAP_BASE, RT_MARK_VALID,
     RT_OLD_BASE, RT_OLD_TOP, RT_PHASE_OPEN, RT_RC_BUDGET, RT_RC_STAGE, Runtime, copy, d, mark,
     starts, store_rt_imm, threads,
 };
-use crate::gc_abi::{HEAP_PAGE_BYTES, HEAP_PAGE_SHIFT, ObjectHeader};
+use crate::gc_abi::{HEAP_PAGE_BYTES, HEAP_PAGE_SHIFT};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
@@ -294,15 +295,15 @@ fn merge_adjacent<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, merged: E
     a.and_reg_imm32(R::V0, -16);
     a.add_reg_reg(R::V0, R::V8);
     a.sub_reg_reg(R::V0, R::V6);
-    super::header::store_size(a, R::V7, super::header::AT_HEADER, R::V0);
+    super::header::store_filler(a, R::V7, R::V0);
 
     directory_entry(a, g, R::V8, R::V9);
     a.mov_imm64(R::V1, 0);
     a.store_ptr(R::V9, 8, R::V1);
     if l.discard_payload.is_some() {
-        // Both extents are wider than a page. The absorbed header's pages
-        // are now inside the combined extent and have no other header.
-        starts::stamp_old_header_pages(a, g, R::V8, R::V1);
+        // Both extents are wider than a page. The absorbed header's page
+        // is now inside the combined extent and has no other header.
+        starts::stamp_old_header_page(a, g, R::V8, R::V1);
     }
     a.push_reg(R::V8);
     a.mov_reg_reg(R::V0, R::V8);
@@ -404,10 +405,10 @@ pub(super) fn take_extent<E: PortableAsm>(
     a.add_reg_imm32(R::V0, 15);
     a.and_reg_imm32(R::V0, -16);
     a.sub_reg_reg(R::V0, R::V2);
-    super::header::store_size(a, R::V1, super::header::AT_HEADER, R::V0);
     a.mov_reg_reg(R::V6, R::V7);
     a.add_reg_reg(R::V6, R::V0);
     a.add_reg_imm32(R::V6, HEADER);
+    super::header::store_filler(a, R::V1, R::V0);
     copy::bump(a, SPLIT, R::V0);
 
     a.bind_text_label(reused);

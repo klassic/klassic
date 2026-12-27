@@ -3,7 +3,8 @@
 //! survives its wrap (`production/epoch_wrap.rs`).
 use super::{H, Src, observe, run_configured, run_epoch_stressed};
 use crate::X64Runtime;
-use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
+use crate::gc_abi::HEAP_PAGE_BYTES;
+use crate::gc_codegen::production::ObjectHeader;
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_mark_epoch, emit_permute_young_slots,
     emit_reassigned_mark_page_wrap, emit_scan_budget, emit_young_source_membership,

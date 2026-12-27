@@ -14,12 +14,13 @@
 //! expect the runtime pointer in `V3` (rbx), which no component touches.
 use crate::gc_abi::{
     ABI_VERSION, AllocationPage, AllocationRequest, GuardedMarkPrepare, HEAP_PAGE_BYTES,
-    MarkRecord, MetadataLeaseRequest, MutatorContext, ObjectHeader, PAGE_READY, PhaseSnapshot,
-    ROOT_SEGMENT_ACTIVE, RootCell, RootChange, RootHandle, RootRequest, RootSegment, RootStorage,
-    RootStorageSpec, SourceAccessRequest,
+    MetadataLeaseRequest, MutatorContext, PAGE_READY, PhaseSnapshot, ROOT_SEGMENT_ACTIVE, RootCell,
+    RootChange, RootHandle, RootRequest, RootSegment, RootStorage, RootStorageSpec,
+    SourceAccessRequest,
 };
 use crate::gc_options::GcOptions;
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
+pub(crate) use header::ObjectHeader;
 use std::mem::{offset_of, size_of};
 
 mod alloc;
@@ -35,7 +36,6 @@ mod geometry;
 mod handles;
 mod header;
 mod host;
-mod identity;
 mod lane;
 mod mark;
 mod mark_bits;
@@ -108,8 +108,6 @@ const MAX_YOUNG_AGE: usize = 4;
 const STARTS_WORDS: u64 = HEAP_PAGE_BYTES / 16 / 64;
 /// Old pages one sparse relocation can move (`reloc_set.rs`).
 const RELOC_PAGES: usize = 32;
-/// Distinct identity range per page (granules per page).
-const IDENTITY_STRIDE: u64 = HEAP_PAGE_BYTES / 16;
 /// Frame root cells (LIFO) plus the allocation scratch root.
 const ROOT_CELLS: u64 = 1 << 20;
 /// Root journal entries; M-G1 has no consumer and drains on FLUSH.
@@ -176,7 +174,7 @@ pub(crate) const PARK_SAMPLE_START: &[u8] =
     br#"{"collector":"generational","event":"park","mutator_slot":"#;
 pub(crate) const PARK_SAMPLE_DURATION: &[u8] = br#", "park_ns":"#;
 pub(crate) const PAUSE_SAMPLE_END: &[u8] = b"}\n";
-const _: () = assert!(size_of::<crate::gc_abi::ObjectHeader>() + 16 >= 32);
+const _: () = assert!(size_of::<header::ObjectHeader>() + 16 >= 32);
 
 fn d(offset: usize) -> i32 {
     i32::try_from(offset).expect("runtime offset fits disp32")
@@ -248,7 +246,6 @@ pub(crate) struct Labels<T> {
     alloc_copy: T,
     /// Bind another Young page without the registry gate; V0 = 0 if none is left.
     refill_tlab: T,
-    fresh_identity: T,
     trim_old_tail: T,
     record_old_edge: T,
     check_old_edge: T,
@@ -431,7 +428,6 @@ impl<T: Copy> Labels<T> {
             alloc_raw: create(),
             alloc_copy: create(),
             refill_tlab: create(),
-            fresh_identity: create(),
             trim_old_tail: create(),
             record_old_edge: create(),
             check_old_edge: create(),
