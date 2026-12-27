@@ -2331,8 +2331,13 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<ValueType, Diagnostic> {
         let mut payload = Vec::with_capacity(arguments.len());
         let mut parts = Vec::with_capacity(arguments.len());
-        for argument in arguments {
-            let ty = self.expression(argument)?;
+        let annotations = self.enum_annotations[enum_index][tag].clone();
+        for (argument, annotation) in arguments.iter().zip(&annotations) {
+            let given = self.expression(argument)?;
+            let ty = kept_in_field(given, annotation);
+            if ty != given {
+                self.emit_box_nullable(given);
+            }
             parts.push(self.push_part(ty));
             payload.push(ty);
         }
@@ -12712,8 +12717,10 @@ impl<M: Machine> Emitter<M> {
                     && arity == arguments.len()
                 {
                     let mut payload = Vec::with_capacity(arity);
-                    for argument in arguments {
-                        payload.push(self.static_type_under(argument, locals, depth + 1)?);
+                    let annotations = self.enum_annotations[enum_index][tag].clone();
+                    for (argument, annotation) in arguments.iter().zip(&annotations) {
+                        let ty = self.static_type_under(argument, locals, depth + 1)?;
+                        payload.push(kept_in_field(ty, annotation));
                     }
                     if !self.enum_is_generic[enum_index]
                         && let Some(shape) = self.canonical_enum_shape(enum_index, expr.span())

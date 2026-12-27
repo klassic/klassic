@@ -1,0 +1,32 @@
+// A case of an enum whose field may be null: an empty list, map or set in it is
+// not null.
+
+enum E { case A; case B(p: Map<String, Int>?, q: Long) }
+enum L { case M(p: List<Int>?) }
+def g(e: E): Int = e match { case B(null, _) => 1; case B(_, _) => 2; case _ => 3 }
+def h(e: L): Int = e match { case M(null) => 1; case M(_) => 2 }
+def k(t: (Int, L)): Int = t match { case (_, M(null)) => 1; case _ => 2 }
+println(g(B(%[], 0L)))
+val e: E = B(%[], 0L)
+println(g(e))
+println(h(M([])))
+println(k((1, M([]))))
+val t: (Boolean, E) = (true, B(%[], 0L))
+println(t match { case (_, B(null, _)) => 1; case _ => 2 })
+val u: (Boolean, E) = (true, e)
+println(u match { case (_, B(null, _)) => 1; case _ => 2 })
+val w = [B(%[], 0L)]
+println(w match { case [B(null, _)] => 1; case _ => 2 })
+val z: List<L> = [M([])]
+println(z match { case [M(null)] => 1; case _ => 2 })
+val some: List<Int>? = []
+println(h(M(some)))
+println(M([1]) == M([1]))
+println(M([1]) == M(some))
+println([M([]), M(null), M([2])])
+println(%(B(%[], 1L), B(null, 1L), B(%[], 1L)))
+enum Tree<a> { case Leaf; case Node(left: Tree<a>, value: a?, more: List<a?>) }
+val tree: Tree<List<Int>> = Node(Leaf, [], [[]])
+println(tree match { case Node(_, null, _) => 1; case Node(_, _, [null]) => 2; case _ => 3 })
+val makers = [[], [1, 2]].map((xs) => M(xs))
+println(makers.map((m) => h(m)))
