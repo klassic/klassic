@@ -646,7 +646,7 @@ import std.msgpack
 record Point { x: Int; y: Int; name: String? }
 
 val bytes = encodeMsgpack([#Point(1, 2, "a"), #Point(300, -4, null)])
-println(bytes.size())    // 31
+println(bytes.size())    // 30
 val points: List<#Point> = decodeMsgpack(bytes)
 println(points[1].x)     // 300
 ```
