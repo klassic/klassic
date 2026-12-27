@@ -9070,7 +9070,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// A slot that holds the empty table, a root until the open temporaries go.
-    fn open_table(&mut self) -> u32 {
+    pub(super) fn open_table(&mut self) -> u32 {
         let table = self.reserve_locals(8);
         self.asm.mov_imm64(Reg::X0, 0);
         self.store_slot(Reg::X0, table);
@@ -9105,10 +9105,14 @@ impl<M: Machine> Emitter<M> {
             return Err(unsupported(key.span(), "mixed map key types"));
         };
         let key_ty = elem_value_type(key_elem);
+        let mark = self.open_temp_roots();
+        let waiting = self.reserve_locals(8);
+        self.store_slot(Reg::X0, waiting);
+        let noted = update.and_then(|(name, call)| self.note_find(name, key, value, call));
+        self.load_slot(Reg::X0, waiting);
         // The key waits on the machine stack while the value is evaluated.
         let rooted = is_heap_pointer(key_ty);
         self.push_value(rooted);
-        let noted = update.and_then(|(name, call)| self.note_find(name, key, value, call));
         let outer = std::mem::replace(&mut self.noted_find, noted);
         let value_ty = self.expression(value);
         self.noted_find = outer;
@@ -9141,9 +9145,9 @@ impl<M: Machine> Emitter<M> {
         self.store_slot(Reg::X0, slots + 8);
         self.pop_value(rooted, Reg::X0);
         self.store_slot(Reg::X0, slots);
-        let number = noted.map(|noted| noted.number);
         let call = update.map(|(_, call)| call);
-        self.emit_map_put(map, (slots, key_ty), slots + 8, number, call, value.span())?;
+        self.emit_map_put(map, (slots, key_ty), slots + 8, noted, call, value.span())?;
+        self.close_temp_roots(mark);
         Ok(ValueType::Map(key_elem, value_elem))
     }
 
@@ -14996,11 +15000,12 @@ impl<M: Machine> Emitter<M> {
     fn is_soon_done(&self, name: &str, body: &Expr) -> bool {
         // They follow the levels of a tree, or a chain that is short unless
         // someone can foresee how keys are hashed.
-        const SHORT: [&str; 7] = [
+        const SHORT: [&str; 8] = [
             "klassicSmallFind",
             "klassicChainFind",
             "klassicTableNumber",
-            "klassicTableNumberOf",
+            "klassicSmallItem",
+            "klassicChainItem",
             "klassicTableFind",
             "klassicTreeChange",
             "klassicTreeFill",

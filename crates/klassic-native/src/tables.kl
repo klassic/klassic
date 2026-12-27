@@ -126,29 +126,39 @@ def klassicTableNumber(table: Ref, key, hash: Int): Int =
       __treeGet(__field(table, 2), depth, klassicBucket(hash, depth)), __field(table, 1), depth, key, hash)
   }
 
-def klassicTableNumberOf(table: Ref, key): Int =
-  if(__absent(table)) -1
+// The item of `key` among those up to `number` of a table of depth 1, or null.
+def klassicSmallItem(items: Ref, key, number: Int): Ref =
+  if(number == -1) __none()
+  else {
+    val item = __field(items, number)
+    if(!__absent(item) && __same(key, __field(item, 0))) item
+    else klassicSmallItem(items, key, number - 1)
+  }
+
+// The item of `key` in a chain of entries for `items`, or null.
+def klassicChainItem(entry: Ref, items: Ref, depth: Int, key, hash: Int): Ref =
+  if(__absent(entry)) entry
+  else {
+    val value = __entryValue(entry)
+    if((value >> 28) == hash) {
+      val item = __treeGet(items, depth, value & 268435455)
+      if(__same(key, __field(item, 0))) item
+      else klassicChainItem(__entryNext(entry), items, depth, key, hash)
+    } else klassicChainItem(__entryNext(entry), items, depth, key, hash)
+  }
+
+// The item of `key`, or null.
+def klassicTableFind(table: Ref, key): Ref =
+  if(__absent(table)) table
   else {
     val depth = klassicTableDepth(table)
-    if(depth == 1) klassicSmallFind(__field(table, 1), key, klassicTableNext(table) - 1)
+    if(depth == 1) klassicSmallItem(__field(table, 1), key, klassicTableNext(table) - 1)
     else {
       val hash = __hash(key)
-      klassicChainFind(
+      klassicChainItem(
         __treeGet(__field(table, 2), depth, klassicBucket(hash, depth)), __field(table, 1), depth, key, hash)
     }
   }
-
-// The item with a number, or null for -1.
-def klassicTableItem(table: Ref, number: Int): Ref =
-  if(number == -1) __none()
-  else __treeGet(__field(table, 1), klassicTableDepth(table), number)
-
-// The item of `key`, or null.
-def klassicTableFind(table: Ref, key): Ref = {
-  val number = klassicTableNumberOf(table, key)
-  if(number == -1) __none()
-  else __treeGet(__field(table, 1), klassicTableDepth(table), number)
-}
 
 // Add an item whose key is not in the table.
 def klassicTableAppend(table: Ref, key, hash: Int, item: Ref, owner: Int): Ref =
@@ -239,14 +249,21 @@ def klassicMapPut(table: Ref, key, value: Ref, owner: Int): Ref = {
   else klassicItemPut(table, number, key, value, owner)
 }
 
-// The same with the number of the key, -1 for one that is not there, or -2 if
-// nobody has looked.
-def klassicMapPutAt(table: Ref, key, value: Ref, owner: Int, number: Int): Ref =
-  if(number == -2) klassicMapPut(table, key, value, owner)
-  else if(number == -1) {
+// The same if somebody may have `looked` for the key and found `item`, or null.
+def klassicMapPutAt(table: Ref, key, value: Ref, owner: Int, looked: Int, item: Ref): Ref =
+  if(looked == 0) klassicMapPut(table, key, value, owner)
+  else if(__absent(item)) {
     klassicTableAppend(table, key, if(klassicTableSmall(table)) 0 else __hash(key), __item(key, value, owner), owner)
-  }
-  else klassicItemPut(table, number, key, value, owner)
+  } else if(__itemOwnedBy(item, owner)) {
+    klassicItemChange(item, key, value)
+    table
+  } else klassicMapPut(table, key, value, owner)
+
+// Another value for an item of the owner. The answer means nothing.
+def klassicItemChange(item: Ref, key, value: Ref): Ref = {
+  if(__equalsMayDiffer(key)) __setField(item, 0, __ref(key))
+  __setField(item, 1, value)
+}
 
 // Another value for the item with a number, whose key is equal to `key`.
 def klassicItemPut(table: Ref, number: Int, key, value: Ref, owner: Int): Ref = {
@@ -254,8 +271,7 @@ def klassicItemPut(table: Ref, number: Int, key, value: Ref, owner: Int): Ref = 
   val items = __field(table, 1)
   val known = __treeGet(items, depth, number)
   if(__itemOwnedBy(known, owner)) {
-    if(__equalsMayDiffer(key)) __setField(known, 0, __ref(key))
-    __setField(known, 1, value)
+    klassicItemChange(known, key, value)
     table
   } else {
     val item = __item(key, value, owner)

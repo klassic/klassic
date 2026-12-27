@@ -305,6 +305,8 @@ More for `std.gui`:
 
 ## Speed
 
+- `m = m.put(k, m.getOrElse(k, 0) + 1)` goes down into the map once where it did three
+  times, and every lookup once instead of twice: counting words takes 9% less time.
 - Programs that import a large module compile faster: one that only imports
   `std.http` takes a seventh of the time, one that gets a page with it less than
   half. All others take 15 to 20 % less, and `klassic check` 25 % less.
