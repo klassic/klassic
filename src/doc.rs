@@ -226,6 +226,7 @@ fn page_from(text: &str, program: Expr, modules: &[UserModuleSource]) -> Option<
         match item {
             Expr::RecordDeclaration { name, span, .. }
             | Expr::EnumDeclaration { name, span, .. }
+            | Expr::TypeAlias { name, span, .. }
             | Expr::TypeClassDeclaration { name, span, .. } => {
                 let code = &text[span.start..span.end];
                 entries.push(entry(Section::Types, name, code, text, *span));

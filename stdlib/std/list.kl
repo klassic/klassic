@@ -225,6 +225,17 @@ private def zipOnto(xs: List<'a>, ys: List<'b>, acc: List<('a, 'b)>): List<('a, 
 // Pair the elements of two lists, stopping at the shorter one.
 def zip(xs: List<'a>, ys: List<'b>): List<('a, 'b)> = reverse(zipOnto(xs, ys, []))
 
+// The rows of a table as its columns, which are as long as the shortest row.
+def transpose(rows: List<List<'a>>): List<List<'a>> = {
+  val columns: Array<List<'a>> = Array#empty()
+  mutable rest = rows
+  while(!isEmpty(rest) && !any(rest, (row) => isEmpty(row))) {
+    columns.push(rest.map((row) => head(row)))
+    rest = rest.map((row) => tail(row))
+  }
+  columns.toList()
+}
+
 // The reverse of `zip`: a list of pairs as a pair of lists.
 def unzip(pairs: List<('a, 'b)>): (List<'a>, List<'b>) =
   (map(pairs, ((x, _)) => x), map(pairs, ((_, y)) => y))
@@ -291,6 +302,8 @@ extension (this: List<Double>) {
 extension <a>(this: List<List<a>>) {
   // The elements of all the lists in one.
   def flatten() = flatten(this)
+  // The columns of a table whose rows these are.
+  def transpose() = transpose(this)
 }
 
 extension <a>(this: List<a>) {

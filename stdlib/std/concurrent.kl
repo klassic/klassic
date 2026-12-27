@@ -181,7 +181,18 @@ extension <a>(this: Channel<a>) {
   // and nothing is left.
   def receive(): Option<a> = concurrentReceive(this, -1L)
 
-  // The same, but also `None` if nothing comes within `millis`.
+  // Call `f` with each value until the channel is closed and nothing is left.
+  def foreach(f: (a) => Unit): Unit = {
+    mutable more = true
+    while(more) {
+      this.receive() match {
+        case Some(value) => f(value)
+        case None => { more = false }
+      }
+    }
+  }
+
+  // The same as `receive`, but also `None` if nothing comes within `millis`.
   def receiveWithin(millis: Int): Option<a> = concurrentReceive(this, Time#nowMillis() + long(if(millis < 0) 0 else millis))
 
   // No more values follow. What was sent can still be received.

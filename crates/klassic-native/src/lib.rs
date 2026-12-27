@@ -659,6 +659,7 @@ mod reachable;
 mod record_copies;
 mod root_lifetimes;
 mod source_view;
+mod type_aliases;
 mod type_names;
 mod windows_console;
 mod windows_system;
@@ -913,6 +914,7 @@ fn is_top_level_declaration(expr: &Expr) -> bool {
             | Expr::AxiomDeclaration { .. }
             | Expr::ExtensionDeclaration { .. }
             | Expr::EnumDeclaration { .. }
+            | Expr::TypeAlias { .. }
             | Expr::PegRuleBlock { .. }
     )
 }
@@ -1164,7 +1166,8 @@ fn resolve_names(
     }
     let expr = rewrite_expression(expr);
     view.note_functions(&expr);
-    let expr = inline_module_imports(expr, prelude_offset, modules, view, target)?;
+    let mut expr = inline_module_imports(expr, prelude_offset, modules, view, target)?;
+    type_aliases::expand_aliases(&mut expr)?;
     if clashes == Clashes::Refused && view.source.name() != REPL_SOURCE {
         extension_clashes::reject_clashes(&expr, view)?;
     }
@@ -1497,7 +1500,9 @@ fn module_member_names(path: &str, parsed: &Expr) -> Vec<String> {
                 }
                 out.push(name.clone());
             }
-            Expr::RecordDeclaration { name, .. } => out.push(name.clone()),
+            Expr::RecordDeclaration { name, .. } | Expr::TypeAlias { name, .. } => {
+                out.push(name.clone());
+            }
             Expr::TypeClassDeclaration { name, methods, .. } => {
                 out.push(name.clone());
                 out.extend(methods.iter().map(|method| method.name.clone()));
@@ -3266,6 +3271,7 @@ fn expr_references_any_name_with_shadowing(
         | Expr::TypeClassDeclaration { .. }
         | Expr::ExtensionDeclaration { .. }
         | Expr::EnumDeclaration { .. }
+        | Expr::TypeAlias { .. }
         | Expr::PegRuleBlock { .. } => false,
     }
 }

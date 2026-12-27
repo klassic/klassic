@@ -37,6 +37,7 @@ Plain-Klassic list helpers.
 | `foldRight(xs, init, f)` | `foldRight([1, 2, 3], 0, (x, acc) => x + acc)` → `6` |
 | `sort(xs)` / `sortBy(xs, key)` | `sort([3, 1, 2])` → `[1, 2, 3]` |
 | `zip(xs, ys)` | `zip([1, 2], [3, 4])` → `[(1, 3), (2, 4)]`; `unzip` is the reverse |
+| `transpose(rows)` | `transpose([[1, 2], [3, 4]])` → `[[1, 3], [2, 4]]`; stops at the shortest row |
 | `partition(xs, p)` | `partition([1, 2, 3, 4], (x) => x > 2)` → `([3, 4], [1, 2])` |
 | `zipWithIndex(xs)` | `zipWithIndex(["a", "b"])` → `[(a, 0), (b, 1)]` |
 | `groupBy(xs, key)` | `groupBy([1, 2, 3], (x) => x % 2)` → `%[1: [1, 3], 0: [2]]` |
@@ -597,7 +598,7 @@ println(line.popLast())    // c
 println(line.size())       // 1
 
 record Job { name: String; urgency: Int }
-val jobs = priorityQueueBy((x: #Job, y: #Job) => x.urgency > y.urgency)
+val jobs = priorityQueueBy((job: #Job) => -job.urgency)
 jobs.push(#Job("tidy", 1))
 jobs.push(#Job("save", 9))
 val next = jobs.pop()
@@ -606,7 +607,9 @@ if(next != null) println(next.name)   // save
 
 `popFirst`, `popLast`, `pop`, `first` and `last` answer null when nothing is
 there. `line.at(i)` reads any place of a `Deque` at once. `priorityQueue()`
-gives the smallest item first. For passing values between threads, use a
+gives the smallest item first, `priorityQueueBy(key)` the one with the smallest
+key, and `priorityQueueWith((x, y) => ...)` the one that is to come before the
+others. For passing values between threads, use a
 channel of [`std.concurrent`](../native/concurrency.md).
 
 ## std.cache

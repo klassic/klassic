@@ -4907,7 +4907,8 @@ impl<M: Machine> Emitter<M> {
             Expr::VarDecl { .. }
             | Expr::DefDecl { .. }
             | Expr::RecordDeclaration { .. }
-            | Expr::EnumDeclaration { .. } => {
+            | Expr::EnumDeclaration { .. }
+            | Expr::TypeAlias { .. } => {
                 self.statement(expr)?;
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(ValueType::Unit)
@@ -15271,6 +15272,7 @@ impl<M: Machine> Emitter<M> {
             | Expr::DefDecl { .. }
             | Expr::RecordDeclaration { .. }
             | Expr::EnumDeclaration { .. }
+            | Expr::TypeAlias { .. }
             | Expr::TypeClassDeclaration { .. }
             // A proof is checked before any backend runs (`analyze_proofs`,
             // and the --warn-trust / --deny-trust flags act there), so by the

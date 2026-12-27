@@ -1,0 +1,41 @@
+import std.math
+import std.option
+enum Tree<k, v> { case Empty; case Node(left: Tree<k, v>, key: k, value: v, right: Tree<k, v>) }
+extension <k, v>(this: Tree<k, v>) {
+  def insert(key: k, value: v): Tree<k, v> = this match {
+    case Empty => Node(Empty, key, value, Empty)
+    case Node(l, k, v, r) if key < k => Node(l.insert(key, value), k, v, r)
+    case Node(l, k, v, r) if key > k => Node(l, k, v, r.insert(key, value))
+    case Node(l, k, _, r) => Node(l, k, value, r)
+  }
+  def lookup(key: k): Option<v> = this match {
+    case Empty => None
+    case Node(l, k, v, r) => if(key < k) l.lookup(key) else if(key > k) r.lookup(key) else Some(v)
+  }
+  def least(): Option<(k, v)> = this match {
+    case Empty => None
+    case Node(Empty, k, v, _) => Some((k, v))
+    case Node(l, _, _, _) => l.least()
+  }
+  def delete(key: k): Tree<k, v> = this match {
+    case Empty => Empty
+    case Node(l, k, v, r) if key < k => Node(l.delete(key), k, v, r)
+    case Node(l, k, v, r) if key > k => Node(l, k, v, r.delete(key))
+    case Node(Empty, _, _, r) => r
+    case Node(l, _, _, r) => r.least() match {
+      case None => l
+      case Some((k, v)) => Node(l, k, v, r.delete(k))
+    }
+  }
+  def toList(): List<(k, v)> = this match {
+    case Empty => []
+    case Node(l, k, v, r) => l.toList() + [(k, v)] + r.toList()
+  }
+  def depth(): Int = this match { case Empty => 0; case Node(l, _, _, r) => 1 + max(l.depth(), r.depth()) }
+}
+val t = [5, 2, 8, 1, 9, 3].foldLeft(Empty, (t, n) => t.insert(n, "v#{n}"))
+println(t.toList())
+println(t.delete(5).toList().map(((k, _)) => k))
+println(t.lookup(8))
+println(t.lookup(7).getOrElse("none"))
+println(t.depth())

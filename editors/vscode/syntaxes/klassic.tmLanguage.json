@@ -89,6 +89,13 @@
           }
         },
         {
+          "match": "(?<![\\w'])(type)\\s+([A-Z]\\w*)(?=\\s*[<=])",
+          "captures": {
+            "1": { "name": "storage.type.klassic" },
+            "2": { "name": "entity.name.type.klassic" }
+          }
+        },
+        {
           "match": "(?<![\\w'])(record|enum|typeclass|instance)\\s+([A-Za-z_][\\w']*)",
           "captures": {
             "1": { "name": "storage.type.klassic" },

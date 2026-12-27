@@ -2735,6 +2735,52 @@ fn mistakes_are_found_wherever_they_are() {
             ":2:1: `x` is no method but a value of the type Int, so write it without `()`",
         ),
         (
+            "5 match { case 1 => 2; case n if n > 3 => 4 }".to_string(),
+            ":1:1: match on `Int` is not exhaustive: it needs a `case _`",
+        ),
+        (
+            "\"x\" match { case \"a\" => 1 }".to_string(),
+            ":1:1: match on `String` is not exhaustive: it needs a `case _`",
+        ),
+        (
+            "import std.concurrent\nval ch: Channel<Int> = channel()\nforeach(x in ch) println(x)"
+                .to_string(),
+            ":3:14: `foreach` walks a list, an array, a set, a map or a string, but this is #Channel<Int>, which has a method for it: `.foreach((x) => ...)`",
+        ),
+        (
+            "println(1, 2)".to_string(),
+            ":1:1: `println` takes one value; `println(\"#{a} #{b}\")` shows several",
+        ),
+        (
+            "type A = List<A>\n1".to_string(),
+            ":1:1: the type `A` stands for itself; `enum` and `record` declare types that have themselves in them",
+        ),
+        (
+            "type P<a> = (a, a)\nval x: P = (1, 2)".to_string(),
+            ":2:8: `P` takes 1 type argument but got 0",
+        ),
+        ("type P = Foo\n1".to_string(), ":1:10: unknown type `Foo`"),
+        (
+            "type Int = Long\n1".to_string(),
+            ":1:1: `Int` is a type of the language; choose a different name",
+        ),
+        (
+            "type p = Int\n1".to_string(),
+            ":1:6: the name of a type begins with a capital letter",
+        ),
+        (
+            "type A = Int\nrecord A { x: Int }\n1".to_string(),
+            ":2:1: type `A` is declared twice",
+        ),
+        (
+            "type S = Map<String, Int>\nval x: S = [1]".to_string(),
+            ":2:12: type mismatch: expected Map<String, Int>, found List<Int>",
+        ),
+        (
+            "\"ab\".map((c) => c)".to_string(),
+            ":1:1: no method or field `map` on String; `foreach(c in text) { ... }` walks its characters, `text.chars()` of `std.string` is a list of them",
+        ),
+        (
             "record P { x: Int; y: Boolean }\n#P(1, true) match { case #P(x, true) => x }"
                 .to_string(),
             ":2:1: match on `P` is not exhaustive: missing #P(_, false)",
@@ -2749,7 +2795,7 @@ fn mistakes_are_found_wherever_they_are() {
         ),
         (
             "val t: (Int, Int)? = if(1 > 2) (1, 2) else null\nval (a, b) = t".to_string(),
-            ":2:6: match on a (Int, Int)? is not exhaustive: missing null",
+            ":2:6: this may be null, its type is (Int, Int)?; test it with `if(x != null)` or a `match` with `case null` first",
         ),
         (
             "record Item { x: Int }\n#Itm(1)".to_string(),

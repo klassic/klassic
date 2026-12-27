@@ -255,6 +255,7 @@ impl Lints<'_> {
                     | Expr::Import { .. }
                     | Expr::RecordDeclaration { .. }
                     | Expr::EnumDeclaration { .. }
+                    | Expr::TypeAlias { .. }
                     | Expr::ExtensionDeclaration { .. }
                     | Expr::TypeClassDeclaration { .. }
                     | Expr::InstanceDeclaration { .. }
@@ -534,7 +535,7 @@ fn names_brought(item: &Expr, names: &mut HashSet<String>) -> bool {
         Expr::ExtensionDeclaration { methods, .. } => {
             return methods.iter().all(|method| names_brought(method, names));
         }
-        Expr::RecordDeclaration { name, .. } => {
+        Expr::RecordDeclaration { name, .. } | Expr::TypeAlias { name, .. } => {
             names.insert(name.clone());
         }
         Expr::EnumDeclaration { name, variants, .. } => {

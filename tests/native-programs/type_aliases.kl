@@ -1,0 +1,57 @@
+// Other names for types: written out wherever a type can stand.
+import std.result
+
+type State = Map<String, Int>
+type Pair<a> = (a, a)
+type Handler = (Int) => Int
+type Both<k, v> = Map<k, List<v>>
+type Outcome<a> = Result<a, String>
+type Maybe = Int?
+type Grid =
+  List<List<Double>>
+record Point { x: Int; y: Int }
+type P = #Point
+record Holder { f: Handler; g: Handler?; s: State; m: Maybe? }
+enum Tree<a> { case Leaf; case Fork(at: Pair<Tree<a>>, value: a) }
+type IntTree = Tree<Int>
+
+def add(s: State, k: String): State = s.put(k, s.getOrElse(k, 0) + 1)
+def twice(f: Handler): Handler = (x) => f(f(x))
+def swap<a>(p: Pair<a>): Pair<a> = (p._2, p._1)
+def half(n: Int): Outcome<Int> = if(n % 2 == 0) Ok(n / 2) else Err("odd")
+def sum(t: IntTree): Int = t match { case Leaf => 0; case Fork((l, r), v) => sum(l) + v + sum(r) }
+def handlers(fs: List<Handler>): List<Int> = fs.map((f) => f(3))
+val none: Handler? = null
+extension (this: State) { def total(): Int = this.values().foldLeft(0, (a, b) => a + b) }
+
+println(add(add(%[], "a"), "a"))
+println(twice((x) => x * 3)(2))
+println(swap((1, 2)))
+println(half(3))
+println(sum(Fork((Leaf, Fork((Leaf, Leaf), 4)), 5)))
+println(handlers([(x) => x + 1, (x) => x * x]))
+println(none == null)
+val h = #Holder((x) => x + 1, null, %["q": 7], null)
+println(h.s.total())
+val p: P = #P(3, 4)
+println(p match { case #P(x, y) => x * y })
+val g: Grid = [[1.0], [2.0]]
+println(g)
+val b: Both<String, Int> = %["a": [1, 2]]
+println(b)
+def local(n: Int): Int = {
+  type Table = Map<Int, Int>
+  val t: Table = %[1: n]
+  t[1]
+}
+println(local(8))
+
+// Parentheses around a type that say nothing.
+val plain: List<((Int) => (Int))> = [(x) => x - 1]
+println(plain[0](1))
+
+typeclass Shown<a> where { shown: (a) => String }
+instance Shown<Stock> where { def shown(s: Stock): String = "#{s.size()} kinds" }
+type Stock = Map<String, Long>
+val stock: Stock = %["a": 1L, "b": 2L]
+println(shown(stock))

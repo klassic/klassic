@@ -12,7 +12,7 @@ pub(super) fn variable(name: &str) -> Option<&'static str> {
     }
     Some(match name {
         "len" | "length" | "count" => "collections have `xs.size()`, a string has `s.length()`",
-        "error" | "panic" | "raise" | "failwith" | "die" => {
+        "error" | "panic" | "raise" | "throw" | "failwith" | "die" => {
             "`fail(message)` of `std.result` stops with an error, `Err(message)` answers one"
         }
         "printf" | "sprintf" | "puts" | "echo" | "console" | "System" => {
@@ -80,7 +80,15 @@ pub(super) fn member(target: &Type, field: &str) -> Option<&'static str> {
     let is_collection = is_array || is_list || matches!(target, Type::Map(..) | Type::Set(_));
     Some(match field {
         "length" | "len" | "count" if is_collection => "it is `size()`",
-        "size" | "len" | "count" if *target == Type::String => "it is `length()`",
+        "size" | "len" if *target == Type::String => "it is `length()`",
+        "map" | "flatMap" | "filter" | "foreach" | "forEach" | "foldLeft" | "fold" | "reduce"
+        | "any" | "all" | "zip" | "zipWithIndex" | "count" | "toList" | "toCharArray"
+        | "characters"
+            if *target == Type::String =>
+        {
+            "`foreach(c in text) { ... }` walks its characters, `text.chars()` of `std.string` is \
+             a list of them"
+        }
         "isDigit" | "isNumeric" | "isdigit" if *target == Type::String => {
             "`isDigits(text)` of `std.unicode` tells"
         }
@@ -141,6 +149,7 @@ pub(super) fn method(target: &Type, field: &str) -> Option<&'static str> {
             "rjust" => "padStart",
             "includes" => "contains",
             "find" => "indexOf",
+            "bytes" | "getBytes" | "encode" => "toBytes",
             _ => return None,
         },
         Type::Map(..) => match field {

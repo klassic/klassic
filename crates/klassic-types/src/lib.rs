@@ -603,8 +603,8 @@ mod operators;
 pub use instances::WrittenInstances;
 pub use method_calls::{arrange_calls_up_to_error, arrange_method_calls};
 pub use notes::{Member, ProgramNotes, Receiver, TypeNote, program_notes};
-pub use numeric::read_tuple_part;
 pub use numeric::usual_type_name;
+pub use numeric::{is_builtin_type, read_tuple_part};
 /// Check one standalone translation unit with only builtins, restoring the
 /// caller's REPL/module registries on success, error or unwind.
 pub fn typecheck_program_isolated(expr: &Expr) -> Result<(), Diagnostic> {
@@ -2932,7 +2932,7 @@ impl TypeChecker {
                 );
                 Ok(Type::Unit)
             }
-            Expr::PegRuleBlock { .. } => Ok(Type::Unit),
+            Expr::PegRuleBlock { .. } | Expr::TypeAlias { .. } => Ok(Type::Unit),
             Expr::EnumDeclaration { name, span, .. } => {
                 // Reject names that shadow builtin collection types.
                 // Those names are hard-wired in several type-annotation
@@ -3963,11 +3963,16 @@ impl TypeChecker {
             Type::Dynamic | Type::Null | Type::Var(_) => Type::Dynamic,
             other => {
                 self.reject_null(&other, span)?;
+                let method = self.user_extension_method_type(&other, "foreach", span);
+                let hint = match method {
+                    Some(_) => ", which has a method for it: `.foreach((x) => ...)`",
+                    None => "",
+                };
                 return Err(type_error(
                     span,
                     format!(
                         "`foreach` walks a list, an array, a set, a map or a string, \
-                         but this is {}",
+                         but this is {}{hint}",
                         display_type(&other)
                     ),
                 ));
@@ -4096,7 +4101,8 @@ impl TypeChecker {
         }
     }
 
-    /// `priorityQueue(before)` for `priorityQueueBy(before)`: `error` says that a
+    /// Say more about a call with a wrong number of arguments:
+    /// `println(a, b)`, and `priorityQueue(before)` for `priorityQueueBy(before)`: `error` says that a
     /// function takes less than the `given` arguments, and the one with `By`
     /// behind its name takes as many.
     fn name_with_by(
@@ -4106,8 +4112,18 @@ impl TypeChecker {
         given: usize,
         span: Span,
     ) -> Diagnostic {
-        if let Expr::Identifier { name, .. } = callee
-            && error.span == Some(span)
+        let Expr::Identifier { name, .. } = callee else {
+            return error;
+        };
+        if name == "println" && given != 1 && error.span == Some(span) {
+            error.message = match given {
+                0 => "`println` expects 1 argument but got 0; `println(\"\")` ends a line",
+                _ => "`println` takes one value; `println(\"#{a} #{b}\")` shows several",
+            }
+            .to_string();
+            return error;
+        }
+        if error.span == Some(span)
             && error.message.ends_with(&format!(" but got {given}"))
             && let Some(binding) = self.lookup(&format!("{name}By")).cloned()
             && let Type::Function(params, _) = self.instantiate(&binding)
@@ -6066,6 +6082,12 @@ impl TypeChecker {
             return Ok(());
         }
         if matches!(scrutinee, Type::Nullable(_)) && !closed_literals.contains("`null`") {
+            // `val (a, b) = pair` is one of these as well.
+            if let [arm] = arms
+                && pattern_is_irrefutable(&arm.pattern)
+            {
+                return Err(type_error(span, nullable::may_be_null(&scrutinee)));
+            }
             return Err(type_error(
                 span,
                 format!(
@@ -6117,7 +6139,16 @@ impl TypeChecker {
                 let schema = self.record_schemas[&name].as_variant(&name);
                 (name, schema, args)
             }
-            _ => return Ok(()),
+            Type::Dynamic | Type::Null => return Ok(()),
+            ty => {
+                return Err(type_error(
+                    span,
+                    format!(
+                        "match on `{}` is not exhaustive: it needs a `case _`",
+                        display_type(&ty)
+                    ),
+                ));
+            }
         };
         let patterns: Vec<&klassic_syntax::Pattern> = arms
             .iter()
@@ -8752,6 +8783,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
         | Expr::Import { .. }
         | Expr::ExtensionDeclaration { .. }
         | Expr::EnumDeclaration { .. }
+        | Expr::TypeAlias { .. }
         | Expr::Match { .. }
         | Expr::PegRuleBlock { .. } => expr.clone(),
         Expr::StringInterpolation { parts, span } => Expr::StringInterpolation {

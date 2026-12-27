@@ -255,7 +255,7 @@ pub(super) fn collect_referenced_names(
                 collect_referenced_names(method, names, dependencies);
             }
         }
-        Expr::EnumDeclaration { .. } => {}
+        Expr::EnumDeclaration { .. } | Expr::TypeAlias { .. } => {}
         Expr::Match {
             scrutinee, arms, ..
         } => {

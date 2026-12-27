@@ -30,7 +30,7 @@ struct Declared {
 impl Declared {
     fn add(&mut self, item: &Expr) {
         match item {
-            Expr::RecordDeclaration { name, .. } => {
+            Expr::RecordDeclaration { name, .. } | Expr::TypeAlias { name, .. } => {
                 self.types.insert(name.clone());
             }
             Expr::EnumDeclaration { name, variants, .. } => {
@@ -406,6 +406,7 @@ impl Renamer<'_, '_> {
         if let Expr::DefDecl { type_params, .. }
         | Expr::RecordDeclaration { type_params, .. }
         | Expr::EnumDeclaration { type_params, .. }
+        | Expr::TypeAlias { type_params, .. }
         | Expr::TypeClassDeclaration { type_params, .. }
         | Expr::ExtensionDeclaration { type_params, .. } = expr
         {
@@ -424,7 +425,9 @@ impl Renamer<'_, '_> {
                     self.text(&mut field.declared, *span);
                 }
             }
-            Expr::RecordConstructor { name, span, .. } => self.name(Kind::Type, name, *span),
+            Expr::RecordConstructor { name, span, .. } | Expr::TypeAlias { name, span, .. } => {
+                self.name(Kind::Type, name, *span)
+            }
             Expr::EnumDeclaration {
                 name,
                 variants,

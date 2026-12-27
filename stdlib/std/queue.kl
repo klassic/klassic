@@ -104,9 +104,13 @@ record PriorityQueue<a> { items: Array<a>; before: (a, a) => Boolean }
 // An empty queue that hands out the smallest item first.
 def priorityQueue() = #PriorityQueue(Array#empty(), (x, y) => x < y)
 
+// An empty queue that hands out the item with the smallest `key(item)` first. Of
+// items that are level, any may come first.
+def priorityQueueBy(key) = #PriorityQueue(Array#empty(), (x, y) => key(x) < key(y))
+
 // An empty queue in an order of your own: `before(x, y)` says whether `x` is to
-// come out before `y`. Of items that are level, any may come first.
-def priorityQueueBy(before: ('a, 'a) => Boolean): #PriorityQueue<'a> = #PriorityQueue(Array#empty(), before)
+// come out before `y`.
+def priorityQueueWith(before: ('a, 'a) => Boolean): #PriorityQueue<'a> = #PriorityQueue(Array#empty(), before)
 
 private def heapUp(items: Array<'a>, before: ('a, 'a) => Boolean, from: Int): Unit = {
   val item = items[from]
