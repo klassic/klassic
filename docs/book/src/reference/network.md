@@ -467,9 +467,10 @@ written, and lets them call yours. The `.proto` file says what there is to call;
 the program reads it, and nothing has to be generated. How messages become
 records stands at [`std.protobuf`](stdlib-modules.md#stdprotobuf).
 
-```kl
+```klassic
 import std.grpc
-import std.http.{serve}
+import std.http.{serveOn}
+import std.net.{listen}
 import std.protobuf
 
 record Question { name: String }
@@ -483,16 +484,18 @@ message Greeting { string text = 1; }
 service Greeter { rpc Greet (Question) returns (Greeting); }
 """)
 
-thread(() => serve(50051, grpcHandler(schema, %[
+val listener = listen(0)   // any port that is free
+thread(() => serveOn(listener, grpcHandler(schema, %[
   "demo.Greeter/Greet": answering((q: #Question) => {
     if(q.name == "") grpcFail("INVALID_ARGUMENT", "a name is needed")
     #Greeting("Hello, #{q.name}")
   })
 ])))
 
-val client = grpcClient("http://localhost:50051", schema)
+val client = grpcClient("http://localhost:#{listener.port}", schema)
 val answer: #Greeting = callGrpc(client, "demo.Greeter/Greet", #Question("Mika"))
 println(answer.text)   // Hello, Mika
+listener.close()
 ```
 
 | The method | calling it | answering it |
