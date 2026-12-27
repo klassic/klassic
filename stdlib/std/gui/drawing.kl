@@ -389,7 +389,8 @@ def drawIcon(canvas: Widget, name: String, x: Int, y: Int, size: Int, color: Str
 def iconNames(): List<String> = Array#toList(guiIconNames)
 
 // Give a button or an item of a menu an icon before its text; a button without a
-// text shows the icon only. The one made with `trayIcon` is replaced.
+// text shows the icon only. The one made with `trayIcon` is replaced. A page of a
+// `navigation` has its icon beside its title.
 def setIcon(widget: Widget, name: String): Unit = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
@@ -397,8 +398,10 @@ def setIcon(widget: Widget, name: String): Unit = {
     guiCheckTray(name)
     guiTexts[id][tIcon] = name
     backendTray(id)
+  } else if(guiIsSidePage(id)) {
+    setRowIcon(#Widget(guiLinesOfPage(id)), guiPlaceOfPage(id), name)
   } else if(kind != guiButtonKind && !guiIsImage(kind) && (!guiIsMenuItem(kind) || guiInts[id][pFlag] == 1)) {
-    __fail("gui: only a button, an icon or an item of a menu without a mark has an icon")
+    __fail("gui: only a button, an icon, a page of a navigation or an item of a menu without a mark has an icon")
   } else {
     if(name != "") {
       guiIconPlace(name)
@@ -510,7 +513,7 @@ def pressAt(canvas: Widget, x: Int, y: Int): Unit = {
 // What the user would do: press a key, written as for `shortcut`, in a window
 // or on a canvas.
 def pressKey(widget: Widget, keys: String): Unit = {
-  val id = guiCheck(widget)
+  val id = guiPart(guiCheck(widget))
   val parsed = guiAdd(guiAShortcut(), guiInts[id][pOwner])
   guiParseKeys(parsed, keys)
   val mods = guiInts[parsed][pMods]
@@ -521,6 +524,7 @@ def pressKey(widget: Widget, keys: String): Unit = {
     if(guiIsCanvas(guiKind(id)) && guiHasKeys(id)) {
       guiTyped(id, key, if(length(key) == 1 && mods < guiControlKey) (if(mods == 1) key else toLowerCase(key)) else "", mods)
     } else if(guiLinesKey(id, key, mods)) ()
+    else if(key == "Tab" && mods <= guiShiftKey) backendTab(guiInts[id][pOwner], if(mods == guiShiftKey) -1 else 1)
     else if(guiHasLines(id) && key == "A" && mods == guiControlKey) guiChooseRows(id)
     else if(guiHasLines(id) && !guiIsTree(guiKind(id)) && mods <= guiShiftKey && length(key) == 1) guiSeek(id, key)
     else if(key == "Enter" && mods == 0) {

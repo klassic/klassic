@@ -1,0 +1,207 @@
+// ---- columns that change their places, and columns that are not shown. The
+// numbers of the columns stay those of the program.
+
+private def guiColumnsOf(table: Widget): Int = {
+  guiMakesColumns = true
+  guiTableOf(table)
+}
+
+private def guiCheckColumn(id: Int, column: Int): Unit = if(column < 0 || column >= guiHeads[id].size()) {
+  __fail("gui: there is no column #{column}")
+}
+
+private def guiIsHidden(id: Int, column: Int): Boolean = guiMakesColumns && column < guiUnseen[id].size() && guiUnseen[id][column]
+
+// The columns from left to right, also those that are not shown.
+private def guiAllColumns(id: Int): Array<Int> = if(guiMakesColumns && guiShuffled[id]) backendColumnOrder(id) else {
+  val places: Array<Int> = Array#empty()
+  while(places.size() < guiHeads[id].size()) {
+    places.push(places.size())
+  }
+  places
+}
+
+// The columns that are shown, from left to right.
+private def guiSeenColumns(id: Int): Array<Int> = if(!guiMakesColumns) guiAllColumns(id) else {
+  val seen: Array<Int> = Array#empty()
+  foreach(column in guiAllColumns(id)) {
+    if(!guiIsHidden(id, column)) {
+      seen.push(column)
+    }
+  }
+  seen
+}
+
+// The column shown `by` places to the right of another, or -1. Columns of check
+// boxes are left out, since nothing is written there.
+private def guiColumnBeside(id: Int, column: Int, by: Int): Int = {
+  val seen: Array<Int> = Array#empty()
+  foreach(place in guiSeenColumns(id)) {
+    if(guiCellKind(id, place) != guiTickCells) {
+      seen.push(place)
+    }
+  }
+  mutable found = -1
+  mutable at = 0
+  while(at < seen.size()) {
+    if(seen[at] == column && at + by >= 0 && at + by < seen.size()) {
+      found = seen[at + by]
+    }
+    at += 1
+  }
+  found
+}
+
+// Show a column of a table, or hide it. One column always stays.
+def setColumnVisible(table: Widget, column: Int, visible: Boolean = true): Unit = {
+  val id = guiColumnsOf(table)
+  guiCheckColumn(id, column)
+  while(guiUnseen[id].size() < guiHeads[id].size()) {
+    guiUnseen[id].push(false)
+  }
+  if(guiUnseen[id][column] == visible) {
+    if(!visible && guiSeenColumns(id).size() == 1) {
+      __fail("gui: a table shows at least one column")
+    }
+    guiUnseen[id][column] = !visible
+    backendShowColumn(id, column, visible)
+    guiMarkColumns(id)
+  }
+}
+
+def columnVisible(table: Widget, column: Int): Boolean = {
+  val id = guiTableOf(table)
+  guiCheckColumn(id, column)
+  !guiIsHidden(id, column)
+}
+
+// Put the columns with these numbers first, from left to right; the others
+// follow in the order they have.
+def setColumnOrder(table: Widget, order: List<Int>): Unit = {
+  val id = guiColumnsOf(table)
+  val places: Array<Int> = Array#empty()
+  foreach(column in order) {
+    guiCheckColumn(id, column)
+    if(guiContains(places, column)) {
+      __fail("gui: column #{column} is in the order twice")
+    }
+    places.push(column)
+  }
+  foreach(column in guiAllColumns(id)) {
+    if(!guiContains(places, column)) {
+      places.push(column)
+    }
+  }
+  guiShuffled[id] = true
+  backendOrderColumns(id, places)
+}
+
+// The numbers of the columns from left to right, also where the user has moved
+// them: what `setColumnOrder` takes the next time the program runs.
+def columnOrder(table: Widget): List<Int> = Array#toList(guiAllColumns(guiTableOf(table)))
+
+// Let the user drag the columns to other places by their titles, and choose
+// which are shown from a menu that the right button opens on a title.
+def setCustomizable(table: Widget, custom: Boolean = true): Unit = {
+  val id = guiColumnsOf(table)
+  val old = guiHeadMenu(id)
+  if(custom != (old >= 0)) {
+    guiShuffled[id] = true
+    if(custom) {
+      val menu = guiAdd(guiAMenu(), id)
+      guiInts[menu][pFlag] = 3
+      backendMenu(menu)
+      mutable at = 0
+      foreach(title in guiHeads[id]) {
+        val column = at
+        menuCheck(#Widget(menu), title, !guiIsHidden(id, column), (on) => setColumnVisible(table, column, on))
+        at += 1
+      }
+      guiMarkColumns(id)
+    } else {
+      remove(#Widget(old))
+    }
+    backendCustomColumns(id, custom)
+  }
+}
+
+// The menu of the titles of a table, or -1 if the user cannot change its columns.
+private def guiHeadMenu(id: Int): Int = {
+  mutable found = -1
+  if(guiMakesColumns && guiIsTable(guiKind(id))) {
+    foreach(kid in guiKids[id]) {
+      if(guiIsMenu(guiKind(kid)) && guiInts[kid][pFlag] == 3) {
+        found = kid
+      }
+    }
+  }
+  found
+}
+
+// Let that menu say which columns are shown. The last one cannot be hidden.
+private def guiMarkColumns(id: Int): Unit = {
+  val menu = guiHeadMenu(id)
+  if(menu >= 0) {
+    val last = guiSeenColumns(id).size() == 1
+    mutable at = 0
+    foreach(item in guiKids[menu]) {
+      setChecked(#Widget(item), !guiIsHidden(id, at))
+      setEnabled(#Widget(item), !last || guiIsHidden(id, at))
+      at += 1
+    }
+  }
+}
+
+// ---- columns that show something else than texts
+
+private def guiSetKind(table: Widget, column: Int, kind: Int, on: Boolean): Unit = {
+  guiMakesKinds = true
+  val id = guiTableOf(table)
+  guiCheckColumn(id, column)
+  while(guiKinds[id].size() < guiHeads[id].size()) {
+    guiKinds[id].push(0)
+  }
+  if(on || guiKinds[id][column] == kind) {
+    guiKinds[id][column] = if(on) kind else 0
+    backendCellKind(id, column)
+  }
+}
+
+// Show a column of a table as check boxes, for cells that are "true" or not. In a
+// table with `setEditable` a press changes one, and so does the space bar for the
+// chosen rows; `onEdit` then gets "true" or "false".
+def setColumnChecks(table: Widget, column: Int, checks: Boolean = true): Unit = guiSetKind(table, column, guiTickCells, checks)
+
+// Show a column of a table as bars, for cells with numbers from 0 to 100.
+def setColumnBars(table: Widget, column: Int, bars: Boolean = true): Unit = guiSetKind(table, column, guiBarCells, bars)
+
+private def guiCellTicked(id: Int, row: Int, column: Int): Boolean = row >= 0 && row < guiRows[id].size() && column < guiRows[id][row].size() && guiRows[id][row][column] == "true"
+
+// The first column with check boxes that is shown, or -1.
+private def guiFirstTicks(id: Int): Int = if(!guiMakesKinds) -1 else {
+  mutable found = -1
+  foreach(column in guiSeenColumns(id)) {
+    if(found < 0 && guiCellKind(id, column) == guiTickCells) {
+      found = column
+    }
+  }
+  found
+}
+
+// The user changes the check box in a cell.
+private def guiFlip(id: Int, row: Int, column: Int): Unit = if(guiMakesKinds && guiMakesRows() && row >= 0 && guiInts[id][pEnabled] == 1 && guiInts[id][pStyle] == 1) {
+  val text = if(guiCellTicked(id, row, column)) "false" else "true"
+  guiEditedCells.push((id, row, column, text))
+  setCell(#Widget(id), row, column, text)
+  guiRaise(id, aEdit)
+}
+
+// Change the check box in a cell as the user does, with what follows from it.
+def toggleCell(table: Widget, row: Int, column: Int): Unit = {
+  val id = guiTableOf(table)
+  guiRowOf(id, row)
+  if(guiCellKind(id, column) != guiTickCells) {
+    __fail("gui: column #{column} has no check boxes, see setColumnChecks")
+  }
+  guiFlip(id, row, column)
+}

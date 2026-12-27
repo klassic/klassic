@@ -1,0 +1,63 @@
+// Columns with check boxes and with bars.
+import std.gui
+import std.result.{attempt}
+
+val win = window("Cells", 600, 300)
+val tasks = table(win, ["Task", "Done", "Progress"])
+setRows(tasks, [["Write", "true", "100"], ["Test", "", "45"], ["Ship", "maybe", "7.5%"], ["Rest", "false", ""], ["Far", "false", "250"]])
+setColumnChecks(tasks, 1)
+setColumnBars(tasks, 2)
+show(win)
+step(false)
+
+// Nothing changes until the table is editable.
+toggleCell(tasks, 0, 1)
+step(false)
+println(cell(tasks, 0, 1))
+setEditable(tasks, (row, column, text) => println("edit #{row} #{column} #{text}"))
+toggleCell(tasks, 0, 1)
+toggleCell(tasks, 1, 1)
+step(false)
+println(cell(tasks, 0, 1) + " " + cell(tasks, 1, 1))
+// Twice before a handler runs: each edit tells its own text.
+toggleCell(tasks, 4, 1)
+toggleCell(tasks, 4, 1)
+step(false)
+setCell(tasks, 2, 2, "80")
+setCell(tasks, 2, 1, "true")
+step(false)
+
+// The rows keep their numbers when they are sorted, also by such a column.
+sortRows(tasks, 1, false)
+toggleCell(tasks, 1, 1)
+step(false)
+sortRows(tasks, 2)
+step(false)
+selectRows(tasks, [1])
+pressKey(tasks, "Ctrl+C")
+println(clipboard())
+fitColumns(tasks)
+step(false)
+
+// Beside check boxes for the rows, and with other columns in front
+setCheckable(tasks, (row, on) => println("row #{row} #{on}"))
+setRowStyle(tasks, 1, background = "accent")
+setCustomizable(tasks)
+setColumnOrder(tasks, [2, 1])
+toggleRow(tasks, 1)
+toggleCell(tasks, 3, 1)
+step(false)
+setEnabled(tasks, false)
+toggleCell(tasks, 3, 1)
+step(false)
+setEnabled(tasks, true)
+
+// Texts again
+setColumnBars(tasks, 1, false)
+setColumnChecks(tasks, 1, false)
+setColumnBars(tasks, 2, false)
+step(false)
+println(attempt(() => toggleCell(tasks, 0, 1)))
+println(attempt(() => setColumnChecks(tasks, 3)))
+println(attempt(() => setColumnBars(win, 0)))
+println(attempt(() => toggleCell(tasks, 9, 1)))

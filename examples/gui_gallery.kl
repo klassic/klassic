@@ -1,7 +1,7 @@
 // Every kind of widget, page by page, in the theme and the color you choose.
 import std.gui
 
-val win = window("Gallery", 820, 600)
+val win = window("Gallery", 940, 640)
 val state = statusBar(win, "Try the widgets: what they say appears here")
 def say(text: String): Unit = setText(state, text)
 
@@ -21,11 +21,11 @@ label(bar, "Accent")
 colorPicker(bar, "#2563eb", (color) => { setAccent(color); draw() })
 toggle(bar, "Dark", isDark(), (on) => { setTheme(if(on) "dark" else "light"); draw() })
 
-val book = tabs(win).grow()
+val book = navigation(win).grow()
 
 // ---- buttons and choices
 
-val first = scrollPane(page(book, "Buttons")).grow()
+val first = scrollPane(page(book, "Buttons").icon("check")).grow()
 heading(first, "Buttons")
 val buttons = row(first)
 button(buttons, "Plain", () => say("Plain"))
@@ -35,6 +35,9 @@ button(buttons, "Flat", () => say("Flat")).flat()
 button(buttons, "Own color", () => say("Own color")).background("#0f766e").color("#ffffff")
 button(buttons, "Off").enabled(false)
 link(buttons, "A link", () => say("A link"))
+val export = menuButton(buttons, "Export")
+menuItem(export, "As a table", () => say("Exported as a table"))
+menuItem(export, "As a picture", () => say("Exported as a picture"))
 
 val choices = row(first)
 val some = group(choices, "Any of them")
@@ -45,6 +48,13 @@ radioGroup(one, ["Tea", "Coffee", "Water"], 1, (at) => say("Drink #{at}"))
 val on = group(choices, "On or off")
 toggle(on, "Wi-Fi", true, (yes) => say("Wi-Fi is #{yes}"))
 toggle(on, "Flight mode", false, (yes) => say("Flight mode is #{yes}"))
+
+val spans = row(first)
+label(spans, "Side by side")
+segments(spans, ["Day", "Week", "Month", "Year"], 1, (at) => say("Span #{at}"))
+
+val rare = expander(first, "More to choose", onToggle = (open) => say(if(open) "Opened" else "Closed"))
+checkbox(rare, "Shown only when it is open", true)
 
 val measures = group(first, "Amounts")
 val amounts = grid(measures, 2)
@@ -67,7 +77,7 @@ def change(n: Int): Unit = {
 
 // ---- typing
 
-val second = page(book, "Text")
+val second = page(book, "Text").icon("edit")
 heading(second, "Text")
 paragraph(second, "A paragraph is broken into lines that fit the window. Labels stay on one line, headings are larger, and all of them take a color of the theme or one of your own.").color("muted")
 val fields = grid(second, 2)
@@ -91,8 +101,8 @@ check(mail.text())
 
 // ---- lists
 
-val third = page(book, "Lists")
-val parts = splitPane(third, 32).grow()
+val third = tabs(page(book, "Lists").icon("list")).grow()
+val parts = splitPane(page(third, "A tree and a table"), 32).grow()
 val files = tree(parts, (node) => open(node))
 val project = addNode(files, -1, "project")
 val sources = addNode(files, project, "src")
@@ -114,6 +124,7 @@ foreach(row in [0 1 3 4 5 6 7]) { setRowIcon(planets, row, "star") }
 alignRight(planets, 1)
 alignRight(planets, 2)
 setSortable(planets)
+setCustomizable(planets)
 setCheckable(planets, (row, on) => say("#{cell(planets, row, 0)} is #{if(on) "marked" else "not marked"}"))
 checkRow(planets, 2)
 setRowStyle(planets, 2, "success", bold = true)
@@ -122,9 +133,22 @@ dragRows(planets, planets, (row, place) => moveRow(planets, row, place))
 val beside = contextMenu(planets)
 menuItem(beside, "Copy the name", () => if(planets.selected() >= 0) setClipboard(cell(planets, planets.selected(), 0)))
 
+val basket = listBox(page(third, "A list"), ["Apples", "Bread", "Cheese", "Milk"], (at) => say("Line #{at}"))
+setMultiSelect(basket)
+val tasks = table(page(third, "Tasks"), ["Task", "Done", "Progress"])
+setRows(tasks, [["Draw the icons", "true", "100"], ["Write the texts", "false", "65"], ["Try it on a small screen", "false", "10"]])
+setColumnChecks(tasks, 1)
+setColumnBars(tasks, 2)
+setColumnWidths(tasks, [0, 80, 220])
+setEditable(tasks, (row, column, text) => say(cell(tasks, row, 0) + (if(cell(tasks, row, 1) == "true") " is done" else " is still to do")))
+val bottom = footer(win)
+label(bottom, "A footer holds buttons for the whole window").color("muted")
+spacer(bottom)
+button(bottom, "Close", () => close(win)).primary()
+
 // ---- dialogs
 
-val fourth = page(book, "Dialogs")
+val fourth = page(book, "Dialogs").icon("info")
 val asks = grid(fourth, 2)
 button(asks, "Message", () => alert(win, "The file has been saved", "It is in your documents.")).align("fill")
 label(asks, "says something")
@@ -150,7 +174,7 @@ label(asks, "is the system's own dialog")
 
 // ---- pictures
 
-val fifth = page(book, "Pictures")
+val fifth = page(book, "Pictures").icon("star")
 heading(fifth, "Icons")
 val icons = grid(fifth, 17)
 foreach(name in iconNames()) { icon(icons, name, 24).tooltip(name) }

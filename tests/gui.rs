@@ -80,6 +80,11 @@ fn widgets_answer_the_same_on_every_system() {
         "paragraphs",
         "pictures",
         "charts",
+        "parts",
+        "columns",
+        "tab",
+        "cells",
+        "calendar",
         "random",
         "random_windows",
     ];

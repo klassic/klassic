@@ -58,6 +58,7 @@ println(attempt(() => setLimit(richText(win), 3)))
 // ---- times
 
 println(lunch.time())
+onFocus(lunch, (has) => ())
 focus(lunch)
 selectAll(lunch)
 write(lunch, "9")

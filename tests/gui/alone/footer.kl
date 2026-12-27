@@ -1,0 +1,10 @@
+// Only a bar at the bottom.
+import std.gui
+
+val win = window("Footer", 300, 200)
+val state = label(footer(win), "ready")
+show(win)
+step(false)
+setText(state, "done")
+step(false)
+println(text(state))

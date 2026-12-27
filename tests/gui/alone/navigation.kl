@@ -1,0 +1,12 @@
+// Only pages with their titles at the side.
+import std.gui
+
+val win = window("Navigation", 400, 200)
+val nav = navigation(win, (place) => println("page #{place}"))
+label(page(nav, "First").icon("home"), "1")
+label(page(nav, "Second"), "2")
+show(win)
+step(false)
+choose(nav, 1)
+step(false)
+println(selected(nav))
