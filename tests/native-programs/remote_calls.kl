@@ -49,7 +49,8 @@ println(nine)
 callGrpcEach(client, "Math/Count", #Number(4), (n: #Number) => println(n))
 val sum: #Number = callGrpcMany(client, "demo.Math/Sum", (send: (#Number) => Unit) => foreach(i in [1 2 3]) send(#Number(i)))
 println(sum)
-def square(n: Int, timeout: Int = 60000): String = attempt(() => { val r: #Number = callGrpc(client, "demo.Math/Square", #Number(n), timeout); r.value }) match {
+// No time limit: with a collection before every allocation, eight calls at once take over a minute on Windows.
+def square(n: Int, timeout: Int = 0): String = attempt(() => { val r: #Number = callGrpc(client, "demo.Math/Square", #Number(n), timeout); r.value }) match {
   case Ok(v) => "#{v}"
   case Err(m) => m
 }
