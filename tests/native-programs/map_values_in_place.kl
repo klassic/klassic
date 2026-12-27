@@ -1,0 +1,45 @@
+import std.list
+import std.map
+
+// `m = m.put(k, v)` writes the value into the item the map has, if the map has
+// it for itself. Whatever else got the map keeps its values.
+mutable m = %["a": 1 "b": 2]
+m = m.put("a", 5)
+m = m.put("c", 6)
+val before = m
+m = m.put("a", 7)
+m = m.put("c", 8)
+m = m.put("a", 9)
+println("#{before} #{m}")
+
+val other = m.put("b", 0)
+m = m.put("b", 3)
+m = m.put("b", 4)
+println("#{other} #{m}")
+
+foreach((k, v) in m) {
+  m = m.put(k, v * 10)
+  m = m.put(k, m[k] + 1)
+}
+println(m)
+
+// A key gives way to one that is equal.
+mutable zeros = %[0.0: 1]
+zeros = zeros.put(0.0, 2)
+zeros = zeros.put(-0.0, 3)
+println(zeros)
+mutable pairs = %[(0.0, 1): "x"]
+pairs = pairs.put((0.0, 1), "y")
+pairs = pairs.put((-0.0, 1), "z")
+println(pairs)
+
+// Values that are objects, while the collector is at work.
+mutable lists: Map<Int, List<Int>> = %[]
+foreach(i in range(0, 3000)) { lists = lists.put(i % 7, cons(i, lists.getOrElse(i % 7, []).take(3))) }
+println(lists)
+mutable names: Map<String, String?> = %[]
+names = names.put("a", null)
+names = names.put("a", "one")
+val held = names
+names = names.put("a", null)
+println("#{held} #{names}")

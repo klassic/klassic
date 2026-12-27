@@ -12,12 +12,12 @@
 //           number | hash << 28 and the next one
 //
 // Both trees have nodes of eight fields, and an owner, and `depth` levels, so a table has at
-// most as many numbers as buckets. An item is [key, value] in a map and
+// most as many numbers as buckets. An item is [key, value, owner] in a map and
 // [element] in a set. An entry without a next one is just its number if that
 // can be kept in place of a reference. An update copies the nodes on the way to
 // what it changes, so older versions of the table stay whole. Only a table that
-// is still being built is changed in place, and nodes whose owner is the `owner`
-// of the update: a variable, the only place the node can be reached from
+// is still being built is changed in place, and nodes and items whose owner is the
+// `owner` of the update: a variable, the only place they can be reached from
 // (owned_tables.rs). 0 owns nothing. `__treeGet(node, depth, at)` is what a tree
 // has for a number, or null.
 
@@ -204,29 +204,33 @@ def klassicTableRefill(table: Ref, depth: Int, next: Int, number: Int, entries: 
 def klassicMapPut(table: Ref, key, value: Ref, owner: Int): Ref = {
   val hash = __hash(key)
   val number = klassicTableNumber(table, key, hash)
-  val item = __object(key, value)
-  if(number == -1) klassicTableAppend(table, hash, item, owner)
-  else klassicItemPut(table, number, item, owner)
+  if(number == -1) klassicTableAppend(table, hash, __item(key, value, owner), owner)
+  else klassicItemPut(table, number, key, value, owner)
 }
 
 // The same with the number of the key, -1 for one that is not there, or -2 if
 // nobody has looked.
 def klassicMapPutAt(table: Ref, key, value: Ref, owner: Int, number: Int): Ref =
   if(number == -2) klassicMapPut(table, key, value, owner)
-  else {
-    val item = __object(key, value)
-    if(number == -1) klassicTableAppend(table, __hash(key), item, owner)
-    else klassicItemPut(table, number, item, owner)
-  }
+  else if(number == -1) klassicTableAppend(table, __hash(key), __item(key, value, owner), owner)
+  else klassicItemPut(table, number, key, value, owner)
 
-// Another item for a number of the table.
-def klassicItemPut(table: Ref, number: Int, item: Ref, owner: Int): Ref = {
+// Another value for the item with a number, whose key is equal to `key`.
+def klassicItemPut(table: Ref, number: Int, key, value: Ref, owner: Int): Ref = {
   val depth = klassicTableDepth(table)
   val items = __field(table, 1)
-  if(__ownedBy(items, owner)) {
-    klassicTreeChange(items, depth, number, item, owner)
+  val known = __treeGet(items, depth, number)
+  if(__itemOwnedBy(known, owner)) {
+    if(__equalsMayDiffer(key)) __setField(known, 0, __ref(key))
+    __setField(known, 1, value)
     table
-  } else __object(__field(table, 0), klassicTreeSet(items, depth, number, item, owner), __field(table, 2))
+  } else {
+    val item = __item(key, value, owner)
+    if(__ownedBy(items, owner)) {
+      klassicTreeChange(items, depth, number, item, owner)
+      table
+    } else __object(__field(table, 0), klassicTreeSet(items, depth, number, item, owner), __field(table, 2))
+  }
 }
 
 def klassicSetAdd(table: Ref, element, owner: Int): Ref = {

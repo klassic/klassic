@@ -1656,6 +1656,8 @@ struct Emitter<M: Machine> {
     /// Where the code of the latest `push_rooted` starts and ends, and the
     /// register it pushed.
     last_rooted_push: Option<(usize, usize, Reg)>,
+    /// The same of the last `push_word`.
+    last_push: Option<(usize, usize, Reg)>,
     has_threads: bool,
     /// What functions use of their surroundings, in a program with threads. A
     /// thread starts on a copy of the frame, so such a `mutable` is an object.
@@ -5593,7 +5595,7 @@ impl<M: Machine> Emitter<M> {
 
     /// The type of an operand that one instruction reads into any register: a
     /// constant, or a number or truth value in a slot of the frame.
-    fn plain_operand(&self, expr: &Expr) -> Option<ValueType> {
+    pub(super) fn plain_operand(&self, expr: &Expr) -> Option<ValueType> {
         match expr {
             Expr::Int { .. } => Some(ValueType::Int),
             Expr::Double { .. } => Some(ValueType::Double),
@@ -5610,7 +5612,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Read a `plain_operand` into `register`. Changes nothing else.
-    fn load_plain_operand(&mut self, register: Reg, expr: &Expr) {
+    pub(super) fn load_plain_operand(&mut self, register: Reg, expr: &Expr) {
         match expr {
             Expr::Int { value, .. } => self.asm.mov_imm64(register, *value as u64),
             Expr::Double { value, .. } => self.asm.mov_imm64(register, value.to_bits()),
@@ -6674,6 +6676,28 @@ impl<M: Machine> Emitter<M> {
         let start = self.asm.code_end();
         self.emit_push_rooted(reg);
         self.last_rooted_push = Some((start, self.asm.code_end(), reg));
+    }
+
+    /// Push a value that is no reference.
+    fn push_word(&mut self, reg: Reg) {
+        let start = self.asm.code_end();
+        self.asm.push(reg);
+        self.last_push = Some((start, self.asm.code_end(), reg));
+    }
+
+    /// Pop what `push_word` pushed.
+    fn pop_word(&mut self, reg: Reg) {
+        // Nothing ran since the push: the value is still in its register.
+        if let Some((start, end, pushed)) = self.last_push.take()
+            && end == self.asm.code_end()
+            && self.asm.undo_to(start)
+        {
+            if pushed != reg {
+                self.asm.mov_reg(reg, pushed);
+            }
+            return;
+        }
+        self.asm.pop(reg);
     }
 
     fn emit_push_rooted(&mut self, reg: Reg) {
@@ -8561,7 +8585,7 @@ impl<M: Machine> Emitter<M> {
 
     /// Move the parts from the machine stack into the object in x0, which was
     /// just allocated, from `offset` on. Clobbers x1, x2 and x8.
-    fn emit_fill_object(&mut self, offset: u32, parts: &[Part]) {
+    pub(super) fn emit_fill_object(&mut self, offset: u32, parts: &[Part]) {
         for (position, part) in parts.iter().enumerate().rev() {
             // There can be thousands of parts.
             self.asm.extend_branches();
@@ -12944,6 +12968,11 @@ impl<M: Machine> Emitter<M> {
         let mut lambda_params: Vec<(String, usize)> = Vec::new();
         let mut dict_params: Vec<(String, Vec<(String, usize)>)> = Vec::new();
         let mut value_annotations: Vec<Option<String>> = Vec::new();
+        // What functions among the arguments read is known only later.
+        let in_registers = self.travels_in_registers(&params, &body)
+            && !arguments
+                .iter()
+                .any(|argument| self.may_bring_functions(argument));
         for (position, (param, argument)) in params.iter().zip(arguments.iter()).enumerate() {
             // A lambda argument is not a value: it is interned and the
             // parameter name is bound to it inside the specialisation, so a
@@ -12989,6 +13018,17 @@ impl<M: Machine> Emitter<M> {
                 dict_params.push((param.clone(), dict));
                 continue;
             }
+            if in_registers
+                && let Some((late, ty)) = self.late_argument(argument, &arguments[position + 1..])
+                && !matches!(ty, ValueType::Unit | ValueType::Never)
+                && parameter_type(ty, param_annotations.get(position)) == ty
+            {
+                rooted.push(late);
+                argument_types.push(ty);
+                value_params.push((param.clone(), ty));
+                value_annotations.push(param_annotations.get(position).cloned().flatten());
+                continue;
+            }
             let mut ty = self.expression(argument)?;
             if ty == ValueType::Unit {
                 return Err(unsupported(argument.span(), "a unit-typed argument"));
@@ -13030,7 +13070,7 @@ impl<M: Machine> Emitter<M> {
                     .iter()
                     .any(|(known, captured)| known == index && captured.name == name)
                 {
-                    let hidden = self.push_hidden(&name, (slot, ty), &mut rooted);
+                    let hidden = self.push_hidden(&name, (slot, ty), false, &mut rooted);
                     capture_params.push((*index, hidden));
                 }
             }
@@ -13056,6 +13096,7 @@ impl<M: Machine> Emitter<M> {
                 reached
                     .iter()
                     .map(|(params, body)| (params.as_slice(), body)),
+                in_registers,
                 &mut rooted,
             )
         };
@@ -13823,6 +13864,24 @@ impl<M: Machine> Emitter<M> {
         let index = self.intern_lambda(params, body);
         self.lambda_envs[index].values = values;
         index
+    }
+
+    /// Whether an argument may be compiled into the function that gets it, with
+    /// what it reads as further arguments.
+    fn may_bring_functions(&mut self, argument: &Expr) -> bool {
+        match argument {
+            Expr::Lambda { .. } | Expr::RecordLiteral { .. } => true,
+            Expr::Identifier { name, .. } => {
+                self.lookup(name).is_none()
+                    || self.lookup_lambda(name).is_some()
+                    || self.lookup_dict(name).is_some()
+            }
+            // One with functions that read variables is an ordinary value.
+            Expr::Call { .. } => {
+                !self.global_uses.is_empty() && self.dict_value_of(argument).is_some()
+            }
+            _ => false,
+        }
     }
 
     /// The field-to-lambda mapping of an expression that denotes a dictionary
@@ -14694,7 +14753,17 @@ impl<M: Machine> Emitter<M> {
         // heap-reference argument is parked as a root for that window, the
         // same discipline every other multi-operand site follows.
         let mut rooted = Vec::with_capacity(arguments.len());
-        for (argument, (_, expected)) in arguments.iter().zip(params.iter()) {
+        let body = self.functions[index].1.body.clone();
+        let names: Vec<String> = params.iter().map(|(name, _)| name.clone()).collect();
+        let in_registers = self.travels_in_registers(&names, &body);
+        for (position, (argument, (_, expected))) in arguments.iter().zip(&params).enumerate() {
+            if in_registers
+                && let Some((late, ty)) = self.late_argument(argument, &arguments[position + 1..])
+                && ty == *expected
+            {
+                rooted.push(late);
+                continue;
+            }
             let ty = self.expression(argument)?;
             let ty = self.unbox_nullable_for(ty, *expected);
             let ty = self.narrow_record(ty, *expected);
@@ -14703,9 +14772,7 @@ impl<M: Machine> Emitter<M> {
             }
             self.push_argument(is_heap_pointer(ty), &mut rooted);
         }
-        let body = self.functions[index].1.body.clone();
-        let names: Vec<String> = params.iter().map(|(name, _)| name.clone()).collect();
-        let globals = self.push_globals([(names.as_slice(), &body)], &mut rooted);
+        let globals = self.push_globals([(names.as_slice(), &body)], in_registers, &mut rooted);
         self.settle_globals(index, globals, span)?;
         if in_tail_position && self.emit_tail_call(label, &rooted, ret) {
             self.pending.push(index);

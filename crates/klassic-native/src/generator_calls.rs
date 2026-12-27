@@ -11,6 +11,7 @@ use klassic_syntax::Expr;
 use super::generator_closures::plain_name;
 use super::{ARG_REGS, Emitter, ValueType, is_heap_pointer, unsupported};
 use crate::machine::{BranchKind, Label, Machine, Reg};
+use crate::owned_tables::assigns;
 use klassic_span::Diagnostic;
 
 /// A value passed besides the declared arguments.
@@ -236,6 +237,10 @@ impl GlobalUses {
         }
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
     /// The globals evaluating `expr` can reach, in a fixed order.
     pub(super) fn reached_by(&self, expr: &Expr) -> Vec<String> {
         self.reached_from(&[], expr)
@@ -271,6 +276,18 @@ impl GlobalUses {
         reached.sort();
         reached
     }
+}
+
+/// Where an argument waits for the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Passed {
+    /// On the machine stack, above those before it.
+    Pushed {
+        rooted: bool,
+    },
+    /// In the slot of a variable.
+    Slot(u32),
+    Constant(u64),
 }
 
 impl<M: Machine> Emitter<M> {
@@ -313,12 +330,13 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Push the value of the binding at `offset`, rooted when it is a heap
-    /// reference.
+    /// reference, or have it read `late`.
     pub(super) fn push_hidden(
         &mut self,
         name: &str,
         (offset, ty): (u32, ValueType),
-        rooted: &mut Vec<bool>,
+        late: bool,
+        passed: &mut Vec<Passed>,
     ) -> Hidden {
         let boxed = self.boxed_mutable_slots.contains(&offset);
         let plain = plain_name(name);
@@ -326,8 +344,12 @@ impl<M: Machine> Emitter<M> {
             // The callee would assign its own copy.
             self.wants_box.insert(plain.to_owned());
         }
-        self.load_binding(offset);
-        self.push_argument(is_heap_pointer(ty) || boxed, rooted);
+        if late {
+            passed.push(Passed::Slot(offset));
+        } else {
+            self.load_binding(offset);
+            self.push_argument(is_heap_pointer(ty) || boxed, passed);
+        }
         Hidden {
             name: name.to_owned(),
             ty,
@@ -337,21 +359,77 @@ impl<M: Machine> Emitter<M> {
 
     /// Push the evaluated argument in x0. The remaining arguments can
     /// allocate, so a heap reference is a root until the callee has it.
-    pub(super) fn push_argument(&mut self, heap: bool, rooted: &mut Vec<bool>) {
+    pub(super) fn push_argument(&mut self, heap: bool, passed: &mut Vec<Passed>) {
         if heap {
             self.push_rooted(Reg::X0);
         } else {
-            self.asm.push(Reg::X0);
+            self.push_word(Reg::X0);
         }
-        rooted.push(heap);
+        passed.push(Passed::Pushed { rooted: heap });
     }
 
-    /// Push the program bindings that running any of `functions`, given as
+    /// An argument that is as good read when all others are evaluated, right
+    /// into the register it travels in, and its type: a constant, or a variable
+    /// that the arguments behind it, `later`, leave alone.
+    pub(super) fn late_argument(
+        &self,
+        argument: &Expr,
+        later: &[Expr],
+    ) -> Option<(Passed, ValueType)> {
+        match argument {
+            Expr::Int { value, .. } => Some((Passed::Constant(*value as u64), ValueType::Int)),
+            Expr::Double { value, .. } => {
+                Some((Passed::Constant(value.to_bits()), ValueType::Double))
+            }
+            Expr::Bool { value, .. } => {
+                Some((Passed::Constant(u64::from(*value)), ValueType::Bool))
+            }
+            Expr::Identifier { name, .. } => {
+                let (slot, ty) = self.lookup(name)?;
+                let stays = !self.boxed_mutable_slots.contains(&slot)
+                    && !self.homes.contains_key(&slot)
+                    && !(self.mutable_names.contains(name)
+                        && later.iter().any(|argument| assigns(argument, name)));
+                stays.then_some((Passed::Slot(slot), ty))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a function with these parameters, body and number of arguments
+    /// gets all of them in registers, the program bindings it reads included.
+    pub(super) fn travels_in_registers(&self, params: &[String], body: &Expr) -> bool {
+        params.len() <= ARG_REGS.len()
+            && params.len() + self.global_uses.reached_from(params, body).len() <= ARG_REGS.len()
+    }
+
+    /// Bring the arguments into their registers: the pushed ones, last one on
+    /// top, then the others. x0 comes last, since reading a cell needs it.
+    pub(super) fn emit_take_arguments(&mut self, passed: &[Passed]) {
+        let registers = || ARG_REGS.iter().zip(passed).rev();
+        for (register, passed) in registers() {
+            match passed {
+                Passed::Pushed { rooted: true } => self.pop_rooted(*register),
+                Passed::Pushed { rooted: false } => self.pop_word(*register),
+                _ => {}
+            }
+        }
+        for (register, passed) in registers() {
+            match passed {
+                Passed::Slot(slot) => self.load_slot(*register, *slot),
+                Passed::Constant(value) => self.asm.mov_imm64(*register, *value),
+                Passed::Pushed { .. } => {}
+            }
+        }
+    }
+
+    /// Pass the program bindings that running any of `functions`, given as
     /// parameters and body, can read.
     pub(super) fn push_globals<'a>(
         &mut self,
         functions: impl IntoIterator<Item = (&'a [String], &'a Expr)>,
-        rooted: &mut Vec<bool>,
+        late: bool,
+        passed: &mut Vec<Passed>,
     ) -> Vec<Hidden> {
         let mut names: Vec<String> = functions
             .into_iter()
@@ -359,15 +437,15 @@ impl<M: Machine> Emitter<M> {
             .collect();
         names.sort();
         names.dedup();
-        let mut passed = Vec::new();
+        let mut hidden = Vec::new();
         for name in names {
             // One without a slot is a function, resolved while compiling, or
             // has not been given its value yet.
             if let Some(binding) = self.lookup_global(&name) {
-                passed.push(self.push_hidden(&name, binding, rooted));
+                hidden.push(self.push_hidden(&name, binding, late, passed));
             }
         }
-        passed
+        hidden
     }
 
     /// Record what a function compiled once is passed besides its arguments,
@@ -401,15 +479,9 @@ impl<M: Machine> Emitter<M> {
     ///
     /// Up to eight travel in registers. More stay on the stack, and x7 points
     /// at the last.
-    pub(super) fn emit_call_with_pushed(&mut self, label: Label, rooted: &[bool]) {
-        if rooted.len() <= ARG_REGS.len() {
-            for (register, rooted) in ARG_REGS.iter().zip(rooted).rev() {
-                if *rooted {
-                    self.pop_rooted(*register);
-                } else {
-                    self.asm.pop(*register);
-                }
-            }
+    pub(super) fn emit_call_with_pushed(&mut self, label: Label, passed: &[Passed]) {
+        if passed.len() <= ARG_REGS.len() {
+            self.emit_take_arguments(passed);
             self.asm.branch(label, BranchKind::Link);
             self.note_call_site();
             return;
@@ -418,11 +490,14 @@ impl<M: Machine> Emitter<M> {
         self.asm.branch(label, BranchKind::Link);
         self.note_call_site();
         // The function reads them through their cells.
-        let roots = rooted.iter().filter(|rooted| **rooted).count();
+        let roots = passed
+            .iter()
+            .filter(|passed| matches!(passed, Passed::Pushed { rooted: true }))
+            .count();
         self.keep_pushed_roots(roots);
         self.forget_pushed_roots(roots);
         self.emit_shadow_pop(roots);
-        self.asm.add_sp_imm(16 * rooted.len() as u32);
+        self.asm.add_sp_imm(16 * passed.len() as u32);
     }
 
     /// In a function's prologue: store argument `position` of `count` in the

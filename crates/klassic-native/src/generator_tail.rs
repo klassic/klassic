@@ -13,6 +13,7 @@ use klassic_span::collections::HashSet;
 
 use klassic_syntax::{ExitKind, Expr};
 
+use super::generator_calls::Passed;
 use super::generator_trace::CallKind;
 use super::{ARG_REGS, Emitter, ValueType, cells_among};
 use crate::machine::{BranchKind, Label, Machine};
@@ -176,18 +177,17 @@ impl<M: Machine> Emitter<M> {
     /// far. Answers false, having emitted nothing, when it has to be a call:
     /// arguments on the stack live in the frame that would go away, and a
     /// value of another type may need converting on its way out.
-    pub(super) fn emit_tail_call(&mut self, label: Label, rooted: &[bool], ret: ValueType) -> bool {
-        if rooted.len() > ARG_REGS.len() || self.tail.ret != Some(ret) {
+    pub(super) fn emit_tail_call(
+        &mut self,
+        label: Label,
+        passed: &[Passed],
+        ret: ValueType,
+    ) -> bool {
+        if passed.len() > ARG_REGS.len() || self.tail.ret != Some(ret) {
             return false;
         }
         self.emit_look(CallKind::Look);
-        for (register, rooted) in ARG_REGS.iter().zip(rooted).rev() {
-            if *rooted {
-                self.pop_rooted(*register);
-            } else {
-                self.asm.pop(*register);
-            }
-        }
+        self.emit_take_arguments(passed);
         let from = self.asm.new_label();
         self.asm.branch(from, BranchKind::Unconditional);
         let roots = if self.gc_gen.is_some() {
