@@ -1638,7 +1638,7 @@ struct Emitter<M: Machine> {
     /// declared in, collected before the block is compiled so the binding's
     /// slot can be typed for all of them; one map for each open block.
     pending_widenings: Vec<HashMap<String, Vec<Expr>>>,
-    /// Names bound to a string literal. Some builtins need the *text* of an
+    /// Names that a `val` binds to a string literal. Some builtins need the *text* of an
     /// argument at compile time -- `Dir#mkdirs` creates each parent directory,
     /// so it splits the path here -- and a literal put in a `val` first is the
     /// ordinary way to write one.
@@ -15038,8 +15038,9 @@ impl<M: Machine> Emitter<M> {
                 // it at compile time, and forget any older binding of this name
                 // so a shadowing one does not inherit the wrong text.
                 {
+                    // A `mutable` may hold another text by the time it is read.
                     let literal = match value.as_ref() {
-                        Expr::String { value, .. } => Some(value.clone()),
+                        Expr::String { value, .. } if !*mutable => Some(value.clone()),
                         _ => None,
                     };
                     let scope = self

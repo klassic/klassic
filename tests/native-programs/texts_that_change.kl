@@ -1,0 +1,28 @@
+// What a `mutable` holds when it is read counts, not the text it started with.
+mutable number = "1.5"
+println(String#parseDouble(number))
+number = "2.5"
+println(String#parseDouble(number))
+number = "none"
+println(String#isDouble(number))
+
+def last(texts: List<String>): String = {
+  mutable text = ""
+  foreach(each in texts) text = each
+  "#{String#isInt(text)} #{String#isLong(text)} #{String#isDouble(text)}"
+}
+println(last(["200"]))
+println(last(["200" "x"]))
+println(last(["x" "1.0"]))
+
+def longer(more: Boolean): Double = {
+  mutable text = "1"
+  if(more) text += "0"
+  String#parseDouble(text)
+}
+println((longer(false), longer(true)))
+
+// One that a `val` holds stays, also behind the same name further in.
+val fixed = "7"
+println(String#isInt(fixed))
+println(["x" "8"].map((fixed) => String#isInt(fixed)))

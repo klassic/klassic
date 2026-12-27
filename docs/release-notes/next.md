@@ -261,3 +261,7 @@ More for `std.gui`:
   copied the whole heap. It now does so only if the objects found alive demand it,
   which makes such programs up to 1.9 times as fast. When the live data nearly
   fills a third of the heap they are still slow: give them a larger one.
+- `String#parseDouble`, `String#isInt`, `String#isLong` and `String#isDouble` of a
+  `mutable` that was declared with a text in quotes went by that text, whatever had
+  been assigned since: after `mutable s = "1.5"` and `s = "2.5"`,
+  `String#parseDouble(s)` was 1.5. This is so in v0.11.0, v0.11.1 and v0.12.0.
