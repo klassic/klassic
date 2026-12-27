@@ -61,7 +61,8 @@ for `null` of a value that always is there.
 `m.get(key)` answers `null` for a key that the map does not have, `find` from
 `std.list` when no element fits, and `option` from `std.cli` when the option is
 not given. When a key has to be there, `m[key]` is shorter: it answers the plain
-value, and stops the program for a key that is missing.
+value, and stops the program for a key that is missing. Null itself is neither a
+key of a map nor an element of a set: putting it in stops the program.
 
 ```klassic
 val ages = %["ann": 40]
