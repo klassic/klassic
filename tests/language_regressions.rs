@@ -1740,7 +1740,7 @@ fn typechecker_specs_are_covered_more_directly() {
         Case {
             source: "[1 2 3].foldLeft(0)((sum, x) => sum + x)",
             expect: Expect::Error(
-                ":1:1: function expects 2 arguments but got 1; \
+                ":1:1: method `foldLeft` expects 2 arguments but got 1; \
                  they go into one pair of parentheses: `foldLeft(a, b)`",
             ),
             ..Case::DEFAULT
@@ -2232,7 +2232,11 @@ fn named_arguments_are_checked() {
             "there are 2 parameters but 3 arguments",
         ),
         (f, "println(x = 1)", "an assignment goes in braces"),
-        (p, "3.p()", "function expects 2 arguments but got 0"),
+        (
+            p,
+            "3.p()",
+            "method `p` expects 2 arguments but got 0 -- it is a (Int, Int) => Int",
+        ),
         (p, "3.p(n = 1)", "no argument for the parameter `k`"),
         (p, "3.p(1, m = 1)", "there is no parameter `m`"),
         (p, "3.p(1, n = \"a\")", "type mismatch"),

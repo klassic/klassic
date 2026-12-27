@@ -27,7 +27,7 @@ the `klassic` that printed it.
 | `elif`, `c ? a : b` | `else if`, `if(c) a else b` |
 | `for x in xs`, `for (x <- xs)`, `0..n` | `foreach(x in xs) { }`, `foreach(i in range(0, n)) { }` with `import std.list` |
 | `match x { A => 1, B => 2 }` | `x match { case A => 1; case B => 2 }` |
-| `x => x + 1`, `\|x\| x + 1` | `(x) => x + 1`, or `_ + 1` |
+| `x => x + 1`, `\|x\| x + 1` | `(x) => x + 1`, or `_ + 1`, `_.trim()` |
 | `"${x}"`, `"{x}"`, `f"..."` | `"#{x}"`, with any expression inside |
 | `'a'`, `'text'` | `"a"`, `"text"`; there is no type for one character |
 | `List[Int]`, `Bool`, `str`, `void` | `List<Int>`, `Boolean`, `String`, `Unit` |

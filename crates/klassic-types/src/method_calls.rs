@@ -8,7 +8,7 @@
 
 use klassic_span::collections::{HashMap, HashSet};
 
-use klassic_span::Diagnostic;
+use klassic_span::{Diagnostic, Span};
 use klassic_syntax::arguments::{Signature, Source, declare, is_constant};
 use klassic_syntax::{Expr, UnaryOp, default_name};
 
@@ -24,6 +24,8 @@ pub(super) struct MethodCalls {
     selected: Option<Signature>,
     /// The calls to change, by the address of the call.
     arranged: HashMap<usize, (Signature, Vec<Source>)>,
+    /// The argument that a call of a method of strings leaves out.
+    completed: HashMap<usize, Expr>,
     /// The operators that stand for a method, by the address of the expression.
     pub(super) operators: HashMap<usize, &'static str>,
 }
@@ -64,8 +66,21 @@ pub fn arrange_calls_up_to_error(expr: &mut Expr) -> Result<(), Diagnostic> {
     let checked = checker.infer_program(expr);
     let calls = checker.method_calls.take().unwrap_or_default();
     operators::replace(expr, &calls.operators);
-    arrange(expr, &calls.arranged);
+    arrange(expr, &calls);
     checked.map(|_| ())
+}
+
+/// The last argument of a built-in method of strings that can be left out:
+/// `text.substring(1)` goes to the end, `text.padEnd(8)` fills up with spaces.
+fn rest_of(method: &str, span: Span) -> Option<Expr> {
+    match method {
+        "substring" => Some(super::numeric::int(i64::from(i32::MAX), span)),
+        "padStart" | "padEnd" => Some(Expr::String {
+            value: " ".to_string(),
+            span,
+        }),
+        _ => None,
+    }
 }
 
 fn any_to_arrange(
@@ -75,8 +90,12 @@ fn any_to_arrange(
 ) -> bool {
     let found = match expr {
         Expr::NamedArgument { .. } => true,
-        Expr::Call { callee, .. } => {
-            matches!(callee.as_ref(), Expr::FieldAccess { field, .. } if with_defaults.contains(field))
+        Expr::Call {
+            callee, arguments, ..
+        } => {
+            matches!(callee.as_ref(), Expr::FieldAccess { field, span, .. }
+                if with_defaults.contains(field)
+                    || arguments.len() == 1 && rest_of(field, *span).is_some())
         }
         Expr::Binary { op, .. } => {
             operators::method_of(*op).is_some_and(|method| operators.contains(method))
@@ -96,10 +115,15 @@ fn any_to_arrange(
     found
 }
 
-fn arrange(expr: &mut Expr, arranged: &HashMap<usize, (Signature, Vec<Source>)>) {
+fn arrange(expr: &mut Expr, calls: &MethodCalls) {
     let address = key(expr);
-    expr.for_each_child_mut(&mut |child| arrange(child, arranged));
-    let Some((signature, sources)) = arranged.get(&address) else {
+    expr.for_each_child_mut(&mut |child| arrange(child, calls));
+    if let (Expr::Call { arguments, .. }, Some(last)) = (&mut *expr, calls.completed.get(&address))
+    {
+        arguments.push(last.clone());
+        return;
+    }
+    let Some((signature, sources)) = calls.arranged.get(&address) else {
         return;
     };
     let Expr::Call {
@@ -225,11 +249,24 @@ impl TypeChecker {
         let Some(calls) = &mut self.method_calls else {
             return Ok(None);
         };
-        if !matches!(callee, Expr::FieldAccess { .. }) {
+        let Expr::FieldAccess { field, .. } = callee else {
             return Ok(None);
-        }
+        };
         let Some(signature) = calls.selected.take() else {
-            return Ok(None);
+            let (Some(rest), [first]) = (rest_of(field, call.span()), arguments) else {
+                return Ok(None);
+            };
+            // An extension method of that name for another type has a signature.
+            return match self.resolve(callee_type) {
+                Type::Function(params, result) if params.len() == 2 => {
+                    self.check_call_argument(params[0].clone(), first)?;
+                    if let Some(calls) = &mut self.method_calls {
+                        calls.completed.insert(key(call), rest);
+                    }
+                    Ok(Some(*result))
+                }
+                _ => Ok(None),
+            };
         };
         let Some(sources) = signature.arrange(arguments, call.span())? else {
             return Ok(None);

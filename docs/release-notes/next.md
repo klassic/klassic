@@ -107,6 +107,13 @@ More for `std.gui`:
 - `def twice(a, b) = a + b + b` works for records and enums with a `plus` of their
   own, and for a `Decimal`; so do the other operators, and `val add = (a, b) => a + b`.
   It was refused with "missing instance for Plus".
+- A placeholder makes a function of the whole expression: `xs.map(_ * 2 + 1)`,
+  `xs.map(_.trim().length())`, `xs.map(f(_) + 1)`. Only the smallest part around it
+  was one before, so that these were type errors.
+- `text.substring(1)` goes to the end of the text, `text.padStart(5)` and
+  `text.padEnd(5)` fill up with spaces.
+- A method called with too few or too many arguments is named in the message, with
+  its type: "method `at` expects 1 argument but got 0 -- it is a (Int) => String".
 
 ## New in the library
 

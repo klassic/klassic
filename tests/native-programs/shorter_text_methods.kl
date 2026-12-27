@@ -1,0 +1,10 @@
+println("日本語".substring(1))
+println("|" + "abc".padEnd(5) + "|" + 42.toString().padStart(5) + "|" + "x".padEnd(3, "."))
+def rest(s) = s.substring(1).substring(1)
+println(rest("abcd"))
+println(["ab", "cd"].map((s) => s.substring(1)))
+println(["ab", "cd"].map(_.substring(1)))
+record Text { s: String }
+extension (this: Text) { def substring(from: Int): String = "own " + this.s.substring(from) }
+println(#Text("hello").substring(2))
+println("#{"abc".substring(1)}")
