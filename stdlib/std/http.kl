@@ -22,7 +22,7 @@ record Request { method: String; path: String; query: String; headers: Map<Strin
 // `stream` writes the body of an answer that `respondStream` made, which `body` does not have.
 record Response { status: Int; headers: Map<String, String>; body: String; stream: ((#BodyWriter) => Unit)? }
 // What such a body is written to.
-record BodyWriter { send: (String) => Unit }
+record BodyWriter { send: (String) => Unit; trailers: Array<(String, String)> }
 
 // The body of an answer while it arrives. `next` gives what comes next, "" at the end, and
 // `held` holds what `readLine` has taken in too much.
@@ -241,8 +241,9 @@ private def httpWriteRequest(c: #Connection, state: Array<Int>, method: String, 
   parts.push(body)
   c.write(join(parts.toList(), ""))
   if(write != null) {
-    write(#BodyWriter((text) => c.write(if(counted) text else httpHex(String#byteLength(text)) + "\r\n" + text + "\r\n")))
-    if(!counted) c.write("0\r\n\r\n")
+    val trailers: Array<(String, String)> = Array#empty()
+    write(#BodyWriter((text) => c.write(if(counted) text else httpHex(String#byteLength(text)) + "\r\n" + text + "\r\n"), trailers))
+    if(!counted) c.write("0\r\n" + httpTrailers(trailers) + "\r\n")
   }
 }
 
@@ -804,6 +805,12 @@ extension (this: BodyWriter) {
     send(text)
   }
   def writeBytes(bytes: Array<Byte>): Unit = this.write(rawText(bytes))
+  // Say something that stands behind the body like a header in front of it. HTTP/1.1 has no place
+  // for it behind a body whose length was said before; there it is left out.
+  def trailer(name: String, value: String): Unit = {
+    httpHeader(name, value)
+    this.trailers.push((toLowerCase(name), value))
+  }
 }
 
 private def httpReason(status: Int): String =
@@ -908,9 +915,15 @@ private def httpHex(value: Int): String = {
   text
 }
 
-// Have `write` make the body of `r`: `begin` is called before the first piece, and `send`
+private def httpTrailers(trailers: Array<(String, String)>): String = {
+  mutable text = ""
+  foreach((name, value) in trailers) text += httpHeader(name, value)
+  text
+}
+
+// Have `write` make the body of `r`, and `trailers` what stands behind it: `begin` is called before the first piece, and `send`
 // with each. `asked` is the request for a message. 0 if all is well, 1 if it failed before anything was sent, else 2.
-private def httpMakeBody(asked: String, r: #Response, begin: () => Unit, send: (String) => Unit): Int = {
+private def httpMakeBody(asked: String, r: #Response, trailers: Array<(String, String)>, begin: () => Unit, send: (String) => Unit): Int = {
   val write = r.stream
   if(write == null) return 1
   val declared = httpDeclared(r)
@@ -938,7 +951,7 @@ private def httpMakeBody(asked: String, r: #Response, begin: () => Unit, send: (
       if(declared >= 0L && sent[0] > declared) __fail("the body is longer than its Content-Length")
       start()
       tried(() => send(text))
-    }))
+    }, trailers))
     if(declared >= 0L && sent[0] < declared) __fail("the body is shorter than its Content-Length")
     start()
   })
@@ -957,13 +970,14 @@ private def httpSendStream(asked: String, c: #Connection, r: #Response, more: Bo
   val isChunked = !isCounted && chunks
   val size = if(isCounted) "Content-Length: #{httpDeclared(r)}\r\n" else if(isChunked) "Transfer-Encoding: chunked\r\n" else ""
   val goesOn = more && size != ""
-  val made = httpMakeBody(asked, r, () => c.write(join(httpHeadOf(r, size, goesOn).toList(), "")), (text) =>
+  val trailers: Array<(String, String)> = Array#empty()
+  val made = httpMakeBody(asked, r, trailers, () => c.write(join(httpHeadOf(r, size, goesOn).toList(), "")), (text) =>
     c.write(if(isChunked) httpHex(String#byteLength(text)) + "\r\n" + text + "\r\n" else text))
   if(made == 1) {
     httpWriteResponse(c, respond(500, "internal server error\n"), false, more)
     more
   } else {
-    if(made == 0 && isChunked) c.write("0\r\n\r\n")
+    if(made == 0 && isChunked) c.write("0\r\n" + httpTrailers(trailers) + "\r\n")
     // Without the end, the client knows that something is missing.
     made == 0 && goesOn
   }
@@ -1284,9 +1298,10 @@ private def httpTwoName(asked: #Http2Request): String = {
 
 private def httpTwoStream(s: #HttpServer, asked: String, h: #Http2, id: Int, r: #Response, headers: List<(String, String)>): Unit = {
   httpTakeTime(s, nowMillis() + httpPatience, () => {
-    val made = httpMakeBody(asked, r, () => http2Open(h, id, r.status, headers), (text) => http2Write(h, id, text))
+    val trailers: Array<(String, String)> = Array#empty()
+    val made = httpMakeBody(asked, r, trailers, () => http2Open(h, id, r.status, headers), (text) => http2Write(h, id, text))
     if(made == 1) httpTwoSend(h, id, 500, [("content-type", "text/plain; charset=utf-8")], "internal server error\n")
-    else if(attempt(() => http2Finish(h, id, made == 0)).isErr()) httpTwoQuit(h)
+    else if(attempt(() => http2Finish(h, id, made == 0, trailers.toList())).isErr()) httpTwoQuit(h)
     httpTwoDone(h)
   }, () => {
     httpTwoSend(h, id, 503, [("content-type", "text/plain; charset=utf-8")], "too many connections\n")
