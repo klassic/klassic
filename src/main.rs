@@ -16,6 +16,7 @@ macro_rules! println {
     }};
 }
 
+mod allocator;
 mod cache;
 mod cli;
 mod coverage;
@@ -57,6 +58,9 @@ use klassic_native::{
     compile_source_with_prelude_and_modules_typed,
 };
 use std::path::{Path, PathBuf};
+
+#[global_allocator]
+static ALLOCATOR: allocator::CompilerAllocator = allocator::CompilerAllocator;
 
 fn write_executable_output(output: &Path, bytes: &[u8]) -> Result<(), u8> {
     if let Err(error) = fs::write(output, bytes) {

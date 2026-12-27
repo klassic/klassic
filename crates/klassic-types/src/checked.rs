@@ -73,6 +73,13 @@ impl CheckedProgram {
             .collect()
     }
 
+    /// The type, without its arguments, of the value whose member is taken at
+    /// `span`, if it is the same in every use. `normalise_receiver_annotation`
+    /// writes that of an extension in the same way.
+    pub fn receiver_at(&self, span: Span) -> Option<&str> {
+        self.checker.receivers.get(&span)?.as_deref()
+    }
+
     /// Take the functions `names` out, and parts of others, which `remove`
     /// answers. It must do so without moving an expression outside of functions,
     /// and nothing left may use them.

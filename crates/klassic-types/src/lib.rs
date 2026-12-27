@@ -303,6 +303,9 @@ struct TypeChecker {
     /// The same for every extension method selected from a receiver; the
     /// receiver is the first parameter of the recorded type.
     method_uses: Vec<RecordedUse>,
+    /// The kind of value whose member is taken at each place, as in the key of
+    /// an extension method. `None` where it is open or differs.
+    receivers: HashMap<Span, Option<String>>,
     /// When set, every unannotated `val` and `mutable` records its type
     /// here, for `CheckedProgram::variable_types`.
     variable_types: Option<Vec<RecordedUse>>,
@@ -397,7 +400,7 @@ fn next_enum_declaration_order() -> u64 {
     })
 }
 
-fn normalise_receiver_annotation(annotation: &TypeAnnotation) -> String {
+pub fn normalise_receiver_annotation(annotation: &TypeAnnotation) -> String {
     let trimmed = annotation.text.trim();
     let stripped = trimmed.strip_prefix('#').unwrap_or(trimmed);
     stripped
@@ -6628,6 +6631,17 @@ impl TypeChecker {
         written_here: bool,
     ) -> Result<Type, Diagnostic> {
         self.select_method(None);
+        if written_here {
+            let kind = dispatch_key_for_type(&self.resolve(target_type));
+            self.receivers
+                .entry(span)
+                .and_modify(|known| {
+                    if *known != kind {
+                        *known = None;
+                    }
+                })
+                .or_insert_with(|| kind.clone());
+        }
         if field != "toString" {
             self.reject_null(target_type, span)?;
         }

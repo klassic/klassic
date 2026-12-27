@@ -1,4 +1,5 @@
-//! Leave out the functions and extension methods that nothing uses.
+//! Leave out the functions, extension methods and variables of the library that
+//! nothing uses.
 //!
 //! The generator only writes what a program reaches. Everything in between
 //! would still work through all of it, and a program that imports one function
@@ -7,16 +8,28 @@
 
 use klassic_span::collections::{HashMap, HashSet};
 
+use klassic_span::Span;
 use klassic_syntax::{BinaryOp, Expr, MODULE_PREFIX, UnaryOp};
-use klassic_types::CheckedProgram;
+use klassic_types::{CheckedProgram, normalise_receiver_annotation};
+
+fn is_library_variable(expr: &Expr) -> bool {
+    matches!(expr, Expr::VarDecl { name, .. }
+        if name.strip_prefix(MODULE_PREFIX).is_some_and(|rest| rest.starts_with("std_")))
+}
 
 /// Leave only the parts of `program` that can run or say something about what
 /// does.
 ///
-/// A name counts as used wherever it is written, whatever it means there.
+/// A name counts as used wherever it is written, whatever it means there. A
+/// method is used by `value.name` only, where `value` may have its type.
 /// Everything declared before `prelude_offset` stays, since later passes put in
 /// calls of it. So does a function that mentions a name whose type its uses
 /// settle, since it can be what settles it.
+///
+/// A variable of a user's module stays, since making its value may do something
+/// that shows. Those of the library must not, so they go like functions. They
+/// would bring back a lot: a table computed for one format leads to the names
+/// `at` and `size`, and these to half of the library.
 pub(crate) fn keep_reachable(program: &mut CheckedProgram, prelude_offset: usize) {
     let Expr::Block { expressions, .. } = program.expr() else {
         return;
@@ -34,12 +47,22 @@ pub(crate) fn keep_reachable(program: &mut CheckedProgram, prelude_offset: usize
 
     // What can be left out, by the name that brings it back.
     let mut waiting: HashMap<&str, Vec<&Expr>> = HashMap::default();
+    let mut waiting_methods: HashMap<&str, Vec<(String, &Expr)>> = HashMap::default();
     let mut pending: Vec<&Expr> = Vec::new();
     for expression in expressions {
+        let mut receiver = None;
         let functions = match expression {
             _ if expression.span().start < prelude_offset => &[],
             Expr::DefDecl { .. } => std::slice::from_ref(expression),
-            Expr::ExtensionDeclaration { methods, .. } => methods.as_slice(),
+            _ if is_library_variable(expression) => std::slice::from_ref(expression),
+            Expr::ExtensionDeclaration {
+                receiver_type,
+                methods,
+                ..
+            } => {
+                receiver = Some(normalise_receiver_annotation(receiver_type));
+                methods.as_slice()
+            }
             _ => &[],
         };
         if functions.is_empty() {
@@ -53,10 +76,16 @@ pub(crate) fn keep_reachable(program: &mut CheckedProgram, prelude_offset: usize
                 {
                     pending.push(function)
                 }
-                Expr::DefDecl { name, .. }
+                Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. }
                     if !open.contains(name) && !mentions_any(function, &open) =>
                 {
-                    waiting.entry(name).or_default().push(function);
+                    match &receiver {
+                        Some(receiver) => waiting_methods
+                            .entry(name)
+                            .or_default()
+                            .push((receiver.clone(), function)),
+                        None => waiting.entry(name).or_default().push(function),
+                    }
                 }
                 _ => pending.push(function),
             }
@@ -70,12 +99,20 @@ pub(crate) fn keep_reachable(program: &mut CheckedProgram, prelude_offset: usize
         let mut set = HashSet::default();
         while let Some(used) = pending.pop() {
             reached.push(used);
-            switches.for_each_live_name(used, &mut |name, assigned| {
-                if assigned && switches.unset.contains_key(name) {
+            switches.for_each_live_name(used, &mut |name, mention| {
+                if mention == Mention::Assigned && switches.unset.contains_key(name) {
                     set.insert(name.to_owned());
                 }
                 if let Some(found) = waiting.remove(name) {
                     pending.extend(found);
+                }
+                if let Mention::Member(span) = mention
+                    && let Some(methods) = waiting_methods.get_mut(name)
+                {
+                    let kind = program.receiver_at(span);
+                    let used = methods
+                        .extract_if(.., |(receiver, _)| kind.is_none_or(|kind| kind == receiver));
+                    pending.extend(used.map(|(_, method)| method));
                 }
             });
         }
@@ -91,29 +128,44 @@ pub(crate) fn keep_reachable(program: &mut CheckedProgram, prelude_offset: usize
         switches.find_dead(used, &mut dead);
     }
     let unused: HashSet<String> = waiting.into_keys().map(str::to_owned).collect();
-    if unused.is_empty() && dead.is_empty() {
+    let unused_methods: HashSet<Span> = waiting_methods
+        .into_values()
+        .flatten()
+        .map(|(_, method)| method.span())
+        .collect();
+    if unused.is_empty() && unused_methods.is_empty() && dead.is_empty() {
         return;
     }
 
     let is_unused = |function: &Expr| {
         function.span().start >= prelude_offset
-            && matches!(function, Expr::DefDecl { name, .. } if unused.contains(name))
+            && match function {
+                Expr::DefDecl { name, .. } => unused.contains(name),
+                Expr::VarDecl { name, .. } => {
+                    is_library_variable(function) && unused.contains(name)
+                }
+                _ => false,
+            }
     };
     program.leave_out(&unused, |expr| {
         let Expr::Block { expressions, .. } = expr else {
             return Vec::new();
         };
+        let mut removed = Vec::new();
         for expression in &mut *expressions {
             if let Expr::ExtensionDeclaration { methods, .. } = expression {
-                methods.retain(|method| !is_unused(method));
+                methods.retain(|method| !unused_methods.contains(&method.span()));
             } else if is_unused(expression) {
-                *expression = Expr::Block {
+                let nothing = Expr::Block {
                     expressions: Vec::new(),
                     span: expression.span(),
                 };
+                let unused = std::mem::replace(expression, nothing);
+                if matches!(unused, Expr::VarDecl { .. }) {
+                    removed.push(unused);
+                }
             }
         }
-        let mut removed = Vec::new();
         if !dead.is_empty() {
             for expression in expressions {
                 take_dead(expression, &dead, &mut removed);
@@ -237,7 +289,7 @@ impl<'a> Switches<'a> {
 
     /// Every name that `expr` reads, assigns or selects where it can run, and
     /// whether it is assigned there.
-    fn for_each_live_name(&self, expr: &Expr, found: &mut dyn FnMut(&str, bool)) {
+    fn for_each_live_name(&self, expr: &Expr, found: &mut dyn FnMut(&str, Mention)) {
         found_here(expr, found);
         let dead = self.dead_part(expr).map(std::ptr::from_ref);
         expr.for_each_child(&mut |child| {
@@ -304,12 +356,20 @@ fn for_each_name(expr: &Expr, found: &mut dyn FnMut(&str)) {
     expr.for_each_child(&mut |child| for_each_name(child, found));
 }
 
-/// The name that `expr` itself has, and whether it assigns it.
-fn found_here(expr: &Expr, found: &mut dyn FnMut(&str, bool)) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mention {
+    Read,
+    Assigned,
+    /// Behind the dot of `value.name`, which stands at this place.
+    Member(Span),
+}
+
+/// The name that `expr` itself has.
+fn found_here(expr: &Expr, found: &mut dyn FnMut(&str, Mention)) {
     match expr {
-        Expr::Identifier { name, .. } => found(name, false),
-        Expr::Assign { name, .. } => found(name, true),
-        Expr::FieldAccess { field, .. } => found(field, false),
+        Expr::Identifier { name, .. } => found(name, Mention::Read),
+        Expr::Assign { name, .. } => found(name, Mention::Assigned),
+        Expr::FieldAccess { field, span, .. } => found(field, Mention::Member(*span)),
         _ => {}
     }
 }
