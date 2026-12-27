@@ -230,6 +230,9 @@ println(a.intersect(b).toList())   // [3]
 println(a.subtract(b).toList())    // [1, 2]
 ```
 
+Sets are equal when they have the same elements, and maps when they have the same
+entries, whatever the order they were filled in: `%(1 2) == %(2 1)` is `true`.
+
 `Set#fromList(xs)` collapses duplicates into a set, and `Set#empty()`
 seeds an empty one.
 

@@ -80,6 +80,7 @@ mod uncommit;
 mod weak;
 mod worker;
 mod young_lane;
+mod young_size;
 
 pub(crate) use alloc::emit_in_window;
 pub(crate) use geometry::HeapGeometry;

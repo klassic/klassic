@@ -40,7 +40,7 @@ false
 1
 2
 true
-false
+true
 true
 b
 %(Dot, Circle(2))
@@ -51,7 +51,7 @@ true
 true
 false
 true
-false
+true
 true
 false
 false
@@ -59,7 +59,7 @@ true
 true
 true
 1
-2
+1
 %[k: %(a, c)]
 [%[1: %(a, c)]]
 Some(#P(1, %(a, c)))

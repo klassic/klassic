@@ -71,7 +71,7 @@ pub(super) fn pair(index: usize) -> (i32, i32) {
 /// just evacuated. Clobbers V0, V1, V2.
 pub(super) fn open_job<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let g = &l.geo;
-    open_young_ranges(a, g);
+    open_young_ranges(a);
     if l.worker.is_some() {
         for index in 0..YOUNG_RANGES {
             a.load_ptr(R::V0, R::V3, pair(index).1);
@@ -169,7 +169,7 @@ fn open_mark_ranges<E: PortableAsm>(a: &mut E) {
     super::store_rt_imm(a, RT_RC_STAGE, OLD_SCAN_STAGE as u64);
 }
 
-fn open_young_ranges<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+fn open_young_ranges<E: PortableAsm>(a: &mut E) {
     let flip = a.create_text_label();
     let done = a.create_text_label();
     a.load_ptr(R::V0, R::V3, d(super::sparse_old::OLD_ONLY));
@@ -189,12 +189,13 @@ fn open_young_ranges<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.store_ptr(R::V3, cursor, R::V0);
     a.load_ptr(R::V0, R::V3, d(RT_FROM_END));
     a.store_ptr(R::V3, limit, R::V0);
-    // The worker's pages [from_copy_low, from_base + HALF).
+    // The worker's pages [from_copy_low, from_base + from_pages).
     let (cursor, limit) = pair(1);
     a.load_ptr(R::V0, R::V3, d(super::RT_FROM_COPY_LOW));
     a.store_ptr(R::V3, cursor, R::V0);
     a.load_ptr(R::V0, R::V3, d(RT_FROM_BASE));
-    a.add_reg_imm32(R::V0, imm(g.half));
+    a.load_ptr(R::V1, R::V3, d(super::young_size::FROM_PAGES));
+    a.add_reg_reg(R::V0, R::V1);
     a.store_ptr(R::V3, limit, R::V0);
     a.bind_text_label(done);
 }

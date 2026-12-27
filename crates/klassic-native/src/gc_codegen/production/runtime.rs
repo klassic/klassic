@@ -612,6 +612,12 @@ pub(super) struct Runtime {
     pub(super) force_full: u64,
     /// Retry an exhausted Young allocation with all survivors tenured.
     pub(super) tenure_young: u64,
+    /// The most bytes that this Young flip can promote (`young_lane.rs`).
+    pub(super) young_promotion_bound: u64,
+    /// Pages of the current Young semispace and of the evacuated one
+    /// (`young_size.rs`).
+    pub(super) young_pages: u64,
+    pub(super) young_from_pages: u64,
     /// Whether the current Young collection has tried an Old trace for space.
     pub(super) young_pressure_trace: u64,
     /// The pending large allocation's collection retry stage.

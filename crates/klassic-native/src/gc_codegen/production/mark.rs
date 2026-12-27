@@ -327,7 +327,7 @@ pub(super) fn latch_old_pressure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLa
         super::copy::load_copy_low(a, R::V2);
         a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
         a.sub_reg_reg(R::V2, R::V0);
-        a.mov_imm64(R::V0, l.geo.half);
+        super::young_size::load_fraction(a, R::V0, 0);
         a.sub_reg_reg(R::V0, R::V2);
         a.shl_reg_imm8(R::V0, crate::gc_abi::HEAP_PAGE_SHIFT);
         a.add_reg_reg(R::V1, R::V0);
@@ -488,13 +488,13 @@ pub(super) fn adopt_cut<E: PortableAsm>(a: &mut E, lane: &Lane) {
 
 /// Publish completion with a sample of the Young allocation headroom.
 /// Called under the mark lock after a quantum has drained all work.
-pub(super) fn complete<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane) {
+pub(super) fn complete<E: PortableAsm>(a: &mut E, lane: &Lane) {
     let same_cycle = a.create_text_label();
     let sampled = a.create_text_label();
     a.load_ptr(R::V0, R::V3, d(super::RT_MARK_RELOC_CURSOR));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, same_cycle);
-    a.mov_imm64(R::V0, g.half);
+    super::young_size::load_fraction(a, R::V0, 0);
     a.jmp_label(sampled);
     a.bind_text_label(same_cycle);
     allocated_pages(a);
@@ -505,7 +505,8 @@ pub(super) fn complete<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane)
 
 /// V0 = the number of mutator pages used when marking completed, or a
 /// full semispace when it was abandoned. Use a wide deadband to avoid
-/// changing the trigger on ordinary cycle-to-cycle variation.
+/// changing the trigger on ordinary cycle-to-cycle variation. Clobbers
+/// V0..V2.
 fn tune_trigger<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let later = a.create_text_label();
     let update = a.create_text_label();
@@ -517,16 +518,26 @@ fn tune_trigger<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     a.load_ptr(R::V1, R::V3, d(RT_MARK_TRIGGER_PAGES));
-    a.cmp_reg_imm32(R::V0, g.half as i32 / 2);
+    super::young_size::load_fraction(a, R::V2, 1);
+    a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::Below, later);
-    a.cmp_reg_imm32(R::V0, g.half as i32 * 7 / 8);
+    super::young_size::load_fraction(a, R::V2, 3);
+    a.add_reg_reg(R::V0, R::V2);
+    super::young_size::load_fraction(a, R::V2, 0);
+    a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::Below, done);
-    a.cmp_reg_imm32(R::V1, g.half as i32 / 16 + 1);
-    a.jcc_label(C::Below, done);
+    super::young_size::load_fraction(a, R::V2, 4);
+    a.cmp_reg_reg(R::V2, R::V1);
+    a.jcc_label(C::AboveOrEqual, done);
     a.sub_reg_imm32(R::V1, TRIGGER_STEP);
     a.jmp_label(update);
     a.bind_text_label(later);
-    a.cmp_reg_imm32(R::V1, super::imm(g.mark_trigger_cap));
+    if super::young_size::varies(g) {
+        super::young_size::load_fraction(a, R::V2, 1);
+        a.cmp_reg_reg(R::V1, R::V2);
+    } else {
+        a.cmp_reg_imm32(R::V1, super::imm(g.mark_trigger_cap));
+    }
     a.jcc_label(C::AboveOrEqual, done);
     a.add_reg_imm32(R::V1, TRIGGER_STEP);
     a.bind_text_label(update);
@@ -598,7 +609,7 @@ pub(super) fn drain<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lane: &Lane, fu
             a.store_ptr(R::V3, d(field), R::V0);
         }
         lane::publish_roots_pending(a);
-        a.mov_imm64(R::V0, g.half);
+        super::young_size::load_fraction(a, R::V0, 0);
         a.jmp_label(tune);
     }
     a.bind_text_label(drained);

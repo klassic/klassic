@@ -536,6 +536,7 @@ pub use checked::{CheckedProgram, ResolvedDispatch};
 mod enum_schemas;
 mod habits;
 use enum_schemas::EnumSchemas;
+mod instances;
 mod isolated;
 mod method_calls;
 mod notes;
@@ -543,6 +544,7 @@ mod nullable;
 use nullable::{mismatch, nullable, without_null};
 mod open_methods;
 mod operators;
+pub use instances::WrittenInstances;
 pub use method_calls::{arrange_calls_up_to_error, arrange_method_calls};
 pub use notes::{Member, ProgramNotes, Receiver, TypeNote, program_notes};
 pub use numeric::read_tuple_part;
@@ -5779,18 +5781,19 @@ impl TypeChecker {
             .collect();
         schema.fields.iter().find_map(|(name, ty)| {
             (name == field_name).then(|| {
-                let ty = substitute_generics(ty, &substitutions);
-                match ty {
-                    // A method: the call passes the record as `this`.
-                    Type::Function(params, result)
-                        if match params.first() {
-                            Some(Type::Dynamic) => true,
-                            Some(Type::Record(name, _) | Type::Named(name)) => {
-                                name.trim_start_matches('#') == record_name
-                            }
-                            _ => false,
-                        } =>
-                    {
+                // A method: the call passes the record as `this`. The field has
+                // to be declared as one. An `a` that stands for a function on
+                // such records does not make it one.
+                let is_method = matches!(ty, Type::Function(params, _)
+                if match params.first() {
+                    Some(Type::Dynamic) => true,
+                    Some(Type::Record(name, _) | Type::Named(name)) => {
+                        name.trim_start_matches('#') == record_name
+                    }
+                    _ => false,
+                });
+                match substitute_generics(ty, &substitutions) {
+                    Type::Function(params, result) if is_method => {
                         Type::Function(params[1..].to_vec(), result)
                     }
                     other => other,

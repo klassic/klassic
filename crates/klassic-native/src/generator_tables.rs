@@ -725,6 +725,17 @@ impl<M: Machine> Emitter<M> {
                 self.emit_hash(ty, span)?;
                 ValueType::Int
             }
+            ("__hashParts", [value, sum]) => {
+                let (ty, slots) = self.value_and_sum(value, sum)?;
+                self.emit_hash_parts(ty, slots, span)?;
+                ValueType::Int
+            }
+            // A value that comes after others with the hash `sum`.
+            ("__hashInto", [value, sum]) => {
+                let (ty, slots) = self.value_and_sum(value, sum)?;
+                self.emit_hash_into(ty, slots, span)?;
+                ValueType::Int
+            }
             // Whether a value equals the one a reference holds.
             ("__same", [value, reference]) => {
                 let ty = self.expression(value)?;
@@ -772,15 +783,15 @@ impl<M: Machine> Emitter<M> {
     /// x0 = a hash of 30 bits of the value in x0. Values that `emit_values_same`
     /// calls the same have the same hash.
     fn emit_hash(&mut self, ty: ValueType, span: Span) -> Result<(), Diagnostic> {
-        if !is_boxed_scalar(ty) {
-            // Equal values have equal texts.
+        if has_parts(ty) {
+            let value = self.reserve_locals(16);
+            self.store_slot(Reg::X0, value);
+            self.asm.mov_imm64(Reg::X0, 0);
+            self.store_slot(Reg::X0, value + 8);
+            self.emit_hash_into(ty, (value, value + 8), span)?;
+        } else if !is_boxed_scalar(ty) {
             if ty != ValueType::Str {
                 self.emit_value_to_str(ty, "hashing", span)?;
-                if self.holds_double(ty, &mut Vec::new()) {
-                    let text = self.reserve_locals(8);
-                    self.store_slot(Reg::X0, text);
-                    self.call_table_function("klassicHashText", &[(text, ValueType::Str)], span)?;
-                }
             }
             let label = *self
                 .string_hash_label
@@ -802,6 +813,191 @@ impl<M: Machine> Emitter<M> {
         self.asm.ldr_imm(Reg::X1, Reg::X1, 16);
         self.asm.mul_reg(Reg::X0, Reg::X0, Reg::X1);
         self.asm.lsr_imm(Reg::X0, Reg::X0, 34);
+        Ok(())
+    }
+
+    /// The type of `value`, and slots that hold it and `sum`.
+    fn value_and_sum(
+        &mut self,
+        value: &Expr,
+        sum: &Expr,
+    ) -> Result<(ValueType, (u32, u32)), Diagnostic> {
+        let ty = self.expression(value)?;
+        let rooted = is_heap_pointer(ty);
+        self.push_value(rooted);
+        self.expression(sum)?;
+        let slots = self.reserve_locals(16);
+        self.store_slot(Reg::X0, slots + 8);
+        self.pop_value(rooted, Reg::X0);
+        self.store_slot(Reg::X0, slots);
+        Ok((ty, (slots, slots + 8)))
+    }
+
+    /// x0 = the hash of the value in slot `value` after others with the hash in
+    /// slot `sum`.
+    fn emit_hash_into(
+        &mut self,
+        ty: ValueType,
+        (value, sum): (u32, u32),
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if has_parts(ty) {
+            let arguments = [(value, ty), (sum, ValueType::Int)];
+            return self.call_table_function("klassicHashParts", &arguments, span);
+        }
+        self.load_slot(Reg::X0, value);
+        self.emit_hash(ty, span)?;
+        self.store_slot(Reg::X0, value);
+        self.emit_hash_next(sum, value, span)
+    }
+
+    fn emit_hash_next(&mut self, sum: u32, hash: u32, span: Span) -> Result<(), Diagnostic> {
+        let arguments = [(sum, ValueType::Int), (hash, ValueType::Int)];
+        self.call_table_function("klassicHashNext", &arguments, span)
+    }
+
+    /// The same for a type with parts. An absent value and the empty list, map
+    /// or set count as 0.
+    fn emit_hash_parts(
+        &mut self,
+        ty: ValueType,
+        (from, sum): (u32, u32),
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let mark = self.open_temp_roots();
+        let value = self.reserve_locals(24);
+        let [second, part] = [value + 8, value + 16];
+        self.load_slot(Reg::X0, from);
+        self.store_slot(Reg::X0, value);
+        self.emit_root_frame_slot(value);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.store_slot(Reg::X0, second);
+        self.emit_root_frame_slot(second);
+        let absent = self.asm.new_label();
+        let next = self.asm.new_label();
+        let done = self.asm.new_label();
+        let again = self.asm.new_label();
+        self.asm.bind(again);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.store_slot(Reg::X0, part);
+        self.load_slot(Reg::X0, value);
+        self.asm.branch(absent, BranchKind::CompareZero(Reg::X0));
+        match ty {
+            // Those have no other values.
+            ValueType::Null | ValueType::EmptyList | ValueType::EmptySet | ValueType::EmptyMap => {}
+            ValueType::Set(elem) => {
+                self.emit_table_list(KEYS, span)?;
+                self.store_slot(Reg::X0, value);
+                let arguments = [(value, ValueType::List(elem)), (part, ValueType::Int)];
+                self.call_table_function("klassicHashElements", &arguments, span)?;
+                self.asm.branch(next, BranchKind::Unconditional);
+            }
+            ValueType::Map(key, held) => {
+                self.emit_table_list(VALUES, span)?;
+                self.store_slot(Reg::X0, second);
+                self.load_slot(Reg::X0, value);
+                self.emit_table_list(KEYS, span)?;
+                self.store_slot(Reg::X0, value);
+                let arguments = [
+                    (value, ValueType::List(key)),
+                    (second, ValueType::List(held)),
+                    (part, ValueType::Int),
+                ];
+                self.call_table_function("klassicHashItems", &arguments, span)?;
+                self.asm.branch(next, BranchKind::Unconditional);
+            }
+            ValueType::List(_) => {
+                let arguments = [(value, ty), (sum, ValueType::Int)];
+                self.call_table_function("klassicHashList", &arguments, span)?;
+                self.asm.branch(done, BranchKind::Unconditional);
+            }
+            ValueType::Nullable(elem) => {
+                let present = elem_value_type(elem);
+                if super::is_boxed_if_nullable(present) {
+                    self.emit_unbox_operand(Reg::X0, present);
+                }
+                let inner = self.reserve_locals(8);
+                self.store_slot(Reg::X0, inner);
+                self.emit_hash_into(present, (inner, sum), span)?;
+                self.asm.branch(done, BranchKind::Unconditional);
+            }
+            ValueType::Record(index) => {
+                let fields: Vec<ValueType> = self.records[index as usize]
+                    .fields
+                    .iter()
+                    .map(|(_, ty)| *ty)
+                    .collect();
+                self.emit_hash_fields(ty, (value, sum), 0, &fields, (again, done), span)?;
+            }
+            ValueType::Enum(_) if self.array_element(ty).is_some() => {
+                let element = self.array_element(ty).expect("an array");
+                let list = self.emit_array_list(element, ty, span)?;
+                self.store_slot(Reg::X0, value);
+                self.emit_hash_into(list, (value, sum), span)?;
+                self.asm.branch(done, BranchKind::Unconditional);
+            }
+            ValueType::Enum(shape) => {
+                let variants = self.enum_shapes[shape as usize].1.clone();
+                self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+                self.store_slot(Reg::X0, part);
+                self.emit_hash_next(sum, part, span)?;
+                self.store_slot(Reg::X0, sum);
+                for (tag, fields) in variants.iter().enumerate() {
+                    if fields.contains(&ValueType::Never) {
+                        continue;
+                    }
+                    let other = self.asm.new_label();
+                    self.load_slot(Reg::X0, value);
+                    self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+                    self.asm.cmp_imm(Reg::X0, tag as u32);
+                    self.asm.branch(other, BranchKind::Conditional(Cond::Ne));
+                    self.emit_hash_fields(ty, (value, sum), 1, fields, (again, done), span)?;
+                    self.asm.bind(other);
+                }
+            }
+            _ => unreachable!("a value that has parts"),
+        }
+        self.asm.bind(absent);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.asm.bind(next);
+        self.store_slot(Reg::X0, part);
+        self.emit_hash_next(sum, part, span)?;
+        self.asm.bind(done);
+        self.close_temp_roots(mark);
+        Ok(())
+    }
+
+    /// Take fields of the object of type `owner` in slot `value` into the hash
+    /// in slot `sum`, and go to `done` with that in x0. For a last field that
+    /// holds an `owner` again go to `again` instead, with it in the slot: a
+    /// chain of any length needs no more stack than one of its links.
+    fn emit_hash_fields(
+        &mut self,
+        owner: ValueType,
+        (value, sum): (u32, u32),
+        first: u32,
+        fields: &[ValueType],
+        (again, done): (Label, Label),
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let field = self.reserve_locals(8);
+        for (at, ty) in fields.iter().enumerate() {
+            self.load_slot(Reg::X0, value);
+            self.emit_gc_load_ptr(Reg::X0, (first + at as u32) * 8);
+            if at + 1 == fields.len() && *ty == owner {
+                self.store_slot(Reg::X0, value);
+                self.asm.branch(again, BranchKind::Unconditional);
+                return Ok(());
+            }
+            if is_boxed_scalar(*ty) {
+                self.emit_unbox_scalar_in(Reg::X0, *ty);
+            }
+            self.store_slot(Reg::X0, field);
+            self.emit_hash_into(*ty, (field, sum), span)?;
+            self.store_slot(Reg::X0, sum);
+        }
+        self.load_slot(Reg::X0, sum);
+        self.asm.branch(done, BranchKind::Unconditional);
         Ok(())
     }
 
@@ -985,42 +1181,6 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
-    /// Whether a value of this type is or contains a Double.
-    fn holds_double(&self, ty: ValueType, seen: &mut Vec<ValueType>) -> bool {
-        if seen.contains(&ty) {
-            return false;
-        }
-        match ty {
-            ValueType::Double => true,
-            ValueType::Map(key, value) => {
-                self.holds_double(elem_value_type(key), seen)
-                    || self.holds_double(elem_value_type(value), seen)
-            }
-            ValueType::Set(elem) | ValueType::List(elem) | ValueType::Nullable(elem) => {
-                self.holds_double(elem_value_type(elem), seen)
-            }
-            ValueType::Record(index) => {
-                seen.push(ty);
-                self.records[index as usize]
-                    .fields
-                    .iter()
-                    .any(|(_, field)| self.holds_double(*field, seen))
-            }
-            ValueType::Enum(shape) => {
-                if let Some(element) = self.array_element(ty) {
-                    return self.holds_double(element, seen);
-                }
-                seen.push(ty);
-                self.enum_shapes[shape as usize]
-                    .1
-                    .iter()
-                    .flatten()
-                    .any(|field| self.holds_double(*field, seen))
-            }
-            _ => false,
-        }
-    }
-
     /// x0 = whether x0 and x1, both of type `ty`, are the same value: what
     /// `==` answers for everything but two Doubles, where a NaN differs from
     /// itself. Here it does not, so that a key can be found again and a value
@@ -1117,15 +1277,8 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(present);
         self.asm.branch(different, BranchKind::CompareZero(Reg::X1));
         match ty {
-            ValueType::Set(elem) => {
-                self.emit_items_same(left, KEYS, elem, span)?;
-                self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
-            }
-            ValueType::Map(key, value) => {
-                for (field, elem) in [(KEYS, key), (VALUES, value)] {
-                    self.emit_items_same(left, field, elem, span)?;
-                    self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
-                }
+            ValueType::Set(_) | ValueType::Map(..) => {
+                self.emit_tables_same(ty, left, different, span)?;
             }
             ValueType::List(_) => {
                 self.call_table_function("klassicListsSame", &[(left, ty), (right, ty)], span)?;
@@ -1216,23 +1369,49 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
-    /// x0 = whether the tables in slot `left` and the one behind it have the
-    /// same keys or values, in order.
-    fn emit_items_same(
+    /// Go to `different` unless the tables in slot `left` and the one behind it
+    /// hold the same. The order of their items does not count.
+    fn emit_tables_same(
         &mut self,
+        ty: ValueType,
         left: u32,
-        field: i64,
-        elem: ListElem,
+        different: Label,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        let right = left + 8;
+        let size = self.reserve_locals(8);
         self.load_slot(Reg::X0, left);
-        self.emit_table_list(field, span)?;
-        self.push_rooted(Reg::X0);
-        self.load_slot(Reg::X0, left + 8);
-        self.emit_table_list(field, span)?;
-        self.asm.mov_reg(Reg::X1, Reg::X0);
-        self.pop_rooted(Reg::X0);
-        self.emit_values_same(ValueType::List(elem), span)
+        self.emit_table_size(span)?;
+        self.store_slot(Reg::X0, size);
+        self.load_slot(Reg::X0, right);
+        self.emit_table_size(span)?;
+        self.load_slot(Reg::X1, size);
+        self.asm.cmp_reg(Reg::X0, Reg::X1);
+        self.asm
+            .branch(different, BranchKind::Conditional(Cond::Ne));
+        let (name, fields) = match ty {
+            ValueType::Set(elem) => ("klassicKeysSame", vec![(KEYS, elem)]),
+            ValueType::Map(key, value) => ("klassicItemsSame", vec![(KEYS, key), (VALUES, value)]),
+            _ => unreachable!("a map or a set"),
+        };
+        // `different` is reached with the roots of the caller only.
+        let mark = self.open_temp_roots();
+        let mut arguments = Vec::new();
+        for table in [left, right] {
+            for (field, elem) in &fields {
+                self.load_slot(Reg::X0, table);
+                self.emit_table_list(*field, span)?;
+                let list = self.reserve_locals(8);
+                self.store_slot(Reg::X0, list);
+                self.emit_root_frame_slot(list);
+                arguments.push((list, ValueType::List(*elem)));
+            }
+        }
+        arguments.push((right, ValueType::Ptr));
+        self.call_table_function(name, &arguments, span)?;
+        self.close_temp_roots(mark);
+        self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
+        Ok(())
     }
 
     /// Compare fields of the objects of type `owner` in slot `left` and the one
@@ -1286,6 +1465,23 @@ impl<M: Machine> Emitter<M> {
         self.asm.mov_reg(Reg::X1, Reg::X0);
         self.asm.mov_reg(Reg::X0, Reg::X2);
     }
+}
+
+/// Whether a value of this type is hashed by its parts.
+fn has_parts(ty: ValueType) -> bool {
+    matches!(
+        ty,
+        ValueType::List(_)
+            | ValueType::Set(_)
+            | ValueType::Map(..)
+            | ValueType::Record(_)
+            | ValueType::Enum(_)
+            | ValueType::Nullable(_)
+            | ValueType::Null
+            | ValueType::EmptyList
+            | ValueType::EmptySet
+            | ValueType::EmptyMap
+    )
 }
 
 /// Whether `emit_list_eq` compares elements of this type.

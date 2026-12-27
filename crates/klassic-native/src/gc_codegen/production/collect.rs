@@ -112,10 +112,12 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     super::threads::close_all_tlabs(a, l);
     super::young_lane::account_post_snapshot(a);
     close_young_footprint(a, l);
+    super::young_lane::bound_promotions(a);
     super::director::sample_allocation(a, g);
     if !stress && l.worker.is_some() {
         super::director::open(a, g);
     }
+    super::young_size::choose(a, g);
     // Rotate the idle-region record after preparing to-space.
     super::uncommit::at_young_flip(a, l);
 
@@ -132,7 +134,8 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.sub_reg_reg(R::V1, R::V0);
     a.store_ptr(R::V3, d(RT_SPACE_BASE), R::V1);
     a.store_ptr(R::V3, d(RT_NEXT_PAGE), R::V1);
-    a.add_reg_imm32(R::V1, imm(g.half));
+    super::young_size::load_fraction(a, R::V0, 0);
+    a.add_reg_reg(R::V1, R::V0);
     a.store_ptr(R::V3, d(RT_SPACE_END), R::V1);
     // bounds = next_page | copy_low << 32.
     a.shl_reg_imm8(R::V1, 32);
@@ -154,9 +157,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     if l.worker.is_some() {
         super::mark::adopt_cut(a, &super::lane::OLD);
     }
-    // Flip Old too if it cannot absorb the footprint of every occupied
-    // source block in Young. Closing pages accounts their used bytes, so
-    // page-tail slack need not be reserved for promotion.
+    // Flip Old too if it cannot absorb everything in Young that may survive.
+    // Closing pages accounts their used bytes, so page-tail slack need not
+    // be reserved for promotion.
     let young_only = a.create_text_label();
     let decided = a.create_text_label();
     // An Old allocation can explicitly request a Full flip.
@@ -178,7 +181,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.jcc_label(C::NotEqual, requested);
     a.load_ptr(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.sub_reg_reg(R::V0, R::V1);
-    a.load_ptr(R::V2, R::V3, d(super::RT_YOUNG_FROM_BYTES));
+    a.load_ptr(R::V2, R::V3, d(super::young_lane::PROMOTION_BOUND));
     a.add_reg_reg(R::V2, R::V0);
     // Promotions are reserved against the accounted capacity; the
     // relocation reserve beyond it is left to evacuation copies.
@@ -527,8 +530,8 @@ fn trim_for_promotion_reserve<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.bind_text_label(done);
 }
 
-/// If even the closed Young pages exhaust promotion room, finish an Old
-/// trace or evacuate its prepared set before flipping Young.
+/// If what may survive in the closed Young pages exhausts promotion room,
+/// finish an Old trace or evacuate its prepared set before flipping Young.
 fn prepare_old_for_promotion<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -548,15 +551,10 @@ fn prepare_old_for_promotion<E: PortableAsm>(
     a.load_ptr(R::V2, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr(R::V0, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(R::V2, R::V0);
-    for field in [
-        super::RT_YOUNG_MUTATOR_CLOSED_BYTES,
-        super::RT_YOUNG_WORKER_CLOSED_BYTES,
-        super::copy::HELPER_CLOSED_BYTES,
-        super::copy::SCANNER_CLOSED_BYTES,
-    ] {
-        a.load_ptr(R::V0, R::V3, d(field));
-        a.add_reg_reg(R::V2, R::V0);
-    }
+    a.push_reg(R::V2);
+    super::young_lane::estimate_survivors(a);
+    a.pop_reg(R::V2);
+    a.add_reg_reg(R::V2, R::V1);
     a.cmp_reg_u64(R::V2, g.old_capacity);
     a.jcc_label(C::Below, done);
     // A window already in the pool can avoid the extra relocation.
@@ -890,7 +888,10 @@ fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, no_cut);
 
-    let budget = g.young_semi_bytes / 2 - super::HEAP_PAGE_BYTES;
+    // Half of the semispace, less a page.
+    super::young_size::load_fraction(a, R::V0, 0);
+    a.shl_reg_imm8(R::V0, crate::gc_abi::HEAP_PAGE_SHIFT - 1);
+    a.sub_reg_imm32(R::V0, imm(super::HEAP_PAGE_BYTES));
     let ages = super::young_lane::CUT_AGE_BYTES;
     a.load_ptr(R::V1, R::V3, d(super::young_lane::CUT_ALLOCATED_BYTES));
     a.load_ptr(R::V2, R::V3, d(ages));
@@ -901,8 +902,8 @@ fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
         let fits = a.create_text_label();
         a.load_ptr(R::V2, R::V3, d(ages + 8 * age));
         a.add_reg_reg(R::V1, R::V2);
-        a.cmp_reg_imm32(R::V1, imm(budget + 1));
-        a.jcc_label(C::Below, fits);
+        a.cmp_reg_reg(R::V0, R::V1);
+        a.jcc_label(C::AboveOrEqual, fits);
         super::store_rt_imm(a, super::RT_PROMOTION_AGE, age as u64);
         a.jmp_label(done);
         a.bind_text_label(fits);
