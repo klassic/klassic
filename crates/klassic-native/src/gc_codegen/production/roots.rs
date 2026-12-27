@@ -479,7 +479,7 @@ pub(super) fn emit_verify<E: PortableAsm>(
     a.bind_text_label(unpublished);
     // Next object: header + max(16, round_up(payload, 16)).
     let sized = a.create_text_label();
-    a.load_ptr(R::V2, R::V1, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V2, R::V1, super::header::AT_HEADER);
     a.sub_reg_imm8(R::V0, size_of::<ObjectHeader>() as i8);
     a.cmp_reg_reg(R::V2, R::V0);
     a.jcc_label(C::Above, l.fail);
@@ -510,7 +510,7 @@ fn verify_start_bit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, offset: R, addr
 /// address, V2 = footprint, V6 = header offset. Preserves the walk state.
 fn verify_object<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let g = &l.geo;
-    use super::copy::{HEADER, PAYLOAD};
+    use super::copy::HEADER;
 
     let scan = a.create_text_label();
     let field = a.create_text_label();
@@ -547,7 +547,7 @@ fn verify_object<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
     a.mov_reg_reg(R::V8, R::V1);
     a.add_reg_imm32(R::V8, HEADER);
-    a.load_ptr(R::V9, R::V8, PAYLOAD);
+    super::header::load_size(a, R::V9, R::V8, super::header::AT_PAYLOAD);
     a.and_reg_imm32(R::V9, -8);
     a.add_reg_reg(R::V9, R::V8);
     a.cmp_reg_imm8(R::V0, 4);

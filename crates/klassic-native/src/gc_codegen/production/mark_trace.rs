@@ -3,7 +3,7 @@
 //! pending work when Young relocation moves it. Split from `mark.rs`.
 use super::{
     HeapGeometry, Labels, RT_HEAP_BASE,
-    copy::{DESCRIPTOR, HEADER, PAYLOAD, bump, footprint},
+    copy::{DESCRIPTOR, HEADER, bump, footprint},
     d,
     lane::Lane,
 };
@@ -178,7 +178,7 @@ pub(super) fn account_old_mark<E: PortableAsm>(
     a.push_reg(bit);
     a.load_ptr(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, off);
-    a.load_ptr(R::V8, R::V8, PAYLOAD);
+    super::header::load_size(a, R::V8, R::V8, super::header::AT_PAYLOAD);
     footprint(a, R::V8, R::V8);
     old_mark_page_address(a, g, addr, off);
     a.load_ptr(bit, R::V3, d(super::epoch_wrap::MARK_TAG));
@@ -476,7 +476,7 @@ pub(super) fn object_fields<E: PortableAsm>(a: &mut E, leaf: E::TextLabel) {
     a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V1, R::V2);
     a.load_ptr(R::V0, R::V1, DESCRIPTOR);
-    a.load_ptr(R::V6, R::V1, PAYLOAD);
+    super::header::load_size(a, R::V6, R::V1, super::header::AT_PAYLOAD);
     a.shr_reg_imm8(R::V6, 3);
     a.mov_imm64(R::V7, 0);
     a.cmp_reg_imm8(R::V0, 2);

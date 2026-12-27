@@ -101,11 +101,7 @@ fn find<E: PortableAsm>(a: &mut E, g: &HeapGeometry, full_checked: bool, done: E
     if full_checked {
         a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V7, R::V6);
-        a.load_ptr(
-            R::V0,
-            R::V7,
-            d(offset_of!(crate::gc_abi::ObjectHeader, payload_bytes)),
-        );
+        super::header::load_size(a, R::V0, R::V7, super::header::AT_HEADER);
         a.cmp_reg_reg(R::V11, R::V0);
         a.jcc_label(C::AboveOrEqual, scan);
         a.mov_reg_reg(R::V10, R::V9);
@@ -150,11 +146,7 @@ fn prefer_larger_sparse_run<E: PortableAsm>(a: &mut E) {
     a.load_ptr(R::V6, R::V7, d(sparse_old::EXTENTS));
     a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
-    a.load_ptr(
-        R::V0,
-        R::V7,
-        d(offset_of!(crate::gc_abi::ObjectHeader, payload_bytes)),
-    );
+    super::header::load_size(a, R::V0, R::V7, super::header::AT_HEADER);
     a.cmp_reg_reg(R::V11, R::V0);
     a.jcc_label(C::AboveOrEqual, scan);
     a.mov_reg_reg(R::V11, R::V0);
@@ -191,11 +183,7 @@ pub(super) fn room_from_pool<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     find(a, g, true, none);
     a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
-    a.load_ptr(
-        R::V1,
-        R::V7,
-        d(offset_of!(crate::gc_abi::ObjectHeader, payload_bytes)),
-    );
+    super::header::load_size(a, R::V1, R::V7, super::header::AT_HEADER);
     copy::footprint(a, R::V0, R::V1);
     a.sub_reg_imm32(R::V0, super::imm(crate::gc_abi::HEAP_PAGE_BYTES));
     a.jcc_label(C::LessEqual, none);
@@ -238,11 +226,7 @@ pub(super) fn open<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, full_che
     a.pop_reg(R::V6);
     a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
-    a.load_ptr(
-        R::V1,
-        R::V7,
-        d(offset_of!(crate::gc_abi::ObjectHeader, payload_bytes)),
-    );
+    super::header::load_size(a, R::V1, R::V7, super::header::AT_HEADER);
     copy::footprint(a, R::V2, R::V1);
     a.add_reg_reg(R::V2, R::V6);
     a.store_ptr(R::V3, d(BASE), R::V6);

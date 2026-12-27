@@ -196,7 +196,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, w: &WorkerLabels
     a.add_reg_reg(R::V0, R::V9);
     a.load_ptr(R::V0, R::V0, DESCRIPTOR);
     a.bind_text_label(plain);
-    a.load_ptr(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V6, R::V2, super::header::AT_HEADER);
     a.shr_reg_imm8(R::V6, 3);
     a.mov_imm64(R::V7, 0);
     // Reference-bearing descriptors: 2 and 4 (skip the list's length word).
@@ -240,7 +240,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, g: &HeapGeometry, w: &WorkerLabels
     a.load_ptr(R::V1, R::V3, d(OFFSET));
     a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V1);
-    a.load_ptr(R::V0, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V0, R::V2, super::header::AT_HEADER);
     footprint(a, R::V6, R::V0);
     a.add_reg_reg(R::V1, R::V6);
     a.store_ptr(R::V3, d(OFFSET), R::V1);

@@ -138,7 +138,7 @@ fn update<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, delta: i32) {
     let young = a.create_text_label();
     a.mov_reg_reg(R::V6, R::V2);
     a.sub_reg_imm32(R::V6, HEADER);
-    a.load_ptr(R::V1, R::V8, copy::PAYLOAD);
+    super::header::load_size(a, R::V1, R::V8, super::header::AT_PAYLOAD);
     copy::footprint(a, R::V7, R::V1);
     a.add_reg_reg(R::V7, R::V6);
     a.and_reg_imm32(R::V6, -(HEAP_PAGE_BYTES as i32));

@@ -286,7 +286,7 @@ fn bound_claim<E: PortableAsm>(a: &mut E, limit: i32) {
     a.jcc_label(C::AboveOrEqual, done);
     a.load_ptr(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V0);
-    a.load_ptr(R::V8, R::V8, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V8, R::V8, super::header::AT_HEADER);
     super::copy::footprint(a, R::V6, R::V8);
     a.add_reg_reg(R::V0, R::V6);
     a.jmp_label(walk);
@@ -312,7 +312,7 @@ fn scan_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, s: &Slot, fwd
     a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V1);
     a.load_ptr(R::V0, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
-    a.load_ptr(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V6, R::V2, super::header::AT_HEADER);
     a.shr_reg_imm8(R::V6, 3);
     a.store_ptr(R::V3, d(s.count), R::V6);
     a.mov_imm64(R::V7, 0);
@@ -394,7 +394,7 @@ fn claim_old<E: PortableAsm>(a: &mut E, s: &Slot, none: E::TextLabel) {
     a.atomic_load_acquire(R::V1, R::V6);
     a.and_reg_imm32(R::V1, OBJECT_INITIALIZING as i32);
     a.jcc_label(C::NotEqual, end);
-    a.load_ptr(R::V1, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V1, R::V2, super::header::AT_HEADER);
     super::copy::footprint(a, R::V0, R::V1);
     a.add_reg_reg(R::V9, R::V0);
     a.jmp_label(walk);
@@ -437,7 +437,7 @@ fn scan_old_range<E: PortableAsm>(
     a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V1);
     a.load_ptr(R::V0, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
-    a.load_ptr(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V6, R::V2, super::header::AT_HEADER);
     a.shr_reg_imm8(R::V6, 3);
     a.store_ptr(R::V3, d(s.count), R::V6);
     a.mov_imm64(R::V7, 0);

@@ -40,7 +40,6 @@ pub(super) const CYCLES: usize = offset_of!(Runtime, old_sparse_cycles);
 pub(super) const MOVED: usize = offset_of!(Runtime, old_sparse_moved_objects);
 pub(super) const REUSES: usize = offset_of!(Runtime, old_sparse_reuses);
 pub(super) const PAGE: i32 = HEAP_PAGE_BYTES as i32;
-const BYTES: i32 = offset_of!(ObjectHeader, payload_bytes) as i32;
 const DESC: i32 = offset_of!(ObjectHeader, descriptor_id) as i32;
 
 /// Jump to `target` if the Old page at V8 is moving in the open relocation
@@ -98,7 +97,7 @@ fn if_free_page<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
     a.jcc_label(C::Above, scan);
     a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V0);
-    a.load_ptr(R::V2, R::V2, BYTES);
+    super::header::load_size(a, R::V2, R::V2, super::header::AT_HEADER);
     a.add_reg_reg(R::V0, R::V2);
     a.add_reg_imm32(R::V0, HEADER);
     a.cmp_reg_reg(R::V0, R::V8);
@@ -250,7 +249,7 @@ pub(super) fn retire<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
         a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V2, R::V8);
         a.mov_imm64(R::V0, MAX_PAYLOAD);
-        a.store_ptr(R::V2, BYTES, R::V0);
+        super::header::store_size(a, R::V2, super::header::AT_HEADER, R::V0);
         a.mov_imm64(R::V0, u64::from(super::old_reuse::RAW_BYTES as u8));
         a.store_ptr(R::V2, DESC, R::V0);
         a.mov_imm64(R::V0, 0);
@@ -359,16 +358,16 @@ pub(super) fn publish_free_extents<E: PortableAsm>(a: &mut E) {
     a.load_ptr(R::V2, R::V10, 0);
     a.mov_reg_reg(R::V0, R::V2);
     a.add_reg_reg(R::V0, R::V9);
-    a.load_ptr(R::V1, R::V7, BYTES);
+    super::header::load_size(a, R::V1, R::V7, super::header::AT_HEADER);
     a.add_reg_imm32(R::V1, HEADER);
     a.add_reg_reg(R::V1, R::V7);
     a.cmp_reg_reg(R::V1, R::V0);
     a.jcc_label(C::NotEqual, separate);
-    a.load_ptr(R::V1, R::V0, BYTES);
+    super::header::load_size(a, R::V1, R::V0, super::header::AT_HEADER);
     a.add_reg_imm32(R::V1, HEADER);
-    a.load_ptr(R::V2, R::V7, BYTES);
+    super::header::load_size(a, R::V2, R::V7, super::header::AT_HEADER);
     a.add_reg_reg(R::V1, R::V2);
-    a.store_ptr(R::V7, BYTES, R::V1);
+    super::header::store_size(a, R::V7, super::header::AT_HEADER, R::V1);
     // The absorbed header is now part of the cleared payload.
     a.mov_imm64(R::V1, 0);
     for offset in (0..size_of::<ObjectHeader>()).step_by(8) {
@@ -407,7 +406,7 @@ pub(super) fn take<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, found: E
     a.load_ptr(R::V6, R::V8, d(EXTENTS));
     a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
-    a.load_ptr(R::V0, R::V7, BYTES);
+    super::header::load_size(a, R::V0, R::V7, super::header::AT_HEADER);
     a.add_reg_imm32(R::V0, HEADER);
     a.cmp_reg_reg(R::V0, R::V2);
     a.jcc_label(C::Below, next);
@@ -417,7 +416,7 @@ pub(super) fn take<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, found: E
     a.jcc_label(C::Below, next);
     a.add_reg_reg(R::V6, R::V0);
     a.sub_reg_imm8(R::V0, HEADER as i8);
-    a.store_ptr(R::V7, BYTES, R::V0);
+    super::header::store_size(a, R::V7, super::header::AT_HEADER, R::V0);
     a.jmp_label(reused);
     a.bind_text_label(next);
     a.add_reg_imm32(R::V8, 8);

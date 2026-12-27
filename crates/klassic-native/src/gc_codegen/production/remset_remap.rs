@@ -30,10 +30,7 @@
 //! slot twice is a no-op (the slot bit), so the two paths need no order.
 //! Each scanner keeps the slot and the offset in its own scratch words, and
 //! the helper's claim holds the phase open until it releases its lease.
-use super::{
-    HeapGeometry, RT_HEAP_BASE, Runtime, STARTS_WORDS, copy::PAYLOAD, d, fields::forward_field,
-    lea_rt,
-};
+use super::{HeapGeometry, RT_HEAP_BASE, Runtime, STARTS_WORDS, d, fields::forward_field, lea_rt};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
@@ -105,7 +102,7 @@ pub(super) fn remap<E: PortableAsm>(
     a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V0);
     // A forwarding claim rewrites the descriptor word, never the size.
-    a.load_ptr(R::V2, R::V2, PAYLOAD);
+    super::header::load_size(a, R::V2, R::V2, super::header::AT_PAYLOAD);
     a.cmp_reg_reg(R::V7, R::V2);
     a.jcc_label(C::AboveOrEqual, dropped);
     a.store_ptr(R::V3, d(scratch), R::V7);

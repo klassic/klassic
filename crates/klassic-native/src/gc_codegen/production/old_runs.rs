@@ -44,7 +44,6 @@ pub(super) const NEUTRALIZED: usize = offset_of!(Runtime, old_neutralized);
 const MARK_LIMIT: usize = offset_of!(Runtime, old_mark_limit);
 const PAGE: i32 = HEAP_PAGE_BYTES as i32;
 const DESC: i32 = offset_of!(ObjectHeader, descriptor_id) as i32;
-const PAYLOAD: i32 = offset_of!(ObjectHeader, payload_bytes) as i32;
 const MARK_RECORD: i32 = offset_of!(ObjectHeader, mark_record) as i32;
 const STATE: i32 = offset_of!(ObjectHeader, state) as i32;
 /// The smallest object footprint: a header and 16 payload bytes.
@@ -171,7 +170,7 @@ pub(super) fn neutralize_page<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.pop_reg(R::V0);
     a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V0);
-    a.load_ptr(R::V1, R::V7, PAYLOAD);
+    super::header::load_size(a, R::V1, R::V7, super::header::AT_HEADER);
     copy::footprint(a, R::V6, R::V1);
     a.add_reg_reg(R::V0, R::V6);
     a.pop_reg(R::V2);
@@ -258,7 +257,7 @@ pub(super) fn filler<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.mov_reg_reg(R::V0, R::V7);
     a.sub_reg_reg(R::V0, R::V6);
     a.sub_reg_imm32(R::V0, HEADER);
-    a.store_ptr(R::V2, PAYLOAD, R::V0);
+    super::header::store_size(a, R::V2, super::header::AT_HEADER, R::V0);
     a.mov_imm64(R::V0, u64::from(super::old_reuse::RAW_BYTES as u8));
     a.store_ptr(R::V2, DESC, R::V0);
     a.mov_imm64(R::V0, 0);
@@ -339,7 +338,7 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.bind_text_label(headers);
     a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V1, R::V0);
-    a.load_ptr(R::V2, R::V1, PAYLOAD);
+    super::header::load_size(a, R::V2, R::V1, super::header::AT_HEADER);
     a.cmp_reg_imm32(R::V2, MAX_PAYLOAD as i32 + 1);
     a.jcc_label(C::Below, mixed);
     a.load_ptr(R::V1, R::V1, DESC);

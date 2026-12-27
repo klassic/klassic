@@ -79,7 +79,7 @@ fn emit_bump<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, slow: E::TextL
     a.jcc_label(C::Equal, raw);
     a.and_reg_imm32(R::V7, -8);
     a.bind_text_label(raw);
-    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, payload_bytes)), R::V7);
+    super::header::store_size(a, R::V2, super::header::AT_HEADER, R::V7);
     a.store_ptr(R::V2, d(offset_of!(ObjectHeader, descriptor_id)), R::V6);
     lea_rt(a, R::V0, RT_NURSERY);
     a.store_ptr(R::V2, d(offset_of!(ObjectHeader, mark_record)), R::V0);
@@ -171,7 +171,7 @@ pub(crate) fn emit_in_window<E: PortableAsm>(
     a.jcc_label(C::Equal, raw);
     a.and_reg_imm32(R::V0, -8);
     a.bind_text_label(raw);
-    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+    super::header::store_size(a, R::V2, super::header::AT_HEADER, R::V0);
     a.store_ptr(R::V2, d(offset_of!(ObjectHeader, descriptor_id)), R::V6);
     lea_rt(a, R::V0, RT_NURSERY);
     a.store_ptr(R::V2, d(offset_of!(ObjectHeader, mark_record)), R::V0);
@@ -442,7 +442,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.jcc_label(C::Equal, raw);
     a.and_reg_imm32(R::V0, -8);
     a.bind_text_label(raw);
-    a.store_ptr(R::V6, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+    super::header::store_size(a, R::V6, super::header::AT_HEADER, R::V0);
     a.store_ptr(R::V6, d(offset_of!(ObjectHeader, descriptor_id)), R::V1);
     lea_rt(a, R::V0, RT_NURSERY);
     a.store_ptr(R::V6, d(offset_of!(ObjectHeader, mark_record)), R::V0);
@@ -713,7 +713,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.load_ptr(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
     super::threads::ALLOC_SIZE.load(a, R::V0);
-    a.store_ptr(R::V8, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+    super::header::store_size(a, R::V8, super::header::AT_HEADER, R::V0);
     lea_rt(a, R::V0, RT_SURVIVOR);
     a.store_ptr(R::V8, d(offset_of!(ObjectHeader, mark_record)), R::V0);
     a.call_label(l.fresh_identity);

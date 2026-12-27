@@ -40,7 +40,6 @@ pub(super) const CLEAR_BIT: i32 = 1;
 /// `old_window.rs`): only those extents open a promotion window.
 pub(super) const RUN_BIT: i32 = 2;
 const DESC: i32 = offset_of!(ObjectHeader, descriptor_id) as i32;
-const PAYLOAD: i32 = offset_of!(ObjectHeader, payload_bytes) as i32;
 const HEADER: i32 = copy::HEADER;
 pub(super) const MIN_EXTENT: i32 = (MAX_PAYLOAD + 1).next_multiple_of(16) as i32 + HEADER;
 
@@ -72,7 +71,7 @@ pub(super) fn record<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.sub_reg_imm32(R::V6, HEADER);
     a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
-    a.load_ptr(R::V1, R::V7, PAYLOAD);
+    super::header::load_size(a, R::V1, R::V7, super::header::AT_HEADER);
     a.cmp_reg_imm32(R::V1, MAX_PAYLOAD as i32 + 1);
     a.jcc_label(C::Below, done);
     a.load_ptr(R::V2, R::V7, DESC);
@@ -190,7 +189,7 @@ pub(super) fn step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, next: E:
 
     a.load_ptr(R::V9, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V9, R::V8);
-    a.load_ptr(R::V1, R::V9, PAYLOAD);
+    super::header::load_size(a, R::V1, R::V9, super::header::AT_HEADER);
     a.add_reg_imm32(R::V1, 15);
     a.and_reg_imm32(R::V1, -16);
     if l.discard_payload.is_some() {
@@ -280,7 +279,7 @@ fn merge_adjacent<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, merged: E
     a.load_ptr(R::V9, R::V3, d(RT_HEAP_BASE));
     a.mov_reg_reg(R::V7, R::V9);
     a.add_reg_reg(R::V7, R::V6);
-    a.load_ptr(R::V1, R::V7, PAYLOAD);
+    super::header::load_size(a, R::V1, R::V7, super::header::AT_HEADER);
     a.add_reg_imm32(R::V1, 15);
     a.and_reg_imm32(R::V1, -16);
     a.add_reg_imm32(R::V1, HEADER);
@@ -290,12 +289,12 @@ fn merge_adjacent<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, merged: E
     // Absorb the right footprint, including its header, into the left
     // payload. Both are dead and allocations wait for reclamation to finish.
     a.add_reg_reg(R::V9, R::V8);
-    a.load_ptr(R::V0, R::V9, PAYLOAD);
+    super::header::load_size(a, R::V0, R::V9, super::header::AT_HEADER);
     a.add_reg_imm32(R::V0, 15);
     a.and_reg_imm32(R::V0, -16);
     a.add_reg_reg(R::V0, R::V8);
     a.sub_reg_reg(R::V0, R::V6);
-    a.store_ptr(R::V7, PAYLOAD, R::V0);
+    super::header::store_size(a, R::V7, super::header::AT_HEADER, R::V0);
 
     directory_entry(a, g, R::V8, R::V9);
     a.mov_imm64(R::V1, 0);
@@ -373,7 +372,7 @@ pub(super) fn take_extent<E: PortableAsm>(
     a.load_ptr(R::V6, R::V1, EXTENTS);
     a.load_ptr(R::V0, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V0, R::V6);
-    a.load_ptr(R::V0, R::V0, PAYLOAD);
+    super::header::load_size(a, R::V0, R::V0, super::header::AT_HEADER);
     a.add_reg_imm32(R::V0, 15);
     a.and_reg_imm32(R::V0, -16);
     a.add_reg_imm32(R::V0, HEADER);
@@ -401,11 +400,11 @@ pub(super) fn take_extent<E: PortableAsm>(
     // listed for the scan by its caller (`old_holes.rs`).
     a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V1, R::V7);
-    a.load_ptr(R::V0, R::V1, PAYLOAD);
+    super::header::load_size(a, R::V0, R::V1, super::header::AT_HEADER);
     a.add_reg_imm32(R::V0, 15);
     a.and_reg_imm32(R::V0, -16);
     a.sub_reg_reg(R::V0, R::V2);
-    a.store_ptr(R::V1, PAYLOAD, R::V0);
+    super::header::store_size(a, R::V1, super::header::AT_HEADER, R::V0);
     a.mov_reg_reg(R::V6, R::V7);
     a.add_reg_reg(R::V6, R::V0);
     a.add_reg_imm32(R::V6, HEADER);
@@ -461,7 +460,7 @@ pub(super) fn emit_trim_tail<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>
     a.load_ptr(R::V6, R::V1, EXTENTS);
     a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V7, R::V6);
-    a.load_ptr(R::V0, R::V7, PAYLOAD);
+    super::header::load_size(a, R::V0, R::V7, super::header::AT_HEADER);
     copy::footprint(a, R::V2, R::V0);
     a.mov_reg_reg(R::V0, R::V6);
     a.add_reg_reg(R::V0, R::V2);

@@ -381,7 +381,7 @@ pub(crate) fn emit_unpublished_promotion_probe<E: PortableAsm>(
         a.load_ptr(R::V6, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V6, R::V1);
         a.mov_imm64(R::V0, 64);
-        a.store_ptr(R::V6, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+        super::header::store_size(a, R::V6, super::header::AT_HEADER, R::V0);
         a.mov_imm64(R::V0, OBJECT_INITIALIZING);
         a.store_ptr(R::V6, d(offset_of!(ObjectHeader, state)), R::V0);
         a.mov_imm64(R::V0, 2);

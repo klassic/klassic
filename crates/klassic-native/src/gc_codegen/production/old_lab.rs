@@ -209,7 +209,7 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry, lab: Lab, disca
     a.sub_reg_imm32(R::V0, HEADER);
     a.load_ptr(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
-    a.store_ptr(R::V8, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+    super::header::store_size(a, R::V8, super::header::AT_HEADER, R::V0);
     a.mov_imm64(R::V0, OBJECT_PUBLISHED);
     a.mov_reg_reg(R::V9, R::V8);
     a.add_reg_imm32(R::V9, super::identity::STATE);

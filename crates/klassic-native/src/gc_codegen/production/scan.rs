@@ -498,7 +498,7 @@ fn scan_old_object<E: PortableAsm>(
     a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V0);
     a.load_ptr(R::V0, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
-    a.load_ptr(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V6, R::V2, super::header::AT_HEADER);
     a.shr_reg_imm8(R::V6, 3);
     a.store_ptr(R::V3, d(RT_CS_COUNT), R::V6);
     a.mov_imm64(R::V7, 0);
@@ -578,7 +578,7 @@ fn scan_existing_object<E: PortableAsm>(
     a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V1);
     a.load_ptr(R::V0, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
-    a.load_ptr(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V6, R::V2, super::header::AT_HEADER);
     a.shr_reg_imm8(R::V6, 3);
     a.store_ptr(R::V3, d(RT_CS_COUNT), R::V6);
     a.mov_imm64(R::V7, 0);
@@ -644,7 +644,7 @@ pub(super) fn advance<E: PortableAsm>(a: &mut E, cursor: usize) {
     a.load_ptr(R::V1, R::V3, d(cursor));
     a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V1);
-    a.load_ptr(R::V0, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V0, R::V2, super::header::AT_HEADER);
     a.add_reg_imm32(R::V0, 15);
     a.and_reg_imm32(R::V0, -16);
     a.test_reg_reg(R::V0, R::V0);

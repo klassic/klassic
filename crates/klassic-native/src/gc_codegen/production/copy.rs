@@ -29,7 +29,6 @@ use std::mem::{offset_of, size_of};
 pub(super) const FWD16: i32 = 0xf0f0;
 pub(super) const HEADER: i32 = size_of::<ObjectHeader>() as i32;
 pub(super) const DESCRIPTOR: i32 = offset_of!(ObjectHeader, descriptor_id) as i32 - HEADER;
-pub(super) const PAYLOAD: i32 = offset_of!(ObjectHeader, payload_bytes) as i32 - HEADER;
 pub(super) const MARK_RECORD: i32 = offset_of!(ObjectHeader, mark_record) as i32 - HEADER;
 pub(super) const AGE: i32 = offset_of!(MarkRecord, age) as i32;
 const HEAP_PAGE: u64 = crate::gc_abi::HEAP_PAGE_BYTES;
@@ -446,7 +445,7 @@ fn mutator_young_copy<E: PortableAsm>(
     c: &Copier<E::TextLabel>,
     overflow: E::TextLabel,
 ) {
-    a.load_ptr(R::V1, R::V0, PAYLOAD);
+    super::header::load_size(a, R::V1, R::V0, super::header::AT_PAYLOAD);
     super::threads::ALLOC_SIZE.store(a, R::V1);
     a.call_label(l.alloc_copy);
     a.test_reg_reg(R::V0, R::V0);
@@ -485,7 +484,7 @@ fn worker_young_copy<E: PortableAsm>(
     let have = a.create_text_label();
     a.bind_text_label(fit);
     c.src.load(a, R::V0);
-    a.load_ptr(R::V1, R::V0, PAYLOAD);
+    super::header::load_size(a, R::V1, R::V0, super::header::AT_PAYLOAD);
     footprint(a, R::V2, R::V1);
     a.load_ptr(R::V6, R::V3, d(pages.top));
     a.mov_reg_reg(R::V7, R::V6);
@@ -545,7 +544,7 @@ fn worker_young_copy<E: PortableAsm>(
     c.new.store(a, R::V6);
     a.load_ptr(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
-    a.store_ptr(R::V8, d(offset_of!(ObjectHeader, payload_bytes)), R::V1);
+    super::header::store_size(a, R::V8, super::header::AT_HEADER, R::V1);
     young_copy_age(a, c);
     a.store_ptr(R::V8, d(offset_of!(ObjectHeader, mark_record)), R::V2);
     c.src.load(a, R::V2);
@@ -577,7 +576,7 @@ fn promote_copy<E: PortableAsm>(
     concurrent: bool,
 ) {
     let g = &l.geo;
-    a.load_ptr(R::V1, R::V0, PAYLOAD);
+    super::header::load_size(a, R::V1, R::V0, super::header::AT_PAYLOAD);
     footprint(a, R::V2, R::V1);
     let reserved = a.create_text_label();
     if c.kind == CopierKind::Worker {
@@ -647,7 +646,7 @@ fn promote_copy<E: PortableAsm>(
     // V8 = header address, V6 = header offset.
     a.load_ptr(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
-    a.store_ptr(R::V8, d(offset_of!(ObjectHeader, payload_bytes)), R::V1);
+    super::header::store_size(a, R::V8, super::header::AT_HEADER, R::V1);
     c.src.load(a, R::V2);
     a.load_ptr(R::V2, R::V2, identity::PAYLOAD_STATE);
     if concurrent {
@@ -765,7 +764,7 @@ fn emit_claim<E: PortableAsm>(
         // Charge the source footprint once, after the forwarding claim.
         // Allocation into to-space and losing copies are excluded.
         c.src.load(a, R::V7);
-        a.load_ptr(R::V2, R::V7, PAYLOAD);
+        super::header::load_size(a, R::V2, R::V7, super::header::AT_PAYLOAD);
         footprint(a, R::V2, R::V2);
         super::lea_rt(a, R::V7, super::director::FULL_SURVIVORS);
         a.bind_text_label(charge);
