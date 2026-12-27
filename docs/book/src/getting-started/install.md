@@ -29,6 +29,9 @@ For Visual Studio Code and editors made from it, one more command installs the
 klassic vscode
 ```
 
+In Visual Studio Code it is also in the
+[Marketplace](https://marketplace.visualstudio.com/items?itemName=klassic.klassic).
+
 Environment variables tune the installer:
 
 | Variable | Effect |
