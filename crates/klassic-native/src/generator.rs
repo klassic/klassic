@@ -13012,18 +13012,15 @@ impl<M: Machine> Emitter<M> {
                     .flat_map(|(_, fields)| fields.iter().map(|(_, index)| *index)),
             )
             .map(|index| self.lambdas[index].clone())
-            .chain([(params.clone(), body.clone())])
+            // The body of a closure has what it reads in the closure.
+            .chain((!is_closure_function(&name)).then(|| (params.clone(), body.clone())))
             .collect();
-        let global_params = if is_closure_function(&name) {
-            Vec::new()
-        } else {
-            self.push_globals(
-                reached
-                    .iter()
-                    .map(|(params, body)| (params.as_slice(), body)),
-                &mut rooted,
-            )
-        };
+        let global_params = self.push_globals(
+            reached
+                .iter()
+                .map(|(params, body)| (params.as_slice(), body)),
+            &mut rooted,
+        );
         // Solve the definition's type variables from *all* the arguments, and
         // give an enum-typed parameter whose own argument left them open the
         // shape those solutions imply. `put(KMNil, "a", 1)` says nothing

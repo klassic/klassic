@@ -686,7 +686,8 @@ empty text. Fields that the schema does not know are left out.
 
 `protoToJson` and `jsonToProto` do the same with a value of
 [`std.json`](#stdjson) in place of a record. `schema.services` lists the calls that
-the services of a file offer.
+the services of a file offer; [`std.grpc`](network.md#calls-with-grpc) makes and
+answers such calls.
 
 ## std.dir
 

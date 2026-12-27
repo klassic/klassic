@@ -5198,6 +5198,7 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
                 | "net"
                 | "trace"
                 | "udp"
+                | "remote_calls"
                 | "dns"
                 | "parallel"
                 | "caches"

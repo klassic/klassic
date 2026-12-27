@@ -216,7 +216,7 @@ private def grpcMore(h: #Http2Client, call: #Http2Call): String = {
   if(status != "200") {
     h.stop(call)
     grpcFail(if(status == "401") "UNAUTHENTICATED" else if(status == "403") "PERMISSION_DENIED" else if(status == "404") "UNIMPLEMENTED"
-      else if(contains(["429" "502" "503" "504"], status)) "UNAVAILABLE" else "UNKNOWN", "the server answered with the status #{status}")
+    else if(contains(["429" "502" "503" "504"], status)) "UNAVAILABLE" else "UNKNOWN", "the server answered with the status #{status}")
   }
   if(!startsWith(grpcField(headers, "content-type"), "application/grpc")) {
     h.stop(call)
@@ -401,9 +401,9 @@ def grpcHandler(schema: #ProtoSchema, methods: Map<String, #GrpcMethod>): (#Requ
         case Ok(_) => out.trailer("grpc-status", "0")
         case Err(message) => {
           val code = grpcCode(message)
-          // What went wrong inside is nobody else's business.
+          // What went wrong inside is nobody else's business. That a client leaves is nothing wrong.
           val isOwn = startsWith(message, code + ": ")
-          if(!isOwn) printlnError("#{r.path}: #{message}")
+          if(!isOwn && message != "the client is gone") printlnError("#{r.path}: #{message}")
           out.trailer("grpc-status", "#{if(isOwn) grpcNumber(code) else 13}")
           out.trailer("grpc-message", if(isOwn) grpcQuote(grpcRest(message, code)) else "internal error")
         }

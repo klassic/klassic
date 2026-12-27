@@ -1,0 +1,13 @@
+#Number(9)
+#Number(0)
+#Number(1)
+#Number(2)
+#Number(3)
+#Number(6)
+INVALID_ARGUMENT: 負 is 100% wrong
+DEADLINE_EXCEEDED: the answer did not come in time
+Err(UNIMPLEMENTED: there is no method /demo.Math/Missing)
+[1, 4, 9, 16, 25, 36, 49, 64]
+漢字! 漢字 
+NOT_FOUND UNKNOWN
+4
