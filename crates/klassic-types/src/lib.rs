@@ -1,4 +1,5 @@
 use klassic_span::collections::{HashMap, HashSet};
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 
 use klassic_span::{Diagnostic, DiagnosticKind, Severity, Span};
@@ -298,6 +299,10 @@ struct TypeChecker {
     /// What the `def` whose body comes next returns.
     return_type: Option<Type>,
     in_extension: bool,
+    /// The methods for operators that some type of the program has.
+    own_operators: HashSet<&'static str>,
+    /// Those that a function uses where only its callers know the type.
+    reached_operators: HashSet<String>,
     /// What `arrange_method_calls` looks for, when it runs.
     method_calls: Option<method_calls::MethodCalls>,
     installing_builtins: bool,
@@ -436,6 +441,28 @@ const FOREACH: &str = "foreach(";
 /// (receiver type constructor, method name) -> the method per receiver
 /// annotation it was declared for, in declaration order.
 type ExtensionMethods = HashMap<(String, String), Vec<(String, StoredType)>>;
+
+/// A message that a type has no such member lists those it has, up to so many.
+const MAX_LISTED_MEMBERS: usize = 16;
+
+/// `ty` is what was called with `given` arguments.
+fn wrong_arity(span: Span, noun: &str, ty: &Type, given: usize) -> Diagnostic {
+    let arity = match ty {
+        Type::Function(params, _) => params.len(),
+        _ => 0,
+    };
+    let arguments = if arity == 1 { "argument" } else { "arguments" };
+    // Methods of the library are declared where the reader does not see them.
+    let shown = if noun.starts_with("method") && arity > 0 {
+        format!(" -- it is a {}", display_type(ty))
+    } else {
+        String::new()
+    };
+    type_error(
+        span,
+        format!("{noun} expects {arity} {arguments} but got {given}{shown}"),
+    )
+}
 
 fn register_user_extension_method(
     receiver: &TypeAnnotation,
@@ -1969,6 +1996,7 @@ impl TypeChecker {
                         _ => None,
                     })
                     .collect();
+                self.own_operators = operators::declared_in(expressions);
                 self.enter_block(expressions);
                 self.predeclare_proofs(expressions);
                 let order =
@@ -2089,6 +2117,15 @@ impl TypeChecker {
                     }
                 }
             }
+        }
+        let open: Vec<Type> = self
+            .inferred_constraints
+            .iter()
+            .filter(|constraint| constraint.is_operator())
+            .filter_map(|constraint| constraint.arguments.first().cloned())
+            .collect();
+        for operand in open {
+            self.default_unresolved_type(operand, Type::Int);
         }
         // A receiver that is still open belongs to code that never runs.
         self.settle_open_methods()?;
@@ -2418,6 +2455,20 @@ impl TypeChecker {
         for constraint in found {
             let found = self.resolve_constraint(constraint);
             if self.follows_from(&found, &written, &mut Vec::new()) {
+                continue;
+            }
+            // `where Num<'a>` allows the operators, on numbers only.
+            let operator = found
+                .class_name
+                .strip_prefix('.')
+                .and_then(|name| name.strip_prefix(operators::OPERATOR));
+            if let Some(method) = operator
+                && (method == operators::COMPARE
+                    || written.iter().any(|constraint| {
+                        constraint.class_name == operators::class_of(method)
+                            && constraint.arguments.first() == found.arguments.first()
+                    }))
+            {
                 continue;
             }
             if found.is_method() || found.class_name.is_empty() {
@@ -3251,6 +3302,11 @@ impl TypeChecker {
                             return Ok(result);
                         }
                         match self.resolve(&inner) {
+                            Type::Var(id)
+                                if self.leave_operator_open(&inner, operators::NEGATE, *span) =>
+                            {
+                                Ok(Type::Var(id))
+                            }
                             Type::Var(id) => {
                                 let constraint = Constraint::of_class("Num", vec![Type::Var(id)]);
                                 if !self.inferred_constraints.contains(&constraint) {
@@ -3345,11 +3401,11 @@ impl TypeChecker {
                             // constraint so the enclosing `def` generalizes over
                             // a `Num` / `Plus` type. `+` also accepts strings.
                             Type::Var(id) => {
-                                let class_name = if matches!(op, BinaryOp::Add) {
-                                    "Plus"
-                                } else {
-                                    "Num"
-                                };
+                                let method = operators::method_of(*op).unwrap_or_default();
+                                if self.leave_operator_open(&Type::Var(id), method, *span) {
+                                    return Ok(Type::Var(id));
+                                }
+                                let class_name = operators::class_of(method);
                                 let constraint =
                                     Constraint::of_class(class_name, vec![Type::Var(id)]);
                                 if !self.inferred_constraints.contains(&constraint) {
@@ -3402,7 +3458,10 @@ impl TypeChecker {
                     | BinaryOp::LessEqual
                     | BinaryOp::Greater
                     | BinaryOp::GreaterEqual => {
-                        let _ = self.unify(left, right, *span)?;
+                        let unified = self.unify(left, right, *span)?;
+                        if matches!(self.resolve(&unified), Type::Var(_)) {
+                            self.leave_operator_open(&unified, operators::COMPARE, *span);
+                        }
                         Ok(Type::Bool)
                     }
                     BinaryOp::Equal | BinaryOp::NotEqual => {
@@ -3449,8 +3508,8 @@ impl TypeChecker {
                             local,
                         });
                     }
-                    let result =
-                        self.infer_constrained_call(callee_type, arguments, *span, noun)?;
+                    self.answer_as_wanted(expr, &callee_type, *span)?;
+                    let result = self.infer_call(callee_type, arguments, *span, &noun)?;
                     self.require_methods(&constraints, *span);
                     self.solve_open_methods()?;
                     // The mistake is in this call, not where the function
@@ -3525,6 +3584,7 @@ impl TypeChecker {
                 {
                     return self.infer_index(callee_type, indexed, at, *span);
                 }
+                self.answer_as_wanted(expr, &callee_type, *span)?;
                 if let Some(wanted) = self.wanted_of(expr)
                     && self.is_constructor(callee, arguments, &wanted)
                     && let Type::Function(_, made) = self.resolve(&callee_type)
@@ -3536,7 +3596,7 @@ impl TypeChecker {
                 {
                     return Ok(result);
                 }
-                let result = self.infer_call(callee_type.clone(), arguments, *span, noun)?;
+                let result = self.infer_call(callee_type.clone(), arguments, *span, &noun)?;
                 self.solve_open_methods()?;
                 self.reject_null_arguments(callee, &callee_type, arguments)?;
                 self.refine_numeric_call(callee, arguments, result, *span)
@@ -3775,13 +3835,13 @@ impl TypeChecker {
 
     /// Whether a call target is an enum constructor, so arity diagnostics
     /// can say "constructor" instead of the generic "function".
-    fn call_target_noun(&self, callee: &Expr) -> &'static str {
-        if let Expr::Identifier { name, .. } = callee
-            && self.enum_variant_schema(name).is_some()
-        {
-            "constructor"
-        } else {
-            "function"
+    fn call_target_noun(&self, callee: &Expr) -> Cow<'static, str> {
+        match callee {
+            Expr::Identifier { name, .. } if self.enum_variant_schema(name).is_some() => {
+                "constructor".into()
+            }
+            Expr::FieldAccess { field, .. } => format!("method `{field}`").into(),
+            _ => "function".into(),
         }
     }
 
@@ -3875,21 +3935,15 @@ impl TypeChecker {
         match self.resolve(&callee_type) {
             Type::Function(params, result) => {
                 if arguments.len() < params.len() {
-                    return Err(type_error(
+                    return Err(wrong_arity(
                         span,
-                        format!(
-                            "{noun} expects {} {} but got {}",
-                            params.len(),
-                            if params.len() == 1 {
-                                "argument"
-                            } else {
-                                "arguments"
-                            },
-                            arguments.len()
-                        ),
+                        noun,
+                        &Type::Function(params, result),
+                        arguments.len(),
                     ));
                 }
                 let arity = params.len();
+                let takes = params.clone();
                 // Check non-lambda arguments before lambda arguments: a
                 // lambda whose body dispatches on its parameter (e.g.
                 // `(lst) => lst.size()`) would otherwise commit that
@@ -3920,14 +3974,11 @@ impl TypeChecker {
                     if matches!(result, Type::Function(_, _)) {
                         return self.infer_call(result, &arguments[arity..], span, noun);
                     }
-                    return Err(type_error(
+                    return Err(wrong_arity(
                         span,
-                        format!(
-                            "{noun} expects {} {} but got {}",
-                            arity,
-                            if arity == 1 { "argument" } else { "arguments" },
-                            arguments.len()
-                        ),
+                        noun,
+                        &Type::Function(takes, Box::new(result)),
+                        arguments.len(),
                     ));
                 }
                 Ok(result)
@@ -4071,106 +4122,6 @@ impl TypeChecker {
                 ))
             }
             _ => None,
-        }
-    }
-
-    fn infer_constrained_call(
-        &mut self,
-        callee_type: Type,
-        arguments: &[Expr],
-        span: Span,
-        noun: &str,
-    ) -> Result<Type, Diagnostic> {
-        match self.resolve(&callee_type) {
-            Type::Function(params, result) => {
-                if arguments.len() < params.len() {
-                    return Err(type_error(
-                        span,
-                        format!(
-                            "{noun} expects {} {} but got {}",
-                            params.len(),
-                            if params.len() == 1 {
-                                "argument"
-                            } else {
-                                "arguments"
-                            },
-                            arguments.len()
-                        ),
-                    ));
-                }
-                let arity = params.len();
-                // Check non-lambda arguments before lambda arguments: a
-                // lambda whose body dispatches on its parameter (e.g.
-                // `(lst) => lst.size()`) would otherwise commit that
-                // parameter's still-free type variable to a structural-record
-                // shape before a sibling argument pins it to the real type, so
-                // `hof((lst) => lst.size(), [1,2,3])` would spuriously fail.
-                let pairs: Vec<(Type, &Expr)> = params.into_iter().zip(arguments.iter()).collect();
-                for (expected, argument) in &pairs {
-                    if !matches!(argument, Expr::Lambda { .. }) {
-                        self.check_call_argument(expected.clone(), argument)?;
-                    }
-                }
-                for (expected, argument) in &pairs {
-                    if matches!(argument, Expr::Lambda { .. }) {
-                        self.check_call_argument(expected.clone(), argument)?;
-                    }
-                }
-                let result = self.resolve(&result);
-                if arguments.len() > arity {
-                    // Over-application: a curried function applied to more
-                    // arguments than its first arity. Feed the remaining
-                    // arguments to the returned function, matching the runtime
-                    // (which curries via `apply_callable`), so e.g.
-                    // `map(xs, f)` type-checks like `map(xs)(f)`. Only when the
-                    // result is itself a function — otherwise this is a genuine
-                    // too-many-arguments error (e.g. a constructor or a
-                    // scalar-returning function), reported as such.
-                    if matches!(result, Type::Function(_, _)) {
-                        return self.infer_call(result, &arguments[arity..], span, noun);
-                    }
-                    return Err(type_error(
-                        span,
-                        format!(
-                            "{noun} expects {} {} but got {}",
-                            arity,
-                            if arity == 1 { "argument" } else { "arguments" },
-                            arguments.len()
-                        ),
-                    ));
-                }
-                Ok(result)
-            }
-            Type::Var(id) => {
-                // The callee is an unresolved type variable — typically a
-                // function-typed parameter like `f` in `def apply(f, x) =
-                // f(x)`. Unify it with a function type built from the
-                // argument types so the parameter's signature is recovered
-                // and the arguments are type-checked, instead of erasing the
-                // whole call to `Dynamic` (which silently accepts a
-                // wrongly-typed argument and crashes at run time).
-                let arg_types = arguments
-                    .iter()
-                    .map(|argument| self.infer_expr(argument))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let result = self.fresh_var();
-                let function = Type::Function(arg_types, Box::new(result.clone()));
-                self.unify(Type::Var(id), function, span)?;
-                Ok(self.resolve(&result))
-            }
-            Type::Dynamic | Type::Null => {
-                for argument in arguments {
-                    self.infer_expr(argument)?;
-                }
-                Ok(Type::Dynamic)
-            }
-            other => {
-                self.reject_null(&other, span)?;
-                Err(type_error(
-                    span,
-                    format!("{} is not callable", display_type(&other)),
-                ))
-            }
         }
     }
 
@@ -6485,7 +6436,19 @@ impl TypeChecker {
         {
             known.extend(schema.fields.iter().map(|(name, _)| name.clone()));
         }
-        similar::hint(field, known.iter().map(String::as_str))
+        let similar = similar::hint(field, known.iter().map(String::as_str));
+        let is_small = matches!(resolved, Type::Record(..) | Type::Enum(..));
+        if !similar.is_empty() || !is_small || !is_missing {
+            return similar;
+        }
+        // Say everything a small type has.
+        known.retain(|name| !name.contains("__") && !name.contains('$') && name != "toString");
+        known.sort_unstable();
+        known.dedup();
+        if known.is_empty() || known.len() > MAX_LISTED_MEMBERS {
+            return String::new();
+        }
+        format!("; it has `{}`", known.join("`, `"))
     }
 
     /// The type of `target.field`, a method or a field. `written_here` says

@@ -28,6 +28,18 @@ val small = #Size(320, 200, "px")
 println(small.copy(width = 640))   // #Size(640, 200, px)
 ```
 
+A field can have a default value, for when it is left out. Those after it need
+one too. Arguments can have the names of the fields, as in other calls:
+
+```klassic
+record Window { title: String; width: Int = 640; tags: List<String> = [] }
+
+println(#Window("a"))                 // #Window(a, 640, [])
+println(#Window("b", tags = ["x"]))   // #Window(b, 640, [x])
+```
+
+A default value is computed each time it is needed.
+
 A function parameter that is copied this way needs its type written when
 several records have the field.
 
@@ -103,8 +115,8 @@ println([#Vec(1, 2)])                  // [<1 2>]
 
 The other operand and the result can be of any type. `==` always compares
 contents, and `+` with a `String` always makes text. A function whose parameters
-have no types, like `def add(x, y) = x + y`, works for numbers, text and lists
-only.
+have no types, like `def add(x, y) = x + y`, works for each type that has the
+operator, as long as both operands and the result are of that type.
 
 `toString` decides how a value is shown: by `println`, in `#{...}`, within lists
 and other values. A type with type parameters cannot have one of its own, and it

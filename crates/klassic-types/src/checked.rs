@@ -57,6 +57,12 @@ impl CheckedProgram {
         }
     }
 
+    /// The methods that operators in generic functions stand for, at the types
+    /// the program uses these functions at.
+    pub fn reached_operators(&self) -> &HashSet<String> {
+        &self.checker.reached_operators
+    }
+
     /// The names declared outside of functions with a type that uses had to
     /// settle, as that of `mutable xs = []`.
     pub fn open_names(&self) -> HashSet<String> {

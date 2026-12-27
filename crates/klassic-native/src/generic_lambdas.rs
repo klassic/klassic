@@ -9,6 +9,9 @@
 //! val same__at_0: (UInt8) => UInt8 = (x: UInt8) => x
 //! val same = (x) => x
 //! ```
+//!
+//! So do uses with a type that has its own operators, as in
+//! `val add = (a, b) => a + b`.
 
 use klassic_span::Span;
 use klassic_span::collections::{HashMap, HashSet};
@@ -32,12 +35,15 @@ const COPY: &str = "__at_";
 pub(crate) fn copy_for_sized_types(
     expr: &Expr,
     uses: &ProgramUses,
+    own_operators: bool,
     next_id: &mut usize,
 ) -> Option<Expr> {
+    let needs_copy =
+        |usage: &FunctionUse| usage.generic_at_sized_type || own_operators && usage.open_methods;
     let sized: HashSet<&str> = uses
         .functions
         .iter()
-        .filter(|usage| usage.generic_at_sized_type)
+        .filter(|usage| needs_copy(usage))
         .map(|usage| written_name(&usage.name))
         .collect();
     if sized.is_empty() {
@@ -57,6 +63,7 @@ pub(crate) fn copy_for_sized_types(
     }
     let mut copier = Copier {
         wanted,
+        own_operators,
         next_id,
         copied: false,
     };
@@ -137,6 +144,8 @@ fn for_each_reference(
 
 struct Copier<'a, 'b> {
     wanted: Uses<'a>,
+    /// Whether functions are used at types with their own operators.
+    own_operators: bool,
     next_id: &'b mut usize,
     copied: bool,
 }
@@ -176,7 +185,9 @@ impl Copier<'_, '_> {
             let needed = name.contains(COPY)
                 || found.keys().any(|place| {
                     let uses = places.get(place).map_or(&[][..], Vec::as_slice);
-                    uses.iter().any(|usage| usage.generic_at_sized_type)
+                    uses.iter().any(|usage| {
+                        usage.generic_at_sized_type || self.own_operators && usage.open_methods
+                    })
                 });
             let mut copies: Vec<(&FunctionUse, String)> = Vec::new();
             let mut seen: HashMap<Place, usize> = HashMap::default();

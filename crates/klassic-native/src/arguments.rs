@@ -10,9 +10,9 @@
 
 use klassic_span::collections::HashMap;
 
-use klassic_span::Diagnostic;
+use klassic_span::{Diagnostic, Span};
 use klassic_syntax::arguments::{Signature, is_constant};
-use klassic_syntax::{Expr, Pattern, default_name};
+use klassic_syntax::{Expr, Pattern, default_name, is_default_name};
 
 /// What can be called by name here: functions and constructors. A scope holds
 /// only what differs from the one around it, since a program has as many scopes
@@ -22,7 +22,8 @@ struct Scope<'a> {
     outer: Option<&'a Scope<'a>>,
     /// `None` for a name that means something else in here.
     functions: HashMap<String, Option<Signature>>,
-    records: HashMap<String, Signature>,
+    /// With the functions that answer with the default values.
+    records: HashMap<String, (Signature, Vec<String>)>,
 }
 
 impl<'a> Scope<'a> {
@@ -47,7 +48,7 @@ impl<'a> Scope<'a> {
             .as_ref()
     }
 
-    fn record(&self, name: &str) -> Option<&Signature> {
+    fn record(&self, name: &str) -> Option<&(Signature, Vec<String>)> {
         self.chain().find_map(|scope| scope.records.get(name))
     }
 }
@@ -82,6 +83,16 @@ fn with_declarations<'a>(expressions: &[Expr], scope: &'a Scope<'a>) -> Scope<'a
             _ => None,
         })
         .collect();
+    // Those of the fields of records, by their place.
+    let values: HashMap<Span, (&str, &Expr)> = expressions
+        .iter()
+        .filter_map(|expression| match expression {
+            Expr::DefDecl {
+                name, body, span, ..
+            } if is_default_name(name) => Some((*span, (name.as_str(), body.as_ref()))),
+            _ => None,
+        })
+        .collect();
     for expression in expressions {
         match expression {
             Expr::EnumDeclaration { variants, .. } => {
@@ -94,10 +105,17 @@ fn with_declarations<'a>(expressions: &[Expr], scope: &'a Scope<'a>) -> Scope<'a
                 }
             }
             Expr::RecordDeclaration { name, fields, .. } => {
-                let names = fields.iter().map(|field| field.name.clone());
-                inner
-                    .records
-                    .insert(name.clone(), Signature::without_defaults(names.collect()));
+                let defaults: Vec<(&str, &Expr)> = fields
+                    .iter()
+                    .filter_map(|field| values.get(&field.default?).copied())
+                    .collect();
+                let signature = Signature {
+                    names: fields.iter().map(|field| field.name.clone()).collect(),
+                    with_default: defaults.len(),
+                    constant_defaults: defaults.iter().all(|(_, value)| is_constant(value)),
+                };
+                let functions = defaults.iter().map(|(name, _)| name.to_string()).collect();
+                inner.records.insert(name.clone(), (signature, functions));
             }
             _ => {}
         }
@@ -122,7 +140,7 @@ fn with_declarations<'a>(expressions: &[Expr], scope: &'a Scope<'a>) -> Scope<'a
 
 /// Put the arguments of the call `expr` in the order of the parameters.
 fn arrange_call(expr: &mut Expr, scope: &Scope<'_>) -> Result<(), Diagnostic> {
-    let (signature, arguments, function, span) = match expr {
+    let (signature, arguments, defaults, span) = match expr {
         Expr::Call {
             callee,
             arguments,
@@ -131,13 +149,29 @@ fn arrange_call(expr: &mut Expr, scope: &Scope<'_>) -> Result<(), Diagnostic> {
             let Expr::Identifier { name, .. } = callee.as_ref() else {
                 return Ok(());
             };
-            (scope.function(name), arguments, name.clone(), *span)
+            let signature = scope.function(name);
+            let defaults: Vec<String> = signature.map_or_else(Vec::new, |signature| {
+                let count = signature.names.len();
+                (count - signature.with_default..count)
+                    .map(|position| default_name(name, position))
+                    .collect()
+            });
+            (signature, arguments, defaults, *span)
         }
         Expr::RecordConstructor {
             name,
             arguments,
             span,
-        } => (scope.record(name), arguments, name.clone(), *span),
+        } => {
+            let record = scope.record(name);
+            let defaults = record.map_or_else(Vec::new, |(_, defaults)| defaults.clone());
+            (
+                record.map(|(signature, _)| signature),
+                arguments,
+                defaults,
+                *span,
+            )
+        }
         _ => return Ok(()),
     };
     let Some(signature) = signature else {
@@ -146,11 +180,12 @@ fn arrange_call(expr: &mut Expr, scope: &Scope<'_>) -> Result<(), Diagnostic> {
     let Some(sources) = signature.arrange(arguments, span)? else {
         return Ok(());
     };
+    let first_default = signature.names.len() - defaults.len();
     let (mut expressions, placed) =
         signature.place(std::mem::take(arguments), &sources, span, |position| {
             Expr::Call {
                 callee: Box::new(Expr::Identifier {
-                    name: default_name(&function, position),
+                    name: defaults[position - first_default].clone(),
                     span,
                 }),
                 arguments: Vec::new(),

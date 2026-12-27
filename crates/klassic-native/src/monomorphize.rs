@@ -427,6 +427,7 @@ fn specialize_with(program: Program, defaults: bool, next_id: &mut usize) -> Pro
     let mut original = None;
     let mut current = program;
     let mut copies = Copies::default();
+    let mut with_operators = false;
     for round in 0.. {
         let checked = match current.check() {
             Ok(checked) => checked,
@@ -436,13 +437,24 @@ fn specialize_with(program: Program, defaults: bool, next_id: &mut usize) -> Pro
             return Program::Checked(checked);
         }
         let uses = checked.uses(defaults);
-        let specialized = copy_for_sized_types(checked.expr(), &uses, next_id)
+        with_operators |= !checked.reached_operators().is_empty();
+        let specialized = copy_for_sized_types(checked.expr(), &uses, with_operators, next_id)
             .or_else(|| specialize_round(checked.expr(), &uses, &mut copies, next_id));
         let copied = specialized.is_some();
         let checked = match specialized {
-            Some(specialized) => {
+            Some(mut specialized) => {
                 original.get_or_insert(checked.into_expr());
-                match CheckedProgram::check(specialized) {
+                // The operators in a copy can stand for methods, now that it has types.
+                let arranged = if with_operators {
+                    klassic_types::arrange_calls_up_to_error(&mut specialized)
+                } else {
+                    Ok(())
+                };
+                let checked = match arranged {
+                    Ok(()) => CheckedProgram::check(specialized),
+                    Err(problem) => Err(Box::new((specialized, problem))),
+                };
+                match checked {
                     Ok(checked) => checked,
                     Err(failed) => {
                         return Program::Unchecked(original.unwrap_or(failed.0));

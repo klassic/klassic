@@ -38,8 +38,8 @@ Plain-Klassic list helpers.
 | `sort(xs)` / `sortBy(xs, key)` | `sort([3, 1, 2])` → `[1, 2, 3]` |
 | `zip(xs, ys)` | `zip([1, 2], [3, 4])` → `[(1, 3), (2, 4)]`; `unzip` is the reverse |
 | `partition(xs, p)` | `partition([1, 2, 3, 4], (x) => x > 2)` → `([3, 4], [1, 2])` |
-| `groupBy(xs, key)` | groups into `{key, items}` records |
-| `groupToMap(xs, key)` | `groupToMap([1, 2, 3], (x) => x % 2)` → `%[1: [1, 3], 0: [2]]` |
+| `zipWithIndex(xs)` | `zipWithIndex(["a", "b"])` → `[(a, 0), (b, 1)]` |
+| `groupBy(xs, key)` | `groupBy([1, 2, 3], (x) => x % 2)` → `%[1: [1, 3], 0: [2]]` |
 | `mkString(xs, sep)` | `mkString([1, 2, 3], "-")` → `1-2-3` |
 
 The module also installs extension methods on `List<a>` and
@@ -76,7 +76,7 @@ println([1, 2, 3].zip([10, 20, 30]))  // [(1, 10), (2, 20), (3, 30)]
 println([1, 2, 3].mkString(" - "))    // 1 - 2 - 3
 ```
 
-`.sortBy(key)`, `.partition(p)`, and `.groupBy(key)` round out
+`.toSet()` makes a set of the elements. `.sortBy(key)`, `.partition(p)`, and `.groupBy(key)` round out
 the dot-callable set. The newer helpers add `.at(i)`, `.sumBy(f)`,
 and the curried `.foldRight(init)(f)`:
 
@@ -101,6 +101,7 @@ uses one prints a warning naming the replacement:
 | `.lastItem()` / `.reversed()` / `.distinctItems()` | `.last()` / `.reverse()` / `.distinct()` |
 | `.flatMapBy(f)` / `.indexOfItem(x)` / `.atIndex(i)` | `.flatMap(f)` / `.indexOf(x)` / `.at(i)` |
 | `.sortedBy(k)` / `.zipWith(ys)` / `.partitionBy(p)` / `.groupedBy(k)` | `.sortBy(k)` / `.zip(ys)` / `.partition(p)` / `.groupBy(k)` |
+| `.groupToMap(k)` | `.groupBy(k)` |
 | `.mkStringWith(sep)` / `.takeWhileBy(p)` / `.dropWhileBy(p)` | `.mkString(sep)` / `.takeWhile(p)` / `.dropWhile(p)` |
 | `.withIndex()` / `.maxByKey(k)` / `.minByKey(k)` | `.zipWithIndex()` / `.maxBy(k)` / `.minBy(k)` |
 | `.chunked(n)` / `.sliced(a, b)` / `.scanned(init)` | `.chunk(n)` / `.slice(a, b)` / `.scanLeft(init)` |
@@ -1427,7 +1428,7 @@ println(attempt(() => friends("""[{"name": "Bob", "age": "7"}]""")))
 | `List`, `Array`, `Set`, tuples of two or three | an array |
 | `Map<String, T>` | an object |
 | `T?`, `Option<T>` | `null` for nothing; in a record it can be left out |
-| a record | an object with a member for each field; others are ignored |
+| a record | an object with a member for each field; others are ignored; a field with a default value can be left out |
 | an enum whose cases hold nothing | the name of the case |
 | another enum | an object with the name of the case as `"type"`: `{"type":"Circle","radius":1.0}` |
 | `Json` | anything, as it is |
