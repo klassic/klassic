@@ -1,0 +1,26 @@
+import std.list
+import std.map
+
+// A function that answers a function takes the arguments of both at once.
+def g(a: Int) = (b: Int) => (c: String) => c + toString(a - b)
+println(g(1, 2, "c"))
+println(g(1)(2, "c"))
+println(g(1, 2)("c"))
+val ratio = (a: Double) => (b: Double) => a / b
+println(ratio(1.0, 4.0))
+def join2(a) = (b) => a + b
+println(join2(1, 2))
+println(join2("a", "b"))
+println([1 2 3].foldRight(0, (x, acc) => x - acc))
+println([1 2 3].foldRight(0)((x, acc) => x - acc))
+println([1 2].fold(0, (a, b) => a + b))
+println([1 2].scanLeft(0L, (a, b) => a + long(b)))
+println(%[1: 2].foldMap(0, (a, k, v) => a + k + v))
+record Sum { n: Int = 0 }
+println([1, null, 2].scanLeft(#Sum(), (s, e) => if(e != null) #Sum(s.n + e) else s))
+
+// Methods are known above the extension that declares them.
+typeclass Priced<'a> where { price: ('a) => Long }
+instance Priced<Double> where { def price(x: Double): Long = x.cents() }
+extension (this: Double) { def cents(): Long = long(floor(this * 100.0 + 0.5)) }
+println(price(1.25))

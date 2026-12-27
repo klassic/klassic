@@ -1,0 +1,44 @@
+// Generic functions and methods at arrays, used in the methods of a type.
+import std.array
+import std.list
+record Bag { data: Array<Double> }
+extension (this: Bag) {
+  def sorted(): Bag = { val a = this.data.copy()
+    a.sort()
+    #Bag(a) }
+  def first(): Double = this.sorted().data[0]
+  def toString(): String = "Bag" + this.data.copy().toString()
+  def plus(o: Bag): Bag = { val a = this.data.copy()
+    foreach(x in o.data) a.push(x)
+    #Bag(a) }
+  def maybe(): Array<Double>? = if(this.data.isEmpty()) null else this.data.copy()
+  def loose() = this.data.copy()
+  def looseNull() = if(this.data.isEmpty()) null else this.data.copy()
+}
+val b = #Bag(Array#fromList([2.5, 1.5]))
+println(b.first())
+println(b.sorted().data)
+println(b + b)
+println("#{b}")
+println(b.maybe())
+println(b.loose())
+println(b.looseNull())
+println([b, b])
+val f = (x: Bag) => x.first()
+println(f(b))
+record Stack<a> { items: Array<a> }
+extension <a>(this: Stack<a>) {
+  def top(): a = this.items.copy()[0]
+  def with(x: a): Stack<a> = { val c = this.items.copy()
+    c.push(x)
+    #Stack(c) }
+  def loose(f) = this.items.map((x) => f(x)).copy()
+}
+val s = #Stack(Array#fromList([1, 2]))
+println(s.top())
+println(s.with(5).items)
+println(#Stack(Array#fromList(["x"])).with("y").loose((t) => t + "!"))
+record Q { items: Array<Int> }
+extension (this: Q) { def by(f) = this.items.map((x) => f(x)).copy() }
+println(#Q(Array#fromList([3])).by((x) => x + 1))
+println(#Q(Array#fromList([3])).by((x) => "s#{x}"))

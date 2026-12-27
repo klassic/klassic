@@ -1974,7 +1974,9 @@ pub fn is_default_name(name: &str) -> bool {
 /// The `+` and `-` that are the sign of a new element rather than an operator:
 /// `[1 -1]` has two elements, `[1 - 1]`, `[1-1]` and `[1 -1, 2]` do not. Also
 /// each `(` that opens a new element rather than the arguments of a call:
-/// `[a (b)]` has two elements, `[a(b)]` has one. Only collections whose elements are apart by spaces need the distinction.
+/// `[a (b)]` has two elements, `[a(b)]` has one. And each `[` right behind a
+/// literal: `[[1 2][0 1]]` has two elements, while `[1 2][0]` elsewhere is 1.
+/// Only collections whose elements are apart by spaces need the distinction.
 fn element_signs(tokens: &[Token]) -> klassic_span::collections::HashSet<usize> {
     struct Bracket {
         collection: bool,
@@ -1984,6 +1986,8 @@ fn element_signs(tokens: &[Token]) -> klassic_span::collections::HashSet<usize> 
     let touch = |at: usize| tokens[at].span.end == tokens[at + 1].span.start;
     let mut found = klassic_span::collections::HashSet::default();
     let mut open: Vec<Bracket> = Vec::new();
+    // Whether the last bracket that ended was that of a literal.
+    let mut behind_literal = false;
     for (at, token) in tokens.iter().enumerate() {
         match &token.kind {
             TokenKind::LBracket | TokenKind::LParen | TokenKind::LBrace => {
@@ -1999,7 +2003,17 @@ fn element_signs(tokens: &[Token]) -> klassic_span::collections::HashSet<usize> 
                     .checked_sub(1)
                     .filter(|before| touch(*before))
                     .map(|before| &tokens[before].kind);
+                let row = matches!(token.kind, TokenKind::LBracket)
+                    && behind_literal
+                    && matches!(behind, Some(TokenKind::RBracket))
+                    && open
+                        .last()
+                        .is_some_and(|around| around.collection && !around.commas);
+                if row && let Some(bracket) = open.last_mut() {
+                    bracket.signs.push(at);
+                }
                 let collection = match token.kind {
+                    _ if row => true,
                     TokenKind::LBracket => !matches!(
                         behind,
                         Some(
@@ -2020,7 +2034,9 @@ fn element_signs(tokens: &[Token]) -> klassic_span::collections::HashSet<usize> 
                 });
             }
             TokenKind::RBracket | TokenKind::RParen | TokenKind::RBrace => {
-                if let Some(bracket) = open.pop()
+                let bracket = open.pop();
+                behind_literal = bracket.as_ref().is_some_and(|ended| ended.collection);
+                if let Some(bracket) = bracket
                     && bracket.collection
                     && !bracket.commas
                 {
@@ -4478,7 +4494,9 @@ impl Parser {
                     | Expr::FieldAccess { .. }
                     | Expr::String { .. }
                     | Expr::StringInterpolation { .. }
-            ) || matches!(before.kind, TokenKind::RParen))
+            ) || matches!(before.kind, TokenKind::RParen)
+                || (matches!(expr, Expr::ListLiteral { .. } | Expr::MapLiteral { .. })
+                    && !self.element_signs.contains(&self.index)))
     }
 
     /// A value, or `name = value`.
