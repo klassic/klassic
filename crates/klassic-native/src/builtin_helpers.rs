@@ -270,6 +270,9 @@ const LOWERED: &[(&str, &str)] = &[
 const METHODS: &[(&str, usize, &str)] = &[
     ("padStart", 2, "padStart"),
     ("padEnd", 2, "padEnd"),
+    ("parseInt", 0, "String#parseInt"),
+    ("parseLong", 0, "__parseInt64"),
+    ("parseDouble", 0, "String#parseDouble"),
     ("parseIntOr", 1, "String#parseIntOr"),
     ("parseDoubleOr", 1, "String#parseDoubleOr"),
     ("isInteger", 0, "isInteger"),
@@ -308,7 +311,8 @@ pub fn lower_builtin_helpers(expr: Expr) -> Expr {
         .copied()
         .filter(|(method, _, builtin)| {
             !extension_methods.iter().any(|name| name == method)
-                && active.iter().any(|(lowered, _)| lowered == builtin)
+                && (active.iter().any(|(lowered, _)| lowered == builtin)
+                    || !LOWERED.iter().any(|(lowered, _)| lowered == builtin))
         })
         .map(|(method, arity, builtin)| {
             let helper = active

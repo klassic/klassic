@@ -1,0 +1,14 @@
+// Only a table whose rows lie under each other.
+import std.gui
+
+val win = window("Tree table", 400, 300)
+val files = treeTable(win, ["Name", "Size"], (node) => println("chosen #{node}"))
+val home = addNode(files, -1, "home")
+val note = addNode(files, home, "note.txt", ["12"])
+show(win)
+step(false)
+choose(files, note)
+step(false)
+pressKey(files, "Left")
+step(false)
+println("#{nodeText(files, note)} #{cell(files, note, 1)}")

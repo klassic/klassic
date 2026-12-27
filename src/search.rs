@@ -482,7 +482,7 @@ mod tests {
             ("current date", "std.date: def today("),
             ("unique elements", "std.list: def distinct("),
             ("read lines of a file", "std.file: def readLines("),
-            ("parse int", "String#parseInt("),
+            ("parse int", "method of String: def parseInt("),
             ("sort by", "std.list: def sortBy("),
             ("random number", "std.random"),
             ("http server", "std.http: def serve("),

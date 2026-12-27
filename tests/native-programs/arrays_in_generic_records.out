@@ -1,0 +1,15 @@
+[1, 3, 5, 8]
+[-80000000000, 3, 50000000000]
+[3, 200]
+[1.5, 2.5]
+[fig, pear]
+[(1.5, a), (2.5, b)]
+Series { values = [40000000000, 7]; first = 40000000000; names = [40000000000, 7] }
+40000000007
+-6
+Series { values = [65535]; first = 65535; names = [65535] }
+80000000000
+2
+3.0
+Table { key = 1; series = Series { values = [0.5]; first = 0.5; names = [0.5] }; more = Table { key = 9000000000; series = Series { values = [1.25, 2.5]; first = 1.25; names = [1.25, 2.5] }; more = null } }
+3000000004

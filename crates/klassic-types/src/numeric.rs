@@ -1068,7 +1068,44 @@ fn packed_name(ty: &Type) -> Option<String> {
     })
 }
 
+/// The type that what follows `text` is an argument of, and the number of
+/// arguments before it: `Map` and 1 for `List<Map<Int, `. `None` in a function
+/// type, a record and a tuple.
+pub fn holder(text: &str) -> Option<(&str, usize)> {
+    let mut depth = 0usize;
+    let mut position = 0;
+    let mut ends_arrow = false;
+    for (at, ch) in text.char_indices().rev() {
+        let is_arrow = matches!(ch, '=' | '-') && ends_arrow;
+        ends_arrow = false;
+        if is_arrow {
+            // The `>` was that of an arrow.
+            depth -= 1;
+            if depth == 0 && position == 0 {
+                return None;
+            }
+            continue;
+        }
+        match ch {
+            '>' | ')' | '}' => {
+                depth += 1;
+                ends_arrow = ch == '>';
+            }
+            '<' if depth == 0 => {
+                return Some((type_words(text[..at].trim_end()).last()?, position));
+            }
+            '(' | '{' if depth == 0 => return None,
+            '<' | '(' | '{' => depth -= 1,
+            ',' if depth == 0 => position += 1,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// `text` with each numeric type name replaced by the backend's name for it.
+/// How numbers are kept matters in an array, and in a type of the program
+/// that may have one.
 fn erase_annotation(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -1084,12 +1121,10 @@ fn erase_annotation(text: &str) -> String {
         }
         let name = &rest[..word];
         let ty = type_named(name);
-        let in_array = rest[word..].trim_start().starts_with('>')
-            && out
-                .trim_end()
-                .strip_suffix('<')
-                .is_some_and(|before| type_words(before.trim_end()).last() == Some(crate::ARRAY));
-        match ty.as_ref().filter(|_| in_array).and_then(packed_name) {
+        let packs = ty.is_some()
+            && rest[word..].trim_start().starts_with(['>', ','])
+            && holder(&out).is_some_and(|(name, _)| !matches!(name, "List" | "Set" | "Map"));
+        match ty.as_ref().filter(|_| packs).and_then(packed_name) {
             Some(packed) => out.push_str(&packed),
             None => out.push_str(match ty {
                 Some(ty) if ty.is_integral() => "Int",
@@ -1542,9 +1577,26 @@ pub(super) fn lower(expr: &mut Expr, checker: &TypeChecker) {
         checker,
         next_name: 0,
         shown_by_method: types_with_own_text(expr),
+        showing: Vec::new(),
+        shows: Vec::new(),
+        made: Vec::new(),
         callee: None,
     };
     lowering.visit(expr);
+    let made = std::mem::take(&mut lowering.made);
+    if made.is_empty() {
+        return;
+    }
+    let span = expr.span();
+    let program = std::mem::replace(expr, Expr::Unit { span });
+    let mut expressions = made;
+    match program {
+        Expr::Block {
+            expressions: own, ..
+        } => expressions.extend(own),
+        single => expressions.push(single),
+    }
+    *expr = Expr::Block { expressions, span };
 }
 
 fn without_present(expr: &mut Expr) {
@@ -1558,11 +1610,25 @@ fn without_present(expr: &mut Expr) {
     }
 }
 
+/// A record or an enum whose text is being written out.
+struct Showing {
+    ty: Type,
+    /// What the function is called that shows one, if one contains another.
+    function: String,
+    contains_itself: bool,
+}
+
 struct Lowering<'a> {
     checker: &'a TypeChecker,
     next_name: usize,
     /// The types that the program declares a `toString` for.
     shown_by_method: HashSet<String>,
+    /// The types whose text is being written out, the outermost first.
+    showing: Vec<Showing>,
+    /// The functions made for types that contain themselves, and what to put in
+    /// front of the program for them.
+    shows: Vec<(Type, String)>,
+    made: Vec<Expr>,
     /// The function of the call that was entered last.
     callee: Option<usize>,
 }
@@ -1889,6 +1955,30 @@ impl Lowering<'_> {
         else {
             return None;
         };
+        // `g(1, 2)` of `def g(a) = (b) => ...` is `g(1)(2)`.
+        if let Some(Type::Function(params, mut answer)) = self.checker.node_type(callee)
+            && !params.is_empty()
+            && params.len() < arguments.len()
+        {
+            let mut rest = arguments.split_off(params.len());
+            let mut call = std::mem::replace(expr, Expr::Unit { span });
+            while !rest.is_empty() {
+                let mut now = std::mem::take(&mut rest);
+                if let Type::Function(params, next) = self.checker.resolve(&answer)
+                    && !params.is_empty()
+                    && params.len() < now.len()
+                {
+                    rest = now.split_off(params.len());
+                    answer = next;
+                }
+                call = Expr::Call {
+                    callee: Box::new(call),
+                    arguments: now,
+                    span,
+                };
+            }
+            return Some(call);
+        }
         if let Expr::FieldAccess { target, field, .. } = callee.as_mut() {
             let receiver = self.ty(target);
             if !self.checker.mentions(&receiver, needs_own_display) {
@@ -2062,10 +2152,6 @@ impl Lowering<'_> {
 
     /// An expression of type `String` that reads as `value` would print.
     fn show(&mut self, ty: &Type, value: Expr, span: Span) -> Expr {
-        self.show_within(ty, value, span, &mut Vec::new())
-    }
-
-    fn show_within(&mut self, ty: &Type, value: Expr, span: Span, inside: &mut Vec<Type>) -> Expr {
         let ty = self.checker.resolve(ty);
         if !self.checker.mentions(&ty, needs_own_display) {
             return match ty {
@@ -2081,10 +2167,69 @@ impl Lowering<'_> {
             };
             return apply(access, Vec::new(), span);
         }
-        match &ty {
+        if !matches!(&ty, Type::Record(..) | Type::Enum(..)) {
+            return self.show_parts(&ty, value, span);
+        }
+        if let Some(outer) = self.showing.iter_mut().find(|outer| outer.ty == ty) {
+            outer.contains_itself = true;
+            return call(&outer.function, vec![value], span);
+        }
+        if let Some((_, function)) = self.shows.iter().find(|(shown, _)| *shown == ty) {
+            return call(function, vec![value], span);
+        }
+        // A type that grows with each level would never repeat.
+        const DEEPEST: usize = 32;
+        let refused = || {
+            unsupported(
+                format_args!("displaying a value of type {}", display_type(&ty)),
+                span,
+            )
+        };
+        if self.showing.len() >= DEEPEST {
+            return refused();
+        }
+        let function = self.fresh_name();
+        self.showing.push(Showing {
+            ty: ty.clone(),
+            function: function.clone(),
+            contains_itself: false,
+        });
+        let bound = self.fresh_name();
+        let shown = self.show_parts(&ty, identifier(&bound, span), span);
+        if !self.showing.pop().is_some_and(|this| this.contains_itself) {
+            return bind(bound, value, shown, span);
+        }
+        let Some(annotation) = crate::concrete_annotation(&ty) else {
+            return refused();
+        };
+        let annotated = |text: &str| {
+            Some(TypeAnnotation {
+                text: erase_annotation(text),
+                span,
+            })
+        };
+        self.made.push(Expr::DefDecl {
+            name: function.clone(),
+            type_params: Vec::new(),
+            constraints: Vec::new(),
+            params: vec![bound],
+            param_annotations: vec![annotated(&annotation)],
+            return_annotation: annotated("String"),
+            body: Box::new(shown),
+            deprecated: None,
+            test: false,
+            span,
+        });
+        self.shows.push((ty, function.clone()));
+        call(&function, vec![value], span)
+    }
+
+    /// `show` for what has a type of its own inside.
+    fn show_parts(&mut self, ty: &Type, value: Expr, span: Span) -> Expr {
+        match ty {
             Type::Nullable(inner) => {
                 let bound = self.fresh_name();
-                let shown = self.show_within(inner, identifier(&bound, span), span, inside);
+                let shown = self.show(inner, identifier(&bound, span), span);
                 let shown = Expr::If {
                     condition: Box::new(Expr::Binary {
                         lhs: Box::new(identifier(&bound, span)),
@@ -2124,9 +2269,9 @@ impl Lowering<'_> {
                 let bound = self.fresh_name();
                 let entry = concat(
                     vec![
-                        self.show_within(key_type, identifier(&bound, span), span, inside),
+                        self.show(key_type, identifier(&bound, span), span),
                         string(": ", span),
-                        self.show_within(
+                        self.show(
                             value_type,
                             call(
                                 "Map#get",
@@ -2134,7 +2279,6 @@ impl Lowering<'_> {
                                 span,
                             ),
                             span,
-                            inside,
                         ),
                     ],
                     span,
@@ -2183,7 +2327,7 @@ impl Lowering<'_> {
                                 })
                                 .collect()
                         });
-                self.show_record(name, fields, value, span, inside)
+                self.show_record(name, fields, value, span)
             }
             Type::StructuralRecord(row) => {
                 let mut fields = Vec::new();
@@ -2192,7 +2336,7 @@ impl Lowering<'_> {
                     fields.push((name.clone(), field.as_ref().clone()));
                     row = rest;
                 }
-                self.show_record("", fields, value, span, inside)
+                self.show_record("", fields, value, span)
             }
             Type::Enum(name, args) if name == crate::ARRAY && args.len() == 1 => {
                 let list = call("Array#toList", vec![value], span);
@@ -2206,21 +2350,9 @@ impl Lowering<'_> {
                 )
             }
             Type::Enum(name, args) => {
-                // A type that grows with each level would never repeat.
-                const DEEPEST: usize = 32;
-                let ty = Type::Enum(name.clone(), args.clone());
-                if inside.contains(&ty) || inside.len() > DEEPEST {
-                    return unsupported(
-                        format_args!(
-                            "displaying the recursive enum `{name}` with a UInt64 or Float inside"
-                        ),
-                        span,
-                    );
-                }
                 let Some(schema) = self.checker.enum_schemas.get(name).cloned() else {
                     return unsupported(format_args!("displaying `{name}`"), span);
                 };
-                inside.push(ty);
                 let substitutions = schema
                     .type_params
                     .iter()
@@ -2237,12 +2369,7 @@ impl Lowering<'_> {
                         for (index, (field, bound)) in fields.iter().zip(&names).enumerate() {
                             parts.push(string(if index == 0 { "(" } else { ", " }, span));
                             let field = substitute_generics(field, &substitutions);
-                            parts.push(self.show_within(
-                                &field,
-                                identifier(bound, span),
-                                span,
-                                inside,
-                            ));
+                            parts.push(self.show(&field, identifier(bound, span), span));
                         }
                         if !fields.is_empty() {
                             parts.push(string(")", span));
@@ -2262,7 +2389,6 @@ impl Lowering<'_> {
                         }
                     })
                     .collect();
-                inside.pop();
                 Expr::Match {
                     scrutinee: Box::new(value),
                     arms,
@@ -2282,7 +2408,6 @@ impl Lowering<'_> {
         fields: Vec<(String, Type)>,
         value: Expr,
         span: Span,
-        inside: &mut Vec<Type>,
     ) -> Expr {
         let bound = self.fresh_name();
         let mut parts = vec![string(format!("{name} {{"), span)];
@@ -2295,7 +2420,7 @@ impl Lowering<'_> {
                 field,
                 span,
             };
-            parts.push(self.show_within(&ty, access, span, inside));
+            parts.push(self.show(&ty, access, span));
         }
         parts.push(string(end, span));
         bind(bound, value, concat(parts, span), span)

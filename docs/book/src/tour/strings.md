@@ -70,7 +70,7 @@ val mixed = "count = " + 42
 | `replaceAll(s, from, to)` | Replace every occurrence |
 | `startsWith(s, prefix)`, `endsWith(s, suffix)` | Boolean predicates |
 | `contains(s, needle)` | Whether `needle` occurs |
-| `indexOf(s, needle)`, `lastIndexOf(s, needle)` | Character position of the first / last occurrence, or -1 |
+| `indexOf(s, needle)`, `lastIndexOf(s, needle)` | Character position of the first / last occurrence, or -1; `s.indexOf(needle, from)` looks from a character on |
 | `repeat(s, n)` | Concatenate `s` with itself `n` times |
 | `reverse(s)` | UTF-8 aware reverse |
 | `split(s, delimiter)` | Returns a list of segments |
@@ -150,8 +150,9 @@ println("foobar".withoutPrefix("foo"))     // bar
 
 ## Parsing numbers
 
-`String#parseInt` / `String#parseDouble` parse a string, which may have
-space around the number, or abort on bad input. The recoverable variants never crash: `toIntOr(d)` /
+`text.parseInt()`, `text.parseLong()` and `text.parseDouble()` parse a string, which
+may have space around the number, or abort on bad input. `String#parseInt(text)`
+and so on are the same as functions. The recoverable variants never crash: `toIntOr(d)` /
 `toDoubleOr(d)` fall back to `d`, and `isInteger()` / `isFloat()`
 report whether a parse would succeed. `String#parseLong`,
 `toLongOr(d)` and `isLong()` do the same for the `Long` range.
@@ -159,8 +160,8 @@ report whether a parse would succeed. `String#parseLong`,
 ```klassic
 import std.string
 
-println(String#parseInt("42"))      // 42
-println(String#parseDouble("3.14")) // 3.14
+println("42".parseInt())            // 42
+println("3.14".parseDouble())       // 3.14
 
 println("42".toIntOr(0))            // 42
 println("oops".toIntOr(-1))         // -1

@@ -43,6 +43,9 @@ private val guiTickCells = 1
 private val guiBarCells = 2
 private mutable guiMakesKinds = false
 
+// How far each line of a table with nodes is under others
+private val guiDepths: Array<Array<Int>> = Array#empty()
+
 private def guiDataRoom(id: Int): Unit = while(guiRows.size() <= id) {
   guiRows.push(Array#empty())
   guiHeads.push(Array#empty())
@@ -63,6 +66,7 @@ private def guiDataRoom(id: Int): Unit = while(guiRows.size() <= id) {
   guiShuffled.push(false)
   guiUnseen.push(Array#empty())
   guiKinds.push(Array#empty())
+  guiDepths.push(Array#empty())
 }
 
 private def guiForgetData(id: Int): Unit = if(id < guiRows.size()) {
@@ -127,11 +131,25 @@ private def guiCellWords(id: Int, line: Int, column: Int): String = guiCellKind(
 
 // What a screen reader says for a cell where it cannot see the check box itself.
 private def guiCellSpoken(id: Int, line: Int, column: Int): String = {
-  if(guiCellKind(id, column) == guiTickCells) {
-    val checked = guiCellTicked(id, guiRowAt(id, line), column)
-    if(backendLanguage() == "ja") (if(checked) "オン" else "オフ") else if(checked) "checked" else "not checked"
-  } else guiCellWords(id, line, column)
+  if(guiCellKind(id, column) == guiTickCells) guiTickSpoken(guiCellTicked(id, guiRowAt(id, line), column))
+  else {
+    val box = if(column == 0 && guiCheckable[id]) ", " + guiTickSpoken(guiIsTicked(id, guiRowAt(id, line))) else ""
+    guiCellWords(id, line, column) + box + (if(column == 0 && guiIsOutline(id) && line < guiDepths[id].size()) guiNodeSpoken(id, line) else "")
+  }
 }
+
+// How deep a node lies, and whether those under it are shown.
+private def guiNodeSpoken(id: Int, line: Int): String = {
+  val japanese = backendLanguage() == "ja"
+  val level = guiDepths[id][line] + 1
+  (if(japanese) ", レベル#{level}" else ", level #{level}") + (guiArrowOf(id, line) match {
+    case 0 => if(japanese) ", 閉じています" else ", closed"
+    case 1 => if(japanese) ", 開いています" else ", open"
+    case _ => ""
+  })
+}
+
+private def guiTickSpoken(checked: Boolean): String = if(backendLanguage() == "ja") (if(checked) "オン" else "オフ") else if(checked) "checked" else "not checked"
 
 // How much of a bar is filled for "45", "45.5" or "45%".
 private def guiShareOf(text: String): Int = if(!guiMakesKinds) 0 else {
@@ -267,6 +285,48 @@ private def guiActivated(id: Int, line: Int): Unit = if(line >= 0 && line < guiS
 // counted from 0, or -1 when the user takes the choice back.
 def listBox(parent: Widget, items: List<String>, onSelect: (Int) => Unit = guiIgnore): Widget = guiChoices(guiAList(), parent, items, onSelect)
 
+// A list box whose lines are tiles beside and below each other, each with its icon
+// or its picture above its text. All that a list box does is done with it as well:
+// `setRowIcon` gives a tile what is above its text, and `size` says how large that is.
+def tiles(parent: Widget, items: List<String>, onSelect: (Int) => Unit = guiIgnore, size: Int = 48): Widget = {
+  if(size < 16 || size > 160) {
+    __fail("gui: the pictures of tiles are from 16 to 160 large")
+  }
+  guiMakesTiles = true
+  val id = guiChild(guiAList(), parent)
+  guiDataRoom(id)
+  guiHeads[id].push("")
+  guiInts[id][pStyle] = guiTileStyle
+  guiInts[id][pValue] = -1
+  guiInts[id][pHigh] = size
+  guiOn(id, aMain, () => onSelect(guiInts[id][pValue]))
+  guiFillItems(id, items)
+  guiMake(id)
+}
+
+private def guiIsTiles(id: Int): Boolean = guiMakesTiles && guiIsList(guiKind(id)) && guiInts[id][pStyle] == guiTileStyle
+
+// How large a tile is: its picture, two lines of text and the space around them.
+private def guiTileWide(id: Int): Int = guiMost(guiInts[id][pHigh] + 32, 96)
+private def guiTileTall(id: Int): Int = guiInts[id][pHigh] + 58
+
+// Whether a text needs more than the two lines of a tile.
+private def guiTileCuts(id: Int, words: String): Boolean = {
+  val room = guiTileWide(id) - 12
+  if(backendLineWidth(id, words) <= room) false else {
+    mutable first = 0
+    mutable at = indexOf(words, " ")
+    while(at >= 0 && backendLineWidth(id, substring(words, 0, at)) <= room) {
+      first = at + 1
+      val next = indexOf(substring(words, first, length(words)), " ")
+      at = if(next < 0) -1 else first + next
+    }
+    // A first word that is too long is broken where the line ends.
+    if(first == 0) backendLineWidth(id, words) > 2 * room - 16
+    else backendLineWidth(id, substring(words, first, length(words))) > room
+  }
+}
+
 // One line to choose from several, shown closed until the user opens it.
 // Nothing is chosen at first. `selected`, `select`, `setItems`, `choose` and
 // `onSelect` work as on a list box.
@@ -376,7 +436,7 @@ private def guiTake(id: Int, place: Int): Unit = {
     }
     setText(Widget { id }, if(place < 0) "" else guiRows[id][place][0])
   } else {
-    if(guiIsTree(kind)) {
+    if(guiHasNodes(id)) {
       if(place < -1 || place >= guiUnder[id].size() || (place >= 0 && guiOpened[id][place] < 0)) {
         __fail("gui: there is no node #{place}")
       }
@@ -403,7 +463,7 @@ private def guiTake(id: Int, place: Int): Unit = {
 def choose(list: Widget, place: Int): Unit = {
   val id = guiChooser(list)
   val before = selected(list)
-  if(guiIsTree(guiKind(id)) && place < 0) {
+  if(guiHasNodes(id) && place < 0) {
     __fail("gui: there is no node #{place}")
   }
   guiTake(id, place)
@@ -431,7 +491,9 @@ def onActivate(list: Widget, handler: (Int) => Unit): Unit = {
 // `choose`, `onSelect` and `onActivate` work on its rows as on the lines of a
 // list box. The user can sort it by the title of a column; the numbers of the
 // rows stay those of the program.
-def table(parent: Widget, columns: List<String>, onSelect: (Int) => Unit = guiIgnore): Widget = {
+def table(parent: Widget, columns: List<String>, onSelect: (Int) => Unit = guiIgnore): Widget = guiNewTable(parent, columns, onSelect, 0)
+
+private def guiNewTable(parent: Widget, columns: List<String>, onSelect: (Int) => Unit, nodes: Int): Widget = {
   if(size(columns) == 0) {
     __fail("gui: a table has at least one column")
   }
@@ -444,11 +506,21 @@ def table(parent: Widget, columns: List<String>, onSelect: (Int) => Unit = guiIg
   }
   guiInts[id][pValue] = -1
   guiInts[id][pFlag] = 1
+  guiInts[id][pLow] = nodes
   guiOn(id, aMain, () => onSelect(guiInts[id][pValue]))
   guiMake(id)
 }
 
 private def guiTableOf(table: Widget): Int = guiCheckKind(table, guiTableKind, "a table")
+
+// The number of a table or a list box whose rows only have an order.
+private def guiPlainOf(list: Widget): Int = {
+  val id = guiRowsOf(list)
+  if(guiIsOutline(id)) {
+    __fail("gui: the rows of a tree table are nodes, see addNode, removeNode, moveNode and clearNodes")
+  }
+  id
+}
 
 private def guiRowsOf(list: Widget): Int = {
   val id = guiCheck(list)
@@ -458,7 +530,8 @@ private def guiRowsOf(list: Widget): Int = {
   id
 }
 
-private def guiRowOf(id: Int, row: Int): Array<String> = if(row < 0 || row >= guiRows[id].size()) __fail("gui: there is no row #{row}") else guiRows[id][row]
+private def guiRowOf(id: Int, row: Int): Array<String> = if(guiIsOutline(id)) guiRows[id][guiNode(id, row)]
+  else if(row < 0 || row >= guiRows[id].size()) __fail("gui: there is no row #{row}") else guiRows[id][row]
 
 private def guiShowRows(id: Int): Unit = if(guiMakesRows()) {
   guiMuted += 1
@@ -471,6 +544,7 @@ private def guiShowRows(id: Int): Unit = if(guiMakesRows()) {
 // ends in empty ones. No row is chosen afterwards.
 def setRows(table: Widget, rows: List<List<String>>): Unit = {
   val id = guiTableOf(table)
+  guiPlainOf(table)
   val all: Array<Array<String>> = Array#empty()
   foreach(cells in rows) {
     all.push(Array#fromList(cells))
@@ -485,7 +559,7 @@ def setRows(table: Widget, rows: List<List<String>>): Unit = {
 // Add a row to a table, or a line to a list box, and answer its number. It comes
 // to the end, or in front of row `place`.
 def addRow(table: Widget, cells: List<String>, place: Int = -1): Int = {
-  val id = guiRowsOf(table)
+  val id = guiPlainOf(table)
   guiRows[id].push(Array#fromList(cells))
   guiRowsChanged(id)
   val last = guiRows[id].size() - 1
@@ -497,7 +571,7 @@ def addRow(table: Widget, cells: List<String>, place: Int = -1): Int = {
 
 // Take a row out. Those after it move up by one.
 def removeRow(table: Widget, row: Int): Unit = {
-  val id = guiRowsOf(table)
+  val id = guiPlainOf(table)
   guiRowOf(id, row)
   guiTakeAt(guiRows[id], row)
   guiTakeAt(guiSigns[id], row)
@@ -612,7 +686,7 @@ private def guiFittingWidth(id: Int, column: Int): Int = if(guiCellKind(id, colu
   while(line < count && measured < 500) {
     val words = guiCell(id, line, column)
     if(words != "" && String#byteLength(words) * 3 >= longest * 2) {
-      widest = guiMost(widest, backendLineWidth(id, words))
+      widest = guiMost(widest, backendLineWidth(id, words) + guiIndent(id, line, column))
       measured += 1
     }
     line += 1
@@ -633,7 +707,7 @@ private def guiOverCell(id: Int, line: Int, column: Int): Unit = if(guiMakesRows
   guiTidy()
   val here = line >= 0 && line < guiShownRows(id) && column >= 0 && column < guiHeads[id].size()
   val words = if(here && guiCellKind(id, column) == 0) guiCell(id, line, column) else ""
-  val cut = words != "" && !guiIsHidden(id, column) && backendLineWidth(id, words) + guiBefore(id, column) + 26 > backendColumnWidth(id, column)
+  val cut = words != "" && !guiIsHidden(id, column) && (if(guiIsTiles(id)) guiTileCuts(id, words) else backendLineWidth(id, words) + guiBefore(id, column) + guiIndent(id, line, column) + 26 > backendColumnWidth(id, column))
   val text = if(cut) words else guiTexts[id][tTip]
   if(text != (if(id == guiToldIn) guiToldText else guiTexts[id][tTip])) {
     backendTip(id, text)
@@ -747,7 +821,7 @@ private def guiChooseRows(id: Int): Unit = if(guiInts[id][pMany] == 1) {
 private def guiSeeks(id: Int): Boolean = guiSoughtIn == id && guiSought != "" && Time#nowMillis() - guiSoughtAt <= 1000L
 
 // Keys that all tables, lists and trees know: whether this was one.
-private def guiLinesKey(id: Int, key: String, mods: Int): Boolean = if(!guiHasLines(id) || key != "C" || mods != guiControlKey) false else {
+private def guiLinesKey(id: Int, key: String, mods: Int): Boolean = if(mods == 0 && guiFoldByKey(id, key)) true else if(!guiHasLines(id) || key != "C" || mods != guiControlKey) false else {
   val words = guiChosenText(id)
   if(words != "") {
     backendSetClipboard(words)
@@ -819,7 +893,11 @@ private def guiSortKey(text: String): String = {
   if(from == 0) text else key + String#byteSlice(text, from, size)
 }
 
-private def guiArrange(id: Int): Unit = {
+private def guiArrange(id: Int): Unit = if(guiIsOutline(id)) guiArrangeNodes(id, guiSortedRows(id)) else {
+  guiOrder[id] = guiSortedRows(id)
+}
+
+private def guiSortedRows(id: Int): Array<Int> = {
   val rows = guiRows[id]
   val order: Array<Int> = Array#empty()
   mutable at = 0
@@ -850,7 +928,7 @@ private def guiArrange(id: Int): Unit = {
     }
     guiMerge(order, texts, amounts, numbers, guiInts[id][pSortOrder] < 0)
   }
-  guiOrder[id] = order
+  order
 }
 
 // Sort `order` by the texts or the numbers of its rows; rows that are the same
@@ -1035,13 +1113,127 @@ def tree(parent: Widget, onSelect: (Int) => Unit = guiIgnore): Widget = {
   guiMake(id)
 }
 
-private def guiTreeOf(tree: Widget): Int = guiCheckKind(tree, guiTreeKind, "a tree")
+// A table whose rows can lie under others, which the user opens and closes by the
+// arrow in the first column. Its rows are nodes: `addNode` adds one with all its
+// cells, and what is done with the nodes of a tree is done with these. All else is
+// as in a table, where the number of a node is that of its row.
+def treeTable(parent: Widget, columns: List<String>, onSelect: (Int) => Unit = guiIgnore): Widget = {
+  guiMakesOutline = true
+  guiNewTable(parent, columns, onSelect, 1)
+}
+
+private def guiIsOutline(id: Int): Boolean = guiMakesOutline && guiIsTable(guiKind(id)) && guiInts[id][pLow] == 1
+
+// Whether the rows of a widget lie under each other.
+private def guiHasNodes(id: Int): Boolean = guiIsTree(guiKind(id)) || guiIsOutline(id)
+
+private def guiTreeOf(tree: Widget): Int = {
+  val id = guiCheck(tree)
+  if(!guiHasNodes(id)) {
+    __fail("gui: this widget is not a tree")
+  }
+  id
+}
+
+// Put the nodes that are seen in order: each one before those under it, and beside
+// each other as they are in `sorted`.
+private def guiArrangeNodes(id: Int, sorted: Array<Int>): Unit = {
+  val under = if(guiInts[id][pSortColumn] < 0) guiBranches[id] else {
+    val branches: Array<Array<Int>> = Array#empty()
+    while(branches.size() <= sorted.size()) {
+      branches.push(Array#empty())
+    }
+    foreach(node in sorted) {
+      if(guiOpened[id][node] >= 0) {
+        branches[guiUnder[id][node] + 1].push(node)
+      }
+    }
+    branches
+  }
+  guiOrder[id] = Array#empty()
+  guiDepths[id] = Array#empty()
+  guiLayNodes(id, under, -1, 0)
+}
+
+private def guiLayNodes(id: Int, under: Array<Array<Int>>, above: Int, depth: Int): Unit = foreach(node in under[above + 1]) {
+  guiOrder[id].push(node)
+  guiDepths[id].push(depth)
+  if(guiOpened[id][node] == 1) {
+    guiLayNodes(id, under, node, depth + 1)
+  }
+}
+
+// How far each level goes in, and the room of the arrow before a node
+private val guiLevelRoom = 18
+private val guiArrowRoom = 20
+
+// How far the first cell of a line goes in because of its level and its arrow.
+private def guiIndent(id: Int, line: Int, column: Int): Int = if(!guiIsOutline(id) || column != 0) 0 else guiArrowPlace(id, line) + guiArrowRoom
+
+private def guiArrowPlace(id: Int, line: Int): Int = if(line >= 0 && line < guiDepths[id].size()) guiDepths[id][line] * guiLevelRoom else 0
+
+// The arrow of a line: 1 if what is under it is seen, 0 if not, -1 without any.
+private def guiArrowOf(id: Int, line: Int): Int = if(!guiIsOutline(id) || line < 0 || line >= guiShownRows(id)) -1 else {
+  val node = guiOrder[id][line]
+  if(guiBranches[id][node + 1].size() == 0) -1 else guiOpened[id][node]
+}
+
+// The user has pressed the arrow of a line.
+private def guiTurnArrow(id: Int, line: Int): Unit = if(guiArrowOf(id, line) >= 0 && guiInts[id][pEnabled] == 1) {
+  val node = guiOrder[id][line]
+  guiUnfolded(id, node, guiOpened[id][node] == 0)
+  guiRowsChanged(id)
+  if(guiGoUp(id, node)) {
+    guiRaise(id, aMain)
+  }
+}
+
+// Node `node` may have been closed: it is chosen in place of what is chosen under
+// it. Answers whether that changed anything.
+private def guiGoUp(id: Int, node: Int): Boolean = if(guiOpened[id][node] != 0) false else {
+  val marks = guiMarks[id]
+  val left: Array<Int> = Array#empty()
+  mutable changed = false
+  foreach(mark in marks) {
+    mutable above = guiUnder[id][mark]
+    while(above >= 0 && above != node) {
+      above = guiUnder[id][above]
+    }
+    val row = if(above == node) node else mark
+    changed = changed || row != mark
+    if(!guiContains(left, row)) {
+      left.push(row)
+    }
+  }
+  if(changed) {
+    guiMarks[id] = left
+    guiInts[id][pValue] = left[0]
+  }
+  changed
+}
+
+// The keys to the right and to the left open and close a node, or go to the first
+// one under it and to the one that it is under.
+private def guiFoldByKey(id: Int, key: String): Boolean = if(!guiIsOutline(id) || (key != "Right" && key != "Left") || guiInts[id][pValue] < 0) false else {
+  guiTidy()
+  val node = guiInts[id][pValue]
+  val arrow = guiArrowOf(id, guiLineOf(id, node))
+  if(arrow == (if(key == "Right") 0 else 1)) guiTurnArrow(id, guiLineOf(id, node))
+  else {
+    val to = if(key == "Left") guiUnder[id][node] else if(arrow == 1) guiOrder[id][guiLineOf(id, node) + 1] else -1
+    if(to >= 0) {
+      choose(Widget { id }, to)
+    }
+  }
+  true
+}
 
 private def guiNode(id: Int, node: Int): Int = if(node < 0 || node >= guiUnder[id].size() || guiOpened[id][node] < 0) __fail("gui: there is no node #{node}") else node
 
 // Add a node under node `under`, or at the top with -1, and answer its number:
-// 0 for the first, 1 for the next.
-def addNode(tree: Widget, under: Int, title: String): Int = {
+// 0 for the first, 1 for the next. In a tree table `cells` are the texts in the
+// other columns.
+def addNode(tree: Widget, under: Int, title: String, cells: List<String> = []): Int = {
   val id = guiTreeOf(tree)
   if(under != -1) {
     guiNode(id, under)
@@ -1052,9 +1244,18 @@ def addNode(tree: Widget, under: Int, title: String): Int = {
   guiOpened[id].push(1)
   guiBranches[id].push(Array#empty())
   guiBranches[id][under + 1].push(node)
-  guiMuted += 1
-  backendAddNode(id, node)
-  guiMuted -= 1
+  if(guiIsOutline(id)) {
+    val row = Array#fromList([title])
+    foreach(text in cells) {
+      row.push(text)
+    }
+    guiRows[id].push(row)
+    guiRowsChanged(id)
+  } else {
+    guiMuted += 1
+    backendAddNode(id, node)
+    guiMuted -= 1
+  }
   node
 }
 
@@ -1063,10 +1264,22 @@ def removeNode(tree: Widget, node: Int): Unit = {
   val id = guiTreeOf(tree)
   guiNode(id, node)
   guiMuted += 1
-  backendRemoveNode(id, node)
+  if(!guiIsOutline(id)) {
+    backendRemoveNode(id, node)
+  }
   guiTakeOut(guiBranches[id][guiUnder[id][node] + 1], node)
   guiDropNode(id, node)
-  if(guiInts[id][pValue] >= 0 && guiOpened[id][guiInts[id][pValue]] < 0) {
+  if(guiIsOutline(id)) {
+    val left: Array<Int> = Array#empty()
+    foreach(mark in guiMarks[id]) {
+      if(guiOpened[id][mark] >= 0) {
+        left.push(mark)
+      }
+    }
+    guiMarks[id] = left
+    guiInts[id][pValue] = if(left.size() > 0) left[0] else -1
+    guiRowsChanged(id)
+  } else if(guiInts[id][pValue] >= 0 && guiOpened[id][guiInts[id][pValue]] < 0) {
     guiInts[id][pValue] = -1
     backendChoose(id)
   }
@@ -1075,6 +1288,10 @@ def removeNode(tree: Widget, node: Int): Unit = {
 
 private def guiDropNode(id: Int, node: Int): Unit = {
   guiOpened[id][node] = -1
+  if(guiIsOutline(id)) {
+    // It has no part in whether a column is one of numbers.
+    guiRows[id][node] = Array#empty()
+  }
   foreach(below in guiBranches[id][node + 1]) {
     guiDropNode(id, below)
   }
@@ -1100,8 +1317,15 @@ def moveNode(tree: Widget, node: Int, under: Int): Unit = {
   guiUnder[id][node] = under
   guiBranches[id][under + 1].push(node)
   guiMuted += 1
-  backendMoveNode(id, node)
-  if(guiInts[id][pValue] >= 0) {
+  if(guiIsOutline(id)) {
+    guiRowsChanged(id)
+    if(guiInts[id][pValue] >= 0) {
+      guiReveal(id, guiInts[id][pValue])
+    }
+  } else {
+    backendMoveNode(id, node)
+  }
+  if(!guiIsOutline(id) && guiInts[id][pValue] >= 0) {
     guiReveal(id, guiInts[id][pValue])
     backendChoose(id)
   }
@@ -1121,9 +1345,15 @@ private def guiOpenAgain(id: Int, node: Int): Unit = if(guiBranches[id][node + 1
 // Take every node out of a tree. The next one is node 0 again.
 def clearNodes(tree: Widget): Unit = {
   val id = guiTreeOf(tree)
-  guiMuted += 1
-  backendClearNodes(id)
-  guiMuted -= 1
+  if(guiIsOutline(id)) {
+    guiRows[id] = Array#empty()
+    guiEmpty(guiMarks[id])
+    guiRowsChanged(id)
+  } else {
+    guiMuted += 1
+    backendClearNodes(id)
+    guiMuted -= 1
+  }
   guiUnder[id] = Array#empty()
   guiTitles[id] = Array#empty()
   guiOpened[id] = Array#empty()
@@ -1134,19 +1364,19 @@ def clearNodes(tree: Widget): Unit = {
 
 def nodeText(tree: Widget, node: Int): String = {
   val id = guiTreeOf(tree)
-  guiTitles[id][guiNode(id, node)]
+  if(guiIsOutline(id)) guiRowOf(id, node)[0] else guiTitles[id][guiNode(id, node)]
 }
 
 def setNodeText(tree: Widget, node: Int, title: String): Unit = {
   val id = guiTreeOf(tree)
   guiTitles[id][guiNode(id, node)] = title
-  backendNodeText(id, node)
+  if(guiIsOutline(id)) setCell(tree, node, 0, title) else backendNodeText(id, node)
 }
 
 // Put an icon before the title of a node, as `setRowIcon` does before a text.
 def setNodeIcon(tree: Widget, node: Int, icon: String, color: String = ""): Unit = {
   val id = guiTreeOf(tree)
-  backendNodeSign(id, node, guiPutSign(id, guiNode(id, node), 0, icon, color))
+  if(guiIsOutline(id)) setRowIcon(tree, node, icon, color) else backendNodeSign(id, node, guiPutSign(id, guiNode(id, node), 0, icon, color))
 }
 
 // The node that `node` is under, or -1.
@@ -1159,9 +1389,14 @@ def nodeParent(tree: Widget, node: Int): Int = {
 def setExpanded(tree: Widget, node: Int, open: Boolean = true): Unit = {
   val id = guiTreeOf(tree)
   guiOpened[id][guiNode(id, node)] = guiOne(open)
-  guiMuted += 1
-  backendExpand(id, node)
-  guiMuted -= 1
+  if(guiIsOutline(id)) {
+    guiGoUp(id, node)
+    guiRowsChanged(id)
+  } else {
+    guiMuted += 1
+    backendExpand(id, node)
+    guiMuted -= 1
+  }
 }
 
 // Call `handler` with a node that the user opens, for a tree that finds what is

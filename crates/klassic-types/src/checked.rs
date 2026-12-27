@@ -114,8 +114,8 @@ impl CheckedProgram {
 
     /// For every reference to a function-typed name or an extension method
     /// whose type at that point is fully concrete, the parameter and result
-    /// types it was used at. References inside extension declarations are left
-    /// out, since a method there has no name of its own.
+    /// types it was used at. References inside extension methods that leave a type
+    /// open are left out.
     ///
     /// With `defaults`, a type nothing in the program decides, like the element
     /// type of `last([])`, counts as `Int` in the uses outside every `def`: no

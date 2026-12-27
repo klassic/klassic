@@ -149,6 +149,7 @@ pub(super) fn method(target: &Type, field: &str) -> Option<&'static str> {
             "rjust" => "padStart",
             "includes" => "contains",
             "find" => "indexOf",
+            "isInt" | "isNumeric" | "isDigits" => "isInteger",
             "bytes" | "getBytes" | "encode" => "toBytes",
             _ => return None,
         },

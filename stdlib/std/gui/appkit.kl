@@ -11,6 +11,7 @@ extern "/usr/lib/libSystem.B.dylib" def dlsym(library: Long, name: String): Long
 extern "/usr/lib/libSystem.B.dylib" def blockCreate(flags: Long, block: Long): Long = "dispatch_block_create"
 extern "/usr/lib/libSystem.B.dylib" def blockWait(block: Long, until: Long): Long = "dispatch_block_wait"
 extern "" def callDraw(function: Long, object: Long, name: Long, x: Double, y: Double, width: Double, height: Double): Unit
+extern "" def callTold(function: Long, object: Long, name: Long, value: Long): Unit
 extern "" def callBlock(function: Long, block: Long, value: Long): Unit
 extern "/usr/lib/libobjc.A.dylib" def objcClass(name: String): Long = "objc_getClass"
 extern "/usr/lib/libobjc.A.dylib" def selector(name: String): Long = "sel_registerName"
@@ -133,7 +134,11 @@ private mutable guiThemeStale = false
 // The widget with the keyboard, or -1, as far as the program knows.
 private mutable guiFocusKnown = -1
 private mutable guiLeaving = false
+// Tiles among which other ones were chosen, which the program has not heard yet.
 private val guiUnsettled: Array<Int> = Array#empty()
+private mutable guiTilesClass = 0L
+private mutable guiTileClass = 0L
+private mutable guiTileOffset = 0L
 // The private characters that AppKit has for the keys without one, and the
 // names of the keys, in the same order.
 private val guiKeyCodes = [0xF700, 0xF701, 0xF702, 0xF703, 0xF728, 0xF727, 0xF729, 0xF72B, 0xF72C, 0xF72D, 127, 8, 13, 3, 9, 25, 27, 32]
@@ -226,7 +231,7 @@ private def guiMakeTargetClass(): Unit = {
   // name it was called by.
   val told = __lasting("lll>v", (self: Long, name: Long, sender: Long) => guiTold(guiMarkOf(self, guiMarkOffset), name, sender))
   guiToldBody = told
-  foreach(name in ["act:", "open:", "check:", "tick:", "leave:", "catchUp:", "themeChanged:", "controlTextDidChange:", "controlTextDidEndEditing:", "comboBoxSelectionDidChange:", "textDidChange:", "textViewDidChangeSelection:", "tableViewSelectionDidChange:", "outlineViewSelectionDidChange:", "outlineViewItemDidExpand:", "outlineViewItemDidCollapse:", "windowDidResize:", "windowDidBecomeKey:", "windowDidResignKey:"]) {
+  foreach(name in ["act:", "open:", "check:", "fold:", "tick:", "leave:", "catchUp:", "themeChanged:", "controlTextDidChange:", "controlTextDidEndEditing:", "comboBoxSelectionDidChange:", "textDidChange:", "textViewDidChangeSelection:", "tableViewSelectionDidChange:", "outlineViewSelectionDidChange:", "outlineViewItemDidExpand:", "outlineViewItemDidCollapse:", "windowDidResize:", "windowDidBecomeKey:", "windowDidResignKey:"]) {
     guiMethodFor(cls, name, "v@:@", told)
   }
   val asked = __lasting("lll>l", (self: Long, name: Long, sender: Long) => guiAsked(guiMarkOf(self, guiMarkOffset), name, sender))
@@ -278,8 +283,9 @@ private def guiMakeTargetClass(): Unit = {
   // Rows and nodes that the user drags; a table and an outline ask alike. NSDragOperationMove
   val writes = __lasting("llll>l", (self: Long, name: Long, view: Long, item: Long) => {
     val id = guiMarkOf(self, guiMarkOffset)
-    guiRowDragged(id, if(guiIsTree(guiKind(id))) guiNodeOf(item) else int(item))
+    guiRowDragged(id, if(guiIsTree(guiKind(id))) guiNodeOf(item) else if(guiIsTiles(id)) int(guiGet(item, "item")) else int(item))
   })
+  guiMethodFor(cls, "collectionView:pasteboardWriterForItemAtIndexPath:", "@@:@@", writes)
   guiMethodFor(cls, "tableView:pasteboardWriterForRow:", "@@:@q", writes)
   guiMethodFor(cls, "outlineView:pasteboardWriterForItem:", "@@:@@", writes)
   val over = __lasting("llllll>l", (self: Long, name: Long, view: Long, drag: Long, place: Long, how: Long) => guiRowOver(guiMarkOf(self, guiMarkOffset), place, how) * 16L)
@@ -293,9 +299,13 @@ private def guiMakeTargetClass(): Unit = {
     }
     guiOneLong(good)
   })
+  guiMethodFor(cls, "collectionView:acceptDrop:indexPath:dropOperation:", "c@:@@@q", dropped)
   guiMethodFor(cls, "tableView:acceptDrop:row:dropOperation:", "c@:@@qQ", dropped)
   guiMethodFor(cls, "outlineView:acceptDrop:item:childIndex:", "c@:@@@q", dropped)
-  val ended = __lasting("llllddl>v", (self: Long, name: Long, view: Long, session: Long, x: Double, y: Double, how: Long) => guiDragEnds(false))
+  val ended = __lasting("llllddl>v", (self: Long, name: Long, view: Long, session: Long, x: Double, y: Double, how: Long) => {
+    guiDragEnds(false)
+  })
+  guiMethodFor(cls, "collectionView:draggingSession:endedAtPoint:dragOperation:", "v@:@@{CGPoint=dd}Q", ended)
   guiMethodFor(cls, "tableView:draggingSession:endedAtPoint:operation:", "v@:@@{CGPoint=dd}Q", ended)
   guiMethodFor(cls, "outlineView:draggingSession:endedAtPoint:operation:", "v@:@@{CGPoint=dd}Q", ended)
   registerClass(cls)
@@ -1034,13 +1044,21 @@ private def backendStyle(id: Int): Unit = {
     }
   } else if(guiIsList(kind) || guiIsTable(kind) || guiIsTree(kind)) {
     val ground = guiColorOf(guiShade(numbers[pFill], if(guiIsSide(id)) guiBehind(id) else guiToneOf(toneField)))
-    guiSet(view, "setBackgroundColor:", ground)
+    if(guiIsTiles(id)) {
+      guiSet(view, "setBackgroundColors:", sendA(objcClass("NSArray"), selector("arrayWithObject:"), ground))
+    } else {
+      guiSet(view, "setBackgroundColor:", ground)
+    }
     guiSet(guiOuter(id), "setBackgroundColor:", ground)
-    guiSetDouble(view, "setRowHeight:", guiLineHeight(id))
+    if(!guiIsTiles(id)) {
+      guiSetDouble(view, "setRowHeight:", guiLineHeight(id))
+    }
     guiRoundOff(id)
-    guiMuted += 1
-    guiSay0(view, "reloadData")
-    guiMuted -= 1
+    if(guiIsTiles(id)) guiTilesAgain(id) else {
+      guiMuted += 1
+      guiSay0(view, "reloadData")
+      guiMuted -= 1
+    }
   } else {
     if(guiIsTabs(kind)) {
       guiSet(view, "setFont:", guiFontFor(id))
@@ -1200,7 +1218,7 @@ private def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit
       guiSetPlace(guiHandle(id), 0, (tall - high) / 2, guiUp(knob.width), high)
       guiSetPlace(guiLongs[id][hMore], guiUp(knob.width) + 8, (tall - line) / 2, guiMost(wide - guiUp(knob.width) - 8, 1), line)
     } else if(guiIsTable(kind) || guiIsList(kind) || guiIsTree(kind)) {
-      if(resized) {
+      if(guiIsTiles(id)) guiFitTiles(id) else if(resized) {
         guiSay0(guiHandle(id), if(guiIsTable(kind)) "sizeToFit" else "sizeLastColumnToFit")
       }
     } else if(guiIsSplit(kind) || (guiIsImage(kind) && numbers[pFlag] == 1)) {
@@ -1791,7 +1809,7 @@ private def backendReadOnly(id: Int): Unit = guiSet(guiHandle(id), "setEditable:
 
 // ---- lists and tables: AppKit asks for the cells that it shows
 
-private def guiMakeTable(id: Int): Unit = {
+private def guiMakeTable(id: Int): Unit = if(guiIsTiles(id)) guiMakeTileView(id) else {
   val scroll = guiNew("NSScrollView")
   val view = guiNew("NSTableView")
   val table = guiIsTable(guiKind(id))
@@ -1871,7 +1889,7 @@ private def backendColumnOrder(id: Int): Array<Int> = {
 
 private def backendCustomColumns(id: Int, custom: Boolean): Unit = guiSet(guiHandle(id), "setAllowsColumnReordering:", guiOneLong(custom))
 
-private def backendColumns(id: Int): Unit = {
+private def backendColumns(id: Int): Unit = if(guiIsTiles(id)) guiSet(guiHandle(id), "setAllowsMultipleSelection:", long(guiInts[id][pMany])) else {
   val pool = poolPush()
   val view = guiHandle(id)
   val table = guiIsTable(guiKind(id))
@@ -1943,6 +1961,278 @@ private def backendRows(id: Int): Unit = if(guiMakesRows()) {
     guiPlaceNothing(id)
   }
   guiMuted -= 1
+  poolPop(pool)
+}
+
+// ---- tiles: an NSCollectionView places them and chooses among them. What each
+// looks like is painted here.
+
+// What AppKit asks and tells about them
+private def guiTellTiles(cls: Long): Unit = {
+  val asked = __lasting("llll>l", (self: Long, name: Long, view: Long, what: Long) => {
+    val id = guiMarkOf(self, guiMarkOffset)
+    if(name == selector("collectionView:numberOfItemsInSection:")) long(guiShownRows(id)) else guiTileFor(id, view, what)
+  })
+  guiMethodFor(cls, "collectionView:numberOfItemsInSection:", "q@:@q", asked)
+  guiMethodFor(cls, "collectionView:itemForRepresentedObjectAtIndexPath:", "@@:@@", asked)
+  // One is let go before another is taken, so the program hears of it afterwards.
+  val changed = __lasting("llll>v", (self: Long, name: Long, view: Long, paths: Long) => {
+    val id = guiMarkOf(self, guiMarkOffset)
+    if(guiMuted == 0 && guiAlive(id) && !guiContains(guiUnsettled, id)) {
+      guiUnsettled.push(id)
+      guiWake()
+    }
+  })
+  guiMethodFor(cls, "collectionView:didSelectItemsAtIndexPaths:", "v@:@@", changed)
+  guiMethodFor(cls, "collectionView:didDeselectItemsAtIndexPaths:", "v@:@@", changed)
+  guiMethodFor(cls, "collectionView:validateDrop:proposedIndexPath:dropOperation:", "Q@:@@^@^q", __lasting("llllll>l", (self: Long, name: Long, view: Long, drag: Long, place: Long, how: Long) => guiTileOver(guiMarkOf(self, guiMarkOffset), view, drag, place, how)))
+}
+
+private def guiSettleTiles(): Unit = while(guiMakesTiles && guiUnsettled.size() > 0) {
+  val id = guiUnsettled[guiUnsettled.size() - 1]
+  guiUnsettled.pop()
+  if(guiAlive(id)) {
+    guiChosen(id, guiChosenTiles(id))
+  }
+}
+
+private def guiMakeTileClasses(): Unit = {
+  guiTellTiles(guiTargetClass)
+  // One tile, which knows its widget, its line and whether it is chosen
+  guiTileClass = allocateClass(objcClass("NSView"), "KlassicTile", 0L)
+  addVariable(guiTileClass, "widget", 24L, 3, "[3q]")
+  guiMethodFor(guiTileClass, "isFlipped", "c@:", methodBody(guiViewClass, selector("isFlipped")))
+  guiMethodFor(guiTileClass, "drawRect:", "v@:{CGRect={CGPoint=dd}{CGSize=dd}}", __lasting("lldddd>v", (self: Long, name: Long, x: Double, y: Double, width: Double, height: Double) => {
+    val id = guiMarkOf(self, guiTileOffset)
+    val line = int(__peekWord(self + guiTileOffset + 8L))
+    if(id >= 0 && guiAlive(id) && line < guiShownRows(id)) {
+      guiPaintTile(id, line, __peekWord(self + guiTileOffset + 16L) == 1L)
+      if(guiCheckable[id]) {
+        guiSet(self, "setAccessibilityValue:", guiString(guiTickSpoken(guiIsTicked(id, guiRowAt(id, line)))))
+      }
+    }
+  }))
+  registerClass(guiTileClass)
+  guiTileOffset = variableOffset(variableOf(guiTileClass, "widget"))
+  // What the collection view keeps for a tile
+  val item = allocateClass(objcClass("NSCollectionViewItem"), "KlassicTileItem", 0L)
+  val told = __lasting("lll>v", (self: Long, name: Long, value: Long) => {
+    if(name == selector("loadView")) {
+      val tile = guiGet(guiGet(guiTileClass, "alloc"), "init")
+      guiSet(tile, "setAccessibilityElement:", 1L)
+      guiSet(tile, "setAccessibilityRole:", guiString("AXImage"))
+      guiSet(self, "setView:", tile)
+      guiSay0(tile, "release")
+    } else {
+      callTold(methodBody(objcClass("NSCollectionViewItem"), name), self, name, value)
+      // NSCollectionViewItemHighlightForSelection, ...ForDeselection
+      val how = guiGet(self, "highlightState")
+      val chosen = guiOneLong(how == 1L || (how != 2L && guiIs(self, "isSelected")))
+      val tile = guiGet(self, "view")
+      __pokeWord(tile + guiTileOffset + 16L, chosen)
+      guiSet(tile, "setAccessibilitySelected:", chosen)
+      guiSet(tile, "setNeedsDisplay:", 1L)
+    }
+  })
+  guiMethodFor(item, "loadView", "v@:", told)
+  guiMethodFor(item, "setSelected:", "v@:c", told)
+  guiMethodFor(item, "setHighlightState:", "v@:q", told)
+  registerClass(item)
+  guiTilesClass = allocateClass(objcClass("NSCollectionView"), "KlassicTiles", 0L)
+  val heard = __lasting("lll>v", (self: Long, name: Long, sender: Long) => {
+    val id = guiMarkOf(guiGet(self, "delegate"), guiMarkOffset)
+    if(guiInts[id][pEnabled] == 1) {
+      val line = guiTileUnder(self, sendForSpot(sender, selector("locationInWindow")))
+      if(line >= 0 && guiOnTileTick(id, self, line, sender)) {
+        backendFocus(id)
+        guiToggled(id, guiRowAt(id, line))
+      } else {
+        // It comes back when the user lets go.
+        callTold(methodBody(objcClass("NSCollectionView"), name), self, name, sender)
+        guiSettleTiles()
+        if(line >= 0 && guiGet(sender, "clickCount") == 2L && guiAlive(id)) {
+          guiActivated(id, line)
+        }
+      }
+    }
+    if(guiWaiting()) {
+      guiWake()
+    }
+  })
+  guiMethodFor(guiTilesClass, "mouseDown:", "v@:@", heard)
+  registerClass(guiTilesClass)
+}
+
+private def guiMakeTileView(id: Int): Unit = {
+  if(guiTilesClass == 0L) {
+    guiMakeTileClasses()
+  }
+  val scroll = guiNew("NSScrollView")
+  val view = guiNew("KlassicTiles")
+  val layout = guiNew("NSCollectionViewFlowLayout")
+  sendE(layout, selector("setItemSize:"), GuiExtent { width = double(guiTileWide(id)); height = double(guiTileTall(id)) })
+  guiSetDouble(layout, "setMinimumInteritemSpacing:", 8.0)
+  guiSetDouble(layout, "setMinimumLineSpacing:", 8.0)
+  guiSet(view, "setCollectionViewLayout:", layout)
+  guiSay0(layout, "release")
+  sendAA(view, selector("registerClass:forItemWithIdentifier:"), objcClass("KlassicTileItem"), guiString("tile"))
+  guiSet(view, "setSelectable:", 1L)
+  guiSet(view, "setAllowsEmptySelection:", 1L)
+  // NSViewWidthSizable
+  guiSet(view, "setAutoresizingMask:", 2L)
+  guiSet(view, "setDelegate:", guiTargetOf(id))
+  guiSet(view, "setDataSource:", guiTargetOf(id))
+  guiSet(scroll, "setDocumentView:", view)
+  guiFramed(id, scroll, view)
+  guiSay0(view, "release")
+  // The view is inside the scrolled one, not beside it.
+  guiLongs[id][hHandle] = view
+  backendColumns(id)
+  guiFitTiles(id)
+}
+
+// AppKit would spread the tiles of a line over its whole width. What is left goes
+// to the right of them instead, but for the room of a scroll bar.
+private def guiFitTiles(id: Int): Unit = {
+  val wide = guiNearest(sendForExtent(guiOuter(id), selector("contentSize")).width) - 12
+  val step = guiTileWide(id) + 8
+  val left = guiMost(wide + 8, 0) % step
+  // NSEdgeInsets: above, to the left, below, to the right
+  sendR(guiGet(guiHandle(id), "collectionViewLayout"), selector("setSectionInset:"), GuiFrame { x = 6.0; y = 6.0; width = 6.0; height = double(6 + (if(left > 24) left - 18 else 0)) })
+  guiPlaceNothing(id)
+}
+
+// Paint all tiles again that are seen.
+private def guiTilesAgain(id: Int): Unit = {
+  val pool = poolPush()
+  val items = guiGet(guiHandle(id), "visibleItems")
+  mutable left = guiGet(items, "count")
+  while(left > 0L) {
+    left -= 1L
+    guiSet(guiGet(sendA(items, selector("objectAtIndex:"), left), "view"), "setNeedsDisplay:", 1L)
+  }
+  poolPop(pool)
+}
+
+private def guiTilePath(line: Int): Long = sendAA(objcClass("NSIndexPath"), selector("indexPathForItem:inSection:"), long(line), 0L)
+
+// The tile at `path`: one that has gone out of view, or a new one.
+private def guiTileFor(id: Int, view: Long, path: Long): Long = {
+  val item = sendAA(view, selector("makeItemWithIdentifier:forIndexPath:"), guiString("tile"), path)
+  val line = int(guiGet(path, "item"))
+  val tile = guiGet(item, "view")
+  val words = guiCell(id, line, 0)
+  __pokeWord(tile + guiTileOffset, long(id + 1))
+  __pokeWord(tile + guiTileOffset + 8L, long(line))
+  guiSet(tile, "setAccessibilityLabel:", guiString(words))
+  guiSet(tile, "setToolTip:", if(guiTileCuts(id, words)) guiString(words) else 0L)
+  guiSet(tile, "setNeedsDisplay:", 1L)
+  item
+}
+
+private def guiTileFrame(id: Int, line: Int): GuiFrame = sendAAForFrame(guiHandle(id), selector("frameForItemAtIndex:"), long(line), 0L)
+
+private def backendTilePlace(id: Int, line: Int): (Int, Int) = {
+  val frame = guiTileFrame(id, line)
+  (guiNearest(frame.x), guiNearest(frame.y))
+}
+
+// The line of the tile at a place of the window, or -1
+private def guiTileUnder(view: Long, spot: GuiSpot): Int = {
+  val path = sendP(view, selector("indexPathForItemAtPoint:"), sendPAForSpot(view, selector("convertPoint:fromView:"), spot, 0L))
+  if(path == 0L) -1 else int(guiGet(path, "item"))
+}
+
+private def guiOnTileTick(id: Int, view: Long, line: Int, event: Long): Boolean = guiCheckable[id] && {
+  val spot = sendPAForSpot(view, selector("convertPoint:fromView:"), sendForSpot(event, selector("locationInWindow")), 0L)
+  val frame = guiTileFrame(id, line)
+  spot.x < frame.x + 28.0 && spot.y < frame.y + 28.0
+}
+
+private def guiChosenTiles(id: Int): Array<Int> = {
+  val pool = poolPush()
+  val paths = guiGet(guiGet(guiHandle(id), "selectionIndexPaths"), "allObjects")
+  val chosen = Array#new(guiShownRows(id), false)
+  mutable left = guiGet(paths, "count")
+  while(left > 0L) {
+    left -= 1L
+    val line = int(guiGet(sendA(paths, selector("objectAtIndex:"), left), "item"))
+    if(line < chosen.size()) {
+      chosen[line] = true
+    }
+  }
+  poolPop(pool)
+  val lines: Array<Int> = Array#empty()
+  mutable at = 0
+  while(at < chosen.size()) {
+    if(chosen[at]) {
+      lines.push(at)
+    }
+    at += 1
+  }
+  lines
+}
+
+private def guiChooseTiles(id: Int, lines: Array<Int>): Unit = {
+  val pool = poolPush()
+  val view = guiHandle(id)
+  // It has to know of new tiles before they can be chosen.
+  guiSay0(view, "layoutSubtreeIfNeeded")
+  val paths = guiGet(objcClass("NSMutableSet"), "set")
+  foreach(line in lines) {
+    guiSet(paths, "addObject:", guiTilePath(line))
+  }
+  guiSet(view, "setSelectionIndexPaths:", paths)
+  if(lines.size() > 0) {
+    // NSCollectionViewScrollPositionNearestHorizontalEdge
+    sendAA(view, selector("scrollToItemsAtIndexPaths:scrollPosition:"), sendA(objcClass("NSSet"), selector("setWithObject:"), guiTilePath(lines[0])), 512L)
+  }
+  poolPop(pool)
+}
+
+// Whether what is dragged can be dropped among tiles. It goes between two of them.
+private def guiTileOver(id: Int, view: Long, drag: Long, place: Long, how: Long): Long = if(id < 0 || !guiAlive(id) || guiDragFrom < 0) 0L else {
+  val spot = sendPAForSpot(view, selector("convertPoint:fromView:"), sendForSpot(drag, selector("draggingLocation")), 0L)
+  val line = guiTileGap(id, guiNearest(spot.x), guiNearest(spot.y))
+  __pokeWord(place, guiTilePath(line))
+  // NSCollectionViewDropBefore
+  __pokeWord(how, 1L)
+  // NSDragOperationMove. AppKit marks the place itself.
+  guiOneLong(guiDragOver(id, line)) * 16L
+}
+
+private def guiPaintTile(id: Int, line: Int, chosen: Boolean): Unit = {
+  val pool = poolPush()
+  val wide = guiTileWide(id)
+  val tall = guiTileTall(id)
+  val size = guiInts[id][pHigh]
+  val row = guiRowAt(id, line)
+  val (sign, color) = guiCellSign(id, line, 0)
+  val (ink, ground, bold) = guiCellLook(id, row, 0, chosen)
+  guiBoxed(0, 0, wide, tall, 6, if(chosen) guiToneOf(toneChosen) else ground, if(chosen) guiToneOf(toneAccent) else -1)
+  if(sign != "") {
+    val from = double((wide - size) / 2)
+    if(guiIsFile(sign)) {
+      val (x, y, width, height) = guiSignFrame(sign, double(size))
+      guiPaintShape(GuiPicture(from + x, 8.0 + y, width, height, sign))
+    } else guiInkPath(guiScaled(guiIcon(sign), from, 8.0, double(size) / 24.0), double(size) / 12.0, guiSignInk(id, color))
+  }
+  if(guiCheckable[id]) {
+    val on = guiInts[id][pEnabled] == 1
+    val marked = guiIsTicked(id, row)
+    guiBoxed(6, 6, 18, 18, 4, guiToneOf(if(!marked) toneField else if(on) toneAccent else toneFaint), if(marked) -1 else guiToneOf(if(on) toneEdge else toneBorder))
+    if(marked) {
+      guiInkPath(guiScaled(guiIcon("check"), 8.0, 8.0, 14.0 / 24.0), 1.8, guiToneOf(toneOnAccent))
+    }
+  }
+  val attributes = guiAttributes(if(bold) guiFontOf(if(guiInts[id][pSize] > 0) guiPoints(guiInts[id][pSize]) else 13.0, true) else guiFontFor(id), ink)
+  // Two lines. NSTextAlignmentCenter, NSLineBreakByWordWrapping
+  val lines = guiGet(guiNew("NSMutableParagraphStyle"), "autorelease")
+  guiSet(lines, "setAlignment:", 1L)
+  guiSet(lines, "setLineBreakMode:", 0L)
+  sendAA(attributes, selector("setObject:forKey:"), lines, guiString("NSParagraphStyle"))
+  // NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine
+  sendRAA(guiString(guiCell(id, line, 0)), selector("drawWithRect:options:attributes:"), GuiFrame { x = 6.0; y = double(size + 14); width = double(wide - 12); height = double(tall - size - 18) }, 33L, attributes)
   poolPop(pool)
 }
 
@@ -2032,7 +2322,7 @@ private def backendDrags(from: Int, into: Int): Unit = {
 // asks for every chosen one; the one under the pointer is meant.
 private def guiRowDragged(id: Int, line: Int): Long = {
   val view = guiHandle(id)
-  val alone = guiIsTree(guiKind(id)) || guiGet(view, "numberOfSelectedRows") <= 1L || sendA(view, selector("isRowSelected:"), long(line)) % 256L == 0L
+  val alone = guiIsTree(guiKind(id)) || guiIsTiles(id) || guiGet(view, "numberOfSelectedRows") <= 1L || sendA(view, selector("isRowSelected:"), long(line)) % 256L == 0L
   if((alone || line == guiLineUnder(view, guiGet(guiApplication, "currentEvent"))) && guiDragBegins(id, line)) {
     val item = guiGet(guiGet(objcClass("NSPasteboardItem"), "alloc"), "init")
     sendAA(item, selector("setString:forType:"), guiString("row"), guiString(guiRowMark))
@@ -2041,6 +2331,7 @@ private def guiRowDragged(id: Int, line: Int): Long = {
 }
 
 private def guiLineUnder(view: Long, event: Long): Int = if(event == 0L) -1
+  else if(guiMakesTiles && guiIsA(view, "KlassicTiles")) guiTileUnder(view, sendForSpot(event, selector("locationInWindow")))
   else int(sendP(view, selector("rowAtPoint:"), sendPAForSpot(view, selector("convertPoint:fromView:"), sendForSpot(event, selector("locationInWindow")), 0L)))
 
 // Whether what is dragged can be dropped there, as 1 or 0. It goes between the
@@ -2052,9 +2343,10 @@ private def guiRowOver(id: Int, place: Long, how: Long): Long = if(id < 0 || !gu
     sendAA(view, selector("setDropItem:dropChildIndex:"), place, -1L)
     guiOneLong(guiDragOver(id, guiNodeOf(place)))
   } else {
-    val line = if(place < 0L) long(guiShownRows(id)) else place
-    // NSTableViewDropAbove
-    sendAA(view, selector("setDropRow:dropOperation:"), line, 1L)
+    val beyond = place < 0L || place >= long(guiShownRows(id))
+    val line = if(guiIsOutline(id)) (if(beyond) -1L else place) else if(place < 0L) long(guiShownRows(id)) else place
+    // NSTableViewDropOn, NSTableViewDropAbove
+    sendAA(view, selector("setDropRow:dropOperation:"), line, if(guiIsOutline(id)) 0L else 1L)
     guiOneLong(guiDragOver(id, int(line)))
   }
 }
@@ -2087,19 +2379,21 @@ private def guiFilesIn(board: Long): List<String> = {
 
 private def guiIndexSet(at: Int): Long = sendA(objcClass("NSIndexSet"), selector("indexSetWithIndex:"), long(at))
 
-private def backendRow(id: Int, line: Int): Unit = {
+private def backendRow(id: Int, line: Int): Unit = if(guiIsTiles(id)) guiTilesAgain(id) else {
   val pool = poolPush()
   val columns = sendAA(objcClass("NSIndexSet"), selector("indexSetWithIndexesInRange:"), 0L, long(guiHeads[id].size()))
   sendAA(guiHandle(id), selector("reloadDataForRowIndexes:columnIndexes:"), guiIndexSet(line), columns)
   poolPop(pool)
 }
 
-// A cell with `text`: one that has gone out of view, or a new one.
+// A cell with `text`: one that has gone out of view, or a new one. A new one is
+// wide, and shrinks to its column: were it narrower than what stands before its
+// text, the text would be moved.
 private def guiLabelView(id: Int, view: Long, name: String, text: String, right: Boolean, row: Int, column: Int, sign: (String, Int)): Long = {
   val identifier = guiString(name)
   val old = sendAA(view, selector("makeViewWithIdentifier:owner:"), identifier, 0L)
   val cell = if(old != 0L) old else {
-    val fresh = send(sendR(guiGet(objcClass("NSTableCellView"), "alloc"), selector("initWithFrame:"), guiBox4(0, 0, 100, 26)), selector("autorelease"))
+    val fresh = send(sendR(guiGet(objcClass("NSTableCellView"), "alloc"), selector("initWithFrame:"), guiBox4(0, 0, 1000, 26)), selector("autorelease"))
     val words = sendA(objcClass("NSTextField"), selector("labelWithString:"), identifier)
     guiSet(words, "setLineBreakMode:", 4L)
     // A text that is cut off is shown whole under the pointer.
@@ -2136,9 +2430,10 @@ private def guiLabelView(id: Int, view: Long, name: String, text: String, right:
     guiSetDouble(layer, "setCornerRadius:", 4.0)
   }
   val bounds = sendForFrame(cell, selector("bounds"))
-  val room = double(guiBefore(id, column))
+  val inward = if(guiIsOutline(id)) guiShowArrow(id, cell, row, column, bounds.height) else 0.0
+  val room = inward + double(guiBefore(id, column))
   if(column == 0 && guiCheckable[id]) {
-    guiShowTick(id, cell, 7001L, text, guiIsTicked(id, row), guiInts[id][pEnabled] == 1, 0.0, bounds.height)
+    guiShowTick(id, cell, 7001L, text, guiIsTicked(id, row), guiInts[id][pEnabled] == 1, inward, bounds.height)
   }
   val kind = guiCellKind(id, column)
   if(guiMakesKinds && kind == guiTickCells) {
@@ -2147,10 +2442,38 @@ private def guiLabelView(id: Int, view: Long, name: String, text: String, right:
     guiShowShare(id, cell, text, room, bounds)
   }
   // 3 to the right is the middle of a list of icons.
-  guiShowSign(id, cell, sign, if(guiIsNarrow(id)) 3.0 else if(column == 0 && guiCheckable[id]) double(guiTickRoom) else 0.0, bounds.height)
+  guiShowSign(id, cell, sign, if(guiIsNarrow(id)) 3.0 else if(column == 0 && guiCheckable[id]) inward + double(guiTickRoom) else inward, bounds.height)
   val size = sendForExtent(words, selector("intrinsicContentSize"))
-  sendR(words, selector("setFrame:"), GuiFrame { x = room; y = double(guiNearest((bounds.height - size.height) / 2.0)); width = bounds.width - room; height = size.height })
+  sendR(words, selector("setFrame:"), GuiFrame { x = room; y = double(guiNearest((bounds.height - size.height) / 2.0)); width = if(bounds.width > room) bounds.width - room else 1.0; height = size.height })
   cell
+}
+
+// The arrow of a node, as the system makes them; answers how far what follows it
+// goes in.
+private def guiShowArrow(id: Int, cell: Long, node: Int, column: Int, height: Double): Double = if(column != 0) 0.0 else {
+  val line = guiLineOf(id, node)
+  val arrow = guiArrowOf(id, line)
+  mutable button = sendA(cell, selector("viewWithTag:"), 7003L)
+  if(button == 0L) {
+    button = guiNew("NSButton")
+    // NSButtonTypePushOnPushOff, NSBezelStyleDisclosure
+    guiSet(button, "setButtonType:", 1L)
+    guiSet(button, "setBezelStyle:", 5L)
+    guiSet(button, "setTitle:", guiString(""))
+    guiSet(button, "setTag:", 7003L)
+    guiSet(button, "setRefusesFirstResponder:", 1L)
+    guiAim(id, button, "fold:")
+    guiSet(cell, "addSubview:", button)
+    // NSViewMinYMargin | NSViewMaxYMargin
+    guiSet(button, "setAutoresizingMask:", 40L)
+    guiSay0(button, "release")
+  }
+  guiSet(button, "setHidden:", guiOneLong(arrow < 0))
+  guiSet(button, "setState:", guiOneLong(arrow == 1))
+  guiSet(button, "setEnabled:", long(guiInts[id][pEnabled]))
+  guiSet(button, "setAccessibilityLabel:", guiString(guiCell(id, line, 0)))
+  sendR(button, selector("setFrame:"), GuiFrame { x = double(guiArrowPlace(id, line)); y = double(guiNearest((height - 13.0) / 2.0)); width = 13.0; height = 13.0 })
+  double(guiIndent(id, line, 0))
 }
 
 // The bar of a cell beside its share: a view with another one in it, whose layers
@@ -2215,7 +2538,7 @@ private def backendSideWidth(): Int = 60
 
 private def backendNarrow(id: Int): Unit = guiSay0(guiHandle(id), "reloadData")
 
-private def backendCheckable(id: Int): Unit = guiSay0(guiHandle(id), "reloadData")
+private def backendCheckable(id: Int): Unit = if(guiIsTiles(id)) guiTilesAgain(id) else guiSay0(guiHandle(id), "reloadData")
 
 private def backendCellKind(id: Int, column: Int): Unit = guiSay0(guiHandle(id), "reloadData")
 
@@ -2250,6 +2573,7 @@ private def backendChoose(id: Int): Unit = {
   val kind = guiKind(id)
   guiMuted += 1
   if(guiIsDrop(kind)) guiSet(view, "selectItemAtIndex:", long(guiInts[id][pValue]))
+  else if(guiIsTiles(id)) guiChooseTiles(id, guiMarkedLines(id))
   else {
     val lines = send(guiNew("NSMutableIndexSet"), selector("autorelease"))
     mutable first = -1
@@ -2284,7 +2608,7 @@ private def backendChoose(id: Int): Unit = {
 }
 
 // The lines that are chosen in the view.
-private def guiViewLines(id: Int): Array<Int> = {
+private def guiViewLines(id: Int): Array<Int> = if(guiIsTiles(id)) guiChosenTiles(id) else {
   val lines: Array<Int> = Array#empty()
   val chosen = guiGet(guiHandle(id), "selectedRowIndexes")
   mutable left = guiGet(chosen, "count")
@@ -2303,10 +2627,12 @@ private def guiViewLines(id: Int): Array<Int> = {
 private def backendOpenMenu(menu: Int, id: Int, line: Int, column: Int): Unit = {
   val pool = poolPush()
   val view = guiHandle(id)
-  guiSet(view, "scrollRowToVisible:", long(line))
-  val place = guiPlaceOfColumn(view, column)
-  guiSet(view, "scrollColumnToVisible:", place)
-  val cell = sendAAForFrame(view, selector("frameOfCellAtColumn:row:"), place, long(line))
+  val cell = if(guiIsTiles(id)) guiTileFrame(id, line) else {
+    guiSet(view, "scrollRowToVisible:", long(line))
+    val place = guiPlaceOfColumn(view, column)
+    guiSet(view, "scrollColumnToVisible:", place)
+    sendAAForFrame(view, selector("frameOfCellAtColumn:row:"), place, long(line))
+  }
   sendAPA(guiHandle(menu), selector("popUpMenuPositioningItem:atLocation:inView:"), 0L, GuiSpot { x = cell.x; y = cell.y + cell.height }, view)
   poolPop(pool)
 }
@@ -2897,6 +3223,7 @@ private def backendStep(wait: Boolean): Unit = {
   while(more) {
     more = guiNextEvent(false)
   }
+  guiSettleTiles()
   guiSay0(guiApplication, "updateWindows")
   guiHearFocus()
   if(guiThemeStale) {
@@ -3105,6 +3432,10 @@ private def guiKeyDown(id: Int, event: Long): Boolean = {
       guiTyped(focused, key, "", mods)
       true
     } else if(editing) false
+    else if(guiIsTiles(focused) && mods == 0 && (key == "Home" || key == "End") && guiShownRows(focused) > 0) {
+      choose(Widget { id = focused }, guiOrder[focused][if(key == "Home") 0 else guiShownRows(focused) - 1])
+      true
+    }
     else if(lines && key == "Space" && mods <= guiShiftKey && guiSeeks(focused)) {
       guiSeek(focused, " ")
       true
@@ -3118,7 +3449,13 @@ private def guiKeyDown(id: Int, event: Long): Boolean = {
     } else if(lines && key == "Enter" && mods == 0) {
       if(guiInts[focused][pStyle] == 1 && guiIsTable(kind)) {
         guiEditCell(focused, int(guiGet(guiHandle(focused), "selectedRow")), 0)
-      } else if(guiIsTree(kind)) guiRaise(focused, aActivate) else guiActivated(focused, int(guiGet(guiHandle(focused), "selectedRow")))
+      } else if(guiIsTree(kind)) guiRaise(focused, aActivate)
+      else if(guiIsTiles(focused)) {
+        val lines = guiChosenTiles(focused)
+        if(lines.size() > 0) {
+          guiActivated(focused, lines[0])
+        }
+      } else guiActivated(focused, int(guiGet(guiHandle(focused), "selectedRow")))
       true
     } else if((kind == guiButtonKind || guiIsLink(kind)) && key == "Enter" && mods == 0) {
       guiSet(guiHandle(focused), "performClick:", 0L)
@@ -3174,7 +3511,12 @@ private def guiOpenContext(id: Int, event: Long): Boolean = {
       val view = guiHandle(under)
       val row = long(guiLineUnder(view, event))
       // The line under the pointer is the one the menu is about.
-      if(row >= 0L && (sendA(view, selector("isRowSelected:"), row) & 255L) == 0L) {
+      if(guiIsTiles(under)) {
+        if(row >= 0L && !guiContains(guiChosenTiles(under), int(row))) {
+          guiChooseTiles(under, Array#fromList([int(row)]))
+          guiChosen(under, Array#fromList([int(row)]))
+        }
+      } else if(row >= 0L && (sendA(view, selector("isRowSelected:"), row) & 255L) == 0L) {
         sendAA(view, selector("selectRowIndexes:byExtendingSelection:"), guiIndexSet(int(row)), 0L)
       }
     }
@@ -3259,6 +3601,7 @@ private def guiTold(id: Int, name: Long, sender: Long): Unit = if(name == select
         guiRaise(id, aMain)
       }
     }
+    else if(guiMakesOutline && name == selector("fold:")) guiTurnArrow(id, int(sendA(guiHandle(id), selector("rowForView:"), sender)))
     else if(name == selector("check:")) {
       val line = int(sendA(guiHandle(id), selector("rowForView:"), sender))
       if(line >= 0 && guiMakesKinds && guiGet(sender, "tag") == 7002L) guiFlip(id, guiRowAt(id, line), guiNumberAt(guiHandle(id), int(sendA(guiHandle(id), selector("columnForView:"), sender))))

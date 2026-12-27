@@ -72,6 +72,9 @@ More for `std.gui`:
 - `setCustomizable` lets the user move the columns of a table and choose which are
   shown; `setColumnOrder` and `setColumnVisible` do it from the program.
   `selectRows` chooses several rows, and list boxes can have several chosen too.
+- `tiles` shows large icons with a text below, as a file manager does, and
+  `treeTable` a tree with columns; `examples/gui_files.kl` is a file browser made of
+  both.
 - `setColumnChecks` shows a column of a table as check boxes, and `setColumnBars` one
   as bars for numbers from 0 to 100.
 - `calendar` shows a month whose days can be chosen; `setDateRange` limits it, and
@@ -165,6 +168,7 @@ More for `std.gui`:
   compiler with a panic.
 - The fields of a record type may have commas between them where a parameter is declared as
   well: `def sum(p: { x: Int, y: Int })`.
+- `["no", "yes"][n]`: a list or map that is written out can be read from right away.
 
 ## Looking things up
 
@@ -181,6 +185,8 @@ More for `std.gui`:
 
 ## New in the library
 
+- `text.indexOf(part, from)` looks for a part from a character on, and
+  `text.parseInt()`, `parseLong()` and `parseDouble()` need no import.
 - `m.groups()` of `std.regex`, the texts of all groups of a match.
 - `findIndex(p)` of lists and arrays; arrays also have `find`, `any` and `all`.
 - `text.take(n)` and `text.drop(n)` of `std.string`, as for lists. `takeChars` and
@@ -421,3 +427,19 @@ More for `std.gui`:
   fills a third of the heap they are still slow: give them a larger one.
 - A lambda inside a lambda that is handed on as a value could not call a function
   that reads a variable of the program: the compiler refused it.
+- `[[1 -1][2 -2]]`, rows without a space between them, took the sign in the second
+  row for a subtraction: it was `[[1, -1], [0]]` without a word. This is so in the
+  versions before as well.
+- A method of a type of one's own could not use methods and functions that make
+  arrays, such as `this.data.copy()`: "not supported by the native compiler yet".
+- `xs.foldRight(0, f)`, `xs.scanLeft(0, f)` and other calls that hand all arguments at once
+  to a function which answers a function were accepted by the check, but not by the
+  compiler. They now mean the same as `xs.foldRight(0)(f)`.
+- The body of an `instance` can call extension methods that are declared below it, if
+  their types are written.
+- A record like `Heap<a> { items: Array<a> }` can be handed to functions at `Long`,
+  `Float` and the other sized numbers as well.
+- `println` of a record that contains itself and a `Float` or `UInt64` crashed the
+  compiler, and an enum was refused. Both are shown now.
+- `enum G<a> { case Z; case S(x: a, rest: G<List<a>>) }`, which contains itself at ever
+  larger types, is an error. The compiler did not come to an end with it.

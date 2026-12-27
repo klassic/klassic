@@ -1,0 +1,9 @@
+N(1.5, N(0.1, E))
+N2(0.1, E2)
+R { x = 0.1; r = null }
+Many([B { name = p; a = Leaf(0.1); big = 18446744073709551615 }, B { name = q; a = Many([]); big = 1 }])
+P { next = [P { next = []; byName = %[]; f = 0.1; maybe = null }]; byName = %[z: P { next = []; byName = %[]; f = 0.1; maybe = null }]; f = 2.5; maybe = P { next = []; byName = %[]; f = 0.1; maybe = null } }
+<P { next = []; byName = %[]; f = 0.1; maybe = null }>
+[P { next = []; byName = %[]; f = 0.1; maybe = null }, P { next = []; byName = %[]; f = 0.1; maybe = null }]
+(P { next = []; byName = %[]; f = 0.1; maybe = null }, Leaf(0.3))
+Branch { value = 1.5; children = [Branch { value = 0.1; children = [] }] }

@@ -443,6 +443,14 @@ impl Packed {
         })
     }
 
+    /// The type of the number once it is out of its array.
+    fn outside(self) -> &'static str {
+        match self {
+            Self::Float32 => "Double",
+            _ => "Int",
+        }
+    }
+
     /// The usual name of the type.
     fn written(self) -> &'static str {
         match self {
@@ -832,11 +840,21 @@ fn type_annotation_name(ty: ValueType) -> Option<String> {
 fn substitute_type_params(text: &str, params: &[String], arguments: &[String]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut token = String::new();
-    let flush = |token: &mut String, out: &mut String| {
+    let flush = |token: &mut String, out: &mut String, next: Option<char>| {
         if token.is_empty() {
             return;
         }
         match params.iter().position(|param| param == token) {
+            // Outside of arrays a number takes a word.
+            Some(at) if let Some(packed) = Packed::named(&arguments[at]) => {
+                let stays = matches!(next, Some('>' | ','))
+                    && klassic_types::numeric::holder(out)
+                        .is_some_and(|(name, _)| !matches!(name, "List" | "Set" | "Map"));
+                out.push_str(match stays {
+                    true => &arguments[at],
+                    false => packed.outside(),
+                });
+            }
             Some(at) => out.push_str(&arguments[at]),
             None => out.push_str(token),
         }
@@ -846,11 +864,11 @@ fn substitute_type_params(text: &str, params: &[String], arguments: &[String]) -
         if ch.is_alphanumeric() || ch == '_' || ch == '\'' {
             token.push(ch);
         } else {
-            flush(&mut token, &mut out);
+            flush(&mut token, &mut out, Some(ch));
             out.push(ch);
         }
     }
-    flush(&mut token, &mut out);
+    flush(&mut token, &mut out, None);
     out
 }
 
@@ -2025,6 +2043,7 @@ impl<M: Machine> Emitter<M> {
         else {
             return Err(unsupported(span, &format!("record `{name}`")));
         };
+        let arguments = &self.arguments_as_kept(name, arguments);
         // One that leads back to itself, as a node with a next one does, is
         // recorded before its fields are: they find it there.
         let written = arguments
@@ -2079,6 +2098,44 @@ impl<M: Machine> Emitter<M> {
             usable: true,
         });
         Ok(ValueType::Record((self.records.len() - 1) as u32))
+    }
+
+    /// The arguments of the type `name`, where only those that end up as the
+    /// elements of an array in a record say how an array keeps a number.
+    fn arguments_as_kept(&self, name: &str, arguments: &[String]) -> Vec<String> {
+        let outside = |(at, argument): (usize, &String)| match Packed::named(argument) {
+            Some(packed) if !self.packs(name, at, &mut Vec::new()) => packed.outside().to_owned(),
+            _ => argument.clone(),
+        };
+        arguments.iter().enumerate().map(outside).collect()
+    }
+
+    /// Whether a record `name` has an array of what its type parameter `at`
+    /// stands for.
+    fn packs(&self, name: &str, at: usize, met: &mut Vec<(String, usize)>) -> bool {
+        if name == "Array" {
+            return true;
+        }
+        let place = (name.to_owned(), at);
+        if met.contains(&place) {
+            return false;
+        }
+        met.push(place);
+        let Some(record) = self.generic_records.iter().find(|r| r.name == name) else {
+            return false;
+        };
+        let Some(param) = record.params.get(at) else {
+            return false;
+        };
+        record.fields.iter().any(|(_, annotation)| {
+            let is_part = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '\'';
+            annotation.match_indices(param.as_str()).any(|(start, _)| {
+                !annotation[..start].ends_with(is_part)
+                    && !annotation[start + param.len()..].starts_with(is_part)
+                    && klassic_types::numeric::holder(&annotation[..start])
+                        .is_some_and(|(holder, position)| self.packs(holder, position, met))
+            })
+        })
     }
 
     /// Whether a value of the generic record `name` can have another one inside.
@@ -2170,6 +2227,10 @@ impl<M: Machine> Emitter<M> {
         if params.len() != arguments.len() {
             return None;
         }
+        let arguments = &match self.is_array_enum(enum_index) {
+            true => arguments.to_vec(),
+            false => self.arguments_as_kept(name, arguments),
+        };
         // An array changes in place, whoever asks for it. Without a function
         // in it there is one instantiation: two that name themselves could
         // not be told to be the same. Nor is there an end to the lambdas in a
@@ -2220,7 +2281,10 @@ impl<M: Machine> Emitter<M> {
                 // Substitute the arguments into the annotation, so both `a`
                 // and `Chain<a>` resolve. Whole identifiers only: a plain
                 // `replace` would rewrite the `a` inside `Char`.
-                let text = substitute_type_params(annotation.trim(), params, arguments);
+                let text = match self.is_array_enum(enum_index) {
+                    true => arguments[0].clone(),
+                    false => substitute_type_params(annotation.trim(), params, arguments),
+                };
                 match self.annotation_type(&text, span) {
                     // A payload that is a lowered enum is stored as the bare
                     // pointer it is. Which enum it is only matters where the
@@ -2373,6 +2437,13 @@ impl<M: Machine> Emitter<M> {
                     let annotation = annotation.trim();
                     if annotation == param {
                         return Some(*ty);
+                    }
+                    if let Some(("Array", [element])) = split_type_arguments(annotation)
+                        .as_ref()
+                        .map(|(head, arguments)| (*head, arguments.as_slice()))
+                        && element.trim() == param
+                    {
+                        return self.stored_element(*ty);
                     }
                     match (klassic_types::nullable_annotation(annotation), ty) {
                         (Some(inner), ValueType::Nullable(elem)) if inner.trim() == param => {
@@ -7452,6 +7523,12 @@ impl<M: Machine> Emitter<M> {
     /// address of the bytes of s. Scanning forward and keeping the last match
     /// finds the last one.
     fn emit_str_index_of(&mut self, last: bool) {
+        self.asm.mov_imm64(Reg::X6, 0);
+        self.emit_str_index_from(last);
+    }
+
+    /// The same from the byte offset in x6 on. Leaves x1 as it is.
+    fn emit_str_index_from(&mut self, last: bool) {
         let not_found = self.asm.new_label();
         let done = self.asm.new_label();
         let end = self.asm.new_label();
@@ -7462,7 +7539,6 @@ impl<M: Machine> Emitter<M> {
         self.asm.cmp_reg(Reg::X5, Reg::X3);
         self.asm
             .branch(not_found, BranchKind::Conditional(Cond::Gt));
-        self.asm.mov_imm64(Reg::X6, 0); // start offset
         self.asm.mov_imm64(Reg::X7, u64::MAX); // best so far = -1
         let outer = self.asm.new_label();
         let inner = self.asm.new_label();
@@ -8237,6 +8313,49 @@ impl<M: Machine> Emitter<M> {
         self.asm.mov_reg(Reg::X2, Reg::X0);
         self.emit_count_chars();
         self.asm.bind(absent);
+    }
+
+    /// `s.indexOf(part, from)`: s in x0, part in x1, from in x2 -> the
+    /// character in x0, or -1. Only the characters from there on are looked at,
+    /// so that a loop over all places takes the time of one walk.
+    fn emit_char_index_from(&mut self) {
+        let counted = self.asm.new_label();
+        let absent = self.asm.new_label();
+        let done = self.asm.new_label();
+        self.asm.cmp_imm(Reg::X2, 0);
+        self.asm.branch(counted, BranchKind::Conditional(Cond::Ge));
+        self.asm.mov_imm64(Reg::X2, 0);
+        self.asm.bind(counted);
+        self.asm.ldr_imm(Reg::X4, Reg::X0, 0);
+        self.asm.add_reg_imm(Reg::X3, Reg::X0, 8);
+        self.asm.mov_reg(Reg::X5, Reg::X2);
+        self.asm.push(Reg::X2);
+        self.asm.push(Reg::X1);
+        self.asm.mov_reg(Reg::X1, Reg::X2);
+        self.emit_find_char();
+        self.asm.pop(Reg::X1);
+        self.asm.pop(Reg::X2);
+        // Behind the end nothing begins, not even an empty text.
+        self.asm.branch(absent, BranchKind::CompareNonZero(Reg::X5));
+        self.asm.sub_reg(Reg::X6, Reg::X3, Reg::X0);
+        self.asm.sub_reg_imm(Reg::X6, Reg::X6, 8);
+        self.asm.push(Reg::X2);
+        self.asm.push(Reg::X6);
+        self.emit_str_index_from(false);
+        self.asm.pop(Reg::X6);
+        self.asm.pop(Reg::X1);
+        self.asm.cmp_imm(Reg::X0, 0);
+        self.asm.branch(done, BranchKind::Conditional(Cond::Lt));
+        self.asm.add_reg(Reg::X3, Reg::X2, Reg::X6);
+        self.asm.sub_reg(Reg::X2, Reg::X0, Reg::X6);
+        self.asm.push(Reg::X1);
+        self.emit_count_chars();
+        self.asm.pop(Reg::X1);
+        self.asm.add_reg(Reg::X0, Reg::X0, Reg::X1);
+        self.asm.branch(done, BranchKind::Unconditional);
+        self.asm.bind(absent);
+        self.asm.mov_imm64(Reg::X0, u64::MAX);
+        self.asm.bind(done);
     }
 
     /// `substring(s, start, end)` as the language defines it:
@@ -9830,6 +9949,23 @@ impl<M: Machine> Emitter<M> {
                 if matches!(name, "indexOf" | "lastIndexOf") {
                     self.emit_char_index_from_byte_offset();
                 }
+                Ok(Some(ValueType::Int))
+            }
+            // `s.indexOf(part, from)`, which there is as a method only.
+            ("indexOf", 3) => {
+                for text in &arguments[..2] {
+                    if self.present_expression(text)? != ValueType::Str {
+                        return Err(unsupported(span, "indexOf of a non-string"));
+                    }
+                    self.push_rooted(Reg::X0);
+                }
+                if self.expression(&arguments[2])? != ValueType::Int {
+                    return Err(unsupported(span, "indexOf from a non-Int place"));
+                }
+                self.asm.mov_reg(Reg::X2, Reg::X0);
+                self.pop_rooted(Reg::X1);
+                self.pop_rooted(Reg::X0);
+                self.emit_char_index_from();
                 Ok(Some(ValueType::Int))
             }
             // `repeat(s, n)`: n copies of s, put together from 1, 2, 4, ...

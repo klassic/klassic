@@ -314,6 +314,13 @@ struct TypeChecker {
     /// What the `def` whose body comes next returns.
     return_type: Option<Type>,
     in_extension: bool,
+    /// The methods, by the type they are declared for and their name, whose
+    /// extension has not been checked yet. What is called on something of
+    /// unknown type is none of them.
+    announced: HashSet<(String, String)>,
+    /// Whether that method leaves a type open, so that what it uses is only
+    /// known where it is used itself.
+    uses_left_out: bool,
     /// The methods for operators that some type of the program has.
     own_operators: HashSet<&'static str>,
     /// Those that a function uses where only its callers know the type.
@@ -592,6 +599,7 @@ mod check_order;
 mod checked;
 pub use checked::{CheckedProgram, ResolvedDispatch};
 mod enum_schemas;
+mod growing_types;
 mod habits;
 use enum_schemas::EnumSchemas;
 mod instances;
@@ -2046,10 +2054,12 @@ impl TypeChecker {
     }
 
     fn infer_program(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
-        self.infer_all(expr).map_err(|mut error| {
+        let checked = self.infer_all(expr).map_err(|mut error| {
             signatures::explain_counts(expr, &mut error);
             error
-        })
+        })?;
+        self.reject_growing_types(expr)?;
+        Ok(checked)
     }
 
     fn infer_all(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
@@ -2075,8 +2085,20 @@ impl TypeChecker {
                 self.predeclare_defs(expressions, &order.used_early);
                 let mut last = Type::Unit;
                 let mut errors: Vec<(usize, Diagnostic)> = Vec::new();
+                let mut announced = false;
                 for position in order.positions {
                     let expression = &expressions[position];
+                    // Once the types are known, so are the methods whose types
+                    // are written, wherever they are declared.
+                    if !announced
+                        && !matches!(
+                            expression,
+                            Expr::RecordDeclaration { .. } | Expr::EnumDeclaration { .. }
+                        )
+                    {
+                        announced = true;
+                        self.announce_all_methods(expressions);
+                    }
                     self.current_top_level_def = match expression {
                         Expr::DefDecl { name, .. } => Some(name.clone()),
                         _ => None,
@@ -2698,7 +2720,7 @@ impl TypeChecker {
                     .lookup(name)
                     .is_some_and(|binding| binding.constraints.iter().any(Constraint::is_method));
                 if let Some(uses) = &mut self.function_uses
-                    && !self.in_extension
+                    && !self.uses_left_out
                     && matches!(ty, Type::Function(_, _))
                 {
                     uses.push(RecordedUse {
@@ -3044,6 +3066,7 @@ impl TypeChecker {
                     *span,
                 );
                 self.in_extension = false;
+                self.uses_left_out = false;
                 result
             }
             Expr::RecordDeclaration {
@@ -3567,7 +3590,7 @@ impl TypeChecker {
                     }
                     let local = self.is_local(name);
                     if let Some(uses) = &mut self.function_uses
-                        && !self.in_extension
+                        && !self.uses_left_out
                     {
                         uses.push(RecordedUse {
                             enclosing_def: self.current_top_level_def.clone(),
@@ -3708,6 +3731,15 @@ impl TypeChecker {
                     let part = self.fresh_var();
                     self.require_member(target_type, field, part.clone(), *span);
                     return Ok(part);
+                }
+                // `text.indexOf(part, from)`.
+                if field == "indexOf"
+                    && called_with == Some(2)
+                    && matches!(self.resolve(&target_type), Type::String)
+                {
+                    self.select_method(None);
+                    let params = vec![Type::String, Type::Int];
+                    return Ok(Type::Function(params, Box::new(Type::Int)));
                 }
                 let ty = self.member_type(&target_type, field, *span, true)?;
                 Ok(self.present_here(expr, ty))
@@ -6388,6 +6420,28 @@ impl TypeChecker {
         self.enum_variant_schema_in(self.enum_schemas.latest_with(variant)?, variant)
     }
 
+    fn announce_all_methods(&mut self, expressions: &[Expr]) {
+        for expression in expressions {
+            if let Expr::ExtensionDeclaration {
+                type_params,
+                receiver_type,
+                methods,
+                ..
+            } = expression
+                && type_params.is_empty()
+            {
+                self.announce_methods(receiver_type, methods);
+                self.announced
+                    .extend(methods.iter().filter_map(|method| match method {
+                        Expr::DefDecl { name, .. } => {
+                            Some((receiver_type.text.trim().to_string(), name.clone()))
+                        }
+                        _ => None,
+                    }));
+            }
+        }
+    }
+
     /// Make the methods of an extension known to those above them, where what
     /// is written says all about their types.
     fn announce_methods(&mut self, receiver_type: &TypeAnnotation, methods: &[Expr]) {
@@ -6439,6 +6493,8 @@ impl TypeChecker {
         _span: Span,
     ) -> Result<Type, Diagnostic> {
         self.announce_methods(receiver_type, methods);
+        let receiver = receiver_type.text.trim();
+        self.announced.retain(|(known, _)| known != receiver);
         for method in methods {
             let Expr::DefDecl {
                 name,
@@ -6454,6 +6510,14 @@ impl TypeChecker {
                 continue;
             };
 
+            let is_open = |annotation: &Option<TypeAnnotation>| {
+                annotation
+                    .as_ref()
+                    .is_none_or(|annotation| annotation.text.contains('\''))
+            };
+            self.uses_left_out = !type_params.is_empty()
+                || receiver_type.text.contains('\'')
+                || param_annotations.iter().any(is_open);
             let mut named = HashMap::default();
             for type_param in type_params {
                 named
@@ -6658,7 +6722,7 @@ impl TypeChecker {
         }
         if let Some(method_type) = self.user_extension_method_type(target_type, field, span) {
             self.select_method(Some((target_type, field)));
-            if written_here && !self.in_extension {
+            if written_here && !self.uses_left_out {
                 self.record_method_use(target_type, field, span, &method_type);
             }
             return Ok(method_type);
@@ -6848,6 +6912,9 @@ impl TypeChecker {
                     vec![Type::Int, Type::String],
                     Box::new(Type::String),
                 )),
+                "parseInt" => Some(Type::Function(vec![], Box::new(Type::Int))),
+                "parseLong" => Some(Type::Function(vec![], Box::new(Type::Int64))),
+                "parseDouble" => Some(Type::Function(vec![], Box::new(Type::Double))),
                 "parseIntOr" => Some(Type::Function(vec![Type::Int], Box::new(Type::Int))),
                 "parseDoubleOr" => Some(Type::Function(vec![Type::Double], Box::new(Type::Double))),
                 "isInteger" | "isDouble" => Some(Type::Function(vec![], Box::new(Type::Bool))),
@@ -8562,8 +8629,11 @@ const BUILTIN_METHODS: &[&str] = &[
     "matches",
     "padEnd",
     "padStart",
+    "parseDouble",
     "parseDoubleOr",
+    "parseInt",
     "parseIntOr",
+    "parseLong",
     "put",
     "remove",
     "repeat",

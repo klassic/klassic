@@ -360,14 +360,14 @@ extension <a>(this: List<a>) {
   def sliding(n) = sliding(this, n)
   // Sublist [from, to).
   def slice(from, to) = slice(this, from, to)
-  // Intermediate fold results: `xs.scanLeft(init)(f)`.
+  // Intermediate fold results: `xs.scanLeft(init, f)`.
   def scanLeft(init) = (f) => scanLeft(this, init, f)
   // Sum f(x) over the list: `xs.sumBy(f)`.
   // Of any number that `sum()` takes: `items.sumBy((i) => i.price)`.
   def sumBy(f) = map(this, f).sum()
   def min() = smallest(this)
   def max() = largest(this)
-  // Curried right fold: `xs.foldRight(init)(f)`. Inlines the
+  // Curried right fold: `xs.foldRight(init, f)`. Inlines the
   // reverse-then-foldLeft definition rather than calling the free
   // `foldRight`, since the same-named extension method would shadow it.
   def foldRight(init) = (f) => foldLeft(reverse(this))(init)((acc, x) => f(x, acc))
@@ -429,7 +429,7 @@ extension <a>(this: List<a>) {
   def chunked(n) = chunk(this, n)
   @deprecated("use .slice(from, to)")
   def sliced(from, to) = slice(this, from, to)
-  @deprecated("use .scanLeft(init)(f)")
+  @deprecated("use .scanLeft(init, f)")
   def scanned(init) = (f) => scanLeft(this, init, f)
   @deprecated("use .at(i)")
   def atIndex(i) = at(this, i)

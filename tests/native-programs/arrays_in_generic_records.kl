@@ -1,0 +1,74 @@
+import std.array
+import std.list
+
+// The elements of an array in a record with type parameters, in all widths.
+record Heap<a> { items: Array<a>; before: (a, a) => Boolean }
+def heap<a>(before: (a, a) => Boolean): Heap<a> = Heap { items = Array#empty(); before }
+extension <a>(this: Heap<a>) {
+  def push(x: a): Unit = {
+    val h = this.items
+    h.push(x)
+    mutable i = h.size() - 1
+    while(i > 0 && (this.before)(h[i], h[(i - 1) / 2])) { h.swap(i, (i - 1) / 2); i = (i - 1) / 2 }
+  }
+  def pop(): a? = {
+    val h = this.items
+    if(h.isEmpty()) return null
+    val top = h[0]
+    val last = h.pop()
+    if(h.size() > 0) {
+      h[0] = last
+      mutable i = 0
+      while(true) {
+        mutable best = i
+        foreach(c in [2 * i + 1, 2 * i + 2]) if(c < h.size() && (this.before)(h[c], h[best])) best = c
+        if(best == i) break
+        h.swap(i, best)
+        i = best
+      }
+    }
+    top
+  }
+  def drain(): List<a> = {
+    val out: Array<a> = Array#empty()
+    mutable x = this.pop()
+    while(x != null) { out.push(x); x = this.pop() }
+    out.toList()
+  }
+}
+def filled<a>(xs: List<a>, before: (a, a) => Boolean): Heap<a> = {
+  val h: Heap<a> = heap(before)
+  foreach(x in xs) h.push(x)
+  h
+}
+println(filled([5 3 8 1], (a, b) => a < b).drain())
+println(filled([50000000000L, 3L, -80000000000L], (a, b) => a < b).drain())
+println(filled([uint8(200), uint8(3)], (a, b) => a < b).drain())
+println(filled([2.5F, 1.5F], (a, b) => a < b).drain())
+println(filled(["pear", "fig"], (a, b) => a.length() < b.length()).drain())
+println(filled([(2.5, "b"), (1.5, "a")], (a, b) => a._1 < b._1).drain())
+
+record Series<a> { values: Array<a>; first: a; names: List<a> }
+def of<a>(xs: List<a>): Series<a> = Series { values = Array#fromList(xs); first = xs[0]; names = xs }
+def last<a>(s: Series<a>): a = s.values[s.values.size() - 1]
+val s: Series<Long> = of([40000000000L, 7L])
+println(s)
+println(last(s) + s.first)
+println(last(of([int8(-5), int8(-6)])))
+println(of([uint16(65535)]))
+def total(all: List<Series<Long>>): Long = all.foldLeft(0L, (sum, x) => sum + x.values[0])
+println(total([s, s]))
+
+// One record in another, and a chain of them.
+record Table<a, b> { key: a; series: Series<b>; more: Table<a, b>? = null }
+def depth<a, b>(t: Table<a, b>): Int = { val more = t.more; if(more != null) 1 + depth(more) else 1 }
+val inner: Table<Long, Float> = Table { key = 9000000000L; series = of([1.25F, 2.5F]) }
+val outer: Table<Long, Float> = Table { key = 1L; series = of([0.5F]); more = inner }
+println(depth(outer))
+println(outer.series.values[0] + last(inner.series))
+println(outer)
+record Node<a> { value: a; children: Array<Node<a>> }
+def sum(n: Node<Long>): Long = { mutable all = n.value
+  foreach(c in n.children) all += sum(c)
+  all }
+println(sum(Node { value = 3000000000L; children = Array#fromList([Node { value = 4L; children = Array#empty() }]) }))
