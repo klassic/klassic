@@ -201,6 +201,9 @@ More for `std.gui`:
 
 ## Speed
 
+- Some programs for x86-64 whose threads change maps or sets were up to 30 times slower
+  than others like them. A number that the threads share could lie across the border of
+  a cache line, depending on what else was in the executable.
 - `m = m.put(k, v)`, `s = s.add(x)` and `m = m.remove(k)` change the map or set in
   place when nothing else has got hold of it. Filling and counting that way takes
   a third to a fifth of the time. What a program prints stays the same.
