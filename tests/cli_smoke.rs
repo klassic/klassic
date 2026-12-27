@@ -32233,7 +32233,7 @@ fn builds_collections_known_only_at_run_time() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 6);
+    assert_eq!(checked, 7);
 }
 
 /// The programs in `tests/cross-exec/` whose meaning is easy to get wrong
