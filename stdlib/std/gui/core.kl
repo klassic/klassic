@@ -6,8 +6,8 @@
 // on the main thread, one at a time, from `run` or `step`. Using a widget of a
 // closed window is an error.
 //
-// The files core, layout, looks, windows, fields, widgets, data, moving, drawing,
-// dialogs, printing and the one for the target system, in this order, are one
+// The files core, layout, looks, windows, fields, widgets, data, rows, columns,
+// moving, drawing, dialogs, calendar, parts, printing and the one for the target system, in this order, are one
 // module. What a system has to provide is named `backend...`; everything else is
 // the same on all of them.
 
@@ -31,6 +31,7 @@ private val guiPanelKind = 10
 private val guiSplitKind = 11
 private val guiTabsKind = 12
 private val guiFlowKind = 13
+private val guiSegmentsKind = 14
 // From here on, widgets that hold no others.
 private val guiLabelKind = 20
 private val guiButtonKind = 21
@@ -63,6 +64,9 @@ private val guiTrayKind = 45
 // Which kinds a program makes at all. Where nothing makes one, the compiler
 // leaves out what only these need: ask with `guiIsTree(kind)`, and make one
 // with `guiATree()`, not with the numbers above.
+// The time pickers, each with what it does with a time that the user has written.
+private mutable guiMakesTimes = false
+private val guiTimeNotes: Array<(Int, (String) => Unit)> = Array#empty()
 private mutable guiMakesTree = false
 private def guiATree(): Int = {
   guiMakesTree = true
@@ -146,7 +150,13 @@ private def guiARadioGroup(): Int = {
   guiMakesRadioGroup = true
   guiRadioGroupKind
 }
-private def guiIsRadioGroup(kind: Int): Boolean = guiMakesRadioGroup && kind == guiRadioGroupKind
+private def guiIsRadioGroup(kind: Int): Boolean = (guiMakesRadioGroup && kind == guiRadioGroupKind) || guiIsSegments(kind)
+private mutable guiMakesSegments = false
+private def guiASegments(): Int = {
+  guiMakesSegments = true
+  guiSegmentsKind
+}
+private def guiIsSegments(kind: Int): Boolean = guiMakesSegments && kind == guiSegmentsKind
 private mutable guiMakesSwitch = false
 private def guiASwitch(): Int = {
   guiMakesSwitch = true
@@ -273,6 +283,12 @@ private mutable guiMakesChart = false
 private mutable guiMakesRich = false
 private mutable guiKeepsWindow = false
 private mutable guiMakesCombo = false
+private mutable guiMakesSide = false
+private mutable guiMakesFold = false
+private mutable guiMakesDropMenu = false
+private mutable guiMakesFooter = false
+private mutable guiMakesColumns = false
+private mutable guiMakesCalendar = false
 // Rows are in lists, tables, trees and fields with a list.
 private def guiMakesRows(): Boolean = guiMakesList || guiMakesTable || guiMakesTree || guiMakesDrop || guiMakesCombo
 
@@ -459,7 +475,7 @@ private def guiCheckKind(widget: Widget, kind: Int, name: String): Int = {
 
 // A new widget inside `parent`, which must be able to hold one.
 private def guiChild(kind: Int, parent: Widget): Int = {
-  val into = guiCheck(parent)
+  val into = guiInside(guiCheck(parent))
   val holder = guiKind(into)
   if(holder >= guiTabsKind && !guiIsFlow(holder) || (guiIsRadioGroup(holder) && !guiIsRadio(kind))) {
     __fail("gui: this widget cannot hold others")

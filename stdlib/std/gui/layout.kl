@@ -32,12 +32,12 @@ private def guiResized(id: Int): Unit = {
 
 // Whether what `id` holds is side by side, or in a grid; everything else that
 // holds widgets stacks them.
-private def guiIsRow(kind: Int): Boolean = kind == guiRowKind || guiIsToolbar(kind)
+private def guiIsRow(kind: Int): Boolean = kind == guiRowKind || guiIsToolbar(kind) || guiIsSegments(kind)
 
 private def guiGapOf(id: Int): Int = {
   val gap = guiInts[id][pGap]
   val kind = guiKind(id)
-  if(gap >= 0) gap else if(guiIsRadioGroup(kind)) 4 else if(guiIsToolbar(kind)) 4 else 8
+  if(gap >= 0) gap else if(guiIsSegments(kind)) 2 else if(guiIsRadioGroup(kind)) 4 else if(guiIsToolbar(kind)) 4 else 8
 }
 
 // The room between the edges of `id` and what it holds: at the sides, above
@@ -49,8 +49,12 @@ private def guiSides(id: Int): Int = {
   else if(kind == guiWindowKind || guiIsCard(kind)) 16
   else if(guiIsGroup(kind) || guiIsPage(kind)) 14
   else if(guiIsToolbar(kind)) 8
+  else if(guiIsSegments(kind)) 3
   else 0
 }
+
+// A bar along the bottom of a window
+private def guiIsFooter(id: Int): Boolean = guiMakesFooter && guiIsToolbar(guiKind(id)) && guiInts[id][pFlag] == 1
 
 private def guiAbove(id: Int): Int = {
   val kind = guiKind(id)
@@ -698,7 +702,7 @@ private def guiDocked(id: Int, width: Int, top: Boolean): Int = {
   while(at < kids.size()) {
     val kind = guiKind(kids[at])
     if(guiInts[kids[at]][pShown] == 1) {
-      if(top && guiIsToolbar(kind)) {
+      if(guiIsToolbar(kind) && top != guiIsFooter(kids[at])) {
         total += guiHeight(kids[at], width, false)
       } else if(!top && guiIsStatus(kind)) {
         total += guiStatusHeight
@@ -724,8 +728,13 @@ private def guiLayoutWindow(id: Int): Unit = {
       if(guiInts[kids[at]][pShown] == 1) {
         if(guiIsToolbar(kind)) {
           val tall = guiHeight(kids[at], width, false)
-          guiPlace(kids[at], 0, top, width, tall)
-          top += tall
+          if(guiIsFooter(kids[at])) {
+            bottom -= tall
+            guiPlace(kids[at], 0, bottom, width, tall)
+          } else {
+            guiPlace(kids[at], 0, top, width, tall)
+            top += tall
+          }
         } else if(guiIsStatus(kind)) {
           bottom -= guiStatusHeight
           guiPlace(kids[at], 0, bottom, width, guiStatusHeight)

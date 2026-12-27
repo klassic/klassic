@@ -1,0 +1,10 @@
+// Only choices side by side.
+import std.gui
+
+val win = window("Segments")
+val span = segments(win, ["Day", "Week"], 0, (place) => println("span #{place}"))
+show(win)
+step(false)
+choose(span, 1)
+step(false)
+println(selected(span))

@@ -1,0 +1,11 @@
+// Only a calendar.
+import std.gui
+
+val win = window("Calendar")
+val days = calendar(win, "2026-12-31", (date) => println(date))
+show(win)
+step(false)
+pressKey(days, "Right")
+pressKey(days, "Enter")
+step(false)
+println(date(days))

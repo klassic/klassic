@@ -236,153 +236,6 @@ def popup(anchor: Widget): Widget = {
   guiMake(id)
 }
 
-// ---- dates, written "2026-12-31"
-
-private def guiLeap(year: Int): Boolean = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
-
-private def guiDaysIn(year: Int, month: Int): Int = if(month == 2) (if(guiLeap(year)) 29 else 28)
-  else if(month == 4 || month == 6 || month == 9 || month == 11) 30
-  else 31
-
-// The day of the week, 0 for Sunday.
-private def guiWeekday(year: Int, month: Int, day: Int): Int = {
-  val y = if(month < 3) year - 1 else year
-  val m = if(month < 3) month + 12 else month
-  (day + (13 * (m + 1)) / 5 + y + y / 4 - y / 100 + y / 400 + 6) % 7
-}
-
-private def guiTwo(number: Int): String = if(number < 10) "0#{number}" else "#{number}"
-private def guiFour(number: Int): String = if(number < 10) "000#{number}" else if(number < 100) "00#{number}" else if(number < 1000) "0#{number}" else "#{number}"
-private def guiDate(year: Int, month: Int, day: Int): String = guiFour(year) + "-" + guiTwo(month) + "-" + guiTwo(day)
-
-// Year, month and day; or an empty array for what is no date.
-private def guiReadDate(date: String): Array<Int> = {
-  val found: Array<Int> = Array#empty()
-  if(length(date) == 10 && substring(date, 4, 5) == "-" && substring(date, 7, 8) == "-") {
-    foreach(part in [substring(date, 0, 4), substring(date, 5, 7), substring(date, 8, 10)]) {
-      if(String#isInt(part)) {
-        found.push(String#parseInt(part))
-      }
-    }
-  }
-  val good = found.size() == 3 && found[0] >= 1 && found[1] >= 1 && found[1] <= 12 && found[2] >= 1 && found[2] <= guiDaysIn(found[0], guiBetween(found[1], 1, 12))
-  if(good) found else Array#empty()
-}
-
-private def guiCheckDate(date: String): String = if(date == "" || guiReadDate(date).size() == 3) date else __fail("gui: a date is written \"2026-12-31\", not \"#{date}\"")
-
-// Today, by the clock of the system.
-private def guiToday(): Array<Int> = {
-  val now = Time#nowMillis()
-  mutable days = int((now + __zoneOffset(now)) / 86400000L)
-  mutable year = 1970
-  while(days >= (if(guiLeap(year)) 366 else 365)) {
-    days -= if(guiLeap(year)) 366 else 365
-    year += 1
-  }
-  mutable month = 1
-  while(days >= guiDaysIn(year, month)) {
-    days -= guiDaysIn(year, month)
-    month += 1
-  }
-  Array#fromList([year, month, days + 1])
-}
-
-private val guiDayWide = 36
-private val guiDayTall = 32
-
-// A month as a page of a calendar. `month` holds the year and the month shown,
-// `chosen` the date.
-private def guiDrawMonth(page: Widget, month: Array<Int>, chosen: String, over: Int): Unit = {
-  clear(page, "card")
-  val names = if(backendLanguage() == "ja") ["日", "月", "火", "水", "木", "金", "土"] else ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
-  mutable column = 0
-  foreach(name in names) {
-    drawText(page, column * guiDayWide + (guiDayWide - textWidth(name, 9)) / 2, 6, name, 9, "muted")
-    column += 1
-  }
-  val today = guiToday()
-  val first = guiWeekday(month[0], month[1], 1)
-  mutable day = 1
-  while(day <= guiDaysIn(month[0], month[1])) {
-    val at = first + day - 1
-    val x = at % 7 * guiDayWide
-    val y = (at / 7 + 1) * guiDayTall
-    val isChosen = guiDate(month[0], month[1], day) == chosen
-    val isToday = today[0] == month[0] && today[1] == month[1] && today[2] == day
-    if(isChosen) {
-      fillRoundRect(page, x + 3, y + 1, guiDayWide - 6, guiDayTall - 2, 6, "fill")
-    } else if(over == day) {
-      fillRoundRect(page, x + 3, y + 1, guiDayWide - 6, guiDayTall - 2, 6, "selection")
-    }
-    if(isToday && !isChosen) {
-      drawRoundRect(page, x + 3, y + 1, guiDayWide - 6, guiDayTall - 2, 6, 1, "accent")
-    }
-    val words = "#{day}"
-    guiDraw(page, GuiWords(double(x + (guiDayWide - textWidth(words, 10)) / 2), double(y + 7), words, 10, false, guiTone + (if(isChosen) toneOnAccent else toneText)))
-    day += 1
-  }
-}
-
-private def guiDayAt(month: Array<Int>, x: Int, y: Int): Int = {
-  val at = (y / guiDayTall - 1) * 7 + x / guiDayWide - guiWeekday(month[0], month[1], 1) + 1
-  if(y < guiDayTall || x < 0 || x >= 7 * guiDayWide || at < 1 || at > guiDaysIn(month[0], month[1])) 0 else at
-}
-
-private def guiTurnMonth(month: Array<Int>, by: Int): Unit = {
-  val at = month[0] * 12 + month[1] - 1 + by
-  if(at >= 12 && at < 120000) {
-    month[0] = at / 12
-    month[1] = at % 12 + 1
-  }
-}
-
-private def guiPickDate(id: Int): Unit = {
-  val chosen = guiTexts[id][tText]
-  val now = guiReadDate(chosen)
-  val month = if(now.size() == 3) now else guiToday()
-  val asked = popup(#Widget(id))
-  val top = row(asked)
-  val title = label(top, "").font(11, true).grow()
-  val page = canvas(asked, 7 * guiDayWide, 7 * guiDayTall)
-  val turn = (by: Int) => {
-    guiTurnMonth(month, by)
-    setText(title, guiFour(month[0]) + "-" + guiTwo(month[1]))
-    guiDrawMonth(page, month, chosen, 0)
-  }
-  flat(button(top, "", () => turn(-1)).icon("left"))
-  flat(button(top, "", () => turn(1)).icon("right"))
-  turn(0)
-  onMouse(page, (event) => {
-    if(event.action == "wheel") {
-      turn(0 - event.wheel)
-    } else {
-      val day = guiDayAt(month, event.x, event.y)
-      if(event.action == "press" && day > 0) {
-        close(asked)
-        guiTexts[id][tText] = guiDate(month[0], month[1], day)
-        backendSetText(id)
-        guiSpeak(id)
-        guiRaise(id, aEdit)
-      } else {
-        guiDrawMonth(page, month, chosen, day)
-      }
-    }
-  })
-  show(asked)
-}
-
-// A field for a date, which opens a calendar. "" is no date.
-def datePicker(parent: Widget, date: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
-  val id = guiWritten(guiButtonKind, parent, guiCheckDate(date))
-  guiInts[id][pStyle] = guiFieldStyle
-  guiInts[id][pLeastWide] = 140
-  guiTexts[id][tIcon] = "calendar"
-  guiOn(id, aMain, () => guiPickDate(id))
-  guiOn(id, aEdit, () => onChange(guiTexts[id][tText]))
-  guiMake(id)
-}
-
 // ---- times
 
 // Hours and minutes of what the user may mean by "9:30", "930" or "9"; or "".
@@ -428,6 +281,7 @@ def timePicker(parent: Widget, time: String = "", onChange: (String) => Unit = g
   }
   val field = comboBox(parent, Array#toList(times), guiCheckTime(time))
   val id = field.id
+  guiMakesTimes = true
   // Its time, which is not what is written there until that is one.
   guiTexts[id][tPath] = time
   guiInts[id][pLeastWide] = 110
@@ -439,17 +293,24 @@ def timePicker(parent: Widget, time: String = "", onChange: (String) => Unit = g
     onChange(now)
   }
   onEdit(field, (text) => if(text == "" || length(text) == 5 && guiReadTime(text) == text) note(text))
-  onFocus(field, (has) => if(!has) {
+  guiTimeNotes.push((id, note))
+  onFocus(field, guiIgnoreMark)
+  field
+}
+
+// A field that loses the keyboard shows its time in full, or the last one again
+// if something else is written there.
+private def guiSettleTime(id: Int): Unit = foreach((picker, note) in guiTimeNotes) {
+  if(picker == id) {
     val written = backendText(id)
     val now = guiReadTime(written)
     if(now != "" || written == "") {
       note(now)
     }
     if(written != guiTexts[id][tPath]) {
-      setText(field, guiTexts[id][tPath])
+      setText(#Widget(id), guiTexts[id][tPath])
     }
-  })
-  field
+  }
 }
 
 private def guiTimeOf(picker: Widget): Int = guiCheckKind(picker, guiTextFieldKind, "a time picker")
@@ -466,26 +327,7 @@ def setTime(picker: Widget, time: String): Unit = {
   setText(picker, time)
 }
 
-private def guiDateOf(picker: Widget): Int = {
-  val id = guiCheckKind(picker, guiButtonKind, "a date picker")
-  if(guiInts[id][pStyle] != guiFieldStyle) {
-    __fail("gui: this widget is not a date picker")
-  }
-  id
-}
-
-def date(picker: Widget): String = guiTexts[guiDateOf(picker)][tText]
-
-def setDate(picker: Widget, date: String): Unit = {
-  val id = guiDateOf(picker)
-  guiTexts[id][tText] = guiCheckDate(date)
-  backendSetText(id)
-  guiSpeak(id)
-}
-
 extension (this: Widget) {
-  def date(): String = date(this)
-  def setDate(date: String): Unit = setDate(this, date)
   def time(): String = time(this)
   def setTime(time: String): Unit = setTime(this, time)
 }

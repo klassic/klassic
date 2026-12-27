@@ -1,0 +1,42 @@
+// Calendars, with the keyboard and with limits.
+import std.gui
+import std.result.{attempt}
+
+val win = window("Calendar", 640, 420)
+val days = calendar(win, "2026-12-24", (date) => println("chosen #{date}"))
+val field = datePicker(win, "2026-02-28", (date) => println("field #{date}"))
+show(win)
+step(false)
+println(date(days))
+
+def press(keys: List<String>): Unit = foreach(key in keys) {
+  pressKey(days, key)
+  step(false)
+}
+press(["Right", "Enter"])
+press(["Down", "Enter"])
+press(["PageUp", "PageUp", "Enter"])
+press(["Up", "Left", "Space"])
+println(date(days))
+
+setDate(days, "2024-02-29")
+press(["PageDown", "PageUp", "Enter"])
+setDateRange(days, "2024-02-10", "2024-03-05")
+press(["PageUp", "Enter"])
+press(["PageDown", "PageDown", "Enter"])
+press(["PageUp", "Enter"])
+setDateRange(days, "")
+press(["PageUp", "PageUp", "Enter"])
+
+setDate(days, "")
+println("[#{date(days)}]")
+println(attempt(() => setDate(days, "2026-02-30")))
+println(attempt(() => setDateRange(field, "soon")))
+println(attempt(() => date(win)))
+
+// The small calendar of a date picker
+setDateRange(field, "2026-02-01", "2026-03-01")
+click(field)
+step(false)
+step(false)
+println(openWindows())

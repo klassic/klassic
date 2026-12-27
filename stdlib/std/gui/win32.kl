@@ -2,6 +2,7 @@
 // paints them, so that they look the same everywhere, light or dark, and
 // places them where the layout says.
 
+extern "kernel32.dll" def getLocaleInfo(locale: Int, what: Int, into: Long, size: Int): Int = "GetLocaleInfoW"
 extern "kernel32.dll" def getModuleHandle(name: Long): Long = "GetModuleHandleW"
 extern "kernel32.dll" def getModuleHandleByName(name: String): Long = "GetModuleHandleA"
 extern "kernel32.dll" def loadLibrary(name: String): Long = "LoadLibraryA"
@@ -67,7 +68,6 @@ extern "user32.dll" def setFocus(window: Long): Long = "SetFocus"
 extern "user32.dll" def getFocus(): Long = "GetFocus"
 extern "user32.dll" def getActiveWindow(): Long = "GetActiveWindow"
 extern "user32.dll" def setForegroundWindow(window: Long): Int = "SetForegroundWindow"
-extern "user32.dll" def getNextTabItem(window: Long, from: Long, back: Int): Long = "GetNextDlgTabItem"
 extern "user32.dll" def setCapture(window: Long): Long = "SetCapture"
 extern "user32.dll" def getCapture(): Long = "GetCapture"
 extern "user32.dll" def releaseCapture(): Int = "ReleaseCapture"
@@ -462,6 +462,17 @@ private def backendIsHeard(): Boolean = {
 }
 
 // LANG_JAPANESE
+// The first day of a week, 0 for Sunday: LOCALE_IFIRSTDAYOFWEEK begins with Monday.
+private def backendFirstDay(): Int = {
+  val before = guiStackTop
+  val digit = guiRoom(8L)
+  // LOCALE_USER_DEFAULT
+  getLocaleInfo(1024, 4108, digit, 4)
+  val day = int(__peekWord(digit) % 65536L) - 48
+  guiStackTop = before
+  if(day >= 0 && day < 7) (day + 1) % 7 else 0
+}
+
 private def backendLanguage(): String = if(int(getUserDefaultUILanguage()) % 1024 == 17) "ja" else "en"
 
 private def backendTheme(): Unit = {
@@ -1016,6 +1027,8 @@ private def guiNatural(id: Int, kind: Int): (Int, Int) = {
     val icon = guiTexts[id][tIcon] != ""
     val sides = if(numbers[pStyle] == guiFlatStyle || text == "") 16 else 28
     (sides + wide + (if(icon) 18 else 0) + (if(icon && text != "") 8 else 0), guiMost(tall + 12, 32))
+  } else if(guiIsRadio(kind) && guiIsSegments(guiKind(numbers[pParent]))) {
+    (wide + 24, guiMost(tall + 6, 26))
   } else if(guiIsCheckbox(kind) || guiIsRadio(kind)) {
     (wide + 32, guiMost(tall + 4, 24))
   } else if(guiIsSwitch(kind)) {
@@ -1061,6 +1074,7 @@ private def backendWrapped(id: Int, width: Int): Int = {
 
 // The height of a line in a list, a table or a tree.
 private val guiLineTall = 32
+private def guiLineOfList(id: Int): Int = if(guiIsSide(id)) 38 else guiLineTall
 
 private def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
   guiUseScreen(id)
@@ -1389,7 +1403,7 @@ private def guiTop(id: Int): Int = {
 // The color inside a field or a list.
 private def guiFieldColor(id: Int): Int = {
   val numbers = guiInts[id]
-  if(numbers[pEnabled] == 0) guiToneOf(toneWindow) else guiShade(numbers[pFill], guiToneOf(toneField))
+  if(guiIsSide(id) && numbers[pFill] < 0) guiBehind(id) else if(numbers[pEnabled] == 0) guiToneOf(toneWindow) else guiShade(numbers[pFill], guiToneOf(toneField))
 }
 
 // ---- painting what the system does not
@@ -1423,7 +1437,11 @@ private def guiPaintHolders(id: Int, surface: Int, dc: Long, graphics: Long, mov
         guiBoxed(graphics, x, y, right - x, bottom - y, 8, guiGround(kid), guiToneOf(toneBorder))
       } else if(guiIsToolbar(kind)) {
         guiFill(dc, x, y, right, bottom, guiGround(kid))
-        guiFill(dc, x, bottom - guiMost(guiDots(1), 1), right, bottom, guiToneOf(toneLine))
+        val line = guiMost(guiDots(1), 1)
+        val edge = if(guiIsFooter(kid)) y else bottom - line
+        guiFill(dc, x, edge, right, edge + line, guiToneOf(toneLine))
+      } else if(guiIsSegments(kind)) {
+        guiBoxed(graphics, x, y, right - x, bottom - y, 6, guiSegmentGround(kid), guiToneOf(toneBorder))
       } else if(guiIsGroup(kind)) {
         guiPaintGroup(kid, dc, graphics, x, y, right, bottom)
       } else if(numbers[pFill] >= 0 && !guiIsSplit(kind)) {
@@ -1512,10 +1530,11 @@ private def guiPaintButton(id: Int, dc: Long, graphics: Long, width: Int, height
     val gap = if(name != "" && text != "") guiDots(8) else 0
     val whole = wide + gap + (if(name != "") size else 0)
     val left = guiMost((width - whole) / 2, guiDots(4))
+    val behind = guiHasMenu(id)
     if(name != "") {
-      guiDrawIcon(graphics, name, left, (height - size) / 2, size, ink)
+      guiDrawIcon(graphics, name, if(behind) left + whole - size else left, (height - size) / 2, size, ink)
     }
-    guiWrite(dc, text, font, ink, left + whole - wide, 0, width - guiDots(4), height, guiAtLeft)
+    guiWrite(dc, text, font, ink, if(behind) left else left + whole - wide, 0, width - guiDots(4), height, guiAtLeft)
   }
   if(guiShowsFocus(id)) {
     if(style == guiPrimaryStyle || style == guiDangerStyle || own) {
@@ -1537,6 +1556,25 @@ private def guiPaintLink(id: Int, dc: Long, graphics: Long, width: Int, height: 
     val (wide, high) = guiTextSize(guiTexts[id][tText], font, 0)
     val under = (height + high) / 2 - guiDots(2)
     guiFill(dc, 0, under, guiFewest(wide, width), under + guiMost(guiDots(if(focused) 2 else 1), 1), ink)
+  }
+}
+
+private def guiSegmentGround(group: Int): Int = guiShade(guiInts[group][pFill], guiToneOf(toneControl))
+
+// One of a few choices side by side
+private def guiPaintSegment(id: Int, dc: Long, graphics: Long, width: Int, height: Int): Unit = {
+  val numbers = guiInts[id]
+  val on = numbers[pEnabled] == 1
+  val ground = guiSegmentGround(numbers[pParent])
+  val fill = if(numbers[pValue] == 1) guiToneOf(toneChosen)
+    else if(on && numbers[pDown] == 1) guiMix(guiToneOf(toneMuted), ground, 24)
+    else if(on && numbers[pHot] == 1) guiMix(guiToneOf(toneMuted), ground, 14)
+    else -1
+  guiFill(dc, 0, 0, width, height, ground)
+  guiBoxed(graphics, 0, 0, width, height, 4, fill, -1)
+  guiWrite(dc, guiTexts[id][tText], guiFontFor(id), if(on && numbers[pValue] == 1 && numbers[pColor] < 0) guiToneOf(toneLink) else guiInk(id), 0, 0, width, height, guiAtCenter)
+  if(guiShowsFocus(id)) {
+    guiRing(graphics, 0, 0, width, height, 4)
   }
 }
 
@@ -1586,9 +1624,23 @@ private def guiDrawBox(graphics: Long, x: Int, y: Int, size: Int, marked: Boolea
 }
 
 // The check box of a row
-private def guiDrawTick(graphics: Long, id: Int, row: Int, x: Int, y: Int): Unit = {
+private def guiDrawTick(graphics: Long, id: Int, row: Int, x: Int, y: Int): Unit = guiDrawMark(graphics, id, guiIsTicked(id, row), x, y)
+
+private def guiDrawMark(graphics: Long, id: Int, marked: Boolean, x: Int, y: Int): Unit = {
   val on = guiInts[id][pEnabled] == 1
-  guiDrawBox(graphics, x, y, guiDots(18), guiIsTicked(id, row), guiToneOf(if(on) toneAccent else toneFaint), guiToneOf(toneField), guiToneOf(if(on) toneEdge else toneBorder))
+  guiDrawBox(graphics, x, y, guiDots(18), marked, guiToneOf(if(on) toneAccent else toneFaint), guiToneOf(toneField), guiToneOf(if(on) toneEdge else toneBorder))
+}
+
+// A check box is in the middle of its column.
+private def guiTickLeft(x: Int, width: Int): Int = x + (width - guiDots(18)) / 2
+
+// The bar of a cell, beside which the share is written
+private def guiDrawShare(graphics: Long, id: Int, share: Int, x: Int, y: Int, width: Int): Unit = if(width > 0) {
+  val tall = guiDots(6)
+  guiBoxed(graphics, x, y, width, tall, 3, guiToneOf(toneTrack), -1)
+  if(share > 0) {
+    guiBoxed(graphics, x, y, guiMost(width * share / 100, guiFewest(tall, width)), tall, 3, guiToneOf(if(guiInts[id][pEnabled] == 1) toneAccent else toneFaint), -1)
+  }
 }
 
 // The font of a cell in a row, which can be bold.
@@ -1828,8 +1880,10 @@ private def guiPaintFrame(id: Int, kind: Int, window: Long): Unit = {
     val focused = getFocus() == window && on
     val wrong = numbers[pWrong] == 1
     guiFill(page, 0, 0, width, height, guiBehind(id))
-    guiBoxed(graphics, 0, 0, width, height, 6, guiFieldColor(id), guiToneOf(if(wrong) toneDanger else if(focused) toneAccent else if(numbers[pHot] > 0 && on && guiEdits(id)) toneEdge else toneBorder))
-    if(focused && (guiEdits(id) || guiIsNumber(kind) || guiKeysSeen)) {
+    if(!guiIsSide(id)) {
+      guiBoxed(graphics, 0, 0, width, height, 6, guiFieldColor(id), guiToneOf(if(wrong) toneDanger else if(focused) toneAccent else if(numbers[pHot] > 0 && on && guiEdits(id)) toneEdge else toneBorder))
+    }
+    if(focused && (guiEdits(id) || guiIsNumber(kind) || guiKeysSeen && !guiIsSide(id))) {
       guiInkPath(graphics, guiRound(double(guiDots(1)), double(guiDots(1)), double(width - 2 * guiDots(1)), double(height - 2 * guiDots(1)), double(guiDots(5))), double(guiDots(2)), guiToneOf(if(wrong) toneDanger else toneAccent))
     }
     if(guiIsNumber(kind)) {
@@ -2242,7 +2296,7 @@ private def guiDressTable(id: Int): Unit = {
   // A line is as tall as the pictures beside it could be: LVM_SETIMAGELIST with
   // LVSIL_SMALL
   val old = guiLongs[id][hLines]
-  guiLongs[id][hLines] = imageListCreate(1, guiDots(guiLineTall) - 1, 0, 1, 1)
+  guiLongs[id][hLines] = imageListCreate(1, guiDots(guiLineOfList(id)) - 1, 0, 1, 1)
   guiSend(view, 4099, 1L, guiLongs[id][hLines])
   if(old != 0L) {
     imageListDestroy(old)
@@ -2267,18 +2321,77 @@ private def backendColumns(id: Int): Unit = {
 // LVM_GETCOLUMNWIDTH
 private def backendColumnWidth(id: Int, column: Int): Int = guiUndots(int(sendMessage(guiHandle(id), 4125, long(column), 0L)))
 
+private def guiAskedWidth(id: Int, column: Int): Int = if(!guiIsTable(guiKind(id))) -1 else if(guiIsHidden(id, column)) 0 else guiWidths[id][column]
+
+// A column without a width is one that is not shown.
+private def backendShowColumn(id: Int, column: Int, shown: Boolean): Unit = {
+  guiCloseEditor(id, true)
+  backendColumns(id)
+}
+
+private def backendCustomColumns(id: Int, custom: Boolean): Unit = ()
+
+// LVM_SETCOLUMNORDERARRAY, LVM_GETCOLUMNORDERARRAY
+private def backendOrderColumns(id: Int, order: Array<Int>): Unit = {
+  guiCloseEditor(id, true)
+  val before = guiStackTop
+  val numbers = guiRoom(4L * long(order.size()) + 4L)
+  mutable at = 0
+  foreach(column in order) {
+    guiSetInt32(numbers + 4L * long(at), column)
+    at += 1
+  }
+  guiSend(guiHandle(id), 4154, long(order.size()), numbers)
+  guiStackTop = before
+  backendColumns(id)
+}
+
+private def backendColumnOrder(id: Int): Array<Int> = {
+  val before = guiStackTop
+  val count = guiHeads[id].size()
+  val numbers = guiRoom(4L * long(count) + 4L)
+  guiSend(guiHandle(id), 4155, long(count), numbers)
+  val order: Array<Int> = Array#empty()
+  while(order.size() < count) {
+    order.push(guiInt32(numbers + 4L * long(order.size())))
+  }
+  guiStackTop = before
+  order
+}
+
+// The title that the user drags: its table, its column, where the button went
+// down, and whether it moves
+private mutable guiTitleIn = -1
+private mutable guiTitleFrom = -1
+private mutable guiTitleX = 0
+private mutable guiTitleMoves = false
+// While the control is told to let go of a title, which sorts nothing.
+private mutable guiTitleFree = false
+// In front of which of the columns that are shown, counted from the left
+private mutable guiTitleInto = 0
+
+// Where a column begins and ends among the titles: HDM_GETITEMRECT
+private def guiTitlePlace(id: Int, column: Int): (Int, Int) = {
+  val before = guiStackTop
+  val rectangle = guiRoom(16L)
+  guiSend(guiLongs[id][hMore], 4615, long(column), rectangle)
+  val place = (guiInt32(rectangle), guiInt32(rectangle + 8L))
+  guiStackTop = before
+  place
+}
+
 // Give the columns their widths; those without one share what is left.
 private def guiStretch(id: Int): Unit = {
   val view = guiHandle(id)
   val count = guiHeads[id].size()
   val rows = guiShownRows(id)
   val inner = guiInts[id][pDotH] - guiDots(4) - (if(guiIsTable(guiKind(id))) guiDots(guiLineTall) else 0)
-  val bar = if(rows * guiDots(guiLineTall) > inner) getSystemMetrics(2) else 0
+  val bar = if(rows * guiDots(guiLineOfList(id)) > inner) getSystemMetrics(2) else 0
   mutable left = guiInts[id][pDotW] - 2 * guiDots(2) - bar
   mutable open = 0
   mutable at = 0
   while(at < count) {
-    val width = if(guiIsTable(guiKind(id))) guiWidths[id][at] else -1
+    val width = guiAskedWidth(id, at)
     if(width < 0) {
       open += 1
     } else {
@@ -2289,7 +2402,7 @@ private def guiStretch(id: Int): Unit = {
   at = 0
   guiMuted += 1
   while(at < count) {
-    val width = if(guiIsTable(guiKind(id))) guiWidths[id][at] else -1
+    val width = guiAskedWidth(id, at)
     val dots = if(width >= 0) guiDots(width) else {
       val part = guiMost(left / open, guiDots(60))
       left -= part
@@ -2423,18 +2536,24 @@ private def guiPaintLine(id: Int, line: Int, dc: Long): Unit = {
   // LVM_GETITEMSTATE with LVIS_SELECTED
   val chosen = sendMessage(view, 4140, long(line), 2L) != 0L
   val hot = guiInts[id][pHot] == line + 1 && guiInts[id][pEnabled] == 1
-  guiFill(dc, left, top, right, top + height, if(chosen) guiToneOf(toneChosen) else if(hot) guiToneOf(toneOver) else guiFieldColor(id))
+  if(guiIsSide(id)) {
+    val ground = guiFieldColor(id)
+    guiFill(dc, left, top, right, top + height, ground)
+    guiWithGraphics(dc, (graphics) => guiBoxed(graphics, left + guiDots(2), top + guiDots(1), right - left - guiDots(4), height - guiDots(3), 6, if(chosen) guiToneOf(toneChosen) else if(hot) guiMix(guiToneOf(toneMuted), ground, 10) else -1, if(chosen && guiShowsFocus(id)) guiToneOf(toneAccent) else -1))
+  } else {
+    guiFill(dc, left, top, right, top + height, if(chosen) guiToneOf(toneChosen) else if(hot) guiToneOf(toneOver) else guiFieldColor(id))
+  }
   val table = guiIsTable(guiKind(id))
   val row = guiRowAt(id, line)
   mutable x = left
-  mutable column = 0
-  while(column < guiHeads[id].size()) {
+  val seen = guiSeenColumns(id)
+  foreach(column in seen) {
     val width = int(sendMessage(view, 4125, long(column), 0L))
     val end = table && guiEnds[id][column]
     val (sign, color) = guiCellSign(id, line, column)
     val (ink, ground, bold) = guiCellLook(id, row, column, chosen)
     if(ground >= 0) {
-      guiFill(dc, x, top, if(column == guiHeads[id].size() - 1) right else x + width, top + height, if(hot) guiMix(ground, guiInk(id), 94) else ground)
+      guiFill(dc, x, top, if(column == seen[seen.size() - 1]) right else x + width, top + height, if(hot) guiMix(ground, guiInk(id), 94) else ground)
     }
     if(column == 0 && guiCheckable[id]) {
       guiWithGraphics(dc, (graphics) => guiDrawTick(graphics, id, row, x + guiDots(12), top + (height - guiDots(18)) / 2))
@@ -2442,9 +2561,17 @@ private def guiPaintLine(id: Int, line: Int, dc: Long): Unit = {
     if(sign != "") {
       guiWithGraphics(dc, (graphics) => guiDrawSign(graphics, id, sign, color, x + guiDots(12 + guiBefore(id, column) - guiSignRoom), top + (height - guiDots(guiSignSize)) / 2))
     }
-    guiWrite(dc, guiCell(id, line, column), guiCellFont(id, bold), ink, x + guiDots(12 + guiBefore(id, column)), top, x + width - guiDots(12), top + height, if(end) guiAtRight else guiAtLeft)
+    val from = x + guiDots(12 + guiBefore(id, column))
+    val kind = guiCellKind(id, column)
+    if(kind == 0) {
+      guiWrite(dc, guiCell(id, line, column), guiCellFont(id, bold), ink, from, top, x + width - guiDots(12), top + height, if(end) guiAtRight else guiAtLeft)
+    } else if(kind == guiTickCells) {
+      guiWithGraphics(dc, (graphics) => guiDrawMark(graphics, id, guiCellTicked(id, row, column), guiTickLeft(x, width), top + (height - guiDots(18)) / 2))
+    } else if(guiCell(id, line, column) != "") {
+      guiWrite(dc, guiCellWords(id, line, column), guiCellFont(id, bold), ink, from, top, x + width - guiDots(12), top + height, guiAtRight)
+      guiWithGraphics(dc, (graphics) => guiDrawShare(graphics, id, guiShareOf(guiCell(id, line, column)), from, top + (height - guiDots(6)) / 2, x + width - guiDots(12 + guiShareRoom) - from))
+    }
     x += width
-    column += 1
   }
   // Where a row would come that the user is dragging
   if(guiDropInto == id && (guiDropLine == line || (guiDropLine == line + 1 && guiDropLine == guiShownRows(id)))) {
@@ -2458,15 +2585,20 @@ private def guiPaintHead(id: Int, dc: Long, graphics: Long, width: Int, height: 
   val head = guiLongs[id][hMore]
   val line = guiMost(guiDots(1), 1)
   guiFill(dc, 0, 0, width, height, guiToneOf(toneHead))
-  val before = guiStackTop
-  val rectangle = guiRoom(16L)
-  mutable at = 0
-  while(at < guiHeads[id].size()) {
-    // HDM_GETITEMRECT
-    guiSend(head, 4615, long(at), rectangle)
-    val left = guiInt32(rectangle)
-    val right = guiInt32(rectangle + 8L)
-    if(guiInts[id][pTurned] == at + 1 && guiInts[id][pFlag] == 1) {
+  val moves = guiTitleMoves && guiTitleIn == id
+  mutable end = 0
+  mutable place = 0
+  mutable mark = -1
+  foreach(at in guiSeenColumns(id)) {
+    val (left, right) = guiTitlePlace(id, at)
+    if(moves && place == guiTitleInto) {
+      mark = left
+    }
+    end = right
+    place += 1
+    if(moves && at == guiTitleFrom) {
+      guiFill(dc, left, 0, right, height, guiToneOf(toneChosen))
+    } else if(guiInts[id][pTurned] == at + 1 && guiInts[id][pFlag] == 1) {
       guiFill(dc, left, 0, right, height, guiToneOf(toneHover))
     }
     val sorted = guiInts[id][pSortColumn] == at
@@ -2476,10 +2608,87 @@ private def guiPaintHead(id: Int, dc: Long, graphics: Long, width: Int, height: 
       guiChevron(graphics, if(guiInts[id][pSortOrder] > 0) "up" else "down", right - guiDots(16), height / 2, guiDots(8), guiToneOf(toneMuted))
     }
     guiFill(dc, right - line, guiDots(7), right, height - guiDots(7), guiToneOf(toneLine))
-    at += 1
   }
   guiFill(dc, 0, height - line, width, height, guiToneOf(toneLine))
+  if(moves) {
+    // Where the title that is dragged would come
+    val x = guiMost((if(mark >= 0) mark else end) - guiDots(1), 0)
+    guiFill(dc, x, 0, x + guiDots(2), height, guiToneOf(toneAccent))
+  }
+}
+
+// ---- titles that the user drags to other places. The control would do it with
+// a picture of its own, in colors that do not fit.
+
+// A button went down among the titles: HDHITTESTINFO for HDM_HITTEST, where
+// HHT_ONHEADER is not an edge.
+private def guiTitleDown(id: Int, window: Long, both: Long): Unit = {
+  val (column, spot) = guiTitleAt(window, both)
+  guiTitleIn = if(spot == 2 && guiHeadMenu(id) >= 0) id else -1
+  guiTitleFrom = column
+  guiTitleX = guiLow(both)
+  guiTitleMoves = false
+}
+
+private def guiTitleAt(window: Long, both: Long): (Int, Int) = {
+  val before = guiStackTop
+  val test = guiRoom(16L)
+  guiSetInt32(test, guiLow(both))
+  guiSetInt32(test + 4L, guiHigh(both))
+  guiSend(window, 4614, 0L, test)
+  val found = (guiInt32(test + 12L), guiInt32(test + 8L))
   guiStackTop = before
+  found
+}
+
+private def guiTitleOver(id: Int, window: Long, x: Int): Unit = {
+  if(!guiTitleMoves && (x - guiTitleX > guiDots(5) || guiTitleX - x > guiDots(5))) {
+    // For the control the button goes up far away. Windows takes even that for a
+    // click.
+    guiTitleFree = true
+    callWindowProc(guiLongs[id][hOldMore], window, 514, 0L, 4229495832L)
+    guiTitleFree = false
+    guiCloseEditor(id, true)
+    guiTitleMoves = true
+    setCapture(window)
+  }
+  if(guiTitleMoves) {
+    guiTitleInto = 0
+    foreach(column in guiSeenColumns(id)) {
+      val (left, right) = guiTitlePlace(id, column)
+      if((left + right) / 2 < x) {
+        guiTitleInto += 1
+      }
+    }
+    guiInvalidate(window)
+  }
+}
+
+private def guiTitleUp(id: Int, window: Long, drops: Boolean): Unit = {
+  val moves = guiTitleMoves
+  guiTitleIn = -1
+  guiTitleMoves = false
+  if(moves) {
+    releaseCapture()
+    val seen = guiSeenColumns(id)
+    val before = if(guiTitleInto < seen.size()) seen[guiTitleInto] else -1
+    if(drops && before != guiTitleFrom) {
+      val order: Array<Int> = Array#empty()
+      foreach(column in guiAllColumns(id)) {
+        if(column == before) {
+          order.push(guiTitleFrom)
+        }
+        if(column != guiTitleFrom) {
+          order.push(column)
+        }
+      }
+      if(before < 0) {
+        order.push(guiTitleFrom)
+      }
+      backendOrderColumns(id, order)
+    }
+    guiInvalidate(window)
+  }
 }
 
 // ---- rows that the user drags. The widget gets the messages of the mouse
@@ -2499,7 +2708,7 @@ private def guiRowDragged(id: Int, line: Int): Unit = if(guiDragBegins(id, line)
   guiDragWindow = createWindow(524288 + 32 + 8 + 128 + 134217728, name, 0L, -2147483648, 0, 0, 0, 0, guiHandle(guiOwner(id)), 0L, guiProgram, 0L)
   guiFree(name)
   val tree = guiIsTree(guiKind(id))
-  val words = if(tree) guiTitles[id][line] else guiCell(id, line, 0)
+  val words = if(tree) guiTitles[id][line] else guiCellWords(id, line, 0)
   val (sign, color) = if(tree) guiSignOf(id, line, 0) else guiCellSign(id, line, 0)
   val room = if(sign == "") 0 else guiDots(guiSignRoom)
   val (wide, _) = guiTextSize(words, guiFontFor(id), 0)
@@ -2621,7 +2830,7 @@ private def guiLineAt(id: Int, x: Int, y: Int): (Int, Int) = {
 }
 
 // The row whose check box is at (x, y), or -1.
-private def guiBoxAt(id: Int, x: Int, y: Int): Int = if(!guiCheckable[id]) -1 else {
+private def guiBoxAt(id: Int, x: Int, y: Int): Int = if(!guiCheckable[id] || guiIsHidden(id, 0)) -1 else {
   val before = guiStackTop
   val rectangle = guiRoom(16L)
   val tree = guiIsTree(guiKind(id))
@@ -2636,9 +2845,26 @@ private def guiBoxAt(id: Int, x: Int, y: Int): Int = if(!guiCheckable[id]) -1 el
       guiSend(guiHandle(id), 4110, long(line), rectangle)
     }
   }
-  val left = guiInt32(rectangle) + guiDots(if(tree) 4 else 12)
+  val first = if(guiMakesColumns && guiIsTable(guiKind(id))) guiTitlePlace(id, 0)._1 else 0
+  val left = guiInt32(rectangle) + first + guiDots(if(tree) 4 else 12)
   guiStackTop = before
   if(line >= 0 && x >= left - guiDots(3) && x < left + guiDots(guiTickRoom - 4)) guiRowAt(id, line) else -1
+}
+
+private def backendCellKind(id: Int, column: Int): Unit = guiInvalidate(guiHandle(id))
+
+// The check box of a cell at (x, y): its row and its column, or -1.
+private def guiMarkAt(id: Int, x: Int, y: Int): (Int, Int) = if(!guiMakesKinds || !guiIsTable(guiKind(id))) (-1, -1) else {
+  val (line, column) = guiLineAt(id, x, y)
+  if(line < 0 || guiCellKind(id, column) != guiTickCells) (-1, -1) else {
+    val (left, right) = guiTitlePlace(id, column)
+    val before = guiStackTop
+    val rectangle = guiRoom(16L)
+    guiSend(guiHandle(id), 4110, long(line), rectangle)
+    val from = guiTickLeft(guiInt32(rectangle) + left, right - left)
+    guiStackTop = before
+    if(x >= from - guiDots(4) && x < from + guiDots(22)) (guiRowAt(id, line), column) else (-1, -1)
+  }
 }
 
 private def backendCheckable(id: Int): Unit = {
@@ -2669,19 +2895,31 @@ private def guiCellFrame(id: Int, line: Int, column: Int): (Int, Int, Int, Int) 
   val view = guiHandle(id)
   guiSend(view, 4115, long(line), 0L)
   val before = guiStackTop
-  // LVM_GETSUBITEMRECT, whose rectangle says which column at first; that of
-  // column 0 is the whole line
+  // LVM_GETITEMRECT with LVIR_BOUNDS
   val rectangle = guiRoom(16L)
-  guiSetInt32(rectangle + 4L, column)
-  guiSend(view, 4152, long(line), rectangle)
+  guiSend(view, 4110, long(line), rectangle)
   // Beside the check box
   val room = if(column == 0 && guiCheckable[id]) guiDots(guiTickRoom + 6) else 0
-  val left = guiInt32(rectangle) + room
+  val left = guiInt32(rectangle) + guiTitlePlace(id, column)._1 + room
   val top = guiInt32(rectangle + 4L)
   val height = guiInt32(rectangle + 12L) - top
   val width = int(sendMessage(view, 4125, long(column), 0L)) - room
   guiStackTop = before
   (left, top, width, height)
+}
+
+// Open the menu of button `id` below it.
+private def backendDropMenu(menu: Int, id: Int): Unit = {
+  val before = guiStackTop
+  val point = guiRoom(8L)
+  guiSetInt32(point + 4L, guiInts[id][pDotH])
+  mapWindowPoints(guiHandle(id), 0L, point, 1)
+  // TPM_RETURNCMD | TPM_NONOTIFY
+  val command = trackPopupMenu(guiHandle(menu), 256 + 128, guiInt32(point), guiInt32(point + 4L), 0, guiHandle(guiOwner(id)), 0L)
+  guiStackTop = before
+  if(command > 0) {
+    guiCommanded(command)
+  }
 }
 
 // Open a menu below a cell.
@@ -3226,16 +3464,22 @@ private def backendSetValue(id: Int): Unit = {
 
 private def backendFocus(id: Int): Unit = {
   val owner = guiOwner(id)
+  val last = guiWidgetOf(guiLongs[owner][hLast])
   if(id != owner) {
     guiLongs[owner][hLast] = guiHandle(id)
   }
   if(getActiveWindow() == guiHandle(owner)) {
     setFocus(guiHandle(id))
     ()
+  } else if(last >= 0 && last != id) {
+    // Behind another window nothing gets the keyboard, but this one had it and
+    // still has to read what was written in it.
+    guiRaise(last, aFocus)
   }
 }
 
 private def backendFocused(id: Int): Boolean = getFocus() == guiHandle(id)
+private def backendKeeps(id: Int): Boolean = if(getActiveWindow() == guiHandle(guiOwner(id))) backendFocused(id) else guiLongs[guiOwner(id)][hLast] == guiHandle(id)
 
 // EM_SETSEL, EM_SETREADONLY
 private def backendSelectAll(id: Int): Unit = guiSend(guiHandle(id), 177, 0L, -1L)
@@ -4401,7 +4645,8 @@ private def backendShow(id: Int): Unit = {
       guiShowOver(id, guiHandle(numbers[pValue]))
     }
     if(numbers[pStyle] != 1 && guiLongs[id][hLast] == 0L) {
-      guiLongs[id][hLast] = getNextTabItem(window, 0L, 0)
+      val stops = guiStopsOf(id)
+      guiLongs[id][hLast] = if(stops.size() == 0) 0L else guiHandle(stops[0])
     }
     // SW_SHOW
     showWindow(window, 5)
@@ -4678,14 +4923,7 @@ private def guiKeyDown(window: Long, code: Int, message: Long): Boolean = {
         guiCanvasKey(id, window, key, mods, message)
         true
       } else if(key == "Tab" && mods < guiControlKey && (!guiIsTextArea(kind) || guiInts[id][pMany] == 1)) {
-        guiKeysSeen = true
-        val next = getNextTabItem(guiHandle(owner), if(window == guiHandle(owner)) 0L else window, mods)
-        if(next != 0L) {
-          setFocus(next)
-          if(guiKind(guiWidgetOf(next)) == guiTextFieldKind || guiIsNumber(guiKind(guiWidgetOf(next)))) {
-            guiSend(next, 177, 0L, -1L)
-          }
-        }
+        guiTabFrom(owner, window, mods)
         true
       } else if(guiIsTabs(kind) && mods == 0 && (key == "Left" || key == "Right")) {
         guiKeysSeen = true
@@ -4752,6 +4990,29 @@ private def guiHoldsLines(kind: Int): Boolean = guiIsTextArea(kind) || guiIsList
 // LVM_GETNEXTITEM with LVNI_FOCUSED
 private def guiFocusedLine(id: Int): Int = int(sendMessage(guiHandle(id), 4108, -1L, 1L))
 
+private def guiTabFrom(owner: Int, window: Long, back: Int): Unit = {
+  guiKeysSeen = true
+  val stops = guiStopsOf(owner)
+  if(stops.size() > 0) {
+    val here = guiWidgetOf(window)
+    mutable at = if(back % 2 == 0) stops.size() - 1 else 0
+    mutable tried = 0
+    while(tried < stops.size()) {
+      if(stops[tried] == here) {
+        at = tried
+      }
+      tried += 1
+    }
+    val next = stops[(at + (if(back % 2 == 0) 1 else stops.size() - 1)) % stops.size()]
+    setFocus(guiHandle(next))
+    if(guiKind(next) == guiTextFieldKind || guiIsNumber(guiKind(next))) {
+      guiSend(guiHandle(next), 177, 0L, -1L)
+    }
+  }
+}
+
+private def backendTab(id: Int, by: Int): Unit = guiTabFrom(id, getFocus(), if(by > 0) 0 else 1)
+
 private def guiSliderKey(id: Int, key: String): Boolean = {
   val range = guiInts[id][pHigh] - guiInts[id][pLow]
   val large = guiMost(range / 10, 1)
@@ -4775,9 +5036,9 @@ private def guiEditorKey(id: Int, field: Long, key: String, mods: Int): Boolean 
   } else if(key == "Tab") {
     // The new text may have sent the row to another place.
     val row = guiOrder[id][guiInts[id][pCellLine]]
-    val column = guiInts[id][pCellColumn] + (if(mods % 2 == 1) -1 else 1)
+    val column = guiColumnBeside(id, guiInts[id][pCellColumn], if(mods % 2 == 1) -1 else 1)
     guiCloseEditor(id, true)
-    if(column >= 0 && column < guiHeads[id].size()) {
+    if(column >= 0) {
       guiOpenEditor(id, guiLineOf(id, row), column)
     }
     true
@@ -4990,7 +5251,7 @@ private def guiPaintBelow(id: Int, dc: Long): Unit = {
   // LVM_GETTOPINDEX
   val shown = guiShownRows(id) - int(sendMessage(window, 4135, 0L, 0L))
   val head = if(guiIsTable(guiKind(id))) guiDots(guiLineTall) else 0
-  val end = head + shown * guiDots(guiLineTall)
+  val end = head + shown * guiDots(guiLineOfList(id))
   if(shown >= 0 && end < guiInt32(inner + 12L)) {
     guiFill(dc, 0, end, guiInt32(inner + 8L), guiInt32(inner + 12L), guiFieldColor(id))
   }
@@ -5049,7 +5310,9 @@ private def guiNotified(id: Int, code: Int, at: Long): Long = if(guiIsRich(id)) 
       0L
     } else if(code == -108) {
       // LVN_COLUMNCLICK
-      guiSorted(id, guiInt32(at + 28L))
+      if(!guiTitleFree) {
+        guiSorted(id, guiInt32(at + 28L))
+      }
       0L
     } else if(code == -3) {
       // NM_DBLCLK
@@ -5421,6 +5684,7 @@ private def guiCanvasSays(id: Int, kind: Int, window: Long, message: Int, first:
 private def guiPaintAll(id: Int, kind: Int, dc: Long, graphics: Long, width: Int, height: Int): Unit = {
   if(kind == guiButtonKind) guiPaintButton(id, dc, graphics, width, height)
   else if(guiIsLink(kind)) guiPaintLink(id, dc, graphics, width, height)
+  else if(guiIsRadio(kind) && guiIsSegments(guiKind(guiInts[id][pParent]))) guiPaintSegment(id, dc, graphics, width, height)
   else if(guiIsCheckbox(kind) || guiIsSwitch(kind) || guiIsRadio(kind)) guiPaintMark(id, dc, graphics, width, height)
   else if(guiIsSlider(kind)) guiPaintSlider(id, dc, graphics, width, height)
   else if(guiIsProgress(kind)) guiPaintProgress(id, dc, graphics, width, height)
@@ -5798,7 +6062,14 @@ private def guiLinesSay(id: Int, kind: Int, window: Long, message: Int, first: L
     setFocus(window)
     guiToggled(id, guiBoxAt(id, guiLow(second), guiHigh(second)))
     0L
-  } else if((message == 256 || message == 258) && first == 32L && guiCheckable[id]) {
+  } else if(guiMakesKinds && (message == 513 || message == 515) && guiMarkAt(id, guiLow(second), guiHigh(second))._1 >= 0) {
+    val (row, column) = guiMarkAt(id, guiLow(second), guiHigh(second))
+    guiKeysSeen = false
+    guiCloseEditor(id, true)
+    setFocus(window)
+    guiFlip(id, row, column)
+    0L
+  } else if((message == 256 || message == 258) && first == 32L && guiTicksByKey(id)) {
     // The space bar; without this the control would look for a line with it.
     if(message == 256) {
       guiKeysSeen = true
@@ -5824,8 +6095,10 @@ private def guiLinesSay(id: Int, kind: Int, window: Long, message: Int, first: L
   } else if(message == 522 && (getWindowLong(window, -16) & 2097152L) == 0L) {
     sendMessage(getParent(window), message, first, second)
   } else if(message == 78) {
-    // From the titles: HDN_ENDTRACKW, with HDITEMW and the new width in it
-    val answer = guiPass(id, window, message, first, second)
+    // From the titles: HDN_ENDTRACKW, with HDITEMW and the new width in it. After
+    // HDN_BEGINTRACKW, 1 forbids it: a hidden column stays closed.
+    val stays = guiMakesColumns && guiIsTable(kind) && guiInt32(second + 16L) == -326 && guiIsHidden(id, guiInt32(second + 24L))
+    val answer = if(stays) 1L else guiPass(id, window, message, first, second)
     if(guiIsTable(kind) && guiInt32(second + 16L) == -327) {
       val item = __peekWord(second + 32L)
       guiWidths[id][guiInt32(second + 24L)] = guiUndots(guiInt32(item + 4L))
@@ -5833,7 +6106,7 @@ private def guiLinesSay(id: Int, kind: Int, window: Long, message: Int, first: L
       guiInvalidate(window)
     }
     // HDN_DIVIDERDBLCLICKW: Windows would measure texts that it does not have.
-    if(guiIsTable(kind) && guiInt32(second + 16L) == -325) {
+    if(guiIsTable(kind) && guiInt32(second + 16L) == -325 && !guiIsHidden(id, guiInt32(second + 24L))) {
       val column = guiInt32(second + 24L)
       guiWidths[id][column] = guiFittingWidth(id, column)
       guiStretch(id)
@@ -5883,15 +6156,21 @@ private def guiHeadSays(id: Int, window: Long, message: Int, first: Long, second
     guiSetInt32(room + 4L, guiInt32(room + 4L) + tall - guiInt32(place + 28L))
     guiSetInt32(place + 28L, tall)
     answer
+  } else if(guiMakesColumns && guiTitleIn == id && message == 512 && first % 2L == 1L) {
+    guiTitleOver(id, window, guiLow(second))
+    if(guiTitleMoves) 0L else callWindowProc(old, window, message, first, second)
+  } else if(guiMakesColumns && guiTitleIn == id && guiTitleMoves && (message == 514 || message == 533)) {
+    guiTitleUp(id, window, message == 514)
+    0L
+  } else if(guiMakesColumns && message == 123 && guiHeadMenu(id) >= 0 && second != -1L) {
+    // TPM_RETURNCMD | TPM_NONOTIFY
+    val command = trackPopupMenu(guiHandle(guiHeadMenu(id)), 256 + 128, guiLow(second), guiHigh(second), 0, guiHandle(guiOwner(id)), 0L)
+    if(command > 0) {
+      guiCommanded(command)
+    }
+    0L
   } else if(message == 512) {
-    val before = guiStackTop
-    // HDHITTESTINFO for HDM_HITTEST
-    val test = guiRoom(16L)
-    guiSetInt32(test, guiLow(second))
-    guiSetInt32(test + 4L, guiHigh(second))
-    guiSend(window, 4614, 0L, test)
-    val column = guiInt32(test + 12L) + 1
-    guiStackTop = before
+    val column = guiTitleAt(window, second)._1 + 1
     if(guiInts[id][pTurned] == 0) {
       guiWatchLeave(window, false)
     }
@@ -5905,6 +6184,9 @@ private def guiHeadSays(id: Int, window: Long, message: Int, first: Long, second
     guiInvalidate(window)
     callWindowProc(old, window, message, first, second)
   } else {
+    if(guiMakesColumns && message == 513) {
+      guiTitleDown(id, window, second)
+    }
     val answer = callWindowProc(old, window, message, first, second)
     if(message == 513 || message == 514) {
       guiInvalidate(window)

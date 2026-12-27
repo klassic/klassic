@@ -1,0 +1,11 @@
+// Only a part that opens and closes.
+import std.gui
+
+val win = window("Expander")
+val more = expander(win, "More", onToggle = (open) => println("open #{open}"))
+label(more, "inside")
+show(win)
+step(false)
+click(more)
+step(false)
+println(isChecked(more))

@@ -1,0 +1,185 @@
+// ---- parts put together from others
+
+private def guiCanTurn(id: Int): Boolean = guiMakesSide && guiKind(id) == guiRowKind && guiInts[id][pStyle] == guiSideStyle
+// The list of titles beside such pages, and one of the pages
+private def guiIsSide(id: Int): Boolean = guiMakesSide && guiIsList(guiKind(id)) && guiInts[id][pStyle] == guiSideStyle
+private def guiIsSidePage(id: Int): Boolean = guiMakesSide && guiKind(id) == guiColumnKind && guiInts[id][pStyle] == guiSideStyle
+
+// Pages of which one is seen at a time, chosen by their titles in a list at the
+// side: for the main parts of a program. Make the pages with `page` and give them
+// icons with `setIcon`. `onSelect` gets the place of the page the user turns to;
+// `selected` and `select` work as on `tabs`.
+def navigation(parent: Widget, onSelect: (Int) => Unit = guiIgnore, width: Int = 190): Widget = {
+  guiMakesSide = true
+  val id = guiChild(guiRowKind, parent)
+  guiInts[id][pStyle] = guiSideStyle
+  guiInts[id][pGap] = 16
+  guiInts[id][pGrow] = 1
+  guiMake(id)
+  val lines = guiAdd(guiAList(), id)
+  guiDataRoom(lines)
+  guiHeads[lines].push("")
+  guiInts[lines][pValue] = -1
+  guiInts[lines][pStyle] = guiSideStyle
+  guiInts[lines][pWide] = guiLength(width)
+  guiOn(lines, aMain, () => onSelect(guiInts[lines][pValue]))
+  guiMake(lines)
+  val pages = guiAdd(guiColumnKind, id)
+  guiInts[pages][pGrow] = 1
+  guiMake(pages)
+  guiInts[id][pLow] = lines
+  guiInts[id][pHigh] = pages
+  #Widget(id)
+}
+
+private def guiSidePage(id: Int, title: String): Widget = {
+  val lines = guiInts[id][pLow]
+  val place = guiRows[lines].size()
+  val made = guiAdd(guiColumnKind, guiInts[id][pHigh])
+  guiInts[made][pStyle] = guiSideStyle
+  guiInts[made][pGrow] = 1
+  guiInts[made][pShown] = guiOne(place == 0)
+  guiTexts[made][tText] = title
+  guiRows[lines].push(Array#new(1, title))
+  if(place == 0) {
+    guiMarks[lines].push(0)
+    guiInts[lines][pValue] = 0
+  }
+  guiRowsChanged(lines)
+  guiMake(made)
+}
+
+// The line of a page in the list.
+private def guiPlaceOfPage(id: Int): Int = {
+  val pages = guiKids[guiInts[id][pParent]]
+  mutable at = 0
+  while(pages[at] != id) {
+    at += 1
+  }
+  at
+}
+
+private def guiLinesOfPage(id: Int): Int = guiInts[guiInts[guiInts[id][pParent]][pParent]][pLow]
+
+// Show the page that is chosen in the list `lines`. One always is.
+private def guiTurnSide(lines: Int): Unit = {
+  val pages = guiKids[guiInts[guiInts[lines][pParent]][pHigh]]
+  mutable at = 0
+  while(at < pages.size()) {
+    val shown = guiOne(at == guiInts[lines][pValue])
+    if(guiInts[pages[at]][pShown] != shown) {
+      guiInts[pages[at]][pShown] = shown
+      guiRefresh(pages[at])
+      guiStain(pages[at])
+    }
+    at += 1
+  }
+}
+
+private def guiNamePage(id: Int, title: String): Unit = {
+  val lines = guiLinesOfPage(id)
+  guiRows[lines][guiPlaceOfPage(id)][0] = title
+  guiRowsChanged(lines)
+}
+
+private def guiForgetPage(id: Int): Unit = {
+  val lines = guiLinesOfPage(id)
+  val place = guiPlaceOfPage(id)
+  val chosen = guiInts[lines][pValue]
+  removeRow(#Widget(lines), place)
+  guiForget(id)
+  val left = guiRows[lines].size()
+  if(left > 0) {
+    guiTake(lines, guiFewest(if(chosen > place) chosen - 1 else chosen, left - 1))
+  }
+}
+
+// ---- what opens and closes
+
+private def guiIsFold(id: Int): Boolean = guiMakesFold && guiKind(id) == guiColumnKind && guiInts[id][pStyle] == guiFoldStyle
+
+// A title with a column below it that the user opens and closes, as for settings
+// that are seldom needed. `isChecked` says whether it is open, `setChecked` opens
+// and closes it, and `onToggle` gets true when the user has opened it.
+def expander(parent: Widget, title: String, open: Boolean = false, onToggle: (Boolean) => Unit = guiIgnoreMark): Widget = {
+  guiMakesFold = true
+  val id = guiChild(guiColumnKind, parent)
+  guiInts[id][pStyle] = guiFoldStyle
+  guiInts[id][pValue] = guiOne(open)
+  guiInts[id][pGap] = 6
+  guiTexts[id][tText] = title
+  guiOn(id, aMain, () => onToggle(guiInts[id][pValue] == 1))
+  guiMake(id)
+  val head = guiAdd(guiButtonKind, id)
+  guiInts[head][pStyle] = guiFlatStyle
+  guiInts[head][pAlign] = guiStartAlign
+  guiInts[head][pBold] = 1
+  guiTexts[head][tText] = title
+  guiOn(head, aMain, () => {
+    guiFold(id, guiInts[id][pValue] == 0)
+    guiRaise(id, aMain)
+  })
+  guiMake(head)
+  val body = guiAdd(guiColumnKind, id)
+  guiInts[body][pPadding] = 8
+  guiInts[body][pShown] = guiOne(open)
+  guiMake(body)
+  guiInts[id][pLow] = body
+  guiInts[id][pHigh] = head
+  guiFold(id, open)
+  #Widget(id)
+}
+
+private def guiFold(id: Int, open: Boolean): Unit = {
+  val body = guiInts[id][pLow]
+  val head = guiInts[id][pHigh]
+  guiInts[id][pValue] = guiOne(open)
+  guiInts[body][pShown] = guiOne(open)
+  guiTexts[head][tIcon] = if(open) "down" else "right"
+  val state = if(backendLanguage() == "ja") (if(open) "、展開" else "、折りたたみ") else if(open) ", expanded" else ", collapsed"
+  guiTexts[head][tSpoken] = guiTexts[id][tText] + state
+  guiRestyle(head)
+  guiSpeak(head)
+  guiRefresh(body)
+  guiStain(id)
+}
+
+// Which of its parts the user works with: the list of a navigation, the title of an
+// expander, the days of a calendar.
+private def guiPart(id: Int): Int = if(guiCanTurn(id)) guiInts[id][pLow] else if(guiIsFold(id)) guiInts[id][pHigh]
+else if(guiMakesCalendar && guiCalendarAt(id) >= 0) guiCalendars[guiCalendarAt(id)].page.id
+else id
+
+// Where the widgets go that the program puts into widget `id`.
+private def guiInside(id: Int): Int = if(guiIsFold(id)) guiInts[id][pLow]
+  else if(guiCanTurn(id)) __fail("gui: this widget holds pages, see `page`")
+  else id
+
+// ---- a menu at a button
+
+private def guiHasMenu(id: Int): Boolean = guiMakesDropMenu && guiKind(id) == guiButtonKind && guiInts[id][pFlag] == 1
+
+// A button that opens a menu. Fill it as any other: `menuItem(button, "Print")`.
+def menuButton(parent: Widget, text: String): Widget = {
+  guiMakesDropMenu = true
+  val id = guiWritten(guiButtonKind, parent, text)
+  if(guiIsToolbar(guiKind(guiInts[id][pParent]))) {
+    guiInts[id][pStyle] = guiFlatStyle
+  }
+  guiInts[id][pFlag] = 1
+  guiTexts[id][tIcon] = "down"
+  guiMake(id)
+  val menu = guiAdd(guiAMenu(), id)
+  // Neither in the bar of the window nor for the right button
+  guiInts[menu][pFlag] = 2
+  backendMenu(menu)
+  guiInts[id][pLow] = menu
+  guiOn(id, aMain, () => backendDropMenu(menu, id))
+  #Widget(id)
+}
+
+// The menu of a widget that is one or has one.
+private def guiMenuIn(widget: Widget): Widget = {
+  val id = guiCheck(widget)
+  if(guiHasMenu(id)) #Widget(guiInts[id][pLow]) else widget
+}

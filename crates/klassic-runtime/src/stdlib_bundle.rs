@@ -77,12 +77,15 @@ macro_rules! gui_source {
             include_str!("../../../stdlib/std/gui/widgets.kl"),
             include_str!("../../../stdlib/std/gui/data.kl"),
             include_str!("../../../stdlib/std/gui/rows.kl"),
+            include_str!("../../../stdlib/std/gui/columns.kl"),
             include_str!("../../../stdlib/std/gui/moving.kl"),
             include_str!("../../../stdlib/std/gui/drawing.kl"),
             include_str!("../../../stdlib/std/gui/charts.kl"),
             include_str!("../../../stdlib/std/gui/dialogs.kl"),
+            include_str!("../../../stdlib/std/gui/calendar.kl"),
             include_str!("../../../stdlib/std/gui/colors.kl"),
             include_str!("../../../stdlib/std/gui/tray.kl"),
+            include_str!("../../../stdlib/std/gui/parts.kl"),
             include_str!("../../../stdlib/std/gui/printing.kl"),
             include_str!(concat!("../../../stdlib/std/gui/", $backend))
         )

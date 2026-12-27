@@ -95,8 +95,23 @@ private def guiTickByUser(id: Int, row: Int, checked: Boolean): Unit = if(guiMak
   guiRaise(id, aCheck)
 }
 
-// The space bar: all chosen rows become what the first of them was not.
-private def guiToggleChosen(id: Int): Unit = if(guiIsTree(guiKind(id))) {
+// Whether the space bar checks something here.
+private def guiTicksByKey(id: Int): Boolean = guiCheckable[id] || guiMakesKinds && guiInts[id][pStyle] == 1 && guiFirstTicks(id) >= 0
+
+// The space bar: all chosen rows become what the first of them was not. Without
+// check boxes for the rows it is about the first column that has some.
+private def guiToggleChosen(id: Int): Unit = if(!guiCheckable[id]) {
+  val column = guiFirstTicks(id)
+  val rows = guiChosenPlaces(id, false)
+  if(column >= 0 && rows.size() > 0) {
+    val checked = !guiCellTicked(id, rows[0], column)
+    foreach(row in rows) {
+      if(guiCellTicked(id, row, column) != checked) {
+        guiFlip(id, row, column)
+      }
+    }
+  }
+} else if(guiIsTree(guiKind(id))) {
   if(guiInts[id][pValue] >= 0) {
     guiToggled(id, guiInts[id][pValue])
   }

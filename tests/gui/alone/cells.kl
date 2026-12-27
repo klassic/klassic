@@ -1,0 +1,13 @@
+// Only a table with check boxes and bars in its columns.
+import std.gui
+
+val win = window("Cells", 400, 200)
+val list = table(win, ["A", "B"])
+setRows(list, [["true", "30"], ["", "60"]])
+setColumnChecks(list, 0)
+setColumnBars(list, 1)
+setEditable(list, (row, column, text) => println("#{row} #{column} #{text}"))
+show(win)
+step(false)
+toggleCell(list, 1, 0)
+step(false)

@@ -82,9 +82,12 @@ measured in pixels.
 | `card(parent)` | from top to bottom on a surface of its own |
 | `group(parent, title)` | from top to bottom in a frame with a title |
 | `tabs(parent, onSelect)`, `page(tabs, title)` | on pages, one of which is seen |
+| `navigation(parent, onSelect, width)`, `page(navigation, title)` | on pages as well, with their titles in a list at the side: for the main parts of a program |
+| `expander(parent, title, open, onToggle)` | below a title that opens and closes them |
 | `splitPane(parent, share, stacked)` | two parts with a divider that the user moves; `share` is the percentage of the first |
 | `scrollPane(parent)` | in a part that scrolls |
-| `toolbar(window)`, `statusBar(window, text)` | along the top and the bottom of the window |
+| `toolbar(window)`, `footer(window)` | along the top and the bottom of the window |
+| `statusBar(window, text)` | none: it is a line of text along the bottom |
 | `panel(parent, height)` | where `place(widget, x, y, width, height)` puts them |
 
 | Method | Means |
@@ -100,6 +103,18 @@ trees grow without being told. A window cannot be made smaller than its widgets
 need. Lengths are in units of which a screen of normal density has 96 to the
 inch; they grow with the density of the screen.
 
+The main parts of a program lie well on the pages of a `navigation`, each with an
+icon:
+
+```klassic,norun
+val parts = navigation(win)
+val home = page(parts, "Home").icon("home")
+val settings = page(parts, "Settings").icon("settings")
+heading(home, "Welcome")
+val rare = expander(settings, "Advanced")
+checkbox(rare, "Keep a log")
+```
+
 ## Widgets
 
 | Function | Makes |
@@ -108,6 +123,7 @@ inch; they grow with the density of the screen.
 | `heading(parent, text)` | a title |
 | `paragraph(parent, text)` | text that is broken into lines |
 | `button(parent, text, onClick)` | a button |
+| `menuButton(parent, text)` | a button that opens a menu, filled with `menuItem(button, text, onClick)` |
 | `link(parent, text, onClick)` | text to press |
 | `textField(parent, text, onChange)` | a line to type in |
 | `passwordField(parent, text, onChange)` | the same, showing dots |
@@ -117,6 +133,7 @@ inch; they grow with the density of the screen.
 | `checkbox(parent, text, checked, onToggle)` | a mark |
 | `toggle(parent, text, on, onToggle)` | a switch |
 | `radioGroup(parent, items, chosen, onSelect)` | choices of which one is taken |
+| `segments(parent, items, chosen, onSelect)` | the same side by side in one frame, for a few short ones |
 | `dropDown(parent, items, onSelect)` | one line to choose, shown closed |
 | `comboBox(parent, items, text, onChange)` | a line to type in, with a list of answers to take |
 | `listBox(parent, items, onSelect)` | lines to choose from |
@@ -125,6 +142,7 @@ inch; they grow with the density of the screen.
 | `slider(parent, low, high, value, onChange)` | a whole number on a line |
 | `numberBox(parent, low, high, value, onChange)` | a whole number to type or step |
 | `datePicker(parent, date, onChange)` | a day, written `"2026-12-31"`, with a calendar |
+| `calendar(parent, date, onChange)` | a month whose days can be chosen, for a calendar that is always seen |
 | `timePicker(parent, time, onChange, minutes)` | a time, written `"09:30"`, with a list of times that many minutes apart |
 | `colorPicker(parent, color, onChange)` | a color, written `"#2563EB"`, with a panel to pick another |
 | `progressBar(parent, value)` | how far something is, 0 to 100 |
@@ -139,11 +157,12 @@ Reading and changing them:
 | --- | --- |
 | `text`, `setText` | whatever has a text; `setTitle` for a window |
 | `value`, `setValue` | sliders, number boxes, progress bars |
-| `isChecked`, `setChecked` | check boxes, switches, menu items with a mark, buttons that stay pressed |
-| `selected`, `select`, `setItems` | lists, drop-downs, radio groups, tabs, tables, trees: a place counted from 0, or -1 |
-| `date`, `setDate`, `time`, `setTime` | date pickers and time pickers |
+| `isChecked`, `setChecked` | check boxes, switches, menu items with a mark, buttons that stay pressed, expanders that are open |
+| `selected`, `select`, `setItems` | lists, drop-downs, radio groups, segments, tabs, navigations, tables, trees: a place counted from 0, or -1 |
+| `date`, `setDate`, `time`, `setTime` | calendars, date pickers and time pickers |
+| `setDateRange(picker, first, last)` | the dates that a calendar or a date picker lets the user choose |
 | `pickedColor`, `setPickedColor` | color pickers; `""` is no color |
-| `setEnabled`, `setVisible`, `focus`, `remove` | every widget |
+| `setEnabled`, `setVisible`, `focus`, `hasFocus`, `remove` | every widget |
 | `setPlaceholder` | fields, tables and lists that are empty |
 | `setReadOnly`, `setLimit`, `setAllowed`, `onEnter` | fields |
 | `selection`, `setSelection`, `selectAll`, `insertText`, `undo`, `redo` | fields: what is marked, and changes |
@@ -272,7 +291,16 @@ onActivate(people, (row) => println("open #{row}"))
 - `setEditable(table, (row, column, text) => ...)` lets the user change cells,
   after a double click or F2. `setColumnChoices(table, column, ["open", "done"])`
   offers a menu of texts for the cells of one column instead of a field.
-- `setMultiSelect` allows several rows, which `selectedRows` lists.
+- `setColumnChecks(table, column)` shows a column as check boxes, for cells that are
+  `"true"` or not: a press or the space bar changes one if the table is editable.
+  `setColumnBars(table, column)` shows numbers from 0 to 100 as bars.
+- `setMultiSelect` allows several rows, which `selectedRows` lists and
+  `selectRows(table, [0, 2])` chooses; in a list box as well.
+- `setCustomizable(table)` lets the user drag columns to other places by their
+  titles, and choose which are shown from a menu that the right button opens on a
+  title. `setColumnOrder(table, [2, 0])` and `setColumnVisible(table, 1, false)` do
+  so from the program; `columnOrder` and `columnVisible` tell how things are, to
+  be kept for the next time. The numbers of the columns stay as they are.
 - `fitColumns` makes the columns as wide as what is in them, as a double click on
   the edge of a title does for one. `columnWidths` tells how wide they are, for
   `setColumnWidths` when the program runs again. A cell whose text does not fit
@@ -549,7 +577,7 @@ in [`klassic.toml`](../getting-started/projects.md) say the same. See
 ## Testing
 
 A program can do what its user would: `click(widget)`, `choose(list, place)`,
-`toggleRow(list, row)`, `pressKey(window, "Ctrl+S")`, `pressAt(canvas, x, y)`,
+`toggleRow(list, row)`, `toggleCell(table, row, column)`, `pressKey(window, "Ctrl+S")`, `pressAt(canvas, x, y)`,
 `dragRow(source, row, target, place)`. The handlers run at the next
 `step(false)`, which handles what has happened and returns.
 `scriptDialogs(Some(answer))` answers every dialog from then on without showing
