@@ -1049,8 +1049,9 @@ def settle(input: String): Int = {
   mutable polls = 0
   while (polls < 100) {
     sleep(2)
-    val tick = doubles(input, 7)
-    assert(length(tick) == 128)
+    // A mark is finished where a thread takes a new page: use some of them.
+    val tick = doubles(input, 12)
+    assert(length(tick) == 4096)
     polls += 1
   }
   polls
