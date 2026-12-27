@@ -143,6 +143,10 @@ private val guiFlatStyle = 3
 private val guiFieldStyle = 4
 // A text field to search with
 private val guiSearchStyle = 5
+// Pages with their titles in a list at the side, the list, and the pages
+private val guiSideStyle = 6
+// A title that opens and closes what is below it
+private val guiFoldStyle = 7
 
 private def guiSearches(id: Int): Boolean = guiKind(id) == guiTextFieldKind && guiInts[id][pStyle] == guiSearchStyle
 

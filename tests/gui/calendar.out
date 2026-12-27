@@ -1,0 +1,14 @@
+2026-12-24
+chosen 2026-12-25
+chosen 2027-01-01
+chosen 2026-11-01
+chosen 2026-10-24
+2026-10-24
+chosen 2024-02-29
+chosen 2024-02-29
+chosen 2023-12-29
+[]
+Err(gui: a date is written "2026-12-31", not "2026-02-30")
+Err(gui: a date is written "2026-12-31", not "soon")
+Err(gui: this widget is not a calendar or a date picker)
+2

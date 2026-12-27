@@ -56,6 +56,26 @@ More for `std.gui`:
 - Charts: `columnChart`, `barChart`, `lineChart` and `pieChart` draw themselves in
   the colors of the theme and show the numbers under the mouse.
 - `printPages` prints: pages are drawn like canvases.
+- `setCustomizable` lets the user move the columns of a table and choose which are
+  shown; `setColumnOrder` and `setColumnVisible` do it from the program.
+  `selectRows` chooses several rows, and list boxes can have several chosen too.
+- `setColumnChecks` shows a column of a table as check boxes, and `setColumnBars` one
+  as bars for numbers from 0 to 100.
+- `calendar` shows a month whose days can be chosen; `setDateRange` limits it, and
+  date pickers. The calendar of a date picker now works with the keyboard, begins
+  the week as the system does, and leads to the months of a year.
+- Tab goes from an open cell of a table to the next one on Linux as well.
+- Tab goes through a window in the order in which the program makes its widgets, on
+  Linux and macOS too; there it went by their places. The arrow keys move among
+  `segments`, and the focus is seen on colored buttons on Linux.
+  `pressKey(window, "Tab")` does the same in a test, and `hasFocus` tells where the
+  keyboard is.
+- `onFocus` on a time picker no longer keeps it from reading the time that was
+  written.
+- Parts of modern programs: `navigation` has pages with their titles and icons in a
+  list at the side, `segments` a few choices side by side, `expander` opens and
+  closes what is below its title, `menuButton` opens a menu, and `footer` is a bar
+  along the bottom that holds other widgets.
 
 ## Language
 
@@ -225,6 +245,8 @@ More for `std.gui`:
   it got the keyboard.
 - On Linux, GTK complained on standard error about tables and scrolled areas in
   windows that were smaller than their contents.
+- A table with 100,000s of rows took seconds on Linux to take out a row or all of
+  them.
 - Lines that several threads write with `println` at once came out mixed, unless they
   were text known while compiling or whole numbers. Lists and records are written at
   once, too, which is much faster than an element at a time.

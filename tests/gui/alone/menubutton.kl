@@ -1,0 +1,9 @@
+// Only a button with a menu.
+import std.gui
+
+val win = window("Menu")
+val item = menuItem(menuButton(win, "Export"), "PDF", () => println("pdf"))
+show(win)
+step(false)
+click(item)
+step(false)

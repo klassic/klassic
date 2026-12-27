@@ -1,0 +1,14 @@
+// Only a table whose columns move.
+import std.gui
+
+val win = window("Columns", 400, 200)
+val list = table(win, ["A", "B"])
+setRows(list, [["1", "2"]])
+setCustomizable(list)
+show(win)
+step(false)
+setColumnOrder(list, [1])
+setColumnVisible(list, 0, false)
+step(false)
+println(columnOrder(list))
+println(columnVisible(list, 0))

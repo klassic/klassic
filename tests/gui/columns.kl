@@ -1,0 +1,62 @@
+// Columns that change their places, and columns that are not shown.
+import std.gui
+
+val win = window("Columns", 520, 260)
+val people = table(win, ["Name", "City", "Age", "Note"], (row) => println("row #{row}"))
+setRows(people, [["Ada", "London", "36", "a"], ["Blaise", "Paris", "39", "b"], ["Carl", "Brunswick", "77", "c"]])
+setColumnWidths(people, [120, 0, 60, 0])
+println(columnOrder(people))
+show(win)
+step(false)
+
+setCustomizable(people)
+setColumnOrder(people, [2, 0])
+step(false)
+println(columnOrder(people))
+setColumnVisible(people, 1, false)
+step(false)
+println(columnOrder(people))
+println([columnVisible(people, 0), columnVisible(people, 1)])
+println(columnWidths(people)[1])
+
+// What is copied is what is seen.
+setMultiSelect(people)
+selectRows(people, [0, 2])
+step(false)
+pressKey(people, "Ctrl+C")
+println(selectedRows(people))
+println(clipboard())
+
+// The numbers of the program stay.
+sortRows(people, 2, false)
+step(false)
+println(cell(people, 0, 0))
+setCell(people, 0, 1, "Oxford")
+setColumnVisible(people, 1)
+setColumnOrder(people, [0, 1, 2, 3])
+alignRight(people, 2)
+setCheckable(people)
+step(false)
+selectRows(people, [0])
+pressKey(people, "Ctrl+C")
+println(clipboard())
+println(columnWidths(people)[2])
+
+// The last column that is shown stays.
+foreach(column in [0, 1, 2]) {
+  setColumnVisible(people, column, false)
+}
+step(false)
+setCustomizable(people, false)
+step(false)
+setCustomizable(people)
+step(false)
+println(columnVisible(people, 3))
+
+// A list box can have several lines chosen as well.
+val names = listBox(win, ["one", "two", "three"])
+setMultiSelect(names)
+selectRows(names, [2, 0])
+step(false)
+println(selectedRows(names))
+println(selected(names))

@@ -1,0 +1,58 @@
+// The way of the Tab key, past what takes no keys.
+import std.gui
+
+val win = window("Tab", 500, 400)
+every(win, 100000, () => println("never"))
+val file = menu(win, "File")
+menuItem(file, "Close", () => close(win), "Ctrl+W")
+shortcut(win, "Ctrl+J", () => println("never"))
+label(win, "Name")
+// The second one stands left of the first, but comes after it.
+val sides = splitPane(win, 50)
+val left = column(sides)
+val right = column(sides)
+val name = textField(right, "Ada")
+separator(right)
+progressBar(right, 10)
+spacer(right)
+val city = textField(left, "London")
+val off = textField(left, "off").enabled(false)
+val gone = textField(left, "gone")
+setVisible(gone, false)
+val list = listBox(win, ["one", "two"])
+val sheet = table(win, ["A", "B"])
+setRows(sheet, [["1", "2"]])
+statusBar(win, "state")
+val fields = [name, city, off, gone, list, sheet]
+val names = ["name", "city", "off", "gone", "list", "sheet"]
+
+def place(): String = {
+  mutable found = "elsewhere"
+  mutable at = 0
+  foreach(field in fields) {
+    if(hasFocus(field)) {
+      found = names[at]
+    }
+    at += 1
+  }
+  found
+}
+
+show(win)
+step(false)
+focus(name)
+step(false)
+println(place())
+foreach(key in ["Tab", "Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab"]) {
+  pressKey(win, key)
+  step(false)
+  println(key + " " + place())
+}
+setEnabled(off, true)
+setVisible(gone, true)
+focus(city)
+foreach(key in ["Tab", "Tab", "Tab"]) {
+  pressKey(win, key)
+  step(false)
+  println(place())
+}

@@ -1,0 +1,35 @@
+-1
+0
+1
+page 2
+none yet
+Other
+Another
+Err(gui: there is no page 3)
+Err(gui: there is no page -1)
+Err(gui: this widget holds pages, see `page`)
+Err(gui: there is no icon "nothing")
+1 Another
+0
+now 1
+now 0
+1
+span 2
+0
+Err(gui: a group of radio buttons has one of its choices taken)
+Err(gui: this widget cannot hold others)
+false
+true
+open false
+open true
+Less
+false
+true
+Err(gui: the widget has been removed)
+pdf
+both true
+print
+print
+Err(gui: this widget is not a menu)
+60
+closed

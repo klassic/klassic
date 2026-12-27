@@ -245,8 +245,8 @@ private def guiMakeTargetClass(): Unit = {
     callBlock(__peekWord(answer + 16L), answer, 24L)
   }))
   guiMethodFor(cls, "tableView:viewForTableColumn:row:", "@@:@@q", __lasting("lllll>l", (self: Long, name: Long, table: Long, column: Long, row: Long) => guiCellView(guiMarkOf(self, guiMarkOffset), table, column, int(row))))
-  guiMethodFor(cls, "tableView:didClickTableColumn:", "v@:@@", __lasting("llll>v", (self: Long, name: Long, table: Long, column: Long) => guiSorted(guiMarkOf(self, guiMarkOffset), int(sendA(guiGet(table, "tableColumns"), selector("indexOfObject:"), column)))))
-  guiMethodFor(cls, "tableView:sizeToFitWidthOfColumn:", "d@:@q", __lasting("llll>d", (self: Long, name: Long, table: Long, column: Long) => double(guiFittingWidth(guiMarkOf(self, guiMarkOffset), int(column)) - 8)))
+  guiMethodFor(cls, "tableView:didClickTableColumn:", "v@:@@", __lasting("llll>v", (self: Long, name: Long, table: Long, column: Long) => guiSorted(guiMarkOf(self, guiMarkOffset), guiColumnNumber(column))))
+  guiMethodFor(cls, "tableView:sizeToFitWidthOfColumn:", "d@:@q", __lasting("llll>d", (self: Long, name: Long, table: Long, column: Long) => double(guiFittingWidth(guiMarkOf(self, guiMarkOffset), guiNumberAt(table, int(column))) - 8)))
   guiMethodFor(cls, "outlineView:numberOfChildrenOfItem:", "q@:@@", __lasting("llll>l", (self: Long, name: Long, view: Long, item: Long) => long(guiUnderNode(guiMarkOf(self, guiMarkOffset), guiNodeOf(item), -1))))
   guiMethodFor(cls, "outlineView:isItemExpandable:", "c@:@@", __lasting("llll>l", (self: Long, name: Long, view: Long, item: Long) => guiOneLong(guiUnderNode(guiMarkOf(self, guiMarkOffset), guiNodeOf(item), 0) >= 0)))
   guiMethodFor(cls, "outlineView:child:ofItem:", "@@:@q@", __lasting("lllll>l", (self: Long, name: Long, view: Long, place: Long, item: Long) => {
@@ -401,6 +401,9 @@ private def backendDark(): Boolean = guiUtf8(sendA(guiGet(objcClass("NSUserDefau
 // Whether somebody sees what the program writes to standard error. For a bundle
 // that Finder opens nobody does.
 private def backendIsHeard(): Boolean = guiGet(guiGet(objcClass("NSBundle"), "mainBundle"), "bundleIdentifier") == 0L || isTerminal(2) == 1
+
+// The first day of a week, 0 for Sunday
+private def backendFirstDay(): Int = int(guiGet(guiGet(objcClass("NSCalendar"), "currentCalendar"), "firstWeekday")) - 1
 
 private def backendLanguage(): String = substring(guiUtf8(sendA(guiGet(objcClass("NSLocale"), "preferredLanguages"), selector("firstObject"), 0L)) + "  ", 0, 2)
 
@@ -638,13 +641,15 @@ private def guiPaintHolders(id: Int, surface: Int): Unit = {
         }
       } else if(guiIsToolbar(kind)) {
         guiFill(x, y, width, height, guiGround(kid))
-        guiFill(x, y + height - 1, width, 1, guiToneOf(toneLine))
+        guiFill(x, if(guiIsFooter(kid)) y else y + height - 1, width, 1, guiToneOf(toneLine))
+      } else if(guiIsSegments(kind)) {
+        guiBoxed(x, y, width, height, 7, guiShade(numbers[pFill], guiToneOf(toneControl)), guiToneOf(toneBorder))
       } else if(guiIsGroup(kind)) {
         guiBoxed(x, y + 20, width, height - 20, 8, if(numbers[pFill] >= 0) guiGround(kid) else -1, guiToneOf(toneBorder))
         guiWrite(guiTexts[kid][tText], guiFontOf(12.0, true), guiToneOf(toneMuted), double(x) + 2.0, double(y) + 1.0)
       } else if(numbers[pFill] >= 0 && !guiIsSplit(kind)) guiFill(x, y, width, height, guiShade(numbers[pFill], 0))
       guiPaintHolders(kid, surface)
-    } else if(guiIsFramed(kind) && numbers[pSeen] == 1 && numbers[pSurface] == surface) {
+    } else if(guiIsFramed(kind) && !guiIsSide(kid) && numbers[pSeen] == 1 && numbers[pSurface] == surface) {
       val edge = if(numbers[pWrong] == 1) toneDanger else toneBorder
       guiBoxed(numbers[pX], numbers[pY], numbers[pW], numbers[pH], 7, guiShade(numbers[pFill], guiToneOf(toneField)), guiToneOf(edge))
     } else if(guiIsBezel(kind) && numbers[pWrong] == 1 && numbers[pSeen] == 1 && numbers[pSurface] == surface) {
@@ -815,6 +820,14 @@ private def backendMake(id: Int): Unit = {
     if(guiHasList(id)) {
       backendRows(id)
     }
+  } else if(guiIsRadio(kind) && guiIsSegments(guiKind(numbers[pParent]))) {
+    val button = guiNew("NSButton")
+    guiLarge(button)
+    // It shows which one is taken by its color, see `guiFace`.
+    numbers[pStyle] = guiFlatStyle
+    guiSet(button, "setAccessibilityRole:", guiString("AXRadioButton"))
+    guiAim(id, button, "act:")
+    guiInsert(id, button, button)
   } else if(guiIsCheckbox(kind) || guiIsRadio(kind)) {
     val box = guiNew("NSButton")
     // NSButtonTypeRadio, NSButtonTypeSwitch
@@ -1001,6 +1014,9 @@ private def backendStyle(id: Int): Unit = {
       guiSet(view, "setBackgroundColor:", guiColorOf(guiShade(numbers[pFill], 0)))
     }
     guiMarkWrong(id)
+  } else if(guiIsRadio(kind) && guiIsSegments(guiKind(numbers[pParent]))) {
+    guiFace(id)
+    guiSet(view, "setAccessibilityValue:", sendA(objcClass("NSNumber"), selector("numberWithInt:"), long(numbers[pValue])))
   } else if(guiIsCheckbox(kind) || guiIsRadio(kind)) {
     guiTitle(id, view, guiInk(id), numbers[pColor] >= 0 || numbers[pSize] > 0 || numbers[pBold] == 1, 0L)
   } else if(guiIsSwitch(kind)) {
@@ -1017,7 +1033,7 @@ private def backendStyle(id: Int): Unit = {
       guiRichRestyle(id)
     }
   } else if(guiIsList(kind) || guiIsTable(kind) || guiIsTree(kind)) {
-    val ground = guiColorOf(guiShade(numbers[pFill], guiToneOf(toneField)))
+    val ground = guiColorOf(guiShade(numbers[pFill], if(guiIsSide(id)) guiBehind(id) else guiToneOf(toneField)))
     guiSet(view, "setBackgroundColor:", ground)
     guiSet(guiOuter(id), "setBackgroundColor:", ground)
     guiSetDouble(view, "setRowHeight:", guiLineHeight(id))
@@ -1034,7 +1050,7 @@ private def backendStyle(id: Int): Unit = {
   poolPop(pool)
 }
 
-private def guiLineHeight(id: Int): Double = if(guiInts[id][pSize] > 0) guiPoints(guiInts[id][pSize]) * 1.3 + 10.0 else 26.0
+private def guiLineHeight(id: Int): Double = if(guiInts[id][pSize] > 0) guiPoints(guiInts[id][pSize]) * 1.3 + 10.0 else if(guiIsSide(id)) 34.0 else 26.0
 
 // Cut the corners of what scrolls, and paint its edge again.
 private def guiRoundOff(id: Int): Unit = {
@@ -1078,7 +1094,8 @@ private def guiFace(id: Int): Unit = {
     guiSet(button, "setBezelStyle:", if(style == guiFlatStyle || (style == guiPlainStyle && guiIsToolbar(guiKind(numbers[pParent])))) 11L else 1L)
     guiSet(button, "setShowsBorderOnlyWhileMouseInside:", guiOneLong(!held && (style == guiFlatStyle || (style == guiPlainStyle && guiIsToolbar(guiKind(numbers[pParent]))))))
     guiSet(button, "setBezelColor:", if(held && numbers[pEnabled] == 1) guiColorOf(guiToneOf(toneChosen)) else if(!filled || numbers[pEnabled] == 0) 0L else guiColorOf(if(numbers[pFill] >= 0) guiShade(numbers[pFill], 0) else guiToneOf(if(style == guiDangerStyle) toneDanger else toneAccent)))
-    val colored = numbers[pEnabled] == 1 && (filled || held || numbers[pColor] >= 0)
+    // AppKit writes flat buttons in gray, as it does in bars.
+    val colored = numbers[pEnabled] == 1 && (filled || held || numbers[pColor] >= 0 || style == guiFlatStyle && !guiIsToolbar(guiKind(numbers[pParent])))
     val rgb = if(numbers[pColor] >= 0) guiShade(numbers[pColor], 0) else if(numbers[pFill] >= 0) guiInkOn(guiShade(numbers[pFill], 0)) else if(filled) guiToneOf(toneOnAccent) else if(held) guiToneOf(toneLink) else guiToneOf(toneText)
     // NSTextAlignmentLeft, NSTextAlignmentCenter
     guiTitle(id, button, rgb, colored, if(style == guiFieldStyle) 0L else 1L)
@@ -1087,7 +1104,7 @@ private def guiFace(id: Int): Unit = {
       // A button with a border would not take a tint.
       guiSet(button, "setImage:", guiIconImage(icon, 16, guiFaceInk(id, if(colored) rgb else -1)))
       // NSImageOnly, NSImageRight, NSImageLeft
-      guiSet(button, "setImagePosition:", if(guiTexts[id][tText] == "") 1L else if(style == guiFieldStyle) 3L else 2L)
+      guiSet(button, "setImagePosition:", if(guiTexts[id][tText] == "") 1L else if(style == guiFieldStyle || guiHasMenu(id)) 3L else 2L)
       guiSet(button, "setImageHugsTitle:", guiOneLong(style != guiFieldStyle))
     } else {
       guiSet(button, "setImage:", 0L)
@@ -1355,7 +1372,8 @@ private def backendSetValue(id: Int): Unit = {
   val kind = guiKind(id)
   val handle = guiHandle(id)
   val value = guiInts[id][pValue]
-  if(guiIsCheckbox(kind) || guiIsSwitch(kind) || guiIsRadio(kind) || guiIsMenuItem(kind)) guiSet(handle, "setState:", long(value))
+  if(guiIsRadio(kind) && guiIsSegments(guiKind(guiInts[id][pParent]))) backendStyle(id)
+  else if(guiIsCheckbox(kind) || guiIsSwitch(kind) || guiIsRadio(kind) || guiIsMenuItem(kind)) guiSet(handle, "setState:", long(value))
   else if(guiIsSlider(kind) || guiIsProgress(kind)) guiSetDouble(handle, "setDoubleValue:", double(value))
   else if(guiIsNumber(kind)) {
     guiSet(handle, "setStringValue:", guiString("#{value}"))
@@ -1366,6 +1384,10 @@ private def backendSetValue(id: Int): Unit = {
 
 private def backendFocus(id: Int): Unit = guiSet(guiGet(guiHandle(id), "window"), "makeFirstResponder:", guiHandle(id))
 private def backendFocused(id: Int): Boolean = guiFocusNow() == id
+private def backendKeeps(id: Int): Boolean = {
+  val first = guiGet(guiGet(guiHandle(id), "window"), "firstResponder")
+  first == guiHandle(id) || first != 0L && guiIsA(first, "NSView") && guiWidgetOf(first) == id
+}
 
 private def backendSelectAll(id: Int): Unit = guiSet(guiHandle(id), if(guiKind(id) == guiTextFieldKind) "selectText:" else "selectAll:", 0L)
 
@@ -1803,14 +1825,51 @@ private def guiMakeLines(id: Int, scroll: Long, view: Long): Unit = {
   guiLongs[id][hHandle] = view
 }
 
+// A column has the number that it has in the program as its identifier.
+private def guiColumnNumber(column: Long): Int = int(guiGet(guiGet(column, "identifier"), "integerValue"))
+private def guiNumberAt(view: Long, place: Int): Int = if(place < 0) -1 else guiColumnNumber(sendA(guiGet(view, "tableColumns"), selector("objectAtIndex:"), long(place)))
+private def guiColumnAt(view: Long, column: Int): Long = sendA(view, selector("tableColumnWithIdentifier:"), guiString("#{column}"))
+private def guiPlaceOfColumn(view: Long, column: Int): Long = sendA(view, selector("columnWithIdentifier:"), guiString("#{column}"))
+
+private def backendShowColumn(id: Int, column: Int, shown: Boolean): Unit = {
+  val pool = poolPush()
+  guiCloseEditor(id, true)
+  guiSet(guiColumnAt(guiHandle(id), column), "setHidden:", guiOneLong(!shown))
+  guiSay0(guiHandle(id), "sizeToFit")
+  poolPop(pool)
+}
+
+private def backendOrderColumns(id: Int, order: Array<Int>): Unit = {
+  val pool = poolPush()
+  val view = guiHandle(id)
+  guiCloseEditor(id, true)
+  mutable at = 0L
+  foreach(column in order) {
+    sendAA(view, selector("moveColumn:toColumn:"), guiPlaceOfColumn(view, column), at)
+    at += 1L
+  }
+  poolPop(pool)
+}
+
+private def backendColumnOrder(id: Int): Array<Int> = {
+  val pool = poolPush()
+  val order: Array<Int> = Array#empty()
+  while(order.size() < guiHeads[id].size()) {
+    order.push(guiNumberAt(guiHandle(id), order.size()))
+  }
+  poolPop(pool)
+  order
+}
+
+private def backendCustomColumns(id: Int, custom: Boolean): Unit = guiSet(guiHandle(id), "setAllowsColumnReordering:", guiOneLong(custom))
+
 private def backendColumns(id: Int): Unit = {
   val pool = poolPush()
   val view = guiHandle(id)
   val table = guiIsTable(guiKind(id))
-  val columns = guiGet(view, "tableColumns")
   mutable at = 0
   while(at < guiHeads[id].size()) {
-    val column = sendA(columns, selector("objectAtIndex:"), long(at))
+    val column = guiColumnAt(view, at)
     val width = if(table) guiWidths[id][at] else -1
     guiSetDouble(column, "setMinWidth:", 24.0)
     guiSetDouble(column, "setWidth:", double(if(width < 0) 80 else guiMost(width - 8, 24)))
@@ -1828,7 +1887,7 @@ private def backendColumns(id: Int): Unit = {
 // A column takes 8 points less than it is wide, which lie between it and the next.
 private def backendColumnWidth(id: Int, column: Int): Int = {
   val pool = poolPush()
-  val width = sendForDouble(sendA(guiGet(guiHandle(id), "tableColumns"), selector("objectAtIndex:"), long(column)), selector("width"))
+  val width = sendForDouble(guiColumnAt(guiHandle(id), column), selector("width"))
   poolPop(pool)
   guiUp(width) + 8
 }
@@ -1858,10 +1917,9 @@ private def backendRows(id: Int): Unit = if(guiMakesRows()) {
     guiCloseEditor(id, false)
     guiSay0(view, "reloadData")
     if(guiIsTable(guiKind(id))) {
-      val columns = guiGet(view, "tableColumns")
       mutable at = 0
       while(at < guiHeads[id].size()) {
-        val column = sendA(columns, selector("objectAtIndex:"), long(at))
+        val column = guiColumnAt(view, at)
         val sorted = guiInts[id][pSortColumn] == at
         val sign = if(sorted) sendA(objcClass("NSImage"), selector("imageNamed:"), guiString(if(guiInts[id][pSortOrder] > 0) "NSAscendingSortIndicator" else "NSDescendingSortIndicator")) else 0L
         sendAA(view, selector("setIndicatorImage:inTableColumn:"), sign, column)
@@ -2065,7 +2123,13 @@ private def guiLabelView(id: Int, view: Long, name: String, text: String, right:
   val bounds = sendForFrame(cell, selector("bounds"))
   val room = double(guiBefore(id, column))
   if(column == 0 && guiCheckable[id]) {
-    guiShowTick(id, cell, row, bounds.height)
+    guiShowTick(id, cell, 7001L, guiIsTicked(id, row), guiInts[id][pEnabled] == 1, 0.0, bounds.height)
+  }
+  val kind = guiCellKind(id, column)
+  if(guiMakesKinds && kind == guiTickCells) {
+    guiShowTick(id, cell, 7002L, guiCellTicked(id, row, column), guiInts[id][pEnabled] == 1 && guiInts[id][pStyle] == 1, double(guiNearest((bounds.width - 18.0) / 2.0)), bounds.height)
+  } else if(guiMakesKinds && kind == guiBarCells) {
+    guiShowShare(id, cell, text, room, bounds)
   }
   guiShowSign(id, cell, sign, if(column == 0 && guiCheckable[id]) double(guiTickRoom) else 0.0, bounds.height)
   val size = sendForExtent(words, selector("intrinsicContentSize"))
@@ -2073,30 +2137,64 @@ private def guiLabelView(id: Int, view: Long, name: String, text: String, right:
   cell
 }
 
-// The check box of a cell, which is made for the first one.
-private def guiShowTick(id: Int, cell: Long, row: Int, height: Double): Unit = {
-  // No other view in a cell has this number.
-  mutable box = sendA(cell, selector("viewWithTag:"), 7001L)
+// The bar of a cell beside its share: a view with another one in it, whose layers
+// have the colors. It is the second view of the cell, behind the text. Its edge is
+// only seen in a chosen row, which has the color of the bar.
+private def guiShowShare(id: Int, cell: Long, share: String, left: Double, bounds: #GuiFrame): Unit = {
+  if(guiGet(guiGet(cell, "subviews"), "count") < 2L) {
+    val made = guiNew("NSView")
+    val part = guiNew("NSView")
+    foreach(view in [made, part]) {
+      guiSet(view, "setWantsLayer:", 1L)
+      guiSetDouble(guiGet(view, "layer"), "setCornerRadius:", 3.0)
+    }
+    guiSet(made, "addSubview:", part)
+    guiSet(cell, "addSubview:", made)
+    // NSViewWidthSizable | NSViewMinYMargin | NSViewMaxYMargin, and for the part
+    // NSViewWidthSizable | NSViewMaxXMargin, which keeps its share
+    guiSet(made, "setAutoresizingMask:", 42L)
+    guiSet(part, "setAutoresizingMask:", 6L)
+    guiSay0(part, "release")
+    guiSay0(made, "release")
+  }
+  val track = sendA(guiGet(cell, "subviews"), selector("objectAtIndex:"), 1L)
+  val part = sendA(guiGet(track, "subviews"), selector("objectAtIndex:"), 0L)
+  val width = bounds.width - left - double(guiShareRoom)
+  guiSet(track, "setHidden:", guiOneLong(share == "" || width < 1.0))
+  sendR(track, selector("setFrame:"), #GuiFrame(left + 1.0, double(guiNearest((bounds.height - 8.0) / 2.0)), if(width < 1.0) 3.0 else width + 2.0, 8.0))
+  sendR(part, selector("setFrame:"), #GuiFrame(1.0, 1.0, (if(width < 1.0) 1.0 else width) * double(guiShareOf(share)) / 100.0, 6.0))
+  guiEdge(guiGet(track, "layer"), 1.0, 4.0, toneField)
+  guiSet(guiGet(track, "layer"), "setBackgroundColor:", guiGet(guiColorOf(guiToneOf(toneTrack)), "CGColor"))
+  guiSet(guiGet(part, "layer"), "setBackgroundColor:", guiGet(guiColorOf(guiToneOf(if(guiInts[id][pEnabled] == 1) toneAccent else toneFaint)), "CGColor"))
+}
+
+// A check box in a cell, which is made for the first one: that of the row, or that
+// of a column with check boxes. No other views in a cell have these numbers.
+private def guiShowTick(id: Int, cell: Long, tag: Long, checked: Boolean, enabled: Boolean, left: Double, height: Double): Unit = {
+  mutable box = sendA(cell, selector("viewWithTag:"), tag)
   if(box == 0L) {
     box = guiNew("NSButton")
     // NSButtonTypeSwitch
     guiSet(box, "setButtonType:", 3L)
     guiSet(box, "setTitle:", guiString(""))
-    guiSet(box, "setTag:", 7001L)
+    guiSet(box, "setTag:", tag)
     guiSet(box, "setRefusesFirstResponder:", 1L)
     guiAim(id, box, "check:")
     guiSet(cell, "addSubview:", box)
-    // NSViewMinYMargin | NSViewMaxYMargin
-    guiSet(box, "setAutoresizingMask:", 40L)
+    // NSViewMinYMargin | NSViewMaxYMargin, in the middle also NSViewMinXMargin |
+    // NSViewMaxXMargin
+    guiSet(box, "setAutoresizingMask:", if(tag == 7001L) 40L else 45L)
     guiSay0(box, "release")
   }
-  guiSet(box, "setState:", guiOneLong(guiIsTicked(id, row)))
-  guiSet(box, "setEnabled:", long(guiInts[id][pEnabled]))
-  sendR(box, selector("setFrame:"), #GuiFrame(0.0, double(guiNearest((height - 18.0) / 2.0)), 20.0, 18.0))
+  guiSet(box, "setState:", guiOneLong(checked))
+  guiSet(box, "setEnabled:", guiOneLong(enabled))
+  sendR(box, selector("setFrame:"), #GuiFrame(left, double(guiNearest((height - 18.0) / 2.0)), 20.0, 18.0))
   ()
 }
 
 private def backendCheckable(id: Int): Unit = guiSay0(guiHandle(id), "reloadData")
+
+private def backendCellKind(id: Int, column: Int): Unit = guiSay0(guiHandle(id), "reloadData")
 
 // The icon of a cell, in a view that is made for the first one.
 private def guiShowSign(id: Int, cell: Long, sign: (String, Int), left: Double, height: Double): Unit = if(guiMakesRows()) {
@@ -2118,8 +2216,9 @@ private def guiShowSign(id: Int, cell: Long, sign: (String, Int), left: Double, 
 }
 
 private def guiCellView(id: Int, table: Long, column: Long, line: Int): Long = {
-  val at = int(sendA(guiGet(table, "tableColumns"), selector("indexOfObject:"), column))
-  guiLabelView(id, table, "cell#{at}", guiCell(id, line, at), at < guiEnds[id].size() && guiEnds[id][at], guiRowAt(id, line), at, guiCellSign(id, line, at))
+  val at = guiColumnNumber(column)
+  val kind = guiCellKind(id, at)
+  guiLabelView(id, table, (if(kind == guiTickCells) "tick" else if(kind == guiBarCells) "bar" else "cell") + "#{at}", guiCellWords(id, line, at), kind == guiBarCells || at < guiEnds[id].size() && guiEnds[id][at], guiRowAt(id, line), at, guiCellSign(id, line, at))
 }
 
 private def backendChoose(id: Int): Unit = {
@@ -2182,9 +2281,18 @@ private def backendOpenMenu(menu: Int, id: Int, line: Int, column: Int): Unit = 
   val pool = poolPush()
   val view = guiHandle(id)
   guiSet(view, "scrollRowToVisible:", long(line))
-  guiSet(view, "scrollColumnToVisible:", long(column))
-  val cell = sendAAForFrame(view, selector("frameOfCellAtColumn:row:"), long(column), long(line))
+  val place = guiPlaceOfColumn(view, column)
+  guiSet(view, "scrollColumnToVisible:", place)
+  val cell = sendAAForFrame(view, selector("frameOfCellAtColumn:row:"), place, long(line))
   sendAPA(guiHandle(menu), selector("popUpMenuPositioningItem:atLocation:inView:"), 0L, #GuiSpot(cell.x, cell.y + cell.height), view)
+  poolPop(pool)
+}
+
+// Open the menu of button `id` below it.
+private def backendDropMenu(menu: Int, id: Int): Unit = {
+  val pool = poolPush()
+  val button = guiHandle(id)
+  sendAPA(guiHandle(menu), selector("popUpMenuPositioningItem:atLocation:inView:"), 0L, #GuiSpot(0.0, sendForFrame(button, selector("bounds")).height + 4.0), button)
   poolPop(pool)
 }
 
@@ -2199,8 +2307,9 @@ private def guiOpenField(id: Int, line: Int, column: Int): Unit = {
   val pool = poolPush()
   val view = guiHandle(id)
   guiSet(view, "scrollRowToVisible:", long(line))
-  guiSet(view, "scrollColumnToVisible:", long(column))
-  val spot = sendAAForFrame(view, selector("frameOfCellAtColumn:row:"), long(column), long(line))
+  val place = guiPlaceOfColumn(view, column)
+  guiSet(view, "scrollColumnToVisible:", place)
+  val spot = sendAAForFrame(view, selector("frameOfCellAtColumn:row:"), place, long(line))
   val field = guiNew("NSTextField")
   guiSet(guiGet(field, "cell"), "setUsesSingleLineMode:", 1L)
   guiSet(guiGet(field, "cell"), "setScrollable:", 1L)
@@ -2241,7 +2350,6 @@ private def guiEditorKey(id: Int, command: Long): Long = {
   if(editing) {
     val line = guiInts[id][pCellRow]
     val column = guiInts[id][pCellColumn]
-    val columns = guiHeads[id].size()
     if(command == selector("cancelOperation:")) {
       guiCloseEditor(id, false)
       1L
@@ -2249,10 +2357,13 @@ private def guiEditorKey(id: Int, command: Long): Long = {
       guiCloseEditor(id, true)
       1L
     } else if(command == selector("insertTab:")) {
-      guiEditCell(id, if(column + 1 < columns) line else line + 1, if(column + 1 < columns) column + 1 else 0)
+      val next = guiColumnBeside(id, column, 1)
+      guiEditCell(id, if(next >= 0) line else line + 1, if(next >= 0) next else guiSeenColumns(id)[0])
       1L
     } else if(command == selector("insertBacktab:")) {
-      guiEditCell(id, if(column > 0) line else line - 1, if(column > 0) column - 1 else columns - 1)
+      val seen = guiSeenColumns(id)
+      val next = guiColumnBeside(id, column, -1)
+      guiEditCell(id, if(next >= 0) line else line - 1, if(next >= 0) next else seen[seen.size() - 1])
       1L
     } else 0L
   } else if(guiIsNumber(guiKind(id)) && (command == selector("moveUp:") || command == selector("moveDown:"))) {
@@ -2926,6 +3037,27 @@ private def guiStandardKey(mods: Int, key: String): String = if(mods == guiContr
   if(key == "X") "cut:" else if(key == "C") "copy:" else if(key == "V") "paste:" else if(key == "A") "selectAll:" else if(key == "Z") "undo:" else ""
 } else if(mods == guiControlKey + guiShiftKey && key == "Z") "redo:" else ""
 
+// Say where Tab leads from each widget; AppKit would go by their places.
+private def guiLinkStops(id: Int): Unit = {
+  val stops = guiStopsOf(id)
+  mutable at = 0
+  while(at < stops.size()) {
+    guiSet(guiHandle(stops[at]), "setNextKeyView:", guiHandle(stops[(at + 1) % stops.size()]))
+    at += 1
+  }
+}
+
+private def backendTab(id: Int, by: Int): Unit = {
+  guiLinkStops(id)
+  // While a field has the keyboard it is really the editor of the window that has
+  // it, from which no way leads on.
+  val window = guiHandle(id)
+  val first = guiGet(window, "firstResponder")
+  val here = if(first != 0L && guiIsA(first, "NSView")) guiWidgetOf(first) else -1
+  if(here >= 0 && here != id) guiSet(window, if(by > 0) "selectKeyViewFollowingView:" else "selectKeyViewPrecedingView:", guiHandle(here))
+  else guiSet(window, if(by > 0) "selectNextKeyView:" else "selectPreviousKeyView:", 0L)
+}
+
 private def guiKeyDown(id: Int, event: Long): Boolean = {
   val window = guiHandle(id)
   if(guiComposing(window)) false else {
@@ -2935,6 +3067,9 @@ private def guiKeyDown(id: Int, event: Long): Boolean = {
     val kind = if(focused < 0) -1 else guiKind(focused)
     val command = guiStandardKey(mods, key)
     val editing = focused >= 0 && guiLongs[focused][hEditor] != 0L
+    if(key == "Tab" && !editing) {
+      guiLinkStops(id)
+    }
     val lines = guiIsTable(kind) || guiIsList(kind) || guiIsTree(kind)
     if(guiKeyed(id, mods, key)) true
     else if(focused >= 0 && !editing && guiLinesKey(focused, key, mods)) true
@@ -2951,7 +3086,7 @@ private def guiKeyDown(id: Int, event: Long): Boolean = {
       guiSeek(focused, " ")
       true
     }
-    else if(lines && key == "Space" && mods == 0 && guiCheckable[focused]) {
+    else if(lines && key == "Space" && mods == 0 && guiTicksByKey(focused)) {
       guiToggleChosen(focused)
       true
     } else if(lines && !guiIsTree(kind) && mods <= guiShiftKey && length(key) == 1) {
@@ -3006,10 +3141,13 @@ private def guiOpenContext(id: Int, event: Long): Boolean = {
   val over = guiWidgetOf(hit)
   // What is painted with its window has no view of its own.
   val under = if(over < 0 || guiKind(over) < guiLabelKind) guiDeepest(if(over < 0) id else over, spot) else over
-  val menu = guiContextOf(under)
+  val titles = guiMakesColumns && guiIsTable(guiKind(under)) && guiGet(guiHandle(under), "headerView") == hit
+  val own = if(titles) guiHeadMenu(under) else -1
+  val menu = if(own >= 0) own else guiContextOf(under)
   if(menu >= 0) {
     val kind = guiKind(under)
-    if(guiIsTable(kind) || guiIsList(kind) || guiIsTree(kind)) {
+    if(own >= 0) ()
+    else if(guiIsTable(kind) || guiIsList(kind) || guiIsTree(kind)) {
       val view = guiHandle(under)
       val row = long(guiLineUnder(view, event))
       // The line under the pointer is the one the menu is about.
@@ -3100,7 +3238,8 @@ private def guiTold(id: Int, name: Long, sender: Long): Unit = if(name == select
     }
     else if(name == selector("check:")) {
       val line = int(sendA(guiHandle(id), selector("rowForView:"), sender))
-      if(line >= 0) {
+      if(line >= 0 && guiMakesKinds && guiGet(sender, "tag") == 7002L) guiFlip(id, guiRowAt(id, line), guiNumberAt(guiHandle(id), int(sendA(guiHandle(id), selector("columnForView:"), sender))))
+      else if(line >= 0) {
         guiToggled(id, if(guiIsTree(kind)) guiNodeOf(sendA(guiHandle(id), selector("itemAtRow:"), long(line))) else guiRowAt(id, line))
       }
     }
@@ -3149,7 +3288,7 @@ private def guiDoubled(id: Int, kind: Int): Unit = {
   val row = int(guiGet(guiHandle(id), "clickedRow"))
   if(row >= 0) {
     if(guiIsTree(kind)) guiRaise(id, aActivate)
-    else if(guiIsTable(kind) && guiInts[id][pStyle] == 1) guiEditCell(id, row, int(guiGet(guiHandle(id), "clickedColumn")))
+    else if(guiIsTable(kind) && guiInts[id][pStyle] == 1) guiEditCell(id, row, guiNumberAt(guiHandle(id), int(guiGet(guiHandle(id), "clickedColumn"))))
     else guiActivated(id, row)
   }
 }
