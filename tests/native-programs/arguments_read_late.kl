@@ -1,0 +1,46 @@
+// Arguments that are variables are read after the others, unless one of those
+// assigns the variable.
+def show(a: Int, b: Int, c: Int): String = "#{a} #{b} #{c}"
+def showAny(a, b, c) = "#{a} #{b} #{c}"
+mutable n = 1
+println(show(n, { n = n + 1; n }, n))
+println(showAny(n, { n = n + 1; n }, n))
+mutable text = "a"
+println(showAny(text, { text = text + "b"; text }, text))
+println(showAny(text, if(n > 0) { text = "c"; 1 } else 2, text))
+
+// A function that assigns a variable of the program.
+mutable shared = 10
+def raise(by: Int): Int = { shared = shared + by; shared }
+println(show(shared, raise(5), shared))
+println(showAny(shared, raise(5), shared))
+
+// References wait in their variables while other arguments make objects.
+def fill(k: Int): List<Int> = if(k == 0) [] else cons(k, fill(k - 1))
+def joined(a: List<Int>, b: List<Int>, c: String, d: List<Int>): String =
+  "#{a.size()} #{b.size()} #{c} #{d.size()}"
+def work(rounds: Int): Unit = {
+  val kept = fill(3)
+  val name = "kept" + rounds
+  mutable i = 0
+  while(i < rounds) {
+    val shown = joined(kept, fill(300), name, kept)
+    if(i % 100 == 0) println("#{shown} #{kept}")
+    i += 1
+  }
+}
+work(201)
+
+// Constants, more arguments than registers, and calls in tail position.
+def ten(a: Int, b: String, c: Double, d: Boolean, e: Long, f: Int, g: Int, h: Int, i: Int, j: String): String =
+  "#{a} #{b} #{c} #{d} #{e} #{f} #{g} #{h} #{i} #{j}"
+println(ten(1, text, 2.5, true, 7L, n, { n = n + 1; n }, n, -9, text))
+def eight(a: Int, b: String, c: Double, d: Boolean, e: Long, f: Int, g: Int, h: String): String =
+  "#{a} #{b} #{c} #{d} #{e} #{f} #{g} #{h} #{shared} #{text}"
+println(eight(1, text, 2.5, false, 7L, n, { n = n + 1; n }, text))
+def turn(left: Int, a: String, b: String, c: Int): String =
+  if(left == 0) "#{a} #{b} #{c}" else turn(left - 1, b, a, c + left)
+println(turn(5, "x", "y", 0))
+def orNothing(x: Int?, y: Int?): Int = if(x != null) x else if(y != null) y else -1
+val five = 5
+println("#{orNothing(null, five)} #{orNothing(five, null)} #{orNothing(null, null)}")

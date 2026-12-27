@@ -179,7 +179,10 @@ More for `std.gui`:
 - `getOrElse` of `std.map` looks for the key once instead of twice, and lookups
   no longer note what they work with for the collector: half the time.
 - `m = m.put(k, m.getOrElse(k, 0) + 1)`, also with `get` or `m[k]`, looks for the
-  key once: counting words takes 20% less time.
+  key once, and writes the new value where the old one was: counting words takes 40%
+  less time.
+- Calls whose arguments are variables or constants take up to 10% less time, and
+  turning whole numbers into text needs no division.
 - Making an object takes up to 20% less time in programs without threads.
 - A loop that only computes no longer makes an object for each record of numbers in
   it: `p = step(p)` with a `Point` of two `Double`s takes a tenth of the time. A

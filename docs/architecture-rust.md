@@ -145,6 +145,9 @@ The generator's parts:
   lambdas it can be. At run time it is a managed object holding the lambda's
   number and its captures; a call compares the number, unless the set has one
   member.
+- Arguments are evaluated in order and wait on the machine stack for the call.
+  Constants, and variables that no later argument assigns, are read last, right
+  into their registers (`late_argument` in `generator_calls.rs`).
 - `generator_tail.rs`: a call in tail position jumps instead of calling. Its
   exit drops the frame's roots and the frame, and is written after the
   function, when both are known. A call with more than eight arguments, or
@@ -236,7 +239,8 @@ Details worth knowing:
   this, and sets it to 0 before any statement that may keep the map (`val old =
   m`, `f(m)` unless `f` only asks it something). The update takes a new number if
   it finds 0, copies nodes that have another owner, and writes its number into the
-  copies; nodes that have it already are its own.
+  copies; nodes that have it already are its own. The items of a map have an owner
+  as well, so another value for a key that is there is one store.
   When the new value asks the same map for the same key, that lookup leaves the
   number of the key for the update (`note_find` in `generator_tables.rs`).
 - Values are compared by their types, not by what the heap looks like: two equal

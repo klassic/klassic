@@ -22,6 +22,8 @@ const SOURCES: [(&str, &str); 2] = [
 
 /// The fields of a tree node.
 const NODE_FIELDS: usize = 8;
+/// What an item of a map has: the key and the value. The owner is behind them.
+const ITEM_FIELDS: usize = 2;
 
 /// `klassicTableList`'s `field` for the items themselves.
 pub(super) const ITEMS: i64 = -1;
@@ -440,6 +442,20 @@ impl<M: Machine> Emitter<M> {
         self.asm.orr_reg(reg, reg, Reg::X8);
     }
 
+    /// Evaluate a reference into x0 and an integer into x1.
+    fn reference_and_number(&mut self, reference: &Expr, number: &Expr) -> Result<(), Diagnostic> {
+        self.expression(reference)?;
+        if self.plain_operand(number).is_some() {
+            self.load_plain_operand(Reg::X1, number);
+            return Ok(());
+        }
+        self.push_rooted(Reg::X0);
+        self.expression(number)?;
+        self.asm.mov_reg(Reg::X1, Reg::X0);
+        self.pop_rooted(Reg::X0);
+        Ok(())
+    }
+
     /// Add the element in x0 to the set in slot `set`, a root.
     pub(super) fn emit_set_add(
         &mut self,
@@ -622,41 +638,65 @@ impl<M: Machine> Emitter<M> {
                 ValueType::Ptr
             }
             ("__field", [object, at]) => {
-                self.expression(object)?;
-                self.push_rooted(Reg::X0);
-                self.expression(at)?;
-                self.asm.mov_reg(Reg::X1, Reg::X0);
-                self.pop_rooted(Reg::X0);
+                self.reference_and_number(object, at)?;
                 self.asm.lsl_imm(Reg::X1, Reg::X1, 3);
                 self.asm.add_reg(Reg::X0, Reg::X0, Reg::X1);
                 self.emit_gc_load_ptr(Reg::X0, 0);
                 ValueType::Ptr
             }
             ("__treeGet", [node, depth, at]) => {
-                self.expression(node)?;
-                self.push_rooted(Reg::X0);
-                self.expression(depth)?;
-                let slot = self.reserve_locals(8);
-                self.store_slot(Reg::X0, slot);
-                self.expression(at)?;
-                self.asm.mov_reg(Reg::X2, Reg::X0);
-                self.load_slot(Reg::X1, slot);
-                self.pop_rooted(Reg::X0);
+                if self.plain_operand(depth).is_some() && self.plain_operand(at).is_some() {
+                    self.expression(node)?;
+                    self.load_plain_operand(Reg::X1, depth);
+                    self.load_plain_operand(Reg::X2, at);
+                } else {
+                    self.expression(node)?;
+                    self.push_rooted(Reg::X0);
+                    self.expression(depth)?;
+                    let slot = self.reserve_locals(8);
+                    self.store_slot(Reg::X0, slot);
+                    self.expression(at)?;
+                    self.asm.mov_reg(Reg::X2, Reg::X0);
+                    self.load_slot(Reg::X1, slot);
+                    self.pop_rooted(Reg::X0);
+                }
                 let label = *self
                     .tree_get_label
                     .get_or_insert_with(|| self.asm.new_label());
                 self.asm.branch(label, BranchKind::Link);
                 ValueType::Ptr
             }
-            // Whether a tree node is that owner's.
-            ("__ownedBy", [node, owner]) => {
-                self.expression(node)?;
-                self.push_rooted(Reg::X0);
+            // What a map has for a key, and the owner of that. `__object` with
+            // an owner behind the fields.
+            ("__item", [key, value, owner]) => {
+                let mut parts = Vec::with_capacity(ITEM_FIELDS);
+                for field in [key, value] {
+                    let ty = self.expression(field)?;
+                    parts.push(self.push_part(ty));
+                }
+                self.emit_gc_alloc_object(ITEM_FIELDS + 1, BuiltinShape::PointerRecord);
+                self.emit_fill_object(0, &parts);
+                let nobody = self.asm.new_label();
+                self.asm.mov_reg(Reg::X3, Reg::X0);
                 self.expression(owner)?;
-                self.asm.mov_reg(Reg::X1, Reg::X0);
-                self.pop_rooted(Reg::X0);
+                self.asm.branch(nobody, BranchKind::CompareZero(Reg::X0));
+                self.emit_owner_word(Reg::X0);
+                self.asm.str_imm(Reg::X0, Reg::X3, ITEM_FIELDS as u32 * 8);
+                self.asm.publish_stores();
+                self.asm.bind(nobody);
+                self.asm.mov_reg(Reg::X0, Reg::X3);
+                ValueType::Ptr
+            }
+            // Whether a tree node, or a map's item, is that owner's.
+            ("__ownedBy" | "__itemOwnedBy", [node, owner]) => {
+                let fields = if name == "__ownedBy" {
+                    NODE_FIELDS
+                } else {
+                    ITEM_FIELDS
+                };
+                self.reference_and_number(node, owner)?;
                 self.emit_owner_word(Reg::X1);
-                self.asm.ldr_imm(Reg::X0, Reg::X0, NODE_FIELDS as u32 * 8);
+                self.asm.ldr_imm(Reg::X0, Reg::X0, fields as u32 * 8);
                 self.asm.cmp_reg(Reg::X0, Reg::X1);
                 self.asm.cset(Reg::X0, Cond::Eq);
                 ValueType::Bool
@@ -702,6 +742,14 @@ impl<M: Machine> Emitter<M> {
                 }
                 self.asm.mov_reg(Reg::X0, Reg::X3);
                 ValueType::Ptr
+            }
+            // Whether one can tell equal values of this type apart, as 0.0 and
+            // -0.0. The key given last is the one a map has.
+            ("__equalsMayDiffer", [value]) => {
+                let ty = self.static_type_of(value);
+                let same = matches!(ty, Some(ValueType::Int | ValueType::Bool | ValueType::Str));
+                self.asm.mov_imm64(Reg::X0, u64::from(!same));
+                ValueType::Bool
             }
             // Store into a field of a node in place. The answer is null.
             ("__setField", [node, at, value]) => {
