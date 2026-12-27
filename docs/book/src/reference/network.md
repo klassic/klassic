@@ -500,7 +500,7 @@ println(answer.text)   // Hello, Mika
 | takes one message, gives one | `callGrpc(client, name, request)` | `answering((request) => ...)` |
 | gives any number | `callGrpcEach(client, name, request, (answer) => ...)` | `answeringEach((request, send) => ...)` |
 | takes any number | `callGrpcMany(client, name, (send) => ...)` | `answeringMany((requests) => ...)` |
-| both | `callGrpcTalk(client, name, (talk) => ...)`, with `talk.send`, `talk.end` and `talk.receive` | not yet |
+| both | `callGrpcTalk(client, name, (talk) => ...)`, with `talk.send`, `talk.end` and `talk.receive` | `answeringTalk((talk) => ...)` |
 
 - A call that fails is a run-time error whose message begins with the code:
   `NOT_FOUND: no such book`. `attempt` receives it, `grpcCode(message)` gives the
@@ -513,7 +513,11 @@ println(answer.text)   // Hello, Mika
 - `grpcClient("https://...", schema, headers, roots)` encrypts; `headers` go with
   each call, for example `%["authorization": "Bearer ..."]`. A server encrypts
   with `serveTls`.
-- `answeringMany` begins once the client has sent its last message.
+- `receive` of a talk waits for the next message and gives null behind the last one.
+  An answer with `answeringTalk` ends when the function does; `answeringMany` begins
+  once the client has sent its last message.
+- A call that goes on keeps one of the threads of the server, of which `serveOn`
+  has as many as its `threads` says.
 
 ## Messages over UDP
 

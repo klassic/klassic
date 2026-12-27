@@ -22,7 +22,7 @@ record Request { method: String; path: String; query: String; headers: Map<Strin
 // `stream` writes the body of an answer that `respondStream` made, which `body` does not have.
 record Response { status: Int; headers: Map<String, String>; body: String; stream: ((#BodyWriter) => Unit)? }
 // What such a body is written to.
-record BodyWriter { send: (String) => Unit; trailers: Array<(String, String)> }
+record BodyWriter { send: (String) => Unit; trailers: Array<(String, String)>; rest: () => String }
 
 // The body of an answer while it arrives. `next` gives what comes next, "" at the end, and
 // `held` holds what `readLine` has taken in too much.
@@ -242,7 +242,7 @@ private def httpWriteRequest(c: #Connection, state: Array<Int>, method: String, 
   c.write(join(parts.toList(), ""))
   if(write != null) {
     val trailers: Array<(String, String)> = Array#empty()
-    write(#BodyWriter((text) => c.write(if(counted) text else httpHex(String#byteLength(text)) + "\r\n" + text + "\r\n"), trailers))
+    write(#BodyWriter((text) => c.write(if(counted) text else httpHex(String#byteLength(text)) + "\r\n" + text + "\r\n"), trailers, () => ""))
     if(!counted) c.write("0\r\n" + httpTrailers(trailers) + "\r\n")
   }
 }
@@ -811,6 +811,12 @@ extension (this: BodyWriter) {
     httpHeader(name, value)
     this.trailers.push((toLowerCase(name), value))
   }
+  // Wait for more of the body of the request, "" at its end. Only what comes over HTTP/2 with a
+  // `content-type` of gRPC is answered while it arrives; any other body is in the request as a whole.
+  def receive(): String = {
+    val rest = this.rest
+    rest()
+  }
 }
 
 private def httpReason(status: Int): String =
@@ -923,7 +929,7 @@ private def httpTrailers(trailers: Array<(String, String)>): String = {
 
 // Have `write` make the body of `r`, and `trailers` what stands behind it: `begin` is called before the first piece, and `send`
 // with each. `asked` is the request for a message. 0 if all is well, 1 if it failed before anything was sent, else 2.
-private def httpMakeBody(asked: String, r: #Response, trailers: Array<(String, String)>, begin: () => Unit, send: (String) => Unit): Int = {
+private def httpMakeBody(asked: String, r: #Response, trailers: Array<(String, String)>, rest: () => String, begin: () => Unit, send: (String) => Unit): Int = {
   val write = r.stream
   if(write == null) return 1
   val declared = httpDeclared(r)
@@ -951,7 +957,7 @@ private def httpMakeBody(asked: String, r: #Response, trailers: Array<(String, S
       if(declared >= 0L && sent[0] > declared) __fail("the body is longer than its Content-Length")
       start()
       tried(() => send(text))
-    }, trailers))
+    }, trailers, rest))
     if(declared >= 0L && sent[0] < declared) __fail("the body is shorter than its Content-Length")
     start()
   })
@@ -971,7 +977,7 @@ private def httpSendStream(asked: String, c: #Connection, r: #Response, more: Bo
   val size = if(isCounted) "Content-Length: #{httpDeclared(r)}\r\n" else if(isChunked) "Transfer-Encoding: chunked\r\n" else ""
   val goesOn = more && size != ""
   val trailers: Array<(String, String)> = Array#empty()
-  val made = httpMakeBody(asked, r, trailers, () => c.write(join(httpHeadOf(r, size, goesOn).toList(), "")), (text) =>
+  val made = httpMakeBody(asked, r, trailers, () => "", () => c.write(join(httpHeadOf(r, size, goesOn).toList(), "")), (text) =>
     c.write(if(isChunked) httpHex(String#byteLength(text)) + "\r\n" + text + "\r\n" else text))
   if(made == 1) {
     httpWriteResponse(c, respond(500, "internal server error\n"), false, more)
@@ -1299,7 +1305,7 @@ private def httpTwoName(asked: #Http2Request): String = {
 private def httpTwoStream(s: #HttpServer, asked: String, h: #Http2, id: Int, r: #Response, headers: List<(String, String)>): Unit = {
   httpTakeTime(s, nowMillis() + httpPatience, () => {
     val trailers: Array<(String, String)> = Array#empty()
-    val made = httpMakeBody(asked, r, trailers, () => http2Open(h, id, r.status, headers), (text) => http2Write(h, id, text))
+    val made = httpMakeBody(asked, r, trailers, () => http2Take(h, id), () => http2Open(h, id, r.status, headers), (text) => http2Write(h, id, text))
     if(made == 1) httpTwoSend(h, id, 500, [("content-type", "text/plain; charset=utf-8")], "internal server error\n")
     else if(attempt(() => http2Finish(h, id, made == 0, trailers.toList())).isErr()) httpTwoQuit(h)
     httpTwoDone(h)

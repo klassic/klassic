@@ -19,6 +19,7 @@ service Math {
   rpc Count (Number) returns (stream Number);
   rpc Sum (stream Number) returns (Number);
   rpc Two (Text) returns (stream Text);
+  rpc Talk (stream Text) returns (stream Text);
   rpc Missing (Number) returns (Number);
 }
 """)
@@ -31,6 +32,15 @@ thread(() => serveOn(listener, grpcHandler(schema, %[
   }),
   "demo.Math/Count": answeringEach((n: #Number, send: (#Number) => Unit) => { mutable i = 0; while(i < n.value) { send(#Number(i)); i += 1 } }),
   "demo.Math/Two": answeringEach((t: #Text, send: (#Text) => Unit) => { send(#Text(t.text + "!")); send(t) }),
+  "demo.Math/Talk": answeringTalk((t: #GrpcTalk<#Text, #Text>) => {
+    val send = t.send
+    val receive = t.receive
+    mutable goesOn = true
+    while(goesOn) {
+      val some = receive()
+      if(some == null || some.text == "stop") goesOn = false else send(#Text("echo " + some.text))
+    }
+  }),
   "demo.Math/Sum": answeringMany((all: List<#Number>) => #Number(all.map((n) => n.value).sum()))
 ])))
 val client = grpcClient("http://127.0.0.1:#{listener.port}", schema)
@@ -62,6 +72,16 @@ val said: String = callGrpcTalk(client, "demo.Math/Two", (t: #GrpcTalk<#Text, #T
   all
 })
 println(said)
+// Each message waits for the answer to the one before; the last one ends the talk from the other side.
+callGrpcTalk(client, "demo.Math/Talk", (t: #GrpcTalk<#Text, #Text>) => {
+  val send = t.send
+  val receive = t.receive
+  foreach(word in ["a" "ö" "漢字" "stop"]) {
+    send(#Text(word))
+    val answer = receive()
+    println(if(answer == null) "over" else answer.text)
+  }
+})
 println(grpcCode("NOT_FOUND: no such book") + " " + grpcCode("oops"))
 client.close()
 println(square(2))

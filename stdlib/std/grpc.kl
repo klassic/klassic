@@ -342,11 +342,16 @@ extension (this: GrpcClient) {
 
 // ---------- the server -----------------------------------------------------------------------
 
-// What does a method: it takes the messages of the client, and sends its own.
-record GrpcMethod { run: (#ProtoSchema, #ProtoMethod, List<Array<Byte>>, (Array<Byte>) => Unit) => Unit; many: Boolean }
+// What does a method: `next` waits for a message of the client, null behind the last, and `send` sends one.
+record GrpcMethod { run: (#ProtoSchema, #ProtoMethod, () => Array<Byte>?, (Array<Byte>) => Unit) => Unit; many: Boolean }
 
-private def grpcFirst(messages: List<Array<Byte>>): Array<Byte> =
-  if(size(messages) != 1) grpcFail("INTERNAL", "the method takes one message, not #{size(messages)}") else head(messages)
+// The only message of the client.
+private def grpcSingle(next: () => Array<Byte>?): Array<Byte> = {
+  val first = next()
+  if(first == null) return grpcFail("INTERNAL", "the method takes one message, and none came")
+  if(next() != null) grpcFail("INTERNAL", "the method takes one message, and more came")
+  first
+}
 
 private def grpcRead(schema: #ProtoSchema, name: String, message: Array<Byte>): 'a where JsonForm<'a> = attempt(() => protoToJson(schema, name, message)) match {
   case Ok(json) => fromJson(json)
@@ -355,26 +360,39 @@ private def grpcRead(schema: #ProtoSchema, name: String, message: Array<Byte>): 
 
 // A method that answers one message with another.
 def answering(f: ('a) => 'b): #GrpcMethod where JsonForm<'a>, JsonForm<'b> =
-  #GrpcMethod((schema, method, messages, send) => send(encodeProto(schema, method.output, f(grpcRead(schema, method.input, grpcFirst(messages))))), false)
+  #GrpcMethod((schema, method, next, send) => send(encodeProto(schema, method.output, f(grpcRead(schema, method.input, grpcSingle(next))))), false)
 
 // A method that answers with any number of messages: `f` sends them with its second argument.
 def answeringEach(f: ('a, ('b) => Unit) => Unit): #GrpcMethod where JsonForm<'a>, JsonForm<'b> =
-  #GrpcMethod((schema, method, messages, send) => {
-    val reply = (answer) => send(encodeProto(schema, method.output, answer))
-    f(grpcRead(schema, method.input, grpcFirst(messages)), reply)
-  }, false)
+  #GrpcMethod((schema, method, next, send) => f(grpcRead(schema, method.input, grpcSingle(next)), (answer) => send(encodeProto(schema, method.output, answer))), false)
 
 // A method that takes any number of messages. It runs once the client has sent the last one.
 def answeringMany(f: (List<'a>) => 'b): #GrpcMethod where JsonForm<'a>, JsonForm<'b> =
-  #GrpcMethod((schema, method, messages, send) => send(encodeProto(schema, method.output, f(map(messages)((message) => grpcRead(schema, method.input, message))))), true)
+  #GrpcMethod((schema, method, next, send) => {
+    val all: Array<'a> = Array#empty()
+    mutable goesOn = true
+    while(goesOn) {
+      val message = next()
+      if(message == null) goesOn = false else all.push(grpcRead(schema, method.input, message))
+    }
+    send(encodeProto(schema, method.output, f(all.toList())))
+  }, true)
+
+// A method where both sides send any number of messages, in any order. The answer ends when `f` does,
+// so `end` has nothing to do here.
+def answeringTalk(f: (#GrpcTalk<'b, 'a>) => Unit): #GrpcMethod where JsonForm<'a>, JsonForm<'b> =
+  #GrpcMethod((schema, method, next, send) => f(#GrpcTalk((answer) => send(encodeProto(schema, method.output, answer)), () => (), () => {
+    val message = next()
+    if(message == null) null else grpcRead(schema, method.input, message)
+  })), true)
 
 // A handler for `serve` and `serveTls` of std.http that answers the calls of `methods`, which are named as in
-// "demo.Book/Find". Calls of others fail with "UNIMPLEMENTED".
-def grpcHandler(schema: #ProtoSchema, methods: Map<String, #GrpcMethod>): (#Request) => #Response = {
+// "demo.Book/Find". Calls of others fail with "UNIMPLEMENTED". `most` is how many bytes a message may have.
+def grpcHandler(schema: #ProtoSchema, methods: Map<String, #GrpcMethod>, most: Int = 16777216): (#Request) => #Response = {
   mutable known: Map<String, (#ProtoMethod, #GrpcMethod)> = %[]
   foreach((name, method) in methods) {
     val (path, declared) = grpcMethod(schema, name)
-    if(declared.streamsIn && !method.many) __fail("`#{name}` takes any number of messages: use `answeringMany`")
+    if(declared.streamsIn && !method.many) __fail("`#{name}` takes any number of messages: use `answeringMany` or `answeringTalk`")
     known = Map#put(known, path, (declared, method))
   }
   val all = known
@@ -387,20 +405,15 @@ def grpcHandler(schema: #ProtoSchema, methods: Map<String, #GrpcMethod>): (#Requ
         if(found == null) grpcFail("UNIMPLEMENTED", "there is no method #{r.path}")
         else {
           val (declared, method) = found
+          // Over HTTP/1.1 it is all there.
           val whole = Array#new(1, r.body)
           val input = grpcInput(() => {
             val text = whole[0]
             whole[0] = ""
-            text
-          }, r.headers.getOrElse("grpc-encoding", "identity"), 2147483647)
-          val messages: Array<Array<Byte>> = Array#empty()
-          mutable goesOn = true
-          while(goesOn) {
-            val some = grpcTake(input)
-            if(some == null) goesOn = false else messages.push(some)
-          }
+            if(text == "") out.receive() else text
+          }, r.headers.getOrElse("grpc-encoding", "identity"), most)
           val run = method.run
-          run(schema, declared, messages.toList(), (message) => out.write(grpcWrap(message)))
+          run(schema, declared, () => grpcTake(input), (message) => out.write(grpcWrap(message)))
         }
       })
       result match {

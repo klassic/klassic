@@ -46,8 +46,7 @@ What programs in Go and Rust take from the standard library or from a package
 that nearly everyone uses, most useful first.
 
 1. **Web services**: the client of `std.http` speaks HTTP/1.1 only; that of `std.http2` is
-   there for `std.grpc`. A gRPC server has all messages of the client before its method begins,
-   so the two cannot talk back and forth.
+   there for `std.grpc`.
 2. **Encryption**: `std.tls` moves some 50 megabytes a second with ChaCha20-Poly1305 and
    with TLS 1.2; it is AES in TLS 1.3 that the processor helps with.
 
