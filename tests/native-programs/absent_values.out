@@ -18,8 +18,8 @@ true
 %[]
 500
 [apple, fig, pear]
-Err(the map does not have this key)
-Err(the map does not have this key)
+Err(the map does not have the key "q")
+Err(the map does not have the key "q")
 Err(the map does not have this key)
 6
 true

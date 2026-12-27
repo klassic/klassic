@@ -261,7 +261,7 @@ Write the `[` right behind the array: `[a [1]]` is a list of two elements.
 | Operation | Behaviour |
 |---|---|
 | `Array#new(n, v)` | `n` elements, each of them `v`. |
-| `Array#empty()`, `Array#fromList(xs)` | An empty array; one with the elements of a list. |
+| `Array#empty()`, `Array#fromList(xs)` | An empty array; one with the elements of a list, also `xs.toArray()` with `std.array`. |
 | `a[i]`, `a[i] = v`, `a[i] += v` | Read, replace, update. An index outside the array stops the program. |
 | `a.push(v)`, `a.pop()` | Add at the end; take the last element away. |
 | `a.size()`, `a.isEmpty()`, `a.toList()` | Self-explanatory. |

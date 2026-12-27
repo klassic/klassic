@@ -1,0 +1,23 @@
+// What was missing is in the message, where it can be read again.
+import std.result
+import std.list
+record P { m: Map<String, Int>; i: Int; xs: List<Float> }
+val p = #P(%["a": 1], 4, [1.5F])
+val k = "hello\nworld"
+println(attempt(() => p.m[k]))
+println(attempt(() => p.m["b"]))
+println(attempt(() => p.xs[p.i - 1]))
+println(attempt(() => p.xs[-1]))
+println(attempt(() => k[p.i * 100]))
+println(attempt(() => "abc"[3]))
+println(attempt(() => [1 2 3][3]))
+println(attempt(() => %[5L: 1][4L]))
+println(attempt(() => %[18446744073709551615UL: 1][18446744073709551614UL]))
+println(attempt(() => %[1.5: 1][2.5]))
+println(attempt(() => %[(1, 2): 1][(2, 2)]))
+val none: Map<String, Int> = %[]
+println(attempt(() => none[k.toUpperCase()]))
+println(attempt(() => none["x#{p.i}"]))
+def look(xs: List<'a>, i: Int): 'a = xs[i]
+println(attempt(() => look(["a"], 1)))
+println(range(0, 5).map((i) => attempt(() => [1 2 3][i]).getOrElse(-1)).sum())

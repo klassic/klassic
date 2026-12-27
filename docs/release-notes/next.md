@@ -171,6 +171,16 @@ More for `std.gui`:
 
 ## New in the library
 
+- `x ?? other` is `x`, or `other` if `x` is null, and `x?.name` or `x?.f()` goes on only
+  if `x` is there: `person.home?.name ?? "nowhere"`. Behind `??` may stand `return`,
+  `break` or `continue`.
+- Run-time errors of `m[key]`, `xs[i]` and `text[i]` say what was missing: `the map does
+  not have the key "b"`, `index 7 is out of range for a list of size 1`.
+- `std.test` has `assertEquals(a, b)` for values of every type, `assertNotEquals`,
+  `assertNear` and `assertFails(() => ...)`. The report of a test that failed always
+  names its line; before, a test that was a single call was missing in it.
+- `klassic doc` and editors read comments that begin with `///` as those with `//`.
+- `xs.toArray()` of `std.array` makes an array of a list.
 - `text.indexOf(part, from)` looks for a part from a character on, and
   `text.parseInt()`, `parseLong()` and `parseDouble()` need no import.
 - `m.groups()` of `std.regex`, the texts of all groups of a match.

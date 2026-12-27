@@ -216,6 +216,60 @@ fn one_mistake_is_reported_once() {
     assert_eq!(messages(&errors).lines().count(), 1, "{errors}");
 }
 
+/// A test that is a single call is named in the report all the same.
+#[test]
+fn assertions_say_what_differs_and_where() {
+    let project = Project::new(
+        "assertions",
+        &[(
+            "a.kl",
+            "import std.test\n\
+             @test def same() = { assertEquals([1.5F], [1.5F]); assertNear(0.1 + 0.2, 0.3) }\n\
+             @test def differs() = assertEquals([1], [2])\n\
+             @test def lines() = assertEquals(\"a\\nb\", \"a\\nc\")\n\
+             @test def far() = assertNear(1.0, 1.1, 0.01)\n\
+             @test def fails(): String = assertFails(() => %[\"a\": 1][\"b\"])\n\
+             @test def works() = assertFails(() => 7)\n\
+             @test def equal(): Unit = { return assertNotEquals(1L, 1L) }\n",
+        )],
+    );
+    let (code, out, errors) = project.run(&["test"]);
+    assert_eq!(code, Some(1), "{errors}");
+    // Where in the library the check stands may change.
+    let out: Vec<&str> = out
+        .lines()
+        .map(|line| line.split_once(": ").map_or(line, |(_, message)| message))
+        .collect();
+    assert_eq!(
+        out.join("\n"),
+        "a.kl\n\
+         \x20 ok    same\n\
+         \x20 FAIL  differs\n\
+         assertEquals: [1] is not [2]\n\
+         \x20         at a.kl:3:23 in differs\n\
+         \x20 FAIL  lines\n\
+         assertEquals: the texts differ\n\
+         \x20       --- first\n\
+         \x20       +++ second\n\
+         \x20       @@ -1,2 +1,2 @@\n\
+         \x20        a\n\
+         \x20       -b\n\
+         \x20       +c\n\
+         \x20         at a.kl:4:21 in lines\n\
+         \x20 FAIL  far\n\
+         assertNear: 1.0 is not within 0.01 of 1.1\n\
+         \x20         at a.kl:5:19 in far\n\
+         \x20 ok    fails\n\
+         \x20 FAIL  works\n\
+         assertFails: no error, but the value 7\n\
+         \x20         at a.kl:7:21 in works\n\
+         \x20 FAIL  equal\n\
+         assertNotEquals: both are 1\n\
+         \x20         at a.kl:8:36 in equal\n\
+         2 passed, 5 failed"
+    );
+}
+
 #[test]
 fn test_runs_each_test_on_its_own() {
     let project = Project::new(

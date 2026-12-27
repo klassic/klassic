@@ -198,6 +198,11 @@ pub enum BinaryOp {
     NotEqual,
     LogicalAnd,
     LogicalOr,
+    /// `a ?? b`: `a`, or `b` if that is null. `klassic-rewrite` writes it out.
+    OrElse,
+    /// `a?.b.c`: null if `a` is, else the right side, in which the variable
+    /// `present_name(place of a)` stands for `a`. `klassic-rewrite` writes it out.
+    IfPresent,
     BitAnd,
     BitOr,
     BitXor,
@@ -2103,6 +2108,42 @@ const MAX_TYPE_DEPTH: usize = 100;
 /// How many patterns `|` inside a pattern can stand for. The body of the arm is
 /// written once for each.
 const MAX_PATTERN_COMBINATIONS: usize = 100;
+
+/// The variable that stands for the value at `place` behind its `?.`.
+pub fn present_name(place: Span) -> String {
+    format!("{PRESENT}{}_{}", place.start, place.end)
+}
+
+const PRESENT: &str = "__present";
+
+/// Whether `expr` is what `klassic-rewrite` makes of `a?.f`. With nothing to
+/// answer, as for `a?.push(1)`, it is an `if` without `else`.
+pub fn is_present_test(expr: &Expr) -> bool {
+    let Expr::If {
+        condition,
+        else_branch: Some(other),
+        ..
+    } = expr
+    else {
+        return false;
+    };
+    matches!(other.as_ref(), Expr::Null { .. })
+        && matches!(condition.as_ref(), Expr::Binary { lhs, .. }
+            if matches!(lhs.as_ref(), Expr::Identifier { name, .. } if name.starts_with(PRESENT)))
+}
+
+/// `rest` with the values that are tested for null in front of it.
+fn all_of(rest: Expr, tested: &mut Vec<Expr>) -> Expr {
+    tested
+        .drain(..)
+        .rev()
+        .fold(rest, |rest, value| Expr::Binary {
+            span: value.span().merge(rest.span()),
+            lhs: Box::new(value),
+            op: BinaryOp::IfPresent,
+            rhs: Box::new(rest),
+        })
+}
 
 fn check_links(links: &mut usize, span: Span) -> Result<(), Diagnostic> {
     *links += 1;
@@ -4317,12 +4358,46 @@ impl Parser {
     }
 
     fn parse_comparison(&mut self) -> Result<Expr, Diagnostic> {
-        self.parse_left_associative(Self::parse_shift, |kind| match kind {
+        self.parse_left_associative(Self::parse_or_else, |kind| match kind {
             TokenKind::Less => Some(BinaryOp::Less),
             TokenKind::LessEqual => Some(BinaryOp::LessEqual),
             TokenKind::Greater => Some(BinaryOp::Greater),
             TokenKind::GreaterEqual => Some(BinaryOp::GreaterEqual),
             _ => None,
+        })
+    }
+
+    /// `a ?? b`. The lexer keeps the two characters apart, as for `<<`.
+    fn parse_or_else(&mut self) -> Result<Expr, Diagnostic> {
+        let mut expr = self.parse_shift()?;
+        let mut links = 0;
+        while self.at_or_else() {
+            self.bump();
+            let op_token = self.bump().span;
+            check_links(&mut links, op_token)?;
+            self.consume_separators();
+            let rhs = match self.peek().kind {
+                TokenKind::Break | TokenKind::Continue | TokenKind::Return => self.parse_exit()?,
+                _ => self.parse_shift()?,
+            };
+            expr = Expr::Binary {
+                span: expr.span().merge(rhs.span()),
+                lhs: Box::new(expr),
+                op: BinaryOp::OrElse,
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(expr)
+    }
+
+    fn at_or_else(&self) -> bool {
+        self.peek().kind == TokenKind::Question && self.touched_by(self.index, &TokenKind::Question)
+    }
+
+    /// Whether `kind` follows the token at `index` without a space.
+    fn touched_by(&self, index: usize, kind: &TokenKind) -> bool {
+        self.tokens.get(index + 1).is_some_and(|next| {
+            next.kind == *kind && next.span.start == self.tokens[index].span.end
         })
     }
 
@@ -4521,7 +4596,18 @@ impl Parser {
     }
 
     fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.parse_primary()?;
+        let expr = self.parse_primary()?;
+        // The values in front of each `?.`, whose rest is what follows.
+        let mut tested = Vec::new();
+        let expr = self.parse_postfix_of(expr, &mut tested)?;
+        Ok(all_of(expr, &mut tested))
+    }
+
+    fn parse_postfix_of(
+        &mut self,
+        mut expr: Expr,
+        tested: &mut Vec<Expr>,
+    ) -> Result<Expr, Diagnostic> {
         let mut links = 0;
         loop {
             check_links(&mut links, self.peek().span)?;
@@ -4595,7 +4681,7 @@ impl Parser {
             }
 
             if matches!(self.peek().kind, TokenKind::Match) {
-                expr = self.parse_postfix_match(expr)?;
+                expr = self.parse_postfix_match(all_of(expr, tested))?;
                 continue;
             }
 
@@ -4603,7 +4689,13 @@ impl Parser {
             // the next line.
             let dot = (self.index..self.tokens.len())
                 .find(|&at| !matches!(self.tokens[at].kind, TokenKind::Newline))
-                .filter(|&at| matches!(self.tokens[at].kind, TokenKind::Dot));
+                .filter(|&at| match self.tokens[at].kind {
+                    TokenKind::Dot => true,
+                    TokenKind::Question => self.touched_by(at, &TokenKind::Dot),
+                    _ => false,
+                });
+            let is_tested = dot.is_some_and(|at| self.tokens[at].kind == TokenKind::Question);
+            let dot = dot.map(|at| at + usize::from(is_tested));
             if let Some(dot) = dot
                 && matches!(
                     self.tokens.get(dot + 1).map(|token| &token.kind),
@@ -4612,6 +4704,14 @@ impl Parser {
             {
                 self.index = dot;
                 let dot_span = self.bump().span;
+                if is_tested {
+                    let span = expr.span();
+                    let name = present_name(span);
+                    tested.push(std::mem::replace(
+                        &mut expr,
+                        Expr::Identifier { name, span },
+                    ));
+                }
                 let (field, field_span) = self.expect_identifier()?;
                 let span = expr.span().merge(dot_span).merge(field_span);
                 expr = Expr::FieldAccess {
@@ -4630,6 +4730,7 @@ impl Parser {
                 let hash_span = self.bump().span;
                 let (name, name_span) = self.expect_identifier()?;
                 let rhs = self.nested(Self::parse_postfix)?;
+                expr = all_of(expr, tested);
                 let callee = Expr::Identifier {
                     name,
                     span: hash_span.merge(name_span),
@@ -4662,6 +4763,7 @@ impl Parser {
                     Some(TokenKind::Greater)
                 )
             {
+                expr = all_of(expr, tested);
                 let expr_span = expr.span();
                 let colon_span = self.bump().span;
                 let greater_span = self.bump().span;
@@ -4671,12 +4773,12 @@ impl Parser {
             }
 
             if matches!(&self.peek().kind, TokenKind::Identifier(name) if name == "map") {
-                expr = self.parse_map_syntax(expr)?;
+                expr = self.parse_map_syntax(all_of(expr, tested))?;
                 continue;
             }
 
             if matches!(&self.peek().kind, TokenKind::Identifier(name) if name == "reduce") {
-                expr = self.parse_reduce_syntax(expr)?;
+                expr = self.parse_reduce_syntax(all_of(expr, tested))?;
                 continue;
             }
 
@@ -4692,6 +4794,7 @@ impl Parser {
                 } else {
                     self.parse_postfix()?
                 };
+                expr = all_of(expr, tested);
                 let span = expr.span().merge(callee_span).merge(rhs.span());
                 expr = Expr::Call {
                     span,

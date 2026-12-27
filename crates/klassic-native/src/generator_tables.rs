@@ -78,6 +78,7 @@ fn parse_functions() -> Vec<GenericFunction> {
                     "Ref" => ValueType::Ptr,
                     "Int" => ValueType::Int,
                     "Boolean" => ValueType::Bool,
+                    "String" => ValueType::Str,
                     other => panic!("result type {other}"),
                 });
             GenericFunction {

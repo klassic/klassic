@@ -1133,10 +1133,25 @@ val files   = positionals(args)              // all that do not start with --
 
 ## std.test
 
-Lightweight assertion helpers for scripting and small test programs.
-Builds on the existing `assert` / `assertResult` builtins so failures
-print a human-readable report instead of stopping the program with a
-runtime error.
+Checks for [`@test` functions](../getting-started/checking-and-testing.md) and
+scripts. These end the test, or the program, with an error if they do not hold:
+
+| Function | Meaning |
+| --- | --- |
+| `assertEquals(a, b)` | The values are equal. Of texts with several lines the message has only what differs. |
+| `assertNotEquals(a, b)` | They are not. |
+| `assertNear(a, b, within = 1.0e-9)` | Two `Double`s are near to each other. |
+| `assertFails(() => ...)` | The function stops with a run-time error. The answer is its message. |
+
+```klassic
+import std.test
+
+assertEquals([3, 1].size(), 2)
+assertNear(0.1 + 0.2, 0.3)
+println(assertFails(() => %["a": 1]["b"]))   // the map does not have the key "b"
+```
+
+Others report on the console and go on:
 
 ```klassic
 import std.test.{expectTrue, expectEqualsInt, expectEqualsString}

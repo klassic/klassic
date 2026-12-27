@@ -2539,7 +2539,7 @@ fn what_foreach_and_indexes_take() {
         Case {
             source: "int(\"12\")",
             expect: Expect::Error(
-                ":1:1: `int` expects a number, but got String; read it with `String#parseInt`",
+                ":1:1: `int` expects a number, but got String; read it with `text.parseInt()`",
             ),
             ..Case::DEFAULT
         },
@@ -3164,4 +3164,40 @@ fn types_that_never_stop_growing_are_refused() {
     let source = "record P<a, b> { x: a; other: P<b, a>? }\nval p: P<Int, String> = #P(1, #P(\"a\", null))\nprintln(p)";
     let output = run_expression(source, false);
     assert!(String::from_utf8_lossy(&output.stdout).starts_with("#P(1, #P(a, null))\n"));
+}
+
+#[test]
+fn shorter_null_tests_say_what_is_wrong() {
+    for (source, message) in [
+        ("1 ?? 2", ":1:1: this is never null, its type is Int"),
+        (
+            "val s = \"a\"\ns?.length()",
+            ":2:1: this is never null, its type is String",
+        ),
+        (
+            "val x: Int? = 1\nx ?? \"a\"",
+            ":2:6: type mismatch: expected Int, found String",
+        ),
+        (
+            "val x: String? = \"a\"\nx?.foo",
+            ":2:1: no method or field `foo` on String",
+        ),
+        (
+            "val x: String? = \"a\"\nx?.length() + 1",
+            ":2:1: this may be null, its type is Int?",
+        ),
+        (
+            "val x: Int? = 1\nx ?: 2",
+            ":2:3: write `x ?? other` for a value to take instead of `null`",
+        ),
+        ("val x: Int? = 1\nx ??", "expected"),
+        ("val x: Int? = 1\nx? ?0", ":2:2:"),
+    ] {
+        let output = run_expression(source, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(message),
+            "{source}: {stderr}"
+        );
+    }
 }

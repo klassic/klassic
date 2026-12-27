@@ -23,8 +23,23 @@ def klassicArrayList(array, size: Int, rest: Ref): Ref =
 def klassicArrayRange(at: Int, size: Int): Ref =
   __ref("index #{at} is out of range for an array of size #{size}")
 
+def klassicListRange(at: Int, size: Int): Ref =
+  __ref("index #{at} is out of range for a list of size #{size}")
+
+def klassicStringRange(at: Int, size: Int): Ref =
+  __ref("index #{at} is out of range for a string of length #{size}")
+
+// A text as a failure shows it.
+def klassicShortened(text: String): String =
+  replaceAll(if(length(text) > 60) "#{substring(text, 0, 60)}..." else text, "\n", "\\n")
+
+def klassicNoText(key: String): Ref =
+  __ref("the map does not have the key \"#{klassicShortened(key)}\"")
+
+// The words of large `UInt64`s look negative here.
+def klassicNoNumber(key: Int): Ref =
+  __ref(if(key < 0) "the map does not have this key" else "the map does not have the key #{key}")
+
 // What a failure says about a text that is not a number.
-def klassicUnread(before: String, text: String, behind: String): Ref = {
-  val shown = replaceAll(if(length(text) > 60) "#{substring(text, 0, 60)}..." else text, "\n", "\\n")
-  __ref("#{before}\"#{shown}\"#{behind}")
-}
+def klassicUnread(before: String, text: String, behind: String): Ref =
+  __ref("#{before}\"#{klassicShortened(text)}\"#{behind}")

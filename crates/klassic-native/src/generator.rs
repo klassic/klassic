@@ -9810,7 +9810,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.ldr_imm(Reg::X1, Reg::X0, 0);
                 self.asm.branch(found, BranchKind::CompareNonZero(Reg::X1));
                 self.asm.bind(missing);
-                self.emit_runtime_error("index out of range for the string");
+                self.emit_index_error(&arguments[0], &arguments[1], span)?;
                 self.asm.bind(found);
                 Ok(Some(ValueType::Str))
             }
@@ -11003,7 +11003,7 @@ impl<M: Machine> Emitter<M> {
                     ValueType::EmptyMap => {
                         self.expression(&arguments[1])?;
                         if name == "klassicMapAt" {
-                            self.emit_runtime_error(NO_SUCH_KEY);
+                            self.emit_key_error(&arguments[1], span)?;
                             return Ok(Some(ValueType::Never));
                         }
                         self.asm.mov_imm64(Reg::X0, 0);
@@ -11025,7 +11025,7 @@ impl<M: Machine> Emitter<M> {
                 if name == "klassicMapAt" {
                     let found = self.asm.new_label();
                     self.asm.branch(found, BranchKind::CompareNonZero(Reg::X0));
-                    self.emit_runtime_error(NO_SUCH_KEY);
+                    self.emit_key_error(&arguments[1], span)?;
                     self.asm.bind(found);
                     let value = elem_value_type(value_elem);
                     self.emit_load_field(Reg::X0, 8, value);

@@ -14,9 +14,9 @@ Ok(13)
 607
 706
 😀
-Err(index out of range for the string)
-Err(index out of range for the string)
-Err(index out of range for the string)
+Err(index 3 is out of range for a string of length 3)
+Err(index -1 is out of range for a string of length 3)
+Err(index 0 is out of range for a string of length 0)
 [a日😀]
 #{f} #{x} 6
 -5

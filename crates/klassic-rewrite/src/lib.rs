@@ -6,7 +6,7 @@
 //! function each, and `f(_)`, an argument that is nothing but a placeholder,
 //! belongs to the call. Each `_` is a parameter of its own.
 
-use klassic_syntax::{Expr, MatchArm};
+use klassic_syntax::{BinaryOp, Expr, MatchArm, present_name};
 
 /// The call that `x[i]` is.
 const INDEX: &str = "Array#get";
@@ -16,7 +16,88 @@ pub fn rewrite_expression(mut expr: Expr) -> Expr {
     if has_placeholder(&expr) {
         close(&mut expr);
     }
+    write_out_null_tests(&mut expr);
+    keep_tests_in_traces(&mut expr);
     expr
+}
+
+/// A test often is a single call, as in `@test def adds() = assertEquals(1 + 1, 2)`.
+/// As a tail call it would leave no trace of the test, which is where one looks
+/// for what failed.
+fn keep_tests_in_traces(expr: &mut Expr) {
+    match expr {
+        Expr::Block { expressions, .. } => expressions.iter_mut().for_each(keep_tests_in_traces),
+        Expr::DefDecl {
+            test: true, body, ..
+        } => {
+            let span = body.span();
+            let value = std::mem::replace(&mut **body, Expr::Unit { span });
+            let name = "__outcome".to_owned();
+            let expressions = vec![
+                Expr::VarDecl {
+                    mutable: false,
+                    name: name.clone(),
+                    annotation: None,
+                    value: Box::new(value),
+                    span,
+                },
+                Expr::Identifier { name, span },
+            ];
+            **body = Expr::Block { expressions, span };
+        }
+        _ => {}
+    }
+}
+
+/// `a ?? b` becomes `{ val v = a; if(v != null) v else b }`, and `a?.f`
+/// becomes `{ val v = a; if(v != null) v.f else null }`.
+fn write_out_null_tests(expr: &mut Expr) {
+    if let Expr::Binary {
+        lhs,
+        op: op @ (BinaryOp::OrElse | BinaryOp::IfPresent),
+        rhs,
+        span,
+    } = expr
+    {
+        let span = *span;
+        let place = lhs.span();
+        let name = present_name(place);
+        let take = |expr: &mut Expr| std::mem::replace(expr, Expr::Unit { span });
+        let value = take(lhs);
+        let rest = take(rhs);
+        let present = Expr::Identifier {
+            name: name.clone(),
+            span: place,
+        };
+        let (then_branch, else_branch) = match op {
+            BinaryOp::OrElse => (present.clone(), rest),
+            _ => (rest, Expr::Null { span }),
+        };
+        *expr = Expr::Block {
+            expressions: vec![
+                Expr::VarDecl {
+                    mutable: false,
+                    name,
+                    annotation: None,
+                    value: Box::new(value),
+                    span: place,
+                },
+                Expr::If {
+                    condition: Box::new(Expr::Binary {
+                        lhs: Box::new(present),
+                        op: BinaryOp::NotEqual,
+                        rhs: Box::new(Expr::Null { span: place }),
+                        span: place,
+                    }),
+                    then_branch: Box::new(then_branch),
+                    else_branch: Some(Box::new(else_branch)),
+                    span,
+                },
+            ],
+            span,
+        };
+    }
+    expr.for_each_child_mut(&mut write_out_null_tests);
 }
 
 fn is_placeholder(expr: &Expr) -> bool {
