@@ -2743,7 +2743,8 @@ fn mistakes_are_found_wherever_they_are() {
             ":1:1: match on `String` is not exhaustive: it needs a `case _`",
         ),
         (
-            "import std.concurrent\nval ch: Channel<Int> = channel()\nforeach(x in ch) println(x)".to_string(),
+            "import std.concurrent\nval ch: Channel<Int> = channel()\nforeach(x in ch) println(x)"
+                .to_string(),
             ":3:14: `foreach` walks a list, an array, a set, a map or a string, but this is #Channel<Int>, which has a method for it: `.foreach((x) => ...)`",
         ),
         (

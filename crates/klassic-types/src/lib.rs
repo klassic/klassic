@@ -6128,7 +6128,8 @@ impl TypeChecker {
                 let schema = self.record_schemas[&name].as_variant(&name);
                 (name, schema, args)
             }
-            ty if ty.is_numeric() || ty == Type::String => {
+            Type::Dynamic | Type::Null => return Ok(()),
+            ty => {
                 return Err(type_error(
                     span,
                     format!(
@@ -6137,7 +6138,6 @@ impl TypeChecker {
                     ),
                 ));
             }
-            _ => return Ok(()),
         };
         let patterns: Vec<&klassic_syntax::Pattern> = arms
             .iter()
