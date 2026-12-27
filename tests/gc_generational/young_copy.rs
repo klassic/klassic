@@ -10,8 +10,8 @@ fn native_second_worker_copies_young_referents_of_shared_captures() {
     // enums on x86-64 and nominal records on Mach-O.
     let (definition, constructor) = if cfg!(target_os = "macos") {
         (
-            "record Entry { value: Int }\ndef get(item: Entry): Int = item.value",
-            "Entry",
+            "record Entry { value: Int }\ndef get(item: Entry): Int = item.value\ndef made(value: Int): Entry = Entry { value }",
+            "made",
         )
     } else {
         (
