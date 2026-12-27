@@ -15852,6 +15852,8 @@ fn emit_program_knowing<M: Machine + Default>(
     emitter.lambda_bindings.push(HashMap::default());
     emitter.dict_bindings.push(HashMap::default());
     emitter.alias_bindings.push(HashMap::default());
+    emitter.literal_strings.push(HashMap::default());
+    emitter.literal_doubles.push(HashMap::default());
     emitter.cell_scope_bases.push(0);
     emitter.scope_root_counts.push(0);
     collect_records(expr, &mut emitter);
