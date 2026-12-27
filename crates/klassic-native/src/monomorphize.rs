@@ -1285,6 +1285,23 @@ fn is_specializable(def: &Expr) -> bool {
     (generic || unannotated) && (says_null || !contains_null(body))
 }
 
+/// Whether the types of all parameters are written, without variables.
+fn is_concrete(method: &Expr) -> bool {
+    let Expr::DefDecl {
+        type_params,
+        param_annotations,
+        ..
+    } = method
+    else {
+        return false;
+    };
+    param_annotations.iter().all(|annotation| {
+        annotation
+            .as_ref()
+            .is_some_and(|annotation| !has_type_variable(&annotation.text, type_params))
+    })
+}
+
 fn contains_null(expr: &Expr) -> bool {
     match expr {
         Expr::Null { .. } => true,
@@ -1439,14 +1456,26 @@ pub(crate) fn instantiate_annotations(
 }
 
 fn rename_sites(expr: &mut Expr, enclosing: &Option<String>, renames: &mut Renames) {
-    // A use in an extension or an instance has no enclosing name to tell it by,
-    // and its type variables may have been taken for some type. The functions
-    // that are made out of the methods used have a name.
-    if matches!(
-        expr,
-        Expr::ExtensionDeclaration { .. } | Expr::InstanceDeclaration { .. }
-    ) {
-        return;
+    // The type variables of an instance or a generic extension may have been
+    // taken for some type. The functions that are made out of the methods used
+    // have a name and types of their own.
+    match expr {
+        Expr::InstanceDeclaration { .. } => return,
+        Expr::ExtensionDeclaration { .. } => {
+            let concrete: Vec<bool> = extension_methods(std::slice::from_ref(expr))
+                .iter()
+                .map(|method| is_concrete(&method.as_function()))
+                .collect();
+            if let Expr::ExtensionDeclaration { methods, .. } = expr {
+                for (method, concrete) in methods.iter_mut().zip(concrete) {
+                    if concrete {
+                        rename_sites(method, enclosing, renames);
+                    }
+                }
+            }
+            return;
+        }
+        _ => {}
     }
     let mut renamed =
         |name: &str, span: Span| renames.next((enclosing.clone(), (span.start, span.end)), name);

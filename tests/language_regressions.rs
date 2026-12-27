@@ -3144,3 +3144,24 @@ fn a_type_can_say_how_it_is_shown_within_limits() {
         );
     }
 }
+
+#[test]
+fn types_that_never_stop_growing_are_refused() {
+    for source in [
+        "enum G<a> { case Z; case S(x: a, g: G<List<a>>) }\nprintln(S(1, Z))",
+        "enum G<a> { case Z; case S(x: a, g: () => G<(a, a)>) }\nprintln(1)",
+        "record G<a> { x: a; h: H<List<a>>? }\nrecord H<a> { g: G<a>? }\nprintln(1)",
+    ] {
+        let output = run_expression(source, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success()
+                && stderr.contains(":1:1: `G` contains itself at types that never stop growing"),
+            "{source}: {stderr}"
+        );
+    }
+    // Arguments in another order come back to where they began.
+    let source = "record P<a, b> { x: a; other: P<b, a>? }\nval p: P<Int, String> = #P(1, #P(\"a\", null))\nprintln(p)";
+    let output = run_expression(source, false);
+    assert!(String::from_utf8_lossy(&output.stdout).starts_with("#P(1, #P(a, null))\n"));
+}

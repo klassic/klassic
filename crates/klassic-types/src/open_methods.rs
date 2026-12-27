@@ -164,6 +164,7 @@ impl TypeChecker {
                 found.push((receiver, method));
             }
         }
+        let announced = &self.announced;
         let mut declared: Vec<(String, StoredType)> = USER_EXTENSION_METHODS.with(|registry| {
             registry
                 .borrow()
@@ -172,6 +173,10 @@ impl TypeChecker {
                 .flat_map(|((receiver, _), declared)| {
                     declared
                         .iter()
+                        .filter(|(receiver, _)| {
+                            announced.is_empty()
+                                || !announced.contains(&(receiver.clone(), name.to_string()))
+                        })
                         .map(|(_, stored)| (receiver.clone(), stored.clone()))
                 })
                 .collect()

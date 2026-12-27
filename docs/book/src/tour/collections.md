@@ -130,16 +130,15 @@ foreach((x, i) in zipWithIndex(["a", "b", "c"])) {
 
 Each has a dot-callable twin: `.flatten` is implicit through the free
 function, while `.takeWhile(p)`, `.dropWhile(p)`, `.chunk(n)`,
-`.slice(from, to)`, `.maxBy(key)`, `.minBy(key)`, and
-`.zipWithIndex()` mirror the free functions. `.scanLeft(init)` is curried,
-so the folding function comes second:
+`.slice(from, to)`, `.maxBy(key)`, `.minBy(key)`,
+`.scanLeft(init, f)`, and `.zipWithIndex()` mirror the free functions:
 
 ```klassic
 import std.list
 
 println([1, 2, 3, 4, 5].chunk(2))              // [[1, 2], [3, 4], [5]]
 println([10, 20, 30, 40].slice(1, 3))           // [20, 30]
-println([1, 2, 3].scanLeft(0)((a, b) => a + b))   // [0, 1, 3, 6]
+println([1, 2, 3].scanLeft(0, (a, b) => a + b))    // [0, 1, 3, 6]
 ```
 
 ## Maps
