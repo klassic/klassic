@@ -1705,6 +1705,15 @@ private def guiFillColumn(id: Int, at: Int, column: Long): Unit = {
   gObjectSetData(column, "cell", cell)
 }
 
+// The width of a list beside pages that shows only icons
+private def backendSideWidth(): Int = 44
+
+// The titles go so far to the right that they are not seen.
+private def backendNarrow(id: Int): Unit = {
+  gObjectSetInt(gObjectGetData(guiColumnAt(id, 0), "cell"), "xpad", if(guiIsNarrow(id)) 80 else 8, 0L)
+  gtkWidgetQueueDraw(guiHandle(id))
+}
+
 private def backendCellKind(id: Int, column: Int): Unit = {
   val place = guiColumnAt(id, column)
   gtkTreeViewColumnClear(place)
@@ -1868,7 +1877,7 @@ private def backendColumns(id: Int): Unit = {
     val width = if(table) guiWidths[id][at] else -1
     // The space around the words of a title is 28 wide.
     gtkTreeViewColumnSetMinWidth(column, 30)
-    gtkTreeViewColumnSetFixedWidth(column, if(width < 0) 60 else width)
+    gtkTreeViewColumnSetFixedWidth(column, if(guiIsSide(id)) 30 else if(width < 0) 60 else width)
     gtkTreeViewColumnSetExpand(column, guiOne(width < 0))
     gtkTreeViewColumnSetResizable(column, guiOne(table))
     gtkTreeViewColumnSetClickable(column, guiOne(table))

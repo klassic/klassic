@@ -1304,7 +1304,15 @@ private def backendTip(id: Int, text: String): Unit = {
 }
 
 // Tell a screen reader the name of a widget.
-private def backendSpeak(id: Int, name: String): Unit = guiSet(guiHandle(id), "setAccessibilityLabel:", guiString(name))
+private def backendSpeak(id: Int, name: String): Unit = {
+  val view = guiHandle(id)
+  guiSet(view, "setAccessibilityLabel:", guiString(name))
+  if(guiIsCanvas(guiKind(id))) {
+    // A view of one's own is passed over unless it says that it is something.
+    guiSet(view, "setAccessibilityElement:", 1L)
+    guiSet(view, "setAccessibilityRole:", guiString("AXImage"))
+  }
+}
 
 private def backendHint(id: Int): Unit = {
   val pool = poolPush()
@@ -1871,7 +1879,7 @@ private def backendColumns(id: Int): Unit = {
   while(at < guiHeads[id].size()) {
     val column = guiColumnAt(view, at)
     val width = if(table) guiWidths[id][at] else -1
-    guiSetDouble(column, "setMinWidth:", 24.0)
+    guiSetDouble(column, "setMinWidth:", if(guiIsSide(id)) 20.0 else 24.0)
     guiSetDouble(column, "setWidth:", double(if(width < 0) 80 else guiMost(width - 8, 24)))
     // NSTableColumnAutoresizingMask, NSTableColumnUserResizingMask
     guiSet(column, "setResizingMask:", if(width < 0) 3L else 2L)
@@ -2107,6 +2115,13 @@ private def guiLabelView(id: Int, view: Long, name: String, text: String, right:
   val (ink, ground, bold) = guiCellLook(id, row, column, false)
   guiSet(words, "setFont:", if(bold) guiFontOf(if(guiInts[id][pSize] > 0) guiPoints(guiInts[id][pSize]) else 13.0, true) else guiFontFor(id))
   guiSet(words, "setStringValue:", guiString(text))
+  if(guiIsSide(id)) {
+    // The title is then a tooltip, in place of the one for texts that are cut off.
+    val narrow = guiIsNarrow(id)
+    guiSetDouble(words, "setAlphaValue:", if(narrow) 0.0 else 1.0)
+    guiSet(words, "setAllowsExpansionToolTips:", guiOneLong(!narrow))
+    guiSet(cell, "setToolTip:", if(narrow) guiString(text) else 0L)
+  }
   // NSTextAlignmentRight
   guiSet(words, "setAlignment:", if(right) 2L else 0L)
   if(guiInts[id][pColor] >= 0 || guiDyed[id]) {
@@ -2123,15 +2138,16 @@ private def guiLabelView(id: Int, view: Long, name: String, text: String, right:
   val bounds = sendForFrame(cell, selector("bounds"))
   val room = double(guiBefore(id, column))
   if(column == 0 && guiCheckable[id]) {
-    guiShowTick(id, cell, 7001L, guiIsTicked(id, row), guiInts[id][pEnabled] == 1, 0.0, bounds.height)
+    guiShowTick(id, cell, 7001L, text, guiIsTicked(id, row), guiInts[id][pEnabled] == 1, 0.0, bounds.height)
   }
   val kind = guiCellKind(id, column)
   if(guiMakesKinds && kind == guiTickCells) {
-    guiShowTick(id, cell, 7002L, guiCellTicked(id, row, column), guiInts[id][pEnabled] == 1 && guiInts[id][pStyle] == 1, double(guiNearest((bounds.width - 18.0) / 2.0)), bounds.height)
+    guiShowTick(id, cell, 7002L, guiHeads[id][column], guiCellTicked(id, row, column), guiInts[id][pEnabled] == 1 && guiInts[id][pStyle] == 1, double(guiNearest((bounds.width - 18.0) / 2.0)), bounds.height)
   } else if(guiMakesKinds && kind == guiBarCells) {
     guiShowShare(id, cell, text, room, bounds)
   }
-  guiShowSign(id, cell, sign, if(column == 0 && guiCheckable[id]) double(guiTickRoom) else 0.0, bounds.height)
+  // 3 to the right is the middle of a list of icons.
+  guiShowSign(id, cell, sign, if(guiIsNarrow(id)) 3.0 else if(column == 0 && guiCheckable[id]) double(guiTickRoom) else 0.0, bounds.height)
   val size = sendForExtent(words, selector("intrinsicContentSize"))
   sendR(words, selector("setFrame:"), #GuiFrame(room, double(guiNearest((bounds.height - size.height) / 2.0)), bounds.width - room, size.height))
   cell
@@ -2170,7 +2186,7 @@ private def guiShowShare(id: Int, cell: Long, share: String, left: Double, bound
 
 // A check box in a cell, which is made for the first one: that of the row, or that
 // of a column with check boxes. No other views in a cell have these numbers.
-private def guiShowTick(id: Int, cell: Long, tag: Long, checked: Boolean, enabled: Boolean, left: Double, height: Double): Unit = {
+private def guiShowTick(id: Int, cell: Long, tag: Long, name: String, checked: Boolean, enabled: Boolean, left: Double, height: Double): Unit = {
   mutable box = sendA(cell, selector("viewWithTag:"), tag)
   if(box == 0L) {
     box = guiNew("NSButton")
@@ -2187,10 +2203,17 @@ private def guiShowTick(id: Int, cell: Long, tag: Long, checked: Boolean, enable
     guiSay0(box, "release")
   }
   guiSet(box, "setState:", guiOneLong(checked))
+  guiSet(box, "setAccessibilityLabel:", guiString(name))
   guiSet(box, "setEnabled:", guiOneLong(enabled))
   sendR(box, selector("setFrame:"), #GuiFrame(left, double(guiNearest((height - 18.0) / 2.0)), 20.0, 18.0))
   ()
 }
+
+// The width of a list beside pages that shows only icons: 16 at each side belong
+// to the style of the table and 8 to the space between columns.
+private def backendSideWidth(): Int = 60
+
+private def backendNarrow(id: Int): Unit = guiSay0(guiHandle(id), "reloadData")
 
 private def backendCheckable(id: Int): Unit = guiSay0(guiHandle(id), "reloadData")
 

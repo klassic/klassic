@@ -125,6 +125,14 @@ private def guiCellWords(id: Int, line: Int, column: Int): String = guiCellKind(
   case _ => guiCell(id, line, column)
 }
 
+// What a screen reader says for a cell where it cannot see the check box itself.
+private def guiCellSpoken(id: Int, line: Int, column: Int): String = {
+  if(guiCellKind(id, column) == guiTickCells) {
+    val checked = guiCellTicked(id, guiRowAt(id, line), column)
+    if(backendLanguage() == "ja") (if(checked) "オン" else "オフ") else if(checked) "checked" else "not checked"
+  } else guiCellWords(id, line, column)
+}
+
 // How much of a bar is filled for "45", "45.5" or "45%".
 private def guiShareOf(text: String): Int = if(!guiMakesKinds) 0 else {
   mutable share = 0

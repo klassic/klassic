@@ -1,7 +1,7 @@
 module std.dir
 
 import std.file.{fileInfo}
-import std.list.{sort, sortBy}
+import std.list.{sort}
 import std.result.{attempt}
 
 // Directories, and what is in them.
@@ -234,53 +234,4 @@ def glob(pattern: String): List<String> = {
     before = path
   }
   once.toList()
-}
-
-// ---------- changes ------------------------------------------------------------------
-
-enum DirChange {
-  case Created(path: String)
-  case Changed(path: String)
-  case Deleted(path: String)
-}
-
-// What is at `path` and below: each path with its time and size, or a sign for a directory.
-private def dirState(path: String, enter: (String) => Boolean): Map<String, (Long, Long)> = {
-  mutable state: Map<String, (Long, Long)> = %[]
-  val open: Array<String> = Array#fromList([path])
-  while(open.size() > 0) {
-    val one = open.pop()
-    val found = fileInfo(one, false)
-    // Files may come and go while this looks around.
-    if(found != null) {
-      state = Map#put(state, one, if(found.isDirectory) (0L, -1L) else (found.modified, found.size))
-      if(found.isDirectory && (one == path || enter(one))) attempt(() => Dir#list(one)) match {
-        case Ok(names) => foreach(name in names) open.push(dirJoin(one, name))
-        case Err(_) => ()
-      }
-    }
-  }
-  state
-}
-
-// Look at `path`, a file or a directory with all that is below it, every `every` milliseconds, and give
-// `f` what has changed since the last time, in the order of the paths, until it answers false. `enter`
-// is as for `walk`. It does not follow symbolic links.
-def watch(path: String, f: (List<DirChange>) => Boolean, every: Int = 500, enter: (String) => Boolean = (directory) => true): Unit = {
-  if(fileInfo(path, false) == null) __fail("cannot watch #{path}: there is no such file or directory")
-  mutable before = dirState(path, enter)
-  mutable goesOn = true
-  while(goesOn) {
-    sleep(every)
-    val now = dirState(path, enter)
-    val changes: Array<(String, DirChange)> = Array#empty()
-    foreach((one, state) in now) {
-      val old = before.get(one)
-      if(old == null) changes.push((one, Created(one)))
-      else if(old != state) changes.push((one, Changed(one)))
-    }
-    foreach((one, _) in before) if(!Map#containsKey(now, one)) changes.push((one, Deleted(one)))
-    before = now
-    if(changes.size() > 0) goesOn = f(map(sortBy(changes.toList(), (change) => change._1))((change) => change._2))
-  }
 }
