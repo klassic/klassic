@@ -9,9 +9,9 @@ import std.net.{connect, listen, netRaiseLimit}
 import std.result.{attempt}
 import std.time.{millisOf, nowMillis}
 import std.workers.{workers}
-import std.tls.{connectTls, secureAs}
+import std.tls.{connectTls, connectTlsFor, secureAs}
 
-// HTTP/1.1, as a client and as a server; a server speaks HTTP/2 as well.
+// HTTP/1.1, as a client and as a server; a server and a `session()` speak HTTP/2 as well.
 // Both speak `https` as well, by std.tls.
 //
 // A body is a `String` that holds the bytes as they are: UTF-8 text can be
@@ -30,8 +30,12 @@ record BodyReader { next: () => String; held: Array<String> }
 
 // Connections that are open for further requests: `servers[i]` names what
 // `open[i]` is connected to, while no request uses it. `kept` holds the cookies of the
-// servers. Several threads can use it at once; `guard` is for looking into it.
-record Session { guard: #Lock; servers: Array<String>; open: Array<#Connection>; kept: Array<#KeptCookie> }
+// servers. `shared` has the connections that speak HTTP/2, over which requests of several threads
+// go at once. Several threads can use a session; `guard` is for looking into it.
+record Session { guard: #Lock; shared: Array<#SharedConnection>; servers: Array<String>; open: Array<#Connection>; kept: Array<#KeptCookie> }
+
+// `state[0]` is 1 once no new request is to use it: it is closed after the last one.
+record SharedConnection { server: String; client: #Http2Client; state: Array<Int> }
 
 // `domain` is in lower case; `exactly` says that only this host gets the cookie, not
 // those below it. `expires` is in milliseconds since 1970, or null for one that
@@ -364,9 +368,12 @@ private def httpHas(headers: Map<String, String>, name: String): Boolean = {
 
 // The same, where the server may compress the answer, which is made whole here. Who
 // asks for an encoding or for a part gets the answer as it comes.
-private def httpAsk(c: #Connection, state: Array<Int>, method: String, url: #HttpUrl, headers: Map<String, String>, body: String): #Response = {
-  if(httpHas(headers, "accept-encoding") || httpHas(headers, "range")) return httpExchange(c, state, method, url, headers, body)
-  val answer = httpExchange(c, state, method, url, Map#put(headers, "Accept-Encoding", "gzip"), body)
+private def httpAsk(c: #Connection, state: Array<Int>, method: String, url: #HttpUrl, headers: Map<String, String>, body: String): #Response =
+  httpUnpacked(headers, (sent) => httpExchange(c, state, method, url, sent, body))
+
+private def httpUnpacked(headers: Map<String, String>, exchange: (Map<String, String>) => #Response): #Response = {
+  if(httpHas(headers, "accept-encoding") || httpHas(headers, "range")) return exchange(headers)
+  val answer = exchange(Map#put(headers, "Accept-Encoding", "gzip"))
   if(answer.body == "" || !Map#containsKey(answer.headers, "content-encoding") || toLowerCase(answer.headers["content-encoding"]) != "gzip") return answer
   val bytes = bytesOf(answer.body)
   if(!isGzip(bytes)) __fail("the answer is not compressed as it says")
@@ -562,7 +569,7 @@ def post(url: String, body: String, contentType: String = "application/json"): #
 def session(): #Session = {
   // Only for its type.
   val none = #Connection(0L, Array#new(0, 0L), Array#new(0, 0), Array#new(0, ""), Array#new(0, __handler(() => ())))
-  #Session(lock(), Array#new(0, ""), Array#new(0, none), Array#empty())
+  #Session(lock(), Array#empty(), Array#new(0, ""), Array#new(0, none), Array#empty())
 }
 
 private def httpNameOf(url: #HttpUrl): String = "#{url.secure} #{url.port} #{toLowerCase(url.host)}"
@@ -713,38 +720,148 @@ private def httpSend(s: #Session, method: String, url: String, given: Map<String
     val answer = httpAsk(c, state, method, target, headers, body)
     httpKeep(s, target, answer.headers)
     answer
+  }, (client, state, target, headers) => {
+    val answer = httpUnpacked(headers, (sent) => httpShare(client, state, method, target, sent, body, null, timeout, (answer: #Response, reader: #BodyReader) => answer.copy(body = reader.readAll())))
+    httpKeep(s, target, answer.headers)
+    answer
   })
 
-// Have `exchange` send a request and read the answer over a connection of the session.
-private def httpSendBy(s: #Session, method: String, url: String, given: Map<String, String>, timeout: Int, exchange: (#Connection, Array<Int>, #HttpUrl, Map<String, String>) => 'a): 'a = {
+// What belongs to a connection of HTTP/1, and what is said by the message itself.
+private val httpTwoOwn: List<String> = ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "content-length"]
+
+// Send a request over a connection that speaks HTTP/2, and have `use` read the answer. `state[1]` becomes 1 once
+// the server may have done something for it.
+private def httpShare(client: #Http2Client, state: Array<Int>, method: String, url: #HttpUrl, headers: Map<String, String>, body: String, write: ((#BodyWriter) => Unit)?, timeout: Int, use: (#Response, #BodyReader) => 'a): 'a = {
+  val host = if(contains(url.host, ":")) "[" + url.host + "]" else url.host
+  mutable authority = if(url.port == (if(url.secure) 443 else 80)) host else "#{host}:#{url.port}"
+  val others: Array<(String, String)> = Array#empty()
+  mutable isCounted = false
+  foreach((name, value) in httpEntries(headers)) {
+    // This also refuses what would end a header early.
+    httpHeader(name, value)
+    val lower = toLowerCase(name)
+    if(lower == "host") authority = value
+    else if(!contains(httpTwoOwn, lower) && lower != "te") others.push((lower, value))
+    if(lower == "content-length") isCounted = true
+  }
+  if(write == null && !isCounted && (body != "" || method == "POST" || method == "PUT")) others.push(("content-length", "#{String#byteLength(body)}"))
+  val fields = Array#fromList([(":method", method), (":scheme", if(url.secure) "https" else "http"), (":authority", authority), (":path", url.target)])
+  foreach(other in others) fields.push(other)
+  val hasBody = write != null || body != ""
+  // Nothing of the request is sent if this fails, say because the server has closed the connection.
+  state[2] = 1
+  val call = client.begin(fields.toList(), !hasBody, patience = timeout)
+  state[2] = 0
+  val result = attempt(() => {
+    if(write != null) {
+      val trailers: Array<(String, String)> = Array#empty()
+      write(#BodyWriter((text) => client.send(call, text, false), trailers, () => ""))
+      client.send(call, "", true)
+    } else if(hasBody) client.send(call, body, true)
+    val fields = client.headersOf(call)
+    state[1] = 1
+    use(httpSharedAnswer(fields), #BodyReader(() => client.readSome(call), Array#empty()))
+  })
+  // A request that the server says it has not looked at can be sent again, whatever it is.
+  if(result.isErr() && call.state[1] == 1) state[2] = 1
+  client.stop(call)
+  result match {
+    case Ok(value) => value
+    case Err(message) => __fail(message)
+  }
+}
+
+private def httpSharedAnswer(fields: List<(String, String)>): #Response = {
+  mutable status = 0
+  mutable headers: Map<String, String> = %[]
+  foreach((name, value) in fields) {
+    if(name == ":status") status = httpNumber(value, 10)
+    else {
+      val before = headers.get(name)
+      headers = Map#put(headers, name, if(before == null) value else before + (if(name == "set-cookie") "\n" else ", ") + value)
+    }
+  }
+  #Response(status, headers, "", null)
+}
+
+// The connection to `server` that speaks HTTP/2, if there is one. Those that nobody is to use any more
+// are closed on the way.
+private def httpTakeShared(s: #Session, server: String): #SharedConnection? = {
+  val over: Array<#Http2Client> = Array#empty()
+  val found: #SharedConnection? = s.guard.hold(() => {
+    mutable best: #SharedConnection? = null
+    mutable left = 0
+    mutable i = 0
+    while(i < s.shared.size()) {
+      val one = s.shared[i]
+      if(!one.client.isOpen()) one.state[0] = 1
+      if(one.state[0] == 1 && one.client.isIdle()) over.push(one.client)
+      else {
+        s.shared[left] = one
+        left += 1
+        if(one.state[0] == 0 && one.server == server) {
+          // Threads that began at once have made one each: one is enough.
+          if(best == null) best = one else one.state[0] = 1
+        }
+      }
+      i += 1
+    }
+    while(s.shared.size() > left) s.shared.pop()
+    best
+  })
+  foreach(client in over) attempt(() => client.close())
+  found
+}
+
+// Have `exchange` send a request and read the answer over a connection of the session, or `share` over one
+// that speaks HTTP/2.
+private def httpSendBy(s: #Session, method: String, url: String, given: Map<String, String>, timeout: Int, exchange: (#Connection, Array<Int>, #HttpUrl, Map<String, String>) => 'a, share: (#Http2Client, Array<Int>, #HttpUrl, Map<String, String>) => 'a): 'a = {
   if(!httpIsToken(method)) __fail("`#{method}` is not a method")
   val target = httpUrl(url)
   val cookies = if(httpHas(given, "cookie")) "" else httpCookies(s, target)
   val headers = if(cookies == "") given else Map#put(given, "Cookie", cookies)
   val server = httpNameOf(target)
-  mutable kept = httpTake(s, server)
+  mutable shared = if(target.secure) httpTakeShared(s, server) else null
+  mutable kept = if(shared == null) httpTake(s, server) else None
+  mutable tries = 0
   while(true) {
-    val c = kept match {
-      case Some(open) => open
-      case None => httpConnect(target, timeout)
+    tries += 1
+    // 1 if the connection can be used again, 1 once the server has answered, and 1 if it has not
+    // looked at the request.
+    val state = Array#fromList([1, 0, 0])
+    val isUsed = shared != null || kept.isSome()
+    if(shared == null && kept.isNone() && target.secure) {
+      val (spoken, c) = connectTlsFor(target.host, target.port, ["h2", "http/1.1"], timeout = timeout)
+      if(spoken == "h2") {
+        val made = #SharedConnection(server, http2Client(c), Array#new(1, 0))
+        s.guard.hold(() => s.shared.push(made))
+        shared = made
+      } else kept = Some(c)
     }
-    val state = Array#fromList([1, 0])
-    c.timeout(timeout)
-    attempt(() => exchange(c, state, target, headers)) match {
-      case Ok(answer) => {
-        if(state[0] == 1) {
-          s.guard.hold(() => {
-            s.servers.push(server)
-            s.open.push(c)
-          })
-        } else httpDrop(c)
-        return answer
+    val over = shared
+    val outcome = if(over != null) attempt(() => share(over.client, state, target, headers)) else {
+      val c = kept match {
+        case Some(open) => open
+        case None => connect(target.host, target.port)
       }
+      c.timeout(timeout)
+      val done = attempt(() => exchange(c, state, target, headers))
+      if(done.isOk() && state[0] == 1) s.guard.hold(() => {
+        s.servers.push(server)
+        s.open.push(c)
+      }) else httpDrop(c)
+      done
+    }
+    outcome match {
+      case Ok(answer) => return answer
       case Err(message) => {
-        httpDrop(c)
+        // A connection on which nothing comes any more is not for further requests.
+        if(over != null && state[1] == 0 && state[2] == 0) over.state[0] = 1
         // The server may have closed it just when the request was sent.
-        if(kept.isNone() || state[1] == 1 || !httpRepeats(method)) __fail("#{method} #{url}: #{message}")
+        val canRepeat = state[2] == 1 || isUsed && state[1] == 0 && httpRepeats(method)
+        if(!canRepeat || tries == 5) __fail("#{method} #{url}: #{message}")
         kept = None
+        shared = if(target.secure && tries < 4) httpTakeShared(s, server) else null
       }
     }
   }
@@ -767,6 +884,10 @@ extension (this: Session) {
       httpExchangeStream(c, state, method, target, sent, body, write, (answer, reader) => {
         httpKeep(this, target, answer.headers)
         use(answer, reader)
+      }), (client, state, target, sent) =>
+        httpShare(client, state, method, target, sent, body, write, timeout, (answer, reader) => {
+          httpKeep(this, target, answer.headers)
+          use(answer, reader)
     }))
 
   def getStream(url: String, use: (#Response, #BodyReader) => 'a, headers: Map<String, String> = %[], timeout: Int = 30000): 'a =
@@ -786,9 +907,15 @@ extension (this: Session) {
   def forgetCookies(): Unit = this.guard.hold(() => httpForget(this, (cookie) => true))
 
   // Close all connections. A request after that opens new ones.
-  def close(): Unit = this.guard.hold(() => while(this.open.size() > 0) {
-    this.servers.pop()
-    httpDrop(this.open.pop())
+  def close(): Unit = this.guard.hold(() => {
+    while(this.open.size() > 0) {
+      this.servers.pop()
+      httpDrop(this.open.pop())
+    }
+    while(this.shared.size() > 0) {
+      val one = this.shared.pop()
+      attempt(() => one.client.close())
+    }
   })
 }
 
@@ -1174,9 +1301,6 @@ private def httpEnd(c: #Connection): Unit = {
 
 // What a client that speaks HTTP/2 says first.
 private val httpTwoStart: String = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
-
-// What belongs to a connection of HTTP/1, and what is said by the answer itself.
-private val httpTwoOwn: List<String> = ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "content-length"]
 
 private def httpIsTwo(c: #Connection): Boolean = {
   mutable i = 0
