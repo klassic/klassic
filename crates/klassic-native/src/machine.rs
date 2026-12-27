@@ -652,6 +652,8 @@ pub(crate) trait Machine: Sized + CipherInstructions {
     /// The offset is below 128 and a multiple of 8, and `dst` may be the index
     /// or the base. May change no other register.
     fn load_item(&mut self, dst: Reg, base: Reg, index: Reg, offset: u32, width: Width);
+    /// The same for a double, into a register for them.
+    fn load_double_item(&mut self, d: u32, base: Reg, index: Reg, offset: u32);
     /// Write the lowest bytes of `src` there, and nothing beside them.
     fn store_item(&mut self, src: Reg, base: Reg, index: Reg, offset: u32, width: Width);
     fn ldr_post_increment(&mut self, dst: Reg, base: Reg);

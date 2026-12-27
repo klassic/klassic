@@ -1658,6 +1658,9 @@ struct Emitter<M: Machine> {
     last_rooted_push: Option<(usize, usize, Reg)>,
     /// The same of the last `push_word`.
     last_push: Option<(usize, usize, Reg)>,
+    /// Where the code that loaded a double from an array into x0 last starts
+    /// and ends, with the registers of the storage and the index.
+    last_double: Option<(usize, usize, Reg, Reg)>,
     has_threads: bool,
     /// What functions use of their surroundings, in a program with threads. A
     /// thread starts on a copy of the frame, so such a `mutable` is an object.

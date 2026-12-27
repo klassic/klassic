@@ -1,0 +1,20 @@
+// Doubles are read from arrays right into the registers that compute with them.
+def mix(a: Array<Double>, f: Array<Float>, at: Array<Int>): Double = {
+  mutable s = 0.5
+  mutable i = 0
+  while(i < a.size()) {
+    val x = a[at[i]]
+    s = a[i] - s * a[at[i]] / (a[i] + 1.0) + double(f[i]) - x
+    a[i] = a[at[i]] + s
+    if(a[i] > a[at[i]]) { s = -a[i] }
+    i += 1
+  }
+  s
+}
+val a = Array#fromList([1.5 2.25 -3.0 4.0 8.5])
+println(mix(a, Array#fromList([0.5F 1.5F 2.5F -1.0F 3.0F]), Array#fromList([4 3 2 1 0])))
+println(a)
+mutable i = 0
+mutable t = 0.0
+while(i < a.size()) { t += a[i]; i += 1 }
+println(t)

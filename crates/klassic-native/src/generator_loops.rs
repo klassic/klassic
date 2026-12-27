@@ -25,7 +25,7 @@ use klassic_span::collections::{HashMap, HashSet};
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{ArithOp, BinaryOp, ExitKind, Expr, IntLiteralKind, NarrowKind, UnaryOp};
 
-use super::generator_arrays::{SIZE, STORAGE};
+use super::generator_arrays::{ELEMENTS, SIZE, STORAGE};
 use super::generator_calls::global_name;
 use super::generator_inline::inlined_call;
 use super::generator_parts::RecordInParts;
@@ -948,11 +948,25 @@ impl<M: Machine> Emitter<M> {
             }
             _ => match self.present_expression(expr)? {
                 ValueType::Int => self.asm.scvtf_d_from_x(register, Reg::X0),
-                ValueType::Double => self.asm.fmov_d_from_x(register, Reg::X0),
+                ValueType::Double => self.emit_double_from_x0(register),
                 _ => return Err(unsupported(expr.span(), "this operand")),
             },
         }
         Ok(())
+    }
+
+    /// `register` = the double in x0, or right from the array if x0 was just
+    /// loaded from one. x0 is of no use afterwards.
+    fn emit_double_from_x0(&mut self, register: u32) {
+        match self.last_double.take() {
+            Some((start, end, storage, index))
+                if end == self.asm.code_end() && self.asm.undo_to(start) =>
+            {
+                self.asm
+                    .load_double_item(register, storage, index, ELEMENTS);
+            }
+            _ => self.asm.fmov_d_from_x(register, Reg::X0),
+        }
     }
 
     /// `lhs op rhs` in a loop that only computes, straight from the registers
