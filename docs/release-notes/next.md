@@ -266,20 +266,13 @@ More for `std.gui`:
 
 ## Fixed
 
-- An empty list, map or set in a field of an enum that may be null, as in
-  `case Tags(names: List<String>?)`, counted as null, and `==` on such a value
-  could end the program.
 - `null` in a list beside a plain value could end the program, as in
   `Several([1, null], 3)` for `case Several(xs: List<a>, y: a)`.
 - `val xs: Array<List<Int>?> = Array#new(2, [1])` holds null where it is told to:
-  `xs[1] = null` made an empty list of it. `Array<Int?>` can be made like that too.
+  v0.12.1 refuses `xs[1] = null`, and older versions made an empty list of it.
+  `Array<Int?>` can be made like that too.
 - The declared type of a value says what may be null in it, so that
   `val b: #Box<Int?> = #Box(3, [null, 2])` is accepted. Before, the 3 decided.
-- The collector could give the same storage to two values. A program that keeps
-  many short-lived texts, lists, maps or records in long-lived ones could crash
-  or, rarely, go on with damaged data. After a marking of the old values that had
-  ended by itself, the next collection chose the pages to empty a second time and
-  listed them twice. `--gc-verify` now looks for that as well.
 - On Windows a tree chose its first node, and called `onSelect` for it, as soon as
   it got the keyboard.
 - On Linux, GTK complained on standard error about tables and scrolled areas in
@@ -307,12 +300,6 @@ More for `std.gui`:
   of an instance or a generic function: `val items: List<'a> = make(text)`.
 - In `(inside) => (r) => ...`, passed where such a function is expected, the type
   of `r` is known.
-- A function that was handed on by the name of a parameter or variable, to `map`,
-  `foldLeft`, `filter`, `thread` or `stopwatch`, could read variables of the place
-  that handed it on instead of those of the place it was written in, if they had
-  the same name. The program then went on with a wrong value. This is so in
-  v0.11.0, v0.11.1 and v0.12.0. In the same way `val f = g` could stand for a
-  `g` further in.
 - Many programs that use one name for several variables and functions can be
   built that were refused before.
 - A function whose parameter is a record of functions, as in
@@ -344,12 +331,5 @@ More for `std.gui`:
   copied the whole heap. It now does so only if the objects found alive demand it,
   which makes such programs up to 1.9 times as fast. When the live data nearly
   fills a third of the heap they are still slow: give them a larger one.
-- `String#parseDouble`, `String#isInt`, `String#isLong` and `String#isDouble` of a
-  `mutable` that was declared with a text in quotes went by that text, whatever had
-  been assigned since: after `mutable s = "1.5"` and `s = "2.5"`,
-  `String#parseDouble(s)` was 1.5. This is so in v0.11.0, v0.11.1 and v0.12.0.
-- A text or a `Double` that stands in the program as it is could be read in place
-  of a variable of the same name further in: `val x = 1.5` and then
-  `foreach(x in [2.5]) println(x)` printed 1.5. This is so in the same versions.
 - A lambda inside a lambda that is handed on as a value could not call a function
   that reads a variable of the program: the compiler refused it.
