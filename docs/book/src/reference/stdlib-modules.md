@@ -598,7 +598,7 @@ println(line.popLast())    // c
 println(line.size())       // 1
 
 record Job { name: String; urgency: Int }
-val jobs = priorityQueueBy((x: #Job, y: #Job) => x.urgency > y.urgency)
+val jobs = priorityQueueBy((job: #Job) => -job.urgency)
 jobs.push(#Job("tidy", 1))
 jobs.push(#Job("save", 9))
 val next = jobs.pop()
@@ -607,7 +607,9 @@ if(next != null) println(next.name)   // save
 
 `popFirst`, `popLast`, `pop`, `first` and `last` answer null when nothing is
 there. `line.at(i)` reads any place of a `Deque` at once. `priorityQueue()`
-gives the smallest item first. For passing values between threads, use a
+gives the smallest item first, `priorityQueueBy(key)` the one with the smallest
+key, and `priorityQueueWith((x, y) => ...)` the one that is to come before the
+others. For passing values between threads, use a
 channel of [`std.concurrent`](../native/concurrency.md).
 
 ## std.cache

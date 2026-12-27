@@ -78,3 +78,10 @@ def app(name: String): Unit = {
   server.await()
 }
 app("visit")
+
+// A channel from its first value to its last.
+val numbers: Channel<Int> = channel(2)
+val sender = task(() => { foreach(i in [1, 2, 3, 4]) numbers.send(i); numbers.close() })
+mutable all = 0
+numbers.foreach((n) => { all += n })
+println(all)

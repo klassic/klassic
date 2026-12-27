@@ -3963,11 +3963,16 @@ impl TypeChecker {
             Type::Dynamic | Type::Null | Type::Var(_) => Type::Dynamic,
             other => {
                 self.reject_null(&other, span)?;
+                let method = self.user_extension_method_type(&other, "foreach", span);
+                let hint = match method {
+                    Some(_) => ", which has a method for it: `.foreach((x) => ...)`",
+                    None => "",
+                };
                 return Err(type_error(
                     span,
                     format!(
                         "`foreach` walks a list, an array, a set, a map or a string, \
-                         but this is {}",
+                         but this is {}{hint}",
                         display_type(&other)
                     ),
                 ));
@@ -6066,6 +6071,12 @@ impl TypeChecker {
             return Ok(());
         }
         if matches!(scrutinee, Type::Nullable(_)) && !closed_literals.contains("`null`") {
+            // `val (a, b) = pair` is one of these as well.
+            if let [arm] = arms
+                && pattern_is_irrefutable(&arm.pattern)
+            {
+                return Err(type_error(span, nullable::may_be_null(&scrutinee)));
+            }
             return Err(type_error(
                 span,
                 format!(
@@ -6116,6 +6127,15 @@ impl TypeChecker {
             {
                 let schema = self.record_schemas[&name].as_variant(&name);
                 (name, schema, args)
+            }
+            ty if ty.is_numeric() || ty == Type::String => {
+                return Err(type_error(
+                    span,
+                    format!(
+                        "match on `{}` is not exhaustive: it needs a `case _`",
+                        display_type(&ty)
+                    ),
+                ));
             }
             _ => return Ok(()),
         };

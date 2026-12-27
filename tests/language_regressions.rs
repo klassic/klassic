@@ -2735,6 +2735,18 @@ fn mistakes_are_found_wherever_they_are() {
             ":2:1: `x` is no method but a value of the type Int, so write it without `()`",
         ),
         (
+            "5 match { case 1 => 2; case n if n > 3 => 4 }".to_string(),
+            ":1:1: match on `Int` is not exhaustive: it needs a `case _`",
+        ),
+        (
+            "\"x\" match { case \"a\" => 1 }".to_string(),
+            ":1:1: match on `String` is not exhaustive: it needs a `case _`",
+        ),
+        (
+            "import std.concurrent\nval ch: Channel<Int> = channel()\nforeach(x in ch) println(x)".to_string(),
+            ":3:14: `foreach` walks a list, an array, a set, a map or a string, but this is #Channel<Int>, which has a method for it: `.foreach((x) => ...)`",
+        ),
+        (
             "type A = List<A>\n1".to_string(),
             ":1:1: the type `A` stands for itself; `enum` and `record` declare types that have themselves in them",
         ),
@@ -2778,7 +2790,7 @@ fn mistakes_are_found_wherever_they_are() {
         ),
         (
             "val t: (Int, Int)? = if(1 > 2) (1, 2) else null\nval (a, b) = t".to_string(),
-            ":2:6: match on a (Int, Int)? is not exhaustive: missing null",
+            ":2:6: this may be null, its type is (Int, Int)?; test it with `if(x != null)` or a `match` with `case null` first",
         ),
         (
             "record Item { x: Int }\n#Itm(1)".to_string(),
