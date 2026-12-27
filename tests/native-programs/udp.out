@@ -1,0 +1,9 @@
+[[true, true], true, true, [255, 0, 1], None, true, None, found]
+true
+Err(`::1` has no address for IPv4, which the socket is for)
+Err(0 is not a port, which is a number up to 65535)
+Err(a message over UDP has at most 65507 bytes, not 65508)
+true
+false
+Err(the socket is closed)
+Ok(())

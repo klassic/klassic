@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use klassic_native::{NativeCompilerConfig, UserModuleSource};
+use klassic_native::{NativeCompilerConfig, UserModuleSource, embedded_files};
 use klassic_span::collections::NameHasher;
 
 /// Names another directory for the entries, or is `off`.
@@ -74,13 +74,15 @@ impl Cache {
         let options = format!("{wanted:?} {config:?}");
         let mut key = Vec::new();
         let program = [self.compiler.as_str(), &options, name, text];
+        let files = embedded_files(name, text, modules);
         let modules = modules
             .iter()
             .flat_map(|module| [module.path.as_str(), &module.source]);
-        for part in program.into_iter().chain(modules) {
+        let texts = program.into_iter().chain(modules).map(str::as_bytes);
+        for part in texts.chain(files.iter().map(Vec::as_slice)) {
             // With its length, so that no two lists of parts look the same.
             key.extend((part.len() as u64).to_le_bytes());
-            key.extend(part.as_bytes());
+            key.extend(part);
         }
         key
     }
@@ -294,6 +296,7 @@ mod tests {
         let module = |path: &str, source: &str| UserModuleSource {
             path: path.to_owned(),
             source: source.to_owned(),
+            directory: PathBuf::new(),
         };
         let modules = [module("a", "bc")];
         let key = cache.key(Wanted::Executable, "p.kl", "text", &modules, &config);

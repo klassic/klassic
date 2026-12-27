@@ -3919,7 +3919,9 @@ private def guiPutPictures(id: Int, first: Int, last: Int, look: TextStyle): Uni
     if(openStream(path, 32, 0, 0, 0L, what + 24L) >= 0) {
       guiSetRange(window, at, at + 1)
       // EM_INSERTIMAGE
-      guiSend(window, 1338, 0L, what)
+      if(sendMessage(window, 1338, 0L, what) != 0L) {
+        printlnError("std.gui: Windows does not show the picture #{look.picture}")
+      }
       guiRelease(__peekWord(what + 24L))
     }
     at += 1

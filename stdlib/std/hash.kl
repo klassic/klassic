@@ -34,6 +34,133 @@ def crc32(bytes: Array<Byte>): Long = {
   c ^ 4294967295L
 }
 
+// The bytes of a message in blocks of 64: a 1 bit, zeros, and the length in bits
+// stand behind it, the highest byte of the length first or last.
+private def paddedByte(bytes: Array<Byte>, total: Int, i: Int, highFirst: Boolean): Long = {
+  val n = Array#size(bytes)
+  if(i < n) long(bytes[i])
+  else if(i == n) 128L
+  else if(i >= total - 8) ((long(n) * 8L) >> ((if(highFirst) total - 1 - i else i - total + 8) * 8)) & 255L
+  else 0L
+}
+
+// The 20-byte SHA-1 digest. It is broken: use it only where a protocol asks for
+// it, and `sha256` for anything new.
+def sha1(bytes: Array<Byte>): Array<Byte> = {
+  val mask = 4294967295L
+  def turn(x: Long, by: Int): Long = ((x << by) & 4294967295L) | (x >> (32 - by))
+  val total = (Array#size(bytes) + 8) / 64 * 64 + 64
+  val h: Array<Long> = Array#fromList([1732584193L 4023233417L 2562383102L 271733878L 3285377520L])
+  val w: Array<Long> = Array#new(80, 0L)
+  mutable block = 0
+  while(block < total) {
+    mutable i = 0
+    while(i < 80) {
+      val from = block + i * 4
+      w[i] =
+        if(i < 16) (paddedByte(bytes, total, from, true) << 24) | (paddedByte(bytes, total, from + 1, true) << 16) | (paddedByte(bytes, total, from + 2, true) << 8) | paddedByte(bytes, total, from + 3, true)
+        else turn(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1)
+      i += 1
+    }
+    mutable a = h[0]
+    mutable b = h[1]
+    mutable c = h[2]
+    mutable d = h[3]
+    mutable e = h[4]
+    mutable round = 0
+    while(round < 80) {
+      val f = if(round < 20) (b & c) | ((b ^ mask) & d) else if(round < 40 || round >= 60) b ^ c ^ d else (b & c) | (b & d) | (c & d)
+      val k = if(round < 20) 1518500249L else if(round < 40) 1859775393L else if(round < 60) 2400959708L else 3395469782L
+      val next = (turn(a, 5) + f + e + k + w[round]) & mask
+      e = d
+      d = c
+      c = turn(b, 30)
+      b = a
+      a = next
+      round += 1
+    }
+    h[0] = (h[0] + a) & mask
+    h[1] = (h[1] + b) & mask
+    h[2] = (h[2] + c) & mask
+    h[3] = (h[3] + d) & mask
+    h[4] = (h[4] + e) & mask
+    block += 64
+  }
+  val digest: Array<Byte> = Array#empty()
+  foreach(word in h) {
+    mutable shift = 24
+    while(shift >= 0) {
+      digest.push(uint8((word >> shift) & 255L))
+      shift -= 8
+    }
+  }
+  digest
+}
+
+private def md5Constants(): Array<Long> = Array#fromList([
+  3614090360L 3905402710L 606105819L 3250441966L 4118548399L 1200080426L 2821735955L 4249261313L
+  1770035416L 2336552879L 4294925233L 2304563134L 1804603682L 4254626195L 2792965006L 1236535329L
+  4129170786L 3225465664L 643717713L 3921069994L 3593408605L 38016083L 3634488961L 3889429448L
+  568446438L 3275163606L 4107603335L 1163531501L 2850285829L 4243563512L 1735328473L 2368359562L
+  4294588738L 2272392833L 1839030562L 4259657740L 2763975236L 1272893353L 4139469664L 3200236656L
+  681279174L 3936430074L 3572445317L 76029189L 3654602809L 3873151461L 530742520L 3299628645L
+  4096336452L 1126891415L 2878612391L 4237533241L 1700485571L 2399980690L 4293915773L 2240044497L
+  1873313359L 4264355552L 2734768916L 1309151649L 4149444226L 3174756917L 718787259L 3951481745L
+])
+
+private def md5Shifts(): Array<Int> = Array#fromList([7 12 17 22 5 9 14 20 4 11 16 23 6 10 15 21])
+
+// The 16-byte MD5 digest. It is broken: use it only where a protocol asks for it,
+// and `sha256` for anything new.
+def md5(bytes: Array<Byte>): Array<Byte> = {
+  val mask = 4294967295L
+  val k = md5Constants()
+  val shifts = md5Shifts()
+  val total = (Array#size(bytes) + 8) / 64 * 64 + 64
+  val h: Array<Long> = Array#fromList([1732584193L 4023233417L 2562383102L 271733878L])
+  val w: Array<Long> = Array#new(16, 0L)
+  mutable block = 0
+  while(block < total) {
+    mutable i = 0
+    while(i < 16) {
+      val from = block + i * 4
+      w[i] = (paddedByte(bytes, total, from + 3, false) << 24) | (paddedByte(bytes, total, from + 2, false) << 16) | (paddedByte(bytes, total, from + 1, false) << 8) | paddedByte(bytes, total, from, false)
+      i += 1
+    }
+    mutable a = h[0]
+    mutable b = h[1]
+    mutable c = h[2]
+    mutable d = h[3]
+    mutable round = 0
+    while(round < 64) {
+      val part = round / 16
+      val f = if(part == 0) (b & c) | ((b ^ mask) & d) else if(part == 1) (d & b) | ((d ^ mask) & c) else if(part == 2) b ^ c ^ d else c ^ (b | (d ^ mask))
+      val from = if(part == 0) round else if(part == 1) (5 * round + 1) % 16 else if(part == 2) (3 * round + 5) % 16 else 7 * round % 16
+      val sum = (a + f + k[round] + w[from]) & mask
+      val by = shifts[part * 4 + round % 4]
+      a = d
+      d = c
+      c = b
+      b = (b + (((sum << by) & mask) | (sum >> (32 - by)))) & mask
+      round += 1
+    }
+    h[0] = (h[0] + a) & mask
+    h[1] = (h[1] + b) & mask
+    h[2] = (h[2] + c) & mask
+    h[3] = (h[3] + d) & mask
+    block += 64
+  }
+  val digest: Array<Byte> = Array#empty()
+  foreach(word in h) {
+    mutable shift = 0
+    while(shift < 32) {
+      digest.push(uint8((word >> shift) & 255L))
+      shift += 8
+    }
+  }
+  digest
+}
+
 private def sha256Constants(): Array<Long> = Array#fromList([
   1116352408L 1899447441L 3049323471L 3921009573L 961987163L 1508970993L 2453635748L 2870763221L
   3624381080L 310598401L 607225278L 1426881987L 1925078388L 2162078206L 2614888103L 3248222580L

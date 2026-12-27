@@ -20,6 +20,7 @@ proof for others: Err(TLS: the server cannot prove that the certificate is its o
 old kind of proof: Err(TLS: the server cannot prove that the certificate is its own)
 proof of another key: Err(TLS: the server cannot prove that the certificate is its own)
 wrong end: Err(TLS: the server did not see the same messages)
+changed data: Err(TLS: a message was damaged or changed on the way)
 older: Ok([hello])
 older keys: Ok([hello])
 another handshake: Ok([hello])

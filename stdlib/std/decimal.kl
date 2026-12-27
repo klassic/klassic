@@ -1,5 +1,7 @@
 module std.decimal
 
+import std.json.{Json, JsonForm, JNum, JReal, JStr, jsonMismatch}
+
 // Exact decimal numbers, for money and whatever else must add up. A `Double`
 // cannot hold 0.1; a `Decimal` can, and has as many digits as it needs.
 //
@@ -468,6 +470,7 @@ def sumOf(numbers: List<#Decimal>): #Decimal = {
 }
 
 extension (this: Decimal) {
+  def toString(): String = this.text
   def plus(other: #Decimal): #Decimal = decimalAdd(this, other, 1L)
   def minus(other: #Decimal): #Decimal = decimalAdd(this, other, -1L)
   def times(other: #Decimal): #Decimal = decimalMultiply(this, other)
@@ -505,4 +508,16 @@ extension (this: Decimal) {
 
   // The nearest `Double`.
   def toDouble(): Double = String#parseDouble(this.text)
+}
+
+// In JSON a decimal number is text, which keeps all its digits; a number is read as
+// well.
+instance JsonForm<#Decimal> where {
+  def toJson(value: #Decimal): Json = JStr(value.text)
+  def readJson(json: Json, place: List<String>): #Decimal = json match {
+    case JStr(text) if isDecimal(text) => decimal(text)
+    case JNum(n) => decimalOf(n)
+    case JReal(x) if isDecimal(toString(x)) => decimal(toString(x))
+    case other => jsonMismatch(other, place, "a decimal number")
+  }
 }

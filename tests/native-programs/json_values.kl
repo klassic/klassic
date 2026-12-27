@@ -1,0 +1,86 @@
+import std.json
+import std.result.{attempt}
+
+// Records and enums as JSON, without a line of code for it.
+enum Color { case Red
+  case Green }
+enum Shape {
+  case Circle(radius: Double)
+  case Box(width: Double, height: Double, color: Color?)
+  case Nothing
+}
+record Friend { name: String; age: Int? }
+record User {
+  name: String
+  id: Long
+  tags: List<String>
+  friends: List<#Friend>
+  best: #Friend?
+  shape: Shape
+  scores: Map<String, List<Double>>
+  nick: Option<String>
+  at: (Int, Int)
+  extra: Json
+}
+record Page<a> { items: List<a>; next: Int? }
+record Tree { value: Byte; below: Array<#Tree> }
+
+val user = #User("Ann \"A\"", 5000000000L, ["x", "y"], [#Friend("Bob", 7), #Friend("Cy", null)], null, Box(1.0, 2.5, Green), %["a": [1.0, 2.0]], Some("an"), (1, 2), JArr([JNull]))
+val text = encode(user)
+println(text)
+val back: #User = decode(text)
+println(back == user)
+println(back)
+val page: #Page<#Friend> = decode("""{"items": [{"name": "D", "unknown": 1}], "next": 2}""")
+println(page)
+println(encode(page))
+println(encode(#Page([1, 2], null)))
+val tree: #Tree = decode("""{"value": 1, "below": [{"value": 2, "below": []}]}""")
+println(encode(tree))
+val shapes: List<Shape> = decode("""[{"type": "Nothing"}, {"radius": 1, "type": "Circle"}, {"type": "Box", "width": 1, "height": 2}]""")
+println(shapes)
+println(encode(shapes))
+val flags: Map<String, Boolean> = decode("""{"b": true, "a": false}""")
+println(flags)
+val anything: Set<Color> = fromJson(JArr([JStr("Red"), JStr("Red")]))
+println(anything)
+println(pretty(toJson(#Friend("E", 1))))
+
+// Mistakes say where they are.
+def failure(f: () => 'a): Unit = attempt(f) match {
+  case Ok(_) => println("no error")
+  case Err(message) => println(message)
+}
+def asUser(text: String): #User = decode(text)
+def asFriends(text: String): Map<String, List<#Friend>> = decode(text)
+failure(() => asFriends("""{"a": [{"name": "x"}, {"name": 3}]}"""))
+failure(() => asFriends("""{"a": [{"age": 3}]}"""))
+failure(() => asFriends("""{"a": [{"name": "x", "age": 3000000000}]}"""))
+failure(() => asFriends("""{"a": [{"name": "x", "age": "3"}]}"""))
+failure(() => asFriends("""{"a": {"name": "a text that is too long to be shown as a whole"}}"""))
+failure(() => asFriends("""{"a": ["""))
+failure(() => asUser("[]"))
+def asColor(text: String): Color = decode(text)
+def asShape(text: String): Shape = decode(text)
+def asPair(text: String): (Int, String) = decode(text)
+failure(() => asColor("\"Blue\""))
+failure(() => asColor("1"))
+failure(() => asShape("""{"radius": 1}"""))
+failure(() => asShape("""{"type": "Circle", "radius": null}"""))
+failure(() => asPair("[1]"))
+println(asPair("[1, \"b\"]"))
+
+// A form of one's own.
+record Celsius { degrees: Double }
+instance JsonForm<#Celsius> where {
+  def toJson(value: #Celsius): Json = JStr("#{value.degrees} C")
+  def readJson(json: Json, place: List<String>): #Celsius = json match {
+    case JStr(s) => if(s.endsWith(" C")) #Celsius(String#parseDouble(substring(s, 0, length(s) - 2))) else jsonMismatch(json, place, "a temperature")
+    case other => jsonMismatch(other, place, "a temperature")
+  }
+}
+record Day { high: #Celsius; low: #Celsius? }
+val day: #Day = decode(encode(#Day(#Celsius(21.5), null)))
+println(encode(day))
+def asDay(text: String): #Day = decode(text)
+failure(() => asDay("""{"high": "warm"}"""))

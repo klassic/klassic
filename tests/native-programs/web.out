@@ -1,0 +1,52 @@
+https://me:pw@example.com:8443/a/b?x=1&y=2#top | https | me:pw | example.com | 8443 8443 | /a/b | x=1&y=2 | top | true
+http://[::1]:80/ | http |  | ::1 | 80 80 | / |  |  | true
+http://example.com?q | http |  | example.com | -1 80 |  | q |  | true
+mailto:someone@example.com | mailto |  |  | -1 -1 | someone@example.com |  |  | true
+file:///etc/hosts | file |  |  | -1 -1 | /etc/hosts |  |  | true
+../a:b?c |  |  |  | -1 -1 | ../a:b | c |  | true
+//host/x |  |  | host | -1 -1 | /x |  |  | true
+g:h=g:h g=http://a/b/c/g ./g=http://a/b/c/g g/=http://a/b/c/g/ /g=http://a/g //g=http://g ?y=http://a/b/c/d;p?y g?y=http://a/b/c/g?y #s=http://a/b/c/d;p?q#s g#s=http://a/b/c/g#s ;x=http://a/b/c/;x =http://a/b/c/d;p?q .=http://a/b/c/ ./=http://a/b/c/ ..=http://a/b/ ../g=http://a/b/g ../..=http://a/ ../../g=http://a/g ../../../g=http://a/g /./g=http://a/g /../g=http://a/g g.=http://a/b/c/g. ..g=http://a/b/c/..g ./../g=http://a/b/g g/./h=http://a/b/c/g/h g/../h=http://a/b/c/h g?y/../x=http://a/b/c/g?y/../x 
+http://a/?q=a%20b%26c%3D%C3%BC&n=1
+a b&c=ü null [(q, a b&c=ü), (n, 1)]
+[(a, 1), (b, ), (c, x y!), (a, %zz)]
+a=1%202&b%2F=
+a+b/c
+200 %[Content-Type: text/plain; charset=utf-8, X-Outer: 1] user 7
+200 %[Content-Type: text/plain; charset=utf-8, X-Outer: 1] user a/b c
+200 %[Content-Type: text/plain; charset=utf-8, X-Outer: 1] me
+200 %[Content-Type: text/plain; charset=utf-8, X-Outer: 1] me
+200 %[Content-Type: text/plain; charset=utf-8, X-Outer: 1] gone
+405 %[Content-Type: text/plain; charset=utf-8, Allow: GET, HEAD, DELETE, OPTIONS, X-Outer: 1] method not allowed|
+204 %[Allow: GET, HEAD, DELETE, OPTIONS, X-Outer: 1] 
+404 %[Content-Type: text/plain; charset=utf-8, X-Outer: 1] not found|
+404 %[Content-Type: text/plain; charset=utf-8, X-Outer: 1] not found|
+200 %[Content-Type: text/plain; charset=utf-8, X-Outer: 1] top
+200 %[Content-Type: text/plain; charset=utf-8, X-Outer: 1] tree <a/b>
+200 %[Content-Type: text/plain; charset=utf-8, X-Outer: 1] logs of monday for red
+403 %[Content-Type: text/plain; charset=utf-8, X-Outer: 1] no
+200 %[Content-Type: text/plain; charset=utf-8, X-Outer: 1] [(a, 1), (b, x y)] x y []
+200 %[Content-Type: text/plain; charset=utf-8, X-Outer: 1] [(a, one|two), (b, )]  [:text/plain:one|two, q"; name=x.txt:text/csv:1,2, :text/plain:]
+200 %[Content-Type: text/plain; charset=utf-8, Set-Cookie: id=a%20b%3Bc; Max-Age=60; Path=/; Secure; HttpOnly; SameSite=Lax
+t=1; Path=/; SameSite=Strict
+old=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax] x
+303 %[Location: /next] 
+&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;
+200 %[Content-Type: text/plain; charset=utf-8, Last-Modified: Sun, 06 Nov 1994 08:49:37 GMT, ETag: "784111777000-10", Accept-Ranges: bytes, X-Content-Type-Options: nosniff] 0123456789
+bytes=2-4 206 Some(bytes 2-4/10) 234
+bytes=7- 206 Some(bytes 7-9/10) 789
+bytes=-3 206 Some(bytes 7-9/10) 789
+bytes=5-99 206 Some(bytes 5-9/10) 56789
+bytes=10- 416 Some(bytes */10) 
+bytes=4-2 200 None 0123456789
+bytes=x 200 None 0123456789
+bytes=0-1,3-4 200 None 0123456789
+304
+304
+0123456789
+301 %[Location: sub/] 
+<p>
+404 404 404 404 404 404 404 404 404 
+%[Content-Type: application/json, ETag: W/"1", Vary: Accept-Encoding, Content-Encoding: gzip] true
+%[Content-Type: application/json, ETag: "1", Vary: Accept-Encoding]
+%[Content-Type: text/plain; charset=utf-8]
+GET /a 201

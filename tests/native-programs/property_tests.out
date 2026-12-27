@@ -1,0 +1,21 @@
+reverse: Ok(()) nothing
+order: Err(no) [0, 1]
+limit: Err(no) 12345
+negative: Err(no) -777
+range: Err(no) 150
+below 0: Err(no) -5
+line: Err(no) 
+
+bytes: Err(no) é
+alphabet: Err(no) zz
+sum: Err(no) (200, 1000)
+nested: Err(no) [[0, 0, 0, 0, 0]]
+double: Err(no) 11.0
+odd: Err(no) 101
+user: Err(no) #User(, 18, [admin])
+Err(only 0 of 101 cases had values that fit)
+[1, 1, 1, 1, 1]
+true
+quick                              12.3 ns   +- 2.76%     81037277 / s
+slow                                2.05 s   +- 50.0%            0 / s
+2.5

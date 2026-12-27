@@ -1,0 +1,44 @@
+// `'a` in a body is the `'a` of the signature, also for what starts as null.
+def padded(xs: Array<'a>, n: Int): Array<'a?> = {
+  val out: Array<'a?> = Array#new(n, null)
+  mutable i = 0
+  while(i < Array#size(xs)) {
+    out[i] = xs[i]
+    i += 1
+  }
+  out
+}
+println(padded(Array#fromList(["a" "b"]), 3))
+println(padded(Array#fromList([1 2]), 3))
+println(padded(Array#fromList([[1] [2 3]]), 3))
+
+// A method that hands its receiver to a function that makes such an array.
+record Ring<a> { places: Array<Array<a?>> }
+def ring(): #Ring<'a> = #Ring(Array#new(1, Array#new(1, null)))
+def widen(r: #Ring<'a>): Unit = {
+  val old = r.places[0]
+  val larger: Array<'a?> = Array#new(3, null)
+  larger[1] = old[0]
+  r.places[0] = larger
+}
+extension <a>(this: Ring<a>) {
+  def set(x: a): Unit = {
+    val places: Array<a?> = this.places[0]
+    places[0] = x
+    widen(this)
+  }
+}
+val words: #Ring<String> = ring()
+words.set("w")
+println(words.places)
+val numbers: #Ring<Double> = ring()
+numbers.set(1.5)
+println(numbers.places)
+
+def reversed<a>(xs: List<a>): List<a> = {
+  mutable out: List<a> = []
+  foreach(x in xs) out = cons(x)(out)
+  out
+}
+println(reversed([1 2 3]))
+println(reversed(["x" "y"]))

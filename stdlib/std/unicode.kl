@@ -1,0 +1,578 @@
+module std.unicode
+
+import std.bytes.{rawText}
+import std.compress.{inflate}
+import std.encoding.{fromBase64}
+import std.unicode_data
+
+// Text in all the scripts of the world: which texts are the same though written with
+// other code points, capital and small letters, what a reader takes for one character,
+// and how wide it is in a terminal.
+
+// ---------- the tables ----------------------------------------------------------
+
+// The tables are nine lines: which page each 256 code points have, the pages with a
+// number for each code point, and seven tables from one code point to others. Numbers
+// are in base 36, those of code points counted from the one before.
+//
+// What the bits of the number of a code point say:
+//   0-3    how it joins with others to one character (Grapheme_Cluster_Break)
+//   4-5    the same for the scripts of India (Indic_Conjunct_Break)
+//   6      a picture (Extended_Pictographic)
+//   7-8    how many columns it takes
+//   9-16   where a mark goes among several (Canonical_Combining_Class)
+//   17-22  has a capital or small form, is ignored for that, a letter, a digit,
+//          white space, a mark
+record UnicodeTable { keys: Array<Int>; starts: Array<Int>; values: Array<Int> }
+
+record UnicodeTables { pages: Array<Int>; numbers: Array<Int>; maps: Array<#UnicodeTable> }
+
+private val unicodeRead: Array<#UnicodeTables> = Array#empty()
+private val unicodePairs: Array<Map<Long, Int>> = Array#empty()
+
+private def unicodeRuns(bytes: Array<Byte>, from: Int, to: Int): Array<Int> = {
+  val found: Array<Int> = Array#empty()
+  mutable i = from
+  mutable n = 0
+  mutable value = -1
+  while(i <= to) {
+    val c = if(i < to) int(bytes[i]) else 32
+    if(c == 32) {
+      mutable count = if(value < 0) 1 else n
+      if(value < 0) value = n
+      while(count > 0) {
+        found.push(value)
+        count -= 1
+      }
+      n = 0
+      value = -1
+    } else if(c == 42) {
+      value = n
+      n = 0
+    } else n = n * 36 + (if(c >= 97) c - 87 else c - 48)
+    i += 1
+  }
+  found
+}
+
+private def unicodeMap(bytes: Array<Byte>, from: Int, to: Int): #UnicodeTable = {
+  val table = #UnicodeTable(Array#empty(), Array#empty(), Array#empty())
+  mutable i = from
+  mutable key = 0
+  mutable n = 0
+  mutable negative = false
+  mutable isKey = true
+  while(i <= to) {
+    val c = if(i < to) int(bytes[i]) else 32
+    if(c == 45) negative = true
+    else if(c == 32 || c == 44) {
+      if(isKey) {
+        key += n
+        table.keys.push(key)
+        table.starts.push(table.values.size())
+        isKey = false
+      } else {
+        table.values.push(if(negative) key - n else key + n)
+        isKey = c == 32
+      }
+      n = 0
+      negative = false
+    } else n = n * 36 + (if(c >= 97) c - 87 else c - 48)
+    i += 1
+  }
+  table.starts.push(table.values.size())
+  table
+}
+
+private def unicodeTables(): #UnicodeTables = {
+  if(unicodeRead.size() > 0) return unicodeRead[0]
+  val bytes = inflate(fromBase64(replaceAll(unicodeData(), "\n", "")))
+  val ends: Array<Int> = Array#fromList([-1])
+  mutable i = 0
+  while(i < bytes.size()) {
+    if(bytes[i] == 10BY) ends.push(i)
+    i += 1
+  }
+  ends.push(bytes.size())
+  val maps: Array<#UnicodeTable> = Array#empty()
+  i = 2
+  while(i < 9) {
+    maps.push(unicodeMap(bytes, ends[i] + 1, ends[i + 1]))
+    i += 1
+  }
+  val tables = #UnicodeTables(unicodeRuns(bytes, 0, ends[1]), unicodeRuns(bytes, ends[1] + 1, ends[2]), maps)
+  unicodeRead.push(tables)
+  tables
+}
+
+private def unicodeInfo(t: #UnicodeTables, code: Int): Int = t.numbers[t.pages[code >> 8] * 256 + (code & 255)]
+
+// Where `code` is in the table, or -1.
+private def unicodeAt(table: #UnicodeTable, code: Int): Int = {
+  mutable low = 0
+  mutable high = table.keys.size() - 1
+  while(low <= high) {
+    val middle = (low + high) / 2
+    val key = table.keys[middle]
+    if(key == code) return middle
+    if(key < code) low = middle + 1 else high = middle - 1
+  }
+  -1
+}
+
+// ---------- code points ----------------------------------------------------------
+
+// The code points of `text`.
+def codePoints(text: String): Array<Int> = {
+  val found: Array<Int> = Array#empty()
+  val n = String#byteLength(text)
+  mutable i = 0
+  while(i < n) {
+    val first = String#byteAt(text, i)
+    if(first < 128) {
+      found.push(first)
+      i += 1
+    } else {
+      val more = if(first < 224) 1 else if(first < 240) 2 else 3
+      mutable code = first & (63 >> more)
+      mutable k = 1
+      while(k <= more) {
+        code = (code << 6) | (if(i + k < n) String#byteAt(text, i + k) & 63 else 0)
+        k += 1
+      }
+      found.push(if(code > 1114111) 65533 else code)
+      i += more + 1
+    }
+  }
+  found
+}
+
+private def unicodeAppend(bytes: Array<Byte>, code: Int): Unit = {
+  if(code < 128) { bytes.push(uint8(code)) }
+  else if(code < 2048) {
+    bytes.push(uint8(192 | (code >> 6)))
+    bytes.push(uint8(128 | (code & 63)))
+  } else if(code < 65536) {
+    bytes.push(uint8(224 | (code >> 12)))
+    bytes.push(uint8(128 | ((code >> 6) & 63)))
+    bytes.push(uint8(128 | (code & 63)))
+  } else {
+    bytes.push(uint8(240 | (code >> 18)))
+    bytes.push(uint8(128 | ((code >> 12) & 63)))
+    bytes.push(uint8(128 | ((code >> 6) & 63)))
+    bytes.push(uint8(128 | (code & 63)))
+  }
+}
+
+// The text of these code points.
+def textOfCodePoints(codes: Array<Int>): String = {
+  val bytes: Array<Byte> = Array#empty()
+  foreach(code in codes) unicodeAppend(bytes, if(code < 0 || code > 1114111 || 55296 <= code && code < 57344) 65533 else code)
+  rawText(bytes)
+}
+
+private def unicodeAllBelow(text: String, limit: Int): Boolean = {
+  mutable i = 0
+  val n = String#byteLength(text)
+  while(i < n) {
+    if(String#byteAt(text, i) >= limit) return false
+    i += 1
+  }
+  true
+}
+
+// ---------- normal forms ----------------------------------------------------------
+
+private def unicodeDecomposed(t: #UnicodeTables, codes: Array<Int>, compatible: Boolean): Array<Int> = {
+  val out: Array<Int> = Array#empty()
+  def add(code: Int): Unit = {
+    // Marks behind a letter are put in the order of their class.
+    val order = (unicodeInfo(t, code) >> 9) & 255
+    out.push(code)
+    if(order > 0) {
+      mutable i = out.size() - 1
+      while(i > 0 && ((unicodeInfo(t, out[i - 1]) >> 9) & 255) > order) {
+        out[i] = out[i - 1]
+        i -= 1
+      }
+      out[i] = code
+    }
+  }
+  foreach(code in codes) {
+    if(code < 160) { out.push(code) }
+    else if(44032 <= code && code < 55204) {
+      // A Korean syllable is counted, not looked up.
+      val place = code - 44032
+      out.push(4352 + place / 588)
+      out.push(4449 + place % 588 / 28)
+      if(place % 28 > 0) out.push(4519 + place % 28)
+    } else {
+      mutable table = t.maps[1]
+      mutable at = if(compatible) unicodeAt(table, code) else -1
+      if(at < 0) {
+        table = t.maps[0]
+        at = unicodeAt(table, code)
+      }
+      if(at < 0) add(code) else {
+        mutable i = table.starts[at]
+        while(i < table.starts[at + 1]) {
+          add(table.values[i])
+          i += 1
+        }
+      }
+    }
+  }
+  out
+}
+
+private def unicodePairTable(t: #UnicodeTables): Map<Long, Int> = {
+  if(unicodePairs.size() > 0) return unicodePairs[0]
+  mutable pairs: Map<Long, Int> = %[]
+  val table = t.maps[2]
+  mutable i = 0
+  while(i < table.keys.size()) {
+    val at = table.starts[i]
+    pairs = Map#put(pairs, (long(table.values[at]) << 21) | long(table.values[at + 1]), table.keys[i])
+    i += 1
+  }
+  unicodePairs.push(pairs)
+  pairs
+}
+
+private def unicodeComposed(t: #UnicodeTables, codes: Array<Int>): Array<Int> = {
+  val pairs = unicodePairTable(t)
+  val out: Array<Int> = Array#empty()
+  // Where the letter is that marks can join, and the class of the last mark that did not.
+  mutable letter = -1
+  mutable before = 0
+  foreach(code in codes) {
+    val order = (unicodeInfo(t, code) >> 9) & 255
+    mutable joined = -1
+    if(letter >= 0 && (before < order || before == 0 && letter == out.size() - 1)) {
+      val first = out[letter]
+      if(4352 <= first && first < 4371 && 4449 <= code && code < 4470) joined = 44032 + ((first - 4352) * 21 + code - 4449) * 28
+      else if(44032 <= first && first < 55204 && (first - 44032) % 28 == 0 && 4519 < code && code < 4547) joined = first + code - 4519
+      else if(code >= 768) joined = Map#getOrElse(pairs, (long(first) << 21) | long(code), -1)
+    }
+    if(joined >= 0) out[letter] = joined else {
+      if(order == 0) letter = out.size()
+      before = order
+      out.push(code)
+    }
+  }
+  out
+}
+
+// `text` with each letter and its marks as one code point where there is one. Two texts
+// that look the same are equal in this form; it is the usual one for files and networks.
+def nfc(text: String): String = {
+  // No mark and nothing that changes comes before U+0300.
+  if(unicodeAllBelow(text, 204)) return text
+  val t = unicodeTables()
+  textOfCodePoints(unicodeComposed(t, unicodeDecomposed(t, codePoints(text), false)))
+}
+
+// The same with marks as code points of their own.
+def nfd(text: String): String = if(unicodeAllBelow(text, 128)) text else textOfCodePoints(unicodeDecomposed(unicodeTables(), codePoints(text), false))
+
+// `nfc`, and what only looks different becomes the same as well, such as wide letters,
+// ligatures and superscript digits. That is for searching, not for keeping.
+def nfkc(text: String): String = {
+  if(unicodeAllBelow(text, 128)) return text
+  val t = unicodeTables()
+  textOfCodePoints(unicodeComposed(t, unicodeDecomposed(t, codePoints(text), true)))
+}
+
+def nfkd(text: String): String = if(unicodeAllBelow(text, 128)) text else textOfCodePoints(unicodeDecomposed(unicodeTables(), codePoints(text), true))
+
+// The text without the marks on its letters: "Crème brûlée" becomes "Creme brulee".
+def withoutMarks(text: String): String = {
+  if(unicodeAllBelow(text, 128)) return text
+  val t = unicodeTables()
+  val kept: Array<Int> = Array#empty()
+  foreach(code in unicodeDecomposed(t, codePoints(text), false)) if(((unicodeInfo(t, code) >> 22) & 1) == 0) kept.push(code)
+  textOfCodePoints(unicodeComposed(t, kept))
+}
+
+// ---------- capital and small letters ----------------------------------------------
+
+private def unicodeMapped(table: #UnicodeTable, code: Int, out: Array<Int>): Boolean = {
+  val at = unicodeAt(table, code)
+  if(at < 0) return false
+  mutable i = table.starts[at]
+  while(i < table.starts[at + 1]) {
+    out.push(table.values[i])
+    i += 1
+  }
+  true
+}
+
+// Whether the sigma at `at` ends a word, where it has another small form.
+private def unicodeEndsWord(t: #UnicodeTables, codes: Array<Int>, at: Int): Boolean = {
+  // Whether a letter follows in the direction `step`, without what is ignored.
+  def letter(step: Int): Boolean = {
+    mutable i = at + step
+    while(i >= 0 && i < codes.size() && ((unicodeInfo(t, codes[i]) >> 18) & 1) == 1) i += step
+    i >= 0 && i < codes.size() && ((unicodeInfo(t, codes[i]) >> 17) & 1) == 1
+  }
+  letter(-1) && !letter(1)
+}
+
+private def unicodeLower(t: #UnicodeTables, codes: Array<Int>, at: Int, out: Array<Int>): Unit = {
+  val code = codes[at]
+  if(code == 931) out.push(if(unicodeEndsWord(t, codes, at)) 962 else 963)
+  else if(!unicodeMapped(t.maps[4], code, out)) out.push(code)
+}
+
+// The text in capital letters, in every script that has them: "straße" gives "STRASSE".
+// `toUpperCase`, which is quicker, changes only the letters A to Z.
+def upperCase(text: String): String = {
+  if(unicodeAllBelow(text, 128)) return toUpperCase(text)
+  val t = unicodeTables()
+  val out: Array<Int> = Array#empty()
+  foreach(code in codePoints(text)) if(!unicodeMapped(t.maps[3], code, out)) out.push(code)
+  textOfCodePoints(out)
+}
+
+def lowerCase(text: String): String = {
+  if(unicodeAllBelow(text, 128)) return toLowerCase(text)
+  val t = unicodeTables()
+  val codes = codePoints(text)
+  val out: Array<Int> = Array#empty()
+  mutable i = 0
+  while(i < codes.size()) {
+    unicodeLower(t, codes, i, out)
+    i += 1
+  }
+  textOfCodePoints(out)
+}
+
+// Each word with a capital letter at its start and small ones behind it.
+def titleCase(text: String): String = {
+  val t = unicodeTables()
+  val codes = codePoints(text)
+  val out: Array<Int> = Array#empty()
+  mutable inWord = false
+  mutable i = 0
+  while(i < codes.size()) {
+    val info = unicodeInfo(t, codes[i])
+    val cased = ((info >> 17) & 1) == 1
+    if(inWord) unicodeLower(t, codes, i, out)
+    else if(!unicodeMapped(t.maps[5], codes[i], out) && !unicodeMapped(t.maps[3], codes[i], out)) out.push(codes[i])
+    // Letters, digits, marks and what may stand within a word, such as an apostrophe.
+    inWord = cased || ((info >> 19) & 3) > 0 || inWord && ((info >> 18) & 1) == 1
+    i += 1
+  }
+  textOfCodePoints(out)
+}
+
+// A form in which texts are equal that differ only in capital and small letters. It is
+// for comparing, not for showing.
+def foldCase(text: String): String = {
+  if(unicodeAllBelow(text, 128)) return toLowerCase(text)
+  val t = unicodeTables()
+  val out: Array<Int> = Array#empty()
+  foreach(code in codePoints(text)) if(!unicodeMapped(t.maps[6], code, out)) out.push(code)
+  textOfCodePoints(out)
+}
+
+// Whether two texts differ at most in capital and small letters and in how the marks on
+// them are written.
+def equalsIgnoringCase(a: String, b: String): Boolean = a == b || nfd(foldCase(nfd(a))) == nfd(foldCase(nfd(b)))
+
+private def unicodeAll(text: String, bits: Int): Boolean = {
+  if(text == "") return false
+  val t = unicodeTables()
+  foreach(code in codePoints(text)) if((unicodeInfo(t, code) & bits) == 0) return false
+  true
+}
+
+// Whether `text` has only letters, with the marks on them; only digits; only white space.
+def isLetters(text: String): Boolean = unicodeAll(text, 4718592)
+def isDigits(text: String): Boolean = unicodeAll(text, 1048576)
+def isSpaces(text: String): Boolean = unicodeAll(text, 2097152)
+
+// ---------- characters as readers see them -----------------------------------------
+
+// Where the next character starts after `at`, by the rules of Unicode Standard Annex 29.
+private def unicodeNext(t: #UnicodeTables, codes: Array<Int>, at: Int): Int = {
+  mutable info = unicodeInfo(t, codes[at])
+  mutable kind = info & 15
+  // A picture with marks so far; one with a joiner behind it; how many flags' letters;
+  // an Indian consonant; one with a sign that joins it with the next.
+  mutable picture = ((info >> 6) & 1) == 1
+  mutable pictureJoined = false
+  mutable flags = if(kind == 6) 1 else 0
+  mutable consonant = ((info >> 4) & 3) == 1
+  mutable linked = false
+  mutable i = at + 1
+  while(i < codes.size()) {
+    info = unicodeInfo(t, codes[i])
+    val next = info & 15
+    val indian = (info >> 4) & 3
+    val joins =
+      if(kind == 1) next == 2
+      else if(kind == 2 || kind == 3 || 1 <= next && next <= 3) false
+      else if(next == 4 || next == 5 || next == 8 || kind == 7) true
+      else if(kind == 9 && (next == 9 || next == 10 || next == 12 || next == 13)) true
+      else if((kind == 10 || kind == 12) && (next == 10 || next == 11)) true
+      else if((kind == 11 || kind == 13) && next == 11) true
+      else if(linked && indian == 1) true
+      else if(pictureJoined && ((info >> 6) & 1) == 1) true
+      else kind == 6 && next == 6 && flags % 2 == 1
+    if(!joins) return i
+    pictureJoined = picture && next == 5
+    picture = ((info >> 6) & 1) == 1 || picture && next == 4
+    flags = if(next == 6) flags + 1 else 0
+    if(indian == 1) {
+      consonant = true
+      linked = false
+    } else if(indian == 0) {
+      consonant = false
+      linked = false
+    } else if(indian == 3) linked = consonant
+    kind = next
+    i += 1
+  }
+  i
+}
+
+private def unicodeSlice(codes: Array<Int>, from: Int, to: Int): String = {
+  val bytes: Array<Byte> = Array#empty()
+  mutable i = from
+  while(i < to) {
+    unicodeAppend(bytes, codes[i])
+    i += 1
+  }
+  rawText(bytes)
+}
+
+// What a reader takes for the characters of `text`: a letter with its marks is one, and
+// so are a flag and a family of emoji, however many code points they have.
+def graphemes(text: String): List<String> = {
+  val t = unicodeTables()
+  val codes = codePoints(text)
+  val found: Array<String> = Array#empty()
+  mutable at = 0
+  while(at < codes.size()) {
+    val next = unicodeNext(t, codes, at)
+    found.push(unicodeSlice(codes, at, next))
+    at = next
+  }
+  found.toList()
+}
+
+// ---------- width --------------------------------------------------------------------
+
+private def unicodeWidth(t: #UnicodeTables, codes: Array<Int>, from: Int, to: Int): Int = {
+  mutable width = 0
+  mutable i = from
+  while(i < to) {
+    val info = unicodeInfo(t, codes[i])
+    if(width == 0) width = (info >> 7) & 3
+    // Shown as an emoji because of the sign behind it, and a flag of two letters.
+    if(codes[i] == 65039 && i > from && ((unicodeInfo(t, codes[i - 1]) >> 6) & 1) == 1) width = 2
+    if((info & 15) == 6 && i > from) width = 2
+    i += 1
+  }
+  width
+}
+
+// How many columns `text` takes in a terminal or anything else whose letters all have
+// the same width: Chinese, Japanese and Korean characters and emoji take two, marks none.
+def displayWidth(text: String): Int = {
+  val t = unicodeTables()
+  val codes = codePoints(text)
+  mutable width = 0
+  mutable at = 0
+  while(at < codes.size()) {
+    val next = unicodeNext(t, codes, at)
+    width += unicodeWidth(t, codes, at, next)
+    at = next
+  }
+  width
+}
+
+// As much of `text` as fits in `width` columns, with `ending` if something is left out.
+def cutToWidth(text: String, width: Int, ending: String = "..."): String = {
+  if(displayWidth(text) <= width) return text
+  val room = width - displayWidth(ending)
+  if(room < 0) return cutToWidth(text, width, "")
+  val t = unicodeTables()
+  val codes = codePoints(text)
+  mutable used = 0
+  mutable at = 0
+  while(at < codes.size()) {
+    val next = unicodeNext(t, codes, at)
+    used += unicodeWidth(t, codes, at, next)
+    if(used > room) return unicodeSlice(codes, 0, at) + ending
+    at = next
+  }
+  text
+}
+
+private def unicodeSpaces(count: Int): String = if(count <= 0) "" else " ".repeat(count)
+
+// `text` with spaces behind or before it, so that it takes `width` columns.
+def padToWidth(text: String, width: Int): String = text + unicodeSpaces(width - displayWidth(text))
+def padStartToWidth(text: String, width: Int): String = unicodeSpaces(width - displayWidth(text)) + text
+
+// `text` in lines of at most `width` columns, broken at spaces, between Chinese and
+// Japanese characters, and within a word only if it is longer than a line. Line ends
+// that are in the text stay.
+def wrapText(text: String, width: Int): String = {
+  if(width < 1) __fail("a line cannot have #{width} columns")
+  val t = unicodeTables()
+  val lines: Array<String> = Array#empty()
+  foreach(paragraph in split(text, "\n")) {
+    val codes = codePoints(paragraph)
+    // The line starts at `from` and has `used` columns; it can end at `end`, and go on
+    // at `again`.
+    mutable from = 0
+    mutable used = 0
+    mutable end = -1
+    mutable again = 0
+    mutable usedAgain = 0
+    mutable at = 0
+    mutable wideBefore = false
+    while(at < codes.size()) {
+      val next = unicodeNext(t, codes, at)
+      val wide = unicodeWidth(t, codes, at, next)
+      val space = codes[at] == 32 || codes[at] == 9
+      if(space) {
+        if(at == from || codes[at - 1] != 32 && codes[at - 1] != 9) end = at
+        again = next
+        usedAgain = used + wide
+      } else {
+        if(wideBefore && wide == 2 && !unicodeStays(codes[at]) && at > from) {
+          end = at
+          again = at
+          usedAgain = used
+        }
+        if(used + wide > width && at > from) {
+          if(end <= from) {
+            end = at
+            again = at
+            usedAgain = used
+          }
+          lines.push(unicodeSlice(codes, from, end))
+          from = again
+          used -= usedAgain
+          end = -1
+        }
+      }
+      used += wide
+      wideBefore = wide == 2
+      at = next
+    }
+    // Spaces at the end of a line are not shown.
+    mutable last = codes.size()
+    while(last > from && codes[last - 1] == 32) last -= 1
+    lines.push(unicodeSlice(codes, from, last))
+  }
+  join(lines.toList(), "\n")
+}
+
+// What does not start a line in Chinese and Japanese: closing marks and small letters.
+private def unicodeStays(code: Int): Boolean =
+  contains("、。，．・：；？！）〕］｝〉》」』】ーぁぃぅぇぉっゃゅょァィゥェォッャュョ々", textOfCodePoints(Array#fromList([code])))

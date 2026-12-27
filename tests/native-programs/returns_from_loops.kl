@@ -1,0 +1,32 @@
+// What a loop returns or assigns has the type of an element of what it walks.
+def ofSet(xs: Set<String>): String? = {
+  foreach(x in xs) if(x != "a") return x
+  null
+}
+def ofArray(xs: Array<String>): String? = {
+  foreach(x in xs) if(x != "a") return x
+  null
+}
+def ofText(xs: String): String? = {
+  foreach(x in xs) if(x != "a") return x
+  null
+}
+def ofMap(m: Map<String, List<Int>>, name: String): List<Int>? = {
+  foreach((k, v) in m) if(k == name) return v
+  null
+}
+def pairOf(m: Map<String, Int>): (String, Int)? = {
+  foreach(p in m) if(p._2 > 1) return p
+  null
+}
+def lastOf(m: Map<String, Int>) = {
+  mutable last = null
+  foreach((k, v) in m) last = k
+  last
+}
+println("#{ofSet(%("a" "b"))} #{ofSet(%("a"))}")
+println("#{ofArray(Array#fromList(["a", "b"]))} #{ofArray(Array#empty())}")
+println("#{ofText("abc")} #{ofText("")}")
+println("#{ofMap(%["a": [1] "b": [2, 3]], "b")} #{ofMap(%["a": [1]], "b")}")
+println("#{pairOf(%["a": 1 "b": 2])} #{pairOf(%[])}")
+println("#{lastOf(%["a": 1 "b": 2])} #{lastOf(%[])}")

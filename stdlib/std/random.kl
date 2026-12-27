@@ -1,5 +1,7 @@
 module std.random
 
+import std.crypto.{randomBytes}
+
 // Pseudo-random numbers from a seed you pass along yourself. The
 // generator is Park-Miller's "minimal standard" (state * 48271 mod
 // 2^31 - 1): small, deterministic for a given seed, and built from integer
@@ -59,4 +61,236 @@ def skip(state: Int, n: Int): Int = {
     i = i + 1
   }
   s
+}
+
+// ---------- a generator --------------------------------------------------------
+
+// A generator keeps its state itself and has more kinds of values. It is
+// xoshiro256++ by Blackman and Vigna, good enough for simulations with very many
+// numbers, but not for secrets: those come from std.crypto.
+//
+//   val dice = generator(42L)
+//   println(dice.int(1, 6))
+//
+// `state` holds four numbers, and `spare` a second value that `normal` made along with
+// another one, behind whether there is one. A generator is for one thread at a time;
+// `fork` makes one for another thread.
+record Generator { state: Array<UInt64>; spare: Array<Double> }
+
+private val randomTop: UInt64 = 9223372036854775808UL
+private val randomRest: UInt64 = 9223372036854775807UL
+
+// The lowest 64 bits of a sum and of a product.
+private def randomAdd(a: UInt64, b: UInt64): UInt64 = ((a & randomRest) + (b & randomRest)) ^ ((a ^ b) & randomTop)
+
+private def randomTimes(a: UInt64, b: UInt64): UInt64 = {
+  val low = 4294967295UL
+  val across = randomAdd((a >> 32) * (b & low), (a & low) * (b >> 32))
+  randomAdd((a & low) * (b & low), across << 32)
+}
+
+private def randomTurn(x: UInt64, by: Int): UInt64 = (x << by) | (x >> (64 - by))
+
+// Four numbers without a pattern out of one, by splitmix64.
+private def randomSpread(seed: UInt64): #Generator = {
+  mutable x = seed
+  val state: Array<UInt64> = Array#empty()
+  while(state.size() < 4) {
+    x = randomAdd(x, 11400714819323198485UL)
+    mutable z = x
+    z = randomTimes(z ^ (z >> 30), 13787848793156543929UL)
+    z = randomTimes(z ^ (z >> 27), 10723151780598845931UL)
+    state.push(z ^ (z >> 31))
+  }
+  #Generator(state, Array#new(2, 0.0))
+}
+
+// The same `seed` always gives the same values.
+def generator(seed: Long): #Generator =
+  randomSpread(if(seed >= 0L) uint64(seed) else uint64(seed + 9223372036854775807L + 1L) | randomTop)
+
+// One that starts somewhere else each time.
+def newGenerator(): #Generator = {
+  mutable seed = 0UL
+  foreach(byte in randomBytes(8)) seed = (seed << 8) | uint64(byte)
+  randomSpread(seed)
+}
+
+private def randomBits(g: #Generator): UInt64 = {
+  val s = g.state
+  val answer = randomAdd(randomTurn(randomAdd(s[0], s[3]), 23), s[0])
+  val shifted = s[1] << 17
+  s[2] = s[2] ^ s[0]
+  s[3] = s[3] ^ s[1]
+  s[1] = s[1] ^ s[2]
+  s[0] = s[0] ^ s[3]
+  s[2] = s[2] ^ shifted
+  s[3] = randomTurn(s[3], 45)
+  answer
+}
+
+// A number below `n`, each as likely as any other. 0 stands for 2^64.
+private def randomBelow(g: #Generator, n: UInt64): UInt64 = {
+  if(n == 0UL) return randomBits(g)
+  // As many numbers are left out as the division has too many.
+  val out = (18446744073709551615UL - n + 1UL) % n
+  mutable x = randomBits(g)
+  while(x < out) x = randomBits(g)
+  x % n
+}
+
+// From 0.0 up to, but without, 1.0.
+private def randomPart(g: #Generator): Double = double(long(randomBits(g) >> 11)) / 9007199254740992.0
+
+private def randomNormal(g: #Generator): Double = {
+  if(g.spare[0] == 1.0) {
+    g.spare[0] = 0.0
+    return g.spare[1]
+  }
+  mutable x = 0.0
+  mutable y = 0.0
+  mutable far = 0.0
+  while(far >= 1.0 || far == 0.0) {
+    x = randomPart(g) * 2.0 - 1.0
+    y = randomPart(g) * 2.0 - 1.0
+    far = x * x + y * y
+  }
+  val scale = sqrt(-2.0 * log(far) / far)
+  g.spare[0] = 1.0
+  g.spare[1] = y * scale
+  x * scale
+}
+
+// The logarithm of the factorial of `n`.
+private def randomLogFactorial(n: Double): Double =
+  if(n < 10.0) {
+    mutable product = 1.0
+    mutable i = 2.0
+    while(i <= n) {
+      product = product * i
+      i += 1.0
+    }
+    log(product)
+  } else {
+    val m = n + 1.0
+    (m - 0.5) * log(m) - m + 0.9189385332046727 + 1.0 / (12.0 * m) - 1.0 / (360.0 * m * m * m)
+  }
+
+private def randomPoisson(g: #Generator, mean: Double): Long = {
+  if(mean < 10.0) {
+    val end = exp(-mean)
+    mutable n = 0L
+    mutable product = randomPart(g)
+    while(product > end) {
+      n += 1L
+      product = product * randomPart(g)
+    }
+    return n
+  }
+  // Hoermann, "The transformed rejection method for generating Poisson random variables".
+  val b = 0.931 + 2.53 * sqrt(mean)
+  val a = -0.059 + 0.02483 * b
+  val scale = 1.1239 + 1.1328 / (b - 3.4)
+  val quick = 0.9277 - 3.6224 / (b - 2.0)
+  val logMean = log(mean)
+  while(true) {
+    val u = randomPart(g) - 0.5
+    val v = 1.0 - randomPart(g)
+    val us = 0.5 - abs(u)
+    val place = (2.0 * a / us + b) * u + mean + 0.43
+    // `long` cuts off, so what is below 0 has to be seen before.
+    if(us > 0.0 && place >= 0.0) {
+      val n = long(place)
+      if(us >= 0.07 && v <= quick) return n
+      if(us >= 0.013 || v <= us) {
+        if(log(v * scale / (a / (us * us) + b)) <= double(n) * logMean - mean - randomLogFactorial(double(n))) return n
+      }
+    }
+  }
+  0L
+}
+
+private def randomSample(g: #Generator, xs: List<'a>, count: Int): List<'a> = {
+  if(count < 0 || count > size(xs)) __fail("#{count} of #{size(xs)} values cannot be chosen")
+  val all = Array#fromList(xs)
+  val chosen: Array<'a> = Array#empty()
+  mutable i = 0
+  while(i < count) {
+    val other = i + int(randomBelow(g, uint64(all.size() - i)))
+    chosen.push(all[other])
+    all[other] = all[i]
+    i += 1
+  }
+  chosen.toList()
+}
+
+extension (this: Generator) {
+  // 64 bits, each 0 or 1 alike.
+  def bits(): UInt64 = randomBits(this)
+
+  // A whole number from `lo` to `hi`, both included.
+  def int(lo: Int, hi: Int): Int = {
+    if(lo > hi) __fail("no number is between #{lo} and #{hi}")
+    int(long(lo) + long(randomBelow(this, uint64(long(hi) - long(lo) + 1L))))
+  }
+
+  // The same for more digits. `hi - lo` must fit a `Long`.
+  def long(lo: Long, hi: Long): Long = {
+    if(lo > hi) __fail("no number is between #{lo} and #{hi}")
+    lo + long(randomBelow(this, uint64(hi - lo) + 1UL))
+  }
+
+  // From `lo` up to `hi`, without `hi`.
+  def double(lo: Double = 0.0, hi: Double = 1.0): Double = lo + (hi - lo) * randomPart(this)
+
+  // True with the probability `chance`.
+  def boolean(chance: Double = 0.5): Boolean = randomPart(this) < chance
+
+  // Around `mean`, as in a bell curve: two in three are nearer than `deviation`.
+  def normal(mean: Double = 0.0, deviation: Double = 1.0): Double = mean + deviation * randomNormal(this)
+
+  // How long it takes until something happens that takes `mean` on average and does not
+  // remember how long it has been.
+  def exponential(mean: Double = 1.0): Double = -mean * log(1.0 - randomPart(this))
+
+  // How often something happens in a time in which it happens `mean` times on average,
+  // at most 1000000000.
+  def poisson(mean: Double): Long =
+    if(!(mean >= 0.0 && mean <= 1.0e9)) __fail("#{mean} is not between 0 and 1000000000") else randomPoisson(this, mean)
+
+  def oneOf(choices: List<'a>): 'a = {
+    if(isEmpty(choices)) __fail("there is nothing to choose from")
+    choices[int(randomBelow(this, uint64(size(choices))))]
+  }
+
+  // One of the values, each as likely as the number behind it says: `[("a", 3.0),
+  // ("b", 1.0)]` gives "a" three times as often as "b".
+  def weighted(choices: List<('a, Double)>): 'a = {
+    mutable sum = 0.0
+    foreach((_, weight) in choices) {
+      if(!(weight >= 0.0)) __fail("#{weight} is not a weight")
+      sum += weight
+    }
+    if(!(sum > 0.0)) __fail("there is nothing to choose from")
+    mutable left = randomPart(this) * sum
+    mutable last = -1
+    mutable i = 0
+    foreach((_, weight) in choices) {
+      if(weight > 0.0 && left >= 0.0) {
+        last = i
+        left -= weight
+      }
+      i += 1
+    }
+    choices[last]._1
+  }
+
+  // The values in another order, each order as likely as any other.
+  def shuffle(xs: List<'a>): List<'a> = randomSample(this, xs, size(xs))
+
+  // `count` of the values, none of them twice, in any order.
+  def sample(xs: List<'a>, count: Int): List<'a> = randomSample(this, xs, count)
+
+  // Another generator whose values have nothing to do with those of this one.
+  def fork(): #Generator = randomSpread(randomBits(this))
 }

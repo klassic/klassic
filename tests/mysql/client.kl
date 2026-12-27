@@ -1,0 +1,173 @@
+// Against the server that tests/mysql.rs starts: its port is the argument.
+import std.concurrent
+import std.date
+import std.decimal
+import std.list.{drop, sort}
+import std.mysql
+import std.result
+
+val place = "localhost:" + CommandLine#args()[0] + "/shop"
+val url = "mysql://app:se%40cret@#{place}"
+val db = connectMysql(url)
+def msg(f) = attempt(f) match {
+  case Ok(_) => "ok"
+  case Err(m) => m
+}
+println(db.execute("create temporary table t(id int auto_increment primary key, name varchar(100), price decimal(10,2), at datetime(3), ok boolean, raw blob, x double, constraint big unique(name))"))
+val none: String? = null
+val add = "insert into t(name, price, at, ok, raw, x) values (?, ?, ?, ?, ?, ?)"
+println(db.execute(add, ["x'; drop table t; -- 猫", "12.50", "2026-01-31 00:30:00.125", "1", mysqlBytes(Array#fromList([0BY 255BY])), "1e300"]))
+println(db.lastId())
+println(db.execute(add, [none, none, none, none, none, none]))
+println(db.lastId())
+// The same rows, sent as text and as numbers.
+def show(rows: List<#MysqlRow>): Unit = foreach(r in rows) {
+  println("#{r.columns()} #{r.int("id")} #{r.get("name")} #{r.isNull("price")}")
+  if(!r.isNull("price")) println("#{r.decimal("price").toFixed(2)} #{r.text("at")} #{r.time("at")} #{r.boolean("ok")} #{r.bytes("raw")} #{r.double("x")}")
+}
+show(db.query("select * from t order by id"))
+show(db.query("select * from t where id < ? order by id", ["10"]))
+
+// Every type, and the ends of its range.
+db.execute("create temporary table k(a tinyint, b tinyint unsigned, c smallint, d smallint unsigned, e mediumint, f mediumint unsigned, g int, h int unsigned, i bigint, j bigint unsigned, k float, l double, m date, n datetime(6), o time(2), p year, q bit(1), r enum('x','y'), s set('p','q'), u text, w char(3), z timestamp null)")
+val into = "insert into k values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+db.execute(into, ["-128" "0" "-32768" "0" "-8388608" "0" "-2147483648" "0" "-9223372036854775808" "0" "-1.5" "-2.2250738585072014e-308" "1000-01-01" "1000-01-01 00:00:00" "-838:59:59" "1901" mysqlBytes(Array#fromList([0BY])) "x" "" "" "" "1970-01-02 00:00:00"])
+db.execute(into, ["127" "255" "32767" "65535" "8388607" "16777215" "2147483647" "4294967295" "9223372036854775807" "18446744073709551615" "0.1" "1.7976931348623157e308" "9999-12-31" "9999-12-31 23:59:59.999999" "838:59:58.25" "2155" mysqlBytes(Array#fromList([1BY])) "y" "p,q" "é猫😀" "abc" "2037-12-31 23:59:59"])
+val sent = db.query("select * from k where 1 = ?", ["1"])
+val plain = db.query("select * from k")
+foreach(row in sent) println(row.columns().map((name) => if(name == "q") "#{row.boolean(name)}" else row.text(name)))
+def compare(): Unit = {
+  mutable i = 0
+  while(i < 2) {
+    foreach(name in sent[i].columns()) if(name != "l" && sent[i].get(name) != plain[i].get(name)) println("#{name}: #{sent[i].get(name)} and #{plain[i].get(name)}")
+    println(sent[i].double("l") == plain[i].double("l"))
+    i += 1
+  }
+}
+compare()
+println(db.query("select cast(? as double) as a, cast('0.1' as double) as b, cast(5e-324 as double) as c, 1e0/3 as d", ["-0.1"])[0].columns().map((n) => db.query("select cast(? as double) as a, cast('0.1' as double) as b, cast(5e-324 as double) as c, 1e0/3 as d", ["-0.1"])[0].double(n)))
+
+// Errors.
+println(startsWith(msg(() => db.execute("insert into t(id) values (1)")), "MySQL: Duplicate entry"))
+println(db.errorCode())
+println(msg(() => db.query("select ? as a", ["1", "2"])))
+println(msg(() => db.query("select 1 as a")[0].text("b")))
+println(msg(() => db.query("select null as a")[0].text("a")))
+println(msg(() => db.query("select 1; select 2")).length() > 0)
+println(db.errorCode())
+println(msg(() => db.execute("no such statement ?", ["1"])).length() > 0)
+println(db.errorCode())
+println(msg(() => db.execute("load data local infile '/etc/passwd' into table t")).length() > 2)
+println(db.query("select 1 as a")[0].int("a"))
+
+// Transactions.
+println(db.transaction(() => { db.execute("update t set name = 'n' where id = 1"); 7 }))
+println(msg(() => db.transaction(() => { db.execute("delete from t"); __fail("stop") })))
+println(msg(() => db.transaction(() => db.transaction(() => 1))))
+println(db.query("select count(*) as n from t")[0].long("n"))
+println(msg(() => db.transaction(() => { db.execute("create table gone(id int)"); db.execute("drop table gone") })))
+
+// Many rows and large values.
+db.execute("create temporary table many(i int)")
+db.execute("insert into many values (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)")
+mutable step = 10
+while(step < 100000) {
+  db.execute("create temporary table more as select * from many")
+  db.execute("insert into many select i + #{step} from more")
+  db.execute("drop temporary table more")
+  step *= 2
+}
+mutable sum = 0L
+db.each("select i from many where i >= ?", ["0"], (r) => { sum += r.long("i") })
+println(sum)
+println(msg(() => db.each("select 1 as a", [], (_r) => { db.query("select 2"); () })))
+println(msg(() => db.each("select i from many", [], (_r) => __fail("enough"))))
+// More than fits one packet, and exactly as much as does.
+db.execute("create temporary table wide(s longtext)")
+foreach(n in [20000000, 16777215]) {
+  val wide = "0123456789".repeat(n / 10) + "x".repeat(n % 10)
+  db.execute("delete from wide")
+  db.execute("insert into wide values (?)", [wide])
+  println(db.query("select s from wide")[0].text("s") == wide)
+  println(db.query("select s from wide where 1 = ?", ["1"])[0].text("s") == wide)
+}
+// More statements than are kept ready.
+mutable i = 0
+mutable right = true
+while(i < 250) {
+  right = right && db.query("select ? + #{i % 130} as n", ["1"])[0].double("n") == double(i % 130 + 1)
+  i += 1
+}
+println(right)
+
+// A procedure with two results.
+db.execute("create procedure two(a int) begin select a as x; select a + 1 as x; end")
+println(db.query("call two(?)", ["5"]).map((r) => r.int("x")))
+println(db.query("call two(5)").map((r) => r.int("x")))
+db.execute("drop procedure two")
+println(msg(() => db.query("select sleep(0)")))
+db.close()
+println(msg(() => db.query("select 1")))
+db.close()
+
+// Pools.
+val pool = mysqlPool(url, 3)
+val tasks = [1 2 3 4 5 6 7 8].map((n) => task(() => pool.use((c) => { c.query("select sleep(0.05)"); c.query("select ? * 2 as d", ["#{n}"])[0].double("d") })))
+println(tasks.map((x) => x.await()))
+println(msg(() => pool.use((c) => c.execute("kill connection_id()"))) != "ok")
+println(pool.use((c) => c.query("select 5 as a")[0].int("a")))
+pool.use((c) => c.execute("start transaction"))
+println([1 2 3 4].map((_n) => pool.use((c) => c.transaction(() => 1))))
+record Event {
+  id: Long
+  happenedOn: #Date
+  price: #Decimal
+  open: Boolean
+  note: String?
+  data: Map<String, Int>
+}
+val events: List<#Event> = pool.use((c) => decodeRows(c.query("select 1 as id, date '2026-01-31' as happened_on, 12.50 as price, true as open, null as note, '{\"a\": 1}' as data union all select 2, '2026-02-01', -1, false, '', '{}' order by id")))
+println(events)
+pool.close()
+println(msg(() => pool.use((_c) => 1)))
+
+// Two transactions that wait for each other: the server ends one of them.
+val one = connectMysql(url)
+val two = connectMysql(url)
+one.execute("create table lamps(id int primary key, lit int) engine = innodb")
+one.execute("insert into lamps values (1, 0), (2, 0)")
+def turn(c: #MysqlConnection, first: String, second: String, mine: Channel<Int>, other: Channel<Int>): String = msg(() => c.transaction(() => {
+  c.execute("update lamps set lit = lit + 1 where id = ?", [first])
+  mine.send(1)
+  other.receive()
+  // Goes on as if nothing had happened.
+  attempt(() => c.execute("update lamps set lit = lit + 1 where id = ?", [second]))
+  c.query("select 1")
+}))
+val a: Channel<Int> = channel(1)
+val b: Channel<Int> = channel(1)
+val left = task(() => turn(one, "1", "2", a, b))
+val other = task(() => turn(two, "2", "1", b, a))
+println(sort([left.await(), other.await()]))
+println(one.query("select lit from lamps order by id").map((r) => r.int("lit")))
+one.execute("drop table lamps")
+one.close()
+two.close()
+
+// Signing in.
+println(msg(() => connectMysql("mysql://app:wrong@#{place}")))
+println(msg(() => connectMysql("mysql://app:se%40cret@localhost:#{CommandLine#args()[0]}/nowhere")))
+println(msg(() => connectMysql("mysql://#{place}")))
+println(msg(() => connectMysql("postgres://a@#{place}")))
+println(msg(() => connectMysql("mysql://app:p w@#{place}")))
+println(msg(() => connectMysql("#{url}?ssl-mode=maybe")))
+println(msg(() => connectMysql("#{url}?color=red")))
+foreach(user in CommandLine#args().drop(2)) {
+  val c = connectMysql("mysql://#{user}@#{place}")
+  println(c.query("select 1 as a")[0].int("a"))
+  c.close()
+  val safe = connectMysql("mysql://#{user}@#{place}?ssl-mode=verify_identity&ssl-ca=#{CommandLine#args()[1]}")
+  println(safe.query("show status like 'Ssl_cipher'")[0].text("Value") != "")
+  safe.close()
+}
+println(msg(() => connectMysql("#{url}?ssl-mode=required")))

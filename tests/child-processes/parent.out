@@ -23,3 +23,25 @@ hi
 in
 
 Err(the input of the program is closed)
+here
+x=y
+ü
+outer
+
+here
+none
+none
+z
+
+here
+none
+
+none
+
+here
+none
+none
+outer
+
+true
+Err(`a=b` cannot be a variable of the environment)

@@ -3,9 +3,22 @@
 private val netFamily4: Int = 2
 private val netFamily6: Int = 30
 private val netStream: Int = 1
+private val netDatagram: Int = 2
 private val netSendFlags: Int = 0
 // ECONNABORTED
 private val netAborted: Int = 53
+
+// MSG_DONTWAIT, and the error that says that nothing is there.
+private val netAtOnce: Long = 128L
+private val netAgain: Int = 35
+
+// SOL_SOCKET and SO_BROADCAST, and what joins a group of IPv4 and of IPv6.
+private val netSocketLevel: Int = 65535
+private val netBroadcast: Int = 32
+private val netJoin4: Int = 12
+private val netJoin6: Int = 12
+// ECONNREFUSED: nobody took an earlier message.
+private val netNobody: Int = 61
 
 private def netSystemStart(): Unit = ()
 
@@ -38,11 +51,36 @@ private def netSystemTimeout(handle: Long, millis: Int): Unit = {
 // A `struct pollfd` for something to read.
 private def netSystemWaitFor(memory: Long, handle: Long): Unit = __pokeWord(memory, handle + (1L << 32))
 
+// How long such an entry is, and where in it the answer stands.
+private val netSystemEntry: Int = 8
+private val netSystemEvents: Int = 6
+
+// RLIMIT_NOFILE. What is said to be allowed can be more than the system accepts;
+// OPEN_MAX always is.
+private def netSystemRaiseLimit(): Unit = {
+  val memory = netAllocate(16)
+  if(__net("limit", 8L, memory) >= 0L) {
+    val most = __peekWord(memory + 8L)
+    val now = __peekWord(memory)
+    foreach(wanted in [262144L, 65536L, 10240L]) {
+      if(now >= 0L && now < wanted && (most < 0L || most >= wanted)) {
+        __pokeWord(memory, wanted)
+        if(__net("setLimit", 8L, memory) >= 0L) {
+          netRelease(memory, 16)
+          return ()
+        }
+      }
+    }
+  }
+  netRelease(memory, 16)
+}
+
 private def netSystemReason(error: Int): String =
   if(error == 13) "permission denied"
   else if(error == 24) "too many open files"
   else if(error == 32) "the other side closed the connection"
   else if(error == 35 || error == 60) "timed out"
+  else if(error == 40) "the message is too long"
   else if(error == 47) "this kind of address is not supported"
   else if(error == 48) "the port is in use"
   else if(error == 49) "the address is not one of this machine"

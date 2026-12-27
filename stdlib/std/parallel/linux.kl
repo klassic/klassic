@@ -1,0 +1,31 @@
+// ---------- Linux ---------------------------------------------------------------------------
+
+// What the scheduler lets this program use, which a container may make fewer: "0-3,8".
+private def parallelProcessors(): Int = {
+  mutable count = 0
+  foreach(line in split(parallelFile("/proc/self/status"), "\n")) {
+    if(startsWith(line, "Cpus_allowed_list:")) {
+      foreach(part in split(trim(substring(line, 18, length(line))), ",")) {
+        val ends = split(part, "-")
+        count += String#parseInt(head(tail(ends + ends))) - String#parseInt(head(ends)) + 1
+      }
+    }
+  }
+  val limit = parallelLimit()
+  if(limit > 0 && limit < count) limit else count
+}
+
+private def parallelFile(path: String): String = attempt(() => FileInput#all(path)) match {
+  case Ok(text) => text
+  case Err(_message) => ""
+}
+
+// A container may also get so much time of the processors: "150000 100000" is that of one
+// and a half.
+private def parallelLimit(): Int = {
+  val words = split(trim(parallelFile("/sys/fs/cgroup/cpu.max")), " ")
+  if(size(words) == 2 && String#isInt(head(words))) {
+    val period = String#parseInt(head(tail(words)))
+    if(period > 0) (String#parseInt(head(words)) + period - 1) / period else 0
+  } else 0
+}

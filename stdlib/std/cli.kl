@@ -1,8 +1,7 @@
 module std.cli
 
-// Plain-Klassic helpers for parsing the `--`-separated arguments
-// available through `CommandLine#args()`. Designed for tiny scripts;
-// users with more demanding needs should hand-roll their parser.
+// The arguments of a program. Three functions for scripts first, then
+// `command`, which reads a whole command line from a description.
 
 // Returns true when `name` appears verbatim in `args` (e.g.
 // `--verbose`).
@@ -24,3 +23,381 @@ private def isFlagToken(tok: String): Boolean = if((length(tok) < 2)) false else
 // them back around.
 def positionals(args: List<String>): List<String> =
   foldLeft(foldLeft(args)([])((acc, tok) => if(isFlagToken(tok)) acc else cons(tok)(acc)))([])((acc, tok) => cons(tok)(acc))
+
+// ---------- a described command line ----------------------------------------------
+
+// What a program accepts, put together by the methods below:
+//
+//   val app = command("copy", "Copy files.")
+//     .flag("verbose", "v", "Say what happens")
+//     .option("jobs", "j", "How many at once", value = "N", default = "4", kind = "integer")
+//     .argument("from", "What to copy")
+//     .arguments("to", "Where to", atLeast = 1)
+//   val given = app.parse(CommandLine#args())
+
+// `kind` is "flag" for an option without a value, otherwise what the value has
+// to be: "text", "integer", "number" or "choice", one of `choices`.
+record CliOption {
+  name: String
+  short: String
+  help: String
+  value: String
+  default: String?
+  kind: String
+  choices: List<String>
+  isRequired: Boolean
+}
+
+record CliArgument {
+  name: String
+  help: String
+  atLeast: Int
+  isMany: Boolean
+}
+
+record CliCommand {
+  name: String
+  help: String
+  version: String
+  options: List<#CliOption>
+  places: List<#CliArgument>
+  commands: List<#CliCommand>
+  action: List<(#CliGiven) => Unit>
+}
+
+// What a command line held. `command` names the command that was chosen, "" if
+// the program has none; those inside others are divided by spaces.
+record CliGiven {
+  command: String
+  values: Map<String, List<String>>
+  counts: Map<String, Int>
+}
+
+enum CliOutcome {
+  case CliAccepted(given: #CliGiven, action: List<(#CliGiven) => Unit>)
+  case CliAnswer(text: String)
+  case CliMistake(message: String)
+}
+
+def command(name: String, help: String = "", version: String = ""): #CliCommand = #CliCommand(name, help, version, [], [], [], [])
+
+private def cliAdd(xs: List<'a>, x: 'a): List<'a> = xs + [x]
+
+private def cliSpaces(count: Int): String = "".padStart(count, " ")
+
+// ---------- the text of --help
+
+private def cliLeft(o: #CliOption): String = {
+  val value = if(o.kind == "flag") "" else if(o.kind == "choice") " <" + join(o.choices, "|") + ">" else " <" + o.value + ">"
+  (if(o.short == "") "    " else "-#{o.short}, ") + "--#{o.name}" + value
+}
+
+private def cliRight(o: #CliOption): String = {
+  val default = o.default
+  val note = if(default != null) "(default: #{default})" else if(o.isRequired) "(required)" else ""
+  if(note == "") o.help else if(o.help == "") note else o.help + " " + note
+}
+
+private def cliUsageOf(a: #CliArgument): String = {
+  val name = if(a.isMany) "<#{a.name}>..." else "<#{a.name}>"
+  if(a.atLeast == 0) "[" + name + "]" else name
+}
+
+private def cliTable(title: String, rows: List<(String, String)>): String = {
+  mutable width = 0
+  foreach((left, right) in rows) if(length(left) > width && length(left) <= 30) width = length(left)
+  val lines: Array<String> = Array#empty()
+  foreach((left, right) in rows) {
+    val gap = if(length(left) > width) "\n" + cliSpaces(width + 4) else cliSpaces(width + 2 - length(left))
+    val text = replaceAll(right, "\n", "\n" + cliSpaces(width + 4))
+    lines.push("  " + left + (if(right == "") "" else gap + text) + "\n")
+  }
+  "\n" + title + ":\n" + join(lines.toList(), "")
+}
+
+private def cliHelp(c: #CliCommand, path: String, inherited: List<#CliOption>): String = {
+  val usage = "Usage: " + path + " [options]" + (if(isEmpty(c.commands)) "" else if(isEmpty(c.action) && isEmpty(c.places)) " <command>" else " [command]") + join(map(c.places)((a) => " " + cliUsageOf(a)), "")
+  val about = if(c.help == "") "" else c.help + "\n\n"
+  val arguments = if(isEmpty(c.places)) "" else cliTable("Arguments", map(c.places)((a) => (cliUsageOf(a), a.help)))
+  val commands = if(isEmpty(c.commands)) "" else cliTable("Commands", map(c.commands)((s) => (s.name, head(split(s.help, "\n")))))
+  val own = map(c.options + inherited)((o) => (cliLeft(o), cliRight(o)))
+  val last = [("-h, --help", "Show this text")] + (if(c.version == "") [] else [("    --version", "Show the version")])
+  val more = if(isEmpty(c.commands)) "" else "\n`#{path} <command> --help` says more about a command.\n"
+  about + usage + "\n" + arguments + commands + cliTable("Options", own + last) + more
+}
+
+// ---------- reading a command line
+
+private def cliDistance(a: String, b: String): Int = {
+  val right = Array#fromList(split(b, ""))
+  mutable row: Array<Int> = Array#new(right.size() + 1, 0)
+  mutable i = 0
+  while(i <= right.size()) {
+    row[i] = i
+    i += 1
+  }
+  mutable line = 0
+  foreach(letter in split(a, "")) {
+    line += 1
+    val next: Array<Int> = Array#new(right.size() + 1, line)
+    mutable j = 1
+    while(j <= right.size()) {
+      mutable best = row[j - 1] + (if(right[j - 1] == letter) 0 else 1)
+      if(row[j] + 1 < best) best = row[j] + 1
+      if(next[j - 1] + 1 < best) best = next[j - 1] + 1
+      next[j] = best
+      j += 1
+    }
+    row = next
+  }
+  row[right.size()]
+}
+
+// " Did you mean ...?" if one of `names` is close to what was written.
+private def cliHint(written: String, names: List<String>, mark: String): String = {
+  mutable best = ""
+  mutable least = 1 + length(written) / 3
+  if(written != "" && length(written) <= 40)
+    foreach(name in names) {
+      val distance = cliDistance(written, name)
+      if(distance <= least && (best == "" || distance < least)) {
+        best = name
+        least = distance
+      }
+    }
+  if(best == "") "" else " Did you mean `#{mark}#{best}`?"
+}
+
+private def cliNumberFits(kind: String, text: String): Boolean = if(kind == "integer") String#isLong(text) else if(kind == "number") String#isDouble(text) else true
+
+private def cliValueProblem(o: #CliOption, text: String): String =
+  if(o.kind == "integer" && !cliNumberFits(o.kind, text)) "`--#{o.name}` needs a whole number, not `#{text}`"
+  else if(o.kind == "number" && !cliNumberFits(o.kind, text)) "`--#{o.name}` needs a number, not `#{text}`"
+  else if(o.kind == "choice" && !cliHas(o.choices, text)) "`--#{o.name}` needs one of #{join(o.choices, ", ")}, not `#{text}`"
+  else ""
+
+private def cliHas(names: List<String>, name: String): Boolean = {
+  foreach(each in names) if(each == name) return true
+  false
+}
+
+private def cliNamed(options: List<#CliOption>, name: String): #CliOption? = {
+  foreach(o in options) if(o.name == name) return o
+  null
+}
+
+private def cliShort(options: List<#CliOption>, short: String): #CliOption? = {
+  foreach(o in options) if(o.short == short) return o
+  null
+}
+
+private def cliRead(root: #CliCommand, args: List<String>): CliOutcome = {
+  mutable c = root
+  mutable path = root.name
+  mutable chosen = ""
+  mutable inherited: List<#CliOption> = []
+  mutable known = root.options
+  mutable values: Map<String, List<String>> = %[]
+  mutable counts: Map<String, Int> = %[]
+  val plain: Array<String> = Array#empty()
+  mutable rest = args
+  mutable onlyPlain = false
+  val wrong = (message: String) => CliMistake(message + "\nTry `#{path} --help`.")
+  while(!isEmpty(rest)) {
+    val word = head(rest)
+    rest = tail(rest)
+    val letter = if(length(word) >= 2) substring(word, 1, 2) else ""
+    val isNegative = String#isDouble(word) && cliShort(known, letter) == null
+    if(onlyPlain || !startsWith(word, "-") || word == "-" || isNegative) {
+      mutable next: #CliCommand? = null
+      if(!onlyPlain && plain.size() == 0) foreach(s in c.commands) if(s.name == word) next = s
+      if(next != null) {
+        inherited = c.options + inherited
+        c = next
+        known = c.options + inherited
+        path = path + " " + word
+        chosen = if(chosen == "") word else chosen + " " + word
+      }
+      else if(isEmpty(c.places) && !isEmpty(c.commands)) return wrong("there is no command `#{word}`." + cliHint(word, map(c.commands)((s) => s.name), ""))
+      else plain.push(word)
+    }
+    else if(word == "--") onlyPlain = true
+    else if(startsWith(word, "--")) {
+      val equals = indexOf(word, "=")
+      val name = substring(word, 2, if(equals < 0) length(word) else equals)
+      val o = cliNamed(known, name)
+      if(o == null) {
+        if(name == "help") return CliAnswer(cliHelp(c, path, inherited))
+        if(name == "version" && root.version != "") return CliAnswer(root.name + " " + root.version + "\n")
+        return wrong("there is no option `--#{name}`." + cliHint(name, map(known)((k) => k.name), "--"))
+      }
+      if(o.kind == "flag") {
+        if(equals >= 0) return wrong("`--#{name}` takes no value.")
+        counts = Map#put(counts, name, counts.getOrElse(name, 0) + 1)
+      }
+      else {
+        if(equals < 0 && isEmpty(rest)) return wrong("`--#{name}` needs a value.")
+        val text = if(equals >= 0) substring(word, equals + 1, length(word)) else head(rest)
+        if(equals < 0) rest = tail(rest)
+        val problem = cliValueProblem(o, text)
+        if(problem != "") return wrong(problem + ".")
+        values = Map#put(values, name, cliAdd(values.getOrElse(name, []), text))
+      }
+    }
+    else {
+      // `-v`, several flags as in `-vx`, and a value right behind as in `-j4`.
+      mutable letters = substring(word, 1, length(word))
+      while(letters != "") {
+        val short = substring(letters, 0, 1)
+        letters = substring(letters, 1, length(letters))
+        val o = cliShort(known, short)
+        if(o == null) {
+          if(short == "h") return CliAnswer(cliHelp(c, path, inherited))
+          return wrong("there is no option `-#{short}`.")
+        }
+        if(o.kind == "flag") counts = Map#put(counts, o.name, counts.getOrElse(o.name, 0) + 1)
+        else {
+          if(letters == "" && isEmpty(rest)) return wrong("`-#{short}` needs a value.")
+          val text = if(letters == "") head(rest) else if(startsWith(letters, "=")) substring(letters, 1, length(letters)) else letters
+          if(letters == "") rest = tail(rest)
+          letters = ""
+          val problem = cliValueProblem(o, text)
+          if(problem != "") return wrong(problem + ".")
+          values = Map#put(values, o.name, cliAdd(values.getOrElse(o.name, []), text))
+        }
+      }
+    }
+  }
+  if(!isEmpty(c.commands) && isEmpty(c.action) && isEmpty(c.places)) return wrong("a command is missing.")
+  foreach(o in known) {
+    val default = o.default
+    if(o.kind != "flag" && values.get(o.name) == null) {
+      if(default != null) values = Map#put(values, o.name, [default])
+      else if(o.isRequired) return wrong("`--#{o.name}` is missing.")
+    }
+  }
+  // An argument that takes several leaves what those behind it need.
+  mutable at = 0
+  mutable needed = 0
+  foreach(a in c.places) needed += a.atLeast
+  foreach(a in c.places) {
+    needed -= a.atLeast
+    val spare = plain.size() - at - needed
+    val count = if(a.isMany) spare else if(spare > 0) 1 else 0
+    if(count < a.atLeast) return wrong("`<#{a.name}>` is missing.")
+    val taken: Array<String> = Array#empty()
+    while(taken.size() < count) {
+      taken.push(plain[at])
+      at += 1
+    }
+    if(count > 0) values = Map#put(values, a.name, taken.toList())
+  }
+  if(at < plain.size()) return wrong("`#{plain[at]}` is one argument too many.")
+  CliAccepted(#CliGiven(chosen, values, counts), c.action)
+}
+
+private def cliCheckName(c: #CliCommand, name: String, short: String): Unit = {
+  if(length(short) > 1 || short == "-") __fail("the short name of `--#{name}` has to be one letter, not `#{short}`")
+  foreach(o in c.options) if(o.name == name || short != "" && o.short == short) __fail("two options of `#{c.name}` are called `#{if(o.name == name) "--" + name else "-" + short}`")
+  foreach(a in c.places) if(a.name == name) __fail("two parts of `#{c.name}` are called `#{name}`")
+}
+
+private def cliStop(text: String, code: Int): 'a = {
+  if(code == 0) print(text) else printlnError(text)
+  Process#exit(code)
+  __fail(text)
+}
+
+private def cliParse(c: #CliCommand, args: List<String>): (#CliGiven, List<(#CliGiven) => Unit>) = cliRead(c, args) match {
+  case CliAccepted(given, action) => (given, action)
+  case CliAnswer(text) => cliStop(text, 0)
+  case CliMistake(message) => cliStop(c.name + ": " + message, 2)
+}
+
+extension (this: CliCommand) {
+  // An option that is there or not: `--verbose`, or `-v`.
+  def flag(name: String, short: String = "", help: String = ""): #CliCommand = {
+    cliCheckName(this, name, short)
+    this.copy(options = cliAdd(this.options, #CliOption(name, short, help, "", null, "flag", [], false)))
+  }
+
+  // An option with a value: `--jobs 4`, `--jobs=4`, `-j 4` or `-j4`. `value` is
+  // what the help calls it. With `kind = "integer"` or "number" only such a value
+  // is accepted, with `choices` only one of these.
+  def option(name: String, short: String = "", help: String = "", value: String = "VALUE", default: String? = null, kind: String = "text", choices: List<String> = [], required: Boolean = false): #CliCommand = {
+    cliCheckName(this, name, short)
+    if(kind != "text" && kind != "integer" && kind != "number") __fail("the kind of `--#{name}` is \"text\", \"integer\" or \"number\", not \"#{kind}\"")
+    val o = #CliOption(name, short, help, value, default, if(isEmpty(choices)) kind else "choice", choices, required)
+    val problem = if(default == null) "" else cliValueProblem(o, default)
+    if(problem != "") __fail("the default does not fit: " + problem)
+    this.copy(options = cliAdd(this.options, o))
+  }
+
+  // An argument that is known by its place, and one that takes all there are.
+  def argument(name: String, help: String = "", required: Boolean = true): #CliCommand = {
+    cliCheckName(this, name, "")
+    this.copy(places = cliAdd(this.places, #CliArgument(name, help, if(required) 1 else 0, false)))
+  }
+  def arguments(name: String, help: String = "", atLeast: Int = 0): #CliCommand = {
+    cliCheckName(this, name, "")
+    foreach(a in this.places) if(a.isMany) __fail("only one argument of `#{this.name}` can take several")
+    this.copy(places = cliAdd(this.places, #CliArgument(name, help, atLeast, true)))
+  }
+
+  // A command inside this one, as `commit` in `git commit`. It accepts the
+  // options of the ones around it as well.
+  def subcommand(inner: #CliCommand): #CliCommand = {
+    foreach(s in this.commands) if(s.name == inner.name) __fail("two commands of `#{this.name}` are called `#{inner.name}`")
+    this.copy(commands = cliAdd(this.commands, inner))
+  }
+
+  // What `run` calls if this command is chosen.
+  def does(action: (#CliGiven) => Unit): #CliCommand = this.copy(action = [action])
+
+  // The text that `--help` shows.
+  def helpText(): String = cliHelp(this, this.name, [])
+
+  // What the arguments say: accepted, asking for a text such as the help, or
+  // wrong. Nothing is printed.
+  def read(args: List<String>): CliOutcome = cliRead(this, args)
+
+  // What was given. For `--help` and `--version` this prints the answer and ends
+  // the program; for a mistake it says so and ends it with exit code 2.
+  def parse(args: List<String> = CommandLine#args()): #CliGiven = {
+    val (given, action) = cliParse(this, args)
+    given
+  }
+
+  // The same, and then do what belongs to the command that was chosen.
+  def run(args: List<String> = CommandLine#args()): Unit = {
+    val (given, action) = cliParse(this, args)
+    if(isEmpty(action)) __fail("nothing says what `#{this.name} #{given.command}` does")
+    val f = head(action)
+    f(given)
+  }
+}
+
+extension (this: CliGiven) {
+  // Whether a flag, an option or an argument was given or has a default.
+  def has(name: String): Boolean = this.counts.getOrElse(name, 0) > 0 || this.values.get(name) != null
+
+  // How often a flag was given: 2 for `-vv`.
+  def count(name: String): Int = this.counts.getOrElse(name, 0)
+
+  // The value of an option or argument, the last one if there are several. `find`
+  // answers null if there is none, `text` stops with an error.
+  def find(name: String): String? = {
+    mutable found: String? = null
+    foreach(value in this.values.getOrElse(name, [])) found = value
+    found
+  }
+  def text(name: String): String = {
+    val found = this.find(name)
+    if(found == null) __fail("`#{name}` was not given") else found
+  }
+  def integer(name: String): Long = String#parseLong(this.text(name))
+  def number(name: String): Double = String#parseDouble(this.text(name))
+
+  // All values, in the order they were given.
+  def all(name: String): List<String> = this.values.getOrElse(name, [])
+}

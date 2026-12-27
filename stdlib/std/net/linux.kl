@@ -10,6 +10,18 @@ private val netSendFlags: Int = 16384
 // ECONNABORTED
 private val netAborted: Int = 103
 
+// MSG_DONTWAIT, and the error that says that nothing is there.
+private val netAtOnce: Long = 64L
+private val netAgain: Int = 11
+
+// SOL_SOCKET and SO_BROADCAST, and what joins a group of IPv4 and of IPv6.
+private val netSocketLevel: Int = 1
+private val netBroadcast: Int = 6
+private val netJoin4: Int = 35
+private val netJoin6: Int = 20
+// ECONNREFUSED: nobody took an earlier message.
+private val netNobody: Int = 111
+
 private def netSystemStart(): Unit = ()
 private def netSystemPrepare(handle: Long): Unit = ()
 private def netSystemFamily(memory: Long, family: Int, length: Int): Unit = __pokeByte(memory, family)
@@ -32,11 +44,30 @@ private def netSystemTimeout(handle: Long, millis: Int): Unit = {
 // A `struct pollfd` for something to read.
 private def netSystemWaitFor(memory: Long, handle: Long): Unit = __pokeWord(memory, handle + (1L << 32))
 
+// How long such an entry is, and where in it the answer stands.
+private val netSystemEntry: Int = 8
+private val netSystemEvents: Int = 6
+
+// RLIMIT_NOFILE
+private def netSystemRaiseLimit(): Unit = {
+  val memory = netAllocate(16)
+  if(__net("limit", 7L, memory) >= 0L) {
+    val most = __peekWord(memory + 8L)
+    if(__peekWord(memory) != most) {
+      __pokeWord(memory, most)
+      __net("setLimit", 7L, memory)
+      ()
+    }
+  }
+  netRelease(memory, 16)
+}
+
 private def netSystemReason(error: Int): String =
   if(error == 11) "timed out"
   else if(error == 13) "permission denied"
   else if(error == 24) "too many open files"
   else if(error == 32) "the other side closed the connection"
+  else if(error == 90) "the message is too long"
   else if(error == 97) "this kind of address is not supported"
   else if(error == 98) "the port is in use"
   else if(error == 99) "the address is not one of this machine"

@@ -4,15 +4,16 @@
 //! arguments are put in the order of the parameters by what the type checker
 //! finds. Afterwards no call names its arguments or leaves any out. Calls of
 //! functions by name need no types; the native compiler has dealt with those.
+//! Operators that stand for methods (`operators.rs`) become calls here as well.
 
 use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::Diagnostic;
 use klassic_syntax::arguments::{Signature, Source, declare, is_constant};
-use klassic_syntax::{Expr, default_name};
+use klassic_syntax::{Expr, UnaryOp, default_name};
 
 use super::numeric::key;
-use super::{Type, TypeChecker, concrete_annotation, dispatch_key_for_type, isolated};
+use super::{Type, TypeChecker, concrete_annotation, dispatch_key_for_type, isolated, operators};
 
 #[derive(Default)]
 pub(super) struct MethodCalls {
@@ -23,6 +24,8 @@ pub(super) struct MethodCalls {
     selected: Option<Signature>,
     /// The calls to change, by the address of the call.
     arranged: HashMap<usize, (Signature, Vec<Source>)>,
+    /// The operators that stand for a method, by the address of the expression.
+    pub(super) operators: HashMap<usize, &'static str>,
 }
 
 /// Put the arguments of method calls in the order of the parameters, with
@@ -43,7 +46,12 @@ pub fn arrange_calls_up_to_error(expr: &mut Expr) -> Result<(), Diagnostic> {
         .filter(|(_, declared)| declared.iter().any(|(_, known)| known.with_default > 0))
         .map(|((_, method), _)| method.clone())
         .collect();
-    if !any_to_arrange(expr, &with_defaults) {
+    let operators: HashSet<&str> = operators::METHODS
+        .iter()
+        .copied()
+        .filter(|name| calls.signatures.keys().any(|(_, method)| method == name))
+        .collect();
+    if !any_to_arrange(expr, &with_defaults, &operators) {
         return Ok(());
     }
     let _scope = isolated::UserTypesGuard::enter();
@@ -54,24 +62,37 @@ pub fn arrange_calls_up_to_error(expr: &mut Expr) -> Result<(), Diagnostic> {
     checker.push_scope();
     checker.install_builtins();
     let checked = checker.infer_program(expr);
-    let arranged = checker.method_calls.take().unwrap_or_default().arranged;
-    arrange(expr, &arranged);
+    let calls = checker.method_calls.take().unwrap_or_default();
+    operators::replace(expr, &calls.operators);
+    arrange(expr, &calls.arranged);
     checked.map(|_| ())
 }
 
-fn any_to_arrange(expr: &mut Expr, with_defaults: &HashSet<String>) -> bool {
+fn any_to_arrange(
+    expr: &mut Expr,
+    with_defaults: &HashSet<String>,
+    operators: &HashSet<&str>,
+) -> bool {
     let found = match expr {
         Expr::NamedArgument { .. } => true,
         Expr::Call { callee, .. } => {
             matches!(callee.as_ref(), Expr::FieldAccess { field, .. } if with_defaults.contains(field))
         }
+        Expr::Binary { op, .. } => {
+            operators::method_of(*op).is_some_and(|method| operators.contains(method))
+        }
+        Expr::Unary {
+            op: UnaryOp::Minus, ..
+        } => operators.contains(operators::NEGATE),
         _ => false,
     };
     if found {
         return true;
     }
     let mut found = false;
-    expr.for_each_child_mut(&mut |child| found = found || any_to_arrange(child, with_defaults));
+    expr.for_each_child_mut(&mut |child| {
+        found = found || any_to_arrange(child, with_defaults, operators)
+    });
     found
 }
 

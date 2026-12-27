@@ -47,6 +47,8 @@ pub(crate) fn keep_reachable(program: &mut CheckedProgram, prelude_offset: usize
         }
         for function in functions {
             match function {
+                // Showing a value uses it without writing its name.
+                Expr::DefDecl { name, .. } if name == "toString" => pending.push(function),
                 Expr::DefDecl { name, .. }
                     if !open.contains(name) && !mentions_any(function, &open) =>
                 {

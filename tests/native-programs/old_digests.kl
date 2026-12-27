@@ -1,0 +1,4 @@
+import std.hash
+import std.encoding
+import std.bytes
+foreach(n in [0, 1, 55, 56, 63, 64, 65, 119, 120, 1000]) println(toHex(sha1(bytesOf(repeat("a", n)))) + " " + toHex(md5(bytesOf(repeat("a", n)))))

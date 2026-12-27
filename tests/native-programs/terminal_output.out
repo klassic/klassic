@@ -1,0 +1,31 @@
+[false, false, false]
+plain text
+true
+^[31ma^[34mb^[39m^[31mc^[39m^[1mx^[2my^[22m^[1mz^[22m^[38;2;255;128;0mw^[39m
+abcxyzw.
+[7, 4]
+Name    Price
+------  -----
+Tea      4.50
+日本茶     12
+          -3%
+a       b
+longer
+x       z  1
+y
+┌────────┬───────┐
+│ Name   │ Price │
+├────────┼───────┤
+│ Tea    │  4.50 │
+│ hot    │       │
+│ 日本茶 │    12 │
+└────────┴───────┘
+true
+3
+1
+2
+typed
+null
+null
+false
+null

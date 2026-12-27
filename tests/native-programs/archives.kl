@@ -1,0 +1,83 @@
+import std.archive
+import std.bytes
+import std.compress
+import std.dir
+import std.file.{temporaryDirectory}
+import std.list
+import std.result
+import std.string
+
+def show(entries: List<#ArchiveEntry>): Unit =
+  foreach(e in entries) {
+    val kind = if(e.isDirectory) "directory" else if(e.link != "") "link to #{e.link}" else "#{String#byteLength(e.content)} bytes"
+    println("  #{e.name}: #{kind}, #{e.modified}, #{e.permissions}")
+  }
+
+def failure(action: () => Int): Unit = attempt(action) match {
+  case Ok(n) => println("no error: #{n}")
+  case Err(message) => println(message)
+}
+
+val long = repeat("a directory with a name of some length/", 4) + "end.txt"
+val link = #ArchiveEntry("newest", "", 1000000000000L, "rwxrwxrwx", false, "docs/read me.txt")
+val entries = [
+  archiveDirectory("docs", 1000000000000L),
+  archiveFile("docs/read me.txt", repeat("again and ", 50), 1000000001000L),
+  archiveFile("docs/名前.txt", "日本語", 981173106000L, "rw-------"),
+  archiveFile("run.sh", "#!/bin/sh\n", 981173106000L, "rwxr-xr-x"),
+  archiveFile("empty", "", 0L),
+  archiveFile(long, "x", 1234567890000L),
+  archiveFile("raw", rawText(Array#fromList([0BY, 255BY, 128BY])), 1234567890000L),
+  link
+]
+
+println("zip")
+val zipped = packZip(entries)
+println("#{zipped.size()} bytes, #{isZip(zipped)}")
+show(unpackZip(zipped))
+println(unpackZip(zipped) == entries)
+
+println("tar")
+val packed = packTar(entries)
+println("#{packed.size()} bytes, #{isZip(packed)}")
+println(unpackTar(packed) == entries)
+println(unpackTar(gunzip(gzip(packed))) == entries)
+println(unpackZip(zipped)[6].bytes().toList())
+println(size(unpackZip(packZip([]))) + size(unpackTar(packTar([]))))
+
+// Into a directory and back.
+val root = temporaryDirectory("klassic-archives-")
+val place = root + "/out"
+val files = [
+  archiveDirectory("sub"),
+  archiveFile("sub/one.txt", "one", 1000000000000L),
+  archiveFile("sub/deeper/two.txt", "two", 1000000000000L),
+  archiveFile("three.tmp", "three", 1000000000000L)
+]
+unpackInto(files, place)
+foreach(e in packDirectory(place, (name) => !name.endsWith(".tmp"))) println("#{e.name} #{e.isDirectory} #{e.content} #{if(e.isDirectory) 0L else e.modified}")
+deleteTree(place)
+
+// What nobody should trust.
+foreach(name in ["../outside", "/etc/x", "a/../../x", "C:x", "a\\b", ""]) failure(() => {
+  unpackInto([archiveFile(name, "x")], place)
+  0
+})
+failure(() => {
+  unpackInto([link], place)
+  0
+})
+println(Dir#exists(place))
+deleteTree(root)
+failure(() => size(unpackZip(zipped, 400)))
+failure(() => size(unpackZip(packed)))
+failure(() => size(unpackTar(zipped)))
+val broken = packZip([archiveFile("a", "plain")])
+broken[40] = 0BY
+failure(() => size(unpackZip(broken)))
+packed[520] = 0BY
+failure(() => size(unpackTar(packed)))
+val cut: Array<Byte> = Array#new(1100, 0BY)
+foreach(i in range(0, 1100)) cut[i] = packed[i]
+cut[520] = packTar(entries)[520]
+failure(() => size(unpackTar(cut)))

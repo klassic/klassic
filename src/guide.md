@@ -200,6 +200,9 @@ val args = CommandLine#args()       // without the name of the program
 exit(1)
 ```
 
+`FileInput#embedded("page.html")` and `Dir#embedded("static")`, a map from names to
+contents, make files next to the source part of the executable.
+
 `std.file`, `std.dir`, `std.path`, `std.process`, `std.http`, `std.regex`, `std.cli`
 and others build on these. Where names may differ from what you expect:
 

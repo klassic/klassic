@@ -1,0 +1,13 @@
+import std.json as J
+enum Json { case JStr(a: Int)
+  case Empty }
+typeclass JsonForm<'a> where { toJson: ('a) => String }
+instance JsonForm<Int> where { def toJson(x: Int): String = "mine" }
+record R { j: Json; k: List<Json>; none: #Nil }
+record Nil {}
+def cons(x: Int): Int = x
+def readJson(x: Int): Int = x
+println(toJson(1))
+println(J.encode(#R(JStr(1), [Empty], #Nil())))
+val r: #R = J.decode("""{"j":{"type":"JStr","a":4},"k":[],"none":{}}""")
+println(r)

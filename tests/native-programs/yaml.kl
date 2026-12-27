@@ -1,0 +1,81 @@
+import std.yaml
+import std.json
+import std.result
+
+record Port { host: Int; target: Int? }
+record Service {
+  image: String
+  ports: List<#Port>?
+  environment: Map<String, String>?
+  replicas: Int
+  command: Option<String>
+}
+record Compose { version: String; services: Map<String, #Service> }
+
+val text = """# Services
+version: "3.8"
+x-common: &common
+  replicas: 2
+  environment:
+    LANG: C.UTF-8
+    MODE: 'it''s'
+services:
+  web:
+    <<: *common
+    image: nginx:1.25   # the newest
+    ports:
+    - host: 80
+      target: 8080
+    - {host: 443}
+    replicas: 3
+  "db":
+    <<: *common
+    image: postgres
+    command: >-
+      postgres
+      -c shared_buffers=1GB
+
+      -c work_mem=64MB
+"""
+val compose: #Compose = decodeYaml(text)
+println(compose)
+print(encodeYaml(compose))
+val again: #Compose = decodeYaml(encodeYaml(compose))
+println(again == compose)
+
+def show(text: String): Unit = parseYaml(text) match {
+  case Ok(value) => println(stringify(value))
+  case Err(message) => println(message)
+}
+show("[1, 0x1F, 0o17, 012, -3, +4, 1.5, .5, 5., 1e3, -.inf, .nan, ~, null, true, yes, 2024-05-01, 1_000, 0.1.2]")
+show("a: |\n  one\n    two\n\n  three\n\nb: >+\n  one\n  two\n\nc: |2-\n   x\n")
+show("plain text\n  over lines\n\n  and more")
+show("\"a \\\n  b\\u00e9\\x41\n  c\\td\"")
+show("? [a, b]\n: 1\n? c\n1: 2\n~: 3")
+show("[a: 1, {b, \"c\":2}, ? d]")
+show("!!str 12")
+show("- !!int \"3\"\n- !!float 3\n- !mine 4\n- ! 5")
+show("&a [1, *a]")
+show("-\n- - 1\n  - 2\n- a: 1\n  b:\n  - 3\n")
+show("")
+parseYamlDocuments("%YAML 1.2\n---\na: 1\n...\n---\n- b\n--- |\n text\n") match {
+  case Ok(all) => println(stringify(JArr(all)))
+  case Err(message) => println(message)
+}
+print(formatYaml(JObj(%["on": JStr("yes") "text": JStr("a\nb\n") "e": JStr("") "n": JStr("12:30") "k: v": JStr("# x") "list": JArr([JArr([JNum(1L), JArr([])]), JObj(%[]), JStr("a\n\n b")]) "r": JReal(1.0e30)])))
+
+// Mistakes
+show("a: 1\na: 2")
+show("a: b: c")
+show("a:\n\t- 1")
+show("a: 1\n b: 2")
+show("a: [1, 2\nb: 3")
+show("a: \"x")
+show("*nowhere")
+show("- a\nb: 1")
+show("key: @x")
+show("--- 1\n--- 2")
+show("!x!y 1")
+show("a: |\n  x\n y")
+def load(text: String): #Compose = decodeYaml(text)
+println(attempt(() => load("version: 3\nservices: {}")))

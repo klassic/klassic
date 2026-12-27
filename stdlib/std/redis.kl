@@ -1,0 +1,390 @@
+module std.redis
+
+import std.concurrent
+import std.net.{connect}
+import std.result.{attempt}
+import std.tls.{secure}
+import std.url.{decodePart, parseUrl}
+
+// Redis, and what speaks its protocol, such as Valkey, over the network.
+//
+//   val redis = connectRedis("redis://localhost")
+//   redis.set("greeting", "hello", seconds = 60L)
+//   println(redis.get("greeting"))
+
+// What a command answers. An error is one only inside of `pipeline`; elsewhere it is a
+// run-time error.
+enum RedisValue {
+  case RedisNull
+  case RedisText(text: String)
+  case RedisInt(number: Long)
+  case RedisList(items: List<RedisValue>)
+  case RedisError(message: String)
+}
+
+// `net` holds the connection, or nothing before it is needed again. `state` holds 1 once
+// it is closed for good, and 1 while `subscribe` has it.
+record Redis { host: String; port: Int; user: String; password: String; database: String; encrypted: Boolean; roots: String; timeout: Int; net: Array<#Connection>; state: Array<Int>; lock: #Lock }
+
+private def redisFail(what: String): 'a = __fail("Redis: " + what)
+
+// ---------- the protocol -----------------------------------------------------------
+
+private def redisWrite(net: #Connection, commands: List<List<String>>): Unit = {
+  val parts: Array<String> = Array#empty()
+  foreach(words in commands) {
+    if(isEmpty(words)) redisFail("a command needs a name")
+    parts.push("*#{size(words)}\r\n")
+    foreach(word in words) {
+      parts.push("$#{String#byteLength(word)}\r\n")
+      parts.push(word)
+      parts.push("\r\n")
+    }
+  }
+  net.write(join(parts.toList(), ""))
+}
+
+private def redisCount(text: String): Int = if(String#isInt(text)) String#parseInt(text) else redisFail("the server does not speak its protocol")
+
+private def redisRead(net: #Connection, depth: Int): RedisValue = {
+  if(depth > 100) redisFail("the answer has lists within lists within lists")
+  val line = net.readLine() match {
+    case Some(line) => line
+    case None => redisFail("the server closed the connection")
+  }
+  val rest = if(line == "") "" else String#byteSlice(line, 1, String#byteLength(line))
+  val kind = if(line == "") 0 else String#byteAt(line, 0)
+  // `+`, `-`, `:`, `$` and `*`.
+  if(kind == 43) RedisText(rest)
+  else if(kind == 45) RedisError(rest)
+  else if(kind == 58) (if(String#isLong(rest)) RedisInt(String#parseLong(rest)) else redisFail("the server does not speak its protocol"))
+  else if(kind == 36) {
+    val count = redisCount(rest)
+    if(count < 0) RedisNull else {
+      val text = net.readText(count)
+      if(String#byteLength(text) < count || String#byteLength(net.readText(2)) < 2) redisFail("the server closed the connection")
+      RedisText(text)
+    }
+  } else if(kind == 42) {
+    mutable left = redisCount(rest)
+    if(left < 0) RedisNull else {
+      val items: Array<RedisValue> = Array#empty()
+      while(left > 0) {
+        items.push(redisRead(net, depth + 1))
+        left -= 1
+      }
+      RedisList(items.toList())
+    }
+  } else redisFail("the server does not speak its protocol")
+}
+
+// ---------- connections --------------------------------------------------------------
+
+private def redisOpen(r: #Redis): #Connection = {
+  val plain = connect(r.host, r.port)
+  attempt(() => {
+    plain.timeout(r.timeout)
+    val net = if(r.encrypted) secure(plain, r.host, r.roots) else plain
+    val first: Array<List<String>> = Array#empty()
+    if(r.password != "") first.push(if(r.user == "") ["AUTH", r.password] else ["AUTH", r.user, r.password])
+    if(r.database != "") first.push(["SELECT", r.database])
+    if(first.size() > 0) {
+      redisWrite(net, first.toList())
+      foreach(_ in first) redisRead(net, 0) match {
+        case RedisError(message) => redisFail(message)
+        case _ => ()
+      }
+    }
+    net
+  }) match {
+    case Ok(net) => net
+    case Err(message) => {
+      plain.close()
+      __fail(message)
+    }
+  }
+}
+
+private def redisDrop(r: #Redis): Unit = while(r.net.size() > 0) { attempt(() => r.net.pop().close()) }
+
+// The connection, a new one if the server has closed the last one meanwhile, as it does
+// after a while without commands. Nothing has been sent then, so nothing is done twice.
+private def redisNet(r: #Redis): #Connection = {
+  if(r.state[0] == 1) redisFail("the connection is closed")
+  if(r.net.size() > 0 && r.net[0].ready(0)) redisDrop(r)
+  if(r.net.size() == 0) r.net.push(redisOpen(r))
+  r.net[0]
+}
+
+private def redisSend(r: #Redis, commands: List<List<String>>, timeout: Int): List<RedisValue> = r.lock.hold(() => {
+  if(r.state[1] == 1) redisFail("a connection that waits for messages can do nothing else")
+  if(isEmpty(commands)) [] else {
+    val net = redisNet(r)
+    attempt(() => {
+      if(timeout != r.timeout) net.timeout(timeout)
+      redisWrite(net, commands)
+      val answers: Array<RedisValue> = Array#empty()
+      foreach(_ in commands) answers.push(redisRead(net, 0))
+      if(timeout != r.timeout) net.timeout(r.timeout)
+      answers.toList()
+    }) match {
+      case Ok(answers) => answers
+      case Err(message) => {
+        // What is still on its way would be taken for the answer to the next command.
+        redisDrop(r)
+        __fail(message)
+      }
+    }
+  }
+})
+
+// Connect to the server that `url` names: `redis://user:password@host:port/0`, of which
+// all but the host may be left out. With `rediss://` the connection is encrypted and the
+// certificate of the server checked, against `roots` if that is not "". An answer that
+// takes longer than `timeout` milliseconds is a run-time error; 0 is never.
+//
+// Several threads can use one connection; one waits for the other. It is made again if the
+// server or the network has cut it.
+def connectRedis(url: String = "redis://localhost", timeout: Int = 30000, roots: String = ""): #Redis = {
+  val to = attempt(() => parseUrl(url)) match {
+    case Ok(to) => to
+    // The message would show the address, and with it the password.
+    case Err(_) => redisFail("this is not an address such as redis://localhost:6379")
+  }
+  if(to.scheme != "redis" && to.scheme != "rediss") redisFail("an address starts with redis:// or rediss://")
+  val colon = String#byteIndexOf(to.user, ":")
+  val user = if(colon < 0) to.user else String#byteSlice(to.user, 0, colon)
+  val password = if(colon < 0) "" else String#byteSlice(to.user, colon + 1, String#byteLength(to.user))
+  val database = if(startsWith(to.path, "/")) String#byteSlice(to.path, 1, String#byteLength(to.path)) else ""
+  if(database != "" && !String#isInt(database)) redisFail("the database is a number, as in redis://localhost/1")
+  val r = #Redis(to.host, if(to.port > 0) to.port else 6379, decodePart(user), decodePart(password), database, to.scheme == "rediss", roots, timeout, Array#empty(), Array#new(2, 0), lock())
+  r.net.push(redisOpen(r))
+  r
+}
+
+// ---------- answers -------------------------------------------------------------------
+
+private def redisOne(r: #Redis, words: List<String>, timeout: Int): RedisValue = head(redisSend(r, [words], timeout)) match {
+  case RedisError(message) => redisFail(message)
+  case value => value
+}
+
+private def redisText(value: RedisValue): String? = value match {
+  case RedisNull => null
+  case RedisText(text) => text
+  case RedisInt(n) => "#{n}"
+  case _ => redisFail("the answer is not a text")
+}
+
+private def redisLong(value: RedisValue): Long = value match {
+  case RedisInt(n) => n
+  case _ => redisFail("the answer is not a whole number")
+}
+
+private def redisItems(value: RedisValue): List<RedisValue> = value match {
+  case RedisList(items) => items
+  case RedisNull => []
+  case _ => redisFail("the answer is not a list")
+}
+
+private def redisTexts(value: RedisValue): List<String> = map(redisItems(value))((item) => {
+  val text = redisText(item)
+  if(text == null) "" else text
+})
+
+private def redisPairs(value: RedisValue): List<(String, String)> = {
+  val found: Array<(String, String)> = Array#empty()
+  mutable name: String? = null
+  foreach(text in redisTexts(value)) {
+    if(name == null) name = text else {
+      found.push((name, text))
+      name = null
+    }
+  }
+  found.toList()
+}
+
+private def redisNumber(text: String): Double =
+  if(text == "inf") 1.0 / 0.0 else if(text == "-inf") -1.0 / 0.0 else String#parseDouble(text)
+
+extension (this: Redis) {
+  // Any command, word by word: `redis.command(["OBJECT", "ENCODING", "key"])`. The values
+  // are words of their own, so none of them can become a part of the command.
+  def command(words: List<String>): RedisValue = redisOne(this, words, this.timeout)
+
+  // Several commands at once, which saves waiting for each answer. One that fails answers
+  // a `RedisError`, and the others are done nevertheless.
+  def pipeline(commands: List<List<String>>): List<RedisValue> = redisSend(this, commands, this.timeout)
+
+  // The same without anybody else's commands in between, and all or none of them if one
+  // cannot be understood.
+  def transaction(commands: List<List<String>>): List<RedisValue> = {
+    val answers = redisSend(this, [["MULTI"]] + commands + [["EXEC"]], this.timeout)
+    mutable last: RedisValue = RedisNull
+    foreach(answer in answers) last = answer
+    last match {
+      case RedisList(items) => items
+      case RedisError(message) => redisFail(message)
+      case _ => redisFail("the transaction was not done")
+    }
+  }
+
+  // ---------- values under a key
+
+  def get(key: String): String? = redisText(this.command(["GET", key]))
+
+  // Keep `value` under `key`, for `seconds` if that is not 0. With `onlyIfNew`, only if
+  // there is nothing yet; the answer is whether it was kept.
+  def set(key: String, value: String, seconds: Long = 0L, onlyIfNew: Boolean = false): Boolean =
+    this.command(["SET", key, value] + (if(seconds > 0L) ["EX", "#{seconds}"] else []) + (if(onlyIfNew) ["NX"] else [])) match {
+      case RedisNull => false
+      case _ => true
+    }
+
+  // The values of several keys, in their order.
+  def getAll(keys: List<String>): List<String?> = if(isEmpty(keys)) [] else map(redisItems(this.command(cons("MGET")(keys))))((item) => redisText(item))
+
+  // Whether there was something under `key`, which is gone now.
+  def remove(key: String): Boolean = redisLong(this.command(["DEL", key])) > 0L
+  def has(key: String): Boolean = redisLong(this.command(["EXISTS", key])) > 0L
+
+  // Add to a number, which starts as 0, and answer what it is then. Nobody else's change
+  // is lost in between.
+  def increment(key: String, by: Long = 1L): Long = redisLong(this.command(["INCRBY", key, "#{by}"]))
+
+  // Forget the key after so many seconds; false if there is none.
+  def expire(key: String, seconds: Long): Boolean = redisLong(this.command(["EXPIRE", key, "#{seconds}"])) == 1L
+
+  // The seconds until the key is forgotten, or `null` if it is not going to be or is
+  // not there.
+  def secondsLeft(key: String): Long? = {
+    val left = redisLong(this.command(["TTL", key]))
+    if(left < 0L) null else left
+  }
+
+  // The keys that fit `pattern`, in which `*` stands for anything. They are looked up a
+  // part at a time, so that others can go on meanwhile.
+  def keys(pattern: String = "*"): List<String> = {
+    mutable found: Set<String> = %()
+    mutable cursor = "0"
+    mutable going = true
+    while(going) {
+      val parts = redisItems(this.command(["SCAN", cursor, "MATCH", pattern, "COUNT", "1000"]))
+      foreach(key in redisTexts(parts[1])) found = Set#add(found, key)
+      val next = redisText(head(parts))
+      cursor = if(next == null) "0" else next
+      going = cursor != "0"
+    }
+    Set#toList(found)
+  }
+
+  // ---------- fields of a hash
+
+  def getField(key: String, field: String): String? = redisText(this.command(["HGET", key, field]))
+  def setField(key: String, field: String, value: String): Unit = {
+    this.command(["HSET", key, field, value])
+    ()
+  }
+  def removeField(key: String, field: String): Boolean = redisLong(this.command(["HDEL", key, field])) > 0L
+  def fields(key: String): Map<String, String> = {
+    mutable found: Map<String, String> = %[]
+    foreach((name, value) in redisPairs(this.command(["HGETALL", key]))) found = Map#put(found, name, value)
+    found
+  }
+
+  // ---------- lists, also as queues
+
+  // Put `value` behind the others, and answer how many there are then.
+  def append(key: String, value: String): Long = redisLong(this.command(["RPUSH", key, value]))
+
+  // Take the first one, or `null` if there is none.
+  def takeFirst(key: String): String? = redisText(this.command(["LPOP", key]))
+
+  // The same, but wait up to `seconds` for one; 0 is for ever. Others cannot use the
+  // connection while it waits.
+  def awaitFirst(key: String, seconds: Int = 0): String? = {
+    val answer = redisOne(this, ["BLPOP", key, "#{seconds}"], if(seconds == 0 || this.timeout == 0) 0 else seconds * 1000 + this.timeout)
+    val found = redisTexts(answer)
+    if(isEmpty(found)) null else redisText(redisItems(answer)[1])
+  }
+
+  // The values from the place `from` to the place `to`, both included; -1 is the last one.
+  def items(key: String, from: Int = 0, to: Int = -1): List<String> = redisTexts(this.command(["LRANGE", key, "#{from}", "#{to}"]))
+  def itemCount(key: String): Long = redisLong(this.command(["LLEN", key]))
+
+  // ---------- sets
+
+  // Whether `member` was not in the set yet.
+  def addMember(key: String, member: String): Boolean = redisLong(this.command(["SADD", key, member])) > 0L
+  def removeMember(key: String, member: String): Boolean = redisLong(this.command(["SREM", key, member])) > 0L
+  def hasMember(key: String, member: String): Boolean = redisLong(this.command(["SISMEMBER", key, member])) > 0L
+  def members(key: String): Set<String> = {
+    mutable found: Set<String> = %()
+    foreach(member in redisTexts(this.command(["SMEMBERS", key]))) found = Set#add(found, member)
+    found
+  }
+
+  // ---------- sorted by a score
+
+  def setScore(key: String, member: String, score: Double): Unit = {
+    this.command(["ZADD", key, "#{score}", member])
+    ()
+  }
+  def addScore(key: String, member: String, by: Double): Double = {
+    val text = redisText(this.command(["ZINCRBY", key, "#{by}", member]))
+    if(text == null) redisFail("the answer is not a number") else redisNumber(text)
+  }
+  def score(key: String, member: String): Double? = {
+    val text = redisText(this.command(["ZSCORE", key, member]))
+    if(text == null) null else redisNumber(text)
+  }
+
+  // The members with their scores, the lowest first or, with `highest`, the highest; from
+  // the place `from` to the place `to`, both included.
+  def ranking(key: String, from: Int = 0, to: Int = -1, highest: Boolean = false): List<(String, Double)> =
+    map(redisPairs(this.command([if(highest) "ZREVRANGE" else "ZRANGE", key, "#{from}", "#{to}", "WITHSCORES"])))((pair) => (pair._1, redisNumber(pair._2)))
+
+  // ---------- messages
+
+  // Tell everybody who waits on `channel`, and answer how many that are.
+  def publish(channel: String, message: String): Long = redisLong(this.command(["PUBLISH", channel, message]))
+
+  // Call `f` with the channel and the text of each message until it answers false. It
+  // needs a connection of its own, which can do nothing else meanwhile. It does not end by
+  // itself if nothing comes; if the connection is cut, that is a run-time error, as
+  // messages may have been lost.
+  def subscribe(channels: List<String>, f: (String, String) => Boolean): Unit = {
+    val r = this
+    val net = r.lock.hold(() => {
+      if(r.state[1] == 1) redisFail("this connection waits for messages already")
+      val net = redisNet(r)
+      r.state[1] = 1
+      net
+    })
+    {
+      net.timeout(0)
+      redisWrite(net, [cons("SUBSCRIBE")(channels)])
+      mutable going = true
+      while(going) redisRead(net, 0) match {
+        case RedisList([RedisText("message"), RedisText(channel), RedisText(message)]) => going = f(channel, message)
+        case RedisError(message) => redisFail(message)
+        case _ => ()
+      }
+    } cleanup {
+      // The next command gets a new connection, without the channels.
+      redisDrop(r)
+      r.state[1] = 0
+    }
+  }
+
+  // Whether the server answers.
+  def ping(): Boolean = attempt(() => this.command(["PING"])) match {
+    case Ok(_) => true
+    case Err(_) => false
+  }
+
+  def close(): Unit = this.lock.hold(() => {
+    this.state[0] = 1
+    redisDrop(this)
+  })
+}

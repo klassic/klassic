@@ -1,0 +1,21 @@
+#Person(Smith, J, 42, null, true, Admin, Jo, [a, b])
+#Person(Åsa, 7, 61.5, false, Guest, null, [])
+name,age,weight,active,role,nickName,tags
+"Smith, J",42,,true,Admin,Jo,"[""a"",""b""]"
+Åsa,7,61.5,false,Guest,,[]
+true
+[#Order(9007199254740993, 19.9, 2026-01-31, null), #Order(2, -0.05, 2026-02-28, 2026-02-01)]
+id,total,due,paid
+9007199254740993,19.9,2026-01-31,
+2,-0.05,2026-02-28,2026-02-01
+19.85
+row 2: age needs a whole number, not "x"
+row 1: age needs a whole number from -2147483648 to 2147483647, not 99999999999
+row 1: active needs true or false, not "maybe"
+row 1: role needs one of Admin, Guest, not "Boss"
+row 1: tags[0] needs a text, not 1
+row 1: tags needs an array, not "["
+row 1: role is missing
+[]
+[]
+true

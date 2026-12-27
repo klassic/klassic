@@ -1,0 +1,29 @@
+interlaced: 17x13 385556525
+(13, 17)
+in rounds, turned: 13x17 168609415
+inks: 17x13 2334747972
+png 8 2 true
+png 8 6 true
+png 8 0 true
+png 8 4 true
+png 4 3 true
+png 1 3 true
+true
+true
+true
+true
+true
+smaller: 10x7 455991581
+larger: 40x40 1467215136
+fit: 20x13 2710601270
+crop: 10x11 405611410
+true
+true
+[#Pixel(0, 0, 255, 255), #Pixel(128, 0, 127, 255), #Pixel(0, 0, 255, 255)]
+Err(the image is neither a PNG nor a JPEG file)
+Err(the image has 23 by 17 pixels, more than the 100 allowed)
+Err(the image is damaged: it ends too early)
+Err(the image is damaged: a checksum is wrong)
+Err(an image file ends in .png, .jpg or .jpeg, not like "a.gif")
+Err(there is no pixel at 23, 0 in an image of 23 by 17)
+Err(10 by 1 pixels at 20, 0 are not all in an image of 23 by 17)

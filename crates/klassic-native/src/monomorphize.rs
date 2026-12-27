@@ -23,6 +23,7 @@ use klassic_span::collections::{HashMap, HashSet};
 
 use crate::expr_walk::assigned_by_functions;
 use crate::generator::function_type_parts;
+use crate::type_variables;
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, MatchArm, Pattern, StringPart, TypeAnnotation};
 use klassic_types::{CheckedProgram, FunctionUse, ProgramUses, numeric};
@@ -836,6 +837,8 @@ fn specialize_round(
 
 /// One method of an `extension` declaration.
 struct ExtensionMethod<'a> {
+    /// The parameters of the extension, `a` in `extension <a>(this: List<a>)`.
+    type_params: &'a [String],
     this_name: &'a str,
     receiver: &'a TypeAnnotation,
     def: &'a Expr,
@@ -853,11 +856,13 @@ impl ExtensionMethod<'_> {
     fn as_function(&self) -> Expr {
         let mut def = self.def.clone();
         if let Expr::DefDecl {
+            type_params,
             params,
             param_annotations,
             ..
         } = &mut def
         {
+            type_params.extend_from_slice(self.type_params);
             params.insert(0, self.this_name.to_string());
             param_annotations.insert(0, Some(self.receiver.clone()));
         }
@@ -870,11 +875,13 @@ fn extension_methods(expressions: &[Expr]) -> Vec<ExtensionMethod<'_>> {
         .iter()
         .filter_map(|expression| match expression {
             Expr::ExtensionDeclaration {
+                type_params,
                 this_name,
                 receiver_type,
                 methods,
                 ..
             } => Some(methods.iter().map(move |def| ExtensionMethod {
+                type_params,
                 this_name,
                 receiver: receiver_type,
                 def,
@@ -1031,7 +1038,8 @@ fn add_generic_callers<'a>(
 /// A top-level `def` worth specializing on its own account: it is generic or
 /// leaves a parameter or its result unannotated, and it calls itself or has a
 /// `mutable` whose type must be known up front: one a function assigns, or a
-/// collection that starts empty and does not say what it will hold.
+/// collection that starts empty and does not say what it will hold. So is one
+/// whose result has a type that its arguments do not say.
 fn is_candidate(def: &Expr) -> bool {
     let Expr::DefDecl {
         name, params, body, ..
@@ -1042,7 +1050,38 @@ fn is_candidate(def: &Expr) -> bool {
     is_specializable(def)
         && (refers_to(body, name, &params.iter().cloned().collect())
             || !assigned_by_functions(body).is_empty()
-            || fills_collection(body))
+            || fills_collection(body)
+            || result_is_open(def))
+}
+
+/// Whether a type variable of the result is in none of the parameters, as in
+/// `def decode(text: String): 'a`. Only the place of a call says what it is.
+fn result_is_open(def: &Expr) -> bool {
+    let Expr::DefDecl {
+        type_params,
+        param_annotations,
+        return_annotation: Some(result),
+        ..
+    } = def
+    else {
+        return false;
+    };
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\''))
+            .filter(|word| word.starts_with('\'') || type_params.iter().any(|p| p == word))
+            .map(|word| word.trim_start_matches('\'').to_owned())
+            .collect()
+    };
+    // A parameter without a type can have any variable in it.
+    if param_annotations.iter().any(Option::is_none) {
+        return false;
+    }
+    let given: Vec<String> = param_annotations
+        .iter()
+        .flatten()
+        .flat_map(|annotation| words(&annotation.text))
+        .collect();
+    words(&result.text).iter().any(|word| !given.contains(word))
 }
 
 /// Whether `expr` declares a `mutable` that starts as an empty collection.
@@ -1103,8 +1142,12 @@ fn is_specializable(def: &Expr) -> bool {
     let unannotated = param_annotations.iter().any(Option::is_none) || return_annotation.is_none();
     // A body that can produce `null` joins it with the other branch's type;
     // the backends infer that nullable shape from the unannotated form, and a
-    // concrete scalar result annotation would hide it.
-    (generic || unannotated) && !contains_null(body)
+    // concrete scalar result annotation would hide it. One that says so itself
+    // hides nothing.
+    let says_null = return_annotation
+        .as_ref()
+        .is_some_and(|annotation| klassic_types::nullable_annotation(&annotation.text).is_some());
+    (generic || unannotated) && (says_null || !contains_null(body))
 }
 
 fn contains_null(expr: &Expr) -> bool {
@@ -1201,7 +1244,19 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str
     let mut body = body.as_ref().clone();
     let locals: HashSet<String> = param_names.iter().cloned().collect();
     rename_free(&mut body, original, name, &locals);
-    drop_generic_annotations(&mut body, type_params);
+    let mut known = HashMap::default();
+    let written = param_annotations.iter().chain([return_annotation]);
+    for (written, used) in written.zip(
+        params
+            .iter()
+            .map(Some)
+            .chain([result.map(str::to_owned).as_ref()]),
+    ) {
+        if let (Some(written), Some(used)) = (written, used) {
+            type_variables::bind(&written.text, used, type_params, &mut known);
+        }
+    }
+    settle_annotations(&mut body, type_params, &known);
     Some(Expr::DefDecl {
         deprecated: None,
         test: false,
@@ -1220,28 +1275,28 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str
     })
 }
 
-/// Leave to inference the annotations inside a copied body that name a type
-/// variable the copy no longer has.
-fn drop_generic_annotations(expr: &mut Expr, type_params: &[String]) {
-    let generic = |annotation: &Option<TypeAnnotation>| {
-        annotation
-            .as_ref()
-            .is_some_and(|annotation| has_type_variable(&annotation.text, type_params))
-    };
-    match expr {
-        Expr::VarDecl { annotation, .. } if generic(annotation) => *annotation = None,
-        Expr::Lambda {
-            param_annotations, ..
-        } => {
-            for annotation in param_annotations {
-                if generic(annotation) {
-                    *annotation = None;
-                }
+/// Write what `known` says for the type variables in the annotations of a copied
+/// body, which the copy no longer has. One with another variable is left to
+/// inference.
+fn settle_annotations(expr: &mut Expr, type_params: &[String], known: &HashMap<String, String>) {
+    let settle = |annotation: &mut Option<TypeAnnotation>| {
+        if let Some(written) = annotation
+            && has_type_variable(&written.text, type_params)
+        {
+            match type_variables::replace(&written.text, type_params, known) {
+                Some(text) => written.text = text,
+                None => *annotation = None,
             }
         }
+    };
+    match expr {
+        Expr::VarDecl { annotation, .. } => settle(annotation),
+        Expr::Lambda {
+            param_annotations, ..
+        } => param_annotations.iter_mut().for_each(settle),
         _ => {}
     }
-    expr.for_each_child_mut(&mut |child| drop_generic_annotations(child, type_params));
+    expr.for_each_child_mut(&mut |child| settle_annotations(child, type_params, known));
 }
 
 fn rename_sites(

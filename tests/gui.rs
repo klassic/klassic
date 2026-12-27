@@ -144,7 +144,9 @@ fn widgets_answer_the_same_on_every_system() {
             .expect("the program should run");
         let stderr = String::from_utf8_lossy(&output.stderr);
         let printed = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
-        if printed != expected || !output.status.success() {
+        // What the system refused to show is only told on standard error.
+        let refused = stderr.contains("std.gui:");
+        if printed != expected || refused || !output.status.success() {
             failures.push(format!(
                 "{program} {flags:?}: {}\n{printed}\n-- expected:\n{expected}\n-- errors:\n{stderr}",
                 output.status

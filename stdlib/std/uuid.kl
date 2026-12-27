@@ -1,0 +1,58 @@
+module std.uuid
+
+import std.crypto.{randomBytes}
+import std.encoding.{fromHex, toHex}
+
+// UUIDs (RFC 9562), names that nobody else gives out. They are texts such as
+// "f81d4fae-7dec-41d0-a765-00a0c91e6bf6", always in lower case.
+
+private def uuidText(bytes: Array<Byte>, version: Int): String = {
+  bytes[6] = (bytes[6] & 15BY) | uint8(version << 4)
+  bytes[8] = (bytes[8] & 63BY) | 128BY
+  uuidDivided(toHex(bytes))
+}
+
+private def uuidDivided(hex: String): String =
+  join([substring(hex, 0, 8), substring(hex, 8, 12), substring(hex, 12, 16), substring(hex, 16, 20), substring(hex, 20, 32)], "-")
+
+// One of 122 random bits (version 4).
+def uuid(): String = uuidText(randomBytes(16), 4)
+
+// One that begins with the time in milliseconds (version 7), so that later ones are
+// sorted behind earlier ones, which keeps the index of a database compact.
+def timeUuid(): String = {
+  val bytes = randomBytes(16)
+  val now = Time#nowMillis()
+  mutable i = 0
+  while(i < 6) {
+    bytes[i] = uint8((now >> (40 - 8 * i)) & 255L)
+    i += 1
+  }
+  uuidText(bytes, 7)
+}
+
+// The UUID in `text`, which may have capitals, braces or `urn:uuid:` around it, as
+// the functions above write it; null if it is none.
+def parseUuid(text: String): String? = {
+  mutable inner = toLowerCase(text)
+  if(inner.startsWith("urn:uuid:")) inner = substring(inner, 9, length(inner))
+  else if(inner.startsWith("{") && inner.endsWith("}")) inner = substring(inner, 1, length(inner) - 1)
+  if(length(inner) != 36 || String#byteLength(inner) != 36) return null
+  mutable i = 0
+  while(i < 36) {
+    val c = String#byteAt(inner, i)
+    val isDigit = 48 <= c && c <= 57 || 97 <= c && c <= 102
+    if(i == 8 || i == 13 || i == 18 || i == 23) { if(c != 45) return null } else if(!isDigit) return null
+    i += 1
+  }
+  inner
+}
+
+// The 16 bytes of a UUID.
+def uuidBytes(uuid: String): Array<Byte> = {
+  val found = parseUuid(uuid)
+  if(found == null) __fail("`#{uuid}` is not a UUID") else fromHex(replaceAll(found, "-", ""))
+}
+
+def uuidOfBytes(bytes: Array<Byte>): String =
+  if(bytes.size() == 16) uuidDivided(toHex(bytes)) else __fail("a UUID has 16 bytes, not #{bytes.size()}")

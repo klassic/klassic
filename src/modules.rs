@@ -111,11 +111,13 @@ impl Search<'_> {
         self.loading.push(module_path.to_owned());
         self.add_imports(&source, package)?;
         self.loading.pop();
+        let directory = file.parent().map(Path::to_path_buf).unwrap_or_default();
         self.found.push(FoundModule {
             file,
             module: UserModuleSource {
                 path: module_path.to_owned(),
                 source,
+                directory,
             },
         });
         Ok(())

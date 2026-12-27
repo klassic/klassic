@@ -1,7 +1,7 @@
 import std.bytes.{bytesOf, rawText}
 import std.list.{filter}
 
-// Connections over TCP. An operation that fails stops the program with a
+// Connections over TCP, and single messages over UDP. An operation that fails stops the program with a
 // run-time error, which `attempt` of std.result receives.
 //
 // What a system has its own way for is in the file beside this one that is
@@ -11,14 +11,22 @@ import std.list.{filter}
 record NetAddress { bytes: Array<Byte> }
 
 // `state` holds where the bytes that were received but not read yet start and
-// end in the memory at `buffer`, and 1 once the connection is closed.
+// end in the memory at `buffer[0]`, 1 once the connection is closed, 1 once
+// everything has arrived, and the time limit in milliseconds. `buffer[0]` is 0 while there is no such memory.
 //
 // A connection that std.tls encrypts has five functions in `layer`: the first
 // puts what has arrived into `passed[0]`, or "" at the end, the second sends
 // `passed[1]`, the third says that nothing follows, the fourth closes the
 // connection below, and the fifth puts something into `passed[0]` if that one
 // holds bytes nobody has read yet, or "". Others have none.
-record Connection { handle: Long; buffer: Long; state: Array<Int>; passed: Array<String>; layer: Array<() => Unit> }
+record Connection { handle: Long; buffer: Array<Long>; state: Array<Int>; passed: Array<String>; layer: Array<() => Unit> }
 
 // `state` holds 1 once the listener is closed.
 record Listener { handle: Long; port: Int; state: Array<Int> }
+
+// A socket for messages over UDP. `state` holds 1 once it is closed, and how many bytes
+// its addresses have.
+record UdpSocket { handle: Long; port: Int; state: Array<Int> }
+
+// A message that has arrived, and where it came from.
+record Datagram { host: String; port: Int; text: String }

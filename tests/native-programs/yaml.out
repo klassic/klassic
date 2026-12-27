@@ -1,0 +1,68 @@
+#Compose(3.8, %[web: #Service(nginx:1.25, [#Port(80, 8080), #Port(443, null)], %[LANG: C.UTF-8, MODE: it's], 3, None), db: #Service(postgres, null, %[LANG: C.UTF-8, MODE: it's], 2, Some(postgres -c shared_buffers=1GB
+-c work_mem=64MB))])
+version: "3.8"
+services:
+  web:
+    image: nginx:1.25
+    ports:
+      - host: 80
+        target: 8080
+      - host: 443
+        target: null
+    environment:
+      LANG: C.UTF-8
+      MODE: it's
+    replicas: 3
+    command: null
+  db:
+    image: postgres
+    ports: null
+    environment:
+      LANG: C.UTF-8
+      MODE: it's
+    replicas: 2
+    command: |-
+      postgres -c shared_buffers=1GB
+      -c work_mem=64MB
+true
+[1,31,15,12,-3,4,1.5,0.5,5.0,1000.0,null,null,null,null,true,"yes","2024-05-01","1_000","0.1.2"]
+{"a":"one\n  two\n\nthree\n","b":"one two\n\n","c":" x"}
+"plain text over lines\nand more"
+"a béA c\td"
+{"[\"a\",\"b\"]":1,"c":null,"1":2,"~":3}
+[{"a":1},{"b":null,"c":2},{"d":null}]
+"12"
+[3,3.0,"4","5"]
+line 1, column 8: there is no anchor `a` before this
+[null,[1,2],{"a":1,"b":[3]}]
+null
+[{"a":1},["b"],"text\n"]
+"on": "yes"
+text: |
+  a
+  b
+e: ""
+"n": "12:30"
+"k: v": "# x"
+list:
+  - - 1
+    - []
+  - {}
+  - |-
+    a
+
+     b
+r: 1.0e30
+line 2, column 1: the key `a` is there already
+line 1, column 4: a mapping begins on a line of its own
+line 2, column 2: a tab cannot indent
+line 2, column 3: expected the end of the line
+line 2, column 1: indented less than what it belongs to
+line 1, column 6: the text does not end
+line 1, column 1: there is no anchor `nowhere` before this
+line 2, column 1: expected the end of the document
+line 1, column 6: expected a value
+there are 2 documents, not one
+line 1, column 5: no %TAG says what `!x!` stands for
+line 3, column 2: indented more than what it belongs to
+Err($.version needs a text, not 3)

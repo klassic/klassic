@@ -1,0 +1,55 @@
+import std.encoding.{fromBase64}
+import std.hash.{crc32}
+import std.bytes.{bytesOf, slice, textOf}
+import std.result.{attempt}
+import std.zstd
+
+// The same text in every run.
+def text(count: Int): String = {
+  val words = split("the quick brown fox jumps over a lazy dog while seven wizards mix strong potions für die Königin 猫と犬", " ")
+  val parts: Array<String> = Array#empty()
+  mutable x = 1L
+  while(parts.size() < count) {
+    x = (x * 1103515245L + 12345L) % 2147483648L
+    parts.push(words[int(x >> 16) % size(words)])
+  }
+  join(parts.toList(), " ")
+}
+
+// What the program `zstd` makes of it, at its best and at its quickest, one after the other.
+val made = "KLUv/WRZGZ0pACLHGB6gqwOo342NflAwo07Lkb+3/yXbWrZ2+6lSVbH/BQj///7////7ziZvfs1r90BHFGJZdPDQTn2FVF5i+cqAc69sRXk2DNSSNirSqmlTghvKiGwxnR7eOoWvaT2EZRaNSsIYAYKZqHIvSWmvNSIQCAwHBiRJFvUBMgggETICFuCKULJhkrQbZFTsoiwVugsH6CU4Nrgo8gTeqY1zTxMtDfdQlk01YeZt9d0rgJC8tDBBJJwUckS6ecWm9t0bMErmar1hlHa62bDaeXtG+rjlysEiK4YtMKO0Konjc28eClEC1P0VLULQdbxzegfZI7KWMJydY2u2NkHTYkJNHm5oPKu9FPENw5rdH3hUigf3HoimBxLMgawh9LvfPchwGGq+9xfwMY1h3NNzPlTUpJ9aNWcmiArxonaWQZBeumENVzbIp2nHmN+vufoVKUlFiJxY8pPy408oRU97TNzvQ0bU1qxtTCHICHpGRuLeUGejju7s4ite27bs3kF/kBq/UqRqzlP8HXHb7fTTKRhvbqCHauh3czIYxxfaBkh5XM4WEknRvKH7F84HZ3tKxmKCyluqORoe2nCpwkocuSo/0vIfjCLd0EnIGMomdjtabHwf1toL+v7SxysOg3sTy2cG4y1/cvjLRqhQyqWWgFpm3UqXKPTxkCMMDLLzZVJDJkcxe+guW5y3dV1Lb/wy62wKKKTlwiA+VlfgnJ4XtNN7UwolJ9wygPgC6ED+CXvzoGuVKRncfYSNhef/GSJQvHrsXU6lPd/Rj2HeZVdPIPNsZZ64UYqk2ffYbxUSN8nhwZFHTIIRY+gZfhfmKkBap4+cAQSXCM/aNY79g4xG+OKyH+682Mbh4NSBCAgvnkP7l68HL85YbRN7fMxGAHPgvmMfKYHFcWft0RaqGJ07NKOeweAEX0e8SO364VO4clLnNxxi1uAXOJwh1kXu8LPRFdNww4b024g6sruapoc9qCaYYVSSs6NdvjZ1i69+6XaHBL4eAWEiJhwUNqkOaw9YwQJTV+6gulxIQcvNEGvkbJrnxjf+Q1fX9R82XJqsVPC8TfzmWRcs0P/Y1mz8Ij/LzYIKXyfRPDd5o0VECZOfB3SnbNmzfqpYCWokwefRq/twpTo4oW5MA8Fx9ncjejF4c4WnBju4helwHe01K3aheOtG0bVvkoNoD1CgRledG79JruQ7eCu0XIGXn0Fc7chR+PqFV+c86jP3RbU9ebVxGFyF2Q1hGfzylo4yknFrbIQR73vDRxRASEnx+q0i8HNXaHrRqK25hXNvMAXX1Tx6h1hEiH8aMJdLagGGR6a07OPmCTKQ4JpDAbk+SsaNjqZw6VpBUeaNwRW7VdH8PWpTqHRQDmD+w9y6Xgb37cL8X+Q2olb1HJs1Hmqjl/2r0oq2M7hRgAXPQoQH1Gdf6E3c2Eu4galT8MlCPSWXkJG8MFkBugMyLi3bYGmqUL4o8vZlZ7Dtzlwyw8C+CGC6hRRBOqIi9OCop69R/hqKXFEKLVkwWHCgohFwnjzAGhNe7t1uKwd4zB0D1IKUtIaMNowUuij7jSzikksL+DaEIjTCNX/lG7gtt7oalqr0BmFHHwuUdLyfvhHlYdLBT5rD0Hw061eXUBtdixlFMfhoVJMzLvSCQ52Qz9yl/A65GMMm7Y0ri6tf5oSlnwIE+aGUS3mq6klSsMsu5eJ0z6s2z1PaFYFxeA6yOg8vcnNUsq4K7/4I0WCD11ALOU2ltCAcD4nvJGfHQr8PpOm9pbCoSWfo4Yq26A5jKq8NT6BV5Si1L/1gWAF1CAACiR4joDXpYFXfpHct/ct+xUza3oTs3ZakTdSaJJuIWH64qhaquAborLPSRtl6oHc0pls38Yjvx1tFN5/vBxqfShtlTs+Dg4nXAynSWC501lmRZrVpFQAUQPVtX6zcl8CNRLRABDAUkZP6aixZxL0fuumlzV0YLGMwWxSGED8gIEKlmPaCBsgYTGgABdBekDtN4AVvJmLXIsRAS/KQMZGJc8CDA+iAUgbCAxQ7FPDgbI8VYpVi2Q3mkUUoIoDYGBJk0jfoW0A5oNcAF2bSEQBM8DXCnzHnA84LLAKANwAyeBhASnDc4CxAxXnCBgzZ4C3RuIXkziPB/EeoDBxkgDx4n2/RiVMGwGSyyQOHwgQ="
+val plain = bytesOf(text(1200))
+val again = unzstd(fromBase64(made))
+println([again.size(), plain.size()])
+println(textOf(slice(again, 0, plain.size())) == text(1200))
+println(textOf(slice(again, plain.size(), again.size())))
+
+def round(name: String, bytes: Array<Byte>): Unit = {
+  val packed = zstd(bytes)
+  val back = unzstd(packed)
+  println("#{name}: #{bytes.size()} -> #{packed.size()}, #{isZstd(packed) && back.size() == bytes.size() && crc32(back) == crc32(bytes)}")
+}
+def mixed(count: Int, letters: Int, shift: Int): Array<Byte> = {
+  val out: Array<Byte> = Array#empty()
+  mutable x = 7L
+  while(out.size() < count) {
+    x = (x * 1103515245L + 12345L) % 2147483648L
+    out.push(uint8(int(x >> 16) % letters + shift))
+  }
+  out
+}
+round("nothing", Array#empty())
+round("one byte", Array#new(1, 65BY))
+round("one letter", Array#new(3000, 65BY))
+round("text", plain)
+round("few letters", mixed(3000, 5, 65))
+round("high bytes", mixed(3000, 50, 200))
+round("no order", mixed(3000, 256, 0))
+
+val packed = zstd(plain)
+println(attempt(() => unzstd(packed, 100)))
+println(attempt(() => unzstd(slice(packed, 0, packed.size() - 5))))
+packed[packed.size() - 1] = uint8(int(packed[packed.size() - 1]) ^ 1)
+println(attempt(() => unzstd(packed)))
+println(attempt(() => unzstd(bytesOf("plain text"))))
+println(isZstd(bytesOf("plain text")))
