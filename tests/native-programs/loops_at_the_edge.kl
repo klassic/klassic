@@ -1,0 +1,189 @@
+// Loops that count up to the largest Int or Long.
+import std.result
+def f0(from: Long, to: Long): String = {
+  mutable k = from
+  mutable n = to
+  mutable t = 0
+  mutable fuel = 60
+  while(k < n && fuel > 0) {
+    fuel -= 1
+    mutable w0420175 = 0
+    while(w0420175 < 1) {
+      k += 1L
+      w0420175 += 1
+    }
+  }
+  "#{k} #{n} #{t}"
+}
+println(f0(9223372036854775802L, 9223372036854775805L))
+def f1(from: Int, to: Int): String = {
+  mutable k = from
+  mutable n = to
+  mutable t = 0
+  mutable fuel = 60
+  while(k < n && fuel > 0) {
+    fuel -= 1
+    k += 1
+  }
+  "#{k} #{n} #{t}"
+}
+println(f1(2147483641, 2147483646))
+def f2(from: Int, to: Int): String = {
+  mutable k = from
+  mutable n = to
+  mutable t = 0
+  mutable fuel = 60
+  while(k <= n && fuel > 0) {
+    fuel -= 1
+    k += 1
+    n -= 1
+  }
+  "#{k} #{n} #{t}"
+}
+println(f2(2147483631, 2147483642))
+def f3(from: Long, to: Long): String = {
+  mutable k = from
+  mutable n = to
+  mutable t = 0
+  mutable fuel = 60
+  while(k < n && fuel > 0) {
+    fuel -= 1
+    if(k % 2L == 0L) {
+      k += 1L
+    }
+  }
+  "#{k} #{n} #{t}"
+}
+println(f3(9223372036854775796L, 9223372036854775807L))
+def f4(from: Long, to: Long): String = {
+  mutable k = from
+  mutable n = to
+  mutable t = 0
+  mutable fuel = 60
+  while(k < n && fuel > 0) {
+    fuel -= 1
+    mutable w0953075 = 0
+    while(w0953075 < 2) {
+      k += 2L
+      k += 2L
+      t = (t * 3 + int(k % 7L)) % 1000
+      w0953075 += 1
+    }
+    k += 1L
+  }
+  "#{k} #{n} #{t}"
+}
+println(f4(9223372036854775798L, 9223372036854775802L))
+def f5(from: Int, to: Int): String = {
+  mutable k = from
+  mutable n = to
+  mutable t = 0
+  mutable fuel = 60
+  while(k < n && fuel > 0) {
+    fuel -= 1
+    k += 1
+    k += 1
+    n -= 1
+  }
+  "#{k} #{n} #{t}"
+}
+println(f5(2147483638, 2147483647))
+def f6(from: Int, to: Int): String = {
+  mutable k = from
+  mutable n = to
+  mutable t = 0
+  mutable fuel = 60
+  while(k < n && fuel > 0) {
+    fuel -= 1
+    k += 1
+    t = (t * 3 + int(k % 7)) % 1000
+  }
+  "#{k} #{n} #{t}"
+}
+println(f6(2147483640, 2147483645))
+def f7(from: Int, to: Int): String = {
+  mutable k = from
+  mutable n = to
+  mutable t = 0
+  mutable fuel = 60
+  while(k < n && fuel > 0) {
+    fuel -= 1
+    k += 1
+    k += 1
+  }
+  "#{k} #{n} #{t}"
+}
+println(f7(2147483640, 2147483646))
+def f8(from: Int, to: Int): String = {
+  mutable k = from
+  mutable n = to
+  mutable t = 0
+  mutable fuel = 60
+  while(k < n && fuel > 0) {
+    fuel -= 1
+    k += 1
+    n -= 1
+    k += 1
+  }
+  "#{k} #{n} #{t}"
+}
+println(f8(2147483640, 2147483642))
+def f9(from: Int, to: Int): String = {
+  mutable k = from
+  mutable n = to
+  mutable t = 0
+  mutable fuel = 60
+  while(k < n && fuel > 0) {
+    fuel -= 1
+    if(k % 3 == 0) {
+      k += 1
+      mutable w0334969 = 0
+      while(w0334969 < 1) {
+        k += 1
+        w0334969 += 1
+      }
+      n -= 1
+    }
+  }
+  "#{k} #{n} #{t}"
+}
+println(f9(2147483643, 2147483647))
+def f10(from: Int, to: Int): String = {
+  mutable k = from
+  mutable n = to
+  mutable t = 0
+  mutable fuel = 60
+  while(k < n && fuel > 0) {
+    fuel -= 1
+    if(k % 2 == 1) {
+      k += 2
+    }
+    k += 1
+  }
+  "#{k} #{n} #{t}"
+}
+println(f10(2147483643, 2147483647))
+def f11(from: Int, to: Int): String = {
+  mutable k = from
+  mutable n = to
+  mutable t = 0
+  mutable fuel = 60
+  while(k < n && fuel > 0) {
+    fuel -= 1
+    k += 1
+  }
+  "#{k} #{n} #{t}"
+}
+println(f11(2147483641, 2147483646))
+
+// Two steps in a turn: the test covers the first one only.
+def twice(from: Int, to: Int): Int = {
+  mutable k = from
+  while(k < to) {
+    k += 1
+    if(k > to - 1) { k += 1 }
+  }
+  k
+}
+println(attempt(() => twice(0, 9)))
+println(attempt(() => twice(2147483640, 2147483647)))

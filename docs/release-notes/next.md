@@ -189,6 +189,12 @@ More for `std.gui`:
   with numbers: a tenth of the time. Loops over lists of numbers and loops that
   call a lambda by its name are faster, too.
 - Strings are compared eight bytes at a time.
+- A program starts in 2 ms instead of 18, and takes 22 MB less memory from the
+  start: the collector no longer clears a table that is empty anyway.
+- `||` and `!` in the condition of an `if` or a loop branch directly, as `&&` did:
+  loops with such conditions take up to 10% less time.
+- A turn of a loop that only computes takes a jump less, and `k += 1` in a loop
+  `while(k < n)` needs no check for an overflow: 4 to 10% less time.
 - An array of numbers or `Boolean`s takes as many bytes for each element as its
   type has instead of eight: one for a `Byte` or a `Boolean`, four for an `Int` or
   a `Float`. A sieve of five million numbers takes a third of the time.

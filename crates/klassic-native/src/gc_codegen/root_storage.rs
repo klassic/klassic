@@ -8,7 +8,6 @@ use std::mem::{offset_of, size_of};
 pub(crate) fn emit_prepare<E: PortableAsm>(a: &mut E) {
     let invalid = a.create_text_label();
     let done = a.create_text_label();
-    let cells = a.create_text_label();
     a.test_reg_reg(R::V7, R::V7);
     a.jcc_label(C::Equal, invalid);
     a.mov_reg_reg(R::V0, R::V7);
@@ -92,11 +91,8 @@ pub(crate) fn emit_prepare<E: PortableAsm>(a: &mut E) {
     ] {
         a.store_ptr(R::V7, offset as i32, R::V0);
     }
-    a.bind_text_label(cells);
-    a.store_ptr(R::V10, 0, R::V0);
-    a.add_reg_imm32(R::V10, 32);
-    a.cmp_reg_reg(R::V10, R::V8);
-    a.jcc_label(C::Below, cells);
+    // The cells are zero already. Writing to them would make the system back
+    // all of them with memory, most of which no program needs.
     a.jmp_label(done);
     a.bind_text_label(invalid);
     a.mov_imm64(R::V0, 1);
