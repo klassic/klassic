@@ -12,7 +12,14 @@ typeclass Show<'a> where {
 ```
 
 `'a` is a type variable. The class declares one method, `show`, of
-the given signature.
+the given signature. It can also be written like a function without a body, and
+`where` may be left out, here and in instances:
+
+```klassic
+typeclass Show<'a> {
+  def show(x: 'a): String
+}
+```
 
 ## Implementing instances
 

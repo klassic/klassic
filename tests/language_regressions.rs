@@ -1727,7 +1727,7 @@ fn typechecker_specs_are_covered_more_directly() {
         Case {
             source: "def f(x, y) = x + y\nf(10)",
             expect: Expect::Error(
-                ":2:1: `f` expects 2 arguments but got 1 -- it is a ('a, 'a) => 'a",
+                ":2:1: `f` expects 2 arguments but got 1 -- it is `f(x, y)`, a ('a, 'a) => 'a",
             ),
             ..Case::DEFAULT
         },
@@ -1764,13 +1764,15 @@ fn typechecker_specs_are_covered_more_directly() {
         },
         Case {
             source: "def f(x: Int): Int = x\nf(1, 2)",
-            expect: Expect::Error(":2:1: `f` expects 1 argument but got 2 -- it is a (Int) => Int"),
+            expect: Expect::Error(
+                ":2:1: `f` expects 1 argument but got 2 -- it is `f(x: Int)`, a (Int) => Int",
+            ),
             ..Case::DEFAULT
         },
         Case {
             source: "def g(x, y) = x + y\ng(1)",
             expect: Expect::Error(
-                ":2:1: `g` expects 2 arguments but got 1 -- it is a ('a, 'a) => 'a",
+                ":2:1: `g` expects 2 arguments but got 1 -- it is `g(x, y)`, a ('a, 'a) => 'a",
             ),
             ..Case::DEFAULT
         },
@@ -2239,7 +2241,7 @@ fn named_arguments_are_checked() {
         (
             p,
             "3.p()",
-            "method `p` expects 2 arguments but got 0 -- it is a (Int, Int) => Int",
+            "method `p` expects 2 arguments but got 0 -- it is `p(k: Int, n: Int)`, a (Int, Int) => Int",
         ),
         (p, "3.p(n = 1)", "no argument for the parameter `k`"),
         (p, "3.p(1, m = 1)", "there is no parameter `m`"),
@@ -2674,7 +2676,7 @@ fn mistakes_are_found_wherever_they_are() {
         ),
         (
             format!("{class}println(sh(1, 2))"),
-            ":3:9: `sh` expects 1 argument but got 2 -- it is a ('a) => String",
+            ":3:9: `sh` expects 1 argument but got 2 -- it is `sh(x: Int)`, a ('a) => String",
         ),
         (
             format!("{two}println(zero())"),

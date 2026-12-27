@@ -1,9 +1,7 @@
 module std.map
 
-// Map helpers exposed as extension methods so callers can write
-// `m.containsKey(key)`, `m.get(key)`, etc. via dot syntax. They
-// delegate to the existing `Map#*` builtins so semantics and
-// native-mode coverage stay aligned.
+// More methods of maps: filter, transform and merge them, and get their entries as
+// pairs. Each answers a new map; the one it is called on stays as it is.
 
 // Module-level transforms that build new maps on top of the
 // `Map#put` / `Map#get` / `Map#remove` builtins. They are pure: each

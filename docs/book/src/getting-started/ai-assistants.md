@@ -75,8 +75,8 @@ They are of use to people and scripts as well.
 | `klassic guide` | the language in one page, for those who know others |
 | `klassic doc` | the modules of the standard library |
 | `klassic doc --brief std.list` | the declarations of a module with their types, one on a line |
-| `klassic doc --brief builtins` | what needs no import |
-| `klassic doc --search "sort by"` | the declarations that have all of the words |
+| `klassic doc --brief builtins` | what needs no import, with a sentence about each |
+| `klassic doc --search "sort by"` | the declarations and modules that fit the words best; `unique elements` finds `distinct` |
 | `klassic check --fix src` | adds missing imports, corrects misspelled names, reports the rest |
 | `klassic check --json src` | problems as data |
 | `klassic rename main.kl:3 old new` | gives what `old` means in line 3 another name everywhere |

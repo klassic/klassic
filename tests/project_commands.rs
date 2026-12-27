@@ -1352,7 +1352,10 @@ fn documentation_can_be_brief() {
     );
     let (status, stdout, _) = project.run(&["doc", "--search", "marked", "util"]);
     assert_eq!(status, Some(0));
-    assert_eq!(stdout, "util.mark: def marked(s: String): String\n");
+    assert!(
+        stdout.starts_with("util.mark: def marked(s: String): String\n"),
+        "{stdout}"
+    );
 }
 
 /// Names, types and texts that another language would take. How syntax errors
@@ -1397,6 +1400,10 @@ fn names_of_other_languages_are_answered() {
         ),
         ("println([1].first())", "did you mean `head`?"),
         (
+            "import std.concurrent\nlock().withLock(() => 1)",
+            "`withLock` field; it has `hold`, `place`, `state`, `wait`",
+        ),
+        (
             "println(%[\"a\": 1].has(\"a\"))",
             "did you mean `containsKey`?",
         ),
@@ -1415,6 +1422,26 @@ fn names_of_other_languages_are_answered() {
         (
             "println(\"ab\".replaceAll(\"[^a]\", \"\"))",
             "for a pattern there is",
+        ),
+        (
+            "println(format(\"%d of %d\", [1, 2]))",
+            "`format` puts the values where `{}` stands",
+        ),
+        (
+            "def area(w: Int, h: Int): Int = w * h\nprintln(area(1))",
+            "`area` expects 2 arguments but got 1 -- it is `area(w: Int, h: Int)`, a ",
+        ),
+        (
+            "println(\"7\".repeat())",
+            "expects 1 argument but got 0 -- it is `repeat(count)`, a (Int) => String",
+        ),
+        (
+            "import std.list\nprintln([1 2].slice(1))",
+            "expects 2 arguments but got 1 -- it is `slice(from, to)`, a ",
+        ),
+        (
+            "println(#P())",
+            "expects 1 field but got 0; it is `#P(x: Int)`",
         ),
         (
             "[record { x: 1; i: 2 }].map(((x, i)) => x)",

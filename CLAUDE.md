@@ -83,7 +83,7 @@ compiler: the C code is test-only.
    shows values in gdb and lldb), `klassic dap`, the same for editors
    (`src/dap.rs`), `klassic profile` (`src/profile.rs`), coverage of tests
    (`src/coverage.rs`), `klassic guide`, `doc --brief` and `doc --search`
-   (`src/reference.rs`, `src/guide.md`), `check --json`, `check --fix` and `rename`
+   (`src/reference.rs`, `src/search.rs`, `src/guide.md`), `check --json`, `check --fix` and `rename`
    (`src/repair.rs`), these as tools for AI assistants, `klassic mcp`
    (`src/mcp.rs`), the language server `klassic lsp` (`src/lsp.rs`;
    `src/workspace.rs`, what names mean across files; `src/quick_fixes.rs`), the
@@ -104,7 +104,8 @@ interpreter to fall back to. Tests pin expected output directly.
   `names.rs`, where names are declared (for the language server)
 - `crates/klassic-rewrite` — rewrite passes
 - `crates/klassic-types` — static checking; `checked.rs`, a program with what its
-  check found out, so that later passes need not check it again
+  check found out, so that later passes need not check it again; `builtins.txt`, a
+  sentence about each builtin for `klassic doc` (a new builtin needs one)
 - `crates/klassic-native` — all native code generation (see below)
 - `crates/klassic-runtime` — the sources of the standard library, embedded
 - `crates/klassic-macro-peg` — standalone macro PEG parser/evaluator

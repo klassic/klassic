@@ -1,5 +1,7 @@
 ## Incompatible changes
 
+- `floor` rounds down, as in other languages: `floor(-2.5)` is `-3`. It was `-2`, the
+  same as `int(-2.5)`, which still drops the digits behind the point.
 - `std.http`: the record `Response` has a fourth field, `stream`. Make answers with
   `respond`, which is as it was, instead of `#Response(...)`.
 - `'a` in the body of a function means the `'a` of its signature. Before,
@@ -86,6 +88,9 @@ More for `std.gui`:
 
 ## Language
 
+- The methods of a type class can be written like functions, `def show(x: a): String`
+  for `show: (a) => String`, and the `where` before the `{` of a type class or
+  an instance may be left out.
 - **JSON for the types of a program:** `encode(user)` and
   `val user: #User = decode(text)` in `std.json` work for every record and enum
   whose parts JSON can hold, without code for it. A document that does not fit is
@@ -143,8 +148,19 @@ More for `std.gui`:
   shown at the branch that is of another type, not always at the later one.
 - `#Itm(1)` for a record that is not there is an "unknown record `Itm`", with what
   may have been meant.
-- A function or method called with too few or too many arguments is named in the
-  message, with its type: "method `at` expects 1 argument but got 0 -- it is a (Int) => String".
+
+## Looking things up
+
+- `klassic doc --search` takes ordinary words: `unique elements` finds `distinct`,
+  `current date` finds `today`. It shows the few that fit best, modules too, in about
+  half a second instead of three.
+- `klassic doc --brief builtins` names the parameters of each function and says what
+  it does.
+- A call with too few or too many arguments is answered with the declaration: "`area`
+  expects 2 arguments but got 1 -- it is `area(width: Int, height: Int)`, a (Int, Int)
+  => Int".
+- `format("%d", [n])`, which fills in nothing, is a warning; the place for a value is
+  `{}`.
 
 ## New in the library
 

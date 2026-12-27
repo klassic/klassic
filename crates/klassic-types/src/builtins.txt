@@ -1,0 +1,174 @@
+Array#empty() -- An array without elements, to `push` on.
+Array#fromList(list) -- An array with the elements of a list.
+Array#get(array, index) -- The element at an index from 0, as `array[index]`.
+Array#new(size, value) -- An array that has `value` at each of `size` places.
+Array#pop(array) -- Remove the last element and answer it; an error if there is none.
+Array#push(array, value) -- Append an element in place.
+Array#set(array, index, value) -- Change an element in place, as `array[index] = value`.
+Array#size(array) -- The number of elements.
+Array#toList(array) -- A list with the elements.
+CommandLine#args() -- The arguments the program was started with, without its name.
+Dir#copy(from, to) -- Copy a file (no directory).
+Dir#current() -- The working directory.
+Dir#delete(path) -- Remove an empty directory.
+Dir#embedded(path) -- The files of a directory as a map from path to text, read when the program is built and kept inside it.
+Dir#exists(path) -- Whether there is a file or directory.
+Dir#home() -- The home directory of the user.
+Dir#isDirectory(path) -- Whether this is a directory (folder).
+Dir#isFile(path) -- Whether this is a file.
+Dir#list(path) -- The names of the files and directories in a directory.
+Dir#listFull(path) -- The files and directories in a directory, each with the path in front.
+Dir#mkdir(path) -- Create a directory; an error if it exists.
+Dir#mkdirs(path) -- Create a directory and those above it, if they do not exist yet.
+Dir#move(from, to) -- Rename or move a file or directory.
+Dir#temp() -- The directory for temporary files.
+Environment#exists(name) -- Whether an environment variable is set.
+Environment#get(name) -- The value of an environment variable; an error if it is not set.
+Environment#vars() -- All environment variables, each as `NAME=value`.
+FileInput#all(path) -- Read a whole file as text.
+FileInput#embedded(path) -- The text of a file, read when the program is built and kept inside it.
+FileInput#lines(path) -- Read a file as a list of its lines.
+FileInput#open(path, f: (file) => 'a) -- Open a file for `f`, which reads it by `FileInput#readAll(file)`, and close it afterwards.
+FileInput#readAll(file: file) -- Read the file that `FileInput#open` has opened.
+FileInput#readLines(file: file) -- Read the lines of the file that `FileInput#open` has opened.
+FileOutput#append(path, text: String) -- Write text at the end of a file.
+FileOutput#delete(path) -- Remove a file, if it exists.
+FileOutput#exists(path) -- Whether there is such a file.
+FileOutput#write(path, text: String) -- Write text to a file, instead of what was in it.
+FileOutput#writeLines(path, lines) -- Write lines to a file, with a line end between them.
+Map#containsKey(map, key) -- Whether the map has this key.
+Map#containsValue(map, value) -- Whether some key has this value.
+Map#empty() -- A map without entries, also written `%[]`.
+Map#fromLists(keys, values) -- A map from a list of keys and a list of their values.
+Map#fromPairs(pairs) -- A map from lists of two, `[[key, value], ...]`; `toMap` of std.map takes tuples.
+Map#get(map, key): 'b? -- The value of a key, or null if the map does not have it.
+Map#getOrElse(map, key, default) -- The value of a key, or `default` if the map does not have it.
+Map#isEmpty(map) -- Whether there are no entries.
+Map#keys(map) -- The keys as a list.
+Map#put(map, key, value) -- A new map in which the key has this value; the old one stays as it is.
+Map#remove(map, key) -- A new map without this key; the old one stays as it is.
+Map#size(map) -- The number of entries.
+Map#values(map) -- The values as a list.
+Math#gcd(a, b) -- The greatest common divisor.
+Math#powInt(base, exponent) -- An integer to the power of another.
+Math#sqrtInt(n) -- The integer square root, rounded down.
+Process#exit(code) -- End the program with this exit code.
+Process#run(program, args) -- Run another program (a command) to its end and answer what it wrote.
+Random#nextInt(bound) -- A random number from 0 up to but without `bound`.
+Random#seed(seed) -- Make the random numbers of `Random#nextInt` the same in each run.
+Set#add(set, value) -- A new set with this value too; the old one stays as it is.
+Set#contains(set, value) -- Whether the set has this value.
+Set#empty() -- A set without elements, also written `%()`.
+Set#fromList(list) -- The unique elements of a list as a set.
+Set#intersect(a, b) -- What both sets have, the intersection.
+Set#isEmpty(set) -- Whether there are no elements.
+Set#remove(set, value) -- A new set without this value; the old one stays as it is.
+Set#size(set) -- The number of elements.
+Set#subtract(a, b) -- What is in `a` but not in `b`, the difference.
+Set#toList(set) -- The elements as a list.
+Set#union(a, b) -- What is in one of the sets or in both.
+StandardInput#all() -- Read standard input to its end.
+StandardInput#lines() -- Read the lines of standard input to its end.
+String#byteAt(text, index) -- The byte at an index of the UTF-8 form, 0 to 255.
+String#byteIndexOf(text, part) -- Where a part first begins, counted in bytes, or -1.
+String#byteLastIndexOf(text, part) -- Where a part last begins, counted in bytes, or -1.
+String#byteLength(text) -- The number of bytes of the UTF-8 form.
+String#byteSlice(text, from, to) -- The bytes from `from` up to but without `to`.
+String#isDouble(text) -- Whether `parseDouble` can read the text.
+String#isInt(text) -- Whether `parseInt` can read the text and it fits an Int.
+String#isLong(text) -- Whether `parseLong` can read the text and it fits a Long.
+String#parseDouble(text) -- Convert text to a Double; an error if it is no number.
+String#parseDoubleOr(text, default) -- Convert text to a Double, or `default` if it is no number.
+String#parseInt(text) -- Convert text to an Int; an error if it is no whole number.
+String#parseIntOr(text, default) -- Convert text to an Int, or `default` if it is no whole number.
+String#parseLong(text) -- Convert text to a Long; an error if it is no whole number.
+Time#nanos() -- A clock in nanoseconds for measuring how long something takes.
+Time#nowMillis() -- The current time in milliseconds since 1970 (Unix time).
+ToDo() -- Stands for code still to be written; an error when it runs.
+abs(x: number): number -- The absolute value, of the type of `x`.
+acos(x: number) -- The angle in radians that has this cosine.
+asin(x: number) -- The angle in radians that has this sine.
+assert(condition) -- End the program with an error unless this is true.
+assertResult(expected: 'a)(actual: 'a) -- End the program with an error that shows both values unless they are equal.
+at(text, index) -- The character at an index from 0; an error outside of the text.
+atan(x: number) -- The angle in radians that has this tangent.
+atan2(y: number, x: number) -- The angle in radians of the point `(x, y)`.
+byte(x: number) -- Convert to a Byte; an error if it does not fit.
+ceil(x: number) -- Round up to an Int.
+cons(head)(tail) -- A new list with an element in front of another list.
+cos(x: number) -- The cosine of an angle in radians.
+double(x: number) -- Convert to a Double.
+endsWith(text, end) -- Whether the text ends with this.
+env() -- All environment variables, each as `NAME=value`.
+exp(x: number) -- e to the power of `x`.
+float(x: number) -- Convert to a Float, the 32-bit one.
+float32(x: number) -- Convert to a Float32.
+float64(x: number) -- Convert to a Float64, which is Double.
+floor(x: number) -- Round down to an Int: `floor(-2.5)` is -3.
+foldLeft(list)(initial)(f) -- Reduce a list to one value: `f(so far, element)` for each element from the left.
+format(template, values: List) -- Fill each `{}` of a text with the next value; std.format has decimals and widths.
+getEnv(name) -- The value of an environment variable; an error if it is not set.
+hasEnv(name) -- Whether an environment variable is set.
+head(list) -- The first element; an error if the list is empty.
+indexOf(text, part) -- Where a part first begins, from 0, or -1.
+int(x: number) -- Convert to an Int without the digits behind the point: `int(-2.5)` is -2.
+int16(x: number) -- Convert to an Int16; an error if it does not fit.
+int32(x: number) -- Convert to an Int32, which is Int; an error if it does not fit.
+int64(x: number) -- Convert to an Int64, which is Long.
+int8(x: number) -- Convert to an Int8; an error if it does not fit.
+isEmptyString(text) -- Whether the text has no characters.
+join(list, separator) -- The texts of a list as one, with a separator between them.
+lastIndexOf(text, part) -- Where a part last begins, from 0, or -1.
+length(text) -- The number of characters.
+log(x: number) -- The natural logarithm (ln).
+log10(x: number) -- The logarithm to base 10.
+log2(x: number) -- The logarithm to base 2.
+long(x: number) -- Convert to a Long.
+map(list)(f) -- A new list with `f(element)` for each element.
+matches(text, pattern) -- Whether the whole text matches a regular expression; std.regex finds and replaces.
+padEnd(text, width, fill) -- Append `fill` until the text has `width` characters.
+padStart(text, width, fill) -- Put `fill` in front until the text has `width` characters, to align right.
+pow(base: number, exponent: number) -- A number to the power of another.
+print(value) -- Write a value to standard output without a line end.
+printError(value) -- Write a value to standard error (stderr) without a line end.
+println(value) -- Write a value and a line end to standard output.
+printlnError(value) -- Write a value and a line end to standard error (stderr).
+repeat(text, count) -- The text several times in a row.
+replace(text, old, new) -- Change the first occurrence of `old`; `replaceAll` changes each.
+replaceAll(text, old, new) -- Change each occurrence of `old`.
+reverse(text) -- The characters backwards.
+round(x: number) -- Round to the nearest Int, halves away from zero; `toFixed` of std.format rounds to decimals.
+sin(x: number) -- The sine of an angle in radians.
+sleep(millis) -- Wait for some milliseconds.
+split(text, separator) -- The parts between the separators; with "" each character.
+sqrt(x) -- The square root.
+startsWith(text, start) -- Whether the text starts with this.
+stdin() -- Read standard input to its end.
+stdinLines() -- Read the lines of standard input to its end.
+stopwatch(f: () => Any) -- Run a function and answer how many milliseconds it took.
+substring(text, from, to) -- The characters from index `from` up to but without `to`.
+tail(list) -- All elements but the first.
+tan(x: number) -- The tangent of an angle in radians.
+thread(f: () => Any) -- Run a function in a new thread; std.concurrent has tasks that answer something.
+toLowerCase(text) -- The text in small letters.
+toString(value) -- The value as text, as `println` shows it.
+toUpperCase(text) -- The text in capital letters.
+trim(text) -- The text without spaces and line ends around it.
+trimLeft(text) -- The text without spaces and line ends in front.
+trimRight(text) -- The text without spaces and line ends at the end.
+uint16(x: number) -- Convert to a UInt16; an error if it does not fit.
+uint32(x: number) -- Convert to a UInt32; an error if it does not fit.
+uint64(x: number) -- Convert to a UInt64; an error if it is negative.
+uint8(x: number) -- Convert to a UInt8, which is Byte; an error if it does not fit.
+String.padEnd(width, fill: String = " ") -- Append `fill` until the text has `width` characters.
+String.padStart(width, fill: String = " ") -- Put `fill` in front until the text has `width` characters, to align right.
+String.substring(from, to: Int = the end) -- The characters from index `from` up to but without `to`.
+String.contains(part) -- Whether a part occurs in the text.
+String.isEmpty() -- Whether the text has no characters.
+String.isInteger() -- Whether the text is a whole number that fits an Int.
+List.contains(value) -- Whether the list has this value.
+List.foldLeft(initial, f) -- Reduce the list to one value: `f(so far, element)` for each element from the left.
+List.isEmpty() -- Whether there are no elements.
+List.map(f) -- A new list with `f(element)` for each element.
+List.size() -- The number of elements.
+Array.isEmpty() -- Whether there are no elements.

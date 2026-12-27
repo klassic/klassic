@@ -1,8 +1,7 @@
 module std.math
 
-// Math helpers exposed under `std.math`. Plain Klassic only — builtins
-// (`abs`, `floor`, `ceil`, `sqrt`, `Math#powInt`, ...) stay accessible
-// directly without going through this module.
+// Smallest and largest, limits, remainders and divisors of numbers of any type.
+// `abs`, `floor`, `ceil`, `round`, `sqrt`, `pow` and the like need no import.
 
 def mod(n: Int, m: Int): Int = if((m == -1)) 0 else n - (n / m) * m
 

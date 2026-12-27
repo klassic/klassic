@@ -472,7 +472,7 @@ fn wrong_arity(span: Span, noun: &str, ty: &Type, given: usize) -> Diagnostic {
     // Methods of the library are declared where the reader does not see them.
     let named = noun.starts_with("method") || noun.starts_with('`');
     let shown = if named && arity > 0 {
-        format!(" -- it is a {}", display_type(ty))
+        format!("{}{}", signatures::TYPE_OF_CALLED, display_type(ty))
     } else {
         String::new()
     };
@@ -586,6 +586,8 @@ pub fn builtin_names() -> HashSet<String> {
         .collect()
 }
 
+mod builtin_docs;
+pub use builtin_docs::{BuiltinDoc, builtin_doc, builtin_method_doc};
 mod check_order;
 mod checked;
 pub use checked::{CheckedProgram, ResolvedDispatch};
@@ -600,6 +602,7 @@ mod nullable;
 use nullable::{mismatch, nullable, without_null};
 mod open_methods;
 mod operators;
+mod signatures;
 pub use instances::WrittenInstances;
 pub use method_calls::{arrange_calls_up_to_error, arrange_method_calls};
 pub use notes::{Member, ProgramNotes, Receiver, TypeNote, program_notes};
@@ -2038,6 +2041,13 @@ impl TypeChecker {
     }
 
     fn infer_program(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
+        self.infer_all(expr).map_err(|mut error| {
+            signatures::explain_counts(expr, &mut error);
+            error
+        })
+    }
+
+    fn infer_all(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
         self.top_level_scopes = self.scopes.len();
         self.predeclare_classes(match expr {
             Expr::Block { expressions, .. } => expressions,
@@ -8509,7 +8519,6 @@ impl TypeVarNamer {
         name
     }
 }
-
 /// The methods `builtin_value_method_type` knows, for hints.
 const BUILTIN_METHODS: &[&str] = &[
     "add",

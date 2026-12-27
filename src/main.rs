@@ -33,6 +33,7 @@ mod project;
 mod quick_fixes;
 mod reference;
 mod repair;
+mod search;
 mod setup;
 mod versions;
 mod workspace;
@@ -426,7 +427,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             Ok(())
         }
         RunAction::SearchModules { words, paths } => {
-            print!("{}", reference::search(&words, &paths)?);
+            print!("{}", search::search(&words, &paths)?);
             Ok(())
         }
         RunAction::ShowGuide => {

@@ -3,8 +3,10 @@ module std.json
 import std.result.{attempt}
 import std.string.{fromCodePoint}
 
-// JSON. `parse` answers Ok(value), or Err(message) with the position of the
-// character at fault. `stringify` renders compact JSON, `pretty` indents it.
+// JSON: reading and writing it, as a value of the type `Json` or straight as records
+// and enums of the program (`decode`, `encode`). `parse` answers Ok(value), or
+// Err(message) with the position of the character at fault. `stringify` renders compact
+// JSON, `pretty` indents it.
 //
 // A number without a fraction or an exponent that fits a Long is a JNum, any
 // other a JReal. An object keeps its members in the order they were written;
