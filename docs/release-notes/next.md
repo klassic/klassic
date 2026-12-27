@@ -72,6 +72,9 @@ More for `std.gui`:
 - `setCustomizable` lets the user move the columns of a table and choose which are
   shown; `setColumnOrder` and `setColumnVisible` do it from the program.
   `selectRows` chooses several rows, and list boxes can have several chosen too.
+- Tables show only the rows with certain words (`filterRows`, `filterRowsBy`), put
+  them in groups that open and close (`groupRows`), and have a line with totals
+  below (`setTotals`). `shownRows` lists the rows that are shown.
 - `documents` holds pages whose tabs the user can close, add and drag to other
   places, as in an editor or a browser: `onClosePage`, `onNewPage`, `setUnsaved`.
   `showPage` turns to a page, `pages` lists them. `examples/gui_editor.kl` opens

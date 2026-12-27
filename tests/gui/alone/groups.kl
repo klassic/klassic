@@ -1,0 +1,20 @@
+// Only a table whose rows are in groups.
+import std.gui
+
+val win = window("Groups", 400, 300)
+val list = table(win, ["What", "Kind"], (row) => println("chosen #{row}"))
+setRows(list, [["Pen", "Office"], ["Tea", "Food"], ["Ink", "Office"]])
+groupRows(list, 1)
+show(win)
+step(false)
+choose(list, 2)
+step(false)
+pressKey(list, "Left")
+step(false)
+pressKey(list, "Left")
+step(false)
+pressKey(list, "Right")
+step(false)
+pressKey(list, "Right")
+step(false)
+println("#{rowGroups(list)} #{shownRows(list)}")

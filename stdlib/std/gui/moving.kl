@@ -143,7 +143,7 @@ private def guiNextDrop(into: Int): Unit = {
 // The user begins to drag line `line` of a list or a table, or a node. Answers
 // whether that is possible.
 private def guiDragBegins(id: Int, line: Int): Boolean = {
-  val able = line >= 0 && guiCanDrag(id) && guiInts[id][pEnabled] == 1 && (guiIsTree(guiKind(id)) || line < guiShownRows(id))
+  val able = line >= 0 && guiCanDrag(id) && guiInts[id][pEnabled] == 1 && (guiIsTree(guiKind(id)) || line < guiShownRows(id) && !guiIsHead(id, line))
   if(able) {
     guiDragFrom = id
     guiDragRow = if(guiIsTree(guiKind(id))) line else guiOrder[id][line]
@@ -154,7 +154,7 @@ private def guiDragBegins(id: Int, line: Int): Boolean = {
 // The row a line stands for, as a place to drop something.
 private def guiRowPlace(into: Int, line: Int): Int = if(guiIsTree(guiKind(into))) line
   else if(guiIsOutline(into)) (if(line < 0 || line >= guiShownRows(into)) -1 else guiOrder[into][line])
-  else if(line >= guiShownRows(into)) guiRows[into].size() else guiOrder[into][guiMost(line, 0)]
+  else guiRowFrom(into, line)
 
 // The pointer is over widget `into`, or over none that matters with -1; `line`
 // is the line in front of which the row would come, or the node under the

@@ -1,0 +1,12 @@
+// Only a list that shows some of its lines.
+import std.gui
+
+val win = window("Filter", 300, 200)
+val list = listBox(win, ["Ada", "Grace", "Alan"], (at) => println("chosen #{at}"))
+show(win)
+step(false)
+filterRows(list, "a l")
+step(false)
+println(shownRows(list))
+choose(list, 2)
+step(false)

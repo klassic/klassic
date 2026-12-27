@@ -327,6 +327,19 @@ onActivate(people, (row) => println("open #{row}"))
   title. `setColumnOrder(table, [2, 0])` and `setColumnVisible(table, 1, false)` do
   so from the program; `columnOrder` and `columnVisible` tell how things are, to
   be kept for the next time. The numbers of the columns stay as they are.
+- `filterRows(table, words)` shows only the rows in which all of the words stand, in
+  any column. Given what a `searchField` holds, that is a search:
+  `searchField(win, "", (words) => filterRows(people, words))`.
+  `filterRowsBy(table, (row) => ...)` decides by the number of a row, and
+  `shownRows` lists the rows that are left. Both work on list boxes and `tiles`
+  too. The rows keep their numbers, and one that is not shown is not chosen.
+- `groupRows(table, column)` puts the rows under headings, one for each text in that
+  column, which the user opens and closes; `-1` takes them away. `rowGroups` lists
+  the headings, and `setGroupOpen(table, "Food", false)` closes one.
+- `setTotals(table, (rows) => ["Total", "...", "..."])` shows a line below the rows
+  that does not scroll with them. The function gets the rows that are shown and
+  answers a text for each column; it is called again whenever they change, and with
+  `refreshRows`.
 - `fitColumns` makes the columns as wide as what is in them, as a double click on
   the edge of a title does for one. `columnWidths` tells how wide they are, for
   `setColumnWidths` when the program runs again. A cell whose text does not fit

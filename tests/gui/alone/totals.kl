@@ -1,0 +1,11 @@
+// Only a table with totals.
+import std.gui
+
+val win = window("Totals", 400, 200)
+val list = table(win, ["What", "Price"])
+setRows(list, [["Pen", "2"], ["Tea", "5"]])
+setTotals(list, (rows) => { println("totals of #{rows}"); ["Total", "7"] })
+show(win)
+step(false)
+setCell(list, 1, 1, "6")
+step(false)

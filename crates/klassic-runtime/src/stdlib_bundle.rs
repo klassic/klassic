@@ -80,6 +80,7 @@ macro_rules! gui_source {
             include_str!("../../../stdlib/std/gui/data.kl"),
             include_str!("../../../stdlib/std/gui/rows.kl"),
             include_str!("../../../stdlib/std/gui/columns.kl"),
+            include_str!("../../../stdlib/std/gui/views.kl"),
             include_str!("../../../stdlib/std/gui/moving.kl"),
             include_str!("../../../stdlib/std/gui/drawing.kl"),
             include_str!("../../../stdlib/std/gui/charts.kl"),

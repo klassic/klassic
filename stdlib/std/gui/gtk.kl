@@ -142,6 +142,8 @@ extern "libgtk-3.so.0" def gtkTextBufferGetInsert(buffer: Long): Long = "gtk_tex
 extern "libgtk-3.so.0" def gtkTextViewScrollMarkOnscreen(view: Long, mark: Long): Unit = "gtk_text_view_scroll_mark_onscreen"
 extern "libgtk-3.so.0" def gtkTextViewScrollToMark(view: Long, mark: Long, margin: Double, align: Int, x: Double, y: Double): Unit = "gtk_text_view_scroll_to_mark"
 extern "libgtk-3.so.0" def gtkScrolledWindowGetVadjustment(scroll: Long): Long = "gtk_scrolled_window_get_vadjustment"
+extern "libgtk-3.so.0" def gtkScrolledWindowGetHadjustment(scroll: Long): Long = "gtk_scrolled_window_get_hadjustment"
+extern "libgtk-3.so.0" def gtkTreeViewColumnGetXOffset(column: Long): Int = "gtk_tree_view_column_get_x_offset"
 extern "libgtk-3.so.0" def gtkAdjustmentGetValue(bar: Long): Double = "gtk_adjustment_get_value"
 extern "libgtk-3.so.0" def gtkAdjustmentGetUpper(bar: Long): Double = "gtk_adjustment_get_upper"
 extern "libgtk-3.so.0" def gtkAdjustmentGetPageSize(bar: Long): Double = "gtk_adjustment_get_page_size"
@@ -347,6 +349,7 @@ extern "" def callSetIcon(function: Long, object: Long, icon: String, text: Stri
 extern "libgtk-3.so.0" def gtkMenuPopupAtWidget(menu: Long, widget: Long, from: Int, to: Int, event: Long): Unit = "gtk_menu_popup_at_widget"
 extern "libgtk-3.so.0" def gtkToggleButtonSetMode(button: Long, mark: Int): Unit = "gtk_toggle_button_set_mode"
 extern "libgtk-3.so.0" def gtkMenuPopupAtRect(menu: Long, window: Long, rectangle: Long, at: Int, corner: Int, event: Long): Unit = "gtk_menu_popup_at_rect"
+extern "libgtk-3.so.0" def gtkTreeViewGetVisibleRange(view: Long, first: Long, last: Long): Int = "gtk_tree_view_get_visible_range"
 extern "libgtk-3.so.0" def gtkTreeViewGetCellArea(view: Long, path: Long, column: Long, into: Long): Unit = "gtk_tree_view_get_cell_area"
 extern "libgtk-3.so.0" def gtkLayoutGetBinWindow(layout: Long): Long = "gtk_layout_get_bin_window"
 extern "libgtk-3.so.0" def gtkTreeViewGetBinWindow(view: Long): Long = "gtk_tree_view_get_bin_window"
@@ -1740,7 +1743,7 @@ private def guiFillColumn(id: Int, at: Int, column: Long): Unit = {
   gObjectSetInt(cell, "ypad", if(guiIsSide(id)) 9 else 5, 0L)
   gObjectSetInt(cell, "xpad", 8, 0L)
   if(at == 0) {
-    if(guiIsOutline(id)) {
+    if(guiFolds(id)) {
       guiAddArrowCell(column, id)
     }
     guiAddTickCell(column, id)
@@ -1767,7 +1770,7 @@ private def guiFillColumn(id: Int, at: Int, column: Long): Unit = {
   gtkTreeViewColumnSetCellDataFunc(column, cell, guiCellNote, long(id * 1000 + at), 0L)
   guiConnectColumn(cell, "edited", id, at)
   gObjectSetData(column, "cell", cell)
-  if(at == 0 && guiIsOutline(id)) {
+  if(at == 0 && guiFolds(id)) {
     // Each row has an arrow cell of its own width, and what follows it goes along.
     val area = gtkCellLayoutGetArea(column)
     val cells = gtkCellLayoutGetCells(column)
@@ -2059,6 +2062,9 @@ private def guiColumnAt(id: Int, column: Int): Long = if(guiMakesColumns) gObjec
 
 private def backendColumnWidth(id: Int, column: Int): Int = gtkTreeViewColumnGetWidth(guiColumnAt(id, column))
 
+// Where a column begins, from the left edge of the table.
+private def backendColumnLeft(id: Int, column: Int): Int = gtkTreeViewColumnGetXOffset(guiColumnAt(id, column)) + 1 - int(gtkAdjustmentGetValue(gtkScrolledWindowGetHadjustment(guiLongs[id][hFrame])))
+
 private def backendShowColumn(id: Int, column: Int, shown: Boolean): Unit = gtkTreeViewColumnSetVisible(guiColumnAt(id, column), guiOne(shown))
 
 private def backendOrderColumns(id: Int, order: Array<Int>): Unit = {
@@ -2179,6 +2185,51 @@ private def guiPaintNothing(id: Int, cairo: Long): Unit = if(guiTexts[id][tHint]
   gObjectUnref(line)
 }
 
+// Write the names of the groups that are in view. They go on over the columns
+// beside the first one, which its cells cannot, so those only have them for screen
+// readers.
+private def guiPaintHeads(id: Int, cairo: Long): Unit = if(gtkTreeViewGetVisibleRange(guiHandle(id), guiScratch, guiScratch + 8L) != 0) {
+  val view = guiHandle(id)
+  val first = __peekWord(guiScratch)
+  val last = __peekWord(guiScratch + 8L)
+  val end = guiInt32(gtkTreePathGetIndices(last))
+  gdkWindowGetPosition(gtkTreeViewGetBinWindow(view), guiScratch, guiScratch + 4L)
+  val left = guiInt32(guiScratch)
+  val top = guiInt32(guiScratch + 4L)
+  val wide = gtkWidgetGetAllocatedWidth(view)
+  cairoSave(cairo)
+  cairoRectangle(cairo, 0.0, double(top), double(wide), double(guiMost(gtkWidgetGetAllocatedHeight(view) - top, 0)))
+  cairoClip(cairo)
+  guiSource(cairo, guiInk(id))
+  mutable line = guiInt32(gtkTreePathGetIndices(first))
+  while(line <= end) {
+    if(guiIsHead(id, line)) {
+      val path = gtkTreePathNewFromString("#{line}")
+      gtkTreeViewGetCellArea(view, path, guiColumnAt(id, 0), guiScratch)
+      val x = left + guiInt32(guiScratch) + 12 + guiIndent(id, line, 0)
+      val y = top + guiInt32(guiScratch + 4L)
+      val tall = guiInt32(guiScratch + 12L)
+      val words = gtkWidgetCreatePangoLayout(view, guiHeadText(id, line))
+      val font = pangoFontDescriptionCopy(pangoContextGetFontDescription(pangoLayoutGetContext(words)))
+      pangoFontDescriptionSetWeight(font, 700)
+      pangoLayoutSetFontDescription(words, font)
+      pangoFontDescriptionFree(font)
+      pangoLayoutSetWidth(words, guiMost(wide - x - 12, 1) * 1024)
+      // PANGO_ELLIPSIZE_END
+      pangoLayoutSetEllipsize(words, 3)
+      pangoLayoutGetPixelSize(words, guiScratch, guiScratch + 4L)
+      cairoMoveTo(cairo, double(x), double(y + (tall - guiInt32(guiScratch + 4L)) / 2))
+      pangoCairoShowLayout(cairo, words)
+      gObjectUnref(words)
+      gtkTreePathFree(path)
+    }
+    line += 1
+  }
+  cairoRestore(cairo)
+  gtkTreePathFree(first)
+  gtkTreePathFree(last)
+}
+
 // GTK_SELECTION_MULTIPLE, GTK_SELECTION_SINGLE
 private def backendColumns(id: Int): Unit = if(guiIsTiles(id)) gtkIconViewSetSelectionMode(guiHandle(id), if(guiInts[id][pMany] == 1) 3 else 1) else {
   val view = guiHandle(id)
@@ -2270,8 +2321,15 @@ private def backendRow(id: Int, line: Int): Unit = gtkWidgetQueueDraw(guiHandle(
 private def guiShowCell(cell: Long, model: Long, row: Long, id: Int, column: Int): Unit = if(guiIsTiles(id)) gObjectSetText(cell, "text", guiCellSpoken(id, guiLineIn(id, model, row), 0), 0L) else if(guiMakesRows()) {
   val line = guiLineIn(id, model, row)
   val kind = guiCellKind(id, column)
+  val head = guiIsHead(id, line)
+  if(guiIsGrouped(id) && guiInts[id][pStyle] == 1 && guiOptionsOf(id, column) < 0 && kind == 0) {
+    gObjectSetInt(cell, "editable", guiOne(!head), 0L)
+  }
   if(guiMakesKinds && kind != 0 && gObjectGetData(guiColumnAt(id, column), "shown") == cell) {
-    if(kind == guiTickCells) {
+    if(guiIsGrouped(id) && (head || kind == guiTickCells)) {
+      gObjectSetInt(cell, "visible", guiOne(!head), 0L)
+    }
+    if(head) () else if(kind == guiTickCells) {
       gObjectSetInt(cell, "active", guiOne(guiCellTicked(id, guiRowAt(id, line), column)), 0L)
     } else {
       gObjectSetInt(cell, "value", guiShareOf(guiCell(id, line, column)), 0L)
@@ -2279,6 +2337,10 @@ private def guiShowCell(cell: Long, model: Long, row: Long, id: Int, column: Int
     }
     guiDyeCell(cell, id, line, column, row)
   } else gObjectSetText(cell, "text", if(guiIsTree(guiKind(id))) guiTitles[id][line] else guiCellWords(id, line, column), 0L)
+  if(column == 0 && guiIsGrouped(id) && gObjectGetData(guiColumnAt(id, 0), "cell") == cell) {
+    // Too small to be seen, see `guiPaintHeads`
+    gObjectSetDouble(cell, "scale", if(head) 0.01 else 1.0, 0L)
+  }
   if(guiMakesKinds && kind != 0 && gObjectGetData(guiColumnAt(id, column), "shown") == cell) ()
   else if(guiDyed[id]) {
     val (ink, _, bold) = guiCellLook(id, guiRowAt(id, line), column, false)
@@ -2323,7 +2385,7 @@ private def guiShowArrow(cell: Long, id: Int, line: Int, row: Long): Unit = {
 
 // A press in a table: whether it was on the arrow of a node, which it opens or
 // closes.
-private def guiArrowPressed(id: Int, event: Long): Boolean = if(!guiIsOutline(id) || guiInt32(event + 52L) != 1 || __peekWord(event + 8L) != gtkTreeViewGetBinWindow(guiHandle(id))) false else {
+private def guiArrowPressed(id: Int, event: Long): Boolean = if(!guiFolds(id) || guiInt32(event + 52L) != 1 || __peekWord(event + 8L) != gtkTreeViewGetBinWindow(guiHandle(id))) false else {
   __pokeWord(guiScratch, 0L)
   gtkTreeViewGetPathAtPos(guiHandle(id), int(guiFloatAt(event + 24L)), int(guiFloatAt(event + 32L)), guiScratch, guiScratch + 8L, guiScratch + 16L, 0L)
   val path = __peekWord(guiScratch)
@@ -2366,9 +2428,9 @@ private def guiAddSignCell(column: Long, id: Int, at: Int, width: Int): Unit = {
   gtkTreeViewColumnSetCellDataFunc(column, cell, guiSignNote, long(id * 1000 + at), 0L)
 }
 
-private def guiShowSign(cell: Long, model: Long, row: Long, id: Int, column: Int): Unit = if(guiMakesOutline && column == guiArrowColumn) guiShowArrow(cell, id, guiLineIn(id, model, row), row) else if(guiMakesRows()) {
+private def guiShowSign(cell: Long, model: Long, row: Long, id: Int, column: Int): Unit = if(guiMakesArrows() && column == guiArrowColumn) guiShowArrow(cell, id, guiLineIn(id, model, row), row) else if(guiMakesRows()) {
   val ticks = column == guiTickColumn
-  val seen = if(ticks) guiCheckable[id] else guiHasSigns(id, column)
+  val seen = !guiIsHead(id, if(guiMakesGroups) guiLineIn(id, model, row) else -1) && (if(ticks) guiCheckable[id] else guiHasSigns(id, column))
   gObjectSetInt(cell, "visible", guiOne(seen), 0L)
   if(seen) {
     val line = guiLineIn(id, model, row)
@@ -2413,7 +2475,8 @@ private def guiSignSurface(sign: String, rgb: Int, density: Int, points: Int = g
 private def guiPlaceCursor(id: Int): Unit = if(guiMakesRows()) {
   val view = guiHandle(id)
   val node = guiInts[id][pValue]
-  val wanted = if(!guiIsTree(guiKind(id))) (if(guiShownRows(id) == 0) 0L else gtkTreePathNewFromString("#{if(guiMarks[id].size() > 0) guiLineOf(id, guiMarks[id][0]) else 0}"))
+  val lines = if(guiIsTree(guiKind(id))) Array#empty() else guiMarkedLines(id)
+  val wanted = if(!guiIsTree(guiKind(id))) (if(guiShownRows(id) == 0) 0L else gtkTreePathNewFromString("#{if(lines.size() > 0) lines[0] else 0}"))
     else if(node >= 0) gtkTreeModelGetPath(gtkTreeViewGetModel(view), guiNodes[id][node])
     else if(gtkTreeModelIterNChildren(gtkTreeViewGetModel(view), 0L) == 0) 0L else gtkTreePathNewFromString("0")
   if(wanted != 0L) {
@@ -2423,7 +2486,7 @@ private def guiPlaceCursor(id: Int): Unit = if(guiMakesRows()) {
       ()
     } else gtkTreeViewGetCursor(view, guiScratch, 0L)
     val now = __peekWord(guiScratch)
-    val chosen = if(guiIsTree(guiKind(id))) node >= 0 else guiMarks[id].size() > 0
+    val chosen = if(guiIsTree(guiKind(id))) node >= 0 else lines.size() > 0
     // It ends the editing of a cell, so only where it matters.
     if(now == 0L || (chosen && gtkTreePathCompare(now, wanted) != 0)) {
       if(guiIsTiles(id)) gtkIconViewSetCursor(view, wanted, 0L, 0) else gtkTreeViewSetCursor(view, wanted, 0L, 0)
@@ -3664,6 +3727,9 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
     if(guiIsTree(guiKind(id))) guiPaintArrows(id, a) else {
       guiPaintTiles(id, a)
       guiPaintNothing(id, a)
+      if(guiIsGrouped(id)) {
+        guiPaintHeads(id, a)
+      }
     }
     0
   } else if(what == sComposed) {

@@ -292,6 +292,13 @@ private mutable guiMakesFooter = false
 private mutable guiMakesColumns = false
 private mutable guiMakesCalendar = false
 private mutable guiMakesDocs = false
+private mutable guiMakesSifts = false
+private mutable guiMakesGroups = false
+private mutable guiMakesTotals = false
+// How high the line with the totals of a table is
+private val guiSumsTall = 30
+// Lines with arrows are in tables of nodes and in those whose rows are in groups.
+private def guiMakesArrows(): Boolean = guiMakesOutline || guiMakesGroups
 // Rows are in lists, tables, trees and fields with a list.
 private def guiMakesRows(): Boolean = guiMakesList || guiMakesTable || guiMakesTree || guiMakesDrop || guiMakesCombo
 

@@ -23,7 +23,10 @@ private def guiCheckRow(id: Int, row: Int): Unit = {
 private def guiShowRow(id: Int, row: Int): Unit = if(guiIsTree(guiKind(id))) {
   backendNodeText(id, row)
 } else if(!guiContains(guiUntidy, id)) {
-  backendRow(id, guiLineOf(id, row))
+  val line = guiLineOf(id, row)
+  if(line >= 0) {
+    backendRow(id, line)
+  }
 }
 
 private def guiIgnoreCheck(row: Int, checked: Boolean): Unit = ()
@@ -89,7 +92,7 @@ def toggleRow(list: Widget, row: Int): Unit = guiToggled(guiCheckableOf(list, gu
 
 private def guiToggled(id: Int, row: Int): Unit = guiTickByUser(id, row, !guiIsTicked(id, row))
 
-private def guiTickByUser(id: Int, row: Int, checked: Boolean): Unit = if(guiMakesRows() && guiInts[id][pEnabled] == 1 && guiIsTicked(id, row) != checked) {
+private def guiTickByUser(id: Int, row: Int, checked: Boolean): Unit = if(guiMakesRows() && row >= 0 && guiInts[id][pEnabled] == 1 && guiIsTicked(id, row) != checked) {
   guiTick(id, row, checked)
   guiTickedRows.push((id, row, checked))
   guiRaise(id, aCheck)
@@ -162,7 +165,7 @@ private def guiDyeOf(id: Int, row: Int, place: Int): (Int, Int, Boolean) = if(ro
 
 // How a cell looks: the color of its text, that of its ground or -1, and
 // whether it is bold. A chosen row keeps the ground of what is chosen.
-private def guiCellLook(id: Int, row: Int, column: Int, chosen: Boolean): (Int, Int, Boolean) = if(!guiDyed[id]) (guiInk(id), -1, false) else {
+private def guiCellLook(id: Int, row: Int, column: Int, chosen: Boolean): (Int, Int, Boolean) = if(!guiDyed[id]) (guiInk(id), -1, false) else if(row < 0 && guiIsGrouped(id)) (guiInk(id), -1, true) else {
   val (ink, fill, bold) = guiDyeOf(id, row, 0)
   val (cellInk, cellFill, cellBold) = guiDyeOf(id, row, column + 1)
   val color = if(cellInk >= 0) cellInk else ink
@@ -172,12 +175,13 @@ private def guiCellLook(id: Int, row: Int, column: Int, chosen: Boolean): (Int, 
   (if(guiInts[id][pEnabled] == 0) guiInk(id) else guiShade(color, plain), ground, bold || cellBold)
 }
 
-private def guiRowAt(id: Int, line: Int): Int = if(guiIsTree(guiKind(id))) line else if(line >= 0 && line < guiOrder[id].size()) guiOrder[id][line] else -1
+private def guiRowAt(id: Int, line: Int): Int = if(guiIsTree(guiKind(id))) line else if(line >= 0 && line < guiOrder[id].size()) guiMost(guiOrder[id][line], -1) else -1
 
 // The room for the box and its distance to what follows.
 private val guiTickRoom = 26
 
 // Where the text of a cell begins behind its box and its icon.
+private def guiBeforeIn(id: Int, line: Int, column: Int): Int = if(guiIsHead(id, line)) 0 else guiBefore(id, column)
 private def guiBefore(id: Int, column: Int): Int = (if(column == 0 && guiCheckable[id]) guiTickRoom else 0) + (if(guiHasSigns(id, column)) guiSignRoom else 0)
 
 // ---- rows that go or move, with all that is kept about them

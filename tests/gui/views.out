@@ -1,0 +1,59 @@
+total of [0, 1, 2, 3, 4, 5]: 449
+total of [0, 5]: 9
+[0, 5] -1
+total of [5]: 5
+[5]
+-1
+chosen 5
+total of []: 0
+[] -1 of 6
+total of [0, 1, 2, 3, 4, 5]: 449
+total of [0, 3, 4]: 321
+[0, 3, 4]
+total of [0, 3]: 314
+total of [3, 0]: 314
+[3, 0]
+total of [3, 5, 0, 2]: 322
+total of [3, 1, 4, 5, 0, 2]: 449
+total of [0, 1, 2, 3, 4, 5]: 449
+chosen 2
+total of [4, 0, 2, 5, 1, 3]: 449
+[, Food, Travel] [4, 0, 2, 5, 1, 3] 2
+chosen -1
+Left: -1
+total of [4, 0, 2, 5, 1, 3]: 449
+Left: -1
+total of [4, 0, 2, 5, 1, 3]: 449
+Right: -1
+chosen 0
+Right: 0
+Right: 0
+total of [4, 0, 2, 5, 1, 3]: 449
+[4, 0, 2, 5, 1, 3]
+total of [4, 0, 2, 5, 1, 3]: 449
+3
+total of [1, 3, 0, 2, 5, 4]: 449
+[Travel, Food, ] [1, 3, 0, 2, 5, 4]
+total of [4, 5, 0, 2, 3, 1]: 449
+[, Food, Travel] [4, 5, 0, 2, 3, 1]
+total of [4, 5, 0, 2, 3, 1]: 449
+total of [4, 5, 0, 2, 3, 1]: 449
+chosen 4
+[0, 1, 2, 3, 4, 5]
+total of [4, 5, 0, 2, 3, 1]: 449
+checked 1 true
+1 3 true
+total of [4, 5, 0, 2, 6, 3, 1]: 458
+6 [, Food, Office, Travel]
+total of [4, 5, 2, 0, 3, 1]: 454
+[, Food, Office, Travel] [4, 5, 2, 0, 3, 1]
+total of [3, 1, 0, 4, 5, 2]: 454
+[] [3, 1, 0, 4, 5, 2]
+Err(gui: the rows of this table are not in groups, see groupRows)
+total of []: 0
+[0, 1, 2, 3]
+[1]
+name 1
+Err(gui: the rows of a tree table are nodes, see addNode, removeNode, moveNode and clearNodes)
+Err(gui: there is no column 9)
+done
