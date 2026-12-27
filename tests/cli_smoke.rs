@@ -5200,6 +5200,7 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
                 | "udp"
                 | "dns"
                 | "parallel"
+                | "caches"
                 | "http"
                 | "http2"
                 | "tls"
