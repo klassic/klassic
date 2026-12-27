@@ -116,6 +116,7 @@ val xs = [3, 1, 2]
 println(xs.sorted().map((x) => x * 10))         // [10, 20, 30]
 println(xs.filter((x) => x > 1).sum())          // 5
 println(xs.foldLeft(0, (sum, x) => sum + x))    // 6
+println(["fig", "kiwi", "date"].sortBy((w) => (0 - w.length(), w)))  // [date, kiwi, fig]
 println([0] + xs)                               // [0, 3, 1, 2]
 
 val ages = %["ann": 31, "bob": 28]
@@ -169,6 +170,19 @@ A record's type is written `#Point`, an enum's `Shape`. `match` has to cover eve
 case. Patterns: constructors, literals, `A | B`, `[]`, `[first, ...rest]`, `(a, b)`,
 `null`, `_`. Arms stand on lines of their own or are separated by `;`.
 
+A type class declares methods, and an instance defines them for a type:
+
+```klassic
+typeclass Describe<a> {
+  def describe(value: a): String
+}
+instance Describe<Int> {
+  def describe(value: Int): String = "int #{value}"
+}
+def framed(value) = "<" + describe(value) + ">"
+println(framed(5))                  // <int 5>
+```
+
 ## Missing values and errors
 
 Only `T?` can hold `null`, and it has to be tested before use. `Option` (`Some`,
@@ -203,15 +217,21 @@ exit(1)
 `FileInput#embedded("page.html")` and `Dir#embedded("static")`, a map from names to
 contents, make files next to the source part of the executable.
 
-`std.file`, `std.dir`, `std.path`, `std.process`, `std.http`, `std.regex`, `std.cli`
+`Dir#mkdir(p)`, `Dir#list(p)` (names), `Dir#exists(p)`, `Dir#delete(p)` and
+`FileOutput#delete(p)` need no import either. `std.file`, `std.dir`, `std.path`, `std.process`, `std.http`, `std.regex`, `std.cli`
 and others build on these. Where names may differ from what you expect:
 
 - `std.json`: `parse(text)` answers a `Result` with a `Json`, which has `j.field("a")`,
   `j.item(0)`, `j.asString()` and so on, each an `Option`; `stringify(j)` writes it.
-- `std.concurrent`: `val t = task(() => work())`, then `t.await()`; `lock()`, `channel()`.
+- `std.concurrent`: `val t = task(() => work())`, then `t.await()`. With `val l = lock()`,
+  `l.hold(() => ...)` runs a function while no other thread is in `hold`; `channel()`.
 - `std.time`: `nowMillis()`, `millisOf(2024, 2, 28)`, `toDate(millis)`; time zones are in
   `std.zone`.
-- `std.decimal`: `decimal("1.10").plus(d)`, `times`, `toFixed(2)`; it has no operators.
+- `std.decimal`: `decimal("1.10") + d`, `d.toFixed(2)`; `decimalOf(3L)` converts a number.
+- `std.http`: `get(url)` answers a `#Response` with `status` and `body` and stops when there
+  is no connection. `serve(8080, (r) => respond(200, "hi"))` answers requests; `r.path`
+  has no query, `r.parameter("name")` is an `Option`. For a free port,
+  `val l = listen(0)` of `std.net`, `l.port`, `serveOn(l, handler)`.
 - `getEnv("HOME")` reads the environment and stops if there is none; ask `hasEnv` first.
 
 ## Modules and tests

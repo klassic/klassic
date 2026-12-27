@@ -2367,11 +2367,9 @@ impl Parser {
                 "typeclass declarations do not accept inline type-class constraints",
             ));
         }
-        match self.peek().kind {
-            TokenKind::Where => {
-                self.bump();
-            }
-            _ => return Err(Diagnostic::parse(self.peek().span, "expected `where`")),
+        // `where` may be left out, as in an `extension`.
+        if matches!(self.peek().kind, TokenKind::Where) {
+            self.bump();
         }
         match self.peek().kind {
             TokenKind::LBrace => {
@@ -2387,6 +2385,11 @@ impl Parser {
         let mut methods = Vec::new();
         self.consume_separators();
         while !matches!(self.peek().kind, TokenKind::RBrace) {
+            if matches!(self.peek().kind, TokenKind::Def) {
+                methods.push(self.parse_typeclass_method()?);
+                self.consume_separators();
+                continue;
+            }
             let (method, _) = self.expect_identifier()?;
             let annotation = self
                 .parse_optional_type_annotation(&[
@@ -2420,20 +2423,73 @@ impl Parser {
         })
     }
 
+    /// `def show(x: 'a): String` in a type class, the same as
+    /// `show: ('a) => String`.
+    fn parse_typeclass_method(&mut self) -> Result<TypeClassMethod, Diagnostic> {
+        self.bump();
+        let (name, name_span) = self.expect_identifier()?;
+        self.expect_lparen()?;
+        let parameters = self.parse_parameters()?;
+        if let Some((_, value)) = parameters.defaults.first() {
+            return Err(Diagnostic::parse(
+                value.span(),
+                "a method of a type class cannot have default arguments",
+            ));
+        }
+        if let Some((_, pattern)) = parameters.parts.first() {
+            return Err(Diagnostic::parse(
+                pattern.span(),
+                "a method of a type class cannot take its parameters apart",
+            ));
+        }
+        let mut types = Vec::new();
+        for (parameter, annotation) in parameters.names.iter().zip(parameters.annotations) {
+            let Some(annotation) = annotation else {
+                return Err(Diagnostic::parse(
+                    name_span,
+                    format!("the parameter `{parameter}` of a method of a type class needs a type"),
+                ));
+            };
+            types.push(annotation.text);
+        }
+        let result = self
+            .parse_optional_type_annotation(&[
+                TokenMarker::Newline,
+                TokenMarker::Semicolon,
+                TokenMarker::RBrace,
+                TokenMarker::Assign,
+            ])?
+            .ok_or_else(|| {
+                Diagnostic::parse(name_span, "a method of a type class needs a result type")
+            })?;
+        if matches!(self.peek().kind, TokenKind::Assign) {
+            return Err(Diagnostic::parse(
+                self.peek().span,
+                "a type class only declares its methods; each `instance` defines them",
+            ));
+        }
+        Ok(TypeClassMethod {
+            name,
+            annotation: TypeAnnotation {
+                text: format!("({}) => {}", types.join(", "), result.text),
+                span: name_span.merge(result.span),
+            },
+        })
+    }
+
     fn parse_instance_declaration(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span;
         let (class_name, class_span) = self.expect_identifier()?;
         let (for_type, for_type_annotation) = self.parse_instance_target_type()?;
-        match self.peek().kind {
-            TokenKind::Where => {
-                self.bump();
+        let constraints = if matches!(self.peek().kind, TokenKind::Where) {
+            self.bump();
+            if matches!(self.peek().kind, TokenKind::LBrace) {
+                Vec::new()
+            } else {
+                self.parse_instance_constraints()?
             }
-            _ => return Err(Diagnostic::parse(self.peek().span, "expected `where`")),
-        }
-        let constraints = if matches!(self.peek().kind, TokenKind::LBrace) {
-            Vec::new()
         } else {
-            self.parse_instance_constraints()?
+            Vec::new()
         };
         match self.peek().kind {
             TokenKind::LBrace => {

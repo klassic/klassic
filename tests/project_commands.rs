@@ -1369,6 +1369,10 @@ fn names_of_other_languages_are_answered() {
         ),
         ("println([1].first())", "did you mean `head`?"),
         (
+            "import std.concurrent\nlock().withLock(() => 1)",
+            "`withLock` field; it has `hold`, `place`, `state`, `wait`",
+        ),
+        (
             "println(%[\"a\": 1].has(\"a\"))",
             "did you mean `containsKey`?",
         ),

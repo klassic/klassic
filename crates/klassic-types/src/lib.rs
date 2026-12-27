@@ -6485,7 +6485,14 @@ impl TypeChecker {
         {
             known.extend(schema.fields.iter().map(|(name, _)| name.clone()));
         }
-        similar::hint(field, known.iter().map(String::as_str))
+        let hint = similar::hint(field, known.iter().map(String::as_str));
+        if hint.is_empty() && matches!(resolved, Type::Record(..) | Type::Named(_)) {
+            known.retain(|member| member != "toString" && !member.contains("__"));
+            known.sort_unstable();
+            known.dedup();
+            return listed(&known);
+        }
+        hint
     }
 
     /// The type of `target.field`, a method or a field. `written_here` says
@@ -8433,6 +8440,16 @@ const BUILTIN_METHODS: &[&str] = &[
     "union",
     "values",
 ];
+
+/// What a value has instead of a member that nothing resembles, if that is
+/// little enough to read.
+fn listed(members: &[String]) -> String {
+    if members.is_empty() || members.len() > 12 {
+        return String::new();
+    }
+    let names: Vec<String> = members.iter().map(|name| format!("`{name}`")).collect();
+    format!("; it has {}", names.join(", "))
+}
 
 /// Which modules of the standard library an undefined name may be missing from.
 fn import_hint(name: &str) -> String {

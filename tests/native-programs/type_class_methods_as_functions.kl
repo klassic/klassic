@@ -1,0 +1,41 @@
+// The methods of a type class written like functions, and no `where`.
+record Point { x: Int; y: Int }
+
+typeclass Describe<a> {
+  def describe(value: a): String
+  def joined(
+    one: a,
+    other: a
+  ): String
+  empty: () => a
+}
+
+instance Describe<Int> {
+  def describe(value: Int): String = "int #{value}"
+  def joined(one: Int, other: Int): String = describe(one + other)
+  def empty(): Int = 0
+}
+
+instance Describe<#Point> {
+  def describe(value: #Point): String = "(#{value.x}, #{value.y})"
+  def joined(one: #Point, other: #Point): String = describe(one) + describe(other)
+  def empty(): #Point = #Point(0, 0)
+}
+
+instance Describe<List<'a>> where Describe<'a> {
+  def describe(value: List<'a>): String = value.map((x) => describe(x)).toString()
+  def joined(one: List<'a>, other: List<'a>): String = describe(one + other)
+  def empty(): List<'a> = []
+}
+
+typeclass Container<'f> { def firstOr(xs: 'f<'a>, other: 'a): 'a }
+instance Container<List> {
+  def firstOr(xs: List<'a>, other: 'a): 'a = if(xs.isEmpty()) other else xs.head()
+}
+
+def framed(value) = "<" + describe(value) + ">"
+println(framed(5))
+println(framed(#Point(1, 2)))
+println(framed([1, 2]))
+println(joined(#Point(1, 2), empty()))
+println(firstOr([7, 8], 1) + firstOr([], 1))

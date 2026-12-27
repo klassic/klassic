@@ -81,6 +81,9 @@ More for `std.gui`:
 
 ## Language
 
+- The methods of a type class can be written like functions, `def show(x: a): String`
+  for `show: (a) => String`, and the `where` before the `{` of a type class or
+  an instance may be left out.
 - **JSON for the types of a program:** `encode(user)` and
   `val user: #User = decode(text)` in `std.json` work for every record and enum
   whose parts JSON can hold, without code for it. A document that does not fit is
@@ -180,6 +183,7 @@ More for `std.gui`:
 
 ## Changed
 
+- The error for a field or method that a record does not have names those it has.
 - The client of `std.http` asks for compressed answers and unpacks them, and a
   `session()` keeps cookies and sends them back.
 - `startProcess` of `std.process` takes the `directory` to begin in and variables for
