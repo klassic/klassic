@@ -2516,14 +2516,15 @@ mod linux {
 
     /// A long-lived tree stays reachable (and is read) while each iteration
     /// builds and drops a fresh one, so a collection opens a relocation
-    /// phase with a large to-space left to scan.
+    /// phase with a large to-space left to scan. Several collections happen:
+    /// in a single one the program itself may copy everything first.
     const WORKER_PROGRAM: &str = "enum Tree { case Leaf(v: Int); case Node(l: Tree, r: Tree) }\n\
         def build(d: Int): Tree = if (d == 0) Leaf(1) else Node(build(d - 1), build(d - 1))\n\
         def sum(t: Tree): Int = t match { case Leaf(v) => v; case Node(l, r) => sum(l) + sum(r) }\n\
         val keep = build(15)\n\
         mutable i = 0\n\
         mutable total = 0\n\
-        while (i < 200) {\n\
+        while (i < 1000) {\n\
           val t = build(11)\n\
           total += sum(t)\n\
           if (i / 50 * 50 == i) { total += sum(keep) }\n\
@@ -2537,12 +2538,14 @@ mod linux {
         // The worker reports the objects it scanned; the mutator keeps
         // allocating and reading the evacuated tree meanwhile. Each build
         // runs several times to shake out races between the two threads.
-        let expected = evaluate("worker_eval", WORKER_PROGRAM);
-        for flags in [
-            &["--gc=generational", "--gc-log"][..],
-            &["--gc=generational", "--gc-log", "--gc-stress"],
+        // Under stress a fifth of the program collects often enough.
+        let short = WORKER_PROGRAM.replace("i < 1000", "i < 200");
+        for (program, flags) in [
+            (WORKER_PROGRAM, &["--gc=generational", "--gc-log"][..]),
+            (&short, &["--gc=generational", "--gc-log", "--gc-stress"]),
         ] {
-            let source_path = write_source("worker", WORKER_PROGRAM);
+            let expected = evaluate("worker_eval", program);
+            let source_path = write_source("worker", program);
             let output_path = temp_path("worker", "bin");
             let result = build(flags, &source_path, &output_path);
             let _ = fs::remove_file(&source_path);

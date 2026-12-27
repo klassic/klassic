@@ -305,6 +305,8 @@ struct TypeChecker {
     notes: Option<notes::Notes>,
     /// What the numeric lowering needs to know about each expression.
     numeric: numeric::NodeInfo,
+    /// The types that values are made for, by the expressions that make them.
+    wanted: HashMap<usize, Type>,
 }
 
 /// One reference to a function-typed name, at its instantiated type.
@@ -2523,6 +2525,7 @@ impl TypeChecker {
         let mut inside = self.signature_variables.clone();
         inside.extend(named.iter().map(|(name, ty)| (name.clone(), ty.clone())));
         let around = std::mem::replace(&mut self.signature_variables, inside);
+        self.want(body, result);
         let ty = self.infer_function_body(body);
         self.signature_variables = around;
         ty
@@ -2948,10 +2951,15 @@ impl TypeChecker {
                 span,
             } => {
                 let constraints_before = self.inferred_constraints.len();
-                let value_type = self.infer_expr(value)?;
-                let final_type = if let Some(annotation) = annotation {
+                let declared = annotation.as_ref().map(|annotation| {
                     let mut named = self.signature_variables.clone();
-                    let declared = self.parse_annotation_with_named_vars(annotation, &mut named);
+                    self.parse_annotation_with_named_vars(annotation, &mut named)
+                });
+                if let Some(declared) = &declared {
+                    self.want(value, declared);
+                }
+                let value_type = self.infer_expr(value)?;
+                let final_type = if let Some(declared) = declared {
                     let value_type = self.fit(value, value_type, &declared)?;
                     // Point a declared-vs-value mismatch at the value, not at
                     // the start of the `val`/`mutable` keyword.
@@ -3210,6 +3218,7 @@ impl TypeChecker {
                         format!("cannot assign to immutable binding `{name}`"),
                     ));
                 }
+                self.want(value, &binding.ty);
                 let value_type = self.infer_expr(value)?;
                 let value_type = self.fit(value, value_type, &binding.ty)?;
                 self.enforce_assignable(binding.ty, value_type.clone(), *span)?;
@@ -3516,6 +3525,12 @@ impl TypeChecker {
                 {
                     return self.infer_index(callee_type, indexed, at, *span);
                 }
+                if let Some(wanted) = self.wanted_of(expr)
+                    && self.is_constructor(callee, arguments, &wanted)
+                    && let Type::Function(_, made) = self.resolve(&callee_type)
+                {
+                    self.make_as_wanted(&made, Some(wanted));
+                }
                 if let Some(result) =
                     self.infer_arranged_call(expr, callee, &callee_type, arguments)?
                 {
@@ -3621,7 +3636,10 @@ impl TypeChecker {
                 name,
                 arguments,
                 span,
-            } => self.infer_record_constructor(name, arguments, *span),
+            } => {
+                let wanted = self.wanted_of(expr);
+                self.infer_record_constructor(name, arguments, wanted, *span)
+            }
             Expr::ListLiteral { elements, .. } => {
                 let mut element_type = self.fresh_var();
                 for (element, ty) in self.infer_siblings(elements.iter())? {
@@ -4213,6 +4231,7 @@ impl TypeChecker {
             return result;
         }
 
+        self.want(argument, &expected);
         let actual = self.infer_expr(argument)?;
         let actual = self.fit(argument, actual, &expected)?;
         self.match_call_argument_type(expected, actual, argument.span())
@@ -5702,6 +5721,7 @@ impl TypeChecker {
         &mut self,
         name: &str,
         arguments: &[Expr],
+        wanted: Option<Type>,
         span: Span,
     ) -> Result<Type, Diagnostic> {
         if let Some(schema) = self.record_schemas.get(name).cloned() {
@@ -5725,6 +5745,13 @@ impl TypeChecker {
                 .iter()
                 .map(|param| (param.clone(), self.fresh_var()))
                 .collect();
+            let type_args: Vec<Type> = schema
+                .type_params
+                .iter()
+                .map(|param| substitutions.get(param).cloned().unwrap_or(Type::Dynamic))
+                .collect();
+            let made = Type::Record(name.to_string(), type_args);
+            self.make_as_wanted(&made, wanted);
             for (argument, (_, expected)) in arguments.iter().zip(schema.fields.iter()) {
                 let expected = substitute_generics(expected, &substitutions);
                 // The declared field says what the parameters of a function are.
@@ -5732,16 +5759,12 @@ impl TypeChecker {
                     self.check_call_argument(expected, argument)?;
                     continue;
                 }
+                self.want(argument, &expected);
                 let actual = self.infer_expr(argument)?;
                 let actual = self.fit(argument, actual, &expected)?;
                 self.enforce_assignable(expected, actual, argument.span())?;
             }
-            let type_args = schema
-                .type_params
-                .iter()
-                .map(|param| substitutions.get(param).cloned().unwrap_or(Type::Dynamic))
-                .collect();
-            Ok(Type::Record(name.to_string(), type_args))
+            Ok(made)
         } else {
             for argument in arguments {
                 let _ = self.infer_expr(argument)?;

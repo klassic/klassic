@@ -524,6 +524,12 @@ impl TypeChecker {
         }
     }
 
+    /// Whether `callee(arguments)` makes a value of the type `target`.
+    pub(super) fn is_constructor(&self, callee: &Expr, arguments: &[Expr], target: &Type) -> bool {
+        let empty_array = matches!(callee, Expr::Identifier { name, .. } if name == "Array#empty");
+        empty_array || self.constructor_fields(callee, arguments, target).is_some()
+    }
+
     /// The field types of the enum value `callee(arguments)` when `target` is
     /// its enum, so that `val x: Option<Long> = Some(5)` holds a `Long`.
     fn constructor_fields(
@@ -976,10 +982,16 @@ fn type_words(text: &str) -> impl Iterator<Item = &str> {
 /// What the backends' names for numbers in an array begin with.
 pub const PACKED: &str = "__Packed";
 
+/// What stands in place of such a name for elements that may be null.
+pub const MAY_BE_NULL: &str = "__MayBeNull";
+
 /// The backends' name for elements of an array of `ty`, which take as much
 /// memory as the type needs, where `Int` or `Double` does not say how much.
 /// The words of a `UInt64` and an `Int64` are kept alike.
 fn packed_name(ty: &Type) -> Option<String> {
+    if matches!(ty, Type::Nullable(_)) {
+        return Some(MAY_BE_NULL.to_string());
+    }
     is_sized(ty).then(|| match ty {
         Type::UInt64 => format!("{PACKED}Int64"),
         ty => format!("{PACKED}{ty:?}"),

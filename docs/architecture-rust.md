@@ -232,7 +232,8 @@ Details worth knowing:
   `generator_tables.rs` provides; the generator compiles those functions for
   each key type a program uses. The hash of a key depends on random numbers
   chosen at the start of each run, so that nobody can prepare keys that all end
-  up in one place. Whatever needs all of a table (printing,
+  up in one place. A table of up to eight items has no index: its keys are
+  compared one after the other. Whatever needs all of a table (printing,
   iteration, equality) lists its items first.
 - `m = m.put(k, v)` changes nodes in place where only `m` can reach them.
   `owned_tables.rs` puts a variable `m$owner` beside each `m` that is updated like

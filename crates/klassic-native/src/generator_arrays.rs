@@ -43,6 +43,9 @@ fn storage_shape(element: ValueType) -> BuiltinShape {
 /// the numeric types adds an argument that says it where the type does not.
 fn kept_as(ty: ValueType, kept: &[Expr]) -> ValueType {
     match kept {
+        [Expr::String { value, .. }] if value == klassic_types::numeric::MAY_BE_NULL => {
+            super::nullable_elem(ty).map_or(ty, super::nullable)
+        }
         [Expr::String { value, .. }] => Packed::named(value).map_or(ty, ValueType::Packed),
         _ => ty,
     }
@@ -281,7 +284,11 @@ impl<M: Machine> Emitter<M> {
                 self.asm.branch(ok, BranchKind::Conditional(Cond::Ge));
                 self.emit_call_error("got a negative size");
                 self.asm.bind(ok);
-                let element = kept_as(self.expression(value)?, kept);
+                let given = self.expression(value)?;
+                let element = kept_as(given, kept);
+                if element != given && matches!(element, ValueType::Nullable(_)) {
+                    self.emit_box_nullable(given);
+                }
                 self.store_slot(Reg::X0, slots + 8);
                 self.call_table_function(
                     "klassicArrayNew",

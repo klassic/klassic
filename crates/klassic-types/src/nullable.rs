@@ -10,7 +10,10 @@ use klassic_span::collections::HashSet;
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{BinaryOp, Expr, Pattern, UnaryOp};
 
-use super::{ARRAY, Type, TypeChecker, display_type, is_tuple_name, type_error};
+use super::numeric::key;
+use super::{
+    ARRAY, GenericVar, Type, TypeChecker, display_type, is_tuple_name, occurs_in, type_error,
+};
 
 /// A name, or a field read from one: `p.address.street`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -284,6 +287,83 @@ impl TypeChecker {
             self.numeric.mark_present(expr);
         }
         present
+    }
+
+    /// `expr` is about to be checked and has to be of type `expected`. For a
+    /// constructor in it that says which of its parameters may be null, even
+    /// where the first argument alone would say otherwise: `#Pair(1, null)`.
+    pub(super) fn want(&mut self, expr: &Expr, expected: &Type) {
+        if !self.mentions(expected, |ty| matches!(ty, Type::Nullable(_))) {
+            return;
+        }
+        let expected = self.resolve(expected);
+        match (expr, without_null(&expected)) {
+            (Expr::Block { expressions, .. }, _) => {
+                if let Some(last) = expressions.last() {
+                    self.want(last, &expected);
+                }
+            }
+            (
+                Expr::If {
+                    then_branch,
+                    else_branch: Some(else_branch),
+                    ..
+                },
+                _,
+            ) => {
+                self.want(then_branch, &expected);
+                self.want(else_branch, &expected);
+            }
+            (Expr::Match { arms, .. }, _) => {
+                for arm in arms {
+                    self.want(&arm.body, &expected);
+                }
+            }
+            (Expr::ListLiteral { elements, .. }, Type::List(element))
+            | (Expr::SetLiteral { elements, .. }, Type::Set(element)) => {
+                for held in elements {
+                    self.want(held, element);
+                }
+            }
+            (Expr::MapLiteral { entries, .. }, Type::Map(key, value)) => {
+                for (held_key, held) in entries {
+                    self.want(held_key, key);
+                    self.want(held, value);
+                }
+            }
+            (Expr::Call { .. } | Expr::RecordConstructor { .. }, target) => {
+                self.wanted.insert(key(expr), target.clone());
+            }
+            _ => {}
+        }
+    }
+
+    /// The type that `want` noted for `expr`.
+    pub(super) fn wanted_of(&mut self, expr: &Expr) -> Option<Type> {
+        self.wanted.remove(&key(expr))
+    }
+
+    /// Let the open arguments of `made`, the type a constructor makes, be those
+    /// of `wanted` that may be null.
+    pub(super) fn make_as_wanted(&mut self, made: &Type, wanted: Option<Type>) {
+        let (name, made, wanted_name, wanted) = match (self.resolve(made), wanted) {
+            (Type::Record(name, made), Some(Type::Record(wanted_name, wanted)))
+            | (Type::Enum(name, made), Some(Type::Enum(wanted_name, wanted))) => {
+                (name, made, wanted_name, wanted)
+            }
+            _ => return,
+        };
+        if name != wanted_name {
+            return;
+        }
+        for (made, wanted) in made.into_iter().zip(wanted) {
+            if let Type::Var(id) = made
+                && self.mentions(&wanted, |ty| matches!(ty, Type::Nullable(_)))
+                && !occurs_in(GenericVar::Type(id), &wanted)
+            {
+                self.bind_var(GenericVar::Type(id), wanted);
+            }
+        }
     }
 
     /// The type of what is one of two values, like the branches of an `if`.

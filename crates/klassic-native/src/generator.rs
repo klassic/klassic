@@ -607,6 +607,9 @@ const INSTANCE_METHOD_SUFFIX: &str = "$own";
 /// What `m[key]` reports.
 const NO_SUCH_KEY: &str = "the map does not have this key";
 
+/// What putting null into a set or in front of a value reports.
+const NULL_AS_KEY: &str = "null cannot be an element of a set or a key of a map";
+
 /// Names a record by its place in the table, where its declaration does not.
 const RECORD_REFERENCE: &str = "__Record";
 
@@ -2411,8 +2414,58 @@ impl<M: Machine> Emitter<M> {
                 }
             }
         }
-        let arguments: Vec<String> = arguments.into_iter().collect::<Option<Vec<_>>>()?;
-        self.instantiate_generic_enum(&self.generic_enums[enum_index].0.clone(), &arguments, span)
+        let mut arguments: Vec<String> = arguments.into_iter().collect::<Option<Vec<_>>>()?;
+        let name = self.generic_enums[enum_index].0.clone();
+        let takes_payload = |emitter: &mut Self, arguments: &[String]| {
+            let shape = emitter.instantiate_generic_enum(&name, arguments, span)?;
+            let kept = emitter.enum_shapes[shape as usize].1[tag].clone();
+            let hides = kept
+                .iter()
+                .zip(payload)
+                .any(|(kept, given)| emitter.hides_null(*kept, *given, 0));
+            (!hides).then_some(shape)
+        };
+        // `Several([1, null], 3)`: the 3 alone would make the null a number.
+        takes_payload(self, &arguments).or_else(|| {
+            for argument in &mut arguments {
+                if klassic_types::nullable_annotation(argument).is_none() {
+                    argument.push('?');
+                }
+            }
+            takes_payload(self, &arguments)
+        })
+    }
+
+    /// Whether a value of type `given` can have a null where one of type `kept`
+    /// has none, or keeps something in another way.
+    fn hides_null(&self, kept: ValueType, given: ValueType, depth: u32) -> bool {
+        if !is_kept_alike(kept, given) || may_be_null(given) && !may_be_null(kept) {
+            return true;
+        }
+        let elements =
+            |kept, given| self.hides_null(elem_value_type(kept), elem_value_type(given), depth + 1);
+        match (without_null(kept), without_null(given)) {
+            _ if depth > 8 => false,
+            (ValueType::List(kept), ValueType::List(given))
+            | (ValueType::Set(kept), ValueType::Set(given)) => elements(kept, given),
+            (ValueType::Map(key, kept), ValueType::Map(given_key, given)) => {
+                elements(key, given_key) || elements(kept, given)
+            }
+            (ValueType::Record(kept), ValueType::Record(given)) if kept != given => {
+                let kept = &self.records[kept as usize].fields;
+                let given = &self.records[given as usize].fields;
+                kept.iter()
+                    .zip(given)
+                    .any(|((_, kept), (_, given))| self.hides_null(*kept, *given, depth + 1))
+            }
+            (ValueType::Enum(kept), ValueType::Enum(given)) if kept != given => {
+                let kept = self.enum_shapes[kept as usize].1.iter().flatten();
+                let given = self.enum_shapes[given as usize].1.iter().flatten();
+                kept.zip(given)
+                    .any(|(kept, given)| self.hides_null(*kept, *given, depth + 1))
+            }
+            _ => false,
+        }
     }
 
     /// Intern the shape of an enum whose `tag` variant carries `payload` and
@@ -2455,8 +2508,13 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<ValueType, Diagnostic> {
         let mut payload = Vec::with_capacity(arguments.len());
         let mut parts = Vec::with_capacity(arguments.len());
-        for argument in arguments {
-            let ty = self.expression(argument)?;
+        let annotations = self.enum_annotations[enum_index][tag].clone();
+        for (argument, annotation) in arguments.iter().zip(&annotations) {
+            let given = self.expression(argument)?;
+            let ty = kept_in_field(given, annotation);
+            if ty != given {
+                self.emit_box_nullable(given);
+            }
             parts.push(self.push_part(ty));
             payload.push(ty);
         }
@@ -2715,6 +2773,10 @@ impl<M: Machine> Emitter<M> {
     /// Whether a value of type `actual` can go where `expected` is: the same
     /// representation, and nothing the wider type does not describe.
     fn fits(&mut self, actual: ValueType, expected: ValueType) -> bool {
+        if let (ValueType::Nullable(actual), ValueType::Nullable(expected)) = (actual, expected) {
+            return actual == expected
+                || self.fits(elem_value_type(actual), elem_value_type(expected));
+        }
         assignable(actual, expected)
             || (!matches!(expected, ValueType::Nullable(_))
                 && is_kept_alike(actual, expected)
@@ -3002,11 +3064,7 @@ impl<M: Machine> Emitter<M> {
         let mut fields = Vec::with_capacity(left.fields.len());
         for ((name, left), (other, right)) in left.fields.iter().zip(&right.fields) {
             let merged = self.merge_types(*left, *right)?;
-            if name != other
-                || is_boxed_scalar(*left) != is_boxed_scalar(merged)
-                || !is_kept_alike(*left, merged)
-                || !is_kept_alike(*right, merged)
-            {
+            if name != other || !is_kept_alike(*left, merged) || !is_kept_alike(*right, merged) {
                 return None;
             }
             fields.push((name.clone(), merged));
@@ -8886,7 +8944,10 @@ impl<M: Machine> Emitter<M> {
         let set = self.open_table();
         let mut elem_ty = None;
         for element in elements {
-            let ty = self.present_expression(element)?;
+            let ty = self.key_expression(element)?;
+            if ty == ValueType::Null {
+                continue;
+            }
             if list_elem_of(ty).is_none() {
                 return Err(unsupported(element.span(), "a set element of this type"));
             }
@@ -8945,7 +9006,10 @@ impl<M: Machine> Emitter<M> {
         value: &Expr,
         nullable: bool,
     ) -> Result<ValueType, Diagnostic> {
-        let key_ty = self.present_expression(key)?;
+        let key_ty = self.key_expression(key)?;
+        if key_ty == ValueType::Null {
+            return Ok(map_ty);
+        }
         if list_elem_of(key_ty).is_none() {
             return Err(unsupported(key.span(), "a map key of this type"));
         }
@@ -10866,7 +10930,11 @@ impl<M: Machine> Emitter<M> {
                 let set = self.reserve_locals(8);
                 self.store_slot(Reg::X0, set);
                 self.emit_root_frame_slot(set);
-                let value_ty = self.present_expression(&arguments[1])?;
+                let value_ty = self.key_expression(&arguments[1])?;
+                if value_ty == ValueType::Null {
+                    self.close_temp_roots(mark);
+                    return Ok(Some(declared.map_or(ValueType::EmptySet, ValueType::Set)));
+                }
                 if list_elem_of(value_ty).is_none() {
                     return Err(unsupported(
                         arguments[1].span(),
@@ -12001,6 +12069,9 @@ impl<M: Machine> Emitter<M> {
                 let mut set = None;
                 for element in elements {
                     let ty = self.static_type_under(element, locals, depth + 1)?;
+                    if ty == ValueType::Null {
+                        continue;
+                    }
                     set = Some(self.merge_key(set, without_null(ty))?);
                 }
                 Some(set.map_or(ValueType::EmptySet, ValueType::Set))
@@ -12008,7 +12079,11 @@ impl<M: Machine> Emitter<M> {
             Expr::MapLiteral { entries, .. } => {
                 let mut map = ValueType::EmptyMap;
                 for (key, value) in entries {
-                    let key = key_elem_of(self.static_type_under(key, locals, depth + 1)?)?;
+                    let key = self.static_type_under(key, locals, depth + 1)?;
+                    if key == ValueType::Null {
+                        continue;
+                    }
+                    let key = key_elem_of(key)?;
                     let value = list_elem_of(self.static_type_under(value, locals, depth + 1)?)?;
                     map = self.merge_types(map, ValueType::Map(key, value))?;
                 }
@@ -12789,8 +12864,10 @@ impl<M: Machine> Emitter<M> {
                     && arity == arguments.len()
                 {
                     let mut payload = Vec::with_capacity(arity);
-                    for argument in arguments {
-                        payload.push(self.static_type_under(argument, locals, depth + 1)?);
+                    let annotations = self.enum_annotations[enum_index][tag].clone();
+                    for (argument, annotation) in arguments.iter().zip(&annotations) {
+                        let ty = self.static_type_under(argument, locals, depth + 1)?;
+                        payload.push(kept_in_field(ty, annotation));
                     }
                     if !self.enum_is_generic[enum_index]
                         && let Some(shape) = self.canonical_enum_shape(enum_index, expr.span())
@@ -14289,6 +14366,22 @@ impl<M: Machine> Emitter<M> {
         Ok(ty)
     }
 
+    /// The value of a key of a map or an element of a set, which null cannot
+    /// be: it stops the program. The type is `Null` if it always is.
+    pub(super) fn key_expression(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
+        let ty = self.expression(expr)?;
+        let present = without_null(ty);
+        // The type of a reference does not say that it is there.
+        let unknown = matches!(ty, ValueType::Str | ValueType::Record(_)) && may_answer_null(expr);
+        if ty != present || ty == ValueType::Null || unknown {
+            self.emit_require_present(Reg::X0, NULL_AS_KEY);
+        }
+        if ty != present {
+            self.emit_unbox_nullable(present);
+        }
+        Ok(present)
+    }
+
     /// `lambda_argument` for an inference in progress, which can also have the
     /// function in one of its own bindings.
     fn function_argument(
@@ -14803,9 +14896,11 @@ impl<M: Machine> Emitter<M> {
     fn is_soon_done(&self, name: &str, body: &Expr) -> bool {
         // They follow the levels of a tree, or a chain that is short unless
         // someone can foresee how keys are hashed.
-        const SHORT: [&str; 5] = [
+        const SHORT: [&str; 7] = [
+            "klassicSmallFind",
             "klassicChainFind",
             "klassicTableNumber",
+            "klassicTableNumberOf",
             "klassicTableFind",
             "klassicTreeChange",
             "klassicTreeFill",
