@@ -86,6 +86,9 @@ pub(super) fn member(target: &Type, field: &str) -> Option<&'static str> {
         }
         "append" | "add" | "push_back" if is_array => "it is `push(x)`",
         "forEach" | "each" if is_collection => "write `foreach(x in xs) { ... }`",
+        _ if matches!(target, Type::Enum(name, _) if name.starts_with("__Tuple")) => {
+            "a tuple has `t._1`, `t._2` and so on, and is taken apart by `val (a, b) = t`"
+        }
         _ => return None,
     })
 }

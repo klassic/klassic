@@ -442,6 +442,9 @@ const FOREACH: &str = "foreach(";
 /// annotation it was declared for, in declaration order.
 type ExtensionMethods = HashMap<(String, String), Vec<(String, StoredType)>>;
 
+/// A message that a type has no such member lists those it has, up to so many.
+const MAX_LISTED_MEMBERS: usize = 16;
+
 /// `ty` is what was called with `given` arguments.
 fn wrong_arity(span: Span, noun: &str, ty: &Type, given: usize) -> Diagnostic {
     let arity = match ty {
@@ -3505,6 +3508,7 @@ impl TypeChecker {
                             local,
                         });
                     }
+                    self.answer_as_wanted(expr, &callee_type, *span)?;
                     let result = self.infer_call(callee_type, arguments, *span, &noun)?;
                     self.require_methods(&constraints, *span);
                     self.solve_open_methods()?;
@@ -3580,6 +3584,7 @@ impl TypeChecker {
                 {
                     return self.infer_index(callee_type, indexed, at, *span);
                 }
+                self.answer_as_wanted(expr, &callee_type, *span)?;
                 if let Some(wanted) = self.wanted_of(expr)
                     && self.is_constructor(callee, arguments, &wanted)
                     && let Type::Function(_, made) = self.resolve(&callee_type)
@@ -6431,7 +6436,19 @@ impl TypeChecker {
         {
             known.extend(schema.fields.iter().map(|(name, _)| name.clone()));
         }
-        similar::hint(field, known.iter().map(String::as_str))
+        let similar = similar::hint(field, known.iter().map(String::as_str));
+        let is_small = matches!(resolved, Type::Record(..) | Type::Enum(..));
+        if !similar.is_empty() || !is_small || !is_missing {
+            return similar;
+        }
+        // Say everything a small type has.
+        known.retain(|name| !name.contains("__") && !name.contains('$') && name != "toString");
+        known.sort_unstable();
+        known.dedup();
+        if known.is_empty() || known.len() > MAX_LISTED_MEMBERS {
+            return String::new();
+        }
+        format!("; it has `{}`", known.join("`, `"))
     }
 
     /// The type of `target.field`, a method or a field. `written_here` says

@@ -2550,7 +2550,9 @@ fn what_foreach_and_indexes_take() {
         },
         Case {
             source: "(1, 2)._3",
-            expect: Expect::Error(":1:1: no method or field `_3` on (Int, Int)"),
+            expect: Expect::Error(
+                ":1:1: no method or field `_3` on (Int, Int); a tuple has `t._1`, `t._2` and so on, and is taken apart by `val (a, b) = t`",
+            ),
             ..Case::DEFAULT
         },
         Case {
@@ -2698,6 +2700,14 @@ fn mistakes_are_found_wherever_they_are() {
         (
             "def f(xs) = { foreach(x in xs) { val y: Int = x } }\nf([\"a\"])".to_string(),
             ":2:1: type mismatch: expected String, found Int",
+        ),
+        (
+            "record A { x: Int = 1; y: Int }".to_string(),
+            ":1:31: a field after one with a default value needs one too",
+        ),
+        (
+            "record A { x: Int; y: Int = \"s\" }\n#A(1)".to_string(),
+            ":1:29: type mismatch: expected Int, found String",
         ),
         (
             "def f(xs) = { foreach(x in xs) { println(x) } }\nf(3)".to_string(),

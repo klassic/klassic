@@ -40,11 +40,11 @@ println((%["a": %["k": 1]])["a"].put("q", 3))
 
 // A function passed on, that reads a variable of the function that passes it.
 def grouped(xs, key) = {
-  val groups = groupToMap(xs, key)
+  val groups = groupBy(xs, key)
   map(xs, (x) => record { it: x; group: groups.get(key(x)) })
 }
 println(grouped([1 2 3], (x) => x % 2))
-foreach(g in ["a" "bb" "c"].groupBy((x) => x.length())) { println("#{g.key}: #{g.items.mkString("+")}") }
+foreach((key, items) in ["a" "bb" "c"].groupBy((x) => x.length())) { println("#{key}: #{items.mkString("+")}") }
 val none: List<Int> = []
 println(none.groupBy((x) => x))
 println(range(0, 500).groupBy((x) => x).size())

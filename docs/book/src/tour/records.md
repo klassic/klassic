@@ -28,6 +28,18 @@ val small = #Size(320, 200, "px")
 println(small.copy(width = 640))   // #Size(640, 200, px)
 ```
 
+A field can have a default value, for when it is left out. Those after it need
+one too. Arguments can have the names of the fields, as in other calls:
+
+```klassic
+record Window { title: String; width: Int = 640; tags: List<String> = [] }
+
+println(#Window("a"))                 // #Window(a, 640, [])
+println(#Window("b", tags = ["x"]))   // #Window(b, 640, [x])
+```
+
+A default value is computed each time it is needed.
+
 A function parameter that is copied this way needs its type written when
 several records have the field.
 

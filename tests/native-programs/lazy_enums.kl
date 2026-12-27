@@ -1,0 +1,76 @@
+// Functions in the cases of generic enums that lead back to the enum: lazy
+// lists, trampolines, effects, parsers.
+import std.list
+import std.map
+import std.option
+import std.string
+enum Stream<a> { case Nil; case Cons(head: a, tail: () => Stream<a>) }
+def from(n: Int): Stream<Int> = Cons(n, () => from(n + 1))
+extension <a>(this: Stream<a>) {
+  def take(n: Int): List<a> = if(n == 0) [] else this match { case Nil => []; case Cons(h, t) => [h] + t().take(n - 1) }
+  def filter(p: (a) => Boolean): Stream<a> = this match {
+    case Nil => Nil
+    case Cons(h, t) if p(h) => Cons(h, () => t().filter(p))
+    case Cons(_, t) => t().filter(p)
+  }
+  def map<b>(f: (a) => b): Stream<b> = this match { case Nil => Nil; case Cons(h, t) => Cons(f(h), () => t().map(f)) }
+}
+def sieve(s: Stream<Int>): Stream<Int> = s match { case Nil => Nil; case Cons(p, t) => Cons(p, () => sieve(t().filter(_ % p != 0))) }
+println(sieve(from(2)).take(12))
+println(from(1).map(_ * 2).filter(_ % 3 == 0).take(4))
+def memo(f: ((Int) => Long, Int) => Long): (Int) => Long = {
+  mutable known: Map<Int, Long> = %[]
+  def go(n: Int): Long = {
+    val k = known.get(n)
+    if(k != null) return k
+    val r = f(go, n)
+    known = known.put(n, r)
+    r
+  }
+  go
+}
+val fib = memo((self, n) => if(n < 2) long(n) else self(n - 1) + self(n - 2))
+println(fib(80))
+enum Lazy<a> { case Done(value: a); case Later(run: () => Lazy<a>) }
+def force<a>(l: Lazy<a>): a = l match { case Done(v) => v; case Later(r) => force(r()) }
+def sumTo(n: Int, acc: Long): Lazy<Long> = if(n == 0) Done(acc) else Later(() => sumTo(n - 1, acc + long(n)))
+println(force(sumTo(100000, 0L)))
+enum Io<a> { case Pure(value: a); case Read(next: (String) => Io<a>); case Write(text: String, next: () => Io<a>) }
+extension <a>(this: Io<a>) {
+  def then<b>(f: (a) => Io<b>): Io<b> = this match {
+    case Pure(v) => f(v)
+    case Read(k) => Read((s) => k(s).then(f))
+    case Write(t, k) => Write(t, () => k().then(f))
+  }
+}
+def ask(q: String): Io<String> = Write(q, () => Read((s) => Pure(s)))
+def run<a>(io: Io<a>, input: List<String>): a = io match {
+  case Pure(v) => v
+  case Read(k) => run(k(input.head()), input.tail())
+  case Write(t, k) => { println("> " + t); run(k(), input) }
+}
+val talk = ask("name").then((n) => ask("age").then((a) => Pure((n, a.toInt()))))
+println(run(talk, ["Ann", "42"]))
+enum Parser<a> { case P(run: (String) => Option<(a, String)>) }
+extension <a>(this: Parser<a>) {
+  def parse(s: String): Option<(a, String)> = this match { case P(f) => f(s) }
+  def map<b>(g: (a) => b): Parser<b> = P((s) => this.parse(s).map((r) => (g(r._1), r._2)))
+  def and<b>(o: Parser<b>): Parser<(a, b)> = P((s) => this.parse(s) match {
+    case Some((x, rest)) => o.parse(rest).map((r) => ((x, r._1), r._2))
+    case None => None
+  })
+  def many(): Parser<List<a>> = P((s) => this.parse(s) match {
+    case Some((x, rest)) => this.many().parse(rest).map((r) => ([x] + r._1, r._2))
+    case None => Some(([], s))
+  })
+}
+def char(test: (String) => Boolean): Parser<String> = P((s) => if(s != "" && test(s.substring(0, 1))) Some((s.substring(0, 1), s.substring(1))) else None)
+val number = char((c) => "0" <= c && c <= "9").many().map((cs) => cs.join("").toInt())
+println(number.and(char(_ == "+")).and(number).map((t) => t._1._1 + t._2).parse("12+30!"))
+enum Event<a> { case On(name: String, handler: (a) => Unit); case Off }
+val handlers: List<Event<Int>> = [On("x", (n) => println("x #{n}")), Off, On("y", (n) => println("y #{n * 2}"))]
+handlers.foreach((h) => h match { case On(_, f) => f(21); case Off => println("off") })
+enum Tree<a> { case Leaf; case Node(value: a, kids: () => List<Tree<a>>) }
+def build(n: Int): Tree<Int> = Node(n, () => range(0, n).map((i) => build(i)))
+def total(t: Tree<Int>): Int = t match { case Leaf => 0; case Node(v, k) => v + k().map((x) => total(x)).foldLeft(0, (a, b) => a + b) }
+println(total(build(6)))

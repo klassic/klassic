@@ -50,6 +50,10 @@ pub struct RecordField {
     /// The type as written. Later passes make the widths of numbers in
     /// `annotation` equal; C structures need them.
     pub declared: String,
+    /// Where the default value is written. The function that answers with it
+    /// (`default_name`) has this span, and can have another name by the time
+    /// it is looked for.
+    pub default: Option<Span>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1917,6 +1921,28 @@ pub fn default_name(name: &str, position: usize) -> String {
 
 const DEFAULT_MARK: &str = "__default_";
 
+/// The function that answers with the default value of a parameter of `function`.
+fn default_value(
+    function: &str,
+    position: usize,
+    type_params: &[String],
+    annotation: Option<TypeAnnotation>,
+    value: Expr,
+) -> Expr {
+    Expr::DefDecl {
+        name: default_name(function, position),
+        type_params: type_params.to_vec(),
+        constraints: Vec::new(),
+        params: Vec::new(),
+        param_annotations: Vec::new(),
+        return_annotation: annotation,
+        span: value.span(),
+        body: Box::new(value),
+        deprecated: None,
+        test: false,
+    }
+}
+
 /// The parameter of `function` whose default value the function `name`
 /// answers with, if it is one of those.
 pub fn default_position(name: &str, function: &str) -> Option<usize> {
@@ -2290,7 +2316,8 @@ impl Parser {
             _ => return Err(Diagnostic::parse(self.peek().span, "expected `{`")),
         }
 
-        let mut fields = Vec::new();
+        let mut fields: Vec<RecordField> = Vec::new();
+        let mut defaults = Vec::new();
         self.consume_separators();
         while !matches!(self.peek().kind, TokenKind::RBrace) {
             let (field, _) = self.expect_identifier()?;
@@ -2298,6 +2325,7 @@ impl Parser {
                 TokenMarker::Newline,
                 TokenMarker::Semicolon,
                 TokenMarker::RBrace,
+                TokenMarker::Assign,
             ])?;
             if annotation.is_none() {
                 return Err(Diagnostic::parse(
@@ -2305,14 +2333,37 @@ impl Parser {
                     "expected `:` in record",
                 ));
             }
+            let value = if matches!(self.peek().kind, TokenKind::Assign) {
+                self.bump();
+                Some(self.parse_default_value()?)
+            } else if fields.iter().any(|field| field.default.is_some()) {
+                return Err(Diagnostic::parse(
+                    self.peek().span,
+                    "a field after one with a default value needs one too",
+                ));
+            } else {
+                None
+            };
             fields.push(RecordField {
+                default: value.as_ref().map(Expr::span),
                 name: field,
                 declared: annotation
                     .as_ref()
                     .map(|annotation| annotation.text.clone())
                     .unwrap_or_default(),
-                annotation,
+                annotation: annotation.clone(),
             });
+            if let Some(value) = value {
+                let function = format!("__record_{name}");
+                let position = fields.len() - 1;
+                defaults.push(default_value(
+                    &function,
+                    position,
+                    &type_params,
+                    annotation,
+                    value,
+                ));
+            }
             self.consume_separators();
         }
 
@@ -2326,6 +2377,7 @@ impl Parser {
             _ => return Err(Diagnostic::parse(self.peek().span, "expected `}`")),
         };
 
+        self.default_values = defaults;
         Ok(Expr::RecordDeclaration {
             name,
             type_params,
@@ -3550,17 +3602,9 @@ impl Parser {
         let body = with_parts(parts, exit_target(ExitKind::Return, &used, body));
         self.default_values = defaults
             .into_iter()
-            .map(|(position, value)| Expr::DefDecl {
-                name: default_name(&name, position),
-                type_params: type_params.clone(),
-                constraints: Vec::new(),
-                params: Vec::new(),
-                param_annotations: Vec::new(),
-                return_annotation: param_annotations[position].clone(),
-                span: value.span(),
-                body: Box::new(value),
-                deprecated: None,
-                test: false,
+            .map(|(position, value)| {
+                let annotation = param_annotations[position].clone();
+                default_value(&name, position, &type_params, annotation, value)
             })
             .collect();
         Ok(Expr::DefDecl {
@@ -4988,6 +5032,15 @@ impl Parser {
         Ok((parameters.names, parameters.annotations))
     }
 
+    /// The default value of a parameter or a field. It is evaluated outside of
+    /// the function and what is around it, so nothing there can be left from it.
+    fn parse_default_value(&mut self) -> Result<Expr, Diagnostic> {
+        let exits = std::mem::take(&mut self.exits);
+        let value = self.parse_expression();
+        self.exits = exits;
+        value
+    }
+
     /// The parameters after the `(`, with the `)`.
     fn parse_parameters(&mut self) -> Result<Parameters, Diagnostic> {
         let mut parameters = Parameters::default();
@@ -5006,12 +5059,9 @@ impl Parser {
                 parameters.annotations.push(annotation);
                 if matches!(self.peek().kind, TokenKind::Assign) {
                     self.bump();
-                    // It is evaluated outside of the function and what is
-                    // around it, so nothing there can be left from it.
-                    let exits = std::mem::take(&mut self.exits);
-                    let value = self.parse_expression();
-                    self.exits = exits;
-                    parameters.defaults.push((position, value?));
+                    parameters
+                        .defaults
+                        .push((position, self.parse_default_value()?));
                 } else if !parameters.defaults.is_empty() {
                     return Err(Diagnostic::parse(
                         self.peek().span,

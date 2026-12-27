@@ -1,0 +1,42 @@
+// Default values of the fields of records, also where JSON leaves a member out.
+import std.json
+record Point { x: Int = 0; y: Int = 0 }
+record Box<a> { name: String; items: List<a> = []; f: (a) => a = (x) => x }
+println(#Point())
+println(#Point(y = 3))
+println(#Point(1))
+val b: #Box<Int> = #Box("b")
+println(b.items + [1])
+println(b.f(4))
+println(#Box("c", ["x"]).f("s"))
+def counter(): Int = { println("made"); 7 }
+record Made { a: Int; b: Int = counter() }
+println(#Made(1))
+println(#Made(1, 2))
+println(#Point(y = 5).copy(x = 2))
+val p: List<#Point> = decode("""[{}, {"y": 2}, {"x": 1}]""")
+println(p)
+println(encode(#Point(y = 1)))
+record Server { name: String; at: #Point = #Point(1, 1); more: List<#Point> = [#Point(y = 2)]; note: String? = "n" }
+val s: #Server = decode("""{"name": "s"}""")
+println(s)
+val t: #Server = decode("""{"name": "s", "note": null, "at": {}}""")
+println(t)
+def port(): Int = 8080
+val names = ["a", "b"]
+record Options {
+  host: String
+  port: Int = port()
+  tags: List<String> = names
+  limit: Int? = null
+}
+println(#Options("h"))
+println(#Options(port = 1, host = "z"))
+val o: #Options = decode("""{"host": "h", "limit": 4}""")
+println(o)
+def choose(b: Boolean): String? = if(b) decode("null") else "other"
+println(choose(true))
+println(choose(false))
+def noneSuch(what: String): 'a = __fail("no #{what}")
+def pick(b: Boolean): Int? = if(b) 5 else noneSuch("number")
+println(pick(true))
