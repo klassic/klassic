@@ -2882,3 +2882,34 @@ fn a_program_with_threads_notices_a_full_disk() {
         "{message}"
     );
 }
+
+/// An empty list is 0 where null cannot be, and so is null.
+#[test]
+fn null_in_an_array_is_not_an_empty_list() {
+    check(&[
+        Case {
+            source: "val none: List<Int>? = null\n\
+                     val a: Array<List<Int>?> = Array#new(2, none)\n\
+                     a[1] = []\n\
+                     println((a[0] == null, a[1] == null))",
+            expect: Expect::Value("(true, false)\n()"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val a: Array<List<Int>?> = Array#empty()\n\
+                     a.push([])\n\
+                     a.push(null)\n\
+                     println((a[0] == null, a[1] == null))",
+            expect: Expect::Value("(false, true)\n()"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val a: Array<List<Int>?> = Array#new(2, [1])\n\
+                     a[1] = null",
+            expect: Expect::Error(
+                ":2:8: an array element of another type is not supported by the native compiler yet",
+            ),
+            ..Case::DEFAULT
+        },
+    ]);
+}

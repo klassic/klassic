@@ -163,7 +163,11 @@ impl<M: Machine> Emitter<M> {
         let ty = self.expression(value)?;
         let ty = self.unbox_nullable_for(ty, element);
         let ty = self.narrow_record(ty, element);
-        if ty == ValueType::Never || self.fits(ty, element) && Self::same_storage(ty, element) {
+        // Among collections that are kept as they are, null is an empty one.
+        let lost = ty == ValueType::Null && super::is_collection(element);
+        if ty == ValueType::Never
+            || !lost && self.fits(ty, element) && Self::same_storage(ty, element)
+        {
             return Ok(());
         }
         Err(unsupported(
