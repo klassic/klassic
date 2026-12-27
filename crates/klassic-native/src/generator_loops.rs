@@ -32,7 +32,9 @@ use super::generator_parts::RecordInParts;
 use super::{
     Emitter, ErrorSite, ValueType, elem_value_type, is_boxed_scalar, unpacked, unsupported,
 };
+use crate::expr_walk::children;
 use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
+use crate::owned_tables::{assigns, is_unclear};
 
 /// What a loop may keep its variables in.
 const REGISTERS: [Reg; 7] = [
@@ -71,6 +73,9 @@ pub(super) struct ComputingLoop {
     changed: Vec<u32>,
     /// Arrays by the slot of their variable.
     arrays: HashMap<u32, LoopArray>,
+    /// Slots of integers in registers that are below another integer until
+    /// they are counted up.
+    below: Vec<u32>,
     /// Registers for operands that wait for others.
     free: Vec<Reg>,
     /// The first of the registers in `COMPUTING` that is free.
@@ -263,6 +268,72 @@ pub(super) fn foreach_by_index(
     })
 }
 
+/// `name += 1`.
+pub(super) fn is_step(expr: &Expr, name: &str) -> bool {
+    let Expr::Assign {
+        name: assigned,
+        value,
+        ..
+    } = expr
+    else {
+        return false;
+    };
+    let Expr::Binary { lhs, op, rhs, .. } = value.as_ref() else {
+        return false;
+    };
+    assigned == name
+        && matches!(op, BinaryOp::Add | BinaryOp::Long(ArithOp::Add))
+        && matches!(lhs.as_ref(), Expr::Identifier { name: read, .. } if read == name)
+        && matches!(rhs.as_ref(), Expr::Int { value: 1, .. })
+}
+
+/// The variables that `condition` says are below something, and that change in
+/// a turn of `body` by one `name += 1` at most.
+fn counted_up<'e>(condition: &'e Expr, body: &Expr) -> Vec<&'e str> {
+    let mut names = Vec::new();
+    let mut parts = vec![condition];
+    while let Some(part) = parts.pop() {
+        match part {
+            Expr::Binary {
+                lhs,
+                op: BinaryOp::LogicalAnd,
+                rhs,
+                ..
+            } => parts.extend([lhs.as_ref(), rhs.as_ref()]),
+            Expr::Binary {
+                lhs,
+                op: BinaryOp::Less,
+                ..
+            } => {
+                if let Expr::Identifier { name, .. } = lhs.as_ref() {
+                    names.push(name.as_str());
+                }
+            }
+            _ => {}
+        }
+    }
+    names.retain(|name| {
+        !assigns(condition, name)
+            && !is_unclear(condition, name)
+            && !is_unclear(body, name)
+            && steps(body, name).is_some_and(|steps| steps <= 1)
+    });
+    names
+}
+
+/// How many `name += 1` are in `expr`. None if `name` is assigned in another
+/// way, or in a loop inside.
+fn steps(expr: &Expr, name: &str) -> Option<usize> {
+    match expr {
+        Expr::While { .. } | Expr::Foreach { .. } => (!assigns(expr, name)).then_some(0),
+        Expr::Assign { name: assigned, .. } if assigned == name => is_step(expr, name).then_some(1),
+        _ => children(expr)
+            .into_iter()
+            .map(|child| steps(child, name))
+            .sum(),
+    }
+}
+
 impl<M: Machine> Emitter<M> {
     /// Compile `expr` with its variables in registers, if it is a loop that
     /// only computes. Answers None, having done nothing, otherwise.
@@ -408,6 +479,7 @@ impl<M: Machine> Emitter<M> {
             inner,
             changed,
             arrays,
+            below: Vec::new(),
             free,
             next_double: COMPUTING.start,
             out_of_range: Vec::new(),
@@ -449,6 +521,42 @@ impl<M: Machine> Emitter<M> {
         Ok(Some(()))
     }
 
+    /// Whether the integer in `slot` is below another one here, so that one
+    /// more is still in the range of its type.
+    pub(super) fn is_below_bound(&self, slot: u32) -> bool {
+        let computing = self.computing.as_ref();
+        computing.is_some_and(|computing| computing.below.contains(&slot))
+    }
+
+    /// `while(condition) body` in a loop that only computes. The condition
+    /// stands behind the body, so that a turn has one jump.
+    pub(super) fn computing_while(
+        &mut self,
+        condition: &Expr,
+        body: &Expr,
+    ) -> Result<(), Diagnostic> {
+        let turn = self.asm.new_label();
+        let test = self.asm.new_label();
+        self.asm.branch(test, BranchKind::Unconditional);
+        self.asm.bind(turn);
+        let below: Vec<u32> = counted_up(condition, body)
+            .into_iter()
+            .filter_map(|name| self.lookup(name))
+            .map(|(slot, _)| slot)
+            .filter(|slot| matches!(self.homes.get(slot), Some(Home::Word(_))))
+            .collect();
+        let computing = self.computing.as_mut().expect("in a loop");
+        let known = computing.below.len();
+        computing.below.extend(below);
+        let result = self.loop_body(body);
+        let computing = self.computing.as_mut().expect("in a loop");
+        computing.below.truncate(known);
+        result?;
+        self.asm.bind(test);
+        self.emit_gen_mutator_poll();
+        self.emit_branch_on(condition, true, turn)
+    }
+
     /// Put what the loop changed back where the code around it looks. Clobbers
     /// x1.
     pub(super) fn emit_leave_homes(&mut self) {
@@ -487,7 +595,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// The register that holds a slot: its home, or `otherwise` after a load.
-    fn slot_register(&mut self, slot: u32, otherwise: Reg) -> Reg {
+    pub(super) fn slot_register(&mut self, slot: u32, otherwise: Reg) -> Reg {
         if let Some(Home::Word(home)) = self.homes.get(&slot) {
             return *home;
         }

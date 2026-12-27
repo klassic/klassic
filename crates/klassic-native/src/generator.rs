@@ -94,7 +94,7 @@ use generator_exits::{ExitFrame, RETURNED};
 use generator_fusion::Fold;
 use generator_gc::GenRuntime;
 use generator_inline::inlined_call;
-use generator_loops::{ComputingLoop, Home, counted_range, foreach_by_index};
+use generator_loops::{ComputingLoop, Home, counted_range, foreach_by_index, is_step};
 use generator_profile::ProfiledPlace;
 use generator_recover::RecoverRoutines;
 use generator_tables::{ITEMS, KEYS, NotedFind, VALUES};
@@ -1656,6 +1656,8 @@ struct Emitter<M: Machine> {
     /// Where the code of the latest `push_rooted` starts and ends, and the
     /// register it pushed.
     last_rooted_push: Option<(usize, usize, Reg)>,
+    /// The same of the last `push_word`.
+    last_push: Option<(usize, usize, Reg)>,
     has_threads: bool,
     /// What functions use of their surroundings, in a program with threads. A
     /// thread starts on a copy of the frame, so such a `mutable` is an object.
@@ -5593,7 +5595,7 @@ impl<M: Machine> Emitter<M> {
 
     /// The type of an operand that one instruction reads into any register: a
     /// constant, or a number or truth value in a slot of the frame.
-    fn plain_operand(&self, expr: &Expr) -> Option<ValueType> {
+    pub(super) fn plain_operand(&self, expr: &Expr) -> Option<ValueType> {
         match expr {
             Expr::Int { .. } => Some(ValueType::Int),
             Expr::Double { .. } => Some(ValueType::Double),
@@ -5610,7 +5612,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Read a `plain_operand` into `register`. Changes nothing else.
-    fn load_plain_operand(&mut self, register: Reg, expr: &Expr) {
+    pub(super) fn load_plain_operand(&mut self, register: Reg, expr: &Expr) {
         match expr {
             Expr::Int { value, .. } => self.asm.mov_imm64(register, *value as u64),
             Expr::Double { value, .. } => self.asm.mov_imm64(register, value.to_bits()),
@@ -5679,21 +5681,27 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// x0 = whether `cond` holds after a comparison. A branch on it right
-    /// behind (`branch_if_false`) takes the comparison's flags instead.
+    /// behind (`branch_if`) takes the comparison's flags instead.
     fn emit_condition(&mut self, cond: Cond) {
         let start = self.asm.code_end();
         self.asm.cset(Reg::X0, cond);
         self.condition = Some((start, self.asm.code_end(), cond));
     }
 
-    /// Go to `label` when the condition just evaluated into x0 is false. x0 is
+    /// Go to `label` when the condition just evaluated into x0 is `value`. x0 is
     /// lost.
-    fn branch_if_false(&mut self, label: Label) {
+    fn branch_if(&mut self, value: bool, label: Label) {
         if let Some((start, end, cond)) = self.condition.take()
             && self.asm.code_end() == end
             && self.asm.undo_to(start)
         {
-            self.asm.branch_unless(label, cond);
+            if value {
+                self.asm.branch(label, BranchKind::Conditional(cond));
+            } else {
+                self.asm.branch_unless(label, cond);
+            }
+        } else if value {
+            self.asm.branch(label, BranchKind::CompareNonZero(Reg::X0));
         } else {
             self.asm.branch(label, BranchKind::CompareZero(Reg::X0));
         }
@@ -5702,18 +5710,47 @@ impl<M: Machine> Emitter<M> {
     /// Evaluate the condition of an `if` or a loop, and go to `label` when it
     /// is false.
     fn emit_branch_unless(&mut self, condition: &Expr, label: Label) -> Result<(), Diagnostic> {
-        if let Expr::Binary {
-            lhs,
-            op: BinaryOp::LogicalAnd,
-            rhs,
-            ..
-        } = condition
-        {
-            self.emit_branch_unless(lhs, label)?;
-            if self.static_condition(lhs, &mut Vec::new(), 0) == Some(false) {
-                return Ok(());
+        self.emit_branch_on(condition, false, label)
+    }
+
+    /// Evaluate `condition`, and go to `label` when it is `value`. The parts of
+    /// `&&`, `||` and `!` branch themselves, without a value in between.
+    pub(super) fn emit_branch_on(
+        &mut self,
+        condition: &Expr,
+        value: bool,
+        label: Label,
+    ) -> Result<(), Diagnostic> {
+        match condition {
+            Expr::Unary {
+                op: UnaryOp::Not,
+                expr,
+                ..
+            } => return self.emit_branch_on(expr, !value, label),
+            Expr::Binary {
+                lhs,
+                op: op @ (BinaryOp::LogicalAnd | BinaryOp::LogicalOr),
+                rhs,
+                ..
+            } => {
+                // What the left side alone decides the condition with.
+                let settling = *op == BinaryOp::LogicalOr;
+                if self.static_condition(lhs, &mut Vec::new(), 0) == Some(settling) {
+                    return self.emit_branch_on(lhs, value, label);
+                }
+                return self.with_deferred_cells(|emitter| {
+                    if settling == value {
+                        emitter.emit_branch_on(lhs, value, label)?;
+                        return emitter.emit_branch_on(rhs, value, label);
+                    }
+                    let settled = emitter.asm.new_label();
+                    emitter.emit_branch_on(lhs, settling, settled)?;
+                    emitter.emit_branch_on(rhs, value, label)?;
+                    emitter.asm.bind(settled);
+                    Ok(())
+                });
             }
-            return self.emit_branch_unless(rhs, label);
+            _ => {}
         }
         match self.present_expression(condition)? {
             ValueType::Bool => {}
@@ -5721,7 +5758,7 @@ impl<M: Machine> Emitter<M> {
             ValueType::Never => return Ok(()),
             _ => return Err(unsupported(condition.span(), "a non-Bool condition")),
         }
-        self.branch_if_false(label);
+        self.branch_if(value, label);
         Ok(())
     }
 
@@ -6639,6 +6676,28 @@ impl<M: Machine> Emitter<M> {
         let start = self.asm.code_end();
         self.emit_push_rooted(reg);
         self.last_rooted_push = Some((start, self.asm.code_end(), reg));
+    }
+
+    /// Push a value that is no reference.
+    fn push_word(&mut self, reg: Reg) {
+        let start = self.asm.code_end();
+        self.asm.push(reg);
+        self.last_push = Some((start, self.asm.code_end(), reg));
+    }
+
+    /// Pop what `push_word` pushed.
+    fn pop_word(&mut self, reg: Reg) {
+        // Nothing ran since the push: the value is still in its register.
+        if let Some((start, end, pushed)) = self.last_push.take()
+            && end == self.asm.code_end()
+            && self.asm.undo_to(start)
+        {
+            if pushed != reg {
+                self.asm.mov_reg(reg, pushed);
+            }
+            return;
+        }
+        self.asm.pop(reg);
     }
 
     fn emit_push_rooted(&mut self, reg: Reg) {
@@ -8526,7 +8585,7 @@ impl<M: Machine> Emitter<M> {
 
     /// Move the parts from the machine stack into the object in x0, which was
     /// just allocated, from `offset` on. Clobbers x1, x2 and x8.
-    fn emit_fill_object(&mut self, offset: u32, parts: &[Part]) {
+    pub(super) fn emit_fill_object(&mut self, offset: u32, parts: &[Part]) {
         for (position, part) in parts.iter().enumerate().rev() {
             // There can be thousands of parts.
             self.asm.extend_branches();
@@ -12909,6 +12968,11 @@ impl<M: Machine> Emitter<M> {
         let mut lambda_params: Vec<(String, usize)> = Vec::new();
         let mut dict_params: Vec<(String, Vec<(String, usize)>)> = Vec::new();
         let mut value_annotations: Vec<Option<String>> = Vec::new();
+        // What functions among the arguments read is known only later.
+        let in_registers = self.travels_in_registers(&params, &body)
+            && !arguments
+                .iter()
+                .any(|argument| self.may_bring_functions(argument));
         for (position, (param, argument)) in params.iter().zip(arguments.iter()).enumerate() {
             // A lambda argument is not a value: it is interned and the
             // parameter name is bound to it inside the specialisation, so a
@@ -12954,6 +13018,17 @@ impl<M: Machine> Emitter<M> {
                 dict_params.push((param.clone(), dict));
                 continue;
             }
+            if in_registers
+                && let Some((late, ty)) = self.late_argument(argument, &arguments[position + 1..])
+                && !matches!(ty, ValueType::Unit | ValueType::Never)
+                && parameter_type(ty, param_annotations.get(position)) == ty
+            {
+                rooted.push(late);
+                argument_types.push(ty);
+                value_params.push((param.clone(), ty));
+                value_annotations.push(param_annotations.get(position).cloned().flatten());
+                continue;
+            }
             let mut ty = self.expression(argument)?;
             if ty == ValueType::Unit {
                 return Err(unsupported(argument.span(), "a unit-typed argument"));
@@ -12995,7 +13070,7 @@ impl<M: Machine> Emitter<M> {
                     .iter()
                     .any(|(known, captured)| known == index && captured.name == name)
                 {
-                    let hidden = self.push_hidden(&name, (slot, ty), &mut rooted);
+                    let hidden = self.push_hidden(&name, (slot, ty), false, &mut rooted);
                     capture_params.push((*index, hidden));
                 }
             }
@@ -13019,6 +13094,7 @@ impl<M: Machine> Emitter<M> {
             reached
                 .iter()
                 .map(|(params, body)| (params.as_slice(), body)),
+            in_registers,
             &mut rooted,
         );
         // Solve the definition's type variables from *all* the arguments, and
@@ -13785,6 +13861,24 @@ impl<M: Machine> Emitter<M> {
         let index = self.intern_lambda(params, body);
         self.lambda_envs[index].values = values;
         index
+    }
+
+    /// Whether an argument may be compiled into the function that gets it, with
+    /// what it reads as further arguments.
+    fn may_bring_functions(&mut self, argument: &Expr) -> bool {
+        match argument {
+            Expr::Lambda { .. } | Expr::RecordLiteral { .. } => true,
+            Expr::Identifier { name, .. } => {
+                self.lookup(name).is_none()
+                    || self.lookup_lambda(name).is_some()
+                    || self.lookup_dict(name).is_some()
+            }
+            // One with functions that read variables is an ordinary value.
+            Expr::Call { .. } => {
+                !self.global_uses.is_empty() && self.dict_value_of(argument).is_some()
+            }
+            _ => false,
+        }
     }
 
     /// The field-to-lambda mapping of an expression that denotes a dictionary
@@ -14656,7 +14750,17 @@ impl<M: Machine> Emitter<M> {
         // heap-reference argument is parked as a root for that window, the
         // same discipline every other multi-operand site follows.
         let mut rooted = Vec::with_capacity(arguments.len());
-        for (argument, (_, expected)) in arguments.iter().zip(params.iter()) {
+        let body = self.functions[index].1.body.clone();
+        let names: Vec<String> = params.iter().map(|(name, _)| name.clone()).collect();
+        let in_registers = self.travels_in_registers(&names, &body);
+        for (position, (argument, (_, expected))) in arguments.iter().zip(&params).enumerate() {
+            if in_registers
+                && let Some((late, ty)) = self.late_argument(argument, &arguments[position + 1..])
+                && ty == *expected
+            {
+                rooted.push(late);
+                continue;
+            }
             let ty = self.expression(argument)?;
             let ty = self.unbox_nullable_for(ty, *expected);
             let ty = self.narrow_record(ty, *expected);
@@ -14665,9 +14769,7 @@ impl<M: Machine> Emitter<M> {
             }
             self.push_argument(is_heap_pointer(ty), &mut rooted);
         }
-        let body = self.functions[index].1.body.clone();
-        let names: Vec<String> = params.iter().map(|(name, _)| name.clone()).collect();
-        let globals = self.push_globals([(names.as_slice(), &body)], &mut rooted);
+        let globals = self.push_globals([(names.as_slice(), &body)], in_registers, &mut rooted);
         self.settle_globals(index, globals, span)?;
         if in_tail_position && self.emit_tail_call(label, &rooted, ret) {
             self.pending.push(index);
@@ -15206,6 +15308,11 @@ impl<M: Machine> Emitter<M> {
                 {
                     return self.double_into(value, home);
                 }
+                if self.is_below_bound(offset) && is_step(expr, name) {
+                    let home = self.slot_register(offset, Reg::X0);
+                    self.asm.add_reg_imm(home, home, 1);
+                    return Ok(());
+                }
                 let ty = self.expression(value)?;
                 let ty = self.unbox_nullable_for(ty, expected);
                 // A slot typed for everything assigned to it accepts a value
@@ -15264,6 +15371,9 @@ impl<M: Machine> Emitter<M> {
             } => {
                 if self.static_condition(condition, &mut Vec::new(), 0) == Some(false) {
                     return Ok(());
+                }
+                if self.computing.is_some() {
+                    return self.computing_while(condition, body);
                 }
                 let loop_label = self.asm.new_label();
                 let end_label = self.asm.new_label();

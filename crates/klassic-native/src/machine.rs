@@ -1116,9 +1116,12 @@ pub(crate) trait Machine: Sized + CipherInstructions {
         // Digit loop: do { x4 = x0 / 10; digit = x0 - x4*10; } while x0.
         let digit_loop = self.new_label();
         self.bind(digit_loop);
-        // Unsigned: |i64::MIN| only fits as an unsigned magnitude.
+        // Unsigned: |i64::MIN| only fits as an unsigned magnitude. The factor is
+        // 2^67 / 10, rounded up, which is exact enough for all 64 bits.
+        self.mov_imm64(Reg::X3, 0xcccc_cccc_cccc_cccd);
+        self.umulh_reg(Reg::X4, Reg::X0, Reg::X3);
+        self.lsr_imm(Reg::X4, Reg::X4, 3);
         self.mov_imm64(Reg::X3, 10);
-        self.udiv_reg(Reg::X4, Reg::X0, Reg::X3);
         self.msub_reg(Reg::X2, Reg::X4, Reg::X3, Reg::X0);
         self.add_reg_imm(Reg::X2, Reg::X2, u32::from(b'0'));
         self.store_byte_pre_decrement(Reg::X2, Reg::X1);

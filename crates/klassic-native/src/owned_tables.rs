@@ -84,14 +84,14 @@ fn has_update(expr: &Expr) -> bool {
     update(expr).is_some() || children(expr).into_iter().any(has_update)
 }
 
-fn assigns(expr: &Expr, name: &str) -> bool {
+pub(crate) fn assigns(expr: &Expr, name: &str) -> bool {
     matches!(expr, Expr::Assign { name: assigned, .. } if assigned == name)
         || children(expr).into_iter().any(|child| assigns(child, name))
 }
 
 /// Whether `name` is declared again somewhere in `expr`, or used by a function
 /// in it, which may run at any time.
-fn is_unclear(expr: &Expr, name: &str) -> bool {
+pub(crate) fn is_unclear(expr: &Expr, name: &str) -> bool {
     let here = match expr {
         Expr::VarDecl { name: bound, .. } => bound == name,
         Expr::Foreach { binding, .. } => binding == name,

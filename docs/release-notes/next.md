@@ -187,7 +187,10 @@ More for `std.gui`:
 - `getOrElse` of `std.map` looks for the key once instead of twice, and lookups
   no longer note what they work with for the collector: half the time.
 - `m = m.put(k, m.getOrElse(k, 0) + 1)`, also with `get` or `m[k]`, looks for the
-  key once: counting words takes 20% less time.
+  key once, and writes the new value where the old one was: counting words takes 40%
+  less time.
+- Calls whose arguments are variables or constants take up to 10% less time, and
+  turning whole numbers into text needs no division.
 - Making an object takes up to 20% less time in programs without threads.
 - A loop that only computes no longer makes an object for each record of numbers in
   it: `p = step(p)` with a `Point` of two `Double`s takes a tenth of the time. A
@@ -197,6 +200,12 @@ More for `std.gui`:
   with numbers: a tenth of the time. Loops over lists of numbers and loops that
   call a lambda by its name are faster, too.
 - Strings are compared eight bytes at a time.
+- A program starts in 2 ms instead of 18, and takes 22 MB less memory from the
+  start: the collector no longer clears a table that is empty anyway.
+- `||` and `!` in the condition of an `if` or a loop branch directly, as `&&` did:
+  loops with such conditions take up to 10% less time.
+- A turn of a loop that only computes takes a jump less, and `k += 1` in a loop
+  `while(k < n)` needs no check for an overflow: 4 to 10% less time.
 - An array of numbers or `Boolean`s takes as many bytes for each element as its
   type has instead of eight: one for a `Byte` or a `Boolean`, four for an `Int` or
   a `Float`. A sieve of five million numbers takes a third of the time.

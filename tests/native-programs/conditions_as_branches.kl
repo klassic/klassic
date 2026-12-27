@@ -1,0 +1,107 @@
+// Conditions of `&&`, `||` and `!`, with NaN and calls that tell they ran.
+val zero = 0.0
+val nan = zero / zero
+mutable told = ""
+def say(n: Int, answer: Boolean): Boolean = { told = told + n; answer }
+def f0(i: Int, x: Double, y: Double, n: Double, q: Boolean, s: String): String = {
+  mutable r = "no"
+  if(((q && s != "b") && (q || q))) { r = "yes" }
+  r
+}
+told = ""
+println(f0(3, 0.0, 1.5, nan, true, "a") + told)
+told = ""
+println(f0(2, 0.0, 2.0, nan, true, "b") + told)
+told = ""
+println(f0(3, 1.5, 2.0, nan, false, "a") + told)
+told = ""
+println(f0(2, 0.0, 1.5, nan, true, "a") + told)
+def f1(i: Int, x: Double, y: Double, n: Double, q: Boolean, s: String): String = {
+  mutable r = "no"
+  mutable k = 0
+  while(k < 1 && (q)) { r = "yes"; k += 1 }
+  r
+}
+told = ""
+println(f1(3, 1.5, 2.0, nan, false, "b") + told)
+told = ""
+println(f1(1, 1.5, 1.5, nan, false, "a") + told)
+told = ""
+println(f1(2, 0.0, 1.5, nan, false, "b") + told)
+told = ""
+println(f1(2, 0.0, 1.5, nan, true, "b") + told)
+def f2(i: Int, x: Double, y: Double, n: Double, q: Boolean, s: String): String = {
+  mutable r = "no"
+  mutable k = 0
+  while(k < 1 && ((y < n && i < 0))) { r = "yes"; k += 1 }
+  r
+}
+told = ""
+println(f2(2, 0.0, 1.5, nan, true, "a") + told)
+told = ""
+println(f2(0, 0.0, 1.5, nan, false, "b") + told)
+told = ""
+println(f2(2, 0.0, 1.5, nan, false, "b") + told)
+told = ""
+println(f2(2, 1.5, 1.5, nan, false, "b") + told)
+def f3(i: Int, x: Double, y: Double, n: Double, q: Boolean, s: String): String = {
+  mutable r = "no"
+  if(((!((s == "b" || y > n)) && ((s != "a" && s != "a") && !(say(4, false)))) || !(say(7, true)))) { r = "yes" }
+  r
+}
+told = ""
+println(f3(2, 0.0, 2.0, nan, false, "b") + told)
+told = ""
+println(f3(2, 1.5, 1.5, nan, false, "a") + told)
+told = ""
+println(f3(1, 1.5, 1.5, nan, false, "b") + told)
+told = ""
+println(f3(1, 1.5, 1.5, nan, false, "a") + told)
+def f4(i: Int, x: Double, y: Double, n: Double, q: Boolean, s: String): String = {
+  mutable r = "no"
+  mutable k = 0
+  while(k < 1 && (!(x >= n))) { r = "yes"; k += 1 }
+  r
+}
+told = ""
+println(f4(1, 1.5, 2.0, nan, true, "a") + told)
+told = ""
+println(f4(0, 0.0, 2.0, nan, false, "a") + told)
+told = ""
+println(f4(2, 1.5, 1.5, nan, false, "b") + told)
+told = ""
+println(f4(1, 1.5, 2.0, nan, false, "b") + told)
+def f5(i: Int, x: Double, y: Double, n: Double, q: Boolean, s: String): String = {
+  val v = ((((x <= y || s == "b") || n < y) || !((say(1, false) && i <= 0))) && ((q || (i <= 2 && i == 3)) && ((s == "a" && n < x) && y < n)))
+  if(v) "yes" else "no"
+}
+told = ""
+println(f5(0, 1.5, 2.0, nan, false, "a") + told)
+told = ""
+println(f5(0, 0.0, 1.5, nan, true, "a") + told)
+told = ""
+println(f5(3, 0.0, 1.5, nan, false, "b") + told)
+told = ""
+println(f5(2, 0.0, 2.0, nan, true, "b") + told)
+def f6(i: Int, x: Double, y: Double, n: Double, q: Boolean, s: String): String = {
+  if(((((s != "b" && s == "a") || !(q)) && !((q && q))) || ((x >= n || say(4, true)) || s == "a"))) "yes" else "no"
+}
+told = ""
+println(f6(0, 1.5, 1.5, nan, true, "b") + told)
+told = ""
+println(f6(0, 0.0, 1.5, nan, false, "b") + told)
+told = ""
+println(f6(1, 0.0, 2.0, nan, false, "a") + told)
+told = ""
+println(f6(0, 0.0, 2.0, nan, false, "b") + told)
+def f7(i: Int, x: Double, y: Double, n: Double, q: Boolean, s: String): String = {
+  if(i == 1) "yes" else "no"
+}
+told = ""
+println(f7(0, 0.0, 2.0, nan, false, "a") + told)
+told = ""
+println(f7(0, 0.0, 1.5, nan, false, "b") + told)
+told = ""
+println(f7(3, 1.5, 2.0, nan, false, "b") + told)
+told = ""
+println(f7(3, 0.0, 2.0, nan, false, "b") + told)
