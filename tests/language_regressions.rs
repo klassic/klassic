@@ -2753,6 +2753,31 @@ fn mistakes_are_found_wherever_they_are() {
             "println(1, 2)".to_string(),
             ":1:1: `println` takes one value; `println(\"#{a} #{b}\")` shows several",
         ),
+        ("type P<a> = (, a)\n1".to_string(), ":1:14: expected a type"),
+        (
+            "enum V { case C(env: Map<String,, Int>) }\n1".to_string(),
+            ":1:33: expected a type",
+        ),
+        (
+            "val x: Map<String Int> = %[]".to_string(),
+            ":1:19: expected `>` in this type",
+        ),
+        (
+            "val x: Int Int = 1".to_string(),
+            ":1:12: this is not part of a type",
+        ),
+        (
+            "val x: Map<String> = %[]".to_string(),
+            ":1:8: `Map` takes 2 type arguments but got 1",
+        ),
+        (
+            "val x: List = [1]".to_string(),
+            ":1:8: `List` takes 1 type argument but got 0",
+        ),
+        (
+            "record P { x: Int }\nval p: P<Int> = #P(1)".to_string(),
+            ":2:8: `P` takes no type arguments",
+        ),
         (
             "type A = List<A>\n1".to_string(),
             ":1:1: the type `A` stands for itself; `enum` and `record` declare types that have themselves in them",

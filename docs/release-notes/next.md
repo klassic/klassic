@@ -148,6 +148,12 @@ More for `std.gui`:
   shown at the branch that is of another type, not always at the later one.
 - `#Itm(1)` for a record that is not there is an "unknown record `Itm`", with what
   may have been meant.
+- A type that is not written right is refused where the mistake is: "expected a type"
+  for `Map<String,, Int>`, "`Map` takes 2 type arguments but got 1" for `Map<String>`.
+  Some of these went unnoticed before, such as `Option<Int, Int>`, and `(, a)` ended the
+  compiler with a panic.
+- The fields of a record type may have commas between them where a parameter is declared as
+  well: `def sum(p: { x: Int, y: Int })`.
 
 ## Looking things up
 

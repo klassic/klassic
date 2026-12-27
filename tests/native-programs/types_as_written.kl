@@ -1,0 +1,15 @@
+// Types in the forms in which they can be written.
+def sum(p: { x: Int, y: Int }): Int = p.x + p.y
+def left(p: record { x: Int; ... }): Int = p.x
+val pair: record { x: Int; y: Int } = record { x: 1; y: 2 }
+println(sum(pair) + left(pair))
+val next: (Int) -> Int = (n) => n + 1
+val both: (Int, Int) -> Int = (a, b) => a * b
+println(both(next(1), next(2)))
+val table: Map<
+  String,
+  List<(Int, Boolean)>
+> = %["a": [(1, true)]]
+println(table)
+val maybe: ((Int) => Int?)? = (n) => if(n > 0) n else null
+println(maybe != null)
