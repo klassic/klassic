@@ -635,6 +635,26 @@ Several threads can use one cache. If they ask `getOrPut` for the same key at
 the same time, one of them makes the value and the others wait for it, while
 other keys go on. If making it fails, so does `getOrPut`, and nothing is kept.
 
+## std.msgpack
+
+[MessagePack](https://msgpack.org) says what JSON says in fewer bytes. Values are
+written and read by the rules of [`std.json`](#stdjson):
+
+```klassic
+import std.msgpack
+
+record Point { x: Int; y: Int; name: String? }
+
+val bytes = encodeMsgpack([#Point(1, 2, "a"), #Point(300, -4, null)])
+println(bytes.size())    // 31
+val points: List<#Point> = decodeMsgpack(bytes)
+println(points[1].x)     // 300
+```
+
+`msgpackToJson` and `jsonToMsgpack` do the same with a `Json`. JSON has fewer kinds of
+values, so bytes of the kind `bin` are read as a text in base64, and times as one
+like `"2026-01-31T12:00:00Z"`. Other extensions are an error.
+
 ## std.protobuf
 
 Protocol Buffers, the messages of gRPC and of many services. There is no code to

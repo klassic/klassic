@@ -146,6 +146,7 @@ More for `std.gui`:
   while; threads that want the same one get it made once.
 - `std.protobuf` reads and writes the messages of Protocol Buffers. It reads the
   `.proto` file itself, and turns messages into records of the program and back.
+- `std.msgpack` reads and writes MessagePack.
 - `std.grpc` calls the methods of gRPC services and answers such calls, with the
   messages of `std.protobuf`: one message or any number of them, with deadlines,
   codes for errors, compression and encryption.

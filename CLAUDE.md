@@ -382,7 +382,7 @@ When adding syntax or semantics:
   dot-callable methods. The stdlib (written in Klassic) leans on this for
   `std.string`, `std.list`, `std.array`, `std.math`, `std.option`, `std.result`, `std.map`,
   `std.set`, `std.time`, `std.json`, `std.toml`, `std.yaml`,
-  `std.xml`, `std.protobuf`, `std.grpc`, `std.path`, `std.cli`, `std.dir`, `std.env`,
+  `std.xml`, `std.protobuf`, `std.msgpack`, `std.grpc`, `std.path`, `std.cli`, `std.dir`, `std.env`,
   `std.file`, `std.process`, `std.signal`, `std.test`, `std.property`, `std.benchmark`, `std.random`, `std.statistics`, `std.template`, `std.diff`, `std.unicode`, `std.terminal`
   (one source per operating system under `stdlib/std/terminal/`), `std.bytes`, `std.encoding`, `std.hash`,
   `std.zone`, `std.date`, `std.format`, `std.decimal`, `std.bigint`, `std.log`, `std.metrics`, `std.trace`, `std.compress`, `std.zstd`, `std.archive`, `std.image`, `std.concurrent` (tasks, locks, channels), `std.workers`, `std.parallel` (one part per operating system under `stdlib/std/parallel/`), `std.regex` (the builtin
