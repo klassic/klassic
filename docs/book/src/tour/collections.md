@@ -76,8 +76,8 @@ is a character of a string.
 `std.list` ships higher-order helpers, each with a dot-callable
 twin. `sort` / `.sorted()` order a list ascending; `zip` /
 `.zip(ys)` pair two lists into a list of tuples;
-`groupBy` / `.groupBy(key)` bucket by a key into `{key, items}`
-records; `mkString` / `.mkString(sep)` render with `toString` and
+`groupBy` / `.groupBy(key)` give a map with the elements for each
+key; `mkString` / `.mkString(sep)` render with `toString` and
 a separator.
 
 ```klassic
@@ -87,7 +87,7 @@ println([5, 3, 8, 1].sorted())                    // [1, 3, 5, 8]
 println(sort([5, 3, 8, 1]))                       // [1, 3, 5, 8]
 println(zip([1, 2, 3], [10, 20, 30]))             // [[1, 10], [2, 20], [3, 30]]
 println(groupBy([1, 2, 3, 4, 5, 6], (n) => n % 2))
-                                  // [#(1, [1, 3, 5]), #(0, [2, 4, 6])]
+                                  // %[1: [1, 3, 5], 0: [2, 4, 6]]
 println(mkString([1, 2, 3], " - "))               // 1 - 2 - 3
 ```
 
@@ -117,14 +117,14 @@ println(scanLeft([1, 2, 3], 0, (a, b) => a + b)) // [0, 1, 3, 6]
 
 `maxBy(xs, key)` / `minBy(xs, key)` pick the element with the
 greatest / smallest key, and `zipWithIndex` pairs each element with
-its zero-based index into a list of `{item, index}` records:
+its zero-based index into a list of tuples:
 
 ```klassic
 import std.list.{zipWithIndex, maxBy}
 
 println(maxBy([3, 1, 4, 1, 5], (x) => x))        // 5
-foreach(p in zipWithIndex(["a", "b", "c"])) {
-  println(toString(p.index) + ": " + p.item)     // 0: a / 1: b / 2: c
+foreach((x, i) in zipWithIndex(["a", "b", "c"])) {
+  println("#{i}: #{x}")                          // 0: a / 1: b / 2: c
 }
 ```
 

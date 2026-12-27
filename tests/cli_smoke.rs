@@ -27247,9 +27247,9 @@ fn std_list_sort_zip_partition_group_mkstring() {
         "println(mkString([1, 2, 3], \"-\"))\n",
         "println(mkString([], \",\"))\n",
         "println(mkString([\"a\", \"b\", \"c\"], \", \"))\n",
-        // groupBy — returns list of records {key, items} in insertion order
+        // groupBy — returns a map in insertion order
         "val gs = groupBy([1, 2, 3, 4, 5, 6], (x) => if(x > 3) \"big\" else \"small\")\n",
-        "foreach(g in gs) { println(g.key + \"=\" + mkString(g.items, \":\")) }\n",
+        "foreach((k, xs) in gs) { println(k + \"=\" + mkString(xs, \":\")) }\n",
         // method aliases
         "println([3, 1, 2].sorted())\n",
         "println([3.5, 1.2, 2.7].sorted())\n",
@@ -30001,8 +30001,8 @@ fn native_list_methods_take_run_time_lists() {
             "println(xs.sum() + xs.max())\n",
             "println([1.5, 0.5].sorted())\n",
         ),
-        "[2]\n([3, 2], [1, 1])\n[1, 2, 3]\n[#(true, [3, 2]), #(false, [1, 1])]\n3-2-1-1\n6\n\
-         [#(3, 0), #(1, 1), #(2, 2), #(1, 3)]\n10\n[0.5, 1.5]\n",
+        "[2]\n([3, 2], [1, 1])\n[1, 2, 3]\n%[true: [3, 2], false: [1, 1]]\n3-2-1-1\n6\n\
+         [(3, 0), (1, 1), (2, 2), (1, 3)]\n10\n[0.5, 1.5]\n",
     );
 }
 

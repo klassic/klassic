@@ -1394,6 +1394,36 @@ fn record_specs_are_covered_more_directly() {
 }
 
 #[test]
+fn choices_inside_patterns_and_open_operators_are_checked() {
+    check(&[
+        Case {
+            source: "def f(x: Option<Int>): Int = x match { case Some(1 | a) => 1; case None => 2 }\nf(None)",
+            expect: Expect::Error(
+                ":1:54: `a` has to be bound in each of these patterns; or use `_`",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val (a | b, c) = (1, 2)\na",
+            expect: Expect::Error(
+                ":1:5: only names and tuples of names can stand here; use `match`",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record P { x: Int }\nextension (this: #P) { def minus(o: #P): #P = o }\ndef diff(a, b) = a - b\ndiff(true, false)",
+            expect: Expect::Error(":4:1: missing instance for Num<Boolean>"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record P { x: Int }\nextension (this: #P) { def plus(o: Int): #P = this }\ndef add(a, b) = a + b\nadd(#P(1), #P(2))",
+            expect: Expect::Error(":4:1: type mismatch: expected Int, found #P"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
 fn repeated_literal_match_arm_is_unreachable() {
     check(&[
         Case {
@@ -1710,7 +1740,7 @@ fn typechecker_specs_are_covered_more_directly() {
         Case {
             source: "[1 2 3].foldLeft(0)((sum, x) => sum + x)",
             expect: Expect::Error(
-                ":1:1: function expects 2 arguments but got 1; \
+                ":1:1: method `foldLeft` expects 2 arguments but got 1; \
                  they go into one pair of parentheses: `foldLeft(a, b)`",
             ),
             ..Case::DEFAULT
@@ -2202,7 +2232,11 @@ fn named_arguments_are_checked() {
             "there are 2 parameters but 3 arguments",
         ),
         (f, "println(x = 1)", "an assignment goes in braces"),
-        (p, "3.p()", "function expects 2 arguments but got 0"),
+        (
+            p,
+            "3.p()",
+            "method `p` expects 2 arguments but got 0 -- it is a (Int, Int) => Int",
+        ),
         (p, "3.p(n = 1)", "no argument for the parameter `k`"),
         (p, "3.p(1, m = 1)", "there is no parameter `m`"),
         (p, "3.p(1, n = \"a\")", "type mismatch"),
@@ -2516,7 +2550,9 @@ fn what_foreach_and_indexes_take() {
         },
         Case {
             source: "(1, 2)._3",
-            expect: Expect::Error(":1:1: no method or field `_3` on (Int, Int)"),
+            expect: Expect::Error(
+                ":1:1: no method or field `_3` on (Int, Int); a tuple has `t._1`, `t._2` and so on, and is taken apart by `val (a, b) = t`",
+            ),
             ..Case::DEFAULT
         },
         Case {
@@ -2664,6 +2700,14 @@ fn mistakes_are_found_wherever_they_are() {
         (
             "def f(xs) = { foreach(x in xs) { val y: Int = x } }\nf([\"a\"])".to_string(),
             ":2:1: type mismatch: expected String, found Int",
+        ),
+        (
+            "record A { x: Int = 1; y: Int }".to_string(),
+            ":1:31: a field after one with a default value needs one too",
+        ),
+        (
+            "record A { x: Int; y: Int = \"s\" }\n#A(1)".to_string(),
+            ":1:29: type mismatch: expected Int, found String",
         ),
         (
             "def f(xs) = { foreach(x in xs) { println(x) } }\nf(3)".to_string(),
@@ -2920,8 +2964,8 @@ fn operators_of_own_types_say_which_method_they_need() {
             "expected Int, found String",
         ),
         (
-            "extension (this: V) { def plus(o: #V): #V = o }\ndef add(a, b) = a + b\nadd(#V(1), #V(2))",
-            "missing instance for Plus<#V>",
+            "extension (this: V) { def plus(o: #V): #V = o }\ndef sub(a, b) = a - b\nsub(#V(1), #V(2))",
+            "missing instance for Num<#V>",
         ),
     ] {
         let output = run_expression(&format!("{record}{rest}"), false);

@@ -53,11 +53,12 @@ pub(super) fn curried_call(mut error: Diagnostic, callee: &Expr, rest: &[Expr]) 
         span,
     } = callee
         && error.span == Some(*span)
-        && error.message.ends_with(&format!(
+        && let wrong = format!(
             " expects {} arguments but got {}",
             first.len() + rest.len(),
             first.len()
-        ))
+        )
+        && let Some(at) = error.message.find(&wrong)
     {
         let name = match function.as_ref() {
             // A function with the name of a builtin has an ending behind `$`.
@@ -65,6 +66,8 @@ pub(super) fn curried_call(mut error: Diagnostic, callee: &Expr, rest: &[Expr]) 
             Expr::FieldAccess { field, .. } => field,
             _ => "f",
         };
+        // What the method looks like says less than this.
+        error.message.truncate(at + wrong.len());
         error.message += &format!("; they go into one pair of parentheses: `{name}(a, b)`");
     }
     error
@@ -83,6 +86,9 @@ pub(super) fn member(target: &Type, field: &str) -> Option<&'static str> {
         }
         "append" | "add" | "push_back" if is_array => "it is `push(x)`",
         "forEach" | "each" if is_collection => "write `foreach(x in xs) { ... }`",
+        _ if matches!(target, Type::Enum(name, _) if name.starts_with("__Tuple")) => {
+            "a tuple has `t._1`, `t._2` and so on, and is taken apart by `val (a, b) = t`"
+        }
         _ => return None,
     })
 }

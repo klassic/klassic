@@ -99,7 +99,7 @@ def serve(c: #Connection, flaw: String): Unit = {
   c.writeBytes(tlsRecord(22, answer))
   c.writeBytes(tlsRecord(20, Array#fromList([1BY])))
 
-  val state = #TlsState(c, cipher == 4865, t.keys, t.state, t.waiting, t.prepared)
+  val state = #TlsState(c, cipher == 4865, t.keys, t.state, t.waiting, t.prepared, t.spoken)
   val zeros = Array#new(32, 0BY)
   val shared = if(flaw == "share without a secret") zeros else x25519(secret, share)
   val handshake = hkdfExtract(tlsDerive(hkdfExtract(zeros, zeros), "derived", none()), shared)
