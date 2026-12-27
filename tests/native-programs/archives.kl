@@ -7,7 +7,7 @@ import std.list
 import std.result
 import std.string
 
-def show(entries: List<#ArchiveEntry>): Unit =
+def show(entries: List<ArchiveEntry>): Unit =
   foreach(e in entries) {
     val kind = if(e.isDirectory) "directory" else if(e.link != "") "link to #{e.link}" else "#{String#byteLength(e.content)} bytes"
     println("  #{e.name}: #{kind}, #{e.modified}, #{e.permissions}")
@@ -19,7 +19,7 @@ def failure(action: () => Int): Unit = attempt(action) match {
 }
 
 val long = repeat("a directory with a name of some length/", 4) + "end.txt"
-val link = #ArchiveEntry("newest", "", 1000000000000L, "rwxrwxrwx", false, "docs/read me.txt")
+val link = ArchiveEntry { name = "newest"; content = ""; modified = 1000000000000L; permissions = "rwxrwxrwx"; isDirectory = false; link = "docs/read me.txt" }
 val entries = [
   archiveDirectory("docs", 1000000000000L),
   archiveFile("docs/read me.txt", repeat("again and ", 50), 1000000001000L),

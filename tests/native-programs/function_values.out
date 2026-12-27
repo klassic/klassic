@@ -7,7 +7,7 @@
 [2, 4, 6]
 [2, 3, 4]
 4
-#(<function>, 3)
+record { f: <function>; n: 3 }
 2
 6
 4

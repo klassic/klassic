@@ -15,7 +15,7 @@ println(sum)
 mutable patience = 60000
 
 // A server of texts that end with an empty line.
-def serveOne(c: #Connection): Unit = {
+def serveOne(c: Connection): Unit = {
   while(!c.holdsBlankLine() && c.gather()) ()
   if(c.holdsBlankLine()) {
     c.write("#{length(c.readLine().getOrElse(""))}\n")
@@ -27,13 +27,13 @@ def serveOne(c: #Connection): Unit = {
   } else wait(c, if(c.holds()) patience else 60000)
 }
 
-def wait(c: #Connection, millis: Int): Unit = team.whenMore(c, () => serveOne(c), millis, () => {
+def wait(c: Connection, millis: Int): Unit = team.whenMore(c, () => serveOne(c), millis, () => {
   said.send(if(team.isClosed()) "closed" else "too slow")
   c.close()
 })
 
 val listener = listen(0)
-val clients: Array<#Connection> = Array#empty()
+val clients: Array<Connection> = Array#empty()
 while(clients.size() < 20) {
   clients.push(connect("127.0.0.1", listener.port))
   wait(listener.accept(), 60000)

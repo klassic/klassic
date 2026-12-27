@@ -8,7 +8,7 @@ enum Mark { case Small; case Big(n: Int) }
 def first(): String = {
   record Item { id: Int; tags: List<String> = [] }
   enum Mark { case Big(text: String); case Other }
-  val item = #Item(1)
+  val item = Item { id = 1 }
   println(item.copy(id = 2))
   println([Big("x"), Other])
   val marks: List<Mark> = [Big("y")]
@@ -28,13 +28,13 @@ def second(xs: List<Int>): Int = {
   }
   xs.foldLeft(Leaf, (t: Tree, x) => t.add(x)).depth()
 }
-println(#Item("outer"))
+println(Item { name = "outer" })
 println([Small, Big(3)])
 println(second([3, 1, 2, 5]))
 
 def third(text: String): Int = {
   record Point { y: Int; x: Int = 7 }
-  val points: List<#Point> = decode(text)
+  val points: List<Point> = decode(text)
   println(points)
   points.map(_.x).sum()
 }
@@ -42,7 +42,7 @@ println(third("""[{"y": 1}, {"y": 2, "x": 3}]"""))
 
 foreach(i in range(0, 2)) {
   record Step { at: Int }
-  println(#Step(i))
+  println(Step { at = i })
 }
 val made = [1, 2].map((n) => {
   enum Kind { case Odd; case Even }

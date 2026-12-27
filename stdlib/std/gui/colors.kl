@@ -188,7 +188,7 @@ def colorPicker(parent: Widget, color: String = "", onChange: (String) => Unit =
   guiInts[id][pLeastWide] = 120
   guiTexts[id][tIcon] = "color"
   guiOn(id, aMain, () => {
-    val asked = popup(#Widget(id))
+    val asked = popup(Widget { id })
     guiColorPanel(asked, guiTexts[id][tText], (picked) => {
       guiTexts[id][tText] = picked
       backendSetText(id)

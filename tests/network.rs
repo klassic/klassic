@@ -665,7 +665,7 @@ const ECHO: &str = "import std.net.{listen}\n\
     import std.websocket\n\
     val listener = listen(0)\n\
     println(listener.port)\n\
-    def echo(s: #WebSocket): Unit = {\n\
+    def echo(s: WebSocket): Unit = {\n\
       mutable more = true\n\
       while(more) {\n\
         val message = s.receive()\n\
@@ -684,7 +684,7 @@ const ECHO_BY_EVENTS: &str = "import std.net.{listen}\n\
     import std.websocket\n\
     val listener = listen(0)\n\
     println(listener.port)\n\
-    def answer(s: #WebSocket, message: Message): Unit = message match {\n\
+    def answer(s: WebSocket, message: Message): Unit = message match {\n\
       case TextMessage(\"fail\") => __fail(\"asked to\")\n\
       case TextMessage(\"leave\") => { s.close(4001, \"asked to\"); s.close() }\n\
       case TextMessage(text) => s.send(text)\n\
@@ -707,7 +707,7 @@ fn many_web_sockets_share_a_few_threads() {
     let path = source_file(&format!(
         "import std.websocket\n\
          val url = \"ws://127.0.0.1:{port}/greet\"\n\
-         val many: Array<#WebSocket> = Array#empty()\n\
+         val many: Array<WebSocket> = Array#empty()\n\
          while(many.size() < 400) many.push(connectWebSocket(url))\n\
          mutable greeted = 0\n\
          foreach(s in many) if(s.receiveText() == \"welcome\") greeted += 1\n\
@@ -854,15 +854,15 @@ fn tokens_are_signed_with_keys_of_openssl() {
             "import std.jwt\n\
              import std.result.{{attempt}}\n\
              record Claims {{ sub: String }}\n\
-             def read(token: String, key: #TokenKey): #Claims = readToken(token, key)\n\
+             def read(token: String, key: TokenKey): Claims = readToken(token, key)\n\
              val signing = signingKey(FileInput#all({secret:?}))\n\
              val checking = verifyingKey(FileInput#all({certificate:?}))\n\
              println(signing.algorithm)\n\
-             val token = signToken(#Claims(\"ann\"), signing, 60L)\n\
+             val token = signToken(Claims {{ sub = \"ann\" }}, signing, 60L)\n\
              println(read(token, checking))\n\
              println(read(token, signing))\n\
              println(attempt(() => read(substring(token, 0, length(token) - 8) + \"AAAAAAAA\", checking)))\n\
-             println(attempt(() => signToken(#Claims(\"ann\"), checking)))\n"
+             println(attempt(() => signToken(Claims {{ sub = \"ann\" }}, checking)))\n"
         ));
         let executable = build(&path);
         let output = Command::new(&executable).output().expect("it should run");
@@ -872,7 +872,7 @@ fn tokens_are_signed_with_keys_of_openssl() {
         assert_eq!(
             String::from_utf8_lossy(&output.stdout).replace('\r', ""),
             format!(
-                "{algorithm}\n#Claims(ann)\n#Claims(ann)\n\
+                "{algorithm}\nClaims {{ sub = ann }}\nClaims {{ sub = ann }}\n\
                  Err(the token is not signed with this key)\nErr(this key can only check tokens)\n"
             ),
             "{}",
@@ -889,7 +889,7 @@ fn http_sessions_keep_cookies_and_unpack_answers() {
          import std.web\n\
          val listener = listen(0)\n\
          println(listener.port)\n\
-         val app = (r: #Request) => {\n\
+         val app = (r: Request) => {\n\
            val said = \"#{r.path} \" + r.cookies() + repeat(\" more\", 300)\n\
            if(r.path == \"/login\") respond(302, \"\").withHeader(\"Location\", \"/a/home\")\n\
              .withCookie(\"id\", \"1\", secure = false).withCookie(\"deep\", \"2\", path = \"/a\", secure = false)\n\
@@ -903,7 +903,7 @@ fn http_sessions_keep_cookies_and_unpack_answers() {
         "import std.http\n\
          val base = \"http://127.0.0.1:{port}\"\n\
          val s = session()\n\
-         def show(r: #Response): Unit = println(\"#{{length(r.body)}} #{{substring(r.body, 0, 40)}} #{{Map#containsKey(r.headers, \"content-encoding\")}}\")\n\
+         def show(r: Response): Unit = println(\"#{{length(r.body)}} #{{substring(r.body, 0, 40)}} #{{Map#containsKey(r.headers, \"content-encoding\")}}\")\n\
          show(s.get(base + \"/login\"))\n\
          show(s.get(base + \"/ab\"))\n\
          show(s.get(base + \"/logout\"))\n\

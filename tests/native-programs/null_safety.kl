@@ -45,7 +45,7 @@ record Entry {
   name: String?
   tags: List<String>?
 }
-val entries = [#Entry(null, []), #Entry("x", null), #Entry("y", ["t"])]
+val entries = [Entry { name = null; tags = [] }, Entry { name = "x"; tags = null }, Entry { name = "y"; tags = ["t"] }]
 foreach(e in entries) {
   if(e.name != null && e.tags != null) {
     println(e.name.length() + e.tags.size())

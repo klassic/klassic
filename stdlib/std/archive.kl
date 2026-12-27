@@ -24,13 +24,13 @@ record ArchiveEntry {
   link: String
 }
 
-def archiveFile(name: String, content: String, modified: Long = Time#nowMillis(), permissions: String = "rw-r--r--"): #ArchiveEntry =
-  #ArchiveEntry(name, content, modified, permissions, false, "")
+def archiveFile(name: String, content: String, modified: Long = Time#nowMillis(), permissions: String = "rw-r--r--"): ArchiveEntry =
+  ArchiveEntry { name; content; modified; permissions; isDirectory = false; link = "" }
 
-def archiveDirectory(name: String, modified: Long = Time#nowMillis(), permissions: String = "rwxr-xr-x"): #ArchiveEntry =
-  #ArchiveEntry(name, "", modified, permissions, true, "")
+def archiveDirectory(name: String, modified: Long = Time#nowMillis(), permissions: String = "rwxr-xr-x"): ArchiveEntry =
+  ArchiveEntry { name; content = ""; modified; permissions; isDirectory = true; link = "" }
 
-extension (this: #ArchiveEntry) {
+extension (this: ArchiveEntry) {
   def bytes(): Array<Byte> = bytesOf(this.content)
 }
 
@@ -41,15 +41,15 @@ private def archiveDamaged(): 'a = __fail("the archive is damaged")
 // The files and directories below `directory`, named as seen from it. Symbolic links
 // are left out. `choose` can leave out others:
 // `packDirectory("site", (name) => !name.endsWith(".tmp"))`.
-def packDirectory(directory: String, choose: (String) => Boolean = (name) => true): List<#ArchiveEntry> = {
-  val entries: Array<#ArchiveEntry> = Array#empty()
+def packDirectory(directory: String, choose: (String) => Boolean = (name) => true): List<ArchiveEntry> = {
+  val entries: Array<ArchiveEntry> = Array#empty()
   val skipped = String#byteLength(directory) + (if(directory.endsWith("/")) 0 else 1)
   def nameOf(path: String): String = String#byteSlice(path, skipped, String#byteLength(path))
   foreach(path in walk(directory, (inner) => choose(nameOf(inner)))) {
     val name = nameOf(path)
     val found = fileInfo(path, false)
     if(found != null && !found.isLink && choose(name)) {
-      entries.push(#ArchiveEntry(name, if(found.isDirectory) "" else FileInput#all(path), found.modified, found.permissions, found.isDirectory, ""))
+      entries.push(ArchiveEntry { name; content = if(found.isDirectory) "" else FileInput#all(path); modified = found.modified; permissions = found.permissions; isDirectory = found.isDirectory; link = "" })
     }
   }
   entries.toList()
@@ -58,7 +58,7 @@ def packDirectory(directory: String, choose: (String) => Boolean = (name) => tru
 // Write the entries below `directory`, which is made if it is not there. An archive
 // from somebody else cannot write anywhere else: a name that leads out of it, or a
 // symbolic link, is an error before anything is written.
-def unpackInto(entries: List<#ArchiveEntry>, directory: String): Unit = {
+def unpackInto(entries: List<ArchiveEntry>, directory: String): Unit = {
   foreach(entry in entries) {
     if(!archiveStaysInside(entry.name)) __fail("the archive has the name `#{entry.name}`, which leads out of the directory")
     if(entry.link != "") __fail("the archive has a symbolic link, `#{entry.name}`; leave it out first")
@@ -194,7 +194,7 @@ def isZip(bytes: Array<Byte>): Boolean =
 // The entries of a zip file. Fails if it is damaged or encrypted, or if they have
 // more than `most` bytes together: a small file can hold gigabytes of zeros, so set a
 // limit for one from somebody else.
-def unpackZip(bytes: Array<Byte>, most: Int = 2147483647): List<#ArchiveEntry> = {
+def unpackZip(bytes: Array<Byte>, most: Int = 2147483647): List<ArchiveEntry> = {
   val end = zipEnd(bytes)
   mutable count = zipNumber(bytes, end + 10, 2)
   mutable at = zipNumber(bytes, end + 16, 4)
@@ -205,7 +205,7 @@ def unpackZip(bytes: Array<Byte>, most: Int = 2147483647): List<#ArchiveEntry> =
     count = zipNumber(bytes, large + 32, 8)
     at = zipNumber(bytes, large + 48, 8)
   }
-  val entries: Array<#ArchiveEntry> = Array#empty()
+  val entries: Array<ArchiveEntry> = Array#empty()
   mutable left = most
   mutable next = zipInt(at)
   while(count > 0L) {
@@ -222,7 +222,7 @@ def unpackZip(bytes: Array<Byte>, most: Int = 2147483647): List<#ArchiveEntry> =
 }
 
 // The entry that the directory describes at `at`.
-private def zipEntry(bytes: Array<Byte>, at: Int, nameSize: Int, extraSize: Int, left: Int, most: Int): #ArchiveEntry = {
+private def zipEntry(bytes: Array<Byte>, at: Int, nameSize: Int, extraSize: Int, left: Int, most: Int): ArchiveEntry = {
   val written = archiveName(archiveRaw(bytes, at + 46, at + 46 + nameSize))
   val flags = int(zipNumber(bytes, at + 8, 2))
   val method = int(zipNumber(bytes, at + 10, 2))
@@ -268,7 +268,7 @@ private def zipEntry(bytes: Array<Byte>, at: Int, nameSize: Int, extraSize: Int,
   val isDirectory = written.endsWith("/")
   val isLink = (mode & 61440) == 40960
   val permissions = if(mode == 0) (if(isDirectory) "rwxr-xr-x" else "rw-r--r--") else archivePermissions(mode)
-  #ArchiveEntry(archiveWithoutSlash(written), if(isLink) "" else rawText(whole), modified, permissions, isDirectory, if(isLink) rawText(whole) else "")
+  ArchiveEntry { name = archiveWithoutSlash(written); content = if(isLink) "" else rawText(whole); modified; permissions; isDirectory; link = if(isLink) rawText(whole) else "" }
 }
 
 // The time of MS-DOS, which does not say of what zone.
@@ -280,7 +280,7 @@ private def zipTime(date: Int, time: Int): Long = {
 }
 
 // A zip file with these entries, each compressed if that makes it smaller.
-def packZip(entries: List<#ArchiveEntry>): Array<Byte> = {
+def packZip(entries: List<ArchiveEntry>): Array<Byte> = {
   val out: Array<Byte> = Array#empty()
   val directory: Array<Byte> = Array#empty()
   if(size(entries) >= 65535) __fail("a zip file has at most 65534 entries")
@@ -407,8 +407,8 @@ private def tarExtended(bytes: Array<Byte>, before: Map<String, String>): Map<St
 
 // The entries of a tar file; for a `.tar.gz`, `unpackTar(gunzip(bytes))`. Devices and
 // the like are left out, and a hard link becomes a copy.
-def unpackTar(bytes: Array<Byte>): List<#ArchiveEntry> = {
-  val entries: Array<#ArchiveEntry> = Array#empty()
+def unpackTar(bytes: Array<Byte>): List<ArchiveEntry> = {
+  val entries: Array<ArchiveEntry> = Array#empty()
   mutable places: Map<String, Int> = %[]
   mutable always: Map<String, String> = %[]
   mutable once: Map<String, String> = %[]
@@ -443,7 +443,7 @@ def unpackTar(bytes: Array<Byte>): List<#ArchiveEntry> = {
         if((kind == 0 || kind == 48 || kind == 55 || kind == 50 || isDirectory || isCopy) && name != ".") {
           places = Map#put(places, name, entries.size())
           val whole = if(isCopy) entries[places[tarPlain(target)]].content else if(isDirectory || kind == 50) "" else content
-          entries.push(#ArchiveEntry(name, whole, modified, archivePermissions(int(tarNumber(bytes, at + 100, 8) & 511L)), isDirectory, if(kind == 50) target else ""))
+          entries.push(ArchiveEntry { name; content = whole; modified; permissions = archivePermissions(int(tarNumber(bytes, at + 100, 8) & 511L)); isDirectory; link = if(kind == 50) target else "" })
         }
         once = %[]
       }
@@ -476,7 +476,7 @@ private def tarOctal(value: Long, count: Int): String = {
   text
 }
 
-private def tarHeader(out: Array<Byte>, name: String, kind: String, size: Int, entry: #ArchiveEntry, link: String): Unit = {
+private def tarHeader(out: Array<Byte>, name: String, kind: String, size: Int, entry: ArchiveEntry, link: String): Unit = {
   val start = out.size()
   def field(text: String, count: Int): Unit = {
     archivePut(out, text)
@@ -524,7 +524,7 @@ private def tarLine(key: String, value: String): String = {
 private def tarIsShort(text: String): Boolean = String#byteLength(text) <= 100 && String#byteLength(text) == length(text)
 
 // A tar file with these entries.
-def packTar(entries: List<#ArchiveEntry>): Array<Byte> = {
+def packTar(entries: List<ArchiveEntry>): Array<Byte> = {
   val out: Array<Byte> = Array#empty()
   foreach(entry in entries) {
     val name = if(entry.isDirectory) entry.name + "/" else entry.name

@@ -8,6 +8,7 @@
 use klassic_span::collections::HashSet;
 
 use klassic_span::{Diagnostic, Severity, SourceFile, Span};
+use klassic_syntax::old_records::old_records;
 use klassic_syntax::{BinaryOp, ExitKind, Expr, StringPart, is_default_name};
 
 use crate::deprecation::{parsed_module, top_level};
@@ -81,6 +82,7 @@ pub(crate) fn warnings(
     });
     lints.program(&items, private);
     lints.habits(&items, private.is_some());
+    lints.old_records(view);
     lints
         .found
         .sort_by_key(|warning| warning.span.map(|span| span.start));
@@ -120,6 +122,30 @@ fn collect_variables(expr: &Expr, into: &mut HashSet<String>) {
         _ => {}
     }
     expr.for_each_child(&mut |child| collect_variables(child, into));
+}
+
+impl Lints<'_> {
+    /// `#Point(1, 2)`: one warning for the whole file, since `check --fix`
+    /// changes all of it.
+    fn old_records(&mut self, view: &UserSourceView) {
+        let places = old_records(&view.source);
+        let Some(first) = places.first() else {
+            return;
+        };
+        let name = &view.source.text()[first.start + 1..first.end];
+        let others = match places.len() {
+            1 => String::new(),
+            count => format!(", here and in {} other places", count - 1),
+        };
+        self.warn(
+            Span::new(first.start + self.start, first.end + self.start),
+            format!(
+                "`#{name}` is the old way to write the record `{name}`{others}: the type is \
+                 `{name}`, a value `{name} {{ field = value; ... }}`; `klassic check --fix` \
+                 changes it"
+            ),
+        );
+    }
 }
 
 struct Lints<'a> {

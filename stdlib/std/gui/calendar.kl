@@ -92,7 +92,7 @@ private val guiMonthNames = ["January", "February", "March", "April", "May", "Ju
 // keyboard is here.
 record GuiCalendar { id: Int; title: Widget; page: Widget; shown: Array<Int>; chosen: Array<String>; state: Array<Int> }
 
-private val guiCalendars: Array<#GuiCalendar> = Array#empty()
+private val guiCalendars: Array<GuiCalendar> = Array#empty()
 // For calendars and date pickers: the first and the last date to choose, if any.
 private val guiDateLimits: Array<(Int, String, String)> = Array#empty()
 
@@ -133,12 +133,12 @@ private def guiDayBox(page: Widget, x: Int, y: Int, width: Int, height: Int, cho
 }
 
 // The first day on the page, which is often one of the month before.
-private def guiFirstShown(calendar: #GuiCalendar): Array<Int> = {
+private def guiFirstShown(calendar: GuiCalendar): Array<Int> = {
   val shown = calendar.shown
   guiDayAway(Array#fromList([shown[0], shown[1], 1]), -((guiWeekday(shown[0], shown[1], 1) - backendFirstDay() + 7) % 7))
 }
 
-private def guiDrawCalendar(calendar: #GuiCalendar): Unit = {
+private def guiDrawCalendar(calendar: GuiCalendar): Unit = {
   val page = calendar.page
   val shown = calendar.shown
   val state = calendar.state
@@ -187,7 +187,7 @@ private def guiDrawCalendar(calendar: #GuiCalendar): Unit = {
   setAccessibleName(page, if(state[0] == 1) guiFour(shown[0]) + "-" + guiTwo(shown[1]) else guiDateFrom(shown))
 }
 
-private def guiShowDay(calendar: #GuiCalendar, day: Array<Int>): Unit = {
+private def guiShowDay(calendar: GuiCalendar, day: Array<Int>): Unit = {
   if(day[0] >= 1 && day[0] <= 9999) {
     calendar.shown[0] = day[0]
     calendar.shown[1] = day[1]
@@ -197,7 +197,7 @@ private def guiShowDay(calendar: #GuiCalendar, day: Array<Int>): Unit = {
 }
 
 // The day or the month at a place of the page, or -1.
-private def guiCalendarPlace(calendar: #GuiCalendar, x: Int, y: Int): Int = {
+private def guiCalendarPlace(calendar: GuiCalendar, x: Int, y: Int): Int = {
   val months = calendar.state[0] == 1
   if(x < 0 || y < (if(months) 0 else guiDayTall) || x >= 7 * guiDayWide || y >= 7 * guiDayTall) -1
   else if(months) y / (7 * guiDayTall / 4) * 3 + x / (7 * guiDayWide / 3)
@@ -205,7 +205,7 @@ private def guiCalendarPlace(calendar: #GuiCalendar, x: Int, y: Int): Int = {
 }
 
 // Make one in `parent`. `pick` is called with each date that the user chooses.
-private def guiMakeCalendar(parent: Widget, limited: Int, date: String, pick: (String) => Unit): #GuiCalendar = {
+private def guiMakeCalendar(parent: Widget, limited: Int, date: String, pick: (String) => Unit): GuiCalendar = {
   val top = row(parent).spacing(2).align("fill")
   val title = button(top, "").flat()
   spacer(top)
@@ -213,7 +213,7 @@ private def guiMakeCalendar(parent: Widget, limited: Int, date: String, pick: (S
   val forth = button(top, "").icon("right").flat()
   val page = canvas(parent, 7 * guiDayWide, 7 * guiDayTall).align("center")
   val now = guiReadDate(date)
-  val calendar = #GuiCalendar(limited, title, page, if(now.size() == 3) now else guiToday(), Array#new(1, date), Array#fromList([0, -1, 0]))
+  val calendar = GuiCalendar { id = limited; title; page; shown = if(now.size() == 3) now else guiToday(); chosen = Array#new(1, date); state = Array#fromList([0, -1, 0]) }
   val state = calendar.state
   val turn = (by: Int) => guiShowDay(calendar, guiMonthAway(calendar.shown, if(state[0] == 1) by * 12 else by))
   val look = (months: Int) => {
@@ -284,7 +284,7 @@ def calendar(parent: Widget, date: String = "", onChange: (String) => Unit = gui
 }
 
 private def guiPickDate(id: Int): Unit = {
-  val asked = popup(#Widget(id))
+  val asked = popup(Widget { id })
   val shown = guiMakeCalendar(asked, id, guiTexts[id][tText], (date) => {
     close(asked)
     guiTexts[id][tText] = date

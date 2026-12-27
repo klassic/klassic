@@ -3,14 +3,14 @@ import std.list
 record Room { name: String; exits: Map<String, String> }
 record Game { here: String; bag: List<String>; turns: Int }
 val rooms = %[
-  "hall": #Room("Hall", %["north": "attic"])
-  "attic": #Room("Attic", %["south": "hall"])
+  "hall": Room { name = "Hall"; exits = %["north": "attic"] }
+  "attic": Room { name = "Attic"; exits = %["south": "hall"] }
 ]
 val commands = %[
-  "take": (g: Game, arg: String) => #Game(g.here, [arg] + g.bag, g.turns + 1)
+  "take": (g: Game, arg: String) => Game { here = g.here; bag = [arg] + g.bag; turns = g.turns + 1 }
   "go": (g: Game, arg: String) => {
     val to = rooms[g.here].exits.get(arg)
-    if(to == null) g else #Game(to, g.bag, g.turns + 1)
+    if(to == null) g else Game { here = to; bag = g.bag; turns = g.turns + 1 }
   }
 ]
 def play(g, line) = {
@@ -18,6 +18,6 @@ def play(g, line) = {
   val c = commands.get(parts[0])
   if(c == null) { println("? #{line}"); g } else c(g, parts[1])
 }
-val end = ["take lamp" "go north" "go west" "dance now" "take rope"].foldLeft(#Game("hall", [], 0), (g, l) => play(g, l))
+val end = ["take lamp" "go north" "go west" "dance now" "take rope"].foldLeft(Game { here = "hall"; bag = []; turns = 0 }, (g, l) => play(g, l))
 println(end)
 println("#{rooms[end.here].name}: #{end.bag.join(" ")}")

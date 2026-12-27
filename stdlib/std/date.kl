@@ -16,11 +16,11 @@ enum WeekStart {
   case Sunday
 }
 
-private def dateDays(d: #Date): Int = int(timeFloorDiv(millisOf(d.year, d.month, d.day), 86400000L))
+private def dateDays(d: Date): Int = int(timeFloorDiv(millisOf(d.year, d.month, d.day), 86400000L))
 
-private def dateOfDays(days: Int): #Date = {
+private def dateOfDays(days: Int): Date = {
   val found = toDate(long(days) * 86400000L)
-  #Date(found.year, found.month, found.day)
+  Date { year = found.year; month = found.month; day = found.day }
 }
 
 // How many days the month has. Month 13 is the January after it.
@@ -30,44 +30,44 @@ def daysInMonth(year: Int, month: Int): Int =
 def isLeapYear(year: Int): Boolean = daysInMonth(year, 2) == 29
 
 // The date, or an error if the calendar has none like it.
-def date(year: Int, month: Int, day: Int): #Date = {
+def date(year: Int, month: Int, day: Int): Date = {
   if(month < 1 || month > 12) __fail("there is no month #{month}")
   if(day < 1 || day > daysInMonth(year, month)) __fail("#{timePad4(year)}-#{timePad2(month)} has no day #{day}")
-  #Date(year, month, day)
+  Date { year; month; day }
 }
 
 // The date on the calendar of the zone at a point in time, and now.
-def dateAt(millis: Long, zone: #Zone = localZone()): #Date = {
+def dateAt(millis: Long, zone: Zone = localZone()): Date = {
   val found = zone.date(millis)
-  #Date(found.year, found.month, found.day)
+  Date { year = found.year; month = found.month; day = found.day }
 }
 
-def today(zone: #Zone = localZone()): #Date = dateAt(nowMillis(), zone)
+def today(zone: Zone = localZone()): Date = dateAt(nowMillis(), zone)
 
 // The date that `text` writes, as `2026-01-31` or in the way of `pattern`, like that
 // of `parse` in `std.zone`.
-def parseDate(text: String, pattern: String = "%Y-%m-%d"): #Date = dateAt(utcZone().parse(text, pattern), utcZone())
+def parseDate(text: String, pattern: String = "%Y-%m-%d"): Date = dateAt(utcZone().parse(text, pattern), utcZone())
 
-private def datePlusMonths(d: #Date, months: Int): #Date = {
+private def datePlusMonths(d: Date, months: Int): Date = {
   val count = long(d.year) * 12L + long(d.month) - 1L + long(months)
   val year = int(timeFloorDiv(count, 12L))
   val month = int(count - long(year) * 12L) + 1
   val last = daysInMonth(year, month)
-  #Date(year, month, if(d.day > last) last else d.day)
+  Date { year; month; day = if(d.day > last) last else d.day }
 }
 
-private def dateWeekday(d: #Date): Int = {
+private def dateWeekday(d: Date): Int = {
   val days = long(dateDays(d)) + 4L
   int(days - timeFloorDiv(days, 7L) * 7L)
 }
 
 // Monday of the first week, the one with January 4th in it.
 private def dateFirstWeek(year: Int): Int = {
-  val fourth = #Date(year, 1, 4)
+  val fourth = Date { year; month = 1; day = 4 }
   dateDays(fourth) - (dateWeekday(fourth) + 6) % 7
 }
 
-private def dateWeek(d: #Date): (Int, Int) = {
+private def dateWeek(d: Date): (Int, Int) = {
   val days = dateDays(d)
   val year =
     if(days >= dateFirstWeek(d.year + 1)) d.year + 1
@@ -76,7 +76,7 @@ private def dateWeek(d: #Date): (Int, Int) = {
   (year, (days - dateFirstWeek(year)) / 7 + 1)
 }
 
-private def dateMonthsUntil(from: #Date, to: #Date): Int = {
+private def dateMonthsUntil(from: Date, to: Date): Int = {
   val months = (to.year - from.year) * 12 + to.month - from.month
   // The last of a month counts as the day the month does not have.
   if(months > 0 && dateDays(datePlusMonths(from, months)) > dateDays(to)) months - 1
@@ -89,37 +89,37 @@ extension (this: Date) {
   def toString(): String = timePad4(this.year) + "-" + timePad2(this.month) + "-" + timePad2(this.day)
 
   // `due + 14` is two weeks later, `due - start` the days between them.
-  def plus(days: Int): #Date = dateOfDays(dateDays(this) + days)
-  def minus(other: #Date): Int = dateDays(this) - dateDays(other)
-  def compare(other: #Date): Int = dateDays(this) - dateDays(other)
+  def plus(days: Int): Date = dateOfDays(dateDays(this) + days)
+  def minus(other: Date): Int = dateDays(this) - dateDays(other)
+  def compare(other: Date): Int = dateDays(this) - dateDays(other)
 
   // The same day in another month, or the last one if the month is too short:
   // January 31st and one month is February 28th or 29th.
-  def plusMonths(months: Int): #Date = datePlusMonths(this, months)
-  def plusYears(years: Int): #Date = datePlusMonths(this, years * 12)
+  def plusMonths(months: Int): Date = datePlusMonths(this, months)
+  def plusYears(years: Int): Date = datePlusMonths(this, years * 12)
 
   // Whole months and years from this date to the other, below 0 if that is before.
-  def monthsUntil(other: #Date): Int = dateMonthsUntil(this, other)
-  def yearsUntil(other: #Date): Int = dateMonthsUntil(this, other) / 12
+  def monthsUntil(other: Date): Int = dateMonthsUntil(this, other)
+  def yearsUntil(other: Date): Int = dateMonthsUntil(this, other) / 12
 
   // From 0 for Sunday to 6 for Saturday.
   def weekday(): Int = dateWeekday(this)
   def isWeekend(): Boolean = dateWeekday(this) % 6 == 0
 
   // From 1 on.
-  def dayOfYear(): Int = dateDays(this) - dateDays(#Date(this.year, 1, 1)) + 1
+  def dayOfYear(): Int = dateDays(this) - dateDays(Date { year = this.year; month = 1; day = 1 }) + 1
 
   // The year and the number of the week by ISO 8601: weeks begin on Monday, and the
   // first of a year has January 4th in it.
   def week(): (Int, Int) = dateWeek(this)
 
-  def startOfWeek(first: WeekStart = Monday): #Date = this + -((dateWeekday(this) + (if(first == Monday) 6 else 0)) % 7)
-  def startOfMonth(): #Date = #Date(this.year, this.month, 1)
-  def endOfMonth(): #Date = #Date(this.year, this.month, daysInMonth(this.year, this.month))
+  def startOfWeek(first: WeekStart = Monday): Date = this + -((dateWeekday(this) + (if(first == Monday) 6 else 0)) % 7)
+  def startOfMonth(): Date = Date { year = this.year; month = this.month; day = 1 }
+  def endOfMonth(): Date = Date { year = this.year; month = this.month; day = daysInMonth(this.year, this.month) }
 
   // The days from this one up to `end`, without `end`.
-  def until(end: #Date): List<#Date> = {
-    val days: Array<#Date> = Array#empty()
+  def until(end: Date): List<Date> = {
+    val days: Array<Date> = Array#empty()
     mutable at = dateDays(this)
     while(at < dateDays(end)) {
       days.push(dateOfDays(at))
@@ -129,7 +129,7 @@ extension (this: Date) {
   }
 
   // When it is that time of this day in the zone.
-  def at(hour: Int = 0, minute: Int = 0, second: Int = 0, zone: #Zone = localZone()): Long =
+  def at(hour: Int = 0, minute: Int = 0, second: Int = 0, zone: Zone = localZone()): Long =
     zone.millisOf(this.year, this.month, this.day, hour, minute, second)
 
   // As `format` of `std.zone`: `%d.%m.%Y`, `%A, %e %B`.
@@ -184,9 +184,9 @@ def parseDuration(text: String): Long = {
   if(negative) -millis else millis
 }
 
-instance JsonForm<#Date> where {
-  def toJson(value: #Date): Json = JStr(value.toString())
-  def readJson(json: Json, place: List<String>): #Date = json match {
+instance JsonForm<Date> where {
+  def toJson(value: Date): Json = JStr(value.toString())
+  def readJson(json: Json, place: List<String>): Date = json match {
     case JStr(text) => attempt(() => parseDate(text)) match {
       case Ok(d) => d
       case Err(_) => jsonMismatch(json, place, "a date like 2026-01-31")

@@ -72,7 +72,7 @@ private def concurrentTell(place: Long): Unit =
 // `state` holds 1 while a thread has the lock.
 record Lock { place: Long; state: Array<Int> }
 
-def lock(): #Lock = #Lock(concurrentPlace(), Array#new(1, 0))
+def lock(): Lock = Lock { place = concurrentPlace(); state = Array#new(1, 0) }
 
 extension (this: Lock) {
   // The value of `f()`, during which no other thread is in `hold` of this
@@ -118,7 +118,7 @@ record Channel<'a> { place: Long; items: Array<'a>; state: Array<Int> }
 // waits as well.
 def channel(capacity: Int = 0): Channel<'a> = {
   if(capacity < 0) __fail("a channel cannot have the capacity #{capacity}")
-  #Channel(concurrentPlace(), Array#empty(), Array#fromList([0, 0, capacity]))
+  Channel { place = concurrentPlace(); items = Array#empty(); state = Array#fromList([0, 0, capacity]) }
 }
 
 // The next value, or `None` at the time `end`, unless that is negative.
@@ -220,7 +220,7 @@ def task(f: () => 'a): Task<'a> = {
     concurrentTell(place)
     concurrentLeave(place)
   })
-  #Task(place, outcome)
+  Task { place; outcome }
 }
 
 extension <a>(this: Task<a>) {

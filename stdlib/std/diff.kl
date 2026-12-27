@@ -18,7 +18,7 @@ enum Change<a> {
 record DiffWork { a: Array<Int>; b: Array<Int>; removed: Array<Boolean>; added: Array<Boolean>; forward: Array<Int>; backward: Array<Int> }
 
 // A place that a shortest way from (`x0`, `y0`) to (`x1`, `y1`) passes, as `[x, y]`.
-private def diffMiddle(w: #DiffWork, x0: Int, y0: Int, x1: Int, y1: Int): Array<Int> = {
+private def diffMiddle(w: DiffWork, x0: Int, y0: Int, x1: Int, y1: Int): Array<Int> = {
   val a = w.a
   val b = w.b
   val ahead = w.forward
@@ -77,7 +77,7 @@ private def diffMiddle(w: #DiffWork, x0: Int, y0: Int, x1: Int, y1: Int): Array<
   Array#fromList([x0, y0])
 }
 
-private def diffBetween(w: #DiffWork, from: Int, fromB: Int, to: Int, toB: Int): Unit = {
+private def diffBetween(w: DiffWork, from: Int, fromB: Int, to: Int, toB: Int): Unit = {
   mutable x0 = from
   mutable y0 = fromB
   mutable x1 = to
@@ -127,7 +127,7 @@ private def diffSlide(items: Array<Int>, changed: Array<Boolean>): Unit = {
   }
 }
 
-private def diffWork(before: Array<'a>, after: Array<'a>): #DiffWork = {
+private def diffWork(before: Array<'a>, after: Array<'a>): DiffWork = {
   mutable numbers: Map<'a, Int> = %[]
   def numbered(items: Array<'a>): Array<Int> = {
     val found: Array<Int> = Array#empty()
@@ -164,7 +164,7 @@ private def diffWork(before: Array<'a>, after: Array<'a>): #DiffWork = {
     found
   }
   val room = placesA.size() + placesB.size() + 5
-  val inner = #DiffWork(picked(a, placesA), picked(b, placesB), Array#new(placesA.size() + 1, false), Array#new(placesB.size() + 1, false), Array#new(room, 0), Array#new(room, 0))
+  val inner = DiffWork { a = picked(a, placesA); b = picked(b, placesB); removed = Array#new(placesA.size() + 1, false); added = Array#new(placesB.size() + 1, false); forward = Array#new(room, 0); backward = Array#new(room, 0) }
   diffBetween(inner, 0, 0, placesA.size(), placesB.size())
   def carry(places: Array<Int>, from: Array<Boolean>, to: Array<Boolean>): Unit = {
     mutable i = 0
@@ -177,7 +177,7 @@ private def diffWork(before: Array<'a>, after: Array<'a>): #DiffWork = {
   carry(placesB, inner.added, added)
   diffSlide(a, removed)
   diffSlide(b, added)
-  #DiffWork(a, b, removed, added, Array#empty(), Array#empty())
+  DiffWork { a; b; removed; added; forward = Array#empty(); backward = Array#empty() }
 }
 
 // The items of both lists in order, each with what became of it. There are as few

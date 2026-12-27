@@ -325,7 +325,9 @@ class Writer:
         if target.name.startswith("record {"):
             named = lambda part: "%s: %s" % (part.name, self.value(part, depth + 1))
             return "record { %s }" % self.parts(fields, depth, named, "; ")
-        return "#%s(%s)" % (target.name, self.parts(fields, depth))
+        named = lambda part: "%s = %s" % (part.name, self.value(part, depth + 1))
+        shown = self.parts(fields, depth, named, "; ")
+        return "%s { %s }" % (target.name, shown) if shown else target.name + " {}"
 
 
 def object_parts(memory, shape, address):

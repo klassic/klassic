@@ -1,9 +1,9 @@
-#Number(9)
-#Number(0)
-#Number(1)
-#Number(2)
-#Number(3)
-#Number(6)
+Number { value = 9 }
+Number { value = 0 }
+Number { value = 1 }
+Number { value = 2 }
+Number { value = 3 }
+Number { value = 6 }
 INVALID_ARGUMENT: 負 is 100% wrong
 DEADLINE_EXCEEDED: the answer did not come in time
 Err(UNIMPLEMENTED: there is no method /demo.Math/Missing)

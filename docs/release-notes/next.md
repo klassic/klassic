@@ -3,7 +3,7 @@
 - `floor` rounds down, as in other languages: `floor(-2.5)` is `-3`. It was `-2`, the
   same as `int(-2.5)`, which still drops the digits behind the point.
 - `std.http`: the record `Response` has a fourth field, `stream`. Make answers with
-  `respond`, which is as it was, instead of `#Response(...)`.
+  `respond`, which is as it was, instead of making a `Response` yourself.
 - `'a` in the body of a function means the `'a` of its signature. Before,
   `val y: 'a = 3` was accepted in `def f(x: 'a)` whatever `x` was; now that
   makes `f` a function of `Int`s.
@@ -20,6 +20,11 @@
 - `xs.groupBy(key)` answers a map with a list for each key, not a list of records with
   `key` and `items`: write `foreach((key, items) in xs.groupBy(f))`. This is what
   `groupToMap` was, which is deprecated now.
+
+- A record is shown as it is written now, `Point { x = 1; y = 2 }`, by `println`,
+  `#{...}` and `toString`. It was `#Point(1, 2)`.
+- There is no record `Point` any more unless the program declares one:
+  `record Point { x: Int; y: Int }`.
 
 ## Windows and widgets
 
@@ -96,11 +101,17 @@ More for `std.gui`:
 
 ## Language
 
+- **Records without `#`:** `Point { x = 1; y = 2 }` makes a record, and its type is
+  `Point`. The fields stand in any order, and `x` alone is short for `x = x`.
+  Patterns look the same and may leave fields out: `case Point { x; y = 0 } =>`,
+  `val Point { x } = p`. `#Point(1, 2)` and the type `#Point` still work, with a
+  warning; `klassic check --fix` rewrites them.
+
 - The methods of a type class can be written like functions, `def show(x: a): String`
   for `show: (a) => String`, and the `where` before the `{` of a type class or
   an instance may be left out.
 - **JSON for the types of a program:** `encode(user)` and
-  `val user: #User = decode(text)` in `std.json` work for every record and enum
+  `val user: User = decode(text)` in `std.json` work for every record and enum
   whose parts JSON can hold, without code for it. A document that does not fit is
   an error that says where: `$.friends[2].age needs a whole number, not "x"`.
   `decodeCsv` and `encodeCsv` in `std.csv` do the same for tables, and `decodeRows`
@@ -109,7 +120,7 @@ More for `std.gui`:
   extension methods `plus`, `compare` and so on of a record or an enum, so
   `Decimal`s are calculated like other numbers. An extension method `toString`
   decides how the values of a type are shown.
-- `println` and `#{...}` show a `Decimal` as `1.5`, not as `#Decimal(1.5)`.
+- `println` and `#{...}` show a `Decimal` as `1.5`, not as a record.
 - `FileInput#embedded("page.html")` and `Dir#embedded("static")` make files part of the
   executable, and `embedded` of a router of `std.web` serves them.
 - `Time#nanos()`, nanoseconds on a clock that only goes forward.
@@ -126,7 +137,7 @@ More for `std.gui`:
   own, and for a `Decimal`; so do the other operators, and `val add = (a, b) => a + b`.
   It was refused with "missing instance for Plus".
 - A field of a record can have a default value: `record Window { title: String;
-  width: Int = 640 }`, `#Window("a")`. `decode` of `std.json` and its relatives take
+  width: Int = 640 }`, `Window { title = "a" }`. `decode` of `std.json` and its relatives take
   it for a member that is not there.
 - **Other names for types:** `type Stock = Map<String, Int>`, `type Pair<a> = (a, a)`,
   in modules and functions as well.
@@ -135,8 +146,8 @@ More for `std.gui`:
 - `ch.foreach(f)` of `std.concurrent` takes what comes over a channel until it is
   closed.
 - `transpose` of `std.list`, the columns of a table.
-- **Records are taken apart like enums:** `case #Point(x, 0) =>` in a `match`,
-  `val #Point(x, y) = p`, `foreach(#Point(x, y) in points)`, and in the parameters of
+- **Records are taken apart like enums:** `case Point { x; y = 0 } =>` in a `match`,
+  `val Point { x; y } = p`, `foreach(Point { x } in points)`, and in the parameters of
   functions and lambdas. The compiler names a value that no `case` covers.
 - A `match` on a number or a string has to have a `case _`, or another one that takes
   every value. Without it the program ended at the first value that no `case` took.
@@ -150,11 +161,11 @@ More for `std.gui`:
   was one before, so that these were type errors.
 - `text.substring(1)` goes to the end of the text, `text.padStart(5)` and
   `text.padEnd(5)` fill up with spaces.
-- `val first: #Lens<#Person, String> = #Lens((p) => p.name, ...)`: the declared type says
+- `val first: Lens<Person, String> = Lens { get = (p) => p.name; ... }`: the declared type says
   what the lambdas in a constructor take, so that `p.copy(name = n)` works in them.
 - Where the type of an `if` or a `match` is declared, an error about its branches is
   shown at the branch that is of another type, not always at the later one.
-- `#Itm(1)` for a record that is not there is an "unknown record `Itm`", with what
+- `Itm { n = 1 }` for a record that is not there is an "unknown record `Itm`", with what
   may have been meant.
 - A type that is not written right is refused where the mistake is: "expected a type"
   for `Map<String,, Int>`, "`Map` takes 2 type arguments but got 1" for `Map<String>`.
@@ -284,6 +295,9 @@ More for `std.gui`:
 
 ## Speed
 
+- Programs that import a large module compile faster: one that only imports
+  `std.http` takes a seventh of the time, one that gets a page with it less than
+  half. All others take 15 to 20 % less, and `klassic check` 25 % less.
 - Functions that make no objects, only read them, no longer note for the collector
   what they need after a call: counting the leaves of a tree takes a third less time.
 - On Linux x86-64 the heap asks for pages of 2 MB, so that the first use of its
@@ -357,7 +371,7 @@ More for `std.gui`:
   v0.12.1 refuses `xs[1] = null`, and older versions made an empty list of it.
   `Array<Int?>` can be made like that too.
 - The declared type of a value says what may be null in it, so that
-  `val b: #Box<Int?> = #Box(3, [null, 2])` is accepted. Before, the 3 decided.
+  `val b: Box<Int?> = Box { first = 3; others = [null, 2] }` is accepted. Before, the 3 decided.
 - On Windows a tree chose its first node, and called `onSelect` for it, as soon as
   it got the keyboard.
 - Shift+Tab goes back from a text area. It typed a tab, as Tab does there.
@@ -413,7 +427,7 @@ More for `std.gui`:
 - When the compiler cannot build a use of a generic function, it says so. It could
   report a type mismatch at some other place.
 - With `record Box<a> { v: a; n: Int }`, a function on boxes kept in a box, as in
-  `#Box((x: Box<Int>) => x.v, 1)`, lost its argument when it was read: `(b.v)(c)`
+  `Box { f = (x: Box<Int>) => x.v; v = 1 }`, lost its argument when it was read: `(b.v)(c)`
   was refused.
 - A `Double` or `Float32` that lies in the middle between two texts of the same
   length is shown with the even last digit, as in Python, Go and JavaScript:

@@ -10,7 +10,7 @@ record User { name: String; age: Int; tags: List<String> }
 val last: Array<String> = Array#new(1, "")
 
 // The last values with which `holds` was false: those of the report.
-def simplest(name: String, make: (#Values) => 'a, holds: ('a) => Boolean, seed: Long, runs: Int = 300): Unit = {
+def simplest(name: String, make: (Values) => 'a, holds: ('a) => Boolean, seed: Long, runs: Int = 300): Unit = {
   last[0] = "nothing"
   val outcome = attempt(() => forAll((v) => {
     val value = make(v)
@@ -39,7 +39,7 @@ simplest("odd", (v) => {
   v.require(n % 2 == 1)
   n
 }, (n) => n < 100, 13L)
-simplest("user", (v) => v.made(() => #User(v.text(), v.int(0, 150), v.list(() => v.oneOf(["a", "b", "admin"])))),
+simplest("user", (v) => v.made(() => User { name = v.text(); age = v.int(0, 150); tags = v.list(() => v.oneOf(["a", "b", "admin"])) }),
   (u) => u.age < 18 || !contains("#{u.tags}", "admin"), 14L, runs = 2000)
 println(attempt(() => forAll((v) => v.require(false), runs = 5)))
 
@@ -60,6 +60,6 @@ println(seen)
 
 val timing = measure("sleep", () => sleep(5), samples = 3, millis = 20)
 println(timing.least >= 4000000.0 && timing.middle <= timing.most && timing.calls >= 3L)
-println(#Timing("quick", 12.34, 12.0, 12.5, 1L).line())
-println(#Timing("slow", 2050000000.0, 2000000000.0, 3075000000.0, 1L).line())
-println(#Timing("a", 10.0, 9.0, 11.0, 1L).timesAsLong(#Timing("b", 4.0, 4.0, 4.0, 1L)))
+println(Timing { name = "quick"; middle = 12.34; least = 12.0; most = 12.5; calls = 1L }.line())
+println(Timing { name = "slow"; middle = 2050000000.0; least = 2000000000.0; most = 3075000000.0; calls = 1L }.line())
+println(Timing { name = "a"; middle = 10.0; least = 9.0; most = 11.0; calls = 1L }.timesAsLong(Timing { name = "b"; middle = 4.0; least = 4.0; most = 4.0; calls = 1L }))

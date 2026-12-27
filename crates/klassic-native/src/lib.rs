@@ -46,6 +46,8 @@ pub struct NativeCompilerConfig {
     pub target: NativeTarget,
     pub deny_trust: bool,
     pub warn_trust: bool,
+    /// Only whether the program can be built is wanted, not the executable.
+    pub problems_only: bool,
     /// `--deny-warnings`: a program with warnings does not build.
     pub deny_warnings: bool,
     /// For a debugger: every variable has its value until its scope ends, also
@@ -1291,13 +1293,13 @@ fn compile_new_program(
     let mut checked = CheckedProgram::check_written(expr).map_err(|failed| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), failed.1)
     })?;
+    reachable::keep_reachable(&mut checked, prelude_offset);
     // What it cannot say in other words is left to the generator to refuse.
     if let Some(shared) = late_bindings::share_late(checked.expr())
         && let Ok(again) = CheckedProgram::check_written(shared)
     {
         checked = again;
     }
-    reachable::keep_reachable(&mut checked, prelude_offset);
     // Recursive generic functions get one monomorphic copy per concrete use;
     // the backends cannot expand them at each call site. The sized numeric
     // types are then expressed through `Int` and `Double`, which is all the
@@ -2201,6 +2203,7 @@ fn collect_pattern_bindings(pattern: &Pattern, out: &mut HashSet<String>) {
                 collect_pattern_bindings(argument, out);
             }
         }
+        Pattern::Field { value, .. } => collect_pattern_bindings(value, out),
         Pattern::Wildcard { .. }
         | Pattern::LiteralNull { .. }
         | Pattern::LiteralInt { .. }
@@ -3288,6 +3291,7 @@ fn collect_pattern_binding_names(pattern: &Pattern, names: &mut HashSet<String>)
                 collect_pattern_binding_names(arg, names);
             }
         }
+        Pattern::Field { value, .. } => collect_pattern_binding_names(value, names),
         Pattern::Wildcard { .. }
         | Pattern::LiteralNull { .. }
         | Pattern::LiteralInt { .. }

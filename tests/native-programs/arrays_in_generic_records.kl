@@ -3,7 +3,7 @@ import std.list
 
 // The elements of an array in a record with type parameters, in all widths.
 record Heap<a> { items: Array<a>; before: (a, a) => Boolean }
-def heap<a>(before: (a, a) => Boolean): Heap<a> = #Heap(Array#empty(), before)
+def heap<a>(before: (a, a) => Boolean): Heap<a> = Heap { items = Array#empty(); before }
 extension <a>(this: Heap<a>) {
   def push(x: a): Unit = {
     val h = this.items
@@ -49,7 +49,7 @@ println(filled(["pear", "fig"], (a, b) => a.length() < b.length()).drain())
 println(filled([(2.5, "b"), (1.5, "a")], (a, b) => a._1 < b._1).drain())
 
 record Series<a> { values: Array<a>; first: a; names: List<a> }
-def of<a>(xs: List<a>): Series<a> = #Series(Array#fromList(xs), xs[0], xs)
+def of<a>(xs: List<a>): Series<a> = Series { values = Array#fromList(xs); first = xs[0]; names = xs }
 def last<a>(s: Series<a>): a = s.values[s.values.size() - 1]
 val s: Series<Long> = of([40000000000L, 7L])
 println(s)
@@ -62,8 +62,8 @@ println(total([s, s]))
 // One record in another, and a chain of them.
 record Table<a, b> { key: a; series: Series<b>; more: Table<a, b>? = null }
 def depth<a, b>(t: Table<a, b>): Int = { val more = t.more; if(more != null) 1 + depth(more) else 1 }
-val inner: Table<Long, Float> = #Table(9000000000L, of([1.25F, 2.5F]))
-val outer: Table<Long, Float> = #Table(1L, of([0.5F]), inner)
+val inner: Table<Long, Float> = Table { key = 9000000000L; series = of([1.25F, 2.5F]) }
+val outer: Table<Long, Float> = Table { key = 1L; series = of([0.5F]); more = inner }
 println(depth(outer))
 println(outer.series.values[0] + last(inner.series))
 println(outer)
@@ -71,4 +71,4 @@ record Node<a> { value: a; children: Array<Node<a>> }
 def sum(n: Node<Long>): Long = { mutable all = n.value
   foreach(c in n.children) all += sum(c)
   all }
-println(sum(#Node(3000000000L, Array#fromList([#Node(4L, Array#empty())]))))
+println(sum(Node { value = 3000000000L; children = Array#fromList([Node { value = 4L; children = Array#empty() }]) }))

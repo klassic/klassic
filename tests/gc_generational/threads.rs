@@ -544,7 +544,7 @@ fn static_storage_is_private_to_each_thread() {
     let source = "record Point { x: Int; y: Int }\n\
                   def show(n: Int): Unit = {\n\
                     val s = \"n=#{n} sq=#{n * n}\"\n\
-                    val p = #Point(n, n * 2)\n\
+                    val p = Point { x = n; y = n * 2 }\n\
                     val xs = [n, n * 3]\n\
                     val parts = \"a,b,#{n}\".split(\",\")\n\
                     sleep(600)\n\
@@ -615,9 +615,9 @@ fn a_string_variable_of_the_main_program_stays_shared() {
 
     // And a mutable record.
     let source = "record P { x: Int }\n\
-                  mutable m = #P(1)\n\
-                  thread(() => { sleep(800); println(m.x); m = #P(3) })\n\
-                  m = #P(2)\n\
+                  mutable m = P { x = 1 }\n\
+                  thread(() => { sleep(800); println(m.x); m = P { x = 3 } })\n\
+                  m = P { x = 2 }\n\
                   sleep(1600)\n\
                   println(m.x)\n";
     assert_eq!(matches_direct_run("thr_shared_record", source), "2\n3\n");

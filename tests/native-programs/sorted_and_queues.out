@@ -16,7 +16,7 @@ Tom: 28
 true null null null [] 0
 3 a c b
 a c b null null true
-#Job(save, 1)
+Job { name = save; rank = 1 }
 save
 send
 tidy

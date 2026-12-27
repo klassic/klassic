@@ -30,7 +30,7 @@ def navigation(parent: Widget, onSelect: (Int) => Unit = guiIgnore, width: Int =
   guiMake(pages)
   guiInts[id][pLow] = lines
   guiInts[id][pHigh] = pages
-  #Widget(id)
+  Widget { id }
 }
 
 // Whether each line of the list `id` can be told by its icon.
@@ -108,7 +108,7 @@ private def guiForgetPage(id: Int): Unit = {
   val lines = guiLinesOfPage(id)
   val place = guiPlaceOfPage(id)
   val chosen = guiInts[lines][pValue]
-  removeRow(#Widget(lines), place)
+  removeRow(Widget { id = lines }, place)
   guiForget(id)
   val left = guiRows[lines].size()
   if(left > 0) {
@@ -149,7 +149,7 @@ def expander(parent: Widget, title: String, open: Boolean = false, onToggle: (Bo
   guiInts[id][pLow] = body
   guiInts[id][pHigh] = head
   guiFold(id, open)
-  #Widget(id)
+  Widget { id }
 }
 
 private def guiFold(id: Int, open: Boolean): Unit = {
@@ -201,11 +201,11 @@ def menuButton(parent: Widget, text: String): Widget = {
   backendMenu(menu)
   guiInts[id][pLow] = menu
   guiOn(id, aMain, () => backendDropMenu(menu, id))
-  #Widget(id)
+  Widget { id }
 }
 
 // The menu of a widget that is one or has one.
 private def guiMenuIn(widget: Widget): Widget = {
   val id = guiCheck(widget)
-  if(guiHasMenu(id)) #Widget(guiInts[id][pLow]) else widget
+  if(guiHasMenu(id)) Widget { id = guiInts[id][pLow] } else widget
 }

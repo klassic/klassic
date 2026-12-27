@@ -30,14 +30,14 @@ record Tracer {
   state: Array<Int>
   dropped: Array<Long>
   wake: Channel<Int>
-  lock: #Lock
+  lock: Lock
 }
 
 // `parent` is "" for the first one of a trace. `offset` leads from the clock that only
 // goes forward to the time of day; all spans below one share it. `status` holds the
 // message of an error, if there was one.
 record Span {
-  tracer: #Tracer
+  tracer: Tracer
   traceId: String
   id: String
   parent: String
@@ -57,7 +57,7 @@ private val traceMostAtOnce = 512
 // Send what `service` does to the collector at `url`, such as "http://localhost:4318".
 // `share` says how many of the traces are kept, 0.1 for each tenth one; traces that
 // another program began are kept if it keeps them. Spans wait for others for `millis`.
-def tracer(service: String, url: String, headers: Map<String, String> = %[], share: Double = 1.0, millis: Int = 2000): #Tracer = {
+def tracer(service: String, url: String, headers: Map<String, String> = %[], share: Double = 1.0, millis: Int = 2000): Tracer = {
   val to = (if(endsWith(url, "/")) substring(url, 0, length(url) - 1) else url) + "/v1/traces"
   val all = Map#put(headers, "Content-Type", "application/json")
   tracerTo(service, (text) => {
@@ -67,9 +67,9 @@ def tracer(service: String, url: String, headers: Map<String, String> = %[], sha
 }
 
 // Give the spans to `send` instead, as JSON in OpenTelemetry's form (OTLP).
-def tracerTo(service: String, send: (String) => Unit, share: Double = 1.0, millis: Int = 2000): #Tracer = {
+def tracerTo(service: String, send: (String) => Unit, share: Double = 1.0, millis: Int = 2000): Tracer = {
   if(!(share >= 0.0 && share <= 1.0)) __fail("the share of the traces that are kept is from 0.0 to 1.0")
-  #Tracer(service, send, share, millis, Array#empty(), Array#new(3, 0), Array#new(1, 0L), channel(1), lock())
+  Tracer { service; send; share; millis; waiting = Array#empty(); state = Array#new(3, 0); dropped = Array#new(1, 0L); wake = channel(1); lock = lock() }
 }
 
 // ---------- headers ----------------------------------------------------------------------
@@ -102,7 +102,7 @@ private def traceParent(header: String): (String, String, Boolean)? = {
 
 // ---------- spans ------------------------------------------------------------------------
 
-private def traceBegin(t: #Tracer, name: String, kind: Int, header: String): #Span = {
+private def traceBegin(t: Tracer, name: String, kind: Int, header: String): Span = {
   val start = Time#nanos()
   val offset = Time#nowMillis() * 1000000L - start
   val from = traceParent(header)
@@ -118,10 +118,10 @@ private def traceBegin(t: #Tracer, name: String, kind: Int, header: String): #Sp
   }
 }
 
-private def traceSpan(t: #Tracer, traceId: String, id: String, parent: String, name: String, kind: Int, isKept: Boolean, offset: Long, start: Long): #Span =
-  #Span(t, traceId, id, parent, name, kind, isKept, offset, start, Array#empty(), Array#empty(), Array#empty())
+private def traceSpan(t: Tracer, traceId: String, id: String, parent: String, name: String, kind: Int, isKept: Boolean, offset: Long, start: Long): Span =
+  Span { tracer = t; traceId; id; parent; name; kind; isKept; offset; start; attributes = Array#empty(); events = Array#empty(); status = Array#empty() }
 
-private def traceRun(span: #Span, f) = {
+private def traceRun(span: Span, f) = {
   mutable isDone = false
   {
     val value = f(span)
@@ -146,9 +146,9 @@ private def traceValue(value: Json): Json = value match {
 private def traceAttributes(all: List<(String, Json)>): Json =
   JArr(map(all)((each) => JObj(%["key": JStr(each._1) "value": traceValue(each._2)])))
 
-private def traceTime(span: #Span, at: Long): Json = JStr(toString(span.offset + at))
+private def traceTime(span: Span, at: Long): Json = JStr(toString(span.offset + at))
 
-private def traceEnd(span: #Span): Unit = if(span.isKept) {
+private def traceEnd(span: Span): Unit = if(span.isKept) {
   val end = Time#nanos()
   mutable members: Map<String, Json> = %[
     "traceId": JStr(span.traceId)
@@ -167,7 +167,7 @@ private def traceEnd(span: #Span): Unit = if(span.isKept) {
 
 // ---------- sending ------------------------------------------------------------------------
 
-private def traceKeep(t: #Tracer, span: Json): Unit = {
+private def traceKeep(t: Tracer, span: Json): Unit = {
   val begins = t.lock.hold(() => {
     if(t.waiting.size() >= traceMostWaiting) {
       t.dropped[0] = t.dropped[0] + 1L
@@ -187,7 +187,7 @@ private def traceKeep(t: #Tracer, span: Json): Unit = {
 }
 
 // Send what is there until nothing is.
-private def traceSending(t: #Tracer): Unit = {
+private def traceSending(t: Tracer): Unit = {
   mutable isMore = true
   while(isMore) {
     if(t.state[1] == 0 && t.waiting.size() < traceMostAtOnce) t.wake.receiveWithin(t.millis)
@@ -216,7 +216,7 @@ private def traceSending(t: #Tracer): Unit = {
   }
 }
 
-private def traceDeliver(t: #Tracer, spans: List<Json>): Unit = {
+private def traceDeliver(t: Tracer, spans: List<Json>): Unit = {
   val scope = JObj(%["scope": JObj(%["name": JStr("std.trace")]) "spans": JArr(spans)])
   val resource = JObj(%["attributes": traceAttributes([("service.name", JStr(t.service))])])
   val text = stringify(JObj(%["resourceSpans": JArr([JObj(%["resource": resource "scopeSpans": JArr([scope])])])]))

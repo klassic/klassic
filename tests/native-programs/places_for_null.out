@@ -38,7 +38,7 @@ false
 [%(1)]
 [null, []]
 false
-#Holder([null])
+Holder { a = [null] }
 [7, null]
 [false, true]
 S([1, null], 3)

@@ -142,7 +142,7 @@ itself, on a thread of its own, and the socket is closed when it ends:
 import std.http
 import std.websocket
 
-def greet(socket: #WebSocket): Unit = {
+def greet(socket: WebSocket): Unit = {
   mutable name = socket.receiveText()
   while(name != null) {
     socket.send("Hello, #{name}!")
@@ -191,7 +191,7 @@ import std.result
 import std.websocket
 
 val guard = lock()
-val people: Array<#WebSocket> = Array#empty()
+val people: Array<WebSocket> = Array#empty()
 
 def tellAll(message: Message): Unit = {
   val now = guard.hold(() => people.toList())
@@ -202,7 +202,7 @@ def tellAll(message: Message): Unit = {
   }
 }
 
-def leave(socket: #WebSocket): Unit = guard.hold(() => {
+def leave(socket: WebSocket): Unit = guard.hold(() => {
   val rest = people.toList().filter((one) => one != socket)
   while(people.size() > 0) people.pop()
   foreach(one in rest) people.push(one)
@@ -242,7 +242,7 @@ val app = router()
   .around((inside) => logged(inside, (line) => println(line)))
 
 val handler = app.handler()   // serve(8080, app.handler())
-println(handler(#Request("GET", "/users/7", "", %[], "")).body)   // user 7
+println(handler(Request { method = "GET"; path = "/users/7"; query = ""; headers = %[]; body = "" }).body)   // user 7
 ```
 
 - In a path `{name}` stands for one part and `{name...}`, at the end, for all
@@ -310,7 +310,7 @@ val app = router()
   .around((inside) => traced(inside, steps))
 
 val handler = app.handler()   // serve(8080, app.handler())
-println(handler(#Request("GET", "/users/7", "", %[], "")).body)   // user 7
+println(handler(Request { method = "GET"; path = "/users/7"; query = ""; headers = %[]; body = "" }).body)   // user 7
 println(all.text().contains("http_route=\"/users/{id}\""))        // true
 ```
 
@@ -490,14 +490,14 @@ service Greeter { rpc Greet (Question) returns (Greeting); }
 
 val listener = listen(0)   // any port that is free
 thread(() => serveOn(listener, grpcHandler(schema, %[
-  "demo.Greeter/Greet": answering((q: #Question) => {
+  "demo.Greeter/Greet": answering((q: Question) => {
     if(q.name == "") grpcFail("INVALID_ARGUMENT", "a name is needed")
-    #Greeting("Hello, #{q.name}")
+    Greeting { text = "Hello, #{q.name}" }
   })
 ])))
 
 val client = grpcClient("http://localhost:#{listener.port}", schema)
-val answer: #Greeting = callGrpc(client, "demo.Greeter/Greet", #Question("Mika"))
+val answer: Greeting = callGrpc(client, "demo.Greeter/Greet", Question { name = "Mika" })
 println(answer.text)   // Hello, Mika
 listener.close()
 ```
@@ -560,7 +560,7 @@ known about it:
 ```klassic,norun
 import std.dns
 
-mailServers("example.com")               // [#MailServer(mail.example.com, 10)]
+mailServers("example.com")               // [MailServer { name = mail.example.com; priority = 10 }]
 servicePlaces("_ldap._tcp.example.com")  // host, port, priority and weight
 dnsTexts("example.com")                  // the TXT records
 nameServers("example.com")

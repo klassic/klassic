@@ -1,12 +1,12 @@
-#Point(2.0, -6.0)
-#Point(1.0, 2.0)
-#Line(#Point(4.0, 0.75), #Point(3.0, 0.125))
-#Line(#Point(4.0, 0.75), #Point(3.0, 0.125))
-#Line(#Point(3.0, 0.125), #Point(4.0, 0.75))
+Point { x = 2.0; y = -6.0 }
+Point { x = 1.0; y = 2.0 }
+Line { from = Point { x = 4.0; y = 0.75 }; to = Point { x = 3.0; y = 0.125 } }
+Line { from = Point { x = 4.0; y = 0.75 }; to = Point { x = 3.0; y = 0.125 } }
+Line { from = Point { x = 3.0; y = 0.125 }; to = Point { x = 4.0; y = 0.75 } }
 [100, 6]
 [-1, 9]
-#Count(6, true, 30)
-[#Point(2.0, 2.0), #Point(2.0, 1.0), #Point(2.0, 0.0)]
-#(3, 6)
-#Pair(6, 6)
+Count { all = 6; even = true; last = 30 }
+[Point { x = 2.0; y = 2.0 }, Point { x = 2.0; y = 1.0 }, Point { x = 2.0; y = 0.0 }]
+record { x: 3; y: 6 }
+Pair { left = 6; right = 6 }
 3.0

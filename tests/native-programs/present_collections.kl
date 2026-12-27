@@ -20,7 +20,7 @@ def kept(n: Int): (Int, Set<Int>) = {
   if(found != null) last = found
   (0, last)
 }
-def field(p: #Page): List<List<String>> = if(p.lines != null) [p.lines, p.lines + ["c"]] else []
+def field(p: Page): List<List<String>> = if(p.lines != null) [p.lines, p.lines + ["c"]] else []
 def again(n: Int): String = {
   val found = words(n)
   if(found != null) {
@@ -37,7 +37,7 @@ def early(n: Int): Result<List<String>, String> = {
 def passed(xs: List<String>?): Boolean = xs == null
 foreach(n in [1, 0, -1]) {
   println((pair(n), option(n), kept(n)))
-  println((again(n), early(n), field(#Page(words(n), "p"))))
+  println((again(n), early(n), field(Page { lines = words(n); name = "p" })))
   val found = words(n)
   if(found != null) println((passed(found), found.isEmpty(), foldLeft(found)("")((a, b) => a + b)))
 }

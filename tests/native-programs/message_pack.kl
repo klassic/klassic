@@ -6,10 +6,10 @@ import std.result.{attempt}
 enum Kind { case Round; case Square }
 record Thing { id: Long; name: String; kind: Kind; sizes: List<Double>; more: Map<String, Int>; note: String? }
 
-val things = [#Thing(1L, "漢字", Round, [1.5 -0.0], %["a": 1 "b": -200], null) #Thing(5000000000L, "", Square, [], %[], "x")]
+val things = [Thing { id = 1L; name = "漢字"; kind = Round; sizes = [1.5 -0.0]; more = %["a": 1 "b": -200]; note = null } Thing { id = 5000000000L; name = ""; kind = Square; sizes = []; more = %[]; note = "x" }]
 val bytes = encodeMsgpack(things)
 println(toHex(bytes))
-val back: List<#Thing> = decodeMsgpack(bytes)
+val back: List<Thing> = decodeMsgpack(bytes)
 println(back == things)
 
 def show(hex: String): Unit = println(attempt(() => stringify(msgpackToJson(fromHex(hex)))))

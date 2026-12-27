@@ -1,2 +1,2 @@
-#Pers(Ann, #Addr(ROME))
-#Addr(RomeRome)
+Pers { name = Ann; addr = Addr { city = ROME } }
+Addr { city = RomeRome }

@@ -18,7 +18,7 @@ false
 [false, true, false, false]
 [true, true, true, false]
 [null, true, null, false]
-#Row([false, false, false, false, true], row)
+Row { cells = [false, false, false, false, true]; name = row }
 2
 [[false, false, true], [false, true, true]]
 [true, false, false, true]

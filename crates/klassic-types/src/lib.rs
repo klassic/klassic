@@ -303,6 +303,9 @@ struct TypeChecker {
     /// The same for every extension method selected from a receiver; the
     /// receiver is the first parameter of the recorded type.
     method_uses: Vec<RecordedUse>,
+    /// The kind of value whose member is taken at each place, as in the key of
+    /// an extension method. `None` where it is open or differs.
+    receivers: HashMap<Span, Option<String>>,
     /// When set, every unannotated `val` and `mutable` records its type
     /// here, for `CheckedProgram::variable_types`.
     variable_types: Option<Vec<RecordedUse>>,
@@ -404,7 +407,7 @@ fn next_enum_declaration_order() -> u64 {
     })
 }
 
-fn normalise_receiver_annotation(annotation: &TypeAnnotation) -> String {
+pub fn normalise_receiver_annotation(annotation: &TypeAnnotation) -> String {
     let trimmed = annotation.text.trim();
     let stripped = trimmed.strip_prefix('#').unwrap_or(trimmed);
     stripped
@@ -1080,7 +1083,6 @@ impl TypeChecker {
     fn user_record_schemas(&self) -> HashMap<String, RecordSchema> {
         self.record_schemas
             .iter()
-            .filter(|(name, _)| name.as_str() != "Point")
             .map(|(name, schema)| (name.clone(), schema.clone()))
             .collect()
     }
@@ -1127,6 +1129,10 @@ impl TypeChecker {
         };
         match pattern {
             klassic_syntax::Pattern::Wildcard { .. } => Ok(()),
+            // These are in the order of the fields by now.
+            klassic_syntax::Pattern::Field { value, .. } => {
+                self.declare_pattern_bindings(value, scrutinee_type)
+            }
             klassic_syntax::Pattern::LiteralNull { span } => {
                 let null = nullable(self.fresh_var());
                 self.compare(resolved, null, *span)
@@ -1210,7 +1216,9 @@ impl TypeChecker {
                     if self.record_schemas.contains_key(name) {
                         return Err(type_error(
                             *span,
-                            format!("`{name}` is a record, whose pattern is `#{name}(...)`"),
+                            format!(
+                                "`{name}` is a record, whose pattern is `{name} {{ field; ... }}`"
+                            ),
                         ));
                     }
                     for arg in args {
@@ -1938,7 +1946,7 @@ impl TypeChecker {
             return Err(type_error(
                 span,
                 format!(
-                    "type mismatch: #{} has {} parameters but #{} has {}",
+                    "type mismatch: {} has {} parameters but {} has {}",
                     name,
                     left_args.len(),
                     name,
@@ -4397,13 +4405,6 @@ impl TypeChecker {
         // Displaying functions take any type, but as a variable: the numeric
         // lowering has to see which one `map(xs)(toString)` settles on.
         let any = self.fresh_var();
-        self.record_schemas.insert(
-            "Point".to_string(),
-            RecordSchema {
-                type_params: Vec::new(),
-                fields: vec![("x".to_string(), Type::Int), ("y".to_string(), Type::Int)],
-            },
-        );
         for name in ["println", "print", "printlnError", "printError"] {
             self.declare_poly(
                 name.to_string(),
@@ -5874,9 +5875,16 @@ impl TypeChecker {
         }
     }
 
+    /// How to make the record `name`: `Point { x = ...; y = ... }`.
+    fn construction(&self, name: &str) -> String {
+        let fields = self.record_schemas[name].fields.iter();
+        let fields: Vec<String> = fields.map(|(field, _)| format!("{field} = ...")).collect();
+        format!("{name} {{ {} }}", fields.join("; "))
+    }
+
     fn unknown_record(&self, name: &str, span: Span) -> Diagnostic {
         let hint = if self.lookup(name).is_some() {
-            format!("; `{name}(...)`, without the `#`, is what the program has")
+            format!("; `{name}(...)` is what the program has")
         } else {
             match type_import_hint(name) {
                 hint if !hint.is_empty() => hint,
@@ -6367,6 +6375,18 @@ impl TypeChecker {
                 "_" => format!("[{}, ..._]", example[0]),
                 others => format!("[{}, {}", example[0], &others[1..]),
             }
+        } else if let Some(record) = variant.strip_prefix(RECORD_PATTERN) {
+            let names = self.record_schemas[record].fields.iter();
+            let parts: Vec<String> = names
+                .zip(&example)
+                .filter(|(_, part)| *part != "_")
+                .map(|((name, _), part)| format!("{name} = {part}"))
+                .collect();
+            if parts.is_empty() {
+                format!("{record} {{}}")
+            } else {
+                format!("{record} {{ {} }}", parts.join("; "))
+            }
         } else if fields.is_empty() {
             shown.to_string()
         } else {
@@ -6613,7 +6633,7 @@ impl TypeChecker {
             return import;
         }
         if self.record_schemas.contains_key(name) {
-            return format!("; a record is made by `#{name}(...)`");
+            return format!("; a record is made by `{}`", self.construction(name));
         }
         if let Some(schema) = self.enum_schemas.by_name.get(name)
             && let Some((variant, _)) = schema.variants.first()
@@ -6692,6 +6712,17 @@ impl TypeChecker {
         written_here: bool,
     ) -> Result<Type, Diagnostic> {
         self.select_method(None);
+        if written_here {
+            let kind = dispatch_key_for_type(&self.resolve(target_type));
+            self.receivers
+                .entry(span)
+                .and_modify(|known| {
+                    if *known != kind {
+                        *known = None;
+                    }
+                })
+                .or_insert_with(|| kind.clone());
+        }
         if field != "toString" {
             self.reject_null(target_type, span)?;
         }
@@ -7883,6 +7914,10 @@ fn outside_brackets(text: &str) -> Vec<(usize, char)> {
 
 /// The two sides of the first `=>`, or of its alias `->`.
 fn split_function_type(text: &str) -> Option<(String, String)> {
+    // Most types are none.
+    if !text.contains("=>") && !text.contains("->") {
+        return None;
+    }
     let (arrow, _) = outside_brackets(text)
         .into_iter()
         .find(|(index, ch)| *ch == '>' && text[..*index].ends_with(['=', '-']))?;
@@ -8799,9 +8834,9 @@ fn display_type_named(ty: &Type, namer: &mut TypeVarNamer) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        Type::Record(name, args) if args.is_empty() => format!("#{name}"),
+        Type::Record(name, args) if args.is_empty() => name.clone(),
         Type::Record(name, args) => format!(
-            "#{}<{}>",
+            "{}<{}>",
             name,
             args.iter()
                 .map(|t| display_type_named(t, namer))

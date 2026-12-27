@@ -29,12 +29,12 @@ def encodeYaml(value: 'a): String where JsonForm<'a> = formatYaml(toJson(value))
 
 // `marks` holds the byte that comes next, where its line starts, whether there
 // was a tab in the space before it, and how many values the document has.
-record YamlInput { text: String; marks: Array<Int>; anchors: Array<Map<String, #YamlAnchor>>; handles: Array<Map<String, String>> }
+record YamlInput { text: String; marks: Array<Int>; anchors: Array<Map<String, YamlAnchor>>; handles: Array<Map<String, String>> }
 
 // A value, and the text of a scalar as it was written, which it has as a key.
 record YamlNode { value: Json; text: String }
 
-record YamlAnchor { node: #YamlNode; size: Int }
+record YamlAnchor { node: YamlNode; size: Int }
 
 // What stands in front of a value: `&anchor` and `!tag`. Empty if it does not.
 record YamlMarks { anchor: String; tag: String }
@@ -42,23 +42,23 @@ record YamlMarks { anchor: String; tag: String }
 // A few lines of aliases to aliases can stand for more than a memory holds.
 private val yamlMostValues = 10000000
 
-private def yamlFail(input: #YamlInput, message: String): 'a = {
+private def yamlFail(input: YamlInput, message: String): 'a = {
   val before = String#byteSlice(input.text, 0, input.marks[0])
   val line = String#byteLastIndexOf(before, "\n") + 1
   val column = length(String#byteSlice(before, line, String#byteLength(before))) + 1
   __fail("line #{size(split(before, "\n"))}, column #{column}: #{message}")
 }
 
-private def yamlPeek(input: #YamlInput, ahead: Int): Int = {
+private def yamlPeek(input: YamlInput, ahead: Int): Int = {
   val i = input.marks[0] + ahead
   if(i >= 0 && i < String#byteLength(input.text)) String#byteAt(input.text, i) else -1
 }
 
-private def yamlSkip(input: #YamlInput, count: Int): Unit = {
+private def yamlSkip(input: YamlInput, count: Int): Unit = {
   input.marks[0] = input.marks[0] + count
 }
 
-private def yamlFrom(input: #YamlInput, start: Int): String = String#byteSlice(input.text, start, input.marks[0])
+private def yamlFrom(input: YamlInput, start: Int): String = String#byteSlice(input.text, start, input.marks[0])
 
 private def yamlIsBlank(c: Int): Boolean = c == 32 || c == 9
 
@@ -67,13 +67,13 @@ private def yamlIsGap(c: Int): Boolean = c == 32 || c == 9 || c == 10 || c == -1
 
 private def yamlIsBracket(c: Int): Boolean = c == 44 || c == 91 || c == 93 || c == 123 || c == 125
 
-private def yamlLineEnd(input: #YamlInput): Unit = {
+private def yamlLineEnd(input: YamlInput): Unit = {
   input.marks[0] = input.marks[0] + 1
   input.marks[1] = input.marks[0]
   input.marks[2] = 0
 }
 
-private def yamlSpaces(input: #YamlInput): Unit = {
+private def yamlSpaces(input: YamlInput): Unit = {
   while(yamlIsBlank(yamlPeek(input, 0))) {
     if(yamlPeek(input, 0) == 9) input.marks[2] = 1
     yamlSkip(input, 1)
@@ -81,7 +81,7 @@ private def yamlSpaces(input: #YamlInput): Unit = {
 }
 
 // Go over spaces, comments and line ends to what comes next.
-private def yamlNext(input: #YamlInput): Unit = {
+private def yamlNext(input: YamlInput): Unit = {
   mutable more = true
   while(more) {
     yamlSpaces(input)
@@ -93,21 +93,21 @@ private def yamlNext(input: #YamlInput): Unit = {
 }
 
 // Whether nothing but space stands before this place in its line.
-private def yamlIsFresh(input: #YamlInput): Boolean = {
+private def yamlIsFresh(input: YamlInput): Boolean = {
   mutable i = input.marks[1]
   while(i < input.marks[0] && yamlIsBlank(String#byteAt(input.text, i))) i += 1
   i == input.marks[0]
 }
 
 // `---` or `...`, which stand at the start of a line only.
-private def yamlIsMarker(input: #YamlInput, sign: Int): Boolean =
+private def yamlIsMarker(input: YamlInput, sign: Int): Boolean =
   input.marks[0] == input.marks[1] && yamlPeek(input, 0) == sign && yamlPeek(input, 1) == sign && yamlPeek(input, 2) == sign && yamlIsGap(yamlPeek(input, 3))
 
-private def yamlIsOver(input: #YamlInput): Boolean = yamlPeek(input, 0) == -1 || yamlIsMarker(input, 45) || yamlIsMarker(input, 46)
+private def yamlIsOver(input: YamlInput): Boolean = yamlPeek(input, 0) == -1 || yamlIsMarker(input, 45) || yamlIsMarker(input, 46)
 
 // How far what comes next is indented; -1 at the end of the document. Tabs do
 // not indent.
-private def yamlColumn(input: #YamlInput): Int =
+private def yamlColumn(input: YamlInput): Int =
   if(yamlIsOver(input)) -1
   else if(input.marks[2] == 1 && yamlIsFresh(input)) {
     mutable i = input.marks[1]
@@ -125,7 +125,7 @@ private def yamlDocuments(text: String): List<Json> = {
   val whole = textOf(bytesOf(text))
   val lines = if(whole.contains("\r")) replaceAll(replaceAll(whole, "\r\n", "\n"), "\r", "\n") else whole
   val start = if(lines.startsWith("\ufeff")) 3 else 0
-  val input = #YamlInput(lines, Array#fromList([start, start, 0, 0]), Array#new(1, Map#empty()), Array#new(1, Map#empty()))
+  val input = YamlInput { text = lines; marks = Array#fromList([start, start, 0, 0]); anchors = Array#new(1, Map#empty()); handles = Array#new(1, Map#empty()) }
   val documents: Array<Json> = Array#empty()
   yamlNext(input)
   while(yamlPeek(input, 0) != -1) {
@@ -139,7 +139,7 @@ private def yamlDocuments(text: String): List<Json> = {
     } else {
       if(yamlIsMarker(input, 45)) yamlSkip(input, 3)
       else if(directed) yamlFail(input, "expected `---` behind the directives")
-      documents.push(yamlNodeAt(input, -1, false, false, #YamlMarks("", ""), 1).value)
+      documents.push(yamlNodeAt(input, -1, false, false, YamlMarks { anchor = ""; tag = "" }, 1).value)
       yamlNext(input)
       if(!yamlIsOver(input)) yamlFail(input, "expected the end of the document")
       if(yamlIsMarker(input, 46)) yamlEndMark(input)
@@ -149,14 +149,14 @@ private def yamlDocuments(text: String): List<Json> = {
 }
 
 // `...` and nothing else.
-private def yamlEndMark(input: #YamlInput): Unit = {
+private def yamlEndMark(input: YamlInput): Unit = {
   yamlSkip(input, 3)
   yamlNext(input)
   if(yamlPeek(input, 0) != -1 && !yamlIsFresh(input)) yamlFail(input, "expected the end of the line")
 }
 
 // `%YAML 1.2` and `%TAG !e! tag:example.com,2024:`. Others mean nothing.
-private def yamlDirectives(input: #YamlInput): Boolean = {
+private def yamlDirectives(input: YamlInput): Boolean = {
   mutable found = false
   mutable version = false
   while(yamlPeek(input, 0) == 37 && input.marks[0] == input.marks[1]) {
@@ -180,12 +180,12 @@ private def yamlDirectives(input: #YamlInput): Boolean = {
   found
 }
 
-private def yamlCount(input: #YamlInput, count: Int): Unit = {
+private def yamlCount(input: YamlInput, count: Int): Unit = {
   if(input.marks[3] > yamlMostValues - count) yamlFail(input, "more than #{yamlMostValues} values")
   input.marks[3] = input.marks[3] + count
 }
 
-private def yamlEmpty(marks: #YamlMarks): #YamlNode = #YamlNode(if(marks.tag == "" || marks.tag == yamlTag("null")) JNull else JStr(""), "")
+private def yamlEmpty(marks: YamlMarks): YamlNode = YamlNode { value = if(marks.tag == "" || marks.tag == yamlTag("null")) JNull else JStr(""); text = "" }
 
 private def yamlTag(name: String): String = "tag:yaml.org,2002:" + name
 
@@ -193,7 +193,7 @@ private def yamlTag(name: String): String = "tag:yaml.org,2002:" + name
 // a list in a mapping, which `level` lets stand below its key. A mapping or list
 // can begin here if this is a new line, or, for `compact`, behind a `-`. `outer`
 // stands on the line before.
-private def yamlNodeAt(input: #YamlInput, parent: Int, compact: Boolean, level: Boolean, outer: #YamlMarks, depth: Int): #YamlNode = {
+private def yamlNodeAt(input: YamlInput, parent: Int, compact: Boolean, level: Boolean, outer: YamlMarks, depth: Int): YamlNode = {
   input.marks[2] = 0
   yamlNext(input)
   if(depth > jsonDepthLimit()) yamlFail(input, "nested more than #{jsonDepthLimit()} levels deep")
@@ -220,10 +220,10 @@ private def yamlNodeAt(input: #YamlInput, parent: Int, compact: Boolean, level: 
     if(tabbed) yamlFail(input, "a tab cannot indent")
     if(c == 45 && gap) {
       if(marked) yamlFail(input, "a list begins on a line of its own")
-      yamlAnchored(input, outer, #YamlNode(yamlList(input, column, depth), ""), before)
+      yamlAnchored(input, outer, YamlNode { value = yamlList(input, column, depth); text = "" }, before)
     } else {
       input.marks[0] = start
-      yamlAnchored(input, outer, #YamlNode(yamlMapping(input, column, depth), ""), before)
+      yamlAnchored(input, outer, YamlNode { value = yamlMapping(input, column, depth); text = "" }, before)
     }
   } else if(collection && c != 58) {
     yamlFail(input, if(c == 45 && gap) "a list begins on a line of its own" else "a mapping begins on a line of its own")
@@ -234,34 +234,34 @@ private def yamlNodeAt(input: #YamlInput, parent: Int, compact: Boolean, level: 
   }
 }
 
-private def yamlAnchored(input: #YamlInput, marks: #YamlMarks, node: #YamlNode, before: Int): #YamlNode = {
+private def yamlAnchored(input: YamlInput, marks: YamlMarks, node: YamlNode, before: Int): YamlNode = {
   if(marks.anchor != "") {
-    input.anchors[0] = Map#put(input.anchors[0], marks.anchor, #YamlAnchor(node, input.marks[3] - before))
+    input.anchors[0] = Map#put(input.anchors[0], marks.anchor, YamlAnchor { node; size = input.marks[3] - before })
   }
   node
 }
 
-private def yamlBoth(input: #YamlInput, outer: #YamlMarks, own: #YamlMarks): #YamlMarks = {
+private def yamlBoth(input: YamlInput, outer: YamlMarks, own: YamlMarks): YamlMarks = {
   if(outer.anchor != "" && own.anchor != "") yamlFail(input, "a second anchor")
   if(outer.tag != "" && own.tag != "") yamlFail(input, "a second tag")
-  #YamlMarks(outer.anchor + own.anchor, outer.tag + own.tag)
+  YamlMarks { anchor = outer.anchor + own.anchor; tag = outer.tag + own.tag }
 }
 
 // The anchor and the tag that stand here, and the spaces behind them.
-private def yamlMarksAt(input: #YamlInput, inFlow: Boolean): #YamlMarks = {
-  mutable marks = #YamlMarks("", "")
+private def yamlMarksAt(input: YamlInput, inFlow: Boolean): YamlMarks = {
+  mutable marks = YamlMarks { anchor = ""; tag = "" }
   while(yamlPeek(input, 0) == 38 || yamlPeek(input, 0) == 33) {
     val anchor = if(yamlPeek(input, 0) == 38) yamlName(input) else ""
     val tag = if(anchor == "") yamlTagAt(input, inFlow) else ""
     if(!yamlIsGap(yamlPeek(input, 0)) && !(inFlow && yamlIsBracket(yamlPeek(input, 0)))) yamlFail(input, "expected a space")
-    marks = yamlBoth(input, marks, #YamlMarks(anchor, tag))
+    marks = yamlBoth(input, marks, YamlMarks { anchor; tag })
     yamlSpaces(input)
   }
   marks
 }
 
 // The name behind `&` or `*`.
-private def yamlName(input: #YamlInput): String = {
+private def yamlName(input: YamlInput): String = {
   yamlSkip(input, 1)
   val start = input.marks[0]
   while(!yamlIsGap(yamlPeek(input, 0)) && !yamlIsBracket(yamlPeek(input, 0))) yamlSkip(input, 1)
@@ -269,7 +269,7 @@ private def yamlName(input: #YamlInput): String = {
   yamlFrom(input, start)
 }
 
-private def yamlTagAt(input: #YamlInput, inFlow: Boolean): String = {
+private def yamlTagAt(input: YamlInput, inFlow: Boolean): String = {
   val start = input.marks[0]
   if(yamlPeek(input, 1) == 60) {
     while(yamlPeek(input, 0) != 62) {
@@ -291,7 +291,7 @@ private def yamlTagAt(input: #YamlInput, inFlow: Boolean): String = {
 }
 
 // Whether a key and its `:` stand in this line.
-private def yamlIsKey(input: #YamlInput): Boolean = {
+private def yamlIsKey(input: YamlInput): Boolean = {
   val text = input.text
   val end = yamlKeyEnd(input, input.marks[0])
   mutable i = end
@@ -300,7 +300,7 @@ private def yamlIsKey(input: #YamlInput): Boolean = {
 }
 
 // The end of the value at `start`, if it ends in the same line; -1 if not.
-private def yamlKeyEnd(input: #YamlInput, start: Int): Int = {
+private def yamlKeyEnd(input: YamlInput, start: Int): Int = {
   val text = input.text
   val size = String#byteLength(text)
   if(start >= size) return -1
@@ -354,18 +354,18 @@ private def yamlQuoteEnd(text: String, start: Int): Int = {
   -1
 }
 
-private def yamlList(input: #YamlInput, column: Int, depth: Int): Json = {
+private def yamlList(input: YamlInput, column: Int, depth: Int): Json = {
   val items: Array<Json> = Array#empty()
   while(yamlColumn(input) == column && yamlPeek(input, 0) == 45 && yamlIsGap(yamlPeek(input, 1))) {
     yamlSkip(input, 1)
-    items.push(yamlNodeAt(input, column, true, false, #YamlMarks("", ""), depth + 1).value)
+    items.push(yamlNodeAt(input, column, true, false, YamlMarks { anchor = ""; tag = "" }, depth + 1).value)
     yamlEntryEnd(input, column)
   }
   JArr(items.toList())
 }
 
 // Go to the next entry of a list or mapping, or to what follows it.
-private def yamlEntryEnd(input: #YamlInput, column: Int): Unit = {
+private def yamlEntryEnd(input: YamlInput, column: Int): Unit = {
   yamlNext(input)
   val next = yamlColumn(input)
   if(next != -1) {
@@ -375,14 +375,14 @@ private def yamlEntryEnd(input: #YamlInput, column: Int): Unit = {
   }
 }
 
-private def yamlMapping(input: #YamlInput, column: Int, depth: Int): Json = {
+private def yamlMapping(input: YamlInput, column: Int, depth: Int): Json = {
   mutable members: Map<String, Json> = Map#empty()
   mutable merged: List<Json> = []
-  val none = #YamlMarks("", "")
+  val none = YamlMarks { anchor = ""; tag = "" }
   while(yamlColumn(input) == column) {
     val start = input.marks[0]
     val plain = yamlPeek(input, 0) == 60
-    mutable key = #YamlNode(JNull, "")
+    mutable key = YamlNode { value = JNull; text = "" }
     mutable value = JNull
     if(yamlPeek(input, 0) == 63 && yamlIsGap(yamlPeek(input, 1))) {
       yamlSkip(input, 1)
@@ -413,7 +413,7 @@ private def yamlMapping(input: #YamlInput, column: Int, depth: Int): Json = {
   yamlMerge(members, merged)
 }
 
-private def yamlPut(input: #YamlInput, start: Int, members: Map<String, Json>, key: #YamlNode, value: Json): Map<String, Json> = {
+private def yamlPut(input: YamlInput, start: Int, members: Map<String, Json>, key: YamlNode, value: Json): Map<String, Json> = {
   val name = key.value match {
     case JArr(_) | JObj(_) => stringify(key.value)
     case _ => key.text
@@ -456,7 +456,7 @@ private def yamlMerge(members: Map<String, Json>, merged: List<Json>): Json = {
 
 // ---------- values that can stand in a line ----------------------------------
 
-private def yamlFlowNode(input: #YamlInput, marks: #YamlMarks, parent: Int, inFlow: Boolean, depth: Int, before: Int): #YamlNode = {
+private def yamlFlowNode(input: YamlInput, marks: YamlMarks, parent: Int, inFlow: Boolean, depth: Int, before: Int): YamlNode = {
   val c = yamlPeek(input, 0)
   if(depth > jsonDepthLimit()) yamlFail(input, "nested more than #{jsonDepthLimit()} levels deep")
   if(c == 42) {
@@ -473,15 +473,15 @@ private def yamlFlowNode(input: #YamlInput, marks: #YamlMarks, parent: Int, inFl
   }
   val node =
     if(c == 34 || c == 39) yamlScalar(input, marks, yamlQuoted(input, c, parent), false)
-    else if(c == 91) #YamlNode(yamlFlowList(input, parent, depth), "")
-    else if(c == 123) #YamlNode(yamlFlowMapping(input, parent, depth), "")
+    else if(c == 91) YamlNode { value = yamlFlowList(input, parent, depth); text = "" }
+    else if(c == 123) YamlNode { value = yamlFlowMapping(input, parent, depth); text = "" }
     else yamlScalar(input, marks, yamlPlain(input, parent, inFlow), true)
   yamlAnchored(input, marks, node, before)
 }
 
 // Go to what comes next within brackets, whose lines are indented like others. A
 // bracket that closes may stand below the start of the line with the first one.
-private def yamlFlowNext(input: #YamlInput, parent: Int): Unit = {
+private def yamlFlowNext(input: YamlInput, parent: Int): Unit = {
   input.marks[2] = 0
   yamlNext(input)
   if(yamlIsOver(input)) yamlFail(input, "a bracket is not closed")
@@ -493,7 +493,7 @@ private def yamlFlowNext(input: #YamlInput, parent: Int): Unit = {
 }
 
 // A value in brackets, which can be left out before a `,` or a `:`.
-private def yamlFlowValue(input: #YamlInput, parent: Int, depth: Int): #YamlNode = {
+private def yamlFlowValue(input: YamlInput, parent: Int, depth: Int): YamlNode = {
   val before = input.marks[3]
   yamlCount(input, 1)
   val first = yamlMarksAt(input, true)
@@ -506,9 +506,9 @@ private def yamlFlowValue(input: #YamlInput, parent: Int, depth: Int): #YamlNode
 }
 
 // Whether a word in brackets cannot go on `ahead` bytes further.
-private def yamlEndsWord(input: #YamlInput, ahead: Int): Boolean = yamlIsGap(yamlPeek(input, ahead)) || yamlIsBracket(yamlPeek(input, ahead))
+private def yamlEndsWord(input: YamlInput, ahead: Int): Boolean = yamlIsGap(yamlPeek(input, ahead)) || yamlIsBracket(yamlPeek(input, ahead))
 
-private def yamlFlowList(input: #YamlInput, parent: Int, depth: Int): Json = {
+private def yamlFlowList(input: YamlInput, parent: Int, depth: Int): Json = {
   val items: Array<Json> = Array#empty()
   yamlSkip(input, 1)
   yamlFlowNext(input, parent)
@@ -539,7 +539,7 @@ private def yamlFlowList(input: #YamlInput, parent: Int, depth: Int): Json = {
   JArr(items.toList())
 }
 
-private def yamlFlowComma(input: #YamlInput, parent: Int, closing: Int): Unit = {
+private def yamlFlowComma(input: YamlInput, parent: Int, closing: Int): Unit = {
   if(yamlPeek(input, 0) == 44) {
     yamlSkip(input, 1)
     yamlFlowNext(input, parent)
@@ -548,12 +548,12 @@ private def yamlFlowComma(input: #YamlInput, parent: Int, closing: Int): Unit = 
 
 // A `:` may stand right behind a key in quotes or brackets, and its value behind
 // that, as in JSON.
-private def yamlIsQuoted(input: #YamlInput): Boolean = {
+private def yamlIsQuoted(input: YamlInput): Boolean = {
   val c = yamlPeek(input, 0)
   c == 34 || c == 39 || c == 91 || c == 123
 }
 
-private def yamlFlowMapping(input: #YamlInput, parent: Int, depth: Int): Json = {
+private def yamlFlowMapping(input: YamlInput, parent: Int, depth: Int): Json = {
   mutable members: Map<String, Json> = Map#empty()
   mutable merged: List<Json> = []
   yamlSkip(input, 1)
@@ -588,7 +588,7 @@ private def yamlFlowMapping(input: #YamlInput, parent: Int, depth: Int): Json = 
 
 // Go over the line ends here and the space around them, inside of a text. They
 // stand for a space, or for one line end less than there are.
-private def yamlFold(input: #YamlInput, parent: Int): String = {
+private def yamlFold(input: YamlInput, parent: Int): String = {
   mutable ends = 0
   while(yamlPeek(input, 0) == 10) {
     yamlLineEnd(input)
@@ -602,7 +602,7 @@ private def yamlFold(input: #YamlInput, parent: Int): String = {
   if(ends == 1) " " else repeat("\n", ends - 1)
 }
 
-private def yamlQuoted(input: #YamlInput, quote: Int, parent: Int): String = {
+private def yamlQuoted(input: YamlInput, quote: Int, parent: Int): String = {
   val pieces: Array<String> = Array#empty()
   yamlSkip(input, 1)
   mutable start = input.marks[0]
@@ -639,7 +639,7 @@ private def yamlQuoted(input: #YamlInput, quote: Int, parent: Int): String = {
   ""
 }
 
-private def yamlEscape(input: #YamlInput): String = {
+private def yamlEscape(input: YamlInput): String = {
   val c = yamlPeek(input, 1)
   val i = String#byteIndexOf("0abt\tnvfre \"/\\N_LP", if(c <= 0 || c > 127) "?" else String#byteSlice(input.text, input.marks[0] + 1, input.marks[0] + 2))
   if(i >= 0) {
@@ -663,7 +663,7 @@ private def yamlEscape(input: #YamlInput): String = {
   fromCodePoint(int(code))
 }
 
-private def yamlHex(input: #YamlInput, count: Int): Long = {
+private def yamlHex(input: YamlInput, count: Int): Long = {
   mutable code = 0L
   mutable i = 2
   while(i < count + 2) {
@@ -679,7 +679,7 @@ private def yamlDigit(c: Int): Int =
   if(48 <= c && c <= 57) c - 48 else if(97 <= c && c <= 102) c - 87 else if(65 <= c && c <= 70) c - 55 else 99
 
 // A text without quotes, over several lines.
-private def yamlPlain(input: #YamlInput, parent: Int, inFlow: Boolean): String = {
+private def yamlPlain(input: YamlInput, parent: Int, inFlow: Boolean): String = {
   val first = yamlPeek(input, 0)
   val next = yamlPeek(input, 1)
   val word = !yamlIsGap(next) && !(inFlow && yamlIsBracket(next))
@@ -727,7 +727,7 @@ private def yamlPlain(input: #YamlInput, parent: Int, inFlow: Boolean): String =
 }
 
 // Over empty lines, but not over comments.
-private def yamlNextLine(input: #YamlInput): Unit = {
+private def yamlNextLine(input: YamlInput): Unit = {
   while(yamlPeek(input, 0) == 10) {
     yamlLineEnd(input)
     yamlSpaces(input)
@@ -735,7 +735,7 @@ private def yamlNextLine(input: #YamlInput): Unit = {
 }
 
 // The text behind `|` or `>`.
-private def yamlBlockText(input: #YamlInput, parent: Int): String = {
+private def yamlBlockText(input: YamlInput, parent: Int): String = {
   val folded = yamlPeek(input, 0) == 62
   yamlSkip(input, 1)
   mutable keep = 0
@@ -792,7 +792,7 @@ private def yamlBlockText(input: #YamlInput, parent: Int): String = {
 }
 
 // How far the first line with something in it is indented.
-private def yamlIndentation(input: #YamlInput, parent: Int): Int = {
+private def yamlIndentation(input: YamlInput, parent: Int): Int = {
   mutable i = input.marks[0]
   mutable widest = 0
   mutable spaces = 0
@@ -815,7 +815,7 @@ private def yamlIndentation(input: #YamlInput, parent: Int): Int = {
 
 // ---------- what a scalar means ----------------------------------------------
 
-private def yamlScalar(input: #YamlInput, marks: #YamlMarks, text: String, plain: Boolean): #YamlNode = {
+private def yamlScalar(input: YamlInput, marks: YamlMarks, text: String, plain: Boolean): YamlNode = {
   val tag = marks.tag
   val value =
     if(tag == "") (if(plain) yamlMeaning(text) else JStr(text))
@@ -834,7 +834,7 @@ private def yamlScalar(input: #YamlInput, marks: #YamlMarks, text: String, plain
         case _ => meaning
       }
     } else JStr(text)
-  #YamlNode(value, text)
+  YamlNode { value; text }
 }
 
 private def yamlMeaning(text: String): Json = {

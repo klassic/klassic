@@ -29,15 +29,15 @@ private val dAdds = 9
 private val dRing = 10
 private val dBack = 11
 
-private val guiAllDocs: Array<#GuiDocuments> = Array#empty()
+private val guiAllDocs: Array<GuiDocuments> = Array#empty()
 
 private def guiIsDocs(id: Int): Boolean = guiMakesDocs && guiKind(id) == guiColumnKind && guiInts[id][pStyle] == guiDocsStyle
 private def guiIsDocPage(id: Int): Boolean = guiMakesDocs && guiKind(id) == guiColumnKind && guiInts[id][pStyle] == guiDocPageStyle
 
-private def guiDocsAt(id: Int): #GuiDocuments = guiAllDocs[guiInts[id][pLow]]
-private def guiDocsOfPage(page: Int): #GuiDocuments = guiDocsAt(guiInts[guiInts[page][pParent]][pParent])
+private def guiDocsAt(id: Int): GuiDocuments = guiAllDocs[guiInts[id][pLow]]
+private def guiDocsOfPage(page: Int): GuiDocuments = guiDocsAt(guiInts[guiInts[page][pParent]][pParent])
 
-private def guiDocsIn(widget: Widget): #GuiDocuments = {
+private def guiDocsIn(widget: Widget): GuiDocuments = {
   val id = guiCheck(widget)
   if(!guiIsDocs(id)) {
     __fail("gui: this widget does not hold documents, see `documents`")
@@ -63,15 +63,15 @@ def documents(parent: Widget, onSelect: (Int) => Unit = guiIgnore): Widget = {
   val top = guiAdd(guiRowKind, id)
   guiInts[top][pGap] = 2
   guiMake(top)
-  val strip = canvas(#Widget(top), 200, guiDocTall).grow()
-  val more = button(#Widget(top), "").icon("down").flat()
+  val strip = canvas(Widget { id = top }, 200, guiDocTall).grow()
+  val more = button(Widget { id = top }, "").icon("down").flat()
   setTooltip(more, guiSay("All pages", "すべてのページ"))
   setVisible(more, false)
   val pages = guiAdd(guiColumnKind, id)
   guiInts[pages][pGrow] = 1
   guiMake(pages)
   guiInts[id][pLow] = guiAllDocs.size()
-  val docs = #GuiDocuments(id, strip, more, #Widget(pages), Array#fromList([-1, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0, -1]), Array#empty(), Array#empty(), Array#empty())
+  val docs = GuiDocuments { id; strip; more; pages = Widget { id = pages }; state = Array#fromList([-1, 0, 0, 0, -1, 0, 0, 0, 0, 0, 0, -1]); closing = Array#empty(); adding = Array#empty(); moving = Array#empty() }
   guiAllDocs.push(docs)
   onClick(more, () => guiListDocs(docs))
   onResize(strip, (width, height) => {
@@ -100,11 +100,11 @@ def documents(parent: Widget, onSelect: (Int) => Unit = guiIgnore): Widget = {
     guiShowDocs(docs)
   })
   guiDocsKeys(guiOwner(id), docs)
-  #Widget(id)
+  Widget { id }
 }
 
 // Ctrl+Tab and the like, once for a window, whatever holds pages there.
-private def guiDocsKeys(window: Int, made: #GuiDocuments): Unit = {
+private def guiDocsKeys(window: Int, made: GuiDocuments): Unit = {
   mutable known = false
   foreach(docs in guiAllDocs) {
     if(docs.id != made.id && guiInts[docs.id][pOwner] == window) {
@@ -113,14 +113,14 @@ private def guiDocsKeys(window: Int, made: #GuiDocuments): Unit = {
   }
   if(!known) {
     foreach((keys, by) in [("Ctrl+Tab", 1), ("Ctrl+Shift+Tab", -1), ("Ctrl+PageDown", 1), ("Ctrl+PageUp", -1)]) {
-      shortcut(#Widget(window), keys, () => guiDocsTurn(window, by))
+      shortcut(Widget { id = window }, keys, () => guiDocsTurn(window, by))
     }
   }
 }
 
 // Turn the pages that the user sees; of several, those with the keyboard in them.
 private def guiDocsTurn(window: Int, by: Int): Unit = {
-  val seen: Array<#GuiDocuments> = Array#empty()
+  val seen: Array<GuiDocuments> = Array#empty()
   foreach(docs in guiAllDocs) {
     if(guiAlive(docs.id) && guiInts[docs.id][pOwner] == window && guiInView(docs.id)) {
       seen.push(docs)
@@ -154,7 +154,7 @@ def pages(tabs: Widget): List<Widget> = {
   val id = guiCheck(tabs)
   val holder = if(guiIsDocs(id)) guiDocsAt(id).pages.id else if(guiCanTurn(id)) guiInts[id][pHigh] else guiCheckKind(tabs, guiTabsKind, "tabs")
   val found: Array<Widget> = Array#empty()
-  foreach(page in guiKids[holder]) { found.push(#Widget(page)) }
+  foreach(page in guiKids[holder]) { found.push(Widget { id = page }) }
   Array#toList(found)
 }
 
@@ -166,7 +166,7 @@ def showPage(page: Widget): Unit = {
   }
   val holder = guiInts[id][pParent]
   val place = guiPlaceOfPage(id)
-  select(#Widget(if(guiIsPage(guiKind(id))) holder else guiInts[holder][pParent]), place)
+  select(Widget { id = if(guiIsPage(guiKind(id))) holder else guiInts[holder][pParent] }, place)
 }
 
 // Give each tab a cross. `handler` gets the page whose cross the user has pressed,
@@ -231,24 +231,24 @@ private def guiDocPage(id: Int, title: String): Widget = {
     guiInts[id][pValue] = 0
   }
   guiMake(made)
-  setBackground(#Widget(made), "card")
+  setBackground(Widget { id = made }, "card")
   guiShowDocs(docs)
-  #Widget(made)
+  Widget { id = made }
 }
 
 // ---- where the tabs are
 
-private def guiDocsRoom(docs: #GuiDocuments): Int = {
+private def guiDocsRoom(docs: GuiDocuments): Int = {
   val (width, _) = canvasSize(docs.strip)
   width - (if(docs.state[dAdds] == 1) guiDocPlus else 0)
 }
 
-private def guiDocsWish(docs: #GuiDocuments, page: Int): Int =
+private def guiDocsWish(docs: GuiDocuments, page: Int): Int =
   guiBetween(textWidth(guiTexts[page][tText], 10) + 24 + (if(guiTexts[page][tIcon] == "") 0 else 24) + (if(docs.state[dCloses] == 1) 24 else 0), guiDocSlim, guiDocWide)
 
 // How wide each tab is: what it asks for, or if that is too much, no wider than what
 // lets all fit.
-private def guiDocsWidths(docs: #GuiDocuments): Array<Int> = {
+private def guiDocsWidths(docs: GuiDocuments): Array<Int> = {
   val room = guiDocsRoom(docs)
   val widths: Array<Int> = Array#empty()
   foreach(page in guiKids[docs.pages.id]) { widths.push(guiDocsWish(docs, page)) }
@@ -276,13 +276,13 @@ private def guiSum(numbers: Array<Int>, end: Int): Int = {
 
 // Where the tab at `place` begins on the strip. One that is dragged is under the
 // pointer.
-private def guiDocsLeft(docs: #GuiDocuments, widths: Array<Int>, place: Int): Int = {
+private def guiDocsLeft(docs: GuiDocuments, widths: Array<Int>, place: Int): Int = {
   val rest = guiSum(widths, place) - docs.state[dLeft]
   if(docs.state[dMoves] == 1 && docs.state[dHeld] == place) guiBetween(docs.state[dNow] - docs.state[dFrom], 0, guiMost(guiDocsRoom(docs) - widths[place], 0)) else rest
 }
 
 // The tab at a place of the strip and its part; the plus is 2, and -1 is nothing.
-private def guiDocsFind(docs: #GuiDocuments, x: Int): (Int, Int) = {
+private def guiDocsFind(docs: GuiDocuments, x: Int): (Int, Int) = {
   val widths = guiDocsWidths(docs)
   val room = guiDocsRoom(docs)
   val end = guiFewest(guiSum(widths, widths.size()) - docs.state[dLeft], room)
@@ -321,7 +321,7 @@ private def guiCutWords(words: String, size: Int, bold: Boolean, room: Int): Str
 }
 
 // Draw the strip, after anything about it has changed.
-private def guiShowDocs(docs: #GuiDocuments): Unit = if(guiAlive(docs.id)) {
+private def guiShowDocs(docs: GuiDocuments): Unit = if(guiAlive(docs.id)) {
   val state = docs.state
   val strip = docs.strip
   val pages = guiKids[docs.pages.id]
@@ -374,9 +374,9 @@ private def guiTonedBox(strip: Widget, x: Int, y: Int, width: Int, height: Int, 
   guiDraw(strip, GuiPath(guiRound(double(x), double(y), double(width), double(height), double(corner)), 0.0, guiTone + tone))
 
 // How much room a tab leaves to its text
-private def guiDocWords(docs: #GuiDocuments, page: Int, width: Int): Int = width - 12 - (if(guiTexts[page][tIcon] == "") 0 else 24) - (if(docs.state[dCloses] == 1) 30 else 10)
+private def guiDocWords(docs: GuiDocuments, page: Int, width: Int): Int = width - 12 - (if(guiTexts[page][tIcon] == "") 0 else 24) - (if(docs.state[dCloses] == 1) 30 else 10)
 
-private def guiDrawTab(docs: #GuiDocuments, page: Int, place: Int, x: Int, width: Int): Unit = {
+private def guiDrawTab(docs: GuiDocuments, page: Int, place: Int, x: Int, width: Int): Unit = {
   val strip = docs.strip
   val state = docs.state
   val chosen = guiInts[docs.id][pValue] == place
@@ -415,7 +415,7 @@ private def guiDrawTab(docs: #GuiDocuments, page: Int, place: Int, x: Int, width
 // ---- what the user does
 
 // The page at `place` is to be seen.
-private def guiTurnDocs(docs: #GuiDocuments, place: Int): Unit = {
+private def guiTurnDocs(docs: GuiDocuments, place: Int): Unit = {
   val pages = guiKids[docs.pages.id]
   guiInts[docs.id][pValue] = place
   mutable at = 0
@@ -433,7 +433,7 @@ private def guiTurnDocs(docs: #GuiDocuments, place: Int): Unit = {
 }
 
 // Scroll the tabs until that of the page that is seen is among them.
-private def guiSeekDoc(docs: #GuiDocuments): Unit = if(guiAlive(docs.id) && guiInts[docs.id][pValue] >= 0) {
+private def guiSeekDoc(docs: GuiDocuments): Unit = if(guiAlive(docs.id) && guiInts[docs.id][pValue] >= 0) {
   val place = guiInts[docs.id][pValue]
   val widths = guiDocsWidths(docs)
   val left = guiSum(widths, place)
@@ -445,12 +445,12 @@ private def guiSeekDoc(docs: #GuiDocuments): Unit = if(guiAlive(docs.id) && guiI
   }
 }
 
-private def guiTurnedDocs(docs: #GuiDocuments, place: Int): Unit = if(guiInts[docs.id][pValue] != place && place >= 0 && place < guiKids[docs.pages.id].size()) {
+private def guiTurnedDocs(docs: GuiDocuments, place: Int): Unit = if(guiInts[docs.id][pValue] != place && place >= 0 && place < guiKids[docs.pages.id].size()) {
   guiTurnDocs(docs, place)
   guiRaise(docs.id, aMain)
 }
 
-private def guiDocsStep(docs: #GuiDocuments, by: Int, round: Boolean): Unit = {
+private def guiDocsStep(docs: GuiDocuments, by: Int, round: Boolean): Unit = {
   val count = guiKids[docs.pages.id].size()
   if(count > 0 && guiInts[docs.id][pEnabled] == 1) {
     val to = guiInts[docs.id][pValue] + by
@@ -458,13 +458,13 @@ private def guiDocsStep(docs: #GuiDocuments, by: Int, round: Boolean): Unit = {
   }
 }
 
-private def guiCloseDoc(docs: #GuiDocuments, place: Int): Unit = if(docs.closing.size() > 0 && place >= 0 && place < guiKids[docs.pages.id].size()) {
+private def guiCloseDoc(docs: GuiDocuments, place: Int): Unit = if(docs.closing.size() > 0 && place >= 0 && place < guiKids[docs.pages.id].size()) {
   val handler = docs.closing[0]
-  handler(#Widget(guiKids[docs.pages.id][place]))
+  handler(Widget { id = guiKids[docs.pages.id][place] })
 }
 
 // The pages at two places beside each other change places.
-private def guiMoveDoc(docs: #GuiDocuments, from: Int, to: Int): Unit = {
+private def guiMoveDoc(docs: GuiDocuments, from: Int, to: Int): Unit = {
   val pages = guiKids[docs.pages.id]
   val moved = pages[from]
   pages[from] = pages[to]
@@ -473,7 +473,7 @@ private def guiMoveDoc(docs: #GuiDocuments, from: Int, to: Int): Unit = {
   guiInts[docs.id][pValue] = if(seen == from) to else if(seen == to) from else seen
 }
 
-private def guiDocsMouse(docs: #GuiDocuments, event: #MouseEvent): Unit = if(guiInts[docs.id][pEnabled] == 1) {
+private def guiDocsMouse(docs: GuiDocuments, event: MouseEvent): Unit = if(guiInts[docs.id][pEnabled] == 1) {
   val state = docs.state
   val (place, part) = if(event.action == "leave" || event.y < 0 || event.y >= guiDocTall) (-1, 0) else guiDocsFind(docs, event.x)
   if(event.action == "wheel") {
@@ -516,13 +516,13 @@ private def guiDocsMouse(docs: #GuiDocuments, event: #MouseEvent): Unit = if(gui
   }
 }
 
-private def guiNewDoc(docs: #GuiDocuments): Unit = if(docs.adding.size() > 0) {
+private def guiNewDoc(docs: GuiDocuments): Unit = if(docs.adding.size() > 0) {
   val handler = docs.adding[0]
   handler()
 }
 
 // The tab that is held goes to the place of the one it is dragged half over.
-private def guiDragDoc(docs: #GuiDocuments, x: Int): Unit = {
+private def guiDragDoc(docs: GuiDocuments, x: Int): Unit = {
   val state = docs.state
   if(state[dMoves] == 0 && (x - state[dNow] > 6 || state[dNow] - x > 6)) {
     state[dMoves] = 1
@@ -548,7 +548,7 @@ private def guiDragDoc(docs: #GuiDocuments, x: Int): Unit = {
   }
 }
 
-private def guiDocsKey(docs: #GuiDocuments, key: String): Unit = key match {
+private def guiDocsKey(docs: GuiDocuments, key: String): Unit = key match {
   case "Left" => guiDocsStep(docs, -1, false)
   case "Right" => guiDocsStep(docs, 1, false)
   case "Home" => guiTurnedDocs(docs, 0)
@@ -558,7 +558,7 @@ private def guiDocsKey(docs: #GuiDocuments, key: String): Unit = key match {
 }
 
 // All pages in a list, for when their tabs do not fit.
-private def guiListDocs(docs: #GuiDocuments): Unit = {
+private def guiListDocs(docs: GuiDocuments): Unit = {
   val asked = popup(docs.more)
   val pages = guiKids[docs.pages.id]
   val titles: Array<String> = Array#empty()

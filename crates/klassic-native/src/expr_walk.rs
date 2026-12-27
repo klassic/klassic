@@ -123,6 +123,7 @@ fn collect_pattern_names<'a>(pattern: &'a Pattern, out: &mut Vec<&'a str>) {
                 collect_pattern_names(arg, out);
             }
         }
+        Pattern::Field { value, .. } => collect_pattern_names(value, out),
         _ => {}
     }
 }
@@ -149,6 +150,7 @@ fn bind_pattern(
                 bind_pattern(arg, scope, taken);
             }
         }
+        Pattern::Field { value, .. } => bind_pattern(value, scope, taken),
         _ => {}
     }
 }

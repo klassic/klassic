@@ -11,7 +11,7 @@ println(box(3, mark = "*"))
 println(box(mark = "!", width = 1))
 println(sub(b = 1, a = 10))
 println(sub(b = long(say("b", 1)), a = long(say("a", 5))))
-println(#Point(y = 1, x = 2).x)
+println(Point { y = 1; x = 2 }.x)
 println(Rect(height = 4, width = 5))
 
 val noisy = "?"
@@ -22,14 +22,14 @@ println(late(b = say("b", 4), a = say("a", 3)))
 extension (this: Point) {
   def show(sep: String = ",", wrap: Boolean = false): String =
     if (wrap) "(" + this.x + sep + this.y + ")" else this.x + sep + this.y
-  def moved(dx: Int = 0, dy: Int = this.y): Point = #Point(this.x + dx, this.y + dy)
+  def moved(dx: Int = 0, dy: Int = this.y): Point = Point { x = this.x + dx; y = this.y + dy }
 }
 extension <a>(this: List<a>) {
   def show(last: String = "end"): String = "list " + this.size() + last
   def every(n: Int = 2, f: (a) => a = (x) => x): List<a> =
     if (this.size() < n) [] else [f(this.head())]
 }
-val p = #Point(1, 2)
+val p = Point { x = 1; y = 2 }
 println(p.show())
 println(p.show(wrap = true))
 println(p.show(wrap = true, sep = "; "))

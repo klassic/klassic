@@ -83,6 +83,15 @@ pub enum Meaning {
 pub struct Uses {
     pub unit: Rc<Unit>,
     pub places: Vec<Span>,
+    /// Whether the name is that of a field.
+    is_field: bool,
+}
+
+impl Uses {
+    /// What to write at one of the places to give the name the text `new`.
+    pub fn text_at(&self, place: Span, new: &str) -> String {
+        self.unit.names.renamed(place, self.is_field, new)
+    }
 }
 
 type Units<K> = RefCell<HashMap<K, Option<Rc<Unit>>>>;
@@ -265,6 +274,11 @@ impl<'a> Workspace<'a> {
         found
     }
 
+    /// The modules that `unit` imports.
+    pub fn imported_by<'u>(&'u self, unit: &'u Unit) -> impl Iterator<Item = Rc<Unit>> + 'u {
+        unit.modules.iter().filter_map(|(_, file)| self.at(file))
+    }
+
     /// The files with `name` somewhere in them.
     fn units_with(&self, name: &str) -> Vec<Rc<Unit>> {
         self.paths()
@@ -291,7 +305,10 @@ impl<'a> Workspace<'a> {
     /// What `word`, a word of `unit`, refers to.
     pub fn meaning(&self, unit: &Rc<Unit>, word: &Word) -> Meaning {
         let known = |found: Option<Declared>| found.map_or(Meaning::Nothing, Meaning::Declared);
-        if let Some(own) = unit.names.declared_at(word.span) {
+        // `x` in `P { x }` is the label of a field and declares a variable.
+        if let Some(own) = unit.names.declared_at(word.span)
+            && !matches!(word.role, Role::Label(_))
+        {
             return known(self.first_of(unit, own));
         }
         match &word.role {
@@ -522,7 +539,11 @@ impl<'a> Workspace<'a> {
             }
             let places = self.uses_in(&unit, declared);
             if !places.is_empty() {
-                found.push(Uses { unit, places });
+                found.push(Uses {
+                    unit,
+                    places,
+                    is_field: declared.name.kind == NameKind::Field,
+                });
             }
         }
         found
@@ -599,7 +620,7 @@ impl<'a> Workspace<'a> {
             }
             let mut text = used.unit.source.text().to_string();
             for span in used.places.iter().rev() {
-                text.replace_range(span.start..span.end, new);
+                text.replace_range(span.start..span.end, &used.text_at(*span, new));
             }
             texts.insert(path.clone(), text);
             edited.insert(used.unit.file.clone());

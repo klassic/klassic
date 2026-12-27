@@ -27,7 +27,7 @@ println(attempt(() => quantile(xs, 1.5)))
 println(attempt(() => correlation(xs, [1.0])))
 
 // The values that the authors of the generator give for this state.
-val known = #Generator(Array#fromList([1UL, 2UL, 3UL, 4UL]), Array#new(2, 0.0))
+val known = Generator { state = Array#fromList([1UL, 2UL, 3UL, 4UL]); spare = Array#new(2, 0.0) }
 println([known.bits(), known.bits(), known.bits(), known.bits(), known.bits()])
 
 val g = generator(42L)

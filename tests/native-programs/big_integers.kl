@@ -2,7 +2,7 @@ import std.bigint
 import std.list
 import std.result.{attempt}
 
-def failure(action: () => #BigInt): Unit = attempt(action) match {
+def failure(action: () => BigInt): Unit = attempt(action) match {
   case Ok(n) => println("no error: #{n}")
   case Err(message) => println(message)
 }

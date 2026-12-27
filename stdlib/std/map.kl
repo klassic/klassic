@@ -55,7 +55,7 @@ record MapEntry<'k, 'v> {
 // toPairs — convert a map to a list of entries in insertion order.
 // entries is an alias for toPairs.
 def toPairs(m) =
-  mapReverse(foldLeft(Map#keys(m))([])((acc, k) => cons(#MapEntry(k, m[k]))(acc)))
+  mapReverse(foldLeft(Map#keys(m))([])((acc, k) => cons(MapEntry { key = k; value = m[k] })(acc)))
 
 def entries(m) = toPairs(m)
 

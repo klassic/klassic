@@ -78,7 +78,7 @@ compiler: the C code is test-only.
    executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`),
    `klassic check` / `klassic test` / `klassic fmt` (`src/project.rs`),
    what earlier runs built (`src/cache.rs`), work on several files at once
-   (`src/in_order.rs`),
+   (`src/in_order.rs`), the compiler's memory (`src/allocator.rs`),
    `klassic doc` (`src/doc.rs`), `klassic debug` (`src/debug.rs`; `src/debugger.py`
    shows values in gdb and lldb), `klassic dap`, the same for editors
    (`src/dap.rs`), `klassic profile` (`src/profile.rs`), coverage of tests
@@ -371,13 +371,15 @@ When adding syntax or semantics:
   them into the prelude's `__TupleN` enums. `val (a, b) = t`,
   `foreach((k, v) in xs)` and `((a, b)) => ...` take them apart.
 - Structural records (`record { x: 1; y: 2 }`) and nominal record declarations
-  (`record Point { x: Int; y: Int }`), constructed positionally as `#Point(1, 2)`.
+  (`record Point { x: Int; y: Int }`), made by `Point { x = 1; y = 2 }`
+  (`{ x }` is `{ x = x }`); the older `#Point(1, 2)` still works, with a warning
+  (`old_records.rs` in `klassic-syntax`).
   `p.copy(y = 3)` changes some fields (`record_copies.rs` in `klassic-native`).
 - `encode` / `decode` of `std.json` use the type class `JsonForm`; its instances
   for the records and enums of a program are made by `json_forms.rs`.
 - Algebraic data types: `enum Option<a> { case Some(value: a); case None }` and
   Scala-style postfix pattern matching (`o match { case Some(v) => v; case None
-  => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`, records `#Point(x, y)`; `case 1 | 2` has
+  => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`, records `Point { x; y = 0 }`; `case 1 | 2` has
   several patterns, which bind the same names if any; `case null` is the absent
   value. Enums are real nominal types in the checker (match exhaustiveness and
   unreachable arms are diagnosed); native builds compile

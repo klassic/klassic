@@ -10,7 +10,7 @@ type Maybe = Int?
 type Grid =
   List<List<Double>>
 record Point { x: Int; y: Int }
-type P = #Point
+type P = Point
 record Holder { f: Handler; g: Handler?; s: State; m: Maybe? }
 enum Tree<a> { case Leaf; case Fork(at: Pair<Tree<a>>, value: a) }
 type IntTree = Tree<Int>
@@ -31,10 +31,10 @@ println(half(3))
 println(sum(Fork((Leaf, Fork((Leaf, Leaf), 4)), 5)))
 println(handlers([(x) => x + 1, (x) => x * x]))
 println(none == null)
-val h = #Holder((x) => x + 1, null, %["q": 7], null)
+val h = Holder { f = (x) => x + 1; g = null; s = %["q": 7]; m = null }
 println(h.s.total())
-val p: P = #P(3, 4)
-println(p match { case #P(x, y) => x * y })
+val p: P = P { x = 3; y = 4 }
+println(p match { case P { x; y } => x * y })
 val g: Grid = [[1.0], [2.0]]
 println(g)
 val b: Both<String, Int> = %["a": [1, 2]]

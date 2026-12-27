@@ -34,14 +34,14 @@ record BitReader { bytes: Array<Byte>; state: Array<Int> }
 private def inflateFail(what: String): 'a = __fail("the compressed data is damaged: #{what}")
 
 // Have `count` bits, at most 16, if there are that many.
-private def bitsFill(r: #BitReader, count: Int): Unit =
+private def bitsFill(r: BitReader, count: Int): Unit =
   while(r.state[2] < count && r.state[0] < r.bytes.size()) {
     r.state[1] = r.state[1] | (int(r.bytes[r.state[0]]) << r.state[2])
     r.state[0] = r.state[0] + 1
     r.state[2] = r.state[2] + 8
   }
 
-private def bitsTake(r: #BitReader, count: Int): Int = {
+private def bitsTake(r: BitReader, count: Int): Int = {
   if(count == 0) return 0
   bitsFill(r, count)
   if(r.state[2] < count) inflateFail("it ends too early")
@@ -148,7 +148,7 @@ private def huffmanLonger(table: Array<Int>, next: Int): Int = {
   inflateFail("a code without meaning")
 }
 
-private def huffmanTake(r: #BitReader, table: Array<Int>): Int = {
+private def huffmanTake(r: BitReader, table: Array<Int>): Int = {
   bitsFill(r, 15)
   val short = table[r.state[1] & 1023]
   val entry = if(short != 0) short else huffmanLonger(table, r.state[1] & 32767)
@@ -174,7 +174,7 @@ private def deflateFixedLengths(): Array<Int> = {
 }
 
 // The two tables that a block begins with.
-private def inflateTables(r: #BitReader): Array<Array<Int>> = {
+private def inflateTables(r: BitReader): Array<Array<Int>> = {
   val literals = bitsTake(r, 5) + 257
   val distances = bitsTake(r, 5) + 1
   val count = bitsTake(r, 4) + 4
@@ -210,7 +210,7 @@ private def inflateTables(r: #BitReader): Array<Array<Int>> = {
 record InflateOut { room: Array<Array<Byte>>; used: Array<Int>; most: Int }
 
 // Have room for `more` bytes behind the first `n`.
-private def inflateRoom(out: #InflateOut, n: Int, more: Int): Array<Byte> = {
+private def inflateRoom(out: InflateOut, n: Int, more: Int): Array<Byte> = {
   val room = out.room[0]
   if(more <= room.size() - n) return room
   if(more > out.most - n) __fail("the data has more than #{out.most} bytes when it is not compressed")
@@ -225,7 +225,7 @@ private def inflateRoom(out: #InflateOut, n: Int, more: Int): Array<Byte> = {
   larger
 }
 
-private def inflateBlock(r: #BitReader, out: #InflateOut, tables: Array<Array<Int>>): Unit = {
+private def inflateBlock(r: BitReader, out: InflateOut, tables: Array<Array<Int>>): Unit = {
   val literals = tables[0]
   val distances = tables[1]
   val bytes = r.bytes
@@ -293,7 +293,7 @@ private def inflateBlock(r: #BitReader, out: #InflateOut, tables: Array<Array<In
   out.used[0] = n
 }
 
-private def inflateStored(r: #BitReader, out: #InflateOut): Unit = {
+private def inflateStored(r: BitReader, out: InflateOut): Unit = {
   // The bits up to the end of the byte have no meaning.
   bitsTake(r, r.state[2] % 8)
   val length = bitsTake(r, 16)
@@ -316,10 +316,10 @@ private def inflateStored(r: #BitReader, out: #InflateOut): Unit = {
 
 // Undo Deflate from the byte `from` on. `end` gets where it ended.
 private def inflateFrom(bytes: Array<Byte>, from: Int, most: Int, end: Array<Int>): Array<Byte> = {
-  val r = #BitReader(bytes, Array#fromList([from, 0, 0]))
+  val r = BitReader { bytes; state = Array#fromList([from, 0, 0]) }
   val left = long(if(from < bytes.size()) bytes.size() - from else 0) * 4L
   val first: Array<Byte> = Array#new(if(left > long(most)) (if(most < 0) 0 else most) else int(left), 0BY)
-  val out = #InflateOut(Array#fromList([first]), Array#new(1, 0), most)
+  val out = InflateOut { room = Array#fromList([first]); used = Array#new(1, 0); most }
   // References reach back to the beginning of this data only.
   mutable last = false
   while(!last) {
@@ -343,7 +343,7 @@ private def inflateFrom(bytes: Array<Byte>, from: Int, most: Int, end: Array<Int
 record BitWriter { bytes: Array<Byte>; state: Array<Int> }
 
 // The lowest `count` bits of `value`, at most 16.
-private def bitsPut(w: #BitWriter, value: Int, count: Int): Unit = {
+private def bitsPut(w: BitWriter, value: Int, count: Int): Unit = {
   mutable held = w.state[0] | (value << w.state[1])
   mutable n = w.state[1] + count
   while(n >= 8) {
@@ -355,7 +355,7 @@ private def bitsPut(w: #BitWriter, value: Int, count: Int): Unit = {
   w.state[1] = n
 }
 
-private def bitsEnd(w: #BitWriter): Unit = if(w.state[1] > 0) bitsPut(w, 0, 8 - w.state[1])
+private def bitsEnd(w: BitWriter): Unit = if(w.state[1] > 0) bitsPut(w, 0, 8 - w.state[1])
 
 // How many bits each symbol gets, at most `limit`, so that frequent ones have
 // few. Two symbols at least get a code, as some readers want it.
@@ -512,7 +512,7 @@ private def deflateFar(distance: Int): Int =
   if(distance <= 256) deflateDistanceSymbols[distance - 1] else deflateDistanceSymbols[256 + ((distance - 1) >> 7)]
 
 // Write a block of `items`: a byte, or a length times 65536 plus a distance.
-private def deflateBlock(w: #BitWriter, items: Array<Int>, size: Int, last: Boolean): Unit = {
+private def deflateBlock(w: BitWriter, items: Array<Int>, size: Int, last: Boolean): Unit = {
   val literals: Array<Int> = Array#new(286, 0)
   val distances: Array<Int> = Array#new(30, 0)
   literals[256] = 1
@@ -559,7 +559,7 @@ private def deflateUsed(lengths: Array<Int>, least: Int): Int = {
 }
 
 // The lengths of all codes, with runs shortened, and coded themselves.
-private def deflatePutTables(w: #BitWriter, literals: Array<Int>, distances: Array<Int>): Unit = {
+private def deflatePutTables(w: BitWriter, literals: Array<Int>, distances: Array<Int>): Unit = {
   val literalCount = deflateUsed(literals, 257)
   val distanceCount = deflateUsed(distances, 1)
   val all: Array<Int> = Array#empty()
@@ -621,7 +621,7 @@ private def deflatePutTables(w: #BitWriter, literals: Array<Int>, distances: Arr
 
 private def deflateInto(bytes: Array<Byte>, out: Array<Byte>): Unit = {
   val n = bytes.size()
-  val w = #BitWriter(out, Array#fromList([0, 0]))
+  val w = BitWriter { bytes = out; state = Array#fromList([0, 0]) }
   // Where three bytes with this hash stood last, plus 1, and for each place of
   // the last 32768 the one before it.
   val heads: Array<Int> = Array#new(32768, 0)

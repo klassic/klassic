@@ -1,0 +1,21 @@
+Point { x = 5; y = 1 }
+Point { x = 1; y = 5 }
+5
+value 1
+value 2
+Point { x = 2; y = 1 }
+[Box { value = Point { x = 5; y = 1 }; count = 3 }, Box { value = Point { x = 1; y = -2 }; count = 4 }]
+3
+Empty {}
+true
+Circle(Point { x = 1; y = 2 }, 3)
+1
+5
+1
+[6, 2]
+low 9
+flat
+any
+nested 5
+Point { x = 1; y = 2 }
+Box { value = Box { value = Some(Point { x = 5; y = 1 }); count = 3 }; count = 3 }

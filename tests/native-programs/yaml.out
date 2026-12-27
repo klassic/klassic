@@ -1,5 +1,5 @@
-#Compose(3.8, %[web: #Service(nginx:1.25, [#Port(80, 8080), #Port(443, null)], %[LANG: C.UTF-8, MODE: it's], 3, None), db: #Service(postgres, null, %[LANG: C.UTF-8, MODE: it's], 2, Some(postgres -c shared_buffers=1GB
--c work_mem=64MB))])
+Compose { version = 3.8; services = %[web: Service { image = nginx:1.25; ports = [Port { host = 80; target = 8080 }, Port { host = 443; target = null }]; environment = %[LANG: C.UTF-8, MODE: it's]; replicas = 3; command = None }, db: Service { image = postgres; ports = null; environment = %[LANG: C.UTF-8, MODE: it's]; replicas = 2; command = Some(postgres -c shared_buffers=1GB
+-c work_mem=64MB) }] }
 version: "3.8"
 services:
   web:

@@ -15,24 +15,24 @@ record XmlElement { name: String; attributes: Map<String, String>; children: Lis
 
 enum XmlNode {
   case XmlText(text: String)
-  case XmlInner(element: #XmlElement)
+  case XmlInner(element: XmlElement)
 }
 
-def parseXml(text: String): Result<#XmlElement, String> = attempt(() => xmlDocument(text))
+def parseXml(text: String): Result<XmlElement, String> = attempt(() => xmlDocument(text))
 
 // An element with texts and other elements in it:
 // `element("p", %["class": "note"], [XmlText("a "), XmlInner(b)])`.
-def element(name: String, attributes: Map<String, String> = %[], children: List<XmlNode> = []): #XmlElement =
-  #XmlElement(name, attributes, children)
+def element(name: String, attributes: Map<String, String> = %[], children: List<XmlNode> = []): XmlElement =
+  XmlElement { name; attributes; children }
 
 // An element with nothing but a text in it.
-def textElement(name: String, text: String, attributes: Map<String, String> = %[]): #XmlElement =
-  #XmlElement(name, attributes, [XmlText(text)])
+def textElement(name: String, text: String, attributes: Map<String, String> = %[]): XmlElement =
+  XmlElement { name; attributes; children = [XmlText(text)] }
 
-extension (this: #XmlElement) {
+extension (this: XmlElement) {
   // The elements right in this one, all or those of one name.
-  def elements(name: String = "*"): List<#XmlElement> = {
-    val found: Array<#XmlElement> = Array#empty()
+  def elements(name: String = "*"): List<XmlElement> = {
+    val found: Array<XmlElement> = Array#empty()
     foreach(node in this.children) {
       node match {
         case XmlInner(inner) => if(name == "*" || inner.name == name) found.push(inner)
@@ -43,7 +43,7 @@ extension (this: #XmlElement) {
   }
 
   // The first element of this name in this one.
-  def first(name: String): #XmlElement? = {
+  def first(name: String): XmlElement? = {
     foreach(node in this.children) {
       node match {
         case XmlInner(inner) => if(inner.name == name) return inner
@@ -55,10 +55,10 @@ extension (this: #XmlElement) {
 
   // All elements that a way through the names leads to: `rss.select("channel/item")`.
   // `*` is any name.
-  def select(way: String): List<#XmlElement> = {
-    mutable found: List<#XmlElement> = [this]
+  def select(way: String): List<XmlElement> = {
+    mutable found: List<XmlElement> = [this]
     foreach(name in split(way, "/")) {
-      val next: Array<#XmlElement> = Array#empty()
+      val next: Array<XmlElement> = Array#empty()
       foreach(each in found) {
         foreach(inner in each.elements(name)) next.push(inner)
       }
@@ -83,7 +83,7 @@ extension (this: #XmlElement) {
   def attribute(name: String): String? = this.attributes.get(name)
 }
 
-private def xmlTexts(element: #XmlElement, pieces: Array<String>): Unit = foreach(node in element.children) {
+private def xmlTexts(element: XmlElement, pieces: Array<String>): Unit = foreach(node in element.children) {
   node match {
     case XmlText(text) => pieces.push(text)
     case XmlInner(inner) => xmlTexts(inner, pieces)
@@ -97,25 +97,25 @@ record XmlInput { text: String; place: Array<Int> }
 // An element whose end is not read yet.
 record XmlOpen { name: String; attributes: Map<String, String>; children: Array<XmlNode>; texts: Array<String> }
 
-private def xmlFail(input: #XmlInput, message: String): 'a = {
+private def xmlFail(input: XmlInput, message: String): 'a = {
   val before = String#byteSlice(input.text, 0, input.place[0])
   val line = String#byteLastIndexOf(before, "\n") + 1
   val column = length(String#byteSlice(before, line, String#byteLength(before))) + 1
   __fail("line #{size(split(before, "\n"))}, column #{column}: #{message}")
 }
 
-private def xmlPeek(input: #XmlInput, ahead: Int): Int = {
+private def xmlPeek(input: XmlInput, ahead: Int): Int = {
   val i = input.place[0] + ahead
   if(i < String#byteLength(input.text)) String#byteAt(input.text, i) else -1
 }
 
-private def xmlSkip(input: #XmlInput, count: Int): Unit = {
+private def xmlSkip(input: XmlInput, count: Int): Unit = {
   input.place[0] = input.place[0] + count
 }
 
-private def xmlFrom(input: #XmlInput, start: Int): String = String#byteSlice(input.text, start, input.place[0])
+private def xmlFrom(input: XmlInput, start: Int): String = String#byteSlice(input.text, start, input.place[0])
 
-private def xmlIsAt(input: #XmlInput, word: String): Boolean = {
+private def xmlIsAt(input: XmlInput, word: String): Boolean = {
   mutable i = 0
   while(i < String#byteLength(word)) {
     if(xmlPeek(input, i) != String#byteAt(word, i)) return false
@@ -126,7 +126,7 @@ private def xmlIsAt(input: #XmlInput, word: String): Boolean = {
 
 private def xmlIsSpace(c: Int): Boolean = c == 32 || c == 9 || c == 10
 
-private def xmlSpaces(input: #XmlInput): Boolean = {
+private def xmlSpaces(input: XmlInput): Boolean = {
   val start = input.place[0]
   while(xmlIsSpace(xmlPeek(input, 0))) xmlSkip(input, 1)
   input.place[0] > start
@@ -134,18 +134,18 @@ private def xmlSpaces(input: #XmlInput): Boolean = {
 
 private def xmlIsNameStart(c: Int): Boolean = 97 <= c && c <= 122 || 65 <= c && c <= 90 || c == 95 || c == 58 || c >= 128
 
-private def xmlName(input: #XmlInput): String = {
+private def xmlName(input: XmlInput): String = {
   val start = input.place[0]
   if(!xmlIsNameStart(xmlPeek(input, 0))) xmlFail(input, "expected a name")
   while(xmlIsNameStart(xmlPeek(input, 0)) || 45 <= xmlPeek(input, 0) && xmlPeek(input, 0) <= 57 && xmlPeek(input, 0) != 47) xmlSkip(input, 1)
   xmlFrom(input, start)
 }
 
-private def xmlDocument(text: String): #XmlElement = {
+private def xmlDocument(text: String): XmlElement = {
   val whole = textOf(bytesOf(text))
   val lines = if(whole.contains("\r")) replaceAll(replaceAll(whole, "\r\n", "\n"), "\r", "\n") else whole
   xmlCharacters(lines)
-  val input = #XmlInput(lines, Array#new(1, if(lines.startsWith("\ufeff")) 3 else 0))
+  val input = XmlInput { text = lines; place = Array#new(1, if(lines.startsWith("\ufeff")) 3 else 0) }
   if(xmlIsAt(input, "<?xml") && xmlIsSpace(xmlPeek(input, 5))) xmlDeclaration(input)
   xmlBetween(input, true)
   if(xmlPeek(input, 0) != 60 || !xmlIsNameStart(xmlPeek(input, 1))) xmlFail(input, "expected an element")
@@ -162,13 +162,13 @@ private def xmlCharacters(text: String): Unit = {
   while(i < size) {
     val c = String#byteAt(text, i)
     if(c < 32 && c != 9 && c != 10 || c == 239 && i + 2 < size && String#byteAt(text, i + 1) == 191 && String#byteAt(text, i + 2) >= 190) {
-      xmlFail(#XmlInput(text, Array#new(1, i)), "a character that XML does not have")
+      xmlFail(XmlInput { text; place = Array#new(1, i) }, "a character that XML does not have")
     }
     i += 1
   }
 }
 
-private def xmlDeclaration(input: #XmlInput): Unit = {
+private def xmlDeclaration(input: XmlInput): Unit = {
   xmlSkip(input, 5)
   mutable names: List<String> = []
   mutable more = true
@@ -206,7 +206,7 @@ private def xmlIsVersion(value: String): Boolean = {
 }
 
 // Over spaces, comments and instructions outside of the outermost element.
-private def xmlBetween(input: #XmlInput, before: Boolean): Unit = {
+private def xmlBetween(input: XmlInput, before: Boolean): Unit = {
   mutable typed = !before
   mutable more = true
   while(more) {
@@ -221,7 +221,7 @@ private def xmlBetween(input: #XmlInput, before: Boolean): Unit = {
 }
 
 // Go behind the next `end`.
-private def xmlPast(input: #XmlInput, end: String, what: String): Unit = {
+private def xmlPast(input: XmlInput, end: String, what: String): Unit = {
   val start = input.place[0]
   while(!xmlIsAt(input, end)) {
     if(xmlPeek(input, 0) == -1) {
@@ -233,14 +233,14 @@ private def xmlPast(input: #XmlInput, end: String, what: String): Unit = {
   xmlSkip(input, String#byteLength(end))
 }
 
-private def xmlComment(input: #XmlInput): Unit = {
+private def xmlComment(input: XmlInput): Unit = {
   xmlSkip(input, 4)
   xmlPast(input, "--", "the comment")
   if(xmlPeek(input, 0) != 62) xmlFail(input, "a comment has no `--` in it")
   xmlSkip(input, 1)
 }
 
-private def xmlInstruction(input: #XmlInput): Unit = {
+private def xmlInstruction(input: XmlInput): Unit = {
   xmlSkip(input, 2)
   val start = input.place[0]
   if(toLowerCase(xmlName(input)) == "xml") {
@@ -252,7 +252,7 @@ private def xmlInstruction(input: #XmlInput): Unit = {
 }
 
 // The document type is not looked into, only at where it ends.
-private def xmlDocumentType(input: #XmlInput): Unit = {
+private def xmlDocumentType(input: XmlInput): Unit = {
   val start = input.place[0]
   xmlSkip(input, 9)
   xmlSpaces(input)
@@ -277,11 +277,11 @@ private def xmlDocumentType(input: #XmlInput): Unit = {
   }
 }
 
-private def xmlElements(input: #XmlInput): #XmlElement = {
-  val open: Array<#XmlOpen> = Array#empty()
+private def xmlElements(input: XmlInput): XmlElement = {
+  val open: Array<XmlOpen> = Array#empty()
   while(true) {
     val c = xmlPeek(input, 0)
-    val finished: #XmlElement? =
+    val finished: XmlElement? =
       if(c == -1) xmlFail(input, "`<#{open[open.size() - 1].name}>` is not closed")
       else if(c != 60) {
         open[open.size() - 1].texts.push(xmlTextHere(input))
@@ -309,7 +309,7 @@ private def xmlElements(input: #XmlInput): #XmlElement = {
         xmlSpaces(input)
         if(xmlPeek(input, 0) != 62) xmlFail(input, "expected `>`")
         xmlSkip(input, 1)
-        #XmlElement(last.name, last.attributes, xmlTogether(last).toList())
+        XmlElement { name = last.name; attributes = last.attributes; children = xmlTogether(last).toList() }
       } else xmlStart(input, open)
     if(finished != null) {
       if(open.size() == 0) return finished
@@ -321,7 +321,7 @@ private def xmlElements(input: #XmlInput): #XmlElement = {
 
 // The children of an element, with the text before this place, which a comment or
 // `<![CDATA[` can have divided.
-private def xmlTogether(open: #XmlOpen): Array<XmlNode> = {
+private def xmlTogether(open: XmlOpen): Array<XmlNode> = {
   val text = join(open.texts.toList(), "")
   if(text != "") open.children.push(XmlText(text))
   while(open.texts.size() > 0) open.texts.pop()
@@ -329,7 +329,7 @@ private def xmlTogether(open: #XmlOpen): Array<XmlNode> = {
 }
 
 // `<name a="b">`, which is put to the open ones, or `<name/>`, which is answered.
-private def xmlStart(input: #XmlInput, open: Array<#XmlOpen>): #XmlElement? = {
+private def xmlStart(input: XmlInput, open: Array<XmlOpen>): XmlElement? = {
   if(open.size() >= jsonDepthLimit()) xmlFail(input, "nested more than #{jsonDepthLimit()} levels deep")
   xmlSkip(input, 1)
   val name = xmlName(input)
@@ -339,7 +339,7 @@ private def xmlStart(input: #XmlInput, open: Array<#XmlOpen>): #XmlElement? = {
     val c = xmlPeek(input, 0)
     if(c == 62) {
       xmlSkip(input, 1)
-      open.push(#XmlOpen(name, attributes, Array#empty(), Array#empty()))
+      open.push(XmlOpen { name; attributes; children = Array#empty(); texts = Array#empty() })
       return null
     }
     if(c == 47) {
@@ -360,7 +360,7 @@ private def xmlStart(input: #XmlInput, open: Array<#XmlOpen>): #XmlElement? = {
 }
 
 // `= "value"`
-private def xmlAttributeValue(input: #XmlInput): String = {
+private def xmlAttributeValue(input: XmlInput): String = {
   xmlSpaces(input)
   if(xmlPeek(input, 0) != 61) xmlFail(input, "expected `=`")
   xmlSkip(input, 1)
@@ -386,7 +386,7 @@ private def xmlAttributeValue(input: #XmlInput): String = {
   join(pieces.toList(), "")
 }
 
-private def xmlTextHere(input: #XmlInput): String = {
+private def xmlTextHere(input: XmlInput): String = {
   val pieces: Array<String> = Array#empty()
   mutable start = input.place[0]
   while(xmlPeek(input, 0) != 60 && xmlPeek(input, 0) != -1) {
@@ -405,7 +405,7 @@ private def xmlTextHere(input: #XmlInput): String = {
 }
 
 // `&amp;` or `&#38;`
-private def xmlReference(input: #XmlInput): String = {
+private def xmlReference(input: XmlInput): String = {
   val start = input.place[0]
   xmlSkip(input, 1)
   if(xmlPeek(input, 0) == 35) {
@@ -443,14 +443,14 @@ private def xmlDigit(c: Int): Int =
 // ---------- writing ---------------------------------------------------------
 
 // The element as text, without anything added.
-def formatXml(element: #XmlElement): String = {
+def formatXml(element: XmlElement): String = {
   val pieces: Array<String> = Array#empty()
   xmlWrite(pieces, element, "", false)
   join(pieces.toList(), "")
 }
 
 // A document: the declaration, and an element to a line where only elements stand.
-def prettyXml(element: #XmlElement): String = {
+def prettyXml(element: XmlElement): String = {
   val pieces: Array<String> = Array#empty()
   pieces.push("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
   xmlWrite(pieces, element, "\n", true)
@@ -482,12 +482,12 @@ def escapeXml(text: String): String = {
 }
 
 private def xmlCheckName(name: String): String = {
-  val input = #XmlInput(name, Array#new(1, 0))
+  val input = XmlInput { text = name; place = Array#new(1, 0) }
   if(!xmlIsNameStart(xmlPeek(input, 0)) || xmlName(input) != name) __fail("`#{name}` is not a name in XML")
   name
 }
 
-private def xmlWrite(pieces: Array<String>, element: #XmlElement, line: String, pretty: Boolean): Unit = {
+private def xmlWrite(pieces: Array<String>, element: XmlElement, line: String, pretty: Boolean): Unit = {
   pieces.push("<" + xmlCheckName(element.name))
   foreach((name, value) in element.attributes) {
     pieces.push(" " + xmlCheckName(name) + "=\"" + replaceAll(replaceAll(escapeXml(value), "\n", "&#10;"), "\t", "&#9;") + "\"")

@@ -27,6 +27,9 @@ permissions:
 
 env:
   PACKAGE_VERSION: ${{ inputs.publish || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || 'dry-run' }}
+  # Slower to build, but the compiler is a little faster and half as large.
+  CARGO_PROFILE_RELEASE_LTO: fat
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1'
 
 jobs:
   check:

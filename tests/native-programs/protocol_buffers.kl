@@ -9,7 +9,7 @@ record Person {
   name: String
   id: Int
   emails: List<String>
-  home: #Address?
+  home: Address?
   scores: Map<String, Double>
   kind: Kind
   born: String?
@@ -46,16 +46,16 @@ service Book {
 }
 """, imports = %["common/address.proto": "syntax = 'proto3'; package common; message Address { string city = 1; optional int32 zip = 2; }"])
 
-val mika = #Person("Mika", -3, ["a@b.org", "m@k.org"], #Address("京都", 6000000), %["x": 1.5, "y": 0.0], COLLEAGUE, "1999-12-31T23:59:59.250Z", [1, -1, 300], null, 7L)
+val mika = Person { name = "Mika"; id = -3; emails = ["a@b.org", "m@k.org"]; home = Address { city = "京都"; zip = 6000000 }; scores = %["x": 1.5, "y": 0.0]; kind = COLLEAGUE; born = "1999-12-31T23:59:59.250Z"; steps = [1, -1, 300]; phone = null; chat = 7L }
 val bytes = encodeProto(schema, "Person", mika)
 println(toHex(bytes))
-val back: #Person = decodeProto(schema, "demo.Person", bytes)
+val back: Person = decodeProto(schema, "demo.Person", bytes)
 println(back)
 println(back == mika)
 
 // What a message does not say has its first value, or is missing.
 println(stringify(protoToJson(schema, "Person", Array#empty())))
-println(encodeProto(schema, "Person", #Person("", 0, [], null, %[], UNKNOWN, null, [], null, null)).size())
+println(encodeProto(schema, "Person", Person { name = ""; id = 0; emails = []; home = null; scores = %[]; kind = UNKNOWN; born = null; steps = []; phone = null; chat = null }).size())
 
 // The rest of a message may be from a newer program.
 println(stringify(protoToJson(schema, "Address", fromHex("0a024f73fa3f03616263f83f05d13f00000000000000001000"))))

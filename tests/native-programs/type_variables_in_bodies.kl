@@ -14,8 +14,8 @@ println(padded(Array#fromList([[1] [2 3]]), 3))
 
 // A method that hands its receiver to a function that makes such an array.
 record Ring<a> { places: Array<Array<a?>> }
-def ring(): #Ring<'a> = #Ring(Array#new(1, Array#new(1, null)))
-def widen(r: #Ring<'a>): Unit = {
+def ring(): Ring<'a> = Ring { places = Array#new(1, Array#new(1, null)) }
+def widen(r: Ring<'a>): Unit = {
   val old = r.places[0]
   val larger: Array<'a?> = Array#new(3, null)
   larger[1] = old[0]
@@ -28,10 +28,10 @@ extension <a>(this: Ring<a>) {
     widen(this)
   }
 }
-val words: #Ring<String> = ring()
+val words: Ring<String> = ring()
 words.set("w")
 println(words.places)
-val numbers: #Ring<Double> = ring()
+val numbers: Ring<Double> = ring()
 numbers.set(1.5)
 println(numbers.places)
 

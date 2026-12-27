@@ -5,5 +5,5 @@ record Weight { text: String }
 record Name { value: Int }
 extension (this: Name) { def text(): String = "#{this.value}#{unit}" }
 extension (this: Weight) { def toString(): String = "<" + this.text + ">" }
-println(#Weight("heavy"))
-println(#Name(5).text())
+println(Weight { text = "heavy" })
+println(Name { value = 5 }.text())

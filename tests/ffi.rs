@@ -179,7 +179,8 @@ fn a_foreign_type_that_cannot_cross_is_an_error() {
         .output()
         .expect("klassic should run");
     assert!(!output.status.success());
-    let program = "record Name { text: String }\nextern \"c\" def f(x: Name): Int\nf(#Name(\"a\"))";
+    let program =
+        "record Name { text: String }\nextern \"c\" def f(x: Name): Int\nf(Name { text = \"a\" })";
     let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
         .args(["-e", program])
         .output()

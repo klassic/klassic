@@ -11,14 +11,14 @@ extension (this: Names) {
   }
 }
 typeclass Finder<a> where { search: (a, Int) => String? }
-instance Finder<#Names> where {
-  def search(names: #Names, than: Int): String? = {
+instance Finder<Names> where {
+  def search(names: Names, than: Int): String? = {
     if(than < 0) return null
     foreach(name in names.all) if(length(name) > than) return name
     null
   }
 }
-val names = #Names(["a", "bcd"])
+val names = Names { all = ["a", "bcd"] }
 println(names.longer(2))
 println(names.longer(3))
 println(names.wide(1))

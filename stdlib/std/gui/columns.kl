@@ -114,12 +114,12 @@ def setCustomizable(table: Widget, custom: Boolean = true): Unit = {
       mutable at = 0
       foreach(title in guiHeads[id]) {
         val column = at
-        menuCheck(#Widget(menu), title, !guiIsHidden(id, column), (on) => setColumnVisible(table, column, on))
+        menuCheck(Widget { id = menu }, title, !guiIsHidden(id, column), (on) => setColumnVisible(table, column, on))
         at += 1
       }
       guiMarkColumns(id)
     } else {
-      remove(#Widget(old))
+      remove(Widget { id = old })
     }
     backendCustomColumns(id, custom)
   }
@@ -145,8 +145,8 @@ private def guiMarkColumns(id: Int): Unit = {
     val last = guiSeenColumns(id).size() == 1
     mutable at = 0
     foreach(item in guiKids[menu]) {
-      setChecked(#Widget(item), !guiIsHidden(id, at))
-      setEnabled(#Widget(item), !last || guiIsHidden(id, at))
+      setChecked(Widget { id = item }, !guiIsHidden(id, at))
+      setEnabled(Widget { id = item }, !last || guiIsHidden(id, at))
       at += 1
     }
   }
@@ -192,7 +192,7 @@ private def guiFirstTicks(id: Int): Int = if(!guiMakesKinds) -1 else {
 private def guiFlip(id: Int, row: Int, column: Int): Unit = if(guiMakesKinds && guiMakesRows() && row >= 0 && guiInts[id][pEnabled] == 1 && guiInts[id][pStyle] == 1) {
   val text = if(guiCellTicked(id, row, column)) "false" else "true"
   guiEditedCells.push((id, row, column, text))
-  setCell(#Widget(id), row, column, text)
+  setCell(Widget { id }, row, column, text)
   guiRaise(id, aEdit)
 }
 

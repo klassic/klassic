@@ -26,7 +26,7 @@ fn stdlib_completeness_round_two() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "[1, 2, 3, 4]\n[1, 2]\n[[1, 2], [3, 4], [5]]\n5\n12\n120\ntrue\n1970\n2000-03-01 00:00:00\n[#MapEntry(a, 1), #MapEntry(b, 2)]\n%(2, 4, 6)\n()\n"
+        "[1, 2, 3, 4]\n[1, 2]\n[[1, 2], [3, 4], [5]]\n5\n12\n120\ntrue\n1970\n2000-03-01 00:00:00\n[MapEntry { key = a; value = 1 }, MapEntry { key = b; value = 2 }]\n%(2, 4, 6)\n()\n"
     );
 }
 
@@ -4994,7 +4994,7 @@ Dir#list("missing")
         assert_eq!(
             String::from_utf8_lossy(&run.stdout),
             "[true, true]\n300\n131073\n[out, err, -5]\n\
-             #(, The system cannot find the file specified. (os error 2), -1)\n-1\n\
+             record { stdout: ; stderr: The system cannot find the file specified. (os error 2); exitCode: -1 }\n-1\n\
              a batch file cannot be given arguments safely\ntext\n[copy, file, one]\n\
              [made/copy, made/file, made/one]\n[made\\copy, made\\file, made\\one]\n[]\n601\n",
             "{flags:?}\n{}",
@@ -5470,7 +5470,7 @@ while(i < 100) {
 println(FileInput#readAll(text).length() > 0)
 
 // Without room for its pipes a child does not start, and leaves none.
-val held: Array<#Listener> = Array#empty()
+val held: Array<Listener> = Array#empty()
 attempt(() => while(true) held.push(listen(0)))
 i = 0
 while(i < 3) {
@@ -5755,9 +5755,9 @@ fn native_reports_stack_overflow() {
 }
 
 /// A nominal record type annotation (`p: Point`) accepts the corresponding
-/// `#Point(...)` constructor. The annotation used to stay a `Named` type
+/// `Point { ... }` constructor. The annotation used to stay a `Named` type
 /// while the constructor produced a `Record` type, so they failed to unify
-/// (`Point is not compatible with #Point`), making annotated record params
+/// (`Point is not compatible with Point`), making annotated record params
 /// and returns unusable. Native must match the evaluator on the now-accepted
 /// program.
 #[cfg(target_os = "linux")]
@@ -5773,9 +5773,9 @@ fn builds_native_executable_for_annotated_nominal_record() {
         &source_path,
         "record Point { x: Int; y: Int }\n\
          def sum(p: Point): Int = p.x + p.y\n\
-         def mk(a: Int): Point = #Point(a, a + 1)\n\
-         val q: Point = #Point(10, 20)\n\
-         println(sum(#Point(3, 4)))\n\
+         def mk(a: Int): Point = Point { x = a; y = a + 1 }\n\
+         val q: Point = Point { x = 10; y = 20 }\n\
+         println(sum(Point { x = 3; y = 4 }))\n\
          println(sum(mk(5)))\n\
          println(q.y)\n",
     )
@@ -6231,7 +6231,7 @@ fn builds_native_executable_for_top_level_lambda_bindings() {
     assert!(run.status.success());
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "<function>\n[<function>]\n#(<function>)\n<function>\n5\n<function>\n3\n1\n<function>\n3\n4\nnoise\n7\nagain\n8\npick\nagain\n8\nagain\n"
+        "<function>\n[<function>]\nrecord { f: <function> }\n<function>\n5\n<function>\n3\n1\n<function>\n3\n4\nnoise\n7\nagain\n8\npick\nagain\n8\nagain\n"
     );
     assert!(run.stderr.is_empty());
 }
@@ -9560,7 +9560,7 @@ fn builds_native_executable_for_dynamic_if_record_list_branches_with_different_l
   label: String
 }
 val key = head(args())
-val rs = if(key == "left") [#Box(1, "alpha")] else [#Box(2, "beta"), #Box(3, "gamma")]
+val rs = if(key == "left") [Box { count = 1; label = "alpha" }] else [Box { count = 2; label = "beta" }, Box { count = 3; label = "gamma" }]
 println(size(rs))
 println(head(rs).count)
 println(head(rs).label)
@@ -9626,7 +9626,7 @@ fn builds_native_executable_for_dynamic_if_record_list_branches() {
   y: Int
 }
 val key = head(args())
-val rs = if(key == "left") [#Pt(1, 2), #Pt(3, 4)] else [#Pt(5, 6), #Pt(7, 8)]
+val rs = if(key == "left") [Pt { x = 1; y = 2 }, Pt { x = 3; y = 4 }] else [Pt { x = 5; y = 6 }, Pt { x = 7; y = 8 }]
 val first = head(rs)
 val second = head(tail(rs))
 println(first.x)
@@ -10229,7 +10229,7 @@ fn builds_native_executable_for_builtin_function_aliases() {
     assert!(run.status.success());
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "<builtin:substring>\n<builtin:substring>\n[<builtin:substring>]\n#(<builtin:substring>)\nbc\nbc\npick builtin\nbc\n<builtin:substring>\nbc\nB\nabc\n2\nbc\n[0, 1]\n[2, 3]\n[a, b]\n[2, 2]\n6\n"
+        "<builtin:substring>\n<builtin:substring>\n[<builtin:substring>]\nrecord { f: <builtin:substring> }\nbc\nbc\npick builtin\nbc\n<builtin:substring>\nbc\nB\nabc\n2\nbc\n[0, 1]\n[2, 3]\n[a, b]\n[2, 2]\n6\n"
     );
     assert!(run.stderr.is_empty());
 }
@@ -10289,7 +10289,7 @@ fn builds_native_executable_for_conditional_builtin_function_values() {
     );
     assert_eq!(
         String::from_utf8_lossy(&lower_run.stdout),
-        "<builtin:toLowerCase>\n<builtin:toLowerCase>\n<builtin:toLowerCase>\n<builtin:toLowerCase>\n<builtin:toLowerCase>\n<builtin:toLowerCase>\n<builtin:toLowerCase>\n[<builtin:toLowerCase>]\n#(<builtin:toLowerCase>)\n%[case: <builtin:toLowerCase>]\n%[<builtin:toLowerCase>: case]\n%(<builtin:toLowerCase>)\nfns=[<builtin:toLowerCase>]; rec=#(<builtin:toLowerCase>); map=%[case: <builtin:toLowerCase>]; mapKey=%[<builtin:toLowerCase>: case]; set=%(<builtin:toLowerCase>)\nconcat=[<builtin:toLowerCase>]; rec=#(<builtin:toLowerCase>); map=%[case: <builtin:toLowerCase>]; mapKey=%[<builtin:toLowerCase>: case]; set=%(<builtin:toLowerCase>)\npicked+<builtin:toLowerCase>\npicked=<builtin:toLowerCase>\n<builtin:toLowerCase>\n<builtin:toLowerCase>\nabc\nabc\nabc\nabc\nabc\nabc\nabc\n"
+        "<builtin:toLowerCase>\n<builtin:toLowerCase>\n<builtin:toLowerCase>\n<builtin:toLowerCase>\n<builtin:toLowerCase>\n<builtin:toLowerCase>\n<builtin:toLowerCase>\n[<builtin:toLowerCase>]\nrecord { f: <builtin:toLowerCase> }\n%[case: <builtin:toLowerCase>]\n%[<builtin:toLowerCase>: case]\n%(<builtin:toLowerCase>)\nfns=[<builtin:toLowerCase>]; rec=record { f: <builtin:toLowerCase> }; map=%[case: <builtin:toLowerCase>]; mapKey=%[<builtin:toLowerCase>: case]; set=%(<builtin:toLowerCase>)\nconcat=[<builtin:toLowerCase>]; rec=record { f: <builtin:toLowerCase> }; map=%[case: <builtin:toLowerCase>]; mapKey=%[<builtin:toLowerCase>: case]; set=%(<builtin:toLowerCase>)\npicked+<builtin:toLowerCase>\npicked=<builtin:toLowerCase>\n<builtin:toLowerCase>\n<builtin:toLowerCase>\nabc\nabc\nabc\nabc\nabc\nabc\nabc\n"
     );
     assert!(lower_run.stderr.is_empty());
 
@@ -10301,7 +10301,7 @@ fn builds_native_executable_for_conditional_builtin_function_values() {
     );
     assert_eq!(
         String::from_utf8_lossy(&upper_run.stdout),
-        "<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n[<builtin:toUpperCase>]\n#(<builtin:toUpperCase>)\n%[case: <builtin:toUpperCase>]\n%[<builtin:toUpperCase>: case]\n%(<builtin:toUpperCase>)\nfns=[<builtin:toUpperCase>]; rec=#(<builtin:toUpperCase>); map=%[case: <builtin:toUpperCase>]; mapKey=%[<builtin:toUpperCase>: case]; set=%(<builtin:toUpperCase>)\nconcat=[<builtin:toUpperCase>]; rec=#(<builtin:toUpperCase>); map=%[case: <builtin:toUpperCase>]; mapKey=%[<builtin:toUpperCase>: case]; set=%(<builtin:toUpperCase>)\npicked+<builtin:toUpperCase>\npicked=<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\nABC\nABC\nABC\nABC\nABC\nABC\nABC\n"
+        "<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\n[<builtin:toUpperCase>]\nrecord { f: <builtin:toUpperCase> }\n%[case: <builtin:toUpperCase>]\n%[<builtin:toUpperCase>: case]\n%(<builtin:toUpperCase>)\nfns=[<builtin:toUpperCase>]; rec=record { f: <builtin:toUpperCase> }; map=%[case: <builtin:toUpperCase>]; mapKey=%[<builtin:toUpperCase>: case]; set=%(<builtin:toUpperCase>)\nconcat=[<builtin:toUpperCase>]; rec=record { f: <builtin:toUpperCase> }; map=%[case: <builtin:toUpperCase>]; mapKey=%[<builtin:toUpperCase>: case]; set=%(<builtin:toUpperCase>)\npicked+<builtin:toUpperCase>\npicked=<builtin:toUpperCase>\n<builtin:toUpperCase>\n<builtin:toUpperCase>\nABC\nABC\nABC\nABC\nABC\nABC\nABC\n"
     );
     assert!(upper_run.stderr.is_empty());
 }
@@ -12676,7 +12676,7 @@ FileOutput#delete(rewrittenPath)
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "[line-0, line-a, line-b]\nline-0|line-a|line-b\n3\nline-0\n[line-a, line-b]\n[line-a!, line-b!]\nline-a!|line-b!\n[LINE-A, LINE-B]\n[line-a][line-b]\n12\n2\ntrue\ntrue\n[<line-a>, <line-b>]\n<line-a><line-b>\n[<line-a>, <line-b>]\n<line-a><line-b>\n[line-b, line-a]\n[line-b, line-a, line-z]\n#(2, [line-a][line-b], [line-b, line-a])\n2\n[line-a][line-b]\n[line-b, line-a]\nvisit line-a\nvisit line-b\nline-0\nline-a\nline-b\n"
+        "[line-0, line-a, line-b]\nline-0|line-a|line-b\n3\nline-0\n[line-a, line-b]\n[line-a!, line-b!]\nline-a!|line-b!\n[LINE-A, LINE-B]\n[line-a][line-b]\n12\n2\ntrue\ntrue\n[<line-a>, <line-b>]\n<line-a><line-b>\n[<line-a>, <line-b>]\n<line-a><line-b>\n[line-b, line-a]\n[line-b, line-a, line-z]\nrecord { count: 2; text: [line-a][line-b]; rows: [line-b, line-a] }\n2\n[line-a][line-b]\n[line-b, line-a]\nvisit line-a\nvisit line-b\nline-0\nline-a\nline-b\n"
     );
     assert!(run.stderr.is_empty());
 }
@@ -15600,7 +15600,7 @@ fn builds_native_executable_for_static_records_and_field_access() {
     let output_path = std::env::temp_dir().join(format!("klassic-native-record-{unique}"));
     fs::write(
         &source_path,
-        "record Person {\n  name: String\n  age: Int\n  active: Boolean\n  scores: List<Int>\n}\nval p = #Person(\"Alice\", 30, true, [1, 2, 3])\nval point = record { x: 3, y: 4, label: \"P\" }\nprintln(p.name)\nprintln(\"age = \" + p.age)\nprintln(\"active = \" + p.active)\nprintln(\"scores = \" + p.scores)\nprintln(\"point = \" + point.label + \":\" + point.x)\nprintln(p)\nprintln(point)\nassertResult(\"Alice\")(p.name)\nassertResult(30)(p.age)\nassertResult(true)(p.active)\nassertResult([1, 2, 3])(p.scores)\nassertResult(record { x: 3, y: 4, label: \"P\" })(point)\n",
+        "record Person {\n  name: String\n  age: Int\n  active: Boolean\n  scores: List<Int>\n}\nval p = Person { name = \"Alice\"; age = 30; active = true; scores = [1, 2, 3] }\nval point = record { x: 3, y: 4, label: \"P\" }\nprintln(p.name)\nprintln(\"age = \" + p.age)\nprintln(\"active = \" + p.active)\nprintln(\"scores = \" + p.scores)\nprintln(\"point = \" + point.label + \":\" + point.x)\nprintln(p)\nprintln(point)\nassertResult(\"Alice\")(p.name)\nassertResult(30)(p.age)\nassertResult(true)(p.active)\nassertResult([1, 2, 3])(p.scores)\nassertResult(record { x: 3, y: 4, label: \"P\" })(point)\n",
     )
     .expect("source should write");
 
@@ -15628,7 +15628,7 @@ fn builds_native_executable_for_static_records_and_field_access() {
     assert!(run.status.success());
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "Alice\nage = 30\nactive = true\nscores = [1, 2, 3]\npoint = P:3\n#Person(Alice, 30, true, [1, 2, 3])\n#(3, 4, P)\n"
+        "Alice\nage = 30\nactive = true\nscores = [1, 2, 3]\npoint = P:3\nPerson { name = Alice; age = 30; active = true; scores = [1, 2, 3] }\nrecord { x: 3; y: 4; label: P }\n"
     );
     assert!(run.stderr.is_empty());
 }
@@ -15657,7 +15657,7 @@ r##"record Box {{
   ok: Boolean
 }}
 record Outer {{
-  box: #Box
+  box: Box
   title: String
 }}
 val path = FileInput#all("{}")
@@ -15676,7 +15676,7 @@ val literalAgain = record {{
   ok: FileOutput#exists(path),
   label: "ok"
 }}
-val constructed = #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), FileOutput#exists(path))
+val constructed = Box {{ text = FileInput#all(path); lines = FileInput#lines(path); count = length(FileInput#all(path)); ok = FileOutput#exists(path) }}
 val expectedLiteral = record {{
   text: "a\nb",
   lines: ["a", "b"],
@@ -15684,28 +15684,28 @@ val expectedLiteral = record {{
   ok: true,
   label: "ok"
 }}
-val expectedConstructed = #Box("a\nb", ["a", "b"], 3, true)
-def textOf(b: #Box): String = b.text
+val expectedConstructed = Box {{ text = "a\nb"; lines = ["a", "b"]; count = 3; ok = true }}
+def textOf(b: Box): String = b.text
 def countOf(b) = b.count
-def makeBox(): #Box = #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), FileOutput#exists(path))
-def identityBox(b: #Box): #Box = b
-def chooseBox(flag: Boolean, left: #Box, right: #Box): #Box = if(flag) left else right
-def recursiveBox(n: Int): #Box = if(n <= 0) #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true) else recursiveBox(n - 1)
-val nested = #Outer(identityBox(constructed), "wrap")
-val expectedNested = #Outer(expectedConstructed, "wrap")
+def makeBox(): Box = Box {{ text = FileInput#all(path); lines = FileInput#lines(path); count = length(FileInput#all(path)); ok = FileOutput#exists(path) }}
+def identityBox(b: Box): Box = b
+def chooseBox(flag: Boolean, left: Box, right: Box): Box = if(flag) left else right
+def recursiveBox(n: Int): Box = if(n <= 0) Box {{ text = FileInput#all(path); lines = FileInput#lines(path); count = length(FileInput#all(path)); ok = true }} else recursiveBox(n - 1)
+val nested = Outer {{ box = identityBox(constructed); title = "wrap" }}
+val expectedNested = Outer {{ box = expectedConstructed; title = "wrap" }}
 val made = identityBox(makeBox())
 val missing = path + ".missing"
-val pickedExisting = if(FileOutput#exists(path)) #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true) else #Box("missing", ["missing"], 7, false)
-val pickedFallback = if(FileOutput#exists(missing)) #Box(FileInput#all(missing), FileInput#lines(missing), length(FileInput#all(missing)), true) else #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), false)
-val chosen = chooseBox(FileOutput#exists(path), constructed, #Box("fallback", ["fallback"], 8, false))
+val pickedExisting = if(FileOutput#exists(path)) Box {{ text = FileInput#all(path); lines = FileInput#lines(path); count = length(FileInput#all(path)); ok = true }} else Box {{ text = "missing"; lines = ["missing"]; count = 7; ok = false }}
+val pickedFallback = if(FileOutput#exists(missing)) Box {{ text = FileInput#all(missing); lines = FileInput#lines(missing); count = length(FileInput#all(missing)); ok = true }} else Box {{ text = FileInput#all(path); lines = FileInput#lines(path); count = length(FileInput#all(path)); ok = false }}
+val chosen = chooseBox(FileOutput#exists(path), constructed, Box {{ text = "fallback"; lines = ["fallback"]; count = 8; ok = false }})
 val recursive = recursiveBox(2)
-val mappedBox = (%["live": #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true), "static": #Box("static", ["static"], 6, false)])["live"]
-val missingMappedBox = (%["live": #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true)]).get("missing")
+val mappedBox = (%["live": Box {{ text = FileInput#all(path); lines = FileInput#lines(path); count = length(FileInput#all(path)); ok = true }}, "static": Box {{ text = "static"; lines = ["static"]; count = 6; ok = false }}])["live"]
+val missingMappedBox = (%["live": Box {{ text = FileInput#all(path); lines = FileInput#lines(path); count = length(FileInput#all(path)); ok = true }}]).get("missing")
 mutable listHits = 0
-val headedBox = head([{{ listHits += 1; #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true) }}, {{ listHits += 1; #Box("unused", ["unused"], 6, false) }}])
-mutable mutableBox = #Box("start", ["start"], 5, false)
+val headedBox = head([{{ listHits += 1; Box {{ text = FileInput#all(path); lines = FileInput#lines(path); count = length(FileInput#all(path)); ok = true }} }}, {{ listHits += 1; Box {{ text = "unused"; lines = ["unused"]; count = 6; ok = false }} }}])
+mutable mutableBox = Box {{ text = "start"; lines = ["start"]; count = 5; ok = false }}
 mutableBox = constructed
-mutableBox = #Box("mut", ["mut"], 3, false)
+mutableBox = Box {{ text = "mut"; lines = ["mut"]; count = 3; ok = false }}
 val literalText = "literal=" + literal
 val constructedText = "constructed=#{{constructed}}"
 val againText = toString(literalAgain)
@@ -15763,9 +15763,9 @@ assertResult(true)(constructed.ok)
 assertResult(expectedLiteral)(literal)
 assertResult(expectedConstructed)(constructed)
 assert(literal == literalAgain)
-assertResult("literal=#(a\nb, [a, b], 3, true, ok)")(literalText)
-assertResult("constructed=#Box(a\nb, [a, b], 3, true)")(constructedText)
-assertResult("#(a\nb, [a, b], 3, true, ok)")(againText)
+assertResult("literal=record {{ text: a\nb; lines: [a, b]; count: 3; ok: true; label: ok }}")(literalText)
+assertResult("constructed=Box {{ text = a\nb; lines = [a, b]; count = 3; ok = true }}")(constructedText)
+assertResult("record {{ text: a\nb; lines: [a, b]; count: 3; ok: true; label: ok }}")(againText)
 assertResult("a\nb")(textOf(constructed))
 assertResult(3)(countOf(constructed))
 assertResult("a\nb")(made.text)
@@ -15774,10 +15774,10 @@ assertResult("a\nb")(nested.box.text)
 assertResult(3)(nested.box.count)
 assertResult(expectedNested)(nested)
 assert(nested == expectedNested)
-assertResult("nested=#Outer(#Box(a\nb, [a, b], 3, true), wrap)")(nestedText)
-assertResult("#Outer(#Box(a\nb, [a, b], 3, true), wrap)")(toString(nested))
+assertResult("nested=Outer {{ box = Box {{ text = a\nb; lines = [a, b]; count = 3; ok = true }}; title = wrap }}")(nestedText)
+assertResult("Outer {{ box = Box {{ text = a\nb; lines = [a, b]; count = 3; ok = true }}; title = wrap }}")(toString(nested))
 assertResult(expectedConstructed)(pickedExisting)
-assertResult(#Box("a\nb", ["a", "b"], 3, false))(pickedFallback)
+assertResult(Box {{ text = "a\nb"; lines = ["a", "b"]; count = 3; ok = false }})(pickedFallback)
 assertResult("a\nb")(pickedExisting.text)
 assertResult(false)(pickedFallback.ok)
 assertResult(expectedConstructed)(chosen)
@@ -15789,7 +15789,7 @@ assertResult(null)(missingMappedBox)
 assertResult(expectedConstructed)(headedBox)
 assertResult("a\nb")(headedBox.text)
 assertResult(2)(listHits)
-assertResult(#Box("mut", ["mut"], 3, false))(mutableBox)
+assertResult(Box {{ text = "mut"; lines = ["mut"]; count = 3; ok = false }})(mutableBox)
 assertResult("mut")(mutableBox.text)
 assertResult(false)(mutableBox.ok)
 "##,
@@ -15837,7 +15837,7 @@ assertResult(false)(mutableBox.ok)
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "a\nb\na|b\n3\nok=true\nok\na\nb\na:b\n3\nexists=true\n#Box(a\nb, [a, b], 3, true)\ntrue\ntrue\ntrue\nliteral=#(a\nb, [a, b], 3, true, ok)\nconstructed=#Box(a\nb, [a, b], 3, true)\n#(a\nb, [a, b], 3, true, ok)\na\nb\n3\na\nb\n3\na\nb\n3\n#Outer(#Box(a\nb, [a, b], 3, true), wrap)\nnested=#Outer(#Box(a\nb, [a, b], 3, true), wrap)\n#Outer(#Box(a\nb, [a, b], 3, true), wrap)\ntrue\n#Box(a\nb, [a, b], 3, true)\n#Box(a\nb, [a, b], 3, false)\nfalse\n#Box(a\nb, [a, b], 3, true)\n#Box(a\nb, [a, b], 3, true)\na\nb\n#Box(a\nb, [a, b], 3, true)\na\nb\nnull\n#Box(a\nb, [a, b], 3, true)\na\nb\n2\n#Box(mut, [mut], 3, false)\nmut\nfalse\n"
+        "a\nb\na|b\n3\nok=true\nok\na\nb\na:b\n3\nexists=true\nBox { text = a\nb; lines = [a, b]; count = 3; ok = true }\ntrue\ntrue\ntrue\nliteral=record { text: a\nb; lines: [a, b]; count: 3; ok: true; label: ok }\nconstructed=Box { text = a\nb; lines = [a, b]; count = 3; ok = true }\nrecord { text: a\nb; lines: [a, b]; count: 3; ok: true; label: ok }\na\nb\n3\na\nb\n3\na\nb\n3\nOuter { box = Box { text = a\nb; lines = [a, b]; count = 3; ok = true }; title = wrap }\nnested=Outer { box = Box { text = a\nb; lines = [a, b]; count = 3; ok = true }; title = wrap }\nOuter { box = Box { text = a\nb; lines = [a, b]; count = 3; ok = true }; title = wrap }\ntrue\nBox { text = a\nb; lines = [a, b]; count = 3; ok = true }\nBox { text = a\nb; lines = [a, b]; count = 3; ok = false }\nfalse\nBox { text = a\nb; lines = [a, b]; count = 3; ok = true }\nBox { text = a\nb; lines = [a, b]; count = 3; ok = true }\na\nb\nBox { text = a\nb; lines = [a, b]; count = 3; ok = true }\na\nb\nnull\nBox { text = a\nb; lines = [a, b]; count = 3; ok = true }\na\nb\n2\nBox { text = mut; lines = [mut]; count = 3; ok = false }\nmut\nfalse\n"
     );
     assert!(run.stderr.is_empty());
 }
@@ -15875,30 +15875,30 @@ record Summary {{
   ok: Boolean
 }}
 val path = FileInput#all("{}")
-val runtimeBox = #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true)
+val runtimeBox = Box {{ text = FileInput#all(path); lines = FileInput#lines(path); count = length(FileInput#all(path)); ok = true }}
 mutable hits = 0
-val listHit = [{{ hits += 1; #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true) }}, {{ hits += 1; #Box("miss", ["miss"], 4, false) }}].contains(runtimeBox)
-val listMiss = contains([{{ hits += 1; #Box("other", ["other"], 5, false) }}])(runtimeBox)
-val setHit = Set#contains(%({{ hits += 1; #Box("miss", ["miss"], 4, false) }}, {{ hits += 1; #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true) }}), runtimeBox)
-val mapHit = Map#containsValue(%[{{ hits += 1; "live" }}: {{ hits += 1; #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true) }}, {{ hits += 1; "other" }}: {{ hits += 1; #Box("other", ["other"], 5, false) }}], runtimeBox)
-val listSize = size([{{ hits += 1; runtimeBox }}, {{ hits += 1; #Box("other", ["other"], 5, false) }}])
+val listHit = [{{ hits += 1; Box {{ text = FileInput#all(path); lines = FileInput#lines(path); count = length(FileInput#all(path)); ok = true }} }}, {{ hits += 1; Box {{ text = "miss"; lines = ["miss"]; count = 4; ok = false }} }}].contains(runtimeBox)
+val listMiss = contains([{{ hits += 1; Box {{ text = "other"; lines = ["other"]; count = 5; ok = false }} }}])(runtimeBox)
+val setHit = Set#contains(%({{ hits += 1; Box {{ text = "miss"; lines = ["miss"]; count = 4; ok = false }} }}, {{ hits += 1; Box {{ text = FileInput#all(path); lines = FileInput#lines(path); count = length(FileInput#all(path)); ok = true }} }}), runtimeBox)
+val mapHit = Map#containsValue(%[{{ hits += 1; "live" }}: {{ hits += 1; Box {{ text = FileInput#all(path); lines = FileInput#lines(path); count = length(FileInput#all(path)); ok = true }} }}, {{ hits += 1; "other" }}: {{ hits += 1; Box {{ text = "other"; lines = ["other"]; count = 5; ok = false }} }}], runtimeBox)
+val listSize = size([{{ hits += 1; runtimeBox }}, {{ hits += 1; Box {{ text = "other"; lines = ["other"]; count = 5; ok = false }} }}])
 val listNonEmpty = isEmpty([{{ hits += 1; runtimeBox }}])
-val mapSize = Map#size(%[{{ hits += 1; "live" }}: {{ hits += 1; runtimeBox }}, {{ hits += 1; "other" }}: {{ hits += 1; #Box("other", ["other"], 5, false) }}])
+val mapSize = Map#size(%[{{ hits += 1; "live" }}: {{ hits += 1; runtimeBox }}, {{ hits += 1; "other" }}: {{ hits += 1; Box {{ text = "other"; lines = ["other"]; count = 5; ok = false }} }}])
 val mapNonEmpty = Map#isEmpty(%[{{ hits += 1; "live" }}: {{ hits += 1; runtimeBox }}])
 val setNonEmpty = Set#isEmpty(%({{ hits += 1; runtimeBox }}))
-val setRuntimeSize = Set#size(%({{ hits += 1; runtimeBox }}, {{ hits += 1; #Box("other", ["other"], 5, false) }}, {{ hits += 1; runtimeBox }}))
+val setRuntimeSize = Set#size(%({{ hits += 1; runtimeBox }}, {{ hits += 1; Box {{ text = "other"; lines = ["other"]; count = 5; ok = false }} }}, {{ hits += 1; runtimeBox }}))
 val keyHit = Map#containsKey(%[{{ hits += 1; FileInput#all(path) }}: {{ hits += 1; runtimeBox }}, {{ hits += 1; "other" }}: {{ hits += 1; runtimeBox }}], FileInput#all(path))
 val keyMiss = %[{{ hits += 1; "other" }}: {{ hits += 1; runtimeBox }}].containsKey(FileInput#all(path))
-val pickedRuntimeBox = (%[{{ hits += 1; FileInput#all(path) }}: {{ hits += 1; runtimeBox }}, {{ hits += 1; "other" }}: {{ hits += 1; #Box("other", ["other"], 5, false) }}])[FileInput#all(path)]
+val pickedRuntimeBox = (%[{{ hits += 1; FileInput#all(path) }}: {{ hits += 1; runtimeBox }}, {{ hits += 1; "other" }}: {{ hits += 1; Box {{ text = "other"; lines = ["other"]; count = 5; ok = false }} }}])[FileInput#all(path)]
 mutable foreachHits = 0
 mutable foreachScore = 0
-foreach(box in [{{ foreachHits += 1; #Box(FileInput#all(path), FileInput#lines(path), length(FileInput#all(path)), true) }}, {{ foreachHits += 1; #Box("other", ["other"], 5, false) }}]) {{
+foreach(box in [{{ foreachHits += 1; Box {{ text = FileInput#all(path); lines = FileInput#lines(path); count = length(FileInput#all(path)); ok = true }} }}, {{ foreachHits += 1; Box {{ text = "other"; lines = ["other"]; count = 5; ok = false }} }}]) {{
   println(foreachHits)
   println(box.count)
   foreachScore = foreachScore * 10 + box.count
 }}
-val foldedCount = foldLeft([{{ hits += 1; runtimeBox }}, {{ hits += 1; #Box("other", ["other"], 5, false) }}])(0)((acc, box) => acc + box.count)
-val foldedSummary = foldLeft([{{ hits += 1; runtimeBox }}, {{ hits += 1; #Box("other", ["other"], 5, false) }}])(#Summary("", 0, true))((acc, box) => #Summary(acc.text + box.text, acc.count + box.count, acc.ok && box.ok))
+val foldedCount = foldLeft([{{ hits += 1; runtimeBox }}, {{ hits += 1; Box {{ text = "other"; lines = ["other"]; count = 5; ok = false }} }}])(0)((acc, box) => acc + box.count)
+val foldedSummary = foldLeft([{{ hits += 1; runtimeBox }}, {{ hits += 1; Box {{ text = "other"; lines = ["other"]; count = 5; ok = false }} }}])(Summary {{ text = ""; count = 0; ok = true }})((acc, box) => Summary {{ text = acc.text + box.text; count = acc.count + box.count; ok = acc.ok && box.ok }})
 val foldedText = foldLeft([{{ hits += 1; runtimeBox.text }}, {{ hits += 1; "!" }}])("")((acc, text) => acc + text)
 val foldedLines = foldLeft([{{ hits += 1; substring(runtimeBox.text, 0, 1) }}, {{ hits += 1; "z" }}])([])((acc, text) => text #cons acc)
 val literalTail = tail([{{ hits += 1; runtimeBox.text }}, {{ hits += 1; "tail" }}])
@@ -15949,14 +15949,14 @@ assertResult(2)(foreachHits)
 assertResult(2)(setRuntimeSize)
 assertResult(35)(foreachScore)
 assertResult(8)(foldedCount)
-assertResult(#Summary("a\nbother", 8, false))(foldedSummary)
+assertResult(Summary {{ text = "a\nbother"; count = 8; ok = false }})(foldedSummary)
 assertResult("a\nb!")(foldedText)
 assertResult(["z", "a"])(foldedLines)
 assertResult(["tail"])(literalTail)
 assertResult(["a!", "tail!"])(mappedTexts)
 assertResult("a|tail")(joinedLiteral)
 assertResult("[a\nb, tail]")(literalDisplay)
-assertResult(#Box("a\nb", ["a", "b"], 3, true))(pickedRuntimeBox)
+assertResult(Box {{ text = "a\nb"; lines = ["a", "b"]; count = 3; ok = true }})(pickedRuntimeBox)
 "##,
             path_holder.display()
         ),
@@ -16777,17 +16777,17 @@ val path = FileInput#all("{}")
 val runtime = FileInput#all(path)
 mutable hits = 0
 val xs = [{{ hits += 1; runtime }}, {{ hits += 1; "tail" }}]
-val bag = #Bag(xs, "live")
+val bag = Bag {{ items = xs; label = "live" }}
 val literal = record {{ items: xs, label: "live" }}
 println(join(bag.items, "|"))
 println(bag.items)
 println(bag)
 println(literal)
-println(bag == #Bag(["ab", "tail"], "live"))
+println(bag == Bag {{ items = ["ab", "tail"]; label = "live" }})
 println(literal == record {{ items: ["ab", "tail"], label: "live" }})
 println(hits)
 assertResult(["ab", "tail"])(bag.items)
-assertResult(#Bag(["ab", "tail"], "live"))(bag)
+assertResult(Bag {{ items = ["ab", "tail"]; label = "live" }})(bag)
 assertResult(record {{ items: ["ab", "tail"], label: "live" }})(literal)
 assertResult(2)(hits)
 "##,
@@ -16835,7 +16835,7 @@ assertResult(2)(hits)
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "ab|tail\n[ab, tail]\n#Bag([ab, tail], live)\n#([ab, tail], live)\ntrue\ntrue\n2\n"
+        "ab|tail\n[ab, tail]\nBag { items = [ab, tail]; label = live }\nrecord { items: [ab, tail]; label: live }\ntrue\ntrue\n2\n"
     );
     assert!(run.stderr.is_empty());
 }
@@ -16970,10 +16970,10 @@ val onePrefix = (%[
 val picked = if(chooseLeft) xs else cons("fallback")(tail(xs))
 val prefixPicked = if(chooseLeft) variedPrefix else ["fallback", "tail"]
 val staticThenPrefix = if(chooseLeft) ["fallback", "tail"] else onePrefix
-val prefixBag = if(chooseLeft) #Bag(variedPrefix, "prefix") else #Bag(["fallback", "tail"], "fallback")
+val prefixBag = if(chooseLeft) Bag {{ items = variedPrefix; label = "prefix" }} else Bag {{ items = ["fallback", "tail"]; label = "fallback" }}
 val staticPicked = if(chooseLeft) xs else ["static", "branch"]
-val bag = if(chooseLeft) #Bag(xs, "left") else #Bag(cons("fallback")(tail(xs)), "right")
-val staticBag = if(chooseLeft) #Bag(xs, "runtime") else #Bag(["static", "branch"], "static")
+val bag = if(chooseLeft) Bag {{ items = xs; label = "left" }} else Bag {{ items = cons("fallback")(tail(xs)); label = "right" }}
+val staticBag = if(chooseLeft) Bag {{ items = xs; label = "runtime" }} else Bag {{ items = ["static", "branch"]; label = "static" }}
 println(join(picked, "|"))
 println(prefixPicked)
 println(size(prefixPicked))
@@ -16992,22 +16992,22 @@ if(chooseLeft) {{
   assertResult(1)(size(prefixPicked))
   assertResult(["fallback", "tail"])(staticThenPrefix)
   assertResult(2)(size(staticThenPrefix))
-  assertResult(#Bag(["ab"], "prefix"))(prefixBag)
+  assertResult(Bag {{ items = ["ab"]; label = "prefix" }})(prefixBag)
   assertResult(1)(size(prefixBag.items))
   assertResult(["ab", "tail"])(staticPicked)
-  assertResult(#Bag(["ab", "tail"], "left"))(bag)
-  assertResult(#Bag(["ab", "tail"], "runtime"))(staticBag)
+  assertResult(Bag {{ items = ["ab", "tail"]; label = "left" }})(bag)
+  assertResult(Bag {{ items = ["ab", "tail"]; label = "runtime" }})(staticBag)
 }} else {{
   assertResult(["fallback", "tail"])(picked)
   assertResult(["fallback", "tail"])(prefixPicked)
   assertResult(2)(size(prefixPicked))
   assertResult(["ab"])(staticThenPrefix)
   assertResult(1)(size(staticThenPrefix))
-  assertResult(#Bag(["fallback", "tail"], "fallback"))(prefixBag)
+  assertResult(Bag {{ items = ["fallback", "tail"]; label = "fallback" }})(prefixBag)
   assertResult(2)(size(prefixBag.items))
   assertResult(["static", "branch"])(staticPicked)
-  assertResult(#Bag(["fallback", "tail"], "right"))(bag)
-  assertResult(#Bag(["static", "branch"], "static"))(staticBag)
+  assertResult(Bag {{ items = ["fallback", "tail"]; label = "right" }})(bag)
+  assertResult(Bag {{ items = ["static", "branch"]; label = "static" }})(staticBag)
 }}
 assertResult(2)(hits)
 "##,
@@ -17059,7 +17059,7 @@ assertResult(2)(hits)
     );
     assert_eq!(
         String::from_utf8_lossy(&left_run.stdout),
-        "ab|tail\n[ab]\n1\n[fallback, tail]\n2\n#Bag([ab], prefix)\n1\nab|tail\nab|tail\n#Bag([ab, tail], left)\n#Bag([ab, tail], runtime)\n2\n"
+        "ab|tail\n[ab]\n1\n[fallback, tail]\n2\nBag { items = [ab]; label = prefix }\n1\nab|tail\nab|tail\nBag { items = [ab, tail]; label = left }\nBag { items = [ab, tail]; label = runtime }\n2\n"
     );
     assert!(left_run.stderr.is_empty());
 
@@ -17071,7 +17071,7 @@ assertResult(2)(hits)
     );
     assert_eq!(
         String::from_utf8_lossy(&right_run.stdout),
-        "fallback|tail\n[fallback, tail]\n2\n[ab]\n1\n#Bag([fallback, tail], fallback)\n2\nstatic|branch\nfallback|tail\n#Bag([fallback, tail], right)\n#Bag([static, branch], static)\n2\n"
+        "fallback|tail\n[fallback, tail]\n2\n[ab]\n1\nBag { items = [fallback, tail]; label = fallback }\n2\nstatic|branch\nfallback|tail\nBag { items = [fallback, tail]; label = right }\nBag { items = [static, branch]; label = static }\n2\n"
     );
     assert!(right_run.stderr.is_empty());
 }
@@ -17106,12 +17106,12 @@ mutable hits = 0
 val xs = [{{ hits += 1; runtime }}, {{ hits += 1; "tail" }}]
 val picked = (%["live": xs, "static": ["static", "branch"]])[key]
 val bag = (%[
-  "live": #Bag(xs, "live"),
-  "static": #Bag(["static", "branch"], "static")
+  "live": Bag {{ items = xs; label = "live" }},
+  "static": Bag {{ items = ["static", "branch"]; label = "static" }}
 ])[key]
 val varied = (%[
-  "live": [#Bag(xs, "live")],
-  "static": [#Bag(["static"], "short"), #Bag(["branch"], "long")]
+  "live": [Bag {{ items = xs; label = "live" }}],
+  "static": [Bag {{ items = ["static"]; label = "short" }}, Bag {{ items = ["branch"]; label = "long" }}]
 ])[key]
 mutable seen = 0
 foreach(item in varied) {{
@@ -17120,7 +17120,7 @@ foreach(item in varied) {{
 }}
 val labels = map(varied)((item) => item.label)
 val foldedItems = foldLeft(varied)(0)((acc, item) => acc + size(item.items))
-val withHead = cons(#Bag(["head"], "head"))(varied)
+val withHead = cons(Bag {{ items = ["head"]; label = "head" }})(varied)
 println(join(picked, "|"))
 println(picked)
 println(join(bag.items, "|"))
@@ -17132,32 +17132,32 @@ println(join(head(varied).items, "|"))
 println(tail(varied))
 println(labels)
 println(foldedItems)
-println(varied.contains(#Bag(["branch"], "long")))
+println(varied.contains(Bag {{ items = ["branch"]; label = "long" }}))
 println(withHead)
 println(withHead == withHead)
 println(hits)
 if(key == "live") {{
   assertResult(["ab", "tail"])(picked)
-  assertResult(#Bag(["ab", "tail"], "live"))(bag)
-  assertResult([#Bag(["ab", "tail"], "live")])(varied)
+  assertResult(Bag {{ items = ["ab", "tail"]; label = "live" }})(bag)
+  assertResult([Bag {{ items = ["ab", "tail"]; label = "live" }}])(varied)
   assertResult(1)(size(varied))
   assertResult([])(tail(varied))
   assertResult(["live"])(labels)
   assertResult(2)(foldedItems)
-  assertResult(false)(varied.contains(#Bag(["branch"], "long")))
+  assertResult(false)(varied.contains(Bag {{ items = ["branch"]; label = "long" }}))
   assertResult(1)(seen)
-  assertResult([#Bag(["head"], "head"), #Bag(["ab", "tail"], "live")])(withHead)
+  assertResult([Bag {{ items = ["head"]; label = "head" }}, Bag {{ items = ["ab", "tail"]; label = "live" }}])(withHead)
 }} else {{
   assertResult(["static", "branch"])(picked)
-  assertResult(#Bag(["static", "branch"], "static"))(bag)
-  assertResult([#Bag(["static"], "short"), #Bag(["branch"], "long")])(varied)
+  assertResult(Bag {{ items = ["static", "branch"]; label = "static" }})(bag)
+  assertResult([Bag {{ items = ["static"]; label = "short" }}, Bag {{ items = ["branch"]; label = "long" }}])(varied)
   assertResult(2)(size(varied))
   assertResult("long")(head(tail(varied)).label)
   assertResult(["short", "long"])(labels)
   assertResult(2)(foldedItems)
-  assertResult(true)(varied.contains(#Bag(["branch"], "long")))
+  assertResult(true)(varied.contains(Bag {{ items = ["branch"]; label = "long" }}))
   assertResult(2)(seen)
-  assertResult([#Bag(["head"], "head"), #Bag(["static"], "short"), #Bag(["branch"], "long")])(withHead)
+  assertResult([Bag {{ items = ["head"]; label = "head" }}, Bag {{ items = ["static"]; label = "short" }}, Bag {{ items = ["branch"]; label = "long" }}])(withHead)
 }}
 assertResult(2)(hits)
 "##,
@@ -17210,7 +17210,7 @@ assertResult(2)(hits)
     );
     assert_eq!(
         String::from_utf8_lossy(&live_run.stdout),
-        "seen live\nab|tail\n[ab, tail]\nab|tail\n#Bag([ab, tail], live)\n[#Bag([ab, tail], live)]\n1\nlive\nab|tail\n[]\n[live]\n2\nfalse\n[#Bag([head], head), #Bag([ab, tail], live)]\ntrue\n2\n"
+        "seen live\nab|tail\n[ab, tail]\nab|tail\nBag { items = [ab, tail]; label = live }\n[Bag { items = [ab, tail]; label = live }]\n1\nlive\nab|tail\n[]\n[live]\n2\nfalse\n[Bag { items = [head]; label = head }, Bag { items = [ab, tail]; label = live }]\ntrue\n2\n"
     );
     assert!(live_run.stderr.is_empty());
 
@@ -17222,7 +17222,7 @@ assertResult(2)(hits)
     );
     assert_eq!(
         String::from_utf8_lossy(&static_run.stdout),
-        "seen short\nseen long\nstatic|branch\n[static, branch]\nstatic|branch\n#Bag([static, branch], static)\n[#Bag([static], short), #Bag([branch], long)]\n2\nshort\nstatic\n[#Bag([branch], long)]\n[short, long]\n2\ntrue\n[#Bag([head], head), #Bag([static], short), #Bag([branch], long)]\ntrue\n2\n"
+        "seen short\nseen long\nstatic|branch\n[static, branch]\nstatic|branch\nBag { items = [static, branch]; label = static }\n[Bag { items = [static]; label = short }, Bag { items = [branch]; label = long }]\n2\nshort\nstatic\n[Bag { items = [branch]; label = long }]\n[short, long]\n2\ntrue\n[Bag { items = [head]; label = head }, Bag { items = [static]; label = short }, Bag { items = [branch]; label = long }]\ntrue\n2\n"
     );
     assert!(static_run.stderr.is_empty());
 }
@@ -17248,15 +17248,15 @@ fn builds_native_executable_for_variable_runtime_list_fold_left_list_accumulator
 }
 val key = head(args())
 val varied = (%[
-  "live": [#Bag([key], "live")],
-  "static": [#Bag(["static"], "short"), #Bag(["branch"], "long")]
+  "live": [Bag { items = [key]; label = "live" }],
+  "static": [Bag { items = ["static"]; label = "short" }, Bag { items = ["branch"]; label = "long" }]
 ])[key]
-val folded = foldLeft(varied)([#Bag(["seed"], "seed")])((acc, item) => cons(item)(acc))
+val folded = foldLeft(varied)([Bag { items = ["seed"]; label = "seed" }])((acc, item) => cons(item)(acc))
 println(folded)
 if(key == "live") {
-  assertResult([#Bag(["live"], "live"), #Bag(["seed"], "seed")])(folded)
+  assertResult([Bag { items = ["live"]; label = "live" }, Bag { items = ["seed"]; label = "seed" }])(folded)
 } else {
-  assertResult([#Bag(["branch"], "long"), #Bag(["static"], "short"), #Bag(["seed"], "seed")])(folded)
+  assertResult([Bag { items = ["branch"]; label = "long" }, Bag { items = ["static"]; label = "short" }, Bag { items = ["seed"]; label = "seed" }])(folded)
 }
 "##,
     )
@@ -17301,7 +17301,7 @@ if(key == "live") {
     );
     assert_eq!(
         String::from_utf8_lossy(&live_run.stdout),
-        "[#Bag([live], live), #Bag([seed], seed)]\n"
+        "[Bag { items = [live]; label = live }, Bag { items = [seed]; label = seed }]\n"
     );
     assert!(live_run.stderr.is_empty());
 
@@ -17313,7 +17313,7 @@ if(key == "live") {
     );
     assert_eq!(
         String::from_utf8_lossy(&static_run.stdout),
-        "[#Bag([branch], long), #Bag([static], short), #Bag([seed], seed)]\n"
+        "[Bag { items = [branch]; label = long }, Bag { items = [static]; label = short }, Bag { items = [seed]; label = seed }]\n"
     );
     assert!(static_run.stderr.is_empty());
 }
@@ -17357,8 +17357,8 @@ val selected = (%[
 ])[selectedKey]
 def makeLines(): List<String> = [runtime, "tail"]
 def makeSelected(): List<String> = selected
-def makeBag(): #Bag = #Bag([runtime, "tail"], "made")
-def makeSelectedBag(): #Bag = #Bag(selected, "selected")
+def makeBag(): Bag = Bag {{ items = [runtime, "tail"]; label = "made" }}
+def makeSelectedBag(): Bag = Bag {{ items = selected; label = "selected" }}
 val echoed = echoLines(xs)
 val selectedEchoed = echoLines(selected)
 val made = makeLines()
@@ -17380,8 +17380,8 @@ assertResult(["ab", "tail"])(echoed)
 assertResult(["ab"])(selectedEchoed)
 assertResult(["ab", "tail"])(made)
 assertResult(["ab"])(selectedMade)
-assertResult(#Bag(["ab", "tail"], "made"))(bag)
-assertResult(#Bag(["ab"], "selected"))(selectedBag)
+assertResult(Bag {{ items = ["ab", "tail"]; label = "made" }})(bag)
+assertResult(Bag {{ items = ["ab"]; label = "selected" }})(selectedBag)
 assertResult(2)(hits)
 "##,
             path_holder.display()
@@ -17428,7 +17428,7 @@ assertResult(2)(hits)
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "2\nab|tail\nab|tail\n#Bag([ab, tail], made)\n#Bag([ab], selected)\n1\nab\nab\n2\n"
+        "2\nab|tail\nab|tail\nBag { items = [ab, tail]; label = made }\nBag { items = [ab]; label = selected }\n1\nab\nab\n2\n"
     );
     assert!(run.stderr.is_empty());
 }
@@ -17446,7 +17446,7 @@ fn builds_native_executable_for_literal_argument_side_effects() {
         std::env::temp_dir().join(format!("klassic-native-literal-side-effects-{unique}"));
     fs::write(
         &source_path,
-        "record User {\n  name: String\n  age: Int\n}\nmutable hits = 0\nval xs = [{ hits += 1; 1 }, { hits += 1; 2 }]\nval tags = %({ hits += 1; \"red\" }, { hits += 1; \"blue\" }, { hits += 1; \"red\" })\nval ages = %[{ hits += 1; \"Alice\" }: { hits += 1; 30 }]\nval rec = record { name: { hits += 1; \"Bob\" }, age: { hits += 1; 28 } }\nval user = #User({ hits += 1; \"Carol\" }, { hits += 1; 31 })\nprintln(hits)\nprintln(xs)\nprintln(tags)\nprintln(ages)\nprintln(rec.name)\nprintln(user.age)\nassertResult(11)(hits)\nassertResult([1, 2])(xs)\nassertResult(%(\"red\", \"blue\"))(tags)\nassertResult(%[\"Alice\": 30])(ages)\nassertResult(\"Bob\")(rec.name)\nassertResult(31)(user.age)\n",
+        "record User {\n  name: String\n  age: Int\n}\nmutable hits = 0\nval xs = [{ hits += 1; 1 }, { hits += 1; 2 }]\nval tags = %({ hits += 1; \"red\" }, { hits += 1; \"blue\" }, { hits += 1; \"red\" })\nval ages = %[{ hits += 1; \"Alice\" }: { hits += 1; 30 }]\nval rec = record { name: { hits += 1; \"Bob\" }, age: { hits += 1; 28 } }\nval user = User { name = { hits += 1; \"Carol\" }; age = { hits += 1; 31 } }\nprintln(hits)\nprintln(xs)\nprintln(tags)\nprintln(ages)\nprintln(rec.name)\nprintln(user.age)\nassertResult(11)(hits)\nassertResult([1, 2])(xs)\nassertResult(%(\"red\", \"blue\"))(tags)\nassertResult(%[\"Alice\": 30])(ages)\nassertResult(\"Bob\")(rec.name)\nassertResult(31)(user.age)\n",
     )
     .expect("source should write");
 
@@ -17694,7 +17694,7 @@ fn builds_native_executable_for_static_string_collection_runtime_membership() {
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "true\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n10\noperator\nshort\nknown\ntrue\nnull\nnull\n()\ntrue\ntrue\n[1, 2]\ntrue\n[1, 2]\n1\n[3, 4]\ntrue\n#(keyword, if, 2, true)\nkeyword\nshort\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nnull\nnull\n"
+        "true\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n10\noperator\nshort\nknown\ntrue\nnull\nnull\n()\ntrue\ntrue\n[1, 2]\ntrue\n[1, 2]\n1\n[3, 4]\ntrue\nrecord { kind: keyword; text: if; len: 2; ok: true }\nkeyword\nshort\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nnull\nnull\n"
     );
     assert!(run.stderr.is_empty());
 }
@@ -18745,7 +18745,7 @@ fn evaluates_fresh_constrained_instantiation_via_cli() {
     let output = Command::new(klassic_bin())
         .args([
             "-e",
-            "typeclass Show<'a> where {\n  show: ('a) => String\n}\ninstance Show<Int> where {\n  def show(x: Int): String = \"Int(\" + x + \")\"\n}\ninstance Show<String> where {\n  def show(x: String): String = \"Str(\" + x + \")\"\n}\nrecord Person {\n  name: String\n  age: Int\n}\ninstance Show<Person> where {\n  def show(p: Person): String = \"Person(\" + p.name + \")\"\n}\ndef display<'a>(x: 'a): String where Show<'a> = show(x)\nprintln(display(42))\nprintln(display(\"hello\"))\ndisplay(#Person(\"Alice\", 30))",
+            "typeclass Show<'a> where {\n  show: ('a) => String\n}\ninstance Show<Int> where {\n  def show(x: Int): String = \"Int(\" + x + \")\"\n}\ninstance Show<String> where {\n  def show(x: String): String = \"Str(\" + x + \")\"\n}\nrecord Person {\n  name: String\n  age: Int\n}\ninstance Show<Person> where {\n  def show(p: Person): String = \"Person(\" + p.name + \")\"\n}\ndef display<'a>(x: 'a): String where Show<'a> = show(x)\nprintln(display(42))\nprintln(display(\"hello\"))\ndisplay(Person { name = \"Alice\"; age = 30 })",
         ])
         .output()
         .expect("binary should run");
@@ -19753,7 +19753,7 @@ fn lines_of_several_threads_do_not_mix() {
                while(i < 500) {\n\
                  println(\"text #{n}\")\n\
                  println([n, n])\n\
-                 println(#Point(n, 0.5))\n\
+                 println(Point { x = n; y = 0.5 })\n\
                  println(double(n) / 2.0)\n\
                  printlnError(\"error #{n}\")\n\
                  i += 1\n\
@@ -19778,7 +19778,7 @@ fn lines_of_several_threads_do_not_mix() {
         for line in [
             format!("text {n}"),
             format!("[{n}, {n}]"),
-            format!("#Point({n}, 0.5)"),
+            format!("Point {{ x = {n}; y = 0.5 }}"),
             format!("{:?}", f64::from(n) / 2.0),
         ] {
             expected.insert(line, 500);
@@ -20434,8 +20434,8 @@ fn a_match_without_an_arm_for_every_value_is_refused() {
     for (source, ty) in [
         ("def only_zero(n) = n match { case 0 => 1 }", "Int"),
         (
-            "record P { x: Int }; #P(1) match { case p if p.x > 3 => 1 }",
-            "#P",
+            "record P { x: Int }; P { x = 1 } match { case p if p.x > 3 => 1 }",
+            "P",
         ),
         (
             "%[1: 2] match { case m if m.size() > 3 => 1 }",
@@ -20731,7 +20731,7 @@ fn native_enums_contain_lists_of_themselves() {
             "  case JObj(entries: List<Member>)\n",
             "}\n",
             "record Member { key: String; value: Json }\n",
-            "val j = JObj([#Member(\"a\", JNum(1.5)), #Member(\"b\", JArr([JNull, JBool(true), JStr(\"x\")]))])\n",
+            "val j = JObj([Member { key = \"a\"; value = JNum(1.5) }, Member { key = \"b\"; value = JArr([JNull, JBool(true), JStr(\"x\")]) }])\n",
             "println(j)\n",
             "def show(j: Json): String = j match {\n",
             "  case JNull => \"null\"\n",
@@ -20753,7 +20753,7 @@ fn native_enums_contain_lists_of_themselves() {
             "}\n",
             "println(depth(nest(5)))\n",
         ),
-        "JObj([#Member(a, JNum(1.5)), #Member(b, JArr([JNull, JBool(true), JStr(x)]))])\n\
+        "JObj([Member { key = a; value = JNum(1.5) }, Member { key = b; value = JArr([JNull, JBool(true), JStr(x)]) }])\n\
          {a:1.5,b:[null,true,\"x\"]}\n\
          [[[[[],1.0],2.0],3.0],4.0]\n\
          JArr([JArr([JArr([JArr([]), JNum(1.0)]), JNum(2.0)]), JNum(3.0)])\n\
@@ -20784,7 +20784,7 @@ fn native_enums_hold_lists_records_and_doubles() {
             "println(half(0))\n",
             "println(half(3) match { case Some(d) => d + 1.0; case None => 0.0 })\n",
             "record P { x: Int; name: String }\n",
-            "val p = Some(#P(1, \"a\"))\n",
+            "val p = Some(P { x = 1; name = \"a\" })\n",
             "println(p)\n",
             "println(p match { case Some(q) => q.name; case None => \"\" })\n",
             "println(Some([1,2]) == Some([1,2]))\n",
@@ -20797,7 +20797,7 @@ fn native_enums_hold_lists_records_and_doubles() {
             "println(B([\"x\"], 0.5) match { case B(xs, d) => head(xs) + d; case E => \"\" })\n",
             "record R { x: Int; y: String }\n",
             "enum W { case V(o: Option<Int>, r: R) case N }\n",
-            "val w = V(Some(4), #R(1, \"q\"))\n",
+            "val w = V(Some(4), R { x = 1; y = \"q\" })\n",
             "println(w)\n",
             "println(w match { case V(Some(n), r) => n + r.x; case V(None, r) => r.x; case N => 0 })\n",
             "println(w match { case V(o, r) => r.y; case N => \"\" })\n",
@@ -20811,7 +20811,7 @@ fn native_enums_hold_lists_records_and_doubles() {
          Some(1.5)\n\
          None\n\
          2.5\n\
-         Some(#P(1, a))\n\
+         Some(P { x = 1; name = a })\n\
          a\n\
          true\n\
          false\n\
@@ -20819,7 +20819,7 @@ fn native_enums_hold_lists_records_and_doubles() {
          3\n\
          B([1, 2], 0.5)\n\
          x0.5\n\
-         V(Some(4), #R(1, q))\n\
+         V(Some(4), R { x = 1; y = q })\n\
          5\n\
          q\n",
     );
@@ -24314,7 +24314,7 @@ fn native_recursive_functions_build_lists() {
             "  if (isEmpty(xs)) [] else cons(head(xs))(copyAll(tail(xs)))\n",
             "def down(n: Int): List<Int> = if (n == 0) [] else cons(n)(down(n - 1))\n",
             "def pairs(n: Int): List<List<Int>> = if (n == 0) [] else cons([n, n * n])(pairs(n - 1))\n",
-            "def records(n: Int): List<P> = if (n == 0) [] else cons(#P(n, \"p\" + n))(records(n - 1))\n",
+            "def records(n: Int): List<P> = if (n == 0) [] else cons(P { n = n; tag = \"p\" + n })(records(n - 1))\n",
             "def powers(x: Double, n: Int): List<Double> = if (n == 0) [] else cons(x)(powers(x * 1.5, n - 1))\n",
             "println(copyAll(split(\"a b c\", \" \")))\n",
             "println(down(5))\n",
@@ -24326,7 +24326,7 @@ fn native_recursive_functions_build_lists() {
             "println(down(3) == [3, 2, 1])\n",
         ),
         "[a, b, c]\n[5, 4, 3, 2, 1]\n300\n[[3, 9], [2, 4], [1, 1]]\np3\np2\np1\n\
-         [#P(2, p2), #P(1, p1)]\n[1.0, 1.5, 2.25, 3.375]\ntrue\n",
+         [P { n = 2; tag = p2 }, P { n = 1; tag = p1 }]\n[1.0, 1.5, 2.25, 3.375]\ntrue\n",
     );
 }
 
@@ -24808,7 +24808,7 @@ fn build_target_aarch64_apple_darwin_strings_run() {
 }
 
 /// Records on the direct aarch64 backend: nominal declarations with
-/// `#Point(...)` construction, record-typed fields (nested access),
+/// `Point { ... }` construction, record-typed fields (nested access),
 /// record parameters / returns, structural literals with interned
 /// shapes, and evaluator-format printing — asserted against the
 /// evaluator's output.
@@ -24826,16 +24826,16 @@ fn build_target_aarch64_apple_darwin_records_run() {
         &source_path,
         "record Point {\n  x: Int\n  y: Int\n}\n\
          record Person {\n  name: String\n  age: Int\n}\n\
-         record Line {\n  a: #Point\n  b: #Point\n}\n\
-         def manhattan(l: #Line): Int = l.b.x - l.a.x + l.b.y - l.a.y\n\
-         def mk(x: Int, y: Int): #Point = #Point(x, y)\n\
-         val p = #Point(3, 4)\n\
+         record Line {\n  a: Point\n  b: Point\n}\n\
+         def manhattan(l: Line): Int = l.b.x - l.a.x + l.b.y - l.a.y\n\
+         def mk(x: Int, y: Int): Point = Point { x = x; y = y }\n\
+         val p = Point { x = 3; y = 4 }\n\
          println(p.x * p.y)\n\
          println(p)\n\
-         val who = #Person(\"kokone\", 0)\n\
+         val who = Person { name = \"kokone\"; age = 0 }\n\
          println(who)\n\
          println(who.name)\n\
-         val line = #Line(#Point(1, 2), #Point(10, 20))\n\
+         val line = Line { a = Point { x = 1; y = 2 }; b = Point { x = 10; y = 20 } }\n\
          println(manhattan(line))\n\
          println(mk(7, 8).y)\n\
          val r = record { x: 1; y: 2 }\n\
@@ -24872,7 +24872,7 @@ fn build_target_aarch64_apple_darwin_records_run() {
     );
     assert_eq!(
         String::from_utf8_lossy(&run_output.stdout),
-        "12\n#Point(3, 4)\n#Person(kokone, 0)\nkokone\n27\n8\n3\n#(1, 2)\n"
+        "12\nPoint { x = 3; y = 4 }\nPerson { name = kokone; age = 0 }\nkokone\n27\n8\n3\nrecord { x: 1; y: 2 }\n"
     );
 }
 
@@ -28196,7 +28196,7 @@ fn build_target_windows_x86_64_cross_build_core_language() {
          println(area(Circle(2)))\n\
          println(area(Square(3)))\n\
          record Point { x: Int; y: Int }\n\
-         val p = #Point(1, 2)\n\
+         val p = Point { x = 1; y = 2 }\n\
          println(p.x + p.y)\n\
          val xs = [1 2 3 4 5]\n\
          println(xs.size())\n",
@@ -30369,13 +30369,13 @@ record Point { x: Int; y: Int }\n\
 enum Tree { case Leaf(v: Int); case Node(l: Tree, r: Tree) }\n\
 def build(n: Int): Tree = if (n <= 0) Leaf(1) else Node(build(n - 1), Leaf(n))\n\
 def total(t: Tree): Int = t match { case Leaf(v) => v; case Node(l, r) => total(l) + total(r) }\n\
-val keep = #Point(7, 11)\n\
+val keep = Point { x = 7; y = 11 }\n\
 val keptList = [\"alpha\", \"beta\", \"gamma\"]\n\
 val keptTree = build(6)\n\
 mutable acc = 0\n\
 mutable i = 0\n\
 while (i < 60) {\n\
-\x20 val p = #Point(i, i + 1)\n\
+\x20 val p = Point { x = i; y = i + 1 }\n\
 \x20 acc = acc + p.x + p.y\n\
 \x20 val a = i + 1\n\
 \x20 val xs = [i, a]\n\
@@ -30403,7 +30403,7 @@ println(total(keptTree))\n\
 /// What the evaluator -- the semantic oracle -- prints for the corpus.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const GC_CORPUS_EXPECTED: &str =
-    "7880\n#Point(7, 11)\n[alpha, beta, gamma]\nalpha/beta/gamma\n22\n";
+    "7880\nPoint { x = 7; y = 11 }\n[alpha, beta, gamma]\nalpha/beta/gamma\n22\n";
 
 // The split builder keeps its pending element count in x12 while it
 // allocates cons cells. GC tracing uses x12 as CAS scratch; bypassing the
@@ -30669,7 +30669,7 @@ fn build_target_aarch64_apple_darwin_renders_runtime_doubles() {
          println(toString(a))\n\
          val opt: Opt<Double> = Sm(b)\n\
          println(opt)\n\
-         val point = #Pt(a, b)\n\
+         val point = Pt { x = a; y = b }\n\
          println(point)\n\
          println([point])\n\
          assertResult(0.375)(a)\n\
@@ -30704,7 +30704,7 @@ fn build_target_aarch64_apple_darwin_renders_runtime_doubles() {
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "0.375\nSm(-0.3125)\n#Pt(0.375, -0.3125)\n[#Pt(0.375, -0.3125)]\ndone\n",
+        "0.375\nSm(-0.3125)\nPt { x = 0.375; y = -0.3125 }\n[Pt { x = 0.375; y = -0.3125 }]\ndone\n",
         "every renderer must agree with the direct run"
     );
 }
@@ -31061,7 +31061,7 @@ fn native_equality_on_heap_values_compares_contents() {
          println(Sm(1) == Sm(2))\n\
          println(Nn == Nn)\n\
          println(Nn == Sm(1))\n\
-         println(#P(1, 2) == #P(1, 2))\n\
+         println(P { a = 1; b = 2 } == P { a = 1; b = 2 })\n\
          println([Sm(1) Nn] == [Sm(1) Nn])\n\
          println(Map#containsValue(%[1: Sm(1)], Sm(1)))\n\
          println(%[1: 2] == %[1: 2])\n\
@@ -32292,7 +32292,7 @@ instance Sized<P> where {
   def size(p: P): Int = p.x
 }
 println(size([1, 2, 3]))
-println(size(#P(9)))"#,
+println(size(P { x = 9 }))"#,
         )
         .output()
         .expect("binary should run");

@@ -280,7 +280,7 @@ fn values_display_as_their_own_type_everywhere() {
             "record P { x: Long; y: Float; u: UInt64 }\n\
              enum E { case A(x: Long); case C(u: UInt64) }\n\
              val u = 18446744073709551615UL\n\
-             println(#P(5L, 0.1F, u))\n\
+             println(P { x = 5L; y = 0.1F; u = u })\n\
              println(C(u))\n\
              println([u, 1UL])\n\
              println(%(0.1F, 0.2F))\n\
@@ -289,7 +289,7 @@ fn values_display_as_their_own_type_everywhere() {
              println(toString(u) + u.toString())\n\
              println([[0.1F], [0.2F, 1.0F]])\n"
         ),
-        "#P(5, 0.1, 18446744073709551615)\nC(18446744073709551615)\n[18446744073709551615, 1]\n\
+        "P { x = 5; y = 0.1; u = 18446744073709551615 }\nC(18446744073709551615)\n[18446744073709551615, 1]\n\
          %(0.1, 0.2)\n%[a: 18446744073709551615]\nu=18446744073709551615, f=0.1\n\
          1844674407370955161518446744073709551615\n[[0.1], [0.2, 1.0]]\n"
     );

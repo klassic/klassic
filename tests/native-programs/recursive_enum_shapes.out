@@ -1,4 +1,4 @@
-[Leaf(#Box(Leaf(3), t)), Leaf(#Box(Fork(Leaf(1), Leaf(2)), t))]
-[Leaf(#Box(Leaf(3), t)), Fork(Leaf(#Box(Fork(Leaf(1), Leaf(2)), t)), Leaf(#Box(Leaf(3), t)))]
-[Leaf(#P(1)), Fork(Leaf(#P(2)), Leaf(#P(3))), Leaf(#P(4))]
+[Leaf(Box { v = Leaf(3); tag = t }), Leaf(Box { v = Fork(Leaf(1), Leaf(2)); tag = t })]
+[Leaf(Box { v = Leaf(3); tag = t }), Fork(Leaf(Box { v = Fork(Leaf(1), Leaf(2)); tag = t }), Leaf(Box { v = Leaf(3); tag = t }))]
+[Leaf(P { n = 1 }), Fork(Leaf(P { n = 2 }), Leaf(P { n = 3 })), Leaf(P { n = 4 })]
 Fork(Leaf(Some(3)), Fork(Fork(Leaf(Some(1)), Leaf(Some(1))), Leaf(None)))

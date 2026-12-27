@@ -7,5 +7,5 @@ n7n1
 n2n8
 n7n4
 none
-#Node(n3!, [n0, n4, n3])
+Node { name = n3!; next = [n0, n4, n3] }
 n1,n2,n4,

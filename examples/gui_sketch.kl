@@ -6,8 +6,8 @@ import std.array
 record Stroke { points: Array<(Int, Int)>; width: Int; color: String }
 
 val colors = [("Black", "#1f2937"), ("Blue", "#2563eb"), ("Red", "#d03a3a"), ("Green", "#18794e"), ("Yellow", "#eab308")]
-val strokes: Array<#Stroke> = Array#empty()
-val undone: Array<#Stroke> = Array#empty()
+val strokes: Array<Stroke> = Array#empty()
+val undone: Array<Stroke> = Array#empty()
 
 val win = window("Sketch", 760, 560)
 val edit = menu(win, "Edit")
@@ -27,12 +27,12 @@ val size = slider(bar, 1, 40, 6).width(160)
 
 val paper = canvas(win, 400, 300).grow()
 
-def move(from: Array<#Stroke>, to: Array<#Stroke>): Unit = if(from.size() > 0) {
+def move(from: Array<Stroke>, to: Array<Stroke>): Unit = if(from.size() > 0) {
   to.push(from.pop())
   draw()
 }
 
-def paint(stroke: #Stroke, from: Int): Unit = {
+def paint(stroke: Stroke, from: Int): Unit = {
   val (x, y) = stroke.points[from]
   val (toX, toY) = stroke.points[stroke.points.size() - 1]
   drawLine(paper, x, y, toX, toY, stroke.width, stroke.color)
@@ -52,7 +52,7 @@ def draw(): Unit = {
 
 onMouse(paper, (event) => {
   if(event.action == "press" && event.button == "left") {
-    strokes.push(#Stroke(Array#fromList([(event.x, event.y)]), size.value(), colors[color.selected()]._2))
+    strokes.push(Stroke { points = Array#fromList([(event.x, event.y)]); width = size.value(); color = colors[color.selected()]._2 })
     undone.clear()
     draw()
     paint(strokes[strokes.size() - 1], 0)

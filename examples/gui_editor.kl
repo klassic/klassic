@@ -14,7 +14,7 @@ val colors = [("Black", "text"), ("Gray", "muted"), ("Blue", "accent"), ("Red", 
 
 // A text that is open: its page, where it is written, and at 0 the path of its file.
 record Letter { page: Widget; sheet: Widget; path: Array<String> }
-val letters: Array<#Letter> = Array#empty()
+val letters: Array<Letter> = Array#empty()
 
 val win = window("Editor", 760, 560).padding(0)
 rememberWindow(win, "klassic-editor")
@@ -56,7 +56,7 @@ shortcut(win, "Ctrl+K", () => lead())
 shortcut(win, "Ctrl+W", () => leave(current()))
 onClose(win, () => if(!unsaved() || confirm(win, "Not all texts are saved", "What was written since is lost.", "Close")) quit())
 
-def letterOf(page: Widget): #Letter = {
+def letterOf(page: Widget): Letter = {
   mutable at = 0
   while(letters[at].page != page) {
     at += 1
@@ -65,12 +65,12 @@ def letterOf(page: Widget): #Letter = {
 }
 
 // The text that is seen, and where it is written
-def current(): #Letter = letterOf(pages(book)[selected(book)])
+def current(): Letter = letterOf(pages(book)[selected(book)])
 def sheet(): Widget = current().sheet
 def unsaved(): Boolean = pages(book).any((page) => isUnsaved(page))
 
 // Let a button do its work on what is selected, and go on writing.
-def change(work: (#TextStyle) => Unit): Unit = {
+def change(work: (TextStyle) => Unit): Unit = {
   work(selectedStyle(sheet()))
   focus(sheet())
   written()
@@ -139,7 +139,7 @@ def turned(): Unit = {
 // A new page, which is seen at once.
 def add(name: String, path: String): Unit = {
   val page = page(book, name).icon("file")
-  letters.push(#Letter(page, richText(page, "", (text) => written()).font(11, false).grow(), Array#new(1, path)))
+  letters.push(Letter { page; sheet = richText(page, "", (text) => written()).font(11, false).grow(); path = Array#new(1, path) })
   onSelection(letters[letters.size() - 1].sheet, () => follow())
   showPage(page)
 }
@@ -150,7 +150,7 @@ def begin(): Unit = {
 }
 
 // Close a text. There always is one.
-def leave(letter: #Letter): Unit = if(!isUnsaved(letter.page) || confirm(win, "\"#{letter.page.text()}\" is not saved", "What was written since is lost.", "Close")) {
+def leave(letter: Letter): Unit = if(!isUnsaved(letter.page) || confirm(win, "\"#{letter.page.text()}\" is not saved", "What was written since is lost.", "Close")) {
   letters.removeAt(letters.toList().map((one) => one.page).indexOf(letter.page))
   remove(letter.page)
   if(pages(book).isEmpty()) begin() else turned()
@@ -171,7 +171,7 @@ def items(json: Json, key: String): List<Json> = json.field(key) match {
 
 def unpack(json: Json): StyledText = {
   def flag(key: String): Boolean = json.field(key).flatMap((it) => it.asBoolean()).getOrElse(false)
-  #StyledText(words(json, "text"), #TextStyle(words(json, "color"), words(json, "background"), flag("bold"), flag("italic"), flag("underline"), flag("strikeout"), number(json, "size"), words(json, "link"), words(json, "picture"), number(json, "width"), number(json, "height")))
+  StyledText { text = words(json, "text"); style = TextStyle { color = words(json, "color"); background = words(json, "background"); bold = flag("bold"); italic = flag("italic"); underline = flag("underline"); strikeout = flag("strikeout"); size = number(json, "size"); link = words(json, "link"); picture = words(json, "picture"); width = number(json, "width"); height = number(json, "height") } }
 }
 
 def save(): Unit = {
@@ -202,7 +202,7 @@ def load(file: String): Unit = {
       val json = JObj(fields)
       add(basename(file), file)
       setStyledParts(sheet(), items(json, "parts").map((part) => unpack(part)))
-      setParagraphStyles(sheet(), items(json, "lines").map((line) => #ParagraphStyle(words(line, "align"), words(line, "list"), number(line, "level"))))
+      setParagraphStyles(sheet(), items(json, "lines").map((line) => ParagraphStyle { align = words(line, "align"); list = words(line, "list"); level = number(line, "level") }))
       setUnsaved(current().page, false)
       turned()
     }
