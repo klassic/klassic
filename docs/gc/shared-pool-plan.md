@@ -107,7 +107,7 @@ these assumes a fixed address range:
 2. Replace the full collection's half flip with an Old mark and a relocation
    set that may hold every Old page. Remove rule 3 and give the freed half
    to Old capacity. Validate with the reserve and exhaustion tests (G11) and
-   the identity tests (G01).
+   the relocation tests (G01).
 3. Make Young a page set drawn from the pool. Remove rules 1 and 2, and keep
    the promotion reservation as a pool reservation.
 4. Adaptive Young target from stall and promotion feedback (G12), reported

@@ -13,6 +13,7 @@
 //! range while the worker scans: every header is written before the
 //! page's `allocated_top`. In Old, the scan waits for
 //! a reserved slot's descriptor and the result of any forwarding claim.
+use super::header::ObjectHeader;
 use super::{
     HeapGeometry, Labels, RT_BUDGET, RT_CB_OFF, RT_CB_PAGE, RT_CS_COUNT, RT_CS_FIELD, RT_CS_OFF,
     RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN, RT_OLD_TOP, RT_PROGRESS,
@@ -21,7 +22,7 @@ use super::{
     d,
     fields::{field_offset, forward_field, young_field_offset},
 };
-use crate::gc_abi::{AllocationPage, OBJECT_INITIALIZING, ObjectHeader};
+use crate::gc_abi::{AllocationPage, OBJECT_INITIALIZING};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
@@ -481,7 +482,7 @@ fn scan_old_object<E: PortableAsm>(
         a.jcc_label(C::Equal, pending);
         a.add_reg_imm32(
             R::V2,
-            d(offset_of!(ObjectHeader, state)) - d(offset_of!(ObjectHeader, descriptor_id)),
+            d(offset_of!(ObjectHeader, about)) - d(offset_of!(ObjectHeader, descriptor_id)),
         );
         a.atomic_load_acquire(R::V1, R::V2);
         a.and_reg_imm32(R::V1, OBJECT_INITIALIZING as i32);
@@ -498,7 +499,7 @@ fn scan_old_object<E: PortableAsm>(
     a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V0);
     a.load_ptr(R::V0, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
-    a.load_ptr(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V6, R::V2, super::header::AT_HEADER);
     a.shr_reg_imm8(R::V6, 3);
     a.store_ptr(R::V3, d(RT_CS_COUNT), R::V6);
     a.mov_imm64(R::V7, 0);
@@ -578,7 +579,7 @@ fn scan_existing_object<E: PortableAsm>(
     a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V1);
     a.load_ptr(R::V0, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
-    a.load_ptr(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V6, R::V2, super::header::AT_HEADER);
     a.shr_reg_imm8(R::V6, 3);
     a.store_ptr(R::V3, d(RT_CS_COUNT), R::V6);
     a.mov_imm64(R::V7, 0);
@@ -644,7 +645,7 @@ pub(super) fn advance<E: PortableAsm>(a: &mut E, cursor: usize) {
     a.load_ptr(R::V1, R::V3, d(cursor));
     a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V1);
-    a.load_ptr(R::V0, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V0, R::V2, super::header::AT_HEADER);
     a.add_reg_imm32(R::V0, 15);
     a.and_reg_imm32(R::V0, -16);
     a.test_reg_reg(R::V0, R::V0);

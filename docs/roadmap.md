@@ -16,7 +16,7 @@ useful first.
    Against Go, loops, calls and arrays take 1.1 to 1.9 times as long, also with
    records of numbers and with `map`, `filter` and a fold of numbers in a row,
    recursion with lists 2.5 times, trees of small objects 2.8 times (a node takes
-   64 bytes, half of it the header, and 16 in Go) and counting in a `Map` 4.5
+   48 bytes, a third of it the header, and 16 in Go) and counting in a `Map` 4.5
    times.
    A record that a loop replaces by a changed one is an object each time if it
    has a text or a list in it, or if the loop does more than compute.

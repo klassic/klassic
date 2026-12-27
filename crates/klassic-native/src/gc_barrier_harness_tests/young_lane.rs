@@ -27,7 +27,7 @@ fn retry_can_tenure_fresh_young_objects_without_moving_old() {
         h.report("old_before", |h| h.value(Src::Root(A)));
         if pressure != 0 {
             let geometry = crate::gc_codegen::production::HeapGeometry::default();
-            let header = size_of::<crate::gc_abi::ObjectHeader>() as u64;
+            let header = size_of::<crate::gc_codegen::production::ObjectHeader>() as u64;
             let ballast = geometry.old_capacity() - 2 * HEAP_PAGE_BYTES - 2 * header - 16;
             h.alloc(1, ballast, B);
             h.root(B);
@@ -233,7 +233,7 @@ fn a_small_survivor_cohort_can_stay_young_for_four_flips() {
 
     let output = run(probe, 0, false);
     for age in 0..=4 {
-        let footprint = 16 + size_of::<crate::gc_abi::ObjectHeader>() as i64;
+        let footprint = 16 + size_of::<crate::gc_codegen::production::ObjectHeader>() as i64;
         assert_eq!(output.get(&format!("age_{age}_bytes")), footprint);
         assert_eq!(
             output.get(&format!("old_after_age_{age}")),
@@ -348,7 +348,7 @@ fn young_lane_marks_through_remembered_slots() {
     assert_eq!(output.get("young_active_after_flip"), 0, "{text}");
     assert_eq!(output.get("completed"), 1, "{text}");
     assert_eq!(output.get("abandoned"), 0, "{text}");
-    let footprint = 16 + size_of::<crate::gc_abi::ObjectHeader>() as i64;
+    let footprint = 16 + size_of::<crate::gc_codegen::production::ObjectHeader>() as i64;
     assert_eq!(output.get("cut_age_0_bytes"), 2 * footprint, "{text}");
     assert_eq!(output.get("cut_allocated_bytes"), footprint, "{text}");
     assert_eq!(output.get("next_cut_age_0_bytes"), 0, "{text}");

@@ -54,7 +54,7 @@ pub(super) fn publish<E: PortableAsm>(a: &mut E, g: &HeapGeometry, shared: bool)
     a.pop_reg(R::V0);
 }
 
-/// Protect the pages containing an Old reservation's header. A losing
+/// Protect the page containing an Old reservation's header. A losing
 /// promotion clears its object-start bit but leaves an iterable filler,
 /// whose header must remain protected. V0 holds the encoded reference.
 pub(super) fn protect_old_header<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
@@ -63,12 +63,16 @@ pub(super) fn protect_old_header<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.sub_reg_imm32(R::V6, super::copy::HEADER);
     a.load_ptr(R::V1, R::V3, d(super::RT_FULL_COLLECTIONS));
     a.add_reg_imm32(R::V1, 1);
-    stamp_old_header_pages(a, g, R::V6, R::V1);
+    stamp_old_header_page(a, g, R::V6, R::V1);
 }
 
-/// Stamp both pages if a header at the given heap offset straddles a page.
-/// Clobbers V6 and V7. A zero stamp removes header protection.
-pub(super) fn stamp_old_header_pages<E: PortableAsm>(
+/// A header lies on one page: it is as large as the step between addresses of
+/// objects.
+const _: () = assert!(super::copy::HEADER == 16);
+
+/// Stamp the page of the header at the given heap offset.
+/// Clobbers V6. A zero stamp removes header protection.
+pub(super) fn stamp_old_header_page<E: PortableAsm>(
     a: &mut E,
     g: &HeapGeometry,
     header: R,
@@ -76,15 +80,11 @@ pub(super) fn stamp_old_header_pages<E: PortableAsm>(
 ) {
     a.mov_reg_reg(R::V6, header);
     a.sub_reg_imm32(R::V6, crate::gc_abi::HEAP_PAGE_BYTES as i32);
-    a.mov_reg_reg(R::V7, R::V6);
-    a.add_reg_imm32(R::V7, super::copy::HEADER - 1);
-    for page in [R::V6, R::V7] {
-        a.shr_reg_imm8(page, crate::gc_abi::HEAP_PAGE_SHIFT);
-        a.shl_reg_imm8(page, 3);
-        a.add_reg_reg(page, R::V3);
-        a.add_reg_imm32(page, g.layout.old_headers as i32);
-        a.atomic_store_release(page, stamp);
-    }
+    a.shr_reg_imm8(R::V6, crate::gc_abi::HEAP_PAGE_SHIFT);
+    a.shl_reg_imm8(R::V6, 3);
+    a.add_reg_reg(R::V6, R::V3);
+    a.add_reg_imm32(R::V6, g.layout.old_headers as i32);
+    a.atomic_store_release(R::V6, stamp);
 }
 
 /// Clear an object start before leaving a filler or absorbing a dead extent.

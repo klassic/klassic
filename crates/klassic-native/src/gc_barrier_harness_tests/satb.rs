@@ -2,7 +2,8 @@
 //! emitted runtime.
 use super::{H, Src, run};
 use crate::X64Runtime;
-use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
+use crate::gc_abi::HEAP_PAGE_BYTES;
+use crate::gc_codegen::production::ObjectHeader;
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_corrupt_old_candidate_start, emit_finish_with_mark_lease,
     emit_full_collection, emit_mark_finish_sample, emit_mark_validation, emit_marked,
@@ -73,7 +74,6 @@ fn independent_old_mark_prepares_reusable_extents_with_physical_discard() {
 
 #[test]
 fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_handle() {
-    use crate::gc_codegen::production::test_support::emit_object_identity;
     use crate::portable_asm::Reg as R;
 
     const BYTES: u64 = HEAP_PAGE_BYTES * 2 + 64;
@@ -84,10 +84,6 @@ fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_
         h.set_scalar(Src::Raw(A), 0, 99);
         h.set_scalar(Src::Raw(A), (BYTES / 8 - 1) as u32, 77);
         h.report("dead_address", |h| h.value(Src::Raw(A)));
-        h.report("dead_id", |h| {
-            h.value(Src::Raw(A));
-            emit_object_identity(h.g);
-        });
         h.weak_new(Src::Raw(A));
         h.keep(HANDLE);
         h.alloc(1, BYTES, B);
@@ -102,10 +98,6 @@ fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_
         }
         h.alloc(1, BYTES, C);
         h.report("reused_address", |h| h.value(Src::Raw(C)));
-        h.report("reused_id", |h| {
-            h.value(Src::Raw(C));
-            emit_object_identity(h.g);
-        });
         for (name, object, word) in [
             ("first_word", Src::Raw(C), 0),
             ("last_word", Src::Raw(C), (BYTES / 8 - 1) as i32),
@@ -138,7 +130,6 @@ fn a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_
 
     let output = run(probe, 0, false);
     assert_eq!(output.get("reused_address"), output.get("dead_address"));
-    assert_ne!(output.get("reused_id"), output.get("dead_id"));
     assert_eq!(output.get("first_word"), 0);
     assert_eq!(output.get("last_word"), 0);
     assert_eq!(output.get("live_word"), 42);
@@ -420,7 +411,7 @@ fn adjacent_dead_old_extents_can_supply_one_larger_allocation() {
 
 #[test]
 fn worker_promotes_a_survivor_into_a_cleared_old_extent() {
-    use crate::gc_codegen::production::test_support::emit_object_identity;
+    use crate::gc_codegen::production::test_support::emit_object_size;
 
     const HEADER: u64 = size_of::<ObjectHeader>() as u64;
     const LARGE: u64 = HEAP_PAGE_BYTES * 2;
@@ -437,9 +428,9 @@ fn worker_promotes_a_survivor_into_a_cleared_old_extent() {
         h.alloc(2, LARGE, HOLDER);
         h.store(Src::Raw(HOLDER), 0, Src::Root(B), true);
         h.root(HOLDER);
-        h.report("before_identity", |h| {
+        h.report("before_size", |h| {
             h.value(Src::Root(B));
-            emit_object_identity(h.g);
+            emit_object_size(h.g);
         });
 
         h.mark_start();
@@ -467,9 +458,9 @@ fn worker_promotes_a_survivor_into_a_cleared_old_extent() {
         h.report("last_word", |h| {
             h.load(Src::Root(B), (SMALL / 8 - 1) as u32)
         });
-        h.report("after_identity", |h| {
+        h.report("after_size", |h| {
             h.value(Src::Root(B));
-            emit_object_identity(h.g);
+            emit_object_size(h.g);
         });
         h.report("holder_remapped", |h| {
             h.field_is(Src::Root(HOLDER), 0, Src::Root(B))
@@ -512,7 +503,7 @@ fn worker_promotes_a_survivor_into_a_cleared_old_extent() {
             "{}",
             output.text()
         );
-        assert_eq!(output.get("before_identity"), output.get("after_identity"));
+        assert_eq!(output.get("before_size"), output.get("after_size"));
         assert_eq!(output.get("first_word"), 113);
         assert_eq!(output.get("last_word"), 127);
         assert_eq!(output.get("holder_remapped"), 1);
@@ -1293,7 +1284,7 @@ fn selects_the_sparsest_old_page_without_moving_a_spanning_object() {
 #[test]
 fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
     use crate::gc_codegen::production::test_support::{
-        emit_object_identity, emit_old_copy_lease_probe,
+        emit_object_size, emit_old_copy_lease_probe,
     };
     use crate::portable_asm::Reg as R;
 
@@ -1372,9 +1363,9 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         h.report("before", |h| h.value(Src::Root(SOURCE)));
         h.value(Src::Root(SOURCE));
         h.keep(BEFORE);
-        h.report("identity_before", |h| {
+        h.report("size_before", |h| {
             h.value(Src::Root(SOURCE));
-            emit_object_identity(h.g);
+            emit_object_size(h.g);
         });
         h.weak_new(Src::Root(SOURCE));
         h.keep(WEAK);
@@ -1432,9 +1423,9 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
         }
         h.g.call_label(h.l.reclaim_all);
         h.report("after", |h| h.value(Src::Root(SOURCE)));
-        h.report("identity_after", |h| {
+        h.report("size_after", |h| {
             h.value(Src::Root(SOURCE));
-            emit_object_identity(h.g);
+            emit_object_size(h.g);
         });
         h.report("stable_holder", |h| h.value(Src::Root(HOLDER)));
         h.report("old_edge", |h| {
@@ -1564,7 +1555,7 @@ fn evacuates_an_old_page_and_reuses_it_after_healing_references() {
                 "{}",
                 output.text()
             );
-            assert_eq!(output.get("identity_before"), output.get("identity_after"));
+            assert_eq!(output.get("size_before"), output.get("size_after"));
             assert_eq!(output.get("after"), output.get("barriered"));
             assert_eq!(output.get("old_holder"), output.get("stable_holder"));
             assert_eq!(output.get("old_edge"), 1);

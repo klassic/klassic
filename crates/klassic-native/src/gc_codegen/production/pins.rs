@@ -2,8 +2,9 @@
 //! RootCell throughout the scope and runs no managed allocation inside
 //! it. The collector leaves the registry gate and managed execution
 //! while it waits for a pin to release before flipping its semispace.
+use super::header::ObjectHeader;
 use super::{Labels, Runtime, copy, d, load_runtime, stall, worker};
-use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
+use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
@@ -138,7 +139,7 @@ fn update<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, delta: i32) {
     let young = a.create_text_label();
     a.mov_reg_reg(R::V6, R::V2);
     a.sub_reg_imm32(R::V6, HEADER);
-    a.load_ptr(R::V1, R::V8, copy::PAYLOAD);
+    super::header::load_size(a, R::V1, R::V8, super::header::AT_PAYLOAD);
     copy::footprint(a, R::V7, R::V1);
     a.add_reg_reg(R::V7, R::V6);
     a.and_reg_imm32(R::V6, -(HEAP_PAGE_BYTES as i32));

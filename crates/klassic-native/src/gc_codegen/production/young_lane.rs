@@ -261,15 +261,14 @@ pub(super) fn at_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
 /// cohort. V2 is the preserved payload offset. The Young marker holds
 /// the collector lock; objects allocated black are not discoveries.
 pub(super) fn account_age<E: PortableAsm>(a: &mut E) {
-    use super::copy::{AGE, MARK_RECORD, PAYLOAD, footprint};
+    use super::copy::footprint;
 
     a.load_ptr(R::V1, R::V3, d(super::RT_HEAP_BASE));
     a.add_reg_reg(R::V1, R::V2);
-    a.load_ptr(R::V0, R::V1, MARK_RECORD);
-    a.load_ptr(R::V0, R::V0, AGE);
+    super::header::load_age(a, R::V0, R::V1, super::header::AT_PAYLOAD);
     a.shl_reg_imm8(R::V0, 3);
     a.add_reg_reg(R::V0, R::V3);
-    a.load_ptr(R::V1, R::V1, PAYLOAD);
+    super::header::load_size(a, R::V1, R::V1, super::header::AT_PAYLOAD);
     footprint(a, R::V6, R::V1);
     a.load_ptr(R::V1, R::V0, d(MARK_AGE_BYTES));
     a.add_reg_reg(R::V1, R::V6);
