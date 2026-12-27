@@ -741,6 +741,26 @@ follows a symbolic link found by `**` or on the way down.
 `deleteTree(path)` deletes a directory with all that is in it. It deletes
 symbolic links, not what they lead to.
 
+`watch` calls a function whenever something below a directory has changed, until the
+function answers `false`:
+
+```klassic,norun
+import std.dir
+
+watch("src", (changes) => {
+  foreach(change in changes) change match {
+    case Created(path) => println("new: #{path}")
+    case Changed(path) => println("changed: #{path}")
+    case Deleted(path) => println("gone: #{path}")
+  }
+  true
+})
+```
+
+It looks every half second, or as often as `every` says in milliseconds, by the times and
+sizes of the files. For large trees, keep it out of what does not matter with `enter`,
+as for `walk`.
+
 ## std.process
 
 Wraps `Process#exit`, `CommandLine#args`, and the StandardInput
