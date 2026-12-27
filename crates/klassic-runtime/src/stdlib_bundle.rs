@@ -55,6 +55,8 @@ const STD_ENV_SOURCE: &str = include_str!("../../../stdlib/std/env.kl");
 const STD_SORTED_SOURCE: &str = include_str!("../../../stdlib/std/sorted.kl");
 const STD_QUEUE_SOURCE: &str = include_str!("../../../stdlib/std/queue.kl");
 const STD_CACHE_SOURCE: &str = include_str!("../../../stdlib/std/cache.kl");
+const STD_GRPC_SOURCE: &str = include_str!("../../../stdlib/std/grpc.kl");
+const STD_MSGPACK_SOURCE: &str = include_str!("../../../stdlib/std/msgpack.kl");
 const STD_PROTOBUF_SOURCE: &str = include_str!("../../../stdlib/std/protobuf.kl");
 const STD_URL_SOURCE: &str = include_str!("../../../stdlib/std/url.kl");
 const STD_WEB_SOURCE: &str = include_str!("../../../stdlib/std/web.kl");
@@ -478,9 +480,19 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         source: STD_CACHE_SOURCE,
     },
     EmbeddedModule {
+        path: "std.msgpack",
+        diagnostic_name: "<stdlib std.msgpack>",
+        source: STD_MSGPACK_SOURCE,
+    },
+    EmbeddedModule {
         path: "std.protobuf",
         diagnostic_name: "<stdlib std.protobuf>",
         source: STD_PROTOBUF_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.grpc",
+        diagnostic_name: "<stdlib std.grpc>",
+        source: STD_GRPC_SOURCE,
     },
     EmbeddedModule {
         path: "std.url",

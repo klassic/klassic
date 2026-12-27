@@ -1,0 +1,38 @@
+import std.dir
+import std.file.{temporaryDirectory}
+import std.result.{attempt}
+
+val root = temporaryDirectory("watch-")
+def at(name: String): String = root + "/" + name
+FileOutput#write(at("old.txt"), "old")
+mkdirs(at("skipped"))
+
+def tell(change: DirChange): String = {
+  val (what, path) = change match {
+    case Created(p) => ("created", p)
+    case Changed(p) => ("changed", p)
+    case Deleted(p) => ("deleted", p)
+  }
+  what + " " + String#byteSlice(path, String#byteLength(root) + 1, String#byteLength(path))
+}
+
+thread(() => {
+  sleep(200)
+  mkdirs(at("first"))
+})
+// Each step changes something, which the next one is told.
+mutable step = 0
+watch(root, (changes) => {
+  println(join(map(changes)((change) => tell(change)), ", "))
+  step += 1
+  if(step == 1) {
+    FileOutput#write(at("first/b.txt"), "b")
+    FileOutput#write(at("first/a.txt"), "a")
+    FileOutput#write(at("old.txt"), "older")
+    FileOutput#write(at("skipped/c.txt"), "c")
+  } else if(step == 2) deleteTree(at("first"))
+  step < 3
+}, 50, (directory) => !directory.endsWith("skipped"))
+println(attempt(() => watch(at("none"), (changes) => true)).isErr())
+deleteTree(root)
+println("over")

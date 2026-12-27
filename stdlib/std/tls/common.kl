@@ -101,7 +101,7 @@ private def tlsNamed(groupOrKind: Int, content: Array<Byte>, sizeBytes: Int): Ar
   entry
 }
 
-def tlsHello(host: String, isName: Boolean, aes: Boolean, random: Array<Byte>, session: Array<Byte>, group: Int, share: Array<Byte>, cookie: Array<Byte>): Array<Byte> = {
+def tlsHello(host: String, isName: Boolean, aes: Boolean, random: Array<Byte>, session: Array<Byte>, group: Int, share: Array<Byte>, cookie: Array<Byte>, protocols: List<String> = []): Array<Byte> = {
   val none: Array<Byte> = Array#empty()
   val body: Array<Byte> = Array#empty()
   tlsPut(body, 771, 2)
@@ -125,6 +125,13 @@ def tlsHello(host: String, isName: Boolean, aes: Boolean, random: Array<Byte>, s
   tlsExtension(extensions, 65281, Array#fromList([0BY]))
   tlsExtension(extensions, 43, tlsNumbers([772, 771], 1))
   if(cookie.size() > 0) tlsExtension(extensions, 44, cookie)
+  if(!isEmpty(protocols)) {
+    val names: Array<Byte> = Array#empty()
+    foreach(protocol in protocols) tlsBlock(names, tlsAscii(protocol), 1)
+    val block: Array<Byte> = Array#empty()
+    tlsBlock(block, names, 2)
+    tlsExtension(extensions, 16, block)
+  }
   val shares: Array<Byte> = Array#empty()
   tlsBlock(shares, tlsNamed(group, share, 2), 2)
   tlsExtension(extensions, 51, shares)
@@ -558,7 +565,7 @@ def tlsNew(c: #Connection, aes: Boolean): #TlsState = {
   #TlsState(c, aes, Array#fromList([none, none, none, none, none, none]), Array#new(7, 0L), Array#new(0, 0BY), Array#fromList([Array#empty(), Array#empty()]))
 }
 
-private def tlsStart(t: #TlsState, host: String, roots: String): Unit = {
+private def tlsStart(t: #TlsState, host: String, roots: String, protocols: List<String>): Unit = {
   val c = t.inner
   val address = netParse(host) match {
     case Some(parsed) => toHex(parsed.bytes)
@@ -569,7 +576,7 @@ private def tlsStart(t: #TlsState, host: String, roots: String): Unit = {
   val session = randomBytes(32)
   mutable group = 29
   mutable secret = tlsSecretFor(group)
-  mutable messages = tlsHello(name, address == "", t.aes, random, session, group, tlsPublicOf(group, secret), Array#new(0, 0BY))
+  mutable messages = tlsHello(name, address == "", t.aes, random, session, group, tlsPublicOf(group, secret), Array#new(0, 0BY), protocols)
   val helloBytes = messages.size()
   c.writeBytes(tlsRecord(22, messages))
   mutable answer = tlsReadAnswer(tlsExpect(t, 2, messages), session, t.aes)
@@ -578,7 +585,7 @@ private def tlsStart(t: #TlsState, host: String, roots: String): Unit = {
     group = answer.group
     secret = tlsSecretFor(group)
     messages = tlsRetold(messages, helloBytes)
-    val again = tlsHello(name, address == "", t.aes, random, session, group, tlsPublicOf(group, secret), answer.cookie)
+    val again = tlsHello(name, address == "", t.aes, random, session, group, tlsPublicOf(group, secret), answer.cookie, protocols)
     cryptoAppend(messages, again)
     c.writeBytes(tlsRecord(22, again))
     answer = tlsReadAnswer(tlsExpect(t, 2, messages), session, t.aes)
@@ -827,10 +834,11 @@ def tlsFinish(t: #TlsState): Unit =
 // `c`, a new connection to a server, with encryption: a connection that is
 // read and written like any other. `host` is the name, or the address, that
 // the certificate of the server must have. `roots`, the text of a PEM file,
-// replaces the authorities that the system trusts. If this fails, `c` is closed.
-def secure(c: #Connection, host: String, roots: String = ""): #Connection = {
+// replaces the authorities that the system trusts. `protocols` are what the server may speak
+// over it, such as "h2". If this fails, `c` is closed.
+def secure(c: #Connection, host: String, roots: String = "", protocols: List<String> = []): #Connection = {
   val t = tlsNew(c, aesIsFast())
-  val problem = tlsTry(t, host, roots)
+  val problem = tlsTry(t, host, roots, protocols)
   if(problem != "") __fail(problem)
   tlsLayer(t)
 }
@@ -847,14 +855,14 @@ private def tlsLayer(t: #TlsState): #Connection = {
 }
 
 // Connect to `port` of `host` with TLS. `timeout` is as for a connection.
-def connectTls(host: String, port: Int, roots: String = "", timeout: Int = 30000): #Connection = {
+def connectTls(host: String, port: Int, roots: String = "", timeout: Int = 30000, protocols: List<String> = []): #Connection = {
   // Most servers know both ciphers. The first is the faster one here.
   val first = tlsConnect(host, port, aesIsFast(), timeout)
-  val problem = tlsTry(first, host, roots)
+  val problem = tlsTry(first, host, roots, protocols)
   if(problem == "") return tlsLayer(first)
   if(problem != "TLS: " + tlsAlertName(40)) __fail(problem)
   val second = tlsConnect(host, port, !aesIsFast(), timeout)
-  val other = tlsTry(second, host, roots)
+  val other = tlsTry(second, host, roots, protocols)
   if(other != "") __fail(other)
   tlsLayer(second)
 }
@@ -866,8 +874,8 @@ private def tlsConnect(host: String, port: Int, aes: Boolean, timeout: Int): #Tl
 }
 
 // "", or why the handshake failed, which closes the connection.
-private def tlsTry(t: #TlsState, host: String, roots: String): String = attempt(() => {
-  tlsStart(t, host, roots)
+private def tlsTry(t: #TlsState, host: String, roots: String, protocols: List<String>): String = attempt(() => {
+  tlsStart(t, host, roots, protocols)
   ""
 }) match {
   case Ok(_) => ""

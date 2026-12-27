@@ -92,6 +92,19 @@ extension (this: Lock) {
       case Err(message) => __fail(message)
     }
   }
+
+  // For use in `hold`: give the lock back, wait until another thread may have changed
+  // something, for at most `millis` unless that is negative, and take it again. This may
+  // return early, so whoever waits for something looks whether it is so, in a loop.
+  def wait(millis: Int = -1): Unit = {
+    concurrentEnter(this.place)
+    this.state[0] = 0
+    concurrentTell(this.place)
+    concurrentWait(this.place, long(millis))
+    while(this.state[0] == 1) { concurrentWait(this.place, -1L) }
+    this.state[0] = 1
+    concurrentLeave(this.place)
+  }
 }
 
 // ---------- channels ----------------------------------------------------------------

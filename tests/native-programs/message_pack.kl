@@ -1,0 +1,51 @@
+import std.msgpack
+import std.json
+import std.encoding.{fromHex, toHex}
+import std.result.{attempt}
+
+enum Kind { case Round; case Square }
+record Thing { id: Long; name: String; kind: Kind; sizes: List<Double>; more: Map<String, Int>; note: String? }
+
+val things = [#Thing(1L, "漢字", Round, [1.5 -0.0], %["a": 1 "b": -200], null) #Thing(5000000000L, "", Square, [], %[], "x")]
+val bytes = encodeMsgpack(things)
+println(toHex(bytes))
+val back: List<#Thing> = decodeMsgpack(bytes)
+println(back == things)
+
+def show(hex: String): Unit = println(attempt(() => stringify(msgpackToJson(fromHex(hex)))))
+
+// Numbers of every width, at the ends of what they hold.
+foreach(n in [0L 127L 128L 255L 256L 65535L 65536L 4294967295L 4294967296L 9223372036854775807L -1L -32L -33L -128L -129L -32768L -32769L -2147483648L -2147483649L]) {
+  val some = encodeMsgpack(n)
+  val again: Long = decodeMsgpack(some)
+  println("#{toHex(some)} #{again == n}")
+}
+foreach(size in [31 32 255 256 65535 65536]) {
+  val text = repeat("x", size)
+  val again: String = decodeMsgpack(encodeMsgpack(text))
+  println("#{encodeMsgpack(text).size() - size} #{again == text}")
+}
+show("cfffffffffffffffff")
+show("cf8000000000000000")
+show("ca3fc00000")
+show("ca00000001")
+show("cac0200000")
+show("c403010203")
+show("d6ff00000000")
+show("d7ff0000000400000001")
+show("c70cff3b9ac9ffffffffffffffffff")
+show("8201a16102a162")
+show("d1ff7f")
+// Damaged ones.
+show("")
+show("c1")
+show("92c0")
+show("ddffffffff")
+show("dfffffffff")
+show("dbffffffff61")
+show("a1ff")
+show("c0c0")
+show("d40500")
+show("81c0c0")
+show("c70cffffffffff0000000000000000")
+println(attempt(() => { val n: Int = decodeMsgpack(encodeMsgpack("a")); n }))
