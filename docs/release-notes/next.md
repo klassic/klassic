@@ -275,6 +275,13 @@ More for `std.gui`:
   `UInt8` and a `String`, a type variable written inside a generic function that is
   used at a sized number, generic functions that are given and answer a function,
   and a `match` that chooses the function for `map`.
+- `if(c) bytes() else [x, x]` with a list of `UInt8` and an `x` of type `UInt8?` is a
+  list of `UInt8?`, as it is for `Int`. It was refused.
+- A generic function that answers `'a?` can be used at a list or a map inside a tuple
+  or another list, and one that is given two functions for one `'a` may answer
+  either.
+- When the compiler cannot build a use of a generic function, it says so. It could
+  report a type mismatch at some other place.
 - With `record Box<a> { v: a; n: Int }`, a function on boxes kept in a box, as in
   `#Box((x: Box<Int>) => x.v, 1)`, lost its argument when it was read: `(b.v)(c)`
   was refused.

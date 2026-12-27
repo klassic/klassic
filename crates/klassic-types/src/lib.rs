@@ -2433,9 +2433,10 @@ impl TypeChecker {
     }
 
     fn infer_identifier(&mut self, name: &str, span: Span) -> Result<Type, Diagnostic> {
-        // The lowering has put it there; the generator reports it.
+        // The lowering has put it there; the generator reports it. Until then
+        // nothing around it may be refused for what it would have been.
         if name.starts_with(numeric::UNSUPPORTED_PREFIX) {
-            return Ok(self.fresh_var());
+            return Ok(Type::Dynamic);
         }
         if let Some(binding) = self.lookup(name).cloned() {
             self.note_trust(&binding);
