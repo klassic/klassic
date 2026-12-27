@@ -1,0 +1,57 @@
+// A name further in hides a `val` that holds a text in quotes, or a number.
+import std.option
+
+def through(xs: List<String>): List<Boolean> = {
+  val text = "7"
+  xs.map((text) => String#isInt(text))
+}
+println(through(["x" "8"]))
+
+def matched(found: Option<String>): Boolean = {
+  val text = "7"
+  found match {
+    case Some(text) => String#isInt(text)
+    case None => String#isInt(text)
+  }
+}
+println((matched(Some("x")), matched(None)))
+
+def walked(xs: List<String>): List<Boolean> = {
+  val text = "7"
+  mutable answers: List<Boolean> = []
+  foreach(text in xs) { answers = answers + [String#isInt(text)] }
+  answers
+}
+println(walked(["x" "8"]))
+
+def inBlock(xs: List<String>): (Double, Double) = {
+  val text = "1.5"
+  val inner = {
+    val text = xs[0]
+    String#parseDouble(text)
+  }
+  (inner, String#parseDouble(text))
+}
+println(inBlock(["2.5"]))
+
+def takenApart(pair: (String, Int)): (Boolean, Boolean) = {
+  val text = "7"
+  val inner = {
+    val (text, _) = pair
+    String#isInt(text)
+  }
+  (inner, String#isInt(text))
+}
+println(takenApart(("x", 1)))
+
+def roots(xs: List<Double>): (List<Double>, Double) = {
+  val number = 4.0
+  (xs.map((number) => sqrt(number)), sqrt(number))
+}
+println(roots([9.0 16.0]))
+
+val x = 1.5
+foreach(x in [2.5]) println(x)
+foreach(x in [2.5]) println("#{x}")
+println([2.5].map((x) => "#{x + 1.0}"))
+println(x)

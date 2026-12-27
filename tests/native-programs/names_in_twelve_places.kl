@@ -1,0 +1,24 @@
+def h(xs: List<Double>): Unit = { val p = 1.5; foreach(p in xs) println("#{p}") }
+h([4.0])
+def h1(): Unit = { val p = 1.5; foreach(p in [4.0]) println("#{p}") }
+h1()
+def h2(): Unit = { val p = 1.5; foreach(p in [4.0]) println(p) }
+h2()
+def h3(): Unit = { val p = 1.5; foreach(p in [4.0]) println(p + 1.0) }
+h3()
+def h4(): Unit = { val p = 1.5; 4.0 match { case p => println("#{p}") } }
+h4()
+def h5(): Unit = { val p = 1.5; val f = (p: Double) => "#{p}"; println(f(4.0)) }
+h5()
+def h6(): Unit = { val p = 1.5; val (p2, q) = (4.0, 1); { val (p, q) = (4.0, 2); println("#{p}") } }
+h6()
+def h7(): Unit = { val p = "15"; foreach(p in ["x"]) println(String#isInt(p)) }
+h7()
+def h8(): Unit = { val p = "15"; "x" match { case p => println(String#isInt(p)) } }
+h8()
+def h9(): Unit = { val p = 1.5; { mutable p = 4.0; println("#{p}") } }
+h9()
+def h10(): Unit = { val p = 1.5; { def g(p: Double) = "#{p}"; println(g(4.0)) } }
+h10()
+def h11(): Unit = { val p = 1.5; println([4.0].map((p) => "#{p}")) }
+h11()
