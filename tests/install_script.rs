@@ -18,7 +18,11 @@ const THIS_RELEASE: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
 fn run(command: &mut Command) -> (bool, String) {
     let output = command.output().expect("command should start");
-    let text = [output.stdout, output.stderr].concat();
+    let mut text = [output.stdout, output.stderr].concat();
+    if output.status.code().is_none() {
+        // Ended by a signal, which says nothing itself.
+        text.extend(output.status.to_string().bytes());
+    }
     (
         output.status.success(),
         String::from_utf8_lossy(&text).into_owned(),
@@ -268,7 +272,16 @@ fn upgrades_itself() {
     let mut old = fs::read(COMPILER).expect("compiler should be there");
     let size = old.len();
     old.push(0);
+    // In a new file: macOS remembers the signature of a program that has run by
+    // its file, and may kill one that was changed in place.
+    fs::remove_file(&klassic).expect("compiler should go");
     fs::write(&klassic, old).expect("compiler should write");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&klassic, fs::Permissions::from_mode(0o755))
+            .expect("compiler should become executable");
+    }
     let (good, text) = upgrade("99.0.0");
     assert!(good && text.contains("installed: klassic "), "{text}");
     // On Windows the one that was running stays until the next time.

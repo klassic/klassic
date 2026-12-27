@@ -409,7 +409,9 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<ValueType, Diagnostic> {
         let site = self.error_site.clone();
         let body = parse_inline_expression("<builtin>", program).expect("a builtin's own program");
-        self.mutable_names.extend(super::mutable_names(&body));
+        let mut mentions = super::Mentions::default();
+        mentions.find(&body);
+        self.mutable_names.extend(mentions.mutable);
         let mark = self.open_temp_roots();
         let mut slots = Vec::with_capacity(parameters.len());
         for (_, argument, expected) in parameters {

@@ -281,6 +281,9 @@ More for `std.gui`:
 
 - `m = m.put(k, m.getOrElse(k, 0) + 1)` goes down into the map once where it did three
   times, and every lookup once instead of twice: counting words takes 9% less time.
+- Programs that import a large module compile faster: one that only imports
+  `std.http` takes a seventh of the time, one that gets a page with it less than
+  half. All others take 15 to 20 % less, and `klassic check` 25 % less.
 - Functions that make no objects, only read them, no longer note for the collector
   what they need after a call: counting the leaves of a tree takes a third less time.
 - On Linux x86-64 the heap asks for pages of 2 MB, so that the first use of its
