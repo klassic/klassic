@@ -30632,8 +30632,8 @@
       }
     },
     "crates/klassic-native/src/x64_asm.rs": {
-      "sha256": "e544967a402041685391d097550655b07a367249124e90c6ab3820d9617546f2",
-      "site_count": 150,
+      "sha256": "11b1e204f212361c7f259a6bcfa5bf7547123c36f054e2074c76b517ae99975b",
+      "site_count": 152,
       "functions": {
         "<module>": {
           "root": [
@@ -30642,473 +30642,479 @@
         },
         "align": {
           "raw-instruction": [
-            530
+            535
           ]
         },
         "rex_w": {
           "raw-instruction": [
-            550
+            555
           ]
         },
         "modrm": {
           "raw-instruction": [
-            554
+            559
           ]
         },
         "mov_imm64": {
           "raw-instruction": [
-            562,
-            564,
             567,
-            568,
-            571,
-            572
+            569,
+            572,
+            573,
+            576,
+            577
           ]
         },
         "test_data_rsp": {
           "raw-instruction": [
-            583
+            588
           ]
         },
         "lea_rsp_placeholder": {
           "raw-instruction": [
-            599
+            604
           ]
         },
         "mov_reg_reg": {
           "raw-instruction": [
-            605
+            610
           ]
         },
         "mov_u32_reg_reg": {
           "raw-instruction": [
-            612,
-            614
+            617,
+            619
           ]
         },
         "lea_address": {
           "raw-instruction": [
-            624,
-            625,
-            626
+            629,
+            630,
+            631
           ]
         },
         "memory_word": {
           "raw-instruction": [
-            647
+            652
           ]
         },
         "memory": {
           "raw-instruction": [
-            662,
-            666,
-            670
+            667,
+            671,
+            675
           ]
         },
         "lock_cmpxchg": {
           "raw-instruction": [
-            678,
-            680
+            683,
+            685
           ]
         },
         "xchg_mem_reg": {
           "raw-instruction": [
-            688
+            693
           ]
         },
         "load_u32_ptr": {
           "raw-instruction": [
-            695,
-            697
+            700,
+            702
           ]
         },
         "store_u32_ptr": {
           "raw-instruction": [
-            704,
-            706
+            709,
+            711
           ]
         },
         "lock_cmpxchg_u32": {
           "raw-instruction": [
-            712,
-            715,
-            717
+            717,
+            720,
+            722
           ]
         },
         "load_local_mutator_word": {
           "call": [
-            733
+            738
           ],
           "load": [
-            734,
-            739
+            739,
+            744
           ]
         },
         "store_local_mutator_word": {
           "call": [
-            746
+            751
           ],
           "load": [
-            749
+            754
           ],
           "store": [
-            750,
-            753,
-            757
+            755,
+            758,
+            762
           ]
         },
         "fs_u64": {
           "raw-instruction": [
-            767,
-            769,
-            770,
-            771
+            772,
+            774,
+            775,
+            776
           ]
         },
         "load_windows_stack_bottom": {
           "raw-instruction": [
-            784,
-            785,
-            786
+            789,
+            790,
+            791
           ]
         },
         "load_windows_tls_slot": {
           "raw-instruction": [
-            795,
-            796,
-            797,
-            798,
-            799
+            800,
+            801,
+            802,
+            803,
+            804
           ]
         },
         "emit_field_load_fast": {
           "load": [
-            848,
-            849,
-            855
+            853,
+            854,
+            860
           ],
           "call": [
-            878,
-            899
+            883,
+            904
           ]
         },
         "emit_field_store_fast": {
           "load": [
-            988,
             993,
-            1007,
-            1008,
+            998,
+            1012,
             1013,
-            1016,
-            1092
+            1018,
+            1021,
+            1097
           ],
           "call": [
-            1033
+            1038
           ],
           "store": [
-            1043,
-            1090,
-            1092
+            1048,
+            1095,
+            1097
           ],
           "atomic-memory": [
-            1092
+            1097
           ]
         },
         "call_reg": {
           "raw-instruction": [
-            1107,
-            1109
+            1112,
+            1114
           ]
         },
         "movzx_byte_indexed": {
           "raw-instruction": [
-            1120,
-            1121,
-            1122,
-            1123
+            1125,
+            1126,
+            1127,
+            1128
           ]
         },
         "movzx_byte": {
           "raw-instruction": [
-            1131,
-            1132
+            1136,
+            1137
           ]
         },
         "lock_word": {
           "raw-instruction": [
-            1145,
-            1147
+            1150,
+            1152
           ]
         },
         "push_reg": {
           "raw-instruction": [
-            1158,
-            1160
+            1163,
+            1165
           ]
         },
         "pop_reg": {
           "raw-instruction": [
-            1166,
-            1168
+            1171,
+            1173
           ]
         },
         "add_reg_reg": {
           "raw-instruction": [
-            1173
+            1178
           ]
         },
         "sub_reg_reg": {
           "raw-instruction": [
-            1179
+            1184
           ]
         },
         "and_reg_reg": {
           "raw-instruction": [
-            1185
+            1190
           ]
         },
         "or_reg_reg": {
           "raw-instruction": [
-            1191
+            1196
           ]
         },
         "xor_reg_reg": {
           "raw-instruction": [
-            1197
+            1202
           ]
         },
         "imul_reg_reg": {
           "raw-instruction": [
-            1203
+            1208
           ]
         },
         "idiv_reg": {
           "raw-instruction": [
-            1209
+            1214
           ]
         },
         "div_reg": {
           "raw-instruction": [
-            1215
+            1220
           ]
         },
         "mul_reg": {
           "raw-instruction": [
-            1222
+            1227
           ]
         },
         "cqo": {
           "raw-instruction": [
-            1227
+            1232
           ]
         },
         "rex_w_raw": {
           "raw-instruction": [
-            1237
+            1242
           ]
         },
         "movq_xmm_from_gpr": {
           "raw-instruction": [
-            1246,
-            1248
+            1251,
+            1253
           ]
         },
         "movq_gpr_from_xmm": {
           "raw-instruction": [
-            1257,
-            1259
+            1262,
+            1264
           ]
         },
         "movsxd_reg_reg": {
           "raw-instruction": [
-            1266
+            1271
           ]
         },
         "neg_reg": {
           "raw-instruction": [
-            1272
+            1277
           ]
         },
         "bt_reg_imm8": {
           "raw-instruction": [
-            1282,
-            1283,
-            1285
+            1287,
+            1288,
+            1290
           ]
         },
         "cmp_reg_reg": {
           "raw-instruction": [
-            1290
+            1295
           ]
         },
         "cmp_reg_imm8": {
           "raw-instruction": [
-            1296,
-            1298
+            1301,
+            1303
           ]
         },
         "cmp_reg_imm32": {
           "raw-instruction": [
-            1303
+            1308
           ]
         },
         "test_reg_reg": {
           "raw-instruction": [
-            1310
+            1315
           ]
         },
         "jcc_label": {
           "raw-instruction": [
-            1320
+            1325
           ]
         },
         "short_jump": {
           "raw-instruction": [
-            1333
+            1338
           ]
         },
         "cmp_mem_imm8": {
           "raw-instruction": [
-            1345,
-            1347
+            1350,
+            1352
           ]
         },
         "jmp_label": {
           "raw-instruction": [
-            1356
+            1361
           ]
         },
         "call_label": {
           "raw-instruction": [
-            1367
+            1372
           ]
         },
         "call_import": {
           "blocking-boundary": [
-            1387
+            1392
           ],
           "raw-instruction": [
-            1389
+            1394
           ]
         },
         "call_foreign": {
           "raw-instruction": [
-            1409
+            1414
           ]
         },
         "inc_reg": {
           "raw-instruction": [
-            1420
+            1425
           ]
         },
         "dec_reg": {
           "raw-instruction": [
-            1426
+            1431
           ]
         },
         "sub_reg_imm8": {
           "raw-instruction": [
-            1432,
-            1434
+            1437,
+            1439
           ]
         },
         "sar_reg_imm8": {
           "raw-instruction": [
-            1439,
-            1441
+            1444,
+            1446
           ]
         },
         "shr_reg_imm8": {
           "raw-instruction": [
-            1446,
-            1448
+            1451,
+            1453
           ]
         },
         "rol_reg_imm8": {
           "raw-instruction": [
-            1453,
-            1455
+            1458,
+            1460
           ]
         },
         "shl_reg_imm8": {
           "raw-instruction": [
-            1460,
-            1462
+            1465,
+            1467
           ]
         },
         "and_reg_imm32": {
           "raw-instruction": [
-            1467
+            1472
           ]
         },
         "sub_reg_imm32": {
           "raw-instruction": [
-            1474
+            1479
           ]
         },
         "add_reg_imm32": {
           "raw-instruction": [
-            1481
+            1486
           ]
         },
         "lea_reg_rbp_disp8": {
           "raw-instruction": [
-            1488,
-            1489,
-            1490
+            1493,
+            1494,
+            1495
           ]
         },
         "mov_byte_ptr_reg_imm8": {
           "raw-instruction": [
-            1494,
-            1495,
-            1496,
-            1497
+            1499,
+            1500,
+            1501,
+            1502
           ]
         },
         "mov_byte_ptr_reg8": {
           "raw-instruction": [
-            1501,
-            1502,
-            1503
+            1506,
+            1507,
+            1508
           ]
         },
         "mov_byte_indexed_reg8": {
           "raw-instruction": [
-            1511,
-            1512,
-            1513,
-            1514
+            1516,
+            1517,
+            1518,
+            1519
           ]
         },
         "add_reg8_imm8": {
           "raw-instruction": [
-            1518
+            1523
           ]
         },
         "syscall": {
           "raw-instruction": [
-            1522
+            1527
           ]
         },
         "ud2": {
           "raw-instruction": [
-            1528
+            1533
           ]
         },
         "rep_movsb": {
           "raw-instruction": [
-            1535
+            1540
           ]
         },
         "leave": {
           "raw-instruction": [
-            1539
+            1544
           ]
         },
         "ret": {
           "raw-instruction": [
-            1544
+            1549
+          ]
+        },
+        "words_behind_text_lie_at_a_multiple_of_eight": {
+          "static-data": [
+            1561,
+            1562
           ]
         }
       }

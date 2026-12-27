@@ -496,7 +496,12 @@ impl Assembler {
         DataLabel(id)
     }
 
+    /// Words at a multiple of their size: one that crosses a cache line is not
+    /// read and written as a whole, and a locked instruction on it stops the
+    /// memory of the whole machine.
     pub(crate) fn data_label_with_i64s(&mut self, values: &[i64]) -> DataLabel {
+        let aligned = self.data.len().next_multiple_of(8);
+        self.data.resize(aligned, 0);
         let id = self.data_labels.len();
         let offset = self.data.len();
         self.data_labels.push(offset);
@@ -1542,5 +1547,22 @@ impl Assembler {
     pub(crate) fn ret(&mut self) {
         self.flow.note(self.text.len(), Event::End);
         self.byte(0xc3);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_behind_text_lie_at_a_multiple_of_eight() {
+        let mut asm = Assembler::new();
+        for length in 0..9 {
+            asm.data_label_with_bytes(&vec![b'x'; length]);
+            let DataLabel(words) = asm.data_label_with_i64s(&[-1, 2]);
+            let place = asm.data_labels[words];
+            assert_eq!(place % 8, 0);
+            assert_eq!(asm.data[place..place + 8], [0xff; 8]);
+        }
     }
 }
