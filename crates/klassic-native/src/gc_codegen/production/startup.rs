@@ -100,8 +100,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
         a.test_reg_reg(R::V9, R::V9);
         a.jcc_label(C::NotEqual, next);
     }
-    store_rt_imm(a, RT_SPACE_END, g.half);
-    store_rt_imm(a, RT_BOUNDS, g.half << 32);
+    super::young_size::startup(a, g);
     store_rt_imm(a, RT_OLD_TOP, g.young_end);
     store_rt_imm(a, RT_OLD_BASE, g.young_end);
     store_rt_imm(a, RT_REMSET_BASE, g.layout.remset);
@@ -114,7 +113,6 @@ pub(super) fn emit_startup<E: PortableAsm>(
     }
     store_rt_imm(a, RT_PROMOTION_AGE, 1);
     store_rt_imm(a, RT_YOUNG_ALLOCATION_EPOCH, 1);
-    store_rt_imm(a, RT_MARK_TRIGGER_PAGES, g.mark_trigger_pages);
     super::uncommit::startup(a, l, pre_touch);
     super::reserve::startup(a, g);
     super::pace::calibrate(a);

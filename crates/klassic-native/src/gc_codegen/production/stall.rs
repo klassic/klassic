@@ -77,15 +77,12 @@ fn estimate_young_flip<E: PortableAsm>(
         a.bind_text_label(unbound);
     }
     a.shl_reg_imm8(R::V1, crate::gc_abi::HEAP_PAGE_SHIFT);
-    for field in [
-        super::RT_YOUNG_MUTATOR_CLOSED_BYTES,
-        super::RT_YOUNG_WORKER_CLOSED_BYTES,
-        super::copy::HELPER_CLOSED_BYTES,
-        super::copy::SCANNER_CLOSED_BYTES,
-    ] {
-        a.load_ptr(R::V2, R::V3, d(field));
-        a.add_reg_reg(R::V1, R::V2);
-    }
+    a.push_reg(R::V0);
+    a.push_reg(R::V1);
+    super::young_lane::estimate_survivors(a);
+    a.pop_reg(R::V0);
+    a.add_reg_reg(R::V1, R::V0);
+    a.pop_reg(R::V0);
     let sized = a.create_text_label();
     a.cmp_reg_u64(R::V1, g.young_semi_bytes);
     a.jcc_label(C::Below, sized);
@@ -265,7 +262,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
             a.jmp_label(next);
         }
         a.bind_text_label(complete);
-        super::mark::complete(a, g, &super::lane::OLD);
+        super::mark::complete(a, &super::lane::OLD);
         a.jmp_label(finished);
     } else {
         a.jmp_label(finished);

@@ -63,6 +63,10 @@ const MUL_LO: i32 = 616;
 /// Once EXP / MAN have been read: the ends of the interval, scaled.
 const UPPER: i32 = EXP;
 const LOWER: i32 = MAN;
+/// Once the interval has been scaled: the value itself, in the same units, and
+/// what digits were dropped before LAST, or-ed together.
+const VALUE: i32 = UPPER;
+const DROPPED: i32 = MUL_LO;
 const MUL_HI: i32 = 624;
 const IDX: i32 = 632;
 /// Digits, least significant first, one per qword (at most 20).
@@ -207,6 +211,10 @@ impl<E: PortableAsm> F<'_, E> {
     /// vr / vp / vm all divided by 10; `last` = the digit vr dropped.
     /// Clobbers V0, V2, V10.
     fn drop_digit(&mut self) {
+        self.ld(R::V0, LAST);
+        self.ld(R::V2, DROPPED);
+        self.a.or_reg_reg(R::V2, R::V0);
+        self.st(DROPPED, R::V2);
         self.ld(R::V0, VR);
         self.div(10);
         self.st(VR, R::V0);
@@ -319,7 +327,7 @@ impl<E: PortableAsm> F<'_, E> {
         self.st(ACCEPT, R::V0);
     }
 
-    /// Jump to `inexact` unless the interval end in `var` is a whole number
+    /// Jump to `inexact` unless the value or interval end in `var` is a whole number
     /// of 10^Q. That is so when 2^Q divides it, or 5^Q for a large value,
     /// which has the powers of two in its exponent.
     fn unless_exact(&mut self, var: i32, inexact: E::TextLabel) {
@@ -592,6 +600,7 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     // Drop digits while vp / 10 > vm / 10, tracking whether vm stays a
     // multiple of ten.
     f.set(LAST, 0);
+    f.set(DROPPED, 0);
     let strip = f.label();
     let stripped = f.label();
     f.bind(strip);
@@ -626,12 +635,27 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     f.drop_digit();
     f.a.jmp_label(exact_loop);
     f.bind(exact_done);
-    // output = vr + ((vr == vm && (!accept || !vm_tz)) || last >= 5)
+    // output = vr + ((vr == vm && (!accept || !vm_tz)) || last >= 5), but of
+    // two results that are equally near it is the even one.
     let round_up = f.label();
     let rounded = f.label();
+    let not_up = f.label();
     f.ld(R::V0, LAST);
     f.a.cmp_reg_imm32(R::V0, 5);
-    f.a.jcc_label(C::AboveOrEqual, round_up);
+    f.a.jcc_label(C::Below, not_up);
+    f.a.jcc_label(C::NotEqual, round_up);
+    f.ld(R::V0, DROPPED);
+    f.a.test_reg_reg(R::V0, R::V0);
+    f.a.jcc_label(C::NotEqual, round_up);
+    f.ld(R::V0, VR);
+    f.a.and_reg_imm32(R::V0, 1);
+    f.a.test_reg_reg(R::V0, R::V0);
+    f.a.jcc_label(C::NotEqual, round_up);
+    f.ld(R::V0, M2);
+    f.a.shl_reg_imm8(R::V0, 2);
+    f.st(VALUE, R::V0);
+    f.unless_exact(VALUE, round_up);
+    f.bind(not_up);
     f.ld(R::V0, VR);
     f.ld(R::V1, VM);
     f.a.cmp_reg_reg(R::V0, R::V1);

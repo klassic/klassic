@@ -368,9 +368,14 @@ fn floating_point_values_convert_to_integers_in_range_only() {
 /// rounded to 32 bits, and the shortest digits that read back the same.
 #[test]
 fn floats_compute_and_print_like_f32() {
-    /// Rust's shortest digits, with an exponent where Klassic has one.
+    /// Rust's shortest digits, with an exponent where Klassic has one. Of two
+    /// texts that are equally near Rust takes the greater one, and the even one,
+    /// as Klassic does, when it is told how many digits to write.
     fn display(value: f32) -> String {
-        let scientific = format!("{value:e}");
+        let shortest = format!("{value:e}");
+        let digits = shortest.split('e').next().unwrap_or(&shortest);
+        let decimals = digits.split_once('.').map_or(0, |(_, after)| after.len());
+        let scientific = format!("{value:.decimals$e}");
         let (digits, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
         let point = if digits.contains('.') { "" } else { ".0" };
         if value != 0.0 && !(-4..16).contains(&exponent.parse::<i32>().unwrap()) {
@@ -378,7 +383,11 @@ fn floats_compute_and_print_like_f32() {
         } else if value.fract() == 0.0 {
             format!("{value:.1}")
         } else {
-            value.to_string()
+            let decimals = value
+                .to_string()
+                .split_once('.')
+                .map_or(0, |(_, after)| after.len());
+            format!("{value:.decimals$}")
         }
     }
     let mut source = String::from(

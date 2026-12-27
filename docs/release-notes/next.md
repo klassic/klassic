@@ -9,6 +9,10 @@
   `Response.headers`, not by commas, which cookies can hold.
 - The server of `std.http` ends a connection after a minute without a request, not
   after five seconds. `serveOn` has `idle` for another time.
+- Sets and maps are equal when they hold the same, whatever the order they were
+  filled in: `%(1 2) == %(2 1)` is now `true`, also inside other values and as
+  the key of a map or an element of a set. It was `false`, unlike in most
+  languages. To compare the order as well, compare `s.toList()`.
 
 ## Windows and widgets
 
@@ -145,6 +149,12 @@ More for `std.gui`:
   `session()` keeps cookies and sends them back.
 - `startProcess` of `std.process` takes the `directory` to begin in and variables for
   the `environment`.
+- Tuples, records and lists as keys are found faster: a set of pairs is filled and
+  asked in two thirds of the time.
+- A program that keeps little of what it makes uses less memory, about 100 MB in
+  place of 300 MB for one that makes many short-lived objects, and is up to a
+  fifth faster: the space for new objects starts with 32 MB and grows only when
+  much of it stays alive.
 - Threads that make objects at the same time no longer slow each other down: with
   four threads, making records, arrays, strings or lists is 3.8 to 5.7 times as
   fast. A `mutable` that no function uses costs no more in a program with
@@ -230,3 +240,18 @@ More for `std.gui`:
 - `sumBy` with a function that answers a `Long`, and generic functions that call a
   method declared for lists of several numeric types, as `def total(xs) = xs.sum()`
   at a `List<Long>`, can be built.
+- Generic functions can be built in many more places: `val f = (x) => x` used at a
+  `UInt8` and a `String`, a type variable written inside a generic function that is
+  used at a sized number, generic functions that are given and answer a function,
+  and a `match` that chooses the function for `map`.
+- With `record Box<a> { v: a; n: Int }`, a function on boxes kept in a box, as in
+  `#Box((x: Box<Int>) => x.v, 1)`, lost its argument when it was read: `(b.v)(c)`
+  was refused.
+- A `Double` or `Float32` that lies in the middle between two texts of the same
+  length is shown with the even last digit, as in Python, Go and JavaScript:
+  900719925474099.25 is `900719925474099.2`, not `900719925474099.3`. Both are
+  read as the same number.
+- With `--gc-hard-max` close above what a program needs, almost every collection
+  copied the whole heap. It now does so only if the objects found alive demand it,
+  which makes such programs up to 1.9 times as fast. When the live data nearly
+  fills a third of the heap they are still slow: give them a larger one.

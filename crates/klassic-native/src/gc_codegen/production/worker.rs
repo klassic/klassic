@@ -256,26 +256,22 @@ pub(super) fn open_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     request_work(a);
 }
 
-/// Jump to `target` unless to-space is running short: fewer than `pages`
-/// free pages are left between the mutator's pages and the worker's.
+/// Jump to `target` unless to-space is running short: fewer free pages than
+/// its size divided by `1 << shift` are left between the mutator's pages and the worker's.
 /// Clobbers V0, V1.
-fn unless_short<E: PortableAsm>(a: &mut E, pages: u64, target: E::TextLabel) {
+fn unless_short<E: PortableAsm>(a: &mut E, shift: u8, target: E::TextLabel) {
     super::copy::load_copy_low(a, R::V0);
     a.load_ptr(R::V1, R::V3, d(super::RT_NEXT_PAGE));
     a.sub_reg_reg(R::V0, R::V1);
-    a.mov_imm64(R::V1, pages);
+    super::young_size::load_fraction(a, R::V1, shift);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::GreaterEqual, target);
 }
 
 /// Jump to `target` unless a reclamation job needs the mutators' help
 /// (`reclaim_handoff`). Clobbers V0, V1.
-pub(super) fn unless_reclaim_short<E: PortableAsm>(
-    a: &mut E,
-    l: &Labels<E::TextLabel>,
-    target: E::TextLabel,
-) {
-    unless_short(a, l.geo.half / 4, target);
+pub(super) fn unless_reclaim_short<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
+    unless_short(a, 2, target);
 }
 
 /// Jump to `target` unless the open relocation phase is falling behind:
@@ -326,7 +322,7 @@ pub(super) fn reclaim_handoff<E: PortableAsm>(
     a.load_ptr(R::V0, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, mutator);
-    unless_reclaim_short(a, l, done);
+    unless_reclaim_short(a, done);
     super::pause::begin(a, l);
     lock(a, l);
     a.load_ptr(R::V0, R::V3, d(super::RT_RC_STAGE));
@@ -346,7 +342,6 @@ pub(super) fn reclaim_handoff<E: PortableAsm>(
 /// taking the lock costs more than tracing 64 objects), so the cycle ends before the
 /// relocation pause that would otherwise abandon it. Falls through.
 pub(super) fn mark_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    let g = &l.geo;
     let Some(w) = &l.worker else {
         return;
     };
@@ -361,7 +356,7 @@ pub(super) fn mark_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.load_ptr(R::V0, R::V3, d(RT_MARK_DONE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, skip);
-    unless_short(a, g.half / 8, skip);
+    unless_short(a, 3, skip);
     super::pause::begin(a, l);
     lock(a, l);
     super::pace::arm(a);
@@ -382,7 +377,7 @@ pub(super) fn mark_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     );
     a.jmp_label(out);
     a.bind_text_label(drained);
-    super::mark::complete(a, g, &super::lane::OLD);
+    super::mark::complete(a, &super::lane::OLD);
     a.bind_text_label(out);
     super::pace::assist_end(a, l);
     unlock(a, l);
@@ -754,7 +749,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.call_label(w.mark_loop);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, release);
-    super::mark::complete(a, g, &super::lane::OLD);
+    super::mark::complete(a, &super::lane::OLD);
     a.bind_text_label(release);
     a.call_label(w.unlock);
     a.jmp_label(top);

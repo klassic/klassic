@@ -646,8 +646,9 @@ mod numeric_fold;
 mod own_names;
 mod owned_tables;
 
-#[allow(clippy::result_large_err)]
 mod generator;
+#[allow(clippy::result_large_err)]
+mod generic_lambdas;
 mod machine;
 mod macho;
 pub use macho::sha256;
@@ -658,7 +659,6 @@ mod record_copies;
 mod root_lifetimes;
 mod source_view;
 mod type_names;
-mod type_variables;
 mod windows_console;
 mod windows_system;
 pub use coverage::{COVERAGE_VARIABLE, Probe};
