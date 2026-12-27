@@ -70,19 +70,19 @@ After publishing, the release starts `.github/workflows/publish-extension.yml`,
 which puts `klassic-vscode.vsix` of the release into the
 [Marketplace](https://marketplace.visualstudio.com/) of Visual Studio Code and
 into [Open VSX](https://open-vsx.org/), where VSCodium, Cursor and others look.
-Each is left out until it has been set up once, by an owner of the repository:
 
-- Marketplace: make the publisher `klassic` at
-  <https://marketplace.visualstudio.com/manage>. In its tab Trusted Publishing, add
-  a policy for the repository `klassic/klassic` and the workflow
-  `publish-extension.yml`. No password is kept. Then set the variable
-  `PUBLISH_TO_MARKETPLACE` of the repository to `true`.
-- Open VSX: sign in at <https://open-vsx.org/> with GitHub, connect an Eclipse
-  account, sign the Publisher Agreement, and make an access token. Keep it as the
-  secret `OVSX_PAT` of the repository. The workflow makes the namespace `klassic`.
+- Marketplace: set up. The publisher
+  [`klassic`](https://marketplace.visualstudio.com/manage/publishers/klassic) has a
+  policy in its tab Trusted Publishing for the repository `klassic/klassic` and
+  the workflow `publish-extension.yml`, without an environment, so no password is
+  kept. The variable `PUBLISH_TO_MARKETPLACE` of the repository switches it on.
+- Open VSX: left out until an owner of the repository has set it up once: sign in at <https://open-vsx.org/> with GitHub, connect an
+  Eclipse account, sign the Publisher Agreement, and make an access token. Keep it
+  as the secret `OVSX_PAT` of the repository. The workflow makes the namespace
+  `klassic`.
 
 For a release that is already there, run the workflow by hand:
-`gh workflow run publish-extension.yml -f tag=v0.12.0`. v0.11.1 has no icon and is
+`gh workflow run publish-extension.yml -f tag=v0.12.1`. v0.11.1 has no icon and is
 not meant for it.
 
 ## Dry run

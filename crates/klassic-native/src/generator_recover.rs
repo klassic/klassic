@@ -257,7 +257,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.load_rodata_address(Reg::X9, prefix);
             self.asm.branch(label, BranchKind::Link);
             self.note_call_site();
-            self.note_end();
+            self.note_failure();
             return;
         }
         self.push_rooted(Reg::X0);
