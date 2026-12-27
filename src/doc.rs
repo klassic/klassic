@@ -415,11 +415,8 @@ fn introduction(text: &str) -> String {
     // The last piece is the line the declaration is on.
     let lines = &text[..text.rfind('\n').map_or(0, |end| end + 1)];
     for line in lines.lines().map(str::trim) {
-        match line.strip_prefix("//") {
-            Some(comment) => paragraphs
-                .last_mut()
-                .expect("there is one")
-                .push(comment.strip_prefix(' ').unwrap_or(comment)),
+        match commented(line) {
+            Some(comment) => paragraphs.last_mut().expect("there is one").push(comment),
             None => paragraphs.push(Vec::new()),
         }
     }
@@ -432,6 +429,12 @@ fn introduction(text: &str) -> String {
         .join("\n\n")
 }
 
+/// What a line of nothing but a comment says, also one that begins with `///`.
+fn commented(line: &str) -> Option<&str> {
+    let text = line.strip_prefix("//")?.trim_start_matches('/');
+    Some(text.strip_prefix(' ').unwrap_or(text))
+}
+
 /// The comment lines right above the declaration that starts at `start`.
 pub fn comment_above(text: &str, start: usize) -> String {
     let start = text[..start].rfind('\n').map_or(0, |end| end + 1);
@@ -440,10 +443,9 @@ pub fn comment_above(text: &str, start: usize) -> String {
         .rev()
         .map(str::trim)
         .skip_while(|line| line.starts_with('@'))
-        .map_while(|line| line.strip_prefix("//"))
+        .map_while(commented)
         // A rule between sections.
         .take_while(|line| !line.trim_start().starts_with("---"))
-        .map(|line| line.strip_prefix(' ').unwrap_or(line))
         .collect();
     lines.reverse();
     lines.join("\n")

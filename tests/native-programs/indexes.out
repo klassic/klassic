@@ -7,8 +7,8 @@ x: [1, 2]
 b
 2
 null
-Err(index out of range for the list)
-Err(index out of range for the list)
+Err(index 5 is out of range for a list of size 3)
+Err(index -1 is out of range for a list of size 3)
 3
 q
 11

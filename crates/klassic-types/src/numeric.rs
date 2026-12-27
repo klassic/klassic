@@ -725,7 +725,7 @@ impl TypeChecker {
             } else if !actual.is_numeric() && !actual.is_dynamic_like() {
                 let hint = match (actual, name.as_str()) {
                     (Type::String, "int" | "long" | "double") => format!(
-                        "; read it with `String#parse{}{}`",
+                        "; read it with `text.parse{}{}()`",
                         name[..1].to_uppercase(),
                         &name[1..]
                     ),
@@ -1679,6 +1679,12 @@ impl Lowering<'_> {
                 span: expr.span(),
             };
             return;
+        }
+        if klassic_syntax::is_present_test(expr)
+            && self.ty(expr) == Type::Unit
+            && let Expr::If { else_branch, .. } = expr
+        {
+            *else_branch = None;
         }
         let method = self.checker.numeric.class_methods.contains(&key(expr));
         if let (true, Expr::Identifier { name, span }) = (method, &*expr)

@@ -399,7 +399,12 @@ impl<'a> Roles<'a> {
                 Role::Prefix
             }
             TokenKind::Bang | TokenKind::At => Role::Prefix,
-            TokenKind::Question => Role::GenericClose,
+            TokenKind::Question => match self.kind(index + 1) {
+                _ if before == Some(Role::BinaryStart) => Role::Binary,
+                Some(TokenKind::Question) if self.touches(index + 1) => Role::BinaryStart,
+                Some(TokenKind::Dot) if self.touches(index + 1) => Role::Dot,
+                _ => Role::GenericClose,
+            },
             TokenKind::Hash => {
                 let selects = before == Some(Role::Value)
                     && self.touches(index)
@@ -683,7 +688,7 @@ impl Layout {
         let statement = &frame.statement;
         match first.kind {
             Some(TokenKind::Else) => statement.ifs.last().copied().unwrap_or(statement.start),
-            Some(TokenKind::Where | TokenKind::Dot) => statement.start + STEP,
+            Some(TokenKind::Where | TokenKind::Dot | TokenKind::Question) => statement.start + STEP,
             _ => statement.next.unwrap_or(frame.inner),
         }
     }
@@ -694,7 +699,13 @@ impl Layout {
         let goes_on = first.role.closes()
             || matches!(
                 first.kind,
-                Some(TokenKind::Else | TokenKind::Then | TokenKind::Where | TokenKind::Dot)
+                Some(
+                    TokenKind::Else
+                        | TokenKind::Then
+                        | TokenKind::Where
+                        | TokenKind::Dot
+                        | TokenKind::Question
+                )
             );
         let statement = &mut self.frames.last_mut().expect("the file").statement;
         if statement.next.is_none() && !goes_on {

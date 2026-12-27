@@ -1,10 +1,29 @@
 module std.test
 
-// Lightweight assertion helpers for scripting and small test
-// programs. Builds on the existing `assert` / `assertResult`
-// builtins; the wrappers below add named test cases and human-
-// readable failure messages so a failed script prints something
-// closer to a unit-test report.
+import std.diff.{unifiedDiff}
+import std.result.{attempt}
+
+// Checks for `@test` functions, beside the builtins `assert` and `assertResult`. The
+// `assert...` functions end the test, the `expect...` functions report and go on.
+
+// The two values have to be equal. Of texts with several lines the message has only
+// what differs.
+def assertEquals(a: 'a, b: 'a): Unit = if(a != b) {
+  val one = toString(a)
+  val other = toString(b)
+  __fail(if(one.contains("\n") || other.contains("\n")) "the texts differ\n" + unifiedDiff(one + "\n", other + "\n", "first", "second").trim() else one + " is not " + other)
+}
+
+def assertNotEquals(a: 'a, b: 'a): Unit = if(a == b) __fail("both are " + toString(a))
+
+// For numbers that calculations bring only near to each other.
+def assertNear(a: Double, b: Double, within: Double = 1.0e-9): Unit = if(!(a - b <= within && b - a <= within)) __fail(toString(a) + " is not within " + toString(within) + " of " + toString(b))
+
+// `body` has to stop with a run-time error, whose message is the answer.
+def assertFails(body: () => 'a): String = attempt(body) match {
+  case Err(message) => message
+  case Ok(value) => __fail("no error, but the value " + toString(value))
+}
 
 def passed(name: String): Unit = println("[ OK ] " + name)
 

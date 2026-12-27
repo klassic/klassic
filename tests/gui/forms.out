@@ -37,7 +37,7 @@ false
 true
 false
 answer 42
-failed: index out of range for the list
+failed: index 3 is out of range for a list of size 0
 9 rows, true
 7 item 1
 Err(gui: there is no icon "no such")

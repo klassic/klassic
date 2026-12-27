@@ -98,7 +98,7 @@ println(line.indexOf("z"))          // -1
 ```
 
 `"""` holds text over several lines without escapes. `import std.string` adds more,
-such as `"42".toInt()` and `"42".toIntOr(0)`; `std.format` has `toFixed`. `replaceAll`
+such as `"42".toIntOr(0)`; `"42".parseInt()` needs no import; `std.format` has `toFixed`. `replaceAll`
 and `split` take text, not patterns: for those `regex("[^a-z]+")` of `std.regex` has
 `find`, `findAll`, `split` and `replace(text, (m) => "")`.
 
@@ -191,7 +191,8 @@ println(framed(5))                  // <int 5>
 
 ## Missing values and errors
 
-Only `T?` can hold `null`, and it has to be tested before use. `Option` (`Some`,
+Only `T?` can hold `null`, and it has to be tested before use, by `if(x != null)`,
+`x ?? other` or `x?.name`. `Option` (`Some`,
 `None`) exists too. Functions that can fail answer a `Result`; `Ok` and `Err` need no
 import, its methods and `attempt` do. A run-time error stops the program unless
 `attempt` receives it.
@@ -200,8 +201,11 @@ import, its methods and `attempt` do. A run-time error stops the program unless
 import std.result
 
 val ages = %["ann": 31]
+val names = %["ann": "Ann"]
 val age = ages.get("bob")           // Int?
 println(if(age != null) age + 1 else 0)     // 0
+println(ages.get("bob") ?? 0)               // 0
+println(names.get("ann")?.length() ?? 0)    // 3
 
 def half(n: Int): Result<Int, String> =
   if(n % 2 == 0) Ok(n / 2) else Err("#{n} is odd")
@@ -250,12 +254,14 @@ one name, `import shop.price as P` lets you write `P.total(1)`. Extension method
 come with every import of their module. `private` in front of a definition hides it.
 
 ```klassic
+import std.test
+
 def fizz(n: Int): String = if(n % 3 == 0) "Fizz" else toString(n)
 
 @test
 def threes_are_fizz() = {
-  assertResult("Fizz")(fizz(9))     // expected, then actual
-  assertResult("4")(fizz(4))
+  assertEquals(fizz(9), "Fizz")     // `assertNear`, `assertFails(() => ...)` too
+  assertEquals(fizz(4), "4")
 }
 ```
 

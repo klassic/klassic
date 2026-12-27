@@ -327,7 +327,7 @@ fn native_runtime_error_in_stdlib_does_not_invent_a_user_line() {
     let _ = fs::remove_dir_all(&dir);
 
     assert!(
-        stderr.contains("index out of range for the list"),
+        stderr.contains("is out of range for a list"),
         "the failure should still be reported: {stderr}"
     );
     for line in 1..=line_count + 3 {
@@ -1238,7 +1238,7 @@ fn list_at_rejects_negative_index() {
         "a negative index should be out of range"
     );
     assert!(
-        String::from_utf8_lossy(&negative.stderr).contains("index out of range for the list"),
+        String::from_utf8_lossy(&negative.stderr).contains("is out of range for a list"),
         "expected an out-of-range error, got:\n{}",
         String::from_utf8_lossy(&negative.stderr)
     );

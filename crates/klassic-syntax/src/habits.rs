@@ -344,10 +344,8 @@ impl Error<'_> {
             if is(&Greater, &GreaterEqual) || is(&Less, &LessEqual) {
                 return found("write `x = x >> 1`");
             }
-            if is(&Question, &Question) || is(&Question, &Colon) || is(&Question, &Dot) {
-                return found(
-                    "a value that may be missing is tested: `if(x != null) x else other`",
-                );
+            if is(&Question, &Colon) {
+                return found("write `x ?? other` for a value to take instead of `null`");
             }
         }
         match (self.kind(-1), self.kind(0)) {
@@ -498,8 +496,7 @@ mod tests {
         ("println(true and false)", "and", "`a && b`"),
         ("println(not true)", "not", "`!condition`"),
         ("println(true ? 1 : 2)", "?", "`if(condition) a else b`"),
-        ("println(a ?: b)", "?:", "`if(x != null) x else other`"),
-        ("println(a?.b)", "?.", "`if(x != null) x else other`"),
+        ("println(a ?: b)", "?:", "`x ?? other`"),
         ("mutable i = 0\ni++\ni", "++", "`i += 1`"),
         ("println(2 ** 3)", "**", "`pow(a, b)`"),
         ("mutable x = 8\nx >>= 1", ">>=", "`x = x >> 1`"),

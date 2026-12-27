@@ -1,0 +1,61 @@
+// `x ?? other` and `x?.name`.
+import std.list
+import std.array
+import std.result
+record City { name: String; mayor: Person? }
+record Person { name: String; home: City?; tags: List<String>; ages: Array<Int>? }
+val anna = Person { name = "Anna"; home = null; tags = ["a" "b"]; ages = Array#fromList([1 2]) }
+val rome = City { name = "Rome"; mayor = anna }
+val bob = Person { name = "Bob"; home = rome; tags = []; ages = null }
+println(bob.home?.name)
+println(anna.home?.name)
+println(bob.home?.mayor?.name)
+println(bob.home?.mayor?.tags.size() ?? 0)
+println(anna.home?.mayor?.tags.size() ?? 0)
+println(bob.home?.mayor?.ages?.size())
+println(bob.home?.mayor?.tags[0] ?? "none")
+val m = %["x": 5L]
+println((m.get("x") ?? 0) + (m.get("y") ?? 7))
+println(m.get("y") ?? 0 == 0 && m.get("x") ?? 1 + 1 > 4)
+println(m.get("q") ?? m.get("x") ?? 9)
+println([bob, anna].map(_.home?.name ?? "nowhere"))
+println([1, null, 3].map(_ ?? 0))
+def first(x: Int?): Int = { val y = x ?? return -1; y * 2 }
+println(first(4)); println(first(null))
+foreach(i in [1, null, 3]) { val v = i ?? continue; println(v) }
+println(bob.home
+    ?.name
+    .length())
+anna.ages?.push(3)
+bob.ages?.push(3)
+println(anna.ages?.toList())
+val n: Double = %["k": 1.5].get("z") ?? 0.0
+println(n)
+println("#{bob.home?.name ?? "?"}")
+println(bob.home?.name match { case null => "no"; case s => s })
+def orElse<a>(x: a?, y: a): a = x ?? y
+println(orElse(null, "z") + orElse(3, 4))
+println(1.5F + (%[1: 2.5F].get(1) ?? 0.0F))
+
+// Where there is nothing to answer.
+val a: Array<Int>? = [5].toArray()
+val none2: Array<Int>? = null
+def add(x: Array<Int>?): Unit = x?.push(1)
+add(a)
+add(none2)
+a?.push(2)
+println(a)
+println(none2?.push(1))
+def log(sink: ((String) => Unit)?, s: String): Unit = { sink ?? return; println("logged"); if(sink != null) sink(s) }
+log(null, "x")
+log((s) => println(s), "y")
+val v = none2 ?? Array#new(1, 7)
+println(v)
+println(attempt(() => none2?.size() ?? fail("no array")))
+def twice<a>(x: Array<a>?, y: a): Unit = [1 2].foreach((_) => x?.push(y))
+val fs: Array<Float> = Array#empty()
+twice(fs, 1.5F)
+twice(null, "a")
+println(fs)
+fs[0] = (none2?.size() ?? 3) match { case 3 => 9.5F; case _ => 0.0F }
+println(fs)

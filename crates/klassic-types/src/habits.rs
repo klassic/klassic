@@ -15,6 +15,10 @@ pub(super) fn variable(name: &str) -> Option<&'static str> {
         "error" | "panic" | "raise" | "throw" | "failwith" | "die" => {
             "`fail(message)` of `std.result` stops with an error, `Err(message)` answers one"
         }
+        "assertTrue" | "assertThat" | "expect" => {
+            "`assert(condition)` stops the test, `std.test` has `assertEquals(a, b)`"
+        }
+        "assertThrows" | "assertRaises" => "`assertFails(() => ...)` of `std.test` wants an error",
         "printf" | "sprintf" | "puts" | "echo" | "console" | "System" => {
             "`println(\"x is #{x}\")` prints a line, `std.format` lays numbers out"
         }
@@ -145,8 +149,8 @@ pub(super) fn method(target: &Type, field: &str) -> Option<&'static str> {
             "substr" | "slice" => "substring",
             "charAt" => "at",
             "strip" => "trim",
-            "ljust" => "padEnd",
-            "rjust" => "padStart",
+            "ljust" | "padRight" => "padEnd",
+            "rjust" | "padLeft" => "padStart",
             "includes" => "contains",
             "find" => "indexOf",
             "isInt" | "isNumeric" | "isDigits" => "isInteger",

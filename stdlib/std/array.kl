@@ -101,6 +101,10 @@ private def findInArray(a: Array<'a>, p: ('a) => Boolean): Int = {
   -1
 }
 
+extension <a>(this: List<a>) {
+  def toArray(): Array<a> = Array#fromList(this)
+}
+
 extension <a>(this: Array<a>) {
   def foreach(f) = { foreach(x in this) f(x) }
   def copy() = copyArray(this)

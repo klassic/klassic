@@ -61,16 +61,18 @@ klassic --deny-warnings check src
 Put `@test` in front of a function without parameters:
 
 ```klassic
+import std.test
+
 def fizz(n: Int): String = if(n % 3 == 0) "Fizz" else toString(n)
 
 @test
 def multiples_of_three_are_fizz() = {
-  assertResult("Fizz")(fizz(9))
-  assertResult("Fizz")(fizz(0))
+  assertEquals(fizz(9), "Fizz")
+  assertEquals(fizz(0), "Fizz")
 }
 
 @test
-def others_are_numbers() = assertResult("4")(fizz(4))
+def others_are_numbers() = assertEquals(fizz(4), "4")
 ```
 
 `klassic test` runs the tests of the files and directories it is given,
@@ -92,10 +94,19 @@ klassic test --name fizz
 klassic test --name fizz src/fizz.kl
 ```
 
-A test fails when an error stops it, such as an `assert` or
-`assertResult` that does not hold. Its value does not matter, so a test
-has to assert what it expects. The `expect...` functions of
-[`std.test`](../reference/stdlib-modules.md#stdtest) report a failure and
+A test fails when an error stops it, such as an `assertEquals` that does not
+hold. The report names the line of the test:
+
+```text
+  FAIL  others_are_numbers
+        <stdlib std.test>:14:3: assertEquals: 4 is not four
+          at fizz.kl:12:28 in others_are_numbers
+```
+
+The value of a test does not matter, so it has to assert what it expects.
+[`std.test`](../reference/stdlib-modules.md#stdtest) also has `assertNear` for
+numbers with a fraction and `assertFails` for errors, and `assert(condition)`
+needs no import. Its `expect...` functions report a failure and
 go on, so one test can show several. What a failed test printed is shown
 below its name. The exit status is 1 if a test failed, a file did not
 compile, or there were no tests.

@@ -524,6 +524,11 @@ impl Lints<'_> {
             | Expr::RecordLiteral { .. } => {
                 self.warn(expr.span(), "nothing uses this value".to_string());
             }
+            Expr::Binary {
+                op: BinaryOp::OrElse | BinaryOp::IfPresent,
+                rhs,
+                ..
+            } => self.discard_last(rhs),
             // `ready && start()` is a short `if`.
             Expr::Binary { op, .. }
                 if !matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr) =>

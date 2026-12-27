@@ -56,6 +56,32 @@ println(size(null) + size("four"))   // 4
 A `match` on such a value without an arm for `null` is an error, and so is a test
 for `null` of a value that always is there.
 
+## Shorter ways
+
+`x ?? other` is `x`, or `other` if `x` is null. `x?.name` and `x?.f()` go on only if
+`x` is there; the rest of the chain is left out too, and the answer is null:
+
+```klassic
+record City { name: String }
+record Person { name: String; home: City? }
+def homeOf(p: Person): String = p.home?.name.toUpperCase() ?? "nowhere"
+
+val rome = City { name = "Rome" }
+println(homeOf(Person { name = "Ann"; home = rome }))    // ROME
+println(homeOf(Person { name = "Bob"; home = null }))    // nowhere
+```
+
+`??` binds tighter than comparisons and looser than `+`. Behind it may stand a
+`return`, a `continue` or a `fail(...)`:
+
+```klassic
+def double(text: String?): Int = {
+  val t = text ?? return 0
+  t.parseInt() * 2
+}
+println(double("21") + double(null))              // 42
+```
+
 ## Where it comes from
 
 `m.get(key)` answers `null` for a key that the map does not have, `find` from

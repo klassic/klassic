@@ -66,6 +66,17 @@ pub(super) fn width(element: ValueType) -> Option<Width> {
     Some(Width { shift, signed })
 }
 
+/// Whether `expr` can be computed again: it only reads.
+fn is_repeatable(expr: &Expr) -> bool {
+    match expr {
+        Expr::Identifier { .. } | Expr::Int { .. } | Expr::String { .. } => true,
+        Expr::FieldAccess { target, .. } => is_repeatable(target),
+        Expr::Unary { expr, .. } => is_repeatable(expr),
+        Expr::Binary { lhs, rhs, .. } => is_repeatable(lhs) && is_repeatable(rhs),
+        _ => false,
+    }
+}
+
 impl<M: Machine> Emitter<M> {
     /// The type of an array's elements, `Never` if nothing says what they are.
     pub(super) fn array_element(&self, ty: ValueType) -> Option<ValueType> {
@@ -259,6 +270,73 @@ impl<M: Machine> Emitter<M> {
             span,
         )?;
         self.emit_fail(self.error_site.span);
+        Ok(())
+    }
+
+    /// Report that the text or list `indexed` has nothing at `at`. What costs no
+    /// more than reading it is read once more, so that only the failure pays for
+    /// the message.
+    pub(super) fn emit_index_error(
+        &mut self,
+        indexed: &Expr,
+        at: &Expr,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let is_text = self
+            .static_type_under(indexed, &mut Vec::new(), 0)
+            .map(super::without_null)
+            == Some(ValueType::Str);
+        let (message, size, general) = match is_text {
+            true => (
+                "klassicStringRange",
+                "length",
+                "index out of range for the string",
+            ),
+            false => (
+                "klassicListRange",
+                "size",
+                "index out of range for the list",
+            ),
+        };
+        if self.retreat.is_some() || !is_repeatable(indexed) || !is_repeatable(at) {
+            self.emit_runtime_error(general);
+            return Ok(());
+        }
+        let slots = self.reserve_locals(16);
+        self.expression(at)?;
+        self.store_slot(Reg::X0, slots);
+        self.expression(&crate::en_call(size, vec![indexed.clone()], span))?;
+        self.store_slot(Reg::X0, slots + 8);
+        let arguments = [(slots, ValueType::Int), (slots + 8, ValueType::Int)];
+        self.call_table_function(message, &arguments, span)?;
+        self.emit_fail(self.error_site.span);
+        Ok(())
+    }
+
+    /// Report that a map does not have `key`.
+    pub(super) fn emit_key_error(&mut self, key: &Expr, span: Span) -> Result<(), Diagnostic> {
+        let ty = self.static_type_under(key, &mut Vec::new(), 0);
+        let message = match ty {
+            Some(ValueType::Str) => "klassicNoText",
+            Some(ValueType::Int) => "klassicNoNumber",
+            _ => "",
+        };
+        let (Some(ty), false, None, true) =
+            (ty, message.is_empty(), self.retreat, is_repeatable(key))
+        else {
+            self.emit_runtime_error(super::NO_SUCH_KEY);
+            return Ok(());
+        };
+        let mark = self.open_temp_roots();
+        let slot = self.reserve_locals(8);
+        self.expression(key)?;
+        self.store_slot(Reg::X0, slot);
+        if ty == ValueType::Str {
+            self.emit_root_frame_slot(slot);
+        }
+        self.call_table_function(message, &[(slot, ty)], span)?;
+        self.emit_fail(self.error_site.span);
+        self.close_temp_roots(mark);
         Ok(())
     }
 
@@ -881,7 +959,7 @@ impl<M: Machine> Emitter<M> {
                 let rest = self.present_expression(&read("klassicBuiltinFrom"))?;
                 let found = self.asm.new_label();
                 self.asm.branch(found, BranchKind::CompareNonZero(Reg::X0));
-                self.emit_runtime_error("index out of range for the list");
+                self.emit_index_error(indexed, at, span)?;
                 self.asm.bind(found);
                 let elem = match rest {
                     ValueType::List(elem) => elem,

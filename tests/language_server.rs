@@ -262,6 +262,11 @@ fn it_completes_names_and_members() {
             "\"xx\"",
             "\"yy\"",
         ),
+        (
+            "record P { xx: Int }\nval p: P? = #P(1)\nprintln(p?.|)",
+            "\"xx\"",
+            "\"p\"",
+        ),
         // Unfinished in several ways.
         (
             "def f(s: String) = {\n  if(s.|",

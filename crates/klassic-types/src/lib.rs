@@ -6,7 +6,7 @@ use klassic_span::{Diagnostic, DiagnosticKind, Severity, Span};
 use klassic_syntax::{
     EMPTY_LIST_PATTERN, ExitKind, Expr, FloatLiteralKind, IntLiteralKind, LIST_PATTERN,
     RECORD_PATTERN, RecordField, StringPart, TypeAnnotation, TypeClassConstraint, TypeClassMethod,
-    is_tuple_name,
+    is_present_test, is_tuple_name,
 };
 
 /// Pattern for every numeric `Type`, for matches that must stay exhaustive.
@@ -3525,6 +3525,10 @@ impl TypeChecker {
                         }
                     }
                     BinaryOp::Shift(_) => Ok(left),
+                    BinaryOp::OrElse | BinaryOp::IfPresent => Err(type_error(
+                        *span,
+                        "`??` and `?.` have to be written out by `klassic-rewrite` first",
+                    )),
                     BinaryOp::ShiftLeft | BinaryOp::ShiftRight => {
                         let resolved = self.default_unresolved_type(left, Type::Int);
                         if !resolved.is_integral() && !resolved.is_dynamic_like() {
@@ -3855,6 +3859,9 @@ impl TypeChecker {
                 if let Some(branch) = else_branch {
                     let else_type = self.infer_expr(branch)?;
                     self.meet_flow(other);
+                    if is_present_test(expr) && self.resolve(&then_type) == Type::Unit {
+                        return Ok(Type::Unit);
+                    }
                     let else_type = self.fit_sibling(branch, else_type, &then_type)?;
                     let then_type = self.fit_sibling(then_branch, then_type, &else_type)?;
                     // Reported at the else branch, which is the one the reader
