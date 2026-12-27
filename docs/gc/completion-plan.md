@@ -403,19 +403,19 @@ contract adds no language surface).
 - Report it as the `assumption_violations` counter and a JSON event.
 - Test `admission_control_reports_live_set_beyond_the_bound`.
 
-## Step 6 - Weak handles and identity (G14, G01) (2 PRs; can run beside Step 5)
+## Step 6 - Weak handles (G14, G01) (2 PRs; can run beside Step 5)
 
 6.1 **Growable weak table.**
 - The table grows by chunks under the registry gate. The weak-load
   keep-alive race is tested against both lanes' cuts.
 - Tests on all three targets.
 
-6.2 **Cross-platform identity workload.**
-- `object_identity_survives_young_relocation_promotion_and_full_collection`
+6.2 **Cross-platform relocation workload.**
+- `size_and_age_survive_young_relocation_promotion_and_full_collection`
   extended to multi-page Old moves, run on ELF, PE and Mach-O.
 - Remove `weakRef` / `weakGet` / `weakAlive` / `Weak<a>` from the
   language (owner decision 1).
-- Update the G14 row and the identity part of G01 to met.
+- Update the G14 row and the relocation part of G01 to met.
 
 ## Step 7 - Parity and diagnostics (G15, section 10.2) (4 PRs)
 
