@@ -149,6 +149,7 @@ pub(super) fn method(target: &Type, field: &str) -> Option<&'static str> {
             "rjust" => "padStart",
             "includes" => "contains",
             "find" => "indexOf",
+            "bytes" | "getBytes" | "encode" => "toBytes",
             _ => return None,
         },
         Type::Map(..) => match field {

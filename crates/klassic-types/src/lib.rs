@@ -4101,7 +4101,8 @@ impl TypeChecker {
         }
     }
 
-    /// `priorityQueue(before)` for `priorityQueueBy(before)`: `error` says that a
+    /// Say more about a call with a wrong number of arguments:
+    /// `println(a, b)`, and `priorityQueue(before)` for `priorityQueueBy(before)`: `error` says that a
     /// function takes less than the `given` arguments, and the one with `By`
     /// behind its name takes as many.
     fn name_with_by(
@@ -4111,8 +4112,18 @@ impl TypeChecker {
         given: usize,
         span: Span,
     ) -> Diagnostic {
-        if let Expr::Identifier { name, .. } = callee
-            && error.span == Some(span)
+        let Expr::Identifier { name, .. } = callee else {
+            return error;
+        };
+        if name == "println" && given != 1 && error.span == Some(span) {
+            error.message = match given {
+                0 => "`println` expects 1 argument but got 0; `println(\"\")` ends a line",
+                _ => "`println` takes one value; `println(\"#{a} #{b}\")` shows several",
+            }
+            .to_string();
+            return error;
+        }
+        if error.span == Some(span)
             && error.message.ends_with(&format!(" but got {given}"))
             && let Some(binding) = self.lookup(&format!("{name}By")).cloned()
             && let Type::Function(params, _) = self.instantiate(&binding)

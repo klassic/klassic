@@ -2748,6 +2748,10 @@ fn mistakes_are_found_wherever_they_are() {
             ":3:14: `foreach` walks a list, an array, a set, a map or a string, but this is #Channel<Int>, which has a method for it: `.foreach((x) => ...)`",
         ),
         (
+            "println(1, 2)".to_string(),
+            ":1:1: `println` takes one value; `println(\"#{a} #{b}\")` shows several",
+        ),
+        (
             "type A = List<A>\n1".to_string(),
             ":1:1: the type `A` stands for itself; `enum` and `record` declare types that have themselves in them",
         ),
