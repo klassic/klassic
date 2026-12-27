@@ -85,6 +85,7 @@ macro_rules! gui_source {
             include_str!("../../../stdlib/std/gui/charts.kl"),
             include_str!("../../../stdlib/std/gui/dialogs.kl"),
             include_str!("../../../stdlib/std/gui/calendar.kl"),
+            include_str!("../../../stdlib/std/gui/documents.kl"),
             include_str!("../../../stdlib/std/gui/colors.kl"),
             include_str!("../../../stdlib/std/gui/tray.kl"),
             include_str!("../../../stdlib/std/gui/parts.kl"),

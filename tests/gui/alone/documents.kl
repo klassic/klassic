@@ -1,0 +1,17 @@
+// Only pages with tabs that can be closed.
+import std.gui
+
+val win = window("Documents", 400, 200)
+val files = documents(win, (at) => println("page #{at}"))
+label(page(files, "one"), "1")
+val two = page(files, "two").icon("file")
+label(two, "2")
+onClosePage(files, (page) => remove(page))
+show(win)
+step(false)
+pressKey(files, "Right")
+step(false)
+println(selected(files))
+pressKey(files, "Delete")
+step(false)
+println("#{selected(files)} of #{size(pages(files))}")

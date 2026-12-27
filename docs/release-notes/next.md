@@ -72,6 +72,11 @@ More for `std.gui`:
 - `setCustomizable` lets the user move the columns of a table and choose which are
   shown; `setColumnOrder` and `setColumnVisible` do it from the program.
   `selectRows` chooses several rows, and list boxes can have several chosen too.
+- `documents` holds pages whose tabs the user can close, add and drag to other
+  places, as in an editor or a browser: `onClosePage`, `onNewPage`, `setUnsaved`.
+  `showPage` turns to a page, `pages` lists them. `examples/gui_editor.kl` opens
+  several texts this way.
+- `setBackground` colors columns, rows and grids on Linux too.
 - `tiles` shows large icons with a text below, as a file manager does, and
   `treeTable` a tree with columns; `examples/gui_files.kl` is a file browser made of
   both.
@@ -379,6 +384,8 @@ More for `std.gui`:
   `val b: Box<Int?> = Box { first = 3; others = [null, 2] }` is accepted. Before, the 3 decided.
 - On Windows a tree chose its first node, and called `onSelect` for it, as soon as
   it got the keyboard.
+- Shift+Tab goes back from a text area. It typed a tab, as Tab does there.
+- On Linux, the text of a field looked bolder once the keyboard had been there.
 - On Linux, GTK complained on standard error about tables and scrolled areas in
   windows that were smaller than their contents.
 - A table with 100,000s of rows took seconds on Linux to take out a row or all of

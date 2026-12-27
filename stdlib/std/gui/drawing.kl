@@ -400,6 +400,12 @@ def setIcon(widget: Widget, name: String): Unit = {
     backendTray(id)
   } else if(guiIsSidePage(id)) {
     setRowIcon(Widget { id = guiLinesOfPage(id) }, guiPlaceOfPage(id), name)
+  } else if(guiIsDocPage(id)) {
+    if(name != "" && !guiIsFile(name)) {
+      guiIconPlace(name)
+    }
+    guiTexts[id][tIcon] = name
+    guiShowDocs(guiDocsOfPage(id))
   } else if(kind != guiButtonKind && !guiIsImage(kind) && (!guiIsMenuItem(kind) || guiInts[id][pFlag] == 1)) {
     __fail("gui: only a button, an icon, a page of a navigation or an item of a menu without a mark has an icon")
   } else {
@@ -513,7 +519,7 @@ def pressAt(canvas: Widget, x: Int, y: Int): Unit = {
 // What the user would do: press a key, written as for `shortcut`, in a window
 // or on a canvas.
 def pressKey(widget: Widget, keys: String): Unit = {
-  val id = guiPart(guiCheck(widget))
+  val id = guiKeyPart(guiCheck(widget))
   val parsed = guiAdd(guiAShortcut(), guiInts[id][pOwner])
   guiParseKeys(parsed, keys)
   val mods = guiInts[parsed][pMods]

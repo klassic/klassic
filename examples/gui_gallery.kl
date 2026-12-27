@@ -152,6 +152,16 @@ addNode(budget, house, "Lamps", ["250", "220"])
 alignRight(budget, 1)
 alignRight(budget, 2)
 setColumnWidths(budget, [0, 100, 100])
+val papers = documents(page(third, "Documents"), (at) => say("Page #{at}"))
+def paper(name: String): Widget = {
+  val made = page(papers, name).icon("file")
+  textArea(made, "This is " + name + ".").grow()
+  made
+}
+paper("notes.txt")
+setUnsaved(paper("letter.txt"))
+onClosePage(papers, (page) => remove(page))
+onNewPage(papers, () => showPage(paper("new.txt")))
 val places = tiles(page(third, "Tiles"), ["Home", "Pictures", "Letters", "Calendar", "Favorites", "Settings"], (at) => say("Tile #{at}"))
 mutable tile = 0
 foreach(icon in ["home", "image", "mail", "calendar", "star", "settings"]) {
