@@ -211,7 +211,8 @@ More for `std.gui`:
   less time.
 - Calls whose arguments are variables or constants take up to 10% less time, and
   turning whole numbers into text needs no division.
-- Making an object takes up to 20% less time in programs without threads.
+- Making an object takes up to 20% less time in programs without threads, also
+  while the collector is at work: building and walking trees takes 10% less time.
 - An object takes 16 bytes less: the node of a binary tree 48 instead of 64, a record of
   one number 32 instead of 48. Walking trees takes about 20% less time, and a
   program that makes and keeps many small objects takes up to a sixth less time and
