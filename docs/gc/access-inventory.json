@@ -27195,7 +27195,7 @@
       }
     },
     "crates/klassic-native/src/generator_ffi.rs": {
-      "sha256": "48b79a9b32005a032ea3d6220f84f112e2f733490bd65d0a1074fbb3dd830826",
+      "sha256": "8696656ab3ca846ca1cba79f068f5dd222721d8585ede92aca077a091bc9a946",
       "site_count": 82,
       "functions": {
         "<module>": {

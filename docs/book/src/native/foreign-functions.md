@@ -97,7 +97,7 @@ onEvent(__lasting("i>v", (kind: Int) => { events += 1 }))
 ```
 
 The function lasts as long as the program, or until the same place in the program
-is reached again, whose new function then takes over. At most 32 places can call
+is reached again, whose new function then takes over. At most 64 places can call
 `__lasting`. It must be called on the main thread, during another foreign call,
 such as the one that waits for events.
 

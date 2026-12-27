@@ -57,6 +57,8 @@ val widgets: List<(Widget) => Widget> = [
   (into) => listBox(into, labels(), (place) => hear())
   (into) => table(into, ["A", "B", "C"], (row) => hear())
   (into) => tree(into, (node) => hear())
+  (into) => treeTable(into, ["A", "B", "C"], (node) => hear())
+  (into) => tiles(into, labels(), (place) => hear(), 16 + any(80))
   (into) => radioGroup(into, ["one", "two"], 0, (place) => hear())
   (into) => segments(into, ["one", word()], 1, (place) => hear())
   (into) => navigation(into)
@@ -86,7 +88,10 @@ val changes: List<(Widget) => Unit> = [
   (w) => setCell(w, any(8), any(3), word())
   (w) => sortRows(w, any(3), coin())
   (w) => { addNode(w, any(4) - 1, word()); () }
+  (w) => { addNode(w, any(8) - 1, word(), [word(), "12"]); () }
   (w) => removeNode(w, any(4))
+  (w) => moveNode(w, any(8), any(8) - 1)
+  (w) => setNodeText(w, any(8), word())
   (w) => setExpanded(w, any(4), coin())
   (w) => click(w)
   (w) => setChecked(w, coin())
@@ -101,6 +106,7 @@ val changes: List<(Widget) => Unit> = [
   (w) => pressKey(w, "Ctrl+A")
   (w) => pressKey(w, "Ctrl+C")
   (w) => pressKey(w, "A")
+  (w) => pressKey(w, if(coin()) "Left" else "Right")
   (w) => pressKey(w, "Escape")
   (w) => fitColumns(w)
   (w) => pressKey(w, moves[any(moves.size())])

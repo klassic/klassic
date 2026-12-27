@@ -1,0 +1,11 @@
+// Only tiles, each with an icon above its text.
+import std.gui
+
+val win = window("Tiles", 400, 300)
+val files = tiles(win, ["Documents", "a longer name than fits in here", "Music"], (at) => println("chosen #{at}"))
+setRowIcon(files, 0, "folder")
+show(win)
+step(false)
+choose(files, 1)
+step(false)
+println("#{selected(files)}, #{cell(files, 1, 0)}")

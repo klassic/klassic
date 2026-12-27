@@ -37,7 +37,7 @@ const TEXT_CELLS: usize = 16 * 1024;
 const TEXT_BYTES: u32 = 8 * TEXT_CELLS as u32;
 
 /// How many places of a program may call `__lasting`.
-const LASTING_FUNCTIONS: usize = 32;
+const LASTING_FUNCTIONS: usize = 64;
 
 /// What the program's foreign calls share, made when first used.
 pub(super) struct ForeignState<M: Machine> {
