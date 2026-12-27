@@ -19,8 +19,11 @@ def left(width: Int): Int = {
     step(false)
     waits += 1
   }
-  step(false)
-  step(false)
+  // The contents follow with the next frame.
+  foreach(frame in [1 2 3 4 5 6 7 8 9 10]) {
+    sleep(10)
+    step(false)
+  }
   val (wide, _) = canvasSize(room)
   windowSize(win)._1 - wide
 }

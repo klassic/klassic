@@ -88,14 +88,14 @@ def dragRow(source: Widget, row: Int, target: Widget, place: Int): Unit = {
   if(guiMoveOf(from, into) < 0) {
     __fail("gui: rows of the first widget cannot be dragged to the second")
   }
-  if(guiIsTree(guiKind(from))) {
+  if(guiHasNodes(from)) {
     guiNode(from, row)
     ()
   } else {
     guiRowOf(from, row)
     ()
   }
-  if(place < -1 || place > (if(guiIsTree(guiKind(into))) guiUnder[into].size() - 1 else guiRows[into].size())) {
+  if(place < -1 || place > (if(guiHasNodes(into)) guiUnder[into].size() - 1 else guiRows[into].size())) {
     __fail("gui: there is no place #{place}")
   }
   guiFell(from, row, into, place)
@@ -103,7 +103,7 @@ def dragRow(source: Widget, row: Int, target: Widget, place: Int): Unit = {
 
 // Whether something would change if `row` were dropped at `place`.
 private def guiWouldMove(from: Int, row: Int, into: Int, place: Int): Boolean = if(from != into) true
-  else if(!guiIsTree(guiKind(into))) guiInts[into][pSortColumn] >= 0 || (place != row && place != row + 1)
+  else if(!guiHasNodes(into)) guiInts[into][pSortColumn] >= 0 || (place != row && place != row + 1)
   else {
     // Not on itself, on what is under it, or on what it is under already.
     mutable above = place
@@ -152,7 +152,9 @@ private def guiDragBegins(id: Int, line: Int): Boolean = {
 }
 
 // The row a line stands for, as a place to drop something.
-private def guiRowPlace(into: Int, line: Int): Int = if(guiIsTree(guiKind(into))) line else if(line >= guiShownRows(into)) guiRows[into].size() else guiOrder[into][guiMost(line, 0)]
+private def guiRowPlace(into: Int, line: Int): Int = if(guiIsTree(guiKind(into))) line
+  else if(guiIsOutline(into)) (if(line < 0 || line >= guiShownRows(into)) -1 else guiOrder[into][line])
+  else if(line >= guiShownRows(into)) guiRows[into].size() else guiOrder[into][guiMost(line, 0)]
 
 // The pointer is over widget `into`, or over none that matters with -1; `line`
 // is the line in front of which the row would come, or the node under the
@@ -162,6 +164,23 @@ private def guiDragOver(into: Int, line: Int): Boolean = {
   guiDropInto = if(able) into else -1
   guiDropLine = if(able) line else -1
   able
+}
+
+// In front of which line a tile comes that is dropped at (x, y)
+private def guiTileGap(id: Int, x: Int, y: Int): Int = if(!guiMakesTiles) 0 else {
+  mutable from = 0
+  mutable to = guiShownRows(id)
+  // The first tile that is further on, as one reads
+  while(from < to) {
+    val middle = (from + to) / 2
+    val (left, top) = backendTilePlace(id, middle)
+    if(y < top - 4 || (y < top + guiTileTall(id) + 4 && x < left + guiTileWide(id) / 2)) {
+      to = middle
+    } else {
+      from = middle + 1
+    }
+  }
+  from
 }
 
 private def guiDragEnds(good: Boolean): Unit = {
@@ -179,7 +198,7 @@ private def guiDragEnds(good: Boolean): Unit = {
 // Take row `row` of a list box or a table to the place in front of row `place`,
 // or to the end if that is the number of all rows. What is chosen stays so.
 def moveRow(list: Widget, row: Int, place: Int): Unit = {
-  val id = guiRowsOf(list)
+  val id = guiPlainOf(list)
   guiRowOf(id, row)
   if(place < 0 || place > guiRows[id].size()) {
     __fail("gui: there is no place #{place}")

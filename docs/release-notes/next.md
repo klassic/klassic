@@ -67,6 +67,9 @@ More for `std.gui`:
 - `setCustomizable` lets the user move the columns of a table and choose which are
   shown; `setColumnOrder` and `setColumnVisible` do it from the program.
   `selectRows` chooses several rows, and list boxes can have several chosen too.
+- `tiles` shows large icons with a text below, as a file manager does, and
+  `treeTable` a tree with columns; `examples/gui_files.kl` is a file browser made of
+  both.
 - `setColumnChecks` shows a column of a table as check boxes, and `setColumnBars` one
   as bars for numbers from 0 to 100.
 - `calendar` shows a month whose days can be chosen; `setDateRange` limits it, and
