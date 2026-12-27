@@ -1,0 +1,59 @@
+// Pictures in rich text: each is one character, which is put there, taken back,
+// kept and shown again like others.
+import std.gui
+import std.result.{attempt}
+
+val sign = "\u{FFFC}"
+def shown(text: String): String = replaceAll(replaceAll(text, sign, "[picture]"), "\n", "|")
+
+val win = window("Pictures", 420, 320)
+val words = richText(win, "before after", (now) => println("now #{shown(now)}")).grow()
+def tell(): Unit = foreach(part in styledParts(words)) {
+  val style = part.style
+  println("'#{shown(part.text)}' #{style.picture} #{style.width}x#{style.height} #{style.bold}")
+}
+def steps(): Unit = { step(false); step(false) }
+
+show(win)
+steps()
+focus(words)
+setSelection(words, 7)
+insertPicture(words, "tests/gui/checks.png", 60)
+steps()
+println(selection(words))
+tell()
+
+// What is written behind it, or in its place, is no picture.
+println("'#{selectedStyle(words).picture}'")
+insertText(words, "x")
+steps()
+tell()
+println("#{undo(words)} #{undo(words)}")
+steps()
+println("#{redo(words)} #{redo(words)}")
+steps()
+tell()
+undo(words)
+setSelection(words, 7, 8)
+println(selectedStyle(words).picture)
+styleSelection(words, bold = true)
+steps()
+insertText(words, "gone ")
+steps()
+tell()
+undo(words)
+steps()
+tell()
+
+// Without its looks it is still a picture.
+clearStyles(words)
+tell()
+
+val kept = styledParts(words)
+setText(words, "")
+setStyledParts(words, kept)
+appendText(words, "\nend")
+steps()
+tell()
+println(attempt(() => insertPicture(words, "tests/gui/missing.png")))
+close(win)

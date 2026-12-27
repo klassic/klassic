@@ -45,8 +45,9 @@ More for `std.gui`:
 - `richText` is a text area whose words can have colors, sizes and other looks, for
   logs, colored sources and editors: `setStyle`, `styleSelection`, `styledParts`.
   It has lists, paragraphs in the middle or at the right, and links as well:
-  `setParagraphs`, `styleParagraphs`, `onLink`. `appendText` adds to any text
-  area, `setChecked` keeps a button pressed.
+  `setParagraphs`, `styleParagraphs`, `onLink`, and pictures between its words:
+  `insertPicture`. `appendText` adds to any text area, `setChecked` keeps a button
+  pressed.
 - `trayIcon` puts an icon beside the clock, with a menu, and `hide` takes a window
   away, so that a program can go on in the background.
 - `rememberWindow` lets a window appear where the user left it, `setBusy` shows
@@ -173,6 +174,8 @@ More for `std.gui`:
   threads than in one without.
 - Making small objects takes less time: a program that does little but make
   records is 14% faster.
+- Windows loads programs at another address each time (ASLR), which makes them
+  harder to attack.
 - `xs.foldLeft(0)(f)` is answered with how to write it: both arguments go into one
   pair of parentheses.
 
@@ -205,19 +208,22 @@ More for `std.gui`:
 - `bytesOf`, `rawText`, `textOf` and `slice` of `std.bytes` copy memory instead of one
   byte after the other: a string from 32 MB takes 15 ms instead of 2.9 s.
 - `gunzip`, `unzlib` and `inflate` of `std.compress` take half the time.
-- Executables without windows are 5 to 20% smaller on Linux and Windows for
-  x86-64. Those with windows are larger, since `std.gui` does more: a window with a
-  few buttons takes 4.6 MB instead of 3.2 on Linux, 6.9 instead of 5.1 on Windows
-  and 6.6 instead of 3.9 on macOS.
+- Executables are smaller on Linux and Windows for x86-64: 5 to 20% without
+  windows, and a window with a few buttons takes 2.6 MB instead of 3.2 on Linux and
+  3.8 instead of 5.1 on Windows. On macOS it takes 4.3 instead of 3.9, since
+  `std.gui` does more. Of its widgets only the kinds that a program makes are put
+  into it.
 - A program that waits, for its user or the network, uses hardly any processor
   time: the threads of the collector no longer wake 1000 times a second, and
   `sleep` in a program without threads of its own sleeps instead of watching the
   clock.
-- Windows loads programs at another address each time (ASLR), which makes them
-  harder to attack.
 
 ## Fixed
 
+- On Windows a tree chose its first node, and called `onSelect` for it, as soon as
+  it got the keyboard.
+- On Linux, GTK complained on standard error about tables and scrolled areas in
+  windows that were smaller than their contents.
 - Lines that several threads write with `println` at once came out mixed, unless they
   were text known while compiling or whole numbers. Lists and records are written at
   once, too, which is much faster than an element at a time.

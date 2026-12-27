@@ -2,12 +2,17 @@
 
 // How a part of a text looks. "" is the color of the area and nothing behind the
 // letters, and a size of 0 is the size of the area. `link` is what a click on the
-// text leads to, or "".
-record TextStyle { color: String; background: String; bold: Boolean; italic: Boolean; underline: Boolean; strikeout: Boolean; size: Int; link: String }
+// text leads to, or "". `picture` is "", or the file whose picture is shown in the
+// place of the character `guiPictureSign`, `width` and `height` large.
+record TextStyle { color: String; background: String; bold: Boolean; italic: Boolean; underline: Boolean; strikeout: Boolean; size: Int; link: String; picture: String; width: Int; height: Int }
+
+// What stands in a text for something that is no character: U+FFFC
+private val guiPictureSign = "\u{FFFC}"
+private mutable guiMakesPictures = false
 
 record StyledText { text: String; style: TextStyle }
 
-private val guiPlainText = #TextStyle("", "", false, false, false, false, 0, "")
+private val guiPlainText = #TextStyle("", "", false, false, false, false, 0, "", "", 0, 0)
 
 // The styles in use; everywhere else they are numbers of this list. The first one
 // is that of a text nobody has styled.
@@ -40,8 +45,10 @@ private val guiUndressed: Array<Int> = Array#empty()
 // While the library itself changes a text or its looks.
 private mutable guiDressing = false
 private mutable guiAppending = false
+// The style of what the program puts into a text next, or -1.
+private mutable guiPutting = -1
 
-private def guiIsRich(id: Int): Boolean = guiKind(id) == guiTextAreaKind && guiInts[id][pFlag] == 1
+private def guiIsRich(id: Int): Boolean = guiMakesRich && guiIsTextArea(guiKind(id)) && guiInts[id][pFlag] == 1
 
 private def guiRichOf(id: Int): GuiRich = {
   mutable at = 0
@@ -223,10 +230,15 @@ private def guiRichReset(id: Int): Unit = {
 // What a text gets that is put at `at`: the style that was set for it, or that of
 // the character before it.
 private def guiStyleFor(rich: GuiRich, at: Int): Int = if(rich.typing[0] >= 0 && rich.typing[1] == at && (rich.typing[2] < 0 || rich.typing[2] == guiMoment)) rich.typing[0] else {
-  val before = guiMost(guiStyleAt(rich.wanted, guiMost(at - 1, 0)), 0)
+  val before = guiWithoutPicture(guiMost(guiStyleAt(rich.wanted, guiMost(at - 1, 0)), 0))
   // What is written behind a link is not part of it.
   if(guiLooks[before].link == "" || guiLooks[guiMost(guiStyleAt(rich.wanted, at), 0)].link == guiLooks[before].link) before else guiLookOf(guiLooks[before].copy(link = ""))
 }
+
+// Whether text of a style is a picture.
+private def guiIsPicture(style: Int): Boolean = guiMakesPictures && style > 0 && guiLooks[style].picture != ""
+
+private def guiWithoutPicture(style: Int): Int = if(guiIsPicture(style)) guiLookOf(guiLooks[style].copy(picture = "", width = 0, height = 0)) else style
 
 // The user, or the program in the user's place, has put `came` characters where
 // `gone` were. The answer is the styles of those that are gone. The style of the
@@ -235,11 +247,11 @@ private def guiRichChanged(id: Int, at: Int, gone: Int, came: Int): Array<GuiRun
   val rich = guiRichOf(id)
   guiShapesChanged(id, rich, at, gone, came)
   val lost = guiRunsFrom(rich.wanted, at, gone)
-  val style = if(came == 0) 0 else if(gone > 0) lost[0].style else guiStyleFor(rich, at)
+  val style = if(came == 0) 0 else if(guiPutting >= 0) guiPutting else if(gone > 0) guiWithoutPicture(lost[0].style) else guiStyleFor(rich, at)
   guiPutRuns(rich.wanted, at, gone, guiOneRun(came, style))
-  guiPutRuns(rich.shown, at, gone, guiOneRun(came, if(came > 0 && backendWears(id, style)) style else -1))
+  guiPutRuns(rich.shown, at, gone, guiOneRun(came, if(came > 0 && !guiIsPicture(style) && backendWears(id, style)) style else -1))
   // Some systems replace a text in two steps.
-  rich.typing[0] = if(gone > 0 && came == 0) lost[0].style else -1
+  rich.typing[0] = if(gone > 0 && came == 0) guiWithoutPicture(lost[0].style) else -1
   rich.typing[1] = at
   rich.typing[2] = guiMoment
   guiUndress(id)
@@ -259,6 +271,20 @@ private def guiNoteCopied(id: Int): Unit = {
   }
 }
 
+// Copy or cut what is selected if there are pictures in it, which systems copy in
+// ways of their own. The answer is whether that is done.
+private def guiCopyPictures(id: Int, cut: Boolean): Boolean = {
+  guiNoteCopied(id)
+  val (first, last) = backendSelection(id)
+  if(guiMakesPictures && first < last && indexOf(guiCopiedText, guiPictureSign) >= 0) {
+    backendSetClipboard(guiCopiedText)
+    if(cut && guiInts[id][pMany] == 0 && guiInts[id][pEnabled] == 1) {
+      insertText(#Widget(id), "")
+    }
+    true
+  } else false
+}
+
 // `words` were pasted, and the cursor is behind them.
 private def guiPasted(id: Int, words: String): Unit = if(words == guiCopiedText && words != "") {
   val size = length(words)
@@ -275,7 +301,7 @@ private def guiDressAll(): Unit = while(guiUndressed.size() > 0) {
   }
 }
 
-private def guiDress(id: Int): Unit = {
+private def guiDress(id: Int): Unit = if(guiMakesRich) {
   val rich = guiRichOf(id)
   guiMend(id, rich)
   mutable begun = false
@@ -383,7 +409,8 @@ private def guiRichRestyle(id: Int): Unit = {
 
 // A text area whose parts can have colors, sizes and other looks of their own.
 def richText(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
-  val id = guiWritten(guiTextAreaKind, parent, guiLinesOf(text))
+  guiMakesRich = true
+  val id = guiWritten(guiATextArea(), parent, guiLinesOf(text))
   guiInts[id][pFlag] = 1
   guiRiches.push(#GuiRich(id, guiNoRuns(), guiNoRuns(), guiNoRuns(), guiNoRuns(), guiNoRuns(), Array#new(4, -1)))
   guiOn(id, aMain, () => onChange(backendText(id)))
@@ -409,7 +436,7 @@ private def guiOtherLook(style: Int, color: String?, background: String?, bold: 
   if(size != null && size < 0) {
     __fail("gui: letters cannot be #{size} points large")
   }
-  guiLookOf(#TextStyle(if(color != null) color else old.color, if(background != null) background else old.background, if(bold != null) bold else old.bold, if(italic != null) italic else old.italic, if(underline != null) underline else old.underline, if(strikeout != null) strikeout else old.strikeout, if(size != null) size else old.size, if(link != null) link else old.link))
+  guiLookOf(#TextStyle(if(color != null) color else old.color, if(background != null) background else old.background, if(bold != null) bold else old.bold, if(italic != null) italic else old.italic, if(underline != null) underline else old.underline, if(strikeout != null) strikeout else old.strikeout, if(size != null) size else old.size, if(link != null) link else old.link, old.picture, old.width, old.height))
 }
 
 // Change looks of the characters from place `from` up to `to`. What is not named
@@ -431,6 +458,28 @@ def setStyle(area: Widget, from: Int, to: Int, color: String? = null, background
   guiUndress(id)
 }
 
+// Put the picture in the file `path` in the place of what is selected, or at the
+// cursor, as if the user had pasted it. With a width or a height only, the other
+// one follows; without both it is as large as it is, but not wider than the area.
+// In the text it is the character U+FFFC.
+def insertPicture(area: Widget, path: String, width: Int = 0, height: Int = 0): Unit = {
+  val id = guiCheckRich(area)
+  val (first, _) = backendSelection(id)
+  val (wide, _) = guiPictureSize(path, 0, 0)
+  // Not known before the window is seen
+  val room = guiInts[id][pW] - 40
+  val style = guiPictureLook(guiStyleFor(guiRichOf(id), first), path, if(width <= 0 && height <= 0 && room > 0) guiFewest(wide, room) else width, height)
+  guiPutting = style
+  insertText(area, guiPictureSign)
+  guiPutting = -1
+}
+
+private def guiPictureLook(style: Int, path: String, width: Int, height: Int): Int = {
+  guiMakesPictures = true
+  val (wide, tall) = guiPictureSize(path, width, height)
+  guiLookOf(guiLooks[style].copy(picture = path, width = wide, height = tall))
+}
+
 // Give the characters from place `from` up to `to`, or up to the end, the looks of
 // the area again.
 def clearStyles(area: Widget, from: Int = 0, to: Int = -1): Unit = {
@@ -439,7 +488,14 @@ def clearStyles(area: Widget, from: Int = 0, to: Int = -1): Unit = {
   val whole = guiRunsSize(rich.wanted)
   val first = guiBetween(from, 0, whole)
   val last = if(to < 0) whole else guiBetween(to, first, whole)
-  guiPutRuns(rich.wanted, first, last - first, guiOneRun(last - first, 0))
+  val parts = guiRunsFrom(rich.wanted, first, last - first)
+  mutable at = 0
+  while(at < parts.size()) {
+    val look = guiLooks[parts[at].style]
+    parts[at] = #GuiRun(parts[at].size, if(guiIsPicture(parts[at].style)) guiLookOf(guiPlainText.copy(picture = look.picture, width = look.width, height = look.height)) else 0)
+    at += 1
+  }
+  guiPutRuns(rich.wanted, first, last - first, parts)
   guiUndress(id)
 }
 
@@ -551,7 +607,9 @@ def setStyledParts(area: Widget, parts: List<StyledText>): Unit = {
     val words = guiLinesOf(part.text)
     val style = part.style
     texts.push(words)
-    guiPushRun(runs, #GuiRun(length(words), guiOtherLook(0, style.color, style.background, style.bold, style.italic, style.underline, style.strikeout, style.size, style.link)))
+    val look = guiOtherLook(0, style.color, style.background, style.bold, style.italic, style.underline, style.strikeout, style.size, style.link)
+    val pictured = style.picture != "" && replaceAll(words, guiPictureSign, "") == ""
+    guiPushRun(runs, #GuiRun(length(words), if(pictured) guiPictureLook(look, style.picture, style.width, style.height) else look))
   }
   setText(area, join(texts.toList(), ""))
   val rich = guiRichOf(id)

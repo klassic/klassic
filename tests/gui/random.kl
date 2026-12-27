@@ -107,6 +107,7 @@ val changes: List<(Widget) => Unit> = [
   (w) => { undo(w); () }
   (w) => { redo(w); () }
   (w) => styleSelection(w, bold = true, color = "danger")
+  (w) => insertPicture(w, "tests/gui/checks.png", any(60))
   (w) => styleParagraphs(w, list = "number", level = any(3))
   (w) => setValue(w, any(120))
   (w) => setError(w, word())

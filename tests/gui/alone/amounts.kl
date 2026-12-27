@@ -1,0 +1,14 @@
+// Only a slider, a number and a progress bar.
+import std.gui
+
+val win = window("Amounts", 300, 200)
+val volume = slider(win, 0, 10, 3)
+val count = numberBox(win, 0, 5, 2)
+val done = progressBar(win, 40)
+show(win)
+step(false)
+setValue(volume, 7)
+setValue(count, 9)
+setValue(done, 80)
+step(false)
+println("#{value(volume)} #{value(count)} #{value(done)}")

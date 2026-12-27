@@ -41,7 +41,7 @@ private def guiChartPlace(id: Int): Int = {
   at
 }
 
-private def guiIsChart(id: Int): Boolean = guiChartPlace(id) >= 0
+private def guiIsChart(id: Int): Boolean = guiMakesChart && guiChartPlace(id) >= 0
 
 private def guiChartOf(chart: Widget): Int = {
   val at = guiChartPlace(guiCheck(chart))
@@ -106,6 +106,7 @@ private def guiSlices(parts: List<(String, Double)>): (List<String>, List<Double
 }
 
 private def guiMakeChart(parent: Widget, kind: Int, labels: List<String>, series: List<(String, List<Double>)>, stacked: Boolean): Widget = {
+  guiMakesChart = true
   val chart = canvas(parent, if(kind == guiRingChart) 360 else 440, if(kind == guiRingChart) 200 else 260)
   val id = guiCheck(chart)
   val (names, values) = guiSeriesOf(series)

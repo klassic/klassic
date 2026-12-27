@@ -1,0 +1,17 @@
+// Only a menu, a tool bar and a status bar.
+import std.gui
+
+val win = window("Menus", 300, 200)
+val file = menu(win, "File")
+val open = menuItem(file, "Open", () => println("open"), "Ctrl+O")
+val wrap = menuCheck(file, "Wrap", true, (on) => println("wrap #{on}"))
+val tools = toolbar(win)
+val save = button(tools, "Save", () => println("save"))
+val state = statusBar(win, "Ready")
+show(win)
+step(false)
+click(open)
+click(wrap)
+click(save)
+step(false)
+println("#{isChecked(wrap)} #{text(state)}")

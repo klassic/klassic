@@ -24,7 +24,7 @@ private def guiStain(id: Int): Unit = {
 // The contents of widget `id` have a new size.
 private def guiResized(id: Int): Unit = {
   // The size of these is the program's choice.
-  if(guiKind(id) != guiCanvasKind && guiKind(id) != guiImageKind) {
+  if(!guiIsCanvas(guiKind(id)) && !guiIsImage(guiKind(id))) {
     guiInts[id][pNaturalWide] = -1
   }
   guiStain(id)
@@ -32,12 +32,12 @@ private def guiResized(id: Int): Unit = {
 
 // Whether what `id` holds is side by side, or in a grid; everything else that
 // holds widgets stacks them.
-private def guiIsRow(kind: Int): Boolean = kind == guiRowKind || kind == guiToolbarKind
+private def guiIsRow(kind: Int): Boolean = kind == guiRowKind || guiIsToolbar(kind)
 
 private def guiGapOf(id: Int): Int = {
   val gap = guiInts[id][pGap]
   val kind = guiKind(id)
-  if(gap >= 0) gap else if(kind == guiRadioGroupKind) 4 else if(kind == guiToolbarKind) 4 else 8
+  if(gap >= 0) gap else if(guiIsRadioGroup(kind)) 4 else if(guiIsToolbar(kind)) 4 else 8
 }
 
 // The room between the edges of `id` and what it holds: at the sides, above
@@ -46,18 +46,18 @@ private def guiSides(id: Int): Int = {
   val padding = guiInts[id][pPadding]
   val kind = guiKind(id)
   if(padding >= 0) padding
-  else if(kind == guiWindowKind || kind == guiCardKind) 16
-  else if(kind == guiGroupKind || kind == guiPageKind) 14
-  else if(kind == guiToolbarKind) 8
+  else if(kind == guiWindowKind || guiIsCard(kind)) 16
+  else if(guiIsGroup(kind) || guiIsPage(kind)) 14
+  else if(guiIsToolbar(kind)) 8
   else 0
 }
 
 private def guiAbove(id: Int): Int = {
   val kind = guiKind(id)
-  if(kind == guiGroupKind) guiSides(id) + 20 else if(kind == guiToolbarKind) 6 else guiSides(id)
+  if(guiIsGroup(kind)) guiSides(id) + 20 else if(guiIsToolbar(kind)) 6 else guiSides(id)
 }
 
-private def guiBelow(id: Int): Int = if(guiKind(id) == guiToolbarKind) 6 else guiSides(id)
+private def guiBelow(id: Int): Int = if(guiIsToolbar(guiKind(id))) 6 else guiSides(id)
 
 // The widgets in `id` that take room.
 private def guiPlaced(id: Int): Array<Int> = {
@@ -67,7 +67,7 @@ private def guiPlaced(id: Int): Array<Int> = {
   while(at < kids.size()) {
     val kid = kids[at]
     val kind = guiKind(kid)
-    val docked = kind == guiStatusKind || (kind == guiToolbarKind && guiKind(id) == guiWindowKind)
+    val docked = guiIsStatus(kind) || (guiIsToolbar(kind) && guiKind(id) == guiWindowKind)
     if(kind < guiMenuKind && !docked && guiInts[kid][pShown] == 1) {
       found.push(kid)
     }
@@ -90,13 +90,13 @@ private def guiGrowsWide(id: Int): Boolean = {
     numbers[pGrow] > 0
   } else {
     val kind = numbers[pKind]
-    if(kind == guiColumnKind || kind == guiRowKind || kind == guiGridKind) guiAnyGrowsWide(id)
+    if(kind == guiColumnKind || kind == guiRowKind || guiIsGrid(kind)) guiAnyGrowsWide(id)
     // `grow` means both directions for a canvas.
-    else if(kind == guiCanvasKind && numbers[pGrow] > 0) true
-    else if(kind == guiRadioGroupKind || kind == guiPanelKind || kind == guiButtonKind || kind == guiCheckboxKind || kind == guiSwitchKind || kind == guiRadioKind || kind == guiCanvasKind || kind == guiLinkKind || kind == guiImageKind || kind == guiNumberKind) false
+    else if(guiIsCanvas(kind) && numbers[pGrow] > 0) true
+    else if(guiIsRadioGroup(kind) || guiIsPanel(kind) || kind == guiButtonKind || guiIsCheckbox(kind) || guiIsSwitch(kind) || guiIsRadio(kind) || guiIsCanvas(kind) || guiIsLink(kind) || guiIsImage(kind) || guiIsNumber(kind)) false
     else if(kind == guiLabelKind) numbers[pWrap] == 1
-    else if(kind == guiSpacerKind) parent >= 0 && guiIsRow(guiKind(parent))
-    else if(kind == guiSeparatorKind) parent < 0 || !guiIsRow(guiKind(parent))
+    else if(guiIsSpacer(kind)) parent >= 0 && guiIsRow(guiKind(parent))
+    else if(guiIsSeparator(kind)) parent < 0 || !guiIsRow(guiKind(parent))
     else true
   }
 }
@@ -119,11 +119,11 @@ private def guiGrowsTall(id: Int): Boolean = {
     numbers[pGrow] > 0
   } else {
     val kind = numbers[pKind]
-    if(kind == guiTextAreaKind || kind == guiListKind || kind == guiTableKind || kind == guiTreeKind || kind == guiScrollKind || kind == guiSplitKind) {
+    if(guiIsTextArea(kind) || guiIsList(kind) || guiIsTable(kind) || guiIsTree(kind) || guiIsScroll(kind) || guiIsSplit(kind)) {
       true
-    } else if(kind == guiSpacerKind) {
+    } else if(guiIsSpacer(kind)) {
       parent >= 0 && !guiIsRow(guiKind(parent))
-    } else if(kind < guiLabelKind && kind != guiPanelKind && kind != guiRadioGroupKind) {
+    } else if(kind < guiLabelKind && !guiIsPanel(kind) && !guiIsRadioGroup(kind)) {
       guiAnyGrowsTall(id)
     } else {
       false
@@ -143,8 +143,8 @@ private def guiAnyGrowsTall(id: Int): Boolean = {
 private def guiWeight(id: Int): Int = if(guiInts[id][pGrow] > 0) guiInts[id][pGrow] else 1
 
 // The least width of a widget that takes what is left.
-private def guiLeastOf(kind: Int): Int = if(kind == guiTextAreaKind || kind == guiListKind || kind == guiTableKind || kind == guiTreeKind || kind == guiScrollKind || kind == guiDropKind) 80
-  else if(kind == guiSpacerKind) 0
+private def guiLeastOf(kind: Int): Int = if(guiIsTextArea(kind) || guiIsList(kind) || guiIsTable(kind) || guiIsTree(kind) || guiIsScroll(kind) || guiIsDrop(kind)) 80
+  else if(guiIsSpacer(kind)) 0
   else 60
 
 // The width `id` asks for, or with `least` the one it cannot do without.
@@ -154,7 +154,7 @@ private def guiWish(id: Int, least: Boolean): Int = {
   if(numbers[pWide] >= 0) {
     numbers[pWide]
   } else {
-    val inside = if(guiIsRow(kind) || (kind == guiFlowKind && !least)) {
+    val inside = if(guiIsRow(kind) || (guiIsFlow(kind) && !least)) {
       val kids = guiPlaced(id)
       mutable total = guiGapOf(id) * guiMost(kids.size() - 1, 0)
       mutable at = 0
@@ -163,7 +163,7 @@ private def guiWish(id: Int, least: Boolean): Int = {
         at += 1
       }
       total
-    } else if(kind == guiSplitKind && numbers[pFlag] == 0) {
+    } else if(guiIsSplit(kind) && numbers[pFlag] == 0) {
       val kids = guiPlaced(id)
       mutable total = guiDividerSize
       mutable at = 0
@@ -172,7 +172,7 @@ private def guiWish(id: Int, least: Boolean): Int = {
         at += 1
       }
       total
-    } else if(kind == guiGridKind) {
+    } else if(guiIsGrid(kind)) {
       val columns = numbers[pColumns]
       mutable total = guiGapOf(id) * (columns - 1)
       mutable column = 0
@@ -181,7 +181,7 @@ private def guiWish(id: Int, least: Boolean): Int = {
         column += 1
       }
       total
-    } else if(kind == guiPanelKind) {
+    } else if(guiIsPanel(kind)) {
       guiPanelExtent(id, true)
     } else if(kind < guiLabelKind) {
       val kids = guiPlaced(id)
@@ -191,7 +191,7 @@ private def guiWish(id: Int, least: Boolean): Int = {
         widest = guiMost(widest, guiWish(kids[at], least))
         at += 1
       }
-      if(kind == guiTabsKind) {
+      if(guiIsTabs(kind)) {
         guiMeasured(id)
         guiMost(widest, numbers[pNaturalWide])
       } else widest
@@ -201,7 +201,7 @@ private def guiWish(id: Int, least: Boolean): Int = {
       guiMeasured(id)
       if(numbers[pWrap] == 1) guiFewest(numbers[pNaturalWide], 360) else numbers[pNaturalWide]
     }
-    guiMost(inside + 2 * guiSides(id) + (if(kind == guiScrollKind) 14 else 0), numbers[pLeastWide])
+    guiMost(inside + 2 * guiSides(id) + (if(guiIsScroll(kind)) 14 else 0), numbers[pLeastWide])
   }
 }
 
@@ -371,7 +371,7 @@ private def guiHeight(id: Int, width: Int, least: Boolean): Int = {
   } else if(kind >= guiLabelKind) {
     guiMeasured(id)
     val natural = if(kind == guiLabelKind && numbers[pWrap] == 1) backendWrapped(id, width)
-      else if(least && guiGrowsTall(id)) (if(kind == guiSpacerKind) 0 else 60)
+      else if(least && guiGrowsTall(id)) (if(guiIsSpacer(kind)) 0 else 60)
       else numbers[pNaturalTall]
     guiMost(natural, numbers[pLeastTall])
   } else {
@@ -379,37 +379,37 @@ private def guiHeight(id: Int, width: Int, least: Boolean): Int = {
     val kids = guiPlaced(id)
     mutable total = 0
     mutable at = 0
-    if(guiIsRow(kind) || (kind == guiSplitKind && numbers[pFlag] == 0)) {
-      val widths = if(kind == guiSplitKind) guiSplitSizes(id, inner) else guiRowWidths(id, kids, inner)
+    if(guiIsRow(kind) || (guiIsSplit(kind) && numbers[pFlag] == 0)) {
+      val widths = if(guiIsSplit(kind)) guiSplitSizes(id, inner) else guiRowWidths(id, kids, inner)
       while(at < kids.size()) {
         total = guiMost(total, guiHeight(kids[at], widths[at], least))
         at += 1
       }
-    } else if(kind == guiFlowKind) {
+    } else if(guiIsFlow(kind)) {
       val lines = guiFlowLines(id, kids, inner)
       while(at < lines.size()) {
         total += guiFlowHeight(lines[at], inner) + (if(at > 0) guiGapOf(id) else 0)
         at += 1
       }
-    } else if(kind == guiGridKind) {
+    } else if(guiIsGrid(kind)) {
       val heights = guiGridHeights(id, kids, guiGridWidths(id, kids, inner), least)
       while(at < heights.size()) {
         total += heights[at] + (if(at > 0) guiGapOf(id) else 0)
         at += 1
       }
-    } else if(kind == guiPanelKind) {
+    } else if(guiIsPanel(kind)) {
       total = guiPanelExtent(id, false)
-    } else if(kind == guiTabsKind) {
+    } else if(guiIsTabs(kind)) {
       while(at < kids.size()) {
         total = guiMost(total, guiHeight(kids[at], inner, least))
         at += 1
       }
       total += guiStripHeight
-    } else if(kind == guiScrollKind && least) {
+    } else if(guiIsScroll(kind) && least) {
       total = 60
     } else {
       while(at < kids.size()) {
-        total += guiHeight(kids[at], guiAcross(kids[at], inner), least) + (if(at > 0) (if(kind == guiSplitKind) guiDividerSize else guiGapOf(id)) else 0)
+        total += guiHeight(kids[at], guiAcross(kids[at], inner), least) + (if(at > 0) (if(guiIsSplit(kind)) guiDividerSize else guiGapOf(id)) else 0)
         at += 1
       }
     }
@@ -467,7 +467,7 @@ private def guiPut(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
 
 private def guiPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
   val kind = guiKind(id)
-  if(kind == guiPanelKind) {
+  if(guiIsPanel(kind)) {
     val kids = guiPlaced(id)
     mutable at = 0
     while(at < kids.size()) {
@@ -478,12 +478,12 @@ private def guiPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
     }
   } else if(kind >= guiLabelKind) {
     guiPut(id, x, y, width, height)
-  } else if(kind == guiScrollKind) {
+  } else if(guiIsScroll(kind)) {
     guiPut(id, x, y, width, height)
     guiPlaceScrolled(id, width, height)
-  } else if(kind == guiSplitKind) {
+  } else if(guiIsSplit(kind)) {
     guiPlaceSplit(id, x, y, width, height)
-  } else if(kind == guiTabsKind) {
+  } else if(guiIsTabs(kind)) {
     guiPut(id, x, y, width, height)
     val kids = guiPlaced(id)
     mutable at = 0
@@ -494,8 +494,8 @@ private def guiPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
   } else {
     guiPut(id, x, y, width, height)
     if(guiIsRow(kind)) guiLine(id, x, y, width, height)
-    else if(kind == guiFlowKind) guiPlaceFlow(id, x, y, width)
-    else if(kind == guiGridKind) guiPlaceGrid(id, x, y, width, height)
+    else if(guiIsFlow(kind)) guiPlaceFlow(id, x, y, width)
+    else if(guiIsGrid(kind)) guiPlaceGrid(id, x, y, width, height)
     else guiStack(id, x, y, width, height)
   }
 }
@@ -548,7 +548,7 @@ private def guiStack(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
 private def guiBeside(kid: Int, x: Int, y: Int, width: Int, room: Int, middle: Boolean): Unit = {
   val align = guiInts[kid][pAlign]
   val kind = guiKind(kid)
-  val fills = guiInts[kid][pTall] < 0 && (align == guiFillAlign || (align == guiUnset && (guiGrowsTall(kid) || kind < guiLabelKind || kind == guiSeparatorKind)))
+  val fills = guiInts[kid][pTall] < 0 && (align == guiFillAlign || (align == guiUnset && (guiGrowsTall(kid) || kind < guiLabelKind || guiIsSeparator(kind))))
   val high = if(fills) room else guiFewest(guiHeight(kid, width, false), guiMost(room, 0))
   val top = guiOffset(if(align == guiUnset && middle) guiCenterAlign else align, room, high)
   guiPlace(kid, x, y + top, width, high)
@@ -661,8 +661,8 @@ private def guiPlaceGrid(id: Int, x: Int, y: Int, width: Int, height: Int): Unit
 private def guiPlaceScrolled(id: Int, width: Int, height: Int): Unit = {
   val wish = guiHeight(id, width, false)
   // The bar takes its room only when there is something to scroll.
-  val inner = if(wish > height) width - 14 else width
-  val high = guiMost(guiHeight(id, inner, false), height)
+  val inner = guiMost(if(wish > height) width - 14 else width, 1)
+  val high = guiMost(guiMost(guiHeight(id, inner, false), height), 1)
   backendExtent(id, inner, high)
   guiStack(id, 0, 0, inner, high)
 }
@@ -698,9 +698,9 @@ private def guiDocked(id: Int, width: Int, top: Boolean): Int = {
   while(at < kids.size()) {
     val kind = guiKind(kids[at])
     if(guiInts[kids[at]][pShown] == 1) {
-      if(top && kind == guiToolbarKind) {
+      if(top && guiIsToolbar(kind)) {
         total += guiHeight(kids[at], width, false)
-      } else if(!top && kind == guiStatusKind) {
+      } else if(!top && guiIsStatus(kind)) {
         total += guiStatusHeight
       }
     }
@@ -722,11 +722,11 @@ private def guiLayoutWindow(id: Int): Unit = {
     while(at < kids.size()) {
       val kind = guiKind(kids[at])
       if(guiInts[kids[at]][pShown] == 1) {
-        if(kind == guiToolbarKind) {
+        if(guiIsToolbar(kind)) {
           val tall = guiHeight(kids[at], width, false)
           guiPlace(kids[at], 0, top, width, tall)
           top += tall
-        } else if(kind == guiStatusKind) {
+        } else if(guiIsStatus(kind)) {
           bottom -= guiStatusHeight
           guiPlace(kids[at], 0, bottom, width, guiStatusHeight)
         }
@@ -744,7 +744,7 @@ private def guiLeastWidth(id: Int): Int = {
   val kids = guiKids[id]
   mutable at = 0
   while(at < kids.size()) {
-    if(guiKind(kids[at]) == guiToolbarKind && guiInts[kids[at]][pShown] == 1) {
+    if(guiIsToolbar(guiKind(kids[at])) && guiInts[kids[at]][pShown] == 1) {
       least = guiMost(least, guiWish(kids[at], true))
     }
     at += 1

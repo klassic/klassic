@@ -1,0 +1,20 @@
+// Only a field: its history is kept without any rich text in the program.
+import std.gui
+
+val win = window("Field", 300, 120)
+val name = textField(win, "one", (now) => println("now #{now}"))
+show(win)
+step(false)
+focus(name)
+setSelection(name, 3)
+insertText(name, " two")
+step(false)
+step(false)
+println(undo(name))
+step(false)
+step(false)
+println(text(name))
+println(redo(name))
+step(false)
+step(false)
+println(text(name))

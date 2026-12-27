@@ -1,0 +1,10 @@
+// Only a chart.
+import std.gui
+
+val win = window("Chart", 300, 200)
+val sales = columnChart(win, ["Q1" "Q2"], [("2026", [1.0 2.0])])
+show(win)
+step(false)
+setSeries(sales, ["Q1"], [("2026", [3.0])])
+step(false)
+println(isOpen(win))

@@ -1,0 +1,16 @@
+// Only a table.
+import std.gui
+
+val win = window("Table", 300, 200)
+val people = table(win, ["Name" "Age"], (row) => println("chose #{row}"))
+setRows(people, [["Bo" "31"] ["Al" "4"]])
+setSortable(people)
+show(win)
+step(false)
+sortRows(people, 0)
+choose(people, 1)
+step(false)
+println("#{cell(people, 1, 0)} #{selectedRows(people)}")
+addRow(people, ["Cy" "9"])
+step(false)
+println(rowCount(people))

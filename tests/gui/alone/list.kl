@@ -1,0 +1,13 @@
+// Only a list.
+import std.gui
+
+val win = window("List", 300, 200)
+val fruits = listBox(win, ["apple" "pear" "plum"], (place) => println("chose #{place}"))
+show(win)
+step(false)
+choose(fruits, 1)
+step(false)
+println(selected(fruits))
+setItems(fruits, ["fig"])
+step(false)
+println("#{rowCount(fruits)} #{selected(fruits)}")

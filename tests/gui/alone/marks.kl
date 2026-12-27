@@ -1,0 +1,12 @@
+// Only a checkbox and a switch.
+import std.gui
+
+val win = window("Marks", 300, 200)
+val agree = checkbox(win, "Agree", false, (on) => println("agree #{on}"))
+val wifi = toggle(win, "Wi-Fi", true, (on) => println("wifi #{on}"))
+show(win)
+step(false)
+click(agree)
+click(wifi)
+step(false)
+println("#{isChecked(agree)} #{isChecked(wifi)}")

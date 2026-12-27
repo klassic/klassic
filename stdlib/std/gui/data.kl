@@ -91,7 +91,7 @@ private def guiRowsChanged(id: Int): Unit = if(!guiContains(guiUntidy, id)) {
 private def guiTidy(): Unit = {
   while(guiUntidy.size() > 0) {
     val id = guiUntidy.pop()
-    if(guiAlive(id)) {
+    if(guiMakesRows() && guiAlive(id)) {
       guiArrange(id)
       guiShowRows(id)
     }
@@ -187,7 +187,7 @@ private def guiMarkedLines(id: Int): Array<Int> = {
 }
 
 // The user has chosen `lines` and no others.
-private def guiChosen(id: Int, lines: Array<Int>): Unit = if(guiMuted == 0) {
+private def guiChosen(id: Int, lines: Array<Int>): Unit = if(guiMakesRows() && guiMuted == 0) {
   val marks = guiMarks[id]
   mutable changed = marks.size() != lines.size()
   mutable at = 0
@@ -217,18 +217,19 @@ private def guiActivated(id: Int, line: Int): Unit = if(line >= 0 && line < guiS
 
 // Lines to choose one from. `onSelect` gets the place of the chosen one,
 // counted from 0, or -1 when the user takes the choice back.
-def listBox(parent: Widget, items: List<String>, onSelect: (Int) => Unit = guiIgnore): Widget = guiChoices(guiListKind, parent, items, onSelect)
+def listBox(parent: Widget, items: List<String>, onSelect: (Int) => Unit = guiIgnore): Widget = guiChoices(guiAList(), parent, items, onSelect)
 
 // One line to choose from several, shown closed until the user opens it.
 // Nothing is chosen at first. `selected`, `select`, `setItems`, `choose` and
 // `onSelect` work as on a list box.
-def dropDown(parent: Widget, items: List<String>, onSelect: (Int) => Unit = guiIgnore): Widget = guiChoices(guiDropKind, parent, items, onSelect)
+def dropDown(parent: Widget, items: List<String>, onSelect: (Int) => Unit = guiIgnore): Widget = guiChoices(guiADrop(), parent, items, onSelect)
 
 // A text field with a list of texts to choose from, which also completes what
 // the user writes. Any other text may be written as well: `onChange` gets it
 // after each change. It is a text field for all other functions; `setItems`
 // gives it another list.
 def comboBox(parent: Widget, items: List<String>, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
+  guiMakesCombo = true
   val id = guiWritten(guiTextFieldKind, parent, text)
   guiDataRoom(id)
   guiHeads[id].push("")
@@ -237,7 +238,7 @@ def comboBox(parent: Widget, items: List<String>, text: String = "", onChange: (
   guiMake(id)
 }
 
-private def guiHasList(id: Int): Boolean = id < guiHeads.size() && guiHeads[id].size() > 0 && guiKind(id) == guiTextFieldKind
+private def guiHasList(id: Int): Boolean = guiMakesCombo && id < guiHeads.size() && guiHeads[id].size() > 0 && guiKind(id) == guiTextFieldKind
 
 // The text of a line that a combo box has in its list, or -1.
 private def guiListed(id: Int): Int = {
@@ -273,7 +274,7 @@ private def guiFillItems(id: Int, items: List<String>): Unit = {
 private def guiChooser(widget: Widget): Int = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
-  if(kind != guiListKind && kind != guiDropKind && kind != guiTableKind && kind != guiTabsKind && kind != guiRadioGroupKind && kind != guiTreeKind && !guiHasList(id)) {
+  if(!guiIsList(kind) && !guiIsDrop(kind) && !guiIsTable(kind) && !guiIsTabs(kind) && !guiIsRadioGroup(kind) && !guiIsTree(kind) && !guiHasList(id)) {
     __fail("gui: nothing can be chosen in this widget")
   }
   id
@@ -282,7 +283,7 @@ private def guiChooser(widget: Widget): Int = {
 // Replace the lines of a list box. None of them is chosen afterwards.
 def setItems(list: Widget, items: List<String>): Unit = {
   val id = guiChooser(list)
-  if(guiKind(id) != guiListKind && guiKind(id) != guiDropKind && !guiHasList(id)) {
+  if(!guiIsList(guiKind(id)) && !guiIsDrop(guiKind(id)) && !guiHasList(id)) {
     __fail("gui: this widget is not a list box or a drop-down")
   }
   guiFillItems(id, items)
@@ -293,7 +294,7 @@ private def guiNoneChosen(id: Int): Unit = {
   guiEmpty(guiMarks[id])
   guiInts[id][pValue] = -1
   guiShowRows(id)
-  if(guiKind(id) == guiDropKind) {
+  if(guiIsDrop(guiKind(id))) {
     guiResized(id)
   }
 }
@@ -310,13 +311,13 @@ def select(list: Widget, place: Int): Unit = guiTake(guiChooser(list), place)
 private def guiTake(id: Int, place: Int): Unit = {
   guiTidy()
   val kind = guiKind(id)
-  if(kind == guiRadioGroupKind) {
+  if(guiIsRadioGroup(kind)) {
     if(place < 0 || place >= guiKids[id].size()) {
       __fail("gui: a group of radio buttons has one of its choices taken")
     }
     guiInts[id][pValue] = place
     guiMarkRadios(id)
-  } else if(kind == guiTabsKind) {
+  } else if(guiIsTabs(kind)) {
     if(place < 0 || place >= guiKids[id].size()) {
       __fail("gui: there is no page #{place}")
     }
@@ -327,7 +328,7 @@ private def guiTake(id: Int, place: Int): Unit = {
     }
     setText(#Widget(id), if(place < 0) "" else guiRows[id][place][0])
   } else {
-    if(kind == guiTreeKind) {
+    if(guiIsTree(kind)) {
       if(place < -1 || place >= guiUnder[id].size() || (place >= 0 && guiOpened[id][place] < 0)) {
         __fail("gui: there is no node #{place}")
       }
@@ -351,7 +352,7 @@ private def guiTake(id: Int, place: Int): Unit = {
 def choose(list: Widget, place: Int): Unit = {
   val id = guiChooser(list)
   val before = selected(list)
-  if(guiKind(id) == guiTreeKind && place < 0) {
+  if(guiIsTree(guiKind(id)) && place < 0) {
     __fail("gui: there is no node #{place}")
   }
   guiTake(id, place)
@@ -383,7 +384,7 @@ def table(parent: Widget, columns: List<String>, onSelect: (Int) => Unit = guiIg
   if(size(columns) == 0) {
     __fail("gui: a table has at least one column")
   }
-  val id = guiChild(guiTableKind, parent)
+  val id = guiChild(guiATable(), parent)
   guiDataRoom(id)
   foreach(title in columns) {
     guiHeads[id].push(title)
@@ -400,7 +401,7 @@ private def guiTableOf(table: Widget): Int = guiCheckKind(table, guiTableKind, "
 
 private def guiRowsOf(list: Widget): Int = {
   val id = guiCheck(list)
-  if(guiKind(id) != guiListKind && guiKind(id) != guiTableKind) {
+  if(!guiIsList(guiKind(id)) && !guiIsTable(guiKind(id))) {
     __fail("gui: this widget is not a list box or a table")
   }
   id
@@ -408,7 +409,7 @@ private def guiRowsOf(list: Widget): Int = {
 
 private def guiRowOf(id: Int, row: Int): Array<String> = if(row < 0 || row >= guiRows[id].size()) __fail("gui: there is no row #{row}") else guiRows[id][row]
 
-private def guiShowRows(id: Int): Unit = {
+private def guiShowRows(id: Int): Unit = if(guiMakesRows()) {
   guiMuted += 1
   backendRows(id)
   backendChoose(id)
@@ -574,7 +575,7 @@ private mutable guiToldText = ""
 
 // The pointer is over a cell, or nowhere with -1: a text that does not fit its
 // column is shown whole, in place of the tooltip of the table.
-private def guiOverCell(id: Int, line: Int, column: Int): Unit = if(id != guiToldIn || line != guiToldLine || column != guiToldColumn) {
+private def guiOverCell(id: Int, line: Int, column: Int): Unit = if(guiMakesRows() && (id != guiToldIn || line != guiToldLine || column != guiToldColumn)) {
   guiTidy()
   val here = line >= 0 && line < guiShownRows(id) && column >= 0 && column < guiHeads[id].size()
   val words = if(here) guiCell(id, line, column) else ""
@@ -628,7 +629,7 @@ private def guiChosenPlaces(id: Int, lines: Boolean): Array<Int> = {
 
 // What a program for tables takes from the clipboard: the chosen rows as lines of
 // cells with tabs between them.
-private def guiChosenText(id: Int): String = if(guiKind(id) == guiTreeKind) (if(guiInts[id][pValue] < 0) "" else guiTitles[id][guiInts[id][pValue]]) else {
+private def guiChosenText(id: Int): String = if(guiIsTree(guiKind(id))) (if(guiInts[id][pValue] < 0) "" else guiTitles[id][guiInts[id][pValue]]) else {
   guiTidy()
   val written: Array<String> = Array#empty()
   foreach(line in guiChosenPlaces(id, true)) {
@@ -644,7 +645,7 @@ private def guiChosenText(id: Int): String = if(guiKind(id) == guiTreeKind) (if(
   join(written.toList(), "\n")
 }
 
-private def guiHasLines(id: Int): Boolean = guiKind(id) == guiTableKind || guiKind(id) == guiListKind || guiKind(id) == guiTreeKind
+private def guiHasLines(id: Int): Boolean = guiIsTable(guiKind(id)) || guiIsList(guiKind(id)) || guiIsTree(guiKind(id))
 
 // What was typed into a table or a list without a pause, and when.
 private mutable guiSought = ""
@@ -680,7 +681,7 @@ private def guiLinesKey(id: Int, key: String, mods: Int): Boolean = if(!guiHasLi
 
 // The user has typed `letter`: choose the next line that begins with what was
 // typed without a pause. The same letter again goes on to the next such line.
-private def guiSeek(id: Int, letter: String): Unit = {
+private def guiSeek(id: Int, letter: String): Unit = if(guiMakesRows()) {
   guiTidy()
   val now = Time#nowMillis()
   val fresh = guiSoughtIn != id || now - guiSoughtAt > 1000L
@@ -834,7 +835,7 @@ def sortRows(table: Widget, column: Int, ascending: Boolean = true): Unit = {
 }
 
 // The user has pressed the title of a column.
-private def guiSorted(id: Int, column: Int): Unit = if(guiInts[id][pFlag] == 1) {
+private def guiSorted(id: Int, column: Int): Unit = if(guiMakesRows() && guiInts[id][pFlag] == 1) {
   val again = guiInts[id][pSortColumn] == column
   sortRows(#Widget(id), column, !(again && guiInts[id][pSortOrder] > 0))
 }
@@ -888,13 +889,13 @@ def setColumnChoices(table: Widget, column: Int, choices: List<String>): Unit = 
 }
 
 // Offer what a cell can be changed to; false if any text can be written.
-private def guiOfferChoices(id: Int, line: Int, column: Int): Boolean = {
+private def guiOfferChoices(id: Int, line: Int, column: Int): Boolean = guiMakesTable && {
   val at = guiOptionsOf(id, column)
   if(at >= 0) {
     if(guiCellMenu >= 0 && guiAlive(guiCellMenu)) {
       remove(#Widget(guiCellMenu))
     }
-    val menu = guiAdd(guiMenuKind, id)
+    val menu = guiAdd(guiAMenu(), id)
     guiCellMenu = menu
     guiInts[menu][pFlag] = 2
     backendMenu(menu)
@@ -932,7 +933,7 @@ private def guiNextEdit(id: Int): (Int, Int) = {
 }
 
 // The user has written `text` into a cell.
-private def guiEdited(id: Int, line: Int, column: Int, text: String): Unit = if(line >= 0 && line < guiShownRows(id)) {
+private def guiEdited(id: Int, line: Int, column: Int, text: String): Unit = if(guiMakesRows() && line >= 0 && line < guiShownRows(id)) {
   if(guiCell(id, line, column) != text) {
     val row = guiOrder[id][line]
     guiEditedCells.push((id, row, column))
@@ -946,7 +947,7 @@ private def guiEdited(id: Int, line: Int, column: Int, text: String): Unit = if(
 // Nodes with nodes under them, one of which the user can choose. `onSelect`
 // gets the number of the chosen node, as `addNode` answered it.
 def tree(parent: Widget, onSelect: (Int) => Unit = guiIgnore): Widget = {
-  val id = guiChild(guiTreeKind, parent)
+  val id = guiChild(guiATree(), parent)
   guiDataRoom(id)
   guiInts[id][pValue] = -1
   guiOn(id, aMain, () => onSelect(guiInts[id][pValue]))

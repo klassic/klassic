@@ -114,7 +114,7 @@ private def guiBehind(id: Int): Int = {
   } else {
     val kind = guiKind(parent)
     if(guiInts[parent][pFill] >= 0) guiShade(guiInts[parent][pFill], 0)
-    else if(kind == guiWindowKind || kind == guiCardKind || kind == guiToolbarKind || kind == guiTabsKind) guiGround(parent)
+    else if(kind == guiWindowKind || guiIsCard(kind) || guiIsToolbar(kind) || guiIsTabs(kind)) guiGround(parent)
     else guiBehind(parent)
   }
 }
@@ -124,14 +124,14 @@ private def guiGround(id: Int): Int = {
   val kind = guiKind(id)
   if(guiInts[id][pFill] >= 0) guiShade(guiInts[id][pFill], 0)
   else if(kind == guiWindowKind) guiToneOf(if(guiInts[id][pStyle] == 1) toneCard else toneWindow)
-  else if(kind == guiTabsKind || kind == guiCardKind || kind == guiToolbarKind || kind == guiStatusKind) guiToneOf(toneCard)
+  else if(guiIsTabs(kind) || guiIsCard(kind) || guiIsToolbar(kind) || guiIsStatus(kind)) guiToneOf(toneCard)
   else guiBehind(id)
 }
 
 private def guiInk(id: Int): Int = {
   val numbers = guiInts[id]
   if(numbers[pEnabled] == 0) guiToneOf(toneFaint)
-  else guiShade(numbers[pColor], guiToneOf(if(numbers[pKind] == guiLinkKind) toneLink else if(numbers[pKind] == guiStatusKind) toneMuted else toneText))
+  else guiShade(numbers[pColor], guiToneOf(if(guiIsLink(numbers[pKind])) toneLink else if(guiIsStatus(numbers[pKind])) toneMuted else toneText))
 }
 
 // How a button looks.
@@ -175,7 +175,7 @@ def setBackground(widget: Widget, color: String): Unit = {
   guiRestyleAll(id)
 }
 
-private def guiRestyleAll(id: Int): Unit = if(guiKind(id) == guiMenuItemKind) backendStyle(id) else if(guiKind(id) == guiTrayKind) backendTray(id) else if(guiKind(id) <= guiMenuKind) {
+private def guiRestyleAll(id: Int): Unit = if(guiIsMenuItem(guiKind(id))) backendStyle(id) else if(guiIsTray(guiKind(id))) backendTray(id) else if(guiKind(id) <= guiMenuKind) {
   if(guiKind(id) < guiMenuKind) {
     guiRestyle(id)
   }

@@ -95,7 +95,7 @@ private def guiShapesReset(rich: GuiRich, size: Int): Unit = {
 
 // `came` characters take the place of `gone` ones: they belong to the paragraph
 // where that happens.
-private def guiShapesChanged(id: Int, rich: GuiRich, at: Int, gone: Int, came: Int): Unit = {
+private def guiShapesChanged(id: Int, rich: GuiRich, at: Int, gone: Int, came: Int): Unit = if(guiMakesRich) {
   guiMend(id, rich)
   guiShapesDirty()
   val here = guiRunsFrom(rich.shapes, at, gone + 1)
@@ -168,7 +168,7 @@ record GuiMark { at: Int; shape: ParagraphStyle; text: String }
 private val guiListMarks: Array<GuiMark> = Array#empty()
 private mutable guiMarksFor = -1
 
-private def guiFindMarks(id: Int): Unit = if(guiMarksFor != id) {
+private def guiFindMarks(id: Int): Unit = if(guiMakesRich && guiMarksFor != id) {
   val rich = guiRichOf(id)
   guiMend(id, rich)
   while(guiListMarks.size() > 0) {
