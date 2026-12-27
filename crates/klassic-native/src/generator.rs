@@ -4060,6 +4060,11 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
+    /// The program does not go on here, because of a run-time error.
+    pub(super) fn note_failure(&mut self) {
+        self.note(Event::Fail);
+    }
+
     /// The program does not go on here.
     pub(super) fn note_end(&mut self) {
         self.note(Event::End);
