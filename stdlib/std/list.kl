@@ -101,6 +101,16 @@ def dropWhile(xs: List<'a>, p: ('a) => Boolean): List<'a> =
   else if(p(head(xs))) dropWhile(tail(xs), p)
   else xs
 
+// The index of the first element for which `p` holds, or -1 if there is none.
+def findIndex(xs: List<'a>, p: ('a) => Boolean): Int = {
+  mutable i = 0
+  foreach(x in xs) {
+    if(p(x)) return i
+    i += 1
+  }
+  -1
+}
+
 // ---------- zipWithIndex ----------------------------------------------------
 
 // The pairs of `xs`, numbered from `i`, last one first, in front of `acc`.
@@ -300,6 +310,7 @@ extension <a>(this: List<a>) {
   def reverse() = reverse(this)
   def at(i) = at(this, i)
   def indexOf(x) = indexOf(this, x)
+  def findIndex(p) = findIndex(this, p)
   def last() = last(this)
   def flatMap(f) = flatMap(this, f)
   def distinct() = distinct(this)

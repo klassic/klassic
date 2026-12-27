@@ -150,8 +150,8 @@ println("klassic".containsText("la"))     // true
 println("klassic".startsWithText("kl"))   // true
 println("klassic".lengthChars())          // 7
 println("hello".reverseChars())           // olleh
-println("hello".takeChars(3))             // hel
-println("hello".dropChars(2))             // llo
+println("hello".take(3))                  // hel
+println("hello".drop(2))                  // llo
 println("hello".sliceFromTo(1, 4))        // ell
 ```
 
@@ -1828,7 +1828,8 @@ println(regex("\\d+").replace("1 to 10", (m) => "<#{m.text()}>"))   // <1> to <1
 | `m.text()` | the part that matched |
 | `m.start()`, `m.end()` | where it is, in characters; `end` is behind it |
 | `m.group(i)` | group `i`, counted from 1, as an `Option<String>`: `None` if the group has no part in the match |
-| `m.named(name)` | the same for a group written as `(?<name>...)` |
+| `m.groups()` | the texts of all groups from the first, `""` for one that has no part in the match: `m.groups() match { case [year, month] => ... }` |
+| `m.named(name)` | the same as `m.group(i)` for a group written as `(?<name>...)` |
 
 `escapeRegex(text)` is a pattern that matches exactly `text`. The builtin
 `matches(text, pattern)`, also `text.matches(pattern)`, tells whether the whole

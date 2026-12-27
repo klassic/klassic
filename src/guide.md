@@ -150,6 +150,7 @@ enum Shape {
 }
 val p = #Point(1, 2)
 println(p.copy(y = 5))              // #Point(1, 5)
+val #Point(px, py) = p              // also `case #Point(x, 0) =>` and `foreach(#Point(x, y) in ps)`
 println(#Window("a", tags = ["x"])) // #Window(a, 640, [x])
 
 def size(s: Shape): Double = s match {
@@ -226,6 +227,8 @@ and others build on these. Where names may differ from what you expect:
 
 - `std.json`: `parse(text)` answers a `Result` with a `Json`, which has `j.field("a")`,
   `j.item(0)`, `j.asString()` and so on, each an `Option`; `stringify(j)` writes it.
+  Records and enums need no such steps: `encode(user)` is a text, and
+  `val user: #User = decode(text)` reads one; `attempt(() => decode(text))` has a `Result`.
 - `std.concurrent`: `val t = task(() => work())`, then `t.await()`. With `val l = lock()`,
   `l.hold(() => ...)` runs a function while no other thread is in `hold`; `channel()`.
 - `std.time`: `nowMillis()`, `millisOf(2024, 2, 28)`, `toDate(millis)`; time zones are in

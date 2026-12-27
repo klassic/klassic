@@ -374,7 +374,7 @@ When adding syntax or semantics:
   for the records and enums of a program are made by `json_forms.rs`.
 - Algebraic data types: `enum Option<a> { case Some(value: a); case None }` and
   Scala-style postfix pattern matching (`o match { case Some(v) => v; case None
-  => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`; `case 1 | 2` has
+  => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`, records `#Point(x, y)`; `case 1 | 2` has
   several patterns, which bind the same names if any; `case null` is the absent
   value. Enums are real nominal types in the checker (match exhaustiveness and
   unreachable arms are diagnosed); native builds compile

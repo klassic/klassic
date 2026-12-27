@@ -1429,7 +1429,7 @@ fn names_of_other_languages_are_answered() {
         ),
         (
             "def area(w: Int, h: Int): Int = w * h\nprintln(area(1))",
-            "expects 2 arguments but got 1; it is `area(w: Int, h: Int)`",
+            "`area` expects 2 arguments but got 1 -- it is `area(w: Int, h: Int)`, a ",
         ),
         (
             "println(\"7\".repeat())",

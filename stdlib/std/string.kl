@@ -60,10 +60,14 @@ extension (this: String) {
   // `substring(s, start, end)` is the builtin's (start, end) form;
   // mirror it as a dot-callable helper so user code can chain.
   def sliceFromTo(start, end) = substring(this, start, end)
-  // First `n` characters; clamps to length.
-  def takeChars(n) = substring(this, 0, n)
-  // Drop first `n` characters; the rest follows.
-  def dropChars(n) = substring(this, n, length(this))
+  // The first `n` characters, or all if there are fewer.
+  def take(n: Int): String = substring(this, 0, n)
+  // What is behind the first `n` characters.
+  def drop(n: Int): String = substring(this, n, length(this))
+  @deprecated("use .take(n)")
+  def takeChars(n: Int): String = substring(this, 0, n)
+  @deprecated("use .drop(n)")
+  def dropChars(n: Int): String = substring(this, n, length(this))
   // Decimal integer parse; a non-numeric string is a runtime error
   // (a Result-returning variant can layer on once parse failures are
   // recoverable in-language).
