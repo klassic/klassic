@@ -49,8 +49,6 @@ fn emit_bump<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, slow: E::TextL
     let known = a.create_text_label();
     let sized = a.create_text_label();
     let raw = a.create_text_label();
-    let reserve = a.create_text_label();
-    let identified = a.create_text_label();
     for tag in [1, 2, 4] {
         a.cmp_reg_imm8(R::V6, tag);
         a.jcc_label(C::Equal, known);
@@ -79,25 +77,9 @@ fn emit_bump<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, slow: E::TextL
     a.jcc_label(C::Equal, raw);
     a.and_reg_imm32(R::V7, -8);
     a.bind_text_label(raw);
-    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, payload_bytes)), R::V7);
+    super::header::store_new(a, R::V2, R::V7, 0);
     a.store_ptr(R::V2, d(offset_of!(ObjectHeader, descriptor_id)), R::V6);
-    lea_rt(a, R::V0, RT_NURSERY);
-    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, mark_record)), R::V0);
     threads::TLAB_TOP.store(a, R::V8);
-    threads::IDENTITY_NEXT.load(a, R::V0);
-    threads::IDENTITY_END.load(a, R::V1);
-    a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::AboveOrEqual, reserve);
-    a.mov_reg_reg(R::V1, R::V0);
-    a.add_reg_imm32(R::V1, 1);
-    threads::IDENTITY_NEXT.store(a, R::V1);
-    a.shl_reg_imm8(R::V0, identity::STATE_SHIFT);
-    a.add_reg_imm32(R::V0, crate::gc_abi::OBJECT_PUBLISHED as i32);
-    a.jmp_label(identified);
-    a.bind_text_label(reserve);
-    a.call_label(l.fresh_identity);
-    a.bind_text_label(identified);
-    a.store_ptr(R::V2, identity::STATE, R::V0);
     // The object is complete: move the page's published top past it.
     a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     a.sub_reg_reg(R::V8, R::V1);
@@ -155,26 +137,14 @@ pub(crate) fn emit_in_window<E: PortableAsm>(
     threads::WINDOW.load(a, R::V1);
     a.cmp_reg_reg(R::V8, R::V1);
     a.jcc_label(C::Above, full);
-    threads::IDENTITY_NEXT.load(a, R::V0);
-    threads::IDENTITY_END.load(a, R::V1);
-    a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::AboveOrEqual, full);
-    a.mov_reg_reg(R::V1, R::V0);
-    a.add_reg_imm32(R::V1, 1);
-    threads::IDENTITY_NEXT.store(a, R::V1);
-    a.shl_reg_imm8(R::V0, identity::STATE_SHIFT);
-    a.add_reg_imm32(R::V0, crate::gc_abi::OBJECT_PUBLISHED as i32);
-    a.store_ptr(R::V2, identity::STATE, R::V0);
     // Reference-bearing shapes hold whole words.
     a.mov_reg_reg(R::V0, R::V7);
     a.cmp_reg_imm8(R::V6, 1);
     a.jcc_label(C::Equal, raw);
     a.and_reg_imm32(R::V0, -8);
     a.bind_text_label(raw);
-    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+    super::header::store_new(a, R::V2, R::V0, 0);
     a.store_ptr(R::V2, d(offset_of!(ObjectHeader, descriptor_id)), R::V6);
-    lea_rt(a, R::V0, RT_NURSERY);
-    a.store_ptr(R::V2, d(offset_of!(ObjectHeader, mark_record)), R::V0);
     threads::TLAB_TOP.store(a, R::V8);
     threads::ALLOCATED.load(a, R::V0);
     a.add_reg_reg(R::V0, R::V8);
@@ -373,7 +343,6 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     }
     a.pop_reg(R::V3);
     a.ret();
-    identity::emit_fresh(a, l);
 
     // alloc_raw: V3 = runtime, size in alloc_size -> V0 = payload address.
     //
@@ -442,10 +411,8 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     a.jcc_label(C::Equal, raw);
     a.and_reg_imm32(R::V0, -8);
     a.bind_text_label(raw);
-    a.store_ptr(R::V6, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
+    super::header::store_new(a, R::V6, R::V0, 0);
     a.store_ptr(R::V6, d(offset_of!(ObjectHeader, descriptor_id)), R::V1);
-    lea_rt(a, R::V0, RT_NURSERY);
-    a.store_ptr(R::V6, d(offset_of!(ObjectHeader, mark_record)), R::V0);
     threads::TLAB_TOP.store(a, R::V7);
     // Publish ordinary allocations immediately. A relocation copy publishes
     // its top only after it has a payload and has won the forwarding CAS
@@ -457,8 +424,6 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     threads::COPY_TOP.load(a, R::V0);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, delay);
-    a.call_label(l.fresh_identity);
-    a.store_ptr(R::V6, identity::STATE, R::V0);
     threads::TLAB_PAGE.load(a, R::V8);
     a.add_reg_imm32(R::V8, d(offset_of!(AllocationPage, allocated_top)));
     a.atomic_store_release(R::V8, R::V7);
@@ -713,11 +678,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.load_ptr(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V6);
     super::threads::ALLOC_SIZE.load(a, R::V0);
-    a.store_ptr(R::V8, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
-    lea_rt(a, R::V0, RT_SURVIVOR);
-    a.store_ptr(R::V8, d(offset_of!(ObjectHeader, mark_record)), R::V0);
-    a.call_label(l.fresh_identity);
-    a.store_ptr(R::V8, identity::STATE, R::V0);
+    super::header::store_new(a, R::V8, R::V0, 1);
     super::threads::ALLOC_TAG.load(a, R::V0);
     a.add_reg_imm32(R::V8, d(offset_of!(ObjectHeader, descriptor_id)));
     a.atomic_store_release(R::V8, R::V0);

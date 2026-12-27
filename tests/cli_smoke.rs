@@ -30731,7 +30731,7 @@ fn native_enum_collection_element_survives_evacuation() {
            }\n\
            n\n\
          }\n\
-         println([Sm(1) Nn Sm(churn(900000))])\n";
+         println([Sm(1) Nn Sm(churn(2000000))])\n";
     fs::write(&source_path, program).expect("temp source file should write");
     let build = Command::new(klassic_bin())
         .args([
@@ -30762,7 +30762,7 @@ fn native_enum_collection_element_survives_evacuation() {
     );
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "[Sm(1), Nn, Sm(900000)]\n",
+        "[Sm(1), Nn, Sm(2000000)]\n",
         "the rooted cells must still name the right objects after evacuation"
     );
     let stderr = String::from_utf8_lossy(&run.stderr);

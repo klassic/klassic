@@ -565,8 +565,6 @@ pub(super) struct Runtime {
     pub(super) stall_max: u64,
     /// The longest Young-exhausted stall (registry gate holder).
     pub(super) young_stall_max: u64,
-    /// Shared, read-only age records for Young copies.
-    pub(super) survivors: [MarkRecord; super::MAX_YOUNG_AGE],
     /// Minimum source age for normal promotion, fixed for each cycle.
     pub(super) promotion_age: u64,
     /// Footprint by source age in the in-progress and last validated Young cuts.
@@ -594,14 +592,8 @@ pub(super) struct Runtime {
     pub(super) allocation_rate_sample_ns: u64,
     pub(super) allocation_rate_sample_bytes: u64,
     pub(super) allocation_rate_ewma: u64,
-    /// Shared MarkRecord (age 0) of every freshly allocated object.
-    pub(super) nursery: MarkRecord,
     /// Reference bits of the object `alloc_raw` returned last.
     pub(super) last_ref: u64,
-    /// The next unreserved identity, and the single-mutator batch cursor.
-    pub(super) identity_high: u64,
-    pub(super) identity_next: u64,
-    pub(super) identity_end: u64,
     /// `young_marks_started` when this mutator marked its whole TLAB page.
     pub(super) black_page: u64,
     pub(super) window: u64,

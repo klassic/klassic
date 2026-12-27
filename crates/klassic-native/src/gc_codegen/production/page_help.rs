@@ -39,12 +39,13 @@
 //! on the shared frontier and on neighbouring metadata words. A sparse Old move and an
 //! Old-only phase are not helped: they select sources by page and repair
 //! inbound edges (`old_inbound.rs`), which only the primary does.
+use super::header::ObjectHeader;
 use super::{
     Labels, RT_CB_PAGE, RT_CS_PAGE, RT_CS_RESUME, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OLD_SCAN,
     RT_OLD_TOP, RT_PHASE_OPEN, RT_RO_HI, RT_SPACE_BASE, RT_SPACE_END, RT_YOUNG_FROM_EPOCH,
     RT_YOUNG_SCAN_EPOCH, Runtime, d, lea_rt, store_rt_imm,
 };
-use crate::gc_abi::{OBJECT_INITIALIZING, ObjectHeader};
+use crate::gc_abi::OBJECT_INITIALIZING;
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
@@ -286,7 +287,7 @@ fn bound_claim<E: PortableAsm>(a: &mut E, limit: i32) {
     a.jcc_label(C::AboveOrEqual, done);
     a.load_ptr(R::V8, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V8, R::V0);
-    a.load_ptr(R::V8, R::V8, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V8, R::V8, super::header::AT_HEADER);
     super::copy::footprint(a, R::V6, R::V8);
     a.add_reg_reg(R::V0, R::V6);
     a.jmp_label(walk);
@@ -312,7 +313,7 @@ fn scan_range<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, s: &Slot, fwd
     a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V1);
     a.load_ptr(R::V0, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
-    a.load_ptr(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V6, R::V2, super::header::AT_HEADER);
     a.shr_reg_imm8(R::V6, 3);
     a.store_ptr(R::V3, d(s.count), R::V6);
     a.mov_imm64(R::V7, 0);
@@ -390,11 +391,11 @@ fn claim_old<E: PortableAsm>(a: &mut E, s: &Slot, none: E::TextLabel) {
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, end);
     a.mov_reg_reg(R::V6, R::V2);
-    a.add_reg_imm32(R::V6, d(offset_of!(ObjectHeader, state)));
+    a.add_reg_imm32(R::V6, d(offset_of!(ObjectHeader, about)));
     a.atomic_load_acquire(R::V1, R::V6);
     a.and_reg_imm32(R::V1, OBJECT_INITIALIZING as i32);
     a.jcc_label(C::NotEqual, end);
-    a.load_ptr(R::V1, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V1, R::V2, super::header::AT_HEADER);
     super::copy::footprint(a, R::V0, R::V1);
     a.add_reg_reg(R::V9, R::V0);
     a.jmp_label(walk);
@@ -437,7 +438,7 @@ fn scan_old_range<E: PortableAsm>(
     a.load_ptr(R::V2, R::V3, d(RT_HEAP_BASE));
     a.add_reg_reg(R::V2, R::V1);
     a.load_ptr(R::V0, R::V2, d(offset_of!(ObjectHeader, descriptor_id)));
-    a.load_ptr(R::V6, R::V2, d(offset_of!(ObjectHeader, payload_bytes)));
+    super::header::load_size(a, R::V6, R::V2, super::header::AT_HEADER);
     a.shr_reg_imm8(R::V6, 3);
     a.store_ptr(R::V3, d(s.count), R::V6);
     a.mov_imm64(R::V7, 0);

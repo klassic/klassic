@@ -2,8 +2,9 @@
 //! real emitted runtime.
 use super::{H, Src};
 use crate::X64Runtime;
-use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
+use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::gc_codegen::production::HeapGeometry;
+use crate::gc_codegen::production::ObjectHeader;
 use crate::gc_codegen::production::test_support::{Counter, emit_collection};
 use crate::portable_asm::{PortableAsm, Reg as R};
 

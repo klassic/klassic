@@ -384,8 +384,8 @@ fn collections_see_the_roots_of_every_thread() {
     // hold trees and strings in their own frames. The expected line is
     // what the evaluator prints for this program (it needs most of a
     // minute there; the scaled-down run above checks it on every test run).
-    let source = allocating_threads(100);
-    let expected = "675219 572299 416094 372625 326967 484804 89327 79\n";
+    let source = allocating_threads(300);
+    let expected = "2025619 1716699 1248095 1117822 980767 1454403 267730 79\n";
     // Stress forces a rendezvous per allocation, so a smaller workload
     // still covers many cycles while keeping the test bounded.
     let stress_source = allocating_threads(3);

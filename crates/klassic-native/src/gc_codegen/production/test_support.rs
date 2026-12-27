@@ -375,15 +375,15 @@ pub(crate) fn emit_unpublished_promotion_probe<E: PortableAsm>(
     a.load_ptr(R::V1, R::V3, top);
     a.push_reg(R::V1);
     if descriptor_written {
-        use crate::gc_abi::{OBJECT_INITIALIZING, ObjectHeader};
+        use super::header::ObjectHeader;
         use std::mem::offset_of;
 
         a.load_ptr(R::V6, R::V3, d(RT_HEAP_BASE));
         a.add_reg_reg(R::V6, R::V1);
         a.mov_imm64(R::V0, 64);
-        a.store_ptr(R::V6, d(offset_of!(ObjectHeader, payload_bytes)), R::V0);
-        a.mov_imm64(R::V0, OBJECT_INITIALIZING);
-        a.store_ptr(R::V6, d(offset_of!(ObjectHeader, state)), R::V0);
+        super::header::store_new(a, R::V6, R::V0, 1);
+        super::header::initializing(a, R::V0);
+        a.store_ptr(R::V6, super::header::ABOUT, R::V0);
         a.mov_imm64(R::V0, 2);
         a.store_ptr(R::V6, d(offset_of!(ObjectHeader, descriptor_id)), R::V0);
     }
@@ -396,10 +396,14 @@ pub(crate) fn emit_unpublished_promotion_probe<E: PortableAsm>(
     a.store_ptr(R::V3, top, R::V1);
 }
 
-/// V0 = object payload address -> V0 = its allocation identity.
-pub(crate) fn emit_object_identity<E: PortableAsm>(a: &mut E) {
-    a.load_ptr(R::V0, R::V0, super::identity::PAYLOAD_STATE);
-    a.shr_reg_imm8(R::V0, super::identity::STATE_SHIFT);
+/// V0 = object payload address -> V0 = the bytes the program asked for.
+pub(crate) fn emit_object_size<E: PortableAsm>(a: &mut E) {
+    super::header::load_size(a, R::V0, R::V0, super::header::AT_PAYLOAD);
+}
+
+/// V0 = object payload address -> V0 = the Young collections it has survived.
+pub(crate) fn emit_object_age<E: PortableAsm>(a: &mut E) {
+    super::header::load_age(a, R::V0, R::V0, super::header::AT_PAYLOAD);
 }
 
 /// V0 = Old payload pointer -> 1 if an object start is published there.
@@ -436,7 +440,8 @@ pub(crate) fn emit_old_mark_span_end<E: PortableAsm>(a: &mut E) {
 pub(crate) fn emit_canceled_old_header<E: PortableAsm>(a: &mut E) {
     // The barrier harness builds at the default geometry.
     let g = &HeapGeometry::default();
-    let payload = g.young_end + super::HEAP_PAGE_BYTES + 16;
+    // The payload begins with the second page, the header ends the first.
+    let payload = g.young_end + super::HEAP_PAGE_BYTES;
     a.mov_imm64(R::V0, (payload << 16) | super::ref_tag());
     super::starts::protect_old_header(a, g);
     super::starts::publish(a, g, true);

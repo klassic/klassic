@@ -5,8 +5,8 @@
 //! cell that loses a reference before that marks it first).
 use super::{H, Src, run};
 use crate::gc_codegen::production::test_support::{
-    Counter, counter_offset, emit_collection, emit_full_collection, emit_is_old,
-    emit_object_identity, emit_old_pressure, emit_promotion_headroom, emit_scan_budget,
+    Counter, counter_offset, emit_collection, emit_full_collection, emit_is_old, emit_object_age,
+    emit_object_size, emit_old_pressure, emit_promotion_headroom, emit_scan_budget,
     emit_unpublished_promotion_probe,
 };
 use crate::portable_asm::PortableAsm;
@@ -22,7 +22,8 @@ const MAGIC_A: u64 = 0x1a1a;
 
 #[test]
 fn full_assumption_counts_young_and_old_survivors_once() {
-    use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
+    use crate::gc_abi::HEAP_PAGE_BYTES;
+    use crate::gc_codegen::production::ObjectHeader;
 
     const OLD: u64 = 2 * HEAP_PAGE_BYTES;
     const YOUNG: u64 = 4096;
@@ -594,25 +595,27 @@ fn old_pressure_delays_promotion_across_young_cycles() {
 }
 
 #[test]
-fn object_identity_survives_young_relocation_promotion_and_full_collection() {
-    fn report_id(h: &mut H<'_>, name: &str, slot: u32) {
-        h.report(name, |h| {
-            h.value(Src::Root(slot));
-            emit_object_identity(h.g);
+fn size_and_age_survive_young_relocation_promotion_and_full_collection() {
+    fn report_header(h: &mut H<'_>, name: &str) {
+        h.report(&format!("{name}_size"), |h| {
+            h.value(Src::Root(A));
+            emit_object_size(h.g);
+        });
+        h.report(&format!("{name}_age"), |h| {
+            h.value(Src::Root(A));
+            emit_object_age(h.g);
         });
     }
 
     fn probe(g: &mut X64Runtime, _: u64) {
         let mut h = H::begin(g);
         rooted_record(&mut h, A, A_RAW, MAGIC_A);
-        rooted_record(&mut h, B, B_RAW, MAGIC_A);
-        report_id(&mut h, "original", A);
-        report_id(&mut h, "same_bytes", B);
+        report_header(&mut h, "original");
         h.gc_until(1);
-        report_id(&mut h, "young_copy", A);
+        report_header(&mut h, "young_copy");
         h.gc_until(2);
         h.settle();
-        report_id(&mut h, "promoted_copy", A);
+        report_header(&mut h, "promoted_copy");
         h.report("promoted", |h| {
             h.value(Src::Root(A));
             emit_is_old(h.g);
@@ -622,19 +625,20 @@ fn object_identity_survives_young_relocation_promotion_and_full_collection() {
         h.settle();
         h.report_counter("full_collections", Counter::FullCollections);
         h.report("full_address", |h| h.value(Src::Root(A)));
-        report_id(&mut h, "full_copy", A);
+        report_header(&mut h, "full_copy");
     }
 
     let output = run(probe, 0, false);
-    let original = output.get("original");
-    assert!(original > 0);
-    assert_ne!(output.get("same_bytes"), original);
-    assert_eq!(output.get("young_copy"), original);
-    assert_eq!(output.get("promoted_copy"), original);
+    let size = output.get("original_size");
+    assert!(size > 0);
+    for copy in ["young_copy", "promoted_copy", "full_copy"] {
+        assert_eq!(output.get(&format!("{copy}_size")), size, "{copy}");
+    }
+    assert_eq!(output.get("original_age"), 0);
+    assert_eq!(output.get("young_copy_age"), 1);
     assert_eq!(output.get("promoted"), 1);
     assert_eq!(output.get("full_collections"), 1);
     assert_ne!(output.get("promoted_address"), output.get("full_address"));
-    assert_eq!(output.get("full_copy"), original);
 }
 
 #[test]
@@ -887,7 +891,7 @@ fn a_large_allocation_traces_old_before_falling_back_to_full_relocation() {
 
 #[test]
 fn young_promotion_reserve_excludes_unused_page_tails() {
-    use crate::gc_abi::ObjectHeader;
+    use crate::gc_codegen::production::ObjectHeader;
     use crate::gc_codegen::production::test_support::emit_collection;
 
     fn probe(g: &mut X64Runtime, _: u64) {
@@ -923,7 +927,7 @@ fn young_promotion_reserve_excludes_unused_page_tails() {
 }
 
 #[test]
-fn canceled_old_copy_protects_both_pages_of_a_split_header() {
+fn canceled_old_copy_protects_the_page_of_its_header() {
     use crate::gc_codegen::production::test_support::{
         emit_canceled_old_header, emit_old_header_tag,
     };
@@ -938,7 +942,7 @@ fn canceled_old_copy_protects_both_pages_of_a_split_header() {
 
     let output = run(probe, 0, false);
     assert_eq!(output.get("first"), 1);
-    assert_eq!(output.get("second"), 1);
+    assert_eq!(output.get("second"), 0);
     assert_eq!(output.get("third"), 0);
 }
 
@@ -1067,7 +1071,8 @@ fn heap_verification_rejects_a_reference_to_an_aligned_object_interior() {
 
 #[test]
 fn heap_verification_rejects_corrupt_young_and_old_headers() {
-    use crate::gc_abi::{HEAP_PAGE_BYTES, ObjectHeader};
+    use crate::gc_abi::HEAP_PAGE_BYTES;
+    use crate::gc_codegen::production::ObjectHeader;
     use crate::portable_asm::{PortableAsm, Reg as R};
     use std::mem::{offset_of, size_of};
 
@@ -1077,7 +1082,8 @@ fn heap_verification_rejects_corrupt_young_and_old_headers() {
         h.alloc(1, size, 0);
         h.value(Src::Raw(0));
         let (field, bad_value) = if scenario == 2 {
-            (offset_of!(ObjectHeader, payload_bytes), u64::MAX)
+            // A published object of the program with an absurd size.
+            (offset_of!(ObjectHeader, about), (u64::MAX << 8) | 0b10_0010)
         } else {
             (offset_of!(ObjectHeader, descriptor_id), 99)
         };

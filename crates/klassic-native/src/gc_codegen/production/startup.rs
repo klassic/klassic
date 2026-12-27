@@ -30,13 +30,11 @@ pub(super) fn emit_startup<E: PortableAsm>(
     // The single mutator: ABI version, Running (0), thread 1, initial phase.
     store_rt_imm(a, RT_CTX, u64::from(ABI_VERSION));
     store_rt_imm(a, RT_CTX + offset_of!(MutatorContext, thread_id), 1);
-    store_rt_imm(a, RT_IDENTITY_HIGH, 1);
     // Physical descriptors cover the heap. Only Young slots get copy metadata.
     let page = |field: usize| d(field);
     a.load_ptr(R::V1, R::V3, d(RT_HEAP_BASE));
     lea_rt(a, R::V8, g.layout.pages as usize);
     a.mov_imm64(R::V6, HEAP_PAGE_BYTES);
-    a.mov_imm64(R::V7, 1);
     a.mov_imm64(R::V9, 0);
     let fill = a.create_text_label();
     let next = a.create_text_label();
@@ -54,10 +52,11 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.mov_reg_reg(R::V0, R::V9);
     a.add_reg_imm32(R::V0, 1);
     a.store_ptr(R::V8, page(offset_of!(AllocationPage, incarnation)), R::V0);
+    // Objects have no identities here, but binding a page checks this word.
     a.store_ptr(
         R::V8,
         page(offset_of!(AllocationPage, identity_base)),
-        R::V7,
+        R::V0,
     );
     a.store_ptr(R::V8, page(offset_of!(AllocationPage, run_head)), R::V9);
     a.cmp_reg_imm32(R::V9, imm(g.pages));
@@ -71,7 +70,6 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.bind_text_label(next);
     a.add_reg_imm32(R::V8, d(size_of::<AllocationPage>()));
     a.add_reg_imm32(R::V6, imm(HEAP_PAGE_BYTES));
-    a.add_reg_imm32(R::V7, imm(IDENTITY_STRIDE));
     a.add_reg_imm32(R::V9, 1);
     a.cmp_reg_imm32(R::V9, imm(g.pages + g.old_pages));
     a.jcc_label(C::Below, fill);
@@ -104,13 +102,6 @@ pub(super) fn emit_startup<E: PortableAsm>(
     store_rt_imm(a, RT_OLD_TOP, g.young_end);
     store_rt_imm(a, RT_OLD_BASE, g.young_end);
     store_rt_imm(a, RT_REMSET_BASE, g.layout.remset);
-    for age in 1..=MAX_YOUNG_AGE {
-        store_rt_imm(
-            a,
-            RT_SURVIVOR + (age - 1) * size_of::<MarkRecord>() + offset_of!(MarkRecord, age),
-            age as u64,
-        );
-    }
     store_rt_imm(a, RT_PROMOTION_AGE, 1);
     store_rt_imm(a, RT_YOUNG_ALLOCATION_EPOCH, 1);
     super::uncommit::startup(a, l, pre_touch);

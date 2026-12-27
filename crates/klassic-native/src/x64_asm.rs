@@ -975,7 +975,8 @@ impl Assembler {
             subtract_heap_base(asm);
             asm.cmp_reg_imm32(
                 Reg::Rcx,
-                gc_abi::HEAP_PAGE_BYTES as i32 + size_of::<gc_abi::ObjectHeader>() as i32,
+                gc_abi::HEAP_PAGE_BYTES as i32
+                    + size_of::<crate::gc_codegen::production::ObjectHeader>() as i32,
             );
             asm.jcc_label(Condition::Below, miss);
             asm.shr_reg_imm8(Reg::Rcx, gc_abi::HEAP_PAGE_SHIFT);

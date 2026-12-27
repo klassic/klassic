@@ -509,7 +509,7 @@ impl PortableAsm for FlagAsm<'_> {
 fn native_pthread_attaches_relocates_a_root_and_detaches() {
     use super::gc_macos;
     use production::test_support::{
-        emit_collection, emit_full_collection, emit_is_old, emit_object_identity, emit_settle,
+        emit_collection, emit_full_collection, emit_is_old, emit_object_size, emit_settle,
         emit_weak_chunk_boundary, harness_labels,
     };
 
@@ -563,7 +563,7 @@ fn native_pthread_attaches_relocates_a_root_and_detaches() {
     a.mov_imm64(Reg::X1, 1234);
     a.str_imm(Reg::X1, Reg::X0, 0);
     a.mov_reg(Reg::X1, Reg::X0);
-    emit_object_identity(&mut FlagAsm(a));
+    emit_object_size(&mut FlagAsm(a));
     a.branch(failed, BranchKind::CompareZero(Reg::X0));
     a.push(Reg::X0);
     a.mov_reg(Reg::X0, Reg::X1);
@@ -594,7 +594,7 @@ fn native_pthread_attaches_relocates_a_root_and_detaches() {
     a.cmp_reg(Reg::X0, Reg::X1);
     a.branch(failed, BranchKind::Conditional(Cond::Eq));
     a.mov_reg(Reg::X2, Reg::X0);
-    emit_object_identity(&mut FlagAsm(a));
+    emit_object_size(&mut FlagAsm(a));
     a.add_reg_sp_imm(Reg::X1, 32);
     a.ldr_imm(Reg::X1, Reg::X1, 0);
     a.cmp_reg(Reg::X0, Reg::X1);
@@ -628,7 +628,7 @@ fn native_pthread_attaches_relocates_a_root_and_detaches() {
     a.ldr_imm(Reg::X1, Reg::X1, 0);
     a.cmp_reg(Reg::X0, Reg::X1);
     a.branch(failed, BranchKind::Conditional(Cond::Eq));
-    emit_object_identity(&mut FlagAsm(a));
+    emit_object_size(&mut FlagAsm(a));
     a.add_reg_sp_imm(Reg::X1, 32);
     a.ldr_imm(Reg::X1, Reg::X1, 0);
     a.cmp_reg(Reg::X0, Reg::X1);
