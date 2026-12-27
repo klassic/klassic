@@ -11,7 +11,7 @@ def klassicArrayPush(array, value): Ref = {
 def klassicArrayPushAll(array, elements): Ref =
   if(isEmpty(elements)) __ref(array)
   else {
-    klassicArrayPush(array, head(elements))
+    Array#push(array, head(elements))
     klassicArrayPushAll(array, tail(elements))
   }
 

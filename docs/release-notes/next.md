@@ -203,6 +203,9 @@ More for `std.gui`:
 
 ## Speed
 
+- On Linux x86-64 the heap asks for pages of 2 MB, so that the first use of its
+  storage costs less: programs that make many objects take up to 30 % less time.
+  They can use some 10 MB to 30 MB more memory; small programs do not.
 - Some programs for x86-64 whose threads change maps or sets were up to 30 times slower
   than others like them. A number that the threads share could lie across the border of
   a cache line, depending on what else was in the executable.
@@ -263,6 +266,15 @@ More for `std.gui`:
 
 ## Fixed
 
+- An empty list, map or set in a field of an enum that may be null, as in
+  `case Tags(names: List<String>?)`, counted as null, and `==` on such a value
+  could end the program.
+- `null` in a list beside a plain value could end the program, as in
+  `Several([1, null], 3)` for `case Several(xs: List<a>, y: a)`.
+- `val xs: Array<List<Int>?> = Array#new(2, [1])` holds null where it is told to:
+  `xs[1] = null` made an empty list of it. `Array<Int?>` can be made like that too.
+- The declared type of a value says what may be null in it, so that
+  `val b: #Box<Int?> = #Box(3, [null, 2])` is accepted. Before, the 3 decided.
 - The collector could give the same storage to two values. A program that keeps
   many short-lived texts, lists, maps or records in long-lived ones could crash
   or, rarely, go on with damaged data. After a marking of the old values that had

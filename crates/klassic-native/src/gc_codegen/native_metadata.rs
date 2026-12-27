@@ -15,6 +15,9 @@ pub(crate) fn emit_linux_hugetlb_map(out: &mut X64Runtime) {
     emit_linux_anonymous_map(out, 0x40000 | (21 << 26));
 }
 
+/// Mappings of at least this many bytes ask for huge pages.
+const HUGE_PAGES_FROM: i32 = 64 << 20;
+
 fn emit_linux_anonymous_map(out: &mut X64Runtime, flags: u64) {
     let a = &mut out.asm;
     let fail = a.create_text_label();
@@ -34,6 +37,19 @@ fn emit_linux_anonymous_map(out: &mut X64Runtime, flags: u64) {
     a.mov_imm64(Reg::Rdx, (-4095_i64) as u64);
     a.cmp_reg_reg(Reg::Rax, Reg::Rdx);
     a.jcc_label(Condition::AboveOrEqual, fail);
+    // The first write to a page of 4 KB costs a fault, and a heap has
+    // 10,000s of them: let the kernel use pages of 2 MB. This is advice, so
+    // its result does not matter.
+    let small = a.create_text_label();
+    a.cmp_reg_imm32(Reg::Rsi, HUGE_PAGES_FROM);
+    a.jcc_label(Condition::Below, small);
+    a.push_reg(Reg::Rax);
+    a.mov_reg_reg(Reg::Rdi, Reg::Rax);
+    a.mov_imm64(Reg::Rdx, 14); // MADV_HUGEPAGE
+    a.mov_imm64(Reg::Rax, 28); // madvise
+    a.syscall();
+    a.pop_reg(Reg::Rax);
+    a.bind_text_label(small);
     a.ret();
     a.bind_text_label(fail);
     a.mov_imm64(Reg::Rax, 0);

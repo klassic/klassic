@@ -1,0 +1,133 @@
+// A case of an enum whose field may be null: an empty list, map or set in it is
+// not null.
+import std.json
+import std.result.{attempt}
+
+enum E { case A; case B(p: Map<String, Int>?, q: Long) }
+enum L { case M(p: List<Int>?) }
+def g(e: E): Int = e match { case B(null, _) => 1; case B(_, _) => 2; case _ => 3 }
+def h(e: L): Int = e match { case M(null) => 1; case M(_) => 2 }
+def k(t: (Int, L)): Int = t match { case (_, M(null)) => 1; case _ => 2 }
+println(g(B(%[], 0L)))
+val e: E = B(%[], 0L)
+println(g(e))
+println(h(M([])))
+println(k((1, M([]))))
+val t: (Boolean, E) = (true, B(%[], 0L))
+println(t match { case (_, B(null, _)) => 1; case _ => 2 })
+val u: (Boolean, E) = (true, e)
+println(u match { case (_, B(null, _)) => 1; case _ => 2 })
+val w = [B(%[], 0L)]
+println(w match { case [B(null, _)] => 1; case _ => 2 })
+val z: List<L> = [M([])]
+println(z match { case [M(null)] => 1; case _ => 2 })
+val some: List<Int>? = []
+println(h(M(some)))
+println(M([1]) == M([1]))
+println(M([1]) == M(some))
+println([M([]), M(null), M([2])])
+println(%(B(%[], 1L), B(null, 1L), B(%[], 1L)))
+val back: E = decode(encode(B(%["a": 1], 2L)))
+println(back == B(%["a": 1], 2L))
+enum Tree<a> { case Leaf; case Node(left: Tree<a>, value: a?, more: List<a?>) }
+val tree: Tree<List<Int>> = Node(Leaf, [], [[]])
+println(tree match { case Node(_, null, _) => 1; case Node(_, _, [null]) => 2; case _ => 3 })
+val makers = [[], [1, 2]].map((xs) => M(xs))
+println(makers.map((m) => h(m)))
+
+// Null is neither an element of a set nor a key of a map.
+val absent: Int? = null
+val there: Int? = 2
+def say(f: () => 'a): Unit = attempt(f) match {
+  case Ok(v) => println(v)
+  case Err(m) => println(m)
+}
+say(() => %(there, absent))
+say(() => %(there, 2, there))
+say(() => %[absent: 1, there: 2])
+say(() => %[there: 1, 3: 2])
+val numbers: Set<Int?> = %()
+say(() => numbers.add(null).add(1))
+say(() => numbers.add(there))
+def key(n: Int): String? = if(n > 0) "k" + n else null
+say(() => %[key(1): 1].put(key(0), 2))
+say(() => %(key(1), key(2)))
+
+// The first argument does not say whether there is a null among the others.
+enum Pair<a> {
+  case Both(x: a, y: a)
+  case Several(xs: List<a>, y: a)
+}
+val pairs: List<Pair<Int?>> = [Both(1, null), Both(null, 1), Several([1], null), Several([1, null], 3)]
+println(pairs)
+record Box<a> { item: a; more: List<a> }
+def item(b: #Box<Int?>): Int = {
+  val n = b.item
+  if(n == null) -1 else n * 2
+}
+val box: #Box<Int?> = #Box(7, [1])
+println(item(box))
+println(item(#Box(8, [null])))
+val boxes: List<#Box<Int?>> = [box, #Box(null, []), #Box(3, [4])]
+println(boxes.map((b) => item(b)))
+
+// Arrays of what may be null.
+val lists: Array<List<Int>?> = Array#new(2, [1])
+println(lists)
+lists[1] = null
+println(lists[1] == null)
+lists[0] = []
+println(lists[0] == null)
+lists.push(null)
+lists.push([4])
+println(lists)
+val counts: Array<Int?> = Array#new(2, 1)
+counts[0] = null
+counts.push(8)
+println(counts)
+val tables: Array<Map<String, Int>?> = Array#fromList([%[], %["a": 1]])
+tables[1] = null
+println(tables)
+println(tables[0] == null)
+val doubles: Array<Double?> = Array#empty()
+doubles.push(null)
+doubles.push(1.5)
+println(doubles)
+val texts: Array<String?> = Array#new(1, "x")
+texts[0] = null
+println(texts)
+val sets: Array<Set<Int>?> = Array#new(1, null)
+sets[0] = %(1)
+println(sets)
+def make(n: Int): Array<List<Int>?> = if(n > 0) Array#new(n, []) else Array#empty()
+val made = make(2)
+made[0] = null
+println(made)
+println(made[1] == null)
+record Holder { a: Array<List<Int>?> }
+val holder = #Holder(Array#new(1, [5]))
+holder.a[0] = null
+println(holder)
+mutable longs: Array<Long?> = Array#new(1, 5000000000L)
+longs[0] = null
+longs = Array#new(2, 7L)
+longs[1] = null
+println(longs)
+val flags: Array<Boolean?> = Array#fromList([false, true])
+val yes: Boolean? = true
+println(flags.toList().map((flag) => flag == yes))
+
+// The elements say more about the type than the field that is of it.
+enum Kind<a> { case S(xs: List<a>, y: a); case T(o: Option<a>, y: a); case U(m: Map<String, a>, y: a, z: a) }
+val one: Kind<Int?> = S([1, null], 3)
+println(one)
+println(S([null, 4], 5))
+val two: Kind<Int?> = T(Some(null), 3)
+println(two)
+val three: Kind<String?> = U(%["a": null, "b": "x"], "y", "z")
+println([three, U(%[], null, "k")])
+val more: List<Kind<Int?>> = [one, two, S([], 1), S([8], null), S([null, null], null)]
+println(more)
+def sum(kind: Kind<Int?>): Int = kind match { case S([a, b], y) => (if(a == null) 100 else a) + (if(b == null) 200 else b) + (if(y == null) 400 else y); case S(_, null) => 7; case T(Some(null), _) => 8; case _ => 9 }
+println(more.map((x) => sum(x)))
+println(T(None, null) == T(None, 2))
