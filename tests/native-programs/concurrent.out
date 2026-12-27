@@ -8,4 +8,6 @@ None
 true
 2 Some(a) Some(b) None true
 Err(division by zero)
+[20, 20, 20, 20, 20, 20]
+true
 visit 61

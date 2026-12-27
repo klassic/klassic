@@ -640,6 +640,7 @@ mod late_bindings;
 mod legacy_gc;
 mod lints;
 mod local_functions;
+mod local_types;
 #[allow(clippy::result_large_err)]
 mod monomorphize;
 mod numeric_fold;
@@ -1153,6 +1154,12 @@ fn resolve_names(
             && refuses
         {
             module.parsed = Err(error);
+        }
+    }
+    local_types::lift_local_types(&mut expr);
+    for module in &mut modules {
+        if let Ok(parsed) = &mut module.parsed {
+            local_types::lift_local_types(parsed);
         }
     }
     let expr = rewrite_expression(expr);

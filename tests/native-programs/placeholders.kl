@@ -1,0 +1,26 @@
+import std.list
+import std.math
+def f(x) = x + 100
+record P { n: Int; s: String }
+println([1 2].map(_ * 2 + 1))
+println(["ab" " cd "].map(_.trim().toUpperCase()))
+println(["ab", "cde"].map(_.length()).foldLeft(0, _ + _))
+println([1, 2].map(f(_) + 1))
+println([1, 2].map(f(_)))
+println([[3, 1], [2]].map(_.map(_ + 1)))
+println([[3, 1], [2]].map(_[0] * 10))
+println([#P(1, "a"), #P(2, "b")].map("#{_.s}!"))
+println([#P(1, "a"), #P(2, "b")].filter(_.n > 1 && true).map(_.s.padEnd(3) + "|"))
+println([1, 2].map([_, 0])); println([1, 2].map(-_)); println([1, 2].map(#P(_, "z")))
+println((_ + 1)(41))
+val inc = _ + 1; val both = _ + 2 * _
+println(inc(1)); println(both(1, 5))
+println([Some(1), None].map(_ match { case Some(n) => n; case None => 0 }))
+println([(1, "a"), (2, "b")].map(_._2)); println([3, 1, 2].sortBy(-_))
+println(["b", "a"].sortWith(_ < _)); println([1, 2, 3].filter(_ % 2 == 1))
+println([1, 2].map(max(_, 2))); println(["a,b"].map(_.split(",")[1]))
+def g(a: Int, b: Int = 1): Int = a * 10 + b
+println([1, 2].map(g(b = _, a = 3)))
+println([1, 2].map(g(_, b = 7) + 1))
+def h(): (Int) => Int = { return _ + 5 }
+println(h()(1))

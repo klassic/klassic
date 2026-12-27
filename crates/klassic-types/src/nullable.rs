@@ -291,13 +291,15 @@ impl TypeChecker {
 
     /// `expr` is about to be checked and has to be of type `expected`. For a
     /// constructor in it that says which of its parameters may be null, even
-    /// where the first argument alone would say otherwise: `#Pair(1, null)`.
+    /// where the first argument alone would say otherwise: `#Pair(1, null)`,
+    /// and what the parameters of a lambda in it are: `#Lens((p) => p.name)`.
     pub(super) fn want(&mut self, expr: &Expr, expected: &Type) {
-        if !self.mentions(expected, |ty| matches!(ty, Type::Nullable(_))) {
-            return;
-        }
         let expected = self.resolve(expected);
+        if let Expr::If { .. } | Expr::Match { .. } = expr {
+            self.wanted_branches.insert(key(expr), expected.clone());
+        }
         match (expr, without_null(&expected)) {
+            (Expr::ExitTarget { body, .. }, _) => self.want(body, &expected),
             (Expr::Block { expressions, .. }, _) => {
                 if let Some(last) = expressions.last() {
                     self.want(last, &expected);
@@ -331,20 +333,91 @@ impl TypeChecker {
                     self.want(held, value);
                 }
             }
-            (Expr::Call { .. } | Expr::RecordConstructor { .. }, target) => {
-                self.wanted.insert(key(expr), target.clone());
+            (Expr::Call { arguments, .. } | Expr::RecordConstructor { arguments, .. }, _)
+                if self.mentions(&expected, |ty| matches!(ty, Type::Nullable(_)))
+                    || arguments
+                        .iter()
+                        .any(|held| matches!(held, Expr::Lambda { .. })) =>
+            {
+                self.wanted.insert(key(expr), expected);
             }
             _ => {}
         }
     }
 
+    /// `error` says that the branches of `expr`, an `if` or a `match`, are of
+    /// different types. Where it is known which type they should be of, the
+    /// first one of another type is the one to change.
+    pub(super) fn blame_branch<'e>(
+        &mut self,
+        expr: &Expr,
+        branches: impl IntoIterator<Item = (&'e Expr, Type)>,
+        error: Diagnostic,
+    ) -> Diagnostic {
+        let unclear = |ty: &Type| matches!(ty, Type::Var(_) | Type::Dynamic);
+        let Some(wanted) = self.wanted_branches.get(&key(expr)).cloned() else {
+            return error;
+        };
+        if self.mentions(&wanted, unclear) {
+            return error;
+        }
+        for (branch, ty) in branches {
+            let ty = self.resolve(&ty);
+            if self.mentions(&ty, unclear) {
+                return error;
+            }
+            if without_null(&ty) != without_null(&wanted) {
+                return mismatch(&wanted, &ty, branch.span());
+            }
+        }
+        error
+    }
+
     /// The type that `want` noted for `expr`.
     pub(super) fn wanted_of(&mut self, expr: &Expr) -> Option<Type> {
-        self.wanted.remove(&key(expr))
+        let wanted = self.wanted.remove(&key(expr))?;
+        Some(without_null(&wanted).clone())
+    }
+
+    /// The type a call in a place for `wanted` is made for, null included, if
+    /// only that place says which it is: `if(c) decode(text) else name` reads
+    /// a `String?` where one is declared, not a `String` after its `else`.
+    pub(super) fn answer_as_wanted(
+        &mut self,
+        expr: &Expr,
+        function: &Type,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let Some(wanted @ Type::Nullable(_)) = self.wanted.get(&key(expr)).cloned() else {
+            return Ok(());
+        };
+        let Expr::Call { callee, .. } = expr else {
+            return Ok(());
+        };
+        let Expr::Identifier { name, .. } = callee.as_ref() else {
+            return Ok(());
+        };
+        let Type::Function(params, result) = self.resolve(function) else {
+            return Ok(());
+        };
+        let result = self.resolve(&result);
+        // One of the function's own, not that of an argument, or of something
+        // around the call whose type is not known yet.
+        let declared = self.lookup(name).map(|binding| binding.ty.clone());
+        let is_own = matches!(result, Type::Var(_))
+            && !params
+                .iter()
+                .any(|param| self.mentions(param, |ty| matches!(ty, Type::Var(_))))
+            && matches!(declared.map(|ty| self.resolve(&ty)), Some(Type::Function(_, declared))
+                if self.resolve(&declared) != result);
+        if is_own {
+            self.unify(result, wanted, span)?;
+        }
+        Ok(())
     }
 
     /// Let the open arguments of `made`, the type a constructor makes, be those
-    /// of `wanted` that may be null.
+    /// of `wanted`.
     pub(super) fn make_as_wanted(&mut self, made: &Type, wanted: Option<Type>) {
         let (name, made, wanted_name, wanted) = match (self.resolve(made), wanted) {
             (Type::Record(name, made), Some(Type::Record(wanted_name, wanted)))
@@ -358,7 +431,7 @@ impl TypeChecker {
         }
         for (made, wanted) in made.into_iter().zip(wanted) {
             if let Type::Var(id) = made
-                && self.mentions(&wanted, |ty| matches!(ty, Type::Nullable(_)))
+                && !self.mentions(&wanted, |ty| matches!(ty, Type::Dynamic))
                 && !occurs_in(GenericVar::Type(id), &wanted)
             {
                 self.bind_var(GenericVar::Type(id), wanted);

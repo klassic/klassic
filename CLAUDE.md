@@ -373,7 +373,7 @@ When adding syntax or semantics:
   for the records and enums of a program are made by `json_forms.rs`.
 - Algebraic data types: `enum Option<a> { case Some(value: a); case None }` and
   Scala-style postfix pattern matching (`o match { case Some(v) => v; case None
-  => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`; `case 1 | 2` has
+  => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`, records `#Point(x, y)`; `case 1 | 2` has
   several patterns, which bind the same names if any; `case null` is the absent
   value. Enums are real nominal types in the checker (match exhaustiveness and
   unreachable arms are diagnosed); native builds compile
@@ -388,7 +388,7 @@ When adding syntax or semantics:
   `std.zone`, `std.date`, `std.format`, `std.decimal`, `std.bigint`, `std.log`, `std.metrics`, `std.trace`, `std.compress`, `std.zstd`, `std.archive`, `std.image`, `std.concurrent` (tasks, locks, channels), `std.workers`, `std.parallel` (one part per operating system under `stdlib/std/parallel/`), `std.regex` (the builtin
   `matches` uses it as well), `std.gui`
   (shared parts and one backend per operating system under `stdlib/std/gui/`), `std.net` (likewise,
-  under `stdlib/std/net/`), `std.dns` (likewise), `std.http`, `std.http2` (what `std.http` uses for servers, and `std.grpc`), `std.websocket`, `std.web`, `std.url`, `std.tls` (likewise, under
+  under `stdlib/std/net/`), `std.dns` (likewise), `std.http`, `std.http2` (what `std.http` and `std.grpc` use), `std.websocket`, `std.web`, `std.url`, `std.tls` (likewise, under
   `stdlib/std/tls/`), `std.x509`, `std.crypto`, `std.uuid`,
   `std.password`, `std.jwt`, `std.postgres`, `std.mysql`,
   `std.sqlite`, `std.redis`, `std.mail`, `std.sorted`, `std.queue`, `std.cache`.

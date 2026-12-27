@@ -53,11 +53,12 @@ pub(super) fn curried_call(mut error: Diagnostic, callee: &Expr, rest: &[Expr]) 
         span,
     } = callee
         && error.span == Some(*span)
-        && error.message.ends_with(&format!(
+        && let wrong = format!(
             " expects {} arguments but got {}",
             first.len() + rest.len(),
             first.len()
-        ))
+        )
+        && let Some(at) = error.message.find(&wrong)
     {
         let name = match function.as_ref() {
             // A function with the name of a builtin has an ending behind `$`.
@@ -65,6 +66,8 @@ pub(super) fn curried_call(mut error: Diagnostic, callee: &Expr, rest: &[Expr]) 
             Expr::FieldAccess { field, .. } => field,
             _ => "f",
         };
+        // What the method looks like says less than this.
+        error.message.truncate(at + wrong.len());
         error.message += &format!("; they go into one pair of parentheses: `{name}(a, b)`");
     }
     error
@@ -78,13 +81,36 @@ pub(super) fn member(target: &Type, field: &str) -> Option<&'static str> {
     Some(match field {
         "length" | "len" | "count" if is_collection => "it is `size()`",
         "size" | "len" | "count" if *target == Type::String => "it is `length()`",
+        "isDigit" | "isNumeric" | "isdigit" if *target == Type::String => {
+            "`isDigits(text)` of `std.unicode` tells"
+        }
+        "isLetter" | "isAlpha" | "isAlphabetic" | "isalpha" if *target == Type::String => {
+            "`isLetters(text)` of `std.unicode` tells"
+        }
+        "isSpace" | "isWhitespace" | "isspace" if *target == Type::String => {
+            "`isSpaces(text)` of `std.unicode` tells"
+        }
         "push" | "append" | "add" | "push_back" | "prepend" if is_list => {
             "a list never changes: `xs + [x]` is a new one; an `Array` has `push`"
         }
         "append" | "add" | "push_back" if is_array => "it is `push(x)`",
         "forEach" | "each" if is_collection => "write `foreach(x in xs) { ... }`",
+        _ if matches!(target, Type::Enum(name, _) if name.starts_with("__Tuple")) => {
+            "a tuple has `t._1`, `t._2` and so on, and is taken apart by `val (a, b) = t`"
+        }
         _ => return None,
     })
+}
+
+/// For a type class that has no instance for `arguments`.
+pub(super) fn instance(class: &str, arguments: &[Type]) -> Option<&'static str> {
+    match arguments {
+        [Type::Enum(name, _)] if class.ends_with("JsonForm") && name == "Result" => Some(
+            "; `decode` answers the value itself, `attempt(() => decode(text))` of \
+             `std.result` a `Result`",
+        ),
+        _ => None,
+    }
 }
 
 /// The method that does for `target` what `field` does elsewhere.
@@ -101,7 +127,7 @@ pub(super) fn method(target: &Type, field: &str) -> Option<&'static str> {
             "enumerate" | "withIndex" => "zipWithIndex",
             "foldl" | "inject" => "foldLeft",
             "foldr" => "foldRight",
-            "findIndex" => "indexOf",
+            "indexWhere" | "indexOfFirst" | "position" => "findIndex",
             "sortedBy" => "sortBy",
             "sortedWith" => "sortWith",
             "flat" | "concat" => "flatten",

@@ -27,7 +27,7 @@ the `klassic` that printed it.
 | `elif`, `c ? a : b` | `else if`, `if(c) a else b` |
 | `for x in xs`, `for (x <- xs)`, `0..n` | `foreach(x in xs) { }`, `foreach(i in range(0, n)) { }` with `import std.list` |
 | `match x { A => 1, B => 2 }` | `x match { case A => 1; case B => 2 }` |
-| `x => x + 1`, `\|x\| x + 1` | `(x) => x + 1`, or `_ + 1` |
+| `x => x + 1`, `\|x\| x + 1` | `(x) => x + 1`, or `_ + 1`, `_.trim()` |
 | `"${x}"`, `"{x}"`, `f"..."` | `"#{x}"`, with any expression inside |
 | `'a'`, `'text'` | `"a"`, `"text"`; there is no type for one character |
 | `List[Int]`, `Bool`, `str`, `void` | `List<Int>`, `Boolean`, `String`, `Unit` |
@@ -131,8 +131,8 @@ println(squares)                                // [100, 1, 4, 9]
 foreach((who, age) in ages) { if(age > 30) println(who) }  // ann
 ```
 
-`xs.zip(ys)` and `m.pairs()` answer tuples, but `xs.zipWithIndex()` records with `item`
-and `index`, and `xs.groupBy(f)` records with `key` and `items`.
+`xs.zip(ys)`, `m.pairs()` and `xs.zipWithIndex()`, `(x, i)`, answer tuples, and
+`xs.groupBy(f)` a `Map` with a list for each key.
 
 To build a long text in a loop, push the parts to an `Array<String>` and `join("")`.
 
@@ -140,6 +140,7 @@ To build a long text in a loop, push the parts to an `Array<String>` and `join("
 
 ```klassic
 record Point { x: Int; y: Int }
+record Window { title: String; width: Int = 640; tags: List<String> = [] }
 enum Shape {
   case Circle(center: #Point, radius: Double)
   case Line(from: #Point, to: #Point)
@@ -147,6 +148,8 @@ enum Shape {
 }
 val p = #Point(1, 2)
 println(p.copy(y = 5))              // #Point(1, 5)
+val #Point(px, py) = p              // also `case #Point(x, 0) =>` and `foreach(#Point(x, y) in ps)`
+println(#Window("a", tags = ["x"])) // #Window(a, 640, [x])
 
 def size(s: Shape): Double = s match {
   case Circle(_, r) if r > 100.0 => 100.0
@@ -208,10 +211,12 @@ and others build on these. Where names may differ from what you expect:
 
 - `std.json`: `parse(text)` answers a `Result` with a `Json`, which has `j.field("a")`,
   `j.item(0)`, `j.asString()` and so on, each an `Option`; `stringify(j)` writes it.
+  Records and enums need no such steps: `encode(user)` is a text, and
+  `val user: #User = decode(text)` reads one; `attempt(() => decode(text))` has a `Result`.
 - `std.concurrent`: `val t = task(() => work())`, then `t.await()`; `lock()`, `channel()`.
 - `std.time`: `nowMillis()`, `millisOf(2024, 2, 28)`, `toDate(millis)`; time zones are in
   `std.zone`.
-- `std.decimal`: `decimal("1.10").plus(d)`, `times`, `toFixed(2)`; it has no operators.
+- `std.decimal`: `decimal("1.10") + d`, `*`, `<`, `toFixed(2)`; `decimalOf(3L)` of a number.
 - `getEnv("HOME")` reads the environment and stops if there is none; ask `hasEnv` first.
 
 ## Modules and tests

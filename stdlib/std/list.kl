@@ -101,16 +101,25 @@ def dropWhile(xs: List<'a>, p: ('a) => Boolean): List<'a> =
   else if(p(head(xs))) dropWhile(tail(xs), p)
   else xs
 
+// The index of the first element for which `p` holds, or -1 if there is none.
+def findIndex(xs: List<'a>, p: ('a) => Boolean): Int = {
+  mutable i = 0
+  foreach(x in xs) {
+    if(p(x)) return i
+    i += 1
+  }
+  -1
+}
+
 // ---------- zipWithIndex ----------------------------------------------------
 
 // The pairs of `xs`, numbered from `i`, last one first, in front of `acc`.
-private def zipWithIndexOnto(xs: List<'a>, i: Int, acc: List<{ item: 'a; index: Int }>): List<{ item: 'a; index: Int }> =
+private def zipWithIndexOnto(xs: List<'a>, i: Int, acc: List<('a, Int)>): List<('a, Int)> =
   if(isEmpty(xs)) acc
-  else zipWithIndexOnto(tail(xs), i + 1, cons(record { item: head(xs); index: i })(acc))
+  else zipWithIndexOnto(tail(xs), i + 1, cons((head(xs), i))(acc))
 
 // Pair each element with its zero-based index.
-// Returns List<{ item: a; index: Int }>.
-def zipWithIndex(xs: List<'a>): List<{ item: 'a; index: Int }> = reverse(zipWithIndexOnto(xs, 0, []))
+def zipWithIndex(xs: List<'a>): List<('a, Int)> = reverse(zipWithIndexOnto(xs, 0, []))
 
 // ---------- maxBy / minBy ---------------------------------------------------
 
@@ -229,7 +238,7 @@ def partition(xs: List<'a>, p: ('a) => Boolean): (List<'a>, List<'a>) =
 // ---------- groupBy ---------------------------------------------------------
 
 // The elements of `xs` for each value of `key(x)`, in their order.
-def groupToMap(xs: List<'a>, key: ('a) => 'k): Map<'k, List<'a>> = {
+def groupBy(xs: List<'a>, key: ('a) => 'k): Map<'k, List<'a>> = {
   mutable groups: Map<'k, Array<'a>> = Map#empty()
   foreach(x in xs) {
     val k = key(x)
@@ -240,12 +249,8 @@ def groupToMap(xs: List<'a>, key: ('a) => 'k): Map<'k, List<'a>> = {
   Map#fromLists(Map#keys(groups), map(Map#values(groups), (group) => Array#toList(group)))
 }
 
-// Group elements of `xs` by the value returned by `key(x)`.
-// Returns a list of records { key: K; items: List<V> } in insertion order.
-def groupBy(xs, key) = {
-  val groups = groupToMap(xs, key)
-  map(Map#keys(groups), (k) => record { key: k; items: groups[k] })
-}
+@deprecated("use groupBy(xs, key)")
+def groupToMap(xs: List<'a>, key: ('a) => 'k): Map<'k, List<'a>> = groupBy(xs, key)
 
 // ---------- mkString --------------------------------------------------------
 
@@ -305,6 +310,7 @@ extension <a>(this: List<a>) {
   def reverse() = reverse(this)
   def at(i) = at(this, i)
   def indexOf(x) = indexOf(this, x)
+  def findIndex(p) = findIndex(this, p)
   def last() = last(this)
   def flatMap(f) = flatMap(this, f)
   def distinct() = distinct(this)
@@ -324,9 +330,8 @@ extension <a>(this: List<a>) {
   def unzip() = unzip(this)
   // Split into (those that satisfy p, the others).
   def partition(p) = partition(this, p)
-  // Group by a key function, returning records {key, items}.
+  // The elements for each value of `key(x)`, as a map.
   def groupBy(key) = groupBy(this, key)
-  def groupToMap(key) = groupToMap(this, key)
   // Join with toString and separator: `xs.mkString("-")`.
   def mkString(sep) = mkString(this, sep)
   def takeWhile(p) = takeWhile(this, p)
@@ -354,7 +359,11 @@ extension <a>(this: List<a>) {
   // `foldRight`, since the same-named extension method would shadow it.
   def foldRight(init) = (f) => foldLeft(reverse(this))(init)((acc, x) => f(x, acc))
 
+  def toSet(): Set<a> = Set#fromList(this)
+
   // Older names, kept so existing programs still build.
+  @deprecated("use .groupBy(key)")
+  def groupToMap(key) = groupBy(this, key)
   @deprecated("use .isEmpty()")
   def isEmptyList() = isEmpty(this)
   @deprecated("use .size()")

@@ -5,9 +5,11 @@
 //! `JsonForm` for each of its records and enums whose parts have one. They are
 //! written as source code, like the `copy` of `record_copies.rs`.
 
-use klassic_span::SourceFile;
 use klassic_span::collections::{HashMap, HashSet};
-use klassic_syntax::{Expr, RecordField, parse_source, separate_name, written_name};
+use klassic_span::{SourceFile, Span};
+use klassic_syntax::{
+    Expr, RecordField, is_default_name, parse_source, separate_name, written_name,
+};
 
 use crate::source_view::UserSourceView;
 use crate::{is_library_place, mangled_def_name};
@@ -83,13 +85,22 @@ impl Names {
     }
 }
 
+/// A field of a record or of a case.
+struct Field<'a> {
+    name: &'a str,
+    /// Its type as text.
+    ty: &'a str,
+    /// The function that answers with its default value.
+    default: Option<&'a str>,
+}
+
 /// The parts of one type: a record has one case, without a name.
 struct Shape<'a> {
     name: &'a str,
     type_params: &'a [String],
     is_record: bool,
     own: bool,
-    cases: Vec<(&'a str, Vec<(&'a str, &'a str)>)>,
+    cases: Vec<(&'a str, Vec<Field<'a>>)>,
 }
 
 /// Declare the instances behind everything else. `view` tells which types are
@@ -229,9 +240,20 @@ fn is_used(expr: &Expr, functions: &HashSet<&str>, names: &Names, view: &UserSou
 }
 
 fn shapes<'a>(expressions: &'a [Expr], view: &UserSourceView) -> Vec<Shape<'a>> {
+    let values: HashMap<Span, &str> = expressions
+        .iter()
+        .filter_map(|expression| match expression {
+            Expr::DefDecl { name, span, .. } if is_default_name(name) => Some((*span, name)),
+            _ => None,
+        })
+        .map(|(span, name)| (span, name.as_str()))
+        .collect();
     let written = |field: &'a RecordField| {
-        let annotation = field.annotation.as_ref()?;
-        Some((field.name.as_str(), annotation.text.as_str()))
+        Some(Field {
+            name: &field.name,
+            ty: &field.annotation.as_ref()?.text,
+            default: field.default.and_then(|span| values.get(&span).copied()),
+        })
     };
     expressions
         .iter()
@@ -262,7 +284,11 @@ fn shapes<'a>(expressions: &'a [Expr], view: &UserSourceView) -> Vec<Shape<'a>> 
                     .iter()
                     .map(|variant| {
                         let params = variant.params.iter();
-                        let params = params.map(|(name, ty)| (name.as_str(), ty.text.as_str()));
+                        let params = params.map(|(name, ty)| Field {
+                            name,
+                            ty: &ty.text,
+                            default: None,
+                        });
                         (variant.name.as_str(), params.collect())
                     })
                     .collect(),
@@ -336,7 +362,7 @@ fn with_forms<'a>(
     let words = |shape: &Shape<'a>| -> Option<Vec<&'a str>> {
         let mut words = Vec::new();
         for (case, fields) in &shape.cases {
-            for (name, ty) in fields {
+            for Field { name, ty, .. } in fields {
                 if !case.is_empty() && *name == "type" {
                     return None;
                 }
@@ -416,27 +442,33 @@ fn instance(shape: &Shape, names: &Names) -> String {
             .collect();
         needs = format!(" {}", each.join(", "));
     }
-    let read = |fields: &[(&str, &str)]| -> String {
+    let read = |fields: &[Field]| -> String {
         let read: Vec<String> = fields
             .iter()
-            .map(|(name, ty)| {
+            .map(|Field { name, ty, default }| {
                 let member = if is_optional(ty) {
                     format!("{}(members, \"{name}\")", function("jsonOptionalMember"))
                 } else {
                     format!("{}(members, \"{name}\", place)", function("jsonMember"))
                 };
-                format!(
+                let value = format!(
                     "{read_json}({member}, {}(place, \"{name}\"))",
                     function("jsonBelow")
-                )
+                );
+                match default {
+                    Some(default) => {
+                        format!("if(Map#containsKey(members, \"{name}\")) {value} else {default}()")
+                    }
+                    None => value,
+                }
             })
             .collect();
         read.join(", ")
     };
-    let members = |head: Option<String>, fields: &[(&str, &str)], of: &str| -> String {
+    let members = |head: Option<String>, fields: &[Field], of: &str| -> String {
         let each = fields
             .iter()
-            .map(|(name, _)| format!("\"{name}\": {to_json}({of}{name})"));
+            .map(|Field { name, .. }| format!("\"{name}\": {to_json}({of}{name})"));
         let all: Vec<String> = head.into_iter().chain(each).collect();
         format!("{object}(%[{}])", all.join(", "))
     };
@@ -467,7 +499,9 @@ fn instance(shape: &Shape, names: &Names) -> String {
     )
 }
 
-type Fields<'a> = [(&'a str, &'a str)];
+/// Writes an object: a member to begin with, one for each field, and what the
+/// names of these stand behind.
+type Members<'a> = dyn Fn(Option<String>, &[Field], &str) -> String + 'a;
 
 /// Cases that all hold nothing are written as texts, others as objects whose
 /// member `type` names the case.
@@ -476,8 +510,8 @@ fn enum_bodies(
     names: &Names,
     function: &dyn Fn(&str) -> String,
     open: &str,
-    read: &dyn Fn(&Fields) -> String,
-    members: &dyn Fn(Option<String>, &Fields, &str) -> String,
+    read: &dyn Fn(&[Field]) -> String,
+    members: &Members,
 ) -> (String, String) {
     let text = &names.text;
     let plain = shape.cases.iter().all(|(_, fields)| fields.is_empty());
@@ -512,7 +546,7 @@ fn enum_bodies(
     for ((case, fields), name) in shape.cases.iter().zip(&cases) {
         let held: Vec<String> = fields
             .iter()
-            .map(|(name, _)| format!("the_{name}"))
+            .map(|field| format!("the_{}", field.name))
             .collect();
         let pattern = if held.is_empty() {
             (*case).to_owned()

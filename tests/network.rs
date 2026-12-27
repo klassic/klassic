@@ -593,6 +593,64 @@ fn https_server_answers_openssl() {
     }
 }
 
+/// A session speaks HTTP/2 with servers that do: many threads, one connection.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn http_session_shares_one_connection_over_http2() {
+    let p256 = ["ec", "-pkeyopt", "ec_paramgen_curve:P-256"];
+    let [certificate, secret] = make_certificate("session-two", &p256);
+    let (_running, port) = start_server(&format!(
+        "import std.net.{{listen}}\n\
+         import std.http\n\
+         import std.option\n\
+         import std.tls.{{identity}}\n\
+         val who = identity(FileInput#all({certificate:?}), FileInput#all({secret:?}))\n\
+         val listener = listen(0)\n\
+         println(listener.port)\n\
+         serveTlsOn(listener, (r) => {{\n\
+           if(r.path == \"/move\") respond(302, \"\").withHeader(\"Location\", \"/there\").withHeader(\"Set-Cookie\", \"a=1\")\n\
+           else if(r.path == \"/lines\") respondStream(200, \"text/plain\", (out) => foreach(n in [1 2 3]) out.write(\"#{{n}}\\n\"))\n\
+           else respond(200, \"#{{r.method}} #{{r.path}} #{{length(r.body)}} #{{r.header(\"cookie\").getOrElse(\"-\")}}\")\n\
+         }}, who, idle = 1500)\n"
+    ));
+    let path = source_file(&format!(
+        "import std.concurrent\n\
+         import std.http\n\
+         import std.list\n\
+         val s = session()\n\
+         val base = \"https://localhost:{port}\"\n\
+         println(s.get(base + \"/a?b\").body)\n\
+         println(s.post(base + \"/b\", \"x\".repeat(300000)).body)\n\
+         println(s.get(base + \"/move\").status)\n\
+         println(s.get(base + \"/there\").body)\n\
+         println(s.request(\"HEAD\", base + \"/c\").body == \"\")\n\
+         println(s.getStream(base + \"/lines\", (r, reader) => reader.readAll().replaceAll(\"\\n\", \";\")))\n\
+         val asked = range(0, 8).map((i) => task(() => s.post(base + \"/#{{i}}\", \"abc\").body))\n\
+         println(asked.map((t) => t.await()))\n\
+         println(\"#{{s.shared.size()}} #{{s.open.size()}}\")\n\
+         sleep(2500)\n\
+         println(s.post(base + \"/later\", \"abc\").body)\n\
+         s.close()\n\
+         println(s.shared.size())\n"
+    ));
+    let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+        .arg(&path)
+        .env("SSL_CERT_FILE", &certificate)
+        .output()
+        .expect("klassic should run");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "GET /a 0 -\nPOST /b 300000 -\n200\nGET /there 0 a=1\ntrue\n1;2;3;\n\
+         [POST /0 3 a=1, POST /1 3 a=1, POST /2 3 a=1, POST /3 3 a=1, POST /4 3 a=1, \
+         POST /5 3 a=1, POST /6 3 a=1, POST /7 3 a=1]\n1 0\nPOST /later 3 a=1\n0\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for file in [path, certificate, secret] {
+        let _ = fs::remove_file(file);
+    }
+}
+
 /// One frame of a WebSocket client.
 fn client_frame(first: u8, data: &[u8]) -> Vec<u8> {
     let mask = [1, 2, 3, 4];

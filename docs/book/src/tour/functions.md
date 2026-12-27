@@ -119,6 +119,20 @@ val mul3 = 3 * _
 println(inc(10))       // 11
 ```
 
+The function is the whole argument, or whatever else the placeholder stands in,
+with its operators and method calls. Each `_` is a parameter of its own:
+
+```klassic
+import std.list
+
+println([1, 2].map(_ * 2 + 1))              // [3, 5]
+println([" a ", "b"].map(_.trim().length()))   // [1, 1]
+println([1, 2, 3].foldLeft(0, _ + _))       // 6
+```
+
+An argument that is only `_` belongs to the call: `xs.map(add(_, 1))` is
+`xs.map((x) => add(x, 1))`.
+
 ## First-class functions
 
 Functions are values. Pass them around freely:

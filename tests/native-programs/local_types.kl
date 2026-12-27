@@ -1,0 +1,51 @@
+// Records, enums and extensions declared in functions and blocks.
+import std.json
+import std.list
+
+record Item { name: String }
+enum Mark { case Small; case Big(n: Int) }
+
+def first(): String = {
+  record Item { id: Int; tags: List<String> = [] }
+  enum Mark { case Big(text: String); case Other }
+  val item = #Item(1)
+  println(item.copy(id = 2))
+  println([Big("x"), Other])
+  val marks: List<Mark> = [Big("y")]
+  marks[0] match { case Big(text) => text; case Other => "?" }
+}
+println(first())
+
+def larger(a: Int, b: Int): Int = if(a > b) a else b
+def second(xs: List<Int>): Int = {
+  enum Tree { case Leaf; case Node(left: Tree, value: Int, right: Tree) }
+  extension (this: Tree) {
+    def add(x: Int): Tree = this match {
+      case Leaf => Node(Leaf, x, Leaf)
+      case Node(l, v, r) => if(x < v) Node(l.add(x), v, r) else Node(l, v, r.add(x))
+    }
+    def depth(): Int = this match { case Leaf => 0; case Node(l, _, r) => 1 + larger(l.depth(), r.depth()) }
+  }
+  xs.foldLeft(Leaf, (t: Tree, x) => t.add(x)).depth()
+}
+println(#Item("outer"))
+println([Small, Big(3)])
+println(second([3, 1, 2, 5]))
+
+def third(text: String): Int = {
+  record Point { y: Int; x: Int = 7 }
+  val points: List<#Point> = decode(text)
+  println(points)
+  points.map(_.x).sum()
+}
+println(third("""[{"y": 1}, {"y": 2, "x": 3}]"""))
+
+foreach(i in range(0, 2)) {
+  record Step { at: Int }
+  println(#Step(i))
+}
+val made = [1, 2].map((n) => {
+  enum Kind { case Odd; case Even }
+  if(n % 2 == 0) Even else Odd
+})
+println(made)

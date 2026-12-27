@@ -9,13 +9,13 @@ import std.result.{attempt}
 enum Tag { case Num(n: Int); case Many(xs: List<Int>); case Nothing }
 
 def keysThatSayLittle(): Unit = {
-  val m = [[1L, 3L], [], [1L]].groupToMap((x) => x)
+  val m = [[1L, 3L], [], [1L]].groupBy((x) => x)
   println(m[[]])
   println(m.get([]))
   println(m.containsKey([]))
   println(m.getOrElse([], [[7L]]))
   println(m.remove([]))
-  println([[1], [2]].groupToMap((x) => [x]).get([]))
+  println([[1], [2]].groupBy((x) => [x]).get([]))
   val o = %[Some(1): "one", None: "none"]
   println(o[None])
   println(o[Some(1)])

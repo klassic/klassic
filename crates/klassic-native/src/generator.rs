@@ -545,6 +545,11 @@ fn without_null(ty: ValueType) -> ValueType {
     }
 }
 
+fn is_record_pattern(pattern: &Pattern) -> bool {
+    matches!(pattern, Pattern::Constructor { name, .. }
+        if name.starts_with(klassic_syntax::RECORD_PATTERN))
+}
+
 fn is_list_pattern(pattern: &Pattern) -> bool {
     matches!(pattern, Pattern::Constructor { name, .. }
         if name == klassic_syntax::EMPTY_LIST_PATTERN || name == klassic_syntax::LIST_PATTERN)
@@ -1085,6 +1090,10 @@ fn peel_block(expr: &Expr) -> &Expr {
 /// way. Nesting is respected, so `Pair<List<Int>, Int>` gives two arguments.
 fn split_type_arguments(text: &str) -> Option<(&str, Vec<String>)> {
     let open = text.find('<')?;
+    // `() => List<Int>` is a function.
+    if text[..open].contains('(') {
+        return None;
+    }
     let inner = text.strip_suffix('>')?.get(open + 1..)?;
     let mut arguments = Vec::new();
     let mut depth = 0usize;
@@ -2167,8 +2176,14 @@ impl<M: Machine> Emitter<M> {
         }
         // An array changes in place, whoever asks for it. Without a function
         // in it there is one instantiation: two that name themselves could
-        // not be told to be the same.
+        // not be told to be the same. Nor is there an end to the lambdas in a
+        // lazy list, `Cons(head: a, tail: () => Stream<a>)`, each of which
+        // captures the one before it.
+        let declares_function = |fields: &Vec<String>| fields.iter().any(|f| f.contains("=>"));
         let open = self.is_array_enum(enum_index)
+            || self.enum_annotations[enum_index]
+                .iter()
+                .any(declares_function)
             || (self.open_annotations && arguments.iter().any(|text| text.contains("=>")));
         // `#P` and `P` are one type.
         let written = arguments
@@ -2529,25 +2544,24 @@ impl<M: Machine> Emitter<M> {
             self.emit_enum_object(tag, &parts);
         }
         // An enum with no type parameters has one shape for every value, taken
-        // from its declaration; only a generic one varies per value.
-        if !self.enum_is_generic[enum_index]
-            && let Some(shape) = self.canonical_enum_shape(enum_index, span)
-        {
-            // A function that goes into a payload becomes one of those a call
-            // of the payload can reach.
-            let declared = self.enum_shapes[shape as usize].1[tag].clone();
-            for (given, declared) in payload.into_iter().zip(declared) {
-                self.merge_types(given, declared);
-            }
+        // from its declaration. A generic one whose arguments this constructor
+        // pins down has one too, which is what keeps a self-referential one
+        // from describing one more level on every use.
+        let declared = if self.enum_is_generic[enum_index] {
+            self.canonical_applied_enum_shape(enum_index, tag, &payload, span)
+        } else {
+            self.canonical_enum_shape(enum_index, span)
+        };
+        let Some(shape) = declared else {
+            let shape = self.intern_enum_shape(enum_index, tag, payload);
             return Ok(ValueType::Enum(shape));
+        };
+        // A function that goes into a payload becomes one of those a call of
+        // the payload can reach.
+        let declared = self.enum_shapes[shape as usize].1[tag].clone();
+        for (given, declared) in payload.into_iter().zip(declared) {
+            self.merge_types(given, declared);
         }
-        // A generic enum whose arguments this constructor pins down has a
-        // canonical shape too, which is what keeps a self-referential one from
-        // describing one more level on every use.
-        if let Some(shape) = self.canonical_applied_enum_shape(enum_index, tag, &payload, span) {
-            return Ok(ValueType::Enum(shape));
-        }
-        let shape = self.intern_enum_shape(enum_index, tag, payload);
         Ok(ValueType::Enum(shape))
     }
 
@@ -2777,7 +2791,9 @@ impl<M: Machine> Emitter<M> {
             return actual == expected
                 || self.fits(elem_value_type(actual), elem_value_type(expected));
         }
-        assignable(actual, expected)
+        // Nothing gets there from what ends the program.
+        actual == ValueType::Never
+            || assignable(actual, expected)
             || (!matches!(expected, ValueType::Nullable(_))
                 && is_kept_alike(actual, expected)
                 && self.merge_types(actual, expected).is_some_and(|merged| {
@@ -3113,6 +3129,15 @@ impl<M: Machine> Emitter<M> {
                 ValueType::EmptyList => args.is_empty(),
                 _ => false,
             },
+            Pattern::Constructor { args, .. } if is_record_pattern(pattern) => {
+                let ValueType::Record(index) = present else {
+                    return false;
+                };
+                let fields = self.records[index as usize].fields.clone();
+                args.iter()
+                    .zip(fields)
+                    .all(|(argument, (_, ty))| self.bind_pattern_types(ty, argument, locals))
+            }
             Pattern::Constructor { name, args, .. } => {
                 let ValueType::Enum(shape) = present else {
                     return false;
@@ -3258,6 +3283,33 @@ impl<M: Machine> Emitter<M> {
                         slot: part,
                         tag_slot: None,
                         ty: *ty,
+                    };
+                    if !self.emit_pattern(part, argument, next, bound, span)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Pattern::Constructor { args, .. } if is_record_pattern(pattern) => {
+                let ValueType::Record(index) = ty else {
+                    return Err(unsupported(
+                        span,
+                        &format!("a record pattern on {}", type_display_name(ty)),
+                    ));
+                };
+                let fields = self.records[index as usize].fields.clone();
+                for (position, (argument, (_, ty))) in args.iter().zip(fields).enumerate() {
+                    if matches!(argument, Pattern::Wildcard { .. }) {
+                        continue;
+                    }
+                    self.load_slot(Reg::X0, slot);
+                    self.emit_load_field(Reg::X0, position as u32 * 8, ty);
+                    let part = self.reserve_locals(8);
+                    self.store_slot(Reg::X0, part);
+                    let part = Matched {
+                        slot: part,
+                        tag_slot: None,
+                        ty,
                     };
                     if !self.emit_pattern(part, argument, next, bound, span)? {
                         return Ok(false);

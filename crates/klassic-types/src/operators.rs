@@ -7,7 +7,7 @@
 //! expressions; `arrange_method_calls` then writes them as calls, so that no
 //! later pass knows of them.
 
-use klassic_span::collections::HashMap;
+use klassic_span::collections::{HashMap, HashSet};
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{BinaryOp, Expr, UnaryOp};
 
@@ -17,7 +17,7 @@ use super::{Type, TypeChecker, display_type, resolve_user_extension_method_type,
 /// The method for `-a`.
 pub(super) const NEGATE: &str = "negate";
 
-const COMPARE: &str = "compare";
+pub(super) const COMPARE: &str = "compare";
 
 /// Every method that an operator can stand for.
 pub(super) const METHODS: &[&str] = &[
@@ -45,6 +45,29 @@ pub(super) fn method_of(op: BinaryOp) -> Option<&'static str> {
     })
 }
 
+/// In front of the method's name in a constraint for an operator. No method can
+/// be called that.
+pub(super) const OPERATOR: &str = "operator ";
+
+/// The built-in type class with the operator that `method` is for.
+pub(super) fn class_of(method: &str) -> &'static str {
+    if method == "plus" { "Plus" } else { "Num" }
+}
+
+/// The methods for operators that `expressions` declare for their types.
+pub(super) fn declared_in(expressions: &[Expr]) -> HashSet<&'static str> {
+    let methods = expressions.iter().flat_map(|expression| match expression {
+        Expr::ExtensionDeclaration { methods, .. } => methods.as_slice(),
+        _ => &[],
+    });
+    methods
+        .filter_map(|method| match method {
+            Expr::DefDecl { name, .. } => METHODS.iter().copied().find(|known| known == name),
+            _ => None,
+        })
+        .collect()
+}
+
 fn is_declared(ty: &Type) -> bool {
     matches!(ty, Type::Record(..) | Type::Enum(..) | Type::Named(_))
 }
@@ -64,6 +87,65 @@ impl TypeChecker {
     pub(super) fn has_operator(&self, ty: &Type, method: &str) -> bool {
         let ty = self.resolve(ty);
         is_declared(&ty) && resolve_user_extension_method_type(&ty, method).is_some()
+    }
+
+    /// Whether an operator on a value of unknown type waits for that type: the
+    /// program has a type with its own `method`. What it needs is a constraint
+    /// of the function around it, as the methods called on such a value are.
+    pub(super) fn leave_operator_open(&mut self, ty: &Type, method: &str, span: Span) -> bool {
+        // The methods of the library are generic by its type classes.
+        if self.in_extension || !self.own_operators.contains(method) {
+            return false;
+        }
+        let used = Type::Function(Vec::new(), Box::new(ty.clone()));
+        self.require_member(ty.clone(), &format!("{OPERATOR}{method}"), used, span);
+        true
+    }
+
+    /// The type of an operator that was left open is known now.
+    pub(super) fn solve_open_operator(
+        &mut self,
+        ty: &Type,
+        method: &str,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let ty = self.resolve(ty);
+        if self.has_operator(&ty, method) {
+            self.reached_operators.insert(method.to_string());
+            let found = self.member_type(&ty, method, span, false)?;
+            self.select_method(None);
+            let result = if method == COMPARE {
+                Type::Int
+            } else {
+                ty.clone()
+            };
+            let params = if method == NEGATE { vec![] } else { vec![ty] };
+            self.unify(
+                self.resolve(&found),
+                Type::Function(params, Box::new(result)),
+                span,
+            )?;
+            return Ok(());
+        }
+        let is_known = method == COMPARE
+            || ty.is_numeric()
+            || ty.is_dynamic_like()
+            || matches!(ty, Type::Var(_))
+            || method == "plus" && matches!(ty, Type::String | Type::List(_));
+        if is_known {
+            return Ok(());
+        }
+        let class = class_of(method);
+        let shown = display_type(&ty);
+        let hint = if is_declared(&ty) {
+            format!(" -- an extension method `{method}` for it would be used here")
+        } else {
+            String::new()
+        };
+        Err(type_error(
+            span,
+            format!("missing instance for {class}<{shown}>{hint}"),
+        ))
     }
 
     /// The type of `lhs op rhs` if the operator stands for a method.

@@ -1,0 +1,20 @@
+enum T { case Leaf(v: Int); case Node(l: T, r: T); case Nil }
+def f(t: T): Int = t match {
+  case Node(Leaf(a) | Node(Leaf(a), _), Nil | Leaf(1 | 2)) => a
+  case Node(Nil | Node(_, _), r) | Node(r, _) => { val deep = 1; 100 + f(r) + deep }
+  case Leaf(0 | 1) => 5
+  case Leaf(other) => other
+  case Nil => 0
+}
+println(f(Node(Leaf(7), Nil)))
+println(f(Node(Node(Leaf(8), Nil), Leaf(2))))
+println(f(Node(Node(Leaf(8), Nil), Leaf(3))))
+println(f(Node(Leaf(9), Leaf(3))))
+def g(xs: List<Int?>, p: (Int, String)): String = (xs, p) match {
+  case ([null | 1,...rest], (2 | 3, "a" | "b")) => "first #{rest}"
+  case ([] | [_], (n, "c" | "d")) => "second #{n}"
+  case _ => "other"
+}
+println(g([null, 5], (2, "b"))); println(g([1], (3, "a"))); println(g([1], (3, "c"))); println(g([], (4, "d"))); println(g([7, 8], (4, "d")))
+def h(x: Option<Boolean>) = x match { case Some(true | false) => 1; case None => 2 }
+println(h(Some(true)) + h(None))

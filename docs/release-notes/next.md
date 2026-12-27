@@ -13,6 +13,11 @@
   filled in: `%(1 2) == %(2 1)` is now `true`, also inside other values and as
   the key of a map or an element of a set. It was `false`, unlike in most
   languages. To compare the order as well, compare `s.toList()`.
+- `xs.zipWithIndex()` answers tuples `(x, i)`, as `zip` does, not records with `item`
+  and `index`: write `foreach((x, i) in xs.zipWithIndex())`.
+- `xs.groupBy(key)` answers a map with a list for each key, not a list of records with
+  `key` and `items`: write `foreach((key, items) in xs.groupBy(f))`. This is what
+  `groupToMap` was, which is deprecated now.
 
 ## Windows and widgets
 
@@ -103,9 +108,41 @@ More for `std.gui`:
   functions with many texts, lists or records ended the program with "runtime
   invariant violated". It is a "stack overflow" as elsewhere, which `attempt`
   receives.
+- `|` can stand inside a pattern: `case Some(1 | 2)`, `case (0 | 1, "a" | "b")`.
+- `def twice(a, b) = a + b + b` works for records and enums with a `plus` of their
+  own, and for a `Decimal`; so do the other operators, and `val add = (a, b) => a + b`.
+  It was refused with "missing instance for Plus".
+- A field of a record can have a default value: `record Window { title: String;
+  width: Int = 640 }`, `#Window("a")`. `decode` of `std.json` and its relatives take
+  it for a member that is not there.
+- **Records are taken apart like enums:** `case #Point(x, 0) =>` in a `match`,
+  `val #Point(x, y) = p`, `foreach(#Point(x, y) in points)`, and in the parameters of
+  functions and lambdas. The compiler names a value that no `case` covers.
+- Taking apart a tuple that may be null is an error of the check now, also inside
+  of another value: `case Some((a, b))` alone does not cover `Some(null)`.
+- A function or another block can declare records, enums and extension methods of
+  its own. It was refused when one of them was used.
+- A field or method that a small type does not have: the message lists those it has.
+- A placeholder makes a function of the whole expression: `xs.map(_ * 2 + 1)`,
+  `xs.map(_.trim().length())`, `xs.map(f(_) + 1)`. Only the smallest part around it
+  was one before, so that these were type errors.
+- `text.substring(1)` goes to the end of the text, `text.padStart(5)` and
+  `text.padEnd(5)` fill up with spaces.
+- `val first: #Lens<#Person, String> = #Lens((p) => p.name, ...)`: the declared type says
+  what the lambdas in a constructor take, so that `p.copy(name = n)` works in them.
+- Where the type of an `if` or a `match` is declared, an error about its branches is
+  shown at the branch that is of another type, not always at the later one.
+- `#Itm(1)` for a record that is not there is an "unknown record `Itm`", with what
+  may have been meant.
+- A function or method called with too few or too many arguments is named in the
+  message, with its type: "method `at` expects 1 argument but got 0 -- it is a (Int) => String".
 
 ## New in the library
 
+- `m.groups()` of `std.regex`, the texts of all groups of a match.
+- `findIndex(p)` of lists and arrays; arrays also have `find`, `any` and `all`.
+- `text.take(n)` and `text.drop(n)` of `std.string`, as for lists. `takeChars` and
+  `dropChars` are deprecated.
 - `std.sorted`, maps and sets in order; `std.queue`, a queue with two ends and
   one by priority. `std.file` reads and writes piece by piece, locks files and
   knows their size, time and permissions; `std.dir` has `glob`, `walk` and
@@ -175,11 +212,13 @@ More for `std.gui`:
   messages of `std.protobuf`: one message or any number of them, with deadlines,
   codes for errors, compression and encryption.
 - An answer of `std.http` in pieces can end with fields: `out.trailer(name, value)`.
-  `connectTls` takes the protocols to offer to the server, and `Lock` has
+  `connectTlsFor` offers protocols to the server and says which one it takes, and `Lock` has
   `wait(millis)`, which lets others in until something may have changed.
 
 ## Changed
 
+- Several threads can share a `session()` of `std.http`, and it speaks HTTP/2 with
+  `https` servers that do: all requests to a server go over one connection.
 - The client of `std.http` asks for compressed answers and unpacks them, and a
   `session()` keeps cookies and sends them back.
 - `startProcess` of `std.process` takes the `directory` to begin in and variables for
@@ -266,6 +305,8 @@ More for `std.gui`:
 
 ## Fixed
 
+- On Linux and macOS, `klassic server.kl` stopped by a signal, as `kill` and service
+  managers send one, left the program running. Now it is the program.
 - `null` in a list beside a plain value could end the program, as in
   `Several([1, null], 3)` for `case Several(xs: List<a>, y: a)`.
 - `val xs: Array<List<Int>?> = Array#new(2, [1])` holds null where it is told to:
@@ -285,6 +326,11 @@ More for `std.gui`:
 - A list, map or set out of a `T?` that was checked for null could not be put into a
   tuple or an `Option`: "a function body of a different type than its return
   annotation".
+- `val s: String? = if(c) decode(text) else name` refused a `null` in the text: what
+  `if` and `match` choose between is now read as the declared type.
+- An enum with type parameters and a function that answers the enum again, as a lazy
+  list has it (`case Cons(head: a, tail: () => Stream<a>)`), was refused in many
+  programs, or the compiler did not come to an end.
 - `sleep` and `stopwatch` went by the time of day, so that setting the clock changed
   them, and `sleep(n)` could end up to a millisecond early.
 - `sin`, `exp`, `log` and the like can be used in modules of the standard library.
