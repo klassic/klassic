@@ -298,6 +298,10 @@ struct TypeChecker {
     /// What the `def` whose body comes next returns.
     return_type: Option<Type>,
     in_extension: bool,
+    /// The methods for operators that some type of the program has.
+    own_operators: HashSet<&'static str>,
+    /// Those that a function uses where only its callers know the type.
+    reached_operators: HashSet<String>,
     /// What `arrange_method_calls` looks for, when it runs.
     method_calls: Option<method_calls::MethodCalls>,
     installing_builtins: bool,
@@ -1969,6 +1973,7 @@ impl TypeChecker {
                         _ => None,
                     })
                     .collect();
+                self.own_operators = operators::declared_in(expressions);
                 self.enter_block(expressions);
                 self.predeclare_proofs(expressions);
                 let order =
@@ -2089,6 +2094,15 @@ impl TypeChecker {
                     }
                 }
             }
+        }
+        let open: Vec<Type> = self
+            .inferred_constraints
+            .iter()
+            .filter(|constraint| constraint.is_operator())
+            .filter_map(|constraint| constraint.arguments.first().cloned())
+            .collect();
+        for operand in open {
+            self.default_unresolved_type(operand, Type::Int);
         }
         // A receiver that is still open belongs to code that never runs.
         self.settle_open_methods()?;
@@ -2418,6 +2432,20 @@ impl TypeChecker {
         for constraint in found {
             let found = self.resolve_constraint(constraint);
             if self.follows_from(&found, &written, &mut Vec::new()) {
+                continue;
+            }
+            // `where Num<'a>` allows the operators, on numbers only.
+            let operator = found
+                .class_name
+                .strip_prefix('.')
+                .and_then(|name| name.strip_prefix(operators::OPERATOR));
+            if let Some(method) = operator
+                && (method == operators::COMPARE
+                    || written.iter().any(|constraint| {
+                        constraint.class_name == operators::class_of(method)
+                            && constraint.arguments.first() == found.arguments.first()
+                    }))
+            {
                 continue;
             }
             if found.is_method() || found.class_name.is_empty() {
@@ -3251,6 +3279,11 @@ impl TypeChecker {
                             return Ok(result);
                         }
                         match self.resolve(&inner) {
+                            Type::Var(id)
+                                if self.leave_operator_open(&inner, operators::NEGATE, *span) =>
+                            {
+                                Ok(Type::Var(id))
+                            }
                             Type::Var(id) => {
                                 let constraint = Constraint::of_class("Num", vec![Type::Var(id)]);
                                 if !self.inferred_constraints.contains(&constraint) {
@@ -3345,11 +3378,11 @@ impl TypeChecker {
                             // constraint so the enclosing `def` generalizes over
                             // a `Num` / `Plus` type. `+` also accepts strings.
                             Type::Var(id) => {
-                                let class_name = if matches!(op, BinaryOp::Add) {
-                                    "Plus"
-                                } else {
-                                    "Num"
-                                };
+                                let method = operators::method_of(*op).unwrap_or_default();
+                                if self.leave_operator_open(&Type::Var(id), method, *span) {
+                                    return Ok(Type::Var(id));
+                                }
+                                let class_name = operators::class_of(method);
                                 let constraint =
                                     Constraint::of_class(class_name, vec![Type::Var(id)]);
                                 if !self.inferred_constraints.contains(&constraint) {
@@ -3402,7 +3435,10 @@ impl TypeChecker {
                     | BinaryOp::LessEqual
                     | BinaryOp::Greater
                     | BinaryOp::GreaterEqual => {
-                        let _ = self.unify(left, right, *span)?;
+                        let unified = self.unify(left, right, *span)?;
+                        if matches!(self.resolve(&unified), Type::Var(_)) {
+                            self.leave_operator_open(&unified, operators::COMPARE, *span);
+                        }
                         Ok(Type::Bool)
                     }
                     BinaryOp::Equal | BinaryOp::NotEqual => {

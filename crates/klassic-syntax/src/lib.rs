@@ -1838,6 +1838,42 @@ fn declare_parts(whole: &str, pattern: &Pattern, mutable: bool) -> Vec<Expr> {
         .collect()
 }
 
+/// The patterns of `parts` in every combination, each made one by `whole`.
+fn each_combination(
+    parts: Vec<Vec<Pattern>>,
+    span: Span,
+    whole: impl Fn(Vec<Pattern>) -> Pattern,
+) -> Result<Vec<Pattern>, Diagnostic> {
+    let mut combinations = vec![Vec::with_capacity(parts.len())];
+    for choices in parts {
+        if combinations.len() * choices.len() > MAX_PATTERN_COMBINATIONS {
+            return Err(Diagnostic::parse(
+                span,
+                format!(
+                    "the patterns with `|` in here have more than {MAX_PATTERN_COMBINATIONS} combinations; use a guard with `if`"
+                ),
+            ));
+        }
+        if let [only] = choices.as_slice() {
+            for parts in &mut combinations {
+                parts.push(only.clone());
+            }
+            continue;
+        }
+        combinations = combinations
+            .iter()
+            .flat_map(|before| {
+                choices.iter().map(move |choice| {
+                    let mut parts: Vec<Pattern> = before.clone();
+                    parts.push(choice.clone());
+                    parts
+                })
+            })
+            .collect();
+    }
+    Ok(combinations.into_iter().map(whole).collect())
+}
+
 fn pattern_variables(pattern: &Pattern, names: &mut Vec<(String, Span)>) {
     match pattern {
         Pattern::Constructor { args, .. } => {
@@ -2008,6 +2044,9 @@ struct Parser {
 const MAX_DEPTH: usize = 1000;
 const MAX_LINKS: usize = 3000;
 const MAX_TYPE_DEPTH: usize = 100;
+/// How many patterns `|` inside a pattern can stand for. The body of the arm is
+/// written once for each.
+const MAX_PATTERN_COMBINATIONS: usize = 100;
 
 fn check_links(links: &mut usize, span: Span) -> Result<(), Diagnostic> {
     *links += 1;
@@ -2821,12 +2860,7 @@ impl Parser {
                 }
                 _ => return Err(Diagnostic::parse(self.peek().span, "expected `case`")),
             }
-            let mut patterns = vec![self.parse_pattern()?];
-            while matches!(self.peek().kind, TokenKind::Pipe) {
-                self.bump();
-                self.consume_separators();
-                patterns.push(self.parse_pattern()?);
-            }
+            let patterns = self.parse_pattern()?;
             if patterns.len() > 1 {
                 let mut names = Vec::new();
                 for pattern in &patterns {
@@ -2884,13 +2918,21 @@ impl Parser {
         })
     }
 
-    fn parse_pattern(&mut self) -> Result<Pattern, Diagnostic> {
-        self.nested(Self::parse_pattern_itself)
+    /// One pattern, or several with `|` between them. Those inside a pattern
+    /// make one of the whole for each: `Some(1 | 2)` is `Some(1) | Some(2)`.
+    fn parse_pattern(&mut self) -> Result<Vec<Pattern>, Diagnostic> {
+        let mut patterns = self.nested(Self::parse_pattern_itself)?;
+        while matches!(self.peek().kind, TokenKind::Pipe) {
+            self.bump();
+            self.consume_separators();
+            patterns.extend(self.nested(Self::parse_pattern_itself)?);
+        }
+        Ok(patterns)
     }
 
-    fn parse_pattern_itself(&mut self) -> Result<Pattern, Diagnostic> {
+    fn parse_pattern_itself(&mut self) -> Result<Vec<Pattern>, Diagnostic> {
         let token = self.peek().clone();
-        match token.kind {
+        let only = match token.kind {
             TokenKind::True => {
                 let span = self.bump().span;
                 Ok(Pattern::LiteralBool { value: true, span })
@@ -2936,7 +2978,7 @@ impl Parser {
             TokenKind::Identifier(name) => {
                 let head_span = self.bump().span;
                 if name == "_" {
-                    return Ok(Pattern::Wildcard { span: head_span });
+                    return Ok(vec![Pattern::Wildcard { span: head_span }]);
                 }
                 // A constructor pattern is spelled with a leading capital.
                 // A name that was declared as an enum variant is one whatever
@@ -2954,8 +2996,7 @@ impl Parser {
                         self.consume_separators();
                         if !matches!(self.peek().kind, TokenKind::RParen) {
                             loop {
-                                let arg = self.parse_pattern()?;
-                                args.push(arg);
+                                args.push(self.parse_pattern()?);
                                 self.consume_separators();
                                 if matches!(self.peek().kind, TokenKind::Comma) {
                                     self.bump();
@@ -2975,11 +3016,12 @@ impl Parser {
                     } else {
                         (Vec::new(), head_span)
                     };
-                    Ok(Pattern::Constructor {
-                        name,
+                    let span = head_span.merge(end_span);
+                    return each_combination(args, span, |args| Pattern::Constructor {
+                        name: name.clone(),
                         args,
-                        span: head_span.merge(end_span),
-                    })
+                        span,
+                    });
                 } else {
                     Ok(Pattern::Variable {
                         name,
@@ -3007,15 +3049,17 @@ impl Parser {
                 if parts.len() == 1 {
                     return Ok(parts.remove(0));
                 }
-                Ok(Pattern::Constructor {
-                    name: tuple_name(parts.len(), span)?,
-                    args: parts,
+                let name = tuple_name(parts.len(), span)?;
+                return each_combination(parts, span, |args| Pattern::Constructor {
+                    name: name.clone(),
+                    args,
                     span,
-                })
+                });
             }
-            TokenKind::LBracket => self.parse_list_pattern(),
+            TokenKind::LBracket => return self.parse_list_pattern(),
             _ => Err(Diagnostic::parse(token.span, "expected a pattern")),
-        }
+        };
+        only.map(|pattern| vec![pattern])
     }
 
     /// The span of `...`, which the lexer reads as three dots.
@@ -3032,7 +3076,7 @@ impl Parser {
 
     /// `[]`, `[a, b]` for a list of just these elements, or `[a, ...rest]`
     /// with the elements that follow. As in a list, commas may be left out.
-    fn parse_list_pattern(&mut self) -> Result<Pattern, Diagnostic> {
+    fn parse_list_pattern(&mut self) -> Result<Vec<Pattern>, Diagnostic> {
         let start = self.bump().span;
         let mut elements = Vec::new();
         let mut rest = None;
@@ -3072,14 +3116,16 @@ impl Parser {
             args: Vec::new(),
             span,
         });
-        Ok(elements
-            .into_iter()
-            .rev()
-            .fold(end, |tail, head| Pattern::Constructor {
-                name: LIST_PATTERN.to_string(),
-                args: vec![head, tail],
-                span,
-            }))
+        each_combination(elements, span, |elements| {
+            elements
+                .into_iter()
+                .rev()
+                .fold(end.clone(), |tail, head| Pattern::Constructor {
+                    name: LIST_PATTERN.to_string(),
+                    args: vec![head, tail],
+                    span,
+                })
+        })
     }
 
     fn parse_proof_declaration(&mut self) -> Result<Expr, Diagnostic> {
@@ -3436,8 +3482,15 @@ impl Parser {
                 )),
             }
         }
-        let pattern = self.parse_pattern()?;
-        check(&pattern)?;
+        let mut patterns = self.parse_pattern()?;
+        patterns.iter().try_for_each(check)?;
+        let pattern = patterns.remove(0);
+        if let Some(other) = patterns.first() {
+            return Err(Diagnostic::parse(
+                other.span(),
+                "only names and tuples of names can stand here; use `match`",
+            ));
+        }
         let mut names = Vec::new();
         pattern_variables(&pattern, &mut names);
         for (position, (name, span)) in names.iter().enumerate() {

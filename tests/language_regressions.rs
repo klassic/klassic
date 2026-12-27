@@ -1394,6 +1394,36 @@ fn record_specs_are_covered_more_directly() {
 }
 
 #[test]
+fn choices_inside_patterns_and_open_operators_are_checked() {
+    check(&[
+        Case {
+            source: "def f(x: Option<Int>): Int = x match { case Some(1 | a) => 1; case None => 2 }\nf(None)",
+            expect: Expect::Error(
+                ":1:54: `a` has to be bound in each of these patterns; or use `_`",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val (a | b, c) = (1, 2)\na",
+            expect: Expect::Error(
+                ":1:5: only names and tuples of names can stand here; use `match`",
+            ),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record P { x: Int }\nextension (this: #P) { def minus(o: #P): #P = o }\ndef diff(a, b) = a - b\ndiff(true, false)",
+            expect: Expect::Error(":4:1: missing instance for Num<Boolean>"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "record P { x: Int }\nextension (this: #P) { def plus(o: Int): #P = this }\ndef add(a, b) = a + b\nadd(#P(1), #P(2))",
+            expect: Expect::Error(":4:1: type mismatch: expected Int, found #P"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
 fn repeated_literal_match_arm_is_unreachable() {
     check(&[
         Case {
@@ -2920,8 +2950,8 @@ fn operators_of_own_types_say_which_method_they_need() {
             "expected Int, found String",
         ),
         (
-            "extension (this: V) { def plus(o: #V): #V = o }\ndef add(a, b) = a + b\nadd(#V(1), #V(2))",
-            "missing instance for Plus<#V>",
+            "extension (this: V) { def plus(o: #V): #V = o }\ndef sub(a, b) = a - b\nsub(#V(1), #V(2))",
+            "missing instance for Num<#V>",
         ),
     ] {
         let output = run_expression(&format!("{record}{rest}"), false);

@@ -28761,7 +28761,7 @@
       }
     },
     "crates/klassic-native/src/generic_lambdas.rs": {
-      "sha256": "172c5fb6ad3a8e250f37f08cfe8176f1acc56ab14046fc0c74690f073aa88442",
+      "sha256": "f2b77a88f93d6d88788e54a734f61ca2c907916b6e868e212b09d5e4b2a43fc3",
       "site_count": 0,
       "functions": {}
     },
@@ -29104,7 +29104,7 @@
       }
     },
     "crates/klassic-native/src/monomorphize.rs": {
-      "sha256": "f69e323f96e1d9df2d4e817756de7e14bdd2b5588a0e04003ce96fdbceffabe9",
+      "sha256": "26e0ab0b98adcda5b0941a3708628987f2cbcdc664d71b23da5bbb3cf04ad70e",
       "site_count": 0,
       "functions": {}
     },
@@ -30313,7 +30313,7 @@
       }
     },
     "crates/klassic-native/src/reachable.rs": {
-      "sha256": "a9258f58b896d7f3deb93bc8c4410d6994e23b1ba2a02d553e1c644859f5215b",
+      "sha256": "702ee11defe0424ea747ec54ec22ff48598fc49fc257ef943d25a3ddcbc7c420",
       "site_count": 0,
       "functions": {}
     },

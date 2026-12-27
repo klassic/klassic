@@ -103,6 +103,10 @@ More for `std.gui`:
   functions with many texts, lists or records ended the program with "runtime
   invariant violated". It is a "stack overflow" as elsewhere, which `attempt`
   receives.
+- `|` can stand inside a pattern: `case Some(1 | 2)`, `case (0 | 1, "a" | "b")`.
+- `def twice(a, b) = a + b + b` works for records and enums with a `plus` of their
+  own, and for a `Decimal`; so do the other operators, and `val add = (a, b) => a + b`.
+  It was refused with "missing instance for Plus".
 
 ## New in the library
 

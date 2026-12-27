@@ -211,7 +211,7 @@ and others build on these. Where names may differ from what you expect:
 - `std.concurrent`: `val t = task(() => work())`, then `t.await()`; `lock()`, `channel()`.
 - `std.time`: `nowMillis()`, `millisOf(2024, 2, 28)`, `toDate(millis)`; time zones are in
   `std.zone`.
-- `std.decimal`: `decimal("1.10").plus(d)`, `times`, `toFixed(2)`; it has no operators.
+- `std.decimal`: `decimal("1.10") + d`, `*`, `<`, `toFixed(2)`.
 - `getEnv("HOME")` reads the environment and stops if there is none; ask `hasEnv` first.
 
 ## Modules and tests
