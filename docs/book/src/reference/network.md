@@ -460,6 +460,68 @@ A connection is not closed by itself: call `close()`, best in a
 With `--gc=legacy` a thread starts only after the main program, so a program
 cannot be both sides there.
 
+## Calls with gRPC
+
+`std.grpc` calls functions of other programs, in whatever language those are
+written, and lets them call yours. The `.proto` file says what there is to call;
+the program reads it, and nothing has to be generated. How messages become
+records stands at [`std.protobuf`](stdlib-modules.md#stdprotobuf).
+
+```klassic
+import std.grpc
+import std.http.{serveOn}
+import std.net.{listen}
+import std.protobuf
+
+record Question { name: String }
+record Greeting { text: String }
+
+val schema = parseProto("""
+syntax = "proto3";
+package demo;
+message Question { string name = 1; }
+message Greeting { string text = 1; }
+service Greeter { rpc Greet (Question) returns (Greeting); }
+""")
+
+val listener = listen(0)   // any port that is free
+thread(() => serveOn(listener, grpcHandler(schema, %[
+  "demo.Greeter/Greet": answering((q: #Question) => {
+    if(q.name == "") grpcFail("INVALID_ARGUMENT", "a name is needed")
+    #Greeting("Hello, #{q.name}")
+  })
+])))
+
+val client = grpcClient("http://localhost:#{listener.port}", schema)
+val answer: #Greeting = callGrpc(client, "demo.Greeter/Greet", #Question("Mika"))
+println(answer.text)   // Hello, Mika
+listener.close()
+```
+
+| The method | calling it | answering it |
+| --- | --- | --- |
+| takes one message, gives one | `callGrpc(client, name, request)` | `answering((request) => ...)` |
+| gives any number | `callGrpcEach(client, name, request, (answer) => ...)` | `answeringEach((request, send) => ...)` |
+| takes any number | `callGrpcMany(client, name, (send) => ...)` | `answeringMany((requests) => ...)` |
+| both | `callGrpcTalk(client, name, (talk) => ...)`, with `talk.send`, `talk.end` and `talk.receive` | `answeringTalk((talk) => ...)` |
+
+- A call that fails is a run-time error whose message begins with the code:
+  `NOT_FOUND: no such book`. `attempt` receives it, `grpcCode(message)` gives the
+  code, and `grpcFail(code, message)` ends a call that way in a server. Any other
+  error of a server reaches the client as `INTERNAL` without its message, which
+  goes to the standard error of the server.
+- Each call has a `timeout` in milliseconds as its last argument, 0 for none.
+- Several threads can use one client. It has one connection, which the first call
+  makes, and makes another when that one is lost. `client.close()` ends it.
+- `grpcClient("https://...", schema, headers, roots)` encrypts; `headers` go with
+  each call, for example `%["authorization": "Bearer ..."]`. A server encrypts
+  with `serveTls`.
+- `receive` of a talk waits for the next message and gives null behind the last one.
+  An answer with `answeringTalk` ends when the function does; `answeringMany` begins
+  once the client has sent its last message.
+- A call that goes on keeps one of the threads of the server, of which `serveOn`
+  has as many as its `threads` says.
+
 ## Messages over UDP
 
 `udpSocket(port, host)` of `std.net` is a socket that sends and receives single messages.

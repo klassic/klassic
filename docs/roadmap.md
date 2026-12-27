@@ -45,8 +45,8 @@ useful first.
 What programs in Go and Rust take from the standard library or from a package
 that nearly everyone uses, most useful first.
 
-1. **Web services**: the client of `std.http` speaks HTTP/1.1 only, and has answers in
-   memory as a whole.
+1. **Web services**: the client of `std.http` speaks HTTP/1.1 only; that of `std.http2` is
+   there for `std.grpc`.
 2. **Encryption**: `std.tls` moves some 50 megabytes a second with ChaCha20-Poly1305 and
    with TLS 1.2; it is AES in TLS 1.3 that the processor helps with.
 

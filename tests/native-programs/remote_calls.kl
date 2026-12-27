@@ -1,0 +1,90 @@
+import std.grpc
+import std.http.{serveOn}
+import std.net.{listen}
+import std.protobuf
+import std.json
+import std.list
+import std.concurrent.{task}
+import std.result.{attempt}
+
+record Number { value: Int }
+record Text { text: String }
+val schema = parseProto("""
+syntax = "proto3";
+package demo;
+message Number { int32 value = 1; }
+message Text { string text = 1; }
+service Math {
+  rpc Square (Number) returns (Number);
+  rpc Count (Number) returns (stream Number);
+  rpc Sum (stream Number) returns (Number);
+  rpc Two (Text) returns (stream Text);
+  rpc Talk (stream Text) returns (stream Text);
+  rpc Missing (Number) returns (Number);
+}
+""")
+val listener = listen(0)
+thread(() => serveOn(listener, grpcHandler(schema, %[
+  "demo.Math/Square": answering((n: #Number) => {
+    if(n.value < 0) grpcFail("INVALID_ARGUMENT", "負 is 100% wrong")
+    if(n.value == 99) sleep(500)
+    #Number(n.value * n.value)
+  }),
+  "demo.Math/Count": answeringEach((n: #Number, send: (#Number) => Unit) => { mutable i = 0; while(i < n.value) { send(#Number(i)); i += 1 } }),
+  "demo.Math/Two": answeringEach((t: #Text, send: (#Text) => Unit) => { send(#Text(t.text + "!")); send(t) }),
+  "demo.Math/Talk": answeringTalk((t: #GrpcTalk<#Text, #Text>) => {
+    val send = t.send
+    val receive = t.receive
+    mutable goesOn = true
+    while(goesOn) {
+      val some = receive()
+      if(some == null || some.text == "stop") goesOn = false else send(#Text("echo " + some.text))
+    }
+  }),
+  "demo.Math/Sum": answeringMany((all: List<#Number>) => #Number(all.map((n) => n.value).sum()))
+])))
+val client = grpcClient("http://127.0.0.1:#{listener.port}", schema)
+val nine: #Number = callGrpc(client, "demo.Math/Square", #Number(3))
+println(nine)
+callGrpcEach(client, "Math/Count", #Number(4), (n: #Number) => println(n))
+val sum: #Number = callGrpcMany(client, "demo.Math/Sum", (send: (#Number) => Unit) => foreach(i in [1 2 3]) send(#Number(i)))
+println(sum)
+// No time limit: with a collection before every allocation, eight calls at once take over a minute on Windows.
+def square(n: Int, timeout: Int = 0): String = attempt(() => { val r: #Number = callGrpc(client, "demo.Math/Square", #Number(n), timeout); r.value }) match {
+  case Ok(v) => "#{v}"
+  case Err(m) => m
+}
+println(square(-1))
+println(square(99, 100))
+println(attempt(() => { val r: #Number = callGrpc(client, "demo.Math/Missing", #Number(1)); r.value }))
+println([1 2 3 4 5 6 7 8].map((i) => task(() => square(i))).map((t) => t.await()))
+val said: String = callGrpcTalk(client, "demo.Math/Two", (t: #GrpcTalk<#Text, #Text>) => {
+  val send = t.send
+  val receive = t.receive
+  val end = t.end
+  send(#Text("漢字"))
+  end()
+  mutable all = ""
+  mutable goesOn = true
+  while(goesOn) {
+    val next = receive()
+    if(next == null) goesOn = false else all = all + next.text + " "
+  }
+  all
+})
+println(said)
+// Each message waits for the answer to the one before; the last one ends the talk from the other side.
+callGrpcTalk(client, "demo.Math/Talk", (t: #GrpcTalk<#Text, #Text>) => {
+  val send = t.send
+  val receive = t.receive
+  foreach(word in ["a" "ö" "漢字" "stop"]) {
+    send(#Text(word))
+    val answer = receive()
+    println(if(answer == null) "over" else answer.text)
+  }
+})
+println(grpcCode("NOT_FOUND: no such book") + " " + grpcCode("oops"))
+client.close()
+println(square(2))
+client.close()
+listener.close()

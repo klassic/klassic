@@ -1,0 +1,50 @@
+9286a2696401a46e616d65a6e6bca2e5ad97a46b696e64a5526f756e64a573697a657392cb3ff8000000000000cb8000000000000000a46d6f726582a16101a162d1ff38a46e6f7465c086a26964cf000000012a05f200a46e616d65a0a46b696e64a6537175617265a573697a657390a46d6f726580a46e6f7465a178
+true
+00 true
+7f true
+cc80 true
+ccff true
+cd0100 true
+cdffff true
+ce00010000 true
+ceffffffff true
+cf0000000100000000 true
+cf7fffffffffffffff true
+ff true
+e0 true
+d0df true
+d080 true
+d1ff7f true
+d18000 true
+d2ffff7fff true
+d280000000 true
+d3ffffffff7fffffff true
+1 true
+2 true
+2 true
+3 true
+3 true
+5 true
+Ok("18446744073709551615")
+Ok("9223372036854775808")
+Ok(1.5)
+Ok(1.401298464324817e-45)
+Ok(-2.5)
+Ok("AQID")
+Ok("1970-01-01T00:00:00Z")
+Ok("1970-01-01T00:00:01.000000001Z")
+Ok("1969-12-31T23:59:59.999999999Z")
+Ok({"1":"a","2":"b"})
+Ok(-129)
+Err(this is not MessagePack: it ends early)
+Err(this is not MessagePack: no value begins with the byte 193)
+Err(this is not MessagePack: it ends early)
+Err(this is not MessagePack: it ends early)
+Err(this is not MessagePack: it ends early)
+Err(this is not MessagePack: it ends early)
+Err(this is not MessagePack: a text is not UTF-8)
+Err(this is not MessagePack: something follows the value)
+Err(MessagePack has an extension of the kind 5, which only the program that wrote it knows)
+Err(this is not MessagePack: a key is neither a text nor a number)
+Err(this is not MessagePack: a time is out of range)
+Err($ needs a whole number, not "a")
