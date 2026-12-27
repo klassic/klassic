@@ -1033,9 +1033,12 @@ private def http2Hear(h: #Http2Client, waits: Boolean): Unit = {
     if(length > 16384) http2Part(h, http2Size, "the server sent a frame that is too long")
     else if(c.held() >= 9 && c.held() >= 9 + length) {
       val head = c.readBytes(9)
-      val body = c.readBytes(length)
+      // Data that nothing fills up is only handed on.
+      val isText = head[3] == 0BY && (int(head[4]) & 8) == 0
+      val text = if(isText) c.readText(length) else ""
+      val body = if(isText) Array#new(0, 0BY) else c.readBytes(length)
       val answers: Array<String> = Array#empty()
-      val code = h.guard.hold(() => http2Obey(h, int(head[3]), int(head[4]), int(http2Number(head, 5) & 2147483647L), body, answers))
+      val code = h.guard.hold(() => http2Obey(h, int(head[3]), int(head[4]), int(http2Number(head, 5) & 2147483647L), body, text, answers))
       if(answers.size() > 0) http2Say(h, join(answers.toList(), ""))
       if(code != 0) http2Part(h, code, "the server broke the rules of HTTP/2 (#{http2Name(code)})")
     } else if(!c.gather()) {
@@ -1059,9 +1062,9 @@ private def http2Name(code: Int): String = {
   if(code >= 0 && code < size(names)) names[code] else "error #{code}"
 }
 
-// Under the guard: do what a frame says. What there is to answer goes to `answers`; the result is 0,
+// Under the guard: do what a frame says. Data that nothing fills up is in `text`, all else in `body`. What there is to answer goes to `answers`; the result is 0,
 // or why the connection has to end.
-private def http2Obey(h: #Http2Client, kind: Int, flags: Int, id: Int, body: Array<Byte>, answers: Array<String>): Int = {
+private def http2Obey(h: #Http2Client, kind: Int, flags: Int, id: Int, body: Array<Byte>, text: String, answers: Array<String>): Int = {
   if(h.state[3] != 0 && (kind != 9 || id != h.state[3])) return http2Protocol
   if(h.state[8] == 0 && (kind != 4 || (flags & 1) != 0)) return http2Protocol
   val isForAll = kind == 4 || kind == 6 || kind == 7
@@ -1069,20 +1072,23 @@ private def http2Obey(h: #Http2Client, kind: Int, flags: Int, id: Int, body: Arr
   if(isForAll && id != 0 || isForOne && id == 0 || id != 0 && (id % 2 == 0 || id >= h.state[0])) return http2Protocol
   val call = h.calls[0].get(id)
   if(kind == 0) {
-    val inside = http2Inside(body, flags, false)
+    val inside = if((flags & 8) == 0) body else http2Inside(body, flags, false)
     if(inside == null) return http2Protocol
-    h.window[2] = h.window[2] + long(body.size())
+    val given = if((flags & 8) == 0) text else rawText(inside)
+    val size = String#byteLength(given)
+    val whole = if((flags & 8) == 0) size else body.size()
+    h.window[2] = h.window[2] + long(whole)
     if(h.window[2] > long(http2Window * 4)) {
       answers.push(http2Frame(8, 0, 0, http2Four(h.window[2])))
       h.window[2] = 0L
     }
     if(call != null) {
       if(call.headers.size() == 0) return http2Protocol
-      call.window[2] = call.window[2] + long(inside.size())
+      call.window[2] = call.window[2] + long(size)
       // What fills a frame up is read at once.
-      call.window[1] = call.window[1] + long(body.size() - inside.size())
+      call.window[1] = call.window[1] + long(whole - size)
       if(call.window[1] + call.window[2] > long(http2Window)) return http2FlowControl
-      if(inside.size() > 0) call.parts.push(rawText(inside))
+      if(size > 0) call.parts.push(given)
       if((flags & 1) != 0) http2Over(h, call)
     }
     0

@@ -45,8 +45,8 @@ useful first.
 What programs in Go and Rust take from the standard library or from a package
 that nearly everyone uses, most useful first.
 
-1. **Encryption**: `std.tls` moves some 50 megabytes a second with ChaCha20-Poly1305 and
-   with TLS 1.2; it is AES in TLS 1.3 that the processor helps with.
+1. **Encryption**: `std.tls` moves some 50 megabytes a second with ChaCha20-Poly1305;
+   it is AES that the processor helps with.
 
 ## Reach
 
