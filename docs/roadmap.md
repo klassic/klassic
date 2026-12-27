@@ -13,11 +13,10 @@ What someone who has to answer for a program needs from its language, most
 useful first.
 
 1. **Speed next to Go and Rust.** `python3 benchmarks/run.py` compares them.
-   Against Go, loops, calls and arrays take 1.1 to 1.7 times as long, also with
+   Against Go, loops, calls and arrays take 1.1 to 1.9 times as long, also with
    records of numbers and with `map`, `filter` and a fold of numbers in a row,
-   counting in a `Map` 2.5 times and trees of small objects 3.6 times (a node takes
-   48 bytes, a third of it the header, and 16 in Go; much of the time goes to the
-   first use of fresh memory).
+   counting in a `Map` 2.1 times and trees of small objects 2.6 times (a node takes
+   48 bytes, a third of it the header, and 16 in Go).
    A record that a loop replaces by a changed one is an object each time if it
    has a text or a list in it, or if the loop does more than compute.
 2. **Speed of plain loops.** Loops that only compute keep their variables in

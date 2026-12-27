@@ -98,13 +98,11 @@ pub(super) struct NotedFind {
     /// The slots of the two variables.
     map: u32,
     key: u32,
-    /// The slot for the number of the key in the table: -1 if it is not there,
-    /// `NOT_LOOKED_FOR` if the program did not come to the lookup.
-    pub(super) number: u32,
+    /// A slot with 1 once the program came to the lookup, before that 0.
+    looked: u32,
+    /// The slot, a root, for the item of the key: null if there is none.
+    item: u32,
 }
-
-/// See `klassicMapPutAt`.
-const NOT_LOOKED_FOR: i64 = -2;
 
 /// Whether some call in `expr` has both variables among what it is given.
 fn mentions_both(expr: &Expr, map: &str, key: &str) -> bool {
@@ -238,22 +236,12 @@ impl<M: Machine> Emitter<M> {
         let Some(noted) = noted else {
             return self.emit_table_find(table, (table + 8, key_ty), key.span());
         };
-        let table_argument = (table, ValueType::Ptr);
-        self.call_table_function(
-            "klassicTableNumberOf",
-            &[table_argument, (table + 8, key_ty)],
-            key.span(),
-        )?;
-        self.store_slot(Reg::X0, noted.number);
-        // Comparing keys may have moved the table; the variable knows where it
-        // is.
-        self.load_slot(Reg::X0, noted.map);
-        self.store_slot(Reg::X0, table);
-        self.call_table_function(
-            "klassicTableItem",
-            &[table_argument, (noted.number, ValueType::Int)],
-            key.span(),
-        )
+        self.emit_table_find(table, (table + 8, key_ty), key.span())?;
+        self.store_slot(Reg::X0, noted.item);
+        self.asm.mov_imm64(Reg::X0, 1);
+        self.store_slot(Reg::X0, noted.looked);
+        self.load_slot(Reg::X0, noted.item);
+        Ok(())
     }
 
     /// The frame slot of the variable that `expr` is, if it is one.
@@ -265,7 +253,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// `call` is `m.put(k, .. m.getOrElse(k, 0) ..)`, assigned to `m`: have the
-    /// lookup in `value` leave the number of the key for the update. Only a
+    /// lookup in `value` leave the item of the key for the update. Only a
     /// variable with an owner qualifies, since nothing in `value` can change its
     /// map, and a key that is a variable which never changes.
     pub(super) fn note_find(
@@ -290,10 +278,16 @@ impl<M: Machine> Emitter<M> {
         if self.boxed_mutable_slots.contains(&map) {
             return None;
         }
-        let number = self.reserve_locals(8);
-        self.asm.mov_imm64(Reg::X0, NOT_LOOKED_FOR as u64);
-        self.store_slot(Reg::X0, number);
-        Some(NotedFind { map, key, number })
+        let looked = self.reserve_locals(8);
+        self.asm.mov_imm64(Reg::X0, 0);
+        self.store_slot(Reg::X0, looked);
+        let item = self.open_table();
+        Some(NotedFind {
+            map,
+            key,
+            looked,
+            item,
+        })
     }
 
     /// The builtin that `call` comes to, if it is a method of `std.map` that only
@@ -363,14 +357,14 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Put the entry of these slots into the map in slot `map`, a root. The
-    /// value is a reference: a scalar's box. The slot `number` has what a lookup
+    /// value is a reference: a scalar's box. `noted` has what a lookup
     /// of the key found just before, if there was one (`note_find`).
     pub(super) fn emit_map_put(
         &mut self,
         map: u32,
         key: (u32, ValueType),
         value: u32,
-        number: Option<u32>,
+        noted: Option<NotedFind>,
         call: Option<Span>,
         span: Span,
     ) -> Result<(), Diagnostic> {
@@ -381,9 +375,10 @@ impl<M: Machine> Emitter<M> {
             (value, ValueType::Ptr),
             (owner, ValueType::Int),
         ];
-        let function = match number {
-            Some(number) => {
-                arguments.push((number, ValueType::Int));
+        let function = match noted {
+            Some(noted) => {
+                arguments.push((noted.looked, ValueType::Int));
+                arguments.push((noted.item, ValueType::Ptr));
                 "klassicMapPutAt"
             }
             None => "klassicMapPut",

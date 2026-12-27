@@ -279,6 +279,8 @@ More for `std.gui`:
 
 ## Speed
 
+- `m = m.put(k, m.getOrElse(k, 0) + 1)` goes down into the map once where it did three
+  times, and every lookup once instead of twice: counting words takes 9% less time.
 - Functions that make no objects, only read them, no longer note for the collector
   what they need after a call: counting the leaves of a tree takes a third less time.
 - On Linux x86-64 the heap asks for pages of 2 MB, so that the first use of its
