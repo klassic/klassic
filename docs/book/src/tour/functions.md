@@ -92,7 +92,7 @@ extension (this: Point) {
   def show(sep: String = ", ", y: Int = this.y): String = this.x + sep + y
 }
 
-val p = #Point(y = 2, x = 1)
+val p = Point { y = 2; x = 1 }
 println(p.show())            // 1, 2
 println(p.show(y = 5))       // 1, 5
 ```

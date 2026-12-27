@@ -12,10 +12,10 @@ instance Form<List<'a>> where Form<'a> {
   }
 }
 record Page<a> { items: List<a>; total: Int }
-instance Form<#Page<'a>> where Form<'a> {
-  def make(j: String): #Page<'a> = {
+instance Form<Page<'a>> where Form<'a> {
+  def make(j: String): Page<'a> = {
     val items: List<'a> = make(j)
-    #Page(items, 1)
+    Page { items; total = 1 }
   }
 }
 def decode(text: String): 'a where Form<'a> = make(text)
@@ -27,7 +27,7 @@ val a: List<String?> = decode("abc")
 println(a)
 val b: List<List<Int>> = nested("abc")
 println(b)
-val c: #Page<List<Int?>> = decode("abcd")
+val c: Page<List<Int?>> = decode("abcd")
 println(c)
 val d: Int? = decode("")
 println(d)

@@ -22,5 +22,5 @@ println([pick("a"), pick(null), pick("b")])
 val flags = %["k": true]
 println(["k" "j"].map((k) => flags.get(k)).map((b) => b match { case null => "?"; case true => "yes"; case false => "no" }))
 record P { x: Int }
-val ps = %["p": #P(4)]
+val ps = %["p": P { x = 4 }]
 println(["p" "q"].map((k) => ps.get(k) match { case null => 0; case p => p.x }))

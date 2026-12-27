@@ -2285,11 +2285,11 @@ impl Lowering<'_> {
         inside: &mut Vec<Type>,
     ) -> Expr {
         let bound = self.fresh_name();
-        let mut parts = vec![string(format!("#{name}("), span)];
+        let mut parts = vec![string(format!("{name} {{"), span)];
+        let end = if fields.is_empty() { "}" } else { " }" };
         for (index, (field, ty)) in fields.into_iter().enumerate() {
-            if index > 0 {
-                parts.push(string(", ", span));
-            }
+            let before = if index > 0 { "; " } else { " " };
+            parts.push(string(format!("{before}{field} = "), span));
             let access = Expr::FieldAccess {
                 target: Box::new(identifier(&bound, span)),
                 field,
@@ -2297,7 +2297,7 @@ impl Lowering<'_> {
             };
             parts.push(self.show_within(&ty, access, span, inside));
         }
-        parts.push(string(")", span));
+        parts.push(string(end, span));
         bind(bound, value, concat(parts, span), span)
     }
 

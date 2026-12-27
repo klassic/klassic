@@ -94,9 +94,9 @@ instance Eq<Person> where {
 }
 
 println("\n=== Testing with custom type ===")
-val alice = #Person("Alice", 30)
-val bob = #Person("Bob", 25)
-val alice2 = #Person("Alice", 30)
+val alice = Person { name = "Alice"; age = 30 }
+val bob = Person { name = "Bob"; age = 25 }
+val alice2 = Person { name = "Alice"; age = 30 }
 
 display(alice)
 display(bob)

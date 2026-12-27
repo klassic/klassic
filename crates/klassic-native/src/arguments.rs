@@ -12,7 +12,7 @@ use klassic_span::collections::HashMap;
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::arguments::{Signature, is_constant};
-use klassic_syntax::{Expr, Pattern, default_name, is_default_name};
+use klassic_syntax::{Expr, Pattern, RECORD_PATTERN, default_name, is_default_name, written_name};
 
 /// What can be called by name here: functions and constructors. A scope holds
 /// only what differs from the one around it, since a program has as many scopes
@@ -66,8 +66,60 @@ fn hide_pattern(pattern: &Pattern, scope: &mut Scope<'_>) {
         Pattern::Constructor { args, .. } => {
             args.iter().for_each(|arg| hide_pattern(arg, scope));
         }
+        Pattern::Field { value, .. } => hide_pattern(value, scope),
         _ => {}
     }
+}
+
+/// Put the fields in the patterns of records in their order, with `_` for those
+/// that are not mentioned. The check says which records do not exist.
+fn arrange_pattern(pattern: &mut Pattern, scope: &Scope<'_>) -> Result<(), Diagnostic> {
+    let Pattern::Constructor { name, args, span } = pattern else {
+        return Ok(());
+    };
+    let named = args.iter().any(|arg| matches!(arg, Pattern::Field { .. }));
+    let record = name
+        .strip_prefix(RECORD_PATTERN)
+        .filter(|_| named || args.is_empty());
+    if let Some(record) = record
+        && let Some((signature, _)) = scope.record(record)
+    {
+        let mut placed = vec![None; signature.names.len()];
+        for arg in std::mem::take(args) {
+            let Pattern::Field { name, value, span } = arg else {
+                continue;
+            };
+            let Some(position) = signature.names.iter().position(|known| *known == name) else {
+                return Err(Diagnostic::compile(
+                    span,
+                    format!(
+                        "record `{}` has no field `{name}`; it has `{}`",
+                        written_name(record),
+                        signature.names.join("`, `")
+                    ),
+                ));
+            };
+            if placed[position].replace(*value).is_some() {
+                return Err(Diagnostic::compile(
+                    span,
+                    format!("the field `{name}` is here twice"),
+                ));
+            }
+        }
+        let any = Pattern::Wildcard { span: *span };
+        *args = placed
+            .into_iter()
+            .map(|value| value.unwrap_or_else(|| any.clone()))
+            .collect();
+    } else if named {
+        for arg in args.iter_mut() {
+            if let Pattern::Field { value, .. } = arg {
+                *arg = std::mem::replace(value, Pattern::Wildcard { span: *span });
+            }
+        }
+    }
+    args.iter_mut()
+        .try_for_each(|arg| arrange_pattern(arg, scope))
 }
 
 /// `scope` with what a block declares, all of which can be called above the
@@ -110,6 +162,7 @@ fn with_declarations<'a>(expressions: &[Expr], scope: &'a Scope<'a>) -> Scope<'a
                     .filter_map(|field| values.get(&field.default?).copied())
                     .collect();
                 let signature = Signature {
+                    of_record: true,
                     names: fields.iter().map(|field| field.name.clone()).collect(),
                     with_default: defaults.len(),
                     constant_defaults: defaults.iter().all(|(_, value)| is_constant(value)),
@@ -129,6 +182,7 @@ fn with_declarations<'a>(expressions: &[Expr], scope: &'a Scope<'a>) -> Scope<'a
         inner.functions.insert(
             name.to_string(),
             Some(Signature {
+                of_record: false,
                 names: params.to_vec(),
                 with_default: defaults.len(),
                 constant_defaults: defaults.into_iter().all(|constant| constant),
@@ -234,6 +288,7 @@ fn arrange(expr: &mut Expr, scope: &Scope<'_>) -> Result<(), Diagnostic> {
         } => {
             arrange(scrutinee, scope)?;
             for arm in arms {
+                arrange_pattern(&mut arm.pattern, scope)?;
                 let mut scope = Scope::inside(scope);
                 hide_pattern(&arm.pattern, &mut scope);
                 if let Some(guard) = &mut arm.guard {

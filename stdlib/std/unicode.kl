@@ -25,9 +25,9 @@ import std.unicode_data
 //          white space, a mark
 record UnicodeTable { keys: Array<Int>; starts: Array<Int>; values: Array<Int> }
 
-record UnicodeTables { pages: Array<Int>; numbers: Array<Int>; maps: Array<#UnicodeTable> }
+record UnicodeTables { pages: Array<Int>; numbers: Array<Int>; maps: Array<UnicodeTable> }
 
-private val unicodeRead: Array<#UnicodeTables> = Array#empty()
+private val unicodeRead: Array<UnicodeTables> = Array#empty()
 private val unicodePairs: Array<Map<Long, Int>> = Array#empty()
 
 private def unicodeRuns(bytes: Array<Byte>, from: Int, to: Int): Array<Int> = {
@@ -55,8 +55,8 @@ private def unicodeRuns(bytes: Array<Byte>, from: Int, to: Int): Array<Int> = {
   found
 }
 
-private def unicodeMap(bytes: Array<Byte>, from: Int, to: Int): #UnicodeTable = {
-  val table = #UnicodeTable(Array#empty(), Array#empty(), Array#empty())
+private def unicodeMap(bytes: Array<Byte>, from: Int, to: Int): UnicodeTable = {
+  val table = UnicodeTable { keys = Array#empty(); starts = Array#empty(); values = Array#empty() }
   mutable i = from
   mutable key = 0
   mutable n = 0
@@ -84,7 +84,7 @@ private def unicodeMap(bytes: Array<Byte>, from: Int, to: Int): #UnicodeTable = 
   table
 }
 
-private def unicodeTables(): #UnicodeTables = {
+private def unicodeTables(): UnicodeTables = {
   if(unicodeRead.size() > 0) return unicodeRead[0]
   val bytes = inflate(fromBase64(replaceAll(unicodeData(), "\n", "")))
   val ends: Array<Int> = Array#fromList([-1])
@@ -94,21 +94,21 @@ private def unicodeTables(): #UnicodeTables = {
     i += 1
   }
   ends.push(bytes.size())
-  val maps: Array<#UnicodeTable> = Array#empty()
+  val maps: Array<UnicodeTable> = Array#empty()
   i = 2
   while(i < 9) {
     maps.push(unicodeMap(bytes, ends[i] + 1, ends[i + 1]))
     i += 1
   }
-  val tables = #UnicodeTables(unicodeRuns(bytes, 0, ends[1]), unicodeRuns(bytes, ends[1] + 1, ends[2]), maps)
+  val tables = UnicodeTables { pages = unicodeRuns(bytes, 0, ends[1]); numbers = unicodeRuns(bytes, ends[1] + 1, ends[2]); maps }
   unicodeRead.push(tables)
   tables
 }
 
-private def unicodeInfo(t: #UnicodeTables, code: Int): Int = t.numbers[t.pages[code >> 8] * 256 + (code & 255)]
+private def unicodeInfo(t: UnicodeTables, code: Int): Int = t.numbers[t.pages[code >> 8] * 256 + (code & 255)]
 
 // Where `code` is in the table, or -1.
-private def unicodeAt(table: #UnicodeTable, code: Int): Int = {
+private def unicodeAt(table: UnicodeTable, code: Int): Int = {
   mutable low = 0
   mutable high = table.keys.size() - 1
   while(low <= high) {
@@ -183,7 +183,7 @@ private def unicodeAllBelow(text: String, limit: Int): Boolean = {
 
 // ---------- normal forms ----------------------------------------------------------
 
-private def unicodeDecomposed(t: #UnicodeTables, codes: Array<Int>, compatible: Boolean): Array<Int> = {
+private def unicodeDecomposed(t: UnicodeTables, codes: Array<Int>, compatible: Boolean): Array<Int> = {
   val out: Array<Int> = Array#empty()
   def add(code: Int): Unit = {
     // Marks behind a letter are put in the order of their class.
@@ -225,7 +225,7 @@ private def unicodeDecomposed(t: #UnicodeTables, codes: Array<Int>, compatible: 
   out
 }
 
-private def unicodePairTable(t: #UnicodeTables): Map<Long, Int> = {
+private def unicodePairTable(t: UnicodeTables): Map<Long, Int> = {
   if(unicodePairs.size() > 0) return unicodePairs[0]
   mutable pairs: Map<Long, Int> = %[]
   val table = t.maps[2]
@@ -239,7 +239,7 @@ private def unicodePairTable(t: #UnicodeTables): Map<Long, Int> = {
   pairs
 }
 
-private def unicodeComposed(t: #UnicodeTables, codes: Array<Int>): Array<Int> = {
+private def unicodeComposed(t: UnicodeTables, codes: Array<Int>): Array<Int> = {
   val pairs = unicodePairTable(t)
   val out: Array<Int> = Array#empty()
   // Where the letter is that marks can join, and the class of the last mark that did not.
@@ -296,7 +296,7 @@ def withoutMarks(text: String): String = {
 
 // ---------- capital and small letters ----------------------------------------------
 
-private def unicodeMapped(table: #UnicodeTable, code: Int, out: Array<Int>): Boolean = {
+private def unicodeMapped(table: UnicodeTable, code: Int, out: Array<Int>): Boolean = {
   val at = unicodeAt(table, code)
   if(at < 0) return false
   mutable i = table.starts[at]
@@ -308,7 +308,7 @@ private def unicodeMapped(table: #UnicodeTable, code: Int, out: Array<Int>): Boo
 }
 
 // Whether the sigma at `at` ends a word, where it has another small form.
-private def unicodeEndsWord(t: #UnicodeTables, codes: Array<Int>, at: Int): Boolean = {
+private def unicodeEndsWord(t: UnicodeTables, codes: Array<Int>, at: Int): Boolean = {
   // Whether a letter follows in the direction `step`, without what is ignored.
   def letter(step: Int): Boolean = {
     mutable i = at + step
@@ -318,7 +318,7 @@ private def unicodeEndsWord(t: #UnicodeTables, codes: Array<Int>, at: Int): Bool
   letter(-1) && !letter(1)
 }
 
-private def unicodeLower(t: #UnicodeTables, codes: Array<Int>, at: Int, out: Array<Int>): Unit = {
+private def unicodeLower(t: UnicodeTables, codes: Array<Int>, at: Int, out: Array<Int>): Unit = {
   val code = codes[at]
   if(code == 931) out.push(if(unicodeEndsWord(t, codes, at)) 962 else 963)
   else if(!unicodeMapped(t.maps[4], code, out)) out.push(code)
@@ -395,7 +395,7 @@ def isSpaces(text: String): Boolean = unicodeAll(text, 2097152)
 // ---------- characters as readers see them -----------------------------------------
 
 // Where the next character starts after `at`, by the rules of Unicode Standard Annex 29.
-private def unicodeNext(t: #UnicodeTables, codes: Array<Int>, at: Int): Int = {
+private def unicodeNext(t: UnicodeTables, codes: Array<Int>, at: Int): Int = {
   mutable info = unicodeInfo(t, codes[at])
   mutable kind = info & 15
   // A picture with marks so far; one with a joiner behind it; how many flags' letters;
@@ -464,7 +464,7 @@ def graphemes(text: String): List<String> = {
 
 // ---------- width --------------------------------------------------------------------
 
-private def unicodeWidth(t: #UnicodeTables, codes: Array<Int>, from: Int, to: Int): Int = {
+private def unicodeWidth(t: UnicodeTables, codes: Array<Int>, from: Int, to: Int): Int = {
   mutable width = 0
   mutable i = from
   while(i < to) {

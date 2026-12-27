@@ -20,7 +20,7 @@ import std.x509.{checkCertificates, derExpect, derHex, derInside, ecdsaCheck, pa
 // in which its server changes to encryption, and 1 on the side of the server.
 // `prepared` holds the key for reading and that for writing as the instructions of the
 // processor want them, or nothing if data does not go that way.
-record TlsState { inner: #Connection; aes: Boolean; keys: Array<Array<Byte>>; state: Array<Long>; waiting: Array<Byte>; prepared: Array<Array<Long>>; spoken: Array<String> }
+record TlsState { inner: Connection; aes: Boolean; keys: Array<Array<Byte>>; state: Array<Long>; waiting: Array<Byte>; prepared: Array<Array<Long>>; spoken: Array<String> }
 
 // What a server answers to a hello: `version` is 771 for TLS 1.2 and 772 for
 // 1.3, `retry` whether it wants another hello, with a share for `group`.
@@ -58,11 +58,11 @@ def tlsBlock(to: Array<Byte>, bytes: Array<Byte>, count: Int): Unit = {
   cryptoAppend(to, bytes)
 }
 
-private def tlsReader(bytes: Array<Byte>): #TlsReader = #TlsReader(bytes, Array#fromList([0]))
+private def tlsReader(bytes: Array<Byte>): TlsReader = TlsReader { bytes; state = Array#fromList([0]) }
 
-private def tlsLeft(r: #TlsReader): Int = r.bytes.size() - r.state[0]
+private def tlsLeft(r: TlsReader): Int = r.bytes.size() - r.state[0]
 
-def tlsGet(r: #TlsReader, count: Int): Int = {
+def tlsGet(r: TlsReader, count: Int): Int = {
   if(tlsLeft(r) < count) tlsFail("the other side sent a damaged message")
   mutable value = 0
   mutable i = 0
@@ -74,7 +74,7 @@ def tlsGet(r: #TlsReader, count: Int): Int = {
   value
 }
 
-def tlsTake(r: #TlsReader, count: Int): Array<Byte> = {
+def tlsTake(r: TlsReader, count: Int): Array<Byte> = {
   if(count < 0 || tlsLeft(r) < count) tlsFail("the other side sent a damaged message")
   val at = r.state[0]
   r.state[0] = at + count
@@ -164,7 +164,7 @@ def tlsExpand(secret: Array<Byte>, label: String, context: Array<Byte>, count: I
 def tlsDerive(secret: Array<Byte>, label: String, messages: Array<Byte>): Array<Byte> = tlsExpand(secret, label, sha256(messages), 32)
 
 // Use `secret` from now on: for reading at 0, for writing at 1.
-def tlsUse(t: #TlsState, side: Int, secret: Array<Byte>): Unit = {
+def tlsUse(t: TlsState, side: Int, secret: Array<Byte>): Unit = {
   val none: Array<Byte> = Array#empty()
   t.keys[3 * side] = secret
   t.keys[3 * side + 1] = tlsExpand(secret, "key", none, if(t.aes) 16 else 32)
@@ -173,13 +173,13 @@ def tlsUse(t: #TlsState, side: Int, secret: Array<Byte>): Unit = {
   t.state[side] = 0L
 }
 
-def tlsUpdate(t: #TlsState, side: Int): Unit = {
+def tlsUpdate(t: TlsState, side: Int): Unit = {
   val none: Array<Byte> = Array#empty()
   tlsUse(t, side, tlsExpand(t.keys[3 * side], "traffic upd", none, 32))
 }
 
 // The nonce of the next record.
-private def tlsNonce(t: #TlsState, side: Int): Array<Byte> = {
+private def tlsNonce(t: TlsState, side: Int): Array<Byte> = {
   val number = t.state[side]
   t.state[side] = number + 1L
   val nonce = cryptoSlice(t.keys[3 * side + 2], 0, 12)
@@ -202,7 +202,7 @@ def tlsRecord(kind: Int, content: Array<Byte>): Array<Byte> = {
 }
 
 // `content` encrypted as records of `kind`.
-def tlsSeal(t: #TlsState, kind: Int, content: Array<Byte>): String = {
+def tlsSeal(t: TlsState, kind: Int, content: Array<Byte>): String = {
   val parts: Array<String> = Array#empty()
   mutable at = 0
   while(at == 0 || at < content.size()) {
@@ -233,10 +233,10 @@ private def tlsHeader(kind: Int, size: Int): Array<Byte> = {
   header
 }
 
-private def tlsSealWith(t: #TlsState, nonce: Array<Byte>, extra: Array<Byte>, text: Array<Byte>): Array<Byte> =
+private def tlsSealWith(t: TlsState, nonce: Array<Byte>, extra: Array<Byte>, text: Array<Byte>): Array<Byte> =
   if(t.aes) aesSeal(t.keys[4], nonce, extra, text) else chachaSeal(t.keys[4], nonce, extra, text)
 
-private def tlsOpenWith(t: #TlsState, nonce: Array<Byte>, extra: Array<Byte>, sealed: Array<Byte>): Option<Array<Byte>> =
+private def tlsOpenWith(t: TlsState, nonce: Array<Byte>, extra: Array<Byte>, sealed: Array<Byte>): Option<Array<Byte>> =
   if(t.aes) aesOpen(t.keys[1], nonce, extra, sealed) else chachaOpen(t.keys[1], nonce, extra, sealed)
 
 // The eight bytes of the number of a record, and what TLS 1.2 authenticates
@@ -258,7 +258,7 @@ private def tlsExtra(number: Array<Byte>, kind: Int, size: Int): Array<Byte> = {
 }
 
 // Decrypt a record of TLS 1.2.
-private def tlsOpenOlder(t: #TlsState, kind: Int, content: Array<Byte>): Array<Byte> = {
+private def tlsOpenOlder(t: TlsState, kind: Int, content: Array<Byte>): Array<Byte> = {
   val size = content.size() - (if(t.aes) 24 else 16)
   if(size < 0 || size > 16384) tlsFail("the other side sent a damaged message")
   val extra = tlsExtra(tlsNumber(t.state[0]), kind, size)
@@ -286,7 +286,7 @@ private def tlsAlertName(code: Int): String =
   else "the server refuses with alert #{code}"
 
 // The next record as its kind and content; kind 0 at the end of the connection.
-def tlsRead(t: #TlsState): (Int, Array<Byte>) = {
+def tlsRead(t: TlsState): (Int, Array<Byte>) = {
   val encrypted = t.keys[1].size() > 0
   while(true) {
     val header = t.inner.readBytes(5)
@@ -332,7 +332,7 @@ def tlsRead(t: #TlsState): (Int, Array<Byte>) = {
 
 // The same with the content as a text. Data for an AES of the processor is decrypted where
 // it has arrived.
-private def tlsReadText(t: #TlsState): (Int, String) = {
+private def tlsReadText(t: TlsState): (Int, String) = {
   val c = t.inner
   val isPlain = t.prepared[0].size() > 0 && netHold(c, 5) && c.peek(0) == 23 && c.peek(1) == 3
   val size = if(isPlain) c.peek(3) * 256 + c.peek(4) else 0
@@ -361,7 +361,7 @@ private def tlsReadText(t: #TlsState): (Int, String) = {
 }
 
 // Such a record of TLS 1.2, which is there as a whole.
-private def tlsReadOlderText(t: #TlsState, size: Int): String = {
+private def tlsReadOlderText(t: TlsState, size: Int): String = {
   val c = t.inner
   val extra = tlsExtra(tlsNumber(t.state[0]), 23, size - 24)
   val nonce = tlsNonce(t, 0)
@@ -381,7 +381,7 @@ private def tlsReadOlderText(t: #TlsState, size: Int): String = {
 }
 
 // Send `text` as records of data, encrypted by the processor where they are put together.
-private def tlsSendText(t: #TlsState, text: String): Unit = {
+private def tlsSendText(t: TlsState, text: String): Unit = {
   val total = String#byteLength(text)
   val memory = netBorrow()
   val records = memory + long(aesStateBytes)
@@ -423,18 +423,18 @@ private def tlsSendText(t: #TlsState, text: String): Unit = {
   if(problem != "") __fail(problem)
 }
 
-private def tlsAlertOf(t: #TlsState, content: Array<Byte>): String =
+private def tlsAlertOf(t: TlsState, content: Array<Byte>): String =
   if(t.state[6] == 1L) "the client refuses with alert #{content[1]}" else tlsAlertName(int(content[1]))
 
 // Take back what `tlsRead` got as an alert: a failure, or the end.
-private def tlsAlert(t: #TlsState, content: Array<Byte>): Unit = {
+private def tlsAlert(t: TlsState, content: Array<Byte>): Unit = {
   if(content.size() != 2) tlsFail("the other side sent a damaged message")
   if(content[1] != 0BY) tlsFail(tlsAlertOf(t, content))
   t.state[3] = 1L
 }
 
 // The next handshake message with its header, which can lie across records.
-private def tlsHandshake(t: #TlsState): Array<Byte> = {
+private def tlsHandshake(t: TlsState): Array<Byte> = {
   while(true) {
     val waiting = t.waiting
     if(waiting.size() >= 4) {
@@ -464,7 +464,7 @@ private def tlsHandshake(t: #TlsState): Array<Byte> = {
   Array#empty()
 }
 
-def tlsExpect(t: #TlsState, kind: Int, messages: Array<Byte>): #TlsReader = {
+def tlsExpect(t: TlsState, kind: Int, messages: Array<Byte>): TlsReader = {
   val message = tlsHandshake(t)
   if(int(message[0]) != kind) tlsFail("the other side sent something out of turn")
   cryptoAppend(messages, message)
@@ -474,7 +474,7 @@ def tlsExpect(t: #TlsState, kind: Int, messages: Array<Byte>): #TlsReader = {
 // ---------- the handshake --------------------------------------------------------------------
 
 // Read a server's hello, the answer to one with `session` and `aes`.
-private def tlsReadAnswer(r: #TlsReader, session: Array<Byte>, aes: Boolean): #TlsAnswer = {
+private def tlsReadAnswer(r: TlsReader, session: Array<Byte>, aes: Boolean): TlsAnswer = {
   val old = tlsGet(r, 2)
   val random = tlsTake(r, 32)
   val echoed = tlsTake(r, tlsGet(r, 1))
@@ -511,24 +511,24 @@ private def tlsReadAnswer(r: #TlsReader, session: Array<Byte>, aes: Boolean): #T
   if(version == 771 && startsWith(toHex(cryptoSlice(random, 24, 32)), "444f574e475244")) {
     tlsFail("somebody on the way wants an older version of TLS")
   }
-  #TlsAnswer(random, version, cipher, group, share, cookie, retry, extended, protocol)
+  TlsAnswer { random; version; cipher; group; share; cookie; retry; extended; protocol }
 }
 
 // The one protocol that a server has chosen.
-private def tlsSpoken(content: #TlsReader): String = {
+private def tlsSpoken(content: TlsReader): String = {
   val names = tlsReader(tlsTake(content, tlsGet(content, 2)))
   val name = rawText(tlsTake(names, tlsGet(names, 1)))
   if(tlsLeft(names) > 0 || name == "") tlsFail("the server chose what was not offered")
   name
 }
 
-private def tlsAgree(t: #TlsState, protocol: String, protocols: List<String>): Unit = {
+private def tlsAgree(t: TlsState, protocol: String, protocols: List<String>): Unit = {
   if(protocol != "" && !contains(protocols, protocol)) tlsFail("the server chose what was not offered")
   t.spoken[0] = protocol
 }
 
 // The certificates in the server's message, its own first.
-private def tlsCertificates(r: #TlsReader, older: Boolean): Array<Array<Byte>> = {
+private def tlsCertificates(r: TlsReader, older: Boolean): Array<Array<Byte>> = {
   if(!older && tlsGet(r, 1) != 0) tlsFail("the other side sent a damaged message")
   val list = tlsReader(tlsTake(r, tlsGet(r, 3)))
   val chain: Array<Array<Byte>> = Array#empty()
@@ -551,7 +551,7 @@ private def tlsProofText(messages: Array<Byte>): Array<Byte> = {
 }
 
 // Fail unless `r` goes on with a signature of `signed` by the key of `der`.
-private def tlsCheckProof(r: #TlsReader, der: Array<Byte>, signed: Array<Byte>, older: Boolean): Unit = {
+private def tlsCheckProof(r: TlsReader, der: Array<Byte>, signed: Array<Byte>, older: Boolean): Unit = {
   val scheme = tlsGet(r, 2)
   val signature = tlsTake(r, tlsGet(r, 2))
   val leaf = parseCertificate(der)
@@ -569,7 +569,7 @@ private def tlsCheckProof(r: #TlsReader, der: Array<Byte>, signed: Array<Byte>, 
 
 private def tlsHashOf(i: Int): Int = if(i == 0) 256 else if(i == 1) 384 else 512
 
-private def tlsCurve(group: Int): #EcCurve = if(group == 23) curveP256() else curveP384()
+private def tlsCurve(group: Int): EcCurve = if(group == 23) curveP256() else curveP384()
 
 // A secret for `group`, what belongs to it for the other side, and the secret
 // that it shares with that side's `share`.
@@ -609,12 +609,12 @@ private def tlsRetold(messages: Array<Byte>, helloBytes: Int): Array<Byte> = {
   told
 }
 
-def tlsNew(c: #Connection, aes: Boolean): #TlsState = {
+def tlsNew(c: Connection, aes: Boolean): TlsState = {
   val none: Array<Byte> = Array#empty()
-  #TlsState(c, aes, Array#fromList([none, none, none, none, none, none]), Array#new(7, 0L), Array#new(0, 0BY), Array#fromList([Array#empty(), Array#empty()]), Array#new(1, ""))
+  TlsState { inner = c; aes; keys = Array#fromList([none, none, none, none, none, none]); state = Array#new(7, 0L); waiting = Array#new(0, 0BY); prepared = Array#fromList([Array#empty(), Array#empty()]); spoken = Array#new(1, "") }
 }
 
-private def tlsStart(t: #TlsState, host: String, roots: String, protocols: List<String>): Unit = {
+private def tlsStart(t: TlsState, host: String, roots: String, protocols: List<String>): Unit = {
   val c = t.inner
   val address = netParse(host) match {
     case Some(parsed) => toHex(parsed.bytes)
@@ -719,7 +719,7 @@ def tlsStretch(secret: Array<Byte>, label: String, seed: Array<Byte>, count: Int
 // Go on behind the hello of the server and send all that the client has to.
 // `t.keys` then holds the master secret in place of the one for reading, and
 // the keys for writing.
-private def tlsStartOlder(t: #TlsState, messages: Array<Byte>, random: Array<Byte>, answer: #TlsAnswer, name: String, address: String, roots: String): Unit = {
+private def tlsStartOlder(t: TlsState, messages: Array<Byte>, random: Array<Byte>, answer: TlsAnswer, name: String, address: String, roots: String): Unit = {
   val c = t.inner
   t.state[5] = 1L
   val chain = tlsCertificates(tlsExpect(t, 11, messages), true)
@@ -790,7 +790,7 @@ private def tlsFill(nonce: Array<Byte>): Array<Byte> = {
 }
 
 // Read the end of the server's handshake.
-private def tlsEndOlder(t: #TlsState, messages: Array<Byte>): Unit = {
+private def tlsEndOlder(t: TlsState, messages: Array<Byte>): Unit = {
   t.state[5] = 2L
   val (kind, content) = tlsRead(t)
   if(kind == 21) tlsAlert(t, content)
@@ -829,7 +829,7 @@ private def tlsTrust(chain: Array<Array<Byte>>, name: String, address: String, r
 // ---------- data -----------------------------------------------------------------------------
 
 // The next data of the server, "" at the end.
-def tlsReceive(t: #TlsState): String = {
+def tlsReceive(t: TlsState): String = {
   while(t.state[3] == 0L) {
     val (kind, text) = tlsReadText(t)
     // Whoever cuts the connection cannot make a part look like the whole.
@@ -855,12 +855,12 @@ def tlsReceive(t: #TlsState): String = {
   ""
 }
 
-private def tlsHasMessage(t: #TlsState): Boolean = {
+private def tlsHasMessage(t: TlsState): Boolean = {
   val w = t.waiting
   w.size() >= 4 && w.size() >= int(w[1]) * 65536 + int(w[2]) * 256 + int(w[3]) + 4
 }
 
-def tlsSend(t: #TlsState, kind: Int, text: String): Unit = {
+def tlsSend(t: TlsState, kind: Int, text: String): Unit = {
   if(t.state[4] == 1L) tlsFail("this side has said that nothing follows")
   // Long before the same key has been used too often.
   val renew = t.state[2] == 1L || t.state[1] > 1000000L && t.state[5] == 0L
@@ -884,7 +884,7 @@ def tlsSend(t: #TlsState, kind: Int, text: String): Unit = {
   }
 }
 
-def tlsFinish(t: #TlsState): Unit =
+def tlsFinish(t: TlsState): Unit =
   if(t.state[4] == 0L) {
     val goodbye = rawText(Array#fromList([1BY, 0BY]))
     attempt(() => tlsSend(t, 21, goodbye))
@@ -896,14 +896,14 @@ def tlsFinish(t: #TlsState): Unit =
 // the certificate of the server must have. `roots`, the text of a PEM file,
 // replaces the authorities that the system trusts. `protocols` are what the server may speak
 // over it, such as "h2". If this fails, `c` is closed.
-def secure(c: #Connection, host: String, roots: String = "", protocols: List<String> = []): #Connection = {
+def secure(c: Connection, host: String, roots: String = "", protocols: List<String> = []): Connection = {
   val t = tlsNew(c, aesIsFast())
   val problem = tlsTry(t, host, roots, protocols)
   if(problem != "") __fail(problem)
   tlsLayer(t)
 }
 
-private def tlsLayer(t: #TlsState): #Connection = {
+private def tlsLayer(t: TlsState): Connection = {
   val passed = Array#fromList(["", ""])
   t.inner.withLayer(passed, Array#fromList([
     __handler(() => { passed[0] = tlsReceive(t) }),
@@ -915,12 +915,12 @@ private def tlsLayer(t: #TlsState): #Connection = {
 }
 
 // Connect to `port` of `host` with TLS. `timeout` is as for a connection.
-def connectTls(host: String, port: Int, roots: String = "", timeout: Int = 30000): #Connection =
+def connectTls(host: String, port: Int, roots: String = "", timeout: Int = 30000): Connection =
   connectTlsFor(host, port, [], roots, timeout)._2
 
 // The same, offering the server `protocols` to speak over the connection, the best first. The answer has
 // the one that the server has chosen, "" if it says nothing about it.
-def connectTlsFor(host: String, port: Int, protocols: List<String>, roots: String = "", timeout: Int = 30000): (String, #Connection) = {
+def connectTlsFor(host: String, port: Int, protocols: List<String>, roots: String = "", timeout: Int = 30000): (String, Connection) = {
   // Most servers know both ciphers. The first is the faster one here.
   val first = tlsConnect(host, port, aesIsFast(), timeout)
   val problem = tlsTry(first, host, roots, protocols)
@@ -932,14 +932,14 @@ def connectTlsFor(host: String, port: Int, protocols: List<String>, roots: Strin
   (second.spoken[0], tlsLayer(second))
 }
 
-private def tlsConnect(host: String, port: Int, aes: Boolean, timeout: Int): #TlsState = {
+private def tlsConnect(host: String, port: Int, aes: Boolean, timeout: Int): TlsState = {
   val c = connect(host, port)
   c.timeout(timeout)
   tlsNew(c, aes)
 }
 
 // "", or why the handshake failed, which closes the connection.
-private def tlsTry(t: #TlsState, host: String, roots: String, protocols: List<String>): String = attempt(() => {
+private def tlsTry(t: TlsState, host: String, roots: String, protocols: List<String>): String = attempt(() => {
   tlsStart(t, host, roots, protocols)
   ""
 }) match {

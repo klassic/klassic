@@ -30,9 +30,9 @@ println(formatQuery([("a", "1 2"), ("b/", "")]))
 println(decodePart("a+b%2Fc"))
 
 // Routes.
-def ask(handler: (#Request) => #Response, method: String, path: String, headers: Map<String, String> = %[], body: String = ""): #Response =
-  handler(#Request(method, path, "", headers, body))
-def shown(r: #Response): String = "#{r.status} #{r.headers} #{replaceAll(replaceAll(r.body, "\n", "|"), "\r", "")}"
+def ask(handler: (Request) => Response, method: String, path: String, headers: Map<String, String> = %[], body: String = ""): Response =
+  handler(Request { method; path; query = ""; headers; body })
+def shown(r: Response): String = "#{r.status} #{r.headers} #{replaceAll(replaceAll(r.body, "\n", "|"), "\r", "")}"
 val admin = router()
   .get("/", (r) => text("admin"))
   .get("/logs/{day}", (r) => text("logs of #{r.place("day")} for #{r.place("team")}"))

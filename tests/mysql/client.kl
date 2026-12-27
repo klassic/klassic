@@ -21,7 +21,7 @@ println(db.lastId())
 println(db.execute(add, [none, none, none, none, none, none]))
 println(db.lastId())
 // The same rows, sent as text and as numbers.
-def show(rows: List<#MysqlRow>): Unit = foreach(r in rows) {
+def show(rows: List<MysqlRow>): Unit = foreach(r in rows) {
   println("#{r.columns()} #{r.int("id")} #{r.get("name")} #{r.isNull("price")}")
   if(!r.isNull("price")) println("#{r.decimal("price").toFixed(2)} #{r.text("at")} #{r.time("at")} #{r.boolean("ok")} #{r.bytes("raw")} #{r.double("x")}")
 }
@@ -120,13 +120,13 @@ pool.use((c) => c.execute("start transaction"))
 println([1 2 3 4].map((_n) => pool.use((c) => c.transaction(() => 1))))
 record Event {
   id: Long
-  happenedOn: #Date
-  price: #Decimal
+  happenedOn: Date
+  price: Decimal
   open: Boolean
   note: String?
   data: Map<String, Int>
 }
-val events: List<#Event> = pool.use((c) => decodeRows(c.query("select 1 as id, date '2026-01-31' as happened_on, 12.50 as price, true as open, null as note, '{\"a\": 1}' as data union all select 2, '2026-02-01', -1, false, '', '{}' order by id")))
+val events: List<Event> = pool.use((c) => decodeRows(c.query("select 1 as id, date '2026-01-31' as happened_on, 12.50 as price, true as open, null as note, '{\"a\": 1}' as data union all select 2, '2026-02-01', -1, false, '', '{}' order by id")))
 println(events)
 pool.close()
 println(msg(() => pool.use((_c) => 1)))
@@ -136,7 +136,7 @@ val one = connectMysql(url)
 val two = connectMysql(url)
 one.execute("create table lamps(id int primary key, lit int) engine = innodb")
 one.execute("insert into lamps values (1, 0), (2, 0)")
-def turn(c: #MysqlConnection, first: String, second: String, mine: Channel<Int>, other: Channel<Int>): String = msg(() => c.transaction(() => {
+def turn(c: MysqlConnection, first: String, second: String, mine: Channel<Int>, other: Channel<Int>): String = msg(() => c.transaction(() => {
   c.execute("update lamps set lit = lit + 1 where id = ?", [first])
   mine.send(1)
   other.receive()

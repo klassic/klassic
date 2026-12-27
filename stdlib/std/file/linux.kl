@@ -17,7 +17,7 @@ private def fileSystemOpen(name: Long, kind: Int): Long = {
 private def fileSystemStatus(name: Long, memory: Long, followLinks: Boolean): Long =
   __net("fileStatusExtended", fileHere, name, if(followLinks) 0L else 256L, 2047L, memory)
 
-private def fileSystemInfo(path: String, memory: Long): #FileInfo =
+private def fileSystemInfo(path: String, memory: Long): FileInfo =
   fileInfoOf(path, int(__peekWord(memory + 24L) >> 32 & 65535L), __peekWord(memory + 40L), __peekWord(memory + 112L), __peekWord(memory + 120L) & 4294967295L)
 
 private def fileSystemSetTimes(name: Long, millis: Long, memory: Long): Long = {

@@ -540,9 +540,9 @@ fn the_most_specific_instance_is_meant() {
 fn types_can_be_used_above_their_declaration() {
     check(&[
         Case {
-            source: "def f(p: #P): Int = p.x + 1\n\
+            source: "def f(p: P): Int = p.x + 1\n\
                      def g(e: E): Int = e match { case A(n) => n; case B => 0 }\n\
-                     val sum = f(#P(1)) + g(A(3))\n\
+                     val sum = f(P { x = 1 }) + g(A(3))\n\
                      record P { x: Int }\n\
                      enum E { case A(n: Int); case B }\n\
                      sum",
@@ -837,7 +837,7 @@ fn instance_method_body_is_checked_against_its_return_type() {
             ..Case::DEFAULT
         },
         Case {
-            source: "typeclass Show<'a> where { show: ('a) => String }\ninstance Show<Int> where { def show(x: Int): String = \"i\" + x }\ninstance Show<String> where { def show(x: String): String = x }\nrecord Person { name: String; age: Int }\ninstance Show<Person> where { def show(p: Person): String = show(p.name) + \"/\" + show(p.age) }\nshow(#Person(\"a\", 7))",
+            source: "typeclass Show<'a> where { show: ('a) => String }\ninstance Show<Int> where { def show(x: Int): String = \"i\" + x }\ninstance Show<String> where { def show(x: String): String = x }\nrecord Person { name: String; age: Int }\ninstance Show<Person> where { def show(p: Person): String = show(p.name) + \"/\" + show(p.age) }\nshow(Person { name = \"a\"; age = 7 })",
             expect: Expect::Value("a/i7"),
             ..Case::DEFAULT
         },
@@ -1327,41 +1327,41 @@ fn placeholder_specs_are_covered_more_directly() {
 fn record_specs_are_covered_more_directly() {
     check(&[
         Case {
-            source: "record Person {\n  name: *\n  age: Int\n}\n#Person(\"Hoge\", 7)",
-            expect: Expect::Value("#Person(Hoge, 7)"),
+            source: "record Person {\n  name: *\n  age: Int\n}\nPerson { name = \"Hoge\"; age = 7 }",
+            expect: Expect::Value("Person { name = Hoge; age = 7 }"),
             ..Case::DEFAULT
         },
         Case {
-            source: "record Tuple<'a, 'b> {\n  _1: 'a\n  _2: 'b\n}\nval t = #Tuple(1, 2)\nt._1",
+            source: "record Tuple<'a, 'b> {\n  _1: 'a\n  _2: 'b\n}\nval t = Tuple { _1 = 1; _2 = 2 }\nt._1",
             expect: Expect::Value("1"),
             ..Case::DEFAULT
         },
         Case {
-            source: "record Person {\n  name: *\n  age: Int\n}\nval p = #Person(\"Hoge\", 1.0)",
+            source: "record Person {\n  name: *\n  age: Int\n}\nval p = Person { name = \"Hoge\"; age = 1.0 }",
             expect: Expect::Error(
-                ":5:25: type mismatch: expected Int, found Double; `int(x)` converts",
+                ":5:39: type mismatch: expected Int, found Double; `int(x)` converts",
             ),
             ..Case::DEFAULT
         },
         Case {
-            source: "record Tuple<'a, 'b> {\n  _1: 'a\n  _2: 'b\n}\nval t = #Tuple(1, 2)\nval k: Double = t._1",
+            source: "record Tuple<'a, 'b> {\n  _1: 'a\n  _2: 'b\n}\nval t = Tuple { _1 = 1; _2 = 2 }\nval k: Double = t._1",
             expect: Expect::Error(
                 ":6:17: type mismatch: expected Double, found Int; `double(x)` converts",
             ),
             ..Case::DEFAULT
         },
         Case {
-            source: "record Point {\n  x: Int\n  y: Int\n}\ndef sum(p: Point): Int = p.x + p.y\nsum(#Point(3, 4))",
+            source: "record Point {\n  x: Int\n  y: Int\n}\ndef sum(p: Point): Int = p.x + p.y\nsum(Point { x = 3; y = 4 })",
             expect: Expect::Value("7"),
             ..Case::DEFAULT
         },
         Case {
-            source: "record Point {\n  x: Int\n  y: Int\n}\nval q: Point = #Point(1, 2)\nq.y",
+            source: "record Point {\n  x: Int\n  y: Int\n}\nval q: Point = Point { x = 1; y = 2 }\nq.y",
             expect: Expect::Value("2"),
             ..Case::DEFAULT
         },
         Case {
-            source: "record Point {\n  x: Int\n  y: Int\n}\ndef mk(a: Int): Point = #Point(a, a + 1)\nmk(5).y",
+            source: "record Point {\n  x: Int\n  y: Int\n}\ndef mk(a: Int): Point = Point { x = a; y = a + 1 }\nmk(5).y",
             expect: Expect::Value("6"),
             ..Case::DEFAULT
         },
@@ -1381,12 +1381,12 @@ fn record_specs_are_covered_more_directly() {
             ..Case::DEFAULT
         },
         Case {
-            source: "record Box<a> {\n  v: a\n}\nval b = #Box(5)\nb.v",
+            source: "record Box<a> {\n  v: a\n}\nval b = Box { v = 5 }\nb.v",
             expect: Expect::Value("5"),
             ..Case::DEFAULT
         },
         Case {
-            source: "record Pair<a, b> {\n  fst: a\n  snd: b\n}\nval p = #Pair(1, \"two\")\np.snd",
+            source: "record Pair<a, b> {\n  fst: a\n  snd: b\n}\nval p = Pair { fst = 1; snd = \"two\" }\np.snd",
             expect: Expect::Value("two"),
             ..Case::DEFAULT
         },
@@ -1411,13 +1411,13 @@ fn choices_inside_patterns_and_open_operators_are_checked() {
             ..Case::DEFAULT
         },
         Case {
-            source: "record P { x: Int }\nextension (this: #P) { def minus(o: #P): #P = o }\ndef diff(a, b) = a - b\ndiff(true, false)",
+            source: "record P { x: Int }\nextension (this: P) { def minus(o: P): P = o }\ndef diff(a, b) = a - b\ndiff(true, false)",
             expect: Expect::Error(":4:1: missing instance for Num<Boolean>"),
             ..Case::DEFAULT
         },
         Case {
-            source: "record P { x: Int }\nextension (this: #P) { def plus(o: Int): #P = this }\ndef add(a, b) = a + b\nadd(#P(1), #P(2))",
-            expect: Expect::Error(":4:1: type mismatch: expected Int, found #P"),
+            source: "record P { x: Int }\nextension (this: P) { def plus(o: Int): P = this }\ndef add(a, b) = a + b\nadd(P { x = 1 }, P { x = 2 })",
+            expect: Expect::Error(":4:1: type mismatch: expected Int, found P"),
             ..Case::DEFAULT
         },
     ]);
@@ -1485,17 +1485,17 @@ fn runtime_error_helper_specs_are_covered_more_directly() {
 fn space_separated_list_accepts_record_constructors() {
     check(&[
         Case {
-            source: "record P { x: Int; y: Int }\n[#P(1, 2) #P(3, 4)].size()",
+            source: "record P { x: Int; y: Int }\n[P { x = 1; y = 2 } P { x = 3; y = 4 }].size()",
             expect: Expect::Value("2"),
             ..Case::DEFAULT
         },
         Case {
-            source: "record P { x: Int; y: Int }\nval xs = [#P(1, 2) #P(3, 4)]\nhead(xs).x + head(xs).y",
+            source: "record P { x: Int; y: Int }\nval xs = [P { x = 1; y = 2 } P { x = 3; y = 4 }]\nhead(xs).x + head(xs).y",
             expect: Expect::Value("3"),
             ..Case::DEFAULT
         },
         Case {
-            source: "record Q { v: Int }\n[#Q(1) #Q(2) #Q(3)].size()",
+            source: "record Q { v: Int }\n[Q { v = 1 } Q { v = 2 } Q { v = 3 }].size()",
             expect: Expect::Value("3"),
             ..Case::DEFAULT
         },
@@ -1821,7 +1821,7 @@ fn typeclass_simple_specs_are_covered_more_directly() {
             ..Case::DEFAULT
         },
         Case {
-            source: "\n        typeclass Display<'a> where {\n          display: ('a) => String\n        }\n\n        record Point {\n          x: Int\n          y: Int\n        }\n\n        instance Display<Point> where {\n          def display(p: Point): String = \"(\" + p.x + \",\" + p.y + \")\"\n        }\n\n        val p = #Point(3, 4)\n        display(p)\n    ",
+            source: "\n        typeclass Display<'a> where {\n          display: ('a) => String\n        }\n\n        record Point {\n          x: Int\n          y: Int\n        }\n\n        instance Display<Point> where {\n          def display(p: Point): String = \"(\" + p.x + \",\" + p.y + \")\"\n        }\n\n        val p = Point { x = 3; y = 4 }\n        display(p)\n    ",
             expect: Expect::Value("(3,4)"),
             ..Case::DEFAULT
         },
@@ -1863,7 +1863,7 @@ fn typeclass_usage_specs_are_covered_more_directly() {
             ..Case::DEFAULT
         },
         Case {
-            source: "\n        typeclass Eq<'a> where {\n          equals: ('a, 'a) => Boolean\n        }\n\n        instance Eq<Int> where {\n          def equals(x: Int, y: Int): Boolean = x == y\n        }\n\n        instance Eq<String> where {\n          def equals(x: String, y: String): Boolean = x == y\n        }\n\n        record Person {\n          name: String\n          age: Int\n        }\n\n        instance Eq<Person> where {\n          def equals(p1: Person, p2: Person): Boolean =\n            equals(p1.name, p2.name) && equals(p1.age, p2.age)\n        }\n\n        val p1 = #Person(\"Alice\", 30)\n        val p2 = #Person(\"Alice\", 30)\n        val p3 = #Person(\"Bob\", 25)\n\n        assert(equals(10, 10))\n        assert(!equals(10, 20))\n        assert(equals(\"foo\", \"foo\"))\n        assert(equals(p1, p2))\n        assert(!equals(p1, p3))\n\n        \"Multiple instances work\"\n    ",
+            source: "\n        typeclass Eq<'a> where {\n          equals: ('a, 'a) => Boolean\n        }\n\n        instance Eq<Int> where {\n          def equals(x: Int, y: Int): Boolean = x == y\n        }\n\n        instance Eq<String> where {\n          def equals(x: String, y: String): Boolean = x == y\n        }\n\n        record Person {\n          name: String\n          age: Int\n        }\n\n        instance Eq<Person> where {\n          def equals(p1: Person, p2: Person): Boolean =\n            equals(p1.name, p2.name) && equals(p1.age, p2.age)\n        }\n\n        val p1 = Person { name = \"Alice\"; age = 30 }\n        val p2 = Person { name = \"Alice\"; age = 30 }\n        val p3 = Person { name = \"Bob\"; age = 25 }\n\n        assert(equals(10, 10))\n        assert(!equals(10, 20))\n        assert(equals(\"foo\", \"foo\"))\n        assert(equals(p1, p2))\n        assert(!equals(p1, p3))\n\n        \"Multiple instances work\"\n    ",
             expect: Expect::Value("Multiple instances work"),
             ..Case::DEFAULT
         },
@@ -2058,11 +2058,11 @@ fn tuples_are_checked() {
             "3",
         ),
         (
-            "record P { f: (Int) => Int }; val p = #P((a) => a - 1); p.f(3)",
+            "record P { f: (Int) => Int }; val p = P { f = (a) => a - 1 }; p.f(3)",
             "2",
         ),
         (
-            "record P { x: Int; f: (#P, Int) => Int }; val p = #P(1, (this, n) => this.x + n); p.f(3)",
+            "record P { x: Int; f: (P, Int) => Int }; val p = P { x = 1; f = (this, n) => this.x + n }; p.f(3)",
             "4",
         ),
     ] {
@@ -2130,7 +2130,7 @@ fn arrays_are_checked() {
             "expected Int, found String",
         ),
         (
-            "record S<t> { items: Array<t> }; val s = #S(Array#empty()); s.items.push(1); s.items.push(\"x\")",
+            "record S<t> { items: Array<t> }; val s = S { items = Array#empty() }; s.items.push(1); s.items.push(\"x\")",
             "expected Int, found String",
         ),
         (
@@ -2209,7 +2209,7 @@ fn named_arguments_are_checked() {
             "def f(n: Int, m: Int = 2): Int = n - m; f(m = 1, n = 4)",
             "3",
         ),
-        ("record P { x: Int; y: Int }; #P(y = 1, x = 2).x", "2"),
+        ("record P { x: Int; y: Int }; P { y = 1; x = 2 }.x", "2"),
         (
             "extension (this: Int) { def p(n: Int = 1): Int = this + n }; [3.p() 3.p(n = 5)]",
             "[4, 8]",
@@ -2248,6 +2248,59 @@ fn named_arguments_are_checked() {
         (p, "3.p(1, n = \"a\")", "type mismatch"),
     ] {
         let source = format!("{before}{call}");
+        let output = run_expression(&source, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(message),
+            "{source}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn the_fields_of_records_are_checked() {
+    let declared = "record Point { x: Int; y: Int }; val p = Point { x = 1; y = 2 }; ";
+    for (then, message) in [
+        ("Point { x = 1 }", "the field `y` needs a value"),
+        (
+            "Point { x = 1; z = 1 }",
+            "there is no field `z`; it has `x`, `y`",
+        ),
+        (
+            "Point { x = 1; x = 2; y = 1 }",
+            "the field `x` gets two values",
+        ),
+        (
+            "Point { x: 1; y: 2 }",
+            "the fields of a record get their values by `=`",
+        ),
+        ("Point { x = 1 y = 2 }", "expected `;` or `}`"),
+        ("Point {}", "it is `Point { x: Int; y: Int }`"),
+        ("Point { x = 1; y = \"a\" }", "type mismatch"),
+        (
+            "Point(1, 2)",
+            "a record is made by `Point { x = ...; y = ... }`",
+        ),
+        (
+            "Pint { x = 1 }",
+            "unknown record `Pint`; did you mean `Point`?",
+        ),
+        ("val s: String = p", "expected String, found Point"),
+        (
+            "p match { case Point { x = 1 } => 1 }",
+            "is not exhaustive: missing Point {}",
+        ),
+        (
+            "p match { case Point { z } => 1 }",
+            "record `Point` has no field `z`; it has `x`, `y`",
+        ),
+        (
+            "p match { case Point { x; x } => 1 }",
+            "the field `x` is here twice",
+        ),
+        ("p match { case Pint { x } => 1 }", "unknown record `Pint`"),
+    ] {
+        let source = format!("{declared}{then}");
         let output = run_expression(&source, false);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
@@ -2368,7 +2421,7 @@ fn a_chain_of_calls_goes_on_in_the_next_line() {
             "[4, 6, 8]",
         ),
         (
-            "record P { x: Int }\nval p = #P(3)\nval y = p\n  .x + 1\ny",
+            "record P { x: Int }\nval p = P { x = 3 }\nval y = p\n  .x + 1\ny",
             "4",
         ),
     ] {
@@ -2570,13 +2623,13 @@ fn what_foreach_and_indexes_take() {
         },
         Case {
             // The declared field gives the parameter its type.
-            source: "record H { h: (String) => String }\nval n = 3\n#H((s) => s + n).h(\"a\")",
+            source: "record H { h: (String) => String }\nval n = 3\nH { h = (s) => s + n }.h(\"a\")",
             expect: Expect::Value("a3"),
             ..Case::DEFAULT
         },
         Case {
-            source: "record H { h: (String) => Int }\n#H((s) => s + 1).h(\"a\")",
-            expect: Expect::Error(":2:4: type mismatch: expected Int, found String"),
+            source: "record H { h: (String) => Int }\nH { h = (s) => s + 1 }.h(\"a\")",
+            expect: Expect::Error(":2:9: type mismatch: expected Int, found String"),
             ..Case::DEFAULT
         },
     ]);
@@ -2611,7 +2664,7 @@ fn errors_name_what_is_wrong_and_propose_what_was_meant() {
             ":1:1: no method or field `lenght` on String; did you mean `length`?",
         ),
         (
-            "record P { count: Int }\n#P(1).coutn",
+            "record P { count: Int }\nP { count = 1 }.coutn",
             ":2:1: record `P` does not have a `coutn` field; did you mean `count`?",
         ),
         (
@@ -2733,7 +2786,7 @@ fn mistakes_are_found_wherever_they_are() {
              the value itself, `attempt(() => decode(text))` of `std.result` a `Result`",
         ),
         (
-            "record Item { x: Int }\n#Item(1).x()".to_string(),
+            "record Item { x: Int }\nItem { x = 1 }.x()".to_string(),
             ":2:1: `x` is no method but a value of the type Int, so write it without `()`",
         ),
         (
@@ -2747,7 +2800,7 @@ fn mistakes_are_found_wherever_they_are() {
         (
             "import std.concurrent\nval ch: Channel<Int> = channel()\nforeach(x in ch) println(x)"
                 .to_string(),
-            ":3:14: `foreach` walks a list, an array, a set, a map or a string, but this is #Channel<Int>, which has a method for it: `.foreach((x) => ...)`",
+            ":3:14: `foreach` walks a list, an array, a set, a map or a string, but this is Channel<Int>, which has a method for it: `.foreach((x) => ...)`",
         ),
         (
             "println(1, 2)".to_string(),
@@ -2775,7 +2828,7 @@ fn mistakes_are_found_wherever_they_are() {
             ":1:8: `List` takes 1 type argument but got 0",
         ),
         (
-            "record P { x: Int }\nval p: P<Int> = #P(1)".to_string(),
+            "record P { x: Int }\nval p: P<Int> = P { x = 1 }".to_string(),
             ":2:8: `P` takes no type arguments",
         ),
         (
@@ -2808,32 +2861,33 @@ fn mistakes_are_found_wherever_they_are() {
             ":1:1: no method or field `map` on String; `foreach(c in text) { ... }` walks its characters, `text.chars()` of `std.string` is a list of them",
         ),
         (
-            "record P { x: Int; y: Boolean }\n#P(1, true) match { case #P(x, true) => x }"
+            "record P { x: Int; y: Boolean }\nP { x = 1; y = true } match { case P { x; y = true } => x }"
                 .to_string(),
-            ":2:1: match on `P` is not exhaustive: missing #P(_, false)",
+            ":2:1: match on `P` is not exhaustive: missing P { y = false }",
         ),
         (
-            "record P { x: Int; y: Boolean }\n#P(1, true) match { case #P(x) => x }".to_string(),
+            "record P { x: Int; y: Boolean }\n#P(1, true) match { case #P(x) => x }"
+                .to_string(),
             ":2:26: record `P` expects 2 fields but got 1",
         ),
         (
-            "record P { x: Int }\n#P(1) match { case P(x) => x }".to_string(),
-            ":2:20: `P` is a record, whose pattern is `#P(...)`",
+            "record P { x: Int }\nP { x = 1 } match { case P(x) => x }".to_string(),
+            ":2:26: `P` is a record, whose pattern is `P { field; ... }`",
         ),
         (
             "val t: (Int, Int)? = if(1 > 2) (1, 2) else null\nval (a, b) = t".to_string(),
             ":2:6: this may be null, its type is (Int, Int)?; test it with `if(x != null)` or a `match` with `case null` first",
         ),
         (
-            "record Item { x: Int }\n#Itm(1)".to_string(),
+            "record Item { x: Int }\nItm { x = 1 }".to_string(),
             ":2:1: unknown record `Itm`; did you mean `Item`?",
         ),
         (
-            "def f(): Int = { record In { v: Int }\n#In(1).v }\n#In(2)".to_string(),
+            "def f(): Int = { record In { v: Int }\nIn { v = 1 }.v }\nIn { v = 2 }".to_string(),
             ":3:1: unknown record `In`",
         ),
         (
-            "def f(): Int = { record In { v: Int }\n#In(1).w }".to_string(),
+            "def f(): Int = { record In { v: Int }\nIn { v = 1 }.w }".to_string(),
             ":2:1: record `In` does not have a `w` field; it has `v`",
         ),
         (
@@ -2841,7 +2895,7 @@ fn mistakes_are_found_wherever_they_are() {
             ":1:31: a field after one with a default value needs one too",
         ),
         (
-            "record A { x: Int; y: Int = \"s\" }\n#A(1)".to_string(),
+            "record A { x: Int; y: Int = \"s\" }\nA { x = 1 }".to_string(),
             ":1:29: type mismatch: expected Int, found String",
         ),
         (
@@ -3083,24 +3137,24 @@ fn operators_of_own_types_say_which_method_they_need() {
     let record = "record V { x: Int }\n";
     for (rest, message) in [
         (
-            "#V(1) + #V(2)",
-            "got #V -- an extension method `plus` for it would be used here",
+            "V { x = 1 } + V { x = 2 }",
+            "got V -- an extension method `plus` for it would be used here",
         ),
         (
-            "extension (this: V) { def plus(o: #V): #V = o }\n#V(1) + 2",
-            "expected #V, found Int",
+            "extension (this: V) { def plus(o: V): V = o }\nV { x = 1 } + 2",
+            "expected V, found Int",
         ),
         (
-            "extension (this: V) { def dividedBy(o: #V, n: Int): #V = o }\n#V(1) / #V(2)",
-            "the operator needs a method `dividedBy` with one parameter, but that of #V has 2",
+            "extension (this: V) { def dividedBy(o: V, n: Int): V = o }\nV { x = 1 } / V { x = 2 }",
+            "the operator needs a method `dividedBy` with one parameter, but that of V has 2",
         ),
         (
-            "extension (this: V) { def compare(o: #V): String = \"\" }\n#V(1) < #V(2)",
+            "extension (this: V) { def compare(o: V): String = \"\" }\nV { x = 1 } < V { x = 2 }",
             "expected Int, found String",
         ),
         (
-            "extension (this: V) { def plus(o: #V): #V = o }\ndef sub(a, b) = a - b\nsub(#V(1), #V(2))",
-            "missing instance for Num<#V>",
+            "extension (this: V) { def plus(o: V): V = o }\ndef sub(a, b) = a - b\nsub(V { x = 1 }, V { x = 2 })",
+            "missing instance for Num<V>",
         ),
     ] {
         let output = run_expression(&format!("{record}{rest}"), false);
@@ -3132,7 +3186,7 @@ fn a_type_can_say_how_it_is_shown_within_limits() {
             "`Int` has a method `toString` already",
         ),
         (
-            "mutable n = 1\nrecord V { x: Int }\nextension (this: V) { def toString(): String = \"#{n}\" }\nprintln(#V(1))",
+            "mutable n = 1\nrecord V { x: Int }\nextension (this: V) { def toString(): String = \"#{n}\" }\nprintln(V { x = 1 })",
             "reads `n`, a variable outside of functions",
         ),
     ] {

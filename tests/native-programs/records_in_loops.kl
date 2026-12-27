@@ -6,45 +6,45 @@ record Point { x: Double; y: Double }
 record Line { from: Point; to: Point }
 record Count { all: Int; even: Boolean; last: Long }
 
-def turn(p: Point): Point = #Point(p.y, p.x)
-def move(l: Line, by: Double): Line = #Line(l.to, #Point(l.from.x + by, l.from.y / 2.0))
+def turn(p: Point): Point = Point { x = p.y; y = p.x }
+def move(l: Line, by: Double): Line = Line { from = l.to; to = Point { x = l.from.x + by; y = l.from.y / 2.0 } }
 def norm(p: Point): Double = p.x * p.x + p.y * p.y
 
 // The values of the new record see the old one.
-mutable p = #Point(1.0, 2.0)
+mutable p = Point { x = 1.0; y = 2.0 }
 val before = p
-foreach(i in range(0, 3)) { p = turn(p); p = #Point(p.x + p.y, p.x - p.y) }
+foreach(i in range(0, 3)) { p = turn(p); p = Point { x = p.x + p.y; y = p.x - p.y } }
 println(p)
 println(before)
 
 // Records in records, and a loop without a turn.
-mutable l = #Line(#Point(0.0, 1.0), #Point(2.0, 3.0))
+mutable l = Line { from = Point { x = 0.0; y = 1.0 }; to = Point { x = 2.0; y = 3.0 } }
 foreach(i in range(0, 5)) { l = move(l, 1.0) }
 println(l)
 foreach(i in range(0, 0)) { l = move(l, 1.0) }
 println(l)
-foreach(i in range(0, 3)) { l = #Line(l.to, l.from) }
+foreach(i in range(0, 3)) { l = Line { from = l.to; to = l.from } }
 println(l)
 
 // `return` from the middle of a loop.
 def escape(c: Point, most: Int): Int = {
-  mutable z = #Point(0.0, 0.0)
+  mutable z = Point { x = 0.0; y = 0.0 }
   mutable n = 0
   while(n < most) {
-    z = #Point(z.x * z.x - z.y * z.y + c.x, 2.0 * z.x * z.y + c.y)
+    z = Point { x = z.x * z.x - z.y * z.y + c.x; y = 2.0 * z.x * z.y + c.y }
     if(norm(z) > 4.0) return n
     n += 1
   }
   n
 }
-println([escape(#Point(0.3, 0.5), 100) escape(#Point(0.4, 0.5), 100)])
+println([escape(Point { x = 0.3; y = 0.5 }, 100) escape(Point { x = 0.4; y = 0.5 }, 100)])
 
 // Some fields change, by a condition; the function changes a variable of the
 // program.
-mutable count = #Count(0, true, 0L)
+mutable count = Count { all = 0; even = true; last = 0L }
 def tally(n: Int): Int = {
   foreach(i in range(0, n)) {
-    count = if(i % 3 == 0) count.copy(all = count.all + 1) else #Count(count.all, !count.even, long(i) + count.last)
+    count = if(i % 3 == 0) count.copy(all = count.all + 1) else Count { all = count.all; even = !count.even; last = long(i) + count.last }
     if(count.all > 5) return i
   }
   0 - 1
@@ -55,7 +55,7 @@ println(count)
 // A record that leaves the loop another way stays one.
 mutable points: List<Point> = []
 foreach(i in range(0, 3)) {
-  p = #Point(p.x, double(i))
+  p = Point { x = p.x; y = double(i) }
   points = p #cons points
 }
 println(points)
@@ -63,16 +63,16 @@ println(points)
 // One without a declaration, and one of any type.
 record Pair<a> { left: a; right: a }
 mutable s = record { x: 1; y: 2 }
-mutable q = #Pair(1, 2)
+mutable q = Pair { left = 1; right = 2 }
 foreach(i in range(0, 4)) {
   s = record { x: s.y; y: s.x + i }
-  q = #Pair(q.right, q.left + s.x)
+  q = Pair { left = q.right; right = q.left + s.x }
 }
 println(s)
 println(q)
 
 // What a lambda reads is shared with it.
-mutable shared = #Point(0.0, 0.0)
+mutable shared = Point { x = 0.0; y = 0.0 }
 val look = () => shared.x
-foreach(i in range(0, 3)) shared = #Point(shared.x + 1.0, 0.0)
+foreach(i in range(0, 3)) shared = Point { x = shared.x + 1.0; y = 0.0 }
 println(look())

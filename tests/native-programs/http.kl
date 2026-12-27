@@ -6,7 +6,7 @@ import std.result
 import std.option
 val listener = listen(0)
 val base = "http://127.0.0.1:#{listener.port}"
-def handle(r: #Request): #Response =
+def handle(r: Request): Response =
   if(r.path == "/hello") respond(200, "hello #{r.parameter("name").getOrElse("nobody")}")
   else if(r.path == "/echo") respond(201, r.body, r.header("Content-Type").getOrElse("?"))
   else if(r.path == "/move") respond(302, "").withHeader("Location", "hello?name=moved")

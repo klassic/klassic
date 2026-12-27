@@ -9,7 +9,7 @@ private def guiMake(id: Int): Widget = {
   guiSpeak(id)
   guiMuted -= 1
   guiStain(id)
-  #Widget(id)
+  Widget { id }
 }
 
 // A window, not yet on screen. It holds its widgets from top to bottom. A
@@ -21,7 +21,7 @@ def window(title: String, width: Int = 0, height: Int = 0): Widget = {
   guiInts[id][pLow] = guiLength(width)
   guiInts[id][pHigh] = guiLength(height)
   guiInts[id][pValue] = -1
-  guiOn(id, aMain, () => close(#Widget(id)))
+  guiOn(id, aMain, () => close(Widget { id }))
   guiMake(id)
 }
 
@@ -34,7 +34,7 @@ def dialog(owner: Widget, title: String, width: Int = 0, height: Int = 0): Widge
   guiInts[id][pLow] = guiLength(width)
   guiInts[id][pHigh] = guiLength(height)
   guiInts[id][pValue] = over
-  guiOn(id, aMain, () => close(#Widget(id)))
+  guiOn(id, aMain, () => close(Widget { id }))
   guiMake(id)
 }
 
@@ -85,7 +85,7 @@ def splitPane(parent: Widget, share: Int = 50, stacked: Boolean = false): Widget
 def spacer(parent: Widget): Widget = {
   val id = guiChild(guiASpacer(), parent)
   guiInts[id][pNaturalWide] = 0
-  #Widget(id)
+  Widget { id }
 }
 
 // A part of a window whose widgets lie where `place` puts them.
@@ -259,7 +259,7 @@ private def guiOneOf(kind: Int, parent: Widget, items: List<String>, chosen: Int
     guiMake(radio)
     place += 1
   }
-  #Widget(id)
+  Widget { id }
 }
 
 private def guiMarkRadios(group: Int): Unit = {
@@ -303,7 +303,7 @@ def page(tabs: Widget, title: String): Widget = if(guiCanTurn(guiCheck(tabs))) g
   guiMuted -= 1
   guiResized(into)
   guiRefresh(id)
-  #Widget(id)
+  Widget { id }
 }
 
 // The page at `place` of tabs `id` is to be seen.
@@ -449,7 +449,7 @@ def setText(widget: Widget, text: String): Unit = {
   if(guiIsPage(guiKind(id))) {
     backendPage(guiInts[id][pParent])
   } else if(guiIsFold(id)) {
-    setText(#Widget(guiInts[id][pHigh]), text)
+    setText(Widget { id = guiInts[id][pHigh] }, text)
     guiFold(id, guiInts[id][pValue] == 1)
   } else if(guiIsSidePage(id)) {
     guiNamePage(id, text)
@@ -541,10 +541,10 @@ def setBusy(bar: Widget, busy: Boolean = true): Unit = {
 // For systems whose bars do not move by themselves: `backendBusyStep` moves one
 // on. `pLength` has its timer.
 private def guiMoveBar(id: Int): Unit = if(guiInts[id][pFlag] == 1) {
-  val timer = every(#Widget(guiOwner(id)), 30, () => if(guiAlive(id) && guiInts[id][pFlag] == 1) backendBusyStep(id) else stop(#Widget(guiInts[id][pLength])))
+  val timer = every(Widget { id = guiOwner(id) }, 30, () => if(guiAlive(id) && guiInts[id][pFlag] == 1) backendBusyStep(id) else stop(Widget { id = guiInts[id][pLength] }))
   guiInts[id][pLength] = timer.id
 } else {
-  stop(#Widget(guiInts[id][pLength]))
+  stop(Widget { id = guiInts[id][pLength] })
   backendSetValue(id)
 }
 
@@ -555,7 +555,7 @@ def setEnabled(widget: Widget, enabled: Boolean): Unit = {
     val kids = guiKids[id]
     mutable at = 0
     while(at < kids.size()) {
-      setEnabled(#Widget(kids[at]), enabled)
+      setEnabled(Widget { id = kids[at] }, enabled)
       at += 1
     }
   }
@@ -762,7 +762,7 @@ def shortcut(window: Widget, keys: String, handler: () => Unit): Widget = {
   val id = guiAdd(guiAShortcut(), owner)
   guiParseKeys(id, keys)
   guiOn(id, aMain, handler)
-  #Widget(id)
+  Widget { id }
 }
 
 // The system tells of a key in window `owner`; whether a shortcut takes it.
@@ -781,7 +781,7 @@ private def guiKeyed(owner: Int, mods: Int, key: String): Boolean = {
     id += 1
   }
   if(found >= 0) {
-    if(guiIsShortcut(guiKind(found))) guiRaise(found, aMain) else click(#Widget(found))
+    if(guiIsShortcut(guiKind(found))) guiRaise(found, aMain) else click(Widget { id = found })
   }
   found >= 0
 }
@@ -882,7 +882,7 @@ def menu(parent: Widget, title: String): Widget = {
   guiTexts[id][tText] = title
   backendMenu(id)
   guiStain(id)
-  #Widget(id)
+  Widget { id }
 }
 
 // The menu that opens at the pointer when the user presses the right button
@@ -895,7 +895,7 @@ def contextMenu(widget: Widget): Widget = {
   if(guiIsTray(guiKind(into))) {
     backendTray(into)
   }
-  #Widget(id)
+  Widget { id }
 }
 
 // The context menu of widget `id`, or of what holds it; or -1. A field has one of
@@ -927,7 +927,7 @@ def menuItem(menu: Widget, text: String, onClick: () => Unit = guiNothing, short
   guiParseKeys(id, shortcut)
   guiOn(id, aMain, onClick)
   backendMenuItem(id)
-  #Widget(id)
+  Widget { id }
 }
 
 // A line of a menu with a mark that choosing it sets and takes away.
@@ -940,7 +940,7 @@ def menuCheck(menu: Widget, text: String, checked: Boolean, onToggle: (Boolean) 
   guiOn(id, aMain, () => onToggle(guiInts[id][pValue] == 1))
   backendMenuItem(id)
   backendSetValue(id)
-  #Widget(id)
+  Widget { id }
 }
 
 // A line between the items of a menu.
@@ -963,7 +963,7 @@ private def guiTimer(window: Widget, millis: Int, repeats: Boolean, handler: () 
   guiInts[id][pFlag] = guiOne(repeats)
   guiOn(id, aMain, handler)
   guiLongs[id][hHandle] = backendTimer(id, millis)
-  #Widget(id)
+  Widget { id }
 }
 
 // Timer `id` has fired. One that is still waiting to be handled is not added
@@ -1131,7 +1131,7 @@ def close(window: Widget): Unit = {
     mutable other = guiInts.size() - 1
     while(other > id) {
       if(guiKind(other) == guiWindowKind && guiAlive(other) && guiInts[other][pValue] == id) {
-        close(#Widget(other))
+        close(Widget { id = other })
       }
       other -= 1
     }

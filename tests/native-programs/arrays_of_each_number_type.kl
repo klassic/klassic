@@ -21,7 +21,7 @@ val g: Array<Byte> = Array#empty()
 mutable k = 0
 while(k < 300) { g.push(uint8(k % 256)); k = k + 1 }
 println(g.size()); println(g[255]); println(g[299]); println(g.pop()); println(g.size()); println(totalOf(g))
-val p = #Picture(3, Array#fromList([1BY 2BY 250BY])); println(p); println(p.pixels[2])
+val p = Picture { width = 3; pixels = Array#fromList([1BY 2BY 250BY]) }; println(p); println(p.pixels[2])
 val h = Bytes(Array#fromList([7BY 8BY])); println(h)
 println(h match { case Bytes(d) => int(d[1]); case Shorts(d) => int(d[0]) })
 val nested: Array<Array<Byte>> = Array#empty(); nested.push(b); nested.push(g); println(nested[0][1])

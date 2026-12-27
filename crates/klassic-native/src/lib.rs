@@ -2201,6 +2201,7 @@ fn collect_pattern_bindings(pattern: &Pattern, out: &mut HashSet<String>) {
                 collect_pattern_bindings(argument, out);
             }
         }
+        Pattern::Field { value, .. } => collect_pattern_bindings(value, out),
         Pattern::Wildcard { .. }
         | Pattern::LiteralNull { .. }
         | Pattern::LiteralInt { .. }
@@ -3288,6 +3289,7 @@ fn collect_pattern_binding_names(pattern: &Pattern, names: &mut HashSet<String>)
                 collect_pattern_binding_names(arg, names);
             }
         }
+        Pattern::Field { value, .. } => collect_pattern_binding_names(value, names),
         Pattern::Wildcard { .. }
         | Pattern::LiteralNull { .. }
         | Pattern::LiteralInt { .. }

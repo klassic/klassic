@@ -19,9 +19,9 @@ def table(rows) = {
   rows.map((r) => r.zip(widths).map(((cell, w)) => cell.padEnd(w, " ")).mkString(" | ")).mkString("\n")
 }
 val items = [
-  #Item("bolt", 0.25, 1200, ["metal", "small"])
-  #Item("panel", 45.5, 12, ["metal"])
-  #Item("washer", 0.05, 9000, ["small"])
+  Item { name = "bolt"; price = 0.25; qty = 1200; tags = ["metal", "small"] }
+  Item { name = "panel"; price = 45.5; qty = 12; tags = ["metal"] }
+  Item { name = "washer"; price = 0.05; qty = 9000; tags = ["small"] }
 ]
 println(table([["name", "value"]] + items.map((i) => [i.name, value(i).toFixed(2)])))
 foreach((tag, xs) in byTag(items)) {

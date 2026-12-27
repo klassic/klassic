@@ -148,6 +148,8 @@ impl Names {
                 name.clone_from(renamed);
             }
             args.iter_mut().for_each(|part| self.rename_pattern(part));
+        } else if let Pattern::Field { value, .. } = pattern {
+            self.rename_pattern(value);
         }
     }
 }

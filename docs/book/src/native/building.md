@@ -110,13 +110,13 @@ klassic debug rates.kl 2026
 ```text
 (gdb) break rate
 (gdb) run
-Breakpoint 2, rate (day=#Day(24, 12), table=%["EUR": 1.08, "JPY": 0.0064]) at rates.kl:2
+Breakpoint 2, rate (day=Day { date = 24; month = 12 }, table=%["EUR": 1.08, "JPY": 0.0064]) at rates.kl:2
 (gdb) next
 (gdb) info locals
 found = 1.08
 (gdb) backtrace
-#0  rate (day=#Day(24, 12), table=%["EUR": 1.08, "JPY": 0.0064]) at rates.kl:3
-#1  0x0000000000402a19 in total (days=[#Day(24, 12)]) at rates.kl:9
+#0  rate (day=Day { date = 24; month = 12 }, table=%["EUR": 1.08, "JPY": 0.0064]) at rates.kl:3
+#1  0x0000000000402a19 in total (days=[Day { date = 24; month = 12 }]) at rates.kl:9
 #2  0x0000000000401e51 in main () at rates.kl:13
 ```
 

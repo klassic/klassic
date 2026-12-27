@@ -94,17 +94,17 @@ record User {
   firstName: String
   score: Double?
   active: Boolean
-  born: #Date
+  born: Date
   photo: Array<Byte>
 }
 val people = openSqlite(":memory:")
 people.script("create table users(id integer primary key, first_name text, score real, active int, born text, photo blob)")
 people.execute("insert into users values (1, 'Ann', 1.5, 1, '2000-02-29', x'00ff'), (2, '', null, 0, '1999-12-31', x'')")
-val users: List<#User> = decodeRows(people.query("select * from users order by id"))
+val users: List<User> = decodeRows(people.query("select * from users order by id"))
 println(users)
 people.execute("update users set born = 'then' where id = 2")
 println(attempt(() => {
-  val wrong: List<#User> = decodeRows(people.query("select * from users order by id"))
+  val wrong: List<User> = decodeRows(people.query("select * from users order by id"))
   wrong
 }))
 people.close()

@@ -2,7 +2,7 @@
 // beside it.
 record Cache { entries: List<(String, Int)> }
 
-extension (this: #Cache) {
+extension (this: Cache) {
   def find(key: String): Int? = {
     foreach((k, v) in this.entries) { if(k == key) return v }
     null
@@ -22,11 +22,11 @@ instance Lookup<String> where {
   }
 }
 
-val cache = #Cache([("a", 1), ("b", 2)])
+val cache = Cache { entries = [("a", 1), ("b", 2)] }
 println(cache.find("b"))
 println(cache.find("c"))
 println(cache.first())
-println(#Cache([]).first())
+println(Cache { entries = [] }.first())
 println(look("abc", 1))
 println(look("abc", 3))
 println("12".isInteger())

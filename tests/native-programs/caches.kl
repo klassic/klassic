@@ -5,7 +5,7 @@ import std.random.{generator}
 import std.result.{attempt}
 
 // Full: the entry used longest ago goes.
-val small: #Cache<String, Int> = cache(2)
+val small: Cache<String, Int> = cache(2)
 small.put("a", 1)
 small.put("b", 2)
 println(small.get("a"))
@@ -22,7 +22,7 @@ small.clear()
 println((small.get("d"), small.size()))
 
 // For a while only.
-val brief: #Cache<String, String> = cache(10, keepFor = 50L)
+val brief: Cache<String, String> = cache(10, keepFor = 50L)
 brief.put("x", "here")
 println(brief.get("x"))
 sleep(80)
@@ -32,14 +32,14 @@ sleep(80)
 println(brief.size())
 
 // A value that cannot be made is not kept, and the next one tries again.
-val numbers: #Cache<String, Int> = cache(10)
+val numbers: Cache<String, Int> = cache(10)
 println(attempt(() => numbers.getOrPut("q", () => String#parseInt("q"))).isErr())
 println(numbers.getOrPut("q", () => 7))
 println(numbers.getOrPut("q", () => 8))
 
 // Threads that want the same value get it made once.
 val made = Array#new(3, 0)
-val shared: #Cache<Int, String> = cache(10)
+val shared: Cache<Int, String> = cache(10)
 val tasks = [0 1 2 0 1 2 0 1 2].map((key) => task(() => shared.getOrPut(key, () => {
   sleep(30)
   made[key] = made[key] + 1
@@ -50,7 +50,7 @@ println(made)
 
 // The same as a list in order of use.
 val r = generator(5L)
-val large: #Cache<Int, Int> = cache(8)
+val large: Cache<Int, Int> = cache(8)
 mutable model: List<(Int, Int)> = []
 mutable same = true
 mutable step = 0
@@ -77,4 +77,4 @@ while(step < 2000) {
   step += 1
 }
 println(same)
-println(attempt(() => { val none: #Cache<Int, Int> = cache(0); none.size() }))
+println(attempt(() => { val none: Cache<Int, Int> = cache(0); none.size() }))

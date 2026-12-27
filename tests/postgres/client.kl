@@ -55,13 +55,13 @@ pool.use((c) => c.execute("begin"))
 println([1 2 3 4].map((i) => pool.use((c) => { c.transaction(() => 1) })))
 record Event {
   id: Long
-  happenedOn: #Date
-  price: #Decimal
+  happenedOn: Date
+  price: Decimal
   open: Boolean
   note: String?
   data: Map<String, Int>
 }
-val events: List<#Event> = pool.use((c) => decodeRows(c.query("select 1::bigint as id, date '2026-01-31' as happened_on, 12.50::numeric as price, true as open, null::text as note, '{\"a\": 1}'::jsonb as data union all select 2, '2026-02-01', -1, false, '', '{}' order by id")))
+val events: List<Event> = pool.use((c) => decodeRows(c.query("select 1::bigint as id, date '2026-01-31' as happened_on, 12.50::numeric as price, true as open, null::text as note, '{\"a\": 1}'::jsonb as data union all select 2, '2026-02-01', -1, false, '', '{}' order by id")))
 println(events)
 println(events[1].note == "")
 pool.close()

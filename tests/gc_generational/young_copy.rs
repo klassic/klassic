@@ -11,7 +11,7 @@ fn native_second_worker_copies_young_referents_of_shared_captures() {
     let (definition, constructor) = if cfg!(target_os = "macos") {
         (
             "record Entry { value: Int }\ndef get(item: Entry): Int = item.value",
-            "#Entry",
+            "Entry",
         )
     } else {
         (

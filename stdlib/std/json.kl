@@ -358,7 +358,7 @@ typeclass JsonForm<'a> where {
 def encode(value: 'a): String where JsonForm<'a> = stringify(toJson(value))
 
 // The value in a JSON text, of the type that the place of the call asks for:
-// `val user: #User = decode(text)`. A text that does not fit is a run-time error
+// `val user: User = decode(text)`. A text that does not fit is a run-time error
 // that says where, "$.friends[2].age needs a whole number, not null".
 def decode(text: String): 'a where JsonForm<'a> = readJson(jsonDocument(text), [])
 

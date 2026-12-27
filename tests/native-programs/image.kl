@@ -10,7 +10,7 @@ val interlaced = "iVBORw0KGgoAAAANSUhEUgAAABEAAAANCAIAAAG3HCLbAAACJElEQVR4nA3PIa
 val inRounds = "/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wgARCAANABEDASIAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAABAUA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAgMF/9oADAMBAAIQAxAAAAGU1zSJmt6mj//EABkQAAMBAQEAAAAAAAAAAAAAAAABAgMSE//aAAgBAQABBQKcicjyJhEwjhH/xAAXEQADAQAAAAAAAAAAAAAAAAAAAQQU/9oACAEDAQE/AZqmamf/xAAWEQEBAQAAAAAAAAAAAAAAAAAAAhL/2gAIAQIBAT8Bmmn/xAAUEAEAAAAAAAAAAAAAAAAAAAAg/9oACAEBAAY/Al//xAAXEAADAQAAAAAAAAAAAAAAAAAAIGFx/9oACAEBAAE/IZkzKSH/2gAMAwEAAgADAAAAEPgP/8QAFREBAQAAAAAAAAAAAAAAAAAAECH/2gAIAQMBAT8QgD//xAAUEQEAAAAAAAAAAAAAAAAAAAAQ/9oACAECAQE/EB//xAAXEAADAQAAAAAAAAAAAAAAAAAAECEx/9oACAEBAAE/EMhkhOTr/9k="
 val inks = "/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwANCQoLCggNCwoLDg4NDxMgFRMSEhMnHB4XIC4pMTAuKS0sMzpKPjM2RjcsLUBXQUZMTlJTUjI+WmFaUGBKUVJP/8AAFAgADQARBEMRAE0RAFkRAEsRAP/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/aAA4EQwBNAFkASwAAPwDkdB/hrmf+Ec/2P0rk9PsOnFenV6ToP8NH/COf7H6V0+n2HTiiuqo/4Rz/AGP0rW+we1FeGaD/AA16r/ZVv6fpWLp9snFFek6D/DR/ZVv6fpXUafbJxRXVUf2Vb+n6VrfZkor/2Q=="
 
-def show(name: String, image: #Image): Unit = println("#{name}: #{image.width}x#{image.height} #{crc32(image.pixels)}")
+def show(name: String, image: Image): Unit = println("#{name}: #{image.width}x#{image.height} #{crc32(image.pixels)}")
 
 show("interlaced", decodeImage(fromBase64(interlaced)))
 println(imageSize(fromBase64(inRounds)))
@@ -18,7 +18,7 @@ show("in rounds, turned", decodeImage(fromBase64(inRounds)))
 show("inks", decodeImage(fromBase64(inks)))
 
 // Every kind of PNG comes back as it was.
-def picture(width: Int, height: Int, f: (Int, Int) => #Pixel): #Image = {
+def picture(width: Int, height: Int, f: (Int, Int) => Pixel): Image = {
   val image = newImage(width, height)
   mutable y = 0
   while(y < height) {
@@ -31,19 +31,19 @@ def picture(width: Int, height: Int, f: (Int, Int) => #Pixel): #Image = {
   }
   image
 }
-val color = picture(23, 17, (x, y) => #Pixel(x * 11, y * 15, (x * y) % 256, 255))
-val glass = picture(23, 17, (x, y) => #Pixel(x * 11, y * 15, (x * y) % 256, x * y % 256))
-val grays = picture(23, 17, (x, y) => #Pixel(x * y % 256, x * y % 256, x * y % 256, 255))
-val softGrays = picture(23, 17, (x, y) => #Pixel(x * y % 256, x * y % 256, x * y % 256, 255 - y))
-val few = picture(23, 17, (x, y) => #Pixel(x % 3 * 100, 0, y % 2 * 50, if(x == y) 0 else 255))
-val two = picture(23, 17, (x, y) => #Pixel(if(x > y) 200 else 0, 0, 0, 255))
+val color = picture(23, 17, (x, y) => Pixel { red = x * 11; green = y * 15; blue = (x * y) % 256; alpha = 255 })
+val glass = picture(23, 17, (x, y) => Pixel { red = x * 11; green = y * 15; blue = (x * y) % 256; alpha = x * y % 256 })
+val grays = picture(23, 17, (x, y) => Pixel { red = x * y % 256; green = x * y % 256; blue = x * y % 256; alpha = 255 })
+val softGrays = picture(23, 17, (x, y) => Pixel { red = x * y % 256; green = x * y % 256; blue = x * y % 256; alpha = 255 - y })
+val few = picture(23, 17, (x, y) => Pixel { red = x % 3 * 100; green = 0; blue = y % 2 * 50; alpha = if(x == y) 0 else 255 })
+val two = picture(23, 17, (x, y) => Pixel { red = if(x > y) 200 else 0; green = 0; blue = 0; alpha = 255 })
 foreach(image in [color, glass, grays, softGrays, few, two]) {
   val bytes = encodePng(image)
   println("#{imageFormat(bytes)} #{int(bytes[24])} #{int(bytes[25])} #{decodeImage(bytes).pixels == image.pixels}")
 }
 
 // JPEG keeps nearly all of it.
-def difference(a: #Image, b: #Image): Int = {
+def difference(a: Image, b: Image): Int = {
   mutable most = 0
   mutable i = 0
   while(i < a.pixels.size()) {
@@ -53,7 +53,7 @@ def difference(a: #Image, b: #Image): Int = {
   }
   most
 }
-val smooth = picture(45, 30, (x, y) => #Pixel(x * 5, y * 8, 100 + x, 255))
+val smooth = picture(45, 30, (x, y) => Pixel { red = x * 5; green = y * 8; blue = 100 + x; alpha = 255 })
 foreach(quality in [100, 90, 85]) println(difference(smooth, decodeImage(encodeJpeg(smooth, quality))) < 16)
 println(encodeJpeg(smooth, 20).size() < encodeJpeg(smooth, 90).size())
 println(difference(grays.gray(), decodeImage(encodeJpeg(grays, 100))) < 4)
@@ -65,8 +65,8 @@ show("fit", smooth.fit(20, 20))
 show("crop", smooth.crop(5, 6, 10, 11))
 println(smooth.turn(90).turn(270).pixels == smooth.pixels && smooth.turn(180).pixels == smooth.mirror().flip().pixels)
 println(smooth.turn(90).at(0, 0) == smooth.at(0, 29))
-val below = newImage(4, 4, #Pixel(0, 0, 255, 255))
-below.draw(newImage(3, 3, #Pixel(255, 0, 0, 128)), 2, -1)
+val below = newImage(4, 4, Pixel { red = 0; green = 0; blue = 255; alpha = 255 })
+below.draw(newImage(3, 3, Pixel { red = 255; green = 0; blue = 0; alpha = 128 }), 2, -1)
 println([below.at(1, 0), below.at(2, 1), below.at(2, 2)])
 
 // What is not right.

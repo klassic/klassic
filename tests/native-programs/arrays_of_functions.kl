@@ -20,12 +20,12 @@ extension (this: Bus) {
   def on(h: (String, Int) => String) = this.handlers.push(h)
   def fire(name: String, n: Int) = { val out = Array#empty(); foreach(h in this.handlers) out.push(h(name, n)); out.toList() }
 }
-val bus = #Bus(Array#empty())
+val bus = Bus { handlers = Array#empty() }
 bus.on((s, n) => s + "#{n}")
 println(bus.fire("a", 2))
 // Undo steps, each a function that remembers the text before.
 record Undo { steps: Array<() => Unit> }
-val undo = #Undo(Array#empty())
+val undo = Undo { steps = Array#empty() }
 mutable text = "a"
 def edit(t) = { val before = text; undo.steps.push(() => { text = before }); text = t }
 edit("b")

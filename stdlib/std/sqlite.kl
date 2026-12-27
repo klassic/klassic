@@ -67,18 +67,18 @@ private val sqliteZero: String = rawText(Array#fromList([0BY]))
 
 private def sqliteFail(what: String): 'a = __fail("SQLite: " + what)
 
-private def sqliteHandle(db: #SqliteDatabase): Long = {
+private def sqliteHandle(db: SqliteDatabase): Long = {
   if(db.handle[0] == 0L) sqliteFail("the database is closed")
   db.handle[0]
 }
 
 // Fail with what SQLite says about the last call.
-private def sqliteProblem(db: #SqliteDatabase): 'a = {
+private def sqliteProblem(db: SqliteDatabase): 'a = {
   db.code[0] = sqliteCode(db.handle[0])
   sqliteFail(sqliteMessage(db.handle[0]))
 }
 
-private def sqliteCheck(db: #SqliteDatabase, code: Int): Unit = if(code != 0) sqliteProblem(db)
+private def sqliteCheck(db: SqliteDatabase, code: Int): Unit = if(code != 0) sqliteProblem(db)
 
 // `text` outside the managed heap, with a zero behind it. It goes to
 // `sqliteFree`.
@@ -95,7 +95,7 @@ private def sqliteCopy(text: String): Long = {
 
 // The statement at `sql`, or 0 where there is only space or a comment, and the
 // address of what follows it.
-private def sqlitePrepared(db: #SqliteDatabase, sql: Long): (Long, Long) = {
+private def sqlitePrepared(db: SqliteDatabase, sql: Long): (Long, Long) = {
   val places = sqliteAllocate(16L)
   if(places == 0L) sqliteFail("out of memory")
   {
@@ -108,7 +108,7 @@ private def sqlitePrepared(db: #SqliteDatabase, sql: Long): (Long, Long) = {
   }
 }
 
-private def sqliteStatement(db: #SqliteDatabase, sql: String): Long = {
+private def sqliteStatement(db: SqliteDatabase, sql: String): Long = {
   // C would take it for the end.
   if(sql.contains(sqliteZero)) sqliteFail("a statement with a zero character")
   val copy = sqliteCopy(sql)
@@ -133,7 +133,7 @@ private def sqliteStatement(db: #SqliteDatabase, sql: String): Long = {
 // SQLite makes a copy of its own before a call returns.
 private val sqliteCopies: Long = -1L
 
-private def sqliteBind(db: #SqliteDatabase, statement: Long, at: Int, value: SqliteValue): Unit =
+private def sqliteBind(db: SqliteDatabase, statement: Long, at: Int, value: SqliteValue): Unit =
   value match {
     case SqlNull => sqliteCheck(db, sqliteBindNull(statement, at))
     case SqlInt(number) => sqliteCheck(db, sqliteBindLong(statement, at, number))
@@ -170,7 +170,7 @@ private def sqliteValue(statement: Long, at: Int): SqliteValue =
   }
 
 // Run a statement and give each row to `f`.
-private def sqliteRun(db: #SqliteDatabase, sql: String, values: List<SqliteValue>, f: (#SqliteRow) => Unit): Unit = {
+private def sqliteRun(db: SqliteDatabase, sql: String, values: List<SqliteValue>, f: (SqliteRow) => Unit): Unit = {
   sqliteHandle(db)
   db.code[0] = 0
   val statement = sqliteStatement(db, sql)
@@ -189,7 +189,7 @@ private def sqliteRun(db: #SqliteDatabase, sql: String, values: List<SqliteValue
       while(names.size() < count) { names.push(sqliteColumnName(statement, names.size())) }
       val row: Array<SqliteValue> = Array#empty()
       while(row.size() < count) { row.push(sqliteValue(statement, row.size())) }
-      f(#SqliteRow(names, row))
+      f(SqliteRow { names; values = row })
       step = sqliteStep(statement)
     }
     if(step != 101) sqliteProblem(db)
@@ -198,9 +198,9 @@ private def sqliteRun(db: #SqliteDatabase, sql: String, values: List<SqliteValue
   }
 }
 
-private def sqliteDo(db: #SqliteDatabase, sql: String): Unit = sqliteRun(db, sql, [], (row) => ())
+private def sqliteDo(db: SqliteDatabase, sql: String): Unit = sqliteRun(db, sql, [], (row) => ())
 
-private def sqliteTransaction(db: #SqliteDatabase, f: () => 'a): 'a = {
+private def sqliteTransaction(db: SqliteDatabase, f: () => 'a): 'a = {
   if(sqliteAutocommit(sqliteHandle(db)) == 0) sqliteFail("a transaction is open already")
   // To write only later on could fail, because somebody else has written.
   sqliteDo(db, if(db.readOnly) "begin" else "begin immediate")
@@ -227,7 +227,7 @@ private def sqliteTransaction(db: #SqliteDatabase, f: () => 'a): 'a = {
 // `readOnly` has to be there. ":memory:" is one that lasts until it is closed.
 // References between tables are checked, and a statement waits for up to 5
 // seconds while another program writes.
-def openSqlite(path: String, readOnly: Boolean = false): #SqliteDatabase = {
+def openSqlite(path: String, readOnly: Boolean = false): SqliteDatabase = {
   if(path.contains(sqliteZero)) sqliteFail("a path with a zero character")
   val place = sqliteAllocate(8L)
   if(place == 0L) sqliteFail("out of memory")
@@ -243,7 +243,7 @@ def openSqlite(path: String, readOnly: Boolean = false): #SqliteDatabase = {
   }
   sqliteLongCodes(handle, 1)
   sqliteBusy(handle, 5000)
-  val db = #SqliteDatabase(Array#fromList([handle]), Array#fromList([0]), readOnly)
+  val db = SqliteDatabase { handle = Array#fromList([handle]); code = Array#fromList([0]); readOnly }
   sqliteDo(db, "pragma foreign_keys = on")
   db
 }
@@ -251,14 +251,14 @@ def openSqlite(path: String, readOnly: Boolean = false): #SqliteDatabase = {
 extension (this: SqliteDatabase) {
   // The rows that a statement answers with. The first `?` in it stands for the
   // first of `values`, and so on.
-  def query(sql: String, values: List<SqliteValue> = []): List<#SqliteRow> = {
-    val rows: Array<#SqliteRow> = Array#empty()
+  def query(sql: String, values: List<SqliteValue> = []): List<SqliteRow> = {
+    val rows: Array<SqliteRow> = Array#empty()
     sqliteRun(this, sql, values, (row) => rows.push(row))
     rows.toList()
   }
 
   // Give the rows to `f` one after the other, without keeping them.
-  def each(sql: String, values: List<SqliteValue>, f: (#SqliteRow) => Unit): Unit = sqliteRun(this, sql, values, f)
+  def each(sql: String, values: List<SqliteValue>, f: (SqliteRow) => Unit): Unit = sqliteRun(this, sql, values, f)
 
   // Run a statement for what it does. The answer is how many rows it changed.
   def execute(sql: String, values: List<SqliteValue> = []): Int = {
@@ -319,7 +319,7 @@ extension (this: SqliteDatabase) {
 
 // ---------- rows ---------------------------------------------------------------
 
-private def sqliteAt(row: #SqliteRow, name: String): SqliteValue = {
+private def sqliteAt(row: SqliteRow, name: String): SqliteValue = {
   mutable i = 0
   while(i < row.names.size()) {
     if(row.names[i] == name) return row.values[i]
@@ -345,7 +345,7 @@ private def sqliteWrong(name: String, value: SqliteValue, wanted: String): 'a = 
   sqliteFail("the column #{name} holds #{found}, not #{wanted}")
 }
 
-private def sqliteLong(row: #SqliteRow, name: String): Long =
+private def sqliteLong(row: SqliteRow, name: String): Long =
   sqliteAt(row, name) match {
     case SqlInt(number) => number
     case other => sqliteWrong(name, other, "an integer")
@@ -392,8 +392,8 @@ private def sqliteCell(value: SqliteValue): Json = value match {
 }
 
 // The records that the rows stand for, of the type that the place of the call asks
-// for: `val users: List<#User> = decodeRows(db.query("select * from users"))`. The
+// for: `val users: List<User> = decodeRows(db.query("select * from users"))`. The
 // column `first_name` fills `first_name` or `firstName`.
-def decodeRows(rows: List<#SqliteRow>): List<'a> where JsonForm<'a> =
+def decodeRows(rows: List<SqliteRow>): List<'a> where JsonForm<'a> =
   if(isEmpty(rows)) []
   else fromRows(head(rows).names.toList(), map(rows)((row) => map(row.values.toList())((value) => sqliteCell(value))), false)

@@ -35,7 +35,7 @@ foreach(keys in [3 8 9 12 20]) {
   println(text((n) => n, 300, keys))
   println(text((n) => "key" + n, 300, keys))
   println(text((n) => if(n == 0) -0.0 else double(n) / 2.0, 300, keys))
-  println(text((n) => #Place(n / 2, "p" + n % 2), 300, keys))
+  println(text((n) => Place { x = n / 2; name = "p" + n % 2 }, 300, keys))
   println(text((n) => (n % 3, [n]), 300, keys))
 }
 

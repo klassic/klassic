@@ -4,7 +4,7 @@
 // none, "bullet" or "number"; `level` says how far it is moved in, from 0 to 8.
 record ParagraphStyle { align: String; list: String; level: Int }
 
-private val guiPlainShape = #ParagraphStyle("left", "", 0)
+private val guiPlainShape = ParagraphStyle { align = "left"; list = ""; level = 0 }
 private val guiMostLevels = 8
 // How many dots a level moves a paragraph in, and what a list takes for its marks.
 private val guiLevelWide = 24
@@ -33,7 +33,7 @@ private def guiOtherShape(shape: Int, align: String?, list: String?, level: Int?
   if(list != null && list != "" && list != "bullet" && list != "number") {
     __fail("gui: a list is \"bullet\", \"number\" or \"\", not \"#{list}\"")
   }
-  guiShapeOf(#ParagraphStyle(if(align != null) align else old.align, if(list != null) list else old.list, if(level != null) guiBetween(level, 0, guiMostLevels) else old.level))
+  guiShapeOf(ParagraphStyle { align = if(align != null) align else old.align; list = if(list != null) list else old.list; level = if(level != null) guiBetween(level, 0, guiMostLevels) else old.level })
 }
 
 // ---- the lines of a text
@@ -142,7 +142,7 @@ private def guiShape(id: Int, from: Int, to: Int, align: String?, list: String?,
   val parts = guiRunsFrom(rich.shapes, start, size)
   mutable at = 0
   while(at < parts.size()) {
-    parts[at] = #GuiRun(parts[at].size, guiOtherShape(parts[at].style, align, list, level))
+    parts[at] = GuiRun { size = parts[at].size; style = guiOtherShape(parts[at].style, align, list, level) }
     at += 1
   }
   guiPutRuns(rich.shapes, start, size, parts)
@@ -193,10 +193,10 @@ private def guiFindMarks(id: Int): Unit = if(guiMakesRich && guiMarksFor != id) 
       val first = counts[shape.level] + 1
       guiFindLines(id)
       val head = guiLineEnd(guiTextLineAt(place)) + 1 - place
-      guiPushRun(codes, #GuiRun(head, first * 2 + 1))
-      guiPushRun(codes, #GuiRun(run.size - head, first * 2))
+      guiPushRun(codes, GuiRun { size = head; style = first * 2 + 1 })
+      guiPushRun(codes, GuiRun { size = run.size - head; style = first * 2 })
     } else {
-      guiPushRun(codes, #GuiRun(run.size, 0))
+      guiPushRun(codes, GuiRun { size = run.size; style = 0 })
     }
     if(shape.list != "") {
       guiFindLines(id)
@@ -205,7 +205,7 @@ private def guiFindMarks(id: Int): Unit = if(guiMakesRich && guiMarksFor != id) 
         if(shape.list == "number") {
           counts[shape.level] = counts[shape.level] + 1
         }
-        guiListMarks.push(#GuiMark(guiLineStarts[line], shape, if(shape.list == "number") "#{counts[shape.level]}." else if(shape.level % 2 == 0) "\u{2022}" else "\u{25E6}"))
+        guiListMarks.push(GuiMark { at = guiLineStarts[line]; shape; text = if(shape.list == "number") "#{counts[shape.level]}." else if(shape.level % 2 == 0) "\u{2022}" else "\u{25E6}" })
         line += 1
       }
     }
@@ -305,12 +305,12 @@ def setParagraphStyles(area: Widget, styles: List<ParagraphStyle>): Unit = {
   mutable line = 0
   foreach(style in styles) {
     if(line < guiLineStarts.size()) {
-      guiPushRun(runs, #GuiRun(guiLineEnd(line) + 1 - guiLineStarts[line], guiOtherShape(0, style.align, style.list, style.level)))
+      guiPushRun(runs, GuiRun { size = guiLineEnd(line) + 1 - guiLineStarts[line]; style = guiOtherShape(0, style.align, style.list, style.level) })
       line += 1
     }
   }
   if(line < guiLineStarts.size()) {
-    guiPushRun(runs, #GuiRun(guiLinesEnd + 1 - guiLineStarts[line], 0))
+    guiPushRun(runs, GuiRun { size = guiLinesEnd + 1 - guiLineStarts[line]; style = 0 })
   }
   guiPutRuns(rich.shapes, 0, guiRunsSize(rich.shapes), runs)
   guiMarksFor = -1

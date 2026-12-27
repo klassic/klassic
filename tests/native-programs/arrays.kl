@@ -24,7 +24,7 @@ def part1(): Unit = {
   println(filled(3, "z"))
   println(filled(2, 1.5))
   println(filled(2, Some(1)))
-  val st = #Stack(Array#empty(), "ints")
+  val st = Stack { items = Array#empty(); name = "ints" }
   st.items.push(3)
   st.items.push(4)
   println(st)
@@ -54,7 +54,7 @@ def rev(xs) = { val out = Array#empty(); foreach(x in xs) { out.push(x) }; out.t
 enum Tree { case Leaf; case Node(kids: Array<Tree>, v: Int) }
 def fib(n: Int): Long = { val memo = Array#new(n + 2, 0L); memo[1] = 1; mutable i = 2; while(i <= n) { memo[i] = memo[i-1] + memo[i-2]; i += 1 }; memo[n] }
 def part2(): Unit = {
-  val c = #Cell(Array#new(2, Array#empty()), Array#new(1, "a"))
+  val c = Cell { items = Array#new(2, Array#empty()); names = Array#new(1, "a") }
   c.items[0] = Array#fromList([1])
   c.items[1].push(4)
   println(c)

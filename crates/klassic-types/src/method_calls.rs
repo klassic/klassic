@@ -196,6 +196,7 @@ impl MethodCalls {
                     .map_while(|at| constant.get(default_name(name, at).as_str()).copied())
                     .collect();
                 let signature = Signature {
+                    of_record: false,
                     names: params.clone(),
                     with_default: defaults.len(),
                     constant_defaults: defaults.into_iter().all(|constant| constant),

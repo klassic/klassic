@@ -32,7 +32,7 @@ println(text(uint8(1)))
 def nested(x: 'a): String = { val f = (y: 'a) => "v #{y}"; f(x) }
 println(nested(uint8(200)))
 println(nested(5000000000L))
-def boxed(x: 'a): Box<List<'a>> = { val e = [x]; #Box(e, 1).copy(v = [x, x]) }
+def boxed(x: 'a): Box<List<'a>> = { val e = [x]; Box { v = e; n = 1 }.copy(v = [x, x]) }
 println(boxed(uint8(3)))
 println(boxed(1.5F))
 def two(a: 'a, b: 'a): List<'a> = { val f = (v: List<'a>) => b; f([b, a]); [a, b] }
@@ -52,9 +52,9 @@ println(ask(3, keep((v: Int) => true, 1)))
 println([1 2].map(1 match { case 1 => ((x: Int) => x + 1); case _ => ((x: Int) => x * 2) }))
 
 // A field that holds a function on records of the same kind takes its argument.
-val b = #Box((x: Box<Int>) => x.v + 1, 2)
-println((b.v)(#Box(4, 1)))
+val b = Box { v = (x: Box<Int>) => x.v + 1; n = 2 }
+println((b.v)(Box { v = 4; n = 1 }))
 
 // One `copy` in the arguments of another.
-println(#Box(uint8(1), 2).copy(v = uint8(4)))
-println(#Box(Has(int16(1)), 2).copy(n = #Box(uint8(5), 6).copy(n = 9).n))
+println(Box { v = uint8(1); n = 2 }.copy(v = uint8(4)))
+println(Box { v = Has(int16(1)); n = 2 }.copy(n = Box { v = uint8(5); n = 6 }.copy(n = 9).n))

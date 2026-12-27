@@ -4,6 +4,7 @@ pub mod arguments;
 pub mod format;
 mod habits;
 pub mod names;
+pub mod old_records;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IntLiteralKind {
@@ -86,6 +87,14 @@ pub enum Pattern {
         args: Vec<Pattern>,
         span: Span,
     },
+    /// `x = 0` or just `x` in the pattern of a record, `Point { x = 0; y }`.
+    /// Once the fields of the record are known, its arguments are put in their
+    /// order and no `Field` is left.
+    Field {
+        name: String,
+        value: Box<Pattern>,
+        span: Span,
+    },
     Variable {
         name: String,
         span: Span,
@@ -115,6 +124,7 @@ impl Pattern {
     pub fn span(&self) -> Span {
         match self {
             Pattern::Constructor { span, .. }
+            | Pattern::Field { span, .. }
             | Pattern::Variable { span, .. }
             | Pattern::Wildcard { span }
             | Pattern::LiteralNull { span }
@@ -1703,7 +1713,7 @@ pub const EMPTY_LIST_PATTERN: &str = "__Nil";
 pub const LIST_PATTERN: &str = "__Cons";
 
 /// Stands in front of the name of a record in the constructor of its pattern,
-/// `#Point(x, y)`.
+/// which tells it from a case of an enum with that name.
 pub const RECORD_PATTERN: char = '#';
 
 /// Whether an enum or a variant stands for tuples.
@@ -1823,6 +1833,11 @@ fn declare_parts(whole: &str, pattern: &Pattern, mutable: bool) -> Vec<Expr> {
                 args: args.iter().map(|arg| only(arg, wanted)).collect(),
                 span: *span,
             },
+            Pattern::Field { name, value, span } => Pattern::Field {
+                name: name.clone(),
+                value: Box::new(only(value, wanted)),
+                span: *span,
+            },
             Pattern::Variable { name, .. } if name == wanted => pattern.clone(),
             other => Pattern::Wildcard { span: other.span() },
         }
@@ -1897,6 +1912,7 @@ fn pattern_variables(pattern: &Pattern, names: &mut Vec<(String, Span)>) {
         Pattern::Constructor { args, .. } => {
             args.iter().for_each(|arg| pattern_variables(arg, names));
         }
+        Pattern::Field { value, .. } => pattern_variables(value, names),
         Pattern::Variable { name, span } => names.push((name.clone(), *span)),
         _ => {}
     }
@@ -2219,10 +2235,7 @@ impl Parser {
             let private = self.parse_private()?;
             let from = expressions.len();
             if matches!(self.peek().kind, TokenKind::Val | TokenKind::Mutable)
-                && matches!(
-                    self.tokens.get(self.index + 1).map(|token| &token.kind),
-                    Some(TokenKind::LParen | TokenKind::Hash)
-                )
+                && self.parts_ahead(self.index + 1)
             {
                 self.parse_parts_declaration(&mut expressions)?;
             } else {
@@ -3171,6 +3184,9 @@ impl Parser {
                 let span = self.bump().span;
                 Ok(Pattern::LiteralString { value: text, span })
             }
+            TokenKind::Identifier(_) if self.record_ahead(self.index) => {
+                return self.parse_record_pattern();
+            }
             TokenKind::Identifier(name) => {
                 let head_span = self.bump().span;
                 if name == "_" {
@@ -3270,6 +3286,129 @@ impl Parser {
             return Err(Diagnostic::parse(self.peek().span, "expected `)`"));
         }
         Ok((args, self.bump().span))
+    }
+
+    /// `Point { x = 0; y }`: the fields named here, where `y` alone stands for
+    /// `y = y`. The others can be anything.
+    fn parse_record_pattern(&mut self) -> Result<Vec<Pattern>, Diagnostic> {
+        let (name, start) = self.expect_identifier()?;
+        let mut fields = Vec::new();
+        let end = self.parse_record_fields(|parser| {
+            let (field, at) = parser.expect_identifier()?;
+            let values = if matches!(parser.peek().kind, TokenKind::Assign) {
+                parser.bump();
+                parser.consume_separators();
+                parser.parse_pattern()?
+            } else {
+                vec![Pattern::Variable {
+                    name: field.clone(),
+                    span: at,
+                }]
+            };
+            fields.push(
+                values
+                    .into_iter()
+                    .map(|value| Pattern::Field {
+                        name: field.clone(),
+                        span: at.merge(value.span()),
+                        value: Box::new(value),
+                    })
+                    .collect(),
+            );
+            Ok(())
+        })?;
+        let span = start.merge(end);
+        each_combination(fields, span, |args| Pattern::Constructor {
+            name: format!("{RECORD_PATTERN}{name}"),
+            args,
+            span,
+        })
+    }
+
+    /// What stands in the braces of `Point { x = 1; y = 2 }`, and the span of
+    /// the closing one. A line end, `;` or `,` divides the fields.
+    fn parse_record_fields(
+        &mut self,
+        mut parse_field: impl FnMut(&mut Self) -> Result<(), Diagnostic>,
+    ) -> Result<Span, Diagnostic> {
+        self.bump();
+        self.consume_separators();
+        while !matches!(self.peek().kind, TokenKind::RBrace) {
+            parse_field(self)?;
+            let mut divided = self.consume_separators();
+            if matches!(self.peek().kind, TokenKind::Comma) {
+                self.bump();
+                self.consume_separators();
+                divided = true;
+            }
+            match self.peek().kind {
+                TokenKind::RBrace => break,
+                TokenKind::Eof => {
+                    return Err(
+                        Diagnostic::parse(self.peek().span, "expected `}`").with_incomplete_input()
+                    );
+                }
+                TokenKind::Colon => {
+                    return Err(Diagnostic::parse(
+                        self.peek().span,
+                        "the fields of a record get their values by `=`: `Point { x = 1; y = 2 }`",
+                    ));
+                }
+                _ if !divided => {
+                    return Err(Diagnostic::parse(
+                        self.peek().span,
+                        "expected `;` or `}` behind the field of a record",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(self.bump().span)
+    }
+
+    /// Whether the token `at` begins `Point { x = 1 }`. A `{` right behind the
+    /// name of a type means nothing else, but `{ x => ... }` is a lambda for a
+    /// constructor.
+    fn record_ahead(&self, at: usize) -> bool {
+        let kind = |at: usize| self.tokens.get(at).map(|token| &token.kind);
+        let Some(TokenKind::Identifier(name)) = kind(at) else {
+            return false;
+        };
+        if !(name.starts_with(char::is_uppercase) || self.record_names.contains(name))
+            || !matches!(kind(at + 1), Some(TokenKind::LBrace))
+            || self.brace_lambda_at(at + 1)
+        {
+            return false;
+        }
+        let mut first = at + 2;
+        while matches!(kind(first), Some(TokenKind::Newline)) {
+            first += 1;
+        }
+        match kind(first) {
+            Some(TokenKind::RBrace | TokenKind::Eof) => true,
+            Some(TokenKind::Identifier(_)) => matches!(
+                kind(first + 1),
+                Some(
+                    TokenKind::Assign
+                        | TokenKind::Colon
+                        | TokenKind::Comma
+                        | TokenKind::Semicolon
+                        | TokenKind::Newline
+                        | TokenKind::RBrace
+                        | TokenKind::Eof
+                )
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether the token `at` begins a tuple or a record of names to take a
+    /// value apart with.
+    fn parts_ahead(&self, at: usize) -> bool {
+        matches!(
+            self.tokens.get(at).map(|token| &token.kind),
+            Some(TokenKind::LParen | TokenKind::Hash)
+        ) || self.record_ahead(at)
     }
 
     /// The span of `...`, which the lexer reads as three dots.
@@ -3676,7 +3815,7 @@ impl Parser {
 
     /// A name, or a tuple or a record of names to take a value apart with.
     fn parse_binding(&mut self) -> Result<Binding, Diagnostic> {
-        if !matches!(self.peek().kind, TokenKind::LParen | TokenKind::Hash) {
+        if !self.parts_ahead(self.index) {
             let (name, span) = self.expect_identifier()?;
             return Ok(Binding::Name(name, span));
         }
@@ -3687,6 +3826,7 @@ impl Parser {
                 {
                     args.iter().try_for_each(check)
                 }
+                Pattern::Field { value, .. } => check(value),
                 Pattern::Variable { .. } | Pattern::Wildcard { .. } => Ok(()),
                 other => Err(Diagnostic::parse(
                     other.span(),
@@ -4896,6 +5036,9 @@ impl Parser {
                 self.parse_record_literal()
             }
             TokenKind::FatArrow => self.parse_zero_arg_lambda(),
+            TokenKind::Identifier(_) if self.record_ahead(self.index) => {
+                self.parse_record_construction()
+            }
             TokenKind::Identifier(name) => {
                 let token = self.bump().span;
                 let (name, span) = self.consume_identifier_selector_suffix(name, token)?;
@@ -5000,6 +5143,38 @@ impl Parser {
         })
     }
 
+    /// `Point { x = 1; y = 2 }`, where `x` alone stands for `x = x`.
+    fn parse_record_construction(&mut self) -> Result<Expr, Diagnostic> {
+        let (name, start) = self.expect_identifier()?;
+        let mut arguments = Vec::new();
+        let end = self.parse_record_fields(|parser| {
+            let has_value = matches!(
+                parser.tokens.get(parser.index + 1).map(|token| &token.kind),
+                Some(TokenKind::Assign)
+            );
+            arguments.push(if has_value {
+                parser.parse_argument()?
+            } else {
+                let (name, span) = parser.expect_identifier()?;
+                Expr::NamedArgument {
+                    value: Box::new(Expr::Identifier {
+                        name: name.clone(),
+                        span,
+                    }),
+                    name,
+                    span,
+                }
+            });
+            Ok(())
+        })?;
+        Ok(Expr::RecordConstructor {
+            name,
+            arguments,
+            span: start.merge(end),
+        })
+    }
+
+    /// `#Point(1, 2)`, the way to write it before `Point { x = 1; y = 2 }`.
     fn parse_record_constructor(&mut self) -> Result<Expr, Diagnostic> {
         let hash_span = self.bump().span;
         let (name, name_span) = self.expect_identifier()?;
@@ -5263,7 +5438,11 @@ impl Parser {
     }
 
     fn looks_like_brace_lambda(&self) -> bool {
-        let mut index = self.index + 1;
+        self.brace_lambda_at(self.index)
+    }
+
+    fn brace_lambda_at(&self, brace: usize) -> bool {
+        let mut index = brace + 1;
         while matches!(
             self.tokens.get(index).map(|token| &token.kind),
             Some(TokenKind::Newline)

@@ -5,9 +5,9 @@ import std.result.{attempt}
 import std.template
 
 record Item { name: String; price: Double; sale: Boolean }
-record Shop { title: String; items: List<#Item>; owner: Map<String, String>; note: String? }
+record Shop { title: String; items: List<Item>; owner: Map<String, String>; note: String? }
 
-val shop = #Shop("Tea & more", [#Item("<Sencha>", 4.5, true), #Item("Assam", 3.0, false)], %["name": "Ann"], null)
+val shop = Shop { title = "Tea & more"; items = [Item { name = "<Sencha>"; price = 4.5; sale = true }, Item { name = "Assam"; price = 3.0; sale = false }]; owner = %["name": "Ann"]; note = null }
 val page = template("""
 <h1>{{title}}</h1>
 {{! not shown }}
@@ -22,7 +22,7 @@ val page = template("""
 {{#note}}{{.}}{{/note}}{{^note}}no note{{/note}} {{{title}}} {{&title}}
 """)
 print(page.render(shop))
-print(page.render(#Shop("Empty", [], %[], "a \"note\"")))
+print(page.render(Shop { title = "Empty"; items = []; owner = %[]; note = "a \"note\"" }))
 
 // Other templates, one of them a layout.
 val parts = %["layout": "<title>{{$title}}Shop{{/title}}</title>\n<main>\n  {{$body}}\n  {{/body}}\n</main>\n", "tree": "- {{name}}\n{{#below}}\n  {{>tree}}\n{{/below}}\n"]

@@ -27,17 +27,17 @@ def binary(ops, next) = (ts) => {
   while(!left.rest.isEmpty() && ops.contains(left.rest.head())) {
     val op = left.rest.head()
     val right = next(left.rest.tail())
-    left = #Parsed(Bin(op, left.e, right.e), right.rest)
+    left = Parsed { e = Bin(op, left.e, right.e); rest = right.rest }
   }
   left
 }
 def atom(ts) = ts match {
-  case ["-",...more] => { val p = atom(more); #Parsed(Neg(p.e), p.rest) }
-  case ["(",...more] => { val p = sum(more); #Parsed(p.e, p.rest.tail()) }
-  case [n,...more] => #Parsed(Num(String#parseDouble(n)), more)
+  case ["-",...more] => { val p = atom(more); Parsed { e = Neg(p.e); rest = p.rest } }
+  case ["(",...more] => { val p = sum(more); Parsed { e = p.e; rest = p.rest.tail() } }
+  case [n,...more] => Parsed { e = Num(String#parseDouble(n)); rest = more }
   case [] => throwError("unexpected end")
 }
-def throwError(m) = { assert(false); #Parsed(Num(0.0), []) }
+def throwError(m) = { assert(false); Parsed { e = Num(0.0); rest = [] } }
 def term(ts) = binary(["*", "/"], atom)(ts)
 def sum(ts) = binary(["+", "-"], term)(ts)
 def eval(e) = e match {

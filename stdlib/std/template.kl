@@ -18,7 +18,7 @@ enum TemplatePart {
   // `{{>name}}`.
   case TemplateInclude(name: String, indent: String, line: Int)
   // `{{$name}}`, a part that others may replace, and `{{<name}}`, which does so.
-  case TemplateBlock(name: String, parts: List<TemplatePart>, content: #TemplateContent)
+  case TemplateBlock(name: String, parts: List<TemplatePart>, content: TemplateContent)
   case TemplateLayout(name: String, indent: String, parts: List<TemplatePart>, line: Int)
 }
 
@@ -71,11 +71,11 @@ private def templateBlanks(text: String): String = {
   String#byteSlice(text, 0, i)
 }
 
-private def templateContent(inside: String, done: #TemplateOpen, broken: Boolean): #TemplateContent = {
+private def templateContent(inside: String, done: TemplateOpen, broken: Boolean): TemplateContent = {
   val own = if(broken) templateBlanks(inside) else ""
   val lines = if(own == "") "\n" + inside else replaceAll("\n" + inside, "\n" + own, "\n")
   val text = String#byteSlice(lines, 1, String#byteLength(lines))
-  #TemplateContent(text, if(done.alone && inside != "") own else done.indent, done.alone, done.open, done.close, done.line)
+  TemplateContent { text; indent = if(done.alone && inside != "") own else done.indent; whole = done.alone; open = done.open; close = done.close; line = done.line }
 }
 
 private def templateParse(text: String, opening: String = "{{", closing: String = "}}", firstLine: Int = 1): List<TemplatePart> = {
@@ -85,8 +85,8 @@ private def templateParse(text: String, opening: String = "{{", closing: String 
   mutable at = 0
   mutable line = firstLine
   mutable lineStart = 0
-  val stack: Array<#TemplateOpen> = Array#empty()
-  stack.push(#TemplateOpen(0, "", "", false, 0, 0, "", "", Array#empty()))
+  val stack: Array<TemplateOpen> = Array#empty()
+  stack.push(TemplateOpen { kind = 0; name = ""; indent = ""; alone = false; from = 0; line = 0; open = ""; close = ""; parts = Array#empty() })
   def add(part: TemplatePart): Unit = stack[stack.size() - 1].parts.push(part)
   def addText(from: Int, to: Int): Unit = if(from < to) add(TemplateText(String#byteSlice(text, from, to)))
   def pass(from: Int, to: Int): Unit = {
@@ -137,7 +137,7 @@ private def templateParse(text: String, opening: String = "{{", closing: String 
         if(size(both) != 2) __fail("line #{line} of the template: `#{open}=` needs two new marks, as in `{{=<% %>=}}`")
         open = both[0]
         close = both[1]
-      } else if(kind == 35 || kind == 94 || kind == 36 || kind == 60) { stack.push(#TemplateOpen(kind, name, indent, if(kind == 60) first else alone, next, opened, open, close, Array#empty())) }
+      } else if(kind == 35 || kind == 94 || kind == 36 || kind == 60) { stack.push(TemplateOpen { kind; name; indent; alone = if(kind == 60) first else alone; from = next; line = opened; open; close; parts = Array#empty() }) }
       else if(kind == 47) {
         val done = stack[stack.size() - 1]
         if(done.kind == 0) __fail("line #{line} of the template: nothing named `#{name}` is open here")
@@ -172,8 +172,8 @@ private def filterWords(words: List<String>): List<String> = {
 // A template from its text. `{{>name}}` in it puts in the one that `others` has under
 // this name. The values are escaped for HTML unless `html` is false. With `strict`, a
 // name that the values do not have is a run-time error, and not just empty.
-def template(text: String, others: Map<String, String> = %[], html: Boolean = true, strict: Boolean = false): #Template =
-  #Template(templateParse(text), others, html, strict, Array#new(1, %[]))
+def template(text: String, others: Map<String, String> = %[], html: Boolean = true, strict: Boolean = false): Template =
+  Template { parts = templateParse(text); others; html; strict; read = Array#new(1, %[]) }
 
 private def templateEscape(text: String): String = {
   mutable plain = true
@@ -193,7 +193,7 @@ private def templateIndented(text: String, indent: String): String = {
   if(endsWith(text, "\n")) String#byteSlice(whole, 0, String#byteLength(whole) - String#byteLength(indent)) else whole
 }
 
-private def templateKept(t: #Template, key: String, parse: () => List<TemplatePart>): List<TemplatePart> = {
+private def templateKept(t: Template, key: String, parse: () => List<TemplatePart>): List<TemplatePart> = {
   val known = t.read[0]
   if(Map#containsKey(known, key)) return known[key]
   val parts = parse()
@@ -201,7 +201,7 @@ private def templateKept(t: #Template, key: String, parse: () => List<TemplatePa
   parts
 }
 
-private def templateOther(t: #Template, name: String, indent: String, line: Int): List<TemplatePart> = {
+private def templateOther(t: Template, name: String, indent: String, line: Int): List<TemplatePart> = {
   if(!Map#containsKey(t.others, name)) {
     if(t.strict) __fail("line #{line} of the template: there is no template `#{name}`")
     return []
@@ -213,14 +213,14 @@ private def templateOther(t: #Template, name: String, indent: String, line: Int)
 }
 
 // `content` with the indentation of the place `there`.
-private def templatePutIn(t: #Template, content: #TemplateContent, there: #TemplateContent): List<TemplatePart> = {
+private def templatePutIn(t: Template, content: TemplateContent, there: TemplateContent): List<TemplatePart> = {
   val indented = templateIndented(content.text, there.indent)
   val text = if(there.whole || content.text == "") indented else String#byteSlice(indented, String#byteLength(there.indent), String#byteLength(indented))
   templateKept(t, "block" + content.open + content.close + content.line + ":" + text, () => templateParse(text, content.open, content.close, content.line))
 }
 
 // `stack` holds the values that names are looked up in, the innermost first.
-private def templateLookup(t: #Template, stack: List<Json>, path: List<String>, line: Int): Json = {
+private def templateLookup(t: Template, stack: List<Json>, path: List<String>, line: Int): Json = {
   if(isEmpty(path)) return head(stack)
   mutable value: Json = JNull
   mutable found = false
@@ -250,7 +250,7 @@ private def templateShown(value: Json): String = value match {
 }
 
 // `blocks` holds the parts that take the place of those of the same name.
-private def templateWrite(t: #Template, parts: List<TemplatePart>, stack: List<Json>, blocks: Map<String, #TemplateContent>, out: Array<String>): Unit = {
+private def templateWrite(t: Template, parts: List<TemplatePart>, stack: List<Json>, blocks: Map<String, TemplateContent>, out: Array<String>): Unit = {
   foreach(part in parts) part match {
     case TemplateText(text) => out.push(text)
     case TemplateValue(path, escaped, line) => {

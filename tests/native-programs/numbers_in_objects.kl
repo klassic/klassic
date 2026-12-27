@@ -11,8 +11,8 @@ def show(m: Mixed): String = m.a + " " + m.b + " " + m.c + " " + m.d + " " + m.e
 
 foreach(l in longs) {
   foreach(d in doubles) {
-    val m = #Mixed(l, "t" + l, d, l > 0L, 0L - l)
-    val again = #Mixed(m.e, m.b + "!", m.c * 2.0, !m.d, m.a)
+    val m = Mixed { a = l; b = "t" + l; c = d; d = l > 0L; e = 0L - l }
+    val again = Mixed { a = m.e; b = m.b + "!"; c = m.c * 2.0; d = !m.d; e = m.a }
     assertResult(l)(again.a * -1L)
     assertResult(d * 2.0)(again.c)
     assertResult(l)(again.e)
@@ -24,13 +24,13 @@ foreach(l in longs) {
     val read = (x: Long) => x == l && r_same(d, m.c)
     assert(read(l))
   }
-  println(show(#Mixed(l, "x", 0.5, true, l)))
+  println(show(Mixed { a = l; b = "x"; c = 0.5; d = true; e = l }))
 }
 
 def r_same(x: Double, y: Double): Boolean = x == y
 
-foreach(d in doubles) println(#Pair(d, 1 #cons [2]))
-println(#Pair(9223372036854775807L, #Pair(true, "c")))
+foreach(d in doubles) println(Pair { first = d; second = 1 #cons [2] })
+println(Pair { first = 9223372036854775807L; second = Pair { first = true; second = "c" } })
 println(9223372036854775807L #cons [1L])
 println(1.0e300 #cons [0.0])
 println((1, "a", 2.5, 4611686018427387904L))

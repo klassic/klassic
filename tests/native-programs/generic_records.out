@@ -1,12 +1,12 @@
-Some(#P(t, q))
-Some(#P(1, q))
+Some(P { value = t; rest = q })
+Some(P { value = 1; rest = q })
 2
-S(#P(1.5, q))S(#P([1, 2], l))S(#P(#P(true, in), o))
+S(P { value = 1.5; rest = q })S(P { value = [1, 2]; rest = l })S(P { value = P { value = true; rest = in }; rest = o })
 2
-[S([#P(x, y)]), N]
-[S([#P(3, y)]), N]
-Ok(#P(1, a))
-Ok(#P(b, a))
+[S([P { value = x; rest = y }]), N]
+[S([P { value = 3; rest = y }]), N]
+Ok(P { value = 1; rest = a })
+Ok(P { value = b; rest = a })
 6
 2
 s1

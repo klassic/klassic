@@ -159,6 +159,8 @@ impl Aliases {
                 *name = format!("{RECORD_PATTERN}{record}");
             }
             args.iter_mut().for_each(|part| self.pattern(part));
+        } else if let Pattern::Field { value, .. } = pattern {
+            self.pattern(value);
         }
     }
 

@@ -2,7 +2,7 @@
 import std.list
 import std.format
 record Item { name: String; price: Double; qty: Int }
-val items = [#Item("bolt", 0.25, 100) #Item("panel", 45.5, 2)]
+val items = [Item { name = "bolt"; price = 0.25; qty = 100 } Item { name = "panel"; price = 45.5; qty = 2 }]
 def total(xs) = xs.map((i) => i.price).sum()
 def add(x, y) = x + y
 def grow(xs, n) = if(n == 0) xs else grow(xs + [n], n - 1)

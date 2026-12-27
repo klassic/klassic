@@ -374,7 +374,7 @@ private def guiTake(id: Int, place: Int): Unit = {
     if(place < -1 || place >= guiRows[id].size()) {
       __fail("gui: there is no line #{place}")
     }
-    setText(#Widget(id), if(place < 0) "" else guiRows[id][place][0])
+    setText(Widget { id }, if(place < 0) "" else guiRows[id][place][0])
   } else {
     if(guiIsTree(kind)) {
       if(place < -1 || place >= guiUnder[id].size() || (place >= 0 && guiOpened[id][place] < 0)) {
@@ -780,7 +780,7 @@ private def guiSeek(id: Int, letter: String): Unit = if(guiMakesRows()) {
     tried += 1
   }
   if(found >= 0 && found != here) {
-    choose(#Widget(id), guiOrder[id][found])
+    choose(Widget { id }, guiOrder[id][found])
   }
 }
 
@@ -914,7 +914,7 @@ def sortRows(table: Widget, column: Int, ascending: Boolean = true): Unit = {
 // The user has pressed the title of a column.
 private def guiSorted(id: Int, column: Int): Unit = if(guiMakesRows() && guiInts[id][pFlag] == 1) {
   val again = guiInts[id][pSortColumn] == column
-  sortRows(#Widget(id), column, !(again && guiInts[id][pSortOrder] > 0))
+  sortRows(Widget { id }, column, !(again && guiInts[id][pSortOrder] > 0))
 }
 
 // Let the user change the cells of a table: a double click or F2 opens one.
@@ -960,7 +960,7 @@ def setColumnChoices(table: Widget, column: Int, choices: List<String>): Unit = 
     guiOptions.pop()
   }
   if(!isEmpty(choices)) {
-    guiOptions.push(#GuiOptions(id, column, choices))
+    guiOptions.push(GuiOptions { table = id; column; texts = choices })
   }
   backendColumns(id)
 }
@@ -974,7 +974,7 @@ private def guiOfferChoices(id: Int, line: Int, column: Int): Boolean = if(guiCe
   val at = guiOptionsOf(id, column)
   if(at >= 0) {
     if(guiCellMenu >= 0 && guiAlive(guiCellMenu)) {
-      remove(#Widget(guiCellMenu))
+      remove(Widget { id = guiCellMenu })
     }
     val menu = guiAdd(guiAMenu(), id)
     guiCellMenu = menu
@@ -982,7 +982,7 @@ private def guiOfferChoices(id: Int, line: Int, column: Int): Boolean = if(guiCe
     backendMenu(menu)
     val now = guiCell(id, line, column)
     foreach(choice in guiOptions[at].texts) {
-      menuCheck(#Widget(menu), choice, choice == now, (on) => guiEdited(id, line, column, choice))
+      menuCheck(Widget { id = menu }, choice, choice == now, (on) => guiEdited(id, line, column, choice))
     }
     backendOpenMenu(menu, id, line, column)
   }
@@ -1018,7 +1018,7 @@ private def guiEdited(id: Int, line: Int, column: Int, text: String): Unit = if(
   if(guiCell(id, line, column) != text) {
     val row = guiOrder[id][line]
     guiEditedCells.push((id, row, column, text))
-    setCell(#Widget(id), row, column, text)
+    setCell(Widget { id }, row, column, text)
     guiRaise(id, aEdit)
   }
 }
@@ -1176,7 +1176,7 @@ private def guiReveal(id: Int, node: Int): Unit = {
   mutable above = if(node < 0) -1 else guiUnder[id][node]
   while(above >= 0) {
     if(guiOpened[id][above] == 0) {
-      setExpanded(#Widget(id), above, true)
+      setExpanded(Widget { id }, above, true)
     }
     above = guiUnder[id][above]
   }

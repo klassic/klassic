@@ -1040,7 +1040,7 @@ def bigReduce(a: Array<Long>, top: Long, n: Array<Long>): Unit = {
   }
 }
 
-def modAdd(m: #CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> = {
+def modAdd(m: CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> = {
   val size = m.n.size()
   val sum: Array<Long> = Array#new(size, 0L)
   mutable carry = 0L
@@ -1055,7 +1055,7 @@ def modAdd(m: #CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> = {
   sum
 }
 
-private def modSubtract(m: #CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> = {
+private def modSubtract(m: CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> = {
   val n = m.n
   val size = n.size()
   val result: Array<Long> = Array#new(size, 0L)
@@ -1080,7 +1080,7 @@ private def modSubtract(m: #CryptoModulus, a: Array<Long>, b: Array<Long>): Arra
 }
 
 // a * b / R.
-def modMultiply(m: #CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> = {
+def modMultiply(m: CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> = {
   val mask = 1073741823L
   val n = m.n
   val inverse = m.inverse
@@ -1112,7 +1112,7 @@ def modMultiply(m: #CryptoModulus, a: Array<Long>, b: Array<Long>): Array<Long> 
 }
 
 // For an odd modulus that uses its highest part.
-private def cryptoModulus(n: Array<Long>): #CryptoModulus = {
+private def cryptoModulus(n: Array<Long>): CryptoModulus = {
   // Each step doubles the number of correct bits.
   mutable x = 1L
   mutable i = 0
@@ -1123,7 +1123,7 @@ private def cryptoModulus(n: Array<Long>): #CryptoModulus = {
   val size = n.size()
   val start: Array<Long> = Array#new(size, 0L)
   start[0] = 1L
-  val half = #CryptoModulus(n, (0L - x) & 1073741823L, start, start)
+  val half = CryptoModulus { n; inverse = (0L - x) & 1073741823L; one = start; square = start }
   mutable power = start
   mutable one = start
   i = 0
@@ -1132,19 +1132,19 @@ private def cryptoModulus(n: Array<Long>): #CryptoModulus = {
     power = modAdd(half, power, power)
     i += 1
   }
-  #CryptoModulus(n, half.inverse, one, power)
+  CryptoModulus { n; inverse = half.inverse; one; square = power }
 }
 
-def modEnter(m: #CryptoModulus, a: Array<Long>): Array<Long> = modMultiply(m, a, m.square)
+def modEnter(m: CryptoModulus, a: Array<Long>): Array<Long> = modMultiply(m, a, m.square)
 
-private def modLeave(m: #CryptoModulus, a: Array<Long>): Array<Long> = {
+private def modLeave(m: CryptoModulus, a: Array<Long>): Array<Long> = {
   val one: Array<Long> = Array#new(a.size(), 0L)
   one[0] = 1L
   modMultiply(m, a, one)
 }
 
 // `base` to the power of `exponent`, highest byte first and no secret.
-private def modPower(m: #CryptoModulus, base: Array<Long>, exponent: Array<Byte>): Array<Long> = {
+private def modPower(m: CryptoModulus, base: Array<Long>, exponent: Array<Byte>): Array<Long> = {
   mutable result = m.one
   foreach(byte in exponent) {
     mutable bit = 7
@@ -1159,7 +1159,7 @@ private def modPower(m: #CryptoModulus, base: Array<Long>, exponent: Array<Byte>
 
 // The same for a secret exponent, whose length alone may show. Four bits at a
 // time choose among sixteen powers, and all sixteen are read.
-private def modSecretPower(m: #CryptoModulus, base: Array<Long>, exponent: Array<Byte>): Array<Long> = {
+private def modSecretPower(m: CryptoModulus, base: Array<Long>, exponent: Array<Byte>): Array<Long> = {
   val powers: Array<Array<Long>> = Array#fromList([m.one])
   while(powers.size() < 16) { powers.push(modMultiply(m, powers[powers.size() - 1], base)) }
   mutable result = m.one
@@ -1195,7 +1195,7 @@ private def bigChoose(numbers: Array<Array<Long>>, secret: Int): Array<Long> = {
 }
 
 // 1 / a for a prime modulus: a to the power of the modulus less 2.
-private def modInvert(m: #CryptoModulus, a: Array<Long>): Array<Long> = {
+private def modInvert(m: CryptoModulus, a: Array<Long>): Array<Long> = {
   val size = m.n.size()
   val less: Array<Long> = Array#new(size, 0L)
   mutable borrow = -2L
@@ -1439,7 +1439,7 @@ private def cryptoXor(a: Array<Byte>, b: Array<Byte>): Array<Byte> = {
 }
 
 // An elliptic curve y^2 = x^3 - 3x + b with a prime number of points.
-record EcCurve { bytes: Int; p: #CryptoModulus; n: #CryptoModulus; b: Array<Long>; x: Array<Long>; y: Array<Long> }
+record EcCurve { bytes: Int; p: CryptoModulus; n: CryptoModulus; b: Array<Long>; x: Array<Long>; y: Array<Long> }
 
 // A point as (X / Z^2, Y / Z^3); Z is 0 for the one at infinity.
 record EcPoint { x: Array<Long>; y: Array<Long>; z: Array<Long> }
@@ -1456,28 +1456,28 @@ private def ecHex(text: String, parts: Int): Array<Long> = {
   bigOf(bytes, parts)
 }
 
-private def ecCurve(bytes: Int, p: String, n: String, b: String, x: String, y: String): #EcCurve = {
+private def ecCurve(bytes: Int, p: String, n: String, b: String, x: String, y: String): EcCurve = {
   val parts = (8 * bytes + 29) / 30
   val field = cryptoModulus(ecHex(p, parts))
   val order = cryptoModulus(ecHex(n, parts))
-  #EcCurve(bytes, field, order, modEnter(field, ecHex(b, parts)), modEnter(field, ecHex(x, parts)), modEnter(field, ecHex(y, parts)))
+  EcCurve { bytes; p = field; n = order; b = modEnter(field, ecHex(b, parts)); x = modEnter(field, ecHex(x, parts)); y = modEnter(field, ecHex(y, parts)) }
 }
 
-def curveP256(): #EcCurve = ecCurve(32,
+def curveP256(): EcCurve = ecCurve(32,
   "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
   "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
   "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
   "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
   "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
 
-def curveP384(): #EcCurve = ecCurve(48,
+def curveP384(): EcCurve = ecCurve(48,
   "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
   "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
   "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
   "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
   "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")
 
-private def ecDouble(p: #CryptoModulus, a: #EcPoint): #EcPoint = {
+private def ecDouble(p: CryptoModulus, a: EcPoint): EcPoint = {
   if(bigIsZero(a.z)) return a
   val zz = modMultiply(p, a.z, a.z)
   val yy = modMultiply(p, a.y, a.y)
@@ -1492,10 +1492,10 @@ private def ecDouble(p: #CryptoModulus, a: #EcPoint): #EcPoint = {
   val y16 = modAdd(p, y8, y8)
   val y = modSubtract(p, modMultiply(p, slope, modSubtract(p, s4, x)), modAdd(p, y16, y16))
   val yz = modMultiply(p, a.y, a.z)
-  #EcPoint(x, y, modAdd(p, yz, yz))
+  EcPoint { x; y; z = modAdd(p, yz, yz) }
 }
 
-private def ecAdd(p: #CryptoModulus, a: #EcPoint, b: #EcPoint): #EcPoint = {
+private def ecAdd(p: CryptoModulus, a: EcPoint, b: EcPoint): EcPoint = {
   if(bigIsZero(a.z)) return b
   if(bigIsZero(b.z)) return a
   val za = modMultiply(p, a.z, a.z)
@@ -1504,16 +1504,16 @@ private def ecAdd(p: #CryptoModulus, a: #EcPoint, b: #EcPoint): #EcPoint = {
   val sa = modMultiply(p, a.y, modMultiply(p, zb, b.z))
   val h = modSubtract(p, modMultiply(p, b.x, za), ua)
   val r = modSubtract(p, modMultiply(p, b.y, modMultiply(p, za, a.z)), sa)
-  if(bigIsZero(h)) return if(bigIsZero(r)) ecDouble(p, a) else #EcPoint(p.one, p.one, h)
+  if(bigIsZero(h)) return if(bigIsZero(r)) ecDouble(p, a) else EcPoint { x = p.one; y = p.one; z = h }
   val hh = modMultiply(p, h, h)
   val hhh = modMultiply(p, hh, h)
   val v = modMultiply(p, ua, hh)
   val x = modSubtract(p, modSubtract(p, modMultiply(p, r, r), hhh), modAdd(p, v, v))
   val y = modSubtract(p, modMultiply(p, r, modSubtract(p, v, x)), modMultiply(p, sa, hhh))
-  #EcPoint(x, y, modMultiply(p, h, modMultiply(p, a.z, b.z)))
+  EcPoint { x; y; z = modMultiply(p, h, modMultiply(p, a.z, b.z)) }
 }
 
-private def ecIsOn(c: #EcCurve, x: Array<Long>, y: Array<Long>): Boolean = {
+private def ecIsOn(c: EcCurve, x: Array<Long>, y: Array<Long>): Boolean = {
   val p = c.p
   val cube = modMultiply(p, modMultiply(p, x, x), x)
   val right = modAdd(p, modSubtract(p, cube, modAdd(p, x, modAdd(p, x, x))), c.b)
@@ -1522,7 +1522,7 @@ private def ecIsOn(c: #EcCurve, x: Array<Long>, y: Array<Long>): Boolean = {
 
 // ECDSA. `key` is a point as its two coordinates behind a 4, `r` and `s` are
 // the two numbers of the signature.
-def ecdsaVerify(c: #EcCurve, key: Array<Byte>, hash: Array<Byte>, r: Array<Byte>, s: Array<Byte>): Boolean = {
+def ecdsaVerify(c: EcCurve, key: Array<Byte>, hash: Array<Byte>, r: Array<Byte>, s: Array<Byte>): Boolean = {
   val p = c.p
   val n = c.n
   val parts = p.n.size()
@@ -1545,10 +1545,10 @@ def ecdsaVerify(c: #EcCurve, key: Array<Byte>, hash: Array<Byte>, r: Array<Byte>
   val w = modInvert(n, modEnter(n, sNumber))
   val u1 = bigBytes(modMultiply(n, h, w), c.bytes)
   val u2 = bigBytes(modMultiply(n, rNumber, w), c.bytes)
-  val base = #EcPoint(c.x, c.y, p.one)
-  val point = #EcPoint(x, y, p.one)
+  val base = EcPoint { x = c.x; y = c.y; z = p.one }
+  val point = EcPoint { x; y; z = p.one }
   val both = ecAdd(p, base, point)
-  mutable sum = #EcPoint(p.one, p.one, Array#new(parts, 0L))
+  mutable sum = EcPoint { x = p.one; y = p.one; z = Array#new(parts, 0L) }
   mutable i = 0
   while(i < 8 * c.bytes) {
     sum = ecDouble(p, sum)
@@ -1578,7 +1578,7 @@ def ecdsaVerify(c: #EcCurve, key: Array<Byte>, hash: Array<Byte>, r: Array<Byte>
 // formula adds any two of them, equal or not, so that nothing shows in the way
 // the computation goes: algorithm 4 of Renes, Costello and Batina, "Complete
 // addition formulas for prime order elliptic curves".
-private def ecSecretAdd(c: #EcCurve, a: #EcPoint, b: #EcPoint): #EcPoint = {
+private def ecSecretAdd(c: EcCurve, a: EcPoint, b: EcPoint): EcPoint = {
   val p = c.p
   val xx = modMultiply(p, a.x, b.x)
   val yy = modMultiply(p, a.y, b.y)
@@ -1594,30 +1594,30 @@ private def ecSecretAdd(c: #EcCurve, a: #EcPoint, b: #EcPoint): #EcPoint = {
   val v = modSubtract(p, modSubtract(p, modMultiply(p, c.b, xz), zz3), xx)
   val v3 = modAdd(p, v, modAdd(p, v, v))
   val w = modSubtract(p, modAdd(p, xx, modAdd(p, xx, xx)), zz3)
-  #EcPoint(
-    modSubtract(p, modMultiply(p, xy, plus), modMultiply(p, yz, v3)),
-    modAdd(p, modMultiply(p, plus, minus), modMultiply(p, w, v3)),
-    modAdd(p, modMultiply(p, minus, yz), modMultiply(p, xy, w))
-  )
+  EcPoint {
+    x = modSubtract(p, modMultiply(p, xy, plus), modMultiply(p, yz, v3))
+    y = modAdd(p, modMultiply(p, plus, minus), modMultiply(p, w, v3))
+    z = modAdd(p, modMultiply(p, minus, yz), modMultiply(p, xy, w))
+  }
 }
 
 // The product of the secret number `scalar`, `c.bytes` bytes, and a point: its
 // two coordinates, or none if it is the point at infinity.
-private def ecSecretMultiply(c: #EcCurve, scalar: Array<Byte>, x: Array<Long>, y: Array<Long>): Array<Array<Byte>> = {
+private def ecSecretMultiply(c: EcCurve, scalar: Array<Byte>, x: Array<Long>, y: Array<Long>): Array<Array<Byte>> = {
   val p = c.p
   val zero: Array<Long> = Array#new(p.n.size(), 0L)
-  val point = #EcPoint(x, y, p.one)
+  val point = EcPoint { x; y; z = p.one }
   val xs: Array<Array<Long>> = Array#fromList([zero])
   val ys: Array<Array<Long>> = Array#fromList([p.one])
   val zs: Array<Array<Long>> = Array#fromList([zero])
-  mutable sum = #EcPoint(zero, p.one, zero)
+  mutable sum = EcPoint { x = zero; y = p.one; z = zero }
   while(xs.size() < 16) {
     sum = ecSecretAdd(c, sum, point)
     xs.push(sum.x)
     ys.push(sum.y)
     zs.push(sum.z)
   }
-  sum = #EcPoint(zero, p.one, zero)
+  sum = EcPoint { x = zero; y = p.one; z = zero }
   mutable i = 0
   while(i < 2 * scalar.size()) {
     mutable round = 0
@@ -1626,7 +1626,7 @@ private def ecSecretMultiply(c: #EcCurve, scalar: Array<Byte>, x: Array<Long>, y
       round += 1
     }
     val digit = (int(scalar[i / 2]) >> (4 - i % 2 * 4)) & 15
-    sum = ecSecretAdd(c, sum, #EcPoint(bigChoose(xs, digit), bigChoose(ys, digit), bigChoose(zs, digit)))
+    sum = ecSecretAdd(c, sum, EcPoint { x = bigChoose(xs, digit); y = bigChoose(ys, digit); z = bigChoose(zs, digit) })
     i += 1
   }
   if(bigIsZero(sum.z)) return Array#empty()
@@ -1638,7 +1638,7 @@ private def ecSecretMultiply(c: #EcCurve, scalar: Array<Byte>, x: Array<Long>, y
 }
 
 // Whether the secret number `scalar` is one of 1 to the order less 1.
-def ecIsScalar(c: #EcCurve, scalar: Array<Byte>): Boolean = {
+def ecIsScalar(c: EcCurve, scalar: Array<Byte>): Boolean = {
   val number = bigOf(scalar, c.n.n.size())
   mutable borrow = 0L
   mutable i = 0
@@ -1650,14 +1650,14 @@ def ecIsScalar(c: #EcCurve, scalar: Array<Byte>): Boolean = {
 }
 
 // A new secret number for a key.
-def ecSecret(c: #EcCurve): Array<Byte> = {
+def ecSecret(c: EcCurve): Array<Byte> = {
   mutable scalar = randomBytes(c.bytes)
   while(!ecIsScalar(c, scalar)) { scalar = randomBytes(c.bytes) }
   scalar
 }
 
 // The point that belongs to the secret `scalar`: 4 and its coordinates.
-def ecPublic(c: #EcCurve, scalar: Array<Byte>): Array<Byte> = {
+def ecPublic(c: EcCurve, scalar: Array<Byte>): Array<Byte> = {
   val point = ecSecretMultiply(c, scalar, c.x, c.y)
   val key: Array<Byte> = Array#fromList([4BY])
   cryptoAppend(key, point[0])
@@ -1667,7 +1667,7 @@ def ecPublic(c: #EcCurve, scalar: Array<Byte>): Array<Byte> = {
 
 // The secret that `scalar` shares with whoever has the public `key`, or none
 // if that is no point of the curve.
-def ecShared(c: #EcCurve, scalar: Array<Byte>, key: Array<Byte>): Array<Byte> = {
+def ecShared(c: EcCurve, scalar: Array<Byte>, key: Array<Byte>): Array<Byte> = {
   val p = c.p
   if(key.size() != 2 * c.bytes + 1 || key[0] != 4BY) return Array#empty()
   val keyX = bigOf(cryptoSlice(key, 1, c.bytes + 1), p.n.size())
@@ -1732,7 +1732,7 @@ def ecdsaSign(key: Array<Byte>, message: Array<Byte>): Array<Array<Byte>> = {
 record RsaKey { n: Array<Byte>; e: Array<Byte>; p: Array<Byte>; q: Array<Byte>; dp: Array<Byte>; dq: Array<Byte>; inverse: Array<Byte> }
 
 // `number` to the power of `exponent`, modulo the secret prime `m`.
-private def rsaHalf(m: #CryptoModulus, number: Array<Long>, exponent: Array<Byte>): Array<Long> = {
+private def rsaHalf(m: CryptoModulus, number: Array<Long>, exponent: Array<Byte>): Array<Long> = {
   val parts = m.n.size()
   // number = low + high * R
   val low: Array<Long> = Array#new(parts, 0L)
@@ -1747,7 +1747,7 @@ private def rsaHalf(m: #CryptoModulus, number: Array<Long>, exponent: Array<Byte
 }
 
 // `bytes`, a number below the modulus, to the power of the secret exponent.
-private def rsaPrivate(key: #RsaKey, bytes: Array<Byte>): Array<Byte> = {
+private def rsaPrivate(key: RsaKey, bytes: Array<Byte>): Array<Byte> = {
   val primeBits = cryptoBits(key.p)
   val parts = (primeBits + 29) / 30
   val p = cryptoModulus(bigOf(key.p, parts))
@@ -1787,10 +1787,10 @@ private def rsaPrivate(key: #RsaKey, bytes: Array<Byte>): Array<Byte> = {
 }
 
 // RSASSA-PKCS1-v1_5 with SHA-256.
-def rsaSign(key: #RsaKey, message: Array<Byte>): Array<Byte> = rsaPrivate(key, rsaEncoded(key.n.size(), 256, message))
+def rsaSign(key: RsaKey, message: Array<Byte>): Array<Byte> = rsaPrivate(key, rsaEncoded(key.n.size(), 256, message))
 
 // RSASSA-PSS with SHA-256 and a salt of 32 bytes.
-def rsaPssSign(key: #RsaKey, message: Array<Byte>): Array<Byte> = {
+def rsaPssSign(key: RsaKey, message: Array<Byte>): Array<Byte> = {
   val emBits = cryptoBits(key.n) - 1
   val size = (emBits + 7) / 8
   val salt = randomBytes(32)

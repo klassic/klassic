@@ -17,7 +17,7 @@ true
 %[b: 2]
 %[k0: 7]
 %[k0: 70, b: 20]
-[#MapEntry(k0, 7), #MapEntry(b, 2)]
+[MapEntry { key = k0; value = 7 }, MapEntry { key = b; value = 2 }]
 k0=7
 b=2
 9

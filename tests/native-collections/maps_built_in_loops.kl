@@ -28,7 +28,7 @@ println(ys)
 val nested = foldLeft(["x", "y", "x"])(%[])((acc, x) => acc.put(x, cons(length(s))(Map#getOrElse(acc, x, []))))
 println(nested)
 record P { x: Int; y: Map<String, Int> }
-def mk(n: Int): P = #P(n, %["k": n])
+def mk(n: Int): P = P { x = n; y = %["k": n] }
 println(mk(i))
 println(mk(i).y["k"] + 1)
 println([m, inc(m, "a")])
