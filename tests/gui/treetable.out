@@ -1,0 +1,24 @@
+1,204 , under 1
+chosen 2
+chosen 1
+chosen 0
+chosen 1
+opened work
+chosen 2
+plan
+home
+sums
+chosen 1
+chosen 3
+sums
+plans 14
+letter: true
+sums: true
+[3, 4]
+5 under 1
+1
+-1 [4]
+Err(gui: there is no node 2)
+Err(gui: the rows of a tree table are nodes, see addNode, removeNode, moveNode and clearNodes)
+Err(gui: node 0 cannot go under itself)
+0

@@ -79,14 +79,14 @@ println([1, 2, 3].mkString(" - "))    // 1 - 2 - 3
 
 `.toSet()` makes a set of the elements. `.sortBy(key)`, `.partition(p)`, and `.groupBy(key)` round out
 the dot-callable set. The newer helpers add `.at(i)`, `.sumBy(f)`,
-and the curried `.foldRight(init)(f)`:
+and `.foldRight(init, f)`:
 
 ```klassic
 import std.list
 
 println([10, 20, 30].at(1))                 // 20
 println([1, 2, 3, 4].sumBy((x) => x * x))        // 30
-println([1, 2, 3].foldRight(0)((x, acc) => x + acc)) // 6
+println([1, 2, 3].foldRight(0, (x, acc) => x + acc)) // 6
 ```
 
 Every method has the same name as the free function it calls
@@ -516,7 +516,7 @@ For traversal and reshaping, `std.map` adds `toPairs(m)` (alias
 read them with `.key` and `.value` -- in insertion order, `fold(m, init, f)` (alias `foldMap`) to fold over
 all entries with `f(acc, key, value)`, and `mapKeys(m, g)` to rewrite
 every key. The method twins are `.toPairs()` / `.entries()`,
-`.mapKeys(g)`, and the curried `.foldMap(init)(f)`:
+`.mapKeys(g)`, and `.foldMap(init, f)`:
 
 ```klassic
 import std.map.{toPairs, fold, mapKeys}
@@ -526,12 +526,12 @@ println(toPairs(m))                              // [#MapEntry(a, 1), #MapEntry(
 println(head(toPairs(m)).value)                  // 1
 println(fold(m, 0, (acc, k, v) => acc + v))      // 6
 println(mapKeys(m, (k) => k + "!").keys())       // [a!, b!, c!]
-println(m.foldMap(0)((acc, k, v) => acc + v))    // 6
+println(m.foldMap(0, (acc, k, v) => acc + v))     // 6
 ```
 
 `std.set` mirrors this with `setMap(s, f)`, `setFilter(s, p)`, and
 `setFold(s, init, f)`, each with a method twin (`.setMap` / `.setFilter`
-and the curried `.setFold(init)(f)`):
+and `.setFold(init, f)`):
 
 ```klassic
 import std.set.{setMap, setFilter, setFold}
@@ -540,7 +540,7 @@ val s = %(1, 2, 3, 4)
 println(setMap(s, (x) => x * 10).toList())       // [10, 20, 30, 40]
 println(setFilter(s, (x) => x > 2).toList())     // [3, 4]
 println(setFold(s, 0, (acc, x) => acc + x))      // 10
-println(s.setFold(0)((acc, x) => acc + x))       // 10
+println(s.setFold(0, (acc, x) => acc + x))        // 10
 ```
 
 ## std.sorted

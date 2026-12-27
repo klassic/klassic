@@ -1,0 +1,161 @@
+// Looks through the files of the computer, as tiles with icons or as a tree with
+// columns. A double click opens a folder, or a file in its own program.
+// `klassic gui_files.kl FOLDER` begins in a folder.
+import std.dir.{home, isDirectory, listFull}
+import std.file.{fileInfo}
+import std.gui
+import std.list
+import std.path.{basename, dirname, fileExtension}
+import std.result.{attempt}
+import std.time
+
+// One file or folder
+record Entry { path: String; folder: Boolean; size: Long; modified: Long }
+
+val pictures = [".png", ".jpg", ".jpeg", ".gif", ".bmp"]
+val sounds = [".mp3", ".ogg", ".wav", ".flac", ".mp4"]
+val packed = [".zip", ".gz", ".zst", ".tar", ".7z"]
+
+// What is in a folder: the folders first, then by name, nothing hidden. A folder
+// that must not be read is empty.
+def entriesOf(folder: String): List<#Entry> = {
+  val found = attempt(() => listFull(folder)) match {
+    case Ok(paths) => paths
+    case Err(message) => []
+  }
+  val seen = found.filter((path) => !basename(path).startsWith("."))
+  val all = seen.map((path) => {
+    val info = fileInfo(path)
+    if(info == null) #Entry(path, false, 0L, 0L) else #Entry(path, info.isDirectory, info.size, info.modified)
+  })
+  all.sortBy((entry) => (if(entry.folder) "0" else "1") + basename(entry.path).toLowerCase())
+}
+
+// A picture that is not too large stands for itself.
+def iconOf(entry: #Entry): String = {
+  val kind = fileExtension(entry.path).toLowerCase()
+  if(entry.folder) "folder"
+  else if(pictures.contains(kind)) (if(entry.size < 1048576L) entry.path else "image")
+  else if(sounds.contains(kind)) "play"
+  else if(packed.contains(kind)) "download"
+  else "file"
+}
+def colorOf(entry: #Entry): String = if(entry.folder) "warning" else "muted"
+
+def sizeOf(entry: #Entry): String =
+  if(entry.folder) ""
+  else if(entry.size < 1024L) "#{entry.size} B"
+  else if(entry.size < 1048576L) "#{entry.size / 1024L} KB"
+  else "#{entry.size / 1048576L}.#{entry.size % 1048576L * 10L / 1048576L} MB"
+
+def kindOf(entry: #Entry): String =
+  if(entry.folder) "Folder"
+  else if(fileExtension(entry.path) == "") "File"
+  else fileExtension(entry.path).replaceAll(".", "").toUpperCase()
+
+mutable folder = if(size(args()) > 0) head(args()) else home()
+mutable entries: List<#Entry> = []
+// The entry of each node of the tree
+val nodes: Array<#Entry> = Array#empty()
+// The nodes whose folder has been read
+val filled: Array<Boolean> = Array#empty()
+val visited: Array<String> = Array#empty()
+
+val win = window("Files", 760, 520)
+rememberWindow(win, "klassic-files")
+val bar = toolbar(win)
+val back = button(bar, "", () => goBack()).icon("back").tooltip("Back (Alt+Left)")
+val upward = button(bar, "", () => go(dirname(folder))).icon("up").tooltip("The folder above (Alt+Up)")
+button(bar, "", () => go(home())).icon("home").tooltip("Your own folder")
+val place = textField(bar, folder).grow()
+onEnter(place, () => go(place.text()))
+button(bar, "", () => read()).icon("refresh").tooltip("Read it again (F5)")
+segments(bar, ["Icons", "Details"], 0, (which) => view(which))
+
+val icons = tiles(win, [], (at) => tell(entries[at])).grow()
+onActivate(icons, (at) => enter(entries[at]))
+icons.placeholder("This folder is empty")
+val details = treeTable(win, ["Name", "Size", "Kind", "Changed"], (node) => tell(nodes[node])).grow()
+alignRight(details, 1)
+setColumnWidths(details, [0, 80, 80, 150])
+setCustomizable(details)
+onExpand(details, (node) => fill(node))
+onActivate(details, (node) => enter(nodes[node]))
+details.placeholder("This folder is empty")
+setVisible(details, false)
+val state = statusBar(win)
+
+shortcut(win, "Alt+Left", () => goBack())
+shortcut(win, "Alt+Up", () => go(dirname(folder)))
+shortcut(win, "F5", () => read())
+
+def view(which: Int): Unit = {
+  setVisible(icons, which == 0)
+  setVisible(details, which == 1)
+  focus(if(which == 0) icons else details)
+}
+
+def tell(entry: #Entry): Unit = state.setText(basename(entry.path) + (if(entry.folder) "" else ", " + sizeOf(entry)))
+
+def enter(entry: #Entry): Unit = if(entry.folder) go(entry.path) else {
+  if(!openDocument(entry.path)) messageBar(win, "No program opens " + basename(entry.path), "warning")
+  ()
+}
+
+def go(to: String): Unit = if(!isDirectory(to)) {
+  setError(place, "There is no such folder")
+} else if(to != folder) {
+  visited.push(folder)
+  folder = to
+  read()
+}
+
+def goBack(): Unit = if(visited.size() > 0) {
+  folder = visited.pop()
+  read()
+}
+
+// Put the nodes of a folder under a node, or at the top with -1. Those of its folders
+// follow when they are opened; until then one node stands for them.
+def insert(under: Int, all: List<#Entry>): Unit = foreach(entry in all) {
+  val node = addNode(details, under, basename(entry.path), [sizeOf(entry), kindOf(entry), if(entry.modified == 0L) "" else formatIso(entry.modified).substring(0, 16).replaceAll("T", " ")])
+  setNodeIcon(details, node, iconOf(entry), colorOf(entry))
+  nodes.push(entry)
+  filled.push(!entry.folder)
+  if(entry.folder) {
+    addNode(details, node, "")
+    setExpanded(details, node, false)
+    nodes.push(entry)
+    filled.push(true)
+  }
+}
+
+def fill(node: Int): Unit = if(!filled[node]) {
+  filled[node] = true
+  insert(node, entriesOf(nodes[node].path))
+  removeNode(details, node + 1)
+}
+
+def read(): Unit = {
+  entries = entriesOf(folder)
+  setText(place, folder)
+  setError(place, "")
+  setItems(icons, entries.map((entry) => basename(entry.path)))
+  mutable at = 0
+  foreach(entry in entries) {
+    setRowIcon(icons, at, iconOf(entry), colorOf(entry))
+    at += 1
+  }
+  clearNodes(details)
+  while(nodes.size() > 0) {
+    nodes.pop()
+    filled.pop()
+  }
+  insert(-1, entries)
+  setEnabled(back, visited.size() > 0)
+  setEnabled(upward, dirname(folder) != folder)
+  state.setText(if(entries.size() == 1) "1 item" else "#{entries.size()} items")
+}
+
+read()
+run()

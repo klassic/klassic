@@ -1,0 +1,23 @@
+// Records and enums that contain themselves, with numbers inside that the
+// compiler writes out itself: Float and UInt64.
+enum L { case E; case N(x: Float, r: L) }
+println(N(1.5F, N(0.1F, E)))
+enum T<a> { case E2; case N2(x: a, r: T<a>) }
+println(N2(0.1F, E2))
+record R { x: Float; r: R? }
+println(#R(0.1F, null))
+
+enum A { case Leaf(x: Float); case Many(bs: List<B>) }
+record B { name: String; a: A; big: UInt64 }
+println(Many([#B("p", Leaf(0.1F), 18446744073709551615UL), #B("q", Many([]), 1UL)]))
+record P { next: Array<P>; byName: Map<String, P>; f: Float; maybe: P? = null }
+val p = #P(Array#empty(), %[], 0.1F)
+println(#P(Array#fromList([p]), %["z": p], 2.5F, p))
+def show(x: P): String = "<#{x}>"
+println(show(p))
+println([p, p])
+println((p, Leaf(0.3F)))
+
+record Branch<a> { value: a; children: List<Branch<a>> }
+val leaf: Branch<Float> = #Branch(0.1F, [])
+println(#Branch(1.5F, [leaf]))

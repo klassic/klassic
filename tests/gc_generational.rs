@@ -2554,6 +2554,11 @@ mod linux {
                 "stderr:\n{}",
                 String::from_utf8_lossy(&result.stderr)
             );
+            // Without stress a run has one collection. A worker that gets a
+            // processor late finds nothing left to do in it, or helps only with
+            // claimed pages, which `worker_scanned` does not count: so the runs
+            // are taken together.
+            let mut helped = 0;
             for _ in 0..5 {
                 let run = Command::new(&output_path).output().expect("binary runs");
                 let stderr = String::from_utf8_lossy(&run.stderr);
@@ -2561,9 +2566,10 @@ mod linux {
                 assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{flags:?}");
                 let stats = gc_stats(&stderr);
                 assert!(stats["collections"] >= 1, "{flags:?} stats: {stats:?}");
-                assert!(stats["worker_scanned"] > 0, "{flags:?} stats: {stats:?}");
                 assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");
+                helped += stats["worker_scanned"] + stats["worker_copies"];
             }
+            assert!(helped > 0, "{flags:?}: the worker had no part in five runs");
             let _ = fs::remove_file(&output_path);
         }
     }
@@ -2588,7 +2594,7 @@ mod linux {
             "stderr:\n{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let mut lost = 0;
+        let (mut lost, mut copies) = (0, 0);
         for _ in 0..5 {
             let run = Command::new(&output_path).output().expect("binary runs");
             let stderr = String::from_utf8_lossy(&run.stderr);
@@ -2605,10 +2611,12 @@ mod linux {
             );
             // Relocation after a complete mark never meets an unmarked object.
             assert_eq!(stats["unmarked_copied"], 0, "stats: {stats:?}");
-            assert!(stats["worker_copies"] > 0, "stats: {stats:?}");
+            copies += stats["worker_copies"];
             assert_eq!(stats["objects"], stats["published"], "stats: {stats:?}");
             lost += stats["worker_lost"] + stats["mutator_lost"];
         }
+        // The worker may come late to the one collection of a run, not to five.
+        assert!(copies > 0, "the worker copied nothing in five runs");
         // Lost claim races depend on scheduling; they are reported, not required.
         eprintln!("lost copy races over 5 runs: {lost}");
         let _ = fs::remove_file(&output_path);

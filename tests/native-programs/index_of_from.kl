@@ -1,0 +1,46 @@
+// `text.indexOf(part, from)` begins at a character.
+import std.list
+val s = "a,b,,c"
+println([s.indexOf(",", 0), s.indexOf(",", 1), s.indexOf(",", 2), s.indexOf(",", 4), s.indexOf(",", 5)])
+println([s.indexOf("a", -3), s.indexOf("", 6), s.indexOf("", 7), s.indexOf("c", 5), s.indexOf("c", 6)])
+val wide = "é→x→é→"
+println([wide.indexOf("→", 0), wide.indexOf("→", 2), wide.indexOf("→", 4), wide.indexOf("é", 1), wide.indexOf("x→", 3)])
+println("".indexOf("", 0))
+println("ab".indexOf("abc", 1))
+
+def places(text: String, part: String): List<Int> = {
+  mutable found: List<Int> = []
+  mutable at = text.indexOf(part)
+  while(at >= 0) {
+    found = found + [at]
+    at = text.indexOf(part, at + 1)
+  }
+  found
+}
+println(places("banana", "an"))
+def parts(text: String, part: String) = places(text, part).size()
+println(parts("x→".repeat(100) + "é", "→"))
+println(places("→".repeat(70) + "x" + "é".repeat(40) + "x", "x"))
+
+// Many places take about as long as one walk.
+val text = "0123456789é,".repeat(20000)
+mutable count = 0
+mutable sum = 0L
+mutable at = text.indexOf(",")
+while(at >= 0) {
+  count += 1
+  sum = sum + long(at)
+  at = text.indexOf(",", at + 1)
+}
+println("#{count} #{sum}")
+val names = ["a" "b"]
+println(names.indexOf("b"))
+println("12".parseInt() + 1)
+println("12345678901".parseLong() + 1L)
+println("2.5".parseDouble() * 2.0)
+println(["1", "2"].map((s) => s.parseInt()))
+println(["1", "2"].map(_.parseInt()))
+def f(s) = s.parseInt()
+println(f("7"))
+val x: Long = "5".parseLong()
+println(x)

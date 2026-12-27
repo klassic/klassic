@@ -75,7 +75,7 @@ def checkedRows(list: Widget): List<Int> = {
   val rows: Array<Int> = Array#empty()
   mutable row = 0
   while(row < guiTicks[id].size()) {
-    if(guiTicks[id][row] && (!guiIsTree(guiKind(id)) || guiOpened[id][row] >= 0)) {
+    if(guiTicks[id][row] && (!guiHasNodes(id) || guiOpened[id][row] >= 0)) {
       rows.push(row)
     }
     row += 1
