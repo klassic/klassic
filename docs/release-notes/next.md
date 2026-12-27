@@ -175,11 +175,13 @@ More for `std.gui`:
   messages of `std.protobuf`: one message or any number of them, with deadlines,
   codes for errors, compression and encryption.
 - An answer of `std.http` in pieces can end with fields: `out.trailer(name, value)`.
-  `connectTls` takes the protocols to offer to the server, and `Lock` has
+  `connectTlsFor` offers protocols to the server and says which one it takes, and `Lock` has
   `wait(millis)`, which lets others in until something may have changed.
 
 ## Changed
 
+- Several threads can share a `session()` of `std.http`, and it speaks HTTP/2 with
+  `https` servers that do: all requests to a server go over one connection.
 - The client of `std.http` asks for compressed answers and unpacks them, and a
   `session()` keeps cookies and sends them back.
 - `startProcess` of `std.process` takes the `directory` to begin in and variables for
