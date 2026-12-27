@@ -7830,6 +7830,10 @@ fn outside_brackets(text: &str) -> Vec<(usize, char)> {
 
 /// The two sides of the first `=>`, or of its alias `->`.
 fn split_function_type(text: &str) -> Option<(String, String)> {
+    // Most types are none.
+    if !text.contains("=>") && !text.contains("->") {
+        return None;
+    }
     let (arrow, _) = outside_brackets(text)
         .into_iter()
         .find(|(index, ch)| *ch == '>' && text[..*index].ends_with(['=', '-']))?;

@@ -62,3 +62,35 @@ println(describe(3))
 def size2(): Int = 100
 def local(size2: Int): Int = size2 + 1
 println(local(1))
+
+// Methods of one name: each is found by the type of what it is called on, and
+// those of other types go. The type can be open, nullable or another name.
+record Box { inside: Int }
+record Crate { boxes: List<Box> }
+record Doer { act: (Int) => Int }
+type Heap = List<Box>
+extension (this: Box) {
+  def weight(): Int = inner(this)
+  def act(n: Int): Int = n + 1000
+}
+extension (this: List<Box>) {
+  def heavy(): Int = this.foldLeft(0, (sum: Int, box: Box) => sum + box.weight())
+}
+extension (this: Crate) {
+  def weight(): Int = this.boxes.heavy() + 1
+  def unusedWeight(): Int = this.weight() * 2
+}
+extension (this: String) {
+  def weight(): Int = this.length()
+  def heavy(): Int = nobody(this.length()).length()
+}
+def inner(box: Box): Int = box.inside
+def weigh(x) = x.weight()
+def first(boxes: List<Box>): Box? = if(boxes.size() == 0) null else boxes[0]
+println(weigh("four"))
+println(weigh(#Crate([#Box(2), #Box(3)])))
+val heap: Heap = [#Box(4), #Box(5)]
+println(heap.heavy())
+val top = first(heap)
+if(top != null) println(top.weight())
+println(#Doer((n: Int) => n * 2).act(21))

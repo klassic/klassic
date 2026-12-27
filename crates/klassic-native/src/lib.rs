@@ -46,6 +46,8 @@ pub struct NativeCompilerConfig {
     pub target: NativeTarget,
     pub deny_trust: bool,
     pub warn_trust: bool,
+    /// Only whether the program can be built is wanted, not the executable.
+    pub problems_only: bool,
     /// `--deny-warnings`: a program with warnings does not build.
     pub deny_warnings: bool,
     /// For a debugger: every variable has its value until its scope ends, also

@@ -280,3 +280,27 @@ fn builds_can_be_repeated() {
         }
     }
 }
+
+/// An import costs next to nothing if the program does not use it. That took a
+/// second once, because a table of another module led back to all of it.
+#[test]
+fn what_an_import_brings_is_left_out_unless_used() {
+    let project = Project::new("imports");
+    let size = |text: &str| {
+        project.write("main.kl", text);
+        let (code, _, errors) =
+            project.run_with(Path::new("off"), &["build", "main.kl", "-o", "p"]);
+        assert_eq!(code, Some(0), "{errors}");
+        fs::metadata(project.root.join("p"))
+            .expect("executable")
+            .len()
+    };
+    let plain = size("println(1)\n");
+    for module in ["std.http", "std.compress", "std.json", "std.regex"] {
+        let importing = size(&format!("import {module}\nprintln(1)\n"));
+        assert!(
+            importing < plain + plain / 2,
+            "{module}: {plain} bytes became {importing}"
+        );
+    }
+}

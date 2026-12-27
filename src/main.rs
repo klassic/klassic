@@ -249,6 +249,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
     );
     let native_config = |target: NativeTarget| NativeCompilerConfig {
         target,
+        problems_only: false,
         deny_trust: command.config.deny_trust,
         deny_warnings: command.config.deny_warnings,
         warn_trust: command.config.warn_trust,
@@ -625,6 +626,10 @@ fn compile_or_find(
             warnings: built.warnings,
         };
     }
+    let config = NativeCompilerConfig {
+        problems_only: wanted == Wanted::Problems,
+        ..config
+    };
     let (result, warnings) = compile_program(name, STDLIB_PRELUDE, text, user_modules, config);
     let warnings: String = warnings
         .iter()

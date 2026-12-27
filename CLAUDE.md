@@ -78,7 +78,7 @@ compiler: the C code is test-only.
    executable for `klassic file.kl` / `-e`, and the REPL (`src/main.rs`),
    `klassic check` / `klassic test` / `klassic fmt` (`src/project.rs`),
    what earlier runs built (`src/cache.rs`), work on several files at once
-   (`src/in_order.rs`),
+   (`src/in_order.rs`), the compiler's memory (`src/allocator.rs`),
    `klassic doc` (`src/doc.rs`), `klassic debug` (`src/debug.rs`; `src/debugger.py`
    shows values in gdb and lldb), `klassic dap`, the same for editors
    (`src/dap.rs`), `klassic profile` (`src/profile.rs`), coverage of tests
