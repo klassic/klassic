@@ -276,6 +276,8 @@ More for `std.gui`:
 
 ## Speed
 
+- Functions that make no objects, only read them, no longer note for the collector
+  what they need after a call: counting the leaves of a tree takes a third less time.
 - On Linux x86-64 the heap asks for pages of 2 MB, so that the first use of its
   storage costs less: programs that make many objects take up to 30 % less time.
   They can use some 10 MB to 30 MB more memory; small programs do not.

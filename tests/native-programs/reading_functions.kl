@@ -1,0 +1,41 @@
+// Functions that only read what they are given need no roots, unless they
+// receive an error or make something before they return.
+import std.result
+
+enum Tree { case Leaf; case Node(left: Tree, value: Int, right: Tree) }
+
+def make(depth: Int, value: Int): Tree =
+  if(depth == 0) Leaf else Node(make(depth - 1, value * 2), value, make(depth - 1, value * 2 + 1))
+
+def total(tree: Tree): Int = tree match {
+  case Leaf => 0
+  case Node(l, v, r) => total(l) + v + total(r)
+}
+
+// Fails deep inside, with trees in every frame above.
+def reach(tree: Tree, least: Int): Int = tree match {
+  case Leaf => 0
+  case Node(l, v, r) => if(v == least) 1 / (v - least) else reach(l, least) + v + reach(r, least)
+}
+
+def survive(tree: Tree, other: Tree, least: Int): String = {
+  val answer = attempt(() => reach(tree, least)) match {
+    case Ok(n) => "sum " + n
+    case Err(message) => message
+  }
+  answer + ", then " + (total(tree) + total(other))
+}
+
+// Reads, and makes a text on one way only.
+def label(tree: Tree, words: Int): String = tree match {
+  case Leaf => if(words > 2) "leaf" + words else "leaf"
+  case Node(l, v, r) => if(v % 2 == 0) label(l, words + 1) + total(r) else label(r, words + 1) + total(l)
+}
+
+val kept = make(6, 1)
+foreach(i in [1 2 3]) {
+  println(survive(kept, make(5, i), 63))
+  println(survive(make(4, i), kept, 1000))
+  println(label(kept, i))
+}
+println(total(make(7, 1)) + total(kept))
