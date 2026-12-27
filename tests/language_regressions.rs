@@ -2866,7 +2866,7 @@ fn mistakes_are_found_wherever_they_are() {
             ":2:1: match on `P` is not exhaustive: missing P { y = false }",
         ),
         (
-            "record P { x: Int; y: Boolean }\n#P(1, true) match { case P { x = x } => x }"
+            "record P { x: Int; y: Boolean }\n#P(1, true) match { case #P(x) => x }"
                 .to_string(),
             ":2:26: record `P` expects 2 fields but got 1",
         ),

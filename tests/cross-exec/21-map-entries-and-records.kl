@@ -1,7 +1,7 @@
 // Cross-target fixture: a map read as entries, and lists of records.
 //
 // `toPairs()` is where several representations meet at once. It walks
-// `Map#keys`, builds a `#MapEntry(k, Map#get(m, k))` per key, and hands back a
+// `Map#keys`, builds a `MapEntry` per key, and hands back a
 // list of those records -- so a backend has to hold records as list elements,
 // and has to hold a field whose value may not be there, because `Map#get`
 // answers with the value *or* nothing. Reading one back out and appending it
