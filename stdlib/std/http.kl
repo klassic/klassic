@@ -29,9 +29,9 @@ record BodyWriter { send: (String) => Unit; trailers: Array<(String, String)>; r
 record BodyReader { next: () => String; held: Array<String> }
 
 // Connections that are open for further requests: `servers[i]` names what
-// `open[i]` is connected to. `kept` holds the cookies of the servers. For one thread
-// at a time.
-record Session { servers: Array<String>; open: Array<#Connection>; kept: Array<#KeptCookie> }
+// `open[i]` is connected to, while no request uses it. `kept` holds the cookies of the
+// servers. Several threads can use it at once; `guard` is for looking into it.
+record Session { guard: #Lock; servers: Array<String>; open: Array<#Connection>; kept: Array<#KeptCookie> }
 
 // `domain` is in lower case; `exactly` says that only this host gets the cookie, not
 // those below it. `expires` is in milliseconds since 1970, or null for one that
@@ -557,19 +557,21 @@ private def httpRedirects(r: #Response): Boolean =
 def post(url: String, body: String, contentType: String = "application/json"): #Response =
   request("POST", url, %["Content-Type": contentType], body)
 
-// Requests that share connections: those to one server go over the same one,
-// as long as it lets them. Close it in the end.
+// Requests that share connections: those to one server go over the same one, as long as it lets
+// them, and those of several threads over as many as there are at once. Close it in the end.
 def session(): #Session = {
   // Only for its type.
   val none = #Connection(0L, Array#new(0, 0L), Array#new(0, 0), Array#new(0, ""), Array#new(0, __handler(() => ())))
-  #Session(Array#new(0, ""), Array#new(0, none), Array#empty())
+  #Session(lock(), Array#new(0, ""), Array#new(0, none), Array#empty())
 }
 
 private def httpNameOf(url: #HttpUrl): String = "#{url.secure} #{url.port} #{toLowerCase(url.host)}"
 
 // Take the open connection to `server` out of `s`, if there is one that the
 // other side has not closed or written to unasked.
-private def httpTake(s: #Session, server: String): Option<#Connection> = {
+private def httpTake(s: #Session, server: String): Option<#Connection> = s.guard.hold(() => httpTakeOpen(s, server))
+
+private def httpTakeOpen(s: #Session, server: String): Option<#Connection> = {
   mutable i = 0
   while(i < s.servers.size()) {
     if(s.servers[i] == server) {
@@ -582,13 +584,9 @@ private def httpTake(s: #Session, server: String): Option<#Connection> = {
       }
       attempt(() => c.ready(0)) match {
         case Ok(false) => return Some(c)
-        case _ => {
-          httpDrop(c)
-          return None
-        }
+        case _ => httpDrop(c)
       }
-    }
-    i += 1
+    } else i += 1
   }
   None
 }
@@ -630,8 +628,9 @@ private def httpExpires(text: String): Long? = {
 
 // Keep the cookies that came with an answer.
 private def httpKeep(s: #Session, url: #HttpUrl, headers: Map<String, String>): Unit =
-  if(Map#containsKey(headers, "set-cookie")) foreach(line in split(headers["set-cookie"], "\n")) httpKeepOne(s, url, line)
+  if(Map#containsKey(headers, "set-cookie")) s.guard.hold(() => foreach(line in split(headers["set-cookie"], "\n")) httpKeepOne(s, url, line))
 
+// Under the guard.
 private def httpKeepOne(s: #Session, url: #HttpUrl, line: String): Unit = {
   val host = toLowerCase(url.host)
   val parts = split(line, ";")
@@ -665,6 +664,7 @@ private def httpKeepOne(s: #Session, url: #HttpUrl, line: String): Unit = {
   if(expires == null || expires > nowMillis()) s.kept.push(cookie)
 }
 
+// Under the guard.
 private def httpForget(s: #Session, which: (#KeptCookie) => Boolean): Unit = {
   mutable left = 0
   mutable i = 0
@@ -680,7 +680,9 @@ private def httpForget(s: #Session, which: (#KeptCookie) => Boolean): Unit = {
 }
 
 // What belongs in the header `Cookie`: those with a longer path first.
-private def httpCookies(s: #Session, url: #HttpUrl): String = {
+private def httpCookies(s: #Session, url: #HttpUrl): String = s.guard.hold(() => httpFittingCookies(s, url))
+
+private def httpFittingCookies(s: #Session, url: #HttpUrl): String = {
   if(s.kept.isEmpty()) return ""
   val now = nowMillis()
   httpForget(s, (cookie) => cookie.expires != null && cookie.expires <= now)
@@ -731,8 +733,10 @@ private def httpSendBy(s: #Session, method: String, url: String, given: Map<Stri
     attempt(() => exchange(c, state, target, headers)) match {
       case Ok(answer) => {
         if(state[0] == 1) {
-          s.servers.push(server)
-          s.open.push(c)
+          s.guard.hold(() => {
+            s.servers.push(server)
+            s.open.push(c)
+          })
         } else httpDrop(c)
         return answer
       }
@@ -774,16 +778,18 @@ extension (this: Session) {
 
   // Take a cookie as if the server of `url` had sent it, in the form of `Set-Cookie`:
   // `s.keepCookie("https://example.org/", "language=ja; Path=/")`.
-  def keepCookie(url: String, cookie: String): Unit = httpKeepOne(this, httpUrl(url), cookie)
+  def keepCookie(url: String, cookie: String): Unit = {
+    val target = httpUrl(url)
+    this.guard.hold(() => httpKeepOne(this, target, cookie))
+  }
 
-  def forgetCookies(): Unit = httpForget(this, (cookie) => true)
+  def forgetCookies(): Unit = this.guard.hold(() => httpForget(this, (cookie) => true))
 
   // Close all connections. A request after that opens new ones.
-  def close(): Unit =
-    while(this.open.size() > 0) {
-      this.servers.pop()
-      httpDrop(this.open.pop())
-    }
+  def close(): Unit = this.guard.hold(() => while(this.open.size() > 0) {
+    this.servers.pop()
+    httpDrop(this.open.pop())
+  })
 }
 
 // ---------- server --------------------------------------------------------------

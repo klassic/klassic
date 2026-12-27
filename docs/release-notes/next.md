@@ -158,6 +158,7 @@ More for `std.gui`:
 
 ## Changed
 
+- Several threads can share a `session()` of `std.http`.
 - The client of `std.http` asks for compressed answers and unpacks them, and a
   `session()` keeps cookies and sends them back.
 - `startProcess` of `std.process` takes the `directory` to begin in and variables for

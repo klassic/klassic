@@ -53,7 +53,8 @@ s.close()
 It has `get`, `post` and `request` like the functions above. A server may end a
 connection that is not in use; the session then opens another one. If that
 happens just while a `GET`, `HEAD`, `PUT`, `DELETE` or `OPTIONS` is on its way,
-it is sent again; anything else fails. A session is for one thread at a time.
+it is sent again; anything else fails. Several threads can share a session: each
+request has a connection of its own while it is under way.
 
 A session also keeps the cookies that servers send, and takes them along to the
 addresses they are for, as a browser does. `s.cookies(url)` lists them,
