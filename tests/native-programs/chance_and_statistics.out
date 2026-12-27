@@ -3,11 +3,11 @@
 [15.71875, 13.098958333333334, 3.9646878817884263]
 [3, 1]
 [b]
-#Summary(6, 6.625, 3.9646878817884263, 2.5, 3.8125, 5.5, 9.8125, 11.75)
+Summary { count = 6; mean = 6.625; deviation = 3.9646878817884263; least = 2.5; quarter = 3.8125; median = 5.5; threeQuarters = 9.8125; most = 11.75 }
 [6.85, 0.9866162899987502]
-#Line(2.0, 3.0, 1.0)
+Line { slope = 2.0; intercept = 3.0; correlation = 1.0 }
 23.0
-[#Bin(1.0, 3.0, 3), #Bin(3.0, 5.0, 2)]
+[Bin { from = 1.0; to = 3.0; count = 3 }, Bin { from = 3.0; to = 5.0; count = 2 }]
 6
 true
 Err(a mean needs at least 1 value, not 0)

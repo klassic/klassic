@@ -96,11 +96,11 @@ private val hpackTree: Array<Int> = hpackMakeTree()
 // as, how many they may, and how many they may at most.
 record HpackTable { entries: Array<(String, String)>; state: Array<Int> }
 
-def hpackTable(): #HpackTable = #HpackTable(Array#empty(), Array#fromList([0, 0, 4096, 4096]))
+def hpackTable(): HpackTable = HpackTable { entries = Array#empty(); state = Array#fromList([0, 0, 4096, 4096]) }
 
 private def hpackFail(what: String): 'a = __fail("the headers of a message are damaged: " + what)
 
-private def hpackShrink(table: #HpackTable, most: Int): Unit = {
+private def hpackShrink(table: HpackTable, most: Int): Unit = {
   while(table.state[1] > most) {
     val (name, value) = table.entries[table.state[0]]
     table.entries[table.state[0]] = ("", "")
@@ -121,7 +121,7 @@ private def hpackShrink(table: #HpackTable, most: Int): Unit = {
   }
 }
 
-private def hpackAdd(table: #HpackTable, entry: (String, String)): Unit = {
+private def hpackAdd(table: HpackTable, entry: (String, String)): Unit = {
   val (name, value) = entry
   val size = String#byteLength(name) + String#byteLength(value) + 32
   hpackShrink(table, if(size > table.state[2]) 0 else table.state[2] - size)
@@ -131,7 +131,7 @@ private def hpackAdd(table: #HpackTable, entry: (String, String)): Unit = {
   }
 }
 
-private def hpackEntry(table: #HpackTable, number: Int): (String, String) = {
+private def hpackEntry(table: HpackTable, number: Int): (String, String) = {
   if(number < 1) hpackFail("a number stands for nothing")
   if(number <= 61) return hpackStatic[number - 1]
   val at = table.entries.size() - (number - 61)
@@ -197,7 +197,7 @@ private def hpackText(bytes: Array<Byte>, at: Array<Int>): String = {
 
 // The headers that `bytes` stand for, in their order. For more than `most` bytes of them, each
 // header counted as 32 more than its texts, the answer is null.
-def hpackRead(table: #HpackTable, bytes: Array<Byte>, most: Int): List<(String, String)>? = {
+def hpackRead(table: HpackTable, bytes: Array<Byte>, most: Int): List<(String, String)>? = {
   val found: Array<(String, String)> = Array#empty()
   val at = Array#new(1, 0)
   mutable total = 0
@@ -323,10 +323,10 @@ record Http2Stream {
 // how much of a new answer, how much has arrived that it has not been told of, and how many
 // bytes of bodies are held.
 record Http2 {
-  connection: #Connection
-  guard: #Lock
-  table: #HpackTable
-  streams: Array<Map<Int, #Http2Stream>>
+  connection: Connection
+  guard: Lock
+  table: HpackTable
+  streams: Array<Map<Int, Http2Stream>>
   held: Array<Byte>
   state: Array<Int>
   window: Array<Long>
@@ -342,8 +342,8 @@ private val http2MostHeaders: Int = 65536
 private val http2Window: Int = 1048576
 
 // `most` is how many bytes a body may have.
-def http2(c: #Connection, most: Int): #Http2 =
-  #Http2(c, lock(), hpackTable(), Array#new(1, %[]), Array#empty(), Array#fromList([0, 0, 0, 0, 16384, 0, 0, 0]), Array#fromList([65535L, 65535L, 0L, 0L]), most)
+def http2(c: Connection, most: Int): Http2 =
+  Http2 { connection = c; guard = lock(); table = hpackTable(); streams = Array#new(1, %[]); held = Array#empty(); state = Array#fromList([0, 0, 0, 0, 16384, 0, 0, 0]); window = Array#fromList([65535L, 65535L, 0L, 0L]); most }
 
 private def http2Put(out: Array<Byte>, value: Long, count: Int): Unit = {
   mutable i = count - 1
@@ -371,11 +371,11 @@ private def http2Four(value: Long): Array<Byte> = {
 }
 
 // Under the guard: send something, unless the connection is over.
-private def http2Send(h: #Http2, text: String): Unit = if(h.state[5] == 0) h.connection.write(text)
+private def http2Send(h: Http2, text: String): Unit = if(h.state[5] == 0) h.connection.write(text)
 
 // The first thing to say: how many requests at once, how much of a body, and how long all
 // headers may be.
-def http2Greet(h: #Http2): Unit = h.guard.hold(() => {
+def http2Greet(h: Http2): Unit = h.guard.hold(() => {
   val settings: Array<Byte> = Array#empty()
   foreach((name, value) in [(3, http2MostRequests), (4, http2Window), (6, http2MostHeaders)]) {
     http2Put(settings, long(name), 2)
@@ -396,7 +396,7 @@ private val http2Compression: Int = 9
 private val http2Calm: Int = 11
 
 // Tell the client why the connection ends, and neither read nor write any more.
-private def http2End(h: #Http2, code: Int): Unit = h.guard.hold(() => {
+private def http2End(h: Http2, code: Int): Unit = h.guard.hold(() => {
   if(h.state[5] == 0) {
     val body = http2Four(long(h.state[0]))
     http2Put(body, long(code), 4)
@@ -408,29 +408,29 @@ private def http2End(h: #Http2, code: Int): Unit = h.guard.hold(() => {
   }
 })
 
-def http2IsOver(h: #Http2): Boolean = h.state[5] == 1
+def http2IsOver(h: Http2): Boolean = h.state[5] == 1
 
 // Close the connection, telling the client first unless that is done.
-def http2Close(h: #Http2): Unit = {
+def http2Close(h: Http2): Unit = {
   val told = __attempt(() => http2End(h, 0))
   h.guard.hold(() => h.connection.close())
   if(told != "") __fail(told)
 }
 
 // Under the guard: tell the client that a request comes to nothing.
-private def http2Reset(h: #Http2, id: Int, code: Int): Unit = {
+private def http2Reset(h: Http2, id: Int, code: Int): Unit = {
   http2Send(h, http2Frame(3, 0, id, http2Four(long(code))))
   http2Forget(h, id)
 }
 
 // Under the guard: the answer is out. The client need not send the rest of the request.
-private def http2Done(h: #Http2, s: #Http2Stream): Unit = {
+private def http2Done(h: Http2, s: Http2Stream): Unit = {
   if(s.phase[2] == 1) http2Send(h, http2Frame(3, 0, s.id, http2Four(0L)))
   http2Forget(h, s.id)
 }
 
 // Under the guard: drop a request. One that is being answered counts until it is.
-private def http2Forget(h: #Http2, id: Int): Unit = {
+private def http2Forget(h: Http2, id: Int): Unit = {
   val s = h.streams[0].get(id)
   if(s != null) {
     h.streams[0] = Map#remove(h.streams[0], id)
@@ -441,7 +441,7 @@ private def http2Forget(h: #Http2, id: Int): Unit = {
 }
 
 // Under the guard: send as much of the answers as the client takes.
-private def http2Pump(h: #Http2): Unit = {
+private def http2Pump(h: Http2): Unit = {
   mutable goesOn = true
   while(goesOn) {
     goesOn = false
@@ -485,7 +485,7 @@ private def http2Fields(id: Int, headers: List<(String, String)>, ends: Boolean)
 }
 
 // Answer request `id`. The names of `headers` are in lower case.
-def http2Answer(h: #Http2, id: Int, status: Int, headers: List<(String, String)>, body: String): Unit = h.guard.hold(() => {
+def http2Answer(h: Http2, id: Int, status: Int, headers: List<(String, String)>, body: String): Unit = h.guard.hold(() => {
   val s = h.streams[0].get(id)
   if(s == null) h.state[1] = h.state[1] - 1
   else {
@@ -505,7 +505,7 @@ def http2Answer(h: #Http2, id: Int, status: Int, headers: List<(String, String)>
 })
 
 // Begin an answer whose body comes from `http2Write`. `http2Finish` has to follow.
-def http2Open(h: #Http2, id: Int, status: Int, headers: List<(String, String)>): Unit = h.guard.hold(() => {
+def http2Open(h: Http2, id: Int, status: Int, headers: List<(String, String)>): Unit = h.guard.hold(() => {
   val s = h.streams[0].get(id)
   if(s != null) {
     http2Send(h, join(http2Headers(id, status, headers, false).toList(), ""))
@@ -515,11 +515,11 @@ def http2Open(h: #Http2, id: Int, status: Int, headers: List<(String, String)>):
 })
 
 // Whether the client has to take more before the rest of a part can be sent.
-private def http2IsWaiting(s: #Http2Stream): Boolean = s.size[2] < long(String#byteLength(s.answer[0]))
+private def http2IsWaiting(s: Http2Stream): Boolean = s.size[2] < long(String#byteLength(s.answer[0]))
 
 // Send a part of the body, and wait until the client has taken it.
-def http2Write(h: #Http2, id: Int, text: String): Unit = {
-  val all: Array<#Http2Stream> = Array#empty()
+def http2Write(h: Http2, id: Int, text: String): Unit = {
+  val all: Array<Http2Stream> = Array#empty()
   h.guard.hold(() => {
     val s = h.streams[0].get(id)
     if(s != null) {
@@ -542,7 +542,7 @@ def http2Write(h: #Http2, id: Int, text: String): Unit = {
 }
 
 // The end of the answer, with `trailers` behind it, or of what there is of it if it is not `whole`.
-def http2Finish(h: #Http2, id: Int, whole: Boolean, trailers: List<(String, String)> = []): Unit = h.guard.hold(() => {
+def http2Finish(h: Http2, id: Int, whole: Boolean, trailers: List<(String, String)> = []): Unit = h.guard.hold(() => {
   val s = h.streams[0].get(id)
   if(s != null) {
     if(whole) {
@@ -620,7 +620,7 @@ private def http2Inside(body: Array<Byte>, flags: Int, hasOrder: Boolean): Array
 }
 
 // All headers of request `id` are there. The answer is 0, or why the connection has to end.
-private def http2Begin(h: #Http2, id: Int, ready: Array<#Http2Request>): Int = {
+private def http2Begin(h: Http2, id: Int, ready: Array<Http2Request>): Int = {
   val bytes = h.held.slice(0, h.held.size())
   while(h.held.size() > 0) h.held.pop()
   h.state[2] = 0
@@ -648,7 +648,7 @@ private def http2Begin(h: #Http2, id: Int, ready: Array<#Http2Request>): Int = {
     http2Reset(h, id, http2Protocol)
     return 0
   }
-  val s = #Http2Stream(id, if(headers == null) [] else headers, Array#new(3, 0), Array#fromList([length, 0L, 0L]), Array#fromList([h.window[1], 0L]), Array#empty(), Array#new(1, ""), Array#empty())
+  val s = Http2Stream { id; headers = if(headers == null) [] else headers; phase = Array#new(3, 0); size = Array#fromList([length, 0L, 0L]); window = Array#fromList([h.window[1], 0L]); parts = Array#empty(); answer = Array#new(1, ""); moved = Array#empty() }
   h.streams[0] = Map#put(h.streams[0], id, s)
   h.state[1] = h.state[1] + 1
   if(headers == null) http2Refuse(s, 431, ready)
@@ -657,7 +657,7 @@ private def http2Begin(h: #Http2, id: Int, ready: Array<#Http2Request>): Int = {
   else if(http2IsTalk(s.headers)) {
     s.phase[0] = 1
     s.phase[2] = 1
-    ready.push(#Http2Request(id, s.headers, ""))
+    ready.push(Http2Request { id; headers = s.headers; body = "" })
   }
   0
 }
@@ -670,7 +670,7 @@ private def http2IsTalk(headers: List<(String, String)>): Boolean = {
 }
 
 // What has arrived of the body of such a request, after waiting for some, and "" at its end.
-def http2Take(h: #Http2, id: Int): String = h.guard.hold(() => {
+def http2Take(h: Http2, id: Int): String = h.guard.hold(() => {
   mutable text = ""
   mutable goesOn = true
   while(goesOn) {
@@ -699,20 +699,20 @@ private def http2HasPseudo(headers: List<(String, String)>): Boolean = {
 }
 
 // The request has no use for what else the client sends of it.
-private def http2Refuse(s: #Http2Stream, status: Int, ready: Array<#Http2Request>): Unit = {
+private def http2Refuse(s: Http2Stream, status: Int, ready: Array<Http2Request>): Unit = {
   s.phase[0] = 1
   s.phase[1] = 1
-  ready.push(#Http2Request(s.id, [(":status", "#{status}")], ""))
+  ready.push(Http2Request { id = s.id; headers = [(":status", "#{status}")]; body = "" })
 }
 
-private def http2Complete(h: #Http2, s: #Http2Stream, ready: Array<#Http2Request>): Unit =
+private def http2Complete(h: Http2, s: Http2Stream, ready: Array<Http2Request>): Unit =
   if(s.size[0] >= 0L && s.size[0] != s.size[1]) http2Reset(h, s.id, http2Protocol)
   else {
     s.phase[0] = 1
-    ready.push(#Http2Request(s.id, s.headers, join(s.parts.toList(), "")))
+    ready.push(Http2Request { id = s.id; headers = s.headers; body = join(s.parts.toList(), "") })
   }
 
-private def http2Data(h: #Http2, id: Int, flags: Int, body: Array<Byte>, ready: Array<#Http2Request>): Int = {
+private def http2Data(h: Http2, id: Int, flags: Int, body: Array<Byte>, ready: Array<Http2Request>): Int = {
   if(id > h.state[0]) return http2Protocol
   val inside = http2Inside(body, flags, false)
   if(inside == null) return http2Protocol
@@ -757,7 +757,7 @@ private def http2Data(h: #Http2, id: Int, flags: Int, body: Array<Byte>, ready: 
   0
 }
 
-private def http2Settings(h: #Http2, flags: Int, body: Array<Byte>): Int = {
+private def http2Settings(h: Http2, flags: Int, body: Array<Byte>): Int = {
   if((flags & 1) != 0) return (if(body.size() == 0) 0 else http2Size)
   if(body.size() % 6 != 0) return http2Size
   mutable at = 0
@@ -784,7 +784,7 @@ private def http2Settings(h: #Http2, flags: Int, body: Array<Byte>): Int = {
   0
 }
 
-private def http2More(h: #Http2, id: Int, body: Array<Byte>): Int = {
+private def http2More(h: Http2, id: Int, body: Array<Byte>): Int = {
   if(body.size() != 4) return http2Size
   val more = http2Number(body, 0) & 2147483647L
   if(id > h.state[0]) return http2Protocol
@@ -809,7 +809,7 @@ private def http2More(h: #Http2, id: Int, body: Array<Byte>): Int = {
 
 // Under the guard: do what a frame says. Requests that are complete go to `ready`. The answer is
 // 0, or why the connection has to end.
-private def http2Do(h: #Http2, kind: Int, flags: Int, id: Int, body: Array<Byte>, ready: Array<#Http2Request>): Int = {
+private def http2Do(h: Http2, kind: Int, flags: Int, id: Int, body: Array<Byte>, ready: Array<Http2Request>): Int = {
   if(h.state[5] == 1) return 0
   // Headers that go on let nothing in between.
   if(h.state[2] != 0 && (kind != 9 || id != h.state[2])) return http2Protocol
@@ -855,9 +855,9 @@ private def http2Do(h: #Http2, kind: Int, flags: Int, id: Int, body: Array<Byte>
 }
 
 // Do what has arrived, without waiting for more. The answer is the requests that are complete.
-def http2Read(h: #Http2): List<#Http2Request> = {
+def http2Read(h: Http2): List<Http2Request> = {
   val c = h.connection
-  val ready: Array<#Http2Request> = Array#empty()
+  val ready: Array<Http2Request> = Array#empty()
   mutable goesOn = true
   while(goesOn && h.state[5] == 0) {
     val length = if(c.held() < 9) 0 else c.peek(0) * 65536 + c.peek(1) * 256 + c.peek(2)
@@ -876,14 +876,14 @@ def http2Read(h: #Http2): List<#Http2Request> = {
 }
 
 // Whether the client still wants the answer of request `id`. If not, that is the end of it.
-def http2Wants(h: #Http2, id: Int): Boolean = h.guard.hold(() => {
+def http2Wants(h: Http2, id: Int): Boolean = h.guard.hold(() => {
   val isWanted = Map#containsKey(h.streams[0], id)
   if(!isWanted) h.state[1] = h.state[1] - 1
   isWanted
 })
 
 // Whether a request is being answered.
-def http2Works(h: #Http2): Boolean = h.guard.hold(() => {
+def http2Works(h: Http2): Boolean = h.guard.hold(() => {
   mutable works = false
   foreach((_, s) in h.streams[0]) if(s.phase[0] == 1 || s.phase[0] == 3) works = true
   works
@@ -891,7 +891,7 @@ def http2Works(h: #Http2): Boolean = h.guard.hold(() => {
 
 // Nothing more is read: what is not complete, or waits for the client to take it, is dropped, and
 // the connection ends with the last answer.
-def http2Leave(h: #Http2): Unit = {
+def http2Leave(h: Http2): Unit = {
   h.guard.hold(() => {
     h.state[7] = 1
     foreach((id, s) in h.streams[0]) if(s.phase[0] == 0 || s.phase[0] != 1 && http2IsWaiting(s)) http2Forget(h, id)
@@ -900,7 +900,7 @@ def http2Leave(h: #Http2): Unit = {
 }
 
 // Whether `http2Leave` was called.
-def http2IsLeft(h: #Http2): Boolean = h.state[7] == 1
+def http2IsLeft(h: Http2): Boolean = h.state[7] == 1
 
 // ---------- the side of the client -----------------------------------------------------------
 
@@ -923,10 +923,10 @@ record Http2Call { id: Int; parts: Array<String>; headers: Array<List<(String, S
 // new one, and how much has arrived that it has not been told of. `why` says why the
 // connection is over.
 record Http2Client {
-  connection: #Connection
-  guard: #Lock
-  table: #HpackTable
-  calls: Array<Map<Int, #Http2Call>>
+  connection: Connection
+  guard: Lock
+  table: HpackTable
+  calls: Array<Map<Int, Http2Call>>
   held: Array<Byte>
   pending: Array<String>
   state: Array<Int>
@@ -935,8 +935,8 @@ record Http2Client {
 }
 
 // Speak HTTP/2 over `c`, a new connection to a server that knows it.
-def http2Client(c: #Connection): #Http2Client = {
-  val h = #Http2Client(c, lock(), hpackTable(), Array#new(1, %[]), Array#empty(), Array#empty(), Array#fromList([1, 0, 0, 0, 0, 100, 16384, -1, 0]), Array#fromList([65535L, 65535L, 0L]), Array#empty())
+def http2Client(c: Connection): Http2Client = {
+  val h = Http2Client { connection = c; guard = lock(); table = hpackTable(); calls = Array#new(1, %[]); held = Array#empty(); pending = Array#empty(); state = Array#fromList([1, 0, 0, 0, 0, 100, 16384, -1, 0]); window = Array#fromList([65535L, 65535L, 0L]); why = Array#empty() }
   val settings: Array<Byte> = Array#empty()
   // Nothing that was not asked for, how much of a body, and how long all headers may be.
   foreach((name, value) in [(2, 0), (4, http2Window), (6, http2MostHeaders)]) {
@@ -948,7 +948,7 @@ def http2Client(c: #Connection): #Http2Client = {
 }
 
 // Send `text`. If another thread is sending, that one does it.
-private def http2Say(h: #Http2Client, text: String): Unit = {
+private def http2Say(h: Http2Client, text: String): Unit = {
   val isMine = h.guard.hold(() => {
     h.pending.push(text)
     val first = h.state[2] == 0 && h.why.size() == 0
@@ -958,7 +958,7 @@ private def http2Say(h: #Http2Client, text: String): Unit = {
   if(isMine) http2Flush(h)
 }
 
-private def http2Flush(h: #Http2Client): Unit = {
+private def http2Flush(h: Http2Client): Unit = {
   mutable goesOn = true
   while(goesOn) {
     val text = h.guard.hold(() => {
@@ -980,21 +980,21 @@ private def http2Flush(h: #Http2Client): Unit = {
 }
 
 // The connection is of no use any more: all requests fail.
-private def http2Break(h: #Http2Client, why: String): Unit = h.guard.hold(() => {
+private def http2Break(h: Http2Client, why: String): Unit = h.guard.hold(() => {
   if(h.why.size() == 0) h.why.push(why)
   foreach((_, call) in h.calls[0]) http2Drop(call, why, false)
   h.calls[0] = %[]
 })
 
 // Under the guard.
-private def http2Drop(call: #Http2Call, why: String, untouched: Boolean): Unit = if(call.state[0] == 0) {
+private def http2Drop(call: Http2Call, why: String, untouched: Boolean): Unit = if(call.state[0] == 0) {
   call.state[0] = 1
   if(untouched) call.state[1] = 1
   call.why.push(why)
 }
 
 // Wait until `isSo`, which is asked under the guard; false if `until` comes first.
-private def http2Await(h: #Http2Client, until: Long, isSo: () => Boolean): Boolean = {
+private def http2Await(h: Http2Client, until: Long, isSo: () => Boolean): Boolean = {
   while(true) {
     // 0 if it is so, 1 if this thread is to read, 2 if another one did, 3 if it is too late.
     val what = h.guard.hold(() => {
@@ -1024,7 +1024,7 @@ private def http2Await(h: #Http2Client, until: Long, isSo: () => Boolean): Boole
 }
 
 // Do what has arrived. Only the thread that reads calls this.
-private def http2Hear(h: #Http2Client, waits: Boolean): Unit = {
+private def http2Hear(h: Http2Client, waits: Boolean): Unit = {
   val c = h.connection
   mutable goesOn = true
   if(waits && c.held() == 0) c.gather()
@@ -1049,7 +1049,7 @@ private def http2Hear(h: #Http2Client, waits: Boolean): Unit = {
 }
 
 // Tell the server why the connection ends, and end it.
-private def http2Part(h: #Http2Client, code: Int, why: String): Unit = {
+private def http2Part(h: Http2Client, code: Int, why: String): Unit = {
   val body = http2Four(0L)
   http2Put(body, long(code), 4)
   http2Say(h, http2Frame(7, 0, 0, body))
@@ -1064,7 +1064,7 @@ private def http2Name(code: Int): String = {
 
 // Under the guard: do what a frame says. Data that nothing fills up is in `text`, all else in `body`. What there is to answer goes to `answers`; the result is 0,
 // or why the connection has to end.
-private def http2Obey(h: #Http2Client, kind: Int, flags: Int, id: Int, body: Array<Byte>, text: String, answers: Array<String>): Int = {
+private def http2Obey(h: Http2Client, kind: Int, flags: Int, id: Int, body: Array<Byte>, text: String, answers: Array<String>): Int = {
   if(h.state[3] != 0 && (kind != 9 || id != h.state[3])) return http2Protocol
   if(h.state[8] == 0 && (kind != 4 || (flags & 1) != 0)) return http2Protocol
   val isForAll = kind == 4 || kind == 6 || kind == 7
@@ -1143,13 +1143,13 @@ private def http2Obey(h: #Http2Client, kind: Int, flags: Int, id: Int, body: Arr
 }
 
 // Under the guard: an answer is complete.
-private def http2Over(h: #Http2Client, call: #Http2Call): Unit = {
+private def http2Over(h: Http2Client, call: Http2Call): Unit = {
   call.state[0] = 1
   h.calls[0] = Map#remove(h.calls[0], call.id)
 }
 
 // Under the guard: all headers of an answer are there, or what stands behind its body.
-private def http2Fill(h: #Http2Client, call: #Http2Call?, answers: Array<String>): Int = {
+private def http2Fill(h: Http2Client, call: Http2Call?, answers: Array<String>): Int = {
   val bytes = h.held.slice(0, h.held.size())
   while(h.held.size() > 0) h.held.pop()
   h.state[3] = 0
@@ -1184,7 +1184,7 @@ private def http2Fill(h: #Http2Client, call: #Http2Call?, answers: Array<String>
 }
 
 // Under the guard: what the server says about itself.
-private def http2Adopt(h: #Http2Client, flags: Int, body: Array<Byte>, answers: Array<String>): Int = {
+private def http2Adopt(h: Http2Client, flags: Int, body: Array<Byte>, answers: Array<String>): Int = {
   if((flags & 1) != 0) return (if(body.size() == 0) 0 else http2Size)
   if(body.size() % 6 != 0) return http2Size
   // Before that a server may take fewer requests, but none has said so.
@@ -1210,14 +1210,14 @@ private def http2Adopt(h: #Http2Client, flags: Int, body: Array<Byte>, answers: 
 }
 
 // By when something has to happen.
-private def http2Until(call: #Http2Call): Long = if(call.patience == 0) call.until else nowMillis() + long(call.patience)
+private def http2Until(call: Http2Call): Long = if(call.patience == 0) call.until else nowMillis() + long(call.patience)
 
-private def http2Late(h: #Http2Client, call: #Http2Call): 'a = {
+private def http2Late(h: Http2Client, call: Http2Call): 'a = {
   http2Stop(h, call)
   __fail("the answer did not come in time")
 }
 
-private def http2Stop(h: #Http2Client, call: #Http2Call): Unit = {
+private def http2Stop(h: Http2Client, call: Http2Call): Unit = {
   val isOpen = h.guard.hold(() => {
     val was = Map#containsKey(h.calls[0], call.id)
     if(was) {
@@ -1233,8 +1233,8 @@ extension (this: Http2Client) {
   // Begin a request with `headers`, which start with those like `:method`. `ends` if it has no body. `until`
   // is the time by which the answer has to be complete, 0 for none; with a `patience`, it may take any time
   // as long as something happens within so many milliseconds.
-  def begin(headers: List<(String, String)>, ends: Boolean, until: Long = 0L, patience: Int = 0): #Http2Call = {
-    val made: Array<#Http2Call> = Array#empty()
+  def begin(headers: List<(String, String)>, ends: Boolean, until: Long = 0L, patience: Int = 0): Http2Call = {
+    val made: Array<Http2Call> = Array#empty()
     // See first whether the server has closed the connection meanwhile.
     val looks = this.guard.hold(() => {
       val free = this.state[1] == 0 && this.why.size() == 0
@@ -1249,7 +1249,7 @@ extension (this: Http2Client) {
     val isThere = http2Await(this, if(patience == 0) until else nowMillis() + long(patience), () => {
       if(this.why.size() > 0 || this.state[7] >= 0 || this.state[0] > 2147483000) true
       else if(Map#size(this.calls[0]) < this.state[5]) {
-        val call = #Http2Call(this.state[0], Array#empty(), Array#empty(), Array#new(3, 0), Array#fromList([this.window[1], 0L, 0L]), Array#empty(), until, patience)
+        val call = Http2Call { id = this.state[0]; parts = Array#empty(); headers = Array#empty(); state = Array#new(3, 0); window = Array#fromList([this.window[1], 0L, 0L]); why = Array#empty(); until; patience }
         if(ends) call.state[2] = 1
         this.state[0] = this.state[0] + 2
         this.calls[0] = Map#put(this.calls[0], call.id, call)
@@ -1266,7 +1266,7 @@ extension (this: Http2Client) {
   }
 
   // Send a part of the body of a request. This waits until the server takes it.
-  def send(call: #Http2Call, text: String, ends: Boolean): Unit = {
+  def send(call: Http2Call, text: String, ends: Boolean): Unit = {
     val total = String#byteLength(text)
     mutable from = 0
     mutable goesOn = true
@@ -1305,14 +1305,14 @@ extension (this: Http2Client) {
   }
 
   // Wait for the headers of the answer.
-  def headersOf(call: #Http2Call): List<(String, String)> = {
+  def headersOf(call: Http2Call): List<(String, String)> = {
     if(!http2Await(this, http2Until(call), () => call.headers.size() > 0 || call.state[0] == 1)) http2Late(this, call)
     if(call.headers.size() == 0) __fail(if(call.why.size() > 0) call.why[0] else "the server gave no answer")
     call.headers[0]
   }
 
   // Wait until more of the body of the answer arrives and return it, "" at the end.
-  def readSome(call: #Http2Call): String = {
+  def readSome(call: Http2Call): String = {
     if(!http2Await(this, http2Until(call), () => call.parts.size() > 0 || call.state[0] == 1)) http2Late(this, call)
     val told: Array<String> = Array#empty()
     val text = this.guard.hold(() => {
@@ -1333,10 +1333,10 @@ extension (this: Http2Client) {
   }
 
   // What stands behind the body, once `readSome` has reached its end.
-  def trailersOf(call: #Http2Call): List<(String, String)> = if(call.headers.size() > 1) call.headers[1] else []
+  def trailersOf(call: Http2Call): List<(String, String)> = if(call.headers.size() > 1) call.headers[1] else []
 
   // Give a request up, unless its answer is complete.
-  def stop(call: #Http2Call): Unit = http2Stop(this, call)
+  def stop(call: Http2Call): Unit = http2Stop(this, call)
 
   // Whether no request is under way.
   def isIdle(): Boolean = this.guard.hold(() => Map#size(this.calls[0]) == 0)

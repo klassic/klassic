@@ -31,6 +31,7 @@ programs:
 | `gui_counter.kl` | the one above |
 | `gui_gallery.kl` | every kind of widget, in the theme and the color you choose |
 | `gui_expenses.kl` | an application: a table with search and sorting, a dialog that checks what is typed, a chart, files, unsaved changes |
+| `gui_files.kl` | a file browser: tiles, a tree with columns that is filled as it is opened |
 | `gui_notes.kl` | a list and an editor that saves by itself |
 | `gui_editor.kl` | text with colors and sizes, buttons that follow the cursor |
 | `gui_sketch.kl` | drawing with the mouse, undo and redo |
@@ -140,8 +141,10 @@ is then shown beside the mouse.
 | `dropDown(parent, items, onSelect)` | one line to choose, shown closed |
 | `comboBox(parent, items, text, onChange)` | a line to type in, with a list of answers to take |
 | `listBox(parent, items, onSelect)` | lines to choose from |
+| `tiles(parent, items, onSelect, size)` | large icons with a text below, as in a file manager |
 | `table(parent, columns, onSelect)` | rows of text in columns |
 | `tree(parent, onSelect)` | nodes with nodes under them |
+| `treeTable(parent, columns, onSelect)` | a table whose rows are nodes |
 | `slider(parent, low, high, value, onChange)` | a whole number on a line |
 | `numberBox(parent, low, high, value, onChange)` | a whole number to type or step |
 | `datePicker(parent, date, onChange)` | a day, written `"2026-12-31"`, with a calendar |
@@ -331,6 +334,33 @@ onActivate(people, (row) => println("open #{row}"))
 closes it, and `onExpand` hears when the user opens it,
 which is the time to fill it in. `nodeText`, `setNodeText` and `nodeParent` tell
 about one.
+
+`treeTable(parent, columns)` is a tree and a table at once. Its rows are nodes, so
+`addNode`, `moveNode`, `removeNode` and `clearNodes` change them, where `addRow` is
+refused; everything else is as for a table, and a row is named by the number of its
+node:
+
+```klassic,norun
+val files = treeTable(win, ["Name", "Size"], (node) => println("node #{node}"))
+val folder = addNode(files, -1, "Letters")
+val letter = addNode(files, folder, "ada.txt", ["2 KB"])   // the cells behind the name
+setNodeIcon(files, folder, "folder")
+setCell(files, letter, 1, "3 KB")
+```
+
+A press on a title sorts the nodes under each node among themselves. The Left key
+closes a node or goes to the one above it, the Right key opens it or goes to the
+first one under it.
+
+`tiles(parent, items)` is a list box whose lines stand beside each other, as many as
+fit, each with the icon that `setRowIcon` gives it above its text. `size` is how
+large the icons are, 48 without it. Whatever works on a list box works on tiles:
+`setItems`, `selectedRows`, `setCheckable`, `dragRows`, `onActivate`.
+
+```klassic,norun
+val photos = tiles(win, ["Beach", "Mountains"], (at) => println("chosen #{at}"), 96)
+setRowIcon(photos, 0, "beach.jpg")
+```
 
 The user can drag rows of a table or a list box and nodes of a tree, within one
 widget or to another one in the same window:

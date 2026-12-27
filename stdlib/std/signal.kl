@@ -9,7 +9,7 @@ record StopSignal { cell: Long }
 // From here on the first request to end does not end this program but is
 // noted. The second one ends it, so that a program that does not get to its end
 // can still be stopped.
-def stopSignal(): StopSignal = #StopSignal(__stopCell())
+def stopSignal(): StopSignal = StopSignal { cell = __stopCell() }
 
 // Wait for at most `millis`, or for as long as it takes if that is negative.
 // May return early.

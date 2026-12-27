@@ -53,7 +53,7 @@ shortcut(win, "Ctrl+K", () => lead())
 onClose(win, () => if(maySkip()) quit())
 
 // Let a button do its work on what is selected, and go on writing.
-def change(work: (#TextStyle) => Unit): Unit = {
+def change(work: (TextStyle) => Unit): Unit = {
   work(selectedStyle(sheet))
   focus(sheet)
   written()
@@ -136,7 +136,7 @@ def items(json: Json, key: String): List<Json> = json.field(key) match {
 
 def unpack(json: Json): StyledText = {
   def flag(key: String): Boolean = json.field(key).flatMap((it) => it.asBoolean()).getOrElse(false)
-  #StyledText(words(json, "text"), #TextStyle(words(json, "color"), words(json, "background"), flag("bold"), flag("italic"), flag("underline"), flag("strikeout"), number(json, "size"), words(json, "link"), words(json, "picture"), number(json, "width"), number(json, "height")))
+  StyledText { text = words(json, "text"); style = TextStyle { color = words(json, "color"); background = words(json, "background"); bold = flag("bold"); italic = flag("italic"); underline = flag("underline"); strikeout = flag("strikeout"); size = number(json, "size"); link = words(json, "link"); picture = words(json, "picture"); width = number(json, "width"); height = number(json, "height") } }
 }
 
 def save(): Unit = {
@@ -162,7 +162,7 @@ def load(file: String): Unit = parse(readAll(file)) match {
   case Ok(JObj(fields)) => {
     val json = JObj(fields)
     setStyledParts(sheet, items(json, "parts").map((part) => unpack(part)))
-    setParagraphStyles(sheet, items(json, "lines").map((line) => #ParagraphStyle(words(line, "align"), words(line, "list"), number(line, "level"))))
+    setParagraphStyles(sheet, items(json, "lines").map((line) => ParagraphStyle { align = words(line, "align"); list = words(line, "list"); level = number(line, "level") }))
     path = file
     saved = true
     tell()

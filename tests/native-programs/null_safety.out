@@ -19,8 +19,8 @@ true
 %[a: null, b: %(), c: %(1)]
 false
 %(1)
-#Entry(null, [])
-#Entry(x, null)
+Entry { name = null; tags = [] }
+Entry { name = x; tags = null }
 2
 9
 4

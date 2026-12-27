@@ -1,25 +1,25 @@
-#Vec(5)
+Vec { x = 5 }
 5
 abb
 5
 [1, 2, 2]
 2.5
-#Vec(7)
+Vec { x = 7 }
 7
-#Vec(6)
+Vec { x = 6 }
 6
-#Vec(3)
+Vec { x = 3 }
 4
 y
-#Vec(1)
+Vec { x = 1 }
 -1
 -1
-#Vec(15)
+Vec { x = 15 }
 3
 6
 3.75
-#Money(2)
-#Money(b)
+Money { n = 2 }
+Money { n = b }
 3
 12
 1.331

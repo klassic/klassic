@@ -152,7 +152,7 @@ def area(p: Point, k: Int): Double = {
   println(name)
   p.y * double(twice)
 }
-val point = #Point(1, 2.5)
+val point = Point { x = 1; y = 2.5 }
 val made = record { a: 1; b: "x, y" }
 val empty: List<Int> = []
 val names = ["a" "b"]
@@ -213,7 +213,7 @@ fn variables_are_shown_as_klassic_writes_them() {
                 "twice = 8",
                 r#"name = "area \"4\"\n""#,
                 "shapes = [Circle(1), Empty]",
-                "point = #Point(1, 2.5)",
+                "point = Point { x = 1; y = 2.5 }",
                 r#"made = record { a: 1; b: "x, y" }"#,
                 EMPTY,
                 r#"names = ["a", "b"]"#,
@@ -241,8 +241,8 @@ fn variables_are_shown_as_klassic_writes_them() {
                 "total = 10",
             ],
         );
-        let arguments = "area(p=#Point(1, 2.5), k=4)";
-        let spaced = "area (p=#Point(1, 2.5), k=4)";
+        let arguments = "area(p=Point { x = 1; y = 2.5 }, k=4)";
+        let spaced = "area (p=Point { x = 1; y = 2.5 }, k=4)";
         assert!(
             shown.contains(arguments) || shown.contains(spaced),
             "{shown}"
@@ -281,10 +281,10 @@ fn an_error_in_a_loop_shows_its_variables() {
 
 const RECORDS: &str = "record Point { x: Double; y: Double }
 def turn(n: Int): Double = {
-  mutable p = #Point(1.0, 2.0)
+  mutable p = Point { x = 1.0; y = 2.0 }
   mutable i = 0
   while(i < n) {
-    p = #Point(p.y + 1.0, p.x)
+    p = Point { x = p.y + 1.0; y = p.x }
     i += 1
     val rest = 10 / (4 - i)
   }

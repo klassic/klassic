@@ -1,3 +1,3 @@
 ? dance now
-#Game(attic, [rope, lamp], 3)
+Game { here = attic; bag = [rope, lamp]; turns = 3 }
 Attic: rope lamp

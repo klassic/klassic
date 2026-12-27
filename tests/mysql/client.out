@@ -46,7 +46,7 @@ MySQL: the connection is closed
 true
 5
 [1, 1, 1, 1]
-[#Event(1, 2026-01-31, 12.5, true, null, %[a: 1]), #Event(2, 2026-02-01, -1, false, , %[])]
+[Event { id = 1; happenedOn = 2026-01-31; price = 12.5; open = true; note = null; data = %[a: 1] }, Event { id = 2; happenedOn = 2026-02-01; price = -1; open = false; note = ; data = %[] }]
 MySQL: the pool is closed
 [MySQL: the transaction was over before its end: a deadlock rolled it back, or a statement such as `create table` ended it, ok]
 [1, 1]

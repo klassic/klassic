@@ -13,16 +13,16 @@ record Expense { date: String; what: String; kind: String; amount: Int }
 val kinds = ["Travel", "Meals", "Office", "Software", "Other"]
 val csvFiles = ["CSV files: csv"]
 
-val expenses: Array<#Expense> = Array#fromList([
-  #Expense("2026-10-02", "Train to Osaka", "Travel", 14720)
-  #Expense("2026-10-02", "Lunch with a customer", "Meals", 5400)
-  #Expense("2026-10-15", "Monitor arm", "Office", 12800)
-  #Expense("2026-11-01", "Design tool, a year", "Software", 36000)
-  #Expense("2026-11-09", "Taxi", "Travel", 2380)
-  #Expense("2026-11-20", "Paper and pens", "Office", 1980)
-  #Expense("2026-12-03", "Hotel in Sapporo", "Travel", 18900)
-  #Expense("2026-12-04", "Dinner in Sapporo", "Meals", 8200)
-  #Expense("2026-12-18", "Year-end gift", "Other", 4500)
+val expenses: Array<Expense> = Array#fromList([
+  Expense { date = "2026-10-02"; what = "Train to Osaka"; kind = "Travel"; amount = 14720 }
+  Expense { date = "2026-10-02"; what = "Lunch with a customer"; kind = "Meals"; amount = 5400 }
+  Expense { date = "2026-10-15"; what = "Monitor arm"; kind = "Office"; amount = 12800 }
+  Expense { date = "2026-11-01"; what = "Design tool, a year"; kind = "Software"; amount = 36000 }
+  Expense { date = "2026-11-09"; what = "Taxi"; kind = "Travel"; amount = 2380 }
+  Expense { date = "2026-11-20"; what = "Paper and pens"; kind = "Office"; amount = 1980 }
+  Expense { date = "2026-12-03"; what = "Hotel in Sapporo"; kind = "Travel"; amount = 18900 }
+  Expense { date = "2026-12-04"; what = "Dinner in Sapporo"; kind = "Meals"; amount = 8200 }
+  Expense { date = "2026-12-18"; what = "Year-end gift"; kind = "Other"; amount = 4500 }
 ])
 // The places in `expenses` of the rows that the table shows.
 val shown: Array<Int> = Array#empty()
@@ -141,7 +141,7 @@ def draw(): Unit = {
   val sums = kinds.map((kind) => sumOfKind(kind))
   val total = sums.foldLeft(0, (a, b) => a + b)
   setText(totalShown, yen(total))
-  mutable largest: #Expense? = null
+  mutable largest: Expense? = null
   foreach(e in expenses) {
     val before = largest
     if(before == null || e.amount > before.amount) { largest = e }
@@ -162,8 +162,8 @@ def touched(): Unit = {
 }
 
 // Ask for an expense, beginning with `old`; `null` if the user cancels.
-def ask(title: String, old: #Expense): #Expense? = {
-  val answers: Array<#Expense> = Array#empty()
+def ask(title: String, old: Expense): Expense? = {
+  val answers: Array<Expense> = Array#empty()
   val form = dialog(win, title, 420)
   val fields = grid(form, 2)
   label(fields, "Date")
@@ -181,7 +181,7 @@ def ask(title: String, old: #Expense): #Expense? = {
     val named = trim(what.text()) != ""
     setError(what, if(named) "" else "Say what it was for")
     if(named) {
-      answers.push(#Expense(date.date(), trim(what.text()), kinds[kind.selected()], amount.value()))
+      answers.push(Expense { date = date.date(); what = trim(what.text()); kind = kinds[kind.selected()]; amount = amount.value() })
       close(form)
     } else focus(what)
   }).primary().minWidth(90)
@@ -192,7 +192,7 @@ def ask(title: String, old: #Expense): #Expense? = {
 }
 
 def add(): Unit = {
-  val made = ask("Add an expense", #Expense("", "", "Other", 0))
+  val made = ask("Add an expense", Expense { date = ""; what = ""; kind = "Other"; amount = 0 })
   if(made != null) {
     expenses.push(made)
     setText(search, "")
@@ -284,7 +284,7 @@ def open(): Unit = if(mayGo()) openFile(win, csvFiles) match {
     val wrong = rows.filter((row) => row.size() != 4 || !String#isInt(row[3]))
     if(wrong.isEmpty()) {
       expenses.clear()
-      foreach(row in rows) { expenses.push(#Expense(row[0], row[1], row[2], String#parseInt(row[3]))) }
+      foreach(row in rows) { expenses.push(Expense { date = row[0]; what = row[1]; kind = row[2]; amount = String#parseInt(row[3]) }) }
       path = chosen
       changed = false
       refresh()

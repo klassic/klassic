@@ -1,8 +1,8 @@
 v1
 v1
 v2 v3 v4 v5
-#W(v1, 1.5, null)
-#W(v1, 1.5, v4)
+W { v = v1; d = 1.5; n = null }
+W { v = v1; d = 1.5; n = v4 }
 [red, mix of v7 and 18446744073709551615]
 %[a: v1]
 %(v1)

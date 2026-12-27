@@ -1,0 +1,92 @@
+import std.gui
+import std.result
+
+// A table whose rows are nodes.
+
+def steps(): Unit = { step(false); step(false) }
+
+val win = window("Files", 560, 360)
+val files = treeTable(win, ["Name", "Size", "Kind"], (node) => println("chosen #{node}"))
+alignRight(files, 1)
+val home = addNode(files, -1, "home", ["", "Folder"])
+val work = addNode(files, home, "work", ["", "Folder"])
+val plan = addNode(files, work, "plan", ["12", "Text"])
+val sums = addNode(files, work, "sums", ["1,204", "Table"])
+val letter = addNode(files, home, "letter", ["3", "Text"])
+val notes = addNode(files, -1, "notes")
+onExpand(files, (node) => println("opened #{nodeText(files, node)}"))
+onActivate(files, (node) => println("activated #{nodeText(files, node)}"))
+setNodeIcon(files, home, "folder")
+show(win)
+steps()
+println("#{cell(files, sums, 1)} #{cell(files, notes, 2)}, under #{nodeParent(files, sums)}")
+
+// The keys go up, close, open and go down again.
+choose(files, plan)
+steps()
+pressKey(files, "Left")
+steps()
+pressKey(files, "Left")
+steps()
+pressKey(files, "Left")
+steps()
+pressKey(files, "Right")
+steps()
+pressKey(files, "Right")
+steps()
+pressKey(files, "Right")
+steps()
+println(nodeText(files, selected(files)))
+pressKey(files, "Enter")
+steps()
+
+// What is chosen goes to the node that is closed over it.
+setExpanded(files, home, false)
+steps()
+println(nodeText(files, selected(files)))
+// Choosing a node opens those above it.
+select(files, sums)
+steps()
+println(nodeText(files, selected(files)))
+
+// Sorting is among the nodes beside each other.
+sortRows(files, 1, false)
+steps()
+pressKey(files, "Left")
+steps()
+pressKey(files, "Right")
+steps()
+println(nodeText(files, selected(files)))
+sortRows(files, -1)
+
+setNodeText(files, plan, "plans")
+setCell(files, plan, 1, "14")
+steps()
+println("#{nodeText(files, plan)} #{cell(files, plan, 1)}")
+
+setCheckable(files, (node, on) => println("#{nodeText(files, node)}: #{on}"))
+toggleRow(files, letter)
+toggleRow(files, sums)
+steps()
+println(checkedRows(files))
+
+dragRows(files, files, (node, under) => {
+  println("#{node} under #{under}")
+  moveNode(files, node, under)
+})
+dragRow(files, notes, files, work)
+steps()
+println(nodeParent(files, notes))
+
+removeNode(files, work)
+steps()
+println("#{selected(files)} #{checkedRows(files)}")
+println(attempt(() => cell(files, plan, 0)))
+println(attempt(() => { addRow(files, ["x"]); () }))
+println(attempt(() => moveNode(files, home, letter)))
+
+clearNodes(files)
+steps()
+println(addNode(files, -1, "again"))
+fitColumns(files)
+steps()

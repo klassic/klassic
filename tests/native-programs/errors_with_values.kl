@@ -2,7 +2,7 @@
 import std.result
 import std.list
 record P { m: Map<String, Int>; i: Int; xs: List<Float> }
-val p = #P(%["a": 1], 4, [1.5F])
+val p = P { m = %["a": 1]; i = 4; xs = [1.5F] }
 val k = "hello\nworld"
 println(attempt(() => p.m[k]))
 println(attempt(() => p.m["b"]))

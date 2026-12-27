@@ -6,7 +6,7 @@ def describe(s: Shape, prefix: String = "shape") = "#{prefix} #{s.area()}"
 println([Sq(2.0), Ci(1.0)].map((s) => describe(s)))
 println(describe(Sq(1.0), prefix = "sq"))
 record Stack<a> { items: Array<a> }
-def stack() = #Stack(Array#empty())
+def stack() = Stack { items = Array#empty() }
 extension <a>(this: Stack<a>) {
   def push(x: a) = { this.items.push(x); this }
   def pop() = if(this.items.isEmpty()) None else Some(this.items.pop())

@@ -228,9 +228,9 @@ def table(rows: List<List<String>>, header: List<String> = [], borders: Boolean 
 record Progress { total: Long; label: String; shown: Boolean; numbers: Array<Long>; text: Array<String> }
 
 // `total` is how many steps there are, or 0 if nobody knows.
-def progress(total: Long, label: String = ""): #Progress = {
+def progress(total: Long, label: String = ""): Progress = {
   val now = Time#nowMillis()
-  val p = #Progress(total, label, isErrorTerminal() && terminalUnderstandsColors(), Array#fromList([0L, now, 0L, 0L]), Array#new(1, ""))
+  val p = Progress { total; label; shown = isErrorTerminal() && terminalUnderstandsColors(); numbers = Array#fromList([0L, now, 0L, 0L]); text = Array#new(1, "") }
   terminalDraw(p, true)
   p
 }
@@ -243,7 +243,7 @@ private def terminalSpan(millis: Long): String = {
 }
 
 // The line for `p` that fits in `columns`, `now` milliseconds after 1970.
-private def terminalLine(p: #Progress, now: Long, columns: Int): String = {
+private def terminalLine(p: Progress, now: Long, columns: Int): String = {
   val done = p.numbers[0]
   val passed = now - p.numbers[1]
   val front = if(p.label == "") "" else p.label + " "
@@ -263,7 +263,7 @@ private def terminalLine(p: #Progress, now: Long, columns: Int): String = {
   cutToWidth(front + "█".repeat(full) + "░".repeat(width - full) + " " + numbers + back, columns)
 }
 
-private def terminalDraw(p: #Progress, always: Boolean): Unit = {
+private def terminalDraw(p: Progress, always: Boolean): Unit = {
   val now = Time#nowMillis()
   // Ten times a second are enough, and more would take longer than the work.
   if(p.shown && p.numbers[3] == 0L && (always || now - p.numbers[2] >= 100L)) {

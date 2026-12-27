@@ -147,14 +147,14 @@ private def zstdSum(bytes: Array<Byte>, from: Int): UInt64 = {
 // read than there is; that reads zeros.
 record ZstdBits { bytes: Array<Byte>; state: Array<Long> }
 
-private def zstdBits(bytes: Array<Byte>, from: Int, to: Int): #ZstdBits = {
+private def zstdBits(bytes: Array<Byte>, from: Int, to: Int): ZstdBits = {
   if(to <= from || bytes[to - 1] == 0BY) zstdFail("bits without an end")
   // The highest 1 marks the end.
   val last = int(bytes[to - 1])
-  #ZstdBits(bytes, Array#fromList([long(last), long(zstdHigh(last)), long(to - 1), long(from)]))
+  ZstdBits { bytes; state = Array#fromList([long(last), long(zstdHigh(last)), long(to - 1), long(from)]) }
 }
 
-private def zstdTake(r: #ZstdBits, count: Int): Int = {
+private def zstdTake(r: ZstdBits, count: Int): Int = {
   val state = r.state
   if(state[1] < long(count)) {
     mutable place = int(state[2])
@@ -215,7 +215,7 @@ private def zstdSpread(shares: Array<Int>, bits: Int): Array<Int> = {
   symbols
 }
 
-private def zstdStates(shares: Array<Int>, bits: Int): #ZstdStates = {
+private def zstdStates(shares: Array<Int>, bits: Int): ZstdStates = {
   val size = 1 << bits
   val symbols = zstdSpread(shares, bits)
   val next: Array<Int> = Array#empty()
@@ -231,15 +231,15 @@ private def zstdStates(shares: Array<Int>, bits: Int): #ZstdStates = {
     bases[i] = (x << count) - size
     i += 1
   }
-  #ZstdStates(bits, symbols, counts, bases)
+  ZstdStates { bits; symbols; counts; bases }
 }
 
 // One symbol, always.
-private def zstdSame(symbol: Int): #ZstdStates =
-  #ZstdStates(0, Array#fromList([symbol]), Array#fromList([0]), Array#fromList([0]))
+private def zstdSame(symbol: Int): ZstdStates =
+  ZstdStates { bits = 0; symbols = Array#fromList([symbol]); counts = Array#fromList([0]); bases = Array#fromList([0]) }
 
 // Reads the shares at `at[0]`, for at most `most` symbols and `limit` bits.
-private def zstdReadStates(bytes: Array<Byte>, at: Array<Int>, end: Int, most: Int, limit: Int): #ZstdStates = {
+private def zstdReadStates(bytes: Array<Byte>, at: Array<Int>, end: Int, most: Int, limit: Int): ZstdStates = {
   mutable place = at[0]
   mutable word = 0L
   mutable have = 0
@@ -308,7 +308,7 @@ private def zstdReadStates(bytes: Array<Byte>, at: Array<Int>, end: Int, most: I
 record ZstdCodes { bits: Int; entries: Array<Int> }
 
 // `weights` has one for each symbol but the last, whose weight follows from the others.
-private def zstdCodes(weights: Array<Int>): #ZstdCodes = {
+private def zstdCodes(weights: Array<Int>): ZstdCodes = {
   mutable sum = 0
   foreach(weight in weights) if(weight > 0) {
     if(weight > 12) zstdFail("a code that is too long")
@@ -337,11 +337,11 @@ private def zstdCodes(weights: Array<Int>): #ZstdCodes = {
     }
     weight += 1
   }
-  #ZstdCodes(bits, entries)
+  ZstdCodes { bits; entries }
 }
 
 // The description of the codes at `at[0]`.
-private def zstdReadCodes(bytes: Array<Byte>, at: Array<Int>, end: Int): #ZstdCodes = {
+private def zstdReadCodes(bytes: Array<Byte>, at: Array<Int>, end: Int): ZstdCodes = {
   if(at[0] >= end) zstdFail("it ends too early")
   val head = int(bytes[at[0]])
   val from = at[0] + 1
@@ -379,7 +379,7 @@ private def zstdReadCodes(bytes: Array<Byte>, at: Array<Int>, end: Int): #ZstdCo
 }
 
 // Reads `count` literals from the bits between `from` and `to` into `out`.
-private def zstdReadStream(bytes: Array<Byte>, from: Int, to: Int, codes: #ZstdCodes, count: Int, out: Array<Byte>): Unit = {
+private def zstdReadStream(bytes: Array<Byte>, from: Int, to: Int, codes: ZstdCodes, count: Int, out: Array<Byte>): Unit = {
   val r = zstdBits(bytes, from, to)
   val bits = codes.bits
   val entries = codes.entries
@@ -408,9 +408,9 @@ private def zstdReadStream(bytes: Array<Byte>, from: Int, to: Int, codes: #ZstdC
 
 // What later blocks can use again: the codes for literals, the tables for the lengths of
 // literals, distances and lengths of matches, and the last three distances.
-record ZstdMemory { codes: Array<#ZstdCodes>; tables: Array<Array<#ZstdStates>>; distances: Array<Int> }
+record ZstdMemory { codes: Array<ZstdCodes>; tables: Array<Array<ZstdStates>>; distances: Array<Int> }
 
-private def zstdReadLiterals(bytes: Array<Byte>, at: Array<Int>, end: Int, memory: #ZstdMemory): Array<Byte> = {
+private def zstdReadLiterals(bytes: Array<Byte>, at: Array<Int>, end: Int, memory: ZstdMemory): Array<Byte> = {
   val start = at[0]
   if(start >= end) zstdFail("it ends too early")
   val first = int(bytes[start])
@@ -464,7 +464,7 @@ private def zstdReadLiterals(bytes: Array<Byte>, at: Array<Int>, end: Int, memor
 }
 
 // The table that a block says to use for one of the three kinds of numbers.
-private def zstdTable(bytes: Array<Byte>, at: Array<Int>, end: Int, mode: Int, kind: Int, memory: #ZstdMemory): #ZstdStates = {
+private def zstdTable(bytes: Array<Byte>, at: Array<Int>, end: Int, mode: Int, kind: Int, memory: ZstdMemory): ZstdStates = {
   val shares = if(kind == 0) zstdLiteralShares else if(kind == 1) zstdOffsetShares else zstdMatchShares
   // Distances have codes up to 31.
   val most = if(kind == 1) 32 else shares.size()
@@ -486,7 +486,7 @@ private def zstdTable(bytes: Array<Byte>, at: Array<Int>, end: Int, mode: Int, k
   table
 }
 
-private def zstdReadBlock(bytes: Array<Byte>, from: Int, end: Int, memory: #ZstdMemory, out: Array<Byte>, begin: Int, room: Int): Unit = {
+private def zstdReadBlock(bytes: Array<Byte>, from: Int, end: Int, memory: ZstdMemory, out: Array<Byte>, begin: Int, room: Int): Unit = {
   val at = Array#fromList([from])
   val literals = zstdReadLiterals(bytes, at, end, memory)
   val before = out.size()
@@ -594,7 +594,7 @@ private def zstdReadFrame(bytes: Array<Byte>, from: Int, out: Array<Byte>, most:
   val begin = out.size()
   if(wide > 0 && (size < 0L || size > long(most - begin))) __fail("the data is more than #{most} bytes")
   val room = if(wide > 0) begin + int(size) else most
-  val memory = #ZstdMemory(Array#fromList([#ZstdCodes(0, Array#empty())]), Array#fromList([Array#empty(), Array#empty(), Array#empty()]), Array#fromList([1, 4, 8]))
+  val memory = ZstdMemory { codes = Array#fromList([ZstdCodes { bits = 0; entries = Array#empty() }]); tables = Array#fromList([Array#empty(), Array#empty(), Array#empty()]); distances = Array#fromList([1, 4, 8]) }
   mutable go = true
   while(go) {
     val head = int(zstdNumber(bytes, at, 3))
@@ -630,9 +630,9 @@ private def zstdReadFrame(bytes: Array<Byte>, from: Int, out: Array<Byte>, most:
 // `state` holds the bits that make no whole byte yet, and how many those are.
 record ZstdWriter { out: Array<Byte>; state: Array<Long> }
 
-private def zstdWriter(out: Array<Byte>): #ZstdWriter = #ZstdWriter(out, Array#fromList([0L, 0L]))
+private def zstdWriter(out: Array<Byte>): ZstdWriter = ZstdWriter { out; state = Array#fromList([0L, 0L]) }
 
-private def zstdPut(w: #ZstdWriter, value: Int, count: Int): Unit = {
+private def zstdPut(w: ZstdWriter, value: Int, count: Int): Unit = {
   mutable word = w.state[0] | (long(value) << int(w.state[1]))
   mutable have = w.state[1] + long(count)
   while(have >= 8L) {
@@ -645,7 +645,7 @@ private def zstdPut(w: #ZstdWriter, value: Int, count: Int): Unit = {
 }
 
 // A 1 marks the end.
-private def zstdPutEnd(w: #ZstdWriter): Unit = {
+private def zstdPutEnd(w: ZstdWriter): Unit = {
   zstdPut(w, 1, 1)
   if(w.state[1] > 0L) zstdPut(w, 0, 8 - int(w.state[1]))
 }
@@ -664,7 +664,7 @@ private def zstdPutNumber(out: Array<Byte>, value: Long, count: Int): Unit = {
 // state at what is left of it plus `starts[symbol]`.
 record ZstdCoder { bits: Int; next: Array<Int>; deltas: Array<Int>; starts: Array<Int> }
 
-private def zstdCoder(shares: Array<Int>, bits: Int): #ZstdCoder = {
+private def zstdCoder(shares: Array<Int>, bits: Int): ZstdCoder = {
   val size = 1 << bits
   val places: Array<Int> = Array#empty()
   val deltas: Array<Int> = Array#empty()
@@ -695,25 +695,25 @@ private def zstdCoder(shares: Array<Int>, bits: Int): #ZstdCoder = {
     places[symbol] = places[symbol] + 1
     i += 1
   }
-  #ZstdCoder(bits, next, deltas, starts)
+  ZstdCoder { bits; next; deltas; starts }
 }
 
 // The state that ends in `symbol`.
-private def zstdBegin(coder: #ZstdCoder, symbol: Int): Int = {
+private def zstdBegin(coder: ZstdCoder, symbol: Int): Int = {
   if(coder.bits == 0) return 1
   val delta = coder.deltas[symbol]
   val count = (delta + 32768) >> 16
   coder.next[(((count << 16) - delta) >> count) + coder.starts[symbol]]
 }
 
-private def zstdStep(w: #ZstdWriter, coder: #ZstdCoder, state: Int, symbol: Int): Int = {
+private def zstdStep(w: ZstdWriter, coder: ZstdCoder, state: Int, symbol: Int): Int = {
   if(coder.bits == 0) return 1
   val count = (state + coder.deltas[symbol]) >> 16
   zstdPut(w, state & ((1 << count) - 1), count)
   coder.next[(state >> count) + coder.starts[symbol]]
 }
 
-private def zstdFinish(w: #ZstdWriter, coder: #ZstdCoder, state: Int): Unit = zstdPut(w, state & ((1 << coder.bits) - 1), coder.bits)
+private def zstdFinish(w: ZstdWriter, coder: ZstdCoder, state: Int): Unit = zstdPut(w, state & ((1 << coder.bits) - 1), coder.bits)
 
 // Shares of `1 << bits` like those of `counts`, whose sum is `total`; each symbol that
 // occurs has one at least.
@@ -953,9 +953,9 @@ private def zstdMatchCode(n: Int): Int =
 
 // How a kind of numbers is written: the way (0 as expected, 1 always the same, 2 with
 // shares of its own), what describes it, and the coder.
-record ZstdChoice { mode: Int; head: Array<Byte>; coder: #ZstdCoder }
+record ZstdChoice { mode: Int; head: Array<Byte>; coder: ZstdCoder }
 
-private def zstdChoose(symbols: Array<Int>, usual: Array<Int>, usualBits: Int, limit: Int): #ZstdChoice = {
+private def zstdChoose(symbols: Array<Int>, usual: Array<Int>, usualBits: Int, limit: Int): ZstdChoice = {
   val counts: Array<Int> = Array#empty()
   foreach(symbol in symbols) {
     while(counts.size() <= symbol) counts.push(0)
@@ -966,7 +966,7 @@ private def zstdChoose(symbols: Array<Int>, usual: Array<Int>, usualBits: Int, l
   val head: Array<Byte> = Array#empty()
   if(kinds == 1 && symbols.size() > 2) {
     head.push(uint8(symbols[0]))
-    return #ZstdChoice(1, head, #ZstdCoder(0, Array#empty(), Array#empty(), Array#empty()))
+    return ZstdChoice { mode = 1; head; coder = ZstdCoder { bits = 0; next = Array#empty(); deltas = Array#empty(); starts = Array#empty() } }
   }
   val expected = zstdCost(counts, usual, usualBits)
   if(kinds > 1) {
@@ -976,12 +976,12 @@ private def zstdChoose(symbols: Array<Int>, usual: Array<Int>, usualBits: Int, l
     val bits = if(bits0 < 5) 5 else bits0
     val shares = zstdShares(counts, symbols.size(), bits)
     zstdPutShares(head, shares, bits)
-    if(expected < 0L || zstdCost(counts, shares, bits) + long(head.size()) * 2048L < expected) return #ZstdChoice(2, head, zstdCoder(shares, bits))
+    if(expected < 0L || zstdCost(counts, shares, bits) + long(head.size()) * 2048L < expected) return ZstdChoice { mode = 2; head; coder = zstdCoder(shares, bits) }
   } else if(expected < 0L) {
     head.push(uint8(symbols[0]))
-    return #ZstdChoice(1, head, #ZstdCoder(0, Array#empty(), Array#empty(), Array#empty()))
+    return ZstdChoice { mode = 1; head; coder = ZstdCoder { bits = 0; next = Array#empty(); deltas = Array#empty(); starts = Array#empty() } }
   }
-  #ZstdChoice(0, Array#empty(), zstdCoder(usual, usualBits))
+  ZstdChoice { mode = 0; head = Array#empty(); coder = zstdCoder(usual, usualBits) }
 }
 
 // `parts` holds for each match how many literals stand before it, its length and its
@@ -1047,7 +1047,7 @@ private def zstdHash(bytes: Array<Byte>, at: Int, shift: Int): Int = {
   int(((word * 1327217885L) & 4294967295L) >> shift)
 }
 
-private def zstdNote(bytes: Array<Byte>, at: Int, places: #ZstdPlaces): Unit =
+private def zstdNote(bytes: Array<Byte>, at: Int, places: ZstdPlaces): Unit =
   if(at + 4 <= bytes.size()) {
     val hash = zstdHash(bytes, at, places.shift)
     places.before[at & places.mask] = places.heads[hash]
@@ -1062,7 +1062,7 @@ private def zstdSameLength(bytes: Array<Byte>, a: Int, b: Int, most: Int): Int =
 
 // The longest match for the bytes at `at`: its length times 2^32, plus its distance; 0 is
 // none.
-private def zstdSearch(bytes: Array<Byte>, at: Int, end: Int, places: #ZstdPlaces): Long = {
+private def zstdSearch(bytes: Array<Byte>, at: Int, end: Int, places: ZstdPlaces): Long = {
   if(end - at < 4) return 0L
   val most = end - at
   mutable best = 3
@@ -1084,7 +1084,7 @@ private def zstdSearch(bytes: Array<Byte>, at: Int, end: Int, places: #ZstdPlace
   if(distance == 0) 0L else (long(best) << 32) | long(distance)
 }
 
-private def zstdPutBlock(bytes: Array<Byte>, from: Int, end: Int, last: Boolean, places: #ZstdPlaces, distances: Array<Int>, out: Array<Byte>): Unit = {
+private def zstdPutBlock(bytes: Array<Byte>, from: Int, end: Int, last: Boolean, places: ZstdPlaces, distances: Array<Int>, out: Array<Byte>): Unit = {
   val literals: Array<Byte> = Array#empty()
   val parts: Array<Int> = Array#empty()
   val kept = Array#fromList([distances[0], distances[1], distances[2]])
@@ -1196,7 +1196,7 @@ def zstd(bytes: Array<Byte>): Array<Byte> = {
   if(bits < 8) { bits = 8 }
   if(bits > zstdWindowBits) { bits = zstdWindowBits }
   val hashBits = if(bits > 17) 17 else bits
-  val places = #ZstdPlaces(Array#new(1 << hashBits, 0), Array#new(1 << bits, 0), (1 << bits) - 1, 32 - hashBits)
+  val places = ZstdPlaces { heads = Array#new(1 << hashBits, 0); before = Array#new(1 << bits, 0); mask = (1 << bits) - 1; shift = 32 - hashBits }
   val distances = Array#fromList([1, 4, 8])
   mutable at = 0
   mutable go = true

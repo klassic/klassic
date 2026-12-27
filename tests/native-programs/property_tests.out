@@ -12,7 +12,7 @@ sum: Err(no) (200, 1000)
 nested: Err(no) [[0, 0, 0, 0, 0]]
 double: Err(no) 11.0
 odd: Err(no) 101
-user: Err(no) #User(, 18, [admin])
+user: Err(no) User { name = ; age = 18; tags = [admin] }
 Err(only 0 of 101 cases had values that fit)
 [1, 1, 1, 1, 1]
 true

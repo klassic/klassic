@@ -54,9 +54,9 @@ instance Eq<Point> where {
 println("=== Show examples ===")
 println(show(42))
 println(show("Hello"))
-val p1 = #Point(10, 20)
-val p2 = #Point(10, 20)
-val p3 = #Point(5, 10)
+val p1 = Point { x = 10; y = 20 }
+val p2 = Point { x = 10; y = 20 }
+val p3 = Point { x = 5; y = 10 }
 println(show(p1))
 
 println("\n=== Eq examples ===")
@@ -82,7 +82,7 @@ println(showPair(p1, p3))
 val items = [
   show(100),
   show("Klassic"),
-  show(#Point(3, 4))
+  show(Point { x = 3; y = 4 })
 ]
 
 println("\n=== List of shown items ===")

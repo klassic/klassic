@@ -995,7 +995,7 @@ fn rename(context: &Context, document: &Document, params: &Json) -> Answer {
         let edits = uses
             .places
             .iter()
-            .map(|at| text_edit(&unit.source, *at, new));
+            .map(|at| text_edit(&unit.source, *at, &uses.text_at(*at, new)));
         changes.push((uri, edits.collect::<Vec<_>>().into()));
     }
     Ok(Some(Json::object([("changes", Json::Object(changes))])))
@@ -1077,7 +1077,7 @@ fn signature(context: &Context, document: &Document, params: &Json) -> Option<Js
     };
     // Where each parameter is in the label, in UTF-16 units.
     let units = |end: usize| Json::from(label[..end].encode_utf16().count());
-    let mut from = label.find('(').unwrap_or(0);
+    let mut from = label.find(['(', '{']).unwrap_or(0);
     let mut shown = Vec::new();
     for name in &parameters {
         let is_part = |ch: char| ch.is_alphanumeric() || ch == '_';
@@ -1126,12 +1126,17 @@ struct Call {
 /// The innermost call whose arguments `text` ends in.
 fn enclosing_call(text: &str) -> Option<Call> {
     let brackets = klassic_syntax::names::open_brackets(text)?;
-    let (at, commas) = brackets
-        .last()
-        .filter(|(at, _)| text[*at..].starts_with('('))?;
-    let at = *at;
+    let (at, commas) = brackets.last()?;
     let is_name = |ch: char| ch.is_alphanumeric() || ch == '_';
-    let callee = &text[..at];
+    let of_record = text[*at..].starts_with('{');
+    if !of_record && !text[*at..].starts_with('(') {
+        return None;
+    }
+    let callee = if of_record {
+        text[..*at].trim_end_matches(' ')
+    } else {
+        &text[..*at]
+    };
     let name = callee.len() - callee.trim_end_matches(is_name).len();
     // `if(`, `foreach(` and `def f(` are no calls.
     let word = &callee[callee.len() - name..];
@@ -1139,14 +1144,22 @@ fn enclosing_call(text: &str) -> Option<Call> {
     if name == 0 || KEYWORDS.contains(&word) || before.ends_with("def") {
         return None;
     }
-    let argument = &text[commas.last().map_or(at + 1, |comma| comma + 1)..];
+    // `Point { x = 1; `, but not `record Point { ` and the like.
+    let declares = ["record", "enum", "typeclass", "instance"];
+    if of_record
+        && (!word.starts_with(char::is_uppercase)
+            || declares.iter().any(|keyword| before.ends_with(keyword)))
+    {
+        return None;
+    }
+    let argument = &text[commas.last().map_or(at + 1, |divider| divider + 1)..];
     let label = argument.split_once('=').and_then(|(label, rest)| {
         let label = label.trim();
         let is_label = !label.is_empty() && label.chars().all(is_name);
         (is_label && !rest.starts_with(['=', '>'])).then(|| label.to_string())
     });
     Some(Call {
-        callee: at,
+        callee: callee.len(),
         argument: commas.len(),
         label,
     })

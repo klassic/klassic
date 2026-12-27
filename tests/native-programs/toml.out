@@ -1,4 +1,4 @@
-#Settings(Müller "& Co", Info, #Owner(Tom, 1979-05-27T07:32:00.5-07:00), [#Address(a.example, 8080), #Address(b.example, 81)], %[cpu: 0.5, max memory: 1024.0], 0.65)
+Settings { title = Müller "& Co"; level = Info; owner = Owner { name = Tom; born = 1979-05-27T07:32:00.5-07:00 }; servers = [Address { host = a.example; port = 8080 }, Address { host = b.example; port = 81 }]; limits = %[cpu: 0.5, max memory: 1024.0]; ratio = 0.65 }
 title = "Müller \"& Co\""
 level = "Info"
 ratio = 0.65

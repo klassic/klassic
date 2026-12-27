@@ -28,7 +28,7 @@ def frame(kind: Int, flags: Int, id: Int, body: Array<Byte>): Array<Byte> = {
 def ask(id: Int, path: String, more: List<(String, String)> = [], method: String = "GET", ends: Boolean = true): Array<Byte> =
   frame(1, if(ends) 5 else 4, id, hpackWrite([(":method", method), (":scheme", "http"), (":path", path), (":authority", "example.com")] + more))
 
-def open(): #Connection = {
+def open(): Connection = {
   val c = connect("127.0.0.1", listener.port)
   c.timeout(20000)
   c.write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
@@ -38,7 +38,7 @@ def open(): #Connection = {
 
 // Read frames until `count` requests are done or the connection ends, and say what came. The
 // order of the answers is not certain, so they are listed by number, beginning with `from`.
-def answers(c: #Connection, count: Int, from: Int = 1): Unit = {
+def answers(c: Connection, count: Int, from: Int = 1): Unit = {
   val table = hpackTable()
   mutable said: Map<Int, String> = %[]
   mutable sizes: Map<Int, Int> = %[]

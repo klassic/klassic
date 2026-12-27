@@ -25,9 +25,9 @@ instance Show<String> where {
   def show(x: String): String = "s2:" + x
   def zero(): String = "z"
 }
-instance Show<#P> where {
-  def show(x: #P): String = "p5:" + show(x.n) + x.s
-  def zero(): #P = #P(zero(), "z")
+instance Show<P> where {
+  def show(x: P): String = "p5:" + show(x.n) + x.s
+  def zero(): P = P { n = zero(); s = "z" }
 }
 instance Show<Long> where {
   def show(x: Long): String = "l1:" + x
@@ -62,7 +62,7 @@ def both(x: 'a, y: 'b): String where Show<'a>, Show<'b> = wrap(x) + show([y])
 def many(xs: List<'a>): String where Show<'a> = xs.foldLeft("", (acc, x) => acc + show(x))
 def rec(x: 'a, n: Int): String where Show<'a> = if(n <= 0) show(x) else rec(x, n - 1) + "'"
 println(many([Dot, Ring(20L)]))
-println(wrap([#P(2, "0")]))
+println(wrap([P { n = 2; s = "0" }]))
 println(many([%["k": ("b", (79BY, 13BY))], %["k": ("a", (7BY, 56BY))]]))
 println(rec(Some(Some([83, 89])), 2))
 

@@ -1,11 +1,11 @@
-#Item(2, [])
+Item { id = 2; tags = [] }
 [Big(x), Other]
 y
-#Item(outer)
+Item { name = outer }
 [Small, Big(3)]
 3
-[#Point(1, 7), #Point(2, 3)]
+[Point { y = 1; x = 7 }, Point { y = 2; x = 3 }]
 10
-#Step(0)
-#Step(1)
+Step { at = 0 }
+Step { at = 1 }
 [Odd, Even]

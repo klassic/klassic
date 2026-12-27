@@ -12,7 +12,7 @@ private mutable guiMakesPictures = false
 
 record StyledText { text: String; style: TextStyle }
 
-private val guiPlainText = #TextStyle("", "", false, false, false, false, 0, "", "", 0, 0)
+private val guiPlainText = TextStyle { color = ""; background = ""; bold = false; italic = false; underline = false; strikeout = false; size = 0; link = ""; picture = ""; width = 0; height = 0 }
 
 // The styles in use; everywhere else they are numbers of this list. The first one
 // is that of a text nobody has styled.
@@ -39,7 +39,7 @@ private val guiRiches: Array<GuiRich> = Array#empty()
 // Lines that follow each other and look the same are counted from the number of the
 // first one, which is told as twice this number and 1, and for the others as twice
 // this number. What is not counted is 0.
-private val guiListCounts = #GuiRuns(Array#empty(), Array#new(3, 0))
+private val guiListCounts = GuiRuns { list = Array#empty(); marks = Array#new(3, 0) }
 // Those whose looks have changed.
 private val guiUndressed: Array<Int> = Array#empty()
 // While the library itself changes a text or its looks.
@@ -92,7 +92,7 @@ private def guiLookOf(style: TextStyle): Int = {
 
 // ---- lists of runs
 
-private def guiNoRuns(): GuiRuns = #GuiRuns(Array#empty(), Array#new(3, 0))
+private def guiNoRuns(): GuiRuns = GuiRuns { list = Array#empty(); marks = Array#new(3, 0) }
 
 private def guiSizeOf(parts: Array<GuiRun>): Int = {
   mutable size = 0
@@ -117,7 +117,7 @@ private def guiRunsFrom(whole: GuiRuns, from: Int, count: Int): Array<GuiRun> = 
     val first = guiMost(place, from)
     val last = guiFewest(place + run.size, end)
     if(first < last) {
-      part.push(#GuiRun(last - first, run.style))
+      part.push(GuiRun { size = last - first; style = run.style })
     }
     place += run.size
     at += 1
@@ -128,7 +128,7 @@ private def guiRunsFrom(whole: GuiRuns, from: Int, count: Int): Array<GuiRun> = 
 private def guiPushRun(runs: Array<GuiRun>, run: GuiRun): Unit = if(run.size > 0) {
   val last = runs.size() - 1
   if(last >= 0 && runs[last].style == run.style) {
-    runs[last] = #GuiRun(runs[last].size + run.size, run.style)
+    runs[last] = GuiRun { size = runs[last].size + run.size; style = run.style }
   } else {
     runs.push(run)
   }
@@ -155,7 +155,7 @@ private def guiPutRuns(whole: GuiRuns, from: Int, count: Int, parts: Array<GuiRu
   val end = from + count
   mutable open = true
   if(first < runs.size()) {
-    guiPushRun(fresh, #GuiRun(from - place, runs[first].style))
+    guiPushRun(fresh, GuiRun { size = from - place; style = runs[first].style })
   }
   foreach(part in parts) {
     guiPushRun(fresh, part)
@@ -165,7 +165,7 @@ private def guiPutRuns(whole: GuiRuns, from: Int, count: Int, parts: Array<GuiRu
     if(place > end) {
       open = false
     } else {
-      guiPushRun(fresh, #GuiRun(place + run.size - guiMost(end, place), run.style))
+      guiPushRun(fresh, GuiRun { size = place + run.size - guiMost(end, place); style = run.style })
       place += run.size
       behind += 1
     }
@@ -175,7 +175,7 @@ private def guiPutRuns(whole: GuiRuns, from: Int, count: Int, parts: Array<GuiRu
     val old = runs.size()
     mutable at = 0
     while(at < more) {
-      runs.push(#GuiRun(0, 0))
+      runs.push(GuiRun { size = 0; style = 0 })
       at += 1
     }
     at = old - 1
@@ -202,7 +202,7 @@ private def guiPutRuns(whole: GuiRuns, from: Int, count: Int, parts: Array<GuiRu
   }
 }
 
-private def guiOneRun(size: Int, style: Int): Array<GuiRun> = Array#new(1, #GuiRun(size, style))
+private def guiOneRun(size: Int, style: Int): Array<GuiRun> = Array#new(1, GuiRun { size; style })
 
 // The style of the character at `place`, or -1 if there is none.
 private def guiStyleAt(runs: GuiRuns, place: Int): Int = {
@@ -279,7 +279,7 @@ private def guiCopyPictures(id: Int, cut: Boolean): Boolean = {
   if(guiMakesPictures && first < last && indexOf(guiCopiedText, guiPictureSign) >= 0) {
     backendSetClipboard(guiCopiedText)
     if(cut && guiInts[id][pMany] == 0 && guiInts[id][pEnabled] == 1) {
-      insertText(#Widget(id), "")
+      insertText(Widget { id }, "")
     }
     true
   } else false
@@ -412,7 +412,7 @@ def richText(parent: Widget, text: String = "", onChange: (String) => Unit = gui
   guiMakesRich = true
   val id = guiWritten(guiATextArea(), parent, guiLinesOf(text))
   guiInts[id][pFlag] = 1
-  guiRiches.push(#GuiRich(id, guiNoRuns(), guiNoRuns(), guiNoRuns(), guiNoRuns(), guiNoRuns(), Array#new(4, -1)))
+  guiRiches.push(GuiRich { field = id; wanted = guiNoRuns(); shown = guiNoRuns(); shapes = guiNoRuns(); shaped = guiNoRuns(); counted = guiNoRuns(); typing = Array#new(4, -1) })
   guiOn(id, aMain, () => onChange(backendText(id)))
   guiHearLinks(id, (address) => {
     openLink(address)
@@ -436,7 +436,7 @@ private def guiOtherLook(style: Int, color: String?, background: String?, bold: 
   if(size != null && size < 0) {
     __fail("gui: letters cannot be #{size} points large")
   }
-  guiLookOf(#TextStyle(if(color != null) color else old.color, if(background != null) background else old.background, if(bold != null) bold else old.bold, if(italic != null) italic else old.italic, if(underline != null) underline else old.underline, if(strikeout != null) strikeout else old.strikeout, if(size != null) size else old.size, if(link != null) link else old.link, old.picture, old.width, old.height))
+  guiLookOf(TextStyle { color = if(color != null) color else old.color; background = if(background != null) background else old.background; bold = if(bold != null) bold else old.bold; italic = if(italic != null) italic else old.italic; underline = if(underline != null) underline else old.underline; strikeout = if(strikeout != null) strikeout else old.strikeout; size = if(size != null) size else old.size; link = if(link != null) link else old.link; picture = old.picture; width = old.width; height = old.height })
 }
 
 // Change looks of the characters from place `from` up to `to`. What is not named
@@ -451,7 +451,7 @@ def setStyle(area: Widget, from: Int, to: Int, color: String? = null, background
   val parts = guiRunsFrom(rich.wanted, first, last - first)
   mutable at = 0
   while(at < parts.size()) {
-    parts[at] = #GuiRun(parts[at].size, guiOtherLook(parts[at].style, color, background, bold, italic, underline, strikeout, size, link))
+    parts[at] = GuiRun { size = parts[at].size; style = guiOtherLook(parts[at].style, color, background, bold, italic, underline, strikeout, size, link) }
     at += 1
   }
   guiPutRuns(rich.wanted, first, last - first, parts)
@@ -492,7 +492,7 @@ def clearStyles(area: Widget, from: Int = 0, to: Int = -1): Unit = {
   mutable at = 0
   while(at < parts.size()) {
     val look = guiLooks[parts[at].style]
-    parts[at] = #GuiRun(parts[at].size, if(guiIsPicture(parts[at].style)) guiLookOf(guiPlainText.copy(picture = look.picture, width = look.width, height = look.height)) else 0)
+    parts[at] = GuiRun { size = parts[at].size; style = if(guiIsPicture(parts[at].style)) guiLookOf(guiPlainText.copy(picture = look.picture, width = look.width, height = look.height)) else 0 }
     at += 1
   }
   guiPutRuns(rich.wanted, first, last - first, parts)
@@ -592,7 +592,7 @@ def styledParts(area: Widget): List<StyledText> = {
   val text = backendText(id)
   mutable place = 0
   foreach(run in guiRichOf(id).wanted.list) {
-    parts.push(#StyledText(substring(text, place, place + run.size), guiLooks[run.style]))
+    parts.push(StyledText { text = substring(text, place, place + run.size); style = guiLooks[run.style] })
     place += run.size
   }
   parts.toList()
@@ -609,7 +609,7 @@ def setStyledParts(area: Widget, parts: List<StyledText>): Unit = {
     texts.push(words)
     val look = guiOtherLook(0, style.color, style.background, style.bold, style.italic, style.underline, style.strikeout, style.size, style.link)
     val pictured = style.picture != "" && replaceAll(words, guiPictureSign, "") == ""
-    guiPushRun(runs, #GuiRun(length(words), if(pictured) guiPictureLook(look, style.picture, style.width, style.height) else look))
+    guiPushRun(runs, GuiRun { size = length(words); style = if(pictured) guiPictureLook(look, style.picture, style.width, style.height) else look })
   }
   setText(area, join(texts.toList(), ""))
   val rich = guiRichOf(id)

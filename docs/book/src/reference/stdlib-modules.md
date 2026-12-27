@@ -522,7 +522,7 @@ every key. The method twins are `.toPairs()` / `.entries()`,
 import std.map.{toPairs, fold, mapKeys}
 
 val m = %["a": 1, "b": 2, "c": 3]
-println(toPairs(m))                              // [#MapEntry(a, 1), #MapEntry(b, 2), #MapEntry(c, 3)]
+println(toPairs(m))                              // [MapEntry { key = a; value = 1 }, ...]
 println(head(toPairs(m)).value)                  // 1
 println(fold(m, 0, (acc, k, v) => acc + v))      // 6
 println(mapKeys(m, (k) => k + "!").keys())       // [a!, b!, c!]
@@ -553,7 +553,7 @@ items.
 ```kl
 import std.sorted
 
-val prices: #SortedMap<Int, String> = sortedMap().putAll([(300, "cup"), (100, "pen"), (900, "bag")])
+val prices: SortedMap<Int, String> = sortedMap().putAll([(300, "cup"), (100, "pen"), (900, "bag")])
 println(prices.keys())             // [100, 300, 900]
 println(prices.first())            // (100, pen)
 println(prices.floor(500))         // (300, cup)
@@ -589,7 +589,7 @@ a `PriorityQueue` always gives the item that comes first in its order.
 ```kl
 import std.queue
 
-val line: #Deque<String> = deque()
+val line: Deque<String> = deque()
 line.pushLast("b")
 line.pushLast("c")
 line.pushFirst("a")
@@ -598,9 +598,9 @@ println(line.popLast())    // c
 println(line.size())       // 1
 
 record Job { name: String; urgency: Int }
-val jobs = priorityQueueBy((job: #Job) => -job.urgency)
-jobs.push(#Job("tidy", 1))
-jobs.push(#Job("save", 9))
+val jobs = priorityQueueBy((job: Job) => -job.urgency)
+jobs.push(Job { name = "tidy"; urgency = 1 })
+jobs.push(Job { name = "save"; urgency = 9 })
 val next = jobs.pop()
 if(next != null) println(next.name)   // save
 ```
@@ -621,7 +621,7 @@ used longest ago goes.
 ```kl
 import std.cache.{cache}
 
-val squares: #Cache<Int, Int> = cache(1000, keepFor = 60000L)
+val squares: Cache<Int, Int> = cache(1000, keepFor = 60000L)
 val slowSquare = (n: Int) => {
   println("computing #{n}")
   n * n
@@ -649,9 +649,9 @@ import std.msgpack
 
 record Point { x: Int; y: Int; name: String? }
 
-val bytes = encodeMsgpack([#Point(1, 2, "a"), #Point(300, -4, null)])
+val bytes = encodeMsgpack([Point { x = 1; y = 2; name = "a" }, Point { x = 300; y = -4; name = null }])
 println(bytes.size())    // 30
-val points: List<#Point> = decodeMsgpack(bytes)
+val points: List<Point> = decodeMsgpack(bytes)
 println(points[1].x)     // 300
 ```
 
@@ -680,9 +680,9 @@ message Person {
 }
 """)
 
-val bytes = encodeProto(schema, "Person", #Person("Mika", 7, ["m@k.org"], null))
+val bytes = encodeProto(schema, "Person", Person { name = "Mika"; id = 7; emails = ["m@k.org"]; phone = null })
 println(bytes.size())   // 17
-val person: #Person = decodeProto(schema, "Person", bytes)
+val person: Person = decodeProto(schema, "Person", bytes)
 println(person.name)    // Mika
 ```
 
@@ -1053,9 +1053,9 @@ import std.jwt
 record Claims { sub: String; admin: Boolean }
 
 val key = sharedKey("a secret of at least 32 characters!!")
-val token = signToken(#Claims("ann", true), key, seconds = 3600L)
-val claims: #Claims = readToken(token, key)
-println(claims)  // #Claims(ann, true)
+val token = signToken(Claims { sub = "ann"; admin = true }, key, seconds = 3600L)
+val claims: Claims = readToken(token, key)
+println(claims)  // Claims { sub = ann; admin = true }
 ```
 
 - `readToken` fails, for `attempt` of `std.result` to receive, if the token was not
@@ -1175,7 +1175,7 @@ programming languages know as well:
 import std.template
 
 record Item { name: String; price: Double }
-record Order { customer: String; items: List<#Item> }
+record Order { customer: String; items: List<Item> }
 
 val mail = template("""
 Dear {{customer}},
@@ -1186,7 +1186,7 @@ Dear {{customer}},
 Your cart is empty.
 {{/items}}
 """, html = false)
-print(mail.render(#Order("Ann", [#Item("Tea", 4.5)])))
+print(mail.render(Order { customer = "Ann"; items = [Item { name = "Tea"; price = 4.5 }] }))
 ```
 
 `render` takes a record, a map or whatever else `encode` of [`std.json`](#stdjson)
@@ -1340,7 +1340,7 @@ again; without a seed they are others each time. `runs = 1000` tries more.
 - `v.text()` has line ends, emoji and other characters that programs often get
   wrong; `v.textOf("abc", least = 1, most = 8)` only those of its alphabet.
 - `v.list(() => ..., least = 0, most = 30)`; `v.oneOf([...])`.
-- `v.made(() => #User(v.text(), v.int(0, 120)))` makes a value of your own type and
+- `v.made(() => User { name = v.text(); age = v.int(0, 120) })` makes a value of your own type and
   shows it as one. It becomes simpler without any code for that.
 - `v.require(a != b)` skips values that do not fit the test.
 
@@ -1400,7 +1400,7 @@ fib 25                              490 us   +- 0.97%         2038 / s
 
 A line has the time of one call, how far the samples are from it at most, and how many
 calls there are in a second. `measure(name, f, samples = 11, millis = 100)` writes
-nothing. Both answer a `#Timing`, whose `middle`, `least` and `most` are nanoseconds.
+nothing. Both answer a `Timing`, whose `middle`, `least` and `most` are nanoseconds.
 To see where the time goes, use [`klassic profile`](../native/building.md).
 
 ## std.json
@@ -1415,11 +1415,11 @@ enum Role { case Admin
   case Guest }
 record User { name: String; age: Int?; role: Role; tags: List<String> }
 
-println(encode(#User("Ann", 30, Admin, ["a"])))
+println(encode(User { name = "Ann"; age = 30; role = Admin; tags = ["a"] }))
 // {"name":"Ann","age":30,"role":"Admin","tags":["a"]}
 
-val user: #User = decode("""{"name": "Bob", "role": "Guest", "tags": []}""")
-println(user)                                    // #User(Bob, null, Guest, [])
+val user: User = decode("""{"name": "Bob", "role": "Guest", "tags": []}""")
+println(user)                                    // User { name = Bob; age = null; role = Guest; tags = [] }
 val counts: Map<String, Int> = decode("""{"x": 1}""")
 println(counts)                                  // %[x: 1]
 ```
@@ -1434,7 +1434,7 @@ import std.json
 import std.result.{attempt}
 
 record Friend { name: String; age: Int }
-def friends(text: String): List<#Friend> = decode(text)
+def friends(text: String): List<Friend> = decode(text)
 
 println(attempt(() => friends("""[{"name": "Bob", "age": "7"}]""")))
 // Err($[0].age needs a whole number, not "7")
@@ -1460,16 +1460,16 @@ which tells where the mistake is, and to `readJson` for the parts:
 import std.json
 
 record Color { red: Int; green: Int; blue: Int }
-instance JsonForm<#Color> where {
-  def toJson(value: #Color): Json = toJson([value.red, value.green, value.blue])
-  def readJson(json: Json, place: List<String>): #Color = {
+instance JsonForm<Color> where {
+  def toJson(value: Color): Json = toJson([value.red, value.green, value.blue])
+  def readJson(json: Json, place: List<String>): Color = {
     val parts: List<Int> = readJson(json, place)
-    if(size(parts) == 3) #Color(parts[0], parts[1], parts[2])
+    if(size(parts) == 3) Color { red = parts[0]; green = parts[1]; blue = parts[2] }
     else jsonMismatch(json, place, "three numbers")
   }
 }
 
-println(encode(%["sky": #Color(120, 180, 255)]))  // {"sky":[120,180,255]}
+println(encode(%["sky": Color { red = 120; green = 180; blue = 255 }]))  // {"sky":[120,180,255]}
 ```
 
 For JSON whose shape is not known beforehand there is the type `Json`.
@@ -1536,16 +1536,16 @@ one:
 import std.toml
 
 record Server { host: String; port: Int }
-record Settings { title: String; timeout: Double?; servers: List<#Server> }
+record Settings { title: String; timeout: Double?; servers: List<Server> }
 
-val settings: #Settings = decodeToml("""
+val settings: Settings = decodeToml("""
 title = "Example"
 
 [[servers]]
 host = "a.example"
 port = 8080
 """)
-println(settings)  // #Settings(Example, null, [#Server(a.example, 8080)])
+println(settings)  // Settings { title = Example; debug = null; servers = [Server { host = a.example; port = 8080 }] }
 print(encodeToml(settings))
 ```
 
@@ -1563,9 +1563,9 @@ YAML 1.2, with the same functions: `decodeYaml`, `encodeYaml`, `parseYaml` and
 import std.yaml
 
 record Step { name: String; run: String }
-record Job { image: String; env: Map<String, String>?; steps: List<#Step> }
+record Job { image: String; env: Map<String, String>?; steps: List<Step> }
 
-val jobs: Map<String, #Job> = decodeYaml("""
+val jobs: Map<String, Job> = decodeYaml("""
 test:
   image: debian
   env: {LANG: C.UTF-8}
@@ -1590,7 +1590,7 @@ print(encodeYaml(jobs))
 ## std.xml
 
 `parseXml` answers the outermost element of a document, as a
-`Result<#XmlElement, String>`:
+`Result<XmlElement, String>`:
 
 ```klassic
 import std.xml
@@ -1743,8 +1743,8 @@ import std.csv
 
 record Person { name: String; age: Int; city: String? }
 
-val people: List<#Person> = decodeCsv("name,age,city\nAnn,31,Oslo\nBob,45,\n")
-println(people)                   // [#Person(Ann, 31, Oslo), #Person(Bob, 45, null)]
+val people: List<Person> = decodeCsv("name,age,city\nAnn,31,Oslo\nBob,45,\n")
+println(people)                   // [Person { name = Ann; age = 31; city = Oslo }, Person { name = Bob; age = 45; city = null }]
 print(encodeCsv(people))          // name,age,city / Ann,31,Oslo / Bob,45,
 ```
 
@@ -1836,8 +1836,8 @@ println(regex("\\d+").replace("1 to 10", (m) => "<#{m.text()}>"))   // <1> to <1
 |--------|--------|
 | `r.matchesAll(text)` | whether the whole text matches |
 | `r.isIn(text)` | whether a part of the text matches |
-| `r.find(text)` | the first match, `Option<#Match>` |
-| `r.findAll(text)` | all matches, `List<#Match>`; they do not overlap |
+| `r.find(text)` | the first match, `Option<Match>` |
+| `r.findAll(text)` | all matches, `List<Match>`; they do not overlap |
 | `r.replace(text, f)` | the text with each match `m` replaced by `f(m)` |
 | `r.split(text)` | the parts between the matches |
 
@@ -2034,7 +2034,7 @@ protocol (OTLP) over HTTP:
 import std.http.{request}
 import std.trace
 
-def order(steps: #Tracer, number: Int): Int = steps.span("order", (span) => {
+def order(steps: Tracer, number: Int): Int = steps.span("order", (span) => {
   span.set("order.id", number)
   span.child("pay", (inner) => request("POST", "http://pay.example/", inner.headers(), "").status)
 })
@@ -2146,12 +2146,12 @@ Pictures in memory: PNG and JPEG files, read, changed and written.
 ```kl
 import std.image
 
-val photo = newImage(1200, 800, #Pixel(40, 90, 160, 255))
+val photo = newImage(1200, 800, Pixel { red = 40; green = 90; blue = 160; alpha = 255 })
 val small = photo.fit(300, 300)                      // keeps the proportions
 println("#{small.width} x #{small.height}")          // 300 x 200
 val bytes = encodeJpeg(small, quality = 80)
 println(imageSize(bytes))                            // (300, 200)
-println(decodeImage(encodePng(small)).at(0, 0))      // #Pixel(40, 90, 160, 255)
+println(decodeImage(encodePng(small)).at(0, 0))      // Pixel { red = 40; green = 90; blue = 160; alpha = 255 }
 ```
 
 - `readImage(path)` and `writeImage(path, image)` work with files, `decodeImage`,

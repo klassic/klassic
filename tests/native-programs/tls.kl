@@ -48,7 +48,7 @@ def changed(bytes: Array<Byte>): Array<Byte> = {
 }
 
 // Send handshake messages under encryption, in one record or in many.
-def deliver(t: #TlsState, flaw: String, bytes: Array<Byte>): Unit =
+def deliver(t: TlsState, flaw: String, bytes: Array<Byte>): Unit =
   if(flaw == "small records") {
     mutable at = 0
     while(at < bytes.size()) {
@@ -61,7 +61,7 @@ def deliver(t: #TlsState, flaw: String, bytes: Array<Byte>): Unit =
     t.inner.writeBytes(if(flaw == "changed record") changed(bytesOf(sealed)) else bytesOf(sealed))
   }
 
-def serve(c: #Connection, flaw: String): Unit = {
+def serve(c: Connection, flaw: String): Unit = {
   val t = tlsNew(c, false)
   val messages = none()
   val hello = tlsExpect(t, 1, messages)
@@ -99,7 +99,7 @@ def serve(c: #Connection, flaw: String): Unit = {
   c.writeBytes(tlsRecord(22, answer))
   c.writeBytes(tlsRecord(20, Array#fromList([1BY])))
 
-  val state = #TlsState(c, cipher == 4865, t.keys, t.state, t.waiting, t.prepared, t.spoken)
+  val state = TlsState { inner = c; aes = cipher == 4865; keys = t.keys; state = t.state; waiting = t.waiting; prepared = t.prepared; spoken = t.spoken }
   val zeros = Array#new(32, 0BY)
   val shared = if(flaw == "share without a secret") zeros else x25519(secret, share)
   val handshake = hkdfExtract(tlsDerive(hkdfExtract(zeros, zeros), "derived", none()), shared)
@@ -159,7 +159,7 @@ def serve(c: #Connection, flaw: String): Unit = {
 }
 
 // The same with TLS 1.2.
-def serveOlder(c: #Connection, flaw: String): Unit = {
+def serveOlder(c: Connection, flaw: String): Unit = {
   val messages = none()
   val hello = tlsExpect(tlsNew(c, false), 1, messages)
   tlsGet(hello, 2)
@@ -278,7 +278,7 @@ thread(() => {
   }
 })
 
-def talk(c: #Connection, twice: Boolean): String = {
+def talk(c: Connection, twice: Boolean): String = {
   c.write("hello")
   if(twice) {
     val first = c.readText(7)
@@ -301,7 +301,7 @@ foreach(flaw in concat(concat(good, bad), older)) {
 println("another cipher: " + talk(connectTls("127.0.0.1", listener.port, roots = root), false))
 
 // The server of std.tls, with its own client and with clients that break the rules.
-val who = #TlsIdentity(Array#fromList([fromBase64(certificate)]), fromHex(key), Array#new(0, none()))
+val who = TlsIdentity { chain = Array#fromList([fromBase64(certificate)]); elliptic = fromHex(key); rsa = Array#new(0, none()) }
 val server = listen(0)
 def knock(flaw: String): Unit = {
   val c = connect("127.0.0.1", server.port)

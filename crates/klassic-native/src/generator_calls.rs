@@ -172,29 +172,58 @@ impl GlobalUses {
             self.uses.clear();
             return;
         }
+        let mut globals: Vec<&String> = self.names.iter().collect();
+        globals.sort_unstable();
+        let number_of: HashMap<&str, usize> = globals
+            .iter()
+            .enumerate()
+            .map(|(number, name)| (name.as_str(), number))
+            .collect();
+        let keys: Vec<&String> = self.uses.keys().collect();
+        let place_of: HashMap<&str, usize> = keys
+            .iter()
+            .enumerate()
+            .map(|(place, name)| (name.as_str(), place))
+            .collect();
+        // A bit for each global that a name reaches, and what it leads to.
+        let mut reached = vec![vec![0u64; globals.len().div_ceil(64)]; keys.len()];
+        let mut leads_to: Vec<Vec<usize>> = Vec::with_capacity(keys.len());
+        for (place, name) in keys.iter().enumerate() {
+            let mentioned = &self.uses[*name];
+            for global in mentioned.iter().filter_map(|name| number_of.get(&**name)) {
+                reached[place][global / 64] |= 1 << (global % 64);
+            }
+            let next = mentioned.iter().filter_map(|name| place_of.get(&**name));
+            leads_to.push(next.copied().filter(|next| *next != place).collect());
+        }
+        // Functions after those they call, so that few rounds are enough.
+        let order = callees_first(&leads_to);
         loop {
             let mut grew = false;
-            for name in self.uses.keys().cloned().collect::<Vec<_>>() {
-                let known = &self.uses[&name];
-                let more: HashSet<String> = known
-                    .iter()
-                    .filter_map(|callee| self.used_through(callee))
-                    .flatten()
-                    .filter(|reached| !known.contains(*reached))
-                    .cloned()
-                    .collect();
-                if !more.is_empty() {
-                    grew = true;
-                    self.uses.get_mut(&name).expect("known").extend(more);
+            for &place in &order {
+                let mut own = std::mem::take(&mut reached[place]);
+                for next in &leads_to[place] {
+                    for (own, more) in own.iter_mut().zip(&reached[*next]) {
+                        grew |= more & !*own != 0;
+                        *own |= more;
+                    }
                 }
+                reached[place] = own;
             }
             if !grew {
                 break;
             }
         }
-        for used in self.uses.values_mut() {
-            used.retain(|name| self.names.contains(name));
-        }
+        let closed = keys.iter().zip(&reached).map(|(name, bits)| {
+            let used = globals
+                .iter()
+                .enumerate()
+                .filter(|(number, _)| bits[number / 64] >> (number % 64) & 1 == 1)
+                .map(|(_, global)| (*global).clone())
+                .collect();
+            ((*name).clone(), used)
+        });
+        self.uses = closed.collect();
         // What a program binding's own initial value mentions was read when
         // the binding was made; only functions read later.
         self.uses.retain(|_, used| !used.is_empty());
@@ -276,6 +305,30 @@ impl GlobalUses {
         reached.sort();
         reached
     }
+}
+
+/// All places, each behind those it leads to except where they form a circle.
+fn callees_first(leads_to: &[Vec<usize>]) -> Vec<usize> {
+    let mut order = Vec::with_capacity(leads_to.len());
+    let mut seen = vec![false; leads_to.len()];
+    let mut path = Vec::new();
+    for start in 0..leads_to.len() {
+        if !std::mem::replace(&mut seen[start], true) {
+            path.push((start, 0));
+        }
+        while let Some((place, tried)) = path.last_mut() {
+            let Some(&next) = leads_to[*place].get(*tried) else {
+                order.push(*place);
+                path.pop();
+                continue;
+            };
+            *tried += 1;
+            if !std::mem::replace(&mut seen[next], true) {
+                path.push((next, 0));
+            }
+        }
+    }
+    order
 }
 
 /// Where an argument waits for the call.

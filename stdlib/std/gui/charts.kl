@@ -23,10 +23,10 @@ record GuiChart {
 // numbers at its ends. For a ring it is the frame of the names beside it.
 record GuiPlot { left: Double; top: Double; right: Double; bottom: Double; low: Double; high: Double }
 
-private val guiCharts: Array<#GuiChart> = Array#empty()
+private val guiCharts: Array<GuiChart> = Array#empty()
 // Where the plot of each was drawn last, for the mouse.
-private val guiChartPlots: Array<#GuiPlot> = Array#empty()
-private val guiNoPlot = #GuiPlot(0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+private val guiChartPlots: Array<GuiPlot> = Array#empty()
+private val guiNoPlot = GuiPlot { left = 0.0; top = 0.0; right = 0.0; bottom = 0.0; low = 0.0; high = 1.0 }
 // Eight colors that also people who see fewer colors can tell apart in this
 // order, for light and for dark windows.
 private val guiChartLight = Array#fromList([0x257DE0, 0xF47230, 0x00B894, 0xF2A600, 0xEE7FAC, 0x008A17, 0x6A4CE2, 0xEC4647])
@@ -55,7 +55,7 @@ private def guiChartStale(id: Int): Unit = if(!guiContains(guiUnpainted, id)) {
   guiUnpainted.push(id)
 }
 
-private def guiPutChart(at: Int, chart: #GuiChart): Unit = {
+private def guiPutChart(at: Int, chart: GuiChart): Unit = {
   guiCharts[at] = chart
   guiChartStale(chart.id)
 }
@@ -111,7 +111,7 @@ private def guiMakeChart(parent: Widget, kind: Int, labels: List<String>, series
   val id = guiCheck(chart)
   val (names, values) = guiSeriesOf(series)
   guiDropCharts()
-  guiCharts.push(#GuiChart(id, kind, stacked, labels, names, values, (value) => guiPlainNumber(value), "", [], -1))
+  guiCharts.push(GuiChart { id; kind; stacked; labels; names; values; write = (value) => guiPlainNumber(value); title = ""; colors = []; hot = -1 })
   guiChartPlots.push(guiNoPlot)
   guiInts[id][pSpan] = 2
   guiOn(id, aSize, () => guiChartStale(id))
@@ -257,7 +257,7 @@ private def guiPlainNumber(value: Double): String = {
   }
 }
 
-private def guiChartColor(chart: #GuiChart, place: Int): Int =
+private def guiChartColor(chart: GuiChart, place: Int): Int =
   if(place < size(chart.colors)) guiShade(guiRgb(chart.colors[place]), 0) else if(guiDark) guiChartDark[place % 8] else guiChartLight[place % 8]
 
 // ---- how charts are drawn
@@ -302,7 +302,7 @@ private def guiEndRound(x: Double, y: Double, width: Double, height: Double, sid
 }
 
 // The least and the greatest number that a chart shows.
-private def guiChartRange(chart: #GuiChart): (Double, Double) = {
+private def guiChartRange(chart: GuiChart): (Double, Double) = {
   mutable low = 0.0
   mutable high = 0.0
   mutable first = chart.kind == guiLinesChart
@@ -377,7 +377,7 @@ private def guiDrawChart(id: Int): Unit = {
 
 // The names of the series above the plot, on as many lines as they take; answers
 // where they end.
-private def guiDrawNames(chart: #GuiChart, top: Double, width: Double): Double = if(size(chart.names) < 2) top else {
+private def guiDrawNames(chart: GuiChart, top: Double, width: Double): Double = if(size(chart.names) < 2) top else {
   mutable x = 0.0
   mutable y = top
   mutable of = 0
@@ -396,7 +396,7 @@ private def guiDrawNames(chart: #GuiChart, top: Double, width: Double): Double =
   y + 28.0
 }
 
-private def guiPlotOf(chart: #GuiChart, top: Double, width: Double, height: Double, step: Double, low: Double, high: Double): #GuiPlot = {
+private def guiPlotOf(chart: GuiChart, top: Double, width: Double, height: Double, step: Double, low: Double, high: Double): GuiPlot = {
   val least = step * guiFloor(low / step)
   val most = 0.0 - step * guiFloor((0.0 - high) / step)
   mutable left = 0.0
@@ -406,7 +406,7 @@ private def guiPlotOf(chart: #GuiChart, top: Double, width: Double, height: Doub
       if(wide > left) { left = wide }
     }
     if(left > width * 0.4) { left = width * 0.4 }
-    #GuiPlot(left + 10.0, top, width - 8.0, height - 22.0, least, most)
+    GuiPlot { left = left + 10.0; top; right = width - 8.0; bottom = height - 22.0; low = least; high = most }
   } else {
     val write = chart.write
     mutable value = least
@@ -415,7 +415,7 @@ private def guiPlotOf(chart: #GuiChart, top: Double, width: Double, height: Doub
       if(wide > left) { left = wide }
       value += step
     }
-    #GuiPlot(left + 10.0, top + 8.0, width, height - 24.0, least, most)
+    GuiPlot { left = left + 10.0; top = top + 8.0; right = width; bottom = height - 24.0; low = least; high = most }
   }
 }
 
@@ -431,7 +431,7 @@ private def guiTidyNumber(value: Double, step: Double): Double = {
 }
 
 // Where `value` is between `from` and `to`.
-private def guiAlong(plot: #GuiPlot, value: Double, from: Double, to: Double): Double = from + (to - from) * (value - plot.low) / (plot.high - plot.low)
+private def guiAlong(plot: GuiPlot, value: Double, from: Double, to: Double): Double = from + (to - from) * (value - plot.low) / (plot.high - plot.low)
 
 private def guiDrawPlot(at: Int, begin: Double, width: Double, height: Double): Unit = {
   val chart = guiCharts[at]
@@ -480,7 +480,7 @@ private def guiDrawPlot(at: Int, begin: Double, width: Double, height: Double): 
 }
 
 // The labels below the plot, or beside it for bars.
-private def guiDrawLabels(chart: #GuiChart, plot: #GuiPlot, band: Double, width: Double): Unit = {
+private def guiDrawLabels(chart: GuiChart, plot: GuiPlot, band: Double, width: Double): Unit = {
   mutable place = 0
   if(chart.kind == guiBarsChart) {
     // Labels are as far apart as they are high at least.
@@ -513,7 +513,7 @@ private def guiDrawLabels(chart: #GuiChart, plot: #GuiPlot, band: Double, width:
   }
 }
 
-private def guiDrawBars(chart: #GuiChart, plot: #GuiPlot, band: Double): Unit = {
+private def guiDrawBars(chart: GuiChart, plot: GuiPlot, band: Double): Unit = {
   val lies = chart.kind == guiBarsChart
   val parts = if(chart.stacked) 1 else size(chart.names)
   // Two points lie between bars that would touch.
@@ -577,7 +577,7 @@ private def guiDot(id: Int, x: Double, y: Double, rgb: Int): Unit = {
   guiPutPath(id, guiOval(x - 4.0, y - 4.0, 8.0, 8.0), 0.0, rgb)
 }
 
-private def guiDrawCurves(chart: #GuiChart, plot: #GuiPlot, band: Double): Unit = {
+private def guiDrawCurves(chart: GuiChart, plot: GuiPlot, band: Double): Unit = {
   val alone = size(chart.names) == 1
   if(chart.hot >= 0) {
     guiPutBox(chart.id, guiFloor(plot.left + (double(chart.hot) + 0.5) * band), plot.top, 1.0, plot.bottom - plot.top, guiToneOf(toneEdge))
@@ -637,7 +637,7 @@ private def guiDrawCurves(chart: #GuiChart, plot: #GuiPlot, band: Double): Unit 
 }
 
 // The numbers at the place under the mouse, in a box beside it.
-private def guiDrawNote(chart: #GuiChart, plot: #GuiPlot, band: Double, width: Double, height: Double): Unit = {
+private def guiDrawNote(chart: GuiChart, plot: GuiPlot, band: Double, width: Double, height: Double): Unit = {
   val id = chart.id
   val write = chart.write
   val label = guiChartCut(chart.labels[chart.hot], 220.0)
@@ -688,7 +688,7 @@ private def guiPercent(share: Double): String = {
 }
 
 // Where the ring of a pie chart is: its middle, and its radius.
-private def guiRingPlace(chart: #GuiChart): (Double, Double, Double) = {
+private def guiRingPlace(chart: GuiChart): (Double, Double, Double) = {
   val width = double(guiInts[chart.id][pW])
   val height = double(guiInts[chart.id][pH])
   val top = if(chart.title == "") 0.0 else 26.0
@@ -748,7 +748,7 @@ private def guiDrawRing(place: Int, width: Double, height: Double): Unit = {
     // The shares stand close to the names, not at the far edge.
     val room = if(widest + 90.0 < width - left) widest + 90.0 else width - left
     val first = y - double(count) / 2.0 * line
-    guiChartPlots[place] = #GuiPlot(left - 8.0, first, left + room + 8.0, first + double(count) * line, 0.0, 1.0)
+    guiChartPlots[place] = GuiPlot { left = left - 8.0; top = first; right = left + room + 8.0; bottom = first + double(count) * line; low = 0.0; high = 1.0 }
     mutable at = 0
     foreach(label in chart.labels) {
       val row = y + (double(at) - double(count) / 2.0) * line
@@ -804,7 +804,7 @@ def drawChart(canvas: Widget, chart: Widget, x: Int, y: Int, width: Int, height:
   guiChartPlots[at] = plot
   guiCharts[at] = old
   foreach(shape in drawn) {
-    guiDraw(#Widget(into), guiShapeAt(shape, double(x), double(y)))
+    guiDraw(Widget { id = into }, guiShapeAt(shape, double(x), double(y)))
   }
 }
 
@@ -831,7 +831,7 @@ private def guiShapeAt(shape: guiShape, x: Double, y: Double): guiShape = shape 
 
 // ---- the mouse on a chart
 
-private def guiChartMouse(id: Int, event: #MouseEvent): Unit = {
+private def guiChartMouse(id: Int, event: MouseEvent): Unit = {
   val at = guiChartPlace(id)
   val chart = guiCharts[at]
   val hot = if(event.action == "leave") -1 else guiChartUnder(at, double(event.x), double(event.y))
@@ -857,7 +857,7 @@ private def guiChartUnder(at: Int, x: Double, y: Double): Int = {
 }
 
 // The slice at a point, or the one whose name is there.
-private def guiRingUnder(chart: #GuiChart, plot: #GuiPlot, x: Double, y: Double): Int = {
+private def guiRingUnder(chart: GuiChart, plot: GuiPlot, x: Double, y: Double): Int = {
   val (middleX, middleY, radius) = guiRingPlace(chart)
   val dx = x - middleX
   val dy = y - middleY

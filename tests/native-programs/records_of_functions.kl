@@ -61,7 +61,7 @@ foreach(mark in [marker(1) marker(10)]) println(mark(5))
 // A value of the same name further in.
 record Plain { act: Int }
 def hidden(): Int = {
-  val triple = #Plain(5)
+  val triple = Plain { act = 5 }
   triple.act
 }
 println(hidden() + triple.act(1))

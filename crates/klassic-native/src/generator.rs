@@ -15,6 +15,7 @@
 //! `x0..`, trap via `svc #0x80`. BSD numbers: `exit` = 1, `write` = 4.
 
 use klassic_span::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{
@@ -1325,24 +1326,6 @@ fn statement_calls(expr: &Expr) -> Vec<Span> {
         .collect()
 }
 
-/// Every name the program declares `mutable`.
-fn mutable_names(expr: &Expr) -> HashSet<String> {
-    let mut names = HashSet::default();
-    let mut rest = vec![expr];
-    while let Some(expr) = rest.pop() {
-        if let Expr::VarDecl {
-            name,
-            mutable: true,
-            ..
-        } = expr
-        {
-            names.insert(name.clone());
-        }
-        rest.extend(crate::expr_walk::children(expr));
-    }
-    names
-}
-
 /// Whether a value of type `ty` can be null: numbers and the like are kept as
 /// they are, and only a `Nullable` one has a place for it.
 fn may_be_null(ty: ValueType) -> bool {
@@ -1358,36 +1341,6 @@ fn looks_for_null(pattern: &Pattern) -> bool {
     }
 }
 
-/// Whether `expr` can start a program that runs beside this one.
-fn starts_children(expr: &Expr) -> bool {
-    fn visit(expr: &mut Expr, found: &mut bool) {
-        *found |= matches!(expr, Expr::Identifier { name, .. } if name == "__startChild");
-        if !*found {
-            expr.for_each_child_mut(&mut |child| visit(child, found));
-        }
-    }
-    let mut found = false;
-    visit(&mut expr.clone(), &mut found);
-    found
-}
-
-/// Whether `null` is written anywhere in `expr`.
-fn mentions_null(expr: &Expr) -> bool {
-    fn visit(expr: &mut Expr, found: &mut bool) {
-        *found |= match expr {
-            Expr::Null { .. } => true,
-            Expr::Match { arms, .. } => arms.iter().any(|arm| looks_for_null(&arm.pattern)),
-            _ => false,
-        };
-        if !*found {
-            expr.for_each_child_mut(&mut |child| visit(child, found));
-        }
-    }
-    let mut found = false;
-    visit(&mut expr.clone(), &mut found);
-    found
-}
-
 /// A call of a function without a full signature: which one, and what its
 /// parameters are bound to.
 #[derive(PartialEq)]
@@ -1395,13 +1348,6 @@ struct TypedCall {
     generic: usize,
     values: Vec<(String, ValueType)>,
     lambdas: Vec<(String, usize)>,
-}
-
-fn has_cleanup(expr: &Expr) -> bool {
-    matches!(expr, Expr::Cleanup { .. })
-        || crate::expr_walk::children(expr)
-            .into_iter()
-            .any(has_cleanup)
 }
 
 #[derive(Default)]
@@ -1710,7 +1656,7 @@ struct Emitter<M: Machine> {
     wants_box: HashSet<String>,
     closures: Vec<ClosureDef>,
     fresh_names: usize,
-    global_uses: GlobalUses,
+    global_uses: Rc<GlobalUses>,
     /// Program bindings that some function reads or assigns.
     shared_globals: HashSet<String>,
 }
@@ -1962,10 +1908,6 @@ impl<M: Machine> Emitter<M> {
             && let (Some(key), Some(value)) = (list_elem_of(key), list_elem_of(value))
         {
             return Ok(ValueType::Map(key, value));
-        }
-        if bare == "Point" {
-            let point = self.instantiate_builtin_point();
-            return Ok(ValueType::Record(point));
         }
         // A structural record written as its fields: `{ year: Int; month: Int }`.
         // `std.time` returns one of these, and without this the whole module
@@ -3183,6 +3125,7 @@ impl<M: Machine> Emitter<M> {
             ty => ty,
         };
         match pattern {
+            Pattern::Field { value, .. } => self.bind_pattern_types(ty, value, locals),
             Pattern::Wildcard { .. } => true,
             Pattern::Variable { name, .. } => {
                 locals.push((name.clone(), ty));
@@ -3855,28 +3798,6 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
-    /// The built-in `Point`: two Int fields, known without a declaration.
-    fn instantiate_builtin_point(&mut self) -> u32 {
-        let fields = vec![
-            ("x".to_string(), ValueType::Int),
-            ("y".to_string(), ValueType::Int),
-        ];
-        if let Some(index) = self
-            .records
-            .iter()
-            .position(|record| record.usable && record.name == "Point" && record.fields == fields)
-        {
-            return index as u32;
-        }
-        self.records.push(RecordInfo {
-            declared: Vec::new(),
-            name: "Point".to_string(),
-            fields,
-            usable: true,
-        });
-        (self.records.len() - 1) as u32
-    }
-
     fn intern_structural_record(&mut self, fields: Vec<(String, ValueType)>) -> u32 {
         if let Some(index) = self
             .records
@@ -4058,6 +3979,11 @@ impl<M: Machine> Emitter<M> {
                 }
             }
         }
+    }
+
+    /// The program does not go on here, because of a run-time error.
+    pub(super) fn note_failure(&mut self) {
+        self.note(Event::Fail);
     }
 
     /// The program does not go on here.
@@ -4468,24 +4394,6 @@ impl<M: Machine> Emitter<M> {
                         }
                         self.emit_object_of(&parts);
                         return Ok(ValueType::Record(index));
-                    }
-                    // `#Point(x, y)` is built in: the type checker knows it
-                    // without a declaration, so the generator has to as
-                    // well.
-                    if name == "Point" && arguments.len() == 2 {
-                        let point = self.instantiate_builtin_point();
-                        let mut parts = Vec::with_capacity(2);
-                        for argument in arguments {
-                            if self.expression(argument)? != ValueType::Int {
-                                return Err(unsupported(
-                                    argument.span(),
-                                    "a Point field that is not an Int",
-                                ));
-                            }
-                            parts.push(self.push_part(ValueType::Int));
-                        }
-                        self.emit_object_of(&parts);
-                        return Ok(ValueType::Record(point));
                     }
                     return Err(unsupported(*span, &format!("record `{name}`")));
                 };
@@ -8681,7 +8589,7 @@ impl<M: Machine> Emitter<M> {
         Ok(())
     }
 
-    /// The text of the record in x0, `#Point(1, 2)`.
+    /// The text of the record in x0, `Point { x = 1; y = 2 }`.
     /// The text of the value in x0 through a function compiled for its type.
     /// A type that contains itself needs one: its text cannot be written out
     /// in place to every depth.
@@ -8750,18 +8658,21 @@ impl<M: Machine> Emitter<M> {
         }
         self.printing_records.push(index);
         let info = &self.records[index as usize];
-        let open = format!("#{}(", written_name(&info.name));
+        // One without a name is written `record { x: 1 }`.
+        let (open, sets) = match written_name(&info.name) {
+            "" => ("record {".to_string(), ":"),
+            name => (format!("{name} {{"), " ="),
+        };
         let fields = info.fields.clone();
         let mark = self.open_temp_roots();
         let (record, acc) = self.open_text(&open);
-        for (position, (_, ty)) in fields.iter().enumerate() {
-            if position > 0 {
-                self.emit_append_literal(acc, ", ");
-            }
+        for (position, (name, ty)) in fields.iter().enumerate() {
+            let before = if position > 0 { ";" } else { "" };
+            self.emit_append_literal(acc, &format!("{before} {name}{sets} "));
             self.load_slot(Reg::X0, record);
             self.emit_append_field(acc, 8 * position as u32, *ty, span)?;
         }
-        self.emit_append_literal(acc, ")");
+        self.emit_append_literal(acc, if fields.is_empty() { "}" } else { " }" });
         self.load_slot(Reg::X0, acc);
         self.close_temp_roots(mark);
         self.printing_records.pop();
@@ -16045,6 +15956,7 @@ pub(crate) fn emit_program<M: Machine + Default>(
         rename_instance_methods(resolve_builtin_module_aliases(expr)),
     ));
     let expr = &expr;
+    let facts = Facts::of_program(expr, owners);
     let mut known = Known {
         roots_are_known: !config.gc_generational || config.keep_variables,
         ..Known::default()
@@ -16055,7 +15967,7 @@ pub(crate) fn emit_program<M: Machine + Default>(
             expr,
             config,
             source.clone(),
-            &owners,
+            &facts,
             &known,
             &mut found,
             profile.as_deref_mut(),
@@ -16068,11 +15980,108 @@ pub(crate) fn emit_program<M: Machine + Default>(
                 return Ok(image);
             }
             known.roots_in_cells = None;
+        } else if config.problems_only {
+            // Knowing the roots changes the code, not what can be compiled.
+            return Ok(Vec::new());
         } else {
             known.roots_are_known = true;
             known.roots_in_cells = found.roots_in_cells;
             known.roots = found.roots;
         }
+    }
+}
+
+/// What the whole program says about itself, the same for each attempt.
+struct Facts {
+    owners: Owners,
+    mentions: Mentions,
+    uses_attempt: bool,
+    uses_threads: bool,
+    uses_foreign: bool,
+    uses_lasting: bool,
+    used_by_functions: HashSet<String>,
+    assigned_by_functions: HashSet<String>,
+    global_uses: Rc<GlobalUses>,
+    shared_globals: HashSet<String>,
+}
+
+impl Facts {
+    fn of_program(program: &Expr, owners: Owners) -> Self {
+        let mut mentions = Mentions::default();
+        mentions.find(program);
+        // Few programs have the name at all; then what it means there counts.
+        let uses = |here: bool, name: &str| {
+            here && crate::expr_references_any_name(program, &HashSet::from_iter([name.to_owned()]))
+        };
+        let uses_threads = uses(mentions.thread, "thread");
+        let global_uses = GlobalUses::of_program(program);
+        Self {
+            uses_attempt: uses(mentions.attempt, "__attempt"),
+            uses_threads,
+            uses_foreign: uses(mentions.foreign, "__extern"),
+            uses_lasting: uses(mentions.lasting, "__lasting"),
+            used_by_functions: if uses_threads {
+                crate::expr_walk::used_by_functions(program)
+            } else {
+                HashSet::default()
+            },
+            assigned_by_functions: crate::expr_walk::assigned_by_functions(program),
+            shared_globals: global_uses.captured_by_functions(program),
+            global_uses: Rc::new(global_uses),
+            mentions,
+            owners,
+        }
+    }
+}
+
+/// What occurs anywhere in a program.
+#[derive(Default)]
+struct Mentions {
+    /// `null`, or a pattern for it.
+    null: bool,
+    cleanup: bool,
+    /// The name `__startChild`, and so on.
+    start_child: bool,
+    attempt: bool,
+    thread: bool,
+    foreign: bool,
+    lasting: bool,
+    /// The names declared `mutable`.
+    mutable: HashSet<String>,
+}
+
+impl Mentions {
+    fn find(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Null { .. } => self.null = true,
+            Expr::Cleanup { .. } => self.cleanup = true,
+            Expr::Match { arms, .. } => {
+                self.null |= arms.iter().any(|arm| looks_for_null(&arm.pattern));
+            }
+            Expr::VarDecl {
+                name,
+                mutable: true,
+                ..
+            } if !self.mutable.contains(name) => {
+                self.mutable.insert(name.clone());
+            }
+            _ => {}
+        }
+        if let Expr::Identifier { name, .. }
+        | Expr::VarDecl { name, .. }
+        | Expr::Assign { name, .. }
+        | Expr::DefDecl { name, .. } = expr
+        {
+            match name.as_str() {
+                "__startChild" => self.start_child = true,
+                "__attempt" => self.attempt = true,
+                "thread" => self.thread = true,
+                "__extern" => self.foreign = true,
+                "__lasting" => self.lasting = true,
+                _ => {}
+            }
+        }
+        expr.for_each_child(&mut |child| self.find(child));
     }
 }
 
@@ -16221,33 +16230,31 @@ fn emit_program_knowing<M: Machine + Default>(
     expr: &Expr,
     config: crate::NativeCompilerConfig,
     source: crate::ProgramSource,
-    owners: &Owners,
+    facts: &Facts,
     known: &Known,
     found: &mut Found,
     profile: Option<&mut Vec<ProfiledPlace>>,
 ) -> Result<Option<Vec<u8>>, Diagnostic> {
-    let uses_attempt =
-        crate::expr_references_any_name(expr, &HashSet::from_iter(["__attempt".to_owned()]));
-    let has_threads = config.gc_generational
-        && crate::expr_references_any_name(expr, &HashSet::from_iter(["thread".to_owned()]));
+    let uses_attempt = facts.uses_attempt;
+    let has_threads = config.gc_generational && facts.uses_threads;
     let mut emitter = Emitter::<M> {
         source,
         gc_options: GcOptions::from_config(&config)
             .map_err(|message| Diagnostic::compile(Span::new(0, 0), message))?,
         has_threads,
         used_by_functions: if has_threads {
-            crate::expr_walk::used_by_functions(expr)
+            facts.used_by_functions.clone()
         } else {
             HashSet::default()
         },
-        mentions_null: mentions_null(expr),
-        starts_children: M::COPIES_PROCESSES && starts_children(expr),
+        mentions_null: facts.mentions.null,
+        starts_children: M::COPIES_PROCESSES && facts.mentions.start_child,
         uses_attempt,
-        keeps_records: uses_attempt || has_cleanup(expr),
-        mutable_names: mutable_names(expr),
-        assigned_by_functions: crate::expr_walk::assigned_by_functions(expr),
+        keeps_records: uses_attempt || facts.mentions.cleanup,
+        mutable_names: facts.mentions.mutable.clone(),
+        assigned_by_functions: facts.assigned_by_functions.clone(),
         must_box: known.must_box.clone(),
-        owners: owners.clone(),
+        owners: facts.owners.clone(),
         roots_in_cells: known.roots_in_cells.clone(),
         statement_calls: statement_calls(expr),
         ..Emitter::default()
@@ -16268,11 +16275,10 @@ fn emit_program_knowing<M: Machine + Default>(
     collect_records(expr, &mut emitter);
     collect_functions(expr, &mut emitter);
 
-    emitter.global_uses = GlobalUses::of_program(expr);
-    emitter.shared_globals = emitter.global_uses.captured_by_functions(expr);
+    emitter.global_uses = Rc::clone(&facts.global_uses);
+    emitter.shared_globals = facts.shared_globals.clone();
 
-    let uses_foreign =
-        crate::expr_references_any_name(expr, &HashSet::from_iter(["__extern".to_owned()]));
+    let uses_foreign = facts.uses_foreign;
     if uses_foreign {
         emitter.asm.use_foreign_libraries();
     }
@@ -16306,7 +16312,7 @@ fn emit_program_knowing<M: Machine + Default>(
     let frame_patch = emitter.asm.sub_sp_placeholder();
     emitter.asm.mov_fp_sp();
     let ready = emitter.asm.code_end();
-    if crate::expr_references_any_name(expr, &HashSet::from_iter(["__lasting".to_owned()])) {
+    if facts.uses_lasting {
         emitter.emit_lasting_roots();
     }
 

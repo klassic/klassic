@@ -30,11 +30,11 @@ println(areas)
 println(size(areas))
 println(a1 + a2 + a3)
 
-mutable acc = #Counter(0, 0)
+mutable acc = Counter { total = 0; count = 0 }
 mutable i = 0
 while(i < 20000) {
   val s = if(mod(i, 2) == 0) Circle(mod(i, 7)) else Rectangle(mod(i, 5), mod(i, 3))
-  acc = #Counter(acc.total + area(s), acc.count + 1)
+  acc = Counter { total = acc.total + area(s); count = acc.count + 1 }
   i = i + 1
 }
 println(acc.total)

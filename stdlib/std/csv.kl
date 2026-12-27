@@ -193,7 +193,7 @@ def format(rows: List<List<String>>): String =
   if(isEmpty(rows)) "" else join(map(rows)((row) => formatLine(row)), "\n") + "\n"
 
 // The values of a CSV text whose first row has the names of the columns, of the type
-// that the place of the call asks for: `val people: List<#Person> = decodeCsv(text)`.
+// that the place of the call asks for: `val people: List<Person> = decodeCsv(text)`.
 // A column that the type does not have is passed over. An empty field is null for a
 // `T?`. What does not fit is a run-time error, `row 3: age needs a whole number`.
 def decodeCsv(text: String): List<'a> where JsonForm<'a> = {

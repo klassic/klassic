@@ -1,0 +1,68 @@
+import std.gui
+import std.result
+
+// Tiles: a list box whose lines stand beside each other.
+
+def steps(): Unit = { step(false); step(false) }
+
+val win = window("Tiles", 560, 360)
+val files = tiles(win, ["Documents", "Pictures of the summer", "Music", "report.pdf", "notes"], (at) => println("chosen #{at}"))
+mutable at = 0
+foreach(icon in ["folder", "image", "star", "tests/gui/checks.png", "edit"]) {
+  setRowIcon(files, at, icon)
+  at += 1
+}
+onActivate(files, (at) => println("opened #{cell(files, at, 0)}"))
+show(win)
+steps()
+println("#{rowCount(files)} tiles, #{selected(files)} chosen")
+
+choose(files, 2)
+steps()
+files.select(4)
+steps()
+println(selected(files))
+pressKey(files, "Enter")
+steps()
+
+// Several at once
+setMultiSelect(files)
+selectRows(files, [3, 1])
+steps()
+println(selectedRows(files))
+
+// Check boxes
+setCheckable(files, (row, on) => println("#{cell(files, row, 0)}: #{on}"))
+toggleRow(files, 2)
+steps()
+checkRow(files, 0)
+println(checkedRows(files))
+
+// Another order, with all that belongs to a tile
+dragRows(files, files, (row, place) => {
+  println("#{row} to #{place}")
+  moveRow(files, row, place)
+})
+dragRow(files, 2, files, 0)
+steps()
+println("#{cell(files, 0, 0)} #{cell(files, 1, 0)} #{checkedRows(files)} #{selectedRows(files)}")
+
+setRowStyle(files, 1, color = "#b45309", bold = true)
+println(addRow(files, ["new"]))
+removeRow(files, 0)
+steps()
+println("#{rowCount(files)}, #{selectedRows(files)}")
+
+// Many, and none
+setItems(files, ["a" "b" "c"])
+steps()
+println("#{rowCount(files)}, #{selected(files)}")
+setItems(files, [])
+setPlaceholder(files, "No files here")
+steps()
+setWindowSize(win, 300, 200)
+steps()
+setEnabled(files, false)
+steps()
+
+println(attempt(() => { tiles(win, [], (at) => (), 500); () }))

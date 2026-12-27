@@ -185,13 +185,20 @@ jobs:
           sudo apt-get install -y postgresql mysql-server redis-server
           cargo test --test postgres --test mysql --test redis -- --include-ignored
 
+      - name: Build release binary
+        id: linux-release
+        if: ${{ !cancelled() }}
+        run: cargo build --release
+
+      # Some 70 programs with all of std.gui: an optimized compiler builds them
+      # in a quarter of the time.
       - name: Run std.gui on a virtual display
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-0t64 xvfb
-          xvfb-run -a cargo test --test gui -- --include-ignored
+          xvfb-run -a cargo test --release --test gui -- --include-ignored
 
       - name: Upload native GC acceptance samples
         if: ${{ !cancelled() }}
@@ -200,11 +207,6 @@ jobs:
           name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/klassic-gc-acceptance
           if-no-files-found: error
-
-      - name: Build release binary
-        id: linux-release
-        if: ${{ !cancelled() }}
-        run: cargo build --release
 
       - name: Verify native mutators execute in parallel
         if: ${{ !cancelled() && steps.linux-release.outcome == 'success' }}
@@ -293,13 +295,15 @@ jobs:
       - name: Test
         run: cargo test --no-fail-fast
 
+      # Some 70 programs with all of std.gui: an optimized compiler builds them
+      # in a quarter of the time.
       - name: Run std.gui on a virtual display
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-0t64 xvfb
-          xvfb-run -a cargo test --test gui -- --include-ignored
+          xvfb-run -a cargo test --release --test gui -- --include-ignored
 
       - name: Verify native mutators execute in parallel
         if: ${{ !cancelled() }}

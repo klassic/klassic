@@ -363,6 +363,7 @@ fn pattern_names(pattern: &Pattern, out: &mut Vec<String>) {
                 pattern_names(arg, out);
             }
         }
+        Pattern::Field { value, .. } => pattern_names(value, out),
         _ => {}
     }
 }

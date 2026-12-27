@@ -163,19 +163,19 @@ private def treePair(t: SortedTree<'k, 'v>): ('k, 'v)? = t match {
 }
 
 // An empty map with the smallest key first.
-def sortedMap() = #SortedMap(SortedTip, (x, y) => x < y)
+def sortedMap() = SortedMap { tree = SortedTip; before = (x, y) => x < y }
 
 // An empty map in an order of your own: `before(x, y)` says whether the key `x`
 // comes before `y`. Two keys of which neither comes first are the same key.
-def sortedMapBy(before: ('k, 'k) => Boolean): #SortedMap<'k, 'v> = #SortedMap(SortedTip, before)
+def sortedMapBy(before: ('k, 'k) => Boolean): SortedMap<'k, 'v> = SortedMap { tree = SortedTip; before }
 
 // An empty set with the smallest element first.
-def sortedSet() = #SortedSet(SortedTip, (x, y) => x < y)
+def sortedSet() = SortedSet { tree = SortedTip; before = (x, y) => x < y }
 
 // An empty set in an order of your own.
-def sortedSetBy(before: ('k, 'k) => Boolean): #SortedSet<'k> = #SortedSet(SortedTip, before)
+def sortedSetBy(before: ('k, 'k) => Boolean): SortedSet<'k> = SortedSet { tree = SortedTip; before }
 
-private def mapKept(m: #SortedMap<'k, 'v>, p: ('k, 'v) => Boolean): #SortedMap<'k, 'v> = {
+private def mapKept(m: SortedMap<'k, 'v>, p: ('k, 'v) => Boolean): SortedMap<'k, 'v> = {
   val keys: Array<'k> = Array#empty()
   val values: Array<'v> = Array#empty()
   treeForeach(m.tree, (k, v) => {
@@ -184,19 +184,19 @@ private def mapKept(m: #SortedMap<'k, 'v>, p: ('k, 'v) => Boolean): #SortedMap<'
       values.push(v)
     }
   })
-  #SortedMap(treeOf(keys, values, 0, Array#size(keys)), m.before)
+  SortedMap { tree = treeOf(keys, values, 0, Array#size(keys)); before = m.before }
 }
 
-private def setKept(s: #SortedSet<'k>, p: ('k) => Boolean): #SortedSet<'k> =
-  #SortedSet(mapKept(#SortedMap(s.tree, s.before), (k, v) => p(k)).tree, s.before)
+private def setKept(s: SortedSet<'k>, p: ('k) => Boolean): SortedSet<'k> =
+  SortedSet { tree = mapKept(SortedMap { tree = s.tree; before = s.before }, (k, v) => p(k)).tree; before = s.before }
 
 extension <k, v>(this: SortedMap<k, v>) {
   // The map with `value` for `key`, instead of an earlier value if there is one.
-  def put(key: k, value: v): #SortedMap<k, v> = #SortedMap(treePut(this.tree, key, value, this.before), this.before)
+  def put(key: k, value: v): SortedMap<k, v> = SortedMap { tree = treePut(this.tree, key, value, this.before); before = this.before }
   // The map with all of `pairs`; of two values for one key the last one stays.
-  def putAll(pairs: List<(k, v)>): #SortedMap<k, v> =
-    #SortedMap(foldLeft(pairs)(this.tree)((t, p) => treePut(t, p._1, p._2, this.before)), this.before)
-  def remove(key: k): #SortedMap<k, v> = #SortedMap(treeRemove(this.tree, key, this.before), this.before)
+  def putAll(pairs: List<(k, v)>): SortedMap<k, v> =
+    SortedMap { tree = foldLeft(pairs)(this.tree)((t, p) => treePut(t, p._1, p._2, this.before)); before = this.before }
+  def remove(key: k): SortedMap<k, v> = SortedMap { tree = treeRemove(this.tree, key, this.before); before = this.before }
   def get(key: k): v? = treeFind(this.tree, key, this.before) match {
     case SortedTip => null
     case SortedNode(_, _, value, _, _) => value
@@ -212,7 +212,7 @@ extension <k, v>(this: SortedMap<k, v>) {
   def values(): List<v> = treeItems(this.tree, 0, treeSize(this.tree), (k, v) => v, [])
   def pairs(): List<(k, v)> = treeItems(this.tree, 0, treeSize(this.tree), (k, v) => (k, v), [])
   def foreach(f) = treeForeach(this.tree, f)
-  def mapValues(f) = #SortedMap(treeMap(this.tree, f), this.before)
+  def mapValues(f) = SortedMap { tree = treeMap(this.tree, f); before = this.before }
   def filter(p) = mapKept(this, p)
   // The first and the last pair, null in an empty map.
   def first(): (k, v)? = treePair(treeAt(this.tree, 0))
@@ -234,10 +234,10 @@ extension <k, v>(this: SortedMap<k, v>) {
 }
 
 extension <k>(this: SortedSet<k>) {
-  def add(item: k): #SortedSet<k> = #SortedSet(treePut(this.tree, item, true, this.before), this.before)
-  def addAll(items: List<k>): #SortedSet<k> =
-    #SortedSet(foldLeft(items)(this.tree)((t, x) => treePut(t, x, true, this.before)), this.before)
-  def remove(item: k): #SortedSet<k> = #SortedSet(treeRemove(this.tree, item, this.before), this.before)
+  def add(item: k): SortedSet<k> = SortedSet { tree = treePut(this.tree, item, true, this.before); before = this.before }
+  def addAll(items: List<k>): SortedSet<k> =
+    SortedSet { tree = foldLeft(items)(this.tree)((t, x) => treePut(t, x, true, this.before)); before = this.before }
+  def remove(item: k): SortedSet<k> = SortedSet { tree = treeRemove(this.tree, item, this.before); before = this.before }
   def contains(item: k): Boolean = treeSize(treeFind(this.tree, item, this.before)) > 0
   def size(): Int = treeSize(this.tree)
   def isEmpty(): Boolean = treeSize(this.tree) == 0

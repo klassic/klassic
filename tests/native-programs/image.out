@@ -19,7 +19,7 @@ fit: 20x13 2710601270
 crop: 10x11 405611410
 true
 true
-[#Pixel(0, 0, 255, 255), #Pixel(128, 0, 127, 255), #Pixel(0, 0, 255, 255)]
+[Pixel { red = 0; green = 0; blue = 255; alpha = 255 }, Pixel { red = 128; green = 0; blue = 127; alpha = 255 }, Pixel { red = 0; green = 0; blue = 255; alpha = 255 }]
 Err(the image is neither a PNG nor a JPEG file)
 Err(the image has 23 by 17 pixels, more than the 100 allowed)
 Err(the image is damaged: it ends too early)

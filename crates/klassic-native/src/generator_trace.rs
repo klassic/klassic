@@ -137,7 +137,7 @@ impl<M: Machine> Emitter<M> {
         let entry = self.trace_entry();
         self.asm.branch(entry, BranchKind::Link);
         self.note_call_site();
-        self.note_end();
+        self.note_failure();
     }
 
     /// The routine that lists the calls and ends the program.

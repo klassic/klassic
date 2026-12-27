@@ -2259,10 +2259,17 @@ private def guiMakeTable(id: Int): Unit = {
   val table = guiIsTable(guiKind(id))
   // LVS_REPORT | LVS_SHOWSELALWAYS | LVS_OWNERDATA | LVS_SHAREIMAGELISTS,
   // LVS_SINGLESEL, LVS_NOCOLUMNHEADER
-  guiControl(id, "SysListView32", guiTabStop + 1 + 8 + 4096 + 64 + (if(guiInts[id][pMany] == 1) 0 else 4) + (if(table) 0 else 16384))
+  // For tiles LVS_ICON | LVS_AUTOARRANGE in place of LVS_REPORT
+  val tiles = guiIsTiles(id)
+  guiControl(id, "SysListView32", guiTabStop + (if(tiles) 256 else 1) + 8 + 4096 + 64 + (if(guiInts[id][pMany] == 1) 0 else 4) + (if(table) 0 else 16384))
   val view = guiHandle(id)
-  // LVM_SETEXTENDEDLISTVIEWSTYLE: LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER
-  guiSend(view, 4150, 0L, 65568L)
+  // LVM_SETEXTENDEDLISTVIEWSTYLE: LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER, and
+  // LVS_EX_HIDELABELS for tiles, which draw their texts themselves
+  guiSend(view, 4150, 0L, if(tiles) 196608L else 65568L)
+  if(tiles) {
+    // LVM_SETTOOLTIPS: Windows would show each text that it does not draw.
+    guiSend(view, 4170, 0L, 0L)
+  }
   val before = guiStackTop
   mutable at = 0
   while(at < guiHeads[id].size()) {
@@ -2294,10 +2301,19 @@ private def guiDressTable(id: Int): Unit = {
   guiSend(view, 4134, 0L, ground)
   guiSend(view, 4132, 0L, long(guiColorRef(guiInk(id))))
   // A line is as tall as the pictures beside it could be: LVM_SETIMAGELIST with
-  // LVSIL_SMALL
+  // LVSIL_SMALL. A tile is nothing but a picture: LVSIL_NORMAL and
+  // LVM_SETICONSPACING.
   val old = guiLongs[id][hLines]
-  guiLongs[id][hLines] = imageListCreate(1, guiDots(guiLineOfList(id)) - 1, 0, 1, 1)
-  guiSend(view, 4099, 1L, guiLongs[id][hLines])
+  if(guiIsTiles(id)) {
+    val wide = guiDots(guiTileWide(id))
+    val tall = guiDots(guiTileTall(id))
+    guiLongs[id][hLines] = imageListCreate(wide, tall, 0, 1, 1)
+    guiSend(view, 4099, 0L, guiLongs[id][hLines])
+    guiSend(view, 4149, 0L, long(tall + guiDots(8)) * 65536L + long(wide + guiDots(8)))
+  } else {
+    guiLongs[id][hLines] = imageListCreate(1, guiDots(guiLineOfList(id)) - 1, 0, 1, 1)
+    guiSend(view, 4099, 1L, guiLongs[id][hLines])
+  }
   if(old != 0L) {
     imageListDestroy(old)
     ()
@@ -2388,8 +2404,24 @@ private def backendNarrow(id: Int): Unit = {
   ()
 }
 
+// Put the tiles beside each other again. The scroll bar at the side comes after the
+// first time and takes some of their room, hence the second.
+private def guiArrangeTiles(id: Int): Unit = {
+  val view = guiHandle(id)
+  guiMuted += 1
+  // LVM_ARRANGE
+  guiSend(view, 4118, 0L, 0L)
+  // SB_HORZ, WS_HSCROLL
+  if((getWindowLong(view, -16) & 1048576L) != 0L) {
+    guiSend(view, 4118, 0L, 0L)
+    showScrollBar(view, 0, 0)
+  }
+  guiMuted -= 1
+  guiInvalidate(view)
+}
+
 // Give the columns their widths; those without one share what is left.
-private def guiStretch(id: Int): Unit = {
+private def guiStretch(id: Int): Unit = if(guiIsTiles(id)) guiArrangeTiles(id) else {
   val view = guiHandle(id)
   val count = guiHeads[id].size()
   val rows = guiShownRows(id)
@@ -2519,8 +2551,9 @@ private def guiSettleChoices(): Unit = while(guiUnsettled.size() > 0) {
 }
 
 // An icon of a row or a node, with its upper left corner at (x, y).
-private def guiDrawSign(graphics: Long, id: Int, sign: String, color: Int, x: Int, y: Int): Unit = {
-  val size = guiDots(guiSignSize)
+private def guiDrawSign(graphics: Long, id: Int, sign: String, color: Int, x: Int, y: Int): Unit = guiDrawSignAs(graphics, id, sign, color, x, y, guiDots(guiSignSize))
+
+private def guiDrawSignAs(graphics: Long, id: Int, sign: String, color: Int, x: Int, y: Int, size: Int): Unit = {
   if(guiIsFile(sign)) {
     val (left, top, width, height) = guiSignFrame(sign, double(size))
     guiPaintShape(0L, graphics, GuiPicture(double(x) + left, double(y) + top, width, height, sign))
@@ -2529,7 +2562,71 @@ private def guiDrawSign(graphics: Long, id: Int, sign: String, color: Int, x: In
   }
 }
 
-private def guiPaintLine(id: Int, line: Int, dc: Long): Unit = {
+// A tile: its picture in the middle above one or two lines of text.
+// Where the tile of line `line` is, in points.
+private def backendTilePlace(id: Int, line: Int): (Int, Int) = {
+  val before = guiStackTop
+  val rectangle = guiRoom(16L)
+  // LVM_GETITEMRECT with LVIR_ICON
+  __pokeWord(rectangle, 1L)
+  guiSend(guiHandle(id), 4110, long(line), rectangle)
+  val left = guiInt32(rectangle) + (guiInt32(rectangle + 8L) - guiInt32(rectangle) - guiDots(guiTileWide(id))) / 2
+  val top = guiInt32(rectangle + 4L)
+  guiStackTop = before
+  (guiPoints(left), guiPoints(top))
+}
+
+// A tile is dragged close to an edge: show more of what is there.
+private def guiScrollTiles(id: Int, y: Int): Unit = {
+  val before = guiStackTop
+  val inside = guiRoom(16L)
+  getClientRect(guiHandle(id), inside)
+  val step = if(y < guiDots(16)) -guiDots(24) else if(y > guiInt32(inside + 12L) - guiDots(16)) guiDots(24) else 0
+  guiStackTop = before
+  if(step != 0) {
+    // LVM_SCROLL
+    guiSend(guiHandle(id), 4116, 0L, long(step))
+  }
+}
+
+private def guiPaintTile(id: Int, line: Int, dc: Long): Unit = {
+  val view = guiHandle(id)
+  val before = guiStackTop
+  val rectangle = guiRoom(16L)
+  // LVM_GETITEMRECT with LVIR_ICON
+  __pokeWord(rectangle, 1L)
+  guiSend(view, 4110, long(line), rectangle)
+  val wide = guiDots(guiTileWide(id))
+  val left = guiInt32(rectangle) + (guiInt32(rectangle + 8L) - guiInt32(rectangle) - wide) / 2
+  val top = guiInt32(rectangle + 4L)
+  val tall = guiDots(guiTileTall(id))
+  val size = guiDots(guiInts[id][pHigh])
+  val chosen = sendMessage(view, 4140, long(line), 2L) != 0L
+  val hot = guiInts[id][pHot] == line + 1 && guiInts[id][pEnabled] == 1
+  val (sign, color) = guiCellSign(id, line, 0)
+  val (ink, ground, bold) = guiCellLook(id, guiRowAt(id, line), 0, chosen)
+  val field = guiFieldColor(id)
+  guiFill(dc, left, top, left + wide, top + tall, field)
+  guiWithGraphics(dc, (graphics) => {
+    guiBoxed(graphics, left, top, wide - 1, tall - 1, 6, if(chosen) guiToneOf(toneChosen) else if(ground >= 0) ground else if(hot) guiToneOf(toneOver) else -1, if(chosen && guiShowsFocus(id) && line == guiFocusedLine(id)) guiToneOf(toneAccent) else -1)
+    if(sign != "") {
+      guiDrawSignAs(graphics, id, sign, color, left + (wide - size) / 2, top + guiDots(8), size)
+    }
+    if(guiCheckable[id]) {
+      guiDrawTick(graphics, id, guiRowAt(id, line), left + guiDots(6), top + guiDots(6))
+    }
+  })
+  // DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL | DT_END_ELLIPSIS
+  guiWriteAs(dc, guiCell(id, line, 0), guiCellFont(id, bold), ink, left + guiDots(6), top + size + guiDots(14), left + wide - guiDots(6), top + tall - guiDots(4), 1 + 16 + 2048 + 8192 + 32768)
+  // Where a tile would come that the user is dragging
+  if(guiDropInto == id && (guiDropLine == line || (guiDropLine == line + 1 && guiDropLine == guiShownRows(id)))) {
+    val edge = if(guiDropLine == line) left else left + wide - guiDots(2)
+    guiFill(dc, edge, top + guiDots(4), edge + guiDots(2), top + tall - guiDots(4), guiToneOf(toneAccent))
+  }
+  guiStackTop = before
+}
+
+private def guiPaintLine(id: Int, line: Int, dc: Long): Unit = if(guiIsTiles(id)) guiPaintTile(id, line, dc) else {
   val view = guiHandle(id)
   val before = guiStackTop
   val rectangle = guiRoom(16L)
@@ -2563,13 +2660,19 @@ private def guiPaintLine(id: Int, line: Int, dc: Long): Unit = {
     if(ground >= 0) {
       guiFill(dc, x, top, if(column == seen[seen.size() - 1]) right else x + width, top + height, if(hot) guiMix(ground, guiInk(id), 94) else ground)
     }
+    val begin = x + guiDots(guiIndent(id, line, column))
+    val arrow = if(column == 0) guiArrowOf(id, line) else -1
+    if(arrow >= 0) {
+      val size = guiDots(14)
+      guiWithGraphics(dc, (graphics) => guiDrawSignAs(graphics, id, if(arrow == 1) "down" else "right", -1, x + guiDots(9 + guiArrowPlace(id, line)), top + (height - size) / 2, size))
+    }
     if(column == 0 && guiCheckable[id]) {
-      guiWithGraphics(dc, (graphics) => guiDrawTick(graphics, id, row, x + guiDots(12), top + (height - guiDots(18)) / 2))
+      guiWithGraphics(dc, (graphics) => guiDrawTick(graphics, id, row, begin + guiDots(12), top + (height - guiDots(18)) / 2))
     }
     if(sign != "") {
-      guiWithGraphics(dc, (graphics) => guiDrawSign(graphics, id, sign, color, x + guiDots(12 + guiBefore(id, column) - guiSignRoom), top + (height - guiDots(guiSignSize)) / 2))
+      guiWithGraphics(dc, (graphics) => guiDrawSign(graphics, id, sign, color, begin + guiDots(12 + guiBefore(id, column) - guiSignRoom), top + (height - guiDots(guiSignSize)) / 2))
     }
-    val from = x + guiDots(12 + guiBefore(id, column))
+    val from = begin + guiDots(12 + guiBefore(id, column))
     val kind = guiCellKind(id, column)
     if(kind == 0) {
       if(!guiIsNarrow(id)) {
@@ -2583,8 +2686,12 @@ private def guiPaintLine(id: Int, line: Int, dc: Long): Unit = {
     }
     x += width
   }
-  // Where a row would come that the user is dragging
-  if(guiDropInto == id && (guiDropLine == line || (guiDropLine == line + 1 && guiDropLine == guiShownRows(id)))) {
+  // Where a row would come that the user is dragging, or what it would go under
+  if(guiIsOutline(id)) {
+    if(guiDropInto == id && guiDropLine == line) {
+      guiWithGraphics(dc, (graphics) => guiBoxed(graphics, left + guiDots(2), top + 1, right - left - guiDots(4), height - 2, 4, -1, guiToneOf(toneAccent)))
+    }
+  } else if(guiDropInto == id && (guiDropLine == line || (guiDropLine == line + 1 && guiDropLine == guiShownRows(id)))) {
     val edge = if(guiDropLine == line) top else top + height - guiDots(2)
     guiFill(dc, left + guiDots(4), edge, right - guiDots(4), edge + guiDots(2), guiToneOf(toneAccent))
   }
@@ -2765,11 +2872,15 @@ private def guiRowOver(): Unit = {
   val old = (guiDropInto, guiDropLine)
   val line = if(into < 0) -1 else {
     screenToClient(guiHandle(into), point)
-    if(guiIsTree(guiKind(into))) guiNodeUnder(into, guiInt32(point), guiInt32(point + 4L)) else {
+    if(guiIsTree(guiKind(into))) guiNodeUnder(into, guiInt32(point), guiInt32(point + 4L))
+    else if(guiIsTiles(into)) {
+      guiScrollTiles(into, guiInt32(point + 4L))
+      guiTileGap(into, guiPoints(guiInt32(point)), guiPoints(guiInt32(point + 4L)))
+    } else {
       val tall = guiDots(guiLineTall)
       val y = guiInt32(point + 4L) - (if(guiIsTable(guiKind(into))) tall else 0)
       guiScrollNear(into, y, tall)
-      guiBetween(int(sendMessage(guiHandle(into), 4135, 0L, 0L)) + (y + tall / 2) / tall, 0, guiShownRows(into))
+      if(guiIsOutline(into)) guiLineAt(into, guiInt32(point), guiInt32(point + 4L))._1 else guiBetween(int(sendMessage(guiHandle(into), 4135, 0L, 0L)) + (y + tall / 2) / tall, 0, guiShownRows(into))
     }
   }
   val good = guiDragOver(into, line)
@@ -2845,6 +2956,11 @@ private def guiBoxAt(id: Int, x: Int, y: Int): Int = if(!guiCheckable[id] || gui
   val rectangle = guiRoom(16L)
   val tree = guiIsTree(guiKind(id))
   val line = if(tree) guiNodeUnder(id, x, y) else guiLineAt(id, x, y)._1
+  if(line >= 0 && guiIsTiles(id)) {
+    val (left, top) = backendTilePlace(id, line)
+    guiStackTop = before
+    return if(x < guiDots(left + 28) && y < guiDots(top + 28)) guiRowAt(id, line) else -1
+  }
   if(line >= 0) {
     if(tree) {
       // TVM_GETITEMRECT
@@ -2856,9 +2972,23 @@ private def guiBoxAt(id: Int, x: Int, y: Int): Int = if(!guiCheckable[id] || gui
     }
   }
   val first = if(guiMakesColumns && guiIsTable(guiKind(id))) guiTitlePlace(id, 0)._1 else 0
-  val left = guiInt32(rectangle) + first + guiDots(if(tree) 4 else 12)
+  val left = guiInt32(rectangle) + first + guiDots(if(tree) 4 else 12 + guiIndent(id, line, 0))
   guiStackTop = before
   if(line >= 0 && x >= left - guiDots(3) && x < left + guiDots(guiTickRoom - 4)) guiRowAt(id, line) else -1
+}
+
+// The line whose arrow is at (x, y), or -1.
+private def guiArrowAt(id: Int, x: Int, y: Int): Int = if(!guiIsOutline(id) || guiIsHidden(id, 0)) -1 else {
+  val before = guiStackTop
+  val line = guiLineAt(id, x, y)._1
+  val rectangle = guiRoom(16L)
+  if(line >= 0) {
+    // LVM_GETITEMRECT with LVIR_BOUNDS
+    guiSend(guiHandle(id), 4110, long(line), rectangle)
+  }
+  val left = guiInt32(rectangle) + (if(guiMakesColumns) guiTitlePlace(id, 0)._1 else 0) + guiDots(6 + guiArrowPlace(id, line))
+  guiStackTop = before
+  if(guiArrowOf(id, line) >= 0 && x >= left && x < left + guiDots(20)) line else -1
 }
 
 private def backendCellKind(id: Int, column: Int): Unit = guiInvalidate(guiHandle(id))
@@ -4346,7 +4476,7 @@ private def guiCommanded(command: Int): Unit = {
     id += 60000
   }
   if(found >= 0) {
-    click(#Widget(found))
+    click(Widget { id = found })
   }
 }
 
@@ -5079,7 +5209,7 @@ private def guiCanvasKey(id: Int, window: Long, key: String, mods: Int, message:
 private def guiPress(id: Int): Unit = {
   val kind = guiKind(id)
   if(guiIsRadio(kind)) guiPicked(id)
-  else if(guiInts[id][pEnabled] == 1) click(#Widget(id))
+  else if(guiInts[id][pEnabled] == 1) click(Widget { id })
 }
 
 // ---- what Windows tells
@@ -5262,7 +5392,7 @@ private def guiPaintBelow(id: Int, dc: Long): Unit = {
   val shown = guiShownRows(id) - int(sendMessage(window, 4135, 0L, 0L))
   val head = if(guiIsTable(guiKind(id))) guiDots(guiLineTall) else 0
   val end = head + shown * guiDots(guiLineOfList(id))
-  if(shown >= 0 && end < guiInt32(inner + 12L)) {
+  if(shown >= 0 && end < guiInt32(inner + 12L) && !guiIsTiles(id)) {
     guiFill(dc, 0, end, guiInt32(inner + 8L), guiInt32(inner + 12L), guiFieldColor(id))
   }
   if(guiTexts[id][tHint] != "" && guiShownRows(id) == 0) {
@@ -6065,6 +6195,13 @@ private def guiLinesSay(id: Int, kind: Int, window: Long, message: Int, first: L
     guiTreeWakes = false
     guiKeysMoved(id, window, message == 7)
     answer
+  } else if(guiMakesOutline && (message == 513 || message == 515) && guiArrowAt(id, guiLow(second), guiHigh(second)) >= 0) {
+    val line = guiArrowAt(id, guiLow(second), guiHigh(second))
+    guiKeysSeen = false
+    guiCloseEditor(id, true)
+    setFocus(window)
+    guiTurnArrow(id, line)
+    0L
   } else if((message == 513 || message == 515) && guiBoxAt(id, guiLow(second), guiHigh(second)) >= 0) {
     // A press on a check box, or the second one of two quick ones
     guiKeysSeen = false

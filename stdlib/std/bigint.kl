@@ -322,9 +322,9 @@ private def limbsDivide(a: Array<Long>, b: Array<Long>): (Array<Long>, Array<Lon
 
 // ---------- making numbers ---------------------------------------------------
 
-private def bigSigned(negative: Boolean, limbs: Array<Long>): #BigInt = #BigInt(negative && limbs.size() > 0, limbs)
+private def bigSigned(negative: Boolean, limbs: Array<Long>): BigInt = BigInt { negative = negative && limbs.size() > 0; limbs }
 
-private def bigAdd(a: #BigInt, b: #BigInt, negate: Boolean): #BigInt = {
+private def bigAdd(a: BigInt, b: BigInt, negate: Boolean): BigInt = {
   val bNegative = b.negative != negate
   if(a.negative == bNegative) return bigSigned(a.negative, limbsAdd(a.limbs, b.limbs))
   if(limbsCompare(a.limbs, b.limbs) >= 0) bigSigned(a.negative, limbsSubtract(a.limbs, b.limbs))
@@ -332,7 +332,7 @@ private def bigAdd(a: #BigInt, b: #BigInt, negate: Boolean): #BigInt = {
 }
 
 // `n` as a number without limits.
-def big(n: Long): #BigInt = {
+def big(n: Long): BigInt = {
   val limbs: Array<Long> = Array#empty()
   // Counted below zero, where there is room for the least `Long`.
   mutable rest = if(n > 0L) -n else n
@@ -340,7 +340,7 @@ def big(n: Long): #BigInt = {
     limbs.push(-(rest % 1073741824L))
     rest = rest / 1073741824L
   }
-  #BigInt(n < 0L, limbs)
+  BigInt { negative = n < 0L; limbs }
 }
 
 private def bigDigit(byte: Int): Int =
@@ -379,7 +379,7 @@ private def bigCheckBase(base: Int): Unit =
 
 // The number that `text` writes to the base 2 to 36: digits, letters in either case,
 // and a sign if need be.
-def parseBigInt(text: String, base: Int = 10): #BigInt = {
+def parseBigInt(text: String, base: Int = 10): BigInt = {
   bigCheckBase(base)
   if(!isBigInt(text, base)) __fail("\"#{text}\" is not a whole number to the base #{base}")
   val start = bigStart(text)
@@ -420,7 +420,7 @@ private def bigRead(text: String, from: Int, to: Int, base: Int): Array<Long> = 
 }
 
 // The number in `bytes`, the highest first, as cryptography writes them.
-def bigOfBytes(bytes: Array<Byte>): #BigInt = {
+def bigOfBytes(bytes: Array<Byte>): BigInt = {
   val limbs: Array<Long> = Array#empty()
   mutable value = 0L
   mutable bits = 0
@@ -436,25 +436,25 @@ def bigOfBytes(bytes: Array<Byte>): #BigInt = {
     i -= 1
   }
   limbs.push(value)
-  #BigInt(false, limbsTrim(limbs))
+  BigInt { negative = false; limbs = limbsTrim(limbs) }
 }
 
 // ---------- calculating ------------------------------------------------------
 
-private def bigMultiply(a: #BigInt, b: #BigInt): #BigInt = bigSigned(a.negative != b.negative, limbsMultiply(a.limbs, b.limbs))
+private def bigMultiply(a: BigInt, b: BigInt): BigInt = bigSigned(a.negative != b.negative, limbsMultiply(a.limbs, b.limbs))
 
-private def bigDivide(a: #BigInt, b: #BigInt): (#BigInt, #BigInt) = {
+private def bigDivide(a: BigInt, b: BigInt): (BigInt, BigInt) = {
   if(b.limbs.size() == 0) __fail("division by zero")
   val (quotient, rest) = limbsDivide(a.limbs, b.limbs)
   (bigSigned(a.negative != b.negative, quotient), bigSigned(a.negative, rest))
 }
 
-private def bigModulo(a: #BigInt, b: #BigInt): #BigInt = {
+private def bigModulo(a: BigInt, b: BigInt): BigInt = {
   val (_, rest) = bigDivide(a, b)
   if(rest.negative) bigSigned(false, limbsSubtract(b.limbs, rest.limbs)) else rest
 }
 
-private def bigPower(a: #BigInt, exponent: Int): #BigInt = {
+private def bigPower(a: BigInt, exponent: Int): BigInt = {
   if(exponent < 0) __fail("the exponent #{exponent} is below 0")
   mutable result = big(1L)
   mutable square = a
@@ -467,10 +467,10 @@ private def bigPower(a: #BigInt, exponent: Int): #BigInt = {
   result
 }
 
-private def bigBit(a: #BigInt, at: Int): Boolean =
+private def bigBit(a: BigInt, at: Int): Boolean =
   at / 30 < a.limbs.size() && ((a.limbs[at / 30] >> (at % 30)) & 1L) == 1L
 
-private def bigPowerModulo(a: #BigInt, exponent: #BigInt, modulus: #BigInt): #BigInt = {
+private def bigPowerModulo(a: BigInt, exponent: BigInt, modulus: BigInt): BigInt = {
   if(exponent.negative) return bigPowerModulo(bigInverse(a, modulus), bigSigned(false, exponent.limbs), modulus)
   mutable result = bigModulo(big(1L), modulus)
   val base = bigModulo(a, modulus)
@@ -483,7 +483,7 @@ private def bigPowerModulo(a: #BigInt, exponent: #BigInt, modulus: #BigInt): #Bi
   result
 }
 
-private def bigGcd(a: #BigInt, b: #BigInt): #BigInt = {
+private def bigGcd(a: BigInt, b: BigInt): BigInt = {
   mutable x = a.limbs
   mutable y = b.limbs
   while(y.size() > 0) {
@@ -491,10 +491,10 @@ private def bigGcd(a: #BigInt, b: #BigInt): #BigInt = {
     x = y
     y = rest
   }
-  #BigInt(false, x)
+  BigInt { negative = false; limbs = x }
 }
 
-private def bigInverse(a: #BigInt, modulus: #BigInt): #BigInt = {
+private def bigInverse(a: BigInt, modulus: BigInt): BigInt = {
   mutable x = bigModulo(a, modulus)
   mutable y = bigSigned(false, modulus.limbs)
   mutable u = big(1L)
@@ -512,25 +512,25 @@ private def bigInverse(a: #BigInt, modulus: #BigInt): #BigInt = {
 }
 
 // Newton's method from above.
-private def bigRoot(a: #BigInt): #BigInt = {
+private def bigRoot(a: BigInt): BigInt = {
   if(a.negative) __fail("a number below 0 has no square root")
   if(a.limbs.size() == 0) return a
   mutable root = limbsShiftLeft(big(1L).limbs, (limbsBits(a.limbs) + 1) / 2)
   while(true) {
     val (quotient, _) = limbsDivide(a.limbs, root)
     val next = limbsShiftRight(limbsAdd(root, quotient), 1)
-    if(limbsCompare(next, root) >= 0) return #BigInt(false, root)
+    if(limbsCompare(next, root) >= 0) return BigInt { negative = false; limbs = root }
     root = next
   }
   a
 }
 
-private def bigCompare(a: #BigInt, b: #BigInt): Int =
+private def bigCompare(a: BigInt, b: BigInt): Int =
   if(a.negative != b.negative) (if(a.negative) -1 else 1)
   else if(a.negative) limbsCompare(b.limbs, a.limbs)
   else limbsCompare(a.limbs, b.limbs)
 
-private def bigText(a: #BigInt, base: Int): String = {
+private def bigText(a: BigInt, base: Int): String = {
   bigCheckBase(base)
   val rest = limbsPart(a.limbs, 0, a.limbs.size())
   val (count, worth) = bigChunk(base)
@@ -560,10 +560,10 @@ private def bigText(a: #BigInt, base: Int): String = {
   rawText(digits)
 }
 
-private def bigFitsLong(a: #BigInt): Boolean =
+private def bigFitsLong(a: BigInt): Boolean =
   limbsBits(a.limbs) < 64 || a.negative && a.limbs == big(-9223372036854775808L).limbs
 
-private def bigToLong(a: #BigInt): Long = {
+private def bigToLong(a: BigInt): Long = {
   if(!bigFitsLong(a)) __fail("the number is too large for a Long")
   mutable value = 0L
   mutable i = a.limbs.size() - 1
@@ -575,14 +575,14 @@ private def bigToLong(a: #BigInt): Long = {
 }
 
 // The nearest `Double`, the even one of two that are as near.
-private def bigToDouble(a: #BigInt): Double = {
+private def bigToDouble(a: BigInt): Double = {
   val bits = limbsBits(a.limbs)
   if(bits > 1024) return if(a.negative) -1.0 / 0.0 else 1.0 / 0.0
   val drop = if(bits > 62) bits - 62 else 0
   val top = limbsShiftRight(a.limbs, drop)
   // What is cut off matters only when it decides about the last bit.
   val cut = drop > 0 && limbsCompare(limbsShiftLeft(top, drop), a.limbs) != 0
-  mutable value = double(bigToLong(#BigInt(false, top)) | (if(cut) 1L else 0L))
+  mutable value = double(bigToLong(BigInt { negative = false; limbs = top }) | (if(cut) 1L else 0L))
   mutable i = 0
   while(i < drop) {
     value = value * 2.0
@@ -592,7 +592,7 @@ private def bigToDouble(a: #BigInt): Double = {
 }
 
 // Miller and Rabin's test, for a number above 1.
-private def bigIsPrime(a: #BigInt): Boolean = {
+private def bigIsPrime(a: BigInt): Boolean = {
   val primes = [2L 3L 5L 7L 11L 13L 17L 19L 23L 29L 31L 37L 41L 43L 47L 53L 59L 61L 67L 71L]
   foreach(prime in primes) {
     if(a == big(prime)) return true
@@ -602,7 +602,7 @@ private def bigIsPrime(a: #BigInt): Boolean = {
   val less = bigAdd(a, one, true)
   mutable twos = 0
   while(!bigBit(less, twos)) twos += 1
-  val odd = #BigInt(false, limbsShiftRight(less.limbs, twos))
+  val odd = BigInt { negative = false; limbs = limbsShiftRight(less.limbs, twos) }
   foreach(prime in primes) {
     mutable x = bigPowerModulo(big(prime), odd, a)
     mutable i = 1
@@ -616,51 +616,51 @@ private def bigIsPrime(a: #BigInt): Boolean = {
 }
 
 extension (this: BigInt) {
-  def plus(other: #BigInt): #BigInt = bigAdd(this, other, false)
-  def minus(other: #BigInt): #BigInt = bigAdd(this, other, true)
-  def times(other: #BigInt): #BigInt = bigMultiply(this, other)
+  def plus(other: BigInt): BigInt = bigAdd(this, other, false)
+  def minus(other: BigInt): BigInt = bigAdd(this, other, true)
+  def times(other: BigInt): BigInt = bigMultiply(this, other)
 
   // Without a fraction, and what is left with the sign of this one, as for `Int`.
-  def dividedBy(other: #BigInt): #BigInt = bigDivide(this, other)._1
-  def remainder(other: #BigInt): #BigInt = bigDivide(this, other)._2
+  def dividedBy(other: BigInt): BigInt = bigDivide(this, other)._1
+  def remainder(other: BigInt): BigInt = bigDivide(this, other)._2
 
   // Both at once.
-  def divided(other: #BigInt): (#BigInt, #BigInt) = bigDivide(this, other)
+  def divided(other: BigInt): (BigInt, BigInt) = bigDivide(this, other)
 
   // The remainder that is never below 0.
-  def modulo(other: #BigInt): #BigInt = bigModulo(this, other)
+  def modulo(other: BigInt): BigInt = bigModulo(this, other)
 
-  def negate(): #BigInt = bigSigned(!this.negative, this.limbs)
-  def abs(): #BigInt = bigSigned(false, this.limbs)
+  def negate(): BigInt = bigSigned(!this.negative, this.limbs)
+  def abs(): BigInt = bigSigned(false, this.limbs)
 
   // -1, 0 or 1.
   def sign(): Int = if(this.negative) -1 else if(this.limbs.size() == 0) 0 else 1
-  def compare(other: #BigInt): Int = bigCompare(this, other)
+  def compare(other: BigInt): Int = bigCompare(this, other)
 
-  def power(exponent: Int): #BigInt = bigPower(this, exponent)
+  def power(exponent: Int): BigInt = bigPower(this, exponent)
 
   // The remainder of a power, without making the power; and the number whose
   // product with this one leaves 1. Neither hides how long it takes, so for secrets
   // there is `std.crypto`.
-  def powerModulo(exponent: #BigInt, modulus: #BigInt): #BigInt = bigPowerModulo(this, exponent, modulus)
-  def inverseModulo(modulus: #BigInt): #BigInt = bigInverse(this, modulus)
+  def powerModulo(exponent: BigInt, modulus: BigInt): BigInt = bigPowerModulo(this, exponent, modulus)
+  def inverseModulo(modulus: BigInt): BigInt = bigInverse(this, modulus)
 
   // The largest number that divides both.
-  def gcd(other: #BigInt): #BigInt = bigGcd(this, other)
+  def gcd(other: BigInt): BigInt = bigGcd(this, other)
 
   // The square root without its fraction.
-  def squareRoot(): #BigInt = bigRoot(this)
+  def squareRoot(): BigInt = bigRoot(this)
 
   // Whether it is a prime number. The answer is certain below 3 * 10^23; above that,
   // a number made to deceive could pass.
   def isPrime(): Boolean = this.sign() > 0 && this != big(1L) && bigIsPrime(this)
 
   // Times 2^bits, and divided by it, rounded down.
-  def shiftLeft(bits: Int): #BigInt = {
+  def shiftLeft(bits: Int): BigInt = {
     if(bits < 0) __fail("cannot shift by #{bits} bits")
     bigSigned(this.negative, limbsShiftLeft(this.limbs, bits))
   }
-  def shiftRight(bits: Int): #BigInt = {
+  def shiftRight(bits: Int): BigInt = {
     if(bits < 0) __fail("cannot shift by #{bits} bits")
     val shifted = bigSigned(this.negative, limbsShiftRight(this.limbs, bits))
     if(this.negative && limbsCompare(limbsShiftLeft(shifted.limbs, bits), this.limbs) != 0) bigAdd(shifted, big(1L), true)
@@ -696,9 +696,9 @@ extension (this: BigInt) {
 }
 
 // In JSON such a number is text, since most programs read numbers as `Double`s.
-instance JsonForm<#BigInt> where {
-  def toJson(value: #BigInt): Json = JStr(value.toString())
-  def readJson(json: Json, place: List<String>): #BigInt = json match {
+instance JsonForm<BigInt> where {
+  def toJson(value: BigInt): Json = JStr(value.toString())
+  def readJson(json: Json, place: List<String>): BigInt = json match {
     case JStr(text) if isBigInt(text) => parseBigInt(text)
     case JNum(n) => big(n)
     case other => jsonMismatch(other, place, "a whole number")

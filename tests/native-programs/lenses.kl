@@ -1,15 +1,15 @@
 // The declared type of a value says what the lambdas in its constructor take.
 
 record Lens<s, a> { get: (s) => a; set: (s, a) => s }
-def compose<x, y, z>(o: #Lens<x, y>, i: #Lens<y, z>): #Lens<x, z> = #Lens((s) => i.get(o.get(s)), (s, v) => o.set(s, i.set(o.get(s), v)))
+def compose<x, y, z>(o: Lens<x, y>, i: Lens<y, z>): Lens<x, z> = Lens { get = (s) => i.get(o.get(s)); set = (s, v) => o.set(s, i.set(o.get(s), v)) }
 record Addr { city: String }
-record Pers { name: String; addr: #Addr }
-val addr: #Lens<#Pers, #Addr> = #Lens((p) => p.addr, (p, a) => p.copy(addr = a))
-val city: #Lens<#Addr, String> = #Lens(_.city, (a, c) => a.copy(city = c))
+record Pers { name: String; addr: Addr }
+val addr: Lens<Pers, Addr> = Lens { get = (p) => p.addr; set = (p, a) => p.copy(addr = a) }
+val city: Lens<Addr, String> = Lens { get = _.city; set = (a, c) => a.copy(city = c) }
 val pc = compose(addr, city)
-val p = #Pers("Ann", #Addr("Rome"))
+val p = Pers { name = "Ann"; addr = Addr { city = "Rome" } }
 println(pc.set(p, pc.get(p).toUpperCase()))
-val doubled: Option<(#Addr) => #Addr> = Some((a) => a.copy(city = a.city + a.city))
+val doubled: Option<(Addr) => Addr> = Some((a) => a.copy(city = a.city + a.city))
 doubled match {
   case Some(f) => println(f(p.addr))
   case None => println("none")

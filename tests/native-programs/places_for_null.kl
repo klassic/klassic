@@ -61,14 +61,14 @@ enum Pair<a> {
 val pairs: List<Pair<Int?>> = [Both(1, null), Both(null, 1), Several([1], null), Several([1, null], 3)]
 println(pairs)
 record Box<a> { item: a; more: List<a> }
-def item(b: #Box<Int?>): Int = {
+def item(b: Box<Int?>): Int = {
   val n = b.item
   if(n == null) -1 else n * 2
 }
-val box: #Box<Int?> = #Box(7, [1])
+val box: Box<Int?> = Box { item = 7; more = [1] }
 println(item(box))
-println(item(#Box(8, [null])))
-val boxes: List<#Box<Int?>> = [box, #Box(null, []), #Box(3, [4])]
+println(item(Box { item = 8; more = [null] }))
+val boxes: List<Box<Int?>> = [box, Box { item = null; more = [] }, Box { item = 3; more = [4] }]
 println(boxes.map((b) => item(b)))
 
 // Arrays of what may be null.
@@ -105,7 +105,7 @@ made[0] = null
 println(made)
 println(made[1] == null)
 record Holder { a: Array<List<Int>?> }
-val holder = #Holder(Array#new(1, [5]))
+val holder = Holder { a = Array#new(1, [5]) }
 holder.a[0] = null
 println(holder)
 mutable longs: Array<Long?> = Array#new(1, 5000000000L)

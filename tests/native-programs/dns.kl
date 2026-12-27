@@ -39,7 +39,7 @@ def answer(question: Array<Byte>, flags: Int, records: List<Array<Byte>>): Array
 }
 
 // Answers over UDP, and for a long one over TCP.
-def reply(server: #UdpSocket, message: #Datagram): Unit = {
+def reply(server: UdpSocket, message: Datagram): Unit = {
   val question = message.bytes()
   val kind = int(question[question.size() - 3]) + 256 * int(question[question.size() - 4])
   def tell(bytes: Array<Byte>): Unit = server.sendBytes(message.host, message.port, bytes)
@@ -67,7 +67,7 @@ def reply(server: #UdpSocket, message: #Datagram): Unit = {
 
 // One port for messages and for connections: another program can have taken it for the
 // latter, so there may have to be another try.
-def openBoth(tries: Int): (#UdpSocket, #Listener) = {
+def openBoth(tries: Int): (UdpSocket, Listener) = {
   val messages = udpSocket()
   attempt(() => listen(messages.port)) match {
     case Ok(connections) => (messages, connections)

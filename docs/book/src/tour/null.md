@@ -66,8 +66,9 @@ record City { name: String }
 record Person { name: String; home: City? }
 def homeOf(p: Person): String = p.home?.name.toUpperCase() ?? "nowhere"
 
-println(homeOf(#Person("Ann", #City("Rome"))))    // ROME
-println(homeOf(#Person("Bob", null)))             // nowhere
+val rome = City { name = "Rome" }
+println(homeOf(Person { name = "Ann"; home = rome }))    // ROME
+println(homeOf(Person { name = "Bob"; home = null }))    // nowhere
 ```
 
 `??` binds tighter than comparisons and looser than `+`. Behind it may stand a

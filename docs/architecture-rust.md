@@ -45,7 +45,10 @@ takes the same path:
 4. The checker runs on the whole program. `check_order.rs` has it check a
    function when something first needs its type. Then `reachable.rs` drops the
    functions and methods that nothing reaches, most of the standard library in
-   a usual program, so the steps below see only what is used.
+   a usual program, so the steps below see only what is used. A method counts as
+   reached by `value.name` where the checker found its type for `value`. Variables
+   of the library go as well, so making their values must not do anything that
+   shows.
    A `mutable` of a module that begins as `true` or `false` and that nothing
    reached assigns is a constant there, and what only runs otherwise is dropped
    too. `std.gui` has one such switch for each kind of widget (`guiMakesTree`),
@@ -86,6 +89,10 @@ of it goes into checking types. What keeps it short:
 - `CheckedProgram` (`klassic-types/src/checked.rs`) is a program with what its
   check found out. The passes after the check ask it instead of checking again;
   only a pass that changed the program makes a new one.
+- The generator goes through a program twice, first to find out which references
+  need a place in the frame (`Known`). `klassic check` leaves out the second time.
+  What both need to know about the whole program is found out once (`Facts`).
+- `src/allocator.rs` hands out small objects from lists by size.
 - The modules of a large program are parsed on several threads, and `klassic
   check` and `klassic test` compile several files at once (`src/in_order.rs`,
   which reports the results in the order of the files).
@@ -173,7 +180,7 @@ The generator's parts:
   an error in such a loop is not reported: it leads to the fold compiled the
   ordinary way, which begins again.
 - `generator_parts.rs`: records in such a loop are taken apart: each field is a
-  variable of its own, so that `p = #Point(p.y, p.x)` makes no object. A record
+  variable of its own, so that `p = Point { x = p.y; y = p.x }` makes no object. A record
   from outside is read once in front of the loop, and made anew once behind it
   if the loop changes it. That goes for records whose fields are numbers,
   Booleans or such records, as long as the loop only reads their fields, assigns

@@ -6,5 +6,5 @@ println(["ab", "cd"].map((s) => s.substring(1)))
 println(["ab", "cd"].map(_.substring(1)))
 record Text { s: String }
 extension (this: Text) { def substring(from: Int): String = "own " + this.s.substring(from) }
-println(#Text("hello").substring(2))
+println(Text { s = "hello" }.substring(2))
 println("#{"abc".substring(1)}")

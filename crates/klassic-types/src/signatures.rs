@@ -115,7 +115,7 @@ fn declarations(expr: &Expr, called: &Called, count: usize, known: &mut Vec<Stri
                     add(format!(
                         "{}({})",
                         with_written_names(wanted),
-                        listed(params)
+                        listed(params, ", ")
                     ));
                 }
             }
@@ -127,9 +127,9 @@ fn declarations(expr: &Expr, called: &Called, count: usize, known: &mut Vec<Stri
                 .iter()
                 .map(|field| (field.name.as_str(), field.annotation.as_ref()));
             add(format!(
-                "#{}({})",
+                "{} {{ {} }}",
                 with_written_names(wanted),
-                listed(fields)
+                listed(fields, "; ")
             ));
         }
         _ => {}
@@ -153,17 +153,20 @@ fn function(declared: &Expr, count: usize) -> Option<String> {
         .map(|(name, ty)| (name.as_str(), ty.as_ref()))
         .filter(|(name, _)| *name != "this");
     (annotated.clone().count() == count)
-        .then(|| format!("{}({})", with_written_names(name), listed(annotated)))
+        .then(|| format!("{}({})", with_written_names(name), listed(annotated, ", ")))
 }
 
-fn listed<'a>(params: impl Iterator<Item = (&'a str, Option<&'a TypeAnnotation>)>) -> String {
+fn listed<'a>(
+    params: impl Iterator<Item = (&'a str, Option<&'a TypeAnnotation>)>,
+    between: &str,
+) -> String {
     let params: Vec<String> = params
         .map(|(name, ty)| match ty {
             Some(ty) => format!("{name}: {}", with_written_names(ty.text.trim())),
             None => name.to_owned(),
         })
         .collect();
-    params.join(", ")
+    params.join(between)
 }
 
 fn builtin(called: &Called, count: usize) -> Vec<String> {

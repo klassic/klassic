@@ -1,6 +1,6 @@
 // ---------- names, by the system's own resolver --------------------------------
 
-private def netSystemLookup(host: String): List<#NetAddress> = {
+private def netSystemLookup(host: String): List<NetAddress> = {
   val bytes = String#byteLength(host)
   if(bytes > 1000) return []
   // The hints, whose third number asks for streams only; the place for the
@@ -9,15 +9,15 @@ private def netSystemLookup(host: String): List<#NetAddress> = {
   __pokeByte(memory + 8L, 1)
   __pokeText(memory + 64L, host, 0, bytes)
   val error = __net("lookup", memory + 64L, 0L, memory, memory + 56L)
-  val found: Array<#NetAddress> = Array#empty()
+  val found: Array<NetAddress> = Array#empty()
   if(error == 0L) {
     val first = __peekWord(memory + 56L)
     mutable entry = first
     while(entry != 0L) {
       val address = __peekWord(entry + 32L)
       val family = netPeekFamily(address)
-      if(family == netFamily4) { found.push(#NetAddress(netPeekBytes(address + 4L, 4))) }
-      else if(family == netFamily6) { found.push(#NetAddress(netPeekBytes(address + 8L, 16))) }
+      if(family == netFamily4) { found.push(NetAddress { bytes = netPeekBytes(address + 4L, 4) }) }
+      else if(family == netFamily6) { found.push(NetAddress { bytes = netPeekBytes(address + 8L, 16) }) }
       entry = __peekWord(entry + 40L)
     }
     __net("forget", first)

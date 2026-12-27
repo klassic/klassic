@@ -28,9 +28,9 @@ private def fileSystemMakeDirectory(name: Long): Long = __net("directoryMake", n
 private def fileSystemIsAbsent(error: Int): Boolean = error == 2 || error == 20
 private def fileSystemIsPresent(error: Int): Boolean = error == 17
 
-private def fileInfoOf(path: String, mode: Int, size: Long, seconds: Long, nanos: Long): #FileInfo = {
+private def fileInfoOf(path: String, mode: Int, size: Long, seconds: Long, nanos: Long): FileInfo = {
   val kind = mode & 61440
-  #FileInfo(path, size, seconds * 1000L + nanos / 1000000L, kind == 32768, kind == 16384, kind == 40960, filePermissionText(mode & 511))
+  FileInfo { path; size; modified = seconds * 1000L + nanos / 1000000L; isFile = kind == 32768; isDirectory = kind == 16384; isLink = kind == 40960; permissions = filePermissionText(mode & 511) }
 }
 
 private def fileUnixReason(error: Int): String =

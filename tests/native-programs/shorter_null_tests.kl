@@ -4,9 +4,9 @@ import std.array
 import std.result
 record City { name: String; mayor: Person? }
 record Person { name: String; home: City?; tags: List<String>; ages: Array<Int>? }
-val anna = #Person("Anna", null, ["a" "b"], Array#fromList([1 2]))
-val rome = #City("Rome", anna)
-val bob = #Person("Bob", rome, [], null)
+val anna = Person { name = "Anna"; home = null; tags = ["a" "b"]; ages = Array#fromList([1 2]) }
+val rome = City { name = "Rome"; mayor = anna }
+val bob = Person { name = "Bob"; home = rome; tags = []; ages = null }
 println(bob.home?.name)
 println(anna.home?.name)
 println(bob.home?.mayor?.name)

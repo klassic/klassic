@@ -1,23 +1,23 @@
 [Has(3), Has(null), Not]
 [Has(a), Has(null)]
 [5, -1, 0]
-[#R([1]), #R(null), #R([])]
+[R { v = [1] }, R { v = null }, R { v = [] }]
 false
-#Node(2, 7, #Node(1, null, null))
+Node { value = 2; note = 7; next = Node { value = 1; note = null; next = null } }
 false
 2
-%(#R(2.5), #R(null))
-#R(null)
+%(R { v = 2.5 }, R { v = null })
+R { v = null }
 3
-#Cell(4, #Cell(3, #Cell(2, #Cell(1, #Cell(0, null)))))
-#Cell(n3, #Cell(n2, #Cell(n1, null)))
+Cell { value = 4; next = Cell { value = 3; next = Cell { value = 2; next = Cell { value = 1; next = Cell { value = 0; next = null } } } } }
+Cell { value = n3; next = Cell { value = n2; next = Cell { value = n1; next = null } } }
 [5, 2]
-#Cell(0, #Cell(1, #Cell(2, #Cell(3, #Cell(4, null)))))
-#Tree(1, [#Tree(2, []), #Tree(3, [#Tree(4, [])])])
+Cell { value = 0; next = Cell { value = 1; next = Cell { value = 2; next = Cell { value = 3; next = Cell { value = 4; next = null } } } } }
+Tree { v = 1; kids = [Tree { v = 2; kids = [] }, Tree { v = 3; kids = [Tree { v = 4; kids = [] }] }] }
 10
-#Tree(<1>, [#Tree(<2>, []), #Tree(<3>, [#Tree(<4>, [])])])
-#Left(#Right(#Left(null, 1), 2), 3)
+Tree { v = <1>; kids = [Tree { v = <2>; kids = [] }, Tree { v = <3>; kids = [Tree { v = <4>; kids = [] }] }] }
+Left { r = Right { l = Left { r = null; x = 1 }; y = 2 }; x = 3 }
 true
 3
-#Cell(3, #Cell(2, #Cell(1, #Cell(0, null))))
+Cell { value = 3; next = Cell { value = 2; next = Cell { value = 1; next = Cell { value = 0; next = null } } } }
 2

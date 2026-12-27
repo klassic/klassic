@@ -54,7 +54,7 @@ maybe[1] = true
 maybe.push(false)
 println(maybe)
 
-val row = #Row(Array#new(5, false), "row")
+val row = Row { cells = Array#new(5, false); name = "row" }
 row.cells[4] = true
 println(row)
 val held = Bits(row.cells)

@@ -6,7 +6,7 @@ record TlsIdentity { chain: Array<Array<Byte>>; elliptic: Array<Byte>; rsa: Arra
 
 // The identity that two PEM files hold, given as their texts: certificates,
 // the server's own first, and its secret key.
-def identity(certificates: String, key: String): #TlsIdentity = {
+def identity(certificates: String, key: String): TlsIdentity = {
   val chain = pemBlocks(certificates, "CERTIFICATE")
   if(chain.size() == 0) tlsFail("there is no certificate in this text")
   val leaf = parseCertificate(chain[0])
@@ -29,7 +29,7 @@ def identity(certificates: String, key: String): #TlsIdentity = {
 }
 
 // PKCS #8, which says what kind of key it holds.
-private def tlsPlainKey(chain: Array<Array<Byte>>, der: Array<Byte>): #TlsIdentity = {
+private def tlsPlainKey(chain: Array<Array<Byte>>, der: Array<Byte>): TlsIdentity = {
   val parts = derInside(der, derExpect(der, 0, der.size(), 48))
   val kind = derHex(der, derInside(der, parts[1])[0])
   val inner = cryptoSlice(der, parts[2].from, parts[2].to)
@@ -39,20 +39,20 @@ private def tlsPlainKey(chain: Array<Array<Byte>>, der: Array<Byte>): #TlsIdenti
 }
 
 // PKCS #1
-private def tlsRsaKey(chain: Array<Array<Byte>>, der: Array<Byte>): #TlsIdentity = {
+private def tlsRsaKey(chain: Array<Array<Byte>>, der: Array<Byte>): TlsIdentity = {
   val parts = derInside(der, derExpect(der, 0, der.size(), 48))
   def number(i: Int): Array<Byte> = cryptoStrip(cryptoSlice(der, parts[i].from, parts[i].to))
   val key = Array#fromList([number(1), number(2), number(4), number(5), number(6), number(7), number(8)])
   if(cryptoBits(key[0]) < 2048 || cryptoBits(key[2]) != cryptoBits(key[3])) __fail("unusual key")
-  #TlsIdentity(chain, Array#new(0, 0BY), key)
+  TlsIdentity { chain; elliptic = Array#new(0, 0BY); rsa = key }
 }
 
 // RFC 5915
-private def tlsEllipticKey(chain: Array<Array<Byte>>, der: Array<Byte>): #TlsIdentity = {
+private def tlsEllipticKey(chain: Array<Array<Byte>>, der: Array<Byte>): TlsIdentity = {
   val parts = derInside(der, derExpect(der, 0, der.size(), 48))
   val secret = cryptoSlice(der, parts[1].from, parts[1].to)
   if(!ecIsScalar(curveP256(), secret)) __fail("another curve")
-  #TlsIdentity(chain, secret, Array#new(0, secret))
+  TlsIdentity { chain; elliptic = secret; rsa = Array#new(0, secret) }
 }
 
 // What a client offers.
@@ -66,7 +66,7 @@ private def tlsListed(bytes: Array<Byte>): List<Int> = {
   numbers.toList()
 }
 
-private def tlsReadOffer(r: #TlsReader): #TlsOffer = {
+private def tlsReadOffer(r: TlsReader): TlsOffer = {
   tlsTake(r, 34)
   val session = tlsTake(r, tlsGet(r, 1))
   if(session.size() > 32) tlsFail("the other side sent a damaged message")
@@ -92,11 +92,11 @@ private def tlsReadOffer(r: #TlsReader): #TlsOffer = {
       else if(kind == 51) { shares = tlsTake(content, tlsGet(content, 2)) }
     }
   }
-  #TlsOffer(session, ciphers, versions, groups, schemes, shares, protocols)
+  TlsOffer { session; ciphers; versions; groups; schemes; shares; protocols }
 }
 
 // The share for `group` among those of a client, or nothing.
-private def tlsShareFor(offer: #TlsOffer, group: Int): Array<Byte> = {
+private def tlsShareFor(offer: TlsOffer, group: Int): Array<Byte> = {
   val r = tlsReader(offer.shares)
   while(tlsLeft(r) > 0) {
     val kind = tlsGet(r, 2)
@@ -107,12 +107,12 @@ private def tlsShareFor(offer: #TlsOffer, group: Int): Array<Byte> = {
 }
 
 // Tell the client why it gets no connection.
-private def tlsRefuse(t: #TlsState, code: Int, message: String): 'a = {
+private def tlsRefuse(t: TlsState, code: Int, message: String): 'a = {
   t.inner.writeBytes(tlsRecord(21, Array#fromList([2BY, uint8(code)])))
   tlsFail(message)
 }
 
-private def tlsAnswerHello(offer: #TlsOffer, random: Array<Byte>, cipher: Int, share: Array<Byte>): Array<Byte> = {
+private def tlsAnswerHello(offer: TlsOffer, random: Array<Byte>, cipher: Int, share: Array<Byte>): Array<Byte> = {
   val body: Array<Byte> = Array#empty()
   tlsPut(body, 771, 2)
   cryptoAppend(body, random)
@@ -129,7 +129,7 @@ private def tlsAnswerHello(offer: #TlsOffer, random: Array<Byte>, cipher: Int, s
 }
 
 // The handshake with a client. Returns the state with the cipher it chose.
-private def tlsAccept(t: #TlsState, who: #TlsIdentity, protocols: List<String>): #TlsState = {
+private def tlsAccept(t: TlsState, who: TlsIdentity, protocols: List<String>): TlsState = {
   val c = t.inner
   t.state[6] = 1L
   mutable messages: Array<Byte> = Array#empty()
@@ -173,7 +173,7 @@ private def tlsAccept(t: #TlsState, who: #TlsIdentity, protocols: List<String>):
   parts.push(rawText(tlsRecord(22, answer)))
   if(!retry) { parts.push(rawText(tlsRecord(20, Array#fromList([1BY])))) }
 
-  val state = #TlsState(c, cipher == 4865, t.keys, t.state, t.waiting, t.prepared, t.spoken)
+  val state = TlsState { inner = c; aes = cipher == 4865; keys = t.keys; state = t.state; waiting = t.waiting; prepared = t.prepared; spoken = t.spoken }
   val secrets = tlsSchedule(shared, messages)
   tlsUse(state, 0, secrets[0])
   tlsUse(state, 1, secrets[1])
@@ -217,9 +217,9 @@ private def tlsAccept(t: #TlsState, who: #TlsIdentity, protocols: List<String>):
   state
 }
 
-private def tlsSign(who: #TlsIdentity, message: Array<Byte>): Array<Byte> = {
+private def tlsSign(who: TlsIdentity, message: Array<Byte>): Array<Byte> = {
   val k = who.rsa
-  if(k.size() > 0) return rsaPssSign(#RsaKey(k[0], k[1], k[2], k[3], k[4], k[5], k[6]), message)
+  if(k.size() > 0) return rsaPssSign(RsaKey { n = k[0]; e = k[1]; p = k[2]; q = k[3]; dp = k[4]; dq = k[5]; inverse = k[6] }, message)
   val numbers = ecdsaSign(who.elliptic, message)
   val both: Array<Byte> = Array#empty()
   mutable i = 0
@@ -241,7 +241,7 @@ private def tlsSign(who: #TlsIdentity, message: Array<Byte>): Array<Byte> = {
 // `c`, a connection that a listener accepted, with encryption, for a client
 // that speaks TLS 1.3. If this fails, `c` is closed. `protocols` are what may be spoken over it,
 // the best first, such as "http/1.1"; the client is told the first that it knows too.
-def secureAs(c: #Connection, who: #TlsIdentity, protocols: List<String> = []): #Connection = {
+def secureAs(c: Connection, who: TlsIdentity, protocols: List<String> = []): Connection = {
   val t = tlsNew(c, false)
   attempt(() => tlsLayer(tlsAccept(t, who, protocols))) match {
     case Ok(made) => made

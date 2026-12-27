@@ -14,7 +14,8 @@
 //! needs its cell. The second time the others do without.
 //!
 //! Every call counts as a point where the collector may run, except those of
-//! routines named as quiet, and of functions that make only such calls.
+//! routines named as quiet, and of functions that make only such calls before
+//! they return: what happens on the way to a run-time error matters to no caller.
 //!
 //! Roots on the machine stack are taken back by a `Pop`, wherever they were
 //! pushed: a loop may pop at its start what was pushed before it or at its end.
@@ -41,6 +42,9 @@ pub(crate) enum Event {
     Stop,
     /// Execution does not go on behind this.
     End,
+    /// The same after a run-time error: the function does not return either. A
+    /// function that receives errors has `KeepAll`.
+    Fail,
     /// The slot of a root, which has its value already, becomes one.
     Open(u32),
     Write(u32),
@@ -163,9 +167,13 @@ fn stopping_functions(functions: &[&[Event]], quiet: &HashSet<Label>) -> HashMap
     let mut found = Vec::new();
     for function in functions {
         let own = entry(function);
-        for event in *function {
+        let flow = Function::of(function, |_| true);
+        let returns = flow.blocks_that_return();
+        for (event, block) in function.iter().zip(&flow.block_of) {
             let stops = match event {
-                Event::Stop | Event::KeepAll => true,
+                Event::KeepAll => true,
+                _ if !returns[*block as usize] => false,
+                Event::Stop => true,
                 Event::Call(callee) if quiet.contains(callee) => false,
                 Event::Call(callee) if !stopping.contains_key(callee) => true,
                 // A jump to another function is a call in tail position.
@@ -272,7 +280,7 @@ impl<'a, F: Fn(Label) -> bool> Function<'a, F> {
             if let Event::Bind(label) = event {
                 labels.insert(*label, block);
             }
-            ended = matches!(event, Event::Jump { .. } | Event::End);
+            ended = matches!(event, Event::Jump { .. } | Event::End | Event::Fail);
         }
         let mut entered_from = vec![Vec::new(); starts.len()];
         for (at, event) in events.iter().enumerate() {
@@ -281,7 +289,10 @@ impl<'a, F: Fn(Label) -> bool> Function<'a, F> {
             {
                 entered_from[*block].push(at);
             }
-            let goes_on = !matches!(event, Event::Jump { always: true, .. } | Event::End);
+            let goes_on = !matches!(
+                event,
+                Event::Jump { always: true, .. } | Event::End | Event::Fail
+            );
             if goes_on
                 && let Some(next) = block_of.get(at + 1)
                 && *next != block_of[at]
@@ -296,6 +307,42 @@ impl<'a, F: Fn(Label) -> bool> Function<'a, F> {
             entered_from,
             may_stop,
         }
+    }
+
+    /// For each block whether the function may return from there. A jump out of
+    /// the function counts as a return.
+    fn blocks_that_return(&self) -> Vec<bool> {
+        let bound: HashSet<Label> = self
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Bind(label) => Some(*label),
+                _ => None,
+            })
+            .collect();
+        let mut returns = vec![false; self.starts.len()];
+        let mut found: Vec<u32> = Vec::new();
+        for (event, block) in self.events.iter().zip(&self.block_of) {
+            match event {
+                Event::End => found.push(*block),
+                Event::Jump { to, .. } if !bound.contains(to) => found.push(*block),
+                _ => {}
+            }
+        }
+        // Whatever follows the last event is not known.
+        if !matches!(
+            self.events.last(),
+            Some(Event::Jump { .. } | Event::End | Event::Fail)
+        ) {
+            found.extend(self.block_of.last());
+        }
+        while let Some(block) = found.pop() {
+            if !std::mem::replace(&mut returns[block as usize], true) {
+                let from = &self.entered_from[block as usize];
+                found.extend(from.iter().map(|at| self.block_of[*at]));
+            }
+        }
+        returns
     }
 
     /// Go through the function with the machine stack: join the roots that may
@@ -557,6 +604,29 @@ mod tests {
             ])
         };
         assert!(!calling(Call(QUIET)));
+        let failing = |last: Event| {
+            let over = Jump {
+                to: BEHIND,
+                always: false,
+            };
+            needed(&[
+                Begin(MAIN),
+                Open(0),
+                Call(OTHER),
+                Read(0),
+                End,
+                Begin(OTHER),
+                over,
+                Stop,
+                Call(ROUTINE),
+                last,
+                Bind(BEHIND),
+                End,
+            ])
+        };
+        assert!(!failing(Fail));
+        assert!(failing(End));
+        assert!(failing(KeepAll));
         assert!(calling(Call(ROUTINE)));
         assert!(calling(Stop));
     }

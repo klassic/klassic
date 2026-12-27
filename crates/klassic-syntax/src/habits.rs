@@ -32,7 +32,7 @@ const BEGINNINGS: &[(&[&str], &str)] = &[
     (
         &["class", "struct", "data", "object"],
         "data is declared by `record Point { x: Int; y: Int }`, methods by \
-         `extension (this: #Point) { def ... }`",
+         `extension (this: Point) { def ... }`",
     ),
     (
         &["trait", "interface", "protocol"],
@@ -40,7 +40,7 @@ const BEGINNINGS: &[(&[&str], &str)] = &[
     ),
     (
         &["impl"],
-        "methods are added by `extension (this: #Point) { def ... }`, an instance of a type \
+        "methods are added by `extension (this: Point) { def ... }`, an instance of a type \
          class by `instance Show<Int> where { def show(x) = ... }`",
     ),
     (
@@ -54,7 +54,7 @@ const BEGINNINGS: &[(&[&str], &str)] = &[
     ),
     (
         &["new"],
-        "a record is made by `#Point(1, 2)`, a case of an enum by `Circle(1.0)`",
+        "a record is made by `Point { x = 1; y = 2 }`, a case of an enum by `Circle(1.0)`",
     ),
     (
         &["try"],
@@ -275,7 +275,7 @@ impl Error<'_> {
                     from(
                         -1,
                         -1,
-                        format!("a record is made by `#{name}(...)`, with the fields in their order"),
+                        format!("a record is made by `{name} {{ field = value; ... }}`"),
                     )
                 }
                 (TokenKind::String(_), TokenKind::Colon) => from(
@@ -523,8 +523,9 @@ mod tests {
             "`enum Color { case Red; case Green }`",
         ),
         ("extension Int { }", "Int", "`extension (this: Int)"),
-        ("val p = new A(1)", "new", "`#Point(1, 2)`"),
-        ("val p = A { x: 1 }", "A", "`#A(...)`"),
+        ("val p = new A(1)", "new", "`Point { x = 1; y = 2 }`"),
+        ("val p = A { 1, 2 }", "A", "`A { field = value; ... }`"),
+        ("val p = A { x: 1 }", ":", "get their values by `=`"),
         ("val m = {\"a\": 1}", "\"a\":", "`%[\"a\": 1, \"b\": 2]`"),
         ("val m = Map(\"a\" -> 1)", "->", "`%[\"a\": 1, \"b\": 2]`"),
         ("val [a, b] = [1, 2]", "[", "`val (a, b) = t`"),
