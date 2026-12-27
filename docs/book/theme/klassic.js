@@ -27,6 +27,7 @@
             string,
             number,
             { className: 'meta', begin: /@[A-Za-z_]\w*/ },
+            { className: 'keyword', begin: /\btype(?=\s+[A-Z]\w*\s*[<=])/ },
             { className: 'title', begin: /\b[a-z_]\w*(?=\()/, keywords: words() },
             { className: 'type', begin: /'[a-z]\w*|\b[A-Z]\w*/ },
         ];

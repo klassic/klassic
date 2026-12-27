@@ -603,8 +603,8 @@ mod operators;
 pub use instances::WrittenInstances;
 pub use method_calls::{arrange_calls_up_to_error, arrange_method_calls};
 pub use notes::{Member, ProgramNotes, Receiver, TypeNote, program_notes};
-pub use numeric::read_tuple_part;
 pub use numeric::usual_type_name;
+pub use numeric::{is_builtin_type, read_tuple_part};
 /// Check one standalone translation unit with only builtins, restoring the
 /// caller's REPL/module registries on success, error or unwind.
 pub fn typecheck_program_isolated(expr: &Expr) -> Result<(), Diagnostic> {
@@ -2932,7 +2932,7 @@ impl TypeChecker {
                 );
                 Ok(Type::Unit)
             }
-            Expr::PegRuleBlock { .. } => Ok(Type::Unit),
+            Expr::PegRuleBlock { .. } | Expr::TypeAlias { .. } => Ok(Type::Unit),
             Expr::EnumDeclaration { name, span, .. } => {
                 // Reject names that shadow builtin collection types.
                 // Those names are hard-wired in several type-annotation
@@ -8752,6 +8752,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
         | Expr::Import { .. }
         | Expr::ExtensionDeclaration { .. }
         | Expr::EnumDeclaration { .. }
+        | Expr::TypeAlias { .. }
         | Expr::Match { .. }
         | Expr::PegRuleBlock { .. } => expr.clone(),
         Expr::StringInterpolation { parts, span } => Expr::StringInterpolation {

@@ -115,6 +115,11 @@ More for `std.gui`:
 - A field of a record can have a default value: `record Window { title: String;
   width: Int = 640 }`, `#Window("a")`. `decode` of `std.json` and its relatives take
   it for a member that is not there.
+- **Other names for types:** `type Stock = Map<String, Int>`, `type Pair<a> = (a, a)`,
+  in modules and functions as well.
+- `List<((Int) => Int)>` and other types in parentheses that they do not need were
+  taken for unknown types.
+- `transpose` of `std.list`, the columns of a table.
 - **Records are taken apart like enums:** `case #Point(x, 0) =>` in a `match`,
   `val #Point(x, y) = p`, `foreach(#Point(x, y) in points)`, and in the parameters of
   functions and lambdas. The compiler names a value that no `case` covers.

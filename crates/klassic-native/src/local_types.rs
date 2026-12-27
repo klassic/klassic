@@ -67,6 +67,7 @@ fn moves(expr: &Expr) -> bool {
     match expr {
         Expr::RecordDeclaration { .. }
         | Expr::EnumDeclaration { .. }
+        | Expr::TypeAlias { .. }
         | Expr::ExtensionDeclaration { .. } => true,
         // The default value of a field.
         Expr::DefDecl { name, .. } => is_default_name(name) && name.starts_with("__record_"),
@@ -79,7 +80,7 @@ fn declared(expressions: &[Expr]) -> Names {
     for expression in expressions {
         let renamed = |name: &str| another_name(name, expression.span().start);
         match expression {
-            Expr::RecordDeclaration { name, .. } => {
+            Expr::RecordDeclaration { name, .. } | Expr::TypeAlias { name, .. } => {
                 names.types.insert(name.clone(), renamed(name));
             }
             Expr::EnumDeclaration { name, variants, .. } => {
@@ -119,7 +120,7 @@ impl Names {
                     .iter_mut()
                     .for_each(|field| text(&mut field.declared));
             }
-            Expr::RecordConstructor { name, .. } => ty(name),
+            Expr::RecordConstructor { name, .. } | Expr::TypeAlias { name, .. } => ty(name),
             Expr::EnumDeclaration { name, variants, .. } => {
                 ty(name);
                 variants

@@ -139,6 +139,7 @@ To build a long text in a loop, push the parts to an `Array<String>` and `join("
 ## Records, enums, tuples
 
 ```klassic
+type Row = List<Double>             // another name for a type
 record Point { x: Int; y: Int }
 record Window { title: String; width: Int = 640; tags: List<String> = [] }
 enum Shape {

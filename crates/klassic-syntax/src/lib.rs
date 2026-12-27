@@ -351,6 +351,13 @@ pub enum Expr {
     /// constructor — calling `Variant(args)` yields a tagged value
     /// that pattern matches via `match`. Variants without arguments
     /// are nullary constants.
+    /// `type State = Map<String, Int>`, another name for a type.
+    TypeAlias {
+        name: String,
+        type_params: Vec<String>,
+        target: TypeAnnotation,
+        span: Span,
+    },
     EnumDeclaration {
         name: String,
         type_params: Vec<String>,
@@ -507,6 +514,7 @@ macro_rules! each_child {
             | Expr::RecordDeclaration { .. }
             | Expr::TypeClassDeclaration { .. }
             | Expr::EnumDeclaration { .. }
+            | Expr::TypeAlias { .. }
             | Expr::PegRuleBlock { .. } => {}
             Expr::StringInterpolation { parts, .. } => {
                 for part in parts {
@@ -623,6 +631,7 @@ macro_rules! each_annotation {
                 }
             }
             Expr::ExtensionDeclaration { receiver_type, .. } => $f(receiver_type),
+            Expr::TypeAlias { target, .. } => $f(target),
             Expr::EnumDeclaration { variants, .. } => {
                 for variant in variants {
                     for (_, annotation) in &$($mutable)? variant.params {
@@ -793,6 +802,7 @@ impl Expr {
             | Self::AxiomDeclaration { span, .. }
             | Self::ExtensionDeclaration { span, .. }
             | Self::EnumDeclaration { span, .. }
+            | Self::TypeAlias { span, .. }
             | Self::Match { span, .. }
             | Self::PegRuleBlock { span }
             | Self::VarDecl { span, .. }
@@ -2284,6 +2294,19 @@ impl Parser {
             {
                 self.parse_extern_declaration()
             }
+            TokenKind::Identifier(ref word)
+                if word == "type"
+                    && matches!(
+                        self.tokens.get(self.index + 1).map(|token| &token.kind),
+                        Some(TokenKind::Identifier(_))
+                    )
+                    && matches!(
+                        self.tokens.get(self.index + 2).map(|token| &token.kind),
+                        Some(TokenKind::Assign | TokenKind::Less)
+                    ) =>
+            {
+                self.parse_type_alias()
+            }
             TokenKind::Val => self.parse_variable_declaration(false),
             TokenKind::Mutable => self.parse_variable_declaration(true),
             TokenKind::Def => self.parse_function_declaration(),
@@ -2722,6 +2745,67 @@ impl Parser {
             receiver_type,
             methods,
             span: start.merge(this_span).merge(end),
+        })
+    }
+
+    fn parse_type_alias(&mut self) -> Result<Expr, Diagnostic> {
+        let start = self.bump().span; // consume `type`
+        let (name, name_span) = self.expect_identifier()?;
+        if !name.starts_with(char::is_uppercase) {
+            return Err(Diagnostic::parse(
+                name_span,
+                "the name of a type begins with a capital letter",
+            ));
+        }
+        let (type_params, constraints) = self.parse_optional_generic_param_names()?;
+        if let Some(constraint) = constraints.first() {
+            return Err(Diagnostic::parse(
+                constraint.span,
+                "another name of a type has no constraints; they stand where it is used",
+            ));
+        }
+        if !matches!(self.peek().kind, TokenKind::Assign) {
+            return Err(Diagnostic::parse(self.peek().span, "expected `=`"));
+        }
+        self.bump();
+        while matches!(self.peek().kind, TokenKind::Newline) {
+            self.bump();
+        }
+        let first = self.index;
+        let mut depth = 0usize;
+        loop {
+            match self.peek().kind {
+                TokenKind::LParen | TokenKind::Less | TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace | TokenKind::Newline | TokenKind::Semicolon if depth == 0 => {
+                    break;
+                }
+                TokenKind::RParen | TokenKind::Greater | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                TokenKind::Eof if depth == 0 => break,
+                TokenKind::Eof => {
+                    return Err(Diagnostic::parse(self.peek().span, "unterminated type")
+                        .with_incomplete_input());
+                }
+                _ => {}
+            }
+            self.bump();
+        }
+        if first == self.index {
+            return Err(Diagnostic::parse(self.peek().span, "expected a type"));
+        }
+        let span = self.tokens[first]
+            .span
+            .merge(self.tokens[self.index - 1].span);
+        let target = TypeAnnotation {
+            text: self.render_tokens(first, self.index),
+            span,
+        };
+        Ok(Expr::TypeAlias {
+            name,
+            type_params,
+            target,
+            span: start.merge(span),
         })
     }
 
@@ -5294,12 +5378,38 @@ impl Parser {
         (parts > 1).then_some((close, parts))
     }
 
+    /// Where the parentheses that start at `open` end, if they stand around one
+    /// type and say nothing: `List<((Int) => Int)>`. They do in
+    /// `((Int) => Int)?`.
+    fn needless_parentheses(&self, open: usize, end: usize) -> Option<usize> {
+        let close = self.closing_paren(open).filter(|close| *close < end)?;
+        let mut depth = 0usize;
+        let mut has_arrow = false;
+        for token in &self.tokens[open + 1..close] {
+            match token.kind {
+                TokenKind::LParen | TokenKind::Less | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::Greater | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                TokenKind::FatArrow if depth == 0 => has_arrow = true,
+                _ => {}
+            }
+        }
+        let says_something = match self.tokens[close + 1].kind {
+            TokenKind::FatArrow => true,
+            TokenKind::Question => has_arrow,
+            _ => close == open + 1,
+        };
+        (!says_something).then_some(close)
+    }
+
     /// The text of an annotation, in which tuple types go by the name of
     /// their enum.
     fn render_tokens(&self, start: usize, end: usize) -> String {
         let mut rendered = String::new();
         let mut previous = None;
         let mut tuple_ends = Vec::new();
+        let mut needless_ends = Vec::new();
         for (index, token) in self.tokens[..end].iter().enumerate().skip(start) {
             if matches!(token.kind, TokenKind::LParen)
                 && let Some((close, parts)) = self.tuple_type(index, end)
@@ -5312,6 +5422,16 @@ impl Parser {
                 rendered.push_str(&format!("{TUPLE_PREFIX}{parts}<"));
                 previous = Some(&TokenKind::Less);
                 tuple_ends.push(close);
+                continue;
+            }
+            if matches!(token.kind, TokenKind::LParen)
+                && let Some(close) = self.needless_parentheses(index, end)
+            {
+                needless_ends.push(close);
+                continue;
+            }
+            if needless_ends.last() == Some(&index) {
+                needless_ends.pop();
                 continue;
             }
             if tuple_ends.last() == Some(&index) {
@@ -6292,6 +6412,17 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             this_name,
             receiver_type,
             methods,
+            span,
+        },
+        Expr::TypeAlias {
+            name,
+            type_params,
+            target,
+            ..
+        } => Expr::TypeAlias {
+            name,
+            type_params,
+            target,
             span,
         },
         Expr::EnumDeclaration {

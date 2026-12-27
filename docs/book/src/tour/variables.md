@@ -145,3 +145,28 @@ println(high > high - 1)  // true
 
 Comparisons involving floating values
 retain their numeric promotions and floating-point rounding.
+
+## Other names for types
+
+`type` gives a type another name, for one that is long or that says little by
+itself. The new name can have type parameters:
+
+```klassic
+type Stock = Map<String, Int>
+type Pair<a> = (a, a)
+type Check = (Int) => Boolean
+
+def swap<a>(p: Pair<a>): Pair<a> = (p._2, p._1)
+
+val stock: Stock = %["apple": 3]
+val isLarge: Check = (n) => n > 100
+println(swap((1, 2)))          // (2, 1)
+println(isLarge(stock["apple"]))   // false
+```
+
+It is the same type under both names: a `Stock` goes wherever a
+`Map<String, Int>` does, and messages show the latter. For a type that must not
+be mixed up with others, declare a [record](records.md) or an
+[enum](../reference/enums.md); an `enum` can also contain itself, which a
+`type` cannot. Other files get the name by importing the module, as they do
+for records.

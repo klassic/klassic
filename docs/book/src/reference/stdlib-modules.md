@@ -37,6 +37,7 @@ Plain-Klassic list helpers.
 | `foldRight(xs, init, f)` | `foldRight([1, 2, 3], 0, (x, acc) => x + acc)` → `6` |
 | `sort(xs)` / `sortBy(xs, key)` | `sort([3, 1, 2])` → `[1, 2, 3]` |
 | `zip(xs, ys)` | `zip([1, 2], [3, 4])` → `[(1, 3), (2, 4)]`; `unzip` is the reverse |
+| `transpose(rows)` | `transpose([[1, 2], [3, 4]])` → `[[1, 3], [2, 4]]`; stops at the shortest row |
 | `partition(xs, p)` | `partition([1, 2, 3, 4], (x) => x > 2)` → `([3, 4], [1, 2])` |
 | `zipWithIndex(xs)` | `zipWithIndex(["a", "b"])` → `[(a, 0), (b, 1)]` |
 | `groupBy(xs, key)` | `groupBy([1, 2, 3], (x) => x % 2)` → `%[1: [1, 3], 0: [2]]` |

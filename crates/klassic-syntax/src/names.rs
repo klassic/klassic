@@ -446,6 +446,9 @@ impl Finder<'_> {
                     self.owned_by(name, field.name.as_str());
                 }
             }
+            Expr::TypeAlias { name, .. } => {
+                self.declare(name, NameKind::Enum, span, scope, top_level);
+            }
             Expr::EnumDeclaration { name, variants, .. } => {
                 self.declare(name, NameKind::Enum, span, scope, top_level);
                 for variant in variants {
@@ -594,6 +597,7 @@ impl Finder<'_> {
             Expr::DefDecl { type_params, .. }
             | Expr::RecordDeclaration { type_params, .. }
             | Expr::EnumDeclaration { type_params, .. }
+            | Expr::TypeAlias { type_params, .. }
             | Expr::TypeClassDeclaration { type_params, .. }
             | Expr::ExtensionDeclaration { type_params, .. }
                 if !type_params.is_empty() =>
@@ -783,6 +787,7 @@ mod tests {
                 (1, 29),
             ),
             ("def f(p: |P) = 1\nrecord P { x: Int }", (2, 8)),
+            ("type P = Int\ndef f(p: |P) = 1", (1, 6)),
             // Types, values and labels do not mix.
             ("record P { x: Int }\ndef f(P: Int, q: |P) = P", (1, 8)),
             ("record P { x: Int }\ndef f(P: Int, q: P) = |P", (2, 7)),

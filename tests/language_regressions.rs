@@ -2735,6 +2735,35 @@ fn mistakes_are_found_wherever_they_are() {
             ":2:1: `x` is no method but a value of the type Int, so write it without `()`",
         ),
         (
+            "type A = List<A>\n1".to_string(),
+            ":1:1: the type `A` stands for itself; `enum` and `record` declare types that have themselves in them",
+        ),
+        (
+            "type P<a> = (a, a)\nval x: P = (1, 2)".to_string(),
+            ":2:8: `P` takes 1 type argument but got 0",
+        ),
+        ("type P = Foo\n1".to_string(), ":1:10: unknown type `Foo`"),
+        (
+            "type Int = Long\n1".to_string(),
+            ":1:1: `Int` is a type of the language; choose a different name",
+        ),
+        (
+            "type p = Int\n1".to_string(),
+            ":1:6: the name of a type begins with a capital letter",
+        ),
+        (
+            "type A = Int\nrecord A { x: Int }\n1".to_string(),
+            ":2:1: type `A` is declared twice",
+        ),
+        (
+            "type S = Map<String, Int>\nval x: S = [1]".to_string(),
+            ":2:12: type mismatch: expected Map<String, Int>, found List<Int>",
+        ),
+        (
+            "\"ab\".map((c) => c)".to_string(),
+            ":1:1: no method or field `map` on String; `foreach(c in text) { ... }` walks its characters, `text.chars()` of `std.string` is a list of them",
+        ),
+        (
             "record P { x: Int; y: Boolean }\n#P(1, true) match { case #P(x, true) => x }"
                 .to_string(),
             ":2:1: match on `P` is not exhaustive: missing #P(_, false)",

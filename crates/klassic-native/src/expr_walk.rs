@@ -299,6 +299,7 @@ pub(crate) fn children(expr: &Expr) -> Vec<&Expr> {
         | Expr::TheoremDeclaration { .. }
         | Expr::AxiomDeclaration { .. }
         | Expr::EnumDeclaration { .. }
+        | Expr::TypeAlias { .. }
         | Expr::PegRuleBlock { .. } => Vec::new(),
         Expr::StringInterpolation { parts, .. } => parts
             .iter()
