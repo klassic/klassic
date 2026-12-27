@@ -46,6 +46,12 @@ language-servers = ["klassic"]
 
 ## Visual Studio Code
 
+Search for "Klassic" among the extensions, or install it from the
+[Marketplace](https://marketplace.visualstudio.com/items?itemName=klassic.klassic).
+It keeps itself up to date, and offers to install the compiler if there is none.
+
+From a terminal,
+
 ```sh
 klassic vscode
 ```
@@ -53,9 +59,7 @@ klassic vscode
 installs the extension of the same release into Visual Studio Code, VSCodium,
 Cursor, Windsurf and Antigravity, whichever are there. For another editor made
 from Visual Studio Code, name its command: `klassic vscode /opt/editor/bin/code`.
-Run it again after `klassic upgrade`. v0.11.1 does not have this command yet;
-its [release](https://github.com/klassic/klassic/releases) has the extension as
-`klassic-vscode.vsix`, for `code --install-extension klassic-vscode.vsix`.
+Run it again after `klassic upgrade`.
 
 Besides what the server offers, the extension colors the source, has buttons
 that run, debug and profile the file, and shows the `@test` functions of open

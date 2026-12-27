@@ -69,3 +69,15 @@ jobs:
           scoop install .\bucket\klassic.json
           klassic --version
           if ($LASTEXITCODE -ne 0) { exit 1 }
+
+  # The extension as the Marketplace of Visual Studio Code has it.
+  marketplace:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL "https://update.code.visualstudio.com/latest/linux-x64/stable" | tar xz -C "$RUNNER_TEMP"
+          code="$RUNNER_TEMP/VSCode-linux-x64/bin/code"
+          "$code" --install-extension klassic.klassic
+          version=$(jq -r .version bucket/klassic.json)
+          "$code" --list-extensions --show-versions | grep -x "klassic.klassic@$version"
