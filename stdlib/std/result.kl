@@ -2,9 +2,9 @@ module std.result
 
 import std.option.{some, none}
 
-// Result/Either ADT. `Ok(value)` carries a success payload, `Err(message)`
-// carries a failure payload. Inspect via postfix `match` or the
-// extension methods at the bottom of the file.
+// The outcome of something that can fail: `Ok(value)` or `Err(message)`. `attempt`
+// makes one of a run-time error, `fail` ends with one. Take it apart with `match`
+// or the methods below.
 
 // `enum Result<a, e>` itself lives in the prelude, like `Option`, so `Ok` and
 // `Err` need no import; this module has the functions and methods.

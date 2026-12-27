@@ -7105,7 +7105,7 @@ fn builds_native_executable_for_static_double_helpers() {
     let output_path = std::env::temp_dir().join(format!("klassic-native-double-{unique}"));
     fs::write(
         &source_path,
-        "def neg() = -1.25\nval hyp = sqrt(3.0 * 3.0 + 4.0 * 4.0)\nval product = foldLeft([1.0, 2.0, 3.0, 4.0])(1.0)((x, y) => x * y)\nval shifted = map([1.0, 2.0])((x) => x + 0.5)\nprintln(1.5)\nprintln(double(10))\nprintln(\"sqrt = \" + sqrt(9.0))\nprintln([1.0, 2.5, abs(-3.5)])\nprintln(product)\nprintln(shifted)\nprintln(neg())\nassertResult(3.0)(sqrt(9.0))\nassertResult(5.0)(hyp)\nassertResult(3)(int(3.14159265359))\nassertResult(1)(floor(1.5))\nassertResult(-1)(floor(-1.5))\nassertResult(5)(ceil(4.4))\nassertResult(-4)(ceil(-4.5))\nassertResult(10.5)(abs(-10.5))\nassertResult(24.0)(product)\nassertResult([1.5, 2.5])(shifted)\nassertResult([1.0, 2.5, 3.5])([1.0, 2.5, abs(-3.5)])\nassertResult(-1.25)(neg())\n",
+        "def neg() = -1.25\nval hyp = sqrt(3.0 * 3.0 + 4.0 * 4.0)\nval product = foldLeft([1.0, 2.0, 3.0, 4.0])(1.0)((x, y) => x * y)\nval shifted = map([1.0, 2.0])((x) => x + 0.5)\nprintln(1.5)\nprintln(double(10))\nprintln(\"sqrt = \" + sqrt(9.0))\nprintln([1.0, 2.5, abs(-3.5)])\nprintln(product)\nprintln(shifted)\nprintln(neg())\nassertResult(3.0)(sqrt(9.0))\nassertResult(5.0)(hyp)\nassertResult(3)(int(3.14159265359))\nassertResult(1)(floor(1.5))\nassertResult(-2)(floor(-1.5))\nassertResult(5)(ceil(4.4))\nassertResult(-4)(ceil(-4.5))\nassertResult(10.5)(abs(-10.5))\nassertResult(24.0)(product)\nassertResult([1.5, 2.5])(shifted)\nassertResult([1.0, 2.5, 3.5])([1.0, 2.5, abs(-3.5)])\nassertResult(-1.25)(neg())\n",
     )
     .expect("source should write");
 
@@ -7149,7 +7149,7 @@ fn builds_native_executable_for_static_float_helpers() {
     let output_path = std::env::temp_dir().join(format!("klassic-native-float-{unique}"));
     fs::write(
         &source_path,
-        "val pure = 1.23456789F\nval widened = 1.25F + 2\nval product = foldLeft([1.5F, 2.0F])(1.0F)((x, y) => x * y)\nval shifted = map([1.0F, 2.0F])((x) => x + 0.25F)\nprintln(pure)\nprintln([1.0F, abs(-2.5F), widened])\nprintln(product)\nprintln(shifted)\nprintln(\"float = \" + pure)\nprintln(\"sqrt = \" + sqrt(double(9.0F)))\nassert(widened > pure)\nassertResult(true)(1.0F == 1)\nassertResult(1.2345679F)(pure)\nassertResult(3.25F)(widened)\nassertResult(3.0F)(product)\nassertResult([1.25F, 2.25F])(shifted)\nassertResult([1.0F, 2.5F, 3.25F])([1.0F, abs(-2.5F), widened])\nassertResult(3)(int(3.75F))\nassertResult(-1)(floor(-1.25F))\nassertResult(2)(ceil(1.25F))\nassertResult(2.5F)(abs(-2.5F))\nassertResult(3.0)(sqrt(double(9.0F)))\n",
+        "val pure = 1.23456789F\nval widened = 1.25F + 2\nval product = foldLeft([1.5F, 2.0F])(1.0F)((x, y) => x * y)\nval shifted = map([1.0F, 2.0F])((x) => x + 0.25F)\nprintln(pure)\nprintln([1.0F, abs(-2.5F), widened])\nprintln(product)\nprintln(shifted)\nprintln(\"float = \" + pure)\nprintln(\"sqrt = \" + sqrt(double(9.0F)))\nassert(widened > pure)\nassertResult(true)(1.0F == 1)\nassertResult(1.2345679F)(pure)\nassertResult(3.25F)(widened)\nassertResult(3.0F)(product)\nassertResult([1.25F, 2.25F])(shifted)\nassertResult([1.0F, 2.5F, 3.25F])([1.0F, abs(-2.5F), widened])\nassertResult(3)(int(3.75F))\nassertResult(-2)(floor(-1.25F))\nassertResult(2)(ceil(1.25F))\nassertResult(2.5F)(abs(-2.5F))\nassertResult(3.0)(sqrt(double(9.0F)))\n",
     )
     .expect("source should write");
 
@@ -7195,7 +7195,7 @@ fn builds_native_executable_for_numeric_helper_side_effects() {
         std::env::temp_dir().join(format!("klassic-native-numeric-side-effects-{unique}"));
     fs::write(
         &source_path,
-        "mutable hits = 0\nval a = sqrt({ hits += 1; 9.0 })\nval b = int({ hits += 1; 3.8 })\nval c = floor({ hits += 1; -1.25F })\nval d = ceil({ hits += 1; 1.25F })\nval e = abs({ hits += 1; -2.5 })\nval f = double({ hits += 1; 4 })\nprintln(hits)\nprintln(a)\nprintln(b)\nprintln(c)\nprintln(d)\nprintln(e)\nprintln(f)\nassertResult(6)(hits)\nassertResult(3.0)(a)\nassertResult(3)(b)\nassertResult(-1)(c)\nassertResult(2)(d)\nassertResult(2.5)(e)\nassertResult(4.0)(f)\n",
+        "mutable hits = 0\nval a = sqrt({ hits += 1; 9.0 })\nval b = int({ hits += 1; 3.8 })\nval c = floor({ hits += 1; -1.25F })\nval d = ceil({ hits += 1; 1.25F })\nval e = abs({ hits += 1; -2.5 })\nval f = double({ hits += 1; 4 })\nprintln(hits)\nprintln(a)\nprintln(b)\nprintln(c)\nprintln(d)\nprintln(e)\nprintln(f)\nassertResult(6)(hits)\nassertResult(3.0)(a)\nassertResult(3)(b)\nassertResult(-2)(c)\nassertResult(2)(d)\nassertResult(2.5)(e)\nassertResult(4.0)(f)\n",
     )
     .expect("source should write");
 
@@ -7223,7 +7223,7 @@ fn builds_native_executable_for_numeric_helper_side_effects() {
     assert!(run.status.success());
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "6\n3.0\n3\n-1\n2\n2.5\n4.0\n"
+        "6\n3.0\n3\n-2\n2\n2.5\n4.0\n"
     );
     assert!(run.stderr.is_empty());
 }

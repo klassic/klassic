@@ -154,7 +154,8 @@ found is shown below it.
 
 `klassic doc` also knows the standard library. Alone it lists the modules, `klassic
 doc --brief std.list` shows a module with one line for each declaration, and
-`klassic doc --search "sort by"` finds declarations by words.
+`klassic doc --search "unique elements"` finds declarations by what they are for:
+ordinary words do, the names need not be known.
 
 ## Laying out
 

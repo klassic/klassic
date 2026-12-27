@@ -177,7 +177,7 @@ pub enum RunAction {
     },
     /// `doc`: name the modules of the standard library.
     ListModules,
-    /// `doc --search`: look for declarations with these words.
+    /// `doc --search`: look for declarations that fit these words.
     SearchModules {
         words: String,
         paths: Vec<PathBuf>,
@@ -836,7 +836,7 @@ Markdown, from their declarations and comments; with -o write a file for each, w
 declaration one line; a module of the standard library goes by its name, `std.list`, and what needs \
 no import by `builtins`; without a path name them all\n\
        doc --search <words> : the declarations of the standard library, and of <path>..., \
-with all of these words\n\
+that fit these words best\n\
        guide              : the language on a few pages, for those who know another one\n\
        new <directory>    : begin a project there: a program, or with --lib a package for others\n\
        build, run         : without a file, the program that klassic.toml names as `main`; \

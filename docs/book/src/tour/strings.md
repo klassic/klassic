@@ -98,7 +98,7 @@ println(sort(["banana", "apple"]))   // [apple, banana]
 ## Formatting and padding
 
 `format(template, args)` fills each `{}` placeholder from the `args`
-list in order, rendering every element with `toString`. A literal
+list in order, rendering every element with `toString`; there is no `%d` or `%s`. A literal
 brace is written `{{`. `padStart` / `padEnd` widen a string to a
 target width with a chosen pad string; both have method twins.
 

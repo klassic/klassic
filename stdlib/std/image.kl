@@ -10,7 +10,7 @@ import std.hash.{crc32}
 //
 //   val photo = readImage("photo.jpg")
 //   writeImage("small.jpg", photo.fit(800, 800))
-//
+
 // `pixels` has four bytes for each pixel: red, green, blue, and how opaque it is, 0 to 255.
 // The rows follow each other from top to bottom, each from left to right.
 record Image { width: Int; height: Int; pixels: Array<Byte> }

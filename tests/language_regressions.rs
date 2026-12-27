@@ -1696,7 +1696,7 @@ fn typechecker_specs_are_covered_more_directly() {
         },
         Case {
             source: "def f(x, y) = x + y\nf(10)",
-            expect: Expect::Error(":2:1: function expects 2 arguments but got 1"),
+            expect: Expect::Error(":2:1: function expects 2 arguments but got 1; it is `f(x, y)`"),
             ..Case::DEFAULT
         },
         Case {
@@ -1732,12 +1732,12 @@ fn typechecker_specs_are_covered_more_directly() {
         },
         Case {
             source: "def f(x: Int): Int = x\nf(1, 2)",
-            expect: Expect::Error(":2:1: function expects 1 argument but got 2"),
+            expect: Expect::Error(":2:1: function expects 1 argument but got 2; it is `f(x: Int)`"),
             ..Case::DEFAULT
         },
         Case {
             source: "def g(x, y) = x + y\ng(1)",
-            expect: Expect::Error(":2:1: function expects 2 arguments but got 1"),
+            expect: Expect::Error(":2:1: function expects 2 arguments but got 1; it is `g(x, y)`"),
             ..Case::DEFAULT
         },
         Case {
@@ -2634,7 +2634,7 @@ fn mistakes_are_found_wherever_they_are() {
         ),
         (
             format!("{class}println(sh(1, 2))"),
-            ":3:9: function expects 1 argument but got 2",
+            ":3:9: function expects 1 argument but got 2; it is `sh(x: Int)`",
         ),
         (
             format!("{two}println(zero())"),

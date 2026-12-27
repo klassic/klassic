@@ -1324,7 +1324,10 @@ fn documentation_can_be_brief() {
     );
     let (status, stdout, _) = project.run(&["doc", "--search", "marked", "util"]);
     assert_eq!(status, Some(0));
-    assert_eq!(stdout, "util.mark: def marked(s: String): String\n");
+    assert!(
+        stdout.starts_with("util.mark: def marked(s: String): String\n"),
+        "{stdout}"
+    );
 }
 
 /// Names, types and texts that another language would take. How syntax errors
@@ -1391,6 +1394,26 @@ fn names_of_other_languages_are_answered() {
         (
             "println(\"ab\".replaceAll(\"[^a]\", \"\"))",
             "for a pattern there is",
+        ),
+        (
+            "println(format(\"%d of %d\", [1, 2]))",
+            "`format` puts the values where `{}` stands",
+        ),
+        (
+            "def area(w: Int, h: Int): Int = w * h\nprintln(area(1))",
+            "expects 2 arguments but got 1; it is `area(w: Int, h: Int)`",
+        ),
+        (
+            "println(\"7\".padStart(3))",
+            "expects 2 arguments but got 1; it is `padStart(width, fill)`",
+        ),
+        (
+            "import std.list\nprintln([1 2].slice(1))",
+            "expects 2 arguments but got 1; it is `slice(from, to)`",
+        ),
+        (
+            "println(#P())",
+            "expects 1 field but got 0; it is `#P(x: Int)`",
         ),
         (
             "import std.list\n[1].zipWithIndex().map(((x, i)) => x)",

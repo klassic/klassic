@@ -246,6 +246,7 @@ impl Lints<'_> {
         for item in items {
             self.dollar_signs(item, &variables);
             self.patterns(item);
+            self.templates(item);
         }
         let only_declares = |item: &&Expr| {
             matches!(
@@ -320,6 +321,30 @@ impl Lints<'_> {
             );
         }
         expr.for_each_child(&mut |child| self.patterns(child));
+    }
+
+    /// `format("%d of %d", [a, b])`, which only fills `{}`.
+    fn templates(&mut self, expr: &Expr) {
+        if let Expr::Call {
+            callee, arguments, ..
+        } = expr
+            && matches!(callee.as_ref(), Expr::Identifier { name, .. } if name == "format")
+            && !self.declared.contains("format")
+            && let [
+                Expr::String { value, span },
+                Expr::ListLiteral { elements, .. },
+            ] = arguments.as_slice()
+            && !value.contains("{}")
+            && !elements.is_empty()
+        {
+            self.warn(
+                *span,
+                "nothing is filled in: `format` puts the values where `{}` stands; for decimals \
+                 there is `toFixed` of `std.format`"
+                    .to_string(),
+            );
+        }
+        expr.for_each_child(&mut |child| self.templates(child));
     }
 
     /// `"${x}"`, where `x` is a variable of the program.

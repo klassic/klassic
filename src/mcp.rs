@@ -259,7 +259,7 @@ fn parameter(name: &str) -> (&'static str, &'static str) {
         ),
         "search" => (
             "string",
-            "words that a declaration, its module or its comment has, such as `read file`",
+            "what it should do, in a few ordinary words, such as `read lines of a file`",
         ),
         "line" => ("integer", "a line in which the name stands, from 1"),
         "old" => ("string", "the name"),

@@ -532,6 +532,8 @@ pub fn builtin_names() -> HashSet<String> {
         .collect()
 }
 
+mod builtin_docs;
+pub use builtin_docs::{BuiltinDoc, builtin_doc, builtin_method_doc};
 mod check_order;
 mod checked;
 pub use checked::{CheckedProgram, ResolvedDispatch};
@@ -546,6 +548,7 @@ mod nullable;
 use nullable::{mismatch, nullable, without_null};
 mod open_methods;
 mod operators;
+mod signatures;
 pub use instances::WrittenInstances;
 pub use method_calls::{arrange_calls_up_to_error, arrange_method_calls};
 pub use notes::{Member, ProgramNotes, Receiver, TypeNote, program_notes};
@@ -1955,6 +1958,13 @@ impl TypeChecker {
     }
 
     fn infer_program(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
+        self.infer_all(expr).map_err(|mut error| {
+            signatures::explain_counts(expr, &mut error);
+            error
+        })
+    }
+
+    fn infer_all(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
         self.top_level_scopes = self.scopes.len();
         self.predeclare_classes(match expr {
             Expr::Block { expressions, .. } => expressions,

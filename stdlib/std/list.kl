@@ -108,7 +108,7 @@ private def zipWithIndexOnto(xs: List<'a>, i: Int, acc: List<{ item: 'a; index: 
   if(isEmpty(xs)) acc
   else zipWithIndexOnto(tail(xs), i + 1, cons(record { item: head(xs); index: i })(acc))
 
-// Pair each element with its zero-based index.
+// Enumerate: pair each element with its zero-based index.
 // Returns List<{ item: a; index: Int }>.
 def zipWithIndex(xs: List<'a>): List<{ item: 'a; index: Int }> = reverse(zipWithIndexOnto(xs, 0, []))
 

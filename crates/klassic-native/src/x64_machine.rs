@@ -1062,6 +1062,9 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.asm().mov_imm64(dst, i64::MAX as u64);
         self.asm().bind_text_label(done);
     }
+    fn frintm_d(&mut self, dd: u32, dn: u32) {
+        self.round_double(dd, dn, 0x09);
+    }
     fn frintp_d(&mut self, dd: u32, dn: u32) {
         self.round_double(dd, dn, 0x0a);
     }

@@ -6,9 +6,10 @@ the `klassic` that printed it.
 
 ## Work in this order
 
-1. `klassic doc --search "words"` finds library functions, `klassic doc --brief
+1. `klassic doc --search "unique elements"` finds functions by what they do, `klassic doc --brief
    std.list` lists a module with types, `klassic doc` names all modules, `klassic
-   doc --brief builtins` shows what needs no import. Look up; do not guess.
+   doc --brief builtins` shows what needs no import. Look up; do not guess. A search
+   answers in a few lines, a whole module in many.
 2. `klassic check --fix FILE...` adds missing imports and corrects misspelled names,
    then reports what is left. All type errors come at once, but a syntax error
    hides everything behind it.

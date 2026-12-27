@@ -1,5 +1,7 @@
 ## Incompatible changes
 
+- `floor` rounds down, as in other languages: `floor(-2.5)` is `-3`. It was `-2`, the
+  same as `int(-2.5)`, which still drops the digits behind the point.
 - `std.http`: the record `Response` has a fourth field, `stream`. Make answers with
   `respond`, which is as it was, instead of `#Response(...)`.
 - `'a` in the body of a function means the `'a` of its signature. Before,
@@ -106,6 +108,18 @@ More for `std.gui`:
   functions with many texts, lists or records ended the program with "runtime
   invariant violated". It is a "stack overflow" as elsewhere, which `attempt`
   receives.
+
+## Looking things up
+
+- `klassic doc --search` takes ordinary words: `unique elements` finds `distinct`,
+  `current date` finds `today`. It shows the few that fit best, modules too, in about
+  half a second instead of three.
+- `klassic doc --brief builtins` names the parameters of each function and says what
+  it does.
+- A call with too few or too many arguments is answered with the declaration: "it is
+  `area(width: Int, height: Int)`".
+- `format("%d", [n])`, which fills in nothing, is a warning; the place for a value is
+  `{}`.
 
 ## New in the library
 
