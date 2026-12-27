@@ -261,6 +261,11 @@ More for `std.gui`:
 
 ## Fixed
 
+- The collector could give the same storage to two values. A program that keeps
+  many short-lived texts, lists, maps or records in long-lived ones could crash
+  or, rarely, go on with damaged data. After a marking of the old values that had
+  ended by itself, the next collection chose the pages to empty a second time and
+  listed them twice. `--gc-verify` now looks for that as well.
 - On Windows a tree chose its first node, and called `onSelect` for it, as soon as
   it got the keyboard.
 - On Linux, GTK complained on standard error about tables and scrolled areas in
