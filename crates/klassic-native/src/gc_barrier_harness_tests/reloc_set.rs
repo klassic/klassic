@@ -21,6 +21,11 @@ const FIRST_SOURCE: u32 = 6;
 const FIRST_FILLER: u32 = 10;
 const FIRST_REPLACEMENT: u32 = 14;
 
+const PLAIN: u64 = 0;
+const PIN_BEFORE_WALK: u64 = 1;
+const PIN_BEFORE_OPEN: u64 = 2;
+const WALK_TWICE: u64 = 3;
+
 fn collect(h: &mut H) {
     emit_collection(h.g, &h.l);
     h.settle();
@@ -31,7 +36,9 @@ fn collect(h: &mut H) {
 /// Old holder keeps the sources through one inbound slot per page. One
 /// sparse phase must move all three, heal the slots through the pages'
 /// rows, and then offer the cleared pages, in order, to page-sized RawBytes.
-fn probe(g: &mut X64Runtime, pin_timing: u64) {
+/// The modes pin a page before the walk or before the set opens, or let a
+/// Young flip adopt a mark that was finished, and walked, on its own.
+fn probe(g: &mut X64Runtime, mode: u64) {
     let mut h = H::begin(g);
     // An integral two-page block aligns the sources' pages.
     h.alloc(2, 2 * PAGE - HEADER, HOLDER);
@@ -68,15 +75,20 @@ fn probe(g: &mut X64Runtime, pin_timing: u64) {
             emit_object_size(h.g);
         });
     }
-    if pin_timing == 1 {
+    if mode == PIN_BEFORE_WALK {
         h.load_barriered(Src::Root(HOLDER), 0);
         emit_old_pin_count(h.g, 1);
     }
     h.mark_start();
     h.drain_marks();
+    if mode == WALK_TWICE {
+        h.g.call_label(h.l.mark_finish);
+        h.g.call_label(h.l.reclaim_all);
+        h.report_counter("walked", Counter::OldCandidatePage);
+    }
     collect(&mut h);
     h.report_counter("candidate", Counter::OldCandidatePage);
-    if pin_timing == 2 {
+    if mode == PIN_BEFORE_OPEN {
         h.load_barriered(Src::Root(HOLDER), 0);
         emit_old_pin_count(h.g, 1);
     }
@@ -104,7 +116,7 @@ fn probe(g: &mut X64Runtime, pin_timing: u64) {
             h.g.load_ptr(R::V0, R::V0, 8);
         });
     }
-    if pin_timing != 0 {
+    if matches!(mode, PIN_BEFORE_WALK | PIN_BEFORE_OPEN) {
         h.load_barriered(Src::Root(HOLDER), 0);
         emit_old_pin_count(h.g, 0);
         return;
@@ -145,8 +157,8 @@ fn probe(g: &mut X64Runtime, pin_timing: u64) {
 
 #[test]
 fn sparse_relocation_excludes_old_pages_pinned_before_walk_or_open() {
-    for pin_timing in [1, 2] {
-        let output = super::run(probe, pin_timing, false);
+    for mode in [PIN_BEFORE_WALK, PIN_BEFORE_OPEN] {
+        let output = super::run(probe, mode, false);
         let text = output.text();
         assert_eq!(output.get("before0"), output.get("after0"), "{text}");
         assert_eq!(output.get("value0"), SCALAR as i64, "{text}");
@@ -158,9 +170,17 @@ fn sparse_relocation_excludes_old_pages_pinned_before_walk_or_open() {
 
 #[test]
 fn three_old_pages_move_in_one_phase_and_are_reused() {
-    for discard in [false, true] {
-        let output = super::observe(super::run_configured(probe, 0, false, true, discard));
+    for (mode, discard) in [
+        (PLAIN, false),
+        (PLAIN, true),
+        (WALK_TWICE, false),
+        (WALK_TWICE, true),
+    ] {
+        let output = super::observe(super::run_configured(probe, mode, false, true, discard));
         let text = output.text();
+        if mode == WALK_TWICE {
+            assert_ne!(output.get("walked"), 0, "{text}");
+        }
         let holder = output.get("old_holder");
         // The sources' pages follow the two-page holder.
         let page = |i: u32| holder - HEADER as i64 + ((2 + i as u64) * PAGE) as i64;
