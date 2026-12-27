@@ -1,0 +1,50 @@
+// Maps and sets of about eight items: up to eight have no index, and their
+// keys are hashed when there are more (crates/klassic-native/src/tables.kl).
+import std.map
+import std.set
+
+record Place { x: Int; name: String }
+
+def text<a>(make: (Int) => a, turns: Int, keys: Int): String = {
+  mutable m: Map<a, Int> = %[]
+  mutable s: Set<a> = %()
+  mutable kept = m
+  mutable seen = ""
+  mutable seed = 7
+  mutable i = 0
+  while(i < turns) {
+    seed = (seed * 137 + 187) % 30011
+    val key = make(seed % keys)
+    if(seed / 64 % 3 == 0) {
+      m = m.remove(key)
+      s = s.remove(key)
+    } else {
+      m = m.put(key, i)
+      s = s.add(key)
+    }
+    if(i % 13 == 0) { kept = m }
+    if(i % 29 == 0) {
+      seen = seen + Map#size(m) + "/" + Map#size(kept) + "/" + kept.getOrElse(key, -1) + "/" + s.contains(key) + " "
+    }
+    i += 1
+  }
+  seen + m + " " + s + " " + (m == kept)
+}
+
+foreach(keys in [3 8 9 12 20]) {
+  println(text((n) => n, 300, keys))
+  println(text((n) => "key" + n, 300, keys))
+  println(text((n) => if(n == 0) -0.0 else double(n) / 2.0, 300, keys))
+  println(text((n) => #Place(n / 2, "p" + n % 2), 300, keys))
+  println(text((n) => (n % 3, [n]), 300, keys))
+}
+
+// Eight that lost some before there are more of them.
+mutable gaps = %[1: "a" 2: "b" 3: "c" 4: "d" 5: "e" 6: "f" 7: "g" 8: "h"]
+gaps = gaps.remove(3).remove(8)
+foreach(n in [20 21 22 23]) { gaps = gaps.put(n, "n" + n) }
+println(gaps)
+println(gaps.containsKey(3))
+println(gaps[20] + gaps[8 - 1])
+val zeros = %[0.0: "zero" 1.5: "more"]
+println(zeros[-0.0])

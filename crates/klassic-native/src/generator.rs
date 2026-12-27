@@ -14803,9 +14803,11 @@ impl<M: Machine> Emitter<M> {
     fn is_soon_done(&self, name: &str, body: &Expr) -> bool {
         // They follow the levels of a tree, or a chain that is short unless
         // someone can foresee how keys are hashed.
-        const SHORT: [&str; 5] = [
+        const SHORT: [&str; 7] = [
+            "klassicSmallFind",
             "klassicChainFind",
             "klassicTableNumber",
+            "klassicTableNumberOf",
             "klassicTableFind",
             "klassicTreeChange",
             "klassicTreeFill",

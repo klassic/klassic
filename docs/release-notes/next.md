@@ -214,6 +214,8 @@ More for `std.gui`:
 - `m = m.put(k, m.getOrElse(k, 0) + 1)`, also with `get` or `m[k]`, looks for the
   key once, and writes the new value where the old one was: counting words takes 40%
   less time.
+- Maps and sets of up to eight items have no index, and their keys need no hash:
+  making a map of three items and looking one up takes 14 to 28% less time.
 - Calls whose arguments are variables or constants take up to 10% less time, and
   turning whole numbers into text needs no division.
 - Making an object takes up to 20% less time in programs without threads, also

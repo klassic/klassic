@@ -773,6 +773,16 @@ impl<M: Machine> Emitter<M> {
                 self.emit_hash(ty, span)?;
                 ValueType::Int
             }
+            // The hash of what a reference holds, which has the type of `key`.
+            ("__hashLike", [key, reference]) => {
+                let ty = self.expression(key)?;
+                self.expression(reference)?;
+                if is_boxed_scalar(ty) {
+                    self.emit_unbox_scalar(ty);
+                }
+                self.emit_hash(ty, span)?;
+                ValueType::Int
+            }
             ("__hashParts", [value, sum]) => {
                 let (ty, slots) = self.value_and_sum(value, sum)?;
                 self.emit_hash_parts(ty, slots, span)?;
