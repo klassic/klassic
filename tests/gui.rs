@@ -2,7 +2,7 @@
 //!
 //! `widgets_answer_the_same_on_every_system` opens real windows. On Linux that
 //! needs GTK 3 and a display, so it is ignored there and CI runs it under
-//! `xvfb-run cargo test --test gui -- --include-ignored`.
+//! `xvfb-run cargo test --release --test gui -- --include-ignored`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -24,7 +24,7 @@ fn gui_programs_build_for_every_target() {
         ] {
             threads.spawn(move || {
                 for example in [
-                    "counter", "notes", "gallery", "editor", "sketch", "expenses",
+                    "counter", "notes", "gallery", "editor", "sketch", "expenses", "files",
                 ] {
                     build(&format!("examples/gui_{example}.kl"), target);
                 }
