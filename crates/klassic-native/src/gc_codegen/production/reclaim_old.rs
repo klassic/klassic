@@ -22,7 +22,12 @@ pub(super) fn open_old_page_job<E: PortableAsm>(a: &mut E) {
     a.bind_text_label(done);
 }
 
+/// Start the page walk over the validated mark. A Young flip that adopts a
+/// standalone mark repeats the walk that followed it, so forget what the
+/// former walk selected: a page listed twice would be retired twice, and its
+/// storage given to two objects.
 pub(super) fn open_old_page_scan<E: PortableAsm>(a: &mut E) {
+    clear_old_candidate(a);
     a.load_ptr_disp32(R::V0, R::V3, d(super::RT_OLD_BASE));
     a.store_ptr_disp32(R::V3, d(OLD_CURSOR), R::V0);
     a.store_ptr_disp32(R::V3, d(OLD_LIVE_END), R::V0);
@@ -35,15 +40,20 @@ pub(super) fn open_old_page_scan<E: PortableAsm>(a: &mut E) {
 /// Reset at mark validation. Reuse, trimming or a Full flip invalidates the
 /// plan, including one whose page walk has not begun. Clobbers V0.
 pub(super) fn reset_old_candidate<E: PortableAsm>(a: &mut E, blocked: bool) {
+    clear_old_candidate(a);
+    if blocked {
+        a.mov_imm64(R::V0, 1);
+    }
+    a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_BLOCKED), R::V0);
+}
+
+/// Empty the candidate table. Leaves 0 in V0.
+fn clear_old_candidate<E: PortableAsm>(a: &mut E) {
     a.mov_imm64(R::V0, 0);
     a.store_ptr_disp32(R::V3, d(reloc_set::COUNT), R::V0);
     a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_PAGE), R::V0);
     a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_LIVE_BYTES), R::V0);
     a.store_ptr_disp32(R::V3, d(super::sparse_old::READY), R::V0);
-    if blocked {
-        a.mov_imm64(R::V0, 1);
-    }
-    a.store_ptr_disp32(R::V3, d(OLD_CANDIDATE_BLOCKED), R::V0);
 }
 
 /// With the worker lock held, freeze the completed walk's result for

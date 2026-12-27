@@ -235,8 +235,9 @@ pub(super) fn save<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 }
 
 /// Each saved source must still name a published object start, and each
-/// entry must name at least one. The caller holds the worker lock, has
-/// built the heap inventory and checked that the walk is complete.
+/// entry must name at least one, on a page that no other entry names. The
+/// caller holds the worker lock, has built the heap inventory and checked
+/// that the walk is complete.
 pub(super) fn verify<E: PortableAsm>(a: &mut E, g: &HeapGeometry, fail: E::TextLabel) {
     let each = a.create_text_label();
     let check = a.create_text_label();
@@ -247,6 +248,20 @@ pub(super) fn verify<E: PortableAsm>(a: &mut E, g: &HeapGeometry, fail: E::TextL
     a.cmp_reg_reg(R::V10, R::V0);
     a.jcc_label(C::AboveOrEqual, done);
     load_entry(a, R::V7, R::V10, PAGES);
+    // A page listed twice would be retired twice, and its storage given to
+    // two objects.
+    let earlier = a.create_text_label();
+    let distinct = a.create_text_label();
+    a.mov_reg_reg(R::V9, R::V10);
+    a.bind_text_label(earlier);
+    a.test_reg_reg(R::V9, R::V9);
+    a.jcc_label(C::Equal, distinct);
+    a.sub_reg_imm8(R::V9, 1);
+    load_entry(a, R::V0, R::V9, PAGES);
+    a.cmp_reg_reg(R::V0, R::V7);
+    a.jcc_label(C::Equal, fail);
+    a.jmp_label(earlier);
+    a.bind_text_label(distinct);
     a.shr_reg_imm8(R::V7, 7);
     a.add_reg_reg(R::V7, R::V3);
     a.mov_reg_reg(R::V8, R::V7);
