@@ -5062,7 +5062,7 @@ private def guiKeyDown(window: Long, code: Int, message: Long): Boolean = {
       else if(guiIsCanvas(kind) && guiHasKeys(id) && key != "Tab" && mods < guiAltKey) {
         guiCanvasKey(id, window, key, mods, message)
         true
-      } else if(key == "Tab" && mods < guiControlKey && (!guiIsTextArea(kind) || guiInts[id][pMany] == 1)) {
+      } else if(key == "Tab" && mods < guiControlKey && (mods == guiShiftKey || !guiIsTextArea(kind) || guiInts[id][pMany] == 1)) {
         guiTabFrom(owner, window, mods)
         true
       } else if(guiIsTabs(kind) && mods == 0 && (key == "Left" || key == "Right")) {

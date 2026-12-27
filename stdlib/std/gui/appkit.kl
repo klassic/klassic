@@ -274,7 +274,12 @@ private def guiMakeTargetClass(): Unit = {
   guiMethodFor(cls, "textView:doCommandBySelector:", "c@:@:", __lasting("llll>l", (self: Long, name: Long, view: Long, command: Long) => {
     val id = guiMarkOf(self, guiMarkOffset)
     val key = if(command == selector("insertNewline:")) "Enter" else if(command == selector("deleteBackward:")) "Backspace" else if(command == selector("insertTab:") || command == selector("insertBacktab:")) "Tab" else ""
-    val taken = key != "" && guiIsRich(id) && guiListKey(id, key, command == selector("insertBacktab:"))
+    val back = command == selector("insertBacktab:")
+    val listed = key != "" && guiIsRich(id) && guiListKey(id, key, back)
+    if(back && !listed) {
+      backendTab(guiOwner(id), -1)
+    }
+    val taken = listed || back
     if(taken && guiWaiting()) {
       guiWake()
     }

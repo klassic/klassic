@@ -382,7 +382,7 @@ private def guiFillItems(id: Int, items: List<String>): Unit = {
 private def guiChooser(widget: Widget): Int = {
   val id = guiPart(guiCheck(widget))
   val kind = guiKind(id)
-  if(!guiIsList(kind) && !guiIsDrop(kind) && !guiIsTable(kind) && !guiIsTabs(kind) && !guiIsRadioGroup(kind) && !guiIsTree(kind) && !guiHasList(id)) {
+  if(!guiIsDocs(id) && !guiIsList(kind) && !guiIsDrop(kind) && !guiIsTable(kind) && !guiIsTabs(kind) && !guiIsRadioGroup(kind) && !guiIsTree(kind) && !guiHasList(id)) {
     __fail("gui: nothing can be chosen in this widget")
   }
   id
@@ -425,6 +425,11 @@ private def guiTake(id: Int, place: Int): Unit = {
     }
     guiInts[id][pValue] = place
     guiMarkRadios(id)
+  } else if(guiIsDocs(id)) {
+    if(place < 0 || place >= guiKids[guiDocsAt(id).pages.id].size()) {
+      __fail("gui: there is no page #{place}")
+    }
+    guiTurnDocs(guiDocsAt(id), place)
   } else if(guiIsTabs(kind)) {
     if(place < 0 || place >= guiKids[id].size()) {
       __fail("gui: there is no page #{place}")
