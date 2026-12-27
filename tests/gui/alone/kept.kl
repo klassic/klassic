@@ -1,0 +1,11 @@
+// Only a window whose place is remembered.
+import std.gui
+
+val win = window("Kept", 320, 200)
+label(win, "words")
+rememberWindow(win, "klassic-alone")
+show(win)
+step(false)
+close(win)
+step(false)
+println(isOpen(win))

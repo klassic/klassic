@@ -1,0 +1,11 @@
+// Only a combo box.
+import std.gui
+
+val win = window("Combo", 300, 200)
+val town = comboBox(win, ["Kyoto" "Nara"], "Osaka", (now) => println("town #{now}"))
+show(win)
+step(false)
+println(text(town))
+choose(town, 1)
+step(false)
+println(text(town))

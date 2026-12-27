@@ -1,0 +1,9 @@
+// Only a message bar.
+import std.gui
+
+val win = window("Bar", 320, 200)
+show(win)
+step(false)
+messageBar(win, "Deleted", "info", "Undo", () => println("undone"))
+step(false)
+println(openWindows())

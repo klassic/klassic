@@ -37,6 +37,7 @@ def setWindowSize(window: Widget, width: Int, height: Int): Unit = {
 // ran last. `name` says which program and which window that is, as in
 // "my-notes" and "my-notes/search". To be called before the window is shown.
 def rememberWindow(window: Widget, name: String): Unit = {
+  guiKeepsWindow = true
   val id = guiCheckKind(window, guiWindowKind, "a window")
   if(name == "" || startsWith(name, "/") || endsWith(name, "/") || indexOf(name, "..") >= 0 || indexOf(name, "\\") >= 0 || indexOf(name, ":") >= 0) {
     __fail("gui: \"#{name}\" cannot be the name of a window to remember")
@@ -91,7 +92,7 @@ private def guiPlaceOf(id: Int): Int = {
 // closed. One that fills the screen goes back to what was known before. A
 // window may be moved first and said to fill the screen after that, so a place
 // counts once it is seen twice, or if this is the `last` look.
-private def guiNotePlaces(last: Boolean): Unit = {
+private def guiNotePlaces(last: Boolean): Unit = if(guiKeepsWindow) {
   mutable at = 0
   while(at < guiPlaced.size()) {
     val id = guiPlaced[at].window
@@ -123,7 +124,7 @@ private def guiNotePlaces(last: Boolean): Unit = {
 
 // Write down where window `id` is, which goes. That it cannot be written, for
 // want of room say, is no reason to end a program.
-private def guiKeepPlace(id: Int): Unit = {
+private def guiKeepPlace(id: Int): Unit = if(guiKeepsWindow) {
   val at = guiPlaceOf(id)
   if(at >= 0) {
     val placed = guiPlaced[at]
@@ -140,7 +141,7 @@ private def guiKeepPlace(id: Int): Unit = {
 }
 
 // The program ends with windows open.
-private def guiKeepPlaces(): Unit = {
+private def guiKeepPlaces(): Unit = if(guiKeepsWindow) {
   guiNotePlaces(true)
   mutable at = 0
   while(at < guiPlaced.size()) {
@@ -153,7 +154,7 @@ private def guiKeepPlaces(): Unit = {
 
 // Whether the place of window `id` is known from an earlier run. A dialog is
 // shown over its window instead.
-private def guiHasPlace(id: Int): Boolean = {
+private def guiHasPlace(id: Int): Boolean = guiKeepsWindow && {
   val at = guiPlaceOf(id)
   at >= 0 && guiInts[id][pValue] < 0 && guiPlaced[at].known[2] > 0
 }

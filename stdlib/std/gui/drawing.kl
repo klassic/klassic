@@ -39,7 +39,7 @@ def canvas(parent: Widget, width: Int, height: Int): Widget = {
   if(width <= 0 || height <= 0) {
     __fail("gui: a canvas needs a width and a height")
   }
-  val id = guiChild(guiCanvasKind, parent)
+  val id = guiChild(guiACanvas(), parent)
   guiInts[id][pNaturalWide] = width
   guiInts[id][pNaturalTall] = height
   guiShapesOf(id)
@@ -66,7 +66,7 @@ private def guiDraw(widget: Widget, shape: guiShape): Unit = {
 private def guiRedrawCanvases(): Unit = {
   mutable id = 0
   while(id < guiInts.size()) {
-    if(guiKind(id) == guiCanvasKind && guiAlive(id) && !guiContains(guiUnpainted, id)) {
+    if(guiIsCanvas(guiKind(id)) && guiAlive(id) && !guiContains(guiUnpainted, id)) {
       guiUnpainted.push(id)
     }
     id += 1
@@ -393,11 +393,11 @@ def iconNames(): List<String> = Array#toList(guiIconNames)
 def setIcon(widget: Widget, name: String): Unit = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
-  if(kind == guiTrayKind) {
+  if(guiIsTray(kind)) {
     guiCheckTray(name)
     guiTexts[id][tIcon] = name
     backendTray(id)
-  } else if(kind != guiButtonKind && kind != guiImageKind && (kind != guiMenuItemKind || guiInts[id][pFlag] == 1)) {
+  } else if(kind != guiButtonKind && !guiIsImage(kind) && (!guiIsMenuItem(kind) || guiInts[id][pFlag] == 1)) {
     __fail("gui: only a button, an icon or an item of a menu without a mark has an icon")
   } else {
     if(name != "") {
@@ -414,7 +414,7 @@ def setIcon(widget: Widget, name: String): Unit = {
 // An icon in a window.
 def icon(parent: Widget, name: String, size: Int = 20): Widget = {
   guiIconPlace(name)
-  val id = guiChild(guiImageKind, parent)
+  val id = guiChild(guiAImage(), parent)
   guiTexts[id][tIcon] = name
   guiInts[id][pNaturalWide] = size
   guiInts[id][pNaturalTall] = size
@@ -423,7 +423,7 @@ def icon(parent: Widget, name: String, size: Int = 20): Widget = {
 
 // The picture in a file, in its own size or in the one asked for.
 def image(parent: Widget, path: String, width: Int = 0, height: Int = 0): Widget = {
-  val id = guiChild(guiImageKind, parent)
+  val id = guiChild(guiAImage(), parent)
   guiTexts[id][tPath] = path
   val (wide, tall) = guiPictureSize(path, width, height)
   guiInts[id][pNaturalWide] = wide
@@ -511,18 +511,18 @@ def pressAt(canvas: Widget, x: Int, y: Int): Unit = {
 // or on a canvas.
 def pressKey(widget: Widget, keys: String): Unit = {
   val id = guiCheck(widget)
-  val parsed = guiAdd(guiShortcutKind, guiInts[id][pOwner])
+  val parsed = guiAdd(guiAShortcut(), guiInts[id][pOwner])
   guiParseKeys(parsed, keys)
   val mods = guiInts[parsed][pMods]
   val key = guiTexts[parsed][tKey]
   guiTexts[parsed][tKey] = ""
   guiForget(parsed)
   if(!guiKeyed(guiInts[id][pOwner], mods, key)) {
-    if(guiKind(id) == guiCanvasKind && guiHasKeys(id)) {
+    if(guiIsCanvas(guiKind(id)) && guiHasKeys(id)) {
       guiTyped(id, key, if(length(key) == 1 && mods < guiControlKey) (if(mods == 1) key else toLowerCase(key)) else "", mods)
     } else if(guiLinesKey(id, key, mods)) ()
     else if(guiHasLines(id) && key == "A" && mods == guiControlKey) guiChooseRows(id)
-    else if(guiHasLines(id) && guiKind(id) != guiTreeKind && mods <= guiShiftKey && length(key) == 1) guiSeek(id, key)
+    else if(guiHasLines(id) && !guiIsTree(guiKind(id)) && mods <= guiShiftKey && length(key) == 1) guiSeek(id, key)
     else if(key == "Enter" && mods == 0) {
       guiEntered(guiInts[id][pOwner], if(guiKind(id) == guiWindowKind) -1 else id)
       ()

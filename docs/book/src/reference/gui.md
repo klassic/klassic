@@ -204,6 +204,7 @@ setStyle(log, 0, 5, underline = true)
 | --- | --- |
 | `setStyle(area, from, to, ...)` | changes looks of the characters from one place up to another |
 | `clearStyles(area, from, to)` | gives them the looks of the area again; all without places |
+| `insertPicture(area, path, width, height)` | puts a picture at the cursor, as large as it is or as told |
 | `styleSelection(area, ...)` | changes what is selected, or what is typed next |
 | `selectedStyle(area)` | the looks of what is selected, or of what is typed next, as a `TextStyle` |
 | `onSelection(area, handler)` | runs `handler` when the cursor moves or something else is selected |
@@ -219,6 +220,10 @@ The looks are the arguments `color`, `background`, `bold`, `italic`, `underline`
 this library, and tones follow the theme; `""` and a size of 0 are those of the
 area. A click on a text with a `link` opens this address in the browser, unless
 `onLink` gives it to a function of yours.
+
+A picture is one character of the text, `"\u{FFFC}"`, whose `TextStyle` has the file
+as its `picture` and a `width` and a `height`. The user can delete, copy and take it
+back like any other.
 
 Paragraphs have an `align`, which is `"left"`, `"center"` or `"right"`, a `list`,
 which is `"bullet"`, `"number"` or `""` for none, and a `level`, which moves them

@@ -60,6 +60,222 @@ private val guiTimerKind = 43
 private val guiShortcutKind = 44
 private val guiTrayKind = 45
 
+// Which kinds a program makes at all. Where nothing makes one, the compiler
+// leaves out what only these need: ask with `guiIsTree(kind)`, and make one
+// with `guiATree()`, not with the numbers above.
+private mutable guiMakesTree = false
+private def guiATree(): Int = {
+  guiMakesTree = true
+  guiTreeKind
+}
+private def guiIsTree(kind: Int): Boolean = guiMakesTree && kind == guiTreeKind
+private mutable guiMakesTable = false
+private def guiATable(): Int = {
+  guiMakesTable = true
+  guiTableKind
+}
+private def guiIsTable(kind: Int): Boolean = guiMakesTable && kind == guiTableKind
+private mutable guiMakesList = false
+private def guiAList(): Int = {
+  guiMakesList = true
+  guiListKind
+}
+private def guiIsList(kind: Int): Boolean = guiMakesList && kind == guiListKind
+private mutable guiMakesNumber = false
+private def guiANumber(): Int = {
+  guiMakesNumber = true
+  guiNumberKind
+}
+private def guiIsNumber(kind: Int): Boolean = guiMakesNumber && kind == guiNumberKind
+private mutable guiMakesTextArea = false
+private def guiATextArea(): Int = {
+  guiMakesTextArea = true
+  guiTextAreaKind
+}
+private def guiIsTextArea(kind: Int): Boolean = guiMakesTextArea && kind == guiTextAreaKind
+private mutable guiMakesTabs = false
+private def guiATabs(): Int = {
+  guiMakesTabs = true
+  guiTabsKind
+}
+private def guiIsTabs(kind: Int): Boolean = guiMakesTabs && kind == guiTabsKind
+private mutable guiMakesPage = false
+private def guiAPage(): Int = {
+  guiMakesPage = true
+  guiPageKind
+}
+private def guiIsPage(kind: Int): Boolean = guiMakesPage && kind == guiPageKind
+private mutable guiMakesSplit = false
+private def guiASplit(): Int = {
+  guiMakesSplit = true
+  guiSplitKind
+}
+private def guiIsSplit(kind: Int): Boolean = guiMakesSplit && kind == guiSplitKind
+private mutable guiMakesDrop = false
+private def guiADrop(): Int = {
+  guiMakesDrop = true
+  guiDropKind
+}
+private def guiIsDrop(kind: Int): Boolean = guiMakesDrop && kind == guiDropKind
+private mutable guiMakesCanvas = false
+private def guiACanvas(): Int = {
+  guiMakesCanvas = true
+  guiCanvasKind
+}
+private def guiIsCanvas(kind: Int): Boolean = guiMakesCanvas && kind == guiCanvasKind
+private mutable guiMakesSlider = false
+private def guiASlider(): Int = {
+  guiMakesSlider = true
+  guiSliderKind
+}
+private def guiIsSlider(kind: Int): Boolean = guiMakesSlider && kind == guiSliderKind
+private mutable guiMakesProgress = false
+private def guiAProgress(): Int = {
+  guiMakesProgress = true
+  guiProgressKind
+}
+private def guiIsProgress(kind: Int): Boolean = guiMakesProgress && kind == guiProgressKind
+private mutable guiMakesRadio = false
+private def guiARadio(): Int = {
+  guiMakesRadio = true
+  guiRadioKind
+}
+private def guiIsRadio(kind: Int): Boolean = guiMakesRadio && kind == guiRadioKind
+private mutable guiMakesRadioGroup = false
+private def guiARadioGroup(): Int = {
+  guiMakesRadioGroup = true
+  guiRadioGroupKind
+}
+private def guiIsRadioGroup(kind: Int): Boolean = guiMakesRadioGroup && kind == guiRadioGroupKind
+private mutable guiMakesSwitch = false
+private def guiASwitch(): Int = {
+  guiMakesSwitch = true
+  guiSwitchKind
+}
+private def guiIsSwitch(kind: Int): Boolean = guiMakesSwitch && kind == guiSwitchKind
+private mutable guiMakesLink = false
+private def guiALink(): Int = {
+  guiMakesLink = true
+  guiLinkKind
+}
+private def guiIsLink(kind: Int): Boolean = guiMakesLink && kind == guiLinkKind
+private mutable guiMakesImage = false
+private def guiAImage(): Int = {
+  guiMakesImage = true
+  guiImageKind
+}
+private def guiIsImage(kind: Int): Boolean = guiMakesImage && kind == guiImageKind
+private mutable guiMakesTray = false
+private def guiATray(): Int = {
+  guiMakesTray = true
+  guiTrayKind
+}
+private def guiIsTray(kind: Int): Boolean = guiMakesTray && kind == guiTrayKind
+private mutable guiMakesToolbar = false
+private def guiAToolbar(): Int = {
+  guiMakesToolbar = true
+  guiToolbarKind
+}
+private def guiIsToolbar(kind: Int): Boolean = guiMakesToolbar && kind == guiToolbarKind
+private mutable guiMakesStatus = false
+private def guiAStatus(): Int = {
+  guiMakesStatus = true
+  guiStatusKind
+}
+private def guiIsStatus(kind: Int): Boolean = guiMakesStatus && kind == guiStatusKind
+private mutable guiMakesCard = false
+private def guiACard(): Int = {
+  guiMakesCard = true
+  guiCardKind
+}
+private def guiIsCard(kind: Int): Boolean = guiMakesCard && kind == guiCardKind
+private mutable guiMakesGroup = false
+private def guiAGroup(): Int = {
+  guiMakesGroup = true
+  guiGroupKind
+}
+private def guiIsGroup(kind: Int): Boolean = guiMakesGroup && kind == guiGroupKind
+private mutable guiMakesFlow = false
+private def guiAFlow(): Int = {
+  guiMakesFlow = true
+  guiFlowKind
+}
+private def guiIsFlow(kind: Int): Boolean = guiMakesFlow && kind == guiFlowKind
+private mutable guiMakesGrid = false
+private def guiAGrid(): Int = {
+  guiMakesGrid = true
+  guiGridKind
+}
+private def guiIsGrid(kind: Int): Boolean = guiMakesGrid && kind == guiGridKind
+private mutable guiMakesScroll = false
+private def guiAScroll(): Int = {
+  guiMakesScroll = true
+  guiScrollKind
+}
+private def guiIsScroll(kind: Int): Boolean = guiMakesScroll && kind == guiScrollKind
+private mutable guiMakesPanel = false
+private def guiAPanel(): Int = {
+  guiMakesPanel = true
+  guiPanelKind
+}
+private def guiIsPanel(kind: Int): Boolean = guiMakesPanel && kind == guiPanelKind
+private mutable guiMakesSpacer = false
+private def guiASpacer(): Int = {
+  guiMakesSpacer = true
+  guiSpacerKind
+}
+private def guiIsSpacer(kind: Int): Boolean = guiMakesSpacer && kind == guiSpacerKind
+private mutable guiMakesTimer = false
+private def guiATimer(): Int = {
+  guiMakesTimer = true
+  guiTimerKind
+}
+private def guiIsTimer(kind: Int): Boolean = guiMakesTimer && kind == guiTimerKind
+private mutable guiMakesShortcut = false
+private def guiAShortcut(): Int = {
+  guiMakesShortcut = true
+  guiShortcutKind
+}
+private def guiIsShortcut(kind: Int): Boolean = guiMakesShortcut && kind == guiShortcutKind
+private mutable guiMakesMenu = false
+private def guiAMenu(): Int = {
+  guiMakesMenu = true
+  guiMenuKind
+}
+private def guiIsMenu(kind: Int): Boolean = guiMakesMenu && kind == guiMenuKind
+private mutable guiMakesMenuItem = false
+private def guiAMenuItem(): Int = {
+  guiMakesMenuItem = true
+  guiMenuItemKind
+}
+private def guiIsMenuItem(kind: Int): Boolean = guiMakesMenuItem && kind == guiMenuItemKind
+private mutable guiMakesMenuLine = false
+private def guiAMenuLine(): Int = {
+  guiMakesMenuLine = true
+  guiMenuLineKind
+}
+private def guiIsMenuLine(kind: Int): Boolean = guiMakesMenuLine && kind == guiMenuLineKind
+private mutable guiMakesCheckbox = false
+private def guiACheckbox(): Int = {
+  guiMakesCheckbox = true
+  guiCheckboxKind
+}
+private def guiIsCheckbox(kind: Int): Boolean = guiMakesCheckbox && kind == guiCheckboxKind
+private mutable guiMakesSeparator = false
+private def guiASeparator(): Int = {
+  guiMakesSeparator = true
+  guiSeparatorKind
+}
+private def guiIsSeparator(kind: Int): Boolean = guiMakesSeparator && kind == guiSeparatorKind
+
+// The same for parts of this library that are not of one kind.
+private mutable guiMakesChart = false
+private mutable guiMakesRich = false
+private mutable guiKeepsWindow = false
+private mutable guiMakesCombo = false
+// Rows are in lists, tables, trees and fields with a list.
+private def guiMakesRows(): Boolean = guiMakesList || guiMakesTable || guiMakesTree || guiMakesDrop || guiMakesCombo
+
 // ---- the state of a widget: numbers, handles, texts and handlers, each at
 // the widget's id and then at one of these places
 
@@ -195,7 +411,7 @@ private def guiAdd(kind: Int, parent: Int): Int = {
   numbers[pKind] = kind
   numbers[pParent] = parent
   numbers[pOwner] = if(parent < 0) id else guiInts[parent][pOwner]
-  numbers[pSurface] = if(parent < 0) id else if(guiInts[parent][pKind] == guiScrollKind) parent else guiInts[parent][pSurface]
+  numbers[pSurface] = if(parent < 0) id else if(guiIsScroll(guiInts[parent][pKind])) parent else guiInts[parent][pSurface]
   numbers[pAlive] = 1
   numbers[pColor] = -1
   numbers[pFill] = -1
@@ -245,10 +461,10 @@ private def guiCheckKind(widget: Widget, kind: Int, name: String): Int = {
 private def guiChild(kind: Int, parent: Widget): Int = {
   val into = guiCheck(parent)
   val holder = guiKind(into)
-  if(holder >= guiTabsKind && holder != guiFlowKind || (holder == guiRadioGroupKind && kind != guiRadioKind)) {
+  if(holder >= guiTabsKind && !guiIsFlow(holder) || (guiIsRadioGroup(holder) && !guiIsRadio(kind))) {
     __fail("gui: this widget cannot hold others")
   }
-  if(holder == guiSplitKind && guiKids[into].size() == 2) {
+  if(guiIsSplit(holder) && guiKids[into].size() == 2) {
     __fail("gui: a split has two parts")
   }
   guiAdd(kind, into)
@@ -269,9 +485,16 @@ private mutable guiMuted = 0
 
 private def guiRaise(id: Int, act: Int): Unit = if(guiMuted == 0 && guiInts[id][pAlive] == 1) {
   // Two changes of a text at once, as when a text takes the place of another,
-  // are one for the program.
-  val last = guiRaisedIds.size() - 1
-  if(last < guiRaisedAt || (act != aMain && act != aSelect) || !guiEdits(id) || guiRaisedIds[last] != id || guiRaisedActs[last] != act) {
+  // are one for the program, and so is what is selected after them.
+  mutable at = guiRaisedIds.size() - 1
+  mutable told = false
+  if((act == aMain || act == aSelect) && guiEdits(id)) {
+    while(at >= guiRaisedAt && !told && guiRaisedIds[at] == id && (guiRaisedActs[at] == aMain || guiRaisedActs[at] == aSelect)) {
+      told = guiRaisedActs[at] == act
+      at -= 1
+    }
+  }
+  if(!told) {
     guiRaisedIds.push(id)
     guiRaisedActs.push(act)
   }
@@ -318,7 +541,7 @@ private def guiDeliver(): Unit = {
     if(guiAlive(id)) {
       val handler = guiActs[id][act]
       // A timer that fires once is gone before its handler runs.
-      if(guiKind(id) == guiTimerKind && guiInts[id][pFlag] == 0) {
+      if(guiIsTimer(guiKind(id)) && guiInts[id][pFlag] == 0) {
         guiForget(id)
       }
       guiRunHandler(if(act == aMain && guiEdits(id)) (() => if(guiObeys(id)) handler()) else handler)
@@ -347,7 +570,7 @@ private def guiInView(id: Int): Boolean = {
     true
   } else if(guiInts[id][pShown] == 0) {
     false
-  } else if(guiKind(id) == guiPageKind) {
+  } else if(guiIsPage(guiKind(id))) {
     val pages = guiKids[parent]
     val chosen = guiInts[parent][pValue]
     chosen >= 0 && chosen < pages.size() && pages[chosen] == id && guiInView(parent)
@@ -370,7 +593,7 @@ private def guiRefreshAs(id: Int, seen: Boolean): Unit = {
   mutable at = 0
   while(at < kids.size()) {
     val kid = kids[at]
-    val turned = guiKind(id) == guiTabsKind && guiInts[id][pValue] != at
+    val turned = guiIsTabs(guiKind(id)) && guiInts[id][pValue] != at
     guiRefreshAs(kid, seen && !turned && guiInts[kid][pShown] == 1)
     at += 1
   }

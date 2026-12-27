@@ -38,6 +38,7 @@ button(second, "", () => move(-1)).icon("left").tooltip("Less far in (Shift+Tab)
 button(second, "", () => move(1)).icon("right").tooltip("Farther in (Tab)")
 separator(second)
 val linker = button(second, "", () => lead()).icon("link").tooltip("Link (Ctrl+K)")
+button(second, "", () => illustrate()).icon("image").tooltip("Picture")
 val sheet = richText(win, "", (text) => written()).font(11, false).grow()
 val state = statusBar(win)
 
@@ -71,6 +72,11 @@ def enlist(kind: String): Unit = change((s) => styleParagraphs(sheet, list = if(
 def move(by: Int): Unit = change((s) => styleParagraphs(sheet, level = selectedParagraph(sheet).level + by))
 def lead(): Unit = prompt(win, "Where does the link lead to?", selectedStyle(sheet).link) match {
   case Some(address) => change((s) => styleSelection(sheet, link = trim(address)))
+  case None => ()
+}
+
+def illustrate(): Unit = openFile(win, ["Pictures: *.png *.jpg *.jpeg *.gif *.bmp"]) match {
+  case Some(file) => change((s) => insertPicture(sheet, file))
   case None => ()
 }
 
@@ -118,7 +124,7 @@ def begin(): Unit = if(maySkip()) {
 // A part of the text as JSON, and back.
 def pack(part: StyledText): Json = {
   val style = part.style
-  JObj(%["text": JStr(part.text), "color": JStr(style.color), "background": JStr(style.background), "bold": JBool(style.bold), "italic": JBool(style.italic), "underline": JBool(style.underline), "strikeout": JBool(style.strikeout), "size": JNum(long(style.size)), "link": JStr(style.link)])
+  JObj(%["text": JStr(part.text), "color": JStr(style.color), "background": JStr(style.background), "bold": JBool(style.bold), "italic": JBool(style.italic), "underline": JBool(style.underline), "strikeout": JBool(style.strikeout), "size": JNum(long(style.size)), "link": JStr(style.link), "picture": JStr(style.picture), "width": JNum(long(style.width)), "height": JNum(long(style.height))])
 }
 
 def words(json: Json, key: String): String = json.field(key).flatMap((it) => it.asString()).getOrElse("")
@@ -130,7 +136,7 @@ def items(json: Json, key: String): List<Json> = json.field(key) match {
 
 def unpack(json: Json): StyledText = {
   def flag(key: String): Boolean = json.field(key).flatMap((it) => it.asBoolean()).getOrElse(false)
-  #StyledText(words(json, "text"), #TextStyle(words(json, "color"), words(json, "background"), flag("bold"), flag("italic"), flag("underline"), flag("strikeout"), number(json, "size"), words(json, "link")))
+  #StyledText(words(json, "text"), #TextStyle(words(json, "color"), words(json, "background"), flag("bold"), flag("italic"), flag("underline"), flag("strikeout"), number(json, "size"), words(json, "link"), words(json, "picture"), number(json, "width"), number(json, "height")))
 }
 
 def save(): Unit = {

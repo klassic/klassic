@@ -26,7 +26,7 @@ def trayIcon(window: Widget, icon: String = "", text: String = ""): Widget = {
   val owner = guiCheckKind(window, guiWindowKind, "a window")
   guiCheckTray(icon)
   guiStart()
-  val id = guiAdd(guiTrayKind, owner)
+  val id = guiAdd(guiATray(), owner)
   guiTexts[id][tText] = if(text == "") guiTexts[owner][tText] else text
   guiTexts[id][tIcon] = icon
   backendTray(id)
@@ -50,7 +50,7 @@ def trayShown(tray: Widget): Boolean = backendTrayShown(guiCheckKind(tray, guiTr
 private def guiShowTrays(on: Boolean): Unit = {
   mutable id = 0
   while(id < guiInts.size()) {
-    if(guiKind(id) == guiTrayKind && guiAlive(id)) {
+    if(guiIsTray(guiKind(id)) && guiAlive(id)) {
       if(on) backendTray(id) else backendTrayEnd(id)
     }
     id += 1
@@ -60,7 +60,7 @@ private def guiShowTrays(on: Boolean): Unit = {
 private def guiTrayOf(window: Int): Int = {
   mutable found = -1
   foreach(kid in guiKids[window]) {
-    if(guiKind(kid) == guiTrayKind) {
+    if(guiIsTray(guiKind(kid))) {
       found = kid
     }
   }

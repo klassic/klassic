@@ -1,0 +1,16 @@
+// Only what holds other widgets.
+import std.gui
+
+val win = window("Panes", 400, 300)
+val halves = splitPane(win)
+val left = scrollPane(halves)
+val right = group(halves, "Group")
+val cells = grid(left, 2)
+foreach(i in [1 2 3 4]) label(cells, "#{i}")
+label(card(right), "card")
+label(flow(right), "flow")
+show(win)
+step(false)
+setWindowSize(win, 500, 350)
+step(false)
+println(windowSize(win))

@@ -278,7 +278,7 @@ private def guiMakeTargetClass(): Unit = {
   // Rows and nodes that the user drags; a table and an outline ask alike. NSDragOperationMove
   val writes = __lasting("llll>l", (self: Long, name: Long, view: Long, item: Long) => {
     val id = guiMarkOf(self, guiMarkOffset)
-    guiRowDragged(id, if(guiKind(id) == guiTreeKind) guiNodeOf(item) else int(item))
+    guiRowDragged(id, if(guiIsTree(guiKind(id))) guiNodeOf(item) else int(item))
   })
   guiMethodFor(cls, "tableView:pasteboardWriterForRow:", "@@:@q", writes)
   guiMethodFor(cls, "outlineView:pasteboardWriterForItem:", "@@:@@", writes)
@@ -312,7 +312,7 @@ private def guiMakeViewClass(): Unit = {
   guiMethodFor(cls, "isFlipped", "c@:", yes)
   guiMethodFor(cls, "acceptsFirstResponder", "c@:", __lasting("ll>l", (self: Long, name: Long) => {
     val id = guiMarkOf(self, guiViewOffset)
-    guiOneLong(id >= 0 && guiAlive(id) && guiKind(id) == guiCanvasKind && guiInts[id][pEnabled] == 1)
+    guiOneLong(id >= 0 && guiAlive(id) && guiIsCanvas(guiKind(id)) && guiInts[id][pEnabled] == 1)
   }))
   guiMethodFor(cls, "acceptsFirstMouse:", "c@:@", __lasting("lll>l", (self: Long, name: Long, event: Long) => 1L))
   guiMethodFor(cls, "drawRect:", "v@:{CGRect={CGPoint=dd}{CGSize=dd}}", __lasting("lldddd>v", (self: Long, name: Long, x: Double, y: Double, width: Double, height: Double) => {
@@ -388,8 +388,8 @@ private def guiMakeOtherClasses(): Unit = {
 }
 
 private def guiCursors(id: Int, view: Long): Unit = if(id >= 0 && guiAlive(id)) {
-  val name = if(guiKind(id) == guiSplitKind) (if(guiInts[id][pFlag] == 1) "resizeUpDownCursor" else "resizeLeftRightCursor")
-    else if(guiKind(id) == guiImageKind && guiInts[id][pFlag] == 1) "pointingHandCursor" else ""
+  val name = if(guiIsSplit(guiKind(id))) (if(guiInts[id][pFlag] == 1) "resizeUpDownCursor" else "resizeLeftRightCursor")
+    else if(guiIsImage(guiKind(id)) && guiInts[id][pFlag] == 1) "pointingHandCursor" else ""
   if(name != "") {
     sendRA(view, selector("addCursorRect:cursor:"), sendForFrame(view, selector("bounds")), guiGet(objcClass("NSCursor"), name))
     ()
@@ -565,21 +565,21 @@ private def guiPaintView(id: Int, view: Long): Unit = {
   val width = guiNearest(bounds.width)
   val height = guiNearest(bounds.height)
   val kind = guiKind(id)
-  if(kind == guiWindowKind || kind == guiScrollKind) {
+  if(kind == guiWindowKind || guiIsScroll(kind)) {
     if(kind == guiWindowKind && guiInts[id][pStyle] == 1) guiBoxed(0, 0, width, height, 9, guiGround(id), guiToneOf(toneBorder)) else guiFill(0, 0, width, height, guiGround(id))
     guiPaintHolders(id, id)
-  } else if(kind == guiStatusKind) {
+  } else if(guiIsStatus(kind)) {
     guiFill(0, 0, width, height, guiGround(id))
     guiFill(0, 0, width, 1, guiToneOf(toneLine))
     val font = guiFontOf(if(guiInts[id][pSize] > 0) guiPoints(guiInts[id][pSize]) else 12.0, false)
     guiWrite(guiTexts[id][tText], font, guiInk(id), 12.0, double(height - 15) / 2.0)
-  } else if(kind == guiSeparatorKind) guiFill(0, 0, width, height, guiToneOf(toneBorder))
-  else if(kind == guiSplitKind) {
+  } else if(guiIsSeparator(kind)) guiFill(0, 0, width, height, guiToneOf(toneBorder))
+  else if(guiIsSplit(kind)) {
     guiFill(0, 0, width, height, guiBehind(id))
     if(guiInts[id][pHot] == 1 || guiInts[id][pDown] == 1) {
       if(guiInts[id][pFlag] == 1) guiBoxed(0, (height - 3) / 2, width, 3, 1, guiToneOf(toneAccent), -1) else guiBoxed((width - 3) / 2, 0, 3, height, 1, guiToneOf(toneAccent), -1)
     }
-  } else if(kind == guiCanvasKind) {
+  } else if(guiIsCanvas(kind)) {
     guiFill(0, 0, width, height, guiShade(guiInts[id][pFill], guiBehind(id)))
     val shapes = guiShapesOf(id)
     mutable at = 0
@@ -611,11 +611,11 @@ private def guiPaintShape(shape: guiShape): Unit = shape match {
 
 // Whether a widget of this kind scrolls inside of an edge. The edge is painted
 // behind it: AppKit takes away one that the layer of a scroll view gets.
-private def guiIsFramed(kind: Int): Boolean = kind == guiTextAreaKind || kind == guiListKind || kind == guiTableKind || kind == guiTreeKind
+private def guiIsFramed(kind: Int): Boolean = guiIsTextArea(kind) || guiIsList(kind) || guiIsTable(kind) || guiIsTree(kind)
 
 // Whether AppKit draws a widget of this kind smaller than its view, so that an
 // edge is painted behind it as well.
-private def guiIsBezel(kind: Int): Boolean = kind == guiButtonKind || kind == guiDropKind
+private def guiIsBezel(kind: Int): Boolean = kind == guiButtonKind || guiIsDrop(kind)
 
 // The parts of a surface that are no views: grounds, cards, groups, bars, the
 // pages of tabs and the edges of what scrolls.
@@ -626,23 +626,23 @@ private def guiPaintHolders(id: Int, surface: Int): Unit = {
     val kid = kids[at]
     val numbers = guiInts[kid]
     val kind = numbers[pKind]
-    if(kind < guiLabelKind && kind != guiScrollKind && numbers[pSeen] == 1 && numbers[pSurface] == surface) {
+    if(kind < guiLabelKind && !guiIsScroll(kind) && numbers[pSeen] == 1 && numbers[pSurface] == surface) {
       val x = numbers[pX]
       val y = numbers[pY]
       val width = numbers[pW]
       val height = numbers[pH]
-      if(kind == guiCardKind || kind == guiTabsKind) {
+      if(guiIsCard(kind) || guiIsTabs(kind)) {
         guiBoxed(x, y, width, height, 10, guiGround(kid), guiToneOf(toneBorder))
-        if(kind == guiTabsKind) {
+        if(guiIsTabs(kind)) {
           guiFill(x + 1, y + guiStripHeight, width - 2, 1, guiToneOf(toneLine))
         }
-      } else if(kind == guiToolbarKind) {
+      } else if(guiIsToolbar(kind)) {
         guiFill(x, y, width, height, guiGround(kid))
         guiFill(x, y + height - 1, width, 1, guiToneOf(toneLine))
-      } else if(kind == guiGroupKind) {
+      } else if(guiIsGroup(kind)) {
         guiBoxed(x, y + 20, width, height - 20, 8, if(numbers[pFill] >= 0) guiGround(kid) else -1, guiToneOf(toneBorder))
         guiWrite(guiTexts[kid][tText], guiFontOf(12.0, true), guiToneOf(toneMuted), double(x) + 2.0, double(y) + 1.0)
-      } else if(numbers[pFill] >= 0 && kind != guiSplitKind) guiFill(x, y, width, height, guiShade(numbers[pFill], 0))
+      } else if(numbers[pFill] >= 0 && !guiIsSplit(kind)) guiFill(x, y, width, height, guiShade(numbers[pFill], 0))
       guiPaintHolders(kid, surface)
     } else if(guiIsFramed(kind) && numbers[pSeen] == 1 && numbers[pSurface] == surface) {
       val edge = if(numbers[pWrong] == 1) toneDanger else toneBorder
@@ -704,7 +704,7 @@ private def backendRedraw(id: Int): Unit = {
 // ---- widgets
 
 // The view that lies in the window for widget `id`.
-private def guiOuter(id: Int): Long = if(guiKind(id) == guiScrollKind) guiHandle(id) else guiLongs[id][hFrame]
+private def guiOuter(id: Int): Long = if(guiIsScroll(guiKind(id))) guiHandle(id) else guiLongs[id][hFrame]
 
 // What the widgets of the window or the scrolled area of `id` lie in.
 private def guiSurface(id: Int): Long = guiLongs[guiInts[id][pSurface]][hFrame]
@@ -753,7 +753,7 @@ private def backendMake(id: Int): Unit = {
   val text = guiTexts[id][tText]
   if(kind == guiWindowKind) {
     guiMakeWindow(id, text)
-  } else if(kind == guiScrollKind) {
+  } else if(guiIsScroll(kind)) {
     val scroll = guiNew("NSScrollView")
     guiSet(scroll, "setHasVerticalScroller:", 1L)
     guiSet(scroll, "setAutohidesScrollers:", 1L)
@@ -763,14 +763,14 @@ private def backendMake(id: Int): Unit = {
     guiSay0(inside, "release")
     guiInsert(id, scroll, scroll)
     guiLongs[id][hFrame] = inside
-  } else if(kind == guiTabsKind) {
+  } else if(guiIsTabs(kind)) {
     val strip = guiNew("NSSegmentedControl")
     guiLarge(strip)
     guiAim(id, strip, "act:")
     guiInsert(id, strip, strip)
-  } else if(kind == guiSplitKind || kind == guiCanvasKind || kind == guiImageKind || kind == guiStatusKind || kind == guiSeparatorKind) {
+  } else if(guiIsSplit(kind) || guiIsCanvas(kind) || guiIsImage(kind) || guiIsStatus(kind) || guiIsSeparator(kind)) {
     val view = guiOwnView(id)
-    if(kind == guiSplitKind || kind == guiCanvasKind) {
+    if(guiIsSplit(kind) || guiIsCanvas(kind)) {
       guiWatch(view)
     }
     guiInsert(id, view, view)
@@ -788,9 +788,9 @@ private def backendMake(id: Int): Unit = {
       guiSet(words, "setLineBreakMode:", 4L)
     }
     guiInsert(id, words, words)
-  } else if(kind == guiButtonKind || kind == guiLinkKind) {
-    val button = if(kind == guiLinkKind) send(send(guiLinkClass, selector("alloc")), selector("init")) else guiNew("NSButton")
-    if(kind == guiLinkKind) {
+  } else if(kind == guiButtonKind || guiIsLink(kind)) {
+    val button = if(guiIsLink(kind)) send(send(guiLinkClass, selector("alloc")), selector("init")) else guiNew("NSButton")
+    if(guiIsLink(kind)) {
       guiSet(button, "setBordered:", 0L)
     } else {
       guiLarge(button)
@@ -815,11 +815,11 @@ private def backendMake(id: Int): Unit = {
     if(guiHasList(id)) {
       backendRows(id)
     }
-  } else if(kind == guiCheckboxKind || kind == guiRadioKind) {
+  } else if(guiIsCheckbox(kind) || guiIsRadio(kind)) {
     val box = guiNew("NSButton")
     // NSButtonTypeRadio, NSButtonTypeSwitch
-    guiSet(box, "setButtonType:", if(kind == guiRadioKind) 4L else 3L)
-    if(kind == guiRadioKind) {
+    guiSet(box, "setButtonType:", if(guiIsRadio(kind)) 4L else 3L)
+    if(guiIsRadio(kind)) {
       // AppKit takes the radio buttons with the same action in one view for a
       // group.
       val name = "pick#{numbers[pParent]}:"
@@ -830,7 +830,7 @@ private def backendMake(id: Int): Unit = {
     }
     guiInsert(id, box, box)
     backendSetValue(id)
-  } else if(kind == guiSwitchKind) {
+  } else if(guiIsSwitch(kind)) {
     val both = guiOwnView(id)
     val switch = guiNew("NSSwitch")
     val words = guiLabelMade(text)
@@ -842,7 +842,7 @@ private def backendMake(id: Int): Unit = {
     guiInsert(id, both, switch)
     guiLongs[id][hMore] = words
     backendSetValue(id)
-  } else if(kind == guiSliderKind) {
+  } else if(guiIsSlider(kind)) {
     val slider = guiNew("NSSlider")
     guiSetDouble(slider, "setMinValue:", double(numbers[pLow]))
     guiSetDouble(slider, "setMaxValue:", double(numbers[pHigh]))
@@ -850,7 +850,7 @@ private def backendMake(id: Int): Unit = {
     guiAim(id, slider, "act:")
     guiInsert(id, slider, slider)
     backendSetValue(id)
-  } else if(kind == guiNumberKind) {
+  } else if(guiIsNumber(kind)) {
     val both = guiOwnView(id)
     val field = guiNew("NSTextField")
     guiFieldLooks(field)
@@ -870,24 +870,24 @@ private def backendMake(id: Int): Unit = {
     guiInsert(id, both, field)
     guiLongs[id][hSteps] = steps
     backendSetValue(id)
-  } else if(kind == guiTextAreaKind) {
+  } else if(guiIsTextArea(kind)) {
     guiMakeArea(id, text)
-  } else if(kind == guiProgressKind) {
+  } else if(guiIsProgress(kind)) {
     val bar = guiNew("NSProgressIndicator")
     guiSet(bar, "setIndeterminate:", 0L)
     guiSetDouble(bar, "setMaxValue:", 100.0)
     guiInsert(id, bar, bar)
     backendSetValue(id)
-  } else if(kind == guiDropKind) {
+  } else if(guiIsDrop(kind)) {
     val drop = sendRA(guiGet(objcClass("NSPopUpButton"), "alloc"), selector("initWithFrame:pullsDown:"), guiBox4(0, 0, 100, 30), 0L)
     guiLarge(drop)
     guiAim(id, drop, "act:")
     guiInsert(id, drop, drop)
     backendRows(id)
     backendChoose(id)
-  } else if(kind == guiListKind || kind == guiTableKind) {
+  } else if(guiIsList(kind) || guiIsTable(kind)) {
     guiMakeTable(id)
-  } else if(kind == guiTreeKind) {
+  } else if(guiIsTree(kind)) {
     guiMakeTree(id)
   }
   if(guiHandle(id) != 0L) {
@@ -979,7 +979,7 @@ private def backendStyle(id: Int): Unit = {
       guiSet(view, "setBackgroundColor:", guiColorOf(guiTop(id)))
     }
     guiSet(guiLongs[id][hFrame], "setNeedsDisplay:", 1L)
-  } else if(kind == guiMenuItemKind) {
+  } else if(guiIsMenuItem(kind)) {
     guiSet(view, "setImage:", if(guiTexts[id][tIcon] == "") 0L else guiIconImage(guiTexts[id][tIcon], 16))
   } else if(view == 0L) {
     // Painted with what holds it.
@@ -989,25 +989,25 @@ private def backendStyle(id: Int): Unit = {
     guiSet(view, "setTextColor:", guiColorOf(guiInk(id)))
     guiSet(view, "setDrawsBackground:", guiOneLong(numbers[pFill] >= 0))
     guiSet(view, "setBackgroundColor:", guiColorOf(guiShade(numbers[pFill], 0)))
-  } else if(kind == guiButtonKind || kind == guiLinkKind) {
+  } else if(kind == guiButtonKind || guiIsLink(kind)) {
     guiFace(id)
     guiMarkWrong(id)
-  } else if(kind == guiDropKind) {
+  } else if(guiIsDrop(kind)) {
     guiMarkWrong(id)
-  } else if(kind == guiTextFieldKind || kind == guiNumberKind) {
+  } else if(kind == guiTextFieldKind || guiIsNumber(kind)) {
     guiSet(view, "setFont:", guiFontFor(id))
     guiSet(view, "setTextColor:", if(numbers[pColor] >= 0) guiColorOf(guiInk(id)) else guiGet(objcClass("NSColor"), "controlTextColor"))
     if(numbers[pFill] >= 0) {
       guiSet(view, "setBackgroundColor:", guiColorOf(guiShade(numbers[pFill], 0)))
     }
     guiMarkWrong(id)
-  } else if(kind == guiCheckboxKind || kind == guiRadioKind) {
+  } else if(guiIsCheckbox(kind) || guiIsRadio(kind)) {
     guiTitle(id, view, guiInk(id), numbers[pColor] >= 0 || numbers[pSize] > 0 || numbers[pBold] == 1, 0L)
-  } else if(kind == guiSwitchKind) {
+  } else if(guiIsSwitch(kind)) {
     val words = guiLongs[id][hMore]
     guiSet(words, "setFont:", guiFontFor(id))
     guiSet(words, "setTextColor:", guiColorOf(if(numbers[pEnabled] == 1) guiInk(id) else guiToneOf(toneFaint)))
-  } else if(kind == guiTextAreaKind) {
+  } else if(guiIsTextArea(kind)) {
     guiSet(view, "setFont:", guiFontFor(id))
     guiSet(view, "setTextColor:", guiColorOf(guiInk(id)))
     guiSet(view, "setInsertionPointColor:", guiColorOf(guiInk(id)))
@@ -1016,7 +1016,7 @@ private def backendStyle(id: Int): Unit = {
     if(guiIsRich(id)) {
       guiRichRestyle(id)
     }
-  } else if(kind == guiListKind || kind == guiTableKind || kind == guiTreeKind) {
+  } else if(guiIsList(kind) || guiIsTable(kind) || guiIsTree(kind)) {
     val ground = guiColorOf(guiShade(numbers[pFill], guiToneOf(toneField)))
     guiSet(view, "setBackgroundColor:", ground)
     guiSet(guiOuter(id), "setBackgroundColor:", ground)
@@ -1026,7 +1026,7 @@ private def backendStyle(id: Int): Unit = {
     guiSay0(view, "reloadData")
     guiMuted -= 1
   } else {
-    if(kind == guiTabsKind) {
+    if(guiIsTabs(kind)) {
       guiSet(view, "setFont:", guiFontFor(id))
     }
     guiSet(view, "setNeedsDisplay:", 1L)
@@ -1069,14 +1069,14 @@ private def guiFace(id: Int): Unit = {
   val button = guiHandle(id)
   val style = numbers[pStyle]
   val icon = guiTexts[id][tIcon]
-  if(guiKind(id) == guiLinkKind) {
+  if(guiIsLink(guiKind(id))) {
     guiTitle(id, button, guiInk(id), true, 0L)
   } else {
     val filled = style == guiPrimaryStyle || style == guiDangerStyle || numbers[pFill] >= 0
     val held = numbers[pValue] == 1 && !filled
     // NSBezelStyleTexturedRounded for the buttons of bars, NSBezelStyleRounded
-    guiSet(button, "setBezelStyle:", if(style == guiFlatStyle || (style == guiPlainStyle && guiKind(numbers[pParent]) == guiToolbarKind)) 11L else 1L)
-    guiSet(button, "setShowsBorderOnlyWhileMouseInside:", guiOneLong(!held && (style == guiFlatStyle || (style == guiPlainStyle && guiKind(numbers[pParent]) == guiToolbarKind))))
+    guiSet(button, "setBezelStyle:", if(style == guiFlatStyle || (style == guiPlainStyle && guiIsToolbar(guiKind(numbers[pParent])))) 11L else 1L)
+    guiSet(button, "setShowsBorderOnlyWhileMouseInside:", guiOneLong(!held && (style == guiFlatStyle || (style == guiPlainStyle && guiIsToolbar(guiKind(numbers[pParent]))))))
     guiSet(button, "setBezelColor:", if(held && numbers[pEnabled] == 1) guiColorOf(guiToneOf(toneChosen)) else if(!filled || numbers[pEnabled] == 0) 0L else guiColorOf(if(numbers[pFill] >= 0) guiShade(numbers[pFill], 0) else guiToneOf(if(style == guiDangerStyle) toneDanger else toneAccent)))
     val colored = numbers[pEnabled] == 1 && (filled || held || numbers[pColor] >= 0)
     val rgb = if(numbers[pColor] >= 0) guiShade(numbers[pColor], 0) else if(numbers[pFill] >= 0) guiInkOn(guiShade(numbers[pFill], 0)) else if(filled) guiToneOf(toneOnAccent) else if(held) guiToneOf(toneLink) else guiToneOf(toneText)
@@ -1103,38 +1103,38 @@ private def backendMeasure(id: Int): Unit = {
   val numbers = guiInts[id]
   val kind = numbers[pKind]
   val view = guiHandle(id)
-  if(kind == guiCanvasKind || kind == guiImageKind || view == 0L) {
+  if(guiIsCanvas(kind) || guiIsImage(kind) || view == 0L) {
     numbers[pNaturalWide] = guiMost(numbers[pNaturalWide], 0)
   } else if(kind == guiLabelKind) {
     val extent = sendRForExtent(guiGet(view, "cell"), selector("cellSizeForBounds:"), guiBox4(0, 0, 100000, 100000))
     numbers[pNaturalWide] = guiUp(extent.width) + 1
     numbers[pNaturalTall] = guiUp(extent.height)
-  } else if(kind == guiSwitchKind) {
+  } else if(guiIsSwitch(kind)) {
     val extent = sendForExtent(view, selector("intrinsicContentSize"))
     val words = sendForExtent(guiGet(guiLongs[id][hMore], "cell"), selector("cellSize"))
     numbers[pNaturalWide] = guiUp(extent.width) + 8 + guiUp(words.width) + 1
     numbers[pNaturalTall] = guiMost(guiUp(extent.height), guiUp(words.height))
-  } else if(kind == guiSeparatorKind) {
+  } else if(guiIsSeparator(kind)) {
     numbers[pNaturalWide] = 1
     numbers[pNaturalTall] = 1
-  } else if(kind == guiStatusKind) {
+  } else if(guiIsStatus(kind)) {
     numbers[pNaturalWide] = 60
     numbers[pNaturalTall] = guiStatusHeight
-  } else if(kind == guiTextAreaKind || kind == guiListKind || kind == guiTreeKind || kind == guiTableKind) {
-    numbers[pNaturalWide] = if(kind == guiTableKind) 320 else 200
+  } else if(guiIsTextArea(kind) || guiIsList(kind) || guiIsTree(kind) || guiIsTable(kind)) {
+    numbers[pNaturalWide] = if(guiIsTable(kind)) 320 else 200
     numbers[pNaturalTall] = 140
   } else {
     val extent = sendForExtent(view, selector("intrinsicContentSize"))
     val wide = guiUp(extent.width)
     val tall = guiUp(extent.height)
-    numbers[pNaturalWide] = if(kind == guiTextFieldKind || kind == guiSliderKind || kind == guiProgressKind) 160
-      else if(kind == guiNumberKind) 104
-      else if(kind == guiTabsKind) wide + 16
+    numbers[pNaturalWide] = if(kind == guiTextFieldKind || guiIsSlider(kind) || guiIsProgress(kind)) 160
+      else if(guiIsNumber(kind)) 104
+      else if(guiIsTabs(kind)) wide + 16
       else if(kind == guiButtonKind && guiTexts[id][tText] != "") guiMost(wide, if(guiGet(view, "bezelStyle") == 1L) 72 else 0)
       else if(kind == guiButtonKind) guiMost(wide, 32)
-      else if(kind == guiDropKind) guiMost(wide, 96)
+      else if(guiIsDrop(kind)) guiMost(wide, 96)
       else wide
-    numbers[pNaturalTall] = if(kind == guiProgressKind) guiMost(tall, 6) else guiMost(tall, 16)
+    numbers[pNaturalTall] = if(guiIsProgress(kind)) guiMost(tall, 6) else guiMost(tall, 16)
   }
   poolPop(pool)
 }
@@ -1160,7 +1160,7 @@ private def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit
     val wide = guiMost(width, 1)
     val tall = guiMost(height, 1)
     val outer = guiOuter(id)
-    if(kind == guiTabsKind) {
+    if(guiIsTabs(kind)) {
       val extent = sendForExtent(outer, selector("intrinsicContentSize"))
       val high = guiUp(extent.height)
       guiSetPlace(outer, x + 10, y + (guiStripHeight - high) / 2, guiFewest(guiUp(extent.width), guiMost(wide - 20, 1)), high)
@@ -1169,26 +1169,26 @@ private def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit
     val resized = numbers[pInnerWide] != width || numbers[pInnerTall] != height
     numbers[pInnerWide] = width
     numbers[pInnerTall] = height
-    if(kind == guiNumberKind) {
+    if(guiIsNumber(kind)) {
       val steps = sendForExtent(guiLongs[id][hSteps], selector("intrinsicContentSize"))
       val beside = guiUp(steps.width)
       val high = guiFewest(guiUp(steps.height), tall)
       guiSetPlace(guiHandle(id), 0, 0, guiMost(wide - beside - 4, 1), tall)
       guiSetPlace(guiLongs[id][hSteps], wide - beside, (tall - high) / 2, beside, high)
-    } else if(kind == guiSwitchKind) {
+    } else if(guiIsSwitch(kind)) {
       val knob = sendForExtent(guiHandle(id), selector("intrinsicContentSize"))
       val words = sendForExtent(guiGet(guiLongs[id][hMore], "cell"), selector("cellSize"))
       val high = guiUp(knob.height)
       val line = guiUp(words.height)
       guiSetPlace(guiHandle(id), 0, (tall - high) / 2, guiUp(knob.width), high)
       guiSetPlace(guiLongs[id][hMore], guiUp(knob.width) + 8, (tall - line) / 2, guiMost(wide - guiUp(knob.width) - 8, 1), line)
-    } else if(kind == guiTableKind || kind == guiListKind || kind == guiTreeKind) {
+    } else if(guiIsTable(kind) || guiIsList(kind) || guiIsTree(kind)) {
       if(resized) {
-        guiSay0(guiHandle(id), if(kind == guiTableKind) "sizeToFit" else "sizeLastColumnToFit")
+        guiSay0(guiHandle(id), if(guiIsTable(kind)) "sizeToFit" else "sizeLastColumnToFit")
       }
-    } else if(kind == guiSplitKind || (kind == guiImageKind && numbers[pFlag] == 1)) {
+    } else if(guiIsSplit(kind) || (guiIsImage(kind) && numbers[pFlag] == 1)) {
       guiSet(guiHandle(guiOwner(id)), "invalidateCursorRectsForView:", outer)
-    } else if(kind == guiCanvasKind && resized && numbers[pSpan] == 2) {
+    } else if(guiIsCanvas(kind) && resized && numbers[pSpan] == 2) {
       guiRaise(id, aSize)
     }
   }
@@ -1262,19 +1262,19 @@ private def backendVisible(id: Int, seen: Boolean): Unit = if(guiKind(id) != gui
 private def backendEnable(id: Int): Unit = {
   val kind = guiKind(id)
   val on = guiOneLong(guiInts[id][pEnabled] == 1)
-  if(kind == guiTextAreaKind) {
+  if(guiIsTextArea(kind)) {
     guiSet(guiHandle(id), "setSelectable:", on)
     guiSet(guiHandle(id), "setEditable:", guiOneLong(guiInts[id][pEnabled] == 1 && guiInts[id][pMany] == 0))
     guiSet(guiHandle(id), "setTextColor:", guiColorOf(if(on == 1L) guiInk(id) else guiToneOf(toneFaint)))
     if(guiIsRich(id)) {
       guiRichRestyle(id)
     }
-  } else if(kind == guiMenuItemKind || guiKnows(guiHandle(id), "setEnabled:")) {
+  } else if(guiIsMenuItem(kind) || guiKnows(guiHandle(id), "setEnabled:")) {
     guiSet(guiHandle(id), "setEnabled:", on)
-    if(kind == guiNumberKind) {
+    if(guiIsNumber(kind)) {
       guiSet(guiLongs[id][hSteps], "setEnabled:", on)
     }
-    if(kind == guiButtonKind || kind == guiLinkKind || kind == guiSwitchKind) {
+    if(kind == guiButtonKind || guiIsLink(kind) || guiIsSwitch(kind)) {
       backendStyle(id)
     }
   }
@@ -1324,7 +1324,7 @@ private def backendSetText(id: Int): Unit = {
   val kind = guiKind(id)
   val handle = guiHandle(id)
   val text = guiTexts[id][tText]
-  if(kind == guiWindowKind || kind == guiMenuItemKind) guiSet(handle, "setTitle:", guiString(text))
+  if(kind == guiWindowKind || guiIsMenuItem(kind)) guiSet(handle, "setTitle:", guiString(text))
   else if(kind == guiLabelKind || kind == guiTextFieldKind) {
     guiSet(handle, "setStringValue:", guiString(text))
     if(kind == guiTextFieldKind) {
@@ -1334,7 +1334,7 @@ private def backendSetText(id: Int): Unit = {
       guiInts[id][pLow] = guiOne(text == "")
     }
   }
-  else if(kind == guiTextAreaKind) {
+  else if(guiIsTextArea(kind)) {
     guiSet(handle, "setString:", guiString(text))
     if(guiIsRich(id)) {
       guiKeepText(id)
@@ -1343,9 +1343,9 @@ private def backendSetText(id: Int): Unit = {
       guiForgetChanges(id)
     }
   }
-  else if(kind == guiButtonKind || kind == guiLinkKind || kind == guiCheckboxKind || kind == guiRadioKind) backendStyle(id)
-  else if(kind == guiSwitchKind) guiSet(guiLongs[id][hMore], "setStringValue:", guiString(text))
-  else if(kind == guiStatusKind) guiSet(handle, "setNeedsDisplay:", 1L)
+  else if(kind == guiButtonKind || guiIsLink(kind) || guiIsCheckbox(kind) || guiIsRadio(kind)) backendStyle(id)
+  else if(guiIsSwitch(kind)) guiSet(guiLongs[id][hMore], "setStringValue:", guiString(text))
+  else if(guiIsStatus(kind)) guiSet(handle, "setNeedsDisplay:", 1L)
   else guiSet(guiSurface(id), "setNeedsDisplay:", 1L)
 }
 
@@ -1355,13 +1355,13 @@ private def backendSetValue(id: Int): Unit = {
   val kind = guiKind(id)
   val handle = guiHandle(id)
   val value = guiInts[id][pValue]
-  if(kind == guiCheckboxKind || kind == guiSwitchKind || kind == guiRadioKind || kind == guiMenuItemKind) guiSet(handle, "setState:", long(value))
-  else if(kind == guiSliderKind || kind == guiProgressKind) guiSetDouble(handle, "setDoubleValue:", double(value))
-  else if(kind == guiNumberKind) {
+  if(guiIsCheckbox(kind) || guiIsSwitch(kind) || guiIsRadio(kind) || guiIsMenuItem(kind)) guiSet(handle, "setState:", long(value))
+  else if(guiIsSlider(kind) || guiIsProgress(kind)) guiSetDouble(handle, "setDoubleValue:", double(value))
+  else if(guiIsNumber(kind)) {
     guiSet(handle, "setStringValue:", guiString("#{value}"))
     guiForgetChanges(id)
     guiSetDouble(guiLongs[id][hSteps], "setDoubleValue:", double(value))
-  } else if(kind == guiTabsKind) guiSet(handle, "setSelectedSegment:", long(value))
+  } else if(guiIsTabs(kind)) guiSet(handle, "setSelectedSegment:", long(value))
 }
 
 private def backendFocus(id: Int): Unit = guiSet(guiGet(guiHandle(id), "window"), "makeFirstResponder:", guiHandle(id))
@@ -1372,7 +1372,7 @@ private def backendSelectAll(id: Int): Unit = guiSet(guiHandle(id), if(guiKind(i
 // What edits the text of a field: a text area itself, and for a line the one
 // editor of its window, which comes with the keyboard. 0 while that is
 // elsewhere.
-private def guiEditorOf(id: Int): Long = if(guiKind(id) == guiTextAreaKind) guiHandle(id) else guiGet(guiHandle(id), "currentEditor")
+private def guiEditorOf(id: Int): Long = if(guiIsTextArea(guiKind(id))) guiHandle(id) else guiGet(guiHandle(id), "currentEditor")
 
 private def backendSelection(id: Int): (Int, Int) = {
   val editor = guiEditorOf(id)
@@ -1458,7 +1458,7 @@ private def backendUndo(id: Int, again: Boolean): Boolean = if(guiIsRich(id)) gu
     guiSay0(manager, if(again) "redo" else "undo")
     // AppKit does not tell this of an area that has not the keyboard. Where it
     // does, `guiRaise` makes one event of both.
-    if(guiKind(id) == guiTextAreaKind) {
+    if(guiIsTextArea(guiKind(id))) {
       guiRaise(id, aMain)
     }
     true
@@ -1537,7 +1537,7 @@ private def guiExchange(id: Int, at: Int, count: Int, words: String): Unit = {
 
 // The user has typed: find out what. That is between the part that the text had
 // before and has now at the beginning, and such a part at the end.
-private def guiRichHeard(id: Int): Unit = {
+private def guiRichHeard(id: Int): Unit = if(guiMakesRich) {
   guiUndress(id)
   val view = guiHandle(id)
   if(!guiIs(view, "hasMarkedText")) {
@@ -1621,6 +1621,14 @@ private def guiLookAttributes(id: Int, style: Int): Long = {
   }
   if(look.strikeout) {
     sendAA(attributes, selector("setObject:forKey:"), one, guiString("NSStrikethrough"))
+  }
+  if(guiIsPicture(style) && guiLoad(look.picture) != 0L) {
+    val image = guiGet(guiGet(guiLoad(look.picture), "copy"), "autorelease")
+    sendE(image, selector("setSize:"), #GuiExtent(double(look.width), double(look.height)))
+    val held = guiGet(guiNew("NSTextAttachment"), "autorelease")
+    guiSet(held, "setImage:", image)
+    sendR(held, selector("setBounds:"), #GuiFrame(0.0, 0.0, double(look.width), double(look.height)))
+    sendAA(attributes, selector("setObject:forKey:"), held, guiString("NSAttachment"))
   }
   attributes
 }
@@ -1713,7 +1721,7 @@ private def guiTypeInShape(id: Int): Unit = {
 
 // The marks beside the lines of lists between heights `top` and `low`. AppKit has
 // lists only as characters of the text.
-private def guiPaintMarks(id: Int, top: Double, low: Double): Unit = {
+private def guiPaintMarks(id: Int, top: Double, low: Double): Unit = if(guiMakesRich) {
   guiFindMarks(id)
   if(guiListMarks.size() > 0) {
     val pool = poolPush()
@@ -1736,7 +1744,7 @@ private def guiPaintMarks(id: Int, top: Double, low: Double): Unit = {
         at = guiListMarks.size()
       } else {
         val look = guiLooks[guiMost(guiStyleAt(rich.wanted, mark.at), 0)]
-        val attributes = guiLookAttributes(id, guiLookOf(#TextStyle(look.color, "", look.bold, false, false, false, look.size, "")))
+        val attributes = guiLookAttributes(id, guiLookOf(#TextStyle(look.color, "", look.bold, false, false, false, look.size, "", "", 0, 0)))
         val words = guiString(mark.text)
         val size = sendAForExtent(words, selector("sizeWithAttributes:"), attributes)
         sendPA(words, selector("drawAtPoint:withAttributes:"), #GuiSpot(box.x - size.width - 7.0, box.y + (box.height - size.height) / 2.0), attributes)
@@ -1756,7 +1764,7 @@ private def backendReadOnly(id: Int): Unit = guiSet(guiHandle(id), "setEditable:
 private def guiMakeTable(id: Int): Unit = {
   val scroll = guiNew("NSScrollView")
   val view = guiNew("NSTableView")
-  val table = guiKind(id) == guiTableKind
+  val table = guiIsTable(guiKind(id))
   mutable at = 0
   while(at < guiHeads[id].size()) {
     val column = sendA(guiGet(objcClass("NSTableColumn"), "alloc"), selector("initWithIdentifier:"), guiString("#{at}"))
@@ -1798,7 +1806,7 @@ private def guiMakeLines(id: Int, scroll: Long, view: Long): Unit = {
 private def backendColumns(id: Int): Unit = {
   val pool = poolPush()
   val view = guiHandle(id)
-  val table = guiKind(id) == guiTableKind
+  val table = guiIsTable(guiKind(id))
   val columns = guiGet(view, "tableColumns")
   mutable at = 0
   while(at < guiHeads[id].size()) {
@@ -1825,7 +1833,7 @@ private def backendColumnWidth(id: Int, column: Int): Int = {
   guiUp(width) + 8
 }
 
-private def backendRows(id: Int): Unit = {
+private def backendRows(id: Int): Unit = if(guiMakesRows()) {
   val pool = poolPush()
   val view = guiHandle(id)
   guiMuted += 1
@@ -1836,7 +1844,7 @@ private def backendRows(id: Int): Unit = {
       guiSet(view, "addItemWithObjectValue:", guiString(guiCell(id, at, 0)))
       at += 1
     }
-  } else if(guiKind(id) == guiDropKind) {
+  } else if(guiIsDrop(guiKind(id))) {
     guiSay0(view, "removeAllItems")
     val menu = guiGet(view, "menu")
     mutable at = 0
@@ -1849,7 +1857,7 @@ private def backendRows(id: Int): Unit = {
   } else {
     guiCloseEditor(id, false)
     guiSay0(view, "reloadData")
-    if(guiKind(id) == guiTableKind) {
+    if(guiIsTable(guiKind(id))) {
       val columns = guiGet(view, "tableColumns")
       mutable at = 0
       while(at < guiHeads[id].size()) {
@@ -1958,7 +1966,7 @@ private def backendDrags(from: Int, into: Int): Unit = {
 // asks for every chosen one; the one under the pointer is meant.
 private def guiRowDragged(id: Int, line: Int): Long = {
   val view = guiHandle(id)
-  val alone = guiKind(id) == guiTreeKind || guiGet(view, "numberOfSelectedRows") <= 1L || sendA(view, selector("isRowSelected:"), long(line)) % 256L == 0L
+  val alone = guiIsTree(guiKind(id)) || guiGet(view, "numberOfSelectedRows") <= 1L || sendA(view, selector("isRowSelected:"), long(line)) % 256L == 0L
   if((alone || line == guiLineUnder(view, guiGet(guiApplication, "currentEvent"))) && guiDragBegins(id, line)) {
     val item = guiGet(guiGet(objcClass("NSPasteboardItem"), "alloc"), "init")
     sendAA(item, selector("setString:forType:"), guiString("row"), guiString(guiRowMark))
@@ -1973,7 +1981,7 @@ private def guiLineUnder(view: Long, event: Long): Int = if(event == 0L) -1
 // rows of a table, and onto a node of a tree.
 private def guiRowOver(id: Int, place: Long, how: Long): Long = if(id < 0 || !guiAlive(id) || guiDragFrom < 0) 0L else {
   val view = guiHandle(id)
-  if(guiKind(id) == guiTreeKind) {
+  if(guiIsTree(guiKind(id))) {
     // NSOutlineViewDropOnItemIndex
     sendAA(view, selector("setDropItem:dropChildIndex:"), place, -1L)
     guiOneLong(guiDragOver(id, guiNodeOf(place)))
@@ -2091,7 +2099,7 @@ private def guiShowTick(id: Int, cell: Long, row: Int, height: Double): Unit = {
 private def backendCheckable(id: Int): Unit = guiSay0(guiHandle(id), "reloadData")
 
 // The icon of a cell, in a view that is made for the first one.
-private def guiShowSign(id: Int, cell: Long, sign: (String, Int), left: Double, height: Double): Unit = {
+private def guiShowSign(id: Int, cell: Long, sign: (String, Int), left: Double, height: Double): Unit = if(guiMakesRows()) {
   val (name, color) = sign
   mutable view = guiGet(cell, "imageView")
   if(view == 0L && name != "") {
@@ -2119,11 +2127,11 @@ private def backendChoose(id: Int): Unit = {
   val view = guiHandle(id)
   val kind = guiKind(id)
   guiMuted += 1
-  if(kind == guiDropKind) guiSet(view, "selectItemAtIndex:", long(guiInts[id][pValue]))
+  if(guiIsDrop(kind)) guiSet(view, "selectItemAtIndex:", long(guiInts[id][pValue]))
   else {
     val lines = send(guiNew("NSMutableIndexSet"), selector("autorelease"))
     mutable first = -1
-    if(kind == guiTreeKind) {
+    if(guiIsTree(kind)) {
       guiFreshTree(id)
       val node = guiInts[id][pValue]
       if(node >= 0) {
@@ -2247,7 +2255,7 @@ private def guiEditorKey(id: Int, command: Long): Long = {
       guiEditCell(id, if(column > 0) line else line - 1, if(column > 0) column - 1 else columns - 1)
       1L
     } else 0L
-  } else if(guiKind(id) == guiNumberKind && (command == selector("moveUp:") || command == selector("moveDown:"))) {
+  } else if(guiIsNumber(guiKind(id)) && (command == selector("moveUp:") || command == selector("moveDown:"))) {
     guiTakeNumber(id, false)
     guiStepNumber(id, guiInts[id][pValue] + (if(command == selector("moveUp:")) 1 else -1))
     1L
@@ -2389,7 +2397,7 @@ private def backendMenu(id: Int): Unit = {
 private def backendMenuItem(id: Int): Unit = {
   val pool = poolPush()
   val menu = guiHandle(guiInts[id][pParent])
-  if(guiKind(id) == guiMenuLineKind) {
+  if(guiIsMenuLine(guiKind(id))) {
     val line = send(guiGet(objcClass("NSMenuItem"), "separatorItem"), selector("retain"))
     guiLongs[id][hHandle] = line
     guiSet(menu, "addItem:", line)
@@ -2423,7 +2431,7 @@ private def guiShowBar(id: Int): Unit = {
     val kids = guiKids[from]
     mutable at = 0
     while(at < kids.size()) {
-      if(guiKind(kids[at]) == guiMenuKind && guiInts[kids[at]][pFlag] == 0) {
+      if(guiIsMenu(guiKind(kids[at])) && guiInts[kids[at]][pFlag] == 0) {
         val title = guiTexts[kids[at]][tText]
         own = own || title == "Edit" || title == "編集"
         sendAA(guiBar, selector("insertItem:atIndex:"), guiLongs[kids[at]][hMore], guiGet(guiBar, "numberOfItems") - 1L)
@@ -2443,7 +2451,7 @@ private def guiHasMenus(id: Int): Boolean = {
   mutable found = false
   mutable at = 0
   while(at < kids.size()) {
-    found = found || (guiKind(kids[at]) == guiMenuKind && guiInts[kids[at]][pFlag] == 0)
+    found = found || (guiIsMenu(guiKind(kids[at])) && guiInts[kids[at]][pFlag] == 0)
     at += 1
   }
   found
@@ -2464,14 +2472,14 @@ private def backendForget(id: Int): Unit = {
   val pool = poolPush()
   val kind = guiKind(id)
   val handle = guiHandle(id)
-  if(kind == guiTrayKind) {
+  if(guiIsTray(kind)) {
     guiSet(guiGet(handle, "button"), "setTarget:", 0L)
     guiSet(guiGet(objcClass("NSStatusBar"), "systemStatusBar"), "removeStatusItem:", handle)
     guiSay0(handle, "autorelease")
-  } else if(kind == guiTimerKind) {
+  } else if(guiIsTimer(kind)) {
     guiSay0(handle, "invalidate")
     guiSay0(handle, "autorelease")
-  } else if(kind == guiMenuKind) {
+  } else if(guiIsMenu(kind)) {
     if(guiInts[id][pFlag] == 0) {
       val held = guiGet(guiLongs[id][hMore], "menu")
       if(held != 0L) {
@@ -2480,7 +2488,7 @@ private def backendForget(id: Int): Unit = {
       guiSay0(guiLongs[id][hMore], "autorelease")
     }
     guiSay0(handle, "autorelease")
-  } else if(kind == guiMenuItemKind || kind == guiMenuLineKind) {
+  } else if(guiIsMenuItem(kind) || guiIsMenuLine(kind)) {
     if(guiGet(handle, "menu") != 0L) {
       guiSet(guiGet(handle, "menu"), "removeItem:", handle)
     }
@@ -2500,17 +2508,17 @@ private def backendForget(id: Int): Unit = {
     if(guiLongs[id][hKept] != 0L) {
       guiSay0(guiLongs[id][hKept], "release")
     }
-    if(kind == guiTextFieldKind || kind == guiNumberKind || kind == guiTextAreaKind || kind == guiTreeKind || kind == guiTableKind || kind == guiListKind) {
+    if(kind == guiTextFieldKind || guiIsNumber(kind) || guiIsTextArea(kind) || guiIsTree(kind) || guiIsTable(kind) || guiIsList(kind)) {
       guiSet(handle, "setDelegate:", 0L)
     }
-    if(kind == guiTreeKind || kind == guiTableKind || kind == guiListKind) {
+    if(guiIsTree(kind) || guiIsTable(kind) || guiIsList(kind)) {
       guiSet(handle, "setDataSource:", 0L)
     }
     if(guiKnows(handle, "setTarget:")) {
       guiSet(handle, "setTarget:", 0L)
     }
     guiSay0(guiOuter(id), "removeFromSuperview")
-    if(kind == guiTreeKind) {
+    if(guiIsTree(kind)) {
       guiTakeOut(guiLateTrees, id)
       while(guiNodes[id].size() > 0) {
         guiSay0(guiNodes[id].pop(), "release")
@@ -2565,7 +2573,7 @@ private def guiTop(id: Int): Int = {
   mutable top = guiGround(id)
   mutable at = 0
   while(at < kids.size()) {
-    if(guiKind(kids[at]) == guiToolbarKind) {
+    if(guiIsToolbar(guiKind(kids[at]))) {
       top = guiGround(kids[at])
     }
     at += 1
@@ -2927,15 +2935,15 @@ private def guiKeyDown(id: Int, event: Long): Boolean = {
     val kind = if(focused < 0) -1 else guiKind(focused)
     val command = guiStandardKey(mods, key)
     val editing = focused >= 0 && guiLongs[focused][hEditor] != 0L
-    val lines = kind == guiTableKind || kind == guiListKind || kind == guiTreeKind
+    val lines = guiIsTable(kind) || guiIsList(kind) || guiIsTree(kind)
     if(guiKeyed(id, mods, key)) true
     else if(focused >= 0 && !editing && guiLinesKey(focused, key, mods)) true
     else if(command != "" && (sendAAA(guiApplication, selector("sendAction:to:from:"), selector(command), 0L, 0L) & 255L) != 0L) true
-    else if(kind == guiCanvasKind && guiHasKeys(focused) && key != "Tab" && mods < guiControlKey) {
+    else if(guiIsCanvas(kind) && guiHasKeys(focused) && key != "Tab" && mods < guiControlKey) {
       val text = guiUtf8(guiGet(event, "characters"))
       guiTyped(focused, key, if(length(key) > 1 && key != "Space") "" else text, mods)
       true
-    } else if(kind == guiCanvasKind && guiHasKeys(focused) && key != "Tab" && mods == guiAltKey) {
+    } else if(guiIsCanvas(kind) && guiHasKeys(focused) && key != "Tab" && mods == guiAltKey) {
       guiTyped(focused, key, "", mods)
       true
     } else if(editing) false
@@ -2946,19 +2954,19 @@ private def guiKeyDown(id: Int, event: Long): Boolean = {
     else if(lines && key == "Space" && mods == 0 && guiCheckable[focused]) {
       guiToggleChosen(focused)
       true
-    } else if(lines && kind != guiTreeKind && mods <= guiShiftKey && length(key) == 1) {
+    } else if(lines && !guiIsTree(kind) && mods <= guiShiftKey && length(key) == 1) {
       guiSeek(focused, guiUtf8(guiGet(event, "characters")))
       true
     } else if(lines && key == "Enter" && mods == 0) {
-      if(guiInts[focused][pStyle] == 1 && kind == guiTableKind) {
+      if(guiInts[focused][pStyle] == 1 && guiIsTable(kind)) {
         guiEditCell(focused, int(guiGet(guiHandle(focused), "selectedRow")), 0)
-      } else if(kind == guiTreeKind) guiRaise(focused, aActivate) else guiActivated(focused, int(guiGet(guiHandle(focused), "selectedRow")))
+      } else if(guiIsTree(kind)) guiRaise(focused, aActivate) else guiActivated(focused, int(guiGet(guiHandle(focused), "selectedRow")))
       true
-    } else if((kind == guiButtonKind || kind == guiLinkKind) && key == "Enter" && mods == 0) {
+    } else if((kind == guiButtonKind || guiIsLink(kind)) && key == "Enter" && mods == 0) {
       guiSet(guiHandle(focused), "performClick:", 0L)
       true
-    } else if(key == "Enter" && mods == 0 && kind != guiTextAreaKind) {
-      if(kind == guiNumberKind) {
+    } else if(key == "Enter" && mods == 0 && !guiIsTextArea(kind)) {
+      if(guiIsNumber(kind)) {
         guiTakeNumber(focused, true)
       }
       guiEntered(id, focused)
@@ -3001,7 +3009,7 @@ private def guiOpenContext(id: Int, event: Long): Boolean = {
   val menu = guiContextOf(under)
   if(menu >= 0) {
     val kind = guiKind(under)
-    if(kind == guiTableKind || kind == guiListKind || kind == guiTreeKind) {
+    if(guiIsTable(kind) || guiIsList(kind) || guiIsTree(kind)) {
       val view = guiHandle(under)
       val row = long(guiLineUnder(view, event))
       // The line under the pointer is the one the menu is about.
@@ -3025,7 +3033,7 @@ private def guiDeepest(id: Int, spot: GuiSpot): Int = {
     val x = double(numbers[pX])
     val y = double(numbers[pY])
     if(numbers[pKind] < guiMenuKind && numbers[pSeen] == 1 && spot.x >= x && spot.x < x + double(numbers[pW]) && spot.y >= y && spot.y < y + double(numbers[pH])) {
-      found = if(numbers[pKind] == guiScrollKind) kids[at] else guiDeepest(kids[at], spot)
+      found = if(guiIsScroll(numbers[pKind])) kids[at] else guiDeepest(kids[at], spot)
     }
     at += 1
   }
@@ -3093,7 +3101,7 @@ private def guiTold(id: Int, name: Long, sender: Long): Unit = if(name == select
     else if(name == selector("check:")) {
       val line = int(sendA(guiHandle(id), selector("rowForView:"), sender))
       if(line >= 0) {
-        guiToggled(id, if(kind == guiTreeKind) guiNodeOf(sendA(guiHandle(id), selector("itemAtRow:"), long(line))) else guiRowAt(id, line))
+        guiToggled(id, if(guiIsTree(kind)) guiNodeOf(sendA(guiHandle(id), selector("itemAtRow:"), long(line))) else guiRowAt(id, line))
       }
     }
     else if(name == selector("textViewDidChangeSelection:")) {
@@ -3105,9 +3113,9 @@ private def guiTold(id: Int, name: Long, sender: Long): Unit = if(name == select
       if(guiSearches(id)) {
         guiInts[id][pLow] = guiOne(backendText(id) == "")
       }
-      if(kind == guiNumberKind) guiTakeNumber(id, false) else if(guiLongs[id][hEditor] == 0L) guiRaise(id, aMain)
+      if(guiIsNumber(kind)) guiTakeNumber(id, false) else if(guiLongs[id][hEditor] == 0L) guiRaise(id, aMain)
     } else if(name == selector("controlTextDidEndEditing:")) {
-      if(guiLongs[id][hEditor] != 0L) guiCloseEditor(id, true) else if(kind == guiNumberKind) guiTakeNumber(id, true)
+      if(guiLongs[id][hEditor] != 0L) guiCloseEditor(id, true) else if(guiIsNumber(kind)) guiTakeNumber(id, true)
     } else if(name == selector("tableViewSelectionDidChange:")) guiChosen(id, guiViewLines(id))
     else if(name == selector("outlineViewSelectionDidChange:")) {
       val row = guiGet(guiHandle(id), "selectedRow")
@@ -3140,8 +3148,8 @@ private def guiWindowResized(id: Int): Unit = {
 private def guiDoubled(id: Int, kind: Int): Unit = {
   val row = int(guiGet(guiHandle(id), "clickedRow"))
   if(row >= 0) {
-    if(kind == guiTreeKind) guiRaise(id, aActivate)
-    else if(kind == guiTableKind && guiInts[id][pStyle] == 1) guiEditCell(id, row, int(guiGet(guiHandle(id), "clickedColumn")))
+    if(guiIsTree(kind)) guiRaise(id, aActivate)
+    else if(guiIsTable(kind) && guiInts[id][pStyle] == 1) guiEditCell(id, row, int(guiGet(guiHandle(id), "clickedColumn")))
     else guiActivated(id, row)
   }
 }
@@ -3155,18 +3163,18 @@ private def guiActed(id: Int, kind: Int): Unit = {
       guiInts[id][pLow] = 1
       guiRaise(id, aMain)
     }
-  } else if(kind == guiCheckboxKind || kind == guiSwitchKind) guiMarked(id, guiGet(handle, "state") == 1L)
-  else if(kind == guiRadioKind) guiPicked(id)
-  else if(kind == guiSliderKind) guiMoved(id, guiNearest(sendForDouble(handle, selector("doubleValue"))))
-  else if(kind == guiNumberKind) guiStepNumber(id, guiNearest(sendForDouble(guiLongs[id][hSteps], selector("doubleValue"))))
-  else if(kind == guiTabsKind) guiTurned(id, int(guiGet(handle, "selectedSegment")))
-  else if(kind == guiDropKind) {
+  } else if(guiIsCheckbox(kind) || guiIsSwitch(kind)) guiMarked(id, guiGet(handle, "state") == 1L)
+  else if(guiIsRadio(kind)) guiPicked(id)
+  else if(guiIsSlider(kind)) guiMoved(id, guiNearest(sendForDouble(handle, selector("doubleValue"))))
+  else if(guiIsNumber(kind)) guiStepNumber(id, guiNearest(sendForDouble(guiLongs[id][hSteps], selector("doubleValue"))))
+  else if(guiIsTabs(kind)) guiTurned(id, int(guiGet(handle, "selectedSegment")))
+  else if(guiIsDrop(kind)) {
     val place = int(guiGet(handle, "indexOfSelectedItem"))
     if(place >= 0) {
       guiChosen(id, Array#new(1, place))
     }
-  } else if(kind == guiMenuItemKind) click(#Widget(id))
-  else if(kind == guiTrayKind) {
+  } else if(guiIsMenuItem(kind)) click(#Widget(id))
+  else if(guiIsTray(kind)) {
     val event = guiGet(guiApplication, "currentEvent")
     // NSEventTypeRightMouseUp, NSEventModifierFlagControl
     val menu = guiTrayPressed(id, event != 0L && (guiGet(event, "type") == 4L || (guiGet(event, "modifierFlags") & 262144L) != 0L))
@@ -3187,7 +3195,7 @@ private def guiMouseEvent(id: Int, view: Long, event: Long): Unit = {
   val spot = sendPAForSpot(view, selector("convertPoint:fromView:"), sendForSpot(event, selector("locationInWindow")), 0L)
   val x = guiNearest(spot.x)
   val y = guiNearest(spot.y)
-  if(kind == guiSplitKind) {
+  if(guiIsSplit(kind)) {
     if(what == 1) {
       guiInts[id][pDown] = 1
     } else if(what == 2) {
@@ -3200,16 +3208,16 @@ private def guiMouseEvent(id: Int, view: Long, event: Long): Unit = {
       guiMoveDivider(id, if(guiInts[id][pFlag] == 1) guiInts[id][pY] + y else guiInts[id][pX] + x)
     }
     guiSet(view, "setNeedsDisplay:", 1L)
-  } else if(kind == guiSwitchKind) {
+  } else if(guiIsSwitch(kind)) {
     // The words beside a switch turn it as well.
     if(what == 2 && guiInts[id][pEnabled] == 1) {
       guiSet(guiHandle(id), "performClick:", 0L)
     }
-  } else if(kind == guiImageKind) {
+  } else if(guiIsImage(kind)) {
     if(what == 1 && guiInts[id][pFlag] == 1) {
       guiRaise(id, aMain)
     }
-  } else if(kind == guiCanvasKind && guiInts[id][pEnabled] == 1) {
+  } else if(guiIsCanvas(kind) && guiInts[id][pEnabled] == 1) {
     if(what == 1 && guiHasKeys(id)) {
       guiSet(guiGet(view, "window"), "makeFirstResponder:", view)
     }

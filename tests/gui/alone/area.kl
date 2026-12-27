@@ -1,0 +1,18 @@
+// Only a text area.
+import std.gui
+
+val win = window("Area", 300, 200)
+val words = textArea(win, "one\ntwo")
+show(win)
+step(false)
+focus(words)
+setSelection(words, 0, 3)
+insertText(words, "1")
+step(false)
+println(replaceAll(text(words), "\n", "|"))
+println(undo(words))
+step(false)
+println(replaceAll(text(words), "\n", "|"))
+// What is selected now differs: AppKit marks what came back.
+setSelection(words, 1, 5)
+println(selection(words))

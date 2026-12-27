@@ -78,19 +78,32 @@ fn widgets_answer_the_same_on_every_system() {
         "rows",
         "limits",
         "paragraphs",
+        "pictures",
         "charts",
         "random",
         "random_windows",
     ];
-    let runs: Vec<(&str, &[&str], PathBuf)> = programs
+    let mut runs: Vec<(String, &[&str], PathBuf)> = programs
         .iter()
         .flat_map(|program| {
             [&[][..], &["--gc-stress", "--gc-verify"]].map(|flags: &[&str]| {
                 let name = format!("{program}-{}.exe", flags.len());
-                (*program, flags, settings.join(name))
+                (program.to_string(), flags, settings.join(name))
             })
         })
         .collect();
+    // Programs with one kind of widget each: `std.gui` leaves out what a program
+    // does not make, and must not leave out more than that.
+    let mut alone: Vec<String> = fs::read_dir(repository("tests/gui/alone"))
+        .expect("the directory should be there")
+        .map(|entry| entry.expect("an entry").file_name())
+        .filter_map(|name| Some(name.to_str()?.strip_suffix(".kl")?.to_owned()))
+        .collect();
+    alone.sort();
+    runs.extend(alone.into_iter().map(|name| {
+        let executable = settings.join(format!("alone-{name}.exe"));
+        (format!("alone/{name}"), &[][..], executable)
+    }));
     // Built at once, but run one after the other: only one window has the
     // keyboard.
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -131,7 +144,9 @@ fn widgets_answer_the_same_on_every_system() {
             .expect("the program should run");
         let stderr = String::from_utf8_lossy(&output.stderr);
         let printed = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
-        if printed != expected || !output.status.success() {
+        // What the system refused to show is only told on standard error.
+        let refused = stderr.contains("std.gui:");
+        if printed != expected || refused || !output.status.success() {
             failures.push(format!(
                 "{program} {flags:?}: {}\n{printed}\n-- expected:\n{expected}\n-- errors:\n{stderr}",
                 output.status

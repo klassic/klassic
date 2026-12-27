@@ -24,7 +24,7 @@ def printPages(window: Widget, title: String, draw: (Widget, Int) => Boolean): B
   val file = if(guiScripted()) guiScript[0] match { case Some(path) => path; case None => "" } else ""
   val (wide, tall) = if(guiScripted() && file == "") (0, 0) else backendPrintBegin(owner, title, file)
   if(wide <= 0) false else {
-    val paper = guiAdd(guiCanvasKind, owner)
+    val paper = guiAdd(guiACanvas(), owner)
     // It is no part of the window.
     guiTakeOut(guiKids[owner], paper)
     guiShapesOf(paper)

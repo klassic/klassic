@@ -1,0 +1,12 @@
+// Only a canvas.
+import std.gui
+
+val win = window("Canvas", 300, 200)
+val sheet = canvas(win, 100, 80)
+onPress(sheet, (x, y) => println("#{x} #{y}"))
+fillOval(sheet, 10, 10, 20, 20, "#2563EB")
+drawText(sheet, 5, 40, "text", 12, "#000000")
+show(win)
+step(false)
+pressAt(sheet, 12, 34)
+step(false)

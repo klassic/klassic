@@ -1,0 +1,15 @@
+// Only rich text: styles that are waiting are put on without any rows.
+import std.gui
+
+val win = window("Rich", 300, 200)
+val words = richText(win, "plain bold plain")
+setStyle(words, 6, 10, bold = true)
+show(win)
+step(false)
+step(false)
+foreach(part in styledParts(words)) {
+  println("#{part.text}: #{part.style.bold}")
+}
+setParagraphs(words, 0, 5, list = "bullet")
+step(false)
+println(paragraphStyles(words)[0].list)
