@@ -178,8 +178,10 @@ pub(crate) fn emit_in_window<E: PortableAsm>(
 }
 
 /// Behind an allocation from the TLAB page that V0, the new object, does not
-/// need any more: open the rest of the page, unless a relocation is open or a
-/// Young trace wants the objects marked one by one.
+/// need any more: open the rest of the page, unless there is no worker or a
+/// Young trace wants the objects marked one by one. An open relocation is no
+/// obstacle: whether the worker is done or falls behind is asked once a page,
+/// and `unless_behind` keeps a margin of several pages.
 fn open_window<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.mutators.is_some() || l.worker.is_none() {
         return;
@@ -187,9 +189,6 @@ fn open_window<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     let closed = a.create_text_label();
     let open = a.create_text_label();
     a.push_reg(R::V0);
-    a.load_ptr(R::V1, R::V3, d(RT_PHASE_OPEN));
-    a.test_reg_reg(R::V1, R::V1);
-    a.jcc_label(C::NotEqual, closed);
     a.load_ptr(R::V1, R::V3, d(RT_WORKER_ALIVE));
     a.test_reg_reg(R::V1, R::V1);
     a.jcc_label(C::Equal, closed);
@@ -459,6 +458,11 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     emit_large(a, l, large);
     let closed = a.create_text_label();
     a.bind_text_label(l.close_tlab);
+    // The mutator's own copies come here too, between two allocations.
+    if l.mutators.is_none() {
+        a.mov_imm64(R::V0, 0);
+        threads::WINDOW.store(a, R::V0);
+    }
     threads::TLAB_PAGE.load(a, R::V6);
     a.test_reg_reg(R::V6, R::V6);
     a.jcc_label(C::Equal, closed);

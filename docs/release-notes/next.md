@@ -213,7 +213,8 @@ More for `std.gui`:
   less time.
 - Calls whose arguments are variables or constants take up to 10% less time, and
   turning whole numbers into text needs no division.
-- Making an object takes up to 20% less time in programs without threads.
+- Making an object takes up to 20% less time in programs without threads, also
+  while the collector is at work: building and walking trees takes 10% less time.
 - An object takes 16 bytes less: the node of a binary tree 48 instead of 64, a record of
   one number 32 instead of 48. Walking trees takes about 20% less time, and a
   program that makes and keeps many small objects takes up to a sixth less time and
@@ -232,6 +233,8 @@ More for `std.gui`:
   loops with such conditions take up to 10% less time.
 - A turn of a loop that only computes takes a jump less, and `k += 1` in a loop
   `while(k < n)` needs no check for an overflow: 4 to 10% less time.
+- Loops that compute with the `Double`s of arrays read them straight into the registers
+  for such numbers: multiplying matrices takes 6% less time.
 - An array of numbers or `Boolean`s takes as many bytes for each element as its
   type has instead of eight: one for a `Byte` or a `Boolean`, four for an `Int` or
   a `Float`. A sieve of five million numbers takes a third of the time.

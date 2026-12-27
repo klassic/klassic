@@ -608,7 +608,11 @@ impl<M: Machine> Emitter<M> {
             self.emit_gc_load_ptr(Reg::X0, ELEMENTS);
             return;
         };
+        let start = self.asm.code_end();
         self.asm.load_item(Reg::X0, storage, index, ELEMENTS, width);
+        if element == ValueType::Double {
+            self.last_double = Some((start, self.asm.code_end(), storage, index));
+        }
         if element == ValueType::Packed(Packed::Float32) {
             self.asm.fmov_d_from_x(0, Reg::X0);
             self.asm.fcvt_d_from_s(0, 0);

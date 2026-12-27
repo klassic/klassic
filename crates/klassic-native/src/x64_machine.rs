@@ -1113,6 +1113,10 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         let place = (r(base), r(index), width.shift, offset);
         self.indexed(rex, opcode, r(dst) as u8, place);
     }
+    fn load_double_item(&mut self, d: u32, base: Reg, index: Reg, offset: u32) {
+        self.asm().byte(0xf2); // movsd
+        self.indexed(0x40, &[0x0f, 0x10], d as u8, (r(base), r(index), 3, offset));
+    }
     fn store_item(&mut self, src: Reg, base: Reg, index: Reg, offset: u32, width: Width) {
         if width.shift == 1 {
             self.asm().byte(0x66);

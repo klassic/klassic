@@ -966,6 +966,13 @@ impl Assembler {
         self.item(kind, dst, base, index, offset, width.shift);
     }
 
+    pub(super) fn load_double_item(&mut self, d: u32, base: Reg, index: Reg, offset: u32) {
+        assert!(offset.is_multiple_of(8) && offset < 4096);
+        let (m, n, scratch) = (index as u32, base as u32, Reg::X16 as u32);
+        self.word(0x8b00_0c00 | (m << 16) | (n << 5) | scratch); // add, lsl #3
+        self.word(0xfd40_0000 | ((offset / 8) << 10) | (scratch << 5) | d);
+    }
+
     pub(super) fn store_item(
         &mut self,
         src: Reg,
@@ -1909,6 +1916,7 @@ impl Machine for Assembler {
         fn ldr_imm(dst: Reg, base: Reg, imm: u32);
         fn str_imm(src: Reg, base: Reg, imm: u32);
         fn load_item(dst: Reg, base: Reg, index: Reg, offset: u32, width: Width);
+        fn load_double_item(d: u32, base: Reg, index: Reg, offset: u32);
         fn store_item(src: Reg, base: Reg, index: Reg, offset: u32, width: Width);
         fn ldr_post_increment(dst: Reg, base: Reg);
         fn str_post_increment(src: Reg, base: Reg);
