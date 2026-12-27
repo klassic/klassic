@@ -2380,6 +2380,14 @@ private def guiTitlePlace(id: Int, column: Int): (Int, Int) = {
   place
 }
 
+// The width of a list beside pages that shows only icons
+private def backendSideWidth(): Int = 44
+
+private def backendNarrow(id: Int): Unit = {
+  invalidateRect(guiHandle(id), 0L, 0)
+  ()
+}
+
 // Give the columns their widths; those without one share what is left.
 private def guiStretch(id: Int): Unit = {
   val view = guiHandle(id)
@@ -2404,7 +2412,7 @@ private def guiStretch(id: Int): Unit = {
   while(at < count) {
     val width = guiAskedWidth(id, at)
     val dots = if(width >= 0) guiDots(width) else {
-      val part = guiMost(left / open, guiDots(60))
+      val part = guiMost(left / open, guiDots(if(guiIsSide(id)) 24 else 60))
       left -= part
       open -= 1
       part
@@ -2564,7 +2572,9 @@ private def guiPaintLine(id: Int, line: Int, dc: Long): Unit = {
     val from = x + guiDots(12 + guiBefore(id, column))
     val kind = guiCellKind(id, column)
     if(kind == 0) {
-      guiWrite(dc, guiCell(id, line, column), guiCellFont(id, bold), ink, from, top, x + width - guiDots(12), top + height, if(end) guiAtRight else guiAtLeft)
+      if(!guiIsNarrow(id)) {
+        guiWrite(dc, guiCell(id, line, column), guiCellFont(id, bold), ink, from, top, x + width - guiDots(12), top + height, if(end) guiAtRight else guiAtLeft)
+      }
     } else if(kind == guiTickCells) {
       guiWithGraphics(dc, (graphics) => guiDrawMark(graphics, id, guiCellTicked(id, row, column), guiTickLeft(x, width), top + (height - guiDots(18)) / 2))
     } else if(guiCell(id, line, column) != "") {
@@ -5296,7 +5306,7 @@ private def guiNotified(id: Int, code: Int, at: Long): Long = if(guiIsRich(id)) 
     } else if(code == -177) {
       // LVN_GETDISPINFOW: who asks is a screen reader
       if((guiInt32(at + 24L) & 1) != 0) {
-        guiCopyWide(guiCell(id, guiInt32(at + 28L), guiInt32(at + 32L)), __peekWord(at + 48L), guiInt32(at + 56L))
+        guiCopyWide(guiCellSpoken(id, guiInt32(at + 28L), guiInt32(at + 32L)), __peekWord(at + 48L), guiInt32(at + 56L))
       }
       if((guiInt32(at + 24L) & 8) != 0 && guiCheckable[id]) {
         // LVIF_STATE: 2 in the state image means checked, 1 not.

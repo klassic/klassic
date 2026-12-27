@@ -8,7 +8,8 @@ private def guiIsSidePage(id: Int): Boolean = guiMakesSide && guiKind(id) == gui
 // Pages of which one is seen at a time, chosen by their titles in a list at the
 // side: for the main parts of a program. Make the pages with `page` and give them
 // icons with `setIcon`. `onSelect` gets the place of the page the user turns to;
-// `selected` and `select` work as on `tabs`.
+// `selected` and `select` work as on `tabs`. Where there is little room, only the
+// icons are left if each page has one, with the titles beside the mouse.
 def navigation(parent: Widget, onSelect: (Int) => Unit = guiIgnore, width: Int = 190): Widget = {
   guiMakesSide = true
   val id = guiChild(guiRowKind, parent)
@@ -30,6 +31,27 @@ def navigation(parent: Widget, onSelect: (Int) => Unit = guiIgnore, width: Int =
   guiInts[id][pLow] = lines
   guiInts[id][pHigh] = pages
   #Widget(id)
+}
+
+// Whether each line of the list `id` can be told by its icon.
+private def guiOnlySigns(id: Int): Boolean = {
+  mutable at = 0
+  while(at < guiRows[id].size() && guiSignOf(id, at, 0)._1 != "") {
+    at += 1
+  }
+  at > 0 && at == guiRows[id].size()
+}
+
+// Whether only the icons of such a list are drawn. The titles stay in it for those
+// who have it read to them.
+private def guiIsNarrow(id: Int): Boolean = guiIsSide(id) && guiInts[id][pLow] == 1
+
+private def guiSlim(id: Int, little: Boolean): Unit = {
+  val narrow = guiOne(little && guiOnlySigns(id))
+  if(guiInts[id][pLow] != narrow) {
+    guiInts[id][pLow] = narrow
+    backendNarrow(id)
+  }
 }
 
 private def guiSidePage(id: Int, title: String): Widget = {

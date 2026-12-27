@@ -35,7 +35,8 @@ More for `std.gui`:
   `setColumnChoices` for tables whose cells take one of a few texts; Alt and a
   letter open menus on Windows and Linux.
 - Screen readers name fields by the labels in front of them and buttons with only
-  an icon by their tooltips; `setAccessibleName` names a canvas.
+  an icon by their tooltips; `setAccessibleName` names a canvas. In tables they say
+  whether a check box is checked and how far a bar is.
 - `dragRows` lets the user drag rows and nodes, to sort them or to take them to
   another list, table or tree; `moveRow`, `moveNode`, and a place for `addRow`.
 - `onFilesDropped` for files dragged onto a window, `notify` for messages in a
@@ -73,9 +74,10 @@ More for `std.gui`:
 - `onFocus` on a time picker no longer keeps it from reading the time that was
   written.
 - Parts of modern programs: `navigation` has pages with their titles and icons in a
-  list at the side, `segments` a few choices side by side, `expander` opens and
-  closes what is below its title, `menuButton` opens a menu, and `footer` is a bar
-  along the bottom that holds other widgets.
+  list at the side, of which narrow windows show only the icons, `segments` a few
+  choices side by side, `expander` opens and closes what is below its title,
+  `menuButton` opens a menu, and `footer` is a bar along the bottom that holds other
+  widgets.
 
 ## Language
 

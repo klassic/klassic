@@ -84,6 +84,7 @@ fn widgets_answer_the_same_on_every_system() {
         "columns",
         "tab",
         "cells",
+        "narrow",
         "calendar",
         "random",
         "random_windows",

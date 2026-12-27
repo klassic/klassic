@@ -1,0 +1,43 @@
+// The list beside the pages of a navigation shows only its icons where there is
+// little room, if each page has one.
+import std.gui
+
+val win = window("Narrow", 700, 300)
+val nav = navigation(win)
+val first = page(nav, "First").icon("home")
+val second = page(nav, "Second")
+val room = canvas(first, 100, 100).grow()
+show(win)
+step(false)
+
+def left(width: Int): Int = {
+  setWindowSize(win, width, 300)
+  // On Linux the window manager decides, in its own time.
+  mutable waits = 0
+  while(windowSize(win)._1 != width && waits < 200) {
+    sleep(10)
+    step(false)
+    waits += 1
+  }
+  step(false)
+  step(false)
+  val (wide, _) = canvasSize(room)
+  windowSize(win)._1 - wide
+}
+
+val whole = left(700)
+println(whole > 190)
+println(left(400) == whole)
+setIcon(second, "settings")
+println(left(700) == whole)
+println(whole - left(400) > 100)
+println(whole - left(700))
+nav.select(1)
+nav.select(0)
+println(whole - left(420) > 100)
+// A page without an icon needs its title.
+val third = page(nav, "Third")
+println(left(400) == whole)
+remove(third)
+println(whole - left(400) > 100)
+println(nav.selected())
