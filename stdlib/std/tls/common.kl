@@ -336,12 +336,15 @@ private def tlsReadText(t: #TlsState): (Int, String) = {
   val c = t.inner
   val isPlain = t.prepared[0].size() > 0 && netHold(c, 5) && c.peek(0) == 23 && c.peek(1) == 3
   val size = if(isPlain) c.peek(3) * 256 + c.peek(4) else 0
-  if(size < 17 || size > 16640) {
+  // TLS 1.2 has a part of the nonce in front, and no kind behind the content.
+  val isOlder = t.state[5] != 0L
+  if(size < (if(isOlder) 24 else 17) || size > (if(isOlder) 16408 else 16640)) {
     val (kind, content) = tlsRead(t)
     return (kind, rawText(content))
   }
   if(!netHold(c, 5 + size)) tlsFail("the connection ends early")
   val header = Array#fromList([uint8(c.peek(0)), uint8(c.peek(1)), uint8(c.peek(2)), uint8(c.peek(3)), uint8(c.peek(4))])
+  if(isOlder) return (23, tlsReadOlderText(t, size))
   val at = netPlace(c) + 5L
   val state = netBorrow()
   val fits = aesMemoryOpen(state, t.prepared[0], tlsNonce(t, 0), header, at, size - 16)
@@ -357,11 +360,32 @@ private def tlsReadText(t: #TlsState): (Int, String) = {
   (kind, text)
 }
 
+// Such a record of TLS 1.2, which is there as a whole.
+private def tlsReadOlderText(t: #TlsState, size: Int): String = {
+  val c = t.inner
+  val extra = tlsExtra(tlsNumber(t.state[0]), 23, size - 24)
+  val nonce = tlsNonce(t, 0)
+  mutable i = 0
+  while(i < 8) {
+    nonce[4 + i] = uint8(c.peek(5 + i))
+    i += 1
+  }
+  val at = netPlace(c) + 13L
+  val state = netBorrow()
+  val fits = aesMemoryOpen(state, t.prepared[0], nonce, extra, at, size - 24)
+  netReturn(state)
+  if(!fits) tlsFail("a message was damaged or changed on the way")
+  val text = __bytesAt(at, size - 24)
+  netSkip(c, 5 + size)
+  text
+}
+
 // Send `text` as records of data, encrypted by the processor where they are put together.
 private def tlsSendText(t: #TlsState, text: String): Unit = {
   val total = String#byteLength(text)
   val memory = netBorrow()
   val records = memory + long(aesStateBytes)
+  val isOlder = t.state[5] != 0L
   val problem = __attempt(() => {
     mutable from = 0
     while(from < total) {
@@ -371,16 +395,24 @@ private def tlsSendText(t: #TlsState, text: String): Unit = {
       while(count < 3 && from < total) {
         val size = if(total - from > 16384) 16384 else total - from
         val at = records + long(used)
-        val header = tlsHeader(23, size + 17)
+        val header = tlsHeader(23, size + (if(isOlder) 24 else 17))
+        val number = tlsNumber(t.state[1])
+        if(isOlder) cryptoAppend(header, number)
         mutable i = 0
-        while(i < 5) {
+        while(i < header.size()) {
           __pokeByte(at + long(i), int(header[i]))
           i += 1
         }
-        __pokeText(at + 5L, text, from, from + size)
-        __pokeByte(at + 5L + long(size), 23)
-        aesMemorySeal(memory, t.prepared[1], tlsNonce(t, 1), header, at + 5L, size + 1)
-        used += size + 22
+        val content = at + long(header.size())
+        __pokeText(content, text, from, from + size)
+        if(isOlder) {
+          aesMemorySeal(memory, t.prepared[1], tlsNonce(t, 1), tlsExtra(number, 23, size), content, size)
+          used += size + 29
+        } else {
+          __pokeByte(content + long(size), 23)
+          aesMemorySeal(memory, t.prepared[1], tlsNonce(t, 1), header, content, size + 1)
+          used += size + 22
+        }
         from += size
         count += 1
       }
@@ -765,6 +797,10 @@ private def tlsEndOlder(t: #TlsState, messages: Array<Byte>): Unit = {
   if(kind != 20 || content.size() != 1 || content[0] != 1BY) tlsFail("the other side sent something out of turn")
   t.state[5] = 1L
   t.keys[1] = t.keys[3]
+  if(t.aes && aesIsFast()) {
+    t.prepared[0] = aesPrepare(t.keys[1])
+    t.prepared[1] = aesPrepare(t.keys[4])
+  }
   val expected = tlsStretch(t.keys[0], "server finished", sha256(messages), 12)
   val finished = tlsExpect(t, 20, messages)
   if(!cryptoEqual(finished.bytes, expected)) tlsFail("the server did not see the same messages")
