@@ -472,6 +472,33 @@ fn strings_compare_lexicographically() {
     );
 }
 
+/// `klassic server.kl` is the server: nothing goes on running when it is stopped.
+#[cfg(unix)]
+#[test]
+fn stopping_klassic_stops_the_program_it_runs() {
+    use std::io::Read;
+    let mut running = Command::new(klassic_bin())
+        .args(["-e", "println(\"up\"); while(true) sleep(50)"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("binary should run");
+    let mut stdout = running.stdout.take().expect("stdout is a pipe");
+    let mut first = [0; 3];
+    stdout
+        .read_exact(&mut first)
+        .expect("the program should write");
+    assert_eq!(&first, b"up\n");
+    running.kill().expect("it can be stopped");
+    running.wait().expect("it should end");
+    let (ended, end) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = stdout.read_to_end(&mut Vec::new());
+        let _ = ended.send(());
+    });
+    end.recv_timeout(std::time::Duration::from_secs(20))
+        .expect("nothing should hold the pipe any more");
+}
+
 /// Arity-mismatch diagnostics pluralize the noun: exactly one expected
 /// argument reads "1 argument", any other count reads "N arguments".
 #[test]
@@ -1380,7 +1407,7 @@ fn constructor_arity_error_says_constructor() {
         .expect("binary should run");
     assert!(!func.status.success(), "wrong function arity should fail");
     assert!(
-        String::from_utf8_lossy(&func.stderr).contains("function expects 2 arguments but got 1"),
+        String::from_utf8_lossy(&func.stderr).contains("`f` expects 2 arguments but got 1"),
         "expected a function message, got:\n{}",
         String::from_utf8_lossy(&func.stderr)
     );

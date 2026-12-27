@@ -1,0 +1,11 @@
+#Item(2, [])
+[Big(x), Other]
+y
+#Item(outer)
+[Small, Big(3)]
+3
+[#Point(1, 7), #Point(2, 3)]
+10
+#Step(0)
+#Step(1)
+[Odd, Even]

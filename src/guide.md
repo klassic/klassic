@@ -210,10 +210,12 @@ and others build on these. Where names may differ from what you expect:
 
 - `std.json`: `parse(text)` answers a `Result` with a `Json`, which has `j.field("a")`,
   `j.item(0)`, `j.asString()` and so on, each an `Option`; `stringify(j)` writes it.
+  Records and enums need no such steps: `encode(user)` is a text, and
+  `val user: #User = decode(text)` reads one; `attempt(() => decode(text))` has a `Result`.
 - `std.concurrent`: `val t = task(() => work())`, then `t.await()`; `lock()`, `channel()`.
 - `std.time`: `nowMillis()`, `millisOf(2024, 2, 28)`, `toDate(millis)`; time zones are in
   `std.zone`.
-- `std.decimal`: `decimal("1.10") + d`, `*`, `<`, `toFixed(2)`.
+- `std.decimal`: `decimal("1.10") + d`, `*`, `<`, `toFixed(2)`; `decimalOf(3L)` of a number.
 - `getEnv("HOME")` reads the environment and stops if there is none; ask `hasEnv` first.
 
 ## Modules and tests

@@ -40,6 +40,9 @@ println(#Window("b", tags = ["x"]))   // #Window(b, 640, [x])
 
 A default value is computed each time it is needed.
 
+A function can declare records, enums and extension methods for itself. Only it
+knows them, and they do not see its variables.
+
 A function parameter that is copied this way needs its type written when
 several records have the field.
 

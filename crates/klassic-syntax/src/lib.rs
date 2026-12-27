@@ -4033,7 +4033,13 @@ impl Parser {
             Some(scope) if scope.kind == ExitScopeKind::Lambda => {
                 return Err(Diagnostic::parse(
                     token.span,
-                    format!("`{keyword}` cannot leave a lambda"),
+                    match kind {
+                        ExitKind::Return => format!(
+                            "`{keyword}` cannot leave a lambda; its value is its last \
+                             expression, and a `def` in its place can use `return`"
+                        ),
+                        _ => format!("`{keyword}` cannot leave a lambda"),
+                    },
                 ));
             }
             _ => {

@@ -28910,7 +28910,7 @@
       }
     },
     "crates/klassic-native/src/lib.rs": {
-      "sha256": "60feffbdfd3799b5f17523c8ed00bfaebff556bc91040fe52b261cf8d869f0de",
+      "sha256": "68061e9eb6c7be337f23af4d335b9e14e134f700497cdefe76d2f440f433c842",
       "site_count": 5,
       "functions": {
         "<module>": {
@@ -28924,12 +28924,12 @@
         },
         "compile_source_to_elf": {
           "root": [
-            659
+            660
           ]
         },
         "compile_and_warn": {
           "blocking-boundary": [
-            982
+            983
           ]
         }
       }
@@ -28955,6 +28955,11 @@
           ]
         }
       }
+    },
+    "crates/klassic-native/src/local_types.rs": {
+      "sha256": "50d29ef78cf4054043f7c953bcc94e423bc5080f94266b93017cac4c13665b27",
+      "site_count": 0,
+      "functions": {}
     },
     "crates/klassic-native/src/machine.rs": {
       "sha256": "68abbd9e85d524eac761ea5f677868711a0892de433cbafe74572431476b8f07",
@@ -30340,7 +30345,7 @@
       "functions": {}
     },
     "crates/klassic-native/src/type_names.rs": {
-      "sha256": "7d7c4a9c1e175d2d868322119b93c2bfdc4dacd647dab1f0de4fff760ec03926",
+      "sha256": "9388001114943d058248e4f7132ca53b23be88ae3abf212ebc5cfe6b91bf48bb",
       "site_count": 0,
       "functions": {}
     },

@@ -1726,13 +1726,15 @@ fn typechecker_specs_are_covered_more_directly() {
         },
         Case {
             source: "def f(x, y) = x + y\nf(10)",
-            expect: Expect::Error(":2:1: function expects 2 arguments but got 1"),
+            expect: Expect::Error(
+                ":2:1: `f` expects 2 arguments but got 1 -- it is a ('a, 'a) => 'a",
+            ),
             ..Case::DEFAULT
         },
         Case {
             source: "def add(x, y) = x + y\nadd(10)(20)",
             expect: Expect::Error(
-                ":2:1: function expects 2 arguments but got 1; \
+                ":2:1: `add` expects 2 arguments but got 1; \
                  they go into one pair of parentheses: `add(a, b)`",
             ),
             ..Case::DEFAULT
@@ -1762,12 +1764,14 @@ fn typechecker_specs_are_covered_more_directly() {
         },
         Case {
             source: "def f(x: Int): Int = x\nf(1, 2)",
-            expect: Expect::Error(":2:1: function expects 1 argument but got 2"),
+            expect: Expect::Error(":2:1: `f` expects 1 argument but got 2 -- it is a (Int) => Int"),
             ..Case::DEFAULT
         },
         Case {
             source: "def g(x, y) = x + y\ng(1)",
-            expect: Expect::Error(":2:1: function expects 2 arguments but got 1"),
+            expect: Expect::Error(
+                ":2:1: `g` expects 2 arguments but got 1 -- it is a ('a, 'a) => 'a",
+            ),
             ..Case::DEFAULT
         },
         Case {
@@ -2013,7 +2017,7 @@ fn exits_are_checked() {
         ),
         (
             "def f(xs) = map(xs)((x) => { return x })",
-            "`return` cannot leave a lambda",
+            "`return` cannot leave a lambda; its value is its last expression",
         ),
         (
             "def f(n: Int): Int = { if(n == 0) return \"a\"; n }",
@@ -2163,7 +2167,7 @@ fn default_arguments_are_checked() {
     for (source, message) in [
         (
             "def f(n: Int, m: Int = 2): Int = n * m; f()",
-            "function expects 2 arguments but got 0",
+            "`f` expects 2 arguments but got 0",
         ),
         ("def f(n: Int = \"x\"): Int = n; f(1)", "type mismatch"),
         (
@@ -2670,7 +2674,7 @@ fn mistakes_are_found_wherever_they_are() {
         ),
         (
             format!("{class}println(sh(1, 2))"),
-            ":3:9: function expects 1 argument but got 2",
+            ":3:9: `sh` expects 1 argument but got 2 -- it is a ('a) => String",
         ),
         (
             format!("{two}println(zero())"),
@@ -2700,6 +2704,47 @@ fn mistakes_are_found_wherever_they_are() {
         (
             "def f(xs) = { foreach(x in xs) { val y: Int = x } }\nf([\"a\"])".to_string(),
             ":2:1: type mismatch: expected String, found Int",
+        ),
+        (
+            "def f(n: Int, m: Long): Long = if(n < 2) n else m".to_string(),
+            ":1:42: type mismatch: expected Long, found Int; `long(x)` converts",
+        ),
+        (
+            "def f(n: Int): String = n match { case 1 => n; case _ => \"b\" }".to_string(),
+            ":1:45: type mismatch: expected String, found Int",
+        ),
+        (
+            "def f(n: Int): Int = if(n < 2) n else \"b\"".to_string(),
+            ":1:39: type mismatch: expected Int, found String",
+        ),
+        (
+            "\"a\".isDigit()".to_string(),
+            ":1:1: no method or field `isDigit` on String; `isDigits(text)` of `std.unicode` tells",
+        ),
+        (
+            "import std.queue\npriorityQueue((a: Int, b: Int) => a < b)".to_string(),
+            ":2:1: `priorityQueue` expects 0 arguments but got 1; `priorityQueueBy` takes 1",
+        ),
+        (
+            "import std.json\nval r: Result<Int, String> = decode(\"1\")".to_string(),
+            ":2:30: missing instance for JsonForm<Result<Int, String>>; `decode` answers \
+             the value itself, `attempt(() => decode(text))` of `std.result` a `Result`",
+        ),
+        (
+            "record Item { x: Int }\n#Item(1).x()".to_string(),
+            ":2:1: `x` is no method but a value of the type Int, so write it without `()`",
+        ),
+        (
+            "record Item { x: Int }\n#Itm(1)".to_string(),
+            ":2:1: unknown record `Itm`; did you mean `Item`?",
+        ),
+        (
+            "def f(): Int = { record In { v: Int }\n#In(1).v }\n#In(2)".to_string(),
+            ":3:1: unknown record `In`",
+        ),
+        (
+            "def f(): Int = { record In { v: Int }\n#In(1).w }".to_string(),
+            ":2:1: record `In` does not have a `w` field; it has `v`",
         ),
         (
             "record A { x: Int = 1; y: Int }".to_string(),

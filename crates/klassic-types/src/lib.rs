@@ -312,6 +312,8 @@ struct TypeChecker {
     numeric: numeric::NodeInfo,
     /// The types that values are made for, by the expressions that make them.
     wanted: HashMap<usize, Type>,
+    /// The types that the branches of an `if` or a `match` should be of.
+    wanted_branches: HashMap<usize, Type>,
 }
 
 /// One reference to a function-typed name, at its instantiated type.
@@ -453,7 +455,8 @@ fn wrong_arity(span: Span, noun: &str, ty: &Type, given: usize) -> Diagnostic {
     };
     let arguments = if arity == 1 { "argument" } else { "arguments" };
     // Methods of the library are declared where the reader does not see them.
-    let shown = if noun.starts_with("method") && arity > 0 {
+    let named = noun.starts_with("method") || noun.starts_with('`');
+    let shown = if named && arity > 0 {
         format!(" -- it is a {}", display_type(ty))
     } else {
         String::new()
@@ -2946,10 +2949,13 @@ impl TypeChecker {
                 if let Some(end) = end {
                     self.flow = end;
                 }
-                for (body, body_type) in self.fit_siblings(bodies)? {
+                let bodies = self.fit_siblings(bodies)?;
+                for (body, body_type) in &bodies {
                     // Point a cross-arm type mismatch at the conflicting body
                     // expression, not at the start of the arm's pattern.
-                    arm_type = self.join(arm_type, body_type, body.span())?;
+                    arm_type = self
+                        .join(arm_type, body_type.clone(), body.span())
+                        .map_err(|error| self.blame_branch(expr, bodies.iter().cloned(), error))?;
                 }
                 self.check_match_coverage(&scrutinee_type, arms, *span)?;
                 Ok(self.resolve(&arm_type))
@@ -3596,7 +3602,9 @@ impl TypeChecker {
                 {
                     return Ok(result);
                 }
-                let result = self.infer_call(callee_type.clone(), arguments, *span, &noun)?;
+                let result = self
+                    .infer_call(callee_type.clone(), arguments, *span, &noun)
+                    .map_err(|error| self.name_with_by(error, callee, arguments.len(), *span))?;
                 self.solve_open_methods()?;
                 self.reject_null_arguments(callee, &callee_type, arguments)?;
                 self.refine_numeric_call(callee, arguments, result, *span)
@@ -3751,7 +3759,13 @@ impl TypeChecker {
                     // keyword -- often several lines above, since `else` may
                     // start a continuation line -- while a list and a `match`
                     // both name the offending element.
-                    self.join(then_type, else_type, branch.span())
+                    // Unless the type of the whole `if` is declared: then it is
+                    // the first branch that is not of this type.
+                    self.join(then_type.clone(), else_type.clone(), branch.span())
+                        .map_err(|error| {
+                            let branches = [(&**then_branch, then_type), (&**branch, else_type)];
+                            self.blame_branch(expr, branches, error)
+                        })
                 } else {
                     self.meet_flow(other);
                     Ok(Type::Unit)
@@ -3841,6 +3855,12 @@ impl TypeChecker {
                 "constructor".into()
             }
             Expr::FieldAccess { field, .. } => format!("method `{field}`").into(),
+            Expr::Identifier { name, .. }
+                if !name.starts_with("__") || name.starts_with("__mod_") =>
+            {
+                // A function with the name of a builtin has an ending behind `$`.
+                format!("`{}`", name.split('$').next().unwrap_or(name)).into()
+            }
             _ => "function".into(),
         }
     }
@@ -4010,10 +4030,39 @@ impl TypeChecker {
                 self.reject_null(&other, span)?;
                 Err(type_error(
                     span,
-                    format!("{} is not callable", display_type(&other)),
+                    match noun.strip_prefix("method ") {
+                        Some(field) if arguments.is_empty() => format!(
+                            "{field} is no method but a value of the type {}, \
+                             so write it without `()`",
+                            display_type(&other)
+                        ),
+                        _ => format!("{} is not callable", display_type(&other)),
+                    },
                 ))
             }
         }
+    }
+
+    /// `priorityQueue(before)` for `priorityQueueBy(before)`: `error` says that a
+    /// function takes less than the `given` arguments, and the one with `By`
+    /// behind its name takes as many.
+    fn name_with_by(
+        &mut self,
+        mut error: Diagnostic,
+        callee: &Expr,
+        given: usize,
+        span: Span,
+    ) -> Diagnostic {
+        if let Expr::Identifier { name, .. } = callee
+            && error.span == Some(span)
+            && error.message.ends_with(&format!(" but got {given}"))
+            && let Some(binding) = self.lookup(&format!("{name}By")).cloned()
+            && let Type::Function(params, _) = self.instantiate(&binding)
+            && params.len() == given
+        {
+            error.message += &format!("; `{name}By` takes {given}");
+        }
+        error
     }
 
     fn predeclare_proofs(&mut self, expressions: &[Expr]) {
@@ -5560,7 +5609,12 @@ impl TypeChecker {
                         .origin
                         .as_ref()
                         .map_or(span, |origin| origin.span),
-                    format!("missing instance for {}<{}>", resolved.class_name, args),
+                    format!(
+                        "missing instance for {}<{}>{}",
+                        resolved.class_name,
+                        args,
+                        habits::instance(&resolved.class_name, &resolved.arguments).unwrap_or("")
+                    ),
                 ));
             }
         }
@@ -5717,10 +5771,15 @@ impl TypeChecker {
             }
             Ok(made)
         } else {
-            for argument in arguments {
-                let _ = self.infer_expr(argument)?;
-            }
-            Ok(Type::Record(name.to_string(), Vec::new()))
+            let hint = if self.lookup(name).is_some() {
+                format!("; `{name}(...)`, without the `#`, is what the program has")
+            } else {
+                match type_import_hint(name) {
+                    hint if !hint.is_empty() => hint,
+                    _ => similar::hint(name, self.record_schemas.keys().map(String::as_str)),
+                }
+            };
+            Err(type_error(span, format!("unknown record `{name}`{hint}")))
         }
     }
 
@@ -9395,11 +9454,7 @@ mod tests {
         let expr = parse_source(&source).expect("program should parse");
         let error =
             typecheck_program(&expr).expect_err("non-curried partial application should fail");
-        assert!(
-            error
-                .message
-                .contains("function expects 2 arguments but got 1")
-        );
+        assert!(error.message.contains("`f` expects 2 arguments but got 1"));
     }
 
     #[test]

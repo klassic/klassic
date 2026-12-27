@@ -115,17 +115,29 @@ More for `std.gui`:
 - A field of a record can have a default value: `record Window { title: String;
   width: Int = 640 }`, `#Window("a")`. `decode` of `std.json` and its relatives take
   it for a member that is not there.
+- A function or another block can declare records, enums and extension methods of
+  its own. It was refused when one of them was used.
 - A field or method that a small type does not have: the message lists those it has.
 - A placeholder makes a function of the whole expression: `xs.map(_ * 2 + 1)`,
   `xs.map(_.trim().length())`, `xs.map(f(_) + 1)`. Only the smallest part around it
   was one before, so that these were type errors.
 - `text.substring(1)` goes to the end of the text, `text.padStart(5)` and
   `text.padEnd(5)` fill up with spaces.
-- A method called with too few or too many arguments is named in the message, with
-  its type: "method `at` expects 1 argument but got 0 -- it is a (Int) => String".
+- `val first: #Lens<#Person, String> = #Lens((p) => p.name, ...)`: the declared type says
+  what the lambdas in a constructor take, so that `p.copy(name = n)` works in them.
+- Where the type of an `if` or a `match` is declared, an error about its branches is
+  shown at the branch that is of another type, not always at the later one.
+- `#Itm(1)` for a record that is not there is an "unknown record `Itm`", with what
+  may have been meant.
+- A function or method called with too few or too many arguments is named in the
+  message, with its type: "method `at` expects 1 argument but got 0 -- it is a (Int) => String".
 
 ## New in the library
 
+- `m.groups()` of `std.regex`, the texts of all groups of a match.
+- `findIndex(p)` of lists and arrays; arrays also have `find`, `any` and `all`.
+- `text.take(n)` and `text.drop(n)` of `std.string`, as for lists. `takeChars` and
+  `dropChars` are deprecated.
 - `std.sorted`, maps and sets in order; `std.queue`, a queue with two ends and
   one by priority. `std.file` reads and writes piece by piece, locks files and
   knows their size, time and permissions; `std.dir` has `glob`, `walk` and
@@ -288,6 +300,8 @@ More for `std.gui`:
 
 ## Fixed
 
+- On Linux and macOS, `klassic server.kl` stopped by a signal, as `kill` and service
+  managers send one, left the program running. Now it is the program.
 - An empty list, map or set in a field of an enum that may be null, as in
   `case Tags(names: List<String>?)`, counted as null, and `==` on such a value
   could end the program.

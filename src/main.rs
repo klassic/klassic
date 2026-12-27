@@ -343,7 +343,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 ..native_config(target)
             };
             let bytes = compile_and_report("<expression>", &expression, &[], config)?;
-            run_executable(&bytes, &command.script_args, false).and_then(exit_status)
+            run_in_place(&bytes, &command.script_args)
         }
         RunAction::EvaluateFile(path) => {
             let target = run_target(&command.config)?;
@@ -357,7 +357,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 native_config(target),
             )
             .report()?;
-            run_executable(&bytes, &command.script_args, false).and_then(exit_status)
+            run_in_place(&bytes, &command.script_args)
         }
         RunAction::DebugFile { path, debugger } => {
             let target = run_target(&command.config)?;
@@ -670,45 +670,65 @@ impl TemporaryExecutable {
     }
 }
 
-/// Write `bytes` to a temporary executable and run it with `args`,
-/// inheriting stdin and stderr. With `capture_stdout` the child's stdout
-/// is returned instead of passed through.
-fn run_executable(
-    bytes: &[u8],
-    args: &[String],
-    capture_stdout: bool,
-) -> Result<std::process::Output, u8> {
+/// Write `bytes` to a temporary executable, run it with `args` and give back
+/// what it wrote to stdout.
+fn run_executable(bytes: &[u8], args: &[String]) -> Result<std::process::Output, u8> {
     let executable = TemporaryExecutable::write(bytes)?;
-    let mut command = std::process::Command::new(&executable.0);
-    command.args(args).stdin(std::process::Stdio::inherit());
-    command.stderr(std::process::Stdio::inherit());
-    if capture_stdout {
-        command.stdout(std::process::Stdio::piped());
-    } else {
-        command.stdout(std::process::Stdio::inherit());
-    }
-    command.output().map_err(|error| {
-        eprintln!("error: failed to run the compiled program: {error}");
-        1
-    })
+    std::process::Command::new(&executable.0)
+        .args(args)
+        .stdin(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(cannot_run)
 }
 
-/// Turn the program's exit status into the driver's.
-fn exit_status(output: std::process::Output) -> Result<(), u8> {
-    if output.status.success() {
+fn cannot_run(error: std::io::Error) -> u8 {
+    eprintln!("error: failed to run the compiled program: {error}");
+    1
+}
+
+/// Go on as the program: whoever stops `klassic server.kl` by a signal has to
+/// reach the server, and a process that waited for it could not pass on each.
+#[cfg(unix)]
+fn run_in_place(bytes: &[u8], args: &[String]) -> Result<(), u8> {
+    use std::os::unix::process::CommandExt;
+    let executable = TemporaryExecutable::write(bytes)?;
+    let _until_replaced = remove_once_replaced(&executable.0).map_err(cannot_run)?;
+    let error = std::process::Command::new(&executable.0).args(args).exec();
+    Err(cannot_run(error))
+}
+
+/// Have the file `path` removed when this process has become another program.
+/// That closes the end of the pipe that this returns, for which a shell waits.
+/// The shell is no child of the program, which might wait for its children.
+#[cfg(unix)]
+fn remove_once_replaced(path: &Path) -> std::io::Result<std::io::PipeWriter> {
+    // The system may look at the file of a program for a moment after its start.
+    const PAUSE: &str = if cfg!(target_os = "macos") { "5" } else { "0" };
+    const REMOVE: &str = "exec 3<&0; \
+                          (read -r _ <&3; sleep \"$2\"; rm -f \"$1\") >/dev/null 2>&1 &";
+    let (reader, writer) = std::io::pipe()?;
+    std::process::Command::new("/bin/sh")
+        .args(["-c", REMOVE, "klassic-run"])
+        .arg(path)
+        .arg(PAUSE)
+        .stdin(reader)
+        .status()?;
+    Ok(writer)
+}
+
+#[cfg(not(unix))]
+fn run_in_place(bytes: &[u8], args: &[String]) -> Result<(), u8> {
+    let executable = TemporaryExecutable::write(bytes)?;
+    let status = std::process::Command::new(&executable.0)
+        .args(args)
+        .status()
+        .map_err(cannot_run)?;
+    if status.success() {
         return Ok(());
     }
-    if let Some(code) = output.status.code() {
-        return Err(u8::try_from(code & 0xff).unwrap_or(1).max(1));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = output.status.signal() {
-            return Err(u8::try_from(128 + signal).unwrap_or(1));
-        }
-    }
-    Err(1)
+    let code = status.code().unwrap_or(1);
+    Err(u8::try_from(code & 0xff).unwrap_or(1).max(1))
 }
 
 const REPL_HELP: &str = ":help          show this help\n\
@@ -759,7 +779,7 @@ impl ReplSession {
             config,
         )
         .map_err(|error| error.to_string())?;
-        let output = run_executable(&bytes, &self.args, true).map_err(|_| String::new())?;
+        let output = run_executable(&bytes, &self.args).map_err(|_| String::new())?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let shown = stdout
             .split_once(&format!("{REPL_MARKER}\n"))
