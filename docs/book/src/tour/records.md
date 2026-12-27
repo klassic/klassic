@@ -125,6 +125,34 @@ operator, as long as both operands and the result are of that type.
 and other values. A type with type parameters cannot have one of its own, and it
 cannot read variables outside of functions.
 
+## Taking records apart
+
+`#` and the name of a record are also a pattern, with one part for each field in
+the order of the declaration:
+
+```klassic
+record Place { x: Int; y: Int }
+
+def where(p: #Place): String = p match {
+  case #Place(0, 0) => "at the origin"
+  case #Place(x, 0) => "on the axis, at #{x}"
+  case #Place(_, y) => "at height #{y}"
+}
+println(where(#Place(3, 0)))   // on the axis, at 3
+
+val #Place(across, up) = #Place(4, 5)
+println(across + up)           // 9
+
+val places = [#Place(1, 2) #Place(3, 4)]
+foreach(#Place(x, y) in places) {
+  println(x * y)
+}
+println(places.map((#Place(x, _)) => x))   // [1, 3]
+```
+
+As for [enums](../reference/enums.md), the compiler names a value that no `case`
+covers.
+
 ## Method-style record fields
 
 Records can carry lambda values that are called with the receiver:

@@ -115,6 +115,11 @@ More for `std.gui`:
 - A field of a record can have a default value: `record Window { title: String;
   width: Int = 640 }`, `#Window("a")`. `decode` of `std.json` and its relatives take
   it for a member that is not there.
+- **Records are taken apart like enums:** `case #Point(x, 0) =>` in a `match`,
+  `val #Point(x, y) = p`, `foreach(#Point(x, y) in points)`, and in the parameters of
+  functions and lambdas. The compiler names a value that no `case` covers.
+- Taking apart a tuple that may be null is an error of the check now, also inside
+  of another value: `case Some((a, b))` alone does not cover `Some(null)`.
 - A function or another block can declare records, enums and extension methods of
   its own. It was refused when one of them was used.
 - A field or method that a small type does not have: the message lists those it has.

@@ -148,6 +148,7 @@ enum Shape {
 }
 val p = #Point(1, 2)
 println(p.copy(y = 5))              // #Point(1, 5)
+val #Point(px, py) = p              // also `case #Point(x, 0) =>` and `foreach(#Point(x, y) in ps)`
 println(#Window("a", tags = ["x"])) // #Window(a, 640, [x])
 
 def size(s: Shape): Double = s match {

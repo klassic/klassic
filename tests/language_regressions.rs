@@ -1406,7 +1406,7 @@ fn choices_inside_patterns_and_open_operators_are_checked() {
         Case {
             source: "val (a | b, c) = (1, 2)\na",
             expect: Expect::Error(
-                ":1:5: only names and tuples of names can stand here; use `match`",
+                ":1:5: only names, and tuples and records of names, can stand here; use `match`",
             ),
             ..Case::DEFAULT
         },
@@ -2072,7 +2072,7 @@ fn tuples_are_checked() {
         ("val (a, a) = (1, 2)", "`a` is bound twice"),
         (
             "val (a, Some(b)) = (1, Some(2))",
-            "only names and tuples of names can stand here",
+            "only names, and tuples and records of names, can stand here",
         ),
         ("(1, 2, 3, 4, 5, 6, 7)", "a tuple has 2 to 6 parts"),
         (
@@ -2733,6 +2733,23 @@ fn mistakes_are_found_wherever_they_are() {
         (
             "record Item { x: Int }\n#Item(1).x()".to_string(),
             ":2:1: `x` is no method but a value of the type Int, so write it without `()`",
+        ),
+        (
+            "record P { x: Int; y: Boolean }\n#P(1, true) match { case #P(x, true) => x }"
+                .to_string(),
+            ":2:1: match on `P` is not exhaustive: missing #P(_, false)",
+        ),
+        (
+            "record P { x: Int; y: Boolean }\n#P(1, true) match { case #P(x) => x }".to_string(),
+            ":2:26: record `P` expects 2 fields but got 1",
+        ),
+        (
+            "record P { x: Int }\n#P(1) match { case P(x) => x }".to_string(),
+            ":2:20: `P` is a record, whose pattern is `#P(...)`",
+        ),
+        (
+            "val t: (Int, Int)? = if(1 > 2) (1, 2) else null\nval (a, b) = t".to_string(),
+            ":2:6: match on a (Int, Int)? is not exhaustive: missing null",
         ),
         (
             "record Item { x: Int }\n#Itm(1)".to_string(),

@@ -5,7 +5,8 @@ use std::cell::{Cell, RefCell};
 use klassic_span::{Diagnostic, DiagnosticKind, Severity, Span};
 use klassic_syntax::{
     EMPTY_LIST_PATTERN, ExitKind, Expr, FloatLiteralKind, IntLiteralKind, LIST_PATTERN,
-    RecordField, StringPart, TypeAnnotation, TypeClassConstraint, TypeClassMethod, is_tuple_name,
+    RECORD_PATTERN, RecordField, StringPart, TypeAnnotation, TypeClassConstraint, TypeClassMethod,
+    is_tuple_name,
 };
 
 /// Pattern for every numeric `Type`, for matches that must stay exhaustive.
@@ -153,6 +154,20 @@ fn open_vars(ty: &Type, constraints: &[Constraint], generalized: &[GenericVar]) 
 struct RecordSchema {
     type_params: Vec<String>,
     fields: Vec<(String, Type)>,
+}
+
+impl RecordSchema {
+    /// The record as the only variant of an enum, as its patterns see it.
+    fn as_variant(&self, name: &str) -> EnumSchema {
+        EnumSchema {
+            type_params: self.type_params.clone(),
+            variants: vec![(
+                format!("{RECORD_PATTERN}{name}"),
+                self.fields.iter().map(|(_, ty)| ty.clone()).collect(),
+            )],
+            declared_at: 0,
+        }
+    }
 }
 
 /// A declared algebraic data type: its type parameters and each
@@ -464,6 +479,15 @@ fn wrong_arity(span: Span, noun: &str, ty: &Type, given: usize) -> Diagnostic {
     type_error(
         span,
         format!("{noun} expects {arity} {arguments} but got {given}{shown}"),
+    )
+}
+
+fn wrong_field_count(name: &str, schema: &RecordSchema, given: usize, span: Span) -> Diagnostic {
+    let count = schema.fields.len();
+    let fields = if count == 1 { "field" } else { "fields" };
+    type_error(
+        span,
+        format!("record `{name}` expects {count} {fields} but got {given}"),
     )
 }
 
@@ -1118,6 +1142,29 @@ impl TypeChecker {
                 }
                 Ok(())
             }
+            klassic_syntax::Pattern::Constructor { name, args, span }
+                if let Some(record) = name.strip_prefix(RECORD_PATTERN) =>
+            {
+                let Some(schema) = self.record_schemas.get(record).cloned() else {
+                    return Err(self.unknown_record(record, *span));
+                };
+                if args.len() != schema.fields.len() {
+                    return Err(wrong_field_count(record, &schema, args.len(), *span));
+                }
+                let given: Vec<Type> = schema
+                    .type_params
+                    .iter()
+                    .map(|_| self.fresh_var())
+                    .collect();
+                let whole = Type::Record(record.to_string(), given.clone());
+                let _ = self.unify(scrutinee_type.clone(), whole, *span)?;
+                let substitutions = schema.type_params.into_iter().zip(given).collect();
+                for (arg, (_, field)) in args.iter().zip(&schema.fields) {
+                    let ty = self.resolve(&substitute_generics(field, &substitutions));
+                    self.declare_pattern_bindings(arg, &ty)?;
+                }
+                Ok(())
+            }
             klassic_syntax::Pattern::Constructor { name, args, span } => {
                 // A known variant pins the scrutinee to its enum (with
                 // fresh type arguments) and types each sub-pattern at
@@ -1147,6 +1194,12 @@ impl TypeChecker {
                         return Err(type_error(
                             *span,
                             format!("`{name}` is not a constructor of `{scrutinee_enum}`"),
+                        ));
+                    }
+                    if self.record_schemas.contains_key(name) {
+                        return Err(type_error(
+                            *span,
+                            format!("`{name}` is a record, whose pattern is `#{name}(...)`"),
                         ));
                     }
                     for arg in args {
@@ -5731,19 +5784,7 @@ impl TypeChecker {
     ) -> Result<Type, Diagnostic> {
         if let Some(schema) = self.record_schemas.get(name).cloned() {
             if arguments.len() != schema.fields.len() {
-                return Err(type_error(
-                    span,
-                    format!(
-                        "record `{name}` expects {} {} but got {}",
-                        schema.fields.len(),
-                        if schema.fields.len() == 1 {
-                            "field"
-                        } else {
-                            "fields"
-                        },
-                        arguments.len()
-                    ),
-                ));
+                return Err(wrong_field_count(name, &schema, arguments.len(), span));
             }
             let substitutions: HashMap<String, Type> = schema
                 .type_params
@@ -5771,16 +5812,20 @@ impl TypeChecker {
             }
             Ok(made)
         } else {
-            let hint = if self.lookup(name).is_some() {
-                format!("; `{name}(...)`, without the `#`, is what the program has")
-            } else {
-                match type_import_hint(name) {
-                    hint if !hint.is_empty() => hint,
-                    _ => similar::hint(name, self.record_schemas.keys().map(String::as_str)),
-                }
-            };
-            Err(type_error(span, format!("unknown record `{name}`{hint}")))
+            Err(self.unknown_record(name, span))
         }
+    }
+
+    fn unknown_record(&self, name: &str, span: Span) -> Diagnostic {
+        let hint = if self.lookup(name).is_some() {
+            format!("; `{name}(...)`, without the `#`, is what the program has")
+        } else {
+            match type_import_hint(name) {
+                hint if !hint.is_empty() => hint,
+                _ => similar::hint(name, self.record_schemas.keys().map(String::as_str)),
+            }
+        };
+        type_error(span, format!("unknown record `{name}`{hint}"))
     }
 
     fn record_schema_from_fields(
@@ -5957,6 +6002,7 @@ impl TypeChecker {
         let mut closed_variants: HashSet<String> = HashSet::default();
         let mut closed_literals: HashSet<String> = HashSet::default();
         let scrutinee = self.resolve(scrutinee_type);
+        let may_hold_null = self.mentions(&scrutinee, |ty| matches!(ty, Type::Nullable(_)));
         let scrutinee_type = without_null(&scrutinee);
         for arm in arms {
             if closed {
@@ -5988,7 +6034,10 @@ impl TypeChecker {
                         ),
                     ));
                 }
-                if args.iter().all(pattern_is_irrefutable) {
+                // A tuple or a record in it may leave out null.
+                if args.iter().all(is_open_pattern)
+                    || !may_hold_null && args.iter().all(pattern_is_irrefutable)
+                {
                     closed_variants.insert(name.clone());
                 }
             }
@@ -6005,7 +6054,11 @@ impl TypeChecker {
                     format!("unreachable match arm: {key} is already matched by a preceding arm"),
                 ));
             }
-            if arm.guard.is_none() && pattern_is_irrefutable(&arm.pattern) {
+            if arm.guard.is_none()
+                && self
+                    .uncovered(&[vec![&arm.pattern]], std::slice::from_ref(&scrutinee))
+                    .is_none()
+            {
                 closed = true;
             }
         }
@@ -6056,6 +6109,14 @@ impl TypeChecker {
                 None => return Ok(()),
             },
             Type::List(element) => ("List".to_string(), list_schema(), vec![*element]),
+            Type::Record(name, args)
+                if arms.iter().any(|arm| {
+                    matches!(arm.pattern, klassic_syntax::Pattern::Constructor { .. })
+                }) && self.record_schemas.contains_key(&name) =>
+            {
+                let schema = self.record_schemas[&name].as_variant(&name);
+                (name, schema, args)
+            }
             _ => return Ok(()),
         };
         let patterns: Vec<&klassic_syntax::Pattern> = arms
@@ -6122,7 +6183,7 @@ impl TypeChecker {
             example.extend(others);
             example
         };
-        if rows.iter().all(|row| pattern_is_irrefutable(row[0])) {
+        if rows.iter().all(|row| is_open_pattern(row[0])) {
             let others = self.uncovered(&open_rows(), rest)?;
             return Some(starting_with("_", others));
         }
@@ -6131,7 +6192,7 @@ impl TypeChecker {
                 let is_null = |row: &&Vec<&Pattern>| matches!(row[0], Pattern::LiteralNull { .. });
                 let nulls: Vec<Vec<&Pattern>> = rows
                     .iter()
-                    .filter(|row| is_null(row) || pattern_is_irrefutable(row[0]))
+                    .filter(|row| is_null(row) || is_open_pattern(row[0]))
                     .map(|row| row[1..].to_vec())
                     .collect();
                 if let Some(others) = self.uncovered(&nulls, rest) {
@@ -6159,6 +6220,12 @@ impl TypeChecker {
                 let schema = &self.enum_schemas[&enum_name];
                 schema.variants.iter().find_map(|(variant, fields)| {
                     self.uncovered_variant(rows, variant, schema, fields, &enum_args, rest)
+                })
+            }
+            Type::Record(name, args) if self.record_schemas.contains_key(&name) => {
+                let schema = self.record_schemas[&name].as_variant(&name);
+                schema.variants.iter().find_map(|(variant, fields)| {
+                    self.uncovered_variant(rows, variant, &schema, fields, &args, rest)
                 })
             }
             Type::List(element) => {
@@ -8300,12 +8367,19 @@ fn list_schema() -> EnumSchema {
     }
 }
 
-/// Whether a pattern matches every value of its scrutinee type.
+/// Whether a pattern matches everything, null included.
+fn is_open_pattern(pattern: &klassic_syntax::Pattern) -> bool {
+    use klassic_syntax::Pattern;
+    matches!(pattern, Pattern::Wildcard { .. } | Pattern::Variable { .. })
+}
+
+/// Whether a pattern matches every value of its scrutinee type but null.
 fn pattern_is_irrefutable(pattern: &klassic_syntax::Pattern) -> bool {
     match pattern {
         klassic_syntax::Pattern::Wildcard { .. } | klassic_syntax::Pattern::Variable { .. } => true,
         klassic_syntax::Pattern::Constructor { name, args, .. } => {
-            is_tuple_name(name) && args.iter().all(pattern_is_irrefutable)
+            (is_tuple_name(name) || name.starts_with(RECORD_PATTERN))
+                && args.iter().all(pattern_is_irrefutable)
         }
         _ => false,
     }

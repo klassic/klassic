@@ -9,7 +9,9 @@
 use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Span};
-use klassic_syntax::{Expr, Pattern, TypeAnnotation, TypeClassConstraint, separate_name};
+use klassic_syntax::{
+    Expr, Pattern, RECORD_PATTERN, TypeAnnotation, TypeClassConstraint, separate_name,
+};
 
 use super::InlineImport;
 
@@ -386,7 +388,13 @@ impl Renamer<'_, '_> {
 
     fn pattern(&mut self, pattern: &mut Pattern) {
         if let Pattern::Constructor { name, args, span } = pattern {
-            self.name(Kind::Value, name, *span);
+            if let Some(record) = name.strip_prefix(RECORD_PATTERN) {
+                let mut record = record.to_owned();
+                self.name(Kind::Type, &mut record, *span);
+                *name = format!("{RECORD_PATTERN}{record}");
+            } else {
+                self.name(Kind::Value, name, *span);
+            }
             for part in args {
                 self.pattern(part);
             }

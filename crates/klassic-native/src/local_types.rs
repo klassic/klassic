@@ -8,7 +8,7 @@
 
 use klassic_span::collections::HashMap;
 
-use klassic_syntax::{Expr, Pattern, another_name, is_default_name};
+use klassic_syntax::{Expr, Pattern, RECORD_PATTERN, another_name, is_default_name};
 
 use crate::type_names::with_words;
 
@@ -139,7 +139,11 @@ impl Names {
 
     fn rename_pattern(&self, pattern: &mut Pattern) {
         if let Pattern::Constructor { name, args, .. } = pattern {
-            if let Some(renamed) = self.cases.get(name) {
+            if let Some(record) = name.strip_prefix(RECORD_PATTERN) {
+                if let Some(renamed) = self.types.get(record) {
+                    *name = format!("{RECORD_PATTERN}{renamed}");
+                }
+            } else if let Some(renamed) = self.cases.get(name) {
                 name.clone_from(renamed);
             }
             args.iter_mut().for_each(|part| self.rename_pattern(part));

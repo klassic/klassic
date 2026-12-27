@@ -1,0 +1,82 @@
+// Records are taken apart by `case #Name(...)`.
+import std.list
+import std.option
+
+record Point { x: Int; y: Int }
+record Line { from: #Point; to: #Point; label: String? = null }
+record Box<a> { held: a; size: Long }
+record Sample { small: Byte; ratio: Double; on: Boolean; tags: List<String> }
+enum Shape { case Dot(at: #Point); case Path(points: List<#Point>); case Nothing }
+
+def place(p: #Point): String = p match {
+  case #Point(0, 0) => "origin"
+  case #Point(x, 0) => "on x at #{x}"
+  case #Point(0, y) => "on y at #{y}"
+  case #Point(x, y) if x == y => "diagonal"
+  case #Point(x, _) => "right of #{x - 1}"
+}
+println([#Point(0, 0), #Point(3, 0), #Point(0, 4), #Point(5, 5), #Point(6, 7)].map(place))
+
+def describe(line: #Line): String = line match {
+  case #Line(#Point(a, b), #Point(c, d), null) => "#{a},#{b} to #{c},#{d}"
+  case #Line(_, #Point(1 | 2, _), name) => "#{name} near the axis"
+  case #Line(_, _, "main") => "the main one"
+  case #Line(from, _, name) => "#{name} from #{from}"
+}
+println(describe(#Line(#Point(1, 2), #Point(3, 4))))
+println(describe(#Line(#Point(1, 2), #Point(2, 4), "a")))
+println(describe(#Line(#Point(1, 2), #Point(3, 4), "main")))
+println(describe(#Line(#Point(1, 2), #Point(3, 4), "b")))
+
+def open<a>(box: #Box<a>): a = box match { case #Box(held, _) => held }
+println(open(#Box("text", 3L)) + open(#Box(#Box("er", 1L), 2L)).held)
+println(#Box([1, 2], 5L) match {
+  case #Box([], n) => n
+  case #Box([first, ...rest], n) => n + long(first + rest.size())
+})
+
+println(#Sample(200, 0.5, true, ["a", "b"]) match {
+  case #Sample(_, _, false, _) => "off"
+  case #Sample(small, ratio, true, [one, two]) => "#{small} #{ratio} #{one}#{two}"
+  case _ => "other"
+})
+
+def first(shape: Shape): Int = shape match {
+  case Dot(#Point(x, _)) | Path([#Point(x, _), ..._]) => x
+  case Path([]) | Nothing => -1
+}
+println([Dot(#Point(7, 8)), Path([#Point(9, 1), #Point(2, 2)]), Path([]), Nothing].map(first))
+
+val perhaps: #Point? = [#Point(1, 1)].find((p) => p.x > 5)
+println(perhaps match {
+  case null => "none"
+  case #Point(x, y) => "#{x} #{y}"
+})
+println((#Point(1, 2), Some(#Point(3, 4))) match {
+  case (#Point(a, b), Some(#Point(c, d))) => a * 1000 + b * 100 + c * 10 + d
+  case (_, None) => 0
+})
+
+mutable sum = 0L
+foreach(i in range(0, 1000)) sum += (#Point(i, i + 1) match { case #Point(a, b) => long(a * b) })
+println(sum)
+
+// Declarations, parameters and loops take them apart as well.
+val #Line(#Point(left, _), (to), _) = #Line(#Point(1, 2), #Point(3, 4))
+println("#{left} #{to}")
+mutable #Point(a, b) = #Point(5, 6)
+a += b
+println(a)
+foreach(#Point(x, y) in [#Point(1, 2), #Point(3, 4)]) println(x * y)
+println([#Point(1, 2), #Point(3, 4)].map((#Point(x, y)) => x - y))
+println([(1, #Point(2, 3))].foldLeft(10, (sum, (n, #Point(x, y))) => sum + n * x * y))
+def distance(#Point(x1, y1), #Point(x2, y2)): Int = (x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2)
+println(distance(#Point(0, 0), #Point(3, 4)))
+
+// A tuple that may be null is not taken apart by its parts alone.
+def parts(t: Option<(Int, Int)?>): Int = t match {
+  case Some((a, b)) => a + b
+  case Some(null) => 0
+  case None => -1
+}
+println([Some((1, 2)), Some(null), None].map(parts))
