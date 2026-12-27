@@ -42,3 +42,7 @@ foreach(pattern in ["(b" "a)" "*a" "[z-a]" "[a" "(a)\\1" "(?=a)" "\\q" "a{3,2}" 
 val long = repeat("the quick brown fox 2026-12-22 jumps; ", 200)
 println(size(date.findAll(long)))
 println(length(long))
+regex("(\\w+)-(\\d+)(!)?").find("on day-12") match {
+  case Some(m) => m.groups() match { case [name, number, end] => println("#{name} #{number} [#{end}]"); case _ => println("not three") }
+  case None => println("none")
+}

@@ -628,6 +628,13 @@ private def regexGroup(m: #Match, index: Int): Option<String> =
   else if(m.slots[index * 2] < 0) None
   else Some(String#byteSlice(m.input, m.slots[index * 2], m.slots[index * 2 + 1]))
 
+private def regexGroups(m: #Match, from: Int): List<String> =
+  if(from * 2 >= Array#size(m.slots)) []
+  else {
+    val text = if(m.slots[from * 2] < 0) "" else String#byteSlice(m.input, m.slots[from * 2], m.slots[from * 2 + 1])
+    cons(text)(regexGroups(m, from + 1))
+  }
+
 private def regexNamed(m: #Match, name: String): Option<String> = {
   mutable i = 1
   while(i < Array#size(m.names)) {
@@ -720,6 +727,10 @@ extension (this: Match) {
   // Group `index`, counted from 1 by its `(`, or `None` if it has no part in
   // the match. Group 0 is the match.
   def group(index: Int): Option<String> = regexGroup(this, index)
+
+  // The texts of all groups from the first, "" for one without a part in the match:
+  // `case Some(m) => m.groups() match { case [year, month] => ... }`.
+  def groups(): List<String> = regexGroups(this, 1)
 
   // The group written as `(?<name>...)`.
   def named(name: String): Option<String> = regexNamed(this, name)

@@ -1,0 +1,16 @@
+// Looking for elements by a condition, in lists and in arrays.
+import std.array
+import std.list
+
+println([4, 8, 15, 16].findIndex(_ > 10))
+println(findIndex(["a", "b"], (s) => s == "c"))
+val a = Array#fromList([4, 8, 15, 16])
+println(a.findIndex(_ == 16))
+println(a.findIndex(_ == 23))
+println(a.find(_ > 4))
+println(a.find(_ > 40))
+println(a.any(_ % 2 == 1))
+println(a.all(_ % 2 == 1))
+val names: Array<String> = Array#empty()
+println(names.find((s) => s.length() == 2) == null)
+println(names.all((s) => s == ""))
