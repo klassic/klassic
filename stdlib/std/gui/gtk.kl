@@ -446,7 +446,8 @@ private val guiNodes: Array<Array<Long>> = Array#empty()
 private val guiPictures: Array<(String, Long)> = Array#empty()
 
 // What a signal says. A number for `guiConnect` is a widget times 100 and one
-// of these, or 50 and a column.
+// of these. Signals of the columns of a table have numbers below 0, see
+// `guiConnectColumn`.
 private val sMain = 0
 private val sSize = 1
 private val sClose = 2
@@ -474,8 +475,8 @@ private val sTaken = 22
 private val sMoved = 32
 private val sCopies = 33
 private val sPastes = 34
-private val sCuts = 60
-private val sPutsPicture = 61
+private val sCuts = 44
+private val sPutsPicture = 45
 // The menu of a field opens, and what this library adds to it.
 private val sFieldMenu = 23
 private val sUndo = 24
@@ -501,7 +502,6 @@ private val sNothing = 41
 // The pointer over a table or a list, and out of it
 private val sCellOver = 42
 private val sCellOut = 43
-private val sColumn = 50
 
 // Call `use` with the address and the size of a copy of `text`, which can be
 // longer than what an `extern` takes as a `String`.
@@ -520,6 +520,12 @@ private def guiSigned(half: Long): Int = {
 }
 private def guiFloatAt(at: Long): Double = __doubleFromBits(__peekWord(at))
 
+// The title of a column was pressed, or a cell of it was changed.
+private def guiConnectColumn(object: Long, signal: String, id: Int, column: Int): Unit = {
+  gSignalConnect(object, signal, guiNote, -1L - long(id) * 10000L - long(column), 0L, 2)
+  ()
+}
+
 // With the flag "swapped" a signal hands its data to the callback first.
 private def guiConnect(object: Long, signal: String, id: Int, what: Int): Unit = {
   gSignalConnect(object, signal, guiNote, long(id * 100 + what), 0L, 2)
@@ -531,7 +537,7 @@ private def backendStart(): Unit = {
     __fail("gui: cannot open a display")
   }
   guiScratch = gMalloc0(256L)
-  guiNote = __lasting("llll>i", (data: Long, a: Long, b: Long, c: Long) => guiSignal(int(data / 100L), int(data % 100L), a, b, c))
+  guiNote = __lasting("llll>i", (data: Long, a: Long, b: Long, c: Long) => if(data < 0L) guiColumnSignal(int((-1L - data) / 10000L), int((-1L - data) % 10000L), a, b, c) else guiSignal(int(data / 100L), int(data % 100L), a, b, c))
   guiCellNote = __lasting("lllll>v", (column: Long, cell: Long, model: Long, row: Long, data: Long) => guiShowCell(cell, model, row, int(data / 1000L), int(data % 1000L)))
   guiSignNote = __lasting("lllll>v", (column: Long, cell: Long, model: Long, row: Long, data: Long) => guiShowSign(cell, model, row, int(data / 1000L), int(data % 1000L)))
   guiFilesNote = __lasting("lliill>v", (id: Long, context: Long, x: Int, y: Int, data: Long, kind: Long) => guiFilesFell(int(id), guiFilesIn(data)))
@@ -1648,8 +1654,8 @@ private def guiMakeTable(id: Int): Unit = {
     guiAddSignCell(column, id, at, guiSignRoom + 2)
     gtkTreeViewColumnPackStart(column, cell, 1)
     gtkTreeViewColumnSetCellDataFunc(column, cell, guiCellNote, long(id * 1000 + at), 0L)
-    guiConnect(column, "clicked", id, sColumn + at)
-    guiConnect(cell, "edited", id, sColumn + at)
+    guiConnectColumn(column, "clicked", id, at)
+    guiConnectColumn(cell, "edited", id, at)
     gObjectSetData(column, "cell", cell)
     gtkTreeViewAppendColumn(view, column)
     at += 1
@@ -2910,6 +2916,19 @@ private def guiAddToMenu(id: Int, menu: Long, item: Long, what: Int, on: Boolean
   gtkWidgetShow(item)
 }
 
+// Of a cell that was changed, `a` is the path of its row, `b` the new text and `c`
+// the cell.
+private def guiColumnSignal(id: Int, column: Int, a: Long, b: Long, c: Long): Int = {
+  if(guiMakesTable && guiAlive(id)) {
+    if(gObjectGetData(gtkTreeViewGetColumn(guiHandle(id), column), "cell") == c) {
+      guiEdited(id, String#parseInt(__stringAt(a)), column, __stringAt(b))
+    } else {
+      guiSorted(id, column)
+    }
+  }
+  0
+}
+
 private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!guiAlive(id)) 0 else {
   val kind = guiKind(id)
   if(guiIsTray(kind)) {
@@ -3072,15 +3091,6 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
     gtkTreeModelGetIter(gtkTreeViewGetModel(view), guiScratch, path)
     gtkTreePathFree(path)
     guiToggled(id, guiRowAt(id, guiLineIn(id, gtkTreeViewGetModel(view), guiScratch)))
-    0
-  } else if(what >= sColumn) {
-    // The title of a column was pressed, or a cell of it edited: then `a` is
-    // the path of its row and `b` the new text.
-    if(gObjectGetData(gtkTreeViewGetColumn(guiHandle(id), what - sColumn), "cell") == c) {
-      guiEdited(id, String#parseInt(__stringAt(a)), what - sColumn, __stringAt(b))
-    } else {
-      guiSorted(id, what - sColumn)
-    }
     0
   } else if(what == sMenuPress) {
     guiMenuPressed(id, a)
