@@ -220,7 +220,7 @@ fn it_shows_types_and_comments() {
             "def take: (Int) => List<Int>",
         ),
         ("record P { x: Int }\nval p = #|P(1)", "record P { x: Int }"),
-        ("record P { x: Int }\n#P(1).|x", "x: Int"),
+        ("record P { x: Int }\nP { x = 1 }.|x", "x: Int"),
         ("foreach(i in [\"a\"]) println(\"#{|i}\")", "i: String"),
         // A mistake elsewhere does not matter.
         ("val y = nope\nval x = 1\n|x", "x: Int"),
@@ -258,7 +258,7 @@ fn it_completes_names_and_members() {
     let mut editor = Editor::new("completion", &[("util/text.kl", MODULE)]);
     for (marked, expected, unexpected) in [
         (
-            "record P { xx: Int }\nval p = #P(1)\np.|",
+            "record P { xx: Int }\nval p = P { xx = 1 }\np.|",
             "\"xx\"",
             "\"yy\"",
         ),
@@ -349,9 +349,9 @@ const DRAWING: &str = "\
 import lib.shapes
 record Other { width: Int }
 instance Named<Shape> where { def nameOf(s: Shape): String = \"shape\" }
-val shape = #Shape(1, height = 2)
+val shape = Shape { width = 1; height = 2 }
 println(area(shape, times = 3))
-println(shape.wider(by = 1).width + #Other(1).width)
+println(shape.wider(by = 1).width + Other { width = 1 }.width)
 println(Rim(2) match { case Rim(w) => w; case Top => 0 })
 println(nameOf(shape))
 ";
@@ -410,10 +410,11 @@ fn it_finds_uses_in_all_files() {
             at(&library, 4, 52, 57),
             at(&library, 5, 57, 62),
             at(&library, 5, 70, 75),
+            at(&drawing, 3, 20, 25),
             at(&drawing, 5, 28, 33),
         ],
     );
-    assert_eq!(answer.matches("\"uri\"").count(), 5, "{answer}");
+    assert_eq!(answer.matches("\"uri\"").count(), 6, "{answer}");
 
     // The method of an instance is that of its class.
     let marked = DRAWING.replacen("println(nameOf", "println(name|Of", 1);
@@ -468,9 +469,44 @@ fn it_renames_across_files() {
     );
     let answer = editor.ask("prepareRename", "drawing.kl", &marked);
     assert_has(&answer, &["\"placeholder\":\"wider\"".to_string()]);
-    let marked = DRAWING.replacen("#Shape", "#Sh|ape", 1);
+    let marked = DRAWING.replacen("Shape", "Sh|ape", 1);
     let answer = editor.rename("drawing.kl", &marked, "Box");
     assert_eq!(answer.matches("newText").count(), 6, "{answer}");
+}
+
+/// `x` in `P { x }` names a field and a variable, which get different names.
+#[test]
+fn it_renames_one_of_two_names_in_a_word() {
+    let mut editor = Editor::new("shorthand", &[]);
+    let program = "record P { x: Int }\ndef f(p: P): Int = p match { case P { x } => x }\n\
+                   val x = 1\nprintln(f(P { x }))\n";
+    for (at, first, others) in [
+        (
+            "record P { x|",
+            edit(0, 11, 12, "n"),
+            [(1, 38, "n = x"), (3, 14, "n = x")],
+        ),
+        (
+            "=> x|",
+            edit(1, 45, 46, "n"),
+            [(1, 38, "x = n"), (1, 45, "n")],
+        ),
+        (
+            "val x|",
+            edit(2, 4, 5, "n"),
+            [(3, 14, "x = n"), (2, 4, "n")],
+        ),
+    ] {
+        let marked = program.replacen(&at.replace('|', ""), at, 1);
+        let answer = editor.rename("main.kl", &marked, "n");
+        assert_has(&answer, &[first]);
+        assert_has(
+            &answer,
+            &others.map(|(line, at, text)| edit(line, at, at + 1, text)),
+        );
+        let count = if at.starts_with("record") { 3 } else { 2 };
+        assert_eq!(answer.matches("newText").count(), count, "{answer}");
+    }
 }
 
 #[test]
@@ -505,7 +541,7 @@ fn it_refuses_a_name_that_changes_the_program() {
         ("print|ln(1)", "show", "no name here"),
         // Nobody says what `p` is.
         (
-            "record P { x|: Int }\ndef f(p) = p.x\nprintln(f(#P(1)))",
+            "record P { x|: Int }\ndef f(p) = p.x\nprintln(f(P { x = 1 }))",
             "y",
             "is not known",
         ),
@@ -583,15 +619,19 @@ fn it_shows_parameters_types_and_what_to_import() {
     let head = "def area(shape: Shape, times: Int = 1): Int";
     for (marked, label, active) in [
         ("import lib.shapes\nprintln(area(|", head, 0),
-        ("import lib.shapes\nprintln(area(#Shape(1, 2), |))", head, 1),
+        (
+            "import lib.shapes\nprintln(area(Shape { width = 1; height = 2 }, |))",
+            head,
+            1,
+        ),
         ("import lib.shapes\narea(times = |", head, 1),
         (
-            "import lib.shapes\n#Shape(1, 2).wider(|)",
+            "import lib.shapes\nShape { width = 1; height = 2 }.wider(|)",
             "def wider(by: Int)",
             0,
         ),
         (
-            "import lib.shapes\n#Shape(1, |)",
+            "import lib.shapes\nShape { width = 1; height = | }",
             "record Shape { width: Int; height: Int }",
             1,
         ),

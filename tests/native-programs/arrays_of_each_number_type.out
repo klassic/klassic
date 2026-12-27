@@ -17,7 +17,7 @@
 43
 299
 33543
-#Picture(3, [1, 2, 250])
+Picture { width = 3; pixels = [1, 2, 250] }
 250
 Bytes([7, 8])
 8

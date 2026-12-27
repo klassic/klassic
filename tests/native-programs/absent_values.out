@@ -12,7 +12,7 @@ true
 true
 [1, 2]
 %[k: 1, q: 3]
-[#(1, [1, 3]), #(2, [2]), #(3, [1, 3])]
+[record { it: 1; group: [1, 3] }, record { it: 2; group: [2] }, record { it: 3; group: [1, 3] }]
 1: a+c
 2: bb
 %[]

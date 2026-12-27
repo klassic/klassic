@@ -19,26 +19,26 @@ record Person {
 }
 
 val text = "name,active,age,weight,role,nick_name,tags,unknown\n\"Smith, J\",yes,42,,Admin,Jo,\"[\"\"a\"\",\"\"b\"\"]\",1\r\nÅsa,0, 7 ,61.5,Guest,,[],\n"
-val people: List<#Person> = decodeCsv(text)
+val people: List<Person> = decodeCsv(text)
 foreach(p in people) println(p)
 val written = encodeCsv(people)
 print(written)
-val again: List<#Person> = decodeCsv("\u{feff}" + written)
+val again: List<Person> = decodeCsv("\u{feff}" + written)
 println(again == people)
 
 record Order {
   id: Long
-  total: #Decimal
-  due: #Date
-  paid: #Date?
+  total: Decimal
+  due: Date
+  paid: Date?
 }
-val orders: List<#Order> = decodeCsv("id,total,due,paid\n9007199254740993,19.90,2026-01-31,\n2,-0.05,2026-02-28,2026-02-01\n")
+val orders: List<Order> = decodeCsv("id,total,due,paid\n9007199254740993,19.90,2026-01-31,\n2,-0.05,2026-02-28,2026-02-01\n")
 println(orders)
 print(encodeCsv(orders))
 println(sumOf(orders.map((o) => o.total)))
 
 def failure(text: String): Unit = attempt(() => {
-  val all: List<#Person> = decodeCsv("name,age,active,role,tags\n" + text)
+  val all: List<Person> = decodeCsv("name,age,active,role,tags\n" + text)
   all
 }) match {
   case Ok(all) => println(all)
@@ -52,6 +52,6 @@ failure("a,1,true,Guest,[1]\n")
 failure("a,1,true,Guest,[\n")
 failure("a,1,true\n")
 failure("")
-val none: List<#Person> = decodeCsv("")
+val none: List<Person> = decodeCsv("")
 println(none)
 println(encodeCsv(none) == "")

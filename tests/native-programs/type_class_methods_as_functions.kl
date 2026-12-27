@@ -16,10 +16,10 @@ instance Describe<Int> {
   def empty(): Int = 0
 }
 
-instance Describe<#Point> {
-  def describe(value: #Point): String = "(#{value.x}, #{value.y})"
-  def joined(one: #Point, other: #Point): String = describe(one) + describe(other)
-  def empty(): #Point = #Point(0, 0)
+instance Describe<Point> {
+  def describe(value: Point): String = "(#{value.x}, #{value.y})"
+  def joined(one: Point, other: Point): String = describe(one) + describe(other)
+  def empty(): Point = Point { x = 0; y = 0 }
 }
 
 instance Describe<List<'a>> where Describe<'a> {
@@ -35,7 +35,7 @@ instance Container<List> {
 
 def framed(value) = "<" + describe(value) + ">"
 println(framed(5))
-println(framed(#Point(1, 2)))
+println(framed(Point { x = 1; y = 2 }))
 println(framed([1, 2]))
-println(joined(#Point(1, 2), empty()))
+println(joined(Point { x = 1; y = 2 }, empty()))
 println(firstOr([7, 8], 1) + firstOr([], 1))

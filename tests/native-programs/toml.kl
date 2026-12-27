@@ -9,8 +9,8 @@ record Owner { name: String; born: String? }
 record Settings {
   title: String
   level: Level
-  owner: #Owner?
-  servers: List<#Address>
+  owner: Owner?
+  servers: List<Address>
   limits: Map<String, Double>
   ratio: Double
 }
@@ -36,7 +36,7 @@ port = 81
 name = "Tom"
 born = 1979-05-27 07:32:00.5-07:00
 """
-val settings: #Settings = decodeToml(text)
+val settings: Settings = decodeToml(text)
 println(settings)
 println(encodeToml(settings))
 println(settings == (decodeToml(encodeToml(settings))))
@@ -65,6 +65,6 @@ show("a = {b = 1}\n[a.c]")
 show("[[a]]\n[a.b]\n[[a.b]]")
 show("a = \"\\q\"")
 show("a = 9223372036854775808")
-def load(text: String): #Settings = decodeToml(text)
+def load(text: String): Settings = decodeToml(text)
 println(attempt(() => load("title = \"x\"\nlevel = \"Loud\"")))
 println(attempt(() => formatToml(JArr([]))))

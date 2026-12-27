@@ -3,8 +3,7 @@
 // Three kinds appear here and none of them has a layout until something builds
 // one: a generic record, a record with a field typed `*`, and a record with a
 // *function* field, which on a backend with no runtime functions is resolved
-// from the binding that constructed it. `#Point` is built in and declared
-// nowhere at all.
+// from the binding that constructed it.
 
 record GPoint<'x, 'y> {
   x: 'x
@@ -17,7 +16,7 @@ record Pair<'a, 'b> {
 }
 
 record Holder {
-  p: #GPoint<Int, Int>
+  p: GPoint<Int, Int>
 }
 
 record Profile {
@@ -28,7 +27,7 @@ record Profile {
 record Person {
   name: *
   age: Int
-  profile: #Profile
+  profile: Profile
 }
 
 record S {
@@ -38,31 +37,31 @@ record S {
 
 // The same generic record at two different instantiations, which have to stay
 // distinct: one built from the other's types would take the wrong field types.
-val ints = #GPoint(3, 5)
-val strs = #GPoint("a", "b")
+val ints = GPoint { x = 3; y = 5 }
+val strs = GPoint { x = "a"; y = "b" }
 println(ints.x)
 println(ints.y)
 println(strs.x)
 assertResult(3)(ints.x)
 assertResult("b")(strs.y)
 
-val pair = #Pair(1, "one")
+val pair = Pair { _1 = 1; _2 = "one" }
 println(pair._1)
 println(pair._2)
 assertResult(1)(pair._1)
 assertResult("one")(pair._2)
-val flipped = #Pair(true, 2)
+val flipped = Pair { _1 = true; _2 = 2 }
 println(flipped._1)
 assertResult(2)(flipped._2)
 
 // Nested: the field's declared type names an instantiation.
-val held = #Holder(#GPoint(7, 11))
+val held = Holder { p = GPoint { x = 7; y = 11 } }
 println(held.p.x)
 println(held.p.y)
 assertResult(7)(held.p.x)
 
 // Fields typed `*`, including one holding another such record.
-val person = #Person("Kota", 33, #Profile("Engineer", "Running"))
+val person = Person { name = "Kota"; age = 33; profile = Profile { description = "Engineer"; hobby = "Running" } }
 println(person.name)
 println(person.age)
 println(person.profile.description)
@@ -71,15 +70,15 @@ assertResult("Kota")(person.name)
 assertResult("Engineer")(person.profile.description)
 
 // A function field, called as a method: the record is the `this` it declares.
-val s = #S(100, (this) => {
-  "v=#{(this :> #S).v}"
-})
+val s = S { v = 100; to_string = (this) => {
+  "v=#{(this :> S).v}"
+} }
 println(s.to_string())
 println(s.v)
 assertResult("v=100")(s.to_string())
 
-// The built-in Point, which no program declares.
-val point = #Point(1000, 2000)
+record Point { x: Int; y: Int }
+val point = Point { x = 1000; y = 2000 }
 println(point.x)
 println(point.y)
 assertResult(1000)(point.x)

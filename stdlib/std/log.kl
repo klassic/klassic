@@ -31,7 +31,7 @@ record Logger {
   most: Long
   keep: Int
   size: Array<Long>
-  lock: #Lock
+  lock: Lock
 }
 
 private def logRank(level: Level): Int = level match {
@@ -62,20 +62,20 @@ def levelOf(name: String): Level = toUpperCase(name) match {
 }
 
 // Write to standard error what is at least as important as `level`.
-def logger(level: Level = Info, json: Boolean = false): #Logger =
-  #Logger(logRank(level), json, [], "", 0L, 0, Array#new(1, 0L), lock())
+def logger(level: Level = Info, json: Boolean = false): Logger =
+  Logger { least = logRank(level); json; fields = []; path = ""; most = 0L; keep = 0; size = Array#new(1, 0L); lock = lock() }
 
 // Add to the file at `path`. Before it grows past `most` bytes it is renamed to
 // `path.1`, which was `path.2` before, and so on up to `keep`. 0 for `most` is no
 // limit.
-def fileLogger(path: String, level: Level = Info, json: Boolean = false, most: Long = 0L, keep: Int = 5): #Logger = {
+def fileLogger(path: String, level: Level = Info, json: Boolean = false, most: Long = 0L, keep: Int = 5): Logger = {
   if(path == "") __fail("a log file needs a path")
   if(most < 0L || keep < 0) __fail("the limits of a log file cannot be negative")
   // Now, rather than at the first message, is the time to learn that the file
   // cannot be written.
   FileOutput#append(path, "")
   val there = if(most > 0L) long(String#byteLength(FileInput#all(path))) else 0L
-  #Logger(logRank(level), json, [], path, most, keep, Array#new(1, there), lock())
+  Logger { least = logRank(level); json; fields = []; path; most; keep; size = Array#new(1, there); lock = lock() }
 }
 
 // Whether `text` can stand without quotes.
@@ -123,7 +123,7 @@ private def logValue(text: String): String =
   if(logIsPlain(text)) text
   else "\"" + logOneLine(replaceAll(replaceAll(text, "\\", "\\\\"), "\"", "\\\"")) + "\""
 
-private def logLine(l: #Logger, level: Level, message: String, fields: List<(String, String)>): String = {
+private def logLine(l: Logger, level: Level, message: String, fields: List<(String, String)>): String = {
   val time = formatIso(Time#nowMillis())
   if(l.json) {
     // What the logger writes itself goes last, so that no field replaces it.
@@ -143,7 +143,7 @@ private def logLine(l: #Logger, level: Level, message: String, fields: List<(Str
   }
 }
 
-private def logRotate(l: #Logger): Unit = {
+private def logRotate(l: Logger): Unit = {
   def old(i: Int): String = "#{l.path}.#{i}"
   if(l.keep == 0) FileOutput#delete(l.path)
   else {
@@ -158,7 +158,7 @@ private def logRotate(l: #Logger): Unit = {
   l.size[0] = 0L
 }
 
-private def logWrite(l: #Logger, level: Level, message: String, fields: List<(String, String)>): Unit =
+private def logWrite(l: Logger, level: Level, message: String, fields: List<(String, String)>): Unit =
   if(logRank(level) >= l.least && l.least < 4) {
     val line = logLine(l, level, message, fields)
     // One write for the line, so that lines of several threads do not mix.
@@ -184,6 +184,6 @@ extension (this: Logger) {
   def writes(level: Level): Boolean = logRank(level) >= this.least && logRank(level) < 4
 
   // The same logger with `fields` in every line.
-  def withFields(fields: List<(String, String)>): #Logger =
-    #Logger(this.least, this.json, this.fields + fields, this.path, this.most, this.keep, this.size, this.lock)
+  def withFields(fields: List<(String, String)>): Logger =
+    Logger { least = this.least; json = this.json; fields = this.fields + fields; path = this.path; most = this.most; keep = this.keep; size = this.size; lock = this.lock }
 }

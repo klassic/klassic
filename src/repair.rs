@@ -327,7 +327,8 @@ pub fn rename(
             continue;
         };
         let count = uses.places.len();
-        let edits = uses.places.iter().map(|span| (*span, new.to_owned()));
+        let edits = uses.places.iter();
+        let edits = edits.map(|span| (*span, uses.text_at(*span, new)));
         let shown = match &current {
             Ok(current) => file.strip_prefix(current).unwrap_or(file),
             Err(_) => file,

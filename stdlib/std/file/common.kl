@@ -103,7 +103,7 @@ private def filePermissionMode(text: String): Int = {
 // About the file or directory at `path`, or null if there is none. For a
 // symbolic link this is about what it leads to, or with `followLinks = false`
 // about the link itself.
-def fileInfo(path: String, followLinks: Boolean = true): #FileInfo? = {
+def fileInfo(path: String, followLinks: Boolean = true): FileInfo? = {
   val memory = fileMemory(512)
   val answer = fileWithPath(path, (name) => fileSystemStatus(name, memory, followLinks))
   val found = if(answer < 0L) null else fileSystemInfo(path, memory)
@@ -151,30 +151,30 @@ record File {
   rest: Array<String>
 }
 
-private def fileOpened(path: String, kind: Int, what: String): #File = {
+private def fileOpened(path: String, kind: Int, what: String): File = {
   val handle = fileWithPath(path, (name) => fileSystemOpen(name, kind))
   if(handle < 0L) fileFail("cannot #{what} `#{path}`", handle)
-  #File(path, handle, fileMemory(fileMemoryBytes), Array#new(3, 0L), Array#empty(), Array#empty())
+  File { path; handle; memory = fileMemory(fileMemoryBytes); state = Array#new(3, 0L); lines = Array#empty(); rest = Array#empty() }
 }
 
 // Open a file to read it.
-def openFile(path: String): #File = fileOpened(path, 0, "open")
+def openFile(path: String): File = fileOpened(path, 0, "open")
 
 // Open a file to write it: a new one, or one that is there and loses what it
 // holds.
-def createFile(path: String): #File = fileOpened(path, 1, "create")
+def createFile(path: String): File = fileOpened(path, 1, "create")
 
 // Open a file to write behind what it holds, a new one if there is none.
-def appendFile(path: String): #File = fileOpened(path, 2, "open")
+def appendFile(path: String): File = fileOpened(path, 2, "open")
 
 // Open a file to read and write at any place, a new one if there is none.
-def updateFile(path: String): #File = fileOpened(path, 3, "open")
+def updateFile(path: String): File = fileOpened(path, 3, "open")
 
-private def fileScratch(file: #File): Long = file.memory + long(fileBufferBytes)
+private def fileScratch(file: File): Long = file.memory + long(fileBufferBytes)
 
-private def fileCheckOpen(file: #File): Unit = if(file.state[2] != 0L) __fail("the file `#{file.path}` is closed")
+private def fileCheckOpen(file: File): Unit = if(file.state[2] != 0L) __fail("the file `#{file.path}` is closed")
 
-private def fileSend(file: #File, from: Long, count: Long): Unit = {
+private def fileSend(file: File, from: Long, count: Long): Unit = {
   mutable done = 0L
   while(done < count) {
     val answer = fileSystemWrite(file.handle, from + done, count - done, fileScratch(file))
@@ -183,7 +183,7 @@ private def fileSend(file: #File, from: Long, count: Long): Unit = {
   }
 }
 
-private def fileFlush(file: #File): Unit = {
+private def fileFlush(file: File): Unit = {
   val count = file.state[1]
   if(count > 0L) {
     file.state[1] = 0L
@@ -191,13 +191,13 @@ private def fileFlush(file: #File): Unit = {
   }
 }
 
-private def fileTakeRest(file: #File): String = {
+private def fileTakeRest(file: File): String = {
   val text = join(file.rest.toList(), "")
   while(file.rest.size() > 0) file.rest.pop()
   text
 }
 
-private def fileMore(file: #File): Boolean = {
+private def fileMore(file: File): Boolean = {
   fileCheckOpen(file)
   fileFlush(file)
   val count = fileSystemRead(file.handle, file.memory, long(fileBufferBytes), fileScratch(file))
@@ -207,7 +207,7 @@ private def fileMore(file: #File): Boolean = {
 }
 
 // Make lines of `rest`, except of what stands behind the last end of a line.
-private def fileCutLines(file: #File): Unit =
+private def fileCutLines(file: File): Unit =
   if(contains(file.rest[file.rest.size() - 1], "\n")) {
     val pieces = Array#fromList(split(fileTakeRest(file), "\n"))
     while(file.lines.size() > 0) file.lines.pop()
@@ -224,7 +224,7 @@ private def fileCutLines(file: #File): Unit =
 private def fileWithoutReturn(text: String): String = if(endsWith(text, "\r")) substring(text, 0, length(text) - 1) else text
 
 // What has been read and not been handed out yet.
-private def filePending(file: #File): String = {
+private def filePending(file: File): String = {
   if(file.state[0] >= long(file.lines.size())) fileTakeRest(file)
   else {
     val parts: Array<String> = Array#empty()
@@ -238,7 +238,7 @@ private def filePending(file: #File): String = {
   }
 }
 
-private def fileReadLine(file: #File): String? = {
+private def fileReadLine(file: File): String? = {
   while(file.state[0] >= long(file.lines.size()) && fileMore(file)) fileCutLines(file)
   if(file.state[0] < long(file.lines.size())) {
     val line = file.lines[int(file.state[0])]
@@ -249,7 +249,7 @@ private def fileReadLine(file: #File): String? = {
   else null
 }
 
-private def fileMove(file: #File, offset: Long, from: Long): Long = {
+private def fileMove(file: File, offset: Long, from: Long): Long = {
   val answer = fileSystemSeek(file.handle, offset, from, fileScratch(file))
   if(answer < 0L) fileFail("cannot go to another place in `#{file.path}`", answer)
   answer
@@ -257,13 +257,13 @@ private def fileMove(file: #File, offset: Long, from: Long): Long = {
 
 // Bring the place of the system to where the program is, which may have been
 // given less than what was read.
-private def fileSettle(file: #File): Unit = {
+private def fileSettle(file: File): Unit = {
   fileFlush(file)
   val ahead = String#byteLength(filePending(file))
   if(ahead > 0) fileMove(file, long(0 - ahead), 1L)
 }
 
-private def fileWrite(file: #File, text: String): Unit = {
+private def fileWrite(file: File, text: String): Unit = {
   fileCheckOpen(file)
   if(file.rest.size() > 0 || file.state[0] < long(file.lines.size())) fileSettle(file)
   val count = String#byteLength(text)
@@ -280,7 +280,7 @@ private def fileWrite(file: #File, text: String): Unit = {
   }
 }
 
-private def fileLocked(file: #File, wait: Boolean): Boolean = {
+private def fileLocked(file: File, wait: Boolean): Boolean = {
   fileCheckOpen(file)
   val answer = fileSystemLock(file.handle, wait, fileScratch(file))
   if(answer < 0L && !(!wait && fileSystemIsLocked(int(0L - answer)))) fileFail("cannot lock `#{file.path}`", answer)
@@ -390,7 +390,7 @@ extension (this: File) {
 
 // Call `use` with the open file and close it afterwards, also when that fails:
 // `withFile(createFile("a.txt"), (f) => f.writeLine("one"))`.
-def withFile(file: #File, use: (#File) => 'a): 'a = {
+def withFile(file: File, use: (File) => 'a): 'a = {
   use(file)
 } cleanup {
   file.close()

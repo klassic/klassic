@@ -531,18 +531,18 @@ fn aarch64_captured_mutable_boxes_survive_relocation() {
     let source = "
         record Item { n: Int }
         mutable count = 2
-        mutable current = #Item(3)
+        mutable current = Item { n = 3 }
         mutable ready = false
         mutable done = false
         thread(() => {
           while (!ready) { sleep(1) }
           count += 1
-          current = #Item(current.n + count)
+          current = Item { n = current.n + count }
           println(current.n)
           done = true
         })
         count = 10
-        current = #Item(20)
+        current = Item { n = 20 }
         ready = true
         while (!done) { sleep(1) }
     ";

@@ -7,7 +7,7 @@ println((2, "a", 0.5) <= (1, "z", 0.5))
 println(((1, 2), "x") > ((1, 1), "y"))
 println(false < true)
 record Emp { name: String; dept: String; pay: Int }
-val emps = [#Emp("cat", "ops", 5), #Emp("bob", "dev", 7), #Emp("ann", "ops", 5), #Emp("dan", "dev", 9)]
+val emps = [Emp { name = "cat"; dept = "ops"; pay = 5 }, Emp { name = "bob"; dept = "dev"; pay = 7 }, Emp { name = "ann"; dept = "ops"; pay = 5 }, Emp { name = "dan"; dept = "dev"; pay = 9 }]
 println(emps.sortBy((e) => (e.dept, 0 - e.pay, e.name)).map((e) => e.name))
 println(emps.sortWith((x, y) => x.pay > y.pay).map((e) => e.name))
 println(["pear" "fig" "apple"].sorted())

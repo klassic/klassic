@@ -12,7 +12,7 @@ foreach(x in Array#fromList([1.5, -0.0, 2.0e300])) println(x)
 foreach(x in Array#fromList([null, 3, null])) println(x)
 foreach(x in Array#fromList([1BY, 255BY])) println(x)
 foreach(x in Array#fromList([9223372036854775807L])) println(x)
-foreach(p in Array#fromList([#P(1, "u"), #P(2, "v")])) println(p.s)
+foreach(p in Array#fromList([P { x = 1; s = "u" }, P { x = 2; s = "v" }])) println(p.s)
 foreach((k, v) in Array#fromList([("k", 1), ("l", 2)])) println("#{k}#{v}")
 foreach(f in Array#fromList([(x: Int) => x + 1, (x: Int) => x * 9])) println(f(5))
 def find(xs: Array<Int>, n: Int): Boolean = { foreach(x in xs) { if(x == n) return true; if(x < 0) continue; ToDo(x) }; false }

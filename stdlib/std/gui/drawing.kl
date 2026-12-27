@@ -20,8 +20,8 @@ record KeyEvent { key: String; text: String; shift: Boolean; ctrl: Boolean; alt:
 
 private val guiShapes: Array<Array<guiShape>> = Array#empty()
 private val guiUnpainted: Array<Int> = Array#empty()
-private val guiMice: Array<#MouseEvent> = Array#empty()
-private val guiKeys: Array<#KeyEvent> = Array#empty()
+private val guiMice: Array<MouseEvent> = Array#empty()
+private val guiKeys: Array<KeyEvent> = Array#empty()
 private mutable guiMouseAt = 0
 private mutable guiKeyAt = 0
 
@@ -399,7 +399,7 @@ def setIcon(widget: Widget, name: String): Unit = {
     guiTexts[id][tIcon] = name
     backendTray(id)
   } else if(guiIsSidePage(id)) {
-    setRowIcon(#Widget(guiLinesOfPage(id)), guiPlaceOfPage(id), name)
+    setRowIcon(Widget { id = guiLinesOfPage(id) }, guiPlaceOfPage(id), name)
   } else if(kind != guiButtonKind && !guiIsImage(kind) && (!guiIsMenuItem(kind) || guiInts[id][pFlag] == 1)) {
     __fail("gui: only a button, an icon, a page of a navigation or an item of a menu without a mark has an icon")
   } else {
@@ -439,7 +439,7 @@ def image(parent: Widget, path: String, width: Int = 0, height: Int = 0): Widget
 private def guiMouse(id: Int, action: String, x: Int, y: Int, button: String, clicks: Int, wheel: Int, mods: Int): Unit = if(guiMuted == 0 && guiAlive(id)) {
   // Of moves that wait, only the last one counts.
   val last = guiMice.size() - 1
-  val event = #MouseEvent(action, x, y, button, clicks, wheel, mods % 2 == 1, mods / 2 % 2 == 1, mods / 4 % 2 == 1)
+  val event = MouseEvent { action; x; y; button; clicks; wheel; shift = mods % 2 == 1; ctrl = mods / 2 % 2 == 1; alt = mods / 4 % 2 == 1 }
   val merged = last >= guiMouseAt && (action == "move" || action == "drag") && guiMice[last].action == action && guiRaisedIds.size() > 0 && guiRaisedIds[guiRaisedIds.size() - 1] == id && guiRaisedActs[guiRaisedActs.size() - 1] == aMouse
   if(merged) {
     guiMice[last] = event
@@ -449,7 +449,7 @@ private def guiMouse(id: Int, action: String, x: Int, y: Int, button: String, cl
   }
 }
 
-private def guiNextMouse(): #MouseEvent = {
+private def guiNextMouse(): MouseEvent = {
   val event = guiMice[guiMouseAt]
   guiMouseAt += 1
   if(guiMouseAt == guiMice.size()) {
@@ -462,11 +462,11 @@ private def guiNextMouse(): #MouseEvent = {
 }
 
 private def guiTyped(id: Int, key: String, text: String, mods: Int): Unit = if(guiMuted == 0 && guiAlive(id)) {
-  guiKeys.push(#KeyEvent(key, text, mods % 2 == 1, mods / 2 % 2 == 1, mods / 4 % 2 == 1))
+  guiKeys.push(KeyEvent { key; text; shift = mods % 2 == 1; ctrl = mods / 2 % 2 == 1; alt = mods / 4 % 2 == 1 })
   guiRaise(id, aKey)
 }
 
-private def guiNextKey(): #KeyEvent = {
+private def guiNextKey(): KeyEvent = {
   val event = guiKeys[guiKeyAt]
   guiKeyAt += 1
   if(guiKeyAt == guiKeys.size()) {
@@ -484,7 +484,7 @@ private def guiHasKeys(id: Int): Boolean = guiInts[id][pHigh] == 1
 
 // Call `handler` with everything the mouse does on a canvas. A button held down
 // keeps the mouse there: a drag goes on outside.
-def onMouse(canvas: Widget, handler: (#MouseEvent) => Unit): Unit = {
+def onMouse(canvas: Widget, handler: (MouseEvent) => Unit): Unit = {
   val id = guiCanvasOf(canvas)
   guiOn(id, aMouse, () => handler(guiNextMouse()))
   guiInts[id][pLow] = 1
@@ -492,7 +492,7 @@ def onMouse(canvas: Widget, handler: (#MouseEvent) => Unit): Unit = {
 
 // Call `handler` with each key pressed on a canvas, which takes the keyboard
 // when it is clicked on or with `focus`.
-def onKey(canvas: Widget, handler: (#KeyEvent) => Unit): Unit = {
+def onKey(canvas: Widget, handler: (KeyEvent) => Unit): Unit = {
   val id = guiCanvasOf(canvas)
   guiOn(id, aKey, () => handler(guiNextKey()))
   guiInts[id][pHigh] = 1

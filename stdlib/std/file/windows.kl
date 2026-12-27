@@ -81,7 +81,7 @@ private def fileSystemStatus(name: Long, memory: Long, followLinks: Boolean): Lo
   }
 }
 
-private def fileSystemInfo(path: String, memory: Long): #FileInfo = {
+private def fileSystemInfo(path: String, memory: Long): FileInfo = {
   val attributes = __peekWord(memory)
   // IO_REPARSE_TAG_SYMLINK and IO_REPARSE_TAG_MOUNT_POINT
   val tag = __peekWord(memory + 64L) >> 32 & 4294967295L
@@ -91,7 +91,7 @@ private def fileSystemInfo(path: String, memory: Long): #FileInfo = {
   // From tenths of microseconds since 1601.
   val modified = __peekWord(memory + 20L) / 10000L - 11644473600000L
   val permissions = (if((attributes & 1L) != 0L) "r-" else "rw") + (if(isDirectory) "x" else "-")
-  #FileInfo(path, size, modified, !isDirectory && !isLink, isDirectory && !isLink, isLink, permissions + permissions + permissions)
+  FileInfo { path; size; modified; isFile = !isDirectory && !isLink; isDirectory = isDirectory && !isLink; isLink; permissions = permissions + permissions + permissions }
 }
 
 private def fileSystemSetMode(name: Long, mode: Long, memory: Long): Long = {

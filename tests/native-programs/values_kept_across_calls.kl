@@ -23,8 +23,8 @@ def early(xs: List<String>): String = {
 
 def build(n: Int): Node = {
   val name = label(n)
-  val node = #Node(name, [label(n + 1) name])
-  #Node(node.name + "!", label(0) #cons node.next)
+  val node = Node { name; next = [label(n + 1) name] }
+  Node { name = node.name + "!"; next = label(0) #cons node.next }
 }
 
 println(%(label(1), label(2), label(3)))

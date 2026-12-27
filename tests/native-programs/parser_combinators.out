@@ -1,7 +1,7 @@
-Some(#Parsed(123, +4))
-Some(#Parsed(42, rest))
+Some(Parsed { value = 123; rest = +4 })
+Some(Parsed { value = 42; rest = rest })
 None
-Some(#Parsed([1, x, 2], y))
+Some(Parsed { value = [1, x, 2]; rest = y })
 Some(1)
 Some(q11)
 Some(10)

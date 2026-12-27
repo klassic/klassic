@@ -1909,10 +1909,6 @@ impl<M: Machine> Emitter<M> {
         {
             return Ok(ValueType::Map(key, value));
         }
-        if bare == "Point" {
-            let point = self.instantiate_builtin_point();
-            return Ok(ValueType::Record(point));
-        }
         // A structural record written as its fields: `{ year: Int; month: Int }`.
         // `std.time` returns one of these, and without this the whole module
         // is refused for a reason that reads as if the backend could not model
@@ -3129,6 +3125,7 @@ impl<M: Machine> Emitter<M> {
             ty => ty,
         };
         match pattern {
+            Pattern::Field { value, .. } => self.bind_pattern_types(ty, value, locals),
             Pattern::Wildcard { .. } => true,
             Pattern::Variable { name, .. } => {
                 locals.push((name.clone(), ty));
@@ -3801,28 +3798,6 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
-    /// The built-in `Point`: two Int fields, known without a declaration.
-    fn instantiate_builtin_point(&mut self) -> u32 {
-        let fields = vec![
-            ("x".to_string(), ValueType::Int),
-            ("y".to_string(), ValueType::Int),
-        ];
-        if let Some(index) = self
-            .records
-            .iter()
-            .position(|record| record.usable && record.name == "Point" && record.fields == fields)
-        {
-            return index as u32;
-        }
-        self.records.push(RecordInfo {
-            declared: Vec::new(),
-            name: "Point".to_string(),
-            fields,
-            usable: true,
-        });
-        (self.records.len() - 1) as u32
-    }
-
     fn intern_structural_record(&mut self, fields: Vec<(String, ValueType)>) -> u32 {
         if let Some(index) = self
             .records
@@ -4419,24 +4394,6 @@ impl<M: Machine> Emitter<M> {
                         }
                         self.emit_object_of(&parts);
                         return Ok(ValueType::Record(index));
-                    }
-                    // `#Point(x, y)` is built in: the type checker knows it
-                    // without a declaration, so the generator has to as
-                    // well.
-                    if name == "Point" && arguments.len() == 2 {
-                        let point = self.instantiate_builtin_point();
-                        let mut parts = Vec::with_capacity(2);
-                        for argument in arguments {
-                            if self.expression(argument)? != ValueType::Int {
-                                return Err(unsupported(
-                                    argument.span(),
-                                    "a Point field that is not an Int",
-                                ));
-                            }
-                            parts.push(self.push_part(ValueType::Int));
-                        }
-                        self.emit_object_of(&parts);
-                        return Ok(ValueType::Record(point));
                     }
                     return Err(unsupported(*span, &format!("record `{name}`")));
                 };
@@ -8632,7 +8589,7 @@ impl<M: Machine> Emitter<M> {
         Ok(())
     }
 
-    /// The text of the record in x0, `#Point(1, 2)`.
+    /// The text of the record in x0, `Point { x = 1; y = 2 }`.
     /// The text of the value in x0 through a function compiled for its type.
     /// A type that contains itself needs one: its text cannot be written out
     /// in place to every depth.
@@ -8701,18 +8658,21 @@ impl<M: Machine> Emitter<M> {
         }
         self.printing_records.push(index);
         let info = &self.records[index as usize];
-        let open = format!("#{}(", written_name(&info.name));
+        // One without a name is written `record { x: 1 }`.
+        let (open, sets) = match written_name(&info.name) {
+            "" => ("record {".to_string(), ":"),
+            name => (format!("{name} {{"), " ="),
+        };
         let fields = info.fields.clone();
         let mark = self.open_temp_roots();
         let (record, acc) = self.open_text(&open);
-        for (position, (_, ty)) in fields.iter().enumerate() {
-            if position > 0 {
-                self.emit_append_literal(acc, ", ");
-            }
+        for (position, (name, ty)) in fields.iter().enumerate() {
+            let before = if position > 0 { ";" } else { "" };
+            self.emit_append_literal(acc, &format!("{before} {name}{sets} "));
             self.load_slot(Reg::X0, record);
             self.emit_append_field(acc, 8 * position as u32, *ty, span)?;
         }
-        self.emit_append_literal(acc, ")");
+        self.emit_append_literal(acc, if fields.is_empty() { "}" } else { " }" });
         self.load_slot(Reg::X0, acc);
         self.close_temp_roots(mark);
         self.printing_records.pop();

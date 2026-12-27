@@ -13,6 +13,8 @@ pub struct Signature {
     pub with_default: usize,
     /// Whether the default values can be computed at any time.
     pub constant_defaults: bool,
+    /// Whether the names are those of the fields of a record.
+    pub of_record: bool,
 }
 
 /// Where the value of one parameter comes from.
@@ -29,6 +31,7 @@ impl Signature {
             names,
             with_default: 0,
             constant_defaults: true,
+            of_record: false,
         }
     }
 
@@ -71,13 +74,17 @@ impl Signature {
             let Some(parameter) = self.names.iter().position(|known| known == name) else {
                 return Err(Diagnostic::compile(
                     *span,
-                    format!("there is no parameter `{name}`; {}", self.known_names()),
+                    format!(
+                        "there is no {} `{name}`; {}",
+                        self.part(),
+                        self.known_names()
+                    ),
                 ));
             };
             if sources[parameter].is_some() {
                 return Err(Diagnostic::compile(
                     *span,
-                    format!("the parameter `{name}` gets two values"),
+                    format!("the {} `{name}` gets two values", self.part()),
                 ));
             }
             sources[parameter] = Some(Source::Argument(position));
@@ -91,11 +98,19 @@ impl Signature {
                 None if position >= first_default => Ok(Source::Default),
                 None => Err(Diagnostic::compile(
                     span,
-                    format!("no argument for the parameter `{}`", self.names[position]),
+                    if self.of_record {
+                        format!("the field `{}` needs a value", self.names[position])
+                    } else {
+                        format!("no argument for the parameter `{}`", self.names[position])
+                    },
                 )),
             })
             .collect::<Result<Vec<_>, _>>()
             .map(Some)
+    }
+
+    fn part(&self) -> &'static str {
+        if self.of_record { "field" } else { "parameter" }
     }
 
     fn known_names(&self) -> String {

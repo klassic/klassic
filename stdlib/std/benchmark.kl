@@ -24,7 +24,7 @@ private def benchmarkRun(f: () => 'a, calls: Long): Long = {
 
 // Measure without writing anything. Each of the `samples` takes about `millis`
 // milliseconds.
-def measure(name: String, f: () => 'a, samples: Int = 11, millis: Int = 100): #Timing = {
+def measure(name: String, f: () => 'a, samples: Int = 11, millis: Int = 100): Timing = {
   if(samples < 1 || millis < 1) __fail("a benchmark needs at least one sample of a millisecond")
   // Find out how many calls take that long. This also warms the caches of the processor.
   val goal = long(millis) * 1000000L
@@ -51,10 +51,10 @@ def measure(name: String, f: () => 'a, samples: Int = 11, millis: Int = 100): #T
     }
     times[at] = time
   }
-  #Timing(name, times[samples / 2], times[0], times[samples - 1], calls * long(samples))
+  Timing { name; middle = times[samples / 2]; least = times[0]; most = times[samples - 1]; calls = calls * long(samples) }
 }
 
-def benchmark(name: String, f: () => 'a): #Timing = {
+def benchmark(name: String, f: () => 'a): Timing = {
   val timing = measure(name, f)
   println(timing.line())
   timing
@@ -87,7 +87,7 @@ extension (this: Timing) {
   def rate(): Double = if(this.middle > 0.0) 1000000000.0 / this.middle else 0.0
 
   // How many times as long as `other` it takes.
-  def timesAsLong(other: #Timing): Double = if(other.middle > 0.0) this.middle / other.middle else 0.0
+  def timesAsLong(other: Timing): Double = if(other.middle > 0.0) this.middle / other.middle else 0.0
 
   // What `benchmark` writes: the name, the time of a call, how far samples are from it,
   // and how many calls there are in a second.

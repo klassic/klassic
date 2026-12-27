@@ -2,7 +2,7 @@
 1,2 to 3,4
 a near the axis
 the main one
-b from #Point(1, 2)
+b from Point { x = 1; y = 2 }
 texter
 7
 200 0.5 ab
@@ -10,7 +10,7 @@ texter
 none
 1234
 333333000
-1 #Point(3, 4)
+1 Point { x = 3; y = 4 }
 11
 2
 12

@@ -5,17 +5,17 @@ record Bag { data: Array<Double> }
 extension (this: Bag) {
   def sorted(): Bag = { val a = this.data.copy()
     a.sort()
-    #Bag(a) }
+    Bag { data = a } }
   def first(): Double = this.sorted().data[0]
   def toString(): String = "Bag" + this.data.copy().toString()
   def plus(o: Bag): Bag = { val a = this.data.copy()
     foreach(x in o.data) a.push(x)
-    #Bag(a) }
+    Bag { data = a } }
   def maybe(): Array<Double>? = if(this.data.isEmpty()) null else this.data.copy()
   def loose() = this.data.copy()
   def looseNull() = if(this.data.isEmpty()) null else this.data.copy()
 }
-val b = #Bag(Array#fromList([2.5, 1.5]))
+val b = Bag { data = Array#fromList([2.5, 1.5]) }
 println(b.first())
 println(b.sorted().data)
 println(b + b)
@@ -31,14 +31,14 @@ extension <a>(this: Stack<a>) {
   def top(): a = this.items.copy()[0]
   def with(x: a): Stack<a> = { val c = this.items.copy()
     c.push(x)
-    #Stack(c) }
+    Stack { items = c } }
   def loose(f) = this.items.map((x) => f(x)).copy()
 }
-val s = #Stack(Array#fromList([1, 2]))
+val s = Stack { items = Array#fromList([1, 2]) }
 println(s.top())
 println(s.with(5).items)
-println(#Stack(Array#fromList(["x"])).with("y").loose((t) => t + "!"))
+println(Stack { items = Array#fromList(["x"]) }.with("y").loose((t) => t + "!"))
 record Q { items: Array<Int> }
 extension (this: Q) { def by(f) = this.items.map((x) => f(x)).copy() }
-println(#Q(Array#fromList([3])).by((x) => x + 1))
-println(#Q(Array#fromList([3])).by((x) => "s#{x}"))
+println(Q { items = Array#fromList([3]) }.by((x) => x + 1))
+println(Q { items = Array#fromList([3]) }.by((x) => "s#{x}"))

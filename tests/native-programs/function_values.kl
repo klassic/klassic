@@ -47,12 +47,12 @@ def each(o: List<Int>, f) = if (o == []) () else { f(head(o)); () }
 each([7], (x) => println("got " + x))
 
 // In the fields of a declared record, with or without the record as `this`.
-record Button { label: String; press: (Int) => String; width: (#Button) => Int }
-def pressTwice(b: #Button): String = b.press(1) + b.press(2)
+record Button { label: String; press: (Int) => String; width: (Button) => Int }
+def pressTwice(b: Button): String = b.press(1) + b.press(2)
 val suffix = "!"
 val buttons = [
-  #Button("ok", (n) => "ok" + n + suffix, (this) => length(this.label))
-  #Button("cancel", (n) => "no" + n, (this) => 2 * length(this.label))
+  Button { label = "ok"; press = (n) => "ok" + n + suffix; width = (this) => length(this.label) }
+  Button { label = "cancel"; press = (n) => "no" + n; width = (this) => 2 * length(this.label) }
 ]
 foreach(b in buttons) println(pressTwice(b) + " " + b.width())
 val press = head(buttons).press
@@ -60,12 +60,12 @@ println(press(7))
 
 // A function in a field that is called like a method of another type.
 record Brake { halt: () => Int }
-record Train { brakes: Array<#Brake>; length: Int }
-extension(this: #Train) {
+record Train { brakes: Array<Brake>; length: Int }
+extension(this: Train) {
   def halt(): Int = if(this.brakes.size() > 0) this.brakes[0].halt() else this.length
 }
-println(#Train(Array#fromList([#Brake(() => 7)]), 3).halt())
+println(Train { brakes = Array#fromList([Brake { halt = () => 7 }]); length = 3 }.halt())
 
 // The elements of an array that no program part ever fills.
-val noBrakes = #Train(Array#empty(), 3)
+val noBrakes = Train { brakes = Array#empty(); length = 3 }
 println(if(noBrakes.brakes.size() > 0) noBrakes.brakes[0].halt() else noBrakes.length)

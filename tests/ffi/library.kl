@@ -28,14 +28,14 @@ extern "@LIBRARY@" def withText(text: String, f: (Int) => Int, more: String): In
 extern "@LIBRARY@" def keep(f: (Int) => Int): Unit
 extern "@LIBRARY@" def callKept(x: Int): Int = "call_kept"
 
-println(add(#Point(1.5, 2.0), #Point(0.25, -4.0)))
-println(scale(#Color(0.5F, 1.0F, 2.0F), 3.0F))
-println(next(#Small(int8(-128 + 1), uint16(65534), 1.5F)))
-println(turn(5, #Line(#Point(1.0, 2.0), #Point(3.0, 4.0), 37L), 0.5))
-println(swap(#Mixed(7.0, 8L)))
-println(more(#One(41)))
-println(many(1, 2, 3, 4, 5, 6, int8(-7), int16(-8), -9, int8(-10), #Mixed(0.5, 11L), 1.0, 2.0F, 3.0, 4.0, 5.0, 6.0, 7.0, #Four(1.0F, 2.0F, 3.0F, 4.0F), 8.0F, 9.0F, #Line(#Point(0.125, 0.0), #Point(0.0, 0.25), 3L), #One(5)))
-println(sumOf("idlpd", -1, 2.5, 3L, #Point(4.0, 5.0), 0.25F))
+println(add(Point { x = 1.5; y = 2.0 }, Point { x = 0.25; y = -4.0 }))
+println(scale(Color { r = 0.5F; g = 1.0F; b = 2.0F }, 3.0F))
+println(next(Small { a = int8(-128 + 1); b = uint16(65534); c = 1.5F }))
+println(turn(5, Line { from = Point { x = 1.0; y = 2.0 }; to = Point { x = 3.0; y = 4.0 }; id = 37L }, 0.5))
+println(swap(Mixed { d = 7.0; l = 8L }))
+println(more(One { v = 41 }))
+println(many(1, 2, 3, 4, 5, 6, int8(-7), int16(-8), -9, int8(-10), Mixed { d = 0.5; l = 11L }, 1.0, 2.0F, 3.0, 4.0, 5.0, 6.0, 7.0, Four { a = 1.0F; b = 2.0F; c = 3.0F; d = 4.0F }, 8.0F, 9.0F, Line { from = Point { x = 0.125; y = 0.0 }; to = Point { x = 0.0; y = 0.25 }; id = 3L }, One { v = 5 }))
+println(sumOf("idlpd", -1, 2.5, 3L, Point { x = 4.0; y = 5.0 }, 0.25F))
 println((u8(uint8(255 - 1)), i8(int8(-127)), u16(uint16(65534)), i16(int16(-32767)), u32(4294967294U), u64(18446744073709551614UL)))
 println(half(5.0F))
 val seen = Array#fromList([""])

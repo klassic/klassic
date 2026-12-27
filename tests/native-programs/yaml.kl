@@ -5,12 +5,12 @@ import std.result
 record Port { host: Int; target: Int? }
 record Service {
   image: String
-  ports: List<#Port>?
+  ports: List<Port>?
   environment: Map<String, String>?
   replicas: Int
   command: Option<String>
 }
-record Compose { version: String; services: Map<String, #Service> }
+record Compose { version: String; services: Map<String, Service> }
 
 val text = """# Services
 version: "3.8"
@@ -37,10 +37,10 @@ services:
 
       -c work_mem=64MB
 """
-val compose: #Compose = decodeYaml(text)
+val compose: Compose = decodeYaml(text)
 println(compose)
 print(encodeYaml(compose))
-val again: #Compose = decodeYaml(encodeYaml(compose))
+val again: Compose = decodeYaml(encodeYaml(compose))
 println(again == compose)
 
 def show(text: String): Unit = parseYaml(text) match {
@@ -77,5 +77,5 @@ show("key: @x")
 show("--- 1\n--- 2")
 show("!x!y 1")
 show("a: |\n  x\n y")
-def load(text: String): #Compose = decodeYaml(text)
+def load(text: String): Compose = decodeYaml(text)
 println(attempt(() => load("version: 3\nservices: {}")))

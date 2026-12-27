@@ -1,20 +1,20 @@
 import std.list
 
 record Node<k, v> { key: k; value: v; stamp: Int }
-record Lru<k, v> { capacity: Int; clock: Int; entries: Map<k, #Node<k, v>> }
+record Lru<k, v> { capacity: Int; clock: Int; entries: Map<k, Node<k, v>> }
 
-def newLru<k, v>(capacity: Int): #Lru<k, v> = #Lru(capacity, 0, %[])
+def newLru<k, v>(capacity: Int): Lru<k, v> = Lru { capacity; clock = 0; entries = %[] }
 
-extension <k, v>(this: #Lru<k, v>) {
-  def fetch(key: k): (Option<v>, #Lru<k, v>) = this.entries.get(key) match {
+extension <k, v>(this: Lru<k, v>) {
+  def fetch(key: k): (Option<v>, Lru<k, v>) = this.entries.get(key) match {
     case null => (None, this)
-    case #Node(_, value, _) =>
+    case Node { key = _; value; stamp = _ } =>
       (Some(value), this.copy(clock = this.clock + 1,
-        entries = this.entries.put(key, #Node(key, value, this.clock + 1))))
+        entries = this.entries.put(key, Node { key; value; stamp = this.clock + 1 })))
   }
-  def store(key: k, value: v): #Lru<k, v> = {
+  def store(key: k, value: v): Lru<k, v> = {
     val now = this.clock + 1
-    val added = this.entries.put(key, #Node(key, value, now))
+    val added = this.entries.put(key, Node { key; value; stamp = now })
     if(added.size() <= this.capacity) this.copy(clock = now, entries = added)
     else {
       val oldest = added.values().minBy((n) => n.stamp)
@@ -22,7 +22,7 @@ extension <k, v>(this: #Lru<k, v>) {
     }
   }
 }
-mutable c: #Lru<String, Int> = newLru(2)
+mutable c: Lru<String, Int> = newLru(2)
 c = c.store("a", 1).store("b", 2)
 val (hit, c2) = c.fetch("a")
 println(hit)

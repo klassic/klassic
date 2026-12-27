@@ -61,8 +61,8 @@ def insertText(field: Widget, words: String): Unit = {
 
 // Empty a field to search with, as Escape does. False if there is nothing to do.
 private def guiEmptySearch(id: Int): Boolean = if(id < 0 || !guiSearches(id) || guiInts[id][pMany] == 1 || guiInts[id][pEnabled] == 0 || backendText(id) == "") false else {
-  selectAll(#Widget(id))
-  insertText(#Widget(id), "")
+  selectAll(Widget { id })
+  insertText(Widget { id }, "")
   true
 }
 
@@ -103,7 +103,7 @@ private def guiRuled(field: Widget): Int = {
   }
   if(guiRuleOf(id) < 0) {
     guiTexts[id][tText] = backendText(id)
-    guiFieldRules.push(#GuiRule(id, 0, (text) => true))
+    guiFieldRules.push(GuiRule { field = id; most = 0; allowed = (text) => true })
   }
   guiRuleOf(id)
 }
@@ -170,7 +170,7 @@ private def guiHistoryOf(id: Int): GuiHistory = {
     at += 1
   }
   if(at == guiHistories.size()) {
-    guiHistories.push(#GuiHistory(id, Array#empty(), Array#empty()))
+    guiHistories.push(GuiHistory { field = id; done = Array#empty(); undone = Array#empty() })
   }
   guiHistories[at]
 }
@@ -206,13 +206,13 @@ private def guiNoteStep(id: Int, at: Int, gone: String, goneSize: Int, came: Str
     // beginning of the next word.
     val last = done[done.size() - 1]
     if(goneSize == 0 && cameSize == 1 && last.cameSize > 0 && at == last.at + last.cameSize && last.came != "\n" && last.came != "\r\n" && came != "\n" && (came == " " || !endsWith(last.came, " "))) {
-      done[done.size() - 1] = #GuiChange(last.at, last.gone, last.goneSize, last.came + came, last.cameSize + 1, last.styles, last.shapes, last.turn)
+      done[done.size() - 1] = GuiChange { at = last.at; gone = last.gone; goneSize = last.goneSize; came = last.came + came; cameSize = last.cameSize + 1; styles = last.styles; shapes = last.shapes; turn = last.turn }
       true
     } else if(cameSize == 0 && goneSize == 1 && last.cameSize == 0 && at + 1 == last.at) {
-      done[done.size() - 1] = #GuiChange(at, gone + last.gone, last.goneSize + 1, "", 0, guiBothRuns(styles, last.styles), last.shapes, last.turn)
+      done[done.size() - 1] = GuiChange { at; gone = gone + last.gone; goneSize = last.goneSize + 1; came = ""; cameSize = 0; styles = guiBothRuns(styles, last.styles); shapes = last.shapes; turn = last.turn }
       true
     } else if(cameSize == 0 && goneSize == 1 && last.cameSize == 0 && at == last.at) {
-      done[done.size() - 1] = #GuiChange(at, last.gone + gone, last.goneSize + 1, "", 0, guiBothRuns(last.styles, styles), last.shapes, last.turn)
+      done[done.size() - 1] = GuiChange { at; gone = last.gone + gone; goneSize = last.goneSize + 1; came = ""; cameSize = 0; styles = guiBothRuns(last.styles, styles); shapes = last.shapes; turn = last.turn }
       true
     } else false
   }
@@ -226,7 +226,7 @@ private def guiNoteStep(id: Int, at: Int, gone: String, goneSize: Int, came: Str
       }
       done.pop()
     }
-    done.push(#GuiChange(at, gone, goneSize, came, cameSize, styles, shapes, guiMoment))
+    done.push(GuiChange { at; gone; goneSize; came; cameSize; styles; shapes; turn = guiMoment })
   }
 }
 
@@ -264,7 +264,7 @@ private def guiReplay(id: Int, again: Boolean): Boolean = {
           }
           guiRaise(id, aMain)
         }
-        onto.push(#GuiChange(change.at, change.gone, change.goneSize, change.came, change.cameSize, now, before, change.turn))
+        onto.push(GuiChange { at = change.at; gone = change.gone; goneSize = change.goneSize; came = change.came; cameSize = change.cameSize; styles = now; shapes = before; turn = change.turn })
       } else {
         if(again) backendReplace(id, change.at, change.goneSize, change.came) else backendReplace(id, change.at, change.cameSize, change.gone)
         onto.push(change)

@@ -72,8 +72,8 @@ shared.push("MIICMDCCARigAwIBAgIUIkrtuky5BMpumkm5wO/+ndjpfg0wDQYJKoZIhvcNAQENBQA
 shared.push("MIIBjzCCARWgAwIBAgIUCrtU2dYYMO01+5W8C6mC7rg81ZIwCgYIKoZIzj0EAwMwDTELMAkGA1UEAwwCUjMwHhcNMjAwMTAxMDAwMDAwWhcNNDAwMTAxMDAwMDAwWjAPMQ0wCwYDVQQDDARsZWFmMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEa6DMU0zCdqJgOsWkHKXOYxt26yaH2s8yxc9NOtkwyINsCuzkTUh0h++xIYYWzWhR/xrXBUAfbvrpy8f0k14xXaNRME8wDAYDVR0TAQH/BAIwADAaBgNVHREEEzARgg93d3cuZXhhbXBsZS5jb20wDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMAoGCCqGSM49BAMDA2gAMGUCMFaiDfYk75rlMXt8gSLdc+8+SkXbn7j6KJvYVFv2/OGSZ2rFTSyinxOhU3/MBHgIcwIxAKfcoNTRPioxI1mKl6sO0F1/PD3O5sQCbQI/jy6Zdzh6stWd52CYlBEkM0OmjJhylA==")
 shared.push("MIIBajCB8qADAgECAhQ9UPRB7aKm8N1JoFlmKD5sT2AOajAKBggqhkjOPQQDAzANMQswCQYDVQQDDAJSMzAeFw0yMDAxMDEwMDAwMDBaFw00MDAxMDEwMDAwMDBaMA0xCzAJBgNVBAMMAlIzMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE3llK0pIgxnDN9Ueun6YNQJt8HKTZKO5vuKVQpTSGtlKAUBMrFjGB5wwsAd4AV+yI3CAvDPOuSf/d9BtKxEN3jVOxRdr3ugBeYLv49YIRePM47VDwyrlk9VOte2ir4d5boxMwETAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMDA2cAMGQCMBRjY1gQkzB0k2E6MBr/I7wfwlZwBbCJc+EtdSlhBA3B8nVzG9b8zWMWzTorufzhhAIwRJCdVkaEBGLRXClsgcw01M4W/VcaHvRVDlCHYkv3DUO8rS1Njfl4dQjisikuFbAe")
 
-def read(which: List<Int>): Array<#Certificate> = {
-  val certificates: Array<#Certificate> = Array#empty()
+def read(which: List<Int>): Array<Certificate> = {
+  val certificates: Array<Certificate> = Array#empty()
   foreach(i in which) { certificates.push(parseCertificate(fromBase64(shared[i]))) }
   certificates
 }

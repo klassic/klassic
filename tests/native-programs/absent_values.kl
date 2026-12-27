@@ -53,7 +53,7 @@ println(["pear" "apple" "fig"].sort())
 // A key that is not there is an error where a value is needed, not a crash.
 import std.result.{attempt}
 record P { x: Int }
-val points = %["p": #P(4)]
+val points = %["p": P { x = 4 }]
 println(attempt(() => next["q"].length()))
 println(attempt(() => points["q"].x))
 println(attempt(() => next[next["b"]]))
@@ -87,7 +87,7 @@ println(m["a"] & m["b"])
 
 // Where null is shown, or stands beside a value.
 def noText(): String? = null
-def noRecord(): #P? = null
+def noRecord(): P? = null
 println("#{noText()}a#{noText()}")
 println(noText() == "a")
 println(Some(noRecord()))

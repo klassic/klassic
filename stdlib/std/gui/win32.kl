@@ -4476,7 +4476,7 @@ private def guiCommanded(command: Int): Unit = {
     id += 60000
   }
   if(found >= 0) {
-    click(#Widget(found))
+    click(Widget { id = found })
   }
 }
 
@@ -5209,7 +5209,7 @@ private def guiCanvasKey(id: Int, window: Long, key: String, mods: Int, message:
 private def guiPress(id: Int): Unit = {
   val kind = guiKind(id)
   if(guiIsRadio(kind)) guiPicked(id)
-  else if(guiInts[id][pEnabled] == 1) click(#Widget(id))
+  else if(guiInts[id][pEnabled] == 1) click(Widget { id })
 }
 
 // ---- what Windows tells

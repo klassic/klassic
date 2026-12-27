@@ -30,7 +30,7 @@ NaN
 2.0
 0.5
 4.0
-#P(1.5, -3, true)
+P { x = 1.5; y = -3; z = true }
 true
 false
 [Circle(0.0), Circle(2.5), Rect(-1, 9223372036854775807)]

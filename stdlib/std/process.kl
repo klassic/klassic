@@ -43,7 +43,7 @@ def startProcess(program: String, arguments: List<String> = [], joinErrors: Bool
   val variables = if(changed) childEnvironment(environment, inheritEnvironment) else []
   val started = __startChild(program, arguments, joinErrors, directory, changed, variables)
   val state: Array<Long> = Array#fromList([childUnknown, 1L, 1L, 0L])
-  #ChildProcess(started[0], started[1], started[2], state, Array#empty(), Array#empty())
+  ChildProcess { process = started[0]; input = started[1]; output = started[2]; state; lines = Array#empty(); rest = Array#empty() }
 }
 
 private def childVariable(line: String): String = {

@@ -398,9 +398,9 @@ fn doc_describes_modules() {
                  private def hidden(x) = x\n\
                  // How far, `scale` times.\n\
                  @deprecated(\"use `far`\")\n\
-                 def distance(a: #Point, scale: Int = 1): Int = (a.x + a.y) * scale\n\n\
+                 def distance(a: Point, scale: Int = 1): Int = (a.x + a.y) * scale\n\n\
                  def add(x, y) = x + y\n\
-                 val origin = #Point(0, 0)\n\
+                 val origin = Point { x = 0; y = 0 }\n\
                  @test def adds() = assertResult(3)(add(1, 2))\n\
                  extension <a>(this: List<a>) {\n\
                  \x20 // The second one.\n\
@@ -426,10 +426,10 @@ fn doc_describes_modules() {
          A place.\n\n\
          ## Values\n\n\
          ### origin\n\n\
-         ```klassic\nval origin: #Point\n```\n\n\
+         ```klassic\nval origin: Point\n```\n\n\
          ## Functions\n\n\
          ### distance\n\n\
-         ```klassic\ndef distance(a: #Point, scale: Int = 1): Int\n```\n\n\
+         ```klassic\ndef distance(a: Point, scale: Int = 1): Int\n```\n\n\
          How far, `scale` times.\n\n\
          **Deprecated**: use `far`\n\n\
          ### add\n\n\
@@ -737,7 +737,7 @@ fn modules_keep_their_names_apart() {
                  def show(s: Shape): String = s match { case Round(r) => \"one \" + r; case Flat => \"one flat\" }\n}\n\
                  def size(n: Int): Int = {\n  calls += 1\n  n * scale\n}\n\
                  def used(): Int = calls\n\
-                 def first(): Int = {\n  val spot = #Spot(1, 2)\n  spot.x\n}\n\
+                 def first(): Int = {\n  val spot = Spot { x = 1; y = 2 }\n  spot.x\n}\n\
                  def texts(): String = show(Round(3)) + \", \" + show(Flat)\n\
                  def round(): Shape = Round(4)\n",
             ),
@@ -750,7 +750,7 @@ fn modules_keep_their_names_apart() {
                  typeclass Show<a> where { show: (a) => String }\n\
                  instance Show<Shape> where {\n\
                  def show(s: Shape): String = s match { case Round(r) => \"two \" + r; case _ => \"two flat\" }\n}\n\
-                 def second(): Int = {\n  val spot = #Spot(1, 2)\n  spot.x * scale\n}\n\
+                 def second(): Int = {\n  val spot = Spot { y = 1; x = 2 }\n  spot.x * scale\n}\n\
                  def words(): String = show(Round(\"x\")) + \", \" + show(Thin)\n",
             ),
             // Joined with `_`, the paths and names of these would be the same.
@@ -765,7 +765,7 @@ fn modules_keep_their_names_apart() {
                  println(size(5) + scale)\nprintln(used() + calls)\n\
                  println(first())\nprintln(T.second())\n\
                  println(texts())\nprintln(T.words())\n\
-                 println(#Spot(7))\nprintln([Round, Thick])\n\
+                 println(Spot { z = 7 })\nprintln([Round, Thick])\n\
                  println(T.Flat(\"name\"))\nprintln(\"#{round()}\")\n\
                  println(T.scale)\nprintln(b_c() + c())\n",
             ),
@@ -794,7 +794,7 @@ fn modules_keep_their_names_apart() {
     assert_eq!(errors, "");
     assert_eq!(
         output,
-        "53\n101\n1\n200\none 3, one flat\ntwo x, two flat\n#Spot(7)\n[Round, Thick]\n\
+        "53\n101\n1\n200\none 3, one flat\ntwo x, two flat\nSpot { z = 7 }\n[Round, Thick]\n\
          Flat(name)\nRound(4)\n100\n3\n"
     );
     assert_eq!(code, Some(0));
@@ -854,18 +854,21 @@ fn fields_of_modules_have_default_values() {
             (
                 "other.kl",
                 "module other\nrecord Same { x: Int = 2; y: String = \"o\" }\n\
-                 def make(): Same = #Same()\n",
+                 def make(): Same = Same {}\n",
             ),
             (
                 "main.kl",
                 "import conf\nimport other.{make}\n\
-                 println(#Options(\"h\"))\nprintln(#Same())\nprintln(make())\n",
+                 println(Options { host = \"h\" })\nprintln(Same {})\nprintln(make())\n",
             ),
         ],
     );
     let (status, stdout, stderr) = project.run(&["main.kl"]);
     assert_eq!((status, stderr.as_str()), (Some(0), ""));
-    assert_eq!(stdout, "#Options(h, 8080)\n#Same(1)\n#Same(2, o)\n");
+    assert_eq!(
+        stdout,
+        "Options { host = h; port = 8080 }\nSame { x = 1 }\nSame { x = 2; y = o }\n"
+    );
 }
 
 #[test]
@@ -1311,6 +1314,47 @@ fn check_can_fix() {
     );
 }
 
+/// `#Pt(1, 2)` is what records were made by up to version 0.12.
+#[test]
+fn check_writes_records_without_a_hash() {
+    let files = [
+        ("shapes.kl", "module shapes\nrecord Far { z: Int }\n"),
+        (
+            "a.kl",
+            "import shapes\n\
+             record Pt { x: Int; y: Int }\n\
+             def f(p: List<#Pt>): #Pt = p[0]\n\
+             val xs = [#Pt(1, 2) #Pt(y = 3, x = 2)] // #Pt(1, 2)\n\
+             foreach(#Pt(x, _) in xs) println(\"#{x} #{#Pt(x, 1)} #Pt\")\n\
+             println(f([\n  #Pt(\n    1,\n    2\n  )\n]))\n\
+             println(#Far(Map#size(%[1: #Far(2)])))\n",
+        ),
+    ];
+    let project = Project::new("fix-records", &files);
+    let shown = "1 Pt { x = 1; y = 1 } #Pt\n2 Pt { x = 2; y = 1 } #Pt\n\
+                 Pt { x = 1; y = 2 }\nFar { z = 1 }\n";
+    let (status, stdout, stderr) = project.run(&["a.kl"]);
+    assert_eq!((status, stdout.as_str()), (Some(0), shown), "{stderr}");
+    let message = "a.kl:3:15: warning: `#Pt` is the old way to write the record `Pt`";
+    assert!(stderr.contains(message), "{stderr}");
+    let (status, stdout, stderr) = project.run(&["check", "--fix", "a.kl"]);
+    assert_eq!((status, stderr.as_str()), (Some(0), ""), "{stdout}");
+    let text = fs::read_to_string(project.path().join("a.kl")).expect("file");
+    assert_eq!(
+        text,
+        "import shapes\n\
+         record Pt { x: Int; y: Int }\n\
+         def f(p: List<Pt>): Pt = p[0]\n\
+         val xs = [Pt { x = 1; y = 2 } Pt { y = 3; x = 2 }] // #Pt(1, 2)\n\
+         foreach(Pt { x; y = _ } in xs) println(\"#{x} #{Pt { x; y = 1 }} #Pt\")\n\
+         println(f([\n  Pt {\n    x = 1\n    y = 2\n  }\n]))\n\
+         println(Far { z = Map#size(%[1: Far { z = 2 }]) })\n"
+    );
+    let (status, stdout, stderr) = project.run(&["a.kl"]);
+    assert_eq!((status, stdout.as_str()), (Some(0), shown), "{stderr}");
+    assert_eq!(stderr, "");
+}
+
 /// `getOrElse` exists in several modules, but only one has it for an `Option`.
 #[test]
 fn a_method_is_imported_for_its_type() {
@@ -1372,7 +1416,7 @@ fn names_of_other_languages_are_answered() {
         ("panic(\"x\")", "`fail(message)` of `std.result`"),
         ("println('a')", "text stands in double quotes"),
         ("println(max(1, 2))", "`import std.math` brings one"),
-        ("println(P(1))", "a record is made by `#P(...)`"),
+        ("println(P(1))", "a record is made by `P { x = ... }`"),
         ("println(C.Red)", "a case of an enum stands alone: `Red`"),
         (
             "def f(s: string): Int = 1",
@@ -1440,14 +1484,17 @@ fn names_of_other_languages_are_answered() {
             "expects 2 arguments but got 1 -- it is `slice(from, to)`, a ",
         ),
         (
-            "println(#P())",
-            "expects 1 field but got 0; it is `#P(x: Int)`",
+            "println(P {})",
+            "expects 1 field but got 0; it is `P { x: Int }`",
         ),
         (
             "[record { x: 1; i: 2 }].map(((x, i)) => x)",
             "a record is no tuple",
         ),
-        ("println(#P(1) * #P(2))", "an extension method `times`"),
+        (
+            "println(P { x = 1 } * P { x = 2 })",
+            "an extension method `times`",
+        ),
         (
             "import std.list\n[1].zipWithIndex().map((p) => p.item)",
             "a tuple has `t._1`",

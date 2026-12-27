@@ -7,44 +7,44 @@ println([a, b, Not])
 println([Has("a"), Has(null)])
 def g(o: Opt2<Int>): Int = o match { case Has(null) => -1; case Has(n) => 5; case Not => 0 }
 println([g(a), g(b), g(Not)])
-println([#R([1]), #R(null), #R([])])
-println(#R([1]).v == null)
-record Node<a> { value: a; note: a?; next: #Node<a>? }
-val last: #Node<Int> = #Node(1, null, null)
-val first = #Node(2, 7, last)
+println([R { v = [1] }, R { v = null }, R { v = [] }])
+println(R { v = [1] }.v == null)
+record Node<a> { value: a; note: a?; next: Node<a>? }
+val last: Node<Int> = Node { value = 1; note = null; next = null }
+val first = Node { value = 2; note = 7; next = last }
 println(first)
 println(first.copy(note = null) == first)
-println((%[#R([1]): 1, #R(null): 2])[#R(null)])
-println(%(#R(2.5), #R(null), #R(2.5)))
-val held: #R<Boolean>? = #R(null)
-println(held match { case null => #R(true); case r => r })
-def total(n: #Node<Int>?): Int = n match { case null => 0; case x => x.value + total(x.next) }
+println((%[R { v = [1] }: 1, R { v = null }: 2])[R { v = null }])
+println(%(R { v = 2.5 }, R { v = null }, R { v = 2.5 }))
+val held: R<Boolean>? = R { v = null }
+println(held match { case null => R { v = true }; case r => r })
+def total(n: Node<Int>?): Int = n match { case null => 0; case x => x.value + total(x.next) }
 println(total(first))
-record Cell<a> { value: a; next: #Cell<a>? }
-record Tree<a> { v: a; kids: List<#Tree<a>> }
-record Left<a> { r: #Right<a>?; x: a }
-record Right<a> { l: #Left<a>?; y: a }
-mutable chain: #Cell<Int>? = null
-foreach(i in range(0, 5)) { chain = #Cell(i, chain) }
+record Cell<a> { value: a; next: Cell<a>? }
+record Tree<a> { v: a; kids: List<Tree<a>> }
+record Left<a> { r: Right<a>?; x: a }
+record Right<a> { l: Left<a>?; y: a }
+mutable chain: Cell<Int>? = null
+foreach(i in range(0, 5)) { chain = Cell { value = i; next = chain } }
 println(chain)
-def build(n: Int): #Cell<String>? = if(n == 0) null else #Cell("n#{n}", build(n - 1))
+def build(n: Int): Cell<String>? = if(n == 0) null else Cell { value = "n#{n}"; next = build(n - 1) }
 println(build(3))
-def length(n: #Cell<a>?): Int = n match { case null => 0; case x => 1 + length(x.next) }
+def length(n: Cell<a>?): Int = n match { case null => 0; case x => 1 + length(x.next) }
 println([length(chain), length(build(2))])
-def revOnto(n: #Cell<Int>?, acc: #Cell<Int>?): #Cell<Int>? = n match { case null => acc; case x => revOnto(x.next, #Cell(x.value, acc)) }
+def revOnto(n: Cell<Int>?, acc: Cell<Int>?): Cell<Int>? = n match { case null => acc; case x => revOnto(x.next, Cell { value = x.value; next = acc }) }
 println(revOnto(chain, null))
-val t = #Tree(1, [#Tree(2, []), #Tree(3, [#Tree(4, [])])])
+val t = Tree { v = 1; kids = [Tree { v = 2; kids = [] }, Tree { v = 3; kids = [Tree { v = 4; kids = [] }] }] }
 println(t)
-def sumTree(t: #Tree<Int>): Int = t.v + foldLeft(t.kids)(0)((a, k) => a + sumTree(k))
+def sumTree(t: Tree<Int>): Int = t.v + foldLeft(t.kids)(0)((a, k) => a + sumTree(k))
 println(sumTree(t))
-def mapTree(t: #Tree<'a>, f: ('a) => 'b): #Tree<'b> = #Tree(f(t.v), t.kids.map((k) => mapTree(k, f)))
+def mapTree(t: Tree<'a>, f: ('a) => 'b): Tree<'b> = Tree { v = f(t.v); kids = t.kids.map((k) => mapTree(k, f)) }
 println(mapTree(t, (x) => "<#{x}>"))
-val ab = #Left(#Right(#Left(null, 1), 2), 3)
+val ab = Left { r = Right { l = Left { r = null; x = 1 }; y = 2 }; x = 3 }
 println(ab)
-println(ab == #Left(#Right(#Left(null, 1), 2), 3))
-def depth(l: #Left<Int>?): Int = if(l == null) 0 else { val r = l.r; if(r == null) 1 else 2 + depth(r.l) }
+println(ab == Left { r = Right { l = Left { r = null; x = 1 }; y = 2 }; x = 3 })
+def depth(l: Left<Int>?): Int = if(l == null) 0 else { val r = l.r; if(r == null) 1 else 2 + depth(r.l) }
 println(depth(ab))
-mutable c2 = #Cell(0, null)
-foreach(i in [1, 2, 3]) { c2 = #Cell(i, c2) }
+mutable c2 = Cell { value = 0; next = null }
+foreach(i in [1, 2, 3]) { c2 = Cell { value = i; next = c2 } }
 println(c2)
-println(%[#Cell(1, null): "one", #Cell(1, #Cell(2, null)): "two"].size())
+println(%[Cell { value = 1; next = null }: "one", Cell { value = 1; next = Cell { value = 2; next = null } }: "two"].size())

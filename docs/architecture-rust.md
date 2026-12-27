@@ -180,7 +180,7 @@ The generator's parts:
   an error in such a loop is not reported: it leads to the fold compiled the
   ordinary way, which begins again.
 - `generator_parts.rs`: records in such a loop are taken apart: each field is a
-  variable of its own, so that `p = #Point(p.y, p.x)` makes no object. A record
+  variable of its own, so that `p = Point { x = p.y; y = p.x }` makes no object. A record
   from outside is read once in front of the loop, and made anew once behind it
   if the loop changes it. That goes for records whose fields are numbers,
   Booleans or such records, as long as the loop only reads their fields, assigns

@@ -38,8 +38,8 @@ def printPages(window: Widget, title: String, draw: (Widget, Int) => Boolean): B
     mutable printed = true
     val message = __attempt(() => {
       while(more && printed) {
-        clear(#Widget(paper), "#ffffff")
-        more = draw(#Widget(paper), page)
+        clear(Widget { id = paper }, "#ffffff")
+        more = draw(Widget { id = paper }, page)
         guiInkPaper(paper)
         printed = backendPrintPage(paper, page)
         page += 1

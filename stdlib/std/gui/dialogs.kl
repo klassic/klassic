@@ -23,7 +23,7 @@ private def guiSay(english: String, japanese: String): String = if(backendLangua
 // button for a `no` that is empty.
 private def guiAsk(owner: Int, message: String, detail: String, sign: String, tone: String, yes: String, no: String): Boolean = {
   val answers: Array<Boolean> = Array#empty()
-  val asked = dialog(#Widget(owner), text(#Widget(owner)), 420)
+  val asked = dialog(Widget { id = owner }, text(Widget { id = owner }), 420)
   val body = row(asked).spacing(16).padding(6)
   icon(body, sign, 32).color(tone).align("start")
   val words = column(body).grow()
@@ -232,7 +232,7 @@ def popup(anchor: Widget): Widget = {
   guiInts[id][pStyle] = 1
   guiInts[id][pColumns] = at
   guiInts[id][pPadding] = 8
-  guiOn(id, aMain, () => close(#Widget(id)))
+  guiOn(id, aMain, () => close(Widget { id }))
   guiMake(id)
 }
 
@@ -308,7 +308,7 @@ private def guiSettleTime(id: Int): Unit = foreach((picker, note) in guiTimeNote
       note(now)
     }
     if(written != guiTexts[id][tPath]) {
-      setText(#Widget(id), guiTexts[id][tPath])
+      setText(Widget { id }, guiTexts[id][tPath])
     }
   }
 }

@@ -51,14 +51,14 @@ record DnsReader { bytes: Array<Byte>; at: Array<Int> }
 
 private def dnsCut(): 'a = dnsFail("the answer of the server ends too early")
 
-private def dnsByte(r: #DnsReader): Int = {
+private def dnsByte(r: DnsReader): Int = {
   val at = r.at[0]
   if(at >= r.bytes.size()) dnsCut()
   r.at[0] = at + 1
   int(r.bytes[at])
 }
 
-private def dnsNumber(r: #DnsReader, count: Int): Long = {
+private def dnsNumber(r: DnsReader, count: Int): Long = {
   mutable value = 0L
   mutable left = count
   while(left > 0) {
@@ -68,9 +68,9 @@ private def dnsNumber(r: #DnsReader, count: Int): Long = {
   value
 }
 
-private def dnsShort(r: #DnsReader): Int = int(dnsNumber(r, 2))
+private def dnsShort(r: DnsReader): Int = int(dnsNumber(r, 2))
 
-private def dnsText(r: #DnsReader, count: Int): String = {
+private def dnsText(r: DnsReader, count: Int): String = {
   val bytes: Array<Byte> = Array#empty()
   mutable left = count
   while(left > 0) {
@@ -81,7 +81,7 @@ private def dnsText(r: #DnsReader, count: Int): String = {
 }
 
 // A name, whose rest may stand further up in the message.
-private def dnsName(r: #DnsReader): String = {
+private def dnsName(r: DnsReader): String = {
   val labels: Array<String> = Array#empty()
   mutable behind = -1
   mutable jumps = 0
@@ -115,7 +115,7 @@ private def dnsKindName(kind: Int): String = {
   "TYPE#{kind}"
 }
 
-private def dnsFields(r: #DnsReader, kind: Int, size: Int): List<String> = {
+private def dnsFields(r: DnsReader, kind: Int, size: Int): List<String> = {
   val end = r.at[0] + size
   if(end > r.bytes.size()) dnsCut()
   val fields: Array<String> = Array#empty()
@@ -165,11 +165,11 @@ private def dnsSmall(byte: Byte): Int = {
   if(value > 64 && value < 91) value + 32 else value
 }
 
-private def dnsAnswers(question: Array<Byte>, answer: Array<Byte>, kind: Int): List<#DnsRecord> = {
-  val r = #DnsReader(answer, Array#fromList([6]))
+private def dnsAnswers(question: Array<Byte>, answer: Array<Byte>, kind: Int): List<DnsRecord> = {
+  val r = DnsReader { bytes = answer; at = Array#fromList([6]) }
   mutable left = dnsShort(r)
   r.at[0] = question.size()
-  val found: Array<#DnsRecord> = Array#empty()
+  val found: Array<DnsRecord> = Array#empty()
   while(left > 0) {
     left -= 1
     val name = dnsName(r)
@@ -178,7 +178,7 @@ private def dnsAnswers(question: Array<Byte>, answer: Array<Byte>, kind: Int): L
     val seconds = dnsNumber(r, 4)
     val fields = dnsFields(r, type, dnsShort(r))
     // Others can be there, such as the other names on the way to this one.
-    if(type == kind && group == 1) { found.push(#DnsRecord(name, dnsKindName(type), seconds, fields)) }
+    if(type == kind && group == 1) { found.push(DnsRecord { name; kind = dnsKindName(type); seconds; fields }) }
   }
   found.toList()
 }
@@ -191,7 +191,7 @@ private def dnsByMessage(server: String, port: Int, question: Array<Byte>, milli
   dnsWait(socket, server, port, question, millis) cleanup { socket.close() }
 }
 
-private def dnsWait(socket: #UdpSocket, server: String, port: Int, question: Array<Byte>, millis: Int): Option<Array<Byte>> = {
+private def dnsWait(socket: UdpSocket, server: String, port: Int, question: Array<Byte>, millis: Int): Option<Array<Byte>> = {
   socket.sendBytes(server, port, question)
   val end = Time#nowMillis() + long(millis)
   while(true) {
@@ -215,7 +215,7 @@ private def dnsByConnection(server: String, port: Int, question: Array<Byte>, mi
   dnsOver(net, question, millis) cleanup { net.close() }
 }
 
-private def dnsOver(net: #Connection, question: Array<Byte>, millis: Int): Option<Array<Byte>> = {
+private def dnsOver(net: Connection, question: Array<Byte>, millis: Int): Option<Array<Byte>> = {
   net.timeout(millis)
   val whole: Array<Byte> = Array#empty()
   dnsPush16(whole, question.size())
@@ -258,7 +258,7 @@ private def dnsReason(code: Int): String =
 // "SOA", "SRV" or "TXT". The name servers of this machine are asked unless `server`
 // names another one, such as "192.0.2.1" or "192.0.2.1:5353"; each may take `timeout`
 // milliseconds, twice.
-def dnsRecords(name: String, kind: String, server: String = "", timeout: Int = 3000): List<#DnsRecord> = {
+def dnsRecords(name: String, kind: String, server: String = "", timeout: Int = 3000): List<DnsRecord> = {
   val number = dnsKindNumber(kind)
   val id = randomBytes(2)
   val plain = if(name.endsWith(".")) substring(name, 0, length(name) - 1) else name
@@ -288,17 +288,17 @@ def dnsRecords(name: String, kind: String, server: String = "", timeout: Int = 3
 
 // ---------- by what is wanted -------------------------------------------------------------
 
-private def dnsAt(entry: #DnsRecord, at: Int): String = entry.fields[at]
-private def dnsNumberAt(entry: #DnsRecord, at: Int): Int = String#parseInt(entry.fields[at])
+private def dnsAt(entry: DnsRecord, at: Int): String = entry.fields[at]
+private def dnsNumberAt(entry: DnsRecord, at: Int): Int = String#parseInt(entry.fields[at])
 
 // The servers that take mail for `domain`, the ones to try first in front. A domain
 // without any takes it at its own address; one whose only server is "" takes none.
-def mailServers(domain: String, server: String = ""): List<#MailServer> =
-  sortWith(map(dnsRecords(domain, "MX", server))((r) => #MailServer(dnsAt(r, 1), dnsNumberAt(r, 0))), (a, b) => a.priority < b.priority)
+def mailServers(domain: String, server: String = ""): List<MailServer> =
+  sortWith(map(dnsRecords(domain, "MX", server))((r) => MailServer { host = dnsAt(r, 1); priority = dnsNumberAt(r, 0) }), (a, b) => a.priority < b.priority)
 
 // Where a service such as `_ldap._tcp.example.com` runs, the ones to try first in front.
-def servicePlaces(name: String, server: String = ""): List<#ServicePlace> =
-  sortWith(map(dnsRecords(name, "SRV", server))((r) => #ServicePlace(dnsAt(r, 3), dnsNumberAt(r, 2), dnsNumberAt(r, 0), dnsNumberAt(r, 1))), (a, b) => a.priority < b.priority)
+def servicePlaces(name: String, server: String = ""): List<ServicePlace> =
+  sortWith(map(dnsRecords(name, "SRV", server))((r) => ServicePlace { host = dnsAt(r, 3); port = dnsNumberAt(r, 2); priority = dnsNumberAt(r, 0); weight = dnsNumberAt(r, 1) }), (a, b) => a.priority < b.priority)
 
 // The texts that the owner of `name` has put there.
 def dnsTexts(name: String, server: String = ""): List<String> = map(dnsRecords(name, "TXT", server))((r) => join(r.fields, ""))

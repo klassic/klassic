@@ -8,7 +8,8 @@ use std::collections::{HashMap, HashSet};
 use klassic_span::{Diagnostic, SourceFile, Span};
 
 use crate::{
-    Expr, Lexer, Pattern, Token, TokenKind, TypeAnnotation, is_default_name, parse_source,
+    Expr, Lexer, Pattern, RECORD_PATTERN, Token, TokenKind, TypeAnnotation, is_default_name,
+    parse_source,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +93,7 @@ pub enum Role {
 pub enum LabelOwner {
     /// The argument of a call of what is named here.
     Call(Span),
-    /// The argument of `#Name(...)`.
+    /// A field in `Name { ... }`.
     Record(String),
     /// A field that belongs to no declaration, or an argument of a function
     /// without a name.
@@ -117,6 +118,8 @@ pub struct Names {
     pub imports: Vec<ImportedModule>,
     /// The names of the file's definitions with `private`.
     pub private: Vec<String>,
+    /// In the order they stand in. `x` in `Point { x }` is there twice, as the
+    /// name of the field and as that of its value.
     words: Vec<Word>,
     /// `case A(x) | B(x)` declares `x` twice: from a later place to the first.
     alternatives: HashMap<Span, Span>,
@@ -134,6 +137,7 @@ pub fn names_of(source: &SourceFile) -> Result<Names, Diagnostic> {
         imports: Vec::new(),
         private: Vec::new(),
         roles: HashMap::new(),
+        shorthands: HashMap::new(),
         arms: HashMap::new(),
         alternatives: HashMap::new(),
     };
@@ -153,7 +157,7 @@ pub fn names_of(source: &SourceFile) -> Result<Names, Diagnostic> {
         module: finder.module,
         imports: finder.imports,
         private: finder.private,
-        words: words_of(&tokens, &finder.roles),
+        words: words_of(&tokens, &finder.roles, &finder.shorthands),
         alternatives: finder.alternatives,
     })
 }
@@ -163,7 +167,18 @@ impl Names {
     pub fn word_at(&self, offset: usize) -> Option<&Word> {
         self.words
             .iter()
-            .find(|word| word.span.start <= offset && offset <= word.span.end)
+            .rfind(|word| word.span.start <= offset && offset <= word.span.end)
+    }
+
+    /// What to write at `span` to give what stands there the name `new`: more
+    /// than the name where a field and its value share one word.
+    pub fn renamed(&self, span: Span, is_field: bool, new: &str) -> String {
+        let mut here = self.words.iter().filter(|word| word.span == span);
+        match (here.next(), here.next()) {
+            (Some(word), Some(_)) if is_field => format!("{new} = {}", word.text),
+            (Some(word), Some(_)) => format!("{} = {new}", word.text),
+            _ => new.to_string(),
+        }
     }
 
     pub fn words(&self) -> &[Word] {
@@ -173,11 +188,11 @@ impl Names {
     /// What `word` refers to in this file. Of a field or a method the types
     /// decide which one it is; this goes by the name and may take another one.
     pub fn definition_of(&self, word: &Word) -> Option<&Name> {
-        if let Some(own) = self.declared_at(word.span) {
-            return Some(own);
-        }
         if let Role::Label(owner) = &word.role {
             return self.label(owner, &word.text);
+        }
+        if let Some(own) = self.declared_at(word.span) {
+            return Some(own);
         }
         let fits = |name: &Name| match word.role {
             Role::Value => !name.is_member() && !name.is_type(),
@@ -254,13 +269,17 @@ impl Names {
     }
 }
 
-fn words_of(tokens: &[Token], roles: &HashMap<Span, Role>) -> Vec<Word> {
+fn words_of(
+    tokens: &[Token],
+    roles: &HashMap<Span, Role>,
+    shorthands: &HashMap<Span, Role>,
+) -> Vec<Word> {
     let identifier = |index: usize| match tokens.get(index).map(|token| &token.kind) {
         Some(TokenKind::Identifier(name)) => Some(name.clone()),
         _ => None,
     };
     (0..tokens.len())
-        .filter_map(|index| {
+        .flat_map(|index| {
             let behind_dot =
                 index > 0 && matches!(tokens[index - 1].kind, TokenKind::Dot) && index > 1;
             let span = tokens[index].span;
@@ -271,12 +290,18 @@ fn words_of(tokens: &[Token], roles: &HashMap<Span, Role>) -> Vec<Word> {
                 None if behind_hash => Role::Type,
                 None => Role::Value,
             };
-            Some(Word {
-                text: identifier(index)?,
+            let word = identifier(index).map(|text| Word {
+                text,
                 span,
                 behind: behind_dot.then(|| identifier(index - 2)),
                 role,
-            })
+            });
+            let label = shorthands.get(&span).zip(word.clone());
+            let label = label.map(|(role, word)| Word {
+                role: role.clone(),
+                ..word
+            });
+            label.into_iter().chain(word)
         })
         .collect()
 }
@@ -327,7 +352,7 @@ pub fn close_brackets(text: &str) -> Option<String> {
 }
 
 /// Where the brackets that are open at the end of `text` stand, each with the
-/// commas directly inside it. `None` if it stops inside a string or a comment.
+/// commas directly inside it, or what divides the fields of a record. `None` if it stops inside a string or a comment.
 pub fn open_brackets(text: &str) -> Option<Vec<(usize, Vec<usize>)>> {
     let tokens = Lexer::new(&SourceFile::new("", text)).lex().ok()?;
     let mut open: Vec<(usize, Vec<usize>)> = Vec::new();
@@ -348,6 +373,13 @@ pub fn open_brackets(text: &str) -> Option<Vec<(usize, Vec<usize>)>> {
                     commas.push(token.span.start);
                 }
             }
+            TokenKind::Semicolon | TokenKind::Newline => {
+                if let Some((at, dividers)) = open.last_mut()
+                    && text[*at..].starts_with('{')
+                {
+                    dividers.push(token.span.start);
+                }
+            }
             _ => {}
         }
     }
@@ -362,6 +394,8 @@ struct Finder<'a> {
     private: Vec<String>,
     /// The words that are neither values nor members.
     roles: HashMap<Span, Role>,
+    /// The words that name a field as well as its value.
+    shorthands: HashMap<Span, Role>,
     /// The first variable of a name whose arm ends at a place.
     arms: HashMap<(usize, String), Span>,
     alternatives: HashMap<Span, Span>,
@@ -412,6 +446,7 @@ impl Finder<'_> {
                 name, arguments, ..
             } => {
                 let owner = LabelOwner::Record(name.clone());
+                self.mark_first(span, name);
                 self.labels(arguments, &owner);
             }
             Expr::RecordLiteral { fields, .. } => {
@@ -538,9 +573,19 @@ impl Finder<'_> {
 
     fn pattern(&mut self, pattern: &Pattern, arm: Span) {
         match pattern {
-            Pattern::Constructor { args, .. } => {
+            Pattern::Constructor { name, args, span } => {
+                if let Some(record) = name.strip_prefix(RECORD_PATTERN) {
+                    self.mark_first(*span, record);
+                    let owner = LabelOwner::Record(record.to_string());
+                    for arg in args {
+                        if let Pattern::Field { name, value, span } = arg {
+                            self.label(name, *span, value.span(), &owner);
+                        }
+                    }
+                }
                 args.iter().for_each(|arg| self.pattern(arg, arm));
             }
+            Pattern::Field { value, .. } => self.pattern(value, arm),
             Pattern::Variable { name, span } => {
                 self.declare(name, NameKind::Variable, *span, arm, false);
                 // The arms of `case A(x) | B(x) => ...` end at the same place,
@@ -644,11 +689,28 @@ impl Finder<'_> {
     /// Mark the names in front of the arguments of a call.
     fn labels(&mut self, arguments: &[Expr], owner: &LabelOwner) {
         for argument in arguments {
-            if let Expr::NamedArgument { name, value, .. } = argument
-                && let Some(at) = self.word_before(value.span().start, name)
-            {
-                self.roles.insert(at, Role::Label(owner.clone()));
+            if let Expr::NamedArgument { name, value, span } = argument {
+                self.label(name, *span, value.span(), owner);
             }
+        }
+    }
+
+    /// Mark `name` in front of the value at `value`, or as that value.
+    fn label(&mut self, name: &str, argument: Span, value: Span, owner: &LabelOwner) {
+        let role = Role::Label(owner.clone());
+        if argument == value {
+            self.shorthands.insert(value, role);
+        } else if let Some(at) = self.word_before(value.start, name) {
+            self.roles.insert(at, role);
+        }
+    }
+
+    /// The first word in `span` is the name of the record `name`.
+    fn mark_first(&mut self, span: Span, name: &str) {
+        let is_name =
+            |token: &&Token| matches!(&token.kind, TokenKind::Identifier(text) if text == name);
+        if let Some(at) = self.tokens_in(span).iter().find(is_name) {
+            self.roles.insert(at.span, Role::Type);
         }
     }
 
@@ -782,6 +844,17 @@ mod tests {
             ),
             ("record P { x: Int }\nval p = #|P(1)", (1, 8)),
             ("record P { x: Int }\nval p = #P(1)\np.|x", (1, 12)),
+            ("record P { x: Int }\nval p = |P { x = 1 }", (1, 8)),
+            ("record P { x: Int }\nval p = P { |x = 1 }", (1, 12)),
+            ("record P { x: Int }\nval x = 1\nval p = P { |x }", (2, 5)),
+            (
+                "record P { x: Int }\ndef f(p: P) = p match { case P { |x = 1 } => 1 }",
+                (1, 12),
+            ),
+            (
+                "record P { x: Int }\ndef f(p: P) = p match { case P { x } => |x }",
+                (2, 34),
+            ),
             (
                 "extension (this: Int) { def up() = this + 1 }\n1.|up()",
                 (1, 29),

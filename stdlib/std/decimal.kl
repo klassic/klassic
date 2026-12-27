@@ -195,7 +195,7 @@ private def decimalRefuse(text: String): 'a = __fail("\"#{text}\" is not a decim
 
 // The parts of a number that is written with or without a sign, a point and an
 // exponent.
-private def decimalRead(text: String): #DecimalParts = {
+private def decimalRead(text: String): DecimalParts = {
   val n = String#byteLength(text)
   val signed = n > 0 && (String#byteAt(text, 0) == 45 || String#byteAt(text, 0) == 43)
   mutable at = if(signed) 1 else 0
@@ -236,7 +236,7 @@ private def decimalRead(text: String): #DecimalParts = {
     digits.push(digit)
     end -= 9
   }
-  #DecimalParts(signed && String#byteAt(text, 0) == 45, naturalTrim(digits), scale)
+  DecimalParts { negative = signed && String#byteAt(text, 0) == 45; digits = naturalTrim(digits); scale }
 }
 
 private def decimalExponent(text: String, written: String): Int = {
@@ -271,8 +271,8 @@ private def naturalText(digits: Array<Long>): String = {
 }
 
 // The one way to write a number.
-private def decimalWrite(negative: Boolean, digits: Array<Long>, scale: Int): #Decimal = {
-  if(digits.size() == 0) return #Decimal("0")
+private def decimalWrite(negative: Boolean, digits: Array<Long>, scale: Int): Decimal = {
+  if(digits.size() == 0) return Decimal { text = "0" }
   val text = naturalText(digits)
   val n = String#byteLength(text)
   mutable end = n
@@ -281,7 +281,7 @@ private def decimalWrite(negative: Boolean, digits: Array<Long>, scale: Int): #D
     end -= 1
     places -= 1
   }
-  #Decimal((if(negative) "-" else "") + decimalPoint(String#byteSlice(text, 0, end), places))
+  Decimal { text = (if(negative) "-" else "") + decimalPoint(String#byteSlice(text, 0, end), places) }
 }
 
 private def decimalPoint(figures: String, places: Int): String = {
@@ -292,16 +292,16 @@ private def decimalPoint(figures: String, places: Int): String = {
 }
 
 // The number `units` / 10^`scale`, for a small one.
-private def decimalOfUnits(units: Long, scale: Int): #Decimal = {
+private def decimalOfUnits(units: Long, scale: Int): Decimal = {
   mutable left = units
   mutable places = scale
   while(places > 0 && left % 10L == 0L) {
     left = left / 10L
     places -= 1
   }
-  if(places == 0) #Decimal(left.toString())
-  else if(left < 0L) #Decimal("-" + decimalPoint((-left).toString(), places))
-  else #Decimal(decimalPoint(left.toString(), places))
+  if(places == 0) Decimal { text = left.toString() }
+  else if(left < 0L) Decimal { text = "-" + decimalPoint((-left).toString(), places) }
+  else Decimal { text = decimalPoint(left.toString(), places) }
 }
 
 // ---------- small numbers ------------------------------------------------------
@@ -345,7 +345,7 @@ private def decimalUnits(text: String, zeros: Int): Long = {
 
 // ---------- arithmetic ---------------------------------------------------------
 
-private def decimalAdd(a: #Decimal, b: #Decimal, sign: Long): #Decimal = {
+private def decimalAdd(a: Decimal, b: Decimal, sign: Long): Decimal = {
   val aPlaces = decimalPlaces(a.text)
   val bPlaces = decimalPlaces(b.text)
   val places = if(aPlaces > bPlaces) aPlaces else bPlaces
@@ -363,7 +363,7 @@ private def decimalAdd(a: #Decimal, b: #Decimal, sign: Long): #Decimal = {
   else decimalWrite(negative, naturalSubtract(v, u), scale)
 }
 
-private def decimalMultiply(a: #Decimal, b: #Decimal): #Decimal = {
+private def decimalMultiply(a: Decimal, b: Decimal): Decimal = {
   if(String#byteLength(a.text) + String#byteLength(b.text) <= 17) {
     return decimalOfUnits(decimalUnits(a.text, 0) * decimalUnits(b.text, 0), decimalPlaces(a.text) + decimalPlaces(b.text))
   }
@@ -372,7 +372,7 @@ private def decimalMultiply(a: #Decimal, b: #Decimal): #Decimal = {
   decimalWrite(p.negative != q.negative, naturalMultiply(p.digits, q.digits), p.scale + q.scale)
 }
 
-private def decimalCompare(a: #Decimal, b: #Decimal): Int = {
+private def decimalCompare(a: Decimal, b: Decimal): Int = {
   val aPlaces = decimalPlaces(a.text)
   val bPlaces = decimalPlaces(b.text)
   val places = if(aPlaces > bPlaces) aPlaces else bPlaces
@@ -382,11 +382,11 @@ private def decimalCompare(a: #Decimal, b: #Decimal): Int = {
   decimalSign(decimalAdd(a, b, -1L))
 }
 
-private def decimalSign(a: #Decimal): Int =
+private def decimalSign(a: Decimal): Int =
   if(a.text == "0") 0 else if(startsWith(a.text, "-")) -1 else 1
 
 // a / b with `scale` digits after the point, for natural numbers.
-private def decimalRatio(negative: Boolean, a: Array<Long>, b: Array<Long>, scale: Int, rounding: Rounding): #Decimal = {
+private def decimalRatio(negative: Boolean, a: Array<Long>, b: Array<Long>, scale: Int, rounding: Rounding): Decimal = {
   val (quotient, rest) = naturalDivide(a, b)
   val twice = naturalCompare(naturalAdd(rest, rest), b)
   val odd = quotient.size() > 0 && quotient[0] % 2L == 1L
@@ -405,7 +405,7 @@ private def decimalRatio(negative: Boolean, a: Array<Long>, b: Array<Long>, scal
 private def decimalCheckDigits(digits: Int): Unit =
   if(digits < 0 || digits > decimalMost) __fail("a number of digits is from 0 to #{decimalMost}, not #{digits}")
 
-private def decimalDivide(a: #Decimal, b: #Decimal, digits: Int, rounding: Rounding): #Decimal = {
+private def decimalDivide(a: Decimal, b: Decimal, digits: Int, rounding: Rounding): Decimal = {
   decimalCheckDigits(digits)
   val p = decimalRead(a.text)
   val q = decimalRead(b.text)
@@ -417,7 +417,7 @@ private def decimalDivide(a: #Decimal, b: #Decimal, digits: Int, rounding: Round
   decimalRatio(p.negative != q.negative, u, v, digits, rounding)
 }
 
-private def decimalRound(a: #Decimal, digits: Int, rounding: Rounding): #Decimal = {
+private def decimalRound(a: Decimal, digits: Int, rounding: Rounding): Decimal = {
   decimalCheckDigits(digits)
   if(decimalPlaces(a.text) <= digits) return a
   val p = decimalRead(a.text)
@@ -425,13 +425,13 @@ private def decimalRound(a: #Decimal, digits: Int, rounding: Rounding): #Decimal
 }
 
 // a - b * (a / b without its fraction)
-private def decimalRemainder(a: #Decimal, b: #Decimal): #Decimal =
+private def decimalRemainder(a: Decimal, b: Decimal): Decimal =
   decimalAdd(a, decimalMultiply(b, decimalDivide(a, b, 0, TowardsZero)), -1L)
 
 // ---------- for programs -------------------------------------------------------
 
 // The number `text` writes, such as `-12.50` or `1e-3`.
-def decimal(text: String): #Decimal = {
+def decimal(text: String): Decimal = {
   val parts = decimalRead(text)
   decimalWrite(parts.negative, parts.digits, parts.scale)
 }
@@ -460,40 +460,40 @@ def isDecimal(text: String): Boolean = {
 }
 
 // The whole number `n`.
-def decimalOf(n: Long): #Decimal = #Decimal(n.toString())
+def decimalOf(n: Long): Decimal = Decimal { text = n.toString() }
 
 // The sum of all, 0 for none.
-def sumOf(numbers: List<#Decimal>): #Decimal = {
-  mutable total = #Decimal("0")
+def sumOf(numbers: List<Decimal>): Decimal = {
+  mutable total = Decimal { text = "0" }
   foreach(number in numbers) { total = decimalAdd(total, number, 1L) }
   total
 }
 
 extension (this: Decimal) {
   def toString(): String = this.text
-  def plus(other: #Decimal): #Decimal = decimalAdd(this, other, 1L)
-  def minus(other: #Decimal): #Decimal = decimalAdd(this, other, -1L)
-  def times(other: #Decimal): #Decimal = decimalMultiply(this, other)
+  def plus(other: Decimal): Decimal = decimalAdd(this, other, 1L)
+  def minus(other: Decimal): Decimal = decimalAdd(this, other, -1L)
+  def times(other: Decimal): Decimal = decimalMultiply(this, other)
 
   // The quotient with at most `digits` digits after the point.
-  def dividedBy(other: #Decimal, digits: Int, rounding: Rounding = HalfUp): #Decimal = decimalDivide(this, other, digits, rounding)
+  def dividedBy(other: Decimal, digits: Int, rounding: Rounding = HalfUp): Decimal = decimalDivide(this, other, digits, rounding)
 
   // What is left of a division without fraction, with the sign of this number.
-  def remainder(other: #Decimal): #Decimal = decimalRemainder(this, other)
+  def remainder(other: Decimal): Decimal = decimalRemainder(this, other)
 
-  def negate(): #Decimal = decimalAdd(#Decimal("0"), this, -1L)
-  def abs(): #Decimal = if(startsWith(this.text, "-")) decimalAdd(#Decimal("0"), this, -1L) else this
+  def negate(): Decimal = decimalAdd(Decimal { text = "0" }, this, -1L)
+  def abs(): Decimal = if(startsWith(this.text, "-")) decimalAdd(Decimal { text = "0" }, this, -1L) else this
 
   // -1, 0 or 1.
   def sign(): Int = decimalSign(this)
 
   // Below 0 if this is less than `other`, 0 if they are equal, else above 0.
-  def compare(other: #Decimal): Int = decimalCompare(this, other)
-  def isLess(other: #Decimal): Boolean = decimalCompare(this, other) < 0
-  def isMore(other: #Decimal): Boolean = decimalCompare(this, other) > 0
+  def compare(other: Decimal): Int = decimalCompare(this, other)
+  def isLess(other: Decimal): Boolean = decimalCompare(this, other) < 0
+  def isMore(other: Decimal): Boolean = decimalCompare(this, other) > 0
 
   // At most `digits` digits after the point.
-  def round(digits: Int, rounding: Rounding = HalfUp): #Decimal = decimalRound(this, digits, rounding)
+  def round(digits: Int, rounding: Rounding = HalfUp): Decimal = decimalRound(this, digits, rounding)
 
   // Text with exactly `digits` digits after the point.
   def toFixed(digits: Int, rounding: Rounding = HalfUp): String = {
@@ -512,9 +512,9 @@ extension (this: Decimal) {
 
 // In JSON a decimal number is text, which keeps all its digits; a number is read as
 // well.
-instance JsonForm<#Decimal> where {
-  def toJson(value: #Decimal): Json = JStr(value.text)
-  def readJson(json: Json, place: List<String>): #Decimal = json match {
+instance JsonForm<Decimal> where {
+  def toJson(value: Decimal): Json = JStr(value.text)
+  def readJson(json: Json, place: List<String>): Decimal = json match {
     case JStr(text) if isDecimal(text) => decimal(text)
     case JNum(n) => decimalOf(n)
     case JReal(x) if isDecimal(toString(x)) => decimal(toString(x))

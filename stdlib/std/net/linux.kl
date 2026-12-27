@@ -90,8 +90,8 @@ private def netWords(line: String): List<String> = {
 
 private def netFileLines(path: String): List<String> = if(FileOutput#exists(path)) split(FileInput#all(path), "\n") else []
 
-private def netFromHosts(name: String): List<#NetAddress> = {
-  val found: Array<#NetAddress> = Array#empty()
+private def netFromHosts(name: String): List<NetAddress> = {
+  val found: Array<NetAddress> = Array#empty()
   foreach(line in netFileLines("/etc/hosts")) {
     val words = netWords(line)
     if(!isEmpty(words) && size(filter(tail(words), (word) => toLowerCase(word) == name)) > 0) {
@@ -138,8 +138,8 @@ private def netSkipName(memory: Long, at: Int, size: Int): Int = {
 }
 
 // The addresses in the answer of `size` bytes at `memory`.
-private def netAnswers(memory: Long, size: Int, questionBytes: Int, kind: Int): List<#NetAddress> = {
-  val found: Array<#NetAddress> = Array#empty()
+private def netAnswers(memory: Long, size: Int, questionBytes: Int, kind: Int): List<NetAddress> = {
+  val found: Array<NetAddress> = Array#empty()
   mutable left = netPeek16(memory + 6L)
   mutable at = questionBytes
   while(left > 0) {
@@ -151,7 +151,7 @@ private def netAnswers(memory: Long, size: Int, questionBytes: Int, kind: Int): 
     at += 10
     if(at + length > size) return found.toList()
     if(type == kind && (kind == 1 && length == 4 || kind == 28 && length == 16)) {
-      found.push(#NetAddress(netPeekBytes(memory + long(at), length)))
+      found.push(NetAddress { bytes = netPeekBytes(memory + long(at), length) })
     }
     at += length
   }
@@ -160,7 +160,7 @@ private def netAnswers(memory: Long, size: Int, questionBytes: Int, kind: Int): 
 
 // Ask `server`. `None` without a usable answer, `Some([])` when there is no
 // such name.
-private def netAsk(server: #NetAddress, name: String, kind: Int): Option<List<#NetAddress>> = {
+private def netAsk(server: NetAddress, name: String, kind: Int): Option<List<NetAddress>> = {
   val family = if(server.bytes.size() == 4) netFamily4 else netFamily6
   val handle = __net("socket", long(family), long(netDatagram), 0L)
   if(handle < 0L) return None
@@ -172,7 +172,7 @@ private def netAsk(server: #NetAddress, name: String, kind: Int): Option<List<#N
   val question = memory + 64L
   val id = netRandom16()
   val questionBytes = netQuestion(question, id, name, kind)
-  mutable found: Option<List<#NetAddress>> = None
+  mutable found: Option<List<NetAddress>> = None
   if(questionBytes == 0) { found = Some([]) }
   else if(result >= 0L) {
     result = __net("send", handle, question, long(questionBytes), long(netSendFlags))
@@ -207,7 +207,7 @@ private def netRandom16(): Int = {
 }
 
 // `None` when no server answers.
-private def netAskAll(servers: List<#NetAddress>, name: String, kind: Int): Option<List<#NetAddress>> = {
+private def netAskAll(servers: List<NetAddress>, name: String, kind: Int): Option<List<NetAddress>> = {
   mutable round = 0
   while(round < 2) {
     round += 1
@@ -221,13 +221,13 @@ private def netAskAll(servers: List<#NetAddress>, name: String, kind: Int): Opti
   None
 }
 
-private def netSystemLookup(host: String): List<#NetAddress> = {
+private def netSystemLookup(host: String): List<NetAddress> = {
   val whole = endsWith(host, ".")
   val name = toLowerCase(if(whole) String#byteSlice(host, 0, String#byteLength(host) - 1) else host)
   val known = netFromHosts(name)
   if(!isEmpty(known)) return known
-  if(name == "localhost") return [#NetAddress(Array#fromList([127BY, 0BY, 0BY, 1BY]))]
-  val servers: Array<#NetAddress> = Array#empty()
+  if(name == "localhost") return [NetAddress { bytes = Array#fromList([127BY, 0BY, 0BY, 1BY]) }]
+  val servers: Array<NetAddress> = Array#empty()
   mutable endings: List<String> = []
   mutable dots = 1
   foreach(line in netFileLines("/etc/resolv.conf")) {
@@ -248,7 +248,7 @@ private def netSystemLookup(host: String): List<#NetAddress> = {
       }
     }
   }
-  if(servers.size() == 0) { servers.push(#NetAddress(Array#fromList([127BY, 0BY, 0BY, 1BY]))) }
+  if(servers.size() == 0) { servers.push(NetAddress { bytes = Array#fromList([127BY, 0BY, 0BY, 1BY]) }) }
   // A name with few dots is first taken as one of this network.
   val names: Array<String> = Array#empty()
   val direct = whole || size(split(name, ".")) > dots
@@ -257,7 +257,7 @@ private def netSystemLookup(host: String): List<#NetAddress> = {
   if(!direct) { names.push(name) }
   mutable answered = false
   foreach(candidate in names.toList()) {
-    val found: Array<#NetAddress> = Array#empty()
+    val found: Array<NetAddress> = Array#empty()
     foreach(kind in [1, 28]) {
       netAskAll(servers.toList(), candidate, kind) match {
         case Some(addresses) => {

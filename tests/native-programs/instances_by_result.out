@@ -1,4 +1,4 @@
 [abc]
 [[3]]
-#Page([[4]], 1)
+Page { items = [[4]]; total = 1 }
 null

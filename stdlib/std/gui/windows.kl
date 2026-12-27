@@ -47,7 +47,7 @@ def rememberWindow(window: Widget, name: String): Unit = {
   if(path != "" && FileOutput#exists(path)) {
     guiReadPlace(path, known)
   }
-  guiPlaced.push(#GuiPlaced(id, name, known, Array#new(4, 0)))
+  guiPlaced.push(GuiPlaced { window = id; name; known; seen = Array#new(4, 0) })
   if(known[2] > 0 && known[3] > 0) {
     guiInts[id][pLow] = known[2]
     guiInts[id][pHigh] = known[3]

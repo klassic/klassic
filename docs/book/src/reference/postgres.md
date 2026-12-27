@@ -53,7 +53,7 @@ import std.postgres
 record Customer { id: Long; firstName: String; age: Int? }
 
 val db = connectPostgres("postgres://shop:secret@localhost/shop")
-val customers: List<#Customer> = decodeRows(db.query("select id, first_name, age from customers"))
+val customers: List<Customer> = decodeRows(db.query("select id, first_name, age from customers"))
 ```
 
 A row that does not fit is an error: `row 3: age needs a whole number, not "x"`.
@@ -197,7 +197,7 @@ the name of a column. These fail for null and for a value of another kind;
 `isNull(name)` asks for null, and `get(name)` answers the `SqliteValue`, whatever it
 is.
 
-`val customers: List<#Customer> = decodeRows(db.query("select * from customers"))`
+`val customers: List<Customer> = decodeRows(db.query("select * from customers"))`
 makes records of the rows, as [above](#rows-as-records).
 
 Each statement outside a transaction waits until it is safely on the disk, so

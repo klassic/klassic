@@ -62,4 +62,4 @@ true
 1
 %[k: %(a, c)]
 [%[1: %(a, c)]]
-Some(#P(1, %(a, c)))
+Some(P { x = 1; tags = %(a, c) })

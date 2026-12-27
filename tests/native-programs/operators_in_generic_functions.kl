@@ -1,11 +1,11 @@
 import std.decimal
 import std.list
 record Vec { x: Int }
-extension (this: #Vec) {
-  def plus(o: #Vec): #Vec = #Vec(this.x + o.x)
-  def minus(o: #Vec): #Vec = #Vec(this.x - o.x)
-  def compare(o: #Vec): Int = this.x - o.x
-  def negate(): #Vec = #Vec(-this.x)
+extension (this: Vec) {
+  def plus(o: Vec): Vec = Vec { x = this.x + o.x }
+  def minus(o: Vec): Vec = Vec { x = this.x - o.x }
+  def compare(o: Vec): Int = this.x - o.x
+  def negate(): Vec = Vec { x = -this.x }
 }
 def twice(a, b) = a + b + b
 def thrice(a, b) = twice(a, b) + b
@@ -13,22 +13,22 @@ def total(xs, zero) = xs.foldLeft(zero, (p, q) => p + q)
 def big(a, b) = if(a < b) b else a
 def diff(a, b) = -(b - a)
 def onlyNumbers(a: 'a, b: 'a): 'a where Num<'a> = a - b
-println(twice(#Vec(1), #Vec(2)))
+println(twice(Vec { x = 1 }, Vec { x = 2 }))
 println(twice(1, 2)); println(twice("a", "b")); println(twice(1L, 2L)); println(twice([1], [2])); println(twice(0.5, 1.0))
-println(thrice(#Vec(1), #Vec(2))); println(thrice(1BY, 2BY))
-println(total([#Vec(1), #Vec(5)], #Vec(0))); println(total([1, 5], 0))
-println(big(#Vec(3), #Vec(2))); println(big(3, 4)); println(big("x", "y"))
-println(diff(#Vec(3), #Vec(2))); println(diff(3, 4)); println(onlyNumbers(3, 4))
-println([#Vec(1), #Vec(2)].foldLeft(#Vec(9), twice))
+println(thrice(Vec { x = 1 }, Vec { x = 2 })); println(thrice(1BY, 2BY))
+println(total([Vec { x = 1 }, Vec { x = 5 }], Vec { x = 0 })); println(total([1, 5], 0))
+println(big(Vec { x = 3 }, Vec { x = 2 })); println(big(3, 4)); println(big("x", "y"))
+println(diff(Vec { x = 3 }, Vec { x = 2 })); println(diff(3, 4)); println(onlyNumbers(3, 4))
+println([Vec { x = 1 }, Vec { x = 2 }].foldLeft(Vec { x = 9 }, twice))
 val f = (x, y) => x + y
 println(f(1, 2))
 record Money<a> { n: a }
-extension <a>(this: #Money<a>) { def plus(o: #Money<a>): #Money<a> = o }
+extension <a>(this: Money<a>) { def plus(o: Money<a>): Money<a> = o }
 def sum2(xs) = { def go(ys, acc) = if(ys.isEmpty()) acc else go(tail(ys), acc + head(ys)); go(tail(xs), head(xs)) }
 println(sum2([1, 2, 3]))
 println(sum2([decimal("1.5"), decimal("2.25")]))
-println(sum2([#Money(1), #Money(2)]))
-println(sum2([#Money("a"), #Money("b")]))
+println(sum2([Money { n = 1 }, Money { n = 2 }]))
+println(sum2([Money { n = "a" }, Money { n = "b" }]))
 val add = (a, b) => a + b
 println(add(decimal("1"), decimal("2")))
 def compose(f, g) = (x) => g(f(x))

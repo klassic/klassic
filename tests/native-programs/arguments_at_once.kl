@@ -17,7 +17,7 @@ println([1 2].fold(0, (a, b) => a + b))
 println([1 2].scanLeft(0L, (a, b) => a + long(b)))
 println(%[1: 2].foldMap(0, (a, k, v) => a + k + v))
 record Sum { n: Int = 0 }
-println([1, null, 2].scanLeft(#Sum(), (s, e) => if(e != null) #Sum(s.n + e) else s))
+println([1, null, 2].scanLeft(Sum {}, (s, e) => if(e != null) Sum { n = s.n + e } else s))
 
 // Methods are known above the extension that declares them.
 typeclass Priced<'a> where { price: ('a) => Long }

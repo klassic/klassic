@@ -1,7 +1,7 @@
 // Priority queue on a mutable array, generic by a comparison
 import std.array
 record Heap<a> { items: Array<a>; less: (a, a) => Boolean }
-def heap(less) = #Heap(Array#empty(), less)
+def heap(less) = Heap { items = Array#empty(); less }
 extension <a>(this: Heap<a>) {
   def swap(i, j) = { val t = this.items[i]; this.items[i] = this.items[j]; this.items[j] = t }
   def add(x) = {

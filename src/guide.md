@@ -33,7 +33,7 @@ the `klassic` that printed it.
 | `'a'`, `'text'` | `"a"`, `"text"`; there is no type for one character |
 | `List[Int]`, `Bool`, `str`, `void` | `List<Int>`, `Boolean`, `String`, `Unit` |
 | `{"a": 1}`, `Set(1)` | `%["a": 1]`, `%(1)` |
-| `new Point(1, 2)`, `Point { x: 1 }` | `#Point(1, 2)` for a record, `Circle(1.0)` for a case of an enum |
+| `new Point(1, 2)`, `Point { x: 1 }` | `Point { x = 1; y = 2 }` for a record, `Circle(1.0)` for a case of an enum |
 | `Color.Red` | `Red` |
 | `xs.length`, `len(xs)` | `xs.size()` for collections, `s.length()` for strings |
 | `t.0`, `t[0]` | `t._1` |
@@ -145,14 +145,14 @@ type Row = List<Double>             // another name for a type
 record Point { x: Int; y: Int }
 record Window { title: String; width: Int = 640; tags: List<String> = [] }
 enum Shape {
-  case Circle(center: #Point, radius: Double)
-  case Line(from: #Point, to: #Point)
+  case Circle(center: Point, radius: Double)
+  case Line(from: Point, to: Point)
   case Nothing
 }
-val p = #Point(1, 2)
-println(p.copy(y = 5))              // #Point(1, 5)
-val #Point(px, py) = p              // also `case #Point(x, 0) =>` and `foreach(#Point(x, y) in ps)`
-println(#Window("a", tags = ["x"])) // #Window(a, 640, [x])
+val p = Point { x = 1; y = 2 }
+println(p.copy(y = 5))              // Point { x = 1; y = 5 }
+val Point { x; y = py } = p         // also `case Point { x; y = 0 } =>` and `foreach(Point { x } in ps)`
+println(Window { title = "a"; tags = ["x"] })   // Window { title = a; width = 640; tags = [x] }
 
 def size(s: Shape): Double = s match {
   case Circle(_, r) if r > 100.0 => 100.0
@@ -165,13 +165,14 @@ println(size(Circle(p, 1.5)))       // 1.5
 val (word, times) = ("tea", 2)
 println(word + times)               // tea2
 
-extension (this: #Point) {
+extension (this: Point) {
   def sum(): Int = this.x + this.y
 }
 println(p.sum())                    // 3
 ```
 
-A record's type is written `#Point`, an enum's `Shape`. `match` has to cover every
+The name of a record or an enum is its type: `Point`, `Shape`. `Point { x }` is short for
+`Point { x = x }`, also in patterns, which may leave out fields. `match` has to cover every
 case. Patterns: constructors, literals, `A | B`, `[]`, `[first, ...rest]`, `(a, b)`,
 `null`, `_`. Arms stand on lines of their own or are separated by `;`.
 
@@ -229,13 +230,13 @@ and others build on these. Where names may differ from what you expect:
 - `std.json`: `parse(text)` answers a `Result` with a `Json`, which has `j.field("a")`,
   `j.item(0)`, `j.asString()` and so on, each an `Option`; `stringify(j)` writes it.
   Records and enums need no such steps: `encode(user)` is a text, and
-  `val user: #User = decode(text)` reads one; `attempt(() => decode(text))` has a `Result`.
+  `val user: User = decode(text)` reads one; `attempt(() => decode(text))` has a `Result`.
 - `std.concurrent`: `val t = task(() => work())`, then `t.await()`. With `val l = lock()`,
   `l.hold(() => ...)` runs a function while no other thread is in `hold`; `channel()`.
 - `std.time`: `nowMillis()`, `millisOf(2024, 2, 28)`, `toDate(millis)`; time zones are in
   `std.zone`.
 - `std.decimal`: `decimal("1.10") + d`, `d.toFixed(2)`; `decimalOf(3L)` converts a number.
-- `std.http`: `get(url)` answers a `#Response` with `status` and `body` and stops when there
+- `std.http`: `get(url)` answers a `Response` with `status` and `body` and stops when there
   is no connection. `serve(8080, (r) => respond(200, "hi"))` answers requests; `r.path`
   has no query, `r.parameter("name")` is an `Option`. For a free port,
   `val l = listen(0)` of `std.net`, `l.port`, `serveOn(l, handler)`.

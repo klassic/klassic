@@ -4,7 +4,7 @@ import std.result
 enum Event { case Opened(name: String); case Deposited(n: Long); case Withdrawn(n: Long); case Closed }
 record Account { name: String; balance: Long; open: Boolean }
 def apply1(a: Option<Account>, e: Event): Result<Option<Account>, String> = (a, e) match {
-  case (None, Opened(n)) => Ok(Some(#Account(n, 0L, true)))
+  case (None, Opened(n)) => Ok(Some(Account { name = n; balance = 0L; open = true }))
   case (None, _) => Err("no account")
   case (Some(x), Deposited(n)) => Ok(Some(x.copy(balance = x.balance + n)))
   case (Some(x), Withdrawn(n)) if x.balance >= n => Ok(Some(x.copy(balance = x.balance - n)))

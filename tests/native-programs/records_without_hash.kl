@@ -1,0 +1,48 @@
+// Records are made and taken apart as `Point { x = 1; y = 2 }`.
+record Point { x: Int; y: Int }
+record Box<a> { value: a; count: Int = 3 }
+record Empty {}
+type Place = Point
+enum Shape { case Circle(center: Point, radius: Int); case Point3(p: Point) }
+
+def turned(p: Point): Point = Point { x = p.y; y = p.x }
+def product(Point { x; y = b }) = x * b
+def noted(n: Int): Int = { println("value #{n}"); n }
+
+val x = 5
+val p = Point {
+  y = 1
+  x
+}
+println(p)
+println(turned(p))
+println(product(p))
+println(Point { y = noted(1), x = noted(2) })
+println([Box { value = p } Box { value = Point { x = 1; y = -2 }; count = 4 }])
+println(Box { value = "a" }.count)
+println(Empty {})
+println(Empty {} == Empty {})
+println(Circle(Point { x = 1; y = 2 }, 3))
+
+val Point { y } = p
+println(y)
+foreach(Point { x = across } in [p turned(p)]) println(across)
+println([p turned(p)].map((Point { x }) => x + 1))
+
+def described(p: Point) = p match {
+  case Point { x = 0 | 1; y } => "low #{y}"
+  case Place { y = 0 } => "flat"
+  case Point {} => "any"
+}
+println(described(Point { x = 1; y = 9 }))
+println(described(Place { x = 4; y = 0 }))
+println(described(p))
+
+val nested = Box { value = Box { value = Some(p) } }
+nested match {
+  case Box { value = Box { value = Some(Point { x }) } } if x > 4 => println("nested #{x}")
+  case _ => println("other")
+}
+println(if(x == 5) Point { x = 1; y = 2 } else p)
+def shown(a) = "" + a
+println(shown(nested))

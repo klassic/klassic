@@ -20,7 +20,7 @@ println(count(["a" "b" "a"]))
 def width(p: { x: Int }) = p.x
 println(width(record { w: 3, x: 4 }))
 println([%(1 2), %(3)])
-println([#P(1, m), #P(2, %[])])
+println([P { x = 1; y = m }, P { x = 2; y = %[] }])
 println(Node(1, [Node(2, []), Leaf]))
 println(42 + "px" + 1.5 + () + null)
 println([1.5 2.0] == [1.5 2.0])

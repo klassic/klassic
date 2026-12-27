@@ -3,9 +3,9 @@ import std.list
 
 // A `toString` that a program declares shows its values everywhere.
 record V { x: Int }
-record W { v: #V; d: #Decimal; n: #V? }
-record Tree { label: String; parts: List<#Tree> }
-enum C { case Red; case Mix(v: #V, n: UInt64) }
+record W { v: V; d: Decimal; n: V? }
+record Tree { label: String; parts: List<Tree> }
+enum C { case Red; case Mix(v: V, n: UInt64) }
 
 def prefix(): String = "v"
 extension (this: V) { def toString(): String = prefix() + this.x }
@@ -19,24 +19,24 @@ extension (this: Tree) {
   def toString(): String = if(isEmpty(this.parts)) this.label else "#{this.label}#{this.parts}"
 }
 def f<a>(x: a): String = "<" + x + ">"
-val missing: #V? = null
+val missing: V? = null
 
-println(#V(1).toString())
-println(#V(1))
-print(#V(2))
-println(" " + #V(3) + " #{#V(4)} " + toString(#V(5)))
-println(#W(#V(1), decimal("1.50"), null))
-println(#W(#V(1), decimal("1.50"), #V(4)))
-println([Red, Mix(#V(7), 18446744073709551615UL)])
-println(%["a": #V(1)])
-println(%(#V(1)))
-println((#V(1), 5UL, 1.5F))
-println([#V(1) #V(2)].map((v) => "#{v}!"))
-println([#V(1) #V(2)].map(toString))
-println(mkString([#V(1) #V(2)], "; "))
-println(f(#V(9)) + f([#V(8)]) + f(Mix(#V(1), 2UL)))
+println(V { x = 1 }.toString())
+println(V { x = 1 })
+print(V { x = 2 })
+println(" " + V { x = 3 } + " #{V { x = 4 }} " + toString(V { x = 5 }))
+println(W { v = V { x = 1 }; d = decimal("1.50"); n = null })
+println(W { v = V { x = 1 }; d = decimal("1.50"); n = V { x = 4 } })
+println([Red, Mix(V { x = 7 }, 18446744073709551615UL)])
+println(%["a": V { x = 1 }])
+println(%(V { x = 1 }))
+println((V { x = 1 }, 5UL, 1.5F))
+println([V { x = 1 } V { x = 2 }].map((v) => "#{v}!"))
+println([V { x = 1 } V { x = 2 }].map(toString))
+println(mkString([V { x = 1 } V { x = 2 }], "; "))
+println(f(V { x = 9 }) + f([V { x = 8 }]) + f(Mix(V { x = 1 }, 2UL)))
 println(missing)
 println("#{missing}")
-println(#Tree("a", [#Tree("b", []), #Tree("c", [#Tree("d", [])])]))
-val threads = [1 2 3].map((i) => "#{#V(i)}")
+println(Tree { label = "a"; parts = [Tree { label = "b"; parts = [] }, Tree { label = "c"; parts = [Tree { label = "d"; parts = [] }] }] })
+val threads = [1 2 3].map((i) => "#{V { x = i }}")
 println(threads)

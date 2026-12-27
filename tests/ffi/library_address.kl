@@ -1,6 +1,6 @@
 // Functions called by an address found at run time.
 record Point { x: Double; y: Double }
-record Line { from: #Point; to: #Point; id: Long }
+record Line { from: Point; to: Point; id: Long }
 record Small { a: Int8; b: UInt16; c: Float }
 
 extern "@LIBRARY@" def addressOf(which: Int): Long = "address_of"
@@ -11,9 +11,9 @@ extern "" def call(f: Long, x: Int): Int
 extern "" def next(f: Long, small: Small): Small
 extern "" def half(f: Long, x: Float): Float
 
-println(turned(addressOf(0), 5, #Line(#Point(1.0, 2.0), #Point(3.0, 4.0), 7L), 0.5))
+println(turned(addressOf(0), 5, Line { from = Point { x = 1.0; y = 2.0 }; to = Point { x = 3.0; y = 4.0 }; id = 7L }, 0.5))
 println(sum(addressOf(2), "idlidiii", 1, 2.5, 4294967296L, 3, 0.25, 4, 5, 6))
-println(next(addressOf(4), #Small(int8(1), uint16(2), 1.5F)))
+println(next(addressOf(4), Small { a = int8(1); b = uint16(2); c = 1.5F }))
 println(half(addressOf(5), 5.0F))
 val factor = [10 20]
 keep(__lasting("i>i", (x: Int) => x * size(factor) + 1))

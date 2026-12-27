@@ -398,6 +398,8 @@ impl Renamer<'_, '_> {
             for part in args {
                 self.pattern(part);
             }
+        } else if let Pattern::Field { value, .. } = pattern {
+            self.pattern(value);
         }
     }
 

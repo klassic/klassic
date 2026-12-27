@@ -120,7 +120,7 @@ private def urlPort(text: String, url: String): Int = {
 
 // Take an address apart; a relative one such as "../a?b=1" too, whose `scheme` is
 // "". What cannot be an address is a run-time error.
-def parseUrl(text: String): #Url = {
+def parseUrl(text: String): Url = {
   foreach(byte in bytesOf(text)) if(byte <= 32BY || byte == 127BY) __fail("`#{text}` has a character that must be written with `%`; see `encodePart`")
   mutable rest = text
   // Off the end first: the fragment, then the query.
@@ -134,7 +134,7 @@ def parseUrl(text: String): #Url = {
   val hasScheme = colon > 0 && urlHasScheme(rest, colon)
   val scheme = if(hasScheme) toLowerCase(urlSlice(rest, 0, colon)) else ""
   if(hasScheme) rest = urlSlice(rest, colon + 1, String#byteLength(rest))
-  if(!startsWith(rest, "//")) #Url(scheme, "", "", -1, rest, query, fragment, false)
+  if(!startsWith(rest, "//")) Url { scheme; user = ""; host = ""; port = -1; path = rest; query; fragment; hasHost = false }
   else {
     rest = urlSlice(rest, 2, String#byteLength(rest))
     val slash = String#byteIndexOf(rest, "/")
@@ -155,7 +155,7 @@ def parseUrl(text: String): #Url = {
     val host = if(isBracketed) urlSlice(authority, 1, close) else if(portAt < 0) authority else urlSlice(authority, 0, portAt)
     if(!isBracketed && contains(host, ":")) __fail("`#{text}` has a host with a colon; an IPv6 address needs brackets")
     val port = if(portAt < 0 || from + portAt + 1 == end) -1 else urlPort(urlSlice(authority, from + portAt + 1, end), text)
-    #Url(scheme, user, toLowerCase(host), port, path, query, fragment, true)
+    Url { scheme; user; host = toLowerCase(host); port; path; query; fragment; hasHost = true }
   }
 }
 
@@ -175,13 +175,13 @@ private def urlTidy(path: String): String = {
   (if(fromRoot) "/" else "") + join(kept.toList(), "/")
 }
 
-private def urlText(u: #Url): String = {
+private def urlText(u: Url): String = {
   val host = if(contains(u.host, ":")) "[#{u.host}]" else u.host
   val authority = if(!u.hasHost) "" else "//" + (if(u.user == "") "" else u.user + "@") + host + (if(u.port < 0) "" else ":#{u.port}")
   (if(u.scheme == "") "" else u.scheme + ":") + authority + u.path + (if(u.query == "") "" else "?" + u.query) + (if(u.fragment == "") "" else "#" + u.fragment)
 }
 
-private def urlResolve(base: #Url, reference: String): #Url = {
+private def urlResolve(base: Url, reference: String): Url = {
   val r = parseUrl(reference)
   if(r.scheme != "") r.copy(path = if(r.hasHost) urlTidy(r.path) else r.path)
   else if(r.hasHost) r.copy(scheme = base.scheme, path = urlTidy(r.path))
@@ -208,7 +208,7 @@ extension (this: Url) {
 
   // The address that `reference` means in a document at this one:
   // `parseUrl("http://a/b/c").resolve("../d")` is http://a/d.
-  def resolve(reference: String): #Url = urlResolve(this, reference)
+  def resolve(reference: String): Url = urlResolve(this, reference)
 
   // The names and values of the query.
   def parameters(): List<(String, String)> = parseQuery(this.query)
@@ -218,7 +218,7 @@ extension (this: Url) {
   }
 
   // The same address with one more value in the query.
-  def withParameter(name: String, value: String): #Url = {
+  def withParameter(name: String, value: String): Url = {
     val pair = encodePart(name) + "=" + encodePart(value)
     this.copy(query = if(this.query == "") pair else this.query + "&" + pair)
   }

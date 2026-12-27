@@ -1,5 +1,5 @@
-#Line(#Point(3.5, 4.0), #Point(1.0, 2.0), 12)
+Line { from = Point { x = 3.5; y = 4.0 }; to = Point { x = 1.0; y = 2.0 }; id = 12 }
 4294967317.75
-#Small(0, 3, 3.0)
+Small { a = 0; b = 3; c = 3.0 }
 2.5
 43

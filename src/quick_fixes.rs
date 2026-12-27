@@ -7,7 +7,8 @@ use std::rc::Rc;
 use klassic_native::Problem;
 use klassic_runtime::STDLIB_MODULES;
 use klassic_span::Span;
-use klassic_syntax::names::{ImportedModule, NameKind, Names, Word};
+use klassic_syntax::names::{ImportedModule, Name, NameKind, Names, Word};
+use klassic_syntax::old_records::without_hashes;
 
 use crate::workspace::{FileKey, Unit, Workspace};
 
@@ -106,6 +107,12 @@ pub fn fixes(workspace: &Workspace, path: &Path, unit: &Unit, problem: &Problem)
             ..Fix::new("Add the missing cases".to_string(), vec![edit])
         });
     }
+    if message.contains("is the old way to write the record") {
+        let edits = without_hashes(&unit.source, |name| fields_of(workspace, unit, name));
+        if !edits.is_empty() {
+            found.push(Fix::new("Write records without `#`".to_string(), edits));
+        }
+    }
     // Several modules may have a method of the name; the message says which one
     // has it for the type at hand.
     let named_module = message
@@ -124,6 +131,24 @@ pub fn fixes(workspace: &Workspace, path: &Path, unit: &Unit, problem: &Problem)
         fix.preferred = true;
     }
     found
+}
+
+/// The fields of the record `name`, as it is known in `unit`.
+fn fields_of(workspace: &Workspace, unit: &Unit, name: &str) -> Option<Vec<String>> {
+    let declared_in = |names: &Names| {
+        let is_it = |known: &&Name| known.kind == NameKind::Record && known.name == name;
+        // Functions can have records of their own, with the same name.
+        if names.names.iter().filter(is_it).count() != 1 {
+            return None;
+        }
+        let fields = names
+            .names
+            .iter()
+            .filter(|field| field.kind == NameKind::Field && field.owner.as_deref() == Some(name));
+        Some(fields.map(|field| field.name.clone()).collect())
+    };
+    let mut modules = workspace.imported_by(unit);
+    declared_in(&unit.names).or_else(|| modules.find_map(|module| declared_in(&module.names)))
 }
 
 /// The first name a message puts in backquotes.
@@ -250,8 +275,8 @@ fn patterns(list: &str) -> Vec<&str> {
     let mut start = 0;
     for (at, ch) in list.char_indices() {
         match ch {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth = depth.saturating_sub(1),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
                 found.push(list[start..at].trim());
                 start = at + 1;
