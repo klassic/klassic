@@ -1,0 +1,110 @@
+import std.encoding.{fromHex, toHex}
+import std.json
+import std.protobuf
+import std.result.{attempt}
+
+record Address { city: String; zip: Int? }
+enum Kind { case UNKNOWN; case FRIEND; case COLLEAGUE }
+record Person {
+  name: String
+  id: Int
+  emails: List<String>
+  home: #Address?
+  scores: Map<String, Double>
+  kind: Kind
+  born: String?
+  steps: List<Int>
+  phone: String?
+  chat: Long?
+}
+
+val schema = parseProto("""
+syntax = "proto3";
+package demo; // a comment
+import "google/protobuf/timestamp.proto";
+import "common/address.proto";
+
+/* What a
+   person is. */
+message Person {
+  reserved 100, 200 to max;
+  reserved "old_name";
+  string name = 1;
+  int32 id = 2 [deprecated = true];
+  repeated string emails = 3;
+  common.Address home = 4;
+  map<string, double> scores = 5;
+  Kind kind = 6;
+  google.protobuf.Timestamp born = 7;
+  repeated sint32 steps = 8;
+  oneof contact { string phone = 9; uint64 chat = 10; }
+}
+enum Kind { option allow_alias = true; UNKNOWN = 0; FRIEND = 1; PAL = 1; COLLEAGUE = 5; }
+service Book {
+  rpc Find (Person) returns (stream Person) { option deprecated = true; }
+  rpc Tell (stream .common.Address) returns (common.Address);
+}
+""", imports = %["common/address.proto": "syntax = 'proto3'; package common; message Address { string city = 1; optional int32 zip = 2; }"])
+
+val mika = #Person("Mika", -3, ["a@b.org", "m@k.org"], #Address("京都", 6000000), %["x": 1.5, "y": 0.0], COLLEAGUE, "1999-12-31T23:59:59.250Z", [1, -1, 300], null, 7L)
+val bytes = encodeProto(schema, "Person", mika)
+println(toHex(bytes))
+val back: #Person = decodeProto(schema, "demo.Person", bytes)
+println(back)
+println(back == mika)
+
+// What a message does not say has its first value, or is missing.
+println(stringify(protoToJson(schema, "Person", Array#empty())))
+println(encodeProto(schema, "Person", #Person("", 0, [], null, %[], UNKNOWN, null, [], null, null)).size())
+
+// The rest of a message may be from a newer program.
+println(stringify(protoToJson(schema, "Address", fromHex("0a024f73fa3f03616263f83f05d13f00000000000000001000"))))
+// Two parts of one message count together, the last of a oneof alone.
+println(stringify(protoToJson(schema, "Person", fromHex("22040a024f7322021007" + "4a0131" + "5009"))))
+
+foreach((name, methods) in schema.services) foreach(m in methods) println("#{name}/#{m.name}: #{m.input} (#{m.streamsIn}) -> #{m.output} (#{m.streamsOut})")
+
+// All kinds of numbers, at their limits.
+val numbers = parseProto("""
+syntax = "proto2";
+message N {
+  optional int32 a = 1; optional int64 b = 2; optional uint32 c = 3; optional uint64 d = 4; optional sint32 e = 5; optional sint64 f = 6;
+  optional fixed32 g = 7; optional fixed64 h = 8; optional sfixed32 i = 9; optional sfixed64 j = 10; optional float k = 11; optional double l = 12;
+  optional bool m = 13; optional bytes n = 14; repeated int32 o = 15 [packed = true]; repeated int32 p = 16;
+  optional int32 q = 17 [default = -0x10]; optional string r = 18 [default = "a\n\x41\101"]; required string s = 19;
+}
+""")
+val extreme = """{"a": -2147483648, "b": -9223372036854775808, "c": 4294967295, "d": "18446744073709551615", "e": -2147483648, "f": -9223372036854775808,
+  "g": 4294967295, "h": "18446744073709551615", "i": -2147483648, "j": 9223372036854775807, "k": 1.0e-45, "l": -1.5e300, "m": true, "n": "AP/+", "o": [1, 300], "p": [1, 300], "s": ""}"""
+val all: Json = decode(extreme)
+val packed = jsonToProto(numbers, "N", all)
+println(toHex(packed))
+println(stringify(protoToJson(numbers, "N", packed)))
+
+// Messages with a form of their own.
+val known = parseProto("""
+syntax = "proto3";
+import "google/protobuf/duration.proto"; import "google/protobuf/struct.proto"; import "google/protobuf/wrappers.proto"; import "google/protobuf/field_mask.proto";
+message K { google.protobuf.Duration time = 1; google.protobuf.Struct any = 2; google.protobuf.Int64Value some = 3; google.protobuf.FieldMask mask = 4; repeated google.protobuf.Value values = 5; }
+""")
+val special: Json = decode("""{"time": "-1.000000007s", "any": {"a": [1, null, {"b": true}]}, "some": 0, "mask": "userName,home.city", "values": [null, "x", 2.5]}""")
+println(stringify(protoToJson(known, "K", jsonToProto(known, "K", special))))
+
+// What does not fit is refused.
+def refused(work: () => 'a): Unit = attempt(work) match {
+  case Ok(_) => println("accepted")
+  case Err(message) => println(message)
+}
+refused(() => jsonToProto(schema, "Person", decode("""{"id": "many"}""")))
+refused(() => jsonToProto(schema, "Person", decode("""{"home": {"street": "x"}}""")))
+refused(() => jsonToProto(schema, "Person", decode("""{"kind": "ENEMY"}""")))
+refused(() => jsonToProto(schema, "Person", decode("""{"phone": "1", "chat": 2}""")))
+refused(() => jsonToProto(numbers, "N", decode("{}")))
+refused(() => protoToJson(numbers, "N", Array#empty()))
+refused(() => protoToJson(schema, "Person", fromHex("0a05")))
+refused(() => protoToJson(schema, "Person", fromHex("0a01ff")))
+refused(() => protoToJson(schema, "Person", fromHex("ffffffffffffffffffffff")))
+refused(() => protoToJson(schema, "Nobody", bytes))
+refused(() => parseProto("syntax = \"proto3\"; message A { B b = 1; }"))
+refused(() => parseProto("message A {\n  optional int32 a = 1\n}"))
+refused(() => parseProto("import \"other.proto\";"))

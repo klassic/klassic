@@ -142,6 +142,10 @@ More for `std.gui`:
   Zones read dates by a pattern: `zone.parse(text, "%d.%m.%Y")`.
 - `std.toml`, `std.yaml` and `std.xml` read and write these formats,
   the first two straight into records, like `std.json`.
+- `std.cache` keeps values that are costly to make, as many as fit and each for a
+  while; threads that want the same one get it made once.
+- `std.protobuf` reads and writes the messages of Protocol Buffers. It reads the
+  `.proto` file itself, and turns messages into records of the program and back.
 
 ## Changed
 
@@ -190,6 +194,8 @@ More for `std.gui`:
   trees takes 40% less time.
 - `std.tls` encrypts with the AES instructions of the processor, which moves hundreds of
   megabytes a second instead of a few.
+- `bytesOf`, `rawText`, `textOf` and `slice` of `std.bytes` copy memory instead of one
+  byte after the other: a string from 32 MB takes 15 ms instead of 2.9 s.
 - `gunzip`, `unzlib` and `inflate` of `std.compress` take half the time.
 - Executables without windows are 5 to 20% smaller on Linux and Windows for
   x86-64. Those with windows are larger, since `std.gui` does more: a window with a

@@ -177,6 +177,30 @@ impl<M: Machine> Emitter<M> {
         Ok((ty, element))
     }
 
+    /// The same for an array that keeps each element in one byte.
+    fn byte_array(&mut self, array: &Expr) -> Result<(), Diagnostic> {
+        let (_, element) = self.array(array)?;
+        match width(element) {
+            Some(Width { shift: 0, .. }) => Ok(()),
+            _ => Err(unsupported(array.span(), "the bytes of this array")),
+        }
+    }
+
+    /// x0 = the storage of the array in x3. Fails if it has less than x1 bytes, or
+    /// none at all. Changes x3 and x8 besides.
+    fn emit_byte_storage(&mut self) {
+        let bad = self.asm.new_label();
+        let good = self.asm.new_label();
+        self.emit_gc_load_ptr(Reg::X3, STORAGE);
+        self.asm.branch(bad, BranchKind::CompareZero(Reg::X0));
+        self.asm.ldr_imm(Reg::X3, Reg::X0, 0);
+        self.asm.cmp_reg(Reg::X1, Reg::X3);
+        self.asm.branch(good, BranchKind::Conditional(Cond::Ls));
+        self.asm.bind(bad);
+        self.emit_call_error("got an array with less bytes");
+        self.asm.bind(good);
+    }
+
     pub(super) fn array_index(&mut self, at: &Expr) -> Result<(), Diagnostic> {
         if self.present_expression(at)? != ValueType::Int {
             return Err(unsupported(at.span(), "an array index of this type"));
@@ -436,6 +460,47 @@ impl<M: Machine> Emitter<M> {
                 self.asm.str_imm(Reg::X4, Reg::X3, SIZE);
                 self.asm.mov_reg(Reg::X0, Reg::X6);
                 unpacked(element)
+            }
+            // A string of `count` bytes of an array of them, from `start` on.
+            ("__textOfBytes", [array, start, count]) => {
+                self.byte_array(array)?;
+                self.push_rooted(Reg::X0);
+                self.array_index(start)?;
+                self.asm.push(Reg::X0);
+                self.array_index(count)?;
+                self.asm.mov_reg(Reg::X2, Reg::X0);
+                self.emit_alloc_raw_string(Reg::X2); // x5 = the string
+                self.asm.str_imm(Reg::X2, Reg::X5, 0);
+                self.asm.pop(Reg::X4);
+                self.pop_rooted(Reg::X3);
+                self.asm.push(Reg::X5);
+                self.asm.add_reg(Reg::X1, Reg::X4, Reg::X2);
+                self.emit_byte_storage();
+                self.asm.pop(Reg::X5);
+                self.asm.add_reg_imm(Reg::X6, Reg::X0, ELEMENTS);
+                self.asm.add_reg(Reg::X6, Reg::X6, Reg::X4);
+                self.asm.add_reg_imm(Reg::X7, Reg::X5, 8);
+                self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
+                self.asm.mov_reg(Reg::X0, Reg::X5);
+                ValueType::Str
+            }
+            // Put the bytes of a string into an array of at least as many.
+            ("__putText", [array, text]) => {
+                self.byte_array(array)?;
+                self.push_rooted(Reg::X0);
+                if self.present_expression(text)? != ValueType::Str {
+                    return Err(unsupported(text.span(), "the bytes of this value"));
+                }
+                self.asm.mov_reg(Reg::X4, Reg::X0);
+                self.pop_rooted(Reg::X3);
+                self.asm.ldr_imm(Reg::X2, Reg::X4, 0);
+                self.asm.mov_reg(Reg::X1, Reg::X2);
+                self.emit_byte_storage();
+                self.asm.add_reg_imm(Reg::X6, Reg::X4, 8);
+                self.asm.add_reg_imm(Reg::X7, Reg::X0, ELEMENTS);
+                self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
+                self.asm.mov_imm64(Reg::X0, 0);
+                ValueType::Unit
             }
             ("__arrayNew", [size, value]) => {
                 let element = self.new_array(size, value)?;

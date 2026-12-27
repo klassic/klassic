@@ -1,0 +1,198 @@
+module std.cache
+
+import std.concurrent.{lock}
+import std.result.{attempt}
+import std.time.{nanos}
+
+// Values that are kept so that they need not be made again: as many as fit, each for a while.
+// Several threads may use one cache.
+
+// The entries stand in arrays, `places` says where. `links[2 * i]` is the entry used next
+// before the one at `i`, `links[2 * i + 1]` the one used next after it, -1 if there is none.
+// `state` holds the most entries, the one used last and the one used longest ago. `counts` holds
+// how long an entry stays in nanoseconds, or -1, how often a value was found and how often not.
+// `making` has a lock for each key whose value is being made, and how many threads wait for it.
+record Cache<k, v> {
+  guard: #Lock
+  places: Array<Map<k, Int>>
+  keys: Array<k>
+  values: Array<v>
+  ends: Array<Long>
+  links: Array<Int>
+  state: Array<Int>
+  counts: Array<Long>
+  making: Array<Map<k, (#Lock, Int)>>
+}
+
+// An empty cache for `most` entries. When it is full, the entry used longest ago goes.
+// `keepFor` is how many milliseconds a value counts after it was put in; 0 is for ever.
+def cache(most: Int, keepFor: Long = 0L): #Cache<'k, 'v> = {
+  if(most < 1) __fail("a cache holds at least one entry, not #{most}")
+  if(keepFor < 0L || keepFor > 9000000000000L) __fail("a cache cannot keep a value for #{keepFor} ms")
+  #Cache(lock(), Array#new(1, %[]), Array#empty(), Array#empty(), Array#empty(), Array#empty(), Array#fromList([most, -1, -1]),
+    Array#fromList([if(keepFor == 0L) -1L else keepFor * 1000000L, 0L, 0L]), Array#new(1, %[]))
+}
+
+// All of these are called under the guard.
+
+private def cacheUnlink(c: #Cache<'k, 'v>, i: Int): Unit = {
+  val before = c.links[2 * i]
+  val after = c.links[2 * i + 1]
+  if(before < 0) c.state[1] = after else c.links[2 * before + 1] = after
+  if(after < 0) c.state[2] = before else c.links[2 * after] = before
+}
+
+private def cacheLinkFirst(c: #Cache<'k, 'v>, i: Int): Unit = {
+  val first = c.state[1]
+  c.links[2 * i] = -1
+  c.links[2 * i + 1] = first
+  if(first < 0) c.state[2] = i else c.links[2 * first] = i
+  c.state[1] = i
+}
+
+// Drop the entry at `i`; the last one of the arrays takes its place.
+private def cacheDrop(c: #Cache<'k, 'v>, i: Int): Unit = {
+  cacheUnlink(c, i)
+  c.places[0] = Map#remove(c.places[0], c.keys[i])
+  val last = c.keys.size() - 1
+  if(i != last) {
+    val before = c.links[2 * last]
+    val after = c.links[2 * last + 1]
+    c.keys[i] = c.keys[last]
+    c.values[i] = c.values[last]
+    c.ends[i] = c.ends[last]
+    c.links[2 * i] = before
+    c.links[2 * i + 1] = after
+    if(before < 0) c.state[1] = i else c.links[2 * before + 1] = i
+    if(after < 0) c.state[2] = i else c.links[2 * after] = i
+    c.places[0] = Map#put(c.places[0], c.keys[i], i)
+  }
+  c.keys.pop()
+  c.values.pop()
+  c.ends.pop()
+  c.links.pop()
+  c.links.pop()
+  ()
+}
+
+// Where the value of `key` stands, or -1. One whose time is over goes.
+private def cacheFind(c: #Cache<'k, 'v>, key: 'k): Int = {
+  val i = c.places[0].get(key)
+  if(i == null) -1
+  else if(c.counts[0] >= 0L && c.ends[i] <= nanos()) {
+    cacheDrop(c, i)
+    -1
+  } else i
+}
+
+private def cachePut(c: #Cache<'k, 'v>, key: 'k, value: 'v): Unit = {
+  val end = if(c.counts[0] < 0L) 0L else nanos() + c.counts[0]
+  val old = c.places[0].get(key)
+  if(old != null) {
+    c.values[old] = value
+    c.ends[old] = end
+    cacheUnlink(c, old)
+    cacheLinkFirst(c, old)
+  } else if(c.keys.size() == c.state[0]) {
+    // The one used longest ago makes room.
+    val i = c.state[2]
+    c.places[0] = Map#remove(c.places[0], c.keys[i])
+    c.keys[i] = key
+    c.values[i] = value
+    c.ends[i] = end
+    c.places[0] = Map#put(c.places[0], key, i)
+    cacheUnlink(c, i)
+    cacheLinkFirst(c, i)
+  } else {
+    val i = c.keys.size()
+    c.keys.push(key)
+    c.values.push(value)
+    c.ends.push(end)
+    c.links.push(-1)
+    c.links.push(-1)
+    c.places[0] = Map#put(c.places[0], key, i)
+    cacheLinkFirst(c, i)
+  }
+}
+
+private def cacheGet(c: #Cache<'k, 'v>, key: 'k): 'v? = {
+  val i = cacheFind(c, key)
+  if(i < 0) null
+  else {
+    cacheUnlink(c, i)
+    cacheLinkFirst(c, i)
+    c.values[i]
+  }
+}
+
+private def cacheCount(c: #Cache<'k, 'v>, isFound: Boolean): Unit = {
+  val at = if(isFound) 1 else 2
+  c.counts[at] = c.counts[at] + 1L
+}
+
+extension <k, v>(this: Cache<k, v>) {
+  // The value of `key`, or null if there is none any more.
+  def get(key: k): v? = this.guard.hold(() => {
+    val value = cacheGet(this, key)
+    cacheCount(this, value != null)
+    value
+  })
+
+  def put(key: k, value: v): Unit = this.guard.hold(() => cachePut(this, key, value))
+
+  // The value of `key`; if there is none, `make` makes it. Threads that ask for the same key
+  // meanwhile wait for that value instead of making it too; the others go on. If `make`
+  // fails, so does this, and the next one to ask tries again.
+  def getOrPut(key: k, make: () => v): v = {
+    val found = this.get(key)
+    if(found != null) return found
+    val own = this.guard.hold(() => {
+      val waiting = this.making[0].get(key)
+      val (turn, count) = if(waiting == null) (lock(), 0) else waiting
+      this.making[0] = Map#put(this.making[0], key, (turn, count + 1))
+      turn
+    })
+    val result = attempt(() => own.hold(() => {
+      val ready = this.guard.hold(() => cacheGet(this, key))
+      if(ready != null) ready
+      else {
+        val made = make()
+        this.put(key, made)
+        made
+      }
+    }))
+    this.guard.hold(() => {
+      val (turn, count) = this.making[0][key]
+      this.making[0] = if(count == 1) Map#remove(this.making[0], key) else Map#put(this.making[0], key, (turn, count - 1))
+    })
+    result match {
+      case Ok(value) => value
+      case Err(message) => __fail(message)
+    }
+  }
+
+  // Forget the value of `key`, if there is one.
+  def remove(key: k): Unit = this.guard.hold(() => {
+    val i = this.places[0].get(key)
+    if(i != null) cacheDrop(this, i)
+  })
+
+  def clear(): Unit = this.guard.hold(() => while(this.keys.size() > 0) cacheDrop(this, this.keys.size() - 1))
+
+  // How many entries there are; those whose time is over are dropped first.
+  def size(): Int = this.guard.hold(() => {
+    if(this.counts[0] >= 0L) {
+      val now = nanos()
+      mutable i = this.keys.size() - 1
+      while(i >= 0) {
+        if(this.ends[i] <= now) cacheDrop(this, i)
+        i -= 1
+      }
+    }
+    this.keys.size()
+  })
+
+  // How often `get` and `getOrPut` found a value, and how often not.
+  def hits(): Long = this.guard.hold(() => this.counts[1])
+  def misses(): Long = this.guard.hold(() => this.counts[2])
+}

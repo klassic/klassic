@@ -58,3 +58,26 @@ println("")
 printBytes("bytes\n".toBytes())
 printError("to standard ")
 printlnError(["error"])
+
+// Texts and arrays of every length are copies of each other.
+foreach(n in [0 1 7 8 9 15 16 17 100]) {
+  val given: Array<Byte> = Array#empty()
+  mutable i = 0
+  while(i < n) {
+    given.push(uint8((i * 37 + 200) % 256))
+    i += 1
+  }
+  val text = rawText(given)
+  val back = bytesOf(text)
+  mutable same = String#byteLength(text) == n && back.size() == n
+  i = 0
+  while(i < n) {
+    if(back[i] != given[i] || String#byteAt(text, i) != int(given[i])) same = false
+    i += 1
+  }
+  println("#{n} #{same}")
+}
+val whole = bytesOf("abcdef")
+val part = whole.slice(1, 5)
+part[0] = 66BY
+println("#{part.toText()} #{whole.toText()}")

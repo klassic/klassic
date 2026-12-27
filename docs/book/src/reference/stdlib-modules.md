@@ -608,6 +608,86 @@ there. `line.at(i)` reads any place of a `Deque` at once. `priorityQueue()`
 gives the smallest item first. For passing values between threads, use a
 channel of [`std.concurrent`](../native/concurrency.md).
 
+## std.cache
+
+Values that are kept so that they need not be made again: as many as fit, and
+each only for a while if you say so. When a cache is full, the entry that was
+used longest ago goes.
+
+```kl
+import std.cache.{cache}
+
+val squares: #Cache<Int, Int> = cache(1000, keepFor = 60000L)
+val slowSquare = (n: Int) => {
+  println("computing #{n}")
+  n * n
+}
+println(squares.getOrPut(12, () => slowSquare(12)))   // computing 12, then 144
+println(squares.getOrPut(12, () => slowSquare(12)))   // 144
+println(squares.get(13))                              // null
+```
+
+`keepFor` is in milliseconds, counted from when a value was put in; without it
+values stay until there is no room. `put(key, value)`, `remove(key)`, `clear()` and
+`size()` do what their names say; `hits()` and `misses()` tell how often a value was found.
+
+Several threads can use one cache. If they ask `getOrPut` for the same key at
+the same time, one of them makes the value and the others wait for it, while
+other keys go on. If making it fails, so does `getOrPut`, and nothing is kept.
+
+## std.protobuf
+
+Protocol Buffers, the messages of gRPC and of many services. There is no code to
+generate: the program reads the `.proto` file, and messages become records with
+the same members.
+
+```kl
+import std.protobuf
+
+record Person { name: String; id: Int; emails: List<String>; phone: String? }
+
+val schema = parseProto("""
+syntax = "proto3";
+message Person {
+  string name = 1;
+  int32 id = 2;
+  repeated string emails = 3;
+  optional string phone = 4;
+}
+""")
+
+val bytes = encodeProto(schema, "Person", #Person("Mika", 7, ["m@k.org"], null))
+println(bytes.size())   // 17
+val person: #Person = decodeProto(schema, "Person", bytes)
+println(person.name)    // Mika
+```
+
+`readProto(path)` reads a file and what it imports, from the directory of the file
+or from the `roots` you give; `parseProto(text, imports)` takes the texts, for
+example from `FileInput#embedded`. Files of `proto2`, `proto3` and the editions are
+understood, but for groups and extensions.
+
+The members have the names and forms of the JSON of Protocol Buffers:
+
+| In the file | In the program |
+| --- | --- |
+| `first_name` | `firstName`; when writing, `first_name` too |
+| `optional`, a member of a `oneof`, a message | a type that may be null, as `String?` |
+| `repeated`, `map<string, T>` | `List<T>`, `Map<String, T>` |
+| `enum` | an `enum` with cases of the same names, or a `String` |
+| `bytes` | a `String` in base64 |
+| `uint64`, `fixed64` | a `Long`; what is larger is a text |
+| `Timestamp`, `Duration` | texts like `"2026-01-31T12:00:00Z"` and `"1.5s"` |
+| `Struct`, `Value`, `ListValue` | `Json` |
+| `Int64Value`, `StringValue` and so on | the value, which may be null |
+
+A field that a message does not say has the value the format gives it, 0 or an
+empty text. Fields that the schema does not know are left out.
+
+`protoToJson` and `jsonToProto` do the same with a value of
+[`std.json`](#stdjson) in place of a record. `schema.services` lists the calls that
+the services of a file offer.
+
 ## std.dir
 
 ```klassic

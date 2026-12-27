@@ -4349,6 +4349,20 @@ impl TypeChecker {
             false,
             Type::Function(vec![Type::String], Box::new(Type::String)),
         );
+        let bytes = Type::Enum("Array".to_string(), vec![Type::UInt8]);
+        self.declare_poly(
+            "__textOfBytes".to_string(),
+            false,
+            Type::Function(
+                vec![bytes.clone(), Type::Int, Type::Int],
+                Box::new(Type::String),
+            ),
+        );
+        self.declare_poly(
+            "__putText".to_string(),
+            false,
+            Type::Function(vec![bytes, Type::String], Box::new(Type::Unit)),
+        );
         self.declare_poly(
             "__stringOfBytes".to_string(),
             false,
@@ -4398,6 +4412,7 @@ impl TypeChecker {
             ("__childEnded", vec![Type::Int64], Type::Int64),
             ("__childStop", vec![Type::Int64, Type::Int64], Type::Unit),
             ("__stopCell", vec![], Type::Int64),
+            ("__doubleBits", vec![Type::Double], Type::Int64),
             ("__doubleFromBits", vec![Type::Int64], Type::Double),
             ("__lasting", vec![Type::String, any.clone()], Type::Int64),
         ] {

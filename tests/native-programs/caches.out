@@ -1,0 +1,16 @@
+1
+[1, null, 3]
+[10, null, 4]
+(2, 5, 2)
+(null, 1)
+(null, 0)
+here
+(null, 0)
+0
+true
+7
+7
+[value 0, value 1, value 2, value 0, value 1, value 2, value 0, value 1, value 2]
+[1, 1, 1]
+true
+Err(a cache holds at least one entry, not 0)

@@ -25,11 +25,7 @@ def bytesOf(text: String): Array<Byte> = {
   if(n == 0) Array#empty()
   else {
     val bytes: Array<Byte> = Array#new(n, 0BY)
-    mutable i = 0
-    while(i < n) {
-      bytes[i] = uint8(String#byteAt(text, i))
-      i += 1
-    }
+    __putText(bytes, text)
     bytes
   }
 }
@@ -37,20 +33,7 @@ def bytesOf(text: String): Array<Byte> = {
 // A string of any bytes, for what only passes it on.
 def rawText(bytes: Array<Byte>): String = {
   val n = Array#size(bytes)
-  val parts: Array<String> = Array#empty()
-  mutable i = 0
-  while(i < n) {
-    val count = if(n - i < 8) n - i else 8
-    mutable word = 0L
-    mutable at = count - 1
-    while(at >= 0) {
-      word = (word << 8) | long(bytes[i + at])
-      at -= 1
-    }
-    parts.push(__stringOfBytes(word, count))
-    i += count
-  }
-  join(Array#toList(parts), "")
+  if(n == 0) "" else __textOfBytes(bytes, 0, n)
 }
 
 // How many bytes the character at `i` takes, or 0 if there is none.
@@ -97,14 +80,7 @@ def textOf(bytes: Array<Byte>): String = {
 def slice(bytes: Array<Byte>, start: Int, end: Int): Array<Byte> = {
   if(start >= end) return Array#empty()
   if(start < 0 || end > bytes.size()) __fail("there are no bytes from #{start} to #{end} in #{bytes.size()}")
-  val n = end - start
-  val part: Array<Byte> = Array#new(n, 0BY)
-  mutable i = 0
-  while(i < n) {
-    part[i] = bytes[start + i]
-    i += 1
-  }
-  part
+  bytesOf(__textOfBytes(bytes, start, end - start))
 }
 
 // Add `more` behind the last byte.
