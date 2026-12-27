@@ -52,35 +52,41 @@ private def grpcWrap(message: Array<Byte>): String = {
   rawText(Array#fromList([0BY, uint8(n >> 24 & 255), uint8(n >> 16 & 255), uint8(n >> 8 & 255), uint8(n & 255)])) + rawText(message)
 }
 
-// What has arrived and was not taken yet. `more` waits for more, and answers "" at the end.
-record GrpcInput { held: Array<Byte>; at: Array<Int>; more: () => String; packed: Boolean; most: Int }
+// What has arrived and was not taken yet: `held[0]` from `at[0]` on, and then `parts`, which have
+// `at[1]` bytes. `more` waits for more, and answers "" at the end.
+record GrpcInput { held: Array<Array<Byte>>; at: Array<Int>; parts: Array<String>; more: () => String; packed: Boolean; most: Int }
 
 private def grpcInput(more: () => String, encoding: String, most: Int): #GrpcInput =
-  #GrpcInput(Array#empty(), Array#new(1, 0), more, encoding == "gzip", most)
+  #GrpcInput(Array#new(1, Array#new(0, 0BY)), Array#new(2, 0), Array#empty(), more, encoding == "gzip", most)
 
-// Whether `count` bytes are there, after waiting for them.
+// Whether `count` bytes are there, after waiting for them. They are in `held[0]` then.
 private def grpcHas(input: #GrpcInput, count: Int): Boolean = {
+  val left = input.held[0].size() - input.at[0]
+  if(left >= count) return true
   mutable text = "-"
-  while(input.held.size() - input.at[0] < count && text != "") {
-    if(input.at[0] == input.held.size()) {
-      while(input.held.size() > 0) input.held.pop()
-      input.at[0] = 0
-    }
+  while(left + input.at[1] < count && text != "") {
     val more = input.more
     text = more()
-    input.held.addAll(bytesOf(text))
+    input.parts.push(text)
+    input.at[1] = input.at[1] + String#byteLength(text)
   }
-  input.held.size() - input.at[0] >= count
+  // Long messages are put together once, not for each part that comes.
+  val rest = if(left == 0) "" else rawText(input.held[0].slice(input.at[0], input.at[0] + left))
+  input.held[0] = bytesOf(rest + join(input.parts.toList(), ""))
+  while(input.parts.size() > 0) input.parts.pop()
+  input.at[0] = 0
+  input.at[1] = 0
+  input.held[0].size() >= count
 }
 
 // The next message, or null behind the last one.
 private def grpcTake(input: #GrpcInput): Array<Byte>? = {
   if(!grpcHas(input, 5)) {
-    if(input.held.size() > input.at[0]) grpcFail("INTERNAL", "a message ends early")
+    if(input.held[0].size() > input.at[0]) grpcFail("INTERNAL", "a message ends early")
     return null
   }
   val at = input.at[0]
-  val h = input.held
+  val h = input.held[0]
   val size = long(h[at + 1]) * 16777216L + long(h[at + 2]) * 65536L + long(h[at + 3]) * 256L + long(h[at + 4])
   val isPacked = h[at] != 0BY
   if(size > long(input.most)) grpcFail("RESOURCE_EXHAUSTED", "a message of #{size} bytes is too long")
@@ -88,7 +94,7 @@ private def grpcTake(input: #GrpcInput): Array<Byte>? = {
   input.at[0] = at + 5
   if(!grpcHas(input, int(size))) grpcFail("INTERNAL", "a message ends early")
   val from = input.at[0]
-  val message = input.held.slice(from, from + int(size))
+  val message = input.held[0].slice(from, from + int(size))
   input.at[0] = from + int(size)
   if(isPacked) gunzip(message) else message
 }
