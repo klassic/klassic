@@ -30,6 +30,13 @@ def rows(): List<List<String>> = several(30).map((i) => [word(), word(), word()]
 // What every handler does
 def hear(): Unit = ()
 
+def busyDocuments(into: Widget): Widget = {
+  val made = documents(into)
+  onClosePage(made, (page) => remove(page))
+  onNewPage(made, () => { page(made, word()); () })
+  made
+}
+
 val holders: List<(Widget) => Widget> = [
   (into) => row(into)
   (into) => column(into)
@@ -42,6 +49,7 @@ val holders: List<(Widget) => Widget> = [
   (into) => splitPane(into, 30)
   (into) => expander(into, word(), coin(), (open) => hear())
   (into) => page(navigation(into, width = 100), word()).icon("star")
+  (into) => page(documents(into), word()).icon("file")
 ]
 val widgets: List<(Widget) => Widget> = [
   (into) => label(into, word())
@@ -62,6 +70,7 @@ val widgets: List<(Widget) => Widget> = [
   (into) => radioGroup(into, ["one", "two"], 0, (place) => hear())
   (into) => segments(into, ["one", word()], 1, (place) => hear())
   (into) => navigation(into)
+  (into) => busyDocuments(into)
   (into) => slider(into, 0, 100, 5, (value) => hear())
   (into) => numberBox(into, 0, 100, 5, (value) => hear())
   (into) => datePicker(into, "2026-12-26", (date) => hear())
@@ -96,6 +105,9 @@ val changes: List<(Widget) => Unit> = [
   (w) => click(w)
   (w) => setChecked(w, coin())
   (w) => { label(page(w, word()), word()); () }
+  (w) => { val all = pages(w); if(size(all) > 0) remove(all[any(size(all))]) }
+  (w) => { val all = pages(w); if(size(all) > 0) showPage(all[any(size(all))]) }
+  (w) => foreach(one in pages(w)) { setUnsaved(one, coin()) }
   (w) => focus(w)
   (w) => setTooltip(w, word())
   (w) => setItems(w, labels())

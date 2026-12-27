@@ -1,0 +1,32 @@
+[], -1
+[first, second, a third one with a rather long name], 0
+[first, second, a third one with a rather long name], 2
+turned to 0
+turned to 1
+turned to 0
+turned to 2
+turned to 0
+turned to 1
+[first, second, a third one with a rather long name], 1
+[first, second, a third one with a rather long name], 1
+close second
+[first, second, a third one with a rather long name], 1
+close two
+[first, a third one with a rather long name], 1
+Err(gui: the widget has been removed)
+[first, a third one with a rather long name, page 1, page 2, page 3, page 4, page 5, page 6, page 7, page 8, page 9, page 10, page 11, page 12], 13
+turned to 0
+[], -1
+[again], 0
+[here, there], 1
+Err(gui: this widget holds pages, see `page`)
+Err(gui: only a page of `documents` can be marked as unsaved)
+Err(gui: this widget is not a page)
+Err(gui: this widget is not tabs)
+Err(gui: there is no page 3)
+--
+upper to 1
+lower to 2
+upper to 2
+hidden to 1
+[1, 2]

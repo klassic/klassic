@@ -293,8 +293,8 @@ def tabs(parent: Widget, onSelect: (Int) => Unit = guiIgnore): Widget = {
   guiMake(id)
 }
 
-// A column that is one page of `tabs` or of a `navigation`.
-def page(tabs: Widget, title: String): Widget = if(guiCanTurn(guiCheck(tabs))) guiSidePage(tabs.id, title) else {
+// A column that is one page of `tabs`, of `documents` or of a `navigation`.
+def page(tabs: Widget, title: String): Widget = if(guiCanTurn(guiCheck(tabs))) guiSidePage(tabs.id, title) else if(guiIsDocs(tabs.id)) guiDocPage(tabs.id, title) else {
   val into = guiCheckKind(tabs, guiTabsKind, "tabs")
   val id = guiAdd(guiAPage(), into)
   guiTexts[id][tText] = title
@@ -453,6 +453,8 @@ def setText(widget: Widget, text: String): Unit = {
     guiFold(id, guiInts[id][pValue] == 1)
   } else if(guiIsSidePage(id)) {
     guiNamePage(id, text)
+  } else if(guiIsDocPage(id)) {
+    guiShowDocs(guiDocsOfPage(id))
   } else if(guiIsTray(guiKind(id))) {
     backendTray(id)
   } else {
@@ -582,7 +584,7 @@ def setVisible(widget: Widget, visible: Boolean): Unit = {
 
 // Give a widget the keyboard.
 def focus(widget: Widget): Unit = {
-  val id = guiPart(guiCheck(widget))
+  val id = guiKeyPart(guiCheck(widget))
   if(guiHandle(id) != 0L) {
     backendFocus(id)
   }
@@ -591,7 +593,7 @@ def focus(widget: Widget): Unit = {
 // Whether a widget has the keyboard, or gets it back when the user turns to its
 // window again.
 def hasFocus(widget: Widget): Boolean = {
-  val id = guiPart(guiCheck(widget))
+  val id = guiKeyPart(guiCheck(widget))
   guiHandle(id) != 0L && backendKeeps(id)
 }
 
@@ -1116,7 +1118,7 @@ def remove(widget: Widget): Unit = {
   }
   guiMuted += 1
   guiStain(id)
-  if(guiIsSidePage(id)) guiForgetPage(id) else guiForget(id)
+  if(guiIsSidePage(id)) guiForgetPage(id) else if(guiIsDocPage(id)) guiForgetDoc(id) else guiForget(id)
   guiMuted -= 1
 }
 

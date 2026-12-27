@@ -148,6 +148,9 @@ private val guiSideStyle = 6
 private val guiTileStyle = 9
 // A title that opens and closes what is below it
 private val guiFoldStyle = 7
+// Pages with tabs for documents, and one of the pages
+private val guiDocsStyle = 10
+private val guiDocPageStyle = 11
 
 private def guiSearches(id: Int): Boolean = guiKind(id) == guiTextFieldKind && guiInts[id][pStyle] == guiSearchStyle
 

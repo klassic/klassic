@@ -252,6 +252,7 @@ extern "libglib-2.0.so.0" def gStrfreev(texts: Long): Unit = "g_strfreev"
 extern "libgtk-3.so.0" def gtkCellRendererPixbufNew(): Long = "gtk_cell_renderer_pixbuf_new"
 extern "libgtk-3.so.0" def gtkComboBoxTextNewWithEntry(): Long = "gtk_combo_box_text_new_with_entry"
 extern "libgtk-3.so.0" def gtkComboBoxGetModel(box: Long): Long = "gtk_combo_box_get_model"
+extern "libgtk-3.so.0" def gtkWidgetGetName(widget: Long): String = "gtk_widget_get_name"
 extern "libgtk-3.so.0" def gtkBinGetChild(bin: Long): Long = "gtk_bin_get_child"
 extern "libgtk-3.so.0" def gtkEntryCompletionNew(): Long = "gtk_entry_completion_new"
 extern "libgtk-3.so.0" def gtkEntryCompletionSetModel(completion: Long, model: Long): Unit = "gtk_entry_completion_set_model"
@@ -347,6 +348,7 @@ extern "libgtk-3.so.0" def gtkMenuPopupAtWidget(menu: Long, widget: Long, from: 
 extern "libgtk-3.so.0" def gtkToggleButtonSetMode(button: Long, mark: Int): Unit = "gtk_toggle_button_set_mode"
 extern "libgtk-3.so.0" def gtkMenuPopupAtRect(menu: Long, window: Long, rectangle: Long, at: Int, corner: Int, event: Long): Unit = "gtk_menu_popup_at_rect"
 extern "libgtk-3.so.0" def gtkTreeViewGetCellArea(view: Long, path: Long, column: Long, into: Long): Unit = "gtk_tree_view_get_cell_area"
+extern "libgtk-3.so.0" def gtkLayoutGetBinWindow(layout: Long): Long = "gtk_layout_get_bin_window"
 extern "libgtk-3.so.0" def gtkTreeViewGetBinWindow(view: Long): Long = "gtk_tree_view_get_bin_window"
 extern "libgtk-3.so.0" def gtkMenuPopupAtPointer(menu: Long, event: Long): Unit = "gtk_menu_popup_at_pointer"
 extern "libgtk-3.so.0" def gtkFileChooserNativeNew(title: String, parent: Long, action: Int, accept: Long, cancel: Long): Long = "gtk_file_chooser_native_new"
@@ -538,6 +540,8 @@ private val sCuts = 44
 private val sPutsPicture = 45
 // A press on the title of a column
 private val sHeadPress = 46
+private val sDropArrow = 47
+private val sSortArrow = 48
 // The menu of a field opens, and what this library adds to it.
 private val sFieldMenu = 23
 private val sUndo = 24
@@ -708,10 +712,13 @@ private def guiThemeRules(): String = join([
   "entry selection { background-color: $10; color: $13; }",
   // The letters of a text may have colors of their own, which are to be seen.
   "textview text selection { background-color: alpha($10 , 0.28); color: $7; }",
-  "entry:not(:focus) selection { background-color: transparent; color: $7; }",
+  // GTK paints the selected text over the text, which would make it bolder.
+  "entry:not(:focus) selection { background-color: transparent; color: transparent; }",
   "entry placeholder { color: $9; }",
   "combobox button { background-image: none; background-color: $2; color: $7; border: 1px solid $5; border-radius: 6px; padding: 4px 10px; min-height: 22px; box-shadow: 0 1px 1px rgba(0,0,0,0.05); text-shadow: none; }",
   "window.popup > frame > border { border-color: $5; } window.popup treeview.view { background-color: $1; -GtkTreeView-vertical-separator: 6; } window.popup treeview.view:selected, window.popup treeview.view:hover { background-color: $14; }",
+  // The arrow is drawn by `guiPaintDropArrow`.
+  "combobox arrow { -gtk-icon-source: none; }",
   "combobox entry { margin-right: -34px; padding-right: 40px; }",
   "combobox button:hover { background-color: $3; } combobox button:disabled { color: $9; background-color: $0; }",
   "combobox entry ~ button, combobox entry ~ button:disabled { background: none; border: none; box-shadow: none; min-width: 18px; padding: 4px 8px; }",
@@ -746,6 +753,8 @@ private def guiThemeRules(): String = join([
   "treeview.view.trough, treeview.view.trough:selected, treeview.view.trough:selected:focus, treeview.view.trough:hover { background-color: $19; background-image: none; border: none; border-radius: 3px; }",
   "treeview.view.progressbar, treeview.view.progressbar:selected, treeview.view.progressbar:selected:focus, treeview.view.progressbar:hover { background-color: $10; background-image: none; border: none; border-radius: 3px; box-shadow: none; }",
   "treeview.view header button { background-image: none; background-color: $20; color: $8; border: none; border-bottom: 1px solid $16; border-right: 1px solid $16; box-shadow: none; padding: 5px 14px; font-weight: 600; text-shadow: none; }",
+  // The arrow is drawn by `guiPaintSortArrow`.
+  "treeview.view header button image { color: transparent; }",
   "treeview.view header button:hover { background-color: $3; color: $7; }",
   "treeview.view button.dnd, treeview.view header.button.dnd, treeview.view header button.dnd { background-image: none; background-color: $14; color: $7; border: none; padding: 0; box-shadow: none; }",
   "notebook { background-color: $1; border: 1px solid $5; border-radius: 8px; }",
@@ -782,10 +791,18 @@ private def guiClassIf(widget: Long, name: String, on: Boolean): Unit = {
   if(on) gtkStyleContextAddClass(context, name) else gtkStyleContextRemoveClass(context, name)
 }
 
+// What only holds widgets, which GTK does not know of
+private def guiIsPlain(kind: Int): Boolean = kind == guiColumnKind || kind == guiRowKind || guiIsGrid(kind) || guiIsFlow(kind)
+private mutable guiHoldersFilled = false
+
 private def backendStyle(id: Int): Unit = {
   val numbers = guiInts[id]
   val kind = numbers[pKind]
   val handle = guiHandle(id)
+  if(numbers[pFill] >= 0 && guiIsPlain(kind)) {
+    guiHoldersFilled = true
+    gtkWidgetQueueDraw(guiSurface(id))
+  }
   if(guiIsMenuItem(kind)) gtkWidgetQueueDraw(handle) else if(handle != 0L) {
     if(kind == guiButtonKind) {
       guiClassIf(handle, "primary", numbers[pStyle] == guiPrimaryStyle)
@@ -864,6 +881,8 @@ private def guiInsert(id: Int, widget: Long, inner: Long): Unit = {
   guiLongs[id][hHandle] = inner
   guiLongs[id][hFrame] = widget
   gObjectSetData(inner, "klassic", long(id + 1))
+  // For the frame that may be around it, see `guiPaintSurface`
+  gObjectSetData(widget, "klassic-part", long(id + 1))
   gtkLayoutPut(guiSurface(id), widget, 0, 0)
   gtkWidgetShowAll(widget)
   if(guiInts[id][pEnabled] == 0) {
@@ -945,6 +964,7 @@ private def backendMake(id: Int): Unit = {
     guiInsert(id, if(box != 0L) box else entry, entry)
     if(box != 0L) {
       backendRows(id)
+      gSignalConnect(box, "draw", guiNote, long(id * 100 + sDropArrow), 0L, 3)
       val completion = gtkEntryCompletionNew()
       gtkEntryCompletionSetModel(completion, gtkComboBoxGetModel(box))
       gtkEntryCompletionSetTextColumn(completion, 0)
@@ -1020,6 +1040,7 @@ private def backendMake(id: Int): Unit = {
   } else if(guiIsDrop(kind)) {
     val box = gtkComboBoxTextNew()
     guiInsert(id, box, box)
+    gSignalConnect(box, "draw", guiNote, long(id * 100 + sDropArrow), 0L, 3)
     backendRows(id)
     guiConnect(box, "changed", id, sMain)
   } else if(guiIsList(kind) || guiIsTable(kind)) {
@@ -1989,6 +2010,9 @@ private def guiMakeTable(id: Int): Unit = if(guiIsTiles(id)) guiMakeTileView(id)
     guiConnectColumn(column, "clicked", id, at)
     gObjectSetData(view, "column#{at}", column)
     gtkTreeViewAppendColumn(view, column)
+    if(guiIsTable(guiKind(id))) {
+      guiOwnSortArrow(id, gtkTreeViewColumnGetButton(column))
+    }
     at += 1
   }
   gtkTreeViewSetFixedHeightMode(view, 1)
@@ -2002,6 +2026,32 @@ private def guiMakeTable(id: Int): Unit = if(guiIsTiles(id)) guiMakeTileView(id)
   guiConnect(view, "leave-notify-event", id, sCellOut)
   gSignalConnect(view, "draw", guiNote, long(id * 100 + sNothing), 0L, 3)
   ()
+}
+
+// Look for the picture of an arrow in the title of a column, to draw over it.
+private def guiOwnSortArrow(id: Int, holder: Long): Unit = {
+  val children = gtkContainerGetChildren(holder)
+  mutable at = children
+  while(at != 0L) {
+    val child = __peekWord(at)
+    val name = gtkWidgetGetName(child)
+    if(name == "GtkImage") {
+      // G_CONNECT_AFTER, G_CONNECT_SWAPPED
+      gSignalConnect(child, "draw", guiNote, long(id * 100 + sSortArrow), 0L, 3)
+      ()
+    } else if(name == "GtkBox") {
+      guiOwnSortArrow(id, child)
+    }
+    at = __peekWord(at + 8L)
+  }
+  gListFree(children)
+}
+
+// An arrow such as all others here, `x` from the left of `widget`, where GTK has
+// only black triangles.
+private def guiPaintChevron(id: Int, cairo: Long, widget: Long, sign: String, x: Int): Unit = {
+  guiSource(cairo, if(guiInts[id][pEnabled] == 1) guiToneOf(toneMuted) else guiToneOf(toneFaint))
+  guiInkPath(cairo, guiScaled(guiIcon(sign), double(x), double((gtkWidgetGetAllocatedHeight(widget) - 14) / 2), 14.0 / 24.0), 1.3)
 }
 
 // The column with a number of the program, wherever the user has put it.
@@ -2889,16 +2939,42 @@ private def guiPaintWidget(id: Int, cairo: Long): Unit = {
 // GTK leaves open in which order it paints widgets that lie over each other.
 // Here it has to be the order in which they were made: what a card holds is
 // made after the card.
-private def guiPaintSurface(cairo: Long, layout: Long): Unit = {
+private def guiPaintSurface(id: Int, cairo: Long, layout: Long): Unit = {
   gtkRenderBackground(gtkWidgetGetStyleContext(layout), cairo, 0.0, 0.0, double(gtkWidgetGetAllocatedWidth(layout)), double(gtkWidgetGetAllocatedHeight(layout)))
   val children = gtkContainerGetChildren(layout)
   mutable at = children
+  mutable next = id + 1
   while(at != 0L) {
+    if(guiHoldersFilled) {
+      val made = int(gObjectGetData(__peekWord(at), "klassic-part")) - 1
+      guiPaintHolders(id, next, made, cairo, layout)
+      next = guiMost(next, made)
+    }
     // A GList: the child, then the next one.
     gtkContainerPropagateDraw(layout, __peekWord(at), cairo)
     at = __peekWord(at + 8L)
   }
   gListFree(children)
+  if(guiHoldersFilled) {
+    guiPaintHolders(id, next, guiInts.size(), cairo, layout)
+  }
+}
+
+// The backgrounds of columns, rows and grids of a surface, for which GTK has no
+// widgets, from widget `from` up to the one before `end`.
+private def guiPaintHolders(surface: Int, from: Int, end: Int, cairo: Long, layout: Long): Unit = {
+  gdkWindowGetPosition(gtkLayoutGetBinWindow(layout), guiScratch, guiScratch + 4L)
+  val left = guiInt32(guiScratch)
+  val top = guiInt32(guiScratch + 4L)
+  mutable id = from
+  while(id < end) {
+    val numbers = guiInts[id]
+    if(numbers[pFill] >= 0 && numbers[pSeen] == 1 && numbers[pAlive] == 1 && numbers[pSurface] == surface && guiIsPlain(numbers[pKind])) {
+      guiSource(cairo, guiShade(numbers[pFill], 0))
+      guiInkPath(cairo, guiBox(double(numbers[pX] + left), double(numbers[pY] + top), double(numbers[pW]), double(numbers[pH])), 0.0)
+    }
+    id += 1
+  }
 }
 
 // The icon of a button, in the color of its text.
@@ -3364,7 +3440,7 @@ private def guiKeyPressed(id: Int, event: Long): Int = {
   else if(guiIsCanvas(kind) && guiHasKeys(focused) && key != "Tab") {
     guiTyped(focused, key, if(mods >= guiControlKey) "" else guiLetter(gdkKeyvalToUnicode(value)), mods)
     1
-  } else if(key == "Tab" && mods < guiAltKey && (mods >= guiControlKey || !guiIsTextArea(kind) || guiInts[focused][pMany] == 1)) {
+  } else if(key == "Tab" && mods < guiAltKey && (mods != 0 || !guiIsTextArea(kind) || guiInts[focused][pMany] == 1)) {
     backendTab(id, if(mods % 2 == 1) -1 else 1)
     1
   } else if(guiMakesSegments && mods == 0 && focused >= 0 && guiSegmentKey(focused, key)) 1
@@ -3655,8 +3731,14 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
     guiPaintWidget(id, a)
     1
   } else if(what == sSurface) {
-    guiPaintSurface(a, b)
+    guiPaintSurface(id, a, b)
     1
+  } else if(what == sDropArrow) {
+    guiPaintChevron(id, a, b, "down", gtkWidgetGetAllocatedWidth(b) - 25)
+    0
+  } else if(what == sSortArrow) {
+    guiPaintChevron(id, a, b, if(guiInts[id][pSortOrder] > 0) "up" else "down", (gtkWidgetGetAllocatedWidth(b) - 14) / 2)
+    0
   } else if(what == sIcon) {
     if(guiIsLink(kind)) {
       gdkWindowSetCursor(gtkButtonGetEventWindow(guiHandle(id)), gdkCursorNewFromName(gdkDisplayGetDefault(), "pointer"))

@@ -33,7 +33,7 @@ programs:
 | `gui_expenses.kl` | an application: a table with search and sorting, a dialog that checks what is typed, a chart, files, unsaved changes |
 | `gui_files.kl` | a file browser: tiles, a tree with columns that is filled as it is opened |
 | `gui_notes.kl` | a list and an editor that saves by itself |
-| `gui_editor.kl` | text with colors and sizes, buttons that follow the cursor |
+| `gui_editor.kl` | a word processor: texts in tabs, colors and sizes, buttons that follow the cursor |
 | `gui_sketch.kl` | drawing with the mouse, undo and redo |
 
 On Linux the program needs GTK 3 (`libgtk-3-0`) when it runs. Windows and macOS
@@ -83,6 +83,7 @@ measured in pixels.
 | `card(parent)` | from top to bottom on a surface of its own |
 | `group(parent, title)` | from top to bottom in a frame with a title |
 | `tabs(parent, onSelect)`, `page(tabs, title)` | on pages, one of which is seen |
+| `documents(parent, onSelect)`, `page(documents, title)` | on pages whose tabs the user closes, adds and moves, as in an editor |
 | `navigation(parent, onSelect, width)`, `page(navigation, title)` | on pages as well, with their titles in a list at the side: for the main parts of a program |
 | `expander(parent, title, open, onToggle)` | below a title that opens and closes them |
 | `splitPane(parent, share, stacked)` | two parts with a divider that the user moves; `share` is the percentage of the first |
@@ -103,6 +104,25 @@ measured in pixels.
 trees grow without being told. A window cannot be made smaller than its widgets
 need. Lengths are in units of which a screen of normal density has 96 to the
 inch; they grow with the density of the screen.
+
+What the user opens, such as files, lies well on the pages of `documents`:
+
+```klassic,norun
+val book = documents(win, (at) => println("page #{at}"))
+val notes = page(book, "notes.txt").icon("file")
+textArea(notes, "").grow()
+setUnsaved(notes)                              // a dot, until setUnsaved(notes, false)
+onClosePage(book, (page) => remove(page))      // the cross of a tab
+onNewPage(book, () => showPage(page(book, "New text")))   // the plus behind the tabs
+```
+
+A tab gets its cross with `onClosePage`; the handler decides whether the page goes,
+after a question if `isUnsaved(page)`. The user drags tabs to other places, of which
+`onMovePage(book, (from, to) => ...)` hears; `pages(book)` lists the pages as they
+are now. Ctrl+Tab and Ctrl+PageDown turn to the next one. If there are more tabs than
+fit, a button at the end lists them all.
+
+`showPage(page)` turns to a page, on `tabs` and in a `navigation` too.
 
 The main parts of a program lie well on the pages of a `navigation`, each with an
 icon:

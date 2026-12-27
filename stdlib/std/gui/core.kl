@@ -291,6 +291,7 @@ private mutable guiMakesDropMenu = false
 private mutable guiMakesFooter = false
 private mutable guiMakesColumns = false
 private mutable guiMakesCalendar = false
+private mutable guiMakesDocs = false
 // Rows are in lists, tables, trees and fields with a list.
 private def guiMakesRows(): Boolean = guiMakesList || guiMakesTable || guiMakesTree || guiMakesDrop || guiMakesCombo
 

@@ -1,0 +1,136 @@
+import std.gui
+import std.result
+
+// Pages whose tabs are closed, added and moved.
+
+def steps(): Unit = { step(false); step(false) }
+def names(tabs: Widget): String = "#{pages(tabs).map((page) => text(page))}, #{selected(tabs)}"
+
+val win = window("Documents", 700, 360)
+val files = documents(win, (at) => println("turned to #{at}"))
+println(names(files))
+def add(name: String): Widget = {
+  val made = page(files, name)
+  textArea(made, "in " + name).grow()
+  made
+}
+val first = add("first").icon("file")
+val second = add("second").icon("tests/gui/checks.png")
+val third = add("a third one with a rather long name")
+show(win)
+steps()
+println(names(files))
+
+// By the program, which hears nothing of it
+select(files, 1)
+showPage(third)
+steps()
+println(names(files))
+
+// By the keys
+pressKey(files, "Home")
+steps()
+pressKey(files, "Right")
+steps()
+pressKey(files, "Left")
+steps()
+pressKey(files, "Left")
+steps()
+pressKey(win, "Ctrl+Shift+Tab")
+steps()
+pressKey(win, "Ctrl+Tab")
+steps()
+pressKey(win, "Ctrl+PageDown")
+steps()
+println(names(files))
+
+// Nothing is closed without a handler.
+pressKey(files, "Delete")
+steps()
+println(names(files))
+setUnsaved(second)
+onClosePage(files, (page) => {
+  println("close " + text(page))
+  if(text(page) != "second") remove(page)
+})
+pressKey(files, "Delete")
+steps()
+println(names(files))
+setUnsaved(second, false)
+setText(second, "two")
+pressKey(files, "Delete")
+steps()
+println(names(files))
+println(attempt(() => { label(second, "gone"); () }))
+
+// More than fit, and none
+foreach(at in [1 2 3 4 5 6 7 8 9 10 11 12]) {
+  add("page #{at}").icon("star")
+  if(at % 4 == 0) steps()
+}
+steps()
+select(files, 13)
+steps()
+println(names(files))
+setWindowSize(win, 400, 300)
+steps()
+pressKey(files, "Home")
+steps()
+foreach(page in pages(files)) { remove(page) }
+steps()
+println(names(files))
+pressKey(files, "Right")
+pressKey(files, "Delete")
+steps()
+add("again")
+steps()
+println(names(files))
+
+// Pages of the other kinds
+val sides = navigation(win)
+val here = page(sides, "here")
+val there = page(sides, "there")
+showPage(there)
+steps()
+println(names(sides))
+println(attempt(() => { label(files, "no page"); () }))
+println(attempt(() => setUnsaved(there)))
+println(attempt(() => showPage(win)))
+println(attempt(() => { pages(win); () }))
+println(attempt(() => select(files, 3)))
+
+// Ctrl+Tab turns what the user sees, and of two the one with the keyboard
+val hall = window("Hall", 500, 400)
+val rooms = navigation(hall)
+val away = page(rooms, "away")
+val near = page(rooms, "near")
+def shelf(parent: Widget, name: String): Widget = {
+  val made = documents(parent, (at) => println(name + " to #{at}"))
+  foreach(title in ["a" "b" "c"]) { textField(page(made, name + title), "") }
+  select(made, 0)
+  made
+}
+val hidden = shelf(away, "hidden")
+val upper = shelf(near, "upper")
+val lower = shelf(near, "lower")
+showPage(near)
+show(hall)
+steps()
+println("--")
+focus(upper)
+steps()
+pressKey(hall, "Ctrl+Tab")
+steps()
+focus(lower)
+steps()
+pressKey(hall, "Ctrl+Shift+Tab")
+steps()
+remove(lower)
+steps()
+pressKey(hall, "Ctrl+Tab")
+steps()
+showPage(away)
+steps()
+pressKey(hall, "Ctrl+PageDown")
+steps()
+println([selected(hidden), selected(upper)])
