@@ -7580,99 +7580,100 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/native_metadata.rs": {
-      "sha256": "5527da9bff6b5af9a85db60654df41974d495480e2d4d7653b9bb36c50cfa3f4",
-      "site_count": 19,
+      "sha256": "749b554d71bc1db0004dff0431f032adaa0deb38ab852043d9f5be744170c233",
+      "site_count": 20,
       "functions": {
         "emit_linux_anonymous_map": {
           "blocking-boundary": [
-            33
+            36,
+            50
           ]
         },
         "emit_linux_discard_payload": {
           "blocking-boundary": [
-            79
+            95
           ],
           "raw-instruction": [
-            85,
-            89
+            101,
+            105
           ]
         },
         "emit_linux_heap_uncommit": {
           "blocking-boundary": [
-            116
+            132
           ]
         },
         "emit_windows_virtual_call": {
           "blocking-boundary": [
-            179,
-            182
+            195,
+            198
           ],
           "call": [
-            179,
-            182
+            195,
+            198
           ]
         },
         "emit_linux_unmap": {
           "blocking-boundary": [
-            216
+            232
           ]
         },
         "emit_windows_map": {
           "blocking-boundary": [
-            241
+            257
           ],
           "call": [
-            241
+            257
           ]
         },
         "emit_windows_unmap": {
           "blocking-boundary": [
-            264
+            280
           ],
           "call": [
-            264
+            280
           ]
         },
         "emit_windows_roots_prepare": {
           "call": [
-            299
+            315
           ]
         },
         "emit_windows_roots_dispose": {
           "call": [
-            329
+            345
           ]
         },
         "emit_windows_builtin_registry_prepare": {
           "call": [
-            360
+            376
           ]
         },
         "emit_linux_startup_prepare": {
           "root": [
-            376
+            392
           ]
         },
         "emit_windows_startup_prepare": {
           "call": [
-            390
+            406
           ],
           "root": [
-            396
+            412
           ]
         },
         "emit_linux_decommit": {
           "blocking-boundary": [
-            421,
-            426
+            437,
+            442
           ]
         },
         "emit_windows_decommit": {
           "blocking-boundary": [
-            454
+            470
           ],
           "call": [
-            454
+            470
           ]
         }
       }

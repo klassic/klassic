@@ -203,6 +203,9 @@ More for `std.gui`:
 
 ## Speed
 
+- On Linux x86-64 the heap asks for pages of 2 MB, so that the first use of its
+  storage costs less: programs that make many objects take up to 30 % less time.
+  They can use some 10 MB to 30 MB more memory; small programs do not.
 - Some programs for x86-64 whose threads change maps or sets were up to 30 times slower
   than others like them. A number that the threads share could lie across the border of
   a cache line, depending on what else was in the executable.
