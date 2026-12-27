@@ -13180,10 +13180,24 @@ impl<M: Machine> Emitter<M> {
                 let matched_return = return_annotation.as_ref().and_then(|wanted| {
                     // Those of functions passed along are not among them: they
                     // are no values here.
-                    value_annotations
-                        .iter()
-                        .position(|annotation| annotation.as_deref() == Some(wanted.as_str()))
-                        .map(|position| argument_types[position])
+                    // Nor can they be told from the others: of two functions
+                    // for one `'a`, only the body says which it answers.
+                    let of = |wanted: &str| {
+                        let position = value_annotations
+                            .iter()
+                            .position(|annotation| annotation.as_deref() == Some(wanted))?;
+                        let ty = argument_types[position];
+                        let alone = param_annotations
+                            .iter()
+                            .filter(|annotation| annotation.as_deref() == Some(wanted))
+                            .count()
+                            == 1;
+                        (alone || !matches!(without_null(ty), ValueType::Closure(_))).then_some(ty)
+                    };
+                    of(wanted).or_else(|| {
+                        let present = klassic_types::nullable_annotation(wanted)?;
+                        nullable_elem(of(present)?).map(nullable)
+                    })
                 });
                 let mut locals = signature.clone();
                 // The lambda parameters must be visible while the body's type

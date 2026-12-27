@@ -1,0 +1,44 @@
+// Generic functions at values that may be null, and at several functions.
+import std.list
+
+def maybe(x: 'a): 'a? = x
+def pick(x: 'a, c: Boolean): 'a? = if(c) x else null
+def bytes(): List<UInt8> = []
+def names(): List<String> = []
+
+// Lists of sized numbers next to lists of those that may be null.
+def orTwice(x: UInt8?, c: Boolean) = if(c) bytes() else [x, x]
+println(orTwice(null, false))
+println(orTwice(uint8(3), false))
+println(orTwice(null, true))
+def twiceOr(x: Int16?, c: Boolean) = if(c) [x, x] else [int16(1)]
+println(twiceOr(null, true))
+println(twiceOr(null, false))
+def nested(x: UInt8?) = [[uint8(1)], [x]]
+println(nested(null))
+
+// An empty collection is not null.
+println(maybe(names()) == null)
+println(pick(names(), true) == null)
+println(pick(names(), false) == null)
+println(maybe(maybe(names())) == null)
+
+// Such a value as a part of others.
+def second(p: (UInt8, 'b)): 'b = p._2
+println(second((uint8(2), maybe(names()))))
+def howMany(p: List<List<String>?>): Int = p.size()
+println(howMany([maybe(names()), null, maybe(["a"])]))
+
+// Which of two functions a generic function answers.
+def firstOf(y: 'a, v: 'a): 'a = y
+def given(x: 'a, b: Boolean): 'a = x
+def inTurn(x: 'a, y: 'a): 'a = firstOf(y, given(x, true))
+println(inTurn((v: Int) => v + 1, (v: Int) => v * 5)(3))
+def local(x: 'a, y: 'a): 'a = {
+  def l(v: 'a): 'a = y
+  l({ def m(b: Boolean): 'a = x; m(true) })
+}
+println([1 2].map(local((v: Int) => v + 1, (v: Int) => v * 5)))
+def swapped(x: 'a, y: 'a, n: Int): 'a = if(n == 0) x else swapped(y, x, n - 1)
+println(swapped((v: Int) => v + 1, (v: Int) => v * 5, 3)(3))
+println(swapped((v: Int) => v + 1, (v: Int) => v * 5, 4)(3))
