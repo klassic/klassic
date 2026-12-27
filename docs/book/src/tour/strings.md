@@ -62,7 +62,7 @@ val mixed = "count = " + 42
 | Function | Behaviour |
 |---|---|
 | `length(s)` | Character (code point) count |
-| `substring(s, i, j)` | Characters `[i, j)`; positions outside `s` mean its ends |
+| `substring(s, i, j)` | Characters `[i, j)`; positions outside `s` mean its ends, and `s.substring(i)` goes to the end |
 | `at(s, i)`, `s[i]` | One-character string at index; a run-time error if there is none |
 | `trim(s)`, `trimLeft(s)`, `trimRight(s)` | Strip ASCII whitespace |
 | `toLowerCase(s)`, `toUpperCase(s)` | ASCII case shift |

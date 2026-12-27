@@ -64,6 +64,8 @@ def weight(t: Tree): Int = t match { case Leaf(n) | Node(_, _, n) => n }
 println(weight(Node(Leaf(1), Leaf(2), 7)))   // 7
 ```
 
+It works inside a pattern as well: `case Some(1 | 2)`, `case (0 | 1, "a" | "b")`.
+
 `case null` matches a value that is not there, such as what a map gives for a
 key it does not have. In the arms behind it the value is no longer nullable:
 

@@ -61,8 +61,8 @@ mod tests {
     fn methods_leave_out_the_receiver() {
         let params = |receiver, name| builtin_method_doc(receiver, name).map(|doc| doc.params);
         assert_eq!(
-            params("String", "padStart"),
-            Some("(width, fill)".to_owned())
+            params("String", "replaceAll"),
+            Some("(old, new)".to_owned())
         );
         assert_eq!(params("Map", "keys"), Some("()".to_owned()));
         assert_eq!(params("List", "map"), Some("(f)".to_owned()));

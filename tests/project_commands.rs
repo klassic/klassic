@@ -841,6 +841,34 @@ fn a_variable_of_a_module_begins_at_its_declaration() {
 
 /// Where two modules could be meant, nothing is chosen silently.
 #[test]
+fn fields_of_modules_have_default_values() {
+    let project = Project::new(
+        "default-fields",
+        &[
+            (
+                "conf.kl",
+                "module conf\nprivate def port(): Int = 8080\n\
+                 record Options { host: String; port: Int = port() }\n\
+                 record Same { x: Int = 1 }\n",
+            ),
+            (
+                "other.kl",
+                "module other\nrecord Same { x: Int = 2; y: String = \"o\" }\n\
+                 def make(): Same = #Same()\n",
+            ),
+            (
+                "main.kl",
+                "import conf\nimport other.{make}\n\
+                 println(#Options(\"h\"))\nprintln(#Same())\nprintln(make())\n",
+            ),
+        ],
+    );
+    let (status, stdout, stderr) = project.run(&["main.kl"]);
+    assert_eq!((status, stderr.as_str()), (Some(0), ""));
+    assert_eq!(stdout, "#Options(h, 8080)\n#Same(1)\n#Same(2, o)\n");
+}
+
+#[test]
 fn a_name_of_two_modules_must_be_said() {
     let project = Project::new(
         "unclear",
@@ -1404,22 +1432,30 @@ fn names_of_other_languages_are_answered() {
             "expects 2 arguments but got 1; it is `area(w: Int, h: Int)`",
         ),
         (
-            "println(\"7\".padStart(3))",
-            "expects 2 arguments but got 1; it is `padStart(width, fill)`",
+            "println(\"7\".repeat())",
+            "expects 1 argument but got 0 -- it is `repeat(count)`, a (Int) => String",
         ),
         (
             "import std.list\nprintln([1 2].slice(1))",
-            "expects 2 arguments but got 1; it is `slice(from, to)`",
+            "expects 2 arguments but got 1 -- it is `slice(from, to)`, a ",
         ),
         (
             "println(#P())",
             "expects 1 field but got 0; it is `#P(x: Int)`",
         ),
         (
-            "import std.list\n[1].zipWithIndex().map(((x, i)) => x)",
+            "[record { x: 1; i: 2 }].map(((x, i)) => x)",
             "a record is no tuple",
         ),
         ("println(#P(1) * #P(2))", "an extension method `times`"),
+        (
+            "import std.list\n[1].zipWithIndex().map((p) => p.item)",
+            "a tuple has `t._1`",
+        ),
+        (
+            "import std.concurrent\nlock().synchronized(() => 1)",
+            "it has `hold`,",
+        ),
     ];
     let texts = cases.map(|(program, _)| format!("{record}{program}\n"));
     let names: Vec<String> = (0..cases.len())

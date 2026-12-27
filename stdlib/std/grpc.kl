@@ -10,7 +10,7 @@ import std.net.{connect}
 import std.protobuf
 import std.result.{attempt}
 import std.time.{nowMillis}
-import std.tls.{connectTls}
+import std.tls.{connectTlsFor}
 
 // gRPC: calls of functions in other programs, over HTTP/2 and with the messages of a `.proto`
 // file, which std.protobuf reads while the program runs. Requests and answers are values of the
@@ -156,7 +156,11 @@ private def grpcConnection(client: #GrpcClient, timeout: Int): #Http2Client = cl
   if(client.open.size() > 0 && !client.open[0].isOpen()) client.open.pop()
   if(client.open.size() == 0) {
     val made = attempt(() => {
-      val c = if(client.secure) connectTls(client.host, client.port, client.roots, timeout, ["h2"]) else connect(client.host, client.port)
+      val (spoken, c) = if(client.secure) connectTlsFor(client.host, client.port, ["h2"], client.roots, timeout) else ("h2", connect(client.host, client.port))
+      if(spoken != "h2") {
+        c.close()
+        __fail("the server does not speak HTTP/2")
+      }
       c.timeout(timeout)
       http2Client(c)
     })

@@ -5,9 +5,9 @@ import std.concurrent.{channel, lock}
 import std.time.{nowMillis}
 import std.net
 
-// HTTP/2 (RFC 9113) from the side of a server: many requests at once over one
-// connection. `serve` and `serveTls` of std.http speak it by themselves with clients
-// that ask for it, so a program needs nothing from here.
+// HTTP/2 (RFC 9113): many requests at once over one connection. `serve`, `serveTls` and
+// `session` of std.http speak it by themselves with others that do, so a program needs
+// nothing from here.
 
 // ---------- headers (RFC 7541) ------------------------------------------------------------------
 
@@ -909,8 +909,9 @@ def http2IsLeft(h: #Http2): Boolean = h.state[7] == 1
 // `state` holds 1 once the answer is over, 1 once the server has said that it did
 // nothing with the request, and 1 once the request is over. `window` holds how much more the server
 // takes, and how much was read that it has not been told of. `why` says what went wrong.
-// `until` is when the answer has to be over, or 0.
-record Http2Call { id: Int; parts: Array<String>; headers: Array<List<(String, String)>>; state: Array<Int>; window: Array<Long>; why: Array<String>; until: Long }
+// `until` is when the answer has to be over, or 0; `patience` is for how many milliseconds nothing
+// may happen, or 0.
+record Http2Call { id: Int; parts: Array<String>; headers: Array<List<(String, String)>>; state: Array<Int>; window: Array<Long>; why: Array<String>; until: Long; patience: Int }
 
 // A connection for requests, of several threads at once. A thread that waits for something reads for
 // all of them, unless another one does; what is to be sent goes to `pending`, and the thread that
@@ -1032,9 +1033,12 @@ private def http2Hear(h: #Http2Client, waits: Boolean): Unit = {
     if(length > 16384) http2Part(h, http2Size, "the server sent a frame that is too long")
     else if(c.held() >= 9 && c.held() >= 9 + length) {
       val head = c.readBytes(9)
-      val body = c.readBytes(length)
+      // Data that nothing fills up is only handed on.
+      val isText = head[3] == 0BY && (int(head[4]) & 8) == 0
+      val text = if(isText) c.readText(length) else ""
+      val body = if(isText) Array#new(0, 0BY) else c.readBytes(length)
       val answers: Array<String> = Array#empty()
-      val code = h.guard.hold(() => http2Obey(h, int(head[3]), int(head[4]), int(http2Number(head, 5) & 2147483647L), body, answers))
+      val code = h.guard.hold(() => http2Obey(h, int(head[3]), int(head[4]), int(http2Number(head, 5) & 2147483647L), body, text, answers))
       if(answers.size() > 0) http2Say(h, join(answers.toList(), ""))
       if(code != 0) http2Part(h, code, "the server broke the rules of HTTP/2 (#{http2Name(code)})")
     } else if(!c.gather()) {
@@ -1058,9 +1062,9 @@ private def http2Name(code: Int): String = {
   if(code >= 0 && code < size(names)) names[code] else "error #{code}"
 }
 
-// Under the guard: do what a frame says. What there is to answer goes to `answers`; the result is 0,
+// Under the guard: do what a frame says. Data that nothing fills up is in `text`, all else in `body`. What there is to answer goes to `answers`; the result is 0,
 // or why the connection has to end.
-private def http2Obey(h: #Http2Client, kind: Int, flags: Int, id: Int, body: Array<Byte>, answers: Array<String>): Int = {
+private def http2Obey(h: #Http2Client, kind: Int, flags: Int, id: Int, body: Array<Byte>, text: String, answers: Array<String>): Int = {
   if(h.state[3] != 0 && (kind != 9 || id != h.state[3])) return http2Protocol
   if(h.state[8] == 0 && (kind != 4 || (flags & 1) != 0)) return http2Protocol
   val isForAll = kind == 4 || kind == 6 || kind == 7
@@ -1068,20 +1072,23 @@ private def http2Obey(h: #Http2Client, kind: Int, flags: Int, id: Int, body: Arr
   if(isForAll && id != 0 || isForOne && id == 0 || id != 0 && (id % 2 == 0 || id >= h.state[0])) return http2Protocol
   val call = h.calls[0].get(id)
   if(kind == 0) {
-    val inside = http2Inside(body, flags, false)
+    val inside = if((flags & 8) == 0) body else http2Inside(body, flags, false)
     if(inside == null) return http2Protocol
-    h.window[2] = h.window[2] + long(body.size())
+    val given = if((flags & 8) == 0) text else rawText(inside)
+    val size = String#byteLength(given)
+    val whole = if((flags & 8) == 0) size else body.size()
+    h.window[2] = h.window[2] + long(whole)
     if(h.window[2] > long(http2Window * 4)) {
       answers.push(http2Frame(8, 0, 0, http2Four(h.window[2])))
       h.window[2] = 0L
     }
     if(call != null) {
       if(call.headers.size() == 0) return http2Protocol
-      call.window[2] = call.window[2] + long(inside.size())
+      call.window[2] = call.window[2] + long(size)
       // What fills a frame up is read at once.
-      call.window[1] = call.window[1] + long(body.size() - inside.size())
+      call.window[1] = call.window[1] + long(whole - size)
       if(call.window[1] + call.window[2] > long(http2Window)) return http2FlowControl
-      if(inside.size() > 0) call.parts.push(rawText(inside))
+      if(size > 0) call.parts.push(given)
       if((flags & 1) != 0) http2Over(h, call)
     }
     0
@@ -1202,6 +1209,9 @@ private def http2Adopt(h: #Http2Client, flags: Int, body: Array<Byte>, answers: 
   0
 }
 
+// By when something has to happen.
+private def http2Until(call: #Http2Call): Long = if(call.patience == 0) call.until else nowMillis() + long(call.patience)
+
 private def http2Late(h: #Http2Client, call: #Http2Call): 'a = {
   http2Stop(h, call)
   __fail("the answer did not come in time")
@@ -1221,8 +1231,9 @@ private def http2Stop(h: #Http2Client, call: #Http2Call): Unit = {
 
 extension (this: Http2Client) {
   // Begin a request with `headers`, which start with those like `:method`. `ends` if it has no body. `until`
-  // is the time by which the answer has to be complete, 0 for none.
-  def begin(headers: List<(String, String)>, ends: Boolean, until: Long = 0L): #Http2Call = {
+  // is the time by which the answer has to be complete, 0 for none; with a `patience`, it may take any time
+  // as long as something happens within so many milliseconds.
+  def begin(headers: List<(String, String)>, ends: Boolean, until: Long = 0L, patience: Int = 0): #Http2Call = {
     val made: Array<#Http2Call> = Array#empty()
     // See first whether the server has closed the connection meanwhile.
     val looks = this.guard.hold(() => {
@@ -1235,10 +1246,10 @@ extension (this: Http2Client) {
       if(problem != "") http2Break(this, problem)
       this.guard.hold(() => { this.state[1] = 0 })
     }
-    val isThere = http2Await(this, until, () => {
+    val isThere = http2Await(this, if(patience == 0) until else nowMillis() + long(patience), () => {
       if(this.why.size() > 0 || this.state[7] >= 0 || this.state[0] > 2147483000) true
       else if(Map#size(this.calls[0]) < this.state[5]) {
-        val call = #Http2Call(this.state[0], Array#empty(), Array#empty(), Array#new(3, 0), Array#fromList([this.window[1], 0L, 0L]), Array#empty(), until)
+        val call = #Http2Call(this.state[0], Array#empty(), Array#empty(), Array#new(3, 0), Array#fromList([this.window[1], 0L, 0L]), Array#empty(), until, patience)
         if(ends) call.state[2] = 1
         this.state[0] = this.state[0] + 2
         this.calls[0] = Map#put(this.calls[0], call.id, call)
@@ -1262,7 +1273,7 @@ extension (this: Http2Client) {
     while(goesOn) {
       val count = Array#new(1, 0L)
       val start = from
-      val isThere = http2Await(this, call.until, () => {
+      val isThere = http2Await(this, http2Until(call), () => {
         val left = long(total - start)
         mutable most = if(left > long(this.state[6])) long(this.state[6]) else left
         if(most > call.window[0]) most = call.window[0]
@@ -1295,14 +1306,14 @@ extension (this: Http2Client) {
 
   // Wait for the headers of the answer.
   def headersOf(call: #Http2Call): List<(String, String)> = {
-    if(!http2Await(this, call.until, () => call.headers.size() > 0 || call.state[0] == 1)) http2Late(this, call)
+    if(!http2Await(this, http2Until(call), () => call.headers.size() > 0 || call.state[0] == 1)) http2Late(this, call)
     if(call.headers.size() == 0) __fail(if(call.why.size() > 0) call.why[0] else "the server gave no answer")
     call.headers[0]
   }
 
   // Wait until more of the body of the answer arrives and return it, "" at the end.
   def readSome(call: #Http2Call): String = {
-    if(!http2Await(this, call.until, () => call.parts.size() > 0 || call.state[0] == 1)) http2Late(this, call)
+    if(!http2Await(this, http2Until(call), () => call.parts.size() > 0 || call.state[0] == 1)) http2Late(this, call)
     val told: Array<String> = Array#empty()
     val text = this.guard.hold(() => {
       val all = join(call.parts.toList(), "")
@@ -1326,6 +1337,9 @@ extension (this: Http2Client) {
 
   // Give a request up, unless its answer is complete.
   def stop(call: #Http2Call): Unit = http2Stop(this, call)
+
+  // Whether no request is under way.
+  def isIdle(): Boolean = this.guard.hold(() => Map#size(this.calls[0]) == 0)
 
   // Whether another request can begin.
   def isOpen(): Boolean = this.guard.hold(() => this.why.size() == 0 && this.state[7] < 0 && this.state[0] < 2147483000)

@@ -1085,6 +1085,10 @@ fn peel_block(expr: &Expr) -> &Expr {
 /// way. Nesting is respected, so `Pair<List<Int>, Int>` gives two arguments.
 fn split_type_arguments(text: &str) -> Option<(&str, Vec<String>)> {
     let open = text.find('<')?;
+    // `() => List<Int>` is a function.
+    if text[..open].contains('(') {
+        return None;
+    }
     let inner = text.strip_suffix('>')?.get(open + 1..)?;
     let mut arguments = Vec::new();
     let mut depth = 0usize;
@@ -2167,8 +2171,14 @@ impl<M: Machine> Emitter<M> {
         }
         // An array changes in place, whoever asks for it. Without a function
         // in it there is one instantiation: two that name themselves could
-        // not be told to be the same.
+        // not be told to be the same. Nor is there an end to the lambdas in a
+        // lazy list, `Cons(head: a, tail: () => Stream<a>)`, each of which
+        // captures the one before it.
+        let declares_function = |fields: &Vec<String>| fields.iter().any(|f| f.contains("=>"));
         let open = self.is_array_enum(enum_index)
+            || self.enum_annotations[enum_index]
+                .iter()
+                .any(declares_function)
             || (self.open_annotations && arguments.iter().any(|text| text.contains("=>")));
         // `#P` and `P` are one type.
         let written = arguments
@@ -2529,25 +2539,24 @@ impl<M: Machine> Emitter<M> {
             self.emit_enum_object(tag, &parts);
         }
         // An enum with no type parameters has one shape for every value, taken
-        // from its declaration; only a generic one varies per value.
-        if !self.enum_is_generic[enum_index]
-            && let Some(shape) = self.canonical_enum_shape(enum_index, span)
-        {
-            // A function that goes into a payload becomes one of those a call
-            // of the payload can reach.
-            let declared = self.enum_shapes[shape as usize].1[tag].clone();
-            for (given, declared) in payload.into_iter().zip(declared) {
-                self.merge_types(given, declared);
-            }
+        // from its declaration. A generic one whose arguments this constructor
+        // pins down has one too, which is what keeps a self-referential one
+        // from describing one more level on every use.
+        let declared = if self.enum_is_generic[enum_index] {
+            self.canonical_applied_enum_shape(enum_index, tag, &payload, span)
+        } else {
+            self.canonical_enum_shape(enum_index, span)
+        };
+        let Some(shape) = declared else {
+            let shape = self.intern_enum_shape(enum_index, tag, payload);
             return Ok(ValueType::Enum(shape));
+        };
+        // A function that goes into a payload becomes one of those a call of
+        // the payload can reach.
+        let declared = self.enum_shapes[shape as usize].1[tag].clone();
+        for (given, declared) in payload.into_iter().zip(declared) {
+            self.merge_types(given, declared);
         }
-        // A generic enum whose arguments this constructor pins down has a
-        // canonical shape too, which is what keeps a self-referential one from
-        // describing one more level on every use.
-        if let Some(shape) = self.canonical_applied_enum_shape(enum_index, tag, &payload, span) {
-            return Ok(ValueType::Enum(shape));
-        }
-        let shape = self.intern_enum_shape(enum_index, tag, payload);
         Ok(ValueType::Enum(shape))
     }
 
@@ -2777,7 +2786,9 @@ impl<M: Machine> Emitter<M> {
             return actual == expected
                 || self.fits(elem_value_type(actual), elem_value_type(expected));
         }
-        assignable(actual, expected)
+        // Nothing gets there from what ends the program.
+        actual == ValueType::Never
+            || assignable(actual, expected)
             || (!matches!(expected, ValueType::Nullable(_))
                 && is_kept_alike(actual, expected)
                 && self.merge_types(actual, expected).is_some_and(|merged| {

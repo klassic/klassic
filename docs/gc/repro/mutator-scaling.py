@@ -9,6 +9,11 @@ import subprocess
 import tempfile
 import time
 
+# A virtual machine whose processors are busy elsewhere for a moment runs even
+# independent threads one after another. Threads that hold each other up do so
+# every time, so one parallel run is the proof.
+ATTEMPTS = 3
+
 
 def workload(rounds):
     lines = ["""def work(rounds: Int): Long = {
@@ -113,20 +118,25 @@ def main():
             each = args.rounds // count
             blocks, rest = divmod(each, 97)
             expected = count * (blocks * 4753 + rest * (rest + 1) // 2)
-            stdout, stderr, wall, user, system = measure([program, *(["worker"] * count)])
-            if int(stdout) != expected:
-                raise SystemExit(f"{count} mutators: expected {expected}, got {stdout!r}")
-            stats = json.loads(stderr.splitlines()[0])
-            if any(stats[name] for name in ("collections", "old_only_collections", "mark_cycles")):
-                raise SystemExit(f"{count} mutators: unexpected GC work: {stats}")
-            print(f"{count} mutators, {each * count} iterations: "
-                  f"wall={wall:.3f}s user={user:.3f}s sys={system:.3f}s", flush=True)
-            if os.getenv("KLASSIC_REQUIRE_PARALLEL") == "1" and count > 1:
+            for attempt in range(ATTEMPTS):
+                stdout, stderr, wall, user, system = measure([program, *(["worker"] * count)])
+                if int(stdout) != expected:
+                    raise SystemExit(f"{count} mutators: expected {expected}, got {stdout!r}")
+                stats = json.loads(stderr.splitlines()[0])
+                if any(stats[name] for name in ("collections", "old_only_collections", "mark_cycles")):
+                    raise SystemExit(f"{count} mutators: unexpected GC work: {stats}")
+                print(f"{count} mutators, {each * count} iterations: "
+                      f"wall={wall:.3f}s user={user:.3f}s sys={system:.3f}s", flush=True)
                 # Windows workers spin briefly at startup before sleeping.
                 # The longer Windows workload must clear that fixed overhead.
                 minimum_excess = 0.25 if os.name == "nt" else 0
-                if user <= wall * 1.10 or user - wall <= minimum_excess:
+                if count == 1 or user > wall * 1.10 and user - wall > minimum_excess:
+                    break
+                if os.getenv("KLASSIC_REQUIRE_PARALLEL") != "1":
+                    break
+                if attempt == ATTEMPTS - 1:
                     raise SystemExit(f"No parallel execution measured with {count} mutators")
+                time.sleep(2)
 
 
 if __name__ == "__main__":

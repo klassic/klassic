@@ -59,6 +59,20 @@ def app(name: String): Unit = {
   val base = "http://127.0.0.1:#{listener.port}"
   val clients = [1 2 3].map((_) => task(() => { val s = session(); mutable i = 0; while(i < 20) { s.get(base + "/a"); i += 1 }; s.close(); 1 }))
   foreach(c in clients) { c.await() }
+  // One session for several threads: each answer belongs to the question of its thread.
+  val shared = session()
+  val askers = [1 2 3 4 5 6].map((k) => task(() => {
+    mutable right = 0
+    mutable i = 0
+    while(i < 20) {
+      if(shared.get(base + "/of#{k}").body == "#{name} #{i + 1}") right += 1
+      i += 1
+    }
+    right
+  }))
+  println(askers.map((asker) => asker.await()))
+  println(shared.open.size() <= 6)
+  shared.close()
   println(get(base + "/a").body)
   listener.close()
   server.await()

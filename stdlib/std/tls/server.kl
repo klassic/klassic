@@ -173,7 +173,7 @@ private def tlsAccept(t: #TlsState, who: #TlsIdentity, protocols: List<String>):
   parts.push(rawText(tlsRecord(22, answer)))
   if(!retry) { parts.push(rawText(tlsRecord(20, Array#fromList([1BY])))) }
 
-  val state = #TlsState(c, cipher == 4865, t.keys, t.state, t.waiting, t.prepared)
+  val state = #TlsState(c, cipher == 4865, t.keys, t.state, t.waiting, t.prepared, t.spoken)
   val secrets = tlsSchedule(shared, messages)
   tlsUse(state, 0, secrets[0])
   tlsUse(state, 1, secrets[1])

@@ -160,6 +160,9 @@ uint16(x: number) -- Convert to a UInt16; an error if it does not fit.
 uint32(x: number) -- Convert to a UInt32; an error if it does not fit.
 uint64(x: number) -- Convert to a UInt64; an error if it is negative.
 uint8(x: number) -- Convert to a UInt8, which is Byte; an error if it does not fit.
+String.padEnd(width, fill: String = " ") -- Append `fill` until the text has `width` characters.
+String.padStart(width, fill: String = " ") -- Put `fill` in front until the text has `width` characters, to align right.
+String.substring(from, to: Int = the end) -- The characters from index `from` up to but without `to`.
 String.contains(part) -- Whether a part occurs in the text.
 String.isEmpty() -- Whether the text has no characters.
 String.isInteger() -- Whether the text is a whole number that fits an Int.

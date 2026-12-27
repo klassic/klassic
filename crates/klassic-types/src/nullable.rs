@@ -331,8 +331,8 @@ impl TypeChecker {
                     self.want(held, value);
                 }
             }
-            (Expr::Call { .. } | Expr::RecordConstructor { .. }, target) => {
-                self.wanted.insert(key(expr), target.clone());
+            (Expr::Call { .. } | Expr::RecordConstructor { .. }, _) => {
+                self.wanted.insert(key(expr), expected);
             }
             _ => {}
         }
@@ -340,7 +340,45 @@ impl TypeChecker {
 
     /// The type that `want` noted for `expr`.
     pub(super) fn wanted_of(&mut self, expr: &Expr) -> Option<Type> {
-        self.wanted.remove(&key(expr))
+        let wanted = self.wanted.remove(&key(expr))?;
+        Some(without_null(&wanted).clone())
+    }
+
+    /// The type a call in a place for `wanted` is made for, null included, if
+    /// only that place says which it is: `if(c) decode(text) else name` reads
+    /// a `String?` where one is declared, not a `String` after its `else`.
+    pub(super) fn answer_as_wanted(
+        &mut self,
+        expr: &Expr,
+        function: &Type,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let Some(wanted @ Type::Nullable(_)) = self.wanted.get(&key(expr)).cloned() else {
+            return Ok(());
+        };
+        let Expr::Call { callee, .. } = expr else {
+            return Ok(());
+        };
+        let Expr::Identifier { name, .. } = callee.as_ref() else {
+            return Ok(());
+        };
+        let Type::Function(params, result) = self.resolve(function) else {
+            return Ok(());
+        };
+        let result = self.resolve(&result);
+        // One of the function's own, not that of an argument, or of something
+        // around the call whose type is not known yet.
+        let declared = self.lookup(name).map(|binding| binding.ty.clone());
+        let is_own = matches!(result, Type::Var(_))
+            && !params
+                .iter()
+                .any(|param| self.mentions(param, |ty| matches!(ty, Type::Var(_))))
+            && matches!(declared.map(|ty| self.resolve(&ty)), Some(Type::Function(_, declared))
+                if self.resolve(&declared) != result);
+        if is_own {
+            self.unify(result, wanted, span)?;
+        }
+        Ok(())
     }
 
     /// Let the open arguments of `made`, the type a constructor makes, be those

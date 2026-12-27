@@ -259,7 +259,7 @@ mod tests {
             assert!(!entry.comment.is_empty(), "{} in builtins.txt", entry.code);
         }
         let has = |code: &str| assert!(page.entries.iter().any(|it| it.code == code), "{code}");
-        has("def padStart(width: Int, fill: String): String");
+        has("def padStart(width: Int, fill: String = \" \"): String");
         has("def Map#keys(map: Map<'a, 'b>): List<'a>");
         has("def foldLeft(initial: 'b, f: ('b, a) => 'b): 'b");
         has("def assertResult(expected: 'a)(actual: 'a): Unit");

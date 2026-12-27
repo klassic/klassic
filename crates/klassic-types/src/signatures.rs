@@ -11,6 +11,9 @@ use crate::has_builtin_method;
 /// More declarations than this say nothing about the one that was meant.
 const MOST_SHOWN: usize = 2;
 
+/// What a message about a method ends with, before its type.
+pub(super) const TYPE_OF_METHOD: &str = " -- it is a ";
+
 /// Append the declaration to a message about the number of arguments, and to
 /// those that were found with it.
 pub(super) fn explain_counts(program: &Expr, error: &mut Diagnostic) {
@@ -33,7 +36,11 @@ fn explain(program: &Expr, error: &mut Diagnostic) {
         known.extend(builtin(&called, count));
     }
     if !known.is_empty() && known.len() <= MOST_SHOWN {
-        error.message += &format!("; it is `{}`", known.join("` or `"));
+        let known = known.join("` or `");
+        error.message = match error.message.split_once(TYPE_OF_METHOD) {
+            Some((message, ty)) => format!("{message} -- it is `{known}`, a {ty}"),
+            None => format!("{}; it is `{known}`", error.message),
+        };
     }
 }
 
@@ -43,6 +50,7 @@ fn expected_count(message: &str) -> Option<usize> {
     let (count, rest) = rest.split_once(' ')?;
     let (noun, given) = rest.split_once(" but got ")?;
     // Something else may be said about it already.
+    let given = given.split(TYPE_OF_METHOD).next()?;
     given.parse::<usize>().ok()?;
     if !matches!(noun, "argument" | "arguments" | "field" | "fields") {
         return None;

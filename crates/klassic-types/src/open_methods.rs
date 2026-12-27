@@ -10,6 +10,7 @@
 
 use klassic_span::{Diagnostic, Span};
 
+use super::operators::OPERATOR;
 use super::{
     Constraint, FOREACH, INDEX, Origin, StoredType, Type, TypeChecker, USER_EXTENSION_METHODS,
     free_vars, type_error,
@@ -25,6 +26,11 @@ impl Constraint {
 
     pub(super) fn is_method(&self) -> bool {
         self.method().is_some()
+    }
+
+    /// Whether it asks for an operator instead of a method.
+    pub(super) fn is_operator(&self) -> bool {
+        self.method().is_some_and(|name| name.starts_with(OPERATOR))
     }
 }
 
@@ -232,6 +238,9 @@ impl TypeChecker {
             return Ok(());
         };
         let span = origin.span;
+        if let Some(method) = name.strip_prefix(OPERATOR) {
+            return self.solve_open_operator(receiver, method, span);
+        }
         let method = if name == INDEX {
             self.index_type(receiver, span)?
         } else if name == FOREACH {
