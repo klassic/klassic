@@ -133,12 +133,12 @@ the order of the declaration:
 ```klassic
 record Place { x: Int; y: Int }
 
-def where(p: #Place): String = p match {
+def describe(p: #Place): String = p match {
   case #Place(0, 0) => "at the origin"
   case #Place(x, 0) => "on the axis, at #{x}"
   case #Place(_, y) => "at height #{y}"
 }
-println(where(#Place(3, 0)))   // on the axis, at 3
+println(describe(#Place(3, 0)))   // on the axis, at 3
 
 val #Place(across, up) = #Place(4, 5)
 println(across + up)           // 9
