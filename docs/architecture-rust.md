@@ -416,7 +416,11 @@ it speaks and `server/discover` takes the place of `initialize`; older clients b
 with `initialize`. The server keeps no state, so it answers both.
 
 `src/reference.rs` makes the short pages out of what `klassic doc` finds, for the
-builtins out of the types the checker has for them. `src/repair.rs` looks for fixes
+builtins out of the types the checker has for them and the sentences in
+`builtins.txt` of `klassic-types`. `src/search.rs` answers `doc --search`: words are
+compared without endings and with those that mean the same, a rare word counts more,
+and the name of a function counts more than its comment. It parses the library but
+checks only the modules it shows, since that is what takes time. `src/repair.rs` looks for fixes
 with the code of the language server (`src/quick_fixes.rs`). `check --fix` makes only
 those that are `preferred` (there is no other candidate) and `complete` (nothing is
 left to fill in), and those for warnings only when there are no errors, since an
@@ -425,7 +429,8 @@ unfinished program may still need what it does not use yet.
 An assistant writes Klassic with the habits of the languages it knows better. Two
 tables called `habits.rs` answer them: the one in `klassic-syntax` looks at the tokens
 around a syntax error, after the parser has failed, so it never changes what a
-program means; the one in `klassic-types` knows names, methods and types.
+program means; the one in `klassic-types` knows names, methods and types. A wrong
+number of arguments is answered with the declaration (`signatures.rs`).
 
 ## Tests
 

@@ -857,11 +857,7 @@ impl Assembler {
         self.word(0x9e78_0000 | (dn << 5) | x as u32);
     }
 
-    /// `frintm dd, dn` — round toward minus infinity. Unused: this language's
-    /// `floor` truncates toward zero (see the `floor` builtin), so `fcvtzs`
-    /// alone is the whole operation. Kept because it is the natural companion
-    /// to `frintp` and the next rounding builtin will want it.
-    #[allow(dead_code)]
+    /// `frintm dd, dn` — round toward minus infinity (floor).
     pub(super) fn frintm_d(&mut self, dd: u32, dn: u32) {
         self.word(0x1e65_4000 | (dn << 5) | dd);
     }
@@ -1907,6 +1903,7 @@ impl Machine for Assembler {
         fn fabs_d(dd: u32, dn: u32);
         fn scvtf_d_from_x(dd: u32, x: Reg);
         fn fcvtzs_x_from_d(x: Reg, dn: u32);
+        fn frintm_d(dd: u32, dn: u32);
         fn frintp_d(dd: u32, dn: u32);
         fn frinta_d(dd: u32, dn: u32);
         fn frintz_d(dd: u32, dn: u32);

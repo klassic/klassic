@@ -2,8 +2,8 @@ module std.statistics
 
 import std.sorting.{sortArray}
 
-// Numbers that say something about many numbers. Where a list has too few values for
-// an answer, that is a run-time error.
+// Statistics of lists of numbers: mean, median, deviation, quantiles, correlation.
+// Where a list has too few values for an answer, that is a run-time error.
 
 // `count` values, their mean, the standard deviation, and the five values that divide
 // them into quarters.

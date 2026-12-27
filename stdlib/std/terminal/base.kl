@@ -1,3 +1,5 @@
+// Programs that somebody uses in a terminal: colors, tables, progress, questions.
+
 import std.bytes.{textOf}
 import std.string.{fromCodePoint}
 import std.unicode

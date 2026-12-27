@@ -814,6 +814,37 @@ const BUILTIN_TYPES: &[&str] = &[
     "Array", "Bool", "Boolean", "List", "Map", "Prop", "Set", "String", "Unit",
 ];
 
+/// How many type parameters a type of the language has, if it has some.
+fn builtin_parameters(name: &str) -> Option<usize> {
+    match name {
+        "List" | "Set" | "Array" => Some(1),
+        "Map" => Some(2),
+        _ => None,
+    }
+}
+
+/// The number of type arguments at the beginning of `text`, as in `<Int, a>`.
+fn argument_count(text: &str) -> usize {
+    let Some(list) = text.trim_start().strip_prefix('<') else {
+        return 0;
+    };
+    let mut depth = 0usize;
+    let mut count = 1;
+    let mut before = ' ';
+    for ch in list.chars() {
+        match ch {
+            '>' if matches!(before, '=' | '-') => {}
+            '>' if depth == 0 => break,
+            '<' | '(' | '{' => depth += 1,
+            '>' | ')' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => count += 1,
+            _ => {}
+        }
+        before = ch;
+    }
+    count
+}
+
 /// Whether the language itself has a type of this name.
 pub fn is_builtin_type(name: &str) -> bool {
     BUILTIN_TYPES.contains(&name) || type_named(name).is_some()
@@ -828,7 +859,12 @@ pub(super) fn reject_unknown_types<'a>(
     #[derive(Default)]
     struct Found {
         declared: HashSet<String>,
+        /// How many type parameters the declared types have.
+        counts: HashMap<String, usize>,
         used: Vec<(String, Span)>,
+        /// The types that are given arguments, with how many, and those of the
+        /// language that are not.
+        applied: Vec<(String, usize, Span)>,
         /// The type parameters of the declarations around.
         parameters: Vec<String>,
         /// Annotations like `List[Int]`.
@@ -844,6 +880,7 @@ pub(super) fn reject_unknown_types<'a>(
                 name, type_params, ..
             } => {
                 found.declared.insert(name.clone());
+                found.counts.insert(name.clone(), type_params.len());
                 found.parameters.extend(type_params.iter().cloned());
             }
             Expr::DefDecl { type_params, .. }
@@ -870,6 +907,15 @@ pub(super) fn reject_unknown_types<'a>(
                     && crate::habits::type_name(name).is_none();
                 if !may_be_open && !found.parameters.iter().any(|parameter| parameter == name) {
                     found.used.push((name.to_owned(), annotation.span));
+                    let behind = name.as_ptr() as usize - annotation.text.as_ptr() as usize;
+                    let given = argument_count(&annotation.text[behind + name.len()..]);
+                    // `instance Functor<List>` is about the type without them.
+                    let may_lack = matches!(expr, Expr::InstanceDeclaration { .. })
+                        || builtin_parameters(name).is_none();
+                    if given > 0 || !may_lack {
+                        let used = (name.to_owned(), given, annotation.span);
+                        found.applied.push(used);
+                    }
                 }
             }
         });
@@ -910,6 +956,25 @@ pub(super) fn reject_unknown_types<'a>(
             format!("unknown type `{name}`{hint}")
         };
         errors.push(type_error(*span, message));
+    }
+    for (name, given, span) in &found.applied {
+        let expected = match found.counts.get(name) {
+            Some(count) => Some(*count),
+            None => builtin_parameters(name).or(is_builtin_type(name).then_some(0)),
+        };
+        if let Some(expected) = expected
+            && expected != *given
+            && !errors.iter().any(|error| error.span == Some(*span))
+        {
+            let plural = if expected == 1 { "" } else { "s" };
+            errors.push(type_error(
+                *span,
+                match expected {
+                    0 => format!("`{name}` takes no type arguments"),
+                    _ => format!("`{name}` takes {expected} type argument{plural} but got {given}"),
+                },
+            ));
+        }
     }
     errors.sort_by_key(|error| error.span.map(|span| span.start));
     errors.truncate(crate::MAX_REPORTED_ERRORS);

@@ -2485,11 +2485,9 @@ impl Parser {
                 "typeclass declarations do not accept inline type-class constraints",
             ));
         }
-        match self.peek().kind {
-            TokenKind::Where => {
-                self.bump();
-            }
-            _ => return Err(Diagnostic::parse(self.peek().span, "expected `where`")),
+        // `where` may be left out, as in an `extension`.
+        if matches!(self.peek().kind, TokenKind::Where) {
+            self.bump();
         }
         match self.peek().kind {
             TokenKind::LBrace => {
@@ -2505,6 +2503,11 @@ impl Parser {
         let mut methods = Vec::new();
         self.consume_separators();
         while !matches!(self.peek().kind, TokenKind::RBrace) {
+            if matches!(self.peek().kind, TokenKind::Def) {
+                methods.push(self.parse_typeclass_method()?);
+                self.consume_separators();
+                continue;
+            }
             let (method, _) = self.expect_identifier()?;
             let annotation = self
                 .parse_optional_type_annotation(&[
@@ -2538,20 +2541,73 @@ impl Parser {
         })
     }
 
+    /// `def show(x: 'a): String` in a type class, the same as
+    /// `show: ('a) => String`.
+    fn parse_typeclass_method(&mut self) -> Result<TypeClassMethod, Diagnostic> {
+        self.bump();
+        let (name, name_span) = self.expect_identifier()?;
+        self.expect_lparen()?;
+        let parameters = self.parse_parameters()?;
+        if let Some((_, value)) = parameters.defaults.first() {
+            return Err(Diagnostic::parse(
+                value.span(),
+                "a method of a type class cannot have default arguments",
+            ));
+        }
+        if let Some((_, pattern)) = parameters.parts.first() {
+            return Err(Diagnostic::parse(
+                pattern.span(),
+                "a method of a type class cannot take its parameters apart",
+            ));
+        }
+        let mut types = Vec::new();
+        for (parameter, annotation) in parameters.names.iter().zip(parameters.annotations) {
+            let Some(annotation) = annotation else {
+                return Err(Diagnostic::parse(
+                    name_span,
+                    format!("the parameter `{parameter}` of a method of a type class needs a type"),
+                ));
+            };
+            types.push(annotation.text);
+        }
+        let result = self
+            .parse_optional_type_annotation(&[
+                TokenMarker::Newline,
+                TokenMarker::Semicolon,
+                TokenMarker::RBrace,
+                TokenMarker::Assign,
+            ])?
+            .ok_or_else(|| {
+                Diagnostic::parse(name_span, "a method of a type class needs a result type")
+            })?;
+        if matches!(self.peek().kind, TokenKind::Assign) {
+            return Err(Diagnostic::parse(
+                self.peek().span,
+                "a type class only declares its methods; each `instance` defines them",
+            ));
+        }
+        Ok(TypeClassMethod {
+            name,
+            annotation: TypeAnnotation {
+                text: format!("({}) => {}", types.join(", "), result.text),
+                span: name_span.merge(result.span),
+            },
+        })
+    }
+
     fn parse_instance_declaration(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span;
         let (class_name, class_span) = self.expect_identifier()?;
         let (for_type, for_type_annotation) = self.parse_instance_target_type()?;
-        match self.peek().kind {
-            TokenKind::Where => {
-                self.bump();
+        let constraints = if matches!(self.peek().kind, TokenKind::Where) {
+            self.bump();
+            if matches!(self.peek().kind, TokenKind::LBrace) {
+                Vec::new()
+            } else {
+                self.parse_instance_constraints()?
             }
-            _ => return Err(Diagnostic::parse(self.peek().span, "expected `where`")),
-        }
-        let constraints = if matches!(self.peek().kind, TokenKind::LBrace) {
-            Vec::new()
         } else {
-            self.parse_instance_constraints()?
+            Vec::new()
         };
         match self.peek().kind {
             TokenKind::LBrace => {
@@ -2686,7 +2742,7 @@ impl Parser {
             .span
             .merge(self.tokens[annotation_end - 1].span);
         let receiver_type = TypeAnnotation {
-            text: self.render_tokens(annotation_start, annotation_end),
+            text: self.type_text(annotation_start, annotation_end)?,
             span: annotation_span,
         };
 
@@ -2798,7 +2854,7 @@ impl Parser {
             .span
             .merge(self.tokens[self.index - 1].span);
         let target = TypeAnnotation {
-            text: self.render_tokens(first, self.index),
+            text: self.type_text(first, self.index)?,
             span,
         };
         Ok(Expr::TypeAlias {
@@ -2975,7 +3031,7 @@ impl Parser {
             .span
             .merge(self.tokens[self.index - 1].span);
         Ok(TypeAnnotation {
-            text: self.render_tokens(start_index, self.index),
+            text: self.type_text(start_index, self.index)?,
             span,
         })
     }
@@ -5288,7 +5344,7 @@ impl Parser {
                     colon_span
                 };
                 return Ok(Some(TypeAnnotation {
-                    text: self.render_tokens(start_index, end_index),
+                    text: self.type_text(start_index, end_index)?,
                     span,
                 }));
             }
@@ -5308,10 +5364,31 @@ impl Parser {
                             colon_span
                         };
                         return Ok(Some(TypeAnnotation {
-                            text: self.render_tokens(start_index, end_index),
+                            text: self.type_text(start_index, end_index)?,
                             span,
                         }));
                     }
+                    depth -= 1;
+                    self.bump();
+                }
+                // `{ x: Int, y: Int }`, not the body of a function that lacks
+                // its `=`.
+                TokenKind::LBrace
+                    if self.index == start_index
+                        || matches!(
+                            self.tokens[self.index - 1].kind,
+                            TokenKind::Record
+                                | TokenKind::LParen
+                                | TokenKind::Less
+                                | TokenKind::Comma
+                                | TokenKind::Colon
+                                | TokenKind::FatArrow
+                        ) =>
+                {
+                    depth += 1;
+                    self.bump();
+                }
+                TokenKind::RBrace if depth > 0 => {
                     depth -= 1;
                     self.bump();
                 }
@@ -5360,7 +5437,10 @@ impl Parser {
     /// and its number of parts.
     fn tuple_type(&self, open: usize, end: usize) -> Option<(usize, usize)> {
         let close = self.closing_paren(open).filter(|close| *close < end)?;
-        if matches!(self.tokens[close + 1].kind, TokenKind::FatArrow) {
+        if matches!(
+            self.tokens[close + 1].kind,
+            TokenKind::FatArrow | TokenKind::Minus
+        ) {
             return None;
         }
         let mut depth = 0usize;
@@ -5391,16 +5471,176 @@ impl Parser {
                 TokenKind::RParen | TokenKind::Greater | TokenKind::RBrace => {
                     depth = depth.saturating_sub(1);
                 }
-                TokenKind::FatArrow if depth == 0 => has_arrow = true,
+                TokenKind::FatArrow | TokenKind::Minus if depth == 0 => has_arrow = true,
                 _ => {}
             }
         }
         let says_something = match self.tokens[close + 1].kind {
-            TokenKind::FatArrow => true,
+            TokenKind::FatArrow | TokenKind::Minus => true,
             TokenKind::Question => has_arrow,
             _ => close == open + 1,
         };
         (!says_something).then_some(close)
+    }
+
+    /// The text of the type between two places.
+    fn type_text(&self, start: usize, end: usize) -> Result<String, Diagnostic> {
+        self.types_text(start, end, false)
+    }
+
+    /// The same for several types with commas between them, if `several`.
+    fn types_text(&self, start: usize, end: usize, several: bool) -> Result<String, Diagnostic> {
+        let mut at = start;
+        // `List[Int]` is answered by the check of the types.
+        let in_brackets =
+            |token: &Token| matches!(token.kind, TokenKind::LBracket | TokenKind::RBracket);
+        if !self.tokens[start..end].iter().any(in_brackets) {
+            if several {
+                self.skip_types(&mut at, end, 0)?;
+            } else {
+                self.skip_type(&mut at, end, 0)?;
+            }
+            if self.type_token(&mut at, end).is_some() {
+                return Err(Diagnostic::parse(
+                    self.tokens[at].span,
+                    "this is not part of a type",
+                ));
+            }
+        }
+        Ok(self.render_tokens(start, end))
+    }
+
+    /// The token of a type at `at`, or behind the line ends there.
+    fn type_token(&self, at: &mut usize, end: usize) -> Option<&TokenKind> {
+        while *at < end && matches!(self.tokens[*at].kind, TokenKind::Newline) {
+            *at += 1;
+        }
+        (*at < end).then(|| &self.tokens[*at].kind)
+    }
+
+    /// Go over one type. The passes behind the parser read types as text and
+    /// rely on it that they are written right.
+    fn skip_type(&self, at: &mut usize, end: usize, depth: usize) -> Result<(), Diagnostic> {
+        let begin = *at;
+        let first = self.type_token(at, end).cloned();
+        if depth > MAX_TYPE_DEPTH {
+            return Err(Diagnostic::parse(
+                self.tokens[*at].span,
+                format!("this type is nested more than {MAX_TYPE_DEPTH} levels deep"),
+            ));
+        }
+        let place = *at;
+        *at += 1;
+        match first {
+            Some(TokenKind::LParen) => {
+                if !matches!(self.type_token(at, end), Some(TokenKind::RParen)) {
+                    self.skip_types(at, end, depth)?;
+                }
+                self.end_of_types(at, end, &TokenKind::RParen, ")")?;
+            }
+            Some(TokenKind::Star) => {}
+            Some(TokenKind::Record | TokenKind::LBrace) => {
+                if matches!(first, Some(TokenKind::Record)) {
+                    self.end_of_types(at, end, &TokenKind::LBrace, "{")?;
+                }
+                self.skip_row(at, end, depth)?;
+            }
+            Some(TokenKind::Hash | TokenKind::Identifier(_)) => {
+                if matches!(first, Some(TokenKind::Hash)) {
+                    if !matches!(self.type_token(at, end), Some(TokenKind::Identifier(_))) {
+                        return Err(Diagnostic::parse(
+                            self.type_span(*at, end),
+                            "expected the name of a record behind `#`",
+                        ));
+                    }
+                    *at += 1;
+                }
+                if matches!(self.type_token(at, end), Some(TokenKind::Less)) {
+                    *at += 1;
+                    self.skip_types(at, end, depth)?;
+                    self.end_of_types(at, end, &TokenKind::Greater, ">")?;
+                }
+            }
+            _ => {
+                *at = begin;
+                return Err(Diagnostic::parse(
+                    self.type_span(place, end),
+                    "expected a type",
+                ));
+            }
+        }
+        while matches!(self.type_token(at, end), Some(TokenKind::Question)) {
+            *at += 1;
+        }
+        // `(Int) -> Int` is read like `(Int) => Int`.
+        let is_arrow = match self.type_token(at, end) {
+            Some(TokenKind::FatArrow) => true,
+            Some(TokenKind::Minus) => {
+                *at += 1;
+                self.type_token(at, end) == Some(&TokenKind::Greater)
+            }
+            _ => false,
+        };
+        if is_arrow {
+            *at += 1;
+            self.skip_type(at, end, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn skip_types(&self, at: &mut usize, end: usize, depth: usize) -> Result<(), Diagnostic> {
+        self.skip_type(at, end, depth + 1)?;
+        while matches!(self.type_token(at, end), Some(TokenKind::Comma)) {
+            *at += 1;
+            self.skip_type(at, end, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    /// The fields of a structural record type, up to its `}`.
+    fn skip_row(&self, at: &mut usize, end: usize, depth: usize) -> Result<(), Diagnostic> {
+        loop {
+            match self.type_token(at, end) {
+                Some(TokenKind::RBrace) => {
+                    *at += 1;
+                    return Ok(());
+                }
+                Some(TokenKind::Comma | TokenKind::Semicolon | TokenKind::Dot) => *at += 1,
+                Some(TokenKind::Identifier(_)) => {
+                    *at += 1;
+                    self.end_of_types(at, end, &TokenKind::Colon, ":")?;
+                    self.skip_type(at, end, depth + 1)?;
+                }
+                _ => {
+                    return Err(Diagnostic::parse(
+                        self.type_span(*at, end),
+                        "expected a field `name: Type` or `}`",
+                    ));
+                }
+            }
+        }
+    }
+
+    fn end_of_types(
+        &self,
+        at: &mut usize,
+        end: usize,
+        wanted: &TokenKind,
+        shown: &str,
+    ) -> Result<(), Diagnostic> {
+        if self.type_token(at, end) != Some(wanted) {
+            return Err(Diagnostic::parse(
+                self.type_span(*at, end),
+                format!("expected `{shown}` in this type"),
+            ));
+        }
+        *at += 1;
+        Ok(())
+    }
+
+    /// Where to report something missing in a type that ends at `end`.
+    fn type_span(&self, at: usize, end: usize) -> Span {
+        self.tokens[at.min(end)].span
     }
 
     /// The text of an annotation, in which tuple types go by the name of
@@ -5812,12 +6052,13 @@ impl Parser {
                 .unwrap_or(self.peek().span)
         };
 
+        let text = self.types_text(start_index, end_index, true)?;
         captured
             .map(|for_type| {
                 (
                     for_type,
                     TypeAnnotation {
-                        text: self.render_tokens(start_index, end_index),
+                        text,
                         span: annotation_span,
                     },
                 )
@@ -5965,7 +6206,7 @@ impl Parser {
                             .span
                             .merge(self.tokens[end_index.saturating_sub(1)].span);
                         arguments.push(TypeAnnotation {
-                            text: self.render_tokens(segment_start, end_index),
+                            text: self.type_text(segment_start, end_index)?,
                             span,
                         });
                     }
@@ -5988,7 +6229,7 @@ impl Parser {
                             .span
                             .merge(self.tokens[end_index.saturating_sub(1)].span);
                         arguments.push(TypeAnnotation {
-                            text: self.render_tokens(segment_start, end_index),
+                            text: self.type_text(segment_start, end_index)?,
                             span,
                         });
                     }

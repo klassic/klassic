@@ -1,8 +1,7 @@
 module std.option
 
-// Option/Maybe ADT. `Some(value)` carries a payload; `None` is
-// nullary. Inspect with postfix `match` or the extension methods
-// below.
+// A value that may be missing: `Some(value)` or `None`. Take it apart with `match`
+// or the methods below. For most purposes `T?`, a `T` or `null`, is simpler.
 
 // `enum Option<a>` itself (with `Some` / `None`) lives in the prelude so
 // the constructors are in scope without an import; this module adds the

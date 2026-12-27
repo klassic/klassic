@@ -1,7 +1,6 @@
 module std.set
 
-// Set helpers exposed as extension methods on Set<a>. They delegate
-// to the existing `Set#*` builtins.
+// More methods of sets: transform and filter them. Each answers a new set.
 
 // Reverse a list with only the global `cons` / `foldLeft` builtins,
 // so the fold-builder below keeps insertion order.

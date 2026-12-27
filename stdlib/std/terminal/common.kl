@@ -1,5 +1,3 @@
-// Programs that somebody uses in a terminal: colors, tables, progress, questions.
-
 // ---------- memory ------------------------------------------------------------------
 
 private def terminalMemory(): Long = {

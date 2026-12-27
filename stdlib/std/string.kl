@@ -1,9 +1,7 @@
 module std.string
 
-// String helpers exposed under `std.string`. They are provided as
-// extension methods on the `String` type so user code can call them
-// in dot-notation — no naming conflict with the existing top-level
-// `length` / `trim` / ... builtins.
+// More methods of strings: words and lines, capital letters, parsing numbers,
+// characters and their code points. Those that need no import are in `builtins`.
 
 // Collapse runs of spaces to one, so a split on " " leaves no empty pieces.
 //

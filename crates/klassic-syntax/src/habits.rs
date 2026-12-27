@@ -222,6 +222,15 @@ impl Error<'_> {
         if self.message.starts_with("unterminated type annotation") {
             return self.body_without_assign();
         }
+        // Said about the inside of a type.
+        if self.message.ends_with("in this type")
+            || matches!(
+                self.message,
+                "expected a type" | "this is not part of a type"
+            )
+        {
+            return None;
+        }
         self.signs()
             .or_else(|| self.words())
             .or_else(|| match (self.kind(-1), self.kind(0)) {

@@ -118,7 +118,7 @@ private def zipWithIndexOnto(xs: List<'a>, i: Int, acc: List<('a, Int)>): List<(
   if(isEmpty(xs)) acc
   else zipWithIndexOnto(tail(xs), i + 1, cons((head(xs), i))(acc))
 
-// Pair each element with its zero-based index.
+// Enumerate: pair each element with its zero-based index.
 def zipWithIndex(xs: List<'a>): List<('a, Int)> = reverse(zipWithIndexOnto(xs, 0, []))
 
 // ---------- maxBy / minBy ---------------------------------------------------

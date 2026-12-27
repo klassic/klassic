@@ -11,9 +11,9 @@ the language and the library as they are; ask it.
 1. Before you write the first line, read the guide: the tool `docs` with topic
    `guide`, or `klassic guide`. It is short and has a table of what is written
    differently from other languages.
-2. Look functions up instead of guessing: `docs` with `search`, or with a module
-   such as `std.list` as the topic. On the command line `klassic doc --search
-   "words"` and `klassic doc --brief std.list`.
+2. Look functions up instead of guessing: `docs` with `search` and a few ordinary
+   words for what it should do, or with a module such as `std.list` as the topic. On
+   the command line `klassic doc --search "unique elements"` and `klassic doc --brief std.list`.
 3. After each edit call `fix` (`klassic check --fix FILE`). It adds missing imports,
    corrects misspelled names and reports what is left with positions. A syntax
    error hides all others, so go on until nothing is reported.

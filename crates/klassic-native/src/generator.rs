@@ -6316,6 +6316,7 @@ impl<M: Machine> Emitter<M> {
     fn emit_double_to_int(&mut self, name: &str) {
         self.asm.fmov_d_from_x(0, Reg::X0);
         match name {
+            "floor" => self.asm.frintm_d(0, 0),
             "ceil" => self.asm.frintp_d(0, 0),
             "round" => self.asm.frinta_d(0, 0),
             _ => self.asm.frintz_d(0, 0),
@@ -11098,9 +11099,8 @@ impl<M: Machine> Emitter<M> {
                     _ => Err(unsupported(span, "sqrt of this type")),
                 }
             }
-            // `int` and `floor` are the same builtin in this language and
-            // both *truncate toward zero* -- `floor(-4.7)` is -4, not -5.
-            // `ceil` is a true ceiling. All are Int-valued.
+            // `int` drops the digits behind the point: `int(-4.7)` is -4,
+            // `floor(-4.7)` is -5. All are Int-valued.
             ("floor" | "int" | "ceil" | "__float64ToInt64", 1) => {
                 let ty = self.present_expression(&arguments[0])?;
                 match ty {
@@ -16677,11 +16677,13 @@ mod tests {
         let mut asm = Assembler::default();
         asm.frinta_d(0, 1);
         asm.frintp_d(2, 3);
+        asm.frintm_d(4, 5);
         assert_eq!(
             words(&asm),
             vec![
                 0x1e66_4020, // frinta d0, d1
                 0x1e64_c062, // frintp d2, d3
+                0x1e65_40a4, // frintm d4, d5
             ]
         );
     }

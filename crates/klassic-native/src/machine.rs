@@ -629,6 +629,8 @@ pub(crate) trait Machine: Sized + CipherInstructions {
     fn scvtf_d_from_x(&mut self, dd: u32, x: Reg);
     /// Truncate to an integer: saturating, and 0 for a NaN.
     fn fcvtzs_x_from_d(&mut self, x: Reg, dn: u32);
+    /// Round towards negative infinity.
+    fn frintm_d(&mut self, dd: u32, dn: u32);
     /// Round towards positive infinity.
     fn frintp_d(&mut self, dd: u32, dn: u32);
     /// Round to nearest, ties away from zero.

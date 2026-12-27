@@ -8,6 +8,10 @@ These take and return `Double` (except `round`, which returns an
 Their results are the same on every platform: Klassic computes them
 itself instead of calling the system's math library.
 
+`floor`, `ceil`, `round` and `int` make an `Int` of a `Double`: `floor` goes down,
+`ceil` up, `round` to the nearest, a half away from zero, and `int` drops the digits
+behind the point. `floor(-2.5)` is `-3`, `int(-2.5)` is `-2`.
+
 | Builtin | Example | Result |
 |---|---|---|
 | `round(x)` | `round(3.7)` | `4` (Int) |

@@ -5,7 +5,7 @@ import std.json.{jsonDepthLimit}
 import std.result.{attempt}
 import std.string.{fromCodePoint}
 
-// XML 1.0. `parseXml` answers the outermost element of a document or a message with
+// XML 1.0: reading and writing documents. `parseXml` answers the outermost element of a document or a message with
 // the line and column at fault. Comments, processing instructions and the document
 // type are read over: a document cannot make the reader fetch anything or stand
 // for more than it holds. Entities that it declares itself are therefore errors.

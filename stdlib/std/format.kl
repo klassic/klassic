@@ -54,7 +54,7 @@ private def formatText(digits: Array<Long>): String = {
   join(Array#toList(parts), "")
 }
 
-// `x` with exactly `digits` decimals. It is the value of the Double itself that
+// `x` as text, rounded to exactly `digits` decimals. It is the value of the Double itself that
 // is rounded, a half away from zero: 0.125 gives "0.13", and 1.005, which is
 // a little less than that, "1.00".
 def toFixed(x: Double, digits: Int): String = {

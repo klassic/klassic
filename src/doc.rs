@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use klassic_native::{UserModuleSource, notes_for};
+use klassic_native::notes_for;
 use klassic_runtime::STDLIB_MODULES;
 use klassic_span::{SourceFile, Span};
 use klassic_syntax::{Expr, is_default_name, parse_source};
@@ -191,6 +191,14 @@ fn library_module(module: &str) -> Option<(&'static str, Expr)> {
 /// The page of a module of the standard library.
 pub fn library_page(module: &str) -> Option<Page> {
     let (text, program) = library_module(module)?;
+    let notes = notes_for(STDLIB_PRELUDE, text, &[], None).types;
+    page_from(text, program, &notes)
+}
+
+/// The same without the types that the compiler finds out, which takes much
+/// less time.
+pub fn library_outline(module: &str) -> Option<Page> {
+    let (text, program) = library_module(module)?;
     page_from(text, program, &[])
 }
 
@@ -212,15 +220,15 @@ fn page_of(path: &Path) -> Result<Option<Page>, u8> {
         1
     })?;
     let modules = user_modules_for(path, &text)?;
-    Ok(page_from(&text, program, &modules))
+    let notes = notes_for(STDLIB_PRELUDE, &text, &modules, None).types;
+    Ok(page_from(&text, program, &notes))
 }
 
-/// The page of the module `program`, whose source is `text`.
-fn page_from(text: &str, program: Expr, modules: &[UserModuleSource]) -> Option<Page> {
+/// The page of the module `program`, whose source is `text`, with the types in
+/// `notes` where the source has none.
+fn page_from(text: &str, program: Expr, notes: &[TypeNote]) -> Option<Page> {
     let items = top_level(program);
     let (module, private, header) = module_header(&items)?;
-    let notes = notes_for(STDLIB_PRELUDE, text, modules, None).types;
-
     let mut entries = Vec::new();
     for item in &items {
         match item {
@@ -241,7 +249,7 @@ fn page_from(text: &str, program: Expr, modules: &[UserModuleSource]) -> Option<
                 let keyword = if *mutable { "mutable" } else { "val" };
                 let ty = match annotation {
                     Some(annotation) => Some(annotation.text.as_str()),
-                    None => noted(&notes, *span),
+                    None => noted(notes, *span),
                 };
                 let code = match ty {
                     Some(ty) => format!("{keyword} {name}: {ty}"),
@@ -250,7 +258,7 @@ fn page_from(text: &str, program: Expr, modules: &[UserModuleSource]) -> Option<
                 entries.push(entry(Section::Values, name, &code, text, *span));
             }
             Expr::DefDecl { name, .. } if !private.contains(name) => {
-                entries.extend(function(Section::Functions, item, text, &notes));
+                entries.extend(function(Section::Functions, item, text, notes));
             }
             Expr::TheoremDeclaration { name, body, .. } => {
                 let code = declaration(text, item.span(), body.span());
@@ -268,7 +276,7 @@ fn page_from(text: &str, program: Expr, modules: &[UserModuleSource]) -> Option<
                 let receiver = &text[receiver_type.span.start..receiver_type.span.end];
                 for method in methods {
                     let section = Section::Methods(receiver.to_owned());
-                    entries.extend(function(section, method, text, &notes));
+                    entries.extend(function(section, method, text, notes));
                 }
             }
             _ => {}

@@ -200,7 +200,10 @@ fn tools_look_things_up() {
         &client.good("docs", "\"topic\":\"std.map\""),
         "def get(key) // (k) => v?",
     );
-    has(&client.good("docs", "\"topic\":\"builtins\""), "println: ");
+    has(
+        &client.good("docs", "\"topic\":\"builtins\""),
+        "def println(value: 'a): Unit  // ",
+    );
     let found = client.good("docs", "\"search\":\"sort by\"");
     has(&found, "\"text\":\"std.list: def sortBy(");
     has(
