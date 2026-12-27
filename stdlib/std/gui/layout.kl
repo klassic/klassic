@@ -80,6 +80,9 @@ private def guiPlaced(id: Int): Array<Int> = {
   found
 }
 
+// A navigation narrower than this shows only the icons of its pages in the list.
+private val guiSideTurns = 560
+
 private def guiMeasured(id: Int): Unit = if(guiInts[id][pNaturalWide] < 0) {
   backendMeasure(id)
 }
@@ -156,7 +159,7 @@ private def guiWish(id: Int, least: Boolean): Int = {
   val numbers = guiInts[id]
   val kind = numbers[pKind]
   if(numbers[pWide] >= 0) {
-    numbers[pWide]
+    if(guiIsSide(id) && (numbers[pLow] == 1 || (least && guiOnlySigns(id)))) backendSideWidth() else numbers[pWide]
   } else {
     val inside = if(guiIsRow(kind) || (guiIsFlow(kind) && !least)) {
       val kids = guiPlaced(id)
@@ -497,6 +500,9 @@ private def guiPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
     }
   } else {
     guiPut(id, x, y, width, height)
+    if(guiCanTurn(id)) {
+      guiSlim(guiInts[id][pLow], width < guiSideTurns)
+    }
     if(guiIsRow(kind)) guiLine(id, x, y, width, height)
     else if(guiIsFlow(kind)) guiPlaceFlow(id, x, y, width)
     else if(guiIsGrid(kind)) guiPlaceGrid(id, x, y, width, height)

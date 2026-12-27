@@ -115,6 +115,9 @@ val rare = expander(settings, "Advanced")
 checkbox(rare, "Keep a log")
 ```
 
+In a narrow window only the icons are left of the list, if each page has one; a title
+is then shown beside the mouse.
+
 ## Widgets
 
 | Function | Makes |
