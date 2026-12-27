@@ -44,8 +44,9 @@ const BEGINNINGS: &[(&[&str], &str)] = &[
          class by `instance Show<Int> where { def show(x) = ... }`",
     ),
     (
-        &["type", "typealias", "typedef"],
-        "types have no other names; `record` and `enum` declare new ones",
+        &["type", "typealias", "typedef", "newtype"],
+        "another name of a type is declared by `type Row = List<Int>`; `record` and `enum` \
+         declare new types",
     ),
     (
         &["switch", "when"],

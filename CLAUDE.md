@@ -139,6 +139,7 @@ external toolchain. One generator serves all targets
 - `owned_tables.rs` — which maps and sets `m = m.put(k, v)` changes in place.
 - `root_lifetimes.rs` — which references the collector has to find; the program
   is compiled twice for it.
+- `type_aliases.rs` — `type Row = List<Int>`: writes out what the names stand for.
 - `reachable.rs` — drops functions that nothing reaches, right after the check.
 - `late_bindings.rs` — variables that a function value reads before they are made.
 - `embedded.rs` — `FileInput#embedded` and `Dir#embedded`: files that become part of
@@ -339,6 +340,8 @@ When adding syntax or semantics:
 - `foreach` walks lists, arrays, sets, maps (as tuples) and strings. `x[i]` reads
   from lists, maps and strings too; `xs + ys` joins lists; `t._1` is a part of a
   tuple.
+- `type Row<a> = List<a>` is another name for a type, written out by `type_aliases.rs`
+  in `klassic-native` before the check.
 - `T?` is a `T` or `null`; no other type holds `null`. `if(x != null)`, `&&`,
   `return` and `case null` narrow it (`nullable.rs` in `klassic-types`).
   `m.get(k)` answers `V?`, `m[k]` a `V` or a run-time error. A collection that may
@@ -373,7 +376,7 @@ When adding syntax or semantics:
   for the records and enums of a program are made by `json_forms.rs`.
 - Algebraic data types: `enum Option<a> { case Some(value: a); case None }` and
   Scala-style postfix pattern matching (`o match { case Some(v) => v; case None
-  => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`; `case 1 | 2` has
+  => 0 }`). Lists match `[]`, `[a, b]` and `[head, ...tail]`, records `#Point(x, y)`; `case 1 | 2` has
   several patterns, which bind the same names if any; `case null` is the absent
   value. Enums are real nominal types in the checker (match exhaustiveness and
   unreachable arms are diagnosed); native builds compile

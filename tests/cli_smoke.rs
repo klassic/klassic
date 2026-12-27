@@ -472,6 +472,33 @@ fn strings_compare_lexicographically() {
     );
 }
 
+/// `klassic server.kl` is the server: nothing goes on running when it is stopped.
+#[cfg(unix)]
+#[test]
+fn stopping_klassic_stops_the_program_it_runs() {
+    use std::io::Read;
+    let mut running = Command::new(klassic_bin())
+        .args(["-e", "println(\"up\"); while(true) sleep(50)"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("binary should run");
+    let mut stdout = running.stdout.take().expect("stdout is a pipe");
+    let mut first = [0; 3];
+    stdout
+        .read_exact(&mut first)
+        .expect("the program should write");
+    assert_eq!(&first, b"up\n");
+    running.kill().expect("it can be stopped");
+    running.wait().expect("it should end");
+    let (ended, end) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = stdout.read_to_end(&mut Vec::new());
+        let _ = ended.send(());
+    });
+    end.recv_timeout(std::time::Duration::from_secs(20))
+        .expect("nothing should hold the pipe any more");
+}
+
 /// Arity-mismatch diagnostics pluralize the noun: exactly one expected
 /// argument reads "1 argument", any other count reads "N arguments".
 #[test]
@@ -1380,7 +1407,7 @@ fn constructor_arity_error_says_constructor() {
         .expect("binary should run");
     assert!(!func.status.success(), "wrong function arity should fail");
     assert!(
-        String::from_utf8_lossy(&func.stderr).contains("function expects 2 arguments but got 1"),
+        String::from_utf8_lossy(&func.stderr).contains("`f` expects 2 arguments but got 1"),
         "expected a function message, got:\n{}",
         String::from_utf8_lossy(&func.stderr)
     );
@@ -20400,58 +20427,32 @@ fn native_build_compiles_literal_and_guard_match() {
     );
 }
 
-/// A non-exhaustive `match` that falls through every arm aborts at
-/// runtime instead of silently returning a bogus value: the lowering's
-/// `__match_fail()` tail prints a diagnostic and exits non-zero.
-#[cfg(target_os = "linux")]
+/// A `match` that leaves values out does not compile, so that no program ends
+/// at the first value that no arm takes.
 #[test]
-fn native_build_match_without_matching_arm_aborts() {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time should be after epoch")
-        .as_nanos();
-    let source_path = std::env::temp_dir().join(format!("klassic_native_nomatch_{stamp}.kl"));
-    let output_path = std::env::temp_dir().join(format!("klassic_native_nomatch_{stamp}.bin"));
-    fs::write(
-        &source_path,
-        "def only_zero(n) = n match { case 0 => 1 }\nprintln(only_zero(5))\n",
-    )
-    .expect("temp source file should write");
-
-    let build_output = Command::new(klassic_bin())
-        .args([
-            "build",
-            source_path.to_str().expect("source path should be utf-8"),
-            "-o",
-            output_path.to_str().expect("output path should be utf-8"),
-        ])
-        .output()
-        .expect("binary should run");
-
-    assert!(
-        build_output.status.success(),
-        "native build should succeed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&build_output.stdout),
-        String::from_utf8_lossy(&build_output.stderr)
-    );
-
-    let run_output = Command::new(&output_path)
-        .output()
-        .expect("compiled binary should run");
-
-    let _ = fs::remove_file(&source_path);
-    let _ = fs::remove_file(&output_path);
-
-    assert!(
-        !run_output.status.success(),
-        "a non-matching scrutinee should abort\nstdout:\n{}",
-        String::from_utf8_lossy(&run_output.stdout)
-    );
-    assert!(
-        String::from_utf8_lossy(&run_output.stderr).contains("match: no pattern matched"),
-        "stderr should explain the match failure\nstderr:\n{}",
-        String::from_utf8_lossy(&run_output.stderr)
-    );
+fn a_match_without_an_arm_for_every_value_is_refused() {
+    for (source, ty) in [
+        ("def only_zero(n) = n match { case 0 => 1 }", "Int"),
+        (
+            "record P { x: Int }; #P(1) match { case p if p.x > 3 => 1 }",
+            "#P",
+        ),
+        (
+            "%[1: 2] match { case m if m.size() > 3 => 1 }",
+            "Map<Int, Int>",
+        ),
+    ] {
+        let output = Command::new(klassic_bin())
+            .args(["-e", source])
+            .output()
+            .expect("binary should run");
+        let expected = format!("match on `{ty}` is not exhaustive: it needs a `case _`");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(&expected),
+            "{source}: {stderr}"
+        );
+    }
 }
 
 /// Native build now compiles generic enums with scalar payloads by

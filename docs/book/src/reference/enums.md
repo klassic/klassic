@@ -45,6 +45,9 @@ println(describe(Some(7)))   // got 7
 println(describe(None))      // nothing
 ```
 
+A `match` has to take every value there can be, and the compiler names one that is
+missing. For numbers and strings that means an arm like `case _` at the end.
+
 The pattern variable names are local to each arm. Wildcard arms
 `case _ => ...` accept any variant and bind no fields.
 

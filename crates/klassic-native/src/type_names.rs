@@ -9,7 +9,9 @@
 use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Span};
-use klassic_syntax::{Expr, Pattern, TypeAnnotation, TypeClassConstraint, separate_name};
+use klassic_syntax::{
+    Expr, Pattern, RECORD_PATTERN, TypeAnnotation, TypeClassConstraint, separate_name,
+};
 
 use super::InlineImport;
 
@@ -28,7 +30,7 @@ struct Declared {
 impl Declared {
     fn add(&mut self, item: &Expr) {
         match item {
-            Expr::RecordDeclaration { name, .. } => {
+            Expr::RecordDeclaration { name, .. } | Expr::TypeAlias { name, .. } => {
                 self.types.insert(name.clone());
             }
             Expr::EnumDeclaration { name, variants, .. } => {
@@ -323,6 +325,29 @@ pub(crate) fn unclear_message(name: &str, one: &str, other: &str) -> String {
     )
 }
 
+/// The text of an annotation with other names for the types in it. A name with
+/// a `:` behind it is the field of a structural record, one behind a `'` a
+/// variable.
+pub(crate) fn with_words(text: &str, mut renamed: impl FnMut(&str) -> Option<String>) -> String {
+    let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(is_part) {
+        let (before, from) = rest.split_at(start);
+        let end = from.find(|c| !is_part(c)).unwrap_or(from.len());
+        let (word, after) = from.split_at(end);
+        result.push_str(before);
+        let is_type = !before.ends_with('\'') && !after.trim_start().starts_with(':');
+        match is_type.then(|| renamed(word)).flatten() {
+            Some(renamed) => result.push_str(&renamed),
+            None => result.push_str(word),
+        }
+        rest = after;
+    }
+    result.push_str(rest);
+    result
+}
+
 struct Renamer<'n, 'a> {
     names: &'n TypeNames<'a>,
     unit: Unit<'n>,
@@ -347,28 +372,12 @@ impl Renamer<'_, '_> {
         }
     }
 
-    /// Rename the types in the text of an annotation. A name with a `:` behind
-    /// it is the field of a structural record, one behind a `'` a variable.
     fn text(&mut self, text: &mut String, span: Span) {
-        let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        let mut result = String::with_capacity(text.len());
-        let mut rest = text.as_str();
-        while let Some(start) = rest.find(is_part) {
-            let (before, from) = rest.split_at(start);
-            let end = from.find(|c| !is_part(c)).unwrap_or(from.len());
-            let (word, after) = from.split_at(end);
-            result.push_str(before);
-            if before.ends_with('\'') || after.trim_start().starts_with(':') {
-                result.push_str(word);
-            } else {
-                let mut word = word.to_owned();
-                self.name(Kind::Type, &mut word, span);
-                result.push_str(&word);
-            }
-            rest = after;
-        }
-        result.push_str(rest);
-        *text = result;
+        *text = with_words(text, |word| {
+            let mut word = word.to_owned();
+            self.name(Kind::Type, &mut word, span);
+            Some(word)
+        });
     }
 
     fn constraints(&mut self, constraints: &mut [TypeClassConstraint]) {
@@ -379,7 +388,13 @@ impl Renamer<'_, '_> {
 
     fn pattern(&mut self, pattern: &mut Pattern) {
         if let Pattern::Constructor { name, args, span } = pattern {
-            self.name(Kind::Value, name, *span);
+            if let Some(record) = name.strip_prefix(RECORD_PATTERN) {
+                let mut record = record.to_owned();
+                self.name(Kind::Type, &mut record, *span);
+                *name = format!("{RECORD_PATTERN}{record}");
+            } else {
+                self.name(Kind::Value, name, *span);
+            }
             for part in args {
                 self.pattern(part);
             }
@@ -391,6 +406,7 @@ impl Renamer<'_, '_> {
         if let Expr::DefDecl { type_params, .. }
         | Expr::RecordDeclaration { type_params, .. }
         | Expr::EnumDeclaration { type_params, .. }
+        | Expr::TypeAlias { type_params, .. }
         | Expr::TypeClassDeclaration { type_params, .. }
         | Expr::ExtensionDeclaration { type_params, .. } = expr
         {
@@ -409,7 +425,9 @@ impl Renamer<'_, '_> {
                     self.text(&mut field.declared, *span);
                 }
             }
-            Expr::RecordConstructor { name, span, .. } => self.name(Kind::Type, name, *span),
+            Expr::RecordConstructor { name, span, .. } | Expr::TypeAlias { name, span, .. } => {
+                self.name(Kind::Type, name, *span)
+            }
             Expr::EnumDeclaration {
                 name,
                 variants,

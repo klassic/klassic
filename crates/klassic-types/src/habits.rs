@@ -12,7 +12,7 @@ pub(super) fn variable(name: &str) -> Option<&'static str> {
     }
     Some(match name {
         "len" | "length" | "count" => "collections have `xs.size()`, a string has `s.length()`",
-        "error" | "panic" | "raise" | "failwith" | "die" => {
+        "error" | "panic" | "raise" | "throw" | "failwith" | "die" => {
             "`fail(message)` of `std.result` stops with an error, `Err(message)` answers one"
         }
         "printf" | "sprintf" | "puts" | "echo" | "console" | "System" => {
@@ -80,7 +80,24 @@ pub(super) fn member(target: &Type, field: &str) -> Option<&'static str> {
     let is_collection = is_array || is_list || matches!(target, Type::Map(..) | Type::Set(_));
     Some(match field {
         "length" | "len" | "count" if is_collection => "it is `size()`",
-        "size" | "len" | "count" if *target == Type::String => "it is `length()`",
+        "size" | "len" if *target == Type::String => "it is `length()`",
+        "map" | "flatMap" | "filter" | "foreach" | "forEach" | "foldLeft" | "fold" | "reduce"
+        | "any" | "all" | "zip" | "zipWithIndex" | "count" | "toList" | "toCharArray"
+        | "characters"
+            if *target == Type::String =>
+        {
+            "`foreach(c in text) { ... }` walks its characters, `text.chars()` of `std.string` is \
+             a list of them"
+        }
+        "isDigit" | "isNumeric" | "isdigit" if *target == Type::String => {
+            "`isDigits(text)` of `std.unicode` tells"
+        }
+        "isLetter" | "isAlpha" | "isAlphabetic" | "isalpha" if *target == Type::String => {
+            "`isLetters(text)` of `std.unicode` tells"
+        }
+        "isSpace" | "isWhitespace" | "isspace" if *target == Type::String => {
+            "`isSpaces(text)` of `std.unicode` tells"
+        }
         "push" | "append" | "add" | "push_back" | "prepend" if is_list => {
             "a list never changes: `xs + [x]` is a new one; an `Array` has `push`"
         }
@@ -91,6 +108,17 @@ pub(super) fn member(target: &Type, field: &str) -> Option<&'static str> {
         }
         _ => return None,
     })
+}
+
+/// For a type class that has no instance for `arguments`.
+pub(super) fn instance(class: &str, arguments: &[Type]) -> Option<&'static str> {
+    match arguments {
+        [Type::Enum(name, _)] if class.ends_with("JsonForm") && name == "Result" => Some(
+            "; `decode` answers the value itself, `attempt(() => decode(text))` of \
+             `std.result` a `Result`",
+        ),
+        _ => None,
+    }
 }
 
 /// The method that does for `target` what `field` does elsewhere.
@@ -107,7 +135,7 @@ pub(super) fn method(target: &Type, field: &str) -> Option<&'static str> {
             "enumerate" | "withIndex" => "zipWithIndex",
             "foldl" | "inject" => "foldLeft",
             "foldr" => "foldRight",
-            "findIndex" => "indexOf",
+            "indexWhere" | "indexOfFirst" | "position" => "findIndex",
             "sortedBy" => "sortBy",
             "sortedWith" => "sortWith",
             "flat" | "concat" => "flatten",
@@ -121,6 +149,7 @@ pub(super) fn method(target: &Type, field: &str) -> Option<&'static str> {
             "rjust" => "padStart",
             "includes" => "contains",
             "find" => "indexOf",
+            "bytes" | "getBytes" | "encode" => "toBytes",
             _ => return None,
         },
         Type::Map(..) => match field {

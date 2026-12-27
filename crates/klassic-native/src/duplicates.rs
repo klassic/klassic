@@ -16,7 +16,9 @@ pub(crate) fn reject_duplicates(expr: &Expr, first: usize) -> Result<(), Diagnos
             Expr::DefDecl { name, span, .. } if !is_default_name(name) => {
                 Some(("function", name, *span))
             }
-            Expr::RecordDeclaration { name, span, .. } => Some(("type", name, *span)),
+            Expr::RecordDeclaration { name, span, .. } | Expr::TypeAlias { name, span, .. } => {
+                Some(("type", name, *span))
+            }
             Expr::EnumDeclaration { name, span, .. } => Some(("type", name, *span)),
             _ => None,
         }

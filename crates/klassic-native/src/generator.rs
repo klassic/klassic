@@ -545,6 +545,11 @@ fn without_null(ty: ValueType) -> ValueType {
     }
 }
 
+fn is_record_pattern(pattern: &Pattern) -> bool {
+    matches!(pattern, Pattern::Constructor { name, .. }
+        if name.starts_with(klassic_syntax::RECORD_PATTERN))
+}
+
 fn is_list_pattern(pattern: &Pattern) -> bool {
     matches!(pattern, Pattern::Constructor { name, .. }
         if name == klassic_syntax::EMPTY_LIST_PATTERN || name == klassic_syntax::LIST_PATTERN)
@@ -3124,6 +3129,15 @@ impl<M: Machine> Emitter<M> {
                 ValueType::EmptyList => args.is_empty(),
                 _ => false,
             },
+            Pattern::Constructor { args, .. } if is_record_pattern(pattern) => {
+                let ValueType::Record(index) = present else {
+                    return false;
+                };
+                let fields = self.records[index as usize].fields.clone();
+                args.iter()
+                    .zip(fields)
+                    .all(|(argument, (_, ty))| self.bind_pattern_types(ty, argument, locals))
+            }
             Pattern::Constructor { name, args, .. } => {
                 let ValueType::Enum(shape) = present else {
                     return false;
@@ -3269,6 +3283,33 @@ impl<M: Machine> Emitter<M> {
                         slot: part,
                         tag_slot: None,
                         ty: *ty,
+                    };
+                    if !self.emit_pattern(part, argument, next, bound, span)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Pattern::Constructor { args, .. } if is_record_pattern(pattern) => {
+                let ValueType::Record(index) = ty else {
+                    return Err(unsupported(
+                        span,
+                        &format!("a record pattern on {}", type_display_name(ty)),
+                    ));
+                };
+                let fields = self.records[index as usize].fields.clone();
+                for (position, (argument, (_, ty))) in args.iter().zip(fields).enumerate() {
+                    if matches!(argument, Pattern::Wildcard { .. }) {
+                        continue;
+                    }
+                    self.load_slot(Reg::X0, slot);
+                    self.emit_load_field(Reg::X0, position as u32 * 8, ty);
+                    let part = self.reserve_locals(8);
+                    self.store_slot(Reg::X0, part);
+                    let part = Matched {
+                        slot: part,
+                        tag_slot: None,
+                        ty,
                     };
                     if !self.emit_pattern(part, argument, next, bound, span)? {
                         return Ok(false);
@@ -4866,7 +4907,8 @@ impl<M: Machine> Emitter<M> {
             Expr::VarDecl { .. }
             | Expr::DefDecl { .. }
             | Expr::RecordDeclaration { .. }
-            | Expr::EnumDeclaration { .. } => {
+            | Expr::EnumDeclaration { .. }
+            | Expr::TypeAlias { .. } => {
                 self.statement(expr)?;
                 self.asm.mov_imm64(Reg::X0, 0);
                 Ok(ValueType::Unit)
@@ -15230,6 +15272,7 @@ impl<M: Machine> Emitter<M> {
             | Expr::DefDecl { .. }
             | Expr::RecordDeclaration { .. }
             | Expr::EnumDeclaration { .. }
+            | Expr::TypeAlias { .. }
             | Expr::TypeClassDeclaration { .. }
             // A proof is checked before any backend runs (`analyze_proofs`,
             // and the --warn-trust / --deny-trust flags act there), so by the

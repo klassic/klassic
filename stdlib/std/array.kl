@@ -92,6 +92,15 @@ private def indexInArray(a: Array<'a>, value: 'a): Int = {
 
 private def joinArray(a: Array<String>, separator: String): String = join(Array#toList(a), separator)
 
+private def findInArray(a: Array<'a>, p: ('a) => Boolean): Int = {
+  mutable i = 0
+  while(i < Array#size(a)) {
+    if(p(Array#get(a, i))) return i
+    i += 1
+  }
+  -1
+}
+
 extension <a>(this: Array<a>) {
   def foreach(f) = { foreach(x in this) f(x) }
   def copy() = copyArray(this)
@@ -111,6 +120,15 @@ extension <a>(this: Array<a>) {
   // The first place of `value`, or -1.
   def indexOf(value: a): Int = indexInArray(this, value)
   def contains(value: a): Boolean = indexInArray(this, value) >= 0
+  // The index of the first element for which `p` holds, or -1 if there is none.
+  def findIndex(p: (a) => Boolean): Int = findInArray(this, p)
+  // The first element for which `p` holds, or `null`.
+  def find(p: (a) => Boolean): a? = {
+    val i = findInArray(this, p)
+    if(i < 0) null else this[i]
+  }
+  def any(p: (a) => Boolean): Boolean = findInArray(this, p) >= 0
+  def all(p: (a) => Boolean): Boolean = findInArray(this, (x) => !p(x)) < 0
   // Sort in place by `before(x, y)`, or by the value `key(x)`, ascending. The
   // key of each element is computed once.
   def sortWith(before) = sortArray(this, before)

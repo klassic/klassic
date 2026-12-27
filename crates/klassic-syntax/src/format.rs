@@ -547,6 +547,8 @@ fn space(before: &Piece, piece: &Piece) -> usize {
         (Open | ConditionOpen | SelectorOpen, _) => 0,
         // `1 .f()`: a number would take the dot.
         (Value, Dot) if matches!(before.kind, Some(TokenKind::Int(..))) => written,
+        // The rest of a list: `[first, ...rest]`.
+        (Comma, Dot) => 1,
         (Dot, _) | (_, Dot) => 0,
         (Selector, _) | (_, Selector) => 0,
         (Prefix, _) => 0,

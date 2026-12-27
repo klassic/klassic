@@ -1406,7 +1406,7 @@ fn choices_inside_patterns_and_open_operators_are_checked() {
         Case {
             source: "val (a | b, c) = (1, 2)\na",
             expect: Expect::Error(
-                ":1:5: only names and tuples of names can stand here; use `match`",
+                ":1:5: only names, and tuples and records of names, can stand here; use `match`",
             ),
             ..Case::DEFAULT
         },
@@ -1726,13 +1726,15 @@ fn typechecker_specs_are_covered_more_directly() {
         },
         Case {
             source: "def f(x, y) = x + y\nf(10)",
-            expect: Expect::Error(":2:1: function expects 2 arguments but got 1"),
+            expect: Expect::Error(
+                ":2:1: `f` expects 2 arguments but got 1 -- it is a ('a, 'a) => 'a",
+            ),
             ..Case::DEFAULT
         },
         Case {
             source: "def add(x, y) = x + y\nadd(10)(20)",
             expect: Expect::Error(
-                ":2:1: function expects 2 arguments but got 1; \
+                ":2:1: `add` expects 2 arguments but got 1; \
                  they go into one pair of parentheses: `add(a, b)`",
             ),
             ..Case::DEFAULT
@@ -1762,12 +1764,14 @@ fn typechecker_specs_are_covered_more_directly() {
         },
         Case {
             source: "def f(x: Int): Int = x\nf(1, 2)",
-            expect: Expect::Error(":2:1: function expects 1 argument but got 2"),
+            expect: Expect::Error(":2:1: `f` expects 1 argument but got 2 -- it is a (Int) => Int"),
             ..Case::DEFAULT
         },
         Case {
             source: "def g(x, y) = x + y\ng(1)",
-            expect: Expect::Error(":2:1: function expects 2 arguments but got 1"),
+            expect: Expect::Error(
+                ":2:1: `g` expects 2 arguments but got 1 -- it is a ('a, 'a) => 'a",
+            ),
             ..Case::DEFAULT
         },
         Case {
@@ -2013,7 +2017,7 @@ fn exits_are_checked() {
         ),
         (
             "def f(xs) = map(xs)((x) => { return x })",
-            "`return` cannot leave a lambda",
+            "`return` cannot leave a lambda; its value is its last expression",
         ),
         (
             "def f(n: Int): Int = { if(n == 0) return \"a\"; n }",
@@ -2068,7 +2072,7 @@ fn tuples_are_checked() {
         ("val (a, a) = (1, 2)", "`a` is bound twice"),
         (
             "val (a, Some(b)) = (1, Some(2))",
-            "only names and tuples of names can stand here",
+            "only names, and tuples and records of names, can stand here",
         ),
         ("(1, 2, 3, 4, 5, 6, 7)", "a tuple has 2 to 6 parts"),
         (
@@ -2163,7 +2167,7 @@ fn default_arguments_are_checked() {
     for (source, message) in [
         (
             "def f(n: Int, m: Int = 2): Int = n * m; f()",
-            "function expects 2 arguments but got 0",
+            "`f` expects 2 arguments but got 0",
         ),
         ("def f(n: Int = \"x\"): Int = n; f(1)", "type mismatch"),
         (
@@ -2670,7 +2674,7 @@ fn mistakes_are_found_wherever_they_are() {
         ),
         (
             format!("{class}println(sh(1, 2))"),
-            ":3:9: function expects 1 argument but got 2",
+            ":3:9: `sh` expects 1 argument but got 2 -- it is a ('a) => String",
         ),
         (
             format!("{two}println(zero())"),
@@ -2700,6 +2704,110 @@ fn mistakes_are_found_wherever_they_are() {
         (
             "def f(xs) = { foreach(x in xs) { val y: Int = x } }\nf([\"a\"])".to_string(),
             ":2:1: type mismatch: expected String, found Int",
+        ),
+        (
+            "def f(n: Int, m: Long): Long = if(n < 2) n else m".to_string(),
+            ":1:42: type mismatch: expected Long, found Int; `long(x)` converts",
+        ),
+        (
+            "def f(n: Int): String = n match { case 1 => n; case _ => \"b\" }".to_string(),
+            ":1:45: type mismatch: expected String, found Int",
+        ),
+        (
+            "def f(n: Int): Int = if(n < 2) n else \"b\"".to_string(),
+            ":1:39: type mismatch: expected Int, found String",
+        ),
+        (
+            "\"a\".isDigit()".to_string(),
+            ":1:1: no method or field `isDigit` on String; `isDigits(text)` of `std.unicode` tells",
+        ),
+        (
+            "import std.queue\npriorityQueue((a: Int, b: Int) => a < b)".to_string(),
+            ":2:1: `priorityQueue` expects 0 arguments but got 1; `priorityQueueBy` takes 1",
+        ),
+        (
+            "import std.json\nval r: Result<Int, String> = decode(\"1\")".to_string(),
+            ":2:30: missing instance for JsonForm<Result<Int, String>>; `decode` answers \
+             the value itself, `attempt(() => decode(text))` of `std.result` a `Result`",
+        ),
+        (
+            "record Item { x: Int }\n#Item(1).x()".to_string(),
+            ":2:1: `x` is no method but a value of the type Int, so write it without `()`",
+        ),
+        (
+            "5 match { case 1 => 2; case n if n > 3 => 4 }".to_string(),
+            ":1:1: match on `Int` is not exhaustive: it needs a `case _`",
+        ),
+        (
+            "\"x\" match { case \"a\" => 1 }".to_string(),
+            ":1:1: match on `String` is not exhaustive: it needs a `case _`",
+        ),
+        (
+            "import std.concurrent\nval ch: Channel<Int> = channel()\nforeach(x in ch) println(x)"
+                .to_string(),
+            ":3:14: `foreach` walks a list, an array, a set, a map or a string, but this is #Channel<Int>, which has a method for it: `.foreach((x) => ...)`",
+        ),
+        (
+            "println(1, 2)".to_string(),
+            ":1:1: `println` takes one value; `println(\"#{a} #{b}\")` shows several",
+        ),
+        (
+            "type A = List<A>\n1".to_string(),
+            ":1:1: the type `A` stands for itself; `enum` and `record` declare types that have themselves in them",
+        ),
+        (
+            "type P<a> = (a, a)\nval x: P = (1, 2)".to_string(),
+            ":2:8: `P` takes 1 type argument but got 0",
+        ),
+        ("type P = Foo\n1".to_string(), ":1:10: unknown type `Foo`"),
+        (
+            "type Int = Long\n1".to_string(),
+            ":1:1: `Int` is a type of the language; choose a different name",
+        ),
+        (
+            "type p = Int\n1".to_string(),
+            ":1:6: the name of a type begins with a capital letter",
+        ),
+        (
+            "type A = Int\nrecord A { x: Int }\n1".to_string(),
+            ":2:1: type `A` is declared twice",
+        ),
+        (
+            "type S = Map<String, Int>\nval x: S = [1]".to_string(),
+            ":2:12: type mismatch: expected Map<String, Int>, found List<Int>",
+        ),
+        (
+            "\"ab\".map((c) => c)".to_string(),
+            ":1:1: no method or field `map` on String; `foreach(c in text) { ... }` walks its characters, `text.chars()` of `std.string` is a list of them",
+        ),
+        (
+            "record P { x: Int; y: Boolean }\n#P(1, true) match { case #P(x, true) => x }"
+                .to_string(),
+            ":2:1: match on `P` is not exhaustive: missing #P(_, false)",
+        ),
+        (
+            "record P { x: Int; y: Boolean }\n#P(1, true) match { case #P(x) => x }".to_string(),
+            ":2:26: record `P` expects 2 fields but got 1",
+        ),
+        (
+            "record P { x: Int }\n#P(1) match { case P(x) => x }".to_string(),
+            ":2:20: `P` is a record, whose pattern is `#P(...)`",
+        ),
+        (
+            "val t: (Int, Int)? = if(1 > 2) (1, 2) else null\nval (a, b) = t".to_string(),
+            ":2:6: this may be null, its type is (Int, Int)?; test it with `if(x != null)` or a `match` with `case null` first",
+        ),
+        (
+            "record Item { x: Int }\n#Itm(1)".to_string(),
+            ":2:1: unknown record `Itm`; did you mean `Item`?",
+        ),
+        (
+            "def f(): Int = { record In { v: Int }\n#In(1).v }\n#In(2)".to_string(),
+            ":3:1: unknown record `In`",
+        ),
+        (
+            "def f(): Int = { record In { v: Int }\n#In(1).w }".to_string(),
+            ":2:1: record `In` does not have a `w` field; it has `v`",
         ),
         (
             "record A { x: Int = 1; y: Int }".to_string(),

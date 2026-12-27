@@ -1732,6 +1732,7 @@ pub(crate) fn walk(
         | Expr::RecordDeclaration { .. }
         | Expr::TypeClassDeclaration { .. }
         | Expr::EnumDeclaration { .. }
+        | Expr::TypeAlias { .. }
         | Expr::PegRuleBlock { .. } => {}
     }
 }

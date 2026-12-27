@@ -101,6 +101,16 @@ def dropWhile(xs: List<'a>, p: ('a) => Boolean): List<'a> =
   else if(p(head(xs))) dropWhile(tail(xs), p)
   else xs
 
+// The index of the first element for which `p` holds, or -1 if there is none.
+def findIndex(xs: List<'a>, p: ('a) => Boolean): Int = {
+  mutable i = 0
+  foreach(x in xs) {
+    if(p(x)) return i
+    i += 1
+  }
+  -1
+}
+
 // ---------- zipWithIndex ----------------------------------------------------
 
 // The pairs of `xs`, numbered from `i`, last one first, in front of `acc`.
@@ -215,6 +225,17 @@ private def zipOnto(xs: List<'a>, ys: List<'b>, acc: List<('a, 'b)>): List<('a, 
 // Pair the elements of two lists, stopping at the shorter one.
 def zip(xs: List<'a>, ys: List<'b>): List<('a, 'b)> = reverse(zipOnto(xs, ys, []))
 
+// The rows of a table as its columns, which are as long as the shortest row.
+def transpose(rows: List<List<'a>>): List<List<'a>> = {
+  val columns: Array<List<'a>> = Array#empty()
+  mutable rest = rows
+  while(!isEmpty(rest) && !any(rest, (row) => isEmpty(row))) {
+    columns.push(rest.map((row) => head(row)))
+    rest = rest.map((row) => tail(row))
+  }
+  columns.toList()
+}
+
 // The reverse of `zip`: a list of pairs as a pair of lists.
 def unzip(pairs: List<('a, 'b)>): (List<'a>, List<'b>) =
   (map(pairs, ((x, _)) => x), map(pairs, ((_, y)) => y))
@@ -281,6 +302,8 @@ extension (this: List<Double>) {
 extension <a>(this: List<List<a>>) {
   // The elements of all the lists in one.
   def flatten() = flatten(this)
+  // The columns of a table whose rows these are.
+  def transpose() = transpose(this)
 }
 
 extension <a>(this: List<a>) {
@@ -300,6 +323,7 @@ extension <a>(this: List<a>) {
   def reverse() = reverse(this)
   def at(i) = at(this, i)
   def indexOf(x) = indexOf(this, x)
+  def findIndex(p) = findIndex(this, p)
   def last() = last(this)
   def flatMap(f) = flatMap(this, f)
   def distinct() = distinct(this)

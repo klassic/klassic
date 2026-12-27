@@ -814,6 +814,11 @@ const BUILTIN_TYPES: &[&str] = &[
     "Array", "Bool", "Boolean", "List", "Map", "Prop", "Set", "String", "Unit",
 ];
 
+/// Whether the language itself has a type of this name.
+pub fn is_builtin_type(name: &str) -> bool {
+    BUILTIN_TYPES.contains(&name) || type_named(name).is_some()
+}
+
 /// Report the annotations that name a type which does not exist. Declarations
 /// of other programs are in `declared`.
 pub(super) fn reject_unknown_types<'a>(
@@ -842,6 +847,7 @@ pub(super) fn reject_unknown_types<'a>(
                 found.parameters.extend(type_params.iter().cloned());
             }
             Expr::DefDecl { type_params, .. }
+            | Expr::TypeAlias { type_params, .. }
             | Expr::ExtensionDeclaration { type_params, .. }
             | Expr::TypeClassDeclaration { type_params, .. } => {
                 found.parameters.extend(type_params.iter().cloned());
@@ -851,7 +857,7 @@ pub(super) fn reject_unknown_types<'a>(
         // A function may use `a` without `<a>`; what a type is made of may not.
         let declares_type = matches!(
             expr,
-            Expr::EnumDeclaration { .. } | Expr::RecordDeclaration { .. }
+            Expr::EnumDeclaration { .. } | Expr::RecordDeclaration { .. } | Expr::TypeAlias { .. }
         );
         expr.for_each_annotation(&mut |annotation| {
             if annotation.text.contains('[') {
@@ -873,9 +879,7 @@ pub(super) fn reject_unknown_types<'a>(
     let mut found = Found::default();
     found.declared.extend(declared.cloned());
     visit(expr, &mut found);
-    let known = |name: &str| {
-        found.declared.contains(name) || BUILTIN_TYPES.contains(&name) || type_named(name).is_some()
-    };
+    let known = |name: &str| found.declared.contains(name) || is_builtin_type(name);
     let brackets = "a type stands in `<...>` behind another: `List<Int>`";
     let in_brackets = found.in_brackets.iter();
     let mut errors: Vec<Diagnostic> = in_brackets
@@ -956,6 +960,7 @@ pub fn quote_variables(expr: &mut Expr) {
         | Expr::ExtensionDeclaration { type_params, .. }
         | Expr::TypeClassDeclaration { type_params, .. }
         | Expr::RecordDeclaration { type_params, .. }
+        | Expr::TypeAlias { type_params, .. }
         | Expr::EnumDeclaration { type_params, .. } = &*expr
         {
             declared.extend(type_params.iter().cloned());

@@ -98,13 +98,7 @@ import std.concurrent
 val jobs: Channel<Int> = channel()
 val worker = task(() => {
   mutable sum = 0
-  mutable more = true
-  while(more) {
-    jobs.receive() match {
-      case Some(n) => { sum += n }
-      case None => { more = false }
-    }
-  }
+  jobs.foreach((n) => { sum += n })
   sum
 })
 foreach(n in [1 2 3]) { jobs.send(n) }
@@ -114,6 +108,7 @@ println(worker.await())                // 6
 
 - `send(value)` hands a value over, `receive()` waits for the next one. Each
   value goes to one receiver, in the order in which they were sent.
+- `foreach(f)` calls `f` with each value until the channel is closed and empty.
 - After `close()` no more can be sent. `receive()` returns what is left and
   then `None`.
 - `channel(capacity = 10)` makes `send` wait while ten values are waiting.

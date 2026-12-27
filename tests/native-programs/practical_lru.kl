@@ -1,26 +1,31 @@
-import std.option
-record Entry { key: String; value: Int; used: Int }
-record Cache { capacity: Int; entries: Map<String, Entry>; clock: Int }
-extension (this: Cache) {
-  def lookup(key) = {
-    val e = this.entries.get(key)
-    if(e == null) (None, this)
-    else (Some(e.value), #Cache(this.capacity, this.entries.put(key, #Entry(key, e.value, this.clock)), this.clock + 1))
+import std.list
+
+record Node<k, v> { key: k; value: v; stamp: Int }
+record Lru<k, v> { capacity: Int; clock: Int; entries: Map<k, #Node<k, v>> }
+
+def newLru<k, v>(capacity: Int): #Lru<k, v> = #Lru(capacity, 0, %[])
+
+extension <k, v>(this: #Lru<k, v>) {
+  def fetch(key: k): (Option<v>, #Lru<k, v>) = this.entries.get(key) match {
+    case null => (None, this)
+    case #Node(_, value, _) =>
+      (Some(value), this.copy(clock = this.clock + 1,
+        entries = this.entries.put(key, #Node(key, value, this.clock + 1))))
   }
-  def store(key, value) = {
-    val kept = if(this.entries.size() >= this.capacity && !this.entries.containsKey(key)) {
-      mutable oldest = null
-      foreach((_, e) in this.entries) if(oldest == null || e.used < oldest.used) oldest = e
-      if(oldest == null) this.entries else this.entries.remove(oldest.key)
-    } else this.entries
-    #Cache(this.capacity, kept.put(key, #Entry(key, value, this.clock)), this.clock + 1)
+  def store(key: k, value: v): #Lru<k, v> = {
+    val now = this.clock + 1
+    val added = this.entries.put(key, #Node(key, value, now))
+    if(added.size() <= this.capacity) this.copy(clock = now, entries = added)
+    else {
+      val oldest = added.values().minBy((n) => n.stamp)
+      this.copy(clock = now, entries = added.remove(oldest.key))
+    }
   }
 }
-mutable c = #Cache(2, %[], 0)
-c = c.store("a", 1)
-c = c.store("b", 2)
-val (hit, next) = c.lookup("a")
+mutable c: #Lru<String, Int> = newLru(2)
+c = c.store("a", 1).store("b", 2)
+val (hit, c2) = c.fetch("a")
 println(hit)
-c = next.store("c", 3)
-println(c.entries.keys())
-println(c.lookup("b")._1.getOrElse(-1))
+c = c2.store("c", 3)
+println(c.fetch("b")._1)
+println(c.entries.keys().sorted())

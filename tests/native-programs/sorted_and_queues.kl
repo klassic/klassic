@@ -32,7 +32,7 @@ println("#{line.size()} #{line.first()} #{line.last()} #{line.at(1)}")
 println("#{line.popFirst()} #{line.popLast()} #{line.popFirst()} #{line.popFirst()} #{line.popLast()} #{line.isEmpty()}")
 
 record Job { name: String; rank: Int }
-val jobs = priorityQueueBy((x: #Job, y: #Job) => x.rank < y.rank)
+val jobs = priorityQueueWith((x: #Job, y: #Job) => x.rank < y.rank)
 jobs.push(#Job("tidy", 3))
 jobs.push(#Job("save", 1))
 jobs.push(#Job("send", 2))
@@ -121,6 +121,9 @@ while(step < 1200) {
 }
 println("queues agree")
 
+val longest = priorityQueueBy((text: String) => (-text.length(), text))
+longest.pushAll(["bb", "a", "ccc", "aa"])
+println([longest.pop(), longest.pop(), longest.pop(), longest.pop(), longest.pop()])
 val heap: #PriorityQueue<Int> = priorityQueue()
 mutable i = 0
 while(i < 900) {
