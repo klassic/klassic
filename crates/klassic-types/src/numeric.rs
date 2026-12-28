@@ -24,7 +24,9 @@
 //! these types must be resolved to plain functions ([`resolve_dispatch`]).
 
 use super::*;
-use klassic_syntax::{ArithOp, BinaryOp, MatchArm, NarrowKind, Pattern, ShiftKind, UnaryOp};
+use klassic_syntax::{
+    ArithOp, BinaryOp, DefDetails, MatchArm, NarrowKind, Pattern, ShiftKind, UnaryOp,
+};
 
 /// Every spelling of a numeric type. The first one listed for a type is the
 /// one diagnostics use.
@@ -913,11 +915,11 @@ pub(super) fn reject_unknown_types<'a>(
                 found.counts.insert(name.clone(), type_params.len());
                 found.parameters.extend(type_params.iter().cloned());
             }
-            Expr::DefDecl { type_params, .. }
-            | Expr::TypeAlias { type_params, .. }
-            | Expr::ExtensionDeclaration { type_params, .. }
-            | Expr::TypeClassDeclaration { type_params, .. } => {
-                found.parameters.extend(type_params.iter().cloned());
+            Expr::DefDecl { .. }
+            | Expr::TypeAlias { .. }
+            | Expr::ExtensionDeclaration { .. }
+            | Expr::TypeClassDeclaration { .. } => {
+                found.parameters.extend(expr.type_params().iter().cloned());
             }
             _ => {}
         }
@@ -1051,15 +1053,7 @@ pub(super) fn bare_variables(text: &str) -> impl Iterator<Item = &str> {
 pub fn quote_variables(expr: &mut Expr) {
     fn visit(expr: &mut Expr, declared: &mut Vec<String>) {
         let around = declared.len();
-        if let Expr::DefDecl { type_params, .. }
-        | Expr::ExtensionDeclaration { type_params, .. }
-        | Expr::TypeClassDeclaration { type_params, .. }
-        | Expr::RecordDeclaration { type_params, .. }
-        | Expr::TypeAlias { type_params, .. }
-        | Expr::EnumDeclaration { type_params, .. } = &*expr
-        {
-            declared.extend(type_params.iter().cloned());
-        }
+        declared.extend(expr.type_params().iter().cloned());
         expr.for_each_annotation_mut(&mut |annotation| {
             let places: Vec<usize> = bare_variables(&annotation.text)
                 .filter(|name| !declared.iter().any(|known| known == name))
@@ -1277,14 +1271,13 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
                 let receiver = normalise_receiver_annotation(receiver_type);
                 for method in declared {
                     let mut function = method.clone();
-                    if let Expr::DefDecl {
-                        name,
-                        type_params: own_type_params,
-                        params,
-                        param_annotations,
-                        ..
-                    } = &mut function
-                    {
+                    if let Expr::DefDecl { name, details, .. } = &mut function {
+                        let DefDetails {
+                            type_params: own_type_params,
+                            params,
+                            param_annotations,
+                            ..
+                        } = &mut **details;
                         let key = (receiver.clone(), name.clone());
                         let known: &mut Vec<Candidate> = methods.entry(key).or_default();
                         // `List<Int>` and `List<Long>` can both have it.
@@ -1294,8 +1287,8 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
                         };
                         *name = format!("{METHOD_FUNCTION}{receiver}{number}__{name}");
                         own_type_params.splice(0..0, type_params.iter().cloned());
-                        params.insert(0, this_name.clone());
-                        param_annotations.insert(0, Some(receiver_type.clone()));
+                        params.insert(0, (**this_name).clone());
+                        param_annotations.insert(0, Some((**receiver_type).clone()));
                         known.push(Candidate {
                             index,
                             receiver: receiver_type.text.trim().to_owned(),
@@ -1311,16 +1304,12 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
                 constraints,
                 methods: declared,
                 ..
-            } if checker.typeclasses.contains_key(class_name) => {
+            } if checker.typeclasses.contains_key(class_name.as_str()) => {
                 instance_number += 1;
                 for method in declared {
                     let mut function = method.clone();
-                    if let Expr::DefDecl {
-                        name,
-                        constraints: own_constraints,
-                        ..
-                    } = &mut function
-                    {
+                    if let Expr::DefDecl { name, details, .. } = &mut function {
+                        let own_constraints = &mut details.constraints;
                         let method = name.clone();
                         // Not by `index`, which grows when functions are added
                         // in front of it, and would then name another one.
@@ -1345,7 +1334,7 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
                             .push(Candidate {
                                 index,
                                 receiver: String::new(),
-                                instance: Some((class_name.clone(), instance)),
+                                instance: Some(((**class_name).clone(), instance)),
                                 function,
                             });
                     }
@@ -1734,7 +1723,7 @@ impl Lowering<'_> {
             annotation.text = erase_annotation(&annotation.text);
         });
         if let Expr::InstanceDeclaration { for_type, .. } = expr {
-            *for_type = erase_annotation(for_type);
+            *for_type = erase_annotation(for_type).into();
         }
         // Whether it is null is asked of the whole.
         match expr {
@@ -1842,8 +1831,8 @@ impl Lowering<'_> {
                     params.iter().map(|name| identifier(name, span)).collect();
                 arguments.push(string(packed, span));
                 Some(Expr::Lambda {
-                    param_annotations: vec![None; params.len()],
-                    params,
+                    param_annotations: vec![None; params.len()].into(),
+                    params: params.into(),
                     body: Box::new(call(&name, arguments, span)),
                     span,
                 })
@@ -1867,8 +1856,8 @@ impl Lowering<'_> {
                 let bound = self.fresh_name();
                 let shown = self.show(param, identifier(&bound, span), span);
                 Some(Expr::Lambda {
-                    params: vec![bound],
-                    param_annotations: vec![None],
+                    params: vec![bound].into(),
+                    param_annotations: vec![None].into(),
                     body: Box::new(if name == "toString" {
                         shown
                     } else {
@@ -2177,8 +2166,8 @@ impl Lowering<'_> {
         apply(
             call("map", vec![list], span),
             vec![Expr::Lambda {
-                params: vec![name],
-                param_annotations: vec![None],
+                params: vec![name].into(),
+                param_annotations: vec![None].into(),
                 body: Box::new(body),
                 span,
             }],
@@ -2246,14 +2235,16 @@ impl Lowering<'_> {
         };
         self.made.push(Expr::DefDecl {
             name: function.clone(),
-            type_params: Vec::new(),
-            constraints: Vec::new(),
-            params: vec![bound],
-            param_annotations: vec![annotated(&annotation)],
-            return_annotation: annotated("String"),
+            details: Box::new(DefDetails {
+                type_params: Vec::new(),
+                constraints: Vec::new(),
+                params: vec![bound],
+                param_annotations: vec![annotated(&annotation)],
+                return_annotation: annotated("String"),
+                deprecated: None,
+                test: false,
+            }),
             body: Box::new(shown),
-            deprecated: None,
-            test: false,
             span,
         });
         self.shows.push((ty, function.clone()));
@@ -2326,8 +2317,8 @@ impl Lowering<'_> {
                         span,
                     ),
                     vec![Expr::Lambda {
-                        params: vec![bound],
-                        param_annotations: vec![None],
+                        params: vec![bound].into(),
+                        param_annotations: vec![None].into(),
                         body: Box::new(entry),
                         span,
                     }],

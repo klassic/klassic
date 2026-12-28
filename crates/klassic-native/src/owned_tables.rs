@@ -122,8 +122,12 @@ fn collect_names(
 ) {
     match expr {
         Expr::DefDecl {
-            name, params, body, ..
+            name,
+            details,
+            body,
+            ..
         } => {
+            let params = &details.params;
             let same_name = functions.entry(name.clone()).or_default();
             same_name.push((params.clone(), body.as_ref().clone()));
             variables.extend(params.iter().cloned());
@@ -298,9 +302,9 @@ impl Finder {
                 first(self, &condition)?;
                 Expr::If {
                     condition,
-                    then_branch: self.guard_alone(then_branch, name)?,
+                    then_branch: Box::new(self.guard_alone(*then_branch, name)?),
                     else_branch: match else_branch {
-                        Some(branch) => Some(self.guard_alone(branch, name)?),
+                        Some(branch) => Some(Box::new(self.guard_alone(*branch, name)?)),
                         None => None,
                     },
                     span,
@@ -316,7 +320,7 @@ impl Finder {
                 }
                 Expr::While {
                     condition,
-                    body: self.guard_alone(body, name)?,
+                    body: Box::new(self.guard_alone(*body, name)?),
                     span,
                 }
             }
@@ -330,7 +334,7 @@ impl Finder {
                 Expr::Foreach {
                     binding,
                     iterable,
-                    body: self.guard_alone(body, name)?,
+                    body: Box::new(self.guard_alone(*body, name)?),
                     span,
                 }
             }
@@ -345,7 +349,7 @@ impl Finder {
                 }
                 for arm in &mut arms {
                     let body = std::mem::replace(&mut arm.body, Expr::Unit { span });
-                    arm.body = *self.guard_alone(Box::new(body), name)?;
+                    arm.body = self.guard_alone(body, name)?;
                 }
                 Expr::Match {
                     scrutinee,
@@ -355,7 +359,7 @@ impl Finder {
             }
             Expr::ExitTarget { kind, body, span } => Expr::ExitTarget {
                 kind,
-                body: self.guard_alone(body, name)?,
+                body: Box::new(self.guard_alone(*body, name)?),
                 span,
             },
             _ => return None,
@@ -364,17 +368,17 @@ impl Finder {
         Some(())
     }
 
-    fn guard_alone(&mut self, expr: Box<Expr>, name: &str) -> Option<Box<Expr>> {
+    fn guard_alone(&mut self, expr: Expr, name: &str) -> Option<Expr> {
         let span = expr.span();
         let mut found = Vec::new();
-        self.guard(*expr, name, &mut found)?;
-        Some(Box::new(match found.len() {
+        self.guard(expr, name, &mut found)?;
+        Some(match found.len() {
             1 => found.remove(0),
             _ => Expr::Block {
                 expressions: found,
                 span,
             },
-        }))
+        })
     }
 
     /// Whether a value that `expr` leaves behind, in a variable, an object or

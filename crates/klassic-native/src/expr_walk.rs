@@ -80,8 +80,8 @@ fn collect_free_names<'a>(expr: &'a Expr, bound: &mut Vec<&'a str>, free: &mut H
                 }
             }
         }
-        Expr::DefDecl { params, body, .. } | Expr::Lambda { params, body, .. } => {
-            bound.extend(params.iter().map(String::as_str));
+        Expr::DefDecl { body, .. } | Expr::Lambda { body, .. } => {
+            bound.extend(expr.parameters().iter().map(String::as_str));
             collect_free_names(body, bound, free);
         }
         Expr::Foreach {
@@ -126,6 +126,19 @@ fn collect_pattern_names<'a>(pattern: &'a Pattern, out: &mut Vec<&'a str>) {
         Pattern::Field { value, .. } => collect_pattern_names(value, out),
         _ => {}
     }
+}
+
+fn make_parameters_unique(
+    params: &mut [String],
+    body: &mut Expr,
+    scope: &HashMap<String, String>,
+    taken: &mut HashSet<String>,
+) {
+    let mut scope = scope.clone();
+    for param in params {
+        bind(param, &mut scope, taken);
+    }
+    make_names_unique(body, &scope, taken);
 }
 
 fn bind(name: &mut String, scope: &mut HashMap<String, String>, taken: &mut HashSet<String>) {
@@ -190,12 +203,11 @@ pub(crate) fn make_names_unique(
                 }
             }
         }
-        Expr::DefDecl { params, body, .. } | Expr::Lambda { params, body, .. } => {
-            let mut scope = scope.clone();
-            for param in params {
-                bind(param, &mut scope, taken);
-            }
-            make_names_unique(body, &scope, taken);
+        Expr::DefDecl { details, body, .. } => {
+            make_parameters_unique(&mut details.params, body, scope, taken);
+        }
+        Expr::Lambda { params, body, .. } => {
+            make_parameters_unique(params, body, scope, taken);
         }
         Expr::Foreach {
             binding,

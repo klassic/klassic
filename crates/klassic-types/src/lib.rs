@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 
 use klassic_span::{Diagnostic, DiagnosticKind, Severity, Span};
 use klassic_syntax::{
-    EMPTY_LIST_PATTERN, ExitKind, Expr, FloatLiteralKind, IntLiteralKind, LIST_PATTERN,
+    DefDetails, EMPTY_LIST_PATTERN, ExitKind, Expr, FloatLiteralKind, IntLiteralKind, LIST_PATTERN,
     RECORD_PATTERN, RecordField, StringPart, TypeAnnotation, TypeClassConstraint, TypeClassMethod,
     is_present_test, is_tuple_name,
 };
@@ -2434,17 +2434,21 @@ impl TypeChecker {
         for expression in expressions {
             let Expr::DefDecl {
                 name,
-                type_params,
-                constraints,
-                params,
-                param_annotations,
-                return_annotation,
+                details,
                 body,
                 ..
             } = expression
             else {
                 continue;
             };
+            let DefDetails {
+                type_params,
+                constraints,
+                params,
+                param_annotations,
+                return_annotation,
+                ..
+            } = &**details;
             if self.lookup(name).is_some() {
                 continue;
             }
@@ -2485,13 +2489,20 @@ impl TypeChecker {
     fn predeclare_signature(&mut self, definition: &Expr) {
         let Expr::DefDecl {
             name,
+            details,
+            span,
+            ..
+        } = definition
+        else {
+            return;
+        };
+        let DefDetails {
             type_params,
             constraints,
             param_annotations,
             return_annotation: Some(return_annotation),
-            span,
             ..
-        } = definition
+        } = &**details
         else {
             return;
         };
@@ -2796,8 +2807,8 @@ impl TypeChecker {
             } => {
                 self.import_module_types(
                     path,
-                    alias.as_deref(),
-                    members.as_deref(),
+                    alias.as_ref().map(|alias| alias.as_str()),
+                    members.as_ref().map(|members| members.as_slice()),
                     excludes,
                     *span,
                 )?;
@@ -2838,13 +2849,11 @@ impl TypeChecker {
                 // scratch scope: a class method called inside the body
                 // (`show(p.name)`) must dispatch through the polymorphic class
                 // method, not recurse into this instance's monomorphic one.
-                let class_info = self.typeclasses.get(class_name).cloned();
+                let class_info = self.typeclasses.get(class_name.as_str()).cloned();
                 for method in methods {
                     let Expr::DefDecl {
                         name: method_name,
-                        params,
-                        param_annotations,
-                        return_annotation,
+                        details,
                         body,
                         span: method_span,
                         ..
@@ -2852,6 +2861,12 @@ impl TypeChecker {
                     else {
                         continue;
                     };
+                    let DefDetails {
+                        params,
+                        param_annotations,
+                        return_annotation,
+                        ..
+                    } = &**details;
                     self.push_scope();
                     let result = (|| {
                         let mut named = HashMap::default();
@@ -3208,17 +3223,20 @@ impl TypeChecker {
                 Ok(Type::Unit)
             }
             Expr::DefDecl {
-                deprecated: _,
-                test: _,
                 name,
-                type_params,
-                constraints,
-                params,
-                param_annotations,
-                return_annotation,
+                details,
                 body,
                 span,
             } => {
+                let DefDetails {
+                    deprecated: _,
+                    test: _,
+                    type_params,
+                    constraints,
+                    params,
+                    param_annotations,
+                    return_annotation,
+                } = &**details;
                 reject_duplicate_params(params, *span)?;
                 let mut named = HashMap::default();
                 // Seed the annotation parser with the explicit type
@@ -4262,15 +4280,15 @@ impl TypeChecker {
                         .last_mut()
                         .expect("type checker always has a proof scope")
                         .insert(
-                            name.clone(),
+                            (**name).clone(),
                             ProofSignature {
-                                params: params.clone(),
+                                params: params.clone().into(),
                                 proposition: (**proposition).clone(),
                             },
                         );
                     if self.lookup(name).is_none() {
                         let proof_type = self.proof_binding_type(param_annotations);
-                        self.declare_mono(name.clone(), false, proof_type);
+                        self.declare_mono((**name).clone(), false, proof_type);
                     }
                 }
                 _ => {}
@@ -6073,7 +6091,7 @@ impl TypeChecker {
         self.enum_schemas.insert(
             enum_name.clone(),
             EnumSchema {
-                type_params: type_params.clone(),
+                type_params: type_params.clone().into(),
                 variants: schema_variants.clone(),
                 declared_at: next_enum_declaration_order(),
             },
@@ -6510,14 +6528,16 @@ impl TypeChecker {
     /// is written says all about their types.
     fn announce_methods(&mut self, receiver_type: &TypeAnnotation, methods: &[Expr]) {
         for method in methods {
-            let Expr::DefDecl {
-                name,
+            let Expr::DefDecl { name, details, .. } = method else {
+                continue;
+            };
+            let DefDetails {
                 type_params,
                 params,
                 param_annotations,
                 return_annotation: Some(result),
                 ..
-            } = method
+            } = &**details
             else {
                 continue;
             };
@@ -6562,10 +6582,7 @@ impl TypeChecker {
         for method in methods {
             let Expr::DefDecl {
                 name,
-                constraints,
-                params,
-                param_annotations,
-                return_annotation,
+                details,
                 body,
                 span,
                 ..
@@ -6573,6 +6590,13 @@ impl TypeChecker {
             else {
                 continue;
             };
+            let DefDetails {
+                constraints,
+                params,
+                param_annotations,
+                return_annotation,
+                ..
+            } = &**details;
 
             let is_open = |annotation: &Option<TypeAnnotation>| {
                 annotation
@@ -9212,28 +9236,35 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             span: *span,
         },
         Expr::DefDecl {
-            deprecated,
-            test,
             name,
-            type_params,
-            constraints,
-            params,
-            param_annotations,
-            return_annotation,
+            details,
             body,
             span,
-        } => Expr::DefDecl {
-            deprecated: deprecated.clone(),
-            test: *test,
-            name: name.clone(),
-            type_params: type_params.clone(),
-            constraints: constraints.clone(),
-            params: params.clone(),
-            param_annotations: param_annotations.clone(),
-            return_annotation: return_annotation.clone(),
-            body: Box::new(substitute_expr_identifiers(body, substitutions)),
-            span: *span,
-        },
+        } => {
+            let DefDetails {
+                deprecated,
+                test,
+                type_params,
+                constraints,
+                params,
+                param_annotations,
+                return_annotation,
+            } = &**details;
+            Expr::DefDecl {
+                name: name.clone(),
+                details: Box::new(DefDetails {
+                    deprecated: deprecated.clone(),
+                    test: *test,
+                    type_params: type_params.clone(),
+                    constraints: constraints.clone(),
+                    params: params.clone(),
+                    param_annotations: param_annotations.clone(),
+                    return_annotation: return_annotation.clone(),
+                }),
+                body: Box::new(substitute_expr_identifiers(body, substitutions)),
+                span: *span,
+            }
+        }
         Expr::Lambda {
             params,
             param_annotations,
@@ -9550,31 +9581,23 @@ fn expr_equivalent_ignoring_spans(left: &Expr, right: &Expr) -> bool {
         (
             Expr::DefDecl {
                 name: ln,
-                type_params: ltp,
-                constraints: lc,
-                params: lp,
-                param_annotations: lpa,
-                return_annotation: lra,
+                details: l,
                 body: lb,
                 ..
             },
             Expr::DefDecl {
                 name: rn,
-                type_params: rtp,
-                constraints: rc,
-                params: rp,
-                param_annotations: rpa,
-                return_annotation: rra,
+                details: r,
                 body: rb,
                 ..
             },
         ) => {
             ln == rn
-                && ltp == rtp
-                && lc == rc
-                && lp == rp
-                && lpa == rpa
-                && lra == rra
+                && l.type_params == r.type_params
+                && l.constraints == r.constraints
+                && l.params == r.params
+                && l.param_annotations == r.param_annotations
+                && l.return_annotation == r.return_annotation
                 && expr_equivalent_ignoring_spans(lb, rb)
         }
         (

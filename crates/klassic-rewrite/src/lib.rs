@@ -27,9 +27,7 @@ pub fn rewrite_expression(mut expr: Expr) -> Expr {
 fn keep_tests_in_traces(expr: &mut Expr) {
     match expr {
         Expr::Block { expressions, .. } => expressions.iter_mut().for_each(keep_tests_in_traces),
-        Expr::DefDecl {
-            test: true, body, ..
-        } => {
+        Expr::DefDecl { details, body, .. } if details.test => {
             let span = body.span();
             let value = std::mem::replace(&mut **body, Expr::Unit { span });
             let name = "__outcome".to_owned();
@@ -213,7 +211,7 @@ fn make_function(expr: &mut Expr) {
     let body = std::mem::replace(expr, Expr::Unit { span });
     *expr = Expr::Lambda {
         param_annotations: params.iter().map(|_| None).collect(),
-        params,
+        params: params.into(),
         body: Box::new(body),
         span,
     };
@@ -251,7 +249,7 @@ mod tests {
         let parsed = parse_source(&SourceFile::new("test.kl", "_ + 1")).expect("should parse");
         let rewritten = rewrite_expression(parsed);
         match rewritten {
-            Expr::Lambda { params, .. } => assert_eq!(params, vec!["__placeholder0"]),
+            Expr::Lambda { params, .. } => assert_eq!(*params, vec!["__placeholder0"]),
             other => panic!("unexpected rewritten expression: {other:?}"),
         }
     }
@@ -262,7 +260,7 @@ mod tests {
         let rewritten = rewrite_expression(parsed);
         match rewritten {
             Expr::Lambda { params, body, .. } => {
-                assert_eq!(params, vec!["__placeholder0", "__placeholder1"]);
+                assert_eq!(*params, vec!["__placeholder0", "__placeholder1"]);
                 match *body {
                     Expr::Binary { .. } => {}
                     other => panic!("unexpected body: {other:?}"),

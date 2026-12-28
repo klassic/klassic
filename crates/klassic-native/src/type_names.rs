@@ -405,15 +405,7 @@ impl Renamer<'_, '_> {
 
     fn visit(&mut self, expr: &mut Expr) {
         let around = self.parameters.len();
-        if let Expr::DefDecl { type_params, .. }
-        | Expr::RecordDeclaration { type_params, .. }
-        | Expr::EnumDeclaration { type_params, .. }
-        | Expr::TypeAlias { type_params, .. }
-        | Expr::TypeClassDeclaration { type_params, .. }
-        | Expr::ExtensionDeclaration { type_params, .. } = expr
-        {
-            self.parameters.extend(type_params.iter().cloned());
-        }
+        self.parameters.extend(expr.type_params().iter().cloned());
         expr.for_each_annotation_mut(&mut |annotation: &mut TypeAnnotation| {
             let span = annotation.span;
             self.text(&mut annotation.text, span);
@@ -427,9 +419,8 @@ impl Renamer<'_, '_> {
                     self.text(&mut field.declared, *span);
                 }
             }
-            Expr::RecordConstructor { name, span, .. } | Expr::TypeAlias { name, span, .. } => {
-                self.name(Kind::Type, name, *span)
-            }
+            Expr::RecordConstructor { name, span, .. } => self.name(Kind::Type, name, *span),
+            Expr::TypeAlias { name, span, .. } => self.name(Kind::Type, name, *span),
             Expr::EnumDeclaration {
                 name,
                 variants,
@@ -473,7 +464,10 @@ impl Renamer<'_, '_> {
                     }
                 }
             }
-            Expr::DefDecl { constraints, .. } => self.constraints(constraints),
+            Expr::DefDecl { details, .. } => {
+                let constraints = &mut details.constraints;
+                self.constraints(constraints)
+            }
             Expr::Match { arms, .. } => {
                 for arm in arms {
                     self.pattern(&mut arm.pattern);

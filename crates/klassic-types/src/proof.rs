@@ -91,7 +91,7 @@ pub fn collect_proof_definitions(expr: &Expr) -> Vec<ProofDefinition> {
                 span,
                 ..
             } => Some(ProofDefinition {
-                name: name.clone(),
+                name: (**name).clone(),
                 span: *span,
                 proposition: proposition.as_ref().clone(),
                 body: Some(body.as_ref().clone()),
@@ -104,7 +104,7 @@ pub fn collect_proof_definitions(expr: &Expr) -> Vec<ProofDefinition> {
                 span,
                 ..
             } => Some(ProofDefinition {
-                name: name.clone(),
+                name: (**name).clone(),
                 span: *span,
                 proposition: proposition.as_ref().clone(),
                 body: None,
@@ -245,14 +245,14 @@ pub(super) fn collect_referenced_names(
                 }
             }
         }
-        Expr::InstanceDeclaration { methods, .. }
-        | Expr::ExtensionDeclaration { methods, .. }
-        | Expr::Block {
-            expressions: methods,
-            ..
-        } => {
+        Expr::InstanceDeclaration { methods, .. } | Expr::ExtensionDeclaration { methods, .. } => {
             for method in methods {
                 collect_referenced_names(method, names, dependencies);
+            }
+        }
+        Expr::Block { expressions, .. } => {
+            for expression in expressions {
+                collect_referenced_names(expression, names, dependencies);
             }
         }
         Expr::EnumDeclaration { .. } | Expr::TypeAlias { .. } => {}

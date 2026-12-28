@@ -26,7 +26,7 @@ use klassic_span::collections::{HashMap, HashSet};
 use crate::expr_walk::assigned_by_functions;
 use crate::generator::function_type_parts;
 use klassic_span::{Diagnostic, Span};
-use klassic_syntax::{Expr, MatchArm, Pattern, StringPart, TypeAnnotation};
+use klassic_syntax::{DefDetails, Expr, MatchArm, Pattern, StringPart, TypeAnnotation};
 use klassic_types::{CheckedProgram, FunctionUse, ProgramUses, WrittenInstances, numeric};
 
 use crate::generic_lambdas::copy_for_sized_types;
@@ -150,11 +150,12 @@ fn uncurry_recursive_functions(expr: &Expr) -> Option<Expr> {
 const UNCURRIED: &str = "__uncurried";
 
 /// The parameter lists of `def f(a) = (b) => (c) => ...`, outermost first.
-fn curried_params(def: &Expr) -> Vec<&Vec<String>> {
-    let Expr::DefDecl { params, body, .. } = def else {
+fn curried_params(def: &Expr) -> Vec<&[String]> {
+    let Expr::DefDecl { body, details, .. } = def else {
         return Vec::new();
     };
-    let mut groups = vec![params];
+    let params = &details.params;
+    let mut groups = vec![params.as_slice()];
     let mut current = body.as_ref();
     while let Expr::Lambda { params, body, .. } = current {
         groups.push(params);
@@ -167,9 +168,7 @@ fn curried_params(def: &Expr) -> Vec<&Vec<String>> {
 fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
     let Expr::DefDecl {
         name,
-        type_params,
-        constraints,
-        param_annotations,
+        details,
         body,
         span,
         ..
@@ -177,6 +176,12 @@ fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
     else {
         return None;
     };
+    let DefDetails {
+        type_params,
+        constraints,
+        param_annotations,
+        ..
+    } = &**details;
     let groups = curried_params(def);
     let params: Vec<String> = groups.iter().copied().flatten().cloned().collect();
     let locals: HashSet<String> = params.iter().cloned().collect();
@@ -217,14 +222,16 @@ fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
     };
     let body = std::mem::replace(innermost, call);
     let companion = Expr::DefDecl {
-        deprecated: None,
-        test: false,
         name: format!("{name}{UNCURRIED}"),
-        type_params: type_params.clone(),
-        constraints: constraints.clone(),
-        params,
-        param_annotations: annotations,
-        return_annotation: None,
+        details: Box::new(DefDetails {
+            deprecated: None,
+            test: false,
+            type_params: type_params.clone(),
+            constraints: constraints.clone(),
+            params,
+            param_annotations: annotations,
+            return_annotation: None,
+        }),
         body: Box::new(body),
         span: *span,
     };
@@ -574,10 +581,13 @@ fn annotate_variables(program: Program, which: Annotate) -> Program {
                     && let Some(Some(text)) =
                         settled.get(&(enclosing.clone(), name.to_string(), (span.start, span.end)))
                 {
-                    *annotation = Some(TypeAnnotation {
-                        text: text.clone(),
-                        span,
-                    });
+                    *annotation = Some(
+                        TypeAnnotation {
+                            text: text.clone(),
+                            span,
+                        }
+                        .into(),
+                    );
                 }
             });
         }
@@ -994,13 +1004,13 @@ impl ExtensionMethod<'_> {
     /// The method as a function that takes its receiver first.
     fn as_function(&self) -> Expr {
         let mut def = self.def.clone();
-        if let Expr::DefDecl {
-            type_params,
-            params,
-            param_annotations,
-            ..
-        } = &mut def
-        {
+        if let Expr::DefDecl { details, .. } = &mut def {
+            let DefDetails {
+                type_params,
+                params,
+                param_annotations,
+                ..
+            } = &mut **details;
             type_params.extend_from_slice(self.type_params);
             params.insert(0, self.this_name.to_string());
             param_annotations.insert(0, Some(self.receiver.clone()));
@@ -1182,9 +1192,10 @@ struct Mentions {
 
 impl Mentions {
     fn of(def: &Expr) -> Option<Self> {
-        let Expr::DefDecl { params, body, .. } = def else {
+        let Expr::DefDecl { body, details, .. } = def else {
             return None;
         };
+        let params = &details.params;
         let mut names = HashSet::default();
         let mut methods = HashSet::default();
         let locals: HashSet<String> = params.iter().cloned().collect();
@@ -1235,11 +1246,15 @@ impl AllMentions {
 /// whose result has a type that its arguments do not say.
 fn is_candidate(def: &Expr) -> bool {
     let Expr::DefDecl {
-        name, params, body, ..
+        name,
+        details,
+        body,
+        ..
     } = def
     else {
         return false;
     };
+    let params = &details.params;
     is_specializable(def)
         && (refers_to(body, name, &params.iter().cloned().collect())
             || !assigned_by_functions(body).is_empty()
@@ -1250,12 +1265,15 @@ fn is_candidate(def: &Expr) -> bool {
 /// Whether a type variable of the result is in none of the parameters, as in
 /// `def decode(text: String): 'a`. Only the place of a call says what it is.
 fn result_is_open(def: &Expr) -> bool {
-    let Expr::DefDecl {
+    let Expr::DefDecl { details, .. } = def else {
+        return false;
+    };
+    let DefDetails {
         type_params,
         param_annotations,
         return_annotation: Some(result),
         ..
-    } = def
+    } = &**details
     else {
         return false;
     };
@@ -1312,15 +1330,19 @@ fn fills_collection(expr: &Expr) -> bool {
 fn is_specializable(def: &Expr) -> bool {
     let Expr::DefDecl {
         name,
-        type_params,
-        param_annotations,
-        return_annotation,
+        details,
         body,
         ..
     } = def
     else {
         return false;
     };
+    let DefDetails {
+        type_params,
+        param_annotations,
+        return_annotation,
+        ..
+    } = &**details;
     if name.contains("__at_") {
         return false;
     }
@@ -1345,14 +1367,14 @@ fn is_specializable(def: &Expr) -> bool {
 
 /// Whether the types of all parameters are written, without variables.
 fn is_concrete(method: &Expr) -> bool {
-    let Expr::DefDecl {
+    let Expr::DefDecl { details, .. } = method else {
+        return false;
+    };
+    let DefDetails {
         type_params,
         param_annotations,
         ..
-    } = method
-    else {
-        return false;
-    };
+    } = &**details;
     param_annotations.iter().all(|annotation| {
         annotation
             .as_ref()
@@ -1386,15 +1408,15 @@ fn contains_null(expr: &Expr) -> bool {
 /// compile: a generic slot, or an unannotated parameter that is not a plain
 /// scalar or string (those default correctly without help).
 fn use_needs_specialization(def: &Expr, usage: &FunctionUse) -> bool {
-    let Expr::DefDecl {
+    let Expr::DefDecl { details, .. } = def else {
+        return false;
+    };
+    let DefDetails {
         type_params,
         param_annotations,
         return_annotation,
         ..
-    } = def
-    else {
-        return false;
-    };
+    } = &**details;
     if usage.params.len() != param_annotations.len() {
         return false;
     }
@@ -1436,10 +1458,7 @@ fn decided_result(usage: &FunctionUse) -> Option<&str> {
 fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str>) -> Option<Expr> {
     let Expr::DefDecl {
         name: original,
-        params: param_names,
-        type_params,
-        param_annotations,
-        return_annotation,
+        details,
         body,
         span,
         ..
@@ -1447,6 +1466,13 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str
     else {
         return None;
     };
+    let DefDetails {
+        params: param_names,
+        type_params,
+        param_annotations,
+        return_annotation,
+        ..
+    } = &**details;
     let annotation = |text: &str, at: Option<&TypeAnnotation>| TypeAnnotation {
         text: text.to_string(),
         span: at.map_or(*span, |annotation| annotation.span),
@@ -1465,22 +1491,23 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str
     }
     instantiate_annotations(&mut body, type_params, &instances);
     Some(Expr::DefDecl {
-        deprecated: None,
-        test: false,
         name: name.to_string(),
-        type_params: Vec::new(),
-        constraints: Vec::new(),
-        params: param_names.clone(),
-        param_annotations: params
-            .iter()
-            .zip(param_annotations)
-            .map(|(text, at)| {
-                // An argument may be a `T` where the variable is a `T?`.
-                let whole = at.as_ref().and_then(|at| instances.instantiate(&at.text));
-                Some(annotation(whole.as_deref().unwrap_or(text), at.as_ref()))
-            })
-            .collect(),
-        return_annotation: result.map(|text| annotation(text, return_annotation.as_ref())),
+        details: Box::new(DefDetails {
+            deprecated: None,
+            test: false,
+            type_params: Vec::new(),
+            constraints: Vec::new(),
+            params: param_names.clone(),
+            param_annotations: params
+                .iter()
+                .zip(param_annotations)
+                .map(|(text, at)| {
+                    let whole = at.as_ref().and_then(|at| instances.instantiate(&at.text));
+                    Some(annotation(whole.as_deref().unwrap_or(text), at.as_ref()))
+                })
+                .collect(),
+            return_annotation: result.map(|text| annotation(text, return_annotation.as_ref())),
+        }),
         body: Box::new(body),
         span: *span,
     })
@@ -1493,21 +1520,27 @@ pub(crate) fn instantiate_annotations(
     type_params: &[String],
     instances: &WrittenInstances,
 ) {
-    let instantiate = |annotation: &mut Option<TypeAnnotation>| {
-        if let Some(written) = annotation
-            && has_type_variable(&written.text, type_params)
-        {
+    // Whether the annotation can stay.
+    let instantiate = |written: &mut TypeAnnotation| {
+        if has_type_variable(&written.text, type_params) {
             match instances.instantiate(&written.text) {
                 Some(text) => written.text = text,
-                None => *annotation = None,
+                None => return false,
             }
         }
+        true
     };
     match expr {
-        Expr::VarDecl { annotation, .. } => instantiate(annotation),
+        Expr::VarDecl { annotation, .. } => {
+            annotation.take_if(|written| !instantiate(written));
+        }
         Expr::Lambda {
             param_annotations, ..
-        } => param_annotations.iter_mut().for_each(instantiate),
+        } => {
+            for annotation in param_annotations.iter_mut() {
+                annotation.take_if(|written| !instantiate(written));
+            }
+        }
         _ => {}
     }
     expr.for_each_child_mut(&mut |child| instantiate_annotations(child, type_params, instances));
@@ -1621,7 +1654,7 @@ pub(crate) enum Site<'a> {
     Declaration {
         name: &'a str,
         span: Span,
-        annotation: &'a mut Option<TypeAnnotation>,
+        annotation: &'a mut Option<Box<TypeAnnotation>>,
     },
 }
 
@@ -1654,9 +1687,12 @@ pub(crate) fn walk(
                 }
             }
         }
-        Expr::DefDecl { params, body, .. } | Expr::Lambda { params, body, .. } => {
+        Expr::DefDecl { .. } | Expr::Lambda { .. } => {
             let mut inner = locals.clone();
-            inner.extend(params.iter().cloned());
+            inner.extend(expr.parameters().iter().cloned());
+            let (Expr::DefDecl { body, .. } | Expr::Lambda { body, .. }) = expr else {
+                return;
+            };
             walk(body, &inner, f);
         }
         Expr::TheoremDeclaration {
@@ -1798,7 +1834,7 @@ pub(crate) fn walk(
             this_name, methods, ..
         } => {
             let mut inner = locals.clone();
-            inner.insert(this_name.clone());
+            inner.insert((**this_name).clone());
             for method in methods {
                 walk(method, &inner, f);
             }

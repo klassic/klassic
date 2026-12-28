@@ -192,10 +192,13 @@ impl CheckedProgram {
                     Expr::VarDecl {
                         mutable,
                         name: NEW.to_owned(),
-                        annotation: Some(TypeAnnotation {
-                            text: text.to_owned(),
-                            span,
-                        }),
+                        annotation: Some(
+                            TypeAnnotation {
+                                text: text.to_owned(),
+                                span,
+                            }
+                            .into(),
+                        ),
                         value: Box::new(made),
                         span,
                     },

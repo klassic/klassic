@@ -15,7 +15,7 @@
 use klassic_span::collections::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
-use klassic_syntax::{Expr, TypeAnnotation, TypeClassConstraint};
+use klassic_syntax::{DefDetails, Expr, TypeAnnotation, TypeClassConstraint};
 
 use crate::expr_walk::{free_names, make_names_unique};
 
@@ -61,7 +61,7 @@ pub(crate) fn lift_local_functions(expr: &Expr) -> Option<Expr> {
                 ..
             } => {
                 for method in methods {
-                    let this = Some((this_name.as_str(), &*receiver_type));
+                    let this = Some((this_name.as_str(), &**receiver_type));
                     lift_within(
                         method,
                         this,
@@ -150,12 +150,12 @@ fn lift_within(
         return;
     }
     let (mut type_params, mut constraints) = (outer_type_params.to_vec(), Vec::new());
-    if let Expr::DefDecl {
-        type_params: own,
-        constraints: required,
-        ..
-    } = &*item
-    {
+    if let Expr::DefDecl { details, .. } = &*item {
+        let DefDetails {
+            type_params: own,
+            constraints: required,
+            ..
+        } = &**details;
         type_params.extend(own.iter().cloned());
         constraints.extend(required.iter().cloned());
     }
@@ -171,12 +171,12 @@ fn collect_locals(
     locals: &mut Locals,
 ) {
     match expr {
-        Expr::DefDecl {
-            name,
-            params,
-            param_annotations,
-            ..
-        } => {
+        Expr::DefDecl { name, details, .. } => {
+            let DefDetails {
+                params,
+                param_annotations,
+                ..
+            } = &**details;
             for (param, annotation) in params.iter().zip(param_annotations.iter()) {
                 locals.variables.insert(param.clone(), annotation.clone());
             }
@@ -208,7 +208,9 @@ fn collect_locals(
             mutable,
             ..
         } if !outermost => {
-            locals.variables.insert(name.clone(), annotation.clone());
+            locals
+                .variables
+                .insert(name.clone(), annotation.as_deref().cloned());
             if *mutable {
                 locals.mutable.insert(name.clone());
             }
@@ -308,17 +310,16 @@ fn replace_calls(expr: &mut Expr, wanted: &str, function: &Expr) -> bool {
     else {
         return changed;
     };
-    let Expr::DefDecl {
+    let Expr::DefDecl { body, details, .. } = function else {
+        return changed;
+    };
+    let DefDetails {
         type_params,
         params,
         param_annotations,
         return_annotation,
-        body,
         ..
-    } = function
-    else {
-        return changed;
-    };
+    } = &**details;
     if !matches!(callee.as_ref(), Expr::Identifier { name, .. } if name == wanted)
         || arguments.len() != params.len()
         || !type_params.is_empty()
@@ -337,14 +338,16 @@ fn replace_calls(expr: &mut Expr, wanted: &str, function: &Expr) -> bool {
         .iter()
         .zip(param_annotations)
         .zip(arguments.drain(..))
-        .map(|((param, annotation), argument)| declare(param.clone(), annotation.clone(), argument))
+        .map(|((param, annotation), argument)| {
+            declare(param.clone(), annotation.clone().map(Box::new), argument)
+        })
         .collect();
     match return_annotation {
         Some(annotation) if annotation.text.trim() != "Unit" => {
             let result = format!("{wanted}__result");
             expressions.push(declare(
                 result.clone(),
-                Some(annotation.clone()),
+                Some(annotation.clone().into()),
                 body.as_ref().clone(),
             ));
             expressions.push(Expr::Identifier { name: result, span });
@@ -412,8 +415,8 @@ fn rewrite_uses(expr: &mut Expr, locals: &Locals, passed: &BTreeSet<String>) {
         span,
     };
     let lambda = |params: Vec<String>, body, span| Expr::Lambda {
-        param_annotations: vec![None; params.len()],
-        params,
+        param_annotations: vec![None; params.len()].into(),
+        params: params.into(),
         body: Box::new(body),
         span,
     };
@@ -507,19 +510,18 @@ fn take_functions(
     let ends_in_function = matches!(expressions.last(), Some(Expr::DefDecl { name, .. })
         if locals.functions.contains_key(name));
     for mut expression in std::mem::take(expressions) {
-        let Expr::DefDecl {
-            name,
+        let Expr::DefDecl { name, details, .. } = &mut expression else {
+            expressions.push(expression);
+            continue;
+        };
+        let DefDetails {
             type_params: own_type_params,
             constraints: own_constraints,
             params,
             param_annotations,
             return_annotation,
             ..
-        } = &mut expression
-        else {
-            expressions.push(expression);
-            continue;
-        };
+        } = &mut **details;
         let Some(function) = locals.functions.get(name) else {
             expressions.push(expression);
             continue;
@@ -544,8 +546,8 @@ fn take_functions(
         }
         let mentioned: HashSet<&str> = param_annotations
             .iter()
-            .chain([&*return_annotation])
             .flatten()
+            .chain(return_annotation.as_ref())
             .flat_map(|annotation| type_names(&annotation.text))
             .collect();
         let inherited: Vec<String> = type_params

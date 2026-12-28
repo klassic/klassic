@@ -220,9 +220,10 @@ impl MethodCalls {
                 })
                 .collect();
             for method in methods.iter() {
-                let Expr::DefDecl { name, params, .. } = method else {
+                let Expr::DefDecl { name, details, .. } = method else {
                     continue;
                 };
+                let params = &details.params;
                 let defaults: Vec<bool> = (0..params.len())
                     .rev()
                     .map_while(|at| constant.get(default_name(name, at).as_str()).copied())

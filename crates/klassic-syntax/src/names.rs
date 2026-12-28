@@ -422,10 +422,10 @@ impl Finder<'_> {
                 ..
             } => {
                 self.imports.push(ImportedModule {
-                    path: path.clone(),
-                    alias: alias.clone(),
-                    members: members.clone(),
-                    excludes: excludes.clone(),
+                    path: path.to_string(),
+                    alias: alias.as_deref().cloned(),
+                    members: members.as_deref().cloned(),
+                    excludes: excludes.clone().into(),
                     span,
                 });
                 self.mark(span, &Role::Import);
@@ -445,7 +445,7 @@ impl Finder<'_> {
             Expr::RecordConstructor {
                 name, arguments, ..
             } => {
-                let owner = LabelOwner::Record(name.clone());
+                let owner = LabelOwner::Record((**name).clone());
                 self.mark_first(span, name);
                 self.labels(arguments, &owner);
             }
@@ -459,7 +459,8 @@ impl Finder<'_> {
             Expr::VarDecl { name, .. } => {
                 self.declare(name, NameKind::Variable, span, rest, top_level);
             }
-            Expr::DefDecl { name, params, .. } => {
+            Expr::DefDecl { name, details, .. } => {
+                let params = &details.params;
                 if !is_default_name(name) {
                     self.declare(name, NameKind::Function, span, scope, top_level);
                     self.parameters(params, span);
@@ -551,11 +552,15 @@ impl Finder<'_> {
         let span = method.span();
         self.mark_types(method);
         let Expr::DefDecl {
-            name, params, body, ..
+            name,
+            details,
+            body,
+            ..
         } = method
         else {
             return;
         };
+        let params = &details.params;
         if !is_default_name(name) {
             self.declare(name, kind, span, scope, false);
             self.owned_by(owner, name);
@@ -631,25 +636,16 @@ impl Finder<'_> {
         });
         let span = expr.span();
         match expr {
-            Expr::DefDecl { constraints, .. } => {
+            Expr::DefDecl { details, .. } => {
+                let constraints = &details.constraints;
                 types.extend(constraints.iter().map(|constraint| constraint.span));
             }
             // `instance Show<List<'a>> where Show<'a> {`
             Expr::InstanceDeclaration { .. } => types.extend(self.before_brace(span)),
             _ => {}
         }
-        match expr {
-            Expr::DefDecl { type_params, .. }
-            | Expr::RecordDeclaration { type_params, .. }
-            | Expr::EnumDeclaration { type_params, .. }
-            | Expr::TypeAlias { type_params, .. }
-            | Expr::TypeClassDeclaration { type_params, .. }
-            | Expr::ExtensionDeclaration { type_params, .. }
-                if !type_params.is_empty() =>
-            {
-                types.extend(self.angle_brackets(span));
-            }
-            _ => {}
+        if !expr.type_params().is_empty() {
+            types.extend(self.angle_brackets(span));
         }
         for span in types {
             self.mark(span, &Role::Type);

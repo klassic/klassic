@@ -110,8 +110,12 @@ fn collect<'a>(expr: &'a Expr, methods: &mut Vec<Method<'a>>) {
             let whole = receiver_type.text.replace([' ', '#'], "");
             for method in declared {
                 if let Expr::DefDecl {
-                    name, params, span, ..
+                    name,
+                    details,
+                    span,
+                    ..
                 } = method
+                    && let params = &details.params
                     && !is_default_name(name)
                 {
                     methods.push(Method {

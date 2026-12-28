@@ -123,15 +123,25 @@ impl GlobalUses {
                     }
                 }
                 Expr::DefDecl {
-                    name, params, body, ..
-                } => add(name, params, body, true),
+                    name,
+                    details,
+                    body,
+                    ..
+                } => {
+                    let params = &details.params;
+                    add(name, params, body, true)
+                }
                 Expr::InstanceDeclaration { methods, .. }
                 | Expr::ExtensionDeclaration { methods, .. } => {
                     for method in methods {
                         if let Expr::DefDecl {
-                            name, params, body, ..
+                            name,
+                            details,
+                            body,
+                            ..
                         } = method
                         {
+                            let params = &details.params;
                             add(name, params, body, true);
                         }
                     }

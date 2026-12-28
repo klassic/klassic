@@ -413,8 +413,8 @@ impl<M: Machine> Emitter<M> {
             }
         }
         let function = Expr::Lambda {
-            params: vec![fold.acc.to_owned(), fold.element.to_owned()],
-            param_annotations: vec![None, None],
+            params: vec![fold.acc.to_owned(), fold.element.to_owned()].into(),
+            param_annotations: vec![None, None].into(),
             body: Box::new(fold.body.clone()),
             span,
         };
@@ -623,8 +623,8 @@ impl<M: Machine> Emitter<M> {
             }
         }
         Some(Expr::Lambda {
-            params: params.clone(),
-            param_annotations: vec![None; params.len()],
+            params: params.clone().into(),
+            param_annotations: vec![None; params.len()].into(),
             body: Box::new(body.as_ref().clone()),
             span,
         })

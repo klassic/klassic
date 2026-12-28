@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use klassic_span::{Diagnostic, SourceFile, Span};
-use klassic_syntax::{ArithOp, BinaryOp, Expr, ShiftKind, parse_source_at};
+use klassic_syntax::{ArithOp, BinaryOp, DefDetails, Expr, ShiftKind, parse_source_at};
 
 use super::{
     Emitter, GenericFunction, ListElem, ValueType, elem_value_type, is_boxed_scalar,
@@ -66,14 +66,18 @@ fn parse_functions() -> Vec<GenericFunction> {
         .map(|definition| {
             let Expr::DefDecl {
                 name,
-                params,
-                return_annotation,
+                details,
                 mut body,
                 ..
             } = definition
             else {
                 panic!("only definitions belong here");
             };
+            let DefDetails {
+                params,
+                return_annotation,
+                ..
+            } = *details;
             widen(&mut body);
             let declared_return =
                 return_annotation.map(|annotation| match annotation.text.trim() {

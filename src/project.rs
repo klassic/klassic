@@ -234,9 +234,7 @@ fn test_names(path: &Path, text: &str) -> Option<Vec<String>> {
         expressions
             .into_iter()
             .filter_map(|expression| match expression {
-                Expr::DefDecl {
-                    name, test: true, ..
-                } => Some(name),
+                Expr::DefDecl { name, details, .. } if details.test => Some(name),
                 _ => None,
             })
             .collect(),

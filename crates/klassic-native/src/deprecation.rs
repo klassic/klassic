@@ -18,7 +18,7 @@ use std::borrow::Cow;
 use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Severity, SourceFile, Span};
-use klassic_syntax::{Expr, StringPart, parse_source};
+use klassic_syntax::{DefDetails, Expr, StringPart, parse_source};
 
 use crate::{ParsedModule, stdlib_module_source};
 
@@ -39,23 +39,19 @@ fn declared(expr: &Expr) -> (HashMap<String, String>, HashMap<String, String>) {
     for item in top_level(expr) {
         match item {
             // `klassic test` calls the tests, and nobody can change that call.
-            Expr::DefDecl {
-                name,
-                deprecated: Some(message),
-                test: false,
-                ..
-            } => {
-                free.insert(name.clone(), message.clone());
+            Expr::DefDecl { name, details, .. } => {
+                if let Some(message) = &details.deprecated
+                    && !details.test
+                {
+                    free.insert(name.clone(), message.clone());
+                }
             }
             Expr::ExtensionDeclaration {
                 methods: declared, ..
             } => {
                 for method in declared {
-                    if let Expr::DefDecl {
-                        name,
-                        deprecated: Some(message),
-                        ..
-                    } = method
+                    if let Expr::DefDecl { name, details, .. } = method
+                        && let Some(message) = &details.deprecated
                     {
                         methods.insert(name.clone(), message.clone());
                     }
@@ -120,7 +116,7 @@ pub(crate) fn deprecation_warnings(
         table.methods.extend(methods);
         for (name, message) in free {
             if let Some(alias) = alias {
-                table.qualified.insert((alias.clone(), name), message);
+                table.qualified.insert(((**alias).clone(), name), message);
             } else if let Some(members) = members {
                 if members.contains(&name) {
                     table.free.insert(name, message);
@@ -159,12 +155,10 @@ fn collect_bindings(expr: &Expr, bound: &mut HashSet<String>) {
         Expr::VarDecl { name, .. } => {
             bound.insert(name.clone());
         }
-        Expr::DefDecl {
-            name,
-            params,
-            deprecated,
-            ..
-        } => {
+        Expr::DefDecl { name, details, .. } => {
+            let DefDetails {
+                params, deprecated, ..
+            } = &**details;
             if deprecated.is_none() {
                 bound.insert(name.clone());
             }
@@ -194,10 +188,7 @@ fn warning(span: Span, name: &str, message: &str) -> Diagnostic {
 
 fn scan(expr: &Expr, table: &Deprecations, aliases: &HashSet<String>, out: &mut Vec<Diagnostic>) {
     match expr {
-        Expr::DefDecl {
-            deprecated: Some(_),
-            ..
-        } => return,
+        Expr::DefDecl { details, .. } if details.deprecated.is_some() => return,
         Expr::Identifier { name, span } => {
             if let Some(message) = table.free.get(name) {
                 out.push(warning(*span, name, message));

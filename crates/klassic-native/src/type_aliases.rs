@@ -59,7 +59,7 @@ impl Aliases {
                     ));
                 }
                 let alias = Alias {
-                    parameters: type_params.clone(),
+                    parameters: type_params.clone().into(),
                     target: target.text.clone(),
                     span: *span,
                 };
@@ -72,15 +72,7 @@ impl Aliases {
 
     fn visit(&mut self, expr: &mut Expr) -> Result<(), Diagnostic> {
         let around = self.parameters.len();
-        if let Expr::DefDecl { type_params, .. }
-        | Expr::RecordDeclaration { type_params, .. }
-        | Expr::EnumDeclaration { type_params, .. }
-        | Expr::TypeAlias { type_params, .. }
-        | Expr::TypeClassDeclaration { type_params, .. }
-        | Expr::ExtensionDeclaration { type_params, .. } = expr
-        {
-            self.parameters.extend(type_params.iter().cloned());
-        }
+        self.parameters.extend(expr.type_params().iter().cloned());
         if let Expr::TypeAlias { name, .. } = expr {
             self.open.push(name.clone());
         }
@@ -105,15 +97,15 @@ impl Aliases {
                 for_type,
                 for_type_annotation,
                 ..
-            } if self.by_name.contains_key(for_type) => {
+            } if self.by_name.contains_key(for_type.as_str()) => {
                 let is_part = |c: char| c.is_alphanumeric() || c == '_';
                 let text = for_type_annotation.text.trim_start_matches(|c| !is_part(c));
                 let end = text.find(|c| !is_part(c)).unwrap_or(text.len());
-                *for_type = text[..end].to_owned();
+                *for_type = text[..end].to_owned().into();
             }
             Expr::RecordConstructor { name, .. } => {
                 if let Some(record) = self.record_of(name) {
-                    *name = record;
+                    *name = record.into();
                 }
             }
             Expr::Match { arms, .. } => {

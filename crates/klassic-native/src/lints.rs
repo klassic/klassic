@@ -113,8 +113,8 @@ fn collect_variables(expr: &Expr, into: &mut HashSet<String>) {
         Expr::VarDecl { name, .. } => {
             into.insert(name.clone());
         }
-        Expr::DefDecl { params, .. } | Expr::Lambda { params, .. } => {
-            into.extend(params.iter().cloned());
+        Expr::DefDecl { .. } | Expr::Lambda { .. } => {
+            into.extend(expr.parameters().iter().cloned());
         }
         Expr::Foreach { binding, .. } => {
             into.insert(binding.clone());
@@ -295,11 +295,12 @@ impl Lints<'_> {
         for item in items {
             if let Expr::DefDecl {
                 name,
-                params,
+                details,
                 body,
                 span,
                 ..
             } = item
+                && let params = &details.params
                 && name == "main"
                 && !items.iter().any(|other| reads(other, name))
             {
